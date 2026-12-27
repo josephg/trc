@@ -279,7 +279,7 @@ impl Fx<'_> {
         };
         let given = arguments(g, tok);
         let (end, behind) = match variant.kind {
-            0 if is_value => {
+            Form::Named if is_value => {
                 let fields: Vec<String> = fields.map(|field| format!("{}: /* value */", g.name(field.name))).collect();
                 let list = if fields.is_empty() {
                     "{}".into()
@@ -288,11 +288,11 @@ impl Fx<'_> {
                 };
                 (end, format!(" {list}"))
             }
-            1 if is_value && given != Some(variant.nfields as usize) => {
+            Form::Tuple if is_value && given != Some(variant.nfields as usize) => {
                 let fields: Vec<String> = fields.map(|field| format!("/* {} */", self.tn(field.ty))).collect();
                 (end, format!("({})", fields.join(", ")))
             }
-            0 | 1 => (tok + 1, String::new()),
+            Form::Named | Form::Tuple => (tok + 1, String::new()),
             _ if is_value => (end, String::new()),
             _ => (tok + 1, String::new()),
         };
@@ -318,11 +318,11 @@ impl Fx<'_> {
         let of = self.adt_of(ty).map(|a| &g.adts[a]).filter(|of| !of.is_enum())?;
         let is_open = |i: &u32| g.sees(g.fields[(of.fields + i) as usize].vis & !LEAK, self.module);
         let open: Vec<u32> = (0..of.nfields).filter(is_open).collect();
-        if open.is_empty() && of.nfields != 0 || of.nfields == 0 && of.kind != 0 {
+        if open.is_empty() && of.nfields != 0 || of.nfields == 0 && of.kind != Form::Named {
             return None;
         }
         let name = |i: u32| {
-            if of.kind == 1 {
+            if of.kind == Form::Tuple {
                 i.to_string()
             } else {
                 g.name(g.fields[(of.fields + i) as usize].name).to_string()

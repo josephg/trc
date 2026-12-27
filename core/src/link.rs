@@ -637,7 +637,7 @@ pub fn first_reached<C: Gen>(
     todo.extend(
         g.own_consts()
             .map(|i| &g.consts[i])
-            .filter(|k| k.kind != 0 && k.obj != 0)
+            .filter(|k| k.kind.is_static() && k.obj != 0)
             .map(|k| RelocTarget::Object(k.obj as usize)),
     );
     let mut found = None;

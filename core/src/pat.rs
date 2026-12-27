@@ -402,7 +402,7 @@ impl Fx<'_> {
                 P::Par(..) => fail(q, "const parameters cannot be referenced in patterns"),
                 P::Def(_, v) if dk(v) == d::CONST => {
                     let own = self.pty;
-                    if self.g.consts[ConstId::of(v)].kind != 0 {
+                    if self.g.consts[ConstId::of(v)].kind.is_static() {
                         fail(q, "statics cannot be referenced in patterns");
                     }
                     self.learn(ty);
@@ -553,7 +553,7 @@ impl Fx<'_> {
         }
         let Some(a) = self.adt_of(t) else { return };
         let x = self.g.names.get(TYOWN | self.g.adts[a].ty, n).val;
-        if dk(x) == d::VARIANT && self.g.variants[di(x)].kind == 2 && !self.g.old.making {
+        if dk(x) == d::VARIANT && self.g.variants[di(x)].kind == Form::Unit && !self.g.old.making {
             let m = format!(
                 "pattern binding `{}` is named the same as one of the variants of the type `{}`",
                 self.g.name(n),
@@ -882,16 +882,21 @@ impl Fx<'_> {
                     self.open_ctor(x);
                 }
                 if nx != k::LP && nx != k::LC {
-                    if kind != 2 {
+                    if kind != Form::Unit {
                         self.bare_pattern(start, self.p, x);
                     }
                     return;
                 }
                 let end = self.p + self.t().payload();
                 self.p += 1;
-                let uni = kind == 0 && dk(x) != d::VARIANT && self.g.adts[AdtId::of(x)].repr & crate::attr::UNION != 0;
-                if nx == k::LP && kind != 1
-                    || nx == k::LC && kind == 1 && !matches!(self.t().kind(), k::INT | k::RC) && self.t() != k::DOT2
+                let uni = kind == Form::Named
+                    && dk(x) != d::VARIANT
+                    && self.g.adts[AdtId::of(x)].repr & crate::attr::UNION != 0;
+                if nx == k::LP && kind != Form::Tuple
+                    || nx == k::LC
+                        && kind == Form::Tuple
+                        && !matches!(self.t().kind(), k::INT | k::RC)
+                        && self.t() != k::DOT2
                 {
                     self.wrong_kind_of_pattern(self.p - 1, x);
                 }
@@ -1657,7 +1662,7 @@ impl Fx<'_> {
             self.tl_look();
         }
         let (own, tk) = (self.pty, self.p - 1);
-        if self.g.consts[c].kind != 0 {
+        if self.g.consts[c].kind.is_static() {
             self.cannot_shadow(tk, c.def());
         }
         if self.lnt.is_some() {
@@ -1809,7 +1814,7 @@ impl Fx<'_> {
                 if g.consts[of].import != 0 {
                     fail(tk, "constant cannot be used as pattern: it refers to memory of another library");
                 }
-                if g.consts[of].kind == 2 {
+                if g.consts[of].kind == ConstKind::StaticMut {
                     fail(tk, "constant cannot be used as pattern: it refers to mutable memory");
                 }
                 crate::ceval::need(g, of);

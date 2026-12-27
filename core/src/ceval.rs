@@ -372,7 +372,7 @@ fn initial(g: &'static G, c: ConstId, fx: &mut Fx<'static>) -> Option<i64> {
         if kc.import != 0 {
             return None;
         }
-        if kc.kind != 0 {
+        if kc.kind.is_static() {
             reserve(g, c);
         }
         if !fx.at_eq() {
@@ -504,7 +504,7 @@ pub fn eval(g: &G, c: ConstId) {
         } else {
             g.cells.lock().unwrap().push((kc.obj, c));
         }
-    } else if kc.kind != 0 && !g.no_size(ty) && !(g.aliased.load(Relaxed) && g.has_opaque(ty, 0)) {
+    } else if kc.kind.is_static() && !g.no_size(ty) && !(g.aliased.load(Relaxed) && g.has_opaque(ty, 0)) {
         crate::glob::moved(0, || kc.tok - 1, || g.layout(ty));
     }
     if g.tok(fx.p) != k::SEMI {
@@ -528,7 +528,7 @@ pub fn eval(g: &G, c: ConstId) {
     }
     if v.is_some() && fx.b.insts.iter().any(|i| i.op != op::NOP) {
         fx.store_init(ty);
-        let o = run(g, &body(g, &mut fx), &fx.marks, kc.tok, false, if kc.kind != 0 { kc.obj } else { NONE });
+        let o = run(g, &body(g, &mut fx), &fx.marks, kc.tok, false, if kc.kind.is_static() { kc.obj } else { NONE });
         valid(g, ty, o, kc.tok);
         if fx.cmut {
             legit(g, kc.kind, ty, o, kc.tok);
@@ -538,7 +538,7 @@ pub fn eval(g: &G, c: ConstId) {
         kc.scalar = true;
         kc.val = v;
         valid_num(g, ty, v, kc.tok);
-        if kc.kind != 0 {
+        if kc.kind.is_static() {
             let n = 1usize << (kd & 3);
             fill(
                 g,
@@ -557,13 +557,20 @@ pub fn eval(g: &G, c: ConstId) {
         }
     } else {
         fx.store_init(ty);
-        kc.obj = run(g, &body(g, &mut fx), &fx.marks, kc.tok, kc.kind == 0, if kc.kind != 0 { kc.obj } else { NONE });
+        kc.obj = run(
+            g,
+            &body(g, &mut fx),
+            &fx.marks,
+            kc.tok,
+            !kc.kind.is_static(),
+            if kc.kind.is_static() { kc.obj } else { NONE },
+        );
         valid(g, ty, kc.obj, kc.tok);
         if fx.cmut {
             legit(g, kc.kind, ty, kc.obj, kc.tok);
         }
         // A number is one, no matter how it came about: constants with parameters count on it.
-        if kc.kind == 0 {
+        if !kc.kind.is_static() {
             kc.holds = holds(g, ty, kc.obj, 0);
             (kc.scalar, kc.val) = scalar(g, kc.obj, ty);
             if kc.scalar {
@@ -645,7 +652,7 @@ fn held_cell(g: &G, c: &Konst) {
 /// mut`, and no `&` to one with a cell in it. (Of `*const T` nobody knows what was borrowed.)
 #[cold]
 #[inline(never)]
-fn legit(g: &G, kind: u8, ty: Ty, o: u32, tk: u32) {
+fn legit(g: &G, kind: ConstKind, ty: Ty, o: u32, tk: u32) {
     // `= &mut [];`, which is not promoted as it would be anywhere else.
     let empty = {
         let mut q = tk;
@@ -673,7 +680,7 @@ fn legit(g: &G, kind: u8, ty: Ty, o: u32, tk: u32) {
                 && mods(to) == 0
                 && to != t::UNIT
                 && !matches!(g.tys[to as usize], Tk::Struct(_) | Tk::Tuple(..));
-            if kind != 2 && (k == MUTREF || k == MPTR) && !none {
+            if kind != ConstKind::StaticMut && (k == MUTREF || k == MPTR) && !none {
                 fail(
                     tk,
                     "mutable borrows of temporaries that have their lifetime extended until the end of the \
@@ -839,7 +846,13 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
                 {
                     bad("a dangling reference (going beyond the bounds of its allocation)");
                 }
-                if !loose && size != 0 && c.import == 0 && c.kind != 2 && c.ty != NONE && g.cells(to) && !g.cells(c.ty)
+                if !loose
+                    && size != 0
+                    && c.import == 0
+                    && c.kind != ConstKind::StaticMut
+                    && c.ty != NONE
+                    && g.cells(to)
+                    && !g.cells(c.ty)
                 {
                     bad("`UnsafeCell` in read-only memory");
                 }
@@ -1465,9 +1478,9 @@ fn read_fields(g: &G, adt: AdtId) {
         fx.enter_adt(&a);
     }
     (fx.lf, fx.forever) = (0, false);
-    let mut list = |mut p: u32, kind: u8| -> (u32, u32) {
+    let mut list = |mut p: u32, kind: Form| -> (u32, u32) {
         let first = l.len();
-        if kind == 2 {
+        if kind == Form::Unit {
             return (first as u32, 0);
         }
         let end = p + g.tok(p).payload();
@@ -1485,7 +1498,7 @@ fn read_fields(g: &G, adt: AdtId) {
             } else {
                 0
             };
-            let name = if kind == 0 {
+            let name = if kind == Form::Named {
                 if g.tok(p).kind() != k::IDENT || g.tok(p + 1) != k::COLON {
                     fail(p, "expected field");
                 }
@@ -1530,7 +1543,7 @@ fn read_fields(g: &G, adt: AdtId) {
             {
                 fx.no_size(ty, p);
             }
-            if kind == 0 && l[first..].iter().any(|f| f.name == name) {
+            if kind == Form::Named && l[first..].iter().any(|f| f.name == name) {
                 fail(p - 2, format!("field `{}` is already declared", g.name(name)));
             }
             let leak = g.hidden(ty, if a.is_enum() { a.vis } else { vis }).is_some();
@@ -1560,7 +1573,7 @@ fn read_fields(g: &G, adt: AdtId) {
             p = g.present(p, NONE, |q| g.skip_variant(q)) + 1;
             let v = g.variants.at(v as usize);
             (v.fields, v.nfields) = list(p, v.kind);
-            if v.kind != 2 {
+            if v.kind != Form::Unit {
                 p += g.tok(p).payload() + 1;
             }
             if v.tok != 0 {
@@ -1592,8 +1605,8 @@ fn read_fields(g: &G, adt: AdtId) {
 #[cold]
 pub fn scalars(g: &G, a: &Adt) -> Vec<bool> {
     let mut l = vec![];
-    let mut list = |mut p: u32, kind: u8| {
-        if kind == 2 {
+    let mut list = |mut p: u32, kind: Form| {
+        if kind == Form::Unit {
             return;
         }
         let end = p + g.tok(p).payload();
@@ -1607,7 +1620,7 @@ pub fn scalars(g: &G, a: &Adt) -> Vec<bool> {
             if !a.is_enum() {
                 crate::collect::past_vis(g, &mut p);
             }
-            if kind == 0 {
+            if kind == Form::Named {
                 p += 2;
             }
             loop {
@@ -1653,7 +1666,7 @@ pub fn scalars(g: &G, a: &Adt) -> Vec<bool> {
         p = g.present(p, NONE, |q| g.skip_variant(q)) + 1;
         let v = g.variants[v as usize];
         list(p, v.kind);
-        if v.kind != 2 {
+        if v.kind != Form::Unit {
             p += g.tok(p).payload() + 1;
         }
         if v.tok != 0 {
@@ -1982,7 +1995,7 @@ pub fn settle_value(g: &G, c: ConstId, b: &mut Body, cmut: bool, late: bool) {
     }
     valid(g, k.ty, obj, k.tok);
     if cmut {
-        legit(g, 0, k.ty, obj, k.tok);
+        legit(g, ConstKind::Const, k.ty, obj, k.tok);
     }
     (k.obj, (k.scalar, k.val), k.holds) = (obj, scalar(g, obj, k.ty), holds(g, k.ty, obj, 0));
 }
@@ -2038,7 +2051,7 @@ fn object(g: &G, o: u32, tk: impl Fn() -> u32, stat: bool) -> &Obj {
         if g.consts[c].import != 0 {
             fail(tk(), format!("cannot access extern static `{}`", g.name(g.consts[c].name)));
         }
-        if g.consts[c].kind == 2 && !stat {
+        if g.consts[c].kind == ConstKind::StaticMut && !stat {
             fail(tk(), "constant accesses mutable global memory");
         }
         need(g, c);

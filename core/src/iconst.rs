@@ -880,7 +880,7 @@ impl Fx<'_> {
                 },
                 ty,
             ),
-            P::Def(_, v) if dk(v) == d::CONST && g.consts[ConstId::of(v)].kind == 0 => {
+            P::Def(_, v) if dk(v) == d::CONST && !g.consts[ConstId::of(v)].kind.is_static() => {
                 let c = &g.consts[ConstId::of(v)];
                 if c.np == 0 {
                     if self.kclo && crate::ceval::active(g, ConstId::of(v)) {
@@ -1175,7 +1175,7 @@ impl Fx<'_> {
                 if dk(vd) == d::CONST {
                     let c = &g.consts[ConstId::of(vd)];
                     let own = self.pty;
-                    if c.kind != 0 || self.kclo && c.np == 0 && crate::ceval::active(g, ConstId::of(vd)) {
+                    if c.kind.is_static() || self.kclo && c.np == 0 && crate::ceval::active(g, ConstId::of(vd)) {
                         self.targs.clear();
                         self.tq.clear();
                         return None;
@@ -1239,8 +1239,8 @@ impl Fx<'_> {
                         return Some(q + 2);
                     }
                     // A unit struct may have a `Fn` trait, or a `Deref` to a fn, and so may the enum of a unit variant.
-                    d::CTOR if u.kind() == k::LP && g.adts[AdtId::of(vd)].kind == 2 => return self.no_path(),
-                    d::VARIANT if u.kind() == k::LP && g.variants[di(vd)].kind == 2 => return self.no_path(),
+                    d::CTOR if u.kind() == k::LP && g.adts[AdtId::of(vd)].kind == Form::Unit => return self.no_path(),
+                    d::VARIANT if u.kind() == k::LP && g.variants[di(vd)].kind == Form::Unit => return self.no_path(),
                     d::VARIANT => g.variants[di(vd)].adt,
                     d::CTOR => AdtId::of(vd),
                     // What an opaque type stands for is not known to constants.
@@ -1445,7 +1445,7 @@ impl Fx<'_> {
             tok: tk,
             ty: NONE,
             state: 1,
-            kind: 0,
+            kind: ConstKind::Const,
             unsaf: false,
             val: 0,
             obj: 0,

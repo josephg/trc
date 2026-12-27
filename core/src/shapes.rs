@@ -10,7 +10,7 @@ struct Shape {
     adt: AdtId,
     variant: Option<u32>,
     /// 0 with braces, 1 with parentheses, 2 without fields
-    kind: u8,
+    kind: Form,
     fields: u32,
     count: u32,
 }
@@ -61,11 +61,11 @@ impl Shape {
     /// "tuple variant"
     fn name_of_kind(&self) -> &'static str {
         match (self.variant.is_some(), self.kind) {
-            (true, 0) => "struct variant",
-            (true, 1) => "tuple variant",
+            (true, Form::Named) => "struct variant",
+            (true, Form::Tuple) => "tuple variant",
             (true, _) => "unit variant",
-            (false, 0) => "struct",
-            (false, 1) => "tuple struct",
+            (false, Form::Named) => "struct",
+            (false, Form::Tuple) => "tuple struct",
             (false, _) => "unit struct",
         }
     }
@@ -94,7 +94,7 @@ impl Shape {
         fields.iter().map(|field| g.name(field.name)).collect()
     }
     /// The variant of the same enum of this kind that has a name like this one.
-    fn similar(&self, g: &G, kind: u8) -> Option<(Shape, String)> {
+    fn similar(&self, g: &G, kind: Form) -> Option<(Shape, String)> {
         let a = &g.adts[self.adt];
         let own = &g.variants[self.variant? as usize];
         let others: Vec<u32> = (a.variants..a.variants + a.nvariants)
@@ -108,7 +108,7 @@ impl Shape {
 }
 
 /// `e`, with the variant that has a name like that at `name` and could stand there: the note and the help.
-fn with_similar(g: &G, shape: &Shape, kind: u8, name: u32) -> (Option<Remark>, Option<Remark>) {
+fn with_similar(g: &G, shape: &Shape, kind: Form, name: u32) -> (Option<Remark>, Option<Remark>) {
     let Some((other, best)) = shape.similar(g, kind) else {
         return (None, None);
     };
@@ -180,7 +180,7 @@ impl Fx<'_> {
             e.raise();
         }
         let msg = format!("expected tuple struct or tuple variant, found {kind} `{path}`");
-        if shape.kind == 0 {
+        if shape.kind == Form::Named {
             let mut e = CompileError::new(start, msg).with_code(164);
             if is_known && shape.variant.is_some() {
                 e = e.remark(self.with_names(&shape, open, close));
@@ -194,7 +194,7 @@ impl Fx<'_> {
         if is_known {
             let place = shape.place(g, true, format!("`{path}` defined here"));
             e.more.get_or_insert_default().beside.extend(place);
-            let (known, other) = with_similar(g, &shape, 1, open - 1);
+            let (known, other) = with_similar(g, &shape, Form::Tuple, open - 1);
             let bare = help(
                 "use the unit struct syntax instead",
                 vec![replaced(open, close + 1, "")],
@@ -243,7 +243,7 @@ impl Fx<'_> {
         };
         let kind = shape.name_of_kind();
         let is_known = start < crate::X0 && g.old_spot(start).is_none();
-        if start + 1 == end && shape.kind == 1 {
+        if start + 1 == end && shape.kind == Form::Tuple {
             let bindings = bindings(g, start);
             let mut e = CompileError::new(start, format!("{bindings} cannot shadow {kind}s"))
                 .with_code(530)
@@ -256,10 +256,10 @@ impl Fx<'_> {
         let e = CompileError::new(start, format!("expected {UNIT}, found {kind} `{path}`"));
         // `Self::A`, or the name of an alias: rustc finds such a variant later than others.
         let of_enum = tok(k::IDENT, g.adts[shape.adt].name);
-        if shape.kind == 1 && end - start > 2 && g.tok(end - 3) != of_enum {
+        if shape.kind == Form::Tuple && end - start > 2 && g.tok(end - 3) != of_enum {
             e.with_code(533).label(format!("not a {UNIT}")).marking(Extent::Path).raise();
         }
-        if shape.kind == 0 {
+        if shape.kind == Form::Named {
             let e = e.with_code(533).label(format!("not a {UNIT}"));
             let e = e.marking(Extent::Path);
             if is_known && shape.variant.is_some() {
@@ -276,7 +276,7 @@ impl Fx<'_> {
                 vec![Edit::behind(end - 1, format!("({list})"))],
                 Applicability::HasPlaceholders,
             );
-            let (known, other) = with_similar(g, &shape, 2, end - 1);
+            let (known, other) = with_similar(g, &shape, Form::Unit, end - 1);
             let more = e.more.get_or_insert_default();
             more.beside.extend(place);
             more.remarks.extend(known.into_iter().chain([whole]).chain(other));
@@ -290,7 +290,7 @@ impl Fx<'_> {
         let g = self.g;
         let kind = match Shape::of(g, def) {
             Some(shape) => shape.name_of_kind(),
-            None if dk(def) == d::CONST && g.consts[ConstId::of(def)].kind != 0 => "static",
+            None if dk(def) == d::CONST && g.consts[ConstId::of(def)].kind.is_static() => "static",
             None => "constant",
         };
         let msg = format!("{} cannot shadow {kind}s", bindings(g, at));
@@ -336,7 +336,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn tuple_with_names(&self, owner: &str, tok: u32, fields: u32, e: CompileError) -> CompileError {
         let g = self.g;
-        let is_it = |shape: &Shape| shape.kind == 1 && shape.fields == fields && shape.count != 0;
+        let is_it = |shape: &Shape| shape.kind == Form::Tuple && shape.fields == fields && shape.count != 0;
         let variants = g.all(&g.variants).map(|v| mkdef(d::VARIANT, v as u32));
         let structs = g.all(&g.adts).map(|a| a.def());
         let Some(shape) = variants.chain(structs).filter_map(|def| Shape::of(g, def)).find(is_it) else {
@@ -377,7 +377,7 @@ impl Fx<'_> {
         let e = e.note(format!("{article} {kind} named `{path}` exists in another namespace"));
         let is_called = g.tok(end).kind() == k::LP;
         let in_pattern = e.has_code("E0532");
-        let is_open = |shape: &Shape| shape.kind == 0 && kind != "union" && g.mine(g.adts[shape.adt].tok);
+        let is_open = |shape: &Shape| shape.kind == Form::Named && kind != "union" && g.mine(g.adts[shape.adt].tok);
         let Some(shape) = Shape::of(g, def).filter(is_open) else {
             // `let x = Type;`
             let is_whole = g.tok(start - 1) == k::EQ && g.tok(start - 3) == kw(s::LET) && g.tok(end) == k::SEMI;
@@ -450,7 +450,7 @@ impl Fx<'_> {
             None if !a.is_enum() && a.name == name => adt.def(),
             None => return,
         };
-        let Some(shape) = Shape::of(g, def).filter(|shape| shape.kind == 2) else {
+        let Some(shape) = Shape::of(g, def).filter(|shape| shape.kind == Form::Unit) else {
             return;
         };
         let path = self.path_text(start, open);

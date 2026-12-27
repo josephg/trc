@@ -983,7 +983,7 @@ impl Fx<'_> {
             }
             // `Name` or `Name field1 field2`.
             let mut text = g.name(name).as_bytes().to_vec();
-            if kind == 0 {
+            if kind == Form::Named {
                 for x in g.fields.slice(f0 as usize, nf as usize) {
                     text.push(b' ');
                     text.extend(g.name(x.name).as_bytes());

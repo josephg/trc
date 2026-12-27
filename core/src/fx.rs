@@ -11251,7 +11251,7 @@ impl<'g> Fx<'g> {
                     .variants
                     .slice(x.variants as usize, x.nvariants as usize)
                     .iter()
-                    .any(|v| v.kind != 2 && v.tok != 0)
+                    .any(|v| v.kind != Form::Unit && v.tok != 0)
             {
                 self.bad_cast(from, t::ISIZE);
             }
@@ -12810,7 +12810,7 @@ impl<'g> Fx<'g> {
             self.p = q;
             named = match self.path() {
                 P::Var(_) => true,
-                P::Def(_, v) => dk(v) == d::CONST && g.consts[ConstId::of(v)].kind != 0,
+                P::Def(_, v) => dk(v) == d::CONST && g.consts[ConstId::of(v)].kind.is_static(),
                 P::Mac => {
                     self.rewind(&m);
                     self.p = at;
@@ -13462,7 +13462,7 @@ impl<'g> Fx<'g> {
                     self.g.early(a);
                 }
                 let a = self.g.adts[a];
-                if idx == (a.kind == 1) && !a.is_enum() {
+                if idx == (a.kind == Form::Tuple) && !a.is_enum() {
                     let i = if idx {
                         if name < a.nfields {
                             name
@@ -13619,8 +13619,8 @@ impl<'g> Fx<'g> {
             let has = match self.adt_of(t) {
                 Some(a) => {
                     let a = g.adts[a];
-                    a.kind == 1 && name < a.nfields
-                        || a.kind == 0
+                    a.kind == Form::Tuple && name < a.nfields
+                        || a.kind == Form::Named
                             && g.fields
                                 .slice(a.fields as usize, a.nfields as usize)
                                 .iter()
@@ -14190,7 +14190,7 @@ impl<'g> Fx<'g> {
         if start + 1 != open {
             let variant = g
                 .all(&g.variants)
-                .any(|i| g.variants[i].name == name && g.variants[i].kind == 1);
+                .any(|i| g.variants[i].name == name && g.variants[i].kind == Form::Tuple);
             return if variant && g.name(name).starts_with(char::is_uppercase) {
                 "enum variant"
             } else {
@@ -16460,7 +16460,7 @@ impl<'g> Fx<'g> {
                 }
                 let ty = di(self.tdef(ty)) as u32;
                 let c = if let Tk::Struct(a) = self.g.tys[ty as usize] {
-                    if self.g.adts[a].kind != 0 {
+                    if self.g.adts[a].kind != Form::Named {
                         if self.g.adts[a].module != self.module {
                             self.self_ctor(a, start);
                         }
@@ -17075,7 +17075,7 @@ impl<'g> Fx<'g> {
     #[cold]
     fn const_own(&mut self, c: ConstId) -> E {
         let k = self.g.consts[c];
-        if k.kind != 0 {
+        if k.kind.is_static() {
             return E::new(k.ty, L(mk(OBJ, k.obj), 0));
         }
         let none = self.g.intern_tuple(&[]);
@@ -17091,7 +17091,7 @@ impl<'g> Fx<'g> {
         if k.unsaf {
             if !self.uns && !self.raw_static() {
                 self.risky(
-                    if k.kind == 2 {
+                    if k.kind == ConstKind::StaticMut {
                         "use of mutable static"
                     } else {
                         "use of extern static"
@@ -17099,7 +17099,7 @@ impl<'g> Fx<'g> {
                     self.p - 1,
                 );
             }
-            if k.kind == 2 {
+            if k.kind == ConstKind::StaticMut {
                 self.of_static_mut();
             }
         }
@@ -17114,11 +17114,11 @@ impl<'g> Fx<'g> {
         }
         // Of a static another constant needs no more than the address; the evaluator asks for the value when it reads
         // it. Nothing is read of a value without size, but it may be a cycle.
-        if self.kclo && self.g.consts[c].kind == 0 {
+        if self.kclo && !self.g.consts[c].kind.is_static() {
             let t = crate::ceval::type_of(self.g, c);
             return self.const_late(c, self.g.intern(Tk::Tuple(0, 0)), t);
         }
-        if (self.cmode || self.kclo) && self.g.consts[c].kind != 0 {
+        if (self.cmode || self.kclo) && self.g.consts[c].kind.is_static() {
             crate::ceval::declare(self.g, c);
             if self.cls(self.g.consts[c].ty) == Cls::Unit {
                 crate::ceval::need(self.g, c);
@@ -17127,13 +17127,13 @@ impl<'g> Fx<'g> {
             crate::ceval::need(self.g, c);
         }
         let c = &self.g.consts[c];
-        if c.scalar && c.kind == 0 {
+        if c.scalar && !c.kind.is_static() {
             return E::new(c.ty, S(self.imm(c.val)));
         }
         let p = mk(OBJ, c.obj);
         E::new(
             c.ty,
-            if c.kind == 0 {
+            if !c.kind.is_static() {
                 let e = E::new(c.ty, L(p, 0));
                 self.const_use(e, c.holds).v()
             } else {
@@ -17777,7 +17777,7 @@ impl<'g> Fx<'g> {
             P::Par(x, ty) => return E::new(ty, S(self.raw(op::ACONST, 0, ty, crate::ceval::CPAR.bits(), x))),
             P::Method(ty, name) => return self.method_value(ty, name, tk),
         };
-        if self.tl_on && dk(def.1) == d::CONST && self.g.consts[ConstId::of(def.1)].kind == 0 {
+        if self.tl_on && dk(def.1) == d::CONST && !self.g.consts[ConstId::of(def.1)].kind.is_static() {
             self.tl.consts.push((tk, self.p));
         }
         if let Some(e) = self.held_path(tk, &mut def) {
@@ -17868,7 +17868,7 @@ impl<'g> Fx<'g> {
                 if self.ltat != 0 {
                     self.variant_lifes(vd, ty);
                 }
-                if kind == 2 && nx == k::EQ {
+                if kind == Form::Unit && nx == k::EQ {
                     self.pending.truncate(asked);
                     return self.destructure(tk, self.p);
                 }
@@ -17878,7 +17878,7 @@ impl<'g> Fx<'g> {
                         self.unify(ty, w);
                     }
                 }
-                if kind == 1 && nx == k::LP {
+                if kind == Form::Tuple && nx == k::LP {
                     let end = self.p + self.t().payload() + 1;
                     // `*Wrapper(1) = 2` writes to what `deref_mut` gives.
                     if self.g.tok(end) == k::EQ && self.g.tok(tk - 1) != k::STAR {
@@ -17934,8 +17934,8 @@ impl<'g> Fx<'g> {
                     self.tl_done(whole, tk, ty);
                     return E::new(ty, v);
                 }
-                if kind != 2 {
-                    if kind != 1 {
+                if kind != Form::Unit {
+                    if kind != Form::Tuple {
                         self.bare_value(vd, tk);
                     }
                     return self.ctor_value(vd, ty, fields, n, tk);
@@ -17952,7 +17952,7 @@ impl<'g> Fx<'g> {
                 E::new(ty, v)
             }
             d::CONST => {
-                if self.g.consts[ConstId::of(vd)].kind == 0 {
+                if !self.g.consts[ConstId::of(vd)].kind.is_static() {
                     self.kpath = (tk, self.p);
                 }
                 self.no_targs(tk);
@@ -18154,7 +18154,7 @@ impl<'g> Fx<'g> {
     }
     /// (type, first field, field count, kind) of a constructor. Generic types get fresh arguments
     /// unless `own` already applies them.
-    fn ctor(&mut self, x: Def, own: Ty) -> (Ty, u32, u32, u8) {
+    fn ctor(&mut self, x: Def, own: Ty) -> (Ty, u32, u32, Form) {
         let ai = if dk(x) == d::VARIANT {
             self.g.variants[di(x)].adt
         } else {
@@ -18461,7 +18461,7 @@ impl<'g> Fx<'g> {
                     if a.is_enum() {
                         if within != NONE {
                             let v = self.g.variants[std::mem::replace(&mut within, NONE) as usize];
-                            let i = if idx != (v.kind == 1) {
+                            let i = if idx != (v.kind == Form::Tuple) {
                                 None
                             } else if idx {
                                 Some(name).filter(|n| *n < v.nfields)
@@ -18499,7 +18499,7 @@ impl<'g> Fx<'g> {
                     }
                     let i = if a.is_enum() {
                         None
-                    } else if idx != (a.kind == 1) {
+                    } else if idx != (a.kind == Form::Tuple) {
                         None
                     } else if idx {
                         Some(name).filter(|n| *n < a.nfields)
@@ -18680,9 +18680,9 @@ impl<'g> Fx<'g> {
             }
             let t = self.t();
             let fs = self.g.fields.slice(fields as usize, n as usize);
-            let i = if t.kind() == k::INT && kind == 1 {
+            let i = if t.kind() == k::INT && kind == Form::Tuple {
                 t.payload().min(n)
-            } else if t.kind() == k::IDENT && kind == 0 {
+            } else if t.kind() == k::IDENT && kind == Form::Named {
                 if guess < n && fs[guess as usize].name == t.payload() {
                     guess
                 } else {
@@ -18754,7 +18754,7 @@ impl<'g> Fx<'g> {
         if self.tl_on {
             self.tl.flush();
         }
-        let uni = kind == 0
+        let uni = kind == Form::Named
             && n != 0
             && self.g.adts[self.adt_of(self.sh(ty)).unwrap()].repr & crate::attr::UNION != 0
             && dk(x) != d::VARIANT;
@@ -22679,7 +22679,7 @@ impl<'g> Fx<'g> {
                 if self.g.tok(q + 1) == k::COLON {
                     self.p = q + 2;
                 }
-                if nt.kind() == k::INT && kind == 1 {
+                if nt.kind() == k::INT && kind == Form::Tuple {
                     nt.payload()
                 } else {
                     self.g

@@ -177,6 +177,36 @@ pub struct Field {
     pub off: u32,
     pub vis: u32, // module in which it is visible, `LEAK`
 }
+/// How the fields of a struct, a union or a variant are written.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Form {
+    /// `{ a: A }`
+    Named,
+    /// `(A)`
+    Tuple,
+    /// Without any list.
+    Unit,
+    /// Of an `Adt`: it is an enum, whose variants have the fields.
+    Enum,
+}
+// SAFETY: `Named`.
+unsafe impl crate::zeroed::Zeroed for Form {}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum ConstKind {
+    Const,
+    Static,
+    StaticMut,
+}
+impl ConstKind {
+    /// Is it a static, one that can be changed or not?
+    pub fn is_static(self) -> bool {
+        self != ConstKind::Const
+    }
+}
+// SAFETY: `Const`.
+unsafe impl crate::zeroed::Zeroed for ConstKind {}
 #[derive(Clone, Copy)]
 pub struct Adt {
     pub tail: Ty, // `G::tail_type`, in terms of its own parameters: known with the fields
@@ -186,13 +216,13 @@ pub struct Adt {
     pub ty: Ty,
     pub fields: u32,
     pub nfields: u32,
-    pub kind: u8,   // 0 named 1 tuple 2 unit 3 enum, see `is_enum`
-    pub thin: u8,   // may travel as a field of it: 1 `repr(transparent)`, 2 like `Option`, 3 `Box`, see `G::inner`
-    pub state: u8,  // of the list of fields: 0 not read, 1 being read, 2 there
-    pub lang: u8,   // index in `LANGS` + 1
-    pub der: u8,    // per `DERIVES`
+    pub kind: Form,
+    pub thin: u8, // may travel as a field of it: 1 `repr(transparent)`, 2 like `Option`, 3 `Box`, see `G::inner`
+    pub state: u8, // of the list of fields: 0 not read, 1 being read, 2 there
+    pub lang: u8, // index in `LANGS` + 1
+    pub der: u8,  // per `DERIVES`
     pub derive: u8, // bit per builtin trait: derived; from `HAND` on: implemented by hand
-    pub repr: u32,  // see `attr::repr`
+    pub repr: u32, // see `attr::repr`
     pub variants: u32,
     pub nvariants: u32,
     pub gt: u32, // token of `<`, or 0
@@ -222,7 +252,7 @@ impl Adt {
             ty: 0,
             fields: 0,
             nfields: 0,
-            kind: 2,
+            kind: Form::Unit,
             thin: 0,
             state: 0,
             lang: 0,
@@ -248,7 +278,7 @@ impl Adt {
     }
     #[inline(always)]
     pub fn is_enum(&self) -> bool {
-        self.kind == 3
+        self.kind == Form::Enum
     }
     #[inline(always)]
     pub fn is(&self, lang: La) -> bool {
@@ -279,7 +309,7 @@ pub struct Variant {
     pub fields: u32,
     pub nfields: u32,
     pub tok: u32, // after the `=`, or 0
-    pub kind: u8,
+    pub kind: Form,
     // of `disc`: 0 not known, 1 being evaluated, 2 known, 3 known and of 128 bits: `disc` is the type that stands for
     // the number
     pub state: u8,
@@ -592,7 +622,7 @@ pub struct Konst {
     pub tok: u32, // at `:`
     pub ty: Ty,
     pub state: u8, // 1: being evaluated, 3: its body is being read, 2: done
-    pub kind: u8,  // 0 const, 1 static, 2 static mut
+    pub kind: ConstKind,
     pub unsaf: bool,
     pub val: i64,
     pub obj: u32,

@@ -4546,7 +4546,7 @@ impl Fx<'_> {
                 p = g.present(p, NONE, |q| g.skip_variant(q)) + 1;
                 let v = g.variants[v as usize];
                 self.read_fields(p, v.kind, &mut r)?;
-                if v.kind != 2 {
+                if v.kind != Form::Unit {
                     p += g.tok(p).payload() + 1;
                 }
                 if v.tok != 0 {
@@ -4690,8 +4690,8 @@ impl Fx<'_> {
         }
         p
     }
-    fn read_fields(&mut self, q: u32, kind: u8, r: &mut Fields) -> Option<()> {
-        if kind == 2 {
+    fn read_fields(&mut self, q: u32, kind: Form, r: &mut Fields) -> Option<()> {
+        if kind == Form::Unit {
             return Some(());
         }
         let g = self.g;
@@ -4704,7 +4704,7 @@ impl Fx<'_> {
             }
             if g.tok(p) == kw(s::PUB) {
                 p += 1;
-                if g.tok(p).kind() == k::LP && kind == 0 {
+                if g.tok(p).kind() == k::LP && kind == Form::Named {
                     p += g.tok(p).payload() + 1;
                 } else if g.tok(p).kind() == k::LP
                     && matches!(g.tok(p + 1), x if x == kw(s::CRATE) || x == kw(s::SUPER) || x == kw(s::SELF)
@@ -4713,7 +4713,7 @@ impl Fx<'_> {
                     p += g.tok(p).payload() + 1;
                 }
             }
-            if kind == 0 {
+            if kind == Form::Named {
                 p += 2;
             }
             self.p = p;

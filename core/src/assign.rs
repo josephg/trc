@@ -69,7 +69,7 @@ impl Fx<'_> {
         let m = self.mark();
         self.p = a;
         let r = matches!(self.path(), P::Def(_, v) if self.p == b && matches!(dk(v), d::CTOR | d::VARIANT)
-            && { let own = self.pty; self.ctor(v, own).3 == 2 });
+            && { let own = self.pty; self.ctor(v, own).3 == Form::Unit });
         self.rewind(&m);
         r
     }
@@ -166,7 +166,7 @@ impl Fx<'_> {
             if self.p == end && matches!(dk(vd), d::CTOR | d::VARIANT) {
                 let own = self.pty;
                 let (ty, _, _, kind) = self.ctor(vd, own);
-                if kind == 2 {
+                if kind == Form::Unit {
                     if dk(vd) == d::VARIANT && self.g.adts[self.g.variants[di(vd)].adt].nvariants > 1 {
                         self.err("refutable pattern in an assignment");
                     }
@@ -398,8 +398,8 @@ impl Fx<'_> {
                 }
                 let own = self.pty;
                 let (ty, fields, n, kind) = self.ctor(x, own);
-                if named == (kind == 1) && !(named && matches!(self.peek(1).kind(), k::INT | k::RC))
-                    || kind == 2 && !named
+                if named == (kind == Form::Tuple) && !(named && matches!(self.peek(1).kind(), k::INT | k::RC))
+                    || kind == Form::Unit && !named
                 {
                     self.wrong_kind_of_pattern(self.p, x);
                 }

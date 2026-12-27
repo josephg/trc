@@ -82,7 +82,7 @@ pub fn apart<T>(f: impl FnOnce() -> T) -> T {
 /// of it before it looks at the layout.
 #[cold]
 fn endless(g: &G, a: &Adt, circle: &[Ty]) -> ! {
-    if a.kind == 0 && a.nfields != 0 && g.tok(a.tok - 1) == a.name << 6 | k::IDENT {
+    if a.kind == Form::Named && a.nfields != 0 && g.tok(a.tok - 1) == a.name << 6 | k::IDENT {
         let mut q = a.tok;
         while g.tok(q).kind() != k::LC {
             q += 1;
@@ -1191,7 +1191,7 @@ impl G {
             let a = &self.adts[a];
             self.variants.slice(a.variants as usize, a.nvariants as usize).iter()
         };
-        if vs().any(|v| v.kind != 2) {
+        if vs().any(|v| v.kind != Form::Unit) {
             crate::ceval::fields(self, a);
         }
         self.adts[a].drop.is_none()

@@ -277,18 +277,18 @@ pub fn kind_of_def(g: &G, x: Def) -> &'static str {
         d::MOD => "module",
         d::TYPE => g.adt(di(x) as Ty).map_or("builtin type", adt_kind),
         d::VARIANT => match g.variants[di(x)].kind {
-            0 => "variant",
-            1 => "tuple variant",
+            Form::Named => "variant",
+            Form::Tuple => "tuple variant",
             _ => "unit variant",
         },
         d::ALIAS => "type alias",
         d::FN => kind_of_fn(&g.fns[FnId::of(x)]),
-        d::CONST if g.consts[ConstId::of(x)].kind != 0 => "static",
+        d::CONST if g.consts[ConstId::of(x)].kind.is_static() => "static",
         d::CONST if g.consts[ConstId::of(x)].igt != 0 || !g.consts[ConstId::of(x)].home.is_own() => {
             "associated constant"
         }
         d::CONST => "constant",
-        d::CTOR if g.adts[AdtId::of(x)].kind == 1 => "tuple struct constructor",
+        d::CTOR if g.adts[AdtId::of(x)].kind == Form::Tuple => "tuple struct constructor",
         d::CTOR => "unit struct",
         d::TRAIT => "trait",
         d::ATYPE => "associated type",
@@ -330,7 +330,7 @@ pub fn const_context(g: &G, at: u32, in_fn: bool) -> &'static str {
         c.tok != 0 && (c.tok..end).contains(&at)
     });
     match around.max_by_key(|c| c.tok) {
-        Some(c) if c.kind != 0 => "statics",
+        Some(c) if c.kind.is_static() => "statics",
         None if in_fn => "constant functions",
         _ => "constants",
     }

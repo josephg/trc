@@ -513,7 +513,11 @@ impl Placed<'_> {
                     import: if x.kind & 4 != 0 { attr::EXT } else { 0 },
                     ty: NONE,
                     state: 0,
-                    kind: x.kind & 3,
+                    kind: match x.kind & 3 {
+                        0 => ConstKind::Const,
+                        1 => ConstKind::Static,
+                        _ => ConstKind::StaticMut,
+                    },
                     unsaf: x.kind & 3 == 2 || x.kind & 12 == 4,
                     val: (x.kind & (WEAK | 4) == WEAK | 4) as i64,
                     obj: 0,
@@ -539,14 +543,14 @@ impl Placed<'_> {
             g.adts
                 .set(id, Adt { module: m, ty, variants: x.variants + b.variants, vis, ..*x });
             g.new_adt(ty, id, x.is_enum(), vis);
-            if matches!(x.kind, 1 | 2) {
+            if matches!(x.kind, Form::Tuple | Form::Unit) {
                 g.mark(x.name, 1);
             }
         }
         for (i, x) in p.variants.iter().enumerate() {
             g.variants
                 .set(b.variants as usize + i, Variant { adt: AdtId::at(b.adts + x.adt.bits()), ..*x });
-            if matches!(x.kind, 1 | 2) {
+            if matches!(x.kind, Form::Tuple | Form::Unit) {
                 g.mark(x.name, 1);
             }
             if !g

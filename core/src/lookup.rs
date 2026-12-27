@@ -546,7 +546,7 @@ impl G {
             let a = &self.adts[AdtId::of(x)];
             (AdtId::of(x), a.kind, a.der & crate::attr::OPEN != 0)
         };
-        kind == 0 || open && self.crate_of(self.adts[a].module) != self.crate_of(from)
+        kind == Form::Named || open && self.crate_of(self.adts[a].module) != self.crate_of(from)
     }
     /// Next path segment inside `d`, for module `from`: nothing if it is not visible there.
     pub fn member(&self, x: Def, sym: u32, ns: usize, from: u32) -> Def {

@@ -28,7 +28,7 @@ impl Fx<'_> {
     pub(super) fn tl_constant(&mut self, c: ConstId, from: u32, args: Ty, ty: Ty, at: u32) {
         let g = self.g;
         let k = &g.consts[c];
-        if k.kind != 0 || k.home.is_own() && k.self_ty == NONE {
+        if k.kind.is_static() || k.home.is_own() && k.self_ty == NONE {
             return;
         }
         let of = match k.home.get() {

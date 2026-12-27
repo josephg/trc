@@ -68,7 +68,7 @@ pub fn def_at(g: &G, x: Def) -> Option<u32> {
         d::TRAIT => back(g.traits[TraitId::new(i)].tok, s::TRAIT),
         d::CONST => back(
             g.consts[ConstId::new(i)].tok,
-            if g.consts[ConstId::new(i)].kind == 0 {
+            if !g.consts[ConstId::new(i)].kind.is_static() {
                 s::CONST
             } else {
                 s::STATIC

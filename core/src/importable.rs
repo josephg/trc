@@ -148,8 +148,8 @@ pub fn proposals(g: &G, msg: &str, tok: u32) -> Vec<Remark> {
 /// Could `def` be what is needed, a `what`?
 pub fn fits(g: &G, what: &str, def: Def) -> bool {
     let has_list = |def: Def| match dk(def) {
-        d::VARIANT => g.variants[di(def)].kind == 1,
-        d::CTOR => g.adts[AdtId::of(def)].kind == 1,
+        d::VARIANT => g.variants[di(def)].kind == Form::Tuple,
+        d::CTOR => g.adts[AdtId::of(def)].kind == Form::Tuple,
         _ => false,
     };
     match what {
@@ -165,7 +165,7 @@ pub fn fits(g: &G, what: &str, def: Def) -> bool {
             dk(def) == d::CONST || matches!(dk(def), d::VARIANT | d::CTOR) && !has_list(def)
         }
         "value" | "function" => match dk(def) {
-            d::VARIANT => g.variants[di(def)].kind != 0,
+            d::VARIANT => g.variants[di(def)].kind != Form::Named,
             other => matches!(other, d::FN | d::CONST | d::CTOR),
         },
         _ => false,

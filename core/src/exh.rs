@@ -330,8 +330,8 @@ impl Cx<'_> {
                 let hold = |v: u32, l: &[String]| {
                     let x = &g.variants[v as usize];
                     match x.kind {
-                        0 => self::fields(g, show(v), x.fields, l),
-                        1 => format!("{}({})", show(v), l.join(", ")),
+                        Form::Named => self::fields(g, show(v), x.fields, l),
+                        Form::Tuple => format!("{}({})", show(v), l.join(", ")),
                         _ => show(v),
                     }
                 };
@@ -347,7 +347,7 @@ impl Cx<'_> {
                     return missing(
                         self,
                         match g.variants[v as usize].kind {
-                            0 if !fs.is_empty() => format!("{} {{ .. }}", show(v)),
+                            Form::Named if !fs.is_empty() => format!("{} {{ .. }}", show(v)),
                             _ => hold(v, &vec!["_".into(); fs.len()]),
                         },
                     );
@@ -383,7 +383,7 @@ impl Cx<'_> {
                         "{pre}{}",
                         match g.adt(c.ty) {
                             None => format!("({}{})", l.join(", "), if l.len() == 1 { "," } else { "" }),
-                            Some(a) if a.kind == 1 => format!("{}({})", g.name(a.name), l.join(", ")),
+                            Some(a) if a.kind == Form::Tuple => format!("{}({})", g.name(a.name), l.join(", ")),
                             Some(a) => self::fields(g, g.name(a.name).to_string(), a.fields, &l),
                         }
                     ),

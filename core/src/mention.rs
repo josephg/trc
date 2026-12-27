@@ -22,7 +22,10 @@ const MANY: usize = 1 << 16;
 /// Does the own crate have constants with parameters whose value may panic?
 pub fn strict(g: &G) -> bool {
     g.own_consts().any(|c| {
-        g.consts[c].np != 0 && g.consts[c].kind == 0 && !g.in_lib(g.consts[c].module) && may_fail(g, g.consts[c].tok)
+        g.consts[c].np != 0
+            && !g.consts[c].kind.is_static()
+            && !g.in_lib(g.consts[c].module)
+            && may_fail(g, g.consts[c].tok)
     })
 }
 /// Is there a macro or arithmetic in the value of the constant with its type at `p`?

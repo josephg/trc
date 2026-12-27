@@ -493,7 +493,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
         for i in g.own_consts() {
             fx.alone(|fx| {
                 let c = &g.consts[i];
-                if c.kind == 1 && c.ty != NONE {
+                if c.kind == ConstKind::Static && c.ty != NONE {
                     fx.enter_wf(0, 0, None, c.tok + 1);
                     fx.wf(c.ty, c.tok + 1);
                 }
@@ -1170,7 +1170,7 @@ fn constants(g: &'static G, fx: &mut Fx, lib: bool, needs_std: bool, traits: boo
     ceval::all(g);
     for c in own_consts(g) {
         g.alone(|| {
-            if c.kind != 0 && c.ty >= t::NEVER && mods(c.ty) == 0 && g.lx(c.ty).un {
+            if c.kind.is_static() && c.ty >= t::NEVER && mods(c.ty) == 0 && g.lx(c.ty).un {
                 fail(c.tok - 1, "static of uninhabited type");
             }
         });
@@ -1196,7 +1196,7 @@ fn constants(g: &'static G, fx: &mut Fx, lib: bool, needs_std: bool, traits: boo
     if g.core.0 != 0 {
         let sync = g.lang_tr(La::SYNC);
         for c in own_consts(g) {
-            if c.kind == 1 && !c.tls && has_init(g, c.tok) && !g.holds(sync.into(), c.ty, 0) {
+            if c.kind == ConstKind::Static && !c.tls && has_init(g, c.tok) && !g.holds(sync.into(), c.ty, 0) {
                 let msg = format!("`{}` cannot be shared between threads safely", g.tyname(c.ty));
                 g.fault(CompileError::new(c.tok + 1, msg));
             }

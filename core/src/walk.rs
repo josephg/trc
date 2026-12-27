@@ -1068,7 +1068,7 @@ impl<'g> Collect<'g> {
         self.skip_where();
         let id = AdtId::new(self.o.adts.len());
         let mut a = Adt {
-            kind: 3,
+            kind: Form::Enum,
             lang: (h.flags >> 16) as u8,
             der: (h.flags >> 8) as u8,
             derive: (h.flags & 3) as u8,
@@ -1088,7 +1088,7 @@ impl<'g> Collect<'g> {
         } else if a.is_enum()
             && a.nvariants == 2
             && a.repr == 0
-            && self.o.variants[a.variants as usize..].iter().any(|v| v.kind != 2)
+            && self.o.variants[a.variants as usize..].iter().any(|v| v.kind != Form::Unit)
         {
             2
         } else if a.is(La::BOX) {
@@ -1097,7 +1097,11 @@ impl<'g> Collect<'g> {
             0
         };
         // The name of a tuple or unit struct is also a value.
-        let ctor = if matches!(a.kind, 1 | 2) { id.def() } else { Def::NONE };
+        let ctor = if matches!(a.kind, Form::Tuple | Form::Unit) {
+            id.def()
+        } else {
+            Def::NONE
+        };
         self.define(name, mkdef(d::TYPE, id.bits()), ctor, h.vis, h.at);
         self.o.hc |= h.flags & 3 == 1 << COPY.bits();
         self.o.adts.push(a);
@@ -1148,11 +1152,11 @@ impl<'g> Collect<'g> {
             }
             let name = self.ident();
             let kind = match self.t().kind() {
-                k::LP => 1,
-                k::LC => 0,
-                _ => 2,
+                k::LP => Form::Tuple,
+                k::LC => Form::Named,
+                _ => Form::Unit,
             };
-            if kind != 2 {
+            if kind != Form::Unit {
                 let q = self.p;
                 self.skip_group();
                 self.heads(q);
@@ -1167,7 +1171,7 @@ impl<'g> Collect<'g> {
             if self.p != end && self.t() != k::COMMA {
                 fail(self.p, "expected one of `,` or `}`");
             }
-            if dflt && kind != 2 {
+            if dflt && kind != Form::Unit {
                 fail(at, "the `#[default]` attribute may only be used on unit enum variants");
             }
             self.o.variants.push(Variant {
@@ -1193,7 +1197,7 @@ impl<'g> Collect<'g> {
             a.repr = attr::repr(g, h.first, h.start, a);
         }
         let l = &self.o.variants[a.variants as usize..];
-        if a.repr >> attr::INT == 0 && l.iter().any(|v| v.kind != 2) && l.iter().any(|v| v.tok != 0) {
+        if a.repr >> attr::INT == 0 && l.iter().any(|v| v.kind != Form::Unit) && l.iter().any(|v| v.tok != 0) {
             fail(
                 a.tok - 1,
                 "`#[repr(inttype)]` must be specified for enums with explicit discriminants and non-unit variants",
@@ -1215,15 +1219,15 @@ impl<'g> Collect<'g> {
             }
         }
         a.kind = match self.t().kind() {
-            k::LC => 0,
-            k::LP => 1,
-            _ => 2,
+            k::LC => Form::Named,
+            k::LP => Form::Tuple,
+            _ => Form::Unit,
         };
-        if a.kind != 2 {
+        if a.kind != Form::Unit {
             self.skip_group();
         }
         self.skip_where();
-        if a.kind != 0 {
+        if a.kind != Form::Named {
             self.want(k::SEMI, "`;`");
         }
         self.heads(h.start);

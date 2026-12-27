@@ -878,10 +878,17 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn tl_static(&mut self, c: ConstId, tk: u32, ty: Ty) {
         let c = &self.g.consts[c];
-        if c.kind == 0 {
+        if !c.kind.is_static() {
             return;
         }
-        let node = self.tl.root(if c.kind == 1 { El::Frozen(c.name) } else { El::Static }, ty);
+        let node = self.tl.root(
+            if c.kind == ConstKind::Static {
+                El::Frozen(c.name)
+            } else {
+                El::Static
+            },
+            ty,
+        );
         self.tl.pend = Some(Pend { tk, node, ty });
     }
     /// What is behind the brackets of `e[..]` at `lb`, where the operand `e` was `p`, of type `was`. The events since

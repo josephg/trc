@@ -896,7 +896,7 @@ impl W<'_> {
             self.unclear(
                 lt,
                 a.wh,
-                if a.kind == 0 || a.is_enum() {
+                if a.kind == Form::Named || a.is_enum() {
                     a.tok
                 } else {
                     self.semi(a.wh)
@@ -907,7 +907,7 @@ impl W<'_> {
             self.scan(g.skip_angles(lt), a.tok, M::Bound);
         }
         if !a.is_enum() {
-            if a.kind != 2 {
+            if a.kind != Form::Unit {
                 self.fields(a.tok);
                 let q = a.tok + self.t(a.tok).payload() + 1;
                 if self.t(q) == kw(s::WHERE) {
