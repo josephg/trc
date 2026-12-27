@@ -35,3 +35,6 @@ E0308: pub trait Ip<'p>: Sized { type T; type E; fn g(self, p: &'p u8) -> Result
 ok: fn f<'a>(x: fn(&'a u8) -> &u8) -> fn(&'a u8) -> &'a u8 { x }
 ok BUT lifetime-may-not-live-long-enough: trait Q<'b> { fn q(self) -> &'b u8; } impl Q<'static> for &'static u8 { fn q(self) -> &'static u8 { self } } fn f<'a, 'b>(x: &'a u8) -> &'b u8 where &'a u8: Q<'b> { x.q() }
 lifetime-may-not-live-long-enough: trait Q<'b> { fn q(self) -> &'b u8; } impl Q<'static> for &'static u8 { fn q(self) -> &'static u8 { self } } fn f<'a, 'b>(x: &'a u8) -> &'static u8 where &'a u8: Q<'b> { x.q() }
+ok: pub struct A<T>(T); impl<T> A<T> { pub fn n(&self, _: [u8; std::mem::size_of::<&u8>()]) -> &T { &self.0 } } pub fn g<'a>(a: &'a A<&'a u8>, v: &mut Vec<&'a u8>) { v.push(a.n([0; 8])); }
+ok: pub struct W<'a>(Vec<&'a u8>); impl<'a> W<'a> { pub fn f(&mut self, x: u32, y: &'a u8) -> [u8; 4] { self.0.push(y); let b = x.to_le_bytes(); let c = || b[0]; let _ = c(); b } }
+E0597: pub struct A<T>(T); impl<T> A<T> { pub fn n(&self, _: [u8; std::mem::size_of::<&u8>()]) -> &T { &self.0 } } pub fn g<'a>(v: &mut Vec<&'a u8>) { let x = 1; let a = A(&x); v.push(a.n([0; 8])); }
