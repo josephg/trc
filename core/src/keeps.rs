@@ -20,8 +20,8 @@ pub enum For {
 }
 struct Kept {
     of: usize,
-    room: Box<Room>,
-    x: Box<XRoom>,
+    room: Room,
+    x: XRoom,
     readers: Vec<Kept>,
 }
 impl Kept {

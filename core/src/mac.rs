@@ -3166,7 +3166,7 @@ struct Jump {
 /// Expands macros into a piece of the token space that belongs to it alone.
 pub struct X<'g> {
     g: &'g G,
-    pub room: Box<XRoom>,
+    pub room: XRoom,
 }
 /// All of an `X` that borrows nothing, as `Room` is of an `Fx`.
 #[derive(Default)]
@@ -3301,11 +3301,11 @@ impl Shared {
 }
 impl<'g> X<'g> {
     /// With what `put_aside` gave, of the same crate.
-    pub fn with(g: &'g G, room: Box<XRoom>) -> Self {
+    pub fn with(g: &'g G, room: XRoom) -> Self {
         X { g, room }
     }
     /// All of it but the crate. Its piece goes back to that.
-    pub fn put_aside(mut self) -> Box<XRoom> {
+    pub fn put_aside(mut self) -> XRoom {
         self.reset();
         if self.end != 0 {
             self.note_kept();
@@ -3318,7 +3318,7 @@ impl<'g> X<'g> {
     pub fn new(g: &'g G) -> Self {
         X {
             g,
-            room: Box::new(XRoom {
+            room: XRoom {
                 lines: g.lines,
                 base: 0,
                 end: 0,
@@ -3352,7 +3352,7 @@ impl<'g> X<'g> {
                 home: Cell::new((NONE, false)),
                 uses: vec![],
                 known: vec![Cell::new(((NONE, 0, 0), None)); KNOWN].into(),
-            }),
+            },
         }
     }
     /// Lints look at the expansions in bodies of the program once all are read.

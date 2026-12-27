@@ -553,7 +553,7 @@ pub struct Fx<'g> {
     pub readers: Vec<Box<Fx<'g>>>,
     /// Expander of macros, and the symbols of variables bound by the body of one: (name, context) -> index in `scope`.
     pub x: Box<X<'g>>,
-    pub room: Box<Room>,
+    pub room: Room,
 }
 /// All of an `Fx` that borrows nothing: a thread keeps it from one crate to the next.
 pub struct Room {
@@ -1202,7 +1202,7 @@ impl<'g> Fx<'g> {
             g,
             readers: vec![],
             x: Box::new(X::new(g)),
-            room: Box::new(Room {
+            room: Room {
                 one_way: None,
                 names: g.nsym.peek(),
                 opat: Written::NOWHERE,
@@ -1503,7 +1503,7 @@ impl<'g> Fx<'g> {
                 tq: vec![],
                 sigb: vec![],
                 sigf: vec![],
-            }),
+            },
         }
     }
     fn intern(&self, k: Tk) -> Ty {
