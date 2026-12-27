@@ -5,7 +5,7 @@ use super::*;
 use crate::load::X0;
 
 /// The traits, by their place in `KINDS`; then what is not a value to print but a width or a precision.
-const KINDS: [La; 9] = [
+pub const KINDS: [La; 9] = [
     La::DISPLAY,
     La::DEBUG,
     La::LOWER_HEX,
@@ -57,6 +57,8 @@ struct Parse<'a> {
     given: usize,
     names: Vec<(String, usize)>,
     used: Vec<bool>,
+    /// Where the arguments begin.
+    starts: &'a [u32],
     out: Vec<Piece>,
     all: &'a mut Vec<String>,
 }
@@ -121,6 +123,9 @@ impl Parse<'_> {
     }
     fn position(&mut self, n: usize) -> usize {
         if n >= self.given {
+            if let Some(e) = crate::placeholders::too_few(self.g, self.tk, self.starts) {
+                e.raise();
+            }
             self.wrong(if self.given == 0 {
                 let holes = self.c.iter().filter(|c| **c == '{').count().max(n + 1);
                 match n {
@@ -198,6 +203,7 @@ impl Parse<'_> {
                 self.text(c);
                 continue;
             }
+            let open = self.i - 1;
             self.spaces();
             let arg = match self.int() {
                 Some(n) => Some(self.position(n)),
@@ -259,14 +265,20 @@ impl Parse<'_> {
                     "e" => 6,
                     "E" => 7,
                     "p" => 8,
-                    _ => fail(self.tk, format!("unknown format trait `{s}`")),
+                    _ => {
+                        let msg = format!("unknown format trait `{s}`");
+                        crate::placeholders::at(self.g, self.tk, i, self.i, msg).raise()
+                    }
                 };
                 self.spaces();
             }
             let arg = arg.unwrap_or_else(|| self.next());
             if !self.eat('}') {
                 if self.i >= self.c.len() {
-                    self.bad("expected `}` but string was terminated");
+                    crate::placeholders::not_closed(self.g, self.tk, open, self.i).raise();
+                }
+                if self.at(0) == '.' {
+                    crate::placeholders::of_field(self.g, self.tk, open, self.starts);
                 }
                 let m = format!("expected `}}`, found `{}`", self.at(0));
                 self.bad(&m);
@@ -567,6 +579,9 @@ impl Fx<'_> {
         if self.p < end {
             self.x.module = self.module;
             self.x.live = self.scope[*g.nsym];
+            if !matches!(self.t() & 63, k::STR | k::NTO | k::MACID) {
+                crate::placeholders::no_text(g, tk, end);
+            }
             self.p = self.x.piece(tk, false, &mut text);
         }
         // Type and address of each argument, and the text of those that are a string.
@@ -582,6 +597,8 @@ impl Fx<'_> {
             0
         };
         let mut held = vec![];
+        // Where the arguments begin, for errors.
+        let mut starts: Vec<u32> = vec![];
         while self.p < end {
             self.want(k::COMMA, "`,`");
             if self.p == end {
@@ -609,6 +626,7 @@ impl Fx<'_> {
                 .map_or(Lit::No, Lit::Tok),
             );
             self.last_text.0 = NOREF;
+            starts.push(self.p);
             let a = self.fmt_arg(ext, make);
             if self.tl_on && (calls > self.p || !held.is_empty() || self.tl.here() != NONE) {
                 let n = self.tl_format_arg(a.0, calls > self.p);
@@ -632,6 +650,7 @@ impl Fx<'_> {
             given: args.len(),
             names,
             used: vec![false; args.len()],
+            starts: &starts,
             out: vec![],
             all: &mut all,
         };
@@ -641,6 +660,10 @@ impl Fx<'_> {
         }
         if let Some(i) = p.used.iter().position(|x| !x) {
             let unused = p.used.iter().filter(|x| !**x).count();
+            let named: Vec<usize> = p.names.iter().map(|x| x.1).filter(|i| *i < p.given).collect();
+            if let Some(e) = crate::placeholders::unused(g, tk, &starts, &p.used, &named) {
+                e.raise();
+            }
             fail(
                 tk,
                 if unused > 1 {
@@ -667,6 +690,7 @@ impl Fx<'_> {
         for s in all {
             let (a, z) = self.x.word(tk, &s);
             self.p = a;
+            starts.push(a);
             let e = self.fmt_arg(ext, make);
             if self.p != z {
                 self.err("invalid format string");
@@ -675,12 +699,13 @@ impl Fx<'_> {
             lits.push(Lit::No);
         }
         self.p = end;
-        if held.len() > 1 || more {
+        // One that a call has just made needs no second look.
+        if held.len() > 1 || more || held.len() == 1 && !self.tl.just_made() {
             self.tl_format_read(&held, end - 1);
         }
         for x in &out {
             if let Piece::Arg { arg, kind, width, prec, .. } = x {
-                self.oblige(self.lang(KINDS[*kind as usize]), args[*arg].0, tk);
+                self.oblige(self.lang(KINDS[*kind as usize]), args[*arg].0, starts[*arg]);
                 for c in [width, prec] {
                     if let Count::Arg(a) = c {
                         self.must(t::USIZE, args[*a].0);

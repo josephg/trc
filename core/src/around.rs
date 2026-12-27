@@ -51,6 +51,9 @@ fn reason(g: &G, from: u32, wanted: &str) -> Reasons {
     if let Some(result) = value.result_of_fn(g) {
         return marked(result, Extent::Type, format!("expected `{wanted}` because of return type"));
     }
+    if let Some(result) = value.block.and_then(|open| result_of_closure(g, open)) {
+        return marked(result, Extent::Type, format!("expected `{wanted}` because of return type"));
+    }
     let before = value.from - 1;
     match g.tok(before) {
         k::EQ => match type_given(g, before) {
@@ -65,6 +68,14 @@ fn reason(g: &G, from: u32, wanted: &str) -> Reasons {
         }
         _ => argument_of_call(g, &value).unwrap_or_default(),
     }
+}
+
+/// The type behind `->` of the closure whose body begins at `open`.
+fn result_of_closure(g: &G, open: u32) -> Option<u32> {
+    let start = opener(g, open);
+    let arrow = (start + 1..open).rev().find(|q| g.tok(*q) == k::ARROW)?;
+    let is_closure = matches!(g.tok(arrow - 1), k::OR | k::OROR);
+    (is_closure && guard(|| g.skip_ty(arrow + 1)).ok()? == open).then_some(arrow + 1)
 }
 
 /// What is said of the place whose `=` is at `sign`. A variable has its type from where it is declared.

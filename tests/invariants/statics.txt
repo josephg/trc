@@ -1,0 +1,17 @@
+#head
+#![allow(warnings)]
+use std::{cell::{Cell, RefCell}, collections::*, fmt::Debug, marker::PhantomData, rc::Rc};
+fn use_<T>(_: T) {} fn id<T>(t: T) -> T { t } fn stat<T: 'static>(_: T) {}
+struct D<'a>(&'a u8); impl<'a> Drop for D<'a> { fn drop(&mut self) {} }
+struct S { a: String, b: String } struct P<'a>(&'a u8);
+enum T3 { A(String), B(u8, u8), C { x: Box<T3> }, Z }
+fn main() {}
+#end
+ok: static ST:u8=1; fn f()->&'static u8 { &ST }
+ok: static mut SM:u8=1; fn f() { unsafe { SM=2; } }
+E0594: static ST:u8=1; fn f() { ST=2; }
+ok: const K:&u8=&1; fn f()->&'static u8 { K }
+E0492: const K:&Cell<u8>=&Cell::new(1);
+ok: static ST:&'static u8=&{ let x=1; x };
+ok: fn f()->*const u8 { let x=1u8; &x }
+ok: fn f(p:*const u8)->&'static u8 { unsafe { &*p } }

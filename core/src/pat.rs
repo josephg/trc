@@ -575,10 +575,11 @@ impl Fx<'_> {
             && !matches!(dk(self.scoped(self.module, n, 1)), d::CONST | d::CTOR | d::VARIANT)
     }
     fn no_shadow(&mut self, q: u32, n: u32) {
-        if self.g.patsym.raw_get(n) & 1 != 0
-            && matches!(dk(self.scoped(self.module, n, 1)), d::CONST | d::CTOR | d::VARIANT)
-        {
-            fail(q, "match bindings cannot shadow constants, statics, unit structs or variants");
+        if self.g.patsym.raw_get(n) & 1 != 0 {
+            let def = self.scoped(self.module, n, 1);
+            if matches!(dk(def), d::CONST | d::CTOR | d::VARIANT) {
+                self.cannot_shadow(q, def);
+            }
         }
     }
     /// `&pat` or `&mut pat` for a value of unknown type.
@@ -877,10 +878,7 @@ impl Fx<'_> {
                 }
                 if nx != k::LP && nx != k::LC {
                     if kind != 2 {
-                        fail(
-                            start,
-                            format!("`{}` has fields, which its pattern must have too", self.path_text(start, self.p)),
-                        );
+                        self.bare_pattern(start, self.p, x);
                     }
                     return;
                 }
@@ -911,7 +909,7 @@ impl Fx<'_> {
                         if nx == k::LP {
                             cnt = self.skip_rest(r, cnt, n, end, &mut rest);
                             if cnt == NONE {
-                                self.miscounted_pattern(n, end);
+                                self.miscounted_pattern(fields, n, end);
                             }
                             continue;
                         }
@@ -924,7 +922,7 @@ impl Fx<'_> {
                     }
                     if nx == k::LP {
                         if cnt >= n {
-                            self.miscounted_pattern(n, end);
+                            self.miscounted_pattern(fields, n, end);
                         }
                         self.see_field(&self.g.fields[(fields + cnt) as usize], self.field_tok());
                         if self.t() == kw(s::UNDERSCORE) && self.peek(1) & 63 != k::OR {
@@ -1412,6 +1410,10 @@ impl Fx<'_> {
                 }
             });
             if rest.is_none() || k != 0 {
+                // How long it is.
+                if self.tl_on {
+                    self.tl_look();
+                }
                 let k = self.imm(k as i64);
                 self.test(if rest.is_some() { op::GE } else { op::EQ }, t::USIZE, n, k, fl);
             }
@@ -1524,7 +1526,7 @@ impl Fx<'_> {
                         } else {
                             j << 1 | after as u32
                         };
-                        self.tl.part(trail::El::At(i));
+                        self.tl.part(trail::El::At(i, if len.is_some() { 0 } else { k as u32 }));
                     }
                     self.pattern(E::new(el, L(q, off)), mode, fl);
                     self.tl.pp = pp;
@@ -1650,7 +1652,7 @@ impl Fx<'_> {
         }
         let (own, tk) = (self.pty, self.p - 1);
         if self.g.consts[c].kind != 0 {
-            fail(tk, "match bindings cannot shadow statics");
+            self.cannot_shadow(tk, mkdef(d::CONST, c as u32));
         }
         if self.lnt.is_some() {
             self.constant_as_pattern(tk);

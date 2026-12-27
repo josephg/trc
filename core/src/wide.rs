@@ -637,9 +637,7 @@ impl Fx<'_> {
                 }
                 return self.wrt(r, &[E::new(from, F(a, b))], to);
             }
-            if !(is_int(to)
-                || mods(to) != 0 && self.g.deref(to).0 >= CPTR && self.cls(to) == Cls::Scalar
-                || to == t::CHAR && from == t::U8)
+            if !(is_int(to) || mods(to) != 0 && self.is_thin_raw(to) || to == t::CHAR && from == t::U8)
                 || self.kctx && mods(to) != 0
             {
                 return self.bad_cast(from, to);
@@ -667,11 +665,13 @@ impl Fx<'_> {
         } else {
             self.decay(e)
         };
+        // A fn is a pointer to it by now.
+        let from = self.sh(e.ty());
         let ptr = mods(from) != 0 && self.g.deref(from).0 >= CPTR || matches!(self.lk_any(e.ty()), Lt::FnPtr(_, _));
         if self.is_var(from) {
             self.narrow_(from);
             self.later.push((from, self.p - 1, 0));
-        } else if self.cls(from) != Cls::Scalar || mods(from) != 0 && !ptr {
+        } else if self.cls(from) != Cls::Scalar || mods(from) != 0 && !(ptr && self.is_thin_raw(from)) {
             return self.bad_cast(from, to);
         }
         if self.kctx && ptr {
@@ -922,12 +922,15 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn fresh_start(&mut self) {
         let w = std::mem::take(&mut self.wides);
-        let l = (self.nolazy, self.deferred);
+        let l = (self.nolazy, self.deferred, self.watching, self.telling);
         let new = Fx::new(self.g);
         let mut old = std::mem::replace(self, new);
         std::mem::swap(&mut self.x, &mut old.x);
-        (self.nolazy, self.deferred) = l;
+        (self.nolazy, self.deferred, self.watching, self.telling) = l;
         self.wides = w;
+        // Why the body is read stays the same.
+        (self.telling, self.watching, self.trial) = (old.telling, old.watching, old.trial);
+        self.given_types = std::mem::take(&mut old.given_types);
     }
     /// Runs `f`, again and again while it finds types to be wide that it took for others. What it found is all that the
     /// next attempt gets: if that was so before, it would go on for ever.

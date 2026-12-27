@@ -298,7 +298,7 @@ impl Maker<'_, '_> {
     fn common(&self, n: u32, f: &mut impl FnMut(u32)) {
         let tl = &self.fx.tl;
         let of = |i: u32| match self.nodes[i as usize].el {
-            El::At(i) => Some((i / 2, i / 2 + 1)),
+            El::At(i, _) => Some((i / 2, i / 2 + 1)),
             El::Rest(i) => Some(tl.ranges[i as usize]),
             _ => None,
         };
@@ -308,7 +308,7 @@ impl Maker<'_, '_> {
             if let Some((a, b)) = of(i) {
                 let meets = |x: u32| x != i && of(x).is_some_and(|(c, d)| a.max(c) < b.min(d));
                 // One element has nothing in common with others but the ranges.
-                if matches!(self.nodes[i as usize].el, El::At(_)) {
+                if matches!(self.nodes[i as usize].el, El::At(..)) {
                     for &x in &tl.rests {
                         if self.nodes[x as usize].par == par && meets(x) {
                             f(x);
@@ -641,7 +641,7 @@ impl Maker<'_, '_> {
                 El::Field(_) if mods(up) == 0 && g.adt(up).is_some_and(|a| a.drop != 0) && !g.is_box(up) => {
                     why = Some(format!("cannot move out of type `{}`, which implements the `Drop` trait", g.tyname(up)))
                 }
-                El::Index | El::At(_) | El::Rest(_) | El::Tail(_) if mods(up) == 0 => match g.tys[up as usize] {
+                El::Index | El::At(..) | El::Rest(_) | El::Tail(_) if mods(up) == 0 => match g.tys[up as usize] {
                     Tk::Slice(_) => why = Some(format!("cannot move out of type `{}`, a non-copy slice", g.tyname(up))),
                     Tk::Array(..) if x.el == El::Index => {
                         why = Some(format!("cannot move out of type `{}`, a non-copy array", g.tyname(up)))
@@ -908,14 +908,14 @@ impl Maker<'_, '_> {
             El::Deref => format!("*{}", up()),
             El::Over => up(),
             // `a.b` where `*a` has the field
-            El::Field(_) | El::Index | El::At(_) | El::Rest(_) | El::Tail(_)
+            El::Field(_) | El::Index | El::At(..) | El::Rest(_) | El::Tail(_)
                 if self.nodes[x.par as usize].el == El::Deref
                     && self.nodes[self.nodes[x.par as usize].par as usize].el != El::Temp =>
             {
                 let whole = self.piece(x);
                 format!("{}{whole}", self.name_of(self.nodes[x.par as usize].par))
             }
-            El::Field(_) | El::Index | El::At(_) | El::Rest(_) | El::Tail(_) => format!("{}{}", up(), self.piece(x)),
+            El::Field(_) | El::Index | El::At(..) | El::Rest(_) | El::Tail(_) => format!("{}{}", up(), self.piece(x)),
         }
     }
     /// How one element is written behind what it is in.

@@ -281,7 +281,9 @@ const PATHS: [(&str, &str); 9] = [
     ("default", "Default"),
     (
         "ops",
-        "Add Sub Mul Div Rem Neg Not Deref DerefMut Index IndexMut AddAssign SubAssign MulAssign Fn FnMut FnOnce Drop",
+        "Add Sub Mul Div Rem Neg Not Deref DerefMut Index IndexMut AddAssign SubAssign MulAssign \
+         DivAssign RemAssign Shl Shr BitAnd BitOr BitXor ShlAssign ShrAssign BitAndAssign BitOrAssign BitXorAssign \
+         Fn FnMut FnOnce Drop",
     ),
     ("iter", "Iterator IntoIterator DoubleEndedIterator ExactSizeIterator Extend FromIterator Sum"),
     ("convert", "From Into TryFrom TryInto AsRef AsMut"),
@@ -321,6 +323,18 @@ fn restricted(g: &G, tok: u32, unmet: &Unmet) -> Option<Remark> {
     let first = format!("consider restricting type parameter `{name}` with trait `{of}`");
     let (edit, is_first) = with_bound(g, tok, &name, &bound)?;
     Some(help(if is_first { first } else { further }, edit))
+}
+
+/// A bound for the type parameter `name` with the trait of an operator, of whose operands both are of this type.
+pub fn restricted_operand(g: &G, tok: u32, tr: u32, name: &str) -> Option<Remark> {
+    let gives_same = !matches!(g.name(g.traits[tr as usize].name), "PartialEq" | "PartialOrd")
+        && !g.name(g.traits[tr as usize].name).ends_with("Assign");
+    let args = if gives_same {
+        vec![format!("Output = {name}")]
+    } else {
+        vec![]
+    };
+    restricted(g, tok, &Unmet { tr, me: NONE, name: name.into(), args, asked: tr, is_formatted: false })
 }
 
 /// `T: 'static`

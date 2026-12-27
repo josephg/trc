@@ -1,5 +1,5 @@
 extern "C" {
-    fn a() -> i32
-    pub fn b(); //~ ERROR
+    fn a() -> i32 //~ ERROR
+    pub fn b();
 }
 fn main() {}

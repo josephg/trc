@@ -1448,9 +1448,9 @@ impl Fx<'_> {
         self.leave(m);
         (self.d.ext, self.d.under, self.d.extm) = (false, false, false);
     }
-    /// An operator follows, so what its left operand borrows does not live on after all. Never true.
+    /// An operator follows, so what its left operand borrows does not live on after all.
     #[inline(never)]
-    pub(super) fn unextend(&mut self, m: usize) -> bool {
+    pub(super) fn unextend(&mut self, m: usize) {
         let lim = self.d.lim;
         if m as u32 >= lim {
             for s in self.d.sch.from(m) {
@@ -1459,7 +1459,6 @@ impl Fx<'_> {
                 }
             }
         }
-        false
     }
     /// `return e`, where building the result would overwrite something an exit has to drop first.
     pub(super) fn ret_first(&mut self, e: E) {

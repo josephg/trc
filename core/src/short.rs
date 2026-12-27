@@ -121,12 +121,12 @@ impl Maker<'_, '_> {
                     Way::Lend
                 }
             }
-            K::Set => Way::Set,
+            K::Set => self.set_way(n),
             K::Change => {
                 self.touch(s, at, n, Way::Set);
                 Way::Read
             }
-            K::Give | K::Lend | K::Call | K::Told | K::Item | K::Bind => {
+            K::Give | K::Lend | K::Call | K::Told | K::Item | K::Bind | K::Guard | K::GuardEnd => {
                 if !self.flows(l, i, k, s) {
                     return false;
                 }
@@ -178,7 +178,7 @@ impl Maker<'_, '_> {
             n,
             if !over {
                 way
-            } else if matches!(way, Way::Lend | Way::Hold | Way::Set) {
+            } else if matches!(way, Way::Lend | Way::Hold | Way::Set | Way::Replace) {
                 Way::Lend
             } else {
                 Way::Share

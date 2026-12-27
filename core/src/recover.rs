@@ -45,6 +45,8 @@ struct Left<'g> {
     parts: Vec<Part>,
     /// Are the tokens of the program not in place now?
     out: bool,
+    /// Of parts whose type is known all the same: the part, the token that stands for it, and the type.
+    typed: Vec<(Part, u32, Ty)>,
     /// The tokens there now or before, whichever are not in the program.
     tokens: Vec<(u32, u32)>,
     /// Names of variables without a type, and where they are these: from the pattern to the end of the block.
@@ -67,6 +69,7 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
         g,
         out: false,
         parts: vec![],
+        typed: vec![],
         tokens: vec![],
         open: vec![],
         untyped: vec![],
@@ -81,6 +84,7 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
     for round in 0..rounds {
         let mut fx = Fx::new(g);
         fx.telling = true;
+        fx.given_types = left.typed.iter().map(|x| (x.1, x.2)).collect();
         // The borrow checker has nothing to say beside other errors.
         let read = guard(|| {
             crate::typenames::telling(|| {
@@ -99,20 +103,52 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
         if e.tok == 0 {
             e.tok = fx.lost(f);
         }
+        let annotated = if e.msg == "type annotations needed" {
+            guard(|| fx.annotate(e.clone())).ok()
+        } else {
+            None
+        };
         g.blame(&mut e);
         if left.parts.is_empty() {
             if (e.tok, e.code()) != (first.tok, first.code()) && e.msg != first.msg {
                 break;
             }
         }
+        if let Some(better) = annotated {
+            e = better;
+            g.blame(&mut e);
+        }
+        // What stands for a part begins elsewhere than that.
+        let again = left.typed.iter().position(|x| (x.0.from..x.0.to).contains(&e.tok));
+        if let Some(i) = again {
+            e.tok = left.typed[i].0.from;
+            e.spot = e.tok;
+        }
         if stage(&e) == 3 {
-            found.push(e);
-            found.extend(fx.others.drain(..).map(|mut e| {
-                g.blame(&mut e);
-                e
-            }));
-            one_of_each_value(g, &mut found);
-            break;
+            // What is assigned to is looked at before the end, and there may be more errors behind it.
+            let of_places = ["E0384", "E0594", "E0596"].iter().any(|code| e.has_code(code));
+            let is_early = of_places && fx.p < body + (g.tok(body) >> 6);
+            // Without all the parts what is said at the end may not be true.
+            let by_type = e.msg.contains(" data in dereference of ")
+                || e.msg.contains(" data in an index of ")
+                || e.msg.contains(" data in an `");
+            if is_early || by_type || left.parts.is_empty() {
+                found.push(e.clone());
+                found.extend(fx.others.drain(..).map(|mut e| {
+                    g.blame(&mut e);
+                    e
+                }));
+            }
+            let Some(part) = left.next(body, e.tok).filter(|_| is_early || by_type) else {
+                break;
+            };
+            left.leave_out(part, None);
+            left.swap();
+            continue;
+        }
+        if let Some(value) = value_of_closure(g, &e) {
+            e.tok = value;
+            e.spot = value;
         }
         // Without that `..` the elements would be too few.
         let second_rest = e.msg.starts_with("`..` can only be used once per");
@@ -133,15 +169,32 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
         let same = |x: &CompileError| {
             x.msg == e.msg && x.has_code("E0277") && part.is_some_and(|part| (part.from..part.to).contains(&x.tok))
         };
+        let others: Vec<CompileError> = fx
+            .others
+            .drain(..)
+            .map(|mut e| {
+                g.blame(&mut e);
+                e
+            })
+            .collect();
+        let result = known_result(&mut fx, &e, part);
         if !left.follows(&e, part) && !found.iter().any(same) {
             found.push(e);
         }
+        found.extend(others.into_iter().filter(|e| !left.follows(e, part)));
         left.unknown_told |= unknown;
+        // The known type of that does not fit where it stands, so now it fits everywhere.
+        if let Some(i) = again {
+            let (part, ..) = left.typed.swap_remove(i);
+            left.open.extend(names_without_type(g, part));
+            left.swap();
+            continue;
+        }
         let Some(part) = part else { break };
         if mismatch && at == part.from {
             left.no_type(match_of_arm(g, part.from));
         }
-        left.leave_out(part);
+        left.leave_out(part, result);
         left.swap();
         if round + 1 == rounds {
             eprintln!("note: errors behind the {}th of this body are not looked for\n", found.len());
@@ -151,14 +204,21 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
     if found.is_empty() {
         return vec![first];
     }
+    if found.iter().all(|e| stage(e) == 3) {
+        one_of_each_value(g, &mut found);
+    }
     one_of_each_call(g, &mut found);
     one_of_each_block(g, &mut found);
     no_field_beside_missing(g, &mut found);
     no_operand_of_wrong_operator(g, &mut found);
     // An open type may follow from any other error, and rustc tells of one in a body.
-    let open = |e: &CompileError| e.msg.starts_with("type annotations needed");
+    let open = |e: &CompileError| e.msg.starts_with("type annotations needed") || e.has_code("E0790");
+    let of_places = found.iter().any(|e| stage(e) == 3);
     if found.iter().all(open) {
         found.truncate(1);
+    } else if of_places && found.iter().all(|e| open(e) || stage(e) == 3) {
+        // What was left out may have told that type.
+        found.retain(|e| !open(e));
     } else if found.iter().any(|e| !open(e) && stage(e) < 3) {
         found.retain(|e| !open(e));
     }
@@ -484,7 +544,8 @@ impl Left<'_> {
             return false;
         }
         // It is about the tokens that stand there instead.
-        if self.parts.iter().any(|x| (x.from + 1..x.to).contains(&e.tok)) {
+        let is_typed = |x: &Part| self.typed.iter().any(|typed| typed.0 == *x);
+        if self.parts.iter().any(|x| (x.from + 1..x.to).contains(&e.tok) && !is_typed(x)) {
             return true;
         }
         // A block stands for the value of a `let` with an `else`.
@@ -506,7 +567,9 @@ impl Left<'_> {
         if unknown(&e.msg) || unknown(label) || is_signature || told {
             return true;
         }
-        if syntax || names_never(&e.msg) || names_never(label) || e.msg.contains("`~`") {
+        // "cannot apply unary operator `!`" names no type.
+        let is_of_sign = e.has_code("E0600") && !e.msg.ends_with("type `!`");
+        if syntax || !is_of_sign && names_never(&e.msg) || names_never(label) || e.msg.contains("`~`") {
             return true;
         }
         if words(&e.msg).into_iter().any(said) {
@@ -574,7 +637,8 @@ impl Left<'_> {
         let ends = |q: &u32| matches!(g.tok(*q) & 63, k::LC | k::SEMI) || g.tok(*q) == kw(s::ELSE);
         (value, flat(g, value, block_end(g, value)).find(ends).unwrap_or(value + 1))
     }
-    fn leave_out(&mut self, part: Part) {
+    /// `ty`: the type that it has all the same, if that is known.
+    fn leave_out(&mut self, part: Part, ty: Option<Ty>) {
         let g = self.g;
         let Part { from, to, kind } = part;
         let mut put = |at: u32, token: u32| {
@@ -619,8 +683,30 @@ impl Left<'_> {
             }
         }
         self.parts.push(part);
-        self.open.extend(names_without_type(g, part));
+        match ty {
+            Some(ty) => self.typed.push((part, if to - from <= 2 { to - 1 } else { to - 2 }, ty)),
+            None => self.open.extend(names_without_type(g, part)),
+        }
     }
+}
+
+/// The type of `part`, a call or `S { .. }`, that it has whatever its arguments or fields are: error `e` is about
+/// these.
+fn known_result(fx: &mut Fx, e: &CompileError, part: Option<Part>) -> Option<Ty> {
+    const INSIDE: [&str; 9] = ["E0026", "E0057", "E0061", "E0063", "E0133", "E0277", "E0451", "E0560", "E0062"];
+    let part = part.filter(|part| part.kind == Kind::Expression)?;
+    if !INSIDE.iter().any(|code| e.has_code(code)) {
+        return None;
+    }
+    let g = fx.g;
+    let close = part.to - 1;
+    let ty = fx.results.iter().rev().find(|x| x.0 == close)?.1;
+    if crate::spans::primary_start(g, open_of(g, close)) != part.from {
+        return None;
+    }
+    let ty = guard(|| fx.norm(ty, true)).ok()?;
+    // Types of one reading mean nothing in the next.
+    (ty & LOCAL == 0 && ty != t::NEVER && !g.hasc(ty)).then_some(ty)
 }
 
 /// The first token of the `match` and that behind it, if the value of an arm begins at `q`.
@@ -934,8 +1020,26 @@ fn closure_body(g: &G, from: u32, to: u32) -> Option<(u32, u32)> {
     (start != from && g.tok(start) != k::ARROW).then_some((start, to))
 }
 
+/// If `e` says of a closure that it gives another type than wanted: where the value is that it gives.
+fn value_of_closure(g: &G, e: &CompileError) -> Option<u32> {
+    if !e.has_code("E0308") || e.msg != "mismatched types" || e.at.is_some() || e.tok == 0 || e.tok >= crate::X0 {
+        return None;
+    }
+    let label = &e.more.as_ref()?.label;
+    if ["closure", "fn(", "fn pointer", "fn item"]
+        .iter()
+        .any(|word| label.contains(word))
+        || !label.starts_with("expected ")
+    {
+        return None;
+    }
+    let end = guard(|| g.skip_expr(e.tok)).ok()?;
+    let (start, _) = closure_body(g, e.tok, end)?;
+    Some(crate::spans::innermost_tail(g, start))
+}
+
 /// Behind the parameters of a closure that begins at `from`; `from` itself if there is none.
-fn behind_parameters(g: &G, from: u32, to: u32) -> u32 {
+pub fn behind_parameters(g: &G, from: u32, to: u32) -> u32 {
     let before = |q: &u32| [s::MOVE, s::STATIC, s::ASYNC].iter().any(|word| g.tok(*q) == kw(*word));
     let start = (from..to).find(|q| !before(q)).unwrap_or(to);
     match g.tok(start) {
@@ -983,7 +1087,7 @@ pub fn list(g: &G, from: u32, to: u32) -> Vec<u32> {
 }
 
 /// The comma that ends the expression at `from`, or `close`. Those between the parameters of a closure do not count.
-fn part_end(g: &G, from: u32, close: u32) -> u32 {
+pub fn part_end(g: &G, from: u32, close: u32) -> u32 {
     let start = behind_parameters(g, from, close);
     of_expression(g, start, close).find(|q| g.tok(*q) == k::COMMA).unwrap_or(close)
 }

@@ -21,7 +21,9 @@ pub(super) enum Way {
     /// It is borrowed for a change; `Hold`: that begins later, with the call for which it is.
     Lend,
     Hold,
+    /// `Replace`: what was there is dropped first.
     Set,
+    Replace,
     Move,
     /// It is at its end; `Drop`: and is dropped then.
     Dead,
@@ -31,7 +33,7 @@ impl Way {
     pub(super) fn depth(self) -> Depth {
         match self {
             Way::Set | Way::Peek | Way::Dead => Depth::Shallow,
-            Way::Drop => Depth::Drop,
+            Way::Drop | Way::Replace => Depth::Drop,
             _ => Depth::Deep,
         }
     }
@@ -161,9 +163,15 @@ impl Look {
     /// Something in the variable `root` is named by event `at`.
     #[inline]
     fn see(&mut self, root: u32, at: u32) {
-        let r = root as usize;
-        self.first[r] = self.first[r].min(at);
-        self.last[r] = at;
+        self.begins(root, at);
+        self.last[root as usize] = at;
+    }
+    /// The variable `root` is there from event `at` on: what a loop behind that puts in it is there the next time
+    /// round.
+    #[inline]
+    fn begins(&mut self, root: u32, at: u32) {
+        let first = &mut self.first[root as usize];
+        *first = at.min(*first);
     }
     fn add(&mut self, at: u32, root: u32, of: u32, way: Way, by: u32) {
         let (root, i) = (root as usize, self.accesses.len() as u32);
@@ -264,9 +272,19 @@ impl Maker<'_, '_> {
                     .adt(t)
                     .is_some_and(|a| a.is_enum() && a.nvariants == 1 && a.der & crate::attr::OPEN == 0))
     }
+    /// Does the end of what is at `n` run a destructor for certain? One that a type parameter may have reaches no place
+    /// that has a name here, so it does not matter.
     fn drops(&self, n: u32) -> bool {
         let t = self.ty(n);
-        self.about(t) & OPEN == 0 && self.g.drops_now(t)
+        t != NONE && self.g.drops_now(t)
+    }
+    /// How the place `n` gets a new value: in one that has a destructor the old one goes first.
+    pub(super) fn set_way(&self, n: u32) -> Way {
+        if self.drops(n) {
+            Way::Replace
+        } else {
+            Way::Set
+        }
     }
     /// Does the end of the variable `n` use lifetimes in its type?
     pub(super) fn drop_uses(&mut self, n: u32) -> bool {
@@ -287,7 +305,7 @@ impl Maker<'_, '_> {
             Do::Ref => Way::Share,
             Do::Mut if x.two => Way::Hold,
             Do::Mut => Way::Lend,
-            Do::Set => Way::Set,
+            Do::Set => self.set_way(x.node),
             Do::Move => Way::Move,
             Do::Dead => {
                 if self.drops(x.node) {
@@ -303,6 +321,9 @@ impl Maker<'_, '_> {
     /// Can it be that something conflicts with a borrow while that is in use? If not, there is nothing more to do.
     /// Without a graph the trail itself is looked at. `Look::danger` then says which borrows.
     pub fn risky(&mut self, gr: Option<&Graph>) -> bool {
+        if self.g.full {
+            return self.all_risky();
+        }
         let l = std::mem::take(&mut self.fx.tl.l);
         let mut k = self.w.look.take().unwrap_or_default();
         k.danger.clear();
@@ -337,6 +358,19 @@ impl Maker<'_, '_> {
         self.w.look = Some(k);
         self.fx.tl.l = l;
         r
+    }
+    /// Each borrow is looked at.
+    #[cold]
+    fn all_risky(&mut self) -> bool {
+        let mut k = self.w.look.take().unwrap_or_default();
+        k.cause.clear();
+        k.danger.clear();
+        let l = self.fx.tl.l.iter().zip(0..);
+        k.danger
+            .extend(l.filter(|(e, _)| matches!(e.k, K::Lend | K::Bind | K::ClosureEnd)).map(|x| x.1));
+        self.w.look = Some(k);
+        self.short = false;
+        true
     }
     /// Is `n` behind an own `Deref` or `Index` that this pattern has called for already? That is `met`.
     pub(super) fn met(&self, met: &mut u32, mut n: u32) -> bool {
@@ -387,7 +421,7 @@ impl Maker<'_, '_> {
                 let (n, over) = me.needed(n);
                 let way = if !over {
                     way
-                } else if matches!(way, Way::Lend | Way::Hold | Way::Set) {
+                } else if matches!(way, Way::Lend | Way::Hold | Way::Set | Way::Replace) {
                     Way::Lend
                 } else {
                     Way::Share
@@ -408,7 +442,10 @@ impl Maker<'_, '_> {
                 }
                 K::Ref => act(self, e.node, Way::Share),
                 K::Mut => act(self, e.node, if e.x != 0 { Way::Hold } else { Way::Lend }),
-                K::Set => act(self, e.node, Way::Set),
+                K::Set => {
+                    let way = self.set_way(e.node);
+                    act(self, e.node, way)
+                }
                 K::Change => {
                     act(self, e.node, Way::Read);
                     act(self, e.node, Way::Set);
@@ -433,7 +470,7 @@ impl Maker<'_, '_> {
                 K::Dead => f(self, i, Step::Dead(e.node, e.ty, e.x != 0)),
                 K::Loop => f(self, i, Step::Loop),
                 K::Back => f(self, i, Step::Back),
-                K::Give | K::Lend | K::Call | K::Told | K::Item => f(self, i, Step::Event(e)),
+                K::Give | K::Lend | K::Call | K::Told | K::Item | K::Guard | K::GuardEnd => f(self, i, Step::Event(e)),
                 _ => {}
             }
         }
@@ -458,6 +495,14 @@ impl Maker<'_, '_> {
                 f(e.node)
             }
             K::ClosureEnd | K::Told => f(e.node),
+            K::Guard | K::GuardEnd => {
+                for (to, of) in &self.fx.tl.holds[e.node as usize] {
+                    if e.k == K::Guard {
+                        f(*of);
+                    }
+                    f(*to);
+                }
+            }
             K::Call => {
                 let c = &self.fx.tl.calls[e.node as usize];
                 for n in &self.fx.tl.args[c.args.0 as usize..c.args.1 as usize] {
@@ -693,19 +738,22 @@ impl Maker<'_, '_> {
                         self.replaced(k, e.node);
                     }
                 }
+                K::Let | K::Unset => k.begins(e.node, i),
                 K::Test => {
                     if !self.nothing_read(e.node) {
                         k.see(self.root(e.node), i)
                     }
                 }
-                K::Give | K::Lend | K::Call | K::Told | K::Item | K::Bind => self.names(e, &mut |n| {
-                    if n != NONE {
-                        let r = self.root(n);
-                        k.see(r, i);
-                        k.events.push((i, k.of_root[r as usize]));
-                        k.of_root[r as usize] = k.events.len() as u32 - 1;
-                    }
-                }),
+                K::Give | K::Lend | K::Call | K::Told | K::Item | K::Bind | K::Guard | K::GuardEnd => {
+                    self.names(e, &mut |n| {
+                        if n != NONE {
+                            let r = self.root(n);
+                            k.see(r, i);
+                            k.events.push((i, k.of_root[r as usize]));
+                            k.of_root[r as usize] = k.events.len() as u32 - 1;
+                        }
+                    })
+                }
                 _ => {}
             }
         }
@@ -847,9 +895,12 @@ impl Maker<'_, '_> {
         k.caught.clear();
         k.out.clear();
         if let Some(gr) = gr {
-            for x in &gr.sts {
+            for (i, x) in gr.sts.iter().enumerate() {
                 if x.clo {
                     k.caught.push(x.node);
+                }
+                if matches!(x.what, Do::Let | Do::Live) && k.up[self.root(x.node) as usize] != NONE {
+                    k.begins(self.root(x.node), i as u32 + 1);
                 }
                 if x.what == Do::Note {
                     self.links(k, &l[x.node as usize]);
@@ -867,7 +918,7 @@ impl Maker<'_, '_> {
                     }
                     Step::Access(n, way) => {
                         k.see(me.root(n), i);
-                        if matches!(way, Way::Set) {
+                        if matches!(way, Way::Set | Way::Replace) {
                             me.replaced(k, n);
                         }
                     }
@@ -887,6 +938,10 @@ impl Maker<'_, '_> {
                     self.replaced(k, e.node);
                     continue;
                 }
+                if matches!(e.k, K::Let | K::Unset) {
+                    k.begins(e.node, i);
+                    continue;
+                }
                 let mut see = |n: u32| {
                     if n != NONE {
                         k.see(self.root(n), i)
@@ -899,7 +954,7 @@ impl Maker<'_, '_> {
                             see(e.node)
                         }
                     }
-                    K::Give | K::Lend | K::Call | K::Told | K::Item | K::Bind => {
+                    K::Give | K::Lend | K::Call | K::Told | K::Item | K::Bind | K::Guard | K::GuardEnd => {
                         self.names(e, &mut see);
                         self.links(k, e);
                     }
@@ -1079,12 +1134,23 @@ impl Maker<'_, '_> {
                     } else {
                         k.both(one, r);
                     }
-                    if e.k == K::Call && *forever.get_or_insert_with(|| f == NONE || said || self.asks_ever(f)) {
+                    if e.k == K::Call
+                        && *forever.get_or_insert_with(|| {
+                            f == NONE || said || self.asks_ever(f) || self.fx.by_named_bound(f as usize)
+                        })
+                    {
                         k.out.extend([r, self.outer(n)]);
                     }
                 }
             }
-            K::Set | K::Use => {}
+            K::Set | K::Use | K::GuardEnd => {}
+            // These pointers are no loans of their own: see `Maker::hold`.
+            K::Guard => {
+                for i in 0..self.fx.tl.holds[e.node as usize].len() {
+                    let (node, ty) = self.fx.tl.holds[e.node as usize][i];
+                    self.links(k, &Ev { k: K::Lend, x: 0, tk: e.tk, node, ty });
+                }
+            }
             K::Told => {
                 if self.living(e.node) {
                     k.out.extend([self.root(e.node), self.outer(e.node)]);
@@ -1233,9 +1299,9 @@ impl Maker<'_, '_> {
                     end = end.max(l.1);
                 }
             }
-            // In one block the last variable goes first.
+            // In one block the last variable goes first. A drop of what is lent itself is too late as well.
             let of = self.root(b.of);
-            let after = dropped.0 == b.dead && dropped.1 < of;
+            let after = dropped.0 == b.dead && dropped.1 <= of;
             if b.own && (end > b.dead || after) {
                 k.danger.push(b.at);
                 k.cause.push((b.dead, end));
@@ -1313,11 +1379,13 @@ impl Maker<'_, '_> {
     fn apart(&self, p: u32, q: u32) -> Option<bool> {
         let (x, y) = (&self.nodes[p as usize], &self.nodes[q as usize]);
         let range = |e: El| match e {
-            El::At(i) if i & 1 == 0 => Some((i / 2, i / 2 + 1)),
+            El::At(i, _) if i & 1 == 0 => Some((i / 2, i / 2 + 1)),
             El::Rest(i) => Some(self.fx.tl.ranges[i as usize]),
             _ => None,
         };
         match (x.el, y.el) {
+            // The same step from what may be the same element.
+            (El::Field(f), El::Field(g)) if f == g => None,
             (El::Field(f), El::Field(_)) => {
                 let up = self.ty(x.par);
                 Some(
@@ -1327,14 +1395,15 @@ impl Maker<'_, '_> {
                         && self.g.adt(up).is_some_and(|a| a.repr & crate::attr::UNION != 0)),
                 )
             }
-            // By the start and by the end: two parts of one pattern.
-            (El::At(i), El::At(j)) => (i != j).then_some(true),
+            // By the start and by the end they may be the same one, unless there are too many between them.
+            (El::At(i, n), El::At(j, m)) if (i ^ j) & 1 != 0 => (i / 2 + j / 2 < n.max(m)).then_some(true),
+            (El::At(i, _), El::At(j, _)) => (i != j).then_some(true),
             (El::Tail(_), El::Tail(_)) => None,
-            (El::Tail(r), El::At(i)) | (El::At(i), El::Tail(r)) => {
+            (El::Tail(r), El::At(i, _)) | (El::At(i, _), El::Tail(r)) => {
                 let (from, end) = self.fx.tl.ranges[r as usize];
                 (if i & 1 == 0 { i / 2 < from } else { i / 2 <= end }).then_some(true)
             }
-            (El::At(_) | El::Rest(_), El::At(_) | El::Rest(_)) => {
+            (El::At(..) | El::Rest(_), El::At(..) | El::Rest(_)) => {
                 let (Some(a), Some(b)) = (range(x.el), range(y.el)) else {
                     return Some(true);
                 };

@@ -3,6 +3,9 @@
 use super::{trail::*, *};
 use crate::util::Buckets;
 
+type HashMap<K, V> = std::collections::HashMap<K, V, crate::glob::Bh>;
+type HashSet<K> = std::collections::HashSet<K, crate::glob::Bh>;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Do {
     Copy,
@@ -119,6 +122,14 @@ struct Frame {
     /// What the first arm of a `match` tests was looked at before the ways part, once for all arms.
     looked: Option<u32>,
 }
+/// What nobody may change while a guard is read.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Held {
+    /// The arms look at the place, or it is a pointer on the way there: rustc's shallow fake borrow.
+    Looked,
+    /// The arm binds its value, or an own `Deref` was called on it to look at it.
+    Lent,
+}
 /// A condition was read up to the event `at`: the blocks from which it goes on if it holds, and if not.
 #[derive(Default)]
 struct Cond {
@@ -175,10 +186,16 @@ pub struct Work {
     bound: Vec<u32>,
     /// The places that it has looked at last.
     tested: Vec<u32>,
-    /// What the first arm of the `match` that begins now tests, and where.
-    opening: Option<(u32, u32)>,
+    /// What the pattern tests that begins behind this event, and where.
+    opening: Vec<(u32, u32)>,
     /// What the pattern of an arm has bound while its guard is read.
     pub guard: Vec<u32>,
+    /// Around the event: per guard how many closures it is in, what else it must leave alone, from where in `held` on,
+    /// and of which `match` it is.
+    guards: Vec<(usize, usize, u32)>,
+    held: Vec<(u32, Held)>,
+    /// What the guards of a `match` must leave alone as its arms look at it.
+    looked: HashMap<u32, Vec<(u32, Held)>>,
     pub done: Vec<Graph>,
     pub flow: Flows,
     pub look: Option<Box<loans::Look>>,
@@ -267,6 +284,9 @@ impl<'a, 'g> Maker<'a, 'g> {
             inner: None,
         };
         m.types();
+        if !m.fx.tl.holds.is_empty() {
+            m.fill_holds();
+        }
         m.notes = m.fx.tl.clos != 0;
         m
     }
@@ -283,14 +303,17 @@ impl<'a, 'g> Maker<'a, 'g> {
             }
         }
         for (i, e) in l.iter().enumerate() {
-            if e.k == K::Match && self.notes {
-                self.w.opening = l[i + 1..]
-                    .iter()
-                    .find(|e| !matches!(e.k, K::Alts | K::Alt))
-                    .filter(|e| e.k == K::Test)
-                    .map(|e| (e.tk, e.node));
+            if self.notes && matches!(e.k, K::Match | K::Arm | K::Fails | K::Scrut) {
+                let pattern =
+                    |e: &&Ev| matches!(e.k, K::Test | K::Bind | K::Alts | K::Alt | K::AltEnd | K::Told | K::Nothing);
+                self.w.opening.clear();
+                let tests = l[i + 1..].iter().take_while(pattern).filter(|e| e.k == K::Test);
+                self.w.opening.extend(tests.map(|e| (e.tk, e.node)));
             }
             self.event(i as u32, *e);
+            if e.k == K::Guard {
+                self.hold(&l, i as u32, e.ty);
+            }
         }
         self.leaves(l.last().map_or(0, |e| e.tk), 0, 0, true);
         self.close();
@@ -358,7 +381,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             };
             self.nodes[i].way =
                 way | if of & calm::LIVES != 0 { LIVING } else { 0 } | if of & calm::OPEN != 0 { OPENS } else { 0 };
-            self.parts |= matches!(x.el, El::At(_) | El::Rest(_));
+            self.parts |= matches!(x.el, El::At(..) | El::Rest(_));
         }
         for n in &self.fx.tl.brief {
             self.nodes[*n as usize].way |= PASSING;
@@ -385,7 +408,7 @@ impl<'a, 'g> Maker<'a, 'g> {
                     })
                     & if a.drop != 0 { !MINE } else { !0 };
             }
-            El::At(_) | El::Rest(_) | El::Tail(_) => !inside && matches!(self.g.tys[up as usize], Tk::Array(..)),
+            El::At(..) | El::Rest(_) | El::Tail(_) => !inside && matches!(self.g.tys[up as usize], Tk::Array(..)),
             _ => false,
         };
         (if owned { was } else { was & !MINE }) & if x.el == El::Deref { !UNION } else { !0 }
@@ -414,7 +437,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             return NONE;
         }
         match (x.el, self.g.tys[up as usize]) {
-            (El::Index | El::At(_), Tk::Array(t, _) | Tk::Slice(t)) => t,
+            (El::Index | El::At(..), Tk::Array(t, _) | Tk::Slice(t)) => t,
             (El::Tail(_), _) => up,
             (El::Rest(i), Tk::Array(t, _)) => {
                 let (a, b) = self.fx.tl.ranges[i as usize];
@@ -636,19 +659,190 @@ impl<'a, 'g> Maker<'a, 'g> {
         if self.parts {
             self.elements(tk, n);
         }
-        if !self.nodes[n as usize].over {
-            return self.push(tk, what, n);
+        let (what, n) = if !self.nodes[n as usize].over {
+            (what, n)
+        } else {
+            let (base, read) = self.lent(n);
+            let changes = matches!(what, Do::Mut | Do::Set) && !read;
+            (if changes { Do::Mut } else { Do::Ref }, base)
+        };
+        self.against_guard(tk, what, n);
+        self.push(tk, what, n);
+    }
+    /// What the patterns of each `match` with a guard look at: all of its arms, not only those before a guard. Once for
+    /// all, as a `match` may have thousands of guards.
+    fn looked_at(&self, l: &[Ev]) -> HashMap<u32, Vec<u32>> {
+        let mut r: HashMap<u32, Vec<u32>> = HashMap::default();
+        for e in l.iter().filter(|e| e.k == K::Guard) {
+            r.entry(e.ty).or_default();
         }
-        let (base, read) = self.lent(n);
-        self.push(
-            tk,
-            if matches!(what, Do::Mut | Do::Set) && !read {
-                Do::Mut
-            } else {
-                Do::Ref
-            },
-            base,
-        );
+        let mut seen = HashSet::default();
+        for h in &self.fx.tl.heads {
+            let Some(of) = r.get_mut(&h.0) else { continue };
+            for e in &l[h.1 as usize..h.2 as usize] {
+                if e.k == K::Test
+                    && (!self.nothing_read(e.node) || self.pointer_before(e.node))
+                    && seen.insert((h.0, e.node))
+                {
+                    of.push(e.node);
+                }
+            }
+        }
+        r
+    }
+    /// What the arm of the guard at event `at`, of the `match` that is event `of`, binds by value.
+    fn bound_by_arm(&self, l: &[Ev], of: u32, at: u32) -> Vec<u32> {
+        // They are in the order of their ends, and its own pattern is right before it.
+        let heads = &self.fx.tl.heads;
+        let before = &heads[..heads.partition_point(|h| h.2 <= at)];
+        let own = before.iter().rev().find(|h| h.0 == of);
+        let events = own.map_or(&[][..], |h| &l[h.1 as usize..h.2 as usize]);
+        let bound = events.iter().filter(|e| e.k == K::Bind && e.x & !OF_PARAM == 0);
+        bound.map(|e| e.ty).collect()
+    }
+    /// The guard with the pointers `n` of `Trail::holds` begins or succeeds.
+    fn note_hold(&mut self, tk: u32, i: u32, n: u32) {
+        if self.notes && !self.fx.tl.holds[n as usize].is_empty() {
+            self.push(tk, Do::Note, i);
+        }
+    }
+    fn pointer_before(&self, n: u32) -> bool {
+        self.nodes[n as usize].el == El::Deref
+    }
+    /// The guard at event `at` of `l` begins: what it must leave alone. The arms before and after it look at the same
+    /// places, so what it changes would make them wrong.
+    fn hold(&mut self, l: &[Ev], at: u32, of: u32) {
+        self.w.guards.push((self.w.outs.len(), self.w.held.len(), of));
+        for n in self.bound_by_arm(l, of, at) {
+            let mut r = std::mem::take(&mut self.w.held);
+            self.held_for(n, Held::Lent, &mut r);
+            self.w.held = r;
+        }
+    }
+    /// The place `n` and the pointers on the way there.
+    fn held_for(&self, n: u32, how: Held, to: &mut Vec<(u32, Held)>) {
+        if self.nodes[n as usize].over {
+            return to.push((self.lent(n).0, Held::Lent));
+        }
+        to.push((n, how));
+        let mut i = n;
+        while self.nodes[i as usize].par != NONE {
+            let x = &self.nodes[i as usize];
+            if x.el == El::Deref {
+                to.push((x.par, Held::Looked));
+            }
+            i = x.par;
+        }
+    }
+    /// While a guard is read there are pointers to all that the arms look at and to what the arm binds by value, as in
+    /// rustc: what the matched value borrows is lent until it succeeds.
+    fn fill_holds(&mut self) {
+        let l = std::mem::take(&mut self.fx.tl.l);
+        let mut looked = self.looked_at(&l);
+        let mut shared = HashMap::<u32, Vec<(u32, u32)>>::default();
+        self.w.looked.clear();
+        for (of, l) in &looked {
+            let mut r = vec![];
+            l.iter().for_each(|n| self.held_for(*n, Held::Looked, &mut r));
+            let mut seen = HashSet::default();
+            r.retain(|x| seen.insert(*x));
+            self.w.looked.insert(*of, r);
+        }
+        let mut own = vec![0];
+        for (at, e) in l.iter().enumerate() {
+            match e.k {
+                K::Closure => own.push(e.node),
+                K::ClosureEnd => {
+                    own.pop();
+                }
+                _ => {}
+            }
+            if e.k != K::Guard {
+                continue;
+            }
+            let own = own.last().copied().unwrap_or(0);
+            // Those to what all arms look at are the same for each guard.
+            let mut r = match looked.remove(&e.ty) {
+                Some(l) => {
+                    let r = self.pointers_to(l, own);
+                    shared.insert(e.ty, r.clone());
+                    r
+                }
+                None => shared[&e.ty].clone(),
+            };
+            let bound = self.bound_by_arm(&l, e.ty, at as u32);
+            r.extend(self.pointers_to(bound, own));
+            self.fx.tl.holds[e.node as usize] = r;
+        }
+        self.fx.tl.l = l;
+    }
+    /// New pointers to those of the places `l` for which it matters, in the closure `own`: each with its place.
+    fn pointers_to(&mut self, l: Vec<u32>, own: u32) -> Vec<(u32, u32)> {
+        let mut r = vec![];
+        for n in l {
+            let ty = self.ty(n);
+            if ty == NONE || !(self.behind_pointer(n) || self.living(n)) {
+                continue;
+            }
+            let ty = self.fx.ptr_to(ty, REF);
+            let i = self.nodes.len() as u32;
+            self.nodes.push(Place {
+                par: NONE,
+                el: El::Temp,
+                ty,
+                root: i,
+                child: NONE,
+                next: NONE,
+                own,
+                over: false,
+                lent: false,
+                way: MINE | LIVING,
+            });
+            r.push((i, n));
+        }
+        r
+    }
+    /// Does the way to `n` lead through a reference?
+    fn behind_pointer(&self, mut n: u32) -> bool {
+        while self.nodes[n as usize].par != NONE {
+            if self.nodes[n as usize].el == El::Deref && self.pointer(self.ty(self.nodes[n as usize].par)) {
+                return true;
+            }
+            n = self.nodes[n as usize].par;
+        }
+        false
+    }
+    /// Is something done to the place `n` that the guard around it must not do?
+    fn against_guard(&mut self, tk: u32, what: Do, n: u32) {
+        // What a closure does counts where it is made.
+        let closures = self.w.outs.len();
+        let Some(first) = self.w.guards.iter().position(|g| g.0 == closures) else {
+            return;
+        };
+        let x = St { tk, what, node: n, clo: false, two: false };
+        let Some(way) = self.way_of(&x) else { return };
+        if !matches!(what, Do::Set | Do::Mut) && !way.against(false) {
+            return;
+        }
+        let looked = self.w.guards[first..].iter().filter_map(|g| self.w.looked.get(&g.2)).flatten();
+        for &(of, how) in looked.chain(&self.w.held[self.w.guards[first].1..]) {
+            let wrong = match how {
+                // Of a place in it the arms have not asked.
+                Held::Looked => matches!(what, Do::Set | Do::Mut) && (n == of || !self.is_in(n, of)),
+                Held::Lent => way.against(false),
+            };
+            if !wrong || !self.meets(of, n, way.depth()) {
+                continue;
+            }
+            let name = self.name_of(n);
+            let msg = match (how, what) {
+                (Held::Looked, Do::Set) => format!("cannot assign `{name}` in match guard"),
+                (Held::Looked, _) => format!("cannot mutably borrow `{name}` in match guard"),
+                _ => self.conflict_of(false, n, way),
+            };
+            self.w.early.push((tk, msg));
+            return;
+        }
     }
     /// One element by an index is all of the array to rustc, if a pattern may have moved some.
     fn elements(&mut self, tk: u32, n: u32) {
@@ -684,9 +878,6 @@ impl<'a, 'g> Maker<'a, 'g> {
         }
         self.w.gr.sts[from..].rotate_right(1);
         self.w.arm += 1;
-        if self.w.tested.len() == 8 {
-            self.w.tested.remove(0);
-        }
         self.w.tested.push(n);
         // The blocks since then begin one later.
         let (first, cur) = (self.w.first as usize, self.w.cur as usize);
@@ -701,6 +892,23 @@ impl<'a, 'g> Maker<'a, 'g> {
                 b.end += 1;
             }
         }
+    }
+
+    /// All that the next pattern tests is read before the ways part where it matches and where not: a borrow that is in
+    /// use on either conflicts with that. `known` was read already. Gives the places.
+    fn look_ahead(&mut self, known: Option<u32>) -> Vec<u32> {
+        let mut looked = vec![];
+        if self.w.dead {
+            return looked;
+        }
+        for (tk, n) in std::mem::take(&mut self.w.opening) {
+            // What an own `Deref` leads to is asked for once, by the pattern.
+            if !self.nodes[n as usize].over && Some(n) != known && !looked.contains(&n) {
+                self.act(tk, Do::Look, n);
+                looked.push(n);
+            }
+        }
+        looked
     }
 
     // ------------------------------------------------------------ ways
@@ -842,9 +1050,11 @@ impl<'a, 'g> Maker<'a, 'g> {
                         self.begins(n);
                     }
                 }
+                let looked = self.look_ahead(None);
                 self.w.before = self.w.cur;
                 self.next();
                 self.pattern();
+                self.w.tested.extend(looked);
             }
             K::Ends => {
                 let t = self.full(e.ty);
@@ -891,10 +1101,12 @@ impl<'a, 'g> Maker<'a, 'g> {
                 }
             }
             K::Fails => {
+                let looked = self.look_ahead(None);
                 let c = self.ways(i);
                 self.w.fails.push((i, c.no));
                 self.next_from(&c.yes);
                 self.pattern();
+                self.w.tested.extend(looked);
             }
             K::Logic => self.logic(i, e.x == 2),
             K::LogicEnd => self.logic_end(i),
@@ -910,13 +1122,9 @@ impl<'a, 'g> Maker<'a, 'g> {
             }
             K::Match => {
                 let l = if self.w.dead { vec![] } else { vec![self.w.cur] };
-                let first = self.w.opening.take().filter(|x| !self.w.dead && !self.nodes[x.1 as usize].over);
-                if let Some((tk, n)) = first {
-                    self.act(tk, Do::Look, n);
-                }
-                let looked = first.map(|x| x.1);
+                let looked = self.look_ahead(None);
                 self.enter(l.clone(), l);
-                self.w.frames.last_mut().unwrap().looked = looked;
+                self.w.frames.last_mut().unwrap().looked = looked.first().copied();
                 self.w.tested.extend(looked);
             }
             K::While => {
@@ -946,8 +1154,15 @@ impl<'a, 'g> Maker<'a, 'g> {
                 self.gather(&mut from);
                 self.jump(end);
                 self.next_from(&from);
+                let known = self.w.frames.last().and_then(|f| f.looked);
+                let looked = self.look_ahead(known);
+                if !looked.is_empty() {
+                    from = vec![self.w.cur];
+                    self.next();
+                }
                 self.w.frames.last_mut().unwrap().from = from;
                 self.pattern();
+                self.w.tested.extend(looked);
             }
             K::Join => self.leave(tk),
             K::Exit => {
@@ -988,9 +1203,15 @@ impl<'a, 'g> Maker<'a, 'g> {
                     self.join(end);
                 }
             }
-            K::Guard => self.guard(),
+            K::Guard => {
+                self.guard();
+                self.note_hold(tk, i, n);
+            }
             K::GuardEnd => {
                 self.w.guard.clear();
+                if let Some((_, from, _)) = self.w.guards.pop() {
+                    self.w.held.truncate(from);
+                }
                 let (yes, no) = self.ends(i, e);
                 // A guard may have moved what the arms test: they look again.
                 if let Some(f) = self.w.frames.last_mut() {
@@ -998,6 +1219,7 @@ impl<'a, 'g> Maker<'a, 'g> {
                     f.looked = None;
                 }
                 self.next_from(&yes);
+                self.note_hold(tk, i, n);
                 self.move_now();
             }
             K::Block => {
@@ -1277,6 +1499,7 @@ impl<'a, 'g> Maker<'a, 'g> {
                     self.w.early.push((tk, m));
                 }
             }
+            self.against_guard(tk, what, n);
             self.w.gr.sts.push(St { tk, what, node: n, clo: true, two: false });
         }
     }

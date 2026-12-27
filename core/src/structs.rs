@@ -461,13 +461,62 @@ pub fn discs(g: &G, a: &Adt) {
     if vs[0].state == 3 {
         return wide_discs(g, a);
     }
-    let mut l: Vec<(i64, u32)> = vs.iter().map(|v| (v.disc, v.tok)).collect();
+    let mut l: Vec<i64> = vs.iter().map(|v| v.disc).collect();
     l.sort_unstable();
-    for w in l.windows(2) {
-        if w[0].0 == w[1].0 {
-            fail(a.tok - 1, format!("discriminant value `{}` assigned more than once", w[0].0));
-        }
+    if l.windows(2).any(|w| w[0] == w[1]) {
+        let all: Vec<i64> = vs.iter().map(|v| v.disc).collect();
+        same_discs(g, a, &all, |disc| {
+            if a.repr >> attr::INT == t::U64 || a.repr >> attr::INT == t::USIZE {
+                (disc as u64).to_string()
+            } else {
+                disc.to_string()
+            }
+        });
     }
+}
+
+/// Tells which of these numbers of the variants of `a` are the same.
+#[cold]
+fn same_discs<T: PartialEq + Copy>(g: &G, a: &Adt, all: &[T], shown: impl Fn(T) -> String) {
+    use crate::marks::Extent;
+    let variants = g.variants.slice(a.variants as usize, a.nvariants as usize);
+    let place = |i: usize| attr::variant_at(g, a, i as u32);
+    let mut seen: Vec<T> = vec![];
+    let mut same: Vec<CompileError> = vec![];
+    for (i, disc) in all.iter().enumerate() {
+        if seen.contains(disc) || !all[i + 1..].contains(disc) {
+            continue;
+        }
+        seen.push(*disc);
+        let number = shown(*disc);
+        let msg = format!("discriminant value `{number}` assigned more than once");
+        let mut e = CompileError::new(attr::head_of(g, a.tok - 1), msg)
+            .marking(Extent::NameOfItem)
+            .unlabelled();
+        for (j, _) in all.iter().enumerate().filter(|(_, other)| *other == disc) {
+            let here = format!("`{number}` assigned here");
+            if variants[j].tok != 0 {
+                e = e.beside(variants[j].tok, Extent::Expr, here);
+                continue;
+            }
+            // It counts on from the last one that is given.
+            if let Some(from) = (0..j).rev().find(|k| variants[*k].tok != 0) {
+                let (name, first) = (g.name(variants[j].name), g.name(variants[from].name));
+                let steps = j - from;
+                let plural = if steps > 1 { "s" } else { "" };
+                let how = format!(
+                    "discriminant for `{name}` incremented from this startpoint (`{first}` + {steps} \
+                     variant{plural} later => `{name}` = {number})"
+                );
+                e = e.beside(place(from), Extent::Token, how);
+            }
+            e = e.beside(place(j), Extent::Token, here);
+        }
+        same.push(e);
+    }
+    let mut first = same.remove(0);
+    first.more.get_or_insert_default().next = same;
+    g.fault(first);
 }
 
 /// The same for discriminants of 128 bits, which must also differ in what tells them apart.
@@ -478,14 +527,16 @@ fn wide_discs(g: &G, a: &Adt) {
         .collect();
     l.sort_unstable();
     for w in l.windows(2) {
-        let d = w[0].1;
-        if d == w[1].1 {
-            let d = if a.repr >> attr::INT == t::U128 {
-                (d as u128).to_string()
-            } else {
-                d.to_string()
-            };
-            fail(a.tok - 1, format!("discriminant value `{d}` assigned more than once"));
+        if w[0].1 == w[1].1 {
+            let all: Vec<i128> = (a.variants..a.variants + a.nvariants).map(|v| g.disc128(v as usize)).collect();
+            same_discs(g, a, &all, |disc| {
+                if a.repr >> attr::INT == t::U128 {
+                    (disc as u128).to_string()
+                } else {
+                    disc.to_string()
+                }
+            });
+            return;
         }
         if w[0].0 == w[1].0 {
             fail(a.tok - 1, "unsupported: these discriminants of 128 bits, two of which look the same to us");

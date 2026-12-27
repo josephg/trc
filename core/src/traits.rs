@@ -185,7 +185,13 @@ impl G {
             Tk::App(d, a, n) => {
                 let l = list(a, n);
                 let x = &self.adts[d as usize];
-                x.derive & if x.repr & attr::PACKED != 0 { (l & 1) * 3 } else { l }
+                let r = x.derive & if x.repr & attr::PACKED != 0 { (l & 1) * 3 } else { l };
+                if x.nasks == 0 || r & 3 == 0 {
+                    r
+                } else {
+                    let lacks = |tr: u32| r >> tr & 1 != 0 && !self.asked_held(tr, t, &[], 0);
+                    r & !((lacks(COPY) as u8) << COPY | (lacks(CLONE) as u8) << CLONE)
+                }
             }
             Tk::Tuple(a, n) => list(a, n),
             Tk::Closure(..) if self.coro(t).is_some() => 0,
@@ -239,6 +245,7 @@ impl G {
         self.adt(t).unwrap().derive >> tr & 1 != 0
             && if let Tk::App(_, a, n) = self.tys[t as usize] {
                 self.tylist.slice(a as usize, n as usize).iter().all(|x| self.builtin(tr, *x))
+                    && self.asked_held(tr, t, &[], 0)
             } else {
                 true
             }
@@ -303,7 +310,10 @@ impl G {
                 return self.deref(args).0 != MUTREF;
             }
             return match self.tys[args as usize] {
-                Tk::App(d, a, n) => self.adts[d as usize].derive >> tr & 1 != 0 && all(a, n),
+                Tk::App(d, a, n) => {
+                    let x = &self.adts[d as usize];
+                    x.derive >> tr & 1 != 0 && all(a, n) && (x.nasks == 0 || self.asked_held(tr, args, env, depth))
+                }
                 Tk::Tuple(a, n) => all(a, n),
                 Tk::Array(e, _) => self.follows(tr, e, env, depth + 1),
                 Tk::FnDef(..) | Tk::FnPtr(_, _) => true,
@@ -988,6 +998,9 @@ impl G {
             }),
             Tk::Tuple(a, n) => {
                 (0..n).any(|i| self.holds_self(self.tylist[(a + i) as usize], i + 1 != n || top && mods(t) == 0))
+            }
+            Tk::Dyn(_, args, _) | Tk::FnPtr(args, _) => {
+                self.tuple_of(args).iter().any(|arg| self.holds_self(*arg, false))
             }
             _ => false,
         }
