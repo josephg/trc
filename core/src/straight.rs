@@ -87,24 +87,90 @@ impl Ways {
 
 impl Maker<'_, '_> {
     /// Is there surely no error about what is moved, set or changed? On the same way through the trail `quiet` is
-    /// found.
+    /// found, and what `short.rs` has to look at.
     pub fn straight(&mut self) -> bool {
         if self.fx.tl.clos != 0 {
             return false;
         }
         self.w.ways.clear();
         let l = std::mem::take(&mut self.fx.tl.l);
-        let (mut r, mut quiet, mut generic, mut binds) = (!self.parts(), false, false, false);
+        let mut k = self.w.look.take().unwrap_or_default();
+        k.short.clear();
+        let (mut r, mut quiet, mut generic) = (!self.parts(), false, false);
         if self.fx.cur != NONE {
             let f = &self.g.fns[self.fx.cur as usize];
             (quiet, generic) = (f.opaques == 0 && !self.asks, f.np != 0);
         }
-        for e in &l {
+        let mut on = self.g.nll;
+        for (i, e) in l.iter().enumerate() {
             r = r && self.steps(e);
-            binds = binds || self.binds_others(e);
-            quiet = quiet && (!matches!(e.k, K::Give | K::Call | K::Told) || self.asks_not(e, generic));
+            let i = i as u32;
+            // Before the first loan nothing can conflict with one, but in a loop, whose next round comes after it.
+            let read = on || !k.short.loops.is_empty();
+            match e.k {
+                K::Use | K::Look | K::Test | K::Ref | K::Mut | K::Set | K::Change => {
+                    if read {
+                        let x = &self.nodes[self.root(e.node) as usize];
+                        if x.lent || x.way & (LIVING | OPENS) != 0 {
+                            k.short.events.push(i);
+                        }
+                    }
+                }
+                K::Give => {
+                    quiet = quiet && self.asks_not(e, generic);
+                    // The ends of numbers and the like say nothing.
+                    if read
+                        && (self.asks
+                            || e.ty == NONE
+                            || e.node == NONE
+                            || self.holds(e.ty)
+                            || self.holds(self.root(e.ty))
+                            || self.holds(self.root(e.node))
+                            || matches!(self.nodes[self.root(e.node) as usize].el, El::Static))
+                    {
+                        k.short.events.push(i);
+                    }
+                }
+                K::Call => {
+                    quiet = quiet && self.asks_not(e, generic);
+                    // What the text says of its lifetimes is so all the time, as in `Told`.
+                    let said = self.fx.tl.calls[e.node as usize].said != 0;
+                    on |= said;
+                    if read || said {
+                        k.short.events.push(i);
+                    }
+                }
+                // What a type says is so all the time.
+                K::Told => {
+                    quiet = quiet && self.asks_not(e, generic);
+                    on = true;
+                    k.short.events.push(i);
+                }
+                K::Lend | K::Bind => {
+                    let made = e.k == K::Lend || e.x & !OF_PARAM != 0;
+                    on |= made;
+                    k.short.some |= made;
+                    if made || read {
+                        k.short.events.push(i);
+                    }
+                }
+                K::Item | K::Dead | K::Guard | K::GuardEnd => {
+                    if read {
+                        k.short.events.push(i);
+                    }
+                }
+                K::Loop => k.short.enter(i, e.node),
+                K::Back => {
+                    k.short.leave(i);
+                    if !on && k.short.loops.is_empty() {
+                        k.short.clear();
+                    }
+                }
+                _ => {}
+            }
         }
-        (self.quiet, self.binds) = (quiet, binds);
+        self.quiet = quiet;
+        self.w.look = Some(k);
         self.fx.tl.l = l;
         r && !self.g.full
     }

@@ -113,6 +113,8 @@ mod ops;
 mod pat;
 #[path = "regions.rs"]
 pub mod regions;
+#[path = "short.rs"]
+pub mod short;
 #[path = "skel.rs"]
 mod skel;
 #[path = "slots.rs"]
@@ -10081,21 +10083,8 @@ impl<'g> Fx<'g> {
             let p = self.tl.pend.take();
             self.tl.unsaid(p);
         }
-        // `&st` as a `&dyn Fn(&u8)`: neither the fn nor the pointer has lifetimes, but what it takes is asked for.
-        let (w, f) = (self.sh(want), self.sh(e.ty()));
-        if mods(w) != 0 && mods(f) != 0 {
-            let (to, of) = (self.sh(self.der(w).1), self.sh(self.der(f).1));
-            if let (Lt::FnDef(f, a), Lt::Dyn(..)) = (self.lk_any(of), self.lk_any(to)) {
-                if self.life_slots(to) > 1 {
-                    let (_, p, gives) = self.callable(of).unwrap();
-                    let types = self.elems(p);
-                    self.tl_reified(f, a, &types, gives, to);
-                    self.tl.val = NONE;
-                }
-            }
-        }
-        // By which steps it became the other type is for regions.rs. But a fn item had no value before.
-        if none && self.tl.pend.is_none() && !self.tl.is_reified() {
+        // By which steps it became the other type is for regions.rs.
+        if none && self.tl.pend.is_none() {
             (self.tl.val, self.tl.val_tk) = val;
         }
         r
@@ -11627,11 +11616,7 @@ impl<'g> Fx<'g> {
         }
     }
     fn binary1<const DR: bool>(&mut self, min: u8, want: Ty, dst: Dst) -> E {
-        let m = if DR {
-            (self.due(), self.tl.longer.len(), self.tl.brief.len())
-        } else {
-            (0, 0, self.tl.brief.len())
-        };
+        let m = if DR { (self.due(), self.tl.longer.len()) } else { (0, 0) };
         let st = self.p;
         let mut l = self.unary::<DR>(want, dst);
         if let Done = l.v() {
@@ -11641,16 +11626,8 @@ impl<'g> Fx<'g> {
         }
         self.binary_since::<DR>(l, min, want, m, st)
     }
-    /// `m`, `longer`, `brief`: `due` and how many there were of `Trail::longer` and `Trail::brief` when `l` began;
-    /// `st`: where.
-    fn binary_since<const DR: bool>(
-        &mut self,
-        mut l: E,
-        min: u8,
-        want: Ty,
-        (m, longer, brief): (usize, usize, usize),
-        st: u32,
-    ) -> E {
+    /// `m`, `longer`: `due` and the number of `Trail::longer` when `l` began; `st`: where.
+    fn binary_since<const DR: bool>(&mut self, mut l: E, min: u8, want: Ty, (m, longer): (usize, usize), st: u32) -> E {
         let mut made = false;
         loop {
             if made && self.tl_on {
@@ -11759,10 +11736,6 @@ impl<'g> Fx<'g> {
                     let div = self.div;
                     let lab = if pr == 2 { self.unless(l) } else { self.when(l) };
                     if self.tl_on {
-                        // What the left side has made ends with it.
-                        if self.tl.brief.len() > brief {
-                            self.tl_past(brief as u32, true);
-                        }
                         self.tl.put(trail::K::Logic, pr as u8, self.p, 0, 0);
                     }
                     let old = if DR {
@@ -12700,32 +12673,6 @@ impl<'g> Fx<'g> {
         self.d.wraps = call;
         true
     }
-    /// Is there a `ref` in the pattern from `q` to `end` that is for a part of the value itself? One behind an `&` is
-    /// for what that leads to.
-    pub(super) fn binds_by_ref(&self, mut q: u32, end: u32) -> bool {
-        let g = self.g;
-        while q < end {
-            let t = g.tok(q);
-            q += 1;
-            if t == kw(s::REF) {
-                return true;
-            }
-            if !matches!(t, k::AND | k::ANDAND) {
-                continue;
-            }
-            while matches!(g.tok(q), k::AND | k::ANDAND) || g.tok(q) == kw(s::MUT) {
-                q += 1;
-            }
-            // A name, a path, and what is in brackets behind it.
-            while q < end && matches!(g.tok(q) & 63, k::IDENT | k::KW | k::PATH) {
-                q += 1;
-            }
-            if q < end && matches!(g.tok(q) & 63, k::LP | k::LB | k::LC | k::NTO) {
-                q += (g.tok(q) >> 6) + 1;
-            }
-        }
-        false
-    }
     /// Is there an `&` or a macro in the statement at `q`?
     fn may_borrow(&self, mut q: u32) -> bool {
         // Where the groups end that are open.
@@ -13430,9 +13377,8 @@ impl<'g> Fx<'g> {
         let lb = self.p;
         // A value without a place, which the index is read behind.
         let val = (self.tl.val, self.tl.val_tk);
-        let ext = self.d.extm;
         let r = self.index0(e, st);
-        self.tl_index((p, val), ext, e.ty(), r.ty(), n, lb);
+        self.tl_index(p, val, e.ty(), r.ty(), n, lb);
         r
     }
     fn index0(&mut self, e: E, st: u32) -> E {
@@ -17392,17 +17338,8 @@ impl<'g> Fx<'g> {
         }
         self.newvar(true)
     }
-    fn ret_(&mut self, mut e: E) {
+    fn ret_(&mut self, e: E) {
         if self.tl_on {
-            // A fn becomes a pointer before that is given back.
-            let (to, code) = (self.sh(self.ret), self.sh(e.ty()));
-            if self.is_code(code) && matches!(self.lk_any(to), Lt::FnPtr(..)) {
-                e = self.coerce(e, to);
-            } else if self.is_code(code) && self.tl.val == NONE && self.tl.pend.is_none() {
-                // Its type has no lifetimes, but `impl Fn(&u8)` asks which it takes.
-                let n = self.tl.root(trail::El::Temp, code);
-                self.tl.made(n, self.p - 1);
-            }
             let at = self.last_token();
             self.tl_coerce(self.ret);
             self.tl.give(NONE);
@@ -21484,14 +21421,14 @@ impl<'g> Fx<'g> {
                     (want, dst)
                 };
                 let m0 = self.mark();
-                let (longer, brief) = (self.tl.longer.len(), self.tl.brief.len());
+                let longer = self.tl.longer.len();
                 let mut e = self.primary(w, d);
                 if self.t() == k::HASH && self.off_from(self.p, end) {
                     end = self.p;
                 }
                 if self.t() == k::DOT || self.t() == odd::QUEST {
                     e = self.postfix::<DR>(e, NONE, at);
-                    e = self.binary_since::<DR>(e, 1, w, (s0, longer, brief), at);
+                    e = self.binary_since::<DR>(e, 1, w, (s0, longer), at);
                     if self.t().wrapping_sub(k::EQ) <= k::OREQ - k::EQ {
                         self.rewind(&m0);
                         e = self.expr1::<DR>(w, d);
@@ -22025,7 +21962,7 @@ impl<'g> Fx<'g> {
         let m = if DR { self.due() } else { 0 };
         let old = if DR { self.begin_let() } else { (0, 0) };
         if DR && !simple {
-            self.d.under = self.binds_by_ref(pat, pe);
+            self.d.under = (pat..pe).any(|q| self.g.tok(q) == kw(s::REF));
         }
         let l = self.newlocal(ty, 0);
         self.newlocal(t::USIZE, 0);
@@ -22035,7 +21972,7 @@ impl<'g> Fx<'g> {
         let asks = !DR && self.tl_on && self.may_borrow(self.p);
         if asks {
             (self.dr, self.d.ext) = (true, true);
-            self.d.under = !simple && self.binds_by_ref(pat, pe);
+            self.d.under = !simple && (pat..pe).any(|q| self.g.tok(q) == kw(s::REF));
         }
         let from = self.p;
         let e = match if !simple && self.refs(pat, pe) {
@@ -22068,7 +22005,7 @@ impl<'g> Fx<'g> {
             } else {
                 self.tl_val(e);
                 self.tl_scrut(e.ty(), from, false);
-                if self.binds_by_ref(pat, pe) {
+                if (pat..pe).any(|q| self.g.tok(q) == kw(s::REF)) {
                     self.tl.lasts(self.tl.sc.node);
                 } else {
                     self.tl_scrut_ends(e.ty());
@@ -22117,7 +22054,7 @@ impl<'g> Fx<'g> {
             }
         } else {
             let e = if DR && self.nd(e.ty()) {
-                let by_ref = self.binds_by_ref(pat, pe);
+                let by_ref = (pat..pe).any(|q| self.g.tok(q) == kw(s::REF));
                 match e.v() {
                     Done => self.let_scrut(E::new(e.ty(), M(d.p, 0)), by_ref),
                     M(..) => self.let_scrut(e, by_ref),

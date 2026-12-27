@@ -723,7 +723,7 @@ impl<'g> Fx<'g> {
         if !self.tl_on {
             return self.over_deref0(e);
         }
-        let (p, val, ext) = (self.tl.pend.take(), (self.tl.val, self.tl.val_tk), self.d.extm);
+        let (p, val) = (self.tl.pend.take(), (self.tl.val, self.tl.val_tk));
         self.tl.quiet += 1;
         let r = self.over_deref0(e);
         self.tl.pend = None;
@@ -743,9 +743,6 @@ impl<'g> Fx<'g> {
             if self.lent_star == NONE {
                 self.tl.lasting(self.tl.longer.len(), from);
             }
-        }
-        if !bx {
-            self.tl_guard_ends(ext);
         }
         self.tl.go(if bx { trail::El::Deref } else { trail::El::Over }, r.ty());
         Some(r)
