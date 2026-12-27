@@ -159,7 +159,7 @@ fn sysv_vectors(g: &G, t: Ty, l: Layout) -> (By, u8, u32) {
 /// The first of these types that goes in a vector register of 32 or 64 bytes for C, for which `f` does not have the
 /// feature, and that. Those with parameters are left out.
 #[cold]
-pub fn lacking(g: &G, l: &[Ty], ret: Ty, f: u32) -> Option<(Ty, &'static str)> {
+pub fn lacking(g: &G, l: &[Ty], ret: Ty, f: FnId) -> Option<(Ty, &'static str)> {
     if g.target.arch != Arch::X64 {
         return None;
     }
@@ -173,7 +173,7 @@ pub fn lacking(g: &G, l: &[Ty], ret: Ty, f: u32) -> Option<(Ty, &'static str)> {
                 return None;
             }
             let n = if l.size <= 32 { "avx" } else { "avx512f" };
-            (!g.has_feature(f, n)).then_some((t, n))
+            (!g.has_feature(Some(f), n)).then_some((t, n))
         })
 }
 /// In C it is an array there, which goes as its address.
@@ -420,8 +420,8 @@ pub fn classify_v(g: &G, params: &[Ty], ret: Ty, fixed: u32) -> CSig {
     }
 }
 /// A signature as `classify` takes it: of fn `f` with type arguments `args`.
-pub fn sig_of(g: &G, f: u32, args: &[Ty]) -> (Vec<Ty>, Ty) {
-    let f = &g.fns[f as usize];
+pub fn sig_of(g: &G, f: FnId, args: &[Ty]) -> (Vec<Ty>, Ty) {
+    let f = &g.fns[f];
     (
         g.tylist
             .slice(f.params as usize, f.nparams as usize)
@@ -435,29 +435,31 @@ pub fn sig_of(g: &G, f: u32, args: &[Ty]) -> (Vec<Ty>, Ty) {
 #[inline(never)]
 pub fn callee(g: &G, b: &Ir, c: u32) -> CFn {
     if c & GENF == 0 {
+        let c = FnId::at(c);
         let (p, r) = sig_of(g, c, &[]);
-        let x = &g.fns[c as usize];
+        let x = &g.fns[c];
         if x.body == 0 && (!g.in_core(x.module) || g.name(g.modules[x.module as usize].name) == "libm_") {
             no_soft(g, 0, &p, r);
         }
         return (p, r, NONE, x.win);
     }
     let (f, s, n) = b.gcalls[(c & !GENF) as usize];
+    let f = f.expect_fn();
     let l = if n == TUPLE {
         g.tuple_of(res(g, b.ltres, s))
     } else {
         &b.gargs[s as usize..(s + n) as usize]
     };
     // For a variadic fn they are the types of what is behind its parameters.
-    if g.fns[f as usize].vari {
-        let (own, l) = l.split_at(g.fns[f as usize].np as usize);
+    if g.fns[f].vari {
+        let (own, l) = l.split_at(g.fns[f].np as usize);
         let (mut p, r) = sig_of(g, f, own);
         let n = p.len() as u32;
         p.extend(l);
-        return (p, r, n, g.fns[f as usize].win);
+        return (p, r, n, g.fns[f].win);
     }
     let (p, r) = sig_of(g, f, l);
-    (p, r, NONE, g.fns[f as usize].win)
+    (p, r, NONE, g.fns[f].win)
 }
 /// `f16` and `f128` travel as an integer and in memory, which is not what C does. Between the library's own
 /// declarations and compiler_builtins it does not matter.
@@ -480,7 +482,7 @@ fn no_soft(g: &G, at: u32, l: &[Ty], ret: Ty) {
 }
 /// Rejects C fns with parameters that C does not have.
 pub fn check(g: &G) {
-    for i in g.base.fns as usize..g.fns.len() {
+    for i in g.own_fns() {
         let f = &g.fns[i];
         // One that is only declared may never be called; a call fails in `classify`.
         if !f.cabi {
@@ -498,15 +500,14 @@ pub fn check(g: &G) {
         }
     }
     // Those with parameters of their own are found by `connect`.
-    let is_generic =
-        |f: u32| f & attr::OWN == 0 && f >= g.base.fns && g.fns[f as usize].np != 0 && g.own(g.fns[f as usize].sig);
+    let is_generic = |f: &FnId| *f >= g.base.fns && g.fns[*f].np != 0 && g.own(g.fns[*f].sig);
     // An error must not be raised while the list is locked: whoever asks for it next would crash.
-    let generic = g.exports.lock().unwrap().iter().map(|x| x.0).find(|f| is_generic(*f));
+    let generic = g.exports.lock().unwrap().iter().filter_map(|x| x.0.as_fn()).find(is_generic);
     if let Some(f) = generic {
-        fail(g.fns[f as usize].sig - 1, "functions generic over types or consts must be mangled");
+        fail(g.fns[f].sig - 1, "functions generic over types or consts must be mangled");
     }
     if g.customs.load(std::sync::atomic::Ordering::Relaxed) {
-        for f in g.fns.slice(g.base.fns as usize, g.fns.len() - g.base.fns as usize) {
+        for f in g.fns.slice(g.base.fns, g.own_fns().len()) {
             if f.cabi && G::custom(g.fn_marks(f)) {
                 custom(g, f);
             }

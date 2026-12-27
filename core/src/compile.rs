@@ -324,12 +324,12 @@ pub fn link_again<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usiz
 }
 
 /// Checks the bodies of `fns` in library `g` again, which other steps know to be all that has changed.
-pub fn check_some(g: &'static G, fns: &[u32]) -> Result<(), Stop> {
+pub fn check_some(g: &'static G, fns: &[FnId]) -> Result<(), Stop> {
     let errs = Errors::default();
     let mut fx = fx::Fx::new(g);
     for f in fns {
         let read = errs.in_body(&mut fx, *f, |fx| {
-            fx.func(*f as usize);
+            fx.func(*f);
             fx.publish();
         });
         // For the code that is made of it next.
@@ -350,7 +350,7 @@ pub fn check_some(g: &'static G, fns: &[u32]) -> Result<(), Stop> {
 /// The code of program `g` of a project, whose bodies are right, and the program.
 fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize, mut clock: Clock) -> Result<(), Stop> {
     let errs = Errors::default();
-    let places: VArr<FnPlace> = VArr::new(g.fns.len() + 1);
+    let places: VArr<FnPlace, FnId> = VArr::new(g.fns.len() + 1);
     places.set_len(g.fns.len());
     // What any program has, and what is called from outside.
     if g.unwind {
@@ -358,13 +358,21 @@ fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize,
     }
     g.ask_report();
     let mut roots = vec![];
-    if *g.main != NONE {
-        roots.push(CodeRef::of_fn(*g.main));
+    if let Some(main) = *g.main {
+        roots.push(CodeRef::of_fn(main));
     }
     let parts = g.unwind_fns.iter().chain([&g.report]).map(|x| x.load(Relaxed));
     roots.extend(parts.filter(|x| *x != NONE).map(CodeRef::of_instance));
-    let own = |f: &u32| *f & crate::attr::OWN == 0 && *f >= g.base.fns && g.fns[*f as usize].np == 0;
-    roots.extend(g.exports.lock().unwrap().iter().map(|x| x.0).filter(own).map(CodeRef::of_fn));
+    let own = |f: &FnId| *f >= g.base.fns && g.fns[*f].np == 0;
+    let exports = g.exports.lock().unwrap();
+    roots.extend(
+        exports
+            .iter()
+            .filter_map(|x| x.0.as_fn())
+            .filter(own)
+            .map(|f| CodeRef::of_fn(f)),
+    );
+    drop(exports);
     let first = roots.clone();
     let order = loop {
         crate::instances::reach::<C>(g, &roots, threads, &errs);
@@ -714,7 +722,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         prels: Phase::new([0; 4]),
         intrm: Phase::new(NONE),
         lang: Phase::new([0; LANGS.len()]),
-        dfn0: Phase::new(u32::MAX),
+        dfn0: Phase::new(FnId::at(u32::MAX)),
         adtb: Phase::new(false),
         wfs: false.into(),
         kinsts: fresh(job, 1 << 24),
@@ -741,8 +749,8 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         objs: fresh(job, 1 << 24),
         objlock: Default::default(),
         strs: Default::default(),
-        main: Phase::new(u32::MAX),
-        start: Phase::new(NONE),
+        main: Phase::new(None),
+        start: Phase::new(None),
         nstr0: Phase::new(0),
         nstr1: Phase::new(0),
         tails: Column::new(LOCAL as usize),
@@ -759,7 +767,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         cfg: Default::default(),
         root: Phase::new(0),
         base: Default::default(),
-        direct: Phase::new(0),
+        direct: Phase::new(FCLONE),
         loud: o.loud,
         codeless: o.bin.is_empty() && o.rlib.is_empty() && o.ll.is_empty(),
         symbols: o.symbols,
@@ -974,7 +982,7 @@ fn enter(g: &'static G, job: &Job, plan: &Plan, at: image::Free) {
 fn first_own(g: &G, job: &Job, at: image::Free) -> image::Base {
     let n = |l: usize| l as u32;
     let base = image::Base {
-        fns: n(g.fns.len()),
+        fns: FnId::at(n(g.fns.len())),
         consts: ConstId::at(n(g.consts.len())),
         adts: n(g.adts.len()),
         aliases: n(g.aliases.len()),
@@ -1087,8 +1095,8 @@ fn declare(g: &'static G, job: &Job, chunks: Vec<collect::Chunk>) {
         *g.has_static.get_mut() = !link::native_libs(g, &|_| Some(String::new())).1.is_empty();
     }
     *g.nsym.get_mut() = g.syms.count();
-    *g.dfn0.get_mut() = g.fns.len() as u32;
-    *g.direct.get_mut() = if g.connect() { u32::MAX } else { g.base.fns };
+    *g.dfn0.get_mut() = FnId::new(g.fns.len());
+    *g.direct.get_mut() = if g.connect() { FnId::at(u32::MAX) } else { g.base.fns };
     if !inside() && g.crates.iter().any(|c| c.name == "test" && c.metadata == "std") {
         test_named(g);
     }
@@ -1196,7 +1204,7 @@ fn arrange<C: Gen>(
     g: &'static G,
     cgs: &mut Vec<C>,
     batches: &[link::Batch],
-    places: &VArr<FnPlace>,
+    places: &VArr<FnPlace, FnId>,
     first: &AtomicUsize,
     errs: &Errors,
 ) -> Result<link::Order, Stop> {
@@ -1250,7 +1258,12 @@ fn connect_statics(g: &G) {
 }
 
 /// Errors in instances that the program only has if it reaches them.
-fn reached_errors<C: Gen>(g: &'static G, cgs: &[C], order: &link::Order, places: &VArr<FnPlace>) -> Result<(), Stop> {
+fn reached_errors<C: Gen>(
+    g: &'static G,
+    cgs: &[C],
+    order: &link::Order,
+    places: &VArr<FnPlace, FnId>,
+) -> Result<(), Stop> {
     // Those of other programs of a project are among them.
     let unsure = g.unsure.lock().unwrap().clone();
     if unsure.is_empty() {
@@ -1269,15 +1282,15 @@ fn reached_errors<C: Gen>(g: &'static G, cgs: &[C], order: &link::Order, places:
 }
 
 /// Where the fns of the crate are in the program, for profiles.
-fn print_places(g: &G, batches: &[link::Batch], places: &VArr<FnPlace>) {
+fn print_places(g: &G, batches: &[link::Batch], places: &VArr<FnPlace, FnId>) {
     let mut at = 0x1_0000_0400u64;
     for b in batches {
-        for f in b.first_fn..b.end_fn {
-            if g.fns[f as usize].body == 0 {
+        for f in b.fns() {
+            if g.fns[f].body == 0 {
                 continue;
             }
-            if let Some((_, place)) = places[f as usize].batch() {
-                println!("{:x} {}", at + (place - b.start) as u64, g.name(g.fns[f as usize].name));
+            if let Some((_, place)) = places[f].batch() {
+                println!("{:x} {}", at + (place - b.start) as u64, g.name(g.fns[f].name));
             }
         }
         at += (b.end - b.start) as u64;
@@ -1402,8 +1415,9 @@ fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> Result<(), Stop
 
 /// For each fn `rt_..`: its name, code, signature on wasm, and relocations, whose targets are such fns too, or the
 /// panic routine.
-fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VArr<FnPlace>) {
-    let l: Vec<usize> = (g.base.fns as usize..g.fns.len())
+fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VArr<FnPlace, FnId>) {
+    let l: Vec<FnId> = g
+        .own_fns()
         .filter(|f| g.fns[*f].body != 0 && g.name(g.fns[*f].name).starts_with("rt_"))
         .collect();
     println!("{} {}", g.target.arch as u32, l.len());
@@ -1411,9 +1425,10 @@ fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VAr
         let Some((batch, s)) = fnpos[f].batch() else { continue };
         let b = batches[batch as usize];
         let c = &cgs[b.worker as usize];
-        let e = (b.first_fn..b.end_fn)
-            .filter(|x| g.fns[*x as usize].body != 0)
-            .filter_map(|x| fnpos[x as usize].batch())
+        let e = b
+            .fns()
+            .filter(|x| g.fns[*x].body != 0)
+            .filter_map(|x| fnpos[x].batch())
             .map(|x| x.1)
             .filter(|x| *x > s)
             .min()
@@ -1431,10 +1446,10 @@ fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VAr
                     r.at - s,
                     if let cg::RelocTarget::Code(code) = r.refers_to() {
                         let place = if let Some(i) = code.as_instance() {
-                            let name = routines::NAMES[(g.insts[i as usize].f - FRT) as usize];
+                            let name = routines::NAMES[routine_of(g.insts[i as usize].f).unwrap() as usize];
                             l.iter().position(|x| g.name(g.fns[*x].name)[3..] == *name)
                         } else {
-                            l.iter().position(|x| *x == code.bits() as usize)
+                            l.iter().position(|x| Some(*x) == code.as_fn())
                         };
                         place.unwrap_or_else(|| {
                             panic!("a routine may only call others: {:x} in {}", r.target, g.name(g.fns[f].name))
@@ -1511,7 +1526,7 @@ fn builtin(g: &G) {
         lt: 0,
         tok: 0,
         np: 1,
-        f0: 0,
+        f0: FCLONE,
         nf: 0,
         c0: ConstId::at(0),
         nc: 0,
@@ -1560,9 +1575,9 @@ fn builtin(g: &G) {
         }),
     );
     g.names.set(TROWN | FNONCE.bits(), lex::s::OUTPUT, 0, x);
-    let x = mkdef(
-        d::FN,
-        g.fns.push(Func {
+    let x = g
+        .fns
+        .push(Func {
             name: lex::s::FCLONE,
             module: 0,
             self_ty: t::PARAM0,
@@ -1601,17 +1616,17 @@ fn builtin(g: &G) {
             intr: 0,
             inl: 0,
             vis: 0,
-        }),
-    );
+        })
+        .def();
     g.names.set(TROWN | CLONE.bits(), lex::s::FCLONE, 1, x);
-    for _ in FCALL..FDROP {
+    for _ in FCALL.bits()..FDROP.bits() {
         g.fns.push(Func {
             name: 0,
             home: Home::Trait(FN).into(),
             nparams: 0,
             np: 1,
             sized: false,
-            ..g.fns[FCLONE as usize]
+            ..g.fns[FCLONE]
         });
     }
     g.fns.push(Func {
@@ -1619,12 +1634,11 @@ fn builtin(g: &G) {
         home: Home::Trait(DROP).into(),
         params: g.tylist.push(t::PARAM0 | MUTREF << 24),
         ret: t::UNIT,
-        ..g.fns[FCLONE as usize]
+        ..g.fns[FCLONE]
     });
-    g.names.set(TROWN | DROP.bits(), lex::s::FDROP, 1, mkdef(d::FN, FDROP));
-    for _ in FMOVED..NBF {
-        g.fns
-            .push(Func { name: 0, home: HomeBits::OWN, nparams: 0, ..g.fns[FCLONE as usize] });
+    g.names.set(TROWN | DROP.bits(), lex::s::FDROP, 1, FDROP.def());
+    for _ in FMOVED.bits()..NBF.bits() {
+        g.fns.push(Func { name: 0, home: HomeBits::OWN, nparams: 0, ..g.fns[FCLONE] });
     }
     g.list_item(lex::s::FCLONE, g.titems.push(TItem { def: x, tr: CLONE, name: lex::s::FCLONE, n: 0 }));
 }

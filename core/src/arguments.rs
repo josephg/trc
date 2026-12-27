@@ -68,13 +68,9 @@ fn listed(names: &[String]) -> String {
 impl Fx<'_> {
     /// Notes what fn `f` takes, called with the variables from `gv` on, at the cursor.
     #[cold]
-    pub(super) fn note_taken(&mut self, f: usize, skip: u32, gv: u32) {
+    pub(super) fn note_taken(&mut self, f: FnId, skip: u32, gv: u32) {
         let g = self.g;
-        g.lenient
-            .called
-            .lock()
-            .unwrap()
-            .insert(self.p, Called::Item(mkdef(d::FN, f as u32)));
+        g.lenient.called.lock().unwrap().insert(self.p, Called::Item(f.def()));
         let fun = &g.fns[f];
         let of_params = g.tylist.slice(fun.params as usize, fun.nparams as usize);
         // If its signature is wrong none are known, not even `self`.

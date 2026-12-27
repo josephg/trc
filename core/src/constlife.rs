@@ -262,7 +262,7 @@ impl Maker<'_, '_> {
         &mut self,
         s: &mut Lives,
         here: &Sig,
-        f: u32,
+        f: FnId,
         sig: &Sig,
         own: &[u32],
         parts: &[&[u32]],
@@ -271,7 +271,7 @@ impl Maker<'_, '_> {
     ) {
         let g = self.g;
         let Some(me) = &sig.me else { return };
-        let fun = &g.fns[f as usize];
+        let fun = &g.fns[f];
         if g.tok(tk) == kw(s::SELFTY) {
             if g.tok(tk + 1) != k::PATH || g.tok(tk + 2) != fun.name << 6 | k::IDENT || fun.of_trait().is_some() {
                 return;

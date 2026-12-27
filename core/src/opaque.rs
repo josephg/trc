@@ -117,7 +117,7 @@ impl Fx<'_> {
             let x = g.atys.at(it as usize);
             (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
             if at & ALI == 0 {
-                if let Some(t) = g.fns[self.chain.0 as usize].of_trait() {
+                if let Some(t) = g.fns[self.chain.0].of_trait() {
                     g.atys.at(self.rets(t, start) as usize).hid = it + 1;
                 }
             }
@@ -193,7 +193,7 @@ impl Fx<'_> {
     /// parameters in scope.
     fn ret_ty(&mut self, start: u32) -> (u32, Ty) {
         let g = self.g;
-        let f = g.fns[self.chain.0 as usize];
+        let f = g.fns[self.chain.0];
         let t = f.of_trait().unwrap();
         let it = self.rets(t, start);
         let own: Vec<Ty> = (f.nig as u32..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();
@@ -239,7 +239,7 @@ impl Fx<'_> {
         }
         let slot = |it: u32| (im.items + t.nf + t.nc + it - t.t0) as usize;
         for k in 0..t.nf {
-            let tf = g.fns[(t.f0 + k) as usize];
+            let tf = g.fns[t.f0.nth(k)];
             let own = tf.np - tf.nig;
             let mut l = g.trargs(im.tr, &im.args).to_vec();
             l.extend((0..own as u32).map(|i| t::PARAM0 + im.np + i));
@@ -248,13 +248,13 @@ impl Fx<'_> {
                 let l = g.intern_tuple(&l);
                 for it in t.t0..t.t0 + t.nt {
                     let d = g.defined(it);
-                    if d != it && g.atys[d as usize].of.get() == Giver::Fn(t.f0 + k) {
+                    if d != it && g.atys[d as usize].of.get() == Giver::Fn(t.f0.nth(k)) {
                         g.iitems.set(slot(it), g.intern(Tk::Proj(d, l)) + 1);
                     }
                 }
                 continue;
             }
-            let f = g.fns[di(x)];
+            let f = g.fns[FnId::of(x)];
             // Said elsewhere, in better words.
             if f.np - f.nig != own {
                 self.check_impl_fn(&f);
@@ -342,7 +342,7 @@ impl Fx<'_> {
         }
         self.open_lt();
         let (mut l, mut lts) = (vec![], true);
-        let within = self.impls & ALI == 0 && self.g.fns[self.chain.0 as usize].of_trait().is_some();
+        let within = self.impls & ALI == 0 && self.g.fns[self.chain.0].of_trait().is_some();
         let mut me = !within;
         while !matches!(self.t(), k::GT | k::SHR | k::GE | k::SHREQ) {
             let t = self.t();
@@ -472,7 +472,7 @@ impl Fx<'_> {
     /// The type of what the body of `f` returns: its result with variables for the opaque types, which must meet their
     /// bounds.
     #[cold]
-    pub(super) fn hide(&mut self, f: usize) -> Ty {
+    pub(super) fn hide(&mut self, f: FnId) -> Ty {
         let g = self.g;
         let f = &g.fns[f];
         let mut i = f.opaques;
@@ -520,7 +520,7 @@ impl Fx<'_> {
     /// of which only the bounds are known. If it is taken for one of the type behind that, the body is read again, with
     /// that type for all of them: its values have another form.
     #[cold]
-    pub(super) fn uncover(&mut self, f: usize) {
+    pub(super) fn uncover(&mut self, f: FnId) {
         self.bare = false;
         self.known.clear();
         let ali = {
@@ -532,13 +532,13 @@ impl Fx<'_> {
             }
             r
         };
-        let Err(e) = guard(|| self.func_(f)) else { return };
+        let Err(e) = guard(|| self.func_(f.into())) else { return };
         // As rustc: only where types are compared may a fn look behind the type of a call of itself, not where a method
         // or an impl is looked for.
         if self.rewide || !ali && e.msg != OWN {
             std::panic::resume_unwind(Box::new(e));
         }
-        self.solve(|s| s.func_(f), true);
+        self.solve(|s| s.func_(f.into()), true);
     }
     /// `read` reads a body that defines opaque types of aliases, first with variables for them. What these are is known
     /// from the start when it is read again: only then all values have the form that they need, unless nothing came in
@@ -709,7 +709,7 @@ impl Fx<'_> {
     /// these are may help.
     #[cold]
     pub(super) fn uncover_fn(&self, a: Ty) {
-        if !self.hides || self.bare || self.cur == u32::MAX || !self.names_fn(a) {
+        if !self.hides || self.bare || self.cur.is_none() || !self.names_fn(a) {
             return;
         }
         fail(self.p.saturating_sub(1), OWN);
@@ -721,7 +721,7 @@ impl Fx<'_> {
             return self.names_fn(self.deref_ty(t).1);
         }
         match self.lk_any(t) {
-            Lt::FnDef(f, a) => f == self.cur || self.names_fn(a),
+            Lt::FnDef(f, a) => Some(f) == self.cur || self.names_fn(a),
             Lt::Tuple(s, n) | Lt::App(_, s, n) => (0..n).any(|i| self.names_fn(self.telem(t, s, i))),
             _ => false,
         }
@@ -823,7 +823,7 @@ impl Fx<'_> {
                 let me = self.sh(v);
                 if !self.divs.iter().any(|d| self.sh(*d) == me)
                     && (me != v || self.lt.iter().any(|x| matches!(x, Lt::Link(t) if *t == me)) || {
-                        let r = self.g.fns[self.cur as usize].ret;
+                        let r = self.g.fns[self.cur.unwrap()].ret;
                         mods(r) != 0
                             || !matches!(self.g.tys[r as usize], Tk::Proj(it, _) if self.g.defined(it) == self.hid[i].0)
                     })
@@ -882,16 +882,16 @@ impl Fx<'_> {
     /// Where the item is whose body this is.
     fn unlike_before(&self) -> ! {
         let mut at = self.def_tok();
-        if self.cur != u32::MAX && self.g.tok(at).kind() == k::LP {
+        if self.cur.is_some() && self.g.tok(at).kind() == k::LP {
             at = crate::spans::sig_type(self.g, at, u32::MAX);
         }
         fail(at, "concrete type differs from previous defining opaque type use")
     }
     fn def_tok(&self) -> u32 {
-        if self.cur == u32::MAX {
+        if self.cur.is_none() {
             self.p.saturating_sub(1)
         } else {
-            self.g.fns[self.cur as usize].sig
+            self.g.fns[self.cur.unwrap()].sig
         }
     }
     /// `t`, which is what opaque type `it` with arguments `a` is, with the parameters of its alias.
@@ -964,11 +964,11 @@ impl Fx<'_> {
                 self.unlike_before();
             }
             // The same body, read again, has closures with other numbers.
-            if x.al != 0 && x.hid != 0 && x.hid != t + 1 && x.of.as_fn() != Some(self.cur) {
+            if x.al != 0 && x.hid != 0 && x.hid != t + 1 && x.of.as_fn() != self.cur {
                 self.unlike_before();
             }
-            if x.al != 0 && self.cur != u32::MAX && (x.hid == 0 || x.of.get() == Giver::Alias) {
-                x.of = Giver::Fn(self.cur).into();
+            if let Some(cur) = self.cur.filter(|_| x.al != 0 && (x.hid == 0 || x.of.get() == Giver::Alias)) {
+                x.of = Giver::Fn(cur).into();
             }
             // Before the type itself: who finds that finds this, too.
             if self.g.may_lack_opaque(it) {
@@ -987,7 +987,7 @@ impl Fx<'_> {
 #[cold]
 pub fn check(g: &G, fx: &mut Fx) {
     for &(f, name) in g.uses.lock().unwrap().iter() {
-        lifetimes(g, &g.fns[f as usize], name);
+        lifetimes(g, &g.fns[f], name);
     }
     for it in g.base.atys..g.atys.len() as u32 {
         let x = g.atys[it as usize];
@@ -1007,7 +1007,7 @@ pub fn check(g: &G, fx: &mut Fx) {
         };
         fx.enter_wf(b0, nb, None, x.tok);
         // rustc tells it where the fn gives the value, if a fn does.
-        let place = match x.of.as_fn().map(|f| g.fns[f as usize].body) {
+        let place = match x.of.as_fn().map(|f| g.fns[f].body) {
             Some(body) if body != 0 => last_value(g, body),
             _ => x.tok,
         };
@@ -1016,11 +1016,10 @@ pub fn check(g: &G, fx: &mut Fx) {
         let mut l = vec![];
         g.closures_in(x.hid - 1, &mut l);
         for (c, a) in &l {
-            let f = g.clos[*c as usize].own;
-            if f == crate::glob::NOWN {
+            let Some(f) = g.clos[*c as usize].own.get() else {
                 continue;
-            }
-            let f = g.fns[f as usize];
+            };
+            let f = g.fns[f];
             let mut asked: Vec<(Asks, Ty)> = g
                 .bounds
                 .slice(f.b0 as usize, f.nb as usize)
@@ -1051,8 +1050,8 @@ pub fn check(g: &G, fx: &mut Fx) {
     }
 }
 /// Does fn `f` define the opaque type of an alias?
-pub fn defines(g: &G, f: u32) -> bool {
-    let mut i = g.fns[f as usize].opaques;
+pub fn defines(g: &G, f: FnId) -> bool {
+    let mut i = g.fns[f].opaques;
     while i != 0 {
         let x = &g.atys[i as usize - 1];
         if x.al & DEF != 0 && x.al != DEF | NOFN {
@@ -1157,8 +1156,8 @@ fn type_end(g: &G, mut q: u32, end: u32) -> u32 {
 #[cold]
 pub fn link(g: &G, fx: &mut Fx) {
     let own = |it: u32| g.atys[it as usize].al;
-    let add = |f: u32, it: u32| {
-        let mut i = g.fns[f as usize].opaques;
+    let add = |f: FnId, it: u32| {
+        let mut i = g.fns[f].opaques;
         while i != 0 {
             let x = &g.atys[i as usize - 1];
             if x.al == DEF | it {
@@ -1167,7 +1166,7 @@ pub fn link(g: &G, fx: &mut Fx) {
             i = x.name;
         }
         let i = g.atys.extend(&[AType {
-            name: g.fns[f as usize].opaques,
+            name: g.fns[f].opaques,
             of: Giver::Fn(f).into(),
             tok: g.atys[it as usize].tok,
             b0: 0,
@@ -1182,7 +1181,7 @@ pub fn link(g: &G, fx: &mut Fx) {
             sized: false,
             al: DEF | it,
         }]);
-        g.fns.at(f as usize).opaques = i + 1;
+        g.fns.at(f).opaques = i + 1;
         let x = g.atys.at(it as usize);
         if x.of.get() == Giver::Alias {
             x.of = Giver::Fn(f).into();
@@ -1194,17 +1193,17 @@ pub fn link(g: &G, fx: &mut Fx) {
             l.push((c, it));
         }
     };
-    let (fns, ks, last) = (g.base.fns..g.fns.len() as u32, g.own_consts(), g.atys.len() as u32);
+    let (fns, ks, last) = (g.own_fns(), g.own_consts(), g.atys.len() as u32);
     let at = g.definers.lock().unwrap().clone();
     for q in at {
         let end = q - 1 + g.tok(q - 1).payload();
         let (f, c) = match crate::attr::fn_behind(g, q) {
-            Some(s) => (fns.clone().find(|f| g.fns[*f as usize].sig == s), None),
+            Some(s) => (fns.clone().find(|f| g.fns[*f].sig == s), None),
             None => (None, crate::attr::const_behind(g, q).and_then(|s| ks.clone().find(|c| g.consts[*c].tok == s))),
         };
         // What waited for a macro was read twice, at two places.
         let m = match (f, c) {
-            (Some(f), _) => g.fns[f as usize].module,
+            (Some(f), _) => g.fns[f].module,
             (_, Some(c)) => g.consts[c].module,
             _ => continue,
         };
@@ -1306,10 +1305,10 @@ pub fn link(g: &G, fx: &mut Fx) {
             if let Some(f) = fns
                 .clone()
                 .filter(|f| {
-                    let b = g.fns[*f as usize].body;
+                    let b = g.fns[*f].body;
                     b != 0 && b < x.tok && x.tok < b + len(b)
                 })
-                .max_by_key(|f| g.fns[*f as usize].body)
+                .max_by_key(|f| g.fns[*f].body)
             {
                 add(f, it);
                 continue;
@@ -1351,11 +1350,11 @@ pub fn link(g: &G, fx: &mut Fx) {
                 }
                 continue;
             }
-            let f = di(y) as u32;
+            let f = FnId::of(y);
             if f < g.base.fns {
                 continue;
             }
-            let y = g.fns[f as usize];
+            let y = g.fns[f];
             fx.enter_wf(0, 0, Some(&y), y.sig);
             let mut l = vec![];
             for t in g
@@ -1383,7 +1382,7 @@ pub fn link(g: &G, fx: &mut Fx) {
     // Who calls one of the others needs a look at its signature: values of these types are in there.
     let mut dummy = 0;
     for f in fns {
-        let x = g.fns[f as usize];
+        let x = g.fns[f];
         if x.np != 0
             || x.opaques != 0
             || !g
@@ -1419,7 +1418,7 @@ pub fn link(g: &G, fx: &mut Fx) {
                 al: DEF | NOFN,
             }]) + 1;
         }
-        g.fns.at(f as usize).opaques = dummy;
+        g.fns.at(f).opaques = dummy;
     }
 }
 impl G {
@@ -1545,11 +1544,11 @@ impl Fx<'_> {
     /// Body `f` was read. Was a pointer in it taken for thin that leads to an opaque type of `f` itself, and that has
     /// no size? Now this is known, and it has to be read once more.
     #[inline]
-    pub(super) fn asked_in_vain(&mut self, f: usize) -> bool {
+    pub(super) fn asked_in_vain(&mut self, f: FnId) -> bool {
         !ASKED_IN_VAIN.with_borrow(|all| all.is_empty()) && self.asked_in_vain1(f)
     }
     #[cold]
-    fn asked_in_vain1(&mut self, f: usize) -> bool {
+    fn asked_in_vain1(&mut self, f: FnId) -> bool {
         let g = self.g;
         let mut is_new = false;
         for it in ASKED_IN_VAIN.take() {

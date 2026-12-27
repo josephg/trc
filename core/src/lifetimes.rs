@@ -288,7 +288,7 @@ type HashMap<K, V> = std::collections::HashMap<K, V, crate::glob::Bh>;
 #[derive(Default)]
 pub struct Known {
     /// See `named_by_bounds`: of the fn, and the answer.
-    pub named: Option<(u32, (bool, bool))>,
+    pub named: Option<(Option<FnId>, (bool, bool))>,
     /// Per `impl Trait`: see `known_hidden`.
     pub hidden: HashMap<u32, Rc<Vec<Pat>>>,
     /// Per associated type: see `known_item`.
@@ -306,17 +306,17 @@ pub struct Known {
     pub reach: HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>>,
     /// See `calm.rs`: per type, and per fn.
     pub about: std::cell::RefCell<crate::util::Pages<u32>>,
-    pub calm: HashMap<u32, bool>,
+    pub calm: HashMap<FnId, bool>,
     pub consts: HashMap<ConstId, Option<Rc<Sig>>>,
     /// Per fn: 1 if `Fx::asks_little`, 2 if not.
     pub little: crate::util::Pages<u8>,
     /// Per fn: `Maker::asks_ever`.
-    pub ever: HashMap<u32, bool>,
+    pub ever: HashMap<FnId, bool>,
     /// See `loans.rs`: per fn which of its parameters are pointers with a lifetime that stands nowhere else.
-    pub apart: HashMap<u32, u64>,
+    pub apart: HashMap<FnId, u64>,
     /// Per impl: is there a `'static` in its header?
     pub forever: HashMap<u32, bool>,
-    sigs: HashMap<u32, Option<Rc<Sig>>>,
+    sigs: HashMap<FnId, Option<Rc<Sig>>>,
     fields: HashMap<u32, Option<Rc<Fields>>>,
     aliases: HashMap<usize, Option<Rc<(Pat, Vec<(u32, u32)>)>>>,
     /// What stands for a parameter of an ADT that is left out.
@@ -330,7 +330,7 @@ pub struct Known {
     /// Per impl, by its number in the text.
     parts: HashMap<usize, Rc<ImplPart>>,
     /// Per fn: `Fx::asks_any`; 0: not looked at, 1: no, 2: yes.
-    pub ranks: std::collections::HashMap<u32, bool, crate::ids::Bh>,
+    pub ranks: std::collections::HashMap<FnId, bool, crate::ids::Bh>,
 }
 
 /// Gives the lifetimes of an `ImplPart` the numbers that they have in the signature that is read.
@@ -2182,10 +2182,10 @@ impl Fx<'_> {
         // The last type may have ended within a `>>`.
         let half = std::mem::take(&mut self.half);
         self.module = self.module_at(q);
-        let im = if self.cur == NONE {
+        let im = if self.cur.is_none() {
             0
         } else {
-            self.g.fns[self.cur as usize].imp
+            self.g.fns[self.cur.unwrap()].imp
         };
         self.start_record(&[], im.checked_sub(1).map(|i| i as usize));
         self.slo.rec.as_mut().unwrap().me = sig.me.clone();
@@ -2283,8 +2283,8 @@ impl Fx<'_> {
     }
     /// The bounds of the `impl Trait` at `start`, which is `ITSELF` in them, in the result of fn `f` with this
     /// signature, that are on traits which are given something.
-    pub(super) fn asks_at(&mut self, start: u32, f: u32, sig: &Sig) -> Vec<Ask> {
-        let fun = &self.g.fns[f as usize];
+    pub(super) fn asks_at(&mut self, start: u32, f: FnId, sig: &Sig) -> Vec<Ask> {
+        let fun = &self.g.fns[f];
         self.read(|fx| {
             fx.enter_fn(fun);
             fx.start_record(&[], fun.imp.checked_sub(1).map(|i| i as usize));
@@ -2425,7 +2425,7 @@ impl Fx<'_> {
             .iter()
             .find(|f| **f != 0)
         {
-            return (g.fns[di(*f)].imp as usize).checked_sub(1);
+            return (g.fns[FnId::of(*f)].imp as usize).checked_sub(1);
         }
         if im < g.base.timpls {
             return g.all(&g.lib_impls).find(|i| {
@@ -2479,7 +2479,7 @@ impl Fx<'_> {
         let sig = fns
             .iter()
             .filter(|f| **f != 0)
-            .map(|f| g.fns[di(*f)].sig)
+            .map(|f| g.fns[FnId::of(*f)].sig)
             .find(|q| *q >= crate::X0)?;
         let here = |q: u32| g.tok(q) == kw(s::TYPE) && g.tok(q + 1) == tok(k::IDENT, name);
         // All that this macro wrote: what other macros did is parted from it by the contexts of their tokens.
@@ -2491,16 +2491,16 @@ impl Fx<'_> {
     }
     /// Is there a text that says what the lifetimes of fn `f` are? Without one it has no signature, and needs none;
     /// with one but no signature nobody knows.
-    pub(super) fn has_text(&self, f: u32) -> bool {
-        let fun = &self.g.fns[f as usize];
+    pub(super) fn has_text(&self, f: FnId) -> bool {
+        let fun = &self.g.fns[f];
         fun.sig != 0 && !fun.derived()
     }
     /// The lifetimes in the signature of fn `f`, or `None` if they cannot be read.
-    pub(super) fn known_sig(&mut self, f: u32) -> Option<Rc<Sig>> {
+    pub(super) fn known_sig(&mut self, f: FnId) -> Option<Rc<Sig>> {
         if let Some(x) = self.tl.known.sigs.get(&f) {
             return x.clone();
         }
-        let fun = &self.g.fns[f as usize];
+        let fun = &self.g.fns[f];
         let r = if fun.derived() && fun.import == 2 {
             self.ctor_sig(f)
         } else if fun.sig == 0 || fun.derived() {
@@ -4498,9 +4498,9 @@ impl Fx<'_> {
     /// The lifetimes in the types of the fields of `a`, in the order of `G::fields` from `Adt::f0` on.
     /// That of a tuple struct or variant as a fn, see `G::ctor_fn`: it takes its fields.
     #[cold]
-    fn ctor_sig(&mut self, f: u32) -> Option<Rc<Sig>> {
+    fn ctor_sig(&mut self, f: FnId) -> Option<Rc<Sig>> {
         let g = self.g;
-        let fun = &g.fns[f as usize];
+        let fun = &g.fns[f];
         let id = self.adt_of(fun.ret)?;
         let fields = self.known_fields(id)?;
         let first = if dk(fun.igt) == d::VARIANT {
@@ -4520,7 +4520,7 @@ impl Fx<'_> {
         if let Some(x) = self.tl.known.fields.get(&a) {
             return x.clone();
         }
-        crate::ceval::fields(self.g, a);
+        crate::ceval::fields(self.g, a as usize);
         // One that contains itself says nothing new there.
         self.tl.known.fields.insert(a, None);
         let r = self

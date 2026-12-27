@@ -277,8 +277,8 @@ impl Item {
         let crate::around::Called::Item(def) = *g.lenient.called.lock().unwrap().get(&open)? else {
             return None;
         };
-        let f = (dk(def) == d::FN).then(|| &g.fns[di(def)])?;
-        if di(def) >= g.base.fns as usize || g.srcpos(f.sig) != f.sig {
+        let f = (dk(def) == d::FN).then(|| &g.fns[FnId::of(def)])?;
+        if FnId::of(def) >= g.base.fns || g.srcpos(f.sig) != f.sig {
             return None;
         }
         Item::of_fn(g, f)
