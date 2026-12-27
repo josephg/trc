@@ -125,8 +125,8 @@ def follow(landed, before, on_mac, report=()):
 # What finds most in two minutes: programs that must run for each target and with -O, wrong ones that must be rejected, a program in
 # two crates, real crates, and what is not slower than its length. A part of a name is enough.
 # Without the borrow checker while that is written anew (27 December 2026): its agent tests it, on real programs, too, and
-# tests/needs_borrowck.txt names what only it rejects. When it is done: loans and invariants come back here, and DERUST_BORROWCK goes from `quick`.
-BEST = "linux,wasm-O,realtests,split,rejected,rejects-asserting,bigtree,realcrates,growth,lists,format,latefuzz-g,tempfuzz,regfuzz,second-go,trees,warnings,procmac,all-errors,messages,crates,arms,program-cost,compile-cost,projects"
+# tests/needs_borrowck.txt names what only it rejects. It is off by default (core/src/opts.rs). When it is done: loans and invariants come back here, and DERUST_BORROWCK goes from `quick`.
+BEST = "unit,linux,wasm-O,realtests,split,rejected,rejects-asserting,bigtree,realcrates,growth,lists,format,latefuzz-g,tempfuzz,regfuzz,second-go,trees,warnings,procmac,all-errors,messages,crates,arms,program-cost,compile-cost,projects"
 LAST_FULL = os.path.join(batch.STATE_DIR, "last-full.txt")
 
 

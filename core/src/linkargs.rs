@@ -52,7 +52,7 @@ const HARMLESS: &str = "-fuse-ld=* --ld-path=* -B* -O* -g* -s -S -x -w -v -m64 -
     --stack-first --export-memory --no-entry --no-check-features --no-merge-data-segments";
 /// The same, and the argument behind it belongs to it.
 const HARMLESS_VALUED: &str = "-target -arch -isysroot --sysroot -syslibroot -lto_library \
-    -object_path_lto -Map -undefined -m --build-id -rpath-link --rpath-link --exclude-libs -soname \
+    -object_path_lto -Map -m --build-id -rpath-link --rpath-link --exclude-libs -soname \
     --soname -install_name";
 /// What may stand behind `-z`, besides `stack-size=`.
 const HARMLESS_Z: &str = "now lazy relro norelro noexecstack text notext muldefs origin \
@@ -103,7 +103,11 @@ fn read(given: &[(bool, &str)]) -> Args {
                 kind = LIB;
                 continue;
             }
-            "--unresolved-symbols=ignore-all" | "--unresolved-symbols=ignore-in-object-files" => {
+            "--unresolved-symbols=ignore-all"
+            | "--unresolved-symbols=ignore-in-object-files"
+            | "--unresolved-symbols=import-dynamic"
+            | "--allow-undefined"
+            | "--import-undefined" => {
                 o.unresolved = Unresolved::Allowed;
                 continue;
             }
@@ -113,6 +117,14 @@ fn read(given: &[(bool, &str)]) -> Args {
             }
             "--warn-unresolved-symbols" => {
                 o.unresolved = Unresolved::Warning;
+                continue;
+            }
+            "-undefined" => {
+                o.unresolved = match l.next() {
+                    Some("dynamic_lookup" | "suppress") => Unresolved::Allowed,
+                    Some("warning") => Unresolved::Warning,
+                    _ => Unresolved::Error,
+                };
                 continue;
             }
             "--error-unresolved-symbols" => {
@@ -239,6 +251,8 @@ mod tests {
             ("-Wl,-z,undefs", Unresolved::Allowed),
             ("-Wl,--warn-unresolved-symbols", Unresolved::Warning),
             ("-Wl,-z,undefs,-z,defs", Unresolved::Error),
+            ("-Wl,-undefined,dynamic_lookup", Unresolved::Allowed),
+            ("-undefined error", Unresolved::Error),
         ] {
             let o = of(given);
             assert_eq!((o.unresolved, o.unknown), (how, vec![]), "{given}");

@@ -8,6 +8,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+import borrowcheck  # noqa: E402
+
 
 def run(*command):
     return subprocess.run([str(c) for c in command], capture_output=True, text=True, timeout=60)
@@ -29,6 +32,7 @@ def failure(compiler, source, program):
 
 
 def main():
+    borrowcheck.or_not_run()
     compiler = Path(sys.argv[1]).resolve()
     failed = False
     with tempfile.TemporaryDirectory() as folder:

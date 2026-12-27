@@ -24,6 +24,7 @@ import apps
 import cratetests
 
 SECONDS = 60  # of processor time for a crate with the checker
+CHECKED = "-C borrowck=yes"  # it is off by default while it is written anew
 WRAPPER = f"""\
 #!/bin/bash
 unset DERUST_WORLD
@@ -34,7 +35,7 @@ mkdir -p "$DERUST_TIMES.finds"
 kind=""; case " $* " in *" --test "*) kind=" (tests)";; esac
 said="$DERUST_TIMES.finds/$$"
 echo "$CARGO_PKG_NAME-$CARGO_PKG_VERSION $CARGO_CRATE_NAME$kind" >> "$DERUST_TIMES.all"
-(ulimit -S -t {SECONDS}; exec "$DERUST" $FIRST_WITH "$@") 2> "$said"
+(ulimit -S -t {SECONDS}; exec "$DERUST" $HOW "$@") 2> "$said"
 code=$?
 if [ $code = 0 ]; then cat "$said" >&2; rm "$said"; exit 0; fi
 if [ -n "$FIRST_WITH" ]; then cat "$said" >&2; again=$code; else "$DERUST" {apps.UNCHECKED} "$@"; again=$?; fi
@@ -90,7 +91,7 @@ def one(args):
     problem = ours.resolve()
     if not problem:
         with open(f"{directory}/wrapper", "w") as f:
-            f.write(WRAPPER.replace("$FIRST_WITH", apps.UNCHECKED if args.plain else ""))
+            f.write(WRAPPER.replace("$FIRST_WITH", apps.UNCHECKED if args.plain else "").replace("$HOW", apps.UNCHECKED if args.plain else CHECKED))
         started = time.time()
         ours.build()
         finds = [read_find(path) for path in sorted(glob.glob(f"{ours.target}.times.finds/*")) if not path.endswith(".env")]

@@ -22127,13 +22127,15 @@ impl<'g> Fx<'g> {
             self.p = q;
             return end;
         }
-        // Before an empty statement they mean nothing. Only a macro can put them there.
+        // Before an empty statement they mean nothing, if that is all of a `$s:stmt`.
         if self.p >= crate::load::X0 {
             let mut q = self.p;
             while g.tok(q) == k::HASH && g.tok(q + 1).kind() == k::LB {
                 q += 2 + g.tok(q + 1).payload();
             }
-            if g.tok(q) == k::SEMI || g.tok(q).kind() == k::NTO && g.tok(q + 1) == k::SEMI {
+            // A single token has no group around it: that one was not written where the attributes were.
+            let is_given = g.ctx(q) == 0 || g.ctx(q) != g.ctx(self.p);
+            if g.tok(q) == k::SEMI && is_given || g.tok(q).kind() == k::NTO && g.tok(q + 1) == k::SEMI {
                 self.p = q;
                 return end;
             }
@@ -23399,6 +23401,7 @@ impl<'g> Fx<'g> {
     #[cold]
     pub fn no_size(&self, mut t: Ty, tk: u32) -> ! {
         // Of a struct whose last field has no size that is the culprit.
+        let whole_type = t;
         while !t.is_local() && mods(t) == 0 && matches!(self.g.tys[t], Tk::App(..) | Tk::Struct(_)) {
             match self.g.tail_type(t) {
                 t::UNIT => break,
@@ -23411,7 +23414,25 @@ impl<'g> Fx<'g> {
             None
         };
         let tk = of_value.unwrap_or(tk);
-        fail(tk, format!("the size for values of type `{}` cannot be known at compilation time", self.tn(t)))
+        let text = format!("the size for values of type `{}` cannot be known at compilation time", self.tn(t));
+        let error = CompileError::new(tk, text);
+        if whole_type == t {
+            error.raise();
+        }
+        let (whole, part) = crate::typenames::telling(|| (self.tn(whole_type), self.tn(t)));
+        let last_field = self
+            .adt_of(whole_type)
+            .and_then(|a| crate::fail::unless_wrong(|| crate::sizeless::last_field(self.g, &self.g.adts[a])).flatten());
+        let why = Remark {
+            level: "note",
+            text: format!("required because it appears within the type `{whole}`"),
+            places: last_field.into_iter().collect(),
+            ..Remark::default()
+        };
+        error
+            .help(format!("within `{whole}`, the trait `Sized` is not implemented for `{part}`"))
+            .remark(why)
+            .raise()
     }
     /// The same for a part of a type that is read: in an alias it is an error only where that is used.
     #[cold]

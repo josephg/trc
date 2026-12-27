@@ -4,6 +4,7 @@
 use crate::lex::Token;
 use crate::{
     attr::*,
+    fail::CompileError,
     glob::*,
     lex::{k, kw, s, str_bytes, tok},
     mac::{dollar, opens},
@@ -873,6 +874,10 @@ pub fn doc(g: &G, p: u32, end: u32) {
         while g.tok(q).kind() == k::NTO {
             q += 1;
         }
+        // `crate::name!()`
+        if (g.tok(q) == kw(s::CRATE) || dollar(g.tok(q))) && g.tok(q + 1) == k::PATH {
+            q += 2;
+        }
         // `#[doc = include_str!("..")] #[cfg(doctest)]`: nobody asks for that file.
         if g.tok(q).kind() == k::MACID && crate::attr::stays(g, end, p) {
             g.docmacs.lock().unwrap().push(q);
@@ -1081,6 +1086,16 @@ pub fn doc_macros(g: &G) {
         }
         if known(n) || crate::lint::regions(g, true).into_iter().any(|x| named(n, x)) {
             continue;
+        }
+        if g.tok(q - 1) == k::PATH {
+            let place = if dollar(g.tok(q - 2)) {
+                "`$crate`"
+            } else {
+                "the crate root"
+            };
+            CompileError::new(q, format!("cannot find `{}` in {place}", g.name(n)))
+                .with_code(433)
+                .raise();
         }
         fail(q, format!("cannot find macro `{}` in this scope", g.name(n)));
     }
