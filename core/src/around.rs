@@ -326,7 +326,7 @@ fn result_by_argument(g: &G, start: u32, open: u32, value: &Value, label: &str) 
             let f = &g.fns[di(def)];
             // rustc looks only at paths that are known without a type.
             let is_method = g.tok(open - 1).kind() == k::IDENT && g.tok(open - 2) == k::DOT;
-            if f.self_ty != NONE && !is_method {
+            if !f.has_no_type() && !is_method {
                 return None;
             }
             let params = g.tylist.slice(f.params as usize, f.nparams as usize);
@@ -428,6 +428,14 @@ pub enum Called {
     Closure { start: u32 },
 }
 
+/// The fn that is called at `open`, if the body was read again.
+pub fn called_fn(g: &G, open: u32) -> Option<&Func> {
+    match *g.lenient.called.lock().unwrap().get(&open)? {
+        Called::Item(def) if dk(def) == d::FN => Some(&g.fns[di(def)]),
+        _ => None,
+    }
+}
+
 /// What is called.
 pub struct Callee {
     kind: &'static str,
@@ -518,7 +526,7 @@ impl Callee {
     fn of_fn(g: &G, f: &Func) -> Option<Callee> {
         let kind = if f.has_self {
             "method"
-        } else if f.self_ty != NONE || !f.home.is_own() {
+        } else if !f.has_no_type() || !f.home.is_own() {
             "associated function"
         } else {
             "function"

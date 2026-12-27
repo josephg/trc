@@ -178,7 +178,7 @@ impl G {
         };
         let own = args.get(f.nig as usize..).unwrap_or(&[]);
         if self.style() == Style::Plain {
-            let owner = if f.self_ty == NONE {
+            let owner = if f.has_no_type() {
                 String::new()
             } else {
                 named(f.self_ty) + "::"
@@ -213,7 +213,7 @@ impl G {
             let me = of.first().map_or("_", |me| &me[..]);
             return format!("<{me} as {path}>::{}", turbofish(name, own));
         }
-        if f.self_ty == NONE {
+        if f.has_no_type() {
             let path = self.trimmed_fn(f);
             return turbofish(&path, own);
         }
@@ -258,7 +258,7 @@ impl G {
             };
             return (path, format!("{}::{name}", self.name(of)));
         }
-        if f.self_ty == NONE {
+        if f.has_no_type() {
             return (self.trimmed_fn(f), name.into());
         }
         let short = format!("{me}::{name}");

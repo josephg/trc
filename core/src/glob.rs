@@ -324,6 +324,10 @@ pub fn closure_in(f: u32) -> Option<u32> {
     }
 }
 impl Func {
+    /// Is it in no impl for a type, but free or in a trait?
+    pub fn has_no_type(&self) -> bool {
+        self.self_ty == NONE
+    }
     /// Made by a `derive`: it has no text, its struct or enum is that of `self_ty`, which one it is says `name`.
     pub fn derived(&self) -> bool {
         self.body != 0 && self.import != 0
