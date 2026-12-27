@@ -2,17 +2,18 @@
 //! read those that come out of order.
 use crate::{
     ceval,
-    cg::Gen,
+    cg::{Gen, RelocTarget},
     fx,
     fx::Fx,
-    glob::{self, *},
+    glob::{self, CodeRef, *},
     image, inline, ir, lines, link, mention, opt,
     par::par,
     pre,
     report::Errors,
     util::*,
 };
-use std::sync::atomic::{AtomicUsize, Ordering::*};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -78,6 +79,198 @@ pub fn instances<C: Gen>(
     first.store(next.load(Relaxed), Relaxed);
     cgs.lock().unwrap().extend(done.into_inner().unwrap());
     left.into_inner()
+}
+
+/// In `G::calls`: this is an object, and not an instance.
+const OBJECT: u32 = 1 << 31;
+/// A program of a project: makes the code of all that `roots` lead to, unless some program has made it. What it needs
+/// is sealed when this is done. Whoever has nothing to do helps.
+pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize, errs: &Errors) {
+    let seen = [1usize << 26, 1 << 24].map(|n| crate::util::reserve(n) as usize);
+    let is_new = |set: usize, i: u32| {
+        let at = unsafe { std::sync::atomic::AtomicU8::from_ptr((seen[set] as *mut u8).add(i as usize)) };
+        at.load(Relaxed) == 0 && at.swap(1, Relaxed) == 0
+    };
+    // Instances to look at; how many are waiting there or being looked at.
+    let (todo, open) = (Mutex::new(vec![]), AtomicUsize::new(0));
+    let add = |l: Vec<u32>| {
+        open.fetch_add(l.len(), SeqCst);
+        todo.lock().unwrap().extend(l);
+    };
+    // Those that this program can use in place of `calls`, objects followed. New ones only.
+    let follow = |calls: &[u32], new: &mut Vec<u32>| {
+        let mut objects = vec![];
+        let instance = |i: u32, new: &mut Vec<u32>| {
+            let i = if i < g.base.insts && g.unfit(i) { g.again(i, 0) } else { i };
+            if is_new(0, i) {
+                new.push(i);
+            }
+        };
+        for x in calls {
+            if x & OBJECT == 0 {
+                instance(*x, new);
+            } else if is_new(1, x & !OBJECT) {
+                objects.push(x & !OBJECT);
+            }
+        }
+        while let Some(o) = objects.pop() {
+            let code = if o < g.base.objs {
+                g.old_code(o as usize)
+            } else {
+                match g.objcode.raw_get(o) {
+                    0 => CodeRef::NONE,
+                    b => CodeRef::from_bits(b.wrapping_sub(1)),
+                }
+            };
+            if let Some(i) = instance_behind(g, code) {
+                instance(i, new);
+            }
+            objects.extend(g.ob(o as usize).relocs.iter().map(|r| r.1).filter(|o| is_new(1, *o)));
+        }
+    };
+    let mut first = vec![];
+    let l: Vec<u32> = roots.iter().filter_map(|r| instance_behind(g, *r)).collect();
+    follow(&l, &mut first);
+    add(first);
+    let used: Mutex<Vec<usize>> = Mutex::new(vec![]);
+    par(threads, |_| {
+        // The place of its buffer, once there is something in it.
+        let (mut w, mut place): (Option<Worker<C>>, Option<usize>) = (None, None);
+        let buffer = || C::new(64 << 20, 1 << 12);
+        let seal = |w: &mut Option<Worker<C>>, place: &mut Option<usize>| {
+            if let (Some(w), Some(p)) = (w, place.take()) {
+                g.codes.seal(p, std::mem::replace(&mut w.c, buffer()));
+            }
+        };
+        let old = show(true);
+        let (mut own, mut wait, mut places): (Vec<u32>, Vec<u32>, HashSet<usize>) = Default::default();
+        while errs.none() && !g.halt.load(Relaxed) {
+            let Some(i) = own.pop().or_else(|| {
+                let mut l = todo.lock().unwrap();
+                let n = (l.len() / (2 * threads)).clamp(1, 32).min(l.len());
+                let at = l.len() - n;
+                own.extend(l.drain(at..));
+                own.pop()
+            }) else {
+                // Others may be waiting for what is here, and this one may have to wait for them.
+                seal(&mut w, &mut place);
+                own.append(&mut wait);
+                if own.is_empty() && open.load(SeqCst) == 0 {
+                    break;
+                }
+                std::thread::yield_now();
+                continue;
+            };
+            let m = g.made.spot(i as usize);
+            let state = unsafe { AtomicU32::from_ptr(&raw mut (*m).state) };
+            if i < g.base.insts {
+                // Of the image, whose code is there.
+                let b = g.pbatch[i as usize];
+                let calls = calls_of(g, &g.codes.all::<C>()[b.worker as usize], &b);
+                let mut new = vec![];
+                follow(&calls, &mut new);
+                add(new);
+                open.fetch_sub(1, SeqCst);
+                continue;
+            }
+            match state.compare_exchange(0, 1, SeqCst, SeqCst) {
+                Ok(_) => {
+                    let x = w.get_or_insert_with(|| Worker {
+                        g,
+                        c: buffer(),
+                        fx: None,
+                        inl: None,
+                        own: ir::Own::default(),
+                    });
+                    let p = *place.get_or_insert_with(|| g.codes.place());
+                    let b = x.batch(i as usize, p - g.old.parts.len(), errs);
+                    g.pbatch.set(i as usize, b);
+                    let calls = if b.end_fn == u32::MAX { vec![] } else { calls_of(g, &x.c, &b) };
+                    let first = g.calls.extend(&calls);
+                    unsafe {
+                        (&raw mut (*m).first).write(first);
+                        (&raw mut (*m).n).write(calls.len() as u32);
+                    }
+                    state.store(2, SeqCst);
+                    // Not too much in one piece: other programs wait for it.
+                    if x.c.code().n > 256 << 10 {
+                        seal(&mut w, &mut place);
+                    }
+                }
+                Err(1) => {
+                    wait.push(i);
+                    continue;
+                }
+                Err(_) => {}
+            }
+            places.insert(g.pbatch[i as usize].worker as usize);
+            let (first, n) = unsafe { ((*m).first, (*m).n) };
+            let mut new = vec![];
+            follow(g.calls.slice(first as usize, n as usize), &mut new);
+            // Some for others, if they have nothing.
+            if new.len() > 1 && todo.lock().unwrap().is_empty() {
+                add(new.split_off(1));
+            }
+            open.fetch_add(new.len(), SeqCst);
+            own.extend(new);
+            open.fetch_sub(1, SeqCst);
+        }
+        seal(&mut w, &mut place);
+        show(old);
+        pre::loud();
+        used.lock().unwrap().extend(places);
+    });
+    if errs.none() {
+        for p in used.into_inner().unwrap() {
+            while !g.codes.is_sealed(p) {
+                std::thread::yield_now();
+            }
+        }
+    }
+}
+/// The instance that `code` is, or the one of the plain fn that it names, if that has a body in this program.
+fn instance_behind(g: &G, code: CodeRef) -> Option<u32> {
+    if let Some(i) = code.as_instance() {
+        return Some(i);
+    }
+    let mut f = code.as_fn()?;
+    let x = &g.fns[f as usize];
+    if x.body == 0 && x.import & crate::attr::OWN != 0 {
+        f = x.import & !crate::attr::OWN;
+    }
+    (g.fns[f as usize].body != 0).then(|| g.instance(f, t::UNIT, 0))
+}
+/// What the code of batch `b` refers to. Declared fns are kept as they are: what they lead to is for each program to
+/// say.
+fn calls_of<C: Gen>(g: &G, c: &C, b: &link::Batch) -> Vec<u32> {
+    let mut l = vec![];
+    let mut code = |x: CodeRef, l: &mut Vec<u32>| match x.as_instance() {
+        Some(i) => l.push(i),
+        // A declaration stands for itself, as an object that has its code.
+        None => l.extend(x.as_fn().map(|_| OBJECT | g.fn_obj(x))),
+    };
+    for r in &c.relocs()[b.first_reloc as usize..b.end_reloc as usize] {
+        match r.refers_to() {
+            RelocTarget::Code(x) | RelocTarget::Address(x) => code(x, &mut l),
+            RelocTarget::Object(o) => l.push(OBJECT | o as u32),
+            RelocTarget::Routine(_) => {}
+        }
+    }
+    if g.unwind {
+        c.unw().refs(b).into_iter().for_each(|x| code(x, &mut l));
+    }
+    l.sort_unstable();
+    l.dedup();
+    l
+}
+
+/// The code of the library is the first in the list of buffers; an empty one behind it ends that, for those who go over
+/// it.
+pub fn first_codes<C: Gen>(g: &G) {
+    for p in &g.old.parts {
+        g.codes.seal(g.codes.place(), C::old(&p.raw));
+    }
+    g.codes.seal(g.codes.place(), C::new(1 << 16, 1 << 12));
 }
 
 /// What a thread needs to make the code of instances. The parts for bodies are made when the first one asks for them.

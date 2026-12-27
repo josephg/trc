@@ -1400,11 +1400,11 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threa
                         + match f {
                             // Calls of imports go through the pointer at once, not through the stub.
                             Some(f) if g.fns[f as usize].import & crate::attr::OWN == 0 => {
-                                pointer_to(g.fns[f as usize].import as usize)
+                                pointer_to(g.number_of(f))
                             }
                             // It was only declared when this code of an image was made, and is in the program after
                             // all.
-                            Some(f) if f < g.base.fns => {
+                            Some(f) if f < g.base.fns || g.win.no != 0 && g.fns[f as usize].cabi => {
                                 // SAFETY: such a reference has an instruction in front.
                                 unsafe { no_pointer(field) };
                                 code(x)

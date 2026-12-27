@@ -7,7 +7,6 @@
 //!  This file walks the IR and places values; `Emit` is what a machine adds to it: its registers and how each step is
 //! encoded.
 use crate::{glob::*, ir::*, lines::Lines, link::Batch, nudge::*, places::*, unwind::*, util::VArr};
-use std::sync::atomic::Ordering::Relaxed;
 
 /// Growable raw code buffer in reserved memory. Positions are in bytes.
 pub struct Code {
@@ -1917,13 +1916,7 @@ where
         self.cold.push(Site { at, i: self.cur, x: self.opnds.0, y: self.opnds.1 });
     }
     fn track(&mut self, g: &G, b: &Ir) {
-        if g.loud && g.report.load(Relaxed) == NONE && g.has_core() {
-            if g.unwinds {
-                g.ask_unwind();
-            }
-            g.report
-                .store(g.instance(FRT + crate::routines::REPORT, g.intern_tuple(&[t::UNIT]), 0), Relaxed);
-        }
+        g.ask_report();
         let (start, up) = (self.start, self.up());
         self.sites.end(g, b, start, up);
     }

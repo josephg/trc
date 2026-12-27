@@ -168,8 +168,15 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
         return bodies_leniently::<C>(g, o, &size, threads);
     }
     if job.only_lib {
+        if job.win.no == 0 {
+            crate::instances::first_codes::<C>(g);
+        }
         project::finish(g, job.win.no as u64);
         return Ok(());
+    }
+
+    if job.win.no != 0 {
+        return program::<C>(g, o, &size, threads, clock);
     }
 
     let mut lib: &mut [u8] = &mut [];
@@ -277,6 +284,70 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     clock.mark("write");
     if o.time {
         statistics(g, &clock, &size, &cgs, places.len(), n, threads);
+    }
+    Ok(())
+}
+
+/// The rest of the way of a program of a project. Its fns are instances like all others, and what other programs have
+/// made of the libraries is there already.
+fn program<C: Gen + 'static>(
+    g: &'static G,
+    o: &opts::Opts,
+    size: &Size,
+    threads: usize,
+    mut clock: Clock,
+) -> Result<(), Stop> {
+    let errs = Errors::default();
+    let only = opts::Opts { bin: String::new(), ..o.clone() };
+    let bodies = Bodies::<C>::compile(g, &only, size, threads, false, &errs);
+    bodies.check_rest(o);
+    all_there(g)?;
+    let warnings = lints(g, &errs);
+    let r = errs.tell(g);
+    for e in &warnings {
+        tell(g, "warning", e);
+    }
+    r?;
+    clock.mark("bodies");
+
+    let places: VArr<FnPlace> = VArr::new(g.fns.len() + 1);
+    places.set_len(g.fns.len());
+    // What any program has, and what is called from outside.
+    if g.unwind {
+        g.ask_unwind();
+    }
+    g.ask_report();
+    let mut roots = vec![];
+    if *g.main != NONE {
+        roots.push(CodeRef::of_fn(*g.main));
+    }
+    let parts = g.unwind_fns.iter().chain([&g.report]).map(|x| x.load(Relaxed));
+    roots.extend(parts.filter(|x| *x != NONE).map(CodeRef::of_instance));
+    let own = |f: &u32| *f & crate::attr::OWN == 0 && *f >= g.base.fns && g.fns[*f as usize].np == 0;
+    roots.extend(g.exports.lock().unwrap().iter().map(|x| x.0).filter(own).map(CodeRef::of_fn));
+    let first = roots.clone();
+    let order = loop {
+        crate::instances::reach::<C>(g, &roots, threads, &errs);
+        errs.tell(g)?;
+        clock.mark("code");
+        connect_asm_statics(g);
+        let mut missing = vec![];
+        let order = told(g, guard(|| link::order(g, g.codes.all::<C>(), &[], &places, g.pbatch.raw(), &mut missing, &first)))?;
+        clock.mark("order");
+        if missing.is_empty() {
+            break order;
+        }
+        roots = missing.into_iter().map(CodeRef::of_instance).collect();
+    };
+    let cgs = g.codes.all::<C>();
+    reached_errors(g, cgs, &order, &places)?;
+    let (p, n) = told(g, guard(|| C::link(g, cgs, &[], &places, order, threads)))?;
+    clock.mark("link");
+    // SAFETY: the file as `C::link` has written it, in memory that is never given back.
+    outputs(g, o, &mut [], unsafe { std::slice::from_raw_parts(p, n) })?;
+    clock.mark("write");
+    if o.time {
+        eprintln!("program {}: {}", o.name, clock.text());
     }
     Ok(())
 }
@@ -412,6 +483,11 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         sees: Phase::new(if job.win.no == 0 { Default::default() } else { project::sees(job.win.no) }),
         lists: (project::on() && job.prev.is_none()).then(project::lists),
         env: job.env,
+        codes: Default::default(),
+        made: VArr::new(if project::on() { 1 << 26 } else { 1 }),
+        calls: VArr::new(if project::on() { 1 << 30 } else { 1 }),
+        objcode: VArr::new(if project::on() { 1 << 24 } else { 1 }),
+        numbers: Default::default(),
         late_drops: false.into(),
         allocs: Default::default(),
         pbatch: VArr::new(1 << 26),
@@ -1035,7 +1111,7 @@ fn arrange<C: Gen>(
 ) -> Result<link::Order, Stop> {
     loop {
         let mut missing = vec![];
-        let order = told(g, guard(|| link::order(g, cgs, batches, places, g.pbatch.raw(), &mut missing)))?;
+        let order = told(g, guard(|| link::order(g, cgs, batches, places, g.pbatch.raw(), &mut missing, &[])))?;
         subt("order");
         if missing.is_empty() {
             return Ok(order);
@@ -1083,7 +1159,8 @@ fn connect_asm_statics(g: &G) {
 
 /// Errors in instances that the program only has if it reaches them.
 fn reached_errors<C: Gen>(g: &'static G, cgs: &[C], order: &link::Order, places: &VArr<FnPlace>) -> Result<(), Stop> {
-    let unsure = std::mem::take(&mut *g.unsure.lock().unwrap());
+    // Those of other programs of a project are among them.
+    let unsure = g.unsure.lock().unwrap().clone();
     if unsure.is_empty() {
         return Ok(());
     }

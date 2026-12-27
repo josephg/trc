@@ -701,6 +701,14 @@ pub struct G {
     pub sees: Phase<crate::shared::Sees>,
     pub lists: Option<crate::shared::One<crate::shared::Lists>>,
     pub env: Option<&'static crate::project::Env>,
+    /// In a project: see `shared::Codes`. By instance, what is known of its code; what all of that refers to: instances,
+    /// and objects with `OBJECT`; by object, the bits of the code that it stands for, + 1.
+    pub codes: crate::shared::One<crate::shared::Codes>,
+    pub made: VArr<crate::shared::Made>,
+    pub calls: VArr<u32>,
+    pub objcode: VArr<u32>,
+    /// By declared fn: the number of its import in this program, if that is one of a project. Else `Func::import`.
+    pub numbers: Phase<HashMap<u32, u32, Bh>>,
     /// See `Job::drops`: found too late.
     pub late_drops: AtomicBool,
     pub files: crate::load::Files,
@@ -809,7 +817,7 @@ pub struct G {
     pub halt: std::sync::atomic::AtomicBool,
     /// Instances that need a constant without a value, and fns that lack a feature, and the error: it is
     /// one if the program needs them.
-    pub unsure: Mutex<Vec<(CodeRef, CompileError)>>,
+    pub unsure: crate::shared::One<Mutex<Vec<(CodeRef, CompileError)>>>,
 
     // ---- Constants, and the objects with their bytes.
     pub kinsts: VArr<KInst>,
@@ -830,7 +838,7 @@ pub struct G {
     pub fnobjs: crate::shared::One<Mutex<(Vec<(u32, CodeRef)>, HashMap<CodeRef, u32, Bh>)>>,
     /// Objects that stand for the slot where the loader puts the address of a static from an `extern` block, and that
     /// static.
-    pub cells: Mutex<Vec<(u32, u32)>>,
+    pub cells: crate::shared::One<Mutex<Vec<(u32, u32)>>>,
     /// From here on objects are made by constants and statics that are computed, from `nstr1` on by bodies.
     pub nstr0: Phase<u32>,
     pub nstr1: Phase<u32>,
@@ -984,7 +992,7 @@ pub struct G {
     /// `#[rustc_dump_layout(..)]`: the attribute, the item.
     pub dumps: Mutex<Vec<(u32, u32)>>,
     /// The statics that assembly defines, in sections of its own: their names, and the objects.
-    pub asm_statics: Mutex<std::collections::BTreeMap<String, u32>>,
+    pub asm_statics: crate::shared::One<Mutex<std::collections::BTreeMap<String, u32>>>,
     /// Of each `global_asm!` with more than one name, by its token: see `Fx::asm_entry`.
     pub entries: Mutex<HashMap<u32, crate::fx::Entries>>,
     /// see lint.rs
@@ -1033,9 +1041,9 @@ pub struct G {
 
     // ---- Places in the source, for panics and debug info.
     /// With `loud`: the objects with the paths of files.
-    pub paths: Mutex<HashMap<u64, u32>>,
+    pub paths: crate::shared::One<Mutex<HashMap<u64, u32>>>,
     /// See `places::record`.
-    pub recs: Mutex<HashMap<(u32, u32, u32), u32>>,
+    pub recs: crate::shared::One<Mutex<HashMap<(u32, u32, u32), u32>>>,
     /// See `G::of_core`.
     pub told: std::sync::OnceLock<Box<crate::lines::Known>>,
     /// With `lines`: where the bodies of fns begin that are in no image, in order, and whose they are.

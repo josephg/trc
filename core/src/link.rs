@@ -376,6 +376,23 @@ fn is_extern(g: &G, f: u32) -> bool {
     f.body == 0 && f.tr == 0
 }
 
+impl G {
+    /// Declared fn `f` is import `n` of this program.
+    fn set_number(&self, f: u32, n: u32) {
+        if self.win.no == 0 {
+            self.fns.at(f as usize).import = n;
+        } else {
+            self.numbers.get_mut().insert(f, n);
+        }
+    }
+    pub fn number_of(&self, f: u32) -> usize {
+        match self.win.no {
+            0 => self.fns[f as usize].import as usize,
+            _ => self.numbers.get(&f).copied().unwrap_or(0) as usize,
+        }
+    }
+}
+
 /// The names of the imported fns, and the number of `exit`. `Func::import` becomes the number of the name.
 pub fn imports<'g>(g: &'g G, externs: &[u32]) -> (Vec<&'g str>, usize) {
     let mut names = vec![];
@@ -384,7 +401,8 @@ pub fn imports<'g>(g: &'g G, externs: &[u32]) -> (Vec<&'g str>, usize) {
         if name == "main" && *g.main != NONE && !g.feat(crate::mac::NOMAIN) {
             fail(g.fns[*g.main as usize].sig - 1, "entry symbol `main` declared multiple times");
         }
-        g.fns.at(f as usize).import = number_in(&mut names, name) as u32;
+        let n = number_in(&mut names, name) as u32;
+        g.set_number(f, n);
     }
     let exit = number_in(&mut names, "exit");
     (names, exit)
@@ -551,7 +569,7 @@ pub fn drop_dead_imports<C: Gen>(
     externs.retain(|&f| {
         let dead = left.contains(&to_extern(f));
         if dead {
-            g.fns.at(f as usize).import = 0;
+            g.set_number(f, 0);
         }
         !dead
     });
@@ -775,6 +793,7 @@ pub fn order<C: Gen>(
     fnpos: &VArr<FnPlace>,
     instances: *const Batch,
     missing: &mut Vec<u32>,
+    roots: &[CodeRef],
 ) -> Order {
     let (first_own, first_made) = (g.base.objs as usize, *g.nstr1 as usize);
     let code_objects = g.fnobjs.lock().unwrap().0.clone();
@@ -806,6 +825,10 @@ pub fn order<C: Gen>(
     };
 
     // ---- What is in the program anyway.
+
+    for r in roots {
+        w.add(*r);
+    }
 
     let mut lates = g.lates.lock().unwrap().clone();
     lates.sort_unstable();
@@ -976,6 +999,9 @@ impl Walk<'_> {
             return;
         }
         let f = code.bits();
+        if self.g.win.no != 0 {
+            return self.add_named(f);
+        }
         if f >= self.g.base.fns {
             if (f as usize) < self.fnpos.len() && self.fnpos[f as usize] == FnPlace::UNMADE {
                 self.made_late(f);
@@ -984,6 +1010,21 @@ impl Walk<'_> {
         } else {
             self.add_fn_of_image(f);
         }
+    }
+
+    /// In a project: something names fn `f`, which is only declared, or one that the linker calls.
+    fn add_named(&mut self, mut f: u32) {
+        let g = self.g;
+        let x = &g.fns[f as usize];
+        if x.body == 0 && x.import & OWN != 0 {
+            f = x.import & !OWN;
+        }
+        if g.fns[f as usize].body == 0 {
+            return self.o.ext.note(g, f);
+        }
+        let i = g.instance(f, t::UNIT, 0);
+        self.fnpos.set(f as usize, FnPlace::instance(i));
+        self.add_instance(i);
     }
 
     #[inline(never)]
@@ -1512,7 +1553,7 @@ impl CodeAddresses<'_> {
             return self.of(CodeRef::of_fn(f.import & !OWN));
         }
         if f.body == 0 {
-            return self.stubs + f.import as usize * self.stub;
+            return self.stubs + self.g.number_of(number as u32) * self.stub;
         }
         match self.fnpos[number].get() {
             Where::Batch { batch, at } => {

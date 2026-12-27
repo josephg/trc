@@ -276,7 +276,8 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
             fx.publish();
         });
         let x = &g.fns[f as usize];
-        let keep = x.np != 0 || x.konst || x.inner;
+        // A program needs most of its own.
+        let keep = x.np != 0 || x.konst || x.inner || *g.main != NONE;
         let new = match read {
             None => 2,
             Some(()) if keep => w.fx.b.keep(g) as usize,

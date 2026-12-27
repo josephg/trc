@@ -4,6 +4,7 @@
 //! same bytes with that code and without (`--no-precompiled`): what the image made has to be found again by whoever
 //! would make it here, which is what the table `keys` is for. Design: docs/design/precompiled.md.
 use crate::{
+    shared::One,
     cg::{Reloc, RelocTarget},
     glob::*,
     util::*,
@@ -121,7 +122,7 @@ pub struct Old {
     pub odd: Vec<u32>,
     /// With such crates, of an instance of the library's code the one for their code: from the first to the second, and
     /// the second ones.
-    second: Mutex<(HashMap<u32, u32>, HashSet<u32>)>,
+    second: One<Mutex<(HashMap<u32, u32>, HashSet<u32>)>>,
     /// Of all of them.
     keys: &'static [[u32; 5]],
     /// The images with code, from the lowest on: core, and of the real library alloc and std.
@@ -140,8 +141,8 @@ pub struct Old {
     pub modules: u32,
     packed: Mutex<([Vec<u32>; 4], Vec<u64>, Vec<(u32, u32, u32)>)>,
     /// The instances that this program had to make in place of some of the image, and the way back.
-    again: Mutex<(HashMap<u32, u32>, HashMap<u32, u32>)>,
-    some: std::sync::atomic::AtomicBool,
+    again: One<Mutex<(HashMap<u32, u32>, HashMap<u32, u32>)>>,
+    some: One<std::sync::atomic::AtomicBool>,
     /// Is this image being made? What gets a key, and flags of instances.
     pub making: bool,
     pub new: Option<Raw>,
@@ -197,6 +198,12 @@ pub fn quiet() -> bool {
 }
 pub fn loud() {
     QUIET.set(false);
+}
+impl Old {
+    /// In a project what one program made in place of code of the image is there for all.
+    pub fn share(&mut self, o: &Old) {
+        (self.second, self.again, self.some) = (o.second, o.again, o.some);
+    }
 }
 impl G {
     /// Does `f` for data, which there is once: what a program makes has the fns with checks, whoever is the first to

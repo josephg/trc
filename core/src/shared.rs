@@ -290,3 +290,62 @@ pub fn ground_len(table: u8) -> usize {
 pub fn set_ground_len(table: u8, n: usize) {
     ends()[table as usize].store(n, Relaxed);
 }
+
+/// The machine code of a project, made by whoever needs it first and used by all programs. A thread fills a buffer, a
+/// `cg::Gen`, and seals it: from then on it never changes, and others may read it. Its place in the list is known from
+/// the beginning.
+pub struct Codes {
+    list: AtomicUsize,
+    n: AtomicUsize,
+    sealed: Vec<std::sync::atomic::AtomicBool>,
+}
+const BUFFERS: usize = 1 << 16;
+impl Default for Codes {
+    fn default() -> Self {
+        Codes {
+            list: AtomicUsize::new(0),
+            n: AtomicUsize::new(0),
+            sealed: (0..BUFFERS).map(|_| Default::default()).collect(),
+        }
+    }
+}
+impl Codes {
+    fn list<C>(&self) -> *mut C {
+        let p = self.list.load(Acquire);
+        if p != 0 {
+            return p as *mut C;
+        }
+        let new = reserve(BUFFERS * std::mem::size_of::<C>()) as usize;
+        match self.list.compare_exchange(0, new, AcqRel, Acquire) {
+            Ok(_) => new as *mut C,
+            Err(p) => p as *mut C,
+        }
+    }
+    /// The place of a buffer that is begun now.
+    pub fn place(&self) -> usize {
+        let i = self.n.fetch_add(1, AcqRel);
+        if i >= BUFFERS {
+            fail(0, "the project is too big: too many pieces of machine code");
+        }
+        i
+    }
+    pub fn seal<C>(&self, i: usize, c: C) {
+        unsafe { self.list::<C>().add(i).write(c) };
+        self.sealed[i].store(true, Release);
+    }
+    pub fn is_sealed(&self, i: usize) -> bool {
+        self.sealed[i].load(Acquire)
+    }
+    /// All of them. Only those that are sealed may be looked at.
+    pub fn all<C>(&self) -> &'static [C] {
+        unsafe { std::slice::from_raw_parts(self.list::<C>(), self.n.load(Acquire)) }
+    }
+}
+/// What is known of the code of an instance: its state, and once it is made what it refers to.
+#[derive(Clone, Copy)]
+pub struct Made {
+    /// 0: nobody has begun, 1: it is being made, 2: its batch and `calls` are there.
+    pub state: u32,
+    pub first: u32,
+    pub n: u32,
+}

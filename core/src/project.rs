@@ -190,9 +190,10 @@ pub fn tables(old: &G, new: &mut G) {
     (new.mac.xnext, new.mac.text) = (old.mac.xnext, old.mac.text);
     macro_rules! same { ($($f:ident)*) => { $(new.$f = old.$f.shared();)* } }
     same! { tys tylist gp lay appoff offs lxi lxs shapes clos tsym patsym insts pbatch kinsts objs gbodies kbodies type_at
-        arena }
+        arena made calls objcode }
     macro_rules! one { ($($f:ident)*) => { $(new.$f = old.$f;)* } }
-    one! { tymap shapemap instmap reading wbodies wclos kmap klock cbodies cnums objlock strs vtabs fnobjs lists }
+    one! { tymap shapemap instmap reading wbodies wclos kmap klock cbodies cnums objlock strs vtabs fnobjs lists codes cells unsure paths recs
+        asm_statics }
     // Lists by kinds of types are not kept yet when crates come side by side: long lists are read from end to end.
     new.crowds.limits = (u32::MAX, u32::MAX);
 }
@@ -209,6 +210,7 @@ pub fn symbols(old: &G, new: &G) {
 /// Puts what the library and the crates below have for others where the compiler looks for it.
 pub fn enter(old: &G, new: &G, base: &Image) {
     base.load_code(new);
+    new.old.get_mut().share(&old.old);
     let sees = &new.sees.list;
     let w = new.win.no;
     let below = || sees.iter().filter(|c| **c != w).map(|c| LEFT[*c as usize].get().expect("a crate below is not done"));
