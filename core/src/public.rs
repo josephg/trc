@@ -538,7 +538,7 @@ impl Scan<'_> {
             let Some(a) = by_name.get(&x.tok) else { continue };
             if g.lint.wants(l::missing_debug_implementations)
                 && !derives_debug(a)
-                && !has_impl(g, a, g.lang[La::DEBUG as usize])
+                && !has_impl(g, a, g.lang_trait(La::DEBUG))
             {
                 found.push((
                     x.tok,
@@ -606,20 +606,17 @@ fn derives_debug(a: &Adt) -> bool {
     a.der >> bit & 1 != 0
 }
 /// Is there an impl of trait `tr`, also one that says it is not implemented, for the type `a` with any arguments?
-fn has_impl(g: &G, a: &Adt, tr: u32) -> bool {
+fn has_impl(g: &G, a: &Adt, tr: Option<TraitId>) -> bool {
+    let Some(tr) = tr else { return false };
     let list = g.timpls.slice(g.base.timpls as usize, g.timpls.len() - g.base.timpls as usize);
-    tr != 0
-        && list.iter().any(|im| {
-            if im.tr != tr {
-                return false;
-            }
-            let of = g.trargs(im.tr, &im.args)[0];
-            mods(of) == 0 && g.adt(of).is_some_and(|x| std::ptr::eq(x, a))
-        })
+    list.iter().filter(|im| im.tr == tr).any(|im| {
+        let of = g.trargs(im.tr, &im.args)[0];
+        mods(of) == 0 && g.adt(of).is_some_and(|x| std::ptr::eq(x, a))
+    })
 }
 /// Is there an `impl !Tr` for the type `a`?
-fn refused(g: &G, a: &Adt, tr: u32) -> bool {
-    let name = g.traits[tr as usize].name;
+fn refused(g: &G, a: &Adt, tr: TraitId) -> bool {
+    let name = g.traits[tr].name;
     let list = g.impls.slice(0, g.impls.len());
     list.iter().any(|im| {
         im.neg
@@ -635,8 +632,7 @@ fn could_be_copy(g: &G, a: &Adt, q: u32) -> bool {
         || a.drop != 0
         || refused(g, a, COPY)
         || g.builtin(COPY, a.ty)
-        || has_impl(g, a, COPY)
-        || has_impl(g, a, g.lang[La::ITERATOR as usize])
+        || has_impl(g, a, g.lang_trait(La::ITERATOR))
     {
         return false;
     }

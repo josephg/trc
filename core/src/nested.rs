@@ -176,8 +176,8 @@ impl<'g> Collect<'g> {
                 let x = self.x.as_mut().unwrap();
                 (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
                 let m = x.find(call_start(g, q));
-                let held = x.held(m);
-                makes |= !m.0.is_null() && unsafe { &*m.0 }.rules();
+                let held = x.held(&m);
+                makes |= m.0.as_deref().is_some_and(|m| m.rules());
                 if bare && !last && self.brings(sym, end) {
                     return true;
                 }
@@ -187,7 +187,7 @@ impl<'g> Collect<'g> {
                         && !((b.globs || makes) && bare)
                         && !(last && (q < args || g.mac.guess.get(sym as usize) == Some(&true)))
                 {
-                    if !m.0.is_null() || !bare || !self.maker(start, q) {
+                    if m.0.is_some() || !bare || !self.maker(start, q) {
                         return true;
                     }
                     makes = true;
@@ -275,10 +275,7 @@ impl<'g> Collect<'g> {
         let x = self.x.as_mut().unwrap();
         (q..end)
             .filter(|q| at_mac(g, *q) && called(g, *q) && g.tok(*q) != tok(k::MACID, s::MACRO_RULES))
-            .any(|q| {
-                let m = x.find(q).0;
-                !m.is_null() && unsafe { &*m }.rules()
-            })
+            .any(|q| x.find(q).0.is_some_and(|m| m.rules()))
     }
     /// Does the expansion that is read import `sym`, before the item that ends at `q` or behind it? That is not
     /// resolved yet, and must not leave the call to the library's macro.
@@ -327,22 +324,22 @@ impl<'g> Collect<'g> {
         (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
         // What reads the body says that there is none. In the first round no import is there yet, so that nobody knows.
         let f = x.find(p);
-        if f.0.is_null() {
+        let Some(m) = &f.0 else {
             self.unsure |= p >= crate::load::X0 || !self.g.mac.entered.load(Relaxed);
             return;
-        }
+        };
         // The walk in order.rs has not come there yet.
-        if x.held(f) || !self.g.mac.last.load(Relaxed) && x.hides(f, p) {
+        if x.held(&f) || !self.g.mac.last.load(Relaxed) && x.hides(m, f.1, p) {
             self.unsure = true;
             return;
         }
-        let file = unsafe { &*f.0 }.native == Native::Include;
+        let file = m.native == Native::Include;
         // Macros in the name of the file: those that are not known yet, by an import, are when the body is read, which
         // takes an expression.
         let own = |q: u32| {
             self.g.tok(q).kind() == k::MACID && !(s::STRINGIFY..=s::OPTION_ENV).contains(&self.g.tok(q).payload())
         };
-        if file && (f.2..f.2 + self.g.tok(f.2).payload()).any(|q| own(q) && x.find(q).0.is_null()) {
+        if file && (f.2..f.2 + self.g.tok(f.2).payload()).any(|q| own(q) && x.find(q).0.is_none()) {
             return;
         }
         x.expr = file;

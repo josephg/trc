@@ -633,7 +633,7 @@ impl<'g> Walk<'g> {
             } else {
                 self.place.new.is_empty() || self.outside(p)
             };
-        if !sure || x.find(p).0.is_null() {
+        if !sure || x.find(p).0.is_none() {
             self.wait(c, q, 0, items);
             return after;
         }
