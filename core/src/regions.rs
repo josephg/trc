@@ -5424,6 +5424,8 @@ impl Maker<'_, '_> {
                 s.make_any(*r, e.node);
             }
             a.l = l;
+            // That of an `&Arc<dyn Tr>` is one to be found.
+            let a = s.written(a);
             self.given_by(s, &a);
             s.of[n as usize] = Some(Some(a));
         }
