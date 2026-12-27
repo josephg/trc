@@ -1,0 +1,25 @@
+# What the text of a signature or a header says of lifetimes: defaults, aliases, `Self`, bounds on whole types.
+#head
+#![allow(warnings)]
+fn main() {}
+#end
+lifetime-may-not-live-long-enough BUT ok: type Pb<'a> = (&'a u8, &'a u8); fn f<'a>(p: Pb<'a>) -> &'a u8 { p.1 } fn g<'a, 'b>(x: &'a u8, y: &'b u8) -> &'a u8 { f((x, y)) } fn main_() { g(&1, &2); }
+E0597 BUT ok: trait Q<R = Self> { fn q(self, r: R); } impl Q for &'static u8 { fn q(self, _: &'static u8) {} } fn f<'a>(x: &'a u8) where &'a u8: Q { x.q(x) } fn main_() { let x = 1; f(&x); }
+ok: trait Q<R = Self> { fn q(self, r: R); } impl<'a> Q for &'a u8 { fn q(self, _: &'a u8) {} } fn f<'a>(x: &'a u8) where &'a u8: Q { x.q(x) } fn main_() { let x = 1; f(&x); }
+ok: trait Lt { type Ta: ?Sized; } impl<'a, T: Lt> Lt for &'a T where T::Ta: 'a { type Ta = &'a T::Ta; } trait Lu: Lt { fn lu(t: &Self::Ta) -> &u8; } impl Lt for u8 { type Ta = u8; } impl Lu for u8 { fn lu(t: &u8) -> &u8 { t } } impl<'a, T: Lu> Lu for &'a T where T::Ta: 'a { fn lu(t: &Self::Ta) -> &u8 { T::lu(t) } } fn main_() { <&u8 as Lu>::lu(&&3); }
+E0597 BUT ok: trait Vo<'a> { type Output; fn vo(&mut self, o: &'a u8) -> Self::Output; } trait Vs<'a>: Vo<'a> { fn b(&mut self, o: &'a u8) -> Self::Output; } impl<'a, V: Vo<'a> + ?Sized> Vo<'a> for &mut V { type Output = V::Output; fn vo(&mut self, o: &'a u8) -> V::Output { V::vo(&mut **self, o) } } impl<'a, 'b, V: Vs<'a> + ?Sized> Vs<'a> for &'b mut V { fn b(&mut self, o: &'a u8) -> Self::Output { V::b(&mut **self, o) } } struct K; impl<'a> Vo<'a> for K { type Output = &'a u8; fn vo(&mut self, o: &'a u8) -> &'a u8 { o } } impl<'a> Vs<'a> for K { fn b(&mut self, o: &'a u8) -> &'a u8 { o } } fn main_() { let r; { let x = 1; r = (&mut &mut K).b(&x); } println!("{}", r); }
+ok: trait Vo<'a> { type Output; fn vo(&mut self, o: &'a u8) -> Self::Output; } trait Vs<'a>: Vo<'a> { fn b(&mut self, o: &'a u8) -> Self::Output; } impl<'a, V: Vo<'a> + ?Sized> Vo<'a> for &mut V { type Output = V::Output; fn vo(&mut self, o: &'a u8) -> V::Output { V::vo(&mut **self, o) } } impl<'a, 'b, V: Vs<'a> + ?Sized> Vs<'a> for &'b mut V { fn b(&mut self, o: &'a u8) -> Self::Output { V::b(&mut **self, o) } } struct K; impl<'a> Vo<'a> for K { type Output = &'a u8; fn vo(&mut self, o: &'a u8) -> &'a u8 { o } } impl<'a> Vs<'a> for K { fn b(&mut self, o: &'a u8) -> &'a u8 { o } } fn main_() { let x = 1; let r = { let mut k = K; (&mut &mut k).b(&x) }; println!("{}", r); }
+E0597 BUT ok: trait Rf { type R; } struct Ad<T>(T); impl<'a> Rf for Ad<&'a u8> { type R = &'a u8; } trait Pl {} impl Pl for &'static u8 {} fn f<'a>(_: &'a u8) where <Ad<&'a u8> as Rf>::R: Pl {} fn main_() { let x = 1; f(&x); }
+ok: trait Rf { type R; } struct Ad<T>(T); impl<'a> Rf for Ad<&'a u8> { type R = &'a u8; } trait Pl {} impl<'a> Pl for &'a u8 {} fn f<'a>(_: &'a u8) where <Ad<&'a u8> as Rf>::R: Pl {} fn main_() { let x = 1; f(&x); }
+ok: use std::any::Any; trait Sh: Any {} impl Sh for u8 {} fn f<'a>(sh: &'a (dyn Sh + 'a)) -> &'a (dyn Sh + 'static) { sh } fn main_() { f(&1u8); }
+E0597 BUT ok: pub struct S; type Al = S; impl S { fn f(self: &Al, x: &u32) -> &u32 { x } } fn main_() { let r; { let x = 1; r = S.f(&x); } println!("{}", r); }
+ok: pub struct S; type Al = S; impl S { fn f(self: &Al, x: &u32) -> &u32 { x } } fn main_() { S.f(&1); }
+E0597 BUT ok: struct S<'a>(&'a u8); trait Tr<'b> {} impl<'b> Tr<'b> for S<'b> {} impl<'a> S<'a> { fn f(&self) where Self: Tr<'static> {} } fn main_() { let x = 1; S(&x).f(); }
+ok: struct S<'a>(&'a u8); trait Tr<'b> {} impl<'b> Tr<'b> for S<'b> {} impl<'a> S<'a> { fn f(&self) where Self: Tr<'static> {} } fn main_() { static X: u8 = 1; S(&X).f(); }
+E0597 BUT ok: struct S<'a>(&'a u8); impl<'a> S<'a> { fn f(&self) where Self: 'static {} } fn main_() { let x = 1; S(&x).f(); }
+E0515 BUT ok: trait Rb<'a, O = &'a Self> { type T; fn rb(&'a self) -> Self::T; } impl<'a> Rb<'a> for u8 { type T = &'a u8; fn rb(&'a self) -> &'a u8 { self } } fn f() -> &'static u8 { let x = 1u8; <u8 as Rb<'_>>::rb(&x) } fn main_() { f(); }
+E0597 BUT ok: trait Q<'a, O = &'a u8> { fn q(&self, o: O); } impl<'a> Q<'a> for std::cell::Cell<&'a u8> { fn q(&self, o: &'a u8) { self.set(o) } } fn f<'a, T: Q<'a>>(t: &T, o: &'a u8) { t.q(o) } fn main_() { let c = std::cell::Cell::new(&0u8); { let x = 1; f(&c, &x); } c.get(); }
+ok: trait Q<'a, O = &'a u8> { fn q(&self, o: O); } impl<'a> Q<'a> for std::cell::Cell<&'a u8> { fn q(&self, o: &'a u8) { self.set(o) } } fn f<'a, T: Q<'a>>(t: &T, o: &'a u8) { t.q(o) } fn main_() { let c = std::cell::Cell::new(&0u8); let x = 1; let d = std::cell::Cell::new(&0u8); f(&d, &x); d.get(); c.get(); }
+ok: fn f<'a>(g: for<'b> fn(&'b u8, &'a u8), x: &'a u8) { g(&1, x) }
+ok: struct S<'a>(&'a u8); trait Tr<'b> {} impl<'b> Tr<'b> for S<'b> {} impl<'a> S<'a> { fn f(&self) where Self: Tr<'a> {} } fn g() { let x = 1; S(&x).f(); }
+E0515 BUT ok: struct S<'a>(&'a u8); trait Tr<'b> { fn t(&self) -> &'b u8; } impl<'b> Tr<'b> for S<'b> { fn t(&self) -> &'b u8 { self.0 } } impl<'a> S<'a> { fn f<'c>(&self) -> &'c u8 where Self: Tr<'c> { self.t() } } fn g() -> &'static u8 { let x = 1; S(&x).f() }

@@ -68,7 +68,7 @@ impl Fx<'_> {
             self.trees.demands.replace(vec![])
         };
         let impls = std::mem::replace(&mut self.impls, RET | NEST);
-        self.whose_param(if within { NONE } else { lifetimes::ITSELF });
+        self.whose_param(if within { lifetimes::WITHIN } else { lifetimes::ITSELF });
         let binds = std::mem::take(&mut self.binds);
         self.bound_list(lifetimes::ITSELF, &mut vec![]);
         (self.binds, self.impls) = (binds, impls);

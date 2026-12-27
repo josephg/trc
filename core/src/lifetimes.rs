@@ -175,6 +175,8 @@ pub struct Hides {
 }
 /// Stands for an `impl Trait` in its own bounds, see `Fx::asks_at`: a parameter that no item has.
 pub(super) const ITSELF: Ty = t::PARAM0 + 60;
+/// The same for one within the bounds of another.
+pub(super) const WITHIN: Ty = t::PARAM0 + 61;
 /// The bound `who: tr<lifes, args, name = item>` or `who: tr(args) -> item`, with the name `Output`. A lifetime that is
 /// any at each use is `BOUND + 1` and up.
 #[derive(Clone, Debug)]

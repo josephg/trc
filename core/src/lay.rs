@@ -998,6 +998,15 @@ impl Fx<'_> {
             return Ok(());
         }
         let l = self.with_lists(out, |fx| fx.by_impl(it, &of, &regions, pats, &lent, lists, 0));
+        if l.is_none() {
+            let types: Vec<String> = of.iter().map(|t| self.tn(*t)).collect();
+            eprintln!(
+                "BOTH while laying: no impl gives {} of {} for `{}`",
+                g.name(x.name),
+                types.join(", "),
+                self.tn(t)
+            );
+        }
         out.l.extend(l.ok_or("item that no impl gives")?);
         Ok(())
     }
@@ -1230,7 +1239,7 @@ impl Fx<'_> {
                     Demand::Lasts { whose, life } => {
                         let r = self.region_of(*life, scope, w);
                         // Not that of one within its bounds.
-                        h.outlives.extend((whose.ty != NONE).then_some(r));
+                        h.outlives.extend((whose.ty != lifetimes::WITHIN).then_some(r));
                         h.may.extend(Some(r).filter(own));
                     }
                     Demand::Is(is) => {
@@ -1446,11 +1455,10 @@ impl Fx<'_> {
         let (lifes, trees) = x.tree.parts();
         let mut r = Ask::plain(x.whose.ty, x.tr);
         // `<Ph<&'a T> as Tr>::Item` may be read as what it is; else what is said of it is kept.
-        // An `impl Trait` within the bounds of another one is no type here.
-        if r.who != NONE && self.life_slots(r.who) == 0 {
+        if self.life_slots(r.who) == 0 {
             r.who = self.nz_or(r.who);
         }
-        if r.who != NONE && self.life_slots(r.who) != 0 {
+        if self.life_slots(r.who) != 0 {
             r.own = own;
         } else {
             r.said = Some(who).filter(|_| !own.is_empty());
@@ -1705,7 +1713,11 @@ impl Fx<'_> {
             x.params.iter().chain(more).cloned().collect::<Vec<Pat>>()
         };
         let (news, olds) = (pats(&new), pats(old));
-        if news.len() == olds.len() && news.iter().zip(&olds).all(|(a, b)| same.pat(a, b)) {
+        let mut alike = |(a, b): (&Pat, &Pat)| {
+            same.bound.clear();
+            same.pat(a, b)
+        };
+        if news.len() == olds.len() && news.iter().zip(&olds).all(&mut alike) {
             eprintln!("BOTH same: {name}");
         } else {
             let l = |p: &[Pat]| p.iter().map(|p| p.l.clone()).collect::<Vec<_>>();
@@ -1806,6 +1818,8 @@ fn regions_of_sig(x: &Sig) -> Vec<u32> {
 #[derive(Default)]
 struct Same {
     to: Vec<(u32, u32)>,
+    /// Of what is compared now.
+    bound: Vec<(u32, u32)>,
 }
 impl Same {
     /// Says it, if it has a name.
@@ -1877,8 +1891,16 @@ impl Same {
     }
     fn region(&mut self, x: u32, y: u32) -> bool {
         if x == STATIC || y == STATIC || x >= BOUND || y >= BOUND {
-            // Which of its own the type binds the type says as well.
-            return x == y || is_bound(x) && is_bound(y);
+            // Those that a demand or a parameter binds have numbers.
+            let known = self.bound.iter().find(|p| p.0 == x || p.1 == y).copied();
+            return x == y && known.is_none()
+                || is_bound(x)
+                    && is_bound(y)
+                    && (x == BOUND) == (y == BOUND)
+                    && known.unwrap_or_else(|| {
+                        self.bound.push((x, y));
+                        (x, y)
+                    }) == (x, y);
         }
         let known = self.to.iter().find(|p| p.0 == x || p.1 == y).copied();
         known.unwrap_or_else(|| {
@@ -1898,6 +1920,7 @@ impl Same {
     /// What did not fit leaves no trace.
     fn ask(&mut self, a: &Ask, b: &Ask) -> bool {
         let before = self.to.len();
+        self.bound.clear();
         let r = a.who == b.who
             && a.tr == b.tr
             // The old reading leaves out what a constant is.
