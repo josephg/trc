@@ -2774,6 +2774,7 @@ impl<'g> Fx<'g> {
         if self.marking && !(self.at_lt(0) && self.peek(1).kind() == k::LIFE) {
             self.slots_left_out(self.g.traits[tr].lt);
         }
+        let mut calls = false;
         let l = if self.at_lt(0) {
             if fns && !value && !self.g.in_core(self.module) {
                 self.g.needs(start, crate::mac::UNBOXED);
@@ -2803,11 +2804,12 @@ impl<'g> Fx<'g> {
             self.impls = im;
             self.used = true;
             self.binds.push((s::OUTPUT, r, t::UNIT, 0));
-            self.trees.calls = true;
+            calls = true;
             vec![self.plist(&a)]
         } else {
             vec![]
         };
+        self.trees.calls = calls;
         let mk = std::mem::take(&mut self.marking);
         let b = self.applied(start, tr, me, l);
         self.marking = mk;
@@ -8552,6 +8554,7 @@ impl<'g> Fx<'g> {
                 let saying = std::mem::take(&mut self.trees.on);
                 let t = self.carg(of, l.len());
                 self.trees.on = saying;
+                self.trees.constant();
                 self.record_constant(before);
                 l.push(t);
             } else {
@@ -23512,7 +23515,6 @@ impl<'g> Fx<'g> {
                                     );
                                 }
                                 self.cargs = true;
-                                self.trees.constant = true;
                             }
                             let r = x.1;
                             if self.trees.on && self.trees.params {

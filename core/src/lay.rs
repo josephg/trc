@@ -36,7 +36,15 @@ struct Scope<'a> {
     /// Of an alias with an `impl Trait`: that may have any lifetime of the alias, and without one none.
     of_alias: bool,
 }
-impl Scope<'_> {
+impl<'a> Scope<'a> {
+    /// What the alias around it is given for parameter `i`.
+    fn given(&self, i: usize) -> Option<&(Tree, &'a Scope<'a>)> {
+        let mut at = self;
+        while !at.of_alias {
+            at = at.around?;
+        }
+        at.types.get(i)
+    }
     fn of(lifes: Vec<Region>) -> Self {
         Scope { lifes, types: vec![], around: None, binds: Binds::No, of_alias: false }
     }
@@ -340,14 +348,18 @@ impl Fx<'_> {
                 Some(tree) => self.lay(t, tree, scope, object, w, out),
                 None => Err("nothing in brackets"),
             },
-            Of::Param(i) => match scope.types.get(i as usize) {
-                Some((tree, scope)) => self.lay(t, &tree.clone(), scope, object, w, out),
-                None => Err("parameter"),
+            Of::Param(i) => match scope.given(i as usize) {
+                Some((tree, scope)) => self.lay(t, tree, scope, object, w, out),
+                // It has a default.
+                None => {
+                    self.unknown(t, &mut out.l, &mut out.tys);
+                    Ok(())
+                }
             },
             Of::Parts => {
                 let o = self.opened(t);
                 if o.open {
-                    eprintln!("BOTH while reading: `{}` is open", self.tn(t));
+                    eprintln!("BOTH while reading: `{}` is open: {:?}", self.tn(t), &tree.nodes[tree.from..]);
                     return Err("parts of an open type");
                 }
                 if let ([x, y], true, [tree]) = (&lifes[..], mods(t) != 0, &types[..]) {
@@ -361,7 +373,7 @@ impl Fx<'_> {
                     eprintln!("BOTH while reading: `{}` has {} of {} lifetimes", self.tn(t), lifes.len(), o.n);
                     return Err("number of lifetimes");
                 }
-                let mut within = STATIC;
+                let (mut within, own_type) = (STATIC, t);
                 for x in lifes {
                     let r = self.region_of(x, scope, w);
                     out.l.push(r);
@@ -374,9 +386,17 @@ impl Fx<'_> {
                     eprintln!("BOTH while reading: `{}` has {} of {} parts", self.tn(t), types.len(), o.parts.len());
                     return Err("number of types");
                 }
+                let own: Vec<u32> = out.l[out.l.len() - o.n as usize..].to_vec();
                 for (i, t) in o.parts.iter().enumerate() {
                     if let Some(tree) = types.get(i) {
-                        self.lay(*t, tree, scope, within, w, out)?;
+                        let object = match self
+                            .adt_of(own_type)
+                            .filter(|_| mods(own_type) == 0 && self.object_of(*t).is_some())
+                        {
+                            Some(_) => self.object_of_part(mkdef(d::TYPE, own_type), i as u32, &own),
+                            None => within,
+                        };
+                        self.lay(*t, tree, scope, object, w, out)?;
                         continue;
                     }
                     let from = out.l.len();
@@ -472,41 +492,42 @@ impl Fx<'_> {
         if o.n as usize != 1 + lifes.len() {
             return Err("lifetimes of an object");
         }
-        let calls = is_fn_trait(tr);
-        // What the trait is given is one type: a tuple if there are several, and of `Fn(A) -> B` that of `(A,)` and
-        // `B`.
+        // What the trait is given, and then its associated types by their numbers.
         let one = o.parts.first().copied().unwrap_or(t::UNIT);
-        let inner = Scope {
-            lifes: vec![],
-            types: vec![],
-            around: Some(scope),
-            binds: if calls { Binds::Type } else { scope.binds },
-            of_alias: false,
+        let mut parts = g.tuple_of(one).to_vec();
+        let items = match g.tys[(t & BASE) as usize] {
+            Tk::Dyn(d, ..) => g.shape(d).1.to_vec(),
+            _ => return Err("object without a shape"),
         };
+        let gives = parts.split_off(parts.len().checked_sub(items.len()).ok_or("items of an object")?);
+        let bind = |x: &Tree| match x.node() {
+            Some(Node::Type { of: Of::Bind(name), .. }) => Some(name),
+            _ => None,
+        };
+        let calls = is_fn_trait(tr) && types.iter().all(|x| bind(x).is_none());
+        let binds = if calls { Binds::Type } else { scope.binds };
+        let inner = Scope { lifes: vec![], types: vec![], around: Some(scope), binds, of_alias: false };
         for x in lifes {
             let r = self.region_of(x, &inner, w);
             out.l.push(r);
         }
-        let several = one == t::UNIT || mods(one) == 0 && matches!(g.tys[one as usize], Tk::Tuple(..));
-        let mut parts = if several && (calls || types.len() != 1) {
-            g.tuple_of(one).to_vec()
-        } else {
-            vec![one]
-        };
+        let mut given = types.iter().filter(|x| bind(x).is_none());
         if calls {
-            let [takes, gives] = parts[..] else {
-                return Err("object of a closure");
-            };
-            parts = g.tuple_of(takes).to_vec();
-            if types.len() > parts.len() || gives != t::UNIT {
-                parts.push(gives);
+            let takes = parts.first().ok_or("object of a closure")?;
+            parts = g.tuple_of(*takes).to_vec();
+        }
+        for t in parts {
+            match given.next() {
+                Some(tree) => self.lay(t, tree, &inner, STATIC, w, out)?,
+                None => self.unknown(t, &mut out.l, &mut out.tys),
             }
         }
-        if parts.len() != types.len() {
-            return Err("types of an object");
-        }
-        for (t, tree) in parts.iter().zip(&types) {
-            self.lay(*t, tree, &inner, STATIC, w, out)?;
+        for (it, t) in items.iter().zip(gives) {
+            let named = types.iter().find(|x| bind(x) == Some(g.atys[*it as usize].name));
+            match if calls { given.next() } else { named } {
+                Some(tree) => self.lay(t, tree, &inner, STATIC, w, out)?,
+                None => self.unknown(t, &mut out.l, &mut out.tys),
+            }
         }
         Ok(())
     }
@@ -565,7 +586,13 @@ impl Fx<'_> {
         for (i, t) in of.iter().enumerate() {
             let from = out.l.len();
             match trees[..own_types].get(i) {
-                Some(tree) => self.lay(*t, tree, scope, STATIC, w, out)?,
+                Some(tree) => {
+                    let object = match i.checked_sub(1).filter(|_| self.object_of(*t).is_some()) {
+                        Some(i) => self.object_of_part(mkdef(d::TRAIT, tr.bits()), i as u32, &regions),
+                        None => STATIC,
+                    };
+                    self.lay(*t, tree, scope, object, w, out)?
+                }
                 // `Self::Item` in an impl.
                 None if i == 0 && w.this.is_some() && *t == w.me => {
                     let (header, lifes) = w.this.clone().ok_or("no impl")?;
@@ -762,9 +789,13 @@ impl Fx<'_> {
         let (who, names) = self.lay_whose(&x.whose, scope, w)?;
         let own = regions_in(&who);
         let (lifes, trees) = x.tree.parts();
-        let mut r = Ask { own, ..Ask::plain(x.whose.ty, x.tr) };
-        if r.own.is_empty() && who.l.iter().any(|x| matches!(slot(*x), Slot::Proj(_))) {
-            r.said = Some(who);
+        let mut r = Ask::plain(x.whose.ty, x.tr);
+        if self.life_slots(x.whose.ty) != 0 {
+            r.own = own;
+        } else {
+            // `<Ph<&'a T> as Tr>::Item` may be read as what it is.
+            r.who = self.nz_or(x.whose.ty);
+            r.said = Some(who).filter(|_| !own.is_empty());
         }
         let inner = |binds| Scope { lifes: names.clone(), types: vec![], around: Some(scope), binds, of_alias: false };
         let types = g.trargs(x.tr, &x.args)[1..].to_vec();
@@ -798,7 +829,7 @@ impl Fx<'_> {
             return Ok(Some(r));
         }
         let inner = inner(scope.binds);
-        if trees.is_empty() && r.own.is_empty() && lifes.iter().all(|x| *x == Life::LeftOut) {
+        if trees.is_empty() && r.own.is_empty() && r.said.is_none() && lifes.iter().all(|x| *x == Life::LeftOut) {
             return Ok(None);
         }
         r.lifes = lifes.iter().map(|x| self.region_of(*x, &inner, w)).collect();
@@ -807,15 +838,31 @@ impl Fx<'_> {
             _ => None,
         };
         let mut given = trees.iter().filter(|x| bind(x).is_none());
+        r.types.clone_from(&types);
         for t in &types {
             let mut p = Pat::default();
             match given.next() {
-                Some(tree) => self.lay(*t, tree, &inner, STATIC, w, &mut p)?,
-                None => self.unknown(*t, &mut p.l, &mut p.tys),
+                Some(tree) => {
+                    let object = if self.object_of(*t).is_some() {
+                        self.object_of_part(mkdef(d::TRAIT, x.tr.bits()), r.args.len() as u32, &r.lifes)
+                    } else {
+                        STATIC
+                    };
+                    self.lay(*t, tree, &inner, object, w, &mut p)?
+                }
+                None => {
+                    self.unknown(*t, &mut p.l, &mut p.tys);
+                    let i = r.args.len() as u32;
+                    if let Some(is) = Some(())
+                        .filter(|_| p.l.contains(&UNKNOWN))
+                        .and_then(|_| self.default_of_ask(i, &r))
+                    {
+                        p = is;
+                    }
+                }
             }
             r.args.push(p);
         }
-        r.types = types;
         let mut items = x.items.iter();
         for tree in &trees {
             let (Some(name), (own, types)) = (bind(tree), tree.parts()) else {
@@ -890,7 +937,7 @@ impl Fx<'_> {
         }
         for (a, b) in &new.said.outlives {
             let (x, y) = (same.old(*a), same.old(*b));
-            if *a != STATIC && a != b && !old.outlives.contains(&(x, y)) {
+            if *a != STATIC && x != y && !old.outlives.contains(&(x, y)) {
                 eprintln!("BOTH outlives more: {name}: {x}: {y}");
             }
         }
@@ -942,7 +989,9 @@ impl Same {
         let before = self.to.len();
         let r = a.who == b.who
             && a.tr == b.tr
-            && a.types == b.types
+            // The old reading leaves out what a constant is.
+            && a.types.len() == b.types.len()
+            && a.types.iter().zip(&b.types).all(|(x, y)| x == y || *y == t::UNIT)
             && a.sugar == b.sugar
             && self.regions(&a.lifes, &b.lifes)
             && self.regions(&a.own, &b.own)

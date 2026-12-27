@@ -159,8 +159,6 @@ pub struct Writer {
     pub params: bool,
     /// Only the trees are read: the types are known.
     pub alone: bool,
-    /// What was read is a constant, which has no node.
-    pub constant: bool,
     pub nodes: Vec<Node>,
     /// The bounds, if these are wanted.
     pub(super) demands: Option<Vec<Demand>>,
@@ -189,11 +187,14 @@ impl Writer {
             of: self.of.take(),
         }
     }
+    /// A constant in a list of arguments has a node, so that the others are in their places.
+    pub fn constant(&mut self) {
+        if self.on {
+            self.nodes.push(Node::Nothing);
+        }
+    }
     pub fn end(&mut self, b: Begun) {
-        if std::mem::take(&mut self.constant) {
-            self.nodes.truncate(b.at);
-            self.lively = b.lively;
-        } else if self.lively {
+        if self.lively {
             let nodes = (self.nodes.len() - b.at) as u32;
             self.nodes[b.at] = Node::Type { of: self.of.take().unwrap_or(Of::Parts), nodes };
         } else {
@@ -312,7 +313,7 @@ impl Fx<'_> {
         let b = b.unwrap();
         let mut whose = whose.clone();
         whose.names.extend(self.for_names(q));
-        let calls = std::mem::take(&mut self.trees.calls);
+        let calls = self.trees.calls;
         (b, Is { whose, tr: b.tr.expect_trait(), args: b.args, tree, calls, items: vec![] })
     }
     /// The bounds that are read next are those of the associated type `it` with the arguments `args`, which is `ty`:

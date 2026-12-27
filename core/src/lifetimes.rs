@@ -242,6 +242,16 @@ struct ImplPart {
     of_impl: Option<Ask>,
 }
 
+/// How long an object lives that is an argument and does not say so itself: what the parameter asks for.
+enum ObjectLasts {
+    Unsaid,
+    /// `T: 'static`
+    Always,
+    /// As lifetime number so and so that the type or trait is given.
+    As(usize),
+    Unclear,
+}
+
 /// What the reader has seen. `starts`: of the types around the cursor, where they began in `l` and in the text. `segs`:
 /// types that are done, how deep they were, and where they are in `l`.
 #[derive(Default)]
@@ -504,6 +514,22 @@ impl Fx<'_> {
     /// How long an object lives that is argument `i` of `of` and does not say so itself: as long as this asks of its
     /// parameter, `struct Ref<'a, T: 'a + ?Sized>`. `lifes`: the lifetimes that `of` is given.
     fn object_default(&mut self, of: Def, i: u32, lifes: &[u32]) -> Option<u32> {
+        match self.object_lasts(of, i)? {
+            ObjectLasts::Unsaid if self.slo.rec.as_ref().unwrap().body => None,
+            ObjectLasts::Unsaid | ObjectLasts::Always => Some(STATIC),
+            ObjectLasts::As(j) => lifes.get(j).copied(),
+            ObjectLasts::Unclear => None,
+        }
+    }
+    /// The same for the reading of trees, where nothing is said in a body.
+    pub(super) fn object_of_part(&self, of: Def, i: u32, lifes: &[u32]) -> u32 {
+        match self.object_lasts(of, i) {
+            Some(ObjectLasts::As(j)) => lifes.get(j).copied().unwrap_or(UNKNOWN),
+            Some(ObjectLasts::Unclear) => UNKNOWN,
+            _ => STATIC,
+        }
+    }
+    fn object_lasts(&self, of: Def, i: u32) -> Option<ObjectLasts> {
         let g = self.g;
         let (lt, gt, wh) = if dk(of) == d::TRAIT {
             let x = &g.traits[TraitId::at(di(of) as u32)];
@@ -519,16 +545,23 @@ impl Fx<'_> {
         let name = *names.get(i as usize)?;
         let mut lives = self.lives_said(lt.max(gt & !GC), name);
         lives.extend(self.lives_said(wh, name));
-        let c = self.slo.rec.as_ref().unwrap();
-        match lives[..] {
-            [] if c.body => None,
-            [] | [s::STATIC] => Some(STATIC),
+        Some(match lives[..] {
+            [] => ObjectLasts::Unsaid,
+            [s::STATIC] => ObjectLasts::Always,
             [life] => {
-                let j = own_lifes(g, lt).iter().position(|n| *n == life)?;
-                lifes.get(j).copied()
+                let at = own_lifes(g, lt).iter().position(|n| *n == life);
+                at.map_or(ObjectLasts::Unclear, ObjectLasts::As)
             }
-            _ => None,
-        }
+            _ => ObjectLasts::Unclear,
+        })
+    }
+    /// What parameter `i` of the trait is that the bound `a` leaves out: `_O` of `Tr<'a>` with
+    /// `trait Tr<'a, _O = &'a Self>`.
+    pub(super) fn default_of_ask(&mut self, i: u32, a: &Ask) -> Option<Pat> {
+        let p = self.known_default_of_trait(a.tr, i)?;
+        self.ask_of(&Ask { args: vec![(*p).clone()], ..Ask::plain(t::PARAM0, a.tr) }, a)?
+            .args
+            .pop()
     }
     /// The lifetimes `'a` that `name: 'a + ..` says in the list or `where` at `q`.
     pub(super) fn lives_said(&self, q: u32, name: u32) -> Vec<u32> {
