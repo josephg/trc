@@ -882,28 +882,13 @@ fn starts_closure(g: &G, mut q: u32) -> bool {
 }
 /// Has the closure at `q` a `#[rustc_capture_analysis]`?
 #[cold]
-pub fn shows_captures(g: &G, mut q: u32) -> bool {
-    while [s::MOVE, s::STATIC, s::ASYNC, s::CONST].iter().any(|w| g.tok(q - 1) == kw(*w)) {
-        q -= 1;
-    }
-    while g.tok(q - 1).kind() == k::RB {
-        let end = q - 1;
-        q = end - 1;
-        while g.tok(q).kind() != k::LB || q + g.tok(q).payload() != end {
-            q -= 1;
-            if q == 0 {
-                return false;
-            }
-        }
-        if g.tok(q - 1) != k::HASH {
-            return false;
-        }
-        if g.tok(q + 1).kind() == k::IDENT && g.name(g.tok(q + 1).payload()) == "rustc_capture_analysis" {
-            return true;
-        }
-        q -= 1;
-    }
-    false
+pub fn shows_captures(g: &G, q: u32) -> bool {
+    let mut before = g.back(q);
+    while before.step_if(|t| [s::MOVE, s::STATIC, s::ASYNC, s::CONST].iter().any(|w| t == kw(*w))) {}
+    std::iter::from_fn(|| before.attribute()).any(|(open, _)| {
+        let name = g.tok(open + 1);
+        name.kind() == k::IDENT && g.name(name.payload()) == "rustc_capture_analysis"
+    })
 }
 pub fn mark(g: &G, p: u32, end: u32) {
     g.marks.lock().unwrap().push((p, end));
@@ -1030,18 +1015,10 @@ pub fn before(g: &G, p: u32, f: impl Fn(u32)) {
     while g.tok(b).kind() != k::LB {
         b -= 1;
     }
-    while b > 1 && g.tok(b - 1) == k::HASH && g.tok(b - 2).kind() == k::RB {
-        let mut d = 1;
-        b -= 2;
-        while d > 0 {
-            b -= 1;
-            match g.tok(b).kind() {
-                k::RB => d += 1,
-                k::LB => d -= 1,
-                _ => {}
-            }
-        }
-        f(b + 1);
+    let mut before = g.back(b);
+    before.step_if(|t| t == k::HASH);
+    while let Some((open, _)) = before.attribute() {
+        f(open + 1);
     }
 }
 /// `#[unsafe(naked)]`: is there only a `naked_asm!` in the fn behind it?
@@ -3138,44 +3115,24 @@ pub fn head_of(g: &G, mut q: u32) -> u32 {
     }
 }
 /// Where the attributes begin of what begins at `q`.
-fn with_attributes(g: &G, mut q: u32) -> u32 {
-    while g.tok(q - 1).kind() == k::RB && g.tok(open_of(g, q - 1) - 1) == k::HASH {
-        q = open_of(g, q - 1) - 1;
-    }
-    q
+fn with_attributes(g: &G, q: u32) -> u32 {
+    let mut before = g.back(q);
+    while before.attribute().is_some() {}
+    before.at()
 }
 /// The bracket that the one at `q` closes.
-pub fn open_of(g: &G, mut q: u32) -> u32 {
-    let mut depth = 0;
-    loop {
-        let t = g.tok(q);
-        if matches!(t.kind(), k::RP | k::RB | k::RC | k::NTC) {
-            depth += 1;
-        } else if crate::mac::opens(t) {
-            depth -= 1;
-        } else if matches!(t.kind(), k::EOF) {
-            return q;
-        }
-        if depth == 0 {
-            return q;
-        }
-        q -= 1;
-    }
+pub fn open_of(g: &G, q: u32) -> u32 {
+    g.back(q + 1).group().map_or(q, |(open, _)| open)
 }
 /// The first attribute called `name` of the item with a word of its head at `q`, or where that begins.
 #[cold]
 pub fn attr_of(g: &G, q: u32, name: &str) -> u32 {
     let head = head_of(g, q);
-    let (mut at, mut found) = (head, head);
-    while g.tok(at - 1).kind() == k::RB {
-        let a = open_of(g, at - 1);
-        if g.tok(a - 1) != k::HASH {
-            break;
-        }
-        at = a - 1;
-        let word = a + 1 + 2 * (g.tok(a + 1) == kw(s::UNSAFE)) as u32;
+    let (mut before, mut found) = (g.back(head), head);
+    while let Some((open, _)) = before.attribute() {
+        let word = open + 1 + 2 * (g.tok(open + 1) == kw(s::UNSAFE)) as u32;
         if g.tok(word).kind() == k::IDENT && g.name(g.tok(word).payload()) == name {
-            found = at;
+            found = before.at();
         }
     }
     found
