@@ -2,7 +2,7 @@
 
 **A draft to argue with, 27 December 2026.** No code of it exists. It answers three questions: which optimisations we want, what software can hold all of them, and how `quick` stays as fast as it is.
 [M] measured here, [P] from a paper, [G] a guess. Numbers without another source are from the report on an optimising mode (docs/research/o3.md, branch `o3`) and docs/design/inline.md.
-**Two machines:** *simbox* is a Ryzen 5800X (Zen 3), *leaf* a Ryzen 7950X (Zen 4). All of the report was measured on simbox. Ratios on one do not hold for the other, so each table says where it is from.
+**Two machines:** *simbox* is a Ryzen 7 5800X (Zen 3), *leaf* a Ryzen 9 7950X (Zen 4). All of the report was measured on simbox. Ratios on one do not hold for the other, so each table says where it is from.
 
 ## In short
 - **A second pipeline, only for `max`**, that begins where `quick` hands a finished body to the code generator. `quick` keeps its code and its form of a body.
