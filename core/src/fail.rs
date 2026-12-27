@@ -189,6 +189,13 @@ impl CompileError {
         self
     }
     #[cold]
+    /// It is the type `ty` that does not implement the trait.
+    pub fn about(mut self, ty: u32) -> CompileError {
+        if let Some(unmet) = self.more.as_mut().and_then(|more| more.unmet.as_mut()) {
+            unmet.me = Some(ty);
+        }
+        self
+    }
     pub fn unmet(mut self, unmet: Unmet) -> CompileError {
         self.more.get_or_insert_default().unmet = Some(unmet);
         self

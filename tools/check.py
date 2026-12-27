@@ -38,7 +38,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 4616, 'tests': 1827, 'wasm': 1808}
+COUNTS = {'rejects': 4622, 'tests': 1831, 'wasm': 1812}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"
@@ -258,7 +258,7 @@ class Steps:
 
     def assertions(self):
         """The compiler with its assertions, built by Setup.build."""
-        some = shlex.join(self.tests.rejects + files("tests/spec_cfg/*.rs", "tests/spec_privacy/*.rs"))
+        some = shlex.join(self.tests.rejects + files("tests/spec_cfg/*.rs", "tests/spec_privacy/*.rs", "tests/spec_*_err/*"))
         self.add("asserts-rejects", f"tests/asserts.sh {some}", BUILT="1")
         for name, options in [("", ""), ("-O", " -O"), ("-wasm", f" --target {WASM}")]:
             self.add(f"asserts{name}", f"tests/asserts.sh {shlex.join(self.tests.here)}", BUILT="1", FLAGS=options)

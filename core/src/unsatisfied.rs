@@ -49,7 +49,7 @@ impl Fx<'_> {
         let g = self.g;
         let (item, args) = (asker.0, asker.1 as usize);
         let asker = if item & IN_CONST != 0 {
-            let c = &g.consts[(item & !IN_CONST) as usize];
+            let c = &g.consts[ConstId::at(item & !IN_CONST)];
             Asker { name: c.name, of: c.self_ty, params: c.np as usize, args }
         } else {
             let f = &g.fns[item as usize];

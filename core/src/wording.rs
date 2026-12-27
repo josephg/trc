@@ -194,7 +194,8 @@ pub fn no_operator(g: &G, tok: u32, tr: TraitId, sign: &str, me: &str, others: &
     let assigns = sign.ends_with('=') && !["==", "!=", "<=", ">="].contains(&sign);
     if assigns {
         let msg = format!("binary assignment operation `{sign}` cannot be applied to type `{me}`");
-        return CompileError::new(tok, msg).with_code(368);
+        let e = CompileError::new(tok, msg).with_code(368);
+        return crate::fx::operands::beside_assignment(g, e, tr, me);
     }
     let msg = if sign.contains(['=', '>', '<']) && !matches!(sign, "<<" | ">>") {
         format!("binary operation `{sign}` cannot be applied to type `{me}`")
@@ -282,8 +283,10 @@ pub fn kind_of_def(g: &G, x: Def) -> &'static str {
         },
         d::ALIAS => "type alias",
         d::FN => kind_of_fn(&g.fns[di(x)]),
-        d::CONST if g.consts[di(x)].kind != 0 => "static",
-        d::CONST if g.consts[di(x)].igt != 0 || !g.consts[di(x)].home.is_own() => "associated constant",
+        d::CONST if g.consts[ConstId::of(x)].kind != 0 => "static",
+        d::CONST if g.consts[ConstId::of(x)].igt != 0 || !g.consts[ConstId::of(x)].home.is_own() => {
+            "associated constant"
+        }
         d::CONST => "constant",
         d::CTOR if g.adts[di(x)].kind == 1 => "tuple struct constructor",
         d::CTOR => "unit struct",
@@ -315,7 +318,7 @@ pub fn private(g: &G, m: u32, sym: u32, x: Def, tok: u32) -> CompileError {
 /// Where token `at` is, for "cannot call non-const function `f` in constants".
 #[cold]
 pub fn const_context(g: &G, at: u32, in_fn: bool) -> &'static str {
-    let around = (g.base.consts as usize..g.consts.len()).map(|i| &g.consts[i]).filter(|c| {
+    let around = g.own_consts().map(|i| &g.consts[i]).filter(|c| {
         let mut end = c.tok;
         while !matches!(g.tok(end).kind(), k::SEMI | k::EOF) {
             end += if matches!(g.tok(end).kind(), k::LP | k::LB | k::LC) {

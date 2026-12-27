@@ -27,10 +27,10 @@ import tempfile
 import threading
 import time
 
+import anywhere
 import check
 import rustversion  # rustc of the version that we follow
 
-HOST = os.environ.get("DERUST_HOST", "leaf")
 DIRECTORY = "src/derust/target/check/quick"
 ROOM = "/scratch/derust/tmp"  # for temporary files, on the fast disk of leaf: one byte at a time takes ten times as long below target/
 ROOT_THERE = "/home/seph/src/derust"  # not relative to DIRECTORY, which is behind a link
@@ -39,6 +39,7 @@ WASM = "wasm32-wasip1"
 SAMPLE = 9
 OPTIONS = {"-O": "-O", "-O-asserts": "-O -C debug-assertions=on", "-noopt": "-C opt=-all"}
 STEP_SECONDS = 400
+ONLY_LEAF = {"compile-cost", "program-cost"}  # counts of instructions, which another processor changes by a few percent
 CHANGED_TEST = re.compile(r"^tests/(run|core|panic|realstd|reject)[^/]*/[^/]*\.rs$")
 OTHER_SYSTEMS = re.compile(r"^tests/run_(freebsd|linux|libc)/")
 FAILURE_LINE = re.compile(r"FAIL|BAD|DIFFERENT|error")
@@ -57,25 +58,26 @@ def cores_for(only):
     return min(16, max(8, 4 * len(parts))) if parts else 16
 
 
-def send_and_run(commit, only, jobs):
-    """Copies the commit to HOST and calls this script there."""
+def send_and_run(commit, only, jobs, on=None, wait=None):
+    """Copies the commit to a machine for tests and calls this script there."""
     os.chdir(git("rev-parse", "--show-toplevel"))
     commit = git("rev-parse", "--short=8", commit + "^{commit}")
+    host = anywhere.host("first" if os.environ.get("FIRST") else "test", on, wait)
     base = git("merge-base", "main", commit)
     changed = git("diff", "--name-only", "--diff-filter=AM", base, commit, "--", "tests").splitlines()
     changed = [f for f in changed if CHANGED_TEST.match(f)]
     place = f"{DIRECTORY}/{commit}-{os.getpid()}"  # the same commit may be tested twice at once
     archive = subprocess.Popen(["git", "archive", commit, ".cargo", "core", "tools", "tests", "bench/runtime", "docs/CREEP.md"], stdout=subprocess.PIPE)
-    subprocess.run(["ssh", HOST, f"mkdir -p {place} && tar x -m -C {place}"], stdin=archive.stdout, check=True)
+    subprocess.run([*anywhere.SSH, host, f"mkdir -p {place} && tar x -m -C {place}"], stdin=archive.stdout, check=True)
     # COMMIT may be older than these.
-    subprocess.run(["scp", "-q", __file__, check.__file__, rustversion.__file__, os.path.join(os.path.dirname(os.path.abspath(__file__)), "built.py"), f"{HOST}:{place}/tools/"], check=True)
+    subprocess.run(["scp", "-q", __file__, check.__file__, rustversion.__file__, os.path.join(os.path.dirname(os.path.abspath(__file__)), "built.py"), anywhere.__file__, f"{host}:{place}/tools/"], check=True)
     call = ["env", f"CORES={cores_for(only)}", *(f"{x}={os.environ[x]}" for x in ("FIRST", "DERUST_BORROWCK") if os.environ.get(x)), f"{ROOT_THERE}/busy", "timeout", str(max(900, 7200 // jobs)), "python3", "tools/quick.py", "--there", commit, "--only", only, "-j", str(jobs)]
     call += ["--changed", *changed]
-    print(f"{commit} on {HOST}, {len(changed)} changed tests", flush=True)
-    return subprocess.run(["ssh", HOST, f"cd {place} && {shlex.join(call)}"]).returncode
+    print(f"{commit} on {host}, {len(changed)} changed tests", flush=True)
+    return anywhere.ended(subprocess.run([*anywhere.SSH, host, f"cd {place} && {shlex.join(call)}"]).returncode, host)
 
 
-# ---- on HOST ----
+# ---- on the machine for tests ----
 
 def room_for_files(root):
     """The folder for temporary files."""
@@ -159,6 +161,10 @@ class Setup:
         done = self.shell(f"{self.compiler} --make-std {' '.join(targets)}")
         if done.returncode != 0:
             sys.exit(f"{done.stdout[-3000:]}\nTHE IMAGES OF THE REAL LIBRARY FAIL")
+        # On simbox a link to a folder below /tmp. Without that folder wasmtime runs nothing.
+        cache = os.path.expanduser("~/.cache/wasmtime")
+        if os.path.islink(cache):
+            os.makedirs(os.path.realpath(cache), exist_ok=True)
 
 
 def files(*patterns):
@@ -234,6 +240,10 @@ def all_steps(setup, changed):
     steps.append(("asserts", f"tests/asserts.sh --build && core/target/asserts/debug/derust --make-std {LINUX} {WASM} && BUILT=1 tests/asserts.sh {with_asserts}"
                   f" && python3 tests/projects.py core/target/asserts/debug/derust 3 && python3 tests/projects.py core/target/asserts/debug/derust 2 --plan {plans}/ripgrep.plan",
                   {"DERUST_CACHE": cache, "ASSERTS_CACHE": cache}))
+    # All wrong programs with it, half a minute with 8 jobs. The compiler goes on behind an error with numbers that may mean nothing: once a table was read
+    # outside of its room in 111 wrong programs, and in no right one. Whichever of the two steps comes first builds it, the other waits for that.
+    steps.append(("rejects-asserting", f"tests/asserts.sh --build && core/target/asserts/debug/derust --make-std {LINUX} && BUILT=1 tests/asserts.sh tests/reject*/*.rs tests/spec_*_err/*",
+                  {"DERUST_CACHE": cache, "ASSERTS_CACHE": cache, "JOBS": "8"}))
     # Tests for one system or processor have to compile for the others, too.
     if changed_to_run(changed):
         steps.append(("changed-everywhere", f"python3 tools/hashes.py {compiler} -j 1,8 {shlex.join(changed_to_run(changed))}", {}))
@@ -312,7 +322,24 @@ def remove_copy(commit):
         shutil.rmtree(here)
 
 
+def remove_dead_copies():
+    """Those of runs that were ended before they could remove them: an hour old, and no process works in them."""
+    here = os.path.dirname(os.path.realpath(os.getcwd()))
+    if not here.endswith("/check/quick"):
+        return
+    used = set()
+    for process in glob.glob("/proc/[0-9]*/cwd"):
+        try:
+            used.add(os.readlink(process))
+        except OSError:
+            pass
+    for folder in glob.glob(f"{here}/*-*"):
+        if re.search(r"/[0-9a-f]{8,}-\d+$", folder) and time.time() - os.path.getmtime(folder) > 3600 and not any((u + "/").startswith(folder + "/") for u in used):
+            shutil.rmtree(folder, ignore_errors=True)
+
+
 def run_there(args):
+    remove_dead_copies()
     try:
         return run_all_steps(args)
     finally:
@@ -332,6 +359,11 @@ def run_all_steps(args):
     setup.make_images()
     print(f"with the images of the real library {time.time() - started:.0f} s", flush=True)
     steps = [s for s in all_steps(setup, args.changed) if chosen(s[0], args.only)]
+    if os.uname().nodename != "leaf":
+        left_out = [s[0] for s in steps if s[0] in ONLY_LEAF]
+        steps = [s for s in steps if s[0] not in ONLY_LEAF]
+        if left_out:
+            print(f"not here, as their numbers are from leaf: {', '.join(left_out)}. Run them with --on leaf --only NAME", flush=True)
     if not steps:
         sys.exit(f"no step has any of {args.only!r} in its name")
     print(f"{len(steps)} steps, as they end: ", end="", flush=True)
@@ -348,12 +380,14 @@ def main():
     parser.add_argument("commit", nargs="?", default="HEAD")
     parser.add_argument("--only", default="", help="parts of names of steps, with commas between them")
     parser.add_argument("-j", "--at-once", dest="j", type=int, default=8, help="steps at the same time, each with 4 jobs or more")
+    parser.add_argument("--on", choices=("leaf", "simbox"), help="only there; see tools/anywhere.py")
+    parser.add_argument("--wait", type=int, metavar="SECONDS", help="so long for that machine, if it does not answer")
     parser.add_argument("--there", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--changed", nargs="*", default=[], help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.there:
         return run_there(args)
-    return send_and_run(args.commit, args.only, args.j)
+    return send_and_run(args.commit, args.only, args.j, args.on, args.wait)
 
 
 if __name__ == "__main__":

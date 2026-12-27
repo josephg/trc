@@ -312,7 +312,7 @@ fn of_module(g: &G, def: Def) -> Option<u32> {
         d::ALIAS => g.aliases[i].module,
         d::TRAIT => g.traits[TraitId::new(i)].module,
         d::FN => g.fns[i].module,
-        d::CONST => g.consts[i].module,
+        d::CONST => g.consts[ConstId::new(i)].module,
         d::VARIANT => g.adts[g.variants[i].adt as usize].module,
         _ => return None,
     })
@@ -489,8 +489,8 @@ fn each_name_in(g: &G, of: Def, add: &mut dyn FnMut(Kind, u32, Def)) {
         for i in of.f0..of.f0 + of.nf {
             add(Kind::Value, g.fns[i as usize].name, mkdef(d::FN, i));
         }
-        for i in of.c0..of.c0 + of.nc {
-            add(Kind::Value, g.consts[i as usize].name, mkdef(d::CONST, i));
+        for c in of.c0.run(of.nc) {
+            add(Kind::Value, g.consts[c].name, c.def());
         }
         for i in of.t0..of.t0 + of.nt {
             add(Kind::Type, g.atys[i as usize].name, mkdef(d::ATYPE, i));

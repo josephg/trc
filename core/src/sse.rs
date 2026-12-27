@@ -771,7 +771,7 @@ impl Cg<X64> {
             relocs: vec![],
             align: 16,
             cst: true,
-            own: NONE,
+            own: None,
             var: false,
             val: false,
         });
@@ -944,7 +944,7 @@ impl Cg<X64> {
                             relocs: vec![],
                             align: 16,
                             cst: true,
-                            own: NONE,
+                            own: None,
                             var: false,
                             val: false,
                         });

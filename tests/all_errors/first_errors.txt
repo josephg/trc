@@ -531,3 +531,55 @@ fn f(a: u32, b: u64) { let _c = a + b > 1; }
 fn f(a: f64) -> bool { a == 1 }
 fn f(a: u8, b: f32) -> bool { a < b }
 fn f() { let _ = 1 + 1.0; }
+fn f() -> bool { 1 == 1.0 }
+fn f(a: f64) { let _ = a + 1; }
+fn f(a: u8, b: u16) { let _ = a & b; }
+fn f(a: u8, b: bool) { let _ = a & b; }
+fn f(a: f32, b: f64) { let _ = a * b; }
+fn f(mut a: f32, b: f64) { a *= b; }
+fn f(mut a: f32, b: i32) { a *= b; }
+fn f(mut a: f32) { a *= 2; }
+fn f(b: u64) -> u32 { 1 + b }
+fn f(a: u32, b: u64) -> bool { a + b > 1 }
+fn f(a: i32) -> bool { 1.0 == a }
+fn f(a: u32, b: u64) { let c: u64 = a * b; let _ = c; }
+fn f(a: usize, b: i32) { g(a - b); } fn g(_: usize) {}
+fn f(a: bool, b: u8) { let _ = a && b; }
+fn f(a: *const u8, b: u8) -> bool { a == b }
+fn f(a: f64) -> bool { 1 < a }
+fn f(a: u8, b: char) -> bool { a == b }
+fn f(a: u8) -> bool { a == 'a' }
+fn f(a: u8) { let _ = a + 1.0; }
+fn f(a: u8) { let _ = 1.0 + a; }
+fn f(a: u32, b: u64) -> u64 { a + b }
+fn f(a: usize, b: i32) -> usize { a + b }
+fn f(mut a: u8, b: u16) { a += b; }
+fn f(a: String) -> bool { a == 1 }
+fn f(a: f64, b: i32) -> f64 { a / b }
+struct K; fn f(a: K) { let _ = -a; }
+struct K; fn f(a: K) { let _ = a + 1; }
+fn f(a: i32) -> bool { a == 1.0 }
+fn f(v: Vec<u8>) -> u8 { v["a"] }
+fn f(a: u8) -> f64 { a * 2.0 }
+fn f(a: f64) -> f64 { 2 * a }
+fn f(a: u8, b: &str) { let _ = a - b; }
+fn f(a: Option<u8>) -> bool { a == 1 }
+fn f(a: &u8) -> bool { a == 1 }
+fn f(a: u8) -> bool { &a == 1 }
+fn f(a: &u8, b: u8) -> bool { a > b }
+fn f(a: u8, b: &u8) -> bool { a < b }
+fn f(a: &&u8) -> u8 { a + 1 }
+fn f(a: &f64) -> f64 { a + 1 }
+fn f(mut a: &mut u8) { a += 1; }
+fn f(a: &Option<u8>) -> bool { a == None }
+fn f(a: &char) -> bool { a == 'x' }
+fn f(v: &[u8]) -> usize { v.iter().filter(|x| x == 3).count() }
+fn f(v: &[u8]) -> bool { v.iter().any(|x| x == 3) }
+fn f(a: &u8, b: u8) -> bool { a == b }
+fn f(a: u8, b: &u8) -> bool { a == b }
+fn f(a: &str, b: &String) -> bool { a == b }
+fn f(a: String, b: &str) -> bool { a == b }
+fn f(a: &String, b: String) -> bool { a == b }
+struct K; fn f(v: &[K]) { let _ = v.iter().max(); }
+fn f(a: &u8) -> bool { a == 1 }
+fn f(a: &u8, b: u8) -> bool { a > b }

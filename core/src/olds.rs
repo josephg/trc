@@ -112,7 +112,7 @@ fn tell(g: &G, x: Def, q: u32, found: &mut Vec<(u32, String)>) {
         d::FN => "function",
         d::TRAIT => "trait",
         d::CONST => {
-            if g.consts[di(x)].kind == 0 {
+            if g.consts[ConstId::of(x)].kind == 0 {
                 "constant"
             } else {
                 "static"

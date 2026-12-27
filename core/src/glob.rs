@@ -349,7 +349,7 @@ pub struct Trait {
     pub np: u32,
     pub f0: u32,
     pub nf: u32,
-    pub c0: u32,
+    pub c0: ConstId,
     pub nc: u32,
     pub t0: u32,
     pub nt: u32,
@@ -447,9 +447,12 @@ pub struct TImpl {
     pub par: u32,  // the impl it specializes most closely, + 1
 }
 impl TImpl {
+    pub fn is_derived(&self) -> bool {
+        self.rlx == !0
+    }
     /// `rlx`, but of a derived impl, where that is not known, nothing.
     pub fn rlx_said(&self) -> u64 {
-        if self.rlx == !0 {
+        if self.is_derived() {
             0
         } else {
             self.rlx
@@ -502,7 +505,7 @@ pub struct Clo {
     pub up: u32,      // the closure around it, or `NONE`
     pub asy: bool,    // the future of an `async` closure
     pub own: u32,     // the fn it is in, `NOWN` in a second body
-    pub nth: u32,     // of the closures there
+    pub nth: u32,     // of the closures there; with `NOWN` the constant it is in, or `NONE`
     pub sibling: u32, // how many of those before it are in the same closure, or in none like it: a part of its name
     // of an `async` closure: does its future refer to what it holds? Of the future: that closure + 1, for which there
     // is room behind the fields (`G::room`)
@@ -555,7 +558,7 @@ pub struct Konst {
 /// Value of a const with parameters for the arguments `args` (a tuple); `obj` 0 = none yet.
 #[derive(Clone, Copy)]
 pub struct KInst {
-    pub c: u32,
+    pub c: ConstId,
     pub args: Ty,
     pub scalar: bool,
     pub over: bool, // promoted, but an operator overflows: its place panics
@@ -623,7 +626,7 @@ impl Obj {
     /// A constant without a size is nowhere in the program. As with rustc its address is its alignment; statics have
     /// places of their own.
     pub fn nowhere(&self) -> bool {
-        self.bytes.is_empty() && self.own == NONE && self.val && !self.var && self.align != 0
+        self.bytes.is_empty() && self.own.is_none() && self.val && !self.var && self.align != 0
     }
 
     /// The address at `off`.
@@ -651,7 +654,7 @@ pub struct Obj {
     pub align: u32,                   // 0: a static that is not evaluated yet, `own`
     pub cst: bool,                    // value of a `const`
     pub var: bool,                    // in a `static`: must be in memory that can be written to
-    pub own: u32,                     // the static whose value this is, or NONE
+    pub own: Option<ConstId>,         // the static whose value this is
     pub val: bool,                    // the value of a constant, or what one points to: see `link::equal_constants`
 }
 impl Obj {
@@ -746,7 +749,7 @@ pub struct G {
     /// Objects that are a `Location`, with the token that it is of.
     pub located: crate::shared::One<Mutex<Vec<(u32, u32)>>>,
     /// The imports among the statics of this program, see `G::cells`.
-    pub own_cells: Mutex<Vec<(u32, u32)>>,
+    pub own_cells: Mutex<Vec<(u32, ConstId)>>,
     /// By declared fn: the number of its import in this program, if that is one of a project. Else `Func::import`.
     pub numbers: Phase<HashMap<u32, u32, Bh>>,
     /// By declared fn, or static `| attr::OWN`, of any crate below: what `Func::import` would say if only this program
@@ -780,7 +783,7 @@ pub struct G {
     pub variants: VArr<Variant>,
     pub fields: VArr<Field>,
     pub fns: VArr<Func>,
-    pub consts: VArr<Konst>,
+    pub consts: VArr<Konst, ConstId>,
     pub aliases: VArr<Alias>,
     pub traits: VArr<Trait, TraitId>,
     pub atys: VArr<AType>,
@@ -874,13 +877,13 @@ pub struct G {
     // ---- Constants, and the objects with their bytes.
     pub kinsts: VArr<KInst>,
     pub kmap: crate::shared::One<Ids>,
-    pub kbodies: VArr<Option<&'static crate::ir::Kept>>,
+    pub kbodies: VArr<Option<&'static crate::ir::Kept>, ConstId>,
     /// The IR of `const fn`s that constants have called.
     pub cbodies: crate::shared::One<Mutex<std::collections::HashMap<(u32, bool), &'static crate::ir::Kept>>>,
     /// Instances of constants by the numbers that they depend on, see `ceval::depends`.
-    pub cnums: crate::shared::One<Mutex<std::collections::HashMap<(u32, Vec<i64>), u32>>>,
+    pub cnums: crate::shared::One<Mutex<std::collections::HashMap<(ConstId, Vec<i64>), u32>>>,
     /// Statics that have an object but no value yet, see `ceval::settle`.
-    pub declared: Mutex<Vec<u32>>,
+    pub declared: Mutex<Vec<ConstId>>,
     pub objs: VArr<*const Obj>,
     pub objlock: crate::shared::One<Mutex<()>>,
     pub strs: crate::shared::One<Mutex<HashMap<(u32, bool), u32, Bh>>>,
@@ -889,7 +892,7 @@ pub struct G {
     pub fnobjs: crate::shared::One<Mutex<(Vec<(u32, CodeRef)>, HashMap<CodeRef, u32, Bh>)>>,
     /// Objects that stand for the slot where the loader puts the address of a static from an `extern` block, and that
     /// static.
-    pub cells: crate::shared::One<Mutex<Vec<(u32, u32)>>>,
+    pub cells: crate::shared::One<Mutex<Vec<(u32, ConstId)>>>,
     /// From here on objects are made by constants and statics that are computed, from `nstr1` on by bodies.
     pub nstr0: Phase<u32>,
     pub nstr1: Phase<u32>,
@@ -982,7 +985,7 @@ pub struct G {
     /// Fns with an alias that they name in `#[define_opaque(..)]`, by its name.
     pub uses: Mutex<Vec<(u32, u32)>>,
     /// Which consts and statics define which opaque types.
-    pub kdefs: Mutex<Vec<(u32, u32)>>,
+    pub kdefs: Mutex<Vec<(ConstId, u32)>>,
     /// The impls of other crates for opaque types of aliases.
     pub oimpls: Mutex<Vec<u32>>,
     /// The bodies that define opaque types, with the thread that reads each now (`waits::me`), or none once it is read.
@@ -1064,7 +1067,7 @@ pub struct G {
     pub start: Phase<u32>,
     /// Statics with fns that are called before `main`, and which come first, see `Fx::before_main`; those in other
     /// sections, and the bounds of these.
-    pub firsts: Mutex<Vec<(u32, u32)>>,
+    pub firsts: Mutex<Vec<(ConstId, u32)>>,
     /// `--crate-type proc-macro`
     pub procmac: Phase<bool>,
     /// With `--test`.

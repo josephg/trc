@@ -402,11 +402,11 @@ impl Fx<'_> {
                 P::Par(..) => fail(q, "const parameters cannot be referenced in patterns"),
                 P::Def(_, v) if dk(v) == d::CONST => {
                     let own = self.pty;
-                    if self.g.consts[di(v)].kind != 0 {
+                    if self.g.consts[ConstId::of(v)].kind != 0 {
                         fail(q, "statics cannot be referenced in patterns");
                     }
                     self.learn(ty);
-                    let c = di(v);
+                    let c = ConstId::of(v);
                     let (t, v) = self.const_val(c, own, self.p - 1, ty);
                     if self.tl_on {
                         let args = self.tl.of_const;
@@ -814,7 +814,7 @@ impl Fx<'_> {
                     fail(start, "expected struct, or tuple struct or variant, found a constant");
                 }
                 if dk(vd) == d::CONST {
-                    return self.const_pat(e, di(vd), fl);
+                    return self.const_pat(e, ConstId::of(vd), fl);
                 }
                 let (e, mode) = self.strip(e, mode);
                 let vd = if nx == k::LC { braced(td, vd) } else { vd };
@@ -1652,13 +1652,13 @@ impl Fx<'_> {
     }
     /// The path that has just been read is constant `c`.
     #[inline(never)]
-    fn const_pat(&mut self, e: E, c: usize, fl: u32) {
+    fn const_pat(&mut self, e: E, c: ConstId, fl: u32) {
         if self.tl_on {
             self.tl_look();
         }
         let (own, tk) = (self.pty, self.p - 1);
         if self.g.consts[c].kind != 0 {
-            self.cannot_shadow(tk, mkdef(d::CONST, c as u32));
+            self.cannot_shadow(tk, c.def());
         }
         if self.lnt.is_some() {
             self.constant_as_pattern(tk);
@@ -1683,7 +1683,7 @@ impl Fx<'_> {
         self.cpat(e.typed(self.sh(e.ty())), ty, v, fl, tk);
     }
     /// Its type and value.
-    fn const_val(&mut self, c: usize, own: Ty, tk: u32, want: Ty) -> (Ty, Cv) {
+    fn const_val(&mut self, c: ConstId, own: Ty, tk: u32, want: Ty) -> (Ty, Cv) {
         let g = self.g;
         if g.consts[c].np == 0 {
             crate::ceval::need(g, c);
@@ -1715,7 +1715,7 @@ impl Fx<'_> {
                     .iter()
                     .any(|b| b.tr == tr && self.trself(b.tr.expect_trait(), b.args) == me)
             });
-            if let (true, Some(i)) = (open, crate::ceval::for_all(g, c as u32, a)) {
+            if let (true, Some(i)) = (open, crate::ceval::for_all(g, c, a)) {
                 let x = &g.kinsts[i as usize];
                 return (
                     ty,
@@ -1735,7 +1735,7 @@ impl Fx<'_> {
                 },
             );
         }
-        let x = &g.kinsts[crate::ceval::inst(g, c as u32, a) as usize];
+        let x = &g.kinsts[crate::ceval::inst(g, c, a) as usize];
         (
             ty,
             if x.scalar {
@@ -1805,15 +1805,14 @@ impl Fx<'_> {
                 fail(tk, UNPREDICTABLE);
             }
             let e = if self.incl { self.leaf(e) } else { e };
-            let of = obj(r.1).own;
-            if of != NONE {
-                if g.consts[of as usize].import != 0 {
+            if let Some(of) = obj(r.1).own {
+                if g.consts[of].import != 0 {
                     fail(tk, "constant cannot be used as pattern: it refers to memory of another library");
                 }
-                if g.consts[of as usize].kind == 2 {
+                if g.consts[of].kind == 2 {
                     fail(tk, "constant cannot be used as pattern: it refers to mutable memory");
                 }
-                crate::ceval::need(g, of as usize);
+                crate::ceval::need(g, of);
             }
             // Statics may refer to each other in circles.
             if self.cpin.contains(&(r.1, r.2, to)) {

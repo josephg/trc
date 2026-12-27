@@ -1,0 +1,9 @@
+processor search derust rustc, in millions of instructions; text and versions: 63f08665e836 1ff8ce4dded6
+x86-64 word 112.9 51.9
+x86-64 pattern 426.9 148.6
+x86-64 several 894.6 198.1
+x86-64 lines 224.1 91.9
+x86-64-v3 word 112.8 45.2
+x86-64-v3 pattern 424.5 144.2
+x86-64-v3 several 893.5 198.5
+x86-64-v3 lines 182.6 79.2

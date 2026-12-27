@@ -36,7 +36,7 @@ pub fn read(g: &G) -> Vec<(u32, u8, String)> {
             found.push(x);
         }
     }
-    for i in g.base.consts as usize..g.consts.len() {
+    for i in g.own_consts() {
         if let Ok(Some(x)) = guard(|| foreign_static(g, &g.consts[i])) {
             found.push(x);
         }

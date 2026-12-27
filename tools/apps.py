@@ -11,7 +11,7 @@
         --unchecked   with -C borrowck=no, results in files of their own: what the borrow checker rejects may be wrong code too
                       ends with an error if one of them could not be compared, for example because the disk is full
         --engine COMPILER  after that builds each program once more, with one process of COMPILER for all its crates (tools/oneprocess.py),
-                      and runs the tests and commands with ITS programs; not with -O. The result has a line of its own: right, wrong or not tried
+                      and runs the tests and commands with ITS programs; not with -O. The result has a line of its own: right, wrong, now and then, or not tried
     tools/apps.py show [COMPILER] [-O] [--unchecked] [-v]  the table of the last results, the failures by their cause, and where the
                       time went; results that are not from COMPILER are named as such and counted apart
     tools/apps.py table [-O]             writes them into tests/apps-results.tsv: causes, with who has them, and programs
@@ -66,7 +66,7 @@ HEAD = "# Programs and libraries that tools/apps.py builds: see there.\n"
 BUSY = os.path.expanduser("~/src/derust/busy")
 SEPARATOR = " $ "
 UNCHECKED = "-C borrowck=no"
-FREE = 70 << 30  # so many bytes stay free on the disk
+FREE = 30 << 30  # so many bytes stay free on the disk: with less a run waits
 BUILD_SECONDS = 1800
 OUR_SECONDS = 300  # a build of ours: the longest takes a minute, and one that hangs must not hold up the machine
 ONE_SECONDS = 3600
@@ -74,6 +74,7 @@ SHARE_SECONDS = 240  # so long a job of the queue begins further programs: with 
 # A crate may take our compiler so many times the processor time of the last run, or of rustc if there was none, but always these seconds.
 TIMES, LEAST = 3, 10
 JOBS = "8"
+TRIES = 3  # builds by the engine: it has many threads, and what depends on which is first shows only sometimes
 CALL = '"$DERUST" $DERUST_FLAGS "$@"'
 WRAPPER = cratetests.WRAPPER.replace('"$DERUST" "$@"', CALL)
 # Writes down the processor time of each call, by package and crate. A compiler that a signal ended must look so to cargo.
@@ -259,7 +260,7 @@ class Built(cratetests.Project):
         return dict(programs), dict(errors)
 
     def build_now(self):
-        with self.timed("build without borrowck" if self.flags else "build"):
+        with self.timed("build without borrowck" if self.flags != self.noted else "build"):
             _, out, said = self.cargo("build", "--keep-going", *self.library(), "--bins", "--examples", "--tests", "--message-format=json",
                                       "-j", JOBS, *self.options, *self.asked)
         self.crates = self.crates or self.read_times()
@@ -453,7 +454,7 @@ class Engine(Built):
         old = self.ours
         calls, self.dropped = oneprocess.make_plan(old.calls, old.outside(), old.target, self.target, f"{self.directory}/plan", old.flags.split())
         self.count = len(calls)
-        limit = min(OUR_SECONDS, max(LEAST, round(TIMES * old.time["build"])))
+        limit = min(OUR_SECONDS, max(60, round(TIMES * old.time["build"])))
         with self.timed("build"):
             code, out, said = self.ends(self.sandboxed([self.compiler, "x.rs", f"-j{JOBS}"]), {**self.outside(), "DERUST_WORLD": f"{self.directory}/plan"}, limit)
         self.said = said + out
@@ -479,32 +480,43 @@ def failing_tests(engine, target, program):
     return len(wanted), failures
 
 
+def engine_builds(app, args, ours):
+    """Builds it once: the engine, its programs, and what went wrong, if anything did."""
+    engine = Engine(app, args, ours)
+    shutil.rmtree(engine.target, ignore_errors=True)
+    programs, _ = engine.build()
+    missing = [target for target, program in programs.items() if not os.path.exists(program)]
+    return engine, programs, engine.why or (f"it says nothing, but does not make {missing[0]}" if missing else "")
+
+
 def try_engine(app, args, ours):
-    """What the engine makes of all that the wrapper has built: right, wrong or not tried, and why."""
+    """What the engine makes of all that the wrapper has built: right, wrong, `now and then` if that differs from one time to the next, or not tried, and why."""
     result = {"compiler": args.engine_key}
     if args.O:
         return {**result, "verdict": "not tried", "why": "-O"}
-    engine = Engine(app, args, ours)
+    tried, tests, failures, runs = [], None, [], []
     try:
-        programs, _ = engine.build()
+        for _ in range(TRIES):
+            engine, programs, wrong = engine_builds(app, args, ours)
+            tried.append((engine, wrong))
+            if not wrong and tests is None:
+                tests = 0
+                for target, program in programs.items():
+                    count, failed = failing_tests(engine, target, program)
+                    tests, failures = tests + count, failures + failed
+                # A program that the wrapper has not built is not there on either side.
+                runs = compare_runs(app, ours, engine)
     except oneprocess.NotTried as reason:
         return {**result, "verdict": "not tried", "why": str(reason)}
     except Exception as problem:  # of these scripts: it must not cost the result of the wrapper
         return {**result, "verdict": "not tried", "why": f"no plan: {problem!r}", "said": traceback.format_exc()[-3000:]}
-    result.update(calls=engine.count, left_out=engine.dropped, seconds=[round(ours.time["build"], 1), round(engine.time["build"], 1)])
-    if engine.why:
-        return {**result, "verdict": "wrong", "why": engine.why, "said": engine.said[-3000:]}
-    missing = [target for target, program in programs.items() if not os.path.exists(program)]
-    if missing:
-        return {**result, "verdict": "wrong", "why": f"it says nothing, but does not make {missing[0]}"}
-    tests, failures = 0, []
-    for target, program in programs.items():
-        count, failed = failing_tests(engine, target, program)
-        tests, failures = tests + count, failures + failed
-    # A program that the wrapper has not built is not there on either side.
-    runs = compare_runs(app, ours, engine)
-    why = "a test fails" if failures else "a command says something else" if runs else ""
-    return {**result, "verdict": "wrong" if why else "right", "why": why, "tests": tests, "failures": failures, "runs": runs}
+    engine, wrong = next((x for x in tried if x[1]), tried[0])
+    good = sum(not wrong for _, wrong in tried)
+    result.update(calls=engine.count, left_out=engine.dropped, tries=[good, TRIES], seconds=[round(ours.time["build"], 1), round(min(engine.time["build"] for engine, _ in tried), 1)])
+    result.update(tests=tests or 0, failures=failures, runs=runs, said=engine.said[-3000:] if wrong else "")
+    why = "a test fails" if failures else "a command says something else" if runs else wrong
+    verdict = "wrong" if failures or runs or not good else "now and then" if wrong else "right"
+    return {**result, "verdict": verdict, "why": why}
 
 
 def compare(app, args, directory):
@@ -643,10 +655,15 @@ def why(args):
     os.makedirs(f"{directory}/failed")
     with open(f"{directory}/wrapper", "w") as f:
         f.write(KEEPER)
-    _, _, said = project.cargo("build", "--keep-going", *project.library(), "--bins", "--examples", "--tests", "-j", JOBS, *project.options, *project.asked)
-    for part in re.split(r"\n(?=error)", said):
-        if part.startswith("error"):
-            print(part[: args.length], end="\n\n")
+    code, _, said = project.cargo("build", "--keep-going", *project.library(), "--bins", "--examples", "--tests", "-j", JOBS, *project.options, *project.asked)
+    errors = [part for part in re.split(r"\n(?=error)", said) if part.startswith("error")]
+    for part in errors:
+        print(part[: args.length], end="\n\n")
+    if code and not errors:
+        # What runs cargo has failed, or it was too slow.
+        sys.exit(f"apps.py: cargo ended with {code} and named no error:\n{said[-args.length:]}")
+    if not code:
+        print(f"built, in {directory}")
 
 
 def again(args):
@@ -699,10 +716,23 @@ def take(file):
     return first
 
 
+def has_room():
+    return shutil.disk_usage(APPS).free >= FREE
+
+
+def wait_for_room():
+    """Before a job is asked for, so that nobody waits for this run while it waits for the disk."""
+    if not has_room():
+        print(f"-- waits for room on the disk: {shutil.disk_usage(APPS).free >> 30} GB are free, {FREE >> 30} are wanted", flush=True)
+        while not has_room():
+            time.sleep(60)
+        print("-- goes on", flush=True)
+
+
 def some(args):
     """Compares programs of the list, one after the other, until the job is old enough. After each it says so to `run`."""
     started = time.time()
-    while time.time() - started < SHARE_SECONDS and (line := take(args.list)):
+    while time.time() - started < SHARE_SECONDS and has_room() and (line := take(args.list)):
         app = read_app(line)
         print(f"== {app.name} {app.version}", flush=True)
         problem = compare_apart(app, args)
@@ -716,8 +746,6 @@ def options(args):
 
 def compare_apart(app, args):
     """Compares one app in a process of its own; what went wrong with that, or nothing."""
-    if shutil.disk_usage(APPS).free < FREE:
-        return "no room on the disk"
     version, said = fetch(app.name, f"={app.version}")
     if not version:
         return said.strip()[-300:]
@@ -792,8 +820,10 @@ def compare_all(wanted, args):
             print(f"{name}: {problem}" if problem else summary(apps[name], read_result(apps[name], args)), flush=True)
 
     def work(number):
-        while os.path.getsize(todo) and job(args, todo, tell, number == 0):
-            pass
+        in_vain = 0
+        while os.path.getsize(todo) and in_vain < 3:
+            wait_for_room()
+            in_vain = 0 if job(args, todo, tell, number == 0) else in_vain + 1
 
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
         list(pool.map(work, range(args.j)))

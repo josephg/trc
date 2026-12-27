@@ -3,7 +3,7 @@
 use super::*;
 
 pub struct IConst {
-    pub c: u32,
+    pub c: ConstId,
     pub ty: Ty,
     pub tok: u32,
     pub body: Body,
@@ -62,7 +62,7 @@ impl Fx<'_> {
                     relocs: vec![],
                     align: 16,
                     cst: true,
-                    own: NONE,
+                    own: None,
                     var: false,
                     val: true,
                 });
@@ -78,7 +78,7 @@ impl Fx<'_> {
                     relocs: vec![],
                     align: 8,
                     cst: true,
-                    own: NONE,
+                    own: None,
                     var: false,
                     val: true,
                 });
@@ -343,7 +343,7 @@ impl Fx<'_> {
             relocs: vec![],
             align: 8,
             cst: true,
-            own: NONE,
+            own: None,
             var: false,
             val: true,
         });
@@ -880,24 +880,24 @@ impl Fx<'_> {
                 },
                 ty,
             ),
-            P::Def(_, v) if dk(v) == d::CONST && g.consts[di(v)].kind == 0 => {
-                let c = &g.consts[di(v)];
+            P::Def(_, v) if dk(v) == d::CONST && g.consts[ConstId::of(v)].kind == 0 => {
+                let c = &g.consts[ConstId::of(v)];
                 if c.np == 0 {
-                    if self.kclo && crate::ceval::active(g, di(v)) {
+                    if self.kclo && crate::ceval::active(g, ConstId::of(v)) {
                         return None;
                     }
-                    crate::ceval::need(g, di(v));
+                    crate::ceval::need(g, ConstId::of(v));
                     if !c.scalar {
                         return self.no_path();
                     }
                     (c.val as i128, c.ty)
                 } else {
                     let own = self.pty;
-                    let (a, ty) = self.const_args(di(v), own, q);
+                    let (a, ty) = self.const_args(ConstId::of(v), own, q);
                     if !self.conc(a) {
                         return self.no_path();
                     }
-                    let x = &g.kinsts[crate::ceval::inst(g, di(v) as u32, a) as usize];
+                    let x = &g.kinsts[crate::ceval::inst(g, ConstId::of(v), a) as usize];
                     if !x.scalar {
                         return self.no_path();
                     }
@@ -1173,19 +1173,19 @@ impl Fx<'_> {
                     vd
                 };
                 if dk(vd) == d::CONST {
-                    let c = &g.consts[di(vd)];
+                    let c = &g.consts[ConstId::of(vd)];
                     let own = self.pty;
-                    if c.kind != 0 || self.kclo && c.np == 0 && crate::ceval::active(g, di(vd)) {
+                    if c.kind != 0 || self.kclo && c.np == 0 && crate::ceval::active(g, ConstId::of(vd)) {
                         self.targs.clear();
                         self.tq.clear();
                         return None;
                     }
                     // Until then its type may just be written, by a thread for another crate.
-                    crate::ceval::need(g, di(vd));
+                    crate::ceval::need(g, ConstId::of(vd));
                     self.pt = if c.np == 0 || c.ty < t::NPRIM {
                         c.ty
                     } else {
-                        let ty = self.const_args(di(vd), own, q).1;
+                        let ty = self.const_args(ConstId::of(vd), own, q).1;
                         let ty = self.norm(ty, false);
                         self.sh(ty)
                     };
@@ -1463,7 +1463,7 @@ impl Fx<'_> {
         self.iconsts.push(IConst { c, ty, tok: tk, body, off, cmut });
         let l: Vec<Ty> = (0..np).map(|i| t::PARAM0 + i).collect();
         let a = self.intern_tuple(&l);
-        let r = self.raw(op::ACADDR, 0, t::USIZE, c, a);
+        let r = self.raw(op::ACADDR, 0, t::USIZE, c.bits(), a);
         self.roots.push((r, ty));
         E::new(ty, L(r, 0))
     }
@@ -1492,19 +1492,19 @@ impl Fx<'_> {
             self.p = c.tok;
             self.unsolved();
             self.settle_calls();
-            let k = g.consts.at(c.c as usize);
+            let k = g.consts.at(c.c);
             k.ty = ty;
             if k.np != 0 {
                 self.b.settle(g);
             }
             c.body.ltres = std::mem::take(&mut self.b.ltres);
             if k.np != 0 {
-                g.kbodies.publish(c.c as usize, Some(self.b.keep(g)));
+                g.kbodies.publish(c.c, Some(self.b.keep(g)));
             }
             std::mem::swap(&mut self.b, &mut c.body);
             if k.np == 0 && !c.off {
                 c.body.ltres.clone_from(&self.b.ltres);
-                crate::ceval::settle_value(g, c.c as usize, &mut c.body, c.cmut, self.opqs);
+                crate::ceval::settle_value(g, c.c, &mut c.body, c.cmut, self.opqs);
             }
             k.state = 2;
             self.pool.push(c.body);

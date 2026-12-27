@@ -1207,14 +1207,20 @@ impl Fx<'_> {
             return;
         }
         let (mut q, mut operand) = (self.p, false);
+        let mut open = st - x.st;
         let ends = |t: u32| matches!(t.kind(), k::SEMI | k::RC | k::RB | k::COMMA | k::FATARROW | k::ANDAND | k::OROR);
         loop {
             let t = g.tok(q);
+            // They are those of a tuple, whose elements live in a scope of their own.
+            if q < x.end && open != 0 && t.kind() == k::COMMA {
+                return;
+            }
             if q >= x.end || ends(t) || operand && t.kind() == k::LC && self.nostruct {
                 break;
             }
             // Behind such a bracket nothing may follow that takes it as an operand.
             if t.kind() == k::RP {
+                open = open.saturating_sub(1);
                 q += 1;
                 if q >= x.end || ends(g.tok(q)) || matches!(g.tok(q).kind(), k::RP | k::LC) {
                     continue;

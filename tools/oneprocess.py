@@ -123,6 +123,9 @@ def make_plan(folder, outer, old, new, plan, more=()):
     levels = {call.option("opt-level") or "0" for call in calls if not call.runs}
     if levels != {"0"}:
         raise NotTried("no plan: crates with an opt-level in the dev profile")
+    # In one process they share machine code, and what catches a panic may leave out a destructor: wrong code in 11 of 90 runs, being mended (28 December 2026).
+    if len({call.option("panic") or "unwind" for call in calls if not call.runs}) > 1:
+        raise NotTried("no plan: mixes panic strategies")
     order, dropped = in_order(calls)
     if not any(not call.runs and not call.library for call, _ in order):
         raise NotTried("no plan: " + (dropped or ["there is no program"])[0])

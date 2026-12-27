@@ -320,7 +320,7 @@ fn check_projected(g: &G, fx: &mut Fx, ti: &TImpl, at: u32) {
 fn item_at(g: &G, x: Def) -> u32 {
     match dk(x) {
         d::FN => g.fns[di(x)].sig - 1,
-        d::CONST => g.consts[di(x)].tok - 1,
+        d::CONST => g.consts[ConstId::of(x)].tok - 1,
         _ => g.type_at[di(x)] - 1,
     }
 }
@@ -369,7 +369,7 @@ fn match_items(g: &G, own: &Header, t: &Trait) -> Vec<Def> {
                     (f.self_ty, f.igt, f.b0, f.nb, f.home) = (ty, im.gt, b0, nb as u16, Home::Impl(im.id).into());
                 }
                 d::CONST => {
-                    let c = g.consts.at(di(x));
+                    let c = g.consts.at(ConstId::of(x));
                     (c.self_ty, c.igt, c.b0, c.nb, c.home, c.np) = (ty, im.gt, b0, nb, Home::Impl(im.id).into(), np);
                 }
                 _ => {}
@@ -409,8 +409,8 @@ fn nothing_missing(g: &G, im: &Impl, tr: TraitId, t: &Trait, items: &[Def]) {
         fail(im.ty_tok, "not all trait items implemented, missing: `drop`");
     }
     for i in (0..t.nc).filter(|i| consts[*i as usize] == 0) {
-        let c = &g.consts[(t.c0 + i) as usize];
-        if !has_init(g, c.tok) || collect::bodiless(g, mkdef(d::CONST, t.c0 + i), im.ty_tok) {
+        let c = &g.consts[t.c0.nth(i)];
+        if !has_init(g, c.tok) || collect::bodiless(g, t.c0.nth(i).def(), im.ty_tok) {
             missing.push((c.tok, c.name));
         }
     }
@@ -537,7 +537,7 @@ fn plain_head(g: &'static G, fx: &mut Fx, im: &Impl, args: Ty) {
     for &(_, i, _) in g.items(im) {
         match dk(i) {
             d::FN => g.fns.at(di(i)).self_ty = ty,
-            d::CONST => g.consts.at(di(i)).self_ty = ty,
+            d::CONST => g.consts.at(ConstId::of(i)).self_ty = ty,
             _ => {}
         }
     }
@@ -1012,7 +1012,7 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
             f.igt = im.gt;
             (f.b0, f.nb, f.nib) = (b0, nb, nb);
         } else if dk(x) == d::CONST {
-            let c = g.consts.at(di(x));
+            let c = g.consts.at(ConstId::of(x));
             (c.self_ty, c.igt, c.np, c.b0, c.nb, c.vis) = (ty, im.gt, np, b0, nb as u32, vis);
             g.mark(n, 1);
         } else {

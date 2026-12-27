@@ -1302,7 +1302,7 @@ impl<'a> Ir<'a> {
                 op::NOP if i.x == DEADB => on = true,
                 op::LABEL | op::JMP | op::RET | op::RETG | op::TRAP => on = false,
                 op::ACONST | op::ACADDR if on => {
-                    crate::ceval::inst(g, i.a, crate::glob::res(g, self.ltres, i.b));
+                    crate::ceval::inst(g, crate::keys::ConstId::at(i.a), crate::glob::res(g, self.ltres, i.b));
                 }
                 _ => {}
             }
