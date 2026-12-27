@@ -3545,9 +3545,8 @@ impl Vm<'_> {
             for r in &mut relocs {
                 let c = g.ob(r.1 as usize).own;
                 if c != NONE {
-                    let i = g.consts[c as usize].import;
-                    if i & crate::attr::OWN != 0 {
-                        r.1 = g.consts[(i & !crate::attr::OWN) as usize].obj;
+                    if let Some(own) = g.meant(c | crate::attr::OWN) {
+                        r.1 = g.consts[own as usize].obj;
                     }
                 }
             }

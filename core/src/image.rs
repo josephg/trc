@@ -2035,8 +2035,8 @@ impl G {
     fn externs(&self) -> bool {
         *self.has_externs
             || (self.base.fns as usize..self.fns.len()).any(|f| {
-                let f = &self.fns[f];
-                f.body == 0 && f.tr == 0 && f.import & crate::attr::OWN == 0
+                let x = &self.fns[f];
+                x.body == 0 && x.tr == 0 && self.meant(f as u32).is_none()
             })
     }
     /// The crate that has the token at `q`, or whose macros made it.

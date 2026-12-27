@@ -2368,6 +2368,46 @@ impl G {
                 .collect(),
         ]
     }
+    /// `Func::import` of fn `f`, or `Konst::import` of static `f | OWN`, for this program.
+    #[inline]
+    fn import_of(&self, f: u32) -> u32 {
+        let row = if f & OWN != 0 {
+            self.consts[(f & !OWN) as usize].import
+        } else {
+            self.fns[f as usize].import
+        };
+        if self.win.no == 0 {
+            row
+        } else {
+            self.connected.get(&f).copied().unwrap_or(row)
+        }
+    }
+    /// The fn of this program that fn `f` is, which is only declared, or the static that static `f | OWN` is.
+    #[inline]
+    pub fn meant(&self, f: u32) -> Option<u32> {
+        Some(self.import_of(f)).filter(|i| i & OWN != 0).map(|i| i & !OWN)
+    }
+    /// Sets what `import_of` says. The rows are for all programs of a project, which may each define something else of
+    /// that name.
+    fn set_import(&self, f: u32, import: u32) {
+        if self.win.no != 0 {
+            self.connected.get_mut().insert(f, import);
+        } else if f & OWN != 0 {
+            self.consts.at((f & !OWN) as usize).import = import;
+        } else {
+            self.fns.at(f as usize).import = import;
+        }
+    }
+    /// A fn that alloc declares and the compiler makes.
+    fn set_galloc(&self, f: usize, import: u32) {
+        let x = &self.fns[f];
+        // In a project the library's rows say so since `project::settle`.
+        if (x.body, x.import) != (x.sig, import) {
+            debug_assert!(self.win.no == 0 || f >= self.base.fns as usize);
+            let x = self.fns.at(f);
+            (x.body, x.import) = (x.sig, import);
+        }
+    }
     /// Is this std for wasm, all of whose declarations are connected in the image: it has its libc, which is always the
     /// same?
     fn joined(&self) -> bool {
@@ -2532,13 +2572,13 @@ impl G {
                     continue;
                 }
                 if f & OWN != 0 {
-                    let x = self.consts.at((f & !OWN) as usize);
+                    let x = &self.consts[(f & !OWN) as usize];
                     if x.import != 0 {
                         if known {
                         } else if x.import & OWN != 0 {
                             lits.insert(f, lit | LINK);
-                        } else {
-                            x.import = lit | LINK;
+                        } else if x.import != lit | LINK {
+                            self.consts.at((f & !OWN) as usize).import = lit | LINK;
                         }
                         continue;
                     }
@@ -2552,13 +2592,13 @@ impl G {
                     }
                     continue;
                 }
-                let x = self.fns.at(f as usize);
+                let x = &self.fns[f as usize];
                 if x.body == 0 {
                     if known {
                     } else if x.import & OWN != 0 {
                         lits.insert(f, lit | LINK);
-                    } else {
-                        x.import = lit | LINK;
+                    } else if x.import != lit | LINK {
+                        self.fns.at(f as usize).import = lit | LINK;
                     }
                     continue;
                 }
@@ -2628,8 +2668,7 @@ impl G {
                     .iter()
                     .position(|x| *x == n)
                 {
-                    let x = self.fns.at(i);
-                    (x.body, x.import) = (x.sig, TOALLOC + k as u32);
+                    self.set_galloc(i, TOALLOC + k as u32);
                     continue;
                 }
             }
@@ -2642,13 +2681,12 @@ impl G {
                 }
             });
             if f.is_none() && n == "__rust_no_alloc_shim_is_unstable_v2" {
-                let x = self.fns.at(i);
-                (x.body, x.import) = (x.sig, NOALLOC);
+                self.set_galloc(i, NOALLOC);
                 continue;
             }
             let Some(&f) = f else {
                 if x.import != import {
-                    self.fns.at(i).import = import;
+                    self.set_import(i as u32, import);
                 }
                 continue;
             };
@@ -2658,7 +2696,8 @@ impl G {
             if self.fns[f as usize].cabi != x.cabi {
                 fail(x.sig, "unsupported: this names a fn of the program that has another ABI");
             }
-            let old = std::mem::replace(&mut self.fns.at(i).import, f | OWN);
+            let old = self.import_of(i as u32);
+            self.set_import(i as u32, f | OWN);
             // Its code is not there yet: `Walk::far` sees to that, but on wasm; and x86-64 calls what is C's through a
             // slot, which is another instruction, unless it was connected when the image was made. And what the image
             // has connected with something else names that.
@@ -2676,7 +2715,7 @@ impl G {
             }
         }
         for i in consts.iter().copied().filter(|i| *i < nc && (!known || *i >= lib.1 as usize)) {
-            let x = self.consts.at(i);
+            let x = &self.consts[i];
             if x.import == 0 {
                 continue;
             }
@@ -2692,7 +2731,9 @@ impl G {
             if x.val == 1 {
                 fail(x.tok - 1, "unsupported: `extern_weak` for a static of the program");
             }
-            if std::mem::replace(&mut x.import, f) != f && i < self.base.consts as usize {
+            let old = self.import_of(i as u32 | OWN);
+            self.set_import(i as u32 | OWN, f);
+            if old != f && i < self.base.consts as usize {
                 self.old.mask.fetch_or(crate::pre::ALL, Relaxed);
             }
         }

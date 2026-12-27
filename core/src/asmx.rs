@@ -384,10 +384,9 @@ impl Fx<'_> {
                     if let Lt::FnDef(f, _) = self.lk_any(v.ty()) {
                         // rustc writes the name into the assembly, where a linker does not find it then.
                         let x = &g.fns[f as usize];
-                        let n = if x.body == 0 && x.import & crate::attr::OWN != 0 {
-                            g.export_name(x.import & !crate::attr::OWN)
-                        } else {
-                            g.link_name(x)
+                        let n = match g.meant(f).filter(|_| x.body == 0) {
+                            Some(own) => g.export_name(own),
+                            None => g.link_name(x),
                         };
                         if n.contains([';', '#', ']', ' ']) {
                             fail(q, format!("linking failed: the name `{n}` cannot be used in assembly"));

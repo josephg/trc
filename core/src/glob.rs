@@ -744,6 +744,9 @@ pub struct G {
     pub own_cells: Mutex<Vec<(u32, u32)>>,
     /// By declared fn: the number of its import in this program, if that is one of a project. Else `Func::import`.
     pub numbers: Phase<HashMap<u32, u32, Bh>>,
+    /// By declared fn, or static `| attr::OWN`, of any crate below: what `Func::import` would say if only this program
+    /// had the row. Of a project: see `G::connect`.
+    pub connected: Phase<HashMap<u32, u32, Bh>>,
     /// See `Job::drops`: found too late.
     pub late_drops: AtomicBool,
     pub files: crate::load::Files,

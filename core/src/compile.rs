@@ -540,6 +540,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         calls: fresh(job, if project::on() { 1 << 30 } else { 1 }),
         objcode: fresh(job, if project::on() { 1 << 24 } else { 1 }),
         numbers: Default::default(),
+        connected: Default::default(),
         taken: Default::default(),
         lined: Default::default(),
         located: Default::default(),

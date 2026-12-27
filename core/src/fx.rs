@@ -16967,11 +16967,11 @@ impl<'g> Fx<'g> {
     fn outer_static(&mut self, c: usize) -> E {
         crate::ceval::need(self.g, c);
         let k = &self.g.consts[c];
-        if k.import & crate::attr::OWN != 0 {
+        if let Some(own) = self.g.meant(c as u32 | crate::attr::OWN) {
             // What counts is how it is declared here.
 
             let u = std::mem::replace(&mut self.uns, true);
-            let v = self.const_place((k.import & !crate::attr::OWN) as usize).v();
+            let v = self.const_place(own as usize).v();
             self.uns = u;
             if !self.cmode {
                 return E::new(k.ty, v);
