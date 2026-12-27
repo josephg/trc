@@ -273,12 +273,7 @@ fn traits(g: &'static G) {
             }
         }
     }
-    let below = g
-        .sees
-        .list
-        .iter()
-        .filter_map(|c| crate::project::left(*c))
-        .flat_map(|l| &l.aliases);
+    let below = g.left_below().flat_map(|l| &l.aliases);
     let library = if g.win.no == 0 {
         g.base.traits.row()
     } else {

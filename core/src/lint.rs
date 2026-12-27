@@ -1007,6 +1007,8 @@ pub fn start(g: &'static G, lib: bool) {
         .any(|x| x.0 >= WARN && x.1.replace('-', "_") != "unused_crate_dependencies")
         && SEEN[g.win.no as usize].load(Relaxed) == 0
         && !said.all
+        // A crate of a project is not read again once its bodies are checked: it has to be known before, see `late`.
+        && g.win.no == 0
     {
         lint.want &= only;
         if lint.want != 0 {
