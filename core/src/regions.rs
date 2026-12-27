@@ -3917,18 +3917,19 @@ impl Maker<'_, '_> {
         };
         // A fn that becomes a pointer takes what its own parameters say of their lifetimes for granted: `'b: 'a` in a
         // `&mut Cx<'a, 'b>` with a field `&'a mut Of<'b>`. Who calls the pointer sees to that.
-        let mut granted = vec![];
-        if self.fx.tl.pointed.binary_search(&(s.call.0 as u32)).is_ok() {
+        // Nor does rustc ask that of one that is only named.
+        let (mut granted, mut granted_types) = (vec![], vec![]);
+        if c.named || self.fx.tl.pointed.binary_search(&(s.call.0 as u32)).is_ok() {
             let types = self.g.list(fun.params);
             for (p, t) in sig.params.iter().zip(types) {
-                self.fx.implied(*t, &p.l, &p.tys, &mut granted, &mut vec![]);
+                self.fx.implied(*t, &p.l, &p.tys, &mut granted, &mut granted_types);
             }
         }
         for (a, b) in sig.outlives.iter().filter(|x| x.1 & PERHAPS == 0 && !granted.contains(x)) {
             s.edge(at(*a), at(*b), tk, Why::Predicate);
         }
         // That it may outlive any asks for nothing.
-        for (i, b) in sig.types.iter().filter(|x| x.1 & PERHAPS == 0) {
+        for (i, b) in sig.types.iter().filter(|x| x.1 & PERHAPS == 0 && !granted_types.contains(x)) {
             let i = i.param_number();
             let Some(l) = parts.get(i as usize) else { continue };
             self.all_outlive(s, args[i as usize], l, at(*b), tk, Why::Predicate);
@@ -3952,7 +3953,7 @@ impl Maker<'_, '_> {
         if let (Some(a), true) = (&mut ret, sig.hides.is_some() || sig.out.is_some()) {
             self.captured_by(s, &sig, (fun.ret, &args), &own, a, tk);
         }
-        if let (Some(a), Some(b), false) = (ret, self.held(s, c.to), s.dead) {
+        if let (Some(a), Some(b), false) = (ret, self.held(s, c.to), s.dead || c.named) {
             self.relate(s, &a, &b, CO, tk, Why::Boring);
         }
         let bounds = self.g.bounds.slice(fun.b0 as usize, fun.nb as usize);
@@ -5382,7 +5383,12 @@ impl Maker<'_, '_> {
         if self.g.fns[f].np != 0 {
             self.fx.ltl.extend(self.g.tuple_of(args));
         }
-        self.called_fn(s, sig, &Called { f: Some(f), gv, args: (c.args.0 + 1, c.args.1), to: c.to, said: 0 }, tk);
+        self.called_fn(
+            s,
+            sig,
+            &Called { f: Some(f), gv, args: (c.args.0 + 1, c.args.1), to: c.to, said: 0, named: false },
+            tk,
+        );
         self.fx.ltl.truncate(gv as usize);
     }
     /// A call of a value whose type has an impl of `FnOnce`.

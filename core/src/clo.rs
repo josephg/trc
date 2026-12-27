@@ -550,6 +550,7 @@ impl Fx<'_> {
             });
         }
         let a = self.tuple(&l);
+        self.tl_fn_named(f, gv);
         self.sized_named(f, a);
         if fun.np != 0 {
             self.note_unsized_values(f, &l, tk);
