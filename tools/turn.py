@@ -1,7 +1,8 @@
 #!/usr/bin/python3 -IS
 """tools/turn.py is ~/src/derust/quiet and ~/src/derust/busy on the machine for checks and timings: see tools/host.sh.
 busy CMD: each has a ticket in target/queue, TIME.PID, with a 0 in front for `cargo build`, which others wait for; first come first served. Who is first starts when as many cores
-  are free as it takes on average (and 12 GB of memory, unless nothing else runs). Half as many again are given out as long as the machine is not busy: jobs seldom use all that they ask for.
+  are free as it takes on average (and 12 GB of memory, unless nothing else runs). More are given out as long as there is room in what the cores really do (/proc/stat, not the load, which counts threads that wait for their quota):
+  half as many again with up to 26 of 32 at work, or with what the job takes still free; and up to twice as many with up to 20. Jobs seldom use all that they ask for.
   If there are too few for it, others that fit go ahead, but only until it has waited for 5 minutes, and never before a FIRST one.
   After that all hold back for it, as they do for timings (below). If that has gone on for 5 minutes and a job from before it still runs, those that are known to be short
   start meanwhile: 5 minutes at most by their own `timeout`, or as the same command took before. When that job ends, nothing new starts.
@@ -260,26 +261,27 @@ def look():
         del seen[0]
 
 
-def is_calm(since):
-    """Are no more than 26 of 32 cores at work, in the last 15 seconds or since the last job began?"""
+def is_calm(since, given):
+    """Is there room for CMD in what the cores really did, in the last 15 seconds or since the last job began? With up to 26 of 32 at work for any job, and with more for one that takes no more than the rest.
+    Where so much is given out that it counts on jobs that don't use what they have (`given`: with CMD's), only with up to 20."""
     if get("DERUST_LOCKS") and os.path.exists(DIR + "/calm"):  # for tests
         return read(DIR + "/calm") == b"1" and time.time() - since >= 1
     window = [x for x in seen if x[0] >= since + 2]  # the first two seconds of a job say little
     if len(window) < 2 or window[-1][0] - window[0][0] < 5:
         return False
-    return (window[-1][1] - window[0][1]) / (window[-1][0] - window[0][0]) <= TOTAL * 26 / 32
+    return (window[-1][1] - window[0][1]) / (window[-1][0] - window[0][0]) <= (TOTAL * 20 / 32 if given > TOTAL * 3 / 2 else max(TOTAL * 26 / 32, TOTAL - CORES))
 
 
 def take_cores(others, since):
     """Locks as many cores as CMD takes, each a file in target/cores: their numbers and the open files, or None if there are too few. In the file is the time when they were taken.
     `others`: how many those want who are before it. If there are enough for one of them, that one is about to start.
     `since`: all hold back since then, so it may start only beside a job from before that."""
-    slots = TOTAL * 3 // 2
+    slots = TOTAL * 2
     free = [(n, f) for n in range(slots) if (f := lock(f"cores/{n}", fcntl.LOCK_EX)) is not None]
     begun = [int(read(f"{DIR}/cores/{n}") or 0) for n in set(range(slots)) - {n for n, _ in free}]
     memory = int(read("/proc/meminfo").partition(b"MemAvailable:")[2].split()[0]) >> 20
     left = len(free) - (slots - TOTAL)
-    if begun and left < CORES and is_calm(max(begun)):
+    if begun and left < CORES and is_calm(max(begun), slots - len(free) + CORES):
         left = len(free)
     enough = not begun or CORES <= left < min(others, default=slots + 1) and memory >= 12
     if since and enough:
