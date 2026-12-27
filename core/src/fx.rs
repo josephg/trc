@@ -17757,7 +17757,7 @@ impl<'g> Fx<'g> {
                     self.tag(vd, ds, ty);
                     self.counted = (self.p, n as u32);
                     if self.telling {
-                        self.note_taken_fields(ty, fields, n as usize);
+                        self.note_taken_fields(vd, ty, fields, n as usize);
                     }
                     self.p += 1;
                     let s0 = self.due();

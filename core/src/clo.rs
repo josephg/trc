@@ -1308,6 +1308,9 @@ impl Fx<'_> {
             self.ltl.extend(l);
             return self.call(f as usize, base, 0, ND, gv, want);
         }
+        if let (true, Some((_, params, _))) = (self.telling, self.callable(ty)) {
+            self.note_taken_closure(ty, params);
+        }
         // It may be the type of a fn, but then nobody can call that.
         let gives = if let Lt::FnPtr(l, _) = self.lk_any(ty) {
             let l = self.elems(l);
