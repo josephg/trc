@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""invariants.py COMPILER [--rustc] [--full] [--write] [NAME ..] : the smallest programs on both sides of each rule of the borrow checker.
+"""invariants.py COMPILER [--rustc] [--write] [NAME ..] : the smallest programs on both sides of each rule of the borrow checker.
 
 tests/invariants/NAME.txt has one program in each line, behind what rustc says of it: `ok`, or the codes of its errors, or their first words if they
 have none. The lines from `#head` on stand before each program of the file, and `#EDITION` before a program is its edition, else that is 2024.
 Where we say something else, the line has ` BUT ` and what we say. So a change is seen in both directions: one that is right now loses its BUT.
---rustc asks rustc for its answers instead of COMPILER and writes them down; --write writes down ours.
---full: with -C borrowck=full, where no quick path clears a body. The answers must be the same."""
+--rustc asks rustc for its answers instead of COMPILER and writes them down; --write writes down ours."""""
 import concurrent.futures, os, re, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -53,7 +52,6 @@ def main():
     ask_rustc, write = "--rustc" in sys.argv, "--write" in sys.argv
     if not ask_rustc:
         borrowcheck.or_not_run()
-    how = ["-C", "borrowck=full"] if "--full" in sys.argv else []
     names = args or sorted(f[:-4] for f in os.listdir(os.path.join(HERE, "invariants")) if f.endswith(".txt"))
     wrong = total = differ = 0
     if ask_rustc:
@@ -68,7 +66,7 @@ def main():
             open(path, "w").write(f"{head}\n{text}\n")
             if ask_rustc:
                 return answer(["rustc", "--edition=" + edition, "--emit=metadata", "-o", path + ".m", path])
-            return answer([os.path.abspath(sys.argv[1]), "--edition=" + edition, *how, path, "-o", path + ".o"])
+            return answer([os.path.abspath(sys.argv[1]), "--edition=" + edition, path, "-o", path + ".o"])
 
         for name in names:
             lines, found = programs(name)

@@ -199,13 +199,10 @@ pub struct Work {
     looked: HashMap<u32, Vec<(u32, Held)>>,
     pub done: Vec<Graph>,
     pub flow: Flows,
-    pub look: Option<Box<loans::Look>>,
     /// What `regions.rs` found, for who asks next.
     pub lives: Option<regions::Lives>,
     /// Errors that depend on nothing that comes before them: where and what.
     pub early: Vec<(u32, String)>,
-    /// What `straight.rs` works with.
-    pub ways: straight::Ways,
     /// What is not understood: no error of this body counts.
     pub gaps: Vec<(u32, &'static str)>,
     /// See `Maker::met`.
@@ -228,8 +225,6 @@ impl Work {
             frames: std::mem::take(&mut self.frames),
             bound: std::mem::take(&mut self.bound),
             flow: std::mem::take(&mut self.flow),
-            look: self.look.take(),
-            ways: std::mem::take(&mut self.ways),
             ..Default::default()
         };
         self.frames.clear();
@@ -247,10 +242,6 @@ pub struct Maker<'a, 'g> {
     parts: bool,
     /// Does a place ask for `'static`?
     pub asks: bool,
-    /// No event asks anything of a lifetime, see `Maker::asks_not`.
-    pub quiet: bool,
-    /// A value goes where the type binds other lifetimes, see `binds_others`.
-    pub binds: bool,
     /// How many associated types are being looked up, one in another.
     pub deep: u32,
     /// Is there a bound on a type that has an impl, as `where Vec<&'a T>: Tr`? See `Maker::by_impls`.
@@ -276,8 +267,6 @@ impl<'a, 'g> Maker<'a, 'g> {
             g,
             nodes,
             w,
-            quiet: false,
-            binds: false,
             parts: false,
             asks: false,
             given: None,
@@ -486,9 +475,6 @@ impl<'a, 'g> Maker<'a, 'g> {
     fn label(&mut self) -> u32 {
         self.w.gr.blocks.push(Block { start: 0, end: 0, seen: false });
         self.w.gr.blocks.len() as u32 - 1
-    }
-    pub(super) fn parts(&self) -> bool {
-        self.parts
     }
     fn close(&mut self) {
         let n = self.w.gr.sts.len() as u32;

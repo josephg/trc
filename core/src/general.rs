@@ -342,14 +342,6 @@ impl Maker<'_, '_> {
     pub(super) fn asks_any(&mut self, f: FnId) -> bool {
         self.fx.asks_any(f)
     }
-    /// Is such a fn called in this body, or one made a pointer?
-    pub(super) fn asks_any_here(&mut self) -> bool {
-        !self.fx.tl.pointed.is_empty()
-            || (0..self.fx.tl.calls.len()).any(|i| {
-                let (f, gv) = (self.fx.tl.calls[i].f, self.fx.tl.calls[i].gv);
-                f.is_some_and(|f| self.asks_any(f) || self.fx.takes_fn(f, gv))
-            })
-    }
     /// The errors.
     pub(super) fn too_narrow(&self, s: &Lives, n: u32) -> Vec<(u32, String)> {
         let what = |tr: Option<TraitId>| {

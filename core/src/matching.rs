@@ -56,9 +56,6 @@ impl Fx<'_> {
             return;
         }
         let g = self.g;
-        if !g.full && (self.fits_plainly(f, tf) || self.says_the_same(f, tf)) {
-            return;
-        }
         match self.held_against(|m| m.fits(fun, f, tf)) {
             None => {}
             // That there are others in number has been said.
@@ -69,37 +66,6 @@ impl Fx<'_> {
             }
             Some(Misfit::Other(false)) => incompatible("method", g.fn_start(fun)),
         }
-    }
-    /// Most methods have only lifetimes that a `&` leaves out, in the same places as the trait's: these mean the same.
-    fn fits_plainly(&mut self, f: FnId, tf: FnId) -> bool {
-        let g = self.g;
-        let (mine, theirs) = (&g.fns[f], &g.fns[tf]);
-        let Some(kind) = self.plain_kind(mine) else {
-            return false;
-        };
-        let of_trait = match self.tl.known.plain_fns.get(&tf) {
-            Some(x) => *x,
-            None => {
-                let x = crate::image::in_text_of(g, theirs.module, || self.plain_kind(theirs));
-                self.tl.known.plain_fns.insert(tf, x);
-                x
-            }
-        };
-        // `&self` is the same in both, whatever `Self` is.
-        let mut both = types_of(g, mine).into_iter().zip(types_of(g, theirs)).skip(kind.skips());
-        of_trait == Some(kind) && both.all(|(a, b)| self.life_slots(a) == self.life_slots(b))
-    }
-    /// Is each lifetime in the types of fn `f` that of a `&` which leaves it out? One in an alias, or in a struct that
-    /// is named without it, has none, so there are more of them than of `&`.
-    fn plain_kind(&self, f: &Func) -> Option<Plain> {
-        let kind = if crate::outlive::plain_self(self.g, f) {
-            Plain::Method
-        } else {
-            Plain::Function
-        };
-        let types = types_of(self.g, f);
-        let held: u32 = types[kind.skips()..].iter().map(|t| self.life_slots(*t)).sum();
-        (crate::outlive::refs_that_leave_out(self.g, f, kind == Plain::Method) == Some(held)).then_some(kind)
     }
     /// Constant `c` of an impl of a trait, where the trait has `tc`.
     pub(super) fn check_const_fits(&mut self, c: ConstId, tc: ConstId) {
@@ -117,19 +83,6 @@ impl Fx<'_> {
         }
         self.p = at;
         r.unwrap_or_else(|e| fail(e.tok, format!("{UNDECIDED}: {}", e.msg)))
-    }
-}
-/// A fn in whose types only a `&` has lifetimes, which it leaves out.
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Plain {
-    /// With a `self` or `&self` without a type, which does not count.
-    Method,
-    Function,
-}
-impl Plain {
-    /// How many of the parameters do not count.
-    fn skips(self) -> usize {
-        (self == Plain::Method) as usize
     }
 }
 /// The types of the parameters of fn `f`, and of what it gives.

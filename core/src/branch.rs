@@ -1501,7 +1501,7 @@ impl<'g> Fx<'g> {
         };
         self.set(l, a);
     }
-    pub(super) fn may_change(&mut self, t: Ty) -> bool {
+    fn may_change(&mut self, t: Ty) -> bool {
         if mods(t) != 0 || t.is_prim() {
             return false;
         }
