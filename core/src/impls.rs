@@ -654,7 +654,7 @@ pub fn reveal_impls(g: &'static G) {
 /// Enters trait impl `im` in the list of the trait and the outermost constructor of its `Self`, which `trait_impl` has
 /// left in `next`.
 pub fn link_impl(g: &G, im: &Impl) {
-    let x = g.timpls.at(im.id);
+    let x = &g.timpls[im.id];
     // Nothing implements a trait unless something says so, but for auto traits.
     if im.neg && !g.is_auto(x.tr) || im.part {
         return;

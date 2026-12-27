@@ -760,7 +760,7 @@ pub fn list(g: &G, start: u32, end: u32) -> Vec<u32> {
 
 /// The only fn of this crate with that name.
 fn the_fn(g: &G, name: u32) -> Option<&Func> {
-    let mut found = g.own_fns().map(|i| g.fns.at(i)).filter(|f| f.name == name);
+    let mut found = g.own_fns().map(|i| &g.fns[i]).filter(|f| f.name == name);
     let first = found.next()?;
     found.next().is_none().then_some(first)
 }
