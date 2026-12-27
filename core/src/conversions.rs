@@ -157,6 +157,12 @@ impl Unlike<'_> {
             let help = "if you meant to write a `char` literal, use single quotes";
             return is_one.then(|| remark(help, replaced("'", inner), Applicability::MachineApplicable))?;
         }
+        if self.wanted == "u8" && self.found == "char" {
+            let is_ascii = text.starts_with('\'') && text.is_ascii() && !text.starts_with("'\\u");
+            let help = "if you meant to write a byte literal, prefix with `b`";
+            let way = vec![Edit::before(self.from, "b")];
+            return is_ascii.then(|| remark(help, way, Applicability::MachineApplicable))?;
+        }
         if self.wanted == "&str" && self.found == "char" {
             let inner = text.strip_prefix('\'')?.strip_suffix('\'')?;
             let help = "if you meant to write a string literal, use double quotes";

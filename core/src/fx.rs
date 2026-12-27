@@ -4149,7 +4149,13 @@ impl<'g> Fx<'g> {
         if let Some(sign) = sign.filter(|_| !self.implements_any(tr, me)) {
             crate::wording::no_operator(g, tk, tr, &sign, &self.tn(me), &others).raise();
         }
-        g.unmet_error(Written::at(tk), tr, &self.tn(me), &others).raise()
+        let e = g.unmet_error(Written::at(tk), tr, &self.tn(me), &others);
+        let known = self.norm(me, false);
+        if known & LOCAL == 0 {
+            e.about(known).raise()
+        } else {
+            e.raise()
+        }
     }
     /// Fails if the fn whose parameters are at `sig` is that of an impl and asks more of `me` than that of the trait.
     #[cold]

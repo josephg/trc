@@ -125,6 +125,7 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
             e.tok = left.typed[i].0.from;
             e.spot = e.tok;
         }
+        e = guard(|| crate::fx::operands::at_operand(g, e.clone(), fx.p)).unwrap_or(e);
         if stage(&e) == 3 {
             // What is assigned to is looked at before the end, and there may be more errors behind it.
             let of_places = ["E0384", "E0594", "E0596"].iter().any(|code| e.has_code(code));

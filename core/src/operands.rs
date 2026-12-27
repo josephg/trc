@@ -102,6 +102,19 @@ impl Fx<'_> {
             crate::wording::no_operator(g, at, tr, &sign, &me, &[other]).raise();
         }
         let mut no_impl = g.unmet_error(Written::at(at), tr, &me, &[other.clone()]);
+        let known = self.norm(left, false);
+        if known & LOCAL == 0 {
+            no_impl = no_impl.about(known);
+        }
+        if is_float(self.sh(left)) && of_right == Operand::Literal && g.tok(place).kind() == k::INT {
+            no_impl = no_impl.remark(Remark {
+                level: "help",
+                text: "consider using a floating-point literal by writing it with `.0`".into(),
+                ways: vec![vec![Edit::behind(place, ".0")]],
+                applicability: Applicability::MaybeIncorrect,
+                ..Remark::default()
+            });
+        }
         if sign == k::PLUS {
             match (&me[..], &other[..]) {
                 ("{integer}", "{float}") => no_impl.msg = "cannot add a float to an integer".into(),
@@ -120,6 +133,7 @@ impl Fx<'_> {
             // A literal has its type only from what is wanted here.
             let start = crate::spans::left_operand(g, at);
             if start + 1 == at && g.tok(start).kind() == k::INT && self.has_no_suffix(start) {
+                e.tok = start;
                 e.raise();
             }
             self.others.push(no_impl);
@@ -147,6 +161,18 @@ impl Fx<'_> {
         let name = self.name_with_static(ty, operand);
         let mut e = CompileError::new(operand - 1, format!("cannot apply unary operator `{sign}` to type `{name}`"))
             .with_code(600);
+        let of_sign = if sign == "-" { La::NEG } else { La::NOT };
+        let own = self
+            .adt_of(ty)
+            .map(|a| &self.g.adts[a as usize])
+            .filter(|a| a.tok != 0 && self.g.mine(a.tok));
+        if let Some(own) = own {
+            let tr = self.g.lang_tr(of_sign);
+            let of = self.g.name(self.g.traits[tr].name);
+            e = e
+                .remark(might_be_missing(own, self.g, of, &name))
+                .remark(must_be_implemented(self.g, tr));
+        }
         if sign == "-" && is_int(self.sh(ty)) {
             e = e.note("unsigned values cannot be negated");
             // `1`, `1u8`
@@ -435,16 +461,10 @@ fn with_operands(g: &G, mut e: CompileError, sign: u32, tr: TraitId, left: &str,
         _ => None,
     };
     let head = crate::attr::head_of(g, a.tok - 1);
-    e = e.remark(Remark {
-        level: "note",
-        text: format!("an implementation of `{name}{of_other}` might be missing for `{left}`"),
-        places: vec![crate::fail::Labelled {
-            tok: head,
-            extent: Extent::NameOfItem,
-            label: format!("must implement `{name}{of_other}`"),
-        }],
-        ..Remark::default()
-    });
+    e = e.remark(might_be_missing(a, g, &format!("{name}{of_other}"), left));
+    if derived.is_none() {
+        e = e.remark(must_be_implemented(g, tr));
+    }
     if let Some(derived) = derived {
         let attribute = Edit { from: head, to: head, is_behind: false, with: format!("#[derive({derived})]\n") };
         let text = format!("consider annotating `{left}` with `#[derive({derived})]`");
@@ -453,14 +473,96 @@ fn with_operands(g: &G, mut e: CompileError, sign: u32, tr: TraitId, left: &str,
     e
 }
 
-/// Behind which token it is told that no impl takes the operands of `a + b`, if it is `e` that says so: rustc says
-/// first what is wrong with the types of the operands and of the whole.
+/// The type `a` of this program, called `name`, could have the trait `of`.
+fn might_be_missing(a: &Adt, g: &G, of: &str, name: &str) -> Remark {
+    let place = crate::fail::Labelled {
+        tok: crate::attr::head_of(g, a.tok - 1),
+        extent: Extent::NameOfItem,
+        label: format!("must implement `{of}`"),
+    };
+    let text = format!("an implementation of `{of}` might be missing for `{name}`");
+    Remark { level: "note", text, places: vec![place], ..Remark::default() }
+}
+
+/// Where the trait `tr` is, which the type at hand has not.
+fn must_be_implemented(g: &G, tr: TraitId) -> Remark {
+    let of = &g.traits[tr];
+    let word = (1..of.tok).rev().find(|q| g.tok(*q) == kw(s::TRAIT));
+    let place = word.map(|word| crate::fail::Labelled {
+        tok: crate::attr::head_of(g, word),
+        extent: Extent::Definition,
+        label: String::new(),
+    });
+    let text = format!("the trait `{}` must be implemented", g.name(of.name));
+    Remark { level: "note", text, places: place.into_iter().collect(), ..Remark::default() }
+}
+
+/// The operators with two operands between these tokens that are in no bracket.
+fn signs(g: &G, from: u32, to: u32) -> Vec<u32> {
+    let mut found = vec![];
+    let mut q = from;
+    while q < to {
+        // The `<` of a type is none.
+        if g.tok(q) == kw(s::AS) {
+            q = g.skip_ty(q + 1);
+        } else if g.tok(q) == k::PATH && g.tok(q + 1) == k::LT {
+            q = g.skip_angles(q + 1);
+        }
+        let is_sign = crate::wording::operator(g, g.tok(q)).is_some() || matches!(g.tok(q), k::ANDAND | k::OROR);
+        if q > from && q < to && is_sign && crate::spans::ends_operand(g.tok(q - 1)) {
+            found.push(q);
+        }
+        q = g.behind_tree(q);
+    }
+    found
+}
+
+/// `e` says that an operand of `a == b` or `a && b` is of a wrong type, and is at the first token of the whole: puts it
+/// at that operand. The body was read up to `cursor`.
 #[cold]
-pub fn told_behind(g: &G, e: &CompileError) -> Option<u32> {
-    e.more.as_ref()?.unmet.as_ref()?;
-    let sign = Written::at(e.tok).token().map(|tok| g.tok(tok))?;
-    let is_comparison = matches!(sign, k::EQEQ | k::NE | k::LT | k::GT | k::LE | k::GE);
-    let is_operator = crate::wording::operator(g, sign).is_some() && crate::spans::ends_operand(g.tok(e.tok - 1));
-    let is_literal = matches!(g.tok(e.tok + 1).kind(), k::INT..=k::BSTR);
-    (is_operator && !(is_comparison && is_literal)).then_some(e.tok + 1)
+pub fn at_operand(g: &G, e: CompileError, cursor: u32) -> CompileError {
+    let of_whole = |more: &crate::fail::More| more.wanted.is_none() || more.label.ends_with("found `bool`");
+    if !e.has_code("E0308") || e.at.is_some() || e.tok >= crate::X0 || e.more.as_deref().is_none_or(of_whole) {
+        return e;
+    }
+    let is_logic = |q: u32| matches!(g.tok(q), k::ANDAND | k::OROR);
+    if is_logic(cursor - 1) && crate::spans::ends_operand(g.tok(cursor - 2)) {
+        return e.marking(Extent::UpTo(cursor - 1));
+    }
+    let is_sign = |q: &u32| matches!(g.tok(*q), k::EQEQ..=k::GE) || is_logic(*q);
+    let sign = signs(g, e.tok, cursor).into_iter().rfind(is_sign);
+    match sign {
+        Some(sign) => CompileError { tok: sign + 1, spot: sign + 1, ..e }.marking(Extent::UpTo(cursor)),
+        None => e,
+    }
+}
+
+/// When something is told of an operation, among what is told of its operands.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Turn {
+    /// It is about nothing else than the place where it is.
+    Here,
+    /// The whole is of another type than wanted.
+    Whole,
+    /// No impl takes these operands. rustc looks for one only behind what is wrong with the types.
+    NoImpl,
+}
+
+/// The last operand of the operation that `e` is about, and whether it is told before or behind what is told of that.
+#[cold]
+pub fn turn(g: &G, e: &CompileError) -> Option<(u32, Turn)> {
+    let at = Written::at(e.tok).token()?;
+    let is_sign = |q: u32| crate::wording::operator(g, g.tok(q)).is_some() && crate::spans::ends_operand(g.tok(q - 1));
+    let more = e.more.as_ref()?;
+    if more.unmet.is_some() && is_sign(at) {
+        let is_comparison = matches!(g.tok(at), k::EQEQ | k::NE | k::LT | k::GT | k::LE | k::GE);
+        let is_literal = matches!(g.tok(at + 1).kind(), k::INT..=k::BSTR);
+        return (!(is_comparison && is_literal)).then_some((at + 1, Turn::NoImpl));
+    }
+    if more.wanted.is_none() {
+        return None;
+    }
+    let end = crate::marks::behind(g, at, Extent::Expr, "");
+    let sign = signs(g, at, end).last().copied();
+    Some((sign? + 1, Turn::Whole))
 }
