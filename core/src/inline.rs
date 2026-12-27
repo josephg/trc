@@ -1190,7 +1190,8 @@ impl Inl {
     pub fn alone(&mut self, f: CallableBits, t: Ty) -> Option<&'static Kept> {
         self.start(f);
         self.alone = Some((f, if t == self.empty { t::UNIT } else { t }));
-        self.callee(f, t)
+        // Not `callee`: nothing takes it in here, so what `s` still knows of the body before does not matter.
+        self.callee0(f, t)
     }
     fn start(&mut self, root: CallableBits) {
         self.begin_other();

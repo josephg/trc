@@ -477,7 +477,8 @@ impl G {
         }
         self.parts_of(t).iter().any(|t| self.names_self(tr, *t, projs))
     }
-    fn walk(&self, t: Ty, f: &mut impl FnMut(Ty) -> bool) -> bool {
+    /// Is `f` true for `t` or a type that it is made of?
+    pub fn walk(&self, t: Ty, f: &mut impl FnMut(Ty) -> bool) -> bool {
         let t = t.base();
         f(t) || self.parts_of(t).iter().any(|t| self.walk(*t, f))
     }

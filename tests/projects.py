@@ -97,6 +97,38 @@ PROJECTS = {
         )
         for i in range(4)
     ],
+    # Each crate has its own checks for overflow: its fns have them wherever they are called, but for those that are made in the program, generic or `#[inline]`. What they say is what rustc makes them say.
+    "own_checks": [
+        *(
+            (
+                f"checks_{on}",
+                "lib",
+                [],
+                "#[inline(never)] pub fn plain(x: u8) -> u8 { x + 255 }\n#[inline(never)] pub fn wide(x: u128) -> u128 { x + !0 }\n#[inline(never)] pub fn negated(x: i128) -> i128 { -x }\n"
+                "pub fn any<T: Into<u8>>(x: T) -> u8 { x.into() + 255 }\n#[inline] pub fn small(x: u8) -> u8 { x + 255 }\npub fn closure(x: u8) -> u8 { [x].iter().map(|x| x + 255).sum() }",
+                None,
+                ["-C", f"overflow-checks={on}"],
+            )
+            for on in ("on", "off")
+        ),
+        *(
+            (
+                f"calls_{on}",
+                "bin",
+                ["checks_on", "checks_off"],
+                "use std::panic::catch_unwind as c;\nfn main() { std::panic::set_hook(Box::new(|_| ()));\n"
+                + "".join(
+                    f'println!("{{}}{{}}{{}}{{}}{{}}{{}}", c(|| {k}::plain(1)).is_ok() as u8, c(|| {k}::wide(1)).is_ok() as u8, c(|| {k}::negated(i128::MIN)).is_ok() as u8, c(|| {k}::any(1)).is_ok() as u8, '
+                    f"c(|| {k}::small(1)).is_ok() as u8, c(|| {k}::closure(1)).is_ok() as u8);\n"
+                    for k in ("checks_on", "checks_off")
+                )
+                + "}",
+                {"on": "000000\n111111", "off": "000110\n111111"}[on],
+                ["-C", f"overflow-checks={on}"],
+            )
+            for on in ("on", "off")
+        ),
+    ],
     # The only impl of a trait is for all types: a constant from it can be a pattern. The impls of a library were counted twice.
     "only_impl": [
         (

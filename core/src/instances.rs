@@ -392,6 +392,7 @@ impl<C: Gen> Worker<C> {
         let Worker { g, c, fx, .. } = self;
         let g = *g;
         c.depth(ins.depth);
+        c.for_level(crate::project::level_of(g, &ins));
         let f = ins.f.expect_fn();
         match f {
             f if (FSIZE..FRT).contains(&f) => {
@@ -428,7 +429,9 @@ impl<C: Gen> Worker<C> {
         let g = *g;
         // Bodies of the library always have all optimisations: those in the image, and with `LIB` those that the
         // program makes the code of, if they gain by it.
-        let all = g.opt.has(opt::INLINE) || g.of_image(i);
+        let level = crate::project::level_of(g, &ins);
+        c.for_level(level);
+        let all = level.unwrap_or(g.opt).has(opt::INLINE) || g.of_image(i);
         let in_lib = || g.fn_of(ins.f).is_some_and(|f| g.in_lib(g.fns[f].module));
         // What the image of the library has, or would have, is for any processor, whatever that of the program is.
         c.for_any(!g.old.making && g.of_image(i) && in_lib());
