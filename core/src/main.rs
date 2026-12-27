@@ -87,6 +87,7 @@ mod inline;
 mod insts;
 mod ir;
 mod itemattrs;
+mod items;
 mod jitter;
 mod jobs;
 mod json;
