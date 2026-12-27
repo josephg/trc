@@ -187,8 +187,8 @@ def many(jobs):
         lines = [line for line in text[total.end() if total else 0 :].splitlines() if re.match(r"(ok|fails|out) +\S+ +\d|[\w+.-]+: \S", line)]
         counts = {}
         for line in lines:
-            for what in [line.split()[0] if re.match("ok|fails|out", line) else "not compared", *re.findall(r"engine: (right|wrong|now and then|not tried)", line)]:
-                what = "engine " + what if what in ("right", "wrong", "now and then", "not tried") else what
+            for what in [line.split()[0] if re.match("ok|fails|out", line) else "not compared", *re.findall(r"engine: (right|wrong|now and then|not tried|may be wrong)", line)]:
+                what = "engine " + what if what in ("right", "wrong", "now and then", "not tried", "may be wrong") else what
                 counts[what] = counts.get(what, 0) + 1
         done, of = len(lines), int(total[1]) if total else 0
         shown = dict(run, total=of, done=done, counts=counts, short=shorten(run["command"]), who=whose(run["name"], run["folder"], run["command"], ""), kind="many programs", cores=0, arrived=run["start"], cpu=0)
