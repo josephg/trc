@@ -1,6 +1,6 @@
 # Loops to compare with llvm-mca and with measurements: see tools/compare.py and tools/measure.py. Without a jump back, for
 # which the tools add `dec %r15` and `jne`; so r15 is not used here. Jumps within a loop are not taken. Each integer register points at memory of its own.
-# Those whose number in the file divides by 3 are held back: tools/measure.py counts them apart, and nothing was fitted to them.
+# tools/measure.py counts those whose number in the file divides by 3 apart. Their errors were seen while the rules were made.
 
 ## halves
 movups %xmm0, (%rsp)

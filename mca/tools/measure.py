@@ -2,12 +2,14 @@
 """Measures loops on this machine, and compares that with our estimates and those of llvm-mca-20 (Linux, x86-64, LLVM 20).
 
     tools/measure.py lines FILE.. > LINES              what measure.c reads
-    measure < LINES > TIMES                            measure.c, built: only this has to be alone on the machine
+    ON=MACHINE quiet measure < LINES > TIMES           measure.c, built. Only this needs a machine for itself; times of different
+                                                       processors are never compared: note which one it was
     tools/measure.py table CPU TIMES FILE.. > TABLE    what was measured, what llvm-mca says for CPU, and the code
     tools/measure.py judge MCA CPU TABLE..             MCA is the built command; this one works on any machine
 
 FILE as `read_loops` in llvm.py reads it, or from `mca loops`; then the jump at the end is taken off, and any in between leave a
-loop out. All get `dec` and `jne` with a register that is free. Every third loop by its number is held back: nothing was fitted to these."""
+loop out. All get `dec` and `jne` with a register that is free. Every third loop by its number is counted apart, as held back.
+That is no clean test: their errors were seen while the rules were made. For one, take loops that nobody has looked at."""
 import re
 import subprocess
 import sys
