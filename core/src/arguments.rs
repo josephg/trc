@@ -108,7 +108,8 @@ impl Fx<'_> {
         let pairs = pairs(given.len(), params.len(), fits);
         let missing: Vec<usize> = (0..params.len()).filter(|j| pairs.iter().all(|pair| pair.1 != *j)).collect();
         let extra: Vec<usize> = (0..given.len()).filter(|i| pairs.iter().all(|pair| pair.0 != *i)).collect();
-        if !missing.is_empty() && !extra.is_empty() {
+        // Neither: an argument is there that `#[cfg]` takes away.
+        if missing.is_empty() == extra.is_empty() {
             return None;
         }
         let mut e = e.clone().unlabelled();
