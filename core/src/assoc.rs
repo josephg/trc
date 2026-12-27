@@ -414,7 +414,7 @@ impl G {
         // The fns are first, then the constants, then the types.
         match dk(x) {
             d::FN => i - t.f0,
-            d::CONST => i - t.c0 + t.nf,
+            d::CONST => i - t.c0.bits() + t.nf,
             _ => i - t.t0 + t.nf + t.nc,
         }
     }

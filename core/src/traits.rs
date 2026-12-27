@@ -815,6 +815,10 @@ impl G {
         }
         false
     }
+    /// The constants of this crate.
+    pub fn own_consts(&self) -> impl DoubleEndedIterator<Item = ConstId> + ExactSizeIterator + Clone + use<> {
+        (self.base.consts.row()..self.consts.len()).map(ConstId::new)
+    }
     /// The traits of this crate.
     pub fn own_traits(&self) -> impl DoubleEndedIterator<Item = TraitId> + ExactSizeIterator + Clone + use<> {
         (self.base.traits.row()..self.traits.len()).map(TraitId::new)
@@ -1190,8 +1194,8 @@ impl G {
         )
     }
     /// The definition, with its arguments, of const `c` applied to `args`.
-    pub fn resolve_const(&self, c: u32, args: Ty) -> (u32, Ty) {
-        let k = &self.consts[c as usize];
+    pub fn resolve_const(&self, c: ConstId, args: Ty) -> (ConstId, Ty) {
+        let k = &self.consts[c];
         if k.home.as_trait().is_none() {
             return (c, args);
         }
@@ -1203,11 +1207,11 @@ impl G {
         let Some(s) = self.select(tr, ta, 0) else {
             self.unmet(Written::NOWHERE, tr, ta).raise()
         };
-        let (m, iargs) = self.slot(&s, self.iitem(mkdef(d::CONST, c), tr));
+        let (m, iargs) = self.slot(&s, self.iitem(c.def(), tr));
         if m == 0 {
             (c, args)
         } else {
-            (di(m) as u32, iargs)
+            (ConstId::of(m), iargs)
         }
     }
     /// Does impl `im` not need item `k` of its trait, as that is `where Self: Sized` and its type has no size?

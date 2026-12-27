@@ -624,7 +624,7 @@ impl G {
     }
     /// Const `i` has no value, and perhaps no type.
     #[cold]
-    pub fn lose_const(&self, i: usize) {
+    pub fn lose_const(&self, i: ConstId) {
         let c = self.consts.at(i);
         if c.ty == NONE {
             c.ty = self.wrong_type();
