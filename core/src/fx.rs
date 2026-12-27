@@ -833,7 +833,7 @@ pub struct Fx<'g> {
     hides: bool,
     defs: Vec<ATyId>,
     known: Vec<(ATyId, Ty, Ty)>,
-    pub al: u32,
+    pub stands: Stands,
     alw: Option<AliasId>,
     /// The `dyn` types in the alias that is being read.
     aldyn: Vec<u32>,
@@ -1199,7 +1199,7 @@ impl<'g> Fx<'g> {
             unlike: vec![],
             defs: vec![],
             known: vec![],
-            al: 0,
+            stands: Stands::Result,
             alw: None,
             aldyn: vec![],
             opqs: false,
@@ -22934,18 +22934,18 @@ impl<'g> Fx<'g> {
         let al = self.g.aliases[a];
         (self.p, self.module, self.self_ty) = (al.tok, al.module, NONE);
         self.unscope();
-        let old = (self.impls, self.al, self.alw);
-        (self.impls, self.al) = (
+        let old = (self.impls, self.stands, self.alw);
+        (self.impls, self.stands) = (
             if crate::inside() || self.has_feat(crate::mac::TAIT) {
                 opaque::RET | opaque::ALI
             } else {
                 0
             },
-            opaque::ALIAS,
+            Stands::Alias,
         );
         self.alw = (al.gt != 0).then_some(a);
         let t = self.read_alias1(al);
-        (self.impls, self.al, self.alw) = old;
+        (self.impls, self.stands, self.alw) = old;
         t
     }
     /// The bounds on the parameters of an alias, whose list ends at `q`, name what there is, but do no more.
@@ -23024,7 +23024,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn alias_dyns(&mut self, a: AliasId, tk: u32) {
         let l: Vec<u32> = self.g.aldyns.lock().unwrap().iter().filter(|x| x.0 == a).map(|x| x.1).collect();
-        if self.al == opaque::ALIAS {
+        if self.stands == Stands::Alias {
             self.aldyn.extend(l);
         } else {
             for d in l {

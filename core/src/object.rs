@@ -1118,7 +1118,7 @@ impl Fx<'_> {
         }
         l.extend(items.iter().map(|x| x.1));
         let d = g.mkshape(me.map(|b| b.tr.expect_trait()), &items.iter().map(|x| x.0).collect::<Vec<_>>(), &autos);
-        if self.al == super::opaque::ALIAS && g.own(start) {
+        if self.stands == Stands::Alias && g.own(start) {
             self.aldyn.push(d);
             g.see_shape(d | IN_ALIAS, start);
         } else {

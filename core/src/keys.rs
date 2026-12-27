@@ -484,6 +484,62 @@ unsafe impl crate::zeroed::Zeroed for HomeBits {}
 // SAFETY: `None`.
 unsafe impl crate::zeroed::Zeroed for ProofBits {}
 
+/// Where the `impl Trait` stands that an opaque type is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stands {
+    /// In the result of a fn, whose body says what it is.
+    Result,
+    /// In a type alias. The bodies of the items that `opaque::link` finds define it.
+    Alias,
+    /// In an associated type of this impl. Defined like that of an alias.
+    Impl(TImplId),
+    /// Nowhere: this is an entry in the list of a fn, which defines that opaque type of an alias or impl.
+    Defines(ATyId),
+    /// The same for a fn that names some, of which it is not known that it defines them.
+    DefinesNone,
+}
+/// `Stands` in 4 bytes. All bits 0 is `Result`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct StandsBits(u32);
+impl StandsBits {
+    pub const RESULT: StandsBits = StandsBits(0);
+    pub const ALIAS: StandsBits = StandsBits(1);
+    pub const DEFINES_NONE: StandsBits = StandsBits(u32::MAX);
+    const DEFINES: u32 = 1 << 31;
+    #[inline]
+    pub fn get(self) -> Stands {
+        match self {
+            Self::RESULT => Stands::Result,
+            Self::ALIAS => Stands::Alias,
+            Self::DEFINES_NONE => Stands::DefinesNone,
+            Self(x) if x & Self::DEFINES != 0 => Stands::Defines(ATyId(x & !Self::DEFINES)),
+            Self(x) => Stands::Impl(TImplId(x - 2)),
+        }
+    }
+    /// Is it one of an alias or of an impl, not an entry for a fn that defines such a one?
+    #[inline]
+    pub fn is_open(self) -> bool {
+        self != Self::RESULT && self.0 & Self::DEFINES == 0
+    }
+}
+impl From<Stands> for StandsBits {
+    #[inline]
+    fn from(x: Stands) -> Self {
+        let bits = match x {
+            Stands::Result => return Self::RESULT,
+            Stands::Alias => return Self::ALIAS,
+            Stands::DefinesNone => return Self::DEFINES_NONE,
+            Stands::Impl(im) => Self(im.0 + 2),
+            Stands::Defines(it) => Self(Self::DEFINES | it.0),
+        };
+        debug_assert!(bits.get() == x);
+        bits
+    }
+}
+// SAFETY: `Result`.
+unsafe impl crate::zeroed::Zeroed for StandsBits {}
+
 /// Why something has a trait.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Proof {

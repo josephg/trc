@@ -463,7 +463,7 @@ pub struct AType {
     pub nw: u32,
     pub rlx: bool,   // `?Sized`
     pub sized: bool, // `where Self: Sized`
-    pub al: u32,     // see opaque.rs, `ALIAS`
+    pub stands: StandsBits,
 }
 impl AType {
     /// Of an opaque type: the one before it in the result of the same fn.
@@ -1212,7 +1212,7 @@ crate::zeroed! {
     Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt home np b0 nb vis import tls }
     Alias { module tok ty state gt lt np bad dy }
     Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
-    AType { name of tok b0 nb hid end gt np w0 nw rlx sized al }
+    AType { name of tok b0 nb hid end gt np w0 nw rlx sized stands }
     TImpl { tr args np b0 nb items head tok neg part konst rlx dfl par }
     KInst { c args scalar over holds val obj }
     TItem { def tr name n }

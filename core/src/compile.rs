@@ -1582,7 +1582,7 @@ fn builtin(g: &G) {
             nw: 0,
             rlx: false,
             sized: false,
-            al: 0,
+            stands: StandsBits::RESULT,
         })
         .def();
     g.names.set(TROWN | FNONCE.bits(), lex::s::OUTPUT, 0, x);

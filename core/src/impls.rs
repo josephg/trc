@@ -753,13 +753,13 @@ pub fn impl_types(g: &'static G, fx: &mut Fx, im: &Impl, id: TImplId) {
         } else {
             fx.gat_value(im, id, it);
         }
-        (fx.impls, fx.al) = (
+        (fx.impls, fx.stands) = (
             if fx.has_feat(mac::ITIAT) || inside() {
                 fx::opaque::RET | fx::opaque::ALI
             } else {
                 0
             },
-            fx::opaque::ALIAS + 1 + id.bits(),
+            Stands::Impl(id),
         );
         let at = fx.p;
         let ty = fx.ty_unsized();
