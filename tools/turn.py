@@ -13,6 +13,7 @@ quiet CMD: a timing, alone on the machine; its ticket is in target/timings until
   When one has waited for 20 minutes, no busy job starts any more, of whatever kind; those that run go on to their end. Then all timings that are in line when the first of them begins run one after the other.
   One that comes later waits for the next round: that begins 20 minutes after the end of this one at the earliest, or when the machine is free by itself.
   After 45 minutes of that no further one begins and the others get a turn: the timings that are left wait as if they had just come.
+  None of this as long as another machine takes the benchmarks (target/elsewhere, which tools/queueview.py renews): then a timing here waits until the machine is free by itself.
 Nobody has to clear any of this away: it follows from the tickets of living processes, from locks, and from times (target/timings.last: when the timings in a row began, and when the last one ended, 0 while it runs).
 busy or quiet within a job of either runs CMD at once, in the place that the job has: it would wait for others who wait for it. Only quiet within busy is an error, as it would not be alone.
 A job that uses no processor time for 5 minutes while a timing waits for it is ended.
@@ -208,11 +209,19 @@ def in_row(at, began):
     return began and time.time() - began < ROW and at <= began
 
 
+def elsewhere():
+    """Does another machine take the benchmarks? The page's server says so by the time of that file, twice a minute."""
+    try:
+        return time.time() - os.path.getmtime(DIR + "/elsewhere") < 100
+    except OSError:
+        return False
+
+
 def drains():
     """May no busy job start, because a timing has waited for long enough or is one of those in a row?"""
     began, ended = last()
     tickets = [came(t) for t in living(DIR + "/timings", ("quiet",))]
-    return any(in_row(at, began) or time.time() - max(at, ended) >= DRAIN for at in tickets)
+    return any(in_row(at, began) or time.time() - max(at, ended) >= DRAIN and not elsewhere() for at in tickets)
 
 
 def draining_since():
@@ -275,10 +284,10 @@ def start_busy(held):
     """One try: may it start now? What it locks is put into held."""
     look()
     before, since, now = ahead(), 0, time.time()
-    if any(t.lstrip("z").startswith("00") for t in before):
-        return False
     if drains():
         since = draining_since()
+    elif any(t.lstrip("z").startswith("00") for t in before):
+        return False
     elif before and now - came(before[0]) >= FILL:
         since = came(before[0]) + FILL
     if since and (now - since < FILL or not SHORT):
@@ -405,7 +414,7 @@ class Copy:
             self.streams.setdefault((what.st_dev, what.st_ino), []).append(fd)
         elif modes.S_ISREG(what.st_mode) and not os.path.islink(self.path):
             file = os.readlink(f"/proc/self/fd/{fd}")
-            if file.startswith((os.path.realpath(HOME) + "/", "/scratch/derust/")):
+            if file.startswith((os.path.realpath(HOME) + "/", "/scratch/")):
                 os.symlink(file, self.path)
 
     def start(self):

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A page to watch the queues of the machines for tests (tools/turn.py): what runs, what waits and why, what is done.
 Runs on that machine, for 127.0.0.1 alone; tools/queueview.sh starts it and opens the way to it. queueview.py [PORT]"""
-import functools, http.server, json, os, re, shutil, sys, threading, time, urllib.parse
+import functools, http.server, json, os, re, shutil, socket, sys, threading, time, urllib.parse
 
 DIR = os.path.realpath(os.environ.get("DERUST_LOCKS") or os.path.expanduser("~/src/derust/target"))  # on simbox behind a link
 # As in tools/turn.py: seconds until a timing that waits stops the others, and those that timings have in a row, and until short jobs start all the same.
@@ -206,7 +206,7 @@ def many(jobs):
 
 def allowed(file):
     """Only what lies in our own folders is shown."""
-    return os.path.realpath(file).startswith((HOME + "/", os.path.realpath(DIR) + "/", "/scratch/derust/"))
+    return os.path.realpath(file).startswith((HOME + "/", os.path.realpath(DIR) + "/", "/scratch/"))
 
 
 def output(name, since, inode):
@@ -267,7 +267,8 @@ def phase(now, running, timings, done):
         return "Running benchmarks", lines + ([["probably in about ", {"left": free}, " (a guess, by earlier runs and time limits)"]] if free is not None else [])
     came = [max(t["arrived"], last) for t in timings]
     in_row = first and now - first < ROW and any(int(t["arrived"]) <= first for t in timings)
-    if timings and (in_row or min(came) + DRAIN <= now):
+    away = os.path.exists(DIR + "/elsewhere") and now - os.path.getmtime(DIR + "/elsewhere") < 100
+    if timings and (in_row or min(came) + DRAIN <= now and not away):
         lines = [[f"for {timings[0]['who']}, {timings[0]['short']}, which waits for ", {"since": timings[0]["arrived"]}]]
         if running:
             for pid, since in (x.split() for x in read(DIR + "/idle").splitlines()):
@@ -278,6 +279,9 @@ def phase(now, running, timings, done):
         if timings[1:]:
             lines.append([f"then {len(timings) - 1} more: " + "; ".join(f"{t['who']}, {t['short']}" for t in timings[1:])])
         return "Draining for benchmarks", lines
+    if timings and away:
+        wait = [f"{len(timings)} benchmark{'s wait' if len(timings) > 1 else ' waits'} until this machine is free by itself: simbox takes them now, so they stop nobody here"]
+        return ("Running tests" if running else "Idle"), ([[f"{len(running)} job{'s' * (len(running) > 1)}"]] if running else []) + [wait]
     wait = [f"{len(timings)} benchmark{'s wait' if len(timings) > 1 else ' waits'}: draining for them begins in ", {"left": min(came) + DRAIN}, " at the latest, sooner if the machine gets free"] if timings else ["no benchmark is waiting"]
     return ("Running tests" if running else "Idle"), ([[f"{len(running)} job{'s' * (len(running) > 1)}"]] if running else []) + [wait]
 
@@ -490,7 +494,15 @@ def watch():
             note_runs()
         except OSError:
             pass
-        time.sleep(60)
+        for _ in range(2):
+            if os.uname().nodename == "leaf" and not os.environ.get("DERUST_LOCKS"):
+                try:  # as long as simbox answers, benchmarks do not stop the tests here: see `elsewhere` in tools/turn.py
+                    socket.create_connection(("simbox", 22), 2).close()
+                    with open(DIR + "/elsewhere", "w"):
+                        pass
+                except OSError:
+                    pass
+            time.sleep(30)
 
 
 class Handler(http.server.BaseHTTPRequestHandler):

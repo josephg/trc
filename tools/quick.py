@@ -27,10 +27,10 @@ import tempfile
 import threading
 import time
 
+import anywhere
 import check
 import rustversion  # rustc of the version that we follow
 
-HOST = os.environ.get("DERUST_HOST", "leaf")
 DIRECTORY = "src/derust/target/check/quick"
 ROOM = "/scratch/derust/tmp"  # for temporary files, on the fast disk of leaf: one byte at a time takes ten times as long below target/
 ROOT_THERE = "/home/seph/src/derust"  # not relative to DIRECTORY, which is behind a link
@@ -58,24 +58,25 @@ def cores_for(only):
 
 
 def send_and_run(commit, only, jobs):
-    """Copies the commit to HOST and calls this script there."""
+    """Copies the commit to a machine for tests and calls this script there."""
     os.chdir(git("rev-parse", "--show-toplevel"))
     commit = git("rev-parse", "--short=8", commit + "^{commit}")
+    host = anywhere.host("first" if os.environ.get("FIRST") else "test")
     base = git("merge-base", "main", commit)
     changed = git("diff", "--name-only", "--diff-filter=AM", base, commit, "--", "tests").splitlines()
     changed = [f for f in changed if CHANGED_TEST.match(f)]
     place = f"{DIRECTORY}/{commit}-{os.getpid()}"  # the same commit may be tested twice at once
     archive = subprocess.Popen(["git", "archive", commit, ".cargo", "core", "tools", "tests", "bench/runtime", "docs/CREEP.md"], stdout=subprocess.PIPE)
-    subprocess.run(["ssh", HOST, f"mkdir -p {place} && tar x -m -C {place}"], stdin=archive.stdout, check=True)
+    subprocess.run([*anywhere.SSH, host, f"mkdir -p {place} && tar x -m -C {place}"], stdin=archive.stdout, check=True)
     # COMMIT may be older than these.
-    subprocess.run(["scp", "-q", __file__, check.__file__, rustversion.__file__, os.path.join(os.path.dirname(os.path.abspath(__file__)), "built.py"), f"{HOST}:{place}/tools/"], check=True)
+    subprocess.run(["scp", "-q", __file__, check.__file__, rustversion.__file__, os.path.join(os.path.dirname(os.path.abspath(__file__)), "built.py"), anywhere.__file__, f"{host}:{place}/tools/"], check=True)
     call = ["env", f"CORES={cores_for(only)}", *(f"{x}={os.environ[x]}" for x in ("FIRST", "DERUST_BORROWCK") if os.environ.get(x)), f"{ROOT_THERE}/busy", "timeout", str(max(900, 7200 // jobs)), "python3", "tools/quick.py", "--there", commit, "--only", only, "-j", str(jobs)]
     call += ["--changed", *changed]
-    print(f"{commit} on {HOST}, {len(changed)} changed tests", flush=True)
-    return subprocess.run(["ssh", HOST, f"cd {place} && {shlex.join(call)}"]).returncode
+    print(f"{commit} on {host}, {len(changed)} changed tests", flush=True)
+    return anywhere.ended(subprocess.run([*anywhere.SSH, host, f"cd {place} && {shlex.join(call)}"]).returncode, host)
 
 
-# ---- on HOST ----
+# ---- on the machine for tests ----
 
 def room_for_files(root):
     """The folder for temporary files."""
