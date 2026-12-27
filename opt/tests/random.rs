@@ -9,6 +9,7 @@ use derust_opt::{
     known::reuse,
     memory::promote,
     place::place,
+    ranges::decide,
     values::simplify,
     verify::verify,
     x64::select::select,
@@ -108,8 +109,10 @@ fn stages_change_nothing() {
         check("promote", seed, &simple, &values);
         let end = simplify(&values);
         check("simplify again", seed, &values, &end);
-        let chosen = choose(&end);
-        check("choose", seed, &end, &chosen);
+        let decided = decide(&end);
+        check("decide", seed, &end, &decided);
+        let chosen = choose(&decided);
+        check("choose", seed, &decided, &chosen);
         let end = reuse(&chosen);
         check("reuse", seed, &chosen, &end);
         for f in [&f, &end] {

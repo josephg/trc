@@ -104,6 +104,9 @@ fn straighten(parts: &mut [Part]) {
                 *l = vec![(None, no)];
             } else if Some(yes) == next {
                 *l = vec![(Some(select::opposite(when)), no)];
+            } else if no <= n && yes > n {
+                // Back into the loop with one jump, and out of it with two.
+                *l = vec![(Some(select::opposite(when)), no), (None, yes)];
             }
         }
         if matches!(l.last(), Some((None, to)) if Some(*to) == next) {

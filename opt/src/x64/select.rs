@@ -399,7 +399,8 @@ impl Selector<'_> {
         if let Some(at) = self.loaded(v) {
             return self.emit(Instruction::Load { to, at, width: width(t), signed });
         }
-        let is_clean = t == Type::I32 && signed.is_none() && self.is_clean(v);
+        // A load leaves nothing above what it has loaded.
+        let is_clean = signed.is_none() && (t == Type::I32 && self.is_clean(v) || self.load_at[v].is_some());
         let from = self.get(v);
         self.emit(if is_clean {
             Instruction::Move { to, from }

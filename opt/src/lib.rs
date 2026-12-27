@@ -17,6 +17,7 @@ pub mod interp;
 pub mod known;
 pub mod memory;
 pub mod place;
+pub mod ranges;
 pub mod show;
 pub mod values;
 pub mod verify;
@@ -26,7 +27,8 @@ pub mod x64;
 pub fn optimise(f: &func::Func) -> func::Func {
     let f = values::simplify(f);
     let f = memory::promote(&f);
-    let f = values::simplify(&f);
+    let f = known::reuse(&f);
+    let f = ranges::decide(&f);
     let f = choice::choose(&f);
     known::reuse(&f)
 }
