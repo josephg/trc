@@ -83,9 +83,12 @@ for old, new in pairs.items():
 os.execv(os.environ["DERUST"], ["derust", *arguments])
 """
 BUILD_SECONDS = 900
-RUN_SECONDS = 120  # a test program of ours, or three times what rustc's took if that is more, but MOST at most
+RUN_SECONDS = 120  # a test program of ours, or TIMES what rustc's took if that is more, but MOST at most
 ALONE_SECONDS = 60  # one test by itself
 MOST = 300
+TIMES = 5
+SLOW = 2  # so many times the time of rustc's program is told, if it is more than SLOW_SECONDS
+SLOW_SECONDS = 3
 # A Mac is somebody's desk: less at once there, and tests that never end stop sooner.
 MAC = sys.platform == "darwin"
 CPU_SECONDS = 20 if MAC else 300
@@ -389,6 +392,7 @@ class Comparison:
             self.wanted[DOC] = passed(theirs.documentation()[0])
         self.count = self.good = sum(map(len, self.wanted.values()))
         self.failures = []
+        self.slow = []  # (target, seconds of rustc's test program, of ours)
         self.unsteady = []  # (target, test, how): it failed among the others and not by itself, or with rustc too. Not counted, but never kept quiet
 
     def run_ours(self):
@@ -401,8 +405,12 @@ class Comparison:
                 self.failures.append((target, f"{len(tests)} tests", "does not compile\n" + self.errors.pop(target, self.ours.without)))
                 continue
             if target != DOC:
-                self.ours.allowed[mine[target]] = min(MOST, max(RUN_SECONDS, round(3 * self.seconds.get(target, 0))))
+                self.ours.allowed[mine[target]] = min(MOST, max(RUN_SECONDS, round(TIMES * self.seconds.get(target, 0))))
+            started = time.time()
             found, code, output = self.theirs.documentation(self.ours) if target == DOC else self.ours.tests(mine[target])
+            seconds = round(time.time() - started, 1)
+            if target in self.seconds and seconds > max(SLOW_SECONDS, SLOW * self.seconds[target]):
+                self.slow.append((target, self.seconds[target], seconds))
             if target != DOC and isinstance(code, int) and code > 128:
                 found = {**self.behind_crashes(target, mine[target]), **found}
             bad = sorted((test for test in tests if found.get(test) != "ok"), key=lambda test: found.get(test) is None)

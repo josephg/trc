@@ -358,7 +358,7 @@ class AgainstKept(cratetests.Comparison):
 
     def __init__(self, theirs, ours, kept):
         self.theirs, self.ours, self.wanted, self.seconds, self.too_long = theirs, ours, kept["wanted"], kept.get("seconds", {}), kept.get("too long", [])
-        self.programs, self.errors, self.failures, self.unsteady = {}, {}, [], []
+        self.programs, self.errors, self.failures, self.unsteady, self.slow = {}, {}, [], [], []
         self.count = self.good = sum(map(len, self.wanted.values()))
 
     def look_again(self, target, program, test, how):
@@ -422,7 +422,7 @@ def compare_with_kept(app, theirs, ours, kept):
         raise Doubt([[target, test, said[-300:]] for target, test, said in both.failures])
     if any(wanted and list(ours.runs(command)[:2]) != wanted for command, wanted in kept["commands"].items()):
         raise Doubt
-    return {"verdict": "ok", "targets": len(kept["built"]), "missing": [], "errors": {}, "tests": both.count, "good": both.good, "failures": [], "runs": [], "dropped": theirs.dropped, "too long": both.too_long,
+    return {"verdict": "ok", "targets": len(kept["built"]), "missing": [], "errors": {}, "tests": both.count, "good": both.good, "failures": [], "runs": [], "slow tests": both.slow, "dropped": theirs.dropped, "too long": both.too_long,
             "not compared": [command for command, wanted in kept["commands"].items() if not wanted]}
 
 
@@ -587,7 +587,7 @@ def compare_both(app, args, theirs, ours):
     result = {"targets": len(theirs.built), "missing": missing, "errors": own_errors(theirs, ours), "tests": both.count, "good": both.good,
               "failures": [[target, test, said[-2500:] or "(it says nothing)"] for target, test, said in both.failures]}
     ends, with_rustc = both.bad_ends()
-    result.update({"bad ends": ends, "bad ends with rustc too": with_rustc, "unsteady": both.unsteady, "too long": both.too_long, "dropped": theirs.dropped, "rejected by both": sorted(set(ours.errors) & set(theirs.errors))})
+    result.update({"bad ends": ends, "bad ends with rustc too": with_rustc, "unsteady": both.unsteady, "slow tests": both.slow, "too long": both.too_long, "dropped": theirs.dropped, "rejected by both": sorted(set(ours.errors) & set(theirs.errors))})
     result["not compared"] = [] if builds_itself(app, missing) else list(app.commands)
     result["runs"] = compare_runs(app, theirs, ours, result["not compared"]) if builds_itself(app, missing) else []
     if missing:
@@ -680,9 +680,11 @@ def why(args):
     errors = [part for part in re.split(r"\n(?=error)", said) if part.startswith("error")]
     for part in errors:
         print(part[: args.length], end="\n\n")
-    if code != 0 and not errors:
-        # Cargo did not even begin, for example because the sandbox could not mount a folder: `cargo` in $APPS must not be a link.
-        sys.exit(f"nothing was built: {said[-args.length:]}")
+    if code and not errors:
+        # What runs cargo has failed, for example because the sandbox could not mount a folder (`cargo` in $APPS must not be a link), or it was too slow.
+        sys.exit(f"apps.py: cargo ended with {code} and named no error:\n{said[-args.length:]}")
+    if not code:
+        print(f"built, in {directory}")
 
 
 def again(args):
@@ -901,6 +903,7 @@ def summary(app, result):
     more += f", {len(result['runs'])} commands differ" if result["runs"] else ""
     more += f", {len(result['bad ends'])} test programs crash or have no end" if result.get("bad ends") else ""
     more += f", {len(result['unsteady'])} tests fail only now and then" if result.get("unsteady") else ""
+    more += "".join(f", {'right, but ' if result['verdict'] == 'ok' else ''}slow: {target} {ours / max(theirs, 0.1):.1f} times rustc's {theirs:.0f} s" for target, theirs, ours in result.get("slow tests", []))
     more += f", {len(result['too long'])} test programs not run: too long with rustc, too" if result.get("too long") else ""
     more += f", {len(result['not compared'])} commands not compared" if result.get("not compared") else ""
     more += f", without {len(result['dropped'])} dependencies" if result.get("dropped") else ""
