@@ -636,10 +636,13 @@ def why(args):
     os.makedirs(f"{directory}/failed")
     with open(f"{directory}/wrapper", "w") as f:
         f.write(KEEPER)
-    _, _, said = project.cargo("build", "--keep-going", *project.library(), "--bins", "--examples", "--tests", "-j", JOBS, *project.options, *project.asked)
-    for part in re.split(r"\n(?=error)", said):
-        if part.startswith("error"):
-            print(part[: args.length], end="\n\n")
+    code, _, said = project.cargo("build", "--keep-going", *project.library(), "--bins", "--examples", "--tests", "-j", JOBS, *project.options, *project.asked)
+    errors = [part for part in re.split(r"\n(?=error)", said) if part.startswith("error")]
+    for part in errors:
+        print(part[: args.length], end="\n\n")
+    if code != 0 and not errors:
+        # Cargo did not even begin, for example because the sandbox could not mount a folder: `cargo` in $APPS must not be a link.
+        sys.exit(f"nothing was built: {said[-args.length:]}")
 
 
 def again(args):
