@@ -53,17 +53,29 @@ impl Back<'_> {
     /// Goes over all that is in brackets if there are some in front of it: where they open and close.
     pub fn group(&mut self) -> Option<(u32, u32)> {
         self.peek().filter(|t| mac::closes(*t))?;
-        let (mut to, mut depth) = (*self, 0);
-        while let Some(t) = to.step() {
-            if mac::closes(t) {
-                depth += 1;
-            } else if mac::opens(t) {
-                depth -= 1;
+        // Attributes are long, as documentation is one, and each item is asked for its own: one test for a token that
+        // is none of these.
+        const CLOSE: u64 = 1 << k::RP | 1 << k::RB | 1 << k::RC | 1 << k::NTC;
+        const OPEN: u64 = 1 << k::LP | 1 << k::LB | 1 << k::LC | 1 << k::NTO;
+        const STOP: u64 = CLOSE | OPEN | 1 << k::EOF | 1 << CONTEXT;
+        let (mut q, mut depth) = (self.at, 0);
+        while q != 0 {
+            q -= 1;
+            let kind = 1 << self.g.tok(q).kind();
+            if kind & STOP == 0 {
+                continue;
             }
-            if depth == 0 {
-                let close = self.at - 1;
-                *self = to;
-                return Some((to.at, close));
+            if kind & CLOSE != 0 {
+                depth += 1;
+            } else if kind & OPEN != 0 {
+                depth -= 1;
+                if depth == 0 {
+                    let close = self.at - 1;
+                    self.at = q;
+                    return Some((q, close));
+                }
+            } else {
+                break;
             }
         }
         None
