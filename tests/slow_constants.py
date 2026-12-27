@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """tests/slow_constants.py COMPILER [ARGS..]: constants, items in macros and bounds that once took far too long to compile.
 
-Each is compared with a similar one, by processor time and with the same compiler, so that a busy machine does no harm."""
+Each is compared with a similar one and with the same compiler: by the instructions that it takes, which do not depend on what else the machine does, or without `perf` by processor time."""
 import os
 import resource
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,19 +15,40 @@ LOOP = """const fn f(t: &[u8]) -> usize {{ let (mut n, mut i) = (0, 0); while i 
 static X: usize = f(b"abc"); fn main() {{ println!("{{}}", X); }}"""
 
 
+def has_perf():
+    if not shutil.which("perf"):
+        return False
+    return subprocess.run(["perf", "stat", "-e", "instructions:u", "true"], capture_output=True).returncode == 0
+
+
+COUNTS = has_perf()
+# Instructions are shown as the time that they take at this rate, as in tools/growth.py.
+PER_SECOND = 8e9
+
+
+def measured(folder, command):
+    """What `command` gave, and what it took: the instructions of all its threads, or where there is no `perf` their processor time, which a busy machine makes longer."""
+    if COUNTS:
+        counted = os.path.join(folder, "counted")
+        result = subprocess.run(["perf", "stat", "-x", ",", "-o", counted, "-e", "instructions:u", *command], capture_output=True, text=True, timeout=120)
+        with open(counted) as file:
+            return result, next(int(line.split(",")[0]) for line in file if "instructions" in line) / PER_SECOND
+    before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
+    result = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    return result, resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - before
+
+
 def seconds(folder, compiler, name, text, error=None):
-    """The least processor time of three compilations of `text`, that of all threads. `error`: what the compiler must say."""
+    """The least that a compilation of `text` took, of three where time is measured. `error`: what the compiler must say."""
     source = os.path.join(folder, name + ".rs")
     with open(source, "w") as file:
         file.write(text)
     times = []
-    for _ in range(4):  # the first one may make images, too
-        before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
-        command = [*compiler, source, "-o", os.path.join(folder, "program")]
-        result = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    for _ in range(2 if COUNTS else 4):  # the first one may make images, too
+        result, time = measured(folder, [*compiler, source, "-o", os.path.join(folder, "program")])
         if (error not in result.stderr) if error else result.returncode != 0:
             sys.exit("FAIL: " + result.stderr[-1000:])
-        times.append(resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - before)
+        times.append(time)
     return min(times[1:])
 
 
