@@ -80,6 +80,7 @@ mod insts;
 mod ir;
 mod itemattrs;
 mod jitter;
+mod jobs;
 mod json;
 mod keys;
 mod known;

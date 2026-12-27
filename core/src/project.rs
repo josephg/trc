@@ -1066,6 +1066,12 @@ impl Project {
         let c = &self.all[i];
         let mut p = std::process::Command::new(&c.words[0]);
         p.args(&c.words[1..]).envs(&c.env.vars).current_dir(&c.env.dir);
+        for (name, _) in c.env.vars.iter().filter(|x| x.1.contains("--jobserver-")) {
+            match crate::jobs::flags(self.threads) {
+                Some(flags) => p.env(name, flags),
+                None => p.env_remove(name),
+            };
+        }
         if let Some(dir) = c.env.vars.get("OUT_DIR") {
             let _ = std::fs::create_dir_all(dir);
             if let Ok(f) = std::fs::File::create(format!("{dir}/../output")) {
