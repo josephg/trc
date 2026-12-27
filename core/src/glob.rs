@@ -1108,8 +1108,9 @@ pub struct G {
     /// not visible in the whole crate.
     pub gp: VArr<u8, Ty>,
     pub lay: VArr<u64, Ty>, // `Layout::pack`; computed on demand by any worker: only `publish` and `read`
-    /// Per `App` type with a layout: start of its field offsets in `offs`.
-    pub appoff: VArr<u32, Ty>,
+    /// Per type, by what it is: of an `App`, a tuple or a closure with a layout where the offsets of its fields begin
+    /// in `offs`, see `G::first_offset`; of a `Proj` what it was found to be, see `G::projected`.
+    pub found: VArr<u32, Ty>,
     pub offs: VArr<u32>,
     /// Per type, once it has a layout, `publish`ed before that: place in `lxs`, + 1, if there is something to say.
     pub lxi: VArr<u32, Ty>,

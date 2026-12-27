@@ -54,11 +54,21 @@ impl G {
         }
         q + 1
     }
+    /// What `try_proj` or `reveal` has found `p` to be, a `Tk::Proj`.
+    #[inline]
+    fn projected(&self, p: Ty) -> Option<Ty> {
+        debug_assert!(matches!(self.tys[p], Tk::Proj(..)));
+        Maybe::of_bits(self.found.read(p)).get()
+    }
+    #[inline]
+    fn keep_projected(&self, p: Ty, is: Ty) {
+        debug_assert!(matches!(self.tys[p], Tk::Proj(..)));
+        self.found.publish(p, Maybe::from(Some(is)).bits());
+    }
     /// Associated type `it` of concrete trait reference `args`, if there is an impl.
     pub fn try_proj(&self, it: ATyId, args: Ty) -> Option<Ty> {
         let p = self.intern(Tk::Proj(it, args));
-        // Memoised here.
-        if let Some(r) = Maybe::of_bits(self.appoff.read(p)).get() {
+        if let Some(r) = self.projected(p) {
             return Some(self.known(r));
         }
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
@@ -73,7 +83,7 @@ impl G {
                 if q != a {
                     return None;
                 }
-                self.appoff.publish(p, Maybe::from(Some(r)).bits());
+                self.keep_projected(p, r);
                 return Some(self.known(r));
             }
         }
@@ -86,12 +96,12 @@ impl G {
                     None
                 }
             })?;
-            self.appoff.publish(p, Maybe::from(Some(r)).bits());
+            self.keep_projected(p, r);
             return Some(self.known(r));
         }
         if let Some(l) = self.innate(tr) {
             let r = self.innate_type(l, args);
-            self.appoff.publish(p, Maybe::from(Some(r)).bits());
+            self.keep_projected(p, r);
             return Some(self.known(r));
         }
         let level = Nest::on(&DEPTH);
@@ -99,7 +109,7 @@ impl G {
             let x = &self.clos[c];
             let r = self.subst(self.flow_ty(x.kind, x.ret, tr, it), self.tuple_of(a));
             drop(level);
-            self.appoff.publish(p, Maybe::from(Some(r)).bits());
+            self.keep_projected(p, r);
             return Some(self.known(r));
         }
         let s = self.select(tr, args, 0);
@@ -126,7 +136,7 @@ impl G {
         drop(level);
         // Nor is it noted if a part of it stays as it is.
         if *self.ready != 1 || !self.hasj(r) {
-            self.appoff.publish(p, Maybe::from(Some(r)).bits());
+            self.keep_projected(p, r);
         }
         Some(self.known(r))
     }
@@ -220,7 +230,7 @@ impl G {
     pub fn reveal(&self, it: ATyId, a: Ty) -> Ty {
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
         let p = self.intern(Tk::Proj(it, a));
-        if let Some(r) = Maybe::of_bits(self.appoff.read(p)).get() {
+        if let Some(r) = self.projected(p) {
             return r;
         }
         let x = &self.atys[it];
@@ -246,7 +256,7 @@ impl G {
         // It is kept for all, so with nothing opaque in it.
         let r = crate::glob::showing(true, || self.subst(hidden, self.tuple_of(self.known(a))));
         drop(level);
-        self.appoff.publish(p, Maybe::from(Some(r)).bits());
+        self.keep_projected(p, r);
         r
     }
     /// Is a value of an opaque type of this crate in one of type `t`?

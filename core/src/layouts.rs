@@ -997,7 +997,7 @@ impl G {
                     .map(|t| self.part(*t))
                     .collect();
                 let l = layout::fields(&p, 0, Shape::Tail, &mut of);
-                self.appoff.publish(ty, self.offs.extend(&of));
+                self.keep_offsets(ty, &of);
                 (x.niche, x.un) = (l.niche, p.iter().any(|f| f.un));
                 let size = if self.no_size(ty) {
                     of[of.len() - 1] as u64 + p[p.len() - 1].size
@@ -1054,7 +1054,7 @@ impl G {
                     size += o as u64 + r.size as u64;
                     align = align.max(al);
                 }
-                self.appoff.publish(ty, self.offs.extend(&of));
+                self.keep_offsets(ty, &of);
                 self.lay_ok(ty, up(size, align), align)
             }
             Tk::Closure(c, a) => {
@@ -1068,7 +1068,7 @@ impl G {
                     .map(|t| self.part(self.subst(*t, a)))
                     .collect();
                 let l = layout::fields(&p, 0, Shape::Sized, &mut of);
-                self.appoff.publish(ty, self.offs.extend(&of));
+                self.keep_offsets(ty, &of);
                 (x.niche, x.un) = (l.niche, p.iter().any(|f| f.un));
                 self.lay_ok(ty, l.size, l.lg)
             }
@@ -1116,7 +1116,7 @@ impl G {
                     .collect();
                 let l;
                 (l, x) = self.lay_adt(a, &p, &mut of, ty);
-                self.appoff.publish(ty, self.offs.extend(&of));
+                self.keep_offsets(ty, &of);
                 l
             }
             // Only as the last field of a struct is this asked: nothing, and then the elements.
@@ -1221,17 +1221,28 @@ impl G {
             self.disc(v as usize);
         }
     }
+    /// Where the offsets of the fields of `t` begin in `offs`: of an `App`, a tuple or a closure that has a layout.
+    #[inline]
+    fn first_offset(&self, t: Ty) -> u32 {
+        debug_assert!(matches!(self.tys[t], Tk::App(..) | Tk::Tuple(..) | Tk::Closure(..)));
+        self.found.read(t)
+    }
+    #[inline]
+    fn keep_offsets(&self, t: Ty, offsets: &[u32]) {
+        debug_assert!(matches!(self.tys[t], Tk::App(..) | Tk::Tuple(..) | Tk::Closure(..)));
+        self.found.publish(t, self.offs.extend(offsets));
+    }
     /// Byte offset of a tuple element, or of a field (global index) of an applied generic type.
     pub fn field_off(&self, t: Ty, i: u32) -> u64 {
         match self.tys[t] {
             Tk::App(a, ..) => {
                 self.layout(t);
-                self.offs[(self.appoff.read(t) + i - self.adts[a].f0) as usize] as u64
+                self.offs[(self.first_offset(t) + i - self.adts[a].f0) as usize] as u64
             }
             Tk::Array(e, _) => i as u64 * self.layout(e).size as u64,
             Tk::Closure(..) | Tk::Tuple(..) => {
                 self.layout(t);
-                self.offs[(self.appoff.read(t) + i) as usize] as u64
+                self.offs[(self.first_offset(t) + i) as usize] as u64
             }
             Tk::Struct(_) | Tk::Enum(_) => {
                 self.layout(t);

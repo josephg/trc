@@ -466,7 +466,7 @@ fn tables(g: &G, nsym: usize) -> Vec<(*mut u8, usize)> {
         t(&g.tylist, g.tylist.len()),
         t(&g.gp, nt),
         t(&g.lay, nt),
-        t(&g.appoff, nt),
+        t(&g.found, nt),
         t(&g.offs, g.offs.len()),
         t(&g.lxi, nt),
         t(&g.lxs, g.lxs.len()),
@@ -506,7 +506,7 @@ const NAMES: [&str; 41] = [
     "tylist",
     "gp",
     "lay",
-    "appoff",
+    "found",
     "offs",
     "lxi",
     "lxs",
@@ -581,7 +581,7 @@ fn forget_opaques(g: &G) {
     for t in (if below { 0 } else { b.tys }..g.tys.len() as u32).map(Ty::at) {
         if let Tk::Proj(it, _) = g.tys[t] {
             if g.opaque(it) && g.atys[it].hid.is_none() {
-                g.appoff.set(t, 0);
+                g.found.set(t, 0);
             }
         }
     }

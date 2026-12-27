@@ -659,7 +659,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         tylist: Hot(fresh(job, cap * 2)),
         tymap: Default::default(),
         gp: fresh(job, LOCAL as usize),
-        appoff: fresh(job, LOCAL as usize),
+        found: fresh(job, LOCAL as usize),
         offs: fresh(job, 1 << 26),
         shapes: fresh(job, 1 << 24),
         dynuse: Default::default(),
