@@ -107,13 +107,6 @@ pub fn chosen(a: Arch, base: &str, cpu: &str, l: &[&str]) -> Result<Vec<String>,
     r.sort();
     Ok(r)
 }
-/// The processor that a program is made for if nobody says: on x86-64 one of 2009 or later, see docs/design/targets.md.
-pub fn usual(a: Arch) -> &'static str {
-    match a {
-        Arch::X64 => "x86-64-v2",
-        _ => "",
-    }
-}
 /// Names of processors, with their features.
 fn cpus(a: Arch) -> impl Iterator<Item = (&'static str, &'static str)> {
     CPUS.lines()
@@ -264,7 +257,13 @@ impl G {
     /// See `Fx::level`.
     #[cold]
     pub fn level(&self, f: u32) -> u32 {
-        let mut l: Vec<String> = self.features.clone();
+        // A body of the library is the same from its image and read anew, whatever the processor of the program.
+        let of_library = f != u32::MAX && self.in_lib(self.fns[f as usize].module);
+        let mut l: Vec<String> = if of_library {
+            self.target.base.split_whitespace().map(String::from).collect()
+        } else {
+            self.features.clone()
+        };
         if f != u32::MAX {
             self.features_of(&self.fns[f as usize], &mut l);
         }

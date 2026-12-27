@@ -2485,19 +2485,6 @@ impl Inl {
         }
         Some((m, if l == NONE { g.intern_tuple(&[]) } else { l }))
     }
-    /// Is `f` a routine of the runtime that is one instruction here? What of `un` that does.
-    fn rounds(&self, f: u32) -> Option<u32> {
-        if f < FRT || f >= NBF || self.g.isa & crate::features::isa::SSE41 == 0 {
-            return None;
-        }
-        match f - FRT {
-            crate::routines::FLOOR => Some(un::FLOOR),
-            crate::routines::CEIL => Some(un::CEIL),
-            crate::routines::TRUNC => Some(un::TRUNC),
-            crate::routines::RINT => Some(un::RINT),
-            _ => None,
-        }
-    }
     /// The call at `n`; its result, which has an offset only if it is an address.
     fn call(&mut self, b: &Ir, w: &Walk, n: usize, ty: Ty, depth: u32, told: Option<At>) -> ((Ref, u32), (Ref, u32)) {
         let g = self.g;
@@ -2569,13 +2556,6 @@ impl Inl {
                         }
                         None => None,
                     }
-                }
-                // Rounding, for which the processor of the program has an instruction, though that of the library,
-                // whose body this may be, has none.
-                Some((f, _)) if self.rounds(f).is_some() => {
-                    let a = self.m(b, w, b.extra[x + 2]);
-                    self.u(a);
-                    return ((self.put(op::UN, 0, t::F64, a, self.rounds(f).unwrap()), 0), none);
                 }
                 // Nothing in it needs that.
                 Some((FDROPM, t)) if !g.needs_drop(g.tuple_of(t)[0]) => return (none, none),
