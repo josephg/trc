@@ -1338,7 +1338,8 @@ impl G {
                     );
                 }
             };
-            for (s, e) in self.expansions() {
+            // Not `expansions`: the rest of a piece that was given back may be another crate's by now.
+            for (s, e) in self.mac.kept() {
                 look(s, e);
             }
             for c in self.files.cuts.iter() {

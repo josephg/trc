@@ -7,11 +7,12 @@
 //!    and labels, hints. The finished body of a small fn is made once, by whoever asks first. Nobody takes in one that
 //!    calls itself, also through others, so it is the same whoever makes it (`callee1`).
 use crate::{
+    finished::{Finished, Packed, Place},
     glob::*,
     ir::*,
     lines::{Into, Line, Spot},
 };
-use std::sync::atomic::{AtomicUsize, Ordering::*};
+use std::sync::atomic::Ordering::*;
 #[path = "large.rs"]
 mod large;
 #[path = "select.rs"]
@@ -19,6 +20,8 @@ pub mod select;
 
 /// Marks where a loop starts and ends: `a` = 1 or 2.
 const MARK: u8 = op::NOP;
+/// How far `lanes_named` looks back.
+const NEAR_COPY: usize = 16;
 /// How many places `values` leaves before a loop without another in it, and how many of them it may use for what is
 /// computed there; `finish` takes all or none.
 const ROOM: usize = 8;
@@ -43,10 +46,6 @@ const LARGE: usize = 4000;
 const DEEP: u32 = 12;
 /// The `drop` of a type that is longer is called, except in loops.
 const GLUE: u32 = 12;
-/// In `seen` and `done`: it calls itself, but the others in the circle may not all be known yet.
-const RING: usize = 3;
-/// The same once the whole circle is known: all the others in it are at least at `RING`.
-const CIRCLE: usize = 4;
 const FRAME: u32 = 256;
 /// Values of more bytes are not copied where one place will do, see `Inl::one_place`.
 const SMALL: u32 = 64;
@@ -71,11 +70,10 @@ const WRITES: u32 = 2;
 const PUTS: u32 = 4;
 /// `Local::flags`: in memory, and nothing writes to it or has its address.
 const READ: u8 = 32;
-/// The finished bodies, by fn and arguments. 0: not there yet, 1: being made, 2: none, else an address of a `Kept`.
+/// The finished bodies, by fn and arguments.
 pub struct Done {
-    maps: [std::sync::Mutex<
-        std::collections::HashMap<(u32, Ty), &'static AtomicUsize, std::hash::BuildHasherDefault<Mix>>,
-    >; 64],
+    maps: [std::sync::Mutex<std::collections::HashMap<(u32, Ty), &'static Place, std::hash::BuildHasherDefault<Mix>>>;
+        64],
 }
 impl Done {
     /// What was made of these is not right any more.
@@ -84,12 +82,12 @@ impl Done {
             .iter()
             .for_each(|m| m.lock().unwrap().retain(|k, _| !stale.contains(&k.0)));
     }
-    pub fn slot(&self, f: u32, t: Ty) -> &'static AtomicUsize {
+    pub fn slot(&self, f: u32, t: Ty) -> &'static Place {
         self.maps[(f ^ t.wrapping_mul(7)) as usize & 63]
             .lock()
             .unwrap()
             .entry((f, t))
-            .or_insert_with(|| Box::leak(Box::new(AtomicUsize::new(0))))
+            .or_insert_with(|| Box::leak(Box::default()))
     }
 }
 impl Default for Done {
@@ -663,7 +661,7 @@ pub struct Inl {
     own: Vec<Own>,
     /// What `callee` found last, by fn and arguments: 0: nothing, 1: a body that comes later than this one in the
     /// order, 2: none, else a body.
-    seen: [Vec<(u32, Ty, usize)>; 4],
+    seen: [Vec<(u32, Ty, Packed)>; 4],
     /// Which of these: 1 for `pre::quiet`, 2 with `few`.
     sort: usize,
     /// The limit is `FEW`.
@@ -737,7 +735,7 @@ impl Inl {
         let g = self.g;
         self.takes(f);
         let p = if f & CLOF != 0 {
-            g.clo_ir(f & !CLOF, &mut self.first)
+            g.clo_ir(f & !CLOF, &mut self.first)?
         } else {
             let x = &g.fns[f as usize];
             // With a global allocator these have another body, also in the code of the image, which knows nothing of
@@ -763,11 +761,12 @@ impl Inl {
             if !x.derived() && g.tok(x.body) >> 6 > 8 * self.limit(f).max(HINTED) as u32 {
                 return None;
             }
-            let p = g.gbodies.read(f);
-            if !crate::waits::is_there(p as usize) {
+            if let Some(k) = g.body(f) {
+                k
+            } else {
                 if let Some(k) = g.old_ir(crate::pre::FNIR, f) {
-                    g.gbodies.publish(f as usize, k);
-                    return Some(unsafe { &*k });
+                    crate::instances::body_slot(g, f).put(k);
+                    return Some(k);
                 }
                 // Code of a project is the same whichever program is the first to need it.
                 if g.win.no == 0 && f >= g.base.fns && f < *g.dfn0 {
@@ -775,16 +774,10 @@ impl Inl {
                 }
                 let fx = self.first.get_or_insert_with(|| crate::fx::Fx::new(g));
                 crate::instances::dep_body(g, f, fx)
-            } else {
-                p
             }
         };
         // The text of a naked fn is all of its code.
-        if p.is_null() || unsafe { &*p }.lib & crate::pre::NAKED != 0 {
-            None
-        } else {
-            Some(unsafe { &*p })
-        }
+        Some(p).filter(|p| p.lib & crate::pre::NAKED == 0)
     }
     /// Without what is only done if `ub_checks()`: else what checks its arguments, such as `ptr::copy_nonoverlapping`,
     /// would be too long.
@@ -821,12 +814,12 @@ impl Inl {
     /// What `f` makes; nothing if it cannot, which who asks for code of it will tell.
     pub fn with(
         &mut self,
-        f: impl FnOnce(&'static G, &mut crate::fx::Fx<'static>) -> *const Kept,
+        f: impl FnOnce(&'static G, &mut crate::fx::Fx<'static>) -> &'static Kept,
     ) -> Option<&'static Kept> {
         let g = self.g;
         let fx = self.first.get_or_insert_with(|| crate::fx::Fx::new(g));
         match crate::guard(|| f(g, fx)) {
-            Ok(k) => Some(unsafe { &*k }),
+            Ok(k) => Some(k),
             Err(_) => {
                 self.first = None;
                 None
@@ -906,7 +899,7 @@ impl Inl {
         }
         let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 4095;
         let e = self.seen[self.sort][c];
-        if e.2 == 0 || (e.0, e.1) != (f, t) {
+        if e.2 == Packed::default() || (e.0, e.1) != (f, t) {
             // One that is being made, or was found to be in a circle with one that is.
             if let Some(n) = self
                 .path
@@ -927,23 +920,13 @@ impl Inl {
                 }
             }
             let r = self.callee1(f, t);
-            if r == 0 {
-                return None;
-            }
             // While a circle is not all seen, each call into it counts.
-            if r != RING || self.ring.is_empty() {
-                self.seen[self.sort][c] = (f, t, r);
+            if !matches!(r, Finished::NotYet) && (!matches!(r, Finished::Ring) || self.ring.is_empty()) {
+                self.seen[self.sort][c] = (f, t, r.into());
             }
-            return if r <= CIRCLE {
-                None
-            } else {
-                Some(unsafe { &*(r as *const Kept) })
-            };
+            return if let Finished::There(k) = r { Some(k) } else { None };
         }
-        if e.2 <= CIRCLE {
-            return None;
-        }
-        let k = unsafe { &*(e.2 as *const Kept) };
+        let Finished::There(k) = e.2.into() else { return None };
         if f < self.g.base.fns
             && self.own_fn(f)
             && self.alone != (f, t)
@@ -954,17 +937,15 @@ impl Inl {
         }
         Some(k)
     }
-    /// 0: not known yet; 2: never; `RING`, `CIRCLE`: it calls itself.
-    ///  The result may not depend on who asks first. So nobody takes in a fn of a circle, and what is in one is found
+    /// The result may not depend on who asks first. So nobody takes in a fn of a circle, and what is in one is found
     /// by Tarjan's algorithm: `path` has the fns being made here, each with the first of them that it reaches. Another
     /// thread may be at the same fn. It would have to wait for one that this thread is at, so waits only if there is
     /// none; otherwise both make it.
-    fn callee1(&mut self, f: u32, t: Ty) -> usize {
+    fn callee1(&mut self, f: u32, t: Ty) -> Finished {
         let g = self.g;
         // Many are there already, made by who may.
         let slot = g.done[self.sort].slot(f, t);
-        let p = slot.load(Acquire);
-        if p > RING {
+        if let p @ (Finished::Circle | Finished::There(_)) = slot.now() {
             return p;
         }
         let made = matches!(f, FSPREAD | FSHIM);
@@ -981,33 +962,33 @@ impl Inl {
         } else {
             self.first(f)
         }) else {
-            return 2;
+            return Finished::Never;
         };
         if k.stop != 0
             || k.cabi
             || !k.hops.is_empty()
             || k.insts.len() > 4 * self.limit(f) && self.len(k) > 4 * self.limit(f)
         {
-            return 2;
+            return Finished::Never;
         }
         let done = self.known(f);
         if k.late && !done {
-            return 2;
+            return Finished::Never;
         }
         if self.path.len() > 300 {
             // Each fn on the path would go a dozen calls further than what it takes in, and `path` has room for more on
             // the way back: that never ends, and nothing is made whose depth `push_inst` could see.
             self.endless |= self.path.iter().filter(|x| x.0 == f).count() >= 30;
-            return 0;
+            return Finished::NotYet;
         }
         loop {
-            match slot.load(Acquire) {
-                0 => {
-                    if slot.compare_exchange(0, 1, Acquire, Relaxed).is_ok() {
+            match slot.now() {
+                Finished::NotYet => {
+                    if slot.change(Finished::NotYet, Finished::Making).is_ok() {
                         break;
                     }
                 }
-                1 => {
+                Finished::Making => {
                     if self.path.is_empty() {
                         std::thread::yield_now();
                     } else {
@@ -1015,18 +996,18 @@ impl Inl {
                     }
                 }
                 // Who else is in the circle has to be seen here.
-                RING => break,
+                Finished::Ring => break,
                 p => return p,
             }
         }
-        struct Fail(&'static AtomicUsize);
+        struct Fail(&'static Place);
         impl Drop for Fail {
             fn drop(&mut self) {
-                let _ = self.0.compare_exchange(1, 2, Release, Relaxed);
+                let _ = self.0.change(Finished::Making, Finished::Never);
             }
         }
         let _f = Fail(slot);
-        let mut r = 2;
+        let mut r = Finished::Never;
         // The others of a circle that ends here.
         let mut others = vec![];
         let raw = (!made).then_some(k);
@@ -1081,7 +1062,7 @@ impl Inl {
             }
             let (_, _, low, hit) = self.path.pop().unwrap();
             if low < me {
-                r = RING;
+                r = Finished::Ring;
                 // Those that reached no further than this one, which leaves `path`, reach as far as it does.
                 for x in &mut self.ring {
                     if x.2 >= me {
@@ -1093,11 +1074,11 @@ impl Inl {
                 x.2 = x.2.min(low);
             } else {
                 if hit {
-                    r = RING;
+                    r = Finished::Ring;
                 }
                 others.extend(self.ring.extract_if(.., |x| x.2 >= me));
-                if ok && r != RING && !self.endless {
-                    r = self.s.out.store(g) as usize;
+                if ok && !matches!(r, Finished::Ring) && !self.endless {
+                    r = Finished::There(self.s.out.store(g));
                 }
                 self.endless &= !self.path.is_empty();
             }
@@ -1106,20 +1087,20 @@ impl Inl {
             self.own.push(own);
         }
         // The first result counts.
-        let r = match slot.compare_exchange(1, r, AcqRel, Acquire) {
-            Ok(_) => r,
+        let r = match slot.change(Finished::Making, r) {
+            Ok(()) => r,
             Err(p) => p,
         };
-        if r != RING || others.is_empty() {
+        if !matches!(r, Finished::Ring) || others.is_empty() {
             return r;
         }
         // Without this each of them would go around the circle again when it is asked for. Another thread that is at
-        // one of them and does not go on here has a result already: its slot is at `RING`.
+        // one of them and does not go on here has a result already: its slot is at `Ring`.
         for (f, t, _) in others {
-            let _ = g.done[self.sort].slot(f, t).compare_exchange(RING, CIRCLE, AcqRel, Relaxed);
+            let _ = g.done[self.sort].slot(f, t).change(Finished::Ring, Finished::Circle);
         }
-        let _ = slot.compare_exchange(RING, CIRCLE, AcqRel, Relaxed);
-        CIRCLE
+        let _ = slot.change(Finished::Ring, Finished::Circle);
+        Finished::Circle
     }
     /// See `pre::BIG`.
     pub fn is_big(g: &G, f: u32, k: &Kept) -> bool {
@@ -1197,7 +1178,7 @@ impl Inl {
         self.endless = false;
         self.sort = crate::pre::quiet() as usize | (self.few as usize) << 1;
         if self.seen[self.sort].is_empty() {
-            self.seen[self.sort] = vec![(0, 0, 0); 4096];
+            self.seen[self.sort] = vec![(0, 0, Packed::default()); 4096];
         }
     }
 
@@ -6492,7 +6473,11 @@ impl Inl {
 
             self.selects(wraps);
         }
-        if self.s.maybe {
+        if self.s.vecs {
+            self.lanes_named();
+        }
+        // Constants of the vector fns of core come as arguments, and most are only looked at by the generator.
+        if self.s.maybe || self.s.vecs {
             self.unread();
         }
         self.finish(b);
@@ -6638,6 +6623,48 @@ impl Inl {
         let m = module(g.core.0, "intrinsics_")?;
         let l = module(m, "loops")?;
         Some((func(module(m, "bytes")?, "memset")?, [func(l, "copy_up")?, func(l, "copy_up2")?, func(l, "fill_up")?]))
+    }
+    /// `simd_shuffle` gets the constant that says which lanes, and not a copy of it in memory: it is never read while
+    /// the program runs. The copy is the last thing that was written there, in the same block.
+    #[inline(never)]
+    fn lanes_named(&mut self) {
+        let (g, s) = (self.g, &mut *self.s);
+        for k in 0..s.ins.len() {
+            let i = s.ins[k];
+            if !matches!(i.op, op::CALL | op::CALLG)
+                || s.extra[i.b as usize] & SIMDC == 0
+                || s.extra[i.b as usize] & NARGS != 3
+            {
+                continue;
+            }
+            let f = if i.a & GENF == 0 {
+                i.a
+            } else {
+                s.gcalls[(i.a & !GENF) as usize].0
+            };
+            let at = i.b as usize + 4;
+            let from = s.extra[at];
+            if f & CLOF != 0 || g.name(g.fns[f as usize].name) != "simd_shuffle" || rk(from) != ADDR {
+                continue;
+            }
+            // Only over what surely writes elsewhere.
+            let copy = (0..k).rev().map(|j| s.ins[j]).take(NEAR_COPY).find_map(|c| match c.op {
+                op::COPY if s.extra[c.a as usize] == from => Some(Some(c)),
+                op::COPY if rk(s.extra[c.a as usize]) == ADDR => None,
+                op::ACADDR | op::NOP => None,
+                _ => Some(None),
+            });
+            let Some(Some(c)) = copy else { continue };
+            let e = &s.extra[c.a as usize..];
+            let (o, of, p) = (e[1], e[2], e[3]);
+            if (o, p) != (0, 0) || !(rk(of) == OBJ || rk(of) == TMP && s.ins[ri(of)].op == op::ACADDR) {
+                continue;
+            }
+            if rk(of) == TMP {
+                s.to[ri(of)] += 1;
+            }
+            s.extra[at] = of;
+        }
     }
     /// Writes to a local in memory that nobody reads go, and what they copied from may then be unread too. An address
     /// that is a value somewhere counts as a reader; `esc` does not tell, since it stays when that is gone.

@@ -58,11 +58,15 @@ def logged(target, name, command, cwd, **environment):
 
 
 def check_everywhere(target, on_mac):
-    """tools/check.sh and tests/ui on Linux and, if asked for, tools/maccheck.py here at the same time. The first that fails ends the other."""
+    """tools/check.sh and tests/ui on Linux and, if asked for, tools/maccheck.py here at the same time. Before a landing the first that
+    fails ends the other; over what is on main already both go on to their end, as each may find something."""
     linux = together.Command("Linux", ["python3", "-u", "tools/batch.py", "--batch", str(target.number), "check", *(["--landed"] if batch.is_landed(target.number) else [])], target.file("linux.txt"), target.tree)
     if not on_mac:
         return together.run([linux], on_end=show_end) is None
     mac = together.Command("Mac", ["python3", "-u", "tools/maccheck.py"], target.file("mac.txt"), target.tree)
+    if batch.is_landed(target.number):
+        with ThreadPoolExecutor(2) as both:
+            return not any(list(both.map(lambda command: together.run([command], on_end=show_end), [linux, mac])))
     failed = together.run([linux, mac], on_end=show_end)
     if failed is mac and linux.process.returncode < 0:
         batch.stop_check(target)
@@ -148,7 +152,7 @@ def full(args):
         return print("nothing is new")
     args.landed = True
     passed = check_everywhere(newest, args.mac)
-    lost = batch.lost_tests(newest) if os.path.exists(newest.file(batch.UI)) else ["tests/ui gave no result"]
+    lost = batch.lost_tests(newest) if os.path.exists(newest.file("baseline-" + batch.UI)) else ["tests/ui gave no result"]
     if not lost:
         batch.renew_baselines(newest)
     follow(newest, before, args.mac)

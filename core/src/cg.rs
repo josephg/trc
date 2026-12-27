@@ -439,6 +439,9 @@ pub struct Cg<I> {
     /// The last call with `SIMDC` that left a vector in the first register: which, the end of its code, and where it
     /// wrote it.
     pub vlast: (usize, usize, Ref),
+    /// x86-64: the call that takes the vector at this place, and not what the comparison before it would have made of
+    /// it. See `only_signs`.
+    pub signs: Option<(usize, Ref)>,
     pub vecs: crate::vecs::Vecs,
     pub home: Vec<i32>, // per local: register, or !frame offset; i32::MAX if unused
     pub kinds: Vec<u8>,
@@ -517,6 +520,8 @@ pub struct Cg<I> {
     pub vregs: Option<u32>,             // a call of a variadic fn: how many vector registers it uses
     isa: std::marker::PhantomData<I>,
 }
+/// Up to so many bytes of vectors are copied without a loop.
+const WIDE_COPY: u32 = 256;
 impl<I: Send + Sync> Gen for Cg<I>
 where
     Cg<I>: Emit,
@@ -527,6 +532,7 @@ where
             win: false,
             out_align: 16,
             vlast: (0, 0, NOREF),
+            signs: None,
             vecs: Default::default(),
             insts: Default::default(),
             modes: false,
@@ -1919,6 +1925,13 @@ where
                     } else if ins.x & WHOLE != 0 && l.size == 32 && self.vecs.safe(i) {
                         self.vec_mem(false, 0, 32, s, so + x[3] as i32);
                         self.vec_mem(true, 0, 32, d, d0 + x[1] as i32);
+                    } else if l.align() >= 32 && l.size % 32 == 0 && l.size <= WIDE_COPY && self.vecs.safe(i) {
+                        // Vectors of 32 bytes, which are read as such: after writes of 16 the processor waits long for
+                        // both halves.
+                        for at in (0..l.size as i32).step_by(32) {
+                            self.vec_mem(false, 0, 32, s, so + x[3] as i32 + at);
+                            self.vec_mem(true, 0, 32, d, d0 + x[1] as i32 + at);
+                        }
                     } else {
                         self.copy(d, d0 + x[1] as i32, s, so + x[3] as i32, l.size);
                     }

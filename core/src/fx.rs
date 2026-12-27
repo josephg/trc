@@ -3993,6 +3993,19 @@ impl<'g> Fx<'g> {
             self.unsatisfied_impl(asker, (tr, a), tk);
         }
         let g = self.g;
+        if tk == 0 {
+            // Asked for by what the compiler makes: there is no text around it that tells more.
+            if a & LOCAL == 0 {
+                g.unmet(0, tr, a).raise();
+            }
+            let others = match self.lk_any(self.sh(a)) {
+                Lt::Tuple(from, n) if g.traits[tr as usize].np > 1 => {
+                    (1..n).map(|i| self.tn(self.telem(self.sh(a), from, i))).collect()
+                }
+                _ => vec![],
+            };
+            g.unmet_error(0, tr, &self.tn(self.trself(tr, a)), &others).raise();
+        }
         let tk = self.sign_at(tr, tk);
         let sign = crate::wording::operator(g, g.tok(tk)).filter(|_| {
             let signs = self.signs_of(tr, tk);

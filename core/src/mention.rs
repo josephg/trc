@@ -374,17 +374,10 @@ impl Walk {
         let b = if f & CLOF != 0 {
             g.clo_ir(f & !CLOF, &mut self.fx)
         } else {
-            crate::instances::dep_body(g, f, self.fx.get_or_insert_with(|| crate::fx::Fx::new(g)))
+            Some(crate::instances::dep_body(g, f, self.fx.get_or_insert_with(|| crate::fx::Fx::new(g))))
         };
-        if b.is_null() {
-            return;
-        }
+        let Some(b) = b else { return };
         let mut own = Own::default();
-        items(
-            g,
-            &unsafe { &*b }.instance(g, if a == t::UNIT { g.intern_tuple(&[]) } else { a }, &mut own),
-            false,
-            &mut self.todo,
-        );
+        items(g, &b.instance(g, if a == t::UNIT { g.intern_tuple(&[]) } else { a }, &mut own), false, &mut self.todo);
     }
 }

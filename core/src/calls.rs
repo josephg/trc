@@ -222,7 +222,7 @@ impl G {
                 p -= 1;
                 // Before an expansion lies that of another crate. The block is where the macro was called.
                 if p % (1 << crate::shared::PIECE) == (1 << crate::shared::PIECE) - 1
-                    && self.win.no != 0
+                    && self.in_project()
                     && !self.mine(p)
                 {
                     if sig < crate::load::X0 {

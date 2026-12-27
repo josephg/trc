@@ -8,7 +8,7 @@
 //! dependencies are in several rows, `stand` makes one that has them all, from the text that is in the others.
 use crate::{
     glob::*,
-    ir::{op, Inst, Kept},
+    ir::{op, Inst},
     lex::{s, Syms},
     load::{File, Libs, PAD, X0},
     mac::{self, MDef},
@@ -611,8 +611,8 @@ fn close(g: &G) {
     // For consts with closures: numbers of these are not used again.
     for i in 0..g.clos.len() {
         let c = g.clos.at(i);
-        if !c.kept.is_null() {
-            c.kept = std::ptr::null();
+        if c.kept.is_some() {
+            c.kept = None;
         }
     }
     if !g.old.making {
@@ -644,10 +644,7 @@ fn close(g: &G) {
             && (b.consts as usize..g.consts.len()).contains(&(i.a as usize))
             && matches!(g.consts[i.a as usize].name, s::UNDERSCORE | s::REF)
     };
-    g.cbodies
-        .lock()
-        .unwrap()
-        .retain(|_, k| !unsafe { &*(*k as *const Kept) }.insts.iter().any(forgotten));
+    g.cbodies.lock().unwrap().retain(|_, k| !k.insts.iter().any(forgotten));
     let gp = |t: Ty| {
         if t == NONE || t & BASE >= LOCAL {
             0
@@ -795,7 +792,7 @@ fn no_holes(g: &G) {
         sized cabi win vari unsaf asyn inner konst track anon opaques intr inl imp forever still gives
         abi vis feat }
         Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
-        Clo { tok st caps inner at real ncaps kind params ret kept konst up asy own nth lends }
+        Clo { tok st caps inner at real ncaps kind params ret kept konst up asy own nth sibling lends }
         Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt home np b0 nb vis import tls }
         Alias { module tok ty state gt lt np bad dy }
         Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }

@@ -13,7 +13,7 @@ numbers! { u8 u16 u32 u64 usize i32 i64 AtomicU8 AtomicU32 AtomicU64 }
 unsafe impl Zeroed for bool {}
 // Null: whoever reads one asks.
 unsafe impl<T> Zeroed for *const T {}
-// `None`.
+// SAFETY: Rust promises that `None` of a reference is null.
 unsafe impl<T> Zeroed for Option<&'static T> {}
 unsafe impl<T: Zeroed, const N: usize> Zeroed for [T; N] {}
 unsafe impl<A: Zeroed, B: Zeroed> Zeroed for (A, B) {}
