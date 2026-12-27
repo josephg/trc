@@ -1,5 +1,6 @@
 //! The lint `meta_variable_misuse`: whether the `$x` in the rules of a `macro_rules!` repeat as they do in its
 //! patterns, also in the macros that it defines.
+use crate::lex::Token;
 use crate::{
     collect,
     glob::*,
@@ -44,7 +45,7 @@ pub fn read(g: &G) -> Vec<(u32, String)> {
                 continue;
             }
             let body = collect::call_group(g, q - 1);
-            if !matches!(g.tok(body) & 63, k::LP | k::LB | k::LC) {
+            if !matches!(g.tok(body).kind(), k::LP | k::LB | k::LC) {
                 continue;
             }
             let end = close(g, body);
@@ -60,7 +61,7 @@ impl Check<'_> {
         self.g.tok(q)
     }
     fn is_group(&self, q: u32) -> bool {
-        matches!(self.t(q) & 63, k::LP | k::LB | k::LC)
+        matches!(self.t(q).kind(), k::LP | k::LB | k::LC)
     }
     /// What begins at `q`, and where the next one does.
     fn tree(&self, q: u32) -> (Tree, u32) {
@@ -72,7 +73,7 @@ impl Check<'_> {
             return (Tree::Other, q + 1);
         }
         let n = self.t(q + 1);
-        match n & 63 {
+        match n.kind() {
             k::LP => {
                 let (from, to) = (q + 2, close(self.g, q + 1));
                 let is_op = |t: u32| matches!(t, k::STAR | k::PLUS | odd::QUEST);
@@ -83,7 +84,7 @@ impl Check<'_> {
             // `${count(x)}`
             k::LC => (Tree::Other, close(self.g, q + 1) + 1),
             k::KW if n == kw(s::CRATE) => (Tree::Other, q + 2),
-            k::IDENT | k::MACID | k::KW => (Tree::Var(n >> 6), q + 2),
+            k::IDENT | k::MACID | k::KW => (Tree::Var(n.payload()), q + 2),
             _ => (Tree::Other, q + 1),
         }
     }
@@ -137,13 +138,13 @@ impl Check<'_> {
     /// The variables in what a rule makes, `q..end`.
     fn body(&mut self, mut q: u32, end: u32, binders: &Binders, ops: &Ops) {
         while q < end {
-            if self.t(q) & 63 == k::MACID && self.t(q) >> 6 == s::MACRO_RULES && self.t(q + 1) == k::BANG {
+            if self.t(q).kind() == k::MACID && self.t(q).payload() == s::MACRO_RULES && self.t(q + 1) == k::BANG {
                 let named = self.t(q + 2) == odd::DOLLAR;
                 let rules = q + 3 + named as u32;
                 if named {
                     self.body(q + 2, rules, binders, ops);
                 }
-                if self.t(rules) & 63 == k::LC {
+                if self.t(rules).kind() == k::LC {
                     let e = close(self.g, rules);
                     self.outer.push(Outer { binders: binders.clone(), ops: ops.clone() });
                     let rest = self.rules(rules + 1, e);

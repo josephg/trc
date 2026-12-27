@@ -5,6 +5,7 @@ use crate::around::own_fns;
 use crate::attr;
 use crate::fail::{Applicability, Edit, Remark, Unmet};
 use crate::glob::*;
+use crate::lex::Token;
 use crate::lex::{k, kw, s, UNI};
 use crate::requires::bounded_name;
 use crate::spans;
@@ -95,11 +96,11 @@ fn guess(text: String, edit: Edit) -> Remark {
 fn compared(g: &G, tok: u32) -> Option<Remark> {
     let mut sign = tok;
     while g.tok(sign) != k::EQ {
-        if matches!(g.tok(sign) & 63, k::SEMI | k::COMMA | k::LC | k::RC | k::RP | k::EOF) {
+        if matches!(g.tok(sign).kind(), k::SEMI | k::COMMA | k::LC | k::RC | k::RP | k::EOF) {
             return None;
         }
         // Into the brackets of `(a = b)`.
-        sign = if sign == tok && g.tok(tok) & 63 == k::LP && g.tok(g.behind_tree(tok)) & 63 != k::EQ {
+        sign = if sign == tok && g.tok(tok).kind() == k::LP && g.tok(g.behind_tree(tok)).kind() != k::EQ {
             sign + 1
         } else {
             g.behind_tree(sign)
@@ -110,12 +111,14 @@ fn compared(g: &G, tok: u32) -> Option<Remark> {
 
 /// `r#match`, if what follows can follow a name.
 fn raw(g: &G, tok: u32) -> Option<Remark> {
-    let word = g.tok(tok) >> 6;
+    let word = g.tok(tok).payload();
     if [s::SELF, s::SELFTY, s::SUPER, s::CRATE].contains(&word) {
         return None;
     }
-    let follows =
-        matches!(g.tok(tok + 1) & 63, k::EQ | k::COLON | k::COMMA | k::SEMI | k::PATH | k::LC | k::LP | k::RC | k::RP);
+    let follows = matches!(
+        g.tok(tok + 1).kind(),
+        k::EQ | k::COLON | k::COMMA | k::SEMI | k::PATH | k::LC | k::LP | k::RC | k::RP
+    );
     let text = format!("escape `{}` to use it as an identifier", g.name(word));
     follows.then(|| guess(text, Edit::before(tok, "r#")))
 }
@@ -143,16 +146,16 @@ pub fn variable(g: &G, at: u32, name: &str) -> Option<u32> {
                     return Some(found);
                 }
             }
-            t if t & 63 == k::RP && g.tok(q + 1) & 63 != k::RP => {
+            t if t.kind() == k::RP && g.tok(q + 1).kind() != k::RP => {
                 let open = attr::open_of(g, q);
                 if own_fns(g).any(|f| f.sig == open && f.body > q && f.body < at) {
                     return in_pattern(g, open + 1, name);
                 }
                 q = open;
             }
-            t if matches!(t & 63, k::RP | k::RB | k::RC) => q = attr::open_of(g, q),
+            t if matches!(t.kind(), k::RP | k::RB | k::RC) => q = attr::open_of(g, q),
             // The pattern of an arm, or the parameters of a closure: they are not looked through.
-            t if matches!(t & 63, k::FATARROW | k::OR | k::OROR | k::EOF) => return None,
+            t if matches!(t.kind(), k::FATARROW | k::OR | k::OROR | k::EOF) => return None,
             _ => {}
         }
     }
@@ -165,7 +168,7 @@ fn in_pattern(g: &G, from: u32, name: &str) -> Option<u32> {
     let mut in_type = false;
     loop {
         let word = g.tok(q);
-        match word & 63 {
+        match word.kind() {
             k::LP | k::LB | k::LC => depth += 1,
             k::RP | k::RB | k::RC if depth == 0 => return None,
             k::RP | k::RB | k::RC => depth -= 1,
@@ -190,7 +193,7 @@ fn lifetimes(g: &G, tok: u32, name: &str) -> Vec<Remark> {
     loop {
         q -= 1;
         let word = g.tok(q);
-        match word & 63 {
+        match word.kind() {
             k::RP | k::RB | k::RC => {
                 q = attr::open_of(g, q);
                 continue;
@@ -200,12 +203,12 @@ fn lifetimes(g: &G, tok: u32, name: &str) -> Vec<Remark> {
             _ => {}
         }
         let is_bound = word == kw(s::DYN) || word == kw(s::WHERE) || word == kw(s::IMPL) && !begins_item(g, q);
-        let is_pointer = word == kw(s::FN) && g.tok(q + 1) & 63 != k::IDENT;
+        let is_pointer = word == kw(s::FN) && g.tok(q + 1).kind() != k::IDENT;
         if is_bound || is_pointer {
             return vec![];
         }
         let head = [s::FN, s::STRUCT, s::ENUM, s::TRAIT, s::IMPL, s::TYPE];
-        let is_head = head.iter().any(|item| word == kw(*item)) || word == UNI && g.tok(q + 1) & 63 == k::IDENT;
+        let is_head = head.iter().any(|item| word == kw(*item)) || word == UNI && g.tok(q + 1).kind() == k::IDENT;
         if !is_head {
             continue;
         }
@@ -222,7 +225,7 @@ fn lifetimes(g: &G, tok: u32, name: &str) -> Vec<Remark> {
         }
         let is_nested = word == kw(s::FN) || word == kw(s::TYPE);
         let open = crate::around::opener(g, q);
-        let is_in_block = g.tok(open) & 63 == k::LC;
+        let is_in_block = g.tok(open).kind() == k::LC;
         if !is_nested || !is_in_block {
             return found;
         }
@@ -237,7 +240,7 @@ fn lifetimes(g: &G, tok: u32, name: &str) -> Vec<Remark> {
 
 /// Does the `impl` at `q` begin an item?
 fn begins_item(g: &G, q: u32) -> bool {
-    matches!(g.tok(q - 1) & 63, k::RC | k::LC | k::SEMI | k::RB | k::EOF) || g.tok(q - 1) == kw(s::UNSAFE)
+    matches!(g.tok(q - 1).kind(), k::RC | k::LC | k::SEMI | k::RB | k::EOF) || g.tok(q - 1) == kw(s::UNSAFE)
 }
 
 /// Traits that can be derived.
@@ -377,7 +380,7 @@ fn declaring(g: &G, tok: u32, name: &str) -> Option<(u32, u32)> {
     loop {
         q -= 1;
         let word = g.tok(q);
-        match word & 63 {
+        match word.kind() {
             k::RP | k::RB | k::RC => {
                 q = attr::open_of(g, q);
                 continue;
@@ -388,7 +391,7 @@ fn declaring(g: &G, tok: u32, name: &str) -> Option<(u32, u32)> {
         let is_item = [s::FN, s::STRUCT, s::ENUM, s::TRAIT, s::TYPE]
             .iter()
             .any(|item| word == kw(*item))
-            || word == UNI && g.tok(q + 1) & 63 == k::IDENT;
+            || word == UNI && g.tok(q + 1).kind() == k::IDENT;
         let item = if is_item {
             q + 1
         } else if word == kw(s::IMPL) && begins_item(g, q) {
@@ -400,7 +403,7 @@ fn declaring(g: &G, tok: u32, name: &str) -> Option<(u32, u32)> {
             continue;
         }
         let params = spans::list(g, item + 2, g.skip_angles(item + 1) - 1);
-        let is_it = |q: &&u32| g.tok(**q) & 63 == k::IDENT && g.name(g.tok(**q) >> 6) == name;
+        let is_it = |q: &&u32| g.tok(**q).kind() == k::IDENT && g.name(g.tok(**q).payload()) == name;
         if let Some(param) = params.iter().find(is_it) {
             return Some((item, *param));
         }
@@ -412,7 +415,7 @@ fn all_bounds(g: &G, item: u32, param: u32) -> Option<u32> {
     let end = end_of_head(g, item);
     let is_bound = |q: &u32| {
         let begins = matches!(g.tok(*q), k::COLON | k::PLUS) && !matches!(g.tok(*q + 1), k::COLON | k::COMMA | k::GT);
-        begins && bounded_name(g, *q + 1) == Some(g.tok(param) >> 6)
+        begins && bounded_name(g, *q + 1) == Some(g.tok(param).payload())
     };
     // Of the list, and else of the first line behind `where`.
     let list = g.skip_angles(item + 1);
@@ -422,7 +425,7 @@ fn all_bounds(g: &G, item: u32, param: u32) -> Option<u32> {
         let place = (list..end).find(|q| g.tok(*q) == kw(s::WHERE))?;
         within(place, end)
     })?;
-    let is_open = g.tok(sign + 1) & 63 == k::LP;
+    let is_open = g.tok(sign + 1).kind() == k::LP;
     let behind = if is_open {
         g.behind_tree(sign + 1)
     } else {
@@ -434,7 +437,7 @@ fn all_bounds(g: &G, item: u32, param: u32) -> Option<u32> {
 /// Where the `{` or `;` of the item is.
 fn end_of_head(g: &G, item: u32) -> u32 {
     let mut q = item + 1;
-    while !matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EOF) {
+    while !matches!(g.tok(q).kind(), k::LC | k::SEMI | k::EOF) {
         q = if g.tok(q) == k::LT {
             g.skip_angles(q)
         } else {

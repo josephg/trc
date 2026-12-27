@@ -34,7 +34,7 @@ fn arguments(g: &G, tok: u32) -> Option<usize> {
     if g.tok(open) == k::PATH && g.tok(open + 1) == k::LT {
         open = g.skip_angles(open + 1);
     }
-    (g.tok(open) & 63 == k::LP).then(|| crate::recover::list(g, open + 1, open + (g.tok(open) >> 6)).len())
+    (g.tok(open).kind() == k::LP).then(|| crate::recover::list(g, open + 1, open + g.tok(open).payload()).len())
 }
 
 /// ``available fields are: `a`, `b` ``
@@ -200,7 +200,7 @@ impl Fx<'_> {
         let place = crate::importable::place_of(g, def, String::new());
         let container = place.as_ref().filter(|_| kind != "an associated function").map(|place| {
             let mut tok = crate::around::opener(g, place.tok);
-            while !matches!(g.tok(tok - 1) & 63, k::SEMI | k::LC | k::RC | k::RB | k::EOF) {
+            while !matches!(g.tok(tok - 1).kind(), k::SEMI | k::LC | k::RC | k::RB | k::EOF) {
                 tok -= 1;
             }
             Labelled { tok, extent: Extent::Line, label: String::new() }
@@ -268,9 +268,9 @@ impl Fx<'_> {
         let variant = variants[names.iter().position(|name| *name == best).unwrap()];
         let fields = (variant.fields..variant.fields + variant.nfields).map(|i| &g.fields[i as usize]);
         // What is behind the name changes as well.
-        let is_value = !in_pattern && matches!(g.tok(tok + 1) & 63, k::SEMI | k::LP | k::LC);
-        let end = if matches!(g.tok(tok + 1) & 63, k::LP | k::LC) {
-            tok + 2 + (g.tok(tok + 1) >> 6)
+        let is_value = !in_pattern && matches!(g.tok(tok + 1).kind(), k::SEMI | k::LP | k::LC);
+        let end = if matches!(g.tok(tok + 1).kind(), k::LP | k::LC) {
+            tok + 2 + g.tok(tok + 1).payload()
         } else {
             tok + 1
         };
@@ -399,7 +399,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn no_method_as_field(&mut self, e: E, shown: &str) {
         let (g, at) = (self.g, self.p);
-        let name = g.tok(at) >> 6;
+        let name = g.tok(at).payload();
         let types = guard(|| self.steps(e)).unwrap_or_default();
         let all = members(g);
         let mut methods = all
@@ -455,7 +455,7 @@ impl Fx<'_> {
             return error;
         }
         let open = crate::around::opener(g, tok);
-        let given: Vec<u32> = crate::recover::list(g, open + 1, open + (g.tok(open) >> 6))
+        let given: Vec<u32> = crate::recover::list(g, open + 1, open + g.tok(open).payload())
             .into_iter()
             .map(|q| g.tok(q))
             .collect();
@@ -497,8 +497,8 @@ impl Fx<'_> {
             return error;
         }
         let open = crate::around::opener(g, tok);
-        let named = |q: u32| (q..q + 3).map(|q| g.tok(q)).find(|word| word & 63 == k::IDENT);
-        let given: Vec<u32> = crate::recover::list(g, open + 1, open + (g.tok(open) >> 6))
+        let named = |q: u32| (q..q + 3).map(|q| g.tok(q)).find(|word| word.kind() == k::IDENT);
+        let given: Vec<u32> = crate::recover::list(g, open + 1, open + g.tok(open).payload())
             .into_iter()
             .filter_map(named)
             .collect();

@@ -4,6 +4,7 @@
 use crate::fx::OPQ;
 use crate::glob::*;
 use crate::lex::k;
+use crate::lex::Token;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
@@ -291,9 +292,9 @@ impl G {
         };
         let mut q = at + 1;
         while q < end && !self.relaxing(q) {
-            q = match self.tok(q) & 63 {
+            q = match self.tok(q).kind() {
                 k::LT => self.skip_angles(q),
-                k::LP | k::LB => q + (self.tok(q) >> 6) + 1,
+                k::LP | k::LB => q + self.tok(q).payload() + 1,
                 _ => q + 1,
             };
         }
@@ -318,9 +319,9 @@ impl G {
             if self.tok(q) == sized && !self.relaxing(crate::spans::path_start(self, q) - 1) {
                 return true;
             }
-            q = match self.tok(q) & 63 {
+            q = match self.tok(q).kind() {
                 k::LT => self.skip_angles(q),
-                k::LP | k::LB => q + (self.tok(q) >> 6) + 1,
+                k::LP | k::LB => q + self.tok(q).payload() + 1,
                 _ => q + 1,
             };
         }
@@ -441,8 +442,8 @@ fn ambiguous(g: &G) -> Ambiguous {
     }
     for i in g.base.aliases as usize..g.aliases.len() {
         let alias = &g.aliases[i];
-        if g.tok(alias.tok - 1) & 63 == k::IDENT {
-            add(Kind::Type, g.tok(alias.tok - 1) >> 6, mkdef(d::ALIAS, i as u32));
+        if g.tok(alias.tok - 1).kind() == k::IDENT {
+            add(Kind::Type, g.tok(alias.tok - 1).payload(), mkdef(d::ALIAS, i as u32));
         }
     }
     for i in g.base.traits as usize..g.traits.len() {

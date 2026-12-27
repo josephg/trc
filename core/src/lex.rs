@@ -115,6 +115,24 @@ pub const NKW: u32 = s::UNION; // `_` counts as a keyword
 pub const fn tok(kind: u32, payload: u32) -> u32 {
     kind | payload << 6
 }
+/// The two parts of a token. Written for the number that a token still is, until it has a type of its own: so all
+/// places that take one apart can be found.
+pub trait Token: Copy {
+    /// One of `k`.
+    fn kind(self) -> u32;
+    /// The name of an identifier or a keyword, the distance from an open bracket to its partner, a number.
+    fn payload(self) -> u32;
+}
+impl Token for u32 {
+    #[inline(always)]
+    fn kind(self) -> u32 {
+        self & 63
+    }
+    #[inline(always)]
+    fn payload(self) -> u32 {
+        self >> 6
+    }
+}
 #[inline]
 pub const fn kw(sym: u32) -> u32 {
     tok(k::KW, sym)
@@ -835,20 +853,20 @@ pub fn ends(src: &[u8], s: usize, e: usize) -> Vec<u32> {
 /// See `Syms::e15`.
 fn unkey(l: &mut [u32], syms: &Syms) {
     for i in 0..l.len() {
-        if l[i] & 63 != k::KW || !matches!(l[i] >> 6, s::ASYNC | s::AWAIT | s::TRY | s::DYN) {
+        if l[i].kind() != k::KW || !matches!(l[i].payload(), s::ASYNC | s::AWAIT | s::TRY | s::DYN) {
             continue;
         }
         // `dyn` is one only before a bound.
         if l[i] == kw(s::DYN) {
             if let Some(&n) = l.get(i + 1) {
-                if matches!(n & 63, k::IDENT | k::LIFE)
+                if matches!(n.kind(), k::IDENT | k::LIFE)
                     || n == odd::DOLLAR
                     || n == odd::QUEST
                     || matches!(n, x if x == kw(s::FOR) || x == kw(s::CRATE) || x == kw(s::SELF) || x == kw(s::SUPER)
                         || x == kw(s::CONST))
-                    || n & 63 == k::LP
+                    || n.kind() == k::LP
                         && i > 0
-                        && (matches!(l[i - 1] & 63, k::AND | k::LT | k::LIFE | k::ARROW)
+                        && (matches!(l[i - 1].kind(), k::AND | k::LT | k::LIFE | k::ARROW)
                             || l[i - 1] == kw(s::MUT)
                             || l[i - 1] == kw(s::FOR))
                 {
@@ -860,7 +878,7 @@ fn unkey(l: &mut [u32], syms: &Syms) {
         if mac {
             syms.macs.store(true, Relaxed);
         }
-        l[i] = tok(if mac { k::MACID } else { k::IDENT }, l[i] >> 6);
+        l[i] = tok(if mac { k::MACID } else { k::IDENT }, l[i].payload());
     }
 }
 /// `POS`: `pos` is there; `AT`: `places` is, where the place of each token is to go.
@@ -1346,10 +1364,10 @@ fn lex1<const POS: bool, const AT: bool>(
                             } else if w == b"k" && strict && named(src, st + 1) {
                                 let (t, e) = forced(src, st + 1, syms)?;
                                 pop!();
-                                if t & 63 == k::HASH {
+                                if t.kind() == k::HASH {
                                     push!(tok(k::IDENT, s::BUILTIN), q);
                                     push!(k::HASH, q);
-                                    push!(tok(k::IDENT, t >> 6), q);
+                                    push!(tok(k::IDENT, t.payload()), q);
                                 } else {
                                     push!(t, q);
                                 }
@@ -1847,14 +1865,14 @@ fn doc(
         push(k::RB);
         return Ok(m - n);
     }
-    let prev = if n > 0 { t(n - 1) & 63 } else { k::EOF };
+    let prev = if n > 0 { t(n - 1).kind() } else { k::EOF };
     // Is the `{` at `o` that of a type with fields or variants?
     let adt = |o: usize| {
         let mut q = o;
-        while q > 0 && !matches!(t(q - 1) & 63, k::SEMI | k::LC | k::RC) {
+        while q > 0 && !matches!(t(q - 1).kind(), k::SEMI | k::LC | k::RC) {
             q -= 1;
             let x = t(q);
-            if x == kw(s::STRUCT) || x == kw(s::ENUM) || x == tok(k::IDENT, s::UNION) && t(q + 1) & 63 == k::IDENT {
+            if x == kw(s::STRUCT) || x == kw(s::ENUM) || x == tok(k::IDENT, s::UNION) && t(q + 1).kind() == k::IDENT {
                 return true;
             }
         }
@@ -1866,7 +1884,7 @@ fn doc(
         let fresh = begin < 2 || src[begin - 1] != b'\n' || src[begin - 2] != b'}';
         let attr = prev == k::RB && {
             let mut q = n - 1;
-            while q > 0 && !(t(q) & 63 == k::LB && q + (t(q) >> 6) as usize == n - 1) {
+            while q > 0 && !(t(q).kind() == k::LB && q + t(q).payload() as usize == n - 1) {
                 q -= 1;
             }
             q > 1 && t(q - 1) == k::BANG && t(q - 2) == k::HASH
@@ -1882,7 +1900,7 @@ fn doc(
         _ => {
             let o = o.unwrap();
             let (after, list) =
-                (o > 0 && matches!(t(o - 1) & 63, k::IDENT | k::RP | k::RB | k::GT), t(o) & 63 == k::LP);
+                (o > 0 && matches!(t(o - 1).kind(), k::IDENT | k::RP | k::RB | k::GT), t(o).kind() == k::LP);
             let param = {
                 let (mut q, mut d) = (o, 0);
                 loop {
@@ -1890,8 +1908,8 @@ fn doc(
                         break false;
                     }
                     q -= 1;
-                    match t(q) & 63 {
-                        k::RP | k::RB | k::RC if d > 0 || t(q) & 63 != k::RC => d += 1,
+                    match t(q).kind() {
+                        k::RP | k::RB | k::RC if d > 0 || t(q).kind() != k::RC => d += 1,
                         k::LP | k::LB | k::LC if d > 0 => d -= 1,
                         k::LP | k::LB | k::LC | k::RC => break false,
                         _ if d == 0 && t(q) == k::SEMI => break false,
@@ -1907,13 +1925,13 @@ fn doc(
     // nothing there, so it goes.
     let rules = |o: u32| {
         let mut q = o as usize;
-        if q > 0 && t(q - 1) & 63 == k::RP {
+        if q > 0 && t(q - 1).kind() == k::RP {
             q -= 1;
-            while q > 0 && !(t(q) & 63 == k::LP && q + (t(q) >> 6) as usize == o as usize - 1) {
+            while q > 0 && !(t(q).kind() == k::LP && q + t(q).payload() as usize == o as usize - 1) {
                 q -= 1;
             }
         }
-        q > 1 && t(q - 1) & 63 == k::IDENT && t(q - 2) == kw(s::MACRO)
+        q > 1 && t(q - 1).kind() == k::IDENT && t(q - 2) == kw(s::MACRO)
     };
     if !ok && open.iter().any(|o| rules(*o)) {
         return Ok(0);

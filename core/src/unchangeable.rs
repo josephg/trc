@@ -12,7 +12,7 @@ struct Change {
 }
 
 fn assigns(word: u32) -> bool {
-    matches!(word & 63, k::EQ | k::MULEQ..=k::OREQ)
+    matches!(word.kind(), k::EQ | k::MULEQ..=k::OREQ)
 }
 
 /// Behind the fields and indices of the place that begins at `start`.
@@ -23,8 +23,8 @@ fn behind_place(g: &G, start: u32) -> u32 {
     }
     q = g.behind_tree(q);
     loop {
-        let is_field = g.tok(q) == k::DOT && !matches!(g.tok(q + 2) & 63, k::LP | k::PATH);
-        q = match g.tok(q) & 63 {
+        let is_field = g.tok(q) == k::DOT && !matches!(g.tok(q + 2).kind(), k::LP | k::PATH);
+        q = match g.tok(q).kind() {
             k::LB => g.behind_tree(q),
             _ if is_field => q + 2,
             _ => return q,
@@ -38,7 +38,7 @@ fn sign_before(g: &G, at: u32) -> Option<u32> {
     let mut q = at;
     loop {
         q -= 1;
-        match g.tok(q) & 63 {
+        match g.tok(q).kind() {
             k::RP | k::RB | k::RC | k::NTC => q = crate::attr::open_of(g, q),
             k::LP | k::LB | k::LC | k::SEMI | k::COMMA | k::EOF | k::FATARROW => return sign,
             _ if g.tok(q) == kw(s::LET) => return None,
@@ -51,8 +51,8 @@ fn sign_before(g: &G, at: u32) -> Option<u32> {
 /// What is changed at `at`: that is within the place, or behind it.
 fn change(g: &G, at: u32, is_index: bool) -> Change {
     // The value of a block may be told of where that begins.
-    let at = at + matches!(g.tok(at) & 63, k::LC | k::SEMI) as u32;
-    let is_index_there = g.tok(at) & 63 == k::LB;
+    let at = at + matches!(g.tok(at).kind(), k::LC | k::SEMI) as u32;
+    let is_index_there = g.tok(at).kind() == k::LB;
     let sign = if is_index_there { None } else { sign_before(g, at) };
     let start = crate::attr::start_of(g, sign.unwrap_or(at));
     let is_sign = |q: &u32| matches!(g.tok(*q), k::AND | k::BANG | k::MINUS) || g.tok(*q) == kw(s::MUT);
@@ -60,7 +60,7 @@ fn change(g: &G, at: u32, is_index: bool) -> Change {
     let end = behind_place(g, start);
     let sign = sign.or(Some(end).filter(|q| assigns(g.tok(*q))));
     // `m[&1][0] = 2` borrows `m[&1]`, which is what `[0]` is asked of.
-    let has_index = || (start..at).any(|q| g.tok(q) & 63 == k::LB);
+    let has_index = || (start..at).any(|q| g.tok(q).kind() == k::LB);
     let is_behind_index = is_index_there && (!is_index || has_index());
     if let Some(sign) = sign.filter(|_| !is_behind_index) {
         return Change { start, end: g.skip_expr(sign + 1), sign: Some(sign) };
@@ -68,7 +68,7 @@ fn change(g: &G, at: u32, is_index: bool) -> Change {
     if g.tok(start - 1) == kw(s::MUT) && g.tok(start - 2) == k::AND {
         return Change { start: start - 2, end, sign: None };
     }
-    let is_method = g.tok(at - 1) == k::DOT && g.tok(at) & 63 == k::IDENT;
+    let is_method = g.tok(at - 1) == k::DOT && g.tok(at).kind() == k::IDENT;
     let end = if is_behind_index {
         at
     } else if is_method {
@@ -81,7 +81,7 @@ fn change(g: &G, at: u32, is_index: bool) -> Change {
 
 /// The `[` of `m[key]`, which is all there is from `start` to `end`.
 fn only_index(g: &G, start: u32, end: u32) -> Option<u32> {
-    let open = crate::attr::open_of(g, Some(end - 1).filter(|q| g.tok(*q) & 63 == k::RB)?);
+    let open = crate::attr::open_of(g, Some(end - 1).filter(|q| g.tok(*q).kind() == k::RB)?);
     (open > start).then_some(open)
 }
 
@@ -179,7 +179,7 @@ impl Fx<'_> {
         let (key, by) = (self.tn(key), self.tn(by));
         let bare = |name: &str| name.trim_start_matches('&').to_string();
         let lent = |name: &str| name.len() - name.trim_start_matches('&').len();
-        let is_of_map = (start..open).all(|q| g.tok(q) & 63 != k::LB);
+        let is_of_map = (start..open).all(|q| g.tok(q).kind() != k::LB);
         if is_of_map && bare(&key) == bare(&by) {
             // The key itself, not a reference to it.
             let written = (open + 1..close).take_while(|q| g.tok(*q) == k::AND).count();

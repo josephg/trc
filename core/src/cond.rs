@@ -7,9 +7,9 @@ use super::*;
 pub(super) fn end(g: &G, mut q: u32) -> u32 {
     loop {
         let t = g.tok(q);
-        match t & 63 {
+        match t.kind() {
             k::LC | k::SEMI | k::EOF => return q,
-            k::LP | k::LB => q += t >> 6,
+            k::LP | k::LB => q += t.payload(),
             _ => {}
         }
         q += 1;
@@ -34,7 +34,7 @@ fn impl_head(g: &G, im: u32) -> (u32, u32) {
     }
     let mut q = x.tok;
     while g.tok(q) != kw(s::IMPL) {
-        if matches!(g.tok(q) & 63, k::SEMI | k::LC | k::RC | k::EOF) {
+        if matches!(g.tok(q).kind(), k::SEMI | k::LC | k::RC | k::EOF) {
             return (0, 0);
         }
         q -= 1;

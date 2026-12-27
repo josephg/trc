@@ -2,6 +2,7 @@
 //! a log is written, on which `solve` decides. What conflicts with what is as in `check_access_for_conflict` and
 //! places_conflict.rs of rustc 1.100.1.
 use super::{calm::*, graph::*, trail::*, *};
+use crate::lex::Token;
 
 /// How much of a place something needs.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1058,8 +1059,8 @@ impl Maker<'_, '_> {
         }
         let g = self.g;
         let fun = &g.fns[f as usize];
-        let end = fun.sig + (g.tok(fun.sig) >> 6);
-        let named = |q: u32| g.tok(q) & 63 == k::LIFE && !matches!(g.tok(q) >> 6, s::UNDERSCORE | s::STATIC);
+        let end = fun.sig + g.tok(fun.sig).payload();
+        let named = |q: u32| g.tok(q).kind() == k::LIFE && !matches!(g.tok(q).payload(), s::UNDERSCORE | s::STATIC);
         let params = g.tylist.slice(fun.params as usize, fun.nparams as usize);
         let bits = if fun.sig == 0
             || self.pointer(fun.self_ty)

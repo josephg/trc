@@ -5,6 +5,7 @@
 //! `Lives::lost` is an error itself.
 use super::general::is_own;
 use super::{calm::*, graph::*, lifetimes::*, trail::*, *};
+use crate::lex::Token;
 type HashMap<K, V> = std::collections::HashMap<K, V, crate::glob::Bh>;
 use std::rc::Rc;
 
@@ -3922,8 +3923,8 @@ impl Maker<'_, '_> {
             }
         };
         while !matches!(g.tok(q), k::GT | k::SHR) {
-            if g.tok(q) & 63 == k::LIFE {
-                let name = g.tok(q) >> 6;
+            if g.tok(q).kind() == k::LIFE {
+                let name = g.tok(q).payload();
                 let Some(b) = lifes.next().and_then(|n| of(sig, n)) else {
                     return s.lose([NONE; 2]);
                 };

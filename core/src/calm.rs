@@ -3,6 +3,7 @@
 //! result, by what is behind a `&mut` (or stands elsewhere where it is not covariant), by a type that is written in the
 //! body, and as `'static` by calls, fields and objects.
 use super::{graph::*, lifetimes::*, regions::*, trail::*, *};
+use crate::lex::Token;
 
 /// What is known of a type; above `COUNT` how many lifetimes it has.
 const SEEN: u32 = 1;
@@ -85,7 +86,7 @@ impl Fx<'_> {
     fn head_forever(&self, mut q: u32) -> bool {
         loop {
             match self.g.tok(q) {
-                t if matches!(t & 63, k::LC | k::SEMI | k::EOF) => return false,
+                t if matches!(t.kind(), k::LC | k::SEMI | k::EOF) => return false,
                 t if t == tok(k::LIFE, s::STATIC) => return true,
                 _ => q += 1,
             }
@@ -507,7 +508,7 @@ impl Maker<'_, '_> {
             K::Told => {
                 e.x != constlife::CONSTANT
                     && e.x != constlife::WRITTEN
-                    && !(self.lives_in(e.node) && (e.ty..self.g.skip_ty(e.ty)).any(|q| self.g.tok(q) & 63 == k::LIFE))
+                    && !(self.lives_in(e.node) && (e.ty..self.g.skip_ty(e.ty)).any(|q| self.g.tok(q).kind() == k::LIFE))
             }
             K::Call if self.binds_others(e) => false,
             K::Call => {

@@ -45,8 +45,8 @@ pub fn read(g: &G, items: &mut Items) -> Vec<(u32, String)> {
         let Some(m) = of else { continue };
         let mut l = named(g, m, q);
         // `Type::name`, but not `Enum::Variant`: that is one path.
-        if g.tok(q + 1) == k::PATH && g.tok(q + 2) & 63 == k::IDENT {
-            l.retain(|x| dk(*x) == d::TYPE && !is_variant(g, *x, g.tok(q + 2) >> 6));
+        if g.tok(q + 1) == k::PATH && g.tok(q + 2).kind() == k::IDENT {
+            l.retain(|x| dk(*x) == d::TYPE && !is_variant(g, *x, g.tok(q + 2).payload()));
         }
         l.dedup();
         for x in l {
@@ -86,7 +86,8 @@ fn is_variant(g: &G, x: Def, name: u32) -> bool {
 }
 /// Item `x` is named at `q`.
 fn tell(g: &G, x: Def, q: u32, found: &mut Vec<(u32, String)>) {
-    if x == 0 || dk(x) == d::IMPORT || dk(x) == d::FN && matches!(g.tok(q + 1), t if t == k::PATH || t & 63 == k::LP) {
+    if x == 0 || dk(x) == d::IMPORT || dk(x) == d::FN && matches!(g.tok(q + 1), t if t == k::PATH || t.kind() == k::LP)
+    {
         return;
     }
     // A constructor is named with its struct.
@@ -124,28 +125,28 @@ fn tell(g: &G, x: Def, q: u32, found: &mut Vec<(u32, String)>) {
             _ => "struct",
         },
     };
-    found.push((q, format!("use of deprecated {what} `{}`{note}", g.name(g.tok(q) >> 6))));
+    found.push((q, format!("use of deprecated {what} `{}`{note}", g.name(g.tok(q).payload()))));
 }
 
 /// What the path that ends with the name at `q`, in module `m`, may mean: as a type and as a value.
 fn named(g: &G, m: u32, q: u32) -> Vec<Def> {
     let mut a = q;
     while g.tok(a - 1) == k::PATH
-        && (g.tok(a - 2) & 63 == k::IDENT || [s::CRATE, s::SELF, s::SUPER].iter().any(|w| g.tok(a - 2) == kw(*w)))
+        && (g.tok(a - 2).kind() == k::IDENT || [s::CRATE, s::SELF, s::SUPER].iter().any(|w| g.tok(a - 2) == kw(*w)))
     {
         a -= 2;
     }
     let first = g.tok(a);
     // `<T>::x`, `T::<U>::x`, or `::name`.
     let outside = g.tok(a - 1) == k::PATH;
-    if outside && matches!(g.tok(a - 2) & 63, k::GT | k::SHR | k::IDENT | k::MACID) {
+    if outside && matches!(g.tok(a - 2).kind(), k::GT | k::SHR | k::IDENT | k::MACID) {
         return vec![];
     }
     if a == q {
-        if outside || !upper(g, first >> 6) {
+        if outside || !upper(g, first.payload()) {
             return vec![];
         }
-        return (0..2).map(|ns| g.lookup(m, first >> 6, ns)).collect();
+        return (0..2).map(|ns| g.lookup(m, first.payload(), ns)).collect();
     }
     let mut cur = if first == kw(s::CRATE) {
         mkdef(d::MOD, *g.root)
@@ -154,10 +155,10 @@ fn named(g: &G, m: u32, q: u32) -> Vec<Def> {
     } else if first == kw(s::SUPER) {
         g.up(mkdef(d::MOD, m))
     } else if outside {
-        g.outside(m, first >> 6)
+        g.outside(m, first.payload())
     } else {
-        match g.lookup(m, first >> 6, 0) {
-            0 => g.outside(m, first >> 6),
+        match g.lookup(m, first.payload(), 0) {
+            0 => g.outside(m, first.payload()),
             x => x,
         }
     };
@@ -166,13 +167,13 @@ fn named(g: &G, m: u32, q: u32) -> Vec<Def> {
         cur = if g.tok(a) == kw(s::SUPER) {
             g.up(cur)
         } else if dk(cur) == d::MOD {
-            g.lookup(di(cur) as u32, g.tok(a) >> 6, 0)
+            g.lookup(di(cur) as u32, g.tok(a).payload(), 0)
         } else {
             0
         };
         a += 2;
     }
-    let name = g.tok(q) >> 6;
+    let name = g.tok(q).payload();
     match dk(cur) {
         d::MOD if cur != 0 => (0..2).map(|ns| g.lookup(di(cur) as u32, name, ns)).collect(),
         d::TYPE => {
@@ -187,11 +188,11 @@ impl Scan<'_> {
     /// The name at `q` ends a path, or is one. Is it to be looked at?
     pub(super) fn note_path(&mut self, q: u32) {
         let g = self.g;
-        if q >= X0 || g.tok(q) & 63 != k::IDENT || matches!(g.tok(q - 1), k::DOT | crate::lex::odd::DOLLAR) {
+        if q >= X0 || g.tok(q).kind() != k::IDENT || matches!(g.tok(q - 1), k::DOT | crate::lex::odd::DOLLAR) {
             return;
         }
         // A module on the way is not told.
-        if g.tok(q + 1) == k::PATH && !upper(g, g.tok(q) >> 6) {
+        if g.tok(q + 1) == k::PATH && !upper(g, g.tok(q).payload()) {
             return;
         }
         if self.group().what == In::Macro && !self.in_plain_macro() {
@@ -205,7 +206,7 @@ impl Scan<'_> {
         for x in self.groups.iter().rev().take_while(|x| x.what == In::Macro) {
             let a = open(g, x.end);
             if g.tok(a - 1) == k::BANG {
-                return g.tok(a - 2) & 63 == k::MACID && PLAIN.contains(&g.name(g.tok(a - 2) >> 6));
+                return g.tok(a - 2).kind() == k::MACID && PLAIN.contains(&g.name(g.tok(a - 2).payload()));
             }
         }
         false

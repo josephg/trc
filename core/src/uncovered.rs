@@ -47,10 +47,10 @@ struct Given {
 fn arms(g: &G, at: u32) -> Option<(u32, Vec<Given>)> {
     guard(|| {
         let open = crate::marks::behind(g, at, Extent::Scrutinee, "");
-        if g.tok(open) & 63 != k::LC {
+        if g.tok(open).kind() != k::LC {
             return None;
         }
-        let close = open + (g.tok(open) >> 6);
+        let close = open + g.tok(open).payload();
         let mut given = vec![];
         let mut q = open + 1;
         while q < close {
@@ -61,7 +61,7 @@ fn arms(g: &G, at: u32) -> Option<(u32, Vec<Given>)> {
             start += (g.tok(start) == k::OR) as u32;
             let pattern_end = g.skip_alts(start);
             let behind = g.skip_arm(start, close);
-            let is_word = g.tok(start) & 63 == k::IDENT || g.tok(start) == kw(s::UNDERSCORE);
+            let is_word = g.tok(start).kind() == k::IDENT || g.tok(start) == kw(s::UNDERSCORE);
             given.push(Given {
                 start,
                 has_guard: g.tok(pattern_end) == kw(s::IF),
@@ -84,7 +84,7 @@ fn new_arm(g: &G, at: u32, open: u32, given: &[Given], arm: &str) -> Option<Edit
     }
     let Some(last) = given.last() else {
         let indent = indentation(g, at);
-        let close = open + (g.tok(open) >> 6);
+        let close = open + g.tok(open).payload();
         let with = format!(" {{\n{indent}    {arm},\n{indent}}}");
         return Some(Edit { from: open, to: close + 1, is_behind: true, with });
     };
@@ -257,7 +257,7 @@ impl Fx<'_> {
             if let Some(remark) = guard(|| other_let(g, at, witnesses.len())).ok().flatten() {
                 e = e.remark(remark);
             }
-            if g.tok(at) & 63 == k::INT && g.tok(at + 1) & 63 != k::DOT2 {
+            if g.tok(at).kind() == k::INT && g.tok(at + 1).kind() != k::DOT2 {
                 e = e.remark(Remark {
                     level: "help",
                     text: "alternatively, you could prepend the pattern with an underscore to define a new named \
@@ -283,9 +283,9 @@ fn other_let(g: &G, at: u32, count: usize) -> Option<Remark> {
     }
     let is_binding = |q: u32| {
         let t = g.tok(q);
-        t & 63 == k::IDENT
-            && g.name(t >> 6).starts_with(|c: char| c.is_lowercase() || c == '_')
-            && !matches!(g.tok(q + 1) & 63, k::PATH | k::LP | k::LC | k::COLON)
+        t.kind() == k::IDENT
+            && g.name(t.payload()).starts_with(|c: char| c.is_lowercase() || c == '_')
+            && !matches!(g.tok(q + 1).kind(), k::PATH | k::LP | k::LC | k::COLON)
             && g.tok(q - 1) != k::PATH
     };
     let others = if count == 1 {

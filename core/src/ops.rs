@@ -154,7 +154,7 @@ impl<'g> Fx<'g> {
         // its type now.
         if self.is_var(e.ty())
             && !self.is_var(a)
-            && self.g.tok(self.p - 1) & 63 == k::INT
+            && self.g.tok(self.p - 1).kind() == k::INT
             && matches!(r.v(), S(_))
             && b & LOCAL != 0
             && matches!(self.lk_any(b), Lt::IntVar)
@@ -775,8 +775,8 @@ impl<'g> Fx<'g> {
         let r = self.call_tr(self.lang(La::DEREF), 0, &[t], base, ND, NONE);
         let u = self.ufld.0;
         if u != 0
-            && (self.p > u || self.t() & 63 == k::LB)
-            && (u..self.p).all(|q| matches!(self.g.tok(q) & 63, k::DOT | k::IDENT | k::INT | k::FLOAT | k::RP))
+            && (self.p > u || self.t().kind() == k::LB)
+            && (u..self.p).all(|q| matches!(self.g.tok(q).kind(), k::DOT | k::IDENT | k::INT | k::FLOAT | k::RP))
             && self.adt_of(t) == Some(self.g.lang[La::MANUALLY as usize])
         {
             let n = self.b.gcalls.len() as u32;
@@ -1006,7 +1006,7 @@ impl<'g> Fx<'g> {
                 }
             }
         }
-        let end = self.p + (self.t() >> 6);
+        let end = self.p + self.t().payload();
         self.p += 1;
         // Both words, also of what may or may not have a size: `S: Index<..> + ?Sized`.
         let v = if let F(..) = e.v() { e.v() } else { self.addr_of(e) };

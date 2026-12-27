@@ -1,4 +1,5 @@
 //! The headers of impls: `trait_impl` and `inherent_impl` read one, `link_impl` lets others find it.
+use crate::lex::Token;
 use crate::{
     attr, collect,
     decls::has_init,
@@ -117,7 +118,7 @@ pub fn trait_impl(g: &'static G, fx: &mut Fx, im: &Impl) {
     let ty = fx.ty_unsized();
     fx.self_ty = ty;
     let behind = fx.p;
-    if g.tok(behind) & 63 != k::LC && g.tok(behind) != kw(s::WHERE) {
+    if g.tok(behind).kind() != k::LC && g.tok(behind) != kw(s::WHERE) {
         fail(behind, "expected `{`");
     }
     fx.p = im.ty_tok;
@@ -303,7 +304,7 @@ fn qualifiers(g: &G, im: &Impl, tr: u32, t: &Trait) {
 fn check_projected(g: &G, fx: &mut Fx, ti: &TImpl, at: u32) {
     let end = fx.p;
     for q in at..end {
-        let opens = matches!(g.tok(q), lex::k::LT | lex::k::SHL) && g.tok(q + 1) & 63 != lex::k::LIFE;
+        let opens = matches!(g.tok(q), lex::k::LT | lex::k::SHL) && g.tok(q + 1).kind() != lex::k::LIFE;
         if !opens || !guard(|| g.skip_ty(q + 1)).is_ok_and(|to| to < end && g.tok(to) == lex::kw(lex::s::AS)) {
             continue;
         }
@@ -394,7 +395,7 @@ fn nothing_missing(g: &G, im: &Impl, tr: u32, t: &Trait, items: &[Def]) {
     let mut missing = vec![];
     // Not what is `where Self: Sized`, perhaps: see `Fx::check_impl`.
     let may_lack = |mut q: u32| {
-        while !matches!(g.tok(q) & 63, lex::k::SEMI | lex::k::LC | lex::k::EOF) {
+        while !matches!(g.tok(q).kind(), lex::k::SEMI | lex::k::LC | lex::k::EOF) {
             if g.tok(q) == lex::tok(lex::k::IDENT, lex::s::SIZED) {
                 return true;
             }
@@ -836,7 +837,7 @@ fn open_to(g: &G, n: u32, at: u32) -> bool {
     (from..at).rev().filter(|&q| g.tok(q) == lex::tok(k::IDENT, s)).any(|q| {
         let mut p = q + 2;
         while p < at && g.tok(p) == k::HASH {
-            p += 2 + (g.tok(p + 1) >> 6);
+            p += 2 + g.tok(p + 1).payload();
         }
         (p..p + 8).any(|p| g.tok(p) == lex::tok(k::IDENT, n))
     })
@@ -850,30 +851,30 @@ fn allowed(g: &G, im: &Impl) -> bool {
         return false;
     };
     let mut p = im.ty_tok;
-    while g.tok(p) & 63 != k::LC {
+    while g.tok(p).kind() != k::LC {
         if g.tok(p) == k::EOF {
             return false;
         }
-        p += if matches!(g.tok(p) & 63, k::LP | k::LB) {
-            (g.tok(p) >> 6) + 1
+        p += if matches!(g.tok(p).kind(), k::LP | k::LB) {
+            g.tok(p).payload() + 1
         } else {
             1
         };
     }
-    let end = p + (g.tok(p) >> 6);
+    let end = p + g.tok(p).payload();
     p += 1;
     while p < end {
         let mut has = false;
         while g.tok(p) == k::HASH {
             has |= g.tok(p + 2) == lex::tok(k::IDENT, s);
-            p += 2 + (g.tok(p + 1) >> 6);
+            p += 2 + g.tok(p + 1).payload();
         }
         let mut c = false;
         while p < end {
-            c |= g.tok(p) == lex::kw(lex::s::CONST) && g.tok(p + 1) & 63 == k::IDENT;
-            let t = g.tok(p) & 63;
+            c |= g.tok(p) == lex::kw(lex::s::CONST) && g.tok(p + 1).kind() == k::IDENT;
+            let t = g.tok(p).kind();
             p += if matches!(t, k::LP | k::LB | k::LC) {
-                (g.tok(p) >> 6) + 1
+                g.tok(p).payload() + 1
             } else {
                 1
             };
@@ -903,10 +904,10 @@ pub fn inherent_impl(g: &'static G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty,
     let mut own = g.core.0 == *g.root || g.feat(mac::RUSTC) && allowed(g, im);
     let ty = if own || g.feat(mac::EXTTY) || g.edition(fx.p) < "2021" || {
         let mut q = fx.p;
-        while g.tok(q) & 63 == lex::k::NTO {
+        while g.tok(q).kind() == lex::k::NTO {
             q += 1;
         }
-        g.tok(q) == lex::kw(lex::s::DYN) || g.tok(q) & 63 == lex::k::LP
+        g.tok(q) == lex::kw(lex::s::DYN) || g.tok(q).kind() == lex::k::LP
     } {
         fx.ty_unsized()
     } else {
@@ -932,7 +933,7 @@ pub fn inherent_impl(g: &'static G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty,
             fail(im.ty_tok, "cannot define inherent `impl` for a type outside of the crate where the type is defined");
         }
     }
-    if g.tok(fx.p) & 63 != lex::k::LC && g.tok(fx.p) != lex::kw(lex::s::WHERE) {
+    if g.tok(fx.p).kind() != lex::k::LC && g.tok(fx.p) != lex::kw(lex::s::WHERE) {
         fail(fx.p, "expected `{`");
     }
     let mut l = vec![];
@@ -1029,7 +1030,7 @@ fn param_at(g: &G, gt: u32, i: u32) -> u32 {
 #[cold]
 fn unconstrained(g: &G, gt: u32, i: u32) -> ! {
     let q = param_at(g, gt, i);
-    let name = g.tok(q) >> 6;
+    let name = g.tok(q).payload();
     let kind = if g.tok(q - 1) == lex::kw(lex::s::CONST) {
         "const"
     } else {

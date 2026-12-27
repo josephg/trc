@@ -2,6 +2,7 @@
 //! reads. Only what is plain without a graph of the fn is told: a value is replaced in the same block before the name
 //! occurs again, or the name does not occur again at all and no loop comes back. Every other occurrence of the name
 //! counts as one that reads it.
+use crate::lex::Token;
 use crate::{
     glob::G,
     lex::{k, kw, s},
@@ -45,11 +46,11 @@ pub fn read(g: &G) -> Vec<(u32, u8, String)> {
                     continue;
                 }
             }
-            if t & 63 == k::LC && hollow(g, q) {
+            if t.kind() == k::LC && hollow(g, q) {
                 q = close(g, q) + 1;
                 continue;
             }
-            if matches!(t & 63, k::LP | k::LB | k::LC) {
+            if matches!(t.kind(), k::LP | k::LB | k::LC) {
                 around.push(q);
             }
             if t == kw(s::MUT) && g.name_at(q + 1).is_some_and(|n| !n.starts_with('_')) {
@@ -66,18 +67,18 @@ pub fn read(g: &G) -> Vec<(u32, u8, String)> {
 /// The variable `mut x` at `q`, in the group that opens at `around`: of a simple `let`, or a parameter of a fn.
 fn variable(g: &G, q: u32, around: u32, found: &mut Vec<(u32, u8, String)>) {
     let n = g.tok(q + 1);
-    let paren = g.tok(around) & 63 == k::LP;
-    let (first, body) = if !paren && g.tok(q - 1) == kw(s::LET) && matches!(g.tok(q - 2) & 63, k::SEMI | k::LC | k::RC)
-    {
-        let end = value_end(g, q);
-        let Some(eq) = value_of(g, q + 2, end) else { return };
-        (Write { at: eq + 1, name: 0, end, block: around, once: true, what: "assigned" }, around)
-    } else if paren && g.tok(q + 2) == k::COLON && matches!(g.tok(q - 1) & 63, k::LP | k::COMMA) {
-        let Some(body) = body_of(g, around) else { return };
-        (Write { at: q, name: 0, end: body + 1, block: body, once: true, what: "passed" }, body)
-    } else {
-        return;
-    };
+    let paren = g.tok(around).kind() == k::LP;
+    let (first, body) =
+        if !paren && g.tok(q - 1) == kw(s::LET) && matches!(g.tok(q - 2).kind(), k::SEMI | k::LC | k::RC) {
+            let end = value_end(g, q);
+            let Some(eq) = value_of(g, q + 2, end) else { return };
+            (Write { at: eq + 1, name: 0, end, block: around, once: true, what: "assigned" }, around)
+        } else if paren && g.tok(q + 2) == k::COLON && matches!(g.tok(q - 1).kind(), k::LP | k::COMMA) {
+            let Some(body) = body_of(g, around) else { return };
+            (Write { at: q, name: 0, end: body + 1, block: body, once: true, what: "passed" }, body)
+        } else {
+            return;
+        };
     let mut writes = vec![first];
     let mut seen = vec![];
     look(g, n, body, writes[0].end, &mut writes, &mut seen);
@@ -85,7 +86,7 @@ fn variable(g: &G, q: u32, around: u32, found: &mut Vec<(u32, u8, String)>) {
     if seen.iter().all(|p| writes.iter().any(|w| w.name == *p)) {
         return;
     }
-    let name = g.name(n >> 6);
+    let name = g.name(n.payload());
     for w in &writes {
         if is_lost(g, w, body, &writes, &seen) {
             found.push((w.at, l::unused_assignments, format!("value {} to `{name}` is never read", w.what)));
@@ -109,7 +110,7 @@ fn is_lost(g: &G, w: &Write, body: u32, writes: &[Write], seen: &[u32]) -> bool 
 /// Finds in the block that opens at `body`, from `from` on, where the name `n` occurs, and what is written to it.
 fn look(g: &G, n: u32, body: u32, from: u32, writes: &mut Vec<Write>, seen: &mut Vec<u32>) {
     let mut blocks = vec![Block { open: body, end: close(g, body), once: true, plain: true }];
-    let text = format!("{{{}", g.name(n >> 6));
+    let text = format!("{{{}", g.name(n.payload()));
     let mut q = from;
     while q < blocks[0].end {
         while blocks.last().unwrap().end <= q {
@@ -120,7 +121,7 @@ fn look(g: &G, n: u32, body: u32, from: u32, writes: &mut Vec<Write>, seen: &mut
         // What is cut out may be there for another target.
         let cut = if t == k::HASH {
             cut_out(g, q, x.end)
-        } else if t & 63 == k::LC && hollow(g, q) {
+        } else if t.kind() == k::LC && hollow(g, q) {
             Some(close(g, q) + 1)
         } else {
             None
@@ -133,8 +134,8 @@ fn look(g: &G, n: u32, body: u32, from: u32, writes: &mut Vec<Write>, seen: &mut
             q = e;
             continue;
         }
-        if matches!(t & 63, k::LP | k::LB | k::LC) {
-            let (once, plain) = if t & 63 == k::LC {
+        if matches!(t.kind(), k::LP | k::LB | k::LC) {
+            let (once, plain) = if t.kind() == k::LC {
                 kind(g, q)
             } else {
                 (true, x.plain && g.tok(q - 1) != k::BANG)
@@ -143,8 +144,8 @@ fn look(g: &G, n: u32, body: u32, from: u32, writes: &mut Vec<Write>, seen: &mut
             blocks.push(y);
         } else if t == n {
             seen.push(q);
-            let begins = matches!(g.tok(q - 1) & 63, k::SEMI | k::LC | k::RC);
-            if begins && g.tok(q + 1) == k::EQ && x.plain && g.tok(x.open) & 63 == k::LC {
+            let begins = matches!(g.tok(q - 1).kind(), k::SEMI | k::LC | k::RC);
+            if begins && g.tok(q + 1) == k::EQ && x.plain && g.tok(x.open).kind() == k::LC {
                 writes.push(Write {
                     at: q,
                     name: q,
@@ -154,7 +155,7 @@ fn look(g: &G, n: u32, body: u32, from: u32, writes: &mut Vec<Write>, seen: &mut
                     what: "assigned",
                 });
             }
-        } else if t & 63 == k::STR && g.lit_str(q).contains(&text) {
+        } else if t.kind() == k::STR && g.lit_str(q).contains(&text) {
             seen.push(q);
         }
         q += 1;
@@ -171,13 +172,13 @@ fn kind(g: &G, q: u32) -> (bool, bool) {
     let mut once = true;
     loop {
         let t = g.tok(p);
-        match t & 63 {
+        match t.kind() {
             k::SEMI | k::LC | k::RC | k::COMMA | k::FATARROW | k::EOF | k::LP | k::LB => return (once, true),
             k::RP | k::RB => p = crate::lint::open(g, p),
             k::OR | k::OROR => once = false,
-            k::KW if matches!(t >> 6, s::LOOP | s::WHILE | s::FOR) => once = false,
-            k::KW if matches!(t >> 6, s::ASYNC | s::FN | s::MOVE | s::CONST | s::STATIC) => return (false, false),
-            k::KW if matches!(t >> 6, s::MACRO | s::IMPL | s::TRAIT | s::MOD) => return (false, false),
+            k::KW if matches!(t.payload(), s::LOOP | s::WHILE | s::FOR) => once = false,
+            k::KW if matches!(t.payload(), s::ASYNC | s::FN | s::MOVE | s::CONST | s::STATIC) => return (false, false),
+            k::KW if matches!(t.payload(), s::MACRO | s::IMPL | s::TRAIT | s::MOD) => return (false, false),
             _ => {}
         }
         p -= 1;
@@ -186,8 +187,8 @@ fn kind(g: &G, q: u32) -> (bool, bool) {
 
 /// Behind the statement that has the token `q`: at its `;`, or where the block ends.
 fn value_end(g: &G, mut q: u32) -> u32 {
-    while !matches!(g.tok(q) & 63, k::SEMI | k::RC | k::EOF) {
-        q = if matches!(g.tok(q) & 63, k::LP | k::LB | k::LC) {
+    while !matches!(g.tok(q).kind(), k::SEMI | k::RC | k::EOF) {
+        q = if matches!(g.tok(q).kind(), k::LP | k::LB | k::LC) {
             close(g, q)
         } else {
             q
@@ -204,7 +205,7 @@ fn value_of(g: &G, mut q: u32, end: u32) -> Option<u32> {
         if g.tok(q) == k::EQ {
             return Some(q);
         }
-        q = if matches!(g.tok(q) & 63, k::LP | k::LB) {
+        q = if matches!(g.tok(q).kind(), k::LP | k::LB) {
             close(g, q)
         } else {
             q
@@ -215,17 +216,17 @@ fn value_of(g: &G, mut q: u32, end: u32) -> Option<u32> {
 /// The body of the fn whose parameters begin at `at`.
 fn body_of(g: &G, at: u32) -> Option<u32> {
     let mut f = at - 1;
-    while !matches!(g.tok(f) & 63, k::KW | k::SEMI | k::LC | k::RC | k::EOF) {
+    while !matches!(g.tok(f).kind(), k::KW | k::SEMI | k::LC | k::RC | k::EOF) {
         f -= 1;
     }
     if g.tok(f) != kw(s::FN) || g.tok(f - 1) == kw(s::ASYNC) {
         return None;
     }
     let e = value_end_or_body(g, close(g, at));
-    (g.tok(e) & 63 == k::LC).then_some(e)
+    (g.tok(e).kind() == k::LC).then_some(e)
 }
 fn value_end_or_body(g: &G, mut q: u32) -> u32 {
-    while !matches!(g.tok(q) & 63, k::SEMI | k::LC | k::EOF) {
+    while !matches!(g.tok(q).kind(), k::SEMI | k::LC | k::EOF) {
         q += 1;
     }
     q

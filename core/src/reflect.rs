@@ -189,21 +189,21 @@ impl G {
             p + 1
         };
         let mut names = vec![];
-        while !matches!(self.tok(p) & 63, k::LC | k::SEMI | k::EOF) {
+        while !matches!(self.tok(p).kind(), k::LC | k::SEMI | k::EOF) {
             let t = self.tok(p);
             if p == own {
                 names.clear();
             }
-            if t & 63 == k::LIFE {
+            if t.kind() == k::LIFE {
                 if matches!(self.tok(p - 1), k::COLON | k::PLUS)
-                    || t >> 6 == s::STATIC
-                    || t >> 6 != s::UNDERSCORE && names.contains(&t)
+                    || t.payload() == s::STATIC
+                    || t.payload() != s::UNDERSCORE && names.contains(&t)
                 {
                     return false;
                 }
                 names.push(t);
             }
-            if t & 63 == k::IDENT && self.hides_life(p, 0) {
+            if t.kind() == k::IDENT && self.hides_life(p, 0) {
                 return false;
             }
             p += 1;
@@ -236,9 +236,9 @@ impl G {
                 return false;
             }
             let mut q = self.aliases[i].tok;
-            while !matches!(self.tok(q) & 63, k::SEMI | k::EOF) {
+            while !matches!(self.tok(q).kind(), k::SEMI | k::EOF) {
                 let t = self.tok(q);
-                if t & 63 == k::LIFE || deep > 8 || t & 63 == k::IDENT && t != sym && self.hides_life(q, deep + 1) {
+                if t.kind() == k::LIFE || deep > 8 || t.kind() == k::IDENT && t != sym && self.hides_life(q, deep + 1) {
                     return true;
                 }
                 q += 1;
