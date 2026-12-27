@@ -205,14 +205,14 @@ fn hold() -> Option<Held> {
     Some(Held(l))
 }
 /// The IR of fn `f` for constants that call it. Under the lock.
-fn read_for_constants(g: &'static G, f: u32, wide: bool) -> &'static Kept {
+fn read_for_constants(g: &'static G, f: FnId, wide: bool) -> &'static Kept {
     let mut fx = evaluator(g);
     (fx.wide, fx.cread) = (wide, true);
-    crate::image::within(g, g.fns[f as usize].module, || fx.func(f as usize));
+    crate::image::within(g, g.fns[f].module, || fx.func(f));
     fx.wide = false;
     // What it is comes from the body as others see it: its closures have other numbers there, but look the
     // same.
-    let mut i = if fx.opqs { g.fns[f as usize].opaques } else { 0 };
+    let mut i = if fx.opqs { g.fns[f].opaques } else { 0 };
     while i != 0 {
         crate::instances::ask_own(g, i - 1);
         i = g.atys[i as usize - 1].name;
@@ -220,7 +220,7 @@ fn read_for_constants(g: &'static G, f: u32, wide: bool) -> &'static Kept {
     let k = fx.b.keep(g);
     (fx.wide, fx.cread) = (false, false);
     done(fx);
-    g.cbodies.lock().unwrap().insert((f, wide), k);
+    g.cbodies.lock().unwrap().insert((f.into(), wide), k);
     k
 }
 /// How far const `c` is: `Konst::state`. Other threads read it at any time; what the rest of the row says is there with
@@ -1404,11 +1404,11 @@ pub fn disc(g: &G, v: usize) -> i64 {
 /// Reads the signature of `f`, for a constant that comes before all are read. That happens again later, with the same
 /// result.
 #[cold]
-pub fn early_sig(g: &G, f: usize) {
-    if f < (g.base.fns.max(NBF)) as usize {
+pub fn early_sig(g: &G, f: FnId) {
+    if f < g.base.fns.max(NBF) {
         return;
     }
-    thread_local! { static BUSY: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) }; }
+    thread_local! { static BUSY: RefCell<Vec<FnId>> = const { RefCell::new(Vec::new()) }; }
     if BUSY.with(|b| b.borrow().contains(&f)) {
         BUSY.with(|b| b.borrow_mut().clear());
         fail(g.fns[f].sig, format!("cycle detected when computing the signature of `{}`", g.name(g.fns[f].name)));
@@ -1416,14 +1416,14 @@ pub fn early_sig(g: &G, f: usize) {
     BUSY.with(|b| b.borrow_mut().push(f));
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
-    crate::image::within(g, g.fns[f].module, || crate::decls::sig_batch(g, &mut fx, f..f + 1, false));
+    crate::image::within(g, g.fns[f].module, || crate::decls::sig_batch(g, &mut fx, f.run(1), false));
     BUSY.with(|b| b.borrow_mut().pop());
     done(fx);
 }
 /// Reads the fields of `adt`, unless that is done. Serial until all are read.
 #[inline]
-pub fn fields(g: &G, adt: u32) {
-    if g.adts[adt as usize].state != 2 {
+pub fn fields(g: &G, adt: usize) {
+    if g.adts[adt].state != 2 {
         read_fields(g, adt);
     }
 }
@@ -1450,8 +1450,8 @@ fn cyclic(g: &G, a: &Adt) -> ! {
     fail(a.tok, format!("cycle detected when computing the fields of `{}`", g.name(a.name)))
 }
 #[inline(never)]
-fn read_fields(g: &G, adt: u32) {
-    let x = g.adts.at(adt as usize);
+fn read_fields(g: &G, adt: usize) {
+    let x = g.adts.at(adt);
     let a = *x;
     if a.state == 1 {
         cyclic(g, &a);
@@ -1512,7 +1512,7 @@ fn read_fields(g: &G, adt: u32) {
                 },
             ) {
                 if g.adts[d as usize].state == 0 && !g.adts[d as usize].is_enum() {
-                    self::fields(g, d);
+                    self::fields(g, d as usize);
                 }
             }
             if !last && fx.lacking(ty) {
@@ -1525,7 +1525,7 @@ fn read_fields(g: &G, adt: u32) {
             };
             if e.wrapping_sub(t::PARAM0) < t::NPARAM
                 && !last
-                && fx.relaxed(adt, e - t::PARAM0)
+                && fx.relaxed(adt as u32, e - t::PARAM0)
                 && !g.asks_size(e, g.bounds.slice(a.b0 as usize, a.nb as usize))
             {
                 fx.no_size(ty, p);
@@ -1570,14 +1570,14 @@ fn read_fields(g: &G, adt: u32) {
         }
     }
     if fx.lf != 0 || a.lt != 0 {
-        g.note_life(LifeIn::Adt, adt as usize);
+        g.note_life(LifeIn::Adt, adt);
     }
     x.forever = fx.forever;
     let f0 = g.fields.extend(&l);
     (x.f0, x.nf) = (f0, l.len() as u32);
     x.fields += f0;
     if let (true, Some(f)) = (!a.is_enum(), l.last()) {
-        x.tail = tail(g, &a, adt, f.ty, &fx);
+        x.tail = tail(g, &a, adt as u32, f.ty, &fx);
     }
     if a.is_enum() {
         for v in a.variants..a.variants + a.nvariants {
@@ -1674,7 +1674,7 @@ fn tail(g: &G, a: &Adt, adt: u32, mut t: Ty, fx: &Fx) -> Ty {
             Tk::Slice(_) | Tk::Dyn(..) => return t,
             Tk::Struct(d) if g.adts[d as usize].repr & crate::attr::FOREIGN != 0 => return t,
             Tk::Param(i) => {
-                return if fx.relaxed(adt, i) && !g.asks_size(t, g.bounds.slice(a.b0 as usize, a.nb as usize)) {
+                return if fx.relaxed(adt as u32, i) && !g.asks_size(t, g.bounds.slice(a.b0 as usize, a.nb as usize)) {
                     t
                 } else {
                     t::UNIT
@@ -2171,7 +2171,7 @@ struct Vm<'g> {
     over: bool,
     /// Allocations that live.
     heaps: u32,
-    codes: std::collections::HashMap<(u32, Ty), std::rc::Rc<(Code<'static>, Box<Own>)>>,
+    codes: std::collections::HashMap<(CallableBits, Ty), std::rc::Rc<(Code<'static>, Box<Own>)>>,
 }
 impl Vm<'_> {
     fn bad(&self, m: impl Into<String>) -> ! {
@@ -2560,47 +2560,50 @@ impl Vm<'_> {
         }
     }
     /// The body of fn `f` for `args` (a tuple type), or without parameters.
-    fn code(&mut self, f: u32, args: Ty) -> std::rc::Rc<(Code<'static>, Box<Own>)> {
+    fn code(&mut self, f: CallableBits, args: Ty) -> std::rc::Rc<(Code<'static>, Box<Own>)> {
         if let Some(c) = self.codes.get(&(f, args)) {
             return c.clone();
         }
         let g: &'static G = unsafe { &*(self.g as *const G) };
-        if f & CLOF != 0 {
-            let x = &g.clos[(f & !CLOF) as usize];
+        if f.is_closure() {
+            let x = &g.clos[f.expect_closure() as usize];
             if !x.konst && !routine(g, x.tok) {
                 self.bad("cannot call non-const closure in constants");
             }
             let mut own = Box::new(Own::default());
-            let kept = g.clo_ir(f & !CLOF, &mut None).expect("a closure that is called has IR");
+            let kept = g
+                .clo_ir(f.expect_closure(), &mut None)
+                .expect("a closure that is called has IR");
             let ir = kept.instance(g, args, unsafe { &mut *(&mut *own as *mut Own) });
             let c = std::rc::Rc::new((Code::new(g, ir), own));
             self.codes.insert((f, args), c.clone());
             return c;
         }
-        if f < NBF {
+        if f < NBF.into() {
             // The size or alignment of a type that ends in one without; the call of a fn with a tuple.
             let mut fx = evaluator(g);
             if f == FSPREAD {
                 fx.spread(g.tuple_of(args));
             } else {
-                fx.with_meta(f, g.tuple_of(args)[0]);
+                fx.with_meta(f.expect_fn(), g.tuple_of(args)[0]);
             }
             let c = std::rc::Rc::new((Code::new(g, *fx.b.keep(g)), Box::default()));
             done(fx);
             self.codes.insert((f, args), c.clone());
             return c;
         }
-        let fun = &g.fns[f as usize];
+        let f = f.expect_fn();
+        let fun = &g.fns[f];
         // The routines for `f16` and `f128`, which core only declares.
         if fun.body == 0 && fun.cabi && g.in_core(fun.module) {
             if let Some(k) = g.symbol_fn(g.link_name(fun)) {
-                return self.code(k, args);
+                return self.code(k.into(), args);
             }
         }
         if fun.body == 0 || !fun.konst && !g.in_core(fun.module) && !routine(g, fun.sig) {
             self.bad(format!("cannot call non-const function `{}` in constants", g.name(fun.name)));
         }
-        let known = |wide: bool| g.cbodies.lock().unwrap().get(&(f, wide)).copied();
+        let known = |wide: bool| g.cbodies.lock().unwrap().get(&(f.into(), wide)).copied();
         let body = |wide: bool| {
             known(wide).unwrap_or_else(|| {
                 let _held = hold();
@@ -2608,9 +2611,9 @@ impl Vm<'_> {
                     return k;
                 }
                 if !*g.sigs {
-                    early_sig(g, f as usize);
+                    early_sig(g, f);
                 }
-                if let Some(owner) = crate::project::other_owner(g, f as usize) {
+                if let Some(owner) = crate::project::other_owner(g, f) {
                     return as_owner(g, owner, || read_for_constants(owner, f, wide));
                 }
                 read_for_constants(g, f, wide)
@@ -2631,7 +2634,7 @@ impl Vm<'_> {
             let own: &'static mut Own = unsafe { &mut *(&mut *own as *mut Own) };
             k.instance(g, if fun.np == 0 { g.intern_tuple(&[]) } else { args }, own)
         };
-        if ir.deadb && f >= g.base.fns {
+        if ir.deadb && f >= g.base.fns.into() {
             ir.required(g);
         }
         let mut code = Code::new(g, ir);
@@ -2644,7 +2647,7 @@ impl Vm<'_> {
                     && fun.self_ty & LOCAL == 0
                     && matches!(g.tys[fun.self_ty as usize], Tk::Slice(_)));
         let c = std::rc::Rc::new((code, own));
-        self.codes.insert((f, args), c.clone());
+        self.codes.insert((f.into(), args), c.clone());
         c
     }
     /// Runs a body with these registers for arguments, `sret`: where its result goes unless it is in registers, which
@@ -3142,8 +3145,8 @@ impl Vm<'_> {
                             if !im.konst {
                                 bad()
                             }
-                            let f = di(g.iitems[im.items as usize]) as u32;
-                            let l = if g.fns[f as usize].np == 0 {
+                            let f = FnId::of(g.iitems[im.items as usize]);
+                            let l = if g.fns[f].np == 0 {
                                 NONE
                             } else {
                                 let Some(s) = g.select(DROP, t, 0) else {
@@ -3155,7 +3158,7 @@ impl Vm<'_> {
                             if self.depth >= g.mac.limit.load(Relaxed).min(1000) {
                                 self.bad("reached the configured maximum number of stack frames");
                             }
-                            let code = self.code(f, l);
+                            let code = self.code(f.into(), l);
                             self.depth += 1;
                             self.exec(&code.0, &[p], Cv::default());
                             self.depth -= 1;
@@ -3224,11 +3227,9 @@ impl Vm<'_> {
                     }
                     break [Cv::default(); 2];
                 }
-                op::CALL | op::CALLG
-                    if i.a & GENF != 0 && b.gcalls[(i.a & !GENF) as usize].0.wrapping_sub(FRT) < crate::routines::N =>
-                {
+                op::CALL | op::CALLG if i.a & GENF != 0 && routine_of(b.gcalls[(i.a & !GENF) as usize].0).is_some() => {
                     // A routine of the runtime.
-                    let r = b.gcalls[(i.a & !GENF) as usize].0 - FRT;
+                    let r = routine_of(b.gcalls[(i.a & !GENF) as usize].0).unwrap();
                     let (x, (wide, big)) = (i.b as usize, shape(r));
                     let l: Vec<u128> = (0..(b.extra[x] & NARGS) as usize)
                         .map(|j| {
@@ -3255,12 +3256,12 @@ impl Vm<'_> {
                     let x = i.b as usize;
                     let n = (b.extra[x] & NARGS) as usize;
                     let (f, targs) = if i.a & GENF == 0 {
-                        (i.a, NONE)
+                        (FnId::at(i.a).into(), NONE)
                     } else {
                         let (f, s, n) = b.gcalls[(i.a & !GENF) as usize + (b.extra[x] & CHOICE != 0) as usize];
                         (
                             f,
-                            if b.extra[x] & CHOICE != 0 && g.fns[f as usize].np == 0 {
+                            if b.extra[x] & CHOICE != 0 && f.as_fn().is_some_and(|f| g.fns[f].np == 0) {
                                 NONE
                             } else if n == TUPLE {
                                 rt(s)
@@ -3270,11 +3271,11 @@ impl Vm<'_> {
                             },
                         )
                     };
-                    let (f, targs) = if f < g.fns.len() as u32
-                        && f.wrapping_sub(FCALL) > FPTR - FCALL
-                        && g.fns[f as usize].of_trait().is_some()
-                    {
-                        if g.fn_virt(f, targs) {
+                    let of_trait = |f: &FnId| {
+                        f.row() < g.fns.len() && !(FCALL..=FPTR).contains(f) && g.fns[*f].of_trait().is_some()
+                    };
+                    let (f, targs) = if let Some(f) = f.as_fn().filter(of_trait) {
+                        if g.fn_virt(f.into(), targs) {
                             self.bad("methods of trait objects cannot be called in constants");
                         }
                         g.resolved(f, targs)
@@ -3295,21 +3296,24 @@ impl Vm<'_> {
                         }
                         match g.tys[t as usize] {
                             Tk::Closure(c, a) if mods(t) == 0 => {
-                                (f, targs, skip) = (CLOF | c, a, 1);
+                                (f, targs, skip) = (CallableBits::closure(c), a, 1);
                             }
                             Tk::FnDef(h, a) if mods(t) == 0 => {
-                                (f, targs, skip) = (h, if g.fns[h as usize].np == 0 { NONE } else { a }, 1);
-                                if g.fns[h as usize].of_trait().is_some() {
+                                (f, targs, skip) = (h.into(), if g.fns[h].np == 0 { NONE } else { a }, 1);
+                                if g.fns[h].of_trait().is_some() {
                                     (f, targs) = g.resolved(h, a);
                                 }
                             }
                             _ => {}
                         }
                     }
-                    if f < NBF && !matches!(f, FSIZE | FALIGN | FSPREAD) || f & CLOF == 0 && f as usize >= g.fns.len() {
+                    let made = |f: FnId| f < NBF && !matches!(f, FSIZE | FALIGN | FSPREAD);
+                    if f.as_fn().is_some_and(|f| made(f) || f.row() >= g.fns.len()) {
                         self.bad("calls of closures, fn pointers and `clone` are not allowed in constants");
                     }
-                    if f & CLOF == 0 && g.fns[f as usize].intr == intr::PANICF {
+                    let fun = f.as_fn().map(|f| &g.fns[f]);
+                    let is = |what: u8| fun.is_some_and(|x| x.intr == what);
+                    if is(intr::PANICF) {
                         let message = if n > skip {
                             self.message_at(val!(b.extra[x + 2 + skip]))
                         } else {
@@ -3319,7 +3323,7 @@ impl Vm<'_> {
                     }
                     self.step();
                     let mut l: Vec<Cv> = Vec::with_capacity(n);
-                    if f & CLOF != 0 && g.clos[(f & !CLOF) as usize].ncaps != 0 {
+                    if f.is_closure() && g.clos[f.expect_closure() as usize].ncaps != 0 {
                         l.push(own);
                     }
                     for j in skip..n {
@@ -3348,14 +3352,11 @@ impl Vm<'_> {
                             }
                         }
                     }
-                    if f & CLOF == 0 && g.fns[f as usize].vari && i.a & GENF != 0 {
+                    if fun.is_some_and(|x| x.vari) && i.a & GENF != 0 {
                         let (p, _, n, _) = crate::cabi::callee(g, b, i.a);
                         self.variadic(&mut l, &p, n as usize);
-                        targs = if g.fns[f as usize].np == 0 {
-                            NONE
-                        } else {
-                            g.own_args(f, targs)
-                        };
+                        let f = f.expect_fn();
+                        targs = if g.fns[f].np == 0 { NONE } else { g.own_args(f, targs) };
                     }
                     let to = b.extra[x + 1];
                     let to = if to != NOREF { val!(to) } else { Cv::default() };
@@ -3365,20 +3366,20 @@ impl Vm<'_> {
                     } else {
                         at.map_or_else(|| self.tok(), |a| a.tok)
                     };
-                    if f & CLOF == 0 && g.fns[f as usize].intr == intr::CALLER {
+                    if is(intr::CALLER) {
                         tmp[pc] = Cv::start_of(Within::object(crate::places::caller(g, who)));
                         pc += 1;
                         continue;
                     }
-                    if f & CLOF == 0 && g.fns[f as usize].intr == intr::OTHER {
-                        if let Some(v) = self.heap(f, &l) {
+                    if is(intr::OTHER) {
+                        if let Some(v) = self.heap(f.expect_fn(), &l) {
                             tmp[pc] = v;
                             pc += 1;
                             continue;
                         }
                     }
-                    if f & CLOF == 0 && g.fns[f as usize].cabi && g.fns[f as usize].body == 0 {
-                        if let Some(v) = self.soft(f, &l) {
+                    if fun.is_some_and(|x| x.cabi && x.body == 0) {
+                        if let Some(v) = self.soft(f.expect_fn(), &l) {
                             if to.is_pointer() {
                                 for (o, v) in [(0, v), (8, v >> 64)] {
                                     self.put(to, o, 8, Cv::number(v as i64));
@@ -3468,9 +3469,9 @@ impl Vm<'_> {
     }
     /// A routine for `f16` and `f128` that core only declares, see soft.rs.
     #[cold]
-    fn soft(&mut self, f: u32, l: &[Cv]) -> Option<u128> {
+    fn soft(&mut self, f: FnId, l: &[Cv]) -> Option<u128> {
         let g = self.g;
-        let x = &g.fns[f as usize];
+        let x = &g.fns[f];
         if !g.in_core(x.module) {
             return None;
         }
@@ -3490,8 +3491,8 @@ impl Vm<'_> {
     }
     /// Allocations of constants, by the name of the intrinsic; `None` if it is another one.
     #[cold]
-    fn heap(&mut self, f: u32, l: &[Cv]) -> Option<Cv> {
-        let name = self.g.name(self.g.fns[f as usize].name);
+    fn heap(&mut self, f: FnId, l: &[Cv]) -> Option<Cv> {
+        let name = self.g.name(self.g.fns[f].name);
         if name == "const_allocate" {
             // rustc 1.100 takes 0 as 1.
             let align = l[1].v.max((l[1].v == 0) as i64);

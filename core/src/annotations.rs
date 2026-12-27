@@ -32,7 +32,7 @@ struct Spot {
 impl Fx<'_> {
     /// The parameters of fn `f`, called with the variables from `gv` on at the `(` where the cursor is.
     #[cold]
-    pub(super) fn note_origins(&mut self, f: usize, gv: u32) {
+    pub(super) fn note_origins(&mut self, f: FnId, gv: u32) {
         let g = self.g;
         let fun = &g.fns[f];
         // Of a fn that was found for a type that is known there are no variables.
@@ -57,7 +57,7 @@ impl Fx<'_> {
                     let _ = a;
                     Some((mkdef(d::CTOR, adt), at as u32))
                 });
-            let (owner, param) = of_type.unwrap_or((mkdef(d::FN, f as u32), i));
+            let (owner, param) = of_type.unwrap_or((mkdef(d::FN, f.bits()), i));
             self.origins.push(Origin { var, owner, param, tok: self.p });
         }
     }
@@ -122,7 +122,7 @@ impl Fx<'_> {
             names.into_iter().filter(|name| !name.starts_with('\''))
         };
         if dk(owner) == d::FN {
-            let f = &g.fns[di(owner)];
+            let f = &g.fns[FnId::of(owner)];
             let own: Vec<String> = list(f.gt).collect();
             // Those before are of the impl or the trait.
             let outer = (f.np as usize).saturating_sub(own.len());
@@ -359,7 +359,7 @@ impl Fx<'_> {
         let of_param = origin.and_then(|x| self.bound_of(&x));
         let is_given = origin.is_some_and(|x| self.spot(x.tok).is_generic);
         // What else asks for a trait of that type, as a macro that prints it, is not said.
-        let of_trait = origin.is_some_and(|x| dk(x.owner) == d::FN && g.fns[di(x.owner)].of_trait().is_some());
+        let of_trait = origin.is_some_and(|x| dk(x.owner) == d::FN && g.fns[FnId::of(x.owner)].of_trait().is_some());
         let asked_for = asked.and_then(|ob| ob.tr.as_trait()).filter(|tr| self.tells_types(*tr));
         let tr = asked_for.filter(|tr| of_trait || of_param == Some(*tr)).or(of_param);
         let mut notes: Vec<Remark> = vec![];
@@ -379,7 +379,7 @@ impl Fx<'_> {
                 notes.push(note(format!("the type must implement `{name}{args}`")));
                 if let Some(origin) = origin {
                     notes.extend(crate::requires::bound_of(g, self.spot(origin.tok).name, tr));
-                    let f = (dk(origin.owner) == d::FN).then(|| g.name(g.fns[di(origin.owner)].name));
+                    let f = (dk(origin.owner) == d::FN).then(|| g.name(g.fns[FnId::of(origin.owner)].name));
                     if name == "From" && f == Some("into") {
                         let me = args.trim_start_matches('<').trim_end_matches('>').to_string();
                         notes.push(note(format!("required for `{me}` to implement `Into<_>`")));
@@ -417,8 +417,8 @@ impl Fx<'_> {
             }
             let is_collected = origin.is_some_and(|x| {
                 dk(x.owner) == d::FN
-                    && g.name(g.fns[di(x.owner)].name) == "collect"
-                    && g.in_lib(g.fns[di(x.owner)].module)
+                    && g.name(g.fns[FnId::of(x.owner)].name) == "collect"
+                    && g.in_lib(g.fns[FnId::of(x.owner)].module)
             });
             let (written, what) = if is_bare {
                 (if is_collected { "Vec<_>" } else { TYPE }.to_string(), String::new())
@@ -514,18 +514,14 @@ impl Fx<'_> {
     /// Was all of the body read when nothing told the type?
     fn is_at_end(&self) -> bool {
         let g = self.g;
-        let body = if self.cur == NOWN {
-            0
-        } else {
-            g.fns[self.cur as usize].body
-        };
+        let body = self.cur.map_or(0, |f| g.fns[f].body);
         body == 0 || self.p >= body + g.tok(body).payload()
     }
     /// The word `const` of parameter `param`, if that is one of a constant.
     fn const_param(&self, owner: Def, name: &str) -> Option<u32> {
         let g = self.g;
         let gt = if dk(owner) == d::FN {
-            g.fns[di(owner)].gt
+            g.fns[FnId::of(owner)].gt
         } else {
             g.adts[di(owner)].gt
         } & !GC;
@@ -548,7 +544,7 @@ impl Fx<'_> {
             return None;
         }
         let spot = self.spot(origin.tok);
-        let of = g.fns[di(origin.owner)].of_trait()?;
+        let of = g.fns[FnId::of(origin.owner)].of_trait()?;
         if spot.is_method || spot.start == spot.name || g.tok(spot.name - 2).payload() != g.traits[of].name {
             return None;
         }
@@ -585,7 +581,7 @@ impl Fx<'_> {
     /// The trait that a parameter has to implement.
     fn bound_of(&self, x: &Origin) -> Option<TraitId> {
         let g = self.g;
-        let f = (dk(x.owner) == d::FN).then(|| &g.fns[di(x.owner)])?;
+        let f = (dk(x.owner) == d::FN).then(|| &g.fns[FnId::of(x.owner)])?;
         let is_of_param = |b: &&Bound| b.tr.is_trait() && b.args == t::PARAM0 + x.param;
         let is_told = |b: &&Bound| self.tells_types(b.tr.expect_trait());
         g.bounds
@@ -632,7 +628,7 @@ impl Fx<'_> {
     fn described(&self, owner: Def, is_method: bool) -> (&'static str, String) {
         let g = self.g;
         if dk(owner) == d::FN {
-            let f = &g.fns[di(owner)];
+            let f = &g.fns[FnId::of(owner)];
             let kind = if is_method {
                 "method"
             } else if !f.home.is_own() || f.self_ty != NONE && f.self_ty != 0 {

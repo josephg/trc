@@ -357,7 +357,7 @@ impl Fx<'_> {
                 (x.gt, x.module)
             }
             d::FN => {
-                let x = &g.fns[di(of)];
+                let x = &g.fns[FnId::of(of)];
                 (x.gt, x.module)
             }
             _ => return NONE,

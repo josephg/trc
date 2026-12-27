@@ -9,7 +9,7 @@ type Name = &'static str;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Spot {
     Sec(usize, i64),
-    Own(u32),
+    Own(LinkedBits),
     Zero,
 }
 #[derive(Clone, Copy, Debug)]
@@ -476,8 +476,8 @@ impl Objects {
             return o;
         }
         let files = if files.is_empty() { read(g, l) } else { files };
-        let own: HashMap<String, u32> = {
-            let l: Vec<u32> = g
+        let own: HashMap<String, LinkedBits> = {
+            let l: Vec<LinkedBits> = g
                 .exports
                 .lock()
                 .unwrap()
@@ -489,10 +489,10 @@ impl Objects {
         }
         .into_iter()
         .filter(|f| {
-            if f & crate::attr::OWN != 0 {
-                g.consts[ConstId::at(f & !crate::attr::OWN)].import == 0
+            if f.as_static().is_some() {
+                g.consts[f.expect_static()].import == 0
             } else {
-                g.fns[*f as usize].body != 0
+                g.fns[f.as_fn().unwrap()].body != 0
             }
         })
         .map(|f| (g.exported_name(f).to_string(), f))
@@ -717,7 +717,13 @@ impl Objects {
     }
     /// Copies the sections into the image and applies all relocations but `Abs`, which are for the loader. `sym`:
     /// address of a symbol, `got`: of the pointer to it.
-    pub fn put(&self, img: *mut u8, own: &dyn Fn(u32) -> i64, stub: &dyn Fn(usize) -> i64, got: &dyn Fn(usize) -> i64) {
+    pub fn put(
+        &self,
+        img: *mut u8,
+        own: &dyn Fn(LinkedBits) -> i64,
+        stub: &dyn Fn(usize) -> i64,
+        got: &dyn Fn(usize) -> i64,
+    ) {
         for (i, s) in self.secs.iter().enumerate() {
             if s.size != 0 {
                 unsafe {

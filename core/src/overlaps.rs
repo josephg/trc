@@ -297,7 +297,7 @@ fn inherit(g: &'static G, l: &[(usize, usize)]) {
         for k in 0..t.nf + t.nc + t.nt {
             let up = if im.par != 0 { g.climb(im.par, k) } else { (0, 0) };
             let (name, given) = if k < t.nf {
-                let f = &g.fns[(t.f0 + k) as usize];
+                let f = &g.fns[t.f0.nth(k)];
                 (f.name, f.body != 0)
             } else if k < t.nf + t.nc {
                 let c = &g.consts[t.c0.nth(k - t.nf)];
@@ -319,7 +319,7 @@ fn inherit(g: &'static G, l: &[(usize, usize)]) {
                 let v = g.iitems[(im.items + k) as usize];
                 fail(
                     if k < t.nf {
-                        g.fns[di(v)].sig
+                        g.fns[FnId::of(v)].sig
                     } else if k < t.nf + t.nc {
                         g.consts[ConstId::of(v)].tok
                     } else {
@@ -356,7 +356,7 @@ pub fn cands(g: &'static G, fx: &mut Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, 
         };
         let of = |x: Def| match dk(x) {
             d::FN => {
-                let f = &g.fns[di(x)];
+                let f = &g.fns[FnId::of(x)];
                 ((f.self_ty, f.igt), f.sig)
             }
             d::CONST => {
@@ -371,7 +371,8 @@ pub fn cands(g: &'static G, fx: &mut Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, 
             let o = of(def);
             if fx.overlap_sized(o.0, ty) {
                 if [def, x].iter().any(|x| {
-                    dk(*x) == d::FN && g.fns[di(*x)].nib != 0 || dk(*x) == d::CONST && g.consts[ConstId::of(*x)].nb != 0
+                    dk(*x) == d::FN && g.fns[FnId::of(*x)].nib != 0
+                        || dk(*x) == d::CONST && g.consts[ConstId::of(*x)].nb != 0
                 }) {
                     twins.push((def, x, n));
                     if next == 0 {
@@ -485,7 +486,7 @@ pub fn twins(g: &'static G, fx: &mut Fx, l: &[(Def, Def, u32)]) {
     // What each stands for, as an impl of a trait that has the type as its argument.
     let of = |x: Def| {
         let (args, np, b0, nb, tok) = if dk(x) == d::FN {
-            let f = &g.fns[di(x)];
+            let f = &g.fns[FnId::of(x)];
             (f.self_ty, f.np as u32, f.b0, f.nib as u32, f.sig)
         } else {
             let c = &g.consts[ConstId::of(x)];

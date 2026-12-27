@@ -14,9 +14,9 @@ use std::collections::{BTreeMap, HashSet};
 #[derive(Default)]
 pub struct Edit {
     /// These have other bodies.
-    pub fns: Vec<u32>,
+    pub fns: Vec<FnId>,
     /// The lines of these have changed, and it matters to their code.
-    pub moved: Vec<u32>,
+    pub moved: Vec<FnId>,
 }
 /// How a file has changed, before anything is done about it.
 pub struct Plan {
@@ -24,9 +24,9 @@ pub struct Plan {
     new: &'static load::Cut,
     /// Tokens that are the same: from which old one on, which new one, and how many.
     same: Vec<(u32, u32, u32)>,
-    fns: Vec<u32>,
+    fns: Vec<FnId>,
     /// All fns of the file, by where their body is in `old`.
-    all: Vec<(u32, u32)>,
+    all: Vec<(u32, FnId)>,
 }
 
 impl Plan {
@@ -37,13 +37,13 @@ impl Plan {
 }
 
 /// Was fn `f` ever run for a constant? What came out may be in types and values anywhere.
-fn was_run(g: &G, f: u32) -> bool {
+fn was_run(g: &G, f: FnId) -> bool {
     let l = g.cbodies.lock().unwrap();
-    l.contains_key(&(f, false)) || l.contains_key(&(f, true))
+    l.contains_key(&(f.into(), false)) || l.contains_key(&(f.into(), true))
 }
 /// May the body of fn `n` be replaced? Not if others know more of it than its signature.
-fn is_plain(g: &G, n: u32) -> bool {
-    let f = &g.fns[n as usize];
+fn is_plain(g: &G, n: FnId) -> bool {
+    let f = &g.fns[n];
     f.body != 0
         && !(f.konst && was_run(g, n))
         && !f.inner
@@ -110,17 +110,18 @@ pub fn plan(g: &'static G, path: &str, text: &[u8]) -> Option<Plan> {
         return no(g, path, 91);
     };
     // Where the bodies are in `old`, those outside of others.
-    let mut all: Vec<(u32, u32)> = (g.base.fns..g.fns.len() as u32)
+    let mut all: Vec<(u32, FnId)> = g
+        .own_fns()
         .filter(|f| {
-            let x = &g.fns[*f as usize];
+            let x = &g.fns[*f];
             // One that is derived has the place of its type.
             x.body != 0 && x.body < load::X0 && !x.derived()
         })
-        .map(|f| (g.newest(g.fns[f as usize].body), f))
+        .map(|f| (g.newest(g.fns[f].body), f))
         .filter(|x| x.0.wrapping_sub(old.base) < old.n)
         .collect();
     all.sort_unstable();
-    let at: BTreeMap<u32, u32> = all.iter().copied().collect();
+    let at: BTreeMap<u32, FnId> = all.iter().copied().collect();
     if at.len() != all.len() {
         return no(g, path, 2);
     }
@@ -241,7 +242,7 @@ pub fn carry_out(g: &'static G, left: &'static Left, plan: Plan, edit: &mut Edit
     left.more_files(new);
 
     for f in &fns {
-        let x = g.fns.at(*f as usize);
+        let x = g.fns.at(*f);
         // Its head is outside of bodies, so it has a place.
         let place = |q: u32| if q == 0 { Some(0) } else { to(g.newest(q)) };
         let gt = place(x.gt & !GC).map(|q| q | x.gt & GC);
@@ -253,20 +254,17 @@ pub fn carry_out(g: &'static G, left: &'static Left, plan: Plan, edit: &mut Edit
     }
     // Those that stay may be on other lines now.
     let line = |q: u32| g.place(q).0;
-    let before: Vec<(u32, usize)> = all.iter().filter(|x| !fns.contains(&x.1)).map(|x| (x.1, line(x.0))).collect();
+    let before: Vec<(FnId, usize)> = all.iter().filter(|x| !fns.contains(&x.1)).map(|x| (x.1, line(x.0))).collect();
     // Those that a macro has made are on the line of its call.
-    let made: Vec<(u32, u32, usize)> = (g.base.fns..g.fns.len() as u32)
-        .filter(|f| g.fns[*f as usize].body >= load::X0)
-        .map(|f| (f, g.newest(g.srcpos(g.fns[f as usize].body))))
+    let made: Vec<(FnId, u32, usize)> = g
+        .own_fns()
+        .filter(|f| g.fns[*f].body >= load::X0)
+        .map(|f| (f, g.newest(g.srcpos(g.fns[f].body))))
         .filter(|x| x.1.wrapping_sub(old.base) < old.n)
         .map(|x| (x.0, x.1, line(x.1)))
         .collect();
     old.is_now(same.clone());
-    let changed: HashSet<u32> = before
-        .iter()
-        .filter(|x| line(g.fns[x.0 as usize].body) != x.1)
-        .map(|x| x.0)
-        .collect();
+    let changed: HashSet<FnId> = before.iter().filter(|x| line(g.fns[x.0].body) != x.1).map(|x| x.0).collect();
     if g.lines_wanted() {
         edit.moved.extend(made.iter().filter(|x| line(x.1) != x.2).map(|x| x.0));
     }
@@ -274,13 +272,13 @@ pub fn carry_out(g: &'static G, left: &'static Left, plan: Plan, edit: &mut Edit
         edit.moved.extend(&changed);
         // What a macro of this file has made is on its lines, wherever that is.
         if (old.base..old.base + old.n).any(|q| g.tok(q) == tok(k::MACID, s::MACRO_RULES)) {
-            edit.moved.extend(g.base.fns..g.fns.len() as u32);
+            edit.moved.extend(g.own_fns());
         }
     }
     // What knows its line has to be read again.
     let lined: Vec<u32> = g.lined.lock().unwrap().iter().map(|q| g.newest(*q)).collect();
     for f in changed {
-        let b = g.newest(g.fns[f as usize].body);
+        let b = g.newest(g.fns[f].body);
         if lined.iter().any(|q| (b..b + g.tok(b).payload()).contains(q)) {
             edit.fns.push(f);
         }
@@ -295,17 +293,25 @@ pub fn forget(g: &'static G, edit: &Edit) {
         crate::instances::body_slot(g, *f).clear();
         let mut l = g.wbodies.lock().unwrap();
         for k in 0..4 {
-            l.remove(&(f | k << 30));
+            l.remove(&(f.bits() | k << 30));
         }
     }
     // The closures in them have code of their own.
-    let of: HashSet<u32> = edit.fns.iter().chain(&edit.moved).copied().collect();
-    let closures = (g.base.clos..g.clos.len() as u32).filter(|c| of.contains(&g.clos[*c as usize].own));
-    let stale = g.taken.with(of.iter().copied().chain(closures.map(|c| c | CLOF)));
-    for i in g.base.insts..g.insts.len() as u32 {
-        if stale.contains(&g.insts[i as usize].f) {
-            g.made.at(i as usize).state = 0;
+    let of: HashSet<FnId> = edit.fns.iter().chain(&edit.moved).copied().collect();
+    let closures =
+        (g.base.clos..g.clos.len() as u32).filter(|c| g.clos[*c as usize].own.get().is_some_and(|f| of.contains(&f)));
+    let changed: Vec<CallableBits> = of
+        .iter()
+        .map(|f| (*f).into())
+        .chain(closures.map(CallableBits::closure))
+        .collect();
+    for code in crate::project::Code::all() {
+        let stale = code.taken.with(changed.iter().copied());
+        for i in g.base.insts..g.insts.len() as u32 {
+            if stale.contains(&g.insts[i as usize].f) {
+                code.made.set(i as usize, crate::shared::Made { state: 0, first: 0, n: 0 });
+            }
         }
+        code.done.iter().for_each(|d| d.forget(&stale));
     }
-    g.done.iter().for_each(|d| d.forget(&stale));
 }
