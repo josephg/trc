@@ -56,10 +56,19 @@ pub fn instances<C: Gen>(
             }
             if i < len {
                 // Several at a time while there are plenty: most instances are tiny.
-                let k = ((len - i) / (2 * n)).clamp(1, MOST);
+                let mixed = matches!(g.body_order, crate::bodies::Order::Mixed(_));
+                let k = if mixed {
+                    len - i
+                } else {
+                    ((len - i) / (2 * n)).clamp(1, MOST)
+                };
                 if next.compare_exchange(i, i + k, SeqCst, SeqCst).is_ok() {
-                    for i in i..i + k {
-                        out.set(i, w.batch(i, number, errs));
+                    if mixed {
+                        let mut l: Vec<usize> = (i..i + k).collect();
+                        g.body_order.mix(&mut l);
+                        l.into_iter().for_each(|i| out.set(i, w.batch(i, number, errs)));
+                    } else {
+                        (i..i + k).for_each(|i| out.set(i, w.batch(i, number, errs)));
                     }
                 }
                 busy.fetch_sub(1, SeqCst);
@@ -144,6 +153,7 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
     let mut first = vec![];
     let l: Vec<u32> = roots.iter().filter_map(|r| instance_behind(g, *r)).collect();
     follow(&l, &mut first);
+    g.body_order.mix(&mut first);
     add(first);
     let used: Mutex<Vec<usize>> = Mutex::new(vec![]);
     let work = |me: usize| {
@@ -239,6 +249,7 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
             let (first, n) = unsafe { ((*m).first, (*m).n) };
             let mut new = vec![];
             follow(g.calls.slice(first as usize, n as usize), &mut new);
+            g.body_order.mix(&mut new);
             // Some for others, if they have nothing.
             if new.len() > 1 && todo.lock().unwrap().is_empty() {
                 add(new.split_off(1));
@@ -726,8 +737,8 @@ pub fn body_slot(g: &G, f: u32) -> &Slot {
 /// The IR of generic fn `f` of another crate, which is made by whoever asks first. The others wait.
 pub fn dep_body<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
     let slot = body_slot(g, f);
-    // One of another crate of a project is read as that crate does, which checks it: nobody will do that later.
-    // The same for the library: what is made for a body, such as the constants in it, belongs to the crate that reads it.
+    // One of another crate of a project is read as that crate does, which checks it: nobody will do that later. The
+    // same for the library: what is made for a body, such as the constants in it, belongs to the crate that reads it.
     if g.win.no != 0 {
         if let Some(k) = slot.now() {
             return k as *const ir::Kept;

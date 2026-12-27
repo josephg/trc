@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""tests/projects.py DERUST [TIMES] [-j N] [--plan FILE]: small projects, each compiled in one process (docs/design/engine.md) TIMES times (5), first by one thread, then by N (8).
+"""tests/projects.py DERUST [TIMES] [-j N] [--plan FILE]: small projects, each compiled in one process (docs/design/engine.md) TIMES times (5) by one thread and by N (8), also in other orders.
 Each of its programs has to say what it should, and to be the same file every time. Needs nothing but the compiler: a build with debug assertions checks itself by this too."""
 import argparse
 import os
+import random
 import subprocess
 import sys
 import tempfile
@@ -106,11 +107,22 @@ def plan(crates, at):
     return "\n".join(lines) + "\n"
 
 
-def build(derust, file, threads):
+def shuffled(plan, seed):
+    """The same calls in another order, each still behind those that it needs."""
+    lines = [x.split("\x1f") for x in plan.split("\n") if x]
+    needs = [{int(n) for n in x[1].split()} for x in lines]
+    chance, order = random.Random(seed), []
+    while len(order) < len(lines):
+        order.append(chance.choice([i for i in range(len(lines)) if i not in order and needs[i] <= set(order)]))
+    place = {old: new for new, old in enumerate(order)}
+    return "".join("\x1f".join([lines[i][0], " ".join(str(place[n]) for n in sorted(needs[i])), *lines[i][2:]]) + "\n" for i in order)
+
+
+def build(derust, file, options):
     """Compiles all of a plan. What went wrong, or nothing."""
     env = {**os.environ, "DERUST_WORLD": str(file)}
     try:
-        r = subprocess.run([derust, "x.rs", threads], env=env, capture_output=True, text=True, errors="replace", timeout=120)
+        r = subprocess.run([derust, "x.rs", *options], env=env, capture_output=True, text=True, errors="replace", timeout=120)
     except subprocess.TimeoutExpired:
         return "hangs"
     said = r.stderr + r.stdout
@@ -136,13 +148,17 @@ def compare(name, programs, first):
 
 
 def rounds(derust, name, at, programs, times, threads):
-    """The first time with one thread, all others with `threads`: always the same files."""
+    """The first time with one thread, then in other orders of crates, bodies and the code that a program needs, and with
+    `threads`: always the same files. What depends on the order is found by one thread as well, and that each time."""
+    usual = (at / "plan").read_text()
     bad, first = [], {}
     for n in range(times):
         for file, _ in programs:
             file.unlink(missing_ok=True)
-        wrong = build(derust, at / "plan", threads if n else "-j1")
-        bad += [f"{name}: {wrong}"] if wrong else compare(name, programs, first)
+        way = [["-j1"], ["-j1", "-Z", f"body-order={n}"], [threads], [threads, "-Z", f"body-order={n}"]][n % 4]
+        (at / "plan").write_text(shuffled(usual, n) if n % 4 in (1, 3) else usual)
+        wrong = build(derust, at / "plan", way)
+        bad += [f"{name}, {' '.join(way)}: {x}" for x in ([wrong] if wrong else compare(name, programs, first))]
     return bad
 
 
@@ -161,7 +177,7 @@ def run_plan(derust, file, times, threads):
         text = Path(file).read_text().replace("@OUT@", d)
         (at / "plan").write_text(text)
         programs = []
-        for line in text.splitlines():
+        for line in filter(None, text.split("\n")):
             words = line.split("\x1f")
             for w in [*words, *(w.partition("=")[2] for w in words if w.startswith("\x1eOUT_DIR="))]:
                 if w.startswith(d) and not w.endswith(".rs"):

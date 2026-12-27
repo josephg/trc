@@ -6,6 +6,7 @@
 //! the program is the call itself. `DERUST_WORLD` names a file with a whole build: each line begins with `L` for a
 //! library, `P` for a program or `R` for one to run (a build script), and which lines have to be done before it.
 use crate::{
+    bodies::Order,
     drive::{self, Job, Stop},
     glob::*,
     image::{self, Free, Image},
@@ -170,7 +171,8 @@ static CRATE: [OnceLock<&'static G>; shared::CRATES] = [const { OnceLock::new() 
 pub fn table_of(no: u16) -> &'static G {
     CRATE[no as usize].get().expect("a crate that is not there yet")
 }
-/// Who reads the bodies of the crate with window `no`: that crate, or for 0, the library, the empty one that stands on it.
+/// Who reads the bodies of the crate with window `no`: that crate, or for 0, the library, the empty one that stands on
+/// it.
 pub fn owner(no: u16) -> &'static G {
     match no {
         0 => GROUND.get().expect("the library comes first"),
@@ -555,6 +557,8 @@ struct Project {
     /// Which call makes the library at this path, without its ending.
     makers: HashMap<String, usize>,
     threads: usize,
+    /// `-Z body-order`, for all crates.
+    order: Order,
     /// About how much text each reads.
     sizes: Vec<usize>,
     /// The first of the windows that each call has now, and the one that it was done with, or 0.
@@ -595,7 +599,12 @@ impl Project {
     fn compile(&self, i: usize, lib: bool) -> Result<(), Stop> {
         let c = &self.all[i];
         // Libraries come side by side, each on one thread; the program has all.
-        let own = opts::Opts { threads: if lib { 1 } else { self.threads }, time: self.time, ..c.o.clone() };
+        let own = opts::Opts {
+            threads: if lib { 1 } else { self.threads },
+            time: self.time,
+            body_order: self.order,
+            ..c.o.clone()
+        };
         let fails = |e: String| {
             opts::error(&e, "");
             Stop::Failed
@@ -979,7 +988,11 @@ impl Project {
         }
     }
     fn ask(&'static self, i: usize) {
-        par::task((par::FIRST, self.way.lock().unwrap()[i]), move || self.front(i));
+        let way = match self.order {
+            Order::Mixed(seed) => util::mix((seed as u64) << 32 | i as u64 + 1, 0x9E37_79B9_7F4A_7C15) as usize >> 8,
+            _ => self.way.lock().unwrap()[i],
+        };
+        par::task((par::FIRST, way), move || self.front(i));
     }
     /// Reads crate `i`, or compiles it if it is a program.
     fn front(&'static self, i: usize) {
@@ -1170,6 +1183,7 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
     }
     let done = all.iter().map(|_| AtomicU16::new(0)).collect();
     Ok(Project {
+        order: o.body_order,
         time: o.time,
         threads: if o.threads == 0 { par::cores() } else { o.threads },
         users: Mutex::new(vec![vec![]; all.len()]),
