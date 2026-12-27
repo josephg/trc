@@ -14,10 +14,12 @@ impl Fx<'_> {
         }
         self.err(format!("{what} is experimental, see the feature `{feature}`"))
     }
-    /// The text of the tokens `a..b`, names and `::` only.
+    /// The path `a..b` as rustc says it, with the arguments that are written there.
     pub(super) fn path_text(&self, a: u32, b: u32) -> String {
         if (a..b).any(|q| not_path(self.g.tok(q))) {
-            return "<..>::..".into();
+            return crate::requires::as_written(self.g, a, b)
+                .replace(" ::", "::")
+                .replace("::<", "<");
         }
         (a..b)
             .map(|q| {
