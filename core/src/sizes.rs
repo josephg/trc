@@ -362,10 +362,7 @@ impl Fx<'_> {
             for x in types.iter().filter(|x| x.nb != 0) {
                 let own = if x.gt == 0 { 0 } else { self.own_open(x) };
                 // An `impl Trait` in the result of a fn: what that says in its `where` holds, too.
-                let of_fn = (x.name == s::IMPL)
-                    .then(|| g.fn_around(t, x))
-                    .flatten()
-                    .map(|f| &g.fns[f as usize]);
+                let of_fn = (x.name == s::IMPL).then(|| g.fn_around(t, x)).flatten().map(|f| &g.fns[f]);
                 let is_sized = x.sized || of_fn.is_some_and(|f| f.sized);
                 self.rlx = of_params | own.checked_shl(t.np).unwrap_or(0) | (of_self & !is_sized as u64);
                 let of_fn = of_fn.map_or(&[][..], |f| g.bounds.slice(f.b0 as usize, f.nb as usize));
