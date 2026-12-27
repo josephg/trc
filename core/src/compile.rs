@@ -148,10 +148,7 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
         return Err(Stop::More);
     }
     r.map_err(stopped)?;
-    let size = Size {
-        tokens: g.files.cuts.iter().map(|c| c.n as usize).sum(),
-        bytes: g.files.cuts.iter().map(|c| c.e - c.s).sum(),
-    };
+    let size = Size::of(g);
     clock.mark("collect");
 
     let r = guard(|| signatures(g, threads, o.lib));
@@ -284,6 +281,16 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     Ok(())
 }
 
+/// Checks the bodies of a library of a project, whose signatures are known.
+pub fn check<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize) -> Result<(), Stop> {
+    let errs = Errors::default();
+    let only = opts::Opts { bin: String::new(), ..o.clone() };
+    let bodies = Bodies::<C>::compile(g, &only, &Size::of(g), threads, false, &errs);
+    bodies.check_rest(&only);
+    all_there(g)?;
+    errs.tell(g)
+}
+
 /// `e` ends the reading of the declarations. A lenient go is the last one; before it this error is not told yet.
 #[cold]
 fn stopped(g: &G, e: CompileError) -> Stop {
@@ -315,6 +322,12 @@ pub struct Size {
 }
 
 impl Size {
+    fn of(g: &G) -> Size {
+        Size {
+            tokens: g.files.cuts.iter().map(|c| c.n as usize).sum(),
+            bytes: g.files.cuts.iter().map(|c| c.e - c.s).sum(),
+        }
+    }
     /// Room for the code of one worker. It is only reserved, so it may be far too much.
     pub fn code(&self) -> usize {
         self.tokens * 64 + (1 << 28)

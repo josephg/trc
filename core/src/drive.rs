@@ -225,6 +225,15 @@ pub fn once(j: Job) -> Result<(), Stop> {
     r
 }
 
+/// Checks the bodies of `g`, a library of a project that has been read, and tells what is wrong in them.
+pub fn check(g: &'static G, o: &opts::Opts, threads: usize) -> Result<(), Stop> {
+    match o.target.arch {
+        target::Arch::Arm64 => compile::check::<cg::Cg<arm64::Arm64>>(g, o, threads),
+        target::Arch::X64 => compile::check::<cg::Cg<x64::X64>>(g, o, threads),
+        target::Arch::Wasm32 => compile::check::<wasm::Wasm>(g, o, threads),
+    }
+}
+
 fn once1(j: Job) -> Result<(), Stop> {
     match j.o.target.arch {
         target::Arch::Arm64 => compile::<cg::Cg<arm64::Arm64>>(j),

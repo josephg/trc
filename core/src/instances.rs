@@ -461,6 +461,16 @@ pub fn wide_ir<'g>(g: &'g G, f: u32, thunk: bool, fx: &mut fx::Fx<'g>) -> *const
 /// other body.
 pub fn dep_body<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
     let slot = unsafe { AtomicUsize::from_ptr(g.gbodies.spot(f as usize) as *mut usize) };
+    // One of a project with hidden types is read as its own crate does, so that these are the same for all.
+    if g.win.no != 0 && f >= g.win.first_row() && g.fns[f as usize].opaques != 0 && slot.load(Acquire) <= 2 {
+        let g: &'static G = unsafe { &*(g as *const G) };
+        let fx: &mut fx::Fx<'static> = unsafe { std::mem::transmute(&mut *fx) };
+        if let Err(e) = own_body(g, f, fx) {
+            fx.anew();
+            std::panic::resume_unwind(Box::new(e));
+        }
+        return slot.load(Acquire) as *const ir::Kept;
+    }
     loop {
         match slot.load(Acquire) {
             0 => {
@@ -627,10 +637,14 @@ pub fn own_body(g: &'static G, f: u32, fx: &mut fx::Fx) -> Result<(), CompileErr
         std::thread::yield_now();
     }
     let r = guard(|| {
-        fx.func(f as usize);
-        fx.publish();
-        g.gbodies.set(f as usize, fx.b.keep(g));
-        if g.fns[f as usize].np == 0 {
+        let mut read = || {
+            fx.func(f as usize);
+            fx.publish();
+            fx.b.keep(g)
+        };
+        let k = if f < g.base.fns { image::within(g, g.fns[f as usize].module, read) } else { read() };
+        unsafe { AtomicUsize::from_ptr(g.gbodies.spot(f as usize) as *mut usize) }.store(k as usize, Release);
+        if g.fns[f as usize].np == 0 && f >= g.base.fns {
             g.lates.lock().unwrap().push(f);
         }
     });

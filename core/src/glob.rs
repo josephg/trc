@@ -927,11 +927,10 @@ pub struct G {
     /// The impls of other crates for opaque types of aliases.
     pub oimpls: Mutex<Vec<u32>>,
     /// The bodies that define opaque types, with the thread that reads each now, and which one a thread waits for.
-    pub reading: Mutex<(
+    pub reading: crate::shared::One<Mutex<(
         std::collections::HashMap<u32, Option<std::thread::ThreadId>>,
         std::collections::HashMap<std::thread::ThreadId, u32>,
-    )>,
-    /// Auto traits of types in which there are opaque ones, asked for in bodies: token, trait, type, bounds in scope.
+    )>>,    /// Auto traits of types in which there are opaque ones, asked for in bodies: token, trait, type, bounds in scope.
     /// See `leaked`.
     pub leaks: std::sync::Mutex<Vec<(u32, u32, Ty, Vec<Bound>)>>,
 

@@ -2,8 +2,8 @@
 //! less, and starting eight threads takes a tenth of one; waking them a quarter of that.
 use std::any::Any;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering::*};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::*};
+use std::sync::{Condvar, Mutex};
 use std::thread::{current, park, Builder, Thread};
 
 struct Job<'a> {
@@ -76,6 +76,9 @@ fn work(seat: &'static Seat, i: usize) -> ! {
 }
 /// Makes sure that there are workers for `n` threads. Does not wait for them.
 pub fn start(n: usize) {
+    if POOLED.load(Relaxed) {
+        return;
+    }
     let n = n.min(MAX);
     let old = SIZE.load(Relaxed);
     if n <= old {
@@ -111,6 +114,9 @@ pub fn par(n: usize, f: impl Fn(usize) + Sync) {
     let n = n.min(MAX);
     if n <= 1 {
         return f(0);
+    }
+    if POOLED.load(Relaxed) {
+        return shared(n, &f);
     }
     start(n);
     let job = Job { run: &f, left: AtomicUsize::new(n - 1), main: current(), panic: Mutex::new(None) };
@@ -182,4 +188,182 @@ pub fn map<S, R: Send>(
         v.set_len(n);
     }
     v
+}
+
+// ---- In a project: one pool of threads for all crates, see project.rs.
+
+/// Work that others may help with, while the one who has begun it waits for them.
+struct Shared {
+    run: *const (dyn Fn(usize) + Sync),
+    /// The next number of a helper, and how many there may be.
+    next: usize,
+    most: usize,
+    /// So many are at it.
+    busy: usize,
+    panic: Option<Box<dyn std::any::Any + Send>>,
+}
+/// A piece of work for one thread. What is more urgent has a larger number.
+struct Task {
+    urgent: (u8, usize),
+    /// To have one order: what was asked for first goes first.
+    nth: std::cmp::Reverse<usize>,
+    run: Box<dyn FnOnce() + Send>,
+}
+impl PartialEq for Task {
+    fn eq(&self, o: &Self) -> bool {
+        (self.urgent, self.nth) == (o.urgent, o.nth)
+    }
+}
+impl Eq for Task {}
+impl PartialOrd for Task {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Task {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        (self.urgent, self.nth).cmp(&(o.urgent, o.nth))
+    }
+}
+#[derive(Default)]
+struct Pool {
+    tasks: std::collections::BinaryHeap<Task>,
+    /// Addresses of `Shared`, each on the stack of the one who waits for it.
+    open: Vec<usize>,
+    asked: usize,
+    /// Tasks that are waiting or being done.
+    left: usize,
+    /// Threads that have nothing to do.
+    idle: usize,
+    over: bool,
+}
+static POOL: Mutex<Option<Pool>> = Mutex::new(None);
+/// There may be something to do.
+static WORK: Condvar = Condvar::new();
+/// Somebody is done with a `Shared`, or all is done.
+static DONE: Condvar = Condvar::new();
+static POOLED: AtomicBool = AtomicBool::new(false);
+/// More urgent than helping others: what these wait for may depend on it.
+pub const FIRST: u8 = 2;
+/// Less urgent.
+pub const LATER: u8 = 0;
+
+/// Adds a task. `urgent`: `FIRST` or `LATER`, and which of these goes first.
+pub fn task(urgent: (u8, usize), run: impl FnOnce() + Send + 'static) {
+    let mut p = POOL.lock().unwrap();
+    let p = p.get_or_insert_default();
+    p.asked += 1;
+    p.left += 1;
+    p.tasks.push(Task { urgent, nth: std::cmp::Reverse(p.asked), run: Box::new(run) });
+    WORK.notify_one();
+}
+/// Does all tasks, and those that they add, with `n` threads, of which the caller is one.
+pub fn pool(n: usize) {
+    POOLED.store(true, Relaxed);
+    std::thread::scope(|s| {
+        for _ in 1..n.min(MAX) {
+            let r = Builder::new().stack_size(256 << 20).spawn_scoped(s, || {
+                low(256 << 20);
+                serve()
+            });
+            if let Err(e) = r {
+                eprintln!("error: cannot start a thread: {e}");
+                std::process::exit(1);
+            }
+        }
+        serve();
+    });
+    *POOL.lock().unwrap() = None;
+    POOLED.store(false, Relaxed);
+}
+/// Nothing that waits is begun any more.
+pub fn stop() {
+    if let Some(p) = &mut *POOL.lock().unwrap() {
+        p.left -= p.tasks.len();
+        p.tasks.clear();
+        WORK.notify_all();
+    }
+}
+fn serve() {
+    let mut lock = POOL.lock().unwrap();
+    loop {
+        let p = lock.get_or_insert_default();
+        if p.over || p.left == 0 {
+            p.over = true;
+            WORK.notify_all();
+            return;
+        }
+        let first = p.tasks.peek().map(|t| t.urgent.0);
+        // Those that somebody waits for, unless there is something that many wait for.
+        let help = if first == Some(FIRST) {
+            None
+        } else {
+            p.open.iter().copied().find(|s| {
+                let s = unsafe { &*(*s as *const Shared) };
+                s.next < s.most
+            })
+        };
+        if let Some(at) = help {
+            let (run, k) = {
+                // It stays where it is as long as `busy` is not 0.
+                let s = unsafe { &mut *(at as *mut Shared) };
+                (s.next, s.busy) = (s.next + 1, s.busy + 1);
+                (s.run, s.next - 1)
+            };
+            drop(lock);
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { (*run)(k) }));
+            lock = POOL.lock().unwrap();
+            let s = unsafe { &mut *(at as *mut Shared) };
+            s.busy -= 1;
+            if let Err(e) = r {
+                s.panic = Some(e);
+            }
+            if s.busy == 0 {
+                DONE.notify_all();
+            }
+        } else if let Some(t) = p.tasks.pop() {
+            drop(lock);
+            (t.run)();
+            lock = POOL.lock().unwrap();
+            let p = lock.as_mut().unwrap();
+            p.left -= 1;
+        } else {
+            p.idle += 1;
+            lock = WORK.wait(lock).unwrap();
+            if let Some(p) = lock.as_mut() {
+                p.idle -= 1;
+            }
+        }
+    }
+}
+/// `par` in a project: whoever has nothing else to do helps. All numbers below `n` are used, if need be by the caller.
+fn shared(n: usize, f: &(dyn Fn(usize) + Sync)) {
+    // SAFETY: nobody uses it once this returns.
+    let run = unsafe { std::mem::transmute::<*const (dyn Fn(usize) + Sync), *const (dyn Fn(usize) + Sync)>(f) };
+    let mut s = Shared { run, next: 1, most: n, busy: 0, panic: None };
+    let at = &raw mut s;
+    {
+        let mut p = POOL.lock().unwrap();
+        let p = p.get_or_insert_default();
+        p.open.push(at as usize);
+        for _ in 0..p.idle.min(n - 1) {
+            WORK.notify_one();
+        }
+    }
+    let mut r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(0)));
+    let mut lock = POOL.lock().unwrap();
+    lock.as_mut().unwrap().open.retain(|x| *x != at as usize);
+    let from = unsafe { std::mem::replace(&mut (*at).next, n) };
+    if from < n && r.is_ok() {
+        drop(lock);
+        r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (from..n).for_each(f)));
+        lock = POOL.lock().unwrap();
+    }
+    while unsafe { (*at).busy } != 0 {
+        lock = DONE.wait(lock).unwrap();
+    }
+    drop(lock);
+    if let Some(e) = s.panic.take().or(r.err()) {
+        std::panic::resume_unwind(e);
+    }
 }

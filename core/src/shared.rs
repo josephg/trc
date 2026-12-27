@@ -75,6 +75,10 @@ pub struct Window {
     pub rows: (u32, u32),
 }
 impl Window {
+    /// The first row that is not the library's: all below were there before the project.
+    pub fn first_row(&self) -> u32 {
+        crate_window(1).rows.0
+    }
     /// The number of the first go of this crate.
     pub fn first(&self) -> usize {
         match self.no as usize {

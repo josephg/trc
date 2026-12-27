@@ -14,8 +14,8 @@ use crate::{
     util,
 };
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering::*};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Is this process one for a project?
 static ON: AtomicBool = AtomicBool::new(false);
@@ -131,6 +131,8 @@ static LEFT: [OnceLock<Left>; shared::CRATES] = [const { OnceLock::new() }; shar
 pub fn left(no: u16) -> Option<&'static Left> {
     LEFT[no as usize].get()
 }
+/// All that the compiler knows of a crate that is read.
+static CRATE: [OnceLock<&'static G>; shared::CRATES] = [const { OnceLock::new() }; shared::CRATES];
 /// An empty crate that stands on the library: all others begin with what it has.
 static GROUND: OnceLock<&'static G> = OnceLock::new();
 unsafe impl Sync for Left {}
@@ -190,7 +192,7 @@ pub fn tables(old: &G, new: &mut G) {
     same! { tys tylist gp lay appoff offs lxi lxs shapes clos tsym patsym insts pbatch kinsts objs gbodies kbodies type_at
         arena }
     macro_rules! one { ($($f:ident)*) => { $(new.$f = old.$f;)* } }
-    one! { tymap shapemap instmap wbodies wclos kmap klock cbodies cnums objlock strs vtabs fnobjs lists }
+    one! { tymap shapemap instmap reading wbodies wclos kmap klock cbodies cnums objlock strs vtabs fnobjs lists }
     // Lists by kinds of types are not kept yet when crates come side by side: long lists are read from end to end.
     new.crowds.limits = (u32::MAX, u32::MAX);
 }
@@ -289,6 +291,7 @@ pub fn finish(g: &'static G, id: u64) {
         flags: flags(g),
     };
     shared::publish_names(no, g.names.memory());
+    let _ = CRATE[no as usize].set(g);
     let _ = LEFT[no as usize].set(l);
 }
 
@@ -422,6 +425,14 @@ struct Project {
     sizes: Vec<usize>,
     /// The window that a call was done with.
     done: Vec<OnceLock<u16>>,
+    /// Who needs a crate; how many crates each still waits for; how much text there is to read from it to the end.
+    users: Mutex<Vec<Vec<usize>>>,
+    left: Mutex<Vec<usize>>,
+    way: OnceLock<Vec<usize>>,
+    failed: Mutex<Option<(usize, Stop)>>,
+    began: std::time::Instant,
+    /// Microseconds: the start, and when the last front end, check of bodies and program were done.
+    times: [AtomicUsize; 4],
 }
 impl Project {
     /// The libraries that call `i` names: name and call; and its crates of macros.
@@ -515,19 +526,25 @@ pub fn run(path: &str, o: &opts::Opts) -> i32 {
     match project(all, o) {
         Ok(p) => {
             let n = p.all.len();
-            let threads = if o.threads == 0 { par::cores() } else { o.threads };
-            let r = p.libraries(threads);
-            let libs = start.elapsed().as_secs_f64() * 1e3;
-            let r = r.and_then(|()| p.compile(n - 1, p.all[n - 1].o.lib).map_err(|e| (n - 1, e)));
+            let threads = p.threads;
+            let p: &'static Project = Box::leak(Box::new(p));
+            p.start();
+            par::pool(threads);
             pm::end();
-            if let Err((i, e)) = r {
+            let failed = p.failed.lock().unwrap().take();
+            if let Some((i, e)) = failed {
                 eprintln!("project: crate `{}` ({i}) failed: {e:?}", p.all[i].o.name);
                 return 1;
             }
             if o.time {
+                let ms = |i: usize| p.times[i].load(Relaxed) as f64 / 1e3;
                 eprintln!(
-                    "project: {n} crates, {threads} threads; libraries {libs:.2} ms, all {:.2} ms",
-                    start.elapsed().as_secs_f64() * 1e3
+                    "project: {n} crates, {threads} threads, {:.2} ms; began at {:.2}, front ends until {:.2}, checks until {:.2}, last crate until {:.2}",
+                    start.elapsed().as_secs_f64() * 1e3,
+                    ms(0),
+                    ms(1),
+                    ms(2),
+                    ms(3)
                 );
             }
             0
@@ -539,79 +556,87 @@ pub fn run(path: &str, o: &opts::Opts) -> i32 {
     }
 }
 impl Project {
-    /// Reads all but the last crate, side by side where they do not need each other. The one with the longest way to
-    /// the end behind it goes first.
-    fn libraries(&self, threads: usize) -> Result<(), (usize, Stop)> {
-        struct State {
-            ready: std::collections::BinaryHeap<(usize, std::cmp::Reverse<usize>)>,
-            left: Vec<usize>,
-            open: usize,
-            failed: Option<(usize, Stop)>,
-        }
-        let n = self.all.len() - 1;
-        let (mut users, mut left) = (vec![vec![]; n], vec![0; n]);
+    /// Asks for what can be done at once; the rest follows from that. A crate is read as soon as those that it needs
+    /// have been, up to their signatures. Of what is ready the one with the longest way behind it goes first. Bodies
+    /// come when there is nothing to read.
+    fn start(&'static self) {
+        self.note(0);
+        let n = self.all.len();
+        let mut left = vec![0; n];
         for i in 0..n {
-            let (libs, _) = self.externs(i).map_err(|e| {
-                opts::error(&e, "");
-                (i, Stop::Failed)
-            })?;
-            let mut l: Vec<usize> = libs.into_iter().map(|x| x.1).collect();
-            l.sort_unstable();
-            l.dedup();
-            left[i] = l.len();
-            l.into_iter().for_each(|k| users[k].push(i));
-        }
-        let mut way = vec![0; n];
-        for i in (0..n).rev() {
-            way[i] = self.sizes[i] + users[i].iter().map(|k: &usize| way[*k]).max().unwrap_or(0);
-        }
-        let ready = (0..n).filter(|i| left[*i] == 0).map(|i| (way[i], std::cmp::Reverse(i))).collect();
-        let state = Mutex::new(State { ready, left, open: n, failed: None });
-        let more = Condvar::new();
-        let work = || {
-            let mut s = state.lock().unwrap();
-            loop {
-                if s.open == 0 || s.failed.is_some() {
+            let l = match self.externs(i) {
+                Ok((libs, _)) => libs.into_iter().map(|x| x.1).collect::<std::collections::BTreeSet<usize>>(),
+                Err(e) => {
+                    opts::error(&e, "");
+                    self.fail(i, Stop::Failed);
                     return;
                 }
-                let Some((_, std::cmp::Reverse(i))) = s.ready.pop() else {
-                    s = more.wait(s).unwrap();
-                    continue;
-                };
-                drop(s);
-                let r = self.compile(i, true);
-                s = state.lock().unwrap();
-                match r {
-                    Ok(()) => {
-                        s.open -= 1;
-                        for k in &users[i] {
-                            s.left[*k] -= 1;
-                            if s.left[*k] == 0 {
-                                s.ready.push((way[*k], std::cmp::Reverse(*k)));
-                            }
-                        }
-                    }
-                    // Of several errors the first one of the plan is told.
-                    Err(e) => {
-                        if s.failed.is_none_or(|f| f.0 > i) {
-                            s.failed = Some((i, e));
-                        }
-                    }
+            };
+            left[i] = l.len();
+            let mut users = self.users.lock().unwrap();
+            l.into_iter().for_each(|k| users[k].push(i));
+        }
+        let users = self.users.lock().unwrap().clone();
+        let mut way = vec![0; n];
+        for i in (0..n).rev() {
+            way[i] = self.sizes[i] + users[i].iter().map(|k| way[*k]).max().unwrap_or(0);
+        }
+        let ready: Vec<usize> = (0..n).filter(|i| left[*i] == 0).collect();
+        let _ = self.way.set(way);
+        *self.left.lock().unwrap() = left;
+        for i in ready {
+            self.ask(i);
+        }
+    }
+    fn ask(&'static self, i: usize) {
+        par::task((par::FIRST, self.way.get().unwrap()[i]), move || self.front(i));
+    }
+    /// Reads crate `i`, or compiles it if it is a program.
+    fn front(&'static self, i: usize) {
+        let lib = self.all[i].o.lib;
+        if let Err(e) = self.compile(i, lib) {
+            return self.fail(i, e);
+        }
+        if !lib {
+            return self.note(3);
+        }
+        self.note(1);
+        par::task((par::LATER, self.sizes[i]), move || self.check(i));
+        let mut ready = vec![];
+        {
+            let users = self.users.lock().unwrap();
+            let mut left = self.left.lock().unwrap();
+            for k in &users[i] {
+                left[*k] -= 1;
+                if left[*k] == 0 {
+                    ready.push(*k);
                 }
-                more.notify_all();
             }
-        };
-        std::thread::scope(|t| {
-            for _ in 1..threads.min(n) {
-                let _ = std::thread::Builder::new().stack_size(256 << 20).spawn_scoped(t, || {
-                    par::low(256 << 20);
-                    work()
-                });
-            }
-            work()
-        });
-        let s = state.into_inner().unwrap();
-        s.failed.map_or(Ok(()), Err)
+        }
+        for k in ready {
+            self.ask(k);
+        }
+    }
+    /// Checks the bodies of crate `i`.
+    fn check(&'static self, i: usize) {
+        let g = CRATE[*self.done[i].get().unwrap() as usize].get().unwrap();
+        show(false);
+        if let Err(e) = drive::check(g, &self.all[i].o, self.threads) {
+            self.fail(i, e);
+        }
+        show(false);
+        self.note(2);
+    }
+    fn note(&self, what: usize) {
+        self.times[what].store(self.began.elapsed().as_micros() as usize, Relaxed);
+    }
+    /// Of several errors the first one of the plan is told.
+    fn fail(&self, i: usize, e: Stop) {
+        let mut f = self.failed.lock().unwrap();
+        if f.is_none_or(|f| f.0 > i) {
+            *f = Some((i, e));
+        }
+        par::stop();
     }
 }
 
@@ -677,7 +702,21 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
         }
     }
     let done = all.iter().map(|_| OnceLock::new()).collect();
-    Ok(Project { threads: o.threads, on, std, all, makers, sizes, done })
+    Ok(Project {
+        threads: if o.threads == 0 { par::cores() } else { o.threads },
+        users: Mutex::new(vec![vec![]; all.len()]),
+        left: Default::default(),
+        way: Default::default(),
+        failed: Default::default(),
+        began: std::time::Instant::now(),
+        times: Default::default(),
+        on,
+        std,
+        all,
+        makers,
+        sizes,
+        done,
+    })
 }
 
 /// The lists that all crates of a project enter things in, for the ground.
