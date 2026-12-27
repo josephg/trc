@@ -349,7 +349,19 @@ fn pass(e: &Told, no_bodies: bool) -> u8 {
     let types = if e.of_body { BODIES } else { TYPES };
     let Some(code) = e.code.as_deref() else {
         let of_macro = ["cannot find macro `", "cannot find derive macro `", "cannot find attribute `"];
-        return if of_macro.iter().any(|begins| e.msg.starts_with(begins)) {
+        let of_format = [
+            "argument never used",
+            "named argument never used",
+            "multiple unused formatting",
+            "redundant argument",
+            "invalid reference to positional",
+            "unknown format trait",
+            "invalid format string",
+            "format argument must be",
+        ];
+        let is_of_format = |begins: &&str| e.msg.starts_with(*begins);
+        let is_of_format = of_format.iter().any(is_of_format) || e.msg.contains(" in format string, but ");
+        return if is_of_format || of_macro.iter().any(|begins| e.msg.starts_with(begins)) {
             MACROS
         } else {
             types
@@ -756,7 +768,7 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     let place = match e.at {
         Some((file, start)) if e.spot == 0 => {
             let is_end = start >= file.e || g.src[start] == b'\n';
-            let whole = in_text.iter().find(|x| x.primary && x.start == start && x.label.is_empty());
+            let whole = in_text.iter().find(|x| x.primary && x.start == start);
             let end = whole.map_or(start + usize::from(!is_end), |x| x.end);
             Stretch { file, start, end }
         }
@@ -774,11 +786,34 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
         let wanted = e.more.as_ref().and_then(|more| more.wanted.as_deref());
         crate::helps::proposals(g, &Wrong { msg, tok: start, label: &label, code: e.code(), wanted, unmet })
     };
+    // Of a name in a text like that of `println` the change is within the text.
+    let of_name = in_text
+        .iter()
+        .find(|x| x.primary && g.tok(tok) & 63 == lex::k::STR && e.spot == 0);
+    let within_text = |mut remark: Remark| {
+        for edit in remark
+            .ways
+            .iter_mut()
+            .flatten()
+            .filter(|edit| (edit.from, edit.to) == (tok, tok + 1))
+        {
+            let Some(name) = of_name else { break };
+            let (start, end) = marks::stretch(g, tok, Extent::Token, "");
+            if name.start < start || name.end > end || edit.with.contains('"') {
+                break;
+            }
+            let source = |from: usize, to: usize| String::from_utf8_lossy(&g.src[from..to]).to_string();
+            edit.with = format!("{}{}{}", source(start, name.start), edit.with, source(name.end, end));
+        }
+        remark
+    };
     // What proposes no change is a note as the others.
     let (own_notes, proposals): (Vec<_>, Vec<_>) = proposals.into_iter().partition(|remark| remark.ways.is_empty());
     remarks.splice(0..0, own_notes);
     let of_place = (place.start, place.end);
-    let is_place = |x: &InText| x.primary && x.label.is_empty() && (x.start, x.end) == of_place;
+    let is_place = |x: &InText| x.primary && (x.start, x.end) == of_place;
+    let own_label = in_text.iter().find(|x| is_place(x) && !x.label.is_empty());
+    let label = own_label.map_or(label, |x| x.label.clone());
     let first = Marked { primary: true, label, ..Marked::at(place) };
     let file = first.place.file;
     let mut marked = vec![first];
@@ -810,13 +845,19 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     );
     let error = Part { sections: sections(g, marked, &made), ..Part::default() };
     let own = derived.remark.into_iter().chain(derived.notes);
-    let remarks = own.chain(remarks).chain(proposals).map(|remark| Part {
+    let remarks = own.chain(remarks).chain(proposals).map(within_text).map(|remark| Part {
         level: remark.level,
         text: remark.text,
         once: remark.once,
         sections: {
             let of_place = |(i, label)| Marked::of(g, label, i == 0 || remark.all_primary);
-            sections(g, remark.places.iter().enumerate().filter_map(of_place).collect(), &made)
+            let of_text = |x: &InText| Marked {
+                primary: x.primary,
+                label: x.label.clone(),
+                ..Marked::at(Stretch { file, start: x.start, end: x.end })
+            };
+            let places = remark.places.iter().enumerate().filter_map(of_place);
+            sections(g, places.chain(remark.in_text.iter().map(of_text)).collect(), &made)
         },
         changes: remark.ways.iter().filter_map(|way| change(g, way)).collect(),
         applicability: remark.applicability,

@@ -6103,6 +6103,16 @@ impl G {
         if q < X0 {
             return;
         }
+        if self.tok(q) & 63 == k::IDENT && self.tok(e.tok) & 63 == k::STR {
+            // `x` of `{x}` in a text.
+            let name = self.name(self.tok(q) >> 6);
+            if let Some(place) = crate::placeholders::name_in_text(self, e.tok, name) {
+                e.at = self.cut(e.tok).map(|c| (c.file, place.start));
+                e.spot = 0;
+                e.more.get_or_insert_default().in_text.push(place);
+                return;
+            }
+        }
         let q = self.of_macro(q, &e.msg);
         if let Ok(p) = guard(|| self.text_of(q)) {
             if p != e.tok {

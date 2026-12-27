@@ -109,6 +109,12 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
                 break;
             }
         }
+        // What stands for a part begins elsewhere than that.
+        let again = left.typed.iter().position(|x| (x.0.from..x.0.to).contains(&e.tok));
+        if let Some(i) = again {
+            e.tok = left.typed[i].0.from;
+            e.spot = e.tok;
+        }
         if stage(&e) == 3 {
             found.push(e);
             found.extend(fx.others.drain(..).map(|mut e| {
@@ -145,7 +151,6 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
                 e
             })
             .collect();
-        let again = left.typed.iter().position(|x| (x.0.from..x.0.to).contains(&e.tok));
         let result = known_result(&mut fx, &e, part);
         if !left.follows(&e, part) && !found.iter().any(same) {
             found.push(e);

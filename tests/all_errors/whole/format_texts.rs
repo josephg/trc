@@ -1,0 +1,36 @@
+fn main() {
+    let x = 1;
+    println!("{} {}", 1);
+    println!("{} {} {}", 1, x);
+    println!("{}");
+    println!("{} {}");
+    println!("{0}");
+    println!("{0} {1}", 1);
+    println!("{0} {2} {3}", 1);
+    println!("{:?} {}", 1);
+    println!("{}", 1, 2);
+    println!("{}", 1, 2, x);
+    println!("", 1);
+    println!("a", x);
+    println!("a", 1, x);
+    println!("{}", 1, y = 2);
+    println!("{x}", 1);
+    println!("{x} {}", 1, x);
+    println!("{x}", x);
+    println!("%d", x);
+    println!("{:.*}", 1);
+    println!("{} {:.*}", 1, 2);
+    println!("{:1$}", 1);
+    println!("{:5}");
+    println!(x);
+    println!("{} {}", 1,);
+    let s = format!("{} {}", x);
+    println!("{y}");
+    println!("{y} {z}", y = 1);
+    println!("{", 1);
+    println!("}", 1);
+    println!("{x.y}");
+    println!("{:?", x);
+    println!("{:q}", x);
+    println!("{} {1} {}", 1);
+}

@@ -427,6 +427,13 @@ fn binary_start(g: &G, right: u32) -> u32 {
 /// parameter is: that whose type has the bound with trait `tr`, or if that is `NONE` any bound. Else with the fn.
 #[cold]
 pub fn argument(g: &G, mut q: u32, tr: u32) -> u32 {
+    if q > 0 && g.tok(q - 1) == kw(s::FOR) {
+        // The pattern of a loop stands for what it goes over.
+        let word = guard(|| g.skip_alts(q)).unwrap_or(q);
+        if g.tok(word) == kw(s::IN) {
+            return word + 1;
+        }
+    }
     // The parameters of a fn itself.
     if g.tok(q) & 63 == k::LP && g.tok(generics_of(g, q) - 2) == kw(s::FN) {
         return q;

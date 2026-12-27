@@ -579,10 +579,6 @@ invalid generic `*` parameter type: `*`|note: type of `{0}` must not be a method
 invalid generic `*` parameter type: `*`|help: use a concrete type such as `self`, `&self`, `&mut self`, `self: Box<Self>`, `self: Rc<Self>`, `self: Arc<Self>`, or `self: Pin<P>` (where P is one of the previous types except `Self`)
 invalid infostring for frontmatter|note: frontmatter infostrings must be a single identifier immediately following the opening
 invalid match on `*` state|note: a local variable must be the scrutinee within a `{0}`
-invalid reference to positional argument 0 (no arguments were given)|note: positional arguments are zero-based
-invalid reference to positional argument 0 (no arguments were given)|note: for information about formatting flags, visit https://doc.rust-lang.org/std/fmt/index.html
-invalid reference to positional argument 0 (there are 0 arguments)|note: positional arguments are zero-based
-invalid reference to positional argument 0 (there is 0 argument)|note: positional arguments are zero-based
 invalid register class `*`: unknown register class|note: the following register classes are supported on this target: `reg`, `reg_abcd`, `reg_byte`, `xmm_reg`, `ymm_reg`, `zmm_reg`, `kreg`, `kreg0`, `mmx_reg`, `x87_reg`, and `tmm_reg`
 invalid string literal|note: unprefixed guarded string literals are reserved for future use since Rust 2024
 invalid suffix `*` for float literal|help: valid suffixes are `f32` and `f64`

@@ -78,6 +78,8 @@ pub struct Remark {
     /// The first is where it is, or each of them if `all_primary`.
     pub places: Vec<Labelled>,
     pub all_primary: bool,
+    /// And stretches of the text, in the file of the error.
+    pub in_text: Vec<InText>,
     /// Of a help: ways to change the text, of which one is enough.
     pub ways: Vec<Vec<Edit>>,
     pub applicability: Applicability,

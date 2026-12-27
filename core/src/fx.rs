@@ -8789,6 +8789,19 @@ impl<'g> Fx<'g> {
                     crate::attr::expr_start(self.g, self.p, unit)
                 }
             });
+            // Of a range it is the end that does not fit the start.
+            let is_range = self
+                .adt_of(b)
+                .is_some_and(|a| self.g.name(self.g.adts[a as usize].name).starts_with("Range"));
+            if !is_range {
+                let mut q = at;
+                while q < self.p && !matches!(self.g.tok(q), k::DOT2 | k::DOT2EQ | k::SEMI | k::COMMA) {
+                    q = self.g.behind_tree(q);
+                }
+                if q + 1 < self.p && matches!(self.g.tok(q), k::DOT2 | k::DOT2EQ) {
+                    at = q + 1;
+                }
+            }
             let mut types = types;
             if unit && self.assigned_value != self.p {
                 let value = crate::attr::start_of(self.g, self.p);
@@ -10258,6 +10271,27 @@ impl<'g> Fx<'g> {
         {
             self.unify(t, want);
         }
+    }
+    /// The loop with the pattern at `pat` goes over a range of values of type `ty`, which cannot be counted: `e` says
+    /// that in other words.
+    #[cold]
+    fn no_steps(&mut self, ty: Ty, pat: u32, e: CompileError) -> ! {
+        let g = self.g;
+        let is_step = |t: &&usize| g.name(g.traits[**t].name) == "Step" && g.in_lib(g.traits[**t].module);
+        let Some(step) = (0..g.traits.len()).collect::<Vec<_>>().iter().find(is_step).copied() else {
+            e.raise()
+        };
+        let mut e = guard(|| self.unproved(step as u32, ty, pat)).err().unwrap_or(e);
+        let end = guard(|| g.skip_alts(pat)).unwrap_or(pat);
+        let is_closed = (end..self.p + 64)
+            .find(|q| matches!(g.tok(*q) & 63, k::LC | k::EOF) || matches!(g.tok(*q), k::DOT2 | k::DOT2EQ))
+            .is_some_and(|q| g.tok(q) == k::DOT2EQ);
+        let range = if is_closed { "RangeInclusive" } else { "Range" };
+        for of in ["Iterator", "IntoIterator"] {
+            let me = self.tn(ty);
+            e = e.note(format!("required for `std::ops::{range}<{me}>` to implement `{of}`"));
+        }
+        e.raise()
     }
     /// `fl`: a float will do too. Is it `f16`?
     fn need_num(&mut self, t: Ty, fl: bool) -> bool {
@@ -20503,6 +20537,11 @@ impl<'g> Fx<'g> {
         }
         if self.on() && self.t() != k::DOT2 && self.t() != k::DOT2EQ {
             self.range_out(from);
+            if close == 1 && self.t() == k::COMMA {
+                // Not `(a)`, but a tuple, which is an error: read it as that.
+                (self.p, close, self.nostruct) = (at - 1, 0, true);
+                a = self.binary(1, NONE, ND);
+            }
             for _ in 0..close {
                 self.want(k::RP, "`)`");
             }
@@ -20517,6 +20556,10 @@ impl<'g> Fx<'g> {
             self.b.locals[i as usize].flags |= MEM;
             self.put(Dst { p: mk(ADDR, i), off: 0 }, a);
         } else {
+            if matches!(self.cls(a.ty()), Cls::Agg | Cls::Fat) {
+                let e = CompileError::new(pat, "expected range");
+                self.no_steps(a.ty(), pat, e);
+            }
             let av = self.s(a);
             self.set(i, av);
         }
@@ -20533,7 +20576,9 @@ impl<'g> Fx<'g> {
             b
         };
         self.must(a.ty(), b.ty());
-        self.need_int_or_char(a.ty());
+        if let Err(e) = guard(|| self.need_int_or_char(a.ty())) {
+            self.no_steps(a.ty(), pat, e);
+        }
         let mut bv = if wide {
             let l = self.memlocal(a.ty());
             self.put(l, b);

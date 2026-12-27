@@ -200,7 +200,15 @@ pub fn explained(g: &G, unmet: &Unmet, tok: u32, derives: bool) -> Derived {
     }
     let name = with_names(g, &unmet.name, tok);
     let args: Vec<String> = unmet.args.iter().map(|arg| with_names(g, arg, tok)).collect();
+    let is_loop = g.name(of.name) == "IntoIterator" && g.in_lib(of.module);
     let label = match g.words_of(of) {
+        _ if is_loop && name.starts_with("RangeTo<") => {
+            "if you meant to iterate until a value, add a starting value".into()
+        }
+        _ if is_loop && name.starts_with("RangeToInclusive<") => {
+            "if you meant to iterate until a value (including it), add a starting value".into()
+        }
+        _ if is_loop => format!("`{name}` is not an iterator{}", how_to_iterate(&name)),
         _ if unmet.is_formatted && g.name(of.name) == "Display" => {
             let hint = if is_path(&name) {
                 "; call `.display()` on it"
@@ -220,7 +228,6 @@ pub fn explained(g: &G, unmet: &Unmet, tok: u32, derives: bool) -> Derived {
         }
     };
     // What cannot be iterated over is no iterator, and only that could be turned into one.
-    let is_loop = g.name(of.name) == "IntoIterator" && g.in_lib(of.module);
     let wanted = match g.name(of.name) {
         "Display" if g.in_lib(of.module) => "std::fmt::Display",
         _ if is_loop => "Iterator",
@@ -231,7 +238,12 @@ pub fn explained(g: &G, unmet: &Unmet, tok: u32, derives: bool) -> Derived {
     } else {
         crate::wording::listed(&args)
     };
-    let why = format!("the trait `{wanted}{listed}` is not implemented for `{name}`");
+    let what = if g.name(of.name) == "Step" && g.in_lib(of.module) {
+        "nightly-only, unstable trait"
+    } else {
+        "trait"
+    };
+    let why = format!("the {what} `{wanted}{listed}` is not implemented for `{name}`");
     let definition = definition(g, unmet).filter(|_| !derives);
     let is_param = unmet.name.starts_with(PARAM) && name.bytes().all(|c| c == b'_' || c.is_ascii_alphanumeric());
     if label.is_empty() && definition.is_none() {
@@ -274,6 +286,37 @@ fn definition(g: &G, unmet: &Unmet) -> Option<Labelled> {
 }
 
 /// The notes that belong to the trait.
+/// What makes an iterator of a type that is none.
+fn how_to_iterate(name: &str) -> &'static str {
+    if name == "&str" || name == "String" {
+        "; try calling `.chars()` or `.bytes()`"
+    } else if name.starts_with("&[") {
+        "; try calling `.iter()`"
+    } else if name.starts_with("Vec<") || name.starts_with('[') {
+        "; try calling `.into_iter()` or `.iter()`"
+    } else {
+        ""
+    }
+}
+
+/// What was meant perhaps by a number or by a range without its start.
+fn range_instead(name: &str) -> Option<String> {
+    let is_number = matches!(name, "{integer}" | "{float}" | "usize" | "isize")
+        || name.len() <= 4 && name.starts_with(['u', 'i', 'f']) && name[1..].bytes().all(|c| c.is_ascii_digit());
+    let ranges = if is_number {
+        "if you want to iterate between `start` until a value `end`, use the exclusive range syntax `start..end` or \
+         the inclusive range syntax `start..=end`"
+    } else if name.starts_with("RangeTo<") {
+        "`..end` is a `RangeTo`, which cannot be iterated on; you might have meant to have a bounded `Range`: `0..end`"
+    } else if name.starts_with("RangeToInclusive<") {
+        "`..=end` is a `RangeToInclusive`, which cannot be iterated on; you might have meant to have a bounded \
+         `RangeInclusive`: `0..=end`"
+    } else {
+        return None;
+    };
+    Some(ranges.into())
+}
+
 fn is_path(name: &str) -> bool {
     matches!(name, "Path" | "PathBuf")
 }
@@ -287,6 +330,12 @@ fn notes(g: &G, unmet: &Unmet, derives: bool) -> Vec<Remark> {
             Some(format!("add `#[derive(Debug)]` to `{name}` or manually `impl Debug for {name}`"))
         }
         "Sync" => lock_instead(name),
+        "IntoIterator" => range_instead(name),
+        "Step" => Some(
+            "`Range` only implements `Iterator` for select types in the standard library, particularly integers; to see \
+             the full list of types, see the documentation for the unstable `Step` trait"
+                .into(),
+        ),
         "Fn" | "FnMut" | "FnOnce" if of_call(&unmet.args) == "()" => {
             Some(format!("wrap the `{name}` in a closure with no arguments: `|| {{ /* code */ }}`"))
         }
