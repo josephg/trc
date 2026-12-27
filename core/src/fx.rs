@@ -102,8 +102,6 @@ mod ops;
 mod pat;
 #[path = "regions.rs"]
 pub mod regions;
-#[path = "short.rs"]
-pub mod short;
 #[path = "skel.rs"]
 mod skel;
 #[path = "slots.rs"]

@@ -343,11 +343,6 @@ impl Maker<'_, '_> {
             }
             return vec![];
         };
-        // `'static` alone outlives all; a type may not.
-        if !self.g.full && sig.n < 2 && self.g.fns[f as usize].np == 0 && self.fx.tl.clos == 0 && !self.asks_any_here()
-        {
-            return vec![];
-        }
         let s = match self.w.lives.take() {
             Some(s) => s,
             None => self.relations(&sig),
@@ -947,7 +942,12 @@ impl Maker<'_, '_> {
             return Some(a.l.to_vec());
         }
         let (x, y) = (self.g.opened(a.ty), self.g.opened(b.ty));
-        let same = mods(a.ty) == mods(b.ty) && (mods(a.ty) != 0 || self.kind_of(a.ty) == self.kind_of(b.ty));
+        // Of pointers the outer one: `&&()` where `&impl Deref` is said.
+        let same = match (mods(a.ty), mods(b.ty)) {
+            (0, 0) => self.kind_of(a.ty) == self.kind_of(b.ty),
+            (0, _) | (_, 0) => false,
+            _ => self.g.deref(a.ty).0 == self.g.deref(b.ty).0,
+        };
         if x.open || y.open || !same || x.n != y.n || x.parts.len() != y.parts.len() {
             return None;
         }

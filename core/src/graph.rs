@@ -246,8 +246,6 @@ pub struct Maker<'a, 'g> {
     parts: bool,
     /// Does a place ask for `'static`?
     pub asks: bool,
-    /// `short.rs` finds nothing.
-    pub short: bool,
     /// No event asks anything of a lifetime, see `Maker::asks_not`.
     pub quiet: bool,
     /// How many associated types are being looked up, one in another.
@@ -273,7 +271,6 @@ impl<'a, 'g> Maker<'a, 'g> {
             g,
             nodes,
             w,
-            short: false,
             quiet: false,
             parts: false,
             asks: false,
