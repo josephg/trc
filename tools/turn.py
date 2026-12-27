@@ -259,7 +259,9 @@ def timings():
 
 
 def drains():
-    """May no busy job start, because a timing has waited for long enough or is one of those in a row?"""
+    """May no busy job start, because a timing has waited for long enough or is one of those in a row? Never while there is a file target/no-drain: then a timing waits until the machine is free by itself."""
+    if os.path.exists(DIR + "/no-drain"):
+        return False
     began, ended = last()
     return any(in_row(at, began) or time.time() - max(at, ended) >= DRAIN and stops for at, stops in timings())
 
@@ -356,7 +358,7 @@ def holds_back(now):
     It writes so into its ticket, for others to go ahead of it."""
     global waits
     began, ended = last()
-    stopping = [at for at, stops in timings() if stops]
+    stopping = [] if os.path.exists(DIR + "/no-drain") else [at for at, stops in timings() if stops]
     late = EXPECTED > FILL and not get("FIRST") and stopping and max(min(stopping), ended) + DRAIN + FILL < now + EXPECTED
     if bool(late) != waits:
         waits = bool(late)
