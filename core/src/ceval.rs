@@ -82,11 +82,9 @@ struct Cv {
     within: Within,
     /// A bit for each byte that is not set; of a piece of a pointer the number of its first byte, plus 1.
     un: u8,
-    /// Nobody may write through it: it comes from a `&x` with an `x` in which no cell is.
+    /// Nobody may write through it: it comes from a `&x` with an `x` in which no cell is. `UNWRITABLE` says so.
     fixed: bool,
 }
-/// With `op::WADD`: the pointer that it makes is `Cv::fixed`.
-pub const FIXED: u16 = 1 << 15;
 impl Cv {
     #[inline(always)]
     fn number(v: i64) -> Cv {
@@ -2918,7 +2916,7 @@ impl Vm<'_> {
                             }
                             op::WADD if x.is_pointer() != y.is_pointer() && x.un | y.un == 0 => {
                                 let p = if x.is_pointer() { x } else { y };
-                                tmp[pc] = Cv { v: x.v.wrapping_add(y.v), fixed: p.fixed || i.x & FIXED != 0, ..p };
+                                tmp[pc] = Cv { v: x.v.wrapping_add(y.v), ..p };
                                 pc += 1;
                                 continue;
                             }
@@ -3141,6 +3139,7 @@ impl Vm<'_> {
                     let (p, n) = (num!(i.a), num!(i.b).v);
                     self.within(p, if g.pw == 4 { n as i32 as i64 } else { n }, g.layout(ty).size as i64);
                 }
+                op::NOP if i.x == UNWRITABLE => tmp[ri(i.a)].fixed = true,
                 op::LABEL | op::NOP | op::HIDE | op::INITP | op::MOVEP | op::VARP => {}
                 op::DSET => {
                     let l = if i.b == 0 {

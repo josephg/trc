@@ -21833,8 +21833,12 @@ impl<'g> Fx<'g> {
         };
         match v {
             S(p) if rk(p) != OBJ && has_none => {
-                self.u(p);
-                S(self.raw(op::WADD, crate::ceval::FIXED, t::USIZE, p, mk(IMM, 0)))
+                // A value of its own, as others may write through what `p` was made of.
+                let zero = self.imm(0);
+                let own = self.e2(op::WADD, t::USIZE, p, zero);
+                self.u(own);
+                self.raw(op::NOP, UNWRITABLE, t::USIZE, own, 0);
+                S(own)
             }
             _ => v,
         }
