@@ -393,7 +393,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
             }
             return;
         }
-        if n == "lint" || registered(g, g.tok(first)) {
+        if n == "lint" || registered(g, g.tok(first), "register_attribute_tool") {
             return g.needs(p, crate::mac::TOOL);
         }
         // `core::prelude::v1::derive`: as if it were there without the path.
@@ -1457,8 +1457,7 @@ pub fn lints(g: &G, p: u32, end: u32) {
                 g.name(t.payload()),
                 "clippy" | "rustc" | "rustdoc" | "miri" | "rustfmt" | "diagnostic" | "rust_analyzer"
             )
-            && !g.writes("register_tool")
-            && !g.writes("register_lint_tool")
+            && !registered(g, t, "register_lint_tool")
         {
             return refuse(g, end, q, format!("unknown tool name `{}` found in scoped lint", g.name(t.payload())));
         }
@@ -1632,13 +1631,14 @@ pub fn of_param(g: &G, mut q: u32) {
         q = end + 1;
     }
 }
-/// Does the crate name `tool` in a `register_tool` whose attributes it may have?
+/// Does the crate name `tool` in a `register_tool`, or in the attribute `one` that is for its attributes or its lints
+/// alone?
 #[cold]
-pub(crate) fn registered(g: &G, tool: u32) -> bool {
+pub(crate) fn registered(g: &G, tool: u32, one: &str) -> bool {
     let mut found = false;
-    if g.writes("register_tool") || g.writes("register_attribute_tool") {
+    if g.writes("register_tool") || g.writes(one) {
         crate::attrform::each_top(g, g.mac.top.load(Relaxed), u32::MAX, &mut |q, e| {
-            if matches!(g.name(g.tok(q).payload()), "register_tool" | "register_attribute_tool") {
+            if matches!(g.name(g.tok(q).payload()), n if n == "register_tool" || n == one) {
                 found |= (q + 2..e).any(|i| g.tok(i) == tool);
             }
         });
@@ -1791,27 +1791,29 @@ fn link(g: &G, p: u32, end: u32) {
 /// `$x:meta`.
 #[cold]
 pub fn each(g: &G, mut p: u32, end: u32, f: &mut dyn FnMut(u32, u32)) {
-    fn one(g: &G, mut p: u32, mut end: u32, f: &mut dyn FnMut(u32, u32)) {
-        loop {
-            let t = g.tok(p);
-            if t.kind() == k::NTO {
-                (p, end) = (p + 1, p + t.payload());
-            } else if t == kw(s::UNSAFE) {
-                (p, end) = (p + 2, p + 1 + g.tok(p + 1).payload());
-            } else {
-                break;
-            }
-        }
-        if g.tok(p) == tok(k::IDENT, s::CFG_ATTR) {
-            each_cfg_attr(g, p, |a, e| one(g, a, e, f));
-        } else if g.tok(p).kind() == k::IDENT {
-            f(p, end);
-        }
-    }
     while p < end && g.tok(p) == k::HASH {
         let e = p + 1 + g.tok(p + 1).payload();
-        one(g, p + 2, e, f);
+        each_within(g, p + 2, e, f);
         p = e + 1;
+    }
+}
+/// The same for what stands between the brackets of one attribute.
+#[cold]
+pub fn each_within(g: &G, mut p: u32, mut end: u32, f: &mut dyn FnMut(u32, u32)) {
+    loop {
+        let t = g.tok(p);
+        if t.kind() == k::NTO {
+            (p, end) = (p + 1, p + t.payload());
+        } else if t == kw(s::UNSAFE) {
+            (p, end) = (p + 2, p + 1 + g.tok(p + 1).payload());
+        } else {
+            break;
+        }
+    }
+    if g.tok(p) == tok(k::IDENT, s::CFG_ATTR) {
+        each_cfg_attr(g, p, |a, e| each_within(g, a, e, f));
+    } else if g.tok(p).kind() == k::IDENT {
+        f(p, end);
     }
 }
 /// Does a macro give the name for the linker in the attributes at `p..end`? Only who can call it may read the item.

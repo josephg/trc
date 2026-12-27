@@ -1280,7 +1280,15 @@ impl Maker<'_, '_> {
         }
         let (own, parts) = self.segments(of);
         let args = self.g.hidden_args(me, args);
-        let r = self.put_in(s, &p, own.get(at..)?, &parts, &args)?;
+        let mut r = self.put_in(s, &p, own.get(at..)?, &parts, &args)?;
+        // Those that a pointer to a fn in it binds are no lifetimes of the whole.
+        if let Some(is) = self.known_as(t, &args).filter(|t| self.about(*t) & MARKED != 0) {
+            let mut bound = vec![];
+            self.g.bound_slots(is, &mut 0, &mut bound);
+            for b in bound {
+                r.get_mut(b.0 as usize).into_iter().for_each(|x| *x = BOUND);
+            }
+        }
         if r.contains(&UNKNOWN) {
             s.lose([of.ty, t]);
         }

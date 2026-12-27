@@ -2534,7 +2534,15 @@ impl Inl {
         Some((m, if l == Ty::NONE { g.intern_tuple(&[]) } else { l }))
     }
     /// The call at `n`; its result, which has an offset only if it is an address.
-    fn call(&mut self, b: &Ir, w: &Walk, n: usize, ty: Ty, depth: u32, told: Option<At>) -> ((Ref, u32), (Ref, u32)) {
+    fn call(
+        &mut self,
+        b: &Ir,
+        w: &Walk,
+        n: usize,
+        ty: Ty,
+        depth: u32,
+        mut told: Option<At>,
+    ) -> ((Ref, u32), (Ref, u32)) {
         let g = self.g;
         let i = b.insts[n];
         let x = i.b as usize;
@@ -2576,6 +2584,9 @@ impl Inl {
                             Some((CallableBits::closure(c), a))
                         }
                         Tk::FnDef(f, a) => {
+                            if let (Some(at), true, &[_, _, by]) = (&mut told, g.fns[f].track, g.tuple_of(all)) {
+                                at.tok = g.place_of_method(me, CallBy::of_tag(by).unwrap());
+                            }
                             skip = Some(NONE);
                             self.target(f.into(), a)
                         }
