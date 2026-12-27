@@ -35,9 +35,9 @@ pub(super) fn is_own(x: u32) -> bool {
 
 impl Fx<'_> {
     /// Does some bound of the fn `f` bind lifetimes, or does a trait in it?
-    pub(super) fn asks_any(&mut self, f: u32) -> bool {
+    pub(super) fn asks_any(&mut self, f: FnId) -> bool {
         let g = self.g;
-        let fun = &g.fns[f as usize];
+        let fun = &g.fns[f];
         if fun.nb == 0 {
             return false;
         }
@@ -87,14 +87,14 @@ impl Maker<'_, '_> {
         &mut self,
         s: &mut Lives,
         here: &Sig,
-        f: u32,
+        f: FnId,
         sig: &Sig,
         own: &[u32],
         parts: &[&[u32]],
         args: &[Ty],
         tk: u32,
     ) {
-        let fun = &self.g.fns[f as usize];
+        let fun = &self.g.fns[f];
         let bounds = self.g.bounds.slice(fun.b0 as usize, fun.nb as usize);
         let asks = all_asks(&sig.asks, &sig.whole);
         if self.asks_any(f) || !s.clos.is_empty() && s.alone {
@@ -333,7 +333,7 @@ impl Maker<'_, '_> {
             s.narrow.push((Some(FNONCE), tk));
         }
     }
-    pub(super) fn asks_any(&mut self, f: u32) -> bool {
+    pub(super) fn asks_any(&mut self, f: FnId) -> bool {
         self.fx.asks_any(f)
     }
     /// Is such a fn called in this body, or one made a pointer?
@@ -341,7 +341,7 @@ impl Maker<'_, '_> {
         !self.fx.tl.pointed.is_empty()
             || (0..self.fx.tl.calls.len()).any(|i| {
                 let (f, gv) = (self.fx.tl.calls[i].f, self.fx.tl.calls[i].gv);
-                f != NONE && (self.asks_any(f) || self.fx.takes_fn(f, gv))
+                f.is_some_and(|f| self.asks_any(f) || self.fx.takes_fn(f, gv))
             })
     }
     /// The errors.

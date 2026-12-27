@@ -89,7 +89,7 @@ struct From<'a> {
 pub struct Flat {
     b: Body,
     map: Vec<Ref>,
-    stack: Vec<u32>,
+    stack: Vec<CallableBits>,
     took: u32,
     track: bool,
     lib: u8,
@@ -283,7 +283,7 @@ impl Flat {
                         (c.0, f.ty(g, c.1))
                     });
                     if k.extra[x] & (CCALL | SIMDC) == 0 && !unread && self.b.insts.len() < FULL {
-                        let (c, t) = gc.unwrap_or((i.a, t::UNIT));
+                        let (c, t) = gc.unwrap_or((FnId::at(i.a).into(), t::UNIT));
                         let two = n + 1 < k.insts.len() && k.insts[n + 1].op == op::RET2;
                         let was = self.b.notes.lines.last().map(|l| (l.spot, l.into));
                         let r = self.call(inl, f, i, c, t, told, depth);
@@ -373,18 +373,19 @@ impl Flat {
         inl: &mut Inl,
         f: &From,
         i: &Inst,
-        c: u32,
+        c: CallableBits,
         t: Ty,
         told: Option<At>,
         depth: u8,
     ) -> Option<(Ref, Ref)> {
         let g = inl.g;
-        if c < NBF
-            || c & CLOF != 0
+        if c < NBF.into()
+            || c.is_closure()
             || self.stack.len() > DEEP
             || self.stack.contains(&c)
-            || g.fns[c as usize].of_trait().is_some()
-            || !g.in_lib(g.fns[c as usize].module)
+            || !c
+                .as_fn()
+                .is_some_and(|f| g.fns[f].of_trait().is_none() && g.in_lib(g.fns[f].module))
         {
             return None;
         }
@@ -394,7 +395,7 @@ impl Flat {
         // As `Inl::callee1` does it. The body for arguments without a size is right for others, too.
         let wide = l.iter().any(|t| may(*t)) || k.open.iter().any(|t| may(g.subst(*t, l)));
         if wide {
-            k = inl.with(|g, fx| crate::instances::wide_ir(g, c, false, fx))?;
+            k = inl.with(|g, fx| crate::instances::wide_ir(g, c.expect_fn(), false, fx))?;
             if !k.open.is_empty() {
                 return None;
             }
@@ -447,7 +448,7 @@ impl Flat {
         // It ends in the line where it began.
         let into = if g.lines && !g.unseen_fn(c, t) {
             let x = self.b.notes.lines.last().copied().unwrap_or_default();
-            self.b.notes.into.push(Into { up: x.into, spot: x.spot, f: c, ty: t });
+            self.b.notes.into.push(Into { up: x.into, spot: x.spot, f: c.bits(), ty: t });
             let n = self.b.notes.into.len() as u32;
             note(&mut self.b.notes.lines, self.b.insts.len(), x.spot, n);
             n
@@ -661,23 +662,18 @@ impl Flat {
 impl Inl {
     /// Body `k` of fn or closure `f` with its small callees in it, if there are any. `wide`: it is the one for
     /// arguments without a size.
-    pub fn flat(&mut self, f: u32, k: &'static Kept, wide: bool) -> Option<&'static Kept> {
+    pub fn flat(&mut self, f: CallableBits, k: &'static Kept, wide: bool) -> Option<&'static Kept> {
         let g = self.g;
         if !self.flats {
             return None;
         }
-        let own = if f & CLOF != 0 {
-            g.clos[(f & !CLOF) as usize].own
-        } else {
-            f
-        };
-        if own == NOWN || !g.in_lib(g.fns[own as usize].module) {
+        if !g.fn_of(f.into()).is_some_and(|f| g.in_lib(g.fns[f].module)) {
             return None;
         }
-        let slot = g.done[0].slot(f, if wide { NONE - 1 } else { NONE });
+        let slot = g.done[0].slot(f.into(), if wide { NONE - 1 } else { NONE });
         match slot.now() {
             Finished::NotYet => {
-                let p = g.old_flat(f, wide).unwrap_or_else(|| self.flatten(f, k, wide));
+                let p = g.old_flat(f.into(), wide).unwrap_or_else(|| self.flatten(f.into(), k, wide));
                 slot.put(p.map_or(Finished::Never, Finished::There));
                 p
             }
@@ -686,7 +682,7 @@ impl Inl {
         }
     }
     #[inline(never)]
-    fn flatten(&mut self, f: u32, k: &'static Kept, wide: bool) -> Option<&'static Kept> {
+    fn flatten(&mut self, f: CallableBits, k: &'static Kept, wide: bool) -> Option<&'static Kept> {
         let g = self.g;
         if k.stops
             || k.stop != 0
@@ -703,7 +699,7 @@ impl Inl {
         s.stack.clear();
         s.stack.push(f);
         (s.took, s.track, s.lib, s.own) = (0, k.track, k.lib, k.lib);
-        s.rlx = wide.then(|| self.relaxed(f));
+        s.rlx = wide.then(|| self.relaxed(f.expect_fn()));
         s.b.locals.extend(
             k.locals
                 .iter()

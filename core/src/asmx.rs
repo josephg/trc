@@ -32,7 +32,7 @@ struct Op {
 /// the labels are.
 #[derive(Clone)]
 pub struct Entries {
-    first: u32,
+    first: FnId,
     at: std::sync::Arc<std::collections::HashMap<String, u32>>,
 }
 /// What `options` may say.
@@ -79,7 +79,7 @@ impl Fx<'_> {
         if !naked {
             self.risky("use of inline assembly", tk);
         } else if !global
-            && (self.cur == u32::MAX || g.own(tk) && !g.nakeds.lock().unwrap().contains(&g.fns[self.cur as usize].body))
+            && (self.cur.is_none() || g.own(tk) && !g.nakeds.lock().unwrap().contains(&g.fns[self.cur.unwrap()].body))
         {
             fail(tk, "the `naked_asm!` macro can only be used in functions marked with `#[unsafe(naked)]`");
         }
@@ -385,7 +385,7 @@ impl Fx<'_> {
                     let v = self.expr(NONE, ND);
                     if let Lt::FnDef(f, _) = self.lk_any(v.ty()) {
                         // rustc writes the name into the assembly, where a linker does not find it then.
-                        let x = &g.fns[f as usize];
+                        let x = &g.fns[f];
                         let n = match g.meant(f).filter(|_| x.body == 0) {
                             Some(own) => g.export_name(own),
                             None => g.link_name(x),
@@ -786,10 +786,11 @@ impl Fx<'_> {
         })
     }
     /// The first of the fns that stand for the same `global_asm!` as this one.
-    fn asm_first(&self) -> u32 {
+    fn asm_first(&self) -> FnId {
         let fns = &self.g.fns;
-        let body = fns[self.cur as usize].body;
-        (0..self.cur).find(|f| fns[*f as usize].body == body).unwrap_or(self.cur)
+        let body = fns[self.cur.unwrap()].body;
+        let cur = self.cur.unwrap();
+        FnId::at(0).run(cur.bits()).find(|f| fns[*f].body == body).unwrap_or(cur)
     }
     /// The body of a fn that stands for a name in the `global_asm!` at `tk`, if that is known already and another fn
     /// has its code: a jump into that. A text can have hundreds of names and megabytes.
@@ -797,10 +798,10 @@ impl Fx<'_> {
     fn asm_entry(&mut self, tk: u32) -> Option<E> {
         let g = self.g;
         let entries = g.entries.lock().unwrap().get(&tk).cloned()?;
-        if entries.first == self.cur {
+        if Some(entries.first) == self.cur {
             return None;
         }
-        let at = *entries.at.get(g.export_name(self.cur))?;
+        let at = *entries.at.get(g.export_name(self.cur.unwrap()))?;
         self.p = tk + 1;
         self.p += self.t().payload() + 1;
         self.b.lib |= crate::pre::NAKED;
@@ -862,7 +863,7 @@ impl Fx<'_> {
             else {
                 continue;
             };
-            let name = format!("{mac}{}", g.link_name(&g.fns[f as usize]));
+            let name = format!("{mac}{}", g.link_name(&g.fns[f]));
             o.used = true;
             text = text
                 .lines()
@@ -876,12 +877,12 @@ impl Fx<'_> {
                 .collect::<Vec<_>>()
                 .join("\n");
         }
-        if !g.exports.lock().unwrap().iter().any(|x| x.0 == self.cur) {
+        if !g.exports.lock().unwrap().iter().any(|x| x.0.as_fn() == self.cur) {
             return text;
         }
         // Of several names it is that of the first fn, which has the code for all: see `asm_entry`.
         let shared = ops.is_empty() && g.target.arch == Arch::X64;
-        let named = if shared { self.asm_first() } else { self.cur };
+        let named = if shared { self.asm_first() } else { self.cur.unwrap() };
         crate::asm::entered(g.target, &text, &format!("{mac}{}", g.export_name(named)))
     }
     /// The token behind the attributes at the cursor, which can only be `cfg`.

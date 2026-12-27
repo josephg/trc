@@ -126,7 +126,7 @@ fn no_method(g: &G, name: &str, of: &str) -> Option<String> {
         return Some("field, not a method".into());
     }
     let is_own = |f: &Func| !f.has_self && g.name(f.name) == name && g.adt(f.self_ty).is_some_and(|a| a.tok == adt.tok);
-    let is_function = (g.base.fns as usize..g.fns.len()).any(|i| is_own(&g.fns[i]));
+    let is_function = g.own_fns().any(|i| is_own(&g.fns[i]));
     is_function.then(|| "this is an associated function, not a method".into())
 }
 
@@ -194,7 +194,7 @@ fn constant_around(g: &G, tok: u32) -> Option<String> {
         .filter(|c| c.tok != 0 && c.tok < tok)
         .max_by_key(|c| c.tok)?;
     let within = (around.tok..tok).all(|q| g.tok(q) != k::SEMI || in_braces(g, around.tok, q));
-    let in_fn = (g.base.fns as usize..g.fns.len()).any(|i| (around.tok + 1..tok).contains(&g.fns[i].sig));
+    let in_fn = g.own_fns().any(|i| (around.tok + 1..tok).contains(&g.fns[i].sig));
     if !within || in_fn || !around.home.is_own() || around.self_ty != NONE {
         return None;
     }
