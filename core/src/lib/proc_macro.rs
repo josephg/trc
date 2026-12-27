@@ -721,7 +721,7 @@ fn parts(t: &[u32], s: &[u32], o: &mut Vec<Part>) {
             || is(w, '#') && n & 31 == (W_OPEN | 2 << 3)
             || !punct(w) && (is(n, ',') || is(n, ';') || dot(i))
             || dot(i - 1) && !punct(n)
-            || free(w) && is(n, '!')
+            || free(w) && is(n, '!') && !(n & 7 == W_JOINT && t.get(i + 1).is_some_and(|w| is(*w, '=')))
             || paren && (free(w) || w & 7 == W_IDENT && matches!(&*text(x), "fn" | "Self" | "pub"));
         if !tight {
             o.push(Part::Space(0));
