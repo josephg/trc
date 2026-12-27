@@ -4028,11 +4028,7 @@ impl Fx<'_> {
             x => self.heard(x)?,
         };
         if let Some(x) = known {
-            return x
-                .im
-                .checked_sub(1)
-                .filter(|i| *i < g.timpls.len() as u32)
-                .map(|i| (i, g.tuple_of(x.iargs).to_vec()));
+            return Some((x.im, g.tuple_of(x.iargs).to_vec()));
         }
         // One may ask for what only the bounds here say, as `T: Eq`; and what an `impl Trait` gives is known only here.
         if self.fuel == 0 {

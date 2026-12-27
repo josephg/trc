@@ -15749,11 +15749,8 @@ impl<'g> Fx<'g> {
             return None;
         }
         let s = g.select(fun.home.expect_trait(), x, 0)?;
-        if s.im == VIRT {
-            return None;
-        }
         let m = g.iitems
-            [(g.timpls[s.im as usize - 1].items + f as u32 - g.traits[fun.home.expect_trait() as usize].f0) as usize];
+            [(g.timpls[s.im as usize].items + f as u32 - g.traits[fun.home.expect_trait() as usize].f0) as usize];
         (m != 0 && g.fns[di(m)].np == 0).then_some(di(m))
     }
     /// What inherent impls of core on type `ty`, which is not nominal, are entered under, if one has `name`.

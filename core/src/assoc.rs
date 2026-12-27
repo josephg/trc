@@ -109,7 +109,7 @@ impl G {
             return Some(p);
         }
         if v == 0 {
-            self.no_type(it, &self.timpls[s.im as usize - 1])
+            self.no_type(it, &self.timpls[s.im as usize])
         }
         let level = Nest::on(&DEPTH);
         let Tk::Tuple(a, n) = self.tys[iargs as usize] else {
@@ -667,12 +667,12 @@ impl G {
             }
         }
         let a = within;
-        let mut r = Sel { tr, args: a, im: 0, iargs: 0 };
+        let mut chosen: Option<Chosen> = None;
         for h in [self.head(self.trargs(tr, &a)[0]), ANY] {
             let mut l = self.impls_for(tr, h, || Some(self.second(tr, a)));
             while let Some((c, im)) = l.next(self) {
                 let mut b = vec![NONE; im.np as usize];
-                if c == r.im || !self.matr(im.args, a, &mut b, im.rlx) {
+                if chosen.is_some_and(|x| x.im == c - 1) || !self.matr(im.args, a, &mut b, im.rlx) {
                     continue;
                 }
                 let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
@@ -685,18 +685,16 @@ impl G {
                 {
                     continue;
                 }
-                if r.im != 0 {
+                if chosen.is_some() {
                     return None;
                 }
-                (r.im, r.iargs) = (c, self.intern_tuple(&b));
+                chosen = Some(Chosen { im: c - 1, iargs: self.intern_tuple(&b), args: a });
             }
         }
-        if r.im == 0 {
-            return None;
-        }
+        let r = chosen?;
         let k = self.iitem(mkdef(d::ATYPE, it), tr);
         let (v, iargs) = self.slot(&r, k);
-        (v != 0 && !self.is_default(&self.timpls[r.im as usize - 1], k)).then(|| {
+        (v != 0 && !self.is_default(&self.timpls[r.im as usize], k)).then(|| {
             self.subst(v - 1, &[self.tuple_of(iargs), if own == t::UNIT { &[] } else { self.tuple_of(own) }].concat())
         })
     }
