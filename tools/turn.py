@@ -79,6 +79,14 @@ def pause(seconds):
         die(got.si_signo)
 
 
+def folder():
+    """Where it was started, by the name that the caller has for it. Asked once: CMD may remove it."""
+    try:
+        return get("PWD") if get("PWD") and os.path.realpath(get("PWD")) == os.getcwd() else os.getcwd()
+    except FileNotFoundError:
+        return get("PWD", "?")
+
+
 def lock(name, how):
     """The lock, open, or None if it is taken. CMD does not get it."""
     f = os.open(f"{DIR}/{name}", os.O_RDWR | os.O_CREAT, 0o664)
@@ -180,8 +188,7 @@ def start_quiet(held):
 
 def log(code=""):
     """A line in target/queue.log when CMD starts, and the same with the time and the exit code when it ends (`killed` if this program was told to end; no second line after kill -9)."""
-    folder = get("PWD") if get("PWD") and os.path.realpath(get("PWD")) == os.getcwd() else os.getcwd()
-    parts = [os.path.basename(TICKET), KIND, START, int(time.time()) if code != "" else "", code, get("TURN_NAME"), folder, " ".join(CMD)[:2000]]
+    parts = [os.path.basename(TICKET), KIND, START, int(time.time()) if code != "" else "", code, get("TURN_NAME"), FOLDER, " ".join(CMD)[:2000]]
     try:
         with open(DIR + "/queue.log", "ab", 0) as f:
             f.write(os.fsencode("\t".join(" ".join(str(p).replace("\t", " ").split("\n")) for p in parts) + "\n"))
@@ -325,6 +332,7 @@ if not CMD:
 signal.pthread_sigmask(signal.SIG_BLOCK, [*SIGNALS, signal.SIGCHLD])
 signal.signal(signal.SIGCHLD, signal.SIG_DFL)
 os.makedirs(DIR + "/timings", exist_ok=True)
+FOLDER = folder()
 TICKET = LINE + "/" + ("z" if get("LATER") else "") + (("00" if get("FIRST") else "") + ("0" if is_build(CMD) else "") if KIND == "busy" else "") + f"{time.time_ns()}.{os.getpid()}"
 open(TICKET, "w").close()
 while not (start_busy if KIND == "busy" else start_quiet)(held := []):
@@ -343,7 +351,10 @@ number = status & 127
 # After a signal it ends by that, as if it had not caught it; after INT only if CMD did.
 killed = got and (got != signal.SIGINT or number == got or status >> 8 == 130)
 if KIND == "quiet":
-    note(last()[0], int(time.time()))
+    try:
+        note(last()[0], int(time.time()))
+    except OSError:  # a full disk must not change the exit code; then it is as after kill -9
+        pass
 log("killed" if killed else 128 + number if number else status >> 8)
 if killed:
     die(got)
