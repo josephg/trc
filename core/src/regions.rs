@@ -2975,12 +2975,18 @@ impl Maker<'_, '_> {
             s.lose([a.ty, b.ty]);
             return;
         }
-        // An object behind a `&mut` is coerced to one that lives shorter, also in a `Pin`; and so is a struct that ends
-        // in one, as `Archive<dyn Read + 'a>`.
+        // An object behind a pointer is coerced to one that lives shorter, also in what coerces as the pointer in it
+        // does, as a `Pin` or a `Cell`; and so is a struct that ends in one, as `Archive<dyn Read + 'a>`.
         let (mut at, mut t) = (0, b.ty);
-        while self.is_pin(t) {
+        while let Some(holds) = self.coerces_by_first(t) {
             let o = self.g.opened(t);
             (at, t) = (at + o.n as usize, o.parts[0]);
+            if !holds {
+                if let Some(x) = self.object_at(t).and_then(|i| l.get_mut(at + i)) {
+                    *x = var;
+                }
+                break;
+            }
         }
         if mods(t) != 0 {
             let to = self.g.deref(t).1;
@@ -3337,6 +3343,27 @@ impl Maker<'_, '_> {
         let t = to.ok()?;
         (t != NONE && t & LOCAL == 0 && (mods(t) != 0 || !matches!(self.g.tys[t as usize], Tk::Proj(x, _) if x == it)))
             .then_some(t)
+    }
+    /// Is `t` a struct with an impl of `CoerceUnsized`? All that have one coerce by their first type: true if that is
+    /// the pointer, held by value as in a `Cell`, and false if it is what they point to, as in an `Rc`.
+    fn coerces_by_first(&self, t: Ty) -> Option<bool> {
+        let g = self.g;
+        let coerces = |t: Ty| match if mods(t) == 0 { g.tys[t as usize] } else { Tk::Prim } {
+            Tk::App(d, ..) if g.adts[d as usize].repr & crate::attr::COERCE != 0 => Some(&g.adts[d as usize]),
+            _ => None,
+        };
+        let mut a = coerces(t).filter(|_| !g.opened(t).parts.is_empty())?;
+        loop {
+            let fields = g.fields.slice(a.fields as usize, a.nfields as usize);
+            if fields.iter().any(|f| f.ty == t::PARAM0) {
+                return Some(true);
+            }
+            let within = |f: &Field| coerces(f.ty).filter(|_| g.opened(f.ty).parts.first() == Some(&t::PARAM0));
+            match fields.iter().find_map(within) {
+                Some(x) => a = x,
+                None => return Some(false),
+            }
+        }
     }
     fn is_pin(&self, t: Ty) -> bool {
         self.kind_of(t).is_some_and(|a| a != 0 && a == self.g.lang[La::PIN as usize])
