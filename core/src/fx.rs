@@ -8516,9 +8516,6 @@ impl<'g> Fx<'g> {
                 let saying = std::mem::take(&mut self.trees.on);
                 let t = self.carg(of, l.len());
                 self.trees.on = saying;
-                if saying {
-                    self.trees.nodes.push(said::Node::Nothing);
-                }
                 self.record_constant(before);
                 l.push(t);
             } else {
@@ -23479,6 +23476,7 @@ impl<'g> Fx<'g> {
                                     );
                                 }
                                 self.cargs = true;
+                                self.trees.constant = true;
                             }
                             let r = x.1;
                             if self.trees.on && self.trees.params {

@@ -76,10 +76,12 @@ struct Scope<'a> {
     around: Option<&'a Scope<'a>>,
     /// One that is left out is bound by the type itself.
     binds: bool,
+    /// Of an alias with an `impl Trait`: that may have any lifetime of the alias, and without one none.
+    of_alias: bool,
 }
 impl Scope<'_> {
     fn of(lifes: Vec<Region>) -> Self {
-        Scope { lifes, types: vec![], around: None, binds: false }
+        Scope { lifes, types: vec![], around: None, binds: false, of_alias: false }
     }
 }
 /// What a signature is laid out with.
@@ -343,6 +345,7 @@ impl Fx<'_> {
             Of::Parts => {
                 let o = self.opened(t);
                 if o.open {
+                    eprintln!("BOTH while reading: `{}` is open", self.tn(t));
                     return Err("parts of an open type");
                 }
                 if let ([x, y], true, [tree]) = (&lifes[..], mods(t) != 0, &types[..]) {
@@ -353,6 +356,7 @@ impl Fx<'_> {
                     return self.lay(to, tree, scope, y, w, out);
                 }
                 if lifes.len() != o.n as usize {
+                    eprintln!("BOTH while reading: `{}` has {} of {} lifetimes", self.tn(t), lifes.len(), o.n);
                     return Err("number of lifetimes");
                 }
                 let mut within = STATIC;
@@ -365,6 +369,7 @@ impl Fx<'_> {
                     }
                 }
                 if types.len() > o.parts.len() {
+                    eprintln!("BOTH while reading: `{}` has {} of {} parts", self.tn(t), types.len(), o.parts.len());
                     return Err("number of types");
                 }
                 for (i, t) in o.parts.iter().enumerate() {
@@ -388,7 +393,14 @@ impl Fx<'_> {
                 let lifes = alias.1.iter().zip(given);
                 let lifes = lifes.map(|(name, is)| Region { life: Life::Named(*name), is }).collect();
                 let types = types.into_iter().map(|x| (x, scope)).collect();
-                self.lay(t, &alias.0, &Scope { lifes, types, around: None, binds: false }, STATIC, w, out)
+                self.lay(
+                    t,
+                    &alias.0,
+                    &Scope { lifes, types, around: None, binds: false, of_alias: true },
+                    STATIC,
+                    w,
+                    out,
+                )
             }
             Of::This => match w.this.clone() {
                 Some((header, lifes)) => self.lay(t, &header.this, &Scope::of(lifes), STATIC, w, out),
@@ -407,6 +419,7 @@ impl Fx<'_> {
                     types: vec![],
                     around: Some(scope),
                     binds: true,
+                    of_alias: false,
                 };
                 let l = g.tuple_of(e).to_vec();
                 for (t, tree) in l.iter().zip(&types) {
@@ -418,7 +431,11 @@ impl Fx<'_> {
             Of::Object => self.lay_object(t, tree, scope, object, w, out),
             // What it captures is asked for where the fn is called.
             Of::Hidden => {
+                let from = out.l.len();
                 self.unknown(t, &mut out.l, &mut out.tys);
+                if scope.of_alias && scope.lifes.is_empty() {
+                    out.l[from..].iter_mut().filter(|x| **x == UNKNOWN).for_each(|x| *x = STATIC);
+                }
                 Ok(())
             }
         }
@@ -453,7 +470,7 @@ impl Fx<'_> {
         // What the trait is given is one type: a tuple if there are several, and of `Fn(A) -> B` that of `(A,)` and
         // `B`.
         let one = o.parts.first().copied().unwrap_or(t::UNIT);
-        let inner = Scope { lifes: vec![], types: vec![], around: Some(scope), binds: calls };
+        let inner = Scope { lifes: vec![], types: vec![], around: Some(scope), binds: calls, of_alias: false };
         for x in lifes {
             let r = self.region_of(x, &inner, w);
             out.l.push(r);

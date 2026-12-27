@@ -60,6 +60,8 @@ pub struct Writer {
     pub params: bool,
     /// Only the trees are read: the types are known.
     pub alone: bool,
+    /// What was read is a constant, which has no node.
+    pub constant: bool,
     pub nodes: Vec<Node>,
     /// Does the type that is read have a node that says something? And what it is.
     lively: bool,
@@ -105,6 +107,11 @@ impl Fx<'_> {
         let (was, of) = (std::mem::take(&mut self.trees.lively), self.trees.of.take());
         let r = f(self);
         let w = &mut self.trees;
+        if std::mem::take(&mut w.constant) {
+            w.nodes.truncate(at);
+            (w.lively, w.of) = (was, of);
+            return r;
+        }
         if w.lively {
             let nodes = (w.nodes.len() - at) as u32;
             w.nodes[at] = Node::Type { of: w.of.take().unwrap_or(Of::Parts), nodes };

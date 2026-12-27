@@ -46,6 +46,13 @@ impl Fx<'_> {
             self.trees.is(said::Of::Hidden);
             if self.trees.alone {
                 self.p = self.g.skip_ty(start);
+                // `impl A + use<'a, T> + B`
+                while self.t() == kw(s::USE) {
+                    self.p = self.g.skip_angles(self.p + 1);
+                    if self.eat(k::PLUS) && self.t() != kw(s::USE) {
+                        self.p = self.g.skip_ty(self.p);
+                    }
+                }
                 return t::UNIT;
             }
         }
