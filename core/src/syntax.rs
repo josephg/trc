@@ -1354,11 +1354,13 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             return q + 1;
         }
         if self.t(q) & 63 != k::LC {
-            if matches!(around, Around::Trait | Around::Extern) {
+            let e = if matches!(around, Around::Trait | Around::Extern) {
                 ends.push("`;`");
-            }
-            let e = follow::missing(self.g, q, ended, &ends);
-            if self.t(q) & 63 == k::RC {
+                self.no_semicolon(q, ended, &ends)
+            } else {
+                follow::missing(self.g, q, ended, &ends)
+            };
+            if self.t(q) & 63 == k::RC && e.tok == q {
                 e.beside(name, Extent::Token, "while parsing this `fn`").raise();
             }
             e.raise();

@@ -2254,7 +2254,7 @@ impl Fx<'_> {
                 s.p = pats[i];
                 let (b0, k0) = (s.pends(), s.pn.len());
                 s.pat1(E::new(ptys[i], vals[i]), 0, 0);
-                s.irrefutable(ptys[i], k0, pats[i], exh::PARAM);
+                s.irrefutable(ptys[i], k0, pats[i], exh::CLOSURE);
                 s.matched(b0);
                 if s.tl_on && free {
                     let at = if s.t() == k::COLON { s.p + 1 } else { trail::ALONE };

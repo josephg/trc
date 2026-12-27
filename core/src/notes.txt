@@ -724,8 +724,6 @@ reference to field of packed struct is unaligned|note: creating a misaligned ref
 reference to field of packed struct is unaligned|help: copy the field contents to a local variable, or replace the reference with a raw pointer and use `read_unaligned`/`write_unaligned` (loads and stores via `*p` must be properly aligned even when using raw pointers)
 referencing function parameters is not allowed in naked functions|help: follow the calling convention in asm block to use parameters
 refutable pattern in assignment|note: for more information, visit https://doc.rust-lang.org/book/ch19-02-refutability.html
-refutable pattern in local binding|note: `let` bindings require an "irrefutable pattern", like a `struct` or an `enum` with only one variant
-refutable pattern in local binding|note: for more information, visit https://doc.rust-lang.org/book/ch19-02-refutability.html
 register class `*` can only be used as a clobber in stable|note: see issue #133416 <https://github.com/rust-lang/rust/issues/133416> for more information
 register class `*` can only be used as a clobber in stable|help: add `#![feature(asm_experimental_reg)]` to the crate attributes to enable
 register class `*` can only be used as a clobber in stable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date

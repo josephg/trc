@@ -17,6 +17,8 @@ pub use asmx::Entries;
 pub mod alike;
 #[path = "assign.rs"]
 mod assign;
+#[path = "casts.rs"]
+mod casts;
 #[path = "clo.rs"]
 mod clo;
 #[path = "coro.rs"]
@@ -10982,45 +10984,10 @@ impl<'g> Fx<'g> {
             .rev()
             .find(|q| g.tok(*q) == kw(s::AS) || matches!(g.tok(*q) & 63, k::SEMI | k::LC | k::RC | k::EOF));
         match found {
-            Some(q) if g.tok(q) == kw(s::AS) => crate::attr::start_of(g, q),
+            Some(q) if g.tok(q) == kw(s::AS) => self.cast_operand(crate::attr::start_of(g, q), q),
             _ => self.p - 1,
         }
     }
-    #[cold]
-    fn wrong_cast(&self, from: Ty, to: Ty, tk: u32) -> ! {
-        // What `as` can make something else of, or can make of something.
-        let may = |t: Ty| match self.lk_any(t) {
-            _ if self.der(t).0 != 0 => self.der(t).0 > MUTREF,
-            _ if is_int(t) || is_float(t) || t == t::BOOL || t == t::CHAR => true,
-            Lt::IntVar | Lt::FloatVar | Lt::FnPtr(..) | Lt::FnDef(..) => true,
-            _ => false,
-        };
-        let from = self.sh(from);
-        let to = self.sh(to);
-        let to_number = is_int(to) || is_float(to);
-        let valid = if self.der(from).0 == REF || self.der(from).0 == MUTREF {
-            to_number || self.der(to).0 > MUTREF
-        } else {
-            may(to) && (may(from) || self.is_cenum(from))
-        };
-        // By then a number without a type has the usual one.
-        let name = |ty: Ty| self.tn(ty).replace("{integer}", "i32").replace("{float}", "f64");
-        let (a, b) = (name(from), name(to));
-        let g = self.g;
-        let drops =
-            |a: &Adt| a.is_enum() && (0..g.timpls.len()).any(|i| (g.timpls[i].tr, g.timpls[i].args) == (DROP, a.ty));
-        fail(
-            tk,
-            if is_int(to) && g.adt(from).is_some_and(drops) {
-                format!("cannot cast enum `{a}` into integer `{b}` because it implements `Drop`")
-            } else if valid {
-                format!("casting `{a}` as `{b}` is invalid")
-            } else {
-                format!("non-primitive cast: `{a}` as `{b}`")
-            },
-        )
-    }
-
     // ------------------------------------------------------------ expressions
     fn mark(&self) -> Mark {
         Mark {

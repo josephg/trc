@@ -428,6 +428,8 @@ fn tell_all(g: &G, errs: &[CompileError], declared: &[CompileError]) -> Result<(
     let syntax = |first| mac::syntax::first(g).filter(|s| goes_first(g, first, s));
     if let Some(syntax) = first.filter(|_| !g.lenient.on).and_then(syntax) {
         all = vec![told_as(g, &syntax)];
+    } else if let Some(syntax) = first.and_then(|first| in_other_words(g, first)) {
+        all[0] = told_as(g, &syntax);
     }
     for e in &all {
         e.tell("error");
@@ -565,14 +567,17 @@ fn last_of_root(g: &G) -> Option<u32> {
 pub fn report(g: &G, e: &CompileError) {
     // Of many errors the first decides, and only once.
     static FIRST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let syntax = *FIRST.get_or_init(|| match mac::syntax::first(g).filter(|s| goes_first(g, e, s)) {
-        Some(s) => {
+    let mut is_told = false;
+    let syntax = *FIRST.get_or_init(|| {
+        let instead = mac::syntax::first(g).filter(|s| goes_first(g, e, s));
+        let ends_all = instead.is_some();
+        if let Some(s) = instead.or_else(|| in_other_words(g, e)) {
             tell(g, "error", &s);
-            true
+            is_told = true;
         }
-        None => false,
+        ends_all
     });
-    if !syntax {
+    if !syntax && !is_told {
         tell(g, "error", e);
     }
 }
@@ -583,23 +588,35 @@ pub fn syntax_instead(g: &G, e: &CompileError) -> bool {
     mac::syntax::first(g).is_some_and(|s| s.code().is_none() && s.msg != e.msg && goes_first(g, e, &s))
 }
 
+/// The file and the line where `e` is told.
+fn line_of(g: &G, e: &CompileError) -> (u32, usize) {
+    let mut e = e.clone();
+    g.blame(&mut e);
+    match e.at {
+        Some((f, o)) => (f.rank.load(Relaxed), g.line(f, o).0),
+        None => (g.order(e.tok).0, g.place(e.tok).0),
+    }
+}
+
 /// Is `s`, an error of syntax, told instead of `e`? Not if that is about syntax too and on the same line: it knows more
 /// then. Nor if the text cannot be cut into tokens, as with a comment that has no end: rustc does that first.
 fn goes_first(g: &G, e: &CompileError, s: &CompileError) -> bool {
-    let line = |e: &CompileError| {
-        let mut e = e.clone();
-        g.blame(&mut e);
-        match e.at {
-            Some((f, o)) => (f.rank.load(Relaxed), g.line(f, o).0),
-            None => (g.order(e.tok).0, g.place(e.tok).0),
-        }
-    };
     if e.tok == 0 {
         return e.at.is_none();
     }
-    // Where something is missing, only the other parser knows all that may be there.
+    // Who misses a `;` has read on up to the next one.
+    let reads_on = e.msg == mac::NO_SEMI || e.msg == "free function without a body" && s.msg.starts_with("expected ");
+    line_of(g, e) != line_of(g, s) || e.code().is_some() || reads_on
+}
+
+/// The same as `e`, which misses something, by the other parser: only that knows all that may be there. What comes
+/// behind it is told all the same.
+fn in_other_words(g: &G, e: &CompileError) -> Option<CompileError> {
+    if e.tok == 0 || e.code().is_some() {
+        return None;
+    }
     let misses = |e: &CompileError| e.msg.starts_with("expected ");
-    line(e) != line(s) || e.code().is_some() || misses(e) || misses(s)
+    mac::syntax::first(g).filter(|s| (misses(e) || misses(s)) && line_of(g, e) == line_of(g, s))
 }
 
 pub fn tell(g: &G, level: &str, e: &CompileError) {

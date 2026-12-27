@@ -138,7 +138,7 @@ fn behind_meta(text: &[u8], mut at: usize) -> usize {
 }
 
 /// The token behind it.
-fn behind(g: &G, q: u32, extent: Extent, msg: &str) -> u32 {
+pub fn behind(g: &G, q: u32, extent: Extent, msg: &str) -> u32 {
     match extent {
         Extent::Token | Extent::Behind => q + 1,
         Extent::Path => g.skip_path(q),
