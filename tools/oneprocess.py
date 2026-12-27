@@ -7,9 +7,10 @@ import os
 import re
 import subprocess
 
-# In the wrapper, after a call that succeeded. NUM_JOBS is set only in a build script: what that asks of a compiler is no part of the build.
+# In the wrapper, after a call that succeeded. With --print cargo only asks about the compiler. NUM_JOBS is set only in a build script: what that asks of a compiler is no part of the build.
 NOTES = r"""
-if [ $code = 0 ] && [ -d "$DERUST_CALLS" ] && [ -z "$NUM_JOBS" ]; then
+case " $* " in *" --print"*) asks=1;; *) asks=;; esac
+if [ $code = 0 ] && [ -d "$DERUST_CALLS" ] && [ -z "$NUM_JOBS$asks" ]; then
     { printf 'C\0%s\0%s\0' "$PWD" $#; printf '%s\0' "$@"; env -0; } > "$DERUST_CALLS/$$"
     case "$2" in build_script_*)
         for word in "$@"; do
