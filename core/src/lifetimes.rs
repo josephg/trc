@@ -3994,7 +3994,7 @@ impl Fx<'_> {
         }
     }
     /// What the bounds of this fn say that the associated type `t` is, or `t`.
-    fn known_here(&mut self, t: Ty) -> Ty {
+    pub(super) fn known_here(&mut self, t: Ty) -> Ty {
         let u = self.known_in_scope(t);
         let bounds = self.g.bounds.slice(self.kb.0 as usize, self.kb.1 as usize);
         if u != t && u & LOCAL == 0 || !self.env.is_empty() || bounds.iter().all(|b| b.tr.is_trait()) {

@@ -1012,6 +1012,7 @@ impl Fx<'_> {
         let l = self.with_lists(out, |fx| fx.by_impl(it, &of, &regions, pats, &lent, lists, 0));
         let Some(l) = l else {
             // `type Item = U` with an `F: Fn() -> U`: only the bound says what that is, and it has no lifetimes.
+            let t = self.known_here(t);
             if g.life_slots(t) == 0 {
                 self.unknown(t, &mut out.l, &mut out.tys);
                 return Ok(());
@@ -1182,13 +1183,18 @@ impl Fx<'_> {
         if let Some((header, lifes)) = w.this.clone() {
             let mut p = Pat::default();
             self.lay(fun.self_ty, &header.this, &Scope::of(lifes), STATIC, &mut w, &mut p)?;
+            self.fill_by_bounds(&mut p, &known);
             me = Some(p);
+        }
+        let mut of_impl = w.of.filter(|_| im.is_some());
+        for p in of_impl.iter_mut().flat_map(|a| &mut a.args) {
+            self.fill_by_bounds(p, &known);
         }
         Ok(Laid {
             n: w.n + 1,
             left_out,
             me,
-            of_impl: w.of.filter(|_| im.is_some()),
+            of_impl,
             out,
             hides,
             names: names.collect(),
@@ -1386,6 +1392,8 @@ impl Fx<'_> {
         self.lay(of.who, &header.this, &Scope::of(lifes.clone()), STATIC, &mut w, &mut me)?;
         (r.head.lifes, r.head.args) = (of.lifes, of.args);
         r.head.args.insert(0, me);
+        // `impl<'a, T: Tr<'a>> From<X<'a, T>> for [T::Item; 4]`
+        r.head.args.iter_mut().for_each(|p| self.fill_by_bounds(p, &known));
         for item in &header.items {
             let mut scope = Scope::of(lifes.clone());
             let own = item.names.iter().zip(1..);

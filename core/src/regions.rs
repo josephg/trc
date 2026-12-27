@@ -1738,8 +1738,10 @@ impl Maker<'_, '_> {
             }
             l.push(Full { ty, l: x.into_iter().map(|x| one(s, x)).collect() });
         }
-        // It is still not known what it is.
-        let still = mods(whole) == 0 && matches!(self.g.tys[whole as usize], Tk::Proj(x, _) if x == it);
+        // It is still not known what it is. An impl may say that `<&&T as Tr>::Of` is `<&T as Tr>::Of`.
+        let still = mods(whole) == 0
+            && matches!(self.g.tys[whole as usize], Tk::Proj(x, a) if x == it
+                && self.given_to(it, a).eq(l.iter().map(|x| x.ty)));
         let mut r = if still {
             // As `G::opened` counts them.
             let own = self.g.own_life_count(it) as usize;
@@ -1769,6 +1771,19 @@ impl Maker<'_, '_> {
             }
             _ => none,
         }
+    }
+    /// The types in the arguments `a` of the associated type `it`: those of its trait, then its own.
+    fn given_to(&self, it: u32, a: Ty) -> impl Iterator<Item = Ty> {
+        let g = self.g;
+        let (a, more) = match g.atys[it as usize].np {
+            0 => (a, vec![]),
+            _ => {
+                let l = g.tuple_of(a);
+                (l[0], g.tuple_of(l[1]).to_vec())
+            }
+        };
+        let of = g.trargs(g.trait_of(it), &a).to_vec();
+        of.into_iter().chain(more)
     }
     /// Are all of these lifetimes of type `ty` known? In an `impl Tr` some are left open, and only the first one
     /// counts: see `captured_by`.
