@@ -219,7 +219,7 @@ pub fn dead(
     allowed: &dyn Fn(u32) -> bool,
 ) -> Vec<(u32, String, bool)> {
     // Nobody knows what these make.
-    if *g.mac.procs {
+    if g.mac.procs.peek() {
         return vec![];
     }
     let mut s = items.0;

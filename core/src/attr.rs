@@ -312,7 +312,7 @@ pub fn hidden(g: &G, p: u32) -> bool {
         && g.tok(p + 1) != k::PATH
         && TESTS
             .iter()
-            .any(|x| *g.mac.shadow & x.1 != 0 && x.0 == g.name(g.tok(p).payload()))
+            .any(|x| g.mac.shadow.peek() & x.1 != 0 && x.0 == g.name(g.tok(p).payload()))
 }
 /// The attribute at `p`, which ends before `end`, and to which something stays that no `cfg` cut out.
 #[cold]
@@ -415,14 +415,14 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
             refuse(g, end, p, "unsupported: this path to an attribute of the library");
             return;
         }
-        if *g.mac.procs {
+        if g.mac.procs.peek() {
             *r |= PROC;
             return;
         }
         refuse(g, end, first, format!("cannot find module or crate `{n}` in this scope"));
         return;
     }
-    if *g.mac.shadow != 0 && hidden(g, p) {
+    if g.mac.shadow.peek() != 0 && hidden(g, p) {
         *r |= PROC;
         return;
     }
@@ -440,7 +440,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
         crate::attrform::check(g, p, end, n, *r & HELPER != 0);
     }
     match n {
-        "test" | "ignore" | "should_panic" if *g.testing => g.tests.lock().unwrap().push((
+        "test" | "ignore" | "should_panic" if g.testing.peek() => g.tests.lock().unwrap().push((
             p,
             match n {
                 "test" => 0,
@@ -448,10 +448,10 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
                 _ => SHOULD_PANIC,
             },
         )),
-        "bench" if *g.testing && g.real_std("rt", "lang_start", 1).is_some() => {
+        "bench" if g.testing.peek() && g.real_std("rt", "lang_start", 1).is_some() => {
             g.tests.lock().unwrap().push((p, BENCH))
         }
-        "proc_macro" | "proc_macro_attribute" | "proc_macro_derive" if *g.procmac => {
+        "proc_macro" | "proc_macro_attribute" | "proc_macro_derive" if g.procmac.peek() => {
             if n == "proc_macro_derive" {
                 mac_name(g, p);
             } else if p + 1 != end {
@@ -467,7 +467,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
             ));
         }
         // `cargo test` does not say that the crate is one of macros.
-        "proc_macro" | "proc_macro_attribute" | "proc_macro_derive" if *g.testing => {}
+        "proc_macro" | "proc_macro_attribute" | "proc_macro_derive" if g.testing.peek() => {}
         // Without `--test` these fns do not exist.
         "test" | "bench" | "test_case" => {
             if !lib {
@@ -845,7 +845,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
         }
         _ if KNOWN.contains(&n) || n.starts_with("rustc_") => refuse(g, end, p, missing(g, n)),
         // Of a derive, or a macro.
-        _ if *g.mac.procs => {
+        _ if g.mac.procs.peek() => {
             if !g.mac.helpers.iter().any(|h| h == n) || g.mac.attrs.iter().any(|a| a == n) {
                 *r |= PROC;
             }
@@ -1537,7 +1537,7 @@ impl G {
     fn two_allocators(&self, a: ConstId, b: ConstId) -> ! {
         let name = |c: ConstId| {
             let root = self.crate_of(self.consts[c].module);
-            if root == *self.root {
+            if root == self.root.peek() {
                 None
             } else {
                 self.crates.iter().find(|x| x.root == root).map(|x| &x.name[..])
@@ -2245,11 +2245,11 @@ impl G {
     /// a name for the linker.
     pub fn roots(&self) -> Vec<FnId> {
         let mut l = self.exported();
-        l.extend(*self.main);
+        l.extend(self.main.peek());
         l
     }
     pub fn exported(&self) -> Vec<FnId> {
-        if self.target.arch != crate::target::Arch::Wasm32 && !*self.has_static {
+        if self.target.arch != crate::target::Arch::Wasm32 && !self.has_static.peek() {
             return vec![];
         }
         // Not what the crates of the library call each other by.
@@ -2526,7 +2526,7 @@ impl G {
                 .copied()
                 .filter(|i| *i >= lib.0 as usize)
                 .map(FnId::new)
-                .any(|f| Some(f) != *self.start && is_open(&self.fns[f]))
+                .any(|f| Some(f) != self.start.peek() && is_open(&self.fns[f]))
             && !consts
                 .iter()
                 .copied()

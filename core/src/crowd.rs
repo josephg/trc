@@ -349,7 +349,7 @@ impl G {
     #[inline]
     pub fn impls_for(&self, tr: TraitId, h: u32, second: impl FnOnce() -> Option<u32>) -> Impls {
         let (n, first) = self.names.listed(tr, HEAD | h);
-        if n > self.crowds.limits.1 && *self.ready >= 3 {
+        if n > self.crowds.limits.1 && self.ready.peek() >= 3 {
             if let Some(k) = second() {
                 return self.some_impls(tr, h, k);
             }

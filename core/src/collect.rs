@@ -71,24 +71,26 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>) {
     if macros {
         in_bodies(g, &mut chunks);
     }
-    if *g.mac.procs {
+    if g.mac.procs.peek() {
         for i in chunks.iter().flat_map(|c| &c.pieces).flat_map(|p| &p.imports) {
             if i.name != i.sym && i.flags & GLOB == 0 {
                 g.renames(i.name);
             }
         }
     }
-    let root = *g.root;
+    let root = g.root.peek();
     let mut mods = number_modules(g, &chunks);
     if macros {
-        *g.mac.decls.get_mut() = g.macs_below().any(|i| (HYGIENIC..GLOBAL).contains(&g.mac.defs[i].at));
+        g.mac
+            .decls
+            .put(g.macs_below().any(|i| (HYGIENIC..GLOBAL).contains(&g.mac.defs[i].at)));
     }
     for m in chunks.iter().flat_map(|c| &c.marks) {
         if let Mark::Uses(sym, first, start) = m {
             macro_uses(g, (*sym, *first, *start));
         }
     }
-    let files = if *g.mac.procs {
+    let files = if g.mac.procs.peek() {
         files_of(g, &chunks, &mods)
     } else {
         vec![]
@@ -123,7 +125,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>) {
     rounds(g, late, &mods, files);
     find_main(g);
     passed(g);
-    if *g.mac.procs {
+    if g.mac.procs.peek() {
         shorten(g);
     }
     let log = g.mac.log.get_mut();
@@ -136,7 +138,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>) {
 }
 /// Enters the modules of the chunks in the order of the source. What the numbers of modules in each chunk mean.
 fn number_modules(g: &G, chunks: &[Chunk]) -> Vec<Mods> {
-    let root = *g.root;
+    let root = g.root.peek();
     let mut cur = root;
     let mut mods = vec![];
     for c in chunks {
@@ -173,9 +175,9 @@ fn files_of(g: &G, chunks: &[Chunk], mods: &[Mods]) -> Vec<(u32, u32)> {
         }
     }
     // A crate that a `#![cfg(..)]` cuts out has none.
-    let first = mods.iter().position(|m| m.up[..] == [*g.root]);
+    let first = mods.iter().position(|m| m.up[..] == [g.root.peek()]);
     if let Some(i) = first.filter(|i| g.own(chunks[*i].from.0)) {
-        files.push((*g.root, chunks[i].from.0));
+        files.push((g.root.peek(), chunks[i].from.0));
     }
     files
 }
@@ -183,7 +185,7 @@ fn files_of(g: &G, chunks: &[Chunk], mods: &[Mods]) -> Vec<(u32, u32)> {
 fn rounds(g: &G, mut late: Vec<Hole>, mods: &[Mods], files: Vec<(u32, u32)>) {
     let mut im = imports::Imports::default();
     let mut walked = 0;
-    let mut walk = (*g.mac.procs).then(|| crate::order::Walk::new(g, files));
+    let mut walk = (g.mac.procs.peek()).then(|| crate::order::Walk::new(g, files));
     loop {
         *g.mac.awaited.get_mut() = late.iter().filter_map(|h| Some((h.m, waiting_name(g, h.p)?))).collect();
         im.resolve(g, late.is_empty());
@@ -283,7 +285,7 @@ fn not_found(g: &G, h: &Hole) {
 }
 /// Finds the program's `main`, and makes room for the fns around it: `G::main`, `G::start`.
 fn find_main(g: &G) {
-    let root = *g.root;
+    let root = g.root.peek();
     let mut f = g.names.get(root, s::MAIN).val;
     if f.is_none() && g.modules[root as usize].globs != 0 {
         f = g.lookup(root, s::MAIN, 1);
@@ -291,7 +293,7 @@ fn find_main(g: &G) {
             f = Def::NONE;
         }
     }
-    if let (false, Some(x)) = (*g.testing, crate::attrform::marked_main(g)) {
+    if let (false, Some(x)) = (g.testing.peek(), crate::attrform::marked_main(g)) {
         f = x;
     }
     // The program has one for the linker.
@@ -299,7 +301,11 @@ fn find_main(g: &G) {
         f = g.symbol_fn("main").map_or(Def::NONE, FnId::def);
     }
     // With `#![no_main]` the program starts as it says itself, with `--test` too: nobody calls the tests then.
-    let makes_main = if *g.testing { !g.feat(NOMAIN) } else { *g.procmac };
+    let makes_main = if g.testing.peek() {
+        !g.feat(NOMAIN)
+    } else {
+        g.procmac.peek()
+    };
     if makes_main {
         // It calls the tests, see `Fx::tests`; a `main` is one fn of many.
         let m = g.fns[FCLONE];
@@ -320,13 +326,14 @@ fn find_main(g: &G) {
             sized: false,
             ..m
         });
-        (*g.main.get_mut(), *g.start.get_mut()) = (Some(f), Some(f));
+        g.main.put(Some(f));
+        g.start.put(Some(f));
     } else if dk(f) == d::FN && g.fns[FnId::of(f)].has_body() {
-        *g.main.get_mut() = Some(FnId::of(f));
+        g.main.put(Some(FnId::of(f)));
         // Room for the fn that calls it and does what comes before and after, see `Fx::start`.
         let m = g.fns[FnId::of(f)];
         if !g.feat(NOMAIN) && g.real_std("rt", "lang_start", 1).is_some() {
-            *g.start.get_mut() = Some(g.fns.push(Func { code: FnCode::Start(0).into(), ..m }));
+            g.start.put(Some(g.fns.push(Func { code: FnCode::Start(0).into(), ..m })));
         }
     }
 }
@@ -362,7 +369,7 @@ pub fn macros_of(g: &G, root: u32) -> Vec<(u32, Def, usize)> {
 }
 /// Enters the macros of a `#[macro_use] extern crate`, see `Mark::Uses`.
 pub fn macro_uses(g: &G, (sym, first, start): (u32, u32, u32)) {
-    let x = g.krate(*g.root, sym);
+    let x = g.krate(g.root.peek(), sym);
     if x.is_none() {
         return;
     }
@@ -376,14 +383,14 @@ pub fn macro_uses(g: &G, (sym, first, start): (u32, u32, u32)) {
     }
     g.names.get_mut().reserve(l.len());
     for (s, x, _) in l {
-        g.names.set(*g.root, EXT | s, 0, x);
+        g.names.set(g.root.peek(), EXT | s, 0, x);
     }
-    *g.mac.uses.get_mut() = true;
+    g.mac.uses.put(true);
 }
 pub fn export(g: &G, name: u32, id: u32, at: u32) {
     g.names.get_mut().reserve(1);
     g.mac.paths.row(name as usize).set(1);
-    if !g.names.at(*g.root, MACSYM | name).define(0, mkdef(d::MACRO, id), 0) {
+    if !g.names.at(g.root.peek(), MACSYM | name).define(0, mkdef(d::MACRO, id), 0) {
         let open = g.mac_of(id as usize).open;
         fail(if open == 0 { at } else { open - 1 }, format!("the name `{}` is defined multiple times", g.name(name)));
     }

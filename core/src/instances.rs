@@ -373,7 +373,7 @@ impl<C: Gen> Worker<C> {
             // It read bodies when it failed.
             self.fx = None;
             // A constant that ran and failed is an error only if the program needs this instance: see `G::unsure`.
-            let unsure = ceval::ran() && !g.old.making && g.main.is_some() && ins.f >= NBF.into();
+            let unsure = ceval::ran() && !g.old.making && g.main.peek().is_some() && ins.f >= NBF.into();
             if unsure && stub(g, ins, &mut self.c, &mut batch) {
                 g.blame(&mut e);
                 g.unsure.lock().unwrap().push((CodeRef::of_instance(i as u32), e));
@@ -511,7 +511,7 @@ impl<C: Gen> Worker<C> {
                 k.dump(g, "better");
             }
         }
-        c.func(g, better.as_ref().unwrap_or(&b), ins.f.as_fn().is_some_and(|f| Some(f) == *g.main));
+        c.func(g, better.as_ref().unwrap_or(&b), ins.f.as_fn().is_some_and(|f| Some(f) == g.main.peek()));
     }
 }
 
@@ -524,7 +524,7 @@ fn body_for(g: &'static G, ins: Instance, fx: &mut Option<Fx<'static>>) -> (&'st
             return (wide_body(g, f.into(), None, fx.get_or_insert_with(|| Fx::new(g))), false);
         }
         Callable::Closure(c) => g.clo_ir(c, fx).expect("a closure that is called has IR"),
-        Callable::Fn(f) if g.win.no == 0 && f >= g.base.fns && f < *g.dfn0 => {
+        Callable::Fn(f) if g.win.no == 0 && f >= g.base.fns && f < g.dfn0.peek() => {
             g.body(f.into()).expect("the bodies of this crate have been read")
         }
         // Also one without parameters: read a second time for the pass, its closures and constants would be there
@@ -941,7 +941,7 @@ pub fn ask_own(g: &G, it: ATyId) {
     if g.atys[it].hid.get().is_some() || it < g.base.atys && x.of.get() != Giver::Alias {
         return;
     }
-    if !*g.sigs && x.of.get() == Giver::Alias {
+    if !g.sigs.peek() && x.of.get() == Giver::Alias {
         return;
     }
     let _none = pre::Reading::none();
@@ -950,7 +950,7 @@ pub fn ask_own(g: &G, it: ATyId) {
     let r = if let Some(f) = f {
         // One that was made before: each new one takes room for expansions of macros.
         fx::with_kept(g, true, |fx| {
-            let r = crate::layouts::apart(|| image::within(g, *g.root, || own_body(g, f, fx)));
+            let r = crate::layouts::apart(|| image::within(g, g.root.peek(), || own_body(g, f, fx)));
             if r.is_err() {
                 fx.anew();
             }

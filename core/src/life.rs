@@ -208,7 +208,7 @@ impl W<'_> {
         }
         let mut x = match self.t(p).payload() {
             s::SELFTY => return None,
-            s::CRATE => mkdef(d::MOD, *g.root),
+            s::CRATE => mkdef(d::MOD, g.root.peek()),
             n if self.t(p - 1) == k::PATH => g.colons(self.module, p, n, 0),
             s::SELF => mkdef(d::MOD, g.real(self.module)),
             s::SUPER => mkdef(d::MOD, g.real(g.modules[g.real(self.module) as usize].parent)),

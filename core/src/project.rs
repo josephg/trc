@@ -196,10 +196,10 @@ unsafe impl Send for Left {}
 
 fn flags(g: &G) -> [bool; 8] {
     [
-        *g.dr,
-        *g.hc,
-        *g.adtb,
-        *g.mayd,
+        g.dr.peek(),
+        g.hc.peek(),
+        g.adtb.peek(),
+        g.mayd.peek(),
         image::externs(g),
         g.packed.load(Relaxed),
         g.owned.load(Relaxed),
@@ -395,20 +395,22 @@ pub fn enter(old: &G, new: &G, base: &Image) {
         },
     );
     *new.core.get_mut() = *old.core;
-    *new.prel.get_mut() = *old.prel;
+    new.prel.put(old.prel.peek());
     *new.lang.get_mut() = *old.lang;
     let mut f = flags(old);
-    f[4] = *old.has_externs;
+    f[4] = old.has_externs.peek();
     for l in below() {
         f.iter_mut().zip(l.flags).for_each(|(a, b)| *a |= b);
     }
-    (*new.dr.get_mut(), *new.hc.get_mut(), *new.adtb.get_mut(), *new.has_externs.get_mut()) = (f[0], f[1], f[2], f[4]);
-    *new.mayd.get_mut() |= f[3];
+    for (cell, flag) in [(&new.dr, f[0]), (&new.hc, f[1]), (&new.adtb, f[2]), (&new.has_externs, f[4])] {
+        cell.put(flag);
+    }
+    new.mayd.put(new.mayd.peek() | (f[3]));
     new.packed.store(f[5], Relaxed);
     new.owned.store(f[6], Relaxed);
     new.aliased.store(f[7], Relaxed);
-    *new.mac.core.get_mut() = *old.mac.core;
-    *new.mac.procs.get_mut() = *old.mac.procs;
+    new.mac.core.put(old.mac.core.peek());
+    new.mac.procs.put(old.mac.procs.peek());
     macro_rules! merge { ($($f:ident)*) => { $({
         let mut l = new.$f.lock().unwrap();
         l.extend(old.$f.lock().unwrap().iter().copied());
@@ -464,9 +466,9 @@ pub fn finish(g: &'static G, id: u64) {
         binders: g.binders.lock().unwrap().iter().filter(|x| g.mine(x.1)).copied().collect(),
         log: g.mac.logs.last().copied().unwrap(),
         made: g.mac.made.clone(),
-        renamed: g.mac.renamed.iter().filter(|x| x.1 == *g.root).copied().collect(),
+        renamed: g.mac.renamed.iter().filter(|x| x.1 == g.root.peek()).copied().collect(),
         files: g.files.old.last().copied().filter(|l| g.mine(l.first())),
-        macros: *g.mac.procs,
+        macros: g.mac.procs.peek(),
         declared: g.own_declared(),
         aliases: g.own_traits().filter(|t| g.traits[*t].is_alias()).collect(),
         long: crate::life::long_names(g, true),
@@ -982,7 +984,7 @@ impl Project {
         }
         let programs: Vec<&'static G> = programs.iter().map(|p| self.table(*p)).collect();
         let names = g.syms.count();
-        programs.iter().chain([&g]).for_each(|g| *g.nsym.get_mut() = names);
+        programs.iter().chain([&g]).for_each(|g| g.nsym.put(names));
         crate::edits::forget(g, &edit);
         self.fns[i].lock().unwrap().extend(edit.fns);
         true

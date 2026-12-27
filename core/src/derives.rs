@@ -326,7 +326,7 @@ pub fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: TImplId) {
                     attr::name_at(g, a),
                 );
             }
-            let konst = g.feat(mac::DERIVEC) && !g.in_lib(*g.root) && derived_const(g, a, DERIVES[bit].0);
+            let konst = g.feat(mac::DERIVEC) && !g.in_lib(g.root.peek()) && derived_const(g, a, DERIVES[bit].0);
             attr::each_field(g, a, false, |f| {
                 let t = fx.nz(g.subst(f.ty, l));
                 if konst

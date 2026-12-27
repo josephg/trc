@@ -51,7 +51,7 @@ impl Showing {
                 let place = &all_places(g)[spot.root][spot.index];
                 let module = di(place.def) as u32;
                 // What this crate imports is no other name for it.
-                if dk(place.def) != d::MOD || module >= *g.root {
+                if dk(place.def) != d::MOD || module >= g.root.peek() {
                     continue;
                 }
                 spots.entry(module).or_insert_with(Vec::new).push(spot);
@@ -187,7 +187,7 @@ pub fn module_around(g: &G, tok: u32, block: bool) -> u32 {
     while found.is_none() && !matches!(g.tok(open).kind(), k::EOF) {
         if block && g.tok(open).kind() == k::LC {
             let is_it = |m: &usize| g.modules[*m].block && g.modules[*m].tok == open;
-            found = (*g.root as usize..g.modules.len()).find(is_it).map(|m| m as u32);
+            found = (g.root.peek() as usize..g.modules.len()).find(is_it).map(|m| m as u32);
         }
         if found.is_none() && g.tok(open).kind() == k::LC && g.tok(open - 2) == kw(s::MOD) {
             found = g.all(&g.modules).find(|m| g.modules[*m].tok == open - 1).map(|m| m as u32);
@@ -197,9 +197,9 @@ pub fn module_around(g: &G, tok: u32, block: bool) -> u32 {
     let of_file = || {
         let named = g.cut(tok)?.file.at;
         let is_it = |m: &usize| named != 0 && !g.modules[*m].block && g.modules[*m].tok == named;
-        (*g.root as usize..g.modules.len()).find(is_it).map(|m| m as u32)
+        (g.root.peek() as usize..g.modules.len()).find(is_it).map(|m| m as u32)
     };
-    found.or_else(of_file).unwrap_or(*g.root)
+    found.or_else(of_file).unwrap_or(g.root.peek())
 }
 
 /// May `tr` be named in `module`?
@@ -307,7 +307,7 @@ pub fn to_import(g: &G, traits: &[TraitId], name: &str, tok: u32) -> Vec<Remark>
         let mut path = g.name(of.name).to_string();
         let mut around = of.module;
         let mut is_named = true;
-        while around != *g.root && around != 0 {
+        while around != g.root.peek() && around != 0 {
             let within = &g.modules[around as usize];
             is_named &= !within.block;
             path = format!("{}::{path}", g.name(within.name));
@@ -425,10 +425,10 @@ fn candidates(g: &G, name: u32, ns: usize, from: u32, tok: u32, fits: impl Fn(De
                 _ => (variant_of(g, place.def, name), from),
             };
             let is_accessible = is_reachable && g.is_visible(seen_in, from);
-            if def.is_none() || dk(def) == d::IMPORT || !fits(def) || !is_accessible && m < *g.root {
+            if def.is_none() || dk(def) == d::IMPORT || !fits(def) || !is_accessible && m < g.root.peek() {
                 continue;
             }
-            let is_own = of_module(g, def).is_none_or(|of| of >= *g.root);
+            let is_own = of_module(g, def).is_none_or(|of| of >= g.root.peek());
             found.retain(|x: &Candidate| x.def != def || x.is_accessible || !is_accessible);
             let is_stable = is_own || place.is_stable && !stability::unstable_item(g, def, tok);
             if let Some(i) = found.iter().position(|x| x.def == def) {
@@ -443,7 +443,9 @@ fn candidates(g: &G, name: u32, ns: usize, from: u32, tok: u32, fits: impl Fn(De
                 is_accessible,
                 is_hidden: place.is_hidden || !is_own && is_hidden(g, def),
                 is_stable,
-                is_reexport: m >= *g.root && dk(place.def) == d::MOD && of_module(g, def).is_some_and(|of| of != m),
+                is_reexport: m >= g.root.peek()
+                    && dk(place.def) == d::MOD
+                    && of_module(g, def).is_some_and(|of| of != m),
             });
         }
         // The tests of rustc run as with a nightly one, which has all features.
@@ -510,9 +512,14 @@ fn all_places(g: &G) -> &[Vec<Place>] {
         };
         if !has_crate {
             // The `extern crate std` that is in each crate then, and what comes from there by a shorter way.
-            return vec![places(g, &children, vec![(*g.root, String::new())], named("std").into_iter().collect())];
+            return vec![places(
+                g,
+                &children,
+                vec![(g.root.peek(), String::new())],
+                named("std").into_iter().collect(),
+            )];
         }
-        let mut roots = vec![(*g.root, "crate".to_string())];
+        let mut roots = vec![(g.root.peek(), "crate".to_string())];
         let user = g.crates.last();
         for (name, id) in user.iter().flat_map(|user| &user.externs) {
             if let Some(of) = g.crates.iter().find(|of| of.id == *id) {
@@ -565,7 +572,7 @@ fn places(g: &G, children: &HashMap<u32, Vec<Child>>, roots: Vec<Root>, imported
     while let Some(place) = open.pop().or_else(|| imported.pop()) {
         let of = di(place.def) as u32;
         // Its `use` may have led to another crate.
-        let is_own = of >= *g.root;
+        let is_own = of >= g.root.peek();
         let none = vec![];
         let within = if dk(place.def) == d::MOD {
             children.get(&of).unwrap_or(&none)
@@ -577,7 +584,7 @@ fn places(g: &G, children: &HashMap<u32, Vec<Child>>, roots: Vec<Root>, imported
             let is_crate = dk(def) == d::MOD
                 && g.crates.iter().any(|x| x.root == di(def) as u32)
                 && !(is_own && g.edition_of(attr_token(g)) < "2018");
-            if !is_own && !g.is_visible(visible, *g.root) || is_crate || !seen.insert(def) {
+            if !is_own && !g.is_visible(visible, g.root.peek()) || is_crate || !seen.insert(def) {
                 continue;
             }
             let is_import = of_module(g, def) != Some(of);
@@ -617,8 +624,8 @@ pub fn visible_path(g: &G, def: Def, name: u32) -> Option<String> {
 fn shortest_path(g: &G, name: u32, ns: usize, is_it: impl Fn(Def) -> bool) -> Option<String> {
     let mut paths: Vec<String> = vec![];
     for place in Showing::of(g).places(g, name) {
-        let (found, seen_in) = g.lookup_vis(di(place.def) as u32, name, ns, *g.root);
-        if is_it(found) && g.is_visible(seen_in, *g.root) {
+        let (found, seen_in) = g.lookup_vis(di(place.def) as u32, name, ns, g.root.peek());
+        if is_it(found) && g.is_visible(seen_in, g.root.peek()) {
             paths.push(joined(&place.path, g.name(name)));
         }
     }
@@ -634,7 +641,7 @@ pub fn each_foreign_name(g: &G, add: &mut dyn FnMut(Kind, u32, Def)) {
     let direct: Vec<u32> = all_places(g)
         .iter()
         .flatten()
-        .filter(|place| dk(place.def) == d::MOD && (di(place.def) as u32) < *g.root)
+        .filter(|place| dk(place.def) == d::MOD && (di(place.def) as u32) < g.root.peek())
         // What only core shows does not count: that is a crate behind the library that is named.
         .filter(|place| place.path != "core" && !place.path.starts_with("core::"))
         .map(|place| di(place.def) as u32)
@@ -645,11 +652,11 @@ pub fn each_foreign_name(g: &G, add: &mut dyn FnMut(Kind, u32, Def)) {
         if !e.owner().as_module().is_some_and(|m| direct.contains(&m)) || name >= SCOPE {
             return;
         }
-        if g.is_visible(e.tvis, *g.root) && matches!(dk(e.ty), d::TYPE | d::TRAIT | d::MOD) {
+        if g.is_visible(e.tvis, g.root.peek()) && matches!(dk(e.ty), d::TYPE | d::TRAIT | d::MOD) {
             add(Kind::Type, name, e.ty);
             each_name_in(g, e.ty, add);
         }
-        if g.is_visible(e.vvis, *g.root) && matches!(dk(e.val), d::FN | d::CONST) {
+        if g.is_visible(e.vvis, g.root.peek()) && matches!(dk(e.val), d::FN | d::CONST) {
             add(Kind::Value, name, e.val);
         }
     });

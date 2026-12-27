@@ -1300,7 +1300,7 @@ impl<'a> Ir<'a> {
     #[cold]
     #[inline(never)]
     pub fn required(&self, g: &crate::glob::G) {
-        if *g.strict {
+        if g.strict.peek() {
             crate::mention::note(g, self);
         }
         let mut on = false;

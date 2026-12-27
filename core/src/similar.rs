@@ -206,7 +206,7 @@ fn module_of_path(g: &G, start: u32, tok: u32) -> Option<u32> {
     while q < tok {
         let sym = g.original(q) >> 6;
         module = match sym {
-            s::CRATE => *g.root,
+            s::CRATE => g.root.peek(),
             s::SELF => module,
             s::SUPER => g.modules[module as usize].parent,
             _ => {
@@ -237,7 +237,7 @@ fn names_around(g: &G, mut module: u32) -> Vec<u32> {
         module = g.modules[module as usize].parent;
         all.extend(names_of(g, module));
     }
-    let prelude = if *g.prel == 0 { NONE } else { g.prel_in(module) };
+    let prelude = if g.prel.peek() == 0 { NONE } else { g.prel_in(module) };
     if prelude != NONE {
         all.extend(names_of(g, prelude));
     }

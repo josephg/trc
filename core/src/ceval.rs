@@ -281,7 +281,7 @@ fn outer<R>(g: &G, f: impl FnOnce() -> R) -> R {
     let held = hold();
     let r = f();
     // Before that is known, types are being laid out that they may need. `all` comes later.
-    if held.is_some() && *g.ready == 3 {
+    if held.is_some() && g.ready.peek() == 3 {
         if ACTIVE.with(|a| a.borrow().is_empty()) {
             settle(g);
         } else {
@@ -1228,7 +1228,7 @@ fn anon_obj(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool, num: 
     let mut p1 = p;
     let v = twice(&mut fx, |fx| {
         fx.reset();
-        if module < *g.root {
+        if module < g.root.peek() {
             fx.drops_on();
         }
         (fx.p, fx.module, fx.cmode, fx.kctx, fx.inner) = (p, module, true, true, true);
@@ -2671,7 +2671,7 @@ impl Vm<'_> {
                 if let Some(k) = known(wide) {
                     return k;
                 }
-                if !*g.sigs {
+                if !g.sigs.peek() {
                     early_sig(g, f);
                 }
                 if let Some(owner) = crate::project::other_owner(g, f) {

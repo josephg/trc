@@ -493,7 +493,7 @@ impl Fx<'_> {
         let mut text = vec![];
         if self.texts(tk) {
             self.x.module = self.module;
-            self.x.live = self.scope[*self.g.nsym];
+            self.x.live = self.scope[self.g.nsym.peek()];
             let q = self.x.piece(tk, false, &mut text);
             if q != end && (self.g.tok(q) != k::COMMA || q + 1 != end) {
                 return None;
@@ -588,7 +588,7 @@ impl Fx<'_> {
         let mut text = vec![];
         if self.p < end {
             self.x.module = self.module;
-            self.x.live = self.scope[*g.nsym];
+            self.x.live = self.scope[g.nsym.peek()];
             if !matches!(self.t().kind(), k::STR | k::NTO | k::MACID) {
                 crate::placeholders::no_text(g, tk, end);
             }
@@ -1127,7 +1127,7 @@ impl Fx<'_> {
             self.before_main(args);
         }
         // `main` may be one of another crate.
-        let start = g.start.unwrap();
+        let start = g.start.peek().unwrap();
         let sig = g.fns[start].sig;
         let f = FnId::at(0).run(start.bits()).rev().find(|f| g.fns[*f].sig == sig).unwrap();
         let base = self.args.len();

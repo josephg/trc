@@ -51,7 +51,7 @@ impl Fine {
     fn path(&self, g: &G, im: &Import, x: Def) {
         self.look(g, x, im.tok);
         let mut up = im.up;
-        if up != 0 && *g.staged > g.old.modules && crate::collect::through(g, x) {
+        if up != 0 && g.staged.peek() > g.old.modules && crate::collect::through(g, x) {
             return;
         }
         while up != 0 {
@@ -181,7 +181,7 @@ fn member(g: &G, x: Def, sym: u32, ns: usize, strict: bool, from: u32) -> Seen {
 }
 /// The module from which the name at `q` in module `m` is seen.
 fn from(g: &G, q: u32, m: u32) -> u32 {
-    if q < crate::load::X0 || !*g.mac.decls {
+    if q < crate::load::X0 || !g.mac.decls.peek() {
         m
     } else {
         g.site(q, m)
@@ -357,7 +357,7 @@ impl Open {
         let im = &g.imports[self.i as usize];
         // As rustc does it: the value counts if there is one.
         let x = if new[1].0.is_some() { new[1].0 } else { new[0].0 };
-        if x != WAIT && im.module >= *g.root && im.flags & XCRATE == 0 && crate::collect::older(g, x) {
+        if x != WAIT && im.module >= g.root.peek() && im.flags & XCRATE == 0 && crate::collect::older(g, x) {
             fine.path(g, im, x);
         }
         let mut ok = true;
@@ -383,8 +383,8 @@ impl Open {
                 v
             };
             // `self` and `super` are names within the crate only, but for its root.
-            let v = if matches!(im.sym, s::SELF | s::SUPER) && dk(x) == d::MOD && di(x) as u32 != *g.root {
-                *g.root
+            let v = if matches!(im.sym, s::SELF | s::SUPER) && dk(x) == d::MOD && di(x) as u32 != g.root.peek() {
+                g.root.peek()
             } else {
                 v
             };
@@ -478,7 +478,7 @@ impl Imports {
                 if x == mkdef(d::MOD, im.module) {
                     fail(im.tok, "unresolved import: cannot glob-import a module into itself");
                 }
-                if im.module >= *g.root && crate::collect::older(g, x) {
+                if im.module >= g.root.peek() && crate::collect::older(g, x) {
                     self.fine.path(g, im, x);
                 }
                 let m = g.modules.at(im.module as usize);
@@ -562,7 +562,7 @@ impl Imports {
         if self.loose {
             g.alone(|| self.again(g));
         }
-        if g.e15.0 && *g.root != 0 && !crate::inside() {
+        if g.e15.0 && g.root.peek() != 0 && !crate::inside() {
             g.alone(|| twice15(g));
         }
         if g.e15.0 {
@@ -574,7 +574,7 @@ impl Imports {
             let mut seen = (NONE, NONE);
             for i in 0..g.imports.len() {
                 let im = &g.imports[i];
-                if im.module < *g.root
+                if im.module < g.root.peek()
                     || g.modules[im.module as usize].globs == 0
                         && !g.modules[im.module as usize].block
                         && !by_macro(g, im.module, first_name(g, im))
@@ -599,7 +599,7 @@ impl Imports {
         }
         // Only in a module with several globs can they clash.
         let mut last = ((NONE, 0), Def::NONE);
-        for i in 0..if self.several || *g.others && g.all(&g.globs).any(|i| g.globs[i].next != 0) {
+        for i in 0..if self.several || g.others.peek() && g.all(&g.globs).any(|i| g.globs[i].next != 0) {
             g.imports.len()
         } else {
             0
@@ -618,10 +618,9 @@ impl Imports {
         }
         // A `use` may bring a module with the name of a tool.
         let tools = ["rustfmt", "clippy", "diagnostic", "miri", "rust_analyzer"].map(|n| g.syms.find(n));
-        for im in (0..g.imports.len())
-            .map(|i| &g.imports[i])
-            .filter(|im| tools.contains(&Some(im.name)) && im.module >= *g.root && im.flags & (GLOB | XCRATE) == 0)
-        {
+        for im in (0..g.imports.len()).map(|i| &g.imports[i]).filter(|im| {
+            tools.contains(&Some(im.name)) && im.module >= g.root.peek() && im.flags & (GLOB | XCRATE) == 0
+        }) {
             if dk(g.names.get(im.module, im.name).ty) != d::MOD {
                 continue;
             }
@@ -692,7 +691,7 @@ impl Imports {
         let mut last = ((NONE, 0), Def::NONE);
         for i in 0..self.n {
             let im = &g.imports[i];
-            if im.module < *g.root || im.flags & (GLOB | XCRATE) != 0 || none.contains(&(i as u32)) {
+            if im.module < g.root.peek() || im.flags & (GLOB | XCRATE) != 0 || none.contains(&(i as u32)) {
                 continue;
             }
             let new = if im.up != 0 {
@@ -950,7 +949,7 @@ fn cause(g: &G, i: u32, bad: &[u32]) -> u32 {
 /// In edition 2015 a path begins in the root of the crate, which has other crates only by `extern crate`.
 #[cold]
 fn bare15(g: &G, im: &Import) {
-    if im.module < *g.root || im.flags & XCRATE != 0 {
+    if im.module < g.root.peek() || im.flags & XCRATE != 0 {
         return;
     }
     let (mut up, mut sym, mut tok) = (im.up, im.sym, im.tok);
@@ -968,7 +967,7 @@ fn bare15(g: &G, im: &Import) {
     {
         return;
     }
-    let r = *g.root;
+    let r = g.root.peek();
     if sym == s::CORE && g.crates.iter().any(|c| c.root == r && c.feats & crate::mac::NOSTD != 0)
         || g.names.get(r, MACSYM | sym).ty.is_some()
     {
@@ -992,7 +991,7 @@ fn by_macro(g: &G, m: u32, sym: u32) -> bool {
     let x = g.names.get(m, sym).ty;
     dk(x) == d::MOD && {
         let k = &g.modules[di(x)];
-        k.tok >= crate::load::X0 && k.parent == m && k.name == sym && di(x) as u32 > *g.root
+        k.tok >= crate::load::X0 && k.parent == m && k.name == sym && di(x) as u32 > g.root.peek()
     }
 }
 /// What an import finds if the name that it defines itself is not there for the first part of its path.
@@ -1066,13 +1065,13 @@ fn item_tok(g: &G, x: Def, m: u32) -> u32 {
 #[cold]
 fn twice15(g: &G) {
     let sym = if g.feat(crate::mac::NOSTD) { s::CORE } else { s::STD };
-    let x = g.names.get(*g.root, sym).ty;
+    let x = g.names.get(g.root.peek(), sym).ty;
     if x.is_none() || g.writes("no_core") {
         return;
     }
     let tok = (0..g.imports.len())
         .map(|i| &g.imports[i])
-        .find(|i| i.module == *g.root && i.name == sym)
+        .find(|i| i.module == g.root.peek() && i.name == sym)
         .map(|i| i.tok)
         .or_else(|| (dk(x) == d::MOD).then(|| g.modules[di(x)].tok));
     if let Some(p) = tok.filter(|p| *p != 0) {

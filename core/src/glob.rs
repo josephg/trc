@@ -1061,7 +1061,7 @@ pub struct G {
     pub toks: *const u32,
     pub syms: Phase<Syms>,
     /// Number of symbols in the source.
-    pub nsym: Phase<usize>,
+    pub nsym: Told<usize>,
     pub mac: Box<Shared>,
     /// Macros: tokens from position `X0` on are expansions, each with a `side` word. See `mac`.
     pub side: Phase<*mut u32>,
@@ -1190,12 +1190,12 @@ pub struct G {
     /// static.
     pub cells: crate::shared::One<Mutex<Vec<(u32, ConstId)>>>,
     /// From here on objects are made by constants and statics that are computed, from `nstr1` on by bodies.
-    pub nstr0: Phase<u32>,
-    pub nstr1: Phase<u32>,
+    pub nstr0: Told<u32>,
+    pub nstr1: Told<u32>,
 
     // ---- Crates: this one, those it stands on, and the library.
     /// The root module of the crate being compiled. Those with lower numbers belong to crates it depends on.
-    pub root: Phase<u32>,
+    pub root: Told<u32>,
     /// All crates, the one being compiled last.
     pub crates: Phase<Vec<crate::image::Crate>>,
     /// What was there before this crate.
@@ -1205,7 +1205,7 @@ pub struct G {
     /// Our core, if there is one: its module (or 0) and how many it has.
     pub core: Phase<(u32, u32)>,
     /// The module of its prelude.
-    pub prel: Phase<u32>,
+    pub prel: Told<u32>,
     /// The preludes of core and of std, by edition, as bodies of other crates are compiled here too; the same if std
     /// is a part of core.
     pub prelc: Phase<[u32; 4]>,
@@ -1213,14 +1213,14 @@ pub struct G {
     /// What has a `lang` attribute, by `La`: an index in the table of its kind, or 0.
     pub lang: Phase<[u32; LANGS.len()]>,
     /// `core::intrinsics`, which other crates may not use without its feature; else `NONE`.
-    pub intrm: Phase<u32>,
+    pub intrm: Told<u32>,
     pub unseen: Phase<Unseen>,
     /// May names of crates be in the root besides those of the library: was this one given others, or stands on some?
-    pub others: Phase<bool>,
+    pub others: Told<bool>,
     /// The modules up to here are of crates that say of their items what is unstable: the library, or all other crates.
-    pub staged: Phase<u32>,
+    pub staged: Told<u32>,
     /// Do crates before this one declare fns in `extern` blocks?
-    pub has_externs: Phase<bool>,
+    pub has_externs: Told<bool>,
     /// Edition 2015, in which `use a::b` and `::a::b` start at the root: is this crate of it, and is any crate?
     pub e15: Phase<(bool, bool)>,
     /// Has this crate an `extern crate alloc`? Only then does it know the name.
@@ -1233,17 +1233,17 @@ pub struct G {
     // ---- How far we are.
     /// 0 impls are being read, 1 their headers and bounds are known, 2 associated types too, 3 fields, discriminants
     /// and layouts too.
-    pub ready: Phase<u8>,
+    pub ready: Told<u8>,
     /// Have the signatures of all fns been read? Before that a constant reads those that it needs, see `early_sig`.
-    pub sigs: Phase<bool>,
+    pub sigs: Told<bool>,
     /// The optimiser may look behind opaque types of libraries while bodies are still checked: no code of theirs gets
     /// to one of this crate, see `main::seen`.
     pub seen: std::sync::atomic::AtomicBool,
     /// From here on a reference to a fn is one to its code: it is of this crate, and not declared in an `extern` block
     /// for another one of the program.
-    pub direct: Phase<FnId>,
+    pub direct: Told<FnId>,
     /// The first fn without text of this crate, see `Func::derived`.
-    pub dfn0: Phase<FnId>,
+    pub dfn0: Told<FnId>,
     /// Fns without parameters that have to do with opaque types, see `Fx::opqs`.
     pub lates: Mutex<Vec<FnId>>,
     /// Types with a value of an opaque type in them that a fn defines: laid out after the bodies.
@@ -1251,10 +1251,10 @@ pub struct G {
 
     // ---- What there is none of in most programs, so that these do not pay for it.
     /// Is there any impl of `Drop`? If not, no table or list about drops is ever touched.
-    pub dr: Phase<bool>,
+    pub dr: Told<bool>,
     /// May a value that needs drop occur in the bodies of this crate? Our core has such types; whoever names nothing
     /// through which one gets at them, see `names_that_drop`, does not pay for it.
-    pub mayd: Phase<bool>,
+    pub mayd: Told<bool>,
     /// While core is made: its types with an impl of `Drop` that does something.
     pub noisy: Mutex<Vec<AdtId>>,
     /// Is any struct `repr(packed)`?
@@ -1263,9 +1263,9 @@ pub struct G {
     pub unions: AtomicBool,
     /// Is `Copy` or `Clone` implemented other than by both or the latter being derived? If not, `clone` always copies
     /// the bits.
-    pub hc: Phase<bool>,
+    pub hc: Told<bool>,
     /// Do any structs or enums have bounds?
-    pub adtb: Phase<bool>,
+    pub adtb: Told<bool>,
     /// Does a type outside of bodies apply one that has such, and is of a crate before this one?
     pub wfs: AtomicBool,
     /// Is a struct or enum of this crate too big to have values?
@@ -1349,7 +1349,7 @@ pub struct G {
     /// see lint.rs
     pub lint: Phase<crate::lint::Lints>,
     /// See `mention::strict` and `mention::note`.
-    pub strict: Phase<bool>,
+    pub strict: Told<bool>,
     pub said: Mutex<Vec<crate::mention::Item>>,
     /// See `Fx::lax`.
     pub lax: std::sync::OnceLock<bool>,
@@ -1358,16 +1358,16 @@ pub struct G {
     pub lasts: Mutex<Vec<CompileError>>,
 
     // ---- What the program begins with, and what the linker needs.
-    pub main: Phase<Option<FnId>>,
+    pub main: Told<Option<FnId>>,
     /// Room for the fn that calls `main` if that has a result, or `NONE`.
-    pub start: Phase<Option<FnId>>,
+    pub start: Told<Option<FnId>>,
     /// Statics with fns that are called before `main`, and which come first, see `Fx::before_main`; those in other
     /// sections, and the bounds of these.
     pub firsts: Mutex<Vec<(ConstId, u32)>>,
     /// `--crate-type proc-macro`
-    pub procmac: Phase<bool>,
+    pub procmac: Told<bool>,
     /// With `--test`.
-    pub testing: Phase<bool>,
+    pub testing: Told<bool>,
     /// The attributes of tests, by the flags of `TestFn`, and of macros, see `mac_fns`: where they are, and which.
     pub tests: Mutex<Vec<(u32, u32)>>,
     /// The static that is the `#[global_allocator]`, or 0, known when code is generated.
@@ -1386,7 +1386,7 @@ pub struct G {
     /// Libraries that `#[link]` names, see `link::LIB`, and where.
     pub libs: Mutex<Vec<(u32, String, u64)>>,
     /// Are there static libraries, which may call fns of ours?
-    pub has_static: Phase<bool>,
+    pub has_static: Told<bool>,
     /// By `unwind::part`: these instances, or `NONE`.
     pub unwind_fns: [AtomicU32; 4],
     /// The instance of `routines::REPORT`, if any code may need it.

@@ -246,9 +246,9 @@ impl<'g> Collect<'g> {
                 x.uses.extend(mods);
                 // What is in modules of other crates is known.
                 let globs = new.iter().filter(|x| x.1 == NONE);
-                let lib = |x: &&(u32, u32, Def)| x.2.is_some() && di(x.2) < *g.root as usize;
+                let lib = |x: &&(u32, u32, Def)| x.2.is_some() && di(x.2) < g.root.peek() as usize;
                 b.libs.extend(globs.clone().filter(lib).map(|x| di(x.2) as u32));
-                let any = globs.clone().any(|x| di(x.2) >= *g.root as usize) || g.mac.last.load(Relaxed);
+                let any = globs.clone().any(|x| di(x.2) >= g.root.peek() as usize) || g.mac.last.load(Relaxed);
                 b.globs |= any;
                 while q < end && g.tok(q) != k::SEMI {
                     if g.tok(q).kind() == k::IDENT {
@@ -437,7 +437,7 @@ impl<'g> Collect<'g> {
             }
             self.p = at;
             let mut m = NONE;
-            if exp && *g.mac.decls && open.is_empty() {
+            if exp && g.mac.decls.peek() && open.is_empty() {
                 if let Some(w) = scribe_of(g, at) {
                     m = self.m;
                     self.m = self.veiled(w);
@@ -559,7 +559,7 @@ impl<'g> Collect<'g> {
             if self.g.tok(q) == kw(s::MACRO) {
                 let (name, open, _) = decl(self.g, q);
                 let m = define(self.g, name, open, HYGIENIC + self.m, self.x.as_ref().unwrap().depth);
-                *self.g.mac.decls.get_mut() = true;
+                self.g.mac.decls.put(true);
                 let id = self.g.mac.add(Box::leak(Box::new(m)));
                 self.x.as_mut().unwrap().uses.push((self.m, name, mkdef(d::MACRO, id)));
             }
@@ -800,7 +800,7 @@ impl Makers {
                     if self.names[i.sym as usize] && !std::mem::replace(&mut self.names[i.name as usize], true) {
                         more = true;
                         if i.vis == AT {
-                            renamed.push((i.name, *g.root));
+                            renamed.push((i.name, g.root.peek()));
                         }
                     }
                 }
@@ -905,7 +905,7 @@ pub fn in_bodies(g: &G, chunks: &mut [Chunk]) {
     let file = |h: &(u32, u32)| {
         (h.0..h.1).any(|q| g.tok(q) == kw(s::MOD) && g.tok(q + 1).kind() == k::IDENT && g.tok(q + 2) == k::SEMI)
     };
-    if *g.mac.procs && !holes.is_empty() || holes.iter().any(file) {
+    if g.mac.procs.peek() && !holes.is_empty() || holes.iter().any(file) {
         makers.guess(g, chunks);
     }
     makers.spread(g, chunks);

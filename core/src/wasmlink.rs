@@ -370,7 +370,7 @@ impl<'g> Numbers<'g> {
                 of_fn[f.row()] = first_own + i as u32;
             }
         }
-        if g.direct.bits() == u32::MAX {
+        if g.direct.peek().bits() == u32::MAX {
             for f in (NBF.row()..g.fns.len()).map(FnId::new) {
                 let x = &g.fns[f];
                 if let Some(same) = x.code.same().filter(|_| x.intr == 0) {
@@ -503,7 +503,7 @@ impl Memory {
     /// Places all that has no address yet: the statics and constants of the source, and `literals`. `ends` are the
     /// objects with an address in them that is known only at the end, and have no bytes.
     fn place(g: &G, mut object_at: Vec<u32>, stack: usize, ends: &[(usize, End)], literals: &[usize]) -> Memory {
-        let (start, made) = (g.base.objs as usize, *g.nstr1 as usize);
+        let (start, made) = (g.base.objs as usize, g.nstr1.peek() as usize);
         let all = || (start..made).chain(literals.iter().copied());
         let mut at = stack;
         for x in ends {
@@ -675,7 +675,7 @@ pub fn link(
     let exported = global_section(g, &mut o, &memory, told);
 
     let out = g.exported();
-    let main = g.main.is_some();
+    let main = g.main.peek().is_some();
     let wasi = g.target.name == "wasm32-wasip1";
     let start = Start {
         wasi,
@@ -922,7 +922,7 @@ fn export_section(
             _ => "main",
         };
         let number = if start.real && !start.wasi {
-            numbers.of_fn[g.main.unwrap().row()]
+            numbers.of_fn[g.main.peek().unwrap().row()]
         } else {
             numbers.own(own::START)
         };
@@ -942,7 +942,7 @@ fn own_body(g: &G, i: usize, numbers: &Numbers, runtime: &Runtime, start: &Start
             leb(f, n as usize);
         }
     };
-    let main = *g.main;
+    let main = g.main.peek();
     // No variables.
     let mut f = vec![0];
     match i {

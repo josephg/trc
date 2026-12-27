@@ -161,7 +161,7 @@ pub fn walk(g: &'static G, lib: bool) -> Vec<CompileError> {
     let _shown = Shown(show(true));
     let r = from(g, l);
     // Does the program need the fn where that is?
-    match *g.main {
+    match g.main.peek() {
         Some(main) if !r.is_empty() && !lib => from(g, vec![Item::Fn(main.into(), t::UNIT)]),
         _ => r,
     }
@@ -179,7 +179,7 @@ pub fn main(g: &'static G) -> Option<CompileError> {
         .filter(|f| *f >= g.base.fns && g.fns[*f].has_body())
         .map(|f| Item::Fn(f.into(), t::UNIT))
         .collect();
-    l.extend(g.main.map(|f| Item::Fn(f.into(), t::UNIT)));
+    l.extend(g.main.peek().map(|f| Item::Fn(f.into(), t::UNIT)));
     from(g, l).into_iter().next()
 }
 fn from(g: &'static G, todo: Vec<Item>) -> Vec<CompileError> {

@@ -1058,7 +1058,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
                 .mac
                 .renamed
                 .iter()
-                .filter(|x| x.1 == *g.root)
+                .filter(|x| x.1 == g.root.peek())
                 .copied()
                 .collect::<Vec<_>>()
                 .leak(),
@@ -1087,12 +1087,12 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
             },
             lang: [
                 g.core.0,
-                if g.core.0 == *g.root {
+                if g.core.0 == g.root.peek() {
                     g.modules.len() as u32 - g.core.0
                 } else {
                     g.core.1
                 },
-                *g.prel,
+                g.prel.peek(),
             ]
             .into_iter()
             .chain(*g.lang)
@@ -1234,21 +1234,21 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
         toks: ends(1) as u64, // Those of the next one begin at a page, so that only tables share pages.
         mactext: (mactext + 1).next_multiple_of(ALIGN) as u64,
         xnext: ((xnext * 4 + 256).next_multiple_of(ALIGN) / 4) as u64,
-        raws: if g.core.0 != *g.root {
+        raws: if g.core.0 != g.root.peek() {
             g.syms.raws.load(Relaxed)
         } else {
             0
         },
-        flags: *g.dr as u64
-            | (*g.hc as u64) << 1
-            | (*g.adtb as u64) << 2
+        flags: g.dr.peek() as u64
+            | (g.hc.peek() as u64) << 1
+            | (g.adtb.peek() as u64) << 2
             | (macs as u64) << 3
-            | (*g.mac.core as u64) << 4
+            | (g.mac.core.peek() as u64) << 4
             | (g.externs() as u64) << 5
             | (packed as u64) << 6
             | (g.owned.load(Relaxed) as u64) << 7
-            | (*g.mac.procs as u64) << 8
-            | ((*g.mayd && g.core.0 != *g.root && !whole) as u64) << 9
+            | (g.mac.procs.peek() as u64) << 8
+            | ((g.mayd.peek() && g.core.0 != g.root.peek() && !whole) as u64) << 9
             | (if g.old.making {
                 g.opt.has(crate::opt::WRAP)
             } else {
@@ -2004,16 +2004,18 @@ impl Image {
                 .collect(),
         );
         g.tymap.stand_on(tables.iter().map(|m| m.types()));
-        (*g.dr.get_mut(), *g.hc.get_mut(), *g.adtb.get_mut(), *g.mac.core.get_mut(), *g.has_externs.get_mut()) =
-            (h.flags & 1 != 0, h.flags & 2 != 0, h.flags & 4 != 0, h.flags & 16 != 0, h.flags & 32 != 0);
-        *g.mayd.get_mut() |= h.flags & 512 != 0;
+        for (flag, cell) in [(1, &g.dr), (2, &g.hc), (4, &g.adtb), (16, &g.mac.core), (32, &g.has_externs)] {
+            cell.put(h.flags & flag != 0);
+        }
+        g.mayd.put(g.mayd.peek() | (h.flags & 512 != 0));
         g.mac.list.set_len(g.mac.defs.len());
         g.mac.xnext.0.store(h.xnext as usize, Relaxed);
         g.packed.store(h.flags & 64 != 0, Relaxed);
         g.owned.store(h.flags & 128 != 0, Relaxed);
-        *g.mac.procs.get_mut() = h.flags & 256 != 0;
+        g.mac.procs.put(h.flags & 256 != 0);
         let l = &self.info.lang;
-        (*g.core.get_mut(), *g.prel.get_mut()) = ((l[0], l[1]), l[2]);
+        *g.core.get_mut() = (l[0], l[1]);
+        g.prel.put(l[2]);
         g.lang.get_mut().copy_from_slice(&l[3..]);
         let (mut exports, mut ctors) = (g.exports.lock().unwrap(), g.ctors.lock().unwrap());
         // By position: expansions are behind all text.
@@ -2078,7 +2080,7 @@ impl Image {
 impl G {
     /// Are there fns declared in `extern` blocks?
     fn externs(&self) -> bool {
-        *self.has_externs
+        self.has_externs.peek()
             || self.own_fns().any(|f| {
                 let x = &self.fns[f];
                 !x.has_body() && x.home.is_own() && self.meant(f).is_none()
@@ -2146,6 +2148,6 @@ pub fn in_text_of<R>(g: &G, m: u32, f: impl FnOnce() -> R) -> R {
         }
     }
     let r = g.crate_of(m);
-    let _back = Back(AWAY.replace(if r == *g.root { 0 } else { r }));
+    let _back = Back(AWAY.replace(if r == g.root.peek() { 0 } else { r }));
     f()
 }
