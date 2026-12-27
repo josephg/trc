@@ -3709,6 +3709,16 @@ impl<'g> Fx<'g> {
         }
         l.sort_unstable();
         l.dedup();
+        if l.len() > 1 && self.kb.1 != 0 {
+            // Known bounds have what `<A as Tr>::Item` in their arguments is, those from the text the item itself.
+            let mut seen = vec![];
+            l.retain(|(it, a)| {
+                let is = (*it, self.nz_or(*a));
+                let new = !seen.contains(&is);
+                seen.push(is);
+                new
+            });
+        }
         self.slo.own_args = marking;
         match l[..] {
             [(it, a)] => {
