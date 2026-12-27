@@ -1,0 +1,24 @@
+#head
+#![allow(warnings)]
+fn main() {}
+#end
+E0308: #2021 fn a1(p:fn(&'static u8)){} fn a2(p:for<'a,'b> fn(&'a u8,&'b u8)->&'a u8){} fn f(p:for<'a> fn(&'a u8,&'a u8)->&'a u8) { a2(p); }
+ok: #2021 fn a1(p:fn(&'static u8)){} fn f(p:fn(&u8)) { a1(p); }
+E0308: #2021 fn a1(p:fn(&u8)){} fn f(p:fn(&'static u8)) { a1(p); }
+E0308: #2021 fn a1(p:&fn(&u8)){} fn f(p:&fn(&'static u8)) { a1(p); }
+E0308: #2021 fn a1(p:Option<fn(&u8)>){} fn f(p:Option<fn(&'static u8)>) { a1(p); }
+E0521: #2021 fn a1<'a>(p:fn(&'a u8),x:&'a u8){p(x)} fn f(p:fn(&'static u8),x:&u8) { a1(p,x); }
+E0308 BUT implementation-of-Fn-is-not-general-enough: #2021 fn a1(p:Box<dyn Fn(&u8)>){} fn f(p:Box<dyn Fn(&'static u8)>) { a1(p); }
+E0308 BUT implementation-of-Fn-is-not-general-enough: #2021 fn a1(p:&dyn Fn(&u8)){} fn f(p:&dyn Fn(&'static u8)) { a1(p); }
+E0308: #2021 struct R{p:fn(&u8)} fn f(p:fn(&'static u8)) { R{p}; }
+E0308: #2021 struct R(fn(&u8)); fn f(p:fn(&'static u8)) { R(p); }
+E0308: #2021 struct R{p:fn(&u8)} fn f(r:&mut R,p:fn(&'static u8)) { r.p=p; }
+E0308: #2021 fn f(p:fn(&'static u8))->fn(&u8) { return p; }
+E0308: #2021 fn f(p:fn(&'static u8)) { let v:Vec<fn(&u8)>=vec![p]; }
+E0308: #2021 fn f(p:fn(&'static u8)) { let mut v:Vec<fn(&u8)>=vec![]; v.push(p); }
+E0308: #2021 fn f(p:fn(&'static u8)) { let v:[fn(&u8);1]=[p]; }
+E0308: #2021 fn f(p:fn(&'static u8)) { let v:(fn(&u8),u8)=(p,1); }
+E0308: #2021 impl X{fn t(&self,p:fn(&u8)){}} struct X; fn f(p:fn(&'static u8)) { X.t(p); }
+E0308: #2021 fn f(q:fn(fn(&u8)),p:fn(&'static u8)) { q(p); }
+E0308: #2021 fn f(q:&dyn Fn(fn(&u8)),p:fn(&'static u8)) { q(p); }
+E0308: #2021 fn f(p:fn(&'static u8)) { let c=|x:fn(&u8)|{}; c(p); }
