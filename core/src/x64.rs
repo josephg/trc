@@ -75,6 +75,52 @@ pub fn fp(k: u8) -> u32 {
         F3
     }
 }
+/// The prefix that says which of up to four instructions an opcode is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Prefix {
+    No,
+    P66,
+    F3,
+    F2,
+}
+/// The table that an opcode is of: behind `0f`, `0f38` or `0f3a`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Map {
+    Plain,
+    M38,
+    M3a,
+}
+/// What an instruction for vectors does.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Opcode {
+    pub prefix: Prefix,
+    pub map: Map,
+    pub op: u8,
+    /// With 64 bits of a general register.
+    pub wide: bool,
+}
+/// What it does that to: the byte `mode` without the first register, `reg`; the registers with all four bits.
+#[derive(Clone, Copy)]
+pub struct Operands {
+    pub mode: u8,
+    pub reg: u32,
+    pub index: u32,
+    pub base: u32,
+}
+impl Operands {
+    /// Two registers, and no memory.
+    pub fn registers(reg: u32, other: u32) -> Self {
+        Operands { mode: 0xc0 | (other & 7) as u8, reg, index: 0, base: other }
+    }
+    fn has_memory(self) -> bool {
+        self.mode < 0xc0
+    }
+}
+/// The bytes of an instruction up to the one that names its registers, the first one lowest.
+struct Start {
+    bytes: u64,
+    len: usize,
+}
 /// Where the form of AVX of an instruction with two operands has its third one.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Vexed {
@@ -85,76 +131,84 @@ pub enum Vexed {
     /// The register of the result is the one at the end: shifts by a number, and `movss` the other way round.
     End,
 }
-/// The form of AVX of the instruction with prefix `pp` (0 none, 1: 66, 2: f3, 3: f2), `map` (1: 0f, 2: 0f38, 3: 0f3a)
-/// and `op`; `regs`: its last operand is a register and not memory. `None`: there is none, or it is no vector
-/// instruction. tests/vex_forms.py asks an assembler about each.
-pub fn vexed(pp: u32, map: u32, op: u32, regs: bool) -> Option<Vexed> {
-    use Vexed::*;
-    Some(match (map, pp, op) {
+/// The form of AVX of `o`; `memory`: its last operand is there and no register. `None`: there is none, or it is no
+/// vector instruction. The test below asks a disassembler about each.
+pub fn vexed(o: Opcode, memory: bool) -> Option<Vexed> {
+    use {Map::*, Prefix::*, Vexed::*};
+    Some(match (o.map, o.prefix, o.op) {
         // movups, movupd; movss and movsd leave the rest of the register if both are registers
-        (1, 0 | 1, 0x10 | 0x11) => Two,
-        (1, 2 | 3, 0x10 | 0x11) if !regs => Two,
-        (1, 2 | 3, 0x10) => Three,
+        (Plain, No | P66, 0x10 | 0x11) => Two,
+        (Plain, F3 | F2, 0x10 | 0x11) if memory => Two,
+        (Plain, F3 | F2, 0x10) => Three,
         // the result is the register at the end
-        (1, 2 | 3, 0x11) => End,
-        (1, 0 | 1, 0x12 | 0x14 | 0x15 | 0x16) => Three,
-        (1, 0 | 1, 0x13 | 0x17 | 0x28 | 0x29 | 0x2b | 0x2e | 0x2f | 0x50) => Two,
+        (Plain, F3 | F2, 0x11) => End,
+        (Plain, No | P66, 0x12 | 0x14 | 0x15 | 0x16) => Three,
+        (Plain, No | P66, 0x13 | 0x17 | 0x28 | 0x29 | 0x2b | 0x2e | 0x2f | 0x50) => Two,
         // movsldup, movshdup, movddup
-        (1, 2, 0x12 | 0x16) | (1, 3, 0x12) => Two,
+        (Plain, F3, 0x12 | 0x16) | (Plain, F2, 0x12) => Two,
         // from a number, and to one
-        (1, 2 | 3, 0x2a) => Three,
-        (1, 2 | 3, 0x2c | 0x2d) => Two,
+        (Plain, F3 | F2, 0x2a) => Three,
+        (Plain, F3 | F2, 0x2c | 0x2d) => Two,
         // roots and the like: only of one lane do they leave the rest
-        (1, 0 | 1, 0x51) | (1, 0, 0x52 | 0x53) => Two,
-        (1, 2 | 3, 0x51) | (1, 2, 0x52 | 0x53) => Three,
-        (1, 0 | 1, 0x54..=0x57) => Three,
-        (1, _, 0x58 | 0x59 | 0x5c..=0x5f) => Three,
-        (1, 0 | 1, 0x5a) | (1, 0..=2, 0x5b) => Two,
-        (1, 2 | 3, 0x5a) => Three,
-        (1, 1, 0x60..=0x6d) => Three,
-        (1, 1, 0x6e | 0x7e | 0x6f | 0x7f | 0xd6 | 0xd7 | 0xe6 | 0xe7) => Two,
-        (1, 2, 0x6f | 0x7f | 0x7e | 0xe6) | (1, 3, 0xe6 | 0xf0) => Two,
-        (1, 1..=3, 0x70) => Two,
-        (1, 1, 0x71..=0x73) if regs => End,
-        (1, 1, 0x74..=0x76) => Three,
-        (1, 1 | 3, 0x7c | 0x7d | 0xd0) => Three,
-        (1, _, 0xc2) => Three,
-        (1, 1, 0xc4) => Three,
-        (1, 1, 0xc5) => Two,
-        (1, 0 | 1, 0xc6) => Three,
-        (1, 1, 0xd1..=0xd5 | 0xd8..=0xe5 | 0xe8..=0xef | 0xf1..=0xf6 | 0xf8..=0xfe) => Three,
-        (2, 1, 0x00..=0x0b | 0x28 | 0x29 | 0x2b | 0x37..=0x40 | 0xdc..=0xdf) => Three,
-        (2, 1, 0x17 | 0x1c..=0x1e | 0x20..=0x25 | 0x2a | 0x30..=0x35 | 0x41 | 0xdb) => Two,
-        (3, 1, 0x08 | 0x09 | 0x14..=0x17 | 0x60..=0x63 | 0xdf) => Two,
-        (3, 1, 0x0a..=0x0f | 0x20..=0x22 | 0x40..=0x42 | 0x44) => Three,
+        (Plain, No | P66, 0x51) | (Plain, No, 0x52 | 0x53) => Two,
+        (Plain, F3 | F2, 0x51) | (Plain, F3, 0x52 | 0x53) => Three,
+        (Plain, No | P66, 0x54..=0x57) => Three,
+        (Plain, _, 0x58 | 0x59 | 0x5c..=0x5f) => Three,
+        (Plain, No | P66, 0x5a) | (Plain, No | P66 | F3, 0x5b) => Two,
+        (Plain, F3 | F2, 0x5a) => Three,
+        (Plain, P66, 0x60..=0x6d) => Three,
+        (Plain, P66, 0x6e | 0x7e | 0x6f | 0x7f | 0xd6 | 0xd7 | 0xe6 | 0xe7) => Two,
+        (Plain, F3, 0x6f | 0x7f | 0x7e | 0xe6) | (Plain, F2, 0xe6 | 0xf0) => Two,
+        (Plain, P66 | F3 | F2, 0x70) => Two,
+        (Plain, P66, 0x71..=0x73) if !memory => End,
+        (Plain, P66, 0x74..=0x76) => Three,
+        (Plain, P66 | F2, 0x7c | 0x7d | 0xd0) => Three,
+        (Plain, _, 0xc2) => Three,
+        (Plain, P66, 0xc4) => Three,
+        (Plain, P66, 0xc5) => Two,
+        (Plain, No | P66, 0xc6) => Three,
+        (Plain, P66, 0xd1..=0xd5 | 0xd8..=0xe5 | 0xe8..=0xef | 0xf1..=0xf6 | 0xf8..=0xfe) => Three,
+        (M38, P66, 0x00..=0x0b | 0x28 | 0x29 | 0x2b | 0x37..=0x40 | 0xdc..=0xdf) => Three,
+        (M38, P66, 0x17 | 0x1c..=0x1e | 0x20..=0x25 | 0x2a | 0x30..=0x35 | 0x41 | 0xdb) => Two,
+        (M3a, P66, 0x08 | 0x09 | 0x14..=0x17 | 0x60..=0x63 | 0xdf) => Two,
+        (M3a, P66, 0x0a..=0x0f | 0x20..=0x22 | 0x40..=0x42 | 0x44) => Three,
         _ => return None,
     })
 }
-/// See `Cg::as_vex`: the bytes up to the one with the registers, and how many.
-fn vex_bytes(f: u32, map: u32, op: u32, m: u32, r: u32, x: u32, b: u32) -> Option<(u64, usize)> {
-    let pp = match f & (P16 | F3 | F2) {
-        P16 => 1,
-        F3 => 2,
-        F2 => 3,
-        _ => 0,
-    };
-    let v = match vexed(pp, map, op, m >> 6 == 3)? {
+/// `o` in the form of AVX.
+fn vex_start(o: Opcode, at: Operands) -> Option<Start> {
+    let third = match vexed(o, at.has_memory())? {
         Vexed::Two => 0,
-        Vexed::Three => r,
-        Vexed::End => b,
+        Vexed::Three => at.reg,
+        Vexed::End => at.base,
     };
-    let last = (!v & 15) << 3 | pp;
-    let modrm = m | (r & 7) << 3;
-    if map == 1 && f & W == 0 && (x | b) < 8 {
-        let p = if r < 8 { 0x80 } else { 0 } | last;
-        return Some(((0xc5 | p << 8 | op << 16) as u64 | (modrm as u64) << 24, 4));
+    let last = (!third & 15) << 3 | o.prefix as u32;
+    let modrm = at.mode as u32 | (at.reg & 7) << 3;
+    let near = |r: u32, bit: u32| if r < 8 { bit } else { 0 };
+    Some(if o.map == Map::Plain && !o.wide && (at.index | at.base) < 8 {
+        let p = near(at.reg, 0x80) | last;
+        Start {
+            bytes: (0xc5 | p << 8 | (o.op as u32) << 16) as u64 | (modrm as u64) << 24,
+            len: 4,
+        }
+    } else {
+        let p = near(at.reg, 0x80) | near(at.index, 0x40) | near(at.base, 0x20) | (o.map as u32 + 1);
+        let bytes = 0xc4
+            | (p as u64) << 8
+            | ((o.wide as u32) << 7 | last) as u64 * 0x1_0000
+            | (o.op as u64) << 24
+            | (modrm as u64) << 32;
+        Start { bytes, len: 5 }
+    })
+}
+/// That of the flags `f` as `Cg::head` has them.
+fn prefix(f: u32) -> Prefix {
+    match f & (P16 | F3 | F2) {
+        P16 => Prefix::P66,
+        F3 => Prefix::F3,
+        F2 => Prefix::F2,
+        _ => Prefix::No,
     }
-    let far = |r: u32, bit: u32| if r < 8 { bit } else { 0 };
-    let p = far(r, 0x80) | far(x, 0x40) | far(b, 0x20) | map;
-    Some((
-        0xc4 | (p as u64) << 8 | ((f & W) << 7 | last) as u64 * 0x1_0000 | (op as u64) << 24 | (modrm as u64) << 32,
-        5,
-    ))
 }
 const XA: u32 = 32;
 const XB: u32 = 33;
@@ -171,8 +225,11 @@ impl Cg<X64> {
     /// Prefixes, opcode and ModRM byte `m`, whose register fields are `r`, `x` (index) and `b` (rm or base).
     #[inline(always)]
     fn head(&mut self, f: u32, op: u32, m: u32, r: u32, x: u32, b: u32) {
-        if self.vex && op & 0xff == 0x0f && self.as_vex(f, 1, op >> 8, m, r, x, b) {
-            return;
+        if self.vex && op & 0xff == 0x0f {
+            let o = Opcode { prefix: prefix(f), map: Map::Plain, op: (op >> 8) as u8, wide: f & W != 0 };
+            if self.as_vex(o, Operands { mode: m as u8, reg: r, index: x, base: b }) {
+                return;
+            }
         }
         let mut n = 1 + (op & 0xff == 0x0f) as usize;
         let mut v = op as u64 | ((m | (r & 7) << 3) as u64) << (8 * n);
@@ -198,13 +255,12 @@ impl Cg<X64> {
     /// The same in the form of AVX, if there is one: false if not. After 32 bytes in the old form each of these waits
     /// for what was in its register, or the processor puts the high halves away and takes them back, for about 100
     /// cycles each time: docs/research/cpu-costs.md.
-    #[allow(clippy::too_many_arguments)]
-    pub fn as_vex(&mut self, f: u32, map: u32, op: u32, m: u32, r: u32, x: u32, b: u32) -> bool {
-        let bytes = vex_bytes(f, map, op, m, r, x, b);
-        if let Some((bytes, n)) = bytes {
-            self.e(bytes, n);
+    pub fn as_vex(&mut self, o: Opcode, at: Operands) -> bool {
+        let start = vex_start(o, at);
+        if let Some(s) = &start {
+            self.e(s.bytes, s.len);
         }
-        bytes.is_some()
+        start.is_some()
     }
     /// An instruction with three registers, `v` the first operand: `map` of opcodes (1: `0f`, 2: `0f38`, 3: `0f3a`),
     /// `f` as elsewhere.
@@ -2066,7 +2122,8 @@ impl Emit for Cg<X64> {
         }
         let n = self.freg(b, b.extra[b.insts[i].b as usize + 2], XA) & 31;
         // roundsd xmm0, n
-        if self.vex && self.as_vex(P16, 3, 0x0b, 0xc0 | n & 7, 0, 0, n) {
+        let round = Opcode { prefix: Prefix::P66, map: Map::M3a, op: 0x0b, wide: false };
+        if self.vex && self.as_vex(round, Operands::registers(0, n)) {
             self.e(how, 1);
         } else {
             self.e(0x66, 1);
@@ -2309,32 +2366,41 @@ fn vex_forms() {
         to.resize(n, 0x90);
     };
     // The result in register 1 or 9, the other operand in 2 or 10, or in memory at rdx or r10.
-    for (pp, map, op, form, wide) in (0..4u32).flat_map(|p| {
-        (1..4u32).flat_map(move |m| {
-            (0..256u32).flat_map(move |o| (0..4).flat_map(move |f| (0..2).map(move |w| (p, m, o, f, w))))
-        })
-    }) {
-        let (regs, (r, b)) = (form < 2, if form & 1 == 0 { (1, 2) } else { (9, 10) });
-        let modrm = if regs { 0xc0 } else { 0 } | b & 7;
+    let maps = [(Map::Plain, &[][..]), (Map::M38, &[0x38]), (Map::M3a, &[0x3a])];
+    let prefixes = [(Prefix::No, &[][..]), (Prefix::P66, &[0x66]), (Prefix::F3, &[0xf3]), (Prefix::F2, &[0xf2])];
+    let mut all = vec![];
+    for (prefix, first) in prefixes {
+        for (map, escape) in maps {
+            for op in 0..=255 {
+                for wide in [false, true] {
+                    all.push((Opcode { prefix, map, op, wide }, first, escape));
+                }
+            }
+        }
+    }
+    let places = [
+        Operands::registers(1, 2),
+        Operands::registers(9, 10),
+        Operands { mode: 2, reg: 1, index: 0, base: 2 },
+        Operands { mode: 2, reg: 9, index: 0, base: 10 },
+    ];
+    for ((o, first, escape), at) in all.into_iter().flat_map(|a| places.map(|p| (a, p))) {
         // Where the number of 64 bits counts: with a general register.
-        if wide == 1 && !matches!((map, op), (1, 0x2a | 0x2c | 0x2d | 0x6e | 0x7e) | (3, 0x16 | 0x22))
-            || wide == 1 && (pp, op) == (2, 0x7e)
-        {
+        let general = matches!((o.map, o.op), (Map::Plain, 0x2a | 0x2c | 0x2d | 0x6e | 0x7e) | (Map::M3a, 0x16 | 0x22));
+        if o.wide && (!general || o.prefix == Prefix::F3 && o.op == 0x7e) {
             continue;
         }
-        let Some((bytes, n)) = vex_bytes([0, P16, F3, F2][pp as usize] | wide, map, op, modrm, r, 0, b) else {
-            continue;
-        };
-        let number = map == 3 || map == 1 && matches!(op, 0x70..=0x73 | 0xc2 | 0xc4..=0xc6);
-        let rex = 0x40 | (wide << 3 | (r >> 3) << 2 | b >> 3) as u8;
-        let mut l: Vec<u8> = [&[][..], &[0x66], &[0xf3], &[0xf2]][pp as usize].to_vec();
+        let Some(start) = vex_start(o, at) else { continue };
+        let number = o.map == Map::M3a || o.map == Map::Plain && matches!(o.op, 0x70..=0x73 | 0xc2 | 0xc4..=0xc6);
+        let rex = 0x40 | ((o.wide as u32) << 3 | (at.reg >> 3) << 2 | at.base >> 3) as u8;
+        let mut l = first.to_vec();
         l.extend((rex != 0x40).then_some(rex));
         l.push(0x0f);
-        l.extend([&[][..], &[], &[0x38], &[0x3a]][map as usize]);
-        l.extend([op as u8, (modrm | (r & 7) << 3) as u8]);
+        l.extend(escape);
+        l.extend([o.op, at.mode | ((at.reg & 7) << 3) as u8]);
         slot(&mut old, &l, number);
-        slot(&mut new, &bytes.to_le_bytes()[..n], number);
-        cases.push((pp, map, op, regs, r));
+        slot(&mut new, &start.bytes.to_le_bytes()[..start.len], number);
+        cases.push((o, at.has_memory()));
     }
     let shown = |bytes: &[u8], name: &str| -> Option<Vec<String>> {
         let file = std::env::temp_dir().join(format!("vex-forms-{}-{name}", std::process::id()));
@@ -2365,7 +2431,7 @@ fn vex_forms() {
             continue;
         }
         let first = operands.split(',').next().unwrap();
-        let want = match vexed(case.0, case.1, case.2, case.3).unwrap() {
+        let want = match vexed(case.0, case.1).unwrap() {
             Vexed::Two => format!("v{name} {operands}"),
             _ => format!("v{name} {first},{operands}"),
         };
