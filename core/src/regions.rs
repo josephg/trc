@@ -4190,7 +4190,8 @@ impl Maker<'_, '_> {
         // `where &'a T: Tr`: it has the trait with this lifetime, if nothing else says so.
         let own = |a: &&Ask| a.who == of[0].ty && a.tr == tr && a.own.len() == of[0].l.len();
         let mut whole = here.whole.iter().filter(own).filter(same);
-        if let (Some(a), None) = (whole.next(), whole.next()) {
+        let whole = whole.next().filter(|_| whole.next().is_none());
+        if let Some(a) = whole {
             if a.own.iter().all(|x| *x < BOUND) {
                 for (x, y) in a.own.iter().zip(of[0].l.iter()).filter(|(x, y)| x != y) {
                     s.edge(*x, *y, tk, Why::Predicate);
@@ -4214,6 +4215,7 @@ impl Maker<'_, '_> {
             (Some(ask), None) => ask,
             // `T: Tr<'a> + Tr<'b>` decides nothing.
             (Some(_), Some(_)) => return false,
+            _ if whole.is_some() => whole.unwrap(),
             // `T: Sub<'a>` with `trait Sub<'a>: Tr<'a>`.
             (None, _) if lifes.len() + of.len() > 1 => {
                 let mut asks: Vec<Ask> = here.asks.iter().filter(|a| a.who == of[0].ty).cloned().collect();
