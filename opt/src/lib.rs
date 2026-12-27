@@ -8,6 +8,7 @@
 pub mod allocate;
 pub mod allocated;
 pub mod build;
+pub mod division;
 pub mod entity;
 pub mod func;
 pub mod graph;

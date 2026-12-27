@@ -1,7 +1,7 @@
 //! Values that are simpler, there once, and only if somebody wants them. [`make`] looks at one value and what it is made of;
 //! [`simplify`] writes a whole body anew by it, and leaves out what nobody reads, ways that nobody takes, and parameters that
 //! are the same however one comes.
-use crate::{entity::Table, func::*, graph::Graph, interp};
+use crate::{division, entity::Table, func::*, graph::Graph, interp};
 use std::collections::HashMap;
 
 /// `p`, or something simpler that is the same.
@@ -356,6 +356,12 @@ pub fn simplify(old: &Func) -> Func {
                 continue;
             }
             let e = names.effect(old, &mut new, &s.effect);
+            if let Effect::Divide(o, a, b) = e {
+                if let Some(v) = division::by_constant(&mut new, o, a, b) {
+                    names.set(s.results[0], v);
+                    continue;
+                }
+            }
             for (&r, n) in s.results.iter().zip(new.step(at, e)) {
                 names.set(r, n);
             }

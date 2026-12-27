@@ -193,7 +193,8 @@ struct Scan<'a, M> {
     spill: HashMap<Virtual, Spill>,
     spills: Table<Spill, Class>,
     /// What a value should share its register with, if it can.
-    likes: HashMap<Virtual, Vec<Virtual>>,
+    /// How much each time.
+    likes: HashMap<Virtual, Vec<(Virtual, f32)>>,
     /// The register that a value had last.
     last: HashMap<Virtual, Register>,
     alive: Vec<Table<Virtual, bool>>,
@@ -265,8 +266,8 @@ impl<'a, M: Machine> Scan<'a, M> {
                     self.taken[r.0 as usize].push(Range { from: Point::write(i), to: Point::read(i + 1) });
                 }
                 if let Some((from, to)) = self.m.moves(i) {
-                    self.likes.entry(from).or_default().push(to);
-                    self.likes.entry(to).or_default().push(from);
+                    self.likes.entry(from).or_default().push((to, weight));
+                    self.likes.entry(to).or_default().push((from, weight));
                 }
                 let l = self.m.operands(i);
                 for o in l.iter().filter(|o| o.role == Role::Write) {
@@ -342,15 +343,15 @@ impl<'a, M: Machine> Scan<'a, M> {
             }
             free.push((r, until));
         }
-        let wish = self.wish(n);
+        let wishes = self.wishes(n);
         let (first, end) = (life.from(), life.to());
         let reach = |u: Option<Point>| u.unwrap_or(end);
         // The one it would like, if it is free as long; else the one that is free longest, those first that cost nothing.
         let whole = free.iter().filter(|x| x.1.is_none());
-        let best = wish
-            .and_then(|w| free.iter().find(|x| x.0 == w && x.1.is_none()))
+        let wished = wishes.iter().find_map(|w| free.iter().find(|x| x.0 == *w && x.1.is_none()));
+        let best = wished
             .or(whole.into_iter().next())
-            .or_else(|| free.iter().rev().max_by_key(|x| (reach(x.1), wish == Some(x.0))))
+            .or_else(|| free.iter().rev().max_by_key(|x| (reach(x.1), wishes.contains(&x.0))))
             .copied();
         let Some((r, until)) = best else {
             return self.to_frame(n);
@@ -410,15 +411,19 @@ impl<'a, M: Machine> Scan<'a, M> {
             .filter(|x| !own.contains(&x.from))
             .find_map(|x| life.meets(std::slice::from_ref(x)))
     }
-    fn wish(&self, n: usize) -> Option<Register> {
+    /// The registers that it would like, best first: that of an instruction that wants it there, the one it was in before, and
+    /// those of values that it is moved to or from, those where that happens most often first.
+    fn wishes(&self, n: usize) -> Vec<Register> {
         let life = &self.lives[n];
-        let fixed = life.uses.iter().find_map(|u| match u.needs {
+        let fixed = life.uses.iter().filter_map(|u| match u.needs {
             Needs::Fixed(r) => Some(r),
             _ => None,
         });
-        let before = || self.last.get(&life.value).copied();
-        let liked = || self.likes.get(&life.value)?.iter().find_map(|v| self.last.get(v).copied());
-        fixed.or_else(before).or_else(liked)
+        let before = self.last.get(&life.value).copied();
+        let mut liked = self.likes.get(&life.value).cloned().unwrap_or_default();
+        liked.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let liked = liked.iter().filter_map(|(v, _)| self.last.get(v).copied());
+        fixed.take(1).chain(before).chain(liked).collect()
     }
     fn put(&mut self, n: usize, r: Register) {
         self.lives[n].place = Some(Where::Register(r));

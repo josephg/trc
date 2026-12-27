@@ -69,8 +69,46 @@ struct Part {
     notes: Vec<(usize, Note)>,
     jumps: Vec<Jump>,
 }
+/// Jumps go at once where they end up, and none goes to what comes next anyway.
+fn straighten(parts: &mut [Part]) {
+    let only_jumps = |p: &Part| match p.jumps[..] {
+        [(None, to)] if p.bytes.is_empty() => Some(to),
+        _ => None,
+    };
+    let to: Vec<Goal> = (0..parts.len())
+        .map(|mut n| {
+            // One that jumps to itself does so for ever, and stays.
+            for _ in 0..parts.len() {
+                n = only_jumps(&parts[n]).unwrap_or(n);
+            }
+            n
+        })
+        .collect();
+    // Nobody comes to those any more, but for the entry.
+    let is_left: Vec<bool> = (0..parts.len()).map(|n| n == 0 || to[n] == n).collect();
+    for n in 0..parts.len() {
+        if !is_left[n] {
+            parts[n].jumps.clear();
+            continue;
+        }
+        let next = (n + 1..parts.len()).find(|x| is_left[*x]);
+        let l = &mut parts[n].jumps;
+        l.iter_mut().for_each(|j| j.1 = to[j.1]);
+        if let [(Some(when), yes), (None, no)] = l[..] {
+            if yes == no {
+                *l = vec![(None, no)];
+            } else if Some(yes) == next {
+                *l = vec![(Some(select::opposite(when)), no)];
+            }
+        }
+        if matches!(l.last(), Some((None, to)) if Some(*to) == next) {
+            l.pop();
+        }
+    }
+}
 /// Puts the blocks behind each other, each jump as short as it can be.
-fn join(parts: Vec<Part>) -> Output {
+fn join(mut parts: Vec<Part>) -> Output {
+    straighten(&mut parts);
     let mut long: Vec<Vec<bool>> = parts.iter().map(|p| vec![false; p.jumps.len()]).collect();
     let size = |j: &Jump, long: bool| match (long, j.0) {
         (false, _) => 2,
@@ -205,7 +243,7 @@ impl<'a> Encoder<'a> {
                 self.moves(a.before.get(&i).map_or(&[], |l| l));
             }
             self.moves(a.into.get(&i).map_or(&[], |l| l));
-            self.instruction(n, i);
+            self.instruction(i);
             self.moves(a.out_of.get(&i).map_or(&[], |l| l));
         }
     }
@@ -463,7 +501,7 @@ impl<'a> Encoder<'a> {
         }
     }
 
-    fn instruction(&mut self, block: usize, i: usize) {
+    fn instruction(&mut self, i: usize) {
         use Instruction as I;
         let code = self.code;
         let scalar = |double: bool| if double { F2 } else { F3 };
@@ -685,21 +723,8 @@ impl<'a> Encoder<'a> {
                 self.out.push(*how);
             }
             I::Enter { .. } => {}
-            I::Jump(to) => {
-                if *to != block + 1 {
-                    self.jumps.push((None, *to));
-                }
-            }
-            I::Branch { when, yes, no } => {
-                if *yes == block + 1 {
-                    self.jumps.push((Some(select::opposite(*when)), *no));
-                } else {
-                    self.jumps.push((Some(*when), *yes));
-                    if *no != block + 1 {
-                        self.jumps.push((None, *no));
-                    }
-                }
-            }
+            I::Jump(to) => self.jumps.push((None, *to)),
+            I::Branch { when, yes, no } => self.jumps.extend([(Some(*when), *yes), (None, *no)]),
             I::Return { .. } => self.epilogue(),
             I::Trap(t) => {
                 self.out.push(0xe8);

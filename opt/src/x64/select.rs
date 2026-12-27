@@ -8,6 +8,7 @@ use crate::{
     func::{self, *},
     place::{is_free, Item, Placed},
 };
+use std::collections::HashMap;
 
 pub fn select(f: &Func, p: &Placed) -> Code {
     let mut s = Selector {
@@ -145,6 +146,34 @@ impl Selector<'_> {
             is_cold: matches!(f.blocks[b].end, End::Trap(_) | End::Unreachable),
         }
     }
+    /// The blocks, by their numbers in `Graph::order`, in the order in which they are to lie.
+    fn order(&self, blocks: usize) -> Vec<usize> {
+        let g = &self.p.graph;
+        let number: HashMap<Block, usize> = g.order.iter().enumerate().map(|(n, b)| (*b, n)).collect();
+        let mut order: Vec<usize> = (0..blocks).collect();
+        let loops = g.loops();
+        for l in &loops {
+            // All of it from its head on, and what lay between comes behind.
+            let head = order.iter().position(|n| *n == number[&l.head]).expect("all are there");
+            let rest = order.split_off(head);
+            let (inside, outside): (Vec<usize>, Vec<usize>) = rest.into_iter().partition(|n| l.inside[g.order[*n]]);
+            order.extend(inside);
+            order.extend(outside);
+        }
+        for l in &loops {
+            // Whether it goes on is asked at the end, if it was at the beginning: one jump less in each round.
+            let ends = |b: Block| &self.f.blocks[b].end;
+            let asks_first = matches!(ends(l.head), End::Branch(_, a, b) if l.inside[a.to] != l.inside[b.to]);
+            let asks_last = g.before[l.head]
+                .iter()
+                .any(|b| l.inside[*b] && matches!(ends(*b), End::Branch(..)));
+            if asks_first && !asks_last {
+                let head = order.iter().position(|n| *n == number[&l.head]).expect("all are there");
+                order[head..head + l.len()].rotate_left(1);
+            }
+        }
+        order
+    }
     /// Loops stay together as `Graph::order` has them; what only fails goes to the end.
     fn layout(mut self, pieces: Vec<Piece>) -> Code {
         let mut follows: Vec<Vec<usize>> = vec![vec![]; pieces.len()];
@@ -153,7 +182,12 @@ impl Selector<'_> {
         for (n, p) in pieces.iter().enumerate().take(blocks) {
             follows[n].extend(p.next.iter().filter(|x| **x >= blocks));
         }
-        let all = || (0..blocks).flat_map(|n| std::iter::once(n).chain(follows[n].iter().copied()));
+        let blocks = self.order(blocks);
+        let all = || {
+            blocks
+                .iter()
+                .flat_map(|n| std::iter::once(*n).chain(follows[*n].iter().copied()))
+        };
         let order: Vec<usize> = all()
             .filter(|n| !pieces[*n].is_cold)
             .chain(all().filter(|n| pieces[*n].is_cold))
@@ -588,6 +622,14 @@ impl Selector<'_> {
             Binary::And => two(self, Alu::And),
             Binary::Or => two(self, Alu::Or),
             Binary::Xor => two(self, Alu::Xor),
+            Binary::Mul
+                if matches!(self.f.constant(b), Some(3 | 5 | 9)) && t.bytes() >= 4 && self.load_at[a].is_none() =>
+            {
+                let scale = self.f.constant(b).map_or(0, |n| (n - 1).trailing_zeros() as u8);
+                let base = self.get(a);
+                let at = Memory { base: Base::Value(base), index: Some((base, scale)), offset: 0 };
+                self.emit(Instruction::Address { to, at });
+            }
             Binary::Mul => {
                 let from = self.get(a);
                 let by = if t.bytes() >= 4 || self.small(b).is_some() {
