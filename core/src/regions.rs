@@ -3,6 +3,7 @@
 //! has to outlive another one, though nothing says that it does, is an error.
 //!  What is not known of a lifetime is `UNKNOWN`: it has no relations, which could hide an error. So each place of
 //! `Lives::lost` is an error itself.
+use super::general::is_own;
 use super::{calm::*, graph::*, lifetimes::*, trail::*, *};
 type HashMap<K, V> = std::collections::HashMap<K, V, crate::glob::Bh>;
 use std::rc::Rc;
@@ -179,10 +180,46 @@ impl Lives {
     pub(super) fn lose(&mut self, of: [Ty; 2]) {
         self.lost.push(Lost { tk: self.here, by: std::panic::Location::caller(), of });
     }
-    /// What stands for any lifetime in closure `c` is a new one with each call: not known here.
-    fn any_of(&self, c: u32, mut a: Full) -> Full {
-        if a.l.iter().any(|x| self.is_any(*x, c)) {
-            a.l = a.l.iter().map(|x| if self.is_any(*x, c) { UNKNOWN } else { *x }).collect();
+    /// What one call of closure `c` takes and gives, where it takes `l` and gives `ret` in its body: what stands for
+    /// any lifetime is a new one with each call, and so is all that depends on these.
+    fn one_call(&mut self, c: u32, l: Vec<Option<Full>>, ret: Option<Full>) -> (Vec<Option<Full>>, Option<Full>) {
+        let any: Vec<u32> = self.any.iter().filter(|x| x.1 == c).map(|x| x.0).collect();
+        if any.is_empty() {
+            return (l, ret);
+        }
+        let of_any = self.reached(any.iter().copied());
+        // Each with those that it has to outlive.
+        let mut new: Vec<(u32, u32, Vec<bool>)> = vec![];
+        for x in l.iter().chain([&ret]).flatten().flat_map(|a| a.l.iter().copied()) {
+            if x >= BOUND || x == STATIC || new.iter().any(|n| n.0 == x) {
+                continue;
+            }
+            let to = self.reached([x].into_iter());
+            if of_any[x as usize] || any.iter().any(|p| to[*p as usize]) {
+                new.push((x, self.fresh(), to));
+            }
+        }
+        for (x, y, to) in &new {
+            for (_, now, _) in new.iter().filter(|n| n.0 != *x && to[n.0 as usize]) {
+                self.edge(*y, *now, self.here, Why::Boring);
+            }
+            // What it has from elsewhere, as from what the closure captures.
+            let from = self.reaching(*x);
+            for z in (1..from.len()).filter(|z| from[*z] && *z as u32 != *x && !of_any[*z]) {
+                self.edge(z as u32, *y, self.here, Why::Boring);
+            }
+        }
+        let now = |mut a: Full| {
+            let to = |x: &u32| new.iter().find(|n| n.0 == *x).map_or(*x, |n| n.1);
+            a.l = a.l.iter().map(to).collect();
+            a
+        };
+        (l.into_iter().map(|a| a.map(now)).collect(), ret.map(now))
+    }
+    /// The type `a` as a body writes it: a lifetime that is left out there is one to be found.
+    pub(super) fn written(&mut self, mut a: Full) -> Full {
+        if a.l.contains(&UNKNOWN) {
+            a.l = a.l.iter().map(|x| if *x == UNKNOWN { self.fresh() } else { *x }).collect();
         }
         a
     }
@@ -201,9 +238,13 @@ impl Lives {
         self.n += 1;
         self.n - 1
     }
+    #[track_caller]
     pub(super) fn edge(&mut self, long: u32, short: u32, tk: u32, why: Why) {
-        if long >= BOUND || short >= BOUND || long == short || long == STATIC {
+        if long == short || long == STATIC || is_own(long) && is_own(short) {
             return;
+        }
+        if long >= BOUND || short >= BOUND {
+            return self.lose([NONE, NONE]);
         }
         let next = std::mem::replace(&mut self.first[long as usize], self.edges.len() as u32);
         self.edges.push(Edge { long, short, ev: self.at, tk, why, next });
@@ -223,6 +264,20 @@ impl Lives {
                     todo.push(to.short);
                 }
                 e = to.next;
+            }
+        }
+        r
+    }
+    /// Which ones have to outlive `x` in the end, and this itself.
+    fn reaching(&self, x: u32) -> Vec<bool> {
+        let mut r = vec![false; self.n as usize];
+        r[x as usize] = true;
+        let mut more = true;
+        while std::mem::take(&mut more) {
+            for e in self.edges.iter().rev().filter(|e| e.short < BOUND) {
+                if r[e.short as usize] && !std::mem::replace(&mut r[e.long as usize], true) {
+                    more = true;
+                }
             }
         }
         r
@@ -1174,20 +1229,24 @@ impl Maker<'_, '_> {
                 .into_iter()
                 .filter_map(|x| if let Slot::Region(x) = slot(x) { Some(x) } else { None });
             let count = self.g.hidden_slots(it) as usize - 1;
-            to[i + 1..i + 1 + count].fill(UNKNOWN);
+            // Of what is not said here nothing is asked: a new one.
+            to[i + 1..i + 1 + count].fill_with(|| s.fresh());
             for (to, x) in to[i + 1..i + 1 + count].iter_mut().zip(items) {
                 // One that is not written is that of an `impl Trait` in there.
                 let x = match x {
                     STATIC => STATIC,
                     UNKNOWN => all,
-                    x if x >= BOUND => x,
+                    // One that a `for<..>` in its bound binds is none of the value.
+                    x if x >= BOUND => continue,
                     x => own[x as usize - 1],
                 };
                 // What says itself how long it lives keeps nothing else alive.
-                *to = if bounded && x != all { UNKNOWN } else { x };
+                if !bounded || x == all {
+                    *to = x;
+                }
             }
             if forever {
-                to[i + 1 + count..i + n].fill(UNKNOWN);
+                to[i + 1 + count..i + n].fill_with(|| s.fresh());
             }
         }
         a.l = to.into();
@@ -1306,7 +1365,7 @@ impl Maker<'_, '_> {
             // outlives `r`.
             if x.el == El::Over {
                 if let Some(p) = self.held(s, n) {
-                    for x in p.l.iter() {
+                    for x in p.l.iter().filter(|x| !is_own(**x)) {
                         s.edge(*x, r, tk, Why::Boring);
                     }
                 }
@@ -1394,6 +1453,7 @@ impl Maker<'_, '_> {
             s.lose([NONE; 2]);
             return;
         };
+        let b = s.written(b);
         // `let (ref y, _): (&'a u8, u8) = (&22, 1);`: what is taken out of a value without a name has the lifetimes
         // that are told.
         let own = e.x == 0
@@ -1429,7 +1489,10 @@ impl Maker<'_, '_> {
         let (x, ty) = (self.nodes[n as usize], self.ty(n));
         let r = if ty == NONE {
             None
-        } else if x.par == NONE {
+        } else if self.slots(ty) == 0 {
+            Some(Full { ty, l: [].into() })
+        } else if x.par == NONE || self.ty(x.par) == t::NEVER {
+            // Of what there never is, as `a` in `let (a, b) = return;`, all is new, too.
             let was = std::mem::replace(&mut s.cur, x.own);
             let mut r = self.new_lives(s, ty);
             // What is in a static is there for ever.
@@ -1444,7 +1507,8 @@ impl Maker<'_, '_> {
             let up = self.held(s, x.par);
             up.and_then(|up| self.part(s, &up, x.el, ty))
         };
-        if r.is_none() {
+        // The type of what never is may be open, and nothing is asked of it.
+        if r.is_none() && self.ty(x.root) != t::NEVER {
             s.lose([ty, NONE]);
         }
         s.of[n as usize] = Some(r.clone());
@@ -2283,7 +2347,8 @@ impl Maker<'_, '_> {
                 None => {}
             }
         }
-        for (a, b) in same {
+        // What is any lifetime is seen to by `general`.
+        for (a, b) in same.into_iter().filter(|x| !is_own(x.0) && !is_own(x.1)) {
             s.edge(a, b, tk, Why::Predicate);
             s.edge(b, a, tk, Why::Predicate);
         }
@@ -2303,6 +2368,10 @@ impl Maker<'_, '_> {
             if *x == UNKNOWN && !named.contains(&(i as u32 + 1)) {
                 *x = s.fresh();
             }
+        }
+        // Nor does anybody say which one an own parameter has that is told by no other.
+        for x in parts.iter_mut().flatten().filter(|x| **x == UNKNOWN) {
+            *x = s.fresh();
         }
         self.impl_bounds(s, im, &params, &own, &parts, tk);
         self.deep -= 1;
@@ -2835,6 +2904,7 @@ impl Maker<'_, '_> {
 
     // ------------------------------------------------------------ relations
     /// `a` goes where `b` is asked for.
+    #[track_caller]
     pub(super) fn relate(&mut self, s: &mut Lives, a: &Full, b: &Full, var: u8, tk: u32, why: Why) {
         if a.l.is_empty() && b.l.is_empty() && self.about(a.ty) & OPEN == 0 {
             return;
@@ -2865,7 +2935,14 @@ impl Maker<'_, '_> {
                 *x = var;
             }
         }
+        // The type of an object of a trait alias does not say what it binds: one that takes any lifetime takes this
+        // one.
+        let taken = |(x, y): (&u32, &u32)| var == CO && is_own(*x) && *y < BOUND;
+        let one = a.l.iter().zip(b.l.iter()).filter(|x| taken(*x)).count() == 1;
         for ((x, y), v) in a.l.iter().zip(b.l.iter()).zip(l) {
+            if one && taken((x, y)) {
+                continue;
+            }
             if v & CO != 0 {
                 s.edge(*x, *y, tk, why);
             }
@@ -3012,8 +3089,15 @@ impl Maker<'_, '_> {
         if !same || at.is_empty() || at.len() != bt.len() {
             // The value that defines `type A<'a> = impl Tr`: it may hold nothing that ends before the lifetimes of `A`.
             if self.is_opaque(b.ty) {
+                let types = s.types.len();
                 for y in b.l.iter() {
                     self.all_outlive(s, a.ty, &a.l, *y, tk, Why::Return);
+                }
+                // A type that `A` is given may be in it, however long that lives, if `A` does not say how long it does.
+                if let Tk::Proj(it, _) = self.g.tys[(b.ty & BASE) as usize] {
+                    if self.fx.opaque_bounds(it) == 0 {
+                        s.types.truncate(types);
+                    }
                 }
                 return;
             }
@@ -3344,6 +3428,7 @@ impl Maker<'_, '_> {
         }
     }
     /// All in a type outlives `y`.
+    #[track_caller]
     pub(super) fn all_outlive(&mut self, s: &mut Lives, ty: Ty, l: &[u32], y: u32, tk: u32, why: Why) {
         // `where T::Item<'a>: 'b` says it of the whole, and nothing of `'a`.
         let sig = s.sig.clone();
@@ -3360,7 +3445,8 @@ impl Maker<'_, '_> {
         }
         let (mut lifes, mut types) = (vec![], vec![]);
         self.not_told(ty, l, &mut lifes, &mut types);
-        for x in lifes {
+        // Those that a pointer to a fn binds are not in it.
+        for x in lifes.into_iter().filter(|x| !is_own(*x)) {
             s.edge(x, y, tk, why);
         }
         s.types.extend(types.into_iter().map(|t| (t, y, tk)));
@@ -3618,6 +3704,10 @@ impl Maker<'_, '_> {
             // The impl may say that lifetimes of `Self` and of what the trait is given are the same, as `impl<'a>
             // Extend<&'a T> for ..`.
             self.required(s, tr, &lifes, &of, tk);
+            // `us.go()` with an `impl<F: Fn(&u8)> Go for F`.
+            if !(FNONCE..=FN).contains(&tr) && of.iter().any(|x| self.holds_code(s, x.ty)) {
+                self.general_at(s, here, general::Asked { tr, lifes, of }, tk, 0);
+            }
         }
         let at = |x: u32| {
             if x == STATIC || x >= BOUND {
@@ -3629,7 +3719,8 @@ impl Maker<'_, '_> {
         for (a, b) in sig.outlives.iter().filter(|x| x.1 & PERHAPS == 0) {
             s.edge(at(*a), at(*b), tk, Why::Predicate);
         }
-        for (i, b) in &sig.types {
+        // That it may outlive any asks for nothing.
+        for (i, b) in sig.types.iter().filter(|x| x.1 & PERHAPS == 0) {
             let i = i.wrapping_sub(t::PARAM0);
             let Some(l) = parts.get(i as usize) else { continue };
             self.all_outlive(s, args[i as usize], l, at(*b), tk, Why::Predicate);
@@ -3663,6 +3754,7 @@ impl Maker<'_, '_> {
         for b in bounds {
             if some && !self.called_as(s, b, bounds, &sig, &own, &parts, &args, tk) {
                 self.called_back(s, b, None, &own, &parts, &args, tk);
+                self.called_above(s, b, &sig, &own, &parts, &args, tk);
             }
             self.bound_asks(s, here, b, &sig, &own, &parts, &args, tk);
         }
@@ -3814,6 +3906,7 @@ impl Maker<'_, '_> {
                     let Some(a) = self.fx.known_at(q, here, false).and_then(|p| self.said_beside(&p, &is)) else {
                         return s.lose([args[i], NONE]);
                     };
+                    let a = s.written(a);
                     self.relate(s, &a, &is, INV, tk, Why::Told);
                 }
                 (q, i) = (g.skip_ty(q), i + 1);
@@ -4030,8 +4123,13 @@ impl Maker<'_, '_> {
                 s.lose([b.ty, NONE]);
                 continue;
             };
-            if a.l.contains(&BOUND) {
+            // `T: for<'a> Tr<&'a u8>` is asked for: that is left to `general`.
+            if a.l.contains(&BOUND) || b.l.iter().any(|x| *x > BOUND && *x != UNKNOWN) {
                 continue;
+            }
+            // `T::V<'a>: Add` is `Add<Self>`.
+            if a.l.contains(&UNKNOWN) && b.ty == of[0].ty {
+                a.l = of[0].l.clone();
             }
             a.l =
                 a.l.iter()
@@ -4089,7 +4187,12 @@ impl Maker<'_, '_> {
                 // `where &'a T: Tr` may be why the bound holds.
                 if here.whole.iter().any(|a| a.tr == b.tr) {
                     let around = self.given.replace(sig.clone());
-                    let who = whole(self, s, l[0]);
+                    // `where Access<'a>: Any` says which lifetimes it means.
+                    let said = sig.whole.iter().find(|a| a.who == l[0] && a.tr == b.tr);
+                    let who = match said.and_then(|a| self.bound_whole(a)) {
+                        Some(p) => self.asked(s, &p, l[0], own, parts, args),
+                        None => whole(self, s, l[0]),
+                    };
                     self.given = around;
                     if let Some(who) = who {
                         self.by_ask(s, here, b.tr, &[], &[who], tk);
@@ -4323,22 +4426,25 @@ impl Maker<'_, '_> {
             return;
         };
         if out {
-            if let (Some(b), Some(a)) = (part(self, s, what), self.held(s, c.ret).map(|a| s.any_of(c.own, a))) {
+            let a = self.held(s, c.ret);
+            if let (Some(b), Some(a)) = (part(self, s, what), s.one_call(c.own, vec![], a).1) {
                 self.relate(s, &a, &b, CO, tk, Why::Boring);
             }
             return;
         }
         let to: Vec<u32> = self.fx.tl.asked_of(c.own).iter().map(|x| x.1).collect();
-        for (i, (t, n)) in list(what).iter().zip(to).enumerate() {
+        let to = to.into_iter().map(|n| self.held(s, n)).collect();
+        let to = s.one_call(c.own, to, None).0;
+        for (i, (t, b)) in list(what).iter().zip(to).enumerate() {
             let a = match said.and_then(|a| a.args.get(i)) {
                 // What it is given with any lifetime the closure takes with any.
                 Some(p) => self.asked(s, p, *t, own, parts, args).map(|mut a| {
-                    a.l = a.l.iter().map(|x| if *x < BOUND { *x } else { UNKNOWN }).collect();
+                    a.l = a.l.iter().map(|x| if *x <= BOUND { *x } else { s.fresh() }).collect();
                     a
                 }),
                 None => part(self, s, *t),
             };
-            if let (Some(a), Some(b)) = (a, self.held(s, n).map(|a| s.any_of(c.own, a))) {
+            if let (Some(a), Some(b)) = (a, b) {
                 self.relate(s, &a, &b, CO, tk, Why::Boring);
             }
         }
@@ -4412,26 +4518,10 @@ impl Maker<'_, '_> {
         let Some(&is) = args.get((ask.who - t::PARAM0) as usize) else {
             return true;
         };
-        let c = s.clos.get(&is).cloned();
-        // What can be called behind the references is called.
-        let mut to = Full {
-            ty: is,
-            l: parts.get((ask.who - t::PARAM0) as usize).map_or(vec![], |l| l.to_vec()).into(),
-        };
-        while mods(to.ty) != 0 && g.deref(to.ty).0 <= MUTREF || mods(to.ty) == 0 && g.is_box(to.ty) {
-            let l = self.segments(&to).1[0].into();
-            let ty = if mods(to.ty) != 0 {
-                g.deref(to.ty).1
-            } else {
-                g.boxed(to.ty)
-            };
-            to = Full { ty, l };
-        }
-        let pointer = self.fn_type(&to).is_some();
-        if c.is_none() && !pointer && !(mods(to.ty) == 0 && matches!(g.tys[to.ty as usize], Tk::FnDef(..))) {
+        let of = parts.get((ask.who - t::PARAM0) as usize).map_or(vec![], |l| l.to_vec());
+        let Some(to) = self.callee(s, is, of) else {
             return true;
-        }
-        let is = to.ty;
+        };
         if l[1] != t::UNIT && (mods(l[1]) != 0 || !matches!(g.tys[l[1] as usize], Tk::Tuple(..))) {
             return true;
         }
@@ -4456,7 +4546,85 @@ impl Maker<'_, '_> {
             None
         };
         self.given = around;
-        match c {
+        self.takes_these(s, &to, params, ret, asy, tk);
+        true
+    }
+    /// `F: Handler` with `trait Handler: Fn(&u8)`: what is given for `F` is asked for by that trait.
+    fn called_above(
+        &mut self,
+        s: &mut Lives,
+        b: &Bound,
+        sig: &Rc<Sig>,
+        own: &[u32],
+        parts: &[&[u32]],
+        args: &[Ty],
+        tk: u32,
+    ) {
+        if (FNONCE..=FN).contains(&b.tr) {
+            return;
+        }
+        if b.tr & BIND != 0 || !(FNONCE..=FN).any(|tr| self.asks_for(b.tr, tr, 0)) {
+            return;
+        }
+        let who = self.g.trargs(b.tr, &b.args)[0];
+        let Some(i) = who.checked_sub(t::PARAM0).filter(|i| (*i as usize) < args.len()) else {
+            return;
+        };
+        let of = parts.get(i as usize).map_or(vec![], |l| l.to_vec());
+        let Some(to) = self.callee(s, args[i as usize], of) else {
+            return;
+        };
+        // One that has no lifetimes itself is not kept.
+        let said = sig.asks.iter().find(|a| a.tr == b.tr && a.who == who).cloned();
+        let said = said.unwrap_or_else(|| Ask::plain(who, b.tr));
+        let up = (FNONCE..=FN).rev().find_map(|tr| self.fx.above(&said, tr, 0));
+        let Some(up) = up.filter(|up| up.sugar.len() >= up.args.len()) else {
+            return s.lose([to.ty, NONE]);
+        };
+        let around = self.given.replace(sig.clone());
+        let mut part = |me: &mut Self, p: &Pat, i: usize| {
+            let t = *up.sugar.get(i)?;
+            let t = guard(|| me.fx.nz(t)).unwrap_or(t);
+            me.asked(s, p, t, own, parts, args)
+        };
+        let params: Vec<_> = up.args.iter().enumerate().map(|(i, p)| part(self, p, i)).collect();
+        let ret = up.items.first().and_then(|x| part(self, &x.1, up.args.len()));
+        self.given = around;
+        self.takes_these(s, &to, params, ret, false, tk);
+    }
+    /// Is there something in the type that can be called and says which lifetimes it takes?
+    pub(super) fn holds_code(&self, s: &Lives, t: Ty) -> bool {
+        mods(t) == 0
+            && (matches!(self.g.tys[(t & BASE) as usize], Tk::FnDef(..) | Tk::FnPtr(..)) || s.clos.contains_key(&t))
+            || self.g.opened(t).parts.into_iter().any(|t| self.holds_code(s, t))
+    }
+    /// What is called if one calls a value of the type `ty` with the lifetimes `l`, behind references and a `Box`: a
+    /// closure, a fn or a pointer to one.
+    pub(super) fn callee(&self, s: &Lives, ty: Ty, l: Vec<u32>) -> Option<Full> {
+        let mut to = Full { ty, l: l.into() };
+        while mods(to.ty) != 0 && self.g.deref(to.ty).0 <= MUTREF || mods(to.ty) == 0 && self.g.is_box(to.ty) {
+            let l = self.segments(&to).1[0].into();
+            let ty = if mods(to.ty) != 0 {
+                self.g.deref(to.ty).1
+            } else {
+                self.g.boxed(to.ty)
+            };
+            to = Full { ty, l };
+        }
+        let item = mods(to.ty) == 0 && matches!(self.g.tys[(to.ty & BASE) as usize], Tk::FnDef(..));
+        (item || s.clos.contains_key(&to.ty) || self.fn_type(&to).is_some()).then_some(to)
+    }
+    /// `to` is called with values of the types `params`, and what it gives is taken for a `ret`.
+    pub(super) fn takes_these(
+        &mut self,
+        s: &mut Lives,
+        to: &Full,
+        params: Vec<Option<Full>>,
+        ret: Option<Full>,
+        asy: bool,
+        tk: u32,
+    ) {
+        match s.clos.get(&to.ty).cloned() {
             // An `async` closure returns a future, which is what gives the result.
             Some(c) if asy => match self.future_of(s, &c) {
                 Some(f) => self.closure_as(
@@ -4472,19 +4640,16 @@ impl Maker<'_, '_> {
                 }
             },
             Some(c) => self.closure_as(s, &c, params, ret, tk),
-            None if pointer => {
-                self.pointer_as(s, &to, params, ret, FN, tk);
-            }
+            None if self.fn_type(to).is_some() => self.pointer_as(s, to, params, ret, FN, tk),
             None => {
                 if let Some(b) = &ret {
-                    if let Some(a) = self.item_gives(s, is, &params) {
+                    if let Some(a) = self.item_gives(s, to.ty, &params) {
                         self.relate(s, &a, b, CO, tk, Why::Boring);
                     }
                 }
-                self.item_as(s, is, params, ret, tk);
+                self.item_as(s, to.ty, params, ret, tk);
             }
         }
-        true
     }
     /// The same for a fn item, whose type is `t`.
     fn item_as(&mut self, s: &mut Lives, t: Ty, params: Vec<Option<Full>>, ret: Option<Full>, tk: u32) {
@@ -4682,6 +4847,19 @@ impl Maker<'_, '_> {
             for (i, y) in x.iter_mut().enumerate() {
                 if *y == BOUND && !bound.iter().any(|b| b.0 as usize == i) {
                     *y = BOUND + 1 + n;
+                }
+            }
+        }
+        // Nor may there be a mark at all, as in `fn(<Y as Tr<'a>>::Out)`: just one is one.
+        let left = |x: &[u32]| {
+            (0..x.len())
+                .filter(|i| x[*i] == BOUND && !bound.iter().any(|b| b.0 as usize == *i))
+                .count()
+        };
+        if one.is_none() && left(&x) == 1 {
+            for (i, y) in x.iter_mut().enumerate() {
+                if *y == BOUND && !bound.iter().any(|b| b.0 as usize == i) {
+                    *y = BOUND + 1;
                 }
             }
         }
@@ -4992,8 +5170,9 @@ impl Maker<'_, '_> {
             // The parameters of an `async` closure belong to its body, the future.
             let own = self.future_of(s, &x).filter(|f| f.asy).map_or(x.own, |f| f.own);
             let to: Vec<u32> = self.fx.tl.asked_of(own).iter().map(|x| x.1).collect();
-            let l: Vec<_> = to.into_iter().map(|n| self.held(s, n).map(|a| s.any_of(x.own, a))).collect();
-            (l, self.held(s, x.ret).map(|a| s.any_of(x.own, a)))
+            let l: Vec<_> = to.into_iter().map(|n| self.held(s, n)).collect();
+            let ret = self.held(s, x.ret);
+            s.one_call(x.own, l, ret)
         } else if let Some(ask) = self.call_ask(sig, &f) {
             // A parameter: what its bound says, with new lifetimes for those that are any. The types are those of the
             // bound too: an argument may still have to become one of them, as `&mut W<'_>` a `&mut dyn Write`, with as
@@ -5252,7 +5431,7 @@ impl Maker<'_, '_> {
             let whole = self.g.edition_of(c.tk) < "2021";
             let m = self.captured(n, by_move, whole);
             if let Some(a) = self.held(s, m) {
-                for x in a.l.iter() {
+                for x in a.l.iter().filter(|x| !is_own(**x)) {
                     s.edge(*x, all, e.tk, Why::Boring);
                 }
                 let mut inner = vec![];

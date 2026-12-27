@@ -171,6 +171,7 @@ impl Maker<'_, '_> {
         };
         if let Some(me) = me {
             if let Some(a) = self.self_said(s, here, &u, me.ty) {
+                let a = s.written(a);
                 self.relate(s, &a, &me, INV, tk, Why::Told);
             }
             if me.l.len() > 1 && self.has_bounds(me.ty) {
@@ -187,7 +188,7 @@ impl Maker<'_, '_> {
         for (a, b) in sig.outlives.iter().filter(|x| x.1 & PERHAPS == 0) {
             s.edge(at(*a), at(*b), tk, Why::Predicate);
         }
-        for (t, b) in &sig.types {
+        for (t, b) in sig.types.iter().filter(|x| x.1 & PERHAPS == 0) {
             let i = t.wrapping_sub(t::PARAM0) as usize;
             if let Some(a) = of.get(i) {
                 self.all_outlive(s, a.ty, &a.l, at(*b), tk, Why::Predicate);
@@ -256,6 +257,7 @@ impl Maker<'_, '_> {
             self.args_said(s, here, e.ty, a.ty)
         };
         if let Some(b) = b {
+            let b = s.written(b);
             self.relate(s, &a, &b, INV, e.tk, Why::Told);
         }
     }
@@ -309,6 +311,7 @@ impl Maker<'_, '_> {
             self.fx.known_at(q + 1, here, false).and_then(|p| self.said(&p, b.ty))
         };
         if let Some(a) = a {
+            let a = s.written(a);
             self.relate(s, &a, &b, INV, tk, Why::Told);
         }
     }
