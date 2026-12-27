@@ -118,8 +118,14 @@ struct Expansion {
 /// The expansions from which the items of the program were collected. An `X` writes over what it gave up, so behind an
 /// end there may be the rest of another one, without a beginning: it is passed over.
 fn expansions(g: &G) -> Vec<Expansion> {
-    let (mut l, mut p) = (vec![], g.base.xtok);
-    let end = g.mac.xitems.load(Relaxed);
+    let (mut l, items) = (vec![], g.mac.xitems.load(Relaxed));
+    // In a project those of other crates lie between them.
+    for (p, end) in g.expansions() {
+        expansions_in(g, p, end.min(items), &mut l);
+    }
+    l
+}
+fn expansions_in(g: &G, mut p: u32, end: u32, l: &mut Vec<Expansion>) {
     while p < end {
         if !context(g, p) {
             p += 1;
@@ -135,7 +141,6 @@ fn expansions(g: &G) -> Vec<Expansion> {
         }
         l.push(Expansion { start, end: p, call });
     }
-    l
 }
 
 /// Is the call at `call` in one of `bodies`, or in what a call in one was made into? `made` and `bodies` are sorted.

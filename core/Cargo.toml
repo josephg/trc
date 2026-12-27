@@ -13,3 +13,10 @@ debug = "line-tables-only"
 
 [profile.dev]
 opt-level = 1
+
+[profile.iter]
+inherits = "release"
+opt-level = 2
+lto = false
+codegen-units = 16
+incremental = true

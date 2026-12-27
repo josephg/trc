@@ -43,7 +43,8 @@ pub fn remark(g: &G, unmet: &Unmet) -> Option<Remark> {
     if unmet.name.contains(PARAM) || unmet.args.iter().any(|arg| arg.contains(PARAM)) {
         return None;
     }
-    let ids: Vec<usize> = (0..g.timpls.len())
+    let ids: Vec<usize> = g
+        .all(&g.timpls)
         .filter(|i| g.timpls[*i].tr == unmet.tr && !g.timpls[*i].neg)
         .collect();
     if ids.is_empty() {

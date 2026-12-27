@@ -659,7 +659,9 @@ impl Fx<'_> {
                 .tell_later(self.moves_at(), format!("cannot move out of a value of type `{t}` behind a pointer"));
         }
         let o = ri(p) as u32;
-        if let Some(c) = (0..self.g.consts.len())
+        if let Some(c) = self
+            .g
+            .all(&self.g.consts)
             .map(|i| &self.g.consts[i])
             .find(|c| c.kind != 0 && c.obj == o)
         {

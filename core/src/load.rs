@@ -21,19 +21,19 @@ use std::sync::{
 };
 
 /// Tokens of files and of `PRELUDE` lie below this position; behind it what macros make.
-pub const X0: u32 = 1 << 27;
+pub const X0: u32 = 1 << 28;
 /// The same for text: literals that macros make lie behind this offset. There are some three to five bytes for a token,
 /// and only positions of tokens have to fit in 28 bits.
 pub const MADE: usize = 1 << 29;
 /// The end of the room for tokens of files.
-const TOKS: usize = X0 as usize - mac::PTOKS;
+pub const TOKS: usize = X0 as usize - mac::PTOKS;
 /// The rank of the file with the runtime of a target.
 pub const RUNTIME: u32 = u32::MAX - 1;
 /// NUL bytes behind each file, see `lex`.
 pub const PAD: usize = 256;
 /// More than there are chunks in a file: the tokens of each start one further from its bytes than those of the one
 /// before.
-const GAPS: usize = 1024;
+pub const GAPS: usize = 1024;
 /// What a thread takes of text and of token space at a time, and in a large crate, where that pays for huge pages.
 const PIECE: usize = 256 << 10;
 const BIG: usize = 2 << 20;
@@ -45,8 +45,10 @@ const DEEP: u32 = 256;
 pub const TEXT: &str = "<text>";
 pub const ENV: &str = "<env>";
 pub const UNSET: &str = "<unset>";
-/// Names of assets that were only found to be needed when it was too late.
-pub static WANTED: Mutex<Vec<String>> = Mutex::new(vec![]);
+thread_local! {
+    /// Names of assets that were only found to be needed when it was too late, once a go is given up.
+    pub static WANTED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) };
+}
 /// A source file. Text `s..e`, without a BOM; `dir`, `rel`: where the files of its modules are, see `inner_dir`.
 pub struct File {
     pub path: &'static str,
@@ -108,6 +110,16 @@ pub struct Libs {
     cuts: Vec<AtomicUsize>,
 }
 impl Libs {
+    /// With one more stretch, behind all others.
+    pub fn and(&self, c: &'static Cut) -> Libs {
+        let (f, mut files, mut cuts) = (c.file, self.l.files.to_vec(), self.l.cuts.to_vec());
+        let mut paths = self.l.paths.to_vec();
+        let path = (paths.len() as u64) << 32 | f.path.len() as u64;
+        paths.extend(f.path.as_bytes());
+        files.push([path, f.s as u64, f.e as u64, f.rank.load(Relaxed) as u64]);
+        cuts.push([c.s as u64, c.e as u64, c.base as u64, c.n as u64, files.len() as u64 - 1]);
+        Libs::new(Lib { paths: paths.leak(), files: files.leak(), cuts: cuts.leak() })
+    }
     pub fn new(l: Lib) -> Libs {
         // Memory that is 0 already is not written.
         let none = |n: usize| {
@@ -130,6 +142,10 @@ impl Libs {
             };
         }
         unsafe { &*(p as *const T) }
+    }
+    /// Its first token.
+    pub fn first(&self) -> u32 {
+        self.l.cuts[0][2] as u32
     }
     fn file(&self, i: usize) -> &'static File {
         Self::once(&self.files[i], || {
@@ -161,7 +177,11 @@ pub struct Files {
     text: AtomicUsize,
     toks: AtomicUsize,
     /// Those of images, in order.
-    pub old: Phase<Vec<Libs>>,
+    pub old: Phase<Vec<crate::shared::One<Libs>>>,
+    /// See `WANTED`.
+    pub wanted: Mutex<Vec<String>>,
+    /// The same of the other crates of a project, `old` has only those of the library.
+    pub others: Phase<Vec<crate::shared::One<Libs>>>,
     /// Those of this crate, sorted by `base`. `late`: of files that macros name.
     pub cuts: Phase<Vec<&'static Cut>>,
     pub late: Mutex<Vec<&'static Cut>>,
@@ -217,6 +237,9 @@ impl Room {
     /// of the space is taken, by a hundred dependencies say, pieces are small: what is left of the last one of each
     /// thread is lost.
     fn piece(g: &G, n: usize) -> usize {
+        if g.win.no != 0 {
+            return n.max(64 << 10).next_multiple_of(4096);
+        }
         let taken = g.files.text.load(Relaxed);
         let least = if taken > *g.files.large && taken < X0 as usize / 2 {
             BIG
@@ -233,7 +256,11 @@ impl Room {
     }
     fn text(&mut self, g: &G, n: usize) {
         let n = Room::piece(g, n);
-        let s = Room::take(&g.files.text, n, MADE);
+        let s = if g.win.no != 0 {
+            crate::shared::take_text(n)
+        } else {
+            Room::take(&g.files.text, n, MADE)
+        };
         // If nobody else took any since, the rest of the last piece is not lost.
         if s != self.e {
             self.s = s;
@@ -245,7 +272,11 @@ impl Room {
     }
     fn toks(&mut self, g: &G, n: usize) {
         let n = Room::piece(g, n);
-        let t = Room::take(&g.files.toks, n, TOKS);
+        let t = if g.win.no != 0 {
+            crate::shared::take_tokens(g.win.no, n)
+        } else {
+            Room::take(&g.files.toks, n, TOKS)
+        };
         if t != self.te {
             self.t = t;
         }
@@ -337,7 +368,7 @@ impl From {
     fn open(g: &G, p: &str) -> std::io::Result<From> {
         match &g.given {
             None => match crate::realstd::patched(p) {
-                None => std::fs::File::open(p).map(From::File),
+                None => std::fs::File::open(crate::project::real(g.env, p)).map(From::File),
                 Some(t) => t.map(From::Text),
             },
             Some(l) => l.get(p).map(|t| From::Text(t)).ok_or(std::io::ErrorKind::NotFound.into()),
@@ -384,7 +415,7 @@ fn open(g: &G, t: &Task) -> (From, String, u32) {
     let (a, b) = (join(&dir, &format!("{name}.rs")), join(&dir, &format!("{name}/mod.rs")));
     match From::open(g, &a) {
         Ok(f) => {
-            if g.given.is_none() && Path::new(&b).exists() {
+            if g.given.is_none() && crate::project::real(g.env, &b).exists() {
                 fail(t.tok, format!("file for module `{name}` found at both \"{a}\" and \"{b}\""));
             }
             (f, a, t.name)
@@ -958,8 +989,71 @@ impl Cut {
             line: OnceLock::new(),
         }
     }
+    /// Its file has been changed, see edits.rs: which of its tokens are where now, in the order of the old ones: (from
+    /// here on, there, how many).
+    pub fn is_now(&self, same: Vec<(u32, u32, u32)>) {
+        NOW.write().unwrap().insert(self.base, Box::leak(Box::new(same)));
+        EDITED.store(true, Relaxed);
+    }
+}
+/// By the first token of a stretch: see `Cut::is_now`. There may be several `Cut`s for one.
+static NOW: std::sync::RwLock<std::collections::BTreeMap<u32, &'static Vec<(u32, u32, u32)>>> =
+    std::sync::RwLock::new(std::collections::BTreeMap::new());
+/// Has any file been changed since it was read?
+static EDITED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Reads the file of `old` once more, which has `text` now.
+pub fn again(g: &'static G, old: &'static Cut, text: &[u8]) -> Result<&'static Cut, CompileError> {
+    let s = crate::shared::take_text(text.len() + PAD);
+    unsafe {
+        std::ptr::copy_nonoverlapping(text.as_ptr(), (g.src.as_ptr() as *mut u8).add(s), text.len());
+    }
+    let (s, p) = head(g, s, s + text.len());
+    let f = old.file;
+    let e = s + text.len() - (text.len() - text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(text).len());
+    let file: &'static File = Box::leak(Box::new(File {
+        path: f.path,
+        s,
+        e,
+        dir: f.dir.clone(),
+        rel: f.rel,
+        up: f.up,
+        deep: f.deep,
+        at: f.at,
+        rank: f.rank.load(Relaxed).into(),
+        lines: OnceLock::new(),
+        inc: f.inc,
+        by: f.by,
+    }));
+    lex_whole(g, file, p, &mut Room::default())
+}
+impl G {
+    /// Where the token at `q` is now, if its file was changed since: the same place if not, or if it is gone.
+    #[inline]
+    pub fn newest(&self, q: u32) -> u32 {
+        if EDITED.load(Relaxed) && q < X0 {
+            self.newest1(q)
+        } else {
+            q
+        }
+    }
+    #[cold]
+    fn newest1(&self, mut q: u32) -> u32 {
+        let now = NOW.read().unwrap();
+        while let Some(same) = self.cut(q).and_then(|c| now.get(&c.base)) {
+            let i = same.partition_point(|x| x.0 <= q);
+            match i.checked_sub(1).map(|i| same[i]).filter(|x| q - x.0 < x.2) {
+                Some(x) => q = x.1 + (q - x.0),
+                None => break,
+            }
+        }
+        q
+    }
 }
 impl File {
+    /// Is it the root of a crate, or that of a module, and nothing that a macro asked for?
+    pub fn is_module(&self) -> bool {
+        self.inc == NONE && self.by == 0 && !self.path.starts_with('<')
+    }
     /// One of an image.
     pub fn old(path: &'static str, s: usize, e: usize, rank: u32) -> File {
         File {
@@ -986,6 +1080,8 @@ impl Files {
             text: end(at.text).into(),
             toks: end(at.toks).into(),
             old: Phase::new(vec![]),
+            wanted: Default::default(),
+            others: Phase::new(vec![]),
             cuts: Phase::new(vec![]),
             late: Default::default(),
             room: Default::default(),
@@ -1009,7 +1105,7 @@ impl Files {
                 r[*i] = (path, q);
             }
         };
-        for o in self.old.iter() {
+        for o in self.old.iter().chain(self.others.iter()) {
             for c in o.l.cuts {
                 let f = c[4] as usize;
                 set(o.l.files[f][1] as usize, o.l.path(f), c[2] as u32);
@@ -1038,7 +1134,7 @@ impl Files {
             .iter()
             .chain(self.late.lock().unwrap().iter())
             .copied()
-            .chain(self.old.iter().flat_map(|o| o.all()))
+            .chain(self.old.iter().chain(self.others.iter()).flat_map(|o| o.all()))
             .collect();
         l.sort_by_key(|c| c.base);
         l
@@ -1047,6 +1143,12 @@ impl Files {
     /// it.
     fn last(&self, q: u32, before: bool) -> Option<&'static Cut> {
         let is = |b: u32| if before { b < q } else { b <= q };
+        // Pieces of the crates of a project lie in no order.
+        let of = crate::shared::crate_of_piece(q - before as u32);
+        if let Some(o) = crate::project::left(of).and_then(|l| l.files) {
+            let i = o.l.cuts.partition_point(|c| is(c[2] as u32));
+            return Some(o.cut(i.checked_sub(1)?));
+        }
         let i = self.cuts.partition_point(|c| is(c.base));
         if i != 0 {
             return Some(self.cuts[i - 1]);
@@ -1203,7 +1305,12 @@ pub fn load(
             }
             for (id, file, p) in l {
                 let r = guard(|| {
-                    let base = Room::take(&g.files.toks, file.e - p + GAPS, TOKS);
+                    let n = file.e - p + GAPS;
+                    let base = if g.win.no != 0 {
+                        crate::shared::take_tokens(g.win.no, n)
+                    } else {
+                        Room::take(&g.files.toks, n, TOKS)
+                    };
                     if more {
                         *threads = (*threads).max(8.min(1 + (file.e - p) / (32 << 10)));
                     }
@@ -1371,6 +1478,7 @@ impl G {
                 .files
                 .old
                 .iter()
+                .chain(self.files.others.iter())
                 .filter(|o| self.crate_at(o.l.cuts[0][2] as u32).root == k)
                 .flat_map(|o| o.all())
                 .find(|c| is(&c))
@@ -1387,7 +1495,7 @@ impl G {
         let mut f = if let Some(v) = name.strip_prefix(ENV) {
             match &self.given {
                 Some(l) => l.get(name).map(|t| From::Text(t)),
-                None => std::env::var(v).ok().map(|x| From::Text(x.leak().as_bytes())),
+                None => self.var(v).map(|x| From::Text(x.leak().as_bytes())),
             }
             .unwrap_or_else(|| {
                 path = not_set.unwrap();
@@ -1415,7 +1523,7 @@ impl G {
         // the image is there by now, which must have it.
         let needed = into == NONE && (toks || *self.files.kept);
         if needed && self.files.fixed.load(Relaxed) && !self.files.known.iter().any(|x| x == name) {
-            WANTED.lock().unwrap().push(name.into());
+            self.files.wanted.lock().unwrap().push(name.into());
             if toks {
                 fail(at, "`include!` is read in another go");
             }
@@ -1503,8 +1611,8 @@ impl G {
                     );
                 }
             };
-            if self.mac.xnext.0.load(Relaxed) as u32 > self.base.xtok {
-                look(self.base.xtok, self.mac.xnext.0.load(Relaxed) as u32);
+            for (s, e) in self.expansions() {
+                look(s, e);
             }
             for c in self.files.cuts.iter() {
                 look(c.base, c.base + c.n);

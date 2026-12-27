@@ -1408,7 +1408,7 @@ pub fn lints(g: &G, p: u32, end: u32) {
     if !crate::inside() && g.own(p) {
         g.lintat.lock().unwrap().push((p, end));
         if g.tok(p) & 63 == k::IDENT && matches!(g.name(g.tok(p) >> 6), "warn" | "deny" | "forbid") {
-            crate::lint::seen();
+            crate::lint::seen(g);
         }
     }
     if p + 1 == end || g.tok(p + 1) & 63 != k::LP {
@@ -2320,7 +2320,7 @@ impl G {
         // What std has for alloc, see `connect`.
         let mut asked = std::collections::HashSet::from(["__rdl_alloc", "__rdl_alloc_error_handler", "__rg_oom"]);
         let mut l = vec![(self.fns.len() as u32, self.consts.len() as u32)];
-        for i in 0..self.fns.len() {
+        for i in self.all(&self.fns) {
             let x = &self.fns[i];
             if x.body != 0 || x.tr != 0 {
                 continue;
@@ -2343,7 +2343,8 @@ impl G {
             }
         }
         if !self.joined()
-            && (0..self.consts.len())
+            && self
+                .all(&self.consts)
                 .any(|i| self.consts[i].import != 0 && names.contains_key(self.link_name_of(&self.consts[i])))
         {
             return Default::default();
@@ -2394,6 +2395,35 @@ impl G {
             }
         }
     }
+    /// The fns and statics of this crate that are only declared: only such may be connected.
+    pub fn own_declared(&self) -> [Vec<u32>; 2] {
+        let fns = self.base.fns..self.fns.len() as u32;
+        let consts = self.base.consts..self.consts.len() as u32;
+        [
+            fns.filter(|f| self.fns[*f as usize].body == 0 && self.fns[*f as usize].tr == 0)
+                .collect(),
+            consts.filter(|c| self.consts[*c as usize].import != 0).collect(),
+        ]
+    }
+    /// Those of all crates; in a project a library connects only its own, as others are for a program to connect.
+    fn declared_in(&self, which: usize) -> Vec<usize> {
+        if self.win.no == 0 {
+            return if which == 0 {
+                (0..self.fns.len()).collect()
+            } else {
+                (0..self.consts.len()).collect()
+            };
+        }
+        let mut l = vec![];
+        if !self.only_lib {
+            let n = crate::shared::ground_len(if which == 0 { 6 } else { 7 });
+            l.extend(0..n);
+            let below = self.sees.list.iter().filter_map(|c| crate::project::left(*c));
+            l.extend(below.flat_map(|x| &x.declared[which]).map(|i| *i as usize));
+        }
+        l.extend(self.own_declared()[which].iter().map(|i| *i as usize));
+        l
+    }
     /// Connects declarations in `extern` blocks with fns of this program that have a name for the linker.
     /// Returns whether there may be some.
     pub fn connect(&self) -> bool {
@@ -2439,10 +2469,19 @@ impl G {
             }
         }
         let is_open = |x: &Func| x.body == 0 && x.tr == 0 && x.intr != intr::OTHER && x.gt & !GC == 0;
+        let (fns, consts) = (self.declared_in(0), self.declared_in(1));
         // A program that declares nothing either: only the names that the library declares are looked up.
         let plain = known
-            && !(lib.0 as usize..self.fns.len()).any(|i| i as u32 != *self.start && is_open(&self.fns[i]))
-            && !(lib.1 as usize..self.consts.len()).any(|i| self.consts[i].import != 0);
+            && !fns
+                .iter()
+                .copied()
+                .filter(|i| *i >= lib.0 as usize)
+                .any(|i| i as u32 != *self.start && is_open(&self.fns[i]))
+            && !consts
+                .iter()
+                .copied()
+                .filter(|i| *i >= lib.1 as usize)
+                .any(|i| self.consts[i].import != 0);
         let l = if plain { &self.old.named } else { &*l };
         let mut names = std::collections::HashMap::<&str, u32, Bh>::default();
         // While the library is made, that is the one that most programs get. The later one of them is made on the
@@ -2570,7 +2609,12 @@ impl G {
         for (i, was) in if known { &ds[1..] } else { &[] }
             .iter()
             .map(|x| (x.0 as usize, Some(&x.1)))
-            .chain((if known { lib.0 as usize } else { 0 }..nf).map(|i| (i, None)))
+            .chain(
+                fns.iter()
+                    .copied()
+                    .filter(|i| *i < nf && (!known || *i >= lib.0 as usize))
+                    .map(|i| (i, None)),
+            )
         {
             let x = &self.fns[i];
             if !is_open(x) {
@@ -2631,7 +2675,7 @@ impl G {
                 self.old.mask.fetch_or(crate::pre::ALL, Relaxed);
             }
         }
-        for i in if known { lib.1 as usize } else { 0 }..nc {
+        for i in consts.iter().copied().filter(|i| *i < nc && (!known || *i >= lib.1 as usize)) {
             let x = self.consts.at(i);
             if x.import == 0 {
                 continue;

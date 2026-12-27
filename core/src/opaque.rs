@@ -616,7 +616,10 @@ impl Fx<'_> {
     /// Two impls overlap also if an opaque type of an alias may be what the other one is for.
     #[cold]
     pub(super) fn any_alias(&mut self) {
-        self.defs = (0..self.g.atys.len() as u32)
+        self.defs = self
+            .g
+            .all(&self.g.atys)
+            .map(|i| i as u32)
             .filter(|i| {
                 let x = &self.g.atys[*i as usize];
                 x.tr & OPAQUE != 0 && x.al != 0 && x.al & DEF == 0

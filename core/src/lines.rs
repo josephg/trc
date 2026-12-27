@@ -557,14 +557,19 @@ impl G {
     /// The fns from number `from` on that `Known` looks at: few programs have more of them than an image names.
     #[cold]
     pub fn asked(&self, from: u32) -> Vec<u32> {
-        let modules: Vec<u8> = (0..self.modules.len() as u32)
-            .map(|m| match self.name(self.modules[m as usize].name) {
-                "impls" | "boxed" | "function" => 1,
-                "ptr" | "panicking" | "panic_const" if self.in_core(m) => 2,
-                _ => 0,
-            })
-            .collect();
-        let is = |f: &Func| match modules[f.module as usize] {
+        let kind = |m: u32| match self.name(self.modules[m as usize].name) {
+            "impls" | "boxed" | "function" => 1,
+            "ptr" | "panicking" | "panic_const" if self.in_core(m) => 2,
+            _ => 0,
+        };
+        // Those of a module lie together.
+        let last = std::cell::Cell::new((NONE, 0u8));
+        let is = |f: &Func| match {
+            if last.get().0 != f.module {
+                last.set((f.module, kind(f.module)));
+            }
+            last.get().1
+        } {
             0 => false,
             1 => METHODS.contains(&self.name(f.name)),
             _ => {
@@ -572,12 +577,18 @@ impl G {
                 n.starts_with("panic") || n.ends_with("_default_msg") || n == "drop_glue"
             }
         };
-        (from..self.fns.len() as u32).filter(|f| is(&self.fns[*f as usize])).collect()
+        self.all(&self.fns)
+            .map(|f| f as u32)
+            .filter(|f| *f >= from && is(&self.fns[*f as usize]))
+            .collect()
     }
     /// Where the bodies of the fns from number `from` on begin, in order, and whose they are.
     #[cold]
     pub fn starts(&self, from: u32) -> Vec<(u32, u32)> {
-        let mut l: Vec<(u32, u32)> = (from..self.fns.len() as u32)
+        let mut l: Vec<(u32, u32)> = self
+            .all(&self.fns)
+            .map(|f| f as u32)
+            .filter(|f| *f >= from)
             .map(|f| (self.fns[f as usize].body, f))
             .filter(|x| x.0 != 0)
             .collect();
@@ -815,6 +826,7 @@ impl G {
                 None => self.seen_at(q),
             }
         };
+        let q = self.newest(q);
         if q >= X0 - PTOKS as u32 {
             return None;
         }
@@ -1338,7 +1350,7 @@ pub fn tables<C: Gen>(
     crate::subt("  numbered");
     // The unit begins with the names of the callees, at which the entries behind them point.
     let root = *g.crates.last().map(|c| &c.tok).unwrap();
-    let here = std::env::current_dir().map_or(String::new(), |p| g.shown_path(&p.to_string_lossy(), root));
+    let here = g.shown_path(&g.dir(), root);
     let mut unit = vec![0; 4];
     unit.extend(VERSION.to_le_bytes());
     unit.extend(0u32.to_le_bytes());

@@ -119,7 +119,12 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
             let mut w = Worker {
                 fx: Fx::new(g),
                 inl: (g.opt.has(opt::INLINE) && !only_check).then(|| Inl::new(g)),
-                code: C::new(size.code(), size.bytes / 5 / threads),
+                // Nothing is made if this is only a check.
+                code: if only_check {
+                    C::new(1 << 16, 1 << 10)
+                } else {
+                    C::new(size.code(), size.bytes / 5 / threads)
+                },
             };
             if g.short != 0 {
                 bodies.read_short(&mut w);
@@ -218,6 +223,9 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         let (g, errs) = (self.g, self.errs);
         let (generic, opaque) = (g.fns[f as usize].np != 0, g.fns[f as usize].opaques != 0);
         let place = |place| self.places.set(f as usize, place);
+        if self.only_check && g.win.no != 0 {
+            return self.for_all(w, f, opaque);
+        }
         if self.only_check {
             errs.in_body(&mut w.fx, f, |fx| {
                 fx.func(f as usize);
@@ -251,6 +259,30 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         if let Some(x) = errs.in_body(fx, f, |fx| self.code(fx, inl, code, f, batch)) {
             place(x);
         }
+    }
+
+    /// Checks fn `f` of a library of a project, unless a program that needs its code already has. If others may need
+    /// its IR they find it: it is not read again, as its closures and constants would be there twice.
+    fn for_all(&self, w: &mut Worker<C>, f: u32, opaque: bool) {
+        let (g, errs) = (self.g, self.errs);
+        if opaque {
+            if let Err(e) = own_body(g, f, &mut w.fx) {
+                errs.add_and_reset(&mut w.fx, e);
+            }
+            return;
+        }
+        let slot = unsafe { AtomicUsize::from_ptr(g.gbodies.spot(f as usize) as *mut usize) };
+        if slot.compare_exchange(0, 1, Acquire, Relaxed).is_err_and(|old| old != 2) {
+            return;
+        }
+        // It stays, though most bodies of libraries are never needed: to read the others twice takes longer, a tenth of
+        // all in a program that uses most of its libraries. That costs memory, 110 MB for bigtree.
+        let read = errs.in_body(&mut w.fx, f, |fx| {
+            fx.func(f as usize);
+            fx.publish();
+        });
+        let new = if read.is_some() { w.fx.b.keep(g) as usize } else { 2 };
+        slot.store(new, Release);
     }
 
     /// Do the bounds of fn `f`, which has no parameters, hold? With `for<'a> u8: Tr` they need not: rustc leaves that

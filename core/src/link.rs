@@ -376,6 +376,48 @@ fn is_extern(g: &G, f: u32) -> bool {
     f.body == 0 && f.tr == 0
 }
 
+impl G {
+    /// The cells of this program: linking drops those that it does not need, which others may.
+    pub fn cells_here(&self) -> &std::sync::Mutex<Vec<(u32, u32)>> {
+        if self.win.no == 0 {
+            &self.cells
+        } else {
+            &self.own_cells
+        }
+    }
+    /// Declared fn `f` is import `n` of this program.
+    fn set_number(&self, f: u32, n: u32) {
+        if self.win.no == 0 {
+            self.fns.at(f as usize).import = n;
+        } else {
+            self.numbers.get_mut().insert(f, n);
+        }
+    }
+    pub fn number_of(&self, f: u32) -> usize {
+        match self.win.no {
+            0 => self.fns[f as usize].import as usize,
+            _ => self.numbers.get(&f).copied().unwrap_or(0) as usize,
+        }
+    }
+}
+
+thread_local!(
+    /// Memory in which this thread puts a program together, and how much; until `image_is_written`.
+    static IMAGE: std::cell::Cell<(*mut u8, usize)> = const { std::cell::Cell::new((std::ptr::null_mut(), 0)) }
+);
+fn image_memory(total: usize) -> *mut u8 {
+    let p = crate::util::lend(total);
+    IMAGE.set((p, total));
+    p
+}
+/// Nobody needs the last program of this thread any more.
+pub fn image_is_written() {
+    let (p, n) = IMAGE.replace((std::ptr::null_mut(), 0));
+    if n != 0 {
+        crate::util::hand_back(p, n);
+    }
+}
+
 /// The names of the imported fns, and the number of `exit`. `Func::import` becomes the number of the name.
 pub fn imports<'g>(g: &'g G, externs: &[u32]) -> (Vec<&'g str>, usize) {
     let mut names = vec![];
@@ -384,7 +426,8 @@ pub fn imports<'g>(g: &'g G, externs: &[u32]) -> (Vec<&'g str>, usize) {
         if name == "main" && *g.main != NONE && !g.feat(crate::mac::NOMAIN) {
             fail(g.fns[*g.main as usize].sig - 1, "entry symbol `main` declared multiple times");
         }
-        g.fns.at(f as usize).import = number_in(&mut names, name) as u32;
+        let n = number_in(&mut names, name) as u32;
+        g.set_number(f, n);
     }
     let exit = number_in(&mut names, "exit");
     (names, exit)
@@ -434,7 +477,7 @@ impl Panics {
 /// the imports.
 #[inline]
 pub fn extern_statics<'g, C: Gen>(g: &'g G, cgs: &[C], o: &Order, names: &mut Vec<&'g str>) -> Vec<(usize, usize)> {
-    let cells = g.cells.lock().unwrap();
+    let cells = g.cells_here().lock().unwrap();
     if cells.is_empty() {
         return vec![];
     }
@@ -465,7 +508,7 @@ pub fn extern_statics<'g, C: Gen>(g: &'g G, cgs: &[C], o: &Order, names: &mut Ve
 
 /// The imports that a program can do without: all but the first `strong` that only statics of `G::weaks` are for.
 pub fn weak_imports(g: &G, statics: &[(usize, usize)], strong: usize) -> Vec<usize> {
-    let cells = g.cells.lock().unwrap();
+    let cells = g.cells_here().lock().unwrap();
     let is_weak = |object: usize| cells.iter().any(|x| x.0 as usize == object && g.consts[x.1 as usize].val != 0);
     statics
         .iter()
@@ -515,11 +558,11 @@ pub fn drop_dead_imports<C: Gen>(
         let f = &g.fns[*f as usize];
         exists(f.module, g.link_name(f))
     };
-    if g.cells.lock().unwrap().iter().all(cell_exists) && externs.iter().all(fn_exists) {
+    if g.cells_here().lock().unwrap().iter().all(cell_exists) && externs.iter().all(fn_exists) {
         return;
     }
 
-    let cells: HashMap<u32, u32, Bh> = g.cells.lock().unwrap().iter().copied().collect();
+    let cells: HashMap<u32, u32, Bh> = g.cells_here().lock().unwrap().iter().copied().collect();
     let to_extern = |f: u32| RelocTarget::Code(CodeRef::of_fn(f));
     let to_cell = |c: u32| RelocTarget::Object(c as usize);
     let mut left: HashSet<RelocTarget, Bh> = externs
@@ -551,11 +594,11 @@ pub fn drop_dead_imports<C: Gen>(
     externs.retain(|&f| {
         let dead = left.contains(&to_extern(f));
         if dead {
-            g.fns.at(f as usize).import = 0;
+            g.set_number(f, 0);
         }
         !dead
     });
-    g.cells.lock().unwrap().retain(|c| !left.contains(&to_cell(c.0)));
+    g.cells_here().lock().unwrap().retain(|c| !left.contains(&to_cell(c.0)));
 }
 
 /// The first of the instances and fns in `want` that `main`, a static or an exported fn gets to.
@@ -775,6 +818,7 @@ pub fn order<C: Gen>(
     fnpos: &VArr<FnPlace>,
     instances: *const Batch,
     missing: &mut Vec<u32>,
+    roots: &[CodeRef],
 ) -> Order {
     let (first_own, first_made) = (g.base.objs as usize, *g.nstr1 as usize);
     let code_objects = g.fnobjs.lock().unwrap().0.clone();
@@ -790,7 +834,8 @@ pub fn order<C: Gen>(
         code_of: code_objects.iter().copied().collect(),
         seen: vec![false; g.objs.len()],
         o: Order {
-            code_objects,
+            // The list of a project has those of all programs: here come the ones that this one reaches.
+            code_objects: if g.win.no == 0 { code_objects } else { vec![] },
             batches: batches.to_vec(),
             batch_of: vec![u32::MAX; g.insts.len()],
             literals: vec![],
@@ -807,6 +852,10 @@ pub fn order<C: Gen>(
 
     // ---- What is in the program anyway.
 
+    for r in roots {
+        w.add(*r);
+    }
+
     let mut lates = g.lates.lock().unwrap().clone();
     lates.sort_unstable();
     // Those of other crates only when a static library asks for them.
@@ -819,7 +868,7 @@ pub fn order<C: Gen>(
         }
     }
     // Code that the values of constants point to.
-    for i in 0..own_code_objects {
+    for i in 0..if g.win.no == 0 { own_code_objects } else { 0 } {
         let (object, code) = w.o.code_objects[i];
         if (object as usize) < first_made {
             w.add(code);
@@ -870,7 +919,7 @@ pub fn order<C: Gen>(
             for f in externs(g, &w.o, false) {
                 asked.add(g, g.link_name(&g.fns[f as usize]));
             }
-            for (_, c) in g.cells.lock().unwrap().iter() {
+            for (_, c) in g.cells_here().lock().unwrap().iter() {
                 asked.add(g, g.link_name_of(&g.consts[*c as usize]));
             }
             let (now, later) = exports.into_iter().partition(|f| asked.names.contains(g.exported_name(*f)));
@@ -976,6 +1025,9 @@ impl Walk<'_> {
             return;
         }
         let f = code.bits();
+        if self.g.win.no != 0 {
+            return self.add_named(f);
+        }
         if f >= self.g.base.fns {
             if (f as usize) < self.fnpos.len() && self.fnpos[f as usize] == FnPlace::UNMADE {
                 self.made_late(f);
@@ -984,6 +1036,21 @@ impl Walk<'_> {
         } else {
             self.add_fn_of_image(f);
         }
+    }
+
+    /// In a project: something names fn `f`, which is only declared, or one that the linker calls.
+    fn add_named(&mut self, mut f: u32) {
+        let g = self.g;
+        let x = &g.fns[f as usize];
+        if x.body == 0 && x.import & OWN != 0 {
+            f = x.import & !OWN;
+        }
+        if g.fns[f as usize].body == 0 {
+            return self.o.ext.note(g, f);
+        }
+        let i = g.instance(f, t::UNIT, 0);
+        self.fnpos.set(f as usize, FnPlace::instance(i));
+        self.add_instance(i);
     }
 
     #[inline(never)]
@@ -1076,8 +1143,11 @@ impl Walk<'_> {
             self.followed += 1;
             if o >= self.first_own {
                 if !self.code_of.is_empty() {
-                    if let Some(code) = self.code_of.get(&(o as u32)) {
-                        self.add(*code);
+                    if let Some(&code) = self.code_of.get(&(o as u32)) {
+                        if g.win.no != 0 {
+                            self.o.code_objects.push((o as u32, code));
+                        }
+                        self.add(code);
                     }
                 }
                 continue;
@@ -1106,7 +1176,7 @@ impl Walk<'_> {
                 && g.consts[c as usize].val != crate::attr::AT_BOUND
                 && g.ob(o).relocs.is_empty()
             {
-                g.cells.lock().unwrap().push((o as u32, c));
+                g.cells_here().lock().unwrap().push((o as u32, c));
             }
         }
     }
@@ -1296,7 +1366,7 @@ fn show_addresses(g: &G, batches: &[Batch], bases: &[usize], batch_of: &[u32], f
         }
     }
     let no_args = g.intern_tuple(&[]);
-    for f in 0..g.fns.len() {
+    for f in g.all(&g.fns) {
         // All 0 is also what fns of other crates have. The first fn of the program is lost with them.
         let is_known = g.fns[f].body != 0 && fnpos[f] != FnPlace::in_batch(0, 0);
         let Some((batch, at)) = fnpos[f].batch().filter(|_| is_known) else {
@@ -1349,7 +1419,11 @@ impl Site {
                 };
             }
         }
-        let img = reserve(total);
+        let img = if crate::project::on() {
+            image_memory(total)
+        } else {
+            reserve(total)
+        };
         if threads == 1 {
             will_fill(img, total);
         } else {
@@ -1512,7 +1586,7 @@ impl CodeAddresses<'_> {
             return self.of(CodeRef::of_fn(f.import & !OWN));
         }
         if f.body == 0 {
-            return self.stubs + f.import as usize * self.stub;
+            return self.stubs + self.g.number_of(number as u32) * self.stub;
         }
         match self.fnpos[number].get() {
             Where::Batch { batch, at } => {

@@ -8,6 +8,7 @@
 use crate::follow::Ended;
 use crate::load::{PAD, X0};
 use crate::marks::Extent;
+use crate::shared::One;
 use crate::{
     glob::*,
     lex::*,
@@ -603,14 +604,19 @@ pub const NOMAIN: u64 = 1 << 54;
 /// What all threads know about macros, apart from the tokens.
 pub struct Shared {
     /// End of the token space that is taken, and of the part of it that holds items; the rest is private to one worker.
-    pub xnext: Alone<AtomicUsize>,
+    pub xnext: One<Alone<AtomicUsize>>,
+    /// Where `mark` was called last: this crate gets nothing below that. In a project others give back what they have
+    /// taken before, at any time.
+    pub mark: AtomicUsize,
+    /// How much of it this crate has taken.
+    pub taken: AtomicUsize,
     /// Room that `in_body` had for its last expansion, from where to where: it needs none of it any more.
     spare: std::sync::Mutex<(u32, u32)>,
     /// Only with `DERUST_STRICT`: the pieces that an `X` or `spare` may still write to.
     held: std::sync::Mutex<Vec<(u32, u32)>>,
     pub xitems: AtomicU32,
     /// End of the text of literals made by macros.
-    pub text: Alone<AtomicUsize>,
+    pub text: One<Alone<AtomicUsize>>,
     /// The features of the crate (`FEATS`), and what needs one: position, feature.
     pub feats: std::sync::atomic::AtomicU64,
     /// All of them.
@@ -700,10 +706,12 @@ impl Shared {
             renamed: Phase::new(vec![]),
             last: false.into(),
             entered: false.into(),
-            xnext: Alone(AtomicUsize::new(X0 as usize)),
+            xnext: One::new(Alone(AtomicUsize::new(X0 as usize))),
+            mark: AtomicUsize::new(0),
+            taken: AtomicUsize::new(0),
             xitems: AtomicU32::new(0),
             top: AtomicU32::new(0),
-            text: Alone(AtomicUsize::new(text)),
+            text: One::new(Alone(AtomicUsize::new(text))),
             limit: AtomicU32::new(128),
             cut: Default::default(),
             feats: 0.into(),
@@ -3145,16 +3153,22 @@ impl Drop for X<'_> {
     fn drop(&mut self) {
         if self.end != 0 {
             self.g.mac.hands_over((self.base, self.end), None, self.g.watched);
-            let _ = self
-                .g
-                .mac
-                .xnext
-                .0
-                .compare_exchange(self.end as usize, self.pos as usize, Relaxed, Relaxed);
+            // In a project what a crate has are whole pieces.
+            let to = match self.g.win.no {
+                0 => self.pos as usize,
+                _ => (self.pos as usize).next_multiple_of(1 << crate::shared::PIECE),
+            };
+            let _ = self.g.mac.xnext.0.compare_exchange(self.end as usize, to, Relaxed, Relaxed);
         }
     }
 }
 impl Shared {
+    /// The end of the token space that is taken. What this crate makes from now on is behind it.
+    pub fn mark(&self) -> u32 {
+        let end = self.xnext.0.load(Relaxed);
+        self.mark.store(end, Relaxed);
+        end as u32
+    }
     /// Only with `DERUST_STRICT`: a piece, from its first place to its end, is no longer written to, or is from now on.
     /// Two that have the same places overwrite each other's tokens.
     fn hands_over(&self, old: (u32, u32), new: Option<(u32, u32)>, strict: bool) {
@@ -3385,7 +3399,7 @@ impl<'g> X<'g> {
     /// A piece that has room for `n` tokens behind `old` others: where it begins and ends.
     fn new_piece(&self, old: u32, n: u32) -> (u32, u32) {
         // Larger ones where much is made: the end of each is lost, up to the size of the next expansion.
-        let made = self.g.mac.xnext.0.load(Relaxed) - (self.g.base.xtok as usize).max(X0 as usize);
+        let made = self.g.mac.taken.load(Relaxed);
         let least = 4 * (old as usize + n as usize);
         let size = if self.g.watched {
             // Small ones, for more ends of pieces to show what goes wrong there.
@@ -3393,7 +3407,21 @@ impl<'g> X<'g> {
         } else {
             least.max(1 << 16).max(made / 128)
         };
-        let new = self.g.mac.xnext.0.fetch_add(size, Relaxed);
+        let no = self.g.win.no;
+        let size = if no == 0 {
+            size
+        } else {
+            size.next_multiple_of(1 << crate::shared::PIECE)
+        };
+        let mut new = self.g.mac.xnext.0.fetch_add(size, Relaxed);
+        while new < self.g.mac.mark.load(Relaxed) {
+            // It stays unused, with whoever had it.
+            new = self.g.mac.xnext.0.fetch_add(size, Relaxed);
+        }
+        self.g.mac.taken.fetch_add(size, Relaxed);
+        if no != 0 && new + size <= XMAX {
+            crate::shared::note_pieces(no, new, size);
+        }
         if new + size > XMAX || size > 1 << 27 {
             fail(if old > 0 { self.g.tok(self.start) } else { 0 }, "macro expansions take too much space");
         }
@@ -4172,9 +4200,10 @@ impl<'g> X<'g> {
             fail(q, format!("recursion limit reached while expanding `{}!`", self.g.name(self.g.tok(q) >> 6)));
         }
         // Those that made items are read as they are.
-        if !self.g.mac.made.is_empty() {
-            if let Ok(i) = self.g.mac.made.binary_search_by_key(&p, |x| x.0) {
-                let x = self.g.mac.made[i];
+        let made = self.g.made_near(p);
+        if !made.is_empty() {
+            if let Ok(i) = made.binary_search_by_key(&p, |x| x.0) {
+                let x = made[i];
                 // It was made before the fns were read, so its contexts say `GLOBAL`. That is right for the items in
                 // it, whose bodies are read by others.
                 let m = unsafe { &*m };
@@ -5224,10 +5253,12 @@ impl X<'_> {
             }
             Native::Line => {
                 none();
+                self.g.note_lined(call);
                 number(g.place(g.callpos(call)).0)
             }
             Native::Column => {
                 none();
+                self.g.note_lined(call);
                 number(g.place(g.callpos(call)).1)
             }
             Native::File => {
@@ -6093,7 +6124,7 @@ impl G {
         };
         let written = std::mem::replace(&mut e.msg, found);
         // What is missing at the end of a line, or of the file, is behind what is there.
-        if q < X0 && q > 1 && q >= self.base.tok + 2 {
+        if q < X0 && q > 1 && q >= self.base.tok + 2 && self.mine(q - 2) {
             let more = matches!(self.tok(q) & 63, k::COMMA | k::COLON | k::EQ | k::FATARROW | k::DOT | k::RP | k::RB);
             let ends = self.tok(q) & 63 == k::EOF
                 || !more
@@ -6496,6 +6527,12 @@ impl G {
             l.get((q - *first) as usize).map_or(c.e, |p| *p as usize)
         })
     }
+    /// The value of the call at `call` depends on where it is.
+    fn note_lined(&self, call: u32) {
+        if self.win.no != 0 {
+            self.lined.lock().unwrap().push(self.srcpos(call));
+        }
+    }
     /// Is `offset` right for all tokens? For those of the library in the image only with `DERUST_PLACES`: they are the
     /// same for every program, and there are thousands of times as many.
     #[cfg(debug_assertions)]
@@ -6595,6 +6632,14 @@ impl G {
             .find(|x| !bad(x.2))
             .map_or((0, c.s, end.0, end.1), |x| (x.1, x.2, end.0, end.1))
     }
+    /// Where all tokens of `c` begin, which need not be known to anybody else yet.
+    pub fn offsets_in(&self, c: &'static crate::load::Cut) -> &'static [u32] {
+        c.offs.get_or_init(|| {
+            let mut pos = vec![];
+            self.positions(c, c.s, c.e, &mut pos);
+            pos
+        })
+    }
     /// Finds those of all tokens of the file that `q` is in: for whoever asks for many.
     #[cold]
     pub fn offsets(&self, q: u32) {
@@ -6630,6 +6675,7 @@ impl G {
     }
     /// Line and column of the token at `q`.
     pub fn place(&self, q: u32) -> (usize, usize) {
+        let q = self.newest(q);
         if let Some(x) = self.old_spot(q) {
             return x;
         }
@@ -6817,12 +6863,17 @@ impl G {
         };
         if self.mine(r) {
             last(&self.mac.log)
+        } else if let Some(l) = self.left_by(r) {
+            last(if r < X0 { l.log.0 } else { l.log.1 })
         } else {
             self.mac.logs.iter().rev().find_map(|l| last(if r < X0 { l.0 } else { l.1 }))
         }
         .unwrap_or(0)
     }
     pub fn mine(&self, q: u32) -> bool {
+        if self.win.no != 0 {
+            return crate::shared::crate_of_piece(q) == self.win.no;
+        }
         q >= if q >= X0 { self.base.xtok } else { self.base.tok }
     }
     /// The recursion limit of the crate whose code this thread compiles.
@@ -7209,7 +7260,7 @@ fn imports_of(g: &G, prel: bool) -> bool {
                 let mut h = macs
                     .log
                     .iter()
-                    .filter(|l| l.0 <= tk && l.0 >= if tk >= X0 { g.base.xtok } else { g.base.tok })
+                    .filter(|l| l.0 <= tk && (l.0 >= X0) == (tk >= X0) && g.mine(l.0))
                     .max_by_key(|l| l.0)
                     .map_or(0, |l| l.1);
                 while h != 0 {

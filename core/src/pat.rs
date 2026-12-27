@@ -563,7 +563,7 @@ impl Fx<'_> {
     }
     /// `ref`, `mut` or `@` make the name at `q` a new variable, which must not hide a constant or constructor. Is there
     /// nothing to look at when the plain name `n` binds? Most are no constant anywhere. The code of the library is the
-    /// same in every program: for it only this place counts.
+    /// same in every program, and that of a project whichever crates were read before: for it only this place counts.
     #[inline(always)]
     pub(super) fn binds(&mut self, n: u32) -> bool {
         self.g.patsym.raw_get(n) & 1 == 0 || self.no_const(n)
@@ -571,7 +571,8 @@ impl Fx<'_> {
     #[cold]
     #[inline(never)]
     fn no_const(&mut self, n: u32) -> bool {
-        self.g.in_lib(self.module) && !matches!(dk(self.scoped(self.module, n, 1)), d::CONST | d::CTOR | d::VARIANT)
+        (self.g.win.no != 0 || self.g.in_lib(self.module))
+            && !matches!(dk(self.scoped(self.module, n, 1)), d::CONST | d::CTOR | d::VARIANT)
     }
     fn no_shadow(&mut self, q: u32, n: u32) {
         if self.g.patsym.raw_get(n) & 1 != 0 {

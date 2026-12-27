@@ -694,6 +694,8 @@ pub struct G {
     pub symbols: bool,
     /// And one with its lines, see `lines.rs`.
     pub lines: bool,
+    /// Do these go into the file? In a project all code has them if any program wants them.
+    pub debug: bool,
     /// Is the library made with the optimisations of `-O`?
     pub libopt: bool,
     /// `-C borrowck`, see `fx::borrowck`
@@ -715,6 +717,30 @@ pub struct G {
     /// Not that of any other `G` of this process, unlike the address of `toks`: for what a thread keeps from one call
     /// to the next.
     pub id: usize,
+    /// In a project: which part of the tables is its own, which others it sees, and the lists that all enter things in.
+    pub win: crate::shared::Window,
+    pub sees: Phase<crate::shared::Sees>,
+    pub lists: Option<crate::shared::One<crate::shared::Lists>>,
+    pub env: Option<&'static crate::project::Env>,
+    /// See `Job::only_lib`.
+    pub only_lib: bool,
+    /// In a project: see `shared::Codes`. By instance, what is known of its code; what all of that refers to:
+    /// instances, and objects with `OBJECT`; by object, the bits of the code that it stands for, + 1.
+    pub codes: crate::shared::One<crate::shared::Codes>,
+    pub made: VArr<crate::shared::Made>,
+    pub calls: VArr<u32>,
+    pub objcode: VArr<u32>,
+    /// Who has read whose body to make code, see `shared::Taken`; calls of `line!()` and `column!()`.
+    pub taken: crate::shared::One<crate::shared::Taken>,
+    pub lined: Mutex<Vec<u32>>,
+    /// Objects that are a `Location`, with the token that it is of.
+    pub located: crate::shared::One<Mutex<Vec<(u32, u32)>>>,
+    /// The imports among the statics of this program, see `G::cells`.
+    pub own_cells: Mutex<Vec<(u32, u32)>>,
+    /// By declared fn: the number of its import in this program, if that is one of a project. Else `Func::import`.
+    pub numbers: Phase<HashMap<u32, u32, Bh>>,
+    /// See `Job::drops`: found too late.
+    pub late_drops: AtomicBool,
     pub files: crate::load::Files,
     /// If the crate is read from an image and not from files: their text.
     pub given: Option<std::collections::HashMap<String, &'static [u8]>>,
@@ -751,6 +777,9 @@ pub struct G {
     pub assoc: VArr<(u32, Def, u32)>,
     pub timpls: VArr<TImpl>,
     pub iitems: VArr<Def>,
+    /// Where the value of an associated type in an impl is, a token: such a `Def` has its number here, as positions
+    /// have more bits than there is room for.
+    pub type_at: VArr<u32>,
     /// Per symbol: list of the trait items with that name in `titems` (index + 1).
     pub tsym: VArr<u32>,
     pub titems: VArr<TItem>,
@@ -766,7 +795,7 @@ pub struct G {
     // ---- Types, and what is known of each: these have the index of its base in `tys`.
     pub tys: VArr<Tk>,
     pub tylist: VArr<Ty>,
-    pub tymap: Ids<16>,
+    pub tymap: crate::shared::One<Ids<16>>,
     /// Per type: bit 0 if a generic parameter occurs in it, bit 1: see `canon`. Once bit 2 is set, 3 and 4 say if it is
     /// `Copy`, `Clone`. Bit 5: contains a `Proj`. Bit 6: contains a closure. Bit 7: contains a struct or enum that is
     /// not visible in the whole crate.
@@ -791,24 +820,24 @@ pub struct G {
     pub dynb: VArr<u64>,
     /// The shapes of `dyn` types, see object.rs.
     pub shapes: VArr<u32>,
-    pub shapemap: Mutex<HashMap<Vec<u32>, u32>>,
+    pub shapemap: crate::shared::One<Mutex<HashMap<Vec<u32>, u32>>>,
     /// Shapes the text names, where, and which have been checked: before the signatures are known they can only be
     /// noted.
     pub dynuse: Mutex<(bool, Vec<(u32, u32)>, std::collections::HashSet<u32>)>,
 
     // ---- Instances, the bodies of fns, and memoised answers.
     pub insts: VArr<Instance>,
-    pub instmap: Ids<16>,
+    pub instmap: crate::shared::One<Ids<16>>,
     /// The code of each instance, by its number.
     pub pbatch: VArr<crate::link::Batch>,
     pub clos: VArr<Clo>,
     /// IR of generic fns, indexed by fn.
     pub gbodies: VArr<*const crate::ir::Kept>,
     /// The second bodies of generic fns, see `Fx::wide`, made by whoever needs one first.
-    pub wbodies: Mutex<HashMap<u32, std::sync::Arc<std::sync::OnceLock<usize>>>>,
+    pub wbodies: crate::shared::One<Mutex<HashMap<u32, std::sync::Arc<std::sync::OnceLock<usize>>>>>,
     /// The closures of second bodies: (fn, number there).
-    pub wclos: Mutex<HashMap<(u32, u32), u32>>,
-    pub done: [crate::inline::Done; 4],
+    pub wclos: crate::shared::One<Mutex<HashMap<(u32, u32), u32>>>,
+    pub done: crate::shared::One<[crate::inline::Done; 4]>,
     pub arena: VArr<u64>,
     pub sels: VArr<Sel>,
     pub selmap: Ids,
@@ -818,28 +847,28 @@ pub struct G {
     pub halt: std::sync::atomic::AtomicBool,
     /// Instances that need a constant without a value, and fns that lack a feature, and the error: it is
     /// one if the program needs them.
-    pub unsure: Mutex<Vec<(CodeRef, CompileError)>>,
+    pub unsure: crate::shared::One<Mutex<Vec<(CodeRef, CompileError)>>>,
 
     // ---- Constants, and the objects with their bytes.
     pub kinsts: VArr<KInst>,
-    pub kmap: Ids,
-    pub klock: Mutex<()>,
+    pub kmap: crate::shared::One<Ids>,
+    pub klock: crate::shared::One<Mutex<()>>,
     pub kbodies: VArr<*const crate::ir::Kept>,
     /// The IR of `const fn`s that constants have called.
-    pub cbodies: Mutex<std::collections::HashMap<(u32, bool), usize>>,
+    pub cbodies: crate::shared::One<Mutex<std::collections::HashMap<(u32, bool), usize>>>,
     /// Instances of constants by the numbers that they depend on, see `ceval::depends`.
-    pub cnums: Mutex<std::collections::HashMap<(u32, Vec<i64>), u32>>,
+    pub cnums: crate::shared::One<Mutex<std::collections::HashMap<(u32, Vec<i64>), u32>>>,
     /// Statics that have an object but no value yet, see `ceval::settle`.
     pub declared: Mutex<Vec<u32>>,
     pub objs: VArr<*const Obj>,
-    pub objlock: Mutex<()>,
-    pub strs: Mutex<HashMap<(u32, bool), u32, Bh>>,
-    pub vtabs: Mutex<HashMap<(Ty, u32, Ty), u32>>,
+    pub objlock: crate::shared::One<Mutex<()>>,
+    pub strs: crate::shared::One<Mutex<HashMap<(u32, bool), u32, Bh>>>,
+    pub vtabs: crate::shared::One<Mutex<HashMap<(Ty, u32, Ty), u32>>>,
     /// Objects that stand for the code of a fn, and the way back.
-    pub fnobjs: Mutex<(Vec<(u32, CodeRef)>, HashMap<CodeRef, u32, Bh>)>,
+    pub fnobjs: crate::shared::One<Mutex<(Vec<(u32, CodeRef)>, HashMap<CodeRef, u32, Bh>)>>,
     /// Objects that stand for the slot where the loader puts the address of a static from an `extern` block, and that
     /// static.
-    pub cells: Mutex<Vec<(u32, u32)>>,
+    pub cells: crate::shared::One<Mutex<Vec<(u32, u32)>>>,
     /// From here on objects are made by constants and statics that are computed, from `nstr1` on by bodies.
     pub nstr0: Phase<u32>,
     pub nstr1: Phase<u32>,
@@ -936,10 +965,12 @@ pub struct G {
     /// The impls of other crates for opaque types of aliases.
     pub oimpls: Mutex<Vec<u32>>,
     /// The bodies that define opaque types, with the thread that reads each now, and which one a thread waits for.
-    pub reading: Mutex<(
-        std::collections::HashMap<u32, Option<std::thread::ThreadId>>,
-        std::collections::HashMap<std::thread::ThreadId, u32>,
-    )>,
+    pub reading: crate::shared::One<
+        Mutex<(
+            std::collections::HashMap<u32, Option<std::thread::ThreadId>>,
+            std::collections::HashMap<std::thread::ThreadId, u32>,
+        )>,
+    >,
     /// Auto traits of types in which there are opaque ones, asked for in bodies: token, trait, type, bounds in scope.
     /// See `leaked`.
     pub leaks: std::sync::Mutex<Vec<(u32, u32, Ty, Vec<Bound>)>>,
@@ -994,7 +1025,7 @@ pub struct G {
     /// `#[rustc_dump_layout(..)]`: the attribute, the item.
     pub dumps: Mutex<Vec<(u32, u32)>>,
     /// The statics that assembly defines, in sections of its own: their names, and the objects.
-    pub asm_statics: Mutex<std::collections::BTreeMap<String, u32>>,
+    pub asm_statics: crate::shared::One<Mutex<std::collections::BTreeMap<String, u32>>>,
     /// Of each `global_asm!` with more than one name, by its token: see `Fx::asm_entry`.
     pub entries: Mutex<HashMap<u32, crate::fx::Entries>>,
     /// see lint.rs
@@ -1043,9 +1074,9 @@ pub struct G {
 
     // ---- Places in the source, for panics and debug info.
     /// With `loud`: the objects with the paths of files.
-    pub paths: Mutex<HashMap<u64, u32>>,
+    pub paths: crate::shared::One<Mutex<HashMap<u64, u32>>>,
     /// See `places::record`.
-    pub recs: Mutex<HashMap<(u32, u32, u32), u32>>,
+    pub recs: crate::shared::One<Mutex<HashMap<(u32, u32, u32), u32>>>,
     /// See `G::of_core`.
     pub told: std::sync::OnceLock<Box<crate::lines::Known>>,
     /// With `lines`: where the bodies of fns begin that are in no image, in order, and whose they are.

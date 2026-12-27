@@ -56,6 +56,15 @@ pub struct Walk<'g> {
     fresh: u32,
     unsure: Vec<u32>,
 }
+/// The name that `e` gives to a macro that is a program of its own.
+pub fn foreign(g: &G, e: &NameSlot) -> Option<u32> {
+    let sym = e.key as u32 - 1;
+    let is = sym & (EXT | SCOPE | MACSYM) == MACSYM
+        && dk(e.ty) == d::MACRO
+        && di(e.ty) < g.mac.defs.len()
+        && g.mac.defs[di(e.ty)].native.foreign();
+    is.then_some(sym & !MACSYM)
+}
 /// Was it not there?
 fn set(l: &mut Vec<bool>, s: u32) -> bool {
     let s = s as usize;
@@ -179,15 +188,18 @@ impl<'g> Walk<'g> {
     /// The other names that crates give to foreign ones.
     fn renamed(&self, mut f: impl FnMut(u32)) {
         let g = self.g;
-        g.names.each_above(self.lib().root, |e| {
-            let sym = e.key as u32 - 1;
-            if sym & (EXT | SCOPE | MACSYM) == MACSYM
-                && di(e.ty) < g.mac.defs.len()
-                && g.mac.defs[di(e.ty)].native.foreign()
-            {
-                f(sym & !MACSYM);
-            }
-        });
+        if g.win.no != 0 {
+            // Each crate of a project has noted its own.
+            g.sees
+                .list
+                .iter()
+                .filter_map(|c| crate::project::left(*c))
+                .flat_map(|l| &l.foreign)
+                .for_each(|s| f(*s));
+            return;
+        }
+        g.names
+            .each_above(self.lib().root, |e| foreign(g, e).into_iter().for_each(&mut f));
     }
     /// Of macro `i`, if it has rules that are to be read: its name, and where they are.
     fn rules(&self, i: usize) -> Option<(usize, u32, u32)> {
@@ -202,7 +214,10 @@ impl<'g> Walk<'g> {
         if native != Native::No
             || open == 0
             || crate::mac::in_prelude(open)
-            || open < if open >= crate::load::X0 { lib.xtok } else { lib.tok }
+            || match g.win.no {
+                0 => open < if open >= crate::load::X0 { lib.xtok } else { lib.tok },
+                _ => crate::shared::crate_of_piece(open) == 0,
+            }
         {
             return None;
         }
@@ -216,7 +231,8 @@ impl<'g> Walk<'g> {
     /// Before a round: there may be new files, macros and imports.
     fn leads(&mut self) {
         let g = self.g;
-        for i in self.known..g.mac.list.len() {
+        let known = self.known;
+        for i in g.all(&g.mac.list).filter(|i| *i >= known) {
             self.left.push((
                 i,
                 if i < g.mac.defs.len() {
@@ -226,7 +242,7 @@ impl<'g> Walk<'g> {
                 },
             ));
         }
-        for d in (self.known..g.mac.defs.len()).map(|i| &g.mac.defs[i]) {
+        for d in g.all(&g.mac.defs).filter(|i| *i >= known).map(|i| &g.mac.defs[i]) {
             if d.native.foreign() {
                 set(&mut self.names, d.name);
             }

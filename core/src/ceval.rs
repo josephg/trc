@@ -25,7 +25,7 @@ pub fn done(mut fx: Box<Fx<'static>>) {
 /// An evaluator; not one that belongs to an earlier compilation.
 pub fn evaluator(g: &'static G) -> Box<Fx<'static>> {
     POOL.with(|p| p.borrow_mut().pop())
-        .filter(|f| std::ptr::eq(f.g, g))
+        .filter(|f| std::ptr::eq(f.g, g) && f.has_all_names())
         .unwrap_or_else(|| Box::new(Fx::new(g)))
 }
 
@@ -1827,7 +1827,7 @@ pub fn for_all(g: &G, c: u32, args: Ty) -> Option<u32> {
         c
     } else {
         // The only impl of the trait is for all types.
-        let mut l = (0..g.timpls.len()).filter(|i| g.timpls[*i].tr == k.tr - 1);
+        let mut l = g.impls_of(k.tr - 1).into_iter().map(|i| i as usize);
         let (Some(i), None) = (l.next(), l.next()) else {
             return None;
         };
