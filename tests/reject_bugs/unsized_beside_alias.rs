@@ -5,9 +5,13 @@ impl<T> Held<T, Boxed<str>> {
 }
 struct Pair<T>(Boxed<str>, T);
 fn first<T>(_: &Boxed<str>, _: &T) {}
-fn main() {
-    let boxed: Box<str> = "a".into();
-    first::<str>(&boxed, "b"); //~ ERROR
+fn in_call(boxed: &Boxed<str>) {
+    first::<str>(boxed, "b"); //~ ERROR
+}
+fn in_type() {
     let _: &Pair<str>; //~ ERROR
+}
+fn in_impl() {
     Held::<str, Box<str>>::of; //~ ERROR
 }
+fn main() {}
