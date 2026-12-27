@@ -675,6 +675,9 @@ pub fn wide_ir<'g>(g: &'g G, f: u32, thunk: bool, fx: &mut fx::Fx<'g>) -> *const
         .entry(if thunk { f | 1 << 31 } else { f })
         .or_default()
         .clone();
+    if let (None, Some(owner)) = (slot.now(), crate::project::other_owner(g, f)) {
+        return image::at_home(|| fx::with_kept(owner, true, |fx| wide_ir(owner, f, thunk, fx)));
+    }
     filled(
         g,
         f,
@@ -743,9 +746,7 @@ pub fn dep_body<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
         if let Some(k) = slot.now() {
             return k as *const ir::Kept;
         }
-        let no = crate::shared::crate_of_row(f);
-        if no != g.win.no {
-            let owner = crate::project::owner(no);
+        if let Some(owner) = crate::project::other_owner(g, f) {
             // What is wrong in it is for that crate to tell.
             let read = guard(|| image::at_home(|| fx::with_kept(owner, true, |fx| dep_body(owner, f, fx))));
             return read.unwrap_or_else(|_| fail(0, ELSEWHERE));
@@ -784,6 +785,9 @@ impl G {
             if let Some(k) = g.old_ir(pre::CLOIR, c) {
                 return (c, k);
             }
+        }
+        if let Some(owner) = crate::project::other_owner(g, f) {
+            return image::at_home(|| owner.wide_clo(f, n, &mut None));
         }
         // That of the image is not right for this program.
         let slot = g.wbodies.lock().unwrap().entry(f | 3 << 30).or_default().clone();
@@ -829,6 +833,9 @@ impl G {
         }
         if x.own == NOWN {
             fail(x.tok, "internal compiler error: a closure of a constant of the library is not in its image");
+        }
+        if let Some(owner) = crate::project::other_owner(g, x.own) {
+            return image::at_home(|| owner.clo_ir(c, &mut None));
         }
         let fx = fx.get_or_insert_with(|| fx::Fx::new(g));
         dep_body(g, x.own, fx);

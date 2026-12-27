@@ -179,6 +179,15 @@ pub fn owner(no: u16) -> &'static G {
         no => table_of(no),
     }
 }
+/// The crate that has row `i` of a table of items, if that is not `g`. Bodies are read and constants built as that one:
+/// what is made for them, such as the constants within, gets rows of the crate that reads, and all programs share it.
+pub fn other_owner(g: &G, i: u32) -> Option<&'static G> {
+    if g.win.no == 0 {
+        return None;
+    }
+    let no = shared::crate_of_row(i);
+    (no != g.win.no).then(|| owner(no))
+}
 /// An empty crate that stands on the library: all others begin with what it has.
 static GROUND: OnceLock<&'static G> = OnceLock::new();
 unsafe impl Sync for Left {}
