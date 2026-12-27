@@ -54,7 +54,7 @@ echo $$ > target/check.pid
 export RUSTUP_AUTO_INSTALL=0
 export CARGO_HOME=$root/target/cargo-home
 export TMPDIR=$root/target/tmp
-export JOBS=12
+export JOBS=12 CORES=24 # check.py: four steps at once with half of JOBS each
 # A batch that lands goes before what else runs there.
 export TURN_WEIGHT=1000
 "$root/busy" timeout 3600 tools/check.sh
