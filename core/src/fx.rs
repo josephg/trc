@@ -7532,12 +7532,18 @@ impl<'g> Fx<'g> {
             }
         }
         // `T: Tr` is known by a trait below, so that `T::X` is not taken for what this impl gives. But that is meant.
-        if g.atys[it].np == 0 && self.env.contains(&Bound { tr: im.tr.into(), args: im.args }) {
+        if self.env.contains(&Bound { tr: im.tr.into(), args: im.args }) {
             let t = &g.traits[im.tr];
+            let own: Vec<Ty> = (0..g.atys[it].np).map(|i| Ty::param(im.np + i)).collect();
+            let all = if own.is_empty() {
+                im.args
+            } else {
+                g.intern_tuple(&[im.args, g.intern_tuple(&own)])
+            };
             let v = g.iitems[(im.items + t.nf + t.nc + it.behind(t.t0)) as usize];
             if v.is_some() {
                 let v = self.nz(v.ty());
-                self.prove(tr, g.swap(args, g.intern(Tk::Proj(it, im.args)), v), Written::at(at));
+                self.prove(tr, g.swap(args, g.intern(Tk::Proj(it, all)), v), Written::at(at));
                 return;
             }
         }
@@ -9313,7 +9319,8 @@ impl<'g> Fx<'g> {
             .collect();
         let psc = std::mem::replace(&mut self.psc, psc);
         let saying = self.trees.hush();
-        let save = (self.p, self.module, self.self_ty, self.half, self.halfo);
+        // The list that leaves them out may end in a `>>=`, and they have lists of their own.
+        let save = (self.p, self.module, self.self_ty, self.half, self.halfo, self.eqp);
         (self.module, self.self_ty, self.half, self.halfo) = (module, Ty::NONE, false, false);
         let dfl = std::mem::replace(&mut self.dfl, (gt, 0));
         // An `impl Trait` is not allowed there, whoever leaves the argument out.
@@ -9342,7 +9349,7 @@ impl<'g> Fx<'g> {
         (self.marking, self.slo.rec) = marks;
         self.trees.go_on(saying);
         (self.dfl, self.impls) = (dfl, impls);
-        (self.p, self.module, self.self_ty, self.half, self.halfo) = save;
+        (self.p, self.module, self.self_ty, self.half, self.halfo, self.eqp) = save;
         self.psc = psc;
     }
     /// Brings the parameters of up to two generic parameter lists into scope, in a trait after `Self`.
@@ -12891,6 +12898,11 @@ impl<'g> Fx<'g> {
                 if DR && self.cmode && !raw && !ext && (m || self.d.unit != self.p) {
                     self.brief(e, v, m);
                 }
+                let v = if self.cmode && !m && !raw {
+                    self.not_written(v, e.ty())
+                } else {
+                    v
+                };
                 if DR {
                     self.d.extm = false;
                 }
@@ -15735,6 +15747,11 @@ impl<'g> Fx<'g> {
                             if self.incl {
                                 self.note_ref(v, by, e.ty());
                             }
+                            let v = if self.cmode && by == REF {
+                                self.not_written(v, e.ty())
+                            } else {
+                                v
+                            };
                             self.push_arg(E::new(pt, v));
                         } else if self.cls(pt) == Cls::Agg {
                             let d = self.memlocal(pt);
@@ -16206,6 +16223,11 @@ impl<'g> Fx<'g> {
         if self.incl {
             self.note_ref(v, adj, e.ty());
         }
+        let v = if self.cmode && adj == REF {
+            self.not_written(v, e.ty())
+        } else {
+            v
+        };
         E::new(self.ptr_to(c, adj), v)
     }
     /// The fn of an impl that a call of trait fn `f` on known type `x` means, if neither has other parameters: an
@@ -19984,15 +20006,13 @@ impl<'g> Fx<'g> {
             s.inst(t, gv)
         };
         let w = match good(self) {
-            Some((_, f)) => payload(self, f),
-            None => self.try_out(ty, tk).unwrap_or(Ty::NONE),
+            Some((_, f)) => Some(payload(self, f)),
+            None => self.try_out(ty, tk),
         };
-        let e = self.block(w, ND);
+        let e = self.block(w.unwrap_or(Ty::NONE), ND);
         if self.sh(e.ty()) == t::NEVER {
             // `try { x? }`, where `x` has no value: its own is one that is never there.
-            if w != Ty::NONE && self.is_var(w) {
-                self.divs.push(w);
-            }
+            self.divs.extend(w.filter(|w| self.is_var(*w)));
             return e;
         }
         if good(self).is_none() {
@@ -20304,9 +20324,26 @@ impl<'g> Fx<'g> {
         self.bind(ok);
         end
     }
+    /// Goes over the generic arguments at the cursor, in the pattern at `from`: with `None::<u8>=x` to the `>=`, of
+    /// which only the `=` is left then. Says whether there were some.
+    fn past_arguments(&mut self, from: u32) -> bool {
+        let q = self.p;
+        // Behind a name there is a `::` in front of them, and else it is no pattern: that is told by who reads it.
+        if !matches!(self.t(), k::LT | k::SHL) || q != from && self.g.tok(q - 1).kind() == k::IDENT {
+            return false;
+        }
+        self.p = self.g.skip_angles(q);
+        if matches!(self.t(), k::GE | k::SHREQ) {
+            self.eqp = self.p;
+        }
+        true
+    }
     fn skip_to(&mut self, t: u32) {
         let (from, mut path) = (self.p, false);
         loop {
+            if self.past_arguments(from) && t == k::EQ && self.at_eq() {
+                return;
+            }
             let x = self.t();
             if x == t {
                 return;
@@ -21785,6 +21822,23 @@ impl<'g> Fx<'g> {
             self.temps.push((ri(p) as u32, start + is_base as u32));
         }
     }
+    /// The address `v` that a `&` to a value of type `t` gives in a constant: nobody may write through that, unless
+    /// there is a cell in it.
+    fn not_written(&mut self, v: V, t: Ty) -> V {
+        let (g, t) = (self.g, self.sh(t));
+        let has_none = if t.is_local() {
+            mods(t) != 0 || matches!(self.lk(t), Lt::IntVar | Lt::FloatVar)
+        } else {
+            !g.hasp(t) && !g.hasj(t) && !g.cells(t)
+        };
+        match v {
+            S(p) if rk(p) != OBJ && has_none => {
+                self.u(p);
+                S(self.raw(op::WADD, crate::ceval::FIXED, t::USIZE, p, mk(IMM, 0)))
+            }
+            _ => v,
+        }
+    }
     /// A temporary that nothing extends is borrowed at `at` in a constant, by `&mut` if `m`: it is gone in the end,
     /// unless it is promoted, as all are that can be.
     #[cold]
@@ -22491,7 +22545,10 @@ impl<'g> Fx<'g> {
         if simple {
             self.p = q + 1;
         } else {
-            while !matches!(self.t(), k::EQ | k::COLON | k::SEMI) {
+            while !(self.at_eq() || matches!(self.t(), k::COLON | k::SEMI)) {
+                if self.past_arguments(pat) {
+                    continue;
+                }
                 if matches!(self.t().kind(), k::LP | k::LC | k::LB) {
                     self.p += self.t().payload();
                 } else if matches!(self.t().kind(), k::EOF | k::RC) {
@@ -23046,6 +23103,14 @@ impl<'g> Fx<'g> {
         // To the `:` before a type, behind which the `=` may be a part of `>=`.
         while !matches!(self.g.tok(q), k::EQ | k::COLON) {
             let t = self.g.tok(q);
+            if t == k::LT {
+                // Behind generic arguments it may be, too.
+                q = self.g.skip_angles(q);
+                if matches!(self.g.tok(q), k::GE | k::SHREQ) {
+                    break;
+                }
+                continue;
+            }
             if t == k::OR {
                 self.err("`let` bindings require top-level or-patterns in parentheses");
             }

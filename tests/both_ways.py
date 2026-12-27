@@ -23,8 +23,6 @@ KNOWN = {
     # Programs that do something else.
     "panic/16_promoted_late": "the column of a panic in a promoted constant",
     "realstd/backtrace_stripped": "a fn twice in the list",
-    # Alone it crashes.
-    "realstd/f16_f128": "as a library",
     # Other words, another order, addresses.
     "reject_gaps/opaque_alias_pair_meets": "",
     "run_freebsd/01_system": "",
