@@ -5,6 +5,8 @@ references and locals that change inside arguments, indices and operators; many 
 of structs and calls with 0 to 12 arguments between; loops and blocks that `break` with a value. Nothing panics and `usize` only counts, so that one
 answer, that of rustc (where release differs from debug, there is a note), holds for all targets.
 Many programs go into one file, each a module: rustc is what takes the time. What rustc rejects is left out and counted.
+--layers: other programs, of small fns in layers. The lowest search through a fn pointer or compute, those above hand their `Option`, `Result` or pair on with `?`, `map`, `map_or`, `match`
+and the like, and set one or two variables on some ways. What `-O` makes of the lower ones, a choice without a jump for instance, is taken in by those above. (`--reduce` is not for these.)
 --save DIR keeps the answers, --expect DIR takes them from there instead of asking rustc (the same -s, -n and -b): for a Mac without load.
 --reduce SEED[:FN] cuts the program down as long as COMPILER still gets it wrong. `--cc rustc` compares rustc with optimisations to rustc without."""
 import argparse, hashlib, os, random, re, shutil, subprocess, sys, tempfile
@@ -318,6 +320,132 @@ class Gen:
             for k in range(3): m.append(f'h64(unsafe {{ f{i}({", ".join(s.of(T, f"mix({k * 3}, {j})", j) for j, T in enumerate(ps))}) }}); nl(10);')
         for i, x in enumerate(s.structs): f.append(f'#[derive(Clone, Copy, PartialEq)] struct S{i} {{ ' + ', '.join(f'f{j}: {s.name(T)}' for j, T in enumerate(x)) + ' }')
         return '\n'.join(s.out + f) + '\npub fn main() { ' + ' '.join(m) + ' }\n'
+class Layers:
+    """The programs of `--layers`: fns `l: &[u8], a: usize, b: usize`, each of which calls those before it."""
+    TYPES = {'n': 'usize', 'o': 'Option<usize>', 'e': 'Result<usize, u8>', 'p': '(usize, usize)', 'q': '(usize, Option<usize>)', 'b': 'bool',
+             'w': 'W<Box<[usize; 9]>>', 'v': 'W<usize>'}
+    GIVEN = [(0, 0), (3, 1), (13, 101)]
+
+    def __init__(self, seed):
+        self.r, self.made, self.names = random.Random(seed), [], 0
+
+    def pick(self, *ways):
+        return self.r.choice(ways)
+
+    def name(self):
+        self.names += 1
+        return f'v{self.names}'
+
+    def search(self):
+        """The body of a fn of the lowest layer, that gives an `Option<usize>`."""
+        call = self.pick('look(a as u8, s, e)', 'with(|s, e| look(b as u8, s, e), s, e)')
+        found = self.pick(f'{call}?', f'match {call} {{ None => return None, Some(p) => p }}', f'if let Some(p) = {call} {{ p }} else {{ return None }}')
+        far = self.pick('far(p, s)', 'p as usize - s as usize', 'unsafe { p.offset_from(s) } as usize')
+        whole = [f'let p = {found}; Some({far})', f'{call}.map(|p| {far})', f'let p = {call}; if p.is_none() {{ return None; }} let p = p.unwrap(); Some({far})']
+        return f'let l = &l[a.min(l.len())..]; let s = l.as_ptr(); let e = unsafe {{ s.add(l.len()) }}; {self.pick(*whole)}'
+
+    def number(self, d, known):
+        r = self.r
+        if d <= 0 or r.random() < .3:
+            return r.choice(known + ['a', 'b', 'l.len()', f'{r.choice([0, 1, 2, 7, 31])}usize'])
+        x, y = (lambda: self.number(d - 1, known)), self.name()
+        o = lambda: self.value('o', d - 1, known)
+        return self.pick(
+            lambda: f'{x()}.{self.pick("wrapping_add", "wrapping_sub", "wrapping_mul")}({x()})', lambda: f'({x()} {self.pick("&", "|", "^")} {x()})', lambda: f'{x()}.{self.pick("min", "max")}({x()})',
+            lambda: f'{o()}.map_or({x()}, |{y}| {self.number(d - 1, known + [y])})', lambda: f'{o()}.unwrap_or({x()})', lambda: f'(match {o()} {{ Some({y}) => {self.number(d - 1, known + [y])}, None => {x()} }})',
+            lambda: f'{self.value("w", d - 1, known)}.0[{self.r.randrange(9)}]', lambda: f'{self.value("v", d - 1, known)}.0',
+            lambda: f'(if {self.test(d - 1, known)} {{ {x()} }} else {{ {x()} }})', lambda: f'{self.value("p", d - 1, known)}.{self.pick(0, 1)}', lambda: f'({self.value("e", d - 1, known)}).unwrap_or_else(|{y}| {y} as usize)')()
+
+    def test(self, d, known):
+        o = self.value('o', d - 1, known)
+        x = [self.number(d - 1, known) for _ in range(4)]
+        return self.pick(f'{x[0]} {self.pick("<", "==", "!=", ">=")} {x[1]}', f'{o}.is_some()', f'{o}.is_none()', f'({x[0]} < {x[1]} && {x[2]} != {x[3]})', f'l.get({x[0]}) == Some(&(b as u8))')
+
+    def value(self, t, d, known):
+        """An expression of type `t`, one of `TYPES`; `known`: variables that are numbers."""
+        if t == 'n':
+            return self.number(d, known)
+        if t == 'b':
+            return self.test(d, known)
+        x, y = (lambda: self.number(d - 1, known)), self.name()
+        lower = [i for i, of in enumerate(self.made) if of == t]
+        if lower and self.r.random() < .75:
+            return f'c{self.r.choice(lower)}(l, {x()}, {x()})'
+        o = lambda: self.value('o', d - 1, known) if d > 0 else f'Some({x()})'
+        if t == 'p':
+            return f'({x()}, {x()})'
+        # What generic fns make: they do not know whether that comes in registers.
+        if t == 'w':
+            return self.pick(f'in_box([{x()}; 9])', f'wrap(boxed([{x()}; 9]))', f'{{ let mut w = in_box([{x()}; 9]); w.0[2] = {x()}; w }}')
+        if t == 'v':
+            return self.pick(f'wrap({x()})', f'W({x()})', f'W(made({x()}))')
+        if t == 'q':
+            return f'({x()}, {o()})'
+        if t == 'e':
+            return self.pick(f'{o()}.ok_or(b as u8)', f'(if {self.test(d - 1, known)} {{ Ok({x()}) }} else {{ Err(a as u8) }})')
+        within = lambda: self.number(d - 1, known + [y])
+        return self.pick(lambda: f'Some({x()})', lambda: f'{o()}.map(|{y}| {within()})', lambda: f'{o()}.and_then(|{y}| if {self.test(d - 1, known + [y])} {{ Some({within()}) }} else {{ None }})',
+                         lambda: f'(if {self.test(d - 1, known)} {{ {o()} }} else {{ None }})', lambda: f'{o()}.or({o()})', lambda: f'{o()}.filter(|{y}| *{y} != {x()})')()
+
+    def body(self, t):
+        """Statements that may leave with `?` or set some variables on some ways, then the value."""
+        known, l = [], []
+        for _ in range(self.r.randint(0, 2)):
+            u, v = self.name(), self.name()
+            k = self.r.random()
+            if k < .3 and t in 'oe':
+                l.append(f'let {u} = {self.value(t, 2, known)}?;')
+                known += [u]
+            elif k < .5 and t == 'o':
+                l.append(f'let Some({u}) = {self.value("o", 2, known)} else {{ return None }};')
+                known += [u]
+            elif k < .8:
+                sets = lambda: ' '.join(self.r.sample([f'{u} = {self.number(1, known)};', f'{v} = {self.number(1, known)};'], self.r.randint(0, 2)))
+                y = self.name()
+                way = self.pick(f'if {self.test(1, known)} {{ {sets()} }} else {{ {sets()} }}', f'if let Some({y}) = {self.value("o", 1, known)} {{ {u} = {y}; {sets()} }} else {{ {sets()} }}')
+                l.append(f'let (mut {u}, mut {v}) = ({self.number(1, known)}, {self.number(0, known)}); {way}')
+                known += [u, v]
+            else:
+                l.append(f'let ({u}, {v}) = {self.value("p", 2, known)};')
+                known += [u, v]
+        return ' '.join(l + [self.value(t, 3, known)])
+
+    def text(self):
+        fns = []
+        for i in range(12):
+            t = 'o' if i < 2 else self.r.choice('nooeepqbwwv')
+            body = self.search() if i < 2 or t == 'o' and self.r.random() < .3 else self.body(t)
+            self.made.append(t)
+            how = self.pick('', '', '#[inline] ', '#[inline(always)] ', '#[inline(never)] ' if i > 3 else '')
+            fns.append(f'{how}fn c{i}(l: &[u8], a: usize, b: usize) -> {self.TYPES[t]} {{ {body} }}')
+        calls = []
+        for i in range(6):
+            t = self.r.choice('nope')
+            fns.append(f'struct K{i}<\'a> {{ l: &\'a [u8], last: {self.TYPES[t]}, sum: usize }}\nimpl K{i}<\'_> {{ #[inline(never)] fn step(&mut self, a: usize, b: usize) -> bool {{ let l = self.l; let x = {self.value(t, 3, [])}; '
+                       f'self.last = x; self.sum = self.sum.wrapping_mul(31).wrapping_add({self.number(2, [])}); {self.test(2, [])} }} }}')
+            start = {'n': '0', 'o': 'None', 'p': '(0, 0)', 'e': 'Err(0)'}[t]
+            for a, b in self.GIVEN:
+                # Bytes that are found and some that are not, from several places.
+                calls.append(f'{{ let mut k = K{i} {{ l: b"one\\x01two\\x03three\\x0de", last: {start}, sum: {i} }}; let mut h = {a}u64; for i in 0..6usize {{ let r = k.step((i * 3 + {a}) % 17, [{b}, 1, 3, 13, 101, 9][i]); '
+                             f'h = mix(h, k.sum as u64 ^ r as u64); h = mix(h, {self.hashed(t)}); }} h64(h); nl(10); }}')
+        return '\n'.join([self.LOWEST, *fns]) + '\npub fn main() { ' + ' '.join(calls) + ' }\n'
+
+    @staticmethod
+    def hashed(t):
+        return {'n': 'k.last as u64', 'o': 'k.last.map_or(5, |x| x as u64 ^ 9)', 'p': '(k.last.0 as u64) << 32 ^ k.last.1 as u64', 'e': 'match k.last { Ok(x) => x as u64, Err(e) => !(e as u64) }'}[t]
+
+    LOWEST = '''type Look = fn(u8, *const u8, *const u8) -> Option<*const u8>;
+fn after(b: u8, s: *const u8, e: *const u8) -> Option<*const u8> { let mut p = s; while p < e { if unsafe { *p } == b { return Some(p); } p = unsafe { p.add(1) }; } None }
+fn look(b: u8, s: *const u8, e: *const u8) -> Option<*const u8> { let f = std::hint::black_box(after as Look); f(b, s, e) }
+fn with(mut f: impl FnMut(*const u8, *const u8) -> Option<*const u8>, s: *const u8, e: *const u8) -> Option<*const u8> { f(s, e) }
+struct W<T>(T);
+#[inline(never)] fn made<T>(t: T) -> T { t }
+#[inline(never)] fn boxed<T>(t: T) -> Box<T> { Box::new(t) }
+fn wrap<T>(t: T) -> W<T> { W(made(t)) }
+fn in_box<T>(t: T) -> W<Box<T>> { W(boxed(t)) }
+fn far(p: *const u8, s: *const u8) -> usize { unsafe { usize::try_from(p.offset_from(s)).unwrap_unchecked() } }'''
+
+
 PRE = '''extern "C" { fn putchar(c: i32) -> i32; }
 fn h64(v: u64) { let mut i = 60; loop { let d = (v >> i) as u32 & 15; unsafe { putchar(if d < 10 { 48 + d as i32 } else { 87 + d as i32 }); } if i == 0 { break; } i -= 4; } }
 fn nl(c: i32) { unsafe { putchar(c); } }
@@ -360,7 +488,7 @@ def ours(f, src, t):
     if p.returncode: return None, f'compiler: {p.returncode} {p.stderr[:300]}'
     q = sh(*(['wasmtime', 'run'] if 'wasm' in t else []), o); return q.stdout, f'exit {q.returncode}' if q.returncode else ''
 def one(first):
-    f = f'{D}/{first}'; ps = [(s, Gen(s).text()) for s in range(first, min(first + a.b, a.s + a.n))]; n = len(ps); sha = hashlib.sha1(join(ps).encode()).hexdigest(); found = []; bad = 0
+    f = f'{D}/{first}'; ps = [(s, KIND(s).text()) for s in range(first, min(first + a.b, a.s + a.n))]; n = len(ps); sha = hashlib.sha1(join(ps).encode()).hexdigest(); found = []; bad = 0
     if a.expect:
         x = open(f'{a.expect}/{first}').read().split('\n', 2)
         if x[0] != sha: return [f'{first}: the answers are of other programs'], 0, 0
@@ -427,8 +555,8 @@ def reduce(seed, only):
 if __name__ == '__main__':
     os.environ['VERIFY'] = '1'; ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--cc'); ap.add_argument('--flags', default=''); ap.add_argument('-n', type=int, default=200); ap.add_argument('-s', type=int, default=1); ap.add_argument('-b', type=int, default=20); ap.add_argument('-j', type=int, default=4); ap.add_argument('-t', default='')
-    ap.add_argument('--save'); ap.add_argument('--expect'); ap.add_argument('--reduce'); ap.add_argument('--show', type=int); a = ap.parse_args()
-    if a.show is not None: print(join([(a.show, Gen(a.show).text())])); sys.exit()
+    ap.add_argument('--save'); ap.add_argument('--expect'); ap.add_argument('--reduce'); ap.add_argument('--show', type=int); ap.add_argument('--layers', action='store_true'); a = ap.parse_args(); KIND = Layers if a.layers else Gen
+    if a.show is not None: print(join([(a.show, KIND(a.show).text())])); sys.exit()
     if a.save: os.makedirs(a.save, exist_ok=True)
     D = tempfile.mkdtemp()
     if a.reduce: s, _, i = a.reduce.partition(':'); reduce(int(s), int(i) if i else None); sys.exit()

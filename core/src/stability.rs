@@ -245,7 +245,9 @@ fn lacks(g: &G, p: u32, at: Option<(u32, u32)>) -> bool {
 #[cold]
 pub fn fn_attr(g: &G, f: u32, name: &str) -> Option<(u32, u32)> {
     let mut q = g.fns[f as usize].sig;
-    if q == 0 {
+    // One that is derived has the place of its type: the attributes in front of that, or of the last fn before it, are
+    // not its own, and there may be no fn before it at all.
+    if q == 0 || g.fns[f as usize].derived() {
         return None;
     }
     while g.tok(q) != kw(s::FN) {
