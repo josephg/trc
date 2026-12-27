@@ -1263,8 +1263,9 @@ impl Fx<'_> {
             all.add(std::mem::take(&mut said));
             said = all;
         }
-        for p in params.iter_mut().chain([&mut ret]) {
+        for p in params.iter_mut().chain([&mut ret]).chain(&mut out) {
             self.fill_by_bounds(p, &known);
+            self.say_by_bounds(p, &known);
         }
         said.outlives.append(&mut w.among);
         let names = scope.lifes.iter().filter_map(|r| match r.life {
@@ -1373,6 +1374,34 @@ impl Fx<'_> {
             r = Some(h);
         }
         Ok(r)
+    }
+    /// `C::Out` with `C: Tr<Self::Item>`: what that `Self::Item` has only the bound says.
+    fn say_by_bounds(&mut self, p: &mut Pat, asks: &[Ask]) {
+        let g = self.g;
+        for t in p.tys.clone() {
+            let Tk::Proj(it, a) = g.tys[(t & BASE) as usize] else {
+                continue;
+            };
+            if mods(t) != 0 || p.of.iter().any(|x| x.ty == t) || g.is_hidden(it) || g.atys[it].np != 0 {
+                continue;
+            }
+            let (tr, of) = (g.trait_of(it), g.trargs(g.trait_of(it), &a));
+            let same = |x: &&Ask| x.who == of[0] && x.tr == tr && super::regions::given_these(g, x, &of[1..]);
+            // Or that of a trait below it: `C: Sub<Self::Item>` with `trait Sub<X>: Tr<X>`.
+            let ask = asks.iter().find(same).cloned().or_else(|| {
+                let mut below = asks.iter().filter(|x| x.who == of[0]);
+                below.find_map(|x| self.above_with(x, tr, Some(&of[1..]), 0))
+            });
+            let Some(ask) = ask else { continue };
+            let says = |p: &Pat| p.l.iter().any(is_region) && !p.l.contains(&UNKNOWN);
+            if ask.args.len() + 1 != of.len() || !ask.args.iter().any(says) || self.life_slots(of[0]) != 0 {
+                continue;
+            }
+            let mut who = Pat::default();
+            self.unknown(of[0], &mut who.l, &mut who.tys);
+            let args = std::iter::once(who).chain(ask.args.iter().cloned()).collect();
+            p.of.push(lifetimes::Of { ty: t, lifes: ask.lifes.clone(), args });
+        }
     }
     /// What the demands leave out of a `T::Item` others among them say. Gives those about parameters.
     /// `around`: those of the impl around it, which are filled.
