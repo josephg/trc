@@ -6631,13 +6631,28 @@ impl G {
             }
             let mut l = vec![];
             self.positions(c, c.s, c.e, &mut l);
+            // `line` begins at the start of the line each time, which takes a minute if there is 1 MB of numbers on ten
+            // of them. So it is asked now and then, and in between each goes on from the one before.
+            let mut right: Vec<(usize, usize)> = vec![];
+            for (i, p) in l.iter().map(|p| *p as usize).enumerate() {
+                let next = match right.last() {
+                    Some((line, col)) if i % 1000 != 0 && p + 1 < c.file.e => {
+                        let text = &self.src[l[i - 1] as usize..p];
+                        let chars = |t: &[u8]| t.iter().filter(|b| **b as i8 >= -64).count();
+                        match text.iter().rposition(|b| *b == b'\n') {
+                            Some(at) => {
+                                (line + text.iter().filter(|b| **b == b'\n').count(), 1 + chars(&text[at + 1..]))
+                            }
+                            None => (*line, col + chars(text)),
+                        }
+                    }
+                    _ => self.line(c.file, p),
+                };
+                right.push(next);
+            }
             for i in (0..c.n).step_by(7).chain(0..c.n) {
-                assert_eq!(
-                    self.place(c.base + i),
-                    self.line(c.file, l[i as usize] as usize),
-                    "line of token {i} of {}",
-                    c.file.path
-                );
+                let place = self.place(c.base + i);
+                assert_eq!(place, right[i as usize], "line of token {i} of {}", c.file.path);
             }
             for i in 0..c.n {
                 assert_eq!(
