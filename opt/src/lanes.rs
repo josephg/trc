@@ -35,11 +35,19 @@ pub fn unite(old: &Func) -> Func {
     }
 }
 /// How many instructions there are, about: steps, and what is computed for them.
-fn size(f: &Func) -> usize {
+pub fn size(f: &Func) -> usize {
+    size_of(f, Graph::of(f).order.into_iter())
+}
+/// The same without what only runs before a panic.
+pub fn warm_size(f: &Func) -> usize {
+    let is_warm = |b: &Block| !matches!(f.blocks[*b].end, End::Trap(_) | End::Unreachable);
+    size_of(f, Graph::of(f).order.into_iter().filter(is_warm))
+}
+fn size_of(f: &Func, blocks: impl Iterator<Item = Block>) -> usize {
     let mut seen = HashSet::default();
     let mut todo: Vec<Value> = vec![];
     let mut n = 0;
-    for b in Graph::of(f).order {
+    for b in blocks {
         for s in &f.blocks[b].steps {
             n += 1;
             todo.extend(s.effect.operands());

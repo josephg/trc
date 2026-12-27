@@ -703,6 +703,8 @@ pub struct Inl {
     said: Box<[Option<(CallableBits, CallableBits)>; 1024]>,
     /// Makes the IR of a fn of another crate.
     first: Option<crate::fx::Fx<'static>>,
+    /// See `measure`.
+    scale: Option<Box<crate::max::Measure>>,
 }
 
 impl Inl {
@@ -741,6 +743,7 @@ impl Inl {
             empty: g.intern_tuple(&[]),
             said: Box::new([None; 1024]),
             first: None,
+            scale: None,
         }
     }
 
@@ -1103,6 +1106,7 @@ impl Inl {
                 }
                 others.extend(self.ring.extract_if(.., |x| x.2 >= me));
                 if ok && !matches!(r, Finished::Ring) && !self.endless {
+                    self.measure(f, me);
                     r = Finished::There(self.s.out.store(g));
                 }
                 self.endless &= !self.path.is_empty();
@@ -1126,6 +1130,20 @@ impl Inl {
         }
         let _ = slot.change(Finished::Ring, Finished::Circle);
         Finished::Circle
+    }
+    /// For `max` a body costs what is left of it once it is simplified: structs, checks and closures that vanish are
+    /// what makes most generic code long. `me`: how deep in calls it is.
+    fn measure(&mut self, f: CallableBits, me: u32) {
+        let g = self.g;
+        let is_long = self.s.out.cost as usize > self.limit(f) || self.s.out.frame > FRAME;
+        if !is_long || !g.opt.has(crate::opt::PIPELINE) || g.libopt || g.old.making {
+            return;
+        }
+        let m = self.scale.get_or_insert_with(|| Box::new(crate::max::Measure::new()));
+        if let Some(left) = m.of(g, &self.s.out.ir(), me + 1) {
+            let out = &mut self.s.out;
+            (out.cost, out.frame) = (out.cost.min(left.instructions), out.frame.min(left.frame));
+        }
     }
     /// See `pre::BIG`.
     pub fn is_big(g: &G, f: CallableBits, k: &Kept) -> bool {

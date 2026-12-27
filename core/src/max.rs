@@ -101,6 +101,35 @@ where
     Some(put(cg, g, b, derust_opt::x64::compile(&f), &named))
 }
 
+/// What is left of a body once it is simplified.
+pub struct Left {
+    pub instructions: u32,
+    /// Bytes in the frame.
+    pub frame: u32,
+}
+/// Longer ones are not worth the time.
+const MEASURED: usize = 600;
+/// Measures bodies for the inliner, one for each thread.
+pub struct Measure(Cg<crate::x64::X64>);
+impl Measure {
+    pub fn new() -> Self {
+        // No code comes into it: only the lists are used.
+        Measure(Gen::new(1 << 16, 0))
+    }
+    /// `None`: it is too long, or the pipeline cannot do it.
+    pub fn of(&mut self, g: &G, b: &Ir, depth: u32) -> Option<Left> {
+        if g.target.arch != crate::target::Arch::X64 || b.insts.len() > MEASURED {
+            return None;
+        }
+        self.0.depth(depth);
+        let made = translate::body(&mut self.0, g, b, false, None);
+        (self.0.csig, self.0.vregs) = (None, None);
+        let f = derust_opt::shorten(&made.ok()?.0);
+        let frame = f.slots.iter().filter(|s| s.1.lies.is_none()).map(|s| s.1.bytes).sum();
+        Some(Left { instructions: derust_opt::lanes::warm_size(&f) as u32, frame })
+    }
+}
+
 /// What the numbers in a body stand for.
 #[derive(Default)]
 pub struct Named {

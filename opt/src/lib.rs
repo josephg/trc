@@ -33,6 +33,11 @@ pub mod verify;
 pub mod ways;
 pub mod x64;
 
+/// What makes a body short: places become values, and nothing is done twice. Loops stay as they are.
+pub fn shorten(f: &func::Func) -> func::Func {
+    let f = memory::promote(&copies::forward(&values::simplify(f)));
+    known::reuse(&values::simplify(&f))
+}
 /// All stages between the body as it comes and the last one, which knows the processor.
 pub fn optimise(f: &func::Func) -> func::Func {
     let f = copies::forward(&values::simplify(f));
