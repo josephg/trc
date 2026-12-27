@@ -198,9 +198,31 @@ def bounds_that_wait(n):
                    f"trait Num {{ fn get(self) -> u64; }}\n{impls}\n{of}\nfn made<R: Of<T>, T>(t: T) -> R {{ R::of(t) }}")
 
 
+def strings_as_arms(n):
+    """Each arm is a number whose type is only known behind the `match`: a variable for each."""
+    arms = lines(n, lambda i: f'"key{i}" => {i},')
+    return main_of("let x = std::env::args().next().unwrap(); let y = match &x[..] { %s _ => 0 }; println!(\"{y}\");" % arms)
+
+
+def else_ifs(n):
+    chain = " else ".join(f"if x == {i} {{ {i} }}" for i in range(n))
+    return main_of("let x = std::env::args().count(); let y = %s else { 0 }; println!(\"{y}\");" % chain)
+
+
+def structs_in_vec(n):
+    made = commas(n, lambda i: f'S {{ a: {i}, b: "x{i}", c: Some({i}) }}')
+    return main_of(f"let v = vec![{made}]; v.len();", "struct S { a: u32, b: &'static str, c: Option<u32> }")
+
+
+def adapters(n):
+    """Each `.map(..)` asks whether all that is before it is an iterator."""
+    return main_of("let x: Vec<i32> = (0..9)" + "".join(f".map(|x| x + {i})" for i in range(n)) + ".collect();")
+
+
 KINDS = {rest_pattern: 10000, rest_moved: 5000, long_pattern: 1000, long_pattern_moved: 500, literals_in_pattern: 1000, fields: 500, fields_from_base: 1000, fields_borrowed: 1000, variables: 750,
          set_later: 600, changed: 2000, arms: 2000, arms_with_guards: 1000, arms_that_move: 500, alternatives: 1000, conditions: 1000, captures: 750, closures: 500, blocks_in_blocks: 800,
-         loops: 500, calls: 1500, static_table: 2000, tuple_pattern: 400, questions: 500, moves_in_ways: 1000, refs_in_struct: 1500, macro_made: 750, items_cut_out: 2000, parts_cut_out: 1000, shared_imports: 1000, bounds_that_follow: 200, bounds_that_wait: 250}
+         loops: 500, calls: 1500, static_table: 2000, tuple_pattern: 400, questions: 500, moves_in_ways: 1000, refs_in_struct: 1500, macro_made: 750, items_cut_out: 2000, parts_cut_out: 1000, shared_imports: 1000, bounds_that_follow: 200, bounds_that_wait: 250, strings_as_arms: 800, else_ifs: 800, structs_in_vec: 3000}
+# `adapters` comes back with what makes it fast: 48 maps in a row take a second.
 # After each arm other values are left to be dropped; at each `?` a temporary is due below the variables, and their list is gone through again.
 # The next three go through a set of all variables for each block or capture: ten to twenty milliseconds of time for thousands in one fn.
 # For each closure the borrow checker goes through all that the fn knows of the others: to be mended with loans-fast.

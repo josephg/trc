@@ -2108,6 +2108,9 @@ impl<'g> Fx<'g> {
             }
         };
         let (va, vb) = (var(self, a), var(self, b));
+        // The newer variable leads to the older one. The other way round the type of a `match` with a thousand arms,
+        // each a number of its own, would be behind a thousand variables.
+        let (a, b) = if va != 0 && va == vb && a < b { (b, a) } else { (a, b) };
         // A type cannot hold itself.
         if (va == 2 && vb == 0 && b & LOCAL != 0 && self.occurs(a, b))
             || (vb == 2 && va == 0 && a & LOCAL != 0 && self.occurs(b, a))
@@ -3034,7 +3037,9 @@ impl<'g> Fx<'g> {
             // The type that stands for a constant is in the way of no `derive`.
             if t == kw(s::CONST) {
                 let n = self.t() >> 6;
-                let me = self.psc.iter().rev().find(|x| x.0 == n).unwrap().1;
+                let Some(me) = self.psc.iter().rev().find(|x| x.0 == n).map(|x| x.1) else {
+                    self.err("expected identifier")
+                };
                 out.extend([Bound { tr: COPY, args: me }, Bound { tr: CLONE, args: me }]);
                 self.p += 2;
                 let of = self.ty();
@@ -3178,7 +3183,7 @@ impl<'g> Fx<'g> {
                 }
             }
             if !self.eat(k::COMMA) {
-                if !matches!(self.t() & 63, k::LC | k::SEMI | k::EQ) {
+                if !matches!(self.t() & 63, k::LC | k::SEMI) && !self.at_eq() {
                     self.err("expected `,` or `{`");
                 }
                 break;
@@ -11698,6 +11703,10 @@ impl<'g> Fx<'g> {
                 }
                 3 => {
                     let at = self.p - 1;
+                    // `None::<u8>= x`: the `>` of the `>=` ended the arguments.
+                    if self.eqp == at {
+                        fail(at, "invalid left-hand side of assignment");
+                    }
                     if t == k::LT && self.t() == k::MINUS {
                         self.no_arrow(at);
                     }

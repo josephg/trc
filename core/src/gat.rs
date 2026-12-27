@@ -335,7 +335,8 @@ impl Fx<'_> {
     /// trait?
     pub fn same_lifetimes(&self, it: u32) {
         let (g, tok) = (self.g, self.g.atys[it as usize].tok);
-        let list = tok != 0 && matches!(g.tok(tok - 1) & 63, k::GT | k::SHR);
+        let list =
+            tok != 0 && (matches!(g.tok(tok - 1) & 63, k::GT | k::SHR) || matches!(g.tok(tok), k::GE | k::SHREQ));
         if list || self.t() == k::LT {
             self.same_lifetimes1(tok, list);
         }
@@ -396,7 +397,7 @@ impl Fx<'_> {
         let rlx = self.relaxes;
         self.sized = false;
         self.where_bounds(&mut w);
-        if self.t() == k::EQ {
+        if matches!(self.t(), k::EQ | k::GE | k::SHREQ) {
             self.default_type(a);
             self.where_bounds(&mut w);
         }
@@ -459,7 +460,12 @@ impl Fx<'_> {
         let mut l = vec![];
         self.szd = 0;
         self.where_bounds(&mut l);
-        self.want(k::EQ, "`=`");
+        // `type A<T>= ..`: the lexer has read `>=`.
+        if self.p != at && matches!(self.t(), k::GE | k::SHREQ) {
+            self.p += 1;
+        } else {
+            self.want(k::EQ, "`=`");
+        }
         let p = self.p;
         if gt != 0 {
             self.param_bounds(gt, &mut l, false);

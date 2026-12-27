@@ -6,12 +6,15 @@ tests/all_errors/whole the whole text is that of rustc, and with --error-format=
 In first_errors.txt each line is a program that is not finished: the whole text of its first error is that of rustc.
 """
 import difflib
+import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+# With it rustc says more, as to those who work on the library.
+os.environ.pop("RUSTC_BOOTSTRAP", None)
 # A panic is in a macro of the library, whose text we do not have; two places of the error stand in another order; rustc
 # has a label without text, or a help, which only JSON shows; changes within a text are told as of the whole text.
 OTHER_JSON = {

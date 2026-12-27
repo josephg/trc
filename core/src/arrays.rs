@@ -27,8 +27,11 @@ impl Mem {
     }
     fn put(&mut self, at: usize, v: &[u8], pw: usize) -> Option<()> {
         self.bytes.get_mut(at..at + v.len())?.copy_from_slice(v);
-        self.set[at..at + v.len()].fill(true);
-        if !self.relocs.is_empty() {
+        let set = &mut self.set[at..at + v.len()];
+        // Only what is written twice can be an address already: a long table has thousands of them.
+        let again = set.contains(&true);
+        set.fill(true);
+        if again && !self.relocs.is_empty() {
             self.relocs.retain(|r| r.0 as usize >= at + v.len() || r.0 as usize + pw <= at);
         }
         Some(())
@@ -161,6 +164,9 @@ fn data(g: &G, b: &Body, x: &Arr, size: usize) -> Option<Mem> {
     Some(m)
 }
 
+/// `read_there` has a byte for the number of the array.
+const MOST: usize = 250;
+
 /// Works on the literals that `Fx` noted in `b`, whose types are all known by now.
 #[cold]
 #[inline(never)]
@@ -197,7 +203,8 @@ pub fn arrays(g: &G, b: &mut Body) {
             *i = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 };
         }
         b.insts[x.a as usize] = Inst { op: op::COPY, uses: 0, x: 0, ty: t, a: e, b: 0 };
-        if rk(x.to) == ADDR && x.off == 0 && !whole.iter().any(|w| w.0 == ri(x.to) as u32) {
+        // `read_there` does nothing for so many, and then each one need not be looked for among all of them.
+        if rk(x.to) == ADDR && x.off == 0 && whole.len() <= MOST && !whole.iter().any(|w| w.0 == ri(x.to) as u32) {
             let y = b.locals[ri(x.to)];
             if y.ty != NONE
                 && y.flags & (PAIR | DFLAG) == 0
@@ -224,7 +231,7 @@ fn read_there(b: &mut Body, whole: &[(u32, u32)]) {
         ADDR | LOC => whole.iter().position(|w| w.0 == ri(r) as u32).map_or(0, |i| i + 1),
         _ => 0,
     };
-    if whole.len() > 250 {
+    if whole.len() > MOST {
         return;
     }
     for n in 0..b.insts.len() {
