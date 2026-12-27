@@ -19,7 +19,7 @@ use crate::{
     report::{report, tell, told, Errors},
     routines,
     stdnames::{flat_preludes, lang_items, names_that_drop},
-    subt, train,
+    project, shared, subt,
     util::{self, *},
 };
 use std::sync::atomic::{AtomicUsize, Ordering::*};
@@ -114,7 +114,7 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     let o = job.o;
     let mut clock = Clock::new();
     let at = match job.prev {
-        Some(g) => train::place(g),
+        Some(_) => image::Free { text: job.win.text.0, toks: job.win.toks.0 },
         None => job.base.as_ref().map_or(image::Free::default(), |b| b.free()),
     };
     let (src, len) = read(&job, at)?;
@@ -154,7 +154,7 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     clock.mark("collect");
 
     let r = guard(|| signatures(g, threads, o.lib));
-    all_there()?;
+    all_there(g)?;
     if r.as_ref().is_err_and(|e| superfluous(g, o, std::slice::from_ref(e))) {
         return Err(Stop::More);
     }
@@ -169,19 +169,8 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     if job.lenient {
         return bodies_leniently::<C>(g, o, &size, threads);
     }
-    if train::on() {
-        if train::checks(o) {
-            let errs = Errors::default();
-            let only = opts::Opts { bin: String::new(), ..o.clone() };
-            let bodies = Bodies::<C>::compile(g, &only, &size, threads, plan.free, &errs);
-            bodies.check_rest(&only);
-            all_there()?;
-            if lint::late(g) {
-                return Err(Stop::Again);
-            }
-            errs.tell(g)?;
-        }
-        train::finish(g, job.nth);
+    if job.only_lib {
+        project::finish(g, job.win.no as u64);
         return Ok(());
     }
 
@@ -204,7 +193,6 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     }
 
     let errs = Errors::default();
-    let signatures = train::aside(g);
     let bodies = Bodies::<C>::compile(g, o, &size, threads, plan.free, &errs);
     bodies.check_rest(o);
     let first = AtomicUsize::new(g.base.insts as usize);
@@ -217,7 +205,7 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
         threads
     };
     // The bodies say whether all begins again; the instances may be a hundred times as much as they.
-    all_there()?;
+    all_there(g)?;
     if lint::late(g) {
         subt("levels of lints in bodies: again");
         return Err(Stop::Again);
@@ -228,7 +216,7 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
         errs.list().extend(mention::walk(g, o.lib || o.cdylib));
     }
     subt("instances");
-    all_there()?;
+    all_there(g)?;
     if lint::late(g) {
         return Err(Stop::Again);
     }
@@ -269,7 +257,6 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
         print_routines(g, &cgs, batches, &places);
         return Ok(());
     }
-    let imports = train::imports(g);
     let order = arrange(g, &mut cgs, batches, &places, &first, &errs)?;
     reached_errors(g, &cgs, &order, &places)?;
     if o.map {
@@ -281,7 +268,6 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     if plan.free && order.batches.len() >= if g.lines { 256 } else { 4096 } {
         threads = threads.max(8);
     }
-    train::made(g, &order, o);
     let (p, n) = told(g, guard(|| C::link(g, &cgs, batches, &places, order, threads)))?;
     clock.mark("link");
     if o.map {
@@ -293,13 +279,6 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     clock.mark("write");
     if o.time {
         statistics(g, &clock, &size, &cgs, places.len(), n, threads);
-    }
-    if train::ALL_HERE.load(Relaxed) {
-        for (f, import) in imports {
-            g.fns.at(f).import = import;
-        }
-        train::back(g, signatures);
-        train::finish(g, job.nth);
     }
     Ok(())
 }
@@ -347,12 +326,15 @@ fn makes_image(job: &Job) -> bool {
 
 /// Is all there that was asked for so far? Else this go is in vain, also if it has found errors: they may be for want
 /// of that.
-fn all_there() -> Result<(), Stop> {
+fn all_there(g: &G) -> Result<(), Stop> {
     if lacking() {
         subt("lacks a crate: again");
         return Err(Stop::More);
     }
-    if DROPS.load(Relaxed) || !load::WANTED.lock().unwrap().is_empty() {
+    let (drops, wanted) = (g.late_drops.load(Relaxed), std::mem::take(&mut *g.files.wanted.lock().unwrap()));
+    if drops || !wanted.is_empty() {
+        DROPS.set(drops);
+        load::WANTED.set(wanted);
         subt("lacks a file or drops: again");
         return Err(Stop::Again);
     }
@@ -363,10 +345,17 @@ fn all_there() -> Result<(), Stop> {
 fn read(job: &Job, at: image::Free) -> Result<(&'static [u8], usize), Stop> {
     let (input, room) = (&job.o.input[..], load::MADE + mac::TEXT);
     if let Some(old) = job.prev {
-        return train::read(old, input, at.text).map_err(|e| {
+        // Among the text of all.
+        let t = std::fs::read(project::real(job.env, input)).map_err(|e| {
             opts::error(&format!("{input}: {e}"), "");
             Stop::Failed
-        });
+        })?;
+        if at.text + t.len() + util::PAGE > job.win.text.1 {
+            opts::error(&format!("{input}: file too large"), "");
+            return Err(Stop::Failed);
+        }
+        unsafe { std::ptr::copy_nonoverlapping(t.as_ptr(), old.src.as_ptr().add(at.text) as *mut u8, t.len()) };
+        return Ok((old.src, t.len()));
     }
     let r = match &job.given {
         Some(l) => Ok(util::copied(l[input], at.text, room)),
@@ -396,11 +385,16 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
     } as *mut u32;
     let nsym = job.base.as_ref().map_or(0, |b| b.nsym());
     // a token has at least a byte; macros make more than there is in the source
-    let cap = at.text + len + nsym + (1 << 24);
+    let cap = (at.text + len + nsym + (1 << 24)).max(if project::on() { shared::ITEMS } else { 0 });
     let (pw, pk) = (1u32 << target.lg, 8 | target.lg);
     static GS: AtomicUsize = AtomicUsize::new(1);
     let mut g = G {
         id: GS.fetch_add(1, Relaxed),
+        win: job.win,
+        sees: Phase::new(if job.win.no == 0 { Default::default() } else { project::sees(job.win.no) }),
+        lists: (project::on() && job.prev.is_none()).then(project::lists),
+        env: job.env,
+        late_drops: false.into(),
         allocs: Default::default(),
         pbatch: VArr::new(1 << 26),
         firsts: Default::default(),
@@ -433,7 +427,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         toks,
         syms: Phase::new(lex::Syms::new(len, nsym)),
         path: o.input.clone(),
-        files: load::Files::new(at, len),
+        files: load::Files::new(at, len, (job.win.no != 0).then_some(job.win)),
         vispaths: Default::default(),
         lifes: Default::default(),
         lifeq: Default::default(),
@@ -531,6 +525,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         bounds: VArr::new(cap * 4),
         timpls: VArr::new(cap),
         iitems: VArr::new(cap * 4),
+        type_at: VArr::new(cap),
         tsym: VArr::new(cap),
         titems: VArr::new(cap),
         crowds: crowd::Crowds::new(o.crowds),
@@ -610,7 +605,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         lenient: Lenient::new(job.lenient),
     };
     if let Some(old) = job.prev {
-        train::tables(old, &mut g);
+        project::tables(old, &mut g);
     }
     Box::leak(Box::new(g))
 }
@@ -622,11 +617,13 @@ fn symbols(g: &G, job: &Job) {
     g.syms.get_mut().e15 = o.edition == "2015";
     g.syms.get_mut().e24 = o.edition == "2024";
     g.syms.get_mut().blocks = unsafe { g.toks.add(2 * lex::XMAX) } as *mut u32;
-    if g.lines {
+    if g.lines && job.prev.is_none() {
         g.syms.get_mut().places = (g.toks as *mut u32, util::reserve(X0 as usize * 4) as *mut u32);
     }
     if let Some(old) = job.prev {
-        return train::symbols(old, g);
+        // All write where the tokens of their own text and expansions are.
+        *g.sources.get_mut() = *old.sources;
+        return project::symbols(old, g);
     }
     // Before any name is seen: these have fixed numbers.
     match &job.base {
@@ -643,7 +640,7 @@ fn enter(g: &'static G, job: &Job, plan: &Plan, at: image::Free) {
     let o = job.o;
     match &job.base {
         None => builtin(g),
-        Some(b) if job.prev.is_some() => train::enter(job.prev.unwrap(), g, b),
+        Some(b) if job.prev.is_some() => project::enter(job.prev.unwrap(), g, b),
         Some(b) => b.load(g).unwrap_or_else(|e| fail(0, format!("cannot read `{}`: {e}", b.path))),
     }
     let foreign = pm::enter(g, &job.procs);
@@ -799,7 +796,7 @@ fn enter(g: &'static G, job: &Job, plan: &Plan, at: image::Free) {
 /// Where what this crate declares begins in each table: behind what is there now.
 fn first_own(g: &G, job: &Job, at: image::Free) -> image::Base {
     let n = |l: usize| l as u32;
-    image::Base {
+    let base = image::Base {
         fns: n(g.fns.len()),
         consts: n(g.consts.len()),
         adts: n(g.adts.len()),
@@ -816,11 +813,20 @@ fn first_own(g: &G, job: &Job, at: image::Free) -> image::Base {
         clos: n(g.clos.len()),
         kinsts: n(g.kinsts.len()),
         tok: at.toks as u32,
+        // In a project the pieces of a crate lie between those of others: `G::mine` knows which are its own.
         xtok: g.mac.xnext.0.load(Relaxed) as u32,
         dr: match job.prev {
-            Some(old) => *old.mayd,
+            Some(_) => *g.mayd,
             None => job.base.as_ref().is_some_and(|b| b.drops()),
         },
+    };
+    match job.prev {
+        None => base,
+        // All crates of a project add to these tables at once: what is of the library is below its own numbers.
+        Some(old) => {
+            let old = &*old.base;
+            image::Base { insts: old.insts, objs: old.objs, clos: old.clos, kinsts: old.kinsts, tys: old.tys, ..base }
+        }
     }
 }
 
@@ -863,9 +869,9 @@ const RUNTIME: &str = concat!(
 fn declare(g: &'static G, job: &Job, chunks: Vec<collect::Chunk>, threads: usize) {
     let o = job.o;
     subt("-");
-    if g.syms.macs.load(Relaxed) {
+    if g.syms.macs.load(Relaxed) || project::on() {
         *g.side.get_mut() = unsafe { g.toks.add(lex::XMAX) as *mut u32 };
-        if g.lines {
+        if g.lines && g.sources.is_null() {
             *g.sources.get_mut() = util::reserve((lex::XMAX - X0 as usize) * 4) as *mut u32;
         }
         if !*g.mac.core {

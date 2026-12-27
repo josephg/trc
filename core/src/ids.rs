@@ -189,6 +189,56 @@ pub struct Names {
     mask: usize,
     n: usize,
     old: Vec<OldNames>,
+    /// In a project: where the names of other crates are.
+    route: Option<Route>,
+}
+/// Names of other crates of a project. Each crate has a table of its own; what is asked about says whose it is.
+pub struct Route {
+    pub own: u16,
+    pub lists: crate::shared::One<crate::shared::Lists>,
+    /// To find the crate of a struct or enum.
+    pub tys: VArr<Tk>,
+    /// `$crate` of each crate, a name in module 0.
+    pub roots: Vec<NameSlot>,
+    pub sees: Vec<u16>,
+}
+impl Route {
+    /// The entry of a name that is not of this crate, or whether the library has to be asked.
+    #[inline]
+    fn find(&self, owner: u32, sym: u32) -> Result<Option<&NameSlot>, ()> {
+        let row = match owner >> 30 {
+            // A block with items: whose it is says its token.
+            0 if owner == 0 && sym & BLOCK != 0 => {
+                return match crate::shared::crate_of_token(&self.sees, sym & !BLOCK) {
+                    0 => Err(()),
+                    c if c == self.own => Ok(None),
+                    c => {
+                        let (p, mask) = crate::shared::names_of(c);
+                        Ok(if p.is_null() { None } else { Names::seek(p, mask, owner, sym) })
+                    }
+                };
+            }
+            0 if owner == 0 => return self.roots.iter().find(|r| r.key as u32 == sym + 1).map(Some).ok_or(()),
+            0 => owner,
+            1 if sym & HEAD != 0 && sym < 2 * HEAD => return self.lists.impls.here(owner, sym).map(Some).ok_or(()),
+            1 => owner & !TROWN,
+            _ => match self.tys[(owner & !TYOWN) as usize] {
+                Tk::Struct(a) | Tk::Enum(a) => a,
+                _ => return Err(()),
+            },
+        };
+        match crate::shared::crate_of_row(row) {
+            0 => Err(()),
+            c if c == self.own => Ok(None),
+            c => {
+                let (p, mask) = crate::shared::names_of(c);
+                if p.is_null() {
+                    return Ok(None);
+                }
+                Ok(Names::seek(p, mask, owner, sym))
+            }
+        }
+    }
 }
 /// Table, mask, and the numbers of modules, traits and types.
 pub type OldNames = (*const NameSlot, usize, [u32; 3]);
@@ -220,7 +270,45 @@ impl Names {
             mask: c - 1,
             n: 0,
             old: vec![],
+            route: None,
         }
+    }
+    /// One that never grows, for `slots` names at most, a power of two: many crates write to it.
+    pub fn fixed(slots: usize) -> Self {
+        Names {
+            slots: reserve(slots * std::mem::size_of::<NameSlot>()) as *mut NameSlot,
+            mask: slots - 1,
+            ..Names::new()
+        }
+    }
+    /// The first `old` are those of the library.
+    pub fn stand_among(&mut self, library: &Names, route: Route) {
+        self.old = library.old.clone();
+        self.route = Some(route);
+    }
+    pub fn memory(&self) -> (*const NameSlot, usize) {
+        (self.slots, self.mask + 1)
+    }
+    #[inline]
+    fn seek(t: *const NameSlot, mask: usize, owner: u32, sym: u32) -> Option<&'static NameSlot> {
+        let key = (owner as u64) << 32 | (sym as u64 + 1);
+        let mut i = Self::home(key, sym);
+        loop {
+            let e = unsafe { &*t.add(i & mask) };
+            if e.key == key {
+                return Some(e);
+            }
+            if e.key == 0 {
+                return None;
+            }
+            i += 1;
+        }
+    }
+    /// Only in this table.
+    #[inline]
+    pub fn here(&self, owner: u32, sym: u32) -> Option<&NameSlot> {
+        let i = self.find(owner, sym);
+        (self.key(i).load(Acquire) == (owner as u64) << 32 | (sym as u64 + 1)).then(|| unsafe { &*self.slots.add(i) })
     }
     pub fn stand_on(&mut self, l: Vec<OldNames>) {
         self.old = l;
@@ -235,6 +323,15 @@ impl Names {
     }
     /// The same, but without tables that have only what is in modules before `root`.
     pub fn each_above(&self, root: u32, mut f: impl FnMut(&NameSlot)) {
+        for c in self.route.iter().flat_map(|r| &r.sees) {
+            let (p, mask) = crate::shared::names_of(*c);
+            for i in 0..if p.is_null() { 0 } else { mask + 1 } {
+                let e = unsafe { &*p.add(i) };
+                if e.key != 0 {
+                    f(e);
+                }
+            }
+        }
         for o in self.old.iter().rev().filter(|o| o.2[0] > root) {
             for i in 0..=o.1 {
                 let e = unsafe { &*o.0.add(i) };
@@ -247,6 +344,11 @@ impl Names {
     }
     #[cold]
     fn older(&self, owner: u32, sym: u32) -> Option<&NameSlot> {
+        if let Some(r) = &self.route {
+            if let Ok(e) = r.find(owner, sym) {
+                return e;
+            }
+        }
         let key = (owner as u64) << 32 | (sym as u64 + 1);
         let home = Self::home(key, sym);
         for (t, mask, bound) in &self.old {
@@ -316,7 +418,7 @@ impl Names {
         if self.key(i).load(Relaxed) == (owner as u64) << 32 | (sym as u64 + 1) {
             return unsafe { &*self.slots.add(i) };
         }
-        if self.old.is_empty() {
+        if self.old.is_empty() && self.route.is_none() {
             &NONE
         } else {
             self.older(owner, sym).unwrap_or(&NONE)
@@ -345,6 +447,9 @@ impl Entry<'_> {
     #[inline]
     pub fn get(self, ns: usize) -> Def {
         self.0[1 + ns].load(Relaxed) as Def
+    }
+    pub fn put(self, ns: usize, x: u32) {
+        self.0[1 + ns].store(x as u64, Release);
     }
     /// Replaces the word `w` by `f(w)`, or leaves it: false.
     #[inline]

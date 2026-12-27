@@ -19,8 +19,8 @@ const MOST_WITHIN: usize = 4;
 fn members(g: &G) -> &Members {
     g.lenient.members.get_or_init(|| {
         let of_type = |self_ty: Ty, tr: u32| tr == 0 && self_ty != NONE || tr != 0 && tr & IMPLF == 0;
-        let fns = (0..g.fns.len()).filter(|i| of_type(g.fns[*i].self_ty, g.fns[*i].tr));
-        let consts = (0..g.consts.len()).filter(|i| of_type(g.consts[*i].self_ty, g.consts[*i].tr));
+        let fns = g.all(&g.fns).filter(|i| of_type(g.fns[*i].self_ty, g.fns[*i].tr));
+        let consts = g.all(&g.consts).filter(|i| of_type(g.consts[*i].self_ty, g.consts[*i].tr));
         let mut all: Members = fns.map(|i| (g.fns[i].name, mkdef(d::FN, i as u32))).collect();
         all.extend(consts.map(|i| (g.consts[i].name, mkdef(d::CONST, i as u32))));
         all.sort_by_key(|x| (g.name(x.0), x.1));
@@ -111,7 +111,7 @@ impl Fx<'_> {
     /// Is there an `impl<T: ..> Trait for T` that may be for `ty`?
     fn has_blanket(&self, tr: u32, ty: Ty) -> bool {
         let g = self.g;
-        let of_trait = |tr: u32| (0..g.timpls.len()).map(|i| &g.timpls[i]).filter(move |im| im.tr == tr);
+        let of_trait = |tr: u32| g.all(&g.timpls).map(|i| &g.timpls[i]).filter(move |im| im.tr == tr);
         of_trait(tr).any(|im| {
             if im.args & LOCAL != 0 {
                 return false;

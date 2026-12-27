@@ -1019,7 +1019,7 @@ impl<'g> Fx<'g> {
                 // Memory of the system is 0 already, and only the pages with names that occur are touched. Never given
                 // back: PROTOTYPE.
                 let (n, room) = (*g.nsym + 1, *g.nsym + 1 + (1 << 20));
-                if crate::train::MANY.load(std::sync::atomic::Ordering::Relaxed) {
+                if crate::project::on() {
                     let p = crate::util::reserve(room * 4) as *mut u32;
                     std::mem::ManuallyDrop::new(unsafe { Vec::from_raw_parts(p, n, room) })
                 } else {
@@ -1365,12 +1365,11 @@ impl<'g> Fx<'g> {
     /// which were looked at.
     #[inline]
     fn of_older(&self, x: Def) -> bool {
-        (di(x) as u32)
-            < if dk(x) == d::MOD {
-                *self.g.staged
-            } else {
-                self.g.base.tys
-            }
+        if dk(x) == d::MOD {
+            (di(x) as u32) < *self.g.staged
+        } else {
+            self.g.older_type(di(x) as u32)
+        }
     }
     /// Rejects the use at `tk` of `x` if that is an item of a library that needs a feature.
     #[cold]
@@ -1515,7 +1514,7 @@ impl<'g> Fx<'g> {
             } else {
                 g.name(f.name).to_string()
             };
-            let mut adts = (0..g.adts.len()).map(|i| &g.adts[i]);
+            let mut adts = g.all(&g.adts).map(|i| &g.adts[i]);
             let of = adts.find(|a| g.fields.slice(a.f0 as usize, a.nf as usize).iter().any(|x| std::ptr::eq(x, f)));
             let of = of.map_or("type `_`".into(), |a| format!("{} `{}`", crate::wording::adt_kind(a), g.name(a.name)));
             fail(tk, format!("field `{name}` of {of} is private"));
@@ -2692,7 +2691,7 @@ impl<'g> Fx<'g> {
     /// all begins again, see `names_that_drop`.
     fn leads(&self, f: usize) {
         if !self.bdr && self.g.fns[f].gives && !self.g.lenient.on {
-            crate::drive::DROPS.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.g.late_drops.store(true, std::sync::atomic::Ordering::Relaxed);
             fail(self.p, "drops");
         }
     }
@@ -4218,8 +4217,8 @@ impl<'g> Fx<'g> {
         let list = |t: Ty| mods(t) == 0 && t & LOCAL == 0 && matches!(g.tys[t as usize], Tk::Array(..) | Tk::Slice(_));
         number
             || self.says(tr, ty)
-            || (0..g.timpls.len()).map(|i| &g.timpls[i]).any(|im| {
-                im.tr == tr && im.args & LOCAL == 0 && {
+            || g.impls_of(tr).into_iter().map(|i| &g.timpls[i as usize]).any(|im| {
+                im.args & LOCAL == 0 && {
                     let of = g.trargs(tr, &im.args)[0];
                     let (kind, inner) = if is_ptr(of) { g.deref(of) } else { (0, of) };
                     let (own_kind, own_inner) = if mods(ty) != 0 { self.der(ty) } else { (0, own) };
@@ -4985,10 +4984,9 @@ impl<'g> Fx<'g> {
             self.cut_env(0);
             self.env.extend(env.iter().copied());
             l.iter().any(|b| {
-                (0..g.timpls.len()).any(|j| {
-                    let m = g.timpls[j];
+                g.impls_of(b.tr).into_iter().any(|j| {
+                    let m = g.timpls[j as usize];
                     m.neg
-                        && m.tr == b.tr
                         && self.is_for(&m, b.args, 0)
                         && !(g.head_lifes(m.tok) & 6 != 0 && (g.head_lifes(a_.tok) | g.head_lifes(b_.tok)) & 2 == 0)
                 })
@@ -11151,7 +11149,7 @@ impl<'g> Fx<'g> {
         let (a, b) = (name(from), name(to));
         let g = self.g;
         let drops =
-            |a: &Adt| a.is_enum() && (0..g.timpls.len()).any(|i| (g.timpls[i].tr, g.timpls[i].args) == (DROP, a.ty));
+            |a: &Adt| a.is_enum() && g.all(&g.timpls).any(|i| (g.timpls[i].tr, g.timpls[i].args) == (DROP, a.ty));
         fail(
             tk,
             if is_int(to) && g.adt(from).is_some_and(drops) {
@@ -13646,7 +13644,7 @@ impl<'g> Fx<'g> {
         }
         let name = g.tok(open - 1) >> 6;
         if start + 1 != open {
-            let variant = (0..g.variants.len()).any(|i| g.variants[i].name == name && g.variants[i].kind == 1);
+            let variant = g.all(&g.variants).any(|i| g.variants[i].name == name && g.variants[i].kind == 1);
             return if variant && g.name(name).starts_with(char::is_uppercase) {
                 "enum variant"
             } else {
@@ -14959,9 +14957,8 @@ impl<'g> Fx<'g> {
     #[cold]
     fn derefs(&self, adt: &Adt) -> bool {
         let (g, deref) = (self.g, self.lang(La::DEREF));
-        (0..g.timpls.len()).map(|i| &g.timpls[i]).any(|im| {
-            im.tr == deref
-                && im.args & LOCAL == 0
+        g.impls_of(deref).into_iter().map(|i| &g.timpls[i as usize]).any(|im| {
+            im.args & LOCAL == 0
                 && g.adt(g.trargs(im.tr, &im.args)[0]).is_some_and(|x| x.tok == adt.tok)
         })
     }

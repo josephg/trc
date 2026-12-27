@@ -536,7 +536,7 @@ impl Imports {
     /// Rejects those that name neither anything nor a macro.
     pub fn check(&self, g: &G) {
         // Names that this crate does not have are in none of its imports, unless a macro of another one made them.
-        let made = g.mac.xnext.0.load(std::sync::atomic::Ordering::Relaxed) as u32 != g.base.xtok;
+        let made = g.mac.taken.load(std::sync::atomic::Ordering::Relaxed) != 0;
         let has = |n: &str| {
             if made {
                 g.syms.find(n)
@@ -606,7 +606,7 @@ impl Imports {
                 g.alone(|| bare15(g, &g.imports[i]));
             }
         }
-        if g.globs.len() != 0 || g.mac.xnext.0.load(std::sync::atomic::Ordering::Relaxed) as u32 != g.base.xtok {
+        if g.globs.len() != 0 || g.mac.taken.load(std::sync::atomic::Ordering::Relaxed) != 0 {
             let mut seen = (NONE, NONE);
             for i in 0..g.imports.len() {
                 let im = &g.imports[i];
@@ -635,7 +635,7 @@ impl Imports {
         }
         // Only in a module with several globs can they clash.
         let mut last = ((NONE, 0), 0);
-        for i in 0..if self.several || *g.others && (0..g.globs.len()).any(|i| g.globs[i].next != 0) {
+        for i in 0..if self.several || *g.others && g.all(&g.globs).any(|i| g.globs[i].next != 0) {
             g.imports.len()
         } else {
             0

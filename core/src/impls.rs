@@ -302,7 +302,7 @@ fn item_at(g: &G, x: Def) -> u32 {
     match dk(x) {
         d::FN => g.fns[di(x)].sig - 1,
         d::CONST => g.consts[di(x)].tok - 1,
-        _ => di(x) as u32 - 1,
+        _ => g.type_at[di(x)] - 1,
     }
 }
 
@@ -706,7 +706,7 @@ pub fn impl_types(g: &'static G, fx: &mut Fx, im: &Impl, id: usize) {
         if dk(x) != d::ATYPE {
             continue;
         }
-        fx.p = di(x) as u32;
+        fx.p = g.type_at[di(x)];
         let it = di(g.names.get(TROWN | ti.tr, n).ty) as u32;
         fx.same_lifetimes(it);
         let plain = g.tok(fx.p) == lex::k::EQ && g.atys[it as usize].np == 0;
@@ -750,7 +750,7 @@ pub fn impl_types(g: &'static G, fx: &mut Fx, im: &Impl, id: usize) {
             fx.open_value(&ti, it, ty, r, &l);
         }
         if plain && g.tok(fx.p) == lex::kw(lex::s::WHERE) {
-            fx.p = di(x) as u32;
+            fx.p = g.type_at[di(x)];
             fx.gat_value(im, id as u32, it);
             fx.ty_unsized();
         } else if g.tok(fx.p) != lex::k::SEMI && plain {
@@ -944,7 +944,7 @@ pub fn inherent_impl(g: &'static G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty,
         };
         fail(im.ty_tok, what);
     }
-    if !own && g.adt(ty).is_some_and(|a| a.ty < g.base.tys) {
+    if !own && g.adt(ty).is_some_and(|a| g.older_type(a.ty)) {
         fail(im.ty_tok, "cannot define inherent `impl` for a type outside of the crate where the type is defined");
     }
     if let Some(i) = g.unsettled(ty, np, &l) {
@@ -974,7 +974,7 @@ pub fn inherent_impl(g: &'static G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty,
             (c.self_ty, c.igt, c.np, c.b0, c.nb, c.vis) = (ty, im.gt, np, b0, nb as u32, vis);
             g.mark(n, 1);
         } else {
-            fail(di(x) as u32, "associated types are only allowed in impls of traits");
+            fail(g.type_at[di(x)], "associated types are only allowed in impls of traits");
         }
         let y = if dk(x) == d::FN && g.in_traits(n) {
             mkdef(d::CANDS, g.cands.extend(&[Cand { def: x, next: 0 }]))

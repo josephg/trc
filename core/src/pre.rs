@@ -288,8 +288,6 @@ impl G {
     fn made_now(&self, k: Key) -> Option<u32> {
         if self.old.making {
             self.old.made.lock().unwrap().get(&k).copied()
-        } else if k[0] == CLO {
-            crate::train::made_before(k)
         } else {
             None
         }
@@ -370,7 +368,6 @@ impl G {
         if self.old.making {
             self.old.made.lock().unwrap().insert(k, i);
         }
-        crate::train::note_made(k, i);
         i
     }
     /// For the image: see `WCLO`.
@@ -398,7 +395,6 @@ impl G {
         if self.old.making {
             self.old.made.lock().unwrap().insert(k, i);
         }
-        crate::train::note_made(k, i);
         i
     }
     /// A constant in the body of a fn. The same one again has the same number, so that it has the same instances and
@@ -416,7 +412,6 @@ impl G {
         if self.old.making {
             self.old.made.lock().unwrap().insert(k, i);
         }
-        crate::train::note_made(k, i);
         i
     }
     /// Instance `i` is to be made: is it the library's own code? That calls what is without checks of `ub_checks()`,
@@ -793,7 +788,9 @@ impl G {
             spots: list(p[10]),
             raw,
         };
-        self.objs.set_len(x.end()[0] as usize);
+        if self.win.no == 0 {
+            self.objs.set_len(x.end()[0] as usize);
+        }
         o.parts.push(x);
         *o.mask.get_mut() = FAILED | if self.symbols { 0 } else { NAMES };
     }

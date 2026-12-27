@@ -543,6 +543,10 @@ pub fn map_over(p: *mut u8, f: &std::fs::File, at: u64, n: usize) -> std::io::Re
 pub struct VArr<T> {
     ptr: *mut T,
     cap: usize,
+    /// How many there are: before the first one, or where the crate that has this part counts, see shared.rs.
+    n: *const AtomicUsize,
+    /// See `shared::TABLES`.
+    pub table: u8,
 }
 /// Keeps a value that several threads write away from its neighbours.
 #[repr(align(128))]
@@ -597,18 +601,16 @@ fn full() -> ! {
     crate::glob::fail(0, "the program is too big: a table of the compiler is full")
 }
 impl<T: Copy> VArr<T> {
+    fn at_front(p: *mut u8, cap: usize) -> Self {
+        const { assert!(std::mem::align_of::<T>() <= FRONT) };
+        VArr { ptr: unsafe { p.add(FRONT) } as *mut T, cap, n: p as *const AtomicUsize, table: 0 }
+    }
     /// For arrays that are filled front to back and may get large.
     pub fn large(cap: usize) -> Self {
-        VArr {
-            ptr: unsafe { reserve_sure(cap * std::mem::size_of::<T>() + FRONT, 0).add(FRONT) } as *mut T,
-            cap,
-        }
+        Self::at_front(unsafe { reserve_sure(cap * std::mem::size_of::<T>() + FRONT, 0) }, cap)
     }
     pub fn new(cap: usize) -> Self {
-        VArr {
-            ptr: unsafe { reserve(cap * std::mem::size_of::<T>() + FRONT).add(FRONT) } as *mut T,
-            cap,
-        }
+        Self::at_front(reserve(cap * std::mem::size_of::<T>() + FRONT), cap)
     }
     #[inline]
     pub fn len(&self) -> usize {
@@ -714,10 +716,22 @@ impl<T: Copy> VArr<T> {
     }
 }
 impl<T> VArr<T> {
+    pub fn cap(&self) -> usize {
+        self.cap
+    }
+    /// The same rows for somebody else, who counts with `n` and may go up to `cap`.
+    /// # Safety
+    /// No two may write the same rows.
+    pub unsafe fn part(&self, n: &'static AtomicUsize, cap: usize, table: u8) -> Self {
+        VArr { ptr: self.ptr, cap, n, table }
+    }
+    /// The same table, with all that is and will be in it.
+    pub fn shared(&self) -> Self {
+        VArr { ..*self }
+    }
     #[inline]
     fn count(&self) -> &AtomicUsize {
-        const { assert!(std::mem::align_of::<T>() <= FRONT) };
-        unsafe { &*((self.ptr as *mut u8).sub(FRONT) as *const AtomicUsize) }
+        unsafe { &*self.n }
     }
 }
 impl<T> Index<usize> for VArr<T> {

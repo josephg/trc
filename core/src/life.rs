@@ -1002,9 +1002,9 @@ impl W<'_> {
         let mut any = false;
         for (_, x, _) in g.items(im) {
             if dk(*x) == d::ATYPE {
-                self.assoc(di(*x) as u32);
+                self.assoc(g.type_at[di(*x)]);
                 if im.for_tok != 0 && !im.neg {
-                    crate::outlive::assoc(g, im, di(*x) as u32);
+                    crate::outlive::assoc(g, im, g.type_at[di(*x)]);
                 }
                 any = true;
             }
@@ -1051,7 +1051,7 @@ impl W<'_> {
         }
         for (_, x, _) in g.items(im) {
             if dk(*x) == d::ATYPE {
-                let q = di(*x) as u32;
+                let q = g.type_at[di(*x)];
                 for q in q..self.semi(q) {
                     if let Some(p) = l.iter().find(|p| self.t(**p) == self.t(q)) {
                         wrong(
@@ -1228,17 +1228,17 @@ fn wrong(g: &G, q: u32, msg: impl Into<String>) {
 fn long(g: &G) -> Vec<u64> {
     let mut long = vec![0u64; g.syms.count() as usize / 64 + 1];
     let mut note = |n: u32| long[n as usize / 64] |= 1 << (n % 64);
-    for a in g.adts.slice(0, g.adts.len()) {
+    for a in g.all(&g.adts).map(|i| &g.adts[i]) {
         if a.lt != 0 {
             note(a.name);
         }
     }
-    for a in g.aliases.slice(0, g.aliases.len()) {
+    for a in g.all(&g.aliases).map(|i| &g.aliases[i]) {
         if a.lt != 0 {
             note(g.tok(a.lt - 1) >> 6);
         }
     }
-    for a in g.traits.slice(0, g.traits.len()) {
+    for a in g.all(&g.traits).map(|i| &g.traits[i]) {
         if a.lt != 0 {
             note(a.name);
         }
@@ -1533,7 +1533,7 @@ pub fn bodies(g: &G) {
             }
         }
     }
-    for (i, t) in g.traits.slice(0, g.traits.len()).iter().enumerate() {
+    for (i, t) in g.all(&g.traits).map(|i| (i, &g.traits[i])) {
         if i >= g.base.traits as usize {
             for f in t.f0..t.f0 + t.nf {
                 of.insert(f as usize, t.lt);

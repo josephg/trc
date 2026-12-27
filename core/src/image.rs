@@ -13,6 +13,7 @@ use crate::{
     load::{File, Libs, PAD, X0},
     mac::{self, MDef},
     par,
+    shared::One,
     target::{self, Target},
     util::*,
 };
@@ -564,8 +565,12 @@ fn opaque_impls(g: &G) -> Vec<(u32, u32)> {
 /// used, and what is visible in all of it is private.
 fn close(g: &G) {
     let b = &*g.base;
+    // In a project nothing is read or computed again: numbers of closures and values of constants stay.
+    if g.win.no != 0 {
+        return;
+    }
     // For consts with closures: numbers of these are not used again.
-    for i in if crate::train::on() { b.clos as usize } else { 0 }..g.clos.len() {
+    for i in 0..g.clos.len() {
         let c = g.clos.at(i);
         if !c.kept.is_null() {
             c.kept = std::ptr::null();
@@ -578,15 +583,14 @@ fn close(g: &G) {
     // with code, so are all.
     let old = |o: u32| o != 0 && o < b.objs;
     if !g.old.making {
-        for i in 0..if crate::train::on() { 0 } else { b.kinsts as usize } {
+        for i in 0..b.kinsts as usize {
             let k = g.kinsts.at(i);
             if k.obj >= b.objs {
                 k.obj = 0;
             }
         }
     }
-    let (from, touched) = crate::train::touched();
-    for i in touched.into_iter().filter(|i| *i < b.consts as usize).chain(if from { b.consts as usize } else { 0 }..g.consts.len()) {
+    for i in 0..g.consts.len() {
         let c = g.consts.at(i);
         if c.np == 0 && (g.old.making || i < b.consts as usize && old(c.obj)) {
             continue;
@@ -663,7 +667,7 @@ pub fn leave(g: &G, id: u64) {
         g.mac.defs.push(d);
     }
     g.lib_impls.extend(g.impls.slice(0, g.impls.len()));
-    let own = |q: u32| q >= if q < X0 { g.base.tok } else { g.base.xtok };
+    let own = |q: u32| g.mine(q);
     let (opaque, binders) = (opaque_impls(g), own_binders(g));
     g.oimpls.lock().unwrap().extend(opaque.iter().map(|x| x.0));
     {
@@ -688,11 +692,11 @@ pub fn leave(g: &G, id: u64) {
         cuts.push([c.s as u64, c.e as u64, c.base as u64, c.n as u64, i as u64]);
     }
     if !cuts.is_empty() {
-        g.files.old.get_mut().push(Libs::new(crate::load::Lib {
+        g.files.old.get_mut().push(One::new(Libs::new(crate::load::Lib {
             paths: paths.leak().as_bytes(),
             files: files.into_iter().map(|f| f.1).collect::<Vec<_>>().leak(),
             cuts: cuts.leak(),
-        }));
+        })));
     }
     let libs = crate::link::own_libs(g);
     let named = g.mac.named.lock().unwrap().iter().map(|n| g.name(*n)).collect::<Vec<_>>().join("\n");
@@ -844,14 +848,17 @@ fn own_binders(g: &G) -> Vec<(u32, u32)> {
         .lock()
         .unwrap()
         .iter()
-        .filter(|x| x.1 >= if x.1 < X0 { g.base.tok } else { g.base.xtok })
+        .filter(|x| g.mine(x.1))
         .map(|x| (x.0.tr, x.0.args, x.1))
         .collect();
     if crate::inside() || found.is_empty() {
         return vec![];
     }
     let written: std::collections::HashSet<(u32, u32)> =
-        g.bounds.slice(0, g.bounds.len()).iter().map(|b| (b.tr, b.args)).collect();
+{
+            let from = if g.win.no == 0 { 0 } else { g.base.bounds as usize };
+            g.bounds.slice(from, g.bounds.len() - from).iter().map(|b| (b.tr, b.args)).collect()
+        };
     found.retain(|x| written.contains(&(x.0, x.1)));
     found.sort_unstable();
     found.dedup_by_key(|x| (x.0, x.1));
@@ -1904,11 +1911,14 @@ impl Image {
                     lines: [p[23], p[24], p[25], p[26]],
                 },
             );
-            g.instmap
-                .stand_on(std::iter::once(std::array::from_fn(|i| &im[m.head.iparts[i] as usize] as *const u64)));
+            // In a project the first of all has done that.
+            if g.win.no == 0 {
+                g.instmap
+                    .stand_on(std::iter::once(std::array::from_fn(|i| &im[m.head.iparts[i] as usize] as *const u64)));
+                g.kmap.stand_on(std::iter::once([list::<u64>(p[19]).as_ptr()]));
+            }
             (g.old.get_mut().nsym, g.old.get_mut().modules) = (m.head.nsym as u32, m.head.bound[0] as u32);
             g.report.store(m.head.report as u32, Relaxed);
-            g.kmap.stand_on(std::iter::once([list::<u64>(p[19]).as_ptr()]));
             for (x, i) in g.unwind_fns.iter().zip(m.head.unwind_fns) {
                 x.store(i as u32, Relaxed);
             }
@@ -1933,32 +1943,6 @@ impl Image {
             g.syms.macs.store(true, Relaxed);
         }
         self.load_code(g);
-        #[cfg(any())]
-        for m in row.iter().filter(|m| m.head.pre[1].1 != 0) {
-            let (p, im) = (m.head.pre.map(|x| cut(m.map, x)), list::<u64>(cut(m.map, m.head.pre[18])));
-            g.take(
-                std::array::from_fn(|i| p[i]),
-                crate::pre::Raw {
-                    code: p[11],
-                    relocs: p[12],
-                    parts: p[13],
-                    rec: p[14],
-                    files: list(p[15]),
-                    sigs: p[16],
-                    isigs: p[17],
-                    unw: [p[20], p[21], p[22]],
-                    lines: [p[23], p[24], p[25], p[26]],
-                },
-            );
-            g.instmap
-                .stand_on(std::iter::once(std::array::from_fn(|i| &im[m.head.iparts[i] as usize] as *const u64)));
-            (g.old.get_mut().nsym, g.old.get_mut().modules) = (m.head.nsym as u32, m.head.bound[0] as u32);
-            g.report.store(m.head.report as u32, Relaxed);
-            g.kmap.stand_on(std::iter::once([list::<u64>(p[19]).as_ptr()]));
-            for (x, i) in g.unwind_fns.iter().zip(m.head.unwind_fns) {
-                x.store(i as u32, Relaxed);
-            }
-        }
         g.names.get_mut().stand_on(
             tables
                 .iter()
@@ -2029,7 +2013,7 @@ impl Image {
             }
             g.crates.get_mut().push(i.krate.clone());
             if !i.files.cuts.is_empty() {
-                g.files.old.get_mut().push(Libs::new(i.files));
+                g.files.old.get_mut().push(One::new(Libs::new(i.files)));
             }
         }
         Ok(())
@@ -2048,8 +2032,17 @@ impl G {
     pub fn crate_at(&self, q: u32) -> &Crate {
         let q = if crate::mac::in_prelude(q) { 0 } else { q };
         let l = &*self.crates;
+        if self.win.no != 0 {
+            let no = self.crate_of_token(q);
+            if let Some(c) = l.iter().rfind(|c| no != 0 && crate::shared::crate_of_row(c.root) == no) {
+                return c;
+            }
+        }
         l.iter()
-            .rfind(|c| if q >= X0 { c.xtok <= q } else { c.tok <= q })
+            .rfind(|c| {
+                (self.win.no == 0 || crate::shared::crate_of_row(c.root) == 0)
+                    && if q >= X0 { c.xtok <= q } else { c.tok <= q }
+            })
             .unwrap_or(&l[0])
     }
 }

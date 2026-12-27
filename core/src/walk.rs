@@ -1962,7 +1962,7 @@ impl<'g> Collect<'g> {
                 self.want(k::EQ, "`=`");
                 self.skip_to_semi();
                 self.heads(q);
-                (n, mkdef(d::ATYPE, q))
+                (n, mkdef(d::ATYPE, self.g.type_at.extend(&[q])))
             } else if self.eat(kw(s::CONST)) {
                 self.assoc_const()
             } else if !matches!(self.t(), x if x == kw(s::UNSAFE) || x == kw(s::EXTERN)) && at_mac(self.g, self.p) {

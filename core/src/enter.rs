@@ -243,6 +243,10 @@ pub fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods], threads: usize) -> V
         return vec![];
     }
     let mut b = Base::end(g);
+    // Other crates may be making types: those of this list lie together all the same.
+    let types: usize = list.iter().map(|x| x.1.adts.len()).sum();
+    b.ty = unsafe { g.tys.alloc(types).offset_from(g.tys.raw()) } as u32;
+    let first_type = b.ty as usize;
     let mut names = 0;
     let bases: Vec<Base> = list
         .iter()
@@ -266,7 +270,7 @@ pub fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods], threads: usize) -> V
         }
     }
     let slots = g.names.get_mut().reserve(names);
-    let mem = b.lengthen(g, slots);
+    let mem = b.lengthen(g, slots, first_type);
     if b.ty >= LOCAL - 1 {
         fail(0, "too many types");
     }
@@ -703,12 +707,15 @@ impl Base {
         self.steps += p.steps.len() as u32;
     }
     /// Makes the tables as long as this, and lists the new memory, with `slots`.
-    fn lengthen(&self, g: &G, slots: (*mut u8, usize)) -> [(*mut u8, usize); 15] {
+    fn lengthen(&self, g: &G, slots: (*mut u8, usize), first_type: usize) -> [(*mut u8, usize); 15] {
         [
             g.fns.lengthen(self.fns as usize),
             g.consts.lengthen(self.consts as usize),
             g.adts.lengthen(self.adts as usize),
-            g.tys.lengthen(self.ty as usize),
+            (
+                g.tys.spot(first_type) as *mut u8,
+                (self.ty as usize - first_type) * std::mem::size_of::<Tk>(),
+            ),
             g.variants.lengthen(self.variants as usize),
             g.aliases.lengthen(self.aliases as usize),
             g.traits.lengthen(self.traits as usize),

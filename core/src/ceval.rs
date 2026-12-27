@@ -401,7 +401,6 @@ pub fn eval(g: &G, c: usize) {
     if kc.state == 2 {
         return;
     }
-    crate::train::touch(c);
     kc.state = 1;
     let _shown = Shown(crate::glob::show(false));
     let _asked = Asked(g, c);
@@ -1037,7 +1036,6 @@ fn seek(g: &G, t: Ty, ob: &Obj, off: u32, r: &mut u8) {
 fn reserve(g: &G, c: usize) {
     let x = g.consts.at(c);
     if x.obj == 0 {
-        crate::train::touch(c);
         x.obj = g.new_obj(Obj {
             unset: vec![],
             bytes: vec![],
@@ -1071,7 +1069,6 @@ pub fn declare(g: &G, c: usize) {
     if kc.state != 0 {
         cycle()
     }
-    crate::train::touch(c);
     kc.state = 1;
     let mut fx = evaluator(g);
     crate::image::within(g, kc.module, || kc.ty = head(g, &mut fx, kc));
@@ -1092,7 +1089,6 @@ pub fn type_of(g: &G, c: usize) -> Ty {
         if kc.state == 0 {
             let g: &'static G = unsafe { &*(g as *const G) };
             let mut fx = evaluator(g);
-            crate::train::touch(c);
             kc.state = 1; // `ty` is still NONE, unless it was read before: then other threads may be looking at it
             crate::image::within(g, kc.module, || kc.ty = head(g, &mut fx, kc));
             kc.state = 0;
@@ -1646,7 +1642,6 @@ pub fn build(g: &G, c: usize) {
     if kc.state != 0 {
         return;
     }
-    crate::train::touch(c);
     if let Some(k) = g.old_ir(crate::pre::CONSTIR, c as u32) {
         g.kbodies.set(c, k);
         state(g, c).store(2, Release);
@@ -1825,7 +1820,7 @@ pub fn for_all(g: &G, c: u32, args: Ty) -> Option<u32> {
         c
     } else {
         // The only impl of the trait is for all types.
-        let mut l = (0..g.timpls.len()).filter(|i| g.timpls[*i].tr == k.tr - 1);
+        let mut l = g.impls_of(k.tr - 1).into_iter().map(|i| i as usize);
         let (Some(i), None) = (l.next(), l.next()) else {
             return None;
         };

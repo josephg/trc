@@ -836,11 +836,7 @@ impl G {
         if q < X0 && q >= X0 - PTOKS as u32 {
             return "2024";
         }
-        self.crates
-            .iter()
-            .rev()
-            .find(|c| q >= if q >= X0 { c.xtok } else { c.tok })
-            .map_or("2021", |c| &c.edition)
+        &self.crate_at(q).edition
     }
     /// Is it the `$crate` of this one?
     pub fn is_root(&self, t: u32) -> bool {

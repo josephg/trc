@@ -1296,7 +1296,7 @@ fn show_addresses(g: &G, batches: &[Batch], bases: &[usize], batch_of: &[u32], f
         }
     }
     let no_args = g.intern_tuple(&[]);
-    for f in 0..g.fns.len() {
+    for f in g.all(&g.fns) {
         // All 0 is also what fns of other crates have. The first fn of the program is lost with them.
         let is_known = g.fns[f].body != 0 && fnpos[f] != FnPlace::in_batch(0, 0);
         let Some((batch, at)) = fnpos[f].batch().filter(|_| is_known) else {

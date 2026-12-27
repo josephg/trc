@@ -2316,7 +2316,7 @@ impl G {
         // What std has for alloc, see `connect`.
         let mut asked = std::collections::HashSet::from(["__rdl_alloc", "__rdl_alloc_error_handler", "__rg_oom"]);
         let mut l = vec![(self.fns.len() as u32, self.consts.len() as u32)];
-        for i in 0..self.fns.len() {
+        for i in self.all(&self.fns) {
             let x = &self.fns[i];
             if x.body != 0 || x.tr != 0 {
                 continue;
@@ -2339,7 +2339,7 @@ impl G {
             }
         }
         if !self.joined()
-            && (0..self.consts.len())
+            && self.all(&self.consts)
                 .any(|i| self.consts[i].import != 0 && names.contains_key(self.link_name_of(&self.consts[i])))
         {
             return Default::default();
@@ -2437,8 +2437,8 @@ impl G {
         let is_open = |x: &Func| x.body == 0 && x.tr == 0 && x.intr != intr::OTHER && x.gt & !GC == 0;
         // A program that declares nothing either: only the names that the library declares are looked up.
         let plain = known
-            && !(lib.0 as usize..self.fns.len()).any(|i| i as u32 != *self.start && is_open(&self.fns[i]))
-            && !(lib.1 as usize..self.consts.len()).any(|i| self.consts[i].import != 0);
+            && !self.all(&self.fns).filter(|i| *i >= lib.0 as usize).any(|i| i as u32 != *self.start && is_open(&self.fns[i]))
+            && !self.all(&self.consts).filter(|i| *i >= lib.1 as usize).any(|i| self.consts[i].import != 0);
         let l = if plain { &self.old.named } else { &*l };
         let mut names = std::collections::HashMap::<&str, u32, Bh>::default();
         // While the library is made, that is the one that most programs get. The later one of them is made on the
@@ -2566,7 +2566,11 @@ impl G {
         for (i, was) in if known { &ds[1..] } else { &[] }
             .iter()
             .map(|x| (x.0 as usize, Some(&x.1)))
-            .chain((if known { lib.0 as usize } else { 0 }..nf).map(|i| (i, None)))
+            .chain(
+                self.all(&self.fns)
+                    .filter(|i| *i < nf && (!known || *i >= lib.0 as usize))
+                    .map(|i| (i, None)),
+            )
         {
             let x = &self.fns[i];
             if !is_open(x) {
@@ -2627,7 +2631,7 @@ impl G {
                 self.old.mask.fetch_or(crate::pre::ALL, Relaxed);
             }
         }
-        for i in if known { lib.1 as usize } else { 0 }..nc {
+        for i in self.all(&self.consts).filter(|i| *i < nc && (!known || *i >= lib.1 as usize)) {
             let x = self.consts.at(i);
             if x.import == 0 {
                 continue;

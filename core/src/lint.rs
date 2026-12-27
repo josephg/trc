@@ -1010,7 +1010,7 @@ pub fn regions(g: &G, made: bool) -> Vec<(u32, u32)> {
     // `#![cfg(..)]` at the start may cut out the whole file.
     l.retain(|x| guard(|| crate::collect::inner(g, x.0).1 & crate::attr::OFF == 0).unwrap_or(true));
     if made {
-        l.push((g.base.xtok, crate::train::expansions(g)));
+        l.extend(g.expansions());
     }
     l
 }
@@ -1766,7 +1766,7 @@ fn bound_names(g: &G, mut q: u32) -> std::collections::BTreeSet<u32> {
 fn with_supers(g: &G, mut names: std::collections::BTreeSet<u32>) -> std::collections::BTreeSet<u32> {
     let mut open: Vec<u32> = names.iter().copied().collect();
     while let Some(n) = open.pop() {
-        for i in (0..g.traits.len()).filter(|i| g.traits[*i].name == n) {
+        for i in g.all(&g.traits).filter(|i| g.traits[*i].name == n) {
             if g.traits[i].state == 0 {
                 crate::decls::trait_bounds(g, i);
             }

@@ -143,8 +143,9 @@ pub fn vars(g: &G) -> String {
                 .iter()
                 .any(|x| n.starts_with(x))
     };
-    let mut l: Vec<String> = std::env::vars_os()
-        .filter_map(|(n, v)| Some((n.into_string().ok()?, v.into_string().ok()?)))
+    let mut l: Vec<String> = g
+        .vars()
+        .into_iter()
         .filter(|x| of_crate(&x.0))
         .map(|(n, v)| format!("{n}={v}\0"))
         .collect();
@@ -152,7 +153,7 @@ pub fn vars(g: &G) -> String {
         return String::new();
     }
     l.sort_unstable();
-    format!("{}\0{}", std::env::current_dir().map_or(String::new(), |d| d.to_string_lossy().into_owned()), l.concat())
+    format!("{}\0{}", g.dir(), l.concat())
 }
 /// Runs `c` with these variables, and none of another crate.
 #[cold]

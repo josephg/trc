@@ -217,7 +217,7 @@ pub fn trait_bounds(g: &G, i: usize) {
             dfl: false,
             par: 0,
         });
-        g.names.set(TROWN | i as u32, HEAD | g.head(t::PARAM0), 1, id + 1);
+        g.list_impl(i as u32, HEAD | g.head(t::PARAM0), id);
         return ceval::done(fx);
     }
     let (b0, nb) = (x.b0 + na, x.nb - na);
@@ -290,7 +290,7 @@ fn traits(g: &'static G) {
             }
         }
     }
-    for i in 0..g.traits.len() as u32 {
+    for i in g.all(&g.traits).map(|i| i as u32) {
         if g.traits[i as usize].is_alias() {
             all(g, i, i, g.stands.get_mut());
         }
@@ -434,7 +434,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
             .iter()
             .any(|b| b.tr & BIND == 0 && (ask(&g.traits[b.tr as usize]) || knot(b)));
     let j = |t: &Ty| *t != NONE && g.hasj(*t);
-    let own = g.atys.slice(0, g.atys.len()).iter().any(|x| x.sized || x.nw != 0);
+    let own = g.all(&g.atys).map(|i| &g.atys[i]).any(|x| x.sized || x.nw != 0);
     for (it, a, tk) in std::mem::take(&mut *g.gats.lock().unwrap()) {
         fx.alone(|fx| {
             fx.enter_wf(0, 0, None, tk);
@@ -830,7 +830,8 @@ pub fn signatures(g: &'static G, threads: usize, lib: bool) {
     subt("consts");
     g.alone(|| life::check(g));
     subt("lifetimes");
-    *g.nstr1.get_mut() = g.objs.len() as u32;
+    // In a project objects of all crates lie side by side. A program has those that it reaches.
+    *g.nstr1.get_mut() = if g.win.no == 0 { g.objs.len() as u32 } else { g.base.objs };
 }
 
 /// The structs, enums and unions of this crate.

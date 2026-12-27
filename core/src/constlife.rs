@@ -125,10 +125,8 @@ impl G {
         // Those of other crates have no list of what is in them, but their text.
         let tok = self.consts[c as usize].tok;
         let (i, x) = self
-            .lib_impls
-            .slice(0, self.lib_impls.len())
-            .iter()
-            .enumerate()
+            .all(&self.lib_impls)
+            .map(|i| (i, &self.lib_impls[i]))
             .filter(|x| x.1.ty_tok < tok)
             .max_by_key(|x| x.1.ty_tok)?;
         let mut q = x.for_tok.max(x.ty_tok);

@@ -26,7 +26,7 @@ pub const X0: u32 = 1 << 27;
 /// and only positions of tokens have to fit in 28 bits.
 pub const MADE: usize = 1 << 29;
 /// The end of the room for tokens of files.
-const TOKS: usize = X0 as usize - mac::PTOKS;
+pub const TOKS: usize = X0 as usize - mac::PTOKS;
 /// The rank of the file with the runtime of a target.
 pub const RUNTIME: u32 = u32::MAX - 1;
 /// NUL bytes behind each file, see `lex`.
@@ -45,8 +45,10 @@ const DEEP: u32 = 256;
 pub const TEXT: &str = "<text>";
 pub const ENV: &str = "<env>";
 pub const UNSET: &str = "<unset>";
-/// Names of assets that were only found to be needed when it was too late.
-pub static WANTED: Mutex<Vec<String>> = Mutex::new(vec![]);
+thread_local! {
+    /// Names of assets that were only found to be needed when it was too late, once a go is given up.
+    pub static WANTED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) };
+}
 /// A source file. Text `s..e`, without a BOM; `dir`, `rel`: where the files of its modules are, see `inner_dir`.
 pub struct File {
     pub path: &'static str,
@@ -131,6 +133,10 @@ impl Libs {
         }
         unsafe { &*(p as *const T) }
     }
+    /// Its first token.
+    pub fn first(&self) -> u32 {
+        self.l.cuts[0][2] as u32
+    }
     fn file(&self, i: usize) -> &'static File {
         Self::once(&self.files[i], || {
             let f = self.l.files[i];
@@ -161,7 +167,11 @@ pub struct Files {
     text: AtomicUsize,
     toks: AtomicUsize,
     /// Those of images, in order.
-    pub old: Phase<Vec<Libs>>,
+    pub old: Phase<Vec<crate::shared::One<Libs>>>,
+    /// See `WANTED`.
+    pub wanted: Mutex<Vec<String>>,
+    /// Where the space for text and that for tokens end, for this crate.
+    ends: (usize, usize),
     /// Those of this crate, sorted by `base`. `late`: of files that macros name.
     pub cuts: Phase<Vec<&'static Cut>>,
     pub late: Mutex<Vec<&'static Cut>>,
@@ -217,6 +227,9 @@ impl Room {
     /// of the space is taken, by a hundred dependencies say, pieces are small: what is left of the last one of each
     /// thread is lost.
     fn piece(g: &G, n: usize) -> usize {
+        if g.win.no != 0 {
+            return n.next_multiple_of(4096);
+        }
         let taken = g.files.text.load(Relaxed);
         let least = if taken > *g.files.large && taken < X0 as usize / 2 {
             BIG
@@ -233,7 +246,7 @@ impl Room {
     }
     fn text(&mut self, g: &G, n: usize) {
         let n = Room::piece(g, n);
-        let s = Room::take(&g.files.text, n, MADE);
+        let s = Room::take(&g.files.text, n, g.files.ends.0);
         // If nobody else took any since, the rest of the last piece is not lost.
         if s != self.e {
             self.s = s;
@@ -245,7 +258,7 @@ impl Room {
     }
     fn toks(&mut self, g: &G, n: usize) {
         let n = Room::piece(g, n);
-        let t = Room::take(&g.files.toks, n, TOKS);
+        let t = Room::take(&g.files.toks, n, g.files.ends.1);
         if t != self.te {
             self.t = t;
         }
@@ -337,7 +350,7 @@ impl From {
     fn open(g: &G, p: &str) -> std::io::Result<From> {
         match &g.given {
             None => match crate::realstd::patched(p) {
-                None => std::fs::File::open(p).map(From::File),
+                None => std::fs::File::open(crate::project::real(g.env, p)).map(From::File),
                 Some(t) => t.map(From::Text),
             },
             Some(l) => l.get(p).map(|t| From::Text(t)).ok_or(std::io::ErrorKind::NotFound.into()),
@@ -384,7 +397,7 @@ fn open(g: &G, t: &Task) -> (From, String, u32) {
     let (a, b) = (join(&dir, &format!("{name}.rs")), join(&dir, &format!("{name}/mod.rs")));
     match From::open(g, &a) {
         Ok(f) => {
-            if g.given.is_none() && Path::new(&b).exists() {
+            if g.given.is_none() && crate::project::real(g.env, &b).exists() {
                 fail(t.tok, format!("file for module `{name}` found at both \"{a}\" and \"{b}\""));
             }
             (f, a, t.name)
@@ -980,12 +993,14 @@ impl File {
 }
 impl Files {
     /// The root file has `len` bytes, and its place starts at `at`.
-    pub fn new(at: crate::image::Free, len: usize) -> Files {
+    pub fn new(at: crate::image::Free, len: usize, win: Option<crate::shared::Window>) -> Files {
         let end = |at: usize| (at + len + PAD + GAPS).next_multiple_of(crate::util::PAGE);
         Files {
             text: end(at.text).into(),
             toks: end(at.toks).into(),
             old: Phase::new(vec![]),
+            wanted: Default::default(),
+            ends: win.map_or((MADE, TOKS), |w| (w.text.1, w.toks.1)),
             cuts: Phase::new(vec![]),
             late: Default::default(),
             room: Default::default(),
@@ -1203,7 +1218,7 @@ pub fn load(
             }
             for (id, file, p) in l {
                 let r = guard(|| {
-                    let base = Room::take(&g.files.toks, file.e - p + GAPS, TOKS);
+                    let base = Room::take(&g.files.toks, file.e - p + GAPS, g.files.ends.1);
                     if more {
                         *threads = (*threads).max(8.min(1 + (file.e - p) / (32 << 10)));
                     }
@@ -1387,7 +1402,7 @@ impl G {
         let mut f = if let Some(v) = name.strip_prefix(ENV) {
             match &self.given {
                 Some(l) => l.get(name).map(|t| From::Text(t)),
-                None => std::env::var(v).ok().map(|x| From::Text(x.leak().as_bytes())),
+                None => self.var(v).map(|x| From::Text(x.leak().as_bytes())),
             }
             .unwrap_or_else(|| {
                 path = not_set.unwrap();
@@ -1415,7 +1430,7 @@ impl G {
         // the image is there by now, which must have it.
         let needed = into == NONE && (toks || *self.files.kept);
         if needed && self.files.fixed.load(Relaxed) && !self.files.known.iter().any(|x| x == name) {
-            WANTED.lock().unwrap().push(name.into());
+            self.files.wanted.lock().unwrap().push(name.into());
             if toks {
                 fail(at, "`include!` is read in another go");
             }
@@ -1503,8 +1518,8 @@ impl G {
                     );
                 }
             };
-            if self.mac.xnext.0.load(Relaxed) as u32 > self.base.xtok {
-                look(self.base.xtok, self.mac.xnext.0.load(Relaxed) as u32);
+            for (s, e) in self.expansions() {
+                look(s, e);
             }
             for c in self.files.cuts.iter() {
                 look(c.base, c.base + c.n);

@@ -1984,11 +1984,10 @@ impl Fx<'_> {
             return (g.fns[di(*f)].imp as usize).checked_sub(1);
         }
         if im < g.base.timpls {
-            return g
-                .lib_impls
-                .slice(0, g.lib_impls.len())
-                .iter()
-                .position(|x| x.for_tok != 0 && x.id == im);
+            return g.all(&g.lib_impls).find(|i| {
+                let x = &g.lib_impls[*i];
+                x.for_tok != 0 && x.id == im
+            });
         }
         g.impls
             .slice(0, g.impls.len())
@@ -2005,7 +2004,7 @@ impl Fx<'_> {
                 .items(x)
                 .iter()
                 .find(|x| x.0 == name && dk(x.1) == d::ATYPE)
-                .map(|x| di(x.1) as u32);
+                .map(|x| g.type_at[di(x.1)]);
         }
         let mut q = x.for_tok.max(x.ty_tok);
         while g.tok(q) & 63 != k::LC {
@@ -2543,7 +2542,7 @@ impl Fx<'_> {
             it = g.atys[it as usize - 1].name;
         }
         if alias {
-            it = (0..g.atys.len() as u32)
+            it = g.all(&g.atys).map(|i| i as u32)
                 .find(|i| g.atys[*i as usize].tok == start && g.opaque(*i))
                 .map_or(0, |i| i + 1);
         }

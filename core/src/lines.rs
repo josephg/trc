@@ -557,7 +557,7 @@ impl G {
     /// The fns from number `from` on that `Known` looks at: few programs have more of them than an image names.
     #[cold]
     pub fn asked(&self, from: u32) -> Vec<u32> {
-        let modules: Vec<u8> = (0..self.modules.len() as u32)
+        let modules: Vec<u8> = self.all(&self.modules).map(|i| i as u32)
             .map(|m| match self.name(self.modules[m as usize].name) {
                 "impls" | "boxed" | "function" => 1,
                 "ptr" | "panicking" | "panic_const" if self.in_core(m) => 2,
@@ -1338,7 +1338,7 @@ pub fn tables<C: Gen>(
     crate::subt("  numbered");
     // The unit begins with the names of the callees, at which the entries behind them point.
     let root = *g.crates.last().map(|c| &c.tok).unwrap();
-    let here = std::env::current_dir().map_or(String::new(), |p| g.shown_path(&p.to_string_lossy(), root));
+    let here = g.shown_path(&g.dir(), root);
     let mut unit = vec![0; 4];
     unit.extend(VERSION.to_le_bytes());
     unit.extend(0u32.to_le_bytes());

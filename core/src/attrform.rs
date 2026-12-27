@@ -1040,7 +1040,7 @@ fn plain_text(g: &G, q: u32, out: &mut String) -> Option<u32> {
     } {
         "env" if is_str(g, p) => {
             let name = String::from_utf8_lossy(&text(g, p)).into_owned();
-            out.push_str(&std::env::var(&name).ok()?);
+            out.push_str(&g.var(&name)?);
         }
         "concat" => {
             while p < end {
@@ -1340,7 +1340,7 @@ fn handler(g: &G, p: u32, end: u32, f: u32) {
     let info = |t: Ty| {
         mods(t) != 0
             && matches!(g.deref(t), (REF, i)
-                if g.adt(i).is_some_and(|a| g.name(a.name) == "PanicInfo" && a.ty < g.base.tys))
+                if g.adt(i).is_some_and(|a| g.name(a.name) == "PanicInfo" && g.older_type(a.ty)))
     };
     if x.nparams != 1
         || !info(g.tylist[x.params as usize])

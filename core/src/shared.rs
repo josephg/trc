@@ -1,0 +1,266 @@
+//! What the crates of a project share, and how their numbers are kept apart: docs/design/engine.md.
+//!
+//! All crates of a build lie in one set of tables. Each has a *window* of numbers there, the same in all tables of
+//! items, given out in an order in which a crate comes behind all that it needs. So for each crate what is below its
+//! own is that of others or of the library, as when crates are compiled one after the other, while several of them fill
+//! their windows at the same time. Between windows are holes, which cost addresses and no memory. A crate sees the
+//! windows of the crates below it and no others: `G::sees_item`.
+//!
+//! Types and symbols are the same for all: their numbers are given out one by one. Room for expansions of macros is
+//! handed out in pieces, each of one crate.
+//!
+//! A compilation alone is number 0, which owns all, and pays a comparison here and there.
+use crate::{glob::*, load::X0, util::*};
+use std::ops::Deref;
+use std::sync::atomic::{AtomicPtr, AtomicU16, AtomicUsize, Ordering::*};
+use std::sync::Mutex;
+
+/// One value for all crates of a process that need it.
+pub struct One<T: 'static> {
+    of: &'static T,
+}
+impl<T> Clone for One<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T> Copy for One<T> {}
+impl<T: Default> Default for One<T> {
+    fn default() -> Self {
+        One::new(T::default())
+    }
+}
+impl<T> One<T> {
+    pub fn new(x: T) -> Self {
+        One { of: Box::leak(Box::new(x)) }
+    }
+}
+impl<T> Deref for One<T> {
+    type Target = T;
+    #[inline(always)]
+    fn deref(&self) -> &T {
+        self.of
+    }
+}
+
+/// Rows of a window are given out by this many.
+const STEP: usize = 12;
+/// Items have at most this many numbers: modules are told from other scopes by the bits above, see `mac::HYGIENIC`.
+pub const ITEMS: usize = 1 << 25;
+/// As many crates as there may be in a project.
+pub const CRATES: usize = 4096;
+/// Tables with windows, by `VArr::table`; 0: none.
+pub const TABLES: usize = 24;
+/// Which crate has these rows, in units of `1 << STEP`. 0: the library, or nobody.
+static ROWS: [AtomicU16; ITEMS >> STEP] = [const { AtomicU16::new(0) }; ITEMS >> STEP];
+/// Expansions are given out by this many tokens.
+pub const PIECE: usize = 12;
+static PIECES: [AtomicU16; 1 << (30 - PIECE)] = [const { AtomicU16::new(0) }; 1 << (30 - PIECE)];
+
+/// How long the part of each crate is in each table, `ends[crate * TABLES + table]`: the number of the last row + 1.
+fn ends() -> &'static [AtomicUsize] {
+    static ENDS: std::sync::OnceLock<&'static [AtomicUsize]> = std::sync::OnceLock::new();
+    ENDS.get_or_init(|| unsafe {
+        std::slice::from_raw_parts(reserve(CRATES * TABLES * 8) as *const AtomicUsize, CRATES * TABLES)
+    })
+}
+/// The table of names of a crate that is done: slots and mask.
+static NAMES: [(AtomicPtr<NameSlot>, AtomicUsize); CRATES] =
+    [const { (AtomicPtr::new(std::ptr::null_mut()), AtomicUsize::new(0)) }; CRATES];
+
+/// The part of the tables that a crate may fill. `no`: its number, 0 for a compilation alone.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Window {
+    pub no: u16,
+    pub rows: (u32, u32),
+    /// The text of its files, and their tokens.
+    pub text: (usize, usize),
+    pub toks: (usize, usize),
+}
+impl Window {
+    /// Takes possession of the rows.
+    pub fn claim(&self) {
+        for i in self.rows.0 as usize >> STEP..self.rows.1 as usize >> STEP {
+            ROWS[i].store(self.no, Release);
+        }
+        for t in 0..TABLES {
+            ends()[self.no as usize * TABLES + t].store(self.rows.0 as usize, Relaxed);
+        }
+    }
+    /// Table `v`, seen by this crate: its own rows go into its window. The names are those of `Window::of`.
+    pub fn of<T>(&self, v: &VArr<T>, table: u8) -> VArr<T> {
+        debug_assert!((table as usize) < TABLES && table != 0);
+        if v.cap() < self.rows.1 as usize {
+            fail(0, "the program is too big: a table has no room for one more crate");
+        }
+        unsafe { v.part(&ends()[self.no as usize * TABLES + table as usize], self.rows.1 as usize, table) }
+    }
+}
+/// Rows for a window, rounded up.
+pub fn rows(n: usize) -> usize {
+    n.max(1).next_multiple_of(1 << STEP)
+}
+#[inline(always)]
+pub fn crate_of_row(i: u32) -> u16 {
+    ROWS[i as usize >> STEP].load(Relaxed)
+}
+#[inline(always)]
+pub fn crate_of_piece(q: u32) -> u16 {
+    PIECES[q as usize >> PIECE].load(Relaxed)
+}
+/// Notes that crate `no` has the expansions from `at` on.
+pub fn note_pieces(no: u16, at: usize, size: usize) {
+    for i in at >> PIECE..(at + size).div_ceil(1 << PIECE) {
+        PIECES[i].store(no, Relaxed);
+    }
+}
+/// The names of crate `no` are there: from now on others may ask for them.
+pub fn publish_names(no: u16, (p, slots): (*const NameSlot, usize)) {
+    NAMES[no as usize].1.store(slots - 1, Relaxed);
+    NAMES[no as usize].0.store(p as *mut NameSlot, Release);
+}
+pub fn names_of(no: u16) -> (*const NameSlot, usize) {
+    (NAMES[no as usize].0.load(Acquire), NAMES[no as usize].1.load(Relaxed))
+}
+
+/// Which crates one can see, itself among them.
+#[derive(Default, Clone)]
+pub struct Sees {
+    bits: Vec<u64>,
+    /// In the order of their windows.
+    pub list: Vec<u16>,
+}
+impl Sees {
+    pub fn new(mut list: Vec<u16>) -> Self {
+        list.sort_unstable();
+        list.dedup();
+        let mut bits = vec![1u64; 1];
+        for i in &list {
+            let k = *i as usize;
+            bits.resize(bits.len().max(k / 64 + 1), 0);
+            bits[k / 64] |= 1 << (k % 64);
+        }
+        Sees { bits, list }
+    }
+    #[inline]
+    pub fn has(&self, no: u16) -> bool {
+        self.bits.get(no as usize / 64).is_some_and(|b| b >> (no % 64) & 1 != 0)
+    }
+}
+
+/// The lists of impls by trait and kind of type, and of trait items by name, in which all crates enter theirs. Those
+/// of an image stay where they are until a crate adds to one of them.
+pub struct Lists {
+    pub impls: Names,
+    pub lock: Mutex<()>,
+}
+
+impl G {
+    /// Is type `t` a struct or enum of another crate, or one that is built in? In a project types have no order.
+    pub fn older_type(&self, t: Ty) -> bool {
+        match self.tys[(t & BASE) as usize] {
+            Tk::Struct(a) | Tk::Enum(a) if self.win.no != 0 => a < self.base.adts,
+            _ => t < self.base.tys,
+        }
+    }
+    /// Is the row `i` of a table of items of a crate that this one may know?
+    #[inline(always)]
+    pub fn sees_item(&self, i: u32) -> bool {
+        self.win.no == 0 || {
+            let c = crate_of_row(i);
+            c == 0 || self.sees.has(c)
+        }
+    }
+    /// The numbers of all rows of `v` that there are for this crate.
+    pub fn all<T: Copy>(&self, v: &VArr<T>) -> impl Iterator<Item = usize> + Clone + '_ {
+        let parts: Vec<(usize, usize)> = if self.win.no == 0 || v.table == 0 {
+            vec![(0, v.len())]
+        } else {
+            let of = |c: usize| ends()[c * TABLES + v.table as usize].load(Acquire);
+            let first = |c: u16| crate_window(c).rows.0 as usize;
+            std::iter::once((0, ground_len(v.table)))
+                .chain(self.sees.list.iter().map(|c| (first(*c), of(*c as usize))))
+                .collect()
+        };
+        parts.into_iter().flat_map(|p| p.0..p.1)
+    }
+    /// The first impl in the list that begins with `c` (number + 1) that this crate sees, or 0.
+    #[inline(always)]
+    pub fn next_impl(&self, mut c: u32) -> u32 {
+        while c != 0 && !self.sees_item(c - 1) {
+            c = self.timpls[c as usize - 1].next;
+        }
+        c
+    }
+    /// The same for a list of trait items.
+    #[inline(always)]
+    pub fn next_item(&self, mut i: u32) -> u32 {
+        while i != 0 && !self.sees_item(i - 1) {
+            i = self.titems[i as usize - 1].next;
+        }
+        i
+    }
+    /// The first impl of `tr` for kind of type `h` (without `HEAD`), + 1, or 0.
+    #[inline]
+    pub fn first_impl(&self, tr: u32, h: u32) -> u32 {
+        self.next_impl(self.names.get(TROWN | tr, HEAD | h).val)
+    }
+    /// The crate that has the token at `q`, by its number here; only in a project.
+    pub fn crate_of_token(&self, q: u32) -> u16 {
+        crate_of_token(&self.sees.list, q)
+    }
+    /// All impls of trait `tr`, by number.
+    pub fn impls_of(&self, tr: u32) -> Vec<u32> {
+        let own = (self.base.timpls as usize..self.timpls.len()).filter(|i| self.timpls[*i].tr == tr).map(|i| i as u32);
+        let mut l = vec![];
+        if self.win.no == 0 {
+            l.extend((0..self.base.timpls).filter(|i| self.timpls[*i as usize].tr == tr));
+        } else {
+            static LIBRARY: std::sync::OnceLock<Vec<(u32, u32)>> = std::sync::OnceLock::new();
+            let of = |x: &[(u32, u32)]| {
+                let s = x.partition_point(|y| y.0 < tr);
+                x[s..].iter().take_while(|y| y.0 == tr).map(|y| y.1).collect::<Vec<_>>()
+            };
+            l.extend(of(LIBRARY.get_or_init(|| by_trait(self, 0, ground_len(12)))));
+            for c in self.sees.list.iter().filter_map(|c| crate::project::left(*c)) {
+                l.extend(of(&c.by_trait));
+            }
+        }
+        l.extend(own);
+        l
+    }
+}
+/// The impls from `a` up to `b`, each with its trait, in the order of these.
+pub fn by_trait(g: &G, a: usize, b: usize) -> Vec<(u32, u32)> {
+    let mut l: Vec<_> = (a..b).map(|i| (g.timpls[i].tr, i as u32)).collect();
+    l.sort_unstable();
+    l
+}
+/// Which of the crates in `l`, in the order of their text, has the token at `q`? 0: the library.
+pub fn crate_of_token(l: &[u16], q: u32) -> u16 {
+    if q >= X0 {
+        return crate_of_piece(q);
+    }
+    let i = l.partition_point(|c| crate_window(*c).toks.0 <= q as usize);
+    if i == 0 {
+        0
+    } else {
+        l[i - 1]
+    }
+}
+static WINDOWS: std::sync::OnceLock<Vec<Window>> = std::sync::OnceLock::new();
+/// The windows of all crates, by number; that of number 0 is the library.
+pub fn set_windows(l: Vec<Window>) {
+    let _ = WINDOWS.set(l);
+}
+#[inline]
+pub fn crate_window(no: u16) -> &'static Window {
+    &WINDOWS.get().unwrap()[no as usize]
+}
+/// How many rows the library has in a table.
+pub fn ground_len(table: u8) -> usize {
+    ends()[table as usize].load(Relaxed)
+}
+pub fn set_ground_len(table: u8, n: usize) {
+    ends()[table as usize].store(n, Relaxed);
+}

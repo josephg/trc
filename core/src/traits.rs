@@ -424,7 +424,7 @@ impl G {
         }
         let h = self.head(t);
         for h in [h, ANY] {
-            let mut c = self.names.get(TROWN | tr, HEAD | h).val;
+            let mut c = self.first_impl(tr, h);
             let any = c != 0 && h != ANY;
             let mut r = 0;
             while c != 0 {
@@ -432,7 +432,7 @@ impl G {
                 let mut b = vec![NONE; im.np as usize];
                 let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
                 if !self.matr(im.args, t, &mut b, im.rlx) {
-                    c = im.next;
+                    c = self.next_impl(im.next);
                     continue;
                 }
                 // How a closure is called is not known here before its fn has been read: nobody may ask, as the answer
@@ -471,7 +471,7 @@ impl G {
                     }
                     r = r.max(x);
                 }
-                c = im.next;
+                c = self.next_impl(im.next);
             }
             // For fn pointers core has one of `Unpin`, for `fn(*const T)`, and one for `*const T` with a pattern.
             if any

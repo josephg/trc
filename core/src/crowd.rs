@@ -93,7 +93,7 @@ impl Named {
         if self.outer && it.n == 0 {
             return None;
         }
-        self.next = it.next;
+        self.next = g.next_item(it.next);
         Some((it.tr, it.def))
     }
 }
@@ -114,7 +114,7 @@ impl Impls {
             return None;
         }
         let im = g.timpls[c as usize - 1];
-        self.next = im.next;
+        self.next = g.next_impl(im.next);
         Some((c, im))
     }
 }
@@ -129,6 +129,23 @@ impl G {
     }
     /// Puts trait item `i` in the list of those called `name`. In serial code.
     pub fn list_item(&self, name: u32, i: u32) {
+        if let Some(l) = &self.lists {
+            // Behind all that is later in the project, so that the order is always the same. Others may be reading.
+            let _one = l.lock.lock().unwrap();
+            let (mut before, mut next) = (0, self.tsym.raw_get(name));
+            while next > i + 1 {
+                (before, next) = (next, self.titems[next as usize - 1].next);
+            }
+            let x = self.titems.at(i as usize);
+            (x.next, x.n) = (next, 1);
+            if before == 0 {
+                self.tsym.publish(name as usize, i + 1);
+            } else {
+                let at = &raw mut self.titems.at(before as usize - 1).next;
+                unsafe { std::sync::atomic::AtomicU32::from_ptr(at) }.store(i + 1, std::sync::atomic::Ordering::Release);
+            }
+            return;
+        }
         let old = self.tsym.raw_get(name);
         let x = self.titems.at(i as usize);
         (x.next, x.n) = (old, 1 + if old != 0 { self.titems[old as usize - 1].n } else { 0 });
@@ -170,7 +187,7 @@ impl G {
     /// Has a trait that a program can name an item `name`?
     #[inline]
     pub fn in_traits(&self, name: u32) -> bool {
-        let i = self.tsym.raw_get(name);
+        let i = self.next_item(self.tsym.raw_get(name));
         i != 0 && self.titems[i as usize - 1].n != 0
     }
     /// Do many traits have an item `name`?
@@ -182,7 +199,7 @@ impl G {
     /// All items of traits that are called `name`.
     #[inline]
     pub fn named(&self, name: u32) -> Named {
-        Named { next: self.tsym.raw_get(name), some: None, outer: false }
+        Named { next: self.next_item(self.tsym.raw_get(name)), some: None, outer: false }
     }
     /// Those that a program can name.
     #[inline]
@@ -267,7 +284,7 @@ impl G {
         let mut own = vec![];
         let mut out = vec![];
         let mut names = HashSet::new();
-        for (i, it) in self.titems.slice(0, self.titems.len()).iter().enumerate() {
+        for (i, it) in self.all(&self.titems).map(|i| (i, &self.titems[i])) {
             let name = match dk(it.def) {
                 d::FN => self.fns[di(it.def)].name,
                 d::CONST => self.consts[di(it.def)].name,
@@ -291,7 +308,7 @@ impl G {
             }
         }
         own.sort_unstable();
-        for im in self.timpls.slice(0, self.timpls.len()) {
+        for im in self.all(&self.timpls).map(|i| &self.timpls[i]) {
             let from = own.partition_point(|x| x.0 < im.tr);
             for (_, (name, i)) in own[from..].iter().take_while(|x| x.0 == im.tr) {
                 out.push(((*name, self.kind(self.trargs(im.tr, &im.args)[0])), *i));
@@ -305,6 +322,25 @@ impl G {
     /// Puts impl `id` in the list of those of trait `tr` for the kind of type `head` (with `HEAD`). In serial code.
     /// Under the same name as a type is how many there are.
     pub fn list_impl(&self, tr: u32, head: u32, id: u32) {
+        if let Some(l) = &self.lists {
+            let _one = l.lock.lock().unwrap();
+            let old = self.names.get(TROWN | tr, head);
+            let (n, first) = (old.ty, old.val);
+            // The library's part of the list stays behind all others.
+            let (mut before, mut next) = (0, first);
+            while next > id + 1 {
+                (before, next) = (next, self.timpls[next as usize - 1].next);
+            }
+            self.timpls.at(id as usize).next = next;
+            if before != 0 {
+                let at = &raw mut self.timpls.at(before as usize - 1).next;
+                unsafe { std::sync::atomic::AtomicU32::from_ptr(at) }.store(id + 1, std::sync::atomic::Ordering::Release);
+            }
+            let e = l.impls.at(TROWN | tr, head);
+            e.put(0, n + 1);
+            e.put(1, if before == 0 { id + 1 } else { first });
+            return;
+        }
         let (n, first) = {
             let e = self.names.get(TROWN | tr, head);
             (e.ty, e.val)
@@ -323,7 +359,7 @@ impl G {
                 return self.some_impls(tr, h, k);
             }
         }
-        Impls { next: e.val, some: None }
+        Impls { next: self.next_impl(e.val), some: None }
     }
     #[cold]
     #[inline(never)]
@@ -395,10 +431,10 @@ impl G {
                     .filter(of)
                     .collect()
             } else {
-                (1..=self.timpls.len() as u32).filter(of).collect()
+                self.impls_of(a.tr).into_iter().map(|i| i + 1).filter(of).collect()
             }
         } else if self.names.get(TROWN | a.tr, HEAD | h).ty <= self.crowds.limits.1 {
-            return Impls { next: a.next, some: None };
+            return Impls { next: self.next_impl(a.next), some: None };
         } else {
             let (l, k) = (self.sorted_impls(), self.second(a.tr, a.args));
             let mut found: Vec<u32> = if k == ANY {
