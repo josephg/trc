@@ -55,6 +55,41 @@ pub(super) fn put_behind(l: &mut Vec<u32>, tys: &mut Vec<Ty>, p: &Pat) {
     l.extend(p.l.iter().map(|x| if matches!(slot(*x), Slot::Proj(_)) { x + n } else { *x }));
     tys.extend(&p.tys);
 }
+/// The list `l`, which is about the types `tys` with what `of` says of them, by itself: two that say the same are
+/// equal.
+pub(super) fn alone(mut l: Vec<u32>, of_types: &[Ty], of: &[Of]) -> Pat {
+    let mut tys = vec![];
+    for x in &mut l {
+        let Slot::Proj(i) = slot(*x) else { continue };
+        let t = of_types[i as usize];
+        let i = tys.iter().position(|x| *x == t).unwrap_or_else(|| {
+            tys.push(t);
+            tys.len() - 1
+        });
+        *x = PROJ | i as u32;
+    }
+    let of = of.iter().filter(|x| tys.contains(&x.ty)).cloned().collect();
+    Pat { l, tys, of }
+}
+pub(super) fn say_of(l: &mut Vec<Of>, x: Of) {
+    match l.iter_mut().find(|y| y.ty == x.ty) {
+        Some(y) => {
+            if *y != x {
+                y.forget();
+            }
+        }
+        None => l.push(x),
+    }
+}
+impl Pat {
+    /// Puts `p` behind it, with what that says of its types.
+    pub(super) fn add(&mut self, p: &Pat) {
+        put_behind(&mut self.l, &mut self.tys, p);
+        for x in &p.of {
+            say_of(&mut self.of, x.clone());
+        }
+    }
+}
 /// `p` with `l` for its parameters from number `first` on.
 fn with_params(p: &Pat, first: u32, l: &[Pat]) -> Pat {
     let mut r = Pat { l: vec![], tys: p.tys.clone(), of: p.of.clone() };
@@ -422,30 +457,11 @@ impl Record {
     fn put(&mut self, x: u32) {
         self.l.push(x);
     }
-    /// The list `l`, which is about the types here, by itself: two that say the same are equal.
-    fn alone(&self, mut l: Vec<u32>) -> Pat {
-        let mut tys = vec![];
-        for x in &mut l {
-            let Slot::Proj(i) = slot(*x) else { continue };
-            let t = self.tys[i as usize];
-            let i = tys.iter().position(|x| *x == t).unwrap_or_else(|| {
-                tys.push(t);
-                tys.len() - 1
-            });
-            *x = PROJ | i as u32;
-        }
-        let of = self.of.iter().filter(|x| tys.contains(&x.ty)).cloned().collect();
-        Pat { l, tys, of }
+    fn alone(&self, l: Vec<u32>) -> Pat {
+        alone(l, &self.tys, &self.of)
     }
     fn say_of(&mut self, x: Of) {
-        match self.of.iter_mut().find(|y| y.ty == x.ty) {
-            Some(y) => {
-                if *y != x {
-                    y.forget();
-                }
-            }
-            None => self.of.push(x),
-        }
+        say_of(&mut self.of, x);
     }
     fn region(&self, r: Option<(usize, u32)>, name: u32) -> u32 {
         match r {
@@ -2564,11 +2580,15 @@ impl Fx<'_> {
         }
         r
     }
-    /// What `f` gives, where `tys` are the open types that are there already; and these, with those that came.
-    pub(super) fn with_types<R>(&mut self, tys: Vec<Ty>, f: impl FnOnce(&mut Self) -> R) -> (R, Vec<Ty>) {
-        self.slo.rec.as_mut().unwrap().tys = tys;
+    /// What `f` finds out where the open types of `p`, and what is said of them, are there already. Those that come are
+    /// put to them.
+    pub(super) fn with_types<R>(&mut self, p: &mut Pat, f: impl FnOnce(&mut Self) -> R) -> R {
+        let c = self.slo.rec.as_mut().unwrap();
+        (c.tys, c.of) = (std::mem::take(&mut p.tys), std::mem::take(&mut p.of));
         let r = f(self);
-        (r, std::mem::take(&mut self.slo.rec.as_mut().unwrap().tys))
+        let c = self.slo.rec.as_mut().unwrap();
+        (p.tys, p.of) = (std::mem::take(&mut c.tys), std::mem::take(&mut c.of));
+        r
     }
     /// What the bounds of the impl say, for the signature `r` of a fn in it. It was read for another one.
     fn bounds_of_part(&mut self, r: &mut Sig) {

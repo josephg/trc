@@ -59,14 +59,7 @@ impl Fx<'_> {
                 if self.trees.demands.is_some() && !self.trees.gives {
                     return self.impl_asked(start);
                 }
-                self.p = self.g.skip_ty(start);
-                // `impl A + use<'a, T> + B`
-                while self.t() == kw(s::USE) {
-                    self.p = self.g.skip_angles(self.p + 1);
-                    if self.eat(k::PLUS) && self.t() != kw(s::USE) {
-                        self.p = self.g.skip_ty(self.p);
-                    }
-                }
+                (self.p, self.half) = lifetimes::impl_end(self.g, start);
                 return t::UNIT;
             }
         }

@@ -73,6 +73,10 @@ pub(super) struct Tree {
     pub(super) from: usize,
 }
 impl Tree {
+    /// Of a type of which nothing is written.
+    pub(super) fn nothing() -> Self {
+        Tree { nodes: Rc::new([Node::Nothing]), from: 0 }
+    }
     pub(super) fn node(&self) -> Option<Node> {
         self.nodes.get(self.from).copied()
     }

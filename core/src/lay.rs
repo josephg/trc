@@ -3,7 +3,8 @@
 //! again.
 use super::{
     lifetimes::{
-        impl_end, own_lifes, own_list, put_behind, slot, Ask, Head, Needs, Pat, Sig, Slot, BOUND, PROJ, STATIC, UNKNOWN,
+        alone, impl_end, own_lifes, own_list, put_behind, say_of, slot, Ask, Head, Needs, Pat, Sig, Slot, BOUND, PROJ,
+        STATIC, UNKNOWN,
     },
     said::{Demand, Is, Life, Node, Of, Tree, Whose, Writer},
     *,
@@ -153,6 +154,7 @@ struct Said {
     outlives: Vec<(u32, u32)>,
     types: Vec<(Ty, u32)>,
     lasting: Vec<(Ty, Vec<u32>, u32)>,
+    of: Vec<lifetimes::Of>,
 }
 impl Said {
     fn add(&mut self, more: Said) {
@@ -160,6 +162,7 @@ impl Said {
         self.outlives.extend(more.outlives);
         self.types.extend(more.types);
         self.lasting.extend(more.lasting);
+        self.of.extend(more.of);
     }
 }
 /// The signature of a fn as its trees say it.
@@ -442,7 +445,12 @@ impl Fx<'_> {
             .flatten();
         self.gat = gat;
         self.psc.truncate(around);
-        Some(ItemTree { name, ty, tree: tree?.pop()?, names })
+        // An `impl Trait` in it is none of this reader's.
+        let x = g.impl_at(im);
+        let ti = &g.timpls[x.id as usize];
+        let it = di(g.names.get(TROWN | ti.tr.bits(), name).ty) as u32;
+        let known = g.iitems[(ti.items + g.iitem(mkdef(d::ATYPE, it), ti.tr)) as usize];
+        Some(ItemTree { name, ty: known.checked_sub(1).unwrap_or(ty), tree: tree?.pop()?, names })
     }
     fn region_of(&mut self, x: Life, scope: &Scope, w: &mut Laying) -> u32 {
         let mut at = Some(scope);
@@ -528,11 +536,8 @@ impl Fx<'_> {
                 match (x.trees.get(i as usize), x.defaults.get(i as usize)) {
                     (Some((tree, scope)), _) => self.lay(t, tree, scope, object, w, out),
                     (None, Some(Some((_, tree)))) => self.lay(t, tree, of, object, w, out),
-                    _ if g.life_slots(t) == 0 => {
-                        self.unknown(t, &mut out.l, &mut out.tys);
-                        Ok(())
-                    }
-                    _ => Err("parameter without a type"),
+                    // Itself what nobody wrote.
+                    _ => self.lay(t, &Tree::nothing(), scope, object, w, out),
                 }
             }
             Of::Parts => {
@@ -670,8 +675,7 @@ impl Fx<'_> {
             let tree = defaults.get(i).cloned().flatten();
             // Said by nobody: a default in one of its own arguments.
             let Some((_, tree)) = tree else {
-                let none = Tree { nodes: Rc::new([Node::Nothing]), from: 0 };
-                self.lay(*part, &none, scope, STATIC, w, out)?;
+                self.lay(*part, &Tree::nothing(), scope, STATIC, w, out)?;
                 continue;
             };
             let given = Given { trees, types: parts.iter().copied().collect(), defaults, is_alias: false };
@@ -850,7 +854,7 @@ impl Fx<'_> {
                     };
                     self.lay(*t, tree, scope, object, w, out)?
                 }
-                (None, Some(p)) => put_behind(&mut out.l, &mut out.tys, p),
+                (None, Some(p)) => out.add(p),
                 // `Self::Item` in an impl.
                 _ if i == 0 && w.this.is_some() && *t == w.me => {
                     let (header, lifes) = w.this.clone().ok_or("no impl")?;
@@ -884,6 +888,11 @@ impl Fx<'_> {
             let mut l: Vec<u32> = lent.iter().chain(&regions).chain(within).copied().collect();
             l.resize(o.n as usize, UNKNOWN);
             out.l.extend(l);
+            if !regions.is_empty() || pats.iter().chain(lists.iter().map(|x| &x.1)).flatten().any(is_region) {
+                let args = pats.into_iter().chain(lists.into_iter().map(|x| x.1));
+                let args = args.map(|l| alone(l, &out.tys, &out.of)).collect();
+                say_of(&mut out.of, lifetimes::Of { ty: t, lifes: regions, args });
+            }
             return Ok(());
         }
         let l = self.with_lists(w, out, |fx| fx.by_impl(it, &of, &regions, pats, &lent, lists, 0));
@@ -1071,8 +1080,7 @@ impl Fx<'_> {
     /// What `f` finds out about types that are in no tree, with the open types of `out`.
     fn with_lists<R>(&mut self, w: &Laying, out: &mut Pat, f: impl FnOnce(&mut Self) -> R) -> R {
         self.start_record(&[], w.im);
-        let (r, tys) = self.with_types(std::mem::take(&mut out.tys), f);
-        out.tys = tys;
+        let r = self.with_types(out, f);
         self.end_record();
         r
     }
@@ -1122,6 +1130,7 @@ impl Fx<'_> {
                 Demand::Lasts { whose, life } => {
                     let to = self.region_of(*life, scope, w);
                     let (p, _) = self.lay_whose(whose, scope, w)?;
+                    r.of.extend_from_slice(&p.of);
                     let own: Vec<u32> = regions_in(&p);
                     if item_of(self.g, whose.ty) {
                         if !own.is_empty() {
@@ -1135,7 +1144,11 @@ impl Fx<'_> {
                     }
                     r.types.push((self.nz_or(whose.ty), to));
                 }
-                Demand::Is(is) => r.asks.extend(self.lay_is(is, scope, w)?),
+                Demand::Is(is) => {
+                    let (ask, of) = self.lay_is(is, scope, w)?;
+                    r.asks.extend(ask);
+                    r.of.extend(of);
+                }
             }
         }
         Ok(r)
@@ -1153,10 +1166,12 @@ impl Fx<'_> {
         Ok((p, lifes))
     }
     /// `T: Tr<'a, X, Item = Y>`; None if that says nothing of lifetimes.
-    fn lay_is(&mut self, x: &Is, scope: &Scope, w: &mut Laying) -> Result<Option<Ask>, Gap> {
+    /// With what it says of the projections in its type.
+    fn lay_is(&mut self, x: &Is, scope: &Scope, w: &mut Laying) -> Result<(Option<Ask>, Vec<lifetimes::Of>), Gap> {
         let g = self.g;
         let (who, names) = self.lay_whose(&x.whose, scope, w)?;
         let own = regions_in(&who);
+        let of = who.of.clone();
         let (lifes, trees) = x.tree.parts();
         let mut r = Ask::plain(x.whose.ty, x.tr);
         if self.life_slots(x.whose.ty) != 0 {
@@ -1195,11 +1210,11 @@ impl Fx<'_> {
                 }
                 r.sugar.push(*t);
             }
-            return Ok(Some(r));
+            return Ok((Some(r), of));
         }
         let inner = inner(scope.binds);
         if trees.is_empty() && r.own.is_empty() && r.said.is_none() && lifes.iter().all(|x| *x == Life::LeftOut) {
-            return Ok(None);
+            return Ok((None, of));
         }
         r.lifes = lifes.iter().map(|x| self.region_of(*x, &inner, w)).collect();
         let bind = |x: &Tree| match x.node() {
@@ -1255,7 +1270,7 @@ impl Fx<'_> {
             }
             r.items.push((name, p));
         }
-        Ok(Some(r))
+        Ok((Some(r), of))
     }
     /// `read_in`, where what is known of impls comes from trees.
     fn by_trees<R>(&mut self, m: u32, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
@@ -1385,6 +1400,9 @@ impl Fx<'_> {
             let l = |p: &[Pat], r: &Pat| p.iter().chain([r]).map(|p| p.l.clone()).collect::<Vec<_>>();
             eprintln!("BOTH differs: {name}: old {:?} new {:?}", l(&old.params, &old.ret), l(&new.params, &new.ret));
         }
+        let ofs = |l: &[Pat], r: &Pat| l.iter().chain([r]).flat_map(|p| p.of.clone()).collect::<Vec<_>>();
+        same.ofs(&name, "of", &ofs(&new.params, &new.ret), &ofs(&old.params, &old.ret));
+        same.ofs(&name, "whose", &new.said.of, &old.of);
         let olds: Vec<&Ask> = old.asks.iter().chain(&old.whole).collect();
         same.asks(&name, new.said.asks.iter().collect(), &olds);
         self.compare_lives(&name, &same, (&new.said.outlives, &old.outlives), (&new.said.types, &old.types));
@@ -1421,6 +1439,25 @@ impl Same {
             }
         }
         true
+    }
+    /// What both say of projections.
+    fn ofs(&mut self, name: &str, what: &str, new: &[lifetimes::Of], old: &[lifetimes::Of]) {
+        for a in old {
+            let is = new.iter().find(|b| b.ty == a.ty);
+            let same = is.is_some_and(|b| {
+                self.regions(&b.lifes, &a.lifes)
+                    && b.args.len() == a.args.len()
+                    && b.args.iter().zip(&a.args).all(|(x, y)| self.pat(x, y))
+            });
+            if same {
+                eprintln!("BOTH {what} same: {name}");
+            } else {
+                eprintln!("BOTH {what} differs: {name}: old {a:?} new {is:?}");
+            }
+        }
+        for b in new.iter().filter(|b| !old.iter().any(|a| a.ty == b.ty)) {
+            eprintln!("BOTH {what} more: {name}: {b:?}");
+        }
     }
     fn asks(&mut self, name: &str, mut left: Vec<&Ask>, olds: &[&Ask]) {
         for a in olds {
@@ -1484,6 +1521,9 @@ impl Same {
         }
         r
     }
+}
+fn is_region(x: &u32) -> bool {
+    matches!(slot(*x), Slot::Region(_))
 }
 /// A region that some `for<..>` binds.
 fn is_bound(x: u32) -> bool {
