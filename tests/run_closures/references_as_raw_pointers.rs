@@ -60,6 +60,6 @@ fn moved() {
     let c = leak(Cell::new(8u8));
     let d = leak(Cell::new(9u8));
     let f = send(move || { let r: &Cell<u8> = d; get(c) + r.get() });
-    let outer = send(move || { let inner = send(|| f() + 1); inner() });
+    let outer = send(move || { let inner = send(move || f() + 1); inner() });
     println!("{}", outer());
 }
