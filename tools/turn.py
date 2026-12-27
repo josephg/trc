@@ -5,7 +5,7 @@ busy CMD: each has a ticket in target/queue, TIME.PID, with a 0 in front for `ca
   If there are too few for it, others that fit go ahead, but only until it has waited for 5 minutes, and never before a FIRST one.
   After that all hold back for it, as they do for timings (below). If that has gone on for 5 minutes and a job from before it still runs, those that are known to be short
   start meanwhile: 5 minutes at most by their own `timeout`, or as the same command took before. When that job ends, nothing new starts.
-  CORES=N busy CMD: so many at most, by a quota. Else by CMD: `-j N` or JOBS=N, 8 for cargo, 16 for quick.py, and 4 for what is not known; never more than 16 (`cores_of`). CMD finds the number in CORES.
+  CORES=N busy CMD: so many at most, by a quota. Else by CMD: `-j N` or JOBS=N, 8 for cargo, 16 for quick.py, and 4 for what is not known; never more than 16 (`cores_of`). CMD finds the number in CORES, and the name of the machine in MACHINE.
   LATER=1 busy CMD: behind all that is not `later` (fuzzers for long runs). FIRST=1 busy CMD: in front of all others, for what lands on main.
   Who has waited for 10 minutes, LATER or not, stands among the builds, by the time it came: before those that came after it.
 quiet CMD: a timing, alone on the machine; its ticket is in target/timings until it has the machine, and only the first there tries for it. (LATER=1: behind the other timings.)
@@ -13,6 +13,8 @@ quiet CMD: a timing, alone on the machine; its ticket is in target/timings until
   When one has waited for 20 minutes, no busy job starts any more, of whatever kind; those that run go on to their end. Then all timings that are in line when the first of them begins run one after the other.
   One that comes later waits for the next round: that begins 20 minutes after the end of this one at the earliest, or when the machine is free by itself.
   After 45 minutes of that no further one begins and the others get a turn: the timings that are left wait as if they had just come.
+  None of this as long as another machine takes the benchmarks (target/elsewhere, which tools/queueview.py renews): then a timing here waits until the machine is free by itself.
+  ON=NAME: it was given to that machine on purpose, as only times from one can be compared. There it has the whole of the above, elsewhere it is refused.
 Nobody has to clear any of this away: it follows from the tickets of living processes, from locks, and from times (target/timings.last: when the timings in a row began, and when the last one ended, 0 while it runs).
 busy or quiet within a job of either runs CMD at once, in the place that the job has: it would wait for others who wait for it. Only quiet within busy is an error, as it would not be alone.
 A job that uses no processor time for 5 minutes while a timing waits for it is ended.
@@ -26,6 +28,7 @@ get = lambda name, default="": os.fsdecode(ENV.get(name.encode(), b"")) or defau
 DRAIN, BACK, ROW, AGED, FILL, IDLE = (int(get("QUIET_" + n, d)) for n, d in (("DRAINS", "1200"), ("BACK", "120"), ("ROW", "2700"), ("AGED", "600"), ("FILL", "300"), ("IDLE", "300")))  # the 20 minutes, two for others after 45, the 45, and for busy jobs the 10, the 5 and the 5 without work; tools/queueview.py has them too
 HOME = get("HOME") + "/src/derust"
 DIR = get("DERUST_LOCKS", HOME + "/target")
+MACHINE = os.uname().nodename
 KIND, CMD = os.path.basename(sys.argv[0]), sys.argv[1:]
 SAID = "/scratch/derust/output" if os.path.isdir("/scratch/derust") and not get("DERUST_LOCKS") else DIR + "/output"
 KEPT = 2 << 20  # bytes of what a job says; of more, the end
@@ -102,9 +105,13 @@ def leave(ticket):
 
 
 def draw():
-    """In the ticket is how many cores CMD uses, for tools/queueview.py."""
+    """In the ticket is how many cores CMD uses, and if it was given to this machine."""
     with open(TICKET, "w") as f:
-        f.write(str(CORES))
+        f.write(str(CORES) + (" given" if get("ON") else ""))
+
+
+def wants(ticket):
+    return int((read(f"{LINE}/{ticket}").split() or [0])[0])
 
 
 def move_up():
@@ -207,18 +214,32 @@ def in_row(at, began):
     return began and time.time() - began < ROW and at <= began
 
 
+def elsewhere():
+    """Does another machine take the benchmarks? The page's server says so by the time of that file, twice a minute."""
+    try:
+        return time.time() - os.path.getmtime(DIR + "/elsewhere") < 100
+    except OSError:
+        return False
+
+
+def timings():
+    """When each timing in line came, and whether it may stop the others: not those that could have gone to the other machine."""
+    away = elsewhere()
+    return [(came(t), not away or b"given" in read(f"{DIR}/timings/{t}")) for t in living(DIR + "/timings", ("quiet",))]
+
+
 def drains():
     """May no busy job start, because a timing has waited for long enough or is one of those in a row?"""
     began, ended = last()
-    tickets = [came(t) for t in living(DIR + "/timings", ("quiet",))]
-    return any(in_row(at, began) or time.time() - max(at, ended) >= DRAIN for at in tickets)
+    return any(in_row(at, began) or time.time() - max(at, ended) >= DRAIN and stops for at, stops in timings())
 
 
 def draining_since():
     """When that began, or now if it is for one of those in a row."""
     began, ended = last()
-    tickets = [came(t) for t in living(DIR + "/timings", ("quiet",))]
-    return time.time() if not tickets or any(in_row(at, began) for at in tickets) else max(min(tickets), ended) + DRAIN
+    line = timings()
+    stopping = [at for at, stops in line if stops]
+    return time.time() if not stopping or any(in_row(at, began) for at, _ in line) else max(min(stopping), ended) + DRAIN
 
 
 def rest():
@@ -274,10 +295,10 @@ def start_busy(held):
     """One try: may it start now? What it locks is put into held."""
     look()
     before, since, now = ahead(), 0, time.time()
-    if any(t.lstrip("z").startswith("00") for t in before):
-        return False
     if drains():
         since = draining_since()
+    elif any(t.lstrip("z").startswith("00") for t in before):
+        return False
     elif before and now - came(before[0]) >= FILL:
         since = came(before[0]) + FILL
     if since and (now - since < FILL or not SHORT):
@@ -285,7 +306,7 @@ def start_busy(held):
     held.append(lock("gate.lock", fcntl.LOCK_EX))
     if held[0] is None:
         return False
-    cores = take_cores([] if since else [int(read(f"{LINE}/{t}") or 0) for t in before], since)
+    cores = take_cores([] if since else [wants(t) for t in before], since)
     if cores is None:
         return False
     held += [f for _, f in cores]
@@ -404,7 +425,7 @@ class Copy:
             self.streams.setdefault((what.st_dev, what.st_ino), []).append(fd)
         elif modes.S_ISREG(what.st_mode) and not os.path.islink(self.path):
             file = os.readlink(f"/proc/self/fd/{fd}")
-            if file.startswith((os.path.realpath(HOME) + "/", "/scratch/derust/")):
+            if file.startswith((os.path.realpath(HOME) + "/", "/scratch/")):
                 os.symlink(file, self.path)
 
     def start(self):
@@ -543,6 +564,7 @@ def run(copy):
         limits = ["MemoryMax=" + get("TURN_MEMORY", "40%"), "MemorySwapMax=0", "CPUWeight=" + get("TURN_WEIGHT", str(10 * CORES)), f"CPUQuota={100 * MOST}%", "OOMPolicy=continue"]
         command = ["systemd-run", "--user", "--scope", "-q", "--collect", "--unit=" + unit, *(a for limit in limits for a in ("-p", limit)), *CMD]
     ENV[b"CORES"] = b"%d" % MOST
+    ENV[b"MACHINE"] = MACHINE.encode()
     ENV[b"TURN_HELD"] = os.fsencode(f"{KIND} {os.getpid()}")
     if KIND == "busy":
         ENV.setdefault(b"PYTHONUNBUFFERED", b"1")  # else ours say nothing until the end when they write into a pipe
@@ -688,6 +710,8 @@ def attend(child, unit):
 
 if not CMD:
     sys.exit(f"{KIND} CMD..: runs CMD when it is its turn, see tools/turn.py")
+if get("ON", MACHINE) != MACHINE:
+    sys.exit(f"{KIND}: this job was given to {get('ON')} (ON), and this is {MACHINE}")
 within()
 signal.pthread_sigmask(signal.SIG_BLOCK, [*SIGNALS, signal.SIGCHLD])
 signal.signal(signal.SIGCHLD, signal.SIG_DFL)
@@ -711,6 +735,9 @@ while not (start_busy if KIND == "busy" else start_quiet)(held := []):
     move_up()
     renew()
 START = int(time.time())
+if KIND == "quiet":  # its times cannot be compared with those of another machine
+    model = next((line.partition(b":")[2].strip().decode() for line in read("/proc/cpuinfo").splitlines() if line.startswith(b"model name")), "")
+    print(f"quiet: on {MACHINE}, {model}", file=sys.stderr, flush=True)
 leave(TICKET)
 os.close(held[0])  # the gate; its cores and the machine stay taken until this program ends
 if KIND == "quiet":
