@@ -27,11 +27,11 @@ impl Fx<'_> {
     /// The value of const or static `c` starts at the cursor.
     #[cold]
     #[inline(never)]
-    pub fn tl_const(&mut self, c: usize) {
+    pub fn tl_const(&mut self, c: ConstId) {
         let g = self.g;
         // One number needs no look.
         let plain = matches!(g.tok(self.p).kind(), k::INT..=k::BSTR) && g.tok(self.p + 1) == k::SEMI;
-        self.tl_on = !plain && c >= g.base.consts as usize && !g.in_lib(g.consts[c].module);
+        self.tl_on = !plain && c >= g.base.consts && !g.in_lib(g.consts[c].module);
         self.tl.clear();
         // Nothing of what was read before, which may have failed.
         self.wrong_move.take();

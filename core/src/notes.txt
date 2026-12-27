@@ -159,7 +159,6 @@ a struct cannot be `*`|note: only associated `fn`, `const`, and `type` items can
 a trait alias cannot be `*`|note: only associated `fn`, `const`, and `type` items can be `default`
 a trait cannot be `*`|note: only associated `fn`, `const`, and `type` items can be `default`
 a union cannot be `*`|note: only associated `fn`, `const`, and `type` items can be `default`
-a value of type `*` cannot be made by summing an iterator over elements of type `*`|help: the trait `Sum<{1}>` is not implemented for `{0}`
 absolute paths must start with `*`, `*`, `*`, or an external crate name in the 0 edition|warning: this is accepted in the current edition (Rust 2015) but is a hard error in Rust 2018!
 absolute paths must start with `*`, `*`, `*`, or an external crate name in the 0 edition|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2018/path-changes.html>
 access to union field is unsafe and requires unsafe function or block|note: the field may not be properly initialized: using uninitialized data will cause undefined behavior
@@ -263,7 +262,6 @@ cannot concatenate C string literals|note: concatenating C strings is ambiguous 
 cannot declare a file module inside a block unless it has a path attribute|note: file modules are usually placed outside of blocks, at the top level of the file
 cannot define inherent `*` for a dyn auto trait|note: define and implement a new trait or type instead
 cannot define inherent `*` for primitive types|help: consider using an extension trait instead
-cannot divide `*` by `*`|help: the trait `Div<{1}>` is not implemented for `{0}`
 cannot explicitly borrow or dereference within an implicitly-borrowing pattern in Rust 0|warning: this changes meaning in Rust 2024
 cannot explicitly borrow or dereference within an implicitly-borrowing pattern in Rust 0|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/match-ergonomics.html>
 cannot explicitly borrow within an implicitly-borrowing pattern|note: for more information, see <https://doc.rust-lang.org/reference/patterns.html#binding-modes>

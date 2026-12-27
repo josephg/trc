@@ -527,8 +527,6 @@ pub struct Cg<I> {
     pub vregs: Option<u32>,             // a call of a variadic fn: how many vector registers it uses
     isa: std::marker::PhantomData<I>,
 }
-/// Up to so many bytes of vectors are copied without a loop.
-const WIDE_COPY: u32 = 256;
 impl<I: Send + Sync> Gen for Cg<I>
 where
     Cg<I>: Emit,
@@ -1544,7 +1542,8 @@ where
         self.vecs.avx = false;
         if Self::VECS && !b.win && (b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::VECTORS)) {
             let free = (Self::FLOCALS & !self.busy) >> 32;
-            self.vecs.plan(g, b, &self.home, free as u32);
+            let certain = self.isa_bits & crate::features::isa::AVX != 0;
+            self.vecs.plan(g, b, &self.home, free as u32, certain);
         }
         let vecs = !self.vecs.of.is_empty();
         self.modes = b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::MODES);
@@ -1640,9 +1639,12 @@ where
                 next = at(nd).min(new(nl));
             }
             self.cur = i as u32;
-            self.vex = self.vecs.safe(i);
-            if self.vecs.clean(i) {
-                self.vec_end();
+            // Few fns have it, and only those are to pay for it.
+            if self.vecs.avx {
+                self.vex = self.vecs.safe(i);
+                if self.vecs.clean(i) {
+                    self.vec_end();
+                }
             }
             let step = if vecs { self.vecs.step(i) } else { None };
             if let Some(s) = step {
@@ -1729,7 +1731,7 @@ where
                 }
                 // Evaluated even if nobody uses it: that may fail.
                 op::ACONST | op::ACADDR => {
-                    let v = crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b));
+                    let v = crate::ceval::inst(g, ConstId::at(ins.a), res(g, b.ltres, ins.b));
                     if g.kinsts[v as usize].over {
                         self.jump_cold();
                     }
@@ -1746,7 +1748,8 @@ where
                 }
                 op::PICK => {
                     let k = b.insts[ri(ins.a)];
-                    let own = g.kinsts[crate::ceval::inst(g, k.a, res(g, b.ltres, k.b)) as usize].holds != 0;
+                    let own =
+                        g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, k.b)) as usize].holds != 0;
                     let (x, y) = (self.reg(b, ins.a, Self::A), self.reg(b, ins.b, Self::B));
                     let d = self.dst(b, i);
                     self.mov(d, if own { y } else { x });
@@ -1923,27 +1926,23 @@ where
                         continue;
                     }
                     let (d, d0) = self.base(b, x[0], Self::A);
-                    if ins.x & WHOLE != 0 && l.size == 32 && Self::VECS && !self.vecs.safe(i) {
+                    let whole = ins.x & WHOLE != 0;
+                    let (d0, so) = (d0 + x[1] as i32, so + x[3] as i32);
+                    if self.vecs.safe(i) && crate::vecs::copies_wide(whole, l) {
+                        for at in (0..l.size as i32).step_by(32) {
+                            self.vec_mem(false, 0, 32, s, so + at);
+                            self.vec_mem(true, 0, 32, d, d0 + at);
+                        }
+                    } else if whole && l.size == 32 && Self::VECS {
                         // Both are read first: they may overlap.
-                        let (d0, so) = (d0 + x[1] as i32, so + x[3] as i32);
                         self.vec_mem(false, 0, 16, s, so);
                         self.vec_mem(false, 1, 16, s, so + 16);
                         self.vec_mem(true, 0, 16, d, d0);
                         self.vec_mem(true, 1, 16, d, d0 + 16);
-                    } else if ins.x & WHOLE != 0 && l.size == 16 {
-                        self.copy16(d, d0 + x[1] as i32, s, so + x[3] as i32);
-                    } else if ins.x & WHOLE != 0 && l.size == 32 && self.vecs.safe(i) {
-                        self.vec_mem(false, 0, 32, s, so + x[3] as i32);
-                        self.vec_mem(true, 0, 32, d, d0 + x[1] as i32);
-                    } else if l.align() >= 32 && l.size % 32 == 0 && l.size <= WIDE_COPY && self.vecs.safe(i) {
-                        // Vectors of 32 bytes, which are read as such: after writes of 16 the processor waits long for
-                        // both halves.
-                        for at in (0..l.size as i32).step_by(32) {
-                            self.vec_mem(false, 0, 32, s, so + x[3] as i32 + at);
-                            self.vec_mem(true, 0, 32, d, d0 + x[1] as i32 + at);
-                        }
+                    } else if whole && l.size == 16 {
+                        self.copy16(d, d0, s, so);
                     } else {
-                        self.copy(d, d0 + x[1] as i32, s, so + x[3] as i32, l.size);
+                        self.copy(d, d0, s, so, l.size);
                     }
                 }
                 op::FILL => {
@@ -1951,7 +1950,7 @@ where
                     let v = b.extra[ins.a as usize + 2];
                     if rk(v) == TMP && b.insts[ri(v)].op == op::ACADDR && {
                         let k = b.insts[ri(v)];
-                        let o = crate::ceval::obj(g, crate::ceval::inst(g, k.a, res(g, b.ltres, k.b)));
+                        let o = crate::ceval::obj(g, crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, k.b)));
                         let o = g.ob(o as usize);
                         o.unset.first().is_some_and(|r| *r == (0, o.bytes.len() as u32))
                     } {

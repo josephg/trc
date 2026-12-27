@@ -810,7 +810,7 @@ fn linker_statics(g: &G, cgs: &[Wasm], o: &Order) -> Vec<(usize, End)> {
             let cells = g.cells.lock().unwrap();
             let c = cells.iter().find(|c| c.0 as usize == object).unwrap().1;
             fail(
-                g.consts[c as usize].tok - 1,
+                g.consts[c].tok - 1,
                 format!("undefined symbol `{}`: a wasm module cannot import a static", names[name]),
             )
         });

@@ -188,8 +188,8 @@ fn split_bound(bound: &str) -> Option<(&str, &str)> {
 /// The path of the constant or static in whose value `tok` is, unless it belongs to an impl or a trait, or `tok` is in
 /// a closure or fn within it.
 fn constant_around(g: &G, tok: u32) -> Option<String> {
-    let first = g.base.consts as usize;
-    let around = (first..g.consts.len())
+    let around = g
+        .own_consts()
         .map(|i| &g.consts[i])
         .filter(|c| c.tok != 0 && c.tok < tok)
         .max_by_key(|c| c.tok)?;

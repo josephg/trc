@@ -534,51 +534,7 @@ fn body_for(g: &'static G, ins: Instance, fx: &mut Option<Fx<'static>>) -> (&'st
         return (wide_body(g, ins.f, None, fx.get_or_insert_with(|| Fx::new(g))), false);
     }
     let b = if let Some(c) = closure {
-        g.clo_ir(c, fx).unwrap_or_else(|| {
-            let x = &g.clos[c as usize];
-            let who = crate::project::other_owner(g, x.own).unwrap_or(g);
-            let name = |f: u32| {
-                if f == NOWN {
-                    "-".to_string()
-                } else {
-                    g.name(g.fns[f as usize].name).to_string()
-                }
-            };
-            eprintln!(
-                "DIAG closure {c} (image has {}) of fn {} {} nth {} sibling {} konst {} up {}; g win {} mask \
-                {:#x} base.clos {}; owner win {} mask {:#x} loud {}/{}; the body is there: {}, opaques {}, np {}, \
-                body {} derived {}; owner old_ir fn {} clo {}; g old_ir fn {} clo {}",
-                c < g.base.clos,
-                x.own,
-                name(x.own),
-                x.nth,
-                x.sibling,
-                x.konst,
-                x.up,
-                g.win.no,
-                g.old.mask.load(std::sync::atomic::Ordering::Relaxed),
-                g.base.clos,
-                who.win.no,
-                who.old.mask.load(std::sync::atomic::Ordering::Relaxed),
-                g.loud,
-                who.loud,
-                g.body(x.own).is_some(),
-                g.fns[x.own as usize].opaques,
-                g.fns[x.own as usize].np,
-                g.fns[x.own as usize].body,
-                g.fns[x.own as usize].derived(),
-                who.old_ir(pre::FNIR, x.own).is_some(),
-                who.old_ir(pre::CLOIR, c).is_some(),
-                g.old_ir(pre::FNIR, x.own).is_some(),
-                g.old_ir(pre::CLOIR, c).is_some()
-            );
-            let l: Vec<_> = (0..g.clos.len() as u32)
-                .filter(|i| g.clos[*i as usize].own == x.own)
-                .map(|i| (i, g.clos[i as usize].nth, g.clos[i as usize].tok, g.clo_kept(i).is_some()))
-                .collect();
-            eprintln!("DIAG its tok {}; all closures of that fn (number, nth, tok, has IR): {l:?}", x.tok);
-            panic!("a closure that is called has IR")
-        })
+        g.clo_ir(c, fx).expect("a closure that is called has IR")
     } else if g.win.no == 0 && ins.f >= g.base.fns && ins.f < *g.dfn0 {
         g.body(ins.f).expect("the bodies of this crate have been read")
     } else {
@@ -715,7 +671,7 @@ pub fn wide_ir<'g>(g: &'g G, f: u32, thunk: bool, fx: &mut fx::Fx<'g>) -> &'stat
         .entry(if thunk { f | 1 << 31 } else { f })
         .or_default()
         .clone();
-    if let (None, Some(owner)) = (slot.now(), crate::project::other_owner(g, f)) {
+    if let (None, Some(owner)) = (slot.now(), crate::project::other_owner(g, f as usize)) {
         return image::at_home(|| fx::with_kept(owner, true, |fx| wide_ir(owner, f, thunk, fx)));
     }
     filled(
@@ -785,7 +741,7 @@ pub fn dep_body<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>) -> &'static ir::Kept 
         if let Some(k) = slot.now() {
             return k;
         }
-        if let Some(owner) = crate::project::other_owner(g, f) {
+        if let Some(owner) = crate::project::other_owner(g, f as usize) {
             // What is wrong in it is for that crate to tell.
             let read = guard(|| image::at_home(|| fx::with_kept(owner, true, |fx| dep_body(owner, f, fx))));
             return read.unwrap_or_else(|_| fail(0, ELSEWHERE));
@@ -821,7 +777,7 @@ impl G {
                 return (c, k);
             }
         }
-        if let Some(owner) = crate::project::other_owner(g, f) {
+        if let Some(owner) = crate::project::other_owner(g, f as usize) {
             return image::at_home(|| owner.wide_clo(f, n, &mut None));
         }
         // That of the image is not right for this program.
@@ -876,13 +832,19 @@ impl G {
         }
         let g: &'static G = unsafe { &*(self as *const G) };
         if x.own == NOWN && x.nth != NONE {
-            ceval::closure(self, x.nth as usize, c as usize);
+            ceval::closure(self, ConstId::at(x.nth), c as usize);
             return self.clo_kept(c);
         }
-        if x.own == NOWN {
-            fail(x.tok, "internal compiler error: a closure of a constant of the library is not in its image");
-        }
-        if let Some(owner) = crate::project::other_owner(g, x.own) {
+        // Whoever owns the fn has given its body, so also what is in it: that one may take from the image what a
+        // program with other options may not. Of second bodies only those of the library have closures in an image.
+        let owner = if x.own != NOWN {
+            crate::project::other_owner(g, x.own as usize)
+        } else if g.in_project() && g.win.no != 0 {
+            Some(crate::project::owner(0))
+        } else {
+            fail(x.tok, "internal compiler error: a closure of the library is neither in its image nor read again");
+        };
+        if let Some(owner) = owner {
             return image::at_home(|| owner.clo_ir(c, &mut None));
         }
         let fx = fx.get_or_insert_with(|| fx::Fx::new(g));
@@ -991,10 +953,10 @@ pub fn ask_own(g: &G, it: u32) {
         let c = g.kdefs.lock().unwrap().iter().find(|x| x.1 == it).map(|x| x.0);
         guard(|| {
             if let Some(c) = c {
-                if g.consts[c as usize].np == 0 {
-                    ceval::eval(g, c as usize);
+                if g.consts[c].np == 0 {
+                    ceval::eval(g, c);
                 } else {
-                    ceval::build(g, c as usize);
+                    ceval::build(g, c);
                 }
             }
         })

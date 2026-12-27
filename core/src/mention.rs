@@ -14,14 +14,14 @@ pub enum Item {
     Fn(u32, Ty),
     Drop(Ty),
     Table(Ty, Ty),
-    Const(u32, Ty),
+    Const(ConstId, Ty),
 }
 /// More of them than this no program has that ends.
 const MANY: usize = 1 << 16;
 
 /// Does the own crate have constants with parameters whose value may panic?
 pub fn strict(g: &G) -> bool {
-    (g.base.consts as usize..g.consts.len()).any(|c| {
+    g.own_consts().any(|c| {
         g.consts[c].np != 0 && g.consts[c].kind == 0 && !g.in_lib(g.consts[c].module) && may_fail(g, g.consts[c].tok)
     })
 }
@@ -48,7 +48,7 @@ pub fn items(g: &G, b: &Ir, dead: bool, out: &mut Vec<Item>) {
             op::NOP if i.x == DEADD && on => out.push(Item::Drop(ty(i.ty))),
             op::JMP | op::RET | op::RETG | op::TRAP => on = false,
             _ if !on => {}
-            op::ACONST | op::ACADDR => out.push(Item::Const(i.a, ty(i.b))),
+            op::ACONST | op::ACADDR => out.push(Item::Const(ConstId::at(i.a), ty(i.b))),
             op::FNADDR if i.a == 0 => match g.tys[ty(i.b) as usize] {
                 Tk::FnDef(f, a) => out.push(Item::Fn(f, a)),
                 Tk::Closure(c, a) => out.push(Item::Fn(CLOF | c, a)),
@@ -84,7 +84,7 @@ pub fn items(g: &G, b: &Ir, dead: bool, out: &mut Vec<Item>) {
 pub fn values(g: &G, b: &Ir) {
     for i in b.insts {
         if matches!(i.op, op::ACONST | op::ACADDR) {
-            crate::ceval::inst(g, i.a, res(g, b.ltres, i.b));
+            crate::ceval::inst(g, ConstId::at(i.a), res(g, b.ltres, i.b));
         }
     }
 }

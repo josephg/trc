@@ -102,9 +102,9 @@ impl Fx<'_> {
         (crate::outlive::refs_that_leave_out(self.g, f, kind == Plain::Method) == Some(held)).then_some(kind)
     }
     /// Constant `c` of an impl of a trait, where the trait has `tc`.
-    pub(super) fn check_const_fits(&mut self, c: u32, tc: u32) {
+    pub(super) fn check_const_fits(&mut self, c: ConstId, tc: ConstId) {
         if self.g.bck != 0 && !self.held_against(|m| m.constant_fits(c, tc)) {
-            incompatible("const", self.g.consts[c as usize].tok - 2);
+            incompatible("const", self.g.consts[c].tok - 2);
         }
     }
     fn held_against<R>(&mut self, f: impl FnOnce(&mut Maker) -> R) -> R {
@@ -186,8 +186,8 @@ impl Maker<'_, '_> {
         self.stricter(&x.s, &x.here, &known).map(Misfit::Stricter)
     }
     /// The same for constant `c` of an impl, where that of the trait is `tc`.
-    fn constant_fits(&mut self, c: u32, tc: u32) -> bool {
-        let (k, of) = (&self.g.consts[c as usize], &self.g.consts[tc as usize]);
+    fn constant_fits(&mut self, c: ConstId, tc: ConstId) -> bool {
+        let (k, of) = (&self.g.consts[c], &self.g.consts[tc]);
         if (self.about(k.ty) | self.about(of.ty)) & (LIVES | OPEN) == 0 {
             return true;
         }

@@ -876,7 +876,7 @@ impl Fx<'_> {
     /// The static `c` is named at `tk`.
     #[cold]
     #[inline(never)]
-    pub(super) fn tl_static(&mut self, c: usize, tk: u32, ty: Ty) {
+    pub(super) fn tl_static(&mut self, c: ConstId, tk: u32, ty: Ty) {
         let c = &self.g.consts[c];
         if c.kind == 0 {
             return;

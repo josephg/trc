@@ -54,7 +54,7 @@ const LONG: usize = 1 << 24;
 #[derive(Clone, Copy, Default)]
 pub struct Base {
     pub fns: u32,
-    pub consts: u32,
+    pub consts: ConstId,
     pub adts: u32,
     pub aliases: u32,
     pub traits: TraitId,
@@ -629,9 +629,9 @@ fn close(g: &G) {
             }
         }
     }
-    for i in 0..g.consts.len() {
+    for i in (0..g.consts.len()).map(ConstId::new) {
         let c = g.consts.at(i);
-        if c.np == 0 && (g.old.making || i < b.consts as usize && old(c.obj)) {
+        if c.np == 0 && (g.old.making || i < b.consts && old(c.obj)) {
             continue;
         }
         if (c.state != 0 || c.obj != 0) && (c.np != 0 || !c.scalar || c.kind != 0) {
@@ -641,8 +641,8 @@ fn close(g: &G) {
     // `const { .. }` and promoted operands come back only when the body around them is read again.
     let forgotten = |i: &Inst| {
         i.op == op::ACADDR
-            && (b.consts as usize..g.consts.len()).contains(&(i.a as usize))
-            && matches!(g.consts[i.a as usize].name, s::UNDERSCORE | s::REF)
+            && (b.consts.row()..g.consts.len()).contains(&(i.a as usize))
+            && matches!(g.consts[ConstId::at(i.a)].name, s::UNDERSCORE | s::REF)
     };
     g.cbodies.lock().unwrap().retain(|_, k| !k.insts.iter().any(forgotten));
     let gp = |t: Ty| {
@@ -819,7 +819,7 @@ fn no_holes(g: &G) {
     }
     let b = &*g.base;
     clear(&g.fns, b.fns);
-    clear(&g.consts, b.consts);
+    clear(&g.consts, b.consts.bits());
     clear(&g.adts, b.adts);
     clear(&g.aliases, b.aliases);
     clear(&g.traits, b.traits.bits());
@@ -1003,7 +1003,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
             .unwrap()
             .iter()
             .filter(|x| x.0 >= g.base.consts)
-            .copied()
+            .map(|x| (x.0.bits(), x.1))
             .collect();
         early.sort_unstable();
         let place = |p: &str| {
@@ -1074,7 +1074,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
                 .unwrap()
                 .iter()
                 .filter(|x| x.0 >= g.base.consts)
-                .copied()
+                .map(|x| (x.0.bits(), x.1))
                 .collect::<Vec<_>>()
                 .leak(),
             oimpls: opaque_impls(g).leak(),
@@ -2038,7 +2038,7 @@ impl Image {
         for m in row {
             let i = &m.info;
             exports.extend(i.exports);
-            g.firsts.lock().unwrap().extend(i.early);
+            g.firsts.lock().unwrap().extend(i.early.iter().map(|x| (ConstId::at(x.0), x.1)));
             g.mac.renamed.get_mut().extend(i.renamed);
             if !i.decls.is_empty() {
                 let o = g.old.get_mut();
@@ -2060,7 +2060,7 @@ impl Image {
                 );
             }
             if !i.kdefs.is_empty() {
-                g.kdefs.lock().unwrap().extend(i.kdefs);
+                g.kdefs.lock().unwrap().extend(i.kdefs.iter().map(|x| (ConstId::at(x.0), x.1)));
                 g.aliased.store(true, Relaxed);
             }
             g.crates.get_mut().push(i.krate.clone());

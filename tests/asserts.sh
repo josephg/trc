@@ -1,13 +1,13 @@
 #!/bin/bash
 # asserts.sh FILES.. : builds the compiler with its debug assertions, among them that no table is read outside of its bounds, and has it compile each
-# file with -j 2 and the options of its line `// flags: ..`. Whether the file is accepted does not matter here, only that no assertion fails and the compiler does not crash. Arithmetic wraps
-# on purpose in many places, so overflow is not checked. At most $JOBS at once. With --build it only builds, which takes more than 20 s of CPU time;
+# file with -j 2 and the options of its line `// flags: ..`. Whether the file is accepted does not matter here, only that no assertion fails and the compiler does not crash. That
+# no number overflows is checked too: what wraps on purpose says so. At most $JOBS at once. With --build it only builds, which takes more than 20 s of CPU time;
 # with $BUILT it does not, and fails if the source has changed since: run checks in a worktree that nobody edits.
 export RUSTC_BOOTSTRAP=1 # some of the tests need a feature
 cd "$(dirname "$0")/.."; T=$(mktemp -d); trap 'rm -rf $T' EXIT
 A=core/target/asserts/debug/derust
 if [ "$BUILT" ]; then [ -x $A ] && [ -z "$(find core/src core/build.rs core/Cargo.toml core/Cargo.lock -newer $A 2>&1)" ] || { echo "BUILD FAILED: $A is older than the source"; exit 1; }
-else (cd core && CARGO_PROFILE_DEV_OVERFLOW_CHECKS=false CARGO_TARGET_DIR=target/asserts cargo build 2>&1 | grep -E '^error' -A9 && exit 1; exit 0) || { echo "BUILD FAILED"; exit 1; }; fi
+else (cd core && CARGO_TARGET_DIR=target/asserts cargo build 2>&1 | grep -E '^error' -A9 && exit 1; exit 0) || { echo "BUILD FAILED"; exit 1; }; fi
 [ "$1" = --build ] && exit 0
 cp $A $T/derust; export T
 # Images of the library are made by this compiler, not taken from another one: making them is a test, too.
@@ -21,8 +21,8 @@ one() {
   rm -rf $n.*
 }
 export -f one
-# The places of all tokens of the library, once: they do not depend on the program.
-echo 'fn main() {}' > $T/lib.rs; for o in "" "$FLAGS"; do DERUST_PLACES=1 perl -e 'alarm 60; exec @ARGV' $T/derust $o $T/lib.rs -j 2 -o $T/lib.out > $T/lib.log 2>&1 || { echo "BAD places of the library: $(head -3 $T/lib.log | tr '\n' ' ')"; exit 1; }; done
+# The places of all tokens of the library, once: they do not depend on the program. Its images are made before: with the places that takes minutes.
+echo 'fn main() {}' > $T/lib.rs; for o in "" "$FLAGS"; do perl -e 'alarm 600; exec @ARGV' $T/derust $o $T/lib.rs -o $T/lib.out > $T/lib.log 2>&1; DERUST_PLACES=1 perl -e 'alarm 60; exec @ARGV' $T/derust $o $T/lib.rs -j 2 -o $T/lib.out > $T/lib.log 2>&1 || { echo "BAD places of the library: $(head -3 $T/lib.log | tr '\n' ' ')"; exit 1; }; done
 [ $# = 0 ] && { echo "the library is right, and there are no files"; exit 0; }
 printf '%s\0' "$@" | xargs -0 -n 1 -P ${JOBS:-4} bash -c 'one "$0"' > $T/all
 grep -v '^ok' $T/all; n=$(grep -c '^ok' $T/all); echo "no assertion failed: $n of $# ok"; [ $n = $# ]

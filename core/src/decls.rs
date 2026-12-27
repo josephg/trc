@@ -187,8 +187,8 @@ pub fn trait_bounds(g: &G, i: TraitId) {
         let f = g.fns.at(f as usize);
         (f.b0, f.nb) = (b0, nb as u16);
     }
-    for c in t.c0..t.c0 + t.nc {
-        let c = g.consts.at(c as usize);
+    for c in t.c0.run(t.nc) {
+        let c = g.consts.at(c);
         (c.b0, c.nb) = (b0, nb);
     }
     for a in t.t0..t.t0 + t.nt {
@@ -490,7 +490,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
         });
     }
     if full {
-        for i in g.base.consts as usize..g.consts.len() {
+        for i in g.own_consts() {
             fx.alone(|fx| {
                 let c = &g.consts[i];
                 if c.kind == 1 && c.ty != NONE {
@@ -792,7 +792,7 @@ pub fn own_adts(g: &G) -> &[Adt] {
 
 /// Its constants and statics.
 fn own_consts(g: &G) -> &[Konst] {
-    g.consts.slice(g.base.consts as usize, g.consts.len() - g.base.consts as usize)
+    g.consts.slice(g.base.consts, g.own_consts().len())
 }
 
 /// How far the headers of impls are. They are read behind the bounds of traits, but for a constant in such a bound: it
@@ -968,7 +968,7 @@ fn plain_owners(g: &'static G, fx: &mut Fx) {
                 (fx.p, fx.module) = (f.sig, f.module);
                 f.self_ty = fx.nz(f.self_ty);
             } else {
-                let c = g.consts.at(di(x));
+                let c = g.consts.at(ConstId::of(x));
                 (fx.p, fx.module) = (c.tok, c.module);
                 c.self_ty = fx.nz(c.self_ty);
             }
@@ -1186,8 +1186,8 @@ fn constants(g: &'static G, fx: &mut Fx, lib: bool, needs_std: bool, traits: boo
             .push(CompileError::new(0, "using `fn main` requires the standard library"));
     }
     for &(c, n) in g.exports.lock().unwrap().iter() {
-        if n == attr::ALLOCATOR && c & !attr::OWN >= g.base.consts {
-            let c = &g.consts[(c & !attr::OWN) as usize];
+        if n == attr::ALLOCATOR && ConstId::at(c & !attr::OWN) >= g.base.consts {
+            let c = &g.consts[ConstId::at(c & !attr::OWN)];
             let tr = g.galloc_fn(0).map_or(COPY, |x| x.0);
             if !g.holds(tr.into(), c.ty, 0) {
                 g.unmet(Written::at(c.tok + 1), tr, c.ty).raise();
@@ -1204,7 +1204,7 @@ fn constants(g: &'static G, fx: &mut Fx, lib: bool, needs_std: bool, traits: boo
         }
     }
     if traits {
-        for c in g.base.consts as usize..g.consts.len() {
+        for c in g.own_consts() {
             fx.alone(|fx| fx.check_const(c));
         }
     }

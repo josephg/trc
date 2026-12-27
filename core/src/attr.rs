@@ -1520,9 +1520,9 @@ fn number(g: &G, q: u32) {
 impl G {
     /// The constants `a`, which came first, and `b` are both `#[global_allocator]`.
     #[cold]
-    fn two_allocators(&self, a: u32, b: u32) -> ! {
-        let name = |c: u32| {
-            let root = self.crate_of(self.consts[c as usize].module);
+    fn two_allocators(&self, a: ConstId, b: ConstId) -> ! {
+        let name = |c: ConstId| {
+            let root = self.crate_of(self.consts[c].module);
             if root == *self.root {
                 None
             } else {
@@ -1536,7 +1536,7 @@ impl G {
             }
             (Some(x), Some(y)) => format!("the `#[global_allocator]` in {x} conflicts with global allocator in: {y}"),
         };
-        fail(self.consts[(if name(b).is_none() { b } else { a }) as usize].tok - 1, m)
+        fail(self.consts[if name(b).is_none() { b } else { a }].tok - 1, m)
     }
 }
 /// What to say of the attribute `n`, which we do not have: without its feature nobody has it.
@@ -2270,7 +2270,7 @@ impl G {
             .map(|x| x.0)
             .filter(|f| {
                 if f & OWN != 0 {
-                    f & !OWN < self.base.consts && self.consts[(f & !OWN) as usize].import == 0
+                    ConstId::at(f & !OWN) < self.base.consts && self.consts[ConstId::at(f & !OWN)].import == 0
                 } else {
                     *f < self.base.fns && self.fns[*f as usize].body != 0 && !self.in_core(self.fns[*f as usize].module)
                 }
@@ -2300,7 +2300,7 @@ impl G {
         let n = l.iter().find(|x| x.0 == f && x.1 != ALLOCATOR).unwrap().1;
         self.linked(
             if f & OWN != 0 {
-                self.consts[(f & !OWN) as usize].name
+                self.consts[ConstId::at(f & !OWN)].name
             } else {
                 self.fns[f as usize].name
             },
@@ -2357,7 +2357,7 @@ impl G {
                     lit == ALLOCATOR
                         || asked.contains(self.linked(
                             if f & OWN != 0 {
-                                self.consts[(f & !OWN) as usize].name
+                                self.consts[ConstId::at(f & !OWN)].name
                             } else {
                                 self.fns[f as usize].name
                             },
@@ -2371,7 +2371,7 @@ impl G {
     #[inline]
     fn import_of(&self, f: u32) -> u32 {
         let row = if f & OWN != 0 {
-            self.consts[(f & !OWN) as usize].import
+            self.consts[ConstId::at(f & !OWN)].import
         } else {
             self.fns[f as usize].import
         };
@@ -2386,13 +2386,17 @@ impl G {
     pub fn meant(&self, f: u32) -> Option<u32> {
         Some(self.import_of(f)).filter(|i| i & OWN != 0).map(|i| i & !OWN)
     }
+    /// The static of this program that static `c` is, which is only declared.
+    pub fn meant_static(&self, c: ConstId) -> Option<ConstId> {
+        self.meant(c.bits() | OWN).map(ConstId::at)
+    }
     /// Sets what `import_of` says. The rows are for all programs of a project, which may each define something else of
     /// that name.
     fn set_import(&self, f: u32, import: u32) {
         if self.win.no != 0 {
             self.connected.get_mut().insert(f, import);
         } else if f & OWN != 0 {
-            self.consts.at((f & !OWN) as usize).import = import;
+            self.consts.at(ConstId::at(f & !OWN)).import = import;
         } else {
             self.fns.at(f as usize).import = import;
         }
@@ -2436,7 +2440,7 @@ impl G {
     }
     /// The fns and statics of this crate that are only declared: only such may be connected.
     pub fn own_declared(&self) -> [Vec<u32>; 2] {
-        self.declared_from(self.base.fns, self.base.consts)
+        self.declared_from(self.base.fns, self.base.consts.bits())
     }
     /// Those of all crates of the library, for `project::settle`.
     pub fn all_declared(&self) -> [Vec<u32>; 2] {
@@ -2448,7 +2452,7 @@ impl G {
         [
             fns.filter(|f| self.fns[*f as usize].body == 0 && self.fns[*f as usize].home.is_own())
                 .collect(),
-            consts.filter(|c| self.consts[*c as usize].import != 0).collect(),
+            consts.filter(|c| self.consts[ConstId::at(*c)].import != 0).collect(),
         ]
     }
     /// Those of all crates; in a project a library connects only its own, as others are for a program to connect.
@@ -2526,7 +2530,7 @@ impl G {
                 .iter()
                 .copied()
                 .filter(|i| *i >= lib.1 as usize)
-                .any(|i| self.consts[i].import != 0);
+                .any(|i| self.consts[ConstId::new(i)].import != 0);
         let l = if plain { &self.old.named } else { &*l };
         let mut names = std::collections::HashMap::<&str, u32, Bh>::default();
         // While the library is made, that is the one that most programs get. The later one of them is made on the
@@ -2549,7 +2553,7 @@ impl G {
             .map(|n| self.crates.iter().find(|c| c.name == n).map(|c| c.root));
         let rank = |f: u32| {
             let (m, old) = if f & OWN != 0 {
-                (self.consts[(f & !OWN) as usize].module, f & !OWN < self.base.consts)
+                (self.consts[ConstId::at(f & !OWN)].module, ConstId::at(f & !OWN) < self.base.consts)
             } else {
                 (self.fns[f as usize].module, f < self.base.fns)
             };
@@ -2571,19 +2575,19 @@ impl G {
                 if lit == ALLOCATOR {
                     let old = self.galloc.swap(f & !OWN, Relaxed);
                     if old != 0 {
-                        self.two_allocators(old, f & !OWN);
+                        self.two_allocators(ConstId::at(old), ConstId::at(f & !OWN));
                     }
                     self.old.mask.fetch_or(crate::pre::GALLOC, Relaxed);
                     continue;
                 }
                 if f & OWN != 0 {
-                    let x = &self.consts[(f & !OWN) as usize];
+                    let x = &self.consts[ConstId::at(f & !OWN)];
                     if x.import != 0 {
                         if known {
                         } else if x.import & OWN != 0 {
                             lits.insert(f, lit | LINK);
                         } else if x.import != lit | LINK {
-                            self.consts.at((f & !OWN) as usize).import = lit | LINK;
+                            self.consts.at(ConstId::at(f & !OWN)).import = lit | LINK;
                         }
                         continue;
                     }
@@ -2644,7 +2648,7 @@ impl G {
         let (nf, nc) = if !crate::inside() || self.joined() {
             (self.fns.len(), self.consts.len())
         } else if self.old.making {
-            (self.base.fns as usize, self.base.consts as usize)
+            (self.base.fns as usize, self.base.consts.row())
         } else {
             return true;
         };
@@ -2720,7 +2724,7 @@ impl G {
             }
         }
         for i in consts.iter().copied().filter(|i| *i < nc && (!known || *i >= lib.1 as usize)) {
-            let x = &self.consts[i];
+            let x = &self.consts[ConstId::new(i)];
             if x.import == 0 {
                 continue;
             }
@@ -2738,7 +2742,7 @@ impl G {
             }
             let old = self.import_of(i as u32 | OWN);
             self.set_import(i as u32 | OWN, f);
-            if old != f && i < self.base.consts as usize {
+            if old != f && i < self.base.consts.row() {
                 self.old.mask.fetch_or(crate::pre::ALL, Relaxed);
             }
         }
@@ -3110,8 +3114,12 @@ pub fn head_of(g: &G, mut q: u32) -> u32 {
         match g.tok(q - 1).kind() {
             k::IDENT | k::KW | k::STR => q -= 1,
             k::RP => {
+                // `pub(crate)`, `impl(crate)`
                 let a = open_of(g, q - 1);
-                if g.tok(a - 1) != kw(s::PUB) {
+                let is_area = [s::CRATE, s::SUPER, s::SELF, s::IN]
+                    .iter()
+                    .any(|word| g.tok(a + 1) == kw(*word));
+                if g.tok(a - 1) != kw(s::PUB) && !(is_area && g.tok(a - 1) == kw(s::IMPL)) {
                     return q;
                 }
                 q = a - 1;

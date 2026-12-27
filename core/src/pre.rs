@@ -242,9 +242,9 @@ impl Reading {
     pub fn body(f: u32, kind: u32) -> Reading {
         Reading(READ.replace(((kind << 29 | f) + 1, [0; 3])))
     }
-    pub fn constant(g: &G, c: usize) -> Reading {
-        if g.old.making || c < g.base.consts as usize {
-            Reading::body(c as u32, CONST)
+    pub fn constant(g: &G, c: ConstId) -> Reading {
+        if g.old.making || c < g.base.consts {
+            Reading::body(c.bits(), CONST)
         } else {
             Reading::none()
         }
@@ -335,7 +335,7 @@ impl G {
             align: h.align,
             cst: h.flags & 1 != 0,
             var: h.flags & 2 != 0,
-            own: h.own,
+            own: (h.own != NONE).then(|| ConstId::at(h.own)),
             val: h.flags & 4 != 0,
         }));
         match unsafe { AtomicPtr::from_ptr(self.objs.spot(i) as *mut *mut Obj) }.compare_exchange(
@@ -415,13 +415,14 @@ impl G {
     }
     /// A constant in the body of a fn. The same one again has the same number, so that it has the same instances and
     /// values.
-    pub fn new_const(&self, c: Konst) -> u32 {
+    pub fn new_const(&self, c: Konst) -> ConstId {
         if READ.get().0 == 0 || c.np == 0 {
             return self.consts.extend(&[c]);
         }
         let k = next(CON);
         if let Some(i) = self.made(k).or_else(|| self.made_now(k)) {
-            let x = self.consts.at(i as usize);
+            let i = ConstId::at(i);
+            let x = self.consts.at(i);
             // Each of the ways to read a body has numbers of its own, and nobody reads one twice the same way, but
             // where the first time did not end.
             debug_assert!(x.state != 2, "a constant that others may use is written again");
@@ -430,7 +431,7 @@ impl G {
         }
         let i = self.consts.extend(&[c]);
         if self.old.making {
-            self.old.made.lock().unwrap().insert(k, i);
+            self.old.made.lock().unwrap().insert(k, i.bits());
         }
         i
     }
@@ -772,7 +773,7 @@ impl G {
             heads.push(Head {
                 align: o.align,
                 flags: o.cst as u32 | (o.var as u32) << 1 | (o.val as u32) << 2,
-                own: o.own,
+                own: o.own.map_or(NONE, ConstId::bits),
                 code: codes.get(&(i as u32)).copied().unwrap_or(CodeRef::NONE),
                 bytes: (by.len() as u32, o.bytes.len() as u32),
                 relocs: (re.len() as u32, o.relocs.len() as u32),
@@ -1083,9 +1084,9 @@ pub fn make<C: crate::cg::Gen + 'static>(
         };
         fns.extend((0..nf).map(|i| one(kept(i), i)));
         clos.extend((0..nc).map(|i| one(kept(nf + i), nf + i)));
-        consts.extend((from[3] as usize..g.consts.len()).map(|c| {
+        consts.extend((from[3] as usize..g.consts.len()).map(|c| ConstId::at(c as u32)).map(|c| {
             if g.consts[c].state == 2 && g.consts[c].np != 0 {
-                one(g.kbodies.raw_get(c as u32), usize::MAX)
+                one(g.kbodies.raw_get(c), usize::MAX)
             } else {
                 0
             }

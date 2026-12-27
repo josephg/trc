@@ -300,7 +300,7 @@ fn inherit(g: &'static G, l: &[(usize, usize)]) {
                 let f = &g.fns[(t.f0 + k) as usize];
                 (f.name, f.body != 0)
             } else if k < t.nf + t.nc {
-                let c = &g.consts[(t.c0 + k - t.nf) as usize];
+                let c = &g.consts[t.c0.nth(k - t.nf)];
                 (c.name, has_init(g, c.tok))
             } else {
                 let n = g.atys[(t.t0 + k - t.nf - t.nc) as usize].name;
@@ -321,7 +321,7 @@ fn inherit(g: &'static G, l: &[(usize, usize)]) {
                     if k < t.nf {
                         g.fns[di(v)].sig
                     } else if k < t.nf + t.nc {
-                        g.consts[di(v)].tok
+                        g.consts[ConstId::of(v)].tok
                     } else {
                         im.tok
                     },
@@ -360,7 +360,7 @@ pub fn cands(g: &'static G, fx: &mut Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, 
                 ((f.self_ty, f.igt), f.sig)
             }
             d::CONST => {
-                let c = &g.consts[di(x)];
+                let c = &g.consts[ConstId::of(x)];
                 ((c.self_ty, c.igt), c.tok)
             }
             _ => ((owner, 0), 1),
@@ -371,7 +371,7 @@ pub fn cands(g: &'static G, fx: &mut Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, 
             let o = of(def);
             if fx.overlap_sized(o.0, ty) {
                 if [def, x].iter().any(|x| {
-                    dk(*x) == d::FN && g.fns[di(*x)].nib != 0 || dk(*x) == d::CONST && g.consts[di(*x)].nb != 0
+                    dk(*x) == d::FN && g.fns[di(*x)].nib != 0 || dk(*x) == d::CONST && g.consts[ConstId::of(*x)].nb != 0
                 }) {
                     twins.push((def, x, n));
                     if next == 0 {
@@ -488,7 +488,7 @@ pub fn twins(g: &'static G, fx: &mut Fx, l: &[(Def, Def, u32)]) {
             let f = &g.fns[di(x)];
             (f.self_ty, f.np as u32, f.b0, f.nib as u32, f.sig)
         } else {
-            let c = &g.consts[di(x)];
+            let c = &g.consts[ConstId::of(x)];
             (c.self_ty, c.np, c.b0, c.nb, c.tok)
         };
         TImpl { args, np, b0, nb, tok, rlx: u64::MAX, ..Default::default() }

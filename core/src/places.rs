@@ -370,7 +370,7 @@ pub fn caller(g: &G, q: u32) -> u32 {
         relocs: vec![(0, file, 0)],
         align: g.pw,
         cst: false,
-        own: NONE,
+        own: None,
         var: false,
         val: false,
     });
@@ -415,7 +415,7 @@ fn text(g: &G, bytes: Vec<u8>) -> u32 {
         relocs: vec![],
         align: 1,
         cst: false,
-        own: NONE,
+        own: None,
         var: false,
         val: false,
     })
@@ -502,7 +502,7 @@ pub fn record(g: &G, b: &Ir, i: usize, zero: bool) -> Option<u32> {
             relocs: rel,
             align: g.pw,
             cst: false,
-            own: NONE,
+            own: None,
             var: false,
             val: false,
         })

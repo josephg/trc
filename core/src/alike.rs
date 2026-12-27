@@ -26,7 +26,7 @@ fn members(g: &G) -> &Members {
         let fns = g.all(&g.fns).filter(|i| of_type(g.fns[*i].self_ty, g.fns[*i].home));
         let consts = g.all(&g.consts).filter(|i| of_type(g.consts[*i].self_ty, g.consts[*i].home));
         let mut all: Members = fns.map(|i| (g.fns[i].name, mkdef(d::FN, i as u32))).collect();
-        all.extend(consts.map(|i| (g.consts[i].name, mkdef(d::CONST, i as u32))));
+        all.extend(consts.map(|i| (g.consts[i].name, i.def())));
         all.sort_by_key(|x| (g.name(x.0), x.1));
         all
     })
@@ -100,7 +100,7 @@ impl Fx<'_> {
         let g = self.g;
         let (home, of) = match dk(def) {
             d::FN => (g.fns[di(def)].home, g.fns[di(def)].self_ty),
-            _ => (g.consts[di(def)].home, g.consts[di(def)].self_ty),
+            _ => (g.consts[ConstId::of(def)].home, g.consts[ConstId::of(def)].self_ty),
         };
         // `members` has none of an impl of a trait.
         guard(|| match home.as_trait() {
@@ -172,7 +172,7 @@ impl Fx<'_> {
         // What two traits have is not proposed, unless the type itself has it.
         let is_own = |def: Def| match dk(def) {
             d::FN => g.fns[di(def)].home.is_own(),
-            _ => g.consts[di(def)].home.is_own(),
+            _ => g.consts[ConstId::of(def)].home.is_own(),
         };
         let own: Vec<u32> = found.iter().filter(|x| is_own(x.1)).map(|x| x.0).collect();
         let all: Vec<u32> = found.iter().map(|x| x.0).collect();

@@ -139,10 +139,10 @@ impl G {
 pub struct Left {
     krate: image::Crate,
     exports: Vec<(u32, u32)>,
-    firsts: Vec<(u32, u32)>,
+    firsts: Vec<(ConstId, u32)>,
     ctors: Vec<(Def, u32)>,
     oimpls: Vec<u32>,
-    kdefs: Vec<(u32, u32)>,
+    kdefs: Vec<(ConstId, u32)>,
     binders: Vec<(Bound, u32)>,
     pub log: (&'static [(u32, u32)], &'static [(u32, u32)]),
     pub made: Vec<(u32, u32, u32)>,
@@ -181,11 +181,11 @@ pub fn owner(no: u16) -> &'static G {
 }
 /// The crate that has row `i` of a table of items, if that is not `g`. Bodies are read and constants built as that one:
 /// what is made for them, such as the constants within, gets rows of the crate that reads, and all programs share it.
-pub fn other_owner(g: &G, i: u32) -> Option<&'static G> {
+pub fn other_owner(g: &G, i: impl Key) -> Option<&'static G> {
     if g.win.no == 0 {
         return None;
     }
-    let no = shared::crate_of_row(i);
+    let no = shared::crate_of_row(i.row() as u32);
     (no != g.win.no).then(|| owner(no))
 }
 /// An empty crate that stands on the library: all others begin with what it has.
@@ -351,7 +351,7 @@ pub fn finish(g: &'static G, id: u64) {
     let l = Left {
         krate: g.crates.last().unwrap().clone(),
         exports: g.exports.lock().unwrap().iter().filter(|x| of(x.0)).copied().collect(),
-        firsts: g.firsts.lock().unwrap().iter().filter(|x| own(x.0)).copied().collect(),
+        firsts: g.firsts.lock().unwrap().iter().filter(|x| own(x.0.bits())).copied().collect(),
         ctors: g
             .ctors
             .lock()
@@ -361,7 +361,7 @@ pub fn finish(g: &'static G, id: u64) {
             .map(|(a, b)| (*a, *b))
             .collect(),
         oimpls: g.oimpls.lock().unwrap().iter().filter(|x| own(**x)).copied().collect(),
-        kdefs: g.kdefs.lock().unwrap().iter().filter(|x| own(x.0)).copied().collect(),
+        kdefs: g.kdefs.lock().unwrap().iter().filter(|x| own(x.0.bits())).copied().collect(),
         binders: g.binders.lock().unwrap().iter().filter(|x| g.mine(x.1)).copied().collect(),
         log: g.mac.logs.last().copied().unwrap(),
         made: g.mac.made.clone(),

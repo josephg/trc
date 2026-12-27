@@ -486,7 +486,7 @@ impl Objects {
         .into_iter()
         .filter(|f| {
             if f & crate::attr::OWN != 0 {
-                g.consts[(f & !crate::attr::OWN) as usize].import == 0
+                g.consts[ConstId::at(f & !crate::attr::OWN)].import == 0
             } else {
                 g.fns[*f as usize].body != 0
             }

@@ -290,7 +290,7 @@ impl Fx<'_> {
         let g = self.g;
         let kind = match Shape::of(g, def) {
             Some(shape) => shape.name_of_kind(),
-            None if dk(def) == d::CONST && g.consts[di(def)].kind != 0 => "static",
+            None if dk(def) == d::CONST && g.consts[ConstId::of(def)].kind != 0 => "static",
             None => "constant",
         };
         let msg = format!("{} cannot shadow {kind}s", bindings(g, at));

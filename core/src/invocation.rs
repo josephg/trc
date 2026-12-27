@@ -50,8 +50,14 @@ pub fn call_around(g: &G, tok: u32) -> u32 {
     tok
 }
 
+/// Is `at` in the definition of the macro that is called at `call`?
+pub fn is_written_in(g: &G, at: u32, call: u32) -> bool {
+    let name = definition_around(g, at).map(|definition| g.tok_text(g.tok(definition + 2)).to_string());
+    name.is_some() && name == name_of_call(g, call)
+}
+
 /// The name before the `!` of the call at `call`.
-fn name_of_call(g: &G, call: u32) -> Option<String> {
+pub fn name_of_call(g: &G, call: u32) -> Option<String> {
     let mut q = call;
     while g.tok(q + 1) == k::PATH {
         q += 2;

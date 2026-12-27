@@ -106,7 +106,7 @@ pub fn constant(g: &G, b: &Ir, r: Ref) -> Option<i64> {
     if k.op != op::ACONST {
         return None;
     }
-    Some(g.kinsts[crate::ceval::inst(g, k.a, res(g, b.ltres, k.b)) as usize].val)
+    Some(g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, k.b)) as usize].val)
 }
 /// The bytes of the constant at address `r`.
 pub fn bytes<'a>(g: &'a G, b: &Ir, r: Ref, i: usize) -> Option<&'a [u8]> {
@@ -129,7 +129,7 @@ pub fn bytes<'a>(g: &'a G, b: &Ir, r: Ref, i: usize) -> Option<&'a [u8]> {
         TMP if b.insts[ri(r)].op == op::PICK => return bytes(g, b, b.insts[ri(r)].a, i),
         TMP if b.insts[ri(r)].op == op::ACADDR => {
             let k = b.insts[ri(r)];
-            crate::ceval::obj(g, crate::ceval::inst(g, k.a, res(g, b.ltres, k.b)))
+            crate::ceval::obj(g, crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, k.b)))
         }
         _ => return None,
     };
@@ -716,7 +716,7 @@ impl Cg<Arm64> {
                         relocs: vec![],
                         align: 16,
                         cst: true,
-                        own: NONE,
+                        own: None,
                         var: false,
                         val: false,
                     });

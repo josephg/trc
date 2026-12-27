@@ -352,7 +352,7 @@ pub struct Known {
     /// See `calm.rs`: per type, and per fn.
     pub about: std::cell::RefCell<crate::util::Pages<u32>>,
     pub calm: HashMap<u32, bool>,
-    pub consts: HashMap<u32, Option<Rc<Sig>>>,
+    pub consts: HashMap<ConstId, Option<Rc<Sig>>>,
     /// Per fn: 1 if `Fx::asks_little`, 2 if not.
     pub little: crate::util::Pages<u8>,
     /// Per fn: `Maker::asks_ever`.

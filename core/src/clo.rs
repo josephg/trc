@@ -687,7 +687,7 @@ impl Fx<'_> {
             let e = self.call_end(f as usize, base, ND, self.ltl.len() as u32, NONE);
             return self.ret_(e);
         }
-        let e = self.const_place(own as usize);
+        let e = self.const_place(ConstId::at(own));
         let Some((_, f)) = g.galloc_fn(k) else {
             self.err("the library has no `GlobalAlloc`")
         };
@@ -2496,7 +2496,7 @@ impl Fx<'_> {
             own: NOWN,
             up: NONE,
             asy: coro && self.coro.asy,
-            nth: 0,
+            nth: NONE,
             sibling: 0,
             lends: 0,
         });

@@ -1315,7 +1315,7 @@ impl Inl {
             ob
         } else {
             let i = self.s.ins[ri(a)];
-            let v = crate::ceval::inst(g, i.a, i.b);
+            let v = crate::ceval::inst(g, ConstId::at(i.a), i.b);
             if g.kinsts[v as usize].holds != 0 {
                 return None;
             }
@@ -2065,7 +2065,7 @@ impl Inl {
                 }
                 op::ACONST => {
                     let t = rt(i.b);
-                    let v = crate::ceval::inst(g, i.a, t);
+                    let v = crate::ceval::inst(g, ConstId::at(i.a), t);
                     let v = &g.kinsts[v as usize];
                     if v.over {
                         self.put(op::TRAP, 0, 0, 0, 0);
@@ -2077,7 +2077,7 @@ impl Inl {
                 }
                 op::ACADDR | op::FNADDR => {
                     let t = rt(i.b);
-                    if i.op == op::ACADDR && g.kinsts[crate::ceval::inst(g, i.a, t) as usize].over {
+                    if i.op == op::ACADDR && g.kinsts[crate::ceval::inst(g, ConstId::at(i.a), t) as usize].over {
                         self.put(op::TRAP, 0, 0, 0, 0);
                         self.s.dead = true;
                         continue;
@@ -2277,7 +2277,7 @@ impl Inl {
                 }
                 op::PICK => {
                     let k = b.insts[ri(i.a)];
-                    let own = g.kinsts[crate::ceval::inst(g, k.a, rt(k.b)) as usize].holds != 0;
+                    let own = g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), rt(k.b)) as usize].holds != 0;
                     self.at(b, &w, if own { i.b } else { i.a })
                 }
                 op::ISVAR | op::DISC | op::SETVAR => {

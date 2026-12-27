@@ -662,7 +662,7 @@ impl Cg<X64> {
                 }
                 self.e(off as u32 as u64, 4);
             }
-            16 => self.rm(0, if store { 0x110f } else { 0x100f }, v, n, off),
+            16 => self.xm(0, if store { 0x110f } else { 0x100f }, v, n, off),
             4 | 8 => self.mem(store, size.trailing_zeros() as u8, 32 + v, n, off),
             _ => {
                 if store {
@@ -771,7 +771,7 @@ impl Cg<X64> {
             relocs: vec![],
             align: 16,
             cst: true,
-            own: NONE,
+            own: None,
             var: false,
             val: false,
         });
@@ -930,7 +930,7 @@ impl Cg<X64> {
                     }
                     Step::High(v, p) => {
                         let a = at[p.0 as usize];
-                        self.rm(0, 0x160f, v, a.0, a.1 + p.1 as i32);
+                        self.xm(0, 0x160f, v, a.0, a.1 + p.1 as i32);
                     }
                     Step::Op(p, op, r, m) => self.vv0(p, op, r, m),
                     Step::Num(p, op, r, m, n) => {
@@ -944,7 +944,7 @@ impl Cg<X64> {
                             relocs: vec![],
                             align: 16,
                             cst: true,
-                            own: NONE,
+                            own: None,
                             var: false,
                             val: false,
                         });

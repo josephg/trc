@@ -1243,27 +1243,24 @@ pub fn link(g: &G, fx: &mut Fx) {
             x.of = Giver::Fn(f).into();
         }
     };
-    let addk = |c: u32, it: u32| {
+    let addk = |c: ConstId, it: u32| {
         let mut l = g.kdefs.lock().unwrap();
         if !l.contains(&(c, it)) {
             l.push((c, it));
         }
     };
-    let (fns, ks, last) = (g.base.fns..g.fns.len() as u32, g.base.consts..g.consts.len() as u32, g.atys.len() as u32);
+    let (fns, ks, last) = (g.base.fns..g.fns.len() as u32, g.own_consts(), g.atys.len() as u32);
     let at = g.definers.lock().unwrap().clone();
     for q in at {
         let end = q - 1 + g.tok(q - 1).payload();
         let (f, c) = match crate::attr::fn_behind(g, q) {
             Some(s) => (fns.clone().find(|f| g.fns[*f as usize].sig == s), None),
-            None => (
-                None,
-                crate::attr::const_behind(g, q).and_then(|s| ks.clone().find(|c| g.consts[*c as usize].tok == s)),
-            ),
+            None => (None, crate::attr::const_behind(g, q).and_then(|s| ks.clone().find(|c| g.consts[*c].tok == s))),
         };
         // What waited for a macro was read twice, at two places.
         let m = match (f, c) {
             (Some(f), _) => g.fns[f as usize].module,
-            (_, Some(c)) => g.consts[c as usize].module,
+            (_, Some(c)) => g.consts[c].module,
             _ => continue,
         };
         fx.reset();
@@ -1373,7 +1370,7 @@ pub fn link(g: &G, fx: &mut Fx) {
                 continue;
             }
             for c in ks.clone() {
-                let mut q = g.consts[c as usize].tok;
+                let mut q = g.consts[c].tok;
                 if q > x.tok || q == 0 {
                     continue;
                 }
@@ -1399,9 +1396,9 @@ pub fn link(g: &G, fx: &mut Fx) {
                 continue;
             }
             if i >= t.nf {
-                let (c, mut l) = (di(y) as u32, vec![]);
+                let (c, mut l) = (ConstId::of(y), vec![]);
                 if c >= g.base.consts {
-                    g.opaques_in(crate::ceval::type_of(g, c as usize), 0, &mut |o| o == it, &mut l);
+                    g.opaques_in(crate::ceval::type_of(g, c), 0, &mut |o| o == it, &mut l);
                     if !l.is_empty() {
                         addk(c, it);
                         some = true;
@@ -1546,7 +1543,7 @@ impl G {
     }
     /// The opaque types that const `c` defines.
     #[cold]
-    pub fn const_defs(&self, c: u32) -> Vec<u32> {
+    pub fn const_defs(&self, c: ConstId) -> Vec<u32> {
         self.kdefs.lock().unwrap().iter().filter(|x| x.0 == c).map(|x| x.1).collect()
     }
     /// Is what opaque type `it` is told by a constant, and stays when a library is written? A number is not evaluated
