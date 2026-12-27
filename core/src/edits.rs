@@ -47,7 +47,7 @@ fn is_plain(g: &G, n: FnId) -> bool {
     f.body != 0
         && !(f.konst && was_run(g, n))
         && !f.inner
-        && f.opaques == 0
+        && f.opaques.is_none()
         && !f.asyn
         && f.intr == 0
         && !f.derived()
@@ -298,8 +298,7 @@ pub fn forget(g: &'static G, edit: &Edit) {
     }
     // The closures in them have code of their own.
     let of: HashSet<FnId> = edit.fns.iter().chain(&edit.moved).copied().collect();
-    let closures =
-        (g.base.clos..g.clos.len() as u32).filter(|c| g.clos[*c as usize].own.get().is_some_and(|f| of.contains(&f)));
+    let closures = g.own_clos().filter(|c| g.clos[*c].own.get().is_some_and(|f| of.contains(&f)));
     let changed: Vec<CallableBits> = of
         .iter()
         .map(|f| (*f).into())
@@ -309,7 +308,7 @@ pub fn forget(g: &'static G, edit: &Edit) {
         let stale = code.taken.with(changed.iter().copied());
         for i in g.base.insts..g.insts.len() as u32 {
             if stale.contains(&g.insts[i as usize].f) {
-                code.made.set(i as usize, crate::shared::Made { state: 0, first: 0, n: 0 });
+                code.made.forget(i);
             }
         }
         code.done.iter().for_each(|d| d.forget(&stale));

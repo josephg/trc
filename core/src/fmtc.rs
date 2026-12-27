@@ -566,14 +566,14 @@ impl Fx<'_> {
         (self.nostruct, self.fmtm) = (ns, old);
         self.p += 1;
         if self.dead {
-            let ty = self.g.adts[self.lang(La::ARGUMENTS) as usize].ty;
+            let ty = self.g.adts[self.lang_adt(La::ARGUMENTS)].ty;
             let v = self.poison(ty);
             return E::new(ty, v);
         }
         match self.template(&out, &args, &lits) {
             Ok(e) => e,
             Err(text) => {
-                let d = self.memlocal(self.g.adts[self.lang(La::ARGUMENTS) as usize].ty);
+                let d = self.memlocal(self.g.adts[self.lang_adt(La::ARGUMENTS)].ty);
                 self.fmt_text(d, text)
             }
         }
@@ -812,7 +812,7 @@ impl Fx<'_> {
                 }
             }
         }
-        let ty = g.adts[self.lang(La::ARGUMENTS) as usize].ty;
+        let ty = g.adts[self.lang_adt(La::ARGUMENTS)].ty;
         if code.is_empty() {
             return Err(text);
         }
@@ -853,7 +853,7 @@ impl Fx<'_> {
         self.last_text = (d.p, o);
         self.store(t::USIZE, d.p, 0, mk(OBJ, o));
         self.store(t::USIZE, d.p, self.g.pw, n);
-        E::new(self.g.adts[self.lang(La::ARGUMENTS) as usize].ty, L(d.p, 0))
+        E::new(self.g.adts[self.lang_adt(La::ARGUMENTS)].ty, L(d.p, 0))
     }
     /// What the argument read last, which began at `q` and is of type `ty`, is for the trail: a place or a value,
     /// unless that is there for ever.
@@ -927,7 +927,7 @@ impl Fx<'_> {
     /// The array of `rt::Argument`.
     fn fmt_slots(&mut self, slots: &[(usize, u8)], args: &[(Ty, Ref)]) -> Ref {
         let g = self.g;
-        let ty = g.adts[self.lang(La::ARGUMENT) as usize].ty;
+        let ty = g.adts[self.lang_adt(La::ARGUMENT)].ty;
         let d = self.memlocal(self.g.intern(Tk::Array(ty, Len::of(slots.len() as u32))));
         for (i, &(a, kind)) in slots.iter().enumerate() {
             let off = d.off + i as u32 * 2 * g.pw;
@@ -957,7 +957,7 @@ impl Fx<'_> {
     pub(super) fn debug(&mut self, ad: &Adt, ty: Ty, a: (Ref, u32), am: Ref, f: E) {
         let g = self.g;
         let f = self.rv(f);
-        let ft = g.adts[self.lang(La::FORMATTER) as usize].ty;
+        let ft = g.adts[self.lang_adt(La::FORMATTER)].ty;
         let list = if ad.is_enum() {
             (ad.variants..ad.variants + ad.nvariants)
                 .map(|v| {
@@ -983,7 +983,7 @@ impl Fx<'_> {
             }
             // `Name` or `Name field1 field2`.
             let mut text = g.name(name).as_bytes().to_vec();
-            if kind == 0 {
+            if kind == Form::Named {
                 for x in g.fields.slice(f0 as usize, nf as usize) {
                     text.push(b' ');
                     text.extend(g.name(x.name).as_bytes());

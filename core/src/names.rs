@@ -90,18 +90,15 @@ impl G {
             }
             Tk::FnDef(f, l) => self.fn_path(f.into(), &self.tuple_of(l)),
             Tk::Closure(c, l) => {
-                let x = &self.clos[c as usize];
+                let x = &self.clos[c];
                 // That of the future of an `async` closure ends in `{{call_once}}` in rustc if the closure was used up
                 // by the call: it is the same type here.
-                let (mut p, mut u) = (
-                    x.own
-                        .get()
-                        .map_or(String::new(), |own| self.fn_path(own.into(), &self.tuple_of(l))),
-                    c,
-                );
-                while u != NONE {
+                let own = x.own.get();
+                let mut p = own.map_or(String::new(), |own| self.fn_path(own.into(), &self.tuple_of(l)));
+                let mut around = Some(c);
+                while let Some(c) = around {
                     p.push_str("::{{closure}}");
-                    u = self.clos[u as usize].up;
+                    around = self.clos[c].up.get();
                 }
                 p
             }
@@ -151,7 +148,7 @@ impl G {
                                 })
                                 .chain(a.iter().map(|t| self.long(*t, &own)))
                                 .chain(items.iter().zip(v).map(|(i, t)| {
-                                    format!("{} = {}", self.name(self.atys[*i as usize].name), self.long(*t, &own))
+                                    format!("{} = {}", self.name(self.atys[*i].name), self.long(*t, &own))
                                 }))
                                 .collect();
                             if l.is_empty() {
@@ -197,8 +194,8 @@ impl G {
         }
         0..n
     }
-    fn adt_path(&self, a: u32, l: &[Ty], life: &Life) -> String {
-        let x = &self.adts[a as usize];
+    fn adt_path(&self, a: AdtId, l: &[Ty], life: &Life) -> String {
+        let x = &self.adts[a];
         let l = &l[..l.len() - self.by_default(a, l)];
         let l: Vec<String> = self
             .lifes_of(x.lt)
@@ -216,8 +213,8 @@ impl G {
             }
     }
     /// How many of the last arguments `l` of type `a` are what its parameters have by default: those do not show.
-    pub fn by_default(&self, a: u32, l: &[Ty]) -> usize {
-        let x = &self.adts[a as usize];
+    pub fn by_default(&self, a: AdtId, l: &[Ty]) -> usize {
+        let x = &self.adts[a];
         if l.is_empty() || !(x.gt & !GC..self.skip_angles(x.gt & !GC)).any(|q| self.tok(q) == k::EQ) {
             return 0;
         }
@@ -359,7 +356,7 @@ impl G {
             };
         }
         if !x.home.is_own() {
-            let i = &self.timpls[x.home.expect_impl() as usize];
+            let i = &self.timpls[x.home.expect_impl()];
             let t = &self.traits[i.tr];
             return format!("<{} as {}>::{n}{}", of(x.self_ty), self.item_path(t.module, t.tok, t.name), show(b));
         }

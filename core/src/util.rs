@@ -768,8 +768,10 @@ impl<T: Copy, K: Key> VArr<T, K> {
         unsafe { std::slice::from_raw_parts(self.ptr.add(s), n) }
     }
     pub fn set_len(&self, n: usize) {
-        assert!(n <= self.cap);
-        self.count().store(n, Release)
+        self.count().store(n, Release);
+        if n > self.cap {
+            full();
+        }
     }
     /// `set` for values that other threads look for without a lock: they see (with `read`) the whole value, and all
     /// that was written before it.

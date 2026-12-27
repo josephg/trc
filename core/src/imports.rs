@@ -175,7 +175,7 @@ fn member(g: &G, x: Def, sym: u32, ns: usize, strict: bool, from: u32) -> Seen {
     // Variants are as visible as their enum.
     match g.member(x, sym, ns, from) {
         r if dk(r) == d::VARIANT && ns == 1 && g.no_value(r, from) => (Def::NONE, 0),
-        r if dk(r) == d::VARIANT => (r, g.adts[g.variants[di(r)].adt as usize].vis),
+        r if dk(r) == d::VARIANT => (r, g.adts[g.variants[di(r)].adt].vis),
         r => (r, 0),
     }
 }
@@ -223,7 +223,7 @@ pub fn path(g: &G, m: u32, i: u32, strict: bool) -> Def {
 }
 /// Alias to a nominal type used as a path prefix; only simple path aliases can be prefixes.
 fn alias_target(g: &G, a: Def) -> Def {
-    let al = g.aliases[di(a)];
+    let al = g.aliases[AliasId::of(a)];
     let (mut p, mut cur) = (al.tok, Def::NONE);
     for hop in 0.. {
         let t = g.tok(p);
@@ -1049,8 +1049,8 @@ fn item_tok(g: &G, x: Def, m: u32) -> u32 {
     let (q, of) = match dk(x) {
         d::MOD => (g.modules[i].tok, g.modules[i].parent),
         d::TYPE => g.adt(i as Ty).map_or((0, 0), |a| (a.tok - 1, a.module)),
-        d::CTOR => (g.adts[i].tok - 1, g.adts[i].module),
-        d::ALIAS => (g.aliases[i].tok, g.aliases[i].module),
+        d::CTOR => (g.adts[AdtId::of(x)].tok - 1, g.adts[AdtId::of(x)].module),
+        d::ALIAS => (g.aliases[AliasId::of(x)].tok, g.aliases[AliasId::of(x)].module),
         d::FN => (g.fns[FnId::new(i)].sig - 1, g.fns[FnId::new(i)].module),
         d::CONST => (g.consts[ConstId::new(i)].tok - 1, g.consts[ConstId::new(i)].module),
         d::TRAIT => (g.traits[TraitId::new(i)].tok, g.traits[TraitId::new(i)].module),

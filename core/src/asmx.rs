@@ -991,7 +991,7 @@ impl Fx<'_> {
         }
         let mut x = ty;
         if let Tk::App(a, l, _) = g.tys[(x & BASE) as usize] {
-            if mods(x) == 0 && a == g.lang[La::MAYBE_UNINIT as usize] {
+            if mods(x) == 0 && g.is_lang(a, La::MAYBE_UNINIT) {
                 x = g.tylist[l as usize];
             }
         }

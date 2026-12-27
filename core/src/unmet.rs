@@ -157,10 +157,10 @@ impl G {
             Tk::Array(part, _) | Tk::Slice(part) => vec![part],
             // What is derived asks it of the arguments.
             Tk::App(a, from, n) if tr <= CLONE => {
-                let derives = self.adts[a as usize].derive >> tr.bits() & 1 != 0;
+                let derives = self.adts[a].derive >> tr.bits() & 1 != 0;
                 let args = list(from, n);
                 // Where the fields have the trait anyway, only what is derived is to blame.
-                let adt = &self.adts[a as usize];
+                let adt = &self.adts[a];
                 let fields = self.fields.slice(adt.f0 as usize, adt.nf as usize);
                 let needed = fields
                     .iter()
@@ -177,7 +177,7 @@ impl G {
                 } else {
                     vec![]
                 };
-                let adt = &self.adts[a as usize];
+                let adt = &self.adts[a];
                 self.fields
                     .slice(adt.f0 as usize, adt.nf as usize)
                     .iter()
@@ -185,7 +185,7 @@ impl G {
                     .collect()
             }
             Tk::Closure(c, args) if self.coro(ty).is_none() => {
-                let clo = &self.clos[c as usize];
+                let clo = &self.clos[c];
                 let captures = list(clo.caps, clo.ncaps);
                 captures.into_iter().map(|part| self.subst(part, self.tuple_of(args))).collect()
             }

@@ -23,6 +23,10 @@ impl<'g> Fx<'g> {
     pub(super) fn lang(&self, l: La) -> u32 {
         self.g.lang[l as usize]
     }
+    /// The struct or enum that is `l`, where the core is known to have it.
+    pub(super) fn lang_adt(&self, l: La) -> AdtId {
+        self.g.lang_adt(l)
+    }
     /// The trait that is `l`, if the core has it.
     pub(super) fn lang_trait(&self, l: La) -> Option<TraitId> {
         self.g.lang_trait(l)
@@ -205,7 +209,7 @@ impl<'g> Fx<'g> {
         let args = match self.select(tr, a, 0) {
             Pick::Impl(i, gv) => {
                 self.by_bounds(i, gv);
-                self.inst(self.g.timpls[i as usize].args, gv)
+                self.inst(self.g.timpls[i].args, gv)
             }
             Pick::Env(i) => self.env[i].args,
             _ => return r,
@@ -236,8 +240,8 @@ impl<'g> Fx<'g> {
     /// What the bounds of impl `i` say of its open parameters: with `K: Borrow<Q>` and a `K` that is borrowed only as
     /// itself, `Q` is that.
     #[cold]
-    fn by_bounds(&mut self, i: u32, gv: u32) {
-        let im = self.g.timpls[i as usize];
+    fn by_bounds(&mut self, i: TImplId, gv: u32) {
+        let im = self.g.timpls[i];
         for b in self.g.bounds.slice(im.b0 as usize, im.nb as usize) {
             if !b.tr.is_trait() {
                 continue;
@@ -245,7 +249,7 @@ impl<'g> Fx<'g> {
             let a = self.inst(b.args, gv);
             self.fuel = FUEL;
             if let Pick::Impl(j, gv) = self.select(b.tr.expect_trait(), a, 0) {
-                let x = self.inst(self.g.timpls[j as usize].args, gv);
+                let x = self.inst(self.g.timpls[j].args, gv);
                 self.unify(a, x);
             }
         }
@@ -354,7 +358,7 @@ impl<'g> Fx<'g> {
             && t >= t::NPRIM
             && self
                 .adt_of(t)
-                .is_some_and(|a| self.g.adts[a as usize].der >> if o <= op::NE { 0 } else { 2 } & 1 != 0)
+                .is_some_and(|a| self.g.adts[a].der >> if o <= op::NE { 0 } else { 2 } & 1 != 0)
             && self.is_cenum(t)
     }
     /// The value of `e`, which is only looked at: nothing is moved.
@@ -426,7 +430,7 @@ impl<'g> Fx<'g> {
         let a = self.tuple(&[t, v]);
         let mut r = match self.select(tr, a, 1) {
             Pick::Impl(i, gv) => {
-                let t = self.inst(self.g.timpls[i as usize].args, gv);
+                let t = self.inst(self.g.timpls[i].args, gv);
                 self.pair(t).1
             }
             Pick::Env(i) => self.pair(self.env[i].args).1,
@@ -680,7 +684,7 @@ impl<'g> Fx<'g> {
             return true;
         }
         if let Some(a) = self.adt_of(t) {
-            return self.g.first_impl(tr, self.g.adts[a as usize].ty) != 0;
+            return self.g.first_impl(tr, self.g.adts[a].ty).is_some();
         }
         if matches!(self.lk_any(t), Lt::Opq(..)) {
             self.know(t);
@@ -740,7 +744,7 @@ impl<'g> Fx<'g> {
             return None;
         };
         let t = self.sh(e.ty());
-        let bx = self.adt_of(t).is_some_and(|a| a == self.g.lang[La::BOX as usize]);
+        let bx = self.adt_of(t).is_some_and(|a| self.g.is_lang(a, La::BOX));
         self.tl.pend = p;
         if p.is_none() {
             (self.tl.val, self.tl.val_tk) = val;
@@ -762,7 +766,7 @@ impl<'g> Fx<'g> {
             return None;
         }
         let t = self.sh(e.ty());
-        if self.adt_of(t).is_some_and(|a| a == self.g.lang[La::BOX as usize]) {
+        if self.adt_of(t).is_some_and(|a| self.g.is_lang(a, La::BOX)) {
             return Some(self.unbox(e, t));
         }
         if !self.has_lang(La::DEREF, t) {
@@ -784,7 +788,7 @@ impl<'g> Fx<'g> {
         if u != 0
             && (self.p > u || self.t().kind() == k::LB)
             && (u..self.p).all(|q| matches!(self.g.tok(q).kind(), k::DOT | k::IDENT | k::INT | k::FLOAT | k::RP))
-            && self.adt_of(t) == Some(self.g.lang[La::MANUALLY as usize])
+            && self.adt_of(t).is_some_and(|a| self.g.is_lang(a, La::MANUALLY))
         {
             let n = self.b.gcalls.len() as u32;
             self.ufld.1.push(n - 1);
@@ -797,7 +801,7 @@ impl<'g> Fx<'g> {
         let Lt::App(_, a, _) = self.lk(t) else { unreachable!() };
         let a = self.telem(t, a, 1);
         let a = self.sh(a);
-        self.adt_of(a) == Some(self.g.lang[La::GLOBAL as usize])
+        self.adt_of(a).is_some_and(|a| self.g.is_lang(a, La::GLOBAL))
     }
     /// The place in the box `e`, of type `t`. It can be moved out of.
     #[cold]
@@ -809,7 +813,7 @@ impl<'g> Fx<'g> {
         let (q, qo) = if self.plain_box(t) {
             (p, off)
         } else {
-            let r = self.fplace1(t, p, off, self.g.adts[d as usize].fields);
+            let r = self.fplace1(t, p, off, self.g.adts[d].fields);
             (r.1, r.2)
         };
         let x = self.ptr_to(i, MUTREF);
@@ -1089,9 +1093,9 @@ impl<'g> Fx<'g> {
     }
 
     // ------------------------------------------------------------ ranges
-    fn lang_adt(&mut self, l: La, args: &[Ty]) -> (Ty, Adt) {
-        let a = self.lang(l);
-        let x = self.g.adts[a as usize];
+    fn applied_lang(&mut self, l: La, args: &[Ty]) -> (Ty, Adt) {
+        let a = self.g.lang_adt(l);
+        let x = self.g.adts[a];
         (
             if x.np == 0 {
                 x.ty
@@ -1141,10 +1145,10 @@ impl<'g> Fx<'g> {
             _ => self.err("inclusive range with no end"),
         };
         // Bounds that are pointers are coerced, as the fields of any struct.
-        if differs && mods(ty) != 0 && mods(self.sh(w)) != 0 && self.adt_of(want) == Some(self.g.lang[kind as usize]) {
+        if differs && mods(ty) != 0 && mods(self.sh(w)) != 0 && self.adt_of(want) == Some(self.g.lang_adt(kind)) {
             ty = w;
         }
-        let (rt, a) = self.lang_adt(kind, &[ty]);
+        let (rt, a) = self.applied_lang(kind, &[ty]);
         let d = self.memlocal(rt);
         // Most are of numbers, in which no loan can be.
         let whole = if self.tl_on && !self.holds_none(ty, false) {
@@ -1249,7 +1253,7 @@ impl<'g> Fx<'g> {
         let v = S(it);
         self.push_arg(E::new(self.ptr_to(ty, MUTREF), v));
         let o = self.call_tr(self.lang_tr(La::ITERATOR), 0, &[ty], base, ND, NONE);
-        let opt = self.g.adts[self.lang(La::OPTION) as usize];
+        let opt = self.g.adts[self.lang_adt(La::OPTION)];
         self.learn(o.ty());
         let o = o.typed(self.norm(o.ty(), false));
         let (p, off) = self.place(o);
@@ -1363,12 +1367,12 @@ impl<'g> Fx<'g> {
         self.tl.val = NONE;
         // What is in `Some` or `Ok`.
         if let (Some(a), true) = (self.adt_of(ty), n != NONE) {
-            let opt = a == self.lang(La::OPTION);
-            if opt || a == self.lang(La::RESULT) {
+            let opt = self.g.is_lang(a, La::OPTION);
+            if opt || self.g.is_lang(a, La::RESULT) {
                 if !opt {
                     self.tl_error_out(n, tk, ty);
                 }
-                let v = self.g.variants[(self.g.adts[a as usize].variants + opt as u32) as usize];
+                let v = self.g.variants[(self.g.adts[a].variants + opt as u32) as usize];
                 let part = self.tl.step(n, trail::El::Field(v.fields), r.ty());
                 self.tl_taken_out(part, tk, r.ty());
             }
@@ -1388,8 +1392,8 @@ impl<'g> Fx<'g> {
         self.learn(e.ty());
         let ty = self.sh(e.ty());
         let ai = self.adt_of(ty);
-        let opt = ai == Some(self.lang(La::OPTION));
-        if !opt && ai != Some(self.lang(La::RESULT)) {
+        let opt = ai == Some(self.g.lang_adt(La::OPTION));
+        if !opt && ai != Some(self.g.lang_adt(La::RESULT)) {
             return self.question_any(tk, e, ty);
         }
         let to = self.cx.iter().rposition(|c| c.label >= TRYBIKE);
@@ -1397,7 +1401,7 @@ impl<'g> Fx<'g> {
         if !self.is_var(whole) && self.adt_of(self.sh(whole)) != ai {
             return self.question_any(tk, e, ty);
         }
-        let a = self.g.adts[ai.unwrap() as usize];
+        let a = self.g.adts[ai.unwrap()];
         let (p, o) = self.place(e);
         let good = opt as u32;
         let c = self.has(ty, p, o, a.variants + good);
@@ -1481,7 +1485,7 @@ impl<'g> Fx<'g> {
                 .filter_map(|b| b.tr.as_trait())
                 .find(|t| *t != self.lang_tr(La::TSIZED))
         };
-        let r = self.g.atys[(t.t0 + 1) as usize];
+        let r = self.g.atys[t.t0.nth(1)];
         let (Some(from), Some(res)) = (on(t.b0, t.ns), on(r.b0, r.nb)) else {
             fail(self.p, "the traits of `?` are not those of the core of Rust")
         };
@@ -1506,7 +1510,7 @@ impl<'g> Fx<'g> {
         self.push_val(e);
         let flow = self.call_tr(tr, 1, &[ty], base, ND, NONE);
         let fty = self.sh(flow.ty());
-        let a = self.g.adts[self.adt_of(fty).unwrap() as usize];
+        let a = self.g.adts[self.adt_of(fty).unwrap()];
         let (p, o) = self.place(flow);
         let c = self.has(fty, p, o, a.variants);
         let ok = self.label();
@@ -1570,7 +1574,7 @@ impl<'g> Fx<'g> {
         let kinds = ["Result", "Option", "ControlFlow"];
         let kind = |ty: Ty| {
             let adt = self.adt_of(self.sh(ty)).filter(|a| *a < self.g.base.adts)?;
-            kinds.iter().find(|kind| **kind == self.g.name(self.g.adts[adt as usize].name))
+            kinds.iter().find(|kind| **kind == self.g.name(self.g.adts[adt].name))
         };
         let context = if block { "a `try` block" } else { self.where_it_is() };
         let text = match (kind(result), kind(ty)) {
@@ -1655,9 +1659,9 @@ impl<'g> Fx<'g> {
         let fun = g.fns[f];
         let ty = fun.self_ty;
         let ai = self.adt_of(ty).unwrap();
-        let ad = g.adts[ai as usize];
+        let ad = g.adts[ai];
         self.p = fun.sig + 1;
-        let tr = g.timpls[fun.home.expect_impl() as usize].tr;
+        let tr = g.timpls[fun.home.expect_impl()].tr;
         if g.loud {
             self.st = crate::attr::derive_at(g, fun.sig, g.traits[tr].name);
         }
@@ -1772,12 +1776,12 @@ impl<'g> Fx<'g> {
         }
         // `Some(Ordering)` or `Ordering`.
         let part = is(La::PARTIAL_ORD);
-        let ot = self.g.adts[self.lang(La::ORDERING) as usize].ty;
-        let sm = self.g.variants[self.g.adts[self.lang(La::OPTION) as usize].variants as usize + 1].fields;
+        let ot = self.g.adts[self.lang_adt(La::ORDERING)].ty;
+        let sm = self.g.variants[self.g.adts[self.lang_adt(La::OPTION)].variants as usize + 1].fields;
         let give = |s: &mut Self, v: Ref| {
             if part {
                 let (d, rt) = (s.rdst, s.ret);
-                let vi = s.g.adts[s.lang(La::OPTION) as usize].variants + 1;
+                let vi = s.g.adts[s.lang_adt(La::OPTION)].variants + 1;
                 s.tag(mkdef(d::VARIANT, vi), d, rt);
                 let (_, p, o) = s.fplace(rt, d.p, d.off, sm);
                 s.put(Dst { p, off: o }, E::new(ot, S(v)));
@@ -1821,7 +1825,7 @@ impl<'g> Fx<'g> {
                 s.must(s.ret, e.ty());
                 let (d, rt) = (s.rdst, s.ret);
                 let other = s.label();
-                let opt = s.g.adts[s.lang(La::OPTION) as usize];
+                let opt = s.g.adts[s.lang_adt(La::OPTION)];
                 let c = s.has(rt, d.p, d.off, opt.variants + 1);
                 s.br(false, c, other);
                 let (_, p, o) = s.fplace(rt, d.p, d.off, sm);
@@ -1851,7 +1855,7 @@ impl<'g> Fx<'g> {
     /// The place of a field for what is derived: of a copy, if the type is packed.
     pub(super) fn part_at(&mut self, ty: Ty, p: Ref, off: u32, fi: u32, m: Ref) -> (Ty, V) {
         let (ft, q, o) = self.fplace(ty, p, off, fi);
-        if !self.pk || self.g.adts[self.adt_of(ty).unwrap() as usize].repr & crate::attr::PACKED == 0 {
+        if !self.pk || self.g.adts[self.adt_of(ty).unwrap()].repr & crate::attr::PACKED == 0 {
             return (ft, self.part_v(ty, ft, q, o, m));
         }
         let d = self.memlocal(ft);

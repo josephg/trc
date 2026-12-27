@@ -31,8 +31,8 @@ pub fn older(g: &G, x: Def) -> bool {
         d::TYPE => i >= t::NPRIM && i < b.tys,
         d::CONST => i < b.consts.bits(),
         d::TRAIT => i < b.traits.bits(),
-        d::ALIAS => i < b.aliases,
-        d::CTOR => i < b.adts,
+        d::ALIAS => i < b.aliases.bits(),
+        d::CTOR => i < b.adts.bits(),
         d::VARIANT => g.variants[i as usize].adt < b.adts,
         _ => false,
     }
@@ -58,17 +58,17 @@ pub fn def_at(g: &G, x: Def) -> Option<u32> {
         }
         d::VARIANT => {
             let v = &g.variants[i];
-            let a = &g.adts[v.adt as usize];
+            let a = &g.adts[v.adt];
             if a.tok == 0 {
                 return None;
             }
             variant_at(g, attr::name_at(g, a), v.name)?
         }
-        d::ALIAS => back(g.aliases[i].tok, s::TYPE),
+        d::ALIAS => back(g.aliases[AliasId::of(x)].tok, s::TYPE),
         d::TRAIT => back(g.traits[TraitId::new(i)].tok, s::TRAIT),
         d::CONST => back(
             g.consts[ConstId::new(i)].tok,
-            if g.consts[ConstId::new(i)].kind == 0 {
+            if !g.consts[ConstId::new(i)].kind.is_static() {
                 s::CONST
             } else {
                 s::STATIC

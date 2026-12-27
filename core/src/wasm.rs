@@ -754,7 +754,7 @@ impl Gen for Wasm {
                 s.set(0);
             });
         } else {
-            if let Some(a) = g.adt(t).filter(|a| a.drop != 0) {
+            if let Some(a) = g.adt(t).filter(|a| a.drop.is_some()) {
                 let f = g.own_drop(a, t, self.depth + 1);
                 self.get(0);
                 self.bl(f);
@@ -3335,7 +3335,7 @@ impl Wasm {
             _ if (g.is_dyn(t) || g.is_box(t) || f != FPTR && g.is_c(t)) && g.callable(me).is_some() => {
                 (self.callee(g, FSHIM.into(), g.intern_tuple(&[me])), (NOREF, 0), 0)
             }
-            Tk::Closure(c, args) if g.clos[c as usize].ncaps != 0 => {
+            Tk::Closure(c, args) if g.clos[c].ncaps != 0 => {
                 if d != 0 {
                     self.fl[0].2 = g.pk;
                 }

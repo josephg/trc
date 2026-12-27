@@ -136,6 +136,19 @@ PROJECTS = {
         ("others", "lib", ["gives"], 'use gives as _;\n#[link(name = "more", kind = "static")] extern "C" { fn nine() -> u32; }\npub fn f() -> u32 { unsafe { nine() } }', None),
         *((f"nine{i}", "bin", ["others"], 'fn main() { println!("{}", others::f()); }', "18") for i in range(4)),
     ],
+    # Rows are given by the length of the text, and a macro can make any number of little: then the crate is read again with more of them (faer, glam).
+    "outgrown": [
+        (
+            "many",
+            "lib",
+            [],
+            "macro_rules! ten { ($m:ident $($x:tt)*) => { $m!{$($x)*} $m!{$($x)*} $m!{$($x)*} $m!{$($x)*} $m!{$($x)*} $m!{$($x)*} $m!{$($x)*} $m!{$($x)*} $m!{$($x)*} $m!{$($x)*} } }\n"
+            "macro_rules! one { () => { const _: () = (); } }\nten!{ten ten ten ten one}\npub struct Behind(pub u32);\nimpl Behind { pub fn f(&self) -> u32 { self.0 + 1 } }",
+            None,
+        ),
+        ("few", "lib", ["many"], "pub fn g() -> u32 { many::Behind(4).f() }", None),
+        ("asks", "bin", ["few", "many"], 'fn main() { println!("{} {}", few::g(), many::Behind(1).f()); }', "5 2"),
+    ],
     # A build script finds a jobserver that is there: with the one of the cargo that made the plan `make` did one thing after the other (jemalloc in fd-find). With one
     # thread it has nothing to give, so first something is put in.
     "jobs": [

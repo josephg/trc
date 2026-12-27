@@ -216,8 +216,8 @@ impl Fx<'_> {
             _ if seen.contains(&ty) => true,
             Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => {
                 !g.is_union(ty)
-                    && g.adts[a as usize].drop == 0
-                    && g.adts[a as usize].der & 1 << DERIVES.iter().position(|d| d.1 == La::EQ).unwrap() != 0
+                    && g.adts[a].drop.is_none()
+                    && g.adts[a].der & 1 << DERIVES.iter().position(|d| d.1 == La::EQ).unwrap() != 0
                     && {
                         seen.push(ty);
                         g.all_fields(ty)
@@ -337,7 +337,7 @@ impl Fx<'_> {
         let (gt, m) = match dk(of) {
             d::TYPE if di(of) >= t::NPRIM as usize => match self.adt_of(di(of) as u32) {
                 Some(a) => {
-                    let a = &g.adts[a as usize];
+                    let a = &g.adts[a];
                     (a.gt, a.module)
                 }
                 _ => return NONE,
@@ -347,7 +347,7 @@ impl Fx<'_> {
                 (x.gt, x.module)
             }
             d::ALIAS => {
-                let x = &g.aliases[di(of)];
+                let x = &g.aliases[AliasId::of(of)];
                 (x.gt, x.module)
             }
             d::FN => {

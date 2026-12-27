@@ -10,11 +10,12 @@ use crate::{
     par::{self, par},
     pre,
     report::Errors,
+    shared::Stage,
     util::*,
     waits::{self, Filled, Slot},
 };
 use std::collections::{hash_map::Entry, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::*};
 use std::sync::{Condvar, Mutex};
 use std::time::Instant;
 
@@ -199,8 +200,6 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
                 }
                 continue;
             };
-            let m = g.made.spot(i as usize);
-            let state = unsafe { AtomicU32::from_ptr(&raw mut (*m).state) };
             if i < g.base.insts {
                 // Of the image, whose code is there.
                 let b = g.pbatch[i as usize];
@@ -211,8 +210,8 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
                 open.fetch_sub(1, SeqCst);
                 continue;
             }
-            match state.compare_exchange(0, 1, SeqCst, SeqCst) {
-                Ok(_) => {
+            let calls = match g.made.begin(i) {
+                Stage::Nobody => {
                     let x = w.get_or_insert_with(|| Worker {
                         g,
                         c: buffer(),
@@ -224,27 +223,24 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
                     let b = x.batch(i as usize, p - g.old.parts.len(), errs);
                     g.pbatch.put(i as usize, b);
                     let calls = if b.has_failed() { vec![] } else { calls_of(g, &x.c, &b) };
-                    let first = g.calls.extend(&calls);
-                    unsafe {
-                        (&raw mut (*m).first).write(first);
-                        (&raw mut (*m).n).write(calls.len() as u32);
-                    }
-                    state.store(2, SeqCst);
+                    let first = g.calls.extend(&calls) as usize;
+                    let calls = first..first + calls.len();
+                    g.made.end(i, calls.clone());
                     // Not too much in one piece: other programs wait for it.
                     if x.c.code().n > 256 << 10 {
                         seal(&mut w, &mut place);
                     }
+                    calls
                 }
-                Err(1) => {
+                Stage::Making => {
                     wait.push(i);
                     continue;
                 }
-                Err(_) => {}
-            }
+                Stage::Made(calls) => calls,
+            };
             places.insert(g.pbatch[i as usize].worker as usize);
-            let (first, n) = unsafe { ((*m).first, (*m).n) };
             let mut new = vec![];
-            follow(g.calls.slice(first as usize, n as usize), &mut new);
+            follow(g.calls.slice(calls.start, calls.len()), &mut new);
             g.body_order.mix(&mut new);
             // Some for others, if they have nothing.
             if new.len() > 1 && todo.lock().unwrap().is_empty() {
@@ -310,9 +306,7 @@ fn calls_of<C: Gen>(g: &G, c: &C, b: &link::Batch) -> Vec<u32> {
 /// In a project: where the code of instance `i` is, if it is there for everybody to read. Programs number instances
 /// together, so one may have a number long before it has code.
 pub fn finished(g: &G, i: u32) -> Option<link::Batch> {
-    // SAFETY: there is a row for each instance.
-    let state = unsafe { AtomicU32::from_ptr(&raw mut (*g.made.spot(i as usize)).state) };
-    if i >= g.base.insts && state.load(SeqCst) != 2 {
+    if i >= g.base.insts && !matches!(g.made.of(i), Stage::Made(_)) {
         return None;
     }
     let batch = g.pbatch[i as usize];
@@ -560,10 +554,10 @@ fn body_for(g: &'static G, ins: Instance, fx: &mut Option<Fx<'static>>) -> (&'st
 
 /// The body of closure `c` in the wide body of `f`. Callers know the first closure: this one must have the same
 /// captures.
-fn wide_closure(g: &'static G, c: u32, f: FnId, args: Ty, fx: &mut Option<Fx<'static>>) -> &'static ir::Kept {
-    let x = g.clos[c as usize];
+fn wide_closure(g: &'static G, c: CloId, f: FnId, args: Ty, fx: &mut Option<Fx<'static>>) -> &'static ir::Kept {
+    let x = g.clos[c];
     let (wide, kept) = g.wide_clo(f, x.nth, fx);
-    let y = g.clos[wide as usize];
+    let y = g.clos[wide];
     let captures = |c: &Clo| {
         let l = g.tuple_of(args);
         let size = |t: &Ty| {
@@ -574,10 +568,10 @@ fn wide_closure(g: &'static G, c: u32, f: FnId, args: Ty, fx: &mut Option<Fx<'st
         types.iter().map(size).collect::<Vec<_>>()
     };
     // Fields that share their room, too.
-    let whole = |c: u32| {
+    let whole = |c: CloId| {
         let t = g.intern(Tk::Closure(c, args));
         let l = g.layout(t);
-        let places: Vec<_> = (0..g.clos[c as usize].ncaps).map(|i| g.field_off(t, i)).collect();
+        let places: Vec<_> = (0..g.clos[c].ncaps).map(|i| g.field_off(t, i)).collect();
         (l.size, l.lg, places)
     };
     if x.kind != y.kind || captures(&x) != captures(&y) || x.at != y.at && whole(c) != whole(wide) {
@@ -743,7 +737,7 @@ pub fn dep_body<'g>(g: &'g G, f: FnId, fx: &mut fx::Fx<'g>) -> &'static ir::Kept
             return read.unwrap_or_else(|_| fail(0, ELSEWHERE));
         }
         // One with hidden types is read as its own crate does, so that these are the same for all.
-        if g.fns[f].opaques != 0 {
+        if g.fns[f].opaques.is_some() {
             let g: &'static G = unsafe { &*(g as *const G) };
             let fx: &mut fx::Fx<'static> = unsafe { std::mem::transmute(&mut *fx) };
             if let Err(e) = own_body(g, f, fx) {
@@ -765,11 +759,11 @@ impl G {
     /// before, and its IR. Both may be of an image.
     #[cold]
     #[inline(never)]
-    fn wide_clo(&self, f: FnId, n: u32, fx: &mut Option<fx::Fx<'static>>) -> (u32, &'static ir::Kept) {
+    fn wide_clo(&self, f: FnId, n: u32, fx: &mut Option<fx::Fx<'static>>) -> (CloId, &'static ir::Kept) {
         let g: &'static G = unsafe { &*(self as *const G) };
         let now = || g.wclos.lock().unwrap().get(&(f, n)).copied();
-        if let Some(c) = now().or_else(|| g.made([pre::WCLO, f.bits(), n, 0])) {
-            if let Some(k) = g.clo_kept(c).or_else(|| g.old_ir(pre::CLOIR, c)) {
+        if let Some(c) = now().or_else(|| g.made([pre::WCLO, f.bits(), n, 0]).map(CloId::at)) {
+            if let Some(k) = g.clo_kept(c).or_else(|| g.old_ir(pre::CLOIR, c.bits())) {
                 return (c, k);
             }
         }
@@ -797,40 +791,42 @@ impl G {
         body_slot(self, f).now()
     }
     /// The `n`-th closure of fn `f` as its first body has it, if that has been read.
-    pub fn nth_closure(&self, f: FnId, n: u32) -> Option<u32> {
+    pub fn nth_closure(&self, f: FnId, n: u32) -> Option<CloId> {
         // What an image has does not change. Those that are made now are not looked through: others fill them in.
         let of_image = || {
-            (0..self.base.clos).find(|c| (self.clos[*c as usize].own.get(), self.clos[*c as usize].nth) == (Some(f), n))
+            CloId::at(0)
+                .run(self.base.clos.bits())
+                .find(|c| (self.clos[*c].own.get(), self.clos[*c].nth) == (Some(f), n))
         };
         let now = self.first_clos.lock().unwrap().get(&(f, n)).copied();
         now.or_else(of_image)
     }
     /// The IR of closure `c`, if it is there. Another thread may just be telling it: `set_clo_kept`.
-    pub fn clo_kept(&self, c: u32) -> Option<&'static ir::Kept> {
+    pub fn clo_kept(&self, c: CloId) -> Option<&'static ir::Kept> {
         // SAFETY: it has nothing but what `set_clo_kept` was given.
         unsafe { self.kept_of(c).load(Acquire).as_ref() }
     }
-    pub fn set_clo_kept(&self, c: u32, k: &'static ir::Kept) {
+    pub fn set_clo_kept(&self, c: CloId, k: &'static ir::Kept) {
         self.kept_of(c).store(std::ptr::from_ref(k).cast_mut(), Release);
     }
-    fn kept_of(&self, c: u32) -> &AtomicPtr<ir::Kept> {
+    fn kept_of(&self, c: CloId) -> &AtomicPtr<ir::Kept> {
         // SAFETY: the row stays where it is, and its field is only written here once there are several threads.
-        unsafe { AtomicPtr::from_ptr(&raw mut (*self.clos.spot(c as usize)).kept as *mut *mut ir::Kept) }
+        unsafe { AtomicPtr::from_ptr(&raw mut (*self.clos.spot(c)).kept as *mut *mut ir::Kept) }
     }
     /// The IR of closure `c`. If it is from an image, the body it is in has to be read here first.
-    pub fn clo_ir(&self, c: u32, fx: &mut Option<fx::Fx<'static>>) -> Option<&'static ir::Kept> {
-        let x = &self.clos[c as usize];
+    pub fn clo_ir(&self, c: CloId, fx: &mut Option<fx::Fx<'static>>) -> Option<&'static ir::Kept> {
+        let x = &self.clos[c];
         let kept = self.clo_kept(c);
         if c >= self.base.clos || kept.is_some() {
             return kept;
         }
-        if let Some(k) = self.old_ir(pre::CLOIR, c) {
+        if let Some(k) = self.old_ir(pre::CLOIR, c.bits()) {
             return Some(k);
         }
         let g: &'static G = unsafe { &*(self as *const G) };
         let own = x.own.get();
         if own.is_none() && x.nth != NONE {
-            ceval::closure(self, ConstId::at(x.nth), c as usize);
+            ceval::closure(self, ConstId::at(x.nth), c);
             return self.clo_kept(c);
         }
         // Whoever owns the fn has given its body, so also what is in it: that one may take from the image what a
@@ -859,10 +855,10 @@ impl G {
 /// Has fn `f` of another crate checked, for its opaque types. `G::seen`: not if a fn of this crate has an `impl Trait`
 /// as its result for a trait of another one, whose code then may call it.
 pub fn seen(g: &G) -> bool {
-    g.atys.len() <= g.base.atys as usize
+    g.own_atys().len() == 0
         || !g.own_fns().any(|f| {
             let x = &g.fns[f];
-            x.opaques != 0 && x.home.is_impl() && g.timpls[x.home.expect_impl() as usize].tr < g.base.traits
+            x.opaques.is_some() && x.home.is_impl() && g.timpls[x.home.expect_impl()].tr < g.base.traits
         })
 }
 
@@ -925,9 +921,9 @@ pub fn own_body(g: &'static G, f: FnId, fx: &mut fx::Fx) -> Result<(), CompileEr
 
 /// Sees to it that `AType::hid` is there for opaque type `it` of this crate, for a constant or the size of a type.
 #[cold]
-pub fn ask_own(g: &G, it: u32) {
+pub fn ask_own(g: &G, it: ATyId) {
     let g: &'static G = unsafe { &*(g as *const G) };
-    let x = g.atys[it as usize];
+    let x = g.atys[it];
     // Of another crate: only what a constant defines, the fns are asked in `reveal`.
     if g.hid_of(it) != 0 || it < g.base.atys && x.of.get() != Giver::Alias {
         return;
@@ -971,9 +967,10 @@ pub fn ask_own(g: &G, it: u32) {
 /// A signature that a constant needs early is read again later, and then has other opaque types: `it` is what the one
 /// at the same place is.
 #[cold]
-fn same_opaque(g: &G, it: u32) {
-    let tok = g.atys[it as usize].tok;
-    let known = (g.base.atys as usize..g.atys.len())
+fn same_opaque(g: &G, it: ATyId) {
+    let tok = g.atys[it].tok;
+    let known = g
+        .own_atys()
         .map(|i| &g.atys[i])
         .find(|x| x.tok == tok && x.of.is_opaque() && x.hid != 0)
         .map(|x| (x.hid, x.end));

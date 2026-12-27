@@ -27,16 +27,16 @@ impl G {
         mods(t) == 0 && t & LOCAL == 0 && matches!(self.tys[t as usize], Tk::Dyn(..))
     }
     /// The trait, the associated types given, the auto traits; these two in the order of their numbers.
-    pub fn shape(&self, d: u32) -> (Option<TraitId>, &[u32], &[TraitId]) {
+    pub fn shape(&self, d: u32) -> (Option<TraitId>, &[ATyId], &[TraitId]) {
         let d = d as usize;
         let n = self.shapes[d + 1] as usize;
         let tr = self.shapes[d];
         let autos = self.shapes.slice(d + 3 + n, self.shapes[d + 2 + n] as usize);
-        ((tr != NONE).then(|| TraitId::at(tr)), self.shapes.slice(d + 2, n), TraitId::slice(autos))
+        ((tr != NONE).then(|| TraitId::at(tr)), ATyId::slice(self.shapes.slice(d + 2, n)), TraitId::slice(autos))
     }
-    pub fn mkshape(&self, tr: Option<TraitId>, items: &[u32], autos: &[TraitId]) -> u32 {
+    pub fn mkshape(&self, tr: Option<TraitId>, items: &[ATyId], autos: &[TraitId]) -> u32 {
         let mut l = vec![tr.map_or(NONE, TraitId::bits), items.len() as u32];
-        l.extend(items);
+        l.extend(items.iter().map(|i| i.bits()));
         l.push(autos.len() as u32);
         l.extend(autos.iter().map(|a| a.bits()));
         let mut m = self.shapemap.lock().unwrap();
@@ -169,12 +169,12 @@ impl G {
                 } else {
                     match self.tys[x as usize] {
                         Tk::App(d, s, n) if n != 0 => {
-                            if self.adts[d as usize].repr & crate::attr::RECV == 0 {
+                            if self.adts[d].repr & crate::attr::RECV == 0 {
                                 self.no_recv(tk, t);
                             }
                             let i = self.tylist[s as usize]; // It is what the pointer in it goes to.
 
-                            if i == me && d == self.lang[La::PIN as usize] {
+                            if i == me && self.is_lang(d, La::PIN) {
                                 fail(tk, format!("invalid `self` parameter type: `{}`", self.tyname(t)));
                             }
                             i
@@ -223,10 +223,7 @@ impl G {
             }
             self.tok(q + 1) == k::LT
         };
-        for x in self
-            .timpls
-            .slice(self.base.timpls as usize, self.timpls.len() - self.base.timpls as usize)
-        {
+        for x in self.timpls.slice(self.base.timpls, self.own_timpls().len()) {
             let me = self.trargs(x.tr, &x.args)[0];
             // Not of `<T as Trait>::Name`, as rustc sees it.
             if self.is_dyn(me)
@@ -270,8 +267,8 @@ impl G {
         // What a supertrait says of a type counts, unless it names `Self`, which the object hides.
         for b in l.iter().filter(|b| b.tr.is_trait()) {
             let x = &self.traits[b.tr.expect_trait()];
-            for i in x.t0..x.t0 + x.nt {
-                let a = &self.atys[i as usize];
+            for i in x.t0.run(x.nt) {
+                let a = &self.atys[i];
                 if a.name == s::IMPL
                     || items.contains(&i)
                     || self.type_wants_sized(a.tok, x.module)
@@ -361,8 +358,8 @@ impl G {
         {
             return Some("it opted out of dyn-compatibility".into());
         }
-        for i in x.t0..x.t0 + x.nt {
-            let a = &self.atys[i as usize];
+        for i in x.t0.run(x.nt) {
+            let a = &self.atys[i];
             if a.name == s::IMPL || self.type_wants_sized(a.tok, x.module) {
                 continue;
             }
@@ -447,7 +444,7 @@ impl G {
         }
     }
     fn has_hidden(&self, t: Ty) -> bool {
-        self.walk(t, &mut |t| matches!(self.tys[t as usize], Tk::Proj(it, _) if self.atys[it as usize].name == s::IMPL))
+        self.walk(t, &mut |t| matches!(self.tys[t as usize], Tk::Proj(it, _) if self.atys[it].name == s::IMPL))
     }
     /// Does `t` have `Self` in it, other than as `Self::Type` of `tr` or a supertrait, if that is allowed?
     fn names_self(&self, tr: TraitId, t: Ty, projs: bool) -> bool {
@@ -462,7 +459,7 @@ impl G {
         }
         if let Tk::Proj(it, a) = self.tys[t as usize] {
             // Of an opaque type only what it is applied to can be `Self`.
-            if let (true, Some(of)) = (projs, self.atys[it as usize].of.as_trait()) {
+            if let (true, Some(of)) = (projs, self.atys[it].of.as_trait()) {
                 let np = self.traits[tr].np;
                 let mut l = vec![Bound {
                     tr: tr.into(),
@@ -559,7 +556,7 @@ impl G {
         }
         match (self.tys[t as usize], self.tys[u as usize]) {
             (Tk::Array(x, _), Tk::Slice(y)) => x == y,
-            (Tk::App(d, a, n), Tk::App(x, b, _)) if d == x && !self.adts[d as usize].is_enum() => {
+            (Tk::App(d, a, n), Tk::App(x, b, _)) if d == x && !self.adts[d].is_enum() => {
                 // Only the last field may change, by parameters that it alone has.
                 self.ends_open(d)
                     && self.ends_alone(d)
@@ -571,8 +568,8 @@ impl G {
         }
     }
     /// Is the last field of struct `d`, which ends in a type parameter, the only one that this is a part of?
-    pub fn ends_alone(&self, d: u32) -> bool {
-        let a = &self.adts[d as usize];
+    pub fn ends_alone(&self, d: AdtId) -> bool {
+        let a = &self.adts[d];
         !self
             .fields
             .slice(a.f0 as usize, a.nf.saturating_sub(1) as usize)
@@ -580,13 +577,13 @@ impl G {
             .any(|f| self.mentions(f.ty, &|i| self.in_tail(d, i)))
     }
     /// Does parameter `i` of struct `d` tell what that ends in?
-    pub fn in_tail(&self, d: u32, i: u32) -> bool {
-        let x = self.adts[d as usize].tail;
+    pub fn in_tail(&self, d: AdtId, i: u32) -> bool {
+        let x = self.adts[d].tail;
         x == t::PARAM0 + i || x.wrapping_sub(t::PARAM0) >= t::NPARAM && self.mentions(x, &|j| i == j)
     }
     /// Does struct `d` end in a parameter, or in an associated type of some?
-    pub fn ends_open(&self, d: u32) -> bool {
-        let x = self.adts[d as usize].tail;
+    pub fn ends_open(&self, d: AdtId) -> bool {
+        let x = self.adts[d].tail;
         x.wrapping_sub(t::PARAM0) < t::NPARAM || matches!(self.tys[x as usize], Tk::Proj(..))
     }
     /// Is a call of a fn of trait `tr` with these arguments one through a vtable?
@@ -602,8 +599,8 @@ impl G {
     fn dyn_asks(&self, tr: TraitId, d: u32) -> impl Iterator<Item = &'static Bound> + '_ {
         let x = self.traits[tr];
         let items = self.shape(d).1;
-        (x.t0..x.t0 + x.nt).filter(move |i| items.contains(i)).flat_map(move |i| {
-            let y = self.atys[i as usize];
+        x.t0.run(x.nt).filter(move |i| items.contains(i)).flat_map(move |i| {
+            let y = self.atys[i];
             let l: &'static [Bound] = unsafe { std::mem::transmute(self.bounds.slice(y.b0 as usize, y.nb as usize)) };
             l
         })
@@ -782,8 +779,8 @@ impl G {
         }
         let direct = mods(t) == 0
             && matches!(self.tys[t as usize], Tk::Closure(c, _)
-                if { let c = &self.clos[c as usize]; c.ncaps != 0
-                    && (!once || c.kind == 1 || !self.needs_drop(t) && c.lends == 0) });
+                if { let c = &self.clos[c]; c.ncaps != 0
+                    && (!once || c.kind == 1 || !self.needs_drop(t) && !c.is_lending()) });
         if direct {
             return self.code_of(t, depth);
         }
@@ -964,7 +961,7 @@ impl G {
                 items
                     .iter()
                     .zip(v)
-                    .map(|(i, t)| format!("{} = {}", self.name(self.atys[*i as usize].name), self.tyname(*t))),
+                    .map(|(i, t)| format!("{} = {}", self.name(self.atys[*i].name), self.tyname(*t))),
             );
             let n = self.trimmed_path(mkdef(d::TRAIT, tr.bits()));
             let is_fn = matches!(tr, FN | FNMUT | FNONCE);
@@ -1090,7 +1087,7 @@ impl Fx<'_> {
         if me.is_none() && autos.is_empty() {
             fail(start, "at least one trait is required for an object type");
         }
-        let mut items: Vec<(u32, Ty)> = l
+        let mut items: Vec<(ATyId, Ty)> = l
             .iter()
             .filter(|b| !b.tr.is_trait())
             .map(|b| (b.tr.expect_item(), self.pair(b.args).1))
@@ -1099,10 +1096,7 @@ impl Fx<'_> {
         if let Some(w) = items.windows(2).find(|w| w[0].0 == w[1].0) {
             fail(
                 start,
-                format!(
-                    "the value of the associated type `{}` is already specified",
-                    g.name(g.atys[w[0].0 as usize].name)
-                ),
+                format!("the value of the associated type `{}` is already specified", g.name(g.atys[w[0].0].name)),
             );
         }
         let mut l = if let Some(b) = me.filter(|b| g.traits[b.tr.expect_trait()].np != 1) {
@@ -1124,7 +1118,7 @@ impl Fx<'_> {
         }
         l.extend(items.iter().map(|x| x.1));
         let d = g.mkshape(me.map(|b| b.tr.expect_trait()), &items.iter().map(|x| x.0).collect::<Vec<_>>(), &autos);
-        if self.al == super::opaque::ALIAS && g.own(start) {
+        if self.stands == Stands::Alias && g.own(start) {
             self.aldyn.push(d);
             g.see_shape(d | IN_ALIAS, start);
         } else {
@@ -1399,8 +1393,8 @@ impl Fx<'_> {
         match (self.lk(f), self.lk(w)) {
             (Lt::Array(x, _), Lt::Slice(y)) => self.unify(x, y),
             (Lt::App(d, s, n), Lt::App(e, z, _)) if d == e => {
-                let i = self.g.adts[d as usize].tail.wrapping_sub(t::PARAM0);
-                if i >= n || self.g.adts[d as usize].is_enum() {
+                let i = self.g.adts[d].tail.wrapping_sub(t::PARAM0);
+                if i >= n || self.g.adts[d].is_enum() {
                     return false;
                 }
                 for j in 0..n {
@@ -1528,7 +1522,7 @@ impl Fx<'_> {
             Lt::App(d, s, n) => (d, s, n),
             _ => (self.adt_of(t)?, 0, 0),
         };
-        let x = self.g.adts[d as usize].tail;
+        let x = self.g.adts[d].tail;
         if x == t::UNIT {
             return None;
         }
@@ -1564,7 +1558,7 @@ impl Fx<'_> {
                 let o = if mods(x) != 0 {
                     NONE
                 } else if let Some(a) = self.adt_of(x) {
-                    g.adts[a as usize].ty
+                    g.adts[a].ty
                 } else if self.on() {
                     self.own_prim(x, name)
                 } else {
@@ -1680,7 +1674,7 @@ impl Fx<'_> {
         let t = self.sh(t);
         mods(t) == 0
             && t >= t::NPRIM
-            && matches!(self.lk(t), Lt::App(d, ..) if self.g.adts[d as usize].repr & crate::attr::COERCE != 0)
+            && matches!(self.lk(t), Lt::App(d, ..) if self.g.adts[d].repr & crate::attr::COERCE != 0)
     }
     /// Are both the same struct, one with an impl of `CoerceUnsized`, and does `f` have to change to become `w`?
     #[inline]
@@ -1688,7 +1682,7 @@ impl Fx<'_> {
         let (Lt::App(d, ..), Lt::App(x, ..)) = (self.lk(w), self.lk(f)) else {
             return false;
         };
-        d == x && self.g.adts[d as usize].repr & crate::attr::COERCE != 0 && self.differs(w, f)
+        d == x && self.g.adts[d].repr & crate::attr::COERCE != 0 && self.differs(w, f)
     }
     /// Is there a pointer in `f` that gets other metadata where it is to become `w`?
     #[cold]
@@ -1715,7 +1709,7 @@ impl Fx<'_> {
                 && mods(f) == 0
                 && (matches!((self.lk(w), self.lk(f)), (Lt::Slice(_), Lt::Array(..)))
                     || matches!((self.lk(w), self.lk(f)), (Lt::App(x, ..), Lt::App(y, ..)) if x == y
-                        && self.g.adts[x as usize].tail != t::UNIT)
+                        && self.g.adts[x].tail != t::UNIT)
                         && self.shrinks(w, f));
         }
         if mods(w) | mods(f) != 0 {
@@ -1724,15 +1718,15 @@ impl Fx<'_> {
         let (Lt::App(d, ..), Lt::App(x, ..)) = (self.lk(w), self.lk(f)) else {
             return false;
         };
-        if d != x || self.g.adts[d as usize].repr & crate::attr::COERCE == 0 {
+        if d != x || self.g.adts[d].repr & crate::attr::COERCE == 0 {
             return false;
         }
         self.pairs(d, w, f).iter().any(|&(_, w, f)| self.differs(w, f))
     }
     /// The fields of struct `d` with their types in `w` and in `f`.
-    fn pairs(&mut self, d: u32, w: Ty, f: Ty) -> Vec<(u32, Ty, Ty)> {
+    fn pairs(&mut self, d: AdtId, w: Ty, f: Ty) -> Vec<(u32, Ty, Ty)> {
         let g = self.g;
-        let a = &g.adts[d as usize];
+        let a = &g.adts[d];
         let (gw, gf) = (self.app_args(w), self.app_args(f));
         (a.fields..a.fields + a.nfields)
             .map(|i| {
@@ -1760,7 +1754,7 @@ impl Fx<'_> {
                 }
                 one = true;
                 self.coerce(x, tw)
-            } else if self.adt_of(tf).is_some_and(|a| self.g.lang[La::PHANTOM as usize] == a) {
+            } else if self.adt_of(tf).is_some_and(|a| self.g.is_lang(a, La::PHANTOM)) {
                 continue;
             } else {
                 self.must(tw, tf);
@@ -1974,13 +1968,13 @@ impl Fx<'_> {
     /// was not consumed.
     fn drop_eaten(&mut self, t: Ty, u: Ty, me: Ref) {
         let g = self.g;
-        let i = g.intern_app(g.lang[La::MANUALLY as usize], &[u]);
+        let i = g.intern_app(g.lang_adt(La::MANUALLY), &[u]);
         let Tk::App(_, s, n) = g.tys[t as usize] else {
             unreachable!()
         };
         let mut l = g.tylist.slice(s as usize, n as usize).to_vec();
         l[0] = i;
-        let b = g.intern_app(g.lang[La::BOX as usize], &l);
+        let b = g.intern_app(g.lang_adt(La::BOX), &l);
         self.drop_at(b, me, 0, NONE, 0);
     }
     /// A value of tuple type `ty` from its elements.
@@ -2360,8 +2354,8 @@ impl Fx<'_> {
         if !g.needs_drop(t) {
             return;
         }
-        if let Some(a) = g.adt(t).filter(|a| a.drop != 0) {
-            let f = FnId::of(g.iitems[g.timpls[a.drop as usize - 1].items as usize].def());
+        if let Some((a, im)) = g.adt(t).and_then(|a| Some((a, a.drop.get()?))) {
+            let f = FnId::of(g.iitems[g.timpls[im].items as usize].def());
             let base = self.args.len();
             let s = self.ptr_to(t, MUTREF);
             self.push_arg(E::new(s, F(p, m)));
@@ -2389,7 +2383,7 @@ impl Fx<'_> {
             self.forget(0);
         }
         if g.adt(t)
-            .is_some_and(|_| matches!(g.tys[t as usize], Tk::App(a, ..) if a == g.lang[La::MANUALLY as usize]))
+            .is_some_and(|_| matches!(g.tys[t as usize], Tk::App(a, ..) if g.is_lang(a, La::MANUALLY)))
         {
             return;
         }

@@ -769,7 +769,7 @@ where
                 s.step(Do::Drop(target), own.at(g.field_off(t, x.1) as i32 + o as i32), None, only.clone(), up)
             })
         };
-        if let Some(a) = g.adt(t).filter(|a| a.drop != 0) {
+        if let Some(a) = g.adt(t).filter(|a| a.drop.is_some()) {
             if rows {
                 let mut up = NONE;
                 for f in l.chunk_by(|x, y| x.0 == y.0) {
@@ -2576,7 +2576,7 @@ where
             _ if (g.is_dyn(t) || g.is_box(t) || f != FPTR && g.is_c(t)) && g.callable(me).is_some() => {
                 (self.callee(g, FSHIM.into(), g.intern_tuple(&[me])), (NOREF, 0), 0)
             }
-            Tk::Closure(c, args) if g.clos[c as usize].ncaps != 0 => {
+            Tk::Closure(c, args) if g.clos[c].ncaps != 0 => {
                 if d != 0 {
                     self.fl[0].2 = KPTR;
                 }

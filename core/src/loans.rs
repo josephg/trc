@@ -1264,7 +1264,7 @@ impl Maker<'_, '_> {
             match x.el {
                 El::Deref if self.pointer(up) => met = false,
                 El::Field(f) if f & PART == 0 && up != NONE && mods(up) == 0 => {
-                    met |= self.g.adt(up).is_some_and(|a| a.drop != 0)
+                    met |= self.g.adt(up).is_some_and(|a| a.drop.is_some())
                 }
                 _ => {}
             }
@@ -1382,7 +1382,7 @@ impl Maker<'_, '_> {
                         && depth == Depth::Drop
                         && up != NONE
                         && mods(up) == 0
-                        && self.g.adt(up).is_some_and(|a| a.drop != 0) =>
+                        && self.g.adt(up).is_some_and(|a| a.drop.is_some()) =>
                 {
                     return true
                 }

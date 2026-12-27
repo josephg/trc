@@ -137,7 +137,7 @@ impl Fx<'_> {
         types.into_iter().any(|ty| {
             let mut own = vec![];
             if let Some(a) = self.adt_of(ty) {
-                own.push(g.names.get(Owner::of_type(g.adts[a as usize].ty), name).val as Def);
+                own.push(g.names.get(Owner::of_type(g.adts[a].ty), name).val as Def);
             }
             while let Some(x) = own.pop() {
                 if x.is_some() && dk(x) == d::CANDS {
@@ -153,7 +153,7 @@ impl Fx<'_> {
             }
             let head = self.head(ty);
             // What is derived of these two is in no list.
-            let is_derived = self.adt_of(ty).is_some_and(|a| g.adts[a as usize].derive & 3 != 0);
+            let is_derived = self.adt_of(ty).is_some_and(|a| g.adts[a].derive & 3 != 0);
             let mut named = self.named_here(name);
             while let Some((tr, item)) = named.next(g) {
                 let is_method = dk(item) == d::FN && g.fns[FnId::of(item)].has_self;

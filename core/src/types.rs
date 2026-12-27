@@ -146,18 +146,18 @@ pub mod t {
 #[repr(u32)]
 pub enum Tk {
     Prim,
-    Struct(u32),
-    Enum(u32),
+    Struct(AdtId),
+    Enum(AdtId),
     Tuple(u32, u32),
     Array(Ty, Len),
     Slice(Ty),
     Ptr(Ty),
     Param(u32),
-    App(u32, u32, u32),
-    Proj(u32, Ty),
+    App(AdtId, u32, u32),
+    Proj(ATyId, Ty),
     FnDef(FnId, Ty),
     FnPtr(Ty, Ty),
-    Closure(u32, Ty),
+    Closure(CloId, Ty),
     Val(Ty, u32, u32),
     Dyn(u32, Ty, Ty),
 }
@@ -228,7 +228,7 @@ impl G {
                     Tk::Array(e, n) => (self.gp(e & BASE) | n.ty().map_or(0, |n| self.gp(n & BASE))) & 225,
                     Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.gp(e & BASE) & 225,
                     // What `impl Trait` in the result of a fn is, is known late, as what a closure is.
-                    Tk::FnDef(f, e) => self.gp(e & BASE) & 225 | ((self.fns[f].opaques != 0) as u8) << 6,
+                    Tk::FnDef(f, e) => self.gp(e & BASE) & 225 | ((self.fns[f].opaques.is_some()) as u8) << 6,
                     Tk::Proj(i, e) => self.gp(e & BASE) & 193 | if self.opaque(i) { 33 } else { 32 },
                     Tk::Closure(_, e) => self.gp(e & BASE) & 161 | 64,
                     _ => 0,
@@ -300,7 +300,7 @@ impl G {
         t
     }
     /// The type of struct or enum `a`, whose number is `t`.
-    pub fn new_adt(&self, t: Ty, a: u32, is_enum: bool, vis: u32) {
+    pub fn new_adt(&self, t: Ty, a: AdtId, is_enum: bool, vis: u32) {
         let k = if is_enum { Tk::Enum(a) } else { Tk::Struct(a) };
         self.tys.set(t as usize, k);
         self.set_ty(t, k, (!self.open(vis) as u8) << 7);
@@ -350,22 +350,22 @@ impl G {
         self.gp(t) & 2 != 0
     }
     pub fn intern_tuple(&self, l: &[Ty]) -> Ty {
-        self.intern_list(NONE, l)
+        self.intern_list(None, l)
     }
-    pub fn intern_app(&self, adt: u32, l: &[Ty]) -> Ty {
-        self.intern_list(adt, l)
+    pub fn intern_app(&self, adt: AdtId, l: &[Ty]) -> Ty {
+        self.intern_list(Some(adt), l)
     }
-    /// Tuple (`adt == NONE`) or applied generic type.
-    fn intern_list(&self, adt: u32, l: &[Ty]) -> Ty {
-        let mut h = mix(adt as u64 ^ 0x243f_6a88_85a3_08d3, 0x9E37_79B9_7F4A_7C15);
+    /// Tuple (without `adt`) or applied generic type.
+    fn intern_list(&self, adt: Option<AdtId>, l: &[Ty]) -> Ty {
+        let mut h = mix(adt.map_or(NONE, AdtId::bits) as u64 ^ 0x243f_6a88_85a3_08d3, 0x9E37_79B9_7F4A_7C15);
         for x in l {
             h = mix(h ^ *x as u64 ^ 0x5bd1, 0x9E37_79B9_7F4A_7C15);
         }
         self.tymap.get(
             h,
             |t| match self.tys[t as usize] {
-                Tk::Tuple(a, n) if adt == NONE => same(self.tylist.slice(a as usize, n as usize), l),
-                Tk::App(d, a, n) if d == adt => same(self.tylist.slice(a as usize, n as usize), l),
+                Tk::Tuple(a, n) if adt.is_none() => same(self.tylist.slice(a as usize, n as usize), l),
+                Tk::App(d, a, n) if Some(d) == adt => same(self.tylist.slice(a as usize, n as usize), l),
                 _ => false,
             },
             || {
@@ -373,16 +373,11 @@ impl G {
                 let canon = !l.is_empty() && l.iter().enumerate().all(|(i, t)| *t == t::PARAM0 + i as u32);
                 let gp = l.iter().fold(0, |a, t| a | self.gp(t & BASE) & 225)
                     | (canon as u8) << 1
-                    | if adt != NONE {
-                        self.gp(self.adts[adt as usize].ty) & 192
-                    } else {
-                        0
-                    };
+                    | adt.map_or(0, |a| self.gp(self.adts[a].ty) & 192);
                 self.new_ty(
-                    if adt == NONE {
-                        Tk::Tuple(a, l.len() as u32)
-                    } else {
-                        Tk::App(adt, a, l.len() as u32)
+                    match adt {
+                        None => Tk::Tuple(a, l.len() as u32),
+                        Some(adt) => Tk::App(adt, a, l.len() as u32),
                     },
                     gp,
                 )
@@ -505,7 +500,7 @@ impl G {
         let t = if t == NONE { return false } else { t & BASE };
         let any = |s: u32, n: u32| self.tylist.slice(s as usize, n as usize).iter().any(|t| self.asks(*t));
         match self.tys[t as usize] {
-            Tk::App(d, s, n) => self.adts[d as usize].nb != 0 || any(s, n),
+            Tk::App(d, s, n) => self.adts[d].nb != 0 || any(s, n),
             Tk::Tuple(s, n) => any(s, n),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.asks(e),
             Tk::Proj(..) => true,
@@ -517,7 +512,7 @@ impl G {
     pub fn hasc(&self, t: Ty) -> bool {
         self.gp(t & BASE) & 64 != 0
     }
-    pub fn proj(&self, it: u32, args: Ty) -> Ty {
+    pub fn proj(&self, it: ATyId, args: Ty) -> Ty {
         self.try_proj(it, args).unwrap_or_else(|| self.no_proj(it, args))
     }
     /// The two parts of the arguments of a bound on an associated type.
@@ -550,7 +545,7 @@ impl G {
             Tk::Param(_) => ANY,
             // `impl<T: Tr> For<T> for T::Item` may be for any type.
             Tk::Proj(it, _) if !self.opaque(it) => ANY,
-            Tk::App(a, ..) => self.adts[a as usize].ty,
+            Tk::App(a, ..) => self.adts[a].ty,
             Tk::Tuple(_, n) => 1 << 24 | n,
             Tk::Array(..) => 1 << 25,
             Tk::Slice(_) => 1 << 25 | 1,
@@ -598,7 +593,7 @@ impl G {
             }
     }
     /// Does associated type `it`, of any type, occur in `t`?
-    pub fn names_type(&self, t: Ty, it: u32) -> bool {
+    pub fn names_type(&self, t: Ty, it: ATyId) -> bool {
         self.names_proj(t, &|x| matches!(self.tys[x as usize], Tk::Proj(i, _) if i == it))
     }
     /// Does an associated type for which `f` holds occur in `t`?
@@ -628,7 +623,7 @@ impl G {
             }
     }
     /// Does closure `c` occur in `t`?
-    pub fn has_closure(&self, t: Ty, c: u32) -> bool {
+    pub fn has_closure(&self, t: Ty, c: CloId) -> bool {
         if t & LOCAL != 0 || !self.hasc(t) {
             return false;
         }
@@ -751,7 +746,7 @@ impl G {
             Tk::Param(i) => format!("{}{i}{}", crate::wording::PARAM, crate::wording::PARAM_END),
             Tk::Proj(it, a) if self.opaque(it) => self.name_of_opaque(it, a),
             Tk::Proj(it, a) => {
-                let x = &self.atys[it as usize];
+                let x = &self.atys[it];
                 let (a, o) = self.own_split(it, a);
                 let own = if o == t::UNIT {
                     String::new()
@@ -783,7 +778,7 @@ impl G {
                 let args: Vec<String> = self.tuple_of(args).iter().map(|x| self.tyname(*x)).collect();
                 self.name_of_fn(f, &args)
             }
-            Tk::Closure(c, _) => crate::closures::name(self, &self.clos[c as usize]),
+            Tk::Closure(c, _) => crate::closures::name(self, &self.clos[c]),
             Tk::Dyn(..) => self.dyn_name(t),
             Tk::App(d, a, n) => {
                 let l = self.tylist.slice(a as usize, n as usize);

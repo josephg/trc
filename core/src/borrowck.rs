@@ -641,7 +641,7 @@ impl Maker<'_, '_> {
                         format!("cannot move out of {kind}")
                     });
                 }
-                El::Field(_) if mods(up) == 0 && g.adt(up).is_some_and(|a| a.drop != 0) && !g.is_box(up) => {
+                El::Field(_) if mods(up) == 0 && g.adt(up).is_some_and(|a| a.drop.is_some()) && !g.is_box(up) => {
                     why = Some(format!("cannot move out of type `{}`, which implements the `Drop` trait", g.tyname(up)))
                 }
                 El::Index | El::At(..) | El::Rest(_) | El::Tail(_) if mods(up) == 0 => match g.tys[up as usize] {
