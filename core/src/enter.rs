@@ -227,7 +227,7 @@ pub fn decls(g: &G, p: &Piece, mods: &Mods) {
             *g.mac.decls.get_mut() = true;
         }
         g.names.get_mut().reserve(1);
-        g.mac.paths.set(m.name as usize, 1);
+        g.mac.paths.publish(m.name as usize, 1);
         if !g.names.at(at, MACSYM | m.name).define(0, mkdef(d::MACRO, g.mac.add(m)), vis) {
             fail(tok, format!("the name `{}` is defined multiple times", g.name(m.name)));
         }

@@ -7192,7 +7192,7 @@ pub const PTEXT: [&str; 47] = [
 /// Enters the macros of `core`: `n` tokens at `p`.
 pub fn prelude(g: &G, p: u32, n: u32) {
     let add = |name: u32, m: Macro| {
-        g.mac.paths.set(name as usize, 1);
+        g.mac.paths.publish(name as usize, 1);
         g.names
             .set(CORE, MACSYM | name, 0, mkdef(d::MACRO, g.mac.add(Box::leak(Box::new(m)))));
     };
@@ -7260,7 +7260,7 @@ fn imports_of(g: &G, prel: bool) -> bool {
         let (sym, tk) = (im.sym, im.tok);
         if im.flags & GLOB != 0
             || im.name == s::UNDERSCORE
-            || im.up != 0 && macs.paths.raw_get(sym) == 0
+            || im.up != 0 && macs.paths.read(sym) == 0
             || prel && im.up != 0
         {
             continue;
@@ -7290,7 +7290,7 @@ fn imports_of(g: &G, prel: bool) -> bool {
             if x == 0
                 && prel
                 && g.root15(im.module).is_none()
-                && (*macs.uses || macs.paths.raw_get(sym) != 0)
+                && (*macs.uses || macs.paths.read(sym) != 0)
                 && !g.in_core(im.module)
                 && !g.bare(im.module)
             {
@@ -7350,7 +7350,7 @@ fn imports_of(g: &G, prel: bool) -> bool {
         let vis = if g.is_visible(own, im.vis) { im.vis } else { own };
         g.names.get_mut().reserve(1);
         g.names.at(im.module, MACSYM | im.name).define(0, x, vis);
-        macs.paths.set(im.name as usize, 1);
+        macs.paths.publish(im.name as usize, 1);
         any = true;
     }
     any
