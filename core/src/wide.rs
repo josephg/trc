@@ -667,6 +667,8 @@ impl Fx<'_> {
         } else {
             self.decay(e)
         };
+        // A fn is a pointer to it by now.
+        let from = self.sh(e.ty());
         let ptr = mods(from) != 0 && self.g.deref(from).0 >= CPTR || matches!(self.lk_any(e.ty()), Lt::FnPtr(_, _));
         if self.is_var(from) {
             self.narrow_(from);
