@@ -107,8 +107,7 @@ macro_rules! keys { ($($(#[$about:meta])* $key:ident $(= $kind:ident)?)*) => { $
             self.0 as usize
         }
     }
-    // SAFETY: row 0.
-    unsafe impl crate::zeroed::Zeroed for $key {}
+    crate::zeroed_by! { $key = $key(0); }
 )* } }
 keys! {
     /// A row of `G::traits`.
@@ -168,7 +167,7 @@ impl<K> Default for Maybe<K> {
         Maybe(0, std::marker::PhantomData)
     }
 }
-// SAFETY: none.
+// SAFETY: a `u32`, and nothing. `zeroed_by!` can't say it for every `K`.
 unsafe impl<K> crate::zeroed::Zeroed for Maybe<K> {}
 
 /// What a bound asks of its arguments.
@@ -273,8 +272,9 @@ impl PartialEq<TraitId> for Asks {
         self.0 == tr.0
     }
 }
-// SAFETY: trait 0.
-unsafe impl crate::zeroed::Zeroed for Asks {}
+crate::zeroed_by! {
+    Asks = Asks(0);
+}
 
 /// Whose an associated or opaque type is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -476,13 +476,12 @@ impl From<Def> for ImplItem {
         ImplItem(x.bits())
     }
 }
-// SAFETY: `NONE`.
-unsafe impl crate::zeroed::Zeroed for ImplItem {}
-// SAFETY: trait 0, and `Own`.
-unsafe impl crate::zeroed::Zeroed for GiverBits {}
-unsafe impl crate::zeroed::Zeroed for HomeBits {}
-// SAFETY: `None`.
-unsafe impl crate::zeroed::Zeroed for ProofBits {}
+crate::zeroed_by! {
+    ImplItem = ImplItem::NONE;
+    GiverBits = GiverBits(0);
+    HomeBits = HomeBits::OWN;
+    ProofBits = ProofBits::NONE;
+}
 
 /// Where the `impl Trait` stands that an opaque type is for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -537,8 +536,9 @@ impl From<Stands> for StandsBits {
         bits
     }
 }
-// SAFETY: `Result`.
-unsafe impl crate::zeroed::Zeroed for StandsBits {}
+crate::zeroed_by! {
+    StandsBits = StandsBits::RESULT;
+}
 
 /// Why something has a trait.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -643,8 +643,9 @@ impl PartialEq<FnId> for CallableBits {
         self.0 == f.0
     }
 }
-// SAFETY: fn 0.
-unsafe impl crate::zeroed::Zeroed for CallableBits {}
+crate::zeroed_by! {
+    CallableBits = CallableBits(0);
+}
 
 /// What a linker knows by a name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

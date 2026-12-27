@@ -101,8 +101,9 @@ impl Def {
         Def(bits)
     }
 }
-// SAFETY: `NONE`.
-unsafe impl crate::zeroed::Zeroed for Def {}
+crate::zeroed_by! {
+    Def = Def::NONE;
+}
 pub mod d {
     pub const MOD: u32 = 1;
     pub const TYPE: u32 = 2;
@@ -214,8 +215,9 @@ pub enum FieldsAre {
     Reading,
     Read,
 }
-// SAFETY: `Unread`.
-unsafe impl crate::zeroed::Zeroed for FieldsAre {}
+crate::zeroed_by! {
+    FieldsAre = FieldsAre::Unread;
+}
 /// How far the bounds of a `Trait` are, those on its associated types, too.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
@@ -224,8 +226,9 @@ pub enum BoundsAre {
     Reading,
     Read,
 }
-// SAFETY: `Unread`.
-unsafe impl crate::zeroed::Zeroed for BoundsAre {}
+crate::zeroed_by! {
+    BoundsAre = BoundsAre::Unread;
+}
 /// How far `Variant::disc` is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
@@ -241,8 +244,9 @@ impl DiscIs {
         matches!(self, DiscIs::Known | DiscIs::KnownWide)
     }
 }
-// SAFETY: `Unknown`.
-unsafe impl crate::zeroed::Zeroed for DiscIs {}
+crate::zeroed_by! {
+    DiscIs = DiscIs::Unknown;
+}
 /// How far the value of a `Konst` is, or with parameters its IR. Others may be waiting for it: in ceval.rs it is
 /// written and read as an atomic number, see `ceval::state`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -252,8 +256,9 @@ pub enum ValueIs {
     Evaluating,
     Known,
 }
-// SAFETY: `Unknown`.
-unsafe impl crate::zeroed::Zeroed for ValueIs {}
+crate::zeroed_by! {
+    ValueIs = ValueIs::Unknown;
+}
 /// How far an `Alias` is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
@@ -264,8 +269,9 @@ pub enum AliasIs {
     /// It has an error that is told only where the alias is used, as by rustc.
     NotWellFormed,
 }
-// SAFETY: `Unread`.
-unsafe impl crate::zeroed::Zeroed for AliasIs {}
+crate::zeroed_by! {
+    AliasIs = AliasIs::Unread;
+}
 /// How the fields of a struct, a union or a variant are written.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
@@ -279,8 +285,9 @@ pub enum Form {
     /// Of an `Adt`: it is an enum, whose variants have the fields.
     Enum,
 }
-// SAFETY: `Named`.
-unsafe impl crate::zeroed::Zeroed for Form {}
+crate::zeroed_by! {
+    Form = Form::Named;
+}
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub enum ConstKind {
@@ -294,8 +301,9 @@ impl ConstKind {
         self != ConstKind::Const
     }
 }
-// SAFETY: `Const`.
-unsafe impl crate::zeroed::Zeroed for ConstKind {}
+crate::zeroed_by! {
+    ConstKind = ConstKind::Const;
+}
 #[derive(Clone, Copy)]
 pub struct Adt {
     pub tail: Ty, // `G::tail_type`, in terms of its own parameters: known with the fields
@@ -741,8 +749,9 @@ impl From<CallBy> for CloKind {
         }
     }
 }
-// SAFETY: `Unread`.
-unsafe impl crate::zeroed::Zeroed for CloKind {}
+crate::zeroed_by! {
+    CloKind = CloKind::Unread;
+}
 /// A monomorphic instance of a generic fn; `args` is a tuple type.
 #[derive(Clone, Copy)]
 pub struct Instance {
