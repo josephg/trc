@@ -135,6 +135,8 @@ pub enum CacheWrites {
     One,
     /// One, or two that are side by side, at most one of them a vector.
     Pairs,
+    /// The same, but not two that write numbers that are in the instructions.
+    PairsButNumbers,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -289,7 +291,7 @@ pub static PROCESSORS: [Extra; 8] = [
         complex_address: 1, // [Zen 4] 2.12
         front_end: None,
         loads: None,
-        writes: CacheWrites::Pairs, // [measured], tests/snippets.s: store-wide and others
+        writes: CacheWrites::PairsButNumbers, // [measured], tests/snippets.s: store-wide and others
         joins_nops: true,
         jumps_with_result: Some("Zn4ALU03"), // [measured], tests/snippets.s: fuse-add-jump, wide-alu
         files: None,

@@ -2,7 +2,7 @@
 
 use crate::decode::{Inst, Operand, Place};
 use crate::extra::{CacheWrites, Data, Dirty, Extra};
-use crate::forms::Encoding;
+use crate::forms::{Encoding, OperandForm};
 use crate::memory::{Found, Span, Touched, Values, Writes};
 use crate::model::{Model, Need, ResourceId};
 use crate::registers::{Part, Reg, Width};
@@ -350,6 +350,17 @@ fn look_the_same(write: Option<&Place>, read: Option<&Place>) -> bool {
     !has_index(write) && !has_index(read) || write.map(form) == read.map(form)
 }
 
+impl Open {
+    fn takes(&self, other: &Open, extra: &Extra) -> bool {
+        let has_integer = self.data == Data::Integer || other.data == Data::Integer;
+        let are_numbers = self.is_number && other.is_number;
+        extra.writes != CacheWrites::One
+            && has_integer
+            && !(are_numbers && extra.writes == CacheWrites::PairsButNumbers)
+            && self.span.is_near(&other.span, SIDE_BY_SIDE)
+    }
+}
+
 /// How far a write is from the last one for both to go into the cache in one cycle. That it begins right behind it is not needed:
 /// measured with loops of real programs on Zen 3 and Zen 4.
 const SIDE_BY_SIDE: i64 = 32;
@@ -366,7 +377,7 @@ pub struct Arrivals<'a> {
     touched: Touched,
     writes: Writes<Writer>,
     /// The last write, if another one can go into the cache together with it.
-    open: Option<(Span, Data)>,
+    open: Option<Open>,
     vectors: Vectors,
     /// Of the second round and later, and of the first if there is only one.
     pub findings: BTreeSet<Finding>,
@@ -378,6 +389,13 @@ struct Writer {
     id: WriteId,
     data: Data,
     place: Option<Place>,
+}
+
+/// A write that another one may join on the way into the cache.
+struct Open {
+    span: Span,
+    data: Data,
+    is_number: bool,
 }
 
 impl Iterator for Arrivals<'_> {
@@ -436,14 +454,12 @@ impl Arrivals<'_> {
         if let Some(span) = self.touched.written.take() {
             let data = Data::of(inst);
             if extra.writes != CacheWrites::AsInLlvm {
-                let is_second = self.open.take().is_some_and(|(near, other)| {
-                    extra.writes == CacheWrites::Pairs
-                        && (data == Data::Integer || other == Data::Integer)
-                        && near.is_near(&span, SIDE_BY_SIDE)
-                });
+                let is_number = inst.form.operands.iter().any(|x| matches!(x, OperandForm::Immediate { .. }));
+                let new = Open { span: span.clone(), data, is_number };
+                let is_second = self.open.take().is_some_and(|x| x.takes(&new, extra));
                 if !is_second {
                     arrival.what = Rc::new((*arrival.what).clone().with_unit(self.program.cache_write));
-                    self.open = Some((span.clone(), data));
+                    self.open = Some(new);
                 }
             }
             self.writes.add(
