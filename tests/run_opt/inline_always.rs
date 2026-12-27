@@ -1,5 +1,5 @@
-// `#[inline(always)]` on fns longer than what is taken in otherwise, with large frames, that call themselves or each other, that
-// panic and say where, and with things to drop.
+// `#[inline(always)]` on fns longer than what is taken in otherwise, with large frames, that call themselves or each other, and with
+// things to drop. Where they are called from: run_bugs/derive_track.rs.
 #[inline(always)]
 fn long(x: u64, a: &mut [u64; 40]) -> u64 {
     let mut b = [0u64; 40];
@@ -19,7 +19,6 @@ fn long(x: u64, a: &mut [u64; 40]) -> u64 {
 struct Loud(u32);
 impl Drop for Loud { fn drop(&mut self) { print!("{} ", self.0); } }
 #[inline(always)] fn drops(n: u32) -> Option<Loud> { let a = Loud(n); let _b = Loud(n + 1); if n % 2 == 0 { return None; } Some(a) }
-#[inline(always)] #[track_caller] fn place(x: Option<u32>) -> u32 { match x { Some(x) => x, None => std::panic::Location::caller().line() } }
 trait Op { fn go(self, x: u64) -> u64; }
 struct A; struct B;
 impl Op for A { #[inline(always)] fn go(self, x: u64) -> u64 { let mut a = [x; 40]; twice(x, &mut a) } }
@@ -31,5 +30,4 @@ fn main() {
     let f: fn(u64, &mut [u64; 40]) -> u64 = twice;
     println!("{:x} {} {} {}", f(9, &mut a), down(20), even(31), odd(31));
     for n in 0..4 { let r = drops(n); println!("{}", r.is_some()); }
-    println!("\n{} {}", place(Some(1)), place(None));
 }
