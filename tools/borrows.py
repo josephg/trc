@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""What the borrow checker finds in the real programs of tests/apps.txt and in all crates that they need: rustc accepts all of them, so each find is one too many.
+Nothing is run, only compiled. A crate with a find is compiled again without the checker, so that those that need it are looked at, too.
+
+    borrows.py COMPILER [NAME..] [-j N]    all of the list, or some; each in a job of the queue
+    borrows.py COMPILER --show             the finds so far, by cause
+
+The finds lie in $APPS/borrows/KEY/NAME.json."""
+
+import argparse
+import collections
+import concurrent.futures
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+import apps
+import cratetests
+
+SECONDS = 60  # of processor time for a crate with the checker
+WRAPPER = f"""\
+#!/bin/bash
+unset DERUST_WORLD
+case " $* " in *" -vV "*) exec rustc "$@";; esac
+# A build script that only asks whether something compiles.
+[ -n "$CARGO_CRATE_NAME" ] || exec "$DERUST" "$@"
+mkdir -p "$DERUST_TIMES.finds"
+kind=""; case " $* " in *" --test "*) kind=" (tests)";; esac
+said="$DERUST_TIMES.finds/$$"
+echo "$CARGO_PKG_NAME-$CARGO_PKG_VERSION $CARGO_CRATE_NAME$kind" >> "$DERUST_TIMES.all"
+(ulimit -S -t {SECONDS}; exec "$DERUST" "$@") 2> "$said"
+code=$?
+if [ $code = 0 ]; then cat "$said" >&2; rm "$said"; exit 0; fi
+"$DERUST" {apps.UNCHECKED} "$@"
+again=$?
+{{ echo; printf '%q ' "$DERUST" "$@"; echo; echo "$code $again $CARGO_PKG_NAME-$CARGO_PKG_VERSION $CARGO_CRATE_NAME$kind"; }} >> "$said"
+exit $again
+"""
+
+
+def folder(key):
+    return f"{apps.APPS}/borrows/{key}"
+
+
+def read_find(path):
+    """One crate with a find: what the compiler said first, and where."""
+    with open(path, errors="replace") as f:
+        *said, command, last = f.read().rstrip("\n").splitlines()
+    code, again, crate = last.split(" ", 2)
+    first, count = None, 0
+    for line in said:
+        if line.startswith("{"):
+            message = json.loads(line)
+            if message.get("level", "").startswith("error") and not message["message"].startswith("aborting"):
+                count += 1
+                place = next((span for span in message["spans"] if span["is_primary"]), None)
+                first = first or [f"{(message.get('code') or {}).get('code') or 'no code'}: {message['message']}", f"{place['file_name']}:{place['line_start']}:{place['column_start']}" if place else "", message.get("rendered") or ""]
+        elif line.startswith("error") and not first:
+            count, first = 1, [line, "", "\n".join(said[-12:])]
+    if not first:
+        first = [cratetests.how_it_ended(int(code)) if int(code) != 152 else f"more than {SECONDS} s of processor time", "", "\n".join(said[-12:])]
+    kind = "undecided" if re.search("undecided|could not decide", first[0] + first[2]) else "crash" if int(code) > 128 or re.search("internal compiler error|the compiler crashed", first[0]) else "borrow error"
+    # What fails without the checker as well is no matter of it.
+    return {"crate": crate, "kind": kind if again == "0" else "not the checker", "error": first[0][:500], "place": re.sub(r".*/registry/src/[^/]*/", "", first[1]), "said": re.sub(r"\x1b\[[0-9;]*m", "", first[2])[:3000], "errors": count, "command": command[:6000]}
+
+
+def one(args):
+    key = apps.key_of(args.compiler)
+    apps.use_images_of(key)
+    app = next(app for app in apps.read_list() if app.name == args.one)
+    directory = f"{apps.APPS}/work/borrows-{app.name}"
+    shutil.rmtree(directory, ignore_errors=True)
+    os.makedirs(directory)
+    cratetests.unpack(f"{app.name}-{app.version}", f"{directory}/source")
+    ours = apps.Built(app, directory, args.compiler, argparse.Namespace(O=False))
+    problem = ours.resolve()
+    if not problem:
+        with open(f"{directory}/wrapper", "w") as f:
+            f.write(WRAPPER)
+        started = time.time()
+        ours.build()
+        finds = [read_find(path) for path in sorted(glob.glob(f"{ours.target}.times.finds/*"))]
+        with open(f"{ours.target}.times.all") as f:
+            crates = sorted(set(f.read().splitlines()))
+        apps.write_json(f"{folder(key)}/{app.name}.json", {"crates": crates, "finds": finds, "seconds": round(time.time() - started), "missing": [f"{target}: {error[:300]}" for target, error in ours.errors.items()]})
+        print(f"{app.name}: {len(crates)} crates, {len(finds)} with a find, {len(ours.errors)} not compiled", flush=True)
+    else:
+        print(f"{app.name}: not compiled: {problem}", flush=True)
+    shutil.rmtree(directory)
+
+
+def run(args):
+    args.compiler = apps.held(args.compiler, apps.key_of(args.compiler))
+    apps.make_images(args.compiler)
+    os.makedirs(folder(apps.key_of(args.compiler)), exist_ok=True)
+    names = [app.name for app in apps.read_list()]
+    if set(args.names) - set(names):
+        sys.exit(f"borrows.py: not in tests/apps.txt: {' '.join(set(args.names) - set(names))}")
+    names = args.names or names
+    wanted = [name for name in names if args.names or not os.path.exists(f"{folder(apps.key_of(args.compiler))}/{name}.json")]
+    print(f"{len(wanted)} of {len(names)} to do", flush=True)
+    failed = []
+
+    def job(name):
+        command = [*([apps.BUSY] if os.path.exists(apps.BUSY) else []), sys.executable, os.path.abspath(__file__), args.compiler, "--one", name]
+        done = subprocess.run(command, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, env={**os.environ, "CORES": apps.JOBS})
+        lines = [line for line in done.stdout.splitlines() if line.startswith(f"{name}: ")]
+        print(lines[-1] if lines else f"{name}: NOT LOOKED AT: {(done.stdout + done.stderr)[-600:]}", flush=True)
+        if done.returncode or not lines or "not compiled: " in lines[-1]:
+            failed.append(name)
+
+    with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
+        list(pool.map(job, wanted))
+    show(args)
+    if failed:
+        sys.exit(f"{len(failed)} of {len(wanted)} programs were NOT looked at: {' '.join(failed)}")
+
+
+def show(args):
+    """Each crate once, with one of the programs that need it."""
+    finds, crates, missing = {}, set(), []
+    for path in sorted(glob.glob(f"{folder(apps.key_of(args.compiler))}/*.json")):
+        name = os.path.basename(path)[:-5]
+        with open(path) as f:
+            result = json.load(f)
+        crates.update(result["crates"])
+        missing += [f"{name}: {line}" for line in result["missing"]]
+        for find in result["finds"]:
+            finds.setdefault(find["crate"], {**find, "program": name})
+    groups = collections.defaultdict(list)
+    for find in finds.values():
+        groups[find["kind"], apps.cause(find["error"])].append(find)
+    kinds = collections.Counter(find["kind"] for find in finds.values())
+    print(f"\n{len(crates)} crates compiled with the borrow checker, {len(finds)} with a find: " + ", ".join(f"{count} {kind}" for kind, count in kinds.most_common()))
+    for (kind, what), found in sorted(groups.items(), key=lambda x: -len(x[1])):
+        print(f"\n{len(found)}: {kind}: {what}")
+        for find in found[: None if args.verbose else 8]:
+            print(f"      {find['crate']} (of {find['program']}): {find['place']}: {find['error'].splitlines()[0][:200]}" + (f", and {find['errors'] - 1} more" if find["errors"] > 1 else ""))
+    if missing:
+        print(f"\n{len(missing)} targets were not compiled, with or without the checker:")
+        for line in missing[: None if args.verbose else 20]:
+            print("      " + " / ".join(line.splitlines())[:200])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("compiler")
+    parser.add_argument("names", nargs="*")
+    parser.add_argument("-j", type=int, default=3)
+    parser.add_argument("-v", dest="verbose", action="store_true")
+    parser.add_argument("--show", action="store_true")
+    parser.add_argument("--one", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    args.compiler = os.path.abspath(args.compiler)
+    one(args) if args.one else show(args) if args.show else run(args)
+
+
+if __name__ == "__main__":
+    main()
