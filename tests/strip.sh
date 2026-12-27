@@ -1,7 +1,7 @@
 #!/bin/bash
 # tests/strip.sh COMPILER [FLAG..], on Linux: programs with a symbol table still run after the tools that take parts away, and catch panics.
 [ $# -ge 1 ] || { sed -n 2p "$0"; exit 2; }
-[ "$(uname)" = Linux ] || exit 0
+[ "$(uname)" = Linux ] || { echo "NOT RUN: strip: only on Linux"; exit 0; }
 compiler=$1; shift
 work=$(mktemp -d) || exit 2
 trap 'rm -rf "$work"' EXIT

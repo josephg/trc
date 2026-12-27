@@ -7,4 +7,7 @@ one() { local t; t=$(mktemp -d "$T/XXXXXX"); for j in 1 1 8; do rm -f "$t/lib"; 
   grep -q none "$t/sums" && echo "none $1" && return; [ $(sort -u "$t/sums" | wc -l) = 1 ] && echo "ok $1" || echo "DIFFERS $1"; rm -rf "$t"; }
 export -f one
 printf '%s\n' "$@" | xargs -P ${JOBS:-4} -I{} bash -c 'one {}' > "$T/all"; grep DIFFERS "$T/all"
-n=$(grep -c '^ok' "$T/all"); echo "libraries made again: $n the same, $(grep -c '^none' "$T/all") do not compile as one"; ! grep -q DIFFERS "$T/all"; r=$?; rm -rf "$T"; [ $n != 0 ] && exit $r; exit 1
+n=$(grep -c '^ok' "$T/all"); echo "libraries made again: $n the same, $(grep -c '^none' "$T/all") do not compile as one"
+# Some cannot be a library. If many more do not compile, this has not seen what it is for.
+none=$(grep -c '^none' "$T/all"); [ $((none * 20)) -le $# ] || { echo "FAIL: too many do not compile:"; grep '^none' "$T/all" | head -20; }
+! grep -q DIFFERS "$T/all"; r=$?; rm -rf "$T"; [ $((none * 20)) -le $# ] && [ $((n + none)) = $# ] && exit $r; exit 1

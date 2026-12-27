@@ -1,7 +1,7 @@
 #!/bin/bash
 # link.sh COMPILER : programs that need other dynamic libraries than C's: one made here with `cc`, named by an attribute or by `-l`, also of a library crate; frameworks on a Mac.
 D=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); T=$(mktemp -d); cd $T; ulimit -t 20; n=0; bad=0
-command -v cc > /dev/null || { echo "link: skipped, no cc"; rm -rf "$T"; exit 0; }
+command -v cc > /dev/null || { echo "NOT RUN: link: there is no cc"; rm -rf "$T"; exit 0; }
 ok() { if [ "$2" = "$3" ]; then n=$((n + 1)); else echo "BAD link, $1: $2, not $3"; bad=1; fi; }
 echo 'int twice(int x) { return 2 * x; } int counter = 5;' > dy.c
 case $(uname) in Darwin) cc -dynamiclib dy.c -o libdy.dylib -install_name $T/libdy.dylib;; *) cc -shared -fPIC dy.c -Wl,-soname,libdy.so.1 -o libdy.so; ln -s libdy.so libdy.so.1;; esac || { echo "BAD link: cc"; rm -rf "$T"; exit 1; }

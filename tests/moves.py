@@ -41,8 +41,8 @@ def main():
         code = subprocess.run([disassembler(), "-d", program], capture_output=True, text=True).stdout
     found = re.search(r"0x1234567.*?\sret", code, re.S)
     if not found:
-        print("moves: skipped, objdump shows no code")
-        return 0
+        print("NOT RUN: moves: objdump shows no code")
+        return int(sys.platform == "linux")
     lines = found[0].splitlines()
     if len(lines) > 16 or "movzb" in found[0]:
         print(f"moves: BAD: {len(lines)} instructions swap two times 8 bytes")

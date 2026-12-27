@@ -28,7 +28,7 @@ fn main() {
 }
 RS
 "$D" --target x86_64-unknown-linux-gnu "$d/a.rs" -o "$d/a" || exit 1
-"$dis" -d "$d/a" > "$d/code" 2>/dev/null
-grep -q 0x1234567 "$d/code" || { echo 'volatile: skipped, objdump shows no code'; exit 0; }
+"$dis" -d "$d/a" > "$d/code" 2> "$d/said"
+grep -q 0x1234567 "$d/code" || { echo "NOT RUN: volatile: $dis shows no code: $(head -1 "$d/said")"; [ "$(uname)" != Linux ]; exit; }
 n=$(sed -n '/0x1234567/,/[[:space:]]ret/p' "$d/code" | grep -cE '[[:space:]]callq?[[:space:]]')
 [ "$n" = 9 ] && echo "volatile: ok" || { echo "volatile: BAD: $n calls for 9 accesses"; exit 1; }

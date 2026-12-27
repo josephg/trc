@@ -23,7 +23,7 @@ def one(x):
     edition = re.search(r'(?m)^// edition: (\d+)', t)
     if edition: flags += ['--edition', edition[1]]
     # These begin elsewhere than in `main`: they cannot be a library.
-    if re.search(r'#\[rustc_main\]|\bno_main\b', t): shutil.rmtree(d); return None
+    if re.search(r'#\[rustc_main\]|\bno_main\b', t): shutil.rmtree(d); left_out.append(f); return None
     # What a `use` brings has to be seen by the program.
     if not re.search(r'(?m)^(?:pub )?fn main\s*\(', t): t, used = re.subn(r'(?m)^use (?=.*(?: as main|\*);)', 'pub use ', t)
     else: used = 0
@@ -52,7 +52,8 @@ def one(x):
     got = run((['wasmtime', 'run', '--dir', '.'] if wasm else []) + ['./p1'], d)
     if got[:2] != want[:2]: return f'{f}: ends with {got[0]}, not {want[0]}; output {"the same" if got[1] == want[1] else f"differs: {got[1][-80:]} {want[1][-80:]}"} {got[2][:100]}'
     shutil.rmtree(d)
+left_out = []
 with tempfile.TemporaryDirectory() as T:
     with ThreadPoolExecutor(jobs) as ex: bad = [b for b in ex.map(one, enumerate(tests)) if b]
 for b in bad: print('BAD', b.replace('\n', ' '))
-print(f'split {target[1] if target else "host"}: {len(tests) - len(bad)} of {len(tests)} ok'); sys.exit(bool(bad))
+print(f'split {target[1] if target else "host"}: {len(tests) - len(bad) - len(left_out)} of {len(tests)} ok, {len(left_out)} have no `main` that a library could have'); sys.exit(bool(bad) or len(left_out) == len(tests))

@@ -33,6 +33,8 @@ quick uncalled python3 tests/uncalled.py {cc}
 quick linkargs python3 tests/linkargs.py {cc}
 quick second-go {cc} -j 8 tests/realstd/file_in_second_go.rs -o /dev/null
 quick caught python3 tools/caught.py {cc} --only ours
+full caught-ui python3 tools/caught.py {cc} -j 8 --only ui
+full caught-crashes python3 tools/caught.py {cc} -j 8 --only crashes
 quick crash python3 tests/crash.py {cc}
 quick steps-of-check python3 tools/check.py --list
 quick format python3 tools/format.py --check

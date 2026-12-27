@@ -22,6 +22,7 @@ one() { [ -z "$without" ] || ! grep -qxF "$1" <<<"$without" || { echo "ok $1: on
       [ "$marked" = "$gaps" ] && { echo "ok $1: accepted, a known gap"; exit; }
     fi
     case "$r $e" in "1 error: internal"*|"1 error: unsupported"*) echo "FAIL $1: $e"; exit;; "1 error: "*|"1 error["*) ;; *) echo "FAIL $1: exit $r $e"; exit;; esac
+    case $e in *"the compiler crashed while it looked for other errors"*) echo "FAIL $1: ${e##*error: the compiler}"; exit;; esac
     # The same errors with any number of threads
     [ $j = 1 ] && first=$e; [ "$e" = "$first" ] || { echo "FAIL $1: with -j $j not as with -j 1: $e"; exit; }; done
   if [ "$marked" ]; then
