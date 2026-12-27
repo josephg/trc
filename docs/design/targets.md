@@ -33,54 +33,6 @@ Rejected: const generics or a trait for the front end. It is most of the compile
 Layouts, folded constants, types of `usize` expressions and everything under `cfg` depend on the target. An image can never serve 32 and 64 bits; arm64 and x86-64 could share one only without `cfg`. One image per
 target, as decided there, is right. IR depends on the target too (kinds, offsets, the CASTs below) and is not stored.
 
-### Processors of x86-64 (2026-12-27)
-What a program may take for granted: `-C target-cpu`, all names of rustc. core/src/cpus.txt is made by `tools/cpus.py` from what rustc says of each; its own table:
-
-| | v2 | v2+ | v3 | v3+ | v4 | v4+ | popcnt | pclmulqdq | aes | avx | avx2 | fma | sha | avx512f | avx512vbmi2 | gfni |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| **Intel, large cores** | | | | | | | | | | | | | | | | |
-| `core2` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `nehalem` | x |  |  |  |  |  | x |  |  |  |  |  |  |  |  |  |
-| `westmere` | x |  |  |  |  |  | x | x |  |  |  |  |  |  |  |  |
-| `sandybridge` | x |  |  |  |  |  | x | x |  | x |  |  |  |  |  |  |
-| `ivybridge` | x |  |  |  |  |  | x | x |  | x |  |  |  |  |  |  |
-| `haswell` | x |  | x |  |  |  | x | x |  | x | x | x |  |  |  |  |
-| `broadwell` | x |  | x |  |  |  | x | x |  | x | x | x |  |  |  |  |
-| `skylake` | x | x | x | x |  |  | x | x | x | x | x | x |  |  |  |  |
-| `skylake-avx512` | x | x | x | x | x |  | x | x | x | x | x | x |  | x |  |  |
-| `cascadelake` | x | x | x | x | x |  | x | x | x | x | x | x |  | x |  |  |
-| `icelake-client` | x | x | x | x | x | x | x | x | x | x | x | x | x | x | x | x |
-| `tigerlake` | x | x | x | x | x | x | x | x | x | x | x | x | x | x | x | x |
-| `alderlake` | x | x | x | x |  |  | x | x | x | x | x | x | x |  |  | x |
-| `sapphirerapids` | x | x | x | x | x | x | x | x | x | x | x | x | x | x | x | x |
-| `arrowlake` | x | x | x | x |  |  | x | x | x | x | x | x | x |  |  | x |
-| `graniterapids` | x | x | x | x | x | x | x | x | x | x | x | x | x | x | x | x |
-| **Intel, small cores** | | | | | | | | | | | | | | | | |
-| `silvermont` | x |  |  |  |  |  | x | x |  |  |  |  |  |  |  |  |
-| `goldmont` | x | x |  |  |  |  | x | x | x |  |  |  | x |  |  |  |
-| `tremont` | x | x |  |  |  |  | x | x | x |  |  |  | x |  |  | x |
-| `gracemont` | x | x | x | x |  |  | x | x | x | x | x | x | x |  |  | x |
-| `sierraforest` | x | x | x | x |  |  | x | x | x | x | x | x | x |  |  | x |
-| **AMD** | | | | | | | | | | | | | | | | |
-| `btver1` |  |  |  |  |  |  | x |  |  |  |  |  |  |  |  |  |
-| `btver2` | x | x |  |  |  |  | x | x | x | x |  |  |  |  |  |  |
-| `bdver1` | x | x |  |  |  |  | x | x | x | x |  |  |  |  |  |  |
-| `bdver2` | x | x |  |  |  |  | x | x | x | x |  | x |  |  |  |  |
-| `bdver4` | x | x | x | x |  |  | x | x | x | x | x | x |  |  |  |  |
-| `znver1` | x | x | x | x |  |  | x | x | x | x | x | x | x |  |  |  |
-| `znver2` | x | x | x | x |  |  | x | x | x | x | x | x | x |  |  |  |
-| `znver3` | x | x | x | x |  |  | x | x | x | x | x | x | x |  |  |  |
-| `znver4` | x | x | x | x | x | x | x | x | x | x | x | x | x | x | x | x |
-| `znver5` | x | x | x | x | x | x | x | x | x | x | x | x | x | x | x | x |
-
-- **The levels miss what the machines have** (https://lemire.me/blog/2026/12/09/the-x86-64-levels-do-not-match-the-hardware/): all with v3 have carry-less multiplication, and v4 takes in the four AVX-512 machines that are better off without it.
-  Hence `x86-64-v2+` and `-v3+` (with PCLMULQDQ and AES) and `-v4+` (Ice Lake and Zen 4 on). rustc leaves AES out for `haswell` and `broadwell`, as a few mobile parts lack it.
-- **The default is `x86-64-v2`**, not the plain `x86-64` of rustc. Without it are Core 2, AMD's Phenoms and Bobcat: what came before Nehalem (2008) and, for AMD, before Bulldozer and Jaguar. Windows 11 24H2 does not start on them either.
-- **Not v3:** Intel sold processors without any AVX in 2021 still (Tremont, for example Celeron N5105), and a program for v3 dies there with an illegal instruction. Between 2 and 5 % of the PCs in Steam's survey have no AVX2.
-- **Not v2+:** the compiler itself never makes these two instructions, so only programs that ask for them gain, and those mostly look at run time. It would shut out Sandy Bridge and Silvermont for nothing.
-- Who builds for one machine takes `-C target-cpu=native`.
-- The library that is made in advance is for plain `x86-64`, so `-C target-cpu=x86-64` still gives programs that run everywhere.
-
 ## 2. The IR
 It serves all three. What had to be added, and what is arm64-shaped:
 - **`ret`**: return type of a body. Wasm needs signatures.
