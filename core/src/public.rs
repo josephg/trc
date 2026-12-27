@@ -47,14 +47,14 @@ impl Reach {
     fn new(s: &Scan) -> Reach {
         let g = s.g;
         let root = *g.root;
-        let mut names: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut names: HashMap<u32, Vec<u32>> = HashMap::default();
         for e in g.names.new_ones() {
             names.entry((e.key >> 32) as u32).or_default().push(e.key as u32 - 1);
         }
         let modules = (root..g.modules.len() as u32).map(|m| (g.modules[m as usize].tok, m)).collect();
-        let mut reach = Reach { given: HashSet::new(), modules, root };
+        let mut reach = Reach { given: HashSet::default(), modules, root };
         let mut open = vec![root];
-        let mut seen = HashSet::from([root]);
+        let mut seen = HashSet::from_iter([root]);
         while let Some(m) = open.pop() {
             // A name of its own hides what a `*` brings.
             for name in given_names(g, m, &names) {
@@ -488,7 +488,7 @@ impl Scan<'_> {
     /// Types and traits that others get values of, or the methods of, but have no path to.
     fn unnameable(&self, reach: &Reach, found: &mut Vec<(u32, u8, String)>) {
         let named = |x: &&Item| x.up == 0 && matches!(x.kind, Kind::Struct | Kind::Enum | Kind::Union | Kind::Trait);
-        let mut count: HashMap<u32, u32> = HashMap::new();
+        let mut count: HashMap<u32, u32> = HashMap::default();
         for x in self.items.iter().filter(named) {
             *count.entry(x.name).or_default() += 1;
         }

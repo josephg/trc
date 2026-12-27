@@ -10,13 +10,12 @@ use crate::{
     mac::CTX,
     why::{explained, Cause},
 };
-use std::{
-    collections::HashMap,
-    sync::{
-        atomic::{AtomicBool, AtomicU8, Ordering::Relaxed},
-        Mutex,
-    },
+use std::sync::{
+    atomic::{AtomicBool, AtomicU8, Ordering::Relaxed},
+    Mutex,
 };
+
+type HashMap<K, V> = std::collections::HashMap<K, V, crate::glob::Bh>;
 
 pub const ALLOW: u8 = 1;
 pub const WARN: u8 = 2;

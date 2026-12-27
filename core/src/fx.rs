@@ -13002,6 +13002,9 @@ impl<'g> Fx<'g> {
             if idx {
                 if let Lt::Tuple(s, n) = self.lk(ty) {
                     if name < n {
+                        if self.lnt.is_some() {
+                            self.saw_field(NONE);
+                        }
                         let et = self.telem(ty, s, name);
                         if self.tl_on {
                             self.tl_field(ty, trail::PART | name, et);
