@@ -17,6 +17,15 @@ for t in wasm32-unknown-unknown wasm32-wasip1; do
   for p in lib_a m; do ok "$(perl -e 'alarm 10; exec @ARGV' $W run --preload js=$T/js.wasm --invoke b $T/$p.wasm 3 2>/dev/null)" 10; ok "$(perl -e 'alarm 10; exec @ARGV' $W run --preload js=$T/js.wasm --invoke zz $T/$p.wasm 2>/dev/null)" 47; done
   ok "$($D --target $t --crate-name x --crate-type cdylib --print file-names - < /dev/null)" x.wasm
 done
+# A fn that nobody defines is an import only if the program names the module that has it, or if linker arguments allow it. What compiler_builtins has is there also without WASI.
+echo 'extern "C" { fn nobody_has(x: i32) -> i32; } #[no_mangle] pub extern "C" fn f() -> i32 { unsafe { nobody_has(1) } }' > $T/un.rs
+echo 'extern "C" { fn strlen(s: *const u8) -> usize; fn bcmp(a: *const u8, b: *const u8, n: usize) -> i32; fn memset(a: *mut u8, v: i32, n: usize) -> *mut u8; fn memmove(a: *mut u8, b: *const u8, n: usize) -> *mut u8; }
+#[no_mangle] pub extern "C" fn f(x: i32) -> i32 { let mut a = [x as u8; 6]; unsafe { memset(a.as_mut_ptr().add(4), 0, 2); let p = a.as_mut_ptr(); memmove(p, p.add(1), 5); (strlen(p) as i32) * 10 + (bcmp(p, p.add(1), 2) == 0) as i32 } }' > $T/mem.rs
+for t in wasm32-unknown-unknown wasm32-wasip1; do
+  $D --target $t --crate-type cdylib $T/un.rs -o $T/un.wasm > $T/un.said 2>&1; ok "$? $(grep -cF -e 'error: undefined symbol: `nobody_has`' -e '`nobody_has` is referenced by `un::f`' $T/un.said)" "1 2"
+  for a in --allow-undefined --import-undefined; do $D --target $t --crate-type cdylib $T/un.rs -C link-arg=$a -o $T/un.wasm; ok "$?" 0; done
+  $D --target $t --crate-type cdylib $T/mem.rs -o $T/mem.wasm; ok "$(perl -e 'alarm 10; exec @ARGV' $W run --invoke f $T/mem.wasm 7 2>/dev/null)" 31
+done
 # What nobody calls is not in a module: the code for panics only if something can panic, and none if that is only a trap.
 t=wasm32-unknown-unknown
 echo '#[no_mangle] pub extern "C" fn add(a: i32, b: i32) -> i32 { a + b }' > $T/add.rs

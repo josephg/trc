@@ -150,7 +150,7 @@ loader (`call [rip+..]`). A panic aligns the stack and calls `exit(101)`.
   moved into libc.
 - glibc has `stat`, `lstat`, `fstat`, `fstatat`, their `64` forms, `atexit`, `at_quick_exit` and `pthread_atfork` in a static part (`stat` only since 2.33 in the library too). `PARTS` in `elf.rs` has code for them that calls the exported `__xstat`,
   `__cxa_atexit` etc., which all versions have. Missing: `mknod`, `mknodat`.
-- A name that is not in the table is newer or not glibc's (`getrandom`, `gettid`, a preloaded library): a reference without version. For one that is not weak, `undefined.rs` looks into the libraries of `-l` and of this machine, if it is one like the target: if none has it, that is an error as from a linker, unless linker arguments allow it; without such libraries here it is a warning. On macOS nobody looks: there the program fails at start. There is no
+- A name that is not in the table is newer or not glibc's (`getrandom`, `gettid`, a preloaded library): a reference without version. For one that is not weak, `undefined.rs` looks into the libraries of `-l` and of this machine, if it is one like the target: if none has it, that is an error as from a linker, unless linker arguments allow it; without such libraries here it is a warning. For FreeBSD the tables have all names, so there it is always the error. For macOS, on a Mac, the loader is asked for the names of libSystem and the SDK for those of other libraries; without an SDK, or elsewhere, nothing is said. For wasm a name without a module (`#[link(wasm_import_module)]`) that no crate has is the error, as from `rust-lld`; memcpy, memmove, memset, memcmp, bcmp and strlen are there without WASI too. There is no
   weak linkage in Mini yet; std's weak names will be references without version and with weak binding.
 
 ### Other libraries
@@ -175,8 +175,9 @@ Same code generator, C ABI, runtime routines (chosen by `Arch`) and `elf.rs` as 
   12 and 13. `_init_tls` and calling `.init_array` are for static programs only.
 - **Versions**: `core/src/fbsd.txt` (2,642 names, 37 KB) from the dynamic symbols of libc, libm, libthr and librt of 14.4, the release that rustc's own builds link against, by `tools/fbsd.py`. Nearly all have versions that 12.0 has too. Names that
   came later or changed since bind as rustc's do, and need the release that has them: `rand`, `srand`, `regcomp`, `getlogin_r` 13.0; `qsort_r` (other order of arguments), `swapoff` 14.0. `#[link_name = "qsort_r@FBSD_1.0"]`, as the crate libc has it, asks for a
-  certain version; that works on Linux too. A name that is not in the table gets no version, and the loader takes the one there is (`memalignment`, 15 [M]). Not in the table: libutil, whose number changes (`.so.9`, `.so.10`), and libexecinfo (`backtrace`), so
-  their names are not found. Nothing that programs use is in a static part, as `stat` and `atexit` are with glibc.
+  certain version; that works on Linux too. A name that is not in the table gets no version, and the loader takes the one there is (`memalignment`, 15 [M]). `core/src/fbsd_more.txt`, by the same tool, has by names alone what else a linker finds: a line for each of the
+  libraries that std and the crate libc name in any case (util, execinfo, kvm, memstat, procstat, devstat), one of which a program names only if it imports something of it, and the private names of the four. A name in neither table is an error, also one that is newer than 14.4
+  when compiled elsewhere: a linker argument (`--unresolved-symbols=ignore-all`) allows it. libutil's number changes (`.so.9`, in 15 `.so.10`), so a program that uses it needs 14 or older. Nothing that programs use is in a static part, as `stat` and `atexit` are with glibc.
 - **Threads** are in libthr; it is only named if a name needs it that libc has no stand-in for (`pthread_create`).
 - **libm** differs from others' in the last digit (86 of 2,209 results of `21_libm`, by at most 2 units, against macOS). `cbrt` is our own, as on Linux.
 - **malloc** aligns blocks of up to 8 bytes to 8, not 16: an allocator for Rust may use it only if `align <= 16 && align <= size`, as std does.
