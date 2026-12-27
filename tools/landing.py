@@ -139,7 +139,7 @@ def quick(args):
     if not batch.is_ancestor("main", target.branch):
         batch.merge_commit(target, "main", "Merge main")
     commit = target.commit
-    passed, lines = logged(target, "quick", ["python3", "-u", "tools/quick.py", commit, "--only", BEST], target.tree, FIRST="1", LANDING="1", DERUST_BORROWCK="no")
+    passed, lines = logged(target, "quick", ["python3", "-u", "tools/quick.py", commit, "--only", BEST], target.tree, LANDING="1", DERUST_BORROWCK="no")
     print("\n".join(x[:300] for x in lines[-60:]), flush=True)
     if not passed:
         raise Failed(f"batch {target.number} does not land")

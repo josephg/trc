@@ -6,6 +6,6 @@
 # target/tmp and target/upstream/tmp on simbox are links to /tmp/derust, in memory (16 GB for all): the disk is no part of any timing. On leaf they are folders on the disk, which no restart empties. Clean up after yourself; tools/tidy.py shows what is left. On simbox ~/.cache/wasmtime is a link to /tmp/derust-wasmtime: the home is on a USB stick, and wasm tests waited for it until their time was up.
 # One machine for tests and fuzzers, which may be loaded beyond its cores, the other for timings and profiles alone (tools/leaf.sh, tools/creep.py). DERUST_HOST=NAME: that one for either.
 # fuzzall.sh and upstream_leaf.sh ask tools/anywhere.py, like quick.py.
-if [ -n "$DERUST_HOST" ]; then host=$DERUST_HOST; else case $0 in *fuzzall.sh) host=$(python3 tools/anywhere.py --fill);; *upstream_leaf.sh) host=$(python3 tools/anywhere.py);; *) host=leaf;; esac; fi
+if [ -n "$DERUST_HOST" ]; then host=$DERUST_HOST; else case $0 in *fuzzall.sh|*upstream_leaf.sh) host=$(python3 tools/anywhere.py);; *) host=leaf;; esac; fi
 put_locks() { ssh "$host" 'mkdir -p ~/src/derust/target/queue /tmp/derust /tmp/derust-wasmtime && cd ~/src/derust && { t=$(mktemp turn.XXXXXX); cat > $t; chmod 755 $t
 for k in quiet busy; do grep -qs DERUST_CACHE $k && grep -qs TURN_WEIGHT $k || { cp -p $t $k.$$ && mv $k.$$ $k; }; done; rm -f $t; }' < "$(git rev-parse --show-toplevel)/tools/turn.py"; }
