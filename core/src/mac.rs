@@ -129,6 +129,8 @@ struct Arm {
     nlv: usize,
     /// Fragments that it takes and does not use.
     idle: Vec<u32>,
+    /// Where in what it writes there is a sign of two tokens, see `G::glued`.
+    signs: Vec<u32>,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(u8)]
@@ -822,6 +824,22 @@ fn same_word(x: u32, t: u32) -> bool {
     x ^ t == k::IDENT ^ k::KW && (x.kind() == k::KW || t.kind() == k::KW)
 }
 impl G {
+    /// What the token `t` at `q` is for a macro, and how many tokens that is: `<-` and `...` are one, and two in our
+    /// text.
+    #[inline]
+    pub fn glued(&self, q: u32, t: u32) -> Sign {
+        match (t, self.tok(q + 1)) {
+            (k::LT, k::MINUS) if self.touches_next(q) => Sign { is: odd::LEFT_ARROW, tokens: 2 },
+            (k::DOT2, k::DOT) if self.touches_next(q) => Sign { is: odd::DOT3, tokens: 2 },
+            _ => Sign { is: t, tokens: 1 },
+        }
+    }
+    /// Is there nothing between the token at `q`, the first half of a sign, and the next one?
+    #[cold]
+    pub fn touches_next(&self, q: u32) -> bool {
+        let at = |q| self.offset(self.srcpos(q));
+        at(q) + if self.tok(q) == k::DOT2 { 2 } else { 1 } == at(q + 1)
+    }
     /// Macro `i` outside of fns.
     #[inline]
     pub fn mac_of(&self, i: usize) -> &'static Macro {
@@ -872,6 +890,11 @@ impl G {
     }
 }
 
+/// What a macro takes as one token: which, and how many of ours that is.
+pub struct Sign {
+    is: u32,
+    tokens: u32,
+}
 /// What the lexer reports as an identifier before a `!` is one.
 #[inline]
 pub fn norm(t: u32) -> u32 {
@@ -1052,7 +1075,8 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     /// Behind the token `t` at `q`; a literal has its suffix with it.
     #[inline]
     fn behind(&self, q: u32, t: u32) -> u32 {
-        q + 1 + (matches!(t.kind(), k::CHAR | k::BYTE | k::STR | k::BSTR) && self.g.tok(q + 1) == odd::SUFFIX) as u32
+        q + self.g.glued(q, t).tokens
+            + (matches!(t.kind(), k::CHAR | k::BYTE | k::STR | k::BSTR) && self.g.tok(q + 1) == odd::SUFFIX) as u32
     }
     /// Kind of the fragment whose `NTO` is at `q`.
     fn nt(&self, q: u32) -> u32 {
@@ -2235,6 +2259,7 @@ impl Def_<'_> {
             reps: vec![],
             nlv: 0,
             idle: vec![],
+            signs: vec![],
         }
     }
     /// `$( .. ) sep op` at `q`, the `$`: (position after it, separator or 0, operator).
@@ -2245,13 +2270,14 @@ impl Def_<'_> {
         if op(g.tok(a)) {
             return (a + 1, 0, g.tok(a));
         }
-        if opens(g.tok(a)) || closes(g.tok(a)) || !op(g.tok(a + 1)) {
+        let b = a + g.glued(a, g.tok(a)).tokens;
+        if opens(g.tok(a)) || closes(g.tok(a)) || !op(g.tok(b)) {
             fail(a, "expected one of: `*`, `+`, or `?`");
         }
-        if g.tok(a + 1) == odd::QUEST {
+        if g.tok(b) == odd::QUEST {
             fail(a, "the `?` macro repetition operator does not take a separator");
         }
-        (a + 2, a, g.tok(a + 1))
+        (b + 1, a, g.tok(b))
     }
     fn matcher(&mut self, mut q: u32, end: u32, reps: &mut Vec<u32>) {
         let g = self.g;
@@ -2290,7 +2316,7 @@ impl Def_<'_> {
                     fail(q + 1, "repetition matches empty token tree");
                 }
                 if sep != 0 {
-                    self.arm.ops.push(Op::Sep(norm(g.tok(sep))));
+                    self.arm.ops.push(Op::Sep(g.glued(sep, norm(g.tok(sep))).is));
                     self.arm.ops.push(Op::After { first, id });
                 } else {
                     self.arm.ops.push(Op::Again { first, id, once: op == odd::QUEST });
@@ -2355,6 +2381,7 @@ impl Def_<'_> {
             } else if t == odd::SUFFIX {
                 fail(q, "unsupported: a literal with a suffix in the pattern of a macro");
             } else {
+                let Sign { is: t, tokens: n } = g.glued(q, t);
                 self.arm
                     .ops
                     .push(if norm(t).kind() == k::IDENT && g.syms.raws.load(Relaxed) != 0 {
@@ -2362,7 +2389,7 @@ impl Def_<'_> {
                     } else {
                         Op::Tok(if t.kind() == k::NTO { u32::MAX } else { norm(t) })
                     });
-                q += 1;
+                q += n;
             }
         }
     }
@@ -3019,6 +3046,7 @@ pub fn define(g: &G, name: u32, q: u32, at: u32, depth: u32) -> Macro {
         d.open = b;
         d.body(b + 1, e, false, &mut used);
         d.modes();
+        d.arm.signs = (b + 1..e).filter(|q| g.glued(*q, g.tok(*q)).tokens == 2).collect();
         m.arms.push(d.arm);
         p = e + 1;
         if p < end {
@@ -4396,9 +4424,13 @@ impl<'g> X<'g> {
             if self.cur.len() == 1 && !sk.half {
                 let mut th = self.cur[0];
                 loop {
-                    let t = if q == e { k::EOF } else { g.rawed(norm(g.tok(q)), q) };
+                    let Sign { is: t, tokens: n } = if q == e {
+                        Sign { is: k::EOF, tokens: 0 }
+                    } else {
+                        g.glued(q, g.rawed(norm(g.tok(q)), q))
+                    };
                     match arm.ops[th.ip as usize] {
-                        Op::Tok(x) if x == t || x & t.kind() == k::STR && g.same_doc(x, t) || same_word(x, t) => q += 1,
+                        Op::Tok(x) if x == t || x & t.kind() == k::STR && g.same_doc(x, t) || same_word(x, t) => q += n,
                         Op::Open(x) if x == t.kind() => q += 1,
                         Op::Frag(kind, v) if q != e && sk.starts(kind, q) => {
                             let a = q;
@@ -4429,7 +4461,11 @@ impl<'g> X<'g> {
                 }
                 self.cur[0] = th;
             }
-            let t = if q == e { k::EOF } else { g.rawed(norm(sk.t(q)), q) };
+            let Sign { is: t, tokens: n } = if q == e {
+                Sign { is: k::EOF, tokens: 0 }
+            } else {
+                g.glued(q, g.rawed(norm(sk.t(q)), q))
+            };
             let mut ends = 0;
             let mut end = NONE;
             self.nxt.clear();
@@ -4512,7 +4548,7 @@ impl<'g> X<'g> {
                     if sk.half {
                         (sk.half, sk.eq) = (false, false);
                     }
-                    q += 1;
+                    q += n;
                 }
                 (0, 1) => {
                     let th = self.bb[0];
@@ -4578,6 +4614,14 @@ impl<'g> X<'g> {
         let w = self.g.ctx(q);
         CTX | self.start + 2 * m.ctxs.iter().position(|c| *c == w).unwrap() as u32
     }
+    /// The sign of two tokens at `q` of a macro's body has been written to `to`. Other tokens only know the call, but
+    /// another macro that gets these has to see that nothing is between them.
+    #[cold]
+    fn keep_place(&self, q: u32, to: u32) {
+        for i in 0..2 {
+            self.set(to + i, self.g.tok(q + i), q + i);
+        }
+    }
     fn write(&mut self, m: &Macro, arm: &Arm, mut i: usize, end: usize) {
         while i < end {
             match arm.out[i] {
@@ -4595,6 +4639,9 @@ impl<'g> X<'g> {
                             self.came(self.pos, s, n);
                         }
                         self.pos += n;
+                    }
+                    for q in arm.signs.iter().filter(|q| (s..s + n).contains(q)) {
+                        self.keep_place(*q, self.pos - (s + n - q));
                     }
                 }
                 Out::Open(k, j) => {
@@ -4781,10 +4828,16 @@ impl<'g> X<'g> {
                     }
                     for j in 0..n {
                         if j != 0 && sep != 0 {
-                            self.need(1);
-                            let c = self.own(m, sep);
-                            self.meet(self.g.tok(sep));
-                            self.push(norm(self.g.tok(sep)), c);
+                            let n = self.g.glued(sep, self.g.tok(sep)).tokens;
+                            for sep in sep..sep + n {
+                                self.need(1);
+                                let c = self.own(m, sep);
+                                self.meet(self.g.tok(sep));
+                                self.push(norm(self.g.tok(sep)), c);
+                            }
+                            if n == 2 {
+                                self.keep_place(sep, self.pos - 2);
+                            }
                         }
                         for &(v, (lv, _), s) in &old {
                             self.at[v as usize] = (lv + 1, s + j);

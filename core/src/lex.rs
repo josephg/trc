@@ -32,6 +32,10 @@ pub mod odd {
     pub const SUFFIX: u32 = tok(k::ODD, 4);
     /// A value that fits everywhere, in the place of a wrong part, see recover.rs.
     pub const ANYTHING: u32 = tok(k::ODD, 5);
+    /// `<-` and `...`, which are two tokens in the text: what `G::glued` tells the macros. The parser has no use for
+    /// them.
+    pub const LEFT_ARROW: u32 = tok(k::ODD, (1 << 26) - 1);
+    pub const DOT3: u32 = tok(k::ODD, (1 << 26) - 2);
     /// The first of `n` tokens that stand for a type or bound of which nothing is known, see lenient.rs.
     pub const fn wrong(n: u32) -> u32 {
         tok(k::ODD, 5 + n)

@@ -12134,8 +12134,7 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     fn no_arrow(&self, q: u32) {
-        let at = |q| self.g.offset(self.g.srcpos(q));
-        if at(q) + 1 == at(q + 1) {
+        if self.g.touches_next(q) {
             fail(q, "unexpected token: `<-`");
         }
     }
