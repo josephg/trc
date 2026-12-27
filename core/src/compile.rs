@@ -360,7 +360,10 @@ fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize,
     if g.unwind {
         g.ask_unwind();
     }
-    g.ask_report();
+    // On wasm the library says what a panic says.
+    if g.target.arch != crate::target::Arch::Wasm32 {
+        g.ask_report();
+    }
     let mut roots = vec![];
     if let Some(main) = *g.main {
         roots.push(CodeRef::of_fn(main));

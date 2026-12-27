@@ -104,8 +104,14 @@ fn of_library(g: &G) -> Range<usize> {
     let Some(i) = g.crates.iter().position(|c| c.name == CRATE && c.metadata == "std") else {
         return 0..0;
     };
+    // In a project other crates have rows between those of the library and those of this one.
+    let end = if g.win.no == 0 {
+        g.base.fns.row()
+    } else {
+        crate::shared::ground_len(g.fns.table)
+    };
     let first = |m: u32| {
-        let (mut a, mut b) = (NBF.row(), g.base.fns.row());
+        let (mut a, mut b) = (NBF.row(), end);
         while a < b {
             let c = (a + b) / 2;
             if g.fns[FnId::new(c)].module < m {
@@ -116,7 +122,7 @@ fn of_library(g: &G) -> Range<usize> {
         }
         a
     };
-    first(g.crates[i].root)..g.crates.get(i + 1).map_or(g.base.fns.row(), |c| first(c.root))
+    first(g.crates[i].root)..g.crates.get(i + 1).map_or(end, |c| first(c.root))
 }
 
 /// A panic is nothing but a trap.
@@ -370,7 +376,13 @@ impl<'g> Numbers<'g> {
                 of_fn[f.row()] = first_own + i as u32;
             }
         }
-        if g.direct.bits() == u32::MAX {
+        // What each declaration is for this program: in a project that is not in the row of the fn, which is for all.
+        for f in g.connected.keys().filter_map(|declared| declared.as_fn()) {
+            if let Some(same) = g.meant(f) {
+                of_fn[f.row()] = of_fn[same.row()];
+            }
+        }
+        if g.direct.bits() == u32::MAX && g.win.no == 0 {
             for f in (NBF.row()..g.fns.len()).map(FnId::new) {
                 let x = &g.fns[f];
                 if let Some(same) = x.code.same().filter(|_| x.intr == 0) {

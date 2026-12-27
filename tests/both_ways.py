@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tests/both_ways.py COMPILER [--every N] [--jobs N] [FILE..]: programs of tests/ compiled in a process of their own and as a project (docs/design/engine.md).
+"""tests/both_ways.py COMPILER [--every N] [--jobs N] [--target T] [FILE..]: programs of tests/ compiled in a process of their own and as a project (docs/design/engine.md).
 
 Each file is tried as a program, and as a library that an empty program stands on. Both ways have to end alike and say the same, and the programs to do the same.
 Without files those of FOLDERS, of which --every N takes each Nth."""
@@ -27,8 +27,16 @@ KNOWN = {
     "realstd/f16_f128": "as a library",
     # Other words, another order, addresses.
     "reject_gaps/opaque_alias_pair_meets": "",
-    "run_c/01_forms": "addresses in a backtrace",
     "run_freebsd/01_system": "",
+}
+# The same for wasm: fns of C that are not there, or have another signature. A project does not say who names them.
+KNOWN_ON_WASM = {
+    "run_libc/01_div_sort": "",
+    "run_libc/extern_statics": "",
+    "run_libc/unreached_externs": "",
+    "run_libc/unused_extern": "",
+    "run_libc/variadic_newtypes": "",
+    "run_linux/01_static_part": "",
 }
 
 
@@ -51,12 +59,14 @@ def run(command, **more):
     return done.returncode, done.stdout.decode(errors="replace"), done.stderr.decode(errors="replace")
 
 
-def result(code, said, folder, program):
+def result(code, said, folder, program, runner):
     """What can be compared: how the compiler ended, what it said, and what the program does."""
     does = None
     if code == 0 and os.path.exists(program):
-        ended, out, err = run([program], cwd=folder)
-        does = ended, out, re.sub(r"thread '(.*?)' \(\d+\)", r"thread '\1'", err)
+        ended, out, err = run([*runner, program], cwd=folder)
+        # The number of a thread, and the places of code in a backtrace without names.
+        err = re.sub(r"thread '(.*?)' \(\d+\)", r"thread '\1'", err)
+        does = ended, out, re.sub(r"(?m)^ *\d+: +0x[0-9a-f]+ - <unknown>.*\n", "", err).replace(folder, "@")
     return code, NOISE.sub("", said).replace(folder, "@").strip(), does
 
 
@@ -66,7 +76,7 @@ def plan(calls):
     return "".join("\x1f".join([kind, " ".join(map(str, range(i))), f"\x1d{here}", *words]) + "\n" for i, (kind, words) in enumerate(calls))
 
 
-def tried(compiler, file, library):
+def tried(compiler, file, library, target):
     """The results of both ways."""
     env = dict(os.environ, RUSTC_BOOTSTRAP="1")
     both = []
@@ -75,7 +85,7 @@ def tried(compiler, file, library):
             name = re.sub(r"\W", "_", os.path.basename(file).removesuffix(".rs"))
             own = options(file)
             # Programs that the borrow checker refuses do anything.
-            words = [*own, "-C", "borrowck=yes", file, "--out-dir", folder, *(() if "--crate-name" in own else ("--crate-name", name))]
+            words = [*own, "-C", "borrowck=yes", *target, file, "--out-dir", folder, *(() if "--crate-name" in own else ("--crate-name", name))]
             if library:
                 words += ["--crate-type", "lib", "--emit=metadata,link"]
             calls = [("L" if library else "P", words)]
@@ -83,18 +93,19 @@ def tried(compiler, file, library):
                 if library:
                     with open(f"{folder}/empty.rs", "w") as f:
                         f.write("fn main() {}\n")
-                    calls.append(("P", [f"{folder}/empty.rs", "--out-dir", folder, "--edition", "2021"]))
+                    calls.append(("P", [f"{folder}/empty.rs", "--out-dir", folder, "--edition", "2021", *target]))
                 with open(f"{folder}/plan", "w") as f:
                     f.write(plan(calls))
                 code, _, said = run([compiler, "x.rs", "-j2"], env=dict(env, DERUST_WORLD=f"{folder}/plan"))
             else:
                 code, _, said = run([compiler, *words, "-j2"], env=env)
-            both.append(result(code, said, folder, f"{folder}/{name}"))
+            wasm = any("wasm" in x for x in target)
+            both.append(result(code, said, folder, f"{folder}/{name}{'.wasm' if wasm else ''}", ["wasmtime"] if wasm else []))
     return both
 
 
-def differs(compiler, file, library):
-    alone, project = tried(compiler, file, library)
+def differs(compiler, file, library, target):
+    alone, project = tried(compiler, file, library, target)
     what = [name for name, a, b in zip(("exit", "messages", "program"), alone, project) if a != b]
     # Also if both do: the code of a crash of the compiler, see core/src/internal.rs.
     if 70 in (alone[0], project[0]):
@@ -108,17 +119,19 @@ def main():
     parser.add_argument("files", nargs="*")
     parser.add_argument("--every", type=int, default=1)
     parser.add_argument("--jobs", type=int, default=os.cpu_count())
+    parser.add_argument("--target", help="programs for wasm are run by wasmtime")
     parser.add_argument("--long", type=int, default=300, help="so much of what each says is shown")
     args = parser.parse_args()
     compiler = os.path.abspath(args.compiler)
     cases = [(x, library) for x in args.files or files(args.every) for library in (False, True)]
     with ThreadPoolExecutor(args.jobs) as pool:
-        bad = [x for x in pool.map(lambda case: differs(compiler, *case), cases) if x]
+        bad = [x for x in pool.map(lambda case: differs(compiler, *case, ["--target", args.target] if args.target else []), cases) if x]
+    all_known = {**KNOWN, **(KNOWN_ON_WASM if "wasm" in (args.target or "") else {})}
     short = lambda file: file.removeprefix("tests/").removesuffix(".rs")
     seen = {short(x[0]) for x in bad}
-    for name in sorted({short(x) for x, _ in cases} & KNOWN.keys() - seen):
+    for name in () if args.target else sorted({short(x) for x, _ in cases} & all_known.keys() - seen):
         print(f"no longer different, take it out of KNOWN: {name}")
-    known, bad = [x for x in bad if short(x[0]) in KNOWN], [x for x in bad if short(x[0]) not in KNOWN]
+    known, bad = [x for x in bad if short(x[0]) in all_known], [x for x in bad if short(x[0]) not in all_known]
     if known:
         print("known:", ", ".join(sorted({short(x[0]) for x in known})))
     for file, library, what, alone, project in bad:

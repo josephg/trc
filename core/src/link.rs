@@ -1136,6 +1136,10 @@ impl Walk<'_> {
             return self.o.ext.note(g, f);
         }
         let i = g.instance(f.into(), t::UNIT, 0);
+        // As in `add_of_image`.
+        if g.target.arch == crate::target::Arch::Wasm32 {
+            self.o.fns_of_image.push(f);
+        }
         self.fnpos.set(f, FnPlace::instance(i));
         self.add_instance(i);
     }
