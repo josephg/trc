@@ -39,6 +39,7 @@ WASM = "wasm32-wasip1"
 SAMPLE = 9
 OPTIONS = {"-O": "-O", "-O-asserts": "-O -C debug-assertions=on", "-noopt": "-C opt=-all"}
 STEP_SECONDS = 400
+LONGER = {"compile-cost": 1500}  # it may have to build the release version first, or wait for who does; each of its counts has a limit of its own
 ONLY_LEAF = {"compile-cost", "program-cost"}  # counts of instructions, which another processor changes by a few percent
 CHANGED_TEST = re.compile(r"^tests/(run|core|panic|realstd|reject)[^/]*/[^/]*\.rs$")
 OTHER_SYSTEMS = re.compile(r"^tests/run_(freebsd|linux|libc)/")
@@ -71,7 +72,7 @@ def send_and_run(commit, only, jobs, on=None, wait=None):
     subprocess.run([*anywhere.SSH, host, f"mkdir -p {place} && tar x -m -C {place}"], stdin=archive.stdout, check=True)
     # COMMIT may be older than these.
     subprocess.run(["scp", "-q", __file__, check.__file__, rustversion.__file__, os.path.join(os.path.dirname(os.path.abspath(__file__)), "built.py"), anywhere.__file__, f"{host}:{place}/tools/"], check=True)
-    call = ["env", f"CORES={cores_for(only)}", *(f"{x}={os.environ[x]}" for x in ("FIRST", "DERUST_BORROWCK") if os.environ.get(x)), f"{ROOT_THERE}/busy", "timeout", str(max(900, 7200 // jobs)), "python3", "tools/quick.py", "--there", commit, "--only", only, "-j", str(jobs)]
+    call = ["env", f"CORES={cores_for(only)}", *(f"{x}={os.environ[x]}" for x in ("FIRST", "DERUST_BORROWCK") if os.environ.get(x)), f"{ROOT_THERE}/busy", "timeout", str(max(1800 if LONGER.keys() & set(only.split(",")) else 900, 7200 // jobs)), "python3", "tools/quick.py", "--there", commit, "--only", only, "-j", str(jobs)]
     call += ["--changed", *changed]
     print(f"{commit} on {host}, {len(changed)} changed tests", flush=True)
     return anywhere.ended(subprocess.run([*anywhere.SSH, host, f"cd {place} && {shlex.join(call)}"]).returncode, host)
@@ -126,6 +127,7 @@ class Setup:
             JOBS="4",
             RUSTC_BOOTSTRAP="1",  # many of our tests need a feature
             CARGO_BUILD_JOBS="4",
+            DERUST_COMMIT=self.commit[:8],  # what these sources are, for tests/compile_cost.py
         )
 
     def shell(self, command, seconds=STEP_SECONDS, **more):
@@ -286,14 +288,14 @@ def run_step(setup, step):
 
 
 def run_with(setup, name, command, environment):
-    started = time.time()
+    started, limit = time.time(), LONGER.get(name, STEP_SECONDS)
     file = os.path.abspath(f"target/crashes-{name}")
     try:
-        done = setup.shell(command, **{"DERUST_STRICT": file, **environment})
+        done = setup.shell(command, limit, **{"DERUST_STRICT": file, **environment})
         crashed = check.crashes(file)
         passed, output = done.returncode == 0 and not crashed, crashed + done.stdout
     except subprocess.TimeoutExpired:
-        passed, output = False, f"no end after {STEP_SECONDS} s"
+        passed, output = False, f"no end after {limit} s"
     # One line that grows, for who looks on: agents read all of it at the end.
     print(f"{name}{'' if passed else ' FAILED'} {time.time() - started:.0f}s, ", end="", flush=True)
     return name, passed, time.time() - started, output
