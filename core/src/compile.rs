@@ -365,7 +365,9 @@ fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize,
         crate::instances::reach::<C>(g, &roots, threads, &errs);
         errs.tell(g)?;
         clock.mark("code");
-        *g.own_cells.lock().unwrap() = g.cells.lock().unwrap().clone();
+        // Those of crates that this program does not stand on are for others.
+        let cells = g.cells.lock().unwrap().iter().copied().filter(|x| g.sees_item(x.1)).collect();
+        *g.own_cells.lock().unwrap() = cells;
         connect_statics(g);
         let mut missing = vec![];
         let order =
