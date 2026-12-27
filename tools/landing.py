@@ -124,7 +124,8 @@ def follow(landed, before, on_mac, report=()):
 
 # What finds most in two minutes: programs that must run for each target and with -O, wrong ones that must be rejected, a program in
 # two crates, real crates, and what is not slower than its length. A part of a name is enough.
-BEST = "linux,wasm-O,realtests,split,loans,invariants,rejected,bigtree,realcrates,growth,lists,format,latefuzz-g,tempfuzz,regfuzz,second-go,trees,warnings,procmac,all-errors,messages,crates,arms,program-cost,projects"
+# Not `projects`: a whole project in one process still has a rare race, and nobody uses that yet; the full run has it, and its author.
+BEST = "linux,wasm-O,realtests,split,loans,invariants,rejected,bigtree,realcrates,growth,lists,format,latefuzz-g,tempfuzz,regfuzz,second-go,trees,warnings,procmac,all-errors,messages,crates,arms,program-cost"
 LAST_FULL = os.path.join(batch.STATE_DIR, "last-full.txt")
 
 
