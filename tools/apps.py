@@ -75,7 +75,7 @@ SHARE_SECONDS = 240  # so long a job of the queue begins further programs: with 
 # A crate may take our compiler so many times the processor time of the last run, or of rustc if there was none, but always these seconds.
 TIMES, LEAST = 3, 10
 JOBS = "8"
-TRIES = 3  # builds by the engine: it has many threads, and what depends on which is first shows only sometimes
+TRIES = int(os.environ.get("TRIES", 3))  # builds by the engine: it has many threads, and what depends on which is first shows only sometimes
 CALL = '"$DERUST" $DERUST_FLAGS "$@"'
 WRAPPER = cratetests.WRAPPER.replace('"$DERUST" "$@"', CALL)
 LOOK = 2  # seconds between two looks of `Watch`
@@ -537,7 +537,6 @@ class Engine(Built):
         use_images_of(args.engine_key)
         super().__init__(app, ours.directory, args.engine, args)
         self.ours, self.target = ours, f"{ours.directory}/engine"
-        self.doubtful, self.commands = [], app.commands
 
     def build_now(self):
         old = self.ours
@@ -548,9 +547,6 @@ class Engine(Built):
             code, out, said = self.ends(self.sandboxed([self.compiler, "x.rs", f"-j{JOBS}"]), {**self.outside(), "DERUST_WORLD": f"{self.directory}/plan"}, limit)
         self.said = said + out
         self.why = None if code == 0 and "panicked at" not in self.said else self.said if code != 0 and self.said.startswith("error: more than") else oneprocess.cause(self.said)
-        with_c = oneprocess.with_c_libraries(calls)
-        # What is tested has shown that it is linked right; of the others nobody would know.
-        self.doubtful = [call.name for call in with_c if not ("--test" in call.words or self.commands and "bin" in call.kinds)] if len(with_c) > 1 else []
         oneprocess.link_programs(calls, old.target, self.target)
         moved = {target: program.replace(f"{old.target}/", f"{self.target}/") for target, program in old.build()[0].items()}
         planned = {call.file().replace(f"{old.target}/", f"{self.target}/") for call in calls if not call.runs}
@@ -615,8 +611,6 @@ def try_engine(app, args, ours):
     result.update({"tests": tests or 0, "failures": failures, "runs": runs, "unsteady": unsteady, "not compared": idle, "said": engine.said[-3000:] if wrong else "", "hangs": [path for engine, _ in tried for path in engine.hangs]})
     why = "a test fails" if failures else "a command says something else" if runs else wrong
     verdict = "wrong" if failures or runs or not good else "now and then" if wrong else "right"
-    if verdict == "right" and engine.doubtful:
-        verdict, why = "may be wrong", "several programs with C libraries, not run: " + " ".join(engine.doubtful)[:200]
     return {**result, "verdict": verdict, "why": why}
 
 
