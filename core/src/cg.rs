@@ -442,6 +442,8 @@ pub struct Cg<I> {
     /// x86-64: the call that takes the vector at this place, and not what the comparison before it would have made of
     /// it. See `only_signs`.
     pub signs: Option<(usize, Ref)>,
+    /// x86-64: here AVX is certain and may be in use, so 16 bytes are done in its form too, see `x64::vexed`.
+    pub vex: bool,
     pub vecs: crate::vecs::Vecs,
     pub home: Vec<i32>, // per local: register, or !frame offset; i32::MAX if unused
     pub kinds: Vec<u8>,
@@ -533,6 +535,7 @@ where
             out_align: 16,
             vlast: (0, 0, NOREF),
             signs: None,
+            vex: false,
             vecs: Default::default(),
             insts: Default::default(),
             modes: false,
@@ -1631,6 +1634,7 @@ where
                 next = at(nd).min(new(nl));
             }
             self.cur = i as u32;
+            self.vex = self.vecs.safe(i);
             if self.vecs.clean(i) {
                 self.vec_end();
             }

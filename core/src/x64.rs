@@ -75,6 +75,87 @@ pub fn fp(k: u8) -> u32 {
         F3
     }
 }
+/// Where the form of AVX of an instruction with two operands has its third one.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Vexed {
+    /// It has none: the result does not depend on what was in the register.
+    Two,
+    /// The first operand is the register of the result.
+    Three,
+    /// The register of the result is the one at the end: shifts by a number, and `movss` the other way round.
+    End,
+}
+/// The form of AVX of the instruction with prefix `pp` (0 none, 1: 66, 2: f3, 3: f2), `map` (1: 0f, 2: 0f38, 3: 0f3a)
+/// and `op`; `regs`: its last operand is a register and not memory. `None`: there is none, or it is no vector
+/// instruction. tests/vex_forms.py asks an assembler about each.
+pub fn vexed(pp: u32, map: u32, op: u32, regs: bool) -> Option<Vexed> {
+    use Vexed::*;
+    Some(match (map, pp, op) {
+        // movups, movupd; movss and movsd leave the rest of the register if both are registers
+        (1, 0 | 1, 0x10 | 0x11) => Two,
+        (1, 2 | 3, 0x10 | 0x11) if !regs => Two,
+        (1, 2 | 3, 0x10) => Three,
+        // the result is the register at the end
+        (1, 2 | 3, 0x11) => End,
+        (1, 0 | 1, 0x12 | 0x14 | 0x15 | 0x16) => Three,
+        (1, 0 | 1, 0x13 | 0x17 | 0x28 | 0x29 | 0x2b | 0x2e | 0x2f | 0x50) => Two,
+        // movsldup, movshdup, movddup
+        (1, 2, 0x12 | 0x16) | (1, 3, 0x12) => Two,
+        // from a number, and to one
+        (1, 2 | 3, 0x2a) => Three,
+        (1, 2 | 3, 0x2c | 0x2d) => Two,
+        // roots and the like: only of one lane do they leave the rest
+        (1, 0 | 1, 0x51) | (1, 0, 0x52 | 0x53) => Two,
+        (1, 2 | 3, 0x51) | (1, 2, 0x52 | 0x53) => Three,
+        (1, 0 | 1, 0x54..=0x57) => Three,
+        (1, _, 0x58 | 0x59 | 0x5c..=0x5f) => Three,
+        (1, 0 | 1, 0x5a) | (1, 0..=2, 0x5b) => Two,
+        (1, 2 | 3, 0x5a) => Three,
+        (1, 1, 0x60..=0x6d) => Three,
+        (1, 1, 0x6e | 0x7e | 0x6f | 0x7f | 0xd6 | 0xd7 | 0xe6 | 0xe7) => Two,
+        (1, 2, 0x6f | 0x7f | 0x7e | 0xe6) | (1, 3, 0xe6 | 0xf0) => Two,
+        (1, 1..=3, 0x70) => Two,
+        (1, 1, 0x71..=0x73) if regs => End,
+        (1, 1, 0x74..=0x76) => Three,
+        (1, 1 | 3, 0x7c | 0x7d | 0xd0) => Three,
+        (1, _, 0xc2) => Three,
+        (1, 1, 0xc4) => Three,
+        (1, 1, 0xc5) => Two,
+        (1, 0 | 1, 0xc6) => Three,
+        (1, 1, 0xd1..=0xd5 | 0xd8..=0xe5 | 0xe8..=0xef | 0xf1..=0xf6 | 0xf8..=0xfe) => Three,
+        (2, 1, 0x00..=0x0b | 0x28 | 0x29 | 0x2b | 0x37..=0x40 | 0xdc..=0xdf) => Three,
+        (2, 1, 0x17 | 0x1c..=0x1e | 0x20..=0x25 | 0x2a | 0x30..=0x35 | 0x41 | 0xdb) => Two,
+        (3, 1, 0x08 | 0x09 | 0x14..=0x17 | 0x60..=0x63 | 0xdf) => Two,
+        (3, 1, 0x0a..=0x0f | 0x20..=0x22 | 0x40..=0x42 | 0x44) => Three,
+        _ => return None,
+    })
+}
+/// See `Cg::as_vex`: the bytes up to the one with the registers, and how many.
+fn vex_bytes(f: u32, map: u32, op: u32, m: u32, r: u32, x: u32, b: u32) -> Option<(u64, usize)> {
+    let pp = match f & (P16 | F3 | F2) {
+        P16 => 1,
+        F3 => 2,
+        F2 => 3,
+        _ => 0,
+    };
+    let v = match vexed(pp, map, op, m >> 6 == 3)? {
+        Vexed::Two => 0,
+        Vexed::Three => r,
+        Vexed::End => b,
+    };
+    let last = (!v & 15) << 3 | pp;
+    let modrm = m | (r & 7) << 3;
+    if map == 1 && f & W == 0 && (x | b) < 8 {
+        let p = if r < 8 { 0x80 } else { 0 } | last;
+        return Some(((0xc5 | p << 8 | op << 16) as u64 | (modrm as u64) << 24, 4));
+    }
+    let far = |r: u32, bit: u32| if r < 8 { bit } else { 0 };
+    let p = far(r, 0x80) | far(x, 0x40) | far(b, 0x20) | map;
+    Some((
+        0xc4 | (p as u64) << 8 | ((f & W) << 7 | last) as u64 * 0x1_0000 | (op as u64) << 24 | (modrm as u64) << 32,
+        5,
+    ))
+}
 const XA: u32 = 32;
 const XB: u32 = 33;
 
@@ -90,6 +171,9 @@ impl Cg<X64> {
     /// Prefixes, opcode and ModRM byte `m`, whose register fields are `r`, `x` (index) and `b` (rm or base).
     #[inline(always)]
     fn head(&mut self, f: u32, op: u32, m: u32, r: u32, x: u32, b: u32) {
+        if self.vex && op & 0xff == 0x0f && self.as_vex(f, 1, op >> 8, m, r, x, b) {
+            return;
+        }
         let mut n = 1 + (op & 0xff == 0x0f) as usize;
         let mut v = op as u64 | ((m | (r & 7) << 3) as u64) << (8 * n);
         n += 1;
@@ -110,6 +194,17 @@ impl Cg<X64> {
             n += 1;
         }
         self.e(v, n);
+    }
+    /// The same in the form of AVX, if there is one: false if not. After 32 bytes in the old form each of these waits
+    /// for what was in its register, or the processor puts the high halves away and takes them back, for about 100
+    /// cycles each time: docs/research/cpu-costs.md.
+    #[allow(clippy::too_many_arguments)]
+    pub fn as_vex(&mut self, f: u32, map: u32, op: u32, m: u32, r: u32, x: u32, b: u32) -> bool {
+        let bytes = vex_bytes(f, map, op, m, r, x, b);
+        if let Some((bytes, n)) = bytes {
+            self.e(bytes, n);
+        }
+        bytes.is_some()
     }
     /// An instruction with three registers, `v` the first operand: `map` of opcodes (1: `0f`, 2: `0f38`, 3: `0f3a`),
     /// `f` as elsewhere.
@@ -1971,11 +2066,15 @@ impl Emit for Cg<X64> {
         }
         let n = self.freg(b, b.extra[b.insts[i].b as usize + 2], XA) & 31;
         // roundsd xmm0, n
-        self.e(0x66, 1);
-        if n > 7 {
-            self.e(0x41, 1);
+        if self.vex && self.as_vex(P16, 3, 0x0b, 0xc0 | n & 7, 0, 0, n) {
+            self.e(how, 1);
+        } else {
+            self.e(0x66, 1);
+            if n > 7 {
+                self.e(0x41, 1);
+            }
+            self.e(0x0b_3a0f | ((0xc0 | n & 7) as u64) << 24 | how << 32, 5);
         }
-        self.e(0x0b_3a0f | ((0xc0 | n & 7) as u64) << 24 | how << 32, 5);
         self.mov(A, XA);
         self.free |= Self::ARGS;
         if b.insts[i].uses != 0 {
@@ -2195,4 +2294,85 @@ impl Emit for Cg<X64> {
             }
         }
     }
+}
+
+/// Each instruction that `vexed` knows, in the old form and in the new one, has to be the same to a disassembler, with
+/// the operand that is new where it belongs. Only where `objdump` for x86-64 is.
+#[test]
+fn vex_forms() {
+    let mut cases = vec![];
+    let (mut old, mut new) = (vec![], vec![]);
+    let slot = |to: &mut Vec<u8>, bytes: &[u8], number: bool| {
+        let n = to.len() + 16;
+        to.extend(bytes);
+        to.extend(number.then_some(1));
+        to.resize(n, 0x90);
+    };
+    // The result in register 1 or 9, the other operand in 2 or 10, or in memory at rdx or r10.
+    for (pp, map, op, form, wide) in (0..4u32).flat_map(|p| {
+        (1..4u32).flat_map(move |m| {
+            (0..256u32).flat_map(move |o| (0..4).flat_map(move |f| (0..2).map(move |w| (p, m, o, f, w))))
+        })
+    }) {
+        let (regs, (r, b)) = (form < 2, if form & 1 == 0 { (1, 2) } else { (9, 10) });
+        let modrm = if regs { 0xc0 } else { 0 } | b & 7;
+        // Where the number of 64 bits counts: with a general register.
+        if wide == 1 && !matches!((map, op), (1, 0x2a | 0x2c | 0x2d | 0x6e | 0x7e) | (3, 0x16 | 0x22))
+            || wide == 1 && (pp, op) == (2, 0x7e)
+        {
+            continue;
+        }
+        let Some((bytes, n)) = vex_bytes([0, P16, F3, F2][pp as usize] | wide, map, op, modrm, r, 0, b) else {
+            continue;
+        };
+        let number = map == 3 || map == 1 && matches!(op, 0x70..=0x73 | 0xc2 | 0xc4..=0xc6);
+        let rex = 0x40 | (wide << 3 | (r >> 3) << 2 | b >> 3) as u8;
+        let mut l: Vec<u8> = [&[][..], &[0x66], &[0xf3], &[0xf2]][pp as usize].to_vec();
+        l.extend((rex != 0x40).then_some(rex));
+        l.push(0x0f);
+        l.extend([&[][..], &[], &[0x38], &[0x3a]][map as usize]);
+        l.extend([op as u8, (modrm | (r & 7) << 3) as u8]);
+        slot(&mut old, &l, number);
+        slot(&mut new, &bytes.to_le_bytes()[..n], number);
+        cases.push((pp, map, op, regs, r));
+    }
+    let shown = |bytes: &[u8], name: &str| -> Option<Vec<String>> {
+        let file = std::env::temp_dir().join(format!("vex-forms-{}-{name}", std::process::id()));
+        std::fs::write(&file, bytes).unwrap();
+        let done = std::process::Command::new("objdump")
+            .args(["-D", "-b", "binary", "-m", "i386:x86-64", "-M", "intel", "--no-show-raw-insn"])
+            .arg(&file)
+            .output();
+        std::fs::remove_file(&file).unwrap();
+        let text = String::from_utf8(done.ok().filter(|d| d.status.success())?.stdout).unwrap();
+        let at = |l: &str| {
+            Some((
+                usize::from_str_radix(l.split(':').next()?.trim(), 16).ok()?,
+                l.split_once(":\t")?.1.split_whitespace().collect::<Vec<_>>().join(" "),
+            ))
+        };
+        Some(text.lines().filter_map(at).filter(|l| l.0 % 16 == 0).map(|l| l.1).collect())
+    };
+    let (Some(old), Some(new)) = (shown(&old, "old"), shown(&new, "new")) else {
+        return;
+    };
+    assert!(cases.len() > 700 && old.len() == cases.len() && new.len() == cases.len());
+    let mut bad = 0;
+    for ((case, old), new) in cases.iter().zip(&old).zip(&new) {
+        let (name, operands) = old.split_once(' ').unwrap_or((old, ""));
+        // Some have no form with a register there, or none with memory.
+        if old.contains("(bad)") && new.contains("(bad)") {
+            continue;
+        }
+        let first = operands.split(',').next().unwrap();
+        let want = match vexed(case.0, case.1, case.2, case.3).unwrap() {
+            Vexed::Two => format!("v{name} {operands}"),
+            _ => format!("v{name} {first},{operands}"),
+        };
+        if *new != want {
+            eprintln!("{case:x?}: `{old}` became `{new}`");
+            bad += 1;
+        }
+    }
+    assert_eq!(bad, 0);
 }

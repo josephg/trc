@@ -151,6 +151,16 @@ fn only_signs(g: &G, b: &Ir, i: usize, args: &[(Ref, u8)], ps: &[Ty], sret: Ref,
     (places == 2).then_some(next)
 }
 
+/// The prefix `p` as `Cg::as_vex` has it.
+fn prefix(p: u32) -> u32 {
+    match p {
+        0x66 => 2,
+        0xf3 => 8,
+        0xf2 => 16,
+        _ => 0,
+    }
+}
+
 impl Cg<X64> {
     pub fn simd1(&mut self, g: &G, b: &Ir, i: usize) -> bool {
         let done = self.simd2(g, b, i);
@@ -522,6 +532,59 @@ impl Cg<X64> {
         self.simd_end(g, b, i, ret, sret);
         true
     }
+    /// Of the instructions in `code`, from the start on, those of SSE in the form of AVX. Returns what is left: from
+    /// the first one on that is something else.
+    fn old_forms<'a>(&mut self, mut code: &'a str, num: Option<i64>) -> &'a str {
+        let byte = |c: &str, i: usize| {
+            c.get(2 * i..2 * i + 2)
+                .and_then(|b| u8::from_str_radix(b, 16).ok())
+                .map(u32::from)
+        };
+        while let Some(mut b) = byte(code, 0) {
+            let (mut i, mut p, mut rex) = (0, 0, 0);
+            if matches!(b, 0x66 | 0xf2 | 0xf3) {
+                (p, i) = (b, 1);
+                b = byte(code, i).unwrap_or(0);
+            }
+            if b & 0xf0 == 0x40 {
+                (rex, i) = (b, i + 1);
+                b = byte(code, i).unwrap_or(0);
+            }
+            if b != 0x0f {
+                break;
+            }
+            let (mut map, mut op) = (1, byte(code, i + 1).unwrap_or(0));
+            i += 2;
+            if matches!(op, 0x38 | 0x3a) {
+                map = if op == 0x38 { 2 } else { 3 };
+                op = byte(code, i).unwrap_or(0);
+                i += 1;
+            }
+            let Some(m) = byte(code, i).filter(|m| m >> 6 == 3) else {
+                break;
+            };
+            i += 1;
+            let has_number = map == 3 || map == 1 && matches!(op, 0x70..=0x73 | 0xc2 | 0xc4..=0xc6);
+            let number = if !has_number {
+                None
+            } else if code.get(2 * i..2 * i + 2) == Some("ii") {
+                Some(num.unwrap_or(0) as u8)
+            } else {
+                let Some(n) = byte(code, i) else { break };
+                Some(n as u8)
+            };
+            let (r, x) = (m >> 3 & 7 | (rex & 4) << 1, m & 7 | (rex & 1) << 3);
+            if !self.as_vex(prefix(p) | (rex >> 3 & 1), map, op, 0xc0 | x & 7, r, 0, x) {
+                break;
+            }
+            if let Some(n) = number {
+                self.e(n as u64, 1);
+                i += 1;
+            }
+            code = &code[2 * i..];
+        }
+        code
+    }
     /// `x` with the result in `d` and its operands in `at`.
     fn avx(&mut self, x: &Avx, d: u32, at: [u32; 2]) {
         let two = x.n != x.m;
@@ -537,6 +600,7 @@ impl Cg<X64> {
         }
     }
     fn bytes_of(&mut self, code: &str, num: Option<i64>) {
+        let code = if self.vex { self.old_forms(code, num) } else { code };
         for c in code.as_bytes().chunks(2) {
             let c = if c == b"ii" {
                 num.unwrap_or(0) as u8
@@ -600,6 +664,17 @@ impl Cg<X64> {
     }
     /// An instruction with the prefix `p`, 0x0f `op`, and two registers.
     fn vv0(&mut self, p: u32, op: u32, r: u32, m: u32) {
+        if self.vex {
+            let f = prefix(p);
+            let (map, op) = if op > 0xff {
+                (if op >> 8 & 0xff == 0x3a { 3 } else { 2 }, op & 0xff)
+            } else {
+                (1, op)
+            };
+            if self.as_vex(f, map, op, 0xc0 | m & 7, r, 0, m) {
+                return;
+            }
+        }
         if p != 0 {
             self.e(p as u64, 1);
         }
