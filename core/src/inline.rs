@@ -20,8 +20,6 @@ pub mod select;
 
 /// Marks where a loop starts and ends: `a` = 1 or 2.
 const MARK: u8 = op::NOP;
-/// How far `lanes_named` looks back.
-const NEAR_COPY: usize = 16;
 /// How many places `values` leaves before a loop without another in it, and how many of them it may use for what is
 /// computed there; `finish` takes all or none.
 const ROOM: usize = 8;
@@ -6658,14 +6656,9 @@ impl Inl {
             if f & CLOF != 0 || g.name(g.fns[f as usize].name) != "simd_shuffle" || rk(from) != ADDR {
                 continue;
             }
-            // Only over what surely writes elsewhere.
-            let copy = (0..k).rev().map(|j| s.ins[j]).take(NEAR_COPY).find_map(|c| match c.op {
-                op::COPY if s.extra[c.a as usize] == from => Some(Some(c)),
-                op::COPY if rk(s.extra[c.a as usize]) == ADDR => None,
-                op::ACADDR | op::NOP => None,
-                _ => Some(None),
-            });
-            let Some(Some(c)) = copy else { continue };
+            let Some(&c) = writer_before(&s.ins[..k], &s.extra, from).filter(|c| c.op == op::COPY) else {
+                continue;
+            };
             let e = &s.extra[c.a as usize..];
             let (o, of, p) = (e[1], e[2], e[3]);
             if (o, p) != (0, 0) || !(rk(of) == OBJ || rk(of) == TMP && s.ins[ri(of)].op == op::ACADDR) {
