@@ -1614,11 +1614,9 @@ impl Fx<'_> {
         .with_pointer(REF);
         let ty = self.sh(e.ty());
         self.must(ty, want);
-        self.p = q;
-        self.p += 1;
-        if self.t().kind() == k::NTC {
-            self.p += 1;
-        }
+        // It may be a fragment of its own, `$x:literal`. Else a bracket behind it belongs to a pattern around it.
+        let is_fragment = self.p != q;
+        self.p = q + 1 + is_fragment as u32;
         if matches!(self.t(), k::DOT2 | k::DOT2EQ) {
             fail(q, "only `char` and numeric types are allowed in range patterns");
         }
