@@ -913,7 +913,7 @@ def stop(sig, _):
 def job(args, todo, tell):
     """One job of the queue, in the line like all others: who jumps it again and again keeps out those that cannot (28 December 2026). Calls `tell` for each program that is done, and returns their number."""
     command = [sys.executable, os.path.abspath(__file__), "some", args.compiler, todo, args.key, *options(args)]
-    environment = {**os.environ, "CORES": JOBS, ASKED: str(time.time())}
+    environment = {**os.environ, "CORES": JOBS, "LATER": "1", ASKED: str(time.time())}
     at_work = subprocess.Popen([*([BUSY] if os.path.exists(BUSY) else []), *command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", stdin=subprocess.DEVNULL, env=environment,
                                preexec_fn=end_with_parent if sys.platform == "linux" else None)
     jobs.add(at_work)
