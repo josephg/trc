@@ -1,9 +1,10 @@
-Frozen benchmark inputs. Unpack with
-`for f in r30 r100 r1m r100c r100cd r100m r100n r100f n100 n100l k10 k100 m1; do xz -dc bench/inputs/$f.rs.xz > target/bench/$f.rs; done`
+Frozen benchmark inputs. `tools/manyfiles.py COMPILER..` cuts `r100f` and `n100l` (with `--large` also `r1m` and `n1ml`) into files of about 1000 lines and compares
+compilers with them. Unpack with
+`for f in r30 r100 r1m r100c r100cd r100m r100n r100f n100 n100l n1ml k10 k100 m1; do xz -dc bench/inputs/$f.rs.xz > target/bench/$f.rs; done`
 
 | File | Role | Code lines | Bytes | SHA-1 |
 |---|---|---|---|---|
-| `r100` | default for performance decisions: traits and generics at the rates of real Rust (SPEC 13.4) | 99,582 | 4763499 | 573cc7ed16c9ae0a3c3bf20c6c5009bef64b9b23 |
+| `r100` | traits and generics at the rates of real Rust (SPEC 13.4) | 99,582 | 4763499 | 573cc7ed16c9ae0a3c3bf20c6c5009bef64b9b23 |
 | `r1m` | the same, large | 1,049,746 | 49820985 | 0e186a14ef43ec5eca358dab0f4e79a31e411190 |
 | `r30` | the same, small | 30,729 | 1447179 | ccd9cde8934757ee1cf88087f228f283e1978ac0 |
 | `r100c` | `r100` plus closures at the rate of real Rust | 101,344 | 4819935 | 6899fd66ffaa0a587a9be0b2b55a5646bd47bf2a |
@@ -12,7 +13,7 @@ Frozen benchmark inputs. Unpack with
 | `r100n` | `r100m` plus floats, 128-bit integers, methods of integers and atomics, at the rates of real Rust | 99,736 | 4563079 | d0f18b3d84fa235365189caa91c9630e2aaace27 |
 | `r100f` | `r100n` plus `derive(Debug)`, `println!`, `eprintln!` and `write!`, at the rates of real Rust | 100,981 | 4605672 | 21ca747a062f26fb1a7a3699f70d749c88353e1f |
 | `n100` | what came after `r100`: traits with `dyn`, closures, iterators, operators, patterns, `?`, `fmt` (profile `modern`) | 114,381 lines in all | 3655742 | 2abedfd62cb6155a4ef51c02ebd915eadcc2c181 |
-| `n100l` | `n100` with the `Vec`, `String`, `format!`, `Arc`, `Box<dyn Error>` of the library and `async fn`, and rates nearer to the corpus: for what is new, decide with this one | 113,509 lines in all | 3624486 | 5c9d890e0a8ac88628bc6435d94bbf17ddd870ad |
+| `n100l` | `n100` with the `Vec`, `String`, `format!`, `Arc`, `Box<dyn Error>` of the library and `async fn`, and rates nearer to the corpus | 113,509 lines in all | 3624486 | 5c9d890e0a8ac88628bc6435d94bbf17ddd870ad |
 | `k100`, `m1` | control without traits, and for comparison with older results | 100 k, 1 M | | |
 | `k10` | the same, small | 10 k | | |
 
@@ -45,4 +46,4 @@ stand-ins written in the program. Rates and what is off: EXPERIMENTS 43. `tools/
 slow, not what matters. The rule about PGO holds for these too; the recipe trains on seed 9400.
 
 `n100l` is `minigen --profile modern --with lib,async --seed 1 --lines 100000`, generator of the commit that adds the file, which no longer makes `n100`: its rates were corrected. Only `BTreeMap` is still a
-stand-in. `n1ml` (not stored here) has `--lines 1000000`: 36735065 bytes, SHA-1 52c36b19ff8bd400743ab456908c28584ae160f1. `async` needs edition 2021 or later.
+stand-in. `n1ml` has `--lines 1000000`: 36735065 bytes, SHA-1 52c36b19ff8bd400743ab456908c28584ae160f1. `async` needs edition 2021 or later.

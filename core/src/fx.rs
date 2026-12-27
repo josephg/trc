@@ -509,6 +509,8 @@ impl PutsOff {
 }
 
 pub struct Fx<'g> {
+    /// See `both_ways`.
+    one_way: Option<wide::Checks>,
     /// `G::nsym` when this was made.
     names: usize,
     pub g: &'g G,
@@ -1156,6 +1158,7 @@ impl<'g> Fx<'g> {
         MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Fx {
             g,
+            one_way: None,
             names: *g.nsym,
             opat: Written::NOWHERE,
             huge: false,
@@ -12942,9 +12945,10 @@ impl<'g> Fx<'g> {
             }
             // Half of all operands are variables and small numbers: no expected type or destination matters to the
             // first, and nothing to follow it needs a look ahead. The one keyword that is a variable is `self`:
-            // `return` is none, also where there is an `r#return`.
+            // `return` is none, also where there is an `r#return`. A name that came later than `G::nsym` has no place
+            // in `scope`: that is only in an expansion, behind `fast`.
             k::IDENT | k::KW
-                if self.scope[t.payload() as usize] != 0
+                if self.scope.get(t.payload() as usize).is_some_and(|var| *var != 0)
                     && (t.kind() == k::IDENT || t == kw(s::SELF))
                     && !matches!(self.peek(1), n if n == k::PATH || n.kind() == k::LC && !self.nostruct)
                     && self.p < self.fast =>
@@ -21668,6 +21672,7 @@ impl<'g> Fx<'g> {
         // An immutable loop variable can be the counter itself.
         let pt = self.t();
         if pt.kind() == k::IDENT && self.peek(1) == kw(s::IN) && self.binds(pt.payload()) {
+            self.bound_alone(self.p, pt.payload(), a.ty());
             let n = self.bsym(self.p, pt.payload());
             self.bound_at = self.p;
             self.push_var(n, a.ty(), Var(i));
@@ -22663,6 +22668,9 @@ impl<'g> Fx<'g> {
                 e
             };
             let (ty, v) = self.settle(e, l);
+            if q == pat {
+                self.bound_alone(q, nt.payload(), ty);
+            }
             let n = self.bsym(q, nt.payload());
             self.bound_at = q;
             self.push_var(n, ty, v);
@@ -24411,6 +24419,9 @@ impl<'g> Fx<'g> {
         let q = if self.t() == kw(s::MUT) { self.p + 1 } else { self.p };
         let nt = g.tok(q);
         if nt.kind() == k::IDENT && g.tok(q + 1) == k::COLON && self.binds(nt.payload()) {
+            if q == self.p {
+                self.bound_alone(q, nt.payload(), ty);
+            }
             let n = self.bsym(q, nt.payload());
             self.bound_at = q;
             self.push_var(n, ty, v);
@@ -24686,6 +24697,9 @@ impl<'g> Fx<'g> {
             let anon = g.tok(q + 1) != k::COLON && fun.of_trait().is_some() && self.unnamed();
             if anon {
             } else if nt.kind() == k::IDENT && g.tok(q + 1) == k::COLON && self.binds(nt.payload()) {
+                if q == self.p {
+                    self.bound_alone(q, nt.payload(), ty);
+                }
                 let n = self.bsym(q, nt.payload());
                 self.bound_at = q;
                 self.push_var(n, ty, v);

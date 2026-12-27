@@ -675,6 +675,8 @@ struct Project {
     order: Order,
     /// About how much text each reads.
     sizes: Vec<usize>,
+    /// The place of each among all, whatever order the plan has them in: see `shared::steady`.
+    ranks: Vec<u32>,
     /// How many rows each call gets when it is read the next time, and the window that it was done with, or 0.
     rows: Vec<AtomicUsize>,
     done: Vec<AtomicU16>,
@@ -743,7 +745,8 @@ impl Project {
             let rows = self.rows[i].load(Relaxed);
             let no = take_window(rows, first).map_err(fails)?;
             first = first.or(Some(no));
-            let _ = SEES[no as usize].set(Sees::new(sees.iter().copied().chain([no]).collect()));
+            shared::set_rank(no, self.ranks[i]);
+            let _ = SEES[no as usize].set(Sees::new(sees.clone(), no));
             let r = drive::once(Job {
                 o: &own,
                 base: Some(self.on.clone()),
@@ -823,6 +826,9 @@ pub fn sees(no: u16) -> Sees {
 
 /// Reads all libraries of the file, and compiles the program `o` with them.
 pub fn run(path: &str, o: &opts::Opts, world: bool) -> i32 {
+    let parts = std::env::var(PARTS).unwrap_or_default();
+    std::env::remove_var(PARTS);
+    let _ = BEGAN.set((if world { "DERUST_WORLD" } else { "DERUST_TREE" }, path.to_string(), parts));
     let mut all = match calls(path, world) {
         Ok(all) => all,
         Err(e) => {
@@ -899,7 +905,15 @@ impl Project {
         self.start();
         par::pool(self.threads);
         pm::rest();
-        if let Some((i, e)) = self.failed.lock().unwrap().take() {
+        let failed = self.failed.lock().unwrap().take();
+        static BUILT: AtomicBool = AtomicBool::new(false);
+        let is_first = !BUILT.swap(true, Relaxed);
+        if matches!(failed, Some((_, Stop::More))) {
+            if let Some(code) = with_more_of_std(is_first) {
+                return code;
+            }
+        }
+        if let Some((i, e)) = failed {
             eprintln!("project: crate `{}` ({i}) failed: {e:?}", self.all[i].o.name);
             return 1;
         }
@@ -935,8 +949,27 @@ impl Project {
             .collect();
         *self.files[i].lock().unwrap() = l;
     }
+    /// Adds the files that bodies of crate `i` have asked for since `note_files`: whoever needs one reads it then. How
+    /// they were at that time is not known, so their text is compared.
+    fn note_late_files(&self, i: usize) {
+        if self.done[i].load(Acquire) == 0 {
+            return;
+        }
+        let mut known = self.files[i].lock().unwrap();
+        for f in self.table(i).files.list() {
+            if f.path.starts_with('<') && !f.path.starts_with(load::TEXT) {
+                continue;
+            }
+            // By its path: of one that was edited the older texts are in the list, too.
+            let path = real(Some(self.all[i].env), f.path.strip_prefix(load::TEXT).unwrap_or(f.path));
+            if !known.iter().any(|k| k.path == path) {
+                known.push(Stamp { path, changed: 0, len: 0, text: (f.s, f.e) });
+            }
+        }
+    }
     /// The files of call `i` that have another text now, with that; nothing for one that cannot be read.
     fn changed(&self, i: usize) -> Vec<(usize, Option<Vec<u8>>)> {
+        self.note_late_files(i);
         let src = GROUND.get().unwrap().src.as_ptr();
         let mut out = vec![];
         for (k, f) in self.files[i].lock().unwrap().iter_mut().enumerate() {
@@ -1277,6 +1310,64 @@ impl Project {
     }
 }
 
+/// The target of the first call in the plan at `path` that names one.
+pub fn target_of(path: &str) -> Option<String> {
+    let plan = std::fs::read_to_string(path).ok()?;
+    let mut words = plan.lines().flat_map(|l| l.split('\x1f'));
+    while let Some(word) = words.next() {
+        if word == "--target" {
+            return words.next().map(|t| t.to_string());
+        }
+        if let Some(target) = word.strip_prefix("--target=") {
+            return Some(target.to_string());
+        }
+    }
+    None
+}
+/// The place of each call among all by its names, from 1 on.
+fn ranks(all: &[Call]) -> Vec<u32> {
+    let mut order: Vec<usize> = (0..all.len()).collect();
+    order.sort_by_key(|i| {
+        let o = &all[*i].o;
+        (&o.name, &o.metadata, &o.rmeta, &o.rlib, &o.bin, *i)
+    });
+    let mut ranks = vec![0; all.len()];
+    for (rank, i) in (1..).zip(order) {
+        ranks[i] = rank;
+    }
+    ranks
+}
+/// Parts of the library that crates of the project name and nobody could know of before, with commas between them.
+const PARTS: &str = "DERUST_PARTS";
+/// What the environment said when the process began, which no macro or build script gets to see: the name of the
+/// variable with the plan, that, and `PARTS`.
+static BEGAN: OnceLock<(&str, String, String)> = OnceLock::new();
+/// A crate names a part of the library that is not below the others, such as `test`. It would have to be there before
+/// all of them: so the process begins anew with it. One that has built before says that by its code, as when its
+/// tables are full. `None` if that is not what was missing.
+#[cold]
+fn with_more_of_std(is_first: bool) -> Option<i32> {
+    let mut wanted = std::mem::take(&mut *crate::realstd::WANTED.lock().unwrap());
+    wanted.sort_unstable();
+    wanted.dedup();
+    let (plan, path, had) = BEGAN.get()?;
+    wanted.retain(|n| !had.split(',').any(|h| h == *n));
+    if wanted.is_empty() {
+        return None;
+    }
+    if !is_first {
+        return Some(AGAIN);
+    }
+    let all: Vec<&str> = had.split(',').filter(|n| !n.is_empty()).chain(wanted).collect();
+    let mut again = std::process::Command::new(std::env::current_exe().ok()?);
+    again
+        .args(std::env::args_os().skip(1))
+        .env(plan, path)
+        .env(PARTS, all.join(","));
+    let e = std::os::unix::process::CommandExt::exec(&mut again);
+    opts::error(&format!("cannot begin again with more of the library: {e}"), "");
+    Some(1)
+}
 /// Does a program of the project have other checks for overflow and the like than the image of the library? All
 /// programs share what is read of its bodies, so none may be one that the image has for its own checks.
 static OTHER_CHECKS: AtomicBool = AtomicBool::new(false);
@@ -1285,6 +1376,13 @@ pub fn other_checks() -> bool {
 }
 /// Reads the library and divides the tables.
 fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
+    if let Some(c) = all.iter().find(|c| c.kind != Kind::Run && c.o.target.name != o.target.name) {
+        return Err(format!(
+            "`{}` is for {}, and other crates of the project are for {}: that needs a library for each, which one \
+             process does not have yet",
+            c.o.name, c.o.target.name, o.target.name
+        ));
+    }
     // What parts of the library anybody names is below all crates.
     let mut more: Vec<(String, String)> = vec![];
     let mut base = o.base.clone();
@@ -1295,6 +1393,14 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
         if let (Ok(p), Some(Ok(b))) = (crate::realstd::more("proc_macro"), crate::realstd::base_with("proc_macro")) {
             more.push(("proc_macro".into(), p));
             base = Some(b);
+        }
+    }
+    for name in BEGAN.get().map_or("", |b| &b.2).split(',').filter(|n| !n.is_empty()) {
+        if !more.iter().any(|m| m.0 == name) {
+            more.push((name.into(), crate::realstd::more(name)?));
+            if let Some(b) = crate::realstd::base_with(name) {
+                base = Some(b?);
+            }
         }
     }
     for c in &mut all {
@@ -1361,6 +1467,7 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
     }
     let done = all.iter().map(|_| AtomicU16::new(0)).collect();
     Ok(Project {
+        ranks: ranks(&all),
         order: o.body_order,
         time: o.time,
         threads: if o.threads == 0 { par::cores() } else { o.threads },
