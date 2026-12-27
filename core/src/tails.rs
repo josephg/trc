@@ -28,7 +28,7 @@ impl Fx<'_> {
     #[cold]
     #[inline(never)]
     fn far1(&self) -> bool {
-        !self.dead && !self.cmode && self.coro.out == NONE && self.quiet_due()
+        !self.dead && !self.cmode && self.coro.out == Ty::NONE && self.quiet_due()
     }
     /// `return` ends like this, with nothing left to do but the drops: jumps to them. Not if another one ends in
     /// another way.
@@ -49,7 +49,7 @@ impl Fx<'_> {
         }
         let to = far.last.last().unwrap().1;
         far.jumps.push((at, to));
-        self.raw(op::JMP, 0, 0, 0, 0);
+        self.raw(op::JMP, 0, t::UNIT, 0, 0);
         self.dead = true;
         true
     }
@@ -58,8 +58,8 @@ impl Fx<'_> {
         let l = match self.b.far.gives {
             Some(l) => l,
             None => {
-                let l = self.newlocal(NONE, 0);
-                self.newlocal(NONE, 0);
+                let l = self.newlocal(Ty::NONE, 0);
+                self.newlocal(Ty::NONE, 0);
                 self.b.far.gives = Some(l);
                 l
             }
@@ -153,7 +153,7 @@ impl Fx<'_> {
     /// Behind `elab`.
     #[inline]
     pub(super) fn share_ends(&mut self) {
-        if self.b.outs.len() > 1 && self.coro.out == NONE && !self.cmode {
+        if self.b.outs.len() > 1 && self.coro.out == Ty::NONE && !self.cmode {
             self.share_ends1();
         }
     }

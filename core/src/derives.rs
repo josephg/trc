@@ -416,7 +416,7 @@ pub fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
         if mods(t) != 0 {
             g.deref(t).0 != MUTREF
         } else {
-            t < t::NPRIM
+            t.is_prim()
                 || matches!(g.tys[t], Tk::Struct(a) | Tk::Enum(a)
                     if g.adts[a].derive & (d | 3 << HAND) == d)
         }

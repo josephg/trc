@@ -195,7 +195,7 @@ impl Fx<'_> {
         let of = tr.then(|| self.ret_ty(tk));
         if let Some((it, me)) = of {
             fill(it, me, out);
-            if own == NONE {
+            if own == Ty::NONE {
                 return me;
             }
         }
@@ -444,7 +444,7 @@ impl Fx<'_> {
     /// Opaque type `it` for the arguments `a`.
     pub(super) fn opq(&mut self, it: ATyId, a: Ty) -> Ty {
         if self.bare {
-            if let Some(h) = self.hid.iter().find(|h| h.0 == it && h.2 == NONE) {
+            if let Some(h) = self.hid.iter().find(|h| h.0 == it && h.2 == Ty::NONE) {
                 if self.itself(a) {
                     return self.own_type(it, h.1);
                 }
@@ -530,11 +530,11 @@ impl Fx<'_> {
                 Stands::DefinesNone => {}
                 Stands::Defines(it) => self.defs.push(it),
                 _ => {
-                    let v = match self.known.iter().find(|k| k.0 == it && k.1 == NONE) {
+                    let v = match self.known.iter().find(|k| k.0 == it && k.1 == Ty::NONE) {
                         Some(k) => k.2,
                         None => self.newvar(false),
                     };
-                    self.hid.push((it, v, NONE));
+                    self.hid.push((it, v, Ty::NONE));
                 }
             }
             last = x.before();
@@ -547,7 +547,7 @@ impl Fx<'_> {
         let r = self.inst(f.ret, gv);
         let mut l = vec![];
         for i in 0..self.hid.len() {
-            if self.hid[i].2 != NONE {
+            if self.hid[i].2 != Ty::NONE {
                 continue;
             }
             let x = &g.atys[self.hid[i].0];
@@ -608,10 +608,10 @@ impl Fx<'_> {
             }
             for i in 0..self.hid.len() {
                 let (it, v, a) = self.hid[i];
-                let (v, a) = (self.norm(v, r.is_ok()), if a == NONE { a } else { self.norm(a, true) });
+                let (v, a) = (self.norm(v, r.is_ok()), if a == Ty::NONE { a } else { self.norm(a, true) });
                 // Its closures are others when it is read again.
                 if !v.is_local()
-                    && (a == NONE || !a.is_local())
+                    && (a == Ty::NONE || !a.is_local())
                     && !self.g.clo_in(v, nc)
                     && !self.known.iter().any(|k| k.0 == it && k.1 == a)
                 {
@@ -631,7 +631,7 @@ impl Fx<'_> {
     pub(super) fn alias_var(&mut self, it: ATyId, a: Ty) -> Ty {
         let g = self.g;
         if !self.coh || self.hiding {
-            if let Some(h) = self.hid.iter().find(|h| h.0 == it && h.2 != NONE && self.same(h.2, a) == 2) {
+            if let Some(h) = self.hid.iter().find(|h| h.0 == it && h.2 != Ty::NONE && self.same(h.2, a) == 2) {
                 return h.1;
             }
         }
@@ -751,7 +751,10 @@ impl Fx<'_> {
         {
             return None;
         }
-        self.hid.iter().find(|h| h.0 == d && h.2 == NONE).map(|h| self.own_type(d, h.1))
+        self.hid
+            .iter()
+            .find(|h| h.0 == d && h.2 == Ty::NONE)
+            .map(|h| self.own_type(d, h.1))
     }
     /// A bound on `a` is not met. Is that since the fn itself is a part of it, whose result has opaque types? What
     /// these are may help.
@@ -808,14 +811,14 @@ impl Fx<'_> {
             if mods(t) != 0 {
                 None
             } else if let Lt::Opq(it, l) = s.lk(t) {
-                s.hid.iter().position(|h| h.0 == it && h.2 == NONE).filter(|_| s.itself(l))
+                s.hid.iter().position(|h| h.0 == it && h.2 == Ty::NONE).filter(|_| s.itself(l))
             } else {
                 None
             }
         };
         if self.bare && !self.defs.is_empty() {
             for (x, y) in [(a, b), (b, a)] {
-                if !x.is_local() && x != NONE && self.g.hasj(x) {
+                if !x.is_local() && x != Ty::NONE && self.g.hasj(x) {
                     let z = self.nz(x);
                     if self.sh(z) != x {
                         return Some(self.unify(z, y));
@@ -860,7 +863,7 @@ impl Fx<'_> {
     pub(super) fn settle_hid(&mut self) {
         for i in 0..self.hid.len() {
             let v = self.hid[i].1;
-            if self.hid[i].2 != NONE {
+            if self.hid[i].2 != Ty::NONE {
                 continue;
             }
             if self.is_var(v) && self.is_told_by_cast(v) {
@@ -896,7 +899,11 @@ impl Fx<'_> {
         for i in 0..self.hid.len() {
             for j in 0..i {
                 let ((it, v, a), (it2, w, b)) = (self.hid[i], self.hid[j]);
-                if it == it2 && a != NONE && b != NONE && self.norm(a, true) == self.norm(b, true) && !self.unify(v, w)
+                if it == it2
+                    && a != Ty::NONE
+                    && b != Ty::NONE
+                    && self.norm(a, true) == self.norm(b, true)
+                    && !self.unify(v, w)
                 {
                     self.unlike(self.p, w, v).raise();
                 }
@@ -904,19 +911,19 @@ impl Fx<'_> {
         }
         for i in 0..self.hid.len() {
             let (it, v, a) = self.hid[i];
-            if a != NONE && self.is_var(v) && !matches!(self.lk(v), Lt::IntVar | Lt::FloatVar) {
+            if a != Ty::NONE && self.is_var(v) && !matches!(self.lk(v), Lt::IntVar | Lt::FloatVar) {
                 continue;
             }
             let mut t = self.norm(v, true);
             self.own_type(it, t);
-            if a != NONE {
+            if a != Ty::NONE {
                 let a = self.norm(a, true);
                 if t.is_local() {
                     fail(self.g.atys[it].tok, "type annotations needed");
                 }
                 t = self.as_alias(it, a, t);
             }
-            if a == NONE || !self.hidt.contains(&(it, t)) {
+            if a == Ty::NONE || !self.hidt.contains(&(it, t)) {
                 self.hidt.push((it, t));
             }
         }
@@ -1436,7 +1443,7 @@ pub fn link(g: &G, fx: &mut Fx) {
                 .iter()
                 .chain([&x.ret])
                 .any(|t| {
-                    *t != NONE && !t.is_local() && g.hasj(*t) && {
+                    *t != Ty::NONE && !t.is_local() && g.hasj(*t) && {
                         let mut l = vec![];
                         g.opaques_in(*t, 0, &mut |o| g.atys[o].stands != StandsBits::RESULT, &mut l);
                         !l.is_empty()
@@ -1470,7 +1477,7 @@ pub fn link(g: &G, fx: &mut Fx) {
 impl G {
     /// The opaque types in `t`, also in the bounds of these, that `yes` takes.
     fn opaques_in(&self, t: Ty, depth: u32, yes: &mut impl FnMut(ATyId) -> bool, out: &mut Vec<ATyId>) {
-        if t == NONE || t.is_local() || depth > 40 || !self.hasp(t) {
+        if t == Ty::NONE || t.is_local() || depth > 40 || !self.hasp(t) {
             return;
         }
         let l: Vec<Ty> = match self.tys[t.base()] {
@@ -1496,7 +1503,7 @@ impl G {
     }
     /// The closures in `t`, each with the arguments of the fn that it is in.
     pub fn closures_in(&self, t: Ty, out: &mut Vec<(CloId, Ty)>) {
-        if t == NONE || !self.hasc(t) {
+        if t == Ty::NONE || !self.hasc(t) {
             return;
         }
         let l: Vec<Ty> = match self.tys[t.base()] {
@@ -1514,7 +1521,7 @@ impl G {
     }
     /// Is a closure in `t` whose number is `from` or later?
     fn clo_in(&self, t: Ty, from: CloId) -> bool {
-        if t == NONE {
+        if t == Ty::NONE {
             return false;
         }
         let list = |a: u32, n: u32| (a..a + n).any(|i| self.clo_in(self.tylist[i as usize], from));

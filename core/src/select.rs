@@ -315,7 +315,7 @@ impl Inl {
     fn arm(&self, mut k: usize) -> Option<Arm> {
         let (g, s) = (self.g, &self.s);
         let mut a = Arm::default();
-        let float = |t: Ty| t != NONE && mods(t) == 0 && kind(g, t) & FL != 0;
+        let float = |t: Ty| t != Ty::NONE && mods(t) == 0 && kind(g, t) & FL != 0;
         loop {
             k = self.skip(k);
             let i = *s.ins.get(k)?;

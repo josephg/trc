@@ -267,7 +267,7 @@ impl Maker<'_, '_> {
     /// Asks a pattern nothing that is read there? Not how many elements there are, nor which variant if there is one.
     pub(super) fn nothing_read(&self, n: u32) -> bool {
         let t = self.ty(n);
-        t != NONE
+        t != Ty::NONE
             && mods(t) == 0
             && (matches!(self.g.tys[t], Tk::Slice(_) | Tk::Array(..))
                 || self
@@ -279,7 +279,7 @@ impl Maker<'_, '_> {
     /// that has a name here, so it does not matter.
     fn drops(&self, n: u32) -> bool {
         let t = self.ty(n);
-        t != NONE && self.g.drops_now(t)
+        t != Ty::NONE && self.g.drops_now(t)
     }
     /// How the place `n` gets a new value: in one that has a destructor the old one goes first.
     pub(super) fn set_way(&self, n: u32) -> Way {
@@ -292,7 +292,7 @@ impl Maker<'_, '_> {
     /// Does the end of the variable `n` use lifetimes in its type?
     pub(super) fn drop_uses(&mut self, n: u32) -> bool {
         let t = self.ty(n);
-        if t == NONE || mods(t) != 0 {
+        if t == Ty::NONE || mods(t) != 0 {
             return false;
         }
         let about = self.about(t);
@@ -1219,7 +1219,7 @@ impl Maker<'_, '_> {
     /// Does nothing get into what is of the type of the place, as all its lifetimes are covariant?
     pub(super) fn one_way(&mut self, n: u32) -> bool {
         let t = self.ty(n);
-        t != NONE && !t.is_local() && self.nodes[n as usize].way & OPENS == 0 && self.shrinks(t)
+        t != Ty::NONE && !t.is_local() && self.nodes[n as usize].way & OPENS == 0 && self.shrinks(t)
     }
     /// The ends of blocks where a drop uses what is in a tree.
     fn dropped(&mut self, k: &mut Look) {
@@ -1246,7 +1246,7 @@ impl Maker<'_, '_> {
         while self.nodes[n as usize].par != NONE {
             let up = self.nodes[n as usize].par;
             // What is in a `Box` goes with it.
-            if self.nodes[n as usize].el == El::Deref && (self.ty(up) == NONE || mods(self.ty(up)) != 0) {
+            if self.nodes[n as usize].el == El::Deref && (self.ty(up) == Ty::NONE || mods(self.ty(up)) != 0) {
                 return false;
             }
             n = up;
@@ -1263,7 +1263,7 @@ impl Maker<'_, '_> {
             let up = self.ty(x.par);
             match x.el {
                 El::Deref if self.pointer(up) => met = false,
-                El::Field(f) if f & PART == 0 && up != NONE && mods(up) == 0 => {
+                El::Field(f) if f & PART == 0 && up != Ty::NONE && mods(up) == 0 => {
                     met |= self.g.adt(up).is_some_and(|a| a.drop.is_some())
                 }
                 _ => {}
@@ -1380,7 +1380,7 @@ impl Maker<'_, '_> {
                 El::Field(f)
                     if f & PART == 0
                         && depth == Depth::Drop
-                        && up != NONE
+                        && up != Ty::NONE
                         && mods(up) == 0
                         && self.g.adt(up).is_some_and(|a| a.drop.is_some()) =>
                 {
@@ -1407,7 +1407,7 @@ impl Maker<'_, '_> {
                 let up = self.ty(x.par);
                 Some(
                     !(f & PART == 0
-                        && up != NONE
+                        && up != Ty::NONE
                         && mods(up) == 0
                         && self.g.adt(up).is_some_and(|a| a.repr & crate::attr::UNION != 0)),
                 )

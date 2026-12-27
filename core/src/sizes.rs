@@ -7,7 +7,7 @@ fn last_of(g: &G, mut t: Ty) -> Ty {
         if mods(t) != 0 {
             return t::UNIT;
         }
-        if t < t::NPRIM {
+        if t.is_prim() {
             return t;
         }
         if let Tk::Tuple(first, n) = g.tys[t] {

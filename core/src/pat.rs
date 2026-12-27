@@ -188,7 +188,7 @@ impl Fx<'_> {
         if self.choosing {
             return self.pick_alt(e, mode, fail);
         }
-        let or = self.pnote(pn::OR, NONE, 0, 0);
+        let or = self.pnote(pn::OR, Ty::NONE, 0, 0);
         if self.tl_on {
             self.tl.put(trail::K::Alts, 0, self.p, 0, 0);
         }
@@ -206,7 +206,7 @@ impl Fx<'_> {
             let k0 = self.pn.len();
             self.pat1(e, mode, next);
             if self.pn.len() == k0 {
-                self.pnote(pn::WILD, NONE, 0, 0);
+                self.pnote(pn::WILD, Ty::NONE, 0, 0);
             }
             if k == 0 {
                 n = self.undo.len() - a0 + self.again.len() - r0;
@@ -429,7 +429,7 @@ impl Fx<'_> {
                 ),
                 _ => self.unknown_pat(q),
             }
-            let e = self.path_expr(NONE, ND);
+            let e = self.path_expr(Ty::NONE, ND);
             self.must(ty, e.ty());
             return self.litval(e);
         }
@@ -1827,7 +1827,7 @@ impl Fx<'_> {
             return;
         }
         let l = g.layout(ty);
-        if ty < t::NPRIM {
+        if ty.is_prim() {
             let wide = is_wide(ty);
             let v = if wide {
                 let Cv::Num(v) = self.wide_cv(c) else { unreachable!() };
@@ -1971,7 +1971,7 @@ impl Fx<'_> {
             let (k, to) = g.deref(ty);
             return k > MUTREF || self.matchable(to);
         }
-        if ty < t::NPRIM {
+        if ty.is_prim() {
             return true;
         }
         match g.tys[ty] {

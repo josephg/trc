@@ -306,7 +306,7 @@ impl Fx<'_> {
         }
         let out = self.newvar(false);
         self.coroutine(
-            Flow { kind, yt: out, rt: NONE },
+            Flow { kind, yt: out, rt: Ty::NONE },
             tk,
             mv,
             if kind == CORO { out } else { t::UNIT },
@@ -393,7 +393,7 @@ impl Fx<'_> {
                 s.load(t::USIZE, p, o)
             };
             s.u(r);
-            s.raw(op::SET, 0, 0, 0, r);
+            s.raw(op::SET, 0, t::UNIT, 0, r);
             s.use_local(0);
             // Who drops it gives no context; the others look at a bit of the state, see `states`.
             let c = if kind == CORO || kind == AGEN {
@@ -402,7 +402,7 @@ impl Fx<'_> {
             } else {
                 let l = s.newlocal(t::USIZE, 0);
                 let one = s.imm(1);
-                s.raw(op::SET, 0, 0, l, one);
+                s.raw(op::SET, 0, t::UNIT, l, one);
                 s.use_local(l as usize);
                 l
             };
@@ -485,10 +485,10 @@ impl Fx<'_> {
     /// Where `return e` or a `?` may make its value: where the body returns it, if nothing there waits to be dropped.
     /// In temporaries each of them had room of its own, 1.8 MB in a fn with a hundred `?` that returns a large struct.
     pub(super) fn return_dst(&mut self) -> Dst {
-        let d = if self.coro.out == NONE {
+        let d = if self.coro.out == Ty::NONE {
             self.rdst
         } else if self.coro.kind == CORO {
-            let whole = self.flow_ret(CORO, NONE, self.coro.out);
+            let whole = self.flow_ret(CORO, Ty::NONE, self.coro.out);
             let room = self.return_room(whole);
             let ready = self.g.adts[self.lang_adt(La::POLL)].variants;
             let (_, p, off) = self.fplace(whole, room.p, room.off, self.g.variants[ready as usize].fields);
@@ -580,7 +580,7 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn suspend(&mut self, e: E) -> E {
         let tk = self.p - 1;
-        if self.coro.out == NONE || !matches!(self.coro.kind, CORO | AGEN) {
+        if self.coro.out == Ty::NONE || !matches!(self.coro.kind, CORO | AGEN) {
             fail(tk, "`await` is only allowed inside `async` functions and blocks");
         }
         // The arguments of the calls here are no operands of the expression around.
@@ -595,7 +595,7 @@ impl Fx<'_> {
         let base = self.args.len();
         self.push_val(e);
         let t = self.sh(e.ty());
-        let f = self.call_tr(self.lang_tr(La::INTO_FUTURE), 0, &[t], base, ND, NONE);
+        let f = self.call_tr(self.lang_tr(La::INTO_FUTURE), 0, &[t], base, ND, Ty::NONE);
         self.learn(f.ty());
         let ty = self.norm(f.ty(), false);
         // It stays where it is until it is done.
@@ -642,7 +642,7 @@ impl Fx<'_> {
         let (cx, ct) = (self.coro.cx, self.context(tk));
         self.push_arg(E::new(ct, S(cx)));
         self.ln = self.p - 1;
-        let r = self.call_tr(self.lang_tr(La::FUTURE), 0, &[ty], base, ND, NONE);
+        let r = self.call_tr(self.lang_tr(La::FUTURE), 0, &[ty], base, ND, Ty::NONE);
         self.ln = 0;
         self.learn(r.ty());
         let r = r.typed(self.norm(r.ty(), false));
@@ -654,7 +654,7 @@ impl Fx<'_> {
         if !self.dead {
             let to = if self.dr { resume } else { again };
             self.in_scope(to, ty, p);
-            self.raw(op::YIELD, 0, 0, to, 0);
+            self.raw(op::YIELD, 0, t::UNIT, to, 0);
             self.unowing(|s| s.ready(WAIT, None));
         }
         self.div = div;
@@ -680,7 +680,7 @@ impl Fx<'_> {
         self.d.term = term;
         // As behind a call that does not return.
         if self.sh(vt) == t::NEVER {
-            self.raw(op::TRAP, 0, 0, 0, 1);
+            self.raw(op::TRAP, 0, t::UNIT, 0, 1);
             (self.dead, self.div) = (true, true);
             return Self::never();
         }
@@ -691,7 +691,7 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn yield_(&mut self, e: Option<E>) -> E {
         let tk = if e.is_some() { self.p - 1 } else { self.p };
-        if self.coro.out == NONE || self.coro.kind == CORO {
+        if self.coro.out == Ty::NONE || self.coro.kind == CORO {
             fail(tk, "`yield` can only be used in `#[coroutine]` closures, or `gen` blocks");
         }
         let yt = self.coro.yt;
@@ -716,7 +716,7 @@ impl Fx<'_> {
         if !self.dead {
             self.lref(resume);
             self.in_scope(resume, t::UNIT, NOREF);
-            self.raw(op::YIELD, 0, 0, resume, 0);
+            self.raw(op::YIELD, 0, t::UNIT, resume, 0);
             self.unowing(|s| s.ready(GIVE, Some(e)));
             self.bind(resume);
             if self.dr {
@@ -958,7 +958,7 @@ impl Fx<'_> {
                 let mut l = vec![x.p];
                 if x.x & N_TO == 0 {
                     l.extend(
-                        flags(ins(op::DROP, 0, x.x as u16 & (DF_FLAG | DF_OPEN), 0, 0, x.b), &extra)
+                        flags(ins(op::DROP, 0, x.x as u16 & (DF_FLAG | DF_OPEN), t::UNIT, 0, x.b), &extra)
                             .into_iter()
                             .map(|f| mk(LOC, f)),
                     );
@@ -1508,7 +1508,7 @@ impl Fx<'_> {
         let place_of = |out: &mut Vec<Inst>, b: &Body, l: usize, f: u32| {
             let p = place(out, f);
             if second(b, l) {
-                out.push(ins(op::PADD, 1, 0, 0, p, pw));
+                out.push(ins(op::PADD, 1, 0, t::UNIT, p, pw));
             }
             out.len() as u32 - 1
         };
@@ -1533,7 +1533,7 @@ impl Fx<'_> {
             out[st as usize].uses = 2;
             out.push(ins(op::LT, 1, 0, sty, st, mk(IMM, high)));
             let i = out.len() as u32;
-            out.push(ins(op::SET, 0, 0, 0, c as u32, i - 1));
+            out.push(ins(op::SET, 0, 0, t::UNIT, c as u32, i - 1));
             out.push(ins(op::AND, 0, 0, sty, st, mk(IMM, high - 1)));
             st = i + 1;
         }
@@ -1551,7 +1551,7 @@ impl Fx<'_> {
             flags: 0,
         });
         out[st as usize].uses = 1;
-        out.push(ins(op::SET, 0, 0, 0, sl, st));
+        out.push(ins(op::SET, 0, 0, t::UNIT, sl, st));
         let num = |v: u32| mk(IMM, v);
         let mut stubs = vec![];
         let start = label_new(&mut b);
@@ -1565,13 +1565,13 @@ impl Fx<'_> {
             };
             out.push(ins(op::EQ, 1, FUSED, sty, mk(LOC, sl), num(k)));
             let c = out.len() as u32 - 1;
-            out.push(ins(op::BRT, 0, 0, 0, c, l));
+            out.push(ins(op::BRT, 0, 0, t::UNIT, c, l));
         }
         if flow == GENR || flow == AGEN {
             out.push(ins(op::EQ, 1, FUSED, sty, mk(LOC, sl), num(1)));
             let c = out.len() as u32 - 1;
             let l = label(&b, self.coro.none);
-            out.push(ins(op::BRT, 0, 0, 0, c, l));
+            out.push(ins(op::BRT, 0, 0, t::UNIT, c, l));
         }
         b.locals[sl as usize].end = out.len() as u32;
         for panicked in [true, false] {
@@ -1582,7 +1582,7 @@ impl Fx<'_> {
             if panicked {
                 out.push(ins(op::EQ, 1, FUSED, sty, mk(LOC, sl), num(PANICKED)));
                 let c = out.len() as u32 - 1;
-                out.push(ins(op::BRF, 0, 0, 0, c, other));
+                out.push(ins(op::BRF, 0, 0, t::UNIT, c, other));
                 b.locals[sl as usize].end = out.len() as u32;
             }
             if self.g.loud {
@@ -1616,34 +1616,34 @@ impl Fx<'_> {
                         kind: crate::places::pn::TEXT,
                     },
                 );
-                out.push(ins(op::TRAP, 0, 0, 0, text, 0));
+                out.push(ins(op::TRAP, 0, 0, t::UNIT, text, 0));
             } else {
-                out.push(ins(op::TRAP, 0, 0, 0, 0, 0));
+                out.push(ins(op::TRAP, 0, 0, t::UNIT, 0, 0));
             }
             if panicked {
-                out.push(ins(op::LABEL, 0, 0, 0, other, 0));
+                out.push(ins(op::LABEL, 0, 0, t::UNIT, other, 0));
             } else {
                 b.labels[other as usize].refs = 0;
             }
         }
         let first_state = out.len() as u32;
         for (k, &y) in yields.iter().enumerate() {
-            out.push(ins(op::LABEL, 0, 0, 0, stubs[k], 0));
+            out.push(ins(op::LABEL, 0, 0, t::UNIT, stubs[k], 0));
             let to = label(&b, old[y].a);
             for i in 0..nl {
                 if has(&inn[to as usize], i) && inreg(&b, i) {
                     let p = place(&mut out, field[i]);
                     out.push(ins(op::LOAD, 1, 0, tys[(field[i] - n - 1) as usize], p, 0));
                     let v = out.len() as u32 - 1;
-                    out.push(ins(op::SET, 0, 0, 0, i as u32, v));
+                    out.push(ins(op::SET, 0, 0, t::UNIT, i as u32, v));
                     let l = &mut b.locals[i];
                     (l.start, l.call_s) = (l.start.min(head), u32::MAX);
                 }
             }
             b.labels[enter[k] as usize].refs += 1;
-            out.push(ins(op::JMP, 0, 0, 0, enter[k], 0));
+            out.push(ins(op::JMP, 0, 0, t::UNIT, enter[k], 0));
         }
-        out.push(ins(op::LABEL, 0, 0, 0, start, 0));
+        out.push(ins(op::LABEL, 0, 0, t::UNIT, start, 0));
         let mut k = BEGUN;
         // What it holds that is due from a new instruction on, which was made for that old one.
         let mut cuts: Vec<(u32, usize, Vec<Node>)> = vec![];
@@ -1735,7 +1735,7 @@ impl Fx<'_> {
                     b.labels[l as usize].refs += 1;
                     out.push(ins(op::EQ, 1, FUSED, sty, mk(LOC, sl), num(k)));
                     let c = out.len() as u32 - 1;
-                    out.push(ins(op, 0, 0, 0, c, l));
+                    out.push(ins(op, 0, 0, t::UNIT, c, l));
                 };
                 b.labels[go as usize].refs = 0;
                 test(&mut out, &mut b, op::BRT, 0, go);
@@ -1745,15 +1745,15 @@ impl Fx<'_> {
                         let no = label_new(&mut b);
                         b.labels[no as usize].refs = 0;
                         test(&mut out, &mut b, op::BRF, k, no);
-                        out.push(ins(op::SET, 0, 0, 0, sl, num(0)));
+                        out.push(ins(op::SET, 0, 0, t::UNIT, sl, num(0)));
                         b.labels[l as usize].refs += 1;
-                        out.push(ins(op::JMP, 0, 0, 0, l, 0));
-                        out.push(ins(op::LABEL, 0, 0, 0, no, 0));
+                        out.push(ins(op::JMP, 0, 0, t::UNIT, l, 0));
+                        out.push(ins(op::LABEL, 0, 0, t::UNIT, no, 0));
                     } else {
                         test(&mut out, &mut b, op::BRT, k, l);
                     }
                 }
-                out.push(ins(op::LABEL, 0, 0, 0, go, 0));
+                out.push(ins(op::LABEL, 0, 0, t::UNIT, go, 0));
             }
             if let Some((f, t, ty)) = after {
                 let p = place(&mut out, f);
@@ -1893,7 +1893,7 @@ impl Fx<'_> {
         let mut l = vec![];
         for (k, &t) in caps.iter().enumerate() {
             let q = b.paths.iter().position(|p| p.par == 0 && p.fld == k as u32);
-            if t == NONE {
+            if t == Ty::NONE {
                 continue;
             }
             let t = q.map_or(t, |q| b.paths[q].ty);
@@ -1982,7 +1982,7 @@ impl Fx<'_> {
         if c.kind == GENR {
             let base = self.args.len();
             self.push_val(E::new(to, S(p)));
-            self.call_tr(self.lang_tr(La::ITERATOR), 0, &[t], base, ND, NONE);
+            self.call_tr(self.lang_tr(La::ITERATOR), 0, &[t], base, ND, Ty::NONE);
             self.bind(end);
             self.ret_(E::new(t::UNIT, Unit));
             return self.finish();
@@ -2003,7 +2003,7 @@ impl Fx<'_> {
                 _ => self.rv(E::new(r, L(d.p, 0))),
             };
             self.push_val(e);
-            self.call_tr(self.lang_tr(La::COROUTINE), 0, &[t, r], base, ND, NONE);
+            self.call_tr(self.lang_tr(La::COROUTINE), 0, &[t, r], base, ND, Ty::NONE);
         } else {
             let (z, ct) = (self.imm(0), self.context(0));
             self.push_arg(E::new(ct, S(z)));
@@ -2012,7 +2012,7 @@ impl Fx<'_> {
             if g.unwinds && g.room(t).is_some() {
                 self.owe(t, p);
             }
-            self.call_tr(self.lang_tr(G::flow_tr(c.kind)), 0, &[t], base, ND, NONE);
+            self.call_tr(self.lang_tr(G::flow_tr(c.kind)), 0, &[t], base, ND, Ty::NONE);
             self.forget(m);
         }
         self.bind(end);
@@ -2022,7 +2022,7 @@ impl Fx<'_> {
 
     /// Is this the body of a coroutine, and no closure in it?
     pub fn in_coroutine(&self) -> bool {
-        self.coro.out != NONE
+        self.coro.out != Ty::NONE
     }
     // ------------------------------------------------------------ async closures `async move |x| b` is `move |x| async
     // { b }` with `x` moved into the block. If the block uses up what the closure holds, that is moved into it too, and

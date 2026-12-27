@@ -34,7 +34,7 @@ impl Fx<'_> {
             // `<T>::name`
             let q = g.skip_angles(start) + 1;
             let ty = self.sh(self.pty);
-            if g.tok(q).kind() == k::IDENT && ty != NONE {
+            if g.tok(q).kind() == k::IDENT && ty != Ty::NONE {
                 self.none_in_type(ty, crate::wording::kind_of(g, ty), q, g.name(g.tok(q).payload()), what);
             }
         }
@@ -128,7 +128,7 @@ impl Fx<'_> {
             s::CRATE => module(*g.root),
             s::SELF => module(self.outer_module(self.module)),
             s::SUPER => module(g.modules[self.outer_module(self.module) as usize].parent),
-            s::SELFTY if self.self_ty != NONE => {
+            s::SELFTY if self.self_ty != Ty::NONE => {
                 self.adt_of(self.self_ty).map_or(Def::NONE, |a| mkdef(d::TYPE, g.adts[a].ty))
             }
             sym => match self.scoped(self.module, sym, 0) {
@@ -209,7 +209,7 @@ impl Fx<'_> {
             Some((Outside::Variable, true)) => ("can't capture dynamic environment in a fn item", 434),
             None if self.g.tok(q) == kw(s::SELFTY)
                 && matches!(code_of(what, true), 423 | 531)
-                && self.self_ty != NONE =>
+                && self.self_ty != Ty::NONE =>
             {
                 self.no_constructor_of_self(q)
             }

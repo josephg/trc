@@ -291,7 +291,7 @@ impl Fx<'_> {
             return None;
         }
         let mut end = self.sh(inner);
-        while !end.is_local() && mods(end) == 0 && end >= t::NPRIM && self.g.tail(end) == OPEN_TAIL {
+        while !end.is_local() && mods(end) == 0 && !end.is_prim() && self.g.tail(end) == OPEN_TAIL {
             end = self.g.tail_type(end);
         }
         let has_tail = |tail: u8| !end.is_local() && mods(end) == 0 && end >= t::STR && self.g.tail(end) == tail;

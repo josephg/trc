@@ -72,7 +72,7 @@ impl G {
     }
     /// The opaque types, closures and `async` blocks in type `ty`, each with the token that it begins at.
     fn unnamed_types(&self, ty: Ty, found: &mut Vec<(u32, &'static str, Extent)>) {
-        if ty == NONE {
+        if ty == Ty::NONE {
             return;
         }
         if is_ptr(ty) {
@@ -113,7 +113,7 @@ impl G {
     }
     /// Is it the type of what an `async fn` gives?
     fn is_future(&self, ty: Ty) -> bool {
-        !is_ptr(ty) && !ty.is_local() && ty != NONE && {
+        !is_ptr(ty) && !ty.is_local() && ty != Ty::NONE && {
             let Tk::Proj(item, _) = self.tys[ty] else {
                 return false;
             };
@@ -122,7 +122,7 @@ impl G {
     }
     /// The shape of a type that is no pointer.
     fn outline(&self, ty: Ty) -> Shape {
-        if ty == NONE {
+        if ty == Ty::NONE {
             return Shape::Other;
         }
         let types = |first: u32, count: u32| self.tylist.slice(first as usize, count as usize).to_vec();
@@ -137,7 +137,7 @@ impl G {
         }
     }
     fn prefix(&self, ty: Ty) -> &'static str {
-        if ty == NONE {
+        if ty == Ty::NONE {
             return "type";
         }
         match self.tys[ty] {
@@ -204,7 +204,7 @@ impl G {
     }
     /// What differs below the same pointers and in the same types, if that has words of its own.
     fn unlike_within(&self, want: Ty, is: Ty) -> Option<String> {
-        if want == NONE || is == NONE {
+        if want == Ty::NONE || is == Ty::NONE {
             return None;
         }
         if is_ptr(want) && is_ptr(is) {
@@ -269,7 +269,7 @@ impl Fx<'_> {
     #[cold]
     pub fn tn(&self, ty: Ty) -> String {
         let ty = self.norm(ty, false);
-        if !ty.is_local() || ty == NONE {
+        if !ty.is_local() || ty == Ty::NONE {
             return self.g.tyname(ty);
         }
         if is_ptr(ty) {
@@ -407,7 +407,7 @@ impl Fx<'_> {
                 Shape::Other
             };
         }
-        if !ty.is_local() || ty == NONE {
+        if !ty.is_local() || ty == Ty::NONE {
             return self.g.outline(ty);
         }
         let types = |first: u32, count: u32| (first..first + count).map(|i| self.ltl[i as usize]).collect();
@@ -424,7 +424,7 @@ impl Fx<'_> {
         if is_ptr(ty) {
             return ["reference", "mutable reference", "raw pointer", "raw pointer"][self.der(ty).0 as usize - 1];
         }
-        if !ty.is_local() || ty == NONE {
+        if !ty.is_local() || ty == Ty::NONE {
             return self.g.prefix(ty);
         }
         match self.lt[ty.local_number() as usize] {
@@ -522,7 +522,7 @@ impl Fx<'_> {
         inner.unwrap_or_else(|| expected_found(&self.kind_of_type(want), &self.kind_of_type(is)))
     }
     fn kind_of_type(&self, ty: Ty) -> String {
-        if !ty.is_local() || ty == NONE {
+        if !ty.is_local() || ty == Ty::NONE {
             return self.g.kind_of_type(ty);
         }
         if !is_ptr(ty) {

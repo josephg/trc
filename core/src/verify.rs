@@ -42,7 +42,7 @@ pub fn verify(g: &G, b: &Ir, sized: bool, what: &str) {
             .get(l)
             .is_some_and(|x| x.flags & (MEM | PAIR) != 0 || x.start as usize <= p && p <= x.end as usize)
     };
-    let is = |t: Ty| t == NONE || !mods(t).is_local() && !t.is_local();
+    let is = |t: Ty| t == Ty::NONE || !mods(t).is_local() && !t.is_local();
     for (p, &i) in b.insts.iter().enumerate() {
         let mut i = i;
         if !is(i.ty) {
@@ -266,7 +266,7 @@ pub fn verify(g: &G, b: &Ir, sized: bool, what: &str) {
 /// What codegen and the passes rely on, each at one place, and never look at.
 /// `sized`: nothing is left of branches for values of other sizes, as `transmute` has them.
 fn taken_for_granted(g: &G, b: &Ir, sized: bool, wrong: &mut Vec<String>) {
-    let known = |t: Ty| t != NONE && !mods(t).is_local() && !t.is_local();
+    let known = |t: Ty| t != Ty::NONE && !mods(t).is_local() && !t.is_local();
     let size = |t: Ty| g.layout(res(g, b.ltres, t)).size as u64;
     // How long local `l` is, if it is in memory and has a size of its own.
     let room = |l: usize| {

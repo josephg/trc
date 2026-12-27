@@ -643,7 +643,7 @@ fn close(g: &G) {
     };
     g.cbodies.lock().unwrap().retain(|_, k| !k.insts.iter().any(forgotten));
     let gp = |t: Ty| {
-        if t == NONE || !t.base().is_row() {
+        if t == Ty::NONE || !t.base().is_row() {
             0
         } else {
             g.gp.raw_get(t.base()) & 128

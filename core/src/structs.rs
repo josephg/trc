@@ -227,7 +227,7 @@ pub fn occur(g: &G) {
     }
     // What is behind something invariant, a projection or an object counts as used, whatever becomes of it there.
     fn of(g: &G, seen: &[u64], t: Ty, inv: bool) -> u64 {
-        if t.base() < t::NPRIM || !g.hasv(t) {
+        if t.base().is_prim() || !g.hasv(t) {
             return 0;
         }
         let inv = inv || {
@@ -348,7 +348,7 @@ pub fn finite(g: &G) {
         /// Is a type that is being looked at one of those in `t`?
         fn around(&self, t: Ty) -> bool {
             let any = |a: u32, n: u32| self.g.tylist.slice(a as usize, n as usize).iter().any(|t| self.around(*t));
-            if mods(t) != 0 || t < t::NPRIM {
+            if mods(t) != 0 || t.is_prim() {
                 return false;
             }
             match self.g.tys[t] {

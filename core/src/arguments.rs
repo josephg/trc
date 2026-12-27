@@ -126,7 +126,7 @@ impl Fx<'_> {
         let mut given = vec![];
         for from in crate::spans::list(g, open + 1, close) {
             self.p = from;
-            let ty = guard(|| self.expr(NONE, ND)).ok().map(|value| self.norm(value.ty(), false));
+            let ty = guard(|| self.expr(Ty::NONE, ND)).ok().map(|value| self.norm(value.ty(), false));
             given.push(Given { from, to: crate::recover::part_end(g, from, close), ty });
         }
         let params: Vec<Ty> = params.iter().map(|ty| self.norm(*ty, false)).collect();

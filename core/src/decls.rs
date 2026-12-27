@@ -404,7 +404,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
             .slice(g.base.bounds as usize, g.bounds.len() - g.base.bounds as usize)
             .iter()
             .any(|b| b.tr.is_trait() && (ask(&g.traits[b.tr.expect_trait()]) || knot(b) || g.hasj(b.args)));
-    let j = |t: &Ty| *t != NONE && g.hasj(*t);
+    let j = |t: &Ty| *t != Ty::NONE && g.hasj(*t);
     let own = g.all(&g.atys).map(|i| &g.atys[i]).any(|x| x.sized || x.nw != 0);
     for (it, a, tk) in std::mem::take(&mut *g.gats.lock().unwrap()) {
         fx.alone(|fx| {
@@ -429,7 +429,9 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
             let l = g.tylist.slice(f.params as usize, f.nparams as usize);
             // A body looks at the types itself, but not at what associated types ask for.
             let a = if full {
-                l.iter().chain([&f.ret, &f.self_ty]).any(|t| *t != NONE && t.base() >= t::NPRIM)
+                l.iter()
+                    .chain([&f.ret, &f.self_ty])
+                    .any(|t| *t != Ty::NONE && !t.base().is_prim())
             } else {
                 (f.body == 0 || own) && l.iter().chain([&f.ret]).any(j)
             };
@@ -441,7 +443,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
             fx.cur = Some(i);
             if a {
                 for (i, t) in l.iter().chain([&f.ret]).enumerate() {
-                    if *t != NONE {
+                    if *t != Ty::NONE {
                         let place = || crate::spans::sig_type(g, f.sig, i as u32);
                         fx.piece_at(f.sig, place, |fx| {
                             fx.wf_own(*t, f.sig);
@@ -458,7 +460,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
                     .find(|m| g.items(m).iter().any(|x| x.1 == i.def()))
                     .map_or(f.sig, |m| m.ty_tok)
             };
-            if a && f.self_ty != NONE {
+            if a && f.self_ty != Ty::NONE {
                 glob::moved(f.sig, around, || {
                     let t = fx.nz(f.self_ty);
                     fx.wf(t, f.sig);
@@ -496,7 +498,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
         for i in g.own_consts() {
             fx.alone(|fx| {
                 let c = &g.consts[i];
-                if c.kind == ConstKind::Static && c.ty != NONE {
+                if c.kind == ConstKind::Static && c.ty != Ty::NONE {
                     fx.enter_wf(0, 0, None, c.tok + 1);
                     fx.wf(c.ty, c.tok + 1);
                 }
@@ -645,7 +647,7 @@ fn big_signatures(g: &G, lib: bool) {
     let last = g.crates.last().map_or(0, |c| c.tok);
     for i in g.own_fns() {
         let f = &g.fns[i];
-        if f.body == 0 || f.np != 0 || !f.home.is_own() || f.self_ty != NONE || f.derived() || f.sig < last {
+        if f.body == 0 || f.np != 0 || !f.home.is_own() || f.self_ty != Ty::NONE || f.derived() || f.sig < last {
             continue;
         }
         let named = || {

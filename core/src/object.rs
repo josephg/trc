@@ -1563,7 +1563,7 @@ impl Fx<'_> {
                 } else if self.on() {
                     self.own_prim(x, name)
                 } else {
-                    NONE
+                    Ty::NONE
                 };
                 if o == NONE {
                     continue;
@@ -1667,14 +1667,14 @@ impl Fx<'_> {
             let e = self.rv(e);
             self.push_arg(e);
         }
-        self.call(f, base, 1, ND, gv, NONE)
+        self.call(f, base, 1, ND, gv, Ty::NONE)
     }
     /// Is `t` a struct with an impl of `CoerceUnsized`?
     #[inline]
     pub(super) fn convertible(&self, t: Ty) -> bool {
         let t = self.sh(t);
         mods(t) == 0
-            && t >= t::NPRIM
+            && !t.is_prim()
             && matches!(self.lk(t), Lt::App(d, ..) if self.g.adts[d].repr & crate::attr::COERCE != 0)
     }
     /// Are both the same struct, one with an impl of `CoerceUnsized`, and does `f` have to change to become `w`?
@@ -1776,7 +1776,7 @@ impl Fx<'_> {
         let gv = self.ltl.len() as u32;
         self.ltl.extend((0..self.g.fns[f].np as u32).map(|i| t::PARAM0 + i));
         let d = self.rdst;
-        let e = self.call_end(f, base, d, gv, NONE);
+        let e = self.call_end(f, base, d, gv, Ty::NONE);
         if !self.dead {
             self.ret_(e);
         }
@@ -1881,7 +1881,7 @@ impl Fx<'_> {
             let v = self.tuple_from(a, &args);
             self.push_val(v);
             let d = self.rdst;
-            let e = self.call_tr(tr, 0, &[u, a], base, d, NONE);
+            let e = self.call_tr(tr, 0, &[u, a], base, d, Ty::NONE);
             if eaten {
                 self.drop_eaten(t, u, me);
             }

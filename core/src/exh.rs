@@ -137,7 +137,7 @@ impl Fx<'_> {
     pub(super) fn check_matches(&mut self) {
         for mut c in std::mem::take(&mut self.chk) {
             for x in &mut c.nodes {
-                if x.ty != NONE {
+                if x.ty != Ty::NONE {
                     x.ty = self.norm(x.ty, true);
                 }
             }
@@ -251,7 +251,7 @@ impl Cx<'_> {
         let head = rows.iter().map(|r| r[0]).find(|x| *x != NONE).map(|i| self.n[i as usize]);
         let mut pre = String::new();
         // What is behind a reference may be anything.
-        if head.is_some() && c.ty != NONE {
+        if head.is_some() && c.ty != Ty::NONE {
             while mods(c.ty) != 0 {
                 let (k, to) = self.g.deref(c.ty);
                 pre.push_str(if k == MUTREF { "&mut " } else { "&" });
@@ -270,7 +270,7 @@ impl Cx<'_> {
             Some(v)
         };
         // The fields `f..f + n` of rows whose node `is` right, then the other columns.
-        if c.ty == NONE || mods(c.ty) != 0 {
+        if c.ty == Ty::NONE || mods(c.ty) != 0 {
             if lead.is_some() {
                 return any(cols);
             }
@@ -341,7 +341,7 @@ impl Cx<'_> {
                         continue;
                     }
                     let fs = self.fields(c, v);
-                    if c.valid && fs.iter().any(|f| f.ty != NONE && self.empty(f.ty, 0)) {
+                    if c.valid && fs.iter().any(|f| f.ty != Ty::NONE && self.empty(f.ty, 0)) {
                         continue;
                     }
                     return missing(
@@ -463,7 +463,7 @@ impl Cx<'_> {
                         || self.led && a < g.base.adts && !g.only_std())
                         && self.empty(ty, 0)
                     {
-                        NONE
+                        Ty::NONE
                     } else {
                         ty
                     },
@@ -485,7 +485,7 @@ impl Cx<'_> {
         if ty == t::NEVER {
             return true;
         }
-        if ty == NONE || mods(ty) != 0 || ty < t::NPRIM || ty.is_local() || depth > 40 {
+        if ty == Ty::NONE || mods(ty) != 0 || ty.is_prim() || ty.is_local() || depth > 40 {
             return false;
         }
         let g = self.g;
@@ -879,7 +879,7 @@ impl Fx<'_> {
                     let q = n.len();
                     n.extend(arm.nodes[i..i + len].iter().map(|x| {
                         let mut x = *x;
-                        if x.ty != NONE {
+                        if x.ty != Ty::NONE {
                             x.ty = self.norm(x.ty, true);
                         }
                         x

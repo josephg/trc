@@ -672,7 +672,7 @@ impl Maker<'_, '_> {
     /// on, not that of the pointer. They have a variable of their own for it. False if that is not possible.
     fn copied(&mut self, s: &Lives, w: &mut Writer, log: &mut Log, n: u32, at: u32, new: bool) -> bool {
         let t = self.ty(n);
-        if t == NONE || self.nodes[n as usize].way & OPENS != 0 && self.holds_more(s, t) || self.moves(n) {
+        if t == Ty::NONE || self.nodes[n as usize].way & OPENS != 0 && self.holds_more(s, t) || self.moves(n) {
             return false;
         }
         let Some(Some(x)) = &s.of[n as usize] else { return true };
@@ -758,7 +758,7 @@ impl Maker<'_, '_> {
         let outer = self.nodes[root as usize].own != gr.id
             || gr.id != 0 && self.fx.tl.asked_of(gr.id).iter().any(|a| self.root(a.1) == root);
         let dropped = !outer && w.dropped[root as usize];
-        if !s.clos.is_empty() && ty != NONE {
+        if !s.clos.is_empty() && ty != Ty::NONE {
             let uses = dropped && self.fx.drop_reaches_captured(ty);
             let mut l = vec![];
             self.closures_in(s, ty, &mut l);

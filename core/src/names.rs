@@ -360,7 +360,7 @@ impl G {
             let t = &self.traits[i.tr];
             return format!("<{} as {}>::{n}{}", of(x.self_ty), self.item_path(t.module, t.tok, t.name), show(b));
         }
-        if x.self_ty != NONE {
+        if x.self_ty != Ty::NONE {
             return format!("{}::{n}{}", of(x.self_ty), show(b));
         }
         format!(

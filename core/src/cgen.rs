@@ -300,7 +300,7 @@ impl Fx<'_> {
             let save = (
                 std::mem::replace(&mut self.module, module),
                 std::mem::take(&mut self.psc),
-                std::mem::replace(&mut self.self_ty, NONE),
+                std::mem::replace(&mut self.self_ty, Ty::NONE),
             );
             for q in &mut l {
                 if *q != 0 {
@@ -338,7 +338,7 @@ impl Fx<'_> {
                     let a = &g.adts[a];
                     (a.gt, a.module)
                 }
-                _ => return NONE,
+                _ => return Ty::NONE,
             },
             d::TRAIT => {
                 let x = &g.traits[TraitId::at(di(of) as u32)];
@@ -352,9 +352,9 @@ impl Fx<'_> {
                 let x = &g.fns[FnId::of(of)];
                 (x.gt, x.module)
             }
-            _ => return NONE,
+            _ => return Ty::NONE,
         };
-        self.cpars(gt, m).get(i).copied().filter(|t| *t != 0).unwrap_or(NONE)
+        self.cpars(gt, m).get(i).copied().filter(|t| *t != 0).unwrap_or(Ty::NONE)
     }
     /// The constant argument at the cursor, number `i` of `of`.
     #[cold]
@@ -406,7 +406,7 @@ impl Fx<'_> {
         if !(t::BOOL..t::STR).contains(&ty) && (!self.as_tree(ty) || ty == t::UNIT && want != ty) {
             fail(
                 p,
-                if ty == t::UNIT && want == NONE {
+                if ty == t::UNIT && want == Ty::NONE {
                     "constant provided when a type was expected".into()
                 } else if matches!(self.lk_any(ty), Lt::FnDef(..)) {
                     "a function where a type or a constant was expected as generic argument".into()
@@ -466,7 +466,7 @@ impl Fx<'_> {
         } else {
             self.unary::<false>(want, ND)
         };
-        let e = if want != NONE { self.coerce(e, want) } else { e };
+        let e = if want != Ty::NONE { self.coerce(e, want) } else { e };
         self.psc = psc;
         (self.pty, self.targs, self.tq) = path;
         (self.cmode, self.dr, self.holes, self.kctx) = old;
@@ -499,7 +499,7 @@ impl Fx<'_> {
             return (ty, crate::ceval::anon128(self.g, p, self.module, around, ty, one).0);
         }
         if !int && !self.plain(ty) {
-            return if (ty == want || want == NONE && ty != t::UNIT) && self.as_tree(ty) {
+            return if (ty == want || want == Ty::NONE && ty != t::UNIT) && self.as_tree(ty) {
                 self.chk.truncate(checks);
                 (ty, crate::ceval::anon_tree(self.g, p, self.module, around, ty, one) as i128)
             } else {
@@ -646,7 +646,7 @@ impl Fx<'_> {
             }
             if t == kw(s::SELFTY) {
                 let mut l = vec![];
-                if self.self_ty != NONE {
+                if self.self_ty != Ty::NONE {
                     g.params_in(self.self_ty, &mut l);
                 }
                 let open = || {

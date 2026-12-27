@@ -358,11 +358,11 @@ impl<'a, 'g> Maker<'a, 'g> {
         for i in 0..self.nodes.len() {
             let x = self.nodes[i];
             // Most are numbers and the like, without a name.
-            if x.par == NONE && x.ty < t::NPRIM && !matches!(x.el, El::Static | El::Frozen(_)) {
+            if x.par == NONE && x.ty.is_prim() && !matches!(x.el, El::Static | El::Frozen(_)) {
                 self.nodes[i].way = MINE;
                 continue;
             }
-            let ty = if x.ty != NONE {
+            let ty = if x.ty != Ty::NONE {
                 self.full(x.ty)
             } else if x.par == NONE {
                 NONE
@@ -394,7 +394,7 @@ impl<'a, 'g> Maker<'a, 'g> {
     /// `Place::way` of `x`. What it is in comes before it.
     fn way(&self, x: Place) -> u8 {
         let (up, was) = (self.ty(x.par), self.nodes[x.par as usize].way & !(LIVING | OPENS));
-        let inside = up == NONE || mods(up) != 0;
+        let inside = up == Ty::NONE || mods(up) != 0;
         let owned = match x.el {
             El::Deref => !inside,
             El::Field(f) => {
@@ -418,12 +418,12 @@ impl<'a, 'g> Maker<'a, 'g> {
         (if owned { was } else { was & !MINE }) & if x.el == El::Deref { !UNION } else { !0 }
     }
     pub fn full(&self, t: Ty) -> Ty {
-        if t.is_row() || t == NONE {
+        if t.is_row() || t == Ty::NONE {
             return t;
         }
         let t = self.fx.norm(t, true);
         if t.is_local() {
-            NONE
+            Ty::NONE
         } else {
             t
         }
@@ -431,14 +431,14 @@ impl<'a, 'g> Maker<'a, 'g> {
     /// The type of a place that was not said, by that of the one it is in.
     fn type_in(&mut self, x: Place) -> Ty {
         let up = self.ty(x.par);
-        if up == NONE {
-            return NONE;
+        if up == Ty::NONE {
+            return Ty::NONE;
         }
         if x.el == El::Deref {
-            return self.inner(up).unwrap_or(NONE);
+            return self.inner(up).unwrap_or(Ty::NONE);
         }
         if mods(up) != 0 {
-            return NONE;
+            return Ty::NONE;
         }
         match (x.el, self.g.tys[up]) {
             (El::Index | El::At(..), Tk::Array(t, _) | Tk::Slice(t)) => t,
@@ -447,9 +447,9 @@ impl<'a, 'g> Maker<'a, 'g> {
                 let (a, b) = self.fx.tl.ranges[i as usize];
                 self.g.intern(Tk::Array(t, Len::of(b - a)))
             }
-            (El::Field(f), Tk::Tuple(..)) => self.g.tuple_of(up).get((f & !PART) as usize).copied().unwrap_or(NONE),
+            (El::Field(f), Tk::Tuple(..)) => self.g.tuple_of(up).get((f & !PART) as usize).copied().unwrap_or(Ty::NONE),
             (El::Field(f), Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)) if f & PART == 0 => self.field_ty(up, f),
-            _ => NONE,
+            _ => Ty::NONE,
         }
     }
     fn field_ty(&mut self, ty: Ty, f: u32) -> Ty {
@@ -476,7 +476,7 @@ impl<'a, 'g> Maker<'a, 'g> {
         self.g.is_box(ty).then(|| self.g.boxed(ty))
     }
     pub fn pointer(&self, ty: Ty) -> bool {
-        ty != NONE && mods(ty) != 0
+        ty != Ty::NONE && mods(ty) != 0
     }
     pub(super) fn moves(&mut self, n: u32) -> bool {
         self.fx.moves_out(self.nodes[n as usize].ty)
@@ -613,7 +613,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             }
             let ty = self.ty(x.par);
             if matches!(x.el, El::Field(f) if f & PART == 0)
-                && ty != NONE
+                && ty != Ty::NONE
                 && mods(ty) == 0
                 && self.g.adt(ty).is_some_and(|a| !a.is_enum() && a.repr & crate::attr::UNION != 0)
             {
@@ -785,7 +785,7 @@ impl<'a, 'g> Maker<'a, 'g> {
         let mut r = vec![];
         for n in l {
             let ty = self.ty(n);
-            if ty == NONE || !(self.behind_pointer(n) || self.living(n)) {
+            if ty == Ty::NONE || !(self.behind_pointer(n) || self.living(n)) {
                 continue;
             }
             let ty = self.fx.ptr_to(ty, REF);
@@ -1062,7 +1062,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             }
             K::Ends => {
                 let t = self.full(e.ty);
-                if t != NONE && self.fx.valueless(t) {
+                if t != Ty::NONE && self.fx.valueless(t) {
                     if !self.w.dead {
                         self.w.gr.lost.push(self.w.cur);
                     }
@@ -1517,7 +1517,7 @@ impl<'a, 'g> Maker<'a, 'g> {
     pub(super) fn behind_raw(&self, mut n: u32) -> bool {
         while self.nodes[n as usize].par != NONE {
             let (x, up) = (&self.nodes[n as usize], self.ty(self.nodes[n as usize].par));
-            if x.el == El::Deref && up != NONE && mods(up) != 0 && self.g.deref(up).0 > MUTREF {
+            if x.el == El::Deref && up != Ty::NONE && mods(up) != 0 && self.g.deref(up).0 > MUTREF {
                 return true;
             }
             n = x.par;
@@ -1540,7 +1540,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             let (up, x) = (&self.nodes[w[0] as usize], &self.nodes[w[1] as usize]);
             let ends = match x.el {
                 El::Deref => value || self.pointer(up.ty) && self.g.deref(up.ty).0 > MUTREF,
-                El::Field(f) if f & PART == 0 && up.ty != NONE && mods(up.ty) == 0 => {
+                El::Field(f) if f & PART == 0 && up.ty != Ty::NONE && mods(up.ty) == 0 => {
                     self.g.adt(up.ty).is_some_and(|a| {
                         a.is_enum() && a.nvariants > 1
                             || a.repr & crate::attr::UNION != 0

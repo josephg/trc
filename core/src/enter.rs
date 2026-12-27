@@ -391,7 +391,7 @@ impl Placed<'_> {
     /// parameters and their number. Items of a trait have its parameters, `Self` first.
     fn of_trait(&self, tr: u32) -> (HomeBits, Ty, u32, u32) {
         if tr == 0 {
-            (HomeBits::OWN, NONE, 0, 0)
+            (HomeBits::OWN, Ty::NONE, 0, 0)
         } else {
             let t = &self.p.traits[tr as usize - 1];
             (Home::Trait(self.b.trait_at(tr - 1)).into(), t::PARAM0, t.gt, t.np)
@@ -512,7 +512,7 @@ impl Placed<'_> {
                     self_ty,
                     tok: x.tok,
                     import: if x.kind & 4 != 0 { attr::EXT } else { 0 },
-                    ty: NONE,
+                    ty: Ty::NONE,
                     state: 0,
                     kind: match x.kind & 3 {
                         0 => ConstKind::Const,

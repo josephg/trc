@@ -307,7 +307,7 @@ fn find_main(g: &G) {
         let f = g.fns.push(Func {
             name: s::MAIN,
             module: root,
-            self_ty: NONE,
+            self_ty: Ty::NONE,
             sig,
             body: 0,
             params: 0,

@@ -355,13 +355,13 @@ impl Kind {
             "{integer}" | "{float}" => Sort::Number,
             _ => return None,
         };
-        Some(Kind { ty: NONE, of })
+        Some(Kind { ty: Ty::NONE, of })
     }
     fn likeness(&self, g: &G, other: &Kind) -> Likeness {
         let ((a, sort), (b, other_sort)) = (self.behind_pointers(g), other.behind_pointers(g));
         if sort == Sort::Param || other_sort == Sort::Param {
             Likeness::Other
-        } else if a != NONE && a == b {
+        } else if a != Ty::NONE && a == b {
             Likeness::Same
         } else if sort == other_sort {
             Likeness::SameSort
@@ -371,13 +371,13 @@ impl Kind {
     }
     fn behind_pointers(&self, g: &G) -> (Ty, Sort) {
         let mut ty = self.ty;
-        while ty != NONE {
+        while ty != Ty::NONE {
             ty = match g.tys[ty.base()] {
                 Tk::Ptr(of) => of,
                 _ if mods(ty) != 0 => ty.base(),
                 _ => return (ty, Sort::of(g, ty)),
             }
         }
-        (NONE, self.of)
+        (Ty::NONE, self.of)
     }
 }

@@ -19,7 +19,7 @@ const MOST_WITHIN: usize = 4;
 fn members(g: &G) -> &Members {
     g.lenient.members.get_or_init(|| {
         let of_type = |self_ty: Ty, home: HomeBits| match home.get() {
-            Home::Own => self_ty != NONE,
+            Home::Own => self_ty != Ty::NONE,
             Home::Trait(_) => true,
             Home::Impl(_) => false,
         };

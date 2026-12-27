@@ -187,12 +187,12 @@ impl Maker<'_, '_> {
             };
         };
         let Some(head) = self.fx.known_needs(im) else {
-            return s.lose([args, NONE]);
+            return s.lose([args, Ty::NONE]);
         };
         let params = g.tuple_of(iargs).to_vec();
         let mut same = vec![];
         let Some((mut own, mut parts)) = self.matched(&head.head, &params, &a.of, &mut same) else {
-            return s.lose([args, NONE]);
+            return s.lose([args, Ty::NONE]);
         };
         for (x, y) in head.head.lifes.iter().zip(&a.lifes) {
             match own.get_mut((*x as usize).wrapping_sub(1)) {

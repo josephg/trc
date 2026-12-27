@@ -28,7 +28,7 @@ const OWN: u32 = SHRINKS | VARIES;
 impl Fx<'_> {
     /// `G::life_slots`, which it counts as well.
     pub(super) fn tl_slots(&self, t: Ty) -> u32 {
-        if t == NONE {
+        if t == Ty::NONE {
             0
         } else {
             self.tl_about(t) >> COUNT
@@ -36,10 +36,10 @@ impl Fx<'_> {
     }
     #[inline]
     pub(super) fn tl_about(&self, t: Ty) -> u32 {
-        if t < t::NPRIM {
+        if t.is_prim() {
             return SEEN;
         }
-        if t == NONE || t.is_local() {
+        if t == Ty::NONE || t.is_local() {
             return SEEN | LIVES | OBJECT | OPEN | HIDDEN | MARKED;
         }
         if mods(t) != 0 {
@@ -51,7 +51,7 @@ impl Fx<'_> {
     }
     /// The same, at once if `t` has no pointer in front and was asked for before.
     fn tl_about_known(&self, t: Ty) -> u32 {
-        if t < t::NPRIM || t.is_local() || mods(t) != 0 {
+        if t.is_prim() || t.is_local() || mods(t) != 0 {
             return self.tl_about(t);
         }
         let old = self.tl.known.about.borrow().get(t as usize);
@@ -109,7 +109,7 @@ impl Fx<'_> {
     pub(super) fn says_little(&mut self, f: FnId) -> bool {
         let g = self.g;
         let fun = &g.fns[f];
-        if fun.forever || fun.self_ty != NONE && self.tl_about(fun.self_ty) & (LIVES | OBJECT | FOREVER) != 0 {
+        if fun.forever || fun.self_ty != Ty::NONE && self.tl_about(fun.self_ty) & (LIVES | OBJECT | FOREVER) != 0 {
             return false;
         }
         if fun.imp != 0 && self.impl_forever(fun.imp - 1) {
@@ -158,13 +158,13 @@ impl Fx<'_> {
             return false;
         }
         (0..fun.np as u32).any(|i| {
-            let mut t = self.sh(self.ltl.get((gv + i) as usize).copied().unwrap_or(NONE));
+            let mut t = self.sh(self.ltl.get((gv + i) as usize).copied().unwrap_or(Ty::NONE));
             if other && self.has_code(t, 0) {
                 return true;
             }
             // `&F` and `Box<F>` can be called as `F` can.
             for _ in 0..8 {
-                if t == NONE {
+                if t == Ty::NONE {
                     return false;
                 }
                 t = if mods(t) != 0 {
@@ -199,7 +199,7 @@ impl Fx<'_> {
     /// Is there a fn or a pointer to one in the type?
     fn has_code(&self, t: Ty, depth: u32) -> bool {
         let t = self.sh(t);
-        if t == NONE || t < super::t::NPRIM || depth > 4 {
+        if t == Ty::NONE || t < super::t::NPRIM || depth > 4 {
             return depth > 4;
         }
         if mods(t) != 0 {
@@ -279,11 +279,11 @@ impl Fx<'_> {
     /// Can no borrow be in a value of this type? In one of a type parameter are only those that came with it. `short`:
     /// or is it a pointer to such a value?
     pub(super) fn holds_none(&self, t: Ty, short: bool) -> bool {
-        if t < t::NPRIM {
+        if t.is_prim() {
             return true;
         }
         let t = self.sh(t);
-        if t == NONE || t.is_local() {
+        if t == Ty::NONE || t.is_local() {
             return matches!(self.lk_any(t), Lt::IntVar | Lt::FloatVar);
         }
         let of = self.tl_about(t);
@@ -305,7 +305,7 @@ impl Maker<'_, '_> {
     }
     /// `G::life_slots`, which is asked for often.
     pub(super) fn slots(&self, t: Ty) -> u32 {
-        if t == NONE || t.is_local() {
+        if t == Ty::NONE || t.is_local() {
             return self.g.life_slots(t);
         }
         self.about(t) >> COUNT
@@ -404,7 +404,7 @@ impl Maker<'_, '_> {
         if old & VARIES != 0 {
             return old & SHRINKS != 0;
         }
-        if mods(t) != 0 && t != NONE && !t.is_local() {
+        if mods(t) != 0 && t != Ty::NONE && !t.is_local() {
             let (k, to) = self.g.deref(t);
             if k != MUTREF {
                 return self.shrinks(to);
@@ -503,7 +503,7 @@ impl Maker<'_, '_> {
         } else if self.fx.cur.is_some() {
             self.g.fns[self.fx.cur.unwrap()].ret
         } else {
-            NONE
+            Ty::NONE
         };
         let from = self.ty(e.ty);
         from != to && (self.about(from) | self.about(to)) & MARKED != 0
@@ -549,7 +549,7 @@ impl Maker<'_, '_> {
     }
     /// Does the struct or enum have a `'static` in its fields?
     fn names_static(&self, t: Ty) -> bool {
-        t != NONE && mods(t) == 0 && self.g.adt(t).is_some_and(|a| a.forever)
+        t != Ty::NONE && mods(t) == 0 && self.g.adt(t).is_some_and(|a| a.forever)
     }
     /// Does fn `f` ask nothing of its arguments but that they live as long as it says?
     pub(super) fn fn_is_calm(&mut self, f: FnId) -> bool {
@@ -572,7 +572,7 @@ impl Maker<'_, '_> {
                 !s.params.iter().any(|p| p.l.contains(&STATIC))
                     && !s.ret.l.contains(&UNKNOWN)
                     && !s.outlives.iter().any(|x| x.1 == STATIC)
-                    && !s.types.iter().any(|x| x.1 == STATIC && x.0 != NONE)
+                    && !s.types.iter().any(|x| x.1 == STATIC && x.0 != Ty::NONE)
                     && (!s.ret.l.contains(&STATIC) || self.takes_only(&[fun.ret], t::UNIT))
                     && !bounds.iter().any(own)
                     && !s.asks.iter().any(|a| a.lifes.iter().any(|x| *x >= BOUND && *x != UNKNOWN))

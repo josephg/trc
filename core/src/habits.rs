@@ -156,7 +156,7 @@ impl Fx<'_> {
             .iter()
             .map(|t| self.norm(*t, true))
             .collect();
-        if args.iter().any(|t| *t == NONE || t.is_local()) {
+        if args.iter().any(|t| *t == Ty::NONE || t.is_local()) {
             return false;
         }
         let of = |f: FnId| g.fns[f].of_trait();

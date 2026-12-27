@@ -118,7 +118,7 @@ fn leaves(g: &G, t: Ty, off: u32, f: &mut dyn FnMut(u32, u8)) {
 }
 /// Is there a vector in it that may travel in a register of vectors?
 fn vectors(g: &G, t: Ty, l: Layout) -> bool {
-    l.size.wrapping_sub(1) < 64 && mods(t) == 0 && t >= t::NPRIM && g.inside(t, attr::SIMD)
+    l.size.wrapping_sub(1) < 64 && mods(t) == 0 && !t.is_prim() && g.inside(t, attr::SIMD)
 }
 #[cold]
 fn no_vectors(g: &G, t: Ty) -> ! {
@@ -465,7 +465,7 @@ fn no_soft(g: &G, at: u32, l: &[Ty], ret: Ty) {
     fn soft(g: &G, t: Ty, n: u32) -> bool {
         crate::fx::soft::is_soft(t)
             || mods(t) == 0
-                && t >= t::NPRIM
+                && !t.is_prim()
                 && n < 60
                 && !g.hasp(t)
                 && match g.tys[t] {
@@ -474,7 +474,7 @@ fn no_soft(g: &G, at: u32, l: &[Ty], ret: Ty) {
                     _ => false,
                 }
     }
-    if let Some(t) = l.iter().chain([&ret]).find(|t| **t != NONE && soft(g, **t, 0)) {
+    if let Some(t) = l.iter().chain([&ret]).find(|t| **t != Ty::NONE && soft(g, **t, 0)) {
         fail(at, format!("unsupported: `{}` in the signature of an extern fn", g.tyname(*t)));
     }
 }

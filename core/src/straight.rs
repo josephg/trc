@@ -139,7 +139,7 @@ impl Maker<'_, '_> {
             }
             K::Ends => {
                 let t = self.full(e.ty);
-                self.w.ways.dead |= t != NONE && self.fx.valueless(t);
+                self.w.ways.dead |= t != Ty::NONE && self.fx.valueless(t);
                 true
             }
             K::Stop => {

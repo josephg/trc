@@ -227,7 +227,7 @@ impl<'a> Writer<'a> {
             return self.module(m);
         };
         let x = &g.fns[f];
-        if x.home.is_own() && x.self_ty == NONE {
+        if x.home.is_own() && x.self_ty == Ty::NONE {
             self.item(x.module, x.name);
         } else if let Some(tr) = x.of_trait() {
             let t = &g.traits[tr];
@@ -385,7 +385,7 @@ impl<'a> Writer<'a> {
             }
             self.put(">::");
             self.put(g.name(x.name));
-        } else if x.self_ty != NONE {
+        } else if x.self_ty != Ty::NONE {
             self.put("<");
             self.ty(x.self_ty, &own_env);
             self.put(">::");
@@ -442,7 +442,7 @@ impl<'a> Writer<'a> {
             self.put(["", "&", "&mut ", "*const ", "*mut "][k as usize]);
             return self.ty(i, env);
         }
-        if t < t::NPRIM || g.hasp(t) || self.blank {
+        if t.is_prim() || g.hasp(t) || self.blank {
             return self.ty1(t, env);
         }
         if let Some(&(a, b)) = self.types.get(&t) {

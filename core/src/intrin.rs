@@ -135,7 +135,7 @@ impl Fx<'_> {
             }
             // 1: no panic, the end at once.
             intr::HALT | intr::NOWHERE => {
-                self.raw(op::TRAP, (fun.intr == intr::NOWHERE) as u16, 0, 0, 1);
+                self.raw(op::TRAP, (fun.intr == intr::NOWHERE) as u16, t::UNIT, 0, 1);
                 (self.dead, self.div) = (true, true);
                 return Some(Self::never());
             }
@@ -145,7 +145,7 @@ impl Fx<'_> {
                 let v = self.ltl[gv as usize];
                 let gv = self.ltl.len() as u32;
                 self.ltl.extend([ret, v]);
-                return Some(self.call_end(FnId::at(fun.import & !crate::attr::OWN), base, ND, gv, NONE));
+                return Some(self.call_end(FnId::at(fun.import & !crate::attr::OWN), base, ND, gv, Ty::NONE));
             }
             intr::CONSTS => {
                 let r = self.raw(op::SIZEOF, 0, t::U8, intr::CONSTS as u32, 0);
@@ -168,7 +168,7 @@ impl Fx<'_> {
                 let (p, t0) = self.args[base];
                 self.hz(p, t0);
                 self.args.truncate(base);
-                self.raw(op::HIDE, 0, 0, p, 0);
+                self.raw(op::HIDE, 0, t::UNIT, p, 0);
                 self.last_side = self.pos();
                 return Some(Self::unit());
             }
@@ -345,7 +345,7 @@ impl Fx<'_> {
                     match self.lk(ty) {
                         Lt::Slice(e) => self.sh(e),
                         Lt::Link(t::STR) => t::U8,
-                        _ => NONE,
+                        _ => Ty::NONE,
                     }
                 };
                 let size = self.raw(op::SIZEOF, 0, if el != NONE { el } else { ty }, what, 0);
@@ -425,7 +425,7 @@ impl Fx<'_> {
                 let o = self.order(gv);
                 let arch = self.g.target.arch;
                 if fun.intr == intr::FENCE && (arch == Arch::Arm64 || arch == Arch::X64 && o == SEQ_CST) {
-                    self.raw(op::FENCE, 0, 0, (o == ACQUIRE) as u32, 0);
+                    self.raw(op::FENCE, 0, t::UNIT, (o == ACQUIRE) as u32, 0);
                     self.last_side = self.pos();
                 }
                 return Some(Self::unit());
@@ -542,7 +542,8 @@ impl Fx<'_> {
     /// they are called.
     fn word(&mut self, fun: &Func, ret: Ty, base: usize, gv: u32) -> Option<E> {
         let what = fun.intr;
-        if fun.np == 0 || fun.self_ty == NONE || self.args.len() != base + if what >= intr::WORDADD { 2 } else { 1 } {
+        if fun.np == 0 || fun.self_ty == Ty::NONE || self.args.len() != base + if what >= intr::WORDADD { 2 } else { 1 }
+        {
             return None;
         }
         let t = self.sh(self.ltl[gv as usize]);

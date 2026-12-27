@@ -38,10 +38,10 @@ impl<'g> Fx<'g> {
     /// Is this a type with builtin operators, or not known yet?
     #[inline]
     pub(super) fn prim(&self, t: Ty) -> bool {
-        t < t::NPRIM && t != t::STR && t != t::UNIT || {
+        t.is_prim() && t != t::STR && t != t::UNIT || {
             let t = self.sh(t);
             mods(t) == 0
-                && (t < t::NPRIM && t != t::STR && t != t::UNIT
+                && (t.is_prim() && t != t::STR && t != t::UNIT
                     || t.is_local()
                         && matches!(self.lt[t.local_number() as usize], Lt::Var | Lt::IntVar | Lt::FloatVar))
                 || mods(t) == 0 && matches!(self.lk(t), Lt::FnPtr(_, _))
@@ -68,7 +68,7 @@ impl<'g> Fx<'g> {
     }
     /// The same for the operator at `at`, which rustc names if there is no impl.
     fn call_op(&mut self, at: u32, tr: TraitId, tys: &[Ty], base: usize) -> E {
-        self.for_op(at, |f| f.call_tr(tr, 0, tys, base, ND, NONE))
+        self.for_op(at, |f| f.call_tr(tr, 0, tys, base, ND, Ty::NONE))
     }
     /// `f(self)`, where what is missing for a trait is told at `at`.
     pub(super) fn for_op(&mut self, at: u32, f: impl FnOnce(&mut Self) -> E) -> E {
@@ -279,7 +279,7 @@ impl<'g> Fx<'g> {
     pub(super) fn over_assign(&mut self, tk: u32, pl: E) -> E {
         let given = self.tl.given.len();
         if self.tl_on {
-            self.tl_relent(true, NONE);
+            self.tl_relent(true, Ty::NONE);
             self.tl.arg();
         }
         self.gated("cannot call non-const operator");
@@ -300,7 +300,7 @@ impl<'g> Fx<'g> {
         let v = self.addr_of(pl);
         let t0 = self.pos();
         let st = self.st;
-        let r = self.expr(NONE, ND);
+        let r = self.expr(Ty::NONE, ND);
         self.st = st;
         self.hzv(v, t0);
         if let (S(p), 0) = (v, mods(self.sh(pl.ty()))) {
@@ -345,7 +345,7 @@ impl<'g> Fx<'g> {
         }
         self.push_val(e);
         let (t, gv) = (self.sh(e.ty()), self.ltl.len() as u32);
-        let e = self.call_tr(self.lang_tr(l), 0, &[t], base, ND, NONE);
+        let e = self.call_tr(self.lang_tr(l), 0, &[t], base, ND, Ty::NONE);
         if self.tl_on {
             self.tl_operator(self.lang_tr(l), gv, given, at, e.ty());
         }
@@ -355,7 +355,7 @@ impl<'g> Fx<'g> {
     fn cmp_tag(&self, o: u8, t: Ty) -> bool {
         !t.is_local()
             && mods(t) == 0
-            && t >= t::NPRIM
+            && !t.is_prim()
             && self
                 .adt_of(t)
                 .is_some_and(|a| self.g.adts[a].der >> if o <= op::NE { 0 } else { 2 } & 1 != 0)
@@ -400,17 +400,17 @@ impl<'g> Fx<'g> {
         }
         // `str` compares with `String` and others too.
         if t == t::STR {
-            return NONE;
+            return Ty::NONE;
         }
-        if t < t::NPRIM || mods(t) != 0 {
+        if t.is_prim() || mods(t) != 0 {
             return lt;
         }
         // Arrays compare their elements: `[String::new()] == [""]`.
         if let Lt::Array(e, n) = self.lk_any(t) {
             let e = self.sh(e);
             let r = self.other(tr, e);
-            if r == NONE || r == e {
-                return if r == e { lt } else { NONE };
+            if r == Ty::NONE || r == e {
+                return if r == e { lt } else { Ty::NONE };
             }
             let mut r = self.newlt(Lt::Array(r, n));
             for _ in 0..refs {
@@ -420,7 +420,7 @@ impl<'g> Fx<'g> {
         }
         if let Lt::Slice(e) = self.lk_any(t) {
             let e = self.sh(e);
-            return if self.other(tr, e) == e { lt } else { NONE };
+            return if self.other(tr, e) == e { lt } else { Ty::NONE };
         }
         if self.adt_of(t).is_none() && !self.is_param(t) {
             return lt;
@@ -435,7 +435,7 @@ impl<'g> Fx<'g> {
             }
             Pick::Env(i) => self.pair(self.env[i].args).1,
             Pick::Builtin | Pick::No => t,
-            Pick::Maybe => return NONE,
+            Pick::Maybe => return Ty::NONE,
         };
         for _ in 0..refs {
             r = self.ptr_to(r, REF);
@@ -488,13 +488,13 @@ impl<'g> Fx<'g> {
             self.tl_operands(left, at);
         }
         self.st = st;
-        let r = if w != NONE && self.sh(r.ty()) == t::NEVER {
+        let r = if w != Ty::NONE && self.sh(r.ty()) == t::NEVER {
             self.coerce(r, w)
         } else {
             r
         };
         // For most types only one impl orders them, and that tells the type on the right: `slice < &vec`.
-        let r = if o > op::NE && w != NONE && !tag && self.refs_differ(w, r.ty()) && !self.ordered(lt, r.ty()) {
+        let r = if o > op::NE && w != Ty::NONE && !tag && self.refs_differ(w, r.ty()) && !self.ordered(lt, r.ty()) {
             self.coerce(r, w)
         } else {
             r
@@ -578,7 +578,7 @@ impl<'g> Fx<'g> {
         }
         if self.prim(a) && self.prim(b) || a == b && self.cmp_tag(o, a) {
             self.must(a, b);
-            if a >= t::NPRIM && !a.is_local() {
+            if !a.is_prim() && !a.is_local() {
                 (l, r) = (self.glance(l), self.glance(r));
             }
             if self.wide(a) {
@@ -644,7 +644,7 @@ impl<'g> Fx<'g> {
         if self.kctx {
             self.const_cmp(tr, a, b);
         }
-        self.call_tr(tr, k, &[a, b], base, ND, NONE)
+        self.call_tr(tr, k, &[a, b], base, ND, Ty::NONE)
     }
     /// Raw pointers with something besides the address: that counts where the address is the same.
     #[cold]
@@ -783,7 +783,7 @@ impl<'g> Fx<'g> {
         }
         let base = self.args.len();
         self.push_ref(e);
-        let r = self.call_tr(self.lang_tr(La::DEREF), 0, &[t], base, ND, NONE);
+        let r = self.call_tr(self.lang_tr(La::DEREF), 0, &[t], base, ND, Ty::NONE);
         let u = self.ufld.0;
         if u != 0
             && (self.p > u || self.t().kind() == k::LB)
@@ -1023,7 +1023,7 @@ impl<'g> Fx<'g> {
         let v = if let F(..) = e.v() { e.v() } else { self.addr_of(e) };
         let t0 = self.pos();
         let ns = std::mem::replace(&mut self.nostruct, false);
-        let i = self.expr(NONE, ND);
+        let i = self.expr(Ty::NONE, ND);
         self.nostruct = ns;
         if self.p != end {
             self.err("expected `]`");
@@ -1123,17 +1123,17 @@ impl<'g> Fx<'g> {
             Some(l) => self.sh(l.ty()),
             _ => self.newvar(false),
         };
-        let w = if want != NONE {
+        let w = if want != Ty::NONE {
             let w = self.sh(want);
             if let Lt::App(_, s, _) = self.lk_any(w) {
                 self.telem(w, s, 0)
             } else {
-                NONE
+                Ty::NONE
             }
         } else {
-            NONE
+            Ty::NONE
         };
-        let differs = w != NONE && lo.is_some() && !self.unify(ty, w);
+        let differs = w != Ty::NONE && lo.is_some() && !self.unify(ty, w);
         let none = self.at_end();
         let kind = match (lo.is_some(), none, incl) {
             (false, true, false) => La::FULL,
@@ -1252,7 +1252,7 @@ impl<'g> Fx<'g> {
         let base = self.args.len();
         let v = S(it);
         self.push_arg(E::new(self.ptr_to(ty, MUTREF), v));
-        let o = self.call_tr(self.lang_tr(La::ITERATOR), 0, &[ty], base, ND, NONE);
+        let o = self.call_tr(self.lang_tr(La::ITERATOR), 0, &[ty], base, ND, Ty::NONE);
         let opt = self.g.adts[self.lang_adt(La::OPTION)];
         self.learn(o.ty());
         let o = o.typed(self.norm(o.ty(), false));
@@ -1285,7 +1285,7 @@ impl<'g> Fx<'g> {
         if !t.is_local() {
             fail(tk, "type annotations needed");
         }
-        self.casts.push((t, tk, NONE));
+        self.casts.push((t, tk, Ty::NONE));
         let m0 = self.due();
         let head = self.enter_loop(label, t::UNIT, ND, false);
         let mark = self.undo.len();
@@ -1436,7 +1436,7 @@ impl<'g> Fx<'g> {
             } else {
                 let base = self.args.len();
                 self.push_val(e);
-                e = self.call_tr(self.lang_tr(La::CFROM), 0, &[ft, et], base, ND, NONE);
+                e = self.call_tr(self.lang_tr(La::CFROM), 0, &[ft, et], base, ND, Ty::NONE);
             }
             pay = Some(e);
         }
@@ -1508,7 +1508,7 @@ impl<'g> Fx<'g> {
         let (from, res) = self.residuals(tr);
         let base = self.args.len();
         self.push_val(e);
-        let flow = self.call_tr(tr, 1, &[ty], base, ND, NONE);
+        let flow = self.call_tr(tr, 1, &[ty], base, ND, Ty::NONE);
         let fty = self.sh(flow.ty());
         let a = self.g.adts[self.adt_of(fty).unwrap()];
         let (p, o) = self.place(flow);
@@ -1542,7 +1542,7 @@ impl<'g> Fx<'g> {
         };
         self.push_val(E::new(rty, r));
         let dst = if to.is_some() { ND } else { self.return_dst() };
-        let r = self.call_tr(from, 0, &[rt, rty], base, dst, NONE);
+        let r = self.call_tr(from, 0, &[rt, rty], base, dst, Ty::NONE);
         if let Some(i) = to {
             self.break_with(i, r, false);
         } else {
@@ -1601,7 +1601,7 @@ impl<'g> Fx<'g> {
             .raise()
     }
     fn is_async(&self) -> bool {
-        self.coro.out != NONE
+        self.coro.out != Ty::NONE
     }
     /// Is what is read the value of a constant, and no closure or `async` block in it?
     fn in_constant(&self) -> bool {
@@ -1623,7 +1623,7 @@ impl<'g> Fx<'g> {
         if self.in_constant() {
             return "a constant";
         }
-        if self.self_ty != NONE {
+        if self.self_ty != Ty::NONE {
             "a method"
         } else {
             "a function"
@@ -1649,7 +1649,7 @@ impl<'g> Fx<'g> {
     pub(super) fn try_wrap(&mut self, t: Ty, e: E) -> E {
         let base = self.args.len();
         self.push_val(e);
-        self.call_tr(self.lang_tr(La::TRY), 0, &[t], base, ND, NONE)
+        self.call_tr(self.lang_tr(La::TRY), 0, &[t], base, ND, Ty::NONE)
     }
 
     // ------------------------------------------------------------ derives
@@ -1695,7 +1695,7 @@ impl<'g> Fx<'g> {
                 let (ft, p, o) = self.fplace(ty, d.p, d.off, i);
                 let base = self.args.len();
                 let agg = self.cls(ft) == Cls::Agg;
-                let e = self.call_tr(tr, 0, &[ft], base, if agg { Dst { p, off: o } } else { ND }, NONE);
+                let e = self.call_tr(tr, 0, &[ft], base, if agg { Dst { p, off: o } } else { ND }, Ty::NONE);
                 self.put(Dst { p, off: o }, e);
             }
             return self.ret_(E::new(ty, Done));
@@ -1708,7 +1708,7 @@ impl<'g> Fx<'g> {
                 let base = s.args.len();
                 s.push_arg(E::new(s.ptr_to(t, REF), v));
                 s.push_arg(st);
-                s.call_tr(tr, 0, &[t, h], base, ND, NONE);
+                s.call_tr(tr, 0, &[t, h], base, ND, Ty::NONE);
             };
             self.variants(&ad, ty, a, &[], &mut |s, fi| {
                 if let (NONE, Some(w)) = (fi, s.wide_disc(ty)) {
@@ -1745,7 +1745,7 @@ impl<'g> Fx<'g> {
             let no = self.label();
             // Numbers come first. If all are, the order does not show.
             let l = g.fields.slice(ad.f0 as usize, ad.nf as usize);
-            let first = if l.len() > 1 && !l.iter().all(|f| f.ty < t::NPRIM) {
+            let first = if l.len() > 1 && !l.iter().all(|f| f.ty.is_prim()) {
                 crate::ceval::scalars(g, &ad)
             } else {
                 vec![]
@@ -1821,7 +1821,7 @@ impl<'g> Fx<'g> {
             s.push_ref(E::new(ft, w));
             let next = s.label();
             if part {
-                let e = s.call_tr(tr, 0, &[ft, ft], base, s.rdst, NONE);
+                let e = s.call_tr(tr, 0, &[ft, ft], base, s.rdst, Ty::NONE);
                 s.must(s.ret, e.ty());
                 let (d, rt) = (s.rdst, s.ret);
                 let other = s.label();
@@ -1836,7 +1836,7 @@ impl<'g> Fx<'g> {
                 s.bind(other);
                 s.ret_(E::new(rt, Done));
             } else {
-                let e = s.call_tr(tr, 0, &[ft], base, ND, NONE);
+                let e = s.call_tr(tr, 0, &[ft], base, ND, Ty::NONE);
                 let x = s.s(e);
                 let l = s.newlocal(ot, 0);
                 s.set(l, x);

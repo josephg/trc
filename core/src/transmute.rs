@@ -169,7 +169,7 @@ impl G {
                 ]);
             }
             t::STR => return None,
-            _ if t < t::NPRIM => return Some(vec![vec![any; self.layout(t).size as usize]]),
+            _ if t.is_prim() => return Some(vec![vec![any; self.layout(t).size as usize]]),
             _ => {}
         }
         let (size, blank) = (self.layout(t).size as usize, |n: usize| vec![vec![UNSET; n]]);

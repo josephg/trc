@@ -281,13 +281,18 @@ pub struct Drops {
 impl Drops {
     /// The types of the temporaries that the last `let` in a condition left on top of the first `due` values.
     pub(super) fn temporaries(&self, due: usize) -> impl Iterator<Item = Ty> + '_ {
-        self.sch.iter().take(self.temps).skip(due).map(|s| s.ty).filter(|t| *t != NONE)
+        self.sch
+            .iter()
+            .take(self.temps)
+            .skip(due)
+            .map(|s| s.ty)
+            .filter(|t| *t != Ty::NONE)
     }
     /// The values that are due, and their places if it is not certain that they are used.
     pub fn owed(&self) -> impl Iterator<Item = (Ty, V)> + '_ {
         self.sch
             .iter()
-            .filter(|s| s.ty != NONE)
+            .filter(|s| s.ty != Ty::NONE)
             .map(|s| (s.ty, if s.own == Own::Part { Unit } else { L(s.p, s.off) }))
     }
 }
@@ -357,7 +362,7 @@ impl Fx<'_> {
     /// May a value of this type need drop?
     #[inline]
     pub(crate) fn nd(&self, t: Ty) -> bool {
-        mods(t) == 0 && t >= t::NPRIM && self.bdr && self.nd1(t)
+        mods(t) == 0 && !t.is_prim() && self.bdr && self.nd1(t)
     }
     /// The closure that future `t` may have to keep, see `G::room`.
     #[cold]
@@ -369,7 +374,7 @@ impl Fx<'_> {
     }
     fn nd1(&self, t: Ty) -> bool {
         let t = self.sh(t);
-        if mods(t) != 0 || t < t::NPRIM {
+        if mods(t) != 0 || t.is_prim() {
             return false;
         }
         if !t.is_local() && !self.g.hasc(t) {
@@ -572,7 +577,7 @@ impl Fx<'_> {
     }
     fn ev(&mut self, o: u8, a: u32, b: u32) {
         if !self.dead || self.ghost {
-            self.raw(o, 0, 0, a, b);
+            self.raw(o, 0, t::UNIT, a, b);
             self.d.moved = true;
             if o == op::MOVEP {
                 self.d.moves += 1;
@@ -582,7 +587,7 @@ impl Fx<'_> {
     /// The value at this place is used up by whoever reads it now.
     #[inline]
     pub(super) fn moved(&mut self, p: Ref, off: u32, ty: Ty) {
-        if !self.b.paths.is_empty() || matches!(rk(p), OBJ | TMP) && ty.base() >= t::NPRIM {
+        if !self.b.paths.is_empty() || matches!(rk(p), OBJ | TMP) && !ty.base().is_prim() {
             self.moved1(p, off, ty);
         }
     }
@@ -954,7 +959,7 @@ impl Fx<'_> {
             if s.lim > m as u32 {
                 self.popped(i);
                 self.drop_due(s);
-                if self.coro.out != NONE {
+                if self.coro.out != Ty::NONE {
                     self.out_of_scope(L(s.p, 0));
                 }
             }
@@ -1038,7 +1043,7 @@ impl Fx<'_> {
             let s = self.d.sch[i];
             self.popped(i);
             if room {
-                self.raw(op::NOP, 0, 0, 0, 0);
+                self.raw(op::NOP, 0, t::UNIT, 0, 0);
             }
             self.drop_due(s);
         }
@@ -1060,7 +1065,7 @@ impl Fx<'_> {
     /// A variable or parameter at `v`; without a value yet unless `init`.
     #[inline]
     pub(super) fn declare(&mut self, ty: Ty, v: V, init: bool) {
-        if ty >= t::NPRIM && mods(ty) == 0 {
+        if !ty.is_prim() && mods(ty) == 0 {
             self.declare1(ty, v, init);
         }
     }
@@ -1075,7 +1080,7 @@ impl Fx<'_> {
             return;
         }
         // An argument of an `async fn` is owned by the future, up to here.
-        let held = if self.coro.out != NONE && rk(p) == TMP {
+        let held = if self.coro.out != Ty::NONE && rk(p) == TMP {
             self.path_of(p, 0, ty)
         } else {
             NONE
@@ -1103,7 +1108,7 @@ impl Fx<'_> {
     /// A value in flight at `p + off`, until `land` or `take_arg`.
     #[inline]
     pub(super) fn part(&mut self, ty: Ty, p: Ref, off: u32) {
-        if ty >= t::NPRIM && mods(ty) == 0 {
+        if !ty.is_prim() && mods(ty) == 0 {
             self.part1(ty, p, off);
         }
     }
@@ -1239,7 +1244,7 @@ impl Fx<'_> {
     }
     #[inline(never)]
     fn part1(&mut self, ty: Ty, p: Ref, off: u32) {
-        if self.nd(ty) || self.coro.out != NONE {
+        if self.nd(ty) || self.coro.out != Ty::NONE {
             self.d.sch.push(Sch {
                 ty,
                 p,
@@ -1423,7 +1428,7 @@ impl Fx<'_> {
             // A panic finds a static only by its address in a register or the frame.
             let at = |s: &mut Self, p: Ref, o: u32| {
                 if rk(p) == OBJ {
-                    (s.e1(op::PADD, 0, p, o), 0)
+                    (s.e1(op::PADD, t::UNIT, p, o), 0)
                 } else {
                     (p, o)
                 }
@@ -1565,7 +1570,7 @@ impl Fx<'_> {
     /// In a coroutine: the locals from `first` on are there until the statement around is over, and if that is a `let`,
     /// longer.
     fn outlives(&mut self, first: u32) {
-        if self.coro.out != NONE {
+        if self.coro.out != Ty::NONE {
             self.coro.kept.extend(first..self.b.locals.len() as u32);
         }
     }
@@ -1761,9 +1766,9 @@ impl Fx<'_> {
     /// In a new closure: what it captures by value is path 0, until it is known if it owns that.
     pub(super) fn begin_env(&mut self) {
         self.reset_drops();
-        self.new_path(NONE, LIVE_IN, NONE, (mk(LOC, 0), 0));
+        self.new_path(NONE, LIVE_IN, Ty::NONE, (mk(LOC, 0), 0));
         self.d.sch.push(Sch {
-            ty: NONE,
+            ty: Ty::NONE,
             p: mk(LOC, 0),
             off: 0,
             path: 0,
@@ -1829,7 +1834,7 @@ impl Fx<'_> {
     /// Path `own[k]` is what capture `k` holds by value: a part of the closure, whose type is `clo`.
     pub(super) fn end_env(&mut self, own: &[u32], ways: Vec<Vec<(u32, Ty)>>, clo: Ty, kind: u8) {
         // A future owns what it holds.
-        let kind = if self.coro.out != NONE { 1 } else { kind };
+        let kind = if self.coro.out != Ty::NONE { 1 } else { kind };
         self.d.chains = ways;
         for (k, &q) in own.iter().enumerate() {
             if q != NONE {
@@ -1989,7 +1994,7 @@ impl Fx<'_> {
             .map(|x| {
                 x.par != NONE && {
                     let t = self.sh(self.b.paths[x.par as usize].ty);
-                    t != NONE && mods(t) == 0 && matches!(self.lk(t), Lt::Array(..))
+                    t != Ty::NONE && mods(t) == 0 && matches!(self.lk(t), Lt::Array(..))
                 }
             })
             .collect();
@@ -2027,7 +2032,7 @@ impl Fx<'_> {
         let w = np.div_ceil(64);
         // With many paths, flags may have to speak for what is there (`budget`); then the state also tells of which
         // paths the flag says nothing.
-        let much = np > FEW && self.coro.out == NONE;
+        let much = np > FEW && self.coro.out == Ty::NONE;
         let sw = if much { 3 * w } else { 2 * w };
         // Parts of each path, in the order made: parents come first.
         let (mut first, mut next) = (vec![NONE; np], vec![NONE; np]);
@@ -2267,7 +2272,7 @@ impl Fx<'_> {
                     };
                     // Parameters of an `async fn` are parts of what the future holds, which is due below them: one more
                     // or less of them is a change there.
-                    let asy = self.coro.out != NONE;
+                    let asy = self.coro.out != Ty::NONE;
                     let around = |q: u32, lowest: &[u32]| {
                         let (mut q, mut k) = (q, usize::MAX);
                         while q != NONE {

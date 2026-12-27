@@ -72,7 +72,7 @@ impl G {
         }
         let l = self.heads_for(tr.expect_trait(), args);
         let [(c, binds)] = &l[..] else { return false };
-        if binds.contains(&NONE) {
+        if binds.contains(&Ty::NONE) {
             return false;
         }
         on.push((tr, args));
@@ -144,7 +144,7 @@ impl G {
         let r = self
             .heads_for(tr.expect_trait(), args)
             .into_iter()
-            .filter(|x| !x.1.contains(&NONE))
+            .filter(|x| !x.1.contains(&Ty::NONE))
             .any(|(c, binds)| {
                 let im = self.timpls[c];
                 for b in self.bounds.slice(im.b0 as usize, im.nb as usize) {
@@ -224,7 +224,7 @@ impl G {
                 fail(b.tok, "cycle detected when computing whether impls specialize one another");
             }
             let [(c, binds)] = &l[..] else { continue };
-            if binds.contains(&NONE) {
+            if binds.contains(&Ty::NONE) {
                 continue;
             }
             let im = self.timpls[*c];

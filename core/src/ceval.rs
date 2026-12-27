@@ -333,7 +333,7 @@ pub fn all(g: &G) {
         let read = g.reading(|| {
             if g.consts[c].np != 0 {
                 build(g, c);
-            } else if g.consts[c].self_ty == NONE {
+            } else if g.consts[c].self_ty == Ty::NONE {
                 eval(g, c);
             } else {
                 quiet(g, c);
@@ -704,7 +704,7 @@ fn legit(g: &G, kind: ConstKind, ty: Ty, o: u32, tk: u32) {
             }
             continue;
         }
-        if t < t::NPRIM || ob.relocs.is_empty() || g.is_union(t) {
+        if t.is_prim() || ob.relocs.is_empty() || g.is_union(t) {
             continue;
         }
         if let Tk::Array(el, n) = g.tys[t] {
@@ -730,7 +730,7 @@ fn valid(g: &G, ty: Ty, o: u32, tk: u32) {
 /// The same for a scalar that is known without running anything.
 #[inline]
 fn valid_num(g: &G, ty: Ty, v: i64, tk: u32) {
-    if ty >= t::NPRIM || ty == t::BOOL || ty == t::CHAR {
+    if !ty.is_prim() || ty == t::BOOL || ty == t::CHAR {
         valid_in(
             g,
             ty,
@@ -845,7 +845,7 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
                 if !loose
                     && c.import == 0
                     && c.np == 0
-                    && c.ty != NONE
+                    && c.ty != Ty::NONE
                     && at as u128 + size > g.layout(c.ty).size as u128
                 {
                     bad("a dangling reference (going beyond the bounds of its allocation)");
@@ -854,7 +854,7 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
                     && size != 0
                     && c.import == 0
                     && c.kind != ConstKind::StaticMut
-                    && c.ty != NONE
+                    && c.ty != Ty::NONE
                     && g.cells(to)
                     && !g.cells(c.ty)
                 {
@@ -906,7 +906,7 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
                 }
                 continue;
             }
-            _ if t < t::NPRIM => {
+            _ if t.is_prim() => {
                 let n = g.layout(t).size;
                 unset(n, "a number");
                 if ob
@@ -1019,7 +1019,7 @@ fn numbers(g: &G, t: Ty, ob: &Obj) -> bool {
         && mods(t) == 0
         && match t {
             t::NEVER | t::BOOL | t::CHAR | t::STR => false,
-            _ => t < t::NPRIM || matches!(g.tys[t], Tk::Array(e, _) if numbers(g, e, ob)),
+            _ => t.is_prim() || matches!(g.tys[t], Tk::Array(e, _) if numbers(g, e, ob)),
         }
 }
 /// Which variant is at `off`.
@@ -1165,7 +1165,7 @@ pub fn type_of(g: &G, c: ConstId) -> Ty {
             state(g, c).store(0, Relaxed);
             done(fx);
         }
-        if kc.ty == NONE {
+        if kc.ty == Ty::NONE {
             cycle(g, c);
         }
     }
@@ -1191,7 +1191,7 @@ pub struct Around<'a> {
 }
 impl Around<'_> {
     fn of_type(self_ty: Ty) -> Self {
-        Around { self_ty, own: None, owna: NONE, params: &[], bounds: &[] }
+        Around { self_ty, own: None, owna: Ty::NONE, params: &[], bounds: &[] }
     }
 }
 /// Evaluates the expression at `p`, of scalar type `ty`, in the scope of an item. Returns the position after it, too.
@@ -1273,7 +1273,7 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
         } else if let (0, Tk::Slice(e)) = (mods(to), g.tys[to.base()]) {
             e
         } else {
-            NONE
+            Ty::NONE
         };
         let none = Obj {
             bytes: vec![],
@@ -1289,7 +1289,7 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
             Some(&(_, x, at)) => (g.ob(x as usize), at),
             None => (&none, 0),
         };
-        if el == NONE {
+        if el == Ty::NONE {
             return list(vec![tree(g, to, o, at, tk, deep + 1)]);
         }
         let z = g.layout(el).size;
@@ -1518,7 +1518,7 @@ fn read_fields(g: &G, adt: AdtId) {
             // What a struct of another type ends in is known with its fields.
             let last = !a.is_enum() && a.repr & crate::attr::UNION == 0 && (fx.p >= end || fx.p + 1 >= end);
             if let (true, 0, Tk::App(d, ..) | Tk::Struct(d)) = (
-                ty >= t::NPRIM && !ty.is_local(),
+                !ty.is_prim() && !ty.is_local(),
                 mods(ty),
                 if mods(ty) == 0 && !ty.is_local() {
                     g.tys[ty]
@@ -1533,7 +1533,7 @@ fn read_fields(g: &G, adt: AdtId) {
             if !last && fx.lacking(ty) {
                 fx.no_size(ty, p);
             }
-            let e = if !last && ty >= t::NPRIM && mods(ty) == 0 && !ty.is_local() && g.tail(ty) == OPEN_TAIL {
+            let e = if !last && !ty.is_prim() && mods(ty) == 0 && !ty.is_local() && g.tail(ty) == OPEN_TAIL {
                 g.tail_type(ty)
             } else {
                 ty
@@ -1929,7 +1929,7 @@ pub fn for_all(g: &G, c: ConstId, args: Ty) -> Option<u32> {
     }
     let mut own = Own::default();
     let b = g.kbodies.read(c)?.instance(g, args, &mut own);
-    let on = |t: Ty| t != NONE && t.is_local();
+    let on = |t: Ty| t != Ty::NONE && t.is_local();
     (!b.insts
         .iter()
         .any(|i| on(i.ty) || matches!(i.op, op::SIZEOF | op::ACONST) && on(i.b))
@@ -1940,7 +1940,7 @@ pub fn for_all(g: &G, c: ConstId, args: Ty) -> Option<u32> {
 /// and the like of types, other constants. The library has a `Layout` for each type: it is evaluated once for each size
 /// and alignment.
 fn depends(g: &G, b: &Ir) -> Option<Vec<i64>> {
-    let on = |t: Ty| t != NONE && t.is_local();
+    let on = |t: Ty| t != Ty::NONE && t.is_local();
     if on(b.ret)
         || b.locals.iter().any(|l| on(l.ty))
         || b.gcalls.iter().any(|c| on(c.1))
@@ -2332,7 +2332,7 @@ impl Vm<'_> {
     #[inline]
     fn value(&self, p: Cv, off: usize, ty: Ty, k: u8) -> Cv {
         let v = self.get(p, off, 1 << (k & 3), k & 4 != 0);
-        if v.is_pointer() && v.un != 0 && ty < t::NPRIM {
+        if v.is_pointer() && v.un != 0 && ty.is_prim() {
             self.unset(v);
         }
         v
@@ -2668,7 +2668,7 @@ impl Vm<'_> {
         let b = &c.ir;
         let base = self.mem.len();
         let rt = |t: Ty| {
-            if t != NONE && t.is_local() {
+            if t != Ty::NONE && t.is_local() {
                 res(g, b.ltres, t)
             } else {
                 t
@@ -3367,7 +3367,11 @@ impl Vm<'_> {
                         let (p, _, n, _) = crate::cabi::callee(g, b, i.a);
                         self.variadic(&mut l, &p, n as usize);
                         let f = f.expect_fn();
-                        targs = if g.fns[f].np == 0 { NONE } else { g.own_args(f, targs) };
+                        targs = if g.fns[f].np == 0 {
+                            Ty::NONE
+                        } else {
+                            g.own_args(f, targs)
+                        };
                     }
                     let to = b.extra[x + 1];
                     let to = if to != NOREF { val!(to) } else { Cv::default() };

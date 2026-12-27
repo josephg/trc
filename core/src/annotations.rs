@@ -44,7 +44,7 @@ impl Fx<'_> {
             // A parameter of the impl is one of the type that it is of.
             let of_type = g
                 .adt(fun.self_ty)
-                .filter(|_| fun.home.is_own() && fun.self_ty != NONE)
+                .filter(|_| fun.home.is_own() && fun.self_ty != Ty::NONE)
                 .and_then(|a| {
                     let Tk::App(adt, from, n) = g.tys[fun.self_ty] else {
                         return None;
@@ -630,7 +630,7 @@ impl Fx<'_> {
             let f = &g.fns[FnId::of(owner)];
             let kind = if is_method {
                 "method"
-            } else if !f.home.is_own() || f.self_ty != NONE && f.self_ty != 0 {
+            } else if !f.home.is_own() || f.self_ty != Ty::NONE && f.self_ty != 0 {
                 "associated function"
             } else {
                 "function"

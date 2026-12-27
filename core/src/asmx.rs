@@ -217,7 +217,7 @@ impl Fx<'_> {
                         ins: w.starts_with("in"),
                         out: w.ends_with("out"),
                         late: w.ends_with("lateout"),
-                        ty: NONE,
+                        ty: Ty::NONE,
                         val: None,
                         to: None,
                         used: false,
@@ -266,7 +266,7 @@ impl Fx<'_> {
                             self.err("_ cannot be used for input operands");
                         }
                         let q = self.p;
-                        let v = self.expr(NONE, ND);
+                        let v = self.expr(Ty::NONE, ND);
                         let v = if matches!(self.lk_any(v.ty()), Lt::FnDef(..)) {
                             self.reify(v)
                         } else {
@@ -289,7 +289,7 @@ impl Fx<'_> {
                                 self.p += 1;
                             } else {
                                 let q = self.p;
-                                let v = self.expr(NONE, ND);
+                                let v = self.expr(Ty::NONE, ND);
                                 if self.tl_on {
                                     self.tl.take_as(trail::K::Set);
                                 }
@@ -311,7 +311,7 @@ impl Fx<'_> {
                         self.p += 1;
                     } else {
                         let q = self.p;
-                        let v = self.expr(NONE, ND);
+                        let v = self.expr(Ty::NONE, ND);
                         if self.tl_on {
                             self.tl.take_as(trail::K::Set);
                         }
@@ -332,7 +332,7 @@ impl Fx<'_> {
                         ins: false,
                         out: false,
                         late: false,
-                        ty: NONE,
+                        ty: Ty::NONE,
                         val: None,
                         to: None,
                         used: false,
@@ -358,12 +358,12 @@ impl Fx<'_> {
                     }
                     if std::mem::take(&mut o.used) {
                         self.whole = true;
-                        let v = self.apart(NONE, true);
+                        let v = self.apart(Ty::NONE, true);
                         o.ty = self.norm(v.ty(), false);
                         let r = self.s(v);
                         o.later = Some((r, 0));
                     } else {
-                        let (ty, v) = self.const_num(NONE, false);
+                        let (ty, v) = self.const_num(Ty::NONE, false);
                         (o.ty, o.val) = (ty, Some(v));
                     }
                     if o.ty != t::NEVER && !is_int(o.ty) && !matches!(self.lk_any(o.ty), Lt::IntVar) {
@@ -382,7 +382,7 @@ impl Fx<'_> {
                 }
                 "sym" => {
                     let q = self.p;
-                    let v = self.expr(NONE, ND);
+                    let v = self.expr(Ty::NONE, ND);
                     if let Lt::FnDef(f, _) = self.lk_any(v.ty()) {
                         // rustc writes the name into the assembly, where a linker does not find it then.
                         let x = &g.fns[f];
@@ -412,7 +412,7 @@ impl Fx<'_> {
                         ins: false,
                         out: false,
                         late: false,
-                        ty: NONE,
+                        ty: Ty::NONE,
                         val: None,
                         to: None,
                         used: false,
@@ -433,7 +433,7 @@ impl Fx<'_> {
                         ins: false,
                         out: false,
                         late: false,
-                        ty: NONE,
+                        ty: Ty::NONE,
                         val: Some(blocks.len() as i128),
                         to: None,
                         used: false,
@@ -620,7 +620,7 @@ impl Fx<'_> {
         }
         self.asm_call(tk, &lists, &later, made.align, &made.code, block);
         if has(NORETURN) && blocks.is_empty() {
-            self.raw(op::TRAP, 0, 0, 0, 0);
+            self.raw(op::TRAP, 0, t::UNIT, 0, 0);
             (self.dead, self.div) = (true, true);
             return Self::never();
         }
@@ -682,7 +682,7 @@ impl Fx<'_> {
             self.bind(next);
         }
         if never {
-            self.raw(op::TRAP, 0, 0, 0, 0);
+            self.raw(op::TRAP, 0, t::UNIT, 0, 0);
             self.dead = true;
             if self.tl_on {
                 self.tl_ends(t::NEVER);
@@ -810,7 +810,7 @@ impl Fx<'_> {
         let first = self.s(first);
         let block = self.memlocal(g.intern(Tk::Array(t::U128, Len::of(1))));
         self.asm_call(tk, &Default::default(), &[first], 1, crate::asm::far_entry(at).as_bytes(), block);
-        self.raw(op::TRAP, 0, 0, 0, 0);
+        self.raw(op::TRAP, 0, t::UNIT, 0, 0);
         (self.dead, self.div) = (true, true);
         Some(Self::never())
     }

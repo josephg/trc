@@ -178,7 +178,7 @@ impl Maker<'_, '_> {
         for (a, b) in mine.outlives.iter().filter(|x| x.1 & PERHAPS == 0) {
             x.s.edge(at(&x.own, *a), at(&x.own, *b), place(BoundOn::Life(*a), *b), Why::Predicate);
         }
-        for (t, b) in mine.types.iter().filter(|x| x.1 & PERHAPS == 0 && x.0 != NONE) {
+        for (t, b) in mine.types.iter().filter(|x| x.1 & PERHAPS == 0 && x.0 != Ty::NONE) {
             let b_here = at(&x.own, *b);
             self.all_outlive(&mut x.s, *t, &[], b_here, place(BoundOn::Type(*t), *b), Why::Predicate);
         }

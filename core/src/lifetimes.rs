@@ -1003,7 +1003,7 @@ impl Fx<'_> {
     }
     /// The trait of an object.
     pub(super) fn object_of(&self, t: Ty) -> Option<TraitId> {
-        if t == NONE || mods(t) != 0 {
+        if t == Ty::NONE || mods(t) != 0 {
             return None;
         }
         let d = if t.is_local() {
@@ -2294,7 +2294,7 @@ impl Fx<'_> {
         (b.names, b.n) = (sig.names.iter().map(|n| (n.0, n.1 - 1)).collect(), sig.n - 1);
         self.slo.rec.as_mut().unwrap().body = true;
         self.p = q;
-        let r = guard(|| self.ask(NONE));
+        let r = guard(|| self.ask(Ty::NONE));
         let r = self.heard(r).flatten();
         (self.p, self.slo, self.marking, self.module, self.half) = (p, old, marking, module, half);
         r
@@ -3221,8 +3221,8 @@ impl Fx<'_> {
         }
     }
     fn has_self(&self, t: Ty, me: Ty) -> bool {
-        t == if me == NONE { t::PARAM0 } else { me }
-            || me != NONE && mods(t) == 0 && self.adt_of(t).is_some_and(|a| self.adt_of(me) == Some(a))
+        t == if me == Ty::NONE { t::PARAM0 } else { me }
+            || me != Ty::NONE && mods(t) == 0 && self.adt_of(t).is_some_and(|a| self.adt_of(me) == Some(a))
             || self.opened(t).parts.into_iter().any(|t| self.has_self(t, me))
     }
     /// See `Sig::late`. `list`: the `<..>` of the fn, `wh`: its `where`, or 0.
@@ -3396,7 +3396,7 @@ impl Fx<'_> {
                     // It is said of an associated type: of which one is not kept.
                     k::LIFE if deep > 0 && item && matches!(g.tok(p - 1), k::COLON | k::PLUS) => {
                         let to = self.bound_by(t.payload());
-                        types.push((NONE, self.slo.rec.as_ref().unwrap().region(to, t.payload())));
+                        types.push((Ty::NONE, self.slo.rec.as_ref().unwrap().region(to, t.payload())));
                     }
                     k::LIFE if deep == 0 && head => who = Some(Err(t.payload())),
                     // Not that of a pointer, as in `F: Fn() -> &'static T`.
@@ -3427,7 +3427,7 @@ impl Fx<'_> {
                                 }
                             }
                             None if own => self.own_outlives(to, out, types),
-                            None => types.push((NONE, to)),
+                            None => types.push((Ty::NONE, to)),
                         }
                     }
                     // A constant lives for ever: `struct A<const N: usize>`, `&'a A<N>`.
@@ -3535,14 +3535,14 @@ impl Fx<'_> {
     /// `Self: 'to` in an impl.
     fn own_outlives(&mut self, to: u32, out: &mut Vec<(u32, u32)>, types: &mut Vec<(Ty, u32)>) {
         let Some(p) = self.slo.rec.as_ref().unwrap().item.and_then(|i| self.own_header(i)) else {
-            return types.push((NONE, to));
+            return types.push((Ty::NONE, to));
         };
         for x in &p.l {
             match slot(*x) {
                 Slot::Region(x) if x >= BOUND => {}
                 Slot::Region(x) => out.push((x, to)),
                 Slot::Param(i) => types.push((t::PARAM0 + i, to)),
-                Slot::Proj(_) => types.push((NONE, to)),
+                Slot::Proj(_) => types.push((Ty::NONE, to)),
             }
         }
     }
@@ -3611,7 +3611,7 @@ impl Fx<'_> {
     /// `S: System` and `S::In: Input<Of = &'a u8>`.
     fn bounds_of_items(&mut self, fors: u32, a: &Ask, asks: &mut Vec<Ask>) {
         let g = self.g;
-        if a.who == NONE {
+        if a.who == Ty::NONE {
             return self.slo.rec.as_mut().unwrap().items_bound.clear();
         }
         let x = &g.traits[a.tr];
@@ -3801,7 +3801,7 @@ impl Fx<'_> {
         let x = &g.traits[r.tr];
         if r.types.len() as u32 + 1 < x.np {
             self.marking = false;
-            if who != NONE {
+            if who != Ty::NONE {
                 self.defaults(x.gt, x.module, Some(who), &mut r.types);
             } else {
                 // That of an `impl Tr`: which type `Self` is there is not said.
@@ -3899,7 +3899,7 @@ impl Fx<'_> {
                     Slot::Region(x) if x >= BOUND || x == STATIC => {}
                     Slot::Region(x) => out.push((x, y)),
                     Slot::Param(i) => types.push((t::PARAM0 + i, y)),
-                    Slot::Proj(i) => types.push((tys.get(i as usize).copied().unwrap_or(NONE), y)),
+                    Slot::Proj(i) => types.push((tys.get(i as usize).copied().unwrap_or(Ty::NONE), y)),
                 }
             }
         };
@@ -4008,7 +4008,7 @@ impl Fx<'_> {
     }
     /// `t` lives for `y`, and so do the parameters it is made of.
     pub(super) fn params_live(&mut self, t: Ty, y: u32, types: &mut Vec<(Ty, u32)>) {
-        if t == NONE || t.is_local() {
+        if t == Ty::NONE || t.is_local() {
             return;
         }
         if mods(t) == 0 {
@@ -4157,7 +4157,7 @@ impl Fx<'_> {
                 fx.start_record(&[x.lt, g.own_life_list(it)], None);
                 fx.number_in_order();
                 let mut asks = vec![];
-                fx.read_bounds(&[(a.tok, Some(NONE))], &mut vec![], &mut vec![], Some(&mut asks));
+                fx.read_bounds(&[(a.tok, Some(Ty::NONE))], &mut vec![], &mut vec![], Some(&mut asks));
                 asks
             })
         }
@@ -4735,7 +4735,7 @@ impl Fx<'_> {
             let mut types = vec![];
             let heads = [(x.lt.max(x.gt & !GC), None), (g.find_where(x.tok), None)];
             fx.read_bounds(&heads, &mut vec![], &mut types, None);
-            types.retain(|t| t.0 != NONE && t.1 < BOUND);
+            types.retain(|t| t.0 != Ty::NONE && t.1 < BOUND);
             types
         });
         let r = Rc::new(r.unwrap_or_default());
@@ -4825,7 +4825,7 @@ impl Fx<'_> {
         let q = own_list(self.g, self.p);
         // Else of the type before the name: `A::<'a>::new(..)`, `<A<'a>>::new(..)`.
         if q == 0 && self.g.tok(self.p - 3) == kw(s::SELFTY) {
-            return if self.self_ty == NONE || self.life_slots(self.self_ty) == 0 {
+            return if self.self_ty == Ty::NONE || self.life_slots(self.self_ty) == 0 {
                 0
             } else {
                 self.p - 3

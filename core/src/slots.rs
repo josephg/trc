@@ -291,7 +291,7 @@ impl G {
     }
     pub fn opened(&self, t: Ty) -> Open<'_> {
         let open = |open| Open { n: 0, parts: Parts::NONE, open };
-        if t == NONE || !t.base().is_row() {
+        if t == Ty::NONE || !t.base().is_row() {
             return open(true);
         }
         if mods(t) != 0 {
@@ -510,7 +510,7 @@ impl G {
         if a == b {
             return true;
         }
-        if a == NONE || b == NONE || (mods(a) != 0) != (mods(b) != 0) {
+        if a == Ty::NONE || b == Ty::NONE || (mods(a) != 0) != (mods(b) != 0) {
             return false;
         }
         if mods(a) != 0 {
@@ -540,14 +540,14 @@ impl<'g> Fx<'g> {
     /// `G::life_slots`, also of what is not known yet.
     pub(super) fn life_slots(&self, t: Ty) -> u32 {
         let t = self.sh(t);
-        if !t.is_local() || t == NONE {
+        if !t.is_local() || t == Ty::NONE {
             return self.tl_slots(t);
         }
         count(t, &|t| self.opened(t))
     }
     pub(super) fn opened(&self, t: Ty) -> Open<'g> {
         let t = self.sh(t);
-        if !t.is_local() || t == NONE {
+        if !t.is_local() || t == Ty::NONE {
             return self.g.opened(t);
         }
         if mods(t) != 0 {

@@ -196,7 +196,7 @@ fn constant_around(g: &G, tok: u32) -> Option<String> {
         .max_by_key(|c| c.tok)?;
     let within = (around.tok..tok).all(|q| g.tok(q) != k::SEMI || in_braces(g, around.tok, q));
     let in_fn = g.own_fns().any(|i| (around.tok + 1..tok).contains(&g.fns[i].sig));
-    if !within || in_fn || !around.home.is_own() || around.self_ty != NONE {
+    if !within || in_fn || !around.home.is_own() || around.self_ty != Ty::NONE {
         return None;
     }
     let path = g.module_path(around.module);

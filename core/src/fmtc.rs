@@ -408,7 +408,7 @@ impl Fx<'_> {
                         let Some(f) = self.panic_fn() else {
                             self.err("unsupported: a panic without the core of Rust")
                         };
-                        self.call_end(f, base, ND, 0, NONE);
+                        self.call_end(f, base, ND, 0, Ty::NONE);
                         self.kctx = old;
                     }
                     Err(text) => {
@@ -433,7 +433,7 @@ impl Fx<'_> {
             self.raw(
                 op::TRAP,
                 0,
-                0,
+                t::UNIT,
                 if loud { a } else { 0 },
                 if loud && self.cmode {
                     at
@@ -483,7 +483,7 @@ impl Fx<'_> {
         }
         self.st = at;
         if !self.dead {
-            self.call_end(f, base, ND, gv, NONE);
+            self.call_end(f, base, ND, gv, Ty::NONE);
         }
         true
     }
@@ -503,7 +503,7 @@ impl Fx<'_> {
             let a = if what != 0 {
                 self.fmt_arg(false, make)
             } else {
-                let e = self.expr(NONE, ND);
+                let e = self.expr(Ty::NONE, ND);
                 let e = self.rv(e);
                 let ty = self.sh(e.ty());
                 if (self.cmode || self.kctx && !self.of_lib()) && ty != t::STR | REF << 24 {
@@ -883,7 +883,7 @@ impl Fx<'_> {
     }
     fn fmt_arg1(&mut self, ext: bool, make: bool) -> (Ty, Ref) {
         (self.d.ext, self.d.under) = (ext, ext);
-        let e = self.expr(NONE, ND);
+        let e = self.expr(Ty::NONE, ND);
         (self.d.ext, self.d.under, self.d.extm) = (false, false, ext);
         let ty = self.sh(e.ty());
         if ty == t::NEVER {
@@ -1072,7 +1072,7 @@ impl Fx<'_> {
         }
         // An enum without variants.
         if !self.dead {
-            self.raw(op::TRAP, 0, 0, 0, 0);
+            self.raw(op::TRAP, 0, t::UNIT, 0, 0);
             self.dead = true;
         }
     }
@@ -1148,7 +1148,7 @@ impl Fx<'_> {
         let z = self.imm(0);
         self.push_arg(E::new(t::U8, S(z)));
         let gv = self.fresh_on(g.fns[f].ret, 1);
-        let e = self.call_end(FnId::of(g.real_std("rt", "lang_start", 1).unwrap()), base, ND, gv, NONE);
+        let e = self.call_end(FnId::of(g.real_std("rt", "lang_start", 1).unwrap()), base, ND, gv, Ty::NONE);
         self.ret_(e)
     }
     /// The program of `--test`, with the crate `test` of the library: what is called here is in `lib/test_main.rs`.
@@ -1180,7 +1180,7 @@ impl Fx<'_> {
                 self.push_arg(E::new(t::USIZE, S(n)));
             }
             let gv = self.fresh_on(f.ret, 1);
-            self.call_end(of(if t.flags & BENCH != 0 { "bench" } else { "add" }), base, ND, gv, NONE);
+            self.call_end(of(if t.flags & BENCH != 0 { "bench" } else { "add" }), base, ND, gv, Ty::NONE);
         }
         self.start_with(of("run"), args, start);
     }
@@ -1234,7 +1234,7 @@ impl Fx<'_> {
             val: false,
         });
         self.push_arg(E::new(t::STR | REF << 24, F(mk(OBJ, o), n)));
-        self.call_end(of("table"), base, ND, 0, NONE);
+        self.call_end(of("table"), base, ND, 0, Ty::NONE);
         for x in &l {
             // Its own type parameters, if there are any, are `TokenStream`.
             let ty = self.mkfndef(x.f, g.intern_tuple(&vec![g.token_stream(); g.fns[x.f].np as usize]));
@@ -1243,7 +1243,7 @@ impl Fx<'_> {
             self.push_mem(mk(ADDR, l), ty);
             self.text_arg(x.name.as_bytes());
             let gv = self.fresh_on(ty, 1);
-            self.call_end(of(["", "bang", "attribute", "derive"][x.kind as usize]), base, ND, gv, NONE);
+            self.call_end(of(["", "bang", "attribute", "derive"][x.kind as usize]), base, ND, gv, Ty::NONE);
         }
         let Some(start) = g.real_std("rt", "lang_start", 1) else {
             self.err("unsupported: a crate of macros without the real std")
@@ -1269,7 +1269,7 @@ impl Fx<'_> {
         let z = self.imm(0);
         self.push_arg(E::new(t::U8, S(z)));
         let gv = self.fresh_on(g.fns[run].ret, 1);
-        let e = self.call_end(start, base, ND, gv, NONE);
+        let e = self.call_end(start, base, ND, gv, Ty::NONE);
         self.ret_(e)
     }
     /// The fn `name` of core's type `ty`.
@@ -1332,7 +1332,7 @@ impl Fx<'_> {
                 var: false,
                 val: false,
             });
-            self.raw(op::TRAP, 0, 0, a, 0);
+            self.raw(op::TRAP, 0, t::UNIT, a, 0);
             self.tell(pn::TEXT);
             self.dead = true;
         }
@@ -1340,6 +1340,6 @@ impl Fx<'_> {
     }
     pub(super) fn core_fn(&mut self, ty: Ty, name: &str, base: usize, dst: Dst) -> E {
         let f = self.core_def(ty, name);
-        self.call_end(f, base, dst, 0, NONE)
+        self.call_end(f, base, dst, 0, Ty::NONE)
     }
 }

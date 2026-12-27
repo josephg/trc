@@ -82,7 +82,7 @@ impl Fx<'_> {
             _ => true,
         };
         if own || old.is_some_and(|i| self.raws[i].1 != e.ty()) {
-            p = self.e1(op::PADD, 0, p, 0);
+            p = self.e1(op::PADD, t::UNIT, p, 0);
         } else if let Some(i) = old {
             self.raws[i].2 = tk;
             return e;

@@ -169,6 +169,8 @@ pub const POINTERS: [&str; 5] = ["", "&", "&mut ", "*const ", "*mut "];
 
 /// What a type can tell of itself, without the tables. A trait only as long as a `Ty` is a u32.
 pub trait TyAsks: Copy {
+    /// No type: nothing is expected, or it is not known.
+    const NONE: Self;
     /// Variable `i` of the body that is being checked, or what it has found for one: see `Fx::lt` and `Ir::ltres`.
     fn local(i: u32) -> Self;
     /// Is it one of the body, perhaps behind pointers? `NONE` is, too.
@@ -181,12 +183,15 @@ pub trait TyAsks: Copy {
     fn base(self) -> Self;
     /// Is it a row of `G::tys`, neither local nor a pointer?
     fn is_row(self) -> bool;
+    /// Is it one of `t`: a number, `str` or the like, not behind a pointer?
+    fn is_prim(self) -> bool;
     /// Is it a generic parameter, not behind a pointer?
     fn is_param(self) -> bool;
     /// Which parameter it is; `t::NPARAM` or more if it is none.
     fn param_number(self) -> u32;
 }
 impl TyAsks for Ty {
+    const NONE: Ty = NONE;
     #[inline(always)]
     fn local(i: u32) -> Ty {
         LOCAL | i
@@ -210,6 +215,10 @@ impl TyAsks for Ty {
     #[inline(always)]
     fn is_row(self) -> bool {
         self < LOCAL
+    }
+    #[inline(always)]
+    fn is_prim(self) -> bool {
+        self < t::NPRIM
     }
     #[inline(always)]
     fn is_param(self) -> bool {
@@ -550,7 +559,7 @@ impl G {
     }
     /// Is there a type with bounds in the (global) type `t`?
     pub fn asks(&self, t: Ty) -> bool {
-        let t = if t == NONE { return false } else { t.base() };
+        let t = if t == Ty::NONE { return false } else { t.base() };
         let any = |s: u32, n: u32| self.tylist.slice(s as usize, n as usize).iter().any(|t| self.asks(*t));
         match self.tys[t] {
             Tk::App(d, s, n) => self.adts[d].nb != 0 || any(s, n),
@@ -733,7 +742,7 @@ impl G {
         }
     }
     pub fn tyname(&self, t: Ty) -> String {
-        if t == NONE {
+        if t == Ty::NONE {
             return "?".into();
         }
         if is_ptr(t) {
@@ -777,7 +786,7 @@ impl G {
                     v.to_string()
                 }
             }
-            Tk::Val(ty, ..) if mods(ty) != 0 || ty == t::UNIT || ty >= t::NPRIM && !self.is_cenum(ty) => {
+            Tk::Val(ty, ..) if mods(ty) != 0 || ty == t::UNIT || !ty.is_prim() && !self.is_cenum(ty) => {
                 format!("{{const {}}}", self.tyname(ty))
             }
             Tk::Val(ty, lo, hi) => {

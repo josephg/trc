@@ -45,7 +45,7 @@ pub fn read(g: &G) -> Vec<(u32, u8, String)> {
 }
 /// A pointer to a C fn that has a name.
 fn alias(g: &G, a: &Alias) -> Option<(u32, u8, String)> {
-    if a.ty == NONE || a.ty == 0 || !g.mine(a.tok) || !g.lint.wants(l::improper_ctypes_definitions) {
+    if a.ty == Ty::NONE || a.ty == 0 || !g.mine(a.tok) || !g.lint.wants(l::improper_ctypes_definitions) {
         return None;
     }
     pointers(g, a.ty)
@@ -89,7 +89,7 @@ fn maybe_wide(g: &G, f: &Func, t: Ty) -> Option<String> {
     None
 }
 fn foreign_static(g: &G, c: &Konst) -> Option<(u32, u8, String)> {
-    if c.import & attr::EXT == 0 || c.ty == NONE || !g.lint.wants(l::improper_ctypes) {
+    if c.import & attr::EXT == 0 || c.ty == Ty::NONE || !g.lint.wants(l::improper_ctypes) {
         return None;
     }
     let mut x = Types { g, own: false, seen: vec![] };

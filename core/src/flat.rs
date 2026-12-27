@@ -35,7 +35,7 @@ fn open_base(g: &G, rlx: Option<u64>, t: Ty) -> bool {
     if t.is_param() {
         return t - t::PARAM0 < 64 && mask >> (t - t::PARAM0) & 1 != 0;
     }
-    if t >= t::NPRIM && g.tail(t) == OPEN_TAIL {
+    if !t.is_prim() && g.tail(t) == OPEN_TAIL {
         return open_base(g, rlx, g.tail_type(t));
     }
     g.open_proj(t)
@@ -101,7 +101,7 @@ pub struct Flat {
 
 impl From<'_> {
     fn ty(&self, g: &G, t: Ty) -> Ty {
-        if t == NONE {
+        if t == Ty::NONE {
             t
         } else {
             res(g, self.lt, t)
@@ -135,7 +135,7 @@ impl Flat {
     /// A local that gets `v` here and never changes.
     fn fresh(&mut self, ty: Ty, v: Ref, depth: u8) -> Ref {
         let l = self.b.locals.len() as u32;
-        self.put(op::SET, 0, 0, l, v);
+        self.put(op::SET, 0, t::UNIT, l, v);
         self.b.locals.push(Local {
             ty,
             start: 0,
@@ -257,7 +257,7 @@ impl Flat {
                         if x == NOREF {
                             return Some(result);
                         }
-                        if k.ret == NONE || f.sret == NOREF {
+                        if k.ret == Ty::NONE || f.sret == NOREF {
                             return None;
                         }
                         match class(g, self.rlx, f.ty(g, k.ret)) {
@@ -477,7 +477,7 @@ impl Flat {
         // It takes pointers to these for thin.
         let mut thin = |t: Ty| {
             if mods(t) == 0
-                && t >= t::NPRIM
+                && !t.is_prim()
                 && !matches!(g.tys[t], Tk::Param(_))
                 && (g.tail(t) == OPEN_TAIL || g.open_proj(t))
             {
@@ -547,7 +547,7 @@ impl Flat {
             if y.flags & MEM == 0 && y.last_mod == 0 && !(g.pw == 4 && matches!(rk(v), IMM | BIG)) {
                 subs[l] = v;
             } else {
-                s.put(op::SET, 0, 0, l0 + l as u32, v);
+                s.put(op::SET, 0, t::UNIT, l0 + l as u32, v);
                 if y.last_mod == 0 {
                     s.b.locals[l0 as usize + l].last_mod = s.b.insts.len() as u32;
                 }
@@ -559,7 +559,7 @@ impl Flat {
                 give(self, &mut subs, ri(k.sret), sret);
             }
         } else if k.sret != NOREF
-            && (k.ret == NONE
+            && (k.ret == Ty::NONE
                 || !matches!(class(g, self.rlx, res(g, &lt, k.ret)), Class::One(_) | Class::Fat | Class::Unit))
         {
             return None;
@@ -631,7 +631,7 @@ impl Flat {
         )?;
         // One that is given back: a variable of the caller may change before the result is used, and a constant has no
         // type.
-        let ty = if k.ret == NONE { NONE } else { res(g, &lt, k.ret) };
+        let ty = if k.ret == Ty::NONE { NONE } else { res(g, &lt, k.ret) };
         let mut keep = |v: Ref| {
             if v == NOREF {
                 v
@@ -666,7 +666,7 @@ impl Inl {
         if !g.fn_of(f.into()).is_some_and(|f| g.in_lib(g.fns[f].module)) {
             return None;
         }
-        let slot = g.done[0].slot(f.into(), if wide { NONE - 1 } else { NONE });
+        let slot = g.done[0].slot(f.into(), if wide { NONE - 1 } else { Ty::NONE });
         match slot.now() {
             Finished::NotYet => {
                 let p = g.old_flat(f.into(), wide).unwrap_or_else(|| self.flatten(f.into(), k, wide));
@@ -734,7 +734,11 @@ impl Inl {
             b.ltres.clear();
             (b.sret, b.ret, b.ncalls, b.ndrops, b.unsorted, b.deadb, b.track, b.def, b.lib) = (
                 k.sret,
-                if k.ret == NONE { NONE } else { res(g, k.ltres, k.ret) },
+                if k.ret == Ty::NONE {
+                    NONE
+                } else {
+                    res(g, k.ltres, k.ret)
+                },
                 k.ncalls,
                 k.ndrops,
                 true,

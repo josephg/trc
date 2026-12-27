@@ -16,9 +16,9 @@ pub fn lang_items(g: &G) {
         }
         f.intr = match (g.name(g.modules[f.module as usize].name), g.name(f.name)) {
             // Of core, whose bodies ask a constant for it.
-            ("mem", "size_of") if f.self_ty == NONE => intr::SIZE,
-            ("mem", "align_of") if f.self_ty == NONE => intr::ALIGN,
-            ("mem", "needs_drop") if f.self_ty == NONE => intr::NEEDS_DROP,
+            ("mem", "size_of") if f.self_ty == Ty::NONE => intr::SIZE,
+            ("mem", "align_of") if f.self_ty == Ty::NONE => intr::ALIGN,
+            ("mem", "needs_drop") if f.self_ty == Ty::NONE => intr::NEEDS_DROP,
             // `new_unchecked` is none of them, for its check. No types are known here yet.
             ("non_null" | "unique", n) => match n {
                 "as_ptr" | "cast" | "from_ref" | "from_mut" | "from" | "from_non_null" => intr::WORD,
@@ -36,15 +36,15 @@ pub fn lang_items(g: &G) {
             ("atomic", "fence" | "compiler_fence") => intr::OFENCE,
             ("intrinsics_", "attempt") => intr::TRY,
             ("panicking", "panic_fmt") => intr::PANICF,
-            ("ptr", "drop_glue") if f.self_ty == NONE => intr::DROP,
+            ("ptr", "drop_glue") if f.self_ty == Ty::NONE => intr::DROP,
             ("intrinsics_", "stop") => intr::HALT,
             ("intrinsics_", "nowhere") => intr::NOWHERE,
             ("intrinsics_", "aggregate_raw_ptr") => intr::PAIR,
             ("intrinsics_", "ptr_metadata") => intr::META,
             ("intrinsics_", "locate") => intr::LOCATE,
             ("intrinsics_", "caller_location") | ("location", "caller") => intr::CALLER,
-            ("intrinsics" | "intrinsics_", _) if f.self_ty == NONE => intr::OTHER,
-            ("simd_", n) if f.self_ty == NONE && n.starts_with("simd_") => intr::OTHER,
+            ("intrinsics" | "intrinsics_", _) if f.self_ty == Ty::NONE => intr::OTHER,
+            ("simd_", n) if f.self_ty == Ty::NONE && n.starts_with("simd_") => intr::OTHER,
             _ => 0,
         };
     }
@@ -263,11 +263,11 @@ impl Drops {
 
     /// Is a type that needs drop anywhere in `t`, also behind a pointer?
     fn within(&self, t: Ty) -> bool {
-        if t == NONE {
+        if t == Ty::NONE {
             return false;
         }
         let t = if mods(t) != 0 { t.base() } else { t };
-        if t < t::NPRIM {
+        if t.is_prim() {
             return false;
         }
         let any = |s: u32, n: u32| self.g.tylist.slice(s as usize, n as usize).iter().any(|t| self.within(*t));
@@ -283,7 +283,7 @@ impl Drops {
 
     /// Does a value of type `t` have a value of a parameter in it?
     fn carries(&self, t: Ty) -> bool {
-        if t == NONE || mods(t) != 0 || t < t::NPRIM {
+        if t == Ty::NONE || mods(t) != 0 || t.is_prim() {
             return false;
         }
         let any = |s: u32, n: u32| self.g.tylist.slice(s as usize, n as usize).iter().any(|t| self.carries(*t));
@@ -298,7 +298,7 @@ impl Drops {
 
     /// Does one of type `t`, that of a private field, have one that needs drop in it, not only behind a pointer?
     fn keeps(&self, t: Ty) -> bool {
-        if t == NONE || mods(t) != 0 || t < t::NPRIM {
+        if t == Ty::NONE || mods(t) != 0 || t.is_prim() {
             return false;
         }
         let any = |s: u32, n: u32| self.g.tylist.slice(s as usize, n as usize).iter().any(|t| self.keeps(*t));
@@ -329,7 +329,7 @@ impl Drops {
         };
         for i in 0..g.consts.len() {
             let c = &g.consts[ConstId::new(i)];
-            if self.within(c.ty) && !(c.self_ty == NONE && hidden(c.module, c.name)) {
+            if self.within(c.ty) && !(c.self_ty == Ty::NONE && hidden(c.module, c.name)) {
                 mark_drops(g, c.name, "const", show);
             }
         }
@@ -344,7 +344,7 @@ impl Drops {
                 continue;
             }
             g.fns.at(FnId::new(i)).gives = true;
-            let method = !f.home.is_own() || f.self_ty != NONE;
+            let method = !f.home.is_own() || f.self_ty != Ty::NONE;
             if method && show {
                 eprintln!("method {}", g.name(f.name));
             }

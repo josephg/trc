@@ -89,10 +89,10 @@ impl Fx<'_> {
     }
     /// The same for `&&expr`, the cursor at the `&&`.
     pub(super) fn promoted2(&mut self, want: Ty) -> E {
-        let want = if want != NONE && !self.is_var(want) && mods(self.sh(want)) != 0 {
+        let want = if want != Ty::NONE && !self.is_var(want) && mods(self.sh(want)) != 0 {
             want
         } else {
-            NONE
+            Ty::NONE
         };
         let (at, longer, from) = (self.p, self.tl.longer.len(), self.tl.nodes.len());
         self.tl.flush();
@@ -287,7 +287,7 @@ impl Fx<'_> {
     }
     fn hold(&mut self, end: u32) -> Option<E> {
         let old = std::mem::replace(&mut self.stop, end);
-        let e = self.promoted(NONE);
+        let e = self.promoted(Ty::NONE);
         self.stop = old;
         self.bhd = 0;
         Some(e)
@@ -823,7 +823,7 @@ impl Fx<'_> {
             self.p = e + 1;
             let to = self.ty();
             // The address of something is not known.
-            if to < t::NPRIM
+            if to.is_prim()
                 && !self.number()
                 && !(mods(from) == 0 && self.adt_of(from).is_some_and(|a| self.g.adts[a].is_enum()))
             {
@@ -1182,7 +1182,7 @@ impl Fx<'_> {
                     }
                     // Until then its type may just be written, by a thread for another crate.
                     crate::ceval::need(g, ConstId::of(vd));
-                    self.pt = if c.np == 0 || c.ty < t::NPRIM {
+                    self.pt = if c.np == 0 || c.ty.is_prim() {
                         c.ty
                     } else {
                         let ty = self.const_args(ConstId::of(vd), own, q).1;
@@ -1333,7 +1333,11 @@ impl Fx<'_> {
         use std::mem::{replace, take};
         let g = self.g;
         let tk = self.p;
-        let want = if want == NONE && !one { self.newvar(false) } else { want };
+        let want = if want == Ty::NONE && !one {
+            self.newvar(false)
+        } else {
+            want
+        };
         // In a branch that is not taken it must have one.
         let off = self.dead
             && (self.cold == NONE
@@ -1422,7 +1426,7 @@ impl Fx<'_> {
         self.this_body(up.5);
         (self.incl, self.fast, self.vbase, self.dr, self.d) = (up.0, up.1, up.2, up.3, up.4);
         if over && !self.dead {
-            self.raw(op::TRAP, 0, 0, 0, 0);
+            self.raw(op::TRAP, 0, t::UNIT, 0, 0);
             self.tell(pn::EXPLICIT);
             self.dead = true;
         }
@@ -1441,9 +1445,9 @@ impl Fx<'_> {
         let c = g.new_const(Konst {
             name: if one { s::REF } else { s::UNDERSCORE },
             module: self.module,
-            self_ty: NONE,
+            self_ty: Ty::NONE,
             tok: tk,
-            ty: NONE,
+            ty: Ty::NONE,
             state: 1,
             kind: ConstKind::Const,
             unsaf: false,

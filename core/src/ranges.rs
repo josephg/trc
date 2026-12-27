@@ -117,7 +117,7 @@ impl Fx<'_> {
             .iter()
             .map(|x| {
                 let mut x = *x;
-                if x.ty != NONE {
+                if x.ty != Ty::NONE {
                     x.ty = self.norm(x.ty, true);
                 }
                 x

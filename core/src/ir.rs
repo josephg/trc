@@ -639,13 +639,13 @@ impl Body {
     /// Replaces inferred types by what they are, and moves every type that depends on generic parameters to a new
     /// `ltres`, one entry per distinct type without its outer pointers. So an instance substitutes only what it needs.
     fn slot_types(&mut self, g: &crate::glob::G) {
-        use crate::glob::{mods, res, Len, Ty, LOCAL, NONE};
+        use crate::glob::{mods, res, Len, Ty, LOCAL};
         let old = std::mem::take(&mut self.ltres);
         let mut new = std::mem::take(&mut self.slots);
         new.clear();
         let mut memo = [(0u32, 0u32); 32]; // direct-mapped: type -> its entry
         let mut slot = |t: &mut Ty| {
-            if *t == NONE {
+            if *t == Ty::NONE {
                 return;
             }
             if t.is_local() {

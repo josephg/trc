@@ -53,7 +53,7 @@ impl<'g> Fx<'g> {
     }
     /// The associated type that variable `t` stands for, if that has lifetimes and `hints` tell whose it is.
     fn told_item(&mut self, t: Ty, h: usize) -> Option<Ty> {
-        if t == NONE || !self.is_var(t) {
+        if t == Ty::NONE || !self.is_var(t) {
             return None;
         }
         let t = self.sh(t);
@@ -65,7 +65,7 @@ impl<'g> Fx<'g> {
             return None;
         }
         let a = self.hint(a, h);
-        if a == NONE || self.unsized_(a) {
+        if a == Ty::NONE || self.unsized_(a) {
             return None;
         }
         if self.conc(a) {

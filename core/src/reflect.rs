@@ -122,7 +122,7 @@ impl G {
             return false;
         }
         if (tr == COPY || tr == CLONE) && !self.by_hand(tr.expect_trait(), args) {
-            if mods(args) != 0 || args < t::NPRIM {
+            if mods(args) != 0 || args.is_prim() {
                 return true;
             }
             let Tk::App(_, a, n) = self.tys[args] else {

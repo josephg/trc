@@ -259,7 +259,7 @@ impl G {
     /// Is a value of an opaque type of this crate in one of type `t`?
     #[cold]
     pub fn has_opaque(&self, t: Ty, depth: u32) -> bool {
-        if t == NONE || t == t::UNIT || mods(t) != 0 || depth > 60 {
+        if t == Ty::NONE || t == t::UNIT || mods(t) != 0 || depth > 60 {
             return false;
         }
         let list = |a: u32, n: u32| (a..a + n).any(|i| self.has_opaque(self.tylist[i as usize], depth + 1));
@@ -279,7 +279,7 @@ impl G {
     pub fn endless(&self) {
         /// The same for what a value of type `t` consists of.
         fn inside(g: &G, t: Ty, depth: u32, on: &mut Vec<ATyId>, done: &mut Vec<bool>) {
-            if t == NONE || t == t::UNIT || mods(t) != 0 || depth > 60 {
+            if t == Ty::NONE || t == t::UNIT || mods(t) != 0 || depth > 60 {
                 return;
             }
             match g.tys[t] {
@@ -311,7 +311,7 @@ impl G {
                     walk(g, g.tylist[i as usize], on, done);
                 }
             };
-            if t == NONE {
+            if t == Ty::NONE {
                 return;
             }
             match g.tys[t.base()] {
@@ -460,12 +460,12 @@ impl G {
     /// scope.
     #[cold]
     pub fn bind_rest(&self, l: &[Bound], b: &mut [Ty], rlx: u64, env: &[Bound], depth: u32) -> bool {
-        while b.contains(&NONE) {
-            let n = b.iter().filter(|x| **x == NONE).count();
+        while b.contains(&Ty::NONE) {
+            let n = b.iter().filter(|x| **x == Ty::NONE).count();
             for x in l {
                 if !x.tr.is_trait() {
                     let (a, t) = self.pair(x.args);
-                    if !self.mentions(a, &|i| b[i as usize] == NONE) {
+                    if !self.mentions(a, &|i| b[i as usize] == Ty::NONE) {
                         let Some(r) =
                             self.output_of(x.tr.expect_item(), self.led_in(self.subst(a, b), env, depth), env)
                         else {
@@ -482,7 +482,7 @@ impl G {
                     }
                 }
             }
-            if n == b.iter().filter(|x| **x == NONE).count() {
+            if n == b.iter().filter(|x| **x == Ty::NONE).count() {
                 return false;
             }
         }

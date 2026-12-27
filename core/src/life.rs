@@ -1472,7 +1472,7 @@ pub fn check(g: &G) {
         if x.of_trait().is_some() || x.derived() {
             continue;
         }
-        if x.self_ty != NONE {
+        if x.self_ty != Ty::NONE {
             owned = true;
             fset[*i as usize / 64] |= 1 << (i % 64);
         } else {
@@ -1482,7 +1482,7 @@ pub fn check(g: &G) {
     }
     for i in consts {
         let x = &g.consts[ConstId::at(*i)];
-        if x.self_ty != NONE {
+        if x.self_ty != Ty::NONE {
             owned = true;
             cset[*i as usize / 64] |= 1 << (i % 64);
         } else if x.home.is_own() {

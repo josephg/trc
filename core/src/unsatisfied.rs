@@ -84,12 +84,12 @@ impl Fx<'_> {
         is_bare || (0..asker.params).any(|i| self.was_open(self.arg_of(asker, i)))
     }
     fn arg_of(&self, asker: &Asker, i: usize) -> Ty {
-        self.ltl.get(asker.args + i).copied().unwrap_or(NONE)
+        self.ltl.get(asker.args + i).copied().unwrap_or(Ty::NONE)
     }
     /// Is `ty` a variable that was made one with another, from either side, when both were open?
     fn was_open(&self, ty: Ty) -> bool {
         let of_var = |ty: Ty| {
-            let is_var = ty != NONE && ty.is_local() && mods(ty) == 0;
+            let is_var = ty != Ty::NONE && ty.is_local() && mods(ty) == 0;
             is_var.then(|| self.lt[ty.local_number() as usize])
         };
         let is_var = |ty: Ty| matches!(of_var(ty), Some(Lt::Link(_) | Lt::Var));

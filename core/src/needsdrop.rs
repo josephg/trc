@@ -7,7 +7,7 @@ impl G {
     /// finished.
     #[inline]
     pub fn nd(&self, t: Ty) -> u8 {
-        if mods(t) != 0 || t < t::NPRIM {
+        if mods(t) != 0 || t.is_prim() {
             return 0;
         }
         match self.nds[t].load(Relaxed) & 3 {
@@ -101,7 +101,7 @@ impl G {
     #[cold]
     pub fn has_glue(&self, t: Ty) -> bool {
         mods(t) == 0
-            && t >= t::NPRIM
+            && !t.is_prim()
             && match self.tys[t] {
                 Tk::Array(e, n) => !n.is_zero() && self.has_glue(e),
                 Tk::App(a, ..) if self.is_lang(a, La::MANUALLY) || self.is_lang(a, La::MAYBE_UNINIT) => false,
@@ -114,7 +114,7 @@ impl G {
     /// May a value of `t` change behind `&`: is an `UnsafeCell` in it, or a type parameter?
     #[cold]
     pub fn cells(&self, t: Ty) -> bool {
-        if mods(t) != 0 || t < t::NPRIM {
+        if mods(t) != 0 || t.is_prim() {
             return false;
         }
         match self.tys[t] {
@@ -213,7 +213,7 @@ impl G {
     }
     /// Does `clone` just copy the bits of concrete type `t`?
     pub fn flat(&self, t: Ty) -> bool {
-        if mods(t) != 0 || t < t::NPRIM {
+        if mods(t) != 0 || t.is_prim() {
             return true;
         }
         match self.tys[t] {

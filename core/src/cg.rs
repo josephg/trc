@@ -565,7 +565,7 @@ where
             unw: Default::default(),
             rows: vec![],
             steps: vec![],
-            fut: NONE,
+            fut: Ty::NONE,
             nodes: vec![],
             now: NONE,
             left: vec![],

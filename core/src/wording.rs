@@ -300,7 +300,7 @@ pub fn kind_of_def(g: &G, x: Def) -> &'static str {
 pub fn kind_of_fn(f: &Func) -> &'static str {
     if f.has_self {
         "method"
-    } else if f.self_ty != NONE || !f.home.is_own() {
+    } else if f.self_ty != Ty::NONE || !f.home.is_own() {
         "associated function"
     } else {
         "function"

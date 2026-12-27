@@ -94,7 +94,7 @@ impl Cx<'_> {
 
     /// `_` for a value of this place.
     fn anything(&self, col: &Col) -> Witness {
-        let has_none = col.ty != NONE && self.empty(col.ty, 0);
+        let has_none = col.ty != Ty::NONE && self.empty(col.ty, 0);
         Witness {
             special: has_none.then_some((col.ty, Special::Empty)).into_iter().collect(),
             ..wild()
@@ -185,7 +185,7 @@ impl Cx<'_> {
             (true, true) => (vec![], vec![], vec![Ctor::Only]),
             (true, false) => (vec![], vec![Ctor::Only], vec![]),
         };
-        if ty == NONE {
+        if ty == Ty::NONE {
             // A field of an empty type that is not seen from here.
             return (vec![Ctor::Any(None)], vec![], vec![]);
         }
@@ -218,7 +218,7 @@ impl Cx<'_> {
                     return (vec![], vec![], vec![Ctor::Any(Some(Special::Empty))]);
                 }
                 for v in a.variants..a.variants + a.nvariants {
-                    let has_none = |field: &Col| field.ty != NONE && self.empty(field.ty, 0);
+                    let has_none = |field: &Col| field.ty != Ty::NONE && self.empty(field.ty, 0);
                     if heads.iter().any(|node| node.a as u32 == v) {
                         present.push(Ctor::Variant(v));
                     } else if self.fields(col, v).iter().any(has_none) {

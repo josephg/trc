@@ -158,7 +158,7 @@ impl G {
         }
         if let Tk::Param(i) = self.tys[p] {
             let x = &mut b[i as usize];
-            if *x == NONE {
+            if *x == Ty::NONE {
                 *x = t;
             }
             return *x == t && !(mods(t) == 0 && (i > 63 || rlx >> i & 1 == 0) && self.lacking(t));
@@ -239,7 +239,7 @@ impl G {
             Tk::Proj(..) => self.by_opaque(COPY.into(), t) as u8 | (self.by_opaque(CLONE.into(), t) as u8) << 1,
             Tk::Array(e, _) => self.builtin(COPY, e) as u8 | (self.builtin(CLONE, e) as u8) << 1,
             _ => {
-                if t == t::STR || t >= t::NPRIM {
+                if t == t::STR || !t.is_prim() {
                     0
                 } else {
                     3
@@ -660,7 +660,7 @@ impl G {
             }
             // The captures are a tuple in rustc: one step more.
             Tk::Closure(c, a) => {
-                let _up = Above::new(self, tr, NONE, false);
+                let _up = Above::new(self, tr, Ty::NONE, false);
                 match caps(t) {
                     Some(l) => all(&l),
                     None => {
@@ -1019,7 +1019,7 @@ impl G {
     #[inline(never)]
     fn find_impl(&self, tr: TraitId, args: Ty, depth: u32) -> Sel {
         if self.flows(tr, args).is_some() {
-            return Sel { tr, args, im: ProofBits::ITSELF, iargs: NONE };
+            return Sel { tr, args, im: ProofBits::ITSELF, iargs: Ty::NONE };
         }
         if depth > self.deep() {
             self.too_deep(tr, args);
@@ -1095,7 +1095,7 @@ impl G {
     pub fn ends_in(&self, mut s: Ty, t: Ty) -> bool {
         // A struct has a size only if its last field has one.
         while s != t {
-            if s.is_local() || s < t::NPRIM || mods(s) != 0 {
+            if s.is_local() || s.is_prim() || mods(s) != 0 {
                 return false;
             }
             s = self.tail_type(s);
@@ -1145,7 +1145,7 @@ impl G {
     }
     /// Does type `t`, in a trait, hold `Self` by value, or is it `Self` if `top`?
     pub fn holds_self(&self, t: Ty, top: bool) -> bool {
-        if t == NONE || t.is_local() || !self.hasp(t) {
+        if t == Ty::NONE || t.is_local() || !self.hasp(t) {
             return false;
         }
         if t.base() == t::PARAM0 {
@@ -1170,7 +1170,7 @@ impl G {
     /// What a call of trait fn `f` with concrete arguments (a tuple type) calls.
     pub fn resolve(&self, f: FnId, args: Ty, depth: u32) -> CodeRef {
         let (m, l) = self.resolved(f, args);
-        if l == NONE {
+        if l == Ty::NONE {
             self.plain_fn(m.expect_fn().into())
         } else {
             self.instance_code(m, l, depth)
@@ -1227,7 +1227,7 @@ impl G {
         };
         let k = n + rest.len() as u32;
         if k == 0 {
-            return (FnId::of(m.def()).into(), NONE);
+            return (FnId::of(m.def()).into(), Ty::NONE);
         }
         (
             FnId::of(m.def()).into(),

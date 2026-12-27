@@ -211,7 +211,7 @@ impl G {
     /// not the first.
     #[cold]
     pub fn thin_end(&self, t: Ty) -> Option<Ty> {
-        if mods(t) != 0 || t < t::NPRIM || self.tail(t) != THIN_TAIL {
+        if mods(t) != 0 || t.is_prim() || self.tail(t) != THIN_TAIL {
             return None;
         }
         let (i, mut e) = self.all_fields(t).last().map(|x| (x.1, x.2))?;
@@ -658,7 +658,7 @@ impl G {
     pub fn endless_tail(&self, mut t: Ty) -> bool {
         for _ in 0..200 {
             t = self.tail_type(t);
-            if t == t::UNIT || mods(t) != 0 || t < t::NPRIM {
+            if t == t::UNIT || mods(t) != 0 || t.is_prim() {
                 return false;
             }
         }
@@ -667,7 +667,7 @@ impl G {
     /// `t`, or what is behind it if it is an opaque type that may have no size: code is made for that.
     #[inline]
     fn unveiled(&self, mut t: Ty) -> Ty {
-        while mods(t) == 0 && t >= t::NPRIM && !t.is_local() && self.hasj(t) {
+        while mods(t) == 0 && !t.is_prim() && !t.is_local() && self.hasj(t) {
             match self.tys[t] {
                 Tk::Proj(it, args) if self.opaque(it) => t = self.reveal(it, args),
                 _ => break,
@@ -742,7 +742,7 @@ impl G {
     /// that is promised to be the other variant ("ABI compatibility" in the docs of fn pointers).
     #[inline]
     pub fn inner(&self, t: Ty) -> Ty {
-        if t < t::NPRIM
+        if t.is_prim()
             || mods(t) != 0
             || !matches!(self.tys[t], Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..)
                 if self.adts[a].thin != 0)
@@ -778,7 +778,7 @@ impl G {
     }
     /// One step of `inner`.
     fn thin_field(&self, t: Ty) -> Option<Ty> {
-        if mods(t) != 0 || t < t::NPRIM {
+        if mods(t) != 0 || t.is_prim() {
             return None;
         }
         let (i, l) = match self.tys[t] {
@@ -893,7 +893,7 @@ impl G {
             t::NEVER => return Lx { un: true, ..PLAIN },
             _ => {}
         }
-        if t < t::NPRIM {
+        if t.is_prim() {
             return PLAIN;
         }
         if let Tk::FnPtr(_, _) = self.tys[t] {

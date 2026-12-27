@@ -28,7 +28,7 @@ impl Fx<'_> {
     pub(super) fn tl_constant(&mut self, c: ConstId, from: u32, args: Ty, ty: Ty, at: u32) {
         let g = self.g;
         let k = &g.consts[c];
-        if k.kind.is_static() || k.home.is_own() && k.self_ty == NONE {
+        if k.kind.is_static() || k.home.is_own() && k.self_ty == Ty::NONE {
             return;
         }
         let of = match k.home.get() {
@@ -36,7 +36,7 @@ impl Fx<'_> {
             Home::Impl(im) => Some(g.timpls[im].tr),
             Home::Trait(tr) => Some(tr),
         };
-        let lives = of.is_some_and(|t| g.traits[t].lt != 0) || k.self_ty != NONE && self.life_slots(k.self_ty) != 0;
+        let lives = of.is_some_and(|t| g.traits[t].lt != 0) || k.self_ty != Ty::NONE && self.life_slots(k.self_ty) != 0;
         if !lives && self.tl_named(from) == 0 {
             return;
         }
@@ -150,7 +150,7 @@ impl Maker<'_, '_> {
         let k = self.g.consts[u.c];
         let whole = if k.np == 0 { NONE } else { self.full(u.args) };
         if k.np != 0 && whole == NONE {
-            return s.lose([NONE; 2]);
+            return s.lose([Ty::NONE; 2]);
         }
         let args: Vec<Ty> = if k.np == 0 {
             vec![]
@@ -158,7 +158,7 @@ impl Maker<'_, '_> {
             self.g.tuple_of(whole).to_vec()
         };
         let Some(sig) = self.fx.known_const(u.c) else {
-            return s.lose([NONE; 2]);
+            return s.lose([Ty::NONE; 2]);
         };
         let own: Vec<u32> = (1..sig.n).map(|_| s.fresh()).collect();
         let of: Vec<Full> = args.iter().map(|t| self.new_lives(s, *t)).collect();

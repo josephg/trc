@@ -301,7 +301,7 @@ impl Fx<'_> {
         };
         let what = if fun.has_self {
             "method"
-        } else if !fun.home.is_own() || fun.self_ty != NONE {
+        } else if !fun.home.is_own() || fun.self_ty != Ty::NONE {
             "associated function"
         } else {
             "function"

@@ -623,7 +623,7 @@ impl G {
     #[cold]
     pub fn lose_const(&self, i: ConstId) {
         let c = self.consts.at(i);
-        if c.ty == NONE {
+        if c.ty == Ty::NONE {
             c.ty = self.wrong_type();
             self.lose(c.name);
         }

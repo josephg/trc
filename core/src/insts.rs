@@ -167,7 +167,7 @@ impl G {
         }
         fn levels(g: &G, t: Ty, on: &HashSet<Ty>, memo: &mut HashMap<Ty, u32>) -> u32 {
             let t = t.base();
-            if t < t::NPRIM || t.is_local() {
+            if t.is_prim() || t.is_local() {
                 return 0;
             }
             if let Some(n) = memo.get(&t) {
@@ -193,7 +193,7 @@ impl G {
             let on: HashSet<Ty> = l
                 .iter()
                 .flat_map(|a| self.tuple_of(*a).iter().map(|t| t.base()))
-                .filter(|t| *t >= t::NPRIM)
+                .filter(|t| !t.is_prim())
                 .collect();
             let mut memo = HashMap::new();
             if l.iter().any(|a| levels(self, *a, &on, &mut memo) >= 8) {

@@ -155,7 +155,7 @@ impl Fx<'_> {
     /// them any more. What is behind a `for<..>` is not looked at.
     pub fn wf_own(&mut self, t: Ty, tk: u32) {
         let g = self.g;
-        if t == NONE || t.is_local() || !g.hasj(t) {
+        if t == Ty::NONE || t.is_local() || !g.hasj(t) {
             return;
         }
         let mut t = t;

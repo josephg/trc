@@ -857,7 +857,7 @@ impl Fx<'_> {
         let mut l = g.impls_for(tr, ANY, || self.second(tr, args));
         while let Some((_, im)) = l.next(g) {
             let gv = self.ltl.len() as u32;
-            self.ltl.resize(self.ltl.len() + im.np as usize, NONE);
+            self.ltl.resize(self.ltl.len() + im.np as usize, Ty::NONE);
             if self.mat(im.args, args, gv) == 0 {
                 continue;
             }
@@ -868,7 +868,7 @@ impl Fx<'_> {
                 .filter(|b| is_fn_trait(b.tr))
             {
                 for i in gv..gv + im.np {
-                    if self.ltl[i as usize] == NONE {
+                    if self.ltl[i as usize] == Ty::NONE {
                         let v = self.newvar(false);
                         self.ltl[i as usize] = v;
                     }

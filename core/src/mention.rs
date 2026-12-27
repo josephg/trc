@@ -347,7 +347,7 @@ impl Walk {
                 return;
             }
             let (m, l) = g.resolved(f, a);
-            let l = if l == NONE { t::UNIT } else { l };
+            let l = if l == Ty::NONE { t::UNIT } else { l };
             if let Some(m) = m.as_fn().filter(|m| *m < NBF) {
                 return self.made(m.into(), l);
             }

@@ -2909,7 +2909,7 @@ impl G {
             .map(|c| c.root);
         m.and_then(|m| self.syms.find("TokenStream").map(|n| self.lookup(m, n, 0)))
             .filter(|x| dk(*x) == d::TYPE)
-            .map_or(NONE, |x| di(x) as Ty)
+            .map_or(Ty::NONE, |x| di(x) as Ty)
     }
     /// The macros that this crate of macros has, in the order of the source.
     pub fn mac_fns(&self) -> Vec<MacFn> {

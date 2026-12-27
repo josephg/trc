@@ -133,7 +133,7 @@ impl Fx<'_> {
         for i in (1..tr.np as u32).filter(open) {
             // `trait Of<'n, _B = &'n Self>`: all in the type lives as long as the lifetime that is given. Others are
             // not known here.
-            types.push((NONE, UNKNOWN));
+            types.push((Ty::NONE, UNKNOWN));
             for n in self.lent_self(tr.lt, tr.gt & !GC, i) {
                 let Some(y) = ask.as_ref().and_then(|a| a.lifes.get(n)).filter(|_| mods(me) == 0) else {
                     continue;
@@ -299,7 +299,7 @@ impl Fx<'_> {
             });
         }
         for (u, b) in types {
-            if u == NONE
+            if u == Ty::NONE
                 || b >= BOUND
                 || field && b != STATIC
                 || !matches!(self.g.tys[u.base()], Tk::Param(_))
@@ -314,7 +314,7 @@ impl Fx<'_> {
     fn param_lives(&mut self, env: &Env, t: Ty, b: u32, known: &impl Fn(u32, u32) -> bool) -> bool {
         env.types
             .iter()
-            .any(|(u, x)| (*u == t || *u == NONE) && (*x >= BOUND || known(*x, b)))
+            .any(|(u, x)| (*u == t || *u == Ty::NONE) && (*x >= BOUND || known(*x, b)))
             || env.bounds.iter().any(|x| {
                 x.tr.is_trait()
                     && self.g.trargs(x.tr.expect_trait(), &x.args)[0] == t

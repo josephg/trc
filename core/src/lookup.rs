@@ -123,7 +123,7 @@ impl G {
     }
     /// A struct or enum in the (global) type `t` that is not visible in all of the area `from`.
     pub fn hidden(&self, t: Ty, from: u32) -> Option<&Adt> {
-        if t == NONE || t.is_local() || self.gp(t.base()) & 128 == 0 {
+        if t == Ty::NONE || t.is_local() || self.gp(t.base()) & 128 == 0 {
             return None;
         }
         let list = |a: u32, n: u32| {
@@ -157,7 +157,7 @@ impl G {
     }
     /// A struct or enum of this crate in the (global) type `t` that is not `pub`.
     fn not_pub(&self, t: Ty) -> Option<&Adt> {
-        if t == NONE || t.is_local() || t.base() < t::NPRIM {
+        if t == Ty::NONE || t.is_local() || t.base().is_prim() {
             return None;
         }
         let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().find_map(|t| self.not_pub(*t));
@@ -173,7 +173,7 @@ impl G {
     /// A trait of this crate that is not public and of which `t` names an associated type.
     #[cold]
     fn private_proj(&self, t: Ty) -> Option<&Trait> {
-        if t == NONE || t.is_local() || !self.hasj(t) {
+        if t == Ty::NONE || t.is_local() || !self.hasj(t) {
             return None;
         }
         let list = |a: u32, n: u32| {
@@ -201,7 +201,7 @@ impl G {
     /// `v`, or the smallest area of a trait that an object in `t` is of.
     #[cold]
     fn dyn_area(&self, t: Ty, v: u32) -> u32 {
-        if t == NONE || t.is_local() || t.base() < t::NPRIM {
+        if t == Ty::NONE || t.is_local() || t.base().is_prim() {
             return v;
         }
         let list = |a: u32, n: u32| {
