@@ -56,6 +56,15 @@ pub struct Walk<'g> {
     fresh: u32,
     unsure: Vec<u32>,
 }
+/// The name that `e` gives to a macro that is a program of its own.
+pub fn foreign(g: &G, e: &NameSlot) -> Option<u32> {
+    let sym = e.key as u32 - 1;
+    let is = sym & (EXT | SCOPE | MACSYM) == MACSYM
+        && dk(e.ty) == d::MACRO
+        && di(e.ty) < g.mac.defs.len()
+        && g.mac.defs[di(e.ty)].native.foreign();
+    is.then_some(sym & !MACSYM)
+}
 /// Was it not there?
 fn set(l: &mut Vec<bool>, s: u32) -> bool {
     let s = s as usize;
@@ -179,15 +188,18 @@ impl<'g> Walk<'g> {
     /// The other names that crates give to foreign ones.
     fn renamed(&self, mut f: impl FnMut(u32)) {
         let g = self.g;
-        g.names.each_above(self.lib().root, |e| {
-            let sym = e.key as u32 - 1;
-            if sym & (EXT | SCOPE | MACSYM) == MACSYM
-                && di(e.ty) < g.mac.defs.len()
-                && g.mac.defs[di(e.ty)].native.foreign()
-            {
-                f(sym & !MACSYM);
-            }
-        });
+        if g.win.no != 0 {
+            // Each crate of a project has noted its own.
+            g.sees
+                .list
+                .iter()
+                .filter_map(|c| crate::project::left(*c))
+                .flat_map(|l| &l.foreign)
+                .for_each(|s| f(*s));
+            return;
+        }
+        g.names
+            .each_above(self.lib().root, |e| foreign(g, e).into_iter().for_each(&mut f));
     }
     /// Of macro `i`, if it has rules that are to be read: its name, and where they are.
     fn rules(&self, i: usize) -> Option<(usize, u32, u32)> {

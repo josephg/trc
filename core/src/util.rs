@@ -262,6 +262,28 @@ impl<const N: usize> Pieces<N> {
         self.taken.load(Acquire).min(N)
     }
 }
+/// Memory that is lent for a while in a process that stays: by size, the pieces that nobody has now. They are all 0.
+static LENT: std::sync::Mutex<std::collections::BTreeMap<usize, Vec<usize>>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// At least so many bytes, all 0, for as long as `hand_back` does not get them. Few sizes, so that pieces fit again.
+pub fn lend(bytes: usize) -> *mut u8 {
+    let n = bytes.max(1 << 20).next_power_of_two();
+    let old = LENT.lock().unwrap().get_mut(&n).and_then(|l| l.pop());
+    old.map_or_else(|| reserve(n), |p| p as *mut u8)
+}
+/// Returns what `lend` has given for `bytes`. Nobody may use it any more.
+pub fn hand_back(p: *mut u8, bytes: usize) {
+    let n = bytes.max(1 << 20).next_power_of_two();
+    #[cfg(target_os = "linux")]
+    let ok = unsafe { madvise(p as *mut c_void, n, 4) == 0 }; // MADV_DONTNEED: what is read next is 0
+                                                              // New pages in the same place.
+    #[cfg(not(target_os = "linux"))]
+    let ok = unsafe { mmap(p as *mut c_void, n, 3, 0x1002 | 0x40 | 0x10, -1, 0) as usize == p as usize };
+    // Else it stays as it is, and is not used again.
+    if ok {
+        LENT.lock().unwrap().entry(n).or_default().push(p as usize);
+    }
+}
 /// What was reserved, for `give_back` and `let_go`. All of it has room: Linux allows a process no more than 65530
 /// mappings. The part that is not used costs nothing.
 static MAPS: Pieces<65536> = Pieces::new();

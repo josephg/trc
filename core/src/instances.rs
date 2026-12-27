@@ -86,7 +86,8 @@ const OBJECT: u32 = 1 << 31;
 /// A program of a project: makes the code of all that `roots` lead to, unless some program has made it. What it needs
 /// is sealed when this is done. Whoever has nothing to do helps.
 pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize, errs: &Errors) {
-    let seen = [1usize << 26, 1 << 24].map(|n| crate::util::reserve(n) as usize);
+    const SEEN: [usize; 2] = [1 << 26, 1 << 24];
+    let seen = SEEN.map(|n| crate::util::lend(n) as usize);
     let is_new = |set: usize, i: u32| {
         let at = unsafe { std::sync::atomic::AtomicU8::from_ptr((seen[set] as *mut u8).add(i as usize)) };
         at.load(Relaxed) == 0 && at.swap(1, Relaxed) == 0
@@ -228,6 +229,9 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
         pre::loud();
         used.lock().unwrap().extend(places);
     });
+    for (p, n) in seen.into_iter().zip(SEEN) {
+        crate::util::hand_back(p as *mut u8, n);
+    }
     if errs.none() {
         for p in used.into_inner().unwrap() {
             while !g.codes.is_sealed(p) {

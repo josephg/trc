@@ -379,8 +379,10 @@ fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize,
     reached_errors(g, cgs, &order, &places)?;
     let (p, n) = told(g, guard(|| C::link(g, cgs, &[], &places, order, threads)))?;
     clock.mark("link");
-    // SAFETY: the file as `C::link` has written it, in memory that is never given back.
-    outputs(g, o, &mut [], unsafe { std::slice::from_raw_parts(p, n) })?;
+    // SAFETY: the file as `C::link` has written it, in memory that is given back after this.
+    let r = outputs(g, o, &mut [], unsafe { std::slice::from_raw_parts(p, n) });
+    link::image_is_written();
+    r?;
     clock.mark("write");
     if o.time {
         eprintln!("program {}: {}", o.name, clock.text());

@@ -148,6 +148,8 @@ pub struct Left {
     renamed: Vec<(u32, u32)>,
     pub files: Option<One<Libs>>,
     pub by_trait: Vec<(u32, u32)>,
+    /// Names that this crate gives to macros that are programs.
+    pub foreign: Vec<u32>,
     flags: [bool; 8],
 }
 static LEFT: [OnceLock<Left>; shared::CRATES] = [const { OnceLock::new() }; shared::CRATES];
@@ -327,6 +329,7 @@ pub fn finish(g: &'static G, id: u64) {
         made: g.mac.made.clone(),
         renamed: g.mac.renamed.iter().filter(|x| x.1 == *g.root).copied().collect(),
         files: g.files.old.last().copied().filter(|l| g.mine(l.first())),
+        foreign: g.names.new_ones().filter_map(|e| crate::order::foreign(g, e)).collect(),
         by_trait: shared::by_trait(g, g.base.timpls as usize, g.timpls.len()),
         flags: flags(g),
     };

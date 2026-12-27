@@ -401,6 +401,23 @@ impl G {
     }
 }
 
+thread_local!(
+    /// Memory in which this thread puts a program together, and how much; until `image_is_written`.
+    static IMAGE: std::cell::Cell<(*mut u8, usize)> = const { std::cell::Cell::new((std::ptr::null_mut(), 0)) }
+);
+fn image_memory(total: usize) -> *mut u8 {
+    let p = crate::util::lend(total);
+    IMAGE.set((p, total));
+    p
+}
+/// Nobody needs the last program of this thread any more.
+pub fn image_is_written() {
+    let (p, n) = IMAGE.replace((std::ptr::null_mut(), 0));
+    if n != 0 {
+        crate::util::hand_back(p, n);
+    }
+}
+
 /// The names of the imported fns, and the number of `exit`. `Func::import` becomes the number of the name.
 pub fn imports<'g>(g: &'g G, externs: &[u32]) -> (Vec<&'g str>, usize) {
     let mut names = vec![];
@@ -1402,7 +1419,11 @@ impl Site {
                 };
             }
         }
-        let img = reserve(total);
+        let img = if crate::project::on() {
+            image_memory(total)
+        } else {
+            reserve(total)
+        };
         if threads == 1 {
             will_fill(img, total);
         } else {

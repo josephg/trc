@@ -487,9 +487,9 @@ pub struct Fx<'g> {
     readers: Vec<Box<Fx<'g>>>,
     /// Where the variable stands that is bound next.
     pub bound_at: u32,
-    scope: std::mem::ManuallyDrop<Vec<u32>>, // symbol -> var index + 1
-    undo: Vec<(u32, u32)>,                   // (symbol, previous)
-    pls: Vec<V>,                             // places of the parameters
+    scope: Scope,          // symbol -> var index + 1
+    undo: Vec<(u32, u32)>, // (symbol, previous)
+    pls: Vec<V>,           // places of the parameters
     loopstack: Vec<u32>,
     cx: Vec<LoopCx>,
     args: Vec<(Ref, u32)>,
@@ -977,6 +977,48 @@ pub fn with_kept<R>(g: &G, body: bool, f: impl FnOnce(&mut Fx<'static>) -> R) ->
 pub static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// See `Fx::other_body`.
 type About = (Vec<(Ref, Ty, u32)>, Vec<(Ref, u32, u32)>, Vec<(Ref, u32, Ty, u32)>, Vec<(u32, Ref)>, Vec<(Ref, Ty)>);
+/// A number for each symbol, with room for more. Memory of the system is 0 already, and only the pages with names that
+/// occur are touched.
+struct Scope {
+    l: std::mem::ManuallyDrop<Vec<u32>>,
+    /// Bytes that are lent, if this is for a project, where names come all the time.
+    lent: usize,
+}
+impl Scope {
+    fn new(n: usize) -> Scope {
+        let (l, lent) = if crate::project::on() {
+            let room = (n + (1 << 20)).next_power_of_two();
+            let p = crate::util::lend(room * 4) as *mut u32;
+            (unsafe { Vec::from_raw_parts(p, n, room) }, room * 4)
+        } else {
+            // Room for `own_sym`: the first push would copy all of it.
+            let mut v = vec![0; n + (1 << 13)];
+            v.truncate(n);
+            (v, 0)
+        };
+        Scope { l: std::mem::ManuallyDrop::new(l), lent }
+    }
+}
+impl Drop for Scope {
+    fn drop(&mut self) {
+        if self.lent != 0 {
+            crate::util::hand_back(self.l.as_mut_ptr() as *mut u8, self.lent);
+        }
+    }
+}
+impl std::ops::Deref for Scope {
+    type Target = Vec<u32>;
+    #[inline(always)]
+    fn deref(&self) -> &Vec<u32> {
+        &self.l
+    }
+}
+impl std::ops::DerefMut for Scope {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut Vec<u32> {
+        &mut self.l
+    }
+}
 impl<'g> Fx<'g> {
     /// Have no names come since it was made, with an edit?
     pub fn has_all_names(&self) -> bool {
@@ -1025,19 +1067,7 @@ impl<'g> Fx<'g> {
             kept: vec![],
             ltl: vec![],
             vars: vec![],
-            scope: {
-                // Memory of the system is 0 already, and only the pages with names that occur are touched. Never given
-                // back: PROTOTYPE.
-                let (n, room) = (*g.nsym + 1, *g.nsym + 1 + (1 << 20));
-                if crate::project::on() {
-                    let p = crate::util::reserve(room * 4) as *mut u32;
-                    std::mem::ManuallyDrop::new(unsafe { Vec::from_raw_parts(p, n, room) })
-                } else {
-                    let mut v = vec![0; *g.nsym + 1 + (1 << 13)];
-                    v.truncate(n);
-                    std::mem::ManuallyDrop::new(v)
-                }
-            }, // Room for `own_sym`: the first push would copy all of it.
+            scope: Scope::new(*g.nsym + 1),
             undo: vec![],
             pls: vec![],
             loopstack: vec![],
