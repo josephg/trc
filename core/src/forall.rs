@@ -192,7 +192,7 @@ impl<'g> Fx<'g> {
         self.items_say(im, gv) && self.may_hold(im, gv)
     }
     /// The answer of `f`, whose work on types is undone.
-    fn tried(&mut self, f: impl FnOnce(&mut Self) -> bool) -> bool {
+    pub(super) fn tried(&mut self, f: impl FnOnce(&mut Self) -> bool) -> bool {
         let (note, narrow) = (self.links_to_undo(), std::mem::take(&mut self.narrow));
         let (env, seen) = (self.env.len(), self.seenp.len());
         // Only asked: nothing of it may stay in `pending`, whose types would be gone.

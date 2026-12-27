@@ -461,8 +461,8 @@ impl G {
             return false;
         }
         if let Tk::Proj(it, a) = self.tys[t as usize] {
-            let of = self.trait_of(it);
-            if projs {
+            // Of an opaque type only what it is applied to can be `Self`.
+            if let (true, Some(of)) = (projs, self.atys[it as usize].of.as_trait()) {
                 let np = self.traits[tr].np;
                 let mut l = vec![Bound {
                     tr: tr.into(),

@@ -8000,7 +8000,14 @@ impl<'g> Fx<'g> {
                             continue;
                         }
                         if self.bounds_allow(r, ty) {
-                            fail(tk, "multiple applicable items in scope");
+                            match (self.bounds_agree(r, ty), self.bounds_agree(def, ty)) {
+                                (true, false) => {
+                                    c = next;
+                                    continue;
+                                }
+                                (false, true) => {}
+                                _ => fail(tk, "multiple applicable items in scope"),
+                            }
                         }
                     }
                     r = def;
@@ -8018,8 +8025,43 @@ impl<'g> Fx<'g> {
     /// Two inherent items of the same name fit `ty`: does the impl of `def` allow that type?
     #[cold]
     fn bounds_allow(&mut self, def: Def, ty: Ty) -> bool {
+        self.fn_for(def, ty).is_none_or(|f| self.reaches(&f, ty))
+    }
+    /// `def` if its bounds can be asked for: it is a fn, and the type is known for which it is wanted.
+    fn fn_for(&self, def: Def, ty: Ty) -> Option<Func> {
+        (dk(def) == d::FN && ty != NONE).then(|| self.g.fns[di(def)])
+    }
+    /// `bounds_allow` has asked for one bound after the other. Can they all hold at once, if what `Trait<It = U>` says
+    /// of a type that is still open counts for the others?
+    #[cold]
+    fn bounds_agree(&mut self, def: Def, ty: Ty) -> bool {
+        let Some(f) = self.fn_for(def, ty) else {
+            return true;
+        };
         let g = self.g;
-        dk(def) != d::FN || ty == NONE || self.reaches(&g.fns[di(def)], ty)
+        let bounds = g.bounds.slice(f.b0 as usize, f.nib as usize);
+        self.fuel = FUEL;
+        let below = self.ltl.len();
+        let agree = self.tried(|s| {
+            let gv = s.fresh(f.np as u32);
+            let of = s.inst(f.self_ty, gv);
+            s.unify(of, ty)
+                && bounds.iter().filter_map(|b| Some((b, b.tr.as_item()?))).all(|(b, item)| {
+                    let args = s.inst(b.args, gv);
+                    let (from, is) = s.pair(args);
+                    let from = s.norm(from, false);
+                    match s.try_proj(item, from, s.p) {
+                        Some(told) => s.unify(is, told),
+                        None => true,
+                    }
+                })
+                && bounds.iter().filter(|b| b.tr.is_trait()).all(|b| {
+                    let args = s.inst(b.args, gv);
+                    s.may(b.tr, args, 0)
+                })
+        });
+        self.ltl.truncate(below);
+        agree
     }
     /// Does the impl of fn `f`, an inherent one that fits `x`, allow for its parameters what stands there? If not, a
     /// trait may have a method of that name.
@@ -22884,9 +22926,12 @@ impl<'g> Fx<'g> {
     #[cold]
     fn alias_params(&mut self, al: &Alias, q: u32) {
         let mut l = vec![];
+        // `?Sized` is said of these, not of the parameters of whoever names the alias.
+        let around = (self.rlx, self.szd, self.sized, self.relaxes);
         self.param_bounds(al.gt, &mut l, true);
         self.p = q;
         self.where_bounds(&mut l);
+        (self.rlx, self.szd, self.sized, self.relaxes) = around;
         (self.p, self.half, self.halfo) = (al.tok, false, false);
     }
     fn read_alias1(&mut self, al: Alias) -> Ty {
