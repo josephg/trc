@@ -133,6 +133,10 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
             one_of_each_value(g, &mut found);
             break;
         }
+        if let Some(value) = value_of_closure(g, &e) {
+            e.tok = value;
+            e.spot = value;
+        }
         // Without that `..` the elements would be too few.
         let second_rest = e.msg.starts_with("`..` can only be used once per");
         let of_part = if second_rest { group_around(g, e.tok) } else { e.tok };
@@ -994,6 +998,24 @@ fn in_expression(g: &G, from: u32, to: u32, q: u32, parts: &mut Vec<Part>) {
 fn closure_body(g: &G, from: u32, to: u32) -> Option<(u32, u32)> {
     let start = behind_parameters(g, from, to);
     (start != from && g.tok(start) != k::ARROW).then_some((start, to))
+}
+
+/// If `e` says of a closure that it gives another type than wanted: where the value is that it gives.
+fn value_of_closure(g: &G, e: &CompileError) -> Option<u32> {
+    if !e.has_code("E0308") || e.msg != "mismatched types" || e.at.is_some() || e.tok == 0 || e.tok >= crate::X0 {
+        return None;
+    }
+    let label = &e.more.as_ref()?.label;
+    if ["closure", "fn(", "fn pointer", "fn item"]
+        .iter()
+        .any(|word| label.contains(word))
+        || !label.starts_with("expected ")
+    {
+        return None;
+    }
+    let end = guard(|| g.skip_expr(e.tok)).ok()?;
+    let (start, _) = closure_body(g, e.tok, end)?;
+    Some(crate::spans::innermost_tail(g, start))
 }
 
 /// Behind the parameters of a closure that begins at `from`; `from` itself if there is none.

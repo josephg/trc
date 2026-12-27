@@ -22987,6 +22987,16 @@ impl<'g> Fx<'g> {
         {
             return false;
         }
+        let behind = match self.t() & 63 {
+            k::LP | k::LB => crate::lint::close(self.g, self.p) + 1,
+            _ => self.p + 1,
+        };
+        // `(a, b): T` or `S { .. }: T`.
+        if self.g.tok(behind) == k::COLON && behind > self.p + 1
+            || self.t() & 63 == k::IDENT && self.g.tok(behind) & 63 == k::LC
+        {
+            self.err("patterns aren't allowed in methods without bodies");
+        }
         // `&x: T`, `&&x: T` and `mut x: T` have a name. Any other pattern is read as a type.
         let q = self.p + (matches!(self.t() & 63, k::AND | k::ANDAND) || self.t() == kw(s::MUT)) as u32;
         let name =

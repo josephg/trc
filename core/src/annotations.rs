@@ -202,8 +202,9 @@ impl Fx<'_> {
         let mut asked = self.pending.iter().find(|ob| ob.tk == e.tok).copied();
         let of_bound = asked.and_then(|ob| {
             let args = self.norm(ob.args, false);
-            self.unsolved_in(self.trself(ob.tr & !BIND, args))
-                .or_else(|| self.unsolved_in(args))
+            // Not each question is one about a trait.
+            let me = (ob.tr & BIND == 0).then(|| self.trself(ob.tr, args));
+            me.and_then(|me| self.unsolved_in(me)).or_else(|| self.unsolved_in(args))
         });
         let is_open = |x: &&Origin| self.is_unsolved(x.var) && self.in_source(x).is_some();
         let mut open: Vec<Origin> = self.origins.iter().filter(is_open).copied().collect();

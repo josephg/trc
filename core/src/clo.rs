@@ -1976,7 +1976,8 @@ impl Fx<'_> {
         }
         if let Some(l) = eps.as_ref().filter(|l| !flow && l.len() != tys.len()) {
             let count = |n: usize| format!("{n} argument{}", if n == 1 { "" } else { "s" });
-            fail(tk, format!("closure is expected to take {}, but it takes {}", count(l.len()), count(tys.len())));
+            let msg = format!("closure is expected to take {}, but it takes {}", count(l.len()), count(tys.len()));
+            self.wrong_number_of_parameters(tk, l.len(), tys.len(), msg);
         }
         let block = self.t() == k::ARROW;
         let ret = if self.eat(k::ARROW) {

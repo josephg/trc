@@ -189,8 +189,14 @@ impl Cx<'_> {
             // A field of an empty type that is not seen from here.
             return (vec![Ctor::Any(None)], vec![], vec![]);
         }
-        if mods(ty) != 0 && self.g.deref(ty).0 <= MUTREF {
-            return only(false);
+        if mods(ty) != 0 {
+            let is_reference = self.g.deref(ty).0 <= MUTREF;
+            // Pointers are compared with constants, so there is always one more.
+            return if is_reference {
+                only(false)
+            } else {
+                (vec![], vec![Ctor::Any(Some(Special::Open))], vec![])
+            };
         }
         if ty == t::NEVER {
             return (vec![], vec![], vec![Ctor::Any(Some(Special::Empty))]);

@@ -262,6 +262,61 @@ impl Fx<'_> {
             })
             .raise()
     }
+    /// `msg`: the closure at or around `tk` has `given` parameters where `wanted` are.
+    #[cold]
+    pub(super) fn wrong_number_of_parameters(&self, tk: u32, wanted: usize, given: usize, msg: String) -> ! {
+        let g = self.g;
+        let count = |n: usize| format!("{n} argument{}", if n == 1 { "" } else { "s" });
+        let is_start = |q: &u32| matches!(g.tok(*q), k::OR | k::OROR);
+        let e = CompileError::new(tk, msg);
+        let Some(start) = (tk.saturating_sub(64).max(1)..=tk + 1).rev().find(is_start) else {
+            e.raise()
+        };
+        // The first `|` of the two.
+        let first = (start.saturating_sub(64).max(1)..start).rev().find(is_start);
+        let start = match first {
+            Some(first) if g.tok(start) == k::OR && matches!(g.tok(first - 1), k::LP | k::COMMA | k::EQ) => first,
+            _ => start,
+        };
+        if start >= crate::X0 {
+            e.raise();
+        }
+        let behind = if g.tok(start) == k::OROR {
+            start + 1
+        } else {
+            (start + 1..).find(|q| g.tok(*q) == k::OR).unwrap() + 1
+        };
+        let takes = format!("takes {}", count(given));
+        // rustc marks the call of a method, but the closure that is given to a fn.
+        let open = g.tok(start - 1) & 63 == k::LP && g.tok(start - 2) & 63 == k::IDENT;
+        let is_method = open && g.tok(start - 3) == k::DOT;
+        let label = format!("expected closure that takes {}", count(wanted));
+        let at = match (is_method, open) {
+            (true, _) => start - 2,
+            (_, true) => crate::spans::path_start(g, start - 2),
+            _ => start,
+        };
+        let mut e = CompileError { tok: at, ..e }
+            .label(label)
+            .beside(start, Extent::UpTo(behind), takes);
+        e = e.marking(match (is_method, open) {
+            (true, _) => Extent::Token,
+            (_, true) => Extent::UpTo(g.behind_tree(start - 1)),
+            _ => Extent::Expr,
+        });
+        if given == 0 && wanted != 0 {
+            let names = vec!["_"; wanted].join(", ");
+            let plural = if wanted == 1 { "" } else { "s" };
+            e = e.remark(Remark {
+                level: "help",
+                text: format!("consider changing the closure to take and ignore the expected argument{plural}"),
+                ways: vec![vec![Edit { from: start, to: start + 1, is_behind: false, with: format!("|{names}|") }]],
+                applicability: Applicability::MachineApplicable,
+                ..Remark::default()
+            });
+        }
+        e.raise()
+    }
     /// The value of type `ty`, whose expression begins at `start`, is called at `tk`, but is no fn.
     #[cold]
     pub(super) fn not_callable(&self, ty: Ty, start: u32, tk: u32) -> ! {

@@ -1402,12 +1402,10 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             }
             if !(matches!(self.t(p) & 63, k::IDENT) || self.is(p, s::UNDERSCORE)) || self.t(p + 1) != k::COLON {
                 let end = self.ty(q, true);
+                if matches!(self.t(end), k::COMMA | k::RP) {
+                    return end;
+                }
                 // Another pattern is an error too, but not one of syntax.
-                return if self.t(end) == k::COLON {
-                    self.ty(end + 1, true)
-                } else {
-                    end
-                };
             }
         }
         let e = if self.t(q) == k::OR { q } else { self.pat(q, false) };
