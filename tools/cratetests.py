@@ -512,6 +512,8 @@ class Comparison:
         else:
             good, said = self.ours.one_test(program, test)
             theirs = self.theirs.one_test(self.programs[target], test)[0]
+            for _ in range(2):  # skim's tests fail in one of ten runs, with rustc's program too: that is no difference
+                good = good or theirs and self.ours.one_test(program, test)[0]
         if good and how is None:
             return  # another one ended the program
         self.good -= 1
