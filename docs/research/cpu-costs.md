@@ -25,7 +25,7 @@ An instruction in the old form (`psrldq xmm`) leaves bits 128 to 255 of its regi
 - `vzeroupper` belongs before calls and returns to code that may be SSE, and, as long as we mix, in each round of a loop that does.
 - It is cheap: 1 operation on Zen 3 to 5, none that is executed on Intel, 12 operations and 5 cycles on Zen 2 [uops]. `vzeroall` is not: 8 to 18 cycles.
 - Ours: taking it out of loops made ripgrep's `-ci` 1.6 times as slow on a Zen 4 (1,016 and 1,590 M cycles), as psrldq, pslldq, por and movups stood beside 32 bytes.
-- **On a Zen 3 it is a disaster and not a loss.** ripgrep `-ci "error|warning|panic"` on 200 MB, one thread, x86-64-v3+, least of 5, million cycles, 27 Dec 2026 (same answers, and the same instructions within 0.1 % on both):
+- **On a Zen 3 it is a disaster and not a loss.** ripgrep `-ci "error|warning|panic"` on 200 MB, one thread, x86-64-v3+, million cycles, least of 5 (leaf: least of 3, in several jobs), 27 Dec 2026 (same answers, and the same instructions within 0.1 % on both):
 
   | | simbox, Zen 3 | leaf, Zen 4 |
   |---|---|---|
