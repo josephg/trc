@@ -14,16 +14,21 @@ pub(super) struct Placed {
     back: Vec<u32>,
 }
 /// What a bound asks: `of[0]: tr<lifes, of[1..]>`.
-struct Asked {
-    tr: u32,
-    lifes: Vec<u32>,
-    of: Vec<Full>,
+pub(super) struct Asked {
+    pub(super) tr: u32,
+    pub(super) lifes: Vec<u32>,
+    pub(super) of: Vec<Full>,
 }
 /// So deep may an impl need others.
 const DEEP: u32 = 6;
 
 fn bound(x: u32) -> bool {
     x > BOUND && x != UNKNOWN
+}
+/// Does the type bind the lifetime itself, as `fn(&u8)`? Then it is none that the type has to outlive anything with,
+/// and which one it is the type says as well: with `BOUND` nobody asks.
+pub(super) fn is_own(x: u32) -> bool {
+    x >= BOUND && x != UNKNOWN
 }
 
 impl Fx<'_> {
@@ -86,18 +91,27 @@ impl Maker<'_, '_> {
         args: &[Ty],
         tk: u32,
     ) {
-        if !self.asks_any(f) && (s.clos.is_empty() || !s.alone) {
-            return;
-        }
         let fun = &self.g.fns[f as usize];
+        let bounds = self.g.bounds.slice(fun.b0 as usize, fun.nb as usize);
         let asks = all_asks(&sig.asks, &sig.whole);
-        self.fulfilled(s, here, self.g.bounds.slice(fun.b0 as usize, fun.nb as usize), &asks, own, parts, args, tk, 0);
+        if self.asks_any(f) || !s.clos.is_empty() && s.alone {
+            return self.fulfilled(s, here, bounds, &asks, own, parts, args, tk, 0);
+        }
+        // `F: Handler` with an `impl<F: Fn(&u8)> Handler for F` asks something of what can be called.
+        for b in bounds.iter().filter(|b| b.tr & BIND == 0 && !(FNONCE..=FN).contains(&b.tr)) {
+            let who = self.g.trargs(b.tr, &b.args)[0].wrapping_sub(t::PARAM0) as usize;
+            if !self.g.is_auto(b.tr) && args.get(who).is_some_and(|t| self.holds_code(s, *t)) {
+                self.fulfilled(s, here, std::slice::from_ref(b), &asks, own, parts, args, tk, 0);
+            }
+        }
     }
-    fn general_at(&mut self, s: &mut Lives, here: &Sig, mut a: Asked, tk: u32, depth: u32) {
+    pub(super) fn general_at(&mut self, s: &mut Lives, here: &Sig, mut a: Asked, tk: u32, depth: u32) {
         let (start, first) = (s.edges.len(), s.placed.len());
         place(s, &mut a, tk);
+        // Those that come after them are judged by who makes them.
+        let own = first..s.placed.len();
         self.by_impl(s, here, &a, tk, depth);
-        for i in first..s.placed.len() {
+        for i in own {
             reach_back(s, i, start, &[]);
         }
     }
@@ -185,6 +199,10 @@ impl Maker<'_, '_> {
             *x = s.fresh();
         }
         self.by_bounds(s, im, &params, &mut own, &mut parts);
+        // Nobody says which these are: there is one.
+        for x in parts.iter_mut().flatten().filter(|x| **x == UNKNOWN) {
+            *x = s.fresh();
+        }
         let at = |x: u32| {
             if x == STATIC || x >= BOUND {
                 x
@@ -269,6 +287,14 @@ impl Maker<'_, '_> {
             }
             if calls {
                 self.takes_any(s, of[0].ty, &of[1..], tk);
+                // What a fn asks for itself is seen to by `called_as`.
+                if let Some(to) = (depth > 0).then(|| self.callee(s, of[0].ty, of[0].l.to_vec())).flatten() {
+                    let ask = asks.iter().find(|a| a.who == me && a.tr == b.tr);
+                    let ret = ask.and_then(|a| Some((&a.items.first()?.1, *a.sugar.last()?)));
+                    let ret = ret.map(|(p, t)| (p, guard(|| self.fx.nz(t)).unwrap_or(t)));
+                    let ret = ret.and_then(|(p, t)| self.asked(s, p, t, own, parts, args));
+                    self.takes_these(s, &to, of.split_off(1).into_iter().map(Some).collect(), ret, false, tk);
+                }
                 continue;
             }
             self.general_at(s, here, Asked { tr: b.tr, lifes, of }, tk, depth);

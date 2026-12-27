@@ -1,0 +1,34 @@
+#head
+#![allow(warnings)]
+fn use_<T>(_:T){} fn mk<F:Fn(&u8)->&u8>(f:F)->F{f} fn m2<F:for<'a> Fn(&'a u8,&u8)->&'a u8>(f:F)->F{f} fn mu<F:Fn(&u8)>(f:F)->F{f}
+struct W<'a>(&'a u8); fn mw<F:for<'a> Fn(W<'a>)->W<'a>>(f:F)->F{f} fn mv<F:for<'a> Fn(&'a mut Vec<u8>)->&'a mut u8>(f:F)->F{f}
+fn mm<F:for<'a> FnMut(&'a u8)->&'a u8>(f:F)->F{f}
+fn main() {}
+#end
+E0597: fn f() { let c=mk(|x|x); let r={let v=1u8; c(&v)}; use_(r); }
+ok: fn f() { let c=mk(|x|x); let v=1u8; let r=c(&v); use_(r); }
+ok: fn f() { let c=m2(|x,y|x); let v=1u8; let r={let w=1u8; c(&v,&w)}; use_(r); }
+E0597: fn f() { let c=m2(|x,y|x); let v=1u8; let r={let w=1u8; c(&w,&v)}; use_(r); }
+E0597: fn f() { let c=mw(|x|x); let r={let v=1u8; c(W(&v))}; use_(r); }
+E0506: fn f() { let c=mw(|x|x); let mut v=1u8; let r=c(W(&v)); v=2; use_(r); }
+E0499: fn f() { let c=mv(|x|&mut x[0]); let mut v=vec![1u8]; let r=c(&mut v); v.push(1); use_(r); }
+ok: fn f() { let c=mv(|x|&mut x[0]); let mut v=vec![1u8]; let r=c(&mut v); use_(r); v.push(1); c(&mut v); }
+E0506: fn f() { let mut c=mm(|x|x); let mut v=1u8; let r=c(&v); v=2; use_(r); }
+ok: fn f() { let mut c=mm(|x|x); let mut v=1u8; let r=c(&v); use_(r); v=2; let r=c(&v); use_(r); }
+ok: fn f() { let c=mk(|x|x); let d=|y:u8| { let r=c(&y); *r }; d(1); }
+E0515: fn f() { let c=mk(|x|x); let d=|y:u8| { let r=c(&y); r }; d(1); }
+E0597: fn f() { let c=&mk(|x|x); let r={let v=1u8; c(&v)}; use_(r); }
+E0597: fn f() { let c=Box::new(mk(|x|x)); let r={let v=1u8; c(&v)}; use_(r); }
+E0597: fn f() { let c=(mk(|x|x),); let r={let v=1u8; (c.0)(&v)}; use_(r); }
+E0597: fn f() { let c=[mk(|x|x)]; let r={let v=1u8; c[0](&v)}; use_(r); }
+E0597: fn f() { let c=mk(|x|x); let r={let v=1u8; Some(1).map(|_|c(&v))}; use_(r); }
+E0597: fn f() { let c=mk(|x|x); let d=c.clone(); let r={let v=1u8; d(&v)}; use_(r); }
+ok: fn f() { let c=mu(|x|{}); let r={let v=1u8; c(&v)}; use_(r); }
+ok: fn f() { let c=|x:&u8|{}; { let v=1u8; c(&v); } let v=2; c(&v); }
+E0597: fn f() { let c=|x|use_::<&u8>(x); { let v=1u8; c(&v); } let v=2; c(&v); }
+ok: fn f() { let c=|x:&u8|->u8{*x}; let r={let v=1u8; c(&v)}; use_(r); }
+E0521: fn f() { let mut l:Vec<&u8>=vec![]; let mut c=|x:&u8|{l.push(x)}; let v=1u8; c(&v); }
+E0597: fn f() { let mut l=vec![]; let mut c=|x|{l.push(x)}; {let v=1u8; c(&v);} use_(l); }
+E0597: fn f() { let c=mk(|x|x); let r={let v=1u8; let w=&v; c(c(w))}; use_(r); }
+ok: fn f() { let c=async|x:&u8|{*x}; { let v=1u8; let q=c(&v); drop(v); drop(q); } }
+E0597: fn f() { let c=async|x:&u8|{*x}; let q={ let v=1u8; c(&v) }; drop(q); }

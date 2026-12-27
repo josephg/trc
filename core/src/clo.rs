@@ -2467,7 +2467,8 @@ impl Fx<'_> {
         let ends = if self.tl_on {
             {
                 let at = self.last_token();
-                self.tl.put(trail::K::ClosureEnd, 0, at, NONE, NONE);
+                let own = self.tl.own;
+                self.tl.put(trail::K::ClosureEnd, 0, at, own, NONE);
             }
             self.tl.l.len() - 1
         } else {
