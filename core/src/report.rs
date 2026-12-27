@@ -48,16 +48,20 @@ impl Errors {
     pub fn in_body<'g, R>(&self, fx: &mut Fx<'g>, f: FnId, read: impl FnOnce(&mut Fx<'g>) -> R) -> Option<R> {
         match guard(|| read(fx)) {
             Ok(r) => Some(r),
-            Err(mut e) => {
-                if e.tok == 0 {
-                    e.tok = fx.lost(f);
-                }
-                self.add_and_reset(fx, e);
-                let last = self.list().last().cloned();
-                self.bodies.lock().unwrap().extend(last.map(|e| (f, e)));
+            Err(e) => {
+                self.add_of_body(fx, f, e);
                 None
             }
         }
+    }
+    /// Adds `e`, the first error in the body of `f`: the others in it are looked for later.
+    pub fn add_of_body(&self, fx: &mut Fx, f: FnId, mut e: CompileError) {
+        if e.tok == 0 {
+            e.tok = fx.lost(f);
+        }
+        self.add_and_reset(fx, e);
+        let last = self.list().last().cloned();
+        self.bodies.lock().unwrap().extend(last.map(|e| (f, e)));
     }
     /// Tells them in the order of the source, each once, and forgets them.
     pub fn tell(&self, g: &G) -> Result<(), Stop> {

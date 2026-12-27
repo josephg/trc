@@ -1111,8 +1111,8 @@ pub struct G {
     pub patsym: VArr<Told<u8>>,
 
     // ---- Types, and what is known of each: these are indexed by its base, as `tys`.
-    pub tys: Hot<Tk, Ty>,
-    pub tylist: Hot<Ty>,
+    pub tys: ByType<Tk>,
+    pub tylist: VArr<Ty>,
     pub tymap: crate::shared::One<Ids<16>>,
     /// Per type: what is in it.
     pub natures: ByType<Told<Nature>>,
@@ -1250,6 +1250,8 @@ pub struct G {
     pub later: Mutex<Vec<Ty>>,
 
     // ---- What there is none of in most programs, so that these do not pay for it.
+    /// Must bodies look for values whose drop has no end, see growing.rs?
+    pub growing: Told<bool>,
     /// Is there any impl of `Drop`? If not, no table or list about drops is ever touched.
     pub dr: Told<bool>,
     /// May a value that needs drop occur in the bodies of this crate? Our core has such types; whoever names nothing

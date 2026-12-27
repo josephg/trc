@@ -31,6 +31,7 @@ mod drive;
 mod entry;
 mod excerpt;
 mod expansions;
+mod growing;
 mod helps;
 mod implementers;
 mod impls;

@@ -11,7 +11,7 @@
 //!   `.dSYM` beside it.
 //! - `__LINKEDIT`, for the loader: which pointers it has to fill in, the names of imports; the table of symbols; the
 //!   signature.
-use crate::{cg::*, glob::*, link::*, objs::*, par::par, unwind::*, util::*};
+use crate::{cg::*, glob::*, link::*, objs::*, par::par, undefined, unwind::*, util::*};
 use std::sync::atomic::{AtomicUsize, Ordering::*};
 
 const PAGE: usize = 0x4000;
@@ -512,10 +512,37 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
         names.len() - 1
     });
     let mut panics = Panics::new(g, cgs, &o, &mut names);
-    let Native { dynamic: libs, archives, .. } = native_libs(g, &install_name);
-    let mut c_objects =
-        Objects::load(g, &archives, std::mem::take(&mut o.c_files), &mut names, largest_align(g, &copied), &|_| true);
+    let native = native_libs(g, &install_name);
+    let of_rust = names.len();
+    let mut c_objects = Objects::load(
+        g,
+        &native.archives,
+        std::mem::take(&mut o.c_files),
+        &mut names,
+        largest_align(g, &copied),
+        &|_| true,
+    );
     let imports = names.len();
+
+    // Only the loader could tell of a name whether it is there, so few are asked for.
+    let unsure_fns = externs.iter().filter(|f| !fn_exists(g, **f)).map(|f| g.number_of(*f));
+    let unsure_statics = {
+        let cells = g.cells_here().lock().unwrap();
+        let is_unsure = |object: usize| cells.iter().any(|x| x.0 as usize == object && !static_exists(g, x.1));
+        statics.iter().filter(|x| is_unsure(x.0)).map(|x| x.1).collect::<Vec<_>>()
+    };
+    let unsure_of_c = (of_rust..imports).filter(|i| !is_common(names[*i]));
+    let is_open = |i: &usize| !weak.contains(i) && !c_objects.local.contains_key(i) && !names[*i].contains('@');
+    let mut open: Vec<&str> = vec![];
+    for i in unsure_fns.chain(unsure_statics).chain(unsure_of_c).filter(is_open) {
+        number_in(&mut open, names[i]);
+    }
+    let mut native = native;
+    if !open.is_empty() {
+        let whole = undefined::Code { cgs, order: &o, places: fnpos };
+        undefined::check(g, &whole, open, &mut native);
+    }
+    let libs = native.dynamic;
 
     // ---- Where everything is.
 

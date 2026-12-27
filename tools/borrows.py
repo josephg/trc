@@ -24,6 +24,7 @@ import apps
 import cratetests
 
 SECONDS = 60  # of processor time for a crate with the checker
+CHECKED = "-C borrowck=yes"  # it is off by default while it is written anew
 WRAPPER = f"""\
 #!/bin/bash
 unset DERUST_WORLD
@@ -34,7 +35,7 @@ mkdir -p "$DERUST_TIMES.finds"
 kind=""; case " $* " in *" --test "*) kind=" (tests)";; esac
 said="$DERUST_TIMES.finds/$$"
 echo "$CARGO_PKG_NAME-$CARGO_PKG_VERSION $CARGO_CRATE_NAME$kind" >> "$DERUST_TIMES.all"
-(ulimit -S -t {SECONDS}; exec "$DERUST" $FIRST_WITH "$@") 2> "$said"
+(ulimit -S -t {SECONDS}; exec "$DERUST" $HOW "$@") 2> "$said"
 code=$?
 if [ $code = 0 ]; then cat "$said" >&2; rm "$said"; exit 0; fi
 if [ -n "$FIRST_WITH" ]; then cat "$said" >&2; again=$code; else "$DERUST" {apps.UNCHECKED} "$@"; again=$?; fi
@@ -90,7 +91,7 @@ def one(args):
     problem = ours.resolve()
     if not problem:
         with open(f"{directory}/wrapper", "w") as f:
-            f.write(WRAPPER.replace("$FIRST_WITH", apps.UNCHECKED if args.plain else ""))
+            f.write(WRAPPER.replace("$FIRST_WITH", apps.UNCHECKED if args.plain else "").replace("$HOW", apps.UNCHECKED if args.plain else CHECKED))
         started = time.time()
         ours.build()
         finds = [read_find(path) for path in sorted(glob.glob(f"{ours.target}.times.finds/*")) if not path.endswith(".env")]
@@ -104,6 +105,16 @@ def one(args):
         shutil.rmtree(directory)
 
 
+def some(args):
+    """Programs of the file, one after the other, until the job is old enough."""
+    started = time.time()
+    while time.time() - started < apps.SHARE_SECONDS and (name := apps.take(args.some)):
+        name = name.strip()
+        done = subprocess.run([sys.executable, os.path.abspath(__file__), args.compiler, "--one", name, *(["--plain"] if args.plain else []), *(["--keep"] if args.keep else [])], capture_output=True, text=True, errors="replace")
+        line = next((line for line in done.stdout.splitlines() if line.startswith(f"{name}: ")), "")
+        print(line or f"{name}: not compiled: this script failed: {' / '.join((done.stdout + done.stderr)[-500:].splitlines())}", flush=True)
+
+
 def run(args):
     args.compiler = apps.held(args.compiler, apps.key_of(args.compiler))
     apps.make_images(args.compiler)
@@ -114,19 +125,33 @@ def run(args):
     names = args.names or names
     wanted = [name for name in names if args.names or not os.path.exists(f"{folder(apps.key_of(args.compiler), args.plain)}/{name}.json")]
     print(f"{len(wanted)} of {len(names)} to do", flush=True)
-    failed = []
+    todo, told, failed = f"{folder(apps.key_of(args.compiler), args.plain)}.todo", {}, []
+    with open(todo, "w") as f:
+        f.writelines(name + "\n" for name in wanted)
 
-    def job(name):
-        apps.wait_for_room()
-        command = [*([apps.BUSY] if os.path.exists(apps.BUSY) else []), sys.executable, os.path.abspath(__file__), args.compiler, "--one", name, *(["--plain"] if args.plain else []), *(["--keep"] if args.keep else [])]
-        done = subprocess.run(command, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, preexec_fn=apps.end_with_parent if sys.platform == "linux" else None, env={**{name: value for name, value in os.environ.items() if name != "FIRST"}, "CORES": apps.JOBS})
-        lines = [line for line in done.stdout.splitlines() if line.startswith(f"{name}: ")]
-        print(lines[-1] if lines else f"{name}: NOT LOOKED AT: {(done.stdout + done.stderr)[-600:]}", flush=True)
-        if done.returncode or not lines or "not compiled: " in lines[-1]:
-            failed.append(name)
+    def job(_):
+        """Jobs one after the other, each for some minutes: with one for each program they would mostly stand in line."""
+        while os.path.getsize(todo):
+            apps.wait_for_room()
+            command = [*([apps.BUSY] if os.path.exists(apps.BUSY) else []), sys.executable, os.path.abspath(__file__), args.compiler, "--some", todo, *(["--plain"] if args.plain else []), *(["--keep"] if args.keep else [])]
+            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", stdin=subprocess.DEVNULL, preexec_fn=apps.end_with_parent if sys.platform == "linux" else None,
+                                       env={**{name: value for name, value in os.environ.items() if name != "FIRST"}, "CORES": apps.JOBS, "LATER": os.environ.get("LATER", "1"), "TURN_YIELDS": "1"})
+            count, last = 0, collections.deque(maxlen=12)
+            for line in process.stdout:
+                last.append(line)
+                name = line.partition(": ")[0]
+                if name in wanted and name not in told:
+                    told[name] = line
+                    count += 1
+                    print(line, end="", flush=True)
+            if process.wait() or not count:
+                print(f"a job ended with {process.returncode}: {''.join(last)[-600:]}", flush=True)
+                if not count:
+                    return
 
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
-        list(pool.map(job, wanted))
+        list(pool.map(job, range(args.j)))
+    failed = [name for name in wanted if ": not compiled: " in told.get(name, ": not compiled: ")]
     show(args)
     if failed:
         sys.exit(f"{len(failed)} of {len(wanted)} programs were NOT looked at: {' '.join(failed)}")
@@ -168,9 +193,10 @@ def main():
     parser.add_argument("--plain", action="store_true")
     parser.add_argument("--keep", action="store_true", help="the folder of what was built stays, $APPS/work/borrows-NAME")
     parser.add_argument("--one", help=argparse.SUPPRESS)
+    parser.add_argument("--some", help=argparse.SUPPRESS)
     args = parser.parse_args()
     args.compiler = os.path.abspath(args.compiler)
-    one(args) if args.one else show(args) if args.show else run(args)
+    one(args) if args.one else some(args) if args.some else show(args) if args.show else run(args)
 
 
 if __name__ == "__main__":

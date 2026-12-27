@@ -161,6 +161,7 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     r.map_err(stopped)?;
     lint::start(g, o.lib);
     g.strict.put(mention::strict(g));
+    g.growing.put(g.codeless && crate::growing::occur(g));
     clock.mark("sigs");
     if plan.in_order {
         threads = plan.threads;
@@ -647,7 +648,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         bare: Default::default(),
         owned: Default::default(),
         ctors: Default::default(),
-        tys: Hot(fresh(job, LOCAL as usize)),
+        tys: job.prev.map_or_else(ByType::new, |old| old.tys.shared()),
         strict: Told::new(false),
         said: Default::default(),
         unsure: Default::default(),
@@ -657,7 +658,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         docmacs: Default::default(),
         lint: Phase::new(lint::Lints::of(job.win.no, &o.given.lints)),
         lay: job.prev.map_or_else(ByType::new, |old| old.lay.shared()),
-        tylist: Hot(fresh(job, cap * 2)),
+        tylist: fresh(job, cap * 2),
         tymap: Default::default(),
         natures: job.prev.map_or_else(ByType::new, |old| old.natures.shared()),
         found: job.prev.map_or_else(ByType::new, |old| old.found.shared()),
@@ -754,6 +755,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         sels: VArr::new(1 << 26),
         selmap: Default::default(),
         dr: Told::new(false),
+        growing: Told::new(false),
         alloc: Default::default(),
         mayd: Told::new(job.drops),
         noisy: Default::default(),

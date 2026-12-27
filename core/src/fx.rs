@@ -7485,6 +7485,16 @@ impl<'g> Fx<'g> {
                 self.prove(tr, args, Written::at(at));
             }
         }
+        // `T: Tr` is known by a trait below, so that `T::X` is not taken for what this impl gives. But that is meant.
+        if g.atys[it].np == 0 && self.env.contains(&Bound { tr: im.tr.into(), args: im.args }) {
+            let t = &g.traits[im.tr];
+            let v = g.iitems[(im.items + t.nf + t.nc + it.behind(t.t0)) as usize];
+            if v.is_some() {
+                let v = self.nz(v.ty());
+                self.prove(tr, g.swap(args, g.intern(Tk::Proj(it, im.args)), v), Written::at(at));
+                return;
+            }
+        }
         self.prove(tr, args, Written::at(at));
     }
     /// An impl must also satisfy its trait's supertraits and other bounds.
@@ -10596,6 +10606,12 @@ impl<'g> Fx<'g> {
             }
         }
         if self.dynamic(iw) {
+            if kf >= CPTR && self.is_var(i_f) {
+                if let Some(of) = self.pointee_before_cast(i_f) {
+                    self.unify(i_f, of);
+                    return self.to_dyn(e, w, iw, of);
+                }
+            }
             self.guess_dyn(i_f);
         }
         if self.unify(iw, i_f) {
@@ -11369,6 +11385,15 @@ impl<'g> Fx<'g> {
             mods(ptr) != 0 && self.sh(self.der(ptr).1) == pointee
         };
         self.anys.iter().any(|(_, to, _)| leads_there(*to)) || self.casts.iter().any(|(to, ..)| leads_there(*to))
+    }
+    /// What `p` of a cast `p as *mut _` points to, if `pointee` is this `_` and `p` is thin: where a `*mut dyn Trait`
+    /// is wanted, the first may already be one or not, the value is the same.
+    #[cold]
+    fn pointee_before_cast(&self, pointee: Ty) -> Option<Ty> {
+        let leads_there = |ptr: Ty| mods(ptr) != 0 && self.sh(self.der(ptr).1) == pointee;
+        let from = self.anys.iter().find(|x| leads_there(self.sh(x.1))).map(|x| self.sh(x.0))?;
+        let of = self.sh(self.der(from).1);
+        (!self.is_var(of) && !self.is_open_ptr(from) && self.cls(from) == Cls::Scalar).then_some(of)
     }
     /// The raw pointer `e` as `*mut _`: what comes later may say what `_` is, and else it is what `e` points to.
     #[cold]
@@ -21732,8 +21757,12 @@ impl<'g> Fx<'g> {
             or
         }
     }
+    /// Where the name of local `i` is.
+    pub(crate) fn name_of_local(&self, i: usize) -> Option<u32> {
+        self.named.iter().rev().find(|n| n.0 as usize == i).map(|n| n.1)
+    }
     fn push_var(&mut self, sym: u32, ty: Ty, v: V) {
-        if self.cmode | self.kctx {
+        if self.cmode | self.kctx || self.g.growing.peek() {
             self.name_local(v);
         }
         if let Some(l) = &mut self.lnt {
@@ -22164,13 +22193,15 @@ impl<'g> Fx<'g> {
             self.p = q;
             return end;
         }
-        // Before an empty statement they mean nothing. Only a macro can put them there.
+        // Before an empty statement they mean nothing, if that is all of a `$s:stmt`.
         if self.p >= crate::load::X0 {
             let mut q = self.p;
             while g.tok(q) == k::HASH && g.tok(q + 1).kind() == k::LB {
                 q += 2 + g.tok(q + 1).payload();
             }
-            if g.tok(q) == k::SEMI || g.tok(q).kind() == k::NTO && g.tok(q + 1) == k::SEMI {
+            // A single token has no group around it: that one was not written where the attributes were.
+            let is_given = g.ctx(q) == 0 || g.ctx(q) != g.ctx(self.p);
+            if g.tok(q) == k::SEMI && is_given || g.tok(q).kind() == k::NTO && g.tok(q + 1) == k::SEMI {
                 self.p = q;
                 return end;
             }
@@ -24873,6 +24904,9 @@ impl<'g> Fx<'g> {
         }
         if self.kctx {
             self.const_drops(fun.body());
+        }
+        if self.g.growing.peek() && !self.of_lib() {
+            self.endless_drops(fun.body());
         }
     }
     /// May what the `let` at `at` declares, an array of very many elements, be as big as it is?

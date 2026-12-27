@@ -865,44 +865,6 @@ impl<T, K: Key> Index<K> for VArr<T, K> {
         unsafe { &*self.ptr.add(i) }
     }
 }
-/// A table whose reads are not checked, but with debug assertions. By choice, and only for two: `G::tys` and
-/// `G::tylist` make half of all reads of tables, and to check them, too, costs about as much as all others together.
-/// `tys` can't be read outside of its memory all the same: it has room for `LOCAL` rows, the row of a `Ty` is cut to
-/// that (see `Key for Ty`), and one that is not written is all 0, a `Tk::Prim`. For `tylist` nothing makes sure.
-#[repr(transparent)]
-pub struct Hot<T, K = usize>(pub VArr<T, K>);
-impl<T, K> Deref for Hot<T, K> {
-    type Target = VArr<T, K>;
-    #[inline(always)]
-    fn deref(&self) -> &VArr<T, K> {
-        &self.0
-    }
-}
-impl<T: Copy, K: Key> Hot<T, K> {
-    pub fn shared(&self) -> Self {
-        Hot(self.0.shared())
-    }
-    #[inline]
-    #[cfg_attr(debug_assertions, track_caller)]
-    pub fn slice(&self, s: K, n: usize) -> &[T] {
-        let s = s.row();
-        debug_assert!(s + n <= self.len());
-        // SAFETY: none in a build without debug assertions, see above: whoever asks must have it from a type.
-        unsafe { std::slice::from_raw_parts(self.0.ptr.add(s), n) }
-    }
-}
-impl<T, K: Key> Index<K> for Hot<T, K> {
-    type Output = T;
-    #[inline]
-    #[cfg_attr(debug_assertions, track_caller)]
-    fn index(&self, i: K) -> &T {
-        let i = i.row();
-        debug_assert!(i < self.0.count().load(Relaxed));
-        // SAFETY: by a `Ty` a row within the room of the table, see above; by a number none, as for `slice`.
-        unsafe { &*self.0.ptr.add(i) }
-    }
-}
-
 /// Finds entries of a list by a key, the last one first, where the list grows and shrinks only at its end: each entry
 /// knows the one before it in the same bucket. The list itself is the caller's.
 #[derive(Default)]
