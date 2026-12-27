@@ -77,7 +77,15 @@ impl Goals {
                 GOALS.with_borrow_mut(|x| x.n = 0);
                 g.too_deep(tr, args);
             }
-            return (Sel { tr, args, im: if yes { ProofBits::ITSELF } else { ProofBits::NONE }, iargs: 0 }, false);
+            return (
+                Sel {
+                    tr,
+                    args,
+                    im: if yes { ProofBits::ITSELF } else { ProofBits::NONE },
+                    iargs: t::UNIT,
+                },
+                false,
+            );
         }
         let out = Out;
         let r = f();
@@ -124,7 +132,7 @@ impl Above {
                 || l.iter()
                     .filter(|x| {
                         mods(x.1) != 0
-                            || g.coro(x.1).is_none() && !matches!(g.tys[x.1 as usize], Tk::Proj(it, _) if g.opaque(it))
+                            || g.coro(x.1).is_none() && !matches!(g.tys[x.1], Tk::Proj(it, _) if g.opaque(it))
                     })
                     .count()
                     > g.limits() as usize
@@ -156,14 +164,14 @@ impl G {
             let ((kp, ip), (kt, it)) = (self.deref(p), self.deref(t));
             return kp == kt && self.matr(ip, it, b, rlx);
         }
-        if let Tk::Param(i) = self.tys[p as usize] {
+        if let Tk::Param(i) = self.tys[p] {
             let x = &mut b[i as usize];
-            if *x == NONE {
+            if *x == Ty::NONE {
                 *x = t;
             }
             return *x == t && !(mods(t) == 0 && (i > 63 || rlx >> i & 1 == 0) && self.lacking(t));
         }
-        if let Tk::Proj(..) = self.tys[p as usize] {
+        if let Tk::Proj(..) = self.tys[p] {
             return true;
         } // compared when all parameters are bound
         if mods(t) != 0 {
@@ -172,10 +180,9 @@ impl G {
         let mut list = |a: u32, c: u32, n: u32| {
             (0..n).all(|i| self.matr(self.tylist[(a + i) as usize], self.tylist[(c + i) as usize], b, rlx))
         };
-        match (self.tys[p as usize], self.tys[t as usize]) {
+        match (self.tys[p], self.tys[t]) {
             (Tk::Array(e, n), Tk::Array(f, m)) => {
-                (n == m && n < LEN || n >= LEN && self.matr(n & !LEN, self.len_ty(m), b, rlx))
-                    && self.matr(e, f, b, rlx)
+                n.ty().map_or(n == m, |n| self.matr(n, self.len_ty(m), b, rlx)) && self.matr(e, f, b, rlx)
             }
             (Tk::Slice(e), Tk::Slice(f)) => self.matr(e, f, b, rlx),
             (Tk::FnPtr(e, x), Tk::FnPtr(f, y)) => x == y && self.matr(e, f, b, rlx),
@@ -202,7 +209,7 @@ impl G {
             }
             c as u8 | (l as u8) << 1
         };
-        let r = match self.tys[t as usize] {
+        let r = match self.tys[t] {
             Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a].derive >> HAND != 0 => {
                 self.holds(COPY.into(), t, 0) as u8 | (self.holds(CLONE.into(), t, 0) as u8) << 1
             }
@@ -240,7 +247,7 @@ impl G {
             Tk::Proj(..) => self.by_opaque(COPY.into(), t) as u8 | (self.by_opaque(CLONE.into(), t) as u8) << 1,
             Tk::Array(e, _) => self.builtin(COPY, e) as u8 | (self.builtin(CLONE, e) as u8) << 1,
             _ => {
-                if t == t::STR || t >= t::NPRIM {
+                if t == t::STR || !t.is_prim() {
                     0
                 } else {
                     3
@@ -259,18 +266,18 @@ impl G {
     /// Has `t` an argument without a size? `derive` says nothing of such a type, so an impl may.
     #[cold]
     pub fn odd_arg(&self, t: Ty) -> bool {
-        let Tk::App(_, a, n) = self.tys[t as usize] else {
+        let Tk::App(_, a, n) = self.tys[t] else {
             return false;
         };
         self.tylist
             .slice(a as usize, n as usize)
             .iter()
-            .any(|x| *x == t::STR || mods(*x) == 0 && matches!(self.tys[*x as usize], Tk::Slice(_) | Tk::Dyn(..)))
+            .any(|x| *x == t::STR || mods(*x) == 0 && matches!(self.tys[*x], Tk::Slice(_) | Tk::Dyn(..)))
     }
     /// Does concrete type `t`, a struct or enum, have `tr` by `derive`?
     fn derived(&self, tr: TraitId, t: Ty) -> bool {
         self.adt(t).unwrap().derive >> tr.bits() & 1 != 0
-            && if let Tk::App(_, a, n) = self.tys[t as usize] {
+            && if let Tk::App(_, a, n) = self.tys[t] {
                 self.tylist.slice(a as usize, n as usize).iter().all(|x| self.builtin(tr, *x))
                     && self.asked_held(tr, t, &[], 0)
             } else {
@@ -354,7 +361,7 @@ impl G {
                     return self.follows(tr, l, env, depth + 1);
                 }
             }
-            return t & LOCAL == 0
+            return !t.is_local()
                 && (self
                     .output_of(it, a, env)
                     .is_some_and(|x| x == t || self.leads_to(x, t, env, depth))
@@ -388,7 +395,7 @@ impl G {
     }
     /// The last part of `follows`: what associated types say, `derive`, and the impls.
     fn follows_by_impl(&self, tr: TraitId, args: Ty, env: &[Bound], depth: u32) -> bool {
-        if let (0, Tk::Proj(it, whole)) = (mods(args), self.tys[(args & BASE) as usize]) {
+        if let (0, Tk::Proj(it, whole)) = (mods(args), self.tys[args.base()]) {
             if self.item_says(it, whole, tr, args) {
                 return true;
             }
@@ -406,7 +413,7 @@ impl G {
             if mods(args) != 0 {
                 return self.deref(args).0 != MUTREF;
             }
-            return match self.tys[args as usize] {
+            return match self.tys[args] {
                 Tk::App(d, a, n) => {
                     let x = &self.adts[d];
                     x.derive >> tr.bits() & 1 != 0
@@ -438,10 +445,10 @@ impl G {
         [self.head(self.trargs(tr, &args)[0]), ANY].into_iter().any(|h| {
             let mut l = self.impls_for(tr, h, || Some(self.second(tr, args)));
             while let Some((_, im)) = l.next(self) {
-                let mut b = vec![NONE; im.np as usize];
+                let mut b = vec![Ty::NONE; im.np as usize];
                 let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
                 if self.matr(im.args, args, &mut b, im.rlx)
-                    && (!b.contains(&NONE) || self.bind_rest(l, &mut b, im.rlx, env, depth))
+                    && (!b.contains(&Ty::NONE) || self.bind_rest(l, &mut b, im.rlx, env, depth))
                     && l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth + 1))
                 {
                     return true;
@@ -479,10 +486,10 @@ impl G {
     ) -> Answer {
         // Of a `dyn` type that gives no associated type.
         if self.traits[tr].is(La::TRYDYN) {
-            return if t & LOCAL != 0 {
+            return if t.is_local() {
                 Answer::Maybe
             } else if env.iter().any(|b| (b.tr, b.args) == (tr.into(), t))
-                || self.is_dyn(t) && matches!(self.tys[t as usize], Tk::Dyn(d, _, _) if self.shape(d).1.is_empty())
+                || self.is_dyn(t) && matches!(self.tys[t], Tk::Dyn(d, _, _) if self.shape(d).1.is_empty())
             {
                 Answer::Yes
             } else {
@@ -491,7 +498,7 @@ impl G {
         }
         if let Some(l) = self.innate(tr) {
             return if l != La::TUPLE
-                || t & LOCAL == 0 && mods(t) == 0 && (t == t::UNIT || matches!(self.tys[t as usize], Tk::Tuple(..)))
+                || !t.is_local() && mods(t) == 0 && (t == t::UNIT || matches!(self.tys[t], Tk::Tuple(..)))
                 || env.iter().any(|b| (b.tr, b.args) == (tr.into(), t))
             {
                 Answer::Yes
@@ -499,7 +506,7 @@ impl G {
                 Answer::No
             };
         }
-        if t & LOCAL != 0 {
+        if t.is_local() {
             return Answer::Maybe;
         }
         if seen.contains(&(tr, t)) || env.iter().any(|b| (b.tr, b.args) == (tr.into(), t)) {
@@ -529,7 +536,7 @@ impl G {
         seen: &mut Vec<(TraitId, Ty)>,
     ) -> Answer {
         if self.fn_ptr_trait(tr) {
-            return Answer::sure(matches!(self.tys[(t & BASE) as usize], Tk::FnPtr(_, _) if mods(t) == 0));
+            return Answer::sure(matches!(self.tys[t.base()], Tk::FnPtr(_, _) if mods(t) == 0));
         }
         let h = self.head(t);
         for h in [h, ANY] {
@@ -538,7 +545,7 @@ impl G {
             let mut r = Answer::No;
             while let Some(c) = next {
                 let im = self.timpls[c];
-                let mut b = vec![NONE; im.np as usize];
+                let mut b = vec![Ty::NONE; im.np as usize];
                 let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
                 if !self.matr(im.args, t, &mut b, im.rlx) {
                     next = self.next_impl(c);
@@ -548,7 +555,7 @@ impl G {
                 // would be kept. `Fx` does it, see `LEFT`.
                 if !im.neg
                     && l.iter().any(|x| is_fn_trait(x.tr) || x.tr == Asks::item(OUTPUT))
-                    && b.iter().any(|t| *t != NONE && self.unread(*t))
+                    && b.iter().any(|t| *t != Ty::NONE && self.unread(*t))
                 {
                     LEFT.with_borrow_mut(|l| {
                         if !l.contains(&(tr, t)) {
@@ -556,7 +563,7 @@ impl G {
                         }
                     });
                     r = Answer::Yes;
-                } else if !b.contains(&NONE) || self.bind_rest(l, &mut b, im.rlx, env, 0) {
+                } else if !b.contains(&Ty::NONE) || self.bind_rest(l, &mut b, im.rlx, env, 0) {
                     let x = if im.neg {
                         Answer::No
                     } else {
@@ -565,7 +572,7 @@ impl G {
                                 let a = self.subst(x.args, &b);
                                 if self.is_auto(x.tr) {
                                     self.auto(x.tr.expect_trait(), a, env, caps, seen)
-                                } else if a & LOCAL != 0 {
+                                } else if a.is_local() {
                                     Answer::Maybe
                                 } else {
                                     Answer::sure(self.follows(x.tr, a, env, 0))
@@ -585,7 +592,7 @@ impl G {
             // For fn pointers core has one of `Unpin`, for `fn(*const T)`, and one for `*const T` with a pattern.
             if any
                 && !(mods(t) == 0
-                    && match self.tys[t as usize] {
+                    && match self.tys[t] {
                         Tk::FnPtr(_, _) => true,
                         Tk::App(a, ..) => self.is_lang(a, La::PATTERN),
                         _ => false,
@@ -608,7 +615,7 @@ impl G {
         if mods(t) != 0 {
             return all(&[self.deref(t).1]);
         }
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::Prim if t == t::STR => all(&[self.intern(Tk::Slice(t::U8))]),
             Tk::Prim | Tk::Val(..) | Tk::FnDef(..) | Tk::FnPtr(_, _) => Answer::Yes,
             // An opaque type has those of the type it is, which is known after all bodies.
@@ -643,7 +650,7 @@ impl G {
                     return Answer::Yes;
                 }
                 // Of one that names an opaque type, once it is known what that is.
-                let own: Vec<Ty> = (0..t::params()).map(|i| t::PARAM0 + i).collect();
+                let own: Vec<Ty> = (0..t::params()).map(|i| Ty::param(i)).collect();
                 let real = if shown() { self.subst(t, &own) } else { t };
                 if real != t {
                     self.auto(tr, real, env, caps, seen)
@@ -661,7 +668,7 @@ impl G {
             }
             // The captures are a tuple in rustc: one step more.
             Tk::Closure(c, a) => {
-                let _up = Above::new(self, tr, NONE, false);
+                let _up = Above::new(self, tr, Ty::NONE, false);
                 match caps(t) {
                     Some(l) => all(&l),
                     None => {
@@ -689,12 +696,8 @@ impl G {
         let (whole, first) = (t, tr);
         let crate::unmet::Innermost { goal, inside, impls } = self.innermost(tr, t);
         let (tr, t) = (goal.tr, goal.args);
-        let mut l = if t & LOCAL != 0 {
-            t::UNIT
-        } else {
-            self.trargs(tr, &t)[0]
-        };
-        if let (0, Tk::Proj(it, a)) = (mods(l), self.tys[(l & BASE) as usize]) {
+        let mut l = if t.is_local() { t::UNIT } else { self.trargs(tr, &t)[0] };
+        if let (0, Tk::Proj(it, a)) = (mods(l), self.tys[l.base()]) {
             if self.opaque(it) && shown() && !self.hasp(a) && self.hid_of(it) != 0 {
                 l = self.reveal(it, a);
             }
@@ -710,7 +713,7 @@ impl G {
             ("Send", Some(n)) => CompileError::on(site, format!("{n} cannot be sent between threads safely")),
             ("Sync", Some(n)) => CompileError::on(site, format!("{n} cannot be shared between threads safely")),
             _ => {
-                let args = if t & LOCAL != 0 { &[] } else { &self.trargs(tr, &t)[1..] };
+                let args = if t.is_local() { &[] } else { &self.trargs(tr, &t)[1..] };
                 let args: Vec<String> = self.written_args(tr, l, args).iter().map(|x| self.tyname(*x)).collect();
                 let mut e = self.unmet_error(site, tr, &self.tyname(l), &args);
                 if let Some(unmet) = e.more.as_mut().and_then(|more| more.unmet.as_mut()) {
@@ -744,7 +747,7 @@ impl G {
     }
     /// The same for a type without parameters, remembered.
     fn auto_held(&self, tr: TraitId, t: Ty) -> bool {
-        let h = mix((tr.bits() as u64) << 32 | t as u64, 0x9E37_79B9_7F4A_7C15);
+        let h = mix((tr.bits() as u64) << 32 | t.bits() as u64, 0x9E37_79B9_7F4A_7C15);
         let eq = |i: u32| {
             let x = &self.sels[i as usize];
             (x.tr, x.args) == (tr, t)
@@ -758,7 +761,8 @@ impl G {
             GRANTED.set(was);
             // That is all that is asked of it, not by which impl.
             let im = if held { ProofBits::ITSELF } else { ProofBits::NONE };
-            self.selmap.add(h, eq, || self.sels.push(Sel { tr, args: t, im, iargs: 0 }))
+            self.selmap
+                .add(h, eq, || self.sels.push(Sel { tr, args: t, im, iargs: t::UNIT }))
         });
         self.sels[i as usize].im.is_some()
     }
@@ -790,7 +794,7 @@ impl G {
     #[inline(never)]
     fn by_opaque(&self, tr: Asks, args: Ty) -> bool {
         let l = self.trargs(tr.expect_trait(), &args)[0];
-        let Tk::Proj(it, a) = self.tys[(l & BASE) as usize] else {
+        let Tk::Proj(it, a) = self.tys[l.base()] else {
             return false;
         };
         if mods(l) != 0 || !self.opaque(it) {
@@ -884,7 +888,7 @@ impl G {
     }
     #[inline]
     fn sel(&self, tr: TraitId, args: Ty, depth: u32) -> Sel {
-        let h = mix((tr.bits() as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15);
+        let h = mix((tr.bits() as u64) << 32 | args.bits() as u64, 0x9E37_79B9_7F4A_7C15);
         let eq = |i: u32| {
             let x = &self.sels[i as usize];
             (x.tr, x.args) == (tr, args)
@@ -924,7 +928,7 @@ impl G {
     /// The arguments with which impl `im` is one for `args`.
     #[inline]
     pub fn fit(&self, im: &TImpl, args: Ty, depth: u32) -> Option<Vec<Ty>> {
-        let mut b = vec![NONE; im.np as usize];
+        let mut b = vec![Ty::NONE; im.np as usize];
         // An associated type, also one in the header, is there only if the other bounds hold.
         let holds = |b: &[Ty], assoc: bool| {
             self.bounds
@@ -934,7 +938,7 @@ impl G {
                 .all(|x| self.holds(x.tr, self.subst(x.args, b), depth + 1))
         };
         (self.matr(im.args, args, &mut b, im.rlx)
-            && (!b.contains(&NONE)
+            && (!b.contains(&Ty::NONE)
                 || self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b, im.rlx, &[], depth))
             && (!self.hasj(im.args)
                 || holds(&b, false)
@@ -950,7 +954,7 @@ impl G {
         // A constant in a type may ask before `inherit` has looked at the impls.
         let fits = |a: TImplId, b: TImplId| {
             let (a, b) = (&self.timpls[a], &self.timpls[b]);
-            self.matr(b.args, a.args, &mut vec![NONE; b.np as usize], b.rlx)
+            self.matr(b.args, a.args, &mut vec![Ty::NONE; b.np as usize], b.rlx)
         };
         if self.feat(crate::mac::SPECIAL)
             && self.timpls[c].par.get().is_none()
@@ -1024,13 +1028,13 @@ impl G {
     #[inline(never)]
     fn find_impl(&self, tr: TraitId, args: Ty, depth: u32) -> Sel {
         if self.flows(tr, args).is_some() {
-            return Sel { tr, args, im: ProofBits::ITSELF, iargs: NONE };
+            return Sel { tr, args, im: ProofBits::ITSELF, iargs: Ty::NONE };
         }
         if depth > self.deep() {
             self.too_deep(tr, args);
         }
         let h = self.head(self.trargs(tr, &args)[0]);
-        let mut r = Sel { tr, args, im: ProofBits::NONE, iargs: 0 };
+        let mut r = Sel { tr, args, im: ProofBits::NONE, iargs: t::UNIT };
         if self.virt(tr, args) && self.dyn_types(tr, args, depth)
             || self.traits[tr].is(La::UNSIZE) && self.unsizes(args)
             || self.traits[tr].is(La::TRANSMUTE) && self.transmutes(args)
@@ -1079,7 +1083,7 @@ impl G {
             let (a, t) = self.pair(args);
             return format!("{} == {}", self.tyname(self.intern(Tk::Proj(tr.expect_item(), a))), self.tyname(t));
         }
-        let l = if args & LOCAL != 0 {
+        let l = if args.is_local() {
             &[]
         } else {
             self.trargs(tr.expect_trait(), &args)
@@ -1100,7 +1104,7 @@ impl G {
     pub fn ends_in(&self, mut s: Ty, t: Ty) -> bool {
         // A struct has a size only if its last field has one.
         while s != t {
-            if s & LOCAL != 0 || s < t::NPRIM || mods(s) != 0 {
+            if s.is_local() || s.is_prim() || mods(s) != 0 {
                 return false;
             }
             s = self.tail_type(s);
@@ -1150,13 +1154,13 @@ impl G {
     }
     /// Does type `t`, in a trait, hold `Self` by value, or is it `Self` if `top`?
     pub fn holds_self(&self, t: Ty, top: bool) -> bool {
-        if t == NONE || t & LOCAL != 0 || !self.hasp(t) {
+        if t == Ty::NONE || t.is_local() || !self.hasp(t) {
             return false;
         }
-        if t & BASE == t::PARAM0 {
+        if t.base() == t::PARAM0 {
             return top && mods(t) == 0;
         }
-        match self.tys[(t & BASE) as usize] {
+        match self.tys[t.base()] {
             Tk::Array(e, _) | Tk::Slice(e) => self.holds_self(e, true),
             Tk::Ptr(e) => self.holds_self(e, false),
             Tk::App(d, a, n) => (0..n).any(|i| {
@@ -1175,7 +1179,7 @@ impl G {
     /// What a call of trait fn `f` with concrete arguments (a tuple type) calls.
     pub fn resolve(&self, f: FnId, args: Ty, depth: u32) -> CodeRef {
         let (m, l) = self.resolved(f, args);
-        if l == NONE {
+        if l == Ty::NONE {
             self.plain_fn(m.expect_fn().into())
         } else {
             self.instance_code(m, l, depth)
@@ -1183,7 +1187,7 @@ impl G {
     }
     /// The definition that trait fn `f` applied to `args` means, and its arguments, `NONE` if it has none.
     pub fn resolved(&self, f: FnId, args: Ty) -> (CallableBits, Ty) {
-        let Tk::Tuple(a, n) = self.tys[args as usize] else {
+        let Tk::Tuple(a, n) = self.tys[args] else {
             unreachable!()
         };
         let l = self.tylist.slice(a as usize, n as usize);
@@ -1227,12 +1231,12 @@ impl G {
         if m.is_none() {
             return (f.into(), args);
         }
-        let Tk::Tuple(a, n) = self.tys[iargs as usize] else {
+        let Tk::Tuple(a, n) = self.tys[iargs] else {
             unreachable!()
         };
         let k = n + rest.len() as u32;
         if k == 0 {
-            return (FnId::of(m.def()).into(), NONE);
+            return (FnId::of(m.def()).into(), Ty::NONE);
         }
         (
             FnId::of(m.def()).into(),
@@ -1256,7 +1260,7 @@ impl G {
             return (c, args);
         }
         let tr = k.home.expect_trait();
-        let Tk::Tuple(a, _) = self.tys[args as usize] else {
+        let Tk::Tuple(a, _) = self.tys[args] else {
             unreachable!()
         };
         let ta = if k.np == 1 { self.tylist[a as usize] } else { args };

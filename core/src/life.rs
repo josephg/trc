@@ -190,7 +190,7 @@ impl W<'_> {
     fn list_of(&self, x: Def) -> Option<u32> {
         let g = self.g;
         Some(match dk(x) {
-            d::TYPE => g.adt(di(x) as u32).map_or(0, |a| a.lt),
+            d::TYPE => g.adt(x.ty()).map_or(0, |a| a.lt),
             d::ALIAS => g.aliases[AliasId::of(x)].lt,
             d::TRAIT => g.traits[TraitId::at(di(x) as u32)].lt,
             _ => return None,
@@ -1276,7 +1276,7 @@ fn long(g: &G) -> Vec<u64> {
 #[cold]
 pub fn of_type(g: &G, x: Def, i: u32) {
     let lt = match dk(x) {
-        d::TYPE => match g.adt(di(x) as u32) {
+        d::TYPE => match g.adt(x.ty()) {
             Some(a) => a.lt,
             _ => return,
         },
@@ -1472,7 +1472,7 @@ pub fn check(g: &G) {
         if x.of_trait().is_some() || x.derived() {
             continue;
         }
-        if x.self_ty != NONE {
+        if x.self_ty != Ty::NONE {
             owned = true;
             fset[*i as usize / 64] |= 1 << (i % 64);
         } else {
@@ -1482,7 +1482,7 @@ pub fn check(g: &G) {
     }
     for i in consts {
         let x = &g.consts[ConstId::at(*i)];
-        if x.self_ty != NONE {
+        if x.self_ty != Ty::NONE {
             owned = true;
             cset[*i as usize / 64] |= 1 << (i % 64);
         } else if x.home.is_own() {

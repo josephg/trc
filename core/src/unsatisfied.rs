@@ -148,13 +148,13 @@ impl Fx<'_> {
         is_bare || (0..asker.params).any(|i| self.was_open(self.arg_of(asker, i)))
     }
     fn arg_of(&self, asker: &Asker, i: usize) -> Ty {
-        self.ltl.get(asker.args + i).copied().unwrap_or(NONE)
+        self.ltl.get(asker.args + i).copied().unwrap_or(Ty::NONE)
     }
     /// Is `ty` a variable that was made one with another, from either side, when both were open?
     fn was_open(&self, ty: Ty) -> bool {
         let of_var = |ty: Ty| {
-            let is_var = ty != NONE && ty & LOCAL != 0 && mods(ty) == 0;
-            is_var.then(|| self.lt[(ty & (LOCAL - 1)) as usize])
+            let is_var = ty != Ty::NONE && ty.is_local() && mods(ty) == 0;
+            is_var.then(|| self.lt[ty.local_number() as usize])
         };
         let is_var = |ty: Ty| matches!(of_var(ty), Some(Lt::Link(_) | Lt::Var));
         let to_other = matches!(of_var(ty), Some(Lt::Link(to)) if is_var(to));
@@ -163,13 +163,13 @@ impl Fx<'_> {
     /// The type of the impl, for the arguments that are known by now.
     fn type_of(&self, asker: &Asker) -> String {
         let g = self.g;
-        let Tk::App(adt, first, count) = g.tys[(asker.of & BASE) as usize] else {
+        let Tk::App(adt, first, count) = g.tys[asker.of.base()] else {
             return crate::wording::replace_params(&g.tyname(asker.of), |i| self.tn(self.arg_of(asker, i)));
         };
         let of_impl = g.tylist.slice(first as usize, count as usize);
         let args: Vec<Ty> = of_impl
             .iter()
-            .map(|ty| match ty.wrapping_sub(t::PARAM0) {
+            .map(|ty| match ty.param_number() {
                 i if i < t::NPARAM => self.norm(self.arg_of(asker, i as usize), false),
                 _ => *ty,
             })
@@ -265,7 +265,7 @@ impl Fx<'_> {
             let gv = fx.arguments_for(f, me);
             let mut parts = vec![f.ret];
             while let Some(part) = parts.pop().filter(|_| lacks.is_empty()) {
-                if let Tk::Proj(item, args) = g.tys[(part & BASE) as usize] {
+                if let Tk::Proj(item, args) = g.tys[part.base()] {
                     let (tr, args) = (g.trait_of(item), fx.own_split(item, args).0);
                     let args = fx.inst(args, gv);
                     if !fx.may(tr.into(), args, 0) {
@@ -280,7 +280,7 @@ impl Fx<'_> {
                         });
                     }
                 }
-                parts.extend(g.parts_of(part & BASE));
+                parts.extend(g.parts_of(part.base()));
             }
             true
         });
@@ -418,7 +418,7 @@ impl Fx<'_> {
                 let tr = bound.tr.as_trait()?;
                 let me = g.trargs(tr, &bound.args)[0];
                 let params = type_params(g, list);
-                let param = params.get(me.wrapping_sub(t::PARAM0) as usize).map(|q| g.tok(*q).payload());
+                let param = params.get(me.param_number() as usize).map(|q| g.tok(*q).payload());
                 let all = crate::requires::bounds_of(g, head, g.traits[tr].name);
                 let of_param = all.iter().find(|q| crate::requires::bounded_name(g, **q) == param);
                 of_param.or(all.first()).copied()
@@ -459,8 +459,8 @@ impl Fx<'_> {
         let me = self.norm(me, false);
         let is_ref = mods(me) != 0 && self.der(me).0 <= MUTREF;
         let below = self.without_references(me);
-        let object = match below & LOCAL == 0 && mods(below) == 0 {
-            true => match g.tys[below as usize] {
+        let object = match !below.is_local() && mods(below) == 0 {
+            true => match g.tys[below] {
                 Tk::Dyn(shape, ..) => g.shape(shape).0,
                 _ => None,
             },

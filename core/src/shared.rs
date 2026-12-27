@@ -183,9 +183,9 @@ impl G {
     }
     /// Is type `t` a struct or enum of another crate, or one that is built in? In a project types have no order.
     pub fn older_type(&self, t: Ty) -> bool {
-        match self.tys[(t & BASE) as usize] {
+        match self.tys[t.base()] {
             Tk::Struct(a) | Tk::Enum(a) if self.in_project() => a < self.base.adts,
-            _ => t < self.base.tys,
+            _ => t.bits() < self.base.tys,
         }
     }
     /// Are there other crates in the same tables? Not the same as `win.no != 0`: window 0 is a crate that is compiled
@@ -254,7 +254,7 @@ impl G {
     /// The first impl of `tr` for kind of type `h` (without `HEAD`).
     #[inline]
     pub fn first_impl(&self, tr: TraitId, h: u32) -> Option<TImplId> {
-        self.seen_impl(self.names.listed(TROWN | tr.bits(), HEAD | h).1)
+        self.seen_impl(self.names.listed(tr, HEAD | h).1)
     }
     /// The crate that has the token at `q`, by its number here; only in a project.
     pub fn crate_of_token(&self, q: u32) -> u16 {

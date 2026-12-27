@@ -92,7 +92,7 @@ fn tests(g: &G) {
     for t in &g.test_fns() {
         let f = g.fns[t.f];
         let head = || attr::head_of(g, f.sig - 1);
-        if f.self_ty != NONE || !f.home.is_own() {
+        if f.self_ty != Ty::NONE || !f.home.is_own() {
             fail(t.at, "the `#[test]` attribute may only be used on a free function");
         }
         if f.asyn {
@@ -138,7 +138,7 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
         let fns = fns
             .filter(|(i, f)| {
                 f.module == *g.root
-                    && f.self_ty == NONE
+                    && f.self_ty == Ty::NONE
                     && f.home.is_own()
                     && f.is_written()
                     && f.has_body()
@@ -173,7 +173,7 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
     let ts = g.token_stream();
     for m in &macs {
         let (mf, n) = (g.fns[m.f], ["", "proc_macro", "proc_macro_attribute", "proc_macro_derive"][m.kind as usize]);
-        if mf.module != *g.root || mf.self_ty != NONE || !mf.home.is_own() {
+        if mf.module != *g.root || mf.self_ty != Ty::NONE || !mf.home.is_own() {
             fail(mf.sig, format!("functions tagged with `#[{n}]` must currently reside in the root of the crate"));
         }
         if !quals(g, &mf).is_some_and(|q| is_pub(q - 1)) {
@@ -186,7 +186,7 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
         let l = g.tylist.slice(mf.params as usize, mf.nparams as usize);
         let fits = l.iter().chain([&mf.ret]).all(|t| {
             let t = fx.nz(*t);
-            t == ts || matches!(g.tys[t as usize], Tk::Param(..))
+            t == ts || matches!(g.tys[t], Tk::Param(..))
         });
         if mf.unsaf || mf.cabi || mf.asyn || l.len() != 1 + (m.kind == 2) as usize || !fits {
             fail(

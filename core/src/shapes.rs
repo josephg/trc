@@ -49,7 +49,7 @@ impl Shape {
         }
         let adt = match dk(def) {
             d::CTOR => AdtId::of(def),
-            d::TYPE => match g.tys[di(def)] {
+            d::TYPE => match g.tys[def.ty()] {
                 Tk::Struct(a) | Tk::App(a, ..) => a,
                 _ => return None,
             },
@@ -366,7 +366,7 @@ impl Fx<'_> {
         }
         let path = self.path_text(start, end);
         let kind = match dk(def) {
-            d::TYPE if (di(def) as Ty) < t::NPRIM => "builtin type",
+            d::TYPE if (def.ty()).is_prim() => "builtin type",
             _ => crate::wording::kind_of_def(g, def),
         };
         let article = if kind.starts_with(['a', 'e', 'i', 'o']) {

@@ -6,7 +6,7 @@
 //!
 //! | Table in `G`                       | Row        | Its number is in |
 //! |------------------------------------|------------|------------------|
-//! | `tys`                              | `Tk`       | a `Ty`, `& BASE` |
+//! | `tys`                              | `Tk`       | `Ty::base`       |
 //! | `modules`                          | `Module`   | `Def`, `module`, `vis` (0: visible everywhere), `parent` |
 //! | `adts` structs, enums, unions      | `Adt`      | `Def`, `Tk::Struct`, `Enum`, `App`, `Variant::adt` |
 //! | `variants`, `fields`               |            | `Def`; `Adt::variants` and `fields` are where a run begins |
@@ -28,14 +28,16 @@
 //!
 //! Many numbers have something in their upper bits:
 //! - `Ty`: the lower 23 bits are the index, `LOCAL` marks one of the body that is being checked, and above are two
-//!   levels of pointers, see types.rs. `G::tys[t]` is only right without these: `mods(t) == 0`, or `t & BASE`;
+//!   levels of pointers, see types.rs. It is a type of its own, which is asked by methods. `G::tys[t]` is only right
+//!   without these: `mods(t) == 0`, or `t.base()`;
+//! - `Len`: the length of an array type, a number or the type that stands for it, see types.rs;
 //! - `Def`: the kind in the upper 4 bits (`d`, `dk`), the index below (`di`). It is a type of its own;
 //! - `CodeRef`, what a call or a pointer to a fn refers to: a fn or an instance, for example. It is a type of its own.
 //!   `Reloc::target` is that or an object, and says in its upper 2 bits what is meant, see `cg::RelocTarget`;
 //! - `Instance::f`: a fn or a closure, see `keys::Callable`; below `NBF` a fn that the compiler makes, as `FDROP`;
 //! - `Bound::tr`: a trait or an associated type, see `keys::Asked`;
 //! - `vis`: a module, with `LEAK` or without;
-//! - owners in `Names`: a module, `TYOWN` and a type, `TROWN` and a trait; see there for `BLOCK`, `HEAD`, `SCOPE`,
+//! - `Owner`, whose a name in `Names` is: a module, a type or a trait. See there for `BLOCK`, `HEAD`, `SCOPE` and
 //!   `EXT`.
 //!
 //! Where 0 is a number like others, a field that may have none is one more than the number ("+ 1"), or is `NONE`.
@@ -84,6 +86,13 @@ impl Def {
     #[inline(always)]
     pub const fn is_some(self) -> bool {
         self.0 != 0
+    }
+    /// The struct, enum or primitive type that it is: for `d::TYPE` only. Of `NONE` it is `()`, which has no items.
+    #[inline(always)]
+    #[cfg_attr(debug_assertions, track_caller)]
+    pub fn ty(self) -> Ty {
+        debug_assert!(self.kind() == d::TYPE || self.is_none(), "a definition is taken for a type: {self:?}");
+        Ty::at(self.number())
     }
     /// The definition that lies `n` rows behind this one in its table.
     #[inline(always)]
@@ -339,6 +348,11 @@ pub struct Adt {
     pub nasks: u32,
 }
 impl Adt {
+    /// The type of the discriminant, if `#[repr(..)]` says one.
+    #[inline]
+    pub fn int_type(&self) -> Option<Ty> {
+        Some(Ty::of_bits(self.repr >> crate::attr::INT)).filter(|t| *t != t::UNIT)
+    }
     /// `struct name;`, in the crate that is first of all.
     pub fn unit(name: u32) -> Adt {
         Adt {
@@ -346,7 +360,7 @@ impl Adt {
             name,
             module: 0,
             tok: 0,
-            ty: 0,
+            ty: t::UNIT,
             fields: 0,
             nfields: 0,
             kind: Form::Unit,
@@ -491,7 +505,7 @@ impl Func {
     }
     /// Is it in no impl for a type, but free or in a trait?
     pub fn has_no_type(&self) -> bool {
-        self.self_ty == NONE
+        self.self_ty == Ty::NONE
     }
     /// The token of its `{`, or the place of the head of one that the compiler makes; 0 if it has no body.
     #[inline]
@@ -616,6 +630,12 @@ pub struct AType {
     pub stands: StandsBits,
 }
 impl AType {
+    /// What `hid` says, but for the `impl Trait` of a trait's fn: see `G::defined`. The default of an associated type,
+    /// or the type behind an opaque one.
+    #[inline]
+    pub fn hidden_type(&self) -> Option<Ty> {
+        Maybe::of_bits(self.hid).get()
+    }
     /// Of an opaque type: the one before it in the result of the same fn.
     #[inline]
     pub fn before(&self) -> Option<ATyId> {
@@ -1065,20 +1085,20 @@ pub struct G {
     /// = an inherent impl of core on a type that is not a struct or enum has it.
     pub patsym: VArr<u8>,
 
-    // ---- Types, and what is known of each: these have the index of its base in `tys`.
-    pub tys: Hot<Tk>,
+    // ---- Types, and what is known of each: these are indexed by its base, as `tys`.
+    pub tys: Hot<Tk, Ty>,
     pub tylist: Hot<Ty>,
     pub tymap: crate::shared::One<Ids<16>>,
     /// Per type: bit 0 if a generic parameter occurs in it, bit 1: see `canon`. Once bit 2 is set, 3 and 4 say if it is
     /// `Copy`, `Clone`. Bit 5: contains a `Proj`. Bit 6: contains a closure. Bit 7: contains a struct or enum that is
     /// not visible in the whole crate.
-    pub gp: VArr<u8>,
-    pub lay: VArr<u64>, // `Layout::pack`; computed on demand by any worker: only `publish` and `read`
+    pub gp: VArr<u8, Ty>,
+    pub lay: VArr<u64, Ty>, // `Layout::pack`; computed on demand by any worker: only `publish` and `read`
     /// Per `App` type with a layout: start of its field offsets in `offs`.
-    pub appoff: VArr<u32>,
+    pub appoff: VArr<u32, Ty>,
     pub offs: VArr<u32>,
     /// Per type, once it has a layout, `publish`ed before that: place in `lxs`, + 1, if there is something to say.
-    pub lxi: VArr<u32>,
+    pub lxi: VArr<u32, Ty>,
     pub lxs: VArr<LxKept>,
     /// Per type: `nd` + 1, or 0 if not known yet, in the lowest two bits; above them the same for `has_glue`,
     /// `cells` and `flat`. One atomic byte; workers that race write the same.
@@ -1088,9 +1108,9 @@ pub struct G {
     /// See `G::tail`; 0: not asked yet.
     pub tails: Column<AtomicU8>,
     /// Per type, memoised (`publish`): `drop_target` + 1. The second is for `pre::quiet`.
-    pub dtarget: [VArr<u64>; 2],
+    pub dtarget: [VArr<u64, Ty>; 2],
     /// Per type, memoised: the address of the list `dyn_bounds`.
-    pub dynb: VArr<u64>,
+    pub dynb: VArr<u64, Ty>,
     /// The shapes of `dyn` types, see object.rs.
     pub shapes: VArr<u32>,
     pub shapemap: crate::shared::One<Mutex<HashMap<Vec<u32>, u32>>>,
@@ -1388,7 +1408,7 @@ impl G {
         if mods(t) != 0 {
             return None;
         }
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => Some(&self.adts[a]),
             _ => None,
         }

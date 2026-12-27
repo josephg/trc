@@ -29,18 +29,32 @@ IN_USE = 3600  # seconds in which one that was asked for is not removed
 MANY_UNITS = {"CARGO_PROFILE_ITER_CODEGEN_UNITS": "64", "CARGO_PROFILE_ITER_INCREMENTAL": "false"}
 
 
+def remove(folder):
+    """Several do this at the same time: only who gets the folder to rename removes it."""
+    mine = f"{STORE}/.gone.{os.getpid()}.{os.path.basename(folder)}"
+    try:
+        os.rename(folder, mine)
+    except FileNotFoundError:
+        return  # another one has it
+    shutil.rmtree(mine)
+
+
 def forget_old():
     """Removes those that nobody has asked for lately."""
-    found = sorted((d for d in glob.glob(f"{STORE}/*-*") if os.path.exists(f"{d}/derust")), key=os.path.getmtime, reverse=True)
+    found = sorted((d for d in glob.glob(f"{STORE}/*-*") if os.path.exists(f"{d}/derust")), key=lambda d: os.path.getmtime(d) if os.path.exists(d) else 0, reverse=True)
     together = 0
     for i, folder in enumerate(found):
-        together += sum(file.stat().st_size for file in os.scandir(folder))
-        if (i >= KEPT or together > ROOM) and time.time() - os.path.getmtime(folder) > IN_USE:
-            shutil.rmtree(folder)
+        try:
+            together += sum(file.stat().st_size for file in os.scandir(folder))
+            age = time.time() - os.path.getmtime(folder)
+        except FileNotFoundError:
+            continue  # another one has removed it
+        if (i >= KEPT or together > ROOM) and age > IN_USE:
+            remove(folder)
     # Sources of a build that was ended.
     for folder in glob.glob(f"{STORE}/source.*"):
-        if time.time() - os.path.getmtime(folder) > 6 * IN_USE:
-            shutil.rmtree(folder)
+        if os.path.exists(folder) and time.time() - os.path.getmtime(folder) > 6 * IN_USE:
+            remove(folder)
 
 
 def keep(compiler, folder, said, put=shutil.copy2):
