@@ -185,6 +185,9 @@ impl<'g> Fx<'g> {
         let a = self.tuple(&[l, b]);
         self.fuel = FUEL;
         if self.may(tr, a, 0) {
+            if self.tl_on && self.tl.pend.is_some() {
+                self.lend_operand(tr, l, b);
+            }
             return r;
         }
         let v = self.newvar(false);
@@ -204,6 +207,21 @@ impl<'g> Fx<'g> {
             self.tl_coerce(w);
         }
         self.coerce(r, w)
+    }
+    /// The operand, a pointer of type `b`, is what the operator takes. If it could take nothing else on `l`, that is
+    /// known before the operand is read, and so this is lent on, not given away or captured.
+    #[cold]
+    #[inline(never)]
+    fn lend_operand(&mut self, tr: u32, l: Ty, b: Ty) {
+        if mods(b) == 0 || self.tl.own == 0 && self.der(b).0 != MUTREF {
+            return;
+        }
+        let v = self.newvar(false);
+        let a = self.tuple(&[l, v]);
+        self.fuel = FUEL;
+        if matches!(self.select(tr, a, 0), Pick::Impl(..) | Pick::Env(_)) {
+            self.tl_coerce(b);
+        }
     }
     /// What the bounds of impl `i` say of its open parameters: with `K: Borrow<Q>` and a `K` that is borrowed only as
     /// itself, `Q` is that.

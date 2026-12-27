@@ -1,0 +1,32 @@
+#head
+#![allow(warnings)]
+use std::ops::*; use std::future::Future;
+#[derive(Clone, Copy)] struct V(u8); impl Add<&V> for V { type Output = V; fn add(self, o: &V) -> V { self } } impl Add for V { type Output = V; fn add(self, o: V) -> V { self } }
+struct O(u8); impl Add<&O> for O { type Output = O; fn add(self, o: &O) -> O { self } } impl AddAssign<&O> for O { fn add_assign(&mut self, o: &O) {} }
+impl Sub<&O> for &O { type Output = O; fn sub(self, o: &O) -> O { O(1) } } impl PartialEq for O { fn eq(&self, o: &O) -> bool { true } }
+fn s() -> String { String::new() } fn o() -> O { O(1) }
+fn main() {}
+#end
+ok: fn f<'a>(m:&'a str)->impl Fn()->String+'a { || s()+m }
+ok: fn f<'a>(m:&'a str)->impl Fn()->String+'a { || { let mut x=s(); x+=m; x } }
+ok: fn f<'a>(m:&'a str)->impl Future<Output=String>+'a { async { s()+m } }
+ok: fn f<'a>(m:&'a O)->impl Fn()->O+'a { || o()+m }
+E0373: fn f<'a>(m:&'a V)->impl Fn()->V+'a { || V(1)+m }
+E0373: fn f<'a>(m:&'a O)->impl Fn()->O+'a { || m-&o() }
+ok: fn f<'a>(m:&'a O)->impl Fn()->O+'a { || &o()-m }
+ok: fn f<'a>(m:&'a O)->impl Fn()+'a { || { let mut x=o(); x+=m; } }
+ok: fn f<'a>(m:&'a O)->impl Fn()->bool+'a { || *m==o() }
+E0373: fn f<'a>(m:&'a O)->impl Fn()->bool+'a { || m==&o() }
+E0373 BUT ok: fn f<'a>(m:&'a u8)->impl Fn()->u8+'a { || 1+m }
+E0373: fn f<'a>(m:&'a u8)->impl Fn()->u8+'a { || m+1 }
+ok: fn f<'a>(m:&'a u8)->impl Fn()->bool+'a { || *m==1 }
+ok: fn f<'a>(m:&'a [u8])->impl Fn()->u8+'a { || m[0] }
+E0373 BUT ok: fn f<'a>(m:&'a u8)->impl Fn()->&'a u8+'a { || m }
+ok: fn f<'a>(m:&'a u8)->impl Fn()->Option<&'a u8>+'a { || Some(m) }
+E0373 BUT ok: fn f<'a>(m:&'a u8)->impl Fn()->(&'a u8,u8)+'a { || (m,1) }
+E0373: fn f<'a>(m:&'a u8)->impl Fn()->&'a u8+'a { || { let x=m; x } }
+E0373 BUT ok: fn f<'a>(m:&'a u8)->impl Fn()->&'a u8+'a { || if true { m } else { m } }
+E0373 BUT ok: fn f<'a>(m:&'a u8)->impl Fn()->&'a u8+'a { || match 1 { 1=>m, _=>m } }
+E0373 BUT ok: fn f<'a>(m:&'a u8)->impl Fn()->[&'a u8;1]+'a { || [m] }
+E0373: fn f<'a>(m:&'a str)->impl Fn()->String+'a { || format!("{m}") }
+ok: fn f<'a>(m:&'a str)->impl Fn()->String+'a { || m.to_string()+m+m }
