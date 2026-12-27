@@ -79,7 +79,24 @@ pub fn all_errors(g: &G, f: FnId, first: CompileError) -> Vec<CompileError> {
         untyped: vec![],
         unknown_told: false,
     };
-    let syntax = first.msg.starts_with("expected ") && first.code().is_none();
+    let broken = g
+        .broken_in(body)
+        .map(|x| Part { from: x.from, to: x.to, kind: Kind::Expression });
+    let broken: Vec<Part> = broken.collect();
+    // Of a body with an error of syntax rustc tells neither that a type is open nor anything of loans.
+    let is_doubtful = |e: &CompileError| !broken.is_empty() && (is_open_type(e) || stage(e) == 3);
+    if is_doubtful(&first) {
+        return vec![];
+    }
+    left.parts.extend(&broken);
+    // The value of such a block has no type, nor has a closure whose body it is.
+    for part in &broken {
+        let mut around = vec![];
+        in_block(g, body, crate::around::opener(g, part.from), &mut around);
+        let of_values = around.into_iter().filter(|part| part.kind == Kind::Expression);
+        left.open.extend(of_values.flat_map(|part| names_without_type(g, part)));
+    }
+    let syntax = crate::mac::syntax::is_of_text(g, &first);
     let rounds = if syntax {
         0
     } else {
@@ -90,15 +107,7 @@ pub fn all_errors(g: &G, f: FnId, first: CompileError) -> Vec<CompileError> {
         fx.telling = true;
         fx.given_types = left.typed.iter().map(|x| (x.1, x.2)).collect();
         // The borrow checker has nothing to say beside other errors.
-        let read = guard(|| {
-            crate::typenames::telling(|| {
-                if left.parts.is_empty() {
-                    fx.func(f)
-                } else {
-                    fx.read_body(f)
-                }
-            })
-        });
+        let read = guard(|| crate::typenames::telling(|| if round == 0 { fx.func(f) } else { fx.read_body(f) }));
         left.put_back();
         let Err(mut e) = read else { break };
         if e.is_internal() {
@@ -109,13 +118,17 @@ pub fn all_errors(g: &G, f: FnId, first: CompileError) -> Vec<CompileError> {
             e.tok = fx.lost(f);
         }
         let annotated = if e.msg == "type annotations needed" {
-            guard(|| fx.annotate(e.clone())).ok()
+            guard(|| fx.annotate(e.clone()))
+                .ok()
+                .map(|e| guard(|| fx.with_open_trait(e.clone())).unwrap_or(e))
         } else {
             None
         };
         g.blame(&mut e);
-        if left.parts.is_empty() {
+        if round == 0 {
             if (e.tok, e.code()) != (first.tok, first.code()) && e.msg != first.msg {
+                let what = format!("{}:{}: the second reading of a body, first `{}`", file!(), line!(), first.msg);
+                crate::fail::tell_dropped(&what, &e);
                 break;
             }
         }
@@ -138,7 +151,7 @@ pub fn all_errors(g: &G, f: FnId, first: CompileError) -> Vec<CompileError> {
             let by_type = e.msg.contains(" data in dereference of ")
                 || e.msg.contains(" data in an index of ")
                 || e.msg.contains(" data in an `");
-            if is_early || by_type || left.parts.is_empty() {
+            if is_early || by_type || round == 0 {
                 found.push(e.clone());
                 found.extend(fx.others.drain(..).map(|mut e| {
                     g.blame(&mut e);
@@ -176,7 +189,15 @@ pub fn all_errors(g: &G, f: FnId, first: CompileError) -> Vec<CompileError> {
         }
         // A bound may be asked for by the name of a struct and again by its fields.
         let same = |x: &CompileError| {
-            x.msg == e.msg && x.has_code("E0277") && part.is_some_and(|part| (part.from..part.to).contains(&x.tok))
+            let lacking = |e: &CompileError| Some(e.more.as_ref()?.unmet.as_ref()?.name.clone());
+            // `let a: T`
+            let is_of_type =
+                |e: &CompileError| g.tok(e.tok - 1) == k::COLON && [kw(s::LET), kw(s::MUT)].contains(&g.tok(e.tok - 3));
+            let is_around = || part.is_some_and(|part| (part.from..part.to).contains(&x.tok));
+            // What the types of variables ask for is looked at once.
+            x.msg == e.msg
+                && x.has_code("E0277")
+                && (is_around() || is_of_type(x) && is_of_type(&e) && lacking(x) == lacking(&e))
         };
         let others: Vec<CompileError> = fx
             .others
@@ -218,8 +239,9 @@ pub fn all_errors(g: &G, f: FnId, first: CompileError) -> Vec<CompileError> {
     }
     left.put_back();
     if found.is_empty() {
-        return vec![first];
+        return if broken.is_empty() { vec![first] } else { vec![] };
     }
+    found.retain(|e| !is_doubtful(e));
     if found.iter().all(|e| stage(e) == 3) {
         one_of_each_value(g, &mut found);
     }
@@ -228,7 +250,7 @@ pub fn all_errors(g: &G, f: FnId, first: CompileError) -> Vec<CompileError> {
     no_field_beside_missing(g, &mut found);
     no_operand_of_wrong_operator(g, &mut found);
     // An open type may follow from any other error, and rustc tells of one in a body.
-    let open = |e: &CompileError| e.msg.starts_with("type annotations needed") || e.has_code("E0790");
+    let open = is_open_type;
     let of_places = found.first().is_some_and(|e| stage(e) == 3);
     if found.iter().all(open) {
         found.truncate(1);
@@ -508,6 +530,10 @@ fn block_end(g: &G, q: u32) -> u32 {
     p
 }
 
+fn is_open_type(e: &CompileError) -> bool {
+    e.msg.starts_with("type annotations needed") || e.has_code("E0790")
+}
+
 /// Which pass of rustc finds the error: 1 for types, 2 for patterns and what else needs all types, 3 for borrows and
 /// what is dropped in constants.
 fn stage(e: &CompileError) -> u8 {
@@ -604,6 +630,10 @@ impl Left<'_> {
             return true;
         }
         if words(&e.msg).into_iter().any(said) {
+            return true;
+        }
+        // An argument of something whose type is not known.
+        if call_of(g, e.tok).is_some_and(|open| self.is_open(g.tok(open - 1), open - 1)) {
             return true;
         }
         // An array whose element was wrong: the type of the element was a guess.

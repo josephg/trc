@@ -188,6 +188,22 @@ pub fn missing(g: &G, q: u32, ended: Ended, ends: &[&'static str]) -> CompileErr
     }
 }
 
+/// `Some(...)`
+#[cold]
+pub fn three_dots(q: u32) -> CompileError {
+    let edit = Edit { from: q, to: q + 2, is_behind: false, with: "..".into() };
+    CompileError::new(q, "unexpected `...`")
+        .label("not a valid pattern")
+        .marking(Extent::UpTo(q + 2))
+        .remark(Remark {
+            level: "help",
+            text: "for a rest pattern, use `..` instead of `...`".into(),
+            ways: vec![vec![edit]],
+            applicability: Applicability::MachineApplicable,
+            ..Remark::default()
+        })
+}
+
 /// `m!()` as an item, whose bracket is at `open`, has no `;`.
 #[cold]
 pub fn call_without_semicolon(g: &G, open: u32) -> CompileError {

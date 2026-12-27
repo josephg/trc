@@ -151,6 +151,9 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     }
     r.map_err(stopped)?;
     let size = Size::of(g);
+    if job.lenient {
+        g.find_broken_blocks();
+    }
     clock.mark("collect");
 
     let r = guard(|| signatures(g, o.lib));
@@ -236,6 +239,9 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     if !errs.none() && superfluous(g, o, &errs.list()) || errs.none() && !o.lib && changed_by_unnamed(g, o) {
         return Err(Stop::More);
     }
+    if !errs.none() && lenient::worthwhile_for_syntax(g, &errs.list()) {
+        return Err(Stop::Lenient);
+    }
     let r = errs.tell(g);
     for e in &warnings {
         tell(g, "warning", e);
@@ -311,6 +317,9 @@ fn program<C: Gen + 'static>(
     bodies.check_rest(o);
     if !errs.none() && superfluous(g, o, &errs.list()) || errs.none() && !o.lib && changed_by_unnamed(g, o) {
         return Err(Stop::More);
+    }
+    if !errs.none() && lenient::worthwhile_for_syntax(g, &errs.list()) {
+        return Err(Stop::Lenient);
     }
     all_there(g)?;
     tell_all(g, &errs)?;
@@ -473,6 +482,7 @@ fn stopped(g: &G, e: CompileError) -> Stop {
 /// The end of a lenient go: the errors in bodies are told with those in declarations, and nothing is written.
 #[cold]
 fn bodies_leniently<C: Gen + 'static>(g: &'static G, o: &opts::Opts, size: &Size, threads: usize) -> Result<(), Stop> {
+    g.mend_blocks();
     let errs = Errors::default();
     Bodies::<C>::compile(g, o, size, threads, false, &errs).check_main(o);
     let _ = errs.tell(g);

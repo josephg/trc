@@ -31,6 +31,7 @@ A number that says nothing of what it is has been behind many of our bugs. So, i
 
 ## Useful to know
 - A crash of the compiler is never silent: it ends with code 70 and says the place, also where somebody catches panics, and beside errors of the program one line more tells of it (core/src/internal.rs).
+- `DERUST_DROPPED=1` says what was left out of the words of an error, where in the compiler and why; `DERUST_DROPPED=PATH` adds that to a file, to count it over many programs.
 - `DERUST_STRICT=1` turns on checks of the compiler's own state that cost time; `DERUST_STRICT=PATH` also adds each crash with its command to that file.
 - `tests/asserts.sh` builds a compiler that checks each index into a table.
 - `tools/format.py` formats the compiler; `quick.py` checks that.
