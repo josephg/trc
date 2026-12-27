@@ -11,7 +11,7 @@ use std::collections::HashMap;
 #[path = "ranges.rs"]
 mod ranges;
 #[path = "uncovered.rs"]
-mod uncovered;
+pub mod uncovered;
 #[path = "witnesses.rs"]
 mod witnesses;
 

@@ -470,3 +470,17 @@ fn f() { let v = vec![1]; v.push(2); }
 fn f() { let x; }
 fn f(x: u8) { x.y(); x.z; }
 fn f() -> u8 { }
+fn f() { std::fs::read("a")?; }
+fn f() -> u8 { std::fs::read("a")?; 1 }
+fn f() { let c = || { std::fs::read("a")?; }; }
+fn f() -> Option<u8> { std::fs::read("a")?; None }
+fn f(s: &str) -> Result<u8, std::fmt::Error> { let n = s.trim().parse::<u8>()?; Ok(n) }
+fn f(s: &str) -> Result<u8, std::fmt::Error> { let n = s.parse::<u8>().map_err(|e| e.to_string())?; Ok(n) }
+fn f(s: Option<u8>) -> Result<u8, String> { let n = s?; Ok(n) }
+fn f(s: Option<u8>) -> Result<u8, String> { Ok(s?) }
+struct S; impl S { fn f(&self) { let n: u8 = "1".parse()?; println!("{n}"); } }
+fn f(x: Option<u8>) { x?; }
+async fn f() { std::fs::read("a")?; }
+fn f(x: Result<u8, u8>) -> Option<u8> { let y = x.map(|v| v + 1)?; Some(y) }
+trait T { fn f(&self); } struct S; impl T for S { fn f(&self) { std::fs::read("a")?; } }
+const C: u8 = { let x: Option<u8> = Some(1); x? };

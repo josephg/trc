@@ -60,6 +60,8 @@ pub struct InText {
 #[derive(Clone)]
 pub struct Unmet {
     pub tr: u32,
+    /// Its name, with a path if there is another of that name.
+    pub of: String,
     /// The type, or `NONE` if it is not known.
     pub me: u32,
     pub name: String,

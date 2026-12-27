@@ -209,15 +209,19 @@ impl G {
     /// The error where type `me` does not implement trait `tr`, see `unmet_text`.
     #[cold]
     pub fn unmet_error(&self, tok: u32, tr: u32, me: &str, args: &[String]) -> CompileError {
+        let of = self.trimmed_path(mkdef(d::TRAIT, tr));
+        let bound = || format!("{me}: {of}{}", listed(args));
+        let text = crate::fx::question_mark::message(self, tok, tr, me, &bound());
         let unmet = Unmet {
             tr,
+            of,
             me: NONE,
             name: me.into(),
             args: args.to_vec(),
             asked: tr,
             is_formatted: false,
         };
-        let e = CompileError::new(tok, self.unmet_text(tr, me, args))
+        let e = CompileError::new(tok, text.unwrap_or_else(|| self.unmet_text(tr, me, args)))
             .with_code(277)
             .unmet(unmet);
         crate::placeholders::explain(self, tok, tr, e)

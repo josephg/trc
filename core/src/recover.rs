@@ -166,6 +166,9 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
             }
         }
         let (at, mismatch, unknown) = (e.tok, e.has_code("E0308"), e.has_code("E0282"));
+        if e.has_code("E0277") {
+            e = guard(|| crate::typenames::telling(|| fx.with_origins(e.clone()))).unwrap_or(e);
+        }
         // A bound may be asked for by the name of a struct and again by its fields.
         let same = |x: &CompileError| {
             x.msg == e.msg && x.has_code("E0277") && part.is_some_and(|part| (part.from..part.to).contains(&x.tok))

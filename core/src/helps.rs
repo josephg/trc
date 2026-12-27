@@ -338,7 +338,19 @@ pub fn restricted_operand(g: &G, tok: u32, tr: u32, name: &str) -> Option<Remark
     } else {
         vec![]
     };
-    restricted(g, tok, &Unmet { tr, me: NONE, name: name.into(), args, asked: tr, is_formatted: false })
+    restricted(
+        g,
+        tok,
+        &Unmet {
+            tr,
+            of: g.name(g.traits[tr as usize].name).into(),
+            me: NONE,
+            name: name.into(),
+            args,
+            asked: tr,
+            is_formatted: false,
+        },
+    )
 }
 
 /// `T: 'static`

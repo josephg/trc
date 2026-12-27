@@ -1373,6 +1373,10 @@ impl<'g> Fx<'g> {
     }
     fn question0(&mut self, e: E) -> E {
         let tk = self.p - 1;
+        if self.cur == u32::MAX && !self.incl && self.coro.out == NONE && self.cx.iter().all(|c| c.label < TRYBIKE) {
+            let e = CompileError::new(tk, "return statement outside of function body");
+            e.marking(crate::marks::Extent::Token).unlabelled().raise();
+        }
         self.gated("`?` is not allowed");
         self.learn(e.ty());
         let ty = self.sh(e.ty());
@@ -1580,7 +1584,9 @@ impl<'g> Fx<'g> {
                 that implements `FromResidual`)"
             ),
         };
-        CompileError::new(tk, text).with_code(277).raise()
+        let e = CompileError::new(tk, text).with_code(277);
+        self.with_labels(e, (ty, result), (kind(result).copied(), kind(ty).copied()), context)
+            .raise()
     }
     /// What body this is, as rustc calls it.
     #[cold]
