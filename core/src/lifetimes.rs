@@ -1622,7 +1622,7 @@ impl Fx<'_> {
         }
     }
     /// The associated type `it` for the arguments `a` of its trait, if an impl says it.
-    fn item_of_impl(&mut self, it: u32, a: Ty) -> Option<Ty> {
+    pub(super) fn item_of_impl(&mut self, it: u32, a: Ty) -> Option<Ty> {
         let g = self.g;
         let tr = g.trait_of(it);
         self.assume_own();

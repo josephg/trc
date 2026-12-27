@@ -388,10 +388,10 @@ impl Fx<'_> {
                 let lifes = alias.1.iter().zip(given);
                 let lifes = lifes.map(|(name, is)| Region { life: Life::Named(*name), is }).collect();
                 let types = types.into_iter().map(|x| (x, scope)).collect();
-                self.lay(t, &alias.0, &Scope { lifes, types, around: None, binds: false }, object, w, out)
+                self.lay(t, &alias.0, &Scope { lifes, types, around: None, binds: false }, STATIC, w, out)
             }
             Of::This => match w.this.clone() {
-                Some((header, lifes)) => self.lay(t, &header.this, &Scope::of(lifes), object, w, out),
+                Some((header, lifes)) => self.lay(t, &header.this, &Scope::of(lifes), STATIC, w, out),
                 None => {
                     self.unknown(t, &mut out.l, &mut out.tys);
                     Ok(())
@@ -492,6 +492,12 @@ impl Fx<'_> {
         out: &mut Pat,
     ) -> Result<(), Gap> {
         let g = self.g;
+        // The impl around it may say itself what it is.
+        let t = match self.item_of_impl(it, args) {
+            Some(is) if g.own_life_count(it) == 0 && g.atys[it as usize].np == 0 => is,
+            _ if t & LOCAL == 0 && g.hasj(t) => self.nz(t),
+            _ => t,
+        };
         let x = &g.atys[it as usize];
         let tr = g.trait_of(it);
         let (args, more) = if x.np == 0 {
@@ -651,7 +657,16 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn compare_sig(&mut self, f: u32, old: &Sig) {
         let name = self.g.name(self.g.fns[f as usize].name).to_string();
-        let new = guard(|| self.laid_sig(f));
+        let fun = &self.g.fns[f as usize];
+        // What holds in that fn says what its associated types are.
+        let new = guard(|| {
+            let laid = self.read_in(fun.module, |fx| {
+                fx.enter_fn(fun);
+                fx.assume_fn(fun);
+                fx.laid_sig(f)
+            });
+            laid.unwrap_or(Err("not laid out"))
+        });
         let (params, ret) = match new {
             Ok(Ok(x)) => x,
             Ok(Err(gap)) => return eprintln!("BOTH gap {gap}: {name}"),
