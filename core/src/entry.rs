@@ -67,7 +67,7 @@ fn main_fn(g: &G) -> bool {
     if real {
         let tr = termination(g);
         // An opaque type is looked at in the call.
-        if tr == NONE || f.opaques == 0 && f.ret != t::UNIT && !g.holds(tr, f.ret, 0) {
+        if tr.is_none_or(|tr| f.opaques == 0 && f.ret != t::UNIT && !g.holds(tr.into(), f.ret, 0)) {
             fail(f.sig, format!("`main` has invalid return type `{}`", g.tyname(f.ret)));
         }
     }
@@ -80,8 +80,8 @@ fn main_fn(g: &G) -> bool {
 }
 
 /// The trait `Termination` of std, or `NONE`.
-fn termination(g: &G) -> u32 {
-    g.real_std("process", "Termination", 0).map_or(NONE, |t| di(t) as u32)
+fn termination(g: &G) -> Option<TraitId> {
+    g.real_std("process", "Termination", 0).map(|t| TraitId::at(di(t) as u32))
 }
 
 /// May the fns with `#[test]` and `#[bench]` be called as such?
@@ -114,7 +114,11 @@ fn tests(g: &G) {
         if t.flags & (BENCH | SHOULD_PANIC) == SHOULD_PANIC && g.tok(arrow) == lex::k::ARROW {
             fail(head(), "functions using `#[should_panic]` must return `()`");
         }
-        if f.opaques == 0 && f.ret != t::UNIT && f.ret != t::NEVER && !g.holds(termination(g), f.ret, 0) {
+        if f.opaques == 0
+            && f.ret != t::UNIT
+            && f.ret != t::NEVER
+            && !termination(g).is_some_and(|tr| g.holds(tr.into(), f.ret, 0))
+        {
             fail(f.sig, format!("`main` has invalid return type `{}`", g.tyname(f.ret)));
         }
     }

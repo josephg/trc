@@ -148,13 +148,13 @@ fn declared(g: &G, f: u32) -> Option<Vec<u32>> {
     let at = |x: Def| crate::stability::def_at(g, x).filter(|q| g.mine(*q)).map(|q| q + 1);
     if fun.home.is_impl() {
         let im = &g.timpls[fun.home.expect_impl() as usize];
-        let t = &g.traits[im.tr as usize];
+        let t = &g.traits[im.tr];
         let of_trait = (t.f0..t.f0 + t.nf)
             .find(|i| g.fns[*i as usize].of_trait() == Some(im.tr) && g.fns[*i as usize].name == fun.name);
-        let used = [at(mkdef(d::TRAIT, im.tr)), of_trait.and_then(|f| at(mkdef(d::FN, f)))];
+        let used = [at(mkdef(d::TRAIT, im.tr.bits())), of_trait.and_then(|f| at(mkdef(d::FN, f)))];
         return Some(used.into_iter().flatten().collect());
     }
-    let of = fun.of_trait().and_then(|t| at(mkdef(d::TRAIT, t)));
+    let of = fun.of_trait().and_then(|t| at(mkdef(d::TRAIT, t.bits())));
     Some([at(mkdef(d::FN, f)), of].into_iter().flatten().collect())
 }
 /// All items of the program.

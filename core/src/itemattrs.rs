@@ -85,8 +85,8 @@ fn no_derive(g: &G, q: u32) -> ! {
 /// Of a trait of the library that can be derived: its bit.
 pub fn derive_bit(g: &G, sym: u32) -> Option<u32> {
     match sym {
-        s::CLONE => Some(CLONE),
-        s::COPY => Some(COPY),
+        s::CLONE => Some(CLONE.bits()),
+        s::COPY => Some(COPY.bits()),
         _ => DERIVES.iter().position(|x| x.0 == g.name(sym)).map(|i| 8 + i as u32),
     }
 }

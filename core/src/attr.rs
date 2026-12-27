@@ -28,7 +28,7 @@ macro_rules! marks {
 }
 marks! {
     /// Traits to derive, by their bits in `Adt::derive`.
-    DERIVED 1 << COPY | 1 << CLONE | 127 << 8;
+    DERIVED 1 << COPY.bits() | 1 << CLONE.bits() | 127 << 8;
     /// There is one that names a symbol for the linker.
     SYMBOL 1 << 2;
     /// `#[repr]`.

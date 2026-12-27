@@ -120,11 +120,11 @@ impl Fx<'_> {
             maybe |= ((r != 0) as u8) << bit;
         };
         add(7, self.builtin(CLONE, t));
-        for tr in g.all(&g.traits).map(|i| i as u32) {
-            if !g.is_auto(tr) || !g.in_core(g.traits[tr as usize].module) {
+        for tr in g.all(&g.traits) {
+            if !g.is_auto(tr) || !g.in_core(g.traits[tr].module) {
                 continue;
             }
-            if let Some(i) = names.iter().position(|n| *n == g.name(g.traits[tr as usize].name)) {
+            if let Some(i) = names.iter().position(|n| *n == g.name(g.traits[tr].name)) {
                 add(i, self.auto_in(tr, t));
             }
         }

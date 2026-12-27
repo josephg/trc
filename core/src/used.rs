@@ -74,13 +74,10 @@ struct Scan<'a> {
 
 /// The first place in each `use`, and the message.
 /// `methods`: where methods are named, and the traits they were found in.
-pub fn unused(g: &G, methods: &[(u32, u32)]) -> Vec<(u32, String)> {
+pub fn unused(g: &G, methods: &[(u32, Option<TraitId>)]) -> Vec<(u32, String)> {
     let mut s = scan(g);
     for (q, t) in methods {
-        s.methods
-            .entry(*q)
-            .or_default()
-            .insert(if *t == NONE { NONE } else { g.traits[*t as usize].name });
+        s.methods.entry(*q).or_default().insert(t.map_or(NONE, |t| g.traits[t].name));
     }
     s.imports
         .iter()

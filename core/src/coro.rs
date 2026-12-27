@@ -595,7 +595,7 @@ impl Fx<'_> {
         let base = self.args.len();
         self.push_val(e);
         let t = self.sh(e.ty());
-        let f = self.call_tr(self.lang(La::INTO_FUTURE), 0, &[t], base, ND, NONE);
+        let f = self.call_tr(self.lang_tr(La::INTO_FUTURE), 0, &[t], base, ND, NONE);
         self.learn(f.ty());
         let ty = self.norm(f.ty(), false);
         // It stays where it is until it is done.
@@ -642,7 +642,7 @@ impl Fx<'_> {
         let (cx, ct) = (self.coro.cx, self.context(tk));
         self.push_arg(E::new(ct, S(cx)));
         self.ln = self.p - 1;
-        let r = self.call_tr(self.lang(La::FUTURE), 0, &[ty], base, ND, NONE);
+        let r = self.call_tr(self.lang_tr(La::FUTURE), 0, &[ty], base, ND, NONE);
         self.ln = 0;
         self.learn(r.ty());
         let r = r.typed(self.norm(r.ty(), false));
@@ -1982,7 +1982,7 @@ impl Fx<'_> {
         if c.kind == GENR {
             let base = self.args.len();
             self.push_val(E::new(to, S(p)));
-            self.call_tr(self.lang(La::ITERATOR), 0, &[t], base, ND, NONE);
+            self.call_tr(self.lang_tr(La::ITERATOR), 0, &[t], base, ND, NONE);
             self.bind(end);
             self.ret_(E::new(t::UNIT, Unit));
             return self.finish();
@@ -2003,7 +2003,7 @@ impl Fx<'_> {
                 _ => self.rv(E::new(r, L(d.p, 0))),
             };
             self.push_val(e);
-            self.call_tr(self.lang(La::COROUTINE), 0, &[t, r], base, ND, NONE);
+            self.call_tr(self.lang_tr(La::COROUTINE), 0, &[t, r], base, ND, NONE);
         } else {
             let (z, ct) = (self.imm(0), self.context(0));
             self.push_arg(E::new(ct, S(z)));
@@ -2012,7 +2012,7 @@ impl Fx<'_> {
             if g.unwinds && g.room(t).is_some() {
                 self.owe(t, p);
             }
-            self.call_tr(self.lang(G::flow_tr(c.kind)), 0, &[t], base, ND, NONE);
+            self.call_tr(self.lang_tr(G::flow_tr(c.kind)), 0, &[t], base, ND, NONE);
             self.forget(m);
         }
         self.bind(end);

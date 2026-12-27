@@ -19,12 +19,12 @@ pub fn prim(sym: u32) -> Def {
         s::TSTR => mkdef(d::TYPE, t::STR),
         s::F32..=s::F128 => mkdef(d::TYPE, sym - s::F32 + t::F32),
         s::I128..=s::U128 => mkdef(d::TYPE, sym - s::I128 + t::I128),
-        s::COPY => mkdef(d::TRAIT, COPY),
-        s::CLONE => mkdef(d::TRAIT, CLONE),
-        s::FNONCE => mkdef(d::TRAIT, FNONCE),
-        s::FNMUT => mkdef(d::TRAIT, FNMUT),
-        s::TFN => mkdef(d::TRAIT, FN),
-        s::TDROP => mkdef(d::TRAIT, DROP),
+        s::COPY => mkdef(d::TRAIT, COPY.bits()),
+        s::CLONE => mkdef(d::TRAIT, CLONE.bits()),
+        s::FNONCE => mkdef(d::TRAIT, FNONCE.bits()),
+        s::FNMUT => mkdef(d::TRAIT, FNMUT.bits()),
+        s::TFN => mkdef(d::TRAIT, FN.bits()),
+        s::TDROP => mkdef(d::TRAIT, DROP.bits()),
         _ => 0,
     }
 }
@@ -183,7 +183,7 @@ impl G {
         match self.tys[(t & BASE) as usize] {
             Tk::Proj(i, e) => {
                 let own = self.atys[i as usize].of.as_trait().filter(|tr| *tr >= self.base.traits);
-                let private = own.map(|tr| &self.traits[tr as usize]);
+                let private = own.map(|tr| &self.traits[tr]);
                 let private = private.filter(|t| self.names.get(t.module, t.name).tvis != 0);
                 if private.is_some() {
                     private
@@ -211,16 +211,16 @@ impl G {
         match self.tys[(t & BASE) as usize] {
             Tk::App(_, s, n) | Tk::Tuple(s, n) => list(s, n),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.dyn_area(e, v),
-            Tk::Dyn(..) => self.dyn_bounds(t & BASE).iter().filter(|b| b.tr & BIND == 0).fold(v, |v, b| {
-                let t = &self.traits[b.tr as usize];
+            Tk::Dyn(..) => self.dyn_bounds(t & BASE).iter().filter(|b| b.tr.is_trait()).fold(v, |v, b| {
+                let t = &self.traits[b.tr.expect_trait()];
                 self.narrower(v, self.names.get(t.module, t.name).tvis)
             }),
             _ => v,
         }
     }
     /// Rejects associated types of an impl that are visible in fewer places than the trait and the types it is for.
-    pub fn check_area(&self, tr: u32, args: Ty, ty: Ty, tk: u32) {
-        let t = &self.traits[tr as usize];
+    pub fn check_area(&self, tr: TraitId, args: Ty, ty: Ty, tk: u32) {
+        let t = &self.traits[tr];
         if let Some(a) = self.not_pub(ty) {
             if self.names.get(t.module, t.name).tvis == 0
                 && self
@@ -283,8 +283,9 @@ impl G {
     }
     /// Does a supertrait of `tr` name an associated type? `S: Send2<B>, B: Body` with `trait Send2<B: Body>:
     /// Up<B::Data>`.
-    pub fn names_types(&self, tr: u32, depth: u32) -> bool {
-        let t = &self.traits[(tr & !BIND) as usize];
+    pub fn names_types(&self, tr: Asks, depth: u32) -> bool {
+        let Some(tr) = tr.as_trait() else { return false };
+        let t = &self.traits[tr];
         t.np > 1
             && depth < 8
             && self
@@ -356,14 +357,15 @@ impl G {
     /// Trait `tr` comes to module `m` through globs. Is it only by its name, which another trait has there because its
     /// glob is the first?
     #[inline(never)]
-    pub fn outrun(&self, m: u32, tr: u32) -> bool {
+    pub fn outrun(&self, m: u32, tr: TraitId) -> bool {
         let one = self.globs[self.modules[m as usize].globs as usize - 1];
         // Mostly there is one: `use super::*`.
-        if one.next == 0 && dk(one.target) == d::MOD && self.names.get(di(one.target) as u32, SCOPE | tr).ty != 0 {
+        if one.next == 0 && dk(one.target) == d::MOD && self.names.get(di(one.target) as u32, SCOPE | tr.bits()).ty != 0
+        {
             return false;
         }
-        let r = self.first_glob(m, self.traits[tr as usize].name);
-        dk(r) == d::TRAIT && r != mkdef(d::TRAIT, tr) && !self.renamed_glob(m, tr, &mut vec![])
+        let r = self.first_glob(m, self.traits[tr].name);
+        dk(r) == d::TRAIT && r != mkdef(d::TRAIT, tr.bits()) && !self.renamed_glob(m, tr, &mut vec![])
     }
     /// The globs of module `m`, in the order written.
     pub fn globs_of(&self, m: u32) -> Vec<Def> {
@@ -400,7 +402,7 @@ impl G {
                 first = r;
             }
             // All names of another crate are known from the start.
-            late &= t < *self.root || self.traits[di(r)].module == t;
+            late &= t < *self.root || self.traits[TraitId::at(di(r) as u32)].module == t;
             from.push(t);
         }
         if from.len() > 1 && !late {
@@ -412,14 +414,15 @@ impl G {
         first
     }
     /// Does trait `tr` come through the globs of module `m` under another name than its own?
-    fn renamed_glob(&self, m: u32, tr: u32, seen: &mut Vec<u32>) -> bool {
+    fn renamed_glob(&self, m: u32, tr: TraitId, seen: &mut Vec<u32>) -> bool {
         if seen.contains(&m) || self.modules[m as usize].globs == 0 {
             return false;
         }
         seen.push(m);
         self.globs_of(m).into_iter().any(|x| {
             dk(x) == d::MOD
-                && (self.names.get(di(x) as u32, SCOPE | tr).val != 0 || self.renamed_glob(di(x) as u32, tr, seen))
+                && (self.names.get(di(x) as u32, SCOPE | tr.bits()).val != 0
+                    || self.renamed_glob(di(x) as u32, tr, seen))
         })
     }
     /// What `sym` is in module `m`, and where that is visible, seen from module `from`: a name that arrives in several
@@ -743,7 +746,7 @@ impl G {
     /// A name that every module of the crate of `m` has: a primitive type or trait, or another crate.
     pub fn global(&self, m: u32, sym: u32) -> Def {
         match prim(sym) {
-            r if r != 0 && !(dk(r) == d::TRAIT && self.traits[di(r)].module != 0) => r,
+            r if r != 0 && !(dk(r) == d::TRAIT && self.traits[TraitId::at(di(r) as u32)].module != 0) => r,
             _ => self.outside(m, sym),
         }
     }
@@ -878,7 +881,7 @@ impl G {
     }
     /// The real core's trait `GlobalAlloc`, and its fn for the `k`th of those that alloc declares, see `attr::connect`.
     #[cold]
-    pub fn galloc_fn(&self, k: u32) -> Option<(u32, u32)> {
+    pub fn galloc_fn(&self, k: u32) -> Option<(TraitId, u32)> {
         let m = self.lookup(self.core.0, self.syms.find("alloc")?, 0);
         let t = if dk(m) == d::MOD {
             self.lookup(di(m) as u32, self.syms.find("GlobalAlloc")?, 0)
@@ -888,8 +891,8 @@ impl G {
         if dk(t) != d::TRAIT {
             return None;
         }
-        let (n, tr) =
-            (self.syms.find(["alloc", "dealloc", "realloc", "alloc_zeroed"][k as usize])?, &self.traits[di(t)]);
-        Some((di(t) as u32, (tr.f0..tr.f0 + tr.nf).find(|&f| self.fns[f as usize].name == n)?))
+        let id = TraitId::at(di(t) as u32);
+        let (n, tr) = (self.syms.find(["alloc", "dealloc", "realloc", "alloc_zeroed"][k as usize])?, &self.traits[id]);
+        Some((id, (tr.f0..tr.f0 + tr.nf).find(|&f| self.fns[f as usize].name == n)?))
     }
 }

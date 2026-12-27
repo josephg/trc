@@ -23,11 +23,11 @@ pub fn same_bounds(g: &'static G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
     // Those that the type does not have are what a bound says.
     while to.contains(&NONE) {
         let n = to.iter().filter(|t| **t == NONE).count();
-        for b in l.iter().filter(|b| b.tr & BIND != 0 && b.tr < fx::OPQ) {
+        for b in l.iter().filter(|b| b.tr.as_item().is_some()) {
             let (x, t) = g.pair(b.args);
             let t = t.wrapping_sub(t::PARAM0) as usize;
             if t < to.len() && to[t] == NONE && !g.mentions(x, &|i| to[i as usize] == NONE) {
-                to[t] = g.intern(Tk::Proj(b.tr & !BIND, g.subst(x, &to)));
+                to[t] = g.intern(Tk::Proj(b.tr.expect_item(), g.subst(x, &to)));
             }
         }
         if n == to.iter().filter(|t| **t == NONE).count() {
@@ -97,11 +97,11 @@ pub fn unions(g: &'static G, fx: &mut fx::Fx) {
                 }
             }
             // What `derive(Clone)` makes for a union is a copy.
-            if a.derive & 3 == 1 << CLONE {
+            if a.derive & 3 == 1 << CLONE.bits() {
                 let l = params(a.np);
-                fx.assume_all(&l.iter().map(|t| Bound { tr: CLONE, args: *t }).collect::<Vec<_>>());
+                fx.assume_all(&l.iter().map(|t| Bound { tr: CLONE.into(), args: *t }).collect::<Vec<_>>());
                 fx.demand(
-                    COPY,
+                    COPY.into(),
                     if a.np == 0 { a.ty } else { g.intern_app(i as u32, &l) },
                     attr::derive_at(g, attr::name_at(g, a), lex::s::CLONE),
                 );
@@ -281,7 +281,7 @@ pub fn occur(g: &G) {
         let any = vec![!0; seen.len()];
         for _ in 0..a.nb {
             for x in g.bounds.slice(a.b0 as usize, a.nb as usize) {
-                if x.tr & BIND != 0 {
+                if !x.tr.is_trait() {
                     let (k, v) = g.pair(x.args);
                     if of(g, &any, k, false) & !seen[i - b] == 0 {
                         seen[i - b] |= of(g, &any, v, false);
@@ -396,7 +396,7 @@ pub fn drop_bounds(g: &'static G, fx: &mut fx::Fx) {
     for i in g.base.adts as usize..g.adts.len() {
         fx.alone(|fx| {
             let a = &g.adts[i];
-            if a.derive >> COPY & 1 != 0
+            if a.derive >> COPY.bits() & 1 != 0
                 && g.nd(if a.np == 0 {
                     a.ty
                 } else {
