@@ -1024,28 +1024,33 @@ impl Fx<'_> {
         let g = self.g;
         debug_assert!(i + 1 < self.tl.texts.len() || self.tl.texts[i].depth == self.x.depth);
         let Text { start, ref mut way, .. } = self.tl.texts[i];
-        if amp < start || amp > start && works_behind(g, amp) {
+        if amp < start {
             return false;
         }
         if way.first().is_none_or(|w| w.at > amp) {
             way.clear();
-            way.push(Group { open: 0, at: start, end: NONE, statement: false });
+            way.push(Group { open: 0, at: start, end: NONE, ..Group::default() });
         }
         for depth in 1.. {
             // Up to the group that `amp` is in.
             let mut p = way[depth - 1].at;
             let is_group = |p: u32| matches!(g.tok(p) & 63, k::LP | k::LB | k::LC);
             while p < amp && !(is_group(p) && amp <= p + (g.tok(p) >> 6)) {
-                p += if is_group(p) { (g.tok(p) >> 6) + 1 } else { 1 };
+                p = way[depth - 1].pass(g, p, (depth == 1).then_some(start));
             }
-            way[depth - 1].at = p;
+            let element = &mut way[depth - 1];
+            element.at = p;
+            if element.works || element.condition && (p >= amp || g.tok(p) & 63 != k::LC) {
+                return false;
+            }
             if p >= amp {
                 break;
             }
             // An argument of a call is not a part, a field of a tuple struct is.
             let by = g.tok(p - 1);
             let calls = || match by & 63 {
-                k::GT => true,
+                k::GT | k::SHR => crate::attr::start_of_arguments(g, p - 1, g.tok(p))
+                    .is_none_or(|open| !names_tuple(g, open - 2, open - 1)),
                 k::IDENT => !names_tuple(g, p - 1, p),
                 k::RP => !names_tuple(g, crate::lint::open(g, p - 1) + 1, p - 1),
                 _ => false,
@@ -1054,7 +1059,8 @@ impl Fx<'_> {
                 return false;
             }
             // Nor is an operand, or what a method is called on.
-            if p > start && works_behind(g, p) || works_on_group(g, p + (g.tok(p) >> 6) + 1, depth == 1) {
+            let behind = p + (g.tok(p) >> 6) + 1;
+            if works_on_group(g, behind, depth == 1) {
                 return false;
             }
             if way.get(depth).is_none_or(|w| w.open != p || w.at > amp) {
@@ -1064,7 +1070,14 @@ impl Fx<'_> {
                 way[depth] = part_with(g, p, way[depth].at, amp);
             }
             if way[depth].statement {
-                break;
+                return false;
+            }
+            // Of `&(&x).0` the `x` is, but not of `&(&x, 1).0`, whose other parts nobody needs.
+            let taken =
+                g.tok(behind) == k::DOT || g.tok(behind) & 63 == k::LB && (depth == 1 || g.tok(p) & 63 != k::LC);
+            let alone = way[depth].first && way[depth].end == behind - 1 && g.tok(p) & 63 == k::LP;
+            if taken && !(alone && p > start && matches!(g.tok(p - 1), k::AND | k::ANDAND)) {
+                return false;
             }
         }
         true
@@ -2158,6 +2171,7 @@ impl Text {
     }
 }
 /// A group on the way to an `&`, and the element, the field, the arm or the end of a block in it that has the `&`.
+#[derive(Default)]
 struct Group {
     open: u32,
     /// Where the element begins, or later: no group between there and here has the `&`.
@@ -2165,6 +2179,38 @@ struct Group {
     end: u32,
     /// It is not an element but a statement.
     statement: bool,
+    /// It is the first one.
+    first: bool,
+    /// Of the tokens of the element before `at`: are they those of an `if`, `match` or `while` in front of its block?
+    condition: bool,
+    /// Has one of them made what follows an operand, the right side of an assignment or what a `break` gives?
+    works: bool,
+}
+impl Group {
+    /// The token at `p`, or the group that begins there, is no more than in front of the `&`. Gives what follows it.
+    /// `start`: that of the text, if there is no other group around this one.
+    fn pass(&mut self, g: &G, p: u32, start: Option<u32>) -> u32 {
+        let t = g.tok(p);
+        let before = if start == Some(p) { k::SEMI } else { g.tok(p - 1) };
+        match t & 63 {
+            k::LP | k::LB | k::LC => {
+                self.condition &= t & 63 != k::LC;
+                return p + (t >> 6) + 1;
+            }
+            k::LT if before == k::PATH => return g.skip_angles(p),
+            k::COMMA | k::SEMI | k::FATARROW | k::COLON => (self.condition, self.works) = (false, false),
+            k::KW if [s::IF, s::WHILE, s::MATCH, s::FOR].iter().any(|w| t == kw(*w)) => self.condition = true,
+            _ if self.condition => {}
+            k::KW => self.works |= t == kw(s::BREAK) || t == kw(s::RETURN),
+            k::BANG => self.works |= before & 63 != k::MACID,
+            k::EQ | k::MINUS => self.works = true,
+            // At the begin of a statement `*` is no operator, nor is `&`.
+            k::AND | k::ANDAND | k::STAR | k::OR | k::OROR if before & 63 == k::RC && start.is_none() => {}
+            k::AND | k::ANDAND | k::STAR => self.works |= crate::spans::ends_operand(before),
+            _ => self.works |= works_on(t) && t != odd::QUEST || (k::MULEQ..=k::OREQ).contains(&t),
+        }
+        p + 1
+    }
 }
 /// Is `t` an operator that makes a new value of the operand in front of it?
 fn works_on(t: u32) -> bool {
@@ -2181,16 +2227,6 @@ fn works_on_group(g: &G, q: u32, whole: bool) -> bool {
     // Behind the block of a statement these begin the next one.
     let begins = after_block && matches!(g.tok(q) & 63, k::MINUS | k::STAR | k::AND | k::ANDAND | k::OR | k::OROR);
     method || works_on(g.tok(q)) && !begins
-}
-/// Does an operator stand before `q` that makes a new value of what is there? `*` for a pointer does not.
-fn works_behind(g: &G, q: u32) -> bool {
-    let (sign, before) = (g.tok(q - 1), g.tok(q - 2));
-    match sign & 63 {
-        k::BANG => before & 63 != k::MACID,
-        k::MINUS => true,
-        k::AND | k::ANDAND | k::STAR => crate::spans::ends_operand(before) && before & 63 != k::RC,
-        _ => works_on(sign) && sign != odd::QUEST,
-    }
 }
 /// Is `p..end` a path that by its name leads to a tuple struct or variant, as `Some`?
 pub(super) fn names_tuple(g: &G, p: u32, end: u32) -> bool {
@@ -2225,5 +2261,12 @@ fn part_with(g: &G, open: u32, mut p: u32, amp: u32) -> Group {
             _ => 1,
         };
     }
-    Group { open, at, end, statement: g.tok(end) & 63 == k::SEMI }
+    Group {
+        open,
+        at,
+        end,
+        statement: g.tok(end) & 63 == k::SEMI,
+        first: at == open + 1,
+        ..Group::default()
+    }
 }
