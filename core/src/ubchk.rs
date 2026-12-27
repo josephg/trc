@@ -36,6 +36,24 @@ impl Fx<'_> {
             CHECKED
         }
     }
+    /// The same for a fn of a library of a project, whose crates have different checks for overflow: the crate itself
+    /// reads it, for all others.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn checks_for_others(&mut self, fun: &Func) -> u8 {
+        let has_checks = !self.g.opt.has(crate::opt::WRAP);
+        if !has_checks {
+            if self.unmarked(fun.sig) {
+                NOCHK
+            } else {
+                0
+            }
+        } else if fun.np != 0 || self.inline(fun.sig) {
+            0
+        } else {
+            CHECKED
+        }
+    }
     fn inline(&self, sig: u32) -> bool {
         let Some(n) = self.g.syms.find("inline") else {
             return false;

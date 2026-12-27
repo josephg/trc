@@ -1,5 +1,6 @@
 //! The bodies that the program needs for certain types: `instances` makes the code of all, `own_body` and `dep_body`
 //! read those that come out of order.
+use crate::waits::Patience;
 use crate::{
     ceval,
     cg::{Gen, RelocTarget},
@@ -156,6 +157,7 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
     let used: Mutex<Vec<usize>> = Mutex::new(vec![]);
     let work = |me: usize| {
         let mut tired = 0;
+        let mut patience: Option<Patience> = None;
         // The place of its buffer, once there is something in it.
         let (mut w, mut place): (Option<Worker<C>>, Option<usize>) = (None, None);
         let buffer = || C::new(64 << 20, 1 << 12);
@@ -180,6 +182,8 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
                 if !own.is_empty() {
                     // Another program makes these.
                     par::wait(&mut tired);
+                    let since = patience.get_or_insert_with(Patience::new);
+                    since.spent(|| format!("the code of `{}`", shown_name(g, g.inst(own[0] as usize).f)));
                     continue;
                 }
                 if open.load(SeqCst) == 0 {
@@ -235,6 +239,7 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
                 }
                 Stage::Made(calls) => calls,
             };
+            patience = None;
             places.insert(g.pbatch[i as usize].worker as usize);
             let mut new = vec![];
             follow(g.calls.slice(calls.start, calls.len()), &mut new);
@@ -256,8 +261,10 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
     if errs.none() {
         for p in used.into_inner().unwrap() {
             let mut n = 0;
+            let patience = Patience::new();
             while !g.codes.is_sealed(p) {
                 par::wait(&mut n);
+                patience.spent(|| format!("buffer {p} of code to be sealed"));
             }
         }
     }
@@ -392,6 +399,7 @@ impl<C: Gen> Worker<C> {
         let Worker { g, c, fx, .. } = self;
         let g = *g;
         c.depth(ins.depth);
+        c.for_level(crate::project::level_of(g, &ins));
         let f = ins.f.expect_fn();
         match f {
             f if (FSIZE..FRT).contains(&f) => {
@@ -428,7 +436,9 @@ impl<C: Gen> Worker<C> {
         let g = *g;
         // Bodies of the library always have all optimisations: those in the image, and with `LIB` those that the
         // program makes the code of, if they gain by it.
-        let all = g.opt.has(opt::INLINE) || g.of_image(i);
+        let level = crate::project::level_of(g, &ins);
+        c.for_level(level);
+        let all = level.unwrap_or(g.opt).has(opt::INLINE) || g.of_image(i);
         let in_lib = || g.fn_of(ins.f).is_some_and(|f| g.in_lib(g.fns[f].module));
         // What the image of the library has, or would have, is for any processor, whatever that of the program is.
         c.for_any(!g.old.making && g.of_image(i) && in_lib());

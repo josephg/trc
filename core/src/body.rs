@@ -433,6 +433,8 @@ impl<'g> Fx<'g> {
             self.b.lib = g.libopt as u8 * OPT | if self.unmarked(fun.sig) { NOCHK } else { DEPENDS };
         } else if fun.module < g.root.peek() {
             self.b.lib = self.checks(fun);
+        } else if g.only_lib && crate::project::mixed_checks() {
+            self.b.lib = self.checks_for_others(fun);
         }
         if fun.track && self.g.loud && !self.g.rt {
             self.b.def = self.g.srcpos(self.g.fn_start(fun));

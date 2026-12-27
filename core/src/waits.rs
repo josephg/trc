@@ -39,9 +39,29 @@ fn waits() -> MutexGuard<'static, Waits> {
 }
 fn sleep(mut w: MutexGuard<'static, Waits>) -> MutexGuard<'static, Waits> {
     w.sleeping += 1;
-    w = CHANGED.wait(w).unwrap_or_else(|e| e.into_inner());
+    w = CHANGED.wait_timeout(w, Patience::NAP).unwrap_or_else(|e| e.into_inner()).0;
     w.sleeping -= 1;
     w
+}
+
+/// How long a thread has waited for another one. No wait lasts longer than what the other one has to do: in a build
+/// with debug assertions one that does ends the process and says what is waited for, where else it would hang.
+pub struct Patience(std::time::Instant);
+impl Patience {
+    /// Who sleeps looks again after this time.
+    pub const NAP: std::time::Duration = std::time::Duration::from_secs(5);
+    /// Shorter than the time that tests give a compiler, and long on a busy machine.
+    const LONGEST: u64 = 90;
+    pub fn new() -> Patience {
+        Patience(std::time::Instant::now())
+    }
+    #[inline]
+    pub fn spent(&self, what: impl FnOnce() -> String) {
+        if cfg!(debug_assertions) && self.0.elapsed().as_secs() >= Self::LONGEST {
+            eprintln!("error: internal compiler error: thread {} has waited {} s for {}", me(), Self::LONGEST, what());
+            std::process::exit(70);
+        }
+    }
 }
 
 /// The number of this thread, from 1 on.
@@ -60,6 +80,11 @@ impl Waits {
         if self.sleeping != 0 {
             CHANGED.notify_all();
         }
+    }
+    /// Who waits for whom, for `Patience`.
+    fn told(&self) -> String {
+        let l: Vec<String> = self.waiting.iter().map(|x| format!("{} waits for {}", x.who, x.whom)).collect();
+        format!("{}; constants: {:?}", l.join(", "), self.constants)
     }
     /// Does thread `by` wait for this one, or is it this one? The way ends, as nobody enters a circle.
     fn lead_to_me(&self, mut by: u32) -> bool {
@@ -87,6 +112,7 @@ pub fn wait(what: usize, maker: impl Fn() -> Option<u32>) -> Result<(), Circle> 
         }
         std::hint::spin_loop();
     }
+    let patience = Patience::new();
     let mut w = waits();
     while let Some(whom) = maker() {
         if w.lead_to_me(whom) {
@@ -97,6 +123,7 @@ pub fn wait(what: usize, maker: impl Fn() -> Option<u32>) -> Result<(), Circle> 
         w.changed();
         while w.waiting.iter().any(|x| x.who == me()) {
             w = sleep(w);
+            patience.spent(|| format!("what {whom} makes; {}", w.told()));
         }
     }
     Ok(())
@@ -116,9 +143,11 @@ pub struct Constants(());
 impl Constants {
     /// Not for a thread that has it.
     pub fn take() -> Constants {
+        let patience = Patience::new();
         let mut w = waits();
         while w.constants.last().is_some_and(|by| !w.lead_to_me(*by)) {
             w = sleep(w);
+            patience.spent(|| format!("the right to evaluate constants; {}", w.told()));
         }
         w.constants.push(me());
         Constants(())

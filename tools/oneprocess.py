@@ -122,9 +122,6 @@ def make_plan(folder, outer, old, new, plan, more=()):
     calls = read_calls(folder, outer) if os.path.isdir(folder) else []
     if not calls:
         raise NotTried("no plan: no call was noted")
-    levels = {call.option("opt-level") or "0" for call in calls if not call.runs}
-    if levels != {"0"}:
-        raise NotTried("no plan: crates with an opt-level in the dev profile")
     order, dropped = in_order(calls)
     if not any(not call.runs and not call.library for call, _ in order):
         raise NotTried("no plan: " + (dropped or ["there is no program"])[0])

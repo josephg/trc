@@ -513,6 +513,7 @@ struct Call {
 
 fn calls(path: &str, world: bool) -> Result<Vec<Call>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("couldn't read the plan `{path}`: {e}"))?;
+    let _ = PLAN.set(text.clone());
     // What one call says of directories holds for all: the paths in them are unlike anyway.
     let mut dirs = std::mem::take(&mut *image::DIRS.lock().unwrap());
     let l = text
@@ -978,6 +979,23 @@ impl Project {
             }
         }
     }
+    /// Is there a file now that crate `i` has looked for in vain?
+    fn has_new_file(&self, i: usize) -> bool {
+        self.done[i].load(Acquire) != 0
+            && self
+                .table(i)
+                .files
+                .absent
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|path| real(Some(self.all[i].env), path).exists())
+    }
+    /// Is what call `i` makes gone, a program or a library of macros?
+    fn is_gone(&self, i: usize) -> bool {
+        let c = &self.all[i];
+        c.kind == Kind::Program && !c.o.bin.is_empty() && !real(Some(c.env), &c.o.bin).exists()
+    }
     /// The files of call `i` that have another text now, with that; nothing for one that cannot be read.
     fn changed(&self, i: usize) -> Vec<(usize, Option<Vec<u8>>)> {
         self.note_late_files(i);
@@ -1068,9 +1086,12 @@ impl Project {
             }
             // One that was never read has no files, and is due.
             let l = self.changed(i);
-            if l.is_empty() || due[i] == Need::All {
-                if !l.is_empty() {
+            let is_other = self.has_new_file(i);
+            if is_other || l.is_empty() || due[i] == Need::All {
+                if is_other || !l.is_empty() {
                     due[i] = Need::All;
+                } else if self.is_gone(i) {
+                    due[i] = due[i].max(Need::Link);
                 }
             } else {
                 let last = |p: &usize| self.all[*p].kind == Kind::Program && users[*p].is_empty();
@@ -1137,6 +1158,11 @@ impl Project {
             match l.as_deref() {
                 Ok("build") => {
                     let start = std::time::Instant::now();
+                    if plan_has_changed() {
+                        println!("built {AGAIN} 0");
+                        pm::end();
+                        return AGAIN;
+                    }
                     crate::codes::forget();
                     last = self.again(last);
                     opts::end_of_report();
@@ -1348,6 +1374,14 @@ fn ranks(all: &[Call]) -> Vec<u32> {
     }
     ranks
 }
+/// The text of the plan when it was read.
+static PLAN: OnceLock<String> = OnceLock::new();
+/// Then all may be other crates: the process has to begin anew, as when its tables are full.
+fn plan_has_changed() -> bool {
+    let path = BEGAN.get().map(|b| &b.1);
+    path.and_then(|p| std::fs::read_to_string(p).ok())
+        .is_some_and(|now| Some(&now) != PLAN.get())
+}
 /// Parts of the library that crates of the project name and nobody could know of before, with commas between them.
 const PARTS: &str = "DERUST_PARTS";
 /// What the environment said when the process began, which no macro or build script gets to see: the name of the
@@ -1384,6 +1418,57 @@ fn with_more_of_std(is_first: bool) -> Option<i32> {
 static OTHER_CHECKS: AtomicBool = AtomicBool::new(false);
 pub fn other_checks() -> bool {
     OTHER_CHECKS.load(Relaxed)
+}
+/// Do the crates of the project have different optimisations?
+static MIXED_LEVELS: AtomicBool = AtomicBool::new(false);
+/// The optimisations for the code of an instance, if they are not those of program `g`. As in rustc a fn without
+/// parameters is made as its own crate says, wherever it is called; what is generic, as the program does that needs it,
+/// but for what a closure of another crate is an argument of: only that crate can ask for it.
+pub fn level_of(g: &G, ins: &Instance) -> Option<crate::opt::Opt> {
+    if !MIXED_LEVELS.load(Relaxed) {
+        return None;
+    }
+    let owner = if ins.args == crate::types::t::UNIT {
+        library_of(g, g.fn_of(ins.f)?)
+    } else {
+        library_of_closures(g, ins.args)
+    }?;
+    (owner.opt != g.opt).then_some(owner.opt)
+}
+/// The library of the project that makes the code of `f`, if that has no parameters.
+fn library_of(g: &G, f: FnId) -> Option<&'static G> {
+    if g.fns[f].np != 0 {
+        return None;
+    }
+    other_owner(g, f).filter(|owner| owner.win.no != 0)
+}
+/// The library in one of whose fns without parameters a closure is that `args` has in it.
+fn library_of_closures(g: &G, args: Ty) -> Option<&'static G> {
+    if !g.nature(args.base()).has_any(crate::types::Nature::CLOSURE) {
+        return None;
+    }
+    let mut found = None;
+    g.walk(args, &mut |t| {
+        if let Tk::Closure(c, _) = g.tys[t.base()] {
+            found = g.clos[c].within.peek().as_fn().and_then(|f| library_of(g, f));
+        }
+        found.is_some()
+    });
+    found
+}
+/// The mark for checks for overflow of a generic body with these arguments, see `library_of_closures`.
+pub fn checks_of_args(g: &G, args: Ty) -> u8 {
+    let wraps = |g: &G| g.opt.has(crate::opt::WRAP);
+    if mixed_checks() && wraps(g) && library_of_closures(g, args).is_some_and(|owner| !wraps(owner)) {
+        crate::pre::CHECKED
+    } else {
+        0
+    }
+}
+/// Do some crates of the project have checks for overflow, and others not? Then each fn says whether it has them.
+static MIXED_CHECKS: AtomicBool = AtomicBool::new(false);
+pub fn mixed_checks() -> bool {
+    MIXED_CHECKS.load(Relaxed)
 }
 /// Reads the library and divides the tables.
 fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
@@ -1435,6 +1520,15 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
     ON.store(true, Relaxed);
     let other = |c: &Call| c.kind == Kind::Program && crate::compile::has_other_checks(&c.o, on.bare());
     OTHER_CHECKS.store(all.iter().any(other), Relaxed);
+    let mut wraps = all
+        .iter()
+        .filter(|c| c.kind != Kind::Run)
+        .map(|c| c.o.opt.has(crate::opt::WRAP));
+    let first = wraps.next();
+    let mut levels = all.iter().filter(|c| c.kind != Kind::Run).map(|c| c.o.opt);
+    let first_level = levels.next();
+    MIXED_LEVELS.store(levels.any(|l| Some(l) != first_level), Relaxed);
+    MIXED_CHECKS.store(wraps.any(|w| Some(w) != first), Relaxed);
     let ground = opts::Opts {
         input: "<ground>".into(),
         name: "<ground>".into(),

@@ -347,7 +347,7 @@ fn undefined<C: Gen>(g: &G, code: &Code<C>, missing: &[&str]) -> ! {
         .raise()
 }
 
-/// The fns whose code refers to one of `targets`, in the order in which they are in the program.
+/// The fns whose code refers to one of `targets`, in the order of the source.
 fn referrers<C: Gen>(g: &G, code: &Code<C>, targets: &[RelocTarget]) -> Vec<String> {
     let order = code.order;
     // The address of a fn may stand in an object.
@@ -377,6 +377,14 @@ fn referrers<C: Gen>(g: &G, code: &Code<C>, targets: &[RelocTarget]) -> Vec<Stri
             }
         }
     }
+    // As they stand in the source: how the code of a project lies depends on more than the crate.
+    let place = |c: &CodeRef| {
+        let f = c
+            .as_fn()
+            .map_or_else(|| g.inst(c.as_instance().unwrap() as usize).f, CallableBits::from);
+        g.order(g.srcpos(g.ftok(f)))
+    };
+    found.sort_by_cached_key(place);
     let mut names = crate::symbols::Writer::new(g);
     let named = found.into_iter().map(|f| {
         names.clear();

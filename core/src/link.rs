@@ -1129,7 +1129,12 @@ impl Walk<'_> {
     fn add_named(&mut self, mut f: FnId) {
         let g = self.g;
         if !g.fns[f].has_body() {
-            f = g.meant(f).unwrap_or(f);
+            if let Some(own) = g.meant(f) {
+                if g.target.arch == crate::target::Arch::Wasm32 && g.fns[f].cabi {
+                    crate::wasm::same_types(g, f, own);
+                }
+                f = own;
+            }
         }
         if !g.fns[f].has_body() {
             return self.o.ext.note(g, f);

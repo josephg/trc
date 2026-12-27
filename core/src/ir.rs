@@ -1363,7 +1363,11 @@ impl<'a> Ir<'a> {
                 g.subst(t, args)
             });
         }
-        let b = Ir { ltres: &own.ltres, ..*self };
+        let b = Ir {
+            ltres: &own.ltres,
+            lib: self.lib | crate::project::checks_of_args(g, targs),
+            ..*self
+        };
         for &p in self.params {
             if p >> 30 != PM_PTR {
                 own.params.push(p);

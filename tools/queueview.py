@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """A page to watch the queues of the machines for tests (tools/turn.py): what runs, what waits and why, what is done.
 Runs on that machine, for 127.0.0.1 alone; tools/queueview.sh starts it and opens the way to it. queueview.py [PORT]"""
-import functools, glob, http.server, json, os, re, shutil, socket, sys, threading, time, urllib.parse
+import functools, glob, http.server, json, os, re, shutil, sys, threading, time, urllib.parse
 
 DIR = os.path.realpath(os.environ.get("DERUST_LOCKS") or os.path.expanduser("~/src/derust/target"))  # on simbox behind a link
 # As in tools/turn.py: seconds until a timing that waits stops the others, and those that timings have in a row, and until short jobs start all the same.
-DRAIN, ROW, FILL = (int(os.environ.get("QUIET_" + n) or d) for n, d in (("DRAINS", 1200), ("ROW", 2700), ("FILL", 300)))
 HOME = os.path.realpath(os.path.expanduser("~/src/derust"))
 SAID = "/scratch/derust/output" if os.path.isdir("/scratch/derust") and not os.environ.get("DERUST_LOCKS") else DIR + "/output"  # as in tools/turn.py
 END = 60000  # bytes of an output that are shown first
@@ -34,8 +33,8 @@ def whose(name, folder, command, ticket):
     """Whose job it is: the name it was given, or a guess from its folder, then from the paths in its command."""
     if name:
         return name
-    if re.search(r"\bquick\.py\b", command):  # FIRST=1 for turn.py
-        return "tests before a landing" if ticket.startswith("00") else "tests of a branch"
+    if re.search(r"\bquick\.py\b", command):
+        return "tests before a landing" if ticket.startswith("0") else "tests of a branch"
     for text in (folder, command):
         for who, pattern in NAMES:
             if re.search(rf"(^|[/\s=])({pattern.replace('.*', '[^/ ]*')})(/|\s|$)", text):
@@ -103,14 +102,6 @@ def holds(pid, name):
     """Has it that lock file open?"""
     try:
         return any(link(f"/proc/{pid}/fd/{f}") == f"{DIR}/{name}" for f in os.listdir(f"/proc/{pid}/fd"))
-    except OSError:
-        return False
-
-
-def has_cores(pid):
-    """Has it some of the cores? A round over real programs does not hold machine.lock, for it makes way for a timing."""
-    try:
-        return any(link(f"/proc/{pid}/fd/{f}").startswith(DIR + "/cores/") for f in os.listdir(f"/proc/{pid}/fd"))
     except OSError:
         return False
 
@@ -284,51 +275,12 @@ def expected(timing, done):
 
 def phase(now, running, timings, done):
     """What the machine is at: a title, and lines of text in which {"left": TIME} counts down to a time and {"since": TIME} up from it."""
-    first, last = (int(n) for n in (read(DIR + "/timings.last").split() + ["0", "0"])[:2])
     at_work = next((r for r in running if r["kind"] == "timing alone"), None)
-    later = []
-    if first and now - first < ROW:
-        # As `in_row` in tools/turn.py: a round has those that were in line when it began.
-        later = [t for t in timings if int(t["arrived"]) > first] if at_work else []
-        timings = [t for t in timings if t not in later]
+    wait = [f"{len(timings)} benchmark{'s wait' if len(timings) > 1 else ' waits'} until the machine is free by itself"] if timings else ["no benchmark is waiting"]
     if at_work:
-        if last or first > at_work["start"] + 2:
-            first = at_work["start"]  # one of the older turn.sh, which does not note it
-        before = sum(d["kind"] == "timing alone" and d["start"] >= first for d in done)
-        lines = [[f"{before + 1} of {before + 1 + len(timings)}: {at_work['who']}, {at_work['short']}, for ", {"since": at_work["start"]}]]
-        # The guess goes through those in line until the time for timings in a row is up.
-        times = [expected(t, done) for t in [at_work] + timings]
-        free = max(now, at_work["start"] + times[0]) if times[0] is not None and now < at_work["start"] + times[0] + 5 else None
-        for time_needed in times[1:]:
-            if free is not None and free < first + ROW:
-                free = free + time_needed if time_needed is not None else None
-        if timings:
-            lines.append(["tests run again in ", {"left": first + ROW}, " at the latest, or when the benchmark that runs then has ended"])
-        else:
-            lines.append(["tests run again when it has ended"])
-        if later:
-            lines.append([f"{len(later)} more came later and wait{'s' * (len(later) == 1)} for the next round, 20 minutes after this one at the earliest"])
-        return "Running benchmarks", lines + ([["probably in about ", {"left": free}, " (a guess, by earlier runs and time limits)"]] if free is not None else [])
-    in_row = first and now - first < ROW and any(int(t["arrived"]) <= first for t in timings)
-    away = os.path.exists(DIR + "/elsewhere") and now - os.path.getmtime(DIR + "/elsewhere") < 100
-    never = os.path.exists(DIR + "/no-drain")
-    in_row = in_row and not never
-    came = [max(t["arrived"], last) for t in timings if (t["given"] or not away) and not never]  # the others stop nobody: see `timings` in tools/turn.py
-    if timings and (in_row or came and min(came) + DRAIN <= now):
-        lines = [[f"for {timings[0]['who']}, {timings[0]['short']}, which waits for ", {"since": timings[0]["arrived"]}]]
-        if running:
-            for pid, since in (x.split() for x in read(DIR + "/idle").splitlines()):
-                still = next((r for r in running if r["id"].endswith("." + pid)), None)
-                if still and now - os.path.getmtime(DIR + "/idle") < 60:
-                    lines.append([{"bad": f"{still['who']}, {still['short'][:70]}, has used no processor time for "}, {"since": int(since)}, {"bad": "; after 5 minutes it is ended"}])
-            lines.append([f"{len(running)} running job{'s' * (len(running) > 1)} must end first, {'only short ones start meanwhile' if not in_row and came and now - min(came) - DRAIN >= FILL else 'no other starts'}; the longest is {running[0]['who']}, {running[0]['short']}, for ", {"since": running[0]["start"]}])
-        if timings[1:]:
-            lines.append([f"then {len(timings) - 1} more: " + "; ".join(f"{t['who']}, {t['short']}" for t in timings[1:])])
-        return "Draining for benchmarks", lines
-    if timings and not came:
-        wait = [f"{len(timings)} benchmark{'s wait' if len(timings) > 1 else ' waits'} until this machine is free by itself: " + ("they stop nobody here for now, by the file target/no-drain" if never else "simbox takes them now, so they stop nobody here")]
-        return ("Running tests" if running else "Idle"), ([[f"{len(running)} job{'s' * (len(running) > 1)}"]] if running else []) + [wait]
-    wait = [f"{len(timings)} benchmark{'s wait' if len(timings) > 1 else ' waits'}: draining for them begins in ", {"left": min(came) + DRAIN}, " at the latest, sooner if the machine gets free"] if timings else ["no benchmark is waiting"]
+        time_needed = expected(at_work, done)
+        ends = [[" ends in about ", {"left": at_work["start"] + time_needed}, " (a guess, by earlier runs and time limits); then tests run again"]] if time_needed is not None else [["tests run again when it has ended"]]
+        return "Running a benchmark", [[f"{at_work['who']}, {at_work['short']}, for ", {"since": at_work["start"]}]] + ends + ([wait] if timings else [])
     return ("Running tests" if running else "Idle"), ([[f"{len(running)} job{'s' * (len(running) > 1)}"]] if running else []) + [wait]
 
 
@@ -362,10 +314,11 @@ def state():
                 s = alive[pid]
                 cores, *said = read(f"{DIR}/{folder}/{ticket}").split() or [""]
                 given = "given" in said
-                rank = "given to " + os.uname().nodename if given else "a round: one at a time has a place" if "round" in said else "later" if ticket.startswith("z") else "two of these at a time" if "waits" in said and "tests" in said else "goes first" if folder == "queue" and ticket.startswith("00") else ""
+                rank = "given to " + os.uname().nodename if given else "a round: one at a time has a place" if "round" in said else "later" if ticket.startswith("z") else "a landing: goes first" if folder == "queue" and ticket.startswith("0") else ""
                 found.append(job(s["kind"], s["folder"], s["command"], s["name"], ticket, cores, given=given, id=ticket, arrived=arrival(ticket), note=rank, pid=pid, parent=s["parent"]))
+    begun = {name.rpartition(".")[2] for name in (os.listdir(DIR + "/running") if os.path.isdir(DIR + "/running") else [])}
     for pid, s in alive.items():
-        if pid in waiting_pids or not (holds(pid, "machine.lock") or has_cores(pid)):
+        if pid in waiting_pids or not (holds(pid, "machine.lock") or pid in begun):
             continue
         log = next((started.pop(t) for t in list(started) if t.endswith("." + pid)), None)
         if log:
@@ -382,23 +335,19 @@ def state():
     runs, ended = many(running + timings + waiting)
     whos, since = who_waited(now, done, timings + waiting), min((r["start"] for r in done), default=now)
     done = sorted(done[:40] + ended, key=lambda r: r["end"] or r["start"], reverse=True)
-    old = pausing + [w for w in waiting if w["kind"] == "timing alone"]
-    if old:  # begun with the turn.sh from before 27 December 2026
-        lines[-1:] = ([] if lines[-1:] == [["no benchmark is waiting"]] else lines[-1:]) + [[f"{len(old)} benchmark{'s wait' if len(old) > 1 else ' waits'} by the old rule, which has no 20 minutes"]]
     memory = {k: int(v) / 1048576 for k, v in re.findall(r"(\w+):\s+(\d+) kB", read("/proc/meminfo"))}
     cores = os.cpu_count()
     used = sum(r["cores"] for r in running)
     first = next((w for w in waiting if w["cores"]), None)
     why = ""
-    if title in ("Running tests", "Idle") and waiting + timings:
-        if first and first["cores"] > cores - used:
-            why = f"{used} cores are given out, the first in line asks for {first['cores']} more. More than {cores - cores * 8 // 32} are given out while no more than {max(cores * 26 // 32, cores - first['cores']) - cores * 8 // 32} are really at work (landings: {cores * 8 // 32} more); jobs of half a minute start at once. "
-            why += "Others that fit go ahead until it has waited for 5 minutes." if now - first["arrived"] < FILL else f"All wait for that; the longest running is {running[0]['who']}, {running[0]['short'][:60]}." if running else ""
-        elif running and memory["MemAvailable"] < 12:
+    if title in ("Running tests", "Idle") and waiting:
+        if memory["MemAvailable"] < 12 and running:
             why = "Less than 12 GB of memory are free. Nothing new starts until there are."
+        elif first:
+            why = f"They start in this order, when there are cores for the next one: it counts with {first['cores']}, and {used} of {cores * 1.1:.0f} are given out. A job of a minute starts at once."
     disks = {d: shutil.disk_usage(d).free / 2**30 for d in ("/scratch", "/home") if os.path.isdir(d)}
     return dict(now=now, host=os.uname().nodename, processor=processor(), many=runs, title=title, lines=lines, running=running, waiting=timings + waiting + pausing, why=why, cores=cores, used=used, asked=sum(w["cores"] or 0 for w in waiting), busy=at_work(),
-                load=os.getloadavg()[0], free=memory["MemAvailable"], memory=memory["MemTotal"], disks=disks, welcome=os.path.exists(DIR + "/tests-welcome"), done=done, lane=lane(now), whos=whos, who_since=max(now - WHO_HOURS * 3600, since))
+                load=os.getloadavg()[0], free=memory["MemAvailable"], memory=memory["MemTotal"], disks=disks, done=done, lane=lane(now), whos=whos, who_since=max(now - WHO_HOURS * 3600, since))
 
 
 PAGE = """<!DOCTYPE html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Queue</title><style>
@@ -427,7 +376,6 @@ const span = s => (s = Math.max(0, Math.round(s)), s < 60 ? s + " s" : s < 3600 
 function add(to, tag, text, cls) { const e = to.appendChild(document.createElement(tag)); e.textContent = text; if (cls) e.className = cls; return e }
 const clock = t => (t = Math.max(0, Math.round(t)), (t >= 3600 ? Math.floor(t / 3600) + ":" + String(Math.floor(t % 3600 / 60)).padStart(2, "0") : Math.floor(t / 60)) + ":" + String(t % 60).padStart(2, "0"))
 const at = t => new Date(t * 1000).toTimeString().slice(0, 5)
-let leafAnswers = false
 // One machine: its part of the page, and what the server there says every two seconds.
 function machine(name, base) {
 const box = $("machines").appendChild(document.createElement("section")); box.className = "machine"; box.id = name; box.append($("new").content.cloneNode(true))
@@ -435,7 +383,6 @@ const part = x => box.querySelector("." + x), link = add($("all"), "a", name); l
 const me = { name, base, inform, doing, jobs: () => s ? [...s.many, ...s.running, ...s.waiting, ...s.done] : [] }
 part("title").textContent = name
 function tell() {
-  if (name == "leaf") leafAnswers = !!s
   link.textContent = s ? `${name}: ${s.title}, ${s.busy.toFixed(0)} of ${s.cores} cores at work, ${s.running.length} running, ${s.waiting.length} waiting` : `${name}: no answer` }
 function show(id, jobs, times) {
   const box = part(id); box.textContent = ""
@@ -443,7 +390,6 @@ function show(id, jobs, times) {
   for (const j of jobs) {
     const row = add(box, "div", "", "job")
     add(add(row, "div", j.who), "small", "on " + name + (j.kind ? ", " + j.kind : "") + (j.cores && j.kind != "timing alone" ? ", " + j.cores + (j.cores > 1 ? " cores" : " core") : "") + (j.note ? ", " + j.note : ""))
-    if (name == "simbox" && !s.welcome && leafAnswers && ["busy", "build"].includes(j.kind) && id != "done") add(row.firstChild, "small", "tests belong on leaf", "bad")
     add(row, "code", j.short).title = j.command + "\\n" + j.folder
     const [big, small, bad] = times(j), t = add(row, "div", big, bad ? "time bad" : "time"); add(t, "small", small)
     row.onclick = () => { if (!String(getSelection())) look(j, me) }
@@ -558,15 +504,7 @@ def watch():
             note_runs()
         except OSError:
             pass
-        for _ in range(2):
-            if os.uname().nodename == "leaf" and not os.environ.get("DERUST_LOCKS"):
-                try:  # as long as simbox answers, benchmarks do not stop the tests here: see `elsewhere` in tools/turn.py
-                    socket.create_connection(("simbox", 22), 2).close()
-                    with open(DIR + "/elsewhere", "w"):
-                        pass
-                except OSError:
-                    pass
-            time.sleep(30)
+        time.sleep(60)
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
