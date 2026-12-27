@@ -358,7 +358,7 @@ class Built(cratetests.Project):
         self.said = said
         # Each crash of our compiler, also one that it had while it looked for other errors.
         everything = said + "\n".join(json.loads(line)["message"].get("rendered") or "" for line in out.splitlines() if line.startswith('{"reason":"compiler-message"'))
-        self.crashes += [line[:400] for line in dict.fromkeys(re.findall(r"^error: (?:internal compiler error|the compiler crashed)[^\n]*", everything, re.M))]
+        self.crashes += [line[:400] for line in dict.fromkeys(re.findall(r"^error: (?:internal compiler error|the compiler crashed|the compiler could not decide)[^\n]*", everything, re.M))]
         # A compiler that dies has no message of its own.
         # 70: a panic that it catches, see DERUST_STRICT.
         for crash in re.findall(r"error: could not compile (`[^`]+`[^\n]*)\n\nCaused by:\n[^\n]*\((signal[^)]*|exit status: 70)\)", said):
@@ -1058,7 +1058,7 @@ def print_crashes(results):
     """The places in our compiler where it crashed, each with the programs that show it."""
     places = collections.defaultdict(set)
     for result in results:
-        for text in [*result.get("crashes", []), *re.findall(r"error: (?:internal compiler error|the compiler crashed)[^\n]*", result.get("engine", {}).get("said", ""))]:
+        for text in [*result.get("crashes", []), *re.findall(r"error: (?:internal compiler error|the compiler crashed|the compiler could not decide)[^\n]*", result.get("engine", {}).get("said", ""))]:
             place = re.search(r"src/[\w/]+\.rs:\d+", text)
             places[(place[0] if place else "?") + "  " + cause(text)].add(read_app(result["app"]).name)
     if places:
