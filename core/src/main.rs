@@ -126,6 +126,7 @@ mod stdpack;
 mod stores;
 mod symbols;
 mod target;
+mod train;
 mod transmute;
 #[rustfmt::skip] // generated
 mod unicode;
@@ -165,6 +166,11 @@ fn main() {
     #[cfg(target_os = "linux")]
     util::no_page();
     util::strict();
+    // PROTOTYPE, train.rs. Not for the compilers that make the images of the library.
+    let tree = std::env::var("DERUST_TREE").ok();
+    std::env::remove_var("DERUST_TREE");
+    let world = std::env::var("DERUST_WORLD").ok();
+    std::env::remove_var("DERUST_WORLD");
     let args: &'static [String] = std::env::args().skip(1).collect::<Vec<_>>().leak();
     crash::explain(args);
     #[cfg(target_os = "linux")]
@@ -179,7 +185,13 @@ fn main() {
             par::low(64 << 20);
             let mut c = 0;
             for _ in 0..o.reps {
-                c = drive(&o);
+                if let Some(p) = &world {
+                    util::end(train::world(p, &o));
+                }
+                c = match &tree {
+                    Some(p) => train::run(p, &o),
+                    None => drive(&o),
+                };
             }
             opts::end_of_report();
             util::end(c)

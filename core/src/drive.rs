@@ -25,6 +25,9 @@ pub struct Job<'a> {
     pub drops: bool,
     /// See lenient.rs.
     pub lenient: bool,
+    /// PROTOTYPE, train.rs: the crate whose tables this one goes on with, and its number.
+    pub prev: Option<&'static G>,
+    pub nth: u64,
 }
 
 impl Job<'_> {
@@ -54,6 +57,8 @@ pub fn drive(o: &opts::Opts) -> i32 {
                 assets: vec![],
                 drops: false,
                 lenient: false,
+                prev: None,
+                nth: 0,
             })
         });
         let l = std::mem::take(&mut *realstd::WANTED.lock().unwrap());
@@ -181,7 +186,7 @@ pub fn superfluous(g: &G, o: &opts::Opts, errs: &[CompileError]) -> bool {
     for c in g.files.own().iter().filter(|c| c.base >= krate.tok) {
         look(c.base, c.base + c.n);
     }
-    look(krate.xtok, (g.mac.xnext.0.load(Relaxed) as u32).max(krate.xtok));
+    look(krate.xtok, crate::train::expansions(g).max(krate.xtok));
     *SPARE.lock().unwrap() = open.into_iter().map(|x| x.1.clone()).collect();
     !SPARE.lock().unwrap().is_empty()
 }
@@ -203,7 +208,7 @@ pub enum Stop {
     More,
 }
 
-fn once(j: Job) -> Result<(), Stop> {
+pub fn once(j: Job) -> Result<(), Stop> {
     show(false);
     let r = once1(j);
     pm::end();
@@ -360,7 +365,7 @@ fn lower<'a>(
 /// the library of Rust is there for all projects, and one would replace what the libraries of another stand on. Crates
 /// of macros are in none, they come as they are.
 #[allow(clippy::type_complexity)]
-fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<pm::Lib>), String> {
+pub fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<pm::Lib>), String> {
     let mut l: Vec<Arc<Image>> = vec![];
     let mut open = |p: &str| -> Result<usize, String> {
         if let Some(i) = l.iter().position(|x| x.path == p) {
@@ -543,6 +548,8 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
                 assets: vec![],
                 drops: false,
                 lenient: false,
+                prev: None,
+                nth: 0,
             });
             INSIDE.store(old, std::sync::atomic::Ordering::Relaxed);
             // A large program does this for a hundred crates.

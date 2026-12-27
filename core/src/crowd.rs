@@ -2,7 +2,8 @@
 //! lists are short and read from end to end. A long one is sorted once, by the kinds of types (`G::head`) in it, when
 //! it is first asked about: else each call and each impl would take longer the larger the program is.
 use crate::glob::*;
-use std::sync::OnceLock;
+use std::collections::HashSet;
+use std::sync::{Arc, OnceLock};
 
 /// Lists up to this length are read as they are. `-Z crowd-items=N` and `-Z crowd-impls=N` set another limit, for tests
 /// and timings: what comes out is the same.
@@ -11,19 +12,65 @@ pub struct Crowds {
     /// The limits for `items` and `impls`.
     pub limits: (u32, u32),
     /// For a name and a kind of `Self` the items of that name (in `titems`) in traits with an impl for that kind.
-    items: OnceLock<Vec<((u32, u32), u32)>>,
+    items: OnceLock<Layers<(u32, u32)>>,
+    /// PROTOTYPE, train.rs: what the crate below knew: names that were crowded, how many items and impls there were.
+    old_items: Option<(Layers<(u32, u32)>, HashSet<u32>, usize, usize)>,
+    old_impls: Option<(Layers<(u32, u32, u32)>, usize)>,
+    names: OnceLock<HashSet<u32>>,
     /// For a trait, the kind of `Self` and that of `G::second` the impls (+ 1).
-    impls: OnceLock<Vec<((u32, u32, u32), u32)>>,
+    impls: OnceLock<Layers<(u32, u32, u32)>>,
 }
 impl Crowds {
     pub fn new(limits: (u32, u32)) -> Crowds {
-        Crowds { limits, items: OnceLock::new(), impls: OnceLock::new() }
+        Crowds {
+            limits,
+            items: OnceLock::new(),
+            impls: OnceLock::new(),
+            old_items: None,
+            old_impls: None,
+            names: OnceLock::new(),
+        }
+    }
+    /// The next crate begins with what this one had sorted.
+    pub fn go_on(&mut self, old: &Crowds, _: usize) {
+        self.old_items = match (old.items.get(), old.names.get()) {
+            (Some(l), Some(n)) => Some((l.clone(), n.clone(), l.seen.0, l.seen.1)),
+            _ => old.old_items.clone(),
+        };
+        self.old_impls = match old.impls.get() {
+            Some(l) => Some((l.clone(), l.seen.1)),
+            None => old.old_impls.clone(),
+        };
     }
 }
-/// What a sorted list has for the keys from `a` up to `b`, without that.
-fn between<K: Ord + Copy>(l: &[(K, u32)], a: K, b: K) -> &[(K, u32)] {
-    let l = &l[l.partition_point(|x| x.0 < a)..];
-    &l[..l.iter().take_while(|x| x.0 < b).count()]
+/// Sorted lists, each at least twice as long as the next: adding to them costs little, and there are few.
+#[derive(Clone)]
+struct Layers<K> {
+    l: Vec<Arc<Vec<(K, u32)>>>,
+    /// As many items and impls were there.
+    seen: (usize, usize),
+}
+impl<K: Ord + Copy> Layers<K> {
+    fn new(l: Vec<(K, u32)>, seen: (usize, usize)) -> Self {
+        Layers { l: vec![Arc::new(l)], seen }
+    }
+    fn add(mut self, mut new: Vec<(K, u32)>, seen: (usize, usize)) -> Self {
+        while self.l.last().is_some_and(|x| x.len() < 2 * new.len()) {
+            new.extend(self.l.pop().unwrap().iter());
+            new.sort_unstable();
+            new.dedup();
+        }
+        if !new.is_empty() {
+            self.l.push(Arc::new(new));
+        }
+        self.seen = seen;
+        self
+    }
+}
+/// What sorted lists have for the keys from `a` up to `b`, without that.
+fn between<K: Ord + Copy>(l: &Layers<K>, a: K, b: K) -> impl Iterator<Item = &(K, u32)> {
+    l.l.iter()
+        .flat_map(move |l| l[l.partition_point(|x| x.0 < a)..].iter().take_while(move |x| x.0 < b))
 }
 
 /// Items of traits that have one name, each with its trait: those from `next` on in the list of `G::tsym`, or `some`.
@@ -163,10 +210,63 @@ impl G {
         l.dedup();
         Named { next: 0, some: Some(l), outer: false }
     }
-    fn sort_items(&self) -> Vec<((u32, u32), u32)> {
+    fn sort_items(&self) -> Layers<(u32, u32)> {
+        let seen = (self.titems.len(), self.timpls.len());
+        let name_of = |it: &TItem| match dk(it.def) {
+            d::FN => self.fns[di(it.def)].name,
+            d::CONST => self.consts[di(it.def)].name,
+            _ => self.atys[di(it.def)].name,
+        };
+        if let Some((old, names, n, impls)) = &self.crowds.old_items {
+            let new = self.titems.slice(*n, seen.0 - *n);
+            if new.iter().all(|it| !self.crowded(name_of(it)) || names.contains(&name_of(it))) {
+                let mut out = vec![];
+                // The items of a trait lie together, but what counts is that they are few.
+                for (i, it) in new.iter().enumerate() {
+                    let t = &self.traits[it.tr as usize];
+                    if (it.tr < NBT || t.auto || t.lang != 0) && names.contains(&name_of(it)) {
+                        out.push(((name_of(it), ANY), (*n + i) as u32));
+                    }
+                }
+                let mut own: std::collections::HashMap<u32, Vec<(u32, u32)>> = Default::default();
+                for (i, it) in new.iter().enumerate().filter(|x| names.contains(&name_of(x.1))) {
+                    own.entry(it.tr).or_default().push((name_of(it), (*n + i) as u32));
+                }
+                let first_new = new.iter().map(|it| it.tr).min().unwrap_or(NONE);
+                for im in self.timpls.slice(*impls, seen.1 - *impls) {
+                    let kind = self.kind(self.trargs(im.tr, &im.args)[0]);
+                    if im.tr < first_new {
+                        // A trait from below: what it has is found under its names.
+                        let t = &self.traits[im.tr as usize];
+                        let fns = (t.f0..t.f0 + t.nf).map(|f| self.fns[f as usize].name);
+                        for name in fns.chain((t.c0..t.c0 + t.nc).map(|c| self.consts[c as usize].name)) {
+                            if !names.contains(&name) {
+                                continue;
+                            }
+                            let mut i = self.tsym.raw_get(name);
+                            while i != 0 {
+                                let it = self.titems[i as usize - 1];
+                                if it.tr == im.tr {
+                                    out.push(((name, kind), i - 1));
+                                }
+                                i = it.next;
+                            }
+                        }
+                    }
+                    for (name, i) in own.get(&im.tr).into_iter().flatten() {
+                        out.push(((*name, kind), *i));
+                    }
+                }
+                out.sort_unstable();
+                out.dedup();
+                let _ = self.crowds.names.set(names.clone());
+                return old.clone().add(out, seen);
+            }
+        }
         // Per trait its items with such names.
         let mut own = vec![];
         let mut out = vec![];
+        let mut names = HashSet::new();
         for (i, it) in self.titems.slice(0, self.titems.len()).iter().enumerate() {
             let name = match dk(it.def) {
                 d::FN => self.fns[di(it.def)].name,
@@ -177,6 +277,7 @@ impl G {
             if !self.crowded(name) || self.tsym.raw_get(name) != i as u32 + 1 {
                 continue;
             }
+            names.insert(name);
             let mut i = i as u32 + 1;
             while i != 0 {
                 let it = self.titems[i as usize - 1];
@@ -198,7 +299,8 @@ impl G {
         }
         out.sort_unstable();
         out.dedup();
-        out
+        let _ = self.crowds.names.set(names);
+        Layers::new(out, seen)
     }
     /// Puts impl `id` in the list of those of trait `tr` for the kind of type `head` (with `HEAD`). In serial code.
     /// Under the same name as a type is how many there are.
@@ -227,7 +329,7 @@ impl G {
     #[inline(never)]
     fn some_impls(&self, tr: u32, h: u32, k: u32) -> Impls {
         let all = self.sorted_impls();
-        let of = |k: u32| between(all, (tr, h, k), (tr, h, k + 1)).iter().map(|x| x.1);
+        let of = |k: u32| between(all, (tr, h, k), (tr, h, k + 1)).map(|x| x.1);
         let mut l: Vec<u32> = of(k).collect();
         if k != ANY {
             l.extend(of(ANY));
@@ -235,20 +337,26 @@ impl G {
         }
         Impls { next: 0, some: Some(l) }
     }
-    fn sorted_impls(&self) -> &[((u32, u32, u32), u32)] {
+    fn sorted_impls(&self) -> &Layers<(u32, u32, u32)> {
         self.crowds.impls.get_or_init(|| {
+            let from = self.crowds.old_impls.as_ref().map_or(0, |o| o.1);
             let mut l: Vec<_> = self
                 .timpls
-                .slice(0, self.timpls.len())
+                .slice(from, self.timpls.len() - from)
                 .iter()
                 .enumerate()
+                .map(|(i, im)| (i + from, im))
                 .filter(|x| !x.1.part && (!x.1.neg || self.is_auto(x.1.tr)))
                 .map(|(i, im)| {
                     ((im.tr, self.head(self.trargs(im.tr, &im.args)[0]), self.second(im.tr, im.args)), i as u32 + 1)
                 })
                 .collect();
             l.sort_unstable();
-            l
+            let seen = (0, self.timpls.len());
+            match &self.crowds.old_impls {
+                Some(o) => o.0.clone().add(l, seen),
+                None => Layers::new(l, seen),
+            }
         })
     }
     /// What tells impls for one kind of type apart, as a kind behind all pointers: what `Self` points to, else the next
@@ -283,7 +391,6 @@ impl G {
             };
             if many {
                 between(self.sorted_impls(), (a.tr, 0, 0), (a.tr + 1, 0, 0))
-                    .iter()
                     .map(|x| x.1)
                     .filter(of)
                     .collect()
@@ -294,12 +401,16 @@ impl G {
             return Impls { next: a.next, some: None };
         } else {
             let (l, k) = (self.sorted_impls(), self.second(a.tr, a.args));
-            let l = if k == ANY {
-                [between(l, (a.tr, h, 0), (a.tr, h + 1, 0)), &[]]
+            let mut found: Vec<u32> = if k == ANY {
+                between(l, (a.tr, h, 0), (a.tr, h + 1, 0)).map(|x| x.1).collect()
             } else {
-                [between(l, (a.tr, h, k), (a.tr, h, k + 1)), between(l, (a.tr, h, ANY), (a.tr, h, ANY + 1))]
+                between(l, (a.tr, h, k), (a.tr, h, k + 1))
+                    .chain(between(l, (a.tr, h, ANY), (a.tr, h, ANY + 1)))
+                    .map(|x| x.1)
+                    .collect()
             };
-            l.iter().flat_map(|l| l.iter()).map(|x| x.1).filter(|j| *j < i).collect()
+            found.retain(|j| *j < i);
+            found
         };
         l.sort_unstable();
         Impls { next: 0, some: Some(l) }

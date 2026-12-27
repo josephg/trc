@@ -90,6 +90,14 @@ pub fn start(n: usize) {
         }
     }
 }
+/// In a process just forked: the workers are those of the other one.
+pub fn forked() {
+    SIZE.store(1, Relaxed);
+    for s in &SEATS {
+        s.job.store(null_mut(), Relaxed);
+        s.thread.store(null_mut(), Relaxed);
+    }
+}
 /// How many threads there are.
 pub fn size() -> usize {
     SIZE.load(Relaxed).max(1)

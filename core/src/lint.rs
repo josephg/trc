@@ -1010,7 +1010,7 @@ pub fn regions(g: &G, made: bool) -> Vec<(u32, u32)> {
     // `#![cfg(..)]` at the start may cut out the whole file.
     l.retain(|x| guard(|| crate::collect::inner(g, x.0).1 & crate::attr::OFF == 0).unwrap_or(true));
     if made {
-        l.push((g.base.xtok, g.mac.xnext.0.load(Relaxed) as u32));
+        l.push((g.base.xtok, crate::train::expansions(g)));
     }
     l
 }

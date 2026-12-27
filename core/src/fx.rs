@@ -483,7 +483,7 @@ pub struct Fx<'g> {
     readers: Vec<Box<Fx<'g>>>,
     /// Where the variable stands that is bound next.
     pub bound_at: u32,
-    scope: Vec<u32>,       // symbol -> var index + 1
+    scope: std::mem::ManuallyDrop<Vec<u32>>, // symbol -> var index + 1
     undo: Vec<(u32, u32)>, // (symbol, previous)
     pls: Vec<V>,           // places of the parameters
     loopstack: Vec<u32>,
@@ -1016,9 +1016,17 @@ impl<'g> Fx<'g> {
             ltl: vec![],
             vars: vec![],
             scope: {
-                let mut v = vec![0; *g.nsym + 1 + (1 << 13)];
-                v.truncate(*g.nsym + 1);
-                v
+                // Memory of the system is 0 already, and only the pages with names that occur are touched. Never given
+                // back: PROTOTYPE.
+                let (n, room) = (*g.nsym + 1, *g.nsym + 1 + (1 << 20));
+                if crate::train::MANY.load(std::sync::atomic::Ordering::Relaxed) {
+                    let p = crate::util::reserve(room * 4) as *mut u32;
+                    std::mem::ManuallyDrop::new(unsafe { Vec::from_raw_parts(p, n, room) })
+                } else {
+                    let mut v = vec![0; *g.nsym + 1 + (1 << 13)];
+                    v.truncate(n);
+                    std::mem::ManuallyDrop::new(v)
+                }
             }, // Room for `own_sym`: the first push would copy all of it.
             undo: vec![],
             pls: vec![],

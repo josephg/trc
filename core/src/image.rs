@@ -565,7 +565,7 @@ fn opaque_impls(g: &G) -> Vec<(u32, u32)> {
 fn close(g: &G) {
     let b = &*g.base;
     // For consts with closures: numbers of these are not used again.
-    for i in 0..g.clos.len() {
+    for i in if crate::train::on() { b.clos as usize } else { 0 }..g.clos.len() {
         let c = g.clos.at(i);
         if !c.kept.is_null() {
             c.kept = std::ptr::null();
@@ -578,14 +578,15 @@ fn close(g: &G) {
     // with code, so are all.
     let old = |o: u32| o != 0 && o < b.objs;
     if !g.old.making {
-        for i in 0..b.kinsts as usize {
+        for i in 0..if crate::train::on() { 0 } else { b.kinsts as usize } {
             let k = g.kinsts.at(i);
             if k.obj >= b.objs {
                 k.obj = 0;
             }
         }
     }
-    for i in 0..g.consts.len() {
+    let (from, touched) = crate::train::touched();
+    for i in touched.into_iter().filter(|i| *i < b.consts as usize).chain(if from { b.consts as usize } else { 0 }..g.consts.len()) {
         let c = g.consts.at(i);
         if c.np == 0 && (g.old.making || i < b.consts as usize && old(c.obj)) {
             continue;
@@ -651,6 +652,61 @@ fn close(g: &G) {
             }
         }
     }
+}
+/// PROTOTYPE, see train.rs: what `save` and `load` do with the lists of a crate, without a file.
+pub fn leave(g: &G, id: u64) {
+    close(g);
+    for i in g.mac.defs.len()..g.mac.list.len() {
+        let mut d = unsafe { (*g.mac.list.read(i as u32)).def() };
+        d.items |= g.mac.makes(d.name);
+        d.path = d.open != 0 && g.tok(d.open - 2) == crate::lex::kw(crate::lex::s::MACRO);
+        g.mac.defs.push(d);
+    }
+    g.lib_impls.extend(g.impls.slice(0, g.impls.len()));
+    let own = |q: u32| q >= if q < X0 { g.base.tok } else { g.base.xtok };
+    let (opaque, binders) = (opaque_impls(g), own_binders(g));
+    g.oimpls.lock().unwrap().extend(opaque.iter().map(|x| x.0));
+    {
+        let mut l = g.binders.lock().unwrap();
+        l.retain(|x| !own(x.1));
+        l.extend(binders.chunks(2).map(|x| (Bound { tr: x[0].0, args: x[0].1 }, x[1].0)));
+    }
+    let log: &'static [(u32, u32)] = g.mac.log.iter().filter(|x| own(x.0)).copied().collect::<Vec<_>>().leak();
+    g.mac.logs.get_mut().push(log.split_at(log.partition_point(|x| x.0 < X0)));
+    let (mut files, mut cuts, mut paths): (Vec<(&'static File, [u64; 4])>, Vec<[u64; 5]>, String) = Default::default();
+    let mut nth: HashMap<usize, usize> = HashMap::new();
+    for c in g.files.own() {
+        let i = *nth.entry(c.file as *const File as usize).or_insert_with(|| {
+            let f = c.file;
+            files.push((
+                f,
+                [(paths.len() as u64) << 32 | f.path.len() as u64, f.s as u64, f.e as u64, f.rank.load(Relaxed) as u64],
+            ));
+            paths += f.path;
+            files.len() - 1
+        });
+        cuts.push([c.s as u64, c.e as u64, c.base as u64, c.n as u64, i as u64]);
+    }
+    if !cuts.is_empty() {
+        g.files.old.get_mut().push(Libs::new(crate::load::Lib {
+            paths: paths.leak().as_bytes(),
+            files: files.into_iter().map(|f| f.1).collect::<Vec<_>>().leak(),
+            cuts: cuts.leak(),
+        }));
+    }
+    let libs = crate::link::own_libs(g);
+    let named = g.mac.named.lock().unwrap().iter().map(|n| g.name(*n)).collect::<Vec<_>>().join("\n");
+    let c = g.crates.get_mut().last_mut().unwrap();
+    c.id = id;
+    c.libs = libs;
+    c.feats = g.mac.feats.load(Relaxed);
+    c.limit = g.mac.limit.load(Relaxed);
+    c.params = t::params();
+    c.named = named.leak();
+}
+/// The same as `G::externs`.
+pub fn externs(g: &G) -> bool {
+    g.externs()
 }
 /// Clears what a type does not use of its words.
 fn plain(l: &mut [Tk]) {
@@ -1829,6 +1885,44 @@ impl Image {
         }
         Ok(to)
     }
+    /// The code that lies in the images of the library.
+    pub fn load_code(&self, g: &G) {
+        let row = self.row();
+        for m in row.iter().filter(|m| m.head.pre[1].1 != 0) {
+            let (p, im) = (m.head.pre.map(|x| cut(m.map, x)), list::<u64>(cut(m.map, m.head.pre[18])));
+            g.take(
+                std::array::from_fn(|i| p[i]),
+                crate::pre::Raw {
+                    code: p[11],
+                    relocs: p[12],
+                    parts: p[13],
+                    rec: p[14],
+                    files: list(p[15]),
+                    sigs: p[16],
+                    isigs: p[17],
+                    unw: [p[20], p[21], p[22]],
+                    lines: [p[23], p[24], p[25], p[26]],
+                },
+            );
+            g.instmap
+                .stand_on(std::iter::once(std::array::from_fn(|i| &im[m.head.iparts[i] as usize] as *const u64)));
+            (g.old.get_mut().nsym, g.old.get_mut().modules) = (m.head.nsym as u32, m.head.bound[0] as u32);
+            g.report.store(m.head.report as u32, Relaxed);
+            g.kmap.stand_on(std::iter::once([list::<u64>(p[19]).as_ptr()]));
+            for (x, i) in g.unwind_fns.iter().zip(m.head.unwind_fns) {
+                x.store(i as u32, Relaxed);
+            }
+        }
+        for i in row.iter().map(|m| &m.info) {
+            if !i.decls.is_empty() {
+                let o = g.old.get_mut();
+                (o.decls, o.named) = (i.decls.to_vec(), i.named.to_vec());
+            }
+            if !i.leads.is_empty() {
+                g.old.get_mut().leads = i.leads.to_vec();
+            }
+        }
+    }
     /// Puts the rest of it in place, and of what is below. The tables of `g` are still empty.
     pub fn load(&self, g: &G) -> std::io::Result<()> {
         let h = &self.head;
@@ -1838,6 +1932,8 @@ impl Image {
         if h.flags & 8 != 0 {
             g.syms.macs.store(true, Relaxed);
         }
+        self.load_code(g);
+        #[cfg(any())]
         for m in row.iter().filter(|m| m.head.pre[1].1 != 0) {
             let (p, im) = (m.head.pre.map(|x| cut(m.map, x)), list::<u64>(cut(m.map, m.head.pre[18])));
             g.take(

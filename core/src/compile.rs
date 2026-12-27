@@ -19,7 +19,7 @@ use crate::{
     report::{report, tell, told, Errors},
     routines,
     stdnames::{flat_preludes, lang_items, names_that_drop},
-    subt,
+    subt, train,
     util::{self, *},
 };
 use std::sync::atomic::{AtomicUsize, Ordering::*};
@@ -113,7 +113,10 @@ impl Clock {
 pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     let o = job.o;
     let mut clock = Clock::new();
-    let at = job.base.as_ref().map_or(image::Free::default(), |b| b.free());
+    let at = match job.prev {
+        Some(g) => train::place(g),
+        None => job.base.as_ref().map_or(image::Free::default(), |b| b.free()),
+    };
     let (src, len) = read(&job, at)?;
     if len < util::MUCH {
         util::huge_pages(false);
@@ -166,6 +169,21 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     if job.lenient {
         return bodies_leniently::<C>(g, o, &size, threads);
     }
+    if train::on() {
+        if train::checks(o) {
+            let errs = Errors::default();
+            let only = opts::Opts { bin: String::new(), ..o.clone() };
+            let bodies = Bodies::<C>::compile(g, &only, &size, threads, plan.free, &errs);
+            bodies.check_rest(&only);
+            all_there()?;
+            if lint::late(g) {
+                return Err(Stop::Again);
+            }
+            errs.tell(g)?;
+        }
+        train::finish(g, job.nth);
+        return Ok(());
+    }
 
     let mut lib: &mut [u8] = &mut [];
     if makes_image(&job) {
@@ -186,6 +204,7 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     }
 
     let errs = Errors::default();
+    let signatures = train::aside(g);
     let bodies = Bodies::<C>::compile(g, o, &size, threads, plan.free, &errs);
     bodies.check_rest(o);
     let first = AtomicUsize::new(g.base.insts as usize);
@@ -250,6 +269,7 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
         print_routines(g, &cgs, batches, &places);
         return Ok(());
     }
+    let imports = train::imports(g);
     let order = arrange(g, &mut cgs, batches, &places, &first, &errs)?;
     reached_errors(g, &cgs, &order, &places)?;
     if o.map {
@@ -261,6 +281,7 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     if plan.free && order.batches.len() >= if g.lines { 256 } else { 4096 } {
         threads = threads.max(8);
     }
+    train::made(g, &order, o);
     let (p, n) = told(g, guard(|| C::link(g, &cgs, batches, &places, order, threads)))?;
     clock.mark("link");
     if o.map {
@@ -272,6 +293,13 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     clock.mark("write");
     if o.time {
         statistics(g, &clock, &size, &cgs, places.len(), n, threads);
+    }
+    if train::ALL_HERE.load(Relaxed) {
+        for (f, import) in imports {
+            g.fns.at(f).import = import;
+        }
+        train::back(g, signatures);
+        train::finish(g, job.nth);
     }
     Ok(())
 }
@@ -334,6 +362,12 @@ fn all_there() -> Result<(), Stop> {
 /// The text of the first file, in its place among the tables, and its length.
 fn read(job: &Job, at: image::Free) -> Result<(&'static [u8], usize), Stop> {
     let (input, room) = (&job.o.input[..], load::MADE + mac::TEXT);
+    if let Some(old) = job.prev {
+        return train::read(old, input, at.text).map_err(|e| {
+            opts::error(&format!("{input}: {e}"), "");
+            Stop::Failed
+        });
+    }
     let r = match &job.given {
         Some(l) => Ok(util::copied(l[input], at.text, room)),
         None => match realstd::patched(input) {
@@ -353,7 +387,9 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
     // Typically 0.53 bytes of tokens per byte of source. Several threads leave gaps, and would wait for each other on
     // one huge page. Behind those of the root file is room for other files, the macros of `core` and expansions.
     let (own, room) = (len * 4, (2 * lex::XMAX - len + (load::MADE + mac::TEXT >> 6)) * 4);
-    let toks = if threads > 1 {
+    let toks = if let Some(old) = job.prev {
+        old.toks as *mut u8
+    } else if threads > 1 {
         reserve(own + room)
     } else {
         reserve_more(at.toks * 4, own, len / 2, room)
@@ -363,7 +399,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
     let cap = at.text + len + nsym + (1 << 24);
     let (pw, pk) = (1u32 << target.lg, 8 | target.lg);
     static GS: AtomicUsize = AtomicUsize::new(1);
-    let g = G {
+    let mut g = G {
         id: GS.fetch_add(1, Relaxed),
         allocs: Default::default(),
         pbatch: VArr::new(1 << 26),
@@ -573,6 +609,9 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         given: job.given.clone(),
         lenient: Lenient::new(job.lenient),
     };
+    if let Some(old) = job.prev {
+        train::tables(old, &mut g);
+    }
     Box::leak(Box::new(g))
 }
 
@@ -585,6 +624,9 @@ fn symbols(g: &G, job: &Job) {
     g.syms.get_mut().blocks = unsafe { g.toks.add(2 * lex::XMAX) } as *mut u32;
     if g.lines {
         g.syms.get_mut().places = (g.toks as *mut u32, util::reserve(X0 as usize * 4) as *mut u32);
+    }
+    if let Some(old) = job.prev {
+        return train::symbols(old, g);
     }
     // Before any name is seen: these have fixed numbers.
     match &job.base {
@@ -601,6 +643,7 @@ fn enter(g: &'static G, job: &Job, plan: &Plan, at: image::Free) {
     let o = job.o;
     match &job.base {
         None => builtin(g),
+        Some(b) if job.prev.is_some() => train::enter(job.prev.unwrap(), g, b),
         Some(b) => b.load(g).unwrap_or_else(|e| fail(0, format!("cannot read `{}`: {e}", b.path))),
     }
     let foreign = pm::enter(g, &job.procs);
@@ -774,7 +817,10 @@ fn first_own(g: &G, job: &Job, at: image::Free) -> image::Base {
         kinsts: n(g.kinsts.len()),
         tok: at.toks as u32,
         xtok: g.mac.xnext.0.load(Relaxed) as u32,
-        dr: job.base.as_ref().is_some_and(|b| b.drops()),
+        dr: match job.prev {
+            Some(old) => *old.mayd,
+            None => job.base.as_ref().is_some_and(|b| b.drops()),
+        },
     }
 }
 
