@@ -136,7 +136,6 @@ def all_steps(setup, changed):
     for_linux = shlex.join(files("tests/run_linux/*.rs"))
     # All of them: what makes one wrong program pass seldom shows in a sample.
     rejected = shlex.join(files("tests/reject*/*.rs"))
-    cut = shlex.join(files("tests/*_chunks/*.rs", "tests/*_privacy/*.rs", "tests/*_lex/*.rs")[::SAMPLE])
     real_programs = shlex.join(files("tests/realstd/*.rs"))
     # A panic ends the program there.
     for_wasm = shlex.join(f for f in files("tests/realstd/*.rs") if not re.search("unwind|poison|weak_math", f))
@@ -197,7 +196,6 @@ def all_steps(setup, changed):
     for directory in files("tests/spec_*_err"):
         steps.append((os.path.basename(directory), f"bash {directory}/check.sh {compiler}", {}))
     steps.append(("rejected", only_ok(f"tests/reject.sh {compiler} {rejected}"), {}))
-    steps.append(("cut", only_ok(f"tests/chunks.sh {compiler} {cut}"), {}))
     # Pointers that are thin or fat by instance: no test had what these saw within a few programs. Others for each day.
     seed = int(time.time()) // 86400 * 1000
     for mode in ("-g", "-d"):

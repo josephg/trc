@@ -38,7 +38,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 4610, 'tests': 1815, 'wasm': 1796, 'cuts': 729}
+COUNTS = {'rejects': 4610, 'tests': 1815, 'wasm': 1796}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"
@@ -82,8 +82,6 @@ class Tests:
         self.all = files("tests/run*/*.rs", *chapters, "tests/lifetimes/good/*.rs", "tests/run_files/*", "tests/panic/*.rs", "tests/core/*.rs") + bench
         self.big = [f"target/bench/{x}.rs" for x in ("r100", "r100cd", "r100m", "m1")]
         self.rejects = files("tests/reject*/*.rs", "tests/reject_files/*")
-        self.cuts = files("tests/*_chunks/*.rs", "tests/*_privacy/*.rs", "tests/*_lex/*.rs", "tests/run_files/*",
-                          "tests/reject_files/*", "tests/run_macros/*.rs", "tests/run_cfg/*.rs", "tests/run/*.rs", "tests/core/*.rs")
         # 08_mul_usize is rejected where `usize` has 32 bits.
         foreign = re.compile(r"tests/run_(libc|linux|freebsd)/|tests/panic/08_mul_usize\.rs")
         self.wasm = [f for f in self.all if not foreign.match(f)]
@@ -91,12 +89,12 @@ class Tests:
         self.here = [f for f in self.all if not elsewhere.match(f)]
 
     def counts(self):
-        return {"rejects": len(self.rejects), "tests": len(self.here), "wasm": len(self.wasm), "cuts": len(self.cuts)}
+        return {"rejects": len(self.rejects), "tests": len(self.here), "wasm": len(self.wasm)}
 
     def faults(self):
         """What is wrong with the lists themselves."""
         found = [f"MISSING {f} (for target/bench see bench/inputs/README.md)"
-                 for f in {*self.all, *self.big, *self.rejects, *self.cuts} if not is_there(f)]
+                 for f in {*self.all, *self.big, *self.rejects} if not is_there(f)]
         for name, count in self.counts().items():
             if count < COUNTS[name]:
                 found.append(f"{name}: only {count} tests, there were {COUNTS[name]}")
@@ -242,7 +240,6 @@ class Steps:
         for target in (MAC, LINUX, WASM, FREEBSD):
             command = f"python3 tests/crates.py tests/crates -j {self.jobs} --target {target} --hash {self.compiler}"
             self.add(f"hashes-crates-{target}", command)
-        self.add("cuts", only_ok(f"tests/chunks.sh {self.compiler} {shlex.join(self.tests.cuts)}", len(self.tests.cuts)))
         self.add("reproducible", f"tests/reproducible.sh {self.compiler} tests/core/*.rs tests/run_surface/*.rs")
         self.add("tree-of-files", f"tests/tree_of_files.sh {self.compiler} target/bench/r100.rs")
         lists = files("tests/run_traits/*.rs", "tests/run_surface/*.rs", "tests/run_closures/*.rs")

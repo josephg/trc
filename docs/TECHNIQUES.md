@@ -164,7 +164,7 @@ derust is about as lean per token as the leanest C compiler tested. It is not se
 source file
   | map read-only over a zero-padded reservation            serial
   v
-bytes -- lex chunks, intern names, pair brackets ------->   parallel, then a short serial stitch
+bytes -- lex files, intern names, pair brackets --------->   parallel, by file
   v
 u32 tokens + symbol table
   | walk items, skip bodies, fill name table                serial
@@ -172,7 +172,7 @@ u32 tokens + symbol table
   v
 items, names
   | impl headers, field types, discriminants, layouts       serial
-  | function signatures                                     parallel
+  | function signatures                                     serial
   | consts and statics                                      serial
   v
 frozen global tables
@@ -193,11 +193,10 @@ image in memory -- one write() ------------------------->   serial
 | Phase | Reads | Writes | Parallel? |
 |---|---|---|---|
 | read | file metadata | address mapping only | no |
-| lex | source bytes | tokens, symbol table | by chunk |
-| stitch | loose brackets of each chunk | bracket distances, gap tokens | no |
+| lex | source bytes | tokens, symbol table | by file |
 | collect | tokens outside bodies | modules, ADTs, variants, functions, consts, imports, name table | no |
 | imports | import list, name table | name table | no |
-| signatures | type tokens | types, fields, layouts, parameter lists, const values | functions only |
+| signatures | type tokens | types, fields, layouts, parameter lists, const values | no |
 | bodies | tokens of one body, frozen tables | IR (reused buffer), then code and relocations | by batch of functions |
 | instances | kept IR, type arguments | code and relocations | by instance |
 | link | code, relocations, data objects | file image | relocation and hashing |
@@ -234,7 +233,7 @@ The kernel adds 19 instructions and 26 cycles per token. (The table's columns om
 | Symbol table | compare-and-swap per slot | names repeat, so most lookups only read |
 | Type table | lock-free lookups, 16 spin locks for adding | per-worker caches in front |
 | Parameter lists | atomic bump of a shared array | one bump per 256 functions |
-| Work distribution | atomic counter over chunks or batches | batches are large |
+| Work distribution | atomic counter over batches | batches are large |
 | Instance table | as the type table | per-worker cache of resolved callees |
 | Short heap lists (`heap.rs`) | none: every thread has its own blocks | a freed block stays with the thread that freed it |
 | Lists of errors, finished workers | mutex | touched once per worker or per error |
@@ -431,29 +430,13 @@ slot index = (key * 0x9E3779B97F4A7C15) >> 20, masked
 - Two long names with equal 63-bit hashes would be confused without warning. For 100,000 distinct long names the probability is around 5 in 10^10 **[Estimate, assuming a uniform hash]**. A production compiler should verify the text on insertion.
 - Stop claiming slots once the full flag is set. An earlier version did not, filled the table completely, and probed forever.
 
-#### 4.2.5 Parallel lexing with stitching
+#### 4.2.5 One file, one thread
 
-*Problem.* A lexer cannot know whether the middle of a file is inside a string or comment, and brackets may pair across chunks.
-
-*Mechanism.* Guess, then verify.
-
-1. Chunk size is `max(64 KB, len / (4 * threads))`. Move each boundary forward to just after a line consisting of `}` in column 0 (the bytes `\n}\n`).
-2. Token memory needs no coordination. A chunk's tokens start at index `byte_start + chunk_number`, since a chunk never has more tokens than bytes. The extra slot per chunk leaves room for a gap token.
-3. Each chunk is lexed separately, workers taking chunks from an atomic counter. An unmatched `}` is recorded in a list instead of failing, and so are brackets still open at the end.
-4. Stitch serially, in order. For each chunk, pair its loose `}` with a stack of open brackets from earlier chunks and write the distance. Then push its open brackets, **requiring each to be a `{` preceded by `mod NAME`**. Finally write a `GAP` token whose payload is the distance to the next chunk's first token.
-5. If anything fails (a lex error, a token that crosses the boundary, a loose bracket that is not a module), lex the whole file serially. The guess was wrong, and the serial run also produces the right error message.
-
-Only the item walker ever meets a `GAP`, because only module bodies may span chunks.
-
-*Effect.* M1 Pro, m1, 8 threads: total from 182 to 101 ms, the largest single gain from parallelism outside the body pass. At one thread the same revision went from 332 to 314 ms. These two measurements used an earlier m1 file of 1.52 million lines.
-
-*Pitfall.* This depends on formatting. In the generated workloads the contents of modules are not indented, so column-0 braces are frequent: m1 has 37,000. In an indented file with one huge inline module there may be no split point at all, and lexing becomes serial.
+Different files are read, lexed and walked by several threads (`load.rs`, `Work`). A file is never cut. Until 27 Dec 2026 a large one was lexed in chunks, on a guess where it may be cut, and joined afterwards. With 8 threads that saved 10 to 40 % of the whole time for one file of 100,000 lines and more, and nothing in real projects, which have many files.
 
 ### 4.3 Items and names
 
 #### 4.3.1 Item walk
-
-*(Since EXPERIMENTS 28 items, imports and impl headers are done in parallel: see design/collect.md. What follows describes the version before.)*
 
 One serial recursive walk over tokens outside function bodies. For each item it records indices, not types: a function stores the token index of its `(` and of its `{`, plus the token index of `<` if it is generic. Bodies, parameter lists and initialisers are skipped by bracket distance. The walk costs 12 instructions per token of the whole file (Ryzen, `8ead3a9`, "items" in 3.3).
 
@@ -519,16 +502,12 @@ Fields are laid out in declaration order with C alignment. An enum is a tag of 1
 
 Inside a generic body, a value of type `T` has unknown size and unknown register class. It is classed as an aggregate and always lives in memory. See 4.8.
 
-#### 4.4.5 Parallel signatures
+#### 4.4.5 One thread up to the bodies
 
-Impl headers and fields are resolved serially. Function signatures are then resolved in parallel, 256 functions at a time, with `min(threads, n / 512 + 1)` workers.
+Items, imports, impl headers, signatures and layouts are the work of one thread. Until 27 Dec 2026 several did it. With 8 threads one instead costs, for each of these phases, up to 5 % of the whole time for a generated crate of 100,000 lines (signatures 13 % at a million), and nothing measurable in just, ripgrep and a project with 285 crates.
 
-- Each worker appends parameter types to a private list and publishes it with **one** atomic bump per 256 functions, then adds the base to each function's start index.
-- Array lengths may need constant evaluation, which writes shared tables. A signature that needs it is set aside and resolved serially afterwards. Type aliases are resolved beforehand for the same reason.
-
-*Effect.* M1 Pro, m1, 8 threads. Parallel resolution took signatures from 16.8 to 13.4 ms. Batched publication took the function-signature part from 5.6 to 1.6 ms.
-
-*Pitfall.* Before batching, the shared counter sat on a cache line next to pointers that every thread was reading. That one line made the phase 3.5 times slower.
+- Array lengths may need constant evaluation, which may ask for signatures. A signature that needs one is set aside and resolved after the others. Type aliases are resolved beforehand.
+- Parameter types go into a list of their own, which is entered as a whole.
 
 ### 4.5 The body pass
 

@@ -258,22 +258,6 @@ impl G {
     pub fn plain(&self, t: Ty) -> bool {
         self.gp(t & BASE) & 65 == 0
     }
-    /// Forgets what the walk of tokens `l` has put into lists: they are lexed again and will be elsewhere. Only that
-    /// walk (`Collect` without `x`) sees a wrong cut. All else it finds is in its `Chunk`s, which are thrown away:
-    /// names, exports, `#[path]`, the files of `mod x;`. Those are read, and `files.late`, `files.dirs`, `vispaths`,
-    /// `bare`, `exports` are filled, once the cuts are right; `lifes`, `lifeq`, `lates`, `noisy`, `dynuse` come from
-    /// later passes. Flags (`unions`, `packed`, `syms.macs`) may be set for nothing: they only make us look. A file of
-    /// `mod x;` goes the same way, one out of a macro or of `include!` is never cut.
-    #[cold]
-    pub fn unnote(&self, l: std::ops::Range<u32>) {
-        self.dflts.lock().unwrap().retain(|q| !l.contains(q));
-        self.tests.lock().unwrap().retain(|x| !l.contains(&x.0));
-        self.libs.lock().unwrap().retain(|x| !l.contains(&x.0));
-        self.mac.needs.lock().unwrap().retain(|x| !l.contains(&x.0));
-        self.definers.lock().unwrap().retain(|q| !l.contains(q));
-        self.weaks.lock().unwrap().retain(|q| !l.contains(q));
-        self.marks.lock().unwrap().retain(|x| !l.contains(&x.0));
-    }
     /// Does an associated type occur in this (global) type?
     #[inline]
     pub fn hasj(&self, t: Ty) -> bool {

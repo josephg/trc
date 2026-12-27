@@ -127,20 +127,19 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     par::start(plan.threads); // they can start while the tables are set up
     clock.mark("read");
 
-    let g = globals(&job, &plan, src, len, at, threads);
+    let g = globals(&job, &plan, src, len, at);
     let stopped = |e: CompileError| stopped(g, e);
     told(g, guard(|| symbols(g, &job)))?;
     clock.mark("setup");
     subt("setup");
 
-    // With several threads, one enters the crate while the others lex.
     let enter = || guard(|| enter(g, &job, &plan, at));
     let runtime = if job.base.is_none() && inside() { RUNTIME } else { "" };
     let more = plan.free && !plan.in_order;
     let chunks = guard(|| load::load(g, enter, at, len, runtime, &mut threads, more)).and_then(|r| r);
     clock.mark("lex");
     subt("lex");
-    let r = chunks.and_then(|chunks| guard(|| declare(g, &job, chunks, threads)));
+    let r = chunks.and_then(|chunks| guard(|| declare(g, &job, chunks)));
     if r.is_err() && g.renamed() {
         return Err(Stop::Again);
     }
@@ -151,7 +150,7 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     let size = Size::of(g);
     clock.mark("collect");
 
-    let r = guard(|| signatures(g, threads, o.lib));
+    let r = guard(|| signatures(g, o.lib));
     all_there(g)?;
     if r.as_ref().is_err_and(|e| superfluous(g, o, std::slice::from_ref(e))) {
         return Err(Stop::More);
@@ -480,7 +479,7 @@ fn read(job: &Job, at: image::Free) -> Result<(&'static [u8], usize, image::Free
         let len = f.metadata().map_err(|e| fails(e.to_string()))?.len() as usize;
         let at = guard(|| image::Free {
             text: shared::take_text(len + load::PAD),
-            toks: shared::take_tokens(job.win.no, len + load::PAD + load::GAPS),
+            toks: shared::take_tokens(job.win.no, len + load::PAD),
         })
         .map_err(|e| fails(e.msg))?;
         let to = unsafe { std::slice::from_raw_parts_mut(old.src.as_ptr().add(at.text) as *mut u8, len) };
@@ -506,16 +505,14 @@ fn fresh<T: Copy>(job: &Job, cap: usize) -> VArr<T> {
     VArr::new(if job.prev.is_some() { 1 } else { cap })
 }
 
-/// The tables of the crate, all of them empty. `threads`: that will read it.
-fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Free, threads: usize) -> &'static G {
+/// The tables of the crate, all of them empty.
+fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Free) -> &'static G {
     let (o, target) = (job.o, job.o.target);
-    // Typically 0.53 bytes of tokens per byte of source. Several threads leave gaps, and would wait for each other on
-    // one huge page. Behind those of the root file is room for other files, the macros of `core` and expansions.
+    // Typically 0.53 bytes of tokens per byte of source. Behind those of the root file is room for other files, the
+    // macros of `core` and expansions.
     let (own, room) = (len * 4, (2 * lex::XMAX - len + (load::MADE + mac::TEXT >> 6)) * 4);
     let toks = if let Some(old) = job.prev {
         old.toks as *mut u8
-    } else if threads > 1 {
-        reserve(own + room)
     } else {
         reserve_more(at.toks * 4, own, len / 2, room)
     } as *mut u32;
@@ -639,7 +636,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         wbodies: Default::default(),
         arena: if job.prev.is_some() {
             VArr::new(1)
-        } else if threads > 2 {
+        } else if plan.threads > 2 {
             VArr::new(1 << 31)
         } else {
             VArr::large(1 << 31)
@@ -1031,7 +1028,7 @@ const RUNTIME: &str = concat!(
 );
 
 /// Finds out what the crate declares, from its tokens: modules, items, imports and macros.
-fn declare(g: &'static G, job: &Job, chunks: Vec<collect::Chunk>, threads: usize) {
+fn declare(g: &'static G, job: &Job, chunks: Vec<collect::Chunk>) {
     let o = job.o;
     subt("-");
     if g.syms.macs.load(Relaxed) || project::on() {
@@ -1047,7 +1044,7 @@ fn declare(g: &'static G, job: &Job, chunks: Vec<collect::Chunk>, threads: usize
     }
 
     *g.nsym.get_mut() = g.syms.count();
-    collect::collect(g, chunks, threads);
+    collect::collect(g, chunks);
     #[cfg(debug_assertions)]
     g.check_places();
     if g.core.0 == *g.root {
