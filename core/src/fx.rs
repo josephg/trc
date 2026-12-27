@@ -23656,11 +23656,17 @@ impl<'g> Fx<'g> {
             None
         };
         crate::glob::GENERIC.set(self.g.fns[f].np != 0);
+        let _asked = opaque::Asked::none();
         self.retry(|s| {
             if s.g.fns[f].opaques == 0 {
-                s.func_(f)
+                s.func_(f);
+                s.asked_in_vain(f);
             } else {
-                s.uncover(f)
+                s.uncover(f);
+                while s.asked_in_vain(f) {
+                    s.fresh_start();
+                    s.uncover(f);
+                }
             }
         });
     }
