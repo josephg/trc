@@ -234,6 +234,9 @@ enum Lt {
 struct LinkNote {
     noted: usize,
     types: usize,
+    /// How much there was for lints, see `Fx::sures` and `Facts::risks`.
+    sures: usize,
+    risks: usize,
     /// All local types, only with DERUST_STRICT.
     copy: Vec<Lt>,
 }
@@ -889,6 +892,8 @@ pub struct Fx<'g> {
     pub given_types: Vec<(u32, Ty)>,
     /// And the variables with their types, and where the type parameters come from that may stay open.
     let_types: Vec<(u32, Ty)>,
+    /// The `;` behind the last expression of a block, which would be its value without that, and the type of it.
+    given_up: Vec<(u32, Ty)>,
     origins: Vec<annotations::Origin>,
     /// Is the body read again for what `unsafe` code does with a type that nothing tells? See fallen.rs.
     watching: bool,
@@ -900,6 +905,8 @@ pub struct Fx<'g> {
     unsure: bool,
     /// Is a promoted constant read, and did an operator in it overflow?
     pub(super) prom: bool,
+    /// The `n` of `[x; n]`, an expression, is read.
+    pub(super) repeats: bool,
     over: bool,
     /// The place in a constant that was read last in `const_expr`, if it is one.
     within: Option<(Ref, u32)>,
@@ -1010,6 +1017,8 @@ pub fn with_kept<R>(g: &G, body: bool, f: impl FnOnce(&mut Fx<'static>) -> R) ->
         fx.anew();
     }
     let r = f(&mut fx);
+    // It may lie here until the end, and what macros have made for it is looked at before that.
+    fx.x.reset();
     let old = KEPT.with(|k| {
         let mut l = k[body as usize].borrow_mut();
         l.push(fx);
@@ -1243,6 +1252,7 @@ impl<'g> Fx<'g> {
             results: vec![],
             given_types: vec![],
             let_types: vec![],
+            given_up: vec![],
             origins: vec![],
             watching: false,
             within: None,
@@ -1278,6 +1288,7 @@ impl<'g> Fx<'g> {
             whole: false,
             unsure: false,
             prom: false,
+            repeats: false,
             over: false,
             coro: NO_CORO,
             aout: NONE,
@@ -1807,6 +1818,7 @@ impl<'g> Fx<'g> {
         if self.tl_on {
             self.tl.clear();
         }
+        self.sures.clear();
         self.st = 0; // what a fn that the compiler makes says must not depend on the one read before
         self.cur = u32::MAX;
         self.head_rlx = 0;
@@ -3981,6 +3993,19 @@ impl<'g> Fx<'g> {
             self.unsatisfied_impl(asker, (tr, a), tk);
         }
         let g = self.g;
+        if tk == 0 {
+            // Asked for by what the compiler makes: there is no text around it that tells more.
+            if a & LOCAL == 0 {
+                g.unmet(0, tr, a).raise();
+            }
+            let others = match self.lk_any(self.sh(a)) {
+                Lt::Tuple(from, n) if g.traits[tr as usize].np > 1 => {
+                    (1..n).map(|i| self.tn(self.telem(self.sh(a), from, i))).collect()
+                }
+                _ => vec![],
+            };
+            g.unmet_error(0, tr, &self.tn(self.trself(tr, a)), &others).raise();
+        }
         let tk = self.sign_at(tr, tk);
         let sign = crate::wording::operator(g, g.tok(tk)).filter(|_| {
             let signs = self.signs_of(tr, tk);
@@ -4463,7 +4488,13 @@ impl<'g> Fx<'g> {
     /// Begins to note which variables get a type, for `undo_links` or `end_note`.
     fn note_links(&mut self) -> LinkNote {
         self.noting += 1;
-        LinkNote { noted: self.noted.len(), types: self.lt.len(), copy: vec![] }
+        LinkNote {
+            noted: self.noted.len(),
+            types: self.lt.len(),
+            sures: self.sures.len(),
+            risks: self.lnt.as_ref().map_or(0, |facts| facts.risks.len()),
+            copy: vec![],
+        }
     }
     /// The same, to undo them. With DERUST_STRICT it is seen whether that brings all back; where there are many types
     /// only now and then, as each time costs a copy of them.
@@ -4496,6 +4527,11 @@ impl<'g> Fx<'g> {
             }
         }
         self.noting -= 1;
+        // What the trial has noted for lints is about its types.
+        self.sures.truncate(note.sures);
+        if let Some(facts) = &mut self.lnt {
+            facts.risks.truncate(note.risks);
+        }
         // Something that writes to `lt` without `link` would show here.
         assert!(note.copy.is_empty() || *self.lt == note.copy, "a trial left something in the local types");
     }
@@ -4506,6 +4542,10 @@ impl<'g> Fx<'g> {
         while self.moving.last().is_some_and(|x| (x.0 & (LOCAL - 1)) as usize >= n) {
             self.moving.pop();
         }
+        let is_gone = |ty: Ty| ty & LOCAL != 0 && (ty & (LOCAL - 1)) as usize >= n;
+        while self.sures.last().is_some_and(|x| is_gone(x.2)) {
+            self.sures.pop();
+        }
         if !self.numeq.is_empty() {
             self.numeq.retain(|x| (x.0 & (LOCAL - 1)).max(x.1 & (LOCAL - 1)) < n as u32);
         }
@@ -4515,7 +4555,7 @@ impl<'g> Fx<'g> {
         if !self.wides.is_empty() {
             self.first_wide();
         }
-        if !self.origins.is_empty() || !self.let_types.is_empty() {
+        if self.telling {
             self.cut_told(n as u32);
         }
     }
@@ -4525,6 +4565,7 @@ impl<'g> Fx<'g> {
         let is_there = |ty: Ty| ty & LOCAL == 0 || ty & (LOCAL - 1) < n;
         self.origins.retain(|x| is_there(x.var));
         self.let_types.retain(|x| is_there(x.1 & BASE));
+        self.given_up.retain(|x| is_there(x.1 & BASE));
     }
     #[cold]
     #[inline(never)]
@@ -6716,7 +6757,15 @@ impl<'g> Fx<'g> {
     /// What a call of `f` requires of its type arguments at `ltl[gv..]`.
     #[inline(never)]
     fn oblige_call(&mut self, id: usize, gv: u32) {
-        let (g, tk) = (self.g, if self.opat != 0 { self.opat } else { self.p - 1 });
+        // What is made, as the loop of an `.await`, may have no token: 0 is no place.
+        let (g, tk) = (
+            self.g,
+            if self.opat != 0 {
+                self.opat
+            } else {
+                self.p.saturating_sub(1)
+            },
+        );
         let f = &g.fns[id];
         if let Some(tr) = f.of_trait() {
             let a = self.trref(tr, gv);
@@ -15749,11 +15798,8 @@ impl<'g> Fx<'g> {
             return None;
         }
         let s = g.select(fun.home.expect_trait(), x, 0)?;
-        if s.im == VIRT {
-            return None;
-        }
         let m = g.iitems
-            [(g.timpls[s.im as usize - 1].items + f as u32 - g.traits[fun.home.expect_trait() as usize].f0) as usize];
+            [(g.timpls[s.im as usize].items + f as u32 - g.traits[fun.home.expect_trait() as usize].f0) as usize];
         (m != 0 && g.fns[di(m)].np == 0).then_some(di(m))
     }
     /// What inherent impls of core on type `ty`, which is not nominal, are entered under, if one has `name`.
@@ -19014,7 +19060,10 @@ impl<'g> Fx<'g> {
                 let e = self.rv(e);
                 self.tl_part(whole, trail::El::Index);
                 let holes = std::mem::replace(&mut self.holes, true);
+                // rustc has always allowed a generic `Self` here, and tells whoever asks that it is no good.
+                self.repeats = true;
                 let cnt = self.const_usize();
+                self.repeats = false;
                 self.holes = holes;
                 if self.p != end {
                     self.err("expected `]`");
@@ -21504,8 +21553,7 @@ impl<'g> Fx<'g> {
                 }
                 continue;
             }
-            if ((t.kind() == k::KW || t == UNI)
-                && (ITEMS | 1 << s::PUB | 1 << s::UNSAFE | 1 << s::ASYNC) >> (t >> 6) & 1 != 0
+            if ((t.kind() == k::KW || t == UNI) && is_among(t, ITEMS | 1 << s::PUB | 1 << s::UNSAFE | 1 << s::ASYNC)
                 || t == tok(k::IDENT, s::AUTO)
                 || t == GENI)
                 && self.g.item_at(at)
@@ -21638,6 +21686,9 @@ impl<'g> Fx<'g> {
                 }
             } else {
                 self.want(k::SEMI, "`;` or `}`");
+                if self.telling && self.p == end {
+                    self.given_up.push((self.p - 1, e.ty()));
+                }
             }
             self.discard::<DR>(e);
         }
@@ -22530,7 +22581,8 @@ impl<'g> Fx<'g> {
             fail(self.p, "expected `;`");
         }
         let (mut q, end) = (pat, self.p);
-        while self.g.tok(q) != k::EQ {
+        // To the `:` before a type, behind which the `=` may be a part of `>=`.
+        while !matches!(self.g.tok(q), k::EQ | k::COLON) {
             let t = self.g.tok(q);
             if t == k::OR {
                 self.err("`let` bindings require top-level or-patterns in parentheses");
@@ -23927,6 +23979,7 @@ impl<'g> Fx<'g> {
         };
         crate::glob::GENERIC.set(self.g.fns[f].np != 0);
         let _asked = opaque::Asked::none();
+        let noted = crate::lint::OfBody::begin();
         self.retry(|s| {
             if s.g.fns[f].opaques == 0 {
                 s.func_(f);
@@ -23939,6 +23992,7 @@ impl<'g> Fx<'g> {
                 }
             }
         });
+        noted.keep(self.g);
     }
     pub(super) fn func_(&mut self, f: usize) {
         self.strict = false;
@@ -24148,6 +24202,7 @@ impl<'g> Fx<'g> {
     }
     fn func1(&mut self, f: usize) {
         self.reset();
+        crate::lint::OfBody::again();
         if self.g.lines {
             self.first_line(f as u32);
         }

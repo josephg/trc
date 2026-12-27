@@ -1,5 +1,6 @@
 //! Memory primitives. Everything large lives in reserved virtual memory: arrays never move, never
 //! copy on growth, and only pay for the pages they touch.
+use crate::zeroed::Zeroed;
 use std::cell::UnsafeCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -660,7 +661,13 @@ unsafe impl<T> Send for VArr<T> {}
 fn full() -> ! {
     crate::glob::fail(0, "the program is too big: a table of the compiler is full")
 }
-impl<T: Copy> VArr<T> {
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn behind(i: usize, cap: usize) -> ! {
+    panic!("row {i} is behind a table with room for {cap}")
+}
+impl<T: Copy + Zeroed> VArr<T> {
     fn at_front(p: *mut u8, cap: usize) -> Self {
         const { assert!(std::mem::align_of::<T>() <= FRONT) };
         VArr {
@@ -677,6 +684,8 @@ impl<T: Copy> VArr<T> {
     pub fn new(cap: usize) -> Self {
         Self::at_front(reserve(cap * std::mem::size_of::<T>() + FRONT), cap)
     }
+}
+impl<T: Copy> VArr<T> {
     #[inline]
     pub fn len(&self) -> usize {
         self.count().load(Acquire)
@@ -719,14 +728,18 @@ impl<T: Copy> VArr<T> {
     }
     #[inline]
     #[allow(clippy::mut_from_ref)]
-    #[cfg_attr(debug_assertions, track_caller)]
+    #[track_caller]
     pub fn at(&self, i: usize) -> &mut T {
-        debug_assert!(i < self.len());
+        self.has(i);
         unsafe { &mut *self.ptr.add(i) }
     }
-    #[cfg_attr(debug_assertions, track_caller)]
+    #[inline]
+    #[track_caller]
     pub fn slice(&self, s: usize, n: usize) -> &[T] {
         debug_assert!(s + n <= self.len());
+        if s > self.cap || n > self.cap - s {
+            behind(s.saturating_add(n), self.cap);
+        }
         unsafe { std::slice::from_raw_parts(self.ptr.add(s), n) }
     }
     pub fn set_len(&self, n: usize) {
@@ -796,6 +809,19 @@ impl<T> VArr<T> {
     pub fn shared(&self) -> Self {
         VArr { ..*self }
     }
+    /// Stops the compiler if there is no room for a row `i`: a number of something else, or with a flag still in it,
+    /// must not give what lies behind the table. It is the room and not the length that counts, as that lies beside the
+    /// pointer, where the length would be one more line of the cache: docs/research/table-checks.md has what each
+    /// costs. A row between the two is all 0, which is a value of `T`, as it is `Zeroed`. With debug assertions the
+    /// length counts.
+    #[inline(always)]
+    #[track_caller]
+    fn has(&self, i: usize) {
+        debug_assert!(i < self.count().load(Relaxed));
+        if i >= self.cap {
+            behind(i, self.cap);
+        }
+    }
     #[inline]
     fn count(&self) -> &AtomicUsize {
         unsafe { &*self.n }
@@ -804,10 +830,44 @@ impl<T> VArr<T> {
 impl<T> Index<usize> for VArr<T> {
     type Output = T;
     #[inline]
+    #[track_caller]
+    fn index(&self, i: usize) -> &T {
+        self.has(i);
+        unsafe { &*self.ptr.add(i) }
+    }
+}
+/// A table whose reads are not checked, but with debug assertions. By choice, and only for two: `G::tys` and
+/// `G::tylist` make half of all reads of tables, and to check them, too, costs about as much as all others together.
+/// They are to be checked by what a `Ty` is, once it is a type of its own.
+#[repr(transparent)]
+pub struct Hot<T>(pub VArr<T>);
+impl<T> Deref for Hot<T> {
+    type Target = VArr<T>;
+    #[inline(always)]
+    fn deref(&self) -> &VArr<T> {
+        &self.0
+    }
+}
+impl<T: Copy> Hot<T> {
+    pub fn shared(&self) -> Self {
+        Hot(self.0.shared())
+    }
+    #[inline]
+    #[cfg_attr(debug_assertions, track_caller)]
+    pub fn slice(&self, s: usize, n: usize) -> &[T] {
+        debug_assert!(s + n <= self.len());
+        // SAFETY: none in a build without debug assertions, see above: whoever asks must have it from a type.
+        unsafe { std::slice::from_raw_parts(self.0.ptr.add(s), n) }
+    }
+}
+impl<T> Index<usize> for Hot<T> {
+    type Output = T;
+    #[inline]
     #[cfg_attr(debug_assertions, track_caller)]
     fn index(&self, i: usize) -> &T {
-        debug_assert!(i < self.count().load(Relaxed));
-        unsafe { &*self.ptr.add(i) }
+        debug_assert!(i < self.0.count().load(Relaxed));
+        // SAFETY: as for `slice`.
+        unsafe { &*self.0.ptr.add(i) }
     }
 }
 

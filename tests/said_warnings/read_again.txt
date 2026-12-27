@@ -1,0 +1,234 @@
+warning: variable does not need to be mutable
+  --> read_again.rs:10:100
+   |
+10 | macro_rules! many { ($($x:ident)*) => { $( let $x = 5; #[allow(unused_mut)] let mut z = 7; let mut y = z; if (y == 1) {} )* }; }
+   |                                                                                                    ^
+11 | fn read_again() {
+12 |     many!(a b c d e f g h);
+   |     ---------------------- in this macro invocation
+   |
+note: the lint level is defined here
+  --> read_again.rs:3:9
+   |
+ 3 | #![warn(unused)]
+   |         ^^^^^^
+   = note: `#[warn(unused_mut)]` implied by `#[warn(unused)]`
+
+warning: unused variable: `a`
+  --> read_again.rs:12:11
+   |
+12 |     many!(a b c d e f g h);
+   |           ^ help: if this is intentional, prefix it with an underscore: `_a`
+   |
+   = note: `#[warn(unused_variables)]` implied by `#[warn(unused)]`
+
+warning: unused variable: `b`
+  --> read_again.rs:12:13
+   |
+12 |     many!(a b c d e f g h);
+   |             ^ help: if this is intentional, prefix it with an underscore: `_b`
+
+warning: unused variable: `c`
+  --> read_again.rs:12:15
+   |
+12 |     many!(a b c d e f g h);
+   |               ^ help: if this is intentional, prefix it with an underscore: `_c`
+
+warning: unused variable: `d`
+  --> read_again.rs:12:17
+   |
+12 |     many!(a b c d e f g h);
+   |                 ^ help: if this is intentional, prefix it with an underscore: `_d`
+
+warning: unused variable: `e`
+  --> read_again.rs:12:19
+   |
+12 |     many!(a b c d e f g h);
+   |                   ^ help: if this is intentional, prefix it with an underscore: `_e`
+
+warning: unused variable: `f`
+  --> read_again.rs:12:21
+   |
+12 |     many!(a b c d e f g h);
+   |                     ^ help: if this is intentional, prefix it with an underscore: `_f`
+
+warning: unused variable: `g`
+  --> read_again.rs:12:23
+   |
+12 |     many!(a b c d e f g h);
+   |                       ^ help: if this is intentional, prefix it with an underscore: `_g`
+
+warning: unused variable: `h`
+  --> read_again.rs:12:25
+   |
+12 |     many!(a b c d e f g h);
+   |                         ^ help: if this is intentional, prefix it with an underscore: `_h`
+
+warning: unused variable: `unused`
+  --> read_again.rs:9:49
+   |
+ 9 | macro_rules! sum { ($a:expr, $b:expr) => {{ let unused = 1; #[allow(unused_variables)] let quiet = 2; $a + $b }}; }
+   |                                                 ^^^^^^ help: if this is intentional, prefix it with an underscore: `_unused`
+...
+13 |     let f = |x, y| sum!(x, y);
+   |                    ---------- in this macro invocation
+
+warning: variable does not need to be mutable
+  --> read_again.rs:10:100
+   |
+10 | macro_rules! many { ($($x:ident)*) => { $( let $x = 5; #[allow(unused_mut)] let mut z = 7; let mut y = z; if (y == 1) {} )* }; }
+   |                                                                                                    ^
+...
+15 |     many!(i j k l m n o p);
+   |     ---------------------- in this macro invocation
+
+warning: unused variable: `i`
+  --> read_again.rs:15:11
+   |
+15 |     many!(i j k l m n o p);
+   |           ^ help: if this is intentional, prefix it with an underscore: `_i`
+
+warning: unused variable: `j`
+  --> read_again.rs:15:13
+   |
+15 |     many!(i j k l m n o p);
+   |             ^ help: if this is intentional, prefix it with an underscore: `_j`
+
+warning: unused variable: `k`
+  --> read_again.rs:15:15
+   |
+15 |     many!(i j k l m n o p);
+   |               ^ help: if this is intentional, prefix it with an underscore: `_k`
+
+warning: unused variable: `l`
+  --> read_again.rs:15:17
+   |
+15 |     many!(i j k l m n o p);
+   |                 ^ help: if this is intentional, prefix it with an underscore: `_l`
+
+warning: unused variable: `m`
+  --> read_again.rs:15:19
+   |
+15 |     many!(i j k l m n o p);
+   |                   ^ help: if this is intentional, prefix it with an underscore: `_m`
+
+warning: unused variable: `n`
+  --> read_again.rs:15:21
+   |
+15 |     many!(i j k l m n o p);
+   |                     ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `o`
+  --> read_again.rs:15:23
+   |
+15 |     many!(i j k l m n o p);
+   |                       ^ help: if this is intentional, prefix it with an underscore: `_o`
+
+warning: unused variable: `p`
+  --> read_again.rs:15:25
+   |
+15 |     many!(i j k l m n o p);
+   |                         ^ help: if this is intentional, prefix it with an underscore: `_p`
+
+warning: variable does not need to be mutable
+  --> read_again.rs:10:100
+   |
+10 | macro_rules! many { ($($x:ident)*) => { $( let $x = 5; #[allow(unused_mut)] let mut z = 7; let mut y = z; if (y == 1) {} )* }; }
+   |                                                                                                    ^
+...
+18 |     many!(q r s t);
+   |     -------------- in this macro invocation
+
+warning: unused variable: `q`
+  --> read_again.rs:18:11
+   |
+18 |     many!(q r s t);
+   |           ^ help: if this is intentional, prefix it with an underscore: `_q`
+
+warning: unused variable: `r`
+  --> read_again.rs:18:13
+   |
+18 |     many!(q r s t);
+   |             ^ help: if this is intentional, prefix it with an underscore: `_r`
+
+warning: unused variable: `s`
+  --> read_again.rs:18:15
+   |
+18 |     many!(q r s t);
+   |               ^ help: if this is intentional, prefix it with an underscore: `_s`
+
+warning: unused variable: `t`
+  --> read_again.rs:18:17
+   |
+18 |     many!(q r s t);
+   |                 ^ help: if this is intentional, prefix it with an underscore: `_t`
+
+warning: unused variable: `unused`
+  --> read_again.rs:9:49
+   |
+ 9 | macro_rules! sum { ($a:expr, $b:expr) => {{ let unused = 1; #[allow(unused_variables)] let quiet = 2; $a + $b }}; }
+   |                                                 ^^^^^^ help: if this is intentional, prefix it with an underscore: `_unused`
+...
+19 |     let h = |x| { let once = x * 2; sum!(once, 1) };
+   |                                     ------------- in this macro invocation
+
+warning: variable does not need to be mutable
+  --> read_again.rs:10:100
+   |
+10 | macro_rules! many { ($($x:ident)*) => { $( let $x = 5; #[allow(unused_mut)] let mut z = 7; let mut y = z; if (y == 1) {} )* }; }
+   |                                                                                                    ^
+...
+21 |     many!(u v);
+   |     ---------- in this macro invocation
+
+warning: unused variable: `u`
+  --> read_again.rs:21:11
+   |
+21 |     many!(u v);
+   |           ^ help: if this is intentional, prefix it with an underscore: `_u`
+
+warning: unused variable: `v`
+  --> read_again.rs:21:13
+   |
+21 |     many!(u v);
+   |             ^ help: if this is intentional, prefix it with an underscore: `_v`
+
+warning: unused variable: `x`
+  --> read_again.rs:25:10
+   |
+25 | fn other(x: u8) { many!(a b); let f = |x| sum!(x, x); f(V(1, 1)); }
+   |          ^ help: if this is intentional, prefix it with an underscore: `_x`
+
+warning: variable does not need to be mutable
+  --> read_again.rs:10:100
+   |
+10 | macro_rules! many { ($($x:ident)*) => { $( let $x = 5; #[allow(unused_mut)] let mut z = 7; let mut y = z; if (y == 1) {} )* }; }
+   |                                                                                                    ^
+...
+25 | fn other(x: u8) { many!(a b); let f = |x| sum!(x, x); f(V(1, 1)); }
+   |                   ---------- in this macro invocation
+
+warning: unused variable: `a`
+  --> read_again.rs:25:25
+   |
+25 | fn other(x: u8) { many!(a b); let f = |x| sum!(x, x); f(V(1, 1)); }
+   |                         ^ help: if this is intentional, prefix it with an underscore: `_a`
+
+warning: unused variable: `b`
+  --> read_again.rs:25:27
+   |
+25 | fn other(x: u8) { many!(a b); let f = |x| sum!(x, x); f(V(1, 1)); }
+   |                           ^ help: if this is intentional, prefix it with an underscore: `_b`
+
+warning: unused variable: `unused`
+  --> read_again.rs:9:49
+   |
+ 9 | macro_rules! sum { ($a:expr, $b:expr) => {{ let unused = 1; #[allow(unused_variables)] let quiet = 2; $a + $b }}; }
+   |                                                 ^^^^^^ help: if this is intentional, prefix it with an underscore: `_unused`
+...
+25 | fn other(x: u8) { many!(a b); let f = |x| sum!(x, x); f(V(1, 1)); }
+   |                                           ---------- in this macro invocation
+
+warning: 33 warnings emitted
+
+exit 0

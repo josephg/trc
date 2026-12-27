@@ -2,7 +2,7 @@
 use crate::lex::Token;
 use crate::{
     lex::{k, kw, s},
-    lint::{close, l, regions},
+    lint::{close, l, regions_kept},
     words::Reader,
 };
 
@@ -133,7 +133,7 @@ impl Reader<'_> {
     /// `break 'a loop {}`, `break 'a {}`: also in what macros have made.
     pub fn breaks(&mut self) {
         let g = self.g;
-        for (a, b) in regions(g, true) {
+        for (a, b) in regions_kept(g) {
             for q in a..b {
                 if g.tok(q) != kw(s::BREAK) || g.tok(q + 1).kind() != k::LIFE || g.tok(q + 2) == k::COLON {
                     continue;

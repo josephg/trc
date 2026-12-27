@@ -1167,7 +1167,8 @@ pub fn forbids(g: &G) {
         }
     }
     for (i, &(p, end)) in l.iter().enumerate() {
-        if word(g, p) != "forbid" || !g.own(p) {
+        // The words of another crate may just be written.
+        if !g.own(p) || word(g, p) != "forbid" {
             continue;
         }
         let inner = g.tok(p - 1).kind() == k::LB && g.tok(p - 2) == k::BANG;

@@ -7,6 +7,7 @@ mod asm_avx;
 mod asm_x86;
 mod attr;
 mod attrform;
+mod back;
 mod bodies;
 mod brackets;
 mod cabi;
@@ -19,7 +20,9 @@ mod checkcfg;
 mod closures;
 mod codes;
 mod collect;
+mod column;
 mod compile;
+mod conversions;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod crash;
 mod decls;
@@ -156,6 +159,7 @@ mod why;
 mod wording;
 mod words;
 mod x64;
+mod zeroed;
 
 use compile::compile;
 use drive::drive;

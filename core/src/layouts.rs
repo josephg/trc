@@ -2,7 +2,7 @@
 //! between fns (`inner`); what is at the end of types without a size (`tail`).
 use crate::{attr, fx::wide::is_wide, glob::*, ir::wrap, layout, layout::*, lex::*};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, AtomicU8, Ordering::*};
+use std::sync::atomic::Ordering::*;
 
 /// How to tell that an enum is of a variant: the scalar at an offset, of a kind, is one (or none) of so many from a
 /// value on.
@@ -545,7 +545,7 @@ impl G {
     /// `OPEN_TAIL` if that depends on an argument.
     #[inline]
     pub fn tail(&self, t: Ty) -> u8 {
-        let c = unsafe { AtomicU8::from_ptr(self.tails.spot(t as usize)).load(Relaxed) };
+        let c = self.tails[t].load(Relaxed);
         if c != 0 {
             c
         } else {
@@ -598,9 +598,7 @@ impl G {
                 },
             }
         };
-        unsafe {
-            AtomicU8::from_ptr(self.tails.spot(t as usize)).store(c, Relaxed);
-        }
+        self.tails[t].store(c, Relaxed);
         c
     }
     /// What values of opaque type `it` end in, see `AType::end`. None if the body that tells it waits for this one:
@@ -661,7 +659,7 @@ impl G {
     /// Was `tail` asked in vain, before the fields are known or because it is endless?
     #[inline]
     pub fn tail_unknown(&self, t: Ty) -> bool {
-        unsafe { AtomicU8::from_ptr(self.tails.spot(t as usize)).load(Relaxed) == 0 }
+        self.tails[t].load(Relaxed) == 0
     }
     /// Does the struct `t` end in itself?
     #[cold]
@@ -764,7 +762,7 @@ impl G {
     }
     #[inline]
     fn inner_of(&self, t: Ty) -> Ty {
-        match unsafe { AtomicU32::from_ptr(self.inners.spot(t as usize)).load(Relaxed) } {
+        match self.inners[t].load(Relaxed) {
             0 => self.find_inner(t),
             x => x - 1,
         }
@@ -772,7 +770,7 @@ impl G {
     /// Is it known that `inner` gives type `t` itself?
     #[inline]
     pub fn own_inner(&self, t: Ty) -> bool {
-        unsafe { AtomicU32::from_ptr(self.inners.spot(t as usize)).load(Relaxed) == t + 1 }
+        self.inners[t].load(Relaxed) == t + 1
     }
     #[inline(never)]
     fn find_inner(&self, t: Ty) -> Ty {
@@ -782,9 +780,7 @@ impl G {
         }
         // Not before all fields are known.
         if self.adt(t).is_some_and(|a| a.state == 2) && self.plain(t) {
-            unsafe {
-                AtomicU32::from_ptr(self.inners.spot(t as usize)).store(r + 1, Relaxed);
-            }
+            self.inners[t].store(r + 1, Relaxed);
         }
         r
     }

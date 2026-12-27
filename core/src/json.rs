@@ -70,8 +70,7 @@ const NOTICE: &str = " (notice the ";
 /// The help that the label of the error is, if it is one.
 fn help_in_label(error: &Part) -> Option<String> {
     let section = error.sections.first()?;
-    let mut marks = section.marks.iter().filter(|mark| mark.primary);
-    let (mark, (text, new)) = marks.find_map(|mark| Some((mark, short_help(&mark.label)?)))?;
+    let (mark, (text, new)) = section.marks.iter().find_map(|mark| Some((mark, short_help(&mark.label)?)))?;
     let applicability = if new.is_empty() || text.starts_with("if this is intentional") {
         "MachineApplicable"
     } else {
@@ -87,7 +86,7 @@ fn help_in_label(error: &Part) -> Option<String> {
 
 /// What is said of a mark. Of the place itself that may be nothing, of any other it is said with no words then.
 fn label_of(mark: &crate::excerpt::Mark) -> Option<&str> {
-    let is_none = mark.primary && (mark.label.is_empty() || short_help(&mark.label).is_some());
+    let is_none = mark.primary && mark.label.is_empty() || short_help(&mark.label).is_some();
     (!is_none).then_some(&mark.label[..])
 }
 

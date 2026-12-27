@@ -304,8 +304,9 @@ pub struct Lints {
     pub(crate) found: Mutex<Vec<(u32, u8, String)>>,
     /// What stands beside the marked place of some of them.
     labels: Mutex<Vec<(u32, u8, String)>>,
-    /// The same in the middle of a token, and where that is.
-    pub(crate) placed: Mutex<Vec<(u32, u8, String, Option<(&'static crate::load::File, usize)>)>>,
+    placed: Mutex<Vec<Placed>>,
+    /// What was noted in bodies, see `OfBody`.
+    bodies: Mutex<Vec<Noted>>,
     pub facts: Mutex<Facts>,
 }
 impl Lints {
@@ -566,7 +567,13 @@ impl Facts {
     }
     /// The body is done, however often it was read.
     fn done(&mut self, g: &G) {
-        let mut all = g.lint.facts.lock().unwrap();
+        if in_body(|noted| self.move_to(&mut noted.facts)).is_none() {
+            self.move_to(&mut g.lint.facts.lock().unwrap());
+        }
+        self.names.clear();
+        self.block = 0;
+    }
+    fn move_to(&mut self, all: &mut Facts) {
         for (q, x) in self.vars.drain() {
             *all.vars.entry(q).or_insert(0) |= x;
         }
@@ -583,8 +590,6 @@ impl Facts {
         all.called.append(&mut self.called);
         all.methods.append(&mut self.methods);
         all.filled.append(&mut self.filled);
-        self.names.clear();
-        self.block = 0;
     }
 }
 
@@ -793,24 +798,119 @@ impl crate::fx::Fx<'_> {
         e
     }
 }
-impl Lints {
-    /// Notes that lint `l` found something at `q`.
-    pub fn note(&self, g: &G, q: u32, l: u8, m: String) {
-        if q >= X0 {
-            // In a body of a library that is made for this program: nobody is told of it, and only the expansions in
-            // bodies of the program stay, so that later there would be something else at this place.
-            if !g.mine(g.srcpos(q)) {
-                return;
+/// What was noted while a body was read. It names tokens that macros have made, and these are there only for as long as
+/// that reading counts: when the body is read again others may come to stand at the same places, or it gets other
+/// places. So this goes with the reading, and the crate gets it when that was the last one.
+#[derive(Default)]
+struct Noted {
+    found: Vec<(u32, u8, String)>,
+    labels: Vec<(u32, u8, String)>,
+    placed: Vec<Placed>,
+    facts: Facts,
+}
+/// A lint in the middle of a token, and where that is.
+type Placed = (u32, u8, String, Option<(&'static crate::load::File, usize)>);
+/// What this thread reads.
+enum Reading {
+    NoBody,
+    /// With what was noted, if something was.
+    Body(Option<Box<Noted>>),
+}
+thread_local!(static READING: std::cell::RefCell<Reading> = const { std::cell::RefCell::new(Reading::NoBody) });
+
+/// While a body is read. What is noted then is lost if nobody calls `keep`.
+pub struct OfBody {
+    /// The one around, which waits for this one.
+    around: Reading,
+}
+impl OfBody {
+    #[inline]
+    pub fn begin() -> OfBody {
+        OfBody { around: READING.replace(Reading::Body(None)) }
+    }
+    /// The body is read from its start once more, if one is read.
+    #[inline]
+    pub fn again() {
+        READING.with_borrow_mut(|reading| {
+            if let Reading::Body(noted @ Some(_)) = reading {
+                *noted = None;
             }
+        });
+    }
+    /// The last reading has ended, and the expansions in it stay.
+    #[inline]
+    pub fn keep(self, g: &G) {
+        if let Reading::Body(Some(noted)) = READING.replace(Reading::NoBody) {
+            g.lint.add(*noted);
+        }
+    }
+}
+impl Drop for OfBody {
+    fn drop(&mut self) {
+        READING.set(std::mem::replace(&mut self.around, Reading::NoBody));
+    }
+}
+/// `with` what was noted in the body that this thread reads, or None if it reads none.
+fn in_body<R>(with: impl FnOnce(&mut Noted) -> R) -> Option<R> {
+    READING.with_borrow_mut(|reading| match reading {
+        Reading::NoBody => None,
+        Reading::Body(noted) => Some(with(noted.get_or_insert_default())),
+    })
+}
+
+impl Lints {
+    /// What a body has, once it is read.
+    #[cold]
+    fn add(&self, noted: Noted) {
+        let places = noted.found.iter().map(|x| x.0).chain(noted.placed.iter().map(|x| x.0));
+        if places.into_iter().any(|q| q >= X0) {
             self.hold.store(true, Relaxed);
         }
-        self.found.lock().unwrap().push((q, l, m));
+        self.bodies.lock().unwrap().push(noted);
+    }
+    /// All bodies that were read so far will be read again.
+    pub fn forget_bodies(&self) {
+        self.bodies.lock().unwrap().clear();
+    }
+    /// What the bodies have goes to what else was found.
+    fn gather(&self) {
+        for mut noted in self.bodies.lock().unwrap().drain(..) {
+            self.found.lock().unwrap().append(&mut noted.found);
+            self.labels.lock().unwrap().append(&mut noted.labels);
+            self.placed.lock().unwrap().append(&mut noted.placed);
+            noted.facts.move_to(&mut self.facts.lock().unwrap());
+        }
+    }
+    /// Notes that lint `l` found something at `q`.
+    pub fn note(&self, g: &G, q: u32, l: u8, m: String) {
+        // In a body of a library that is made for this program: nobody is told of it, and only the expansions in bodies
+        // of the program stay, so that later there would be something else at this place.
+        if q >= X0 && !g.mine(g.srcpos(q)) {
+            return;
+        }
+        let mut new = Some((q, l, m));
+        in_body(|noted| noted.found.extend(new.take()));
+        if let Some(new) = new {
+            if q >= X0 {
+                self.hold.store(true, Relaxed);
+            }
+            self.found.lock().unwrap().push(new);
+        }
     }
     /// The same, with a label for the place.
     #[cold]
     pub fn note_labelled(&self, g: &G, q: u32, l: u8, m: String, label: String) {
-        self.labels.lock().unwrap().push((q, l, label));
+        let mut new = Some((q, l, label));
+        in_body(|noted| noted.labels.extend(new.take()));
+        self.labels.lock().unwrap().extend(new);
         self.note(g, q, l, m);
+    }
+    /// The same for a place within a token.
+    #[cold]
+    pub fn note_placed(&self, new: Placed) {
+        let mut new = Some(new);
+        in_body(|noted| noted.placed.extend(new.take()));
+        self.placed.lock().unwrap().extend(new);
     }
     /// Are the expansions in bodies looked at once all are read?
     #[inline]
@@ -1004,7 +1104,15 @@ pub fn close(g: &G, q: u32) -> u32 {
         p += 1;
     }
 }
-/// The tokens of the program: of each file, and with `made` what macros have made.
+/// The tokens of the program, and what macros have made of them and is still of use. To be asked when all is read. In
+/// the space for expansions there are others behind the ends of pieces, whichever were given up: these are left out.
+pub fn regions_kept(g: &G) -> Vec<(u32, u32)> {
+    let mut all = regions(g, false);
+    all.extend(g.mac.kept());
+    all
+}
+/// The tokens of the program: of each file, and with `made` all that macros have made, also what was given up. That
+/// does for who asks whether something is named anywhere.
 pub fn regions(g: &G, made: bool) -> Vec<(u32, u32)> {
     let mut l: Vec<(u32, u32)> = vec![];
     // `all`: also those that macros name.
@@ -1151,11 +1259,7 @@ pub fn head(g: &G, mut q: u32) -> u32 {
 /// The levels in the attributes of the program, or in those that macros have made.
 fn levels(g: &'static G, made: bool) -> Vec<Rule> {
     let mut l = vec![];
-    for (a, b) in if made {
-        regions(g, true).split_off(regions(g, false).len())
-    } else {
-        regions(g, false)
-    } {
+    for (a, b) in if made { g.mac.kept() } else { regions(g, false) } {
         // Groups that are open, with their ends.
         let (mut up, mut q) = (vec![(a, b)], a);
         while q < b {
@@ -1357,7 +1461,14 @@ impl G {
 /// What was found, where it is not allowed: messages, and whether each is an error.
 pub fn finish(g: &'static G) -> Vec<(CompileError, bool)> {
     let lint = &g.lint;
+    lint.gather();
     let mut found = std::mem::take(&mut *lint.found.lock().unwrap());
+    if g.watched {
+        let kept = g.mac.kept();
+        let is_kept = |q: u32| kept.iter().any(|x| (x.0..x.1).contains(&q));
+        let lost = found.iter().find(|x| x.0 >= X0 && !is_kept(x.0));
+        assert!(lost.is_none(), "others may have written over the place of a lint: {:?}", lost);
+    }
     let turned = if crate::load::TURNED.load(Relaxed) {
         crate::load::turned(g)
     } else {
@@ -1383,18 +1494,31 @@ pub fn finish(g: &'static G) -> Vec<(CompileError, bool)> {
     };
     found.retain(|x| (lint.wants(x.1) || NAMES[x.1 as usize].1 == DENY) && (x.0 == 0 || ours(x.0, x.1)));
     found.sort_by_key(|x| (g.order(g.srcpos(x.0)), x.0, x.1));
-    // What a macro made several times is said once. Two places in one expansion may also be two in the macro; to know
-    // that takes another expansion.
+    // What one place of a macro makes several times in one call is said once. To know which place it is takes another
+    // expansion.
     let mut looks = 0..100;
-    let mut apart = |a: u32, b: u32| {
-        a >= X0
-            && b >= X0
-            && a != b
-            && g.sidew(a) == g.sidew(b)
-            && looks.next().is_some()
-            && crate::glob::guard(|| g.text_of(a) != g.text_of(b)).unwrap_or(false)
-    };
-    found.dedup_by(|x, y| x.1 == y.1 && g.srcpos(x.0) == g.srcpos(y.0) && x.2 == y.2 && !apart(x.0, y.0));
+    let mut said: HashMap<(u8, u32, String), Vec<(u32, Option<u32>)>> = HashMap::default();
+    found.retain(|(q, l, msg)| {
+        let others = said.entry((*l, g.srcpos(*q), msg.clone())).or_default();
+        let mut place = |q: u32| looks.next().and_then(|_| guard(|| g.text_of(q)).ok());
+        if others.is_empty() {
+            others.push((*q, None));
+            return true;
+        }
+        if *q < X0 {
+            return false;
+        }
+        let (first, known) = others[0];
+        if known.is_none() {
+            others[0].1 = place(first);
+        }
+        let own = place(*q);
+        let is_new = own.is_some() && others.iter().all(|x| x.1 != own);
+        if is_new {
+            others.push((*q, own));
+        }
+        is_new
+    });
     let mut r = vec![];
     let named = |l: u8, msg: String| format!("{msg} [{}]", NAMES[l as usize].0);
     // Where a level is said nowhere the usual one holds, and what warns then is only told if all is asked for.
@@ -1529,7 +1653,7 @@ fn asked(g: &'static G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
         overruled(g, rules, found);
     }
     let mut t = Text { g, found: vec![] };
-    for (a, b) in regions(g, true) {
+    for (a, b) in regions_kept(g) {
         t.read(a, b);
     }
     found.append(&mut t.found);
@@ -2216,22 +2340,8 @@ pub fn assigns(g: &G, a: u32, z: u32) -> bool {
     false
 }
 /// The bracket that the one at `q` closes.
-pub fn open(g: &G, mut q: u32) -> u32 {
-    let mut d = 0;
-    loop {
-        match g.tok(q).kind() {
-            k::RP | k::RB | k::RC => d += 1,
-            k::LP | k::LB | k::LC => {
-                d -= 1;
-                if d == 0 {
-                    return q;
-                }
-            }
-            k::EOF => return q,
-            _ => {}
-        }
-        q -= 1;
-    }
+pub fn open(g: &G, q: u32) -> u32 {
+    crate::attr::open_of(g, q)
 }
 /// The expression at `a..=z` only computes something.
 fn operation(g: &G, mut a: u32, z: u32) -> Option<&'static str> {

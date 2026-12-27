@@ -58,7 +58,8 @@ impl Fx<'_> {
                 kb: (0, 0), pl: 0, granting: false, supq: 0, scand: 0, dfl: (0, 0), coh: false, bad: 0, projd: 0,
                 projt: 0, derefs: (0, 0), waits: 0, hiding: false, hides: false, alw: 0, opqs: false, bhd: 0,
                 implying: false, nest: 0, said: false, never: NONE, ghost: false, gener: false, used: false,
-                stop: 0, behind: 0, whole: false, unsure: false, prom: false, over: false, is_coro: false,
+                stop: 0, behind: 0, whole: false, unsure: false, prom: false, repeats: false, over: false,
+                    is_coro: false,
                 lend_ok: false, mutp: 0, lent_star: 0, half_or: 0, halfo: false, plain: false,
             }
             empty {
@@ -74,7 +75,7 @@ impl Fx<'_> {
                 g macs theirs sited home up readers scope pls tycache ncache notes scratch npool pool reached low leaning
                 foreign fuel sigb sigf x hy
                 // Given before `reset` or set at the start of each body, or read only after something else says so.
-                pointed_at p huge module self_ty b base_of telling results given_types let_types origins watching ret lt ltps tl_on nominal_ty exact slo tl safe strict lnt sures odds stars
+                pointed_at p huge module self_ty b base_of telling results given_types let_types given_up origins watching ret lt ltps tl_on nominal_ty exact slo tl safe strict lnt sures odds stars
                 refcasts nulls nolazy deferred jl wides wat wnext fast dr bdr unw pk d cinit argin cargs rdst castv
                 rems movev fatv wide cread unsz trial thunk openp relaxes mrlx opent own owna wh spec missed projs
                 projp bare known al chain implied sized rlx rlx_read rlx_impl own_rlx szd lf forever risk loose ufld within
