@@ -99,7 +99,7 @@ fn params_around(g: &G, at: u32) -> Vec<String> {
             head: f.sig,
         });
     }
-    for i in g.base.adts as usize..g.adts.len() {
+    for i in g.own_adts() {
         let a = &g.adts[i];
         if a.tok != 0 {
             look(Scope {
@@ -111,7 +111,7 @@ fn params_around(g: &G, at: u32) -> Vec<String> {
             });
         }
     }
-    for i in g.base.aliases as usize..g.aliases.len() {
+    for i in g.own_aliases() {
         let a = &g.aliases[i];
         look(Scope {
             from: before(a.gt, a.tok),
@@ -246,7 +246,7 @@ pub fn kind_of(g: &G, ty: Ty) -> &'static str {
         return "unit type";
     }
     match g.tys[ty as usize] {
-        Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => adt_kind(&g.adts[a as usize]),
+        Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => adt_kind(&g.adts[a]),
         Tk::Param(_) => "type parameter",
         Tk::Proj(it, _) if g.opaque(it) => "opaque type",
         Tk::Proj(..) => "associated type",
@@ -288,7 +288,7 @@ pub fn kind_of_def(g: &G, x: Def) -> &'static str {
             "associated constant"
         }
         d::CONST => "constant",
-        d::CTOR if g.adts[di(x)].kind == 1 => "tuple struct constructor",
+        d::CTOR if g.adts[AdtId::of(x)].kind == 1 => "tuple struct constructor",
         d::CTOR => "unit struct",
         d::TRAIT => "trait",
         d::ATYPE => "associated type",

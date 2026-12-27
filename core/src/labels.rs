@@ -112,7 +112,8 @@ fn behind_reference(names: &[&str], why: &str, other: &str) -> String {
 /// The struct, enum or union of this program that a message calls so, with or without arguments.
 pub fn own_type<'a>(g: &'a G, text: &str) -> Option<&'a Adt> {
     let name = text.split('<').next()?;
-    let mut found = (g.base.adts as usize..g.adts.len())
+    let mut found = g
+        .own_adts()
         .map(|i| &g.adts[i])
         .filter(|a| a.tok != 0 && g.name(a.name) == name);
     found.next().filter(|_| found.next().is_none())

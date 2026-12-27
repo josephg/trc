@@ -43,11 +43,11 @@ pub fn same_bounds(g: &'static G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
 }
 
 /// A parameter that needs no size in type `a` needs none in the impl of `Drop` either.
-fn same_sizes(g: &G, a: u32, im: &TImpl) {
+fn same_sizes(g: &G, a: AdtId, im: &TImpl) {
     let Tk::App(_, s, n) = g.tys[(im.args & BASE) as usize] else {
         return;
     };
-    if im.rlx == !0 || g.in_core(g.adts[a as usize].module) {
+    if im.rlx == !0 || g.in_core(g.adts[a].module) {
         return;
     }
     for (i, t) in g.tylist.slice(s as usize, n as usize).iter().enumerate() {
@@ -72,12 +72,12 @@ pub fn unions(g: &'static G, fx: &mut fx::Fx) {
         match g.tys[t as usize] {
             Tk::Tuple(a, n) => (a..a + n).all(|i| fits(g, fx, g.tylist[i as usize])),
             Tk::Array(e, _) => fits(g, fx, e),
-            Tk::App(a, ..) if a == g.lang[La::MANUALLY as usize] => true,
+            Tk::App(a, ..) if g.is_lang(a, La::MANUALLY) => true,
             Tk::Struct(_) if g.lenient.on && t == g.wrong_type() => true,
             _ => fx.builtin(COPY, t) == 2,
         }
     }
-    for i in g.base.adts as usize..g.adts.len() {
+    for i in g.own_adts() {
         fx.alone(|fx| {
             let a = &g.adts[i];
             if a.repr & attr::UNION == 0 {
@@ -102,7 +102,7 @@ pub fn unions(g: &'static G, fx: &mut fx::Fx) {
                 fx.assume_all(&l.iter().map(|t| Bound { tr: CLONE.into(), args: *t }).collect::<Vec<_>>());
                 fx.demand(
                     COPY.into(),
-                    if a.np == 0 { a.ty } else { g.intern_app(i as u32, &l) },
+                    if a.np == 0 { a.ty } else { g.intern_app(i, &l) },
                     attr::derive_at(g, attr::name_at(g, a), lex::s::CLONE),
                 );
             }
@@ -113,7 +113,7 @@ pub fn unions(g: &'static G, fx: &mut fx::Fx) {
 /// Each lifetime of a type must occur in it.
 pub fn occur_lifetimes(g: &G) {
     use lex::k;
-    for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) {
+    for a in g.adts.slice(g.base.adts, g.own_adts().len()) {
         g.alone(|| {
             if a.lt == 0 || !g.mine(a.tok) {
                 return;
@@ -217,8 +217,8 @@ fn type_end(g: &G, mut q: u32, end: u32) -> u32 {
 
 /// Each type parameter of a type must occur in it, and not only as an argument for one that does not.
 pub fn occur(g: &G) {
-    let b = g.base.adts as usize;
-    if (b..g.adts.len()).all(|i| g.adts[i].np == 0) {
+    let b = g.base.adts.row();
+    if g.own_adts().all(|i| g.adts[i].np == 0) {
         return;
     }
     let mut seen = vec![0u64; g.adts.len() - b];
@@ -246,7 +246,7 @@ pub fn occur(g: &G) {
         match g.tys[(t & BASE) as usize] {
             Tk::Param(i) => 1 << i,
             Tk::App(d, a, n) if d >= g.base.adts && !inv => (0..n)
-                .filter(|i| seen[(d - g.base.adts) as usize] >> i & 1 != 0)
+                .filter(|i| seen[d.behind(g.base.adts) as usize] >> i & 1 != 0)
                 .fold(0, |m, i| m | of(g, seen, g.tylist[(a + i) as usize], false)),
             Tk::App(_, a, n) | Tk::Tuple(a, n) => all(a, n, inv),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) => of(g, seen, e, inv),
@@ -257,7 +257,7 @@ pub fn occur(g: &G) {
     loop {
         let mut more = false;
         for i in b..g.adts.len() {
-            let a = &g.adts[i];
+            let a = &g.adts[AdtId::new(i)];
             if a.np != 0 {
                 let m = g
                     .fields
@@ -273,7 +273,7 @@ pub fn occur(g: &G) {
         }
     }
     for i in b..g.adts.len() {
-        let a = &g.adts[i];
+        let a = &g.adts[AdtId::new(i)];
         if a.np == 0 || seen[i - b].count_ones() >= a.np {
             continue;
         }
@@ -301,8 +301,7 @@ pub fn occur(g: &G) {
 
 /// Generic types must not hold themselves; for others that shows when they are laid out.
 pub fn finite(g: &G) {
-    let b = g.base.adts as usize;
-    if (b..g.adts.len()).all(|i| g.adts[i].np == 0) {
+    if g.own_adts().all(|i| g.adts[i].np == 0) {
         return;
     }
     // Parameters of which values are held in place.
@@ -311,7 +310,7 @@ pub fn finite(g: &G) {
         held: crate::util::Pages<u64>,
         state: crate::util::Pages<u8>,
         /// Those that are being looked at, each in the one before it.
-        around: Vec<u32>,
+        around: Vec<AdtId>,
     }
     impl S<'_> {
         fn ty(&mut self, t: Ty) -> u64 {
@@ -330,7 +329,7 @@ pub fn finite(g: &G) {
                 Tk::App(d, a, n) => {
                     self.adt(d);
                     (0..n)
-                        .filter(|i| self.held.get(d as usize) >> i & 1 != 0)
+                        .filter(|i| self.held.get(d.row()) >> i & 1 != 0)
                         .collect::<Vec<_>>()
                         .into_iter()
                         .fold(0, |m, i| m | self.ty(g.tylist[(a + i) as usize]))
@@ -353,15 +352,15 @@ pub fn finite(g: &G) {
                 return false;
             }
             match self.g.tys[t as usize] {
-                Tk::App(d, a, n) => self.state.get(d as usize) == 1 || any(a, n),
+                Tk::App(d, a, n) => self.state.get(d.row()) == 1 || any(a, n),
                 Tk::Tuple(a, n) => any(a, n),
                 Tk::Array(e, _) | Tk::Proj(_, e) => self.around(e),
                 _ => false,
             }
         }
-        fn adt(&mut self, d: u32) {
-            let (g, i) = (self.g, d as usize);
-            let a = &g.adts[i];
+        fn adt(&mut self, d: AdtId) {
+            let (g, i) = (self.g, d.row());
+            let a = &g.adts[d];
             if self.state.get(i) == 2 {
                 return;
             }
@@ -372,7 +371,7 @@ pub fn finite(g: &G) {
             *self.state.at(i) = 1;
             self.around.push(d);
             if a.state != 2 {
-                ceval::fields(g, d as usize);
+                ceval::fields(g, d);
             }
             let m = g
                 .fields
@@ -384,31 +383,31 @@ pub fn finite(g: &G) {
         }
     }
     let mut s = S { g, held: Default::default(), state: Default::default(), around: vec![] };
-    for i in b..g.adts.len() {
+    for i in g.own_adts() {
         if g.adts[i].np != 0 {
-            s.adt(i as u32);
+            s.adt(i);
         }
     }
 }
 
 /// The bounds of an impl of `Drop` must follow from those of the type.
 pub fn drop_bounds(g: &'static G, fx: &mut fx::Fx) {
-    for i in g.base.adts as usize..g.adts.len() {
+    for i in g.own_adts() {
         fx.alone(|fx| {
             let a = &g.adts[i];
             if a.derive >> COPY.bits() & 1 != 0
                 && g.nd(if a.np == 0 {
                     a.ty
                 } else {
-                    g.intern_app(i as u32, &params(a.np))
+                    g.intern_app(i, &params(a.np))
                 }) == 2
             {
                 crate::derives::not_copy(g, a.tok, "a field needs drop").raise();
             }
-            if a.drop != 0 {
-                let im = &g.timpls[a.drop as usize - 1];
+            if let Some(im) = a.drop.get() {
+                let im = &g.timpls[im];
                 same_bounds(g, fx, a, im);
-                same_sizes(g, i as u32, im);
+                same_sizes(g, i, im);
             }
         });
     }
@@ -422,10 +421,10 @@ pub fn packed_tail(g: &G, a: &Adt) {
     let mut drops = g.nd(t) != 0;
     // What ends in a parameter may have to be dropped, also if this program has no `Drop`.
     while let Tk::App(d, s, n) = g.tys[t as usize] {
-        if d == g.lang[La::MANUALLY as usize] {
+        if g.is_lang(d, La::MANUALLY) {
             return;
         }
-        let d = &g.adts[d as usize];
+        let d = &g.adts[d];
         t = g.subst(g.fields[(d.f0 + d.nf) as usize - 1].ty, g.tylist.slice(s as usize, n as usize));
     }
     drops |= matches!(g.tys[t as usize], Tk::Param(_) | Tk::Proj(..));

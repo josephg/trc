@@ -209,8 +209,8 @@ impl Walk {
                 if !g.needs_drop(t) {
                     return;
                 }
-                if let Some(a) = g.adt(t).filter(|a| a.drop != 0) {
-                    let f = FnId::of(g.iitems[g.timpls[a.drop as usize - 1].items as usize].def());
+                if let Some(im) = g.adt(t).and_then(|a| a.drop.get()) {
+                    let f = FnId::of(g.iitems[g.timpls[im].items as usize].def());
                     if g.fns[f].np == 0 {
                         self.todo.push(Item::Fn(f.into(), t::UNIT));
                     } else if let Some(s) = g.select(DROP, t, 0) {

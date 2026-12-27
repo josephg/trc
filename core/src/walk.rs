@@ -1066,7 +1066,7 @@ impl<'g> Collect<'g> {
             0
         };
         self.skip_where();
-        let id = self.o.adts.len() as u32;
+        let id = AdtId::new(self.o.adts.len());
         let mut a = Adt {
             kind: 3,
             lang: (h.flags >> 16) as u8,
@@ -1097,12 +1097,8 @@ impl<'g> Collect<'g> {
             0
         };
         // The name of a tuple or unit struct is also a value.
-        let ctor = if matches!(a.kind, 1 | 2) {
-            mkdef(d::CTOR, id)
-        } else {
-            Def::NONE
-        };
-        self.define(name, mkdef(d::TYPE, id), ctor, h.vis, h.at);
+        let ctor = if matches!(a.kind, 1 | 2) { id.def() } else { Def::NONE };
+        self.define(name, mkdef(d::TYPE, id.bits()), ctor, h.vis, h.at);
         self.o.hc |= h.flags & 3 == 1 << COPY.bits();
         self.o.adts.push(a);
     }
@@ -1117,7 +1113,7 @@ impl<'g> Collect<'g> {
         }
     }
     /// The variants of enum `id`, which is `a`, with the cursor at the `{`.
-    fn variants(&mut self, h: &Head, id: u32, a: &mut Adt) {
+    fn variants(&mut self, h: &Head, id: AdtId, a: &mut Adt) {
         let g = self.g;
         if self.t().kind() != k::LC {
             fail(self.p, "expected `{`");
@@ -1284,7 +1280,7 @@ impl<'g> Collect<'g> {
             }
         }
         let n = self.o.assoc.len() as u32 - items;
-        let id = self.o.ntimpls;
+        let id = TImplId::at(self.o.ntimpls);
         if for_tok != 0 {
             self.o.ntimpls += 1;
         } else {
@@ -1351,7 +1347,7 @@ impl<'g> Collect<'g> {
             nf: 0,
             c0: ConstId::new(self.o.consts.len()),
             nc: 0,
-            t0: self.o.atys.len() as u32,
+            t0: ATyId::new(self.o.atys.len()),
             nt: 0,
             b0: 0,
             ns: 0,
@@ -1412,7 +1408,7 @@ impl<'g> Collect<'g> {
         }
         a.nf = self.o.fns.len() as u32 - a.f0.bits();
         a.nc = self.o.consts.len() as u32 - a.c0.bits();
-        a.nt = self.o.atys.len() as u32 - a.t0;
+        a.nt = self.o.atys.len() as u32 - a.t0.bits();
         if a.nf + a.nc + a.nt != 0 {
             self.no_items(h, &a);
         }
@@ -1424,7 +1420,7 @@ impl<'g> Collect<'g> {
         if h.auto {
             let f = self.o.fns.get(a.f0.row()).map(|f| f.sig - 1);
             let c = self.o.consts.get(a.c0.row()).map(|c| c.tok);
-            let t = self.o.atys.get(a.t0 as usize).map(|t| t.tok);
+            let t = self.o.atys.get(a.t0.row()).map(|t| t.tok);
             let first = [f, c, t].into_iter().flatten().min().unwrap();
             fail(first, "auto traits cannot have associated items");
         }
@@ -1915,8 +1911,8 @@ impl<'g> Collect<'g> {
             _ if self.t() == kw(s::WHERE) => fail(self.p, "`type`s inside `extern` blocks cannot have `where` clauses"),
             _ => {}
         }
-        let id = self.o.adts.len() as u32;
-        self.define(name, mkdef(d::TYPE, id), Def::NONE, vis, at);
+        let id = AdtId::new(self.o.adts.len());
+        self.define(name, mkdef(d::TYPE, id.bits()), Def::NONE, vis, at);
         let a = Adt { repr: attr::FOREIGN, ..self.bare_adt(name, vis) };
         self.o.adts.push(a);
         self.want(k::SEMI, "`;`");

@@ -702,10 +702,10 @@ impl Fx<'_> {
         self.sh(r)
     }
     /// How many parameters struct `a` has, and its fields.
-    fn prom_fields(&self, a: u32) -> (u32, &'static [Field]) {
+    fn prom_fields(&self, a: AdtId) -> (u32, &'static [Field]) {
         let g = self.g;
-        crate::ceval::fields(g, a as usize);
-        let a = &g.adts[a as usize];
+        crate::ceval::fields(g, a);
+        let a = &g.adts[a];
         (a.np as u32, unsafe { &*(g.fields.slice(a.fields as usize, a.nfields as usize) as *const [Field]) })
     }
     /// How many elements the constant operand `p..q` has, if it is an array that shows it.
@@ -825,7 +825,7 @@ impl Fx<'_> {
             // The address of something is not known.
             if to < t::NPRIM
                 && !self.number()
-                && !(mods(from) == 0 && self.adt_of(from).is_some_and(|a| self.g.adts[a as usize].is_enum()))
+                && !(mods(from) == 0 && self.adt_of(from).is_some_and(|a| self.g.adts[a].is_enum()))
             {
                 return None;
             }
@@ -1209,7 +1209,7 @@ impl Fx<'_> {
                         let f = &g.fns[FnId::of(vd)];
                         if g.name(f.name) != "new"
                             || !matches!(self.adt_of(f.ret), Some(a)
-                                if matches!(g.name(g.adts[a as usize].name), "RawWakerVTable" | "RangeInclusive"))
+                                if matches!(g.name(g.adts[a].name), "RawWakerVTable" | "RangeInclusive"))
                         {
                             return None;
                         }
@@ -1239,14 +1239,14 @@ impl Fx<'_> {
                         return Some(q + 2);
                     }
                     // A unit struct may have a `Fn` trait, or a `Deref` to a fn, and so may the enum of a unit variant.
-                    d::CTOR if u.kind() == k::LP && g.adts[di(vd)].kind == 2 => return self.no_path(),
+                    d::CTOR if u.kind() == k::LP && g.adts[AdtId::of(vd)].kind == 2 => return self.no_path(),
                     d::VARIANT if u.kind() == k::LP && g.variants[di(vd)].kind == 2 => return self.no_path(),
                     d::VARIANT => g.variants[di(vd)].adt,
-                    d::CTOR => di(vd) as u32,
+                    d::CTOR => AdtId::of(vd),
                     // What an opaque type stands for is not known to constants.
                     d::FN if u.kind() != k::LP => {
                         let _: Option<()> = self.no_path();
-                        return (g.fns[FnId::of(vd)].opaques == 0).then_some(q);
+                        return (g.fns[FnId::of(vd)].opaques.is_none()).then_some(q);
                     }
                     _ if td.is_some() && dk(td) == d::TYPE => match g.tys[di(td)] {
                         Tk::Struct(a) | Tk::App(a, ..) => a,
@@ -1254,7 +1254,7 @@ impl Fx<'_> {
                     },
                     _ => return self.no_path(),
                 };
-                if g.adts[adt as usize].drop != 0 {
+                if g.adts[adt].drop.is_some() {
                     self.targs.clear();
                     self.tq.clear();
                     return None;
@@ -1263,10 +1263,10 @@ impl Fx<'_> {
                 let mut l = vec![];
                 let kind = dk(vd) == d::CTOR || u.kind() == k::LC;
                 // Its own arguments are found from what is in it.
-                let me = if g.adts[adt as usize].np == 0 {
-                    g.adts[adt as usize].ty
+                let me = if g.adts[adt].np == 0 {
+                    g.adts[adt].ty
                 } else if kind {
-                    self.ctor(mkdef(d::CTOR, adt), own).0
+                    self.ctor(adt.def(), own).0
                 } else {
                     t::NEVER
                 };

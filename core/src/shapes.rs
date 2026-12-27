@@ -7,7 +7,7 @@ use crate::marks::Extent;
 
 /// A struct or variant.
 struct Shape {
-    adt: u32,
+    adt: AdtId,
     variant: Option<u32>,
     /// 0 with braces, 1 with parentheses, 2 without fields
     kind: u8,
@@ -48,14 +48,14 @@ impl Shape {
             });
         }
         let adt = match dk(def) {
-            d::CTOR => di(def) as u32,
+            d::CTOR => AdtId::of(def),
             d::TYPE => match g.tys[di(def)] {
                 Tk::Struct(a) | Tk::App(a, ..) => a,
                 _ => return None,
             },
             _ => return None,
         };
-        let a = &g.adts[adt as usize];
+        let a = &g.adts[adt];
         (!a.is_enum()).then_some(Shape { adt, variant: None, kind: a.kind, fields: a.fields, count: a.nfields })
     }
     /// "tuple variant"
@@ -71,7 +71,7 @@ impl Shape {
     }
     /// Its definition as a whole, or only the name. None if it is not of this program.
     fn place(&self, g: &G, is_whole: bool, label: String) -> Option<Labelled> {
-        let a = &g.adts[self.adt as usize];
+        let a = &g.adts[self.adt];
         if a.tok == 0 || !g.mine(a.tok) || g.old_spot(a.tok).is_some() {
             return None;
         }
@@ -95,7 +95,7 @@ impl Shape {
     }
     /// The variant of the same enum of this kind that has a name like this one.
     fn similar(&self, g: &G, kind: u8) -> Option<(Shape, String)> {
-        let a = &g.adts[self.adt as usize];
+        let a = &g.adts[self.adt];
         let own = &g.variants[self.variant? as usize];
         let others: Vec<u32> = (a.variants..a.variants + a.nvariants)
             .filter(|v| g.variants[*v as usize].kind == kind)
@@ -255,7 +255,7 @@ impl Fx<'_> {
         }
         let e = CompileError::new(start, format!("expected {UNIT}, found {kind} `{path}`"));
         // `Self::A`, or the name of an alias: rustc finds such a variant later than others.
-        let of_enum = tok(k::IDENT, g.adts[shape.adt as usize].name);
+        let of_enum = tok(k::IDENT, g.adts[shape.adt].name);
         if shape.kind == 1 && end - start > 2 && g.tok(end - 3) != of_enum {
             e.with_code(533).label(format!("not a {UNIT}")).marking(Extent::Path).raise();
         }
@@ -338,7 +338,7 @@ impl Fx<'_> {
         let g = self.g;
         let is_it = |shape: &Shape| shape.kind == 1 && shape.fields == fields && shape.count != 0;
         let variants = g.all(&g.variants).map(|v| mkdef(d::VARIANT, v as u32));
-        let structs = g.all(&g.adts).map(|a| mkdef(d::CTOR, a as u32));
+        let structs = g.all(&g.adts).map(|a| a.def());
         let Some(shape) = variants.chain(structs).filter_map(|def| Shape::of(g, def)).find(is_it) else {
             return e;
         };
@@ -377,7 +377,7 @@ impl Fx<'_> {
         let e = e.note(format!("{article} {kind} named `{path}` exists in another namespace"));
         let is_called = g.tok(end).kind() == k::LP;
         let in_pattern = e.has_code("E0532");
-        let is_open = |shape: &Shape| shape.kind == 0 && kind != "union" && g.mine(g.adts[shape.adt as usize].tok);
+        let is_open = |shape: &Shape| shape.kind == 0 && kind != "union" && g.mine(g.adts[shape.adt].tok);
         let Some(shape) = Shape::of(g, def).filter(is_open) else {
             // `let x = Type;`
             let is_whole = g.tok(start - 1) == k::EQ && g.tok(start - 3) == kw(s::LET) && g.tok(end) == k::SEMI;
@@ -443,11 +443,11 @@ impl Fx<'_> {
         }
         let name = g.tok(open - 1).payload();
         let Some(adt) = self.adt_of(self.sh(ty)) else { return };
-        let a = &g.adts[adt as usize];
+        let a = &g.adts[adt];
         let variant = (a.variants..a.variants + a.nvariants).find(|v| g.variants[*v as usize].name == name);
         let def = match variant {
             Some(variant) => mkdef(d::VARIANT, variant),
-            None if !a.is_enum() && a.name == name => mkdef(d::CTOR, adt),
+            None if !a.is_enum() && a.name == name => adt.def(),
             None => return,
         };
         let Some(shape) = Shape::of(g, def).filter(|shape| shape.kind == 2) else {

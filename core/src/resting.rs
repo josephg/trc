@@ -46,7 +46,7 @@ impl Fx<'_> {
         left_over!(self;
             rest {
                 ub: self.g.ub, head_rlx: 0, asker: None, st: 0, opat: Written::NOWHERE, tail: 0, branch: (0, 0),
-                    own_adt: NONE,
+                    own_adt: None,
                     cut: (0, NOREF),
                 marking: false, bound_at: 0, block_start: 0, last_call: 0, last_side: 0, dead: false, div: false,
                 nostruct: false, need_safe: false, mwant: NONE, counted: (0, 0), hinted: 0, guess: false,
@@ -58,7 +58,7 @@ impl Fx<'_> {
                     pty: NONE,
                 gret: NOREF, binat: 0, cur: None, polls: false, inbody: false, holes: false, trown: None,
                 kb: (0, 0), pl: 0, granting: false, supq: 0, scand: 0, dfl: (0, 0), coh: false, bad: 0, projd: 0,
-                projt: 0, derefs: (0, 0), waits: 0, hiding: false, hides: false, alw: 0, opqs: false, bhd: 0,
+                projt: 0, derefs: (0, 0), waits: 0, hiding: false, hides: false, alw: None, opqs: false, bhd: 0,
                 implying: false, nest: 0, said: false, never: NONE, ghost: false, gener: false, used: false,
                 stop: 0, behind: 0, whole: false, unsure: false, prom: false, repeats: false, over: false,
                     is_coro: false,

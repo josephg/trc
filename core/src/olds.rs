@@ -94,7 +94,7 @@ fn tell(g: &G, x: Def, q: u32, found: &mut Vec<(u32, String)>) {
     }
     // A constructor is named with its struct.
     let x = if dk(x) == d::CTOR {
-        let a = &g.adts[di(x)];
+        let a = &g.adts[AdtId::of(x)];
         if a.ty == 0 {
             return;
         }

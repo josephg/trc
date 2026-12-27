@@ -361,11 +361,11 @@ impl Fx<'_> {
     }
     /// The closure that future `t` may have to keep, see `G::room`.
     #[cold]
-    fn lender(&self, t: Ty, lends: u32) -> Ty {
+    fn lender(&self, t: Ty, closure: CloId) -> Ty {
         let Tk::Closure(_, a) = self.g.tys[t as usize] else {
             unreachable!()
         };
-        self.g.intern(Tk::Closure(lends - 1, a))
+        self.g.intern(Tk::Closure(closure, a))
     }
     fn nd1(&self, t: Ty) -> bool {
         let t = self.sh(t);
@@ -399,7 +399,7 @@ impl Fx<'_> {
                 } else {
                     let c = self.clo_of(t);
                     c.caps.iter().any(|c| self.nd(*c))
-                        || c.kind >= CORO && c.lends != 0 && self.nd(self.lender(t, c.lends))
+                        || matches!(c.lends, super::clo::Lends::Keeps(closure) if self.nd(self.lender(t, closure)))
                 }
             }
             _ => false,
@@ -681,7 +681,7 @@ impl Fx<'_> {
     /// Has it a `drop` of its own that needs all of it? That of a box does not touch what is in it.
     fn solid(&self, t: Ty) -> bool {
         self.adt_of(t)
-            .is_some_and(|d| self.g.adts[d as usize].drop != 0 && d != self.g.lang[La::BOX as usize])
+            .is_some_and(|d| self.g.adts[d].drop.is_some() && !self.g.is_lang(d, La::BOX))
     }
     fn movable(&self, q: u32) {
         let mut a = self.b.paths[q as usize].par;
@@ -1808,7 +1808,7 @@ impl Fx<'_> {
         let mut r = None;
         while q != NONE {
             let x = self.b.paths[q as usize];
-            if self.adt_of(self.sh(x.ty)).is_some_and(|d| self.g.adts[d as usize].drop != 0) {
+            if self.adt_of(self.sh(x.ty)).is_some_and(|d| self.g.adts[d].drop.is_some()) {
                 r = Some(q);
             }
             q = x.par;

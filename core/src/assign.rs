@@ -167,7 +167,7 @@ impl Fx<'_> {
                 let own = self.pty;
                 let (ty, _, _, kind) = self.ctor(vd, own);
                 if kind == 2 {
-                    if dk(vd) == d::VARIANT && self.g.adts[self.g.variants[di(vd)].adt as usize].nvariants > 1 {
+                    if dk(vd) == d::VARIANT && self.g.adts[self.g.variants[di(vd)].adt].nvariants > 1 {
                         self.err("refutable pattern in an assignment");
                     }
                     self.must(e.ty(), ty);
@@ -385,7 +385,7 @@ impl Fx<'_> {
                     d::VARIANT => vd,
                     d::CTOR if !named => vd,
                     _ if named && dk(td) == d::TYPE && di(td) >= t::NPRIM as usize => match self.g.tys[di(td)] {
-                        Tk::Struct(a) => mkdef(d::CTOR, a),
+                        Tk::Struct(a) => a.def(),
                         _ => Def::NONE,
                     },
                     _ => Def::NONE,
@@ -393,7 +393,7 @@ impl Fx<'_> {
                 if x.is_none() {
                     self.err("invalid left-hand side of assignment");
                 }
-                if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt as usize].nvariants > 1 {
+                if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt].nvariants > 1 {
                     self.err("refutable pattern in an assignment");
                 }
                 let own = self.pty;

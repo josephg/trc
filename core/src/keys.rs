@@ -37,7 +37,7 @@ impl Key for usize {
     }
 }
 /// Types of keys, in 4 bytes. They have an order, which is that of the rows, but nothing can be added to one.
-macro_rules! keys { ($($(#[$about:meta])* $key:ident $kind:ident)*) => { $(
+macro_rules! keys { ($($(#[$about:meta])* $key:ident $(= $kind:ident)?)*) => { $(
     $(#[$about])*
     #[derive(Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
     #[repr(transparent)]
@@ -74,6 +74,8 @@ macro_rules! keys { ($($(#[$about:meta])* $key:ident $kind:ident)*) => { $(
         pub fn run(self, n: u32) -> impl DoubleEndedIterator<Item = Self> + ExactSizeIterator + Clone + use<> {
             (self.0..self.0 + n).map($key)
         }
+    }
+    $(impl $key {
         /// The item `x`, which is known to be one of these.
         #[inline(always)]
         #[track_caller]
@@ -85,7 +87,7 @@ macro_rules! keys { ($($(#[$about:meta])* $key:ident $kind:ident)*) => { $(
         pub fn def(self) -> Def {
             mkdef(d::$kind, self.0)
         }
-    }
+    })?
     impl Key for $key {
         type New = $key;
         #[inline(always)]
@@ -110,11 +112,22 @@ macro_rules! keys { ($($(#[$about:meta])* $key:ident $kind:ident)*) => { $(
 )* } }
 keys! {
     /// A row of `G::traits`.
-    TraitId TRAIT
+    TraitId = TRAIT
     /// A row of `G::consts`: a constant or a static.
-    ConstId CONST
+    ConstId = CONST
     /// A row of `G::fns`.
-    FnId FN
+    FnId = FN
+    /// A row of `G::aliases`.
+    AliasId = ALIAS
+    /// A row of `G::timpls`, the impls of traits: not of `G::impls`, which has the impls as written.
+    TImplId
+    /// A row of `G::clos`: a closure, or the future of an `async` block.
+    CloId
+    /// A row of `G::atys`: an associated type, or an `impl Trait`.
+    ATyId = ATYPE
+    /// A row of `G::adts`: a struct, an enum or a union. The `Def` is that of its constructor; the type itself has the
+    /// number of its `Ty`.
+    AdtId = CTOR
 }
 /// A key in a row that may have none, in 4 bytes: 0, or the number of the row + 1. Whoever wants to know asks `get`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -122,15 +135,37 @@ keys! {
 pub struct Maybe<K>(u32, std::marker::PhantomData<K>);
 impl<K: Key> Maybe<K> {
     pub const NONE: Self = Maybe(0, std::marker::PhantomData);
+    /// For a number that has room for something else, too, at another time.
+    #[inline(always)]
+    pub fn bits(self) -> u32 {
+        self.0
+    }
+    #[inline(always)]
+    pub fn of_bits(bits: u32) -> Self {
+        Maybe(bits, std::marker::PhantomData)
+    }
     #[inline(always)]
     pub fn get(self) -> Option<K> {
         (self.0 != 0).then(|| K::of_row(self.0 as usize - 1))
+    }
+    #[inline(always)]
+    pub fn is_some(self) -> bool {
+        self.0 != 0
+    }
+    #[inline(always)]
+    pub fn is_none(self) -> bool {
+        self.0 == 0
     }
 }
 impl<K: Key> From<Option<K>> for Maybe<K> {
     #[inline(always)]
     fn from(x: Option<K>) -> Self {
         Maybe(x.map_or(0, |k| k.row() as u32 + 1), std::marker::PhantomData)
+    }
+}
+impl<K> Default for Maybe<K> {
+    fn default() -> Self {
+        Maybe(0, std::marker::PhantomData)
     }
 }
 // SAFETY: none.
@@ -142,7 +177,7 @@ pub enum Asked {
     /// They have this trait.
     Trait(TraitId),
     /// `Trait<Item = Type>`: this associated type is that. The arguments are the tuple (trait reference, type).
-    Item(u32),
+    Item(ATyId),
     /// Only in `Fx::pending`: this operator is there for operands whose types are not known yet. The arguments are the
     /// types of both and of the result.
     Operator(u8),
@@ -167,14 +202,14 @@ impl Asks {
         if self.0 & Self::ITEM == 0 {
             Asked::Trait(TraitId(self.0))
         } else if self.0 < Self::OPERATOR {
-            Asked::Item(self.0 & !Self::ITEM)
+            Asked::Item(ATyId(self.0 & !Self::ITEM))
         } else {
             Asked::Operator((self.0 - Self::OPERATOR) as u8)
         }
     }
     #[inline(always)]
-    pub fn item(it: u32) -> Asks {
-        Asks(Self::ITEM | it)
+    pub fn item(it: ATyId) -> Asks {
+        Asks(Self::ITEM | it.0)
     }
     #[inline(always)]
     pub fn is_trait(self) -> bool {
@@ -185,8 +220,8 @@ impl Asks {
         self.is_trait().then_some(TraitId(self.0))
     }
     #[inline(always)]
-    pub fn as_item(self) -> Option<u32> {
-        (self.0 & Self::OPERATOR == Self::ITEM).then_some(self.0 & !Self::ITEM)
+    pub fn as_item(self) -> Option<ATyId> {
+        (self.0 & Self::OPERATOR == Self::ITEM).then_some(ATyId(self.0 & !Self::ITEM))
     }
     #[inline(always)]
     pub fn as_operator(self) -> Option<u8> {
@@ -203,7 +238,7 @@ impl Asks {
     }
     #[inline]
     #[track_caller]
-    pub fn expect_item(self) -> u32 {
+    pub fn expect_item(self) -> ATyId {
         match self.as_item() {
             Some(it) => it,
             None => self.is_other(),
@@ -221,7 +256,7 @@ impl From<Asked> for Asks {
     fn from(x: Asked) -> Self {
         Asks(match x {
             Asked::Trait(tr) => tr.0,
-            Asked::Item(it) => Self::ITEM | it,
+            Asked::Item(it) => Self::ITEM | it.0,
             Asked::Operator(op) => Self::OPERATOR + op as u32,
         })
     }
@@ -327,7 +362,7 @@ pub enum Home {
     /// Declared by this trait.
     Trait(TraitId),
     /// Of this impl of a trait, a row of `G::timpls`.
-    Impl(u32),
+    Impl(TImplId),
 }
 /// `Home` in 4 bytes. All bits 0 is `Own`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -340,7 +375,7 @@ impl HomeBits {
     pub fn get(self) -> Home {
         match self.0 {
             0 => Home::Own,
-            x if x & Self::IMPL != 0 => Home::Impl(x & !Self::IMPL),
+            x if x & Self::IMPL != 0 => Home::Impl(TImplId(x & !Self::IMPL)),
             x => Home::Trait(TraitId(x - 1)),
         }
     }
@@ -352,8 +387,8 @@ impl HomeBits {
     }
     /// The impl of a trait that it is in.
     #[inline(always)]
-    pub fn as_impl(self) -> Option<u32> {
-        (self.0 & Self::IMPL != 0).then_some(self.0 & !Self::IMPL)
+    pub fn as_impl(self) -> Option<TImplId> {
+        (self.0 & Self::IMPL != 0).then_some(TImplId(self.0 & !Self::IMPL))
     }
     #[inline(always)]
     pub fn is_impl(self) -> bool {
@@ -362,7 +397,7 @@ impl HomeBits {
     /// The same as `as_impl` and `as_trait` where it is known to be of one.
     #[inline]
     #[track_caller]
-    pub fn expect_impl(self) -> u32 {
+    pub fn expect_impl(self) -> TImplId {
         match self.as_impl() {
             Some(im) => im,
             None => self.is_other(),
@@ -393,7 +428,7 @@ impl From<Home> for HomeBits {
         let bits = match x {
             Home::Own => 0,
             Home::Trait(tr) => tr.0 + 1,
-            Home::Impl(im) => Self::IMPL | im,
+            Home::Impl(im) => Self::IMPL | im.0,
         };
         debug_assert!(Self(bits).get() == x);
         HomeBits(bits)
@@ -446,13 +481,49 @@ unsafe impl crate::zeroed::Zeroed for ImplItem {}
 // SAFETY: trait 0, and `Own`.
 unsafe impl crate::zeroed::Zeroed for GiverBits {}
 unsafe impl crate::zeroed::Zeroed for HomeBits {}
+// SAFETY: `None`.
+unsafe impl crate::zeroed::Zeroed for ProofBits {}
+
+/// Why something has a trait.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Proof {
+    /// It hasn't.
+    None,
+    /// Because of what the type is, as for a `dyn` type, and by no impl.
+    Itself,
+    Impl(TImplId),
+}
+/// `Proof` in 4 bytes. All bits 0 is `None`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct ProofBits(u32);
+impl ProofBits {
+    pub const NONE: ProofBits = ProofBits(0);
+    pub const ITSELF: ProofBits = ProofBits(u32::MAX);
+    #[inline(always)]
+    pub fn get(self) -> Proof {
+        match self {
+            Self::NONE => Proof::None,
+            Self::ITSELF => Proof::Itself,
+            Self(x) => Proof::Impl(TImplId(x - 1)),
+        }
+    }
+    #[inline(always)]
+    pub fn by(im: TImplId) -> Self {
+        Self(im.0 + 1)
+    }
+    #[inline(always)]
+    pub fn is_some(self) -> bool {
+        self != Self::NONE
+    }
+}
 
 /// What has code of its own: `Instance::f`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Callable {
     /// Below `NBF` one that the compiler makes, as `FDROP`.
     Fn(FnId),
-    Closure(u32),
+    Closure(CloId),
 }
 /// `Callable` in 4 bytes.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -470,14 +541,14 @@ impl CallableBits {
         CallableBits(bits)
     }
     #[inline(always)]
-    pub fn closure(c: u32) -> Self {
-        CallableBits(Self::CLOSURE | c)
+    pub fn closure(c: CloId) -> Self {
+        CallableBits(Self::CLOSURE | c.0)
     }
     #[inline(always)]
     pub fn get(self) -> Callable {
         match self.as_fn() {
             Some(f) => Callable::Fn(f),
-            None => Callable::Closure(self.0 & !Self::CLOSURE),
+            None => Callable::Closure(CloId(self.0 & !Self::CLOSURE)),
         }
     }
     #[inline(always)]
@@ -485,12 +556,12 @@ impl CallableBits {
         (self.0 & Self::CLOSURE == 0).then_some(FnId(self.0))
     }
     #[inline(always)]
-    pub fn as_closure(self) -> Option<u32> {
-        (self.0 & Self::CLOSURE != 0).then_some(self.0 & !Self::CLOSURE)
+    pub fn as_closure(self) -> Option<CloId> {
+        (self.0 & Self::CLOSURE != 0).then_some(CloId(self.0 & !Self::CLOSURE))
     }
     #[inline(always)]
     #[track_caller]
-    pub fn expect_closure(self) -> u32 {
+    pub fn expect_closure(self) -> CloId {
         self.as_closure().expect("a fn is taken for a closure")
     }
     /// The fn, where it is known to be one.

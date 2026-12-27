@@ -59,7 +59,7 @@ impl G {
             };
         }
         match self.tys[t as usize] {
-            Tk::App(a, ..) => self.adts[a as usize].ty,
+            Tk::App(a, ..) => self.adts[a].ty,
             Tk::Dyn(d, _, _) => self.dyn_owner(d),
             Tk::Slice(_) => t::NEVER,
             Tk::Array(..) => t::UNIT,
@@ -132,7 +132,7 @@ impl G {
                 .iter()
                 .find_map(|t| self.hidden(*t, from))
         };
-        let adt = |a: u32| Some(&self.adts[a as usize]).filter(|a| !self.open(a.vis) && !self.is_visible(a.vis, from));
+        let adt = |a: AdtId| Some(&self.adts[a]).filter(|a| !self.open(a.vis) && !self.is_visible(a.vis, from));
         match self.tys[(t & BASE) as usize] {
             Tk::Struct(a) | Tk::Enum(a) => adt(a),
             Tk::App(a, s, n) => adt(a).or_else(|| list(s, n)),
@@ -161,7 +161,7 @@ impl G {
             return None;
         }
         let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().find_map(|t| self.not_pub(*t));
-        let adt = |a: u32| Some(&self.adts[a as usize]).filter(|x| a >= self.base.adts && x.vis != 0);
+        let adt = |a: AdtId| Some(&self.adts[a]).filter(|x| a >= self.base.adts && x.vis != 0);
         match self.tys[(t & BASE) as usize] {
             Tk::Struct(a) | Tk::Enum(a) => adt(a),
             Tk::App(a, s, n) => adt(a).or_else(|| list(s, n)),
@@ -184,7 +184,7 @@ impl G {
         };
         match self.tys[(t & BASE) as usize] {
             Tk::Proj(i, e) => {
-                let own = self.atys[i as usize].of.as_trait().filter(|tr| *tr >= self.base.traits);
+                let own = self.atys[i].of.as_trait().filter(|tr| *tr >= self.base.traits);
                 let private = own.map(|tr| &self.traits[tr]);
                 let private = private.filter(|t| self.names.get(t.module, t.name).tvis != 0);
                 if private.is_some() {
@@ -541,10 +541,10 @@ impl G {
     pub fn no_value(&self, x: Def, from: u32) -> bool {
         let (a, kind, open) = if dk(x) == d::VARIANT {
             let v = &self.variants[di(x)];
-            (v.adt as usize, v.kind, v.open)
+            (v.adt, v.kind, v.open)
         } else {
-            let a = &self.adts[di(x)];
-            (di(x), a.kind, a.der & crate::attr::OPEN != 0)
+            let a = &self.adts[AdtId::of(x)];
+            (AdtId::of(x), a.kind, a.der & crate::attr::OPEN != 0)
         };
         kind == 0 || open && self.crate_of(self.adts[a].module) != self.crate_of(from)
     }

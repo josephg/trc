@@ -212,10 +212,10 @@ fn read_for_constants(g: &'static G, f: FnId, wide: bool) -> &'static Kept {
     fx.wide = false;
     // What it is comes from the body as others see it: its closures have other numbers there, but look the
     // same.
-    let mut i = if fx.opqs { g.fns[f].opaques } else { 0 };
-    while i != 0 {
-        crate::instances::ask_own(g, i - 1);
-        i = g.atys[i as usize - 1].name;
+    let mut last = g.fns[f].opaques.get().filter(|_| fx.opqs);
+    while let Some(it) = last {
+        crate::instances::ask_own(g, it);
+        last = g.atys[it].before();
     }
     let k = fx.b.keep(g);
     (fx.wide, fx.cread) = (false, false);
@@ -400,10 +400,10 @@ fn initial(g: &'static G, c: ConstId, fx: &mut Fx<'static>) -> Option<i64> {
 }
 /// Closure `x` is in const `c` of an image: has that read again, for its IR.
 #[cold]
-pub fn closure(g: &G, c: ConstId, x: usize) {
+pub fn closure(g: &G, c: ConstId, x: CloId) {
     let g: &'static G = unsafe { &*(g as *const G) };
     outer(g, || {
-        if g.clo_kept(x as u32).is_some() {
+        if g.clo_kept(x).is_some() {
             return;
         }
         if g.consts[c].np != 0 {
@@ -597,7 +597,7 @@ fn holds_cell(g: &G, x: Def) -> bool {
     let (Tk::Struct(a) | Tk::Enum(a)) = g.tys[di(x)] else {
         return false;
     };
-    let np = g.adts[a as usize].np as usize;
+    let np = g.adts[a].np as usize;
     g.cells(if np == 0 {
         di(x) as Ty
     } else {
@@ -938,7 +938,7 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
                 }
             }
             _ if g.is_union(t) => {}
-            Tk::App(a, ..) if a == g.lang[La::MAYBE_UNINIT as usize] => {}
+            Tk::App(a, ..) if g.is_lang(a, La::MAYBE_UNINIT) => {}
             _ => {
                 if let Some(a) = g.adt(t).filter(|a| a.is_enum()) {
                     if a.nvariants == 0 {
@@ -962,7 +962,7 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
                         }
                     }
                 }
-                let loose = loose || matches!(g.tys[t as usize], Tk::App(a, ..) if a == g.lang[La::MANUALLY as usize]);
+                let loose = loose || matches!(g.tys[t as usize], Tk::App(a, ..) if g.is_lang(a, La::MANUALLY));
                 for (ft, mut at) in live(g, t, ob, off) {
                     // The place of an object depends on its alignment.
                     if n != 0 && mods(ft) == 0 && g.tail(ft) == DYN_TAIL {
@@ -1066,7 +1066,7 @@ fn seek(g: &G, t: Ty, ob: &Obj, off: u32, r: &mut u8) {
             }
             return;
         }
-        Tk::App(a, ..) if a == g.lang[La::MAYBE_UNINIT as usize] => {
+        Tk::App(a, ..) if g.is_lang(a, La::MAYBE_UNINIT) => {
             *r |= m;
             return;
         }
@@ -1074,9 +1074,9 @@ fn seek(g: &G, t: Ty, ob: &Obj, off: u32, r: &mut u8) {
             *r |= m;
             return;
         }
-        Tk::App(a, ..) if a == g.lang[La::UNSAFE_CELL as usize] => *r |= 1,
+        Tk::App(a, ..) if g.is_lang(a, La::UNSAFE_CELL) => *r |= 1,
         _ => {
-            if g.adt(t).is_some_and(|a| a.drop != 0) {
+            if g.adt(t).is_some_and(|a| a.drop.is_some()) {
                 *r |= 2;
             }
         }
@@ -1321,7 +1321,7 @@ pub fn disc(g: &G, v: usize) -> i64 {
     if g.variants[v].state == 3 {
         return mixed(wide_of(g, g.variants[v].disc as Ty) as i128);
     }
-    let a = g.adts[g.variants[v].adt as usize];
+    let a = g.adts[g.variants[v].adt];
     let cycle = |v: usize| {
         fail(
             g.variants[v].tok.max(a.tok),
@@ -1422,7 +1422,7 @@ pub fn early_sig(g: &G, f: FnId) {
 }
 /// Reads the fields of `adt`, unless that is done. Serial until all are read.
 #[inline]
-pub fn fields(g: &G, adt: usize) {
+pub fn fields(g: &G, adt: AdtId) {
     if g.adts[adt].state != 2 {
         read_fields(g, adt);
     }
@@ -1450,7 +1450,7 @@ fn cyclic(g: &G, a: &Adt) -> ! {
     fail(a.tok, format!("cycle detected when computing the fields of `{}`", g.name(a.name)))
 }
 #[inline(never)]
-fn read_fields(g: &G, adt: usize) {
+fn read_fields(g: &G, adt: AdtId) {
     let x = g.adts.at(adt);
     let a = *x;
     if a.state == 1 {
@@ -1511,8 +1511,8 @@ fn read_fields(g: &G, adt: usize) {
                     Tk::Prim
                 },
             ) {
-                if g.adts[d as usize].state == 0 && !g.adts[d as usize].is_enum() {
-                    self::fields(g, d as usize);
+                if g.adts[d].state == 0 && !g.adts[d].is_enum() {
+                    self::fields(g, d);
                 }
             }
             if !last && fx.lacking(ty) {
@@ -1525,7 +1525,7 @@ fn read_fields(g: &G, adt: usize) {
             };
             if e.wrapping_sub(t::PARAM0) < t::NPARAM
                 && !last
-                && fx.relaxed(adt as u32, e - t::PARAM0)
+                && fx.relaxed(adt, e - t::PARAM0)
                 && !g.asks_size(e, g.bounds.slice(a.b0 as usize, a.nb as usize))
             {
                 fx.no_size(ty, p);
@@ -1570,14 +1570,14 @@ fn read_fields(g: &G, adt: usize) {
         }
     }
     if fx.lf != 0 || a.lt != 0 {
-        g.note_life(LifeIn::Adt, adt);
+        g.note_life(LifeIn::Adt, adt.row());
     }
     x.forever = fx.forever;
     let f0 = g.fields.extend(&l);
     (x.f0, x.nf) = (f0, l.len() as u32);
     x.fields += f0;
     if let (true, Some(f)) = (!a.is_enum(), l.last()) {
-        x.tail = tail(g, &a, adt as u32, f.ty, &fx);
+        x.tail = tail(g, &a, adt, f.ty, &fx);
     }
     if a.is_enum() {
         for v in a.variants..a.variants + a.nvariants {
@@ -1664,7 +1664,7 @@ pub fn scalars(g: &G, a: &Adt) -> Vec<bool> {
     l
 }
 /// What a struct ends in whose last field has type `t`: see `Adt::tail`.
-fn tail(g: &G, a: &Adt, adt: u32, mut t: Ty, fx: &Fx) -> Ty {
+fn tail(g: &G, a: &Adt, adt: AdtId, mut t: Ty, fx: &Fx) -> Ty {
     loop {
         if mods(t) != 0 || t < t::STR || t & LOCAL != 0 {
             return t::UNIT;
@@ -1672,9 +1672,9 @@ fn tail(g: &G, a: &Adt, adt: u32, mut t: Ty, fx: &Fx) -> Ty {
         match g.tys[t as usize] {
             _ if t == t::STR => return t,
             Tk::Slice(_) | Tk::Dyn(..) => return t,
-            Tk::Struct(d) if g.adts[d as usize].repr & crate::attr::FOREIGN != 0 => return t,
+            Tk::Struct(d) if g.adts[d].repr & crate::attr::FOREIGN != 0 => return t,
             Tk::Param(i) => {
-                return if fx.relaxed(adt as u32, i) && !g.asks_size(t, g.bounds.slice(a.b0 as usize, a.nb as usize)) {
+                return if fx.relaxed(adt, i) && !g.asks_size(t, g.bounds.slice(a.b0 as usize, a.nb as usize)) {
                     t
                 } else {
                     t::UNIT
@@ -1893,7 +1893,7 @@ pub fn for_all(g: &G, c: ConstId, args: Ty) -> Option<u32> {
         c
     } else {
         // The only impl of the trait is for all types.
-        let mut l = g.impls_of(k.home.expect_trait()).into_iter().map(|i| i as usize);
+        let mut l = g.impls_of(k.home.expect_trait()).into_iter();
         let (Some(i), None) = (l.next(), l.next()) else {
             return None;
         };
@@ -2566,7 +2566,7 @@ impl Vm<'_> {
         }
         let g: &'static G = unsafe { &*(self.g as *const G) };
         if f.is_closure() {
-            let x = &g.clos[f.expect_closure() as usize];
+            let x = &g.clos[f.expect_closure()];
             if !x.konst && !routine(g, x.tok) {
                 self.bad("cannot call non-const closure in constants");
             }
@@ -3140,8 +3140,8 @@ impl Vm<'_> {
                             continue;
                         }
                         let a = g.adt(t);
-                        if let Some(a) = a.filter(|a| a.drop != 0) {
-                            let im = &g.timpls[a.drop as usize - 1];
+                        if let Some((a, im)) = a.and_then(|a| Some((a, a.drop.get()?))) {
+                            let im = &g.timpls[im];
                             if !im.konst {
                                 bad()
                             }
@@ -3323,7 +3323,7 @@ impl Vm<'_> {
                     }
                     self.step();
                     let mut l: Vec<Cv> = Vec::with_capacity(n);
-                    if f.is_closure() && g.clos[f.expect_closure() as usize].ncaps != 0 {
+                    if f.is_closure() && g.clos[f.expect_closure()].ncaps != 0 {
                         l.push(own);
                     }
                     for j in skip..n {

@@ -33,7 +33,7 @@ impl Fx<'_> {
         }
         let of = match k.home.get() {
             Home::Own => None,
-            Home::Impl(im) => Some(g.timpls[im as usize].tr),
+            Home::Impl(im) => Some(g.timpls[im].tr),
             Home::Trait(tr) => Some(tr),
         };
         let lives = of.is_some_and(|t| g.traits[t].lt != 0) || k.self_ty != NONE && self.life_slots(k.self_ty) != 0;
@@ -326,7 +326,7 @@ impl Maker<'_, '_> {
         let g = self.g;
         let o = g.opened(ty);
         // Not that of an alias.
-        let (a, name) = (&g.adts[self.kind_of(ty)? as usize], g.tok(list - 2).payload());
+        let (a, name) = (&g.adts[self.kind_of(ty)?], g.tok(list - 2).payload());
         if a.name != name
             && !g
                 .variants

@@ -89,7 +89,7 @@ impl Fx<'_> {
     /// Fails: `name` at `q` leads nowhere from the type `ty`, and which trait is meant is not said.
     fn no_type_in(&self, ty: Ty, q: u32, name: &str) -> ! {
         let g = self.g;
-        let Some(of) = self.adt_of(ty).map(|a| &g.adts[a as usize]).filter(|of| of.is_enum()) else {
+        let Some(of) = self.adt_of(ty).map(|a| &g.adts[a]).filter(|of| of.is_enum()) else {
             let error = CompileError::new(self.path_begin(q), "ambiguous associated type");
             error.with_code(223).marking(crate::marks::Extent::UpTo(q + 1)).raise()
         };
@@ -128,9 +128,9 @@ impl Fx<'_> {
             s::CRATE => module(*g.root),
             s::SELF => module(self.outer_module(self.module)),
             s::SUPER => module(g.modules[self.outer_module(self.module) as usize].parent),
-            s::SELFTY if self.self_ty != NONE => self
-                .adt_of(self.self_ty)
-                .map_or(Def::NONE, |a| mkdef(d::TYPE, g.adts[a as usize].ty)),
+            s::SELFTY if self.self_ty != NONE => {
+                self.adt_of(self.self_ty).map_or(Def::NONE, |a| mkdef(d::TYPE, g.adts[a].ty))
+            }
             sym => match self.scoped(self.module, sym, 0) {
                 Def::NONE if prim(sym).is_some() => prim(sym),
                 Def::NONE => g.outside(self.module, sym),
@@ -160,7 +160,7 @@ impl Fx<'_> {
         let end = if is_called { g.behind_tree(q + 1) } else { q + 1 };
         let msg = "the `Self` constructor can only be used with tuple or unit structs";
         let e = CompileError::new(q, msg).unlabelled().marking(crate::marks::Extent::UpTo(end));
-        let is_struct = self.adt_of(self.self_ty).is_some_and(|a| !g.adts[a as usize].is_enum());
+        let is_struct = self.adt_of(self.self_ty).is_some_and(|a| !g.adts[a].is_enum());
         if !is_struct || q >= crate::X0 {
             e.raise();
         }
@@ -308,10 +308,10 @@ impl Fx<'_> {
     fn none_in_type(&mut self, ty: Ty, kind: &str, q: u32, name: &str, what: &str) -> ! {
         let g = self.g;
         let text = match self.adt_of(ty) {
-            Some(a) if g.adts[a as usize].is_enum() && g.tok(q + 1).kind() == k::LC && what.ends_with("type") => {
+            Some(a) if g.adts[a].is_enum() && g.tok(q + 1).kind() == k::LC && what.ends_with("type") => {
                 format!("no variant named `{name}` found for enum `{}`", self.open_name(ty))
             }
-            Some(a) if g.adts[a as usize].is_enum() => format!(
+            Some(a) if g.adts[a].is_enum() => format!(
                 "no variant, associated function, or constant named `{name}` found for enum `{}` in the current scope",
                 self.open_name(ty)
             ),
@@ -328,7 +328,7 @@ impl Fx<'_> {
     fn open_name(&self, ty: Ty) -> String {
         let g = self.g;
         let Some(a) = self.adt_of(ty) else { return self.tn(ty) };
-        let adt = &g.adts[a as usize];
+        let adt = &g.adts[a];
         let name = g.name(adt.name);
         if adt.np == 0 {
             name.into()

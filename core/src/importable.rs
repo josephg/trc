@@ -149,7 +149,7 @@ pub fn proposals(g: &G, msg: &str, tok: u32) -> Vec<Remark> {
 pub fn fits(g: &G, what: &str, def: Def) -> bool {
     let has_list = |def: Def| match dk(def) {
         d::VARIANT => g.variants[di(def)].kind == 1,
-        d::CTOR => g.adts[di(def)].kind == 1,
+        d::CTOR => g.adts[AdtId::of(def)].kind == 1,
         _ => false,
     };
     match what {
@@ -240,7 +240,7 @@ fn keyword(g: &G, item: u32) -> u32 {
 /// Where `def` is defined. None if its text is not known.
 pub fn place_of(g: &G, def: Def, label: String) -> Option<Labelled> {
     let def = if dk(def) == d::CTOR {
-        mkdef(d::TYPE, g.adts[di(def)].ty)
+        mkdef(d::TYPE, g.adts[AdtId::of(def)].ty)
     } else {
         def
     };
@@ -364,12 +364,12 @@ fn of_module(g: &G, def: Def) -> Option<u32> {
     Some(match dk(def) {
         d::MOD => g.modules[i].parent,
         d::TYPE => g.adt(i as Ty)?.module,
-        d::CTOR => g.adts[i].module,
-        d::ALIAS => g.aliases[i].module,
+        d::CTOR => g.adts[AdtId::of(def)].module,
+        d::ALIAS => g.aliases[AliasId::of(def)].module,
         d::TRAIT => g.traits[TraitId::new(i)].module,
         d::FN => g.fns[FnId::new(i)].module,
         d::CONST => g.consts[ConstId::new(i)].module,
-        d::VARIANT => g.adts[g.variants[i].adt as usize].module,
+        d::VARIANT => g.adts[g.variants[i].adt].module,
         _ => return None,
     })
 }
@@ -550,8 +550,8 @@ fn each_name_in(g: &G, of: Def, add: &mut dyn FnMut(Kind, u32, Def)) {
         for c in of.c0.run(of.nc) {
             add(Kind::Value, g.consts[c].name, c.def());
         }
-        for i in of.t0..of.t0 + of.nt {
-            add(Kind::Type, g.atys[i as usize].name, mkdef(d::ATYPE, i));
+        for i in of.t0.run(of.nt) {
+            add(Kind::Type, g.atys[i].name, i.def());
         }
     } else if let Some(adt) = g.adt(di(of) as Ty).filter(|adt| dk(of) == d::TYPE && adt.is_enum()) {
         for i in adt.variants..adt.variants + adt.nvariants {

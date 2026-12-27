@@ -329,14 +329,14 @@ fn adopt(g: &G, i0: u32, t0: u32) {
         for f in t.f0.run(t.nf) {
             g.fns.at(f).home = Home::Trait(to).into();
         }
-        for a in t.t0..t.t0 + t.nt {
-            g.atys.at(a as usize).of = Giver::Trait(to).into();
+        for a in t.t0.run(t.nt) {
+            g.atys.at(a).of = Giver::Trait(to).into();
         }
         g.names.get_mut().reserve(t.nf as usize + t.nt as usize);
         // `Output` has a fixed number too.
         if to == FNONCE {
-            let a = g.atys[t.t0 as usize];
-            g.atys.set(OUTPUT as usize, a);
+            let a = g.atys[t.t0];
+            g.atys.set(OUTPUT, a);
             g.traits.at(to).t0 = OUTPUT;
         }
         if to == CLONE {
@@ -349,7 +349,7 @@ fn adopt(g: &G, i0: u32, t0: u32) {
             }
             x.tr = to;
             if to == FNONCE && dk(x.def) == d::ATYPE {
-                x.def = mkdef(d::ATYPE, OUTPUT);
+                x.def = OUTPUT.def();
             }
             g.names.set(TROWN | to.bits(), x.name, (dk(x.def) != d::ATYPE) as usize, x.def);
             // `drop` is only entered in programs where something has one, see `signatures`.
@@ -446,7 +446,7 @@ impl Placed<'_> {
                     konst: x.tr & KONST != 0,
                     track: x.tr & TRACKED != 0,
                     anon: false,
-                    opaques: 0,
+                    opaques: Maybe::NONE,
                     imp: 0,
                     forever: false,
                     still: false,
@@ -533,32 +533,33 @@ impl Placed<'_> {
     fn types(&mut self) {
         let Placed { g, p, b, mods, .. } = *self;
         for (i, x) in p.adts.iter().enumerate() {
-            let (id, ty) = (b.adts + i as u32, b.ty + i as u32);
+            let (id, ty) = (AdtId::at(b.adts + i as u32), b.ty + i as u32);
             let m = self.module(x.module);
             let vis = mods.get(g, x.vis, m);
             g.adts
-                .set(id as usize, Adt { module: m, ty, variants: x.variants + b.variants, vis, ..*x });
+                .set(id, Adt { module: m, ty, variants: x.variants + b.variants, vis, ..*x });
             g.new_adt(ty, id, x.is_enum(), vis);
             if matches!(x.kind, 1 | 2) {
                 g.mark(x.name, 1);
             }
         }
         for (i, x) in p.variants.iter().enumerate() {
-            g.variants.set(b.variants as usize + i, Variant { adt: x.adt + b.adts, ..*x });
+            g.variants
+                .set(b.variants as usize + i, Variant { adt: AdtId::at(b.adts + x.adt.bits()), ..*x });
             if matches!(x.kind, 1 | 2) {
                 g.mark(x.name, 1);
             }
             if !g
                 .names
-                .at(TYOWN | b.ty + x.adt, x.name)
+                .at(TYOWN | b.ty + x.adt.bits(), x.name)
                 .define(1, mkdef(d::VARIANT, b.variants + i as u32), 0)
             {
-                self.bad.push((TYOWN | b.ty + x.adt, x.name));
+                self.bad.push((TYOWN | b.ty + x.adt.bits(), x.name));
             }
         }
         for (i, x) in p.aliases.iter().enumerate() {
             g.aliases
-                .set(b.aliases as usize + i, Alias { module: self.module(x.module), ..*x });
+                .set(AliasId::at(b.aliases + i as u32), Alias { module: self.module(x.module), ..*x });
         }
     }
     fn traits(&mut self) {
@@ -570,13 +571,13 @@ impl Placed<'_> {
                     module: self.module(x.module),
                     f0: x.f0.nth(b.fns),
                     c0: x.c0.nth(b.consts),
-                    t0: x.t0 + b.atys,
+                    t0: ATyId::at(b.atys + x.t0.bits()),
                     ..*x
                 },
             );
         }
         for (i, x) in p.atys.iter().enumerate() {
-            g.atys.set(b.atys as usize + i, AType { of: b.giver(x.of), ..*x });
+            g.atys.set(ATyId::at(b.atys + i as u32), AType { of: b.giver(x.of), ..*x });
         }
         for (i, x) in p.titems.iter().enumerate() {
             let (def, tr) =
@@ -600,8 +601,10 @@ impl Placed<'_> {
                     g.fns.at(FnId::of(b.item(y.1))).imp = g.base.impls + b.impls + i as u32 + 1;
                 }
             }
-            g.impls
-                .set(b.impls as usize + i, Impl { module, items: x.items + b.assoc, id: x.id + b.timpls, ..*x });
+            g.impls.set(
+                b.impls as usize + i,
+                Impl { module, items: x.items + b.assoc, id: TImplId::at(b.timpls + x.id.bits()), ..*x },
+            );
             for j in x.items as usize..(x.items + x.n) as usize {
                 let (n, y, v) = p.assoc[j];
                 g.assoc.set(
@@ -620,7 +623,7 @@ impl Placed<'_> {
             }
             let e = g.names.at(n.m, n.sym);
             let vis = if dk(n.val) == d::CTOR {
-                ctor_vis(g, &g.adts[di(n.val)])
+                ctor_vis(g, &g.adts[AdtId::of(n.val)])
             } else {
                 n.vis
             };
@@ -773,7 +776,7 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
         for i in 0..p.variants.len() as u32 {
             // The last such name that is not within brackets.
             let v = g.variants[(b.variants + i) as usize];
-            let a = &g.adts[v.adt as usize];
+            let a = &g.adts[v.adt];
             let (mut q, mut at) = (a.tok + 1, a.tok);
             while g.tok(q).kind() != k::RC {
                 let t = g.tok(q);
@@ -792,7 +795,7 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
                 match dk(y) {
                     d::FN => g.fns[FnId::of(y)].sig,
                     d::CONST => g.consts[ConstId::of(y)].tok,
-                    _ => g.atys[di(y)].tok,
+                    _ => g.atys[ATyId::of(y)].tok,
                 } - 1,
             ));
         }

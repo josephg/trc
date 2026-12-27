@@ -1314,7 +1314,7 @@ pub fn show_all<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<FnPlace, FnId>
         let x = &g.insts[i];
         names[*k as usize] = match x.f.get() {
             Callable::Closure(c) => {
-                let t = g.clos[c as usize].tok;
+                let t = g.clos[c].tok;
                 format!("{{closure}} {}:{}", g.cut(t).map_or("", |c| c.file.path), g.place(t).0)
             }
             Callable::Fn(f) if f < NBF => format!("made here {}<{}>", f.bits(), g.tyname(x.args)),

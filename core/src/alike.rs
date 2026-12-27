@@ -139,7 +139,7 @@ impl Fx<'_> {
         if mods(ty) != 0 {
             return error;
         }
-        let Some(of) = self.adt_of(ty).map(|a| &g.adts[a as usize]) else {
+        let Some(of) = self.adt_of(ty).map(|a| &g.adts[a]) else {
             return error;
         };
         let def = mkdef(d::TYPE, of.ty);
@@ -236,7 +236,7 @@ impl Fx<'_> {
         if !self.explains() || tok >= crate::X0 {
             return error;
         }
-        let is_enum = self.adt_of(ty).is_some_and(|a| self.g.adts[a as usize].is_enum());
+        let is_enum = self.adt_of(ty).is_some_and(|a| self.g.adts[a].is_enum());
         if error.msg.starts_with("no variant named") {
             return self.with_definition(ty, "variant", tok, error);
         }
@@ -255,7 +255,7 @@ impl Fx<'_> {
     /// `error`: enum `ty` has no variant with the name at `tok`. `in_pattern`: is that in a pattern?
     pub(super) fn with_similar_variant(&self, ty: Ty, tok: u32, in_pattern: bool, error: CompileError) -> CompileError {
         let g = self.g;
-        let Some(of) = self.adt_of(ty).map(|a| &g.adts[a as usize]).filter(|of| of.is_enum()) else {
+        let Some(of) = self.adt_of(ty).map(|a| &g.adts[a]).filter(|of| of.is_enum()) else {
             return error;
         };
         if !self.explains() || tok >= crate::X0 {
@@ -315,7 +315,7 @@ impl Fx<'_> {
         if let Lt::Tuple(s, n) = self.lk(ty) {
             return Some((0..n).map(|i| (i.to_string(), self.telem(ty, s, i))).collect());
         }
-        let of = self.adt_of(ty).map(|a| &g.adts[a as usize]).filter(|of| !of.is_enum())?;
+        let of = self.adt_of(ty).map(|a| &g.adts[a]).filter(|of| !of.is_enum())?;
         let is_open = |i: &u32| g.sees(g.fields[(of.fields + i) as usize].vis & !LEAK, self.module);
         let open: Vec<u32> = (0..of.nfields).filter(is_open).collect();
         if open.is_empty() && of.nfields != 0 || of.nfields == 0 && of.kind != 0 {
@@ -435,8 +435,8 @@ impl Fx<'_> {
     /// What is in an `Option` or a `Result` if all is well.
     fn within_option(&mut self, ty: Ty) -> Option<Ty> {
         let of = (mods(ty) == 0).then(|| self.adt_of(ty)).flatten()?;
-        let name = self.g.name(self.g.adts[of as usize].name);
-        if !["Option", "Result"].contains(&name) || self.g.own(self.g.adts[of as usize].tok) {
+        let name = self.g.name(self.g.adts[of].name);
+        if !["Option", "Result"].contains(&name) || self.g.own(self.g.adts[of].tok) {
             return None;
         }
         let Lt::App(_, arguments, _) = self.lk(ty) else {

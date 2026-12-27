@@ -552,7 +552,7 @@ impl Fx<'_> {
             t = self.sh(t);
         }
         let Some(a) = self.adt_of(t) else { return };
-        let x = self.g.names.get(TYOWN | self.g.adts[a as usize].ty, n).val;
+        let x = self.g.names.get(TYOWN | self.g.adts[a].ty, n).val;
         if dk(x) == d::VARIANT && self.g.variants[di(x)].kind == 2 && !self.g.old.making {
             let m = format!(
                 "pattern binding `{}` is named the same as one of the variants of the type `{}`",
@@ -821,7 +821,7 @@ impl Fx<'_> {
                 let td = self.unalias(td);
                 let x = if nx == k::LC && dk(vd) != d::VARIANT {
                     match (dk(td) == d::TYPE && di(td) >= t::NPRIM as usize).then(|| self.g.tys[di(td)]) {
-                        Some(Tk::Struct(a)) => mkdef(d::CTOR, a),
+                        Some(Tk::Struct(a)) => a.def(),
                         _ => fail(start, "expected struct pattern"),
                     }
                 } else {
@@ -850,7 +850,7 @@ impl Fx<'_> {
                 if self.incl && dk(x) == d::VARIANT && !scalar {
                     self.open_read(di(x), pl, ty);
                 }
-                if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt as usize].nvariants > 1 {
+                if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt].nvariants > 1 {
                     if self.tl_on {
                         self.tl_look();
                     }
@@ -889,7 +889,7 @@ impl Fx<'_> {
                 }
                 let end = self.p + self.t().payload();
                 self.p += 1;
-                let uni = kind == 0 && dk(x) != d::VARIANT && self.g.adts[di(x)].repr & crate::attr::UNION != 0;
+                let uni = kind == 0 && dk(x) != d::VARIANT && self.g.adts[AdtId::of(x)].repr & crate::attr::UNION != 0;
                 if nx == k::LP && kind != 1
                     || nx == k::LC && kind == 1 && !matches!(self.t().kind(), k::INT | k::RC) && self.t() != k::DOT2
                 {
@@ -1750,7 +1750,7 @@ impl Fx<'_> {
     fn other_eq(&self, ty: Ty, tok: u32) -> bool {
         let g = self.g;
         g.select(self.lang_tr(La::EQ), g.intern_tuple(&[ty, ty]), 0)
-            .is_some_and(|x| g.timpls[x.im as usize].tok != tok)
+            .is_some_and(|x| g.timpls[x.im].tok != tok)
     }
     /// Is `e`, of the concrete type `ty`, the value `c`?
     fn cpat(&mut self, e: E, ty: Ty, c: Cv, fl: u32, tk: u32) {
@@ -1871,11 +1871,11 @@ impl Fx<'_> {
             }
             Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => {
                 let ai = self.adt_of(ty).unwrap();
-                let a = g.adts[ai as usize];
+                let a = g.adts[ai];
                 // A `==` by hand may do anything.
                 if (a.der & 1 == 0 && !g.holds(self.lang_tr(La::STRUCTEQ).into(), ty, 0)
                     || a.der & 1 != 0 && a.np != 0 && ty & LOCAL == 0 && self.other_eq(ty, a.tok))
-                    && (ai == 0 || ai != g.lang[La::PATTERN as usize])
+                    && (ai.row() == 0 || !g.is_lang(ai, La::PATTERN))
                 {
                     fail(tk, format!("constant of non-structural type `{}` in a pattern", g.tyname(ty)));
                 }
@@ -1983,7 +1983,7 @@ impl Fx<'_> {
     /// In a closure: that it is this variant is read also if there is no other yet, see `#[non_exhaustive]`.
     #[cold]
     fn open_read(&mut self, x: usize, pl: (Ref, u32), ty: Ty) {
-        let a = &self.g.adts[self.g.variants[x].adt as usize];
+        let a = &self.g.adts[self.g.variants[x].adt];
         if a.nvariants == 1 && a.der & crate::attr::OPEN != 0 {
             self.note_all(pl.0, pl.1, ty);
         }
@@ -1993,7 +1993,7 @@ impl Fx<'_> {
         let scalar = self.is_cenum(ty);
         let pl = if scalar { (NOREF, 0) } else { self.place(e) };
         let v = self.g.variants[x as usize];
-        if self.g.adts[v.adt as usize].nvariants > 1 {
+        if self.g.adts[v.adt].nvariants > 1 {
             let c = self.imm(self.g.disc(x as usize));
             if scalar {
                 let e = if self.incl { self.leaf(e) } else { e };

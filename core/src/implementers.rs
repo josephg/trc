@@ -49,7 +49,7 @@ pub fn remark(g: &G, unmet: &Unmet) -> Option<Remark> {
     if unmet.name.contains(PARAM) || unmet.args.iter().any(|arg| arg.contains(PARAM)) {
         return None;
     }
-    let ids: Vec<usize> = g
+    let ids: Vec<TImplId> = g
         .all(&g.timpls)
         .filter(|i| g.timpls[*i].tr == unmet.tr && !g.timpls[*i].neg)
         .collect();
@@ -309,7 +309,7 @@ enum Sort {
     Param,
     Projection,
     Never,
-    Adt(u32),
+    Adt(AdtId),
 }
 
 impl Sort {
@@ -327,7 +327,7 @@ impl Sort {
                 _ => Sort::Number,
             },
             Tk::Struct(adt) | Tk::Enum(adt) | Tk::App(adt, ..) => {
-                if g.name(g.adts[adt as usize].name) == "String" && adt < g.base.adts {
+                if g.name(g.adts[adt].name) == "String" && adt < g.base.adts {
                     Sort::Text
                 } else {
                     Sort::Adt(adt)
