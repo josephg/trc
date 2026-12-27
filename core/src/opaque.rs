@@ -20,6 +20,9 @@ const USES: u8 = 32;
 /// See `Fx::uncover`.
 /// It is not known yet what an opaque type is.
 pub const LATER: &str = "cannot resolve opaque type";
+/// A body has told what its opaque types are, but has to be read again when that is known of the fns that it calls:
+/// `G::put_off`.
+pub const AGAIN: &str = "unsupported: fns whose results are opaque types without a size that call each other";
 const OWN: &str = "unsupported: the value of an opaque type where the fn that defines it knows what it is";
 /// In `Fx::impls`: this one has `?Sized`.
 const UNSIZED: u8 = 8;
@@ -71,6 +74,7 @@ impl Fx<'_> {
                 b0: 0,
                 nb: 0,
                 hid: 0,
+                end: 0,
                 gt: 0,
                 np: 0,
                 w0: 0,
@@ -156,6 +160,7 @@ impl Fx<'_> {
             b0: 0,
             nb: 0,
             hid: 0,
+            end: 0,
             gt: 0,
             np: 0,
             w0: 0,
@@ -221,6 +226,7 @@ impl Fx<'_> {
             fail(start, "the size for values of type `impl ?Sized` cannot be known at compilation time");
         }
         let x = g.atys.at(it as usize);
+        x.rlx = relaxed && !g.asks_size(me, &l);
         (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
         me
     }
@@ -380,7 +386,11 @@ impl Fx<'_> {
     /// `?Sized` was read, of `me`.
     #[cold]
     pub(super) fn relaxed_opaque(&mut self, me: Ty) {
-        if me < LOCAL && mods(me) == 0 && matches!(self.g.tys[me as usize], Tk::Proj(it, _) if self.g.opaque(it)) {
+        if me < LOCAL
+            && mods(me) == 0
+            && matches!(self.g.tys[me as usize], Tk::Proj(it, _) if self.g.opaque(it)
+                || self.g.atys[it as usize].name == s::IMPL)
+        {
             self.impls |= UNSIZED;
         }
     }
@@ -805,6 +815,9 @@ impl Fx<'_> {
             if self.hid[i].2 != NONE {
                 continue;
             }
+            if self.is_var(v) && self.is_told_by_cast(v) {
+                continue;
+            }
             if self.is_var(v) {
                 // A part of another type that nothing tells, unless it is that of what never returns.
                 let me = self.sh(v);
@@ -956,6 +969,10 @@ impl Fx<'_> {
             }
             if x.al != 0 && self.cur != u32::MAX && (x.hid == 0 || x.tr == OPAQUE | NOFN) {
                 x.tr = OPAQUE | self.cur;
+            }
+            // Before the type itself: who finds that finds this, too.
+            if self.g.is_relaxed_opaque(x.tok) {
+                self.g.set_end(it, self.g.size_end(t) + 1);
             }
             self.g.set_hid(it, t + 1);
         }
@@ -1153,6 +1170,7 @@ pub fn link(g: &G, fx: &mut Fx) {
             b0: 0,
             nb: 0,
             hid: 0,
+            end: 0,
             gt: 0,
             np: 0,
             w0: 0,
@@ -1391,6 +1409,7 @@ pub fn link(g: &G, fx: &mut Fx) {
                 b0: 0,
                 nb: 0,
                 hid: 0,
+                end: 0,
                 gt: 0,
                 np: 0,
                 w0: 0,
@@ -1497,6 +1516,73 @@ impl G {
             let x = &self.atys[it as usize];
             if x.tr & OPAQUE != 0 && x.al != 0 && x.al & DEF == 0 && x.hid == 0 {
                 fail(x.tok, "unconstrained opaque type");
+            }
+        }
+    }
+}
+
+use crate::layouts::{ASKED_IN_VAIN, IN_BODY, OWN_OPAQUE, SIZED};
+
+/// While a body is read: what others have asked in vain comes back when it ends.
+pub struct Asked(Vec<u32>, Vec<(u32, Ty)>, bool);
+
+impl Asked {
+    #[inline]
+    pub fn none() -> Asked {
+        Asked(ASKED_IN_VAIN.take(), OWN_OPAQUE.take(), IN_BODY.replace(true))
+    }
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        ASKED_IN_VAIN.set(std::mem::take(&mut self.0));
+        OWN_OPAQUE.set(std::mem::take(&mut self.1));
+        IN_BODY.set(self.2);
+    }
+}
+
+impl Fx<'_> {
+    /// Body `f` was read. Was a pointer in it taken for thin that leads to an opaque type of `f` itself, and that has
+    /// no size? Now this is known, and it has to be read once more.
+    #[inline]
+    pub(super) fn asked_in_vain(&mut self, f: usize) -> bool {
+        !ASKED_IN_VAIN.with_borrow(|all| all.is_empty()) && self.asked_in_vain1(f)
+    }
+    #[cold]
+    fn asked_in_vain1(&mut self, f: usize) -> bool {
+        let g = self.g;
+        let mut is_new = false;
+        for it in ASKED_IN_VAIN.take() {
+            let Some(found) = self.hidt.iter().find(|x| x.0 == it).map(|x| x.1) else {
+                self.publish();
+                fail(g.fns[f].sig, AGAIN);
+            };
+            let is_open = || matches!(g.tys[found as usize], Tk::Param(_)) || g.open_proj(found);
+            let lacks_size = mods(found) == 0 && (g.tail(found) != SIZED || is_open());
+            let is_told = OWN_OPAQUE.with_borrow(|own| own.contains(&(it, found)));
+            if lacks_size && !is_told {
+                OWN_OPAQUE.with_borrow_mut(|own| {
+                    own.retain(|x| x.0 != it);
+                    own.push((it, found));
+                });
+                is_new = true;
+            }
+        }
+        is_new
+    }
+}
+
+/// Before the image of a library is saved, for which no body has been read yet: finds `AType::end` of each `impl Trait
+/// + ?Sized` in it. What is wrong with a body is told when all are read.
+pub fn ends(g: &G) {
+    let lacking: Vec<u32> = (g.base.atys..g.atys.len() as u32)
+        .filter(|&it| g.opaque(it) && g.atys[it as usize].tok != 0 && g.is_relaxed_opaque(g.atys[it as usize].tok))
+        .collect();
+    // Of fns that call each other the first may have to wait for the others.
+    for _ in 0..2 {
+        for &it in &lacking {
+            if g.end_of_opaque(it) == 0 {
+                let _ = guard(|| crate::instances::ask_own(g, it));
             }
         }
     }

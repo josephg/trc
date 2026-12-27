@@ -637,8 +637,8 @@ pub struct Fx<'g> {
     /// See `cast_later`.
     ptr_casts: Vec<(Ty, Ty, Ty, Ty, u32)>,
     /// See `wide`: type variables that are, and are next, known to be wide; the halves of the last value; variables
-    /// that must not be.
-    wides: Vec<(bool, u32, Ty)>,
+    /// that must not be. Before each `Fx::pass`: the numbers of variables are those of that reading.
+    wides: Vec<(u32, u32, Ty)>,
     wat: usize,
     wnext: u32,
     whalf: (Ref, Ref, Ref, u32),
@@ -2351,6 +2351,10 @@ impl<'g> Fx<'g> {
         match self.lt[(b & (LOCAL - 1)) as usize] {
             Lt::Slice(_) | Lt::Dyn(..) => true,
             Lt::Var => self.late_var(b & (LOCAL - 1), false),
+            // Its arguments are not known yet, and it may be one of these.
+            Lt::Opq(it, _) if self.g.is_relaxed_opaque(self.g.atys[it as usize].tok) => {
+                self.late_var(b & (LOCAL - 1), false)
+            }
             Lt::App(d, ..) if self.g.adts[d as usize].tail != t::UNIT => {
                 let e = self.end_var(b);
                 mods(e) == 0
@@ -2403,6 +2407,9 @@ impl<'g> Fx<'g> {
         if b & LOCAL != 0 {
             return match self.lt[(b & (LOCAL - 1)) as usize] {
                 Lt::Var => self.late_var(b & (LOCAL - 1), true),
+                Lt::Opq(it, _) if self.g.is_relaxed_opaque(self.g.atys[it as usize].tok) => {
+                    self.late_var(b & (LOCAL - 1), true)
+                }
                 Lt::App(..) => {
                     let e = self.end_var(b);
                     e != t::UNIT && mods(e) == 0 && self.open_base(e)
@@ -2538,7 +2545,11 @@ impl<'g> Fx<'g> {
             if v as usize >= self.lt.len() {
                 continue;
             }
-            let t = self.sh(LOCAL | v);
+            let mut t = self.sh(LOCAL | v);
+            // The arguments of an opaque type are known now, and with them whether it has a size.
+            if matches!(self.lk_any(t), Lt::Opq(..)) {
+                t = self.norm(t, false);
+            }
             if moves {
                 let is = self.builtin(COPY, t) == 0;
                 if is != self.movev.contains(&v) {
@@ -4513,6 +4524,16 @@ impl<'g> Fx<'g> {
         if !self.wides.is_empty() {
             self.first_wide();
         }
+        if !self.origins.is_empty() || !self.let_types.is_empty() {
+            self.cut_told(n as u32);
+        }
+    }
+    /// What is noted to explain an error is not about variables that are gone: others may get their numbers.
+    #[cold]
+    fn cut_told(&mut self, n: u32) {
+        let is_there = |ty: Ty| ty & LOCAL == 0 || ty & (LOCAL - 1) < n;
+        self.origins.retain(|x| is_there(x.var));
+        self.let_types.retain(|x| is_there(x.1 & BASE));
     }
     #[cold]
     #[inline(never)]
@@ -6939,6 +6960,10 @@ impl<'g> Fx<'g> {
         }
         if !self.anys.is_empty() {
             self.settle_anys();
+            // What a cast has told an opaque type may be.
+            if !self.hid.is_empty() && self.casts.is_empty() {
+                self.settle_hid();
+            }
         }
         // The body is read again, and then more is known.
         if !self.casts.is_empty() {
@@ -7016,7 +7041,7 @@ impl<'g> Fx<'g> {
             let first = format!("method `{}` has an incompatible type for trait", g.name(f.name));
             CompileError::new(f.sig - 1, first).label(label).raise()
         };
-        if g.feat(crate::mac::UNBOXED) && !f.derived() && g.rust_call(tf.sig) != g.rust_call(f.sig) {
+        if g.feat(crate::mac::UNBOXED) && !f.derived() && g.rust_call(tf) != g.rust_call(f) {
             incompatible("only one of them is `extern \"rust-call\"`");
         }
         if tf.np - tf.nig != f.np - f.nig {
@@ -8424,7 +8449,8 @@ impl<'g> Fx<'g> {
         if self.env_asks_size(t) {
             return;
         }
-        self.no_size(t, self.p.saturating_sub(1));
+        let close = self.p.saturating_sub(1);
+        self.no_size(t, sizes::argument_with(self.g, f, i, close).unwrap_or(close));
     }
     /// Rejects `r` as argument `i` of fn `f` if that needs a size and `r` has none.
     #[inline]
@@ -8437,7 +8463,9 @@ impl<'g> Fx<'g> {
                 || self.relaxed_of(f as usize) >> i & 1 == 0
                 || !self.g.no_size(r) && f >= NBF && !self.g.any_pointee(&self.g.fns[f as usize]))
         {
-            self.no_size(r, crate::spans::argument(self.g, self.p.saturating_sub(1), self.lang(La::TSIZED)));
+            let close = self.p.saturating_sub(1);
+            let at = sizes::argument_with(self.g, f, i, close);
+            self.no_size(r, at.unwrap_or_else(|| crate::spans::argument(self.g, close, self.lang(La::TSIZED))));
         }
     }
     /// The same for all arguments `e` of a fn that is only named.
@@ -10720,6 +10748,9 @@ impl<'g> Fx<'g> {
                 && kf >= CPTR
                 && kt >= CPTR
             {
+                if self.is_var(it) {
+                    self.anys.push((from, to, self.p - 1));
+                }
                 let F(a, _) = self.unpack(e).v() else { unreachable!() };
                 return E::new(to, S(a));
             }
@@ -10917,7 +10948,7 @@ impl<'g> Fx<'g> {
     }
     /// Is `pointee` the `_` of a cast to `*const _`, for which `settle_anys` or another reading finds a type?
     #[cold]
-    fn is_told_by_cast(&self, pointee: Ty) -> bool {
+    pub(super) fn is_told_by_cast(&self, pointee: Ty) -> bool {
         let pointee = self.sh(pointee);
         let leads_there = |ptr: Ty| {
             let ptr = self.sh(ptr);
@@ -17570,12 +17601,14 @@ impl<'g> Fx<'g> {
                 self.call(di(vd), b, 0, dst, gv, want)
             }
             d::CTOR | d::VARIANT => {
+                let asked = self.pending.len();
                 let (ty, fields, n, kind) = self.ctor(vd, own);
                 self.open_ctor(vd);
                 if self.ltat != 0 {
                     self.variant_lifes(vd, ty);
                 }
                 if kind == 2 && nx == k::EQ {
+                    self.pending.truncate(asked);
                     return self.destructure(tk, self.p);
                 }
                 if self.g.adts[self.adt_of(ty).unwrap() as usize].np != 0 && want != NONE && nx != k::DOT {
@@ -17588,6 +17621,8 @@ impl<'g> Fx<'g> {
                     let end = self.p + (self.t() >> 6) + 1;
                     // `*Wrapper(1) = 2` writes to what `deref_mut` gives.
                     if self.g.tok(end) == k::EQ && self.g.tok(tk - 1) != k::STAR {
+                        // No value is made, and nobody would tell what its type is.
+                        self.pending.truncate(asked);
                         return self.destructure(tk, end);
                     }
                     if n == 0 && self.t() >> 6 == 1 && self.is_cenum(ty) {
@@ -22871,6 +22906,12 @@ impl<'g> Fx<'g> {
                 end => t = end,
             }
         }
+        let of_value = if self.inbody {
+            crate::spans::value_behind_pointer(self.g, tk)
+        } else {
+            None
+        };
+        let tk = of_value.unwrap_or(tk);
         fail(tk, format!("the size for values of type `{}` cannot be known at compilation time", self.tn(t)))
     }
     /// The same for a part of a type that is read: in an alias it is an error only where that is used.
@@ -23501,7 +23542,7 @@ impl<'g> Fx<'g> {
         }
         self.impls = 0;
         if g.feat(crate::mac::UNBOXED)
-            && g.rust_call(fun.sig)
+            && g.rust_call(fun)
             && !(n == 1 + fun.has_self as u32 && {
                 let t = out[out.len() - 1];
                 t == t::UNIT
@@ -23550,7 +23591,7 @@ impl<'g> Fx<'g> {
             t::UNIT
         };
         if fun.asyn {
-            fun.ret = self.future_of(fun.ret, fun.sig, g.flow_of(fun.sig), tr, if fun.body == 0 { NONE } else { own });
+            fun.ret = self.future_of(fun.ret, fun.sig, g.flow_of(fun), tr, if fun.body == 0 { NONE } else { own });
         }
         (self.impls, fun.opaques) = (0, self.chain.1);
         if fun.opaques != 0 && fun.cabi {
@@ -23778,6 +23819,8 @@ impl<'g> Fx<'g> {
     pub fn func(&mut self, f: usize) {
         self.read_body(f);
         if self.tl_on {
+            // It makes no code: what it asks in vain does not matter.
+            let _asked = opaque::Asked::none();
             self.check_trail(self.g.fns[f].name);
         }
         if self.g.fns[f].np != 0 {
@@ -23799,11 +23842,17 @@ impl<'g> Fx<'g> {
             None
         };
         crate::glob::GENERIC.set(self.g.fns[f].np != 0);
+        let _asked = opaque::Asked::none();
         self.retry(|s| {
             if s.g.fns[f].opaques == 0 {
-                s.func_(f)
+                s.func_(f);
+                s.asked_in_vain(f);
             } else {
-                s.uncover(f)
+                s.uncover(f);
+                while s.asked_in_vain(f) {
+                    s.fresh_start();
+                    s.uncover(f);
+                }
             }
         });
     }
@@ -24097,13 +24146,13 @@ impl<'g> Fx<'g> {
             self.b.lib = self.checks(fun);
         }
         if fun.track && self.g.loud && !self.g.rt {
-            self.b.def = self.g.srcpos(self.g.fn_start(fun.sig));
+            self.b.def = self.g.srcpos(self.g.fn_start(fun));
         }
         self.unw = self.bdr && (g.unwind || g.unwinds && g.in_lib(fun.module));
         if g.unwinds && fun.cabi && !fun.derived() {
             self.b.stop = if f as u32 == g.lang[La::UNWDROP as usize] {
                 crate::unwind::kind::DROP
-            } else if !g.lets_out(fun.sig)
+            } else if !g.lets_out(fun)
                 && (!g.in_core(fun.module) || fun.module == g.fns[g.lang[La::UNWPERS as usize] as usize].module)
             {
                 crate::unwind::kind::ABORT
@@ -24160,7 +24209,7 @@ impl<'g> Fx<'g> {
                 }
                 self.vars.push(E::new(*ty, *v));
             }
-            let kind = g.flow_of(fun.sig);
+            let kind = g.flow_of(fun);
             let (out, d) = (if kind == CORO { self.aout } else { t::UNIT }, self.rdst);
             let e = self.coroutine(
                 Flow { kind, yt: self.aout, rt: NONE },

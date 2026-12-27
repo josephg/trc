@@ -61,6 +61,14 @@ pub const UNSET: Layout = Layout { size: u32::MAX, lg: 0, kind: 0 };
 /// arrays of all lengths are never used.
 pub const TOO_LARGE: u64 = (1 << 31) - (1 << 16);
 thread_local!(pub static GENERIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+thread_local! {
+    /// Opaque types that may have no size, of which this thread has asked in vain what they are: `find_tail`.
+    pub static ASKED_IN_VAIN: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(vec![]) };
+    /// Does this thread read the body of a fn, which looks at the end what it has asked in vain?
+    pub static IN_BODY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// What the opaque types are that the body defines which this thread reads again for that.
+    pub static OWN_OPAQUE: std::cell::RefCell<Vec<(u32, Ty)>> = const { std::cell::RefCell::new(vec![]) };
+}
 thread_local!(static LAYING: std::cell::RefCell<Vec<Ty>> = const { std::cell::RefCell::new(vec![]) });
 /// Runs `f`, which reads the body of a fn. That may need the layout of a type that waits here for what the body tells:
 /// it is no part of itself.
@@ -219,6 +227,7 @@ impl G {
     }
     /// The value of `op::SIZEOF`: `what` it asks about `t`, as in `intr`.
     pub fn about(&self, what: u32, t: Ty) -> i64 {
+        let t = self.unveiled(t);
         match what as u8 {
             intr::ALIGN | intr::UNIT => {
                 let e = if mods(t) != 0 {
@@ -503,7 +512,32 @@ impl G {
     }
     /// The same, also of types of `extern` blocks, whose pointers are like those to others.
     pub fn lacking(&self, t: Ty) -> bool {
-        t >= t::STR && mods(t) == 0 && self.tail(t) >= LEN_TAIL
+        t >= t::STR
+            && mods(t) == 0
+            && if !*self.sigs && self.hasj(t) {
+                self.may_lack_size(t)
+            } else {
+                self.tail(t) >= LEN_TAIL
+            }
+    }
+    /// `lacking`, before a body can be read to tell what is behind an opaque type: an `impl Trait + ?Sized` has no size
+    /// as far as others are told, whatever it is.
+    #[cold]
+    fn may_lack_size(&self, mut t: Ty) -> bool {
+        for _ in 0..200 {
+            if mods(t) != 0 || t < t::STR {
+                return false;
+            }
+            t = match self.tys[t as usize] {
+                Tk::Proj(it, _) if self.opaque(it) => return self.is_relaxed_opaque(self.atys[it as usize].tok),
+                Tk::Tuple(a, n) if n != 0 => self.tylist[(a + n - 1) as usize],
+                Tk::App(a, ..) | Tk::Struct(a) if self.adts[a as usize].state == 2 && self.tail_type(t) != t::UNIT => {
+                    self.tail_type(t)
+                }
+                _ => return self.tail(t) >= LEN_TAIL,
+            };
+        }
+        false
     }
     /// What is at the end of values of the (global) type `t`, no pointer: `SIZED`, `LEN_TAIL`, `DYN_TAIL`, or
     /// `OPEN_TAIL` if that depends on an argument.
@@ -532,6 +566,18 @@ impl G {
                 Tk::Slice(_) => break LEN_TAIL,
                 Tk::Dyn(..) => break DYN_TAIL,
                 Tk::Struct(a) if self.adts[a as usize].repr & crate::attr::FOREIGN != 0 => break THIN_TAIL,
+                // A pointer to an `impl Trait + ?Sized` has what that needs, though nobody may know what it is.
+                Tk::Proj(it, args) if self.opaque(it) && self.is_relaxed_opaque(self.atys[it as usize].tok) => {
+                    match self.behind_opaque(it, args) {
+                        Some(x) if mods(x) != 0 => break SIZED,
+                        Some(x) if matches!(self.tys[x as usize], Tk::Param(_)) || self.open_proj(x) => {
+                            break OPEN_TAIL
+                        }
+                        Some(x) => u = x,
+                        None => return SIZED,
+                    }
+                }
+                Tk::Proj(it, _) if self.opaque(it) => break SIZED,
                 // Not kept while the fields are not known.
                 Tk::App(a, ..) | Tk::Struct(a) if self.adts[a as usize].state != 2 => return SIZED,
                 Tk::Tuple(a, n)
@@ -555,6 +601,61 @@ impl G {
         }
         c
     }
+    /// What values of opaque type `it` end in, see `AType::end`. None if the body that tells it waits for this one:
+    /// that is noted.
+    #[cold]
+    fn behind_opaque(&self, it: u32, args: Ty) -> Option<Ty> {
+        if let Some(own) = OWN_OPAQUE.with_borrow(|own| own.iter().find(|x| x.0 == it).map(|x| x.1)) {
+            return Some(own);
+        }
+        let told = || {
+            let end = self.end_of_opaque(it);
+            (end != 0).then(|| self.subst(end - 1, self.tuple_of(args)))
+        };
+        if let Some(end) = told() {
+            return Some(end);
+        }
+        if it >= self.base.atys && *self.sigs {
+            let asked = ASKED_IN_VAIN.take();
+            let found = guard(|| hiding(|| crate::instances::ask_own(self, it)));
+            ASKED_IN_VAIN.set(asked);
+            // The body that waits for this one may have told it all the same.
+            if let Some(end) = told() {
+                return Some(end);
+            }
+            // Any other error is told where that body is read.
+            let waits = |e: &CompileError| [crate::fx::opaque::LATER, crate::fx::opaque::AGAIN].contains(&&e.msg[..]);
+            if found.is_err_and(|e| !waits(&e)) {
+                return None;
+            }
+        }
+        // Such a pointer is never taken for thin on a guess: the length would be lost, and with that memory is read
+        // that is not its own. A body that asked in vain is read again.
+        if !IN_BODY.get() {
+            fail(self.atys[it as usize].tok, "internal compiler error: the size of an opaque type is not known yet");
+        }
+        ASKED_IN_VAIN.with_borrow_mut(|all| all.push(it));
+        None
+    }
+    /// What values of `t`, which is behind an opaque type, end in: a parameter or an associated type of one, another
+    /// opaque type, `str`, some slice, a trait object, or `()` if they have a size.
+    pub fn size_end(&self, mut t: Ty) -> Ty {
+        for _ in 0..200 {
+            if mods(t) != 0 || t < t::STR {
+                return t::UNIT;
+            }
+            match self.tys[t as usize] {
+                Tk::Slice(_) => return self.intern(Tk::Slice(t::UNIT)),
+                Tk::Dyn(..) | Tk::Param(_) | Tk::Proj(..) => return t,
+                _ if t == t::STR => return t,
+                Tk::App(a, ..) | Tk::Struct(a) if self.adts[a as usize].state != 2 => {
+                    fail(self.adts[a as usize].tok, "internal compiler error: the end of a struct is not known yet")
+                }
+                _ => t = self.tail_type(t),
+            }
+        }
+        t::UNIT
+    }
     /// Was `tail` asked in vain, before the fields are known or because it is endless?
     #[inline]
     pub fn tail_unknown(&self, t: Ty) -> bool {
@@ -571,6 +672,17 @@ impl G {
         }
         true
     }
+    /// `t`, or what is behind it if it is an opaque type that may have no size: code is made for that.
+    #[inline]
+    fn unveiled(&self, mut t: Ty) -> Ty {
+        while mods(t) == 0 && t >= t::NPRIM && t & LOCAL == 0 && self.hasj(t) {
+            match self.tys[t as usize] {
+                Tk::Proj(it, args) if self.opaque(it) => t = self.reveal(it, args),
+                _ => break,
+            }
+        }
+        t
+    }
     /// What the last field of the struct `t` ends in, if that may have no size, or `()`.
     pub fn tail_type(&self, t: Ty) -> Ty {
         match self.tys[t as usize] {
@@ -583,6 +695,10 @@ impl G {
                 }
             }
             Tk::Struct(a) => self.adts[a as usize].tail,
+            // A parameter, or what ends in one.
+            Tk::Proj(it, args) if self.opaque(it) && self.tail(t) == OPEN_TAIL => {
+                self.behind_opaque(it, args).unwrap_or(t::UNIT)
+            }
             Tk::Tuple(a, n) if n != 0 => {
                 let x = self.tylist[(a + n - 1) as usize];
                 if mods(x) == 0 && x >= t::STR && self.tail(x) >= LEN_TAIL {
@@ -596,8 +712,9 @@ impl G {
     }
     /// The str or slice that `t`, which has no size, ends in.
     pub fn end_of(&self, mut t: Ty) -> Ty {
+        t = self.unveiled(t);
         while !(t == t::STR || matches!(self.tys[t as usize], Tk::Slice(_) | Tk::Dyn(..))) {
-            t = self.tail_type(t);
+            t = self.unveiled(self.tail_type(t));
         }
         t
     }

@@ -197,6 +197,17 @@ impl G {
     pub fn set_hid(&self, it: u32, hid: u32) {
         self.hidden_in(it).store(hid, Release);
     }
+    /// The same for `AType::end`.
+    pub fn end_of_opaque(&self, it: u32) -> u32 {
+        self.end_in(it).load(Acquire)
+    }
+    pub fn set_end(&self, it: u32, end: u32) {
+        self.end_in(it).store(end, Release);
+    }
+    fn end_in(&self, it: u32) -> &AtomicU32 {
+        // SAFETY: the row stays where it is.
+        unsafe { AtomicU32::from_ptr(&raw mut (*self.atys.spot(it as usize)).end) }
+    }
     fn hidden_in(&self, it: u32) -> &AtomicU32 {
         // SAFETY: the row stays where it is.
         unsafe { AtomicU32::from_ptr(&raw mut (*self.atys.spot(it as usize)).hid) }
@@ -215,20 +226,24 @@ impl G {
             fail(x.tok, "cannot resolve opaque type");
         }
         let f = x.tr & !OPAQUE;
-        // That of another crate is found when it is needed; `reveal` runs only after all bodies of this one were
-        // checked.
-        if f < self.base.fns {
-            crate::instances::ask_body(self, f);
-        }
-        if self.hid_of(it) == 0 {
-            crate::instances::ask_own(self, it);
-        }
+        // That of another crate is found when it is needed. Of this one all bodies have been checked, unless
+        // `find_tail` asks while one is read: a body is always read as by one who does not know what is behind opaque
+        // types.
+        crate::glob::hiding(|| {
+            if f < self.base.fns {
+                crate::instances::ask_body(self, f);
+            }
+            if self.hid_of(it) == 0 {
+                crate::instances::ask_own(self, it);
+            }
+        });
         let hidden = self.hid_of(it);
         if hidden == 0 {
             fail(x.tok, "cannot resolve opaque type");
         }
         let level = Nest::on(&DEPTH);
-        let r = self.subst(hidden - 1, self.tuple_of(a));
+        // It is kept for all, so with nothing opaque in it.
+        let r = crate::glob::showing(true, || self.subst(hidden - 1, self.tuple_of(self.known(a))));
         drop(level);
         self.appoff.publish(p as usize, r + 1);
         r

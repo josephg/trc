@@ -318,6 +318,7 @@ pub fn finish(g: &'static G, id: u64) {
     if g.win.no == 0 {
         return settle(g);
     }
+    crate::fx::opaque::ends(g);
     image::leave(g, id);
     let no = g.win.no;
     let own = |i: u32| shared::crate_of_row(i) == no;

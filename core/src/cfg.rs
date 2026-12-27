@@ -203,7 +203,7 @@ impl G {
                 let n = (p..q)
                     .filter(|q| self.tok(*q) & 63 == k::IDENT && self.name(self.tok(*q) >> 6) == "rustc_splat")
                     .count();
-                if check && (n > 1 || n != 0 && (r != NONE || f.vari || f.cabi || self.rust_call(f.sig))) {
+                if check && (n > 1 || n != 0 && (r != NONE || f.vari || f.cabi || self.rust_call(f))) {
                     fail(p, "`rustc_splat` can be used once in a list of parameters, and not with `extern`");
                 }
                 if n != 0 {
@@ -312,13 +312,10 @@ impl G {
             && (n == kw(s::FN) || n == kw(s::UNSAFE) || n == kw(s::EXTERN))
             && self.edition_of(q) >= "2024"
     }
-    /// What an `async` or `gen` fn with its signature at `q` makes: `Clo::kind`.
+    /// What `f`, an `async` or `gen` fn, makes: `Clo::kind`.
     #[cold]
-    pub fn flow_of(&self, q: u32) -> u8 {
-        let mut q = q;
-        while self.tok(q) != kw(s::FN) {
-            q -= 1;
-        }
+    pub fn flow_of(&self, f: &Func) -> u8 {
+        let mut q = self.fn_word(f).expect("an async fn is written");
         while self.tok(q) != kw(s::ASYNC) && self.tok(q) != GENI {
             q -= 1;
         }

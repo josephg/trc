@@ -132,3 +132,31 @@ pub const OF_ENUM: &str = "enum variants and their fields always share the visib
 pub const OF_TRAIT: &str = "trait items always share the visibility of their trait";
 pub const OF_ITEMS: &str = "place qualifiers on individual impl items instead";
 pub const OF_FOREIGN: &str = "place qualifiers on individual foreign items instead";
+
+/// At `q` in the list of items whose `{` is at `open`, of a trait, impl or `extern` block, no item begins.
+#[cold]
+pub fn non_item(g: &G, open: u32, q: u32) -> CompileError {
+    let e = CompileError::new(q, "non-item in item list");
+    let way =
+        |text: &str, edit| Remark { level: "help", text: text.into(), ways: vec![vec![edit]], ..Remark::default() };
+    if g.tok(q) == kw(s::LET) {
+        let edit = Edit { from: q, to: q + 1, is_behind: false, with: "const".into() };
+        return e
+            .unlabelled()
+            .remark(way("consider using `const` instead of `let` for associated const", edit));
+    }
+    let e = e
+        .label("non-item starts here")
+        .beside(open, Extent::Token, "item list starts here")
+        .beside(open + (g.tok(open) >> 6), Extent::Token, "item list ends here");
+    let before = g.tok(q - 1);
+    let semicolon = if g.tok(q) == k::SEMI && (before == k::SEMI || before & 63 == k::RC) {
+        q
+    } else if g.tok(q) & 63 == k::LC && before == k::SEMI {
+        q - 1
+    } else {
+        return e;
+    };
+    let edit = Edit { from: semicolon, to: semicolon + 1, is_behind: false, with: String::new() };
+    e.remark(way("consider removing this semicolon", edit))
+}

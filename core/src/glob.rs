@@ -413,6 +413,9 @@ pub struct AType {
     pub b0: u32,
     pub nb: u32,
     pub hid: u32,
+    /// Of an `impl Trait + ?Sized`: what values of it end in, + 1, as `G::size_end` says it. Unlike `hid` it is kept
+    /// for other crates, so that nobody has to read the body to know what a pointer to it has.
+    pub end: u32,
 
     /// `<` of its own parameters, or 0, how many of these are types or constants, and the bounds on them, see gat.rs
     pub gt: u32,
@@ -967,6 +970,8 @@ pub struct G {
     pub oimpls: Mutex<Vec<u32>>,
     /// The bodies that define opaque types, with the thread that reads each now (`waits::me`), or none once it is read.
     pub reading: crate::shared::One<Mutex<HashMap<u32, Option<u32>>>>,
+    /// Bodies to be read once more when all others are read, see `opaque::AGAIN`.
+    pub put_off: Mutex<Vec<u32>>,
     /// Auto traits of types in which there are opaque ones, asked for in bodies: token, trait, type, bounds in scope.
     /// See `leaked`.
     pub leaks: std::sync::Mutex<Vec<(u32, u32, Ty, Vec<Bound>)>>,

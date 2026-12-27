@@ -415,11 +415,8 @@ impl Placed<'_> {
             let feat = x.tr & (FEATF | UNSAFE) == FEATF && x.body != 0;
             // Has it this attribute?
             let has = |n| {
-                let mut q = x.sig;
-                while g.tok(q) != kw(s::FN) {
-                    q -= 1;
-                }
-                item_attr(g, q, n).is_some()
+                let word = g.word_before(x.sig);
+                item_attr(g, word, n).is_some()
             };
             let new = staged && x.sig != 0 && (!has("stable") || has("rustc_const_unstable"));
             if feat && tr != 0 {

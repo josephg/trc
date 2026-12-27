@@ -217,7 +217,7 @@ struct Asking {
 fn items_named(g: &G, symbol: u32) -> Vec<Item> {
     let mut items: Vec<Item> = own_fns(g)
         .filter(|f| f.name == symbol && f.sig != 0 && f.tr & IMPLF == 0)
-        .map(|f| Item::of_fn(g, f))
+        .filter_map(|f| Item::of_fn(g, f))
         .collect();
     let has_name = |adt: &&Adt| {
         let variants = g.variants.slice(adt.variants as usize, adt.nvariants as usize);
@@ -259,17 +259,17 @@ impl Item {
         let (path, short) = names(g, t.module, t.tok, t.name);
         Item { name, path, short, owner: None, params: None }
     }
-    fn of_fn(g: &G, f: &Func) -> Item {
-        let name = crate::around::name_of(g, f);
+    fn of_fn(g: &G, f: &Func) -> Option<Item> {
+        let name = crate::around::name_of(g, f)?;
         let own = g.name(f.name);
         if f.tr != 0 {
             let of = Item::of_trait(g, &g.traits[f.tr as usize - 1]);
             let (path, short) = (format!("{}::{own}", of.path), format!("{}::{own}", of.short));
-            return Item { name, path, short, owner: Some(of.name), params: Some(f.sig) };
+            return Some(Item { name, path, short, owner: Some(of.name), params: Some(f.sig) });
         }
         if f.self_ty == NONE {
             let (path, short) = names(g, f.module, name, f.name);
-            return Item { name, path, short, owner: None, params: Some(f.sig) };
+            return Some(Item { name, path, short, owner: None, params: Some(f.sig) });
         }
         let mut head = crate::around::opener(g, name);
         while g.tok(head) != kw(s::IMPL) {
@@ -287,7 +287,7 @@ impl Item {
             None => String::new(),
         };
         let short = format!("{}::{own}", as_value(g, ty, g.skip_ty(ty)));
-        Item { name, path: module + &short, short, owner: Some(head), params: Some(f.sig) }
+        Some(Item { name, path: module + &short, short, owner: Some(head), params: Some(f.sig) })
     }
     /// The only bound with trait `tr` that can be meant.
     fn bound(&self, g: &G, tr: u32, which: &Which) -> Option<Asking> {

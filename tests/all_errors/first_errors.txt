@@ -315,3 +315,13 @@ struct S(u8); fn f(s: S) { let S = s; }
 struct S(u8); fn f(s: S) { let y = S { x: 1 }; }
 trait T {} fn f() { let y = T; }
 type A = u8; fn f() { let y = A; A(1); }
+struct S; impl S { fn f() {}; }
+struct S; impl S { fn f() {}; fn g() {} }
+trait T { fn f() {}; }
+trait T { fn f(); ; }
+extern "C" { fn f(); ; }
+struct S; impl S { ; }
+struct S; impl S { fn f() {} 1 }
+struct S; impl S { fn f() {} x: u8 }
+struct S; impl S { let x = 1; }
+trait T { 5 }

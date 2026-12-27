@@ -251,7 +251,7 @@ impl Known {
             if let Some(j) = METHODS.iter().position(|m| *m == name) {
                 let tr = FNONCE + j as u32;
                 if f.tr == tr + 1 {
-                    r.calls[j] = g.spot(g.fn_start(f.sig));
+                    r.calls[j] = g.spot(g.fn_start(f));
                 } else if f.tr & IMPLF != 0
                     && module == "impls"
                     && g.timpls[(f.tr & !IMPLF) as usize].tr == tr
@@ -268,7 +268,7 @@ impl Known {
                 continue;
             }
             match (module, name) {
-                ("ptr", "drop_glue") => r.glue = g.spot(g.fn_start(f.sig)),
+                ("ptr", "drop_glue") => r.glue = g.spot(g.fn_start(f)),
                 ("panicking", "panic_fmt") => r.start = calls(f, &["panic_impl"]),
                 ("panicking" | "panic_const", _)
                     if name.starts_with("panic_") || name == "panic" || name.ends_with("_default_msg") =>

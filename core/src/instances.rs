@@ -911,7 +911,14 @@ pub fn ask_own(g: &G, it: u32) {
     let gen = glob::GENERIC.replace(false);
     let f = x.tr & !OPAQUE;
     let r = if f != fx::opaque::NOFN {
-        crate::layouts::apart(|| image::within(g, *g.root, || own_body(g, f, &mut fx::Fx::new(g))))
+        // One that was made before: each new one takes room for expansions of macros.
+        fx::with_kept(g, true, |fx| {
+            let r = crate::layouts::apart(|| image::within(g, *g.root, || own_body(g, f, fx)));
+            if r.is_err() {
+                fx.anew();
+            }
+            r
+        })
     } else {
         let c = g.kdefs.lock().unwrap().iter().find(|x| x.1 == it).map(|x| x.0);
         guard(|| {
@@ -941,8 +948,9 @@ fn same_opaque(g: &G, it: u32) {
     let known = (g.base.atys as usize..g.atys.len())
         .map(|i| &g.atys[i])
         .find(|x| x.tok == tok && x.tr & OPAQUE != 0 && x.hid != 0)
-        .map(|x| x.hid);
-    if let Some(hid) = known {
+        .map(|x| (x.hid, x.end));
+    if let Some((hid, end)) = known {
+        g.set_end(it, end);
         g.set_hid(it, hid);
     }
 }

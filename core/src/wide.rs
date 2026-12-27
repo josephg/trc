@@ -774,10 +774,14 @@ impl Fx<'_> {
     fn first_of(&self, a: Ty) -> u32 {
         (0..=a & (LOCAL - 1)).find(|j| self.sh(LOCAL | j) == a).unwrap()
     }
+    /// Which reading of the body this is, for `wides`: one that expects nothing of operands (`strict`) has other
+    /// variables, and so has one that knows from an earlier one what casts and operators are about.
+    fn pass(&self) -> u32 {
+        (self.castv.len() as u32) << 1 | self.strict as u32
+    }
     /// Starts again, and variable `i` is a `b` from the beginning.
     fn again_with(&mut self, i: u32, b: Ty) {
-        // A pass that expects nothing of operands (`strict`) has other variables.
-        let s = self.strict;
+        let s = self.pass();
         self.wides.retain(|w| w.0 != s || w.1 < i);
         self.wides.push((s, i, b));
         self.wides.sort_unstable();
@@ -910,23 +914,24 @@ impl Fx<'_> {
         t
     }
     fn next_wide(&mut self) {
-        self.wnext = self.wides.get(self.wat).filter(|w| w.0 == self.strict).map_or(NONE, |w| w.1);
+        self.wnext = self.wides.get(self.wat).filter(|w| w.0 == self.pass()).map_or(NONE, |w| w.1);
     }
     #[cold]
     pub(super) fn first_wide(&mut self) {
         let n = self.lt.len() as u32;
-        self.wat = self.wides.partition_point(|w| (w.0, w.1) < (self.strict, n));
+        let pass = self.pass();
+        self.wat = self.wides.partition_point(|w| (w.0, w.1) < (pass, n));
         self.next_wide();
     }
     /// After an error, to go on with another attempt.
     #[cold]
     pub(super) fn fresh_start(&mut self) {
         let w = std::mem::take(&mut self.wides);
-        let l = (self.nolazy, self.deferred, self.watching, self.telling);
+        let l = (self.nolazy, self.deferred);
         let new = Fx::new(self.g);
         let mut old = std::mem::replace(self, new);
         std::mem::swap(&mut self.x, &mut old.x);
-        (self.nolazy, self.deferred, self.watching, self.telling) = l;
+        (self.nolazy, self.deferred) = l;
         self.wides = w;
         // Why the body is read stays the same.
         (self.telling, self.watching, self.trial) = (old.telling, old.watching, old.trial);

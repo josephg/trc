@@ -14,10 +14,12 @@ impl Fx<'_> {
         }
         self.err(format!("{what} is experimental, see the feature `{feature}`"))
     }
-    /// The text of the tokens `a..b`, names and `::` only.
+    /// The path `a..b` as rustc says it, with the arguments that are written there.
     pub(super) fn path_text(&self, a: u32, b: u32) -> String {
         if (a..b).any(|q| not_path(self.g.tok(q))) {
-            return "<..>::..".into();
+            return crate::requires::as_written(self.g, a, b)
+                .replace(" ::", "::")
+                .replace("::<", "<");
         }
         (a..b)
             .map(|q| {
@@ -158,6 +160,9 @@ impl Fx<'_> {
     pub(super) fn not_pat(&mut self, q: u32) -> ! {
         let end = self.p;
         if self.t() & 63 == k::LP && (q..end).all(|q| !not_path(self.g.tok(q))) {
+            if q + 1 == end && self.g.tok(q) == kw(s::SELFTY) && self.self_ty != NONE {
+                self.no_constructor_of_self(q);
+            }
             // `S(x)` for a struct with braces.
             let known = self.path_as_type(q, end);
             if known != 0 {

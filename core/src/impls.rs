@@ -353,7 +353,7 @@ fn match_items(g: &G, own: &Header, t: &Trait) -> Vec<Def> {
             match dk(x) {
                 d::FN => {
                     let declared = &g.fns[di(of_trait)];
-                    if g.feat(mac::FINALF) && collect::is_final(g, declared.sig) {
+                    if g.feat(mac::FINALF) && collect::is_final(g, declared) {
                         let name = g.name(name);
                         fail(
                             at(),
