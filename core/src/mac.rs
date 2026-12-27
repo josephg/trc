@@ -241,7 +241,7 @@ fn within(g: &G, p: u32, m: u32) -> bool {
     let open = |k: &Module| if k.block { k.tok } else { k.tok + 1 };
     let holds = |k: &Module| {
         let o = open(k);
-        k.tok != 0 && k.tok < X0 && g.tok(o) & 63 == k::LC && (o..o + (g.tok(o) >> 6)).contains(&p)
+        k.tok != 0 && k.tok < X0 && g.tok(o).kind() == k::LC && (o..o + g.tok(o).payload()).contains(&p)
     };
     let mut near = m;
     while g.modules[near as usize].block {
@@ -255,7 +255,7 @@ fn within(g: &G, p: u32, m: u32) -> bool {
         .filter(|i| !g.modules[*i].block && holds(&g.modules[*i]))
         .max_by_key(|i| g.modules[*i].tok);
     let k = &g.modules[near as usize];
-    let written = near != *g.root && k.tok != 0 && k.tok < X0 && g.tok(open(k)) & 63 == k::LC;
+    let written = near != *g.root && k.tok != 0 && k.tok < X0 && g.tok(open(k)).kind() == k::LC;
     if written {
         inner == Some(near as usize)
     } else {
@@ -804,7 +804,7 @@ impl Macro {
 pub fn call_start(g: &G, mut q: u32) -> u32 {
     while g.tok(q - 1) == k::PATH {
         q -= 1;
-        if matches!(g.tok(q - 1) & 63, k::IDENT | k::KW) {
+        if matches!(g.tok(q - 1).kind(), k::IDENT | k::KW) {
             q -= 1;
         }
     }
@@ -814,7 +814,7 @@ pub fn call_start(g: &G, mut q: u32) -> u32 {
 /// crate one is from.
 #[inline]
 fn same_word(x: u32, t: u32) -> bool {
-    x ^ t == k::IDENT ^ k::KW && (x & 63 == k::KW || t & 63 == k::KW)
+    x ^ t == k::IDENT ^ k::KW && (x.kind() == k::KW || t.kind() == k::KW)
 }
 impl G {
     /// Macro `i` outside of fns.
@@ -847,13 +847,14 @@ impl G {
     /// Where among the tokens `l`, which a macro made of the item at `p`, the item of the same kind and name begins.
     #[cold]
     fn same_item(&self, mut p: u32, l: &[u32]) -> Option<usize> {
-        let kind =
-            |t: u32| matches!(t & 63, k::KW | k::IDENT) && matches!(t >> 6, s::STRUCT | s::ENUM | s::UNION | s::FN);
+        let kind = |t: u32| {
+            matches!(t.kind(), k::KW | k::IDENT) && matches!(t.payload(), s::STRUCT | s::ENUM | s::UNION | s::FN)
+        };
         while !kind(self.tok(p)) {
-            if self.tok(p) & 63 == k::EOF {
+            if self.tok(p).kind() == k::EOF {
                 return None;
             }
-            p += if opens(self.tok(p)) { self.tok(p) >> 6 } else { 0 } + 1;
+            p += if opens(self.tok(p)) { self.tok(p).payload() } else { 0 } + 1;
         }
         let what = [self.tok(p), self.tok(p + 1)];
         let (mut i, mut begin) = (0, 0);
@@ -862,8 +863,8 @@ impl G {
                 return Some(begin);
             }
             let t = l[i];
-            i += if opens(t) { t >> 6 } else { 0 } as usize + 1;
-            if t & 63 == k::LC || t & 63 == k::SEMI {
+            i += if opens(t) { t.payload() } else { 0 } as usize + 1;
+            if t.kind() == k::LC || t.kind() == k::SEMI {
                 begin = i;
             }
         }
@@ -874,7 +875,7 @@ impl G {
 /// What the lexer reports as an identifier before a `!` is one.
 #[inline]
 pub fn norm(t: u32) -> u32 {
-    if t & 63 == k::MACID {
+    if t.kind() == k::MACID {
         t - k::MACID + k::IDENT
     } else {
         t
@@ -882,28 +883,28 @@ pub fn norm(t: u32) -> u32 {
 }
 #[inline]
 pub fn opens(t: u32) -> bool {
-    matches!(t & 63, k::LP | k::LB | k::LC | k::NTO)
+    matches!(t.kind(), k::LP | k::LB | k::LC | k::NTO)
 }
 #[inline]
 pub fn closes(t: u32) -> bool {
-    matches!(t & 63, k::RP | k::RB | k::RC | k::NTC)
+    matches!(t.kind(), k::RP | k::RB | k::RC | k::NTC)
 }
 /// Also `$crate`, which has a symbol of its own per crate.
 pub fn dollar(t: u32) -> bool {
-    t & 63 == k::KW && t >> 6 >= s::NPRE
+    t.kind() == k::KW && t.payload() >= s::NPRE
 }
 /// Does a path begin with `t`?
 pub fn path_start(t: u32) -> bool {
-    matches!(t & 63, k::IDENT | k::LT | k::SHL | k::PATH) || path_kw(t)
+    matches!(t.kind(), k::IDENT | k::LT | k::SHL | k::PATH) || path_kw(t)
 }
 fn path_kw(t: u32) -> bool {
-    t & 63 == k::KW && (matches!(t >> 6, s::SELF | s::SELFTY | s::SUPER | s::CRATE) || t >> 6 >= s::NPRE)
+    t.kind() == k::KW && (matches!(t.payload(), s::SELF | s::SELFTY | s::SUPER | s::CRATE) || t.payload() >= s::NPRE)
 }
 fn literal(t: u32) -> bool {
-    matches!(t & 63, k::INT..=k::BSTR) || t == kw(s::TRUE) || t == kw(s::FALSE)
+    matches!(t.kind(), k::INT..=k::BSTR) || t == kw(s::TRUE) || t == kw(s::FALSE)
 }
 fn begins_expr(t: u32) -> bool {
-    match t & 63 {
+    match t.kind() {
         k::IDENT
         | k::MACID
         | k::INT..=k::LIFE
@@ -927,7 +928,7 @@ fn begins_expr(t: u32) -> bool {
         k::KW => {
             path_kw(t)
                 || matches!(
-                    t >> 6,
+                    t.payload(),
                     s::ASYNC
                         | s::DO
                         | s::BOX
@@ -954,7 +955,7 @@ fn begins_expr(t: u32) -> bool {
     }
 }
 fn begins_type(t: u32) -> bool {
-    match t & 63 {
+    match t.kind() {
         k::IDENT
         | k::MACID
         | k::LP
@@ -971,7 +972,7 @@ fn begins_type(t: u32) -> bool {
         k::KW => {
             path_kw(t)
                 || matches!(
-                    t >> 6,
+                    t.payload(),
                     s::UNDERSCORE | s::FOR | s::IMPL | s::FN | s::UNSAFE | s::EXTERN | s::TYPEOF | s::DYN
                 )
         }
@@ -980,8 +981,9 @@ fn begins_type(t: u32) -> bool {
 }
 /// Does an expression that starts like this end with its block, where a statement may start?
 fn blocklike(t: u32) -> bool {
-    matches!(t & 63, k::LC | k::LIFE)
-        || t & 63 == k::KW && matches!(t >> 6, s::UNSAFE | s::IF | s::MATCH | s::LOOP | s::WHILE | s::FOR | s::TRY)
+    matches!(t.kind(), k::LC | k::LIFE)
+        || t.kind() == k::KW
+            && matches!(t.payload(), s::UNSAFE | s::IF | s::MATCH | s::LOOP | s::WHILE | s::FOR | s::TRY)
 }
 
 /// Finds where a fragment ends. It looks at each token outside brackets once and builds nothing: what is in brackets is
@@ -1037,7 +1039,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         }
     }
     fn group(&self, q: u32) -> u32 {
-        q + (self.g.tok(q) >> 6) + 1
+        q + self.g.tok(q).payload() + 1
     }
     /// The same; `DEEP`: looks into it.
     #[inline]
@@ -1050,11 +1052,11 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     /// Behind the token `t` at `q`; a literal has its suffix with it.
     #[inline]
     fn behind(&self, q: u32, t: u32) -> u32 {
-        q + 1 + (matches!(t & 63, k::CHAR | k::BYTE | k::STR | k::BSTR) && self.g.tok(q + 1) == odd::SUFFIX) as u32
+        q + 1 + (matches!(t.kind(), k::CHAR | k::BYTE | k::STR | k::BSTR) && self.g.tok(q + 1) == odd::SUFFIX) as u32
     }
     /// Kind of the fragment whose `NTO` is at `q`.
     fn nt(&self, q: u32) -> u32 {
-        self.g.tok(q + (self.g.tok(q) >> 6)) >> 6
+        self.g.tok(q + self.g.tok(q).payload()).payload()
     }
     fn want(&self, q: u32, t: u32, what: &str) -> u32 {
         if self.t(q) != t {
@@ -1063,7 +1065,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         q + 1
     }
     fn body(&mut self, q: u32) -> u32 {
-        if self.t(q) & 63 != k::LC && !(self.t(q) & 63 == k::NTO && self.nt(q) == fr::BLOCK) {
+        if self.t(q).kind() != k::LC && !(self.t(q).kind() == k::NTO && self.nt(q) == fr::BLOCK) {
             if DEEP {
                 let end = begins_expr(self.t(q)).then(|| guard(|| self.expr(q, false)).ok()).flatten();
                 crate::follow::no_block(self.g, q, end).raise();
@@ -1077,7 +1079,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     }
     /// The `! (..)` behind a path that names a macro.
     fn call(&self, q: u32) -> u32 {
-        if self.g.tok(q - 1) & 63 == k::MACID && matches!(self.t(q + 1) & 63, k::LP | k::LB | k::LC) {
+        if self.g.tok(q - 1).kind() == k::MACID && matches!(self.t(q + 1).kind(), k::LP | k::LB | k::LC) {
             self.group(q + 1)
         } else {
             q
@@ -1092,23 +1094,23 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         loop {
             let from = q;
             loop {
-                match self.t(q) & 63 {
+                match self.t(q).kind() {
                     k::MINUS | k::BANG | k::STAR => q += 1,
                     k::AND | k::ANDAND => {
                         q += 1;
                         if self.is(q, s::MUT) {
                             q += 1;
-                        } else if self.t(q) & 63 == k::IDENT && (self.is(q + 1, s::MUT) || self.is(q + 1, s::CONST)) {
+                        } else if self.t(q).kind() == k::IDENT && (self.is(q + 1, s::MUT) || self.is(q + 1, s::CONST)) {
                             q += 2; // `raw`
                         }
                     }
-                    k::HASH if self.t(q + 1) & 63 == k::LB => q = self.group(q + 1),
+                    k::HASH if self.t(q + 1).kind() == k::LB => q = self.group(q + 1),
                     _ => break,
                 }
             }
             if matches!(self.t(q), k::DOT2 | k::DOT2EQ) {
                 q += 1;
-                if !begins_expr(self.t(q)) || ns && self.t(q) & 63 == k::LC {
+                if !begins_expr(self.t(q)) || ns && self.t(q).kind() == k::LC {
                     return q;
                 }
                 continue;
@@ -1121,20 +1123,20 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             }
             q = self.operand(q, ns);
             loop {
-                match self.t(q) & 63 {
+                match self.t(q).kind() {
                     k::DOT => {
                         q += 1;
-                        if DEEP && self.t(q) & 63 == k::KW {
+                        if DEEP && self.t(q).kind() == k::KW {
                             self.after_dot(q);
                         }
-                        if !matches!(self.t(q) & 63, k::IDENT | k::INT | k::INTBIG | k::FLOAT)
+                        if !matches!(self.t(q).kind(), k::IDENT | k::INT | k::INTBIG | k::FLOAT)
                             && !self.is(q, s::AWAIT)
                             && !self.is(q, s::YIELD)
                             && !(DEEP && path_kw(self.t(q)))
                         {
                             fail(q, "expected field or method name");
                         }
-                        q += 1 + (self.t(q) & 63 == k::FLOAT && self.t(q + 1) & 63 == k::INT) as u32;
+                        q += 1 + (self.t(q).kind() == k::FLOAT && self.t(q + 1).kind() == k::INT) as u32;
                         if self.t(q) == k::PATH {
                             q = self.args(q + 1);
                         }
@@ -1146,10 +1148,10 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                     _ => break,
                 }
             }
-            match self.t(q) & 63 {
+            match self.t(q).kind() {
                 k::DOT2 | k::DOT2EQ => {
                     q += 1;
-                    if !begins_expr(self.t(q)) || ns && self.t(q) & 63 == k::LC {
+                    if !begins_expr(self.t(q)) || ns && self.t(q).kind() == k::LC {
                         return q;
                     }
                 }
@@ -1174,26 +1176,26 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     }
     /// The end of `if`, `match`, a loop or a block.
     fn at_block(&self, q: u32) -> bool {
-        blocklike(self.t(q)) || self.is(q, s::CONST) && self.t(q + 1) & 63 == k::LC
+        blocklike(self.t(q)) || self.is(q, s::CONST) && self.t(q + 1).kind() == k::LC
     }
     fn block_like(&mut self, mut q: u32) -> u32 {
         let t = self.t(q);
-        if t & 63 == k::LIFE {
+        if t.kind() == k::LIFE {
             q = self.want(q + 1, k::COLON, "`:`");
             if !blocklike(self.t(q)) {
                 fail(q, "expected `while`, `for`, `loop` or `{` after a label");
             }
             return self.block_like(q);
         }
-        if t & 63 == k::LC {
+        if t.kind() == k::LC {
             return self.within(q, In::Block);
         }
-        match t >> 6 {
+        match t.payload() {
             s::IF => loop {
                 let head = q;
                 self.lets = true;
                 q = self.expr(q + 1, true);
-                if DEEP && self.t(q) & 63 != k::LC && self.g.tok(q - 1) & 63 == k::RC {
+                if DEEP && self.t(q).kind() != k::LC && self.g.tok(q - 1).kind() == k::RC {
                     fail(head, "this `if` expression is missing a block after the condition");
                 }
                 q = match guard(|| self.body(q)) {
@@ -1212,7 +1214,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             s::MATCH => {
                 let head = q;
                 q = self.expr(q + 1, true);
-                if self.t(q) & 63 == k::LC {
+                if self.t(q).kind() == k::LC {
                     self.within(q, In::Arms)
                 } else if DEEP {
                     crate::follow::missing(self.g, q, Ended::Value, &["`{`"])
@@ -1241,14 +1243,14 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 }
                 q = self.pat(q + 1, true);
                 q = self.want(q, kw(s::IN), "`in`");
-                if DEEP && self.t(q) & 63 == k::LC && self.t(self.group(q)) & 63 != k::LC {
+                if DEEP && self.t(q).kind() == k::LC && self.t(self.group(q)).kind() != k::LC {
                     fail(q - 1, "missing expression to iterate on in `for` loop");
                 }
                 q = self.expr(q, true);
                 self.body(q)
             }
             // `unsafe`, `const`
-            word if word != s::LOOP || !DEEP || self.t(q + 1) & 63 == k::LC => self.body(q + 1),
+            word if word != s::LOOP || !DEEP || self.t(q + 1).kind() == k::LC => self.body(q + 1),
             _ => guard(|| self.body(q + 1))
                 .unwrap_or_else(|e| e.beside(q, Extent::Token, "while parsing this `loop` expression").raise()),
         }
@@ -1258,7 +1260,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if DEEP {
             self.strange_operand(q);
         }
-        match t & 63 {
+        match t.kind() {
             k::INT..=k::BSTR => q + 1,
             k::LP => self.within(q, In::Exprs),
             k::LB => self.within(q, In::Array),
@@ -1267,15 +1269,15 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             k::NTO if matches!(self.nt(q), fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::BLOCK | fr::PATH) => self.group(q),
             k::IDENT if t == GENI && self.g.gen_at(q) => self.body(q + 1 + self.is(q + 1, s::MOVE) as u32),
             k::IDENT | k::MACID | k::PATH | k::LT | k::SHL => self.path_expr(q, ns),
-            k::KW => match t >> 6 {
+            k::KW => match t.payload() {
                 s::TRUE | s::FALSE | s::UNDERSCORE => q + 1,
                 s::SELF | s::SELFTY | s::SUPER | s::CRATE | s::NPRE.. => self.path_expr(q, ns),
                 s::IF | s::MATCH | s::WHILE | s::FOR | s::LOOP | s::UNSAFE => self.block_like(q),
-                s::TRY if self.t(q + 1) & 63 == k::LC => self.block_like(q),
+                s::TRY if self.t(q + 1).kind() == k::LC => self.block_like(q),
                 s::MOVE => self.closure(q + 1, ns),
                 s::STATIC => self.closure(q + 1 + self.is(q + 1, s::MOVE) as u32, ns),
                 s::YIELD => {
-                    if begins_expr(self.t(q + 1)) && !(ns && self.t(q + 1) & 63 == k::LC) {
+                    if begins_expr(self.t(q + 1)) && !(ns && self.t(q + 1).kind() == k::LC) {
                         self.expr(q + 1, ns)
                     } else {
                         q + 1
@@ -1296,7 +1298,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                     }
                 }
                 // `do yeet x`: only macros ever see it.
-                s::DO if self.t(q + 1) & 63 == k::IDENT && self.g.name(self.t(q + 1) >> 6) == "yeet" => {
+                s::DO if self.t(q + 1).kind() == k::IDENT && self.g.name(self.t(q + 1).payload()) == "yeet" => {
                     if begins_expr(self.t(q + 2)) {
                         self.expr(q + 2, ns)
                     } else {
@@ -1305,16 +1307,16 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 }
                 s::RETURN | s::BREAK => {
                     q += 1;
-                    if t == kw(s::BREAK) && self.t(q) & 63 == k::LIFE && self.t(q + 1) != k::COLON {
+                    if t == kw(s::BREAK) && self.t(q).kind() == k::LIFE && self.t(q + 1) != k::COLON {
                         q += 1;
                     }
-                    if begins_expr(self.t(q)) && !(ns && t == kw(s::BREAK) && self.t(q) & 63 == k::LC) {
+                    if begins_expr(self.t(q)) && !(ns && t == kw(s::BREAK) && self.t(q).kind() == k::LC) {
                         self.expr(q, false)
                     } else {
                         q
                     }
                 }
-                s::CONTINUE => q + 1 + (self.t(q + 1) & 63 == k::LIFE) as u32,
+                s::CONTINUE => q + 1 + (self.t(q + 1).kind() == k::LIFE) as u32,
                 s::LET => {
                     let chain = std::mem::take(&mut self.lets);
                     q = self.pat(q + 1, true);
@@ -1337,7 +1339,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if DEEP && r != q && matches!(self.t(from), k::LT | k::SHL) {
             fail(from, "macros cannot use qualified paths");
         }
-        if r == q && !ns && self.t(q) & 63 == k::LC {
+        if r == q && !ns && self.t(q).kind() == k::LC {
             self.within(q, In::Fields)
         } else {
             r
@@ -1393,23 +1395,23 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         }
         loop {
             let t = self.t(q);
-            if t & 63 == k::NTO && matches!(self.nt(q), fr::PATH | fr::TY) {
+            if t.kind() == k::NTO && matches!(self.nt(q), fr::PATH | fr::TY) {
                 return self.group(q);
             }
-            if !matches!(t & 63, k::IDENT | k::MACID) && !path_kw(t) {
+            if !matches!(t.kind(), k::IDENT | k::MACID) && !path_kw(t) {
                 fail(q, "expected identifier");
             }
             q += 1;
             if ty && matches!(self.t(q), k::LT | k::SHL) {
                 q = self.args(q);
-            } else if ty && self.t(q) & 63 == k::LP {
+            } else if ty && self.t(q).kind() == k::LP {
                 q = self.within(q, In::FnTypes);
                 if self.t(q) == k::ARROW {
                     q = self.ty(q + 1, false);
                 }
             } else if self.t(q) == k::PATH && matches!(self.t(q + 1), k::LT | k::SHL) {
                 q = self.args(q + 1);
-            } else if self.t(q) == k::PATH && self.t(q + 1) & 63 == k::LP {
+            } else if self.t(q) == k::PATH && self.t(q + 1).kind() == k::LP {
                 q = self.within(q + 1, In::FnTypes);
                 if self.t(q) == k::ARROW {
                     q = self.ty(q + 1, false);
@@ -1462,7 +1464,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         q = self.lt(q);
         while !matches!(self.t(q), k::GT | k::SHR | k::GE | k::SHREQ) {
             let t = self.t(q);
-            q = match t & 63 {
+            q = match t.kind() {
                 k::LIFE => {
                     self.life(q);
                     q + 1
@@ -1497,7 +1499,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     }
     fn bounds(&mut self, mut q: u32) -> u32 {
         loop {
-            if DEEP && self.t(q) & 63 != k::LIFE {
+            if DEEP && self.t(q).kind() != k::LIFE {
                 q = self.deep_bound(q);
                 if self.t(q) != k::PLUS {
                     return q;
@@ -1511,7 +1513,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             if self.t(q) == odd::QUEST {
                 q += 1;
             }
-            q = match self.t(q) & 63 {
+            q = match self.t(q).kind() {
                 k::LIFE => {
                     self.life(q);
                     q + 1
@@ -1534,8 +1536,8 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     /// May a bound start here?
     fn bound(&self, q: u32) -> bool {
         let t = self.t(q);
-        matches!(t & 63, k::LIFE | k::LP | k::IDENT | k::MACID | k::PATH | k::LT | k::SHL)
-            || t & 63 == k::NTO && !matches!(self.nt(q), fr::TY | fr::EXPR)
+        matches!(t.kind(), k::LIFE | k::LP | k::IDENT | k::MACID | k::PATH | k::LT | k::SHL)
+            || t.kind() == k::NTO && !matches!(self.nt(q), fr::TY | fr::EXPR)
             || t == odd::QUEST
             || path_kw(t)
             || t == kw(s::FOR)
@@ -1555,14 +1557,14 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let t = self.t(q);
         if DEEP {
             self.strange_type(q);
-            if t & 63 == k::LIFE {
+            if t.kind() == k::LIFE {
                 return self.bounds(q);
             }
         }
-        match t & 63 {
+        match t.kind() {
             k::AND | k::ANDAND => {
                 q += 1;
-                if self.t(q) & 63 == k::LIFE {
+                if self.t(q).kind() == k::LIFE {
                     self.life(q);
                     q += 1;
                 }
@@ -1586,7 +1588,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 // Modifiers of bounds are a part of the type, though they are not stable.
                 let m = self.t(q + 1);
                 if !DEEP
-                    && (m == kw(s::ASYNC) || m == kw(s::CONST) || m & 63 == k::LB && self.t(q + 2) == kw(s::CONST))
+                    && (m == kw(s::ASYNC) || m == kw(s::CONST) || m.kind() == k::LB && self.t(q + 2) == kw(s::CONST))
                     && self.g.edition_of(q) != "2015"
                     && !self.g.feature(if m == kw(s::ASYNC) {
                         "async_trait_bounds"
@@ -1604,8 +1606,8 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 }
                 let at = q
                     + 1
-                    + if m & 63 == k::LB && self.t(q + 2) == kw(s::CONST) {
-                        (m >> 6) + 1
+                    + if m.kind() == k::LB && self.t(q + 2) == kw(s::CONST) {
+                        m.payload() + 1
                     } else {
                         matches!(m, x if x == kw(s::ASYNC) || x == kw(s::CONST)) as u32
                     };
@@ -1616,21 +1618,21 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 }
             }
             k::ODD if t == odd::QUEST => self.bounds(q),
-            k::KW if matches!(t >> 6, s::FN | s::UNSAFE | s::EXTERN | s::FOR) => {
+            k::KW if matches!(t.payload(), s::FN | s::UNSAFE | s::EXTERN | s::FOR) => {
                 q = self.binder(q);
                 if self.is(q, s::UNSAFE) {
                     q += 1;
                 }
                 if self.is(q, s::EXTERN) {
                     q += 1;
-                    if self.t(q) & 63 == k::STR {
+                    if self.t(q).kind() == k::STR {
                         q += 1;
                     }
                 }
                 if !self.is(q, s::FN) {
                     return self.bounds(q);
                 }
-                if self.t(q + 1) & 63 != k::LP {
+                if self.t(q + 1).kind() != k::LP {
                     fail(q + 1, "expected `(`");
                 }
                 q = self.within(q + 1, In::FnTypes);
@@ -1666,7 +1668,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             }
             q += 1;
             if DEEP
-                && (matches!(self.t(q) & 63, k::FATARROW | k::EQ | k::COLON | k::COMMA | k::SEMI)
+                && (matches!(self.t(q).kind(), k::FATARROW | k::EQ | k::COLON | k::COMMA | k::SEMI)
                     || closes(self.t(q))
                     || self.is(q, s::IF))
             {
@@ -1680,7 +1682,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if DEEP {
             self.strange_pattern(q);
         }
-        match t & 63 {
+        match t.kind() {
             k::KW if t == kw(s::UNDERSCORE) => {
                 if DEEP && self.t(q + 1) == k::AT {
                     fail(from, "pattern on wrong side of `@`");
@@ -1704,7 +1706,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 if t == kw(s::REF) && self.is(q, s::MUT) {
                     q += 1;
                 }
-                if self.t(q) & 63 != k::IDENT && !self.is(q, s::SELF) {
+                if self.t(q).kind() != k::IDENT && !self.is(q, s::SELF) {
                     fail(q, "expected identifier");
                 }
                 return if self.t(q + 1) == k::AT {
@@ -1721,14 +1723,14 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             k::NTO if matches!(self.nt(q), fr::PAT | fr::PATP) => return self.group(q),
             _ => q = self.range_end(q),
         }
-        if matches!(self.t(q) & 63, k::LP | k::LC)
+        if matches!(self.t(q).kind(), k::LP | k::LC)
             && !literal(self.g.tok(q - 1))
-            && (self.g.tok(q - 1) & 63 != k::NTC && !closes(self.g.tok(q - 1))
-                || self.t(from) & 63 == k::NTO && self.nt(from) == fr::PATH)
+            && (self.g.tok(q - 1).kind() != k::NTC && !closes(self.g.tok(q - 1))
+                || self.t(from).kind() == k::NTO && self.nt(from) == fr::PATH)
         {
             return self.within(
                 q,
-                if self.t(q) & 63 == k::LP {
+                if self.t(q).kind() == k::LP {
                     In::Pats
                 } else {
                     In::FieldPats
@@ -1745,17 +1747,19 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     }
     fn bound_starts(&self, q: u32) -> bool {
         let t = self.t(q);
-        literal(t) || path_kw(t) || matches!(t & 63, k::MINUS | k::IDENT | k::MACID | k::PATH | k::LT | k::SHL | k::NTO)
+        literal(t)
+            || path_kw(t)
+            || matches!(t.kind(), k::MINUS | k::IDENT | k::MACID | k::PATH | k::LT | k::SHL | k::NTO)
     }
     fn range_end(&mut self, q: u32) -> u32 {
         let t = self.t(q);
         if literal(t) {
             return q + 1;
         }
-        match t & 63 {
-            k::MINUS if literal(self.t(q + 1)) || self.t(q + 1) & 63 == k::NTO => self.range_end(q + 1),
+        match t.kind() {
+            k::MINUS if literal(self.t(q + 1)) || self.t(q + 1).kind() == k::NTO => self.range_end(q + 1),
             k::NTO if matches!(self.nt(q), fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::PATH) => self.group(q),
-            k::IDENT | k::MACID | k::PATH | k::LT | k::SHL | k::KW if t & 63 != k::KW || path_kw(t) => {
+            k::IDENT | k::MACID | k::PATH | k::LT | k::SHL | k::KW if t.kind() != k::KW || path_kw(t) => {
                 let q = self.path(q, false);
                 self.call(q)
             }
@@ -1765,25 +1769,25 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         }
     }
     fn attrs(&self, mut q: u32) -> u32 {
-        while self.t(q) == k::HASH && self.t(q + 1) & 63 == k::LB {
+        while self.t(q) == k::HASH && self.t(q + 1).kind() == k::LB {
             if DEEP {
                 self.attribute(q + 1);
             }
             q = self.group(q + 1);
         }
-        if DEEP && self.t(q) == k::HASH && self.t(q + 1) & 63 != k::BANG {
+        if DEEP && self.t(q) == k::HASH && self.t(q + 1).kind() != k::BANG {
             fail(q + 1, "expected `[`");
         }
         q
     }
     fn vis(&self, q: u32) -> u32 {
-        if self.t(q) & 63 == k::NTO && self.nt(q) == fr::VIS {
+        if self.t(q).kind() == k::NTO && self.nt(q) == fr::VIS {
             return self.group(q);
         }
         if !self.is(q, s::PUB) {
             return q;
         }
-        if self.t(q + 1) & 63 == k::LP
+        if self.t(q + 1).kind() == k::LP
             && (self.is(q + 2, s::IN)
                 || (self.is(q + 2, s::CRATE)
                     || dollar(self.t(q + 2))
@@ -1798,38 +1802,38 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     }
     /// The end of the item at `q`, or `None` if there is none.
     fn item(&mut self, q: u32) -> Option<u32> {
-        if self.t(q) & 63 == k::NTO && self.nt(q) == fr::ITEM {
+        if self.t(q).kind() == k::NTO && self.nt(q) == fr::ITEM {
             return Some(self.group(q));
         }
         let mut q = self.attrs(q);
-        if self.t(q) & 63 == k::NTO && self.nt(q) == fr::ITEM {
+        if self.t(q).kind() == k::NTO && self.nt(q) == fr::ITEM {
             return Some(self.group(q));
         }
         q = self.vis(q);
         let t = self.t(q);
         let u = self.t(q + 1);
-        match t & 63 {
-            k::MACID | k::IDENT | k::KW if (t & 63 != k::KW || path_kw(t)) && !(t == UNI && u & 63 == k::IDENT) => {
-                if t & 63 != k::MACID && u != k::PATH {
+        match t.kind() {
+            k::MACID | k::IDENT | k::KW if (t.kind() != k::KW || path_kw(t)) && !(t == UNI && u.kind() == k::IDENT) => {
+                if t.kind() != k::MACID && u != k::PATH {
                     return None;
                 }
                 q = self.path(q, false);
-                if self.g.tok(q - 1) & 63 != k::MACID {
+                if self.g.tok(q - 1).kind() != k::MACID {
                     return None;
                 }
                 q += 1;
-                if self.t(q) & 63 == k::IDENT {
+                if self.t(q).kind() == k::IDENT {
                     q += 1;
                 }
                 if !opens(self.t(q)) {
                     fail(q, "expected one of `(`, `[`, or `{`");
                 }
-                let b = self.t(q) & 63 == k::LC;
+                let b = self.t(q).kind() == k::LC;
                 q = self.group(q);
                 Some(if b { q } else { self.want(q, k::SEMI, "`;`") })
             }
             k::KW | k::IDENT => {
-                match t >> 6 {
+                match t.payload() {
                     s::STATIC if u == k::OR || u == k::OROR || u == kw(s::MOVE) => return None,
                     s::UNION
                     | s::FN
@@ -1842,22 +1846,22 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                     | s::TRAIT
                     | s::IMPL
                     | s::EXTERN => {}
-                    s::MACRO if u & 63 == k::IDENT => {}
-                    s::UNSAFE if u & 63 != k::LC => {}
+                    s::MACRO if u.kind() == k::IDENT => {}
+                    s::UNSAFE if u.kind() != k::LC => {}
                     s::ASYNC if u == kw(s::FN) || u == kw(s::UNSAFE) || u == GENI && self.g.gen_at(q + 1) => {}
-                    s::GEN if self.g.gen_at(q) && u & 63 == k::KW => {}
-                    s::CONST if u & 63 != k::LC => {}
+                    s::GEN if self.g.gen_at(q) && u.kind() == k::KW => {}
+                    s::CONST if u.kind() != k::LC => {}
                     _ => return None,
                 }
                 // Braces after a `<` are arguments.
                 let mut d = 0;
                 // A const, static, type, use or struct ends with `;`, the others (and structs too) with a block.
-                let semi = matches!(t >> 6, s::USE | s::STATIC | s::TYPE)
+                let semi = matches!(t.payload(), s::USE | s::STATIC | s::TYPE)
                     || t == kw(s::CONST)
                         && !matches!(u, x if x == kw(s::FN) || x == kw(s::UNSAFE) || x == kw(s::EXTERN)
                             || x == kw(s::TRAIT) || x == kw(s::IMPL) || x == tok(k::IDENT, s::AUTO));
                 loop {
-                    match self.t(q) & 63 {
+                    match self.t(q).kind() {
                         k::SEMI => return Some(q + 1),
                         k::LC if !semi && d <= 0 => return Some(self.group(q)),
                         k::NTO if !semi && d <= 0 && self.nt(q) == fr::BLOCK => return Some(self.group(q)),
@@ -1896,7 +1900,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     }
     /// Without the `;` that follows, unless the statement is an item.
     fn stmt(&mut self, q: u32) -> u32 {
-        if self.t(q) & 63 == k::NTO && self.nt(q) == fr::STMT {
+        if self.t(q).kind() == k::NTO && self.nt(q) == fr::STMT {
             return self.group(q);
         }
         if self.t(q) == k::SEMI {
@@ -1917,15 +1921,15 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             }
             return q;
         }
-        if !matches!(self.t(q) & 63, k::IDENT | k::MACID) && !path_kw(self.t(q))
-            || self.t(q) == UNI && self.t(q + 1) & 63 == k::IDENT
+        if !matches!(self.t(q).kind(), k::IDENT | k::MACID) && !path_kw(self.t(q))
+            || self.t(q) == UNI && self.t(q + 1).kind() == k::IDENT
             || self.g.tok(q) == tok(k::MACID, s::MACRO_RULES)
         {
             if let Some(q) = self.item(q) {
                 return q;
             }
         }
-        if self.g.tok(q) & 63 == k::MACID && self.t(q + 1) == k::BANG && self.t(q + 2) & 63 == k::LC {
+        if self.g.tok(q).kind() == k::MACID && self.t(q + 1) == k::BANG && self.t(q + 2).kind() == k::LC {
             let e = self.group(q + 2);
             if self.t(e) != k::DOT && self.t(e) != odd::QUEST {
                 return e;
@@ -1940,10 +1944,10 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         self.expr(q, false)
     }
     fn meta(&mut self, q: u32) -> u32 {
-        if self.t(q) & 63 == k::NTO && self.nt(q) == fr::META {
+        if self.t(q).kind() == k::NTO && self.nt(q) == fr::META {
             return self.group(q);
         }
-        if self.is(q, s::UNSAFE) && self.t(q + 1) & 63 == k::LP {
+        if self.is(q, s::UNSAFE) && self.t(q + 1).kind() == k::LP {
             return self.group(q + 1);
         }
         let a = q;
@@ -1951,7 +1955,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if (a..q).any(|q| matches!(self.g.tok(q), k::LT | k::SHL)) {
             fail(a, "unexpected generic arguments in path");
         }
-        match self.t(q) & 63 {
+        match self.t(q).kind() {
             k::LP | k::LB | k::LC => self.group(q),
             k::EQ => self.expr(q + 1, false),
             _ => q,
@@ -1961,20 +1965,20 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     /// mismatch.
     fn starts(&self, kind: u32, q: u32) -> bool {
         let t = self.t(q);
-        if t & 63 == k::NTO {
+        if t.kind() == k::NTO {
             return self.fits(kind, q) != b'n';
         }
         match kind {
-            fr::BLOCK => t & 63 == k::LC,
+            fr::BLOCK => t.kind() == k::LC,
             fr::EXPR => (begins_expr(t) || t == kw(s::UNDERSCORE)) && t != kw(s::LET),
             fr::EXPR21 => begins_expr(t) && t != kw(s::LET) && t != kw(s::CONST),
-            fr::IDENT => matches!(t & 63, k::IDENT | k::MACID) || t & 63 == k::KW && t != kw(s::UNDERSCORE),
-            fr::LIFETIME => t & 63 == k::LIFE,
+            fr::IDENT => matches!(t.kind(), k::IDENT | k::MACID) || t.kind() == k::KW && t != kw(s::UNDERSCORE),
+            fr::LIFETIME => t.kind() == k::LIFE,
             fr::LITERAL => literal(t) || t == k::MINUS,
             fr::PAT | fr::PATP => {
                 literal(t)
                     || matches!(
-                        t & 63,
+                        t.kind(),
                         k::IDENT
                             | k::MACID
                             | k::KW
@@ -1991,9 +1995,9 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                     )
                     || t == k::OR && kind == fr::PAT
             }
-            fr::PATH | fr::META => matches!(t & 63, k::IDENT | k::MACID | k::KW | k::PATH),
+            fr::PATH | fr::META => matches!(t.kind(), k::IDENT | k::MACID | k::KW | k::PATH),
             fr::TY => begins_type(t),
-            fr::VIS => matches!(t & 63, k::COMMA | k::KW) || begins_type(t),
+            fr::VIS => matches!(t.kind(), k::COMMA | k::KW) || begins_type(t),
             _ => t != k::EOF && !closes(t),
         }
     }
@@ -2003,7 +2007,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if r != b'?' {
             return r;
         }
-        let (a, e) = (self.g.tok(q + 1), q + (self.g.tok(q) >> 6));
+        let (a, e) = (self.g.tok(q + 1), q + self.g.tok(q).payload());
         if kind == fr::LITERAL {
             return if literal(a) && q + 2 == e || a == k::MINUS && literal(self.g.tok(q + 2)) && q + 3 == e {
                 b'y'
@@ -2011,7 +2015,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 b'n'
             };
         }
-        if (matches!(a & 63, k::IDENT | k::PATH) || path_kw(a))
+        if (matches!(a.kind(), k::IDENT | k::PATH) || path_kw(a))
             && (kind == fr::PATH || !(q + 1..e).any(|q| matches!(self.g.tok(q), k::LT | k::SHL)))
         {
             b'y'
@@ -2022,7 +2026,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     /// The end of the fragment at `q`, for which `starts` holds.
     fn frag(&mut self, kind: u32, q: u32) -> u32 {
         let t = self.t(q);
-        if t & 63 == k::NTO && self.fits(kind, q) == b'e' {
+        if t.kind() == k::NTO && self.fits(kind, q) == b'e' {
             fail(q, format!("expected {}, found a matched fragment", self.g.frag_name(kind)));
         }
         match kind {
@@ -2034,9 +2038,9 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 }
             }
             fr::EXPR | fr::EXPR21 => {
-                if (k::IDENT..=k::BSTR).contains(&(t & 63))
-                    && t & 63 != k::KW
-                    && matches!(self.t(q + 1) & 63, k::COMMA | k::SEMI | k::RP | k::RB | k::RC | k::FATARROW)
+                if (k::IDENT..=k::BSTR).contains(&t.kind())
+                    && t.kind() != k::KW
+                    && matches!(self.t(q + 1).kind(), k::COMMA | k::SEMI | k::RP | k::RB | k::RC | k::FATARROW)
                 {
                     q + 1
                 } else {
@@ -2046,7 +2050,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             fr::IDENT | fr::LIFETIME => q + 1,
             fr::BLOCK => self.group(q),
             fr::LITERAL => {
-                if t & 63 == k::NTO {
+                if t.kind() == k::NTO {
                     return self.group(q);
                 }
                 let q = q + (t == k::MINUS) as u32;
@@ -2060,7 +2064,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             fr::PATH => self.path(q, true),
             fr::META => self.meta(q),
             fr::STMT => {
-                if t & 63 == k::NTO && self.nt(q) == fr::ITEM {
+                if t.kind() == k::NTO && self.nt(q) == fr::ITEM {
                     self.group(q)
                 } else {
                     self.stmt(q)
@@ -2086,7 +2090,7 @@ impl G {
     /// Is the expression `q..e`, a fragment, one that needs no `;` as a statement: a block, an `if` and so on?
     #[cold]
     pub fn is_block(&self, mut q: u32, mut e: u32) -> bool {
-        while self.tok(q) & 63 == k::NTO && q + (self.tok(q) >> 6) + 1 == e {
+        while self.tok(q).kind() == k::NTO && q + self.tok(q).payload() + 1 == e {
             (q, e) = (q + 1, e - 1);
         }
         let mut x = skim(self);
@@ -2101,8 +2105,9 @@ impl G {
     pub fn skip_stmt(&self, q: u32, end: u32) -> u32 {
         // `union U {..}` and the like.
         if self.tok(q) == kw(s::PUB)
-            || self.tok(q) & 63 == k::IDENT
-                && (self.tok(q + 1) & 63 == k::IDENT || self.tok(q + 1) & 63 == k::KW && self.tok(q + 1) != kw(s::AS))
+            || self.tok(q).kind() == k::IDENT
+                && (self.tok(q + 1).kind() == k::IDENT
+                    || self.tok(q + 1).kind() == k::KW && self.tok(q + 1) != kw(s::AS))
                 && !(self.tok(q) == GENI && self.gen_at(q) && !self.gen_fn(q))
         {
             return self.skip_item(q);
@@ -2114,7 +2119,8 @@ impl G {
         if self.tok(e) == k::SEMI && self.tok(e - 1) != k::SEMI {
             return e + 1;
         }
-        if !matches!(self.tok((q..e).rev().find(|x| self.tok(*x) & 63 != k::NTC).unwrap_or(q)) & 63, k::RC | k::SEMI) {
+        if !matches!(self.tok((q..e).rev().find(|x| self.tok(*x).kind() != k::NTC).unwrap_or(q)) & 63, k::RC | k::SEMI)
+        {
             fail(e, "expected `;` or `}`");
         }
         e
@@ -2161,7 +2167,7 @@ impl G {
                     }
                 }
                 odd::QUEST => q += 1,
-                t if matches!(t & 63, k::LP | k::LB) => q = self.behind_tree(q),
+                t if matches!(t.kind(), k::LP | k::LB) => q = self.behind_tree(q),
                 _ => return q,
             }
         }
@@ -2175,7 +2181,7 @@ impl G {
     }
     /// The next token, or the one behind the brackets that open at `q`.
     pub fn behind_tree(&self, q: u32) -> u32 {
-        q + if opens(self.tok(q)) { self.tok(q) >> 6 } else { 0 } + 1
+        q + if opens(self.tok(q)) { self.tok(q).payload() } else { 0 } + 1
     }
     /// The same for a pattern that may have alternatives.
     pub fn skip_alts(&self, q: u32) -> u32 {
@@ -2231,7 +2237,7 @@ impl Def_<'_> {
     fn rep(&self, q: u32) -> (u32, u32, u32) {
         let g = self.g;
         let op = |t| matches!(t, k::STAR | k::PLUS | odd::QUEST);
-        let a = q + 1 + (g.tok(q + 1) >> 6) + 1;
+        let a = q + 1 + g.tok(q + 1).payload() + 1;
         if op(g.tok(a)) {
             return (a + 1, 0, g.tok(a));
         }
@@ -2251,9 +2257,9 @@ impl Def_<'_> {
             if t == k::HASH {
                 let b = q + 1 + (g.tok(q + 1) == k::BANG) as u32;
                 if b + 3 < end
-                    && g.tok(b) & 63 == k::LB
-                    && g.tok(b + 3) & 63 == k::STR
-                    && g.lit(g.tok(b + 3) >> 6)[0] == b'/'
+                    && g.tok(b).kind() == k::LB
+                    && g.tok(b + 3).kind() == k::STR
+                    && g.lit(g.tok(b + 3).payload())[0] == b'/'
                 {
                     if let Some(Op::Frag(
                         fr::EXPR | fr::EXPR21 | fr::STMT | fr::PAT | fr::PATP | fr::PATH | fr::TY | fr::VIS,
@@ -2266,14 +2272,14 @@ impl Def_<'_> {
                     continue;
                 }
             }
-            if t == odd::DOLLAR && g.tok(q + 1) & 63 == k::LP {
+            if t == odd::DOLLAR && g.tok(q + 1).kind() == k::LP {
                 let (after, sep, op) = self.rep(q);
                 let id = self.arm.reps.len() as u32;
                 self.arm.reps.push(Rep { depth: reps.len() as u32, vars: vec![] });
                 let at = self.arm.ops.len();
                 self.arm.ops.push(Op::End);
                 reps.push(id);
-                self.matcher(q + 2, q + 1 + (g.tok(q + 1) >> 6), reps);
+                self.matcher(q + 2, q + 1 + g.tok(q + 1).payload(), reps);
                 reps.pop();
                 let first = at as u32 + 1;
                 if sep == 0 && self.nullable(at + 1) {
@@ -2289,7 +2295,7 @@ impl Def_<'_> {
                 q = after;
             } else if t == odd::DOLLAR && q + 1 < end {
                 let n = norm(g.tok(q + 1));
-                if !matches!(n & 63, k::IDENT | k::KW) || q + 1 >= end {
+                if !matches!(n.kind(), k::IDENT | k::KW) || q + 1 >= end {
                     fail(q + 1, "expected identifier or `(` after `$`");
                 }
                 if n == kw(s::CRATE) {
@@ -2298,16 +2304,16 @@ impl Def_<'_> {
                     continue;
                 }
                 let f = norm(g.tok(q + 3));
-                if q + 3 >= end || g.tok(q + 2) != k::COLON || !matches!(f & 63, k::IDENT | k::KW) {
+                if q + 3 >= end || g.tok(q + 2) != k::COLON || !matches!(f.kind(), k::IDENT | k::KW) {
                     fail(q, "missing fragment specifier");
                 }
-                if (f >> 6).wrapping_sub(s::FR_BLOCK) > fr::VIS || f & 63 != k::IDENT {
-                    fail(q + 3, format!("invalid fragment specifier `{}`", g.name(f >> 6)));
+                if f.payload().wrapping_sub(s::FR_BLOCK) > fr::VIS || f.kind() != k::IDENT {
+                    fail(q + 3, format!("invalid fragment specifier `{}`", g.name(f.payload())));
                 }
-                if self.arm.vars.iter().any(|v| v.sym == n >> 6 && v.ctx == g.ctx(q + 1)) {
+                if self.arm.vars.iter().any(|v| v.sym == n.payload() && v.ctx == g.ctx(q + 1)) {
                     fail(q + 1, "duplicate matcher binding");
                 }
-                let mut kind = (f >> 6) - s::FR_BLOCK;
+                let mut kind = f.payload() - s::FR_BLOCK;
                 // Until 2021 a `pat` had no `|` outside of brackets.
                 if kind == fr::PAT
                     && !(crate::load::X0 - PTOKS as u32..crate::load::X0).contains(&q)
@@ -2324,7 +2330,7 @@ impl Def_<'_> {
                 }
                 let v = self.arm.vars.len() as u32;
                 self.arm.vars.push(MVar {
-                    sym: n >> 6,
+                    sym: n.payload(),
                     ctx: g.ctx(q + 1),
                     kind,
                     depth: reps.len() as u32,
@@ -2336,10 +2342,10 @@ impl Def_<'_> {
                 }
                 self.arm.ops.push(Op::Frag(kind, v));
                 q += 4;
-            } else if matches!(t & 63, k::LP | k::LB | k::LC) {
-                self.arm.ops.push(Op::Open(t & 63));
-                self.matcher(q + 1, q + (t >> 6), reps);
-                q += t >> 6;
+            } else if matches!(t.kind(), k::LP | k::LB | k::LC) {
+                self.arm.ops.push(Op::Open(t.kind()));
+                self.matcher(q + 1, q + t.payload(), reps);
+                q += t.payload();
                 self.arm.ops.push(Op::Tok(g.tok(q)));
                 q += 1;
             } else if t == odd::SUFFIX {
@@ -2347,10 +2353,10 @@ impl Def_<'_> {
             } else {
                 self.arm
                     .ops
-                    .push(if norm(t) & 63 == k::IDENT && g.syms.raws.load(Relaxed) != 0 {
+                    .push(if norm(t).kind() == k::IDENT && g.syms.raws.load(Relaxed) != 0 {
                         Op::Name(norm(t), q)
                     } else {
-                        Op::Tok(if t & 63 == k::NTO { u32::MAX } else { norm(t) })
+                        Op::Tok(if t.kind() == k::NTO { u32::MAX } else { norm(t) })
                     });
                 q += 1;
             }
@@ -2456,7 +2462,7 @@ impl Def_<'_> {
                         matches!(f, fr::IDENT | fr::TY | fr::PATH)
                             || f == NONE
                                 && (t == k::COMMA
-                                    || matches!(t & 63, k::IDENT | k::KW) && t != kw(s::PRIV)
+                                    || matches!(t.kind(), k::IDENT | k::KW) && t != kw(s::PRIV)
                                     || begins_type(t))
                     }
                 };
@@ -2481,7 +2487,7 @@ impl Def_<'_> {
         is_sure: bool,
     ) -> CompileError {
         let g = self.g;
-        let close = open + (g.tok(open) >> 6);
+        let close = open + g.tok(open).payload();
         let n = g.frag_name(kind);
         let of_name = |name: u32| {
             (open + 1..close)
@@ -2530,20 +2536,20 @@ impl Def_<'_> {
     /// The variable whose name is at `q`. Names from two expansions are two variables, as with `let`.
     fn var(&self, q: u32) -> Option<u32> {
         let t = norm(self.g.tok(q));
-        if !matches!(t & 63, k::IDENT | k::KW) {
+        if !matches!(t.kind(), k::IDENT | k::KW) {
             return None;
         }
         let vars = &self.arm.vars;
-        let first = vars.iter().position(|v| v.sym == t >> 6)?;
-        if vars[first + 1..].iter().all(|v| v.sym != t >> 6) {
+        let first = vars.iter().position(|v| v.sym == t.payload())?;
+        if vars[first + 1..].iter().all(|v| v.sym != t.payload()) {
             return Some(first as u32);
         }
         let ctx = self.g.ctx(q);
-        vars.iter().position(|v| v.sym == t >> 6 && v.ctx == ctx).map(|x| x as u32)
+        vars.iter().position(|v| v.sym == t.payload() && v.ctx == ctx).map(|x| x as u32)
     }
     /// Is there anything but tokens to copy in `q..end`?
     fn plain(&self, q: u32, end: u32) -> bool {
-        (q..end).all(|q| self.g.tok(q) != odd::DOLLAR && self.g.tok(q) & 63 != k::NTO)
+        (q..end).all(|q| self.g.tok(q) != odd::DOLLAR && self.g.tok(q).kind() != k::NTO)
     }
     fn body(&mut self, mut q: u32, end: u32, inarg: bool, used: &mut Vec<u32>) {
         let g = self.g;
@@ -2558,16 +2564,16 @@ impl Def_<'_> {
         }
         while q < end {
             let t = g.tok(q);
-            match t & 63 {
+            match t.kind() {
                 k::ODD if t == odd::DOLLAR => {
                     let n = g.tok(q + 1);
-                    if n & 63 == k::LP && q + 1 < end {
+                    if n.kind() == k::LP && q + 1 < end {
                         flush!();
                         let (after, sep, _) = self.rep(q);
                         let at = self.arm.out.len();
                         self.arm.out.push(Out::Crate(0));
                         let mut l = vec![];
-                        self.body(q + 2, q + 1 + (n >> 6), inarg, &mut l);
+                        self.body(q + 2, q + 1 + n.payload(), inarg, &mut l);
                         l.sort_unstable();
                         l.dedup();
                         l.retain(|v| self.arm.vars[*v as usize].depth != 0);
@@ -2598,15 +2604,15 @@ impl Def_<'_> {
                         g.needs(q, METAVAR);
                         run = q + 1;
                         q += 2;
-                    } else if n & 63 == k::LC && q + 1 < end {
+                    } else if n.kind() == k::LC && q + 1 < end {
                         flush!();
-                        self.metavar(q + 2, q + 1 + (n >> 6), used);
-                        q += (n >> 6) + 2;
+                        self.metavar(q + 2, q + 1 + n.payload(), used);
+                        q += n.payload() + 2;
                         run = q;
-                    } else if q + 1 < end && !matches!(n & 63, k::IDENT | k::MACID | k::KW | k::NTO) && g.own(q) {
+                    } else if q + 1 < end && !matches!(n.kind(), k::IDENT | k::MACID | k::KW | k::NTO) && g.own(q) {
                         fail(
                             q + 1,
-                            if n & 63 == k::LB {
+                            if n.kind() == k::LB {
                                 "expected `(` or `{`, found `[`"
                             } else {
                                 "expected an identifier behind `$`"
@@ -2618,28 +2624,28 @@ impl Def_<'_> {
                 }
                 k::NTO => {
                     flush!();
-                    q += (t >> 6) + 1;
-                    self.arm.out.push(Out::Nt(q - (t >> 6) - 1, q));
+                    q += t.payload() + 1;
+                    self.arm.out.push(Out::Nt(q - t.payload() - 1, q));
                     run = q;
                 }
                 k::LP | k::LB | k::LC => {
-                    let e = q + (t >> 6);
+                    let e = q + t.payload();
                     if self.plain(q + 1, e) {
                         q = e + 1;
                         continue;
                     }
                     flush!();
                     // The arguments of a macro, or the rules of one being defined.
-                    let name = |t: u32| matches!(t & 63, k::MACID | k::IDENT) || t & 63 == k::KW;
+                    let name = |t: u32| matches!(t.kind(), k::MACID | k::IDENT) || t.kind() == k::KW;
                     let mac = q >= q0 + 2 && g.tok(q - 1) == k::BANG && name(g.tok(q - 2))
                         || q >= q0 + 3
                             && name(g.tok(q - 1))
                             && g.tok(q - 2) == k::BANG
                             && g.tok(q - 3) == tok(k::MACID, s::MACRO_RULES);
                     let at = self.arm.out.len();
-                    self.arm.out.push(Out::Open(t & 63, 0));
+                    self.arm.out.push(Out::Open(t.kind(), 0));
                     self.body(q + 1, e, inarg || mac, used);
-                    self.arm.out[at] = Out::Open(t & 63, self.arm.out.len() as u32);
+                    self.arm.out[at] = Out::Open(t.kind(), self.arm.out.len() as u32);
                     self.arm.out.push(Out::Close(g.tok(e)));
                     q = e + 1;
                     run = q;
@@ -2653,14 +2659,14 @@ impl Def_<'_> {
     #[cold]
     fn metavar(&mut self, p: u32, end: u32, used: &mut Vec<u32>) {
         let g = self.g;
-        if g.tok(p) & 63 != k::IDENT || p == end {
+        if g.tok(p).kind() != k::IDENT || p == end {
             fail(p, "expected identifier");
         }
-        let what = g.name(g.tok(p) >> 6);
-        if g.tok(p + 1) & 63 != k::LP || p + 1 == end {
+        let what = g.name(g.tok(p).payload());
+        if g.tok(p + 1).kind() != k::LP || p + 1 == end {
             fail(p, "expected `(`");
         }
-        let (mut q, e) = (p + 2, p + 1 + (g.tok(p + 1) >> 6));
+        let (mut q, e) = (p + 2, p + 1 + g.tok(p + 1).payload());
         if e + 1 != end {
             fail(e + 1, "unexpected trailing tokens");
         }
@@ -2670,14 +2676,14 @@ impl Def_<'_> {
                 return 0;
             }
             let t = g.tok(*q);
-            if t & 63 == k::INTBIG {
+            if t.kind() == k::INTBIG {
                 fail(*q, "only unsuffixes integer literals are supported in meta-variable expressions");
             }
-            if t & 63 != k::INT {
+            if t.kind() != k::INT {
                 fail(*q, "meta-variable expression depth must be a literal");
             }
             *q += 1;
-            t >> 6
+            t.payload()
         };
         let var = |q: &mut u32| {
             if *q == e || g.tok(*q) != odd::DOLLAR {
@@ -2717,7 +2723,9 @@ impl Def_<'_> {
                     let t = g.tok(q);
                     if q < e && t == odd::DOLLAR {
                         used.push(var(&mut q));
-                    } else if q < e && (matches!(norm(t) & 63, k::IDENT | k::KW) || t & 63 == k::STR) && !g.raw_name(q)
+                    } else if q < e
+                        && (matches!(norm(t).kind(), k::IDENT | k::KW) || t.kind() == k::STR)
+                        && !g.raw_name(q)
                     {
                         q += 1;
                     } else {
@@ -2903,7 +2911,7 @@ impl Def_<'_> {
                         t == kw(s::UNSAFE)
                             || t == k::COLON
                                 && if n > 1 {
-                                    self.g.tok(s + n - 2) & 63 == k::LIFE
+                                    self.g.tok(s + n - 2).kind() == k::LIFE
                                 } else {
                                     i > 1
                                         && matches!(self.arm.out[i - 2], Out::Var(l, _)
@@ -2939,7 +2947,7 @@ impl Def_<'_> {
     fn names_attribute(&self, i: usize) -> bool {
         let out = &self.arm.out;
         let ends = |i: usize, t: u32| matches!(out[i], Out::Run(s, n) if self.g.tok(s + n - 1) == t);
-        let opens = |i: usize, t: u32| matches!(out[i], Out::Open(k, _) if k == t & 63);
+        let opens = |i: usize, t: u32| matches!(out[i], Out::Open(k, _) if k == t.kind());
         let hash = |i: usize| ends(i, k::HASH) || ends(i, k::BANG);
         i > 1 && opens(i - 1, k::LB) && hash(i - 2)
             || i > 4
@@ -2963,21 +2971,21 @@ pub fn define(g: &G, name: u32, q: u32, at: u32, depth: u32) -> Macro {
     );
     // `macro name(..) { .. }` is a rule without brackets around it.
     let new = g.tok(q - 2) == kw(s::MACRO);
-    let one = new && g.tok(q) & 63 == k::LP;
+    let one = new && g.tok(q).kind() == k::LP;
     let (mut p, end) = if one {
-        (q, q + (g.tok(q) >> 6) + 1)
+        (q, q + g.tok(q).payload() + 1)
     } else {
-        (q + 1, q + (g.tok(q) >> 6))
+        (q + 1, q + g.tok(q).payload())
     };
     if p == end {
         fail(q, "macros must contain at least one rule");
     }
     while p < end {
         let mut d = Def_ { g, arm: Def_::new_arm(), uses: vec![], open: 0 };
-        if !matches!(g.tok(p) & 63, k::LP | k::LB | k::LC) {
+        if !matches!(g.tok(p).kind(), k::LP | k::LB | k::LC) {
             let kind = [("attr", "macro_attr", "attributes"), ("derive", "macro_derive", "derives")]
                 .into_iter()
-                .find(|x| g.tok(p) & 63 == k::IDENT && g.name(g.tok(p) >> 6) == x.0);
+                .find(|x| g.tok(p).kind() == k::IDENT && g.name(g.tok(p).payload()) == x.0);
             match kind {
                 None => fail(p, "expected macro matcher"),
                 Some(x) if g.feature(x.1) => {}
@@ -2986,12 +2994,12 @@ pub fn define(g: &G, name: u32, q: u32, at: u32, depth: u32) -> Macro {
             // No attribute finds such a rule, so its use is an error. `attr(..) {..} => {..}`
             p += 1;
             while p < end && g.tok(p) != k::SEMI {
-                p += if opens(g.tok(p)) { g.tok(p) >> 6 } else { 0 } + 1;
+                p += if opens(g.tok(p)) { g.tok(p).payload() } else { 0 } + 1;
             }
             p += 1;
             continue;
         }
-        let e = p + (g.tok(p) >> 6);
+        let e = p + g.tok(p).payload();
         d.matcher(p + 1, e, &mut vec![]);
         d.arm.ops.push(Op::End);
         d.check_follow(p);
@@ -2999,10 +3007,10 @@ pub fn define(g: &G, name: u32, q: u32, at: u32, depth: u32) -> Macro {
             fail(e + 1, "expected `=>`");
         }
         let b = e + 1 + !one as u32;
-        if !one && b >= end || !matches!(g.tok(b) & 63, k::LP | k::LB | k::LC) {
+        if !one && b >= end || !matches!(g.tok(b).kind(), k::LP | k::LB | k::LC) {
             fail(b, "macro rhs must be delimited");
         }
-        let e = b + (g.tok(b) >> 6);
+        let e = b + g.tok(b).payload();
         let mut used = std::mem::take(&mut d.uses);
         d.open = b;
         d.body(b + 1, e, false, &mut used);
@@ -3027,12 +3035,12 @@ pub fn define(g: &G, name: u32, q: u32, at: u32, depth: u32) -> Macro {
             if g.item_kw(q) {
                 m.items = true;
             }
-            if t & 63 == k::MACID {
+            if t.kind() == k::MACID {
                 m.calls_named |= g.tok(q - 1) == crate::lex::odd::DOLLAR;
-                if t >> 6 == s::MACRO_RULES {
+                if t.payload() == s::MACRO_RULES {
                     m.rules = true;
-                } else if !m.calls.contains(&(t >> 6)) {
-                    m.calls.push(t >> 6);
+                } else if !m.calls.contains(&t.payload()) {
+                    m.calls.push(t.payload());
                 }
             }
         }
@@ -3309,7 +3317,7 @@ impl<'g> X<'g> {
     /// The macro in `locals` that the context at `c` is of, or `GLOBAL`.
     #[inline]
     pub fn def_of(&self, c: u32) -> u32 {
-        let l = self.g.tok(c + 1) >> 6;
+        let l = self.g.tok(c + 1).payload();
         if l < HYGIENIC {
             l
         } else if self.home_of.is_empty() {
@@ -3522,7 +3530,7 @@ impl<'g> X<'g> {
     pub fn word(&mut self, q: u32, s: &str) -> (u32, u32) {
         let g = self.g;
         let mut q = q;
-        while g.tok(q) & 63 == k::NTO {
+        while g.tok(q).kind() == k::NTO {
             q += 1;
         }
         let Some(sym) = g.new_name(s) else {
@@ -3583,7 +3591,7 @@ impl<'g> X<'g> {
         if q != p || open != 0 && !in_prelude(open) && g.mine(open) {
             return false;
         }
-        let sym = g.tok(q) >> 6;
+        let sym = g.tok(q).payload();
         g.mac.covers.contains(&sym) && g.lexical(self.module, MACSYM | sym, 0) == 0 && self.by_use(sym) == 0
     }
     /// The macro called at `p`, with the positions of its name and its opening bracket. The macro is 0 if there is
@@ -3592,13 +3600,13 @@ impl<'g> X<'g> {
         let g = self.g;
         let macs = &g.mac;
         let mut q = p;
-        while g.tok(q) & 63 != k::MACID {
-            if g.tok(q) != k::PATH && !matches!(g.tok(q) & 63, k::IDENT | k::KW) {
+        while g.tok(q).kind() != k::MACID {
+            if g.tok(q) != k::PATH && !matches!(g.tok(q).kind(), k::IDENT | k::KW) {
                 fail(q, "expected identifier");
             }
             q += 1;
         }
-        let sym = g.tok(q) >> 6;
+        let sym = g.tok(q).payload();
         let global = |x: Def| {
             if dk(x) == d::MACRO {
                 let m = g.mac_of(di(x));
@@ -3612,7 +3620,7 @@ impl<'g> X<'g> {
             }
         };
         let core = || global(g.names.get(CORE, MACSYM | sym).ty);
-        if !matches!(g.tok(q + 2) & 63, k::LP | k::LB | k::LC) {
+        if !matches!(g.tok(q + 2).kind(), k::LP | k::LB | k::LC) {
             fail(q + 2, "expected one of `(`, `[`, or `{`");
         }
         if *macs.decls && p >= X0 {
@@ -3748,12 +3756,12 @@ impl<'g> X<'g> {
                 || x == tok(k::IDENT, s::ALLOC))
             {
                 let own = || {
-                    let x = g.names.get(0, g.tok(a) >> 6).ty;
+                    let x = g.names.get(0, g.tok(a).payload()).ty;
                     x == 0 || x == mkdef(d::MOD, g.core.0)
                 };
                 if a + 2 == q
                     && (a != p && own() || {
-                        let x = g.first(self.module, g.tok(a) >> 6, 0);
+                        let x = g.first(self.module, g.tok(a).payload(), 0);
                         x == 0 && g.tok(a) != tok(k::IDENT, s::ALLOC) || x == mkdef(d::MOD, g.core.0)
                     })
                 {
@@ -3763,16 +3771,16 @@ impl<'g> X<'g> {
                     }
                 }
             }
-            let from = g.near(a, self.module, g.tok(a) >> 6);
+            let from = g.near(a, self.module, g.tok(a).payload());
             if a < q && a == p && self.module >= *g.root {
                 self.apart_first(from, a);
             }
             let mut x = if a == q {
                 g.root15(from).map_or(0, |r| mkdef(d::MOD, r))
             } else if a != p {
-                g.colons(from, a, g.tok(a) >> 6, 0)
+                g.colons(from, a, g.tok(a).payload(), 0)
             } else {
-                self.first(from, g.tok(a) >> 6)
+                self.first(from, g.tok(a).payload())
             };
             a += 2;
             while a < q {
@@ -3782,7 +3790,7 @@ impl<'g> X<'g> {
                 } else if t == kw(s::SUPER) {
                     g.up(x)
                 } else {
-                    g.member(x, t >> 6, 0, from)
+                    g.member(x, t.payload(), 0, from)
                 };
                 a += 2;
             }
@@ -3804,8 +3812,8 @@ impl<'g> X<'g> {
     }
     /// The start of a path must not come from a glob import if a crate or another module has the name too.
     fn apart_first(&self, m: u32, a: u32) {
-        if crate::imports::doubtful_in(self.g, None, m, self.g.tok(a) >> 6, 0, a, false) {
-            fail(a, format!("`{}` is ambiguous", self.g.name(self.g.tok(a) >> 6)));
+        if crate::imports::doubtful_in(self.g, None, m, self.g.tok(a).payload(), 0, a, false) {
+            fail(a, format!("`{}` is ambiguous", self.g.name(self.g.tok(a).payload())));
         }
     }
     /// Rejects the use at `q` of macro `m` if it is one of a library that needs a feature.
@@ -3834,7 +3842,7 @@ impl<'g> X<'g> {
         // `macro_rules! name {` or `macro name(..) {`
         let Some(at) = (m.open - 4..m.open).rev().find(|q| {
             g.tok(*q) == kw(s::MACRO)
-                || matches!(g.tok(*q) & 63, k::IDENT | k::MACID) && g.name(g.tok(*q) >> 6) == "macro_rules"
+                || matches!(g.tok(*q).kind(), k::IDENT | k::MACID) && g.name(g.tok(*q).payload()) == "macro_rules"
         }) else {
             return;
         };
@@ -3916,7 +3924,7 @@ impl<'g> X<'g> {
     fn own_proc(&self, q: u32) {
         let g = self.g;
         let from = if g.tok(q - 1) == k::PATH { *g.root } else { self.module };
-        let x = g.lexical(from, g.tok(q) >> 6, 1);
+        let x = g.lexical(from, g.tok(q).payload(), 1);
         if dk(x) == d::FN && crate::collect::fn_attr(g, di(x) as u32, "proc_macro").is_some() {
             fail(q, "can't use a procedural macro from the same crate that defines it");
         }
@@ -3987,7 +3995,7 @@ impl<'g> X<'g> {
             || !g.bare(self.module)
             || g.root15(self.module).is_some()
             || matches!(
-                g.name(g.tok(q) >> 6),
+                g.name(g.tok(q).payload()),
                 "assert"
                     | "cfg"
                     | "column"
@@ -4031,8 +4039,8 @@ impl<'g> X<'g> {
         let mut any = x != 0;
         if g.tok(q) == k::PATH && !any {
             q += 1;
-            if g.tok(q) & 63 == k::IDENT {
-                x = g.colons(m, q, g.tok(q) >> 6, 0);
+            if g.tok(q).kind() == k::IDENT {
+                x = g.colons(m, q, g.tok(q).payload(), 0);
                 q += 1;
             }
             any = true;
@@ -4042,7 +4050,7 @@ impl<'g> X<'g> {
         }
         loop {
             let t = g.tok(q);
-            match t & 63 {
+            match t.kind() {
                 k::STAR => {
                     if dk(x) == d::MOD {
                         self.uses.push((m, NONE, x));
@@ -4050,7 +4058,7 @@ impl<'g> X<'g> {
                     return q + 1;
                 }
                 k::LC => {
-                    let (open, end) = (q, q + (t >> 6));
+                    let (open, end) = (q, q + t.payload());
                     q += 1;
                     while q < end {
                         if g.tok(q) == kw(s::SELF) && any {
@@ -4071,34 +4079,34 @@ impl<'g> X<'g> {
                 }
                 k::IDENT | k::KW if g.tok(q + 1) == k::PATH => {
                     x = if !any {
-                        self.first(m, t >> 6)
+                        self.first(m, t.payload())
                     } else if x == 0 {
                         0
                     } else if t == kw(s::SUPER) {
                         g.up(x)
                     } else {
-                        g.member(x, t >> 6, 0, m)
+                        g.member(x, t.payload(), 0, m)
                     };
                     any = true;
                     q += 2;
                 }
-                k::IDENT | k::KW if t & 63 == k::IDENT || !any && g.tok(q + 1) == kw(s::AS) => {
+                k::IDENT | k::KW if t.kind() == k::IDENT || !any && g.tok(q + 1) == kw(s::AS) => {
                     let (name, end) = if g.tok(q + 1) == kw(s::AS) {
-                        (g.tok(q + 2) >> 6, q + 3)
+                        (g.tok(q + 2).payload(), q + 3)
                     } else {
-                        (t >> 6, q + 1)
+                        (t.payload(), q + 1)
                     };
                     if dk(x) == d::MOD {
-                        self.note_mod(m, name, g.member(x, t >> 6, 0, m));
-                        let (r, v) = g.lookup_vis(di(x) as u32, MACSYM | t >> 6, 0, m);
+                        self.note_mod(m, name, g.member(x, t.payload(), 0, m));
+                        let (r, v) = g.lookup_vis(di(x) as u32, MACSYM | t.payload(), 0, m);
                         if r != 0 && g.sees(v, m) {
                             self.uses.push((m, name, r));
                         }
-                    } else if !any && name != t >> 6 {
+                    } else if !any && name != t.payload() {
                         // `use dep as other;`, then `other::mac!()`.
-                        self.note_mod(m, name, self.first(m, t >> 6));
-                        if !g.bare(m) && g.lexical(m, MACSYM | t >> 6, 0) == 0 {
-                            let r = g.global_mac(m, t >> 6);
+                        self.note_mod(m, name, self.first(m, t.payload()));
+                        if !g.bare(m) && g.lexical(m, MACSYM | t.payload(), 0) == 0 {
+                            let r = g.global_mac(m, t.payload());
                             if r != 0 {
                                 self.uses.push((m, name, r));
                             }
@@ -4186,7 +4194,7 @@ impl<'g> X<'g> {
     #[inline(never)]
     fn tucked(&self, p: u32, q: u32) -> *const Macro {
         let g = self.g;
-        let sym = g.tok(q) >> 6;
+        let sym = g.tok(q).payload();
         let ours = p == q || p + 2 == q && g.tok(p) == kw(s::CRATE);
         let is = |i: u32| g.tok(i) == tok(k::MACID, s::MACRO_RULES) && g.tok(i + 2) == tok(k::IDENT, sym);
         let own = g.crate_at(q).root;
@@ -4201,7 +4209,7 @@ impl<'g> X<'g> {
         Box::leak(Box::new(define(g, sym, rules(g, i).1, GLOBAL, 0)))
     }
     pub fn missing(&self, q: u32) -> ! {
-        let n = self.g.name(self.g.tok(q) >> 6);
+        let n = self.g.name(self.g.tok(q).payload());
         if matches!(n, "format" | "vec" | "thread_local" | "offset_of" | "addr_of" | "addr_of_mut" | "pin" | "ready") {
             fail(q, format!("unsupported: macro `{n}!`"));
         }
@@ -4217,7 +4225,7 @@ impl<'g> X<'g> {
             m = self.tucked(p, q);
         }
         if self.depth >= self.g.limit() {
-            fail(q, format!("recursion limit reached while expanding `{}!`", self.g.name(self.g.tok(q) >> 6)));
+            fail(q, format!("recursion limit reached while expanding `{}!`", self.g.name(self.g.tok(q).payload())));
         }
         // Those that made items are read as they are.
         let made = self.g.made_near(p);
@@ -4233,12 +4241,12 @@ impl<'g> X<'g> {
                         self.home_of.push((x.1 - 2 * i, at));
                     }
                 }
-                return (x.1, x.2, open + (self.g.tok(open) >> 6) + 1);
+                return (x.1, x.2, open + self.g.tok(open).payload() + 1);
             }
         }
         // Neither the list of macros nor their boxes change while one is expanded.
         let (a, b) = self.expand(unsafe { &*m }, q, open);
-        (a, b, open + (self.g.tok(open) >> 6) + 1)
+        (a, b, open + self.g.tok(open).payload() + 1)
     }
     /// Defines the `macro_rules!` at `p` in a fn; returns what `live` becomes, and the position after it.
     pub fn local(&mut self, p: u32, undo: u32, loops: u32) -> (u32, u32) {
@@ -4280,7 +4288,7 @@ impl<'g> X<'g> {
     fn expand(&mut self, m: &Macro, call: u32, open: u32) -> (u32, u32) {
         // The closure itself, which sees where it is.
         if m.native == Native::Item && self.g.name(m.name) == "iter" {
-            return (open + 1, open + (self.g.tok(open) >> 6));
+            return (open + 1, open + self.g.tok(open).payload());
         }
         if m.native == Native::Item {
             self.no_macro(call, self.g.name(m.name));
@@ -4292,7 +4300,7 @@ impl<'g> X<'g> {
                 self.native(m.native, call, open)
             };
         }
-        let (s, e) = (open + 1, open + (self.g.tok(open) >> 6));
+        let (s, e) = (open + 1, open + self.g.tok(open).payload());
         self.far = call;
         for arm in &m.arms {
             if !self.run(arm, s, e, call) {
@@ -4356,8 +4364,8 @@ impl<'g> X<'g> {
                 loop {
                     let t = if q == e { k::EOF } else { g.rawed(norm(g.tok(q)), q) };
                     match arm.ops[th.ip as usize] {
-                        Op::Tok(x) if x == t || x & t & 63 == k::STR && g.same_doc(x, t) || same_word(x, t) => q += 1,
-                        Op::Open(x) if x == t & 63 => q += 1,
+                        Op::Tok(x) if x == t || x & t.kind() == k::STR && g.same_doc(x, t) || same_word(x, t) => q += 1,
+                        Op::Open(x) if x == t.kind() => q += 1,
                         Op::Frag(kind, v) if q != e && sk.starts(kind, q) => {
                             let a = q;
                             q = sk.frag(kind, q);
@@ -4396,7 +4404,7 @@ impl<'g> X<'g> {
                 loop {
                     match arm.ops[th.ip as usize] {
                         Op::Tok(x) => {
-                            if x == t || x & t & 63 == k::STR && g.same_doc(x, t) || same_word(x, t) {
+                            if x == t || x & t.kind() == k::STR && g.same_doc(x, t) || same_word(x, t) {
                                 self.nxt.push(Th { ip: th.ip + 1, ev: th.ev });
                             }
                             break;
@@ -4408,7 +4416,7 @@ impl<'g> X<'g> {
                             break;
                         }
                         Op::Open(x) => {
-                            if x == t & 63 {
+                            if x == t.kind() {
                                 self.nxt.push(Th { ip: th.ip + 1, ev: th.ev });
                             }
                             break;
@@ -4571,7 +4579,7 @@ impl<'g> X<'g> {
                         };
                         if opens(self.g.tok(q)) {
                             self.came(self.start + at, q, 1);
-                            self.came(self.pos - 1, q + (self.g.tok(q) >> 6), 1);
+                            self.came(self.pos - 1, q + self.g.tok(q).payload(), 1);
                         }
                     }
                     i = j;
@@ -4673,7 +4681,7 @@ impl<'g> X<'g> {
                     if mode & TRAITPOS != 0
                         && mode & INARG == 0
                         && !matches!(
-                            self.g.tok(a) & 63,
+                            self.g.tok(a).kind(),
                             k::IDENT | k::KW | k::PATH | k::LT | k::SHL | k::NTO | k::MACID
                         )
                     {
@@ -4698,8 +4706,8 @@ impl<'g> X<'g> {
                         let more = matches!(next, Some(o) if !matches!(o, Out::Close(_)))
                             && !(a..b)
                                 .rev()
-                                .find(|q| self.g.tok(*q) & 63 != k::NTC)
-                                .is_some_and(|q| matches!(self.g.tok(q) & 63, k::RC | k::SEMI));
+                                .find(|q| self.g.tok(*q).kind() != k::NTC)
+                                .is_some_and(|q| matches!(self.g.tok(q).kind(), k::RC | k::SEMI));
                         if (more || self.is_let(a))
                             && !matches!(next, Some(Out::Run(q, _)) if self.g.tok(*q) == k::SEMI)
                         {
@@ -4769,7 +4777,7 @@ impl<'g> X<'g> {
             return call;
         };
         let mut p = m.open + 1;
-        let end = |q: u32| q + (g.tok(q) >> 6) + 1;
+        let end = |q: u32| q + g.tok(q).payload() + 1;
         for _ in 0..k {
             p = end(end(p) + 1) + 1;
         }
@@ -4785,7 +4793,7 @@ impl<'g> X<'g> {
         let is = |q: &u32| {
             g.tok(*q) == odd::DOLLAR
                 && if reps {
-                    g.tok(q + 1) & 63 == k::LP
+                    g.tok(q + 1).kind() == k::LP
                 } else {
                     arm.vars.iter().any(|v| v.sym == norm(g.tok(q + 1)) >> 6)
                 }
@@ -4801,7 +4809,7 @@ impl<'g> X<'g> {
     #[cold]
     fn concat(&mut self, m: &Macro, arm: &Arm, p: u32) {
         let g = self.g;
-        let (mut q, e) = (p + 2, p + 1 + (g.tok(p + 1) >> 6));
+        let (mut q, e) = (p + 2, p + 1 + g.tok(p + 1).payload());
         let mut b: Vec<u8> = vec![];
         while q < e {
             let (mut t, var) = (g.tok(q), g.tok(q) == odd::DOLLAR);
@@ -4815,29 +4823,29 @@ impl<'g> X<'g> {
                 }
                 let (a, z) = self.lv[(x.base + l) as usize][n as usize];
                 t = g.tok(a);
-                if matches!(t & 63, k::IDENT | k::KW) && g.raw_name(a) {
+                if matches!(t.kind(), k::IDENT | k::KW) && g.raw_name(a) {
                     fail(q, "`${concat(..)}` currently does not support raw identifiers");
                 }
                 // Invisible brackets around a literal.
-                if t & 63 == k::NTO && t >> 6 == 2 {
+                if t.kind() == k::NTO && t.payload() == 2 {
                     t = g.tok(a + 1);
                 } else if z != a + 1 {
                     t = k::EOF;
                 }
                 if !matches!(x.kind, fr::IDENT | fr::LITERAL | fr::TT)
-                    || matches!(t & 63, k::INT | k::INTBIG | k::FLOAT) && x.kind == fr::TT
+                    || matches!(t.kind(), k::INT | k::INTBIG | k::FLOAT) && x.kind == fr::TT
                 {
                     t = k::EOF;
                 }
             }
-            match t & 63 {
-                k::STR => b.extend(str_bytes(g.lit(t >> 6), 0)),
-                k::IDENT | k::KW | k::MACID => b.extend(g.name(t >> 6).as_bytes()),
-                k::INT if var => b.extend((t >> 6).to_string().bytes()),
+            match t.kind() {
+                k::STR => b.extend(str_bytes(g.lit(t.payload()), 0)),
+                k::IDENT | k::KW | k::MACID => b.extend(g.name(t.payload()).as_bytes()),
+                k::INT if var => b.extend(t.payload().to_string().bytes()),
                 k::INTBIG if var => {
-                    let l = g.lit(t >> 6);
+                    let l = g.lit(t.payload());
                     let l = &l[..l.iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'_').count()];
-                    if int_lit(&g.src, g.syms.names.raw_get(t >> 6) as usize).is_some_and(|x| x.1 != 0) {
+                    if int_lit(&g.src, g.syms.names.raw_get(t.payload()) as usize).is_some_and(|x| x.1 != 0) {
                         fail(q, "integer metavariables of `${concat(..)}` must not be suffixed");
                     }
                     b.extend(l);
@@ -4847,7 +4855,7 @@ impl<'g> X<'g> {
             }
             q += 2;
         }
-        let t = if g.name(g.tok(p) >> 6) == "concat_str" {
+        let t = if g.name(g.tok(p).payload()) == "concat_str" {
             tok(k::STR, g.new_str(&b))
         } else {
             let s = String::from_utf8_lossy(&b).into_owned();
@@ -4948,7 +4956,7 @@ impl<'g> X<'g> {
             return;
         }
         let raw = matches!(kind, fr::TT | fr::IDENT | fr::LIFETIME);
-        let whole = |x: u32| s < e && g.tok(s) & 63 == x && s + (g.tok(s) >> 6) + 1 == e;
+        let whole = |x: u32| s < e && g.tok(s).kind() == x && s + g.tok(s).payload() + 1 == e;
         if mode & INARG != 0 {
             return if raw || whole(k::NTO) {
                 self.copy(s, e)
@@ -4972,7 +4980,7 @@ impl<'g> X<'g> {
         // `$a;` with a macro call in it is one as a statement, which may make several.
         if mode & (STMT | ENDED) == STMT | ENDED && matches!(kind, fr::EXPR | fr::EXPR21) {
             let (mut a, mut b) = (s, e);
-            while a < b && g.tok(a) & 63 == k::NTO && a + (g.tok(a) >> 6) + 1 == b {
+            while a < b && g.tok(a).kind() == k::NTO && a + g.tok(a).payload() + 1 == b {
                 a += 1;
                 b -= 1;
             }
@@ -4984,14 +4992,14 @@ impl<'g> X<'g> {
                 };
             }
         }
-        if s >= X0 && (s..e).any(|q| g.tok(q) & 63 == k::NTO) {
+        if s >= X0 && (s..e).any(|q| g.tok(q).kind() == k::NTO) {
             if mode & NAMED != 0 {
                 let (mut a, mut b) = (s, e);
-                while a < b && g.tok(a) & 63 == k::NTO && a + (g.tok(a) >> 6) + 1 == b {
+                while a < b && g.tok(a).kind() == k::NTO && a + g.tok(a).payload() + 1 == b {
                     a += 1;
                     b -= 1;
                 }
-                if b == a + 1 && g.tok(a) & 63 == k::IDENT {
+                if b == a + 1 && g.tok(a).kind() == k::IDENT {
                     return self.wrapped(a, b, kind);
                 }
             }
@@ -5010,12 +5018,12 @@ impl<'g> X<'g> {
             self.flat(s, e, None);
             return self.close(at, tok(k::NTC, kind));
         }
-        if mode & NAMED != 0 && e == s + 1 && g.tok(s) & 63 == k::IDENT {
+        if mode & NAMED != 0 && e == s + 1 && g.tok(s).kind() == k::IDENT {
             return self.wrapped(s, e, kind);
         }
         if kind == fr::PATH
             && s + 1 < e
-            && (s..e - 1).any(|q| g.tok(q) & 63 == k::IDENT && matches!(g.tok(q + 1), k::LT | k::SHL))
+            && (s..e - 1).any(|q| g.tok(q).kind() == k::IDENT && matches!(g.tok(q + 1), k::LT | k::SHL))
         {
             return self.turbo(s, e);
         }
@@ -5032,7 +5040,7 @@ impl<'g> X<'g> {
         let g = self.g;
         while s < e {
             let next =
-                (s..e).find(|q| g.tok(*q) & 63 == k::IDENT && *q + 1 < e && matches!(g.tok(*q + 1), k::LT | k::SHL));
+                (s..e).find(|q| g.tok(*q).kind() == k::IDENT && *q + 1 < e && matches!(g.tok(*q + 1), k::LT | k::SHL));
             let Some(q) = next else { return self.copy(s, e) };
             let end = g.skip_angles(q + 1).min(e);
             self.copy(s, q + 1);
@@ -5043,7 +5051,7 @@ impl<'g> X<'g> {
     }
     /// Is the statement at `q` a `let`?
     fn is_let(&self, mut q: u32) -> bool {
-        while self.g.tok(q) & 63 == k::NTO {
+        while self.g.tok(q).kind() == k::NTO {
             q += 1;
         }
         if self.g.tok(q) == k::HASH {
@@ -5054,14 +5062,14 @@ impl<'g> X<'g> {
     /// Is `q..e` a macro call and nothing else?
     fn is_call(&self, mut q: u32, e: u32) -> bool {
         let g = self.g;
-        while q < e && matches!(g.tok(q) & 63, k::IDENT | k::KW | k::PATH) {
+        while q < e && matches!(g.tok(q).kind(), k::IDENT | k::KW | k::PATH) {
             q += 1;
         }
         q + 2 < e
-            && g.tok(q) & 63 == k::MACID
+            && g.tok(q).kind() == k::MACID
             && g.tok(q + 1) == k::BANG
-            && matches!(g.tok(q + 2) & 63, k::LP | k::LB | k::LC)
-            && q + 3 + (g.tok(q + 2) >> 6) == e
+            && matches!(g.tok(q + 2).kind(), k::LP | k::LB | k::LC)
+            && q + 3 + g.tok(q + 2).payload() == e
     }
     /// Must this fragment, no longer an argument of a macro, stay in invisible brackets? Would the fragment that ends
     /// at `e` take in what is behind it: `0..`, `return`, `break 'a`, for instance the block in `for i in $e {}`? A
@@ -5071,7 +5079,7 @@ impl<'g> X<'g> {
         if !matches!(kind, fr::EXPR | fr::EXPR21 | fr::PAT | fr::PATP) {
             return false;
         }
-        while self.g.tok(e - 1) & 63 == k::NTC {
+        while self.g.tok(e - 1).kind() == k::NTC {
             e -= 1;
         }
         // `x @ $p` can only be a pattern.
@@ -5079,7 +5087,7 @@ impl<'g> X<'g> {
             return false;
         }
         let t = self.g.tok(e - 1);
-        t == k::DOT2 || t == kw(s::RETURN) || t == kw(s::BREAK) || t & 63 == k::LIFE
+        t == k::DOT2 || t == kw(s::RETURN) || t == kw(s::BREAK) || t.kind() == k::LIFE
     }
     fn needs(&self, s: u32, e: u32, kind: u32, mode: u32) -> bool {
         let g = self.g;
@@ -5089,10 +5097,10 @@ impl<'g> X<'g> {
         }
         match kind {
             fr::EXPR | fr::EXPR21 | fr::LITERAL => {
-                if t & 63 == k::LC && mode & (WRAP | STMT) == WRAP | STMT {
+                if t.kind() == k::LC && mode & (WRAP | STMT) == WRAP | STMT {
                     return true;
                 }
-                if e == s + 1 || matches!(t & 63, k::LP | k::LB | k::NTO) && s + (t >> 6) + 1 == e {
+                if e == s + 1 || matches!(t.kind(), k::LP | k::LB | k::NTO) && s + t.payload() + 1 == e {
                     return false;
                 }
                 if e == s + 2 && t == k::MINUS {
@@ -5101,11 +5109,11 @@ impl<'g> X<'g> {
                 // A call of a macro may stand where a pattern is read, and what was matched as an expression is only
                 // one if it makes a literal.
                 if mode & (SAFE | STMT) == SAFE {
-                    return matches!(t & 63, k::MACID | k::IDENT | k::KW | k::PATH) && self.is_call(s, e);
+                    return matches!(t.kind(), k::MACID | k::IDENT | k::KW | k::PATH) && self.is_call(s, e);
                 }
-                if t & 63 == k::NTO {
+                if t.kind() == k::NTO {
                     let mut q = s;
-                    while g.tok(q) & 63 == k::NTO {
+                    while g.tok(q).kind() == k::NTO {
                         q += 1;
                     }
                     if blocklike(g.tok(q)) {
@@ -5115,10 +5123,10 @@ impl<'g> X<'g> {
                 if mode & STMT != 0 {
                     // `m! {..}` would be a statement by itself, and what it makes statements.
                     let mut q = s;
-                    while q < e && matches!(g.tok(q) & 63, k::IDENT | k::KW | k::PATH) {
+                    while q < e && matches!(g.tok(q).kind(), k::IDENT | k::KW | k::PATH) {
                         q += 1;
                     }
-                    if q + 2 < e && g.tok(q) & 63 == k::MACID && g.tok(q + 2) & 63 == k::LC {
+                    if q + 2 < e && g.tok(q).kind() == k::MACID && g.tok(q + 2).kind() == k::LC {
                         return true;
                     }
                 }
@@ -5142,7 +5150,7 @@ impl<'g> X<'g> {
                         if t == k::OR {
                             break true;
                         }
-                        q += if opens(t) { t >> 6 } else { 0 } + 1;
+                        q += if opens(t) { t.payload() } else { 0 } + 1;
                     }
                 }
             }
@@ -5163,7 +5171,7 @@ impl<'g> X<'g> {
             };
             if !opens(t) {
                 self.meet(t);
-                let keep = t & 63 == k::MACID && g.tok(q + 1) == k::BANG && q + 1 < e;
+                let keep = t.kind() == k::MACID && g.tok(q + 1) == k::BANG && q + 1 < e;
                 self.push(if keep { t } else { norm(t) }, w);
                 if self.lines {
                     self.came(self.pos - 1, q, 1);
@@ -5171,17 +5179,17 @@ impl<'g> X<'g> {
                 q += 1;
                 continue;
             }
-            let c = q + (t >> 6);
-            if t & 63 == k::NTO {
-                let kind = g.tok(c) >> 6;
+            let c = q + t.payload();
+            if t.kind() == k::NTO {
+                let kind = g.tok(c).payload();
                 let u = g.tok(c + 1);
                 let mode = if match kind {
                     fr::TY | fr::PATH => {
                         matches!(u, k::LT | k::SHL | k::PATH)
-                            || u & 63 == k::LC && !(q > s && matches!(g.tok(q - 1) & 63, k::SEMI | k::LC | k::RC))
+                            || u.kind() == k::LC && !(q > s && matches!(g.tok(q - 1).kind(), k::SEMI | k::LC | k::RC))
                     }
                     fr::PAT => q > s && matches!(g.tok(q - 1), k::AND | k::ANDAND | k::AT),
-                    _ => matches!(u & 63, k::DOT | k::LP | k::LB),
+                    _ => matches!(u.kind(), k::DOT | k::LP | k::LB),
                 } {
                     WRAP
                 } else {
@@ -5192,17 +5200,17 @@ impl<'g> X<'g> {
                     q = c + 1;
                     continue;
                 }
-            } else if q >= s + 2 && g.tok(q - 1) == k::BANG && g.tok(q - 2) & 63 == k::MACID && m.is_none() {
+            } else if q >= s + 2 && g.tok(q - 1) == k::BANG && g.tok(q - 2).kind() == k::MACID && m.is_none() {
                 self.copy(q, c + 1);
                 q = c + 1;
                 continue;
             }
             let at = self.pos - self.start;
-            self.push(t & 63, w);
+            self.push(t.kind(), w);
             if self.lines {
                 self.came(self.pos - 1, q, 1);
             }
-            if t & 63 != k::NTO && q >= s + 2 && g.tok(q - 1) == k::BANG && g.tok(q - 2) & 63 == k::MACID {
+            if t.kind() != k::NTO && q >= s + 2 && g.tok(q - 1) == k::BANG && g.tok(q - 2).kind() == k::MACID {
                 for j in q + 1..c {
                     self.need(1);
                     let w = self.own(m.unwrap(), j);
@@ -5231,7 +5239,7 @@ impl<'g> X<'g> {
 impl X<'_> {
     fn native(&mut self, n: Native, call: u32, open: u32) -> (u32, u32) {
         let g = self.g;
-        let (s, e) = (open + 1, open + (g.tok(open) >> 6));
+        let (s, e) = (open + 1, open + g.tok(open).payload());
         let string = |b: &[u8]| tok(k::STR, g.new_str(b));
         let number = |n: usize| tok(k::INTBIG, g.new_text(format!("{n}u32").as_bytes()));
         let none = || {
@@ -5418,7 +5426,7 @@ impl X<'_> {
                 ),
             );
         }
-        let l: Vec<u32> = (open + 1..open + (self.g.tok(open) >> 6)).collect();
+        let l: Vec<u32> = (open + 1..open + self.g.tok(open).payload()).collect();
         self.foreign(m, call, &[], &l, None)
     }
     /// What the program of `m` makes of the tokens at `a` (arguments of an attribute) and `b`: the first token of the
@@ -5439,7 +5447,7 @@ impl X<'_> {
                     let mut t = self.g.tok(*q);
                     // In a `cfg_attr` there is more between the brackets.
                     if opens(t) {
-                        t = t & 63 | (front.iter().position(|x| *x == q + (t >> 6)).unwrap() - j << 6) as u32;
+                        t = t.kind() | (front.iter().position(|x| *x == q + t.payload()).unwrap() - j << 6) as u32;
                     }
                     self.set(
                         self.pos,
@@ -5530,7 +5538,7 @@ impl X<'_> {
     #[cold]
     pub fn named(&self, p: u32, q: u32) -> Option<&'static Macro> {
         let (g, m) = (self.g, self.module);
-        let sym = g.tok(q) >> 6;
+        let sym = g.tok(q).payload();
         let mut r = 0;
         if p == q {
             if !self.uses.is_empty() {
@@ -5545,9 +5553,9 @@ impl X<'_> {
         } else {
             let mut a = p + (g.tok(p) == k::PATH) as u32;
             let mut x = if a != p {
-                g.colons(m, a, g.tok(a) >> 6, 0)
+                g.colons(m, a, g.tok(a).payload(), 0)
             } else {
-                self.first(m, g.tok(a) >> 6)
+                self.first(m, g.tok(a).payload())
             };
             a += 2;
             while a < q {
@@ -5557,7 +5565,7 @@ impl X<'_> {
                 } else if t == kw(s::SUPER) {
                     g.up(x)
                 } else {
-                    g.member(x, t >> 6, 0, m)
+                    g.member(x, t.payload(), 0, m)
                 };
                 a += 2;
             }
@@ -5583,7 +5591,7 @@ impl X<'_> {
             return true;
         }
         loop {
-            if (0..g.imports.len()).any(|i| g.imports[i].module == m && g.imports[i].name == g.tok(q) >> 6) {
+            if (0..g.imports.len()).any(|i| g.imports[i].module == m && g.imports[i].name == g.tok(q).payload()) {
                 return true;
             }
             if !g.modules[m as usize].block {
@@ -5598,13 +5606,13 @@ impl X<'_> {
     fn bytes(&mut self, q: u32, inner: bool, out: &mut Vec<u8>) -> u32 {
         let g = self.g;
         let t = g.tok(q);
-        let close = q + (t >> 6);
+        let close = q + t.payload();
         let whole = |end: u32, e: u32| {
             if end != e {
                 fail(end, "expected a byte literal")
             }
         };
-        match t & 63 {
+        match t.kind() {
             k::NTO => {
                 whole(self.bytes(q + 1, inner, out), close);
                 return close + 1;
@@ -5616,8 +5624,8 @@ impl X<'_> {
                 self.depth -= 1;
                 return after;
             }
-            k::BYTE => out.push((t >> 6) as u8),
-            k::BSTR if !inner => out.extend(str_bytes(g.lit(t >> 6), 0)),
+            k::BYTE => out.push(t.payload() as u8),
+            k::BSTR if !inner => out.extend(str_bytes(g.lit(t.payload()), 0)),
             k::BSTR | k::LB if inner => fail(q, "cannot concatenate doubly nested array"),
             k::LB => {
                 self.byte_array(q + 1, close, out);
@@ -5625,10 +5633,10 @@ impl X<'_> {
             }
             k::INT | k::INTBIG if !inner => fail(q, "cannot concatenate numeric literals"),
             k::INT | k::INTBIG => {
-                let (v, suffix) = if t & 63 == k::INT {
-                    ((t >> 6) as u128, 0)
+                let (v, suffix) = if t.kind() == k::INT {
+                    (t.payload() as u128, 0)
                 } else {
-                    int_lit(g.lit(t >> 6), 0).unwrap_or_else(|| fail(q, "invalid integer literal"))
+                    int_lit(g.lit(t.payload()), 0).unwrap_or_else(|| fail(q, "invalid integer literal"))
                 };
                 if suffix != 0 && suffix != s::U8 {
                     fail(q, "numeric literal is not a `u8`");
@@ -5652,16 +5660,16 @@ impl X<'_> {
         let g = self.g;
         let mut semi = q;
         while semi < end && g.tok(semi) != k::SEMI {
-            semi += if opens(g.tok(semi)) { g.tok(semi) >> 6 } else { 0 } + 1;
+            semi += if opens(g.tok(semi)) { g.tok(semi).payload() } else { 0 } + 1;
         }
         if semi < end {
             let mut n = semi + 1;
-            while g.tok(n) & 63 == k::NTO {
+            while g.tok(n).kind() == k::NTO {
                 n += 1;
             }
-            let times = match g.tok(n) & 63 {
-                k::INT => (g.tok(n) >> 6) as usize,
-                k::INTBIG => int_lit(g.lit(g.tok(n) >> 6), 0).map_or(0, |x| x.0 as usize),
+            let times = match g.tok(n).kind() {
+                k::INT => g.tok(n).payload() as usize,
+                k::INTBIG => int_lit(g.lit(g.tok(n).payload()), 0).map_or(0, |x| x.0 as usize),
                 _ => fail(semi + 1, "repeat count is not a positive number"),
             };
             let mut b = vec![];
@@ -5682,12 +5690,12 @@ impl X<'_> {
     /// The only argument, a string.
     fn one_str(&mut self, call: u32, s: u32, e: u32) -> String {
         if s == e {
-            fail(call, format!("{}! takes 1 argument", self.g.name(self.g.tok(call) >> 6)));
+            fail(call, format!("{}! takes 1 argument", self.g.name(self.g.tok(call).payload())));
         }
         let mut b = vec![];
         let q = self.piece(s, false, &mut b);
         if q < e && (q + 1 != e || self.g.tok(q) != k::COMMA) {
-            fail(q, format!("{}! takes 1 argument", self.g.name(self.g.tok(call) >> 6)));
+            fail(q, format!("{}! takes 1 argument", self.g.name(self.g.tok(call).payload())));
         }
         String::from_utf8_lossy(&b).into()
     }
@@ -5733,9 +5741,9 @@ impl X<'_> {
                 fail(q, "expected expression, found the end of the macro call");
             }
             let (a, b);
-            if g.tok(q) & 63 == k::LC {
+            if g.tok(q).kind() == k::LC {
                 a = q + 1;
-                b = q + (g.tok(q) >> 6);
+                b = q + g.tok(q).payload();
                 q = b + 1;
                 if q < e && g.tok(q) == k::COMMA {
                     q += 1;
@@ -5754,7 +5762,7 @@ impl X<'_> {
             }
             if on && hit.is_none() {
                 hit = Some((a, b));
-            } else if g.tok(a - 1) & 63 == k::LC {
+            } else if g.tok(a - 1).kind() == k::LC {
                 g.cut_group(a - 1);
             }
         }
@@ -5770,16 +5778,16 @@ impl X<'_> {
     pub fn piece(&mut self, q: u32, any: bool, out: &mut Vec<u8>) -> u32 {
         let g = self.g;
         let t = g.tok(q);
-        if t & 63 == k::NTO {
-            let e = q + (t >> 6);
+        if t.kind() == k::NTO {
+            let e = q + t.payload();
             if self.piece(q + 1, any, out) != e {
                 fail(q, "expected a literal");
             }
             return e + 1;
         }
-        if t & 63 == k::MACID
-            || matches!(t & 63, k::IDENT | k::PATH) && g.tok(q + 1) & 63 != k::COMMA
-            || t & 63 == k::KW && at_mac(g, q)
+        if t.kind() == k::MACID
+            || matches!(t.kind(), k::IDENT | k::PATH) && g.tok(q + 1).kind() != k::COMMA
+            || t.kind() == k::KW && at_mac(g, q)
         {
             let (s, e, after) = self.call(q);
             self.depth += 1;
@@ -5789,8 +5797,8 @@ impl X<'_> {
             self.depth -= 1;
             return after;
         }
-        if t & 63 == k::STR {
-            out.extend(str_bytes(g.lit(t >> 6), 0));
+        if t.kind() == k::STR {
+            out.extend(str_bytes(g.lit(t.payload()), 0));
             return q + 1;
         }
         if !any {
@@ -5802,22 +5810,22 @@ impl X<'_> {
         }
         let q = q + neg as u32;
         let t = g.tok(q);
-        match t & 63 {
-            k::INT => out.extend((t >> 6).to_string().as_bytes()),
+        match t.kind() {
+            k::INT => out.extend(t.payload().to_string().as_bytes()),
             k::INTBIG => {
-                let Some((v, _)) = int_lit(g.lit(t >> 6), 0) else {
+                let Some((v, _)) = int_lit(g.lit(t.payload()), 0) else {
                     fail(q, "invalid integer literal")
                 };
                 out.extend(v.to_string().as_bytes());
             }
             k::FLOAT => {
-                let Some((v, _)) = float_lit(g.lit(t >> 6), 0) else {
+                let Some((v, _)) = float_lit(g.lit(t.payload()), 0) else {
                     fail(q, "invalid suffix for float literal")
                 };
                 out.extend(v.as_bytes());
             }
-            k::CHAR if !neg => out.extend(char::from_u32(t >> 6).unwrap_or('?').to_string().as_bytes()),
-            k::KW if !neg && (t == kw(s::TRUE) || t == kw(s::FALSE)) => out.extend(g.name(t >> 6).as_bytes()),
+            k::CHAR if !neg => out.extend(char::from_u32(t.payload()).unwrap_or('?').to_string().as_bytes()),
+            k::KW if !neg && (t == kw(s::TRUE) || t == kw(s::FALSE)) => out.extend(g.name(t.payload()).as_bytes()),
             _ => fail(q, "expected a literal"),
         }
         q + 1
@@ -5830,31 +5838,31 @@ pub const NO_SEMI: &str = "no `;`";
 /// Name, opening bracket and position after the `macro_rules!` at `p`.
 pub fn rules(g: &G, p: u32) -> (u32, u32, u32) {
     let n = g.tok(p + 2);
-    if !matches!(n & 63, k::IDENT) {
+    if !matches!(n.kind(), k::IDENT) {
         fail(p + 2, "expected identifier");
     }
-    if !matches!(g.tok(p + 3) & 63, k::LP | k::LB | k::LC) {
+    if !matches!(g.tok(p + 3).kind(), k::LP | k::LB | k::LC) {
         fail(p + 3, "expected one of `(`, `[`, or `{`");
     }
-    let e = p + 3 + (g.tok(p + 3) >> 6) + 1;
-    if g.tok(p + 3) & 63 == k::LC {
-        return (n >> 6, p + 3, e);
+    let e = p + 3 + g.tok(p + 3).payload() + 1;
+    if g.tok(p + 3).kind() == k::LC {
+        return (n.payload(), p + 3, e);
     }
     if g.tok(e) != k::SEMI {
         fail(e, "expected `;`");
     }
-    (n >> 6, p + 3, e + 1)
+    (n.payload(), p + 3, e + 1)
 }
 /// The same for `macro` at `p`.
 pub fn decl(g: &G, p: u32) -> (u32, u32, u32) {
     let (n, t) = (g.tok(p + 1), g.tok(p + 2));
-    if n & 63 != k::IDENT {
+    if n.kind() != k::IDENT {
         fail(p + 1, "expected identifier");
     }
-    let e = p + 2 + (t >> 6) + 1;
-    match t & 63 {
-        k::LC => (n >> 6, p + 2, e),
-        k::LP if g.tok(e) & 63 == k::LC => (n >> 6, p + 2, e + (g.tok(e) >> 6) + 1),
+    let e = p + 2 + t.payload() + 1;
+    match t.kind() {
+        k::LC => (n.payload(), p + 2, e),
+        k::LP if g.tok(e).kind() == k::LC => (n.payload(), p + 2, e + g.tok(e).payload() + 1),
         k::LP => fail(e, "expected `{`"),
         _ => fail(p + 2, "expected one of `(` or `{`"),
     }
@@ -5979,7 +5987,7 @@ impl G {
     /// where it is called.
     #[cold]
     pub fn site(&self, q: u32, m: u32) -> u32 {
-        self.scribe(q).map_or(m, |w| (self.tok((w & !CTX) + 1) >> 6) - HYGIENIC)
+        self.scribe(q).map_or(m, |w| self.tok((w & !CTX) + 1).payload() - HYGIENIC)
     }
     /// The context of the token at `q` or of the innermost call around it that a `macro` wrote.
     #[cold]
@@ -5989,7 +5997,7 @@ impl G {
             if w == 0 {
                 return None;
             }
-            let at = self.tok((w & !CTX) + 1) >> 6;
+            let at = self.tok((w & !CTX) + 1).payload();
             if at >= HYGIENIC && at != GLOBAL {
                 return Some(w);
             }
@@ -5999,16 +6007,19 @@ impl G {
     /// Is `x` in a rule the raw string that the text of the comment `t` stands for?
     #[cold]
     fn same_doc(&self, x: u32, t: u32) -> bool {
-        if x & 63 != k::STR || t & 63 != k::STR {
+        if x.kind() != k::STR || t.kind() != k::STR {
             return false;
         }
-        let (a, b) = (self.lit(x >> 6), self.lit(t >> 6));
+        let (a, b) = (self.lit(x.payload()), self.lit(t.payload()));
         b[0] == b'/' && matches!(a[0], b'r' | b'/') && str_bytes(a, 0) == str_bytes(b, 0)
     }
     /// The token `t` at `q`, as it is compared with that of a pattern: `r#a` is another than `a`.
     #[inline]
     fn rawed(&self, t: u32, q: u32) -> u32 {
-        if t & 63 == k::IDENT && self.syms.raws.load(Relaxed) & crate::lex::raw_bit(t >> 6) != 0 && self.is_raw(q) {
+        if t.kind() == k::IDENT
+            && self.syms.raws.load(Relaxed) & crate::lex::raw_bit(t.payload()) != 0
+            && self.is_raw(q)
+        {
             t | 1 << 31
         } else {
             t
@@ -6017,7 +6028,7 @@ impl G {
     #[cold]
     pub fn is_raw(&self, q: u32) -> bool {
         let r = if q < X0 { q } else { self.sidew(q) };
-        r & CTX == 0 && self.tok(r) & 63 == k::IDENT && self.src[self.offset(r)..].starts_with(b"r#")
+        r & CTX == 0 && self.tok(r).kind() == k::IDENT && self.src[self.offset(r)..].starts_with(b"r#")
     }
     /// The `side` word of a token in an expansion.
     #[inline]
@@ -6082,10 +6093,10 @@ impl G {
     fn no_semi(&self, mut q: u32) -> u32 {
         let ends = |q: u32| {
             let t = self.tok(q);
-            matches!(t & 63, k::EOF | k::RC | k::HASH)
-                || t & 63 == k::KW
+            matches!(t.kind(), k::EOF | k::RC | k::HASH)
+                || t.kind() == k::KW
                     && matches!(
-                        t >> 6,
+                        t.payload(),
                         s::CONST
                             | s::FN
                             | s::LET
@@ -6103,7 +6114,7 @@ impl G {
         };
         let line = |q: u32| self.place(self.srcpos(q)).0;
         while !(ends(q) && (self.tok(q) == k::EOF || line(q) != line(q - 1))) {
-            q += if opens(self.tok(q)) { self.tok(q) >> 6 } else { 0 } + 1;
+            q += if opens(self.tok(q)) { self.tok(q).payload() } else { 0 } + 1;
         }
         q
     }
@@ -6145,8 +6156,8 @@ impl G {
         let written = std::mem::replace(&mut e.msg, found);
         // What is missing at the end of a line, or of the file, is behind what is there.
         if q < X0 && q > 1 && q >= self.base.tok + 2 && self.mine(q - 2) {
-            let more = matches!(self.tok(q) & 63, k::COMMA | k::COLON | k::EQ | k::FATARROW | k::DOT | k::RP | k::RB);
-            let ends = self.tok(q) & 63 == k::EOF
+            let more = matches!(self.tok(q).kind(), k::COMMA | k::COLON | k::EQ | k::FATARROW | k::DOT | k::RP | k::RB);
+            let ends = self.tok(q).kind() == k::EOF
                 || !more
                     && (written == "expected `;`"
                         || written == "expected `,`"
@@ -6162,9 +6173,9 @@ impl G {
         if q < X0 {
             return;
         }
-        if self.tok(q) & 63 == k::IDENT && self.tok(e.tok) & 63 == k::STR {
+        if self.tok(q).kind() == k::IDENT && self.tok(e.tok).kind() == k::STR {
             // `x` of `{x}` in a text.
-            let name = self.name(self.tok(q) >> 6);
+            let name = self.name(self.tok(q).payload());
             if let Some(place) = crate::placeholders::name_in_text(self, e.tok, name) {
                 e.at = self.cut(e.tok).map(|c| (c.file, place.start));
                 e.spot = 0;
@@ -6187,7 +6198,7 @@ impl G {
         let given = |q: u32| self.sidew(q) & CTX == 0;
         if msg.starts_with("unexpected end of an item") {
             let mut p = q - 1;
-            while p > X0 && q - p < 32 && (given(p) || matches!(self.tok(p) & 63, k::NTO | k::NTC)) {
+            while p > X0 && q - p < 32 && (given(p) || matches!(self.tok(p).kind(), k::NTO | k::NTC)) {
                 p -= 1;
             }
             return if given(p) { q } else { p };
@@ -6195,13 +6206,13 @@ impl G {
         // `mod $i;` and `struct $i;` as a whole.
         if (msg.starts_with("cannot declare a file module") || msg.ends_with("is defined multiple times"))
             && given(q)
-            && self.tok(q - 1) & 63 == k::KW
+            && self.tok(q - 1).kind() == k::KW
             && !given(q - 1)
         {
             return q - 1;
         }
         // `$e` as a whole.
-        if self.tok(q) & 63 == k::NTO && msg.starts_with("non-exhaustive patterns") {
+        if self.tok(q).kind() == k::NTO && msg.starts_with("non-exhaustive patterns") {
             return q + 1;
         }
         // `$s::V`, a value.
@@ -6249,10 +6260,10 @@ impl G {
     #[inline(never)]
     pub fn callpos(&self, q: u32) -> u32 {
         let mut q = self.srcpos(q);
-        if q != NONE && q > 2 && self.tok(q) & 63 == k::MACID {
-            while self.tok(q - 1) & 63 == k::PATH {
+        if q != NONE && q > 2 && self.tok(q).kind() == k::MACID {
+            while self.tok(q - 1).kind() == k::PATH {
                 q -= 1;
-                if matches!(self.tok(q - 1) & 63, k::IDENT | k::KW) {
+                if matches!(self.tok(q - 1).kind(), k::IDENT | k::KW) {
                     q -= 1;
                 }
             }
@@ -6283,14 +6294,14 @@ impl G {
         };
         loop {
             let t = self.tok(q - 1);
-            if t & 63 == k::KW && matches!(t >> 6, s::UNSAFE | s::CONST | s::ASYNC | s::EXTERN | s::PUB)
-                || t & 63 == k::STR
-                || t & 63 == k::IDENT && matches!(self.name(t >> 6), "safe" | "default" | "gen")
+            if t.kind() == k::KW && matches!(t.payload(), s::UNSAFE | s::CONST | s::ASYNC | s::EXTERN | s::PUB)
+                || t.kind() == k::STR
+                || t.kind() == k::IDENT && matches!(self.name(t.payload()), "safe" | "default" | "gen")
             {
                 q -= 1;
-            } else if t & 63 == k::RP {
+            } else if t.kind() == k::RP {
                 let mut p = q - 1;
-                while self.tok(p) & 63 != k::LP {
+                while self.tok(p).kind() != k::LP {
                     p -= 1;
                 }
                 if self.tok(p - 1) != kw(s::PUB) {
@@ -6350,7 +6361,7 @@ impl G {
             self.tok(p) == odd::DOLLAR
                 && self.tok(p + 1) == name
                 && self.tok(p + 2) == k::COLON
-                && self.name(self.tok(p + 3) >> 6) == "path"
+                && self.name(self.tok(p + 3).payload()) == "path"
         };
         (open..dollar).any(is_path).then_some(open)
     }
@@ -6439,18 +6450,18 @@ impl G {
     }
     /// The last of the contexts in front of the expansion that the token at `q` is in.
     pub fn head_of(&self, q: u32) -> Option<u32> {
-        (X0..q).rev().find(|h| self.tok(*h) & 63 == 63).map(|h| h - 1)
+        (X0..q).rev().find(|h| self.tok(*h).kind() == 63).map(|h| h - 1)
     }
     /// The next `=` behind `q` that is not in brackets.
     #[cold]
     pub fn skip_eq(&self, mut q: u32) -> Option<u32> {
         loop {
-            match self.tok(q) & 63 {
+            match self.tok(q).kind() {
                 k::EQ => return Some(q),
                 k::SEMI | k::EOF | k::RP | k::RB | k::RC => return None,
                 _ => {}
             }
-            q += if opens(self.tok(q)) { self.tok(q) >> 6 } else { 0 } + 1;
+            q += if opens(self.tok(q)) { self.tok(q).payload() } else { 0 } + 1;
         }
     }
     /// The brackets with the arguments of the call at `q`.
@@ -6458,7 +6469,7 @@ impl G {
         while !opens(self.tok(q)) {
             q += 1;
         }
-        (q, q + (self.tok(q) >> 6))
+        (q, q + self.tok(q).payload())
     }
     /// The token at `q` among the arguments of a macro that the compiler has itself: the first that looks like it.
     fn in_args(&self, q: u32, head: u32) -> Option<u32> {
@@ -6470,7 +6481,7 @@ impl G {
     fn in_body(&self, q: u32, head: u32) -> Option<u32> {
         let (call, open) = (self.tok(head), self.sidew(head + 1) & !INNER);
         let again = || {
-            let mut m = define(self, self.tok(call) >> 6, open, GLOBAL, 0);
+            let mut m = define(self, self.tok(call).payload(), open, GLOBAL, 0);
             let ctxs = std::mem::take(&mut m.ctxs);
             let mut x = X::new(self);
             x.marks = true;
@@ -7007,19 +7018,19 @@ impl G {
         }
     }
     pub fn tok_text(&self, t: u32) -> String {
-        match t & 63 {
-            k::IDENT | k::MACID if t >> 6 < NKW => self.raw(t >> 6),
-            k::KW if t >> 6 >= s::NPRE => "$crate".into(),
-            k::IDENT | k::MACID | k::KW => self.name(t >> 6).into(),
-            k::LIFE => format!("'{}", self.name(t >> 6)),
-            k::INT => (t >> 6).to_string(),
+        match t.kind() {
+            k::IDENT | k::MACID if t.payload() < NKW => self.raw(t.payload()),
+            k::KW if t.payload() >= s::NPRE => "$crate".into(),
+            k::IDENT | k::MACID | k::KW => self.name(t.payload()).into(),
+            k::LIFE => format!("'{}", self.name(t.payload())),
+            k::INT => t.payload().to_string(),
             k::INTBIG | k::FLOAT => {
-                let l = self.lit(t >> 6);
+                let l = self.lit(t.payload());
                 String::from_utf8_lossy(&l[..num_end(l)]).into()
             }
-            k::STR | k::BSTR => lit_text(self.lit(t >> 6)),
-            k::CHAR => format!("{:?}", char::from_u32(t >> 6).unwrap_or('?')),
-            k::BYTE => format!("b'{}'", std::ascii::escape_default((t >> 6) as u8)),
+            k::STR | k::BSTR => lit_text(self.lit(t.payload())),
+            k::CHAR => format!("{:?}", char::from_u32(t.payload()).unwrap_or('?')),
+            k::BYTE => format!("b'{}'", std::ascii::escape_default(t.payload() as u8)),
             k::ODD => match t {
                 odd::DOLLAR => "$",
                 odd::QUEST => "?",
@@ -7056,7 +7067,7 @@ impl G {
     #[cold]
     pub fn text_len(&self, q: u32) -> usize {
         let text = &self.src[self.offset(q)..];
-        let t = self.tok(q) & 63;
+        let t = self.tok(q).kind();
         if matches!(t, k::STR | k::BSTR) {
             return crate::lex::lit_end(text);
         }
@@ -7077,8 +7088,8 @@ impl G {
             }
             e + 1
         };
-        match t & 63 {
-            k::IDENT if l.starts_with(b"r#") => 2 + self.name(t >> 6).len(),
+        match t.kind() {
+            k::IDENT if l.starts_with(b"r#") => 2 + self.name(t.payload()).len(),
             k::LIFE if l.starts_with(b"'r#") => 3 + crate::unicode::more(&l[3..]),
             k::INT => l.iter().position(|c| !c.is_ascii_digit()).unwrap(),
             k::ODD if t == odd::SUFFIX => crate::unicode::more(l),
@@ -7090,14 +7101,14 @@ impl G {
     /// The text of the literal `t`, or what follows it, for a macro. `src`: what starts with it, if that is known; the
     /// number that `INT` is may be written in several ways.
     pub fn lit_at(&self, t: u32, src: Option<&[u8]>) -> String {
-        if let (k::INT | k::CHAR | k::BYTE | k::ODD, Some(l)) = (t & 63, src) {
+        if let (k::INT | k::CHAR | k::BYTE | k::ODD, Some(l)) = (t.kind(), src) {
             return String::from_utf8_lossy(&l[..self.len_at(t, l)]).into();
         }
         // A comment.
-        if t & 63 == k::STR && self.lit(t >> 6)[0] == b'/' {
+        if t.kind() == k::STR && self.lit(t.payload())[0] == b'/' {
             return format!(
                 "\"{}\"",
-                String::from_utf8_lossy(&str_bytes(self.lit(t >> 6), 0))
+                String::from_utf8_lossy(&str_bytes(self.lit(t.payload()), 0))
                     .chars()
                     .flat_map(|c| c.escape_debug())
                     .collect::<String>()
@@ -7132,13 +7143,13 @@ impl G {
         let mut q = s;
         while q < e {
             let t = self.tok(q);
-            let last = q + if opens(t) { t >> 6 } else { 0 };
+            let last = q + if opens(t) { t.payload() } else { 0 };
             let mut joint = false;
-            if t & 63 == k::NTO {
+            if t.kind() == k::NTO {
                 self.write_text(q + 1, last, o);
             } else if opens(t) {
-                let sp = t & 63 == k::LC && last > q + 1 && self.spaced(q);
-                o.push_str(PTEXT[(t & 63) as usize - k::LP as usize]);
+                let sp = t.kind() == k::LC && last > q + 1 && self.spaced(q);
+                o.push_str(PTEXT[t.kind() as usize - k::LP as usize]);
                 if sp {
                     o.push(' ');
                 }
@@ -7146,16 +7157,16 @@ impl G {
                 if sp {
                     o.push(' ');
                 }
-                o.push_str(PTEXT[(self.tok(last) & 63) as usize - k::LP as usize]);
+                o.push_str(PTEXT[self.tok(last).kind() as usize - k::LP as usize]);
                 joint = !self.spaced(last);
             } else {
                 let r = if q < X0 { q } else { self.sidew(q) };
                 if r & CTX == 0
                     && (r >= X0 || self.tok(r) == t)
-                    && (matches!(t & 63, k::INT | k::CHAR | k::BYTE)
+                    && (matches!(t.kind(), k::INT | k::CHAR | k::BYTE)
                         || t == odd::SUFFIX
-                        || t & 63 == k::IDENT && self.src[self.offset(r)..].starts_with(b"r#")
-                        || t & 63 == k::LIFE && self.src[self.offset(r)..].starts_with(b"'r#"))
+                        || t.kind() == k::IDENT && self.src[self.offset(r)..].starts_with(b"r#")
+                        || t.kind() == k::LIFE && self.src[self.offset(r)..].starts_with(b"'r#"))
                 {
                     let a = self.offset(r);
                     o.push_str(&String::from_utf8_lossy(&self.src[a..a + self.raw_len(r)]));
@@ -7174,7 +7185,7 @@ impl G {
                 break;
             }
             let u = self.tok(q);
-            let word = |t: u32| matches!(t & 63, k::IDENT..=k::LIFE | k::MACID);
+            let word = |t: u32| matches!(t.kind(), k::IDENT..=k::LIFE | k::MACID);
             let punct = |t: u32| !word(t) && !opens(t);
             if joint {
                 if word(t) && word(u) {
@@ -7183,15 +7194,15 @@ impl G {
                 continue;
             }
             let tight = t == k::DOT && !punct(u)
-                || t == odd::DOLLAR && matches!(u & 63, k::IDENT | k::MACID | k::KW)
+                || t == odd::DOLLAR && matches!(u.kind(), k::IDENT | k::MACID | k::KW)
                 || !punct(t) && matches!(u, k::COMMA | k::SEMI | k::DOT)
-                || u & 63 == k::LP
-                    && (matches!(t & 63, k::IDENT | k::MACID)
+                || u.kind() == k::LP
+                    && (matches!(t.kind(), k::IDENT | k::MACID)
                         || t == kw(s::FN)
                         || t == kw(s::SELFTY)
                         || t == kw(s::PUB))
-                || t == k::HASH && u & 63 == k::LB
-                || u == k::BANG && matches!(t & 63, k::IDENT | k::MACID);
+                || t == k::HASH && u.kind() == k::LB
+                || u == k::BANG && matches!(t.kind(), k::IDENT | k::MACID);
             if !tight {
                 o.push(' ');
             }
@@ -7249,16 +7260,16 @@ pub fn prelude(g: &G, p: u32, n: u32) {
 #[inline(never)]
 pub fn at_mac(g: &G, p: u32) -> bool {
     let mut q = p;
-    if g.tok(q) & 63 == k::MACID {
+    if g.tok(q).kind() == k::MACID {
         return true;
     }
     if g.tok(q) == k::PATH {
         q += 1;
     }
-    while matches!(g.tok(q) & 63, k::IDENT | k::KW) && g.tok(q + 1) == k::PATH {
+    while matches!(g.tok(q).kind(), k::IDENT | k::KW) && g.tok(q + 1) == k::PATH {
         q += 2;
     }
-    q != p && g.tok(q) & 63 == k::MACID
+    q != p && g.tok(q).kind() == k::MACID
 }
 pub use crate::attr::{BUILTIN, EXPORTED, LOCAL_INNER, SEMI, USED};
 /// In the word next to `Macro::open`: `Macro::inner`.

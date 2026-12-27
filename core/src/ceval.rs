@@ -532,13 +532,13 @@ const CELL_LENT: &str = "interior mutable shared borrows of temporaries that hav
 #[cold]
 fn lent_at(g: &G, tk: u32) -> Option<u32> {
     let mut q = tk;
-    while !matches!(g.tok(q) & 63, k::EQ | k::SEMI | k::EOF) {
+    while !matches!(g.tok(q).kind(), k::EQ | k::SEMI | k::EOF) {
         q += 1;
     }
-    if g.tok(q + 1) & 63 != k::LC {
+    if g.tok(q + 1).kind() != k::LC {
         return None;
     }
-    let at = crate::attr::start_of(g, q + 1 + (g.tok(q + 1) >> 6));
+    let at = crate::attr::start_of(g, q + 1 + g.tok(q + 1).payload());
     (g.tok(at) == k::AND).then_some(at)
 }
 /// Is `x` a type with a cell in it, whatever its parameters are?
@@ -566,18 +566,18 @@ fn held_cell(g: &G, c: &Konst) {
         return;
     }
     let Some(at) = lent_at(g, c.tok) else { return };
-    if g.tok(at + 1) & 63 != k::LC || g.tok(at + 2) & 63 != k::IDENT {
+    if g.tok(at + 1).kind() != k::LC || g.tok(at + 2).kind() != k::IDENT {
         return;
     }
     let var = g.tok(at + 2);
     // Does `Cell::new(..)` begin at `q`?
     let cell = |q: u32| {
-        g.tok(q) & 63 == k::IDENT && g.tok(q + 1) == k::PATH && g.tok(q + 3) & 63 == k::LP && {
-            holds_cell(g, g.lookup(c.module, g.tok(q) >> 6, 0))
+        g.tok(q).kind() == k::IDENT && g.tok(q + 1) == k::PATH && g.tok(q + 3).kind() == k::LP && {
+            holds_cell(g, g.lookup(c.module, g.tok(q).payload(), 0))
         }
     };
     let mut q = c.tok;
-    while g.tok(q) & 63 != k::LC {
+    while g.tok(q).kind() != k::LC {
         q += 1;
     }
     q += 1;
@@ -601,7 +601,7 @@ fn legit(g: &G, kind: u8, ty: Ty, o: u32, tk: u32) {
     // `= &mut [];`, which is not promoted as it would be anywhere else.
     let empty = {
         let mut q = tk;
-        while !matches!(g.tok(q) & 63, k::EQ | k::SEMI | k::EOF) {
+        while !matches!(g.tok(q).kind(), k::EQ | k::SEMI | k::EOF) {
             q += 1;
         }
         g.tok(q + 1) == k::AND && g.tok(q + 2) == kw(s::MUT) && g.tok(q + 3) == tok(k::LB, 1) && g.tok(q + 5) == k::SEMI
@@ -1296,7 +1296,7 @@ pub fn disc(g: &G, v: usize) -> i64 {
     if x.state == 0 && x.tok != 0 {
         x.state = 1;
         let (d, p) = anon128(g, x.tok, a.module, (a.ty, NONE, NONE), ty, false);
-        if g.tok(p) != k::COMMA && g.tok(p) & 63 != k::RC {
+        if g.tok(p) != k::COMMA && g.tok(p).kind() != k::RC {
             fail(p, "expected one of `,` or `}`");
         }
         give(i, d);
@@ -1369,18 +1369,18 @@ pub fn fields(g: &G, adt: u32) {
 #[cold]
 fn cyclic(g: &G, a: &Adt) -> ! {
     let mut q = a.tok;
-    while !matches!(g.tok(q) & 63, k::LC | k::LP | k::SEMI) {
+    while !matches!(g.tok(q).kind(), k::LC | k::LP | k::SEMI) {
         q += 1;
     }
-    let end = q + if g.tok(q) == k::SEMI { 0 } else { g.tok(q) >> 6 };
+    let end = q + if g.tok(q) == k::SEMI { 0 } else { g.tok(q).payload() };
     // The `[` around, or 0.
     let mut len = 0;
     while q < end {
         let t = g.tok(q);
-        if t & 63 == k::LB {
-            len = q + (t >> 6);
+        if t.kind() == k::LB {
+            len = q + t.payload();
         }
-        if q < len && t >> 6 == a.name && t & 63 == k::IDENT {
+        if q < len && t.payload() == a.name && t.kind() == k::IDENT {
             fail(q, "cycle detected when evaluating type-level constant");
         }
         q += 1;
@@ -1408,7 +1408,7 @@ fn read_fields(g: &G, adt: u32) {
         if kind == 2 {
             return (first as u32, 0);
         }
-        let end = p + (g.tok(p) >> 6);
+        let end = p + g.tok(p).payload();
         p += 1;
         while p < end {
             p = g.present(p, end, |q| g.skip_field(q, end));
@@ -1424,11 +1424,11 @@ fn read_fields(g: &G, adt: u32) {
                 0
             };
             let name = if kind == 0 {
-                if g.tok(p) & 63 != k::IDENT || g.tok(p + 1) != k::COLON {
+                if g.tok(p).kind() != k::IDENT || g.tok(p + 1) != k::COLON {
                     fail(p, "expected field");
                 }
                 p += 2;
-                g.tok(p - 2) >> 6
+                g.tok(p - 2).payload()
             } else {
                 (l.len() - first) as u32
             };
@@ -1499,7 +1499,7 @@ fn read_fields(g: &G, adt: u32) {
             let v = g.variants.at(v as usize);
             (v.fields, v.nfields) = list(p, v.kind);
             if v.kind != 2 {
-                p += (g.tok(p) >> 6) + 1;
+                p += g.tok(p).payload() + 1;
             }
             if v.tok != 0 {
                 p = g.skip_expr(p + 1);
@@ -1534,7 +1534,7 @@ pub fn scalars(g: &G, a: &Adt) -> Vec<bool> {
         if kind == 2 {
             return;
         }
-        let end = p + (g.tok(p) >> 6);
+        let end = p + g.tok(p).payload();
         p += 1;
         while p < end {
             p = g.present(p, end, |q| g.skip_field(q, end));
@@ -1549,7 +1549,7 @@ pub fn scalars(g: &G, a: &Adt) -> Vec<bool> {
                 p += 2;
             }
             loop {
-                p += match g.tok(p) & 63 {
+                p += match g.tok(p).kind() {
                     k::AND | k::ANDAND | k::LIFE | k::NTO => 1,
                     k::STAR => 2,
                     _ if g.tok(p) == kw(s::MUT) => 1,
@@ -1559,10 +1559,10 @@ pub fn scalars(g: &G, a: &Adt) -> Vec<bool> {
             let t = g.tok(p);
             l.push(
                 t == tok(k::LP, 1)
-                    || t & 63 == k::IDENT
-                        && !matches!(g.tok(p + 1) & 63, k::PATH | k::LT | k::SHL)
+                    || t.kind() == k::IDENT
+                        && !matches!(g.tok(p + 1).kind(), k::PATH | k::LT | k::SHL)
                         && (matches!(
-                            t >> 6,
+                            t.payload(),
                             s::BOOL
                                 | s::TCHAR
                                 | s::I8
@@ -1577,7 +1577,7 @@ pub fn scalars(g: &G, a: &Adt) -> Vec<bool> {
                                 | s::U128
                                 | s::F32
                                 | s::F64
-                        ) || matches!(g.name(t >> 6), "f16" | "f128")),
+                        ) || matches!(g.name(t.payload()), "f16" | "f128")),
             );
             p = next;
         }
@@ -1592,7 +1592,7 @@ pub fn scalars(g: &G, a: &Adt) -> Vec<bool> {
         let v = g.variants[v as usize];
         list(p, v.kind);
         if v.kind != 2 {
-            p += (g.tok(p) >> 6) + 1;
+            p += g.tok(p).payload() + 1;
         }
         if v.tok != 0 {
             p = g.skip_expr(p + 1);
@@ -1693,7 +1693,7 @@ pub fn build(g: &G, c: usize) {
 
 fn cycle(g: &G, c: u32) -> ! {
     let k = &g.consts[c as usize];
-    let word = if g.tok(k.tok - 1) & 63 == crate::lex::k::KW {
+    let word = if g.tok(k.tok - 1).kind() == crate::lex::k::KW {
         k.tok - 1
     } else {
         k.tok

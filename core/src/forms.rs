@@ -1,5 +1,6 @@
 //! More lints that are read from the tokens alone, see words.rs: how closures, variadic fns, and the attributes of
 //! macros and messages are written.
+use crate::lex::Token;
 use crate::{
     lex::{k, kw, s},
     lint::{close, l, open},
@@ -77,18 +78,18 @@ impl<'a> Reader<'a> {
     pub fn block_of_closure(&mut self, q: u32) {
         let g = self.g;
         let block = if g.tok(q + 1) == kw(s::MOVE) { q + 2 } else { q + 1 };
-        if g.tok(block) & 63 != k::LC {
+        if g.tok(block).kind() != k::LC {
             return;
         }
         let (mut a, mut e) = (q, close(g, block));
-        while g.tok(a - 1) & 63 == k::LC && close(g, a - 1) == e + 1 {
+        while g.tok(a - 1).kind() == k::LC && close(g, a - 1) == e + 1 {
             (a, e) = (a - 1, e + 1);
         }
         let mut start = a - 1;
         if g.tok(start) == k::OR {
             loop {
                 start -= 1;
-                match g.tok(start) & 63 {
+                match g.tok(start).kind() {
                     k::OR => break,
                     k::RP | k::RB | k::RC => start = open(g, start),
                     k::SEMI | k::LC | k::EOF => return,
@@ -114,11 +115,11 @@ impl<'a> Reader<'a> {
     /// `proc_macro_derive(Name, attributes(a, b))` with its list at `list`.
     pub fn derive_helpers(&mut self, list: u32) {
         let g = self.g;
-        if g.tok(list) & 63 != k::LP {
+        if g.tok(list).kind() != k::LP {
             return;
         }
         let end = close(g, list);
-        let Some(at) = (list + 1..end).find(|q| g.name_at(*q) == Some("attributes") && g.tok(*q + 1) & 63 == k::LP)
+        let Some(at) = (list + 1..end).find(|q| g.name_at(*q) == Some("attributes") && g.tok(*q + 1).kind() == k::LP)
         else {
             return;
         };
@@ -134,7 +135,7 @@ impl<'a> Reader<'a> {
     pub fn unnamed_dots(&mut self, a: u32, b: u32) {
         let g = self.g;
         for q in a..b {
-            if g.tok(q) != kw(s::FN) || g.tok(q + 1) & 63 != k::IDENT {
+            if g.tok(q) != kw(s::FN) || g.tok(q + 1).kind() != k::IDENT {
                 continue;
             }
             let list = if g.tok(q + 2) == k::LT {
@@ -142,14 +143,14 @@ impl<'a> Reader<'a> {
             } else {
                 q + 2
             };
-            if g.tok(list) & 63 != k::LP {
+            if g.tok(list).kind() != k::LP {
                 continue;
             }
             let dots = close(g, list).saturating_sub(2);
             if dots <= list
                 || g.tok(dots) != k::DOT2
                 || g.tok(dots + 1) != k::DOT
-                || !matches!(g.tok(dots - 1) & 63, k::LP | k::COMMA)
+                || !matches!(g.tok(dots - 1).kind(), k::LP | k::COMMA)
             {
                 continue;
             }
@@ -171,17 +172,17 @@ impl<'a> Reader<'a> {
         }
         let mut start = q;
         while g.tok(start - 1) == k::PATH {
-            start -= if g.tok(start - 2) & 63 == k::IDENT { 2 } else { 1 };
+            start -= if g.tok(start - 2).kind() == k::IDENT { 2 } else { 1 };
         }
-        if g.tok(start - 1) != k::ARROW || g.tok(start - 2) & 63 != k::RP {
+        if g.tok(start - 1) != k::ARROW || g.tok(start - 2).kind() != k::RP {
             return;
         }
         let list = open(g, start - 2);
-        let named = g.tok(list - 1) & 63 == k::IDENT && g.tok(list - 2) != kw(s::FN);
+        let named = g.tok(list - 1).kind() == k::IDENT && g.tok(list - 2) != kw(s::FN);
         if g.tok(list - 1) != kw(s::FN) && named {
             return;
         }
-        let foreign = g.tok(q + 1) & 63 == k::SEMI && self.around(start) == Some(s::EXTERN);
+        let foreign = g.tok(q + 1).kind() == k::SEMI && self.around(start) == Some(s::EXTERN);
         let what = if foreign {
             "declarations returning `c_void` are not compatible with C functions returning `void`"
         } else {
@@ -192,18 +193,18 @@ impl<'a> Reader<'a> {
     /// Is the item at `q` in a `trait` or an `extern` block?
     fn around(&self, mut q: u32) -> Option<u32> {
         let g = self.g;
-        while !matches!(g.tok(q) & 63, k::LC | k::EOF) {
+        while !matches!(g.tok(q).kind(), k::LC | k::EOF) {
             q -= 1;
-            if matches!(g.tok(q) & 63, k::RC | k::RP | k::RB) {
+            if matches!(g.tok(q).kind(), k::RC | k::RP | k::RB) {
                 q = open(g, q) - 1;
             }
         }
         let (mut word, mut is_fn) = (None, false);
-        while !matches!(g.tok(q - 1) & 63, k::SEMI | k::RC | k::RB | k::LC | k::EOF) {
+        while !matches!(g.tok(q - 1).kind(), k::SEMI | k::RC | k::RB | k::LC | k::EOF) {
             q -= 1;
             is_fn |= g.tok(q) == kw(s::FN);
             if g.tok(q) == kw(s::TRAIT) || g.tok(q) == kw(s::EXTERN) {
-                word = Some(g.tok(q) >> 6);
+                word = Some(g.tok(q).payload());
             }
         }
         word.filter(|_| !is_fn)
@@ -217,12 +218,12 @@ impl<'a> Reader<'a> {
         if !MESSAGES.iter().any(|x| x.0 == n && (x.1.is_empty() || g.writes(x.1))) {
             return self.say(at, l::unknown_diagnostic_attributes, "unknown diagnostic attribute".into());
         }
-        if n != "on_unimplemented" || g.tok(at + 1) & 63 != k::LP {
+        if n != "on_unimplemented" || g.tok(at + 1).kind() != k::LP {
             return;
         }
         let names = self.parameters(end);
         for q in at + 2..close(g, at + 1) {
-            if g.tok(q) & 63 == k::STR
+            if g.tok(q).kind() == k::STR
                 && g.tok(q - 1) == k::EQ
                 && matches!(g.name_at(q - 2), Some("message" | "label" | "note"))
             {
@@ -234,8 +235,8 @@ impl<'a> Reader<'a> {
     fn parameters(&self, end: u32) -> Option<(&'a str, Vec<&'a str>)> {
         let g = self.g;
         let mut q = end + 1;
-        while !matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EOF) && g.tok(q) != kw(s::TRAIT) {
-            q = if g.tok(q) & 63 == k::LB { close(g, q) } else { q } + 1;
+        while !matches!(g.tok(q).kind(), k::LC | k::SEMI | k::EOF) && g.tok(q) != kw(s::TRAIT) {
+            q = if g.tok(q).kind() == k::LB { close(g, q) } else { q } + 1;
         }
         if g.tok(q) != kw(s::TRAIT) {
             return None;

@@ -51,7 +51,7 @@ impl Fx<'_> {
         if !vain {
             return;
         }
-        let q = if g.tok(end) & 63 == k::RP {
+        let q = if g.tok(end).kind() == k::RP {
             open(g, end) - 1
         } else {
             end

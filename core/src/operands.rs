@@ -98,7 +98,7 @@ impl Fx<'_> {
         } else if are_known && of_right == Operand::Number {
             // A literal has its type only from what is wanted here.
             let start = crate::spans::left_operand(g, at);
-            if start + 1 == at && g.tok(start) & 63 == k::INT && self.has_no_suffix(start) {
+            if start + 1 == at && g.tok(start).kind() == k::INT && self.has_no_suffix(start) {
                 e.raise();
             }
             self.others.push(no_impl);
@@ -157,7 +157,7 @@ impl Fx<'_> {
     /// A string that is written there lives as long as the program, and rustc says so.
     pub(super) fn name_with_static(&self, ty: Ty, at: u32) -> String {
         let name = self.tn(ty);
-        let is_literal = matches!(self.g.tok(at) & 63, k::STR | k::BSTR);
+        let is_literal = matches!(self.g.tok(at).kind(), k::STR | k::BSTR);
         match name.strip_prefix('&') {
             Some(rest) if is_literal && !rest.starts_with('\'') => format!("&'static {rest}"),
             None if is_literal && name == "str" => "&'static str".into(),
@@ -176,7 +176,7 @@ impl Fx<'_> {
         let g = self.g;
         let (text, with, to) = if found == "`String`" {
             ("consider borrowing here", "&".to_string(), at + 1)
-        } else if found == "`char`" && g.tok(at + 1) & 63 == k::CHAR {
+        } else if found == "`char`" && g.tok(at + 1).kind() == k::CHAR {
             let start = g.offset(g.srcpos(at + 1));
             let source = String::from_utf8_lossy(&g.src[start..start + g.text_len(at + 1)]).to_string();
             let inner = source.trim_matches('\'').to_string();
@@ -288,7 +288,7 @@ impl Fx<'_> {
         };
         let takes = format!("takes {}", count(given));
         // rustc marks the call of a method, but the closure that is given to a fn.
-        let open = g.tok(start - 1) & 63 == k::LP && g.tok(start - 2) & 63 == k::IDENT;
+        let open = g.tok(start - 1).kind() == k::LP && g.tok(start - 2).kind() == k::IDENT;
         let is_method = open && g.tok(start - 3) == k::DOT;
         let label = format!("expected closure that takes {}", count(wanted));
         let at = match (is_method, open) {
@@ -322,11 +322,11 @@ impl Fx<'_> {
     pub(super) fn not_callable(&self, ty: Ty, start: u32, tk: u32) -> ! {
         let g = self.g;
         let name = self.name_with_static(ty, start);
-        let close = tk + (g.tok(tk) >> 6);
+        let close = tk + g.tok(tk).payload();
         self.unit_called(ty, start, tk);
         let mut e = CompileError::new(start, format!("expected function, found `{name}`"));
-        if start + 1 == tk && g.tok(start) & 63 == k::IDENT && start < crate::X0 {
-            let variable = g.name(g.tok(start) >> 6);
+        if start + 1 == tk && g.tok(start).kind() == k::IDENT && start < crate::X0 {
+            let variable = g.name(g.tok(start).payload());
             if let Some(at) = guard(|| crate::helps::variable(g, start, variable)).ok().flatten() {
                 e = e.beside(at, Extent::Token, format!("`{variable}` has type `{name}`"));
             }
@@ -347,9 +347,9 @@ fn with_operands(g: &G, mut e: CompileError, sign: u32, tr: u32, left: &str, rig
         return e;
     }
     let start = crate::spans::left_operand(g, sign);
-    let level = prec(g.tok(sign) & 63);
+    let level = prec(g.tok(sign).kind());
     let mut end = g.skip_operand(sign + 1);
-    while prec(g.tok(end) & 63) > level && g.tok(end) & 63 == g.tok(end) {
+    while prec(g.tok(end).kind()) > level && g.tok(end).kind() == g.tok(end) {
         end = g.skip_operand(end + 1);
     }
     e = e

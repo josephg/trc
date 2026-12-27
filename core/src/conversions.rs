@@ -3,6 +3,7 @@
 //! Apache-2.0), but found from the names of the two types. Only for errors, and in doubt nothing is proposed.
 use crate::fail::{Applicability, Edit, Remark};
 use crate::glob::*;
+use crate::lex::Token;
 use crate::lex::{k, kw, s};
 use crate::numbers::{as_method, is_number, needs_parens, shorthand};
 use crate::{around, attr};
@@ -242,9 +243,9 @@ impl Unlike<'_> {
             return None;
         };
         let around = around::own_fns(g)
-            .filter(|f| f.body != 0 && (f.body..f.body + (g.tok(f.body) >> 6)).contains(&self.from))
+            .filter(|f| f.body != 0 && (f.body..f.body + g.tok(f.body).payload()).contains(&self.from))
             .max_by_key(|f| f.body)?;
-        let arrow = around.sig + (g.tok(around.sig) >> 6) + 1;
+        let arrow = around.sig + g.tok(around.sig).payload() + 1;
         let given = g.tok(arrow + 1);
         let given = if g.tok(arrow) == k::ARROW && given & 63 == k::IDENT {
             g.name(given >> 6)
@@ -276,7 +277,7 @@ impl Unlike<'_> {
     }
     fn as_float(&self) -> Option<Vec<Remark>> {
         let g = self.g;
-        let is_literal = self.to == self.from + 1 && matches!(g.tok(self.from) & 63, k::INT | k::INTBIG);
+        let is_literal = self.to == self.from + 1 && matches!(g.tok(self.from).kind(), k::INT | k::INTBIG);
         if !is_literal || self.found != "{integer}" || !is_number(self.wanted) || !self.wanted.starts_with('f') {
             return None;
         }

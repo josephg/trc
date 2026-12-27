@@ -71,7 +71,7 @@ impl Fx<'_> {
         let slot = crate::asm::slot(t, t.arch == Arch::X64 && self.asm_whole(tk));
         // `global_asm!`, in a fn of its own that nobody calls: what no symbol leads to does nothing, and directives
         // that make one are not there.
-        let (global, me) = if g.name(self.t() >> 6) == "global_asm" {
+        let (global, me) = if g.name(self.t().payload()) == "global_asm" {
             (true, "global_asm")
         } else {
             (false, "naked_asm")
@@ -93,7 +93,7 @@ impl Fx<'_> {
             return e;
         }
         self.p += 1;
-        let end = self.p + (self.t() >> 6);
+        let end = self.p + self.t().payload();
         self.p += 1;
         let ns = std::mem::replace(&mut self.nostruct, false);
         // The texts, one below the other.
@@ -125,8 +125,8 @@ impl Fx<'_> {
             let (mut q, mut n) = (self.p, 1);
             while q < end {
                 let t = g.tok(q);
-                if matches!(t & 63, k::LP | k::LB | k::LC) {
-                    q += t >> 6;
+                if matches!(t.kind(), k::LP | k::LB | k::LC) {
+                    q += t.payload();
                 } else if t == k::COMMA {
                     n += 1;
                 }
@@ -145,30 +145,32 @@ impl Fx<'_> {
             }
             let at = self.p;
             let mut name = None;
-            if self.t() & 63 == k::IDENT && self.peek(1) == k::EQ {
-                name = Some(self.t() >> 6);
+            if self.t().kind() == k::IDENT && self.peek(1) == k::EQ {
+                name = Some(self.t().payload());
                 if ops.iter().any(|o| o.name == name) {
-                    self.err(format!("duplicate argument named `{}`", g.name(self.t() >> 6)));
+                    self.err(format!("duplicate argument named `{}`", g.name(self.t().payload())));
                 }
                 self.p += 2;
             }
-            let w = if matches!(self.t() & 63, k::IDENT | k::KW) {
-                g.name(self.t() >> 6)
+            let w = if matches!(self.t().kind(), k::IDENT | k::KW) {
+                g.name(self.t().payload())
             } else {
                 ""
             };
             self.p += 1;
             match w {
-                "options" | "clobber_abi" if self.t() & 63 == k::LP && name.is_none() && !(naked && w != "options") => {
-                    let e = self.p + (self.t() >> 6);
+                "options" | "clobber_abi"
+                    if self.t().kind() == k::LP && name.is_none() && !(naked && w != "options") =>
+                {
+                    let e = self.p + self.t().payload();
                     self.p += 1;
                     if self.p == e && w != "options" {
                         self.err("at least one abi must be provided as an argument to `clobber_abi`");
                     }
                     while self.p < e {
                         if w == "options" {
-                            let n = if matches!(self.t() & 63, k::IDENT | k::KW) {
-                                g.name(self.t() >> 6)
+                            let n = if matches!(self.t().kind(), k::IDENT | k::KW) {
+                                g.name(self.t().payload())
                             } else {
                                 ""
                             };
@@ -223,10 +225,10 @@ impl Fx<'_> {
                         named: false,
                         later: None,
                     };
-                    if self.t() & 63 != k::LP {
+                    if self.t().kind() != k::LP {
                         self.err("expected `(`");
                     }
-                    let e = self.p + (self.t() >> 6);
+                    let e = self.p + self.t().payload();
                     self.p += 1;
                     let q = self.p;
                     if self.asm_string(self.p) {
@@ -244,8 +246,8 @@ impl Fx<'_> {
                             Err(m) => fail(q, m),
                         }
                     } else {
-                        let n = if matches!(self.t() & 63, k::IDENT) {
-                            g.name(self.t() >> 6)
+                        let n = if matches!(self.t().kind(), k::IDENT) {
+                            g.name(self.t().payload())
                         } else {
                             ""
                         };
@@ -338,7 +340,7 @@ impl Fx<'_> {
                         named: false,
                         later: None,
                     };
-                    if g.tok(q) == k::AND && matches!(g.tok(q + 1) & 63, k::INT | k::INTBIG | k::FLOAT) {
+                    if g.tok(q) == k::AND && matches!(g.tok(q + 1).kind(), k::INT | k::INTBIG | k::FLOAT) {
                         fail(q, "using pointers in asm `const` operand is experimental");
                     }
                     let (mut p, mut d) = (q, 0);
@@ -346,11 +348,11 @@ impl Fx<'_> {
                     if self.gener {
                         while p < end && (d < p || g.tok(p) != k::COMMA) {
                             let t = g.tok(p);
-                            if matches!(t & 63, k::LP | k::LB | k::LC) {
-                                d = d.max(p + (t >> 6));
+                            if matches!(t.kind(), k::LP | k::LB | k::LC) {
+                                d = d.max(p + t.payload());
                             }
-                            o.used |=
-                                t & 63 == k::IDENT && self.psc.iter().any(|x| x.0 == t >> 6) || t == kw(s::SELFTY);
+                            o.used |= t.kind() == k::IDENT && self.psc.iter().any(|x| x.0 == t.payload())
+                                || t == kw(s::SELFTY);
                             p += 1;
                         }
                     }
@@ -421,7 +423,7 @@ impl Fx<'_> {
                     });
                 }
                 "label" => {
-                    if self.t() & 63 != k::LC {
+                    if self.t().kind() != k::LC {
                         self.err("expected `{`");
                     }
                     ops.push(Op {
@@ -441,7 +443,7 @@ impl Fx<'_> {
                         later: None,
                     });
                     blocks.push(self.p);
-                    self.p += (self.t() >> 6) + 1;
+                    self.p += self.t().payload() + 1;
                 }
                 _ => {
                     self.p = at;
@@ -778,10 +780,10 @@ impl Fx<'_> {
     fn asm_whole(&self, tk: u32) -> bool {
         let g = self.g;
         let class = g.syms.find("zmm_reg").map(|s| tok(k::IDENT, s));
-        let end = tk + 1 + (g.tok(tk + 1) >> 6);
+        let end = tk + 1 + g.tok(tk + 1).payload();
         (tk + 1..end).any(|p| {
             let t = g.tok(p);
-            Some(t) == class || t & 63 == k::STR && g.lit(t >> 6).starts_with(b"\"zmm")
+            Some(t) == class || t.kind() == k::STR && g.lit(t.payload()).starts_with(b"\"zmm")
         })
     }
     /// The first of the fns that stand for the same `global_asm!` as this one.
@@ -801,7 +803,7 @@ impl Fx<'_> {
         }
         let at = *entries.at.get(g.export_name(self.cur))?;
         self.p = tk + 1;
-        self.p += (self.t() >> 6) + 1;
+        self.p += self.t().payload() + 1;
         self.b.lib |= crate::pre::NAKED;
         let ty = self.mkfndef(entries.first, g.intern_tuple(&[]));
         let first = self.reify(E::new(ty, Unit));
@@ -891,10 +893,10 @@ impl Fx<'_> {
             if self.g.tok(q + 1) == k::BANG {
                 fail(q, "an inner attribute is not permitted in this context");
             }
-            if !matches!(self.g.name(self.g.tok(q + 2) >> 6), "cfg" | "cfg_attr") {
+            if !matches!(self.g.name(self.g.tok(q + 2).payload()), "cfg" | "cfg_attr") {
                 fail(q, "this attribute is not supported on assembly");
             }
-            q += 2 + (self.g.tok(q + 1) >> 6);
+            q += 2 + self.g.tok(q + 1).payload();
         }
         q
     }
@@ -917,10 +919,10 @@ impl Fx<'_> {
         true
     }
     fn asm_string(&self, mut q: u32) -> bool {
-        while self.g.tok(q) & 63 == k::NTO {
+        while self.g.tok(q).kind() == k::NTO {
             q += 1;
         }
-        matches!(self.g.tok(q) & 63, k::STR | k::MACID)
+        matches!(self.g.tok(q).kind(), k::STR | k::MACID)
     }
     fn asm_fn(&self) -> Option<u32> {
         let g = self.g;

@@ -97,7 +97,7 @@ impl Fx<'_> {
             (t::PARAM0 + n, 0)
         };
         self.p = start + 1;
-        if !matches!(self.t() & 63, k::IDENT | k::KW | k::PATH | k::LP | k::LB | k::ODD | k::LIFE | k::NTO) {
+        if !matches!(self.t().kind(), k::IDENT | k::KW | k::PATH | k::LP | k::LB | k::ODD | k::LIFE | k::NTO) {
             self.err("at least one trait must be specified");
         }
         let binds = std::mem::take(&mut self.binds);
@@ -306,9 +306,9 @@ impl Fx<'_> {
                     _ => {}
                 }
             }
-            let mut q = tf.sig + (g.tok(tf.sig) >> 6) + 1;
-            while !matches!(g.tok(q) & 63, k::LC | k::SEMI) && g.tok(q) != kw(s::WHERE) {
-                if g.tok(q) & 63 == k::MACID {
+            let mut q = tf.sig + g.tok(tf.sig).payload() + 1;
+            while !matches!(g.tok(q).kind(), k::LC | k::SEMI) && g.tok(q) != kw(s::WHERE) {
+                if g.tok(q).kind() == k::MACID {
                     q = crate::collect::past_call(g, q);
                     continue;
                 }
@@ -347,7 +347,7 @@ impl Fx<'_> {
         let mut me = !within;
         while !matches!(self.t(), k::GT | k::SHR | k::GE | k::SHREQ) {
             let t = self.t();
-            if t & 63 == k::LIFE {
+            if t.kind() == k::LIFE {
                 if !lts {
                     self.err("lifetime parameter must be listed before non-lifetime parameters");
                 }
@@ -882,7 +882,7 @@ impl Fx<'_> {
     /// Where the item is whose body this is.
     fn unlike_before(&self) -> ! {
         let mut at = self.def_tok();
-        if self.cur != u32::MAX && self.g.tok(at) & 63 == k::LP {
+        if self.cur != u32::MAX && self.g.tok(at).kind() == k::LP {
             at = crate::spans::sig_type(self.g, at, u32::MAX);
         }
         fail(at, "concrete type differs from previous defining opaque type use")
@@ -1069,8 +1069,8 @@ pub fn defines(g: &G, f: u32) -> bool {
 /// for the borrow checker to find.
 #[cold]
 fn lifetimes(g: &G, f: &Func, name: u32) {
-    let after = |q: u32| q + 1 + (g.tok(q) >> 6);
-    let is_life = |q: u32| g.tok(q) & 63 == k::LIFE;
+    let after = |q: u32| q + 1 + g.tok(q).payload();
+    let is_life = |q: u32| g.tok(q).kind() == k::LIFE;
     let mut bound: Vec<u32> = vec![]; // by a `for<..>`
     let mut within = 0; // the end of the last `Fn(..) -> ..`, where `'_` is one of its own
                         // Where what the fn returns begins.
@@ -1090,10 +1090,15 @@ fn lifetimes(g: &G, f: &Func, name: u32) {
             continue;
         }
         if t == kw(s::FOR) && g.tok(q + 1) == k::LT {
-            bound.extend((q + 2..g.skip_angles(q + 1)).filter(|q| is_life(*q)).map(|q| g.tok(q) >> 6));
+            bound.extend(
+                (q + 2..g.skip_angles(q + 1))
+                    .filter(|q| is_life(*q))
+                    .map(|q| g.tok(q).payload()),
+            );
         }
-        let closure = t == kw(s::FN) || t & 63 == k::IDENT && matches!(g.name(t >> 6), "Fn" | "FnMut" | "FnOnce");
-        if closure && g.tok(q + 1) & 63 == k::LP {
+        let closure =
+            t == kw(s::FN) || t.kind() == k::IDENT && matches!(g.name(t.payload()), "Fn" | "FnMut" | "FnOnce");
+        if closure && g.tok(q + 1).kind() == k::LP {
             within = after(q + 1);
             if g.tok(within) == k::ARROW {
                 within = type_end(g, within + 1, f.body);
@@ -1102,7 +1107,7 @@ fn lifetimes(g: &G, f: &Func, name: u32) {
         if t == name && g.tok(q + 1) == k::LT {
             let mut seen: Vec<u32> = vec![];
             for q in (q + 2..g.skip_angles(q + 1)).filter(|q| is_life(*q)) {
-                let l = g.tok(q) >> 6;
+                let l = g.tok(q).payload();
                 if l == s::STATIC || bound.contains(&l) || l == s::UNDERSCORE && q < within {
                     fail(place(q), format!("expected generic lifetime parameter, found `'{}`", g.name(l)));
                 }
@@ -1117,12 +1122,12 @@ fn lifetimes(g: &G, f: &Func, name: u32) {
 }
 /// Where the last value of the block at `body` begins, or its last statement.
 pub fn last_value(g: &G, body: u32) -> u32 {
-    let end = body + (g.tok(body) >> 6);
+    let end = body + g.tok(body).payload();
     let (mut q, mut last) = (body + 1, body + 1);
     while q < end {
         let t = g.tok(q);
-        if matches!(t & 63, k::LP | k::LB | k::LC) {
-            q += t >> 6;
+        if matches!(t.kind(), k::LP | k::LB | k::LC) {
+            q += t.payload();
         }
         if t == k::SEMI && q + 1 < end {
             last = q + 1;
@@ -1134,8 +1139,8 @@ pub fn last_value(g: &G, body: u32) -> u32 {
 /// The end of the type at `q`: the first token before `end` that is in no group and cannot go on with it.
 fn type_end(g: &G, mut q: u32, end: u32) -> u32 {
     while q < end {
-        match g.tok(q) & 63 {
-            k::LP | k::LB => q += g.tok(q) >> 6,
+        match g.tok(q).kind() {
+            k::LP | k::LB => q += g.tok(q).payload(),
             k::LT => {
                 q = g.skip_angles(q);
                 continue;
@@ -1194,7 +1199,7 @@ pub fn link(g: &G, fx: &mut Fx) {
     let (fns, ks, last) = (g.base.fns..g.fns.len() as u32, g.base.consts..g.consts.len() as u32, g.atys.len() as u32);
     let at = g.definers.lock().unwrap().clone();
     for q in at {
-        let end = q - 1 + (g.tok(q - 1) >> 6);
+        let end = q - 1 + g.tok(q - 1).payload();
         let (f, c) = match crate::attr::fn_behind(g, q) {
             Some(s) => (fns.clone().find(|f| g.fns[*f as usize].sig == s), None),
             None => (
@@ -1219,15 +1224,15 @@ pub fn link(g: &G, fx: &mut Fx) {
                     p += 1;
                     continue;
                 }
-                if t & 63 != k::IDENT && t & 63 != k::KW {
+                if t.kind() != k::IDENT && t.kind() != k::KW {
                     fail(p, "malformed `define_opaque` attribute input");
                 }
                 cur = if cur == 0 {
-                    fx.first(m, t >> 6, 0)
+                    fx.first(m, t.payload(), 0)
                 } else if t == kw(s::SUPER) {
                     g.up(cur)
                 } else {
-                    g.member(cur, t >> 6, 0, m)
+                    g.member(cur, t.payload(), 0, m)
                 };
                 p += 1;
                 if g.tok(p) != k::PATH {
@@ -1239,7 +1244,7 @@ pub fn link(g: &G, fx: &mut Fx) {
                     start,
                     format!(
                         "cannot find type alias or associated type with opaque types `{}` in this scope",
-                        g.name(g.tok(p - 1) >> 6)
+                        g.name(g.tok(p - 1).payload())
                     ),
                 );
             }
@@ -1302,7 +1307,7 @@ pub fn link(g: &G, fx: &mut Fx) {
             (y.w0, y.nw) = (x.w0, x.nw);
         }
         if x.al == ALIAS {
-            let len = |q: u32| g.tok(q) >> 6;
+            let len = |q: u32| g.tok(q).payload();
             if let Some(f) = fns
                 .clone()
                 .filter(|f| {
@@ -1319,8 +1324,8 @@ pub fn link(g: &G, fx: &mut Fx) {
                 if q > x.tok || q == 0 {
                     continue;
                 }
-                while !matches!(g.tok(q) & 63, k::SEMI | k::EOF) {
-                    if matches!(g.tok(q) & 63, k::LC | k::LP | k::LB) {
+                while !matches!(g.tok(q).kind(), k::SEMI | k::EOF) {
+                    if matches!(g.tok(q).kind(), k::LC | k::LP | k::LB) {
                         if q < x.tok && x.tok < q + len(q) {
                             addk(c, it);
                             break;

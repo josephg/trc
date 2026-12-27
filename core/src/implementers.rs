@@ -3,6 +3,7 @@
 use crate::attr;
 use crate::fail::{Labelled, Remark, Unmet};
 use crate::glob::*;
+use crate::lex::Token;
 use crate::lex::{k, kw, s};
 use crate::marks::Extent;
 use crate::wording::{with_names, PARAM};
@@ -158,7 +159,7 @@ fn implementer(g: &G, im: &TImpl, wanted: &Kind) -> Option<Implementer> {
     }
     let ty = crate::spans::self_type(g, im.tok);
     let behind = g.skip_ty(ty);
-    let name = if (ty..behind).any(|q| g.tok(q) & 63 == k::LIFE) {
+    let name = if (ty..behind).any(|q| g.tok(q).kind() == k::LIFE) {
         crate::requires::as_written(g, ty, behind)
     } else {
         with_names(g, &g.tyname(me), im.tok)

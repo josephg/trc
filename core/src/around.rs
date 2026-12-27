@@ -4,6 +4,7 @@
 use crate::attr;
 use crate::fail::{Labelled, Remark};
 use crate::glob::*;
+use crate::lex::Token;
 use crate::lex::{k, kw, s};
 use crate::marks::Extent;
 use crate::spans;
@@ -75,21 +76,22 @@ fn reason(g: &G, from: u32, wanted: &str) -> Reasons {
 fn of_branches(g: &G, from: u32, wanted: &str) -> Option<Reasons> {
     // Of a branch with a block it is the last value in there. One that leaves has no type.
     let value_of = |start: u32| {
-        let value = if g.tok(start) & 63 == k::LC {
+        let value = if g.tok(start).kind() == k::LC {
             crate::fx::opaque::last_value(g, start)
         } else {
             start
         };
         let word = g.tok(value);
         let leaves = [s::RETURN, s::BREAK, s::CONTINUE].iter().any(|x| word == kw(*x))
-            || word & 63 == k::MACID && matches!(g.name(word >> 6), "panic" | "todo" | "unimplemented" | "unreachable")
-            || word & 63 == k::RC;
-        let is_given_up = g.tok(start) & 63 == k::LC && g.tok(start + (g.tok(start) >> 6) - 1) == k::SEMI;
+            || word.kind() == k::MACID
+                && matches!(g.name(word.payload()), "panic" | "todo" | "unimplemented" | "unreachable")
+            || word.kind() == k::RC;
+        let is_given_up = g.tok(start).kind() == k::LC && g.tok(start + g.tok(start).payload() - 1) == k::SEMI;
         (!leaves && !is_given_up).then_some(value)
     };
     let said = |tok: u32, label: String| Labelled { tok, extent: Extent::Expr, label };
     if spans::is_free_arm(g, from) {
-        let arrow = if g.tok(from - 1) & 63 == k::LC {
+        let arrow = if g.tok(from - 1).kind() == k::LC {
             from - 2
         } else {
             from - 1
@@ -146,10 +148,10 @@ fn of_assignment(g: &G, sign: u32) -> Reasons {
     let Some(start) = attr::assignment(g, sign) else {
         return Reasons::default();
     };
-    if start + 1 != sign || g.tok(start) & 63 != k::IDENT {
+    if start + 1 != sign || g.tok(start).kind() != k::IDENT {
         return marked(start, Extent::UpTo(sign), OF_BINDING);
     }
-    let name = g.name(g.tok(start) >> 6);
+    let name = g.name(g.tok(start).payload());
     crate::helps::variable(g, start, name).map_or(Reasons::default(), |variable| of_variable(g, variable))
 }
 
@@ -159,7 +161,7 @@ const OF_BINDING: &str = "expected due to the type of this binding";
 fn of_variable(g: &G, variable: u32) -> Reasons {
     let pattern = variable - u32::from(g.tok(variable - 1) == kw(s::MUT));
     let behind = variable + 1;
-    let is_parameter = matches!(g.tok(pattern - 1) & 63, k::LP | k::COMMA) && g.tok(behind) == k::COLON;
+    let is_parameter = matches!(g.tok(pattern - 1).kind(), k::LP | k::COMMA) && g.tok(behind) == k::COLON;
     let (at, extent, what) = match g.tok(behind) {
         k::COLON if is_parameter => (behind + 1, Extent::Type, "parameter type"),
         k::COLON if g.tok(pattern - 1) == kw(s::LET) => (behind + 1, Extent::Type, "type"),
@@ -167,7 +169,7 @@ fn of_variable(g: &G, variable: u32) -> Reasons {
         _ => return marked(pattern, Extent::UpTo(behind), OF_BINDING),
     };
     let mut reasons = marked(at, extent, format!("expected due to this {what}"));
-    let is_apart = g.place(pattern).0 != g.place(at).0 || g.tok(at) & 63 == k::MACID;
+    let is_apart = g.place(pattern).0 != g.place(at).0 || g.tok(at).kind() == k::MACID;
     if is_apart {
         reasons
             .beside
@@ -179,7 +181,7 @@ fn of_variable(g: &G, variable: u32) -> Reasons {
 /// What is said of the tuple or array at `open`, whose parts the assignment gives values.
 fn of_places(g: &G, open: u32, wanted: &str) -> Option<Reasons> {
     let behind = g.behind_tree(open);
-    if !matches!(g.tok(open) & 63, k::LP | k::LB) || attr::assignment(g, behind) != Some(open) {
+    if !matches!(g.tok(open).kind(), k::LP | k::LB) || attr::assignment(g, behind) != Some(open) {
         return None;
     }
     let mut reasons = marked(behind + 1, Extent::Scrutinee, format!("this expression has type `{wanted}`"));
@@ -189,14 +191,14 @@ fn of_places(g: &G, open: u32, wanted: &str) -> Option<Reasons> {
 
 /// The same for `from`, a variable in `(a, b) = ..`.
 pub fn of_place(g: &G, from: u32) -> Option<Reasons> {
-    if g.tok(from) & 63 != k::IDENT || !matches!(g.tok(from + 1) & 63, k::COMMA | k::RP | k::RB) {
+    if g.tok(from).kind() != k::IDENT || !matches!(g.tok(from + 1).kind(), k::COMMA | k::RP | k::RB) {
         return None;
     }
     let mut open = from;
-    while matches!(g.tok(open - 1) & 63, k::LP | k::LB | k::COMMA) {
+    while matches!(g.tok(open - 1).kind(), k::LP | k::LB | k::COMMA) {
         open = opener(g, open);
         if g.tok(g.behind_tree(open)) == k::EQ {
-            let variable = crate::helps::variable(g, open, g.name(g.tok(from) >> 6))?;
+            let variable = crate::helps::variable(g, open, g.name(g.tok(from).payload()))?;
             let pattern = variable - u32::from(g.tok(variable - 1) == kw(s::MUT));
             return Some(marked(pattern, Extent::UpTo(variable + 1), OF_BINDING));
         }
@@ -211,12 +213,12 @@ pub fn begins_pattern(g: &G, from: u32) -> bool {
         match g.tok(q) {
             t if t == kw(s::LET) || t == kw(s::FOR) => return true,
             // Behind another arm, or the first.
-            t if matches!(t & 63, k::COMMA | k::RC | k::LC) => {
-                let open = if t & 63 == k::LC { q } else { opener(g, q) };
-                return g.tok(open) & 63 == k::LC && spans::head_words(g, open).contains(&kw(s::MATCH));
+            t if matches!(t.kind(), k::COMMA | k::RC | k::LC) => {
+                let open = if t.kind() == k::LC { q } else { opener(g, q) };
+                return g.tok(open).kind() == k::LC && spans::head_words(g, open).contains(&kw(s::MATCH));
             }
-            t if matches!(t & 63, k::RP | k::RB) => q = attr::open_of(g, q) - 1,
-            t if matches!(t & 63, k::LP | k::LB | k::SEMI | k::FATARROW | k::EQ | k::EOF) => return false,
+            t if matches!(t.kind(), k::RP | k::RB) => q = attr::open_of(g, q) - 1,
+            t if matches!(t.kind(), k::LP | k::LB | k::SEMI | k::FATARROW | k::EQ | k::EOF) => return false,
             _ => q -= 1,
         }
     }
@@ -246,7 +248,7 @@ fn of_pattern(g: &G, from: u32, wanted: &str) -> Option<Reasons> {
 
 /// The name of the fn whose result type is at `at`: an error there says that its body ends without a value.
 fn fn_without_value(g: &G, at: u32) -> Option<u32> {
-    if g.tok(at - 1) != k::ARROW || g.tok(at - 2) & 63 != k::RP {
+    if g.tok(at - 1) != k::ARROW || g.tok(at - 2).kind() != k::RP {
         return None;
     }
     let sig = attr::open_of(g, at - 2);
@@ -267,14 +269,14 @@ fn type_parameter(g: &G, at: u32, role: &str, label: &str) -> Option<Labelled> {
     let (_, name) = label.split_once(&format!("{role} type parameter `"))?;
     let name = name.split('`').next()?;
     let around = own_fns(g)
-        .filter(|f| f.body != 0 && (f.sig..f.body + (g.tok(f.body) >> 6)).contains(&at))
+        .filter(|f| f.body != 0 && (f.sig..f.body + g.tok(f.body).payload()).contains(&at))
         .max_by_key(|f| f.body)?;
     let lists = [around.gt, around.igt].map(|list| list & !GC);
     let declared = lists.into_iter().filter(|list| *list != 0).find_map(|list| {
         let params = spans::list(g, list + 1, g.skip_angles(list) - 1);
         params
             .into_iter()
-            .find(|q| g.tok(*q) & 63 == k::IDENT && g.name(g.tok(*q) >> 6) == name)
+            .find(|q| g.tok(*q).kind() == k::IDENT && g.name(g.tok(*q).payload()) == name)
     })?;
     let of_two = label.matches("type parameter `").count() == 2;
     let label = format!("{role} {}type parameter", if of_two { "" } else { "this " });
@@ -299,7 +301,7 @@ fn argument_of_call(g: &G, value: &Value) -> Option<Reasons> {
     if matches!(g.tok(name), k::GT | k::SHR) {
         name = spans::open_angle(g, name) - 2;
     }
-    if g.tok(name) & 63 != k::IDENT {
+    if g.tok(name).kind() != k::IDENT {
         return None;
     }
     let is_method = g.tok(name - 1) == k::DOT;
@@ -320,7 +322,7 @@ fn argument_of_call(g: &G, value: &Value) -> Option<Reasons> {
             places.push(Labelled { tok: head, extent: Extent::Line, label: String::new() });
         }
         if let Some(params) = callee.params {
-            let list = spans::list(g, params + 1, params + (g.tok(params) >> 6));
+            let list = spans::list(g, params + 1, params + g.tok(params).payload());
             let place = |tok: &u32| Labelled { tok: *tok, extent: Extent::Parameter, label: String::new() };
             places.extend(list.get(position + is_method as usize).map(place));
         }
@@ -335,7 +337,7 @@ fn argument_of_call(g: &G, value: &Value) -> Option<Reasons> {
 /// The bracket that `q` is in.
 pub fn opener(g: &G, mut q: u32) -> u32 {
     loop {
-        q = match g.tok(q - 1) & 63 {
+        q = match g.tok(q - 1).kind() {
             k::RP | k::RB | k::RC => attr::open_of(g, q - 1),
             k::LP | k::LB | k::LC | k::EOF => return q - 1,
             _ => q - 1,
@@ -346,15 +348,15 @@ pub fn opener(g: &G, mut q: u32) -> u32 {
 /// The `(` before the arguments of which `value` is one.
 pub fn around_argument(g: &G, value: &Value) -> Option<u32> {
     let mut q = value.from - 1;
-    while g.tok(q) & 63 != k::LP {
-        q = match g.tok(q) & 63 {
+    while g.tok(q).kind() != k::LP {
+        q = match g.tok(q).kind() {
             k::RP | k::RB | k::RC => attr::open_of(g, q) - 1,
             k::LB | k::LC | k::EOF | k::SEMI => return None,
             _ => q - 1,
         };
     }
     let is_whole =
-        matches!(g.tok(value.from - 1) & 63, k::LP | k::COMMA) && matches!(g.tok(value.to), k::COMMA | k::RP);
+        matches!(g.tok(value.from - 1).kind(), k::LP | k::COMMA) && matches!(g.tok(value.to), k::COMMA | k::RP);
     is_whole.then_some(q)
 }
 
@@ -372,7 +374,7 @@ struct Callee {
 impl Callee {
     /// What the name at `name` stands for in a call. None in doubt: there may be several.
     fn named(g: &G, name: u32, is_method: bool) -> Option<Callee> {
-        let symbol = g.tok(name) >> 6;
+        let symbol = g.tok(name).payload();
         let of_library = |kind| Some(Callee { kind, kind_defined: kind, name: 0, params: None });
         if matches!(g.name(symbol), "Some" | "Ok" | "Err") {
             return of_library("enum variant");
@@ -415,10 +417,10 @@ impl Value {
     /// The value at `from`, or the blocks around it that end with it.
     pub fn around(g: &G, from: u32) -> Value {
         let mut value = Value { from, to: crate::marks::behind(g, from, Extent::Expr, "") };
-        while g.tok(value.to) & 63 == k::RC {
+        while g.tok(value.to).kind() == k::RC {
             let open = attr::open_of(g, value.to);
             let word = g.tok(open - 1);
-            let begins = matches!(word & 63, k::EQ | k::LC | k::RC | k::SEMI | k::FATARROW | k::LP | k::COMMA);
+            let begins = matches!(word.kind(), k::EQ | k::LC | k::RC | k::SEMI | k::FATARROW | k::LP | k::COMMA);
             let is_value = word == kw(s::UNSAFE) || begins;
             if !is_value {
                 break;
@@ -434,20 +436,20 @@ impl Value {
 /// its tail, or in a branch of that.
 fn type_of_result(g: &G, from: u32) -> Option<u32> {
     let result_of = |f: &Func| {
-        let arrow = f.sig + (g.tok(f.sig) >> 6) + 1;
+        let arrow = f.sig + g.tok(f.sig).payload() + 1;
         (g.tok(arrow) == k::ARROW).then_some(arrow + 1)
     };
     let (mut from, mut to) = (from, crate::marks::behind(g, from, Extent::Expr, ""));
     loop {
         if g.tok(from - 1) == kw(s::RETURN) {
-            let is_around = |f: &&Func| f.body != 0 && (f.body..f.body + (g.tok(f.body) >> 6)).contains(&from);
+            let is_around = |f: &&Func| f.body != 0 && (f.body..f.body + g.tok(f.body).payload()).contains(&from);
             return result_of(own_fns(g).filter(is_around).max_by_key(|f| f.body)?);
         }
         if g.tok(from - 1) == k::FATARROW {
             (from, to) = crate::recover::match_of_arm(g, from)?;
             continue;
         }
-        if g.tok(to) & 63 != k::RC {
+        if g.tok(to).kind() != k::RC {
             return None;
         }
         let open = attr::open_of(g, to);
@@ -460,7 +462,7 @@ fn type_of_result(g: &G, from: u32) -> Option<u32> {
         let word = g.tok(open - 1);
         if word == kw(s::UNSAFE) {
             (from, to) = (open - 1, to + 1);
-        } else if matches!(word & 63, k::EQ | k::LC | k::RC | k::SEMI | k::FATARROW | k::LP | k::COMMA) {
+        } else if matches!(word.kind(), k::EQ | k::LC | k::RC | k::SEMI | k::FATARROW | k::LP | k::COMMA) {
             (from, to) = (open, to + 1);
         } else {
             from = start_of_if(g, open)?;
@@ -481,7 +483,7 @@ fn start_of_if(g: &G, mut open: u32) -> Option<u32> {
             open = start;
         }
         // The block before the `else`, if this is none of a `let`.
-        if g.tok(open - 2) & 63 != k::RC {
+        if g.tok(open - 2).kind() != k::RC {
             return None;
         }
         open = attr::open_of(g, open - 2);
@@ -498,8 +500,8 @@ fn type_given(g: &G, sign: u32) -> Option<(u32, Option<&'static str>)> {
             t if t == kw(s::LET) => return Some((colon?, None)),
             t if t == kw(s::CONST) => return Some((colon?, Some("constant"))),
             t if t == kw(s::STATIC) => return Some((colon?, Some("static"))),
-            t if matches!(t & 63, k::RP | k::RB | k::RC) => q = attr::open_of(g, q),
-            t if matches!(t & 63, k::SEMI | k::LC | k::LP | k::LB | k::EOF) => return None,
+            t if matches!(t.kind(), k::RP | k::RB | k::RC) => q = attr::open_of(g, q),
+            t if matches!(t.kind(), k::SEMI | k::LC | k::LP | k::LB | k::EOF) => return None,
             _ => {}
         }
         q -= 1;

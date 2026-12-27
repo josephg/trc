@@ -21,26 +21,26 @@ impl Fx<'_> {
     /// Is the group that begins at `q`, itself or what is in it, a pattern when something is assigned to it? `(x)` is
     /// not.
     pub(super) fn takes_apart(&self, q: u32) -> bool {
-        let end = q + (self.g.tok(q) >> 6);
-        if self.g.tok(q) & 63 == k::NTO {
-            let c = if self.g.tok(q + 1) & 63 == k::NTO {
+        let end = q + self.g.tok(q).payload();
+        if self.g.tok(q).kind() == k::NTO {
+            let c = if self.g.tok(q + 1).kind() == k::NTO {
                 q + 1
             } else {
                 self.ctor_group(q + 1)
             };
-            return if matches!(self.g.tok(q + 1) & 63, k::LP | k::LB) {
-                q + 1 + (self.g.tok(q + 1) >> 6) + 1 == end && self.takes_apart(q + 1)
+            return if matches!(self.g.tok(q + 1).kind(), k::LP | k::LB) {
+                q + 1 + self.g.tok(q + 1).payload() + 1 == end && self.takes_apart(q + 1)
             } else {
-                c != 0 && c + (self.g.tok(c) >> 6) + 1 == end && (c != q + 1 || self.takes_apart(c))
+                c != 0 && c + self.g.tok(c).payload() + 1 == end && (c != q + 1 || self.takes_apart(c))
             };
         }
         let t = self.g.tok(q + 1);
-        self.g.tok(q) & 63 != k::LP
+        self.g.tok(q).kind() != k::LP
             || q + 1 == end
-            || matches!(t & 63, k::LP | k::LB | k::DOT2)
+            || matches!(t.kind(), k::LP | k::LB | k::DOT2)
             || t == kw(s::UNDERSCORE)
             || self.has_comma(q + 1, end)
-            || t & 63 == k::NTO && q + 1 + (t >> 6) + 1 == end && self.takes_apart(q + 1)
+            || t.kind() == k::NTO && q + 1 + t.payload() + 1 == end && self.takes_apart(q + 1)
     }
     /// Is `a..b`, the expansion of a macro, a pattern when something is assigned to it?
     pub(super) fn apart_in(&self, a: u32, b: u32) -> bool {
@@ -48,21 +48,21 @@ impl Fx<'_> {
         if t == kw(s::UNDERSCORE) || a == b {
             return a + 1 == b;
         }
-        let c = if matches!(t & 63, k::LP | k::LB | k::NTO) {
+        let c = if matches!(t.kind(), k::LP | k::LB | k::NTO) {
             a
         } else {
             self.ctor_group(a)
         };
-        c != 0 && c + (self.g.tok(c) >> 6) + 1 == b && (c != a || self.takes_apart(a))
+        c != 0 && c + self.g.tok(c).payload() + 1 == b && (c != a || self.takes_apart(a))
     }
     /// Is `a..b` the path of a unit struct or variant?
     pub(super) fn unit_at(&mut self, mut a: u32, mut b: u32) -> bool {
-        while self.g.tok(a) & 63 == k::NTO && a + (self.g.tok(a) >> 6) + 1 == b {
+        while self.g.tok(a).kind() == k::NTO && a + self.g.tok(a).payload() + 1 == b {
             (a, b) = (a + 1, b - 1);
         }
         if a == b
-            || (a..b).any(|q| !matches!(self.g.tok(q) & 63, k::IDENT | k::KW | k::PATH))
-            || self.g.tok(a) & 63 == k::IDENT && self.scope[(self.g.tok(a) >> 6) as usize] != 0
+            || (a..b).any(|q| !matches!(self.g.tok(q).kind(), k::IDENT | k::KW | k::PATH))
+            || self.g.tok(a).kind() == k::IDENT && self.scope[self.g.tok(a).payload() as usize] != 0
         {
             return false;
         }
@@ -155,10 +155,10 @@ impl Fx<'_> {
     /// is left to do.
     fn unit_pat(&mut self, e: E, end: u32) -> bool {
         let tk = self.p;
-        if self.g.tok(end - 1) & 63 != k::IDENT
+        if self.g.tok(end - 1).kind() != k::IDENT
             && self.g.tok(end - 1) != kw(s::SELFTY)
             && !matches!(self.g.tok(end - 1), k::GT | k::SHR)
-            || (tk..end).any(|q| matches!(self.g.tok(q) & 63, k::DOT | k::LP | k::LB | k::LC | k::STAR))
+            || (tk..end).any(|q| matches!(self.g.tok(q).kind(), k::DOT | k::LP | k::LB | k::LC | k::STAR))
         {
             return false;
         }
@@ -196,8 +196,8 @@ impl Fx<'_> {
             self.p += 1;
             return;
         }
-        let close = |s: &Self, q: u32| q + (s.g.tok(q) >> 6);
-        match t & 63 {
+        let close = |s: &Self, q: u32| q + s.g.tok(q).payload();
+        match t.kind() {
             // What `recover.rs` leaves out.
             k::LC if self.telling && close(self, tk) + 1 == end => self.p = end,
             k::NTO if close(self, tk) + 1 == end => {
@@ -208,7 +208,7 @@ impl Fx<'_> {
             k::MACID | k::IDENT | k::KW | k::PATH
                 if {
                     let q = self.mac_at();
-                    self.g.tok(q) & 63 == k::MACID && close(self, q + 2) + 1 == end
+                    self.g.tok(q).kind() == k::MACID && close(self, q + 2) + 1 == end
                 } =>
             {
                 let (a, b, _) = self.expand();
@@ -221,7 +221,7 @@ impl Fx<'_> {
             k::LP | k::LB if close(self, tk) + 1 == end && self.takes_apart(tk) => {
                 let end = end - 1;
                 self.p += 1;
-                if t & 63 == k::LP && self.p != end && !self.is_rest(self.p, end) && !self.has_comma(self.p, end) {
+                if t.kind() == k::LP && self.p != end && !self.is_rest(self.p, end) && !self.has_comma(self.p, end) {
                     self.take_apart(e, end, out);
                     self.p = end + 1;
                     return;
@@ -229,9 +229,9 @@ impl Fx<'_> {
                 let l = self.parts(end);
                 let rest = l.iter().position(|q| self.is_rest(q.0, q.1));
                 if let Some(second) = l.iter().skip(rest.map_or(l.len(), |r| r + 1)).find(|q| self.is_rest(q.0, q.1)) {
-                    super::pat::second_rest(second.0, t & 63 == k::LP);
+                    super::pat::second_rest(second.0, t.kind() == k::LP);
                 }
-                if t & 63 == k::LP && rest.is_none() && self.is_var(e.ty()) {
+                if t.kind() == k::LP && rest.is_none() && self.is_var(e.ty()) {
                     let s = self.fresh(l.len() as u32);
                     let t = if l.is_empty() {
                         t::UNIT
@@ -240,7 +240,7 @@ impl Fx<'_> {
                     };
                     self.unify(e.ty(), t);
                 }
-                if t & 63 == k::LB && rest.is_none() && self.is_var(e.ty()) {
+                if t.kind() == k::LB && rest.is_none() && self.is_var(e.ty()) {
                     let element = self.newvar(false);
                     let array = self.newlt(Lt::Array(element, l.len() as u32));
                     self.unify(e.ty(), array);
@@ -248,29 +248,29 @@ impl Fx<'_> {
                 self.learn(e.ty());
                 let e = e.typed(self.sh(e.ty()));
                 let (n, known) = match self.lk_any(e.ty()) {
-                    Lt::Tuple(_, n) if t & 63 == k::LP => (n, true),
-                    Lt::Array(_, n) if t & 63 == k::LB => {
+                    Lt::Tuple(_, n) if t.kind() == k::LP => (n, true),
+                    Lt::Array(_, n) if t.kind() == k::LB => {
                         (self.known_len(n, l.len() as u32, rest.is_none(), self.p), true)
                     }
-                    _ if t & 63 == k::LP && l.is_empty() => {
+                    _ if t.kind() == k::LP && l.is_empty() => {
                         self.must(e.ty(), t::UNIT);
                         (0, true)
                     }
-                    _ if t & 63 == k::LP && e.ty() == t::UNIT => (0, true),
+                    _ if t.kind() == k::LP && e.ty() == t::UNIT => (0, true),
                     _ => (0, false),
                 };
                 if !known {
                     if self.is_var(e.ty()) {
                         fail(tk, "type annotations needed");
                     }
-                    if t & 63 == k::LP {
+                    if t.kind() == k::LP {
                         self.no_tuple(tk, end, e.ty(), None);
                     }
                     super::pat::no_list(tk, &self.tn(e.ty()));
                 }
                 let given = l.len() as u32 - rest.is_some() as u32;
                 if given > n || given != n && rest.is_none() {
-                    if t & 63 == k::LP {
+                    if t.kind() == k::LP {
                         self.no_tuple(tk, end, e.ty(), Some(n));
                     }
                     super::pat::other_length(tk, n, given, rest.is_some());
@@ -356,7 +356,7 @@ impl Fx<'_> {
                     };
                     self.p = a;
                     self.take_part(
-                        if t & 63 == k::LP {
+                        if t.kind() == k::LP {
                             trail::El::Field(trail::PART | i)
                         } else {
                             trail::El::At(2 * i, 0)
@@ -378,7 +378,7 @@ impl Fx<'_> {
                 let P::Def(td, vd) = self.path() else {
                     self.err("invalid left-hand side of assignment")
                 };
-                let named = self.t() & 63 == k::LC;
+                let named = self.t().kind() == k::LC;
                 let vd = if named { braced(td, vd) } else { vd };
                 let td = self.unalias(td);
                 let x = match dk(vd) {
@@ -398,7 +398,7 @@ impl Fx<'_> {
                 }
                 let own = self.pty;
                 let (ty, fields, n, kind) = self.ctor(x, own);
-                if named == (kind == 1) && !(named && matches!(self.peek(1) & 63, k::INT | k::RC))
+                if named == (kind == 1) && !(named && matches!(self.peek(1).kind(), k::INT | k::RC))
                     || kind == 2 && !named
                 {
                     self.wrong_kind_of_pattern(self.p, x);
@@ -436,14 +436,14 @@ impl Fx<'_> {
                     };
                     if named {
                         let nt = self.g.tok(a);
-                        i = if nt & 63 == k::INT {
-                            nt >> 6
+                        i = if nt.kind() == k::INT {
+                            nt.payload()
                         } else {
                             self.g
                                 .fields
                                 .slice(fields as usize, n as usize)
                                 .iter()
-                                .position(|f| f.name == nt >> 6 && nt & 63 == k::IDENT)
+                                .position(|f| f.name == nt.payload() && nt.kind() == k::IDENT)
                                 .map_or(n, |x| x as u32)
                         };
                         self.p = a;
@@ -496,13 +496,13 @@ impl Fx<'_> {
     fn ctor_group(&self, mut q: u32) -> u32 {
         loop {
             let t = self.g.tok(q);
-            q = match t & 63 {
+            q = match t.kind() {
                 k::LT | k::SHL => self.g.skip_angles(q),
                 k::IDENT | k::KW => q + 1,
                 _ => return 0,
             };
             if self.g.tok(q) != k::PATH {
-                return if matches!(self.g.tok(q) & 63, k::LP | k::LC) {
+                return if matches!(self.g.tok(q).kind(), k::LP | k::LC) {
                     q
                 } else {
                     0
@@ -516,8 +516,8 @@ impl Fx<'_> {
         let (mut q, mut l, mut a) = (self.p, vec![], self.p);
         while q < end {
             let t = self.g.tok(q);
-            match t & 63 {
-                k::LP | k::LB | k::LC | k::NTO => q += t >> 6,
+            match t.kind() {
+                k::LP | k::LB | k::LC | k::NTO => q += t.payload(),
                 k::PATH if matches!(self.g.tok(q + 1), k::LT | k::SHL) => {
                     q = self.g.skip_angles(q + 1);
                     continue;

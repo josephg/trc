@@ -2,6 +2,7 @@
 //! never set. The rules are those of `rustc_borrowck` 1.100 (`check_if_path_or_subpath_is_moved` and its neighbours).
 //! See docs/research/borrowck.md.
 use super::{graph::*, trail::*, *};
+use crate::lex::Token;
 use std::collections::{HashMap, HashSet};
 
 /// Nothing passes that the checker cannot decide, and it is no error of the program: the compiler stops as with any
@@ -29,7 +30,7 @@ impl Fx<'_> {
     pub fn tl_const(&mut self, c: usize) {
         let g = self.g;
         // One number needs no look.
-        let plain = matches!(g.tok(self.p) & 63, k::INT..=k::BSTR) && g.tok(self.p + 1) == k::SEMI;
+        let plain = matches!(g.tok(self.p).kind(), k::INT..=k::BSTR) && g.tok(self.p + 1) == k::SEMI;
         self.tl_on = !plain && c >= g.base.consts as usize && !g.in_lib(g.consts[c].module);
         self.tl.clear();
         // Nothing of what was read before, which may have failed.
@@ -132,7 +133,7 @@ impl Maker<'_, '_> {
     }
     pub(super) fn word(&self, tk: u32) -> String {
         let t = self.g.tok(tk);
-        if matches!(t & 63, k::NTO | k::NTC | k::EOF) {
+        if matches!(t.kind(), k::NTO | k::NTC | k::EOF) {
             "part of a macro".into()
         } else {
             self.g.tok_text(t)
@@ -467,7 +468,7 @@ impl Maker<'_, '_> {
             gr.sts[i].what == Do::Set && gr.sts[i].node == root && set.get(&(i as u32)) == Some(&false)
         };
         // For rustc `asm!` gives none, as in `out(reg) x` or `inout(reg) y => x`.
-        let by_asm = |x: &St| x.what == Do::Set && matches!(self.g.tok(x.tk - 1) & 63, k::RP | k::FATARROW);
+        let by_asm = |x: &St| x.what == Do::Set && matches!(self.g.tok(x.tk - 1).kind(), k::RP | k::FATARROW);
         let given: HashSet<u32> = gr
             .sts
             .iter()
@@ -543,11 +544,11 @@ impl Maker<'_, '_> {
     fn said_mut(&self, tk: u32) -> bool {
         let g = self.g;
         let (a, b) = (g.tok(tk - 1), g.tok(tk - 2));
-        if a & 63 == k::NTO {
+        if a.kind() == k::NTO {
             return true;
         }
         // `ref mut x`, `&mut x`, `&'a mut self`
-        a == kw(s::MUT) && b != kw(s::REF) && !matches!(b & 63, k::AND | k::ANDAND | k::LIFE)
+        a == kw(s::MUT) && b != kw(s::REF) && !matches!(b.kind(), k::AND | k::ANDAND | k::LIFE)
     }
     /// For each of these statements that is in a block that is reached: may its variable have been given a value
     /// before?
@@ -838,7 +839,7 @@ impl Maker<'_, '_> {
         let root = self.name_of(of_root);
         // One in the same statement comes later.
         let before = |st: &St| {
-            let ends = |q: u32| matches!(self.g.tok(q) & 63, k::SEMI | k::LC | k::RC);
+            let ends = |q: u32| matches!(self.g.tok(q).kind(), k::SEMI | k::LC | k::RC);
             st.tk < x.tk && (st.tk..x.tk).any(ends)
         };
         let set = |st: &St| st.what == Do::Set && self.nodes[st.node as usize].root == of_root && before(st);

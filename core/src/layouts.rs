@@ -84,11 +84,13 @@ pub fn apart<T>(f: impl FnOnce() -> T) -> T {
 fn endless(g: &G, a: &Adt, circle: &[Ty]) -> ! {
     if a.kind == 0 && a.nfields != 0 && g.tok(a.tok - 1) == a.name << 6 | k::IDENT {
         let mut q = a.tok;
-        while g.tok(q) & 63 != k::LC {
+        while g.tok(q).kind() != k::LC {
             q += 1;
         }
-        let end = q + (g.tok(q) >> 6);
-        let last = (q..end).rev().find(|q| g.tok(*q) == k::COLON && g.tok(*q - 1) & 63 == k::IDENT);
+        let end = q + g.tok(q).payload();
+        let last = (q..end)
+            .rev()
+            .find(|q| g.tok(*q) == k::COLON && g.tok(*q - 1).kind() == k::IDENT);
         if last.is_some_and(|q| g.tok(q + 1) == k::LT) {
             fail(0, format!("reached the recursion limit finding the struct tail for `{}`", g.name(a.name)));
         }
@@ -1284,7 +1286,7 @@ impl G {
                     .take_while(|q| self.tok(*q) != k::SEMI)
                     .find(|q| self.tok(*q) == tok(k::IDENT, s))
                     .and_then(|q| {
-                        str_bytes(self.lit(self.tok(q + 2) >> 6), 0)
+                        str_bytes(self.lit(self.tok(q + 2).payload()), 0)
                             .iter()
                             .try_fold(0, |v, c| c.is_ascii_digit().then(|| v * 10 + (c - b'0') as u32))
                     })

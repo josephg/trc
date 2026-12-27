@@ -4,6 +4,7 @@ use crate::excerpt::{self, Expansion, Mark, Part, Section};
 use crate::expansions::Made;
 use crate::fail::{Edit, InText, Labelled, Remark};
 use crate::helps::Wrong;
+use crate::lex::Token;
 use crate::marks::{self, Extent};
 use crate::{attr, drive::Stop, fx::Fx, glob::*, labels, lex, mac, opts};
 use std::sync::atomic::Ordering::*;
@@ -168,12 +169,12 @@ pub enum Named {
 
 impl Named {
     fn at(g: &G, tok: u32) -> Named {
-        if g.tok(tok) & 63 != lex::k::IDENT || g.original(tok - 1) == lex::k::PATH {
+        if g.tok(tok).kind() != lex::k::IDENT || g.original(tok - 1) == lex::k::PATH {
             return Named::Else;
         }
-        let is_name = |q: u32| g.tok(q) & 63 == lex::k::IDENT;
+        let is_name = |q: u32| g.tok(q).kind() == lex::k::IDENT;
         let is_owner = g.tok(tok + 1) == lex::k::PATH && is_name(tok + 2);
-        match g.tok(tok + 1) & 63 {
+        match g.tok(tok + 1).kind() {
             lex::k::LP => Named::Called,
             _ if is_owner && !(g.tok(tok + 3) == lex::k::PATH && is_name(tok + 4)) => Named::Owner,
             _ => Named::Else,
@@ -520,7 +521,7 @@ pub fn foreign_main(g: &G) {
 fn behind_root(g: &G) -> Option<crate::fail::FilePlace> {
     let first = g.cut(g.crates.last()?.tok)?;
     let file = first.file;
-    let last = last_of_root(g).filter(|last| g.tok(*last) & 63 != lex::k::EOF);
+    let last = last_of_root(g).filter(|last| g.tok(*last).kind() != lex::k::EOF);
     // There may be a comment and nothing else.
     let of_text = || g.src[file.s..file.e].iter().rposition(|c| *c != b'\n');
     let end = match last {
@@ -562,7 +563,7 @@ pub fn without_main(g: &G) -> CompileError {
         .find(|import| import.module == *g.root && import.name == lex::s::MAIN);
     if let Some(import) = imported {
         let mut start = import.tok;
-        while g.tok(start - 1) == lex::k::PATH && g.tok(start - 2) & 63 != lex::k::GT {
+        while g.tok(start - 1) == lex::k::PATH && g.tok(start - 2).kind() != lex::k::GT {
             start -= 2;
         }
         error = error.beside(start, marks::Extent::Import, "non-function item at `crate::main` is found");
@@ -795,7 +796,7 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     // Of a name in a text like that of `println` the change is within the text.
     let of_name = in_text
         .iter()
-        .find(|x| x.primary && g.tok(tok) & 63 == lex::k::STR && e.spot == 0);
+        .find(|x| x.primary && g.tok(tok).kind() == lex::k::STR && e.spot == 0);
     let within_text = |mut remark: Remark| {
         for edit in remark
             .ways

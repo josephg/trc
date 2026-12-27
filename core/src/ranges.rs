@@ -142,7 +142,7 @@ impl Fx<'_> {
             "irrefutable `while let` pattern"
         } else if before != kw(s::IF) {
             "unreachable `else` clause"
-        } else if matches!(g.tok(pat - 3) & 63, k::RP | k::RB | k::IDENT | k::INT | k::STR | k::NTC)
+        } else if matches!(g.tok(pat - 3).kind(), k::RP | k::RB | k::IDENT | k::INT | k::STR | k::NTC)
             || g.tok(pat - 3) == kw(s::UNDERSCORE)
         {
             "irrefutable `if let` guard pattern"
@@ -194,7 +194,7 @@ impl Fx<'_> {
     /// The last token of the pattern behind which `q` is, which a macro may have been given.
     fn last_of(&self, q: u32) -> u32 {
         let mut q = q - 1;
-        while matches!(self.g.tok(q) & 63, k::NTC | k::NTO) && q > crate::X0 {
+        while matches!(self.g.tok(q).kind(), k::NTC | k::NTO) && q > crate::X0 {
             q -= 1;
         }
         q
