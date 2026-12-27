@@ -522,7 +522,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threa
     for l in &libs {
         lib_commands.load_library(l);
     }
-    for r in &crate::linkargs::args().rpath {
+    for r in &g.orders.link.rpath {
         lib_commands.add_text(lc::RPATH, &[12], r);
     }
     // Without libraries there is room for all in front of the code where that is made. What there may be more: a list
@@ -825,7 +825,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threa
     } else {
         code(CodeRef::of_fn(*g.main))
     } as u64);
-    main.u64(crate::linkargs::args().stack.unwrap_or(0).next_multiple_of(PAGE as u64));
+    main.u64(g.orders.link.stack.unwrap_or(0).next_multiple_of(PAGE as u64));
     commands.load_library("/usr/lib/libSystem.B.dylib");
     commands.bytes.0.extend(&lib_commands.bytes.0);
     commands.count += lib_commands.count;

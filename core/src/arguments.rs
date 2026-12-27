@@ -1,7 +1,7 @@
 //! A call with too few or too many arguments: which are missing, which are too many, and what to change. As
 //! `report_arg_errors` of rustc (MIT or Apache-2.0), for calls where the others fit in their order. Only for errors.
 use super::*;
-use crate::around::Callee;
+use crate::around::{Called, Callee};
 use crate::fail::{Applicability, Edit, Remark};
 use crate::marks::Extent;
 
@@ -70,6 +70,11 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn note_taken(&mut self, f: usize, skip: u32, gv: u32) {
         let g = self.g;
+        g.lenient
+            .called
+            .lock()
+            .unwrap()
+            .insert(self.p, Called::Item(mkdef(d::FN, f as u32)));
         let fun = &g.fns[f];
         let of_params = g.tylist.slice(fun.params as usize, fun.nparams as usize);
         let params = of_params[skip as usize..]
@@ -78,10 +83,25 @@ impl Fx<'_> {
             .collect();
         self.taken = Some(Taken { open: self.p, params });
     }
-    /// The same for a struct or variant of type `ty`, with `n` fields from `fields` on.
+    /// The same for a value of type `ty`, which is a closure that takes `params`.
     #[cold]
-    pub(super) fn note_taken_fields(&mut self, ty: Ty, fields: u32, n: usize) {
+    pub(super) fn note_taken_closure(&mut self, ty: Ty, params: Ty) {
         let g = self.g;
+        if ty & LOCAL != 0 || mods(ty) != 0 {
+            return;
+        }
+        let Tk::Closure(closure, _) = g.tys[ty as usize] else {
+            return;
+        };
+        let start = g.clos[closure as usize].tok;
+        g.lenient.called.lock().unwrap().insert(self.p, Called::Closure { start });
+        self.taken = Some(Taken { open: self.p, params: self.elems(params) });
+    }
+    /// The same for `def`, a struct or variant of type `ty`, with `n` fields from `fields` on.
+    #[cold]
+    pub(super) fn note_taken_fields(&mut self, def: Def, ty: Ty, fields: u32, n: usize) {
+        let g = self.g;
+        g.lenient.called.lock().unwrap().insert(self.p, Called::Item(def));
         // A type of the body is not in the table of `g`.
         let is_generic = self.sh(ty) & LOCAL != 0 || g.adt(self.sh(ty) & BASE).is_some_and(|a| a.np != 0);
         let gv = if is_generic { self.app_args(self.sh(ty)) } else { 0 };
@@ -216,6 +236,16 @@ fn missing_ones(missing: &[usize], names: &[String], pairs: &[Pair], given: &[Gi
     way
 }
 
+/// The type of the value at `from`, which a label calls `found`.
+pub fn full_name<'a>(g: &G, from: u32, found: &'a str) -> &'a str {
+    match found.trim_matches('`') {
+        "integer" => "{integer}",
+        "floating-point number" => "{float}",
+        "&str" if g.tok(from).kind() == k::STR => "&'static str",
+        found => found,
+    }
+}
+
 /// `e` says that several arguments of the call at `open` are of wrong types: which, by their places, and what is said
 /// of each.
 #[cold]
@@ -228,12 +258,7 @@ pub fn unlike(g: &G, e: CompileError, open: u32, wrong: &[(u32, String)]) -> Com
     for (from, label) in wrong {
         let (wanted, found) = label.split_once(", found ").unwrap_or((label, ""));
         let wanted = wanted.trim_start_matches("expected ").trim_matches('`').to_string();
-        let found = match found.trim_matches('`') {
-            "integer" => "{integer}",
-            "floating-point number" => "{float}",
-            "&str" if g.tok(*from).kind() == k::STR => "&'static str",
-            found => found,
-        };
+        let found = full_name(g, *from, found);
         let label = if found.is_empty() {
             label.clone()
         } else {

@@ -914,6 +914,9 @@ pub struct Fx<'g> {
     let_types: Vec<(u32, Ty)>,
     /// The `;` behind the last expression of a block, which would be its value without that, and the type of it.
     given_up: Vec<(u32, Ty)>,
+    /// The right operand of an operator of the language that is of another type than the left one: where it begins, and
+    /// the type that it should have.
+    pub right_operand: Option<(u32, Ty)>,
     /// What the call that was looked at last takes.
     taken: Option<arguments::Taken>,
     origins: Vec<annotations::Origin>,
@@ -1273,6 +1276,7 @@ impl<'g> Fx<'g> {
             let_types: vec![],
             given_up: vec![],
             taken: None,
+            right_operand: None,
             origins: vec![],
             watching: false,
             within: None,
@@ -17819,7 +17823,7 @@ impl<'g> Fx<'g> {
                     self.tag(vd, ds, ty);
                     self.counted = (self.p, n as u32);
                     if self.telling {
-                        self.note_taken_fields(ty, fields, n as usize);
+                        self.note_taken_fields(vd, ty, fields, n as usize);
                     }
                     self.p += 1;
                     let s0 = self.due();

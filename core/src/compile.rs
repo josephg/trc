@@ -303,6 +303,9 @@ fn program<C: Gen + 'static>(
     let only = opts::Opts { bin: String::new(), ..o.clone() };
     let bodies = Bodies::<C>::compile(g, &only, size, threads, false, &errs);
     bodies.check_rest(o);
+    if !errs.none() && superfluous(g, o, &errs.list()) {
+        return Err(Stop::More);
+    }
     all_there(g)?;
     let warnings = lints(g, &errs);
     let r = errs.tell(g);
@@ -535,6 +538,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         }),
         lists: (project::on() && job.prev.is_none()).then(project::lists),
         env: job.env,
+        orders: o.given.clone(),
         only_lib: job.only_lib,
         codes: Default::default(),
         made: fresh(job, if project::on() { 1 << 26 } else { 1 }),
@@ -621,7 +625,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         stabs: Default::default(),
         lintat: Default::default(),
         docmacs: Default::default(),
-        lint: Phase::new(lint::Lints::of(job.win.no)),
+        lint: Phase::new(lint::Lints::of(job.win.no, &o.given.lints)),
         lay: fresh(job, LOCAL as usize),
         tylist: Hot(fresh(job, cap * 2)),
         tymap: Default::default(),

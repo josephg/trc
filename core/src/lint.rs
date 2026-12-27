@@ -282,6 +282,8 @@ pub struct Said {
 }
 #[derive(Default)]
 pub struct Lints {
+    /// Does the command line say something of lints?
+    pub told: bool,
     lib: bool,
     /// See advice.rs.
     pub deprecated: std::sync::OnceLock<Vec<(u32, u32, u32)>>,
@@ -311,8 +313,8 @@ pub struct Lints {
 }
 impl Lints {
     /// Of crate `no` of a project, or 0.
-    pub fn of(no: u16) -> Self {
-        Lints { no, ..Default::default() }
+    pub fn of(no: u16, said: &Said) -> Self {
+        Lints { no, told: said.all || !said.levels.is_empty(), ..Default::default() }
     }
 }
 /// Those of words.rs.
@@ -359,8 +361,6 @@ pub fn late(g: &'static G) -> bool {
         && levels(g, false).iter().any(|r| r.lvl.min(g.lint.cap) >= WARN)
 }
 
-/// What the command line says.
-pub static SAID: std::sync::OnceLock<Said> = std::sync::OnceLock::new();
 impl Said {
     /// From the options and their values, in their order.
     pub fn new(l: &[(&str, &str)]) -> Said {
@@ -924,11 +924,7 @@ impl Lints {
     /// may be.
     #[cold]
     pub fn may_want(&self, l: u8) -> bool {
-        self.wants(l)
-            || !self.looked
-                && self.cap != ALLOW
-                && (SEEN[self.no as usize].load(Relaxed) != 0
-                    || SAID.get().is_some_and(|s| s.all || !s.levels.is_empty()))
+        self.wants(l) || !self.looked && self.cap != ALLOW && (SEEN[self.no as usize].load(Relaxed) != 0 || self.told)
     }
     fn wanted(&mut self, l: u8, lvl: u8) {
         if lvl < WARN {
@@ -947,11 +943,12 @@ impl Lints {
 /// Looks for the levels that attributes give, before bodies are read.
 /// `lib`: the crate is a library.
 pub fn start(g: &'static G, lib: bool) {
-    let Some(said) = SAID.get() else { return };
+    let said = &g.orders.lints;
     let lint = g.lint.get_mut();
     // What was found before the bodies stays.
     *lint = Lints {
         lib,
+        told: lint.told,
         found: std::mem::take(&mut lint.found),
         cap: if said.cap == 0 { FORBID } else { said.cap },
         all: said.all,
@@ -1036,8 +1033,6 @@ pub fn start(g: &'static G, lib: bool) {
         unused_crates(g);
     }
 }
-/// Crates given with `--extern nounused:NAME=FILE`: that nothing names them is no lint.
-pub static SILENT: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 /// The crates that the command line gives and no token of the program names.
 #[cold]
 fn unused_crates(g: &G) {
@@ -1045,7 +1040,7 @@ fn unused_crates(g: &G) {
     let silent = |n: &str| {
         n.starts_with('<')
             || matches!(n, "core" | "alloc" | "std" | "test" | "proc_macro")
-            || SILENT.get().is_some_and(|l| l.iter().any(|x| x == n))
+            || g.orders.silent.iter().any(|x| x == n)
     };
     let asked: Vec<(&str, Option<u32>)> = own
         .externs
@@ -2396,7 +2391,7 @@ fn operation(g: &G, mut a: u32, z: u32) -> Option<&'static str> {
     r.or(unary)
 }
 /// `--cfg X` of a name that other options decide: the lint `explicit_builtin_cfgs_in_flags`, an error by default.
-pub fn own_cfg(c: &str) -> Option<String> {
+pub fn own_cfg(c: &str, s: &Said) -> Option<String> {
     let (n, v) = c.split_once('=').map_or((c, None), |(n, v)| (n.trim(), Some(v.trim())));
     let own = match n {
         "overflow_checks"
@@ -2430,14 +2425,14 @@ pub fn own_cfg(c: &str) -> Option<String> {
         _ => n.starts_with("target_has_reliable_f") || n.starts_with("target_c_"),
     };
     // Also if a group allows it: `-A X` for the lint itself.
-    let allowed = SAID.get().is_some_and(|s| {
+    let allowed = {
         s.cap == ALLOW
             || s.levels
                 .iter()
                 .rev()
                 .find(|x| x.1 == "explicit_builtin_cfgs_in_flags")
                 .is_some_and(|x| x.0 < DENY)
-    });
+    };
     (own && !allowed).then(|| format!("unexpected `--cfg {c}` flag"))
 }
 /// Is the name at `q` one of a field in `S { x, .. }`?
