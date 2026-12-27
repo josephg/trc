@@ -3,8 +3,8 @@
 //! again.
 use super::{
     lifetimes::{
-        alone, impl_end, own_lifes, own_list, say_of, slot, Ask, Head, Hides, Needs, Pat, Sig, Slot, BOUND, PROJ,
-        STATIC, UNKNOWN,
+        alone, impl_end, own_lifes, own_list, say_of, slot, Ask, Fields, Head, Hides, Needs, Pat, Sig, Slot, BOUND,
+        PARAM, PROJ, STATIC, UNKNOWN,
     },
     said::{Demand, Hidden, Is, Life, Node, Of, Tree, Whose, Writer},
     slots::Input,
@@ -105,6 +105,8 @@ struct Laying {
     result: Option<Option<u32>>,
     /// The header of the impl around it, and what its lifetimes are.
     this: Option<(Rc<HeaderTrees>, Vec<Region>)>,
+    /// Of a struct or enum: itself, with its own parameters.
+    adt: Option<Pat>,
     im: Option<usize>,
     /// The names of the fn that each use may take as it likes.
     late: Vec<u32>,
@@ -131,6 +133,7 @@ impl Laying {
             inputs: vec![],
             result: None,
             this: None,
+            adt: None,
             im,
             late: vec![],
             of: None,
@@ -775,6 +778,10 @@ impl Fx<'_> {
                 let of = Scope { lifes, given: Some(given), around: None, binds: Binds::No, here: false };
                 self.lay(t, &alias.tree, &of, STATIC, w, out)
             }
+            Of::This if w.adt.is_some() => {
+                w.adt.iter().for_each(|p| out.add(p));
+                Ok(())
+            }
             Of::This => match w.this.clone() {
                 Some((header, lifes)) => self.lay(t, &header.this, &Scope::of(lifes), STATIC, w, out),
                 None => {
@@ -1333,6 +1340,60 @@ impl Fx<'_> {
         let mine = if fun.gt != 0 { fun.gt } else { own_list(g, fun.sig) };
         let wh = g.find_where(fun.sig + g.tok(fun.sig).payload() + 1);
         Ok(self.finish_sig(fun, r, mine & !GC, wh))
+    }
+    /// `known_fields` from trees.
+    pub(super) fn fields_by_trees(&mut self, id: AdtId) -> Option<Fields> {
+        let laid = self.read_in(self.g.adts[id].module, |fx| fx.laid_fields(id));
+        match laid.unwrap_or(Err("an error in it")) {
+            Ok(r) => r,
+            Err(gap) => {
+                self.not_laid(format!("the fields of `{}`: {gap}", self.g.name(self.g.adts[id].name)));
+                None
+            }
+        }
+    }
+    fn laid_fields(&mut self, id: AdtId) -> Result<Option<Fields>, Gap> {
+        let g = self.g;
+        let a = g.adts[id];
+        self.enter_adt(&a);
+        let (mut at, mut demands, mut whole) = (vec![], vec![], false);
+        let trees = self.trees_of(false, |fx| {
+            whole = fx
+                .each_field(id, &mut |fx| {
+                    at.push(fx.p);
+                    fx.ty_unsized();
+                })
+                .is_some();
+            let nodes = fx.trees.nodes.len();
+            fx.trees.demands = Some(vec![]);
+            fx.read_demands(&[a.lt.max(a.gt & !GC), a.wh]);
+            fx.trees.nodes.truncate(nodes);
+            demands = fx.trees.demands.take()?;
+            Some(())
+        });
+        let trees = trees.filter(|l| whole && l.len() == a.nf as usize).ok_or("not read")?;
+        self.start_record(&[], None);
+        let mut w = Laying::new(None, a.ty);
+        let mut lifes = vec![];
+        if a.lt != 0 {
+            w.number(own_lifes(g, a.lt).into_iter().map(Life::Named), &mut lifes);
+        }
+        let own = (1..=w.n).chain((0..a.np).map(|i| PARAM | i)).collect();
+        w.adt = Some(Pat { l: own, ..Default::default() });
+        let scope = Scope::of(lifes);
+        let mut said = self.lay_demands(&demands, &scope, &mut w)?;
+        let known = self.fill_said(&mut said, &[]);
+        let mut r = Fields { at, n: w.n + 1, ..Default::default() };
+        for (f, tree) in g.fields.slice(a.f0 as usize, a.nf as usize).iter().zip(&trees) {
+            let mut p = Pat::default();
+            self.lay(f.ty, tree, &scope, STATIC, &mut w, &mut p)?;
+            let mut p = self.said_by_bounds(p, &known);
+            self.fill_by_bounds(&mut p, &known);
+            r.l.push(p);
+        }
+        (r.outlives, r.types) = (said.outlives, said.types);
+        r.outlives.append(&mut w.among);
+        Ok(self.finish_fields(id, r))
     }
     /// What the bounds of each `impl Trait` in the result say of lifetimes.
     fn lay_hides(&mut self, l: &[Hidden], scope: &Scope, w: &mut Laying) -> Result<Option<Hides>, Gap> {

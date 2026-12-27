@@ -4631,11 +4631,17 @@ impl Fx<'_> {
         crate::ceval::fields(self.g, a);
         // One that contains itself says nothing new there.
         self.tl.known.fields.insert(a, None);
-        let r = self
-            .read_in(self.g.adts[a].module, |fx| fx.read_field_lifetimes(a))
-            .flatten()
-            .map(Rc::new);
+        let r = if self.reads_trees() {
+            self.fields_by_trees(a)
+        } else {
+            let r = self.read_in(self.g.adts[a].module, |fx| fx.read_field_lifetimes(a));
+            r.flatten()
+        };
+        let r = r.map(Rc::new);
         self.tl.known.fields.insert(a, r.clone());
+        if said::Reading::now() == said::Reading::Both && !self.reads_trees() {
+            self.compare_fields(a, r.as_deref());
+        }
         r
     }
     fn read_field_lifetimes(&mut self, id: AdtId) -> Option<Fields> {
@@ -4650,23 +4656,11 @@ impl Fx<'_> {
         self.slo.rec.as_mut().unwrap().me = Some(Pat { l: own, ..Default::default() });
         self.slo.rec.as_mut().unwrap().item = Some(0);
         let mut r = Fields::default();
-        if !a.is_enum() {
-            self.read_fields(a.tok, a.kind, &mut r)?;
-        } else {
-            let mut p = a.tok + 1;
-            for v in a.variants..a.variants + a.nvariants {
-                p = g.present(p, NONE, |q| g.skip_variant(q)) + 1;
-                let v = g.variants[v as usize];
-                self.read_fields(p, v.kind, &mut r)?;
-                if v.kind != Form::Unit {
-                    p += g.tok(p).payload() + 1;
-                }
-                if v.tok != 0 {
-                    p = g.skip_expr(p + 1);
-                }
-                p += 1;
-            }
-        }
+        self.each_field(id, &mut |fx| {
+            r.at.push(fx.p);
+            fx.ty_unsized();
+            r.l.push(fx.recorded());
+        })?;
         // `Error(L::Error)` with `L: Lex<'s>`, or with `L: Lex<&'s u8>`: only the bounds say which lifetime that is.
         let of_lent = |t: &Ty| {
             matches!(g.tys[(*t & BASE) as usize], Tk::Proj(it, _)
@@ -4686,14 +4680,21 @@ impl Fx<'_> {
                 })
                 .collect();
         }
+        r.n = self.slo.binders[0].n + 1;
+        self.finish_fields(id, r)
+    }
+    /// What follows from the types and bounds `r` of `id`.
+    pub(super) fn finish_fields(&mut self, id: AdtId, mut r: Fields) -> Option<Fields> {
+        let g = self.g;
+        let a = g.adts[id];
         if r.l.len() != a.nf as usize {
             return None;
         }
-        if open {
+        if r.l.iter().any(|p| !p.of.is_empty()) {
             self.asked_by_traits(&mut r);
         }
         r.items = self.slo.rec.as_ref().unwrap().items.clone();
-        (r.n, r.said, r.said_types) = (self.slo.binders[0].n + 1, r.outlives.clone(), r.types.clone());
+        (r.said, r.said_types) = (r.outlives.clone(), r.types.clone());
         let own = r.n > 1
             && g.fields
                 .slice(a.f0 as usize, a.nf as usize)
@@ -4769,7 +4770,7 @@ impl Fx<'_> {
         r
     }
     /// `p` with what these bounds say of the associated types in it, of which the text says nothing else.
-    fn said_by_bounds(&mut self, mut p: Pat, asks: &[Ask]) -> Pat {
+    pub(super) fn said_by_bounds(&mut self, mut p: Pat, asks: &[Ask]) -> Pat {
         let g = self.g;
         for t in p.tys.clone() {
             let (0, Tk::Proj(it, a)) = (mods(t), g.tys[(t & BASE) as usize]) else {
@@ -4802,7 +4803,29 @@ impl Fx<'_> {
         }
         p
     }
-    fn read_fields(&mut self, q: u32, kind: Form, r: &mut Fields) -> Option<()> {
+    /// Goes over the fields of `id`, of an enum those of each variant: `f` reads the type at the cursor.
+    pub(super) fn each_field(&mut self, id: AdtId, f: &mut dyn FnMut(&mut Self)) -> Option<()> {
+        let g = self.g;
+        let a = g.adts[id];
+        if !a.is_enum() {
+            return self.each_in(a.tok, a.kind, f);
+        }
+        let mut p = a.tok + 1;
+        for v in a.variants..a.variants + a.nvariants {
+            p = g.present(p, NONE, |q| g.skip_variant(q)) + 1;
+            let v = g.variants[v as usize];
+            self.each_in(p, v.kind, f)?;
+            if v.kind != Form::Unit {
+                p += g.tok(p).payload() + 1;
+            }
+            if v.tok != 0 {
+                p = g.skip_expr(p + 1);
+            }
+            p += 1;
+        }
+        Some(())
+    }
+    fn each_in(&mut self, q: u32, kind: Form, f: &mut dyn FnMut(&mut Self)) -> Option<()> {
         if kind == Form::Unit {
             return Some(());
         }
@@ -4829,9 +4852,7 @@ impl Fx<'_> {
                 p += 2;
             }
             self.p = p;
-            self.ty_unsized();
-            r.l.push(self.recorded());
-            r.at.push(p);
+            f(self);
             p = self.p;
             if p < end {
                 if g.tok(p) != k::COMMA {

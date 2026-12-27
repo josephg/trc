@@ -2,7 +2,7 @@
 """What the borrow checker finds in the real programs of tests/apps.txt and in all crates that they need: rustc accepts all of them, so each find is one too many.
 Nothing is run, only compiled. A crate with a find is compiled again without the checker, so that those that need it are looked at, too.
 
-    borrows.py COMPILER [NAME..] [-j N]    all of the list, or some; each in a job of the queue
+    borrows.py COMPILER [NAME..] [-j N] [--keep]    all of the list, or some; each in a job of the queue
     borrows.py COMPILER --show             the finds so far, by cause
 
 The finds lie in $APPS/borrows/KEY/NAME.json."""
@@ -91,7 +91,8 @@ def one(args):
         print(f"{app.name}: {len(crates)} crates, {len(finds)} with a find, {len(ours.errors)} not compiled", flush=True)
     else:
         print(f"{app.name}: not compiled: {problem}", flush=True)
-    shutil.rmtree(directory)
+    if not args.keep:
+        shutil.rmtree(directory)
 
 
 def run(args):
@@ -107,7 +108,7 @@ def run(args):
     failed = []
 
     def job(name):
-        command = [*([apps.BUSY] if os.path.exists(apps.BUSY) else []), sys.executable, os.path.abspath(__file__), args.compiler, "--one", name]
+        command = [*([apps.BUSY] if os.path.exists(apps.BUSY) else []), sys.executable, os.path.abspath(__file__), args.compiler, "--one", name, *(["--keep"] if args.keep else [])]
         done = subprocess.run(command, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, env={**os.environ, "CORES": apps.JOBS})
         lines = [line for line in done.stdout.splitlines() if line.startswith(f"{name}: ")]
         print(lines[-1] if lines else f"{name}: NOT LOOKED AT: {(done.stdout + done.stderr)[-600:]}", flush=True)
@@ -154,6 +155,7 @@ def main():
     parser.add_argument("-j", type=int, default=3)
     parser.add_argument("-v", dest="verbose", action="store_true")
     parser.add_argument("--show", action="store_true")
+    parser.add_argument("--keep", action="store_true", help="leave what is built in $APPS/work/borrows-NAME, to compile a find again")
     parser.add_argument("--one", help=argparse.SUPPRESS)
     args = parser.parse_args()
     args.compiler = os.path.abspath(args.compiler)
