@@ -249,6 +249,7 @@ def outcome(command, source, folder, name):
 
 def one(compiler, seed, keep):
     with tempfile.TemporaryDirectory() as folder:
+        folder = os.path.realpath(folder)  # the tracer looks for the program in /proc/PID/maps
         source = f"{folder}/main.rs"
         with open(source, "w") as f:
             f.write(program(seed))
