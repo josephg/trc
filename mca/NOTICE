@@ -1,0 +1,39 @@
+mca: estimates cycles of x86-64 machine code
+
+Parts of this crate are ported from LLVM, version 20.1.2 (tag llvmorg-20.1.2), https://github.com/llvm/llvm-project,
+Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions. The text of the licence is in
+LICENSE-LLVM.txt. LLVM and llvm-mca are the work of their contributors, none of whom has anything to do with this crate.
+
+All of it was changed: translated from C++ to Rust, with other data structures, and left out where we have no use for it.
+
+  here                         from
+  src/sim/describe.rs          llvm/lib/MCA/InstrBuilder.cpp, X86MCInstrAnalysis::clearsSuperRegisters in
+                               llvm/lib/Target/X86/MCTargetDesc/X86MCTargetDesc.cpp, llvm/lib/Target/X86/MCA/X86CustomBehaviour.cpp
+  src/sim/instruction.rs       llvm/lib/MCA/Instruction.cpp, llvm/include/llvm/MCA/Instruction.h
+  src/sim/registerfile.rs      llvm/lib/MCA/HardwareUnits/RegisterFile.cpp
+  src/sim/resources.rs         llvm/lib/MCA/HardwareUnits/ResourceManager.cpp, llvm/lib/MCA/Support.cpp
+  src/sim/scheduler.rs         llvm/lib/MCA/HardwareUnits/Scheduler.cpp, llvm/include/llvm/MCA/HardwareUnits/Scheduler.h
+  src/sim/loadstore.rs         llvm/lib/MCA/HardwareUnits/LSUnit.cpp, llvm/include/llvm/MCA/HardwareUnits/LSUnit.h
+  src/sim/pipeline.rs          llvm/lib/MCA/Pipeline.cpp, llvm/lib/MCA/Stages/{Entry,Dispatch,Execute,Retire}Stage.cpp,
+                               llvm/lib/MCA/HardwareUnits/RetireControlUnit.cpp
+  data/*.txt                   llvm/lib/Target/X86/*.td, by llvm-tblgen and tools/tables.py: the encodings of instructions and
+                               the scheduling models of Haswell, Skylake, Ice Lake, Alder Lake, Zen 2, Zen 3 and Zen 4
+
+The views in src/print.rs show what those of llvm-mca show, but are written anew.
+
+Ideas, and no code or data, are from these papers:
+
+  Laukemann, Hammer, Hofmann, Hager, Wellein: Automated Instruction Stream Throughput Prediction for Intel and AMD
+    Microarchitectures, PMBS 2018 (arXiv 1809.00912)
+  Laukemann, Hammer, Hager, Wellein: Automatic Throughput and Critical Path Analysis of x86 and ARM Assembly Kernels,
+    PMBS 2019 (arXiv 1910.00214)
+  arXiv 2409.08108, on OSACA: bounds beside each other, chains over rounds of a loop
+  Abel, Reineke: uiCA: Accurate Throughput Prediction of Basic Blocks on Recent Intel Microarchitectures, ICS 2022
+    (arXiv 2107.14210)
+  Abel, Sharma, Reineke: Facile: Fast, Accurate, and Interpretable Basic-Block Throughput Prediction, IISWC 2023
+  arXiv 2402.14567, on dependencies through memory
+  Chen et al.: BHive: A Benchmark Suite and Measurement Framework for Validating x86-64 Basic Block Performance Models,
+    IISWC 2019 (tools/measure.c)
+
+OSACA and uiCA themselves are under the AGPL. Nothing of them was used, and their sources were not read.
+The numbers in src/extra.rs are facts from the manuals named there, and our own measurements.

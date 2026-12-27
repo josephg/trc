@@ -1,0 +1,12 @@
+[package]
+name = "mca"
+version = "0.1.0"
+edition = "2021"
+description = "Estimates how many cycles x86-64 machine code takes, on several processors at once"
+license = "Apache-2.0 WITH LLVM-exception"
+
+# Of its own: the compiler neither builds it nor depends on it.
+[workspace]
+
+[profile.dev]
+opt-level = 1
