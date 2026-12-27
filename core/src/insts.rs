@@ -266,7 +266,7 @@ impl G {
             var: false,
             val: false,
         });
-        if self.win.no != 0 {
+        if self.in_project() {
             self.objcode.set(o as usize, target.bits().wrapping_add(1));
         }
         l.push((o, target));
@@ -439,7 +439,7 @@ impl G {
             return CodeRef::routine(crate::cg::ROUTINE_TRY);
         }
         // Which definition a declaration leads to is for each program of a project to say, when it is linked.
-        if self.win.no != 0 {
+        if self.in_project() {
             return if x.body == 0 {
                 CodeRef::of_fn(f)
             } else {

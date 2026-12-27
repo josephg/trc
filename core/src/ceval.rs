@@ -19,14 +19,25 @@ thread_local! { static POOL: RefCell<Vec<Box<Fx<'static>>>> = const { RefCell::n
 
 /// Keeps one that is no longer needed: to make another takes as long as compiling a fn.
 pub fn done(mut fx: Box<Fx<'static>>) {
+    /// In a project a thread evaluates for one crate after the other.
+    const FEW: usize = 6;
     fx.tl_on = false;
-    POOL.with(|p| p.borrow_mut().push(fx));
+    let old = POOL.with(|p| {
+        let mut l = p.borrow_mut();
+        l.push(fx);
+        (l.len() > FEW).then(|| l.remove(0))
+    });
+    drop(old);
 }
 /// An evaluator; not one that belongs to an earlier compilation.
 pub fn evaluator(g: &'static G) -> Box<Fx<'static>> {
-    POOL.with(|p| p.borrow_mut().pop())
-        .filter(|f| std::ptr::eq(f.g, g) && f.has_all_names())
-        .unwrap_or_else(|| Box::new(Fx::new(g)))
+    POOL.with(|p| {
+        let mut l = p.borrow_mut();
+        let at = l.iter().rposition(|f| std::ptr::eq(f.g, g))?;
+        Some(l.remove(at))
+    })
+    .filter(|f| f.has_all_names())
+    .unwrap_or_else(|| Box::new(Fx::new(g)))
 }
 
 /// What a value of an evaluator points into: nothing, as it is a number; memory of the evaluator, a place in `Mem`s; or
@@ -192,6 +203,25 @@ fn hold() -> Option<Held> {
     crate::jitter::point("constants");
     Some(Held(l))
 }
+/// The IR of fn `f` for constants that call it. Under the lock.
+fn read_for_constants(g: &'static G, f: u32, wide: bool) -> usize {
+    let mut fx = evaluator(g);
+    (fx.wide, fx.cread) = (wide, true);
+    crate::image::within(g, g.fns[f as usize].module, || fx.func(f as usize));
+    fx.wide = false;
+    // What it is comes from the body as others see it: its closures have other numbers there, but look the
+    // same.
+    let mut i = if fx.opqs { g.fns[f as usize].opaques } else { 0 };
+    while i != 0 {
+        crate::instances::ask_own(g, i - 1);
+        i = g.atys[i as usize - 1].name;
+    }
+    let k = fx.b.keep(g) as usize;
+    (fx.wide, fx.cread) = (false, false);
+    done(fx);
+    g.cbodies.lock().unwrap().insert((f, wide), k);
+    k
+}
 /// How far const `c` is: `Konst::state`. Other threads read it at any time; what the rest of the row says is there with
 /// 2.
 fn state(g: &G, c: usize) -> &std::sync::atomic::AtomicU8 {
@@ -205,9 +235,20 @@ pub fn need(g: &G, c: usize) {
         make(g, c);
     }
 }
+/// Evaluates or reads something as the crate `owner`, for `g`, who sees to the values of the statics that it declares.
+fn as_owner<R>(g: &G, owner: &'static G, f: impl FnOnce() -> R) -> R {
+    let r = crate::image::at_home(f);
+    let declared = std::mem::take(&mut *owner.declared.lock().unwrap());
+    g.declared.lock().unwrap().extend(declared);
+    r
+}
 #[cold]
 fn make(g: &G, c: usize) {
     outer(g, || {
+        // One with parameters has IR, which all programs share.
+        if let (true, Some(owner)) = (g.consts[c].np != 0, crate::project::other_owner(g, c as u32)) {
+            return as_owner(g, owner, || make(owner, c));
+        }
         crate::image::within(g, g.consts[c].module, || {
             if g.consts[c].np == 0 {
                 eval(g, c);
@@ -2554,22 +2595,10 @@ impl Vm<'_> {
                 if !*g.sigs {
                     early_sig(g, f as usize);
                 }
-                let mut fx = evaluator(g);
-                (fx.wide, fx.cread) = (wide, true);
-                crate::image::within(g, fun.module, || fx.func(f as usize));
-                fx.wide = false;
-                // What it is comes from the body as others see it: its closures have other numbers there, but look the
-                // same.
-                let mut i = if fx.opqs { fun.opaques } else { 0 };
-                while i != 0 {
-                    crate::instances::ask_own(g, i - 1);
-                    i = g.atys[i as usize - 1].name;
+                if let Some(owner) = crate::project::other_owner(g, f) {
+                    return as_owner(g, owner, || read_for_constants(owner, f, wide));
                 }
-                let k = fx.b.keep(g) as usize;
-                (fx.wide, fx.cread) = (false, false);
-                done(fx);
-                g.cbodies.lock().unwrap().insert((f, wide), k);
-                k
+                read_for_constants(g, f, wide)
             })
         };
         // One where pointers to parameters may be fat, see `Fx::wide`.
