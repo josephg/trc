@@ -5514,6 +5514,12 @@ impl<'g> Fx<'g> {
             if !of_bounds && !of_open_type && e.code().is_some() {
                 std::panic::resume_unwind(Box::new(e));
             }
+            // It may be that this is no Rust at all.
+            if e.code().is_none() {
+                if let Some(e) = crate::mac::syntax::first(self.g) {
+                    std::panic::resume_unwind(Box::new(e));
+                }
+            }
         }
     }
     /// What item belongs to: `Func::tr`.
