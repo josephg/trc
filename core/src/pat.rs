@@ -1683,9 +1683,74 @@ impl Fx<'_> {
             fail(tk, format!("opaque type `{}` cannot be used in patterns", self.g.tyname(ty)));
         }
         if !self.matchable(ty) {
-            fail(tk, format!("constant of non-structural type `{}` in a pattern", self.g.tyname(ty)));
+            self.not_structural(c, ty, tk);
         }
         self.cpat(e.typed(self.sh(e.ty())), ty, v, fl, tk);
+    }
+    /// Is `ty` that of a fn or a closure, or does it have one as an argument?
+    fn holds_fn(&self, ty: Ty) -> bool {
+        let ty = self.norm(ty, false);
+        if mods(ty) != 0 {
+            return false;
+        }
+        match self.lk_any(ty) {
+            Lt::FnDef(..) => true,
+            Lt::App(_, first, count) | Lt::Tuple(first, count) => {
+                (0..count).any(|i| self.holds_fn(self.telem(ty, first, i)))
+            }
+            _ if ty & LOCAL != 0 => false,
+            _ => match self.g.tys[ty as usize] {
+                Tk::FnDef(..) => true,
+                Tk::Closure(c, _) => !self.g.clos[c].kind.is_block(),
+                _ => false,
+            },
+        }
+    }
+    #[cold]
+    fn not_structural(&self, c: ConstId, ty: Ty, tk: u32) -> ! {
+        let of = crate::typenames::telling(|| self.tn(ty));
+        let error = CompileError::new(tk, format!("constant of non-structural type `{of}` in a pattern"));
+        self.with_constant(error.label("constant of non-structural type"), c, tk)
+            .raise()
+    }
+    /// The arguments `args` of constant `c`, which is a pattern, are not the same for each call of the fn around.
+    #[cold]
+    fn depends_on_parameter(&self, c: ConstId, args: Ty, tk: u32) -> ! {
+        let g = self.g;
+        let error = CompileError::new(tk, "constant pattern cannot depend on generic parameters")
+            .with_code(158)
+            .label("`const` depends on a generic parameter");
+        let mut error = self.with_constant(error, c, tk);
+        let mut params = vec![];
+        g.params_in(args, &mut params);
+        for param in params {
+            let name = crate::wording::with_names(g, &g.tyname(t::PARAM0 + param), tk);
+            if let Some(place) = crate::around::declared_param(g, tk, &name) {
+                error = error.beside(place.tok, place.extent, "constant depends on this generic parameter");
+            }
+        }
+        error.raise()
+    }
+    /// `error` is about constant `c`, whose name is at `tk`: marks all of the path, and where the constant is defined.
+    fn with_constant(&self, error: CompileError, c: ConstId, tk: u32) -> CompileError {
+        let g = self.g;
+        let error = match crate::importable::place_without_value(g, c.def()) {
+            Some(place) => {
+                let head = crate::around::opener(g, place.tok);
+                let line = crate::spans::head_of_block(g, head).unwrap_or(place.tok);
+                let error = error.beside(line, crate::marks::Extent::Line, "");
+                error.beside(place.tok, place.extent, "constant defined here")
+            }
+            None => error,
+        };
+        // What is given to a macro is in the text.
+        let written = g.srcpos(tk);
+        if written >= crate::X0 || g.tok(written) != g.tok(tk) {
+            return error;
+        }
+        let tk = written;
+        let tok = crate::spans::path_with_types(g, tk);
+        CompileError { tok, ..error }.marking(crate::marks::Extent::UpTo(tk + 1))
     }
     /// Its type and value.
     fn const_val(&mut self, c: ConstId, own: Ty, tk: u32, want: Ty) -> (Ty, Cv) {
@@ -1708,6 +1773,9 @@ impl Fx<'_> {
             self.poll(true);
         }
         let a = self.norm(a, false);
+        if a & LOCAL != 0 && self.holds_fn(ty) {
+            self.not_structural(c, ty, tk);
+        }
         if a & LOCAL != 0 {
             fail(tk, "unsupported: a constant of a type that is not known yet in a pattern");
         }
@@ -1720,6 +1788,12 @@ impl Fx<'_> {
                     .iter()
                     .any(|b| b.tr == tr && self.trself(b.tr.expect_trait(), b.args) == me)
             });
+            if self.holds_fn(ty) {
+                self.not_structural(c, ty, tk);
+            }
+            if !g.in_lib(self.module) {
+                self.depends_on_parameter(c, a, tk);
+            }
             if let (true, Some(i)) = (open, crate::ceval::for_all(g, c, a)) {
                 let x = &g.kinsts[i as usize];
                 return (
