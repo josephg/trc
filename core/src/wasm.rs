@@ -700,7 +700,7 @@ impl Gen for Wasm {
                 op::NOP | op::INITP | op::MOVEP | op::VARP | op::RET2 => {}
                 // Evaluated even if nobody uses it: that may fail.
                 op::ACONST | op::ACADDR if ins.uses == 0 => {
-                    let v = crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b));
+                    let v = crate::ceval::inst(g, ConstId::at(ins.a), res(g, b.ltres, ins.b));
                     if g.kinsts[v as usize].over {
                         self.i32(1);
                         self.trap(g, b);
@@ -1521,7 +1521,8 @@ impl Wasm {
                 }
                 op::MUL..=op::SHR | op::NEG | op::CHKIDX..=op::CHKNE => self.cold = !self.says,
                 op::ACADDR if !self.cold && !self.says => {
-                    self.cold = g.kinsts[crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b)) as usize].over
+                    self.cold =
+                        g.kinsts[crate::ceval::inst(g, ConstId::at(ins.a), res(g, b.ltres, ins.b)) as usize].over
                 }
                 _ => {}
             }
@@ -2542,7 +2543,7 @@ impl Wasm {
                 return self.out(b, i, I32, 0);
             }
             op::ACONST | op::ACADDR => {
-                let v = crate::ceval::inst(g, x, res(g, b.ltres, y));
+                let v = crate::ceval::inst(g, ConstId::at(x), res(g, b.ltres, y));
                 if g.kinsts[v as usize].over {
                     self.i32(1);
                     self.trap(g, b);
@@ -2561,7 +2562,7 @@ impl Wasm {
             }
             op::PICK => {
                 let k = b.insts[ri(x)];
-                let own = g.kinsts[crate::ceval::inst(g, k.a, res(g, b.ltres, k.b)) as usize].holds != 0;
+                let own = g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, k.b)) as usize].holds != 0;
                 self.take2(b, x, y, I32);
                 self.i32(own as i32 ^ 1);
                 self.op(0x1b);

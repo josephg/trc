@@ -235,14 +235,14 @@ impl<'g> Fx<'g> {
     /// the lint for that is allowed?
     #[cold]
     fn far_semi(&self, call: u32, end: u32) -> bool {
-        use crate::{lint::l, opts::lint_off};
+        use crate::lint::l;
         let g = self.g;
         const LINT: &str = "semicolon_in_expressions_from_macros";
         if self.t() != k::SEMI || self.p + 1 != end {
             return false;
         }
         if g.own(g.written(self.p)) {
-            return lint_off(LINT) || g.syms.find(LINT).is_some_and(|n| g.allows(n));
+            return g.orders.lint_off(LINT) || g.syms.find(LINT).is_some_and(|n| g.allows(n));
         }
         if g.lint.wants(l::semicolon_in_expressions_from_non_local_macros) && g.mine(call) {
             g.lint.note(

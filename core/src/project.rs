@@ -139,10 +139,10 @@ impl G {
 pub struct Left {
     krate: image::Crate,
     exports: Vec<(u32, u32)>,
-    firsts: Vec<(u32, u32)>,
+    firsts: Vec<(ConstId, u32)>,
     ctors: Vec<(Def, u32)>,
     oimpls: Vec<u32>,
-    kdefs: Vec<(u32, u32)>,
+    kdefs: Vec<(ConstId, u32)>,
     binders: Vec<(Bound, u32)>,
     pub log: (&'static [(u32, u32)], &'static [(u32, u32)]),
     pub made: Vec<(u32, u32, u32)>,
@@ -181,11 +181,11 @@ pub fn owner(no: u16) -> &'static G {
 }
 /// The crate that has row `i` of a table of items, if that is not `g`. Bodies are read and constants built as that one:
 /// what is made for them, such as the constants within, gets rows of the crate that reads, and all programs share it.
-pub fn other_owner(g: &G, i: u32) -> Option<&'static G> {
+pub fn other_owner(g: &G, i: impl Key) -> Option<&'static G> {
     if g.win.no == 0 {
         return None;
     }
-    let no = shared::crate_of_row(i);
+    let no = shared::crate_of_row(i.row() as u32);
     (no != g.win.no).then(|| owner(no))
 }
 /// An empty crate that stands on the library: all others begin with what it has.
@@ -351,7 +351,7 @@ pub fn finish(g: &'static G, id: u64) {
     let l = Left {
         krate: g.crates.last().unwrap().clone(),
         exports: g.exports.lock().unwrap().iter().filter(|x| of(x.0)).copied().collect(),
-        firsts: g.firsts.lock().unwrap().iter().filter(|x| own(x.0)).copied().collect(),
+        firsts: g.firsts.lock().unwrap().iter().filter(|x| own(x.0.bits())).copied().collect(),
         ctors: g
             .ctors
             .lock()
@@ -361,7 +361,7 @@ pub fn finish(g: &'static G, id: u64) {
             .map(|(a, b)| (*a, *b))
             .collect(),
         oimpls: g.oimpls.lock().unwrap().iter().filter(|x| own(**x)).copied().collect(),
-        kdefs: g.kdefs.lock().unwrap().iter().filter(|x| own(x.0)).copied().collect(),
+        kdefs: g.kdefs.lock().unwrap().iter().filter(|x| own(x.0.bits())).copied().collect(),
         binders: g.binders.lock().unwrap().iter().filter(|x| g.mine(x.1)).copied().collect(),
         log: g.mac.logs.last().copied().unwrap(),
         made: g.mac.made.clone(),
@@ -613,7 +613,7 @@ impl Project {
     fn compile(&self, i: usize, lib: bool) -> Result<(), Stop> {
         let c = &self.all[i];
         // Libraries come side by side, each on one thread; the program has all.
-        let own = opts::Opts {
+        let mut own = opts::Opts {
             threads: if lib { 1 } else { self.threads },
             time: self.time,
             body_order: self.order,
@@ -623,28 +623,28 @@ impl Project {
             opts::error(&e, "");
             Stop::Failed
         };
-        let (libs, procs) = self.externs(i).map_err(fails)?;
-        // All that these see, and they themselves.
-        let mut sees: Vec<u16> = vec![];
-        let mut externs = vec![];
-        for (n, k) in &libs {
-            let no = self.done[*k].load(Acquire);
-            assert!(no != 0, "a crate that is needed is not done");
-            sees.extend(&SEES[no as usize].get().unwrap().list);
-            externs.push((n.clone(), no as u64));
-        }
-        externs.extend(self.std.iter().filter(|x| !c.o.externs.iter().any(|e| e.0 == x.0)).cloned());
+        let (mut libs, procs) = self.externs(i).map_err(fails)?;
         let (mut assets, mut lenient) = (vec![], false);
         let began = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |t| t.as_nanos());
         for go in 0..GOES {
+            // All that these see, and they themselves.
+            let mut sees: Vec<u16> = vec![];
+            let mut externs = vec![];
+            for (n, k) in &libs {
+                let no = self.done[*k].load(Acquire);
+                assert!(no != 0, "a crate that is needed is not done");
+                sees.extend(&SEES[no as usize].get().unwrap().list);
+                externs.push((n.clone(), no as u64));
+            }
+            externs.extend(self.std.iter().filter(|x| !c.o.externs.iter().any(|e| e.0 == x.0)).cloned());
             let no = self.first[i].load(Relaxed) + go as u16;
             let _ = SEES[no as usize].set(Sees::new(sees.iter().copied().chain([no]).collect()));
             let r = drive::once(Job {
                 o: &own,
                 base: Some(self.on.clone()),
-                externs: externs.clone(),
+                externs,
                 procs: procs.clone(),
                 given: None,
                 assets: std::mem::take(&mut assets),
@@ -670,6 +670,15 @@ impl Project {
                     lenient = true
                 }
                 Err(Stop::Again) => assets = load::WANTED.with_borrow_mut(std::mem::take),
+                // Impls of crates that it never names were in its way.
+                Err(Stop::More) => {
+                    let spare = drive::SPARE.take();
+                    if spare.is_empty() {
+                        return Err(Stop::More);
+                    }
+                    libs.retain(|x| !spare.contains(&x.0));
+                    own.externs.retain(|x| !spare.contains(&x.0));
+                }
                 Err(e) => return Err(e),
             }
         }

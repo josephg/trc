@@ -4,7 +4,8 @@
 use crate::attr::{head_of, open_of};
 use crate::glob::*;
 use crate::lex::Token;
-use crate::lex::{k, kw, odd, s};
+use crate::lex::{k, kw, odd, s, tok};
+use crate::marks::Extent;
 
 /// Where an error with this first line begins that was found at token `q`.
 #[cold]
@@ -509,15 +510,21 @@ pub fn argument(g: &G, mut q: u32, tr: Option<Asks>) -> u32 {
         return value;
     }
     let method = g.tok(name - 1) == k::DOT;
-    if let Some(f) = the_fn(g, g.tok(name).payload()) {
+    let start = if method { name } else { path_start(g, name) };
+    let called = crate::around::called_fn(g, open);
+    if let Some(f) = called.or_else(|| the_fn(g, g.tok(name).payload())) {
+        // `Trait::f(..)` or `Type::f(..)`: whether the type has the trait of the fn itself.
+        if !method
+            && f.home.as_trait().is_some_and(|of| Some(of.into()) == tr)
+            && matches!(g.tok(start).kind(), k::IDENT | k::KW)
+        {
+            return start;
+        }
         if let Some(param) = bounded(g, f, tr) {
             let skip = (method && f.has_self) as usize;
-            let mut with = (0..f.nparams as usize)
+            let with: Vec<usize> = (0..f.nparams as usize)
                 .filter(|i| g.mentions(g.tylist[f.params as usize + i], &|p| p == param))
-                .filter_map(|i| args.get(i.wrapping_sub(skip)));
-            if let (Some(arg), None) = (with.next(), with.next()) {
-                return *arg;
-            }
+                .collect();
             let given = if turbofish {
                 list(g, angle + 1, open - 1)
             } else {
@@ -528,6 +535,12 @@ pub fn argument(g: &G, mut q: u32, tr: Option<Asks>) -> u32 {
                 if let Some(ty) = given.get(lifetimes + of_fn) {
                     return *ty;
                 }
+            }
+            match with[..] {
+                [] => {}
+                // Of what a method is called on the name of the method is marked.
+                [number] => return number.checked_sub(skip).map_or(name, |i| args.get(i).copied().unwrap_or(q)),
+                _ => return start,
             }
         }
     }
@@ -542,6 +555,51 @@ pub fn argument(g: &G, mut q: u32, tr: Option<Asks>) -> u32 {
     } else {
         named_type(g, open)
     }
+}
+
+/// How much is marked at `start`, the place that `argument` found for a bound with trait `tr`, if that is a path that
+/// is
+/// called: the type before the name, or the path, or `None` for all of an expression.
+#[cold]
+pub fn extent_of_callee(g: &G, start: u32, tr: TraitId) -> Option<Extent> {
+    let open = bracket_behind_path(g, start);
+    let f = (g.tok(open).kind() == k::LP).then(|| crate::around::called_fn(g, open))??;
+    if f.home.as_trait() == Some(tr) {
+        let name = (start..open).rev().find(|q| g.tok(*q) == tok(k::IDENT, f.name))?;
+        let is_type = name > start && g.tok(name - 2).payload() != g.traits[tr].name;
+        return is_type.then_some(Extent::UpTo(name - 1));
+    }
+    let param = bounded(g, f, Some(tr.into()))?;
+    let params = g.tylist.slice(f.params as usize, f.nparams as usize);
+    let count = params.iter().filter(|ty| g.mentions(**ty, &|p| p == param)).count();
+    (count > 1).then_some(Extent::Callee)
+}
+
+/// The token behind the path that begins at `start`, `a::b::<C>`: the `(` if that is called.
+pub fn bracket_behind_path(g: &G, start: u32) -> u32 {
+    let mut name = start;
+    while g.tok(name + 1) == k::PATH && g.tok(name + 2).kind() == k::IDENT {
+        name += 2;
+    }
+    if g.tok(name + 1) == k::PATH && g.tok(name + 2) == k::LT {
+        g.skip_angles(name + 2)
+    } else {
+        name + 1
+    }
+}
+
+/// The arguments of the call at `open` that are of the type that has to have trait `tr`.
+#[cold]
+pub fn arguments_with_bound(g: &G, open: u32, tr: TraitId) -> Vec<u32> {
+    let Some(f) = crate::around::called_fn(g, open) else {
+        return vec![];
+    };
+    let is_method = f.has_self && g.tok(open - 1).kind() == k::IDENT && g.tok(open - 2) == k::DOT;
+    let params = g.tylist.slice(f.params as usize, f.nparams as usize);
+    let args = list(g, open + 1, open + g.tok(open).payload());
+    let is_it = |ty: Ty| bounded(g, f, Some(tr.into())).is_some_and(|param| ty == t::PARAM0 + param);
+    let taken = params.iter().skip(is_method as usize).zip(args);
+    taken.filter(|(ty, _)| is_it(**ty)).map(|(_, arg)| arg).collect()
 }
 
 /// Where the parts between `start` and `end` begin that commas separate.

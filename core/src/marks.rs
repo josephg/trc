@@ -196,7 +196,7 @@ pub fn behind(g: &G, q: u32, extent: Extent, msg: &str) -> u32 {
         }
         Extent::Parameter => {
             let mut p = q;
-            while !matches!(g.tok(p).kind(), k::COMMA | k::RP) {
+            while !matches!(g.tok(p).kind(), k::COMMA | k::RP | k::OR) {
                 p = if g.tok(p) == k::LT {
                     g.skip_angles(p)
                 } else {

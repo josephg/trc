@@ -2,7 +2,7 @@
 use crate::fail::{Labelled, Remark};
 use crate::glob::*;
 use crate::lex::Token;
-use crate::lint::{members, ALLOW, DENY, FORBID, FORCE, NAMES, SAID, WARN};
+use crate::lint::{members, ALLOW, DENY, FORBID, FORCE, NAMES, WARN};
 use crate::marks::Extent;
 
 /// What gives a lint its level.
@@ -47,7 +47,7 @@ pub fn explained(g: &G, e: CompileError, l: u8, lvl: u8, cause: Cause) -> Compil
                 let given = x.1.replace('-', "_");
                 (x.0 == FORCE) == forced && (members(&given).contains(&l) || given == "warnings")
             };
-            let Some((level, given)) = SAID.get().and_then(|said| said.levels.iter().rev().find(holds)) else {
+            let Some((level, given)) = g.orders.lints.levels.iter().rev().find(holds) else {
                 return e;
             };
             let option = match *level {

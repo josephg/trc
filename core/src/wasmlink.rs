@@ -585,7 +585,7 @@ pub fn link(
     if let Some(f) = native_libs(g, &|_| None).1.first() {
         fail(0, format!("unsupported: linking the static library `{f}` for wasm"));
     }
-    let stack = crate::linkargs::args().stack;
+    let stack = g.orders.link.stack;
     let stack = stack.map_or(STACK, |n| (n as usize).next_multiple_of(4096));
     let code_objects = std::mem::take(&mut o.code_objects);
     let runtime = Runtime { g, fns: of_library(g) };
@@ -810,7 +810,7 @@ fn linker_statics(g: &G, cgs: &[Wasm], o: &Order) -> Vec<(usize, End)> {
             let cells = g.cells.lock().unwrap();
             let c = cells.iter().find(|c| c.0 as usize == object).unwrap().1;
             fail(
-                g.consts[c as usize].tok - 1,
+                g.consts[c].tok - 1,
                 format!("undefined symbol `{}`: a wasm module cannot import a static", names[name]),
             )
         });
@@ -856,7 +856,7 @@ fn import_section(o: &mut Vec<u8>, imports: &[(&str, usize)], types: &[u32], run
 
 /// The globals: the stack pointer; if `told`, `CALLER`, `WHAT` and `WHERE`; and what `--export` asks for that is no fn.
 /// Returns what of that is exported: name, kind, number.
-fn global_section(g: &G, o: &mut Vec<u8>, memory: &Memory, told: bool) -> Vec<(&'static str, u8, usize)> {
+fn global_section<'a>(g: &'a G, o: &mut Vec<u8>, memory: &Memory, told: bool) -> Vec<(&'a str, u8, usize)> {
     const CONSTANT: u8 = 0;
     const VARIABLE: u8 = 1;
     let (mut s, mut n) = (vec![], 0);
@@ -875,7 +875,7 @@ fn global_section(g: &G, o: &mut Vec<u8>, memory: &Memory, told: bool) -> Vec<(&
     }
     // Fns with a name of their own are exported anyway; what is left are the names that a linker makes.
     let mut exported = vec![("memory", kind::MEMORY, 0)];
-    for (name, must) in &crate::linkargs::args().exports {
+    for (name, must) in &g.orders.link.exports {
         if exported.iter().any(|x| x.0 == name) {
             continue;
         }

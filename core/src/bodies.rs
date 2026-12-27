@@ -406,7 +406,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         errs.check(g, || {
             for section in link::sections(g).iter() {
                 for c in &section.members {
-                    ceval::need(g, *c as usize);
+                    ceval::need(g, *c);
                 }
             }
         });
@@ -414,7 +414,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
             errs.check(g, || {
                 for f in g.far_exports() {
                     if f & attr::OWN != 0 {
-                        ceval::need(g, (f & !attr::OWN) as usize);
+                        ceval::need(g, ConstId::at(f & !attr::OWN));
                     } else {
                         self.places.set(f as usize, FnPlace::instance(g.instance(f, t::UNIT, 0)));
                         g.lates.lock().unwrap().push(f);

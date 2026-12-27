@@ -336,7 +336,7 @@ impl Fx<'_> {
                             relocs: vec![],
                             align: 1,
                             cst: false,
-                            own: NONE,
+                            own: None,
                             var: false,
                             val: false,
                         }),
@@ -409,7 +409,7 @@ impl Fx<'_> {
                             relocs: vec![],
                             align: 1,
                             cst: false,
-                            own: NONE,
+                            own: None,
                             var: false,
                             val: false,
                         });
@@ -818,7 +818,7 @@ impl Fx<'_> {
                 relocs: vec![],
                 align: 1,
                 cst: false,
-                own: NONE,
+                own: None,
                 var: false,
                 val: false,
             }),
@@ -837,7 +837,7 @@ impl Fx<'_> {
             relocs: vec![],
             align: 1,
             cst: false,
-            own: NONE,
+            own: None,
             var: false,
             val: false,
         });
@@ -989,7 +989,7 @@ impl Fx<'_> {
                     relocs: vec![],
                     align: 1,
                     cst: false,
-                    own: NONE,
+                    own: None,
                     var: false,
                     val: false,
                 }),
@@ -1081,9 +1081,8 @@ impl Fx<'_> {
             .copied()
             .collect();
         // A linker takes those of the program first, then those of what it stands on.
-        l.sort_by_key(|x| (x.1, std::cmp::Reverse(g.crate_of(g.consts[x.0 as usize].module)), x.0));
+        l.sort_by_key(|x| (x.1, std::cmp::Reverse(g.crate_of(g.consts[x.0].module)), x.0));
         for (c, _) in l {
-            let c = c as usize;
             let k = &g.consts[c];
             if mods(k.ty) == 0 && g.hasp(k.ty) || g.layout(k.ty).size % 8 != 0 {
                 fail(k.tok, "unsupported: a static of this type with code that runs before `main`");
@@ -1185,7 +1184,7 @@ impl Fx<'_> {
             relocs: vec![],
             align: 1,
             cst: false,
-            own: NONE,
+            own: None,
             var: false,
             val: false,
         });
@@ -1222,7 +1221,7 @@ impl Fx<'_> {
             relocs: vec![],
             align: 16,
             cst: false,
-            own: NONE,
+            own: None,
             var: false,
             val: false,
         });
@@ -1322,7 +1321,7 @@ impl Fx<'_> {
                 relocs: vec![],
                 align: 1,
                 cst: false,
-                own: NONE,
+                own: None,
                 var: false,
                 val: false,
             });

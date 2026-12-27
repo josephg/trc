@@ -142,6 +142,26 @@ pub struct Inst {
     pub a: u32,
     pub b: u32,
 }
+/// The instruction that wrote to the local in memory whose address is `place`, if it is one of the last few in
+/// `before`, with only such behind it as surely write elsewhere: no label, no call, no write through a pointer.
+pub fn writer_before<'a>(before: &'a [Inst], extra: &[u32], place: Ref) -> Option<&'a Inst> {
+    const NEAR: usize = 16;
+    let target = |i: &Inst| match i.op {
+        op::STORE => Some(i.a),
+        op::COPY => Some(extra[i.a as usize]),
+        _ => None,
+    };
+    let elsewhere = |i: &&Inst| match target(i) {
+        Some(t) => rk(t) == ADDR && t != place,
+        None => matches!(i.op, op::NOP | op::ACADDR),
+    };
+    before
+        .iter()
+        .rev()
+        .take(NEAR)
+        .find(|i| !elsewhere(i))
+        .filter(|i| target(i) == Some(place))
+}
 
 pub const MEM: u8 = 1; // must live in memory (aggregate or address taken)
 pub const HELD: u8 = 4; // was read, then used after a store or call
@@ -1282,7 +1302,7 @@ impl<'a> Ir<'a> {
                 op::NOP if i.x == DEADB => on = true,
                 op::LABEL | op::JMP | op::RET | op::RETG | op::TRAP => on = false,
                 op::ACONST | op::ACADDR if on => {
-                    crate::ceval::inst(g, i.a, crate::glob::res(g, self.ltres, i.b));
+                    crate::ceval::inst(g, crate::keys::ConstId::at(i.a), crate::glob::res(g, self.ltres, i.b));
                 }
                 _ => {}
             }

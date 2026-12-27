@@ -11,8 +11,8 @@ pub fn is_unstable(g: &G, f: u32, p: u32) -> bool {
 }
 /// The same for constant `c` of a trait.
 #[cold]
-pub fn unstable_const(g: &G, c: u32, p: u32) -> bool {
-    let mut q = g.consts[c as usize].tok;
+pub fn unstable_const(g: &G, c: ConstId, p: u32) -> bool {
+    let mut q = g.consts[c].tok;
     if c >= g.base.consts || q == 0 {
         return false;
     }
@@ -29,7 +29,7 @@ pub fn older(g: &G, x: Def) -> bool {
         d::FN => i < b.fns,
         d::MOD => i < *g.staged,
         d::TYPE => i >= t::NPRIM && i < b.tys,
-        d::CONST => i < b.consts,
+        d::CONST => i < b.consts.bits(),
         d::TRAIT => i < b.traits.bits(),
         d::ALIAS => i < b.aliases,
         d::CTOR => i < b.adts,
@@ -66,7 +66,14 @@ pub fn def_at(g: &G, x: Def) -> Option<u32> {
         }
         d::ALIAS => back(g.aliases[i].tok, s::TYPE),
         d::TRAIT => back(g.traits[TraitId::new(i)].tok, s::TRAIT),
-        d::CONST => back(g.consts[i].tok, if g.consts[i].kind == 0 { s::CONST } else { s::STATIC }),
+        d::CONST => back(
+            g.consts[ConstId::new(i)].tok,
+            if g.consts[ConstId::new(i)].kind == 0 {
+                s::CONST
+            } else {
+                s::STATIC
+            },
+        ),
         d::MOD => back(g.modules[i].tok, s::MOD),
         _ => return None,
     };

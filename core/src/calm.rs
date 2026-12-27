@@ -473,6 +473,11 @@ impl Maker<'_, '_> {
         if e.k == K::Item && e.x == REIFIED {
             return true;
         }
+        if e.k == K::Told && e.x != constlife::CONSTANT && e.x != constlife::WRITTEN {
+            // Which type that is, only the text says.
+            let code = [s::FN, s::DYN].map(kw);
+            return (e.ty..self.g.skip_ty(e.ty)).any(|q| code.contains(&self.g.tok(q)));
+        }
         if e.k == K::Call {
             // What a pointer or a closure takes is not looked up here.
             let c = &self.fx.tl.calls[e.node as usize];
@@ -511,6 +516,7 @@ impl Maker<'_, '_> {
             K::Told => {
                 e.x != constlife::CONSTANT
                     && e.x != constlife::WRITTEN
+                    && !self.binds_others(e)
                     && !(self.lives_in(e.node) && (e.ty..self.g.skip_ty(e.ty)).any(|q| self.g.tok(q).kind() == k::LIFE))
             }
             K::Call if self.binds_others(e) => false,

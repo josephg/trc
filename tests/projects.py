@@ -9,7 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-# Per project its crates: name, "lib" or "bin", what it needs, its text, and what the program has to print.
+# Per project its crates: name, "lib" or "bin", what it needs, its text, what the program has to print, and maybe more options.
 PROJECTS = {
     # A declaration of a library is another fn or static in each program that has one of that name.
     "links": [
@@ -89,6 +89,40 @@ PROJECTS = {
             str(sum(k + i + (1 + i - 1 if i % 6 else 1) for i in range(24) for k in range(30))),
         ),
     ],
+    # What the options say of lints and names in `cfg` is for one crate, whoever comes first: `;` behind an expression in a macro is an error, but not in what cargo
+    # takes from a registry, and only one crate knows the name `there`.
+    "options": [
+        (
+            f"o{i}",
+            "lib",
+            [],
+            "macro_rules! last { ($x:expr) => { $x }; ($x:expr, $($y:expr),+) => { u32::max($x, last!($($y),*)); }; }\n"
+            "pub fn f() -> u32 { let _ = cfg!(there); last!(1, 2, 3) }"
+            if i % 2
+            else "#![deny(warnings)]\npub fn f() -> u32 { let _ = cfg!(there); 4 }",
+            None,
+            ["--cap-lints", "allow"] if i % 2 else ["--check-cfg", "cfg(there)"],
+        )
+        for i in range(8)
+    ]
+    + [("all", "bin", [f"o{i}" for i in range(8)], "fn main() { println!(\"{}\", " + " + ".join(f"o{i}::f()" for i in range(8)) + "); }", "28")],
+    # A crate that is given and never named, as those for tests only: rustc does not even load it. Its impls leave open which type is meant, so another go is without it.
+    "unnamed": [
+        ("other", "lib", [], "pub struct V(pub u32);\nimpl PartialEq<V> for u32 { fn eq(&self, o: &V) -> bool { *self == o.0 } }", None),
+        ("near", "lib", [], "pub fn some() -> Vec<u32> { (0..1000).collect() }", None),
+        ("names", "bin", ["other"], 'fn main() { println!("{}", 5u32 == other::V(5)); }', "true"),
+        ("not", "bin", ["other", "near"], 'fn main() { assert_eq!(near::some().iter().sum::<u32>(), (0..1000).sum()); println!("same"); }', "same"),
+    ],
+    # `Self::L { .. }` in an impl of a trait: whether that is a variant was asked with a number that is no type. Alone nothing was found; here it was read far behind the table of types (clap, nu-ansi-term).
+    "variants": [
+        ("near", "lib", [], "pub enum E<S> { T, L { u: S } }\nimpl<S: Clone> Clone for E<S> { fn clone(&self) -> Self { match self { Self::L { u } => Self::L { u: u.clone() }, Self::T => Self::T } } }", None),
+        ("clones", "bin", ["near"], 'use near::E; struct W(E<u32>); trait Make { type Out; fn make(&self) -> Self::Out; } struct P { x: u32 }\nimpl Make for W { type Out = P; fn make(&self) -> P { match self.0.clone() { E::L { u } => Self::Out { x: u }, E::T => Self::Out { x: 0 } } } }\nfn main() { println!("{}", W(E::L { u: 5 }).make().x); }', "5"),
+    ],
+    # The body of `join` for `str` comes from the image of the library, and the closures in it were looked for by the program, which with other options takes nothing from there (clap).
+    "second_body": [
+        ("words", "lib", [], "pub fn both() -> Vec<String> { vec![String::from(\"a\"), String::from(\"b\")] }", None),
+        ("aborts", "bin", ["words"], 'fn main() { println!("{}", words::both().join(", ")); }', "a, b", ["-C", "panic=abort"]),
+    ],
 }
 
 
@@ -96,11 +130,12 @@ def plan(crates, at):
     """The text of the plan for `DERUST_WORLD`, the crates written to `at`."""
     lines, number = [], {c[0]: i for i, c in enumerate(crates)}
     below = {}
-    for name, kind, needs, text, _ in crates:
+    for name, kind, needs, text, _, *more in crates:
         (at / f"{name}.rs").write_text(text)
         below[name] = sorted({n for d in needs for n in [d, *below[d]]}, key=number.get)
         words = ["--crate-name", name, "--edition=2021", str(at / f"{name}.rs"), "--crate-type", kind, "--out-dir", str(at)]
         words += ["--emit=metadata,link" if kind == "lib" else "--emit=link", "-C", f"metadata={name}", "-C", f"extra-filename=-{name}"]
+        words += [w for options in more for w in options]
         words += ["-L", f"dependency={at}", *(w for d in needs for w in ("--extern", f"{d}={at}/lib{d}-{d}.rmeta"))]
         head = ["L" if kind == "lib" else "P", " ".join(str(number[n]) for n in below[name])]
         lines.append("\x1f".join([*head, "\x1d" + str(at), *words]))

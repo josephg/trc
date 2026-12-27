@@ -1079,7 +1079,7 @@ impl W<'_> {
         for f in g.fns.slice(x.f0 as usize, x.nf as usize) {
             self.func(f);
         }
-        for c in g.consts.slice(x.c0 as usize, x.nc as usize) {
+        for c in g.consts.slice(x.c0, x.nc as usize) {
             self.konst(c.tok, M::Head);
         }
         for a in g.atys.slice(x.t0 as usize, x.nt as usize) {
@@ -1486,7 +1486,7 @@ pub fn check(g: &G) {
         }
     }
     for i in consts {
-        let x = &g.consts[*i as usize];
+        let x = &g.consts[ConstId::at(*i)];
         if x.self_ty != NONE {
             owned = true;
             cset[*i as usize / 64] |= 1 << (i % 64);
@@ -1533,7 +1533,7 @@ pub fn check(g: &G) {
             if dk(*y) == d::FN {
                 w.func(&g.fns[di(*y)]);
             } else {
-                w.konst(g.consts[di(*y)].tok, M::Head);
+                w.konst(g.consts[ConstId::of(*y)].tok, M::Head);
             }
         }
     }

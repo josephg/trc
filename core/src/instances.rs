@@ -671,7 +671,7 @@ pub fn wide_ir<'g>(g: &'g G, f: u32, thunk: bool, fx: &mut fx::Fx<'g>) -> &'stat
         .entry(if thunk { f | 1 << 31 } else { f })
         .or_default()
         .clone();
-    if let (None, Some(owner)) = (slot.now(), crate::project::other_owner(g, f)) {
+    if let (None, Some(owner)) = (slot.now(), crate::project::other_owner(g, f as usize)) {
         return image::at_home(|| fx::with_kept(owner, true, |fx| wide_ir(owner, f, thunk, fx)));
     }
     filled(
@@ -741,7 +741,7 @@ pub fn dep_body<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>) -> &'static ir::Kept 
         if let Some(k) = slot.now() {
             return k;
         }
-        if let Some(owner) = crate::project::other_owner(g, f) {
+        if let Some(owner) = crate::project::other_owner(g, f as usize) {
             // What is wrong in it is for that crate to tell.
             let read = guard(|| image::at_home(|| fx::with_kept(owner, true, |fx| dep_body(owner, f, fx))));
             return read.unwrap_or_else(|_| fail(0, ELSEWHERE));
@@ -777,7 +777,7 @@ impl G {
                 return (c, k);
             }
         }
-        if let Some(owner) = crate::project::other_owner(g, f) {
+        if let Some(owner) = crate::project::other_owner(g, f as usize) {
             return image::at_home(|| owner.wide_clo(f, n, &mut None));
         }
         // That of the image is not right for this program.
@@ -832,13 +832,19 @@ impl G {
         }
         let g: &'static G = unsafe { &*(self as *const G) };
         if x.own == NOWN && x.nth != NONE {
-            ceval::closure(self, x.nth as usize, c as usize);
+            ceval::closure(self, ConstId::at(x.nth), c as usize);
             return self.clo_kept(c);
         }
-        if x.own == NOWN {
-            fail(x.tok, "internal compiler error: a closure of a constant of the library is not in its image");
-        }
-        if let Some(owner) = crate::project::other_owner(g, x.own) {
+        // Whoever owns the fn has given its body, so also what is in it: that one may take from the image what a
+        // program with other options may not. Of second bodies only those of the library have closures in an image.
+        let owner = if x.own != NOWN {
+            crate::project::other_owner(g, x.own as usize)
+        } else if g.in_project() && g.win.no != 0 {
+            Some(crate::project::owner(0))
+        } else {
+            fail(x.tok, "internal compiler error: a closure of the library is neither in its image nor read again");
+        };
+        if let Some(owner) = owner {
             return image::at_home(|| owner.clo_ir(c, &mut None));
         }
         let fx = fx.get_or_insert_with(|| fx::Fx::new(g));
@@ -947,10 +953,10 @@ pub fn ask_own(g: &G, it: u32) {
         let c = g.kdefs.lock().unwrap().iter().find(|x| x.1 == it).map(|x| x.0);
         guard(|| {
             if let Some(c) = c {
-                if g.consts[c as usize].np == 0 {
-                    ceval::eval(g, c as usize);
+                if g.consts[c].np == 0 {
+                    ceval::eval(g, c);
                 } else {
-                    ceval::build(g, c as usize);
+                    ceval::build(g, c);
                 }
             }
         })

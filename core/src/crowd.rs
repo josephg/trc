@@ -233,7 +233,7 @@ impl G {
         let seen = (self.titems.len(), self.timpls.len());
         let name_of = |it: &TItem| match dk(it.def) {
             d::FN => self.fns[di(it.def)].name,
-            d::CONST => self.consts[di(it.def)].name,
+            d::CONST => self.consts[ConstId::of(it.def)].name,
             _ => self.atys[di(it.def)].name,
         };
         if let Some((old, names, n, impls)) = &self.crowds.old_items {
@@ -258,7 +258,7 @@ impl G {
                         // A trait from below: what it has is found under its names.
                         let t = &self.traits[im.tr];
                         let fns = (t.f0..t.f0 + t.nf).map(|f| self.fns[f as usize].name);
-                        for name in fns.chain((t.c0..t.c0 + t.nc).map(|c| self.consts[c as usize].name)) {
+                        for name in fns.chain(t.c0.run(t.nc).map(|c| self.consts[c].name)) {
                             if !names.contains(&name) {
                                 continue;
                             }
@@ -289,7 +289,7 @@ impl G {
         for (i, it) in self.all(&self.titems).map(|i| (i, &self.titems[i])) {
             let name = match dk(it.def) {
                 d::FN => self.fns[di(it.def)].name,
-                d::CONST => self.consts[di(it.def)].name,
+                d::CONST => self.consts[ConstId::of(it.def)].name,
                 _ => self.atys[di(it.def)].name,
             };
             // The first one of a list leads to the others.

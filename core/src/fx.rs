@@ -914,6 +914,7 @@ pub struct Fx<'g> {
     let_types: Vec<(u32, Ty)>,
     /// The `;` behind the last expression of a block, which would be its value without that, and the type of it.
     given_up: Vec<(u32, Ty)>,
+    pub right_operand: Option<operands::Misfit>,
     /// What the call that was looked at last takes.
     taken: Option<arguments::Taken>,
     origins: Vec<annotations::Origin>,
@@ -1036,8 +1037,7 @@ pub fn with_kept<R>(g: &G, body: bool, f: impl FnOnce(&mut Fx<'static>) -> R) ->
         fx.anew();
     }
     let r = f(&mut fx);
-    // It may lie here until the end, and what macros have made for it is looked at before that.
-    fx.x.reset();
+    fx.put_aside();
     let old = KEPT.with(|k| {
         let mut l = k[body as usize].borrow_mut();
         l.push(fx);
@@ -1273,6 +1273,7 @@ impl<'g> Fx<'g> {
             let_types: vec![],
             given_up: vec![],
             taken: None,
+            right_operand: None,
             origins: vec![],
             watching: false,
             within: None,
@@ -1588,7 +1589,7 @@ impl<'g> Fx<'g> {
         self.g.sees(
             match dk(x) {
                 d::FN => self.g.fns[di(x)].vis,
-                d::CONST => self.g.consts[di(x)].vis,
+                d::CONST => self.g.consts[ConstId::of(x)].vis,
                 _ => 0,
             } & !LEAK,
             self.module,
@@ -1764,6 +1765,10 @@ impl<'g> Fx<'g> {
         let t = self.g.intern_app(d, l);
         c.set((self.g.tys[t as usize], t));
         t
+    }
+    /// It is kept for later, perhaps until the end: what macros have made for it is looked at before that, for lints.
+    pub fn put_aside(&mut self) {
+        self.x.reset();
     }
     /// `reset` between signatures, most of which only read types.
     pub fn reset_sig(&mut self) {
@@ -4103,7 +4108,7 @@ impl<'g> Fx<'g> {
             }
         }
         if a & LOCAL == 0 && sign.is_none() {
-            g.unmet(Written::at(tk), tr, a).raise();
+            self.with_impls(g.unmet(Written::at(tk), tr, a)).raise();
         }
         // The arguments of the trait, but not one that is `Self` by default.
         let others: Vec<Ty> = match self.lk_any(self.sh(a)) {
@@ -4140,12 +4145,28 @@ impl<'g> Fx<'g> {
         if let (true, Some(_), [other]) =
             (compares && me & LOCAL == 0 && (self.prim(me) || self.says(tr.into(), me)), &sign, &others[..])
         {
-            mismatched(tk + 1, format!("expected `{}`, found `{other}`", self.tn(me)));
+            let mut e = match index(1) {
+                Some(right) => self.unlike(0, me, right),
+                None => mismatched(tk + 1, format!("expected `{}`, found `{other}`", self.tn(me))),
+            };
+            e.tok = tk + 1;
+            e.raise();
+        }
+        if let (true, Some(_), Some(right)) = (compares, &sign, index(1)) {
+            if let Some(e) = self.compares_reference(tk, tr, me, right) {
+                self.with_impls(e).raise();
+            }
         }
         if let Some(sign) = sign.filter(|_| !self.implements_any(tr, me)) {
             crate::wording::no_operator(g, tk, tr, &sign, &self.tn(me), &others).raise();
         }
-        g.unmet_error(Written::at(tk), tr, &self.tn(me), &others).raise()
+        let e = self.with_impls(g.unmet_error(Written::at(tk), tr, &self.tn(me), &others));
+        let known = self.norm(me, false);
+        if known & LOCAL == 0 {
+            e.about(known).raise()
+        } else {
+            e.raise()
+        }
     }
     /// Fails if the fn whose parameters are at `sig` is that of an impl and asks more of `me` than that of the trait.
     #[cold]
@@ -5834,7 +5855,7 @@ impl<'g> Fx<'g> {
         self.assume_all(self.g.bounds.slice(c.b0 as usize, c.nb as usize));
     }
     /// Checks the type of a const of a trait impl.
-    pub fn check_const(&mut self, c: usize) {
+    pub fn check_const(&mut self, c: ConstId) {
         let g = self.g;
         let k = g.consts[c];
         if !k.home.is_impl() {
@@ -5842,7 +5863,7 @@ impl<'g> Fx<'g> {
         }
         let im = g.timpls[k.home.expect_impl() as usize];
         self.enter_const(&k);
-        let tk = &g.consts[di(g.names.get(TROWN | im.tr.bits(), k.name).val)];
+        let tk = &g.consts[ConstId::of(g.names.get(TROWN | im.tr.bits(), k.name).val)];
         let want = self.nz(g.subst(tk.ty, g.trargs(im.tr, &im.args)));
         if want != k.ty && !g.but_marks(want, k.ty) {
             CompileError::new(
@@ -6879,9 +6900,9 @@ impl<'g> Fx<'g> {
     }
     /// The same for inherent constant `c`, whose name is before the cursor.
     #[inline(never)]
-    fn oblige_const(&mut self, c: usize, gv: u32) {
+    fn oblige_const(&mut self, c: ConstId, gv: u32) {
         let k = self.g.consts[c];
-        self.asker = Some((c as u32 | unsatisfied::IN_CONST, gv));
+        self.asker = Some((c.bits() | unsatisfied::IN_CONST, gv));
         let site = Written::before(self.p);
         for b in self.g.bounds.slice(k.b0 as usize, k.nb as usize) {
             let args = self.inst(b.args, gv);
@@ -7575,7 +7596,7 @@ impl<'g> Fx<'g> {
                     continue;
                 }
                 // An unstable constant of the library is no reason for doubts.
-                let new = |x: Def| dk(x) == d::CONST && crate::collect::unstable_const(self.g, di(x) as u32, tk);
+                let new = |x: Def| dk(x) == d::CONST && crate::collect::unstable_const(self.g, ConstId::of(x), tk);
                 if hit != 0 && !open {
                     if new(x) {
                         continue;
@@ -7934,7 +7955,7 @@ impl<'g> Fx<'g> {
             let f = &g.fns[di(x)];
             (f.self_ty, f.b0, f.nib as u32)
         } else {
-            let c = &g.consts[di(x)];
+            let c = &g.consts[ConstId::of(x)];
             (c.self_ty, c.b0, c.nb)
         };
         self.ltl.resize(gv + t::params() as usize, NONE);
@@ -7992,7 +8013,7 @@ impl<'g> Fx<'g> {
             let st = if dk(def) == d::FN {
                 self.g.fns[di(def)].self_ty
             } else {
-                self.g.consts[di(def)].self_ty
+                self.g.consts[ConstId::of(def)].self_ty
             };
             if ty == NONE || self.may_be(st, ty) {
                 if !self.usable(def) {
@@ -8008,7 +8029,14 @@ impl<'g> Fx<'g> {
                             continue;
                         }
                         if self.bounds_allow(r, ty) {
-                            fail(tk, "multiple applicable items in scope");
+                            match (self.bounds_agree(r, ty), self.bounds_agree(def, ty)) {
+                                (true, false) => {
+                                    c = next;
+                                    continue;
+                                }
+                                (false, true) => {}
+                                _ => fail(tk, "multiple applicable items in scope"),
+                            }
                         }
                     }
                     r = def;
@@ -8026,8 +8054,43 @@ impl<'g> Fx<'g> {
     /// Two inherent items of the same name fit `ty`: does the impl of `def` allow that type?
     #[cold]
     fn bounds_allow(&mut self, def: Def, ty: Ty) -> bool {
+        self.fn_for(def, ty).is_none_or(|f| self.reaches(&f, ty))
+    }
+    /// `def` if its bounds can be asked for: it is a fn, and the type is known for which it is wanted.
+    fn fn_for(&self, def: Def, ty: Ty) -> Option<Func> {
+        (dk(def) == d::FN && ty != NONE).then(|| self.g.fns[di(def)])
+    }
+    /// `bounds_allow` has asked for one bound after the other. Can they all hold at once, if what `Trait<It = U>` says
+    /// of a type that is still open counts for the others?
+    #[cold]
+    fn bounds_agree(&mut self, def: Def, ty: Ty) -> bool {
+        let Some(f) = self.fn_for(def, ty) else {
+            return true;
+        };
         let g = self.g;
-        dk(def) != d::FN || ty == NONE || self.reaches(&g.fns[di(def)], ty)
+        let bounds = g.bounds.slice(f.b0 as usize, f.nib as usize);
+        self.fuel = FUEL;
+        let below = self.ltl.len();
+        let agree = self.tried(|s| {
+            let gv = s.fresh(f.np as u32);
+            let of = s.inst(f.self_ty, gv);
+            s.unify(of, ty)
+                && bounds.iter().filter_map(|b| Some((b, b.tr.as_item()?))).all(|(b, item)| {
+                    let args = s.inst(b.args, gv);
+                    let (from, is) = s.pair(args);
+                    let from = s.norm(from, false);
+                    match s.try_proj(item, from, s.p) {
+                        Some(told) => s.unify(is, told),
+                        None => true,
+                    }
+                })
+                && bounds.iter().filter(|b| b.tr.is_trait()).all(|b| {
+                    let args = s.inst(b.args, gv);
+                    s.may(b.tr, args, 0)
+                })
+        });
+        self.ltl.truncate(below);
+        agree
     }
     /// Does the impl of fn `f`, an inherent one that fits `x`, allow for its parameters what stands there? If not, a
     /// trait may have a method of that name.
@@ -8073,7 +8136,7 @@ impl<'g> Fx<'g> {
                 f.home.is_own() && f.nig != 0
             }
             d::CONST => {
-                let c = &self.g.consts[di(r)];
+                let c = &self.g.consts[ConstId::of(r)];
                 c.home.is_own() && c.np != 0
             }
             _ => false,
@@ -8087,7 +8150,7 @@ impl<'g> Fx<'g> {
             let f = self.g.fns[di(r)];
             return self.reaches(&f, x);
         }
-        let c = &self.g.consts[di(r)];
+        let c = &self.g.consts[ConstId::of(r)];
         self.reaches1((c.self_ty, c.np, c.igt), (c.b0, c.nb), x)
     }
     /// The parameters at `igt` that are `?Sized`.
@@ -8212,7 +8275,7 @@ impl<'g> Fx<'g> {
     fn of_pty(&mut self, def: Def) -> bool {
         let st = match dk(def) {
             d::FN => self.g.fns[di(def)].self_ty,
-            d::CONST => self.g.consts[di(def)].self_ty,
+            d::CONST => self.g.consts[ConstId::of(def)].self_ty,
             _ => return true,
         };
         if st == self.pty || st >= NONE || mods(st) != 0 {
@@ -12753,7 +12816,7 @@ impl<'g> Fx<'g> {
             self.p = q;
             named = match self.path() {
                 P::Var(_) => true,
-                P::Def(_, v) => dk(v) == d::CONST && g.consts[di(v)].kind != 0,
+                P::Def(_, v) => dk(v) == d::CONST && g.consts[ConstId::of(v)].kind != 0,
                 P::Mac => {
                     self.rewind(&m);
                     self.p = at;
@@ -15898,7 +15961,7 @@ impl<'g> Fx<'g> {
         let far = |x: Def| {
             let r = g.crate_of(match dk(x) {
                 d::FN => g.fns[di(x)].module,
-                d::CONST => g.consts[di(x)].module,
+                d::CONST => g.consts[ConstId::of(x)].module,
                 _ => return false,
             });
             r == u.alloc && !g.allocs.load(std::sync::atomic::Ordering::Relaxed)
@@ -15995,7 +16058,7 @@ impl<'g> Fx<'g> {
     }
     #[cold]
     fn new_const(&self, x: Def, name: u32) -> bool {
-        di(x) < self.g.base.consts as usize
+        di(x) < self.g.base.consts.row()
             && self.in_traits(name)
             && !self.g.in_lib(self.module)
             && self.cached(x, NEWITEM, 0, || 1 + crate::collect::unstable_item(self.g, x, self.p) as Def) == 2
@@ -16465,7 +16528,7 @@ impl<'g> Fx<'g> {
             true
         };
         behind && self.own.is_some() && !self.nostruct && {
-            let t = self.tdef(self.self_ty);
+            let t = di(self.tdef(self.self_ty)) as u32;
             self.assoc(t, self.peek(1).payload()) == 0
         }
     }
@@ -16914,7 +16977,7 @@ impl<'g> Fx<'g> {
         r
     }
     /// A const named through type `own` (or `NONE`).
-    fn const_ref(&mut self, c: usize, own: Ty, tk: u32) -> E {
+    fn const_ref(&mut self, c: ConstId, own: Ty, tk: u32) -> E {
         if self.g.consts[c].np == 0 {
             return self.const_place(c);
         }
@@ -16922,11 +16985,11 @@ impl<'g> Fx<'g> {
     }
     /// One that depends on type parameters: known now if its arguments are, else an instruction for the instance.
     #[inline(never)]
-    fn const_gen(&mut self, c: usize, own: Ty, tk: u32) -> E {
+    fn const_gen(&mut self, c: ConstId, own: Ty, tk: u32) -> E {
         let g = self.g;
         let (a, ty) = self.const_args(c, own, tk);
         if self.conc(a) {
-            let v = crate::ceval::inst(g, c as u32, a);
+            let v = crate::ceval::inst(g, c, a);
             let x = &g.kinsts[v as usize]; // `obj` may still change if it is a scalar
             if x.scalar {
                 return E::new(ty, S(self.imm(x.val)));
@@ -16935,12 +16998,12 @@ impl<'g> Fx<'g> {
         }
         self.const_late(c, a, ty)
     }
-    fn const_late(&mut self, c: usize, a: Ty, ty: Ty) -> E {
+    fn const_late(&mut self, c: ConstId, a: Ty, ty: Ty) -> E {
         // Pointers, also those to fns, are relocated: not known as a number.
         if self.cls(ty) == Cls::Scalar && mods(self.sh(ty)) == 0 && !matches!(self.lk(self.sh(ty)), Lt::FnPtr(_, _)) {
-            return E::new(ty, S(self.raw(op::ACONST, 0, ty, c as u32, a)));
+            return E::new(ty, S(self.raw(op::ACONST, 0, ty, c.bits(), a)));
         }
-        let r = self.raw(op::ACADDR, 0, t::USIZE, c as u32, a);
+        let r = self.raw(op::ACADDR, 0, t::USIZE, c.bits(), a);
         self.roots.push((r, ty));
         self.const_use(E::new(ty, L(r, 0)), 3)
     }
@@ -16973,7 +17036,7 @@ impl<'g> Fx<'g> {
     }
     /// The arguments (a tuple type) and the type of const `c`, which has type parameters around it, named through
     /// `own`.
-    fn const_args(&mut self, c: usize, own: Ty, tk: u32) -> (Ty, Ty) {
+    fn const_args(&mut self, c: ConstId, own: Ty, tk: u32) -> (Ty, Ty) {
         let g = self.g;
         crate::ceval::need(g, c);
         let k = g.consts[c];
@@ -17012,20 +17075,20 @@ impl<'g> Fx<'g> {
     }
     /// Const or static `c`, named by a closure in its own value: it is there before the closure is called.
     #[cold]
-    fn const_own(&mut self, c: usize) -> E {
+    fn const_own(&mut self, c: ConstId) -> E {
         let k = self.g.consts[c];
         if k.kind != 0 {
             return E::new(k.ty, L(mk(OBJ, k.obj), 0));
         }
         let none = self.g.intern_tuple(&[]);
         if self.cls(k.ty) == Cls::Scalar && mods(k.ty) == 0 && !matches!(self.lk(k.ty), Lt::FnPtr(_, _)) {
-            return E::new(k.ty, S(self.raw(op::ACONST, 0, k.ty, c as u32, none)));
+            return E::new(k.ty, S(self.raw(op::ACONST, 0, k.ty, c.bits(), none)));
         }
-        let r = self.raw(op::ACADDR, 0, t::USIZE, c as u32, none);
+        let r = self.raw(op::ACADDR, 0, t::USIZE, c.bits(), none);
         self.roots.push((r, k.ty));
         self.const_use(E::new(k.ty, L(r, 0)), 3)
     }
-    fn const_place(&mut self, c: usize) -> E {
+    fn const_place(&mut self, c: ConstId) -> E {
         let k = &self.g.consts[c];
         if k.unsaf {
             if !self.uns && !self.raw_static() {
@@ -17082,7 +17145,7 @@ impl<'g> Fx<'g> {
     }
     /// The copy that this thread has of static `c`. On wasm there is one thread.
     #[cold]
-    fn thread_place(&mut self, c: usize) -> E {
+    fn thread_place(&mut self, c: ConstId) -> E {
         if self.cmode || self.kctx {
             self.err("thread-local statics cannot be accessed at compile-time");
         }
@@ -17099,14 +17162,14 @@ impl<'g> Fx<'g> {
     }
     /// A static from an `extern` block: one of this program, or behind an address that the loader finds out.
     #[cold]
-    fn outer_static(&mut self, c: usize) -> E {
+    fn outer_static(&mut self, c: ConstId) -> E {
         crate::ceval::need(self.g, c);
         let k = &self.g.consts[c];
-        if let Some(own) = self.g.meant(c as u32 | crate::attr::OWN) {
+        if let Some(own) = self.g.meant_static(c) {
             // What counts is how it is declared here.
 
             let u = std::mem::replace(&mut self.uns, true);
-            let v = self.const_place(own as usize).v();
+            let v = self.const_place(own).v();
             self.uns = u;
             if !self.cmode {
                 return E::new(k.ty, v);
@@ -17707,16 +17770,16 @@ impl<'g> Fx<'g> {
             P::Def(a, b) => (a, b),
             P::Par(x, ty) if is_wide(ty) => {
                 let (a, b) = (
-                    self.raw(op::ACONST, 0, t::U64, crate::ceval::CPAR_LO, x),
-                    self.raw(op::ACONST, 0, t::U64, crate::ceval::CPAR_HI, x),
+                    self.raw(op::ACONST, 0, t::U64, crate::ceval::CPAR_LO.bits(), x),
+                    self.raw(op::ACONST, 0, t::U64, crate::ceval::CPAR_HI.bits(), x),
                 );
                 return self.wjoin(ty, a, b);
             }
-            P::Par(x, ty) if !self.plain(ty) => return self.const_late(crate::ceval::CPAR as usize, x, ty),
-            P::Par(x, ty) => return E::new(ty, S(self.raw(op::ACONST, 0, ty, crate::ceval::CPAR, x))),
+            P::Par(x, ty) if !self.plain(ty) => return self.const_late(crate::ceval::CPAR, x, ty),
+            P::Par(x, ty) => return E::new(ty, S(self.raw(op::ACONST, 0, ty, crate::ceval::CPAR.bits(), x))),
             P::Method(ty, name) => return self.method_value(ty, name, tk),
         };
-        if self.tl_on && dk(def.1) == d::CONST && self.g.consts[di(def.1)].kind == 0 {
+        if self.tl_on && dk(def.1) == d::CONST && self.g.consts[ConstId::of(def.1)].kind == 0 {
             self.tl.consts.push((tk, self.p));
         }
         if let Some(e) = self.held_path(tk, &mut def) {
@@ -17834,7 +17897,7 @@ impl<'g> Fx<'g> {
                     self.tag(vd, ds, ty);
                     self.counted = (self.p, n as u32);
                     if self.telling {
-                        self.note_taken_fields(ty, fields, n as usize);
+                        self.note_taken_fields(vd, ty, fields, n as usize);
                     }
                     self.p += 1;
                     let s0 = self.due();
@@ -17891,16 +17954,16 @@ impl<'g> Fx<'g> {
                 E::new(ty, v)
             }
             d::CONST => {
-                if self.g.consts[di(vd) as usize].kind == 0 {
+                if self.g.consts[ConstId::of(vd)].kind == 0 {
                     self.kpath = (tk, self.p);
                 }
                 self.no_targs(tk);
-                let e = self.const_ref(di(vd), own, tk);
+                let e = self.const_ref(ConstId::of(vd), own, tk);
                 let e = E::new(self.plain_ty(e.ty()), e.v());
                 if self.tl_on {
-                    self.tl_static(di(vd) as usize, tk, e.ty());
+                    self.tl_static(ConstId::of(vd), tk, e.ty());
                     let args = self.tl.of_const;
-                    self.tl_constant(di(vd) as usize, tk, args, e.ty(), NONE);
+                    self.tl_constant(ConstId::of(vd), tk, args, e.ty(), NONE);
                 }
                 self.see_ty(e.ty(), tk);
                 let mut q = tk - 1;
@@ -22262,7 +22325,9 @@ impl<'g> Fx<'g> {
                 } else {
                     self.tl_scrut_ends(e.ty());
                 }
-                self.tl.told_scrut(told);
+                // No variable has the type then, so it is told also if it names no lifetime: `let _: fn(&u8) = f;`.
+                let tells = self.g.tok(pe) == k::COLON && self.life_slots(ty) != 0;
+                self.tl.told_scrut(if tells { pe + 1 } else { told });
             }
         }
         if e.v() == Done || matches!(e.v(), M(p, 0) | L(p, 0) if p == d.p) {
@@ -22896,9 +22961,12 @@ impl<'g> Fx<'g> {
     #[cold]
     fn alias_params(&mut self, al: &Alias, q: u32) {
         let mut l = vec![];
+        // `?Sized` is said of these, not of the parameters of whoever names the alias.
+        let around = (self.rlx, self.szd, self.sized, self.relaxes);
         self.param_bounds(al.gt, &mut l, true);
         self.p = q;
         self.where_bounds(&mut l);
+        (self.rlx, self.szd, self.sized, self.relaxes) = around;
         (self.p, self.half, self.halfo) = (al.tok, false, false);
     }
     /// The same for one that has only lifetimes.

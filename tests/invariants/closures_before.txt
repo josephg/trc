@@ -1,0 +1,35 @@
+# A closure that is made before the call: nothing says its type but its own text, so it takes any two lifetimes, also where
+# the bound has one in two places. In the call itself it is read with the type that the bound says.
+#head
+#![allow(warnings)] use std::cell::Cell; struct Iv<'a>(Cell<&'a u8>); fn g<F:for<'x> Fn(&'x u8,&'x u8)>(f:F){} fn h<F:for<'x> Fn(&'x Iv<'x>)>(f:F){} fn r<F:for<'x> Fn(&'x u8,&'x u8)->&'x u8>(f:F){} fn k<'x>(i:&'x Iv<'x>){} fn m<'x>(a:&'x u8,b:&'x u8)->&'x u8{a} struct St<F>(F); impl<F:for<'x> Fn(&'x u8,&'x u8)> St<F>{fn n(f:F)->Self{St(f)} fn go(&self){}}
+fn main() {}
+#end
+ok: #2021 fn f() { let c=|a:&u8,b:&u8|{}; g(c) }
+ok: #2021 fn f() { g(|a:&u8,b:&u8|{}) }
+ok: #2021 fn f() { g(|a,b|{}) }
+ok: #2021 fn f() { let c=|i:&Iv|{}; h(c) }
+ok: #2021 fn f() { h(|i:&Iv|{ k(i) }) }
+ok: #2021 fn f() { h(|i|{ k(i) }) }
+lifetime-may-not-live-long-enough: #2021 fn f() { let c=|i:&Iv|{ k(i) }; h(c) }
+ok: #2021 fn f() { r(|a:&u8,b:&u8|{ m(a,b) }) }
+ok: #2021 fn f() { r(|a,b|{ m(a,b) }) }
+ok: #2021 fn f() { let c=|a:&u8,b:&u8|->u8{ *m(a,b) }; }
+ok: #2021 fn f() { let c=|a:&u8,b:&u8|{}; let d=c; g(d); g(c) }
+ok: #2021 fn f() { St::n(|a:&u8,b:&u8|{}).go() }
+ok: #2021 fn f() { let c=|a:&u8,b:&u8|{}; St::n(c).go() }
+ok: #2021 fn f() { let c=|a:&u8,b:&u8|{}; St(c).go() }
+ok: #2021 fn f() { g({|a:&u8,b:&u8|{}}) }
+ok: #2021 fn f() { g(&|a:&u8,b:&u8|{}) }
+ok: #2021 fn f() { let c=|a:&u8,b:&u8|{}; g(&c) }
+E0521: #2021 fn f<'q>(q:&'q u8) { let s=Cell::new(q); let c=|a:&u8,b:&u8|{ s.set(a) }; g(c) }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough,lifetime-may-not-live-long-enough BUT lifetime-may-not-live-long-enough: #2021 fn f<'q>(q:&'q u8) { let c=|a:&'q u8,b:&u8|{}; g(c) }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough,lifetime-may-not-live-long-enough BUT lifetime-may-not-live-long-enough: #2021 fn f<'q>(q:&'q u8) { let c=|a:&'q u8,b:&'q u8|{}; g(c) }
+ok: #2021 fn f() { let c: fn(&u8,&u8)=|a,b|{}; g(c) }
+ok: #2021 fn f() { let c=|a:&u8,b:&u8|{}; let p: for<'x> fn(&'x u8,&'x u8)=c; }
+ok: #2021 fn f() { let c=|a:&u8,b:&u8|{}; let p:Box<dyn for<'x> Fn(&'x u8,&'x u8)>=Box::new(c); }
+ok: #2021 fn f() { let p:Box<dyn for<'x> Fn(&'x u8,&'x u8)>=Box::new(|a:&u8,b:&u8|{}); }
+ok: #2021 fn f() { let c=|a:&u8,b:&u8|->u8{ let mut x=a; x=b; *x }; g2(&c); fn g2<F:for<'x> Fn(&'x u8,&'x u8)->u8>(f:&F){} }
+lifetime-may-not-live-long-enough: #2021 fn f() { let c=|i:&Iv,j:&u8|{ i.0.set(j) }; }
+ok: #2021 fn f() { let c=|i:&Iv|{ let x=i.0.get(); println!("{}",x) }; h(&c); h(c) }
+E0521: #2021 fn f<'q>(q:&'q u8) { let mut v=vec![q]; let mut c=|a:&u8,b:&u8|{ v.push(a) }; fm(c) } fn fm<F:for<'x> FnMut(&'x u8,&'x u8)>(f:F){}
+ok: #2021 fn f<'q>(q:&'q u8) { let mut v=vec![q]; let mut c=|a:&u8,b:&u8|{ v.push(q) }; fm(c) } fn fm<F:for<'x> FnMut(&'x u8,&'x u8)>(f:F){}

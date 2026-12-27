@@ -132,13 +132,7 @@ impl G {
             }
         };
         let plain = self.name(name).to_string();
-        if self.style() != Style::Exact
-            || !self
-                .lenient
-                .ambiguous
-                .get_or_init(|| ambiguous(self))
-                .contains(&(Kind::Type, name))
-        {
+        if self.style() != Style::Exact || !self.is_ambiguous(Kind::Type, name) {
             return plain;
         }
         if self.own(tok) {
@@ -183,7 +177,7 @@ impl G {
         };
         let own = args.get(f.nig as usize..).unwrap_or(&[]);
         if self.style() == Style::Plain {
-            let owner = if f.self_ty == NONE {
+            let owner = if f.has_no_type() {
                 String::new()
             } else {
                 named(f.self_ty) + "::"
@@ -218,7 +212,7 @@ impl G {
             let me = of.first().map_or("_", |me| &me[..]);
             return format!("<{me} as {path}>::{}", turbofish(name, own));
         }
-        if f.self_ty == NONE {
+        if f.has_no_type() {
             let path = self.trimmed_fn(f);
             return turbofish(&path, own);
         }
@@ -234,16 +228,55 @@ impl G {
     /// The path of a fn that is in no impl or trait.
     fn trimmed_fn(&self, f: &Func) -> String {
         let name = self.name(f.name).to_string();
-        let is_ambiguous = || {
-            self.lenient
-                .ambiguous
-                .get_or_init(|| ambiguous(self))
-                .contains(&(Kind::Value, f.name))
-        };
-        if self.own(f.sig) || !is_ambiguous() {
+        if self.own(f.sig) || !self.is_ambiguous(Kind::Value, f.name) {
             return name;
         }
         crate::importable::visible_fn(self, f).unwrap_or(name)
+    }
+    /// Does this name mean more than one item?
+    fn is_ambiguous(&self, kind: Kind, name: u32) -> bool {
+        self.lenient.ambiguous.get_or_init(|| ambiguous(self)).contains(&(kind, name))
+    }
+    /// How the fn `f` of the library is named where one of its bounds is told of: as exactly as needed, and in short.
+    /// `me`: the type that it belongs to, as it is written in the head of the impl.
+    pub fn names_of_library_fn(&self, f: &Func, me: &str) -> (String, String) {
+        let name = self.name(f.name);
+        // `def`, by its path if the name alone would not do.
+        let exact = |def: Def, name: u32| {
+            let path = self
+                .is_ambiguous(Kind::Type, name)
+                .then(|| crate::importable::visible_path(self, def, name));
+            path.flatten().unwrap_or_else(|| self.name(name).into())
+        };
+        if let Some(tr) = f.home.as_trait() {
+            let of = self.traits[tr].name;
+            let path = if self.is_ambiguous(Kind::Value, f.name) {
+                // Also a trait whose name is the only one has its path then.
+                let path = crate::importable::visible_path(self, mkdef(d::TRAIT, tr.bits()), of);
+                format!("{}::{name}", path.unwrap_or_else(|| self.name(of).into()))
+            } else {
+                name.into()
+            };
+            return (path, format!("{}::{name}", self.name(of)));
+        }
+        if f.has_no_type() {
+            return (self.trimmed_fn(f), name.into());
+        }
+        let short = format!("{me}::{name}");
+        let Some(adt) = self.adt(f.self_ty).filter(|_| mods(f.self_ty) == 0) else {
+            let module = &self.modules[f.module as usize];
+            let path = crate::importable::visible_path(self, mkdef(d::MOD, f.module), module.name);
+            // One that only core shows is named by all of its path.
+            let is_shown = path.is_some_and(|path| !path.starts_with("core::"));
+            let module = if is_shown {
+                self.name(module.name).to_string()
+            } else {
+                self.path_of(f.module)
+            };
+            let path = format!("{module}::<impl {me}>::{name}");
+            return (path.clone(), path);
+        };
+        (exact(mkdef(d::TYPE, adt.ty), adt.name) + short.strip_prefix(self.name(adt.name)).unwrap_or(&short), short)
     }
     /// The names for the lifetimes of a fn that nobody named, `for<'a> `, and its parameters and result with these.
     pub fn signature(

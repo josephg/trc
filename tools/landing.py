@@ -124,8 +124,9 @@ def follow(landed, before, on_mac, report=()):
 
 # What finds most in two minutes: programs that must run for each target and with -O, wrong ones that must be rejected, a program in
 # two crates, real crates, and what is not slower than its length. A part of a name is enough.
-# Not `projects`: a whole project in one process still has a rare race, and nobody uses that yet; the full run has it, and its author.
-BEST = "linux,wasm-O,realtests,split,loans,invariants,rejected,bigtree,realcrates,growth,lists,format,latefuzz-g,tempfuzz,regfuzz,second-go,trees,warnings,procmac,all-errors,messages,crates,arms,program-cost"
+# Without the borrow checker while that is written anew (27 December 2026): its agent tests it, on real programs, too, and
+# tests/needs_borrowck.txt names what only it rejects. When it is done: loans and invariants come back here, and DERUST_BORROWCK goes from `quick`.
+BEST = "linux,wasm-O,realtests,split,rejected,bigtree,realcrates,growth,lists,format,latefuzz-g,tempfuzz,regfuzz,second-go,trees,warnings,procmac,all-errors,messages,crates,arms,program-cost,compile-cost,projects"
 LAST_FULL = os.path.join(batch.STATE_DIR, "last-full.txt")
 
 
@@ -135,7 +136,7 @@ def quick(args):
     if not batch.is_ancestor("main", target.branch):
         batch.merge_commit(target, "main", "Merge main")
     commit = target.commit
-    passed, lines = logged(target, "quick", ["python3", "-u", "tools/quick.py", commit, "--only", BEST], target.tree, FIRST="1")
+    passed, lines = logged(target, "quick", ["python3", "-u", "tools/quick.py", commit, "--only", BEST], target.tree, FIRST="1", DERUST_BORROWCK="no")
     print("\n".join(x[:300] for x in lines[-60:]), flush=True)
     if not passed:
         raise Failed(f"batch {target.number} does not land")

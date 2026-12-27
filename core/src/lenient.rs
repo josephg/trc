@@ -40,6 +40,8 @@ pub struct Lenient {
     pub names_of_modules: std::sync::OnceLock<crate::similar::Names>,
     /// See typenames.rs.
     pub ambiguous: std::sync::OnceLock<crate::typenames::Ambiguous>,
+    /// By the `(` of each call in the bodies that are read again because of an error: what it calls, see around.rs.
+    pub called: Mutex<std::collections::HashMap<u32, crate::around::Called>>,
     /// See alike.rs.
     pub members: std::sync::OnceLock<crate::fx::alike::Members>,
     /// Is this such a go at all?
@@ -622,7 +624,7 @@ impl G {
     }
     /// Const `i` has no value, and perhaps no type.
     #[cold]
-    pub fn lose_const(&self, i: usize) {
+    pub fn lose_const(&self, i: ConstId) {
         let c = self.consts.at(i);
         if c.ty == NONE {
             c.ty = self.wrong_type();

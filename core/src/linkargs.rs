@@ -2,7 +2,6 @@
 //! nothing for a finished program, or say that we cannot. Cargo passes the `cargo:rustc-link-arg` of build scripts in
 //! the same way.
 use crate::link::{ARCHIVE, FRAMEWORK, LIB, STATIC};
-use std::sync::OnceLock;
 
 /// What to do with an argument that is neither carried out nor in the lists below: `true` is an error, `false` a
 /// warning. This is the only place that decides it.
@@ -20,11 +19,6 @@ pub struct Args {
     pub stack: Option<u64>,
     unknown: Vec<String>,
     not_done: Vec<String>,
-}
-static ARGS: OnceLock<Args> = OnceLock::new();
-/// Those of the program that is made.
-pub fn args() -> &'static Args {
-    ARGS.get_or_init(Args::default)
 }
 
 /// Carried out, with a value: behind `=`, as the next argument, or right behind it for those of one letter.
@@ -167,7 +161,7 @@ fn read(given: &[(bool, &str)]) -> Args {
 
 /// Reads those of the command line, for a crate that is linked. `given`: is it a list with spaces, as of `link-args`,
 /// and the text.
-pub fn set(given: &[(bool, &str)]) {
+pub fn of(given: &[(bool, &str)]) -> Args {
     let o = read(given);
     if let Some(x) = o.not_done.first() {
         crate::opts::tell(
@@ -190,7 +184,7 @@ pub fn set(given: &[(bool, &str)]) {
             std::process::exit(1);
         }
     }
-    let _ = ARGS.set(o);
+    o
 }
 
 #[cfg(test)]

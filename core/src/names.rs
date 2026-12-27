@@ -21,7 +21,7 @@ impl G {
                         relocs: vec![],
                         align: 1,
                         cst: false,
-                        own: NONE,
+                        own: None,
                         var: false,
                         val: false,
                     })

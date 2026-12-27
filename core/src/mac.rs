@@ -3190,10 +3190,12 @@ impl Drop for X<'_> {
         if self.end != 0 {
             self.note_kept();
             self.g.mac.hands_over((self.base, self.end), None, self.g.watched);
-            // In a project what a crate has are whole pieces.
-            let to = match self.g.win.no {
-                0 => self.pos as usize,
-                _ => (self.pos as usize).next_multiple_of(1 << crate::shared::PIECE),
+            // In a project whole pieces, also of the library, which makes some while crates are compiled: else those
+            // behind them begin within one, and their last tokens are taken for tokens of whoever comes next.
+            let to = if crate::project::on() {
+                (self.pos as usize).next_multiple_of(1 << crate::shared::PIECE)
+            } else {
+                self.pos as usize
             };
             // `Release`, and `Acquire` where it is taken: what this thread has written behind `pos` must not come after
             // what the next one writes there.
@@ -3460,10 +3462,11 @@ impl<'g> X<'g> {
             least.max(1 << 16).max(made / 128)
         };
         let no = self.g.win.no;
-        let size = if no == 0 {
-            size
-        } else {
+        let shared = crate::project::on();
+        let size = if shared {
             size.next_multiple_of(1 << crate::shared::PIECE)
+        } else {
+            size
         };
         let mut new = self.g.mac.xnext.0.fetch_add(size, Acquire);
         while new < self.g.mac.mark.load(Relaxed) {
@@ -3471,7 +3474,9 @@ impl<'g> X<'g> {
             new = self.g.mac.xnext.0.fetch_add(size, Acquire);
         }
         self.g.mac.taken.fetch_add(size, Relaxed);
-        if no != 0 && new + size <= XMAX {
+        if shared && new + size <= XMAX {
+            debug_assert!(new % (1 << crate::shared::PIECE) == 0, "a piece of the space for expansions has two owners");
+            // Those of the library too: somebody else may have had them, and given them back.
             crate::shared::note_pieces(no, new, size);
         }
         if new + size > XMAX || size > 1 << 27 {
@@ -6395,6 +6400,14 @@ impl G {
     }
     /// Where this crate has the token at `q`: in the innermost macro of its own that wrote it, else in the call.
     pub fn text_of(&self, q: u32) -> u32 {
+        self.text_in(q, |open| self.own(open))
+    }
+    /// The same, but a macro of a library counts too.
+    pub fn text_of_any(&self, q: u32) -> u32 {
+        self.text_in(q, |_| true)
+    }
+    /// The same for the macros whose text begins at a token for which `counts` holds.
+    fn text_in(&self, q: u32, counts: impl Fn(u32) -> bool) -> u32 {
         let mut p = q;
         while p >= X0 && p != NONE {
             let w = self.sidew(p);
@@ -6409,7 +6422,7 @@ impl G {
             // Whoever passes on an argument leaves the word that it has.
             let passed = c > head || self.tok(c) != self.tok(head) || self.sidew(c + 1) != self.sidew(head + 1);
             let open = self.sidew(head + 1) & !INNER;
-            let of_source = (open >= X0 || open < X0 - PTOKS as u32) && self.own(open);
+            let of_source = (open >= X0 || open < X0 - PTOKS as u32) && counts(open);
             p = match () {
                 _ if open == 0 && passed => self.in_args(p, head),
                 _ if open != 0 && (passed || of_source) => self.in_body(p, head),
@@ -6666,20 +6679,17 @@ impl G {
                 b.saturating_sub(step).max(a + 1)
             };
             step *= 2;
-            let Some(i) = (a + 1..=m).rev().find(is) else {
-                a = m;
-                continue;
-            };
-            if n(i) <= k {
+            let found = (a + 1..=m).rev().find(is);
+            let Some(i) = found.filter(|i| n(*i) > k) else {
                 a = m;
                 if !up {
                     step = 0;
                 }
-            } else {
-                b = i;
-                if up {
-                    step = 0;
-                }
+                continue;
+            };
+            b = i;
+            if up {
+                step = 0;
             }
         }
         near.set(a);

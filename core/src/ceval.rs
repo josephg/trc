@@ -22,6 +22,7 @@ pub fn done(mut fx: Box<Fx<'static>>) {
     /// In a project a thread evaluates for one crate after the other.
     const FEW: usize = 6;
     fx.tl_on = false;
+    fx.put_aside();
     let old = POOL.with(|p| {
         let mut l = p.borrow_mut();
         l.push(fx);
@@ -185,7 +186,7 @@ impl Mem {
 thread_local! { static HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 // The constants that this thread is evaluating and whose types it has read. In `G::consts` nothing may change that
 // others read meanwhile, not for a moment either.
-thread_local! { static HEADS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) }; }
+thread_local! { static HEADS: RefCell<Vec<ConstId>> = const { RefCell::new(Vec::new()) }; }
 struct Held(#[allow(dead_code)] crate::waits::Constants);
 impl Drop for Held {
     fn drop(&mut self) {
@@ -224,13 +225,13 @@ fn read_for_constants(g: &'static G, f: u32, wide: bool) -> &'static Kept {
 }
 /// How far const `c` is: `Konst::state`. Other threads read it at any time; what the rest of the row says is there with
 /// 2.
-fn state(g: &G, c: usize) -> &std::sync::atomic::AtomicU8 {
+fn state(g: &G, c: ConstId) -> &std::sync::atomic::AtomicU8 {
     unsafe { std::sync::atomic::AtomicU8::from_ptr(&raw mut (*g.consts.spot(c)).state) }
 }
 /// Makes sure that const `c` has its value or, with parameters, its IR. Any thread may ask, at any time: those of other
 /// crates wait until then.
 #[inline]
-pub fn need(g: &G, c: usize) {
+pub fn need(g: &G, c: ConstId) {
     if state(g, c).load(Acquire) != 2 {
         make(g, c);
     }
@@ -243,10 +244,16 @@ fn as_owner<R>(g: &G, owner: &'static G, f: impl FnOnce() -> R) -> R {
     r
 }
 #[cold]
-fn make(g: &G, c: usize) {
+fn make(g: &G, c: ConstId) {
     outer(g, || {
         // One with parameters has IR, which all programs share.
-        if let (true, Some(owner)) = (g.consts[c].np != 0, crate::project::other_owner(g, c as u32)) {
+        if let (true, Some(owner)) = (g.consts[c].np != 0, crate::project::other_owner(g, c)) {
+            // Whether code and IR of an image are right is for each crate to say. One that has taken a body from there
+            // has to get the constants within it from there, too: they are in no text that could be read alone.
+            if let Some(k) = g.old_ir(crate::pre::CONSTIR, c.bits()) {
+                g.kbodies.publish(c, Some(k));
+                return state(g, c).store(2, Release);
+            }
             return as_owner(g, owner, || make(owner, c));
         }
         crate::image::within(g, g.consts[c].module, || {
@@ -259,7 +266,7 @@ fn make(g: &G, c: usize) {
     })
 }
 /// Is this thread evaluating const `c`, of which it knows the type? A closure in there may name it.
-pub fn within(g: &G, c: usize) -> bool {
+pub fn within(g: &G, c: ConstId) -> bool {
     HELD.get() && state(g, c).load(Relaxed) == 1 && HEADS.with(|h| h.borrow().contains(&c))
 }
 /// Evaluates something under the lock, and the statics whose addresses it took when nothing is being evaluated any
@@ -285,7 +292,7 @@ fn settle(g: &G) {
             return;
         }
         for c in l {
-            need(g, c as usize);
+            need(g, c);
         }
     }
 }
@@ -297,7 +304,7 @@ pub fn ran() -> bool {
     RAN.replace(false)
 }
 /// Evaluates const `c` of an impl. If that fails, only what uses it fails too.
-fn quiet(g: &G, c: usize) {
+fn quiet(g: &G, c: ConstId) {
     RAN.set(false);
     if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eval(g, c))) {
         if !RAN.get() || !e.is::<CompileError>() {
@@ -307,7 +314,7 @@ fn quiet(g: &G, c: usize) {
     }
 }
 /// While const `.1` is being evaluated: after an error it is as if nobody had asked.
-struct Asked<'g>(&'g G, usize);
+struct Asked<'g>(&'g G, ConstId);
 impl Drop for Asked<'_> {
     fn drop(&mut self) {
         if std::thread::panicking() && self.0.consts[self.1].state == 1 {
@@ -318,7 +325,7 @@ impl Drop for Asked<'_> {
 /// The values, or IR, of all constants of the crate. Serial.
 pub fn all(g: &G) {
     let _held = hold();
-    for c in g.base.consts as usize..g.consts.len() {
+    for c in g.own_consts() {
         // A `const {}` that was read in vain: what it is in has been read again.
         if g.consts[c].state == 1 {
             continue;
@@ -353,14 +360,14 @@ fn twice<R>(fx: &mut Fx, mut f: impl FnMut(&mut Fx) -> R) -> R {
     })
 }
 /// Reads const `c`, and gives its value if that is known now.
-fn initial(g: &'static G, c: usize, fx: &mut Fx<'static>) -> Option<i64> {
+fn initial(g: &'static G, c: ConstId, fx: &mut Fx<'static>) -> Option<i64> {
     let kc = g.consts.at(c);
     let v = twice(fx, |fx| {
         fx.lf = 0;
         kc.ty = head(g, fx, kc);
         HEADS.with(|h| h.borrow_mut().push(c));
         if fx.lf & 1 != 0 {
-            g.note_life(LifeIn::Const, c);
+            g.note_life(LifeIn::Const, c.row());
         }
         if kc.import != 0 {
             return None;
@@ -374,7 +381,7 @@ fn initial(g: &'static G, c: usize, fx: &mut Fx<'static>) -> Option<i64> {
         fx.p += 1;
         (fx.cmode, fx.kctx) = (true, true);
         let ty = if g.aliased.load(std::sync::atomic::Ordering::Relaxed) {
-            let l = g.const_defs(c as u32);
+            let l = g.const_defs(c);
             if l.is_empty() {
                 kc.ty
             } else {
@@ -393,7 +400,7 @@ fn initial(g: &'static G, c: usize, fx: &mut Fx<'static>) -> Option<i64> {
 }
 /// Closure `x` is in const `c` of an image: has that read again, for its IR.
 #[cold]
-pub fn closure(g: &G, c: usize, x: usize) {
+pub fn closure(g: &G, c: ConstId, x: usize) {
     let g: &'static G = unsafe { &*(g as *const G) };
     outer(g, || {
         if g.clo_kept(x as u32).is_some() {
@@ -437,11 +444,11 @@ thread_local! { static BUSY: std::cell::Cell<bool> = const { std::cell::Cell::ne
 pub fn busy() -> bool {
     BUSY.get()
 }
-pub fn eval(g: &G, c: usize) {
+pub fn eval(g: &G, c: ConstId) {
     let _reading = crate::pre::Reading::constant(g, c);
     let kc = g.consts.at(c);
     if kc.state == 1 {
-        cycle(g, c as u32);
+        cycle(g, c);
     }
     if kc.state == 2 {
         return;
@@ -471,7 +478,7 @@ pub fn eval(g: &G, c: usize) {
             relocs: vec![],
             align: g.pw,
             cst: false,
-            own: c as u32,
+            own: Some(c),
             var: true,
             val: false,
         });
@@ -486,16 +493,16 @@ pub fn eval(g: &G, c: usize) {
                     relocs: vec![(0, crate::places::dso_handle(g), 0)],
                     align: 8,
                     cst: false,
-                    own: c as u32,
+                    own: Some(c),
                     var: true,
                     val: false,
                 })),
             );
         } else if crate::attr::bound(g, g.link_name_of(kc)).is_some() {
             kc.val = crate::attr::AT_BOUND;
-            g.firsts.lock().unwrap().push((c as u32, crate::attr::BOUND));
+            g.firsts.lock().unwrap().push((c, crate::attr::BOUND));
         } else {
-            g.cells.lock().unwrap().push((kc.obj, c as u32));
+            g.cells.lock().unwrap().push((kc.obj, c));
         }
     } else if kc.kind != 0 && !g.no_size(ty) && !(g.aliased.load(Relaxed) && g.has_opaque(ty, 0)) {
         crate::glob::moved(0, || kc.tok - 1, || g.layout(ty));
@@ -542,7 +549,7 @@ pub fn eval(g: &G, c: usize) {
                     relocs: vec![],
                     align: n as u32,
                     cst: false,
-                    own: c as u32,
+                    own: Some(c),
                     var: true,
                     val: false,
                 },
@@ -657,7 +664,7 @@ fn legit(g: &G, kind: u8, ty: Ty, o: u32, tk: u32) {
             let (k, to) = g.deref(t);
             let Some(r) = ob.reloc(off as usize) else { continue };
             let x = g.ob(r.1 as usize);
-            if x.own != NONE {
+            if x.own.is_some() {
                 continue;
             }
             // `&mut []` is one to nothing.
@@ -722,7 +729,7 @@ fn valid_num(g: &G, ty: Ty, v: i64, tk: u32) {
                 relocs: vec![],
                 align: 8,
                 cst: true,
-                own: NONE,
+                own: None,
                 var: false,
                 val: true,
             },
@@ -739,7 +746,7 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
         relocs: vec![],
         align: 1,
         cst: true,
-        own: NONE,
+        own: None,
         var: false,
         val: true,
     };
@@ -822,8 +829,8 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
             }
             let to_ob = g.ob(x as usize);
             // A static may not have its value yet, and is checked for itself.
-            if to_ob.own != NONE {
-                let c = &g.consts[to_ob.own as usize];
+            if let Some(own) = to_ob.own {
+                let c = &g.consts[own];
                 if !loose
                     && c.import == 0
                     && c.np == 0
@@ -1079,7 +1086,7 @@ fn seek(g: &G, t: Ty, ob: &Obj, off: u32, r: &mut u8) {
     }
 }
 /// The object of a static, for its address: it need not have a value yet.
-fn reserve(g: &G, c: usize) {
+fn reserve(g: &G, c: ConstId) {
     let x = g.consts.at(c);
     if x.obj == 0 {
         x.obj = g.new_obj(Obj {
@@ -1088,7 +1095,7 @@ fn reserve(g: &G, c: usize) {
             relocs: vec![],
             align: 0,
             cst: false,
-            own: c as u32,
+            own: Some(c),
             var: true,
             val: false,
         });
@@ -1101,7 +1108,7 @@ fn fill(g: &G, o: u32, x: Obj) {
 }
 /// Reads the type of static `c`, whose address another constant takes, and makes it an object. It gets a value when
 /// that is read, or later, see `outer`.
-pub fn declare(g: &G, c: usize) {
+pub fn declare(g: &G, c: ConstId) {
     if state(g, c).load(Acquire) == 2 {
         return;
     }
@@ -1120,15 +1127,15 @@ pub fn declare(g: &G, c: usize) {
     crate::image::within(g, kc.module, || kc.ty = head(g, &mut fx, kc));
     state(g, c).store(0, Relaxed);
     reserve(g, c);
-    g.declared.lock().unwrap().push(c as u32);
+    g.declared.lock().unwrap().push(c);
     done(fx);
 }
 /// Is this thread evaluating const `c`?
-pub fn active(g: &G, c: usize) -> bool {
+pub fn active(g: &G, c: ConstId) -> bool {
     HELD.get() && state(g, c).load(Acquire) == 1
 }
 /// The type of const `c`, which may be the one being evaluated: what a closure in it names is needed when that runs.
-pub fn type_of(g: &G, c: usize) -> Ty {
+pub fn type_of(g: &G, c: ConstId) -> Ty {
     if state(g, c).load(Acquire) != 2 {
         let _held = hold();
         let kc = g.consts.at(c);
@@ -1142,19 +1149,41 @@ pub fn type_of(g: &G, c: usize) -> Ty {
             done(fx);
         }
         if kc.ty == NONE {
-            cycle(g, c as u32);
+            cycle(g, c);
         }
     }
     g.consts[c].ty
 }
-/// Evaluates the expression at `p`, of scalar type `ty`, in the scope of an item: `self_ty` is `Self`, and the trait of
-/// the impl with its arguments or `NONE`. Returns the position after it, too.
-pub fn anon(g: &G, p: u32, module: u32, self_ty: (Ty, Option<TraitId>, Ty), ty: Ty, one: bool) -> (i64, u32) {
-    let (v, p) = anon128(g, p, module, self_ty, ty, one);
+/// A parameter `T`, and the type that stands for it.
+#[derive(Clone, Copy)]
+pub struct TypeParam {
+    pub name: u32,
+    pub ty: Ty,
+}
+/// What a constant without a name may use of the item around it.
+#[derive(Clone, Copy)]
+pub struct Around<'a> {
+    pub self_ty: Ty,
+    /// The trait of the impl, and its arguments.
+    pub own: Option<TraitId>,
+    pub owna: Ty,
+    /// The type parameters in scope. Only the `n` of `[x; n]` may name them.
+    pub params: &'a [TypeParam],
+    /// What holds for these, with all that follows from it.
+    pub bounds: &'a [Bound],
+}
+impl Around<'_> {
+    fn of_type(self_ty: Ty) -> Self {
+        Around { self_ty, own: None, owna: NONE, params: &[], bounds: &[] }
+    }
+}
+/// Evaluates the expression at `p`, of scalar type `ty`, in the scope of an item. Returns the position after it, too.
+pub fn anon(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool) -> (i64, u32) {
+    let (v, p) = anon128(g, p, module, around, ty, one);
     (v as i64, p)
 }
-pub fn anon128(g: &G, p: u32, module: u32, self_ty: (Ty, Option<TraitId>, Ty), ty: Ty, one: bool) -> (i128, u32) {
-    let r = anon_obj(g, p, module, self_ty, ty, one, true);
+pub fn anon128(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool) -> (i128, u32) {
+    let r = anon_obj(g, p, module, around, ty, one, true);
     let v = r.0.map(|v| v as i128).unwrap_or_else(|| {
         let o = g.ob(r.2 as usize);
         if wide::is_wide(ty) {
@@ -1168,15 +1197,7 @@ pub fn anon128(g: &G, p: u32, module: u32, self_ty: (Ty, Option<TraitId>, Ty), t
     (v, r.1)
 }
 /// The number if it is known without running anything, or with `num` false always the object; and the token behind.
-fn anon_obj(
-    g: &G,
-    p: u32,
-    module: u32,
-    self_ty: (Ty, Option<TraitId>, Ty),
-    ty: Ty,
-    one: bool,
-    num: bool,
-) -> (Option<i64>, u32, u32) {
+fn anon_obj(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool, num: bool) -> (Option<i64>, u32, u32) {
     let _none = crate::pre::Reading::none();
     let _shown = Shown(crate::glob::show(false));
     let g: &'static G = unsafe { &*(g as *const G) };
@@ -1187,8 +1208,8 @@ fn anon_obj(
         if module < *g.root {
             fx.drops_on();
         }
-        (fx.p, fx.module, (fx.self_ty, fx.own, fx.owna), fx.cmode, fx.kctx, fx.inner) =
-            (p, module, self_ty, true, true, true);
+        (fx.p, fx.module, fx.cmode, fx.kctx, fx.inner) = (p, module, true, true, true);
+        fx.enter_around(&around);
         let r = if one { fx.const_one(ty) } else { fx.const_init(ty) };
         p1 = fx.p;
         r
@@ -1208,8 +1229,8 @@ fn anon_obj(
 }
 /// The constant argument at `p`, of a type that is no number: see `Fx::adt_const`.
 #[cold]
-pub fn anon_tree(g: &G, p: u32, module: u32, self_ty: (Ty, Option<TraitId>, Ty), ty: Ty, one: bool) -> Ty {
-    let o = anon_obj(g, p, module, self_ty, ty, one, false).2;
+pub fn anon_tree(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool) -> Ty {
+    let o = anon_obj(g, p, module, around, ty, one, false).2;
     tree(g, ty, g.ob(o as usize), 0, p, 0)
 }
 /// The value of an `i128` or `u128` that is a constant argument.
@@ -1245,7 +1266,7 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
             relocs: vec![],
             align: 1,
             cst: true,
-            own: NONE,
+            own: None,
             var: false,
             val: true,
         };
@@ -1336,7 +1357,7 @@ pub fn disc(g: &G, v: usize) -> i64 {
     }
     if x.state == 0 && x.tok != 0 {
         x.state = 1;
-        let (d, p) = anon128(g, x.tok, a.module, (a.ty, None, NONE), ty, false);
+        let (d, p) = anon128(g, x.tok, a.module, Around::of_type(a.ty), ty, false);
         if g.tok(p) != k::COMMA && g.tok(p).kind() != k::RC {
             fail(p, "expected one of `,` or `}`");
         }
@@ -1682,14 +1703,14 @@ fn head(g: &G, fx: &mut Fx, kc: &Konst) -> Ty {
     ty
 }
 /// Checks a const that has parameters, and keeps its IR for the instances. Serial.
-pub fn build(g: &G, c: usize) {
+pub fn build(g: &G, c: ConstId) {
     let _shown = Shown(crate::glob::show(false));
     let _reading = crate::pre::Reading::constant(g, c);
     let kc = g.consts.at(c);
     if kc.state != 0 {
         return;
     }
-    if let Some(k) = g.old_ir(crate::pre::CONSTIR, c as u32) {
+    if let Some(k) = g.old_ir(crate::pre::CONSTIR, c.bits()) {
         g.kbodies.publish(c, Some(k));
         state(g, c).store(2, Release);
         return;
@@ -1732,8 +1753,8 @@ pub fn build(g: &G, c: usize) {
     done(fx);
 }
 
-fn cycle(g: &G, c: u32) -> ! {
-    let k = &g.consts[c as usize];
+fn cycle(g: &G, c: ConstId) -> ! {
+    let k = &g.consts[c];
     let word = if g.tok(k.tok - 1).kind() == crate::lex::k::KW {
         k.tok - 1
     } else {
@@ -1742,18 +1763,18 @@ fn cycle(g: &G, c: u32) -> ! {
     let msg = format!("cycle detected when checking if `{}` is a trivial const", g.name(k.name));
     CompileError::new(word, msg).with_code(391).raise()
 }
-thread_local! { static ACTIVE: RefCell<Vec<(u32, Ty)>> = const { RefCell::new(Vec::new()) }; }
+thread_local! { static ACTIVE: RefCell<Vec<(ConstId, Ty)>> = const { RefCell::new(Vec::new()) }; }
 /// In place of a const: the value of a const parameter, for which `args` stands.
-pub const CPAR: u32 = NONE;
+pub const CPAR: ConstId = ConstId::at(NONE);
 /// The same for the halves of an `i128` or `u128`.
-pub const CPAR_LO: u32 = NONE - 1;
-pub const CPAR_HI: u32 = NONE - 2;
+pub const CPAR_LO: ConstId = ConstId::at(NONE - 1);
+pub const CPAR_HI: ConstId = ConstId::at(NONE - 2);
 // Statics are to get their values when this thread evaluates nothing any more.
 thread_local! { static DUE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 /// The value of const `c` for concrete arguments, as an index in `kinsts`. Any thread may ask, and evaluates it without
 /// waiting for others that do the same: the first value is taken.
-pub fn inst(g: &G, c: u32, args: Ty) -> u32 {
-    let h = crate::util::mix((c as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15);
+pub fn inst(g: &G, c: ConstId, args: Ty) -> u32 {
+    let h = crate::util::mix((c.bits() as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15);
     let eq = |i: u32| {
         let x = &g.kinsts[i as usize];
         (x.c, x.args) == (c, args)
@@ -1768,7 +1789,7 @@ pub fn inst(g: &G, c: u32, args: Ty) -> u32 {
     }
     i
 }
-fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
+fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
     let _none = crate::pre::Reading::none();
     let eq = |i: u32| {
         let x = &g.kinsts[i as usize];
@@ -1814,18 +1835,18 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
         return add(r);
     }
     let (c2, a2) = g.resolve_const(c, args);
-    let k2 = &g.consts[c2 as usize];
+    let k2 = &g.consts[c2];
     if k2.np == 0 {
-        need(g, c2 as usize);
-        let k2 = &g.consts[c2 as usize];
+        need(g, c2);
+        let k2 = &g.consts[c2];
         (r.scalar, r.val, r.obj, r.holds, r.over) =
             (k2.scalar, k2.val, k2.obj, k2.holds, k2.name == s::REF && k2.vis != 0);
     } else if (c2, a2) != (c, args) {
         let x = g.kinsts[inst(g, c2, a2) as usize];
         (r.scalar, r.val, r.obj, r.holds) = (x.scalar, x.val, x.obj, x.holds);
     } else {
-        need(g, c as usize);
-        if state(g, c as usize).load(Acquire) != 2 {
+        need(g, c);
+        if state(g, c).load(Acquire) != 2 {
             cycle(g, c);
         }
         let Tk::Tuple(s, n) = g.tys[args as usize] else {
@@ -1838,8 +1859,8 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
             fail(k2.tok, format!("no value for a constant of `{}`", crate::lenient::WRONG));
         };
         let b = body.instance(g, args, &mut own);
-        let ty = g.subst(g.consts[c as usize].ty, l);
-        let same = if ty == g.consts[c as usize].ty {
+        let ty = g.subst(g.consts[c].ty, l);
+        let same = if ty == g.consts[c].ty {
             depends(g, &b).map(|n| (c, n))
         } else {
             None
@@ -1866,8 +1887,8 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
 }
 /// The instance of const `c` for `args`, which have type parameters in them, if its value has nothing to do with these.
 #[cold]
-pub fn for_all(g: &G, c: u32, args: Ty) -> Option<u32> {
-    let k = &g.consts[c as usize];
+pub fn for_all(g: &G, c: ConstId, args: Ty) -> Option<u32> {
+    let k = &g.consts[c];
     let c = if k.home.as_trait().is_none() {
         c
     } else {
@@ -1880,17 +1901,17 @@ pub fn for_all(g: &G, c: u32, args: Ty) -> Option<u32> {
         if x.args != t::PARAM0 || x.np != 1 || k.np != 1 {
             return None;
         }
-        match g.iitems[(x.items + g.iitem(mkdef(d::CONST, c), k.home.expect_trait())) as usize] {
+        match g.iitems[(x.items + g.iitem(c.def(), k.home.expect_trait())) as usize] {
             0 => return None,
-            m => di(m) as u32,
+            m => ConstId::of(m),
         }
     };
-    need(g, c as usize);
-    let k = &g.consts[c as usize];
+    need(g, c);
+    let k = &g.consts[c];
     if k.np == 0 {
         return Some(inst(g, c, args));
     }
-    if state(g, c as usize).load(Acquire) != 2 || g.hasp(k.ty) {
+    if state(g, c).load(Acquire) != 2 || g.hasp(k.ty) {
         return None;
     }
     let mut own = Own::default();
@@ -1921,7 +1942,7 @@ fn depends(g: &G, b: &Ir) -> Option<Vec<i64>> {
             // What is perhaps never reached is not asked for.
             op::SIZEOF if on(i.ty) && !jumps => r.push(g.about(i.a, res(g, b.ltres, i.ty))),
             op::ACONST if on(i.b) && !on(i.ty) && !jumps => {
-                let k = &g.kinsts[inst(g, i.a, res(g, b.ltres, i.b)) as usize];
+                let k = &g.kinsts[inst(g, ConstId::at(i.a), res(g, b.ltres, i.b)) as usize];
                 if !k.scalar {
                     return None;
                 }
@@ -1951,10 +1972,10 @@ fn routine(g: &G, tok: u32) -> bool {
 }
 /// Runs the body of const `c`, a block in a fn without type parameters. No other thread knows it, so this one takes the
 /// lock only for what it refers to.
-pub fn settle_value(g: &G, c: usize, b: &mut Body, cmut: bool, late: bool) {
+pub fn settle_value(g: &G, c: ConstId, b: &mut Body, cmut: bool, late: bool) {
     let k = g.consts.at(c);
     let ir = if late { shown(g, b) } else { b.ir() };
-    let (obj, over) = run1(g, &ir, &[], k.tok, true, NONE, promoted(g, c as u32));
+    let (obj, over) = run1(g, &ir, &[], k.tok, true, NONE, promoted(g, c));
     later(g);
     if over {
         k.vis = 1;
@@ -2000,7 +2021,7 @@ pub fn obj(g: &G, i: u32) -> u32 {
                     relocs: vec![],
                     align: 8,
                     cst: true,
-                    own: NONE,
+                    own: None,
                     var: false,
                     val: true,
                 }),
@@ -2013,15 +2034,14 @@ pub fn obj(g: &G, i: u32) -> u32 {
 
 /// The global object `o`, to be read, by the value of a static if `stat`. A static gets its value now.
 fn object(g: &G, o: u32, tk: impl Fn() -> u32, stat: bool) -> &Obj {
-    let c = g.ob(o as usize).own;
-    if c != NONE {
-        if g.consts[c as usize].import != 0 {
-            fail(tk(), format!("cannot access extern static `{}`", g.name(g.consts[c as usize].name)));
+    if let Some(c) = g.ob(o as usize).own {
+        if g.consts[c].import != 0 {
+            fail(tk(), format!("cannot access extern static `{}`", g.name(g.consts[c].name)));
         }
-        if g.consts[c as usize].kind == 2 && !stat {
+        if g.consts[c].kind == 2 && !stat {
             fail(tk(), "constant accesses mutable global memory");
         }
-        need(g, c as usize);
+        need(g, c);
     }
     g.ob(o as usize)
 }
@@ -2033,8 +2053,8 @@ fn run(g: &G, b: &Ir, marks: &[(u32, u32)], tk: u32, cst: bool, into: u32) -> u3
 const OVER: &str = "constant evaluation overflows or panics";
 /// Is `c` a promoted constant? Its place panics if an operator in it overflows, and nothing is wrong if that is never
 /// reached.
-fn promoted(g: &G, c: u32) -> bool {
-    g.consts[c as usize].name == s::REF
+fn promoted(g: &G, c: ConstId) -> bool {
+    g.consts[c].name == s::REF
 }
 /// Also: did an operator overflow? That is an error unless `prom`.
 fn run1(g: &G, b: &Ir, marks: &[(u32, u32)], tk: u32, cst: bool, into: u32, prom: bool) -> (u32, bool) {
@@ -2437,10 +2457,10 @@ impl Vm<'_> {
         };
         let ob = self.g.ob(o as usize);
         // A static may not have its value yet.
-        if ob.own == NONE {
+        let Some(own) = ob.own else {
             return Some(ob.bytes.len() as u64);
-        }
-        let c = &self.g.consts[ob.own as usize];
+        };
+        let c = &self.g.consts[own];
         (c.import == 0).then(|| self.g.layout(c.ty).size as u64)
     }
     /// `p` is compared with the number `n`: fails unless it is certain that they differ, whatever the address of the
@@ -2590,7 +2610,7 @@ impl Vm<'_> {
                 if !*g.sigs {
                     early_sig(g, f as usize);
                 }
-                if let Some(owner) = crate::project::other_owner(g, f) {
+                if let Some(owner) = crate::project::other_owner(g, f as usize) {
                     return as_owner(g, owner, || read_for_constants(owner, f, wide));
                 }
                 read_for_constants(g, f, wide)
@@ -2948,23 +2968,27 @@ impl Vm<'_> {
                     } else if i.a == intr::UB as u32 {
                         g.ub as i64
                     } else {
+                        // A pointer to an associated type may be a fat one.
+                        if g.hasp(ty) && (i.a == intr::NEEDS_DROP as u32 || g.hasj(ty)) {
+                            fail(0, "constant expression depends on a generic parameter");
+                        }
                         g.about(i.a, ty)
                     })
                 }
                 op::ACONST => {
-                    let v = inst(g, i.a, rt(i.b));
+                    let v = inst(g, ConstId::at(i.a), rt(i.b));
                     tmp[pc] = Cv::number(g.kinsts[v as usize].val);
                 }
                 op::PICK => {
                     let k = b.insts[ri(i.a)];
-                    tmp[pc] = if g.kinsts[inst(g, k.a, rt(k.b)) as usize].holds == 0 {
+                    tmp[pc] = if g.kinsts[inst(g, ConstId::at(k.a), rt(k.b)) as usize].holds == 0 {
                         val!(i.a)
                     } else {
                         val!(i.b)
                     };
                 }
                 op::ACADDR => {
-                    let k = inst(g, i.a, rt(i.b));
+                    let k = inst(g, ConstId::at(i.a), rt(i.b));
                     if g.kinsts[k as usize].over {
                         self.bad(OVER);
                     }
@@ -3562,12 +3586,11 @@ impl Vm<'_> {
             })
             .collect();
         let g = self.g;
-        if relocs.iter().any(|r| g.ob(r.1 as usize).own != NONE) {
+        if relocs.iter().any(|r| g.ob(r.1 as usize).own.is_some()) {
             for r in &mut relocs {
-                let c = g.ob(r.1 as usize).own;
-                if c != NONE {
-                    if let Some(own) = g.meant(c | crate::attr::OWN) {
-                        r.1 = g.consts[own as usize].obj;
+                if let Some(c) = g.ob(r.1 as usize).own {
+                    if let Some(own) = g.meant_static(c) {
+                        r.1 = g.consts[own].obj;
                     }
                 }
             }
@@ -3592,11 +3615,7 @@ impl Vm<'_> {
                 unset.push((s as u32, a as u32));
             }
         }
-        let own = if into != NONE {
-            self.g.ob(into as usize).own
-        } else {
-            NONE
-        };
+        let own = (into != NONE).then(|| self.g.ob(into as usize).own).flatten();
         // In a static, too, what has no size is nowhere: see `Obj::nowhere`.
         let none = into == NONE && bytes.is_empty();
         let x = Obj {

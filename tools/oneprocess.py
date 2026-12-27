@@ -114,15 +114,18 @@ def trimmed(words):
     return [word for word in words if not word.startswith(("--json", "--error-format", "--diagnostic-width"))]
 
 
-def make_plan(folder, outer, old, new, plan):
+def make_plan(folder, outer, old, new, plan, more=()):
     """Writes `plan` from the calls noted in `folder`, with the directory `new` in place of `old`, and makes the directories that it needs.
-    `outer`: the environment of cargo. Returns the calls in it, and what was left out."""
-    calls = read_calls(folder, outer)
+    `outer`: the environment of cargo; `more`: options for all compilations. Returns the calls in it, and what was left out."""
+    calls = read_calls(folder, outer) if os.path.isdir(folder) else []
     if not calls:
         raise NotTried("no plan: no call was noted")
     levels = {call.option("opt-level") or "0" for call in calls if not call.runs}
     if levels != {"0"}:
         raise NotTried("no plan: crates with an opt-level in the dev profile")
+    # In one process they share machine code, and what catches a panic may leave out a destructor: wrong code in 11 of 90 runs, being mended (28 December 2026).
+    if len({call.option("panic") or "unwind" for call in calls if not call.runs}) > 1:
+        raise NotTried("no plan: mixes panic strategies")
     order, dropped = in_order(calls)
     if not any(not call.runs and not call.library for call, _ in order):
         raise NotTried("no plan: " + (dropped or ["there is no program"])[0])
@@ -130,7 +133,7 @@ def make_plan(folder, outer, old, new, plan):
     with open(plan, "w") as f:
         for call, needs in order:
             kind = "R" if call.runs else "L" if call.library else "P"
-            parts = [kind, " ".join(map(str, needs)), *trimmed(call.words), *(f"\x1e{name}={value}" for name, value in call.environment.items()), "\x1d" + call.directory]
+            parts = [kind, " ".join(map(str, needs)), *trimmed(call.words), *(() if call.runs else more), *(f"\x1e{name}={value}" for name, value in call.environment.items()), "\x1d" + call.directory]
             f.write(moved("\x1f".join(parts)).replace("\r", " ").replace("\n", " ") + "\n")
     for call, _ in order:
         for path in (call.environment.get("OUT_DIR"), None if call.runs else call.value("--out-dir")):

@@ -1,0 +1,17 @@
+warning: unexpected `cfg` condition name: `nobody_knows_this`
+ --> cfg_in_constant.rs:6:17
+  |
+4 | macro_rules! chosen {
+5 |     () => {{
+6 |         if cfg!(nobody_knows_this) { 1 } else { 2 }
+  |                 ^^^^^^^^^^^^^^^^^
+...
+9 | pub const LAST: u8 = chosen!();
+  |                      --------- in this macro invocation
+  |
+  = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg.html> for more information about checking conditional configuration
+  = note: `#[warn(unexpected_cfgs)]` on by default
+
+warning: 1 warning emitted
+
+exit 0

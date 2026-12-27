@@ -29,6 +29,26 @@ enum Operand {
     Other,
 }
 
+/// A type with this many references around it.
+struct Lent {
+    times: usize,
+    inner: Ty,
+}
+
+/// The right operand of an operator that is of another type than the left one: where it begins, and the type that it
+/// should have.
+#[derive(Clone, Copy)]
+pub struct Misfit {
+    pub at: u32,
+    pub wanted: Ty,
+}
+
+#[derive(PartialEq)]
+enum Operator {
+    OfIntegers,
+    OfFloats,
+}
+
 impl Fx<'_> {
     /// The trait of the operator `sign`.
     fn trait_of_sign(&self, sign: u32) -> Option<TraitId> {
@@ -55,6 +75,16 @@ impl Fx<'_> {
             (ty == t::CHAR || ty == t::BOOL).then_some(Operand::Other)
         }
     }
+    /// An operator of the language takes two numbers of one kind.
+    fn kind_of_number(&self, ty: Ty) -> Option<Operator> {
+        let ty = self.sh(ty);
+        let is_open = |kind: Lt| ty & LOCAL != 0 && mods(ty) == 0 && self.lk(ty) == kind;
+        if is_int(ty) || is_open(Lt::IntVar) {
+            Some(Operator::OfIntegers)
+        } else {
+            (is_float(ty) || is_open(Lt::FloatVar)).then_some(Operator::OfFloats)
+        }
+    }
     /// `left` and `right` are the operands of the operator at `sign`, whose right side ends at the cursor, but are not
     /// of one type.
     #[cold]
@@ -69,6 +99,7 @@ impl Fx<'_> {
             e.raise();
         }
         e.tok = place;
+        e = e.marking(Extent::UpTo(self.p.max(place + 1)));
         let at = place - 1;
         let sign = g.tok(at);
         let is_comparison = matches!(sign, k::EQEQ | k::NE | k::LT | k::GT | k::LE | k::GE);
@@ -76,8 +107,7 @@ impl Fx<'_> {
         let (Some(of_left), Some(of_right), Some(tr)) = (kinds.0, kinds.1, self.trait_of_sign(sign)) else {
             e.raise()
         };
-        let are_known = of_left != Operand::Literal && of_right != Operand::Literal;
-        if is_comparison && are_known {
+        if is_comparison && of_left != Operand::Literal {
             e.raise();
         }
         let (me, other) = (self.tn(left), self.tn(right));
@@ -86,6 +116,19 @@ impl Fx<'_> {
             crate::wording::no_operator(g, at, tr, &sign, &me, &[other]).raise();
         }
         let mut no_impl = g.unmet_error(Written::at(at), tr, &me, &[other.clone()]);
+        let known = self.norm(left, false);
+        if known & LOCAL == 0 {
+            no_impl = no_impl.about(known);
+        }
+        if is_float(self.sh(left)) && of_right == Operand::Literal && g.tok(place).kind() == k::INT {
+            no_impl = no_impl.remark(Remark {
+                level: "help",
+                text: "consider using a floating-point literal by writing it with `.0`".into(),
+                ways: vec![vec![Edit::behind(place, ".0")]],
+                applicability: Applicability::MaybeIncorrect,
+                ..Remark::default()
+            });
+        }
         if sign == k::PLUS {
             match (&me[..], &other[..]) {
                 ("{integer}", "{float}") => no_impl.msg = "cannot add a float to an integer".into(),
@@ -93,16 +136,23 @@ impl Fx<'_> {
                 _ => {}
             }
         }
+        // rustc takes such an operator for that of the language, and only then looks for an impl.
+        let mut plain = e.clone();
+        if let Some(more) = &mut plain.more {
+            more.wanted = None;
+        }
         if is_comparison {
-            self.others.push(e);
-        } else if are_known && of_right == Operand::Number {
+            self.others.push(plain);
+        } else if self.kind_of_number(left) == self.kind_of_number(right) {
             // A literal has its type only from what is wanted here.
             let start = crate::spans::left_operand(g, at);
             if start + 1 == at && g.tok(start).kind() == k::INT && self.has_no_suffix(start) {
+                e.tok = start;
                 e.raise();
             }
             self.others.push(no_impl);
-            e.raise();
+            self.right_operand = Some(Misfit { at: place, wanted: left });
+            plain.raise();
         }
         no_impl.raise()
     }
@@ -118,6 +168,109 @@ impl Fx<'_> {
             None => self.err(format!("this operator takes numbers, and has no implementation for `{me}`")),
         }
     }
+    /// `e`, about a bound of the impls that were looked at, with what these impls are needed for.
+    #[cold]
+    pub(super) fn with_impls(&self, mut e: CompileError) -> CompileError {
+        let g = self.g;
+        let name = |tr: Asks, args: Ty| {
+            let tr = tr.as_trait()?;
+            let me = self.trself(tr, args);
+            let of = &g.traits[tr];
+            // Where an impl of this program is rustc shows that, too.
+            if g.own(of.tok) || self.adt_of(self.sh(me)).is_some_and(|a| g.own(g.adts[a as usize].tok)) {
+                return None;
+            }
+            let given = match self.lk_any(self.sh(args)) {
+                Lt::Tuple(from, n) if of.np > 1 => (1..n).map(|i| self.telem(self.sh(args), from, i)).collect(),
+                _ => vec![],
+            };
+            let me = self.tn(me);
+            let given: Vec<String> = given.into_iter().map(|ty| self.tn(ty)).filter(|name| *name != me).collect();
+            Some(format!("required for `{me}` to implement `{}{}`", g.name(of.name), crate::wording::listed(&given)))
+        };
+        let Some(notes) = self
+            .proofs
+            .iter()
+            .rev()
+            .map(|x| name(x.0, x.1))
+            .collect::<Option<Vec<String>>>()
+        else {
+            return e;
+        };
+        for note in crate::unmet::notes_of_impls(notes) {
+            e = e.note(note);
+        }
+        e
+    }
+    /// `ty` without the references around it.
+    fn behind_references(&self, ty: Ty) -> Lent {
+        let mut lent = Lent { times: 0, inner: self.sh(ty) };
+        while mods(lent.inner) != 0 && self.der(lent.inner).0 <= MUTREF {
+            lent = Lent { times: lent.times + 1, inner: self.sh(self.der(lent.inner).1) };
+        }
+        lent
+    }
+    /// The comparison at `at` of `left`, a reference, with `right`, which has fewer of them: what rustc says of it.
+    /// None if what is behind them is not alike.
+    #[cold]
+    pub(super) fn compares_reference(&self, at: u32, tr: TraitId, left: Ty, right: Ty) -> Option<CompileError> {
+        let g = self.g;
+        let Lent { times: of_left, inner: me } = self.behind_references(left);
+        let Lent { times: of_right, inner: other } = self.behind_references(right);
+        let is_number = |ty: Ty| self.kind_of_number(ty).is_some();
+        let are_alike =
+            self.same(me, other) != 0 || is_number(me) && self.kind_of_number(me) == self.kind_of_number(other);
+        if of_left <= of_right || !are_alike {
+            return None;
+        }
+        let start = crate::spans::operand_start(g, at);
+        let steps = of_left - of_right;
+        let lent = (start..at).take_while(|q| g.tok(*q) == k::AND).count();
+        let help = |text: &str, way: Edit| Remark {
+            level: "help",
+            text: text.into(),
+            ways: vec![vec![way]],
+            applicability: Applicability::MachineApplicable,
+            ..Remark::default()
+        };
+        let stars = |text: &str| help(text, Edit::before(start, "*".repeat(steps)));
+        if tr == self.lang_tr(La::PARTIAL_ORD) && of_right == 0 {
+            // There only a reference can stand beside a reference.
+            let expected = if of_left == 1 { self.tn(left) } else { "&_".into() };
+            let label = format!("expected `{expected}`, found {}", self.found(right));
+            let e = CompileError::new(at + 1, "mismatched types").with_code(308).label(label);
+            return Some(if lent == 0 {
+                e.remark(stars("consider dereferencing the borrow"))
+            } else {
+                e
+            });
+        }
+        // `&&A == &B` asks for `&A == B`.
+        let without = |ty: Ty| (0..of_right).fold(self.sh(ty), |ty, _| self.sh(self.der(ty).1));
+        let (inner_left, inner_right) = (self.tn(without(left)), self.tn(without(right)));
+        let mut e = g.unmet_error(Written::at(at), tr, &inner_left, &[inner_right]);
+        if of_right != 0 {
+            let of = g.name(g.traits[tr].name);
+            let (left, right) = (self.tn(left), self.tn(right));
+            e = e.note(format!("required for `{left}` to implement `{of}<{right}>`"));
+        }
+        Some(match lent {
+            0 => e.remark(stars("consider dereferencing here")),
+            _ if lent == 1 && steps == 1 => {
+                let way = Edit { from: start, to: start + 1, is_behind: false, with: String::new() };
+                e.remark(help("consider removing the borrow", way))
+            }
+            _ => e,
+        })
+    }
+    /// The type of a value in a label: "`u8`", "integer".
+    fn found(&self, ty: Ty) -> String {
+        match &self.tn(ty)[..] {
+            "{integer}" => "integer".into(),
+            "{float}" => "floating-point number".into(),
+            name => format!("`{name}`"),
+        }
+    }
     /// The operator `-` or `!` before the operand at `operand` does not take type `ty`.
     #[cold]
     pub(super) fn no_unary(&self, ty: Ty, operand: u32) -> ! {
@@ -125,6 +278,15 @@ impl Fx<'_> {
         let name = self.name_with_static(ty, operand);
         let mut e = CompileError::new(operand - 1, format!("cannot apply unary operator `{sign}` to type `{name}`"))
             .with_code(600);
+        let of_sign = if sign == "-" { La::NEG } else { La::NOT };
+        let own = self.adt_of(ty).map(|a| &self.g.adts[a as usize]).filter(|a| self.g.own(a.tok));
+        if let Some(own) = own {
+            let tr = self.g.lang_tr(of_sign);
+            let of = self.g.name(self.g.traits[tr].name);
+            e = e
+                .remark(might_be_missing(own, self.g, of, &name))
+                .remark(must_be_implemented(self.g, tr));
+        }
         if sign == "-" && is_int(self.sh(ty)) {
             e = e.note("unsigned values cannot be negated");
             // `1`, `1u8`
@@ -210,6 +372,7 @@ impl Fx<'_> {
             (_, Lt::Array(el, _)) => format!("[{}]", self.tn(el)),
             _ => whole.clone(),
         };
+        let index = self.norm(index, false);
         let name = self.tn(index);
         let is_text = slice == "str";
         let label = if is_text {
@@ -228,12 +391,27 @@ impl Fx<'_> {
                  <https://doc.rust-lang.org/book/ch08-02-strings.html#indexing-into-strings>",
             );
         }
+        let taken = slice.clone();
         // An array is taken as the slice of it.
         let indexed = if matches!(self.lk_any(container), Lt::Array(..)) {
             slice
         } else {
             whole
         };
+        let slice_index = g.all(&g.traits).find(|i| g.name(g.traits[*i].name) == "SliceIndex");
+        let of_index = |tr: TraitId| crate::fail::Unmet {
+            tr,
+            of: "SliceIndex".into(),
+            me: (index & LOCAL == 0).then_some(index),
+            name: name.clone(),
+            args: vec![taken.clone()],
+            asked: tr,
+            is_formatted: false,
+        };
+        let implementers = slice_index.and_then(|tr| crate::implementers::remark(g, &of_index(tr)));
+        if let Some(implementers) = implementers {
+            e = e.remark(implementers);
+        }
         e.note(format!("required for `{indexed}` to implement `Index<{name}>`")).raise()
     }
     /// `a[-1]`: the number at `at` is the index of a value of type `container`.
@@ -375,6 +553,9 @@ fn with_operands(g: &G, mut e: CompileError, sign: u32, tr: TraitId, left: &str,
             .label("`+` cannot be used to concatenate a `&str` with a `String`")
             .remark(help("create an owned `String` on the left and add a borrow on the right", vec![owned, lent]));
     }
+    if let Some(e) = without_reference(g, &e, sign, left, start) {
+        return e;
+    }
     if left == right {
         if let Some(bound) = crate::helps::restricted_operand(g, sign, tr, left) {
             return e.remark(bound);
@@ -397,20 +578,162 @@ fn with_operands(g: &G, mut e: CompileError, sign: u32, tr: TraitId, left: &str,
         _ => None,
     };
     let head = crate::attr::head_of(g, a.tok - 1);
-    e = e.remark(Remark {
-        level: "note",
-        text: format!("an implementation of `{name}{of_other}` might be missing for `{left}`"),
-        places: vec![crate::fail::Labelled {
-            tok: head,
-            extent: Extent::NameOfItem,
-            label: format!("must implement `{name}{of_other}`"),
-        }],
-        ..Remark::default()
-    });
+    e = e.remark(might_be_missing(a, g, &format!("{name}{of_other}"), left));
+    if derived.is_none() {
+        e = e.remark(must_be_implemented(g, tr));
+    }
     if let Some(derived) = derived {
         let attribute = Edit { from: head, to: head, is_behind: false, with: format!("#[derive({derived})]\n") };
         let text = format!("consider annotating `{left}` with `#[derive({derived})]`");
         e = e.remark(Remark { applicability: Applicability::MaybeIncorrect, ..help(&text, vec![attribute]) });
     }
     e
+}
+
+/// `e` with the proposal to go through the reference that `left` is, if a number is behind it.
+fn without_reference(g: &G, e: &CompileError, sign: u32, left: &str, start: u32) -> Option<CompileError> {
+    let behind = |name: &str| name.strip_prefix("&mut ").or(name.strip_prefix('&')).map(String::from);
+    let inner = behind(left)?;
+    let number = behind(&inner).unwrap_or_else(|| inner.clone());
+    let numbers = [
+        "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f16", "f32", "f64",
+        "f128",
+    ];
+    if !numbers.contains(&&number[..]) {
+        return None;
+    }
+    let sign = g.tok_text(g.tok(sign));
+    let text = format!("`{sign}` can be used on `{inner}` if you dereference the left-hand side");
+    let ways = vec![vec![Edit::before(start, "*")]];
+    let applicability = Applicability::MachineApplicable;
+    Some(
+        e.clone()
+            .remark(Remark { level: "help", text, ways, applicability, ..Remark::default() }),
+    )
+}
+
+/// `e` says that `a += b` at its token is not possible for a value of the type called `left`.
+#[cold]
+pub fn beside_assignment(g: &G, e: CompileError, tr: TraitId, left: &str) -> CompileError {
+    let with_places = || {
+        let start = e.tok;
+        let sign = (start..).find(|q| (k::MULEQ..=k::OREQ).contains(&g.tok(*q)))?;
+        let text = g.tok_text(g.tok(sign));
+        let end = crate::marks::behind(g, sign + 1, Extent::Expr, "");
+        let whole = e.clone().unlabelled().marking(Extent::UpTo(end));
+        let label = format!("cannot use `{text}` on type `{left}`");
+        let marked = whole.beside(start, Extent::UpTo(sign), label);
+        if let Some(e) = without_reference(g, &marked, sign, left, start) {
+            return Some(e);
+        }
+        let is_own = |a: &&Adt| g.name(a.name) == left && g.mine(a.tok);
+        let own = crate::around::own_adts(g).find(is_own);
+        Some(match own {
+            Some(own) => {
+                let name = g.name(g.traits[tr].name);
+                marked
+                    .remark(might_be_missing(own, g, name, left))
+                    .remark(must_be_implemented(g, tr))
+            }
+            None => marked,
+        })
+    };
+    let known = (e.tok < crate::X0).then(|| guard(with_places).ok().flatten()).flatten();
+    known.unwrap_or(e)
+}
+
+/// The type `a` of this program, called `name`, could have the trait `of`.
+fn might_be_missing(a: &Adt, g: &G, of: &str, name: &str) -> Remark {
+    let place = crate::fail::Labelled {
+        tok: crate::attr::head_of(g, a.tok - 1),
+        extent: Extent::NameOfItem,
+        label: format!("must implement `{of}`"),
+    };
+    let text = format!("an implementation of `{of}` might be missing for `{name}`");
+    Remark { level: "note", text, places: vec![place], ..Remark::default() }
+}
+
+/// Where the trait `tr` is, which the type at hand has not.
+fn must_be_implemented(g: &G, tr: TraitId) -> Remark {
+    let of = &g.traits[tr];
+    let word = (1..of.tok).rev().find(|q| g.tok(*q) == kw(s::TRAIT));
+    let place = word.map(|word| crate::fail::Labelled {
+        tok: crate::attr::head_of(g, word),
+        extent: Extent::Definition,
+        label: String::new(),
+    });
+    let text = format!("the trait `{}` must be implemented", g.name(of.name));
+    Remark { level: "note", text, places: place.into_iter().collect(), ..Remark::default() }
+}
+
+/// The operators with two operands between these tokens that are in no bracket.
+fn signs(g: &G, from: u32, to: u32) -> Vec<u32> {
+    let mut found = vec![];
+    let mut q = from;
+    while q < to {
+        // The `<` of a type is none.
+        if g.tok(q) == kw(s::AS) {
+            q = g.skip_ty(q + 1);
+        } else if g.tok(q) == k::PATH && g.tok(q + 1) == k::LT {
+            q = g.skip_angles(q + 1);
+        }
+        let is_sign = crate::wording::operator(g, g.tok(q)).is_some() || matches!(g.tok(q), k::ANDAND | k::OROR);
+        if q > from && q < to && is_sign && crate::spans::ends_operand(g.tok(q - 1)) {
+            found.push(q);
+        }
+        q = g.behind_tree(q);
+    }
+    found
+}
+
+/// `e` says that an operand of `a == b` or `a && b` is of a wrong type, and is at the first token of the whole: puts it
+/// at that operand. The body was read up to `cursor`.
+#[cold]
+pub fn at_operand(g: &G, e: CompileError, cursor: u32) -> CompileError {
+    let of_whole = |more: &crate::fail::More| more.wanted.is_none() || more.label.ends_with("found `bool`");
+    // In what a macro has made the cursor says nothing of the text.
+    let is_text = (e.tok + 1..crate::X0).contains(&cursor);
+    if !e.has_code("E0308") || e.at.is_some() || !is_text || e.more.as_deref().is_none_or(of_whole) {
+        return e;
+    }
+    let is_logic = |q: u32| matches!(g.tok(q), k::ANDAND | k::OROR);
+    if is_logic(cursor - 1) && crate::spans::ends_operand(g.tok(cursor - 2)) {
+        return e.marking(Extent::UpTo(cursor - 1));
+    }
+    let is_sign = |q: &u32| matches!(g.tok(*q), k::EQEQ..=k::GE) || is_logic(*q);
+    let sign = signs(g, e.tok, cursor).into_iter().rfind(is_sign);
+    match sign {
+        Some(sign) => CompileError { tok: sign + 1, spot: sign + 1, ..e }.marking(Extent::UpTo(cursor)),
+        None => e,
+    }
+}
+
+/// When something is told of an operation, among what is told of its operands.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Turn {
+    /// It is about nothing else than the place where it is.
+    Here,
+    /// The whole is of another type than wanted.
+    Whole,
+    /// No impl takes these operands. rustc looks for one only behind what is wrong with the types.
+    NoImpl,
+}
+
+/// The last operand of the operation that `e` is about, and whether it is told before or behind what is told of that.
+#[cold]
+pub fn turn(g: &G, e: &CompileError) -> Option<(u32, Turn)> {
+    let at = Written::at(e.tok).token()?;
+    let is_sign = |q: u32| crate::wording::operator(g, g.tok(q)).is_some() && crate::spans::ends_operand(g.tok(q - 1));
+    let more = e.more.as_ref()?;
+    if more.unmet.is_some() && is_sign(at) {
+        let is_comparison = matches!(g.tok(at), k::EQEQ | k::NE | k::LT | k::GT | k::LE | k::GE);
+        let is_literal = matches!(g.tok(at + 1).kind(), k::INT..=k::BSTR);
+        return (!(is_comparison && is_literal)).then_some((at + 1, Turn::NoImpl));
+    }
+    if more.wanted.is_none() {
+        return None;
+    }
+    let end = crate::marks::behind(g, at, Extent::Expr, "");
+    let sign = signs(g, at, end).last().copied();
+    Some((sign? + 1, Turn::Whole))
 }

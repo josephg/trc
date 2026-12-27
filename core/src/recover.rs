@@ -125,6 +125,7 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
             e.tok = left.typed[i].0.from;
             e.spot = e.tok;
         }
+        e = guard(|| crate::fx::operands::at_operand(g, e.clone(), fx.p)).unwrap_or(e);
         if stage(&e) == 3 {
             // What is assigned to is looked at before the end, and there may be more errors behind it.
             let of_places = ["E0384", "E0594", "E0596"].iter().any(|code| e.has_code(code));
@@ -181,7 +182,14 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
                 e
             })
             .collect();
-        let result = known_result(&mut fx, &e, part);
+        // The value of `a + b` has the type of `a`, whatever `b` is.
+        let operand = fx
+            .right_operand
+            .filter(|x| x.at == e.tok && part.is_some_and(|part| part.from == e.tok));
+        let operand = operand
+            .and_then(|x| guard(|| fx.norm(x.wanted, true)).ok())
+            .filter(|ty| ty & LOCAL == 0);
+        let result = known_result(&mut fx, &e, part).or(operand);
         if !left.follows(&e, part) && !found.iter().any(same) {
             found.push(e);
         }
@@ -424,7 +432,10 @@ fn no_operand_of_wrong_operator(g: &G, found: &mut Vec<CompileError>) {
         .collect();
     found.retain(|e| {
         let before = e.tok - 1 - (g.tok(e.tok - 1).kind() == k::LB) as u32;
-        !(wrong.contains(&before) && (e.has_code("E0277") || e.has_code("E0308")))
+        // Of two numbers that are written there rustc tells both.
+        let label = e.more.as_ref().map_or("", |more| &more.label);
+        let of_literal = label.starts_with("expected integer") || label.starts_with("expected floating-point number");
+        !(wrong.contains(&before) && (e.has_code("E0277") || e.has_code("E0308")) && !of_literal)
     });
 }
 

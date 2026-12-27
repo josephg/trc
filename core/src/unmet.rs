@@ -4,10 +4,54 @@ use crate::glob::*;
 use crate::lex::Token;
 use crate::lex::{k, kw, s};
 
+/// `args: tr`, which an impl has to prove.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Goal {
+    pub tr: TraitId,
+    pub args: Ty,
+}
+
+/// Why a bound does not hold.
+pub struct Innermost {
+    /// What is missing in the end.
+    pub goal: Goal,
+    /// Is it asked of one of the parts of a type?
+    pub inside: bool,
+    /// The impls that ask for it, the last one first, by what they would prove.
+    pub impls: Vec<Goal>,
+}
+
+/// The notes that say what impls are needed for: all of a few, else the first and the last.
+pub fn notes_of_impls(texts: Vec<String>) -> Vec<String> {
+    let hidden = texts.len().saturating_sub(2);
+    if hidden == 0 {
+        return texts;
+    }
+    let plural = if hidden == 1 { "" } else { "s" };
+    let between = format!("{hidden} redundant requirement{plural} hidden");
+    vec![texts[0].clone(), between, texts[texts.len() - 1].clone()]
+}
+
 impl G {
-    /// The bound at the bottom of `args: tr`, which does not hold, and whether it is one of the parts of that type.
+    /// "required for `A` to implement `B`". None for an impl of this program: rustc shows where that is, too.
+    pub fn need_of_impl(&self, goal: Goal) -> Option<String> {
+        let of = &self.traits[goal.tr];
+        let args = self.trargs(goal.tr, &goal.args);
+        if self.own(of.tok) || self.adt(args[0]).is_some_and(|adt| self.own(adt.tok)) {
+            return None;
+        }
+        let given = self
+            .written_args(goal.tr, args[0], &args[1..])
+            .iter()
+            .map(|ty| self.tyname(*ty))
+            .collect::<Vec<_>>();
+        let of = format!("{}{}", self.name(of.name), crate::wording::listed(&given));
+        Some(format!("required for `{}` to implement `{of}`", self.tyname(args[0])))
+    }
+    /// The bound at the bottom of `all: first`, which does not hold.
     #[cold]
-    pub fn innermost(&self, first: TraitId, all: Ty) -> (TraitId, Ty, bool) {
+    pub fn innermost(&self, first: TraitId, all: Ty) -> Innermost {
+        let mut impls = vec![];
         let (mut tr, mut args) = (first, all);
         let mut inside = false;
         for _ in 0..32 {
@@ -17,7 +61,11 @@ impl G {
             let me = self.trargs(tr, &args)[0];
             let next = match self.failing_bound(tr.into(), args) {
                 // The caller asks about a trait.
-                Some(bound) => bound.and_then(|b| Some((b.tr.as_trait()?, b.args))),
+                Some(bound) => {
+                    let bound = bound.and_then(|b| Some((b.tr.as_trait()?, b.args)));
+                    impls.extend(bound.map(|_| Goal { tr, args }));
+                    bound
+                }
                 None if tr <= CLONE || self.is_auto(tr) => {
                     let part = self.held(tr, me).into_iter().find(|part| !self.holds(tr.into(), *part, 0));
                     inside |= part.is_some();
@@ -39,10 +87,11 @@ impl G {
                 asked = self.deref(asked).1;
             }
             if same || asked == found {
-                return (first, all, false);
+                return Innermost { goal: Goal { tr: first, args: all }, inside: false, impls: vec![] };
             }
         }
-        (tr, args, inside)
+        impls.reverse();
+        Innermost { goal: Goal { tr, args }, inside, impls }
     }
     /// The bound that keeps the only impl for `args` from being one. None if there is no such impl, `Some(None)` if
     /// there are several or it says no.
@@ -79,7 +128,7 @@ impl G {
         found
     }
     /// Has `im` the attribute `#[diagnostic::do_not_recommend]`?
-    fn not_recommended(&self, im: &TImpl) -> bool {
+    pub fn not_recommended(&self, im: &TImpl) -> bool {
         if im.tok == 0 || im.tok >= crate::X0 || !self.own(im.tok) {
             return false;
         }

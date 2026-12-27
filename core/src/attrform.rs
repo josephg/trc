@@ -1005,7 +1005,7 @@ pub fn doc(g: &G, p: u32, end: u32) {
 fn text_exists(g: &G, q: u32) {
     if is_str(g, q + 3) {
         let name = String::from_utf8_lossy(&text(g, q + 3)).into_owned();
-        if let Err(e) = std::fs::metadata(g.beside(q, &name)) {
+        if let Err(e) = std::fs::metadata(crate::project::real(g.env, &g.beside(q, &name))) {
             fail(q, format!("couldn't read `{name}`: {e}"));
         }
         return;
@@ -1014,7 +1014,7 @@ fn text_exists(g: &G, q: u32) {
     if plain_text(g, q + 3, &mut name) != Some(q + 2 + g.tok(q + 2).payload()) {
         return;
     }
-    match std::fs::read(g.beside(q, &name)) {
+    match std::fs::read(crate::project::real(g.env, &g.beside(q, &name))) {
         Err(e) => fail(q, format!("couldn't read `{name}`: {e}")),
         Ok(b) => {
             if std::str::from_utf8(&b).is_err() {
@@ -1087,8 +1087,6 @@ pub fn doc_macros(g: &G) {
         fail(q, format!("cannot find macro `{}` in this scope", g.name(n)));
     }
 }
-/// What `-F` says.
-pub static FORBID: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 /// Lint groups that are named in `allow` after a `forbid` of one of theirs.
 const GROUPS: [(&str, &[&str]); 3] = [
     (
@@ -1128,7 +1126,7 @@ pub fn forbids(g: &G) {
         return;
     }
     let mut l = std::mem::take(&mut *g.lintat.lock().unwrap());
-    let given = FORBID.get().map_or(&[][..], |x| &x[..]);
+    let given = &g.orders.forbid[..];
     if l.is_empty() {
         return;
     }
@@ -1253,7 +1251,8 @@ pub fn later(g: &G, lib: bool) {
                 }
             }
             "thread_local" => {
-                let Some(c) = (g.base.consts as usize..g.consts.len())
+                let Some(c) = g
+                    .own_consts()
                     .filter(|i| g.consts[*i].tok > end)
                     .min_by_key(|i| g.consts[*i].tok)
                 else {
@@ -1271,7 +1270,7 @@ pub fn later(g: &G, lib: bool) {
                     .lock()
                     .unwrap()
                     .iter()
-                    .any(|x| x.0 == c as u32 | OWN && x.1 == ALLOCATOR)
+                    .any(|x| x.0 == c.bits() | OWN && x.1 == ALLOCATOR)
                 {
                     fail(crate::attr::head_of(g, g.consts[c].tok - 1), "allocators cannot be `#[thread_local]`");
                 }
@@ -1290,7 +1289,8 @@ pub fn later(g: &G, lib: bool) {
                 no_core(g);
             }
             "linkage" => {
-                let Some(c) = (g.base.consts as usize..g.consts.len())
+                let Some(c) = g
+                    .own_consts()
                     .map(|i| &g.consts[i])
                     .filter(|c| c.tok > end)
                     .min_by_key(|c| c.tok)
