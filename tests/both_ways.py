@@ -20,6 +20,8 @@ SECONDS = 60
 KNOWN = {
     # An error that a project does not tell.
     "reject_gaps/const_dangling_unit": "a dangling reference to a value without a size, in a constant",
+    # A library of a project is not read again once its declarations are known.
+    "reject_gaps/syntax_first_after_types": "as a library: the errors beside one of syntax",
     # Programs that do something else.
     "panic/16_promoted_late": "the column of a panic in a promoted constant",
     "realstd/backtrace_stripped": "a fn twice in the list",

@@ -134,6 +134,11 @@ fn variant_at(g: &G, mut q: u32, name: u32) -> Option<u32> {
     }
     None
 }
+/// Does the library say `#[unstable(..)]` of trait `tr`?
+#[cold]
+pub fn is_marked_unstable(g: &G, tr: TraitId) -> bool {
+    mark(g, mkdef(d::TRAIT, tr.bits())).is_some()
+}
 /// Does item `x` of a library need a feature that the crate of token `p` does not have?
 #[cold]
 #[inline(never)]

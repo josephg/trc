@@ -53,8 +53,8 @@ ok: impl<'a,'b,L:Le<'a>> Le<'a> for (L,&'b u8) { type I=(L::I,&'b u8); fn n(&'a 
 lifetime-may-not-live-long-enough: impl<'a,'b,L:Le<'a>> Le<'a> for (L,&'b u8) { type I=(L::I,&'a u8); fn n(&'a self)->Self::I { (self.0.n(),self.1) } fn m(&'a mut self)->Self::I { loop {} } fn k(&self)->Self::I { (self.0.k(),self.1) } } fn f() {}
 ok: struct H<'a,L:Le<'a>>(L::I); fn f<'a,L:Le<'a>>(l:&'a L)->H<'a,L> { H(l.n()) }
 ok: struct H<'a,L:Le<'a>>(L::I); fn f<'a,'b,L:Le<'a>>(h:H<'a,L>)->L::I { h.0 }
-E0283 BUT E0282: struct H<'a,L:Le<'a>>(Option<L::I>); fn f<L:for<'a> Le<'a>>(l:L) { let mut h=H(None); h.0=Some(l.n()); drop(l); drop(h); }
-E0283 BUT E0282: struct H<'a,L:Le<'a>>(Option<L::I>); fn f<L:for<'a> Le<'a>>(l:L) { let mut h=H(None); h.0=Some(l.n()); drop(h); drop(l); }
+E0283: struct H<'a,L:Le<'a>>(Option<L::I>); fn f<L:for<'a> Le<'a>>(l:L) { let mut h=H(None); h.0=Some(l.n()); drop(l); drop(h); }
+E0283: struct H<'a,L:Le<'a>>(Option<L::I>); fn f<L:for<'a> Le<'a>>(l:L) { let mut h=H(None); h.0=Some(l.n()); drop(h); drop(l); }
 ok: fn g<'a,L:Le<'a>>(x:L::I,y:&'a u8) {} fn f<L:for<'a> Le<'a>>(l:L) { let y=1; g::<L>(l.n(),&y); }
 ok: fn f<L:for<'a> Le<'a>>(l:L) { let g=|l:&L| { use_(l.n()); }; g(&l); }
 ok: fn f<L:for<'a> Le<'a>>(l:&L) { let g=||l.n(); let a=g(); drop(a); }
