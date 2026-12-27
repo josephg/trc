@@ -7,6 +7,7 @@ a rustc without debug assertions and checks for overflow too, half with them. --
 --list compares that with the files that are there."""
 import platform, argparse, ast, fcntl, glob, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 os.environ.setdefault('DERUST_STRICT', '1')  # a crash that is caught is a crash
+import borrowcheck
 import rustversion  # rustc of the version that we follow
 os.environ['RUSTC_BOOTSTRAP'] = '1'  # for features and `-Z`
 T = os.path.dirname(os.path.abspath(__file__)); W = 'wasm32-wasip1'
@@ -89,7 +90,8 @@ share = lambda m: .1 if m.endswith('(wasm)') else 1
 APART = {'imagefuzz', 'rulefuzz'}  # makes an image of the library for each case, twenty minutes for one find: started by hand; rulefuzz.py needs rustc for each program, and its agent runs it
 NEEDS = {'abifuzz (wasm)': ['clang', 'wasm-merge', 'wasm-tools', 'wasmtime']}
 NO_O = 'projectfuzz', 'opaquefuzz -- -O', 'opaquefuzz --split -- -O', 'loanfuzz --nll', 'regfuzz --passes', 'mutfuzz', 'laterfuzz', 'lexfuzz', 'pmfuzz', 'damage', 'checkfuzz', 'lockfuzz', 'ptrfuzz', 'borrowfuzz', 'cratefuzz', 'cratefuzz (wasm)' # these four choose their options themselves
-def missing(m): return [x for x in NEEDS.get(m, ['wasmtime'] if '(wasm)' in m else []) if not shutil.which(x)]
+OF_LOANS = 'borrowfuzz', 'lendfuzz', 'loanfuzz --nll'  # with these there is nothing but what the borrow checker tells
+def missing(m): return ['the borrow checker: DERUST_BORROWCK=yes'] if m in OF_LOANS and not borrowcheck.ON else [x for x in NEEDS.get(m, ['wasmtime'] if '(wasm)' in m else []) if not shutil.which(x)]
 class Json:
     """A file that several processes change."""
     def __init__(s, f): s.f = f
@@ -97,21 +99,26 @@ class Json:
     def __exit__(s, *e): open(s.f + '.new', 'w').write(json.dumps(s.d, indent=1)); os.replace(s.f + '.new', s.f); s.l.close()
 def report(a):
     with Json(a.state) as d: d = dict(d)
-    print(f'{"mode":40} {"programs":>9} {"compared":>9}  valid  {"diff":>4} {"s":>5}  seeds'); weak, worse, idle = [], [], []
+    print(f'{"mode":40} {"programs":>9} {"compared":>9}  valid  {"diff":>4} {"s":>5}  seeds'); weak, worse, idle, blind = [], [], [], []
     for m, *_ in MODES:
         if a.only and not any(w in m for w in a.only.split(',')): continue
         x = d.get(m)
         if not x: idle.append(m + (f' (needs {", ".join(missing(m))})' if missing(m) else '')); continue
         v = 100 * x['good'] / max(x['all'], 1); w = []
-        if v < 50: w.append('WEAK'); weak.append(m)
+        if 'NOT RUN' in x['note']: idle.append(m + ' (needs what its log tells)'); continue
+        # It looks like one that finds nothing, or like many bugs, and is a fuzzer that tests nothing.
+        if not x['good']: w.append('NOTHING COMPARED'); blind.append(m)
+        elif x['bad'] == x['good']: w.append('ALL DIFFER'); blind.append(m)
+        elif v < 50: w.append('WEAK'); weak.append(m)
         if x['bad']: w.append('DIFFERENCES'); worse.append(m)
         if x['odd']: w.append(f'{x["odd"]} portions BROKEN'); worse.append(m)
         w += [f'{k} {n}' for k, n in x['note'].items()]
         print(f'{m:40} {x["all"]:9} {x["good"]:9} {v:5.0f}%  {x["bad"]:4} {x["time"]:5.0f}  {x["from"]}..{x["to"] - 1}  {", ".join(w)}')
     if idle: print('NOT RUN: ' + '; '.join(idle))
+    if blind: print('THESE TEST NOTHING, as no program is compared or none is as with rustc: ' + '; '.join(blind))
     if weak: print('WEAK, less than half of the programs are valid: ' + '; '.join(weak))
     print(f'{sum(x["good"] for x in d.values())} programs compared, {sum(x["bad"] for x in d.values())} differences, {sum(x["odd"] for x in d.values())} portions broken' + (f': see {a.dir}/found/*{a.run}*' if worse else ''))
-    return bool(worse or any('(needs' not in m for m in idle))
+    return bool(worse or blind or any('(needs' not in m for m in idle))
 def with_images(compiler, tmp):
     """A script that is the compiler with `--std real`, which older ones need to be told. The images of the library are made first: the fuzzers limit the size of files."""
     host = 'x86_64-unknown-linux-gnu' if sys.platform == 'linux' else 'aarch64-apple-darwin'
@@ -154,7 +161,8 @@ def main():
             try: os.killpg(q.pid, signal.SIGKILL)
             except OSError: pass
             q.wait(); procs.discard(q); o.seek(0); out = o.read()
-        try: r = read(out, n); odd = code not in (0, 1) or code == 1 and not r[2] and r[1] > 0 and r[1] == r[0] # invalid programs may be an error too
+        unable = lambda out, _: (0, 0, 0, {'NOT RUN': 1})
+        try: r = (unable if out.startswith('NOT RUN') else read)(out, n); odd = code not in (0, 1) or code == 1 and not r[2] and r[1] > 0 and r[1] == r[0] # invalid programs may be an error too
         except (IndexError, ValueError, SyntaxError): r, odd = (0, 0, 0, {}), True
         if r[2] or odd:
             f = f'{a.dir}/found/{os.path.basename(d)}-{a.run}'; os.makedirs(f, exist_ok=True); how = f', compiled with {FL[opt]}' if opt else ''
@@ -173,6 +181,7 @@ def main():
                     if gone: return
                     gone.append(1); print(f'THE COMPILER IS GONE: {a.cc}: nothing after this counts', flush=True); return
                 with Json(a.state) as d:
+                    if not todo: return
                     l = [m for m in todo if m[0] not in busy] or todo; m = min(l, key=lambda m: d.get(m[0], {}).get('time', 0) / share(m[0])); busy.add(m[0]); x = d.get(m[0], {})
                 n = x.get('next', m[2])
                 with Json(a.dir + '/seeds.json') as d: s = d.get(m[0], 1000000); s = s if s < 1 << 40 else 1000000; d[m[0]] = s + n; k = d.get('#' + m[0], 0); d['#' + m[0]] = k + 1
@@ -182,6 +191,7 @@ def main():
             except Exception as e: r, odd, t = (0, 0, 0, {}), True, 1; print(f'{m[0]}: {e!r}', flush=True)
             with lock:
                 busy.discard(m[0])
+                if 'NOT RUN' in r[3] and m in todo: todo.remove(m); print(f'{m[0]}: does not run here', flush=True)
                 with Json(a.state) as d:
                     x = d.setdefault(m[0], {'all': 0, 'good': 0, 'bad': 0, 'odd': 0, 'time': 0, 'from': s, 'to': 0, 'note': {}})
                     x['all'] += r[0]; x['good'] += r[1]; x['bad'] += r[2]; x['odd'] += odd; x['time'] += t; x['to'] = s + n

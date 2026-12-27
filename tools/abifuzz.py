@@ -216,16 +216,18 @@ def windows(c, rs):
 def one(seed):
     g, d = Gen(seed, not wasm), f'{D}/{seed}'
     os.makedirs(d, exist_ok=True); dl = mac and not wasm
-    c, rs = g.c(), g.rs(dl).replace('LIB', d + '/c.lib')
+    c, rs = g.c(), g.rs(dl).replace('LIB', d + '/libcside.so')
     if a.win: c, rs = windows(c, rs)
     open(d + '/c.c', 'w').write(c); open(d + '/r.rs', 'w').write(rs)
     def fail(what, r): return f'seed {seed}: {what}: {(r.stderr or r.stdout)[:400]}' if r.returncode else None
     opt = ['-O0', '-O2'][seed & 1]
-    r = sh(CC, *(['--target=wasm32', '-nostdlib', '-c', '-ffreestanding', '-mbulk-memory'] if wasm else ['-shared', '-fPIC', *['-mavx512f'] * a.avx]), opt, '-w', d + '/c.c', '-o', d + ('/c.o' if wasm else '/c.lib'))
+    r = sh(CC, *(['--target=wasm32', '-nostdlib', '-c', '-ffreestanding', '-mbulk-memory'] if wasm else ['-shared', '-fPIC', *['-mavx512f'] * a.avx]), opt, '-w', d + '/c.c', '-o', d + ('/c.o' if wasm else '/libcside.so'))
     if r.returncode: return fail('clang', r)
     t = ['--target', a.t] if a.t else []
-    if a.cc.endswith('rustc'): r = sh(a.cc, '--edition', '2021', '-A', 'warnings', '-C', 'debug-assertions=on', *FEATURES, *t, *(['-C', 'link-arg=' + d + '/c.o'] if wasm else [] if dl else ['-C', 'link-arg=' + d + '/c.lib']), d + '/r.rs', '-o', d + '/r')
-    else: r = sh(a.cc, *FEATURES, *t, d + '/r.rs', '-o', d + '/r')
+    # As cargo has it: a library that is named. On wasm the two modules of ours are merged later, so there the names stay open; on macOS `dlopen` gets it.
+    side = ['-C', 'link-arg=' + (d + '/c.o' if a.cc.endswith('rustc') else '--allow-undefined')] if wasm else [] if dl else ['-L', d, '-l', 'dylib=cside']
+    if a.cc.endswith('rustc'): r = sh(a.cc, '--edition', '2021', '-A', 'warnings', '-C', 'debug-assertions=on', *FEATURES, *t, *side, d + '/r.rs', '-o', d + '/r')
+    else: r = sh(a.cc, *FEATURES, *t, *side, d + '/r.rs', '-o', d + '/r')
     if r.returncode: return fail('compile', r)
     if wasm and not a.cc.endswith('rustc'):
         # C's own stack and data go below the part of our stack that these programs use.
@@ -236,7 +238,7 @@ def one(seed):
         r = sh('wasm-merge', '-all', d + '/r.wat', 'main', d + '/c.wat', 'env', '-o', d + '/r', '--skip-export-conflicts')
         if r.returncode: return fail('merge', r)
     e = dict(os.environ)
-    if not mac: e['LD_PRELOAD'] = d + '/c.lib'
+    if not mac: e['LD_LIBRARY_PATH'] = d
     r = sh(*(['wasmtime', 'run'] if wasm else []), d + '/r', **({} if wasm else {'env': e}))
     if r.returncode or r.stdout != '0\n': return f'seed {seed}: exit {r.returncode}, check {r.stdout.strip()} failed {r.stderr[:300]}'
     a.keep or shutil.rmtree(d)

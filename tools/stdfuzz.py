@@ -13,6 +13,7 @@ import resource
 import subprocess
 import sys
 import tempfile
+import borrowcheck
 import rustversion  # rustc of the version that we follow
 
 HEAD = '''#![allow(warnings)]
@@ -610,8 +611,8 @@ class Program:
         return HEAD + '\n'.join(functions) + '\nfn main() {\n' + '\n'.join(calls) + '\n}\n'
 
 
-# Errors that derust does not look for yet: take them out when it does. All are of loans but E0282, for an open type that only a cast to `dyn` tells.
-LATER = 'E0282 E0373 E0499 E0502 E0503 E0505 E0506 E0515 E0521 E0597 E0713 E0716'.split()
+# An error that derust does not look for yet, for an open type that only a cast to `dyn` tells: take it out when it does.
+LATER = ['E0282']
 
 
 def limits():
@@ -650,6 +651,8 @@ def compare(options, seed):
             error = first_error(theirs[2])
             if ours[0] != 0:
                 return 'rejected', error
+            if error[6:11] in borrowcheck.CODES and not borrowcheck.ON:
+                return 'unchecked', error
             return 'later' if error[6:11] in LATER else 'LAX', error
         if ours[0] != 0:
             return 'BAD', 'rejected: ' + first_error(ours[2])
@@ -681,7 +684,9 @@ def main():
             if status in ('BAD', 'LAX') or options.v and status == 'rejected':
                 print(f'{status} seed {seed}: {message}', flush=True)
     bad = counts['BAD'] + counts['LAX']
-    print(f'{options.n} programs, {counts["rejected"] + counts["later"]} rejected by rustc, {bad} bad')
+    if counts['unchecked']:
+        print(f'{counts["unchecked"]} programs with errors that need the borrow checker, which is off')
+    print(f'{options.n} programs, {counts["rejected"] + counts["later"] + counts["unchecked"]} rejected by rustc, {bad} bad')
     sys.exit(bad != 0 or not counts['ok'])
 
 
