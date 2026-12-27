@@ -3761,7 +3761,16 @@ impl Maker<'_, '_> {
                 own[x as usize - 1]
             }
         };
-        for (a, b) in sig.outlives.iter().filter(|x| x.1 & PERHAPS == 0) {
+        // A fn that becomes a pointer takes what its own parameters say of their lifetimes for granted: `'b: 'a` in a
+        // `&mut Cx<'a, 'b>` with a field `&'a mut Of<'b>`. Who calls the pointer sees to that.
+        let mut granted = vec![];
+        if self.fx.tl.pointed.binary_search(&(s.call.0 as u32)).is_ok() {
+            let types = self.g.tylist.slice(fun.params as usize, fun.nparams as usize);
+            for (p, t) in sig.params.iter().zip(types) {
+                self.fx.implied(*t, &p.l, &p.tys, &mut granted, &mut vec![]);
+            }
+        }
+        for (a, b) in sig.outlives.iter().filter(|x| x.1 & PERHAPS == 0 && !granted.contains(x)) {
             s.edge(at(*a), at(*b), tk, Why::Predicate);
         }
         // That it may outlive any asks for nothing.
