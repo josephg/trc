@@ -22112,7 +22112,9 @@ impl<'g> Fx<'g> {
             while g.tok(q) == k::HASH && g.tok(q + 1).kind() == k::LB {
                 q += 2 + g.tok(q + 1).payload();
             }
-            if g.tok(q).kind() == k::NTO && g.tok(q + 1) == k::SEMI {
+            // A single token has no group around it: that one was not written where the attributes were.
+            let is_given = g.ctx(q) == 0 || g.ctx(q) != g.ctx(self.p);
+            if g.tok(q) == k::SEMI && is_given || g.tok(q).kind() == k::NTO && g.tok(q + 1) == k::SEMI {
                 self.p = q;
                 return end;
             }
