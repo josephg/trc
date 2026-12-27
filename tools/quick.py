@@ -99,7 +99,7 @@ class Setup:
         if not os.path.exists("target/bench"):
             os.makedirs("target", exist_ok=True)
             os.symlink(f"{self.root}/target/bench", "target/bench")
-        # Not the build that is shipped, which takes minutes: the hourly run tests that one.
+        # Not the build that is shipped, which takes minutes: `landing.py full` tests that one.
         done = self.shell("cd core && cargo build --profile iter --offline && mkdir -p target/release && ln -f target/iter/derust target/release/",
                           CARGO_BUILD_JOBS="16", CARGO_PROFILE_ITER_CODEGEN_UNITS="64", CARGO_PROFILE_ITER_INCREMENTAL="false")
         if done.returncode != 0 or "warning: unused" in done.stdout:
