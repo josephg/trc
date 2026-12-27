@@ -307,7 +307,7 @@ impl Fx<'_> {
         error.unlabelled().marking(Extent::Expr)
     }
     pub(super) fn is_type_param(&self, ty: Ty) -> bool {
-        mods(ty) == 0 && ty.wrapping_sub(t::PARAM0) < t::NPARAM
+        mods(ty) == 0 && ty.is_param()
     }
     pub(super) fn without_references(&self, ty: Ty) -> Ty {
         let mut ty = self.sh(ty);
@@ -660,7 +660,7 @@ impl Fx<'_> {
         }
         let within = self.within_option(missing.ty)?;
         let within = self.sh(within);
-        if mods(within) != 0 && self.der(within).0 <= MUTREF || within & LOCAL != 0 || self.is_type_param(within) {
+        if mods(within) != 0 && self.der(within).0 <= MUTREF || within.is_local() || self.is_type_param(within) {
             return None;
         }
         let error = self
@@ -994,7 +994,7 @@ impl Fx<'_> {
                     Lt::FnPtr(..) => "function pointer",
                     Lt::Dyn(..) => "trait object",
                     Lt::Opq(..) => "opaque type",
-                    _ if ty & LOCAL == 0 => match self.g.tys[ty as usize] {
+                    _ if !ty.is_local() => match self.g.tys[ty] {
                         Tk::FnPtr(..) => "function pointer",
                         Tk::FnDef(..) => "function",
                         Tk::Dyn(..) => "trait object",
@@ -1435,8 +1435,8 @@ impl Fx<'_> {
             fx.is_type_param(ty)
                 || mods(ty) == 0
                     && (fx.adt_of(ty).is_some_and(|a| g.own(g.adts[a].tok))
-                        || ty & LOCAL == 0
-                            && matches!(g.tys[ty as usize], Tk::Dyn(d, ..)
+                        || !ty.is_local()
+                            && matches!(g.tys[ty], Tk::Dyn(d, ..)
                                 if g.shape(d).0.is_some_and(|tr| g.own(g.traits[tr].tok))))
         };
         let is_local = if missing.is_method {
@@ -1502,7 +1502,7 @@ impl Fx<'_> {
                 let f = &g.fns[FnId::of(def)];
                 let is_wrapped = f.has_self && g.odd_self(f) && f.home.as_trait().is_some();
                 let own = is_wrapped.then(|| g.tylist[f.params as usize]);
-                let Some(Tk::App(adt, first, _)) = own.filter(|ty| mods(*ty) == 0).map(|ty| g.tys[ty as usize]) else {
+                let Some(Tk::App(adt, first, _)) = own.filter(|ty| mods(*ty) == 0).map(|ty| g.tys[ty]) else {
                     continue;
                 };
                 let within = g.tylist[first as usize];
@@ -1738,7 +1738,7 @@ impl Fx<'_> {
             around::declared_param(g, missing.tok, &crate::wording::with_names(g, &missing.of, missing.tok))
         } else {
             let adt = self.adt_of(missing.ty).filter(|_| mods(missing.ty) == 0);
-            let place = adt.and_then(|a| importable::place_of(g, mkdef(d::TYPE, g.adts[a].ty), String::new()));
+            let place = adt.and_then(|a| importable::place_of(g, mkdef(d::TYPE, g.adts[a].ty.bits()), String::new()));
             place.filter(|place| g.own(place.tok))
         };
         let own = own.map(|place| {
@@ -1759,7 +1759,7 @@ impl Fx<'_> {
         if !self.is_type_param(missing.ty) {
             for need in lacks.iter().flat_map(needs) {
                 let def = match (need.adt, need.object) {
-                    (Some(a), _) => mkdef(d::TYPE, g.adts[a].ty),
+                    (Some(a), _) => mkdef(d::TYPE, g.adts[a].ty.bits()),
                     (None, Some(tr)) => mkdef(d::TRAIT, tr.bits()),
                     _ => continue,
                 };
@@ -1881,7 +1881,7 @@ impl Fx<'_> {
                 continue;
             }
             let is_own = |of: Ty| mods(of) == 0 && g.adt(of).is_some_and(|adt| adt.ty == own);
-            let within = match g.tys[(f.ret & BASE) as usize] {
+            let within = match g.tys[f.ret.base()] {
                 Tk::App(adt, first, _) if mods(f.ret) == 0 && g.in_lib(g.adts[adt].module) => {
                     let name = g.name(g.adts[adt].name);
                     ["Option", "Result"].contains(&name).then(|| g.tylist[first as usize])

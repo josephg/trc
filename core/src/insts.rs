@@ -83,7 +83,7 @@ impl G {
     /// The instance of generic fn `f` for the tuple type `args`.
     pub fn instance(&self, f: CallableBits, args: Ty, depth: u32) -> u32 {
         let i = self.instmap.get(
-            mix((f.bits() as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15),
+            mix((f.bits() as u64) << 32 | args.bits() as u64, 0x9E37_79B9_7F4A_7C15),
             |i| {
                 let x = &self.insts[i as usize];
                 (x.f, x.args) == (f, args)
@@ -116,7 +116,7 @@ impl G {
     /// Its number, if there is one.
     pub fn peek(&self, f: CallableBits, args: Ty) -> Option<u32> {
         self.instmap
-            .find(mix((f.bits() as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15), |i| {
+            .find(mix((f.bits() as u64) << 32 | args.bits() as u64, 0x9E37_79B9_7F4A_7C15), |i| {
                 let x = &self.insts[i as usize];
                 (x.f, x.args) == (f, args)
             })
@@ -166,14 +166,14 @@ impl G {
             *by.entry(x.f).or_default() += 1;
         }
         fn levels(g: &G, t: Ty, on: &HashSet<Ty>, memo: &mut HashMap<Ty, u32>) -> u32 {
-            let t = t & BASE;
-            if t < t::NPRIM || t & LOCAL != 0 {
+            let t = t.base();
+            if t.is_prim() || t.is_local() {
                 return 0;
             }
             if let Some(n) = memo.get(&t) {
                 return *n;
             }
-            let below = match g.tys[t as usize] {
+            let below = match g.tys[t] {
                 Tk::Tuple(a, n) | Tk::App(_, a, n) => {
                     (a..a + n).map(|i| levels(g, g.tylist[i as usize], on, memo)).max().unwrap_or(0)
                 }
@@ -192,8 +192,8 @@ impl G {
             let l: Vec<Ty> = all().filter(|x| x.f == f).map(|x| x.args).collect();
             let on: HashSet<Ty> = l
                 .iter()
-                .flat_map(|a| self.tuple_of(*a).iter().map(|t| t & BASE))
-                .filter(|t| *t >= t::NPRIM)
+                .flat_map(|a| self.tuple_of(*a).iter().map(|t| t.base()))
+                .filter(|t| !t.is_prim())
                 .collect();
             let mut memo = HashMap::new();
             if l.iter().any(|a| levels(self, *a, &on, &mut memo) >= 8) {
@@ -233,7 +233,7 @@ impl G {
     }
     /// The code of a fn item or closure type without captures.
     pub fn code_of(&self, t: Ty, depth: u32) -> CodeRef {
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::FnDef(f, _) if self.fns[f].np == 0 => self.plain_fn(f.into()),
             Tk::FnDef(f, a) if self.fns[f].of_trait().is_some() => self.resolve(f.into(), a, depth),
             Tk::FnDef(f, a) => self.instance_code(f.into(), a, depth),
@@ -277,7 +277,7 @@ impl G {
     }
     /// The fn of fn item type `t`, or else `FSPREAD`, which has no caller to tell of.
     pub fn tracked(&self, t: Ty) -> FnId {
-        match self.tys[(t & BASE) as usize] {
+        match self.tys[t.base()] {
             Tk::FnDef(h, _) if mods(t) == 0 => h,
             _ => FSPREAD,
         }
@@ -317,7 +317,7 @@ impl G {
                 let ret = if a.np == 0 {
                     a.ty
                 } else {
-                    self.intern_app(ai, &(0..a.np).map(|i| t::PARAM0 + i).collect::<Vec<_>>())
+                    self.intern_app(ai, &(0..a.np).map(|i| Ty::param(i)).collect::<Vec<_>>())
                 };
                 // Others may be walking over the table, up to its length: the row has to be there first. Nobody else
                 // adds rows once bodies are read, and here only one at a time does.

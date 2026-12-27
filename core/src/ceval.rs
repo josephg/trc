@@ -361,7 +361,7 @@ pub fn all(g: &G) {
         let read = g.reading(|| {
             if g.consts[c].np != 0 {
                 build(g, c);
-            } else if g.consts[c].self_ty == NONE {
+            } else if g.consts[c].self_ty == Ty::NONE {
                 eval(g, c);
             } else {
                 quiet(g, c);
@@ -629,12 +629,12 @@ fn holds_cell(g: &G, x: Def) -> bool {
     if dk(x) != d::TYPE || di(x) < t::NPRIM as usize {
         return false;
     }
-    let (Tk::Struct(a) | Tk::Enum(a)) = g.tys[di(x)] else {
+    let (Tk::Struct(a) | Tk::Enum(a)) = g.tys[x.ty()] else {
         return false;
     };
     let np = g.adts[a].np as usize;
     g.cells(if np == 0 {
-        di(x) as Ty
+        x.ty()
     } else {
         g.intern_app(a, &vec![t::U8; np])
     })
@@ -707,7 +707,7 @@ fn legit(g: &G, kind: ConstKind, ty: Ty, o: u32, tk: u32) {
                 && !empty
                 && mods(to) == 0
                 && to != t::UNIT
-                && !matches!(g.tys[to as usize], Tk::Struct(_) | Tk::Tuple(..));
+                && !matches!(g.tys[to], Tk::Struct(_) | Tk::Tuple(..));
             if kind != ConstKind::StaticMut && (k == MUTREF || k == MPTR) && !none {
                 fail(
                     tk,
@@ -716,7 +716,7 @@ fn legit(g: &G, kind: ConstKind, ty: Ty, o: u32, tk: u32) {
                 );
             }
             if seen.insert((r.1, r.2, to)) {
-                if let (Tk::Slice(el), z) = (g.tys[(to & BASE) as usize], g.pw as usize) {
+                if let (Tk::Slice(el), z) = (g.tys[to.base()], g.pw as usize) {
                     if mods(to) == 0 && g.layout(el).size != 0 {
                         let mut n = [0; 8];
                         n[..z].copy_from_slice(&ob.bytes[off as usize + z..off as usize + 2 * z]);
@@ -732,11 +732,15 @@ fn legit(g: &G, kind: ConstKind, ty: Ty, o: u32, tk: u32) {
             }
             continue;
         }
-        if t < t::NPRIM || ob.relocs.is_empty() || g.is_union(t) {
+        if t.is_prim() || ob.relocs.is_empty() || g.is_union(t) {
             continue;
         }
-        if let Tk::Array(el, n) = g.tys[t as usize] {
-            for i in 0..if g.layout(el).size == 0 { n.min(1) } else { n } {
+        if let Tk::Array(el, n) = g.tys[t] {
+            for i in 0..if g.layout(el).size == 0 {
+                n.or_many().min(1)
+            } else {
+                n.known()
+            } {
                 todo.push((el, o, off + i * g.layout(el).size, false));
             }
             continue;
@@ -754,7 +758,7 @@ fn valid(g: &G, ty: Ty, o: u32, tk: u32) {
 /// The same for a scalar that is known without running anything.
 #[inline]
 fn valid_num(g: &G, ty: Ty, v: i64, tk: u32) {
-    if ty >= t::NPRIM || ty == t::BOOL || ty == t::CHAR {
+    if !ty.is_prim() || ty == t::BOOL || ty == t::CHAR {
         valid_in(
             g,
             ty,
@@ -869,7 +873,7 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
                 if !loose
                     && c.import.is_none()
                     && c.np == 0
-                    && c.ty != NONE
+                    && c.ty != Ty::NONE
                     && at as u128 + size > g.layout(c.ty).size as u128
                 {
                     bad("a dangling reference (going beyond the bounds of its allocation)");
@@ -878,7 +882,7 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
                     && size != 0
                     && c.import.is_none()
                     && c.kind != ConstKind::StaticMut
-                    && c.ty != NONE
+                    && c.ty != Ty::NONE
                     && g.cells(to)
                     && !g.cells(c.ty)
                 {
@@ -930,7 +934,7 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
                 }
                 continue;
             }
-            _ if t < t::NPRIM => {
+            _ if t.is_prim() => {
                 let n = g.layout(t).size;
                 unset(n, "a number");
                 if ob
@@ -944,11 +948,11 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
             }
             _ => {}
         }
-        match g.tys[t as usize] {
+        match g.tys[t] {
             Tk::Array(el, n) => {
                 let z = g.layout(el).size;
-                if n != 0 && !numbers(g, el, ob) {
-                    for i in 0..if z == 0 { 1 } else { n } {
+                if !n.is_zero() && !numbers(g, el, ob) {
+                    for i in 0..if z == 0 { 1 } else { n.known() } {
                         todo.push((el, ob, off + i * z, loose, 0));
                     }
                 }
@@ -1003,7 +1007,7 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
                         }
                     }
                 }
-                let loose = loose || matches!(g.tys[t as usize], Tk::App(a, ..) if g.is_lang(a, La::MANUALLY));
+                let loose = loose || matches!(g.tys[t], Tk::App(a, ..) if g.is_lang(a, La::MANUALLY));
                 for (ft, mut at) in live(g, t, ob, off) {
                     // The place of an object depends on its alignment.
                     if n != 0 && mods(ft) == 0 && g.tail(ft) == DYN_TAIL {
@@ -1043,7 +1047,7 @@ fn numbers(g: &G, t: Ty, ob: &Obj) -> bool {
         && mods(t) == 0
         && match t {
             t::NEVER | t::BOOL | t::CHAR | t::STR => false,
-            _ => t < t::NPRIM || matches!(g.tys[t as usize], Tk::Array(e, _) if numbers(g, e, ob)),
+            _ => t.is_prim() || matches!(g.tys[t], Tk::Array(e, _) if numbers(g, e, ob)),
         }
 }
 /// Which variant is at `off`.
@@ -1085,13 +1089,13 @@ fn seek(g: &G, t: Ty, ob: &Obj, off: u32, r: &mut u8) {
     if m & !*r == 0 {
         return;
     }
-    match g.tys[t as usize] {
+    match g.tys[t] {
         // What an element holds is decided by its bytes and addresses (a niche may be in one), so one like that before
         // it, without any, is not looked at.
         Tk::Array(el, n) => {
             let z = g.layout(el).size as usize;
             let at = |i: usize| off as usize + i * z;
-            for i in 0..(if z == 0 { n.min(1) } else { n }) as usize {
+            for i in 0..(if z == 0 { n.or_many().min(1) } else { n.known() }) as usize {
                 if i == 0
                     || ob.bytes[at(i)..at(i + 1)] != ob.bytes[at(i - 1)..at(i)]
                     || ob
@@ -1189,7 +1193,7 @@ pub fn type_of(g: &G, c: ConstId) -> Ty {
             state(g, c).set(ValueIs::Unknown);
             done(fx);
         }
-        if kc.ty == NONE {
+        if kc.ty == Ty::NONE {
             cycle(g, c);
         }
     }
@@ -1215,7 +1219,7 @@ pub struct Around<'a> {
 }
 impl Around<'_> {
     fn of_type(self_ty: Ty) -> Self {
-        Around { self_ty, own: None, owna: NONE, params: &[], bounds: &[] }
+        Around { self_ty, own: None, owna: Ty::NONE, params: &[], bounds: &[] }
     }
 }
 /// Evaluates the expression at `p`, of scalar type `ty`, in the scope of an item. Returns the position after it, too.
@@ -1276,10 +1280,8 @@ pub fn anon_tree(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool) 
 }
 /// The value of an `i128` or `u128` that is a constant argument.
 pub fn wide_of(g: &G, v: Ty) -> u128 {
-    let Tk::Val(_, a, b) = g.tys[v as usize] else {
-        unreachable!()
-    };
-    g.num(a) as u64 as u128 | (g.num(b) as u64 as u128) << 64
+    let Tk::Val(_, a, b) = g.tys[v] else { unreachable!() };
+    g.num(Ty::of_bits(a)) as u64 as u128 | (g.num(Ty::of_bits(b)) as u64 as u128) << 64
 }
 /// The value of type `ty` at `off` as a constant argument.
 fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
@@ -1291,15 +1293,15 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
         x[..n].copy_from_slice(&ob.bytes[off as usize..off as usize + n]);
         i64::from_le_bytes(x)
     };
-    let list = |l: Vec<Ty>| g.intern(Tk::Val(ty, g.intern_tuple(&l), 0));
+    let list = |l: Vec<Ty>| g.intern(Tk::Val(ty, g.intern_tuple(&l).bits(), 0));
     if mods(ty) != 0 {
         let to = g.deref(ty).1;
         let el = if to == t::STR {
             t::U8
-        } else if let (0, Tk::Slice(e)) = (mods(to), g.tys[(to & BASE) as usize]) {
+        } else if let (0, Tk::Slice(e)) = (mods(to), g.tys[to.base()]) {
             e
         } else {
-            NONE
+            Ty::NONE
         };
         let none = Obj {
             bytes: vec![],
@@ -1315,7 +1317,7 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
             Some(&(_, x, at)) => (g.ob(x as usize), at),
             None => (&none, 0),
         };
-        if el == NONE {
+        if el == Ty::NONE {
             return list(vec![tree(g, to, o, at, tk, deep + 1)]);
         }
         let z = g.layout(el).size;
@@ -1332,9 +1334,9 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
     if (t::BOOL..t::STR).contains(&ty) || kd != 0 && mods(ty) == 0 && g.is_cenum(ty) {
         return g.val(ty, wrap(word(off, 1 << (kd & 3)), kd));
     }
-    if let Tk::Array(e, n) = g.tys[ty as usize] {
+    if let Tk::Array(e, n) = g.tys[ty] {
         let z = g.layout(e).size;
-        return list((0..n).map(|i| tree(g, e, ob, off + i * z, tk, deep + 1)).collect());
+        return list((0..n.or_many()).map(|i| tree(g, e, ob, off + i * z, tk, deep + 1)).collect());
     }
     let a = g.adt(ty).filter(|a| a.is_enum());
     let is = a.map_or(NONE, |a| {
@@ -1360,7 +1362,7 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
 #[cold]
 pub fn disc(g: &G, v: usize) -> i64 {
     if g.variants[v].state == DiscIs::KnownWide {
-        return mixed(wide_of(g, g.variants[v].disc as Ty) as i128);
+        return mixed(wide_of(g, Ty::of_bits(g.variants[v].disc as u32)) as i128);
     }
     let a = g.adts[g.variants[v].adt];
     let cycle = |v: usize| {
@@ -1373,18 +1375,14 @@ pub fn disc(g: &G, v: usize) -> i64 {
             ),
         )
     };
-    let ty = if a.repr >> crate::attr::INT != 0 {
-        a.repr >> crate::attr::INT
-    } else {
-        t::ISIZE
-    };
+    let ty = a.int_type().unwrap_or(t::ISIZE);
     // The last one at or before `v` that is known or written.
     let mut i = v;
     let wide = wide::is_wide(ty);
     let give = |v: usize, d: i128| {
         let x = g.variants.at(v);
         (x.disc, x.state) = if wide {
-            (g.val128(ty, d as u128) as i64, DiscIs::KnownWide)
+            (g.val128(ty, d as u128).bits() as i64, DiscIs::KnownWide)
         } else {
             (d as i64, DiscIs::Known)
         };
@@ -1544,10 +1542,10 @@ fn read_fields(g: &G, adt: AdtId) {
             // What a struct of another type ends in is known with its fields.
             let last = !a.is_enum() && a.repr & crate::attr::UNION == 0 && (fx.p >= end || fx.p + 1 >= end);
             if let (true, 0, Tk::App(d, ..) | Tk::Struct(d)) = (
-                ty >= t::NPRIM && ty & LOCAL == 0,
+                !ty.is_prim() && !ty.is_local(),
                 mods(ty),
-                if mods(ty) == 0 && ty & LOCAL == 0 {
-                    g.tys[ty as usize]
+                if mods(ty) == 0 && !ty.is_local() {
+                    g.tys[ty]
                 } else {
                     Tk::Prim
                 },
@@ -1559,14 +1557,14 @@ fn read_fields(g: &G, adt: AdtId) {
             if !last && fx.lacking(ty) {
                 fx.no_size(ty, p);
             }
-            let e = if !last && ty >= t::NPRIM && mods(ty) == 0 && ty & LOCAL == 0 && g.tail(ty) == OPEN_TAIL {
+            let e = if !last && !ty.is_prim() && mods(ty) == 0 && !ty.is_local() && g.tail(ty) == OPEN_TAIL {
                 g.tail_type(ty)
             } else {
                 ty
             };
-            if e.wrapping_sub(t::PARAM0) < t::NPARAM
+            if e.is_param()
                 && !last
-                && fx.relaxed(adt, e - t::PARAM0)
+                && fx.relaxed(adt, e.param_number())
                 && !g.asks_size(e, g.bounds.slice(a.b0 as usize, a.nb as usize))
             {
                 fx.no_size(ty, p);
@@ -1707,10 +1705,10 @@ pub fn scalars(g: &G, a: &Adt) -> Vec<bool> {
 /// What a struct ends in whose last field has type `t`: see `Adt::tail`.
 fn tail(g: &G, a: &Adt, adt: AdtId, mut t: Ty, fx: &Fx) -> Ty {
     loop {
-        if mods(t) != 0 || t < t::STR || t & LOCAL != 0 {
+        if mods(t) != 0 || t < t::STR || t.is_local() {
             return t::UNIT;
         }
-        match g.tys[t as usize] {
+        match g.tys[t] {
             _ if t == t::STR => return t,
             Tk::Slice(_) | Tk::Dyn(..) => return t,
             Tk::Struct(d) if g.adts[d].repr & crate::attr::FOREIGN != 0 => return t,
@@ -1815,7 +1813,7 @@ thread_local! { static DUE: std::cell::Cell<bool> = const { std::cell::Cell::new
 /// The value of const `c` for concrete arguments, as an index in `kinsts`. Any thread may ask, and evaluates it without
 /// waiting for others that do the same: the first value is taken.
 pub fn inst(g: &G, c: ConstId, args: Ty) -> u32 {
-    let h = crate::util::mix((c.bits() as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15);
+    let h = crate::util::mix((c.bits() as u64) << 32 | args.bits() as u64, 0x9E37_79B9_7F4A_7C15);
     let eq = |i: u32| {
         let x = &g.kinsts[i as usize];
         (x.c, x.args) == (c, args)
@@ -1849,7 +1847,7 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
     ACTIVE.with(|a| a.borrow_mut().push((c, args)));
     let _pop = Pop;
     let mut r = KInst { c, args, scalar: false, over: false, holds: 0, val: 0, obj: 0 };
-    if let (true, Tk::Val(ty, _, _)) = (c == CPAR, g.tys[args as usize]) {
+    if let (true, Tk::Val(ty, _, _)) = (c == CPAR, g.tys[args]) {
         if !(t::BOOL..t::STR).contains(&ty) && !(mods(ty) == 0 && g.is_cenum(ty) && g.layout(ty).kind != 0) {
             return outer(g, || {
                 if let Some(i) = g.kmap.find(h, eq) {
@@ -1867,12 +1865,12 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
         }
     }
     if c >= CPAR_HI {
-        let half = match g.tys[args as usize] {
+        let half = match g.tys[args] {
             Tk::Val(_, lo, _) if c == CPAR_LO => lo,
             Tk::Val(_, _, hi) if c == CPAR_HI => hi,
-            _ => args,
+            _ => args.bits(),
         };
-        (r.scalar, r.val) = (true, g.num(half));
+        (r.scalar, r.val) = (true, g.num(Ty::of_bits(half)));
         return add(r);
     }
     let (c2, a2) = g.resolve_const(c, args);
@@ -1890,9 +1888,7 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
         if state(g, c).get() != ValueIs::Known {
             cycle(g, c);
         }
-        let Tk::Tuple(s, n) = g.tys[args as usize] else {
-            unreachable!()
-        };
+        let Tk::Tuple(s, n) = g.tys[args] else { unreachable!() };
         let mut own = Own::default();
         let l = g.tylist.slice(s as usize, n as usize);
         let Some(body) = g.kbodies.read(c) else {
@@ -1957,10 +1953,10 @@ pub fn for_all(g: &G, c: ConstId, args: Ty) -> Option<u32> {
     }
     let mut own = Own::default();
     let b = g.kbodies.read(c)?.instance(g, args, &mut own);
-    let on = |t: Ty| t != NONE && t & LOCAL != 0;
+    let on = |t: Ty| t != Ty::NONE && t.is_local();
     (!b.insts
         .iter()
-        .any(|i| on(i.ty) || matches!(i.op, op::SIZEOF | op::ACONST) && on(i.b))
+        .any(|i| on(i.ty) || matches!(i.op, op::SIZEOF | op::ACONST) && on(Ty::of_bits(i.b)))
         && depends(g, &b).is_some())
     .then(|| inst(g, c, args))
 }
@@ -1968,10 +1964,10 @@ pub fn for_all(g: &G, c: ConstId, args: Ty) -> Option<u32> {
 /// and the like of types, other constants. The library has a `Layout` for each type: it is evaluated once for each size
 /// and alignment.
 fn depends(g: &G, b: &Ir) -> Option<Vec<i64>> {
-    let on = |t: Ty| t != NONE && t & LOCAL != 0;
+    let on = |t: Ty| t != Ty::NONE && t.is_local();
     if on(b.ret)
         || b.locals.iter().any(|l| on(l.ty))
-        || b.gcalls.iter().any(|c| on(c.1))
+        || b.gcalls.iter().any(|c| on(Ty::of_bits(c.1)))
         || b.paths.iter().any(|p| on(p.ty))
         || b.nodes.iter().any(|n| on(n.ty))
     {
@@ -1982,8 +1978,8 @@ fn depends(g: &G, b: &Ir) -> Option<Vec<i64>> {
         match i.op {
             // What is perhaps never reached is not asked for.
             op::SIZEOF if on(i.ty) && !jumps => r.push(g.about(i.a, res(g, b.ltres, i.ty))),
-            op::ACONST if on(i.b) && !on(i.ty) && !jumps => {
-                let k = &g.kinsts[inst(g, ConstId::at(i.a), res(g, b.ltres, i.b)) as usize];
+            op::ACONST if on(Ty::of_bits(i.b)) && !on(i.ty) && !jumps => {
+                let k = &g.kinsts[inst(g, ConstId::at(i.a), res(g, b.ltres, Ty::of_bits(i.b))) as usize];
                 if !k.scalar {
                     return None;
                 }
@@ -1992,14 +1988,14 @@ fn depends(g: &G, b: &Ir) -> Option<Vec<i64>> {
             op::CALLG => {
                 let x = i.b as usize;
                 let n = (b.extra[x] & NARGS) as usize;
-                if on(i.ty) || b.extra[x + 2 + n..x + 2 + 2 * n].iter().any(|t| on(*t)) {
+                if on(i.ty) || b.extra[x + 2 + n..x + 2 + 2 * n].iter().any(|t| on(Ty::of_bits(*t))) {
                     return None;
                 }
             }
             op::FILL => return None,
             op::BRF | op::BRT | op::JMP | op::RET => jumps = true,
             _ => {
-                if on(i.ty) || matches!(i.op, op::CAST | op::ACONST | op::ACADDR | op::FNADDR) && on(i.b) {
+                if on(i.ty) || matches!(i.op, op::CAST | op::ACONST | op::ACADDR | op::FNADDR) && on(Ty::of_bits(i.b)) {
                     return None;
                 }
             }
@@ -2180,7 +2176,7 @@ impl<'a> Code<'a> {
                 if i != 0 && b.locals[i - 1].flags & PAIR != 0 {
                     return (i as u32, g.pw, g.pw, false);
                 }
-                match if l.ty == NONE {
+                match if l.ty == Ty::NONE {
                     0
                 } else {
                     g.layout(res(g, b.ltres, l.ty)).kind
@@ -2360,7 +2356,7 @@ impl Vm<'_> {
     #[inline]
     fn value(&self, p: Cv, off: usize, ty: Ty, k: u8) -> Cv {
         let v = self.get(p, off, 1 << (k & 3), k & 4 != 0);
-        if v.is_pointer() && v.un != 0 && ty < t::NPRIM {
+        if v.is_pointer() && v.un != 0 && ty.is_prim() {
             self.unset(v);
         }
         v
@@ -2545,7 +2541,7 @@ impl Vm<'_> {
         let Some(i) = b.insts[pc + 1..].iter().find(|i| i.op == op::ELEM && i.b == of) else {
             return;
         };
-        let t = if i.ty & LOCAL != 0 {
+        let t = if i.ty.is_local() {
             res(self.g, b.ltres, i.ty)
         } else {
             i.ty
@@ -2684,9 +2680,7 @@ impl Vm<'_> {
             && fun.nparams == 1
             && fun.home.is_own()
             && (fun.self_ty == t::STR
-                || mods(fun.self_ty) == 0
-                    && fun.self_ty & LOCAL == 0
-                    && matches!(g.tys[fun.self_ty as usize], Tk::Slice(_)));
+                || mods(fun.self_ty) == 0 && !fun.self_ty.is_local() && matches!(g.tys[fun.self_ty], Tk::Slice(_)));
         let c = std::rc::Rc::new((code, own));
         self.codes.insert((f.into(), args), c.clone());
         c
@@ -2698,7 +2692,7 @@ impl Vm<'_> {
         let b = &c.ir;
         let base = self.mem.len();
         let rt = |t: Ty| {
-            if t != NONE && t & LOCAL != 0 {
+            if t != Ty::NONE && t.is_local() {
                 res(g, b.ltres, t)
             } else {
                 t
@@ -2953,12 +2947,12 @@ impl Vm<'_> {
                 }
                 op::WNEG => tmp[pc] = Cv::number(wrap(num!(i.a).v.wrapping_neg(), kd(ty))),
                 op::NOT => tmp[pc] = Cv::number(wrap(!num!(i.a).v, kd(ty))),
-                op::CAST if i.b == t::BOOL => tmp[pc] = Cv::number(cond!(i.a)),
+                op::CAST if i.b == t::BOOL.bits() => tmp[pc] = Cv::number(cond!(i.a)),
                 op::CAST => {
                     tmp[pc] = if num!(i.a).is_pointer() {
                         self.bad("pointers cannot be cast to integers during const eval")
                     } else {
-                        Cv::number(fcast(num!(i.a).v, kd(rt(i.b)), kd(ty)))
+                        Cv::number(fcast(num!(i.a).v, kd(rt(Ty::of_bits(i.b))), kd(ty)))
                     }
                 }
                 op::SET => {
@@ -3020,27 +3014,29 @@ impl Vm<'_> {
                     })
                 }
                 op::ACONST => {
-                    let v = inst(g, ConstId::at(i.a), rt(i.b));
+                    let v = inst(g, ConstId::at(i.a), rt(Ty::of_bits(i.b)));
                     tmp[pc] = Cv::number(g.kinsts[v as usize].val);
                 }
                 op::PICK => {
                     let k = b.insts[ri(i.a)];
-                    tmp[pc] = if g.kinsts[inst(g, ConstId::at(k.a), rt(k.b)) as usize].holds == 0 {
+                    tmp[pc] = if g.kinsts[inst(g, ConstId::at(k.a), rt(Ty::of_bits(k.b))) as usize].holds == 0 {
                         val!(i.a)
                     } else {
                         val!(i.b)
                     };
                 }
                 op::ACADDR => {
-                    let k = inst(g, ConstId::at(i.a), rt(i.b));
+                    let k = inst(g, ConstId::at(i.a), rt(Ty::of_bits(i.b)));
                     if g.kinsts[k as usize].over {
                         self.bad(OVER);
                     }
                     tmp[pc] = Cv::start_of(Within::object(obj(g, k)));
                 }
-                op::FNADDR if i.a != 0 => tmp[pc] = Cv::start_of(Within::object(g.data_of(i.a, rt(i.b), 0))),
+                op::FNADDR if i.a != 0 => {
+                    tmp[pc] = Cv::start_of(Within::object(g.data_of(i.a, rt(Ty::of_bits(i.b)), 0)))
+                }
                 op::FNADDR => {
-                    let o = g.for_data(|| g.fn_obj(g.code_of(rt(i.b), 0)));
+                    let o = g.for_data(|| g.fn_obj(g.code_of(rt(Ty::of_bits(i.b)), 0)));
                     tmp[pc] = Cv::start_of(Within::object(o));
                 }
                 op::ELEM => {
@@ -3059,7 +3055,7 @@ impl Vm<'_> {
                         src.v += x[3] as i64;
                         self.copy(d, src, ty, 1);
                     } else if l.kind != 0 && i.x == 0 {
-                        let n = g.flen(b.ltres, x[3], l.size);
+                        let n = g.flen(b.ltres, Len::of_bits(x[3]), l.size);
                         if src.v != 0 || src.is_pointer() || src.un != 0 {
                             for _ in 0..n {
                                 self.put(d, 0, l.size as usize, src);
@@ -3069,7 +3065,7 @@ impl Vm<'_> {
                             self.zero(d, n as usize * l.size as usize);
                         }
                     } else {
-                        self.copy(d, src, ty, g.flen(b.ltres, x[3], l.size));
+                        self.copy(d, src, ty, g.flen(b.ltres, Len::of_bits(x[3]), l.size));
                     }
                 }
                 op::CHKIDX => {
@@ -3167,13 +3163,13 @@ impl Vm<'_> {
                         if !g.needs_drop(t) {
                             continue;
                         }
-                        if crate::inside() && !matches!(g.tys[t as usize], Tk::Array(..)) {
+                        if crate::inside() && !matches!(g.tys[t], Tk::Array(..)) {
                             continue;
                         }
                         let bad =
                             || self.bad(format!("destructor of `{}` cannot be evaluated at compile-time", g.tyname(t)));
-                        if let Tk::Array(e, n) = g.tys[t as usize] {
-                            for k in (0..if n >> 31 != 0 { 0 } else { n }).rev() {
+                        if let Tk::Array(e, n) = g.tys[t] {
+                            for k in (0..n.number().unwrap_or(0)).rev() {
                                 let mut p = p;
                                 p.v += k as i64 * g.layout(e).size as i64;
                                 todo.push((e, p));
@@ -3188,7 +3184,7 @@ impl Vm<'_> {
                             }
                             let f = FnId::of(g.iitems[im.items as usize].def());
                             let l = if g.fns[f].np == 0 {
-                                NONE
+                                Ty::NONE
                             } else {
                                 let Some(s) = g.select(DROP, t, 0) else {
                                     fail(a.tok, "`Drop` is not implemented for all types of this kind")
@@ -3297,15 +3293,15 @@ impl Vm<'_> {
                     let x = i.b as usize;
                     let n = (b.extra[x] & NARGS) as usize;
                     let (f, targs) = if i.a & GENF == 0 {
-                        (FnId::at(i.a).into(), NONE)
+                        (FnId::at(i.a).into(), Ty::NONE)
                     } else {
                         let (f, s, n) = b.gcalls[(i.a & !GENF) as usize + (b.extra[x] & CHOICE != 0) as usize];
                         (
                             f,
                             if b.extra[x] & CHOICE != 0 && f.as_fn().is_some_and(|f| g.fns[f].np == 0) {
-                                NONE
+                                Ty::NONE
                             } else if n == TUPLE {
-                                rt(s)
+                                rt(Ty::of_bits(s))
                             } else {
                                 let l: Vec<Ty> = b.gargs[s as usize..(s + n) as usize].iter().map(|t| rt(*t)).collect();
                                 g.intern_tuple(&l)
@@ -3335,12 +3331,12 @@ impl Vm<'_> {
                             }
                             own = self.get(own, 0, g.pw as usize, false);
                         }
-                        match g.tys[t as usize] {
+                        match g.tys[t] {
                             Tk::Closure(c, a) if mods(t) == 0 => {
                                 (f, targs, skip) = (CallableBits::closure(c), a, 1);
                             }
                             Tk::FnDef(h, a) if mods(t) == 0 => {
-                                (f, targs, skip) = (h.into(), if g.fns[h].np == 0 { NONE } else { a }, 1);
+                                (f, targs, skip) = (h.into(), if g.fns[h].np == 0 { Ty::NONE } else { a }, 1);
                                 if g.fns[h].of_trait().is_some() {
                                     (f, targs) = g.resolved(h, a);
                                 }
@@ -3379,7 +3375,7 @@ impl Vm<'_> {
                             continue;
                         }
                         // The address of a value whose class this body does not know.
-                        let t = rt(t);
+                        let t = rt(Ty::of_bits(t));
                         if mods(t) != 0 && g.is_fat(t) {
                             for o in [0, g.pw] {
                                 l.push(self.get(a, o as usize, g.pw as usize, false));
@@ -3397,7 +3393,11 @@ impl Vm<'_> {
                         let (p, _, n, _) = crate::cabi::callee(g, b, i.a);
                         self.variadic(&mut l, &p, n as usize);
                         let f = f.expect_fn();
-                        targs = if g.fns[f].np == 0 { NONE } else { g.own_args(f, targs) };
+                        targs = if g.fns[f].np == 0 {
+                            Ty::NONE
+                        } else {
+                            g.own_args(f, targs)
+                        };
                     }
                     let to = b.extra[x + 1];
                     let to = if to != NOREF { val!(to) } else { Cv::default() };

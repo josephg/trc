@@ -1560,7 +1560,7 @@ fn builtin(g: &G) {
     g.traits.push(own);
     g.traits.push(Trait { name: lex::s::CLONE, nf: 1, ns: 0, nb: 0, ..own });
     // `trait FnOnce<A> { type Output; } trait FnMut<A>: FnOnce<A> {} trait Fn<A>: FnMut<A> {}`
-    let fa = g.intern_tuple(&[t::PARAM0, t::PARAM0 + 1]);
+    let fa = g.intern_tuple(&[t::PARAM0, Ty::param(1)]);
     g.traits.push(Trait { name: lex::s::FNONCE, np: 2, nt: 1, ns: 0, nb: 0, ..own });
     for (name, up) in [(lex::s::FNMUT, FNONCE), (lex::s::TFN, FNMUT)] {
         g.traits
@@ -1589,7 +1589,7 @@ fn builtin(g: &G) {
             alias: Maybe::NONE,
         })
         .def();
-    g.names.set(TROWN | FNONCE.bits(), lex::s::OUTPUT, 0, x);
+    g.names.set(Owner::of_trait(FNONCE), lex::s::OUTPUT, 0, x);
     let x = g
         .fns
         .push(Func {
@@ -1598,7 +1598,7 @@ fn builtin(g: &G) {
             self_ty: t::PARAM0,
             sig: 0,
             code: FnCodeBits::NONE,
-            params: g.tylist.push(t::PARAM0 | REF << 24),
+            params: g.tylist.push(t::PARAM0.with_pointer(REF)),
             nparams: 1,
             ret: t::PARAM0,
             igt: 0,
@@ -1632,7 +1632,7 @@ fn builtin(g: &G) {
             vis: 0,
         })
         .def();
-    g.names.set(TROWN | CLONE.bits(), lex::s::FCLONE, 1, x);
+    g.names.set(Owner::of_trait(CLONE), lex::s::FCLONE, 1, x);
     for _ in FCALL.bits()..FDROP.bits() {
         g.fns.push(Func {
             name: 0,
@@ -1646,11 +1646,11 @@ fn builtin(g: &G) {
     g.fns.push(Func {
         name: lex::s::FDROP,
         home: Home::Trait(DROP).into(),
-        params: g.tylist.push(t::PARAM0 | MUTREF << 24),
+        params: g.tylist.push(t::PARAM0.with_pointer(MUTREF)),
         ret: t::UNIT,
         ..g.fns[FCLONE]
     });
-    g.names.set(TROWN | DROP.bits(), lex::s::FDROP, 1, FDROP.def());
+    g.names.set(Owner::of_trait(DROP), lex::s::FDROP, 1, FDROP.def());
     for _ in FMOVED.bits()..NBF.bits() {
         g.fns.push(Func { name: 0, home: HomeBits::OWN, nparams: 0, ..g.fns[FCLONE] });
     }

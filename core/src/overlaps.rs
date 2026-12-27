@@ -84,9 +84,7 @@ pub fn overlaps(g: &'static G, fx: &mut Fx) {
                 return;
             }
             if a.neg {
-                if let (0, Tk::Struct(d) | Tk::Enum(d) | Tk::App(d, ..)) =
-                    (mods(a.args), g.tys[(a.args & BASE) as usize])
-                {
+                if let (0, Tk::Struct(d) | Tk::Enum(d) | Tk::App(d, ..)) = (mods(a.args), g.tys[a.args.base()]) {
                     same_bounds(g, fx, &g.adts[d], &a);
                 }
             }
@@ -117,7 +115,7 @@ pub fn overlaps(g: &'static G, fx: &mut Fx) {
                 one(c);
             }
             // An associated type may be any type.
-            if g.is_proj(head(&a)) && !a.neg {
+            if g.is_proj(Ty::at(head(&a))) && !a.neg {
                 for j in g.impls_of(a.tr).into_iter() {
                     if j != i && !g.timpls[j].neg {
                         one(j);
@@ -193,7 +191,7 @@ fn negative(g: &'static G, fx: &mut Fx, i: TImplId) {
 /// What is said of impls `a` and `b` for the same type, with `_` for what both leave open.
 #[cold]
 pub fn conflict_text(g: &G, a: &TImpl, b: &TImpl) -> String {
-    let open = |ty: Ty| mods(ty) == 0 && matches!(g.tys[ty as usize], Tk::Param(_));
+    let open = |ty: Ty| mods(ty) == 0 && matches!(g.tys[ty], Tk::Param(_));
     let types: Vec<Ty> = g
         .trargs(a.tr, &a.args)
         .iter()
@@ -345,7 +343,7 @@ pub fn cands(g: &'static G, fx: &mut Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, 
     let mut twins = vec![];
     let mut bad = vec![];
     for &(owner, n, x) in clash {
-        let old = g.names.get(TYOWN | owner, n).val;
+        let old = g.names.get(Owner::of_type(owner), n).val;
         // A variant hides all others of its name.
         if dk(old) == d::VARIANT {
             continue;
@@ -354,7 +352,7 @@ pub fn cands(g: &'static G, fx: &mut Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, 
             di(old) as u32
         } else {
             let c = g.cands.push(Cand { def: old, next: 0 });
-            g.names.set(TYOWN | owner, n, 1, mkdef(d::CANDS, c));
+            g.names.set(Owner::of_type(owner), n, 1, mkdef(d::CANDS, c));
             c
         };
         let of = |x: Def| match dk(x) {

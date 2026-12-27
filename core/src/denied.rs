@@ -80,7 +80,7 @@ impl Fx<'_> {
             return;
         }
         let from = open(g, end);
-        let ty = if fun.np == 0 { NONE } else { self.ltl[gv as usize] };
+        let ty = if fun.np == 0 { Ty::NONE } else { self.ltl[gv as usize] };
         // The number of pointers that may not be null.
         let ptrs = match g.name(fun.name) {
             "drop" | "drop_in_place" => {
@@ -164,7 +164,7 @@ impl Fx<'_> {
     fn of_array(&self, fun: &Func, base: usize) -> bool {
         let p = self.g.tylist[fun.params as usize];
         mods(p) != 0
-            && matches!(self.g.tys[(p & BASE) as usize], Tk::Slice(_))
+            && matches!(self.g.tys[p.base()], Tk::Slice(_))
             && self
                 .args
                 .get(base + 1)
@@ -346,7 +346,7 @@ impl Fx<'_> {
                 }
             }
             ZERO => {
-                if self.conc(ty) && matches!(g.tys[(ty & BASE) as usize], Tk::Val(t::USIZE, 0, 0)) {
+                if self.conc(ty) && matches!(g.tys[ty.base()], Tk::Val(t::USIZE, 0, 0)) {
                     says(l::unconditional_panic, "this operation will panic at runtime")
                 }
             }
@@ -394,7 +394,7 @@ impl Fx<'_> {
                 }
             }
             _ => {
-                if ty & LOCAL != 0 {
+                if ty.is_local() {
                     fail(q, "type annotations needed");
                 }
                 if g.lint.wants(l::let_underscore_drop) && self.nd(ty) {

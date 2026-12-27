@@ -44,16 +44,16 @@ impl Fx<'_> {
             // A parameter of the impl is one of the type that it is of.
             let of_type = g
                 .adt(fun.self_ty)
-                .filter(|_| fun.home.is_own() && fun.self_ty != NONE)
+                .filter(|_| fun.home.is_own() && fun.self_ty != Ty::NONE)
                 .and_then(|a| {
-                    let Tk::App(adt, from, n) = g.tys[fun.self_ty as usize] else {
+                    let Tk::App(adt, from, n) = g.tys[fun.self_ty] else {
                         return None;
                     };
                     let at = g
                         .tylist
                         .slice(from as usize, n as usize)
                         .iter()
-                        .position(|t| *t == t::PARAM0 + i)?;
+                        .position(|t| *t == Ty::param(i))?;
                     let _ = a;
                     Some((adt.def(), at as u32))
                 });
@@ -72,12 +72,12 @@ impl Fx<'_> {
 
     fn is_unsolved(&self, ty: Ty) -> bool {
         let ty = self.sh(ty);
-        ty & LOCAL != 0 && self.is_var(ty) && matches!(self.lk(ty), Lt::Var)
+        ty.is_local() && self.is_var(ty) && matches!(self.lk(ty), Lt::Var)
     }
     /// The first variable in `ty` that nothing has told.
     fn unsolved_in(&self, ty: Ty) -> Option<Ty> {
         let ty = self.sh(ty);
-        if ty & LOCAL == 0 {
+        if !ty.is_local() {
             return None;
         }
         if mods(ty) != 0 {
@@ -583,7 +583,7 @@ impl Fx<'_> {
     fn bound_of(&self, x: &Origin) -> Option<TraitId> {
         let g = self.g;
         let f = (dk(x.owner) == d::FN).then(|| &g.fns[FnId::of(x.owner)])?;
-        let is_of_param = |b: &&Bound| b.tr.is_trait() && b.args == t::PARAM0 + x.param;
+        let is_of_param = |b: &&Bound| b.tr.is_trait() && b.args == Ty::param(x.param);
         let is_told = |b: &&Bound| self.tells_types(b.tr.expect_trait());
         g.bounds
             .slice(f.b0 as usize, f.nb as usize)
@@ -594,7 +594,7 @@ impl Fx<'_> {
     }
     fn each_unsolved(&self, ty: Ty, f: &mut dyn FnMut(Ty)) {
         let ty = self.sh(ty);
-        if ty & LOCAL == 0 {
+        if !ty.is_local() {
             return;
         }
         if mods(ty) != 0 {
@@ -632,7 +632,7 @@ impl Fx<'_> {
             let f = &g.fns[FnId::of(owner)];
             let kind = if is_method {
                 "method"
-            } else if !f.home.is_own() || f.self_ty != NONE && f.self_ty != 0 {
+            } else if !f.home.is_own() || f.self_ty != Ty::NONE && f.self_ty != t::UNIT {
                 "associated function"
             } else {
                 "function"

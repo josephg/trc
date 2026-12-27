@@ -69,7 +69,7 @@ impl Fx<'_> {
         let r = self.tuple(&[a, own]);
         if self.inbody {
             self.own_where(it, r, tk);
-        } else if x.nw != 0 && r & LOCAL == 0 && !g.hasp(r) && g.own(tk) && !self.binds_life(at) {
+        } else if x.nw != 0 && !r.is_local() && !g.hasp(r) && g.own(tk) && !self.binds_life(at) {
             g.gats.lock().unwrap().push((it, r, tk));
         }
         r
@@ -78,7 +78,7 @@ impl Fx<'_> {
     fn own_sized(&mut self, x: &AType, l: &[Ty], tk: u32, at: u32) {
         let bad = |t: &Ty| {
             let t = self.sh(*t);
-            t & LOCAL == 0 && self.g.no_size(t) || self.inbody && self.may_open(t) && !self.env_asks_size(t)
+            !t.is_local() && self.g.no_size(t) || self.inbody && self.may_open(t) && !self.env_asks_size(t)
         };
         if let Some(i) = l.iter().position(bad) {
             if self.own_open(x) >> i & 1 == 0 && !self.binds_life(at) {
@@ -126,7 +126,7 @@ impl Fx<'_> {
     fn open_own(&self, gt: u32, l: &[Bound], n: u32) -> u64 {
         let mut r = self.open_params(&mut vec![], gt, self.g.find_where(self.g.skip_angles(gt & !GC)));
         for i in 0..64 {
-            if r >> i & 1 != 0 && self.g.asks_size(t::PARAM0 + n + i, l) {
+            if r >> i & 1 != 0 && self.g.asks_size(Ty::param(n + i), l) {
                 r &= !(1 << i);
             }
         }
@@ -155,14 +155,14 @@ impl Fx<'_> {
     /// them any more. What is behind a `for<..>` is not looked at.
     pub fn wf_own(&mut self, t: Ty, tk: u32) {
         let g = self.g;
-        if t == NONE || t & LOCAL != 0 || !g.hasj(t) {
+        if t == Ty::NONE || t.is_local() || !g.hasj(t) {
             return;
         }
         let mut t = t;
         while mods(t) != 0 {
             t = g.deref(t).1;
         }
-        match g.tys[t as usize] {
+        match g.tys[t] {
             Tk::App(_, s, n) | Tk::Tuple(s, n) => {
                 for i in s..s + n {
                     self.wf_own(g.tylist[i as usize], tk);
@@ -388,7 +388,7 @@ impl Fx<'_> {
         let args = if m == n {
             args
         } else {
-            let l: Vec<Ty> = (n..m).map(|i| t::PARAM0 + i).collect();
+            let l: Vec<Ty> = (n..m).map(|i| Ty::param(i)).collect();
             let own = g.intern_tuple(&l);
             g.intern_tuple(&[args, own])
         };
@@ -424,7 +424,7 @@ impl Fx<'_> {
         self.g.gate(self.p, "associated_type_defaults");
         self.p += 1;
         let t = self.ty_unsized();
-        self.g.atys.at(a).hid = t + 1;
+        self.g.atys.at(a).hid = Maybe::from(Some(t)).bits();
     }
     /// With the cursor behind the name of an associated type in impl `im`: reads its parameters and goes to the type.
     /// The bounds are kept for `check_impl`.
@@ -490,7 +490,7 @@ impl Fx<'_> {
         self.p = p;
         for i in 0..64 {
             if self.szd >> i & 1 != 0 {
-                l.push(Bound { tr: g.lang_tr(La::TSIZED).into(), args: t::PARAM0 + i });
+                l.push(Bound { tr: g.lang_tr(La::TSIZED).into(), args: Ty::param(i) });
             }
         }
         let open = if gt == 0 {
@@ -509,7 +509,7 @@ impl Fx<'_> {
         let g = self.g;
         let x = g.atys[it];
         let mut l = g.trargs(im.tr, &im.args).to_vec();
-        l.extend((0..x.np).map(|i| t::PARAM0 + im.np + i));
+        l.extend((0..x.np).map(|i| Ty::param(im.np + i)));
         let w: Vec<Bound> = g
             .bounds
             .slice(x.w0 as usize, x.nw as usize)
@@ -542,7 +542,7 @@ impl Fx<'_> {
                     .fold(0, |r, w| r | w.3),
             );
             for i in 0..x.np.min(64) {
-                let t = t::PARAM0 + im.np + i;
+                let t = Ty::param(im.np + i);
                 match (theirs >> i & 1, mine >> i & 1) {
                     (0, 1) => self.no_size(t, im.tok),
                     (1, 0) => fail(
@@ -564,8 +564,8 @@ impl Fx<'_> {
         };
         let me = tail(l[0]);
         let open = |t: Ty| {
-            t.wrapping_sub(t::PARAM0) < 64
-                && im.rlx >> (t - t::PARAM0) & 1 != 0
+            t.param_number() < 64
+                && im.rlx >> t.param_number() & 1 != 0
                 && !g.asks_size(t, g.bounds.slice(im.b0 as usize, im.nb as usize))
         };
         if x.sized && (g.no_size(me) || open(me) && !g.asks_size(me, &own) && !g.asks_size(l[0], &own)) {

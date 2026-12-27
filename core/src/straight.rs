@@ -138,8 +138,8 @@ impl Maker<'_, '_> {
                 true
             }
             K::Ends => {
-                let t = self.full(e.ty);
-                self.w.ways.dead |= t != NONE && self.fx.valueless(t);
+                let t = self.full(Ty::of_bits(e.ty));
+                self.w.ways.dead |= t != Ty::NONE && self.fx.valueless(t);
                 true
             }
             K::Stop => {

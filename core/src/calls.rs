@@ -235,7 +235,7 @@ impl G {
     /// Is `t`, or what it refers to, a fn or a pointer to one by the convention of C, which has the `Fn` traits all the
     /// same?
     pub fn is_c(&self, t: Ty) -> bool {
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::FnPtr(l, _) => self.ptr_sig(l).2 & 1 != 0,
             Tk::FnDef(f, _) => self.fns[f].cabi,
             _ => false,
@@ -253,7 +253,7 @@ impl G {
                 _ => None,
             };
         }
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::FnPtr(l, _) => {
                 let (p, r, m) = self.ptr_sig(l);
                 if m & 6 != 0 || self.no_size(r) {
@@ -293,7 +293,7 @@ impl G {
     /// Is that so because it can only be called once?
     pub fn eaten(&self, t: Ty) -> bool {
         mods(t) == 0
-            && match self.tys[t as usize] {
+            && match self.tys[t] {
                 Tk::Closure(c, _) => self.clos[c].kind == CloKind::FnOnce,
                 Tk::App(..) if self.is_box(t) => self.callable(t).is_none_or(|x| x.0 == CallBy::FnOnce),
                 Tk::App(..) | Tk::Struct(_) | Tk::Enum(_) => true,
@@ -303,7 +303,7 @@ impl G {
     /// Or because its future takes it along?
     pub fn lends(&self, t: Ty) -> bool {
         mods(t) == 0
-            && match self.tys[t as usize] {
+            && match self.tys[t] {
                 Tk::Closure(c, _) => self.clos[c].is_lending(),
                 Tk::App(..) => self.is_box(t) && self.lends(self.boxed(t)),
                 _ => false,
@@ -311,7 +311,7 @@ impl G {
     }
     /// The closure that future `t` may have to keep, and where: behind the address where it was when it was called.
     pub fn room(&self, t: Ty) -> Option<(Ty, u32)> {
-        let (c, Tk::Closure(_, a)) = (self.coro(t)?.0, self.tys[t as usize]) else {
+        let (c, Tk::Closure(_, a)) = (self.coro(t)?.0, self.tys[t]) else {
             unreachable!()
         };
         let t = self.intern(Tk::Closure(self.clos[c].lent.get()?, a));
@@ -341,7 +341,7 @@ impl G {
         if mods(t) != 0 {
             return None;
         }
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::Closure(c, a) if self.clos[c].kind.is_block() => Some((c, a)),
             _ => None,
         }

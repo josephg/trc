@@ -264,6 +264,7 @@ fn known(g: &G, q: u32, n: &str) {
     };
     if no == "unknown feature"
         && (g.feature("staged_api")
+            || named_on_top(g, "staged_api")
             || g.crates.last().is_some_and(|c| {
                 c.externs
                     .iter()
@@ -273,6 +274,20 @@ fn known(g: &G, q: u32, n: &str) {
         return;
     }
     fail(q, format!("{no} `{n}`"));
+}
+/// Is `name` anywhere in the attributes `#![..]` at the start of the crate? `feature` may come later than what needs
+/// it.
+#[cold]
+fn named_on_top(g: &G, name: &str) -> bool {
+    let mut q = g.mac.top.load(Relaxed);
+    while g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG {
+        let end = q + 3 + g.tok(q + 2).payload();
+        if (q + 3..end).any(|i| g.tok(i).kind() == k::IDENT && g.name(g.tok(i).payload()) == name) {
+            return true;
+        }
+        q = end;
+    }
+    false
 }
 /// Is the attribute at `p` one of those `#![..]` at the start of the crate?
 #[cold]
@@ -1965,24 +1980,24 @@ pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
                         "u128" => t::U128,
                         "i128" => t::I128,
                         "u8" => t::U8,
-                        "u16" => t::U8 + 1,
-                        "u32" => t::U8 + 2,
-                        "u64" => t::U8 + 3,
+                        "u16" => t::U16,
+                        "u32" => t::U32,
+                        "u64" => t::U64,
                         "usize" => t::USIZE,
                         "i8" => t::I8,
-                        "i16" => t::I8 + 1,
+                        "i16" => t::I16,
                         "i32" => t::I32,
-                        "i64" => t::I8 + 3,
+                        "i64" => t::I64,
                         "isize" => t::ISIZE,
                         _ => fail(at, "unrecognized representation hint"),
                     };
                     if !en {
                         fail(at, "attribute should be applied to an enum");
                     }
-                    if r >> INT != 0 && r >> INT != x {
+                    if r >> INT != 0 && r >> INT != x.bits() {
                         fail(at, "conflicting representation hints");
                     }
-                    r |= x << INT;
+                    r |= x.bits() << INT;
                 }
             }
             if q < end - 1 {
@@ -2044,7 +2059,7 @@ pub fn thin(g: &G, a: &Adt) {
                 },
             );
         }
-        if !matches!(g.tys[(g.fields[a.f0 as usize].ty & BASE) as usize], Tk::Array(..)) {
+        if !matches!(g.tys[g.fields[a.f0 as usize].ty.base()], Tk::Array(..)) {
             fail(a.tok, "SIMD vector's only field must be an array");
         }
         return;
@@ -2118,15 +2133,15 @@ impl G {
         {
             return false;
         }
-        match self.tys[t as usize] {
-            Tk::Array(e, n) => n == 0 && self.plain(e) || self.empty(e),
+        match self.tys[t] {
+            Tk::Array(e, n) => n.is_zero() && self.plain(e) || self.empty(e),
             Tk::Tuple(a, n) => (a..a + n).all(|i| self.empty(self.tylist[i as usize])),
             Tk::Struct(i) | Tk::Enum(i) | Tk::App(i, ..) => {
                 if self.is_lang(i, La::PHANTOM) {
                     return true;
                 }
                 let a = &self.adts[i];
-                let l = if let Tk::App(_, s, n) = self.tys[t as usize] {
+                let l = if let Tk::App(_, s, n) = self.tys[t] {
                     self.tylist.slice(s as usize, n as usize)
                 } else {
                     &[]
@@ -2146,12 +2161,12 @@ impl G {
         if mods(t) != 0 {
             return false;
         }
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::Array(e, _) => self.inside(e, what),
             Tk::Tuple(a, n) => (a..a + n).any(|i| self.inside(self.tylist[i as usize], what)),
             Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => {
                 let a = self.adt(t).unwrap();
-                let l = if let Tk::App(_, s, n) = self.tys[t as usize] {
+                let l = if let Tk::App(_, s, n) = self.tys[t] {
                     self.tylist.slice(s as usize, n as usize)
                 } else {
                     &[]
@@ -2912,7 +2927,7 @@ impl G {
             .map(|c| c.root);
         m.and_then(|m| self.syms.find("TokenStream").map(|n| self.lookup(m, n, 0)))
             .filter(|x| dk(*x) == d::TYPE)
-            .map_or(NONE, |x| di(x) as Ty)
+            .map_or(Ty::NONE, |x| x.ty())
     }
     /// The macros that this crate of macros has, in the order of the source.
     pub fn mac_fns(&self) -> Vec<MacFn> {

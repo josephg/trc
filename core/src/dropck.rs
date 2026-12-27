@@ -11,7 +11,7 @@ const ALL: u8 = 2;
 impl Fx<'_> {
     /// Per slot of type `t`: does its drop reach that? `None`: it reaches none of them.
     pub(super) fn drop_reaches(&mut self, t: Ty) -> Option<Rc<[bool]>> {
-        if t == NONE || mods(t) != 0 {
+        if t == Ty::NONE || mods(t) != 0 {
             return None;
         }
         if let Some(r) = self.tl.known.drops.get(&t) {
@@ -36,7 +36,7 @@ impl Fx<'_> {
     }
     /// Does the drop of a value of type `t` use all that a closure or an async block in it has captured?
     pub(super) fn drop_reaches_captured(&mut self, t: Ty) -> bool {
-        if t == NONE || mods(t) != 0 || !self.g.hasc(t) {
+        if t == Ty::NONE || mods(t) != 0 || !self.g.hasc(t) {
             return false;
         }
         if let Some(r) = self.tl.known.inner_drops.get(&t) {
@@ -53,7 +53,7 @@ impl Fx<'_> {
     /// The same of a closure or an async block itself. `whole`: it is not only dropped.
     fn uses_captured(&mut self, t: Ty, whole: bool) -> bool {
         let g = self.g;
-        let Tk::Closure(c, _) = g.tys[(t & BASE) as usize] else {
+        let Tk::Closure(c, _) = g.tys[t.base()] else {
             return false;
         };
         if whole {
@@ -63,7 +63,8 @@ impl Fx<'_> {
         let list = |from: u32, n: u32| (from..from + n).map(|i| g.tylist[i as usize]);
         let block = c.kind.is_block();
         // What a block has at some `.await` may be dropped with it, and that may refer to all.
-        if block && list(c.inner.0, c.inner.1).any(|t| t != NONE && (g.nd(t) != Answer::No || g.coro(t).is_some())) {
+        if block && list(c.inner.0, c.inner.1).any(|t| t != Ty::NONE && (g.nd(t) != Answer::No || g.coro(t).is_some()))
+        {
             return true;
         }
         let caps: Vec<Ty> = list(c.real, if block { c.st } else { c.ncaps })
@@ -209,11 +210,10 @@ pub(super) fn unknown_in(g: &G, t: Ty) -> bool {
 }
 /// The same, but for the structs `seen`.
 fn unknown_beside(g: &G, t: Ty, seen: &mut Vec<Ty>) -> bool {
-    if t == NONE || t & LOCAL != 0 {
+    if t == Ty::NONE || t.is_local() {
         return false;
     }
-    if mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(..))
-        || g.opened(t).parts.iter().any(|t| unknown_beside(g, *t, seen))
+    if mods(t) == 0 && matches!(g.tys[t], Tk::Proj(..)) || g.opened(t).parts.iter().any(|t| unknown_beside(g, *t, seen))
     {
         return true;
     }
@@ -221,7 +221,7 @@ fn unknown_beside(g: &G, t: Ty, seen: &mut Vec<Ty>) -> bool {
     if mods(t) != 0 || !g.hasp(t) || seen.contains(&t) || seen.len() > 200 {
         return false;
     }
-    let Tk::App(a, ..) = g.tys[t as usize] else {
+    let Tk::App(a, ..) = g.tys[t] else {
         return false;
     };
     if [La::MANUALLY, La::MAYBE_UNINIT].iter().any(|l| g.is_lang(a, *l)) {
@@ -232,7 +232,7 @@ fn unknown_beside(g: &G, t: Ty, seen: &mut Vec<Ty>) -> bool {
 }
 /// Has no value of the type anything to drop, whatever it is given for its parameters?
 fn drops_nothing(g: &G, t: Ty) -> bool {
-    t != NONE && t & LOCAL == 0 && !g.hasp(t) && g.nd(t) == Answer::No && !unknown_in(g, t)
+    t != Ty::NONE && !t.is_local() && !g.hasp(t) && g.nd(t) == Answer::No && !unknown_in(g, t)
 }
 /// Which of its own lifetimes can be in a value of the associated type `it`? With bounds `: 'x` on it those that are
 /// known to outlive each `'x`, so none with `'static`.
@@ -298,11 +298,11 @@ fn held_in(g: &G, it: ATyId) -> Vec<bool> {
 }
 /// The structs and enums in a type.
 fn adts_in(g: &G, t: Ty, f: &mut impl FnMut(AdtId)) {
-    if t == NONE || t & LOCAL != 0 {
+    if t == Ty::NONE || t.is_local() {
         return;
     }
     if mods(t) == 0 {
-        if let Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) = g.tys[t as usize] {
+        if let Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) = g.tys[t] {
             f(a);
         }
     }
@@ -326,7 +326,7 @@ fn reach(
         return out.extend((0..g.life_slots(t)).map(|_| 0));
     }
     let o = g.opened(t);
-    if mods(t) == 0 && matches!(g.tys[t as usize], Tk::Closure(..)) {
+    if mods(t) == 0 && matches!(g.tys[t], Tk::Closure(..)) {
         inner.push((t, how));
     }
     // The drop of one that is dropped goes as far as `by` says; all of what is used is used.
@@ -336,14 +336,14 @@ fn reach(
             out.push(how);
         }
         // The lifetimes of a `T::Item<'a>`: with `type Item<'a, 'b>: 'a` only those that outlive `'a`.
-        let held = match g.tys[(t & BASE) as usize] {
+        let held = match g.tys[t.base()] {
             Tk::Proj(it, _) if o.n != 0 => held_in(g, it),
             _ => vec![],
         };
         return out.extend((0..o.n as usize).map(|i| if held.get(i) == Some(&false) { 0 } else { through(ALL) }));
     }
     if mods(t) == 0 {
-        if let Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) = g.tys[t as usize] {
+        if let Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) = g.tys[t] {
             let v = of(a);
             let get = |l: Option<&Vec<u8>>, i: usize| through(l.and_then(|l| l.get(i)).copied().unwrap_or(0));
             for i in 0..o.n as usize {
@@ -355,10 +355,10 @@ fn reach(
             return;
         }
     }
-    let how = match g.tys[(t & BASE) as usize] {
+    let how = match g.tys[t.base()] {
         _ if mods(t) != 0 => through(0),
         Tk::Dyn(..) | Tk::Proj(..) => through(ALL),
-        Tk::FnPtr(..) | Tk::Ptr(_) | Tk::Array(_, 0) => through(0),
+        Tk::FnPtr(..) | Tk::Ptr(_) | Tk::Array(_, Len::ZERO) => through(0),
         _ => how,
     };
     out.extend((0..o.n).map(|_| how));
