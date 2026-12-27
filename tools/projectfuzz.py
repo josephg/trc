@@ -597,7 +597,8 @@ def edited(project, args, times=3):
     (project.top / "plan").write_text(project.plan(out))
     env = {**os.environ, "DERUST_WORLD": str(project.top / "plan"), "DERUST_STAY": "1", "RUSTC_BOOTSTRAP": "1"}
     after, changed = [], []
-    with subprocess.Popen([args.derust, "x.rs", THREADS], env=env, cwd=project.top, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as p:
+    told = project.top / "told"
+    with open(told, "w") as messages, subprocess.Popen([args.derust, "x.rs", THREADS], env=env, cwd=project.top, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=messages, text=True) as p:
         clock = threading.Timer(SECONDS, p.kill)
         clock.start()
         answer = p.stdout.readline()
@@ -611,7 +612,7 @@ def edited(project, args, times=3):
         p.stdin.close()
         p.wait()
         clock.cancel()
-    wrong = None if answer.startswith("built 0 ") else f"after the edits of {changed} it says {answer.strip()!r}"
+    wrong = None if answer.startswith("built 0 ") else f"after the edits of {changed} it says {answer.strip()!r}, exit {p.returncode}: {said(told.read_text(errors='replace'))}"
     for n, (files, made) in enumerate(after if not wrong else []):
         project.files = files
         project.write(project.top)
