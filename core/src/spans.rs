@@ -561,6 +561,13 @@ pub fn argument(g: &G, q: u32, tr: Option<Asks>) -> u32 {
     }
     let is_behind = matches!(g.tok(q).kind(), k::SEMI | k::COMMA | k::RC) && g.tok(q - 1).kind() == k::RP;
     let mut q = if is_behind { q - 1 } else { q };
+    // The last token of `&a`.
+    if matches!(g.tok(q + 1).kind(), k::COMMA | k::RP) && !matches!(g.tok(q).kind(), k::RP | k::RB | k::RC) {
+        let start = value_before(g, q + 1);
+        if g.tok(start) == k::AND && matches!(g.tok(start - 1).kind(), k::LP | k::COMMA) {
+            return start;
+        }
+    }
     // The parameters of a fn itself.
     if g.tok(q).kind() == k::LP && g.tok(generics_of(g, q) - 2) == kw(s::FN) {
         let result = g.behind_tree(q) + 1;
@@ -761,11 +768,11 @@ fn the_fn(g: &G, name: u32) -> Option<&Func> {
 /// The value of the field that says what the parameter with a bound of trait `tr` is, in the struct expression that has
 /// its name at `q` and its fields at `open`. Only if there are not several.
 fn field_value(g: &G, q: u32, open: u32, tr: Asks) -> Option<u32> {
-    let (adt, (from, n)) = fields_named(g, g.tok(q).payload())?;
+    let (adt, fields) = fields_named(g, g.tok(q).payload())?;
     let param = bounded_in(g, g.bounds.slice(adt.b0 as usize, adt.nb as usize), tr.into())?;
     let mut with = g
         .fields
-        .slice(from as usize, n as usize)
+        .slice(fields.start as usize, fields.len())
         .iter()
         .filter(|f| g.mentions(f.ty, &|p| p == param));
     let field = with.next().filter(|_| with.next().is_none())?.name;
@@ -780,8 +787,8 @@ pub fn value_behind_pointer(g: &G, q: u32) -> Option<u32> {
     if g.tok(q).kind() != k::IDENT || !matches!(g.tok(open).kind(), k::LP | k::LC) {
         return None;
     }
-    let (_, (from, n)) = fields_named(g, g.tok(q).payload())?;
-    let fields = g.fields.slice(from as usize, n as usize);
+    let (_, fields) = fields_named(g, g.tok(q).payload())?;
+    let fields = g.fields.slice(fields.start as usize, fields.len());
     let is_behind = |field: &Field| g.hasp(field.ty) && !field.ty.is_param();
     let index = fields.iter().position(is_behind)?;
     if g.tok(open).kind() == k::LC {
@@ -792,24 +799,24 @@ pub fn value_behind_pointer(g: &G, q: u32) -> Option<u32> {
 
 /// The only struct or enum of this program with a struct or variant `name`, and its fields: from which one on, and how
 /// many.
-fn fields_named(g: &G, name: u32) -> Option<(&Adt, (u32, u32))> {
-    let own = g.own_adts();
-    let fields_of = |a: &Adt| {
-        let variants = g.variants.slice(a.variants as usize, a.nvariants as usize);
-        let variant = variants.iter().find(|v| v.name == name);
-        let fields = if a.is_enum() {
-            variant.map(|v| (v.fields, v.nfields))
-        } else {
-            Some((a.fields, a.nfields))
-        };
-        fields.filter(|_| a.is_enum() || a.name == name)
-    };
-    let mut found = own.filter_map(|i| fields_of(&g.adts[i]).map(|fields| (&g.adts[i], fields)));
+pub fn fields_named(g: &G, name: u32) -> Option<(&Adt, std::ops::Range<u32>)> {
+    let own = g.own_adts().map(|i| &g.adts[i]);
+    let mut found = own.filter_map(|adt| fields_by_name(g, adt, name).map(|fields| (adt, fields)));
     found.next().filter(|_| found.next().is_none())
 }
 
+/// The fields of struct `adt`, if that has this name, or of its variant that has it.
+pub fn fields_by_name(g: &G, adt: &Adt, name: u32) -> Option<std::ops::Range<u32>> {
+    if !adt.is_enum() {
+        return (adt.name == name).then(|| adt.fields..adt.fields + adt.nfields);
+    }
+    let variants = g.variants.slice(adt.variants as usize, adt.nvariants as usize);
+    let variant = variants.iter().find(|variant| variant.name == name)?;
+    Some(variant.fields..variant.fields + variant.nfields)
+}
+
 /// What `field` is given in the braces at `open`.
-fn value_of_field(g: &G, open: u32, field: u32) -> Option<u32> {
+pub fn value_of_field(g: &G, open: u32, field: u32) -> Option<u32> {
     let close = open + g.tok(open).payload();
     let at = list(g, open + 1, close)
         .into_iter()
@@ -846,9 +853,9 @@ fn bounded_in(g: &G, bounds: &[Bound], tr: Option<Asks>) -> Option<u32> {
 
 /// Which field of the struct or variant `name` has the type parameter that asks for `tr`.
 fn field_with_bound(g: &G, name: u32, tr: Option<Asks>) -> Option<usize> {
-    let (adt, (from, count)) = fields_named(g, g.tok(name).payload())?;
+    let (adt, fields) = fields_named(g, g.tok(name).payload())?;
     let param = bounded_in(g, g.bounds.slice(adt.b0 as usize, adt.nb as usize), tr)?;
-    let fields = g.fields.slice(from as usize, count as usize);
+    let fields = g.fields.slice(fields.start as usize, fields.len());
     fields.iter().position(|field| g.mentions(field.ty, &|p| p == param))
 }
 

@@ -1,6 +1,7 @@
 //! The fused body pass: parse + name lookup + inference + type check + IR generation in one forward
 //! walk over the tokens. There is no AST; the few constructs whose evaluation order differs from
 //! source order rewind the token cursor instead.
+use crate::other_type::OtherType;
 use crate::{
     crowd::Named,
     glob::*,
@@ -506,6 +507,12 @@ impl PutsOff {
     }
 }
 
+/// The variable that is named at `tok`.
+struct NamedValue {
+    tok: u32,
+    ty: Ty,
+}
+
 pub struct Fx<'g> {
     /// See `both_ways`.
     one_way: Option<wide::Checks>,
@@ -757,6 +764,8 @@ pub struct Fx<'g> {
     // cast to an integer: (type, token, 1: or a float, 2 or 3: that is what it is cast to), checked at the end
     later: Vec<(Ty, u32, u8)>,
     trans: Vec<(Ty, Ty, u32)>, // transmute: (from, to, token), checked at the end
+    /// When a body is read again after an error: its variables from `let`, by their tokens.
+    named_values: Vec<NamedValue>,
     /// Fns named as values with a parameter of a `?Sized` type parameter: see `note_unsized_values`.
     unsized_values: Vec<(Ty, u32)>,
     simds: Vec<(u32, Vec<Ty>, u32)>, // `simd_*`: (name, type arguments, token), checked at the end
@@ -790,6 +799,8 @@ pub struct Fx<'g> {
     binat: u32,
     // operators on a type not known yet, see `late_op`: where the last one is; the end of each, and where it is
     binops: Vec<(u32, u32)>,
+    /// The types of parameters of closures that nothing tells before the body: each was made as a variable.
+    untold: Vec<Ty>,
     pub(crate) casts: Vec<(Ty, u32, Ty)>,
     // see `late_cast`: variables, where they are and what is cast (or `NONE`); what they turned out to be there
     castv: Vec<(u32, Ty)>,
@@ -1206,6 +1217,7 @@ impl<'g> Fx<'g> {
             asked: Default::default(),
             binat: 0,
             binops: vec![],
+            untold: vec![],
             casts: vec![],
             castv: vec![],
             fatv: vec![],
@@ -1433,6 +1445,7 @@ impl<'g> Fx<'g> {
             pool: vec![],
             later: vec![],
             trans: vec![],
+            named_values: vec![],
             unsized_values: vec![],
             simds: vec![],
             divs: vec![],
@@ -1892,6 +1905,7 @@ impl<'g> Fx<'g> {
         self.named.clear();
         self.temps.clear();
         self.calls_told.clear();
+        self.named_values.clear();
         if self.tl_on {
             self.tl.clear();
         }
@@ -1904,6 +1918,7 @@ impl<'g> Fx<'g> {
         self.unlike.clear();
         self.trans.clear();
         self.binops.clear();
+        self.untold.clear();
         self.pn.clear();
         self.chk.clear();
         self.iconsts.clear();
@@ -2801,6 +2816,39 @@ impl<'g> Fx<'g> {
         let b = self.trait_ref(me);
         (b.tr.expect_trait(), b.args)
     }
+    /// The path from `start` to the cursor names `def`, which is no trait.
+    #[cold]
+    fn no_trait(&self, start: u32, def: Def) -> ! {
+        let g = self.g;
+        let name = g.name(g.tok(self.p - 1).payload());
+        if def.is_none() {
+            fail(start, format!("cannot find trait `{name}` in this scope"));
+        }
+        if !matches!(dk(def), d::MOD | d::TYPE | d::VARIANT | d::ALIAS | d::ATYPE) {
+            CompileError::new(start, format!("cannot find trait `{name}` in this scope"))
+                .with_code(404)
+                .raise();
+        }
+        if dk(def) == d::MOD && self.t() == k::LT {
+            CompileError::new(self.p + 1, format!("type arguments are not allowed on module `{name}`"))
+                .beside(self.p - 1, crate::marks::Extent::Token, format!("not allowed on module `{name}`"))
+                .raise();
+        }
+        let kind = crate::wording::kind_of_def(g, def);
+        let path = crate::requires::as_written(g, start, self.p);
+        let path = path.trim().trim_start_matches("::");
+        if path == "Self" {
+            fail(start, "expected trait, found self type `Self`");
+        }
+        let label = if dk(def) == d::ALIAS {
+            "type aliases cannot be used as traits"
+        } else {
+            "not a trait"
+        };
+        CompileError::new(start, format!("expected trait, found {kind} `{path}`"))
+            .label(label)
+            .raise()
+    }
     /// `value`: in the path of a value, where `Fn<(A,)>` needs no feature.
     fn trait_ref0(&mut self, me: Ty, value: bool) -> Bound {
         let start = self.p;
@@ -2814,7 +2862,7 @@ impl<'g> Fx<'g> {
         }
         let cur = self.tpath(t);
         if dk(cur) != d::TRAIT {
-            fail(start, format!("cannot find trait `{}` in this scope", self.g.name(self.g.tok(self.p - 1).payload())));
+            self.no_trait(start, cur);
         }
         let tr = TraitId::at(di(cur) as u32);
         if self.puts_off.constants() && self.g.traits[tr].state != BoundsAre::Read {
@@ -3066,6 +3114,17 @@ impl<'g> Fx<'g> {
             self.relaxed_opaque(me);
         }
         if self.g.tok(self.p - 1) != tok(k::IDENT, s::SIZED) {
+            // That there is no such trait comes first.
+            if self.g.tok(q) == kw(s::FOR) {
+                CompileError::new(q + 1, "`for<...>` binder should be placed before trait bound modifiers")
+                    .marking(crate::marks::Extent::UpTo(self.g.skip_angles(q + 1)))
+                    .beside(q - 1, crate::marks::Extent::Token, "place the `for<...>` binder before any modifiers")
+                    .raise();
+            }
+            if self.g.tok(q).kind() != k::KW {
+                self.p = q;
+                self.trait_ref(me);
+            }
             fail(q, "bound modifier `?` can only be applied to `Sized`");
         }
     }
@@ -4242,8 +4301,13 @@ impl<'g> Fx<'g> {
                 self.not_added(added, tk);
             }
         }
-        if !a.is_local() && sign.is_none() {
-            self.with_impls(g.unmet(Written::at(tk), tr, a)).raise();
+        if sign.is_none() {
+            // A number of which no more is known has the type that it would get in the end.
+            let settled = self.norm(a, true);
+            let env: Vec<Bound> = self.env.iter().filter(|b| !b.args.is_local()).copied().collect();
+            if !settled.is_local() && (!a.is_local() || g.lacks_within(tr, settled, &env)) {
+                g.unmet_for(Written::at(tk), tr, settled, self.steps_of_proofs(), &env).raise();
+            }
         }
         // The arguments of the trait, but not one that is `Self` by default.
         let others: Vec<Ty> = match self.lk_any(self.sh(a)) {
@@ -6792,11 +6856,17 @@ impl<'g> Fx<'g> {
             };
             if !self.unify(r, t) {
                 self.guessed(args, r);
+                let mut unlike = self.unlike(tk, t, r);
                 let (t, r) = (self.tn(t), self.tn(r));
-                CompileError::new(tk, self.other_result(tr.expect_item(), x, &t, &r))
-                    .with_code(271)
-                    .label(format!("expected `{t}`, found `{r}`"))
-                    .raise();
+                let item = tr.expect_item();
+                let other = if self.conc(x) {
+                    OtherType::of_concrete(g, item, x, &t)
+                } else {
+                    OtherType::unplaced(item, &t)
+                };
+                let resolving = format!("{} == {t}", self.projection(item, x));
+                unlike.msg = self.other_result(item, x, &t, &r);
+                unlike.with_code(271).with_other_type(other, &resolving).raise();
             }
             return true;
         }
@@ -7528,12 +7598,18 @@ impl<'g> Fx<'g> {
             }
         }
         // `T: Tr` is known by a trait below, so that `T::X` is not taken for what this impl gives. But that is meant.
-        if g.atys[it].np == 0 && self.env.contains(&Bound { tr: im.tr.into(), args: im.args }) {
+        if self.env.contains(&Bound { tr: im.tr.into(), args: im.args }) {
             let t = &g.traits[im.tr];
+            let own: Vec<Ty> = (0..g.atys[it].np).map(|i| Ty::param(im.np + i)).collect();
+            let all = if own.is_empty() {
+                im.args
+            } else {
+                g.intern_tuple(&[im.args, g.intern_tuple(&own)])
+            };
             let v = g.iitems[(im.items + t.nf + t.nc + it.behind(t.t0)) as usize];
             if v.is_some() {
                 let v = self.nz(v.ty());
-                self.prove(tr, g.swap(args, g.intern(Tk::Proj(it, im.args)), v), Written::at(at));
+                self.prove(tr, g.swap(args, g.intern(Tk::Proj(it, all)), v), Written::at(at));
                 return;
             }
         }
@@ -9309,7 +9385,8 @@ impl<'g> Fx<'g> {
             .collect();
         let psc = std::mem::replace(&mut self.psc, psc);
         let saying = self.trees.hush();
-        let save = (self.p, self.module, self.self_ty, self.half, self.halfo);
+        // The list that leaves them out may end in a `>>=`, and they have lists of their own.
+        let save = (self.p, self.module, self.self_ty, self.half, self.halfo, self.eqp);
         (self.module, self.self_ty, self.half, self.halfo) = (module, Ty::NONE, false, false);
         let dfl = std::mem::replace(&mut self.dfl, (gt, 0));
         // An `impl Trait` is not allowed there, whoever leaves the argument out.
@@ -9338,7 +9415,7 @@ impl<'g> Fx<'g> {
         (self.marking, self.slo.rec) = marks;
         self.trees.go_on(saying);
         (self.dfl, self.impls) = (dfl, impls);
-        (self.p, self.module, self.self_ty, self.half, self.halfo) = save;
+        (self.p, self.module, self.self_ty, self.half, self.halfo, self.eqp) = save;
         self.psc = psc;
     }
     /// Brings the parameters of up to two generic parameter lists into scope, in a trait after `Self`.
@@ -10877,7 +10954,9 @@ impl<'g> Fx<'g> {
     fn arith(&mut self, tk: u32, l: E, r: E, t0: u32) -> E {
         let o = (tk - k::STAR) as u8;
         self.hzv(l.v(), t0);
-        if l.ty().is_local() && self.is_var(l.ty()) {
+        if l.ty().is_local() && self.is_var(l.ty())
+            || self.is_untold(r.ty()) && self.is_number(l.ty()) && !self.wide(l.ty())
+        {
             return self.open_op(o, l, r);
         }
         if o == op::SHL || o == op::SHR {
@@ -12117,8 +12196,7 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     fn no_arrow(&self, q: u32) {
-        let at = |q| self.g.offset(self.g.srcpos(q));
-        if at(q) + 1 == at(q + 1) {
+        if self.g.touches_next(q) {
             fail(q, "unexpected token: `<-`");
         }
     }
@@ -12510,6 +12588,9 @@ impl<'g> Fx<'g> {
                         self.guess = true;
                     }
                     let r = self.rv(r);
+                    if !self.castv.is_empty() {
+                        self.told_op(at | RIGHT, r.ty());
+                    }
                     if DR && own {
                         self.land(m0);
                     }
@@ -12882,6 +12963,11 @@ impl<'g> Fx<'g> {
                 if DR && self.cmode && !raw && !ext && (m || self.d.unit != self.p) {
                     self.brief(e, v, m);
                 }
+                let v = if self.cmode && !m && !raw {
+                    self.not_written(v, e.ty())
+                } else {
+                    v
+                };
                 if DR {
                     self.d.extm = false;
                 }
@@ -15728,6 +15814,11 @@ impl<'g> Fx<'g> {
                             if self.incl {
                                 self.note_ref(v, by, e.ty());
                             }
+                            let v = if self.cmode && by == REF {
+                                self.not_written(v, e.ty())
+                            } else {
+                                v
+                            };
                             self.push_arg(E::new(pt, v));
                         } else if self.cls(pt) == Cls::Agg {
                             let d = self.memlocal(pt);
@@ -16199,6 +16290,11 @@ impl<'g> Fx<'g> {
         if self.incl {
             self.note_ref(v, adj, e.ty());
         }
+        let v = if self.cmode && adj == REF {
+            self.not_written(v, e.ty())
+        } else {
+            v
+        };
         E::new(self.ptr_to(c, adj), v)
     }
     /// The fn of an impl that a call of trait fn `f` on known type `x` means, if neither has other parameters: an
@@ -19977,15 +20073,13 @@ impl<'g> Fx<'g> {
             s.inst(t, gv)
         };
         let w = match good(self) {
-            Some((_, f)) => payload(self, f),
-            None => self.try_out(ty, tk).unwrap_or(Ty::NONE),
+            Some((_, f)) => Some(payload(self, f)),
+            None => self.try_out(ty, tk),
         };
-        let e = self.block(w, ND);
+        let e = self.block(w.unwrap_or(Ty::NONE), ND);
         if self.sh(e.ty()) == t::NEVER {
             // `try { x? }`, where `x` has no value: its own is one that is never there.
-            if w != Ty::NONE && self.is_var(w) {
-                self.divs.push(w);
-            }
+            self.divs.extend(w.filter(|w| self.is_var(*w)));
             return e;
         }
         if good(self).is_none() {
@@ -20297,9 +20391,26 @@ impl<'g> Fx<'g> {
         self.bind(ok);
         end
     }
+    /// Goes over the generic arguments at the cursor, in the pattern at `from`: with `None::<u8>=x` to the `>=`, of
+    /// which only the `=` is left then. Says whether there were some.
+    fn past_arguments(&mut self, from: u32) -> bool {
+        let q = self.p;
+        // Behind a name there is a `::` in front of them, and else it is no pattern: that is told by who reads it.
+        if !matches!(self.t(), k::LT | k::SHL) || q != from && self.g.tok(q - 1).kind() == k::IDENT {
+            return false;
+        }
+        self.p = self.g.skip_angles(q);
+        if matches!(self.t(), k::GE | k::SHREQ) {
+            self.eqp = self.p;
+        }
+        true
+    }
     fn skip_to(&mut self, t: u32) {
         let (from, mut path) = (self.p, false);
         loop {
+            if self.past_arguments(from) && t == k::EQ && self.at_eq() {
+                return;
+            }
             let x = self.t();
             if x == t {
                 return;
@@ -21788,6 +21899,27 @@ impl<'g> Fx<'g> {
             self.temps.push((ri(p) as u32, start + is_base as u32));
         }
     }
+    /// The address `v` that a `&` to a value of type `t` gives in a constant: nobody may write through that, unless
+    /// there is a cell in it.
+    fn not_written(&mut self, v: V, t: Ty) -> V {
+        let (g, t) = (self.g, self.sh(t));
+        let has_none = if t.is_local() {
+            mods(t) != 0 || matches!(self.lk(t), Lt::IntVar | Lt::FloatVar)
+        } else {
+            !g.hasp(t) && !g.hasj(t) && !g.cells(t)
+        };
+        match v {
+            S(p) if rk(p) != OBJ && has_none => {
+                // A value of its own, as others may write through what `p` was made of.
+                let zero = self.imm(0);
+                let own = self.e2(op::WADD, t::USIZE, p, zero);
+                self.u(own);
+                self.raw(op::NOP, UNWRITABLE, t::USIZE, own, 0);
+                S(own)
+            }
+            _ => v,
+        }
+    }
     /// A temporary that nothing extends is borrowed at `at` in a constant, by `&mut` if `m`: it is gone in the end,
     /// unless it is promoted, as all are that can be.
     #[cold]
@@ -22494,7 +22626,10 @@ impl<'g> Fx<'g> {
         if simple {
             self.p = q + 1;
         } else {
-            while !matches!(self.t(), k::EQ | k::COLON | k::SEMI) {
+            while !(self.at_eq() || matches!(self.t(), k::COLON | k::SEMI)) {
+                if self.past_arguments(pat) {
+                    continue;
+                }
                 if matches!(self.t().kind(), k::LP | k::LC | k::LB) {
                     self.p += self.t().payload();
                 } else if matches!(self.t().kind(), k::EOF | k::RC) {
@@ -22675,6 +22810,9 @@ impl<'g> Fx<'g> {
             }
             let n = self.bsym(q, nt.payload());
             self.bound_at = q;
+            if self.telling {
+                self.named_values.push(NamedValue { tok: q, ty });
+            }
             self.push_var(n, ty, v);
             if self.tl_on {
                 self.tl_let(q, ty, trail::K::Let);
@@ -23049,6 +23187,14 @@ impl<'g> Fx<'g> {
         // To the `:` before a type, behind which the `=` may be a part of `>=`.
         while !matches!(self.g.tok(q), k::EQ | k::COLON) {
             let t = self.g.tok(q);
+            if t == k::LT {
+                // Behind generic arguments it may be, too.
+                q = self.g.skip_angles(q);
+                if matches!(self.g.tok(q), k::GE | k::SHREQ) {
+                    break;
+                }
+                continue;
+            }
             if t == k::OR {
                 self.err("`let` bindings require top-level or-patterns in parentheses");
             }
@@ -25108,7 +25254,20 @@ impl<'g> Fx<'g> {
     /// Rejects a body that has a value whose type is a parameter that may have no size.
     #[inline(never)]
     fn check_values(&mut self, tk: u32) {
-        let mut own = None;
+        // Each variable is told where it is named.
+        let named: Vec<NamedValue> = self.named_values.drain(..).collect();
+        for NamedValue { tok, ty } in named {
+            let ty = self.norm(ty, true);
+            let told = if mods(ty) == 0 {
+                guard(|| self.check_value(ty, tok)).err()
+            } else {
+                None
+            };
+            self.others.extend(told);
+        }
+        if !self.others.is_empty() {
+            self.others.remove(0).raise();
+        }
         for i in 0..self.b.locals.len() {
             if self.unsz && self.b.params.iter().any(|p| (p & 0x3fff_ffff) as usize == i) {
                 continue;
@@ -25120,14 +25279,17 @@ impl<'g> Fx<'g> {
             if t.is_local() {
                 t = self.norm(t, true);
             }
-            let e = self.open_end(t);
-            let i = e.param_number();
-            if (i < 64 && *own.get_or_insert_with(|| self.relaxed_of(self.cur.unwrap().into())) >> i & 1 != 0
-                || mods(e) == 0 && self.g.open_proj(e))
-                && !self.env_asks_size(e)
-            {
-                self.no_size(t, tk);
-            }
+            self.check_value(t, tk);
+        }
+    }
+    /// The same for the type `t` of a value.
+    fn check_value(&mut self, t: Ty, tk: u32) {
+        let e = self.open_end(t);
+        let i = e.param_number();
+        if (i < 64 && self.relaxed_of(self.cur.unwrap().into()) >> i & 1 != 0 || mods(e) == 0 && self.g.open_proj(e))
+            && !self.env_asks_size(e)
+        {
+            self.no_size(t, tk);
         }
     }
     /// The parameter or associated type that `t` ends in, if it depends on that whether it has a size; else some other

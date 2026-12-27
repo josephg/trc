@@ -134,6 +134,11 @@ fn variant_at(g: &G, mut q: u32, name: u32) -> Option<u32> {
     }
     None
 }
+/// Does the library say `#[unstable(..)]` of trait `tr`?
+#[cold]
+pub fn is_marked_unstable(g: &G, tr: TraitId) -> bool {
+    mark(g, mkdef(d::TRAIT, tr.bits())).is_some()
+}
 /// Does item `x` of a library need a feature that the crate of token `p` does not have?
 #[cold]
 #[inline(never)]
@@ -153,7 +158,7 @@ pub fn by_hand(g: &G, q: u32) -> bool {
         // first token there, and differs from it.
         let c = g.ctx(w);
         if if c != 0 {
-            g.sidew((c & !crate::mac::CTX) + 1) & !crate::mac::INNER == 0
+            g.body_of(c).open == 0
         } else {
             g.tok(g.sidew(w)) != g.tok(w)
         } {

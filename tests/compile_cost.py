@@ -101,7 +101,7 @@ def release():
         if done.returncode != 0:
             sys.exit(f"{done.stdout[-3000:]}\ncompile_cost.py: no release build")
         return done.stdout.split()[-1]
-    subprocess.run(["cargo", "build", "--release", "--offline", "--target-dir", "target/compile_cost"], cwd="core", check=True, capture_output=True, timeout=800)
+    subprocess.run(["cargo", "build", "--release", "--locked", "--target-dir", "target/compile_cost"], cwd="core", check=True, capture_output=True, timeout=800)
     return os.path.abspath("core/target/compile_cost/release/derust")
 
 

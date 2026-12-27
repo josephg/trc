@@ -82,16 +82,18 @@ struct Cv {
     within: Within,
     /// A bit for each byte that is not set; of a piece of a pointer the number of its first byte, plus 1.
     un: u8,
+    /// Nobody may write through it: it comes from a `&x` with an `x` in which no cell is. `UNWRITABLE` says so.
+    fixed: bool,
 }
 impl Cv {
     #[inline(always)]
     fn number(v: i64) -> Cv {
-        Cv { v, within: Within::NOTHING, un: 0 }
+        Cv { v, within: Within::NOTHING, un: 0, fixed: false }
     }
     /// A pointer to the start of that.
     #[inline(always)]
     fn start_of(within: Within) -> Cv {
-        Cv { v: 0, within, un: 0 }
+        Cv { v: 0, within, un: 0, fixed: false }
     }
     #[inline(always)]
     fn is_pointer(self) -> bool {
@@ -2337,7 +2339,9 @@ impl Vm<'_> {
                     un |= 1 << (i - at);
                 }
             }
-            rel = o.reloc(at).map(|r| Cv { within: Within::object(r.1), v: r.2 as i64, un: 0 });
+            rel = o
+                .reloc(at)
+                .map(|r| Cv { within: Within::object(r.1), v: r.2 as i64, un: 0, fixed: false });
             part = {
                 let i = o.relocs.partition_point(|r| r.0 as usize + pw <= at);
                 o.relocs.get(i).is_some_and(|r| (r.0 as usize) < at + n)
@@ -2374,6 +2378,7 @@ impl Vm<'_> {
             v: wrap(i64::from_le_bytes(x), n.trailing_zeros() as u8 | (signed as u8) << 2),
             within: Within::NOTHING,
             un,
+            fixed: false,
         }
     }
     /// The scalar of type `ty` and kind `k` at `p + off`. A `MaybeUninit` may be a piece of a pointer, a number not.
@@ -2397,7 +2402,12 @@ impl Vm<'_> {
                     .relocs
                     .get(o.relocs.partition_point(|r| r.0 as usize + pw <= at))
                     .filter(|r| r.0 as usize <= at)?;
-                Some(Cv { within: Within::object(r.1), v: r.2 as i64, un: (at - r.0 as usize) as u8 + 1 })
+                Some(Cv {
+                    within: Within::object(r.1),
+                    v: r.2 as i64,
+                    un: (at - r.0 as usize) as u8 + 1,
+                    fixed: false,
+                })
             } else {
                 self.mem[p.within.as_own()?].piece(at, pw)
             }
@@ -2448,6 +2458,9 @@ impl Vm<'_> {
     fn room(&mut self, p: Cv, off: usize, n: usize) -> (&mut Mem, usize) {
         if p.un != 0 {
             self.unset(p);
+        }
+        if p.fixed {
+            self.bad("writing through a pointer that was derived from a shared (immutable) reference");
         }
         let Some(i) = p.within.as_own() else {
             self.bad(if p.is_pointer() {
@@ -2902,8 +2915,8 @@ impl Vm<'_> {
                                 continue;
                             }
                             op::WADD if x.is_pointer() != y.is_pointer() && x.un | y.un == 0 => {
-                                let within = if x.is_pointer() { x.within } else { y.within };
-                                tmp[pc] = Cv { v: x.v.wrapping_add(y.v), within, un: 0 };
+                                let p = if x.is_pointer() { x } else { y };
+                                tmp[pc] = Cv { v: x.v.wrapping_add(y.v), ..p };
                                 pc += 1;
                                 continue;
                             }
@@ -3126,6 +3139,7 @@ impl Vm<'_> {
                     let (p, n) = (num!(i.a), num!(i.b).v);
                     self.within(p, if g.pw == 4 { n as i32 as i64 } else { n }, g.layout(ty).size as i64);
                 }
+                op::NOP if i.x == UNWRITABLE => tmp[ri(i.a)].fixed = true,
                 op::LABEL | op::NOP | op::HIDE | op::INITP | op::MOVEP | op::VARP => {}
                 op::DSET => {
                     let l = if i.b == 0 {

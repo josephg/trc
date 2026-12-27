@@ -168,6 +168,7 @@ def main():
         while True:
             with lock:
                 if end - time.time() < 8: return
+                if shutil.disk_usage(tmp).free < 2 << 30: print(f'NO ROOM on the disk of {tmp}: ends here, as all would fail', flush=True); return
                 if not os.path.exists(binary):
                     if gone: return
                     gone.append(1); print(f'THE COMPILER IS GONE: {a.cc}: nothing after this counts', flush=True); return
