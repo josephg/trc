@@ -1444,6 +1444,9 @@ impl Fx<'_> {
         if let Some(tr) = fun.of_trait().filter(|_| fun.self_ty.is_row() && mods(fun.self_ty) == 0) {
             if matches!(g.itself(fun.self_ty), Some(Tk::Param(_))) {
                 self.lives_by(fun.self_ty, tr, types);
+                // `trait Sub: Tr<Item: 'static>`: that holds in its own fns.
+                let said = self.lasting_params(tr);
+                types.extend(said.into_iter().filter(|x| x.1 == STATIC && super::lay::item_of(g, x.0)));
             }
         }
     }

@@ -1089,8 +1089,7 @@ impl Maker<'_, '_> {
             };
             let of: Vec<Full> = std::iter::once(about).chain(args).collect();
             if !ask.lifes.is_empty() || of.len() > 1 {
-                self.by_ask(s, sig, ask.tr, &ask.lifes, &of, tk);
-                self.required(s, ask.tr, &ask.lifes, &of, tk);
+                self.has_trait(s, sig, ask.tr, &ask.lifes, &of, tk);
             }
             if ask.who != ITSELF {
                 continue;
@@ -2466,6 +2465,13 @@ impl Maker<'_, '_> {
                 s.edge(*x, *y, tk, Why::Cast);
                 s.edge(*y, *x, tk, Why::Cast);
             }
+        }
+    }
+    /// These types have to have the trait. As with rustc a bound here goes before an impl, also where that would take
+    /// more: `where (): Tr<'a>` beside an `impl Tr<'static> for ()`.
+    fn has_trait(&mut self, s: &mut Lives, here: &Sig, tr: TraitId, lifes: &[u32], of: &[Full], tk: u32) {
+        if !self.by_ask(s, here, tr, lifes, of, tk) {
+            self.required(s, tr, lifes, of, tk);
         }
     }
     /// The impl of `tr` for these types is asked for: what it takes for the same type or lifetime has to be the same.
@@ -3899,10 +3905,7 @@ impl Maker<'_, '_> {
             let of: Vec<Full> = (0..self.g.traits[tr].np as usize)
                 .map(|i| Full { ty: args[i], l: parts[i].into() })
                 .collect();
-            self.by_ask(s, here, tr, &lifes, &of, tk);
-            // The impl may say that lifetimes of `Self` and of what the trait is given are the same, as `impl<'a>
-            // Extend<&'a T> for ..`.
-            self.required(s, tr, &lifes, &of, tk);
+            self.has_trait(s, here, tr, &lifes, &of, tk);
             // `us.go()` with an `impl<F: Fn(&u8)> Go for F`.
             if !is_fn_trait(tr) && of.iter().any(|x| self.holds_code(s, x.ty)) {
                 self.general_at(s, here, general::Asked { tr: Some(tr), lifes, of }, tk, 0);
@@ -4079,6 +4082,7 @@ impl Maker<'_, '_> {
         };
         let names = if list == 0 { vec![] } else { own_lifes(g, list) };
         let (mut q, mut lifes, mut i) = (c.said + 1, names.into_iter(), fun.nig as usize);
+        let some_late = sig.late.iter().any(|x| *x);
         let of = |sig: &Sig, name: u32| {
             if name == s::STATIC {
                 Some(STATIC)
@@ -4089,7 +4093,16 @@ impl Maker<'_, '_> {
         while !matches!(g.tok(q), k::GT | k::SHR) {
             if g.tok(q).kind() == k::LIFE {
                 let name = g.tok(q).payload();
-                let Some(b) = lifes.next().and_then(|n| of(sig, n)) else {
+                // Where a caller cannot name one of the fn's lifetimes those that are given say nothing: rustc warns.
+                let Some(b) = lifes.next().filter(|_| !some_late).map(|n| of(sig, n)) else {
+                    q += 1;
+                    if g.tok(q) != k::COMMA {
+                        return;
+                    }
+                    q += 1;
+                    continue;
+                };
+                let Some(b) = b else {
                     return s.lose([Ty::NONE; 2]);
                 };
                 // `'_` says nothing.
@@ -4406,11 +4419,7 @@ impl Maker<'_, '_> {
                 self.given = around;
                 let Some(who) = who else { return };
                 let who = [who];
-                // `where &'a T: Tr` may be why the bound holds.
-                if here.whole.iter().any(|a| b.tr == a.tr) {
-                    self.by_ask(s, here, b.tr.expect_trait(), &[], &who, tk);
-                }
-                return self.required(s, b.tr.expect_trait(), &[], &who, tk);
+                return self.has_trait(s, here, b.tr.expect_trait(), &[], &who, tk);
             }
             // `I: Compare<char> + Compare<&'a str>`: the one for these types.
             let ask = sig
@@ -4451,8 +4460,7 @@ impl Maker<'_, '_> {
                 }
             };
             let lifes: Vec<u32> = ask.map_or(vec![], |a| a.lifes.iter().map(life).collect());
-            self.by_ask(s, here, b.tr.expect_trait(), &lifes, &l, tk);
-            return self.required(s, b.tr.expect_trait(), &lifes, &l, tk);
+            return self.has_trait(s, here, b.tr.expect_trait(), &lifes, &l, tk);
         }
         // `I: Iterator<Item = T>`.
         let it = b.tr.expect_item();

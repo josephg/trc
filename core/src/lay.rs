@@ -111,6 +111,8 @@ struct Laying {
     /// What `Self` is, where no header of an impl says it: a struct with its own parameters; in a body what the
     /// signature says.
     itself: Option<Pat>,
+    /// The text that is laid out is that of an item of the impl, which a signature names.
+    in_item: bool,
     /// In the bounds of an associated type: that, and the lifetimes it has.
     item: Option<(Ty, Vec<u32>)>,
     im: Option<usize>,
@@ -144,6 +146,7 @@ impl Laying {
             result: None,
             this: None,
             itself: None,
+            in_item: false,
             item: None,
             im,
             deep: 0,
@@ -822,10 +825,11 @@ impl Fx<'_> {
             Of::Hidden => {
                 let from = out.l.len();
                 self.unknown(t, &mut out.l, &mut out.tys);
-                let by_fn = matches!(g.kind(t), Tk::Proj(it, _) if g.fn_that_hides(it).is_some());
+                // In a signature the call says it, and in a body nobody does.
+                let of_item = w.in_item || w.result.is_none() && w.unsaid == STATIC;
                 let alias = scope.with_given().filter(|x| x.1.is_alias).map(|x| x.0);
                 // `type Item = impl Tr` of an impl: that captures the lifetimes of the impl.
-                if let Some(around) = alias.or_else(|| Some(scope.outermost()).filter(|_| !by_fn)) {
+                if let Some(around) = alias.or_else(|| Some(scope.outermost()).filter(|_| of_item)) {
                     let is = self.captured(t, around, w);
                     out.l[from..].iter_mut().filter(|x| **x == UNKNOWN).for_each(|x| *x = is);
                 }
@@ -1058,6 +1062,11 @@ impl Fx<'_> {
                 (Some(tree), _) => {
                     let object = match i.checked_sub(1).filter(|_| self.is_object(*t)) {
                         Some(i) => self.object_of_part(mkdef(d::TRAIT, tr.bits()), i as u32, &regions, w.unsaid),
+                        // `<dyn Tr as Of<'a>>::Item` with a `trait Of<'a>: 'a`: that is how long the object lives.
+                        None if i == 0 && self.trait_lives(tr, 0) > 1 => self
+                            .trait_region(tr, 0)
+                            .and_then(|i| regions.get(i as usize).copied())
+                            .unwrap_or(STATIC),
                         None => STATIC,
                     };
                     self.lay(*t, tree, scope, object, w, out)?
@@ -1083,7 +1092,9 @@ impl Fx<'_> {
                     return Err("an item that is itself");
                 }
                 w.deep += 1;
+                let was = std::mem::replace(&mut w.in_item, true);
                 let r = self.lay(t, &item.tree, &Scope::of(lifes), w.unsaid, w, out);
+                w.in_item = was;
                 w.deep -= 1;
                 return r;
             }
@@ -1853,7 +1864,7 @@ pub(super) fn regions_in(p: &Pat) -> Vec<u32> {
     p.l.iter().copied().filter(|x| matches!(slot(*x), Slot::Region(_))).collect()
 }
 /// Is it an associated type, as it is written?
-fn item_of(g: &G, t: Ty) -> bool {
+pub(super) fn item_of(g: &G, t: Ty) -> bool {
     mods(t) == 0 && matches!(g.kind(t), Tk::Proj(..))
 }
 /// The lists of parameters and the `where`s that say what fn `fun`, whose parameters end at `end`, asks for, and those
@@ -2264,22 +2275,18 @@ impl Fx<'_> {
         (w, lifes)
     }
     /// What `f` lays out of the text at `q` in the body of a fn with these lifetimes. The cursor stays.
-    fn laid_in_body<R>(
-        &mut self,
-        q: u32,
-        sig: &Sig,
-        f: impl FnOnce(&mut Self, Option<usize>) -> Result<R, Gap>,
-    ) -> Option<R> {
+    fn laid_in_body<R>(&mut self, q: u32, f: impl FnOnce(&mut Self, Option<usize>) -> Result<R, Gap>) -> Option<R> {
         let was = (self.p, self.marking, self.module, self.half, self.halfo);
         let slots = std::mem::take(&mut self.slo);
         let trees = std::mem::take(&mut self.trees);
+        // A constant in the type, as in `[u8; f(1)]`, is read as code: not into the body, which is done.
+        let body = std::mem::take(&mut self.b);
         (self.module, self.marking) = (self.module_at(q), false);
         let im = self.cur.and_then(|f| (self.g.fns[f].imp as usize).checked_sub(1));
         let laid = guard(|| f(self, im));
         let laid = self.heard(laid);
         (self.p, self.marking, self.module, self.half, self.halfo) = was;
-        (self.slo, self.trees) = (slots, trees);
-        let _ = sig;
+        (self.slo, self.trees, self.b) = (slots, trees, body);
         self.or_gap(laid, String::new)
     }
     /// The type at `q` in the body of a fn with these lifetimes.
@@ -2289,7 +2296,7 @@ impl Fx<'_> {
     }
     /// The same, and the type itself.
     pub(super) fn known_type_at(&mut self, q: u32, sig: &Sig, own: bool) -> Option<(Ty, Pat)> {
-        self.laid_in_body(q, sig, |fx, im| {
+        self.laid_in_body(q, |fx, im| {
             let (ty, tree) = fx.tree_at(q).ok_or("a type in a body not read")?;
             let (mut w, lifes) = fx.in_sig(im, fx.self_ty, sig);
             (w.result, w.unsaid) = (if own { None } else { Some(None) }, UNKNOWN);
@@ -2301,7 +2308,7 @@ impl Fx<'_> {
     /// The trait at `q` in the body of a fn with these lifetimes, and what it is given.
     pub(super) fn known_ask(&mut self, q: u32, sig: &Sig) -> Option<Ask> {
         let whose = Whose { ty: t::UNIT, tree: None, names: vec![] };
-        self.laid_in_body(q, sig, |fx, im| {
+        self.laid_in_body(q, |fx, im| {
             let mut is = None;
             (fx.p, fx.half, fx.halfo) = (q, false, false);
             fx.trees_of(false, |fx| {
