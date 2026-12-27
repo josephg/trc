@@ -153,6 +153,8 @@ pub trait Gen: Send + Sync + Sized {
     fn depth(&mut self, d: u32);
     /// Is what is compiled next for any processor, and not only for that of the program (`G::isa`)?
     fn for_any(&mut self, _: bool) {}
+    /// What is compiled next has this name.
+    fn named(&mut self, _: CodeRef) {}
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32);
     fn glue(&mut self, g: &G, t: Ty);
     /// See `FMOVED`.
@@ -517,6 +519,8 @@ pub struct Cg<I> {
     pub isa_bits: u32,
     /// See `Gen::for_any`.
     pub any: bool,
+    /// See `Gen::named`.
+    pub me: CodeRef,
     /// See `pre::quiet`.
     quiet: bool,
     pub insts: crate::neon::Rows,
@@ -600,6 +604,7 @@ where
             icache: vec![(FCLONE.into(), 0, CodeRef::NONE); 1024],
             isa_bits: 0,
             any: false,
+            me: CodeRef::NONE,
             quiet: false,
             busy: 0,
             depth: 0,
@@ -666,6 +671,9 @@ where
     }
     fn stats(&self) -> &Stats {
         &self.stats
+    }
+    fn named(&mut self, me: CodeRef) {
+        self.me = me;
     }
     fn for_any(&mut self, any: bool) {
         self.any = any;

@@ -52,6 +52,8 @@ where
         due: 0,
         seen: vec![],
     };
+    let me = t.symbol(t.cg.me.bits());
+    t.to.f.own = Some(me);
     t.all()?;
     t.named.seen = std::mem::take(&mut t.seen);
     Ok((t.to.finish(), t.named))

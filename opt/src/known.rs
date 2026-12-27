@@ -91,7 +91,7 @@ impl Memory<'_> {
     }
 }
 /// Slots of which an address goes anywhere but into a load, a store or a copy as the place.
-fn shared(f: &Func, g: &Graph) -> Table<Slot, bool> {
+pub fn shared(f: &Func, g: &Graph) -> Table<Slot, bool> {
     let mut shared = Table::filled(f.slots.len(), false);
     let mut todo: Vec<Value> = vec![];
     // An index that is computed from an address is no place, but whoever does that keeps the address.

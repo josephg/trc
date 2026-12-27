@@ -354,6 +354,7 @@ pub fn simplify_with(old: &Func, known: &HashMap<Value, Value>, idle: &HashSet<(
     let mut new = Func::default();
     new.slots = old.slots.clone();
     new.has_room = old.has_room;
+    new.own = old.own;
     let mut names = Renamed::default();
     let is_kept = |p: &Value| wanted[*p] && !always.contains_key(p);
     // A block that only one jump leads to goes on where that is; so it gets none of its own.

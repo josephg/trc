@@ -378,6 +378,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
                 k.dump(g, "better");
             }
         }
+        code.named(CodeRef::of_fn(f));
         FnPlace::in_batch(batch, code.func(g, &better.unwrap_or(fx.b.ir()), Some(f) == *g.main).0)
     }
 

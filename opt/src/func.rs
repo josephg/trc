@@ -397,6 +397,8 @@ pub struct Func {
     pub slots: Table<Slot, SlotData>,
     /// The last parameter is the address for a result that is too large for registers.
     pub has_room: bool,
+    /// How it is called itself.
+    pub own: Option<Symbol>,
     known: HashMap<Pure, Value>,
 }
 impl Func {

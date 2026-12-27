@@ -429,6 +429,7 @@ impl<C: Gen> Worker<C> {
         let all = g.opt.has(opt::INLINE) || g.of_image(i);
         let in_lib = || g.fn_of(ins.f).is_some_and(|f| g.in_lib(g.fns[f].module));
         // What the image of the library has, or would have, is for any processor, whatever that of the program is.
+        c.named(CodeRef::of_instance(i));
         c.for_any(!g.old.making && g.of_image(i) && in_lib());
         let mut better = all || g.libopt && g.opt.has(opt::LIB) && in_lib();
         if better {
