@@ -1377,6 +1377,16 @@ pub fn same_early(g: &G, tf: &Func, f: &Func) {
 }
 #[cold]
 fn different_early(g: &G, tf: &Func, f: &Func) {
+    if early_differs(g, tf, f) {
+        wrong(
+            g,
+            f.sig - 1,
+            format!("lifetime parameters or bounds on method `{}` do not match the trait declaration", g.name(f.name)),
+        );
+    }
+}
+#[cold]
+pub fn early_differs(g: &G, tf: &Func, f: &Func) -> bool {
     let w = W {
         g,
         module: 0,
@@ -1391,13 +1401,7 @@ fn different_early(g: &G, tf: &Func, f: &Func) {
         asyn: false,
         left: vec![],
     };
-    if w.early(tf).0 != w.early(f).0 {
-        wrong(
-            g,
-            f.sig - 1,
-            format!("lifetime parameters or bounds on method `{}` do not match the trait declaration", g.name(f.name)),
-        );
-    }
+    w.early(tf).0 != w.early(f).0
 }
 /// Checks the headers in which there is something to check, `G::lifeq`.
 pub fn check(g: &G) {
@@ -1451,12 +1455,6 @@ pub fn check(g: &G) {
             if let Some(a) = g.adt(g.timpls[x.id].args) {
                 crate::outlive::dropped(g, x, a);
             }
-        }
-    }
-    for i in fns {
-        let f = &g.fns[FnId::at(*i)];
-        if f.home.is_impl() && !f.derived() && f.sig != 0 {
-            crate::outlive::method(g, f);
         }
     }
     for i in adts {

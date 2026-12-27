@@ -95,7 +95,7 @@ pub struct Lives {
     /// Per place, what is in it.
     pub(super) of: Vec<Option<Option<Full>>>,
     /// Parameters and associated types that have to outlive a lifetime: which, that, where.
-    types: Vec<(Ty, u32, u32)>,
+    pub(super) types: Vec<(Ty, u32, u32)>,
     /// Questions that found no answer: where in the program, and which line of the checker asked.
     pub lost: Vec<Lost>,
     /// The token of the event that is looked at.
@@ -178,6 +178,14 @@ pub struct Lost {
 }
 
 impl Lives {
+    /// With `n` lifetimes from outside, `'static` included.
+    pub(super) fn given(n: u32) -> Self {
+        let mut s = Lives { at: EVERYWHERE, ..Default::default() };
+        for _ in 0..n {
+            s.fresh();
+        }
+        s
+    }
     /// A question found no answer. The place in the text of the checker that calls this says which.
     #[cold]
     #[track_caller]
@@ -329,7 +337,7 @@ impl Lives {
         l.find(|x| !known.contains(&x.0)).map(|x| x.0)
     }
     /// The edges on the shortest way from `a` to each one that it has to outlive, as the last edge of the way.
-    fn reach(&self, a: u32) -> Vec<u32> {
+    pub(super) fn reach(&self, a: u32) -> Vec<u32> {
         let mut r = Reach::default();
         self.reach_in(a, &mut r);
         r.by
@@ -363,7 +371,7 @@ impl Lives {
     }
     /// Which edge on the way from `a` to `b` is to blame: the most telling one, and of these the last. What is returned
     /// out of a `match` is so where it stands there.
-    fn blame(&self, by: &[u32], a: u32, b: u32) -> Edge {
+    pub(super) fn blame(&self, by: &[u32], a: u32, b: u32) -> Edge {
         let mut best = *self.blamed(by, a, b);
         let mut from = best.long;
         while best.why == Why::Return && from != a {
@@ -434,13 +442,9 @@ impl Maker<'_, '_> {
         let mut s = Lives {
             of: vec![None; self.nodes.len()],
             sig: Some(sig.clone()),
-            at: EVERYWHERE,
             alone: self.fx.tl.asked.iter().any(|x| x.2 == ALONE),
-            ..Default::default()
+            ..Lives::given(sig.n)
         };
-        for _ in 0..sig.n {
-            s.fresh();
-        }
         if self.fx.cur.is_some() {
             s.here = self.g.fns[self.fx.cur.unwrap()].sig;
         }
@@ -459,7 +463,7 @@ impl Maker<'_, '_> {
     }
     /// Have all questions found an answer? One that has not may hide an error of the program, so it is a bug of this
     /// compiler, and `check_trail` stops with it.
-    fn answered(&mut self, s: &Lives) {
+    pub(super) fn answered(&mut self, s: &Lives) {
         let unread = std::mem::take(&mut self.fx.tl.known.unread);
         if s.lost.is_empty() && unread.is_empty() {
             return;
@@ -1400,7 +1404,7 @@ impl Maker<'_, '_> {
         self.ask_form(s, a.ty, &p, tk);
     }
     /// As a pattern, in which what stands for a parameter has a place.
-    fn pattern_of(&mut self, a: &Full) -> Pat {
+    pub(super) fn pattern_of(&mut self, a: &Full) -> Pat {
         let mut p = Pat::default();
         self.fx.unknown(a.ty, &mut p.l, &mut p.tys);
         let mut l = a.l.iter();
@@ -1733,8 +1737,10 @@ impl Maker<'_, '_> {
             }
             l.push(Full { ty, l: x.into_iter().map(|x| one(s, x)).collect() });
         }
-        // It is still not known what it is.
-        let still = mods(whole) == 0 && matches!(self.g.tys[whole as usize], Tk::Proj(x, _) if x == it);
+        // It is still not known what it is. An impl may say that `<&&T as Tr>::Of` is `<&T as Tr>::Of`.
+        let still = mods(whole) == 0
+            && matches!(self.g.tys[whole as usize], Tk::Proj(x, a) if x == it
+                && self.types_given(it, a).eq(l.iter().map(|x| x.ty)));
         let mut r = if still {
             // As `G::opened` counts them.
             let own = self.g.own_life_count(it) as usize;
@@ -1764,6 +1770,19 @@ impl Maker<'_, '_> {
             }
             _ => none,
         }
+    }
+    /// The types in the arguments `a` of the associated type `it`: those of its trait, then its own.
+    fn types_given(&self, it: ATyId, a: Ty) -> impl Iterator<Item = Ty> {
+        let g = self.g;
+        let (a, more) = match g.atys[it].np {
+            0 => (a, vec![]),
+            _ => {
+                let l = g.tuple_of(a);
+                (l[0], g.tuple_of(l[1]).to_vec())
+            }
+        };
+        let of = g.trargs(g.trait_of(it), &a).to_vec();
+        of.into_iter().chain(more)
     }
     /// Are all of these lifetimes of type `ty` known? In an `impl Tr` some are left open, and only the first one
     /// counts: see `captured_by`.
@@ -2975,18 +2994,8 @@ impl Maker<'_, '_> {
             s.lose([a.ty, b.ty]);
             return;
         }
-        // An object behind a `&mut` is coerced to one that lives shorter, also in a `Pin`; and so is a struct that ends
-        // in one, as `Archive<dyn Read + 'a>`.
-        let (mut at, mut t) = (0, b.ty);
-        while self.is_pin(t) {
-            let o = self.g.opened(t);
-            (at, t) = (at + o.n as usize, o.parts[0]);
-        }
-        if mods(t) != 0 {
-            let to = self.g.deref(t).1;
-            if let Some(x) = self.object_at(to).and_then(|i| l.get_mut(at + self.g.opened(t).n as usize + i)) {
-                *x = var;
-            }
+        if !self.exact {
+            self.shorter_objects(b.ty, var, &mut l);
         }
         // The type of an object of a trait alias does not say what it binds: one that takes any lifetime takes this
         // one.
@@ -3002,6 +3011,27 @@ impl Maker<'_, '_> {
             }
             if v & CONTRA != 0 {
                 s.edge(*y, *x, tk, why);
+            }
+        }
+    }
+    /// An object behind a pointer is coerced to one that lives shorter, also in what coerces as the pointer in it does,
+    /// as a `Pin` or a `Cell`; and so is a struct that ends in one, as `Archive<dyn Read + 'a>`. `l`: the variances.
+    fn shorter_objects(&self, ty: Ty, var: u8, l: &mut [u8]) {
+        let (mut at, mut t) = (0, ty);
+        while let Some(holds) = self.coerces_by_first(t) {
+            let o = self.g.opened(t);
+            (at, t) = (at + o.n as usize, o.parts[0]);
+            if !holds {
+                if let Some(x) = self.object_at(t).and_then(|i| l.get_mut(at + i)) {
+                    *x = var;
+                }
+                break;
+            }
+        }
+        if mods(t) != 0 {
+            let to = self.g.deref(t).1;
+            if let Some(x) = self.object_at(to).and_then(|i| l.get_mut(at + self.g.opened(t).n as usize + i)) {
+                *x = var;
             }
         }
     }
@@ -3338,6 +3368,27 @@ impl Maker<'_, '_> {
         (t != NONE && t & LOCAL == 0 && (mods(t) != 0 || !matches!(self.g.tys[t as usize], Tk::Proj(x, _) if x == it)))
             .then_some(t)
     }
+    /// Is `t` a struct with an impl of `CoerceUnsized`? All that have one coerce by their first type: true if that is
+    /// the pointer, held by value as in a `Cell`, and false if it is what they point to, as in an `Rc`.
+    fn coerces_by_first(&self, t: Ty) -> Option<bool> {
+        let g = self.g;
+        let coerces = |t: Ty| match if mods(t) == 0 { g.tys[t as usize] } else { Tk::Prim } {
+            Tk::App(d, ..) if g.adts[d].repr & crate::attr::COERCE != 0 => Some(&g.adts[d]),
+            _ => None,
+        };
+        let mut a = coerces(t).filter(|_| !g.opened(t).parts.is_empty())?;
+        loop {
+            let fields = g.fields.slice(a.fields as usize, a.nfields as usize);
+            if fields.iter().any(|f| f.ty == t::PARAM0) {
+                return Some(true);
+            }
+            let within = |f: &Field| coerces(f.ty).filter(|_| g.opened(f.ty).parts.first() == Some(&t::PARAM0));
+            match fields.iter().find_map(within) {
+                Some(x) => a = x,
+                None => return Some(false),
+            }
+        }
+    }
     fn is_pin(&self, t: Ty) -> bool {
         self.kind_of(t).is_some_and(|a| a.row() != 0 && self.g.is_lang(a, La::PIN))
     }
@@ -3540,7 +3591,7 @@ impl Maker<'_, '_> {
         }
     }
     /// The parameters of types in `t`.
-    fn all_params(&self, t: Ty, f: &mut impl FnMut(u32)) {
+    pub(super) fn all_params(&self, t: Ty, f: &mut impl FnMut(u32)) {
         if mods(t) == 0 {
             if let Tk::Param(i) = self.g.tys[t as usize] {
                 return f(i);
