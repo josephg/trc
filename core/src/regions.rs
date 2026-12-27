@@ -485,7 +485,8 @@ impl Maker<'_, '_> {
         }
         // All stand for themselves.
         const MOST: u32 = 64;
-        let last = p.l.iter().filter_map(|x| match slot(*x) {
+        let of = p.of.iter().flat_map(|x| x.args.iter().flat_map(|p| &p.l).chain(&x.lifes));
+        let last = p.l.iter().chain(of).filter_map(|x| match slot(*x) {
             Slot::Region(x) if x < BOUND => Some(x),
             _ => None,
         });
@@ -958,9 +959,20 @@ impl Maker<'_, '_> {
                 s.lose([a.ty, NONE]);
                 continue;
             };
-            let of: Vec<Full> = std::iter::once(a.clone()).chain(args).collect();
+            if ask.lifes.is_empty() && args.is_empty() && ask.items.is_empty() {
+                continue;
+            }
+            let Some(about) = self.behind_itself(s, &ask, ask.who, a) else {
+                s.lose([a.ty, NONE]);
+                continue;
+            };
+            let of: Vec<Full> = std::iter::once(about).chain(args).collect();
             if !ask.lifes.is_empty() || of.len() > 1 {
+                self.by_ask(s, sig, ask.tr, &ask.lifes, &of, tk);
                 self.required(s, ask.tr, &ask.lifes, &of, tk);
+            }
+            if ask.who != ITSELF {
+                continue;
             }
             let items: Vec<(u32, Ty)> = g.item_types(me).filter(|x| self.slots(x.1) != 0).collect();
             for (it, ty) in items {
@@ -980,6 +992,17 @@ impl Maker<'_, '_> {
                 }
             }
         }
+    }
+    /// The type `who` that `ask` is about, with `a` for `ITSELF`: that, or an item of it.
+    fn behind_itself(&mut self, s: &mut Lives, ask: &Ask, who: Ty, a: &Full) -> Option<Full> {
+        if who == ITSELF {
+            return Some(a.clone());
+        }
+        let Tk::Proj(it, of) = self.g.tys[(who & BASE) as usize] else {
+            return None;
+        };
+        let of = self.behind_itself(s, ask, of, a)?;
+        self.item_of(s, it, ask, &[of])
     }
     fn said_or_known(&mut self, s: &mut Lives, p: &Pat, ty: Ty) -> Option<Full> {
         self.said(p, ty).or_else(|| self.said_by_items(s, p, ty))
@@ -1002,6 +1025,10 @@ impl Maker<'_, '_> {
         let item = g.intern(Tk::Proj(it, args));
         let ty = guard(|| self.fx.nz(item));
         let ty = self.fx.heard(ty)?;
+        // `I::Item` of a parameter.
+        if self.slots(ty) == 0 {
+            return Some(Full { ty, l: [][..].into() });
+        }
         let l = self.project(s, it, lifes, &[], of)?;
         (l.len() as u32 == self.slots(ty)).then_some(Full { ty, l: l.into() })
     }
@@ -1163,7 +1190,8 @@ impl Maker<'_, '_> {
         g.bounds.slice(x.b0 as usize, x.nb as usize).iter().find(given)?;
         let by = g.fn_that_hides(me)?;
         let sig = self.fx.known_sig(by)?;
-        let asks = self.fx.asks_at(x.tok, by, &sig);
+        let mut asks = self.fx.asks_at(x.tok, by, &sig);
+        asks.retain(|a| a.who == ITSELF);
         let name = g.atys[it as usize].name;
         let mut p = self
             .below(&asks, g.atys[it as usize].tr)
@@ -2013,18 +2041,39 @@ impl Maker<'_, '_> {
             .zip(all.into_iter().skip(types.len() - items.len()))
             .collect()
     }
-    /// What an `impl Tr<..>` in the result of a fn says of `tr`, as a bound on it.
+    /// What an `impl Tr<..>` in the result of a fn says of `tr`, as a bound on it or on its `Item`, as `impl
+    /// Iterator<Item: Tr<'a>>`.
     fn hidden_ask(&mut self, s: &mut Lives, x: &Full, tr: u32) -> Option<Ask> {
         let g = self.g;
-        if !self.is_opaque(x.ty) || g.traits[tr as usize].np < 2 {
+        if g.traits[tr as usize].np < 2 && g.traits[tr as usize].lt == 0 || mods(x.ty) != 0 {
             return None;
         }
+        let whole = x;
+        // `impl Iterator<Item: Iterator<Item: Tr<'a>>>`
+        let (mut of, mut items) = (x.ty, vec![]);
+        while !self.is_opaque(of) {
+            let Tk::Proj(it, a) = (if mods(of) == 0 { g.tys[of as usize] } else { Tk::Prim }) else {
+                return None;
+            };
+            if g.atys[it as usize].np != 0 || g.traits[g.atys[it as usize].tr as usize].np != 1 {
+                return None;
+            }
+            items.push(it);
+            of = a;
+        }
+        if self.slots(of) as usize != x.l.len() {
+            return None;
+        }
+        let who = items.iter().rfold(ITSELF, |t, it| g.intern(Tk::Proj(*it, t)));
+        let x = Full { ty: of, l: x.l.clone() };
+        let x = &x;
         let Tk::Proj(me, args) = g.tys[x.ty as usize] else {
             return None;
         };
         let by = g.fn_that_hides(me)?;
         let sig = self.fx.known_sig(by)?;
-        let asks = self.fx.asks_at(g.atys[me as usize].tok, by, &sig);
+        let mut asks = self.fx.asks_at(g.atys[me as usize].tok, by, &sig);
+        asks.retain(|a| a.who == who);
         let ask = self.below(&asks, tr).next()?.clone();
         // What it captures has one slot, so which lifetime is meant is known if there is just one.
         let (own, parts) = self.segments(x);
@@ -2038,7 +2087,7 @@ impl Maker<'_, '_> {
         let lifes = put(&Pat { l: ask.lifes.clone(), ..Default::default() })?.l;
         let types = ask.types.iter().map(|t| self.known_as(*t, &args_of)).collect::<Option<_>>()?;
         Some(Ask {
-            who: x.ty,
+            who: whole.ty,
             tr: ask.tr,
             lifes,
             types,
@@ -3563,9 +3612,10 @@ impl Maker<'_, '_> {
             .flat_map(|n| n.asks.iter().chain(&n.whole))
             .find(|a| a.tr == tr && a.who == types[0] && a.types == types[1..]);
         let Some(ask) = ask else { return (vec![], pats) };
+        let who = self.bound_whole(ask);
         for (p, is) in pats
             .iter_mut()
-            .zip(std::iter::once(ask.said.as_ref()).chain(ask.args.iter().map(Some)))
+            .zip(std::iter::once(who.as_ref()).chain(ask.args.iter().map(Some)))
         {
             if let Some(is) = is {
                 *p = is.clone();
@@ -3847,6 +3897,23 @@ impl Maker<'_, '_> {
         }
         // Those of `I: for<'a> Tr<'a, Item = &'a u8>` are others here, and then again what they were.
         let mut any = vec![];
+        // Also the one of `for<'a> &'a T: Tr<Item = &'a u8>`.
+        let of = of.map(|mut of| {
+            for x in &mut of {
+                let mut one = |y: &u32| {
+                    if *y <= BOUND || *y == UNKNOWN {
+                        return *y;
+                    }
+                    let known = any.iter().find(|a: &&(u32, u32)| a.0 == *y).map(|a| a.1);
+                    known.unwrap_or_else(|| {
+                        any.push((*y, s.fresh()));
+                        any.last().unwrap().1
+                    })
+                };
+                x.l = x.l.iter().map(&mut one).collect();
+            }
+            of
+        });
         let lifes = said
             .filter(|(a, _)| a.tr == g.atys[it as usize].tr)
             .map_or(vec![], |(a, _)| a.lifes.clone());
@@ -3874,7 +3941,9 @@ impl Maker<'_, '_> {
                     y => own.get(y as usize - 1).copied().unwrap_or(UNKNOWN),
                 };
             }
-            any = (BOUND + 1..).zip(gat.iter().copied()).collect();
+            let named = |i: usize| named.is_some_and(|x| x.1.get(i).is_some_and(|y| *y < BOUND));
+            let fresh = gat.iter().enumerate().filter(|x| !named(x.0));
+            any = fresh.map(|(i, x)| (BOUND + 1 + i as u32, *x)).collect();
         }
         let Some(mut l) = of
             .and_then(|of| self.project(s, it, &lifes, &gat, &of))
@@ -3884,10 +3953,17 @@ impl Maker<'_, '_> {
         };
         let mut to = is.l.to_vec();
         for (x, y) in l.iter_mut().zip(&mut to) {
-            if any.iter().any(|a| a.1 == *x && a.0 == *y) {
+            let for_any = any.iter().find(|a| a.1 == *x).map(|a| a.0);
+            if for_any == Some(*y) {
                 (*x, *y) = (STATIC, STATIC);
-            } else if *y > BOUND && *y != UNKNOWN && x != y {
-                s.lose([b.args, is.ty]);
+            } else if *x == UNKNOWN || *y == BOUND {
+                if x != y {
+                    s.lose([b.args, is.ty]);
+                }
+            } else if for_any.is_some() || *y > BOUND && *y != UNKNOWN && x != y {
+                // No single lifetime is as long as any.
+                s.narrow.push((NONE, tk));
+                (*x, *y) = (STATIC, STATIC);
             }
         }
         is.l = to.into();
@@ -4915,7 +4991,7 @@ impl Maker<'_, '_> {
             let e = s.blame(by, a, b);
             let what = if e.why == Why::Return && s.during.contains(&a) {
                 "captured variable cannot escape `FnMut` closure body"
-            } else if matches!(e.why, Why::Argument | Why::Assign) {
+            } else if matches!(e.why, Why::Argument | Why::Assign) && !s.is_any(b, c) {
                 "borrowed data escapes outside of closure"
             } else {
                 "lifetime may not live long enough"

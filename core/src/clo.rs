@@ -6,7 +6,7 @@ use super::{
     migrate::Part,
     *,
 };
-use crate::util::Buckets;
+use crate::util::{retain_from, Buckets, Settled};
 
 /// A closure of the fn being checked. Its types may still be inferred.
 pub struct PClo {
@@ -51,6 +51,8 @@ pub struct Notes {
     why: [(u32, u8); 2],
     /// What the rules since 2021 would change: see migrate.rs.
     changes: u8,
+    /// For `trim`, of the lists in the order there.
+    settled: Settled<7>,
 }
 impl Notes {
     /// Addresses of what references are made to.
@@ -67,6 +69,7 @@ impl Notes {
         self.boxes.clear();
         self.copied.clear();
         self.at.clear();
+        self.settled.clear();
     }
 }
 /// Step from a captured variable to a place in it. `off`: constant offset in the parent before the step.
@@ -349,29 +352,30 @@ impl Fx<'_> {
             _ => Pick::No,
         }
     }
-    /// Is `FnOnce` all that is asked of the closure that goes where `want` is expected?
+    /// The most that is asked of the closure that goes where `want` is expected: `FNONCE`, `FNMUT`, `FN` or `NONE`.
     #[cold]
-    fn asked_once(&mut self, want: Ty) -> bool {
+    fn asked_kind(&mut self, want: Ty) -> u32 {
         if want == NONE {
-            return false;
+            return NONE;
         }
         let w = self.sh(want);
-        if !self.is_var(w) {
-            return false;
+        if self.dynamic(w) {
+            return self.callable(w).map_or(NONE, |(kind, ..)| FNONCE + kind as u32 - 1);
         }
-        let (mut once, mut more) = (false, false);
+        if !self.is_var(w) {
+            return NONE;
+        }
+        let mut most = NONE;
         for i in 0..self.pending.len() {
             let b = Bound { tr: self.pending[i].tr, args: self.pending[i].args };
             if b.tr & BIND != 0 || b.tr.wrapping_sub(FNONCE) > FN - FNONCE || self.trself(b.tr, b.args) != w {
                 continue;
             }
-            if b.tr == FNONCE {
-                once = true;
-            } else {
-                more = true;
+            if most == NONE || most < b.tr {
+                most = b.tr;
             }
         }
-        once && !more
+        most
     }
     /// The fn pointer type that the closure at `tk` is cast to, with nothing around it but parentheses and blocks, or
     /// `NONE`: `(|x| *x) as fn(&u32) -> u32`.
@@ -1895,7 +1899,11 @@ impl Fx<'_> {
         } else {
             want
         };
-        let once = self.tl_on && !flow && self.asked_once(want);
+        let asked = if self.tl_on && !flow {
+            self.asked_kind(want)
+        } else {
+            NONE
+        };
         let (eps, mut eret) = if flow {
             let l = self.expected_flow(want);
             yt = l[1];
@@ -2024,7 +2032,7 @@ impl Fx<'_> {
             );
         }
         let ret = if asy { self.newvar(false) } else { ret };
-        (self.tl.free, self.tl.only) = (eps.is_none(), once);
+        (self.tl.free, self.tl.asked_kind) = (eps.is_none(), asked);
         let e = self.closure_with(tk, mv, &tys, ret, dst, |s, vals| {
             if asy {
                 let v0 = s.vars.len() as u32;
@@ -2311,8 +2319,10 @@ impl Fx<'_> {
             }
 
             self.tl.rest = NONE;
-            if std::mem::take(&mut self.tl.only) {
-                self.tl.once.push(self.tl.own);
+            match std::mem::replace(&mut self.tl.asked_kind, NONE) {
+                FNONCE => self.tl.once.push(self.tl.own),
+                FNMUT => self.tl.changing.push(self.tl.own),
+                _ => {}
             }
             self.tl.put(
                 trail::K::Closure,
@@ -2848,6 +2858,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn note_whole(&mut self, i: usize, r: Ref, off: u32, ty: Ty) {
         self.notes.uses.insert(i, (r, off, READ, ty));
+        self.notes.settled.inserted(1, i);
     }
     /// The same place by an access of its own, so that parts of a pattern can be captured one by one.
     #[cold]
@@ -2931,14 +2942,18 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn trim(&mut self, n: u32) {
         let x = &mut self.notes;
-        x.roots.retain(|r| r.0 < n);
+        let [roots, uses, taken, ends, peeks, boxes, copied] = x.settled.before(n);
+        retain_from(&mut x.roots, roots, |r| r.0 < n);
         x.at.truncate(x.roots.len());
-        x.uses.retain(|r| rk(r.0) != TMP || (ri(r.0) as u32) < n);
-        x.taken.retain(|r| *r < n);
-        x.ends.retain(|r| *r < n);
-        x.peeks.retain(|r| *r < n);
-        x.boxes.retain(|r| r.0 < n);
-        x.copied.retain(|r| (ri(r.0) as u32) < n);
+        retain_from(&mut x.uses, uses, |r| rk(r.0) != TMP || (ri(r.0) as u32) < n);
+        retain_from(&mut x.taken, taken, |r| *r < n);
+        retain_from(&mut x.ends, ends, |r| *r < n);
+        retain_from(&mut x.peeks, peeks, |r| *r < n);
+        retain_from(&mut x.boxes, boxes, |r| r.0 < n);
+        retain_from(&mut x.copied, copied, |r| (ri(r.0) as u32) < n);
+        let lens =
+            [x.roots.len(), x.uses.len(), x.taken.len(), x.ends.len(), x.peeks.len(), x.boxes.len(), x.copied.len()];
+        x.settled.set(n, lens);
     }
     fn note_copied(&mut self, v: V, t: Ty) {
         if let L(p, o) | M(p, o) = v {

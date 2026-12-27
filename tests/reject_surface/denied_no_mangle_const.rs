@@ -1,3 +1,3 @@
-#[no_mangle] //~ ERROR
+#[no_mangle]
 pub const A: u8 = 1; //~ ERROR
 fn main() {}

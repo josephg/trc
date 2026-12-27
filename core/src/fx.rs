@@ -12117,6 +12117,7 @@ impl<'g> Fx<'g> {
                 } else {
                     NONE
                 };
+                let place = self.tl.pend.filter(|_| raw).map(|p| p.node);
                 if self.tl_on {
                     self.tl_val(e);
                     if self.sh(e.ty()) == t::NEVER {
@@ -12195,9 +12196,13 @@ impl<'g> Fx<'g> {
                     v,
                 );
                 if self.tl_on {
-                    self.tl.point(if raw { NONE } else { n }, amp, r.ty());
+                    match place {
+                        Some(place) => self.tl_raw_lent(place, amp, r.ty()),
+                        None => self.tl.point(if raw { NONE } else { n }, amp, r.ty()),
+                    }
                     if !raw && self.tl.passes(n) && !self.lasting(q, m) {
-                        if if DR { ext } else { self.tl_extended(amp) } {
+                        // `Drops::ext` knows nothing of an operator that follows.
+                        if (!DR || ext) && self.tl_extended(amp) {
                             self.tl.lasts(n)
                         } else {
                             self.tl.passing(n)
@@ -13030,6 +13035,9 @@ impl<'g> Fx<'g> {
             if idx {
                 if let Lt::Tuple(s, n) = self.lk(ty) {
                     if name < n {
+                        if self.lnt.is_some() {
+                            self.saw_field(NONE);
+                        }
                         let et = self.telem(ty, s, name);
                         if self.tl_on {
                             self.tl_field(ty, trail::PART | name, et);

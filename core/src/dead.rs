@@ -9,7 +9,10 @@ use crate::{
     lint::{angles, close, cut_out, extent, hollow, open, regions},
     mac,
 };
-use std::collections::{HashMap, HashSet};
+
+// Nearly all keys are numbers of this program.
+type HashMap<K, V> = std::collections::HashMap<K, V, crate::glob::Bh>;
+type HashSet<K> = std::collections::HashSet<K, crate::glob::Bh>;
 
 #[path = "olds.rs"]
 pub mod olds;
@@ -33,6 +36,16 @@ pub enum Kind {
     Impl,
     Mod,
     Use,
+}
+
+/// How a `pub use` names something.
+#[derive(Clone, Copy)]
+enum Given {
+    /// All that is `pub` in it, `m::*`.
+    All,
+    Itself,
+    /// On the way to something else.
+    Way,
 }
 
 struct Item {
@@ -88,12 +101,12 @@ struct Scan<'a> {
     /// Fields that are read, of any struct: by name, and by number.
     read: HashSet<u32>,
     /// Where the type is known: the same by name and `Adt::tok`; and of which structs the names at these places are.
-    read_of: HashSet<(u32, u32)>,
+    read_of: HashMap<u32, HashSet<u32>>,
     typed: HashMap<u32, Vec<u32>>,
     /// Which fns the names at these places call: by where the names of those are declared.
     known: HashMap<u32, Vec<u32>>,
     /// Structs of which something is taken over with `..`, or that a pattern looks at.
-    places: HashSet<(u32, u32)>,
+    places: HashSet<((u32, u32), u32)>,
     numbers: HashSet<u32>,
     /// Variants that are named where a value is made.
     made: HashSet<u32>,
@@ -102,6 +115,8 @@ struct Scan<'a> {
     named: HashSet<u32>,
     /// Names in a `pub use`, and all that other crates may get at.
     given: HashSet<u32>,
+    /// What each `pub use` names, the module it is in, and how: as long as nobody knows whether other crates get there.
+    exports: Vec<(u32, u32, Given)>,
     open: HashSet<u32>,
     /// The name `main`.
     main: Option<u32>,
@@ -142,15 +157,15 @@ fn declared(g: &G, f: u32) -> Option<Vec<u32>> {
 }
 /// All items of the program.
 fn scan<'a>(g: &'a G, fields: &[(u32, u32)], called: &[(u32, u32)], paths: bool) -> Scan<'a> {
-    let mut typed: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut typed: HashMap<u32, Vec<u32>> = HashMap::default();
     for (q, adt) in fields {
         let l = typed.entry(*q).or_default();
         if !l.contains(adt) {
             l.push(*adt);
         }
     }
-    let mut known: HashMap<u32, Vec<u32>> = HashMap::new();
-    let mut of_fn: HashMap<u32, Option<Vec<u32>>> = HashMap::new();
+    let mut known: HashMap<u32, Vec<u32>> = HashMap::default();
+    let mut of_fn: HashMap<u32, Option<Vec<u32>>> = HashMap::default();
     let mut open = vec![];
     for (q, f) in called {
         if let Some(q) = g.given(*q) {
@@ -170,16 +185,17 @@ fn scan<'a>(g: &'a G, fields: &[(u32, u32)], called: &[(u32, u32)], paths: bool)
         groups: vec![],
         pattern: 0,
         bar: 0,
-        read: HashSet::new(),
-        places: HashSet::new(),
+        read: HashSet::default(),
+        places: HashSet::default(),
         typed,
-        read_of: HashSet::new(),
-        numbers: HashSet::new(),
-        made: HashSet::new(),
+        read_of: HashMap::default(),
+        numbers: HashSet::default(),
+        made: HashSet::default(),
         whole: false,
-        named: HashSet::new(),
-        given: HashSet::new(),
-        open: HashSet::new(),
+        named: HashSet::default(),
+        given: HashSet::default(),
+        exports: vec![],
+        open: HashSet::default(),
         main: g.syms.find("main"),
         paths: vec![],
         with_paths: paths,
@@ -209,7 +225,9 @@ pub fn dead(
     }
     let mut s = items.0;
     s.open.clear();
-    s.read_of.extend(filled);
+    for (name, adt) in filled {
+        s.read_of.entry(*name).or_default().insert(*adt);
+    }
     s.roots(&|_| false);
     let roots: Vec<bool> = s.items.iter().map(|x| x.root).collect();
     s.roots(allowed);
@@ -246,7 +264,7 @@ struct Dead {
 /// The messages for `dead`, one for all parts of the same.
 fn together(dead: Vec<Dead>) -> Vec<(u32, String)> {
     let mut groups: Vec<Vec<Dead>> = vec![];
-    let mut of: HashMap<(u32, &str), usize> = HashMap::new();
+    let mut of: HashMap<(u32, &str), usize> = HashMap::default();
     for x in dead {
         let group = x.of.map(|of_item| *of.entry((of_item, x.how)).or_insert(groups.len()));
         match group.filter(|i| *i < groups.len()) {
@@ -412,12 +430,24 @@ impl Scan<'_> {
             return q + 1;
         }
         if t & 63 == k::INT && g.tok(q - 1) == k::DOT {
-            self.numbers.insert(t >> 6);
+            self.reads_number(t >> 6, q);
         }
         // `x.0.1` has the token `0.1`.
         if t & 63 == k::FLOAT && g.tok(q - 1) == k::DOT {
-            self.numbers
-                .extend(g.tok_text(t).split('.').filter_map(|i| i.parse::<u32>().ok()));
+            let numbers: Vec<u32> = g.tok_text(t).split('.').filter_map(|i| i.parse().ok()).collect();
+            match self.typed.get(&q) {
+                // The body has told of both, in their order.
+                Some(l) if l.len() == numbers.len() => {
+                    for (i, adt) in numbers.into_iter().zip(l) {
+                        self.read_of.entry(i).or_default().insert(*adt);
+                    }
+                }
+                _ => {
+                    for i in numbers {
+                        self.reads_number(i, q);
+                    }
+                }
+            }
         }
         if t & 63 != k::KW {
             return q + 1;
@@ -569,6 +599,7 @@ impl Scan<'_> {
         } else if macro_ && prev & 63 != k::PATH {
             self.reads(n, q);
         } else if pattern
+            && g.tok(self.group().end) & 63 == k::RC // and no parameter of a fn
             && matches!(prev & 63, k::LC | k::COMMA | k::KW | k::RB)
             && !(next == k::COLON && g.tok(q + 2) == kw(s::UNDERSCORE) && matches!(g.tok(q + 3) & 63, k::COMMA | k::RC))
         {
@@ -588,14 +619,27 @@ impl Scan<'_> {
     /// The field `n` is read at `q`: that of a struct, or if a body does not say which, of any.
     fn reads(&mut self, n: u32, q: u32) {
         match self.typed.get(&q) {
-            Some(l) => self.read_of.extend(l.iter().map(|adt| (n, *adt))),
+            Some(l) => self.read_of.entry(n).or_default().extend(l),
             None => {
                 self.read.insert(n);
             }
         }
     }
+    /// The same for the field `i` of a tuple or a struct like one.
+    fn reads_number(&mut self, i: u32, q: u32) {
+        match self.typed.get(&q) {
+            Some(l) => self.read_of.entry(i).or_default().extend(l),
+            None => {
+                self.numbers.insert(i);
+            }
+        }
+    }
     /// Is the field `x` of the struct or union `up` read somewhere?
     fn is_read(&self, x: &Item, up: &Item) -> bool {
+        self.read.contains(&x.name) || self.is_read_of(x, up)
+    }
+    /// Does a body read it that says of which struct it is?
+    fn is_read_of(&self, x: &Item, up: &Item) -> bool {
         let g = self.g;
         // `Adt::tok` is behind the name and the parameters.
         let of = |adt: u32| {
@@ -603,25 +647,34 @@ impl Scan<'_> {
                 && adt > up.tok
                 && (up.tok + 1..adt).all(|q| !matches!(g.tok(q) & 63, k::SEMI | k::RC))
         };
-        self.read.contains(&x.name) || self.read_of.iter().any(|r| r.0 == x.name && of(r.1))
+        self.read_of.get(&x.name).is_some_and(|l| l.iter().any(|adt| of(*adt)))
     }
     /// What the group behind the type or variant `n` at `q` says of its fields.
     fn shape(&mut self, n: u32, q: u32) {
         let (next, macro_, pattern) = (self.g.tok(q + 1) & 63, self.group().what == In::Macro, self.in_pattern(q));
         if next == k::LP && (pattern || macro_) {
-            self.look(n, q + 1);
+            self.look(self.named(n, q), q + 1);
+        }
+        if next == k::LC && (pattern || macro_) {
+            self.look_by_number(self.named(n, q), q + 1);
         }
         if next == k::LC && !pattern {
             self.taken_over(q + 1);
         }
     }
+    /// The name `n` at `q`, and what is before it in its path, or `NONE`.
+    fn named(&self, n: u32, q: u32) -> (u32, u32) {
+        (n, self.path_before(q).unwrap_or(NONE))
+    }
     /// The pattern `n(..)`: which places does it look at?
-    fn look(&mut self, n: u32, at: u32) {
+    fn look(&mut self, n: (u32, u32), at: u32) {
         let g = self.g;
         let (mut q, e, mut i) = (at + 1, close(g, at), 0);
         while q < e {
             if g.tok(q) == k::DOT2 {
-                for i in i..32 {
+                // How many are left out is not known here.
+                let more = q + 2 < e;
+                for i in if more { i..32 } else { 0..0 } {
                     self.places.insert((n, i));
                 }
                 return;
@@ -631,6 +684,18 @@ impl Scan<'_> {
                 self.places.insert((n, i));
             }
             (q, i) = (z + 1, i + 1);
+        }
+    }
+    /// The same for `n { 0: x }`.
+    fn look_by_number(&mut self, n: (u32, u32), at: u32) {
+        let g = self.g;
+        let (mut q, e) = (at + 1, close(g, at));
+        while q < e {
+            let ignored = g.tok(q + 2) == kw(s::UNDERSCORE) && q + 3 >= self.until(q, |t| t == k::COMMA);
+            if g.tok(q) & 63 == k::INT && g.tok(q + 1) == k::COLON && !ignored {
+                self.places.insert((n, g.tok(q) >> 6));
+            }
+            q = self.until(q, |t| t == k::COMMA) + 1;
         }
     }
     /// `S { a: 1, ..x }` reads fields without naming them.
@@ -730,7 +795,11 @@ impl Scan<'_> {
             let (mut p, e) = (list + 1, close(g, list));
             while p < e {
                 self.pattern = self.until(p, |t| t == k::COLON || t == k::COMMA);
-                self.head(p, self.pattern, u32::MAX);
+                // A plain name uses nothing, and is no field behind the comma before it.
+                let name = if g.tok(p) == kw(s::MUT) { p + 1 } else { p };
+                if name + 1 != self.pattern || g.tok(name) & 63 != k::IDENT {
+                    self.head(p, self.pattern, u32::MAX);
+                }
                 p = g.skip_field(p, e);
             }
         }
@@ -911,9 +980,11 @@ impl Scan<'_> {
                 renamed.push((t >> 6, g.tok(p - 2) >> 6));
             }
             if public {
-                self.items[0].uses.push(t >> 6);
-                self.made.insert(t >> 6);
-                self.given.insert(t >> 6);
+                // `pub use m::X` gives `X` and not all of `m`, but for `m::{self, X}`.
+                let (list, is_way) = (p + 2, n == k::PATH);
+                let itself = || g.tok(list) & 63 == k::LC && (list..close(g, list)).any(|i| g.tok(i) == kw(s::SELF));
+                let how = if is_way && !itself() { Given::Way } else { Given::Itself };
+                self.exports.push((t >> 6, self.group().module, how));
             }
         }
         for (new, old) in renamed {
@@ -930,8 +1001,7 @@ impl Scan<'_> {
     /// `pub use m::*`: all that is public in `m`, or in any module of that name.
     fn everything(&mut self, p: u32) {
         if let Some(n) = self.path_before(p) {
-            self.items[0].uses.push(n);
-            self.items[0].parts.push(n);
+            self.exports.push((n, self.group().module, Given::All));
         }
     }
 
@@ -1007,7 +1077,7 @@ impl Scan<'_> {
         let i = self.part(p, of, Kind::Place, n);
         self.items[i as usize].public |= p > q && g.tok(p - 1) == kw(s::PUB);
         if nothing {
-            self.places.insert((self.items[of as usize].name, n));
+            self.places.insert(((self.items[of as usize].name, NONE), n));
         }
         // The type itself is read with the next tokens.
         let e = self.until_type(p);
@@ -1084,6 +1154,35 @@ impl Scan<'_> {
         }
         for x in &mut self.paths {
             settle(&mut x.1);
+        }
+        for x in &mut self.exports {
+            settle(&mut x.1);
+        }
+        self.settle_exports();
+    }
+    /// A `pub use` gives something to other crates if they can get to its module, which one in another module may give.
+    fn settle_exports(&mut self) {
+        let mut left = std::mem::take(&mut self.exports);
+        loop {
+            let before = left.len();
+            for (name, module, how) in std::mem::take(&mut left) {
+                if !self.outside(module) {
+                    left.push((name, module, how));
+                    continue;
+                }
+                self.items[0].uses.push(name);
+                match how {
+                    Given::All => self.items[0].parts.push(name),
+                    Given::Itself => {
+                        self.made.insert(name);
+                        self.given.insert(name);
+                    }
+                    Given::Way => {}
+                }
+            }
+            if left.len() == before {
+                return;
+            }
         }
     }
     /// Can other crates name item `i`, if it is `pub`?
@@ -1237,7 +1336,7 @@ impl Scan<'_> {
 
     /// Marks all that is used from the roots, and from those that `seed` names.
     fn reach(&mut self, seed: impl Fn(usize) -> bool) {
-        let mut by: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut by: HashMap<u32, Vec<u32>> = HashMap::default();
         for (i, x) in self.items.iter().enumerate() {
             if matches!(x.kind, Kind::Field | Kind::Place | Kind::Variant | Kind::Mod) && i != 0 {
                 continue;
@@ -1314,6 +1413,7 @@ impl Scan<'_> {
     }
     fn report(&self, seeds: &[bool]) -> Vec<Dead> {
         let g = self.g;
+        let others = self.other_names();
         let mut out = vec![];
         for (i, x) in self.items.iter().enumerate() {
             if x.live || x.root || seeds[i] || i == 0 || mac::in_prelude(x.tok) {
@@ -1330,6 +1430,18 @@ impl Scan<'_> {
                 && matches!(x.kind, Kind::Field | Kind::Place | Kind::Variant)
                 && !up.live
                 && up.kind != Kind::Variant
+            {
+                continue;
+            }
+            // Nor is an item in the body of something dead.
+            let is_item = !matches!(x.kind, Kind::Field | Kind::Place | Kind::Variant | Kind::Impl);
+            if x.up != 0 && is_item && !up.live && matches!(up.kind, Kind::Fn | Kind::Const | Kind::Static) {
+                continue;
+            }
+            // Of a variant that is never made, only that is told.
+            if matches!(x.kind, Kind::Field | Kind::Place)
+                && up.kind == Kind::Variant
+                && (!self.items[up.up as usize].live || !self.made.contains(&up.name))
             {
                 continue;
             }
@@ -1352,18 +1464,12 @@ impl Scan<'_> {
                 Kind::Union => "union",
                 Kind::Variant if !self.made.contains(&x.name) => "variant",
                 Kind::Field if !self.is_read(x, up) && !self.whole && !self.all_read(x.up) => "field",
-                Kind::Place if self.unread_place(x) => {
+                Kind::Place if self.unread_place(x, &others) => {
                     out.push(Dead { at: x.tok, what: "field", name: x.name.to_string(), how: "read", of: Some(x.up) });
                     continue;
                 }
                 _ => continue,
             };
-            if matches!(x.kind, Kind::Field)
-                && up.kind == Kind::Variant
-                && (!self.items[up.up as usize].live || !self.made.contains(&up.name))
-            {
-                continue;
-            }
             if x.kind == Kind::Variant && !up.live {
                 continue;
             }
@@ -1381,19 +1487,45 @@ impl Scan<'_> {
         }
         out
     }
-    /// A place of a tuple struct is read by its number, or by a pattern.
-    fn unread_place(&self, x: &Item) -> bool {
+    /// The names that a pattern may have for a type or variant beside its own, by that: a `type`, `use m::S as Other`.
+    fn other_names(&self) -> HashMap<u32, Vec<u32>> {
+        let mut others: HashMap<u32, Vec<u32>> = HashMap::default();
+        for y in self.items.iter().filter(|y| matches!(y.kind, Kind::Alias | Kind::Use)) {
+            for n in y.uses.iter().filter(|n| **n != y.name) {
+                others.entry(*n).or_default().push(y.name);
+            }
+        }
+        others
+    }
+    /// A place of a tuple struct or variant is read by its number, or by a pattern.
+    fn unread_place(&self, x: &Item, others: &HashMap<u32, Vec<u32>>) -> bool {
         let up = &self.items[x.up as usize];
-        // A pattern may name the struct by an alias.
-        let looked = self.places.iter().any(|p| {
-            p.1 == x.name
-                && (p.0 == up.name
-                    || self
-                        .items
-                        .iter()
-                        .any(|y| y.name == p.0 && matches!(y.kind, Kind::Alias | Kind::Use)))
-        });
-        up.kind != Kind::Variant && !self.numbers.contains(&x.name) && !looked && !self.whole && !self.all_read(x.up)
+        let is_variant = up.kind == Kind::Variant;
+        // Only a pattern reads that of a variant.
+        if self.whole
+            || !is_variant && (self.numbers.contains(&x.name) || self.is_read_of(x, up))
+            || self.all_read(x.up)
+        {
+            return false;
+        }
+        // Another name may have others too.
+        let mut names = vec![up.name];
+        let mut i = 0;
+        while let Some(n) = names.get(i) {
+            let more = others.get(n).into_iter().flatten().filter(|n| !names.contains(n));
+            let more: Vec<u32> = more.copied().collect();
+            names.extend(more);
+            i += 1;
+        }
+        // `B::One(x)` says nothing of `A::One`.
+        let own_enum = is_variant.then(|| self.items[up.up as usize].name);
+        let of_another = |before: u32| {
+            own_enum.is_some_and(|own| own != before)
+                && self.items.iter().any(|y| y.name == before && y.kind == Kind::Enum)
+        };
+        !self.places.iter().any(|((name, before), i)| {
+            *i == x.name && names.contains(name) && !(*name == up.name && of_another(*before))
+        })
     }
 }
 /// Is the first parameter of the fn whose name is at `q` a `self`?
