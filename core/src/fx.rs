@@ -914,6 +914,9 @@ pub struct Fx<'g> {
     let_types: Vec<(u32, Ty)>,
     /// The `;` behind the last expression of a block, which would be its value without that, and the type of it.
     given_up: Vec<(u32, Ty)>,
+    /// The right operand of an operator of the language that is of another type than the left one: where it begins, and
+    /// the type that it should have.
+    pub right_operand: Option<(u32, Ty)>,
     /// What the call that was looked at last takes.
     taken: Option<arguments::Taken>,
     origins: Vec<annotations::Origin>,
@@ -1273,6 +1276,7 @@ impl<'g> Fx<'g> {
             let_types: vec![],
             given_up: vec![],
             taken: None,
+            right_operand: None,
             origins: vec![],
             watching: false,
             within: None,
@@ -16450,7 +16454,7 @@ impl<'g> Fx<'g> {
             true
         };
         behind && self.own.is_some() && !self.nostruct && {
-            let t = self.tdef(self.self_ty);
+            let t = di(self.tdef(self.self_ty)) as u32;
             self.assoc(t, self.peek(1).payload()) == 0
         }
     }
@@ -17819,7 +17823,7 @@ impl<'g> Fx<'g> {
                     self.tag(vd, ds, ty);
                     self.counted = (self.p, n as u32);
                     if self.telling {
-                        self.note_taken_fields(ty, fields, n as usize);
+                        self.note_taken_fields(vd, ty, fields, n as usize);
                     }
                     self.p += 1;
                     let s0 = self.due();
@@ -22244,7 +22248,9 @@ impl<'g> Fx<'g> {
                 } else {
                     self.tl_scrut_ends(e.ty());
                 }
-                self.tl.told_scrut(told);
+                // No variable has the type then, so it is told also if it names no lifetime: `let _: fn(&u8) = f;`.
+                let tells = self.g.tok(pe) == k::COLON && self.life_slots(ty) != 0;
+                self.tl.told_scrut(if tells { pe + 1 } else { told });
             }
         }
         if e.v() == Done || matches!(e.v(), M(p, 0) | L(p, 0) if p == d.p) {

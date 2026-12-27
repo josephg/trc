@@ -7,6 +7,7 @@ In first_errors.txt each line is a program that is not finished: the whole text 
 """
 import difflib
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -42,7 +43,8 @@ def said(command, source, directory):
     done = subprocess.run(command, capture_output=True, text=True, timeout=60)
     if done.returncode != 1:
         return f"exit {done.returncode} instead of 1"
-    return done.stderr
+    # rustc looks for the source of its library among what rustup has installed; ours is in the compiler.
+    return re.sub(r"(--> |::: )\S*/library/", r"\1/library/", done.stderr)
 
 
 def failure(compiler, source, directory):
