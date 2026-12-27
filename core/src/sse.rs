@@ -107,7 +107,7 @@ impl Avx {
         let (n, m) = ((!how >> 3 & 15) as usize, (end & 7) as usize);
         let fits = if two {
             // Each of them once; what is there only once may be something that the instruction does not read.
-            end >> 6 == 3 && end >> 3 & 7 == to && n + m == 1
+            end >= 0xc0 && end >> 3 & 7 == to && n + m == 1
         } else {
             end == 0xc0 && n == 0 && map == 1 && matches!(op, 0xd7 | 0x50)
         };
@@ -300,13 +300,13 @@ impl Cg<X64> {
             .collect();
         let sret = b.extra[x + 1];
         if name == "simd_lt" {
-            if let Some(next) = only_signs(g, b, i, &args, &ps, sret, ret) {
-                self.signs = Some((next, args[0].0));
+            if let Some(taker) = only_signs(g, b, i, &args, &ps, sret, ret) {
+                self.signs = Some(Signs { taker, of: args[0].0 });
                 self.simd_end(g, b, i, ret, sret);
                 return true;
             }
-        } else if let Some((_, of)) = self.signs.take_if(|s| s.0 == i) {
-            args[0].0 = of;
+        } else if let Some(s) = self.signs.take_if(|s| s.taker == i) {
+            args[0].0 = s.of;
         }
         let number = |t: Ty| g.layout(g.inner(t)).kind;
         let operands = |c: &Self| args.iter().fold(0, |s, a| s | c.vec_set(a.0));
