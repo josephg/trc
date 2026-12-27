@@ -212,7 +212,7 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
                     });
                     let p = *place.get_or_insert_with(|| g.codes.place());
                     let b = x.batch(i as usize, p - g.old.parts.len(), errs);
-                    g.pbatch.set(i as usize, b);
+                    g.pbatch.put(i as usize, b);
                     let calls = if b.end_fn == u32::MAX {
                         vec![]
                     } else {
@@ -271,9 +271,8 @@ fn instance_behind(g: &G, code: CodeRef) -> Option<u32> {
         return Some(i);
     }
     let mut f = code.as_fn()?;
-    let x = &g.fns[f as usize];
-    if x.body == 0 && x.import & crate::attr::OWN != 0 {
-        f = x.import & !crate::attr::OWN;
+    if g.fns[f as usize].body == 0 {
+        f = g.meant(f).unwrap_or(f);
     }
     (g.fns[f as usize].body != 0).then(|| g.instance(f, t::UNIT, 0))
 }

@@ -17,7 +17,7 @@ impl G {
                 if !im.neg && !l.iter().any(|x: &(u32, _)| x.0 == c) && self.matr(im.args, args, &mut b, im.rlx) {
                     l.push((c, b));
                 }
-                c = self.next_impl(im.next);
+                c = self.next_impl(c);
             }
         }
         l

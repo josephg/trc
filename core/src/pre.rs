@@ -302,9 +302,18 @@ impl G {
     pub fn keys_of(&self, tag: u32) -> impl Iterator<Item = &[u32; 5]> {
         self.old.keys.iter().filter(move |k| k[0] == tag)
     }
+    /// Object `i`, of the image or another crate, is `x` in this program. For those who write files.
+    pub fn change_object(&self, i: usize, x: Obj) {
+        self.changed_objs.get_mut().insert(i as u32, Box::new(x));
+    }
     /// Object `i`.
     #[inline]
     pub fn ob(&self, i: usize) -> &Obj {
+        if !self.changed_objs.is_empty() {
+            if let Some(x) = self.changed_objs.get(&(i as u32)) {
+                return x;
+            }
+        }
         let p = unsafe { AtomicPtr::from_ptr(self.objs.spot(i) as *mut *mut Obj) }.load(Acquire);
         if p.is_null() {
             self.old_ob(i)

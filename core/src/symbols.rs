@@ -268,7 +268,7 @@ impl<'a> Writer<'a> {
         }
         let i = t.as_instance().unwrap() as usize;
         let x = self.g.insts[i];
-        if self.g.lines && i < self.g.pbatch.len() {
+        if self.g.lines && i < self.g.base.insts as usize {
             if let Some(n) = self.g.ready_name(x.f, x.args) {
                 return self.out.extend(n);
             }

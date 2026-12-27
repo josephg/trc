@@ -442,7 +442,7 @@ impl G {
                 let mut b = vec![NONE; im.np as usize];
                 let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
                 if !self.matr(im.args, t, &mut b, im.rlx) {
-                    c = self.next_impl(im.next);
+                    c = self.next_impl(c);
                     continue;
                 }
                 // How a closure is called is not known here before its fn has been read: nobody may ask, as the answer
@@ -481,7 +481,7 @@ impl G {
                     }
                     r = r.max(x);
                 }
-                c = self.next_impl(im.next);
+                c = self.next_impl(c);
             }
             // For fn pointers core has one of `Unpin`, for `fn(*const T)`, and one for `*const T` with a pattern.
             if any

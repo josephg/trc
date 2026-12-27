@@ -15470,7 +15470,7 @@ impl<'g> Fx<'g> {
     /// Has a trait that this code could name an item `name`?
     #[inline]
     fn in_traits(&self, name: u32) -> bool {
-        self.g.in_traits(name) || self.g.tsym.raw_get(name) != 0 && self.of_lib()
+        self.g.in_traits(name) || self.g.tsym.read(name) != 0 && self.of_lib()
     }
     /// Method lookup when a trait has a method of this name: SPEC 6.6 with 11.3.
     #[inline(never)]
@@ -16979,11 +16979,11 @@ impl<'g> Fx<'g> {
     fn outer_static(&mut self, c: usize) -> E {
         crate::ceval::need(self.g, c);
         let k = &self.g.consts[c];
-        if k.import & crate::attr::OWN != 0 {
+        if let Some(own) = self.g.meant(c as u32 | crate::attr::OWN) {
             // What counts is how it is declared here.
 
             let u = std::mem::replace(&mut self.uns, true);
-            let v = self.const_place((k.import & !crate::attr::OWN) as usize).v();
+            let v = self.const_place(own as usize).v();
             self.uns = u;
             if !self.cmode {
                 return E::new(k.ty, v);

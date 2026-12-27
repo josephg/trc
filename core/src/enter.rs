@@ -227,7 +227,7 @@ pub fn decls(g: &G, p: &Piece, mods: &Mods) {
             *g.mac.decls.get_mut() = true;
         }
         g.names.get_mut().reserve(1);
-        g.mac.paths.set(m.name as usize, 1);
+        g.mac.paths.publish(m.name as usize, 1);
         if !g.names.at(at, MACSYM | m.name).define(0, mkdef(d::MACRO, g.mac.add(m)), vis) {
             fail(tok, format!("the name `{}` is defined multiple times", g.name(m.name)));
         }
@@ -287,7 +287,7 @@ pub fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods]) -> Vec<Hole> {
     intrinsics(g);
     // The lists of trait items by name.
     for i in t0..b.titems {
-        g.list_item(g.titems[i as usize].next, i);
+        g.list_item(g.titems[i as usize].name, i);
     }
     list.iter()
         .filter_map(|p| p.1.hole.filter(|_| p.0 == expansions).map(|h| Hole { order: NONE, ..h }))
@@ -351,10 +351,10 @@ fn adopt(g: &G, i0: u32, t0: u32) {
             if to == FNONCE && dk(x.def) == d::ATYPE {
                 x.def = mkdef(d::ATYPE, OUTPUT);
             }
-            g.names.set(TROWN | to, x.next, (dk(x.def) != d::ATYPE) as usize, x.def);
+            g.names.set(TROWN | to, x.name, (dk(x.def) != d::ATYPE) as usize, x.def);
             // `drop` is only entered in programs where something has one, see `signatures`.
             if to == DROP {
-                x.next = s::DERIVE;
+                x.name = s::DERIVE;
             }
         }
     }
@@ -579,9 +579,9 @@ impl Placed<'_> {
         }
         for (i, x) in p.titems.iter().enumerate() {
             let (def, tr) = (b.item(x.def) + if dk(x.def) == d::ATYPE { b.atys } else { 0 }, x.tr + b.traits);
-            g.titems.set(b.titems as usize + i, TItem { def, tr, next: x.next, n: 0 });
-            if !g.names.at(TROWN | tr, x.next).define((dk(def) != d::ATYPE) as usize, def, 0) {
-                self.bad.push((TROWN | tr, x.next));
+            g.titems.set(b.titems as usize + i, TItem { def, tr, name: x.name, n: 0 });
+            if !g.names.at(TROWN | tr, x.name).define((dk(def) != d::ATYPE) as usize, def, 0) {
+                self.bad.push((TROWN | tr, x.name));
             }
         }
     }
@@ -776,7 +776,7 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
         for x in &p.titems {
             let y = b.item(x.def) + if dk(x.def) == d::ATYPE { b.atys } else { 0 };
             all.push((
-                (TROWN | x.tr + b.traits, x.next, (dk(y) != d::ATYPE) as usize),
+                (TROWN | x.tr + b.traits, x.name, (dk(y) != d::ATYPE) as usize),
                 y,
                 match dk(y) {
                     d::FN => g.fns[di(y)].sig,
