@@ -1536,8 +1536,7 @@ where
         self.vecs.avx = false;
         if Self::VECS && !b.win && (b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::VECTORS)) {
             let free = (Self::FLOCALS & !self.busy) >> 32;
-            let has = self.isa_bits & crate::features::isa::AVX != 0;
-            self.vecs.plan(g, b, &self.home, free as u32, has);
+            self.vecs.plan(g, b, &self.home, free as u32);
         }
         let vecs = !self.vecs.of.is_empty();
         self.modes = b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::MODES);
