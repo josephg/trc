@@ -1023,7 +1023,10 @@ impl Fx<'_> {
         let g = self.g;
         let written = t;
         // The impl around it may say itself what it is.
-        let t = match self.item_of_impl(it, args) {
+        let by_impl = self.item_of_impl(it, args);
+        // That may be the same item of another type: `type T = <&'a A as Tr>::T` in an impl for `&'a W<A>`.
+        let of_other = by_impl.is_some_and(|is| is != written);
+        let t = match by_impl {
             // One with lifetimes of its own stays what it is in the type, too.
             Some(is) if g.own_life_count(it) == 0 => is,
             _ if t & LOCAL == 0 && g.hasj(t) => self.nz(t),
@@ -1095,7 +1098,9 @@ impl Fx<'_> {
             lists.push((*t, out.l.split_off(from)));
         }
         let o = self.opened(t);
-        if o.open && matches!(g.tys[(t & BASE) as usize], Tk::Proj(x, _) if x == it && mods(t) == 0) {
+        let stays = matches!(g.tys[(t & BASE) as usize], Tk::Proj(x, a) if x == it && mods(t) == 0
+            && !(of_other && self.is_of_other(it, a, &of)));
+        if o.open && stays {
             // It stays what it is: first its own lifetimes, then those of the trait, then those in the types.
             out.l.push(PROJ | out.tys.len() as u32);
             out.tys.push(t);
@@ -1129,6 +1134,11 @@ impl Fx<'_> {
         };
         out.l.extend(l);
         Ok(())
+    }
+    /// Is the item `it` with the arguments `a` that of other types than `of`?
+    fn is_of_other(&mut self, it: ATyId, a: Ty, of: &[Ty]) -> bool {
+        let (of_trait, _) = self.item_args(it, a);
+        *self.g.trargs(self.g.trait_of(it), &of_trait) != *of
     }
     /// The type `t` of the signature is `is` here, though it is still written as a projection.
     fn is_item(&mut self, t: Ty, is: Ty) {
