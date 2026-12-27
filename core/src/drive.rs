@@ -8,7 +8,7 @@ use crate::{
     image::{self, Crate, Image},
     inside, lex, load, opts, pm, realstd, subt, target, util, wasm, x64, INSIDE,
 };
-use std::collections::{hash_map::Entry, HashMap};
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::sync::Arc;
 
 /// What to compile. `externs`: names and ids of the crates it may use, all in `base`. `given`: the text of its files,
@@ -173,19 +173,70 @@ pub fn superfluous(g: &G, o: &opts::Opts, errs: &[CompileError]) -> bool {
     if !errs.iter().any(open) {
         return false;
     }
-    let krate = g.crates.last().unwrap();
-    let names: Vec<&String> = krate
-        .externs
-        .iter()
-        .map(|e| &e.0)
-        .filter(|n| !n.starts_with('<') && o.externs.iter().any(|e| e.0 == **n))
-        .collect();
-    if names.is_empty() {
+    // The search for errors may have ended before all was looked up: what the text has may be named, too.
+    let spare = without_mention(g, unnamed(g, o));
+    let some = !spare.is_empty();
+    SPARE.set(spare);
+    some
+}
+
+/// Would the program be another one without the crates that it never names? They would bring a library with them, fns
+/// that run before `main`, names for the linker or an allocator. Then another go is without these, too.
+#[cold]
+pub fn changed_by_unnamed(g: &G, o: &opts::Opts) -> bool {
+    let spare = unnamed(g, o);
+    if spare.is_empty() {
         return false;
     }
-    let mut open: Vec<(u32, &String)> = names
+    let own = g.crates.last().unwrap();
+    // All that a named one stands on is there, whoever else has it.
+    let mut there: HashSet<u64> = HashSet::new();
+    let mut due: Vec<&(String, u64)> = own.externs.iter().filter(|e| !spare.contains(&e.0)).collect();
+    while let Some((_, id)) = due.pop() {
+        if there.insert(*id) {
+            due.extend(g.crates.iter().filter(|c| c.id == *id).flat_map(|c| &c.externs));
+        }
+    }
+    let gone: Vec<&crate::Crate> = g
+        .crates
+        .iter()
+        .filter(|c| c.metadata != "std" && c.id != own.id && !there.contains(&c.id))
+        .collect();
+    let is_gone = |module: u32| gone.iter().any(|c| c.root == g.crate_of(module));
+    let module_of = |x: &LinkedBits| match x.get() {
+        Linked::Fn(f) => g.fns[f].module,
+        Linked::Static(c) => g.consts[c].module,
+    };
+    let matters = gone.iter().any(|c| !c.libs.is_empty())
+        || g.exports.lock().unwrap().iter().any(|x| is_gone(module_of(&x.0)))
+        || g.firsts.lock().unwrap().iter().any(|x| is_gone(g.consts[x.0].module));
+    if matters {
+        SPARE.set(spare);
+    }
+    matters
+}
+
+/// The names of the crates that were given to this one and that it has not looked for. If all of it has been read, it
+/// doesn't name them: text that is left out by a `cfg`, or a macro that nobody calls, doesn't count.
+fn unnamed(g: &G, o: &opts::Opts) -> Vec<String> {
+    let krate = g.crates.last().unwrap();
+    let given = krate.externs.iter().map(|e| &e.0);
+    given
+        .filter(|n| !n.starts_with('<') && o.externs.iter().any(|e| e.0 == **n))
+        .filter(|n| !o.forced.contains(n) && !g.was_named(n))
+        .cloned()
+        .collect()
+}
+
+/// Those of `names` that neither the text of this crate has nor what macros made of it.
+fn without_mention(g: &G, names: Vec<String>) -> Vec<String> {
+    if names.is_empty() {
+        return names;
+    }
+    let krate = g.crates.last().unwrap();
+    let mut open: Vec<(u32, String)> = names
         .into_iter()
-        .map(|n| (g.sym_of(n, false) << 6 | lex::k::IDENT, n))
+        .map(|n| (g.sym_of(&n, false) << 6 | lex::k::IDENT, n))
         .collect();
     let mut look = |a: u32, b: u32| {
         for t in g.toks_at(a, b) {
@@ -200,10 +251,7 @@ pub fn superfluous(g: &G, o: &opts::Opts, errs: &[CompileError]) -> bool {
     for (s, e) in g.expansions() {
         look(s, e);
     }
-    let spare: Vec<String> = open.into_iter().map(|x| x.1.clone()).collect();
-    let some = !spare.is_empty();
-    SPARE.set(spare);
-    some
+    open.into_iter().map(|x| x.1).collect()
 }
 
 pub fn lacking() -> bool {
@@ -372,12 +420,8 @@ fn versions(o: &opts::Opts, name: &str, a: &Image, b: &Image) -> String {
 /// The image that has only crates of others and the most of them, and which of `all` are not to go below: those of the
 /// user, and what needs them. None if that leaves more text to compile after an edit than `most`, the image with the
 /// most crates.
-fn lower<'a>(
-    l: &'a [Arc<Image>],
-    most: &Image,
-    all: &[(&Image, &Image)],
-) -> Option<(&'a Arc<Image>, std::collections::HashSet<u64>)> {
-    let mut late = std::collections::HashSet::new();
+fn lower<'a>(l: &'a [Arc<Image>], most: &Image, all: &[(&Image, &Image)]) -> Option<(&'a Arc<Image>, HashSet<u64>)> {
+    let mut late = HashSet::new();
     for (m, _) in all {
         let c = m.krate();
         if !c.outer || c.externs.iter().any(|e| late.contains(&e.1)) {
@@ -386,7 +430,7 @@ fn lower<'a>(
     }
     let is_late = |m: &Image| late.contains(&m.krate().id);
     let text = |f: &dyn Fn(&Image) -> bool| all.iter().filter(|x| f(x.0)).map(|x| x.0.size()).sum::<u64>();
-    let inside: std::collections::HashSet<u64> = most.row().iter().map(|m| m.krate().id).collect();
+    let inside: HashSet<u64> = most.row().iter().map(|m| m.krate().id).collect();
     if text(&is_late) >= text(&|m| !inside.contains(&m.krate().id)) {
         return None;
     }
@@ -444,7 +488,7 @@ pub fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, 
     }
     // In an order in which each comes after what it needs.
     let mut all: Vec<(&Image, &Image)> = vec![];
-    let (mut seen, mut at) = (std::collections::HashSet::new(), HashMap::new());
+    let (mut seen, mut at) = (HashSet::new(), HashMap::new());
     for m in &l {
         for x in m.row() {
             if !seen.insert(x as *const Image) {
@@ -521,7 +565,7 @@ pub fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, 
     }
     let dir = folder(&cur);
     let mut names: Vec<String> = cur.row().iter().map(|m| line(m.krate())).collect();
-    let mut ids: std::collections::HashSet<u64> = cur.row().iter().map(|m| m.krate().id).collect();
+    let mut ids: HashSet<u64> = cur.row().iter().map(|m| m.krate().id).collect();
     for (m, _) in &all {
         let c = m.krate();
         if !ids.insert(c.id) {

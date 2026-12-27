@@ -7,7 +7,7 @@ use crate::{
     column::Column,
     crowd,
     decls::signatures,
-    drive::{lacking, named, superfluous, test_named, Job, Stop, DROPS},
+    drive::{changed_by_unnamed, lacking, named, superfluous, test_named, Job, Stop, DROPS},
     fx,
     glob::*,
     image::{self, Crate},
@@ -236,7 +236,7 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
         return Err(Stop::Again);
     }
     let warnings = lints(g, &errs);
-    if !errs.none() && superfluous(g, o, &errs.list()) {
+    if !errs.none() && superfluous(g, o, &errs.list()) || errs.none() && !o.lib && changed_by_unnamed(g, o) {
         return Err(Stop::More);
     }
     if !errs.none() && lenient::worthwhile_for_syntax(g, &errs.list()) {
@@ -315,7 +315,7 @@ fn program<C: Gen + 'static>(
     let only = opts::Opts { bin: String::new(), ..o.clone() };
     let bodies = Bodies::<C>::compile(g, &only, size, threads, false, &errs);
     bodies.check_rest(o);
-    if !errs.none() && superfluous(g, o, &errs.list()) {
+    if !errs.none() && superfluous(g, o, &errs.list()) || errs.none() && !o.lib && changed_by_unnamed(g, o) {
         return Err(Stop::More);
     }
     if !errs.none() && lenient::worthwhile_for_syntax(g, &errs.list()) {
@@ -616,6 +616,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         allocs: Default::default(),
         pbatch: Phase::new(fresh(job, 1 << 26)),
         firsts: Default::default(),
+        named_crates: Default::default(),
         old: Phase::new(pre::Old::default()),
         libopt: o.libopt,
         bck: if plan.making { 0 } else { o.bck },
@@ -1155,8 +1156,7 @@ fn declare(g: &'static G, job: &Job, chunks: Vec<collect::Chunk>) {
         link::check_static_libs(g);
     }
     if !o.lib {
-        g.has_static
-            .put(!link::native_libs(g, &|_| Some(String::new())).archives.is_empty());
+        g.has_static.put(link::has_static_libs(g));
     }
     g.nsym.put(g.syms.count());
     g.dfn0.put(FnId::new(g.fns.len()));

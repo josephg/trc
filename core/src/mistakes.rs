@@ -191,10 +191,17 @@ fn opening(src: &[u8], end: usize) -> Option<usize> {
     })
 }
 
+/// Where the character at `at` ends.
+pub fn behind_character(src: &[u8], at: usize) -> usize {
+    (at + 1..at + 5)
+        .find(|n| src.get(*n).is_none_or(|b| b & 0xC0 != 0x80))
+        .unwrap_or(at + 1)
+}
+
 fn with_character(src: &[u8], at: usize, msg: &str) -> String {
-    let rest = &src[at..src.len().min(at + 64)];
-    let end = (1..5).find(|n| rest.get(*n).is_none_or(|b| b & 0xC0 != 0x80)).unwrap_or(1);
-    let first = std::str::from_utf8(&rest[..end]).ok().and_then(|text| text.chars().next());
+    let first = std::str::from_utf8(&src[at..behind_character(src, at)])
+        .ok()
+        .and_then(|text| text.chars().next());
     let Some(first) = first else { return msg.into() };
     let shown = if (' '..='~').contains(&first) {
         first.to_string()
@@ -217,7 +224,7 @@ fn with_character(src: &[u8], at: usize, msg: &str) -> String {
             format!("unknown {kind} escape: `{shown}`")
         }
         "unknown literal prefix" => {
-            let text = String::from_utf8_lossy(rest);
+            let text = String::from_utf8_lossy(&src[at..src.len().min(at + 64)]);
             let word: String = text.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
             format!("prefix `{word}` is unknown")
         }
