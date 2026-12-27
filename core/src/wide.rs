@@ -926,6 +926,9 @@ impl Fx<'_> {
         self.x = old.x;
         (self.nolazy, self.deferred) = l;
         self.wides = w;
+        // Why the body is read stays the same.
+        (self.telling, self.watching, self.trial) = (old.telling, old.watching, old.trial);
+        self.given_types = old.given_types;
     }
     /// Runs `f`, again and again while it finds types to be wide that it took for others. What it found is all that the
     /// next attempt gets: if that was so before, it would go on for ever.

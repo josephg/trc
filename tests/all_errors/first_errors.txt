@@ -241,3 +241,36 @@ struct U { const X: u8 = 1; }
 trait T { fn f(); } impl T for u8 { pub fn f() {} }
 trait T { pub fn f(); }
 union U { a: u8, pub unsafe fn f(a: u8) -> u8 { a } }
+use std::collections::HashMap; fn f(m: HashMap<&str, i32>) { m["b"] = 2; }
+use std::collections::HashMap; fn f(m: HashMap<&str, i32>) { m["b"] += 2; }
+use std::collections::HashMap; fn f(m: HashMap<&str, Vec<i32>>) { m["b"].push(2); }
+use std::collections::HashMap; fn f(m: HashMap<&str, i32>) { let x = &mut m["b"]; }
+use std::collections::BTreeMap; struct S { m: BTreeMap<u8, Vec<u8>> } fn f(s: &mut S) { s.m[&1][0] = 2; }
+use std::rc::Rc; fn f(m: Rc<Vec<i32>>) { m.push(2); m[0] = 1; }
+use std::sync::Arc; struct S { a: u8 } fn f(m: Arc<S>) { m.a = 2; let x = &mut m.a; }
+use std::rc::Rc; fn f(m: Rc<i32>) { *m = 1; }
+use std::rc::Rc; fn f(m: Rc<i32>) { *m += 1; let x = &mut *m; }
+use std::rc::Rc; struct S { a: [u8; 2], b: Vec<u8> } fn f(m: Rc<S>) { m.a[0] = 1; }
+use std::rc::Rc; struct S { a: [u8; 2], b: Vec<u8> } fn f(m: Rc<S>) { m.b.push(1); }
+use std::rc::Rc; struct S { a: [u8; 2], b: Vec<u8> } fn f(m: Rc<S>) { m.b[0] = 1; }
+use std::collections::HashMap; struct S { a: u8 } fn f(m: HashMap<u8, S>) { m[&1].a = 2; }
+use std::collections::HashMap; struct S { a: u8 } impl S { fn g(&mut self) {} } fn f(m: HashMap<u8, S>) { m[&1].g(); }
+use std::collections::HashMap; fn f(m: HashMap<u8, Vec<u8>>) { let x = m[&1].iter_mut(); }
+use std::collections::HashMap; fn f(m: HashMap<u8, [u8; 2]>) { m[&1][0] = 5; }
+use std::sync::Arc; struct S { a: u8, b: Vec<u8> } fn f(m: Arc<S>, i: u8) { drop(1); m.a += i; }
+use std::sync::Arc; struct S { a: u8, b: Vec<u8> } fn f(m: Arc<S>, i: u8) { drop(1); m.b.push(i); let c = m.b.iter_mut(); }
+use std::sync::Arc; struct S { a: u8, b: Vec<u8> } struct T { s: Arc<S> } fn f(m: &mut T, i: u8) { drop(1); m.s.a = i + 1; }
+use std::sync::Arc; struct S { a: u8, b: Vec<u8> } struct T { s: Arc<S> } fn g(_x: &mut u8) {} fn f(m: &mut T, i: u8) { drop(1); g(&mut m.s.a); }
+struct S(u8, u16); fn f(s: S) { let S(a) = s; }
+struct S(u8, u16); fn f(s: S) { let S() = s; }
+struct S(u8, u16, u32); fn f(s: S) { let S(a) = s; }
+struct S(u8, u16, u32); fn f(s: S) { let S(_) = s; }
+struct S(u8, u16, u32); fn f(s: S) { let S(a, _) = s; }
+struct S(pub u8); fn f(s: S) { let S(a, (b, c), _) = s; }
+enum E { A(u8, u8), B } fn f(e: E) { match e { E::A(x) => {} E::B => {} } }
+enum E { A(u8, u8), B } fn f(e: E) { match e { E::A(x, 1, 2) => {} E::B => {} } }
+struct S(u8, u16); fn f(S(a): S) {}
+struct S(u8, u16); fn f(s: S) { let S(a, .., b, c) = s; }
+struct S(\n    u8,\n    u16,\n); fn f(s: S) { let S(a) = s; }
+fn cmp<T>(a: T, b: T) -> bool { a == b }
+fn add<T>(a: T, b: T) -> T { a + b }

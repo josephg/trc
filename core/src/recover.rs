@@ -125,13 +125,26 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
             e.spot = e.tok;
         }
         if stage(&e) == 3 {
-            found.push(e);
-            found.extend(fx.others.drain(..).map(|mut e| {
-                g.blame(&mut e);
-                e
-            }));
-            one_of_each_value(g, &mut found);
-            break;
+            // What is assigned to is looked at before the end, and there may be more errors behind it.
+            let of_places = ["E0384", "E0594", "E0596"].iter().any(|code| e.has_code(code));
+            let is_early = of_places && fx.p < body + (g.tok(body) >> 6);
+            // Without all the parts what is said at the end may not be true.
+            let by_type = e.msg.contains(" data in dereference of ")
+                || e.msg.contains(" data in an index of ")
+                || e.msg.contains(" data in an `");
+            if is_early || by_type || left.parts.is_empty() {
+                found.push(e.clone());
+                found.extend(fx.others.drain(..).map(|mut e| {
+                    g.blame(&mut e);
+                    e
+                }));
+            }
+            let Some(part) = left.next(body, e.tok).filter(|_| is_early || by_type) else {
+                break;
+            };
+            left.leave_out(part, None);
+            left.swap();
+            continue;
         }
         if let Some(value) = value_of_closure(g, &e) {
             e.tok = value;
@@ -190,6 +203,9 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
     left.put_back();
     if found.is_empty() {
         return vec![first];
+    }
+    if found.iter().all(|e| stage(e) == 3) {
+        one_of_each_value(g, &mut found);
     }
     one_of_each_call(g, &mut found);
     one_of_each_block(g, &mut found);
@@ -1067,7 +1083,7 @@ pub fn list(g: &G, from: u32, to: u32) -> Vec<u32> {
 }
 
 /// The comma that ends the expression at `from`, or `close`. Those between the parameters of a closure do not count.
-fn part_end(g: &G, from: u32, close: u32) -> u32 {
+pub fn part_end(g: &G, from: u32, close: u32) -> u32 {
     let start = behind_parameters(g, from, close);
     of_expression(g, start, close).find(|q| g.tok(*q) == k::COMMA).unwrap_or(close)
 }

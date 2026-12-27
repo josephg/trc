@@ -31,6 +31,8 @@ pub mod drops;
 pub mod fmtc;
 #[path = "fxmac.rs"]
 mod fxmac;
+#[path = "miscounted.rs"]
+mod miscounted;
 #[path = "missing.rs"]
 pub mod missing;
 #[path = "names.rs"]
@@ -125,6 +127,8 @@ mod tails;
 pub mod trail;
 #[path = "ubchk.rs"]
 mod ubchk;
+#[path = "unchangeable.rs"]
+mod unchangeable;
 #[path = "unlike.rs"]
 mod unlike;
 
@@ -3934,7 +3938,7 @@ impl<'g> Fx<'g> {
             }
         }
         self.stricter(tr, me, tk);
-        self.not_changeable(tr, me, tk);
+        self.not_changeable(tr, me, a, tk);
         self.wrong_arguments(tr, a, tk);
         let operator = g.tok(tk - 1);
         if tr == self.lang(La::NOT) && operator == k::BANG || tr == self.lang(La::NEG) && operator == k::MINUS {
@@ -4017,35 +4021,6 @@ impl<'g> Fx<'g> {
                 .with_code(276)
                 .raise();
         }
-    }
-    /// Fails if `me` would have to be `DerefMut` or `IndexMut` for what is done with the place at `tk`.
-    #[cold]
-    fn not_changeable(&self, tr: u32, me: Ty, tk: u32) {
-        let g = self.g;
-        let index = tr == self.lang(La::INDEX_MUT);
-        if tr == 0 || !index && tr != self.lang(La::DEREF_MUT) {
-            return;
-        }
-        let start = crate::attr::start_of(g, tk + 1);
-        let name = self.tn(me);
-        let what = match name.split('<').next() {
-            _ if index => format!("data in an index of `{name}`"),
-            Some(count @ ("Rc" | "Arc")) => format!("data in an `{count}`"),
-            _ => format!("data in dereference of `{name}`"),
-        };
-        if crate::spans::assigned(g, start) {
-            CompileError::new(start, format!("cannot assign to {what}"))
-                .with_code(594)
-                .raise();
-        }
-        let start = if g.tok(start - 1) == kw(s::MUT) && g.tok(start - 2) == k::AND {
-            start - 2
-        } else {
-            start
-        };
-        CompileError::new(start, format!("cannot borrow {what} as mutable"))
-            .with_code(596)
-            .raise()
     }
     /// Fails if trait `tr`, one of `Fn`, `FnMut` and `FnOnce`, does not hold as the parameters are of other types.
     #[cold]
@@ -11990,6 +11965,7 @@ impl<'g> Fx<'g> {
                     if promoted || lent && self.tl_on && self.lasting_const(tk0 + 1, ty) {
                         self.lent_star = NONE;
                     }
+                    self.st = tk0;
                     let e = self.over_deref(e);
                     self.lent_star = 0;
                     if DR {
@@ -13067,6 +13043,7 @@ impl<'g> Fx<'g> {
         if self.learn(ty) {
             return self.field(e, name, idx);
         }
+        self.st = self.p - 1;
         if let Some(x) = self.over_deref(e) {
             self.behind = self.p;
             if self.base_of.0 != self.p {

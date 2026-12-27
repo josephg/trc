@@ -395,6 +395,11 @@ fn with_operands(g: &G, mut e: CompileError, sign: u32, tr: u32, left: &str, rig
             .label("`+` cannot be used to concatenate a `&str` with a `String`")
             .remark(help("create an owned `String` on the left and add a borrow on the right", vec![owned, lent]));
     }
+    if left == right {
+        if let Some(bound) = crate::helps::restricted_operand(g, sign, tr, left) {
+            return e.remark(bound);
+        }
+    }
     // A type of this program could have the trait.
     let is_own = |a: &&Adt| g.name(a.name) == left && g.mine(a.tok);
     let Some(a) = (g.base.adts as usize..g.adts.len()).map(|i| &g.adts[i]).find(is_own) else {

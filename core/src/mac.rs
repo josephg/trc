@@ -6013,8 +6013,10 @@ impl G {
         if let Some(more) = &mut e.more {
             named(&mut more.label);
             more.wanted.iter_mut().for_each(named);
+            more.beside.iter_mut().for_each(|place| named(&mut place.label));
             for remark in &mut more.remarks {
                 named(&mut remark.text);
+                remark.places.iter_mut().for_each(|place| named(&mut place.label));
             }
         }
     }

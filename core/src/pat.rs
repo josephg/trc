@@ -910,7 +910,7 @@ impl Fx<'_> {
                         if nx == k::LP {
                             cnt = self.skip_rest(r, cnt, n, end, &mut rest);
                             if cnt == NONE {
-                                self.miscounted_pattern(n, end);
+                                self.miscounted_pattern(fields, n, end);
                             }
                             continue;
                         }
@@ -923,7 +923,7 @@ impl Fx<'_> {
                     }
                     if nx == k::LP {
                         if cnt >= n {
-                            self.miscounted_pattern(n, end);
+                            self.miscounted_pattern(fields, n, end);
                         }
                         self.see_field(&self.g.fields[(fields + cnt) as usize], self.field_tok());
                         if self.t() == kw(s::UNDERSCORE) && self.peek(1) & 63 != k::OR {

@@ -57,7 +57,7 @@ impl Fx<'_> {
     pub(super) fn unnamed_fields(&self, start: u32, fields: u32, n: u32, named: &dyn Fn(u32) -> bool) -> ! {
         let g = self.g;
         if self.g.tok(self.p) & 63 != k::RC {
-            self.miscounted_pattern(n, self.p);
+            self.miscounted_pattern(fields, n, self.p);
         }
         let hidden = (0..n)
             .filter(|i| !named(*i))
@@ -72,29 +72,6 @@ impl Fx<'_> {
                 format!("pattern does not mention field{plural} {}", missing.join(", "))
             },
         )
-    }
-    /// `S(a, b)`, whose `)` is at `end`, where there are `n` fields.
-    #[cold]
-    pub(super) fn miscounted_pattern(&self, n: u32, end: u32) -> ! {
-        let g = self.g;
-        let open = crate::attr::open_of(g, end);
-        let mut given = crate::spans::list(g, open + 1, end);
-        given.retain(|part| g.tok(*part) != k::DOT2);
-        let plural = |n: usize| if n == 1 { "" } else { "s" };
-        let start = crate::spans::path_start(g, open - 1);
-        let kind = if start + 1 == open { "struct" } else { "variant" };
-        let msg = format!(
-            "this pattern has {} field{}, but the corresponding tuple {kind} has {n} field{}",
-            given.len(),
-            plural(given.len()),
-            plural(n as usize)
-        );
-        let mut error = CompileError::new(given.first().copied().unwrap_or(start), msg).with_code(23);
-        if given.len() < 2 {
-            error = error.label(format!("expected {n} field{}, found {}", plural(n as usize), given.len()));
-        }
-        error.more.as_mut().unwrap().extent = Some(crate::marks::Extent::Pattern);
-        error.raise()
     }
     /// Nothing around the `break` or `continue` that `word` is can be left with it.
     #[cold]
