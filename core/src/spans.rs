@@ -324,6 +324,47 @@ pub fn operand_start(g: &G, end: u32) -> u32 {
     }
 }
 
+/// The `[` of the index that `q` is in, or that it begins or ends.
+#[cold]
+pub fn bracket_around(g: &G, mut q: u32) -> Option<u32> {
+    if g.tok(q + 1) & 63 == k::LB && ends_operand(g.tok(q)) {
+        return Some(q + 1);
+    }
+    for _ in 0..256 {
+        match g.tok(q) & 63 {
+            k::LB => return Some(q),
+            k::RB => return Some(open_of(g, q)),
+            k::RP | k::RC | k::NTC => q = open_of(g, q),
+            k::SEMI | k::LC | k::EOF | k::GAP => return None,
+            _ => {}
+        }
+        q -= 1;
+    }
+    None
+}
+
+/// Where the left operand of the operator at `sign` begins.
+#[cold]
+pub fn left_operand(g: &G, sign: u32) -> u32 {
+    let level = crate::fx::prec(g.tok(sign) & 63);
+    let mut start = operand_start(g, sign);
+    loop {
+        let before = g.tok(start - 1);
+        let binds_more = before & 63 == before && crate::fx::prec(before) >= level && crate::fx::prec(before) != 0;
+        if !binds_more || !ends_operand(g.tok(start - 2)) {
+            return start;
+        }
+        start = operand_start(g, start - 1);
+    }
+}
+
+/// The operand of a `-` or `!` that ends at `last`: `a.b()` of `!a.b()`.
+#[cold]
+pub fn sign_before(g: &G, last: u32) -> Option<u32> {
+    let start = operand_start(g, last + 1);
+    matches!(g.tok(start), k::BANG | k::MINUS).then_some(start + 1)
+}
+
 /// Where the right operand of an operator like `sign` begins that ends before `end`.
 #[cold]
 pub fn right_operand(g: &G, end: u32, sign: u32) -> u32 {
@@ -427,6 +468,13 @@ fn binary_start(g: &G, right: u32) -> u32 {
 /// parameter is: that whose type has the bound with trait `tr`, or if that is `NONE` any bound. Else with the fn.
 #[cold]
 pub fn argument(g: &G, mut q: u32, tr: u32) -> u32 {
+    if q > 0 && g.tok(q - 1) == kw(s::FOR) {
+        // The pattern of a loop stands for what it goes over.
+        let word = guard(|| g.skip_alts(q)).unwrap_or(q);
+        if g.tok(word) == kw(s::IN) {
+            return word + 1;
+        }
+    }
     // The parameters of a fn itself.
     if g.tok(q) & 63 == k::LP && g.tok(generics_of(g, q) - 2) == kw(s::FN) {
         return q;

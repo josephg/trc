@@ -1158,7 +1158,7 @@ impl Fx<'_> {
                 }
                 return E::new(to, S(self.e1(op::CAST, to, r, t::USIZE)));
             }
-            if mods(to) != 0 && self.der(to).0 >= CPTR && self.cls(to) == Cls::Scalar {
+            if mods(to) != 0 && self.is_thin_raw(to) {
                 return E::new(to, S(r));
             }
         }
@@ -1316,10 +1316,7 @@ impl Fx<'_> {
             if ty == t::NEVER {
                 fail(tk, "type annotations needed");
             }
-            fail(
-                self.past_marks(crate::attr::expr_start(self.g, tk, false)),
-                format!("expected function, found `{}`", self.tn(ty)),
-            )
+            self.not_callable(e0.ty(), self.past_marks(crate::attr::expr_start(self.g, tk, false)), tk)
         };
         if kind != 1 && self.is_once(ty) {
             kind = 1;
@@ -1987,7 +1984,8 @@ impl Fx<'_> {
         }
         if let Some(l) = eps.as_ref().filter(|l| !flow && l.len() != tys.len()) {
             let count = |n: usize| format!("{n} argument{}", if n == 1 { "" } else { "s" });
-            fail(tk, format!("closure is expected to take {}, but it takes {}", count(l.len()), count(tys.len())));
+            let msg = format!("closure is expected to take {}, but it takes {}", count(l.len()), count(tys.len()));
+            self.wrong_number_of_parameters(tk, l.len(), tys.len(), msg);
         }
         let block = self.t() == k::ARROW;
         let ret = if self.eat(k::ARROW) {
@@ -2262,7 +2260,7 @@ impl Fx<'_> {
                 s.p = pats[i];
                 let (b0, k0) = (s.pends(), s.pn.len());
                 s.pat1(E::new(ptys[i], vals[i]), 0, 0);
-                s.irrefutable(ptys[i], k0, pats[i], exh::PARAM);
+                s.irrefutable(ptys[i], k0, pats[i], exh::CLOSURE);
                 s.matched(b0);
                 if s.tl_on && free {
                     let at = if s.t() == k::COLON { s.p + 1 } else { trail::ALONE };
@@ -2390,11 +2388,11 @@ impl Fx<'_> {
             Some(replace(&mut self.coro, NO_CORO))
         };
         let env = self.newlocal(t::USIZE, 0);
+        let dr = replace(&mut self.dr, self.bdr);
         let outer_d = if self.bdr {
             let d = take(&mut self.d);
-            let dr = replace(&mut self.dr, true);
             self.begin_env();
-            Some((d, dr))
+            Some(d)
         } else {
             None
         };
@@ -2555,11 +2553,11 @@ impl Fx<'_> {
         self.whalf.0 = NOREF;
         self.this_body(about);
         let body = replace(&mut self.b, outer);
+        self.dr = dr;
         let chains = match outer_d {
-            Some((d, dr)) => {
+            Some(d) => {
                 let c = take(&mut self.d.chains);
                 self.d = d;
-                self.dr = dr;
                 c
             }
             None => vec![],

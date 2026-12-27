@@ -250,7 +250,10 @@ fn known(g: &G, q: u32, n: &str) {
     let no = match ALL.lines().find(|x| x.strip_prefix('-').unwrap_or(x) == n) {
         Some(x) => {
             if x.starts_with('-') {
-                "feature has been removed"
+                CompileError::new(q, "feature has been removed")
+                    .with_code(557)
+                    .label("feature has been removed")
+                    .raise();
             } else {
                 return;
             }
@@ -607,10 +610,11 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
             }
             // Also if all of them are stable by now.
             if on && !lib && end - 1 > p + 2 && !crate::UNSTABLE.load(Relaxed) {
-                fail(
-                    if g.tok(p - 2) == k::BANG { p - 3 } else { p },
-                    "`#![feature]` may not be used on the stable release channel",
-                );
+                let start = if g.tok(p - 2) == k::BANG { p - 3 } else { p };
+                CompileError::new(start, "`#![feature]` may not be used on the stable release channel")
+                    .with_code(554)
+                    .marking(crate::marks::Extent::UpTo(end + 1))
+                    .raise();
             }
         }
         "no_std" | "no_core" if n == "no_std" || lib => {

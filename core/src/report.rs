@@ -2,7 +2,7 @@
 use crate::change::{Change, Patch};
 use crate::excerpt::{self, Expansion, Mark, Part, Section};
 use crate::expansions::Made;
-use crate::fail::{Edit, Labelled, Remark};
+use crate::fail::{Edit, InText, Labelled, Remark};
 use crate::helps::Wrong;
 use crate::marks::{self, Extent};
 use crate::{attr, drive::Stop, fx::Fx, glob::*, labels, lex, mac, opts};
@@ -146,6 +146,8 @@ pub struct Told {
     /// Is its place known? Else it is the start of the crate.
     pub placed: bool,
     pub named: Named,
+    /// Was it found while a body was read, and not in a declaration?
+    pub of_body: bool,
 }
 
 /// What stands around a name at the place of an error.
@@ -342,15 +344,30 @@ fn pass(e: &Told, no_bodies: bool) -> u8 {
     // What a later pass may know better waits for it.
     const FIRST_OF_PATH: u8 = 6;
     const CALLED: u8 = 7;
+    const OVERLAPS: u8 = 8;
+    const BODIES: u8 = 9;
+    let types = if e.of_body { BODIES } else { TYPES };
     let Some(code) = e.code.as_deref() else {
         let of_macro = ["cannot find macro `", "cannot find derive macro `", "cannot find attribute `"];
-        return if of_macro.iter().any(|begins| e.msg.starts_with(begins)) {
+        let of_format = [
+            "argument never used",
+            "named argument never used",
+            "multiple unused formatting",
+            "redundant argument",
+            "invalid reference to positional",
+            "unknown format trait",
+            "invalid format string",
+            "format argument must be",
+        ];
+        let is_of_format = |begins: &&str| e.msg.starts_with(*begins);
+        let is_of_format = of_format.iter().any(is_of_format) || e.msg.contains(" in format string, but ");
+        return if is_of_format || of_macro.iter().any(|begins| e.msg.starts_with(begins)) {
             MACROS
         } else {
-            TYPES
+            types
         };
     };
-    let later = |pass| if no_bodies { pass } else { TYPES };
+    let later = |pass| if no_bodies { pass } else { types };
     let is_of_import = |text: &str| text.starts_with("consider importing ") || text.contains(" inaccessible");
     let has_import = e.parts.iter().any(|part| is_of_import(&part.text));
     match code {
@@ -364,13 +381,17 @@ fn pass(e: &Told, no_bodies: bool) -> u8 {
         "E0425" if e.named == Named::Called && !has_import => later(CALLED),
         "E0404" | "E0405" | "E0411" | "E0412" | "E0422" | "E0423" | "E0424" | "E0425" | "E0531" | "E0532" | "E0573"
         | "E0574" | "E0575" | "E0576" => NAMES_WITH_HELP,
-        _ => TYPES,
+        // How the item of an impl differs from that of the trait is looked at with the declarations.
+        "E0046" | "E0049" | "E0050" | "E0053" | "E0185" | "E0186" | "E0195" | "E0276" => TYPES,
+        "E0592" => OVERLAPS,
+        _ => types,
     }
 }
 
 /// Tells `errs`, and those in declarations, in the order of the source, each once.
 fn tell_all(g: &G, errs: &[CompileError], declared: &[CompileError]) -> Result<(), Stop> {
-    let mut all: Vec<Told> = errs.iter().chain(declared).map(|e| told_as(g, e)).collect();
+    let of_bodies = errs.iter().map(|e| Told { of_body: true, ..told_as(g, e) });
+    let mut all: Vec<Told> = of_bodies.chain(declared.iter().map(|e| told_as(g, e))).collect();
     // What ended the first go is told in any case; the place that this go found for it is the better one.
     if let Some(first) = crate::lenient::take_first() {
         let known = all.iter().any(|e| e.order == first.order || e.msg == first.msg);
@@ -416,6 +437,18 @@ fn tell_all(g: &G, errs: &[CompileError], declared: &[CompileError]) -> Result<(
     if all.iter().any(ends_early) {
         all.retain(|e| !e.has("E0601"));
     }
+    // Of what is found in a declaration and in a body, too, the first stays.
+    let declared: Vec<_> = all
+        .iter()
+        .filter(|e| !e.of_body)
+        .map(|e| (e.order, e.call, e.msg.clone(), e.place.clone()))
+        .collect();
+    let is_told = |e: &Told| {
+        declared
+            .iter()
+            .any(|x| (x.0, x.1) == (e.order, e.call) && x.2 == e.msg && x.3 == e.place)
+    };
+    all.retain(|e| !e.of_body || !is_told(e));
     let no_bodies = all.iter().any(|e| ENDS_TYPES.iter().chain(&ENDS_ALL).any(|code| e.has(code)));
     all.sort_by(|a, b| {
         let by_text =
@@ -428,6 +461,8 @@ fn tell_all(g: &G, errs: &[CompileError], declared: &[CompileError]) -> Result<(
     let syntax = |first| mac::syntax::first(g).filter(|s| goes_first(g, first, s));
     if let Some(syntax) = first.filter(|_| !g.lenient.on).and_then(syntax) {
         all = vec![told_as(g, &syntax)];
+    } else if let Some(syntax) = first.and_then(|first| in_other_words(g, first)) {
+        all[0] = told_as(g, &syntax);
     }
     for e in &all {
         e.tell("error");
@@ -565,14 +600,17 @@ fn last_of_root(g: &G) -> Option<u32> {
 pub fn report(g: &G, e: &CompileError) {
     // Of many errors the first decides, and only once.
     static FIRST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let syntax = *FIRST.get_or_init(|| match mac::syntax::first(g).filter(|s| goes_first(g, e, s)) {
-        Some(s) => {
+    let mut is_told = false;
+    let syntax = *FIRST.get_or_init(|| {
+        let instead = mac::syntax::first(g).filter(|s| goes_first(g, e, s));
+        let ends_all = instead.is_some();
+        if let Some(s) = instead.or_else(|| in_other_words(g, e)) {
             tell(g, "error", &s);
-            true
+            is_told = true;
         }
-        None => false,
+        ends_all
     });
-    if !syntax {
+    if !syntax && !is_told {
         tell(g, "error", e);
     }
 }
@@ -583,21 +621,41 @@ pub fn syntax_instead(g: &G, e: &CompileError) -> bool {
     mac::syntax::first(g).is_some_and(|s| s.code().is_none() && s.msg != e.msg && goes_first(g, e, &s))
 }
 
+/// The file and the line where `e` is told.
+fn line_of(g: &G, e: &CompileError) -> (u32, usize) {
+    let mut e = e.clone();
+    g.blame(&mut e);
+    match e.at {
+        Some((f, o)) => (f.rank.load(Relaxed), g.line(f, o).0),
+        None => (g.order(e.tok).0, g.place(e.tok).0),
+    }
+}
+
 /// Is `s`, an error of syntax, told instead of `e`? Not if that is about syntax too and on the same line: it knows more
 /// then. Nor if the text cannot be cut into tokens, as with a comment that has no end: rustc does that first.
 fn goes_first(g: &G, e: &CompileError, s: &CompileError) -> bool {
-    let line = |e: &CompileError| {
-        let mut e = e.clone();
-        g.blame(&mut e);
-        match e.at {
-            Some((f, o)) => (f.rank.load(Relaxed), g.line(f, o).0),
-            None => (g.order(e.tok).0, g.place(e.tok).0),
-        }
-    };
     if e.tok == 0 {
         return e.at.is_none();
     }
-    line(e) != line(s) || e.code().is_some()
+    // Who misses a `;` has read on up to the next one.
+    let reads_on = e.msg == mac::NO_SEMI || e.msg == "free function without a body" && s.msg.starts_with("expected ");
+    line_of(g, e) != line_of(g, s) || e.code().is_some() || reads_on
+}
+
+/// The same as `e`, which misses something, by the other parser: only that knows all that may be there. What comes
+/// behind it is told all the same.
+fn in_other_words(g: &G, e: &CompileError) -> Option<CompileError> {
+    if e.tok == 0 || e.code().is_some() {
+        return None;
+    }
+    let misses = |e: &CompileError| e.msg.starts_with("expected ");
+    // What is known as a mistake of its own keeps its words.
+    let mut blamed = e.clone();
+    g.blame(&mut blamed);
+    if blamed.code().is_some() || misses(e) && !misses(&blamed) {
+        return None;
+    }
+    mac::syntax::first(g).filter(|s| (misses(e) || misses(s)) && line_of(g, e) == line_of(g, s))
 }
 
 pub fn tell(g: &G, level: &str, e: &CompileError) {
@@ -630,6 +688,7 @@ pub fn told_as(g: &G, e: &CompileError) -> Told {
     };
     Told {
         order,
+        of_body: false,
         placed: e.tok != 0 || e.at.is_some(),
         named: if e.code().is_some() {
             Named::at(g, e.tok)
@@ -709,7 +768,9 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     let place = match e.at {
         Some((file, start)) if e.spot == 0 => {
             let is_end = start >= file.e || g.src[start] == b'\n';
-            Stretch { file, start, end: start + usize::from(!is_end) }
+            let whole = in_text.iter().find(|x| x.primary && x.start == start);
+            let end = whole.map_or(start + usize::from(!is_end), |x| x.end);
+            Stretch { file, start, end }
         }
         _ => match Stretch::of(g, start, extent, msg) {
             Some(place) => place,
@@ -725,16 +786,41 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
         let wanted = e.more.as_ref().and_then(|more| more.wanted.as_deref());
         crate::helps::proposals(g, &Wrong { msg, tok: start, label: &label, code: e.code(), wanted, unmet })
     };
+    // Of a name in a text like that of `println` the change is within the text.
+    let of_name = in_text
+        .iter()
+        .find(|x| x.primary && g.tok(tok) & 63 == lex::k::STR && e.spot == 0);
+    let within_text = |mut remark: Remark| {
+        for edit in remark
+            .ways
+            .iter_mut()
+            .flatten()
+            .filter(|edit| (edit.from, edit.to) == (tok, tok + 1))
+        {
+            let Some(name) = of_name else { break };
+            let (start, end) = marks::stretch(g, tok, Extent::Token, "");
+            if name.start < start || name.end > end || edit.with.contains('"') {
+                break;
+            }
+            let source = |from: usize, to: usize| String::from_utf8_lossy(&g.src[from..to]).to_string();
+            edit.with = format!("{}{}{}", source(start, name.start), edit.with, source(name.end, end));
+        }
+        remark
+    };
     // What proposes no change is a note as the others.
     let (own_notes, proposals): (Vec<_>, Vec<_>) = proposals.into_iter().partition(|remark| remark.ways.is_empty());
     remarks.splice(0..0, own_notes);
+    let of_place = (place.start, place.end);
+    let is_place = |x: &InText| x.primary && (x.start, x.end) == of_place;
+    let own_label = in_text.iter().find(|x| is_place(x) && !x.label.is_empty());
+    let label = own_label.map_or(label, |x| x.label.clone());
     let first = Marked { primary: true, label, ..Marked::at(place) };
     let file = first.place.file;
     let mut marked = vec![first];
     for label in &derived.beside {
         marked.push(Marked { label: label.clone(), ..marked[0].clone() });
     }
-    marked.extend(in_text.iter().map(|x| Marked {
+    marked.extend(in_text.iter().filter(|x| !is_place(x)).map(|x| Marked {
         primary: x.primary,
         label: x.label.clone(),
         ..Marked::at(Stretch { file, start: x.start, end: x.end })
@@ -758,18 +844,43 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
             .map(|x| Marked { of_call: true, ..x }),
     );
     let error = Part { sections: sections(g, marked, &made), ..Part::default() };
-    let own = derived.remark.into_iter().chain(derived.notes);
-    let remarks = own.chain(remarks).chain(proposals).map(|remark| Part {
-        level: remark.level,
-        text: remark.text,
-        once: remark.once,
-        sections: {
-            let of_place = |(i, label)| Marked::of(g, label, i == 0 || remark.all_primary);
-            sections(g, remark.places.iter().enumerate().filter_map(of_place).collect(), &made)
-        },
-        changes: remark.ways.iter().filter_map(|way| change(g, way)).collect(),
-        applicability: remark.applicability,
-    });
+    // What is said of a struct that is used as a value comes first, and if that is called it is all.
+    let of_types = remarks
+        .iter()
+        .any(|remark| remark.text.ends_with(" exists in another namespace"));
+    let calls_struct = of_types
+        && remarks.iter().any(|remark| !remark.ways.is_empty())
+        && matches!(extent, Extent::UpTo(end) if end > start + 1);
+    let (behind, before) = if calls_struct {
+        (vec![], vec![])
+    } else if of_types {
+        (derived.notes, vec![])
+    } else {
+        (vec![], derived.notes)
+    };
+    let own = derived.remark.into_iter().chain(before);
+    let remarks = own
+        .chain(remarks)
+        .chain(behind)
+        .chain(proposals)
+        .map(within_text)
+        .map(|remark| Part {
+            level: remark.level,
+            text: remark.text,
+            once: remark.once,
+            sections: {
+                let of_place = |(i, label)| Marked::of(g, label, i == 0 || remark.all_primary);
+                let of_text = |x: &InText| Marked {
+                    primary: x.primary,
+                    label: x.label.clone(),
+                    ..Marked::at(Stretch { file, start: x.start, end: x.end })
+                };
+                let places = remark.places.iter().enumerate().filter_map(of_place);
+                sections(g, places.chain(remark.in_text.iter().map(of_text)).collect(), &made)
+            },
+            changes: remark.ways.iter().filter_map(|way| change(g, way)).collect(),
+            applicability: remark.applicability,
+        });
     std::iter::once(error).chain(remarks).collect()
 }
 
@@ -787,7 +898,14 @@ fn change(g: &G, edits: &[Edit]) -> Option<Change> {
         } else {
             g.offset(edit.from)
         };
-        let end = if edit.to > edit.from { end(edit.to - 1) } else { start };
+        let end = if edit.to > edit.from {
+            end(edit.to - 1)
+        } else if edit.is_behind && edit.with == "." {
+            // It takes the place of the space before the next word.
+            g.offset(edit.from)
+        } else {
+            start
+        };
         Some(Patch { start, end, with: edit.with.clone() })
     };
     let mut patches: Vec<Patch> = edits.iter().map(of_text).collect::<Option<_>>()?;

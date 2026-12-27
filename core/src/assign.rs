@@ -3,12 +3,13 @@
 use super::*;
 
 /// A part of the value on its way: where its place is written, from `tk` to `end`, its type, and the variable that
-/// holds it.
+/// holds it. `node`: where it was, in the trail.
 struct Leaf {
     tk: u32,
     end: u32,
     ty: Ty,
     v: V,
+    node: u32,
 }
 /// `place`: the value is still elsewhere, and what no part of the pattern takes stays there.
 struct Parts {
@@ -94,8 +95,11 @@ impl Fx<'_> {
             return Self::unit();
         }
         let m0 = self.due();
+        // As the `let` that it stands for keeps what it borrows; all of that ends with the statement.
         let old = if dr { self.begin_let() } else { (0, 0) };
+        let longer = self.tl.longer.len();
         let e = self.expr(NONE, ND);
+        self.tl.not_longer(longer);
         let e = self.given(e);
         if self.tl_on {
             self.tl_val(e);
@@ -123,6 +127,7 @@ impl Fx<'_> {
             self.p = x.tk;
             let pl = self.binary(1, NONE, ND);
             if self.tl_on {
+                self.tl.val = x.node;
                 self.tl.take_as(trail::K::Set);
             }
             if !matches!(pl.v(), Var(_) | L(..) | F(..) | Unit) || self.p != x.end {
@@ -208,10 +213,8 @@ impl Fx<'_> {
             {
                 let (a, b, _) = self.expand();
                 self.x.depth += 1;
-                self.tl.texts.push(trail::Text::new(a, self.p, self.x.depth));
                 self.p = a;
                 self.take_apart(e, b, out);
-                self.tl.texts.pop();
                 self.x.depth -= 1;
                 self.p = end;
             }
@@ -237,6 +240,11 @@ impl Fx<'_> {
                     };
                     self.unify(e.ty(), t);
                 }
+                if t & 63 == k::LB && rest.is_none() && self.is_var(e.ty()) {
+                    let element = self.newvar(false);
+                    let array = self.newlt(Lt::Array(element, l.len() as u32));
+                    self.unify(e.ty(), array);
+                }
                 self.learn(e.ty());
                 let e = e.typed(self.sh(e.ty()));
                 let (n, known) = match self.lk_any(e.ty()) {
@@ -253,7 +261,7 @@ impl Fx<'_> {
                 };
                 if !known {
                     if self.is_var(e.ty()) {
-                        self.err("type annotations needed");
+                        fail(tk, "type annotations needed");
                     }
                     if t & 63 == k::LP {
                         self.no_tuple(tk, end, e.ty(), None);
@@ -460,8 +468,10 @@ impl Fx<'_> {
                 self.p = end + 1;
             }
             _ => {
+                let mut node = NONE;
                 if self.tl_on {
                     self.tl_take();
+                    node = self.tl.pp;
                 }
                 let e = if self.incl { self.leaf(e) } else { e };
                 let v = if self.dr && self.nd(e.ty()) {
@@ -472,7 +482,7 @@ impl Fx<'_> {
                     self.assign(E::new(e.ty(), v), r);
                     v
                 };
-                out.l.push(Leaf { tk, end, ty: e.ty(), v });
+                out.l.push(Leaf { tk, end, ty: e.ty(), v, node });
                 self.p = end;
             }
         }

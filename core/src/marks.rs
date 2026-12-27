@@ -1,5 +1,6 @@
 //! How far the mark below a line goes, and what stands beside it. rustc mostly says the same beside errors of the same
 //! text, and marks the same: a name, an expression, the head of an item. So the text decides, as with the codes.
+use crate::codes::ByText;
 use crate::fail::Remark;
 use crate::glob::*;
 use crate::lex::{k, kw, s};
@@ -137,8 +138,19 @@ fn behind_meta(text: &[u8], mut at: usize) -> usize {
     at
 }
 
+/// Does `a` or `b` of `for _ in a..b {` begin at `q`? The `{` belongs to neither then.
+fn is_looped_over(g: &G, q: u32) -> bool {
+    let ends =
+        |t: u32| t & 63 == k::KW || crate::mac::opens(t) || matches!(t & 63, k::SEMI | k::RC | k::COMMA | k::EOF);
+    let first = (q.saturating_sub(12)..q).rev().find(|p| ends(g.tok(*p)));
+    first.is_some_and(|p| g.tok(p) == kw(s::IN))
+}
+
 /// The token behind it.
-fn behind(g: &G, q: u32, extent: Extent, msg: &str) -> u32 {
+pub fn behind(g: &G, q: u32, extent: Extent, msg: &str) -> u32 {
+    if matches!(extent, Extent::Expr | Extent::Thing) && is_looped_over(g, q) {
+        return behind(g, q, Extent::Scrutinee, msg);
+    }
     match extent {
         Extent::Token | Extent::Behind => q + 1,
         Extent::Path => g.skip_path(q),
@@ -316,7 +328,6 @@ const RELEASED: &str = "2026-12-22";
 #[cold]
 pub fn notes(msg: &str) -> Vec<Remark> {
     let first = line_in_tables(msg);
-    let begin = crate::codes::pattern(first) + "|";
     let remark = |line: &str| {
         let (level, text) = line.split_once(": ").unwrap();
         let level = ["note", "help", "warning"].into_iter().find(|x| *x == level).unwrap();
@@ -326,10 +337,9 @@ pub fn notes(msg: &str) -> Vec<Remark> {
         let is_said = !of_nightly || crate::UNSTABLE.load(std::sync::atomic::Ordering::Relaxed);
         is_said.then(|| Remark { level, text, ..Remark::default() })
     };
-    NOTES
-        .lines()
-        .filter_map(|line| remark(line.strip_prefix(&begin[..])?))
-        .collect()
+    static BY_TEXT: ByText = ByText::new();
+    let said = BY_TEXT.get(&crate::codes::pattern(first), NOTES, |line| line.split_once('|'));
+    said.iter().filter_map(|line| remark(line)).collect()
 }
 
 /// The first line of a message as the tables have it.
@@ -356,11 +366,12 @@ fn with_names(text: &str, line: &str) -> String {
 pub fn of(msg: &str) -> Option<(Extent, String)> {
     let first = line_in_tables(msg);
     let wanted = crate::codes::pattern(first);
-    let (extent, label) = TABLE.lines().find_map(|line| {
-        let (extent, rest) = line.split_once('|')?;
-        let label = rest.strip_prefix(&wanted[..])?.strip_prefix('|')?;
-        Some((extent, label))
-    })?;
+    // What is marked stands before the text: the line is `extent|text|label`.
+    static BY_TEXT: ByText = ByText::new();
+    let line = BY_TEXT
+        .get(&wanted, TABLE, |line| Some((line.split('|').nth(1)?, line)))
+        .first()?;
+    let (extent, label) = (line.split('|').next()?, line.splitn(3, '|').nth(2)?);
     let extent = EXTENTS.iter().find(|x| x.0 == extent).map_or(Extent::Token, |x| x.1);
     Some((extent, with_names(label, first)))
 }

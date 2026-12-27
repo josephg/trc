@@ -163,9 +163,15 @@ impl Look {
     /// Something in the variable `root` is named by event `at`.
     #[inline]
     fn see(&mut self, root: u32, at: u32) {
-        let r = root as usize;
-        self.first[r] = self.first[r].min(at);
-        self.last[r] = at;
+        self.begins(root, at);
+        self.last[root as usize] = at;
+    }
+    /// The variable `root` is there from event `at` on: what a loop behind that puts in it is there the next time
+    /// round.
+    #[inline]
+    fn begins(&mut self, root: u32, at: u32) {
+        let first = &mut self.first[root as usize];
+        *first = at.min(*first);
     }
     fn add(&mut self, at: u32, root: u32, of: u32, way: Way, by: u32) {
         let (root, i) = (root as usize, self.accesses.len() as u32);
@@ -315,6 +321,9 @@ impl Maker<'_, '_> {
     /// Can it be that something conflicts with a borrow while that is in use? If not, there is nothing more to do.
     /// Without a graph the trail itself is looked at. `Look::danger` then says which borrows.
     pub fn risky(&mut self, gr: Option<&Graph>) -> bool {
+        if self.g.full {
+            return self.all_risky();
+        }
         let l = std::mem::take(&mut self.fx.tl.l);
         let mut k = self.w.look.take().unwrap_or_default();
         k.danger.clear();
@@ -349,6 +358,19 @@ impl Maker<'_, '_> {
         self.w.look = Some(k);
         self.fx.tl.l = l;
         r
+    }
+    /// Each borrow is looked at.
+    #[cold]
+    fn all_risky(&mut self) -> bool {
+        let mut k = self.w.look.take().unwrap_or_default();
+        k.cause.clear();
+        k.danger.clear();
+        let l = self.fx.tl.l.iter().zip(0..);
+        k.danger
+            .extend(l.filter(|(e, _)| matches!(e.k, K::Lend | K::Bind | K::ClosureEnd)).map(|x| x.1));
+        self.w.look = Some(k);
+        self.short = false;
+        true
     }
     /// Is `n` behind an own `Deref` or `Index` that this pattern has called for already? That is `met`.
     pub(super) fn met(&self, met: &mut u32, mut n: u32) -> bool {
@@ -716,6 +738,7 @@ impl Maker<'_, '_> {
                         self.replaced(k, e.node);
                     }
                 }
+                K::Let | K::Unset => k.begins(e.node, i),
                 K::Test => {
                     if !self.nothing_read(e.node) {
                         k.see(self.root(e.node), i)
@@ -872,9 +895,12 @@ impl Maker<'_, '_> {
         k.caught.clear();
         k.out.clear();
         if let Some(gr) = gr {
-            for x in &gr.sts {
+            for (i, x) in gr.sts.iter().enumerate() {
                 if x.clo {
                     k.caught.push(x.node);
+                }
+                if matches!(x.what, Do::Let | Do::Live) && k.up[self.root(x.node) as usize] != NONE {
+                    k.begins(self.root(x.node), i as u32 + 1);
                 }
                 if x.what == Do::Note {
                     self.links(k, &l[x.node as usize]);
@@ -910,6 +936,10 @@ impl Maker<'_, '_> {
                 if e.k == K::Set {
                     k.see(self.root(e.node), i);
                     self.replaced(k, e.node);
+                    continue;
+                }
+                if matches!(e.k, K::Let | K::Unset) {
+                    k.begins(e.node, i);
                     continue;
                 }
                 let mut see = |n: u32| {
@@ -1104,7 +1134,11 @@ impl Maker<'_, '_> {
                     } else {
                         k.both(one, r);
                     }
-                    if e.k == K::Call && *forever.get_or_insert_with(|| f == NONE || said || self.asks_ever(f)) {
+                    if e.k == K::Call
+                        && *forever.get_or_insert_with(|| {
+                            f == NONE || said || self.asks_ever(f) || self.fx.by_named_bound(f as usize)
+                        })
+                    {
                         k.out.extend([r, self.outer(n)]);
                     }
                 }
