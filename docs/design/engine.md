@@ -74,7 +74,7 @@ Shared code must be right for every program:
 
 ## Edits
 
-`DERUST_STAY=1`: after the build the process reads lines from its input. `build` builds what has changed and answers `built EXIT MS`.
+`DERUST_STAY=1`: after the build the process reads lines from its input. `build` builds what has changed and answers `built EXIT MS`. If the plan has another text than at the beginning the exit code is 75, too.
 
 A file has changed if its time or length has, and then its text. For each crate with such files there are two ways:
 

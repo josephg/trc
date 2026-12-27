@@ -178,6 +178,8 @@ pub struct Files {
     pub old: Phase<Vec<crate::shared::One<Libs>>>,
     /// See `WANTED`.
     pub wanted: Mutex<Vec<String>>,
+    /// Files of modules that were looked for and are not there: with them the crate would be another one, or wrong.
+    pub absent: Mutex<Vec<String>>,
     /// The same of the other crates of a project, `old` has only those of the library.
     pub others: Phase<Vec<crate::shared::One<Libs>>>,
     /// Those of this crate, sorted by `base`. `late`: of files that macros name.
@@ -416,10 +418,14 @@ fn open(g: &G, t: &Task) -> (From, String, u32) {
             if g.given.is_none() && crate::project::real(g.env, &b).exists() {
                 fail(t.tok, format!("file for module `{name}` found at both \"{a}\" and \"{b}\""));
             }
+            g.files.absent.lock().unwrap().push(b);
             (f, a, t.name)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => match From::open(g, &b) {
-            Ok(f) => (f, b, 0),
+            Ok(f) => {
+                g.files.absent.lock().unwrap().push(a);
+                (f, b, 0)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 fail(t.tok, format!("file not found for module `{name}`: neither \"{a}\" nor \"{b}\""))
             }
@@ -837,6 +843,7 @@ impl Files {
     pub fn new(at: crate::image::Free, len: usize) -> Files {
         let end = |at: usize| (at + len + PAD).next_multiple_of(crate::util::PAGE);
         Files {
+            absent: Default::default(),
             text: end(at.text).into(),
             toks: end(at.toks).into(),
             old: Phase::new(vec![]),

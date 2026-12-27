@@ -505,6 +505,7 @@ struct Call {
 
 fn calls(path: &str, world: bool) -> Result<Vec<Call>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("couldn't read the plan `{path}`: {e}"))?;
+    let _ = PLAN.set(text.clone());
     // What one call says of directories holds for all: the paths in them are unlike anyway.
     let mut dirs = std::mem::take(&mut *image::DIRS.lock().unwrap());
     let l = text
@@ -967,6 +968,23 @@ impl Project {
             }
         }
     }
+    /// Is there a file now that crate `i` has looked for in vain?
+    fn has_new_file(&self, i: usize) -> bool {
+        self.done[i].load(Acquire) != 0
+            && self
+                .table(i)
+                .files
+                .absent
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|path| real(Some(self.all[i].env), path).exists())
+    }
+    /// Is what call `i` makes gone, a program or a library of macros?
+    fn is_gone(&self, i: usize) -> bool {
+        let c = &self.all[i];
+        c.kind == Kind::Program && !c.o.bin.is_empty() && !real(Some(c.env), &c.o.bin).exists()
+    }
     /// The files of call `i` that have another text now, with that; nothing for one that cannot be read.
     fn changed(&self, i: usize) -> Vec<(usize, Option<Vec<u8>>)> {
         self.note_late_files(i);
@@ -1057,9 +1075,12 @@ impl Project {
             }
             // One that was never read has no files, and is due.
             let l = self.changed(i);
-            if l.is_empty() || due[i] == Need::All {
-                if !l.is_empty() {
+            let is_other = self.has_new_file(i);
+            if is_other || l.is_empty() || due[i] == Need::All {
+                if is_other || !l.is_empty() {
                     due[i] = Need::All;
+                } else if self.is_gone(i) {
+                    due[i] = due[i].max(Need::Link);
                 }
             } else {
                 let last = |p: &usize| self.all[*p].kind == Kind::Program && users[*p].is_empty();
@@ -1126,6 +1147,11 @@ impl Project {
             match l.as_deref() {
                 Ok("build") => {
                     let start = std::time::Instant::now();
+                    if plan_has_changed() {
+                        println!("built {AGAIN} 0");
+                        pm::end();
+                        return AGAIN;
+                    }
                     crate::codes::forget();
                     last = self.again(last);
                     opts::end_of_report();
@@ -1336,6 +1362,14 @@ fn ranks(all: &[Call]) -> Vec<u32> {
         ranks[i] = rank;
     }
     ranks
+}
+/// The text of the plan when it was read.
+static PLAN: OnceLock<String> = OnceLock::new();
+/// Then all may be other crates: the process has to begin anew, as when its tables are full.
+fn plan_has_changed() -> bool {
+    let path = BEGAN.get().map(|b| &b.1);
+    path.and_then(|p| std::fs::read_to_string(p).ok())
+        .is_some_and(|now| Some(&now) != PLAN.get())
 }
 /// Parts of the library that crates of the project name and nobody could know of before, with commas between them.
 const PARTS: &str = "DERUST_PARTS";

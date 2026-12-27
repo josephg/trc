@@ -498,6 +498,48 @@ def edited(derust, name, crates, threads):
         return bad
 
 
+def stays(derust, threads):
+    """What a process that stays has to see besides edits: a program that is gone, a file that a module could be in as well, another plan."""
+    crates = [("m", "lib", [], "pub mod part;", None), ("says", "bin", ["m"], 'fn main() { println!("{}", m::part::N); }', "1")]
+    bad = []
+    with tempfile.TemporaryDirectory() as d:
+        at = Path(d)
+        (at / "plan").write_text(plan(crates, at))
+        (at / "part.rs").write_text("pub const N: u8 = 1;")
+        env = {**os.environ, "DERUST_WORLD": str(at / "plan"), "DERUST_STAY": "1"}
+        with subprocess.Popen([derust, "x.rs", threads], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as p:
+            clock = threading.Timer(60, p.kill)
+            clock.start()
+
+            def expect(what, code, ask=True):
+                if ask:
+                    p.stdin.write("build\n")
+                    p.stdin.flush()
+                answer = p.stdout.readline().split()
+                if answer[:2] != ["built", str(code)]:
+                    bad.append(f"staying, {what}: {' '.join(answer)!r}, not {code}")
+
+            expect("the first build", 0, ask=False)
+            (at / "says-says").unlink()
+            expect("the program was gone", 0)
+            if not (at / "says-says").exists():
+                bad.append("staying: a program that was gone is not made again")
+            (at / "part").mkdir()
+            (at / "part" / "mod.rs").write_text("pub const N: u8 = 2;")
+            expect("two files for a module", 1)
+            (at / "part.rs").unlink()
+            expect("the other one alone", 0)
+            says = subprocess.run([at / "says-says"], capture_output=True, text=True).stdout.strip()
+            if says != "2":
+                bad.append(f"staying, after a module moved: says {says!r}, not '2'")
+            (at / "plan").write_text(plan(crates[:1], at))
+            expect("another plan", 75)
+            p.stdin.close()
+            p.wait()
+            clock.cancel()
+    return bad
+
+
 def run_plan(derust, file, times, threads):
     """A plan that was made from a build by cargo. In it `@OUT@` stands for the directory for all that is made."""
     with tempfile.TemporaryDirectory() as d:
@@ -532,6 +574,7 @@ def main():
         bad = [b for p in args.plan for b in run_plan(args.derust, p, args.times, threads)]
     else:
         bad = [b for name, crates in PROJECTS.items() for b in run(args.derust, name, crates, args.times, threads)]
+        bad += stays(args.derust, threads)
     for b in bad[:12]:
         print("BAD", b)
     print(f"projects: {len(args.plan or PROJECTS)} projects {args.times} times, {len(bad)} bad")
