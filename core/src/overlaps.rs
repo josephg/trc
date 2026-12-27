@@ -339,7 +339,7 @@ fn inherit(g: &'static G, l: &[(usize, usize)]) {
 /// overlap unless the bounds of one of the impls rule it out, see `twins`; and the name.
 pub fn cands(g: &'static G, fx: &mut Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, Def, u32)> {
     let mut twins = vec![];
-    let mut bad = ((u32::MAX, "", u32::MAX), String::new(), NONE);
+    let mut bad = vec![];
     for &(owner, n, x) in clash {
         let old = g.names.get(TYOWN | owner, n).val;
         // A variant hides all others of its name.
@@ -380,7 +380,7 @@ pub fn cands(g: &'static G, fx: &mut Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, 
                     continue;
                 }
                 let q = which(g, o.1, tok);
-                bad = bad.min((g.order(q), format!("duplicate definitions with name `{}`", g.name(n)), q));
+                bad.push((g.order(q), n, q, if q == o.1 - 1 { tok } else { o.1 } - 1));
             }
             if next == 0 {
                 break;
@@ -389,10 +389,24 @@ pub fn cands(g: &'static G, fx: &mut Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, 
         }
         g.cands.at(c as usize).next = g.cands.push(Cand { def: x, next: 0 }) + 1;
     }
-    if bad.2 != NONE {
-        fail(bad.2, bad.1);
+    bad.sort_unstable();
+    for (_, name, at, other) in bad {
+        g.fault(duplicate(g, name, at, other));
     }
     twins
+}
+
+/// Two items of a type are called `name`, at `at` and at `other`.
+#[cold]
+fn duplicate(g: &G, name: u32, at: u32, other: u32) -> CompileError {
+    let name = g.name(name);
+    CompileError::new(at, format!("duplicate definitions with name `{name}`"))
+        .label(format!("duplicate definitions for `{name}`"))
+        .beside(
+            crate::attr::head_of(g, g.srcpos(other)),
+            crate::marks::Extent::Definition,
+            format!("other definition for `{name}`"),
+        )
 }
 
 /// Of two items with one name whose names end at `a` and `b`: the later one if both are in one impl, else the earlier
@@ -460,11 +474,11 @@ pub fn twins(g: &'static G, fx: &mut Fx, l: &[(Def, Def, u32)]) {
             let (a, b) = (of(x), of(y));
             (fx.conflict(&a, &b) || fx.near(&a, &b)).then(|| {
                 let q = which(g, a.tok, b.tok);
-                (g.order(q), n, q)
+                (g.order(q), n, q, if q == a.tok - 1 { b.tok } else { a.tok } - 1)
             })
         })
         .min_by_key(|x| x.0);
-    if let Some((_, n, q)) = bad {
-        fail(q, format!("duplicate definitions with name `{}`", g.name(n)));
+    if let Some((_, name, at, other)) = bad {
+        duplicate(g, name, at, other).raise();
     }
 }

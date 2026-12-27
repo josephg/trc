@@ -109,7 +109,6 @@ SIMD types are experimental and possibly buggy|note: this compiler was built on 
 `*` is parsed as a prefix in Rust 0 and onward|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2021/reserving-syntax.html>
 `*` loops are experimental|note: see issue #118898 <https://github.com/rust-lang/rust/issues/118898> for more information
 `*` loops are experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
-`*` may be followed by `*`, which is not allowed for `*` fragments|note: allowed there are: `=>`, `,` or `;`
 `*` may be missing an `*` clause|help: consider adding an `{1}` block that evaluates to the expected type
 `*` must be attached to each individual binding|note: `mut` may be followed by `variable` and `variable @ pattern`
 `*` must be followed by a named binding|note: `mut` may be followed by `variable` and `variable @ pattern`

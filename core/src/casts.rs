@@ -118,11 +118,13 @@ impl Fx<'_> {
         let is_plain = is_number || from == t::BOOL || from == t::CHAR || is_pointer(from) || self.is_cenum(from);
         let invalid = || CompileError::new(start, format!("casting `{a}` as `{b}` is invalid")).with_code(606);
 
+        // A number whose type is still open is none of the types that `G` knows.
+        let adt = if from & LOCAL == 0 { g.adt(from) } else { None };
         let drops = |a: &Adt| {
             let is_impl = |i: usize| (g.timpls[i].tr, g.timpls[i].args) == (DROP, a.ty);
             a.is_enum() && (0..g.timpls.len()).any(is_impl)
         };
-        if is_int(to) && g.adt(from).is_some_and(drops) {
+        if is_int(to) && adt.is_some_and(drops) {
             let text = format!("cannot cast enum `{a}` into integer `{b}` because it implements `Drop`");
             return CompileError::new(start, text);
         }
@@ -206,7 +208,7 @@ impl Fx<'_> {
             };
             return way(e.label("invalid cast"), "consider borrowing the value", &|p| vec![before(p, sign)]);
         }
-        let is_enum = g.adt(from).is_some_and(|a| a.is_enum());
+        let is_enum = adt.is_some_and(|a| a.is_enum());
         if is_enum && (is_int(to) || is_float(to)) {
             return e
                 .label(ONLY_FIELDLESS)

@@ -22103,7 +22103,14 @@ impl<'g> Fx<'g> {
                         at = q;
                     }
                 });
-                fail(at, format!("type parameter `{}` is never used", self.g.name(self.psc[i as usize].0)));
+                let name = self.g.name(self.psc[i as usize].0);
+                CompileError::new(at, format!("type parameter `{name}` is never used"))
+                    .with_code(91)
+                    .help(format!("consider removing `{name}` or referring to it in the body of the type alias"))
+                    .help(format!(
+                        "if you intended `{name}` to be a const parameter, use `const {name}: /* Type */` instead"
+                    ))
+                    .raise();
             }
         }
         ty

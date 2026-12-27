@@ -146,6 +146,8 @@ pub struct Told {
     /// Is its place known? Else it is the start of the crate.
     pub placed: bool,
     pub named: Named,
+    /// Was it found while a body was read, and not in a declaration?
+    pub of_body: bool,
 }
 
 /// What stands around a name at the place of an error.
@@ -342,15 +344,18 @@ fn pass(e: &Told, no_bodies: bool) -> u8 {
     // What a later pass may know better waits for it.
     const FIRST_OF_PATH: u8 = 6;
     const CALLED: u8 = 7;
+    const OVERLAPS: u8 = 8;
+    const BODIES: u8 = 9;
+    let types = if e.of_body { BODIES } else { TYPES };
     let Some(code) = e.code.as_deref() else {
         let of_macro = ["cannot find macro `", "cannot find derive macro `", "cannot find attribute `"];
         return if of_macro.iter().any(|begins| e.msg.starts_with(begins)) {
             MACROS
         } else {
-            TYPES
+            types
         };
     };
-    let later = |pass| if no_bodies { pass } else { TYPES };
+    let later = |pass| if no_bodies { pass } else { types };
     let is_of_import = |text: &str| text.starts_with("consider importing ") || text.contains(" inaccessible");
     let has_import = e.parts.iter().any(|part| is_of_import(&part.text));
     match code {
@@ -364,13 +369,17 @@ fn pass(e: &Told, no_bodies: bool) -> u8 {
         "E0425" if e.named == Named::Called && !has_import => later(CALLED),
         "E0404" | "E0405" | "E0411" | "E0412" | "E0422" | "E0423" | "E0424" | "E0425" | "E0531" | "E0532" | "E0573"
         | "E0574" | "E0575" | "E0576" => NAMES_WITH_HELP,
-        _ => TYPES,
+        // How the item of an impl differs from that of the trait is looked at with the declarations.
+        "E0046" | "E0049" | "E0050" | "E0053" | "E0185" | "E0186" | "E0195" | "E0276" => TYPES,
+        "E0592" => OVERLAPS,
+        _ => types,
     }
 }
 
 /// Tells `errs`, and those in declarations, in the order of the source, each once.
 fn tell_all(g: &G, errs: &[CompileError], declared: &[CompileError]) -> Result<(), Stop> {
-    let mut all: Vec<Told> = errs.iter().chain(declared).map(|e| told_as(g, e)).collect();
+    let of_bodies = errs.iter().map(|e| Told { of_body: true, ..told_as(g, e) });
+    let mut all: Vec<Told> = of_bodies.chain(declared.iter().map(|e| told_as(g, e))).collect();
     // What ended the first go is told in any case; the place that this go found for it is the better one.
     if let Some(first) = crate::lenient::take_first() {
         let known = all.iter().any(|e| e.order == first.order || e.msg == first.msg);
@@ -616,6 +625,12 @@ fn in_other_words(g: &G, e: &CompileError) -> Option<CompileError> {
         return None;
     }
     let misses = |e: &CompileError| e.msg.starts_with("expected ");
+    // What is known as a mistake of its own keeps its words.
+    let mut blamed = e.clone();
+    g.blame(&mut blamed);
+    if blamed.code().is_some() || misses(e) && !misses(&blamed) {
+        return None;
+    }
     mac::syntax::first(g).filter(|s| (misses(e) || misses(s)) && line_of(g, e) == line_of(g, s))
 }
 
@@ -649,6 +664,7 @@ pub fn told_as(g: &G, e: &CompileError) -> Told {
     };
     Told {
         order,
+        of_body: false,
         placed: e.tok != 0 || e.at.is_some(),
         named: if e.code().is_some() {
             Named::at(g, e.tok)
