@@ -836,7 +836,7 @@ pub fn seen(g: &G) -> bool {
     g.atys.len() <= g.base.atys as usize
         || !(g.base.fns as usize..g.fns.len()).any(|f| {
             let x = &g.fns[f];
-            x.opaques != 0 && x.tr & IMPLF != 0 && g.timpls[(x.tr & !IMPLF) as usize].tr < g.base.traits
+            x.opaques != 0 && x.home.is_impl() && g.timpls[x.home.expect_impl() as usize].tr < g.base.traits
         })
 }
 

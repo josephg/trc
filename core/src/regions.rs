@@ -5173,7 +5173,7 @@ impl Maker<'_, '_> {
         if !fun.derived() || fun.import == 2 || args.contains(&NONE) {
             return None;
         }
-        let im = &self.g.timpls[(fun.tr & !IMPLF) as usize];
+        let im = &self.g.timpls[fun.home.expect_impl() as usize];
         let tr = &self.g.traits[im.tr as usize];
         let f = (tr.f0..tr.f0 + tr.nf).find(|f| self.g.fns[*f as usize].name == fun.name)?;
         let of: Option<Vec<Ty>> = self
@@ -5764,7 +5764,7 @@ impl Maker<'_, '_> {
         } else {
             None
         };
-        let in_impl = fun.tr & IMPLF != 0;
+        let in_impl = fun.home.is_impl();
         if let Some(i) = anon.filter(|i| !in_impl && !(*i == 0 && fun.has_self)) {
             let node = params.iter().find(|p| p.0 == i as u32).map(|p| self.nodes[p.1 as usize].el);
             return if let Some(El::Var(tk)) = node {

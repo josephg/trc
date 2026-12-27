@@ -860,8 +860,8 @@ pub fn make<C: crate::cg::Gen + 'static>(
             match &*g.module_path(x.module) {
                 "std::backtrace_rs::symbolize::gimli" => g.name(x.name) != "fmt",
                 "std::backtrace_rs::symbolize" => {
-                    x.tr & IMPLF != 0
-                        && g.name(g.traits[g.timpls[(x.tr & !IMPLF) as usize].tr as usize].name) == "Display"
+                    x.home.is_impl()
+                        && g.name(g.traits[g.timpls[x.home.expect_impl() as usize].tr as usize].name) == "Display"
                 }
                 _ => false,
             }

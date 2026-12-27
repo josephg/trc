@@ -1636,7 +1636,7 @@ impl<'g> Fx<'g> {
         let ai = self.adt_of(ty).unwrap();
         let ad = g.adts[ai as usize];
         self.p = fun.sig + 1;
-        let tr = g.timpls[(fun.tr & !IMPLF) as usize].tr;
+        let tr = g.timpls[fun.home.expect_impl() as usize].tr;
         if g.loud {
             self.st = crate::attr::derive_at(g, fun.sig, g.traits[tr as usize].name);
         }

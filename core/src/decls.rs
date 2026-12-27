@@ -636,7 +636,7 @@ fn big_signatures(g: &G, lib: bool) {
     let last = g.crates.last().map_or(0, |c| c.tok);
     for i in g.base.fns as usize..g.fns.len() {
         let f = &g.fns[i];
-        if f.body == 0 || f.np != 0 || f.tr != 0 || f.self_ty != NONE || f.derived() || f.sig < last {
+        if f.body == 0 || f.np != 0 || !f.home.is_own() || f.self_ty != NONE || f.derived() || f.sig < last {
             continue;
         }
         let named = || {

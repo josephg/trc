@@ -102,7 +102,7 @@ fn signature(g: &G, f: &Func) -> Vec<(u32, u8, String)> {
     if f.sig == 0 || g.tok(f.sig).kind() != k::LP {
         return found;
     }
-    let own = f.body != 0 || f.tr != 0;
+    let own = f.body != 0 || !f.home.is_own();
     let (lint, what) = if own {
         (l::improper_ctypes_definitions, "fn")
     } else {

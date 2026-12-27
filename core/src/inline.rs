@@ -2583,7 +2583,7 @@ impl Inl {
                 Some((FDROPM, t)) if !g.needs_drop(g.tuple_of(t)[0]) => return (none, none),
                 Some((f, _)) if f < NBF && f != FCLONE => None,
                 Some((f, t)) => match self.target(f, t) {
-                    None if g.fns[f as usize].tr == CLONE + 1 => {
+                    None if g.fns[f as usize].home.as_trait() == Some(CLONE) => {
                         // `clone`
                         let ta = word(g, g.tuple_of(t)[0]);
                         if na == 1 && !g.fn_virt(f, t) && g.flat(g.tuple_of(t)[0]) && !g.is_fat(ta) {

@@ -322,7 +322,7 @@ impl Callee {
             }
             let kind = if f.has_self {
                 "method"
-            } else if f.self_ty != NONE || f.tr != 0 {
+            } else if f.self_ty != NONE || !f.home.is_own() {
                 "associated function"
             } else {
                 "function"

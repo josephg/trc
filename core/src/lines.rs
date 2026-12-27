@@ -253,17 +253,17 @@ impl Known {
             let (name, module) = (g.name(f.name), g.name(g.modules[f.module as usize].name));
             if let Some(j) = METHODS.iter().position(|m| *m == name) {
                 let tr = FNONCE + j as u32;
-                if f.tr == tr + 1 {
+                if f.home.as_trait() == Some(tr) {
                     r.calls[j] = g.spot(g.fn_start(f));
-                } else if f.tr & IMPLF != 0
+                } else if f.home.is_impl()
                     && module == "impls"
-                    && g.timpls[(f.tr & !IMPLF) as usize].tr == tr
+                    && g.timpls[f.home.expect_impl() as usize].tr == tr
                     && mods(f.self_ty) != 0
                 {
                     r.refs[(g.deref(f.self_ty).0 == MUTREF) as usize][j] = calls(f, &METHODS);
-                } else if f.tr & IMPLF != 0
+                } else if f.home.is_impl()
                     && module == "boxed"
-                    && g.timpls[(f.tr & !IMPLF) as usize].tr == tr
+                    && g.timpls[f.home.expect_impl() as usize].tr == tr
                     && f.body != 0
                 {
                     r.boxes[j] = g.spot(f.body + 1);

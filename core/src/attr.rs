@@ -2344,7 +2344,7 @@ impl G {
         let mut l = vec![(self.fns.len() as u32, self.consts.len() as u32)];
         for i in self.all(&self.fns) {
             let x = &self.fns[i];
-            if x.body != 0 || x.tr != 0 {
+            if x.body != 0 || !x.home.is_own() {
                 continue;
             }
             let import = *lits.get(&(i as u32)).unwrap_or(&x.import);
@@ -2422,7 +2422,7 @@ impl G {
         let fns = self.base.fns..self.fns.len() as u32;
         let consts = self.base.consts..self.consts.len() as u32;
         [
-            fns.filter(|f| self.fns[*f as usize].body == 0 && self.fns[*f as usize].tr == 0)
+            fns.filter(|f| self.fns[*f as usize].body == 0 && self.fns[*f as usize].home.is_own())
                 .collect(),
             consts.filter(|c| self.consts[*c as usize].import != 0).collect(),
         ]
@@ -2490,7 +2490,7 @@ impl G {
                 }
             }
         }
-        let is_open = |x: &Func| x.body == 0 && x.tr == 0 && x.intr != intr::OTHER && x.gt & !GC == 0;
+        let is_open = |x: &Func| x.body == 0 && x.home.is_own() && x.intr != intr::OTHER && x.gt & !GC == 0;
         let (fns, consts) = (self.declared_in(0), self.declared_in(1));
         // A program that declares nothing either: only the names that the library declares are looked up.
         let plain = known

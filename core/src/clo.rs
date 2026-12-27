@@ -524,7 +524,7 @@ impl Fx<'_> {
     /// Fn `f` used as a value: its type arguments are at `ltl[gv..]`.
     pub(super) fn fn_value(&mut self, f: usize, gv: u32, tk: u32) -> E {
         let fun = self.g.fns[f];
-        if fun.tr != 0 || fun.nb != 0 {
+        if !fun.home.is_own() || fun.nb != 0 {
             self.oblige_call(f, gv);
         }
         let l: Vec<Ty> = (gv..gv + fun.np as u32)
@@ -1205,7 +1205,7 @@ impl Fx<'_> {
         }
         let f = &g.fns[self.cur as usize];
         // What a trait says of `Self` is not looked at.
-        if f.of_trait().is_some() && f.tr & IMPLF == 0 {
+        if f.of_trait().is_some() && !f.home.is_impl() {
             return true;
         }
         [f.igt & !GC, if f.gt != 0 { f.gt & !GC } else { f.sig }]

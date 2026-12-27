@@ -866,7 +866,7 @@ impl W<'_> {
             self.generics(a);
         }
         self.asyn = f.asyn;
-        let ok = self.params(f.sig, f.body != 0 || f.tr != 0 || f.cabi);
+        let ok = self.params(f.sig, f.body != 0 || !f.home.is_own() || f.cabi);
         self.asyn = false;
         let w = match g.find_where(pe) {
             0 => end,
@@ -1458,7 +1458,7 @@ pub fn check(g: &G) {
     }
     for i in fns {
         let f = &g.fns[*i as usize];
-        if f.tr & IMPLF != 0 && !f.derived() && f.sig != 0 {
+        if f.home.is_impl() && !f.derived() && f.sig != 0 {
             crate::outlive::method(g, f);
         }
     }
@@ -1490,7 +1490,7 @@ pub fn check(g: &G) {
         if x.self_ty != NONE {
             owned = true;
             cset[*i as usize / 64] |= 1 << (i % 64);
-        } else if x.tr == 0 {
+        } else if x.home.is_own() {
             w.module = x.module;
             w.konst(x.tok, M::Any);
         }

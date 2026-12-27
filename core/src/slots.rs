@@ -922,8 +922,8 @@ impl<'g> Fx<'g> {
         if fun.igt | fun.gt != 0 || tr {
             self.generics(fun.igt, fun.gt, tr);
         }
-        if fun.igt | fun.gt | fun.tr != 0 {
-            self.scope_item(fun.tr);
+        if fun.igt | fun.gt != 0 || !fun.home.is_own() {
+            self.scope_item(fun.home);
             (self.kb, self.pl) = ((fun.b0, fun.nb as u32), fun.gt);
         }
         self.wh = fun.sig;

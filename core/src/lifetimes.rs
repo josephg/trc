@@ -2331,8 +2331,8 @@ impl Fx<'_> {
         if fun.igt | fun.gt != 0 || tr {
             self.generics(fun.igt, fun.gt, tr);
         }
-        if fun.igt | fun.gt | fun.tr != 0 {
-            self.scope_item(fun.tr);
+        if fun.igt | fun.gt != 0 || !fun.home.is_own() {
+            self.scope_item(fun.home);
             (self.kb, self.pl) = ((fun.b0, fun.nb as u32), fun.gt);
         }
         self.wh = fun.sig;
@@ -2559,7 +2559,7 @@ impl Fx<'_> {
         self.p += 1;
         let own = match im {
             Some(i) => g.impl_at(i).lt,
-            None if fun.of_trait().is_some() => g.traits[fun.tr as usize - 1].lt,
+            None if fun.of_trait().is_some() => g.traits[fun.home.expect_trait() as usize].lt,
             None => 0,
         };
         let mine = if fun.gt != 0 { fun.gt } else { own_list(g, fun.sig) };
@@ -2754,7 +2754,7 @@ impl Fx<'_> {
         r.names = self.names_read();
         r.hides = self.slo.rec.as_mut().unwrap().hides.take();
         if let Some(h) = &mut r.hides {
-            h.all |= fun.tr != 0 && !h.uses;
+            h.all |= !fun.home.is_own() && !h.uses;
         }
         if let Some(tr) = fun.of_trait() {
             let a = self.own_trait(tr, &r);

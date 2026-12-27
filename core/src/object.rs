@@ -624,7 +624,7 @@ impl G {
         if !self.is_dyn(l[0]) {
             return false;
         }
-        let tr = self.fns[f as usize].tr - 1;
+        let tr = self.fns[f as usize].home.expect_trait();
         // Those have a slot of another kind: `FSPREAD`.
         if tr.wrapping_sub(FNONCE) <= FN - FNONCE {
             return false;
@@ -719,7 +719,7 @@ impl G {
     pub fn slot_of(&self, f: u32, args: Ty) -> u32 {
         let me = self.tuple_of(args)[0];
         let b = self.dyn_ref(me, me).unwrap();
-        let tr = self.fns[f as usize].tr - 1;
+        let tr = self.fns[f as usize].home.expect_trait();
         let (all, args) =
             (self.tuple_of(args), self.on_self(me, &self.tuple_of(args)[1..self.traits[tr as usize].np as usize]));
         // The one place that says how a receiver travels: a pointer (also in a transparent struct) as its first word,
@@ -905,7 +905,7 @@ impl G {
         for (i, s) in l.iter().enumerate() {
             let o = match *s {
                 Slot::Fn(f, args) => {
-                    let tr = self.fns[f as usize].tr - 1;
+                    let tr = self.fns[f as usize].home.expect_trait();
                     let a = own(&Bound { tr, args });
                     let l = if self.traits[tr as usize].np == 1 {
                         self.intern_tuple(&[a])

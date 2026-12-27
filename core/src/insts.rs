@@ -329,7 +329,7 @@ impl G {
                     import: 2,
                     igt: x,
                     gt: 0,
-                    tr: 0,
+                    home: HomeBits::OWN,
                     b0: a.b0,
                     nb: a.nb as u16,
                     nig: 0,

@@ -112,7 +112,7 @@ pub fn derives(g: &'static G) {
                     import: 1,
                     igt: a.gt,
                     gt: 0,
-                    tr: IMPLF | id,
+                    home: Home::Impl(id).into(),
                     b0,
                     nb: b.len() as u16,
                     nig: a.np as u16,

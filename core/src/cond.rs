@@ -73,10 +73,10 @@ pub fn places(g: &G) {
         if f.derived() || f.module < *g.root {
             continue;
         }
-        let by = match f.tr {
-            0 => false,
-            x if x & IMPLF != 0 => g.timpls[(x & !IMPLF) as usize].konst,
-            x => g.traits[x as usize - 1].konst,
+        let by = match f.home.get() {
+            Home::Own => false,
+            Home::Impl(im) => g.timpls[im as usize].konst,
+            Home::Trait(tr) => g.traits[tr as usize].konst,
         };
         if !f.konst && !by {
             bad(fn_head(g, f));
@@ -114,10 +114,10 @@ impl Fx<'_> {
         if self.cheads.is_empty() && self.cur != u32::MAX {
             let f = &g.fns[self.cur as usize];
             l = self.cmarks(fn_head(g, f));
-            if f.tr & IMPLF != 0 {
-                l.extend(self.cmarks(impl_head(g, f.tr & !IMPLF)));
-            } else if f.tr != 0 {
-                let tr = f.tr - 1;
+            if f.home.is_impl() {
+                l.extend(self.cmarks(impl_head(g, f.home.expect_impl())));
+            } else if !f.home.is_own() {
+                let tr = f.home.expect_trait();
                 l.extend(self.cmarks(trait_head(g, tr)));
                 if g.traits[tr as usize].konst {
                     l.push((false, Bound { tr, args: self.identity(tr) }));
@@ -268,7 +268,7 @@ impl Fx<'_> {
         }
         let always = self.cur == u32::MAX;
         if let Some(tr) = fun.of_trait() {
-            if fun.tr & IMPLF == 0 {
+            if !fun.home.is_impl() {
                 let l = self.ltl[gv as usize..(gv + g.traits[tr as usize].np) as usize].to_vec();
                 let args = if l.len() == 1 { l[0] } else { self.tuple(&l) };
                 if !self.cholds(always, tr, args, 0) {
@@ -280,7 +280,7 @@ impl Fx<'_> {
             return;
         }
         let mut l = self.cmarks(fn_head(g, fun));
-        if fun.tr == 0 && fun.igt != 0 && fun.module >= *g.root {
+        if fun.home.is_own() && fun.igt != 0 && fun.module >= *g.root {
             let q = fun.igt & !GC;
             l.extend(self.cmarks((q, end(g, q))));
         }

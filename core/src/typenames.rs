@@ -203,15 +203,15 @@ impl G {
                 owner
             };
         }
-        let tr = match f.tr {
-            0 => None,
-            tr if tr & IMPLF != 0 => {
-                let of = &self.timpls[(tr & !IMPLF) as usize];
+        let tr = match f.home.get() {
+            Home::Own => None,
+            Home::Impl(im) => {
+                let of = &self.timpls[im as usize];
                 Some((of.tr, self.trargs(of.tr, &of.args).iter().map(|arg| named(*arg)).collect::<Vec<_>>()))
             }
-            tr => {
-                let count = (self.traits[tr as usize - 1].np as usize).min(args.len());
-                Some((tr - 1, args[..count].to_vec()))
+            Home::Trait(tr) => {
+                let count = (self.traits[tr as usize].np as usize).min(args.len());
+                Some((tr, args[..count].to_vec()))
             }
         };
         if let Some((tr, of)) = tr {
@@ -452,7 +452,7 @@ fn ambiguous(g: &G) -> Ambiguous {
     for i in (*g.root as usize..g.modules.len()).filter(|i| !g.modules[*i].block) {
         add(Kind::Type, g.modules[i].name, mkdef(d::MOD, i as u32));
     }
-    for i in (g.base.fns as usize..g.fns.len()).filter(|i| g.fns[*i].self_ty == NONE && g.fns[*i].tr == 0) {
+    for i in (g.base.fns as usize..g.fns.len()).filter(|i| g.fns[*i].self_ty == NONE && g.fns[*i].home.is_own()) {
         add(Kind::Value, g.fns[i].name, mkdef(d::FN, i as u32));
     }
     crate::importable::each_foreign_name(g, &mut add);
