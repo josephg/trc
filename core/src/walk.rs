@@ -327,6 +327,7 @@ fn bare_aty(tr: u32, tok: u32) -> AType {
         b0: 0,
         nb: 0,
         hid: 0,
+        end: 0,
         gt: 0,
         np: 0,
         w0: 0,

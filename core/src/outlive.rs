@@ -255,12 +255,9 @@ struct Item {
     end: u32,
 }
 impl Item {
-    fn func(g: &G, f: &Func) -> Self {
-        let mut q = f.sig;
-        while g.tok(q - 1) != kw(s::FN) {
-            q -= 1;
-        }
-        Item { at: q + 1, end: head_end(g, f.sig) }
+    fn func(g: &G, f: &Func) -> Option<Self> {
+        // Behind the name.
+        Some(Item { at: g.fn_word(f)? + 2, end: head_end(g, f.sig) })
     }
     fn assoc(g: &G, at: u32) -> Self {
         let mut end = at;
@@ -274,10 +271,9 @@ impl Item {
 #[cold]
 pub fn method(g: &G, f: &Func) {
     let id = f.tr & !IMPLF;
-    let mine = Item::func(g, f);
-    if !mine.asks_some(g) {
+    let Some(mine) = Item::func(g, f).filter(|x| x.asks_some(g)) else {
         return;
-    }
+    };
     let Some(im) = g.impls.slice(0, g.impls.len()).iter().find(|x| x.for_tok != 0 && x.id == id) else {
         return;
     };
@@ -290,7 +286,9 @@ pub fn method(g: &G, f: &Func) {
     let stop = (close..mine.end).find(|q| g.tok(*q) == kw(s::WHERE)).unwrap_or(mine.end);
     let mut types = parts(g, f.sig + 1, close);
     // What an `impl Trait` of the trait hides is not known to who calls it.
-    let theirs = Item::func(g, tf);
+    let Some(theirs) = Item::func(g, tf) else {
+        return;
+    };
     if !(tf.sig + (g.tok(tf.sig) >> 6)..theirs.end).any(|q| g.tok(q) == kw(s::IMPL)) {
         types.push((close + 1, stop));
     }

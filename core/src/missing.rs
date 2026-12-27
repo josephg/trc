@@ -144,6 +144,36 @@ impl Fx<'_> {
         let rest = (first + 2..end).step_by(2);
         rest.fold(self.first_of_path(first), |found, q| self.step_into(found, self.g.tok(q) >> 6))
     }
+    /// Fails: `Self` at `q` is used as a value or as a pattern with parentheses, and has braces or variants.
+    #[cold]
+    pub(super) fn no_constructor_of_self(&self, q: u32) -> ! {
+        let g = self.g;
+        if g.tok(q + 1) == k::PATH && g.tok(q + 2) & 63 == k::LT {
+            // `Self::<u8>(1)`: this name has its arguments.
+            CompileError::new(q + 3, "type arguments are not allowed on self constructor")
+                .with_code(109)
+                .label("type argument not allowed")
+                .beside(q, crate::marks::Extent::Token, "not allowed on self constructor")
+                .raise();
+        }
+        let is_called = g.tok(q + 1) & 63 == k::LP;
+        let end = if is_called { g.behind_tree(q + 1) } else { q + 1 };
+        let msg = "the `Self` constructor can only be used with tuple or unit structs";
+        let e = CompileError::new(q, msg).unlabelled().marking(crate::marks::Extent::UpTo(end));
+        let is_struct = self.adt_of(self.self_ty).is_some_and(|a| !g.adts[a as usize].is_enum());
+        if !is_struct || q >= crate::X0 {
+            e.raise();
+        }
+        let edit = crate::fail::Edit { from: q, to: end, is_behind: false, with: "Self { /* fields */ }".into() };
+        e.remark(crate::fail::Remark {
+            level: "help",
+            text: "use curly brackets".into(),
+            ways: vec![vec![edit]],
+            applicability: crate::fail::Applicability::HasPlaceholders,
+            ..crate::fail::Remark::default()
+        })
+        .raise()
+    }
     /// The module that block `m` is in, or itself.
     fn outer_module(&self, mut m: u32) -> u32 {
         while self.g.modules[m as usize].block {
@@ -177,6 +207,12 @@ impl Fx<'_> {
             Some((Outside::Parameter, false)) => ("generic parameters may not be used in const operations", 0),
             Some((Outside::Variable, false)) => ("attempt to use a non-constant value in a constant", 435),
             Some((Outside::Variable, true)) => ("can't capture dynamic environment in a fn item", 434),
+            None if self.g.tok(q) == kw(s::SELFTY)
+                && matches!(code_of(what, true), 423 | 531)
+                && self.self_ty != NONE =>
+            {
+                self.no_constructor_of_self(q)
+            }
             None => {
                 let msg = format!("cannot find {what} `{name}` in this scope");
                 let of_types = self.first_of_path(q);

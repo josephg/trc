@@ -572,6 +572,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         no_fns: Default::default(),
         target,
         features: o.features.clone(),
+        isa: crate::features::isa(target.arch, &o.features),
         pw,
         pk,
         src,
@@ -653,6 +654,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         testing: Phase::new(o.test),
         tests: Default::default(),
         lates: Mutex::new(vec![]),
+        put_off: Mutex::new(vec![]),
         seen: Default::default(),
         fnobjs: Default::default(),
         modules: fresh(job, cap),
@@ -1115,6 +1117,7 @@ fn library<C: Gen + 'static>(g: &'static G, job: &Job, threads: usize) -> &'stat
             }
         }
     }
+    fx::opaque::ends(g);
     let base = job.base.as_ref();
     let mut lib = image::save(g, base, threads, job.trusted() || job.o.repro, job.trusted());
     subt("image");
@@ -1526,6 +1529,7 @@ fn builtin(g: &G) {
             b0: 0,
             nb: 0,
             hid: 0,
+            end: 0,
             gt: 0,
             np: 0,
             w0: 0,

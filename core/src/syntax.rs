@@ -844,6 +844,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         }
     }
     fn items(&mut self, mut q: u32, end: u32, around: Around) {
+        let open = q - 1;
         q = self.inner_attrs(q);
         while q < end {
             // The file goes on in another piece. Only the items of modules may be in several.
@@ -854,6 +855,9 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             self.diff_marker(q);
             // An error of its own, that is told later.
             if self.t(q) == k::SEMI {
+                if around != Around::Module {
+                    definitions::non_item(self.g, open, q).raise();
+                }
                 q += 1;
                 continue;
             }
@@ -871,6 +875,9 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                     )
                     .raise(),
                 Around::Module => e.raise(),
+                _ if e.tok == start && e.msg.starts_with("expected item, found") => {
+                    definitions::non_item(self.g, open, start).raise()
+                }
                 _ => self.in_list(start, end, e).raise(),
             });
         }

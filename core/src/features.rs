@@ -1,5 +1,5 @@
 //! `#[target_feature]`, `-C target-feature` and `-C target-cpu`: which there are, and who may call whom. The code that
-//! we make depends on none of them.
+//! we make uses what `isa` has.
 use crate::{glob::*, lex::*, target::Arch};
 
 /// A letter for the processor, the name, `-` or the feature of the language that it needs, and those that come with it.
@@ -23,7 +23,44 @@ const CPUS: &[(&str, &str)] = &[
         "aes crc dit dotprod dpb dpb2 fcma fhm flagm fp16 frintts jsconv lor lse neon paca pacg pan pmuv3 \
         ras rcpc rcpc2 rdm sb sha2 sha3 ssbs vh",
     ),
+    ("a apple-m2", LATER_M),
+    ("a apple-m3", LATER_M),
+    ("a apple-m4", LATER_M),
 ];
+/// As `rustc --print cfg -C target-cpu=apple-m2` says, and the same for the two after it.
+const LATER_M: &str =
+    "aes bf16 bti crc dit dotprod dpb dpb2 fcma fhm flagm fp16 frintts i8mm jsconv lor lse neon paca pacg pan pmuv3 \
+        ras rcpc rcpc2 rdm sb sha2 sha3 ssbs vh";
+
+/// What of the features the code generator itself makes use of, where nobody asked for an instruction: `G::isa`. That a
+/// processor has them is said by `-C target-cpu` or `-C target-feature`.
+pub mod isa {
+    pub const POPCNT: u32 = 1;
+    pub const SSE41: u32 = 2;
+    pub const AVX: u32 = 4;
+    pub const LZCNT: u32 = 8;
+    /// `tzcnt`.
+    pub const BMI1: u32 = 16;
+    /// Shifts that change no flags and leave their operand.
+    pub const BMI2: u32 = 32;
+}
+/// The features in `l`, for `G::isa`.
+pub fn isa(a: Arch, l: &[String]) -> u32 {
+    if a != Arch::X64 {
+        return 0;
+    }
+    [
+        ("popcnt", isa::POPCNT),
+        ("sse4.1", isa::SSE41),
+        ("avx", isa::AVX),
+        ("lzcnt", isa::LZCNT),
+        ("bmi1", isa::BMI1),
+        ("bmi2", isa::BMI2),
+    ]
+    .iter()
+    .filter(|f| l.iter().any(|x| x == f.0))
+    .fold(0, |bits, f| bits | f.1)
+}
 
 fn letter(a: Arch) -> &'static str {
     match a {
@@ -223,7 +260,7 @@ impl G {
     pub fn level(&self, f: u32) -> u32 {
         let mut l: Vec<String> = self.features.clone();
         if f != u32::MAX {
-            self.features_of(self.fns[f as usize].sig, &mut l);
+            self.features_of(&self.fns[f as usize], &mut l);
         }
         let has = |n: &str| l.iter().any(|x| x == n);
         ["avx512bw", "avx512f", "avx2", "avx", "sse4.2", "sse4.1", "ssse3"]
@@ -236,14 +273,14 @@ impl G {
     pub fn has_feature(&self, f: u32, n: &str) -> bool {
         let mut l: Vec<String> = self.features.clone();
         if f != u32::MAX {
-            self.features_of(self.fns[f as usize].sig, &mut l);
+            self.features_of(&self.fns[f as usize], &mut l);
         }
         l.iter().any(|x| x == n)
     }
-    /// The features that the fn with parameters at `sig` says it has.
-    fn features_of(&self, sig: u32, l: &mut Vec<String>) {
+    /// The features that fn `f` says it has.
+    fn features_of(&self, f: &Func, l: &mut Vec<String>) {
         // Back over the attributes, to where the item before ends.
-        let mut p = self.fn_start(sig);
+        let mut p = self.fn_start(f);
         while p > 1 && self.tok(p - 1) & 63 == k::RB {
             let (mut q, mut d) = (p - 1, 1);
             while d != 0 && q > 0 {
@@ -259,7 +296,7 @@ impl G {
             }
             p = q - 1;
         }
-        crate::attr::each(self, p, sig, &mut |p, end| {
+        crate::attr::each(self, p, f.sig, &mut |p, end| {
             if self.name(self.tok(p) >> 6) == "target_feature" {
                 names(self, p, end, &mut |_, n| add(self.target.arch, n, l));
             }
@@ -274,9 +311,9 @@ impl G {
             return true;
         }
         let (mut l, mut have) = (vec![], vec![]);
-        self.features_of(self.fns[to as usize].sig, &mut l);
+        self.features_of(&self.fns[to as usize], &mut l);
         if from != u32::MAX {
-            self.features_of(self.fns[from as usize].sig, &mut have);
+            self.features_of(&self.fns[from as usize], &mut have);
         }
         l.iter().all(|x| have.contains(x))
     }

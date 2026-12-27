@@ -150,6 +150,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
             }
             bodies.workers.lock().unwrap().push((number, w.code));
         });
+        bodies.read_again();
         subt("batches");
         bodies.exports();
         errs.check(g, || {
@@ -161,6 +162,33 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
             formed.errors().into_iter().for_each(|e| errs.add(g, e));
         }
         bodies
+    }
+
+    fn put_off(&self, fx: &mut Fx, f: u32) {
+        fx.anew();
+        self.g.put_off.lock().unwrap().push(f);
+    }
+
+    /// Reads the bodies that had to wait for others, now that one thread is left.
+    fn read_again(&self) {
+        let g = self.g;
+        let mut all = std::mem::take(&mut *g.put_off.lock().unwrap());
+        if all.is_empty() || !self.errs.none() {
+            return;
+        }
+        // The order in which the threads came to them must not matter.
+        all.sort_unstable();
+        let mut fx = Fx::new(g);
+        for f in all {
+            match own_body(g, f, &mut fx) {
+                Ok(()) if g.fns[f as usize].np != 0 => {}
+                Ok(()) if self.idle.get((f - g.base.fns) as usize) == Some(&true) => {
+                    self.places.set(f as usize, FnPlace::UNMADE)
+                }
+                Ok(()) => self.places.set(f as usize, self.instance_of(f)),
+                Err(e) => self.errs.add_and_reset(&mut fx, e),
+            }
+        }
     }
 
     /// Reads the bodies that others may take in, before anybody asks for them, and waits until all are read.
@@ -243,6 +271,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
                 Ok(()) if generic => {}
                 Ok(()) if idle => place(FnPlace::UNMADE),
                 Ok(()) => place(self.instance_of(f)),
+                Err(e) if e.msg == fx::opaque::AGAIN => self.put_off(&mut w.fx, f),
                 Err(e) => errs.add_and_reset(&mut w.fx, e),
             }
             return;
@@ -473,6 +502,10 @@ fn read_definers(g: &'static G, places: &VArr<FnPlace>, errs: &Errors) -> Vec<u3
         match own_body(g, f, &mut fx) {
             Ok(()) if g.fns[f as usize].np == 0 => places.set(f as usize, instance_of(g, f)),
             Ok(()) => {}
+            Err(e) if e.msg == fx::opaque::AGAIN => {
+                fx.anew();
+                g.put_off.lock().unwrap().push(f);
+            }
             Err(e) => errs.add_and_reset(&mut fx, e),
         }
     }

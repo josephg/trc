@@ -77,8 +77,6 @@ enum Step<'a> {
 /// Memory for the short look, by places.
 #[derive(Default)]
 pub struct Look {
-    /// For `short.rs`.
-    pub(super) short: short::Short,
     /// Per place: those that a borrow may pass between are one tree.
     up: Vec<u32>,
     /// And from one tree to another, where borrows only pass in that direction.
@@ -87,6 +85,8 @@ pub struct Look {
     pub(super) out: Vec<u32>,
     named: Vec<u32>,
     caught: Vec<u32>,
+    /// Those of them that it changes.
+    changed: Vec<u32>,
     /// For the look at single borrows, see `span`: per root its events in `events`, with the next one; per event
     /// whether its links are known; per node its links.
     of_root: Vec<u32>,
@@ -112,6 +112,8 @@ pub struct Look {
     /// many graphs, which must not all go through all of its places.
     here: Vec<u32>,
     is_here: Vec<bool>,
+    /// All events of the body are looked at, those of its closures too.
+    whole: bool,
     accesses: Vec<Access>,
     borrows: Vec<Borrow>,
     loops: Vec<(u32, u32)>,
@@ -328,11 +330,6 @@ impl Maker<'_, '_> {
         let mut k = self.w.look.take().unwrap_or_default();
         k.danger.clear();
         k.cause.clear();
-        let fine = gr.is_none() && self.fine(&l, &mut k);
-        if fine && self.g.bck < borrowck::SHOW {
-            (self.w.look, self.fx.tl.l) = (Some(k), l);
-            return false;
-        }
         if self.accesses(&l, gr, &mut k) {
             let one = gr.is_none();
             if one {
@@ -351,10 +348,6 @@ impl Maker<'_, '_> {
             }
         }
         let r = !k.danger.is_empty();
-        self.short = fine;
-        if self.g.bck >= borrowck::SHOW && gr.is_none() {
-            eprintln!("  {}", if fine { "short" } else { "not short" });
-        }
         self.w.look = Some(k);
         self.fx.tl.l = l;
         r
@@ -369,7 +362,6 @@ impl Maker<'_, '_> {
         k.danger
             .extend(l.filter(|(e, _)| matches!(e.k, K::Lend | K::Bind | K::ClosureEnd)).map(|x| x.1));
         self.w.look = Some(k);
-        self.short = false;
         true
     }
     /// Is `n` behind an own `Deref` or `Index` that this pattern has called for already? That is `met`.
@@ -893,11 +885,15 @@ impl Maker<'_, '_> {
             }
         }
         k.caught.clear();
+        k.changed.clear();
         k.out.clear();
         if let Some(gr) = gr {
             for (i, x) in gr.sts.iter().enumerate() {
                 if x.clo {
                     k.caught.push(x.node);
+                    if x.what == Do::Mut {
+                        k.changed.push(x.node);
+                    }
                 }
                 if matches!(x.what, Do::Let | Do::Live) && k.up[self.root(x.node) as usize] != NONE {
                     k.begins(self.root(x.node), i as u32 + 1);
@@ -1009,6 +1005,7 @@ impl Maker<'_, '_> {
     /// Which variables the graph names, or all if there is none.
     fn named_here(&self, l: &[Ev], gr: Option<&Graph>, k: &mut Look) {
         k.here.clear();
+        k.whole = gr.is_none();
         let Some(gr) = gr else {
             return k.here.extend(0..self.nodes.len() as u32);
         };
@@ -1097,8 +1094,20 @@ impl Maker<'_, '_> {
                 // What it captures stands before it.
                 if e.k == K::ClosureEnd {
                     k.named.append(&mut k.caught);
+                } else {
+                    k.changed.clear();
                 }
                 let mut one = to.map_or(NONE, |n| self.root(n));
+                // What a closure is given by those that call it gets to its parameters.
+                if e.k == K::ClosureEnd && k.whole {
+                    let l = &self.fx.tl.closed;
+                    let own = l.binary_search_by_key(&e.node, |x| x.0).map_or(NONE, |i| l[i].1);
+                    for x in self.fx.tl.asked_of(own) {
+                        let r = self.root(x.1);
+                        k.ways
+                            .extend([(one, r), (r, one), (one, self.outer(x.1)), (self.outer(x.1), one)]);
+                    }
+                }
                 if let Some(to) = to {
                     k.ways.push((one, self.outer(to)));
                 }
@@ -1129,14 +1138,19 @@ impl Maker<'_, '_> {
                     if e.k == K::ClosureEnd || !self.apart_in(f, i as u32) {
                         k.ways.push((self.outer(n), one));
                     }
-                    if to.is_some() && self.one_way(n) {
+                    // What a closure changes gets what it is given.
+                    if to.is_some() && !k.changed.contains(&n) && self.one_way(n) {
                         k.ways.push((r, one));
                     } else {
                         k.both(one, r);
                     }
                     if e.k == K::Call
                         && *forever.get_or_insert_with(|| {
-                            f == NONE || said || self.asks_ever(f) || self.fx.by_named_bound(f as usize)
+                            f == NONE
+                                || said
+                                || self.asks_ever(f)
+                                || self.fx.by_named_bound(f as usize)
+                                || self.fx.takes_fn(f, self.fx.tl.calls[e.node as usize].gv)
                         })
                     {
                         k.out.extend([r, self.outer(n)]);
@@ -1262,6 +1276,10 @@ impl Maker<'_, '_> {
     /// Must a borrow of the place end before its variable does?
     pub(super) fn ends_with_variable(&self, n: u32) -> bool {
         self.on_stack(n) || self.drop_meets(n)
+    }
+    /// May the place hold a borrow?
+    pub(super) fn holds(&self, n: u32) -> bool {
+        self.nodes[n as usize].way & (LIVING | OPENS) != 0
     }
     /// Are there lifetimes in the type of the place?
     pub(super) fn living(&self, n: u32) -> bool {

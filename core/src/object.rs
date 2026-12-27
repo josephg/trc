@@ -381,7 +381,7 @@ impl G {
         }
         for f in x.f0..x.f0 + x.nf {
             let y = &self.fns[f as usize];
-            if self.wants_sized(y) || crate::collect::is_final(self, y.sig) {
+            if self.wants_sized(y) || crate::collect::is_final(self, y) {
                 continue;
             }
             let name = n(y.name);
@@ -630,12 +630,12 @@ impl G {
             return false;
         }
         self.virt(tr, self.on_self(l[0], &l[1..self.traits[tr as usize].np as usize]))
-            && !crate::collect::is_final(self, self.fns[f as usize].sig)
+            && !crate::collect::is_final(self, &self.fns[f as usize])
     }
     /// Has fn `f` of a trait a slot?
     pub fn has_slot(&self, f: u32) -> bool {
         let x = &self.fns[f as usize];
-        x.has_self && x.np == x.nig && !self.wants_sized(x) && !crate::collect::is_final(self, x.sig)
+        x.has_self && x.np == x.nig && !self.wants_sized(x) && !crate::collect::is_final(self, x)
     }
     /// Has fn `f` of trait `tr` a bound that is wrong for these arguments, so that nobody can call it?
     fn no_slot(&self, f: u32, tr: u32, args: Ty) -> bool {
@@ -2012,7 +2012,7 @@ impl Fx<'_> {
         self.b.track = g.loud && f.track;
         // Not where the body was that this thread read before.
         if self.b.track {
-            self.st = g.fn_start(f.sig);
+            self.st = g.fn_start(f);
         }
         let me = if once {
             t

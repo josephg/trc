@@ -138,7 +138,7 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
                     && f.tr == 0
                     && f.import == 0
                     && f.body != 0
-                    && is_pub(quals(g, f.sig) - 1)
+                    && quals(g, f).is_some_and(|q| is_pub(q - 1))
                     && !macs.iter().any(|m| m.f == g.base.fns + *i as u32)
             })
             .map(|(_, f)| f.sig - 1);
@@ -173,7 +173,7 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
         if mf.module != *g.root || mf.self_ty != NONE || mf.tr != 0 {
             fail(mf.sig, format!("functions tagged with `#[{n}]` must currently reside in the root of the crate"));
         }
-        if !is_pub(quals(g, mf.sig) - 1) {
+        if !quals(g, &mf).is_some_and(|q| is_pub(q - 1)) {
             fail(mf.sig, format!("functions tagged with `#[{n}]` must be `pub`"));
         }
         if m.kind == 2 && matches!(&m.name[..], "cfg" | "cfg_attr") {
@@ -214,12 +214,10 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
     }
 }
 
-/// Where `const unsafe extern "C" fn` begins of the fn whose parameters are at `q`.
-fn quals(g: &G, mut q: u32) -> u32 {
+/// Where `const unsafe extern "C" fn` of `f` begins.
+fn quals(g: &G, f: &Func) -> Option<u32> {
     use lex::{kw, s};
-    while g.tok(q) != kw(s::FN) {
-        q -= 1;
-    }
+    let mut q = g.fn_word(f)?;
     while g.tok(q - 1) & 63 == lex::k::STR
         || [s::UNSAFE, s::EXTERN, s::CONST, s::ASYNC]
             .iter()
@@ -227,5 +225,5 @@ fn quals(g: &G, mut q: u32) -> u32 {
     {
         q -= 1;
     }
-    q
+    Some(q)
 }

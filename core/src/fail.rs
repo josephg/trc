@@ -265,14 +265,19 @@ pub fn shown() -> bool {
 pub fn show(on: bool) -> bool {
     SHOWN.replace(on)
 }
+/// `f()`, which does not know what is behind opaque types.
+pub fn hiding<R>(f: impl FnOnce() -> R) -> R {
+    let _back = Back(show(false));
+    f()
+}
+struct Back(bool);
+impl Drop for Back {
+    fn drop(&mut self) {
+        show(self.0);
+    }
+}
 /// `f()`, for which opaque types are what is behind them if `on`.
 pub fn showing<R>(on: bool, f: impl FnOnce() -> R) -> R {
-    struct Back(bool);
-    impl Drop for Back {
-        fn drop(&mut self) {
-            show(self.0);
-        }
-    }
     let _back = Back(show(on || shown()));
     f()
 }

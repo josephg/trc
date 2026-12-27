@@ -363,6 +363,13 @@ pub trait Emit: Sized {
     }
     /// 16 bytes, all read before the first is written.
     fn copy16(&mut self, d: u32, doff: i32, s: u32, soff: i32);
+    /// Has it what `vecs.rs` needs: these three?
+    const VECS: bool;
+    /// Between the vector register `r` and [n + off].
+    fn vec_mem(&mut self, store: bool, r: u32, bytes: u32, n: u32, off: i32);
+    fn vec_mov(&mut self, d: u32, s: u32, bytes: u32);
+    /// Before other code runs that does not know of the wide registers.
+    fn vec_end(&mut self);
     fn tail(&mut self, target: CodeRef);
     /// Jumps, to where the result gets patched to, if flag `off` in the frame is not set.
     fn unless_flag(&mut self, off: i32) -> usize;
@@ -426,6 +433,7 @@ pub struct Cg<I> {
     /// The last call with `SIMDC` that left a vector in the first register: which, the end of its code, and where it
     /// wrote it.
     pub vlast: (usize, usize, Ref),
+    pub vecs: crate::vecs::Vecs,
     pub home: Vec<i32>, // per local: register, or !frame offset; i32::MAX if unused
     pub kinds: Vec<u8>,
     pub loc: Vec<Loc>,
@@ -480,6 +488,8 @@ pub struct Cg<I> {
     pub stats: Stats,
     pub fl: Vec<(Ref, i32, u8)>, // flattened arguments of a generic call: operand, or address + offset with a load kind
 
+    /// See `features::isa`.
+    pub isa_bits: u32,
     /// See `pre::quiet`.
     quiet: bool,
     pub insts: crate::neon::Rows,
@@ -509,6 +519,7 @@ where
             win: false,
             out_align: 16,
             vlast: (0, 0, NOREF),
+            vecs: Default::default(),
             insts: Default::default(),
             modes: false,
             extra: 0,
@@ -557,6 +568,7 @@ where
             stats: Stats::default(),
             fl: vec![],
             icache: vec![(0, 0, CodeRef::NONE); 1024],
+            isa_bits: 0,
             quiet: false,
             busy: 0,
             depth: 0,
@@ -1490,6 +1502,7 @@ where
         mem
     }
     pub fn go(&mut self, g: &G, b: &Ir, is_main: bool) {
+        self.isa_bits = g.isa;
         self.uses.clear();
         self.uses.extend(b.insts.iter().map(|i| i.uses));
         let mem = self.homes(g, b);
@@ -1501,6 +1514,13 @@ where
         if b.win {
             self.frame += crate::cabi::WIN_ROOM;
         }
+        self.vecs.of.clear();
+        self.vecs.avx = false;
+        if Self::VECS && !b.win && (b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::VECTORS)) {
+            let free = (Self::FLOCALS & !self.busy) >> 32;
+            self.vecs.plan(g, b, &self.home, free as u32);
+        }
+        let vecs = !self.vecs.of.is_empty();
         self.modes = b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::MODES);
         self.nudge.on = b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::PLACE);
         self.nudge.backs.clear();
@@ -1593,6 +1613,13 @@ where
                 next = at(nd).min(new(nl));
             }
             self.cur = i as u32;
+            if self.vecs.clean(i) {
+                self.vec_end();
+            }
+            let step = if vecs { self.vecs.step(i) } else { None };
+            if let Some(s) = step {
+                self.vec_sync(true, s.out);
+            }
             match ins.op {
                 op::LABEL => {
                     self.lazy = 0;
@@ -1628,6 +1655,9 @@ where
                     continue;
                 }
                 op::RETG => {
+                    if self.vecs.dirty(i) {
+                        self.vec_end();
+                    }
                     let t = g.inner(res(g, b.ltres, ins.ty));
                     let l = g.layout(t);
                     if b.cabi && l.kind == 0 && !g.is_unit(t) {
@@ -1714,12 +1744,18 @@ where
                 }
                 op::THREAD => {
                     if ins.uses != 0 {
+                        let over = if vecs { self.vecs.over(i) } else { 0 };
+                        self.vec_sync(true, over);
                         let d = self.dst(b, i);
                         self.threadaddr(d, ri(ins.a) as u32);
                         self.fin(b, i, d);
+                        self.vec_sync(false, over);
                     }
                 }
                 op::RET => {
+                    if self.vecs.dirty(i) {
+                        self.vec_end();
+                    }
                     if b.cabi && ins.a != NOREF && self.k(g, b, b.ret) & FL != 0 {
                         let r = self.reg(b, ins.a, 32);
                         if r != 32 {
@@ -1739,7 +1775,40 @@ where
                     continue;
                 }
                 op::CALL | op::CALLG => {
+                    let x = ins.b as usize;
+                    if b.extra[x] & SIMDC != 0 {
+                        if self.extra != 0 {
+                            self.clear_extra(b, x);
+                        }
+                        let asm = vecs && self.vecs.over(i) != 0 && crate::vecs::callee_name(g, b, ins) == "asm_";
+                        if asm {
+                            self.vec_sync(true, self.vecs.over(i));
+                        }
+                        if self.simd(g, b, i) {
+                            if asm {
+                                self.vec_sync(false, self.vecs.over(i));
+                            }
+                            if let Some(s) = step {
+                                self.vec_sync(false, s.back);
+                            }
+                            i += 1;
+                            continue;
+                        }
+                    }
+                    if vecs {
+                        let mut out = self.vecs.over(i);
+                        for j in 0..(b.extra[x] & NARGS) as usize {
+                            out |= self.vec_set(b.extra[x + 2 + j]);
+                        }
+                        self.vec_sync(true, out);
+                    }
+                    if self.vecs.dirty(i) {
+                        self.vec_end();
+                    }
                     self.call(g, b, i);
+                    if vecs {
+                        self.vec_sync(false, self.vecs.over(i) | self.vec_set(b.extra[x + 1]));
+                    }
                 }
                 op::RET2 => {
                     if ins.uses != 0 {
@@ -1800,10 +1869,44 @@ where
                         b.extra[ins.a as usize + 3],
                     ];
                     let l = g.layout(res(g, b.ltres, ins.ty));
+                    let (mut from, mut to) = (None, None);
+                    if vecs {
+                        let whole = |r: Ref, off: u32| self.vecs.at(r).filter(|v| off == 0 && v.1 == l.size);
+                        (to, from) = (whole(x[0], x[1]), whole(x[2], x[3]));
+                    }
+                    if let (Some(d), Some(s)) = (to, from) {
+                        self.vec_mov(d.0, s.0, l.size);
+                        i += 1;
+                        continue;
+                    }
+                    if let Some(s) = from {
+                        let (d, d0) = self.base(b, x[0], Self::A);
+                        self.vec_mem(true, s.0, l.size, d, d0 + x[1] as i32);
+                        if let Some(s) = step {
+                            self.vec_sync(false, s.back);
+                        }
+                        i += 1;
+                        continue;
+                    }
                     let (s, so) = self.base(b, x[2], Self::B);
+                    if let Some(d) = to {
+                        self.vec_mem(false, d.0, l.size, s, so + x[3] as i32);
+                        i += 1;
+                        continue;
+                    }
                     let (d, d0) = self.base(b, x[0], Self::A);
-                    if ins.x & WHOLE != 0 && l.size == 16 {
+                    if ins.x & WHOLE != 0 && l.size == 32 && Self::VECS && !self.vecs.safe(i) {
+                        // Both are read first: they may overlap.
+                        let (d0, so) = (d0 + x[1] as i32, so + x[3] as i32);
+                        self.vec_mem(false, 0, 16, s, so);
+                        self.vec_mem(false, 1, 16, s, so + 16);
+                        self.vec_mem(true, 0, 16, d, d0);
+                        self.vec_mem(true, 1, 16, d, d0 + 16);
+                    } else if ins.x & WHOLE != 0 && l.size == 16 {
                         self.copy16(d, d0 + x[1] as i32, s, so + x[3] as i32);
+                    } else if ins.x & WHOLE != 0 && l.size == 32 && self.vecs.safe(i) {
+                        self.vec_mem(false, 0, 32, s, so + x[3] as i32);
+                        self.vec_mem(true, 0, 32, d, d0 + x[1] as i32);
                     } else {
                         self.copy(d, d0 + x[1] as i32, s, so + x[3] as i32, l.size);
                     }
@@ -1824,7 +1927,15 @@ where
                     }
                 }
                 op::NOP | op::INITP | op::MOVEP | op::VARP => {}
-                op::DROP => self.drop_value(g, b, i),
+                op::DROP => {
+                    let over = if vecs { self.vecs.over(i) } else { 0 };
+                    self.vec_sync(true, over);
+                    if self.vecs.dirty(i) {
+                        self.vec_end();
+                    }
+                    self.drop_value(g, b, i);
+                    self.vec_sync(false, over);
+                }
                 op::DSET => self.set_flags(b, *ins),
                 op::CHKIDX | op::CHKLE | op::CHKNE => {
                     let k = if ins.op == op::CHKNE {
@@ -1853,6 +1964,9 @@ where
                         }
                     }
                 }
+            }
+            if let Some(s) = step {
+                self.vec_sync(false, s.back);
             }
             i += 1;
         }
@@ -2171,14 +2285,6 @@ where
     pub fn call(&mut self, g: &G, b: &Ir, i: usize) {
         let ins = b.insts[i];
         let x = ins.b as usize;
-        if b.extra[x] & SIMDC != 0 {
-            if self.extra != 0 {
-                self.clear_extra(b, x);
-            }
-            if self.simd(g, b, i) {
-                return;
-            }
-        }
         let mut n = (b.extra[x] & NARGS) as usize;
         let mut sret = b.extra[x + 1];
         let typed = ins.op == op::CALLG;

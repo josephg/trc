@@ -187,20 +187,16 @@ fn fn_without_value(g: &G, at: u32) -> Option<u32> {
         return None;
     }
     let sig = attr::open_of(g, at - 2);
-    own_fns(g).find(|f| f.sig == sig && f.body != 0).map(|f| name_of(g, f))
+    own_fns(g).find(|f| f.sig == sig && f.body != 0).and_then(|f| name_of(g, f))
 }
 
 pub fn own_fns(g: &G) -> impl Iterator<Item = &Func> {
     (g.base.fns as usize..g.fns.len()).map(|i| &g.fns[i])
 }
 
-/// The token with the name of a fn.
-pub fn name_of(g: &G, f: &Func) -> u32 {
-    let mut q = f.sig;
-    while g.tok(q) != kw(s::FN) {
-        q -= 1;
-    }
-    q + 1
+/// The token with the name of a fn, if that is written.
+pub fn name_of(g: &G, f: &Func) -> Option<u32> {
+    Some(g.fn_word(f)? + 1)
 }
 
 /// Where the type parameter is declared that the label says was expected, or found.
@@ -318,7 +314,7 @@ impl Callee {
         if matches!(g.name(symbol), "Some" | "Ok" | "Err") {
             return of_library("enum variant");
         }
-        let mut fns = own_fns(g).filter(|f| f.name == symbol && f.sig != 0);
+        let mut fns = own_fns(g).filter(|f| f.name == symbol && g.fn_word(f).is_some());
         if let Some(f) = fns.next() {
             if fns.next().is_some() {
                 return if is_method { of_library("method") } else { None };
@@ -330,7 +326,7 @@ impl Callee {
             } else {
                 "function"
             };
-            return Some(Callee { kind, kind_defined: kind, name: name_of(g, f), params: Some(f.sig) });
+            return Some(Callee { kind, kind_defined: kind, name: name_of(g, f)?, params: Some(f.sig) });
         }
         if is_method {
             return of_library("method");

@@ -244,16 +244,7 @@ fn lacks(g: &G, p: u32, at: Option<(u32, u32)>) -> bool {
 /// Where attribute `name` of fn `f` is, and its end.
 #[cold]
 pub fn fn_attr(g: &G, f: u32, name: &str) -> Option<(u32, u32)> {
-    let mut q = g.fns[f as usize].sig;
-    // One that is derived has the place of its type: the attributes in front of that, or of the last fn before it, are
-    // not its own, and there may be no fn before it at all.
-    if q == 0 || g.fns[f as usize].derived() {
-        return None;
-    }
-    while g.tok(q) != kw(s::FN) {
-        q -= 1;
-    }
-    item_attr(g, q, name)
+    item_attr(g, g.fn_word(&g.fns[f as usize])?, name)
 }
 /// The same for the item whose keyword is at `q`.
 #[cold]

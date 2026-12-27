@@ -254,6 +254,11 @@ impl Fx<'_> {
             e.raise();
         }
         let e = CompileError::new(start, format!("expected {UNIT}, found {kind} `{path}`"));
+        // `Self::A`, or the name of an alias: rustc finds such a variant later than others.
+        let of_enum = tok(k::IDENT, g.adts[shape.adt as usize].name);
+        if shape.kind == 1 && end - start > 2 && g.tok(end - 3) != of_enum {
+            e.with_code(533).label(format!("not a {UNIT}")).marking(Extent::Path).raise();
+        }
         if shape.kind == 0 {
             let e = e.with_code(533).label(format!("not a {UNIT}"));
             let e = e.marking(Extent::Path);
@@ -372,7 +377,8 @@ impl Fx<'_> {
         let e = e.note(format!("{article} {kind} named `{path}` exists in another namespace"));
         let is_called = g.tok(end) & 63 == k::LP;
         let in_pattern = e.has_code("E0532");
-        let Some(shape) = Shape::of(g, def).filter(|shape| shape.kind == 0 && kind != "union") else {
+        let is_open = |shape: &Shape| shape.kind == 0 && kind != "union" && g.mine(g.adts[shape.adt as usize].tok);
+        let Some(shape) = Shape::of(g, def).filter(is_open) else {
             // `let x = Type;`
             let is_whole = g.tok(start - 1) == k::EQ && g.tok(start - 3) == kw(s::LET) && g.tok(end) == k::SEMI;
             if !is_whole || kind == "enum" {

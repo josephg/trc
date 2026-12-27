@@ -19,4 +19,7 @@ fn from() -> Result<(), std::array::TryFromSliceError> {
     assert_eq!((a, b), (1, 2));
     Ok(())
 }
-fn main() { one(); two(); three(); hint(); nested(); owned(); from().unwrap(); println!("done"); }
+fn main() { in_struct(); one(); two(); three(); hint(); nested(); owned(); from().unwrap(); println!("done"); }
+struct Pair<T>([T; 2]);
+impl<T: Default + Copy> Default for Pair<T> { fn default() -> Self { Pair([Default::default(); 2]) } }
+fn in_struct() { let a: i32; let b; Pair([a, b]) = Default::default(); println!("{a} {b}"); let c: u8; Pair([_, c]) = Default::default(); println!("{c}"); }
