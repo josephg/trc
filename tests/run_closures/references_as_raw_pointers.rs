@@ -5,6 +5,10 @@ use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 fn send<T: Send>(t: T) -> T { t }
+// There are no threads on wasm.
+fn in_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    if cfg!(target_family = "wasm") { f() } else { std::thread::spawn(f).join().unwrap() }
+}
 fn shared<F: Fn() -> u8>(f: F) -> F { f }
 unsafe fn read(p: *const u8) -> u8 { unsafe { *p } }
 unsafe fn write(p: *mut u8, v: u8) { unsafe { *p = v } }
@@ -39,12 +43,12 @@ fn main() {
     write_it();
     println!("{s}");
     let (t, c, l) = (leak(7), leak(Cell::new(8)), leak([9u8, 1]));
-    let all = std::thread::spawn(move || unsafe {
+    let all = in_thread(move || unsafe {
         write(t, 10);
         *t += read(t);
         (*t, cell(c), first(l))
     });
-    println!("{:?}", all.join().unwrap());
+    println!("{all:?}");
     let p = Pair { a: one, b: (3, leak(4)) };
     let mut parts = send(move || unsafe {
         write(p.b.1, read(p.a) + 11);
