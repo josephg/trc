@@ -7442,6 +7442,15 @@ impl<'g> Fx<'g> {
                 self.prove(tr, args, Written::at(at));
             }
         }
+        // `T: Tr` is known by a trait below, so that `T::X` is not taken for what this impl gives. But that is meant.
+        if g.atys[it].np == 0 && self.env.contains(&Bound { tr: im.tr.into(), args: im.args }) {
+            let t = &g.traits[im.tr];
+            let v = g.iitems[(im.items + t.nf + t.nc + it.behind(t.t0)) as usize];
+            if v.is_some() {
+                let v = self.nz(v.ty());
+                return self.prove(tr, g.swap(args, g.intern(Tk::Proj(it, im.args)), v), Written::at(at));
+            }
+        }
         self.prove(tr, args, Written::at(at));
     }
     /// An impl must also satisfy its trait's supertraits and other bounds.
