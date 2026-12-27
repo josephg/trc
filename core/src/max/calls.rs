@@ -35,8 +35,8 @@ impl<I: Send + Sync> Translator<'_, I>
 where
     Cg<I>: Emit,
 {
-    /// `Reloc::target` for a call of `target`: what is not in the program goes through a stub. With the kind of a small result
-    /// that comes from C.
+    /// `Reloc::target` for a call of `target`: what is not in the program goes through a stub. With the kind of a small
+    /// result that comes from C.
     pub fn refer(&self, target: CodeRef) -> (u32, u8) {
         let g = self.g;
         let Some((n, f)) = target.as_fn().map(|n| (n, &g.fns[n])).filter(|(_, f)| f.body == 0) else {
@@ -352,7 +352,8 @@ where
                 Callee::Symbol(self.symbol(to))
             }
         };
-        // How many vector registers a call with `...` uses is in al, where our own convention has the address of a result.
+        // How many vector registers a call with `...` uses is in al, where our own convention has the address of a
+        // result.
         let room = (*fixed != NONE).then(|| self.number(Type::I64, 0));
         let r = self.step(Effect::Call { callee, arguments, room, results, note, seen });
         let Some(&v) = r.first() else { return Ok(()) };

@@ -68,7 +68,8 @@ where
         let next = self.piece.map(|p| Piece { number: p.number + 1, ..p });
         std::mem::replace(&mut self.piece, next)
     }
-    /// The parts of the value at `p` that are still there, as `states` says: `q` is the number of the value itself there.
+    /// The parts of the value at `p` that are still there, as `states` says: `q` is the number of the value itself
+    /// there.
     fn open(&mut self, states: &[(u32, u32)], q: usize, t: Ty, p: Place, align: u8) -> Res<()> {
         let g = self.g;
         let own = states[q].1;

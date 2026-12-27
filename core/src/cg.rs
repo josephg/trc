@@ -521,7 +521,8 @@ pub struct Cg<I> {
     pub any: bool,
     /// See `Gen::named`.
     pub me: CodeRef,
-    /// Of a body that `max` has made: locals in memory that are not in the frame, but at the address that is in their place there.
+    /// Of a body that `max` has made: locals in memory that are not in the frame, but at the address that is in their
+    /// place there.
     elsewhere: Vec<usize>,
     /// See `pre::quiet`.
     quiet: bool,
@@ -2658,8 +2659,8 @@ where
         r
     }
     // ---- what a panic drops
-    /// Notes how to unwind the code from `at` on, which `max` has made: its frame, where those locals are in it that a panic may ask
-    /// for, and what is due at each call.
+    /// Notes how to unwind the code from `at` on, which `max` has made: its frame, where those locals are in it that a
+    /// panic may ask for, and what is due at each call.
     pub fn unwinds<'a>(
         &mut self,
         g: &G,

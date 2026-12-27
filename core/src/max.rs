@@ -1,6 +1,6 @@
-//! The way of `max` for a body, docs/design/max.md: what `Cg::go` would read becomes a body of the crate `opt/`, which knows nothing
-//! of ours, and its code goes to where our own generator would have put it. Both have the same calling convention, so any body
-//! may go either way: one that has something in it that is not done here yet is handed back.
+//! The way of `max` for a body, docs/design/max.md: what `Cg::go` would read becomes a body of the crate `opt/`, which
+//! knows nothing of ours, and its code goes to where our own generator would have put it. Both have the same calling
+//! convention, so any body may go either way: one that has something in it that is not done here yet is handed back.
 use crate::{cg::*, glob::*, ir::*, places::*};
 use derust_opt::{
     entity::Key,
@@ -21,8 +21,8 @@ mod vectors;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct NotYet(pub &'static str);
 
-/// `MAX_STATS` in the environment: how many bodies went which way, and why. `MAX_RANGE=A..B`: only these, in the order in which one
-/// thread makes them, to find one that is wrong.
+/// `MAX_STATS` in the environment: how many bodies went which way, and why. `MAX_RANGE=A..B`: only these, in the order
+/// in which one thread makes them, to find one that is wrong.
 #[derive(Default)]
 struct Told {
     made: (usize, usize),
@@ -101,7 +101,8 @@ pub struct Named {
     /// `Reloc::target`.
     pub symbols: Vec<u32>,
     pub notes: Vec<Noted>,
-    /// Locals that a panic may ask for, with their places: at that offset in the slot, or if this is `NONE`, the slot has the address.
+    /// Locals that a panic may ask for, with their places: at that offset in the slot, or if this is `NONE`, the slot
+    /// has the address.
     pub seen: Vec<(usize, Slot, u32)>,
 }
 /// What there is to say about a call.

@@ -373,8 +373,8 @@ where
         let l = &self.b.at;
         l.binary_search_by_key(&(i as u32), |a| a.i).ok().map(|k| l[k].what())
     }
-    /// What there is to say about a call: that its place is told, as `site` says, and what is due if it panics. `piece`: it drops
-    /// that one of the pieces of a value, after which the others are due.
+    /// What there is to say about a call: that its place is told, as `site` says, and what is due if it panics.
+    /// `piece`: it drops that one of the pieces of a value, after which the others are due.
     pub fn note(&mut self, site: Option<u32>, piece: Option<Piece>) -> Option<o::Note> {
         let due = self
             .due

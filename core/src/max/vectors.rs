@@ -1,5 +1,6 @@
-//! Calls of intrinsics for vectors. The tables of sse.rs have the code of each for certain registers; here it is taken apart, and each
-//! instruction of it becomes a value. What has no line there is done lane by lane in memory, or handed back.
+//! Calls of intrinsics for vectors. The tables of sse.rs have the code of each for certain registers; here it is taken
+//! apart, and each instruction of it becomes a value. What has no line there is done lane by lane in memory, or handed
+//! back.
 use super::{
     translate::{behind, holds, there, Held, Res, Translator},
     NotYet,

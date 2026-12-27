@@ -222,8 +222,8 @@ impl OldForm {
     }
 }
 
-/// A line of a table that fits a call: kinds of the operands and the result, the code, whether it needs `vzeroupper`, the number in it,
-/// and in how many pieces of 16 bytes it has to be done.
+/// A line of a table that fits a call: kinds of the operands and the result, the code, whether it needs `vzeroupper`,
+/// the number in it, and in how many pieces of 16 bytes it has to be done.
 pub struct Found {
     pub kinds: &'static str,
     pub code: &'static str,
@@ -285,8 +285,7 @@ pub fn find(
                     }
                     b'k' => {
                         let l = g.layout(g.vector(ps[j])?.0).size;
-                        num =
-                            Some(lanes(g, b, args[j].0, i, l as usize).filter(|v| (0..l as i64 * 8).contains(v))?);
+                        num = Some(lanes(g, b, args[j].0, i, l as usize).filter(|v| (0..l as i64 * 8).contains(v))?);
                     }
                     b'i' => num = Some(constant(g, b, args[j].0)?),
                     b'j' => num = Some(constant(g, b, args[j].0).filter(|v| (0..8).contains(v))?),
