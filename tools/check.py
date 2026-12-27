@@ -38,7 +38,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 4610, 'tests': 1816, 'wasm': 1797}
+COUNTS = {'rejects': 4610, 'tests': 1818, 'wasm': 1799}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"
@@ -450,7 +450,7 @@ def start_there(args):
     host = subprocess.run(["bash", "-c", ". tools/host.sh; put_locks; echo $host"],
                           capture_output=True, text=True, check=True).stdout.split()[-1]
     subprocess.run(["ssh", host, f"mkdir -p ~/src/derust/{place}"], check=True)
-    subprocess.run(["rsync", "-a", "--delete", "--exclude", "target", "core", "tools", "tests",
+    subprocess.run(["rsync", "-aR", "--delete", "--exclude", "target", ".cargo", "core", "tools", "tests", "bench/runtime",
                     f"{host}:src/derust/{place}/"], check=True)
     options = ["--only", shlex.quote(args.only)] if args.only else []
     there = subprocess.Popen(["ssh", host, "bash", "-s", "--", place, *options, *(["--pgo"] if args.pgo else [])],

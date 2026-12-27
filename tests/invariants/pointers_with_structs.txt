@@ -1,0 +1,23 @@
+#head
+#![allow(warnings)]
+struct Sc<'a>(&'a u8); struct Rr<'w>(&'w mut u8); struct Cx<'a,'b>{m:&'a mut Rr<'b>,al:&'b u8,d:&'a mut Vec<&'b u8>} struct Cy<'a,'b:'a>(&'a u8,&'b u8); struct Cz<'a,'b>(&'a mut Vec<&'b u8>);
+type Cf=fn(&Sc,&mut Cx); fn ig(s:&Sc,c:&mut Cx){} fn gn<T:Clone>(s:&Sc,c:&mut Cx){}
+trait Co{fn rq(i:u8,r:&mut Cx){}} impl Co for u8{} impl Co for u16{fn rq(i:u8,r:&mut Cx){}} enum Cb{A(Cf),B}
+fn main() {}
+#end
+ok: #2021 fn f()->Cf { return ig; }
+ok: #2021 fn f(b:&Cb)->Cf { match b { Cb::A(f)=>*f, Cb::B=>ig } }
+ok: #2021 fn t(d:fn(u8,&mut Cx)){} fn f<T:Co>() { t(T::rq); t(<u8 as Co>::rq); t(u16::rq); }
+ok: #2021 fn f() { let c:Cf=gn::<u8>; let d=Cb::A(ig); let e:for<'x,'y,'z> fn(&'x Sc<'y>,&'z mut Cx<'x,'y>)=ig; }
+ok: #2021 fn f() { let c:Cf=|s,c|{}; let d:fn(&Sc,&mut Cx)=|s,c|{let x=&mut *c;}; }
+ok: #2021 fn y(c:&mut Cy){} fn f() { let c:fn(&mut Cy)=y; let d:fn(&mut Cy)=|c|{}; }
+ok: #2021 fn y(c:&mut Cy){} fn f() { let c:for<'a,'b,'c> fn(&'c mut Cy<'a,'b>)=y; }
+ok: #2021 fn y(c:&Cz){} fn f() { let c:fn(&Cz)=y; let d:for<'a,'b> fn(&'a Cz<'a,'b>)=y; h(y); } fn h<F:Fn(&Cz)>(f:F){}
+E0308: #2021 fn y<'a>(c:&Cz<'a,'a>){} fn f() { let c:fn(&Cz)=y; }
+ok: #2021 fn y<'a>(c:Cy<'a,'a>){} fn f() { let c:for<'a,'b> fn(Cy<'a,'b>)=y; }
+ok: #2021 fn y<'a>(a:&'a u8,b:&'a u8){} fn f() { let c:for<'a,'b> fn(&'a &'b u8,&'b u8)=|a,b|{}; }
+E0308: #2021 fn y<'a,'b:'a>(a:&'a u8,b:&'b u8){} fn f() { let c:for<'a,'b> fn(&'a u8,&'b u8)=y; }
+ok: #2021 fn y<'a,'b:'a>(a:&'a u8,b:&'b u8){} fn f() { let c:for<'a,'b> fn(&'a u8,&'b u8)=|a,b|{let x:&u8=if true {a} else {b};}; }
+ok: #2021 fn y<'a,'b>(a:&'a &'b u8,b:&'b u8)->&'a u8{b} fn f() { let c:for<'a,'b> fn(&'a &'b u8,&'b u8)->&'a u8=y; }
+lifetime-may-not-live-long-enough: #2021 fn y<'a,'b>(a:&'a &'b u8,b:&'a u8)->&'b u8{&1} fn f() { let c:for<'a,'b> fn(&'a &'b u8,&'a u8)->&'b u8=y; let d:for<'a,'b> fn(&'a &'b u8,&'a u8)->&'b u8=|a,b|b; }
+E0308,E0308: #2021 fn y<'a>(a:&'a &'a u8)->&'a u8{a} fn f() { let c:for<'a,'b> fn(&'a &'b u8)->&'a u8=y; let d:for<'a,'b> fn(&'a &'b u8)->&'b u8=y; }

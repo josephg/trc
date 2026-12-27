@@ -1,0 +1,19 @@
+#head
+#![allow(warnings)] trait Tg<E>{} trait Ev:Sized+'static{type Tr<'a>:Tg<Self>;} struct Wd; impl Wd{fn tr<'a,E:Ev<Tr<'a>:Default>>(&mut self,e:E){} fn ti<'a>(&mut self,e:impl Ev<Tr<'a>:Default>){}}
+struct St<'a>(&'a u8); struct Dt<'a>(&'a u8); impl<'a> Default for Dt<'a>{fn default()->Self{Dt(&1)}} impl Default for St<'static>{fn default()->Self{St(&1)}} struct E1; struct E2; impl<'a> Tg<E1> for Dt<'a>{} impl<'a> Tg<E2> for St<'a>{} impl Ev for E1{type Tr<'a> = Dt<'a>;} impl Ev for E2{type Tr<'a> = St<'a>;}
+fn an<E:for<'a> Ev<Tr<'a>:Default>>(e:E){} fn wh<'a,E:Ev>(e:E,x:&'a u8) where E::Tr<'a>:Default{} fn wn<E:Ev>(e:E) where for<'a> E::Tr<'a>:Default{}
+fn main() {}
+#end
+ok: #2021 fn f<'a,E:Ev>(w:&mut Wd,e:E) where <E as Ev>::Tr<'a>:Default { w.tr(e); }
+ok: #2021 fn f<'a,E:Ev>(w:&mut Wd,e:E) where <E as Ev>::Tr<'a>:Default { w.ti(e); }
+ok: #2021 fn f<'a,E:Ev>() where <E as Ev>::Tr<'a>:Default { let c:fn(&mut Wd,E)=|w,e|{ w.tr(e); }; }
+E0277: #2021 fn f<E:Ev>(w:&mut Wd,e:E) { w.tr(e); }
+E0277 BUT internal-compiler-error-the-borrow-checker-is-undecided-a: #2021 fn f<'a,E:Ev>(e:E) where <E as Ev>::Tr<'a>:Default { an(e); }
+lifetime-may-not-live-long-enough BUT E0521: #2021 fn f<'a,'b,E:Ev>(e:E,x:&'b u8) where <E as Ev>::Tr<'a>:Default { wh(e,x); }
+ok: #2021 fn f<'a,E:Ev>(e:E,x:&'a u8) where <E as Ev>::Tr<'a>:Default { wh(e,x); }
+ok: #2021 fn f(w:&mut Wd) { w.tr(E1); w.ti(E1); an(E1); wh(E1,&1); wn(E1); }
+ok: #2021 fn f(w:&mut Wd) { w.tr(E2); w.ti(E2); wh(E2,&1); }
+implementation-of-Default-is-not-general-enough: #2021 fn f() { an(E2); }
+implementation-of-Default-is-not-general-enough: #2021 fn f() { wn(E2); }
+E0597 BUT ok: #2021 fn f() { let v=1u8; wh(E2,&v); }
+ok: #2021 fn f<E:for<'a> Ev<Tr<'a>:Default>>(w:&mut Wd,e:E,g:E,h:E,x:&u8) { w.tr(e); wh(g,x); wn(h); }
