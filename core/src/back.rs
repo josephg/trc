@@ -25,6 +25,11 @@ impl Back<'_> {
     pub fn at(&self) -> u32 {
         self.at
     }
+    /// That token.
+    #[inline]
+    fn token(&self) -> u32 {
+        self.g.tok(self.at)
+    }
     /// The token in front of it, or `None` at the beginning.
     #[inline]
     pub fn peek(&self) -> Option<u32> {
@@ -62,6 +67,31 @@ impl Back<'_> {
             }
         }
         None
+    }
+    /// Goes over `<..>`: where the first `<` and the last `>` or `>>` are. `None` if that is an operator: then
+    /// something is in front of it that is in no list of arguments.
+    pub fn angles(&mut self) -> Option<(u32, u32)> {
+        self.peek().filter(|t| matches!(*t, k::GT | k::SHR))?;
+        let (mut to, mut depth) = (*self, 0);
+        loop {
+            if to.group().is_some() {
+                continue;
+            }
+            match to.step()?.kind() {
+                k::GT => depth += 1,
+                k::SHR => depth += 2,
+                k::LT => depth -= 1,
+                k::SHL => depth -= 2,
+                k::SEMI | k::ANDAND | k::OROR => return None,
+                _ if mac::opens(to.token()) => return None,
+                _ => {}
+            }
+            if depth <= 0 {
+                let close = self.at - 1;
+                *self = to;
+                return Some((to.at, close));
+            }
+        }
     }
     /// Goes over `#[..]`: where the brackets open and close.
     pub fn attribute(&mut self) -> Option<(u32, u32)> {
