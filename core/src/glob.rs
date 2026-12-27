@@ -729,8 +729,8 @@ pub struct Clo {
     pub st: u32, // `CORO`: the field with its state, behind the captures
     pub caps: u32,
     pub inner: (u32, u32), // `CORO`: what is there at some `.await`, in `tylist`
-    pub at: u32,           // and for each field behind the state the only state that needs it, or `NONE`
-    pub real: u32,         // the same with what a captured reference points to: `caps` has `&()` for it
+    pub at: u32, // and for each field behind the state the only state that needs it, or `NONE`: in `G::states`
+    pub real: u32, // the same with what a captured reference points to: `caps` has `&()` for it
     pub ncaps: u32,
     pub kind: CloKind,
     pub params: Ty,
@@ -1119,6 +1119,8 @@ pub struct G {
     /// in `offs`, see `G::first_offset`; of a `Proj` what it was found to be, see `G::projected`.
     pub found: VArr<Told<u32>, Ty>,
     pub offs: VArr<u32>,
+    /// See `Clo::at`.
+    pub states: VArr<u32>,
     /// Per type, once it has a layout, `publish`ed before that: place in `lxs`, + 1, if there is something to say.
     pub lxi: VArr<Told<u32>, Ty>,
     pub lxs: VArr<LxKept>,

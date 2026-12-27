@@ -1018,12 +1018,12 @@ impl G {
                     .iter()
                     .map(|t| self.part(self.subst(*t, a)))
                     .collect();
-                let at = self.tylist.slice(c.at as usize, (c.ncaps - c.st - 1) as usize);
+                let at = self.states.slice(c.at as usize, (c.ncaps - c.st - 1) as usize);
                 let state = |i: usize| {
                     if i <= c.st as usize {
                         NONE
                     } else {
-                        at[i - c.st as usize - 1].bits() // a number among types, see `Clo::at`
+                        at[i - c.st as usize - 1]
                     }
                 };
                 let mut l: Vec<usize> = (0..p.len()).collect();

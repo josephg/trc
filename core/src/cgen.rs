@@ -300,32 +300,27 @@ impl Fx<'_> {
     }
     /// Of each parameter in the list at `gt`, in `module`: its type if it is a constant, else 0.
     pub(super) fn cpars(&mut self, gt: u32, module: u32) -> Vec<Ty> {
-        let mut l = vec![];
         let g = self.g;
         if gt == 0 {
-            return l;
+            return vec![];
         }
-        g.generics(gt, |_, q| {
-            l.push(if g.tok(q - 1) == kw(s::CONST) {
-                Ty::of_bits(q)
-            } else {
-                NO_CONST
-            })
-        });
-        if gt & GC != 0 {
-            let save = (
-                std::mem::replace(&mut self.module, module),
-                std::mem::take(&mut self.psc),
-                std::mem::replace(&mut self.self_ty, Ty::NONE),
-            );
-            for q in &mut l {
-                if *q != NO_CONST {
-                    *q = self.cpar_ty(q.bits()); // it was a token
-                }
-            }
-            (self.module, self.psc, self.self_ty) = save;
+        // Where the names of the constants are.
+        let mut names = vec![];
+        g.generics(gt, |_, q| names.push((g.tok(q - 1) == kw(s::CONST)).then_some(q)));
+        if gt & GC == 0 {
+            return vec![NO_CONST; names.len()];
         }
-        l
+        let save = (
+            std::mem::replace(&mut self.module, module),
+            std::mem::take(&mut self.psc),
+            std::mem::replace(&mut self.self_ty, Ty::NONE),
+        );
+        let types = names
+            .into_iter()
+            .map(|name| name.map_or(NO_CONST, |q| self.cpar_ty(q)))
+            .collect();
+        (self.module, self.psc, self.self_ty) = save;
+        types
     }
     /// May the generic argument at the cursor be a constant, going by its first token? Names are looked up as types
     /// first.

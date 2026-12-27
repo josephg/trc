@@ -661,6 +661,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         natures: fresh(job, LOCAL as usize),
         found: fresh(job, LOCAL as usize),
         offs: fresh(job, 1 << 26),
+        states: fresh(job, 1 << 26),
         shapes: fresh(job, 1 << 24),
         dynuse: Default::default(),
         dynb: VArr::new(LOCAL as usize),
