@@ -25,6 +25,7 @@ pub mod show;
 pub mod switch;
 pub mod tail;
 pub mod values;
+pub mod vectorize;
 pub mod verify;
 pub mod x64;
 
@@ -41,5 +42,6 @@ pub fn optimise(f: &func::Func) -> func::Func {
     let f = ranges::decide(&known::reuse(&values::simplify(&f)));
     let f = choice::choose(&f);
     let f = copies::forward(&known::reuse(&f));
+    let f = vectorize::vectorize(&f);
     switch::tables(values::align(&f))
 }

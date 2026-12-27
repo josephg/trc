@@ -159,16 +159,17 @@ fn gives_an_address_away(f: &Func) -> bool {
             .any(|s| matches!(&s.effect, Effect::Call { arguments, .. } if arguments.len() == 3))
     })
 }
-fn check(p: &Place, name: &str, seed: u64, f: &Func) {
+/// `f` has to do what the interpreter says of `like`.
+fn check(p: &Place, name: &str, seed: u64, f: &Func, like: &Func) {
     p.put(f);
     for n in 0..4 {
         let mut r = Random((seed * 8 + n) | 1);
-        let mut world = World { memory: (0..320).map(|_| r.next() as u8).collect(), calls: vec![], seen: vec![] };
+        let mut world = World { memory: (0..6000).map(|_| r.next() as u8).collect(), calls: vec![], seen: vec![] };
         let mut native = world.clone();
         let odd = [0, 1, 2, 255, 1 << 31, u64::MAX];
         let mut l: Vec<u64> = (0..18).map(|_| if r.below(3) == 0 { r.of(&odd) } else { r.next() }).collect();
         l.push(MEMORY);
-        let should = run(f, &l, &mut world, 200_000);
+        let should = run(like, &l, &mut world, 200_000);
         world.seen.clear(); // nobody looks there in the machine code
         let (end, results) = p.run(&l, &mut native);
         let is = match end {
@@ -216,9 +217,165 @@ fn machine_code_does_the_same() {
         if std::env::var("TELL").is_ok() {
             eprintln!("seed {seed}\n{f}");
         }
-        check(&p, "as it came", seed, &f);
-        check(&p, "simplified", seed, &optimise(&f));
+        check(&p, "as it came", seed, &f, &f);
+        check(&p, "simplified", seed, &optimise(&f), &f);
         done += 1;
     }
     println!("{done} bodies ran as machine code");
+}
+
+/// A loop that goes through some arrays and does something with each element.
+fn array_loop(r: &mut Random) -> Func {
+    use Type::*;
+    let mut f = Func::default();
+    let (entry, top, end) = (f.block(), f.block(), f.block());
+    // As the bodies of `common` have them, so that they can be called the same way.
+    for t in [I8, I16, I32, I64, F32, F64] {
+        (0..3).for_each(|_| {
+            f.parameter(entry, t);
+        });
+    }
+    let given = f.blocks[entry].parameters.clone();
+    let memory = f.parameter(entry, I64);
+    let few = f.number(I32, 127);
+    let some = f.pure(Pure::Binary(Binary::And, given[6], few));
+    let one32 = f.number(I32, 1);
+    let some = f.pure(Pure::Binary(Binary::Add, some, one32));
+    let times = f.pure(Pure::Convert(Convert::ZeroExtend, I64, some));
+    let (zero, one) = (f.number(I64, 0), f.number(I64, 1));
+    let i = f.parameter(top, I64);
+    let sums: Vec<Value> = (0..r.below(3)).map(|_| f.parameter(top, r.of(&[I32, I64]))).collect();
+    let mut have: Vec<Value> = given[..18].to_vec();
+    let place = |f: &mut Func, r: &mut Random, t: Type| {
+        // Each array has 1,100 bytes, and some begin in the middle of others.
+        let start = [0, 1100, 2200, 3300, 8, 1108][r.below(6)] / t.bytes() as i32 * t.bytes() as i32;
+        let by = f.number(I64, t.bytes().trailing_zeros() as i64);
+        let at = f.pure(Pure::Binary(Binary::Shl, i, by));
+        let base = f.pure(Pure::Binary(Binary::Add, memory, at));
+        derust_opt::func::Place { base, offset: 320 + start }
+    };
+    for _ in 0..1 + r.below(3) {
+        let t = r.of(&[I8, I16, I32, I64, I32, I64, F32, F64]);
+        let p = place(&mut f, r, t);
+        have.push(f.step(top, Effect::Load(t, p))[0]);
+    }
+    let pick = |f: &mut Func, r: &mut Random, have: &[Value], t: Type| {
+        let l: Vec<Value> = have.iter().copied().filter(|v| f.type_of(*v) == t).collect();
+        // Mostly the latest.
+        if r.below(5) == 0 && !t.is_float() {
+            let n = r.of(&[0, 1, 3, 10, 127, -1, -128]);
+            f.number(t, n)
+        } else if r.below(3) > 0 {
+            l[l.len() - 1]
+        } else {
+            r.of(&l)
+        }
+    };
+    let is_nan_free = |f: &mut Func, v: Value| {
+        let t = f.type_of(v);
+        let bits = if t == F32 {
+            f32::NAN.to_bits() as u64
+        } else {
+            f64::NAN.to_bits()
+        };
+        let _ = (f, bits);
+        v
+    };
+    for _ in 0..r.below(7) {
+        use Binary::*;
+        let t = r.of(&[I8, I16, I32, I64, I32, I64]);
+        let (x, y) = (pick(&mut f, r, &have, t), pick(&mut f, r, &have, t));
+        let compare = |f: &mut Func, r: &mut Random| {
+            use Compare::*;
+            let s = r.of(&[I8, I16, I32, I64]);
+            let (x, y) = (pick(f, r, &have, s), pick(f, r, &have, s));
+            let o = r.of(&[Equal, NotEqual, LessSigned, LessUnsigned, LessEqualSigned, LessEqualUnsigned]);
+            f.pure(Pure::Compare(o, x, y))
+        };
+        let p = match r.below(8) {
+            0..=2 => Pure::Binary(r.of(&[Add, Sub, And, Or, Xor, Mul]), x, y),
+            3 => {
+                let by = f.number(t, r.below(t.bits() as usize) as i64);
+                Pure::Binary(r.of(&[Shl, ShrUnsigned, ShrSigned, RotateRight]), x, by)
+            }
+            4 => Pure::Select(compare(&mut f, r), x, y),
+            5 => Pure::Convert(Convert::ZeroExtend, r.of(&[I16, I32, I64]), compare(&mut f, r)),
+            _ => {
+                let from = r.of(&[I8, I16, I32]);
+                let to = r.of(&[I16, I32, I64]);
+                if to.bits() <= from.bits() {
+                    continue;
+                }
+                let x = pick(&mut f, r, &have, from);
+                Pure::Convert(r.of(&[Convert::ZeroExtend, Convert::SignExtend]), to, x)
+            }
+        };
+        let v = f.pure(p);
+        have.push(is_nan_free(&mut f, v));
+    }
+    for _ in 0..r.below(3) {
+        let t = r.of(&[I8, I16, I32, I64, F32, F64]);
+        let (p, v) = (place(&mut f, r, t), pick(&mut f, r, &have, t));
+        f.step(top, Effect::Store(p, v));
+    }
+    let next = f.pure(Pure::Binary(Binary::Add, i, one));
+    let mut back = vec![next];
+    for s in &sums {
+        let t = f.type_of(*s);
+        let x = pick(&mut f, r, &have, t);
+        let sum = f.pure(Pure::Binary(r.of(&[Binary::Add, Binary::Add, Binary::And, Binary::Or, Binary::Xor]), *s, x));
+        let c = pick(&mut f, r, &have, I32);
+        let zero = f.number(I32, 0);
+        let c = f.pure(Pure::Compare(Compare::LessSigned, c, zero));
+        back.push(if r.below(3) == 0 {
+            f.pure(Pure::Select(c, sum, *s))
+        } else {
+            sum
+        });
+    }
+    let start: Vec<Value> = std::iter::once(zero)
+        .chain(sums.iter().map(|s| f.type_of(*s)).map(|t| given[if t == I32 { 7 } else { 10 }]))
+        .collect();
+    f.blocks[entry].end = End::Jump(Edge { to: top, arguments: start });
+    let ends = match r.below(2) {
+        0 => f.pure(Pure::Compare(Compare::Equal, next, times)),
+        _ => f.pure(Pure::Compare(Compare::LessUnsigned, next, times)),
+    };
+    let (go, stop) = (Edge { to: top, arguments: back.clone() }, Edge { to: end, arguments: vec![] });
+    let is_equal = matches!(f.values[ends].def, Def::Pure(Pure::Compare(Compare::Equal, ..)));
+    f.blocks[top].end = if is_equal {
+        End::Branch(ends, stop, go)
+    } else {
+        End::Branch(ends, go, stop)
+    };
+    // What it collected, in a type that is the same always.
+    let mut l: Vec<Value> = back[1..].to_vec();
+    l.push(next);
+    l.push(next);
+    for (n, v) in l.iter().enumerate() {
+        f.step(end, Effect::Store(derust_opt::func::Place { base: memory, offset: 8 * n as i32 }, *v));
+    }
+    f.blocks[end].end = End::Return(l[l.len() - 2..].to_vec());
+    f
+}
+#[test]
+fn loops_in_vectors_do_the_same() {
+    let number = |name: &str, or: u64| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(or);
+    let (start, n) = (number("START", 1), number("SEEDS", 3000));
+    let p = Place::new();
+    let mut in_vectors = 0;
+    for seed in start..start + n {
+        let mut r = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let f = array_loop(&mut r);
+        assert!(derust_opt::verify::verify(&f).is_empty(), "seed {seed}: {:?}\n{f}", derust_opt::verify::verify(&f));
+        let g = optimise(&f);
+        in_vectors += g.blocks.iter().any(|b| {
+            b.1.steps.iter().any(|s| {
+                matches!(&s.effect, Effect::Load(..) | Effect::Store(..))
+                    && s.effect.operands().iter().chain(&s.results).any(|v| g.type_of(*v).is_vector())
+            })
+        }) as usize;
+        check(&p, "in vectors", seed, &g, &f);
+    }
+    println!("{n} loops, {in_vectors} of them in vectors");
 }
