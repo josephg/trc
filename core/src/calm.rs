@@ -164,14 +164,20 @@ impl Fx<'_> {
         r
     }
     /// Does a bound of the fn that is being read say which lifetimes there are in what the fn `f` of a trait takes? In
-    /// `T` of one like `From<T>`, as `U: From<&'a str>` does, or in an associated type, as `S: System<In = &'a str>`.
+    /// `T` of one like `From<T>`, as `U: From<&'a str>` does, or as `U: Tr<'a>`, or in an associated type, as `S:
+    /// System<In = &'a str>`.
     pub(super) fn by_named_bound(&mut self, f: usize) -> bool {
         let g = self.g;
         let Some(tr) = g.fns[f].of_trait().filter(|_| self.cur != NONE) else {
             return false;
         };
         let params = g.tylist.slice(g.fns[f].params as usize, g.fns[f].nparams as usize);
-        let (typed, items) = (g.traits[tr as usize].np > 1, params.iter().any(|t| self.tl_about(*t) & HIDDEN != 0));
+        // `f.call((&x,))`: `F: Fn(&'a u8)` may name one.
+        if (FNONCE..=FN).contains(&tr) {
+            return true;
+        }
+        let x = &g.traits[tr as usize];
+        let (typed, items) = (x.np > 1 || x.lt != 0, params.iter().any(|t| self.tl_about(*t) & HIDDEN != 0));
         if !typed && !items {
             return false;
         }
@@ -189,8 +195,9 @@ impl Fx<'_> {
         for b in g.bounds.slice(fun.b0 as usize, fun.nb as usize) {
             if b.tr & BIND != 0 {
                 r.1 |= b.tr != BIND | g.traits[FNONCE as usize].t0 && g.life_slots(g.tuple_of(b.args)[1]) != 0;
-            } else if !(FNONCE..=FN).contains(&b.tr) && g.traits[b.tr as usize].np > 1 {
-                r.0 |= g.life_slots(b.args) != 0;
+            } else if !(FNONCE..=FN).contains(&b.tr) {
+                let x = &g.traits[b.tr as usize];
+                r.0 |= x.lt != 0 || x.np > 1 && g.life_slots(b.args) != 0;
             }
         }
         self.tl.known.named = Some((self.cur, r));
@@ -240,6 +247,9 @@ impl Maker<'_, '_> {
     /// Is there nothing to find in this body?
     pub fn calm(&mut self) -> bool {
         let g = self.g;
+        if g.full {
+            return false;
+        }
         let fun = &g.fns[self.fx.cur as usize];
         if self.fx.tl.clos != 0 || fun.opaques != 0 {
             return false;

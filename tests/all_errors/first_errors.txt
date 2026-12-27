@@ -1,0 +1,317 @@
+type A = Option<u8>\nfn f() {}
+type A = u8\nstruct S;
+type A = &'static u8 struct S;
+type A = &'static mut Vec<u8> struct S;
+type A = dyn Fn() struct S;
+type A = dyn Clone struct S;
+type A = [u8; 3] struct S;
+type A = (u8, u8) struct S;
+type A = (u8) struct S;
+type A = fn(u8) struct S;
+type A = fn() -> u8 struct S;
+type A = ! struct S;
+type A = std::fmt::Error struct S;
+type A = *const u8 struct S;
+trait T { type A: Copy type B; }
+trait T { type A: Vec<u8> type B; }
+trait T { type A = u8 type B; }
+const C: u8 = 1\nfn f() {}
+const C: u8 = D fn f() {}
+const C: u8 = D\nfn f() {}
+const C: u8 = f() fn f() {}
+const C: u8 = f()\nfn f() {}
+const C: [u8; 1] = [1] fn f() {}
+const C: u8 = S { a: 1 } fn f() {}
+const C: u8 = 1 + 2\nstruct S;
+static C: u8 = 1\nfn f() {}
+static C: u8 = D fn f() {}
+static C: u8 fn f() {}
+const C: Vec<u8> = Vec::new()\nfn f() {}
+use std::fmt\nuse std::io;
+use std::fmt as x\nuse std::io;
+use std::fmt as x use std::io;
+use std::{fmt, io}\nuse std::io;
+use std::fmt::*\nuse std::io;
+struct S\nfn f() {}
+struct S(u8)\nfn f() {}
+struct S<T>\nfn f() {}
+struct S<T>(T) where T: Copy\nfn f() {}
+struct S fn f() {}
+mod m\nfn f() {}
+extern crate std\nfn f() {}
+extern crate std as q\nfn f() {}
+m!()\nfn f() {}
+m![1] fn f() {}
+struct P { a: u8 b: u8 }
+struct P {\n    a: Vec<u8>\n    pub b: u8,\n}
+struct P(u8 u8);
+struct P(\n    u8\n    u8\n);
+enum P { A B }
+enum P {\n    A(u8)\n    B,\n}
+enum P {\n    A { a: u8 }\n    B,\n}
+enum P {\n    A = 1\n    B,\n}
+fn f(a: u8 b: u8) {}
+fn f(\n    a: u8\n    b: u8,\n) {}
+fn f(\n    a: Vec<u8>\n    b: u8,\n) {}
+fn f() { let value = [1, 2 3]; }
+fn f() {\n    let value = [\n        1,\n        2\n        3,\n    ];\n}
+fn f() {\n    let value = (\n        1,\n        2\n        3,\n    );\n}
+fn f() {\n    let P { thing\n        more } = p;\n}
+fn f() {\n    let (thing\n        more) = p;\n}
+fn f() {\n    let p = P {\n        a: value\n        b: 2,\n    };\n}
+fn f() {\n    let p = P {\n        a: "value"\n        b: f(),\n    };\n}
+fn f() { match 1 { 1 => 2 _ => 3 } }
+fn f() {\n    match 1 {\n        1 => f()\n        _ => 3,\n    }\n}
+fn f() {\n    g(thing\n       .more()\n      c);\n}
+fn f() {\n    value.foo(1\n        other);\n}
+fn f() {\n    let value: u8\n    let other = 2;\n}
+fn f() {\n    let value\n    let other = 2;\n}
+fn f() {\n    let value = other\n    value + 1\n}
+fn f() {\n    let value = other.other\n    }
+fn f() {\n    break\n    other()\n}
+fn f() {\n    let value = |thing| thing\n    other()\n}
+fn f() {\n    let value = match 1 { _ => 2 }\n    other()\n}
+fn f() {\n    let value = 1\n    pub fn g() {}\n}
+fn f() {\n    value += 1\n    'a: loop {}\n}
+fn f() {\n    value += 1\n    )\n}
+fn f() { value other; }
+fn f() { value.other other; }
+fn f() { value::<u8> other; }
+fn f() { let thing = value other; }
+fn f() { let thing = true other; }
+fn f() { let thing = self other; }
+fn f() { let thing = value? other; }
+fn f() { let thing = value::other::<u8> other; }
+fn f() { let a: u8 other; }
+fn f() { let thing other; }
+fn f() { let (thing, more) other; }
+fn f() { let thing = &value other; }
+fn f() { let thing = value as u8 other; }
+fn f() { let thing = S { a: 1 } other; }
+fn f() { return other other; }
+fn f() { return 1 other; }
+fn f() { g(value other); }
+fn f() { g(1, value other); }
+fn f() { let value = [thing more]; }
+fn f() { let value = [thing, thing more]; }
+fn f() { let value = (thing more); }
+fn f() { let value = (thing, thing more); }
+fn f() { if let Some(thing more) = value {} }
+fn f() { if let S { thing more } = value {} }
+fn f() { if let S { a: 1 more } = value {} }
+fn f() { if let [thing more] = value {} }
+fn f() { if let S(1 more) = value {} }
+fn f() { let value: (u8 u8); }
+fn f() { let value: (u8, u8 u8); }
+fn f() { let value = |thing more| 1; }
+fn f() { let value = |a: u8 more| 1; }
+fn f(a: &u8 b: u8) {}
+fn f(a: [u8; 2] b: u8) {}
+fn f(self b: u8) {}
+fn f(a: u8 = 1) {}
+fn f(a: dyn A b: u8) {}
+use a::{b c};
+use a::{b as x c};
+use a::{b::* c};
+enum P { A(u8) B }
+enum P { A { a: u8 } B }
+enum P { A = 1 B }
+enum P { A(u8 u8) }
+struct P(pub Vec<u8> u8);
+struct P(&'static u8 u8);
+struct P { a: u8 = 1 b: u8 }
+struct P { a: u8; b: u8 }
+struct P { a: &'static str b: u8 }
+trait T { fn f() }
+trait T { fn f() const A: u8; }
+trait T { fn f() -> u8 }
+trait T { fn f() -> u8 fn g(); }
+fn f() const
+fn f() -> u8 struct S;
+fn f() -> Vec<u8> struct S;
+fn f<T>() where T: Copy struct S;
+type A z;
+type A<T> z;
+const C: u8 z;
+static C: u8 z;
+use a::b z;
+use a::* z;
+extern crate std z;
+type A = Option<u8> type B = u8;
+type A = u8 fn f() {}
+type A = u8 struct S;
+const C: u8 = 1 type B = u8;
+static C: u8 = 1 fn f() {}
+use std::fmt type B = u8;
+trait T { type A type B; }
+trait T { const A: u8 type B; }
+struct S type B = u8;
+struct S(u8) type B = u8;
+mod m type B = u8;
+extern crate std as q type B = u8;
+impl u8x { type A = u8 fn f() {} }
+#[cfg(any())] type A = u8 type B = u8;
+fn f() { type A = u8 type B = u8; }
+fn f() { macro_rules m { () => {} } }
+macro_rules m { () => {} }
+#[-inline] fn f() {}
+-m!{}
+fn f() { let value = [1, 2; 3]; }
+fn f() { let value = [1 2]; }
+#[inline fn f() {}
+#[derive(Clone Copy)] struct S;
+fn f<'a #[cfg(any())] T>() {}
+fn f() { if value return; }
+fn f() {\n    if value\n        return;\n}
+fn f() {\n    if value\n        other();\n    more();\n}
+fn f() {\n    if value {} else\n        other();\n}
+fn f() {\n    if value {} else other();\n}
+fn f() {\n    while value\n        other();\n}
+fn f() {\n    for thing in value\n        other();\n}
+fn f() {\n    loop\n        other();\n}
+fn f() {\n    if value == 1 && other\n    }\n}
+fn f() {\n    if value;\n}
+fn f() {\n    let thing = if value 1 else 2;\n}
+fn f() {\n    if (value) other() else more()\n}
+fn f() {\n    match value\n}
+fn f() {\n    match value 1 => 2,\n}
+fn f() {\n    if let Some(more) = value\n        other();\n}
+fn f() {\n    if value then { }\n}
+fn f() {\n    let Some(more) = value else return;\n}
+macro_rules! d { ($x:pat | $y:ty) => {} }
+fn f() { g(1; 2); }
+fn f() { g(1;); }
+fn f() { g(1; 2; 3); }
+fn f() { g(a; b); }
+fn f() { let x = (1; 2); }
+fn f() { let x = [1, 2; 3]; }
+fn f(a: u8; b: u8) {}
+fn f(x: (u8; u8)) {}
+struct S(u8; u8);
+struct S { a: u8; b: u8 }
+struct S { a: u8, b: u8; }
+enum E { A; B }
+enum E { A(u8); B }
+enum E { A, B; }
+use std::{fmt; io};
+fn f() { let (a; b) = (1, 2); }
+fn f() { let [a; b] = [1, 2]; }
+fn f() { let S { a; b } = x; }
+fn f() { let x = S { a: 1; b: 2 }; }
+fn f() { match x { A(a; b) => {} } }
+fn f() { x.map(|a| a; b); }
+fn f() { x.map(|a| a.b();); }
+fn f() { x.map(|a| -> u8 { a }; b); }
+fn f() { x.map(move || a; b; c); }
+fn f() { x.map(1, |a, b| a + b; let c = 5; c * 2); }
+trait T { fn f(a: u8; b: u8); }
+fn f<A; B>() {}
+struct S<A; B>(A, B);
+enum E { ; }
+enum E { "a" }
+enum E { 1 }
+enum E { A { 1 } }
+enum E { A { a: 1 } }
+enum E { A = }
+enum E { A = 1 B }
+enum E { A = 1; }
+enum E { A 1 }
+enum E { A B }
+enum E { A, , B }
+enum E { A, 1 }
+enum E { A, enum B { C } }
+enum E { A, fn f() {} }
+enum E { A, struct B { a: u8 } }
+enum E { A: u8 }
+enum E { a: u8, b: u8 }
+enum E { A.b }
+enum E { A(1) }
+enum E { A(u8 1) }
+enum E { A(u8) B }
+enum E { fn f() {} }
+enum E { pub A }
+enum F { A, pub B }
+enum F { A(pub u8), B { pub a: u8 } }
+enum G { struct A; }
+struct S { a: u8, enum B { C } }
+struct S { a: u8, struct B { a: u8 } }
+struct S; pub impl S {}
+struct U { a: u8, type X = u8; }
+struct U { const X: u8 = 1; }
+trait T { fn f(); } impl T for u8 { pub fn f() {} }
+trait T { pub fn f(); }
+union U { a: u8, pub unsafe fn f(a: u8) -> u8 { a } }
+use std::collections::HashMap; fn f(m: HashMap<&str, i32>) { m["b"] = 2; }
+use std::collections::HashMap; fn f(m: HashMap<&str, i32>) { m["b"] += 2; }
+use std::collections::HashMap; fn f(m: HashMap<&str, Vec<i32>>) { m["b"].push(2); }
+use std::collections::HashMap; fn f(m: HashMap<&str, i32>) { let x = &mut m["b"]; }
+use std::collections::BTreeMap; struct S { m: BTreeMap<u8, Vec<u8>> } fn f(s: &mut S) { s.m[&1][0] = 2; }
+use std::rc::Rc; fn f(m: Rc<Vec<i32>>) { m.push(2); m[0] = 1; }
+use std::sync::Arc; struct S { a: u8 } fn f(m: Arc<S>) { m.a = 2; let x = &mut m.a; }
+use std::rc::Rc; fn f(m: Rc<i32>) { *m = 1; }
+use std::rc::Rc; fn f(m: Rc<i32>) { *m += 1; let x = &mut *m; }
+use std::rc::Rc; struct S { a: [u8; 2], b: Vec<u8> } fn f(m: Rc<S>) { m.a[0] = 1; }
+use std::rc::Rc; struct S { a: [u8; 2], b: Vec<u8> } fn f(m: Rc<S>) { m.b.push(1); }
+use std::rc::Rc; struct S { a: [u8; 2], b: Vec<u8> } fn f(m: Rc<S>) { m.b[0] = 1; }
+use std::collections::HashMap; struct S { a: u8 } fn f(m: HashMap<u8, S>) { m[&1].a = 2; }
+use std::collections::HashMap; struct S { a: u8 } impl S { fn g(&mut self) {} } fn f(m: HashMap<u8, S>) { m[&1].g(); }
+use std::collections::HashMap; fn f(m: HashMap<u8, Vec<u8>>) { let x = m[&1].iter_mut(); }
+use std::collections::HashMap; fn f(m: HashMap<u8, [u8; 2]>) { m[&1][0] = 5; }
+use std::sync::Arc; struct S { a: u8, b: Vec<u8> } fn f(m: Arc<S>, i: u8) { drop(1); m.a += i; }
+use std::sync::Arc; struct S { a: u8, b: Vec<u8> } fn f(m: Arc<S>, i: u8) { drop(1); m.b.push(i); let c = m.b.iter_mut(); }
+use std::sync::Arc; struct S { a: u8, b: Vec<u8> } struct T { s: Arc<S> } fn f(m: &mut T, i: u8) { drop(1); m.s.a = i + 1; }
+use std::sync::Arc; struct S { a: u8, b: Vec<u8> } struct T { s: Arc<S> } fn g(_x: &mut u8) {} fn f(m: &mut T, i: u8) { drop(1); g(&mut m.s.a); }
+struct S(u8, u16); fn f(s: S) { let S(a) = s; }
+struct S(u8, u16); fn f(s: S) { let S() = s; }
+struct S(u8, u16, u32); fn f(s: S) { let S(a) = s; }
+struct S(u8, u16, u32); fn f(s: S) { let S(_) = s; }
+struct S(u8, u16, u32); fn f(s: S) { let S(a, _) = s; }
+struct S(pub u8); fn f(s: S) { let S(a, (b, c), _) = s; }
+enum E { A(u8, u8), B } fn f(e: E) { match e { E::A(x) => {} E::B => {} } }
+enum E { A(u8, u8), B } fn f(e: E) { match e { E::A(x, 1, 2) => {} E::B => {} } }
+struct S(u8, u16); fn f(S(a): S) {}
+struct S(u8, u16); fn f(s: S) { let S(a, .., b, c) = s; }
+struct S(\n    u8,\n    u16,\n); fn f(s: S) { let S(a) = s; }
+fn cmp<T>(a: T, b: T) -> bool { a == b }
+fn add<T>(a: T, b: T) -> T { a + b }
+enum E { A(u8), B { x: u8 }, C } fn f(e: E) { let y = E::A { x: 1 }; }
+enum E { A(u8), B { x: u8 }, C } fn f(e: E) { let y = E::B { y: 1 }; }
+enum E { A(u8), B { x: u8 }, C } fn f(e: E) { let y = E::B; }
+enum E { A(u8), B { x: u8 }, C } fn f(e: E) { let y = E::B(1); }
+enum E { A(u8), B { x: u8 }, C } fn f(e: E) { let y = E::C { x: 1 }; }
+enum E { A(u8), B { x: u8 }, C } fn f(e: E) { let y = E::C(1); }
+enum E { A(u8), B { x: u8 }, C } fn f(e: E) { match e { E::A { x } => {} _ => {} } }
+enum E { A(u8), B { x: u8 }, C } fn f(e: E) { match e { E::A => {} _ => {} } }
+enum E { A(u8), B { x: u8 }, C } fn f(e: E) { match e { E::B => {} _ => {} } }
+enum E { A(u8), B { x: u8 }, C } fn f(e: E) { match e { E::B(x) => {} _ => {} } }
+enum E { A(u8), B { x: u8 }, C } fn f(e: E) { match e { E::C(x) => {} _ => {} } }
+enum E { C } fn f() { E::C(); }
+enum E { C } fn f() { E::C(1, 2); }
+enum E { C } use E::C; fn f() { C(); }
+fn f() { let y = u8; }
+mod m { pub struct S; } fn f() { m::S(); m::S(2); }
+mod m {} fn f() { let y = m; m(); }
+struct S { x: u8 } fn f(s: S) { let S = s; }
+struct S { x: u8 } fn f(s: S) { let S(x) = s; }
+struct S { x: u8 } fn f(s: S) { let y = S; }
+struct S { x: u8 } fn f(s: S) { let y = S(1); }
+struct S { x: u8, y: u8 } fn f() { let y = S; }
+struct S { x: u8, y: u8 } fn f() { let y = S(); }
+struct S { x: u8, y: u8 } fn f() { let y = S(1, 2); }
+struct S { x: u8, y: u8 } fn f() { let y = S(1); }
+struct S { x: u8, y: u8 } fn f(a: u8) { let y = S(a, 2); }
+struct S { x: u8, y: u8 } fn f(s: S) { let S() = s; }
+struct S { x: u8, y: u8 } fn f(s: S) { let S(a, b) = s; }
+struct S { x: u8, y: u8 } fn f(s: S) { let S(a) = s; }
+struct S { x: u8, y: u8 } impl S { fn new() -> S { todo!() } } fn f() { let y = S(1, 2); }
+struct S {} fn f() { let y = S; let z = S(); }
+struct S; fn f() { S(); }
+struct S; fn f() { S(1); }
+struct S; fn f(s: S) { let S(x) = s; }
+struct S; fn f(s: S) { let y = S { x: 1 }; }
+struct S; fn f(s: S) { let y = S(1); }
+struct S(u8); fn f(s: S) { let S { x } = s; }
+struct S(u8); fn f(s: S) { let S = s; }
+struct S(u8); fn f(s: S) { let y = S { x: 1 }; }
+trait T {} fn f() { let y = T; }
+type A = u8; fn f() { let y = A; A(1); }

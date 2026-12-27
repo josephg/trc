@@ -101,7 +101,7 @@ impl<'g> Collect<'g> {
             after
         } else {
             if g.tok(after) != k::SEMI {
-                fail(after, "macros that expand to items must be delimited with braces or followed by a semicolon");
+                crate::follow::call_without_semicolon(g, open).raise();
             }
             after + 1
         };

@@ -467,6 +467,10 @@ impl Fx<'_> {
             .filter(is_free)
             .map(|field| g.name(field.name))
             .collect();
+        // Those of a tuple struct have no names.
+        if (fields.0..fields.0 + fields.1).any(|i| g.fields[i as usize].name == 0) {
+            return self.tuple_with_names(owner, tok, fields.0, error);
+        }
         if let Some(best) = field_like(&names, g.tok_text(g.tok(tok)).as_ref()) {
             return error
                 .label("unknown field")

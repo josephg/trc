@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Mutex;
 
 /// The name of the type that stands for a wrong one. No error that names it is told.
-const WRONG: &str = "__type_error__";
+pub const WRONG: &str = "__type_error__";
 
 /// The error that ended the first go.
 static FIRST: Mutex<Option<Told>> = Mutex::new(None);

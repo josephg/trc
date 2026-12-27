@@ -81,6 +81,8 @@ fn params_around(g: &G, at: u32) -> Vec<String> {
             _ => q += 1,
         }
     };
+    // The name before the list of parameters.
+    let before = |list: u32, behind: u32| if list == 0 { behind - 1 } else { (list & !GC) - 1 };
     for i in g.base.fns as usize..g.fns.len() {
         let f = &g.fns[i];
         if f.sig == 0 {
@@ -89,7 +91,7 @@ fn params_around(g: &G, at: u32) -> Vec<String> {
         let of = f.of_trait();
         let outer = of.map_or(f.igt, |t| g.traits[t as usize].gt);
         look(Scope {
-            from: f.sig - 1,
+            from: before(f.gt, f.sig),
             to: end(f.sig),
             is_trait: of.is_some(),
             lists: [outer, f.gt],
@@ -99,12 +101,24 @@ fn params_around(g: &G, at: u32) -> Vec<String> {
     for i in g.base.adts as usize..g.adts.len() {
         let a = &g.adts[i];
         if a.tok != 0 {
-            look(Scope { from: a.tok - 1, to: end(a.tok), is_trait: false, lists: [a.gt, 0], head: 0 });
+            look(Scope {
+                from: before(a.gt, a.tok),
+                to: end(a.tok),
+                is_trait: false,
+                lists: [a.gt, 0],
+                head: 0,
+            });
         }
     }
     for i in g.base.aliases as usize..g.aliases.len() {
         let a = &g.aliases[i];
-        look(Scope { from: a.tok - 1, to: end(a.tok), is_trait: false, lists: [a.gt, 0], head: 0 });
+        look(Scope {
+            from: before(a.gt, a.tok),
+            to: end(a.tok),
+            is_trait: false,
+            lists: [a.gt, 0],
+            head: 0,
+        });
     }
     for i in g.base.traits as usize..g.traits.len() {
         let t = &g.traits[i];
@@ -123,7 +137,11 @@ fn params_around(g: &G, at: u32) -> Vec<String> {
             head: 0,
         });
     }
-    let Some(scope) = inner else { return vec![] };
+    let Some(scope) = inner else {
+        // What a macro wrote is in the fn that calls it.
+        let source = if at == NONE { at } else { g.srcpos(at) };
+        return if source == at { vec![] } else { params_around(g, source) };
+    };
     let mut names = vec![];
     if scope.is_trait {
         names.push("Self".to_string());
@@ -182,24 +200,33 @@ pub fn no_operator(g: &G, tok: u32, tr: u32, sign: &str, me: &str, others: &[Str
     } else {
         g.unmet_text(tr, me, others)
     };
-    CompileError::new(tok, msg).with_code(369)
+    let other = others.first().map_or(me, |other| other);
+    crate::fx::operands::beside_operator(g, CompileError::new(tok, msg).with_code(369), tok, tr, me, other)
 }
 
 impl G {
     /// The error where type `me` does not implement trait `tr`, see `unmet_text`.
     #[cold]
     pub fn unmet_error(&self, tok: u32, tr: u32, me: &str, args: &[String]) -> CompileError {
-        let unmet = Unmet { tr, me: NONE, name: me.into(), args: args.to_vec(), asked: tr };
-        CompileError::new(tok, self.unmet_text(tr, me, args))
+        let unmet = Unmet {
+            tr,
+            me: NONE,
+            name: me.into(),
+            args: args.to_vec(),
+            asked: tr,
+            is_formatted: false,
+        };
+        let e = CompileError::new(tok, self.unmet_text(tr, me, args))
             .with_code(277)
-            .unmet(unmet)
+            .unmet(unmet);
+        crate::placeholders::explain(self, tok, tr, e)
     }
 }
 
 /// What a type is, as in "no method named `f` found for struct `S`".
 #[cold]
 pub fn kind_of(g: &G, ty: Ty) -> &'static str {
-    if ty & LOCAL != 0 {
+    if ty & LOCAL != 0 && !is_ptr(ty) {
         return "type";
     }
     if is_ptr(ty) {

@@ -3,7 +3,7 @@
 use super::*;
 
 /// Is it no part of a path without arguments?
-fn not_path(t: u32) -> bool {
+pub(super) fn not_path(t: u32) -> bool {
     t != k::PATH && !matches!(t & 63, k::IDENT | k::KW)
 }
 impl Fx<'_> {
@@ -57,7 +57,7 @@ impl Fx<'_> {
     pub(super) fn unnamed_fields(&self, start: u32, fields: u32, n: u32, named: &dyn Fn(u32) -> bool) -> ! {
         let g = self.g;
         if self.g.tok(self.p) & 63 != k::RC {
-            self.miscounted_pattern(n, self.p);
+            self.miscounted_pattern(fields, n, self.p);
         }
         let hidden = (0..n)
             .filter(|i| !named(*i))
@@ -72,29 +72,6 @@ impl Fx<'_> {
                 format!("pattern does not mention field{plural} {}", missing.join(", "))
             },
         )
-    }
-    /// `S(a, b)`, whose `)` is at `end`, where there are `n` fields.
-    #[cold]
-    pub(super) fn miscounted_pattern(&self, n: u32, end: u32) -> ! {
-        let g = self.g;
-        let open = crate::attr::open_of(g, end);
-        let mut given = crate::spans::list(g, open + 1, end);
-        given.retain(|part| g.tok(*part) != k::DOT2);
-        let plural = |n: usize| if n == 1 { "" } else { "s" };
-        let start = crate::spans::path_start(g, open - 1);
-        let kind = if start + 1 == open { "struct" } else { "variant" };
-        let msg = format!(
-            "this pattern has {} field{}, but the corresponding tuple {kind} has {n} field{}",
-            given.len(),
-            plural(given.len()),
-            plural(n as usize)
-        );
-        let mut error = CompileError::new(given.first().copied().unwrap_or(start), msg).with_code(23);
-        if given.len() < 2 {
-            error = error.label(format!("expected {n} field{}, found {}", plural(n as usize), given.len()));
-        }
-        error.more.as_mut().unwrap().extent = Some(crate::marks::Extent::Pattern);
-        error.raise()
     }
     /// Nothing around the `break` or `continue` that `word` is can be left with it.
     #[cold]
@@ -178,7 +155,18 @@ impl Fx<'_> {
     }
     /// The path from `q` to the cursor names something else than a pattern needs.
     #[cold]
-    pub(super) fn not_pat(&self, q: u32) -> ! {
+    pub(super) fn not_pat(&mut self, q: u32) -> ! {
+        let end = self.p;
+        if self.t() & 63 == k::LP && (q..end).all(|q| !not_path(self.g.tok(q))) {
+            // `S(x)` for a struct with braces.
+            let known = self.path_as_type(q, end);
+            if known != 0 {
+                let name = self.g.name(self.g.tok(end - 1) >> 6);
+                let msg = format!("cannot find tuple struct or tuple variant `{name}` in this scope");
+                let e = CompileError::new(q, msg).with_code(532);
+                self.among_types(e, known, q, end).raise();
+            }
+        }
         fail(
             q,
             format!(
@@ -371,12 +359,7 @@ impl Fx<'_> {
             if self.norm(is, true) == wants {
                 continue;
             }
-            let g = self.g;
-            let at = (0..tk)
-                .rev()
-                .find(|q| g.tok(*q) == kw(s::AS))
-                .map_or(tk, |q| crate::attr::expr_start(g, q, false));
-            fail(at, format!("casting `{}` as `{}` is invalid", self.tn(from), self.tn(to)));
+            self.wrong_cast(from, to, self.start_of_cast(tk));
         }
     }
     /// Does the operand at `q` of a unary operator begin with a name or a string, so that what is wanted of the result
@@ -445,7 +428,7 @@ impl Fx<'_> {
     }
     /// Where the variable that is at `q`, not a field or a path, is declared by a `let` or as the parameter of a
     /// closure.
-    fn declared(&self, q: u32) -> Option<u32> {
+    pub(super) fn declared(&self, q: u32) -> Option<u32> {
         let name = self.g.tok(q);
         if name & 63 != k::IDENT || matches!(self.g.tok(q - 1) & 63, k::DOT | k::PATH) {
             return None;

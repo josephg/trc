@@ -122,7 +122,9 @@ impl<'g> Fx<'g> {
             self.gated_op(at, self.lang(o[(tk - k::STAR) as usize]), l.ty(), r.ty());
         }
         if let Some((l, r)) = self.lit_refs(tk, l, r) {
-            self.tl.given.truncate(given);
+            if self.tl_on {
+                self.tl_arith(given, at);
+            }
             return self.arith(tk, l, r, t0);
         }
         self.hzv(l.v(), t0);
@@ -185,6 +187,9 @@ impl<'g> Fx<'g> {
         let a = self.tuple(&[l, b]);
         self.fuel = FUEL;
         if self.may(tr, a, 0) {
+            if self.tl_on && self.tl.pend.is_some() {
+                self.lend_operand(tr, l, b);
+            }
             return r;
         }
         let v = self.newvar(false);
@@ -204,6 +209,21 @@ impl<'g> Fx<'g> {
             self.tl_coerce(w);
         }
         self.coerce(r, w)
+    }
+    /// The operand, a pointer of type `b`, is what the operator takes. If it could take nothing else on `l`, that is
+    /// known before the operand is read, and so this is lent on, not given away or captured.
+    #[cold]
+    #[inline(never)]
+    fn lend_operand(&mut self, tr: u32, l: Ty, b: Ty) {
+        if mods(b) == 0 || self.tl.own == 0 && self.der(b).0 != MUTREF {
+            return;
+        }
+        let v = self.newvar(false);
+        let a = self.tuple(&[l, v]);
+        self.fuel = FUEL;
+        if matches!(self.select(tr, a, 0), Pick::Impl(..) | Pick::Env(_)) {
+            self.tl_coerce(b);
+        }
     }
     /// What the bounds of impl `i` say of its open parameters: with `K: Borrow<Q>` and a `K` that is borrowed only as
     /// itself, `Q` is that.
@@ -425,9 +445,11 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(super) fn over_cmp(&mut self, tk: u32, l: E) -> E {
-        if self.tl_on {
-            self.tl.take_as(trail::K::Look);
-        }
+        let left = if self.tl_on {
+            self.tl_left(true)
+        } else {
+            Default::default()
+        };
         self.gated("cannot call non-const operator");
         let (st, at) = (self.st, self.p - 1);
         let o = (tk - k::EQEQ) as u8 + op::EQ;
@@ -451,7 +473,7 @@ impl<'g> Fx<'g> {
         };
         let r = self.binary(4, w, ND);
         if self.tl_on {
-            self.tl.take_as(trail::K::Look);
+            self.tl_operands(left, at);
         }
         self.st = st;
         let r = if w != NONE && self.sh(r.ty()) == t::NEVER {
@@ -1317,8 +1339,13 @@ impl<'g> Fx<'g> {
         if !self.tl_on {
             return self.question0(e);
         }
+        let value = self.tl.pend.is_none();
         self.tl.flush();
         let (n, tk, ty) = (self.tl.val, self.tl.val_tk, self.sh(e.ty()));
+        // A value is read here, even if nothing takes what is in it.
+        if value && !self.tl.just_made() && self.tl_holds(n) {
+            self.tl.put(trail::K::Look, 0, tk, n, NONE);
+        }
         self.tl.quiet += 1;
         let r = self.question0(e);
         self.tl.pend = None;
@@ -1332,8 +1359,8 @@ impl<'g> Fx<'g> {
                     self.tl_error_out(n, tk, ty);
                 }
                 let v = self.g.variants[(self.g.adts[a as usize].variants + opt as u32) as usize];
-                let n = self.tl.step(n, trail::El::Field(v.fields), r.ty());
-                self.tl.made(n, tk);
+                let part = self.tl.step(n, trail::El::Field(v.fields), r.ty());
+                self.tl_taken_out(part, tk, r.ty());
             }
         }
         if let Some(i) = self.cx.iter().rposition(|c| c.label >= TRYBIKE) {

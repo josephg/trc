@@ -138,6 +138,12 @@ impl Fx<'_> {
             },
         }
     }
+    /// What the path `start..end` names among the types and modules, or 0.
+    pub(super) fn path_as_type(&self, start: u32, end: u32) -> Def {
+        let first = start + (self.g.tok(start) == k::PATH) as u32;
+        let rest = (first + 2..end).step_by(2);
+        rest.fold(self.first_of_path(first), |found, q| self.step_into(found, self.g.tok(q) >> 6))
+    }
     /// The module that block `m` is in, or itself.
     fn outer_module(&self, mut m: u32) -> u32 {
         while self.g.modules[m as usize].block {
@@ -173,8 +179,20 @@ impl Fx<'_> {
             Some((Outside::Variable, true)) => ("can't capture dynamic environment in a fn item", 434),
             None => {
                 let msg = format!("cannot find {what} `{name}` in this scope");
-                let is_type = self.scoped(self.module, self.g.tok(q) >> 6, 0) != 0;
-                CompileError::new(q, msg).with_code(code_of(what, is_type)).raise()
+                let of_types = self.first_of_path(q);
+                let of_types = if dk(of_types) == d::MOD && of_types != self.scoped(self.module, self.g.tok(q) >> 6, 0)
+                {
+                    // A crate that nothing has brought into scope.
+                    0
+                } else {
+                    of_types
+                };
+                let code = code_of(what, of_types != 0);
+                let e = CompileError::new(q, msg).with_code(code);
+                if code == 423 {
+                    self.among_types(e, of_types, q, q + 1).raise()
+                }
+                e.raise()
             }
         };
         CompileError::new(q, text).with_code(code).raise()
@@ -186,8 +204,9 @@ impl Fx<'_> {
             d::MOD => {
                 let m = di(parent);
                 let hidden = (0..2)
-                    .map(|ns| g.lookup_vis(m as u32, g.tok(q) >> 6, ns, self.module).0)
-                    .find(|x| *x != 0);
+                    .map(|ns| g.lookup_vis(m as u32, g.tok(q) >> 6, ns, self.module))
+                    .find(|x| x.0 != 0 && !g.is_visible(x.1, self.module))
+                    .map(|x| x.0);
                 if let Some(hidden) = hidden {
                     crate::wording::private(g, m as u32, g.tok(q) >> 6, hidden, q).raise();
                 }
@@ -197,9 +216,13 @@ impl Fx<'_> {
                     0 => format!("crate `{path}`"),
                     _ => format!("module `{path}`"),
                 };
-                CompileError::new(q, format!("cannot find {what} `{name}` in {place}"))
-                    .with_code(code_of(what, g.lookup(m as u32, g.tok(q) >> 6, 0) != 0))
-                    .raise()
+                let of_types = g.lookup(m as u32, g.tok(q) >> 6, 0);
+                let code = code_of(what, of_types != 0);
+                let e = CompileError::new(q, format!("cannot find {what} `{name}` in {place}")).with_code(code);
+                if code == 423 {
+                    self.among_types(e, of_types, self.path_begin(q), q + 1).raise()
+                }
+                e.raise()
             }
             d::TRAIT => {
                 let of = g.name(g.traits[di(parent)].name);
@@ -382,26 +405,6 @@ impl Fx<'_> {
             }
         }
         fail(q, format!("use of undeclared label `'{name}`"))
-    }
-    /// Fails: the pattern whose bracket is at the cursor is not of the kind that the constructor before it has.
-    #[cold]
-    pub(super) fn wrong_kind_of_pattern(&self, open: u32, x: Def) -> ! {
-        let g = self.g;
-        let start = crate::spans::path_start(g, open - 1);
-        let path = self.path_text(start, open);
-        let kind = match dk(x) {
-            d::TYPE if g.adt(di(x) as Ty).is_some_and(|a| a.kind == 2) => "unit struct",
-            d::TYPE => "struct",
-            d::VARIANT if g.variants[di(x)].kind == 0 => "struct variant",
-            _ => crate::wording::kind_of_def(g, x),
-        };
-        if g.tok(open) & 63 == k::LP {
-            let code = if kind == "struct variant" { 164 } else { 532 };
-            let msg = format!("expected tuple struct or tuple variant, found {kind} `{path}`");
-            CompileError::new(start, msg).with_code(code).raise();
-        }
-        let msg = format!("tuple variant `{path}` written as struct variant");
-        CompileError::new(start, msg).with_code(769).raise()
     }
     /// Fails: `given` has no field `name`, which is at the cursor, nor has the type `ty` that it leads to.
     #[cold]
