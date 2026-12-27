@@ -7,7 +7,6 @@ use crate::{
     glob::*,
     lex::*,
     mac::*,
-    par,
 };
 use std::sync::atomic::Ordering::*;
 
@@ -670,21 +669,18 @@ pub fn shorten(g: &G) {
         x.1 = Scope::real(g, x.1);
     }
 }
-/// Fills holes. Where the tokens of the expansions go depends on who makes them, the items in them do not.
-pub fn expand(g: &G, holes: &[Hole], threads: usize) -> Vec<Result<Filled, CompileError>> {
+/// Fills holes.
+pub fn expand(g: &G, holes: &[Hole]) -> Vec<Result<Filled, CompileError>> {
     let new = || Collect::new(g, 0, 0, Some(Box::new(X::new(g))));
-    par::map(
-        threads.min(holes.len() / 16 + 1),
-        holes.len(),
-        |_| new(),
-        |c, i| {
-            let r = guard(|| c.fill(&holes[i]));
-            if r.is_err() {
-                *c = new();
-            }
-            r
-        },
-    )
+    let mut c = new();
+    let mut fill = |hole| {
+        let r = guard(|| c.fill(hole));
+        if r.is_err() {
+            c = new();
+        }
+        r
+    };
+    holes.iter().map(&mut fill).collect()
 }
 
 /// What `in_order` has found: the scopes so far (`Shared::log`), for each hole what it became, or `None` for those that
@@ -769,7 +765,7 @@ fn in_order(g: &G, chunks: &[Chunk], mods: &[Mods], ids: &[u32], serial: bool) -
 /// Goes through definitions and calls of macros in the order of the source, which gives the textual scope of each call,
 /// and fills the holes: those that may define macros at once, the others in parallel afterwards. That is a guess. If
 /// one of the others does define a macro, all are done one after the other.
-pub fn scopes(g: &G, chunks: &[Chunk], mods: &[Mods], threads: usize) -> Vec<Vec<Piece>> {
+pub fn scopes(g: &G, chunks: &[Chunk], mods: &[Mods]) -> Vec<Vec<Piece>> {
     let mut ids: Vec<u32> = vec![];
     for m in chunks.iter().flat_map(|c| &c.marks) {
         if let Mark::Macro(m, _) = m {
@@ -783,7 +779,7 @@ pub fn scopes(g: &G, chunks: &[Chunk], mods: &[Mods], threads: usize) -> Vec<Vec
     }
     for serial in [false, true] {
         let Ordered { mut log, found, holes, exports } = in_order(g, chunks, mods, &ids, serial);
-        let rest = expand(g, &holes, threads);
+        let rest = expand(g, &holes);
         // An error before it counts first.
         let first = rest.iter().find(|r| r.as_ref().map_or(true, |r| r.leaks));
         if !serial && matches!(first, Some(Ok(_))) {

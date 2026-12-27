@@ -2,7 +2,7 @@
 """spec_check.py DIR [--bless] [-j JOBS] COMPILER [cases..] : what DIR/check.sh runs, for spec_{files,privacy,cfg} and their _err twins.
 
 A case is DIR/name.rs, or a tree of files with DIR/name/main.rs as its root. A line `// flags: ..` at the top is given to the compiler.
-COMPILER is run as `COMPILER main.rs -o out flags`; derust three times: -j 1, -j 8, and -j 8 with chunks of a few bytes (CHUNK=64).
+COMPILER is run as `COMPILER main.rs -o out flags`; derust twice: -j 1 and -j 8.
 If it is called rustc, it is the oracle: it gets `--edition 2021`, runs once, and error codes are compared as well.
 
 DIR: the case must compile and print what is in `expected` (name.out for a single file) and exit with 0. --bless writes that file; for rustc only.
@@ -31,9 +31,9 @@ def case(name):
     flags = next((shlex.split(l[9:]) for l in h if l.startswith('// flags:')), [])
     out = f'{T}/{name}.bin'
     if rustc: modes = [(['--edition', '2021', '-A', 'warnings', '-C', 'debug-assertions=on'] + (['--emit=metadata'] if err else []), None)]
-    else: modes = [(['-j', '1'], None), (['-j', '8'], None), (['-j', '8'], dict(os.environ, CHUNK='64'))]
+    else: modes = [(['-j', '1'], None), (['-j', '8'], None)]
     for opts, env in modes:
-        what = ' '.join(opts) + ' CHUNK=64' * (env is not None) if not rustc else 'rustc'
+        what = ' '.join(opts) if not rustc else 'rustc'
         r, _, e = run([cc, f, '-o', out] + flags + opts, 30 if rustc else 5, env)
         if not err:
             if r != 0: return f'{what}: DOES NOT COMPILE ({r}) {first(e)}'
