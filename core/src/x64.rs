@@ -380,28 +380,6 @@ impl Cg<X64> {
                 self.vv(f, 0x510f, d, n);
                 return self.ffin(b, i, d);
             }
-            let rounding = match ins.b {
-                un::FLOOR => 9,
-                un::CEIL => 10,
-                un::TRUNC => 11,
-                un::RINT => 8,
-                _ => 0,
-            };
-            if rounding != 0 {
-                // roundsd, roundss: only `Inl::rounds` asks for it.
-                let d = self.fdst(b, i);
-                let (r, m) = (d & 31, n & 31);
-                self.e(0x66, 1);
-                if r | m > 7 {
-                    self.e((0x40 | (r >> 3) << 2 | m >> 3) as u64, 1);
-                }
-                self.e(
-                    0x3a0f | if k & 3 == 3 { 0x0b } else { 0x0a } << 16 | ((0xc0 | (r & 7) << 3 | m & 7) as u64) << 24,
-                    4,
-                );
-                self.e(rounding, 1);
-                return self.ffin(b, i, d);
-            }
             debug_assert_eq!(ins.b, un::ABS);
             self.movi(XB, i64::MAX >> if k == KF32 { 32 } else { 0 });
             let d = self.fdst(b, i);
@@ -1978,6 +1956,32 @@ impl Emit for Cg<X64> {
                 self.ext(A, A, k);
             }
         }
+    }
+    fn short_routine(&mut self, b: &Ir, i: usize, routine: u32) -> bool {
+        // Bit 3: what is not exact is no fault.
+        let how = match routine {
+            crate::routines::FLOOR => 9,
+            crate::routines::CEIL => 10,
+            crate::routines::TRUNC => 11,
+            crate::routines::RINT => 8,
+            _ => return false,
+        };
+        if !self.can(isa::SSE41) {
+            return false;
+        }
+        let n = self.freg(b, b.extra[b.insts[i].b as usize + 2], XA) & 31;
+        // roundsd xmm0, n
+        self.e(0x66, 1);
+        if n > 7 {
+            self.e(0x41, 1);
+        }
+        self.e(0x0b_3a0f | ((0xc0 | n & 7) as u64) << 24 | how << 32, 5);
+        self.mov(A, XA);
+        self.free |= Self::ARGS;
+        if b.insts[i].uses != 0 {
+            self.result(b, i);
+        }
+        true
     }
     fn call_reg(&mut self, r: u32) {
         self.rr(0, 0xff, 2, r);

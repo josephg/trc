@@ -1182,6 +1182,7 @@ fn print(
                 .and_then(|p| p.parent().map(|p| p.to_string_lossy().into_owned()))
                 .unwrap_or_default()
         ),
+        "target-cpus" => print!("{}", crate::features::processors(target.arch)),
         "target-list" => {
             for t in target::TARGETS {
                 println!("{}", t.name);

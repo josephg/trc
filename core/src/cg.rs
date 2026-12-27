@@ -142,6 +142,8 @@ pub trait Gen: Send + Sync + Sized {
     fn absorb(&mut self, o: Self) -> [u32; 4];
     /// Instantiation depth of what is compiled next.
     fn depth(&mut self, d: u32);
+    /// Is what is compiled next for any processor, and not only for that of the program (`G::isa`)?
+    fn for_any(&mut self, _: bool) {}
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32);
     fn glue(&mut self, g: &G, t: Ty);
     /// See `FMOVED`.
@@ -352,6 +354,10 @@ pub trait Emit: Sized {
     fn place(&mut self, b: &Ir, at: u32, n: usize, ptr: Ref, sret: Ref);
     fn call_to(&mut self, g: &G, target: CodeRef);
     fn call_reg(&mut self, r: u32);
+    /// Makes the call `i` of a routine of the runtime (`routines::FLOOR` and so on) as an instruction, if there is one.
+    fn short_routine(&mut self, _: &Ir, _i: usize, _routine: u32) -> bool {
+        false
+    }
     fn result(&mut self, b: &Ir, i: usize);
     /// Emits only the code in the call of `asm_` whose operands are at `x` of `b.extra`. Returns where that begins.
     fn blob(&mut self, _: &G, _: &Ir, _: usize) -> usize {
@@ -490,6 +496,8 @@ pub struct Cg<I> {
 
     /// See `features::isa`.
     pub isa_bits: u32,
+    /// See `Gen::for_any`.
+    any: bool,
     /// See `pre::quiet`.
     quiet: bool,
     pub insts: crate::neon::Rows,
@@ -569,6 +577,7 @@ where
             fl: vec![],
             icache: vec![(0, 0, CodeRef::NONE); 1024],
             isa_bits: 0,
+            any: false,
             quiet: false,
             busy: 0,
             depth: 0,
@@ -635,6 +644,9 @@ where
     }
     fn stats(&self) -> &Stats {
         &self.stats
+    }
+    fn for_any(&mut self, any: bool) {
+        self.any = any;
     }
     fn depth(&mut self, d: u32) {
         self.depth = d;
@@ -1502,7 +1514,7 @@ where
         mem
     }
     pub fn go(&mut self, g: &G, b: &Ir, is_main: bool) {
-        self.isa_bits = g.isa;
+        self.isa_bits = if self.any { 0 } else { g.isa };
         self.uses.clear();
         self.uses.extend(b.insts.iter().map(|i| i.uses));
         let mem = self.homes(g, b);
@@ -2285,6 +2297,12 @@ where
     pub fn call(&mut self, g: &G, b: &Ir, i: usize) {
         let ins = b.insts[i];
         let x = ins.b as usize;
+        if ins.a & GENF != 0 {
+            let f = b.gcalls[(ins.a & !GENF) as usize].0;
+            if (FRT..NBF).contains(&f) && self.short_routine(b, i, f - FRT) {
+                return;
+            }
+        }
         let mut n = (b.extra[x] & NARGS) as usize;
         let mut sret = b.extra[x + 1];
         let typed = ins.op == op::CALLG;
