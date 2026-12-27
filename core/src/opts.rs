@@ -696,6 +696,11 @@ pub fn parse(args: &[String]) -> Opts {
             .find_map(|x| x.split_once('=').filter(|x| x.0 == n).map(|x| x.1.to_string()))
             .unwrap_or_default()
     };
+    // For tests of all else, while the borrow checker is written anew: DERUST_BORROWCK says it where the call does not.
+    let borrowck = Some(codegen("borrowck"))
+        .filter(|x| !x.is_empty())
+        .or_else(|| std::env::var("DERUST_BORROWCK").ok())
+        .unwrap_or_default();
     let wish: Vec<&str> = all("-C").iter().filter_map(|x| x.strip_prefix("target-feature=")).collect();
     let features =
         crate::features::chosen(target.arch, target.base, &codegen("target-cpu"), &wish).unwrap_or_else(|e| bad(e));
@@ -919,12 +924,12 @@ pub fn parse(args: &[String]) -> Opts {
     let mut o = Opts {
         given: Default::default(),
         features,
-        nll: codegen("borrowck") == "nll",
-        full: codegen("borrowck") == "full",
+        nll: borrowck == "nll",
+        full: borrowck == "full",
         bck: if has("--library") {
             0
         } else {
-            match codegen("borrowck").as_str() {
+            match borrowck.as_str() {
                 "" | "yes" | "on" | "nll" | "full" => crate::fx::borrowck::CHECK,
                 "no" | "off" => 0,
                 "show" => crate::fx::borrowck::SHOW,

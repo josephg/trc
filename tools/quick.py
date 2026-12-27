@@ -69,7 +69,7 @@ def send_and_run(commit, only, jobs):
     subprocess.run(["ssh", HOST, f"mkdir -p {place} && tar x -m -C {place}"], stdin=archive.stdout, check=True)
     # COMMIT may be older than these.
     subprocess.run(["scp", "-q", __file__, check.__file__, rustversion.__file__, f"{HOST}:{place}/tools/"], check=True)
-    call = ["env", f"CORES={cores_for(only)}", *(["FIRST=1"] if os.environ.get("FIRST") else []), f"{ROOT_THERE}/busy", "timeout", str(max(900, 7200 // jobs)), "python3", "tools/quick.py", "--there", commit, "--only", only, "-j", str(jobs)]
+    call = ["env", f"CORES={cores_for(only)}", *(f"{x}={os.environ[x]}" for x in ("FIRST", "DERUST_BORROWCK") if os.environ.get(x)), f"{ROOT_THERE}/busy", "timeout", str(max(900, 7200 // jobs)), "python3", "tools/quick.py", "--there", commit, "--only", only, "-j", str(jobs)]
     call += ["--changed", *changed]
     print(f"{commit} on {HOST}, {len(changed)} changed tests", flush=True)
     return subprocess.run(["ssh", HOST, f"cd {place} && {shlex.join(call)}"]).returncode
