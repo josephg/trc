@@ -600,7 +600,7 @@ impl G {
         let x = self.traits[tr];
         let items = self.shape(d).1;
         x.t0.run(x.nt).filter(move |i| items.contains(i)).flat_map(move |i| {
-            let y = self.atys[i];
+            let y = self.atys[i].clone();
             let l: &'static [Bound] = unsafe { std::mem::transmute(self.bounds.slice(y.b0 as usize, y.nb as usize)) };
             l
         })

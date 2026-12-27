@@ -267,7 +267,7 @@ impl<'a> Writer<'a> {
             return self.of(f.into(), t::UNIT);
         }
         let i = t.as_instance().unwrap() as usize;
-        let x = self.g.insts[i];
+        let x = self.g.inst(i);
         if self.g.lines && i < self.g.base.insts as usize {
             if let Some(n) = self.g.ready_name(x.f, x.args) {
                 return self.out.extend(n);

@@ -1304,7 +1304,7 @@ pub fn sections(g: &G) -> Vec<Section> {
 pub fn show_all<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<FnPlace, FnId>, own: usize) {
     let mut names = vec![String::from("the program"); o.batches.len()];
     for (i, k) in o.batch_of.iter().enumerate().filter(|x| *x.1 != u32::MAX) {
-        let x = &g.insts[i];
+        let x = g.inst(i);
         names[*k as usize] = match x.f.get() {
             Callable::Closure(c) => {
                 let t = g.clos[c].tok;
@@ -1385,7 +1385,7 @@ fn show_addresses(g: &G, batches: &[Batch], bases: &[usize], batch_of: &[u32], f
     let show = |at: usize, name: String| eprintln!("MAP {at:x} {name}");
     for (i, b) in batch_of.iter().enumerate() {
         if *b != u32::MAX {
-            let x = g.insts[i];
+            let x = g.inst(i);
             show(bases[*b as usize], name(x.f, x.args));
         }
     }

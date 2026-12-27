@@ -347,7 +347,7 @@ fn adopt(g: &G, i0: u32, t0: u32) {
         g.names.get_mut().reserve(t.nf as usize + t.nt as usize);
         // `Output` has a fixed number too.
         if to == FNONCE {
-            let a = g.atys[t.t0];
+            let a = g.atys[t.t0].clone();
             g.atys.set(OUTPUT, a);
             g.traits.at(to).t0 = OUTPUT;
         }
@@ -529,7 +529,7 @@ impl Placed<'_> {
                         ExternalBits::NONE
                     },
                     ty: Ty::NONE,
-                    state: ValueIs::Unknown,
+                    state: Told::new(ValueIs::Unknown),
                     kind: match x.kind & 3 {
                         0 => ConstKind::Const,
                         1 => ConstKind::Static,
@@ -598,7 +598,8 @@ impl Placed<'_> {
             );
         }
         for (i, x) in p.atys.iter().enumerate() {
-            g.atys.set(ATyId::at(b.atys + i as u32), AType { of: b.giver(x.of), ..*x });
+            g.atys
+                .set(ATyId::at(b.atys + i as u32), AType { of: b.giver(x.of), ..x.clone() });
         }
         for (i, x) in p.titems.iter().enumerate() {
             let (def, tr) =

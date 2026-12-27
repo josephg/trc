@@ -203,7 +203,7 @@ impl G {
         }
     }
     /// The numbers of all rows of `v` that there are for this crate.
-    pub fn all<T: Copy, K: Key + 'static>(&self, v: &VArr<T, K>) -> impl Iterator<Item = K> + Clone + '_ {
+    pub fn all<T, K: Key + 'static>(&self, v: &VArr<T, K>) -> impl Iterator<Item = K> + Clone + '_ {
         let parts: Vec<(usize, usize)> = if self.win.no == 0 || v.table == 0 {
             vec![(0, v.len())]
         } else {
@@ -417,12 +417,12 @@ pub enum Stage {
     Made(std::ops::Range<usize>),
 }
 /// The stage of each instance. Many threads ask and tell: each is one word, so that nobody sees half of what is told.
-pub struct Stages(VArr<u64>);
+pub struct Stages(VArr<AtomicU64>);
 impl Stages {
     const MAKING: u64 = 1;
     const MADE: u64 = 2;
     /// `rows`: all 0.
-    pub fn over(rows: VArr<u64>) -> Stages {
+    pub fn over(rows: VArr<AtomicU64>) -> Stages {
         Stages(rows)
     }
     /// The same stages, for another program.
@@ -434,9 +434,7 @@ impl Stages {
         Stages(VArr::new(self.0.cap()))
     }
     fn at(&self, i: u32) -> &AtomicU64 {
-        assert!((i as usize) < self.0.cap(), "an instance without a stage");
-        // SAFETY: there is room for it, which was 0 before, and nobody but the fns here reads or writes it.
-        unsafe { AtomicU64::from_ptr(self.0.spot(i as usize)) }
+        self.0.row(i as usize)
     }
     fn read(word: u64) -> Stage {
         match word {

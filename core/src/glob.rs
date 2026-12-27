@@ -46,6 +46,7 @@
 //! needsdrop.rs, calls.rs (how values are passed), insts.rs (instances and code), assoc.rs (associated types),
 //! traits.rs (which impl it is), lookup.rs (names and what is visible), heads.rs (generics in the text), ids.rs (the
 //! hash tables), builtin.rs (what the compiler knows by number), fail.rs (errors).
+pub use crate::told::{Told, ToldRef};
 pub use crate::{
     builtin::*, calls::*, fail::*, ids::*, insts::CodeRef, keys::*, layouts::*, lookup::*, traits::*, types::*,
 };
@@ -257,7 +258,7 @@ crate::zeroed_by! {
     DiscIs = DiscIs::Unknown;
 }
 /// How far the value of a `Konst` is, or with parameters its IR. Others may be waiting for it: in ceval.rs it is
-/// written and read as an atomic number, see `ceval::state`.
+/// told to other threads: what the rest of the row says is there with `Known`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub enum ValueIs {
@@ -621,7 +622,7 @@ impl Trait {
 /// Associated type of a trait, with the bounds on it. Also an opaque type, the `impl Trait` in the result of a fn: `of`
 /// says of which, `tok` where it is and `name` the one before it in the same result, + 1. Its arguments are the tuple
 /// of all parameters of the fn.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct AType {
     pub name: u32, // or, of an opaque type, a link: `before`
     pub of: GiverBits,
@@ -630,13 +631,13 @@ pub struct AType {
     pub nb: u32,
     /// Of an opaque type the one that the body returns, once that is checked; while bodies are read see `G::hid_of`. Of
     /// an item of a trait its default, see `Fx::default_type`.
-    pub hid: Maybe<Ty>,
+    pub hid: Told<Option<Ty>>,
     /// Of the item that an `impl Trait` in the result of a trait's fn stands for: the opaque type that the body of that
     /// fn defines, see `G::defined`.
     pub defines: Maybe<ATyId>,
     /// Of an `impl Trait + ?Sized`: what values of it end in, as `G::size_end` says it. Unlike `hid` it is kept
     /// for other crates, so that nobody has to read the body to know what a pointer to it has.
-    pub end: Maybe<Ty>,
+    pub end: Told<Option<Ty>>,
 
     /// `<` of its own parameters, or 0, how many of these are types or constants, and the bounds on them, see gat.rs
     pub gt: u32,
@@ -721,7 +722,7 @@ pub struct Sel {
 }
 /// A closure expression. Types are in terms of the parameters of the fn it is in. `caps`: `ncaps` types in `tylist`.
 /// `params` is a tuple. Complete once that fn has been checked.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Clo {
     /// In the source: the memory of what macros make is used again for the next body.
     pub tok: u32,
@@ -734,7 +735,7 @@ pub struct Clo {
     pub kind: CloKind,
     pub params: Ty,
     pub ret: Ty,
-    pub kept: Option<&'static crate::ir::Kept>,
+    pub kept: ToldRef<crate::ir::Kept>,
     pub konst: bool,      // `const || ..`
     pub up: Maybe<CloId>, // the closure around it
     pub asy: bool,        // the future of an `async` closure
@@ -812,14 +813,21 @@ pub struct Instance {
     pub args: Ty,
     pub depth: u32,
 }
-#[derive(Clone, Copy)]
+/// An `Instance` in `G::insts`. Whoever has its number may be looking while another thread still fills it: `depth` is
+/// told last, + 1, see `G::inst_at`. In images it is what is noted of it, see pre.rs.
+pub struct InstRow {
+    pub f: Told<CallableBits>,
+    pub args: Told<Ty>,
+    pub depth: Told<u32>,
+}
+#[derive(Clone)]
 pub struct Konst {
     pub name: u32,
     pub module: u32,
     pub self_ty: Ty,
     pub tok: u32, // at `:`
     pub ty: Ty,
-    pub state: ValueIs,
+    pub state: Told<ValueIs>,
     pub kind: ConstKind,
     pub unsaf: bool,
     pub val: i64,
@@ -840,7 +848,7 @@ pub struct Konst {
     pub tls: bool,
 }
 /// Value of a const with parameters for the arguments `args` (a tuple); `obj` 0 = none yet.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct KInst {
     pub c: ConstId,
     pub args: Ty,
@@ -848,7 +856,7 @@ pub struct KInst {
     pub over: bool, // promoted, but an operator overflows: its place panics
     pub holds: u8,
     pub val: i64,
-    pub obj: u32,
+    pub obj: Told<u32>,
 }
 #[derive(Clone, Copy)]
 pub struct Alias {
@@ -931,6 +939,7 @@ impl Obj {
     }
 }
 /// Static data object (string, static, promoted constant).
+#[derive(Clone)]
 pub struct Obj {
     pub bytes: Vec<u8>,
     pub unset: Vec<(u32, u32)>,       // from, to: which of them are not set, in order
@@ -1097,14 +1106,14 @@ pub struct G {
     pub body_order: crate::bodies::Order,
     /// Per symbol: 1 = names a const/unit struct/unit variant (or any import) somewhere, so patterns must look it up; 2
     /// = an inherent impl of core on a type that is not a struct or enum has it.
-    pub patsym: VArr<u8>,
+    pub patsym: VArr<Told<u8>>,
 
     // ---- Types, and what is known of each: these are indexed by its base, as `tys`.
     pub tys: Hot<Tk, Ty>,
     pub tylist: Hot<Ty>,
     pub tymap: crate::shared::One<Ids<16>>,
     /// Per type: what is in it.
-    pub natures: VArr<Nature, Ty>,
+    pub natures: VArr<Told<Nature>, Ty>,
     pub lay: VArr<u64, Ty>, // `Layout::pack`; computed on demand by any worker: only `publish` and `read`
     /// Per type, by what it is: of an `App`, a tuple or a closure with a layout where the offsets of its fields begin
     /// in `offs`, see `G::first_offset`; of a `Proj` what it was found to be, see `G::projected`.
@@ -1132,7 +1141,7 @@ pub struct G {
     pub dynuse: Mutex<(bool, Vec<(u32, u32)>, std::collections::HashSet<u32>)>,
 
     // ---- Instances, the bodies of fns, and memoised answers.
-    pub insts: VArr<Instance>,
+    pub insts: VArr<InstRow>,
     pub instmap: crate::shared::One<Ids<16>>,
     /// The code of each instance, by its number.
     pub pbatch: Phase<VArr<crate::link::Batch>>,
@@ -1167,7 +1176,7 @@ pub struct G {
     pub cnums: crate::shared::One<Mutex<std::collections::HashMap<(ConstId, Vec<i64>), u32>>>,
     /// Statics that have an object but no value yet, see `ceval::settle`.
     pub declared: Mutex<Vec<ConstId>>,
-    pub objs: VArr<*const Obj>,
+    pub objs: VArr<ToldRef<Obj>>,
     pub objlock: crate::shared::One<Mutex<()>>,
     pub strs: crate::shared::One<Mutex<HashMap<(u32, bool), u32, Bh>>>,
     pub vtabs: crate::shared::One<Mutex<HashMap<(Ty, Option<Asks>, Ty), u32>>>,
@@ -1448,7 +1457,7 @@ crate::zeroed! {
     Cand { def next }
     Bound { tr args }
     Sel { tr args im iargs }
-    Instance { f args depth }
+    InstRow { f args depth }
     Import { module up sym tok name vis flags }
     Step { up sym tok }
 }

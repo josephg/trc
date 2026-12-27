@@ -292,6 +292,32 @@ pub fn hand_back(p: *mut u8, bytes: usize) {
         LENT.lock().unwrap().entry(n).or_default().push(p as usize);
     }
 }
+/// Rows, all 0 at first, whose memory is lent and goes back when this is dropped.
+pub struct Lent<T: Zeroed> {
+    rows: *mut T,
+    n: usize,
+}
+// SAFETY: it is as a `Box<[T]>`.
+unsafe impl<T: Zeroed + Sync> Sync for Lent<T> {}
+impl<T: Zeroed> Lent<T> {
+    pub fn new(n: usize) -> Self {
+        const { assert!(!std::mem::needs_drop::<T>() && std::mem::align_of::<T>() <= PAGE) };
+        Lent { rows: lend(n * std::mem::size_of::<T>()) as *mut T, n }
+    }
+}
+impl<T: Zeroed> Deref for Lent<T> {
+    type Target = [T];
+    #[inline(always)]
+    fn deref(&self) -> &[T] {
+        // SAFETY: `lend` gave so much, all 0, which is a value of `T`, and nobody else has it until `drop`.
+        unsafe { std::slice::from_raw_parts(self.rows, self.n) }
+    }
+}
+impl<T: Zeroed> Drop for Lent<T> {
+    fn drop(&mut self) {
+        hand_back(self.rows as *mut u8, self.n * std::mem::size_of::<T>());
+    }
+}
 /// Gives back the memory of a reservation, but not its addresses. What is read there next is 0, if this worked.
 fn empty(p: *mut u8, n: usize) -> bool {
     #[cfg(target_os = "linux")]
@@ -646,8 +672,9 @@ fn full() -> ! {
 fn behind(i: usize, cap: usize) -> ! {
     panic!("row {i} is behind a table with room for {cap}")
 }
-impl<T: Copy + Zeroed, K> VArr<T, K> {
+impl<T: Zeroed, K> VArr<T, K> {
     fn at_front(p: *mut u8, cap: usize) -> Self {
+        const { assert!(!std::mem::needs_drop::<T>(), "nobody drops the rows of a table") };
         const { assert!(std::mem::align_of::<T>() <= FRONT) };
         VArr {
             ptr: unsafe { p.add(FRONT) } as *mut T,
@@ -665,7 +692,20 @@ impl<T: Copy + Zeroed, K> VArr<T, K> {
         Self::at_front(reserve(cap * std::mem::size_of::<T>() + FRONT), cap)
     }
 }
-impl<T: Copy, K: Key> VArr<T, K> {
+impl<T: Zeroed, K: Key> VArr<T, K> {
+    /// Row `i`, whether it is written yet or not, for a table of which another one says how long it is.
+    #[inline]
+    #[track_caller]
+    pub fn row(&self, i: K) -> &T {
+        let i = i.row();
+        if i >= self.cap {
+            behind(i, self.cap);
+        }
+        // SAFETY: there is room for it, and what is not written is all 0, a value of `T`.
+        unsafe { &*self.ptr.add(i) }
+    }
+}
+impl<T, K: Key> VArr<T, K> {
     #[inline]
     pub fn len(&self) -> usize {
         self.count().load(Acquire)
@@ -684,8 +724,22 @@ impl<T: Copy, K: Key> VArr<T, K> {
         }
         K::new(n)
     }
+    /// Appends a row. Several threads may do so, or `extend`, as long as nobody uses `push`.
+    #[inline]
+    pub fn add(&self, v: T) -> K::New {
+        let n = self.count().fetch_add(1, AcqRel);
+        if n >= self.cap {
+            full();
+        }
+        // SAFETY: there is room, and no other thread has this number.
+        unsafe { self.ptr.add(n).write(v) };
+        K::new(n)
+    }
     /// Appends a run of elements. Safe to call from several threads as long as nobody uses `push`.
-    pub fn extend(&self, v: &[T]) -> K::New {
+    pub fn extend(&self, v: &[T]) -> K::New
+    where
+        T: Copy,
+    {
         let n = self.count().fetch_add(v.len(), AcqRel);
         if n + v.len() > self.cap {
             full();
@@ -693,7 +747,15 @@ impl<T: Copy, K: Key> VArr<T, K> {
         unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), self.ptr.add(n), v.len()) };
         K::new(n)
     }
-    /// Claims `n` consecutive elements, to be written by the caller. Thread-safe like `extend`.
+    /// Claims `n` consecutive rows, which are all 0, to be filled by the caller. Thread-safe like `extend`.
+    pub fn claim(&self, n: usize) -> K::New {
+        let i = self.count().fetch_add(n, AcqRel);
+        if i + n > self.cap {
+            full();
+        }
+        K::new(i)
+    }
+    /// The same for those who write them there.
     pub fn alloc(&self, n: usize) -> *mut T {
         let i = self.count().fetch_add(n, AcqRel);
         if i + n > self.cap {
@@ -734,7 +796,10 @@ impl<T: Copy, K: Key> VArr<T, K> {
     /// `set` for values that other threads look for without a lock: they see (with `read`) the whole value, and all
     /// that was written before it.
     #[inline]
-    pub fn publish(&self, i: K, v: T) {
+    pub fn publish(&self, i: K, v: T)
+    where
+        T: Copy,
+    {
         let i = i.row();
         debug_assert!(i < self.cap);
         const { assert!(std::mem::align_of::<T>() == std::mem::size_of::<T>()) };

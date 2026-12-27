@@ -536,7 +536,7 @@ fn read(job: &Job, at: image::Free) -> Result<(&'static [u8], usize, image::Free
 }
 
 /// A table with room for `cap` rows. In a project only the first crate has it: `project::tables` gives others that one.
-fn fresh<T: Copy + crate::zeroed::Zeroed, K>(job: &Job, cap: usize) -> VArr<T, K> {
+fn fresh<T: crate::zeroed::Zeroed, K>(job: &Job, cap: usize) -> VArr<T, K> {
     VArr::new(if job.prev.is_some() { 1 } else { cap })
 }
 
@@ -854,7 +854,7 @@ fn enter(g: &'static G, job: &Job, plan: &Plan, at: image::Free) {
     }
     *g.base.get_mut() = first_own(g, job, at);
     if g.objs.len() == 0 {
-        g.objs.push(Box::into_raw(Box::new(Obj {
+        g.objs.push(ToldRef::new(Some(Box::leak(Box::new(Obj {
             unset: vec![],
             bytes: vec![],
             relocs: vec![],
@@ -863,7 +863,7 @@ fn enter(g: &'static G, job: &Job, plan: &Plan, at: image::Free) {
             own: None,
             var: false,
             val: false,
-        })));
+        })))));
     }
 
     g.old.get_mut().making = plan.making;
@@ -1462,7 +1462,7 @@ fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VAr
                     r.at - s,
                     if let cg::RelocTarget::Code(code) = r.refers_to() {
                         let place = if let Some(i) = code.as_instance() {
-                            let name = routines::NAMES[routine_of(g.insts[i as usize].f).unwrap() as usize];
+                            let name = routines::NAMES[routine_of(g.inst(i as usize).f).unwrap() as usize];
                             l.iter().position(|x| g.name(g.fns[*x].name)[3..] == *name)
                         } else {
                             l.iter().position(|x| Some(*x) == code.as_fn())
@@ -1499,7 +1499,7 @@ fn builtin(g: &G) {
     g.names.get_mut().reserve(16);
     for _ in 0..t::NPRIM {
         g.tys.push(Tk::Prim);
-        g.natures.push(Nature::NONE);
+        g.natures.push(Told::new(Nature::NONE));
     }
     for (sz, kd) in [
         (0, 0),
@@ -1529,7 +1529,7 @@ fn builtin(g: &G) {
     }
     for i in 0..t::NPARAM {
         g.tys.push(Tk::Param(i));
-        g.natures.push(Nature::PARAM);
+        g.natures.push(Told::new(Nature::PARAM));
         g.lay.push(Layout { size: u32::MAX, lg: 0, kind: 0 }.pack());
     }
     g.modules.push(Module::default());
@@ -1579,9 +1579,9 @@ fn builtin(g: &G) {
             tok: 0,
             b0: 0,
             nb: 0,
-            hid: Maybe::NONE,
+            hid: Told::new(None),
             defines: Maybe::NONE,
-            end: Maybe::NONE,
+            end: Told::new(None),
             gt: 0,
             np: 0,
             w0: 0,
