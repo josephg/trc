@@ -1,0 +1,37 @@
+# The lifetime that a result leaves out: that of `self`, else the only one in the parameters, which may be `'static`.
+#head
+#![allow(warnings)]
+struct S(u8); struct A<'a>(&'a u8); struct D<'a>(&'a u8); trait Dt {} impl Dt for D<'_> {}
+fn main() {}
+#end
+lifetime-may-not-live-long-enough: impl S { fn b(self: &'static Self, x: &u8) -> &u8 { x } }
+ok: impl S { fn b(self: &'static Self, x: &u8) -> &u8 { &self.0 } }
+ok: impl S { fn b(self: &'static Self) -> &'static u8 { Self::c(self) } fn c(self: &'static Self) -> &u8 { &self.0 } }
+lifetime-may-not-live-long-enough: impl S { fn b(&'static self, x: &u8) -> &u8 { x } }
+ok: impl S { fn b(&'static self, x: &u8) -> &'static u8 { self.c(x) } fn c(&'static self, x: &u8) -> &u8 { &self.0 } }
+ok: fn b(x: &'static u8) -> &u8 { x }
+E0515: fn b(x: &'static u8, y: u8) -> &u8 { let z=y; &z }
+ok: fn b(x: &'static u8) -> &'static u8 { c(x) } fn c(x: &'static u8) -> &u8 { x }
+E0621: impl<'a> A<'a> { fn b(self: &'a Self, x: &u8) -> &u8 { x } }
+ok: impl<'a> A<'a> { fn b(self: &'a Self, x: &u8) -> &'a u8 { self.c(x) } fn c(self: &'a Self, x: &u8) -> &u8 { self.0 } }
+ok: impl<'a> A<'a> { fn b(&'a self, x: &u8) -> &'a u8 { self.c(x) } fn c(&'a self, x: &u8) -> &u8 { self.0 } }
+lifetime-may-not-live-long-enough: impl S { async fn b(self: &'static Self, x: &u8) -> &u8 { x } }
+ok: impl S { async fn b(self: &'static Self, x: &u8) -> &u8 { &self.0 } }
+ok: impl S { fn b(self: &'static Self, x: &u8) -> impl Dt + '_ { D(&self.0) } }
+ok: impl S { fn b(self: &'static Self, x: &u8) -> impl Iterator<Item = &u8> { std::iter::once(&self.0) } }
+lifetime-may-not-live-long-enough: impl S { fn b(self: &'static Self, x: &u8) -> impl Iterator<Item = &u8> { std::iter::once(x) } }
+ok: fn b(x: &'static u8) -> impl Iterator<Item = &u8> { std::iter::once(x) }
+ok: fn g(x: &'static S) -> &'static u8 { x.it(&1).next().unwrap() } impl S { fn it(self: &'static Self, x: &u8) -> impl Iterator<Item = &u8> { std::iter::once(&self.0) } }
+E0106: fn b<'a>(x: &'a u8, y: &'a u8) -> &u8 { x }
+ok: fn b(x: fn(&'static u8) -> &u8) -> fn(&'static u8) -> &'static u8 { x }
+ok: fn b<'a>(x: fn(&'a u8) -> &u8) -> fn(&'a u8) -> &'a u8 { x }
+lifetime-may-not-live-long-enough: fn b<'a>(x: fn(&'a u8) -> &u8) -> fn(&'a u8) -> &'static u8 { x }
+ok: fn b<'a>(x: &dyn Fn(&'a u8) -> &u8, y: &'a u8) -> &'a u8 { x(y) }
+lifetime-may-not-live-long-enough: fn b<'a>(x: &dyn Fn(&'a u8) -> &u8, y: &'a u8) -> &'static u8 { x(y) }
+# What is glued to the `>` of a list, constants in it, and lifetimes with types.
+ok: trait T { type I<'a> where Self: 'a; fn m(&self) -> Self::I<'_>; } impl T for u8 { type I<'a>=&'a u8; fn m(&self) -> &u8 { self } } fn f(x: &u8) -> &u8 { x.m() }
+lifetime-may-not-live-long-enough: trait T { type I<'a> where Self: 'a; fn m(&self) -> Self::I<'_>; } impl T for u8 { type I<'a>=&'a u8; fn m(&self) -> &u8 { self } } fn f(x: &u8) -> &'static u8 { x.m() }
+ok: trait T { type I<'a, U> where U: 'a; fn m<'a>(&self, x: &'a u8) -> Self::I<'a, u8>; } impl T for u8 { type I<'a, U> = (&'a u8, U) where U: 'a; fn m<'a>(&self, x: &'a u8) -> Self::I<'a, u8> { (x, 1) } } fn f<'a>(x: &'a u8) -> &'a u8 { 1u8.m(x).0 }
+lifetime-may-not-live-long-enough: trait T { type I<'a, U> where U: 'a; fn m<'a>(&self, x: &'a u8) -> Self::I<'a, u8>; } impl T for u8 { type I<'a, U> = (&'a u8, U) where U: 'a; fn m<'a>(&self, x: &'a u8) -> Self::I<'a, u8> { (x, 1) } } fn f<'a>(x: &'a u8) -> &'static u8 { 1u8.m(x).0 }
+ok: trait T { type I<const N: usize>; fn m<const N: usize>(&self) -> Self::I<N>; } impl<'a> T for A<'a> { type I<const N: usize> = [&'a u8; N]; fn m<const N: usize>(&self) -> [&'a u8; N] { [self.0; N] } } fn f<'a>(x: A<'a>) -> &'a u8 { x.m::<1>()[0] }
+lifetime-may-not-live-long-enough: trait T { type I<const N: usize>; fn m<const N: usize>(&self) -> Self::I<N>; } impl<'a> T for A<'a> { type I<const N: usize> = [&'a u8; N]; fn m<const N: usize>(&self) -> [&'a u8; N] { [self.0; N] } } fn f<'a>(x: A<'a>) -> &'static u8 { x.m::<1>()[0] }
