@@ -1,4 +1,4 @@
-//! Which types implement a trait of this program: what rustc shows below the error that one does not. The choice, the
+//! Which types implement a trait: what rustc shows below the error that one does not. The choice, the
 //! order and the words are those of rustc's `report_similar_impl_candidates` (MIT or Apache-2.0). Only for errors.
 use crate::attr;
 use crate::fail::{Labelled, Remark, Unmet};
@@ -6,12 +6,15 @@ use crate::glob::*;
 use crate::lex::Token;
 use crate::lex::{k, kw, s};
 use crate::marks::Extent;
-use crate::wording::{with_names, PARAM};
+use crate::wording::{replace_params, PARAM};
 
 /// Of so many impls each is shown where it is.
 const SHOWN: usize = 4;
 /// So many types are listed, and of more all but the last of these.
 const LISTED: usize = 9;
+
+/// So many tokens the head of an impl has at most before its trait.
+const MOST: u32 = 1000;
 
 /// How much the type of an impl is like the one that should implement the trait, but for references.
 #[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
@@ -38,7 +41,7 @@ struct Implementer {
 #[cold]
 pub fn remark(g: &G, unmet: &Unmet) -> Option<Remark> {
     let of = &g.traits[unmet.tr];
-    if unmet.tr < g.base.traits || of.tok == 0 || of.auto || of.spec & 3 == 3 {
+    if of.tok == 0 || of.auto || of.spec & 3 == 3 {
         return None;
     }
     if unmet.name.contains(PARAM) || unmet.args.iter().any(|arg| arg.contains(PARAM)) {
@@ -57,15 +60,23 @@ pub fn remark(g: &G, unmet: &Unmet) -> Option<Remark> {
         let place = Labelled { tok: attr::head_of(g, head), extent: Extent::Definition, label: String::new() };
         return Some(Remark { level: "help", text, places: vec![place], ..Remark::default() });
     }
-    if ids.iter().any(|i| *i < g.base.timpls as usize) {
-        return None;
-    }
     let wanted = Kind::of(g, unmet)?;
-    let mut all: Vec<Implementer> = ids.iter().filter_map(|i| implementer(g, &g.timpls[*i], &wanted)).collect();
+    let mut all: Vec<Implementer> = ids
+        .iter()
+        .filter_map(|i| guard(|| implementer(g, &g.timpls[*i], &wanted)).ok()?)
+        .collect();
     let nearest = all.iter().map(|x| x.likeness).min()?;
     all.retain(|x| x.likeness == nearest);
+    if nearest == Likeness::Other && is_well_known(g, of) {
+        return None;
+    }
     if nearest == Likeness::Other {
         all.iter_mut().for_each(|x| x.length = 0);
+    }
+    // What a macro of the library has made cannot be shown.
+    let is_made = |x: &Implementer| !g.own(x.head) && g.srcpos(x.head) != x.head;
+    if all.len() <= SHOWN && all.iter().any(is_made) {
+        return None;
     }
     all.sort_by_cached_key(|x| (x.length, format!("<{} as {}>", x.me, x.of)));
     let is_reference = unmet.name.starts_with('&');
@@ -114,12 +125,12 @@ fn of_several(g: &G, tr: TraitId, all: &[Implementer]) -> Remark {
     };
     if all.len() <= SHOWN {
         let place = |x: &Implementer| Labelled { tok: x.head, extent: Extent::Definition, label: told(x, "`") };
-        return Remark {
-            level: "help",
-            text,
-            places: all.iter().map(place).collect(),
-            ..Remark::default()
-        };
+        // rustc shows the files in the order in which it has read them: that of the trait comes first.
+        let file_of = |tok: u32| g.cut(tok).map(|cut| cut.file.s);
+        let of_trait = file_of(g.traits[tr].tok);
+        let mut places: Vec<Labelled> = all.iter().map(place).collect();
+        places.sort_by_key(|place| file_of(place.tok) != of_trait);
+        return Remark { level: "help", text, places, all_primary: true, ..Remark::default() };
     }
     text.push(':');
     let shown = if all.len() <= LISTED { all.len() } else { LISTED - 1 };
@@ -146,30 +157,61 @@ fn whole_trait(g: &G, tr: TraitId) -> String {
     format!("{}{}", g.name(of.name), crate::wording::listed(&names))
 }
 
+/// The names of the type and constant parameters of the `impl` at `head`.
+fn params_of_impl(g: &G, head: u32) -> Vec<String> {
+    if g.tok(head + 1) != k::LT {
+        return vec![];
+    }
+    let params = crate::spans::list(g, head + 2, g.skip_angles(head + 1) - 1);
+    let is_const = |q: u32| (g.tok(q) == kw(s::CONST)) as u32;
+    let names = params.into_iter().map(|q| q + is_const(q));
+    names
+        .filter(|q| g.tok(*q).kind() == k::IDENT)
+        .map(|q| g.tok_text(g.tok(q)).to_string())
+        .collect()
+}
+
+/// Does rustc know trait `of` of its library by a name of its own? Then it is one that everybody knows.
+fn is_well_known(g: &G, of: &Trait) -> bool {
+    let word = (1..of.tok).rev().find(|q| g.tok(*q) == kw(s::TRAIT));
+    let has = |name: &str| word.is_some_and(|word| attr::attr_of(g, word, name) != attr::head_of(g, word));
+    !g.own(of.tok) && (has("lang") || has("rustc_diagnostic_item"))
+}
+
 fn implementer(g: &G, im: &TImpl, wanted: &Kind) -> Option<Implementer> {
     let args = g.trargs(im.tr, &im.args).to_vec();
     let me = args[0];
     let kind = Kind { ty: me, of: Sort::of(g, me) };
-    if kind.of == Sort::Param {
+    if kind.of == Sort::Param || g.not_recommended(im) {
         return None;
     }
-    let mut head = im.tok;
-    while g.tok(head) != kw(s::IMPL) {
-        head -= 1;
+    let likeness = wanted.likeness(g, &kind);
+    // A type that this program cannot name is not mentioned, but where it is like the one that is asked for.
+    if likeness == Likeness::Other {
+        let behind = kind.behind_pointers(g).0;
+        if let Some(adt) = g.adt(behind).filter(|adt| !g.own(adt.tok)) {
+            crate::importable::visible_path(g, mkdef(d::TYPE, adt.ty), adt.name)?;
+        }
     }
+    // One that a `derive` has made has none.
+    let head = (im.tok.saturating_sub(MOST)..=im.tok)
+        .rev()
+        .find(|q| g.tok(*q) == kw(s::IMPL))?;
+    let params = params_of_impl(g, head);
+    let named = |ty: Ty| {
+        let name = crate::typenames::telling(|| g.tyname(ty));
+        replace_params(&name, |i| params.get(i).cloned().unwrap_or_else(|| "impl Trait".into()))
+    };
     let ty = crate::spans::self_type(g, im.tok);
     let behind = g.skip_ty(ty);
-    let name = if (ty..behind).any(|q| g.tok(q).kind() == k::LIFE) {
+    let has_lifetimes = (ty..behind).any(|q| g.tok(q).kind() == k::LIFE);
+    // rustc compares like types without their lifetimes, and names others as they are written.
+    let name = if has_lifetimes && likeness == Likeness::Other {
         crate::requires::as_written(g, ty, behind)
     } else {
-        with_names(g, &g.tyname(me), im.tok)
+        named(me)
     };
-    let others: Vec<String> = g
-        .written_args(im.tr, me, &args[1..])
-        .iter()
-        .map(|arg| with_names(g, &g.tyname(*arg), im.tok))
-        .collect();
-    let likeness = wanted.likeness(g, &kind);
+    let others: Vec<String> = g.written_args(im.tr, me, &args[1..]).iter().map(|arg| named(*arg)).collect();
     let length = match name
         .strip_prefix('[')
         .and_then(|name| name.strip_suffix(']'))
@@ -179,7 +221,7 @@ fn implementer(g: &G, im: &TImpl, wanted: &Kind) -> Option<Implementer> {
         None => 0,
     };
     let of = format!("{}{}", g.name(g.traits[im.tr].name), crate::wording::listed(&others));
-    Some(Implementer { likeness, length, me: name, of, head })
+    Some(Implementer { likeness, length, me: name, of, head: attr::head_of(g, head) })
 }
 
 /// A type as rustc compares it with others.
