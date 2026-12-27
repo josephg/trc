@@ -65,6 +65,11 @@ pub struct Into {
     pub f: u32,
     pub ty: Ty,
 }
+crate::plain! {
+    Spot { file lc }
+    Line { i spot into }
+    Into { up spot f ty }
+}
 /// What a body has of these. Most have none, and these share one.
 #[derive(Default, Clone)]
 pub struct Notes {

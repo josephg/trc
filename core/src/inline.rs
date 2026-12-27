@@ -7013,6 +7013,7 @@ impl Inl {
                     } else {
                         y.flags
                     },
+                    gap: [0; 2],
                 });
             }
             (locals[l].reads & !NUM) as usize
@@ -7205,6 +7206,7 @@ impl Inl {
                                 loopid: 0,
                                 depth: d,
                                 flags: 0,
+                                gap: [0; 2],
                             });
                             if l >= HINT as u32 {
                                 o.bigcross.push((t as u32, l));

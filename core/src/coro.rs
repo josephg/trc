@@ -1549,6 +1549,7 @@ impl Fx<'_> {
             loopid: 0,
             depth: 0,
             flags: 0,
+            gap: [0; 2],
         });
         out[st as usize].uses = 1;
         out.push(ins(op::SET, 0, 0, t::UNIT, sl, st));

@@ -2233,6 +2233,7 @@ impl Fx<'_> {
                                 loopid: 0,
                                 depth: kind,
                                 flags: MEM | DFLAG,
+                                gap: [0; 2],
                             });
                         }
                         x.1 = flag[x.0 as usize];

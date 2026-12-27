@@ -9582,6 +9582,7 @@ impl<'g> Fx<'g> {
             loopid: 0,
             depth: self.loopstack.len() as u8,
             flags,
+            gap: [0; 2],
         });
         l
     }
