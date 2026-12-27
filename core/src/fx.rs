@@ -967,9 +967,6 @@ pub struct Fx<'g> {
     pending: Vec<Ob>,
     /// The associated type that `check_impl` is at.
     given_item: Option<ATyId>,
-    /// The impl that is checked is for this. A bound of it may imply that, as with `trait B: E` and `impl<T: B> E for
-    /// T`: what `E` says of its associated types is not known then but has to be proved.
-    proving: Option<Bound>,
     fuel: u32,
     plain: bool, // the next method lookup ignores traits
     tq: Vec<Ty>, // set by `path`: arguments given to a trait whose item it names
@@ -1415,7 +1412,6 @@ impl<'g> Fx<'g> {
             targs: vec![],
             rdst: ND,
             given_item: None,
-            proving: None,
             gret: NOREF,
             opent: Default::default(),
             polls: false,
@@ -1968,7 +1964,6 @@ impl<'g> Fx<'g> {
         // Of an alias or a type that had an error or a closure in it.
         self.bad = t::UNIT;
         self.pclos.clear();
-        self.proving = None;
         if self.g.watched {
             self.at_rest();
         }
@@ -3462,14 +3457,7 @@ impl<'g> Fx<'g> {
         if b.args.is_local() {
             self.assume_more(b);
         } else {
-            let is_proved = self.proving == Some(b);
             for s in g.bounds.slice(t.b0 as usize, t.na as usize) {
-                if is_proved
-                    && matches!(g.tys[g.bself(s).base()], Tk::Proj(it, _)
-                        if g.atys[it].of.is_trait(b.tr.expect_trait()))
-                {
-                    continue;
-                }
                 let a = g.subst(s.args, g.trargs(b.tr.expect_trait(), &b.args));
                 self.assume(Bound { tr: s.tr, args: a });
             }
@@ -4885,11 +4873,6 @@ impl<'g> Fx<'g> {
         let Tk::Proj(it, a) = g.tys[t.base()] else {
             return;
         };
-        if let Some(own) = self.proving {
-            if g.atys[it].of.is_trait(own.tr.expect_trait()) && g.own_split(it, a).0 == own.args {
-                return;
-            }
-        }
         if (self.seenp.len() < 40 || self.nest < 2)
             && !self.seenp.contains(&t)
             && !g.projects(t, if self.said { DEEP } else { 64 })
@@ -5827,7 +5810,7 @@ impl<'g> Fx<'g> {
         use std::sync::atomic::Ordering;
         const LONG: usize = 64;
         let g = self.g;
-        let steady = self.inbody && !self.spec && !self.said && self.proving.is_none();
+        let steady = self.inbody && !self.spec && !self.said;
         let key = |env: &[Bound], saids: &[u32]| {
             let own = [tr.map_or(NONE, TraitId::bits), l.len() as u32];
             let bounds = l.iter().chain(env).flat_map(|b| [b.tr.bits(), b.args.bits()]);
@@ -7484,34 +7467,9 @@ impl<'g> Fx<'g> {
         self.cut_env(0);
         self.seenp.clear();
     }
-    /// `args` of a bound on associated type `it`, with what impl `im` gives in its place. A bound of the impl may imply
-    /// that there is such a type, and with that it would stay a name.
-    #[cold]
-    fn as_given(&self, tr: Asks, args: Ty, im: &TImpl, it: ATyId) -> Ty {
-        let (g, t) = (self.g, &self.g.traits[im.tr]);
-        let given = g.iitems[(im.items + t.nf + t.nc + it.behind(t.t0)) as usize];
-        let me = match tr.as_trait() {
-            Some(tr) => g.trargs(tr, &args)[0],
-            None => {
-                let of = g.pair(args).0;
-                g.trargs(g.trait_of(tr.expect_item()), &of)[0]
-            }
-        };
-        let is_it = matches!(g.tys[me.base()], Tk::Proj(i, _) if i == it);
-        if is_it && given.is_some() {
-            g.swap(args, me.base(), given.ty())
-        } else {
-            args
-        }
-    }
     /// Proves a bound on associated type `it` for impl `im`. An error is where the impl gives the type.
     fn prove_item(&mut self, tr: Asks, args: Ty, im: &TImpl, it: ATyId) {
         let g = self.g;
-        let args = if self.proving.is_some() {
-            self.as_given(tr, args, im, it)
-        } else {
-            args
-        };
         if tr.is_trait() && !args.is_local() && !g.hasp(args) && !g.hasj(args) && g.holds(tr, args, 0) {
             return;
         }
@@ -7587,16 +7545,7 @@ impl<'g> Fx<'g> {
         self.p = im.tok;
         self.inbody = true;
         self.head_rlx = im.rlx_said();
-        let own = g.bounds.slice(im.b0 as usize, im.nb as usize);
-        if t.nt != 0
-            && own
-                .iter()
-                .any(|b| b.tr.is_trait() && g.has_super(b.tr.expect_trait(), im.tr, 0))
-        {
-            let args = self.nz(im.args);
-            self.proving = Some(Bound { tr: im.tr.into(), args });
-        }
-        self.assume_all(own);
+        self.assume_all(g.bounds.slice(im.b0 as usize, im.nb as usize));
         for (i, v) in g
             .iitems
             .slice((im.items + t.nf + t.nc) as usize, t.nt as usize)
