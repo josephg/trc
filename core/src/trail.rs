@@ -1522,11 +1522,6 @@ impl Fx<'_> {
         let holds = self.tl_holds(n);
         let place = self.tl.pend;
         let mut left = Left { node: if holds { n } else { NONE }, place: place.is_some(), at: 0 };
-        // What `?` takes out of a variable is a value of its own: that is gone.
-        if holds && place.is_none() && !self.tl.is_temp(n) {
-            left.node = self.tl.root(El::Temp, self.tl.nodes[n as usize].ty);
-            self.tl.put(Give, 0, self.p, left.node, n);
-        }
         if compares {
             self.tl.take_as(Look);
             // The right side may change it only if there is more than a name or a literal.
@@ -1555,13 +1550,13 @@ impl Fx<'_> {
         if left.node != NONE && !(left.place && self.tl.at() == left.at) {
             self.tl.put(Look, 0, tk, left.node, NONE);
         }
-        if self.tl_holds(right) && self.tl.is_temp(right) {
+        if self.tl_holds(right) {
             self.tl.put(Look, 0, tk, right, NONE);
         }
     }
     /// The value `n` becomes a raw pointer at `tk`: that lends for no longer, but it is used here.
     pub(super) fn tl_made_raw(&mut self, n: u32, tk: u32) {
-        if self.tl.pend.is_none() && self.tl_holds(n) && self.tl.is_temp(n) {
+        if self.tl.pend.is_none() && self.tl_holds(n) {
             let val = (self.tl.val, self.tl.val_tk);
             self.tl.put(Look, 0, tk, n, NONE);
             (self.tl.val, self.tl.val_tk) = val;
@@ -1680,6 +1675,18 @@ impl Fx<'_> {
                 self.tl.put(Look, 0, tk, *n, ty);
             }
         }
+    }
+    /// The value read last is what was at `n`, and its own now: what `x?` gives is not in `x` any more, which has
+    /// moved.
+    pub(super) fn tl_taken_out(&mut self, n: u32, tk: u32, ty: Ty) {
+        if self.tl.is_temp(n) {
+            return self.tl.made(n, tk);
+        }
+        let to = self.tl.root(El::Temp, ty);
+        if self.tl_holds(n) {
+            self.tl.put(Give, 0, tk, to, n);
+        }
+        self.tl.made(to, tk);
     }
     /// The `Result` in `n`, of type `ty`, has a `?` behind it: a way of its own on which the fn returns the error, if
     /// that can hold a borrow.

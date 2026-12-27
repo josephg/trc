@@ -297,6 +297,23 @@ fn qualifiers(g: &G, im: &Impl, tr: u32, t: &Trait) {
     }
 }
 
+/// The types `A` of each `<A as Trait>::Item` in the value from `at` to the cursor have to be as public as the value:
+/// of that itself nothing shows them any more.
+#[cold]
+fn check_projected(g: &G, fx: &mut Fx, ti: &TImpl, at: u32) {
+    let end = fx.p;
+    for q in at..end {
+        let opens = matches!(g.tok(q), lex::k::LT | lex::k::SHL) && g.tok(q + 1) & 63 != lex::k::LIFE;
+        if !opens || !guard(|| g.skip_ty(q + 1)).is_ok_and(|to| to < end && g.tok(to) == lex::kw(lex::s::AS)) {
+            continue;
+        }
+        fx.p = q + 1;
+        let ty = fx.ty_unsized();
+        g.check_area(ti.tr, ti.args, ty, end - 1);
+    }
+    fx.p = end;
+}
+
 /// Where item `x` of an impl is, for messages: its name, or the end of its generics. Of a type only as long as `x` has
 /// a token, until `impl_types`.
 fn item_at(g: &G, x: Def) -> u32 {
@@ -733,6 +750,9 @@ pub fn impl_types(g: &'static G, fx: &mut Fx, im: &Impl, id: usize) {
         let ty = fx.ty_unsized();
         fx.impls = 0;
         g.check_area(ti.tr, ti.args, ty, fx.p - 1);
+        if g.mine(at) && (at..fx.p).any(|q| g.tok(q) == lex::kw(lex::s::AS)) {
+            check_projected(g, fx, &ti, at);
+        }
         if ty & LOCAL == 0
             && g.lacking(ty)
             && !g.atys[it as usize].rlx

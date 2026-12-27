@@ -5,7 +5,9 @@
 //! source it was copied from, or `CTX | c` if it was written in the macro's body. `c` is the context: two words in
 //! front of the expansion, `tok(c)` the position of the call, `side(c)` the same kind of word for the token in the
 //! macro's body, `tok(c + 1) >> 6` = `Macro::at`.
+use crate::follow::Ended;
 use crate::load::{PAD, X0};
+use crate::marks::Extent;
 use crate::{
     glob::*,
     lex::*,
@@ -1051,6 +1053,10 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     }
     fn body(&mut self, q: u32) -> u32 {
         if self.t(q) & 63 != k::LC && !(self.t(q) & 63 == k::NTO && self.nt(q) == fr::BLOCK) {
+            if DEEP {
+                let end = begins_expr(self.t(q)).then(|| guard(|| self.expr(q, false)).ok()).flatten();
+                crate::follow::no_block(self.g, q, end).raise();
+            }
             fail(q, "expected `{`");
         }
         self.within(q, In::Block)
@@ -1178,7 +1184,11 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 if DEEP && self.t(q) & 63 != k::LC && self.g.tok(q - 1) & 63 == k::RC {
                     fail(head, "this `if` expression is missing a block after the condition");
                 }
-                q = self.body(q);
+                q = match guard(|| self.body(q)) {
+                    Err(e) if e.tok == q && DEEP => crate::follow::of_condition(e, head, q).raise(),
+                    Err(e) => e.raise(),
+                    Ok(end) => end,
+                };
                 if !self.is(q, s::ELSE) {
                     return q;
                 }
@@ -1188,17 +1198,30 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 }
             },
             s::MATCH => {
+                let head = q;
                 q = self.expr(q + 1, true);
                 if self.t(q) & 63 == k::LC {
                     self.within(q, In::Arms)
+                } else if DEEP {
+                    crate::follow::missing(self.g, q, Ended::Value, &["`{`"])
+                        .beside(head, Extent::Token, "while parsing this `match` expression")
+                        .raise()
                 } else {
                     self.body(q)
                 }
             }
             s::WHILE => {
+                let head = q;
                 self.lets = true;
                 q = self.expr(q + 1, true);
-                self.body(q)
+                match guard(|| self.body(q)) {
+                    Err(e) if e.tok == q && DEEP => e
+                        .beside(head, Extent::Token, "while parsing the body of this `while` expression")
+                        .beside(head + 1, Extent::UpTo(q), "this `while` condition successfully parsed")
+                        .raise(),
+                    Err(e) => e.raise(),
+                    Ok(end) => end,
+                }
             }
             s::FOR => {
                 if DEEP {
@@ -1212,7 +1235,10 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 q = self.expr(q, true);
                 self.body(q)
             }
-            _ => self.body(q + 1), // `loop`, `unsafe`, `const`
+            // `unsafe`, `const`
+            word if word != s::LOOP || !DEEP || self.t(q + 1) & 63 == k::LC => self.body(q + 1),
+            _ => guard(|| self.body(q + 1))
+                .unwrap_or_else(|e| e.beside(q, Extent::Token, "while parsing this `loop` expression").raise()),
         }
     }
     fn operand(&mut self, mut q: u32, ns: bool) -> u32 {
@@ -1321,8 +1347,12 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                     q = self.attrs(q);
                 }
                 q = self.pat(q, false);
-                if self.t(q) == k::COLON {
+                let has_type = self.t(q) == k::COLON;
+                if has_type {
                     q = self.ty(q + 1, false);
+                }
+                if DEEP && !matches!(self.t(q), k::OR | k::OROR | k::COMMA) {
+                    crate::follow::after_closure_parameter(self.g, q, has_type).raise();
                 }
                 if !matches!(self.t(q), k::OR | k::OROR) {
                     q = self.want(q, k::COMMA, "`,` or `|`");
@@ -1717,6 +1747,8 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 let q = self.path(q, false);
                 self.call(q)
             }
+            // Any other could be meant as a name.
+            k::KW if t != kw(s::IN) => fail(q, "expected identifier"),
             _ => fail(q, "expected pattern"),
         }
     }
@@ -1726,6 +1758,9 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 self.attribute(q + 1);
             }
             q = self.group(q + 1);
+        }
+        if DEEP && self.t(q) == k::HASH && self.t(q + 1) & 63 != k::BANG {
+            fail(q + 1, "expected `[`");
         }
         q
     }
@@ -2354,6 +2389,7 @@ impl Def_<'_> {
     }
     /// Checks what follows each fragment: a later Rust may let it be longer.
     fn check_follow(&self, q: u32) {
+        let mut wrong: Vec<CompileError> = vec![];
         for (i, op) in self.arm.ops.iter().enumerate() {
             let Op::Frag(kind, v) = *op else { continue };
             if !matches!(kind, fr::EXPR | fr::EXPR21 | fr::STMT | fr::PAT | fr::PATP | fr::PATH | fr::TY | fr::VIS) {
@@ -2361,6 +2397,13 @@ impl Def_<'_> {
             }
             let mut l = vec![];
             self.next(i as u32 + 1, &mut l);
+            let is_step = |j: &&u32| {
+                matches!(
+                    self.arm.ops[**j as usize],
+                    Op::Tok(_) | Op::Name(..) | Op::Sep(_) | Op::Open(_) | Op::Frag(..)
+                )
+            };
+            let is_sure = l.iter().filter(is_step).count() == 1;
             for j in l {
                 let (t, f) = match self.arm.ops[j as usize] {
                     Op::Tok(t) | Op::Name(t, _) | Op::Sep(t) => (t, NONE),
@@ -2406,22 +2449,64 @@ impl Def_<'_> {
                     }
                 };
                 if !ok {
-                    let n = self.g.frag_name(kind);
-                    fail(
-                        q,
-                        format!(
-                            "`${}:{n}` is followed by {}, which is not allowed for `{n}` fragments",
-                            self.g.name(self.arm.vars[v as usize].sym),
-                            if f != NONE {
-                                format!("`${}:{}`", self.g.name(self.next_var(j)), self.g.frag_name(f))
-                            } else {
-                                format!("`{}`", self.g.tok_text(t))
-                            }
-                        ),
-                    );
+                    let next = if f == NONE { Ok(t) } else { Err((self.next_var(j), f)) };
+                    wrong.push(self.wrong_follow(q, (self.arm.vars[v as usize].sym, kind), next, is_sure));
                 }
             }
         }
+        if let Some(mut first) = wrong.first().cloned() {
+            first.more.get_or_insert_default().next = wrong.split_off(1);
+            first.raise();
+        }
+    }
+    /// Fragment `(name, kind)` of the matcher at `open` may not have `next` behind it: a token, or another fragment.
+    #[cold]
+    fn wrong_follow(
+        &self,
+        open: u32,
+        (name, kind): (u32, u32),
+        next: Result<u32, (u32, u32)>,
+        is_sure: bool,
+    ) -> CompileError {
+        let g = self.g;
+        let close = open + (g.tok(open) >> 6);
+        let n = g.frag_name(kind);
+        let of_name = |name: u32| {
+            (open + 1..close)
+                .find(|p| g.tok(*p) == odd::DOLLAR && norm(g.tok(p + 1)) >> 6 == name)
+                .unwrap_or(open)
+        };
+        let (what, at, extent) = match next {
+            Err((other, f)) => {
+                let at = of_name(other);
+                (format!("`${}:{}`", g.name(other), g.frag_name(f)), at, Extent::UpTo(at + 4))
+            }
+            Ok(t) => {
+                let from = of_name(name) + 4;
+                let at = (from..close).find(|p| norm(g.tok(*p)) == t).unwrap_or(from);
+                (format!("`{}`", g.tok_text(t)), at, Extent::Token)
+            }
+        };
+        let allowed = match kind {
+            fr::EXPR | fr::EXPR21 | fr::STMT => "`=>`, `,` or `;`",
+            fr::PATP => "`=>`, `,`, `=`, `|`, `if`, `if let` or `in`",
+            fr::PAT => "`=>`, `,`, `=`, `if`, `if let` or `in`",
+            fr::VIS => "`,`, an ident or a type",
+            _ => "`{`, `[`, `=>`, `,`, `>`, `=`, `:`, `;`, `|`, `as` or `where`",
+        };
+        let verb = if is_sure { "is" } else { "may be" };
+        let msg =
+            format!("`${}:{n}` {verb} followed by {what}, which is not allowed for `{n}` fragments", g.name(name));
+        let mut e = CompileError::new(at, msg)
+            .marking(extent)
+            .label(format!("not allowed after `{n}` fragments"))
+            .note(format!("allowed there are: {allowed}"));
+        if kind == fr::PAT && next == Ok(k::OR) && g.edition_of(open) != "2018" && g.edition_of(open) != "2015" {
+            let from = of_name(name);
+            let how = format!("help: try a `pat_param` fragment specifier instead: `${}:pat_param`", g.name(name));
+            e = e.beside(from, Extent::UpTo(from + 4), how);
+        }
+        e
     }
     fn next_var(&self, j: u32) -> u32 {
         let Op::Frag(_, v) = self.arm.ops[j as usize] else {
@@ -5933,8 +6018,10 @@ impl G {
         if let Some(more) = &mut e.more {
             named(&mut more.label);
             more.wanted.iter_mut().for_each(named);
+            more.beside.iter_mut().for_each(|place| named(&mut place.label));
             for remark in &mut more.remarks {
                 named(&mut remark.text);
+                remark.places.iter_mut().for_each(|place| named(&mut place.label));
             }
         }
     }
@@ -5996,7 +6083,13 @@ impl G {
             e.tok = self.srcpos(at);
             e.spot = e.tok;
         }
-        let found = known.map_or_else(|| crate::wording::with_found(self, &e.msg, q), |known| known.0);
+        // An error that says all itself has no more words for the place either.
+        let is_said = e.more.as_ref().is_some_and(|more| more.is_unlabelled);
+        let found = match known {
+            Some((msg, _)) => msg,
+            None if is_said => e.msg.clone(),
+            None => crate::wording::with_found(self, &e.msg, q),
+        };
         let written = std::mem::replace(&mut e.msg, found);
         // What is missing at the end of a line, or of the file, is behind what is there.
         if q < X0 && q > 1 && q >= self.base.tok + 2 {
@@ -6007,7 +6100,7 @@ impl G {
                         || written == "expected `,`"
                         || written.starts_with("expected `;` or"))
                     && self.place(q - 1).0 != self.place(q).0;
-            if ends {
+            if ends && !is_said {
                 e.tok = q - 1;
                 e.spot = q - 1;
                 e.at = self.cut(q - 1).map(|c| (c.file, self.offset(q - 1)));
@@ -6016,6 +6109,16 @@ impl G {
         }
         if q < X0 {
             return;
+        }
+        if self.tok(q) & 63 == k::IDENT && self.tok(e.tok) & 63 == k::STR {
+            // `x` of `{x}` in a text.
+            let name = self.name(self.tok(q) >> 6);
+            if let Some(place) = crate::placeholders::name_in_text(self, e.tok, name) {
+                e.at = self.cut(e.tok).map(|c| (c.file, place.start));
+                e.spot = 0;
+                e.more.get_or_insert_default().in_text.push(place);
+                return;
+            }
         }
         let q = self.of_macro(q, &e.msg);
         if let Ok(p) = guard(|| self.text_of(q)) {
