@@ -144,10 +144,63 @@ pub fn align_up(x: usize, n: usize) -> usize {
     (x + n - 1) & !(n - 1)
 }
 
-/// Raw image pointer shared by the parallel copy/patch/hash passes (disjoint ranges).
-pub struct Img(pub *mut u8);
-// SAFETY: every thread writes only the bytes of the batches, symbols or pages that it took for itself.
+/// The memory of the finished program while several threads write it, by places from its beginning. Each writes and
+/// reads only the bytes of the batches, symbols or pages that it took for itself: whoever hands out work sees to that.
+/// That nobody goes beyond the end is looked at here.
+#[derive(Clone, Copy)]
+pub struct Img {
+    p: *mut u8,
+    n: usize,
+}
+// SAFETY: see above.
 unsafe impl Sync for Img {}
+impl Img {
+    /// `p`: so many bytes that nobody else has.
+    fn new(p: *mut u8, n: usize) -> Img {
+        Img { p, n }
+    }
+    /// New memory, which all threads will write.
+    pub fn reserve(n: usize, threads: usize) -> Img {
+        let p = reserve(n);
+        all_used(threads, &[(p, n)]);
+        Img { p, n }
+    }
+    #[inline]
+    fn at(&self, at: usize, n: usize) -> *mut u8 {
+        assert!(at <= self.n && n <= self.n - at, "written beyond the end of the program");
+        self.p.wrapping_add(at)
+    }
+    #[inline]
+    pub fn put(&self, at: usize, b: &[u8]) {
+        // SAFETY: there is room, and only this thread is there.
+        unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), self.at(at, b.len()), b.len()) };
+    }
+    pub fn clear(&self, at: usize, n: usize) {
+        // SAFETY: as in `put`.
+        unsafe { std::ptr::write_bytes(self.at(at, n), 0, n) };
+    }
+    /// What has been written there.
+    pub fn part(&self, at: usize, n: usize) -> &[u8] {
+        // SAFETY: there is so much, and nobody writes it while this thread looks at it.
+        unsafe { std::slice::from_raw_parts(self.at(at, n), n) }
+    }
+    #[inline]
+    pub fn byte(&self, at: usize) -> u8 {
+        self.part(at, 1)[0]
+    }
+    #[inline]
+    pub fn word(&self, at: usize) -> u32 {
+        u32::from_le_bytes(*self.part(at, 4).first_chunk().unwrap())
+    }
+    #[inline]
+    pub fn put_word(&self, at: usize, x: u32) {
+        self.put(at, &x.to_le_bytes());
+    }
+    /// All of it, when it is done.
+    pub fn done(self) -> (*mut u8, usize) {
+        (self.p, self.n)
+    }
+}
 
 /// The place of `x` in the list, where it is put if it is new.
 pub fn number_in<'a>(list: &mut Vec<&'a str>, x: &'a str) -> usize {
@@ -1479,7 +1532,7 @@ impl Site {
                     code.soon_used(end, total);
                 }
                 return Site {
-                    img: Img(code.whole()),
+                    img: Img::new(code.whole(), total),
                     kept,
                     worker: first.worker,
                     aside_from: end,
@@ -1497,23 +1550,23 @@ impl Site {
         } else {
             all_used(threads, &[(img, total)]);
         }
-        Site { img: Img(img), kept: 0, worker: NONE, aside_from: 0, aside: vec![] }
+        Site { img: Img::new(img, total), kept: 0, worker: NONE, aside_from: 0, aside: vec![] }
     }
 
     /// Copies the code of batch `i` to its place, offset `at`, if it is not there.
     #[inline]
-    pub fn copy<C: Gen>(&self, cgs: &[C], b: &Batch, i: usize, at: usize) -> *mut u8 {
-        let to = unsafe { self.img.0.add(at) };
+    pub fn copy<C: Gen>(&self, cgs: &[C], b: &Batch, i: usize, at: usize) {
         if i >= self.kept {
-            let from = if b.worker == self.worker {
-                self.aside[b.start as usize - self.aside_from..].as_ptr()
-            } else {
-                cgs[b.worker as usize].code().part(b.start as usize, b.end as usize).as_ptr()
-            };
-            // SAFETY: the places of batches are apart from each other, and `Shape` has counted all of them.
-            unsafe { std::ptr::copy_nonoverlapping(from, to, b.size()) };
+            let (start, end) = (b.start as usize, b.end as usize);
+            self.img.put(
+                at,
+                if b.worker == self.worker {
+                    &self.aside[start - self.aside_from..end - self.aside_from]
+                } else {
+                    cgs[b.worker as usize].code().part(start, end)
+                },
+            );
         }
-        to
     }
 }
 

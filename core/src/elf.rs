@@ -630,21 +630,18 @@ fn attempt(at: usize) -> Asm {
 /// Code of an image that was made when a fn was only declared goes through a pointer to it, which there is none of if
 /// the fn is in the program after all: `call [rip + n]` becomes `call` with a prefix that does nothing, and
 /// `mov r, [rip + n]` becomes `lea`. `field`: where n is.
-unsafe fn no_pointer(field: *mut u8) {
-    let op = field.sub(2);
-    if *op == 0xff && *op.add(1) == 0x15 {
-        *op = 0x67;
-        *op.add(1) = 0xe8;
-    } else if *op == 0x8b && *op.add(1) & 0xc7 == 5 {
-        *op = 0x8d;
+fn no_pointer(img: &Img, field: usize) {
+    match (img.byte(field - 2), img.byte(field - 1)) {
+        (0xff, 0x15) => img.put(field - 2, &[0x67, 0xe8]),
+        (0x8b, x) if x & 0xc7 == 5 => img.put(field - 2, &[0x8d]),
+        _ => {}
     }
 }
 
 /// For an address that is a number `lea r, [rip + n]` becomes `mov r, n`. `field`: where n is.
-unsafe fn load_number(field: *mut u8) {
-    let op = field.sub(3);
-    let register = *op.add(2) >> 3 & 7;
-    (*op, *op.add(1), *op.add(2)) = (0x48 | *op >> 2 & 1, 0xc7, 0xc0 | register);
+fn load_number(img: &Img, field: usize) {
+    let register = img.byte(field - 1) >> 3 & 7;
+    img.put(field - 3, &[0x48 | img.byte(field - 3) >> 2 & 1, 0xc7, 0xc0 | register]);
 }
 
 /// The entry point on FreeBSD. It does what `crt1.o` does there; libraries since 14.0 have `__libc_start1` for this,
@@ -1086,9 +1083,9 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
     // ---- From here on all is written.
 
     let site = Site::new(cgs, batches, bases, total, threads);
-    let img = Img(site.img.0);
+    let img = site.img;
     crate::subt(" room");
-    let put = |at: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(at), b.len()) };
+    let put = |at: usize, b: &[u8]| img.put(at, b);
     let put_words = |at: usize, words: &[u64]| {
         for (i, x) in words.iter().enumerate() {
             put(at + i * 8, &x.to_le_bytes());
@@ -1211,7 +1208,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
     // C libraries and data.
     (c_objects.calls[3].1, c_objects.tls) = (thread.size, thread.align);
     let stub_of = |i: usize| (routines.stubs + i * STUB) as i64;
-    c_objects.put(img.0, &ours, &stub_of, &|i| pointer_to(i) as i64);
+    c_objects.put(&img, &ours, &stub_of, &|i| pointer_to(i) as i64);
     for &i in &p.objects {
         // Large zeros are behind the end of the file.
         if p.object_at[i] != 0 && p.object_at[i] < p.file_end as u64 {
@@ -1252,7 +1249,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
     put(tables_offset + versions_at, &symbol_versions);
     if let Some((t, at)) = &frame_tables {
         let personality = if unwinds { unwinding(part::PERSONALITY) } else { 0 };
-        t.write(unsafe { img.0.add(tables_offset + at) }, tables_address + at, personality, &code, threads);
+        t.write(&img, tables_offset + at, tables_address + at, personality, &code, threads);
     }
     crate::subt(" unwind");
 
@@ -1407,18 +1404,15 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
 
     each_batch(threads, bases, |i| {
         let b = &batches[i];
-        let begin = site.copy(cgs, b, i, bases[i]);
+        site.copy(cgs, b, i, bases[i]);
         for r in b.relocs(cgs) {
             let offset = (r.at - b.start) as usize;
-            // SAFETY: the offset is within the batch, for which there is room in the image, and only this thread
-            // writes it.
-            let field = unsafe { begin.add(offset) };
+            let field = bases[i] + offset;
             let to = match r.refers_to() {
                 RelocTarget::Code(x) => {
                     let f = x.as_fn().filter(|f| !g.fns[*f].has_body());
                     // Not 0 only for a place within the code of a `global_asm!`, see `asm::far_entry`.
-                    // SAFETY: as for `field`.
-                    let within = unsafe { (field as *const u32).read_unaligned() } as usize;
+                    let within = img.word(field) as usize;
                     within
                         + match f {
                             // Calls of imports go through the pointer at once, not through the stub.
@@ -1426,8 +1420,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
                             // It was only declared when this code of an image was made, and is in the program after
                             // all.
                             Some(f) if f < g.base.fns || g.win.no != 0 && g.fns[f].cabi => {
-                                // SAFETY: such a reference has an instruction in front.
-                                unsafe { no_pointer(field) };
+                                no_pointer(&img, field);
                                 code(x)
                             }
                             _ => code(x),
@@ -1439,11 +1432,9 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
                     Some(n) => {
                         // One in the copies of a thread is already asked for as a number.
                         if n & THREAD == 0 {
-                            // SAFETY: the address of an object is taken by a `lea`.
-                            unsafe { load_number(field) };
+                            load_number(&img, field);
                         }
-                        // SAFETY: as for `field`.
-                        unsafe { (field as *mut i32).write_unaligned(n as i32) };
+                        img.put_word(field, n as u32);
                         continue;
                     }
                 },
@@ -1452,10 +1443,9 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
                 RelocTarget::Routine(_) => routines.wrappers + TRY,
             };
             // The distance from the end of the instruction, which is that of the field.
-            let distance = to as i32 - (bases[i] + offset + 4) as i32;
-            // SAFETY: as for `field`.
-            unsafe { (field as *mut i32).write_unaligned(distance) };
+            let distance = to as i32 - (field + 4) as i32;
+            img.put_word(field, distance as u32);
         }
     });
-    (img.0, total)
+    img.done()
 }

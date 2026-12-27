@@ -569,32 +569,28 @@ impl<'a, C: Gen> Eh<'a, C> {
             }
         }
     }
-    /// Writes all to `out`, whose address will be `at`. `pers`: that of the personality fn; `code`: where code is.
+    /// Writes all to `out` in the image, whose address will be `at`. `pers`: that of the personality fn; `code`: where
+    /// code is.
     pub fn write(
         &self,
-        out: *mut u8,
+        img: &crate::link::Img,
+        out: usize,
         at: usize,
         pers: usize,
         code: &(dyn Fn(CodeRef) -> usize + Sync),
         threads: usize,
     ) {
-        struct To(*mut u8);
-        unsafe impl Sync for To {}
-        impl To {
+        struct To<'a>(&'a crate::link::Img, usize);
+        impl To<'_> {
             fn put(&self, b: &[u8], p: &mut usize) {
-                unsafe {
-                    std::ptr::copy_nonoverlapping(b.as_ptr(), self.0.add(*p), b.len());
-                }
+                self.0.put(self.1 + *p, b);
                 *p += b.len();
             }
             fn w(&self, v: u32, p: &mut usize) {
-                unsafe {
-                    (self.0.add(*p) as *mut u32).write_unaligned(v.to_le());
-                }
-                *p += 4;
+                self.put(&v.to_le_bytes(), p);
             }
         }
-        let (o, all, (hdr, size)) = (&To(out), self.all(), self.sizes());
+        let (o, all, (hdr, size)) = (&To(img, out), self.all(), self.sizes());
         let (recs, rows) = (hdr + CIES, size - all.rows);
         // Version; how these are given: a distance from here, a number, distances from the beginning of this.
         let p = &mut 0;

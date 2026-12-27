@@ -710,7 +710,7 @@ pub fn link(
         leb(&mut first_code, body.len());
         first_code.extend(body);
     }
-    let write = |i: usize, to: Option<*mut u8>| {
+    let write = |i: usize, to: Option<(&Img, usize)>| {
         let b = &all[i];
         let types = &call_types[b.worker as usize];
         shrink(&cgs[b.worker as usize], b, to, |target| match Target::of(target) {
@@ -759,18 +759,10 @@ pub fn link(
     };
     let behind_data = data + data_len;
     let total = behind_data + names.len();
-    let img = Img({
-        let p = reserve(total);
-        all_used(threads, &[(p, total)]);
-        p
-    });
+    let img = Img::reserve(total, threads);
 
     // ---- and there it is written
-    // SAFETY: inside of the `total` bytes at `img`, and no other thread writes yet.
-    let put = |off: usize, b: &[u8]| unsafe {
-        debug_assert!(off + b.len() <= total);
-        std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(off), b.len())
-    };
+    let put = |off: usize, b: &[u8]| img.put(off, b);
     put(0, &o);
     put(behind_code, &d);
     put(behind_data, &names);
@@ -787,11 +779,10 @@ pub fn link(
         put(in_module(memory.object_at[object] as usize), &(memory.end(end) as u32).to_le_bytes());
     }
     each_batch(threads, &bases, |i| {
-        let img = &img;
-        // SAFETY: `sizes` has how long each batch is, so no two threads write to the same place.
-        write(i, Some(unsafe { img.0.add(bases[i]) }));
+        // `sizes` has how long each batch is, so no two threads write to the same place.
+        write(i, Some((&img, bases[i])));
     });
-    (img.0, total)
+    img.done()
 }
 
 /// The room that code has for the number of a fn or type, and for an address.
@@ -1180,7 +1171,7 @@ fn merge(g: &G, cgs: &[Wasm], fnpos: &VArr<FnPlace, FnId>, ours: usize, o: &mut 
 
 /// Writes the fns of `b` to `to`, if there is one, with the numbers that `value` tells in as few bytes as they need,
 /// and says how many bytes that is.
-fn shrink(c: &Wasm, b: &Batch, to: Option<*mut u8>, value: impl Fn(u32) -> (u32, u32)) -> usize {
+fn shrink(c: &Wasm, b: &Batch, to: Option<(&Img, usize)>, value: impl Fn(u32) -> (u32, u32)) -> usize {
     let old = |at: u32| c.code().byte(at as usize);
     let unsigned = |v: u32| (32 - (v | 1).leading_zeros()).div_ceil(7);
     // What an address needs, as a signed number.
@@ -1212,30 +1203,18 @@ fn shrink(c: &Wasm, b: &Batch, to: Option<*mut u8>, value: impl Fn(u32) -> (u32,
         }
         body += 1;
         let size = end - body - less;
-        if let Some(to) = to {
-            let mut at = n;
+        if let Some((to, begin)) = to {
+            let mut at = begin + n;
             number(to, &mut at, size, unsigned(size));
             let mut from = body;
             for r in &relocs[first..r] {
                 let (v, z) = value(r.target);
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        c.code().part(from as usize, r.at as usize).as_ptr(),
-                        to.add(at),
-                        (r.at - from) as usize,
-                    );
-                }
+                to.put(at, c.code().part(from as usize, r.at as usize));
                 at += (r.at - from) as usize;
                 number(to, &mut at, v, short(v, z));
                 from = r.at + z;
             }
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    c.code().part(from as usize, end as usize).as_ptr(),
-                    to.add(at),
-                    (end - from) as usize,
-                );
-            }
+            to.put(at, c.code().part(from as usize, end as usize));
         }
         n += (unsigned(size) + size) as usize;
     }
@@ -1243,11 +1222,9 @@ fn shrink(c: &Wasm, b: &Batch, to: Option<*mut u8>, value: impl Fn(u32) -> (u32,
 }
 
 /// `v` in `n` bytes.
-fn number(to: *mut u8, at: &mut usize, v: u32, n: u32) {
+fn number(to: &Img, at: &mut usize, v: u32, n: u32) {
     for j in 0..n {
-        unsafe {
-            *to.add(*at) = (v as i32 >> (7 * j)) as u8 & 127 | ((j + 1 != n) as u8) << 7;
-        }
+        to.put(*at, &[(v as i32 >> (7 * j)) as u8 & 127 | ((j + 1 != n) as u8) << 7]);
         *at += 1;
     }
 }

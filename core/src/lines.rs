@@ -1486,7 +1486,7 @@ impl Tables {
             |_| (),
             |_, i| {
                 let (at, p) = l[i];
-                unsafe { std::ptr::copy_nonoverlapping(p.as_ptr(), img.0.add(at), p.len()) }
+                img.put(at, p)
             },
         );
     }

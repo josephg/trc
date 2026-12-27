@@ -143,7 +143,7 @@ impl Symbols {
             })
             .collect();
         let next = AtomicUsize::new(0);
-        let put = |at: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(at), b.len()) };
+        let put = |at: usize, b: &[u8]| img.put(at, b);
         put(text, &[0]);
         par(threads.min(self.shares.len()), |_| loop {
             let i = next.fetch_add(1, Relaxed);
