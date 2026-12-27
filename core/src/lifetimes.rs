@@ -97,8 +97,8 @@ pub const ITEMS_DEEP: u32 = 64;
 /// The signature of a fn.
 #[derive(Default, Debug)]
 pub struct Sig {
-    /// What `'_` means in the result, or 0.
-    pub left_out: u32,
+    /// What `'_` means in the result, if one does.
+    pub left_out: Option<Input>,
     pub params: Vec<Pat>,
     pub ret: Pat,
     /// The type that the impl around it is for.
@@ -1760,7 +1760,7 @@ impl Fx<'_> {
     fn said_by_impl(&mut self, t: Ty, it: u32, a: Ty, start: u32, said: &[u32]) -> Option<Vec<u32>> {
         let g = self.g;
         let x = &g.atys[it as usize];
-        if x.np != 0 && g.own_life_count(it) != 0 || a & LOCAL != 0 || g.is_hidden(it) {
+        if a & LOCAL != 0 || g.is_hidden(it) {
             return None;
         }
         let (of, more) = self.item_args(it, a);
@@ -1798,8 +1798,9 @@ impl Fx<'_> {
             }
             lifes = self.above_impl(x.of.expect_trait()).unwrap_or_default();
         }
-        let own = said.get(at..at + g.own_life_count(it) as usize).unwrap_or(&[]);
-        let more = self.split_own(more, said, at);
+        let of_item = g.own_life_count(it) as usize;
+        let own = said.get(at..at + of_item).unwrap_or(&[]);
+        let more = self.split_own(more, said, at + of_item);
         let l = self.by_impl(it, &types, &lifes, pats, own, more, 0)?;
         if l.contains(&UNKNOWN) {
             self.not_read(t);
@@ -2063,16 +2064,22 @@ impl Fx<'_> {
             return self.read_at(list + 1);
         }
         let q = g.skip_angles(list);
-        if g.tok(list) != k::LT || g.tok(q) != k::EQ {
+        // Glued to what ends the list, as in `type Item<'a>=&'a u8;`.
+        if g.tok(list) != k::LT || !matches!(g.tok(q), k::EQ | k::GE | k::SHREQ) {
             return None;
         }
         if !types && (list..q).any(|q| g.tok(q).kind() == k::IDENT) {
             return None;
         }
         let around = self.psc.len();
-        g.generics(list, |name, _| {
+        g.generics(list, |name, at| {
             let t = t::PARAM0 + self.psc.len() as u32;
-            self.psc.push((name, t, 0));
+            let c = if g.tok(at - 1) == kw(s::CONST) {
+                self.cpar_ty(at)
+            } else {
+                0
+            };
+            self.psc.push((name, t, c));
         });
         let (marking, bound) = (self.marking, std::mem::replace(&mut self.slo.rec.as_mut().unwrap().bound, true));
         self.binder(false);
@@ -2288,8 +2295,8 @@ impl Fx<'_> {
             let b = &mut fx.slo.binders[0];
             (b.names, b.n) = (sig.names.iter().map(|n| (n.0, n.1 - 1)).collect(), sig.n - 1);
             // `'_` is what it is in the result.
-            if sig.left_out != 0 {
-                (b.elides, b.inputs, fx.marking) = (super::slots::OUT, vec![(sig.left_out - 1, 0)], true);
+            if let Some(x) = sig.left_out {
+                (b.elides, b.inputs, fx.marking) = (super::slots::OUT, vec![x], true);
             }
             let mut l = vec![];
             fx.read_bounds(&[(start, Some(ITSELF))], &mut vec![], &mut vec![], Some(&mut l));
@@ -2585,11 +2592,12 @@ impl Fx<'_> {
                 let named = amp && self.t().kind() == k::LIFE;
                 self.p += named as u32;
                 if amp {
-                    me = self.slot(if named {
+                    let name = if named {
                         g.tok(self.p - 1).payload()
                     } else {
                         s::UNDERSCORE
-                    });
+                    };
+                    me = Some(Input::new(self.slot(name), name, 0));
                 }
                 self.eat(kw(s::MUT));
                 if !self.eat(kw(s::SELF)) {
@@ -2615,9 +2623,11 @@ impl Fx<'_> {
                         self.slo.binders[0].inputs.clear();
                     }
                     if let [x] = l[..] {
-                        if slot(x) == Slot::Region(x) && x != STATIC && x < BOUND {
-                            me = Some((0, x - 1));
-                        }
+                        me = match slot(x) {
+                            Slot::Region(STATIC) => Some(Input::Static),
+                            Slot::Region(x) if x < BOUND => Some(Input::Own(x - 1)),
+                            _ => me,
+                        };
                     }
                     p
                 } else {
@@ -2661,11 +2671,11 @@ impl Fx<'_> {
             self.p += 1;
             self.slo.rec.as_mut().unwrap().opaques.2 = true;
             self.slot_out();
-            if let Some((_, i)) = me {
-                self.slo.binders[0].inputs = vec![(i, 0)];
+            if let Some(x) = me {
+                self.slo.binders[0].inputs = vec![x];
             }
-            if let [(i, _)] = self.slo.binders[0].inputs[..] {
-                r.left_out = i + 1;
+            if let [x] = self.slo.binders[0].inputs[..] {
+                r.left_out = Some(x);
             }
             self.ty_unsized();
             r.ret = self.recorded();
@@ -3727,9 +3737,16 @@ impl Fx<'_> {
             } else {
                 // That of an `impl Tr`: which type `Self` is there is not said.
                 let mut types = r.types.clone();
+                // Where it is asked for, that ends in the middle.
+                let (rec, psc, dfl) = (self.slo.rec.take(), self.psc.clone(), self.dfl);
+                let at = (self.p, self.module, self.self_ty, self.half, self.halfo);
                 if guard(|| self.defaults(x.gt, x.module, None, &mut types)).is_ok() {
                     r.types = types;
+                } else {
+                    (self.psc, self.dfl, self.marking) = (psc, dfl, false);
+                    (self.p, self.module, self.self_ty, self.half, self.halfo) = at;
                 }
+                self.slo.rec = rec;
             }
             let given = r.args.len();
             for t in &r.types[given..] {
