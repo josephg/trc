@@ -159,6 +159,7 @@ mod why;
 mod wording;
 mod words;
 mod x64;
+mod zeroed;
 
 use compile::compile;
 use drive::drive;

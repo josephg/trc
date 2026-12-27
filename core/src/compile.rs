@@ -505,7 +505,7 @@ fn read(job: &Job, at: image::Free) -> Result<(&'static [u8], usize, image::Free
 }
 
 /// A table with room for `cap` rows. In a project only the first crate has it: `project::tables` gives others that one.
-fn fresh<T: Copy>(job: &Job, cap: usize) -> VArr<T> {
+fn fresh<T: Copy + crate::zeroed::Zeroed>(job: &Job, cap: usize) -> VArr<T> {
     VArr::new(if job.prev.is_some() { 1 } else { cap })
 }
 
@@ -613,7 +613,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         bare: Default::default(),
         owned: Default::default(),
         ctors: Default::default(),
-        tys: fresh(job, LOCAL as usize),
+        tys: Hot(fresh(job, LOCAL as usize)),
         strict: Phase::new(false),
         said: Default::default(),
         unsure: Default::default(),
@@ -623,7 +623,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         docmacs: Default::default(),
         lint: Phase::new(lint::Lints::of(job.win.no)),
         lay: fresh(job, LOCAL as usize),
-        tylist: fresh(job, cap * 2),
+        tylist: Hot(fresh(job, cap * 2)),
         tymap: Default::default(),
         gp: fresh(job, LOCAL as usize),
         appoff: fresh(job, LOCAL as usize),

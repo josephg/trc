@@ -83,6 +83,8 @@ pub enum Tk {
     Val(Ty, u32, u32),
     Dyn(u32, Ty, Ty),
 }
+// SAFETY: `Prim`, as it is the first of a `repr(u32)`.
+unsafe impl crate::zeroed::Zeroed for Tk {}
 
 /// What is written before the type below a pointer of each kind.
 pub const POINTERS: [&str; 5] = ["", "&", "&mut ", "*const ", "*mut "];
