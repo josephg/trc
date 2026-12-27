@@ -449,7 +449,7 @@ class AgainstKept(cratetests.Comparison):
         self.count = self.good = sum(map(len, self.wanted.values()))
 
     def look_again(self, target, program, test, how):
-        raise Doubt([[target, test, how or "it did not run"]])
+        self.failures.append((target, test, how or "it did not run"))  # all of them, for `compare_both`
 
 
 def kept_file(app, args):
@@ -571,10 +571,14 @@ def failing_tests(engine, target, program):
     bad = [test for test in wanted if found.get(test) != "ok"]
     for test in bad[: cratetests.MANY]:
         good, said = engine.one_test(program, test)
-        if not good and ours.one_test(ours.build()[0][target], test)[0]:
-            failures.append([target, test, said[-1500:]])
-        elif found.get(test):
-            unsteady.append([target, test, f"{found[test]}; by itself {'ok' if good else 'it fails, with the wrapper too'}"])
+        if good and not found.get(test):
+            continue  # another one ended the program
+        failed, theirs, runs, why = cratetests.side_by_side((engine, program), (ours, ours.build()[0][target]), test)
+        counts = f"by itself it fails {failed} of {runs} times, with the wrapper {theirs} of {runs}"
+        if cratetests.differs(failed, theirs, runs):
+            failures.append([target, test, f"{counts}\n{(why or said)[-1500:]}"])
+        else:
+            unsteady.append([target, test, f"{cratetests.ONLY_OURS if failed and not theirs else ''}{found.get(test) or 'it did not run'}; {counts}"])
     if len(bad) > cratetests.MANY:
         failures.append([target, f"{len(bad) - cratetests.MANY} more tests", "not looked at one by one"])
     if code not in (0, 101) and ours.tests(ours.build()[0][target])[1] in (0, 101):
@@ -649,10 +653,7 @@ def compare(app, args, directory):
         result = compare_with_kept(app, theirs, ours, kept)
         before, crates = kept["time"], kept["crates"]
     except Doubt as doubt:
-        result = compare_both(app, args, theirs, ours)
-        # What went wrong a moment ago and not now is a finding, too.
-        if doubt.args and result.get("verdict") == "ok":
-            result["unsteady"] = result.get("unsteady", []) + doubt.args[0]
+        result = compare_both(app, args, theirs, ours, doubt.args[0] if doubt.args else [])
         crates = theirs.crates
     result["slow crates"] = {name: [crates[name], seconds] for name, seconds in ours.crates.items() if name in crates and is_slow(crates[name], seconds)}
     result["crates"] = {name: time_to_keep(seconds, known.get(name), result.get("missing")) for name, seconds in ours.crates.items()}
@@ -671,13 +672,21 @@ def compare(app, args, directory):
     return result
 
 
-def compare_both(app, args, theirs, ours):
-    """Builds rustc's side too. What of ours is there already is not built again."""
+def compare_both(app, args, theirs, ours, failed=()):
+    """Builds rustc's side too. What of ours is there already is not built again. `failed`: [target, test, what it said] of ours a moment ago: how often such a test fails is counted, even if it does not now."""
     both = cratetests.Comparison(theirs, ours)
     if not theirs.built:
         return {"verdict": "out", "why": first_error(theirs)}
     keep(app, args, theirs, both)
     both.run_ours()
+    told = {tuple(x[:2]) for x in (*both.failures, *both.unsteady)}
+    for target, test, said in failed:
+        if (target, test) in told:
+            continue
+        if test in both.wanted.get(target, []) and target in ours.build()[0]:
+            both.count_failures(target, ours.build()[0][target], test, "it failed a moment ago", said)
+        else:
+            both.unsteady.append((target, test, f"it failed a moment ago: {said[-200:]}"))
     # Where cargo is content, what is not there is a crate that is not needed for the processor that our default supposes.
     # So is one that cargo has not even asked for where nothing of ours has failed (what rustc cannot build either fails here, too).
     missing = [] if ours.finished else sorted(theirs.built - ours.built)
@@ -1023,6 +1032,11 @@ def run(args):
         sys.exit(f"\napps.py: {len(problems)} of {len(wanted)} were NOT compared:\n" + "\n".join(problems))
 
 
+def told_unsteady(tests):
+    only = sum(cratetests.ONLY_OURS in how for _, _, how in tests)
+    return f"{len(tests)} tests fail only now and then" + (f", {only} of them {cratetests.ONLY_OURS.strip(': ')}" if only else "")
+
+
 def summary(app, result):
     if result["verdict"] == "out":
         return f"{'out':6}{app.name:24}{app.version:12}{result['why'].splitlines()[0][:110] if result['why'] else ''}"
@@ -1031,7 +1045,7 @@ def summary(app, result):
     more = f", {checked} only without borrowck" if checked else ""
     more += f", {len(result['runs'])} commands differ" if result["runs"] else ""
     more += f", {len(result['bad ends'])} test programs crash or have no end" if result.get("bad ends") else ""
-    more += f", {len(result['unsteady'])} tests fail only now and then" if result.get("unsteady") else ""
+    more += f", {told_unsteady(result['unsteady'])}" if result.get("unsteady") else ""
     more += "".join(f", {'right, but ' if result['verdict'] == 'ok' else ''}slow: {target} {ours / max(theirs, 0.1):.1f} times rustc's {theirs:.0f} s" for target, theirs, ours in result.get("slow tests", []))
     more += "".join(f", stopped, stacks in {path}" for path in [*result.get("hangs", []), *result.get("engine", {}).get("hangs", [])])
     more += f", took too long at first: {'; '.join(result['compiled again'])}" if result.get("compiled again") else ""
@@ -1042,7 +1056,7 @@ def summary(app, result):
     more += f", without {len(result['dropped'])} dependencies" if result.get("dropped") else ""
     if "engine" in result:
         more += f", engine: {result['engine']['verdict']}" + (f" ({result['engine']['seconds'][1]} s)" if "seconds" in result["engine"] else "")
-        more += f", {len(result['engine']['unsteady'])} of its tests fail only now and then" if result["engine"].get("unsteady") else ""
+        more += f", engine: {told_unsteady(result['engine']['unsteady'])}" if result["engine"].get("unsteady") else ""
     return f"{result['verdict']:6}{app.name:24}{app.version:12}{built:4} of {result['targets']:4} targets {result['good']:5} of {result['tests']:5} tests {result['seconds'][0]:5} s {result['seconds'][1]:5} s{more}"
 
 
@@ -1220,14 +1234,14 @@ def show_results(args):
         print(f"\n{len(places)}: {what}")
         for place in places[: None if args.verbose else 6]:
             print(f"      {place[:150]}")
-    unsteady = [f"{read_app(result['app']).name}{side}: {target}: {test}: {str(how).strip()[-100:]}" for result in results for side, part in (("", result), (" (engine)", result.get("engine", {}))) for target, test, how in part.get("unsteady", [])]
+    unsteady = [f"{read_app(result['app']).name}{side}: {target}: {test}: {str(how).strip()[:220]}" for result in results for side, part in (("", result), (" (engine)", result.get("engine", {}))) for target, test, how in part.get("unsteady", [])]
     count = lambda key: sum(bool(result.get(key)) for result in results)
     print(f"\nnot everything was looked at: {count('not compared')} programs with commands that say something else each time with rustc, or that need what is not built; "
           f"{count('too long')} with test programs that take rustc's more than {cratetests.MOST} s; {sum(len(tests) for result in results for tests in result.get("skipped", {}).values())} tests that rustc\'s program dies of or hangs in; {count('dropped')} without a dependency that is not here; {count('bad ends with rustc too')} with test programs that end badly with rustc too; {count('rejected by both')} with targets that both reject")
     if unsteady:
         print(f"\n{len(unsteady)} tests failed only now and then, and are not counted above")
         for line in unsteady[: None if args.verbose else 20]:
-            print(f"      {' / '.join(line.splitlines())[:200]}")
+            print(f"      {' / '.join(line.splitlines())[:300]}")
     print_blockers(failing, None if args.verbose else 40)
     print_crashes(results)
     print_engine(results)
