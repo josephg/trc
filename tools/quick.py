@@ -29,6 +29,7 @@ import rustversion  # rustc of the version that we follow
 
 HOST = os.environ.get("DERUST_HOST", "leaf")
 DIRECTORY = "src/derust/target/check/quick"
+ROOM = "/scratch/derust/tmp"  # for temporary files, on the fast disk of leaf: one byte at a time takes ten times as long below target/
 ROOT_THERE = "/home/seph/src/derust"  # not relative to DIRECTORY, which is behind a link
 LINUX = "x86_64-unknown-linux-gnu"
 WASM = "wasm32-wasip1"
@@ -55,7 +56,7 @@ def send_and_run(commit, only, jobs):
     changed = git("diff", "--name-only", "--diff-filter=AM", base, commit, "--", "tests").splitlines()
     changed = [f for f in changed if CHANGED_TEST.match(f)]
     place = f"{DIRECTORY}/{commit}-{os.getpid()}"  # the same commit may be tested twice at once
-    archive = subprocess.Popen(["git", "archive", commit, "core", "tools", "tests", "docs/CREEP.md"], stdout=subprocess.PIPE)
+    archive = subprocess.Popen(["git", "archive", commit, ".cargo", "core", "tools", "tests", "bench/runtime", "docs/CREEP.md"], stdout=subprocess.PIPE)
     subprocess.run(["ssh", HOST, f"mkdir -p {place} && tar x -m -C {place}"], stdin=archive.stdout, check=True)
     # COMMIT may be older than these.
     subprocess.run(["scp", "-q", __file__, check.__file__, rustversion.__file__, f"{HOST}:{place}/tools/"], check=True)
@@ -67,6 +68,14 @@ def send_and_run(commit, only, jobs):
 
 # ---- on HOST ----
 
+def room_for_files(root):
+    """The folder for temporary files."""
+    if not os.path.isdir(os.path.dirname(ROOM)):
+        return f"{root}/target/tmp"
+    os.makedirs(ROOM, exist_ok=True)
+    return ROOM
+
+
 class Setup:
     """The compiler that is tested, and what the test scripts want to have in their environment."""
 
@@ -77,7 +86,7 @@ class Setup:
             os.environ,
             RUSTUP_AUTO_INSTALL="0",
             CARGO_HOME=f"{self.root}/target/cargo-home",
-            TMPDIR=f"{self.root}/target/tmp",
+            TMPDIR=room_for_files(self.root),
             ORACLE=f"{self.root}/target/oracle",
             DERUST_CACHE=os.path.abspath("target/std"),
             JOBS="4",
@@ -141,6 +150,7 @@ def all_steps(setup, changed):
     # A panic ends the program there.
     for_wasm = shlex.join(f for f in files("tests/realstd/*.rs") if not re.search("unwind|poison|weak_math", f))
 
+    plans = f"{setup.root}/target/plans"  # of real projects, made from what cargo calls
     steps = []
     for name, options in [("", ""), *OPTIONS.items()]:
         for target, short, more in [(LINUX, "linux", for_linux), (WASM, "wasm", "")]:
@@ -174,6 +184,8 @@ def all_steps(setup, changed):
     steps.append(("slow-constants", f"python3 tests/slow_constants.py {compiler}", {}))
     # What small programs do not show: a change made tokio four times as dear, and nothing before the landing said so.
     steps.append(("real-cost", f"python3 tools/realcost.py {compiler}", {}))
+    # Many crates in one process, as docs/design/engine.md says.
+    steps.append(("projects", f"python3 tests/projects.py {compiler} 10 && python3 tests/projects.py {compiler} 4 --plan {plans}/just.plan", {}))
     steps.append(("many-crates", f"python3 tests/many_crates.py {compiler}", {}))
     steps.append(("makers", f"python3 tests/makers.py {compiler}", {}))
     steps.append(("std-images", f"python3 tests/std_images.py {compiler} killed_alone damaged_below library_stands_on_gone no_room", {}))
@@ -181,7 +193,8 @@ def all_steps(setup, changed):
     # Then the changed tests with that compiler: what its assertions find shows nowhere else.
     with_asserts = shlex.join(f for f in changed if "/run_freebsd/" not in f)
     cache = os.path.abspath("target/std-asserts")
-    steps.append(("asserts", f"tests/asserts.sh --build && core/target/asserts/debug/derust --make-std {LINUX} {WASM} && BUILT=1 tests/asserts.sh {with_asserts}",
+    steps.append(("asserts", f"tests/asserts.sh --build && core/target/asserts/debug/derust --make-std {LINUX} {WASM} && BUILT=1 tests/asserts.sh {with_asserts}"
+                  f" && python3 tests/projects.py core/target/asserts/debug/derust 3 && python3 tests/projects.py core/target/asserts/debug/derust 2 --plan {plans}/ripgrep.plan",
                   {"DERUST_CACHE": cache, "ASSERTS_CACHE": cache}))
     # Tests for one system or processor have to compile for the others, too.
     if changed_to_run(changed):

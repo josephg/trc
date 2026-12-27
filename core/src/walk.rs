@@ -70,7 +70,7 @@ pub struct Con {
     pub kind: u8,
 }
 /// The items in a stretch of tokens, in the order of the source. All numbers in it count from its start, those of
-/// modules from that of the chunk. `titems`: `next` is the name. `inh`: number of items in inherent impls. `hc`: see
+/// modules from that of the chunk. `inh`: number of items in inherent impls. `hc`: see
 /// `G::hc`.
 #[derive(Default)]
 pub struct Piece {
@@ -322,7 +322,7 @@ struct Head {
 fn bare_aty(tr: u32, tok: u32) -> AType {
     AType {
         name: s::IMPL,
-        tr,
+        of: Giver::Trait(tr).into(),
         tok,
         b0: 0,
         nb: 0,
@@ -450,12 +450,12 @@ impl<'g> Collect<'g> {
     fn asyn(&self, q: u32) -> bool {
         (q..q + 9)
             .map(|q| self.g.tok(q))
-            .take_while(|t| !matches!(t & 63, k::LC | k::SEMI | k::EOF) && *t != kw(s::FN))
+            .take_while(|t| !matches!(t.kind(), k::LC | k::SEMI | k::EOF) && *t != kw(s::FN))
             .any(|t| t == kw(s::ASYNC))
     }
     fn want(&mut self, t: u32, what: &str) {
         if !self.eat(t) {
-            if self.t() & 63 == k::RC && self.g.tok(self.p - 1) & 63 == k::RB {
+            if self.t().kind() == k::RC && self.g.tok(self.p - 1).kind() == k::RB {
                 fail(self.p - 1, "expected item after attributes");
             }
             if t == kw(s::FN) {
@@ -470,11 +470,11 @@ impl<'g> Collect<'g> {
         let mut q = sig;
         while q < self.p {
             let t = self.g.tok(q);
-            if matches!(t & 63, k::LC | k::LP | k::LB) {
-                q += t >> 6;
+            if matches!(t.kind(), k::LC | k::LP | k::LB) {
+                q += t.payload();
             }
             q += 1;
-            if t & 63 == k::LC && self.g.tok(q) == k::COMMA {
+            if t.kind() == k::LC && self.g.tok(q) == k::COMMA {
                 fail(q, crate::fx::say::left_over(self.g, q, "expected item, found `,`"));
             }
         }
@@ -495,13 +495,13 @@ impl<'g> Collect<'g> {
         if self.asyn(self.p) {
             fail(self.p, "expected `extern` or `fn`, found `async`");
         }
-        if t & 63 != k::IDENT {
+        if t.kind() != k::IDENT {
             fail(self.p, crate::fx::say::left_over(g, self.p, "expected `fn`"));
         }
-        if g.name(t >> 6) == "async" && (next == kw(s::FN) || next == kw(s::UNSAFE)) {
+        if g.name(t.payload()) == "async" && (next == kw(s::FN) || next == kw(s::UNSAFE)) {
             fail(self.p, "`async fn` is not permitted in Rust 2015");
         }
-        if next & 63 == k::LP || next == k::LT {
+        if next.kind() == k::LP || next == k::LT {
             fail(self.p, "missing `fn` for function definition");
         }
         fail(self.p + 1, "expected one of `!` or `::`")
@@ -509,9 +509,9 @@ impl<'g> Collect<'g> {
     /// Over a `where` in front of the `=` of a type.
     fn to_eq(&mut self) {
         if self.t() == kw(s::WHERE) {
-            while !matches!(self.t() & 63, k::EQ | k::GE | k::SHREQ | k::SEMI | k::EOF | k::RC) {
-                match self.t() & 63 {
-                    k::LP | k::LB | k::LC => self.p += (self.t() >> 6) + 1,
+            while !matches!(self.t().kind(), k::EQ | k::GE | k::SHREQ | k::SEMI | k::EOF | k::RC) {
+                match self.t().kind() {
+                    k::LP | k::LB | k::LC => self.p += self.t().payload() + 1,
                     // The `=` of `Iterator<Item = u8>` is not the one.
                     k::LT | k::SHL => self.p = self.g.skip_angles(self.p),
                     _ => self.p += 1,
@@ -530,16 +530,16 @@ impl<'g> Collect<'g> {
     }
     fn ident(&mut self) -> u32 {
         let t = self.t();
-        if t & 63 != k::IDENT {
+        if t.kind() != k::IDENT {
             fail(self.p, "expected identifier");
         }
         self.p += 1;
-        t >> 6
+        t.payload()
     }
     /// Skips `! (..)`, or the type `!`.
     #[cold]
     fn skip_call(&mut self) {
-        if self.g.tok(self.p - 1) & 63 == k::MACID {
+        if self.g.tok(self.p - 1).kind() == k::MACID {
             self.p += 1;
             self.skip_group();
         } else {
@@ -547,7 +547,7 @@ impl<'g> Collect<'g> {
         }
     }
     pub fn skip_group(&mut self) {
-        self.p += (self.t() >> 6) + 1;
+        self.p += self.t().payload() + 1;
     }
     fn attrs(&mut self) -> u32 {
         self.inl = 0;
@@ -577,7 +577,7 @@ impl<'g> Collect<'g> {
             if twin(self.g, p + 2) {
                 return PROC;
             }
-            p += (self.g.tok(p + 1) >> 6) + 2;
+            p += self.g.tok(p + 1).payload() + 2;
         }
         0
     }
@@ -591,10 +591,10 @@ impl<'g> Collect<'g> {
     }
     /// `(crate)`, `(in a::b)`, .. or nothing.
     fn area(&mut self) -> u32 {
-        if self.t() & 63 != k::LP {
+        if self.t().kind() != k::LP {
             return AT;
         }
-        let (a, one) = (self.g.tok(self.p + 1), self.t() >> 6 == 2);
+        let (a, one) = (self.g.tok(self.p + 1), self.t().payload() == 2);
         let r = if (a == kw(s::CRATE) || self.g.is_root(a)) && one {
             AT | *self.g.root
         } else if a == kw(s::SELF) && one {
@@ -618,7 +618,7 @@ impl<'g> Collect<'g> {
     /// Where the list of parameters here is, if there are lifetimes in it.
     #[inline]
     fn lt(&self) -> u32 {
-        if self.t() == k::LT && matches!(self.g.tok(self.p + 1) & 63, k::LIFE | k::HASH) {
+        if self.t() == k::LT && matches!(self.g.tok(self.p + 1).kind(), k::LIFE | k::HASH) {
             self.p
         } else {
             0
@@ -641,21 +641,21 @@ impl<'g> Collect<'g> {
     }
     /// At the `{` of a body, not of a generic argument?
     fn at_body(&self) -> bool {
-        self.t() & 63 == k::LC
-            && !matches!(self.g.tok(self.p + (self.t() >> 6) + 1) & 63, k::COMMA | k::GT | k::SHR | k::RB)
+        self.t().kind() == k::LC
+            && !matches!(self.g.tok(self.p + self.t().payload() + 1).kind(), k::COMMA | k::GT | k::SHR | k::RB)
     }
     fn skip_where(&mut self) {
         if self.t() == kw(s::WHERE) {
-            while !self.at_body() && self.t() & 63 != k::SEMI {
+            while !self.at_body() && self.t().kind() != k::SEMI {
                 if self.t() == k::EOF {
                     fail(self.p, "expected `{`");
                 }
-                if self.t() & 63 == k::LC {
+                if self.t().kind() == k::LC {
                     self.skip_group();
                     continue;
                 }
-                if matches!(self.t() & 63, k::LP | k::LB) {
-                    self.p += self.t() >> 6;
+                if matches!(self.t().kind(), k::LP | k::LB) {
+                    self.p += self.t().payload();
                 }
                 self.p += 1;
             }
@@ -664,7 +664,7 @@ impl<'g> Collect<'g> {
     fn skip_to_semi(&mut self) {
         let q = self.p;
         loop {
-            match self.t() & 63 {
+            match self.t().kind() {
                 k::SEMI => break,
                 k::LP | k::LB | k::LC => self.skip_group(),
                 k::EOF => fail(q, NO_SEMI),
@@ -729,10 +729,10 @@ impl<'g> Collect<'g> {
     pub fn whole(&mut self, at: u32) {
         let g = self.g;
         self.item();
-        if g.tok(self.p) & 63 != k::EOF {
+        if g.tok(self.p).kind() != k::EOF {
             let mut a = at;
             while g.tok(a) == k::HASH {
-                a += (g.tok(a + 1) >> 6) + 2;
+                a += g.tok(a + 1).payload() + 2;
             }
             while self.p < g.skip_item(a) {
                 let e = g.skip_item(a);
@@ -822,7 +822,7 @@ impl<'g> Collect<'g> {
     #[cold]
     fn is_restriction(&self) -> bool {
         let g = self.g;
-        let behind = g.tok(self.p + 2 + (g.tok(self.p + 1) >> 6));
+        let behind = g.tok(self.p + 2 + g.tok(self.p + 1).payload());
         g.tok(self.p + 2) == kw(s::IN)
             || [s::TRAIT, s::CONST, s::UNSAFE].iter().any(|word| behind == kw(*word))
             || behind == tok(k::IDENT, s::AUTO)
@@ -835,7 +835,7 @@ impl<'g> Collect<'g> {
         let g = self.g;
         let mut t = self.t();
         // `impl(crate) trait`: see `may_impl`.
-        if t == kw(s::IMPL) && g.tok(self.p + 1) & 63 == k::LP && self.is_restriction() {
+        if t == kw(s::IMPL) && g.tok(self.p + 1).kind() == k::LP && self.is_restriction() {
             g.needs(self.p, IMPLR);
             self.p += 1;
             self.area();
@@ -850,7 +850,7 @@ impl<'g> Collect<'g> {
             }
         }
         // `default impl`, `default unsafe impl`.
-        let part = t & 63 == k::IDENT
+        let part = t.kind() == k::IDENT
             && crate::cfg::default_item(g, self.p)
             && (g.tok(self.p + 1) == kw(s::IMPL)
                 || g.tok(self.p + 1) == kw(s::UNSAFE) && g.tok(self.p + 2) == kw(s::IMPL));
@@ -859,7 +859,7 @@ impl<'g> Collect<'g> {
             self.p += 1;
             t = self.t();
         }
-        let ctr = t & 63 == k::KW && g.const_trait(self.p);
+        let ctr = t.kind() == k::KW && g.const_trait(self.p);
         if ctr {
             g.needs(self.p, CONSTT);
             self.p += 1;
@@ -879,17 +879,17 @@ impl<'g> Collect<'g> {
             t = self.t();
         }
         // A union is a struct, the fields of which are all in the same place.
-        let uni = t == UNI && g.tok(self.p + 1) & 63 == k::IDENT;
+        let uni = t == UNI && g.tok(self.p + 1).kind() == k::IDENT;
         if uni {
             t = kw(s::STRUCT);
         }
-        if t & 63 == k::IDENT && crate::cfg::default_item(g, self.p) {
+        if t.kind() == k::IDENT && crate::cfg::default_item(g, self.p) {
             fail(self.p, "an item cannot be `default`");
         }
         if self.gen_() {
             t = self.t();
         }
-        if t & 63 != k::KW {
+        if t.kind() != k::KW {
             if self.p == start && at_mac(g, self.p) {
                 self.mac(flags, true, &mut |c, e| c.items(e));
                 return None;
@@ -912,12 +912,12 @@ impl<'g> Collect<'g> {
             self.p += 1;
             self.gen_();
             t = self.t();
-            if !matches!(t >> 6, s::FN | s::UNSAFE | s::EXTERN) {
+            if !matches!(t.payload(), s::FN | s::UNSAFE | s::EXTERN) {
                 fail(self.p, "expected `fn`");
             }
         }
         self.p += 1;
-        if flags & attr::REPR != 0 && !matches!(t >> 6, s::STRUCT | s::ENUM) {
+        if flags & attr::REPR != 0 && !matches!(t.payload(), s::STRUCT | s::ENUM) {
             fail(first, "attribute `repr` can only be used on structs, enums and unions");
         }
         Some(Head {
@@ -926,7 +926,7 @@ impl<'g> Collect<'g> {
             at: self.p,
             flags,
             vis,
-            word: t >> 6,
+            word: t.payload(),
             part,
             ctr,
             uns,
@@ -942,13 +942,13 @@ impl<'g> Collect<'g> {
         if matches!(g.name(name), "rustfmt" | "clippy" | "diagnostic" | "miri" | "rust_analyzer") || g.feat(TOOL) {
             crate::attrform::hidden_tool(g, h.at);
         }
-        if self.t() & 63 != k::LC {
+        if self.t().kind() != k::LC {
             return self.file(h.first, h.start, h.at, name, h.vis, h.flags);
         }
         let open = self.p;
         let (p, r) = inner(g, open + 1);
         if r & OFF != 0 {
-            if self.t() >> 6 == 0 {
+            if self.t().payload() == 0 {
                 fail(self.p, "unclosed bracket");
             }
             return self.skip_group();
@@ -1059,7 +1059,7 @@ impl<'g> Collect<'g> {
         let (gt, np) = self.skip_generics();
         let wh = if gt != 0
             || self.t() == kw(s::WHERE)
-            || self.t() & 63 == k::LP && g.tok(self.p + (self.t() >> 6) + 1) == kw(s::WHERE)
+            || self.t().kind() == k::LP && g.tok(self.p + self.t().payload() + 1) == kw(s::WHERE)
         {
             g.find_where(self.p)
         } else {
@@ -1115,11 +1115,11 @@ impl<'g> Collect<'g> {
     /// The variants of enum `id`, which is `a`, with the cursor at the `{`.
     fn variants(&mut self, h: &Head, id: u32, a: &mut Adt) {
         let g = self.g;
-        if self.t() & 63 != k::LC {
+        if self.t().kind() != k::LC {
             fail(self.p, "expected `{`");
         }
         self.heads(h.start);
-        let end = self.p + (self.t() >> 6);
+        let end = self.p + self.t().payload();
         self.p += 1;
         // Does it derive `Default`, and has a variant been marked as that?
         let derived = a.der >> DEFAULT & 1 != 0;
@@ -1147,7 +1147,7 @@ impl<'g> Collect<'g> {
                 definitions::no_visibility(g, self.p, definitions::OF_ENUM);
             }
             let name = self.ident();
-            let kind = match self.t() & 63 {
+            let kind = match self.t().kind() {
                 k::LP => 1,
                 k::LC => 0,
                 _ => 2,
@@ -1204,7 +1204,7 @@ impl<'g> Collect<'g> {
     fn fields(&mut self, h: &Head, a: &mut Adt) {
         let g = self.g;
         if h.uni {
-            if self.t() & 63 != k::LC {
+            if self.t().kind() != k::LC {
                 fail(self.p, "expected `where`, or `{` after the name of a union");
             }
             // Only `Eq` may be derived. The top bit is no derive, see `attr::OPEN`.
@@ -1214,7 +1214,7 @@ impl<'g> Collect<'g> {
                 fail(attr::derive_at(g, h.start, sym), "this trait cannot be derived for unions");
             }
         }
-        a.kind = match self.t() & 63 {
+        a.kind = match self.t().kind() {
             k::LC => 0,
             k::LP => 1,
             _ => 2,
@@ -1247,11 +1247,11 @@ impl<'g> Collect<'g> {
         let lt = self.lt();
         // `impl <T as Tr>::X {`: a type.
         let ty = self.t() == k::LT
-            && g.tok(self.p + 1) & 63 == k::IDENT
+            && g.tok(self.p + 1).kind() == k::IDENT
             && !matches!(g.tok(self.p + 2), k::GT | k::COMMA | k::COLON | k::EQ);
         let (gt, _) = if ty { (0, 0) } else { self.skip_generics() };
         let neg = self.t() == k::BANG
-            && !matches!(g.tok(self.p + 1), x if x & 63 == k::LC || x == kw(s::FOR))
+            && !matches!(g.tok(self.p + 1), x if x.kind() == k::LC || x == kw(s::FOR))
             && self.eat(k::BANG);
         if neg {
             g.gate(self.p - 1, "negative_impls");
@@ -1309,14 +1309,14 @@ impl<'g> Collect<'g> {
             if self.t() == k::EOF {
                 fail(self.p, "expected `{`");
             }
-            if matches!(self.t() & 63, k::LC | k::LP | k::LB) {
+            if matches!(self.t().kind(), k::LC | k::LP | k::LB) {
                 self.skip_group();
                 continue;
             }
             // That of `for<'a>` is another one.
             if self.t() == kw(s::FOR)
                 && at == 0
-                && !(g.tok(self.p + 1) == k::LT && (g.tok(self.p + 2) & 63 == k::LIFE || g.tok(self.p + 2) == k::GT))
+                && !(g.tok(self.p + 1) == k::LT && (g.tok(self.p + 2).kind() == k::LIFE || g.tok(self.p + 2) == k::GT))
             {
                 at = self.p;
             }
@@ -1368,7 +1368,7 @@ impl<'g> Collect<'g> {
         if h.auto && (n != 0 || lt != 0) {
             fail(at, "auto traits cannot have generic parameters");
         }
-        if h.auto && self.t() & 63 != k::LC {
+        if h.auto && self.t().kind() != k::LC {
             fail(self.p, "auto traits cannot have super traits or lifetime bounds");
         }
         if matches!(self.t(), k::EQ | k::GE | k::SHREQ) {
@@ -1386,7 +1386,7 @@ impl<'g> Collect<'g> {
             if self.t() == k::EOF {
                 fail(self.p, "expected `{`");
             }
-            if self.t() & 63 == k::LC {
+            if self.t().kind() == k::LC {
                 self.skip_group();
                 continue;
             }
@@ -1425,7 +1425,7 @@ impl<'g> Collect<'g> {
             fail(first, "auto traits cannot have associated items");
         }
         if a.is_mark() || a.may_overlap() {
-            let q = (h.at..).find(|q| self.g.tok(*q) & 63 == k::LC).unwrap() + 1;
+            let q = (h.at..).find(|q| self.g.tok(*q).kind() == k::LC).unwrap() + 1;
             fail(attrs(self.g, q).0, "marker traits cannot have associated items");
         }
     }
@@ -1550,10 +1550,10 @@ impl<'g> Collect<'g> {
         (x.module, x.scope, x.until) = (m, Some(scope), until);
         // `{ builtin # global_asm(..) }`
         let mut q = self.o.fns[f].body + 4;
-        let end = q + (g.tok(q) >> 6);
+        let end = q + g.tok(q).payload();
         q += 1;
         let mut text = vec![];
-        while q < end && matches!(g.tok(q) & 63, k::STR | k::MACID | k::NTO) {
+        while q < end && matches!(g.tok(q).kind(), k::STR | k::MACID | k::NTO) {
             text.push(b'\n');
             q = x.piece(q, false, &mut text) + 1;
         }
@@ -1566,21 +1566,21 @@ impl<'g> Collect<'g> {
         while q < end {
             let own = if g.tok(q + 1) == k::EQ {
                 q += 2;
-                g.name(g.tok(q - 2) >> 6).to_string()
+                g.name(g.tok(q - 2).payload()).to_string()
             } else {
                 n += 1;
                 (n - 1).to_string()
             };
-            let sym = g.tok(q) & 63 == k::IDENT && g.name(g.tok(q) >> 6) == "sym";
+            let sym = g.tok(q).kind() == k::IDENT && g.name(g.tok(q).payload()) == "sym";
             while q < end && g.tok(q) != k::COMMA {
-                q += if matches!(g.tok(q) & 63, k::LP | k::LB | k::LC | k::NTO) {
-                    (g.tok(q) >> 6) + 1
+                q += if matches!(g.tok(q).kind(), k::LP | k::LB | k::LC | k::NTO) {
+                    g.tok(q).payload() + 1
                 } else {
                     1
                 };
             }
-            if sym && g.tok(q - 1) & 63 == k::IDENT {
-                l.push((own, g.name(g.tok(q - 1) >> 6)));
+            if sym && g.tok(q - 1).kind() == k::IDENT {
+                l.push((own, g.name(g.tok(q - 1).payload())));
             }
             q += 1;
         }
@@ -1742,7 +1742,7 @@ impl<'g> Collect<'g> {
     /// Reads the `{..}` at the cursor of the item that starts at `first`. If there are macros in it that are not known
     /// yet, the whole item becomes a hole: false.
     fn block(&mut self, first: u32, f: impl FnOnce(&mut Self, u32) -> bool) -> bool {
-        if self.t() & 63 != k::LC {
+        if self.t().kind() != k::LC {
             fail(
                 (self.p.saturating_sub(2)..self.p + 3)
                     .find(|q| self.g.tok(*q) == odd::SUFFIX)
@@ -1750,7 +1750,7 @@ impl<'g> Collect<'g> {
                 "expected `{`",
             );
         }
-        let end = self.p + (self.t() >> 6);
+        let end = self.p + self.t().payload();
         let nb = self.bodies.len();
         let l = (
             self.o.names.len(),
@@ -1802,9 +1802,9 @@ impl<'g> Collect<'g> {
     }
     /// At `safe fn` or `safe static`?
     fn safety(&self) -> bool {
-        self.t() & 63 == k::IDENT
+        self.t().kind() == k::IDENT
             && matches!(self.g.tok(self.p + 1), x if x == kw(s::FN) || x == kw(s::STATIC))
-            && self.g.name(self.t() >> 6) == "safe"
+            && self.g.name(self.t().payload()) == "safe"
     }
     /// The linker gets the name of an item in an `extern` block.
     fn plain_name(&self, p: u32, n: u32) {
@@ -1830,7 +1830,9 @@ impl<'g> Collect<'g> {
                 }
                 continue;
             }
-            if (self.t() & 63 != k::KW || self.g.tok(self.p + 1) == k::PATH) && !self.safety() && at_mac(self.g, self.p)
+            if (self.t().kind() != k::KW || self.g.tok(self.p + 1) == k::PATH)
+                && !self.safety()
+                && at_mac(self.g, self.p)
             {
                 if !self.mac_in(flags, &mut |c, e| c.extern_items(e, un, abi)) {
                     return false;
@@ -1869,7 +1871,7 @@ impl<'g> Collect<'g> {
                 continue;
             }
             if self.t() == kw(s::CONST)
-                && matches!(self.g.tok(self.p + 1), t if t & 63 == k::IDENT || t == kw(s::UNDERSCORE))
+                && matches!(self.g.tok(self.p + 1), t if t.kind() == k::IDENT || t == kw(s::UNDERSCORE))
             {
                 fail(self.p + 1, "extern items cannot be `const`");
             }
@@ -1902,7 +1904,7 @@ impl<'g> Collect<'g> {
         let at = self.p;
         let name = self.ident();
         self.plain_name(at, name);
-        match self.t() & 63 {
+        match self.t().kind() {
             k::LT => fail(self.p, "`type`s inside `extern` blocks cannot have generic parameters"),
             k::COLON => fail(self.p, "bounds on `type`s in `extern` blocks have no effect"),
             k::EQ => fail(self.p, "incorrect `type` inside `extern` block"),
@@ -1941,7 +1943,7 @@ impl<'g> Collect<'g> {
                 definitions::no_visibility(self.g, self.p, definitions::OF_TRAIT);
             }
             let vis = self.vis();
-            let dflt = self.t() & 63 == k::IDENT && crate::cfg::default_item(self.g, self.p);
+            let dflt = self.t().kind() == k::IDENT && crate::cfg::default_item(self.g, self.p);
             // In an impl without a trait it says nothing.
             if dflt {
                 self.p += 1;
@@ -2041,10 +2043,10 @@ impl<'g> Collect<'g> {
                 self.g.needs(self.p, FINALF);
                 self.p += 1;
                 let mut q = self.p;
-                while !matches!(self.g.tok(q) & 63, k::LC | k::SEMI | k::EOF) {
+                while !matches!(self.g.tok(q).kind(), k::LC | k::SEMI | k::EOF) {
                     q += 1;
                 }
-                if self.g.tok(q) & 63 != k::LC {
+                if self.g.tok(q).kind() != k::LC {
                     fail(self.p, "`final` is only allowed on associated functions with a body");
                 }
             }
@@ -2081,12 +2083,12 @@ impl<'g> Collect<'g> {
                 if self.o.fns[di(x)].tr & ASYNC != 0 {
                     self.o.atys.push(bare_aty(id, q));
                 }
-                let q = q + (self.g.tok(q) >> 6) + 1;
+                let q = q + self.g.tok(q).payload() + 1;
                 if self.g.tok(q) == k::ARROW {
                     self.rets(q, id);
                 }
             }
-            self.o.titems.push(TItem { def: x, tr: id, next: nm, n: 0 });
+            self.o.titems.push(TItem { def: x, tr: id, name: nm, n: 0 });
         }
         true
     }
@@ -2095,10 +2097,10 @@ impl<'g> Collect<'g> {
     fn rets(&mut self, mut q: u32, id: u32) {
         loop {
             let t = self.g.tok(q);
-            if matches!(t & 63, k::LC | k::SEMI | k::EOF) || t == kw(s::WHERE) {
+            if matches!(t.kind(), k::LC | k::SEMI | k::EOF) || t == kw(s::WHERE) {
                 return;
             }
-            if t & 63 == k::MACID {
+            if t.kind() == k::MACID {
                 q = past_call(self.g, q);
                 continue;
             }
@@ -2110,7 +2112,7 @@ impl<'g> Collect<'g> {
     }
     /// Rejects attributes at the end of a block of items.
     fn no_item(&self) {
-        if self.t() & 63 == k::RC && self.g.tok(self.p - 1) == k::RB {
+        if self.t().kind() == k::RC && self.g.tok(self.p - 1) == k::RB {
             fail(self.p - 1, "expected item after attributes");
         }
     }
@@ -2156,7 +2158,7 @@ impl<'g> Collect<'g> {
     /// A constant or static, with the cursor behind the keyword. `kind`: that of `Konst`, and 4 in an `extern` block, 8
     /// if it is safe there, `WEAK`, which else is one with `#[thread_local]`.
     fn konst(&mut self, kind: u8) -> (u32, Def) {
-        if self.t() & 63 == k::LC {
+        if self.t().kind() == k::LC {
             fail(
                 self.p - 1,
                 if self.g.feature("const_block_items") {
@@ -2188,22 +2190,23 @@ impl<'g> Collect<'g> {
         let (gt, np) = self.skip_generics();
         if np != 0
             && crate::inside()
-            && (at..self.p)
-                .any(|q| self.g.tok(q) & 63 == k::IDENT && self.g.name(self.g.tok(q) >> 6) == "rustc_panics_when_zero")
+            && (at..self.p).any(|q| {
+                self.g.tok(q).kind() == k::IDENT && self.g.name(self.g.tok(q).payload()) == "rustc_panics_when_zero"
+            })
         {
             inl |= crate::inline::LOOK;
         }
         if kind == 1 && np != 0 {
             fail(at, "foreign items may not have type parameters");
         }
-        if self.t() & 63 != k::LP {
+        if self.t().kind() != k::LP {
             fail(self.p, "expected `(`");
         }
         let sig = self.p;
         self.skip_group();
         let body = if kind == 1 {
             loop {
-                match self.t() & 63 {
+                match self.t().kind() {
                     k::SEMI => break,
                     k::LC if self.at_body() => fail(at, "incorrect function inside `extern` block"),
                     k::LP | k::LB | k::LC => self.skip_group(),
@@ -2216,7 +2219,7 @@ impl<'g> Collect<'g> {
             0
         } else {
             loop {
-                match self.t() & 63 {
+                match self.t().kind() {
                     k::LC if self.at_body() => break,
                     k::LC | k::LB | k::LP => self.skip_group(),
                     k::BANG => self.skip_call(),
@@ -2278,7 +2281,7 @@ impl<'g> Collect<'g> {
         loop {
             let tk = self.p;
             let t = self.t();
-            match t & 63 {
+            match t.kind() {
                 // `::`: a step of its own, see `imports::first`.
                 k::PATH if up == 0 => {
                     self.p += 1;
@@ -2287,7 +2290,7 @@ impl<'g> Collect<'g> {
                     if self.t() == k::STAR && !root {
                         fail(tk, "cannot glob-import all possible crates");
                     }
-                    if self.t() & 63 != k::LC {
+                    if self.t().kind() != k::LC {
                         continue;
                     }
                 }
@@ -2302,10 +2305,10 @@ impl<'g> Collect<'g> {
                     return self.import(up, 0, vis, GLOB);
                 }
                 k::LC => {
-                    let end = self.p + (t >> 6);
+                    let end = self.p + t.payload();
                     self.p += 1;
                     // `a::{}`: there must be an `a`.
-                    if self.p == end && up != 0 && self.g.tok(self.o.steps[up as usize - 1].tok) & 63 == k::IDENT {
+                    if self.p == end && up != 0 && self.g.tok(self.o.steps[up as usize - 1].tok).kind() == k::IDENT {
                         self.import(up, s::UNDERSCORE, self.m, TYPE_ONLY);
                     }
                     while self.p < end {
@@ -2319,7 +2322,7 @@ impl<'g> Collect<'g> {
                 }
                 k::IDENT | k::KW => {
                     self.p += 1;
-                    let sym = t >> 6;
+                    let sym = t.payload();
                     let only = sym == s::SELF && up != 0;
                     let more = self.t() == k::PATH;
                     if !only {
@@ -2331,7 +2334,7 @@ impl<'g> Collect<'g> {
                     }
                     let name = self.renamed().unwrap_or_else(|| {
                         let l = self.o.steps[up as usize - 1];
-                        if self.g.tok(l.tok) & 63 == k::KW {
+                        if self.g.tok(l.tok).kind() == k::KW {
                             fail(tk, "imports need to be explicitly named");
                         }
                         l.sym
@@ -2354,7 +2357,7 @@ impl<'g> Collect<'g> {
     /// A `$p:path` in a `use`: its last step.
     #[cold]
     fn use_fragment(&mut self) -> u32 {
-        let end = self.p + (self.t() >> 6);
+        let end = self.p + self.t().payload();
         let mut up = 0;
         self.p += 1;
         if self.t() == k::PATH {
@@ -2363,10 +2366,10 @@ impl<'g> Collect<'g> {
         }
         loop {
             let t = self.t();
-            if self.p >= end || !matches!(t & 63, k::IDENT | k::KW) {
+            if self.p >= end || !matches!(t.kind(), k::IDENT | k::KW) {
                 fail(self.p, "expected identifier");
             }
-            up = self.step(up, t >> 6, self.p);
+            up = self.step(up, t.payload(), self.p);
             self.p += 1;
             if self.p >= end || self.t() != k::PATH {
                 break;

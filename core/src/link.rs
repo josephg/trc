@@ -361,9 +361,7 @@ pub fn own_address(g: &G, f: u32, fnpos: &VArr<FnPlace>, code: &dyn Fn(CodeRef) 
 /// those of other crates that `o` refers to in the order of the references.
 pub fn externs(g: &G, o: &Order, all: bool) -> Vec<u32> {
     let mut externs: Vec<u32> = (g.base.fns..g.fns.len() as u32)
-        .filter(|&f| {
-            is_extern(g, f) && g.fns[f as usize].import & OWN == 0 && (all || o.ext.used[f as usize - o.ext.first])
-        })
+        .filter(|&f| is_extern(g, f) && g.meant(f).is_none() && (all || o.ext.used[f as usize - o.ext.first]))
         .collect();
     externs.extend(&o.ext.of_others);
     externs
@@ -373,7 +371,7 @@ pub fn externs(g: &G, o: &Order, all: bool) -> Vec<u32> {
 #[inline]
 fn is_extern(g: &G, f: u32) -> bool {
     let f = &g.fns[f as usize];
-    f.body == 0 && f.tr == 0
+    f.body == 0 && f.home.is_own()
 }
 
 impl G {
@@ -683,16 +681,15 @@ fn visit<C: Gen>(
             if !is_new(&mut seen_fns[number as usize]) {
                 continue;
             }
-            let f = &g.fns[number as usize];
-            if f.body == 0 && f.import & OWN != 0 {
+            if let Some(own) = g.meant(number).filter(|_| g.fns[number as usize].body == 0) {
                 // Declared here, and in the program under its own name.
-                todo.push(RelocTarget::Code(CodeRef::of_fn(f.import & !OWN)));
+                todo.push(RelocTarget::Code(CodeRef::of_fn(own)));
                 continue;
             }
             if matches!(see(RelocTarget::Code(code)), Seen::Stop) {
                 return;
             }
-            if f.body == 0 {
+            if g.fns[number as usize].body == 0 {
                 continue;
             }
             match fnpos[number as usize].get() {
@@ -1041,9 +1038,8 @@ impl Walk<'_> {
     /// In a project: something names fn `f`, which is only declared, or one that the linker calls.
     fn add_named(&mut self, mut f: u32) {
         let g = self.g;
-        let x = &g.fns[f as usize];
-        if x.body == 0 && x.import & OWN != 0 {
-            f = x.import & !OWN;
+        if g.fns[f as usize].body == 0 {
+            f = g.meant(f).unwrap_or(f);
         }
         if g.fns[f as usize].body == 0 {
             return self.o.ext.note(g, f);
@@ -1082,12 +1078,7 @@ impl Walk<'_> {
     fn add_fn_of_image(&mut self, f: u32) {
         let g = self.g;
         // What the image declares may be in this program, or in another image.
-        let x = &g.fns[f as usize];
-        let f = if x.body == 0 && x.import & OWN != 0 {
-            x.import & !OWN
-        } else {
-            f
-        };
+        let f = g.meant(f).filter(|_| g.fns[f as usize].body == 0).unwrap_or(f);
         if f < g.base.fns && g.fns[f as usize].body != 0 {
             self.add_of_image(f)
         } else {
@@ -1185,13 +1176,12 @@ impl Walk<'_> {
     fn own_static(&self, o: usize) -> Option<u32> {
         let g = self.g;
         let c = g.ob(o).own;
-        if c == NONE || g.consts[c as usize].import & OWN == 0 {
+        if c == NONE {
             return None;
         }
-        let declared = &g.consts[c as usize];
-        let to = g.consts[(declared.import & !OWN) as usize].obj;
+        let to = g.consts[g.meant(c | OWN)? as usize].obj;
         if (to as usize) < self.first_own {
-            fail(declared.tok, "unsupported: a static that the library declares and has");
+            fail(g.consts[c as usize].tok, "unsupported: a static that the library declares and has");
         }
         Some(to)
     }
@@ -1210,7 +1200,7 @@ fn replace(g: &G, o: usize, bytes: Vec<u8>, relocs: Vec<(u32, u32, u32)>) {
         own: old.own,
         val: old.val,
     };
-    g.objs.set(o, Box::into_raw(Box::new(new)));
+    g.change_object(o, new);
 }
 
 /// A section whose bounds the program asks for: objects that stand for them, `true` for the end, and the statics in it.
@@ -1291,12 +1281,9 @@ pub fn show_all<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<FnPlace>, own:
             return instance(i);
         }
         let mut f = code.bits();
-        let x = &g.fns[f as usize];
-        if x.body == 0 {
-            if x.import & OWN == 0 {
-                return String::new();
-            }
-            f = x.import & !OWN;
+        if g.fns[f as usize].body == 0 {
+            let Some(own) = g.meant(f) else { return String::new() };
+            f = own;
         }
         match fnpos[f as usize].get() {
             Where::Batch { batch, .. } => format!(" c{batch}"),
@@ -1582,8 +1569,8 @@ impl CodeAddresses<'_> {
         }
         let number = code.bits() as usize;
         let f = &self.g.fns[number];
-        if f.import & OWN != 0 {
-            return self.of(CodeRef::of_fn(f.import & !OWN));
+        if let Some(own) = self.g.meant(number as u32) {
+            return self.of(CodeRef::of_fn(own));
         }
         if f.body == 0 {
             return self.stubs + self.g.number_of(number as u32) * self.stub;

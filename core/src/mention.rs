@@ -4,6 +4,7 @@
 use crate::ceval::Shown;
 use crate::glob::*;
 use crate::ir::*;
+use crate::lex::Token;
 use crate::lex::{k, tok};
 use std::collections::HashSet;
 
@@ -28,7 +29,7 @@ pub fn strict(g: &G) -> bool {
 fn may_fail(g: &G, mut p: u32) -> bool {
     let mut value = false;
     loop {
-        match g.tok(p) & 63 {
+        match g.tok(p).kind() {
             k::EOF | k::SEMI => return false,
             k::EQ => value = true,
             k::BANG | k::MINUS | k::PLUS | k::STAR | k::SLASH | k::PCT | k::SHL if value => return true,
@@ -135,8 +136,8 @@ fn own_call(g: &G, f: u32) -> u32 {
         return g.ftok(f);
     }
     let fun = &g.fns[f as usize];
-    let called = |q: u32| g.tok(q) == tok(k::IDENT, fun.name) && matches!(g.tok(q + 1) & 63, k::LP | k::PATH);
-    (fun.body..fun.body + (g.tok(fun.body) >> 6))
+    let called = |q: u32| g.tok(q) == tok(k::IDENT, fun.name) && matches!(g.tok(q + 1).kind(), k::LP | k::PATH);
+    (fun.body..fun.body + g.tok(fun.body).payload())
         .find(|q| called(*q))
         .unwrap_or(fun.sig)
 }
@@ -254,7 +255,7 @@ impl Walk {
         for s in g.slots(b) {
             match s {
                 crate::fx::object::Slot::Fn(f, args) => {
-                    let tr = g.fns[f as usize].tr - 1;
+                    let tr = g.fns[f as usize].home.expect_trait();
                     let l = g.trargs(tr, &args);
                     let a = g.on_self(t, &l[1..]);
                     self.todo.push(Item::Fn(

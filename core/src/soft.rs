@@ -363,7 +363,7 @@ impl Fx<'_> {
     pub(super) fn odd_float(&self, m: u32, sym: u32) -> Def {
         let r = self.g.first(m, sym, 0);
         if r == crate::glob::prim(sym) {
-            let p = if self.g.tok(self.p) >> 6 == sym {
+            let p = if self.g.tok(self.p).payload() == sym {
                 self.p
             } else {
                 self.p - 1

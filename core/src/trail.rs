@@ -2,6 +2,7 @@
 //! and where ways part and meet. `graph.rs` makes a graph of it, on which `borrowck.rs` checks the rules. The main pass
 //! writes only if `Fx::tl_on` is set.
 use super::{loans::Way, *};
+use crate::lex::Token;
 
 /// What happens. An operand that nobody said more about is `Use`d.
 #[repr(u8)]
@@ -280,8 +281,6 @@ pub struct Trail {
     /// with the call.
     pub begun: Vec<(u32, u32)>,
     pub calls: Vec<Called>,
-    /// Has a fn item become a pointer?
-    pub reified: bool,
     /// Uses of constants of impls and traits; what the last such constant was given for its parameters; where the path
     /// of the pattern at the cursor begins.
     pub named: Vec<super::constlife::Named>,
@@ -295,6 +294,8 @@ pub struct Trail {
     pub asked: Vec<(u32, u32, u32)>,
     /// The value that each closure is, in this order, and which closure that is.
     pub closed: Vec<(u32, u32)>,
+    /// The calls that stand for a fn that became a pointer, see `REIFIED`.
+    pub pointed: Vec<u32>,
     /// Blocks with items of their own that have been read, the inner ones first: from where, to where, and their
     /// module.
     pub mods: Vec<(u32, u32, u32)>,
@@ -345,12 +346,12 @@ impl Trail {
         self.came = (0, 0);
         self.begun.clear();
         self.calls.clear();
-        self.reified = false;
         self.named.clear();
         self.args.clear();
         self.params.clear();
         self.asked.clear();
         self.closed.clear();
+        self.pointed.clear();
         self.mods.clear();
         self.block = 0;
         self.written.clear();
@@ -897,7 +898,7 @@ impl Fx<'_> {
         lb: u32,
     ) {
         // Behind a `Deref` of the operand, which has no place, it was said already.
-        let inside = lb + 1..=lb + (self.g.tok(lb) >> 6);
+        let inside = lb + 1..=lb + self.g.tok(lb).payload();
         if p.is_none() && self.tl.pend.is_some_and(|x| self.tl.is_temp(x.node) && !inside.contains(&x.tk)) {
             return;
         }
@@ -1327,7 +1328,7 @@ impl Fx<'_> {
             // In `(&f()).g()` the call gave what the pointer read last leads to, not the receiver.
             let came = self.tl_came() && (self.tl.val == NONE || mods(self.sh(was.ty())) == 0);
             if brief || came || self.nd(was.ty()) && !self.lasts(by, was.ty()) {
-                let tk = if came && !(recv < self.tl.came.1 && self.g.tok(recv) & 63 == k::LP) {
+                let tk = if came && !(recv < self.tl.came.1 && self.g.tok(recv).kind() == k::LP) {
                     self.tl.came.1
                 } else if recv != NONE {
                     recv
@@ -1389,7 +1390,7 @@ impl Fx<'_> {
         }
         // It is told of what an own `Deref` is called on.
         let mut of = recv;
-        while matches!(self.g.tok(of) & 63, k::LP | k::NTO | k::STAR) {
+        while matches!(self.g.tok(of).kind(), k::LP | k::NTO | k::STAR) {
             of += 1;
         }
         let by_deref = self.g.tok(of - 1) == k::STAR && of > recv;
@@ -1513,8 +1514,8 @@ impl Fx<'_> {
             self.tl.take_as(Look);
             // The right side may change it only if there is more than a name or a literal.
             let q = self.p + (self.t() == k::AND) as u32;
-            let simple = matches!(self.g.tok(q) & 63, k::STR | k::INT | k::IDENT | k::CHAR)
-                && match self.g.tok(q + 1) & 63 {
+            let simple = matches!(self.g.tok(q).kind(), k::STR | k::INT | k::IDENT | k::CHAR)
+                && match self.g.tok(q + 1).kind() {
                     k::DOT | k::LP | k::LB | k::PATH => false,
                     k::LC => self.nostruct,
                     _ => true,
@@ -1672,7 +1673,7 @@ impl Fx<'_> {
         self.tl.put(Call, 0, tk, self.tl.calls.len() as u32 - 1, 0);
         let n = self.tl.root(El::Temp, ptr);
         self.tl.put(Item, REIFIED, tk, n, to);
-        self.tl.reified = true;
+        self.tl.pointed.push(self.tl.calls.len() as u32 - 1);
         self.tl.made(n, tk);
     }
     /// Of an argument of a format string, which is of type `ty`: the pointer that is kept until all arguments are
@@ -2018,7 +2019,7 @@ impl Fx<'_> {
         self.tl.put(Told, super::constlife::WRITTEN, list, n, list);
     }
     pub(super) fn tl_named(&self, q: u32) -> u32 {
-        if (q..self.p).any(|i| self.g.tok(i) & 63 == k::LIFE && self.g.tok(i) >> 6 != s::UNDERSCORE) {
+        if (q..self.p).any(|i| self.g.tok(i).kind() == k::LIFE && self.g.tok(i).payload() != s::UNDERSCORE) {
             q
         } else {
             0
@@ -2271,7 +2272,7 @@ pub struct Left {
 pub(super) fn names_tuple(g: &G, p: u32, end: u32) -> bool {
     let last = g.tok(end - 1);
     p < end
-        && last & 63 == k::IDENT
-        && g.name(last >> 6).starts_with(char::is_uppercase)
-        && (p..end).all(|q| matches!(g.tok(q) & 63, k::IDENT | k::KW | k::PATH))
+        && last.kind() == k::IDENT
+        && g.name(last.payload()).starts_with(char::is_uppercase)
+        && (p..end).all(|q| matches!(g.tok(q).kind(), k::IDENT | k::KW | k::PATH))
 }

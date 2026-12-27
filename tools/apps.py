@@ -61,7 +61,10 @@ SEPARATOR = " $ "
 UNCHECKED = "-C borrowck=no"
 FREE = 70 << 30  # so many bytes stay free on the disk
 BUILD_SECONDS = 1800
-ONE_SECONDS = 2 * 3600
+OUR_SECONDS = 300  # a build of ours: the longest takes a minute, and one that hangs must not hold up the machine
+ONE_SECONDS = 3600
+# A crate may take our compiler so many times the processor time of the last run, or of rustc if there was none, but always these seconds.
+TIMES, LEAST = 3, 10
 JOBS = "8"
 CALL = '"$DERUST" $DERUST_FLAGS "$@"'
 WRAPPER = cratetests.WRAPPER.replace('"$DERUST" "$@"', CALL)
@@ -69,6 +72,9 @@ WRAPPER = cratetests.WRAPPER.replace('"$DERUST" "$@"', CALL)
 TIMED = WRAPPER.replace(f"exec {CALL}", f"""crate="$CARGO_PKG_NAME $CARGO_PKG_VERSION $CARGO_CRATE_NAME"
 case " $* " in *" --test "*) crate="$crate (tests)";; esac
 TIMEFORMAT="%U $crate"
+while IFS=$'\t' read -r seconds name; do
+    [ "$name" != "$crate" ] || ulimit -S -t "$seconds"
+done < "$DERUST_TIMES.limits"
 {{ time {CALL} 2>&3; }} 3>&2 2>> "$DERUST_TIMES"
 code=$?
 [ $code -le 128 ] || kill -$((code - 128)) $$
@@ -177,6 +183,7 @@ class Built(cratetests.Project):
         self.done = {}  # what `build` gave, by the flags
         self.time = collections.Counter()  # seconds, by what they were for
         self.crates = {}  # processor time of the compiler for each crate, of the first build
+        self.limits = {}  # {crate: seconds of processor time that its compilation may take}
 
     @contextlib.contextmanager
     def timed(self, what):
@@ -193,6 +200,9 @@ class Built(cratetests.Project):
         # With -O our compiler checks its intermediate code: a rule that is broken there is wrong code.
         checked = {"VERIFY": "1"} if "--release" in self.options and self.compiler != "rustc" else {}
         environment = {**self.environment, **checked, "DERUST_FLAGS": self.flags, "DERUST_TIMES": f"{self.target}.times", "CARGO_HOME": cratetests.CARGO_HOME, "RUSTUP_HOME": cratetests.RUSTUP_HOME}
+        with open(f"{self.target}.times.limits", "w") as f:
+            f.writelines(f"{seconds}\t{crate}\n" for crate, seconds in self.limits.items())
+        limit = BUILD_SECONDS if self.compiler == "rustc" or arguments[0] == "fetch" else OUR_SECONDS
         command = ["cargo", *arguments]
         if arguments[0] == "fetch":
             environment["CARGO_NET_OFFLINE"] = "false"
@@ -204,12 +214,12 @@ class Built(cratetests.Project):
         cargo = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
                                  cwd=self.sources, env=environment, stdin=subprocess.DEVNULL, start_new_session=True)
         try:
-            out, said = cargo.communicate(timeout=BUILD_SECONDS)
+            out, said = cargo.communicate(timeout=limit)
         except subprocess.TimeoutExpired:
             note_what_runs(cargo.pid, f"{APPS}/hangs.txt")
             os.killpg(cargo.pid, signal.SIGKILL)
             out, _ = cargo.communicate()
-            return 1, out, f"error: more than {BUILD_SECONDS} s"
+            return 1, out, f"error: more than {limit} s"
         return cargo.returncode, out, said
 
     def build(self):
@@ -240,7 +250,8 @@ class Built(cratetests.Project):
         # A compiler that dies has no message of its own.
         # 70: a panic that it catches, see DERUST_STRICT.
         for crash in re.findall(r"error: could not compile (`[^`]+`[^\n]*)\n\nCaused by:\n[^\n]*\((signal[^)]*|exit status: 70)\)", said):
-            self.errors.setdefault(crash[0], f"error: the compiler dies: {crash[1]}")
+            stopped = "signal: 24" in crash[1]  # SIGXCPU, by `limits`
+            self.errors.setdefault(crash[0], "error: stopped, it took too long" if stopped else f"error: the compiler dies: {crash[1]}")
         # What stops before there is a message for cargo, as with options that are not supported.
         for line in re.findall(r"^error(?:\[E\d+\])?: (?!could not compile|build failed|aborting due).*", said, re.M):
             self.errors.setdefault("compiler", line[:300])
@@ -388,6 +399,19 @@ def own_errors(theirs, ours):
     return {target: error for target, error in ours.errors.items() if target not in theirs.errors}
 
 
+def limit_of(seconds):
+    return min(OUR_SECONDS, max(LEAST, round(TIMES * seconds)))
+
+
+def time_to_keep(seconds, known, failed):
+    """What counts for the next run: not the time of a compilation that was stopped, nor the short one of a crate with an error."""
+    if known is None:
+        return seconds
+    if seconds >= limit_of(known) - 1:
+        return known
+    return max(seconds, known) if failed else seconds
+
+
 def compare(app, args, directory):
     """The result for one app, as it goes into its file."""
     if not cratetests.unpack(f"{app.name}-{app.version}", f"{directory}/source"):
@@ -401,6 +425,9 @@ def compare(app, args, directory):
     problem = theirs.resolve()
     if problem:
         return {"verdict": "out", "why": problem}
+    # What the crates took last time; a compilation that was stopped says nothing about that.
+    known = {**(kept["crates"] if kept else {}), **(read_result(app, args) or {}).get("crates", {})}
+    ours.limits = {crate: limit_of(seconds) for crate, seconds in known.items()}
     before = {}
     try:
         if not kept:
@@ -411,6 +438,7 @@ def compare(app, args, directory):
         result = compare_both(app, args, theirs, ours)
         crates = theirs.crates
     result["slow crates"] = {name: [crates[name], seconds] for name, seconds in ours.crates.items() if name in crates and is_slow(crates[name], seconds)}
+    result["crates"] = {name: time_to_keep(seconds, known.get(name), result.get("missing")) for name, seconds in ours.crates.items()}
     # `seconds`: the two builds, for the table. That of rustc may be an old one.
     result["seconds"] = [round(before.get("build", theirs.time["build"])), round(ours.time["build"])]
     result["kept"] = bool(before)
@@ -461,6 +489,7 @@ def builds_itself(app, missing):
 
 def one(args):
     """Compares one app and writes its result. The folder of what is built goes; the sources of what fails stay."""
+    use_images_of(args.key)
     app = read_app(args.line)
     waited = round(time.time() - float(os.environ.get(ASKED, time.time())), 1)
     directory = f"{APPS}/work/{app.name}{'-O' if args.O else ''}"
@@ -480,8 +509,19 @@ def one(args):
             shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
 
 
+def use_images_of(key):
+    """Each compiler has a folder of its own: one folder keeps only the images of the last few, and others may be at work beside us."""
+    cratetests.CACHE = os.environ["DERUST_CACHE"] = f"{APPS}/std/{key}"
+
+
 def make_images(compiler):
     """Makes all images of the library now: in the sandbox nothing can be written there."""
+    use_images_of(key_of(compiler))
+    os.makedirs(cratetests.CACHE, exist_ok=True)
+    os.utime(cratetests.CACHE)
+    for folder in os.scandir(f"{APPS}/std"):
+        if time.time() - folder.stat().st_mtime > 2 * 86400:
+            shutil.rmtree(folder.path)
     subprocess.run([compiler, "--make-std", cratetests.HOST], check=True, stdin=subprocess.DEVNULL)
 
 
@@ -511,6 +551,7 @@ def again(args):
     """Compiles the crates that failed in `why` once more, without cargo and what it builds before them. `args.crates`: only these."""
     directory = f"{APPS}/work/why-{args.name}"
     compiler = os.path.abspath(args.compiler)
+    use_images_of(key_of(compiler))
     environment = {"PATH": f"{cratetests.toolchain()}/bin:/usr/bin:/bin", "HOME": f"{directory}/tmp", "TMPDIR": f"{directory}/tmp", "DERUST": compiler, "DERUST_CACHE": cratetests.CACHE}
     for name in sorted(os.listdir(f"{directory}/failed")):
         crate = name.rsplit("-", 1)[0]

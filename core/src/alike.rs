@@ -18,9 +18,13 @@ const MOST_WITHIN: usize = 4;
 
 fn members(g: &G) -> &Members {
     g.lenient.members.get_or_init(|| {
-        let of_type = |self_ty: Ty, tr: u32| tr == 0 && self_ty != NONE || tr != 0 && tr & IMPLF == 0;
-        let fns = g.all(&g.fns).filter(|i| of_type(g.fns[*i].self_ty, g.fns[*i].tr));
-        let consts = g.all(&g.consts).filter(|i| of_type(g.consts[*i].self_ty, g.consts[*i].tr));
+        let of_type = |self_ty: Ty, home: HomeBits| match home.get() {
+            Home::Own => self_ty != NONE,
+            Home::Trait(_) => true,
+            Home::Impl(_) => false,
+        };
+        let fns = g.all(&g.fns).filter(|i| of_type(g.fns[*i].self_ty, g.fns[*i].home));
+        let consts = g.all(&g.consts).filter(|i| of_type(g.consts[*i].self_ty, g.consts[*i].home));
         let mut all: Members = fns.map(|i| (g.fns[i].name, mkdef(d::FN, i as u32))).collect();
         all.extend(consts.map(|i| (g.consts[i].name, mkdef(d::CONST, i as u32))));
         all.sort_by_key(|x| (g.name(x.0), x.1));
@@ -34,7 +38,7 @@ fn arguments(g: &G, tok: u32) -> Option<usize> {
     if g.tok(open) == k::PATH && g.tok(open + 1) == k::LT {
         open = g.skip_angles(open + 1);
     }
-    (g.tok(open) & 63 == k::LP).then(|| crate::recover::list(g, open + 1, open + (g.tok(open) >> 6)).len())
+    (g.tok(open).kind() == k::LP).then(|| crate::recover::list(g, open + 1, open + g.tok(open).payload()).len())
 }
 
 /// ``available fields are: `a`, `b` ``
@@ -94,17 +98,14 @@ impl Fx<'_> {
     /// Has type `ty` the member `def`, by itself or by a trait?
     fn has_member(&mut self, ty: Ty, def: Def) -> bool {
         let g = self.g;
-        let (tr, of) = match dk(def) {
-            d::FN => (g.fns[di(def)].tr, g.fns[di(def)].self_ty),
-            _ => (g.consts[di(def)].tr, g.consts[di(def)].self_ty),
+        let (home, of) = match dk(def) {
+            d::FN => (g.fns[di(def)].home, g.fns[di(def)].self_ty),
+            _ => (g.consts[di(def)].home, g.consts[di(def)].self_ty),
         };
-        guard(|| {
-            if tr == 0 {
-                self.usable(def) && self.may_be(of, ty)
-            } else {
-                let tr = tr - 1;
-                (self.implements_any(tr, ty) || self.has_blanket(tr, ty)) && self.has_impl(tr, ty)
-            }
+        // `members` has none of an impl of a trait.
+        guard(|| match home.as_trait() {
+            None => self.usable(def) && self.may_be(of, ty),
+            Some(tr) => (self.implements_any(tr, ty) || self.has_blanket(tr, ty)) && self.has_impl(tr, ty),
         })
         .unwrap_or(false)
     }
@@ -170,8 +171,8 @@ impl Fx<'_> {
         }
         // What two traits have is not proposed, unless the type itself has it.
         let is_own = |def: Def| match dk(def) {
-            d::FN => g.fns[di(def)].tr == 0,
-            _ => g.consts[di(def)].tr == 0,
+            d::FN => g.fns[di(def)].home.is_own(),
+            _ => g.consts[di(def)].home.is_own(),
         };
         let own: Vec<u32> = found.iter().filter(|x| is_own(x.1)).map(|x| x.0).collect();
         let all: Vec<u32> = found.iter().map(|x| x.0).collect();
@@ -200,7 +201,7 @@ impl Fx<'_> {
         let place = crate::importable::place_of(g, def, String::new());
         let container = place.as_ref().filter(|_| kind != "an associated function").map(|place| {
             let mut tok = crate::around::opener(g, place.tok);
-            while !matches!(g.tok(tok - 1) & 63, k::SEMI | k::LC | k::RC | k::RB | k::EOF) {
+            while !matches!(g.tok(tok - 1).kind(), k::SEMI | k::LC | k::RC | k::RB | k::EOF) {
                 tok -= 1;
             }
             Labelled { tok, extent: Extent::Line, label: String::new() }
@@ -268,9 +269,9 @@ impl Fx<'_> {
         let variant = variants[names.iter().position(|name| *name == best).unwrap()];
         let fields = (variant.fields..variant.fields + variant.nfields).map(|i| &g.fields[i as usize]);
         // What is behind the name changes as well.
-        let is_value = !in_pattern && matches!(g.tok(tok + 1) & 63, k::SEMI | k::LP | k::LC);
-        let end = if matches!(g.tok(tok + 1) & 63, k::LP | k::LC) {
-            tok + 2 + (g.tok(tok + 1) >> 6)
+        let is_value = !in_pattern && matches!(g.tok(tok + 1).kind(), k::SEMI | k::LP | k::LC);
+        let end = if matches!(g.tok(tok + 1).kind(), k::LP | k::LC) {
+            tok + 2 + g.tok(tok + 1).payload()
         } else {
             tok + 1
         };
@@ -399,7 +400,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn no_method_as_field(&mut self, e: E, shown: &str) {
         let (g, at) = (self.g, self.p);
-        let name = g.tok(at) >> 6;
+        let name = g.tok(at).payload();
         let types = guard(|| self.steps(e)).unwrap_or_default();
         let all = members(g);
         let mut methods = all
@@ -455,7 +456,7 @@ impl Fx<'_> {
             return error;
         }
         let open = crate::around::opener(g, tok);
-        let given: Vec<u32> = crate::recover::list(g, open + 1, open + (g.tok(open) >> 6))
+        let given: Vec<u32> = crate::recover::list(g, open + 1, open + g.tok(open).payload())
             .into_iter()
             .map(|q| g.tok(q))
             .collect();
@@ -497,8 +498,8 @@ impl Fx<'_> {
             return error;
         }
         let open = crate::around::opener(g, tok);
-        let named = |q: u32| (q..q + 3).map(|q| g.tok(q)).find(|word| word & 63 == k::IDENT);
-        let given: Vec<u32> = crate::recover::list(g, open + 1, open + (g.tok(open) >> 6))
+        let named = |q: u32| (q..q + 3).map(|q| g.tok(q)).find(|word| word.kind() == k::IDENT);
+        let given: Vec<u32> = crate::recover::list(g, open + 1, open + g.tok(open).payload())
             .into_iter()
             .filter_map(named)
             .collect();

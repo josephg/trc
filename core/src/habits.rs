@@ -51,7 +51,7 @@ impl Fx<'_> {
         if !vain {
             return;
         }
-        let q = if g.tok(end) & 63 == k::RP {
+        let q = if g.tok(end).kind() == k::RP {
             open(g, end) - 1
         } else {
             end
@@ -140,7 +140,10 @@ impl Fx<'_> {
         let g = self.g;
         if i.op == op::DROP {
             return i.x & crate::ir::DF_FLAG == 0
-                && matches!(g.fns[f as usize].tr, m if m & IMPLF != 0 && g.timpls[(m & !IMPLF) as usize].tr == DROP)
+                && g.fns[f as usize]
+                    .home
+                    .as_impl()
+                    .is_some_and(|im| g.timpls[im as usize].tr == DROP)
                 && self.norm(i.ty, true) == g.fns[f as usize].self_ty;
         }
         if !matches!(i.op, op::CALL | op::CALLG)

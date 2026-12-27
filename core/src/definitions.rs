@@ -2,6 +2,7 @@
 //! there.
 use crate::fail::{CompileError, Edit, Labelled, Remark};
 use crate::glob::G;
+use crate::lex::Token;
 use crate::lex::{k, kw, s};
 use crate::marks::Extent;
 
@@ -33,7 +34,7 @@ pub fn within_enum(g: &G, e: CompileError, name: u32) -> CompileError {
     }
     // Of the list itself, or of one within a variant?
     let is_of_list = crate::attr::open_of(g, close_around(g, q)) == open_behind(g, name);
-    let is_field = is_of_list && g.tok(q) == k::COLON && g.tok(q - 1) & 63 == k::IDENT;
+    let is_field = is_of_list && g.tok(q) == k::COLON && g.tok(q - 1).kind() == k::IDENT;
     if e.msg.starts_with("expected one of ") && is_of_list && !is_field {
         return e.help(VARIANTS);
     }
@@ -58,9 +59,9 @@ pub fn within_enum(g: &G, e: CompileError, name: u32) -> CompileError {
 }
 
 fn close_around(g: &G, mut q: u32) -> u32 {
-    while !matches!(g.tok(q) & 63, k::RP | k::RB | k::RC | k::EOF) {
-        q += if matches!(g.tok(q) & 63, k::LP | k::LB | k::LC) {
-            (g.tok(q) >> 6) + 1
+    while !matches!(g.tok(q).kind(), k::RP | k::RB | k::RC | k::EOF) {
+        q += if matches!(g.tok(q).kind(), k::LP | k::LB | k::LC) {
+            g.tok(q).payload() + 1
         } else {
             1
         };
@@ -69,7 +70,7 @@ fn close_around(g: &G, mut q: u32) -> u32 {
 }
 
 fn open_behind(g: &G, name: u32) -> u32 {
-    (name..).find(|q| matches!(g.tok(*q) & 63, k::LC | k::EOF)).unwrap()
+    (name..).find(|q| matches!(g.tok(*q).kind(), k::LC | k::EOF)).unwrap()
 }
 
 /// An item where a field or a variant should be: from `start` on, with its visibility, and without that at `q`. `end`:
@@ -78,7 +79,7 @@ fn open_behind(g: &G, name: u32) -> u32 {
 pub fn item(g: &G, kind: &str, start: u32, q: u32, end: impl FnOnce(u32) -> Option<u32>) -> Option<CompileError> {
     let is_before_fn = |q: &u32| {
         let word = g.tok(*q);
-        word & 63 == k::STR
+        word.kind() == k::STR
             || [s::CONST, s::ASYNC, s::UNSAFE, s::EXTERN]
                 .iter()
                 .any(|before| word == kw(*before))
@@ -92,10 +93,10 @@ pub fn item(g: &G, kind: &str, start: u32, q: u32, end: impl FnOnce(u32) -> Opti
                 .help("see https://doc.rust-lang.org/book/ch05-03-method-syntax.html for more information"),
         );
     }
-    if kind == "enum" && (word == kw(s::STRUCT) || word == kw(s::ENUM)) && g.tok(q + 1) & 63 == k::IDENT {
+    if kind == "enum" && (word == kw(s::STRUCT) || word == kw(s::ENUM)) && g.tok(q + 1).kind() == k::IDENT {
         let end = end(q)?;
         let end = end + (g.tok(end) == k::COMMA) as u32;
-        let word = g.name(word >> 6);
+        let word = g.name(word.payload());
         let help = Remark {
             level: "help",
             text: format!("consider creating a new `{word}` definition instead of nesting"),
@@ -117,7 +118,7 @@ pub fn item(g: &G, kind: &str, start: u32, q: u32, end: impl FnOnce(u32) -> Opti
 #[cold]
 pub fn no_visibility(g: &G, at: u32, why: &str) -> ! {
     let within = [s::CRATE, s::SELF, s::SUPER, s::IN];
-    let is_limited = g.tok(at + 1) & 63 == k::LP && within.iter().any(|word| g.tok(at + 2) == kw(*word));
+    let is_limited = g.tok(at + 1).kind() == k::LP && within.iter().any(|word| g.tok(at + 2) == kw(*word));
     let end = if is_limited {
         crate::lint::close(g, at + 1) + 1
     } else {
@@ -148,11 +149,11 @@ pub fn non_item(g: &G, open: u32, q: u32) -> CompileError {
     let e = e
         .label("non-item starts here")
         .beside(open, Extent::Token, "item list starts here")
-        .beside(open + (g.tok(open) >> 6), Extent::Token, "item list ends here");
+        .beside(open + g.tok(open).payload(), Extent::Token, "item list ends here");
     let before = g.tok(q - 1);
-    let semicolon = if g.tok(q) == k::SEMI && (before == k::SEMI || before & 63 == k::RC) {
+    let semicolon = if g.tok(q) == k::SEMI && (before == k::SEMI || before.kind() == k::RC) {
         q
-    } else if g.tok(q) & 63 == k::LC && before == k::SEMI {
+    } else if g.tok(q).kind() == k::LC && before == k::SEMI {
         q - 1
     } else {
         return e;

@@ -3,6 +3,7 @@
 //! a *placeholder*, one that nothing is known of. The impl, and those that it needs in turn, say in relations what it
 //! would have to be.
 use super::{graph::*, lifetimes::*, regions::*, trail::*, *};
+use crate::lex::Token;
 use std::collections::HashMap;
 
 /// The placeholder `p` of a bound with the trait `tr`. What was there before it cannot name it; `back`: those of them
@@ -70,7 +71,7 @@ impl Fx<'_> {
     fn binds_lives(&self, mut q: u32) -> bool {
         loop {
             match self.g.tok(q) {
-                t if matches!(t & 63, k::LC | k::SEMI | k::EOF) => return false,
+                t if matches!(t.kind(), k::LC | k::SEMI | k::EOF) => return false,
                 t if t == kw(s::FOR) && self.g.tok(q + 1) == k::LT => return true,
                 _ => q += 1,
             }
@@ -335,7 +336,7 @@ impl Maker<'_, '_> {
     }
     /// Is such a fn called in this body, or one made a pointer?
     pub(super) fn asks_any_here(&mut self) -> bool {
-        self.fx.tl.reified
+        !self.fx.tl.pointed.is_empty()
             || (0..self.fx.tl.calls.len()).any(|i| {
                 let (f, gv) = (self.fx.tl.calls[i].f, self.fx.tl.calls[i].gv);
                 f != NONE && (self.asks_any(f) || self.fx.takes_fn(f, gv))

@@ -1,6 +1,7 @@
 //! Which lifetimes the drop of a value can reach, as in dropck of rustc: an own `Drop` reaches all but what is
 //! `#[may_dangle]`, and an object all; a pointer none.
 use super::{graph::*, lifetimes::*, regions::Vars, *};
+use crate::lex::Token;
 use std::{collections::HashMap, rc::Rc};
 
 /// Dropped is a value of the type, so that its own `Drop` runs. All: any lifetime in the type is used.
@@ -181,20 +182,20 @@ fn dangling(g: &G, i: usize) -> (Vec<bool>, Vec<bool>) {
         p < end
     } {
         let t = g.tok(p);
-        match t & 63 {
+        match t.kind() {
             // An attribute.
             k::HASH if head => {
-                let to = p + 1 + (g.tok(p + 1) >> 6);
+                let to = p + 1 + g.tok(p + 1).payload();
                 may |= (p..to).any(|q| g.tok(q) == tok(k::IDENT, name));
                 p = to;
             }
-            k::LP | k::LB | k::LC => p += t >> 6,
+            k::LP | k::LB | k::LC => p += t.payload(),
             k::LT => deep += 1,
             k::GT => deep -= 1,
             k::SHR => deep -= 2,
             k::COMMA if deep == 0 => (may, head) = (false, true),
             _ if head => {
-                if t & 63 == k::LIFE { &mut lives } else { &mut types }.push(may);
+                if t.kind() == k::LIFE { &mut lives } else { &mut types }.push(may);
                 head = false;
             }
             _ => {}
@@ -246,12 +247,12 @@ fn held_in(g: &G, it: u32) -> Vec<bool> {
         let mut l = vec![];
         while matches!(g.tok(q), k::COLON | k::PLUS) {
             q += 1;
-            if g.tok(q) & 63 == k::LIFE {
-                l.push(g.tok(q) >> 6);
+            if g.tok(q).kind() == k::LIFE {
+                l.push(g.tok(q).payload());
                 q += 1;
                 continue;
             }
-            while !matches!(g.tok(q) & 63, k::PLUS | k::COMMA | k::EQ | k::SEMI | k::LC | k::EOF | k::GT)
+            while !matches!(g.tok(q).kind(), k::PLUS | k::COMMA | k::EQ | k::SEMI | k::LC | k::EOF | k::GT)
                 && g.tok(q) != kw(s::WHERE)
             {
                 q = if g.tok(q) == k::LT { g.skip_angles(q) } else { q + 1 };
@@ -263,17 +264,17 @@ fn held_in(g: &G, it: u32) -> Vec<bool> {
     // `long: short`, from the list and from behind `where`.
     let (mut names, mut pairs) = (vec![], vec![]);
     let mut p = list + 1;
-    while p < past && g.tok(p) & 63 == k::LIFE {
-        names.push(g.tok(p) >> 6);
+    while p < past && g.tok(p).kind() == k::LIFE {
+        names.push(g.tok(p).payload());
         let (l, end) = bounds(p + 1);
-        pairs.extend(l.into_iter().map(|x| (g.tok(p) >> 6, x)));
+        pairs.extend(l.into_iter().map(|x| (g.tok(p).payload(), x)));
         p = end + 1;
     }
     if g.tok(q) == kw(s::WHERE) {
-        while !matches!(g.tok(q) & 63, k::SEMI | k::EQ | k::EOF | k::LC) {
+        while !matches!(g.tok(q).kind(), k::SEMI | k::EQ | k::EOF | k::LC) {
             q += 1;
-            if g.tok(q) & 63 == k::LIFE && g.tok(q + 1) == k::COLON {
-                let long = g.tok(q) >> 6;
+            if g.tok(q).kind() == k::LIFE && g.tok(q + 1) == k::COLON {
+                let long = g.tok(q).payload();
                 let (l, end) = bounds(q + 1);
                 pairs.extend(l.into_iter().map(|x| (long, x)));
                 q = end - 1;

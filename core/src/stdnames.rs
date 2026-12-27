@@ -340,7 +340,7 @@ impl Drops {
                 continue;
             }
             g.fns.at(i).gives = true;
-            let method = f.tr != 0 || f.self_ty != NONE;
+            let method = !f.home.is_own() || f.self_ty != NONE;
             if method && show {
                 eprintln!("method {}", g.name(f.name));
             }

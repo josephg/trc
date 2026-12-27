@@ -76,7 +76,7 @@ impl Fx<'_> {
         };
         let plain = |f: u32| {
             let f = &g.fns[f as usize];
-            !f.cabi && !f.vari && !f.unsaf && f.tr == 0 && f.intr == 0 && f.opaques == 0
+            !f.cabi && !f.vari && !f.unsaf && f.home.is_own() && f.intr == 0 && f.opaques == 0
         };
         if mods(a) != 0 || !plain(f) || !plain(h) {
             return None;

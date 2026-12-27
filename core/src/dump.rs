@@ -3,6 +3,7 @@
 //! not supported.
 use crate::attr::{malformed, placed, refuse, stays, ADTS, CONST, FNS, IMPL, STATIC, TRAIT, TYPE};
 use crate::glob::{fail, guard, show, t, CompileError, Ty, G};
+use crate::lex::Token;
 use crate::lex::{k, kw, s};
 use crate::mac::RUSTC;
 
@@ -51,7 +52,7 @@ pub fn attribute(g: &G, p: u32, end: u32, name: &str) {
     if !g.feature("rustc_attrs") {
         return;
     }
-    let inner = g.tok(p - 1) & 63 == k::LB && g.tok(p - 2) == k::BANG;
+    let inner = g.tok(p - 1).kind() == k::LB && g.tok(p - 2) == k::BANG;
     if at == Crate && !inner {
         refuse(g, end, p, format!("the `rustc_dump_{name}` attribute can only be used on the crate"));
     }
@@ -64,14 +65,14 @@ pub fn attribute(g: &G, p: u32, end: u32, name: &str) {
     }
 }
 fn layout_attribute(g: &G, p: u32, end: u32) {
-    let list = g.tok(p + 1) & 63 == k::LP && p + 2 + (g.tok(p + 1) >> 6) == end;
+    let list = g.tok(p + 1).kind() == k::LP && p + 2 + g.tok(p + 1).payload() == end;
     if !list {
         malformed(g, p, end);
     }
     g.needs(p, RUSTC);
     let mut q = p + 2;
     while q + 1 < end {
-        let known = g.tok(q) & 63 == k::IDENT && LAYOUT.contains(&g.name(g.tok(q) >> 6));
+        let known = g.tok(q).kind() == k::IDENT && LAYOUT.contains(&g.name(g.tok(q).payload()));
         if !known || q + 2 != end && g.tok(q + 1) != k::COMMA {
             malformed(g, p, end);
         }
@@ -89,8 +90,8 @@ fn layout_attribute(g: &G, p: u32, end: u32) {
 /// Where the item begins after the attribute that ends before `end`, behind other attributes.
 fn item(g: &G, end: u32) -> u32 {
     let mut q = end + 1;
-    while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB {
-        q += 2 + (g.tok(q + 1) >> 6);
+    while g.tok(q) == k::HASH && g.tok(q + 1).kind() == k::LB {
+        q += 2 + g.tok(q + 1).payload();
     }
     q
 }
@@ -99,10 +100,10 @@ fn item(g: &G, end: u32) -> u32 {
 pub fn layouts(g: &G) -> Vec<CompileError> {
     let mut errors = vec![];
     for (p, item) in g.dumps.lock().unwrap().iter() {
-        let end = p + 1 + (g.tok(p + 1) >> 6);
+        let end = p + 1 + g.tok(p + 1).payload();
         for q in (p + 2..end).filter(|q| g.tok(*q) != k::COMMA) {
             let old = show(true);
-            let answer = guard(|| layout(g, *item, g.name(g.tok(q) >> 6)));
+            let answer = guard(|| layout(g, *item, g.name(g.tok(q).payload())));
             show(old);
             errors.push(match answer {
                 Ok(msg) => CompileError::new(*item, msg),
@@ -138,8 +139,8 @@ fn layout(g: &G, q: u32, what: &str) -> String {
 fn type_of(g: &G, mut q: u32) -> Option<(Ty, bool)> {
     if g.tok(q) == kw(s::PUB) {
         q += 1;
-        if g.tok(q) & 63 == k::LP {
-            q += (g.tok(q) >> 6) + 1;
+        if g.tok(q).kind() == k::LP {
+            q += g.tok(q).payload() + 1;
         }
     }
     // `Adt::tok` is behind the name, `Alias::tok` behind the `=`.

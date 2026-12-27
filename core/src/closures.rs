@@ -1,6 +1,7 @@
 //! The names of the types of closures and of blocks like `async {}`: they are told by where they are written, as
 //! `{closure@src/main.rs:2:13: 2:16}`.
 use crate::glob::*;
+use crate::lex::Token;
 use crate::lex::{k, kw, s};
 use crate::marks::Extent;
 use crate::report::Stretch;
@@ -38,9 +39,9 @@ fn written(g: &G, of: &Clo) -> Option<String> {
         Extent::Thing
     } else if matches!(of.kind, CORO | GENR | AGEN) {
         // The future of an `async fn` begins at none of these words.
-        (first == kw(s::ASYNC) || first >> 6 == s::GEN && matches!(first & 63, k::IDENT | k::KW))
+        (first == kw(s::ASYNC) || first.payload() == s::GEN && matches!(first.kind(), k::IDENT | k::KW))
             .then_some(Extent::Scrutinee)?
-    } else if matches!(first, k::OR | k::OROR) || first & 63 == k::KW {
+    } else if matches!(first, k::OR | k::OROR) || first.kind() == k::KW {
         Extent::Closure
     } else {
         return None;

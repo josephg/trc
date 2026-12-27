@@ -182,12 +182,11 @@ impl G {
         };
         match self.tys[(t & BASE) as usize] {
             Tk::Proj(i, e) => {
-                let tr = self.atys[i as usize].tr;
-                if tr >= self.base.traits && tr & OPAQUE == 0 && {
-                    let t = &self.traits[tr as usize];
-                    self.names.get(t.module, t.name).tvis != 0
-                } {
-                    Some(&self.traits[tr as usize])
+                let own = self.atys[i as usize].of.as_trait().filter(|tr| *tr >= self.base.traits);
+                let private = own.map(|tr| &self.traits[tr as usize]);
+                let private = private.filter(|t| self.names.get(t.module, t.name).tvis != 0);
+                if private.is_some() {
+                    private
                 } else {
                     self.private_proj(e)
                 }
@@ -670,9 +669,9 @@ impl G {
             let l = self.toks_at(c.base, c.base + c.n);
             (0..l.len()).any(|i| {
                 l[i] == tok(k::IDENT, n)
-                    && match l[..i].iter().rposition(|t| t & 63 == k::LP) {
-                        Some(p) if p != 0 && l[p - 1] & 63 == k::IDENT => {
-                            !matches!(self.name(l[p - 1] >> 6), "deny" | "forbid")
+                    && match l[..i].iter().rposition(|t| t.kind() == k::LP) {
+                        Some(p) if p != 0 && l[p - 1].kind() == k::IDENT => {
+                            !matches!(self.name(l[p - 1].payload()), "deny" | "forbid")
                         }
                         _ => true,
                     }
@@ -819,7 +818,7 @@ impl G {
     #[cold]
     fn virt15_(&self, m: u32, q: u32) -> Option<u32> {
         let t = self.tok(q);
-        (t & 63 == k::IDENT && !crate::mac::dollar(t) && self.root15(m).is_none() && self.edition_of(q) == "2015")
+        (t.kind() == k::IDENT && !crate::mac::dollar(t) && self.root15(m).is_none() && self.edition_of(q) == "2015")
             .then(|| self.crate_of(m))
     }
     /// What `::sym` is in module `m`, in namespace `ns`.
@@ -845,7 +844,7 @@ impl G {
     }
     /// Is it the `$crate` of this one?
     pub fn is_root(&self, t: u32) -> bool {
-        crate::mac::dollar(t) && self.names.get(0, t >> 6).ty == mkdef(d::MOD, *self.root)
+        crate::mac::dollar(t) && self.names.get(0, t.payload()).ty == mkdef(d::MOD, *self.root)
     }
     /// The root of the crate that module `m` is in.
     #[inline]

@@ -42,18 +42,21 @@ impl Fx<'_> {
         for i in 0..fun.np as u32 {
             let var = self.ltl[(gv + i) as usize];
             // A parameter of the impl is one of the type that it is of.
-            let of_type = g.adt(fun.self_ty).filter(|_| fun.tr == 0 && fun.self_ty != NONE).and_then(|a| {
-                let Tk::App(adt, from, n) = g.tys[fun.self_ty as usize] else {
-                    return None;
-                };
-                let at = g
-                    .tylist
-                    .slice(from as usize, n as usize)
-                    .iter()
-                    .position(|t| *t == t::PARAM0 + i)?;
-                let _ = a;
-                Some((mkdef(d::CTOR, adt), at as u32))
-            });
+            let of_type = g
+                .adt(fun.self_ty)
+                .filter(|_| fun.home.is_own() && fun.self_ty != NONE)
+                .and_then(|a| {
+                    let Tk::App(adt, from, n) = g.tys[fun.self_ty as usize] else {
+                        return None;
+                    };
+                    let at = g
+                        .tylist
+                        .slice(from as usize, n as usize)
+                        .iter()
+                        .position(|t| *t == t::PARAM0 + i)?;
+                    let _ = a;
+                    Some((mkdef(d::CTOR, adt), at as u32))
+                });
             let (owner, param) = of_type.unwrap_or((mkdef(d::FN, f as u32), i));
             self.origins.push(Origin { var, owner, param, tok: self.p });
         }
@@ -174,7 +177,7 @@ impl Fx<'_> {
 
     fn spot(&self, tok: u32) -> Spot {
         let g = self.g;
-        let is_call = g.tok(tok) & 63 == k::LP;
+        let is_call = g.tok(tok).kind() == k::LP;
         let mut last = tok - is_call as u32;
         let is_generic = matches!(g.tok(last), k::GT | k::SHR);
         if is_generic {
@@ -187,8 +190,8 @@ impl Fx<'_> {
             crate::spans::path_start(g, last)
         };
         let open = if is_call { tok } else { tok + 1 };
-        let end = if g.tok(open) & 63 == k::LP {
-            open + (g.tok(open) >> 6) + 1
+        let end = if g.tok(open).kind() == k::LP {
+            open + g.tok(open).payload() + 1
         } else {
             tok + 1
         };
@@ -306,7 +309,7 @@ impl Fx<'_> {
         };
         let mut e = if let Some(&(at, ty)) = declared {
             let ty = self.sh(ty);
-            let variable = g.name(g.tok(at) >> 6);
+            let variable = g.name(g.tok(at).payload());
             let is_bare = self.is_unsolved(ty);
             let start = at - (g.tok(at - 1) == kw(s::MUT)) as u32;
             let msg = if is_bare {
@@ -379,7 +382,8 @@ impl Fx<'_> {
             }
             if !spot.is_generic {
                 // The type stands before the name of its fn, but a variant has the arguments itself.
-                let is_fn_of_type = dk(origin.owner) != d::FN && g.tok(spot.name) >> 6 != g.adts[di(origin.owner)].name;
+                let is_fn_of_type =
+                    dk(origin.owner) != d::FN && g.tok(spot.name).payload() != g.adts[di(origin.owner)].name;
                 let is_variant = is_fn_of_type && !self.is_fn_name(spot.name);
                 let at = if is_fn_of_type && !is_variant {
                     spot.name - 2
@@ -428,7 +432,7 @@ impl Fx<'_> {
         } else {
             g.fns[self.cur as usize].body
         };
-        body == 0 || self.p >= body + (g.tok(body) >> 6)
+        body == 0 || self.p >= body + g.tok(body).payload()
     }
     /// The word `const` of parameter `param`, if that is one of a constant.
     fn const_param(&self, owner: Def, name: &str) -> Option<u32> {
@@ -441,7 +445,7 @@ impl Fx<'_> {
         if gt == 0 {
             return None;
         }
-        let is_name = |q: &u32| g.tok(q + 1) & 63 == k::IDENT && g.name(g.tok(q + 1) >> 6) == name;
+        let is_name = |q: &u32| g.tok(q + 1).kind() == k::IDENT && g.name(g.tok(q + 1).payload()) == name;
         (gt..g.skip_angles(gt)).find(|q| g.tok(*q) == kw(s::CONST) && is_name(q))
     }
     /// The token of an origin in the source, if it is written there and not in the text of a macro.
@@ -458,7 +462,7 @@ impl Fx<'_> {
         }
         let spot = self.spot(origin.tok);
         let of = g.fns[di(origin.owner)].of_trait()?;
-        if spot.is_method || spot.start == spot.name || g.tok(spot.name - 2) >> 6 != g.traits[of as usize].name {
+        if spot.is_method || spot.start == spot.name || g.tok(spot.name - 2).payload() != g.traits[of as usize].name {
             return None;
         }
         let msg = "cannot call associated function on trait without specifying the corresponding `impl` type";
@@ -483,7 +487,7 @@ impl Fx<'_> {
     /// Is `|` or a parameter of a closure at `q`?
     fn is_of_closure(&self, q: u32) -> bool {
         let g = self.g;
-        q < crate::X0 && (g.tok(q) == k::OR || matches!(g.tok(q - 1), k::OR | k::COMMA) && g.tok(q) & 63 == k::IDENT)
+        q < crate::X0 && (g.tok(q) == k::OR || matches!(g.tok(q - 1), k::OR | k::COMMA) && g.tok(q).kind() == k::IDENT)
     }
 
     /// Does rustc ask for an impl of trait `tr` before it says that a type is not known?
@@ -535,7 +539,7 @@ impl Fx<'_> {
     /// Is the name at `q` one of a fn, and not of a variant?
     fn is_fn_name(&self, q: u32) -> bool {
         self.g
-            .name(self.g.tok(q) >> 6)
+            .name(self.g.tok(q).payload())
             .starts_with(|c: char| c.is_lowercase() || c == '_')
     }
     fn described(&self, owner: Def, is_method: bool) -> (&'static str, String) {
@@ -544,7 +548,7 @@ impl Fx<'_> {
             let f = &g.fns[di(owner)];
             let kind = if is_method {
                 "method"
-            } else if f.tr != 0 || f.self_ty != NONE && f.self_ty != 0 {
+            } else if !f.home.is_own() || f.self_ty != NONE && f.self_ty != 0 {
                 "associated function"
             } else {
                 "function"
@@ -581,7 +585,7 @@ impl Fx<'_> {
         }
         let start = (1..=at)
             .rev()
-            .find(|q| matches!(g.tok(*q) & 63, k::SEMI | k::LC | k::RC) || g.tok(*q) == kw(s::LET));
+            .find(|q| matches!(g.tok(*q).kind(), k::SEMI | k::LC | k::RC) || g.tok(*q) == kw(s::LET));
         let of_let = start.filter(|q| g.tok(*q) == kw(s::LET));
         if let Some(colon) = of_let.and_then(|start| (start..at).find(|q| g.tok(*q) == k::COLON)) {
             if g.tok(g.skip_ty(colon + 1)) == k::SEMI {
@@ -590,7 +594,7 @@ impl Fx<'_> {
                     .label("cannot infer type");
             }
         }
-        if g.tok(at) & 63 != k::IDENT {
+        if g.tok(at).kind() != k::IDENT {
             return e;
         }
         let help = |text: String| Remark {
@@ -603,7 +607,7 @@ impl Fx<'_> {
         let (before, behind) = (g.tok(at - 1), g.tok(at + 1));
         let is_let = before == kw(s::LET) || before == kw(s::MUT) && g.tok(at - 2) == kw(s::LET);
         if is_let && matches!(behind, k::EQ | k::SEMI) {
-            let name = g.name(g.tok(at) >> 6);
+            let name = g.name(g.tok(at).payload());
             return e.remark(help(format!("consider giving `{name}` an explicit type")));
         }
         if matches!(before, k::OR | k::COMMA) && matches!(behind, k::OR | k::COMMA) {

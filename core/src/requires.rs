@@ -5,6 +5,7 @@ use crate::around::{around_argument, own_fns, Reasons, Value};
 use crate::attr;
 use crate::fail::{Labelled, Remark};
 use crate::glob::*;
+use crate::lex::Token;
 use crate::lex::{k, kw, odd, s};
 use crate::marks::Extent;
 use crate::spans;
@@ -17,7 +18,7 @@ pub fn reasons(g: &G, at: u32, tr: u32) -> Reasons {
 
 fn required(g: &G, at: u32, tr: u32) -> Reasons {
     for user in users(g, at) {
-        let mut items = items_named(g, g.tok(user.name) >> 6);
+        let mut items = items_named(g, g.tok(user.name).payload());
         items.extend(user.item);
         let is_known = !items.is_empty();
         let mut found = items.iter().filter_map(|item| Some((item, item.bound(g, tr, &user.which)?)));
@@ -55,7 +56,7 @@ fn required(g: &G, at: u32, tr: u32) -> Reasons {
 #[cold]
 pub fn bound_of(g: &G, name: u32, tr: u32) -> Option<Remark> {
     let find = || {
-        let items = items_named(g, g.tok(name) >> 6);
+        let items = items_named(g, g.tok(name).payload());
         let [item] = &items[..] else { return None };
         Some(item.remark(g, &item.bound(g, tr, &Which::Any)?))
     };
@@ -90,7 +91,7 @@ fn users(g: &G, at: u32) -> Vec<User> {
         if matches!(g.tok(name), k::GT | k::SHR) {
             name = spans::open_angle(g, name) - 2;
         }
-        if g.tok(name) & 63 == k::IDENT {
+        if g.tok(name).kind() == k::IDENT {
             let which = Which::Argument(spans::list(g, open + 1, at + 1).len().max(1) - 1);
             let is_method = g.tok(name - 1) == k::DOT;
             let start = if is_method { name } else { spans::path_start(g, name) };
@@ -98,15 +99,15 @@ fn users(g: &G, at: u32) -> Vec<User> {
         }
     }
     users.extend(around_generic(g, at));
-    if g.tok(at) & 63 == k::IDENT {
+    if g.tok(at).kind() == k::IDENT {
         let mut name = at;
-        while g.tok(name + 1) == k::PATH && g.tok(name + 2) & 63 == k::IDENT {
+        while g.tok(name + 1) == k::PATH && g.tok(name + 2).kind() == k::IDENT {
             name += 2;
         }
         users.push(User { name, start: at, which: Which::Any, item: None });
     }
     users.extend(given_type(g, at));
-    if g.tok(at - 1) == kw(s::FOR) && g.tok(at - 2) & 63 != k::LC {
+    if g.tok(at - 1) == kw(s::FOR) && g.tok(at - 2).kind() != k::LC {
         // `impl Trait for ..`
         let mut name = at - 2;
         if matches!(g.tok(name), k::GT | k::SHR) {
@@ -124,7 +125,7 @@ fn around_generic(g: &G, at: u32) -> Option<User> {
     }
     let mut open = at - 1;
     while g.tok(open) != k::LT {
-        open = match g.tok(open) & 63 {
+        open = match g.tok(open).kind() {
             k::RP | k::RB | k::RC => attr::open_of(g, open) - 1,
             k::GT | k::SHR => spans::open_angle(g, open) - 1,
             k::LP | k::LB | k::LC | k::SEMI | k::EOF => return None,
@@ -132,11 +133,11 @@ fn around_generic(g: &G, at: u32) -> Option<User> {
         };
     }
     let name = if g.tok(open - 1) == k::PATH { open - 2 } else { open - 1 };
-    if g.tok(name) & 63 != k::IDENT {
+    if g.tok(name).kind() != k::IDENT {
         return None;
     }
     let before = spans::list(g, open + 1, at);
-    let number = before.iter().filter(|q| g.tok(**q) & 63 != k::LIFE && **q != at).count();
+    let number = before.iter().filter(|q| g.tok(**q).kind() != k::LIFE && **q != at).count();
     Some(User {
         name,
         start: spans::path_start(g, name),
@@ -152,7 +153,7 @@ fn given_type(g: &G, at: u32) -> Option<User> {
     }
     let mut name = at - 2;
     while g.tok(name - 1) != kw(s::TYPE) {
-        name = match g.tok(name) & 63 {
+        name = match g.tok(name).kind() {
             k::SEMI | k::LC | k::RC | k::EOF => return None,
             _ => name - 1,
         };
@@ -160,9 +161,9 @@ fn given_type(g: &G, at: u32) -> Option<User> {
     let block = crate::around::opener(g, name);
     let words = spans::head_words(g, block);
     let start = block - words.len() as u32;
-    let symbol = if g.tok(start) & 63 == k::KW && words.contains(&kw(s::TRAIT)) {
+    let symbol = if g.tok(start).kind() == k::KW && words.contains(&kw(s::TRAIT)) {
         let back = words.iter().position(|word| *word == kw(s::TRAIT))? as u32;
-        g.tok(block - back) >> 6
+        g.tok(block - back).payload()
     } else {
         // Behind the path of the trait comes `for`.
         let back = words.iter().position(|word| *word == kw(s::FOR))? as u32;
@@ -170,11 +171,11 @@ fn given_type(g: &G, at: u32) -> Option<User> {
         if matches!(g.tok(last), k::GT | k::SHR) {
             last = spans::open_angle(g, last) - 1;
         }
-        g.tok(last) >> 6
+        g.tok(last).payload()
     };
     let of = own_traits(g).find(|t| g.traits[*t as usize].name == symbol)?;
     let list = &g.traits[of as usize];
-    let symbol = g.tok(name) >> 6;
+    let symbol = g.tok(name).payload();
     let types = (list.t0..list.t0 + list.nt).map(|i| &g.atys[i as usize]);
     let ty = types.into_iter().find(|ty| ty.name == symbol && ty.tok != 0)?;
     let of_trait = Item::of_trait(g, list);
@@ -216,7 +217,7 @@ struct Asking {
 /// All of this crate that have this name and could have bounds.
 fn items_named(g: &G, symbol: u32) -> Vec<Item> {
     let mut items: Vec<Item> = own_fns(g)
-        .filter(|f| f.name == symbol && f.sig != 0 && f.tr & IMPLF == 0)
+        .filter(|f| f.name == symbol && f.sig != 0 && !f.home.is_impl())
         .filter_map(|f| Item::of_fn(g, f))
         .collect();
     let has_name = |adt: &&Adt| {
@@ -227,7 +228,7 @@ fn items_named(g: &G, symbol: u32) -> Vec<Item> {
     items.extend(adts.filter(|adt| adt.tok != 0).filter(has_name).map(|adt| {
         let (path, short) = names(g, adt.module, adt.tok, adt.name);
         let mut name = adt.tok - 1;
-        while ![s::STRUCT, s::ENUM, s::UNION].contains(&(g.tok(name - 1) >> 6)) {
+        while ![s::STRUCT, s::ENUM, s::UNION].contains(&g.tok(name - 1).payload()) {
             name -= 1;
         }
         Item { name, path, short, owner: None, params: None }
@@ -240,7 +241,9 @@ fn items_named(g: &G, symbol: u32) -> Vec<Item> {
 /// How rustc names an item: by its path from the root of the crate if there is another one with its name, and without.
 fn names(g: &G, module: u32, tok: u32, name: u32) -> (String, String) {
     let short: String = g.name(name).into();
-    let fns = own_fns(g).filter(|f| f.name == name && f.self_ty == NONE && f.tr == 0).count();
+    let fns = own_fns(g)
+        .filter(|f| f.name == name && f.self_ty == NONE && f.home.is_own())
+        .count();
     let adts = (g.base.adts as usize..g.adts.len()).filter(|i| g.adts[*i].name == name).count();
     let traits = own_traits(g).filter(|i| g.traits[*i as usize].name == name).count();
     if fns + adts + traits <= 1 {
@@ -262,8 +265,8 @@ impl Item {
     fn of_fn(g: &G, f: &Func) -> Option<Item> {
         let name = crate::around::name_of(g, f)?;
         let own = g.name(f.name);
-        if f.tr != 0 {
-            let of = Item::of_trait(g, &g.traits[f.tr as usize - 1]);
+        if !f.home.is_own() {
+            let of = Item::of_trait(g, &g.traits[f.home.expect_trait() as usize]);
             let (path, short) = (format!("{}::{own}", of.path), format!("{}::{own}", of.short));
             return Some(Item { name, path, short, owner: Some(of.name), params: Some(f.sig) });
         }
@@ -299,7 +302,7 @@ impl Item {
         let params = type_params(g, self.name);
         let is_meant = |param: u32| match which {
             Which::Any => true,
-            Which::Generic(i) => params.get(*i).is_none_or(|q| g.tok(*q) >> 6 == param),
+            Which::Generic(i) => params.get(*i).is_none_or(|q| g.tok(*q).payload() == param),
             Which::Argument(i) => self.is_type_of(g, *i, param),
         };
         if bounds.len() > 1 {
@@ -311,7 +314,7 @@ impl Item {
             _ => return None,
         }
         let is_open = |q: &u32| g.tok(*q + 1) == k::COLON && g.tok(*q + 2) == odd::QUEST;
-        let mut meant = params.iter().filter(|q| is_meant(g.tok(**q) >> 6) && !is_open(q));
+        let mut meant = params.iter().filter(|q| is_meant(g.tok(**q).payload()) && !is_open(q));
         let tok = *meant.next()?;
         meant.next().is_none().then_some(Asking { tok, is_implicit: true })
     }
@@ -320,7 +323,7 @@ impl Item {
         let Some(open) = self.params else {
             return true;
         };
-        let end = open + (g.tok(open) >> 6);
+        let end = open + g.tok(open).payload();
         let mut list = spans::list(g, open + 1, end);
         let is_self = |q: u32| (q..end).take(4).any(|q| g.tok(q) == kw(s::SELF));
         if list.first().is_some_and(|q| is_self(*q)) {
@@ -330,7 +333,7 @@ impl Item {
             return true;
         };
         let to = list.get(number + 1).copied().unwrap_or(end);
-        (*from..to).any(|q| g.tok(q) & 63 == k::IDENT && g.tok(q) >> 6 == param)
+        (*from..to).any(|q| g.tok(q).kind() == k::IDENT && g.tok(q).payload() == param)
     }
     /// `note: required by a bound in ..`
     fn remark(&self, g: &G, bound: &Asking) -> Remark {
@@ -369,7 +372,7 @@ pub fn as_written(g: &G, from: u32, to: u32) -> String {
     let mut text = String::new();
     for q in from..to {
         text.push_str(&g.tok_text(g.tok(q)));
-        if g.tok(q) == k::COMMA || g.tok(q) & 63 == k::KW || g.tok(q) & 63 == k::LIFE && g.tok(q - 1) == k::AND {
+        if g.tok(q) == k::COMMA || g.tok(q).kind() == k::KW || g.tok(q).kind() == k::LIFE && g.tok(q - 1) == k::AND {
             text.push(' ');
         }
     }
@@ -382,7 +385,7 @@ fn type_params(g: &G, name: u32) -> Vec<u32> {
         return vec![];
     }
     let mut params = spans::list(g, name + 2, g.skip_angles(name + 1) - 1);
-    params.retain(|q| g.tok(*q) & 63 == k::IDENT);
+    params.retain(|q| g.tok(*q).kind() == k::IDENT);
     params
 }
 
@@ -391,7 +394,7 @@ pub fn bounds_of(g: &G, name: u32, symbol: u32) -> Vec<u32> {
     let mut bounds = vec![];
     let mut find = |from: u32, to: u32, signs: &[u32]| {
         for q in from..to {
-            if g.tok(q) & 63 != k::IDENT || g.tok(q) >> 6 != symbol {
+            if g.tok(q).kind() != k::IDENT || g.tok(q).payload() != symbol {
                 continue;
             }
             let mut start = spans::path_start(g, q);
@@ -410,7 +413,7 @@ pub fn bounds_of(g: &G, name: u32, symbol: u32) -> Vec<u32> {
         find(q, end, &bound);
         q = end;
     }
-    let is_end = |q: u32| matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EQ | k::EOF);
+    let is_end = |q: u32| matches!(g.tok(q).kind(), k::LC | k::SEMI | k::EQ | k::EOF);
     let next = |q: u32| {
         if g.tok(q) == k::LT {
             g.skip_angles(q)
@@ -418,7 +421,7 @@ pub fn bounds_of(g: &G, name: u32, symbol: u32) -> Vec<u32> {
             g.behind_tree(q)
         }
     };
-    if g.tok(q) & 63 == k::LP {
+    if g.tok(q).kind() == k::LP {
         find(q, next(q), &[kw(s::IMPL)]);
     }
     let mut has_supers = g.tok(q) == k::COLON;
@@ -438,7 +441,7 @@ pub fn bounds_of(g: &G, name: u32, symbol: u32) -> Vec<u32> {
 /// The name before the `:` that the bound at `q` stands behind.
 pub fn bounded_name(g: &G, mut q: u32) -> Option<u32> {
     while g.tok(q) != k::COLON {
-        q = match g.tok(q - 1) & 63 {
+        q = match g.tok(q - 1).kind() {
             k::GT | k::SHR => spans::open_angle(g, q - 1),
             k::RP | k::RB => attr::open_of(g, q - 1),
             k::LC | k::RC | k::SEMI | k::EOF => return None,
@@ -446,5 +449,5 @@ pub fn bounded_name(g: &G, mut q: u32) -> Option<u32> {
             _ => q - 1,
         };
     }
-    (g.tok(q - 1) & 63 == k::IDENT).then(|| g.tok(q - 1) >> 6)
+    (g.tok(q - 1).kind() == k::IDENT).then(|| g.tok(q - 1).payload())
 }

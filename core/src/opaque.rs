@@ -35,7 +35,7 @@ pub const ALI: u8 = 64;
 pub const ALIAS: u32 = 1;
 const DEF: u32 = 1 << 31;
 /// In place of the fn that defines it: none is known.
-pub const NOFN: u32 = OPAQUE - 1;
+pub const NOFN: u32 = (1 << 31) - 1;
 
 impl Fx<'_> {
     /// `impl A + B` at `start`.
@@ -69,7 +69,7 @@ impl Fx<'_> {
             let ali = at & ALI != 0;
             let it = g.atys.extend(&[AType {
                 name: if ali { 0 } else { self.chain.1 },
-                tr: OPAQUE | if ali { NOFN } else { self.chain.0 },
+                of: if ali { Giver::Alias } else { Giver::Fn(self.chain.0) }.into(),
                 tok: start,
                 b0: 0,
                 nb: 0,
@@ -97,7 +97,7 @@ impl Fx<'_> {
             (t::PARAM0 + n, 0)
         };
         self.p = start + 1;
-        if !matches!(self.t() & 63, k::IDENT | k::KW | k::PATH | k::LP | k::LB | k::ODD | k::LIFE | k::NTO) {
+        if !matches!(self.t().kind(), k::IDENT | k::KW | k::PATH | k::LP | k::LB | k::ODD | k::LIFE | k::NTO) {
             self.err("at least one trait must be specified");
         }
         let binds = std::mem::take(&mut self.binds);
@@ -155,7 +155,7 @@ impl Fx<'_> {
         let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();
         let it = g.atys.extend(&[AType {
             name: self.chain.1,
-            tr: OPAQUE | self.chain.0,
+            of: Giver::Fn(self.chain.0).into(),
             tok: tk,
             b0: 0,
             nb: 0,
@@ -249,7 +249,7 @@ impl Fx<'_> {
                 let l = g.intern_tuple(&l);
                 for it in t.t0..t.t0 + t.nt {
                     let d = g.defined(it);
-                    if d != it && g.atys[d as usize].tr == OPAQUE | (t.f0 + k) {
+                    if d != it && g.atys[d as usize].of.get() == Giver::Fn(t.f0 + k) {
                         g.iitems.set(slot(it), g.intern(Tk::Proj(d, l)) + 1);
                     }
                 }
@@ -306,9 +306,9 @@ impl Fx<'_> {
                     _ => {}
                 }
             }
-            let mut q = tf.sig + (g.tok(tf.sig) >> 6) + 1;
-            while !matches!(g.tok(q) & 63, k::LC | k::SEMI) && g.tok(q) != kw(s::WHERE) {
-                if g.tok(q) & 63 == k::MACID {
+            let mut q = tf.sig + g.tok(tf.sig).payload() + 1;
+            while !matches!(g.tok(q).kind(), k::LC | k::SEMI) && g.tok(q) != kw(s::WHERE) {
+                if g.tok(q).kind() == k::MACID {
                     q = crate::collect::past_call(g, q);
                     continue;
                 }
@@ -347,7 +347,7 @@ impl Fx<'_> {
         let mut me = !within;
         while !matches!(self.t(), k::GT | k::SHR | k::GE | k::SHREQ) {
             let t = self.t();
-            if t & 63 == k::LIFE {
+            if t.kind() == k::LIFE {
                 if !lts {
                     self.err("lifetime parameter must be listed before non-lifetime parameters");
                 }
@@ -635,7 +635,7 @@ impl Fx<'_> {
             .map(|i| i as u32)
             .filter(|i| {
                 let x = &self.g.atys[*i as usize];
-                x.tr & OPAQUE != 0 && x.al != 0 && x.al & DEF == 0
+                x.of.is_opaque() && x.al != 0 && x.al & DEF == 0
             })
             .collect();
         (self.hides, self.bare) = (true, true);
@@ -693,7 +693,7 @@ impl Fx<'_> {
             return None;
         }
         let (of, own) = self.own_split(it, a);
-        let alone = self.g.traits[self.g.atys[it as usize].tr as usize].np == 1;
+        let alone = self.g.traits[self.g.trait_of(it) as usize].np == 1;
         if own.is_some()
             || !(if alone {
                 self.sh(of) == t::PARAM0
@@ -882,7 +882,7 @@ impl Fx<'_> {
     /// Where the item is whose body this is.
     fn unlike_before(&self) -> ! {
         let mut at = self.def_tok();
-        if self.cur != u32::MAX && self.g.tok(at) & 63 == k::LP {
+        if self.cur != u32::MAX && self.g.tok(at).kind() == k::LP {
             at = crate::spans::sig_type(self.g, at, u32::MAX);
         }
         fail(at, "concrete type differs from previous defining opaque type use")
@@ -964,11 +964,11 @@ impl Fx<'_> {
                 self.unlike_before();
             }
             // The same body, read again, has closures with other numbers.
-            if x.al != 0 && x.hid != 0 && x.hid != t + 1 && x.tr != OPAQUE | self.cur {
+            if x.al != 0 && x.hid != 0 && x.hid != t + 1 && x.of.as_fn() != Some(self.cur) {
                 self.unlike_before();
             }
-            if x.al != 0 && self.cur != u32::MAX && (x.hid == 0 || x.tr == OPAQUE | NOFN) {
-                x.tr = OPAQUE | self.cur;
+            if x.al != 0 && self.cur != u32::MAX && (x.hid == 0 || x.of.get() == Giver::Alias) {
+                x.of = Giver::Fn(self.cur).into();
             }
             // Before the type itself: who finds that finds this, too.
             if self.g.may_lack_opaque(it) {
@@ -991,7 +991,7 @@ pub fn check(g: &G, fx: &mut Fx) {
     }
     for it in g.base.atys..g.atys.len() as u32 {
         let x = g.atys[it as usize];
-        if x.tr & OPAQUE == 0
+        if !x.of.is_opaque()
             || x.al == 0
             || x.al & DEF != 0
             || x.hid == 0
@@ -1007,11 +1007,9 @@ pub fn check(g: &G, fx: &mut Fx) {
         };
         fx.enter_wf(b0, nb, None, x.tok);
         // rustc tells it where the fn gives the value, if a fn does.
-        let f = x.tr & !OPAQUE;
-        let place = if f != NOFN && g.fns[f as usize].body != 0 {
-            last_value(g, g.fns[f as usize].body)
-        } else {
-            x.tok
+        let place = match x.of.as_fn().map(|f| g.fns[f as usize].body) {
+            Some(body) if body != 0 => last_value(g, body),
+            _ => x.tok,
         };
         let id: Vec<Ty> = (0..t::params()).map(|i| t::PARAM0 + i).collect();
         // Of a closure: what the fn that it is in asks for. It is checked there that it meets the bounds.
@@ -1069,8 +1067,8 @@ pub fn defines(g: &G, f: u32) -> bool {
 /// for the borrow checker to find.
 #[cold]
 fn lifetimes(g: &G, f: &Func, name: u32) {
-    let after = |q: u32| q + 1 + (g.tok(q) >> 6);
-    let is_life = |q: u32| g.tok(q) & 63 == k::LIFE;
+    let after = |q: u32| q + 1 + g.tok(q).payload();
+    let is_life = |q: u32| g.tok(q).kind() == k::LIFE;
     let mut bound: Vec<u32> = vec![]; // by a `for<..>`
     let mut within = 0; // the end of the last `Fn(..) -> ..`, where `'_` is one of its own
                         // Where what the fn returns begins.
@@ -1090,10 +1088,15 @@ fn lifetimes(g: &G, f: &Func, name: u32) {
             continue;
         }
         if t == kw(s::FOR) && g.tok(q + 1) == k::LT {
-            bound.extend((q + 2..g.skip_angles(q + 1)).filter(|q| is_life(*q)).map(|q| g.tok(q) >> 6));
+            bound.extend(
+                (q + 2..g.skip_angles(q + 1))
+                    .filter(|q| is_life(*q))
+                    .map(|q| g.tok(q).payload()),
+            );
         }
-        let closure = t == kw(s::FN) || t & 63 == k::IDENT && matches!(g.name(t >> 6), "Fn" | "FnMut" | "FnOnce");
-        if closure && g.tok(q + 1) & 63 == k::LP {
+        let closure =
+            t == kw(s::FN) || t.kind() == k::IDENT && matches!(g.name(t.payload()), "Fn" | "FnMut" | "FnOnce");
+        if closure && g.tok(q + 1).kind() == k::LP {
             within = after(q + 1);
             if g.tok(within) == k::ARROW {
                 within = type_end(g, within + 1, f.body);
@@ -1102,7 +1105,7 @@ fn lifetimes(g: &G, f: &Func, name: u32) {
         if t == name && g.tok(q + 1) == k::LT {
             let mut seen: Vec<u32> = vec![];
             for q in (q + 2..g.skip_angles(q + 1)).filter(|q| is_life(*q)) {
-                let l = g.tok(q) >> 6;
+                let l = g.tok(q).payload();
                 if l == s::STATIC || bound.contains(&l) || l == s::UNDERSCORE && q < within {
                     fail(place(q), format!("expected generic lifetime parameter, found `'{}`", g.name(l)));
                 }
@@ -1117,12 +1120,12 @@ fn lifetimes(g: &G, f: &Func, name: u32) {
 }
 /// Where the last value of the block at `body` begins, or its last statement.
 fn last_value(g: &G, body: u32) -> u32 {
-    let end = body + (g.tok(body) >> 6);
+    let end = body + g.tok(body).payload();
     let (mut q, mut last) = (body + 1, body + 1);
     while q < end {
         let t = g.tok(q);
-        if matches!(t & 63, k::LP | k::LB | k::LC) {
-            q += t >> 6;
+        if matches!(t.kind(), k::LP | k::LB | k::LC) {
+            q += t.payload();
         }
         if t == k::SEMI && q + 1 < end {
             last = q + 1;
@@ -1134,8 +1137,8 @@ fn last_value(g: &G, body: u32) -> u32 {
 /// The end of the type at `q`: the first token before `end` that is in no group and cannot go on with it.
 fn type_end(g: &G, mut q: u32, end: u32) -> u32 {
     while q < end {
-        match g.tok(q) & 63 {
-            k::LP | k::LB => q += g.tok(q) >> 6,
+        match g.tok(q).kind() {
+            k::LP | k::LB => q += g.tok(q).payload(),
             k::LT => {
                 q = g.skip_angles(q);
                 continue;
@@ -1165,7 +1168,7 @@ pub fn link(g: &G, fx: &mut Fx) {
         }
         let i = g.atys.extend(&[AType {
             name: g.fns[f as usize].opaques,
-            tr: OPAQUE | f,
+            of: Giver::Fn(f).into(),
             tok: g.atys[it as usize].tok,
             b0: 0,
             nb: 0,
@@ -1181,8 +1184,8 @@ pub fn link(g: &G, fx: &mut Fx) {
         }]);
         g.fns.at(f as usize).opaques = i + 1;
         let x = g.atys.at(it as usize);
-        if x.tr == OPAQUE | NOFN {
-            x.tr = OPAQUE | f;
+        if x.of.get() == Giver::Alias {
+            x.of = Giver::Fn(f).into();
         }
     };
     let addk = |c: u32, it: u32| {
@@ -1194,7 +1197,7 @@ pub fn link(g: &G, fx: &mut Fx) {
     let (fns, ks, last) = (g.base.fns..g.fns.len() as u32, g.base.consts..g.consts.len() as u32, g.atys.len() as u32);
     let at = g.definers.lock().unwrap().clone();
     for q in at {
-        let end = q - 1 + (g.tok(q - 1) >> 6);
+        let end = q - 1 + g.tok(q - 1).payload();
         let (f, c) = match crate::attr::fn_behind(g, q) {
             Some(s) => (fns.clone().find(|f| g.fns[*f as usize].sig == s), None),
             None => (
@@ -1219,15 +1222,15 @@ pub fn link(g: &G, fx: &mut Fx) {
                     p += 1;
                     continue;
                 }
-                if t & 63 != k::IDENT && t & 63 != k::KW {
+                if t.kind() != k::IDENT && t.kind() != k::KW {
                     fail(p, "malformed `define_opaque` attribute input");
                 }
                 cur = if cur == 0 {
-                    fx.first(m, t >> 6, 0)
+                    fx.first(m, t.payload(), 0)
                 } else if t == kw(s::SUPER) {
                     g.up(cur)
                 } else {
-                    g.member(cur, t >> 6, 0, m)
+                    g.member(cur, t.payload(), 0, m)
                 };
                 p += 1;
                 if g.tok(p) != k::PATH {
@@ -1239,7 +1242,7 @@ pub fn link(g: &G, fx: &mut Fx) {
                     start,
                     format!(
                         "cannot find type alias or associated type with opaque types `{}` in this scope",
-                        g.name(g.tok(p - 1) >> 6)
+                        g.name(g.tok(p - 1).payload())
                     ),
                 );
             }
@@ -1279,7 +1282,7 @@ pub fn link(g: &G, fx: &mut Fx) {
     }
     for it in g.base.atys..last {
         let mut x = g.atys[it as usize];
-        if x.tr & OPAQUE == 0 || x.al == 0 || x.al & DEF != 0 {
+        if !x.of.is_opaque() || x.al == 0 || x.al & DEF != 0 {
             continue;
         }
         if x.w0 != 0 {
@@ -1302,7 +1305,7 @@ pub fn link(g: &G, fx: &mut Fx) {
             (y.w0, y.nw) = (x.w0, x.nw);
         }
         if x.al == ALIAS {
-            let len = |q: u32| g.tok(q) >> 6;
+            let len = |q: u32| g.tok(q).payload();
             if let Some(f) = fns
                 .clone()
                 .filter(|f| {
@@ -1319,8 +1322,8 @@ pub fn link(g: &G, fx: &mut Fx) {
                 if q > x.tok || q == 0 {
                     continue;
                 }
-                while !matches!(g.tok(q) & 63, k::SEMI | k::EOF) {
-                    if matches!(g.tok(q) & 63, k::LC | k::LP | k::LB) {
+                while !matches!(g.tok(q).kind(), k::SEMI | k::EOF) {
+                    if matches!(g.tok(q).kind(), k::LC | k::LP | k::LB) {
                         if q < x.tok && x.tok < q + len(q) {
                             addk(c, it);
                             break;
@@ -1404,7 +1407,7 @@ pub fn link(g: &G, fx: &mut Fx) {
         if dummy == 0 {
             dummy = g.atys.extend(&[AType {
                 name: 0,
-                tr: OPAQUE | NOFN,
+                of: Giver::Alias.into(),
                 tok: 0,
                 b0: 0,
                 nb: 0,
@@ -1514,7 +1517,7 @@ impl G {
         }
         for it in self.base.atys..self.atys.len() as u32 {
             let x = &self.atys[it as usize];
-            if x.tr & OPAQUE != 0 && x.al != 0 && x.al & DEF == 0 && x.hid == 0 {
+            if x.of.is_opaque() && x.al != 0 && x.al & DEF == 0 && x.hid == 0 {
                 fail(x.tok, "unconstrained opaque type");
             }
         }

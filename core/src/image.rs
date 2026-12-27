@@ -482,16 +482,55 @@ fn tables(g: &G, nsym: usize) -> Vec<(*mut u8, usize)> {
         t(&g.pbatch, old(g.pbatch.len(), g.base.insts)),
         t(&g.kinsts, old(g.kinsts.len(), g.base.kinsts)),
         t(&g.lib_impls, g.lib_impls.len()),
+        t(&g.impl_links, g.timpls.len()),
+        t(&g.item_links, g.titems.len()),
     ]
 }
-const NAMES: [&str; 39] = [
-    "modules", "globs", "adts", "variants", "fields", "fns", "consts", "aliases", "traits", "atys", "titems", "timpls",
-    "iitems", "bounds", "cands", "tys", "tylist", "gp", "lay", "appoff", "offs", "lxi", "lxs", "shapes", "clos",
-    "macros", "scopes", "tsym", "patsym", "syms", "paths", "insts", "pbatch", "kinsts", "impls", "text", "tokens",
-    "side", "marks",
+const NAMES: [&str; 41] = [
+    "modules",
+    "globs",
+    "adts",
+    "variants",
+    "fields",
+    "fns",
+    "consts",
+    "aliases",
+    "traits",
+    "atys",
+    "titems",
+    "timpls",
+    "iitems",
+    "bounds",
+    "cands",
+    "tys",
+    "tylist",
+    "gp",
+    "lay",
+    "appoff",
+    "offs",
+    "lxi",
+    "lxs",
+    "shapes",
+    "clos",
+    "macros",
+    "scopes",
+    "tsym",
+    "patsym",
+    "syms",
+    "paths",
+    "insts",
+    "pbatch",
+    "kinsts",
+    "impls",
+    "impl links",
+    "item links",
+    "text",
+    "tokens",
+    "side",
+    "marks",
 ];
 /// Behind the tables: text, tokens, their side words, `Syms::blocks`.
-const TEXT: usize = 35;
+const TEXT: usize = 37;
 /// `Syms::names`, which the lexer adds to, and `G::patsym`, whose marks it reads.
 const SYMS: usize = 29;
 const MARKS: usize = 28;
@@ -637,7 +676,7 @@ fn close(g: &G) {
     }
     for i in b.fns as usize..g.fns.len() {
         let f = g.fns.at(i);
-        if f.tr & IMPLF == 0
+        if !f.home.is_impl()
             && g.tylist
                 .slice(f.params as usize, f.nparams as usize)
                 .iter()
@@ -752,16 +791,16 @@ fn no_holes(g: &G) {
         Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants
         nvariants gt lt np f0 nf wh b0 nb forever drop vis asks nasks }
         Variant { name adt disc fields nfields tok kind state dflt open }
-        Func { name module self_ty sig body params nparams ret import igt gt tr b0 nb nig nib np has_self
+        Func { name module self_ty sig body params nparams ret import igt gt home b0 nb nig nib np has_self
         sized cabi win vari unsaf asyn inner konst track anon opaques intr inl imp forever still gives
         abi vis feat }
         Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
         Clo { tok st caps inner at real ncaps kind params ret kept konst up asy own nth lends }
-        Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt tr np b0 nb vis import tls }
+        Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt home np b0 nb vis import tls }
         Alias { module tok ty state gt lt np bad dy }
         Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
-        AType { name tr tok b0 nb hid end gt np w0 nw rlx sized al }
-        TImpl { tr args np b0 nb items next tok neg part konst rlx dfl par }
+        AType { name of tok b0 nb hid end gt np w0 nw rlx sized al }
+        TImpl { tr args np b0 nb items head tok neg part konst rlx dfl par }
         KInst { c args scalar over holds val obj }
         MDef { name open at depth exported inner items path native }
     }
@@ -2035,8 +2074,8 @@ impl G {
     fn externs(&self) -> bool {
         *self.has_externs
             || (self.base.fns as usize..self.fns.len()).any(|f| {
-                let f = &self.fns[f];
-                f.body == 0 && f.tr == 0 && f.import & crate::attr::OWN == 0
+                let x = &self.fns[f];
+                x.body == 0 && x.home.is_own() && self.meant(f as u32).is_none()
             })
     }
     /// The crate that has the token at `q`, or whose macros made it.

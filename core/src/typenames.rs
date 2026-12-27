@@ -4,6 +4,7 @@
 use crate::fx::OPQ;
 use crate::glob::*;
 use crate::lex::k;
+use crate::lex::Token;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
@@ -202,15 +203,15 @@ impl G {
                 owner
             };
         }
-        let tr = match f.tr {
-            0 => None,
-            tr if tr & IMPLF != 0 => {
-                let of = &self.timpls[(tr & !IMPLF) as usize];
+        let tr = match f.home.get() {
+            Home::Own => None,
+            Home::Impl(im) => {
+                let of = &self.timpls[im as usize];
                 Some((of.tr, self.trargs(of.tr, &of.args).iter().map(|arg| named(*arg)).collect::<Vec<_>>()))
             }
-            tr => {
-                let count = (self.traits[tr as usize - 1].np as usize).min(args.len());
-                Some((tr - 1, args[..count].to_vec()))
+            Home::Trait(tr) => {
+                let count = (self.traits[tr as usize].np as usize).min(args.len());
+                Some((tr, args[..count].to_vec()))
             }
         };
         if let Some((tr, of)) = tr {
@@ -291,9 +292,9 @@ impl G {
         };
         let mut q = at + 1;
         while q < end && !self.relaxing(q) {
-            q = match self.tok(q) & 63 {
+            q = match self.tok(q).kind() {
                 k::LT => self.skip_angles(q),
-                k::LP | k::LB => q + (self.tok(q) >> 6) + 1,
+                k::LP | k::LB => q + self.tok(q).payload() + 1,
                 _ => q + 1,
             };
         }
@@ -318,9 +319,9 @@ impl G {
             if self.tok(q) == sized && !self.relaxing(crate::spans::path_start(self, q) - 1) {
                 return true;
             }
-            q = match self.tok(q) & 63 {
+            q = match self.tok(q).kind() {
                 k::LT => self.skip_angles(q),
-                k::LP | k::LB => q + (self.tok(q) >> 6) + 1,
+                k::LP | k::LB => q + self.tok(q).payload() + 1,
                 _ => q + 1,
             };
         }
@@ -344,7 +345,7 @@ impl G {
         for bound in bounds.iter().filter(|bound| bound.tr < OPQ && bound.tr & BIND != 0) {
             let of = &self.atys[(bound.tr & !BIND) as usize];
             let value = self.tyname(self.subst(self.pair(bound.args).1, &args));
-            if let Some(name) = names.iter_mut().find(|name| name.0 == of.tr) {
+            if let Some(name) = names.iter_mut().find(|name| of.of.is_trait(name.0)) {
                 name.2.push(format!("{} = {value}", self.name(of.name)));
             }
         }
@@ -441,8 +442,8 @@ fn ambiguous(g: &G) -> Ambiguous {
     }
     for i in g.base.aliases as usize..g.aliases.len() {
         let alias = &g.aliases[i];
-        if g.tok(alias.tok - 1) & 63 == k::IDENT {
-            add(Kind::Type, g.tok(alias.tok - 1) >> 6, mkdef(d::ALIAS, i as u32));
+        if g.tok(alias.tok - 1).kind() == k::IDENT {
+            add(Kind::Type, g.tok(alias.tok - 1).payload(), mkdef(d::ALIAS, i as u32));
         }
     }
     for i in g.base.traits as usize..g.traits.len() {
@@ -451,7 +452,7 @@ fn ambiguous(g: &G) -> Ambiguous {
     for i in (*g.root as usize..g.modules.len()).filter(|i| !g.modules[*i].block) {
         add(Kind::Type, g.modules[i].name, mkdef(d::MOD, i as u32));
     }
-    for i in (g.base.fns as usize..g.fns.len()).filter(|i| g.fns[*i].self_ty == NONE && g.fns[*i].tr == 0) {
+    for i in (g.base.fns as usize..g.fns.len()).filter(|i| g.fns[*i].self_ty == NONE && g.fns[*i].home.is_own()) {
         add(Kind::Value, g.fns[i].name, mkdef(d::FN, i as u32));
     }
     crate::importable::each_foreign_name(g, &mut add);

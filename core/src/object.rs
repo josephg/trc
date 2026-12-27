@@ -95,7 +95,7 @@ impl G {
         self.supers(&mut out);
         let l = self.tuple_of(l);
         for (i, v) in items.iter().zip(&l[l.len() - items.len()..]) {
-            let tr = self.atys[*i as usize].tr;
+            let tr = self.trait_of(*i);
             let l: Vec<Bound> = out
                 .iter()
                 .filter(|b| b.tr == tr)
@@ -299,7 +299,7 @@ impl G {
         let mut wh = false;
         loop {
             let t = self.tok(q);
-            if matches!(t & 63, k::SEMI | k::EOF | k::RC) {
+            if matches!(t.kind(), k::SEMI | k::EOF | k::RC) {
                 return false;
             }
             wh |= t == kw(s::WHERE);
@@ -308,21 +308,21 @@ impl G {
                 loop {
                     let t = self.tok(q);
                     if t == tok(k::IDENT, s::SIZED)
-                        || t & 63 == k::IDENT && {
-                            let x = self.scoped(m, t >> 6, 0);
+                        || t.kind() == k::IDENT && {
+                            let x = self.scoped(m, t.payload(), 0);
                             dk(x) == d::TRAIT && self.traits[di(x)].sized
                         }
                     {
                         return true;
                     }
-                    if t & 63 != k::IDENT && t != k::PLUS && t != k::PATH {
+                    if t.kind() != k::IDENT && t != k::PLUS && t != k::PATH {
                         break;
                     }
                     q += 1;
                 }
             }
-            q = if matches!(t & 63, k::LP | k::LB | k::LC) {
-                q + (t >> 6) + 1
+            q = if matches!(t.kind(), k::LP | k::LB | k::LC) {
+                q + t.payload() + 1
             } else {
                 q + 1
             };
@@ -339,7 +339,7 @@ impl G {
         if self.bounds.slice(x.b0 as usize, x.nb.max(x.ns) as usize).iter().any(|b| {
             let a = if b.tr & BIND != 0 { self.pair(b.args).0 } else { b.args };
             let tr = if b.tr & BIND != 0 {
-                self.atys[(b.tr & !BIND) as usize].tr
+                self.trait_of(b.tr & !BIND)
             } else {
                 b.tr
             };
@@ -421,7 +421,7 @@ impl G {
                 let (a, v) = self.pair(b.args);
                 self.names_self(tr, v, true)
                     || self
-                        .trargs(self.atys[(b.tr & !BIND) as usize].tr, &a)
+                        .trargs(self.trait_of(b.tr & !BIND), &a)
                         .iter()
                         .any(|t| self.names_self(tr, *t, true))
             }) {
@@ -458,7 +458,7 @@ impl G {
             return false;
         }
         if let Tk::Proj(it, a) = self.tys[t as usize] {
-            let of = self.atys[it as usize].tr;
+            let of = self.trait_of(it);
             if projs {
                 let np = self.traits[tr as usize].np;
                 let mut l = vec![Bound {
@@ -540,7 +540,7 @@ impl G {
                     (b.args, None)
                 };
                 let of = if b.tr & BIND != 0 {
-                    self.atys[(b.tr & !BIND) as usize].tr
+                    self.trait_of(b.tr & !BIND)
                 } else {
                     b.tr
                 };
@@ -624,7 +624,7 @@ impl G {
         if !self.is_dyn(l[0]) {
             return false;
         }
-        let tr = self.fns[f as usize].tr - 1;
+        let tr = self.fns[f as usize].home.expect_trait();
         // Those have a slot of another kind: `FSPREAD`.
         if tr.wrapping_sub(FNONCE) <= FN - FNONCE {
             return false;
@@ -719,7 +719,7 @@ impl G {
     pub fn slot_of(&self, f: u32, args: Ty) -> u32 {
         let me = self.tuple_of(args)[0];
         let b = self.dyn_ref(me, me).unwrap();
-        let tr = self.fns[f as usize].tr - 1;
+        let tr = self.fns[f as usize].home.expect_trait();
         let (all, args) =
             (self.tuple_of(args), self.on_self(me, &self.tuple_of(args)[1..self.traits[tr as usize].np as usize]));
         // The one place that says how a receiver travels: a pointer (also in a transparent struct) as its first word,
@@ -905,7 +905,7 @@ impl G {
         for (i, s) in l.iter().enumerate() {
             let o = match *s {
                 Slot::Fn(f, args) => {
-                    let tr = self.fns[f as usize].tr - 1;
+                    let tr = self.fns[f as usize].home.expect_trait();
                     let a = own(&Bound { tr, args });
                     let l = if self.traits[tr as usize].np == 1 {
                         self.intern_tuple(&[a])
@@ -995,7 +995,7 @@ impl Fx<'_> {
         }
         self.p = start;
         let near = start > 0
-            && matches!(g.tok(start - 1), x if x == k::AND || x == k::ANDAND || x & 63 == k::LIFE || x == kw(s::MUT)
+            && matches!(g.tok(start - 1), x if x == k::AND || x == k::ANDAND || x.kind() == k::LIFE || x == kw(s::MUT)
                 || x == kw(s::CONST));
         let r = self.dyn_ty(near);
         // What its text says of lifetimes counts, as behind a `dyn`.
@@ -1006,9 +1006,9 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn bare_owner(&mut self, tr: u32, t: u32, start: u32) -> Option<Ty> {
         let g = self.g;
-        if t & 63 != k::IDENT
+        if t.kind() != k::IDENT
             || g.traits[tr as usize].np as usize != self.tq.len() + 1
-            || g.names.get(TROWN | tr, t >> 6).val != 0
+            || g.names.get(TROWN | tr, t.payload()).val != 0
             || g.edition_of(start) >= "2021"
         {
             return None;
@@ -1022,7 +1022,7 @@ impl Fx<'_> {
     #[inline(never)]
     /// Is the token at `q` a `dyn` of the edition 2015 that a macro put before a bound? By itself it was a name.
     pub(super) fn ident_dyn(&self, q: u32) -> bool {
-        self.g.tok(q) == tok(k::IDENT, s::DYN) && matches!(self.g.tok(q + 1) & 63, k::IDENT | k::LIFE | k::LP)
+        self.g.tok(q) == tok(k::IDENT, s::DYN) && matches!(self.g.tok(q + 1).kind(), k::IDENT | k::LIFE | k::LP)
     }
     pub(super) fn dyn_ty(&mut self, near: bool) -> Ty {
         let g = self.g;
@@ -1049,8 +1049,8 @@ impl Fx<'_> {
         if near {
             let mut q = start;
             while q < self.p {
-                match g.tok(q) & 63 {
-                    k::LP | k::LB | k::NTO => q += g.tok(q) >> 6,
+                match g.tok(q).kind() {
+                    k::LP | k::LB | k::NTO => q += g.tok(q).payload(),
                     k::LT | k::SHL => {
                         q = g.skip_angles(q);
                         continue;
@@ -1156,7 +1156,7 @@ impl Fx<'_> {
             };
             out.push(b);
             for (i, v) in items.iter().zip(&l[n..]) {
-                let a = self.sup_args(b, g.atys[*i as usize].tr).unwrap();
+                let a = self.sup_args(b, g.trait_of(*i)).unwrap();
                 let args = self.tuple(&[a, *v]);
                 out.push(Bound { tr: BIND | i, args });
             }

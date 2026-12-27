@@ -2,6 +2,7 @@
 //! x86-64, clang's for wasm32.
 //!
 //! Only what our own convention does not do is here: aggregates, arguments on the stack, small integers from outside.
+use crate::lex::Token;
 use crate::{attr, cg::*, fx::wide::is_wide, glob::*, ir::*, target::Arch};
 
 /// How a parameter travels. `reg`: in registers from this one on (wasm: as this parameter), or `NONE`: at `off` of the
@@ -518,7 +519,7 @@ fn custom(g: &G, f: &Func) {
     if !f.unsaf {
         fail(
             f.sig,
-            if f.body == 0 && f.tr == 0 {
+            if f.body == 0 && f.home.is_own() {
                 "foreign functions with the \"custom\" ABI cannot be safe"
             } else {
                 "functions with the \"custom\" ABI must be unsafe"
@@ -532,10 +533,12 @@ fn custom(g: &G, f: &Func) {
 }
 /// The same for the parameters, which begin at `p`, and the result, which must not be an alias of `()` either.
 pub fn custom_sig(g: &G, p: u32) {
-    let q = p + (g.tok(p) >> 6) + 1;
-    let bad = if g.tok(p) >> 6 != 1 {
+    let q = p + g.tok(p).payload() + 1;
+    let bad = if g.tok(p).payload() != 1 {
         p + 1
-    } else if g.tok(q) == crate::lex::k::ARROW && (g.tok(q + 1) & 63 != crate::lex::k::LP || g.tok(q + 1) >> 6 != 1) {
+    } else if g.tok(q) == crate::lex::k::ARROW
+        && (g.tok(q + 1).kind() != crate::lex::k::LP || g.tok(q + 1).payload() != 1)
+    {
         q + 1
     } else {
         return;

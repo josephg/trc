@@ -459,7 +459,7 @@ impl G {
         if b.tr & BIND != 0 {
             let it = b.tr & !BIND;
             let a = self.own_split(it, self.pair(b.args).0).0;
-            self.trargs(self.atys[it as usize].tr, &a)[0]
+            self.trargs(self.trait_of(it), &a)[0]
         } else {
             self.trargs(b.tr, &b.args)[0]
         }
@@ -687,8 +687,8 @@ impl G {
                 };
                 format!(
                     "<{} as {}>::{}{own}",
-                    self.tyname(self.trargs(x.tr, &a)[0]),
-                    self.name_of_trait(x.tr, &a),
+                    self.tyname(self.trargs(x.of.expect_trait(), &a)[0]),
+                    self.name_of_trait(x.of.expect_trait(), &a),
                     self.name(x.name)
                 )
             }

@@ -1,5 +1,6 @@
 //! What is declared, once names are known: types in signatures, fields, bounds and impls, and whether all of that is
 //! allowed. `signatures` does it in order; bodies come after that, in `instances.rs` and `fx.rs`.
+use crate::lex::Token;
 use crate::{
     attr, attrform, cabi, ceval, collect,
     derives::{copies, copy_fields, derived_bounds, derived_fields, derives},
@@ -106,13 +107,11 @@ pub fn trait_bounds(g: &G, i: usize) {
             if mods(t) != 0 || t & LOCAL != 0 {
                 return false;
             }
-            let (tr, x) = (g.atys[a as usize].tr, g.own_split(a, x).0);
+            let (of, x) = (g.atys[a as usize].of, g.own_split(a, x).0);
             if (t0.t0..t0.t0 + t0.nt).contains(&a) {
                 return n > 0 && x == me;
             }
-            if tr & OPAQUE != 0 {
-                return false;
-            }
+            let Some(tr) = of.as_trait() else { return false };
             n += 1;
             t = g.trargs(tr, &x)[0];
         }
@@ -167,7 +166,7 @@ pub fn trait_bounds(g: &G, i: usize) {
             b0: x.b0,
             nb: x.nb,
             items: 0,
-            next: 0,
+            head: HEAD | g.head(t::PARAM0),
             tok: t.tok,
             neg: false,
             part: false,
@@ -281,10 +280,10 @@ fn traits(g: &'static G) {
 /// Is there a `=` before the `;` that ends the const whose `:` is at `q`?
 pub fn has_init(g: &G, mut q: u32) -> bool {
     loop {
-        match g.tok(q) & 63 {
+        match g.tok(q).kind() {
             lex::k::EQ | lex::k::GE | lex::k::SHREQ => return true,
             lex::k::SEMI => return false,
-            lex::k::LP | lex::k::LB => q += g.tok(q) >> 6,
+            lex::k::LP | lex::k::LB => q += g.tok(q).payload(),
             _ => {}
         }
         q += 1;
@@ -632,11 +631,12 @@ fn each<R>(
 fn big_signatures(g: &G, lib: bool) {
     use lex::{k, kw, s};
     let exports: Vec<u32> = g.exports.lock().unwrap().iter().map(|e| e.0).collect();
-    let public = |sig: u32| (sig.saturating_sub(7)..sig).any(|q| g.tok(q) == kw(s::PUB) && g.tok(q + 1) & 63 != k::LP);
+    let public =
+        |sig: u32| (sig.saturating_sub(7)..sig).any(|q| g.tok(q) == kw(s::PUB) && g.tok(q + 1).kind() != k::LP);
     let last = g.crates.last().map_or(0, |c| c.tok);
     for i in g.base.fns as usize..g.fns.len() {
         let f = &g.fns[i];
-        if f.body == 0 || f.np != 0 || f.tr != 0 || f.self_ty != NONE || f.derived() || f.sig < last {
+        if f.body == 0 || f.np != 0 || !f.home.is_own() || f.self_ty != NONE || f.derived() || f.sig < last {
             continue;
         }
         let named = || {
@@ -854,7 +854,12 @@ fn what_drops(g: &G) {
         *g.mayd.get_mut() = true;
     }
     if *g.dr && !g.base.dr {
-        let drop = TItem { def: mkdef(d::FN, g.traits[DROP as usize].f0), tr: DROP, next: 0, n: 0 };
+        let drop = TItem {
+            def: mkdef(d::FN, g.traits[DROP as usize].f0),
+            tr: DROP,
+            name: lex::s::FDROP,
+            n: 0,
+        };
         g.list_item(lex::s::FDROP, g.titems.push(drop));
     }
 }
@@ -1002,8 +1007,8 @@ fn check_impls(g: &'static G, fx: &mut Fx, first_derived: usize, traits: bool) {
     if traits {
         for i in g.base.atys as usize..g.atys.len() {
             let x = &g.atys[i];
-            if x.hid != 0 && x.tr & OPAQUE == 0 && x.name != lex::s::IMPL {
-                fx.alone(|fx| default_types(g, fx, x.tr));
+            if x.hid != 0 && !x.of.is_opaque() && x.name != lex::s::IMPL {
+                fx.alone(|fx| default_types(g, fx, x.of.expect_trait()));
             }
         }
     }
