@@ -244,7 +244,7 @@ impl G {
             .or_else(|| crate::attr::TESTS.iter().find(|x| x.0 == self.name(name)).map(|x| x.1));
         if let Some(b) = bit {
             if *self.mac.shadow & b == 0 {
-                HIDDEN[self.win.first()].fetch_or(b, Relaxed);
+                HIDDEN[self.win.first as usize].fetch_or(b, Relaxed);
                 crate::fail(0, "a renamed macro");
             }
         }
@@ -252,12 +252,12 @@ impl G {
     /// Did `renames` find one? Then all is done once more, and `note_foreign` knows.
     #[cold]
     pub fn renamed(&self) -> bool {
-        *self.mac.procs && HIDDEN[self.win.first()].load(Relaxed) & !*self.mac.shadow != 0
+        *self.mac.procs && HIDDEN[self.win.first as usize].load(Relaxed) & !*self.mac.shadow != 0
     }
     /// Once all crates are known: the names that matter where attributes are read.
     #[cold]
     pub fn note_foreign(&self) {
-        *self.mac.shadow.get_mut() |= HIDDEN[self.win.first()].load(Relaxed);
+        *self.mac.shadow.get_mut() |= HIDDEN[self.win.first as usize].load(Relaxed);
         for i in self.all(&self.mac.defs) {
             let d = self.mac.defs[i];
             if !d.native.foreign() {
