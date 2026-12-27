@@ -11410,6 +11410,8 @@ impl<'g> Fx<'g> {
                 if self.tl.longer.len() > longer {
                     self.tl.not_longer(longer);
                 }
+                // Nor does the right one's.
+                (self.d.ext, self.d.under) = (false, false);
             }
             match pr {
                 1 | 2 => {

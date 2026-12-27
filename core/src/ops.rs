@@ -1339,11 +1339,11 @@ impl<'g> Fx<'g> {
         if !self.tl_on {
             return self.question0(e);
         }
-        let place = self.tl.pend.is_some();
+        let value = self.tl.pend.is_none() && self.tl.val != NONE && self.tl.is_temp(self.tl.val);
         self.tl.flush();
         let (n, tk, ty) = (self.tl.val, self.tl.val_tk, self.sh(e.ty()));
         // A value is read here, even if nothing takes what is in it.
-        if !place && !self.tl.just_made() && self.tl_holds(n) {
+        if value && !self.tl.just_made() && self.tl_holds(n) {
             self.tl.put(trail::K::Look, 0, tk, n, NONE);
         }
         self.tl.quiet += 1;

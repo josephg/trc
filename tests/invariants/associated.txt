@@ -31,3 +31,11 @@ lifetime-may-not-live-long-enough BUT ok: trait Le<'a>{type I; fn n(&'a self)->S
 ok: trait Le<'a>{type I; fn n(&'a self)->Self::I;} fn f<L:for<'a> Le<'a,I=u8>>(l:L)-> u8 { let a=l.n(); drop(l); a }
 E0597 BUT ok: trait Le<A>{type I; fn n(&self,a:A)->Self::I;} fn f<'b,L:for<'a> Le<&'a u8>>(l:L) { let r; { let x=1u8; r=l.n(&x); } drop(r); }
 ok: trait Le<A>{type I; fn n(&self,a:A)->Self::I;} fn f<'b,L:for<'a> Le<&'a u8,I=u8>>(l:L) { let r; { let x=1u8; r=l.n(&x); } drop(r); }
+ok: trait U{type C<'a,'b>:'a where Self:'a; fn c<'a,'b>(&'a self,_:&'b u8)->Self::C<'a,'b>; fn r(&self){ let mut x=0u8; let c=self.c(&x); x=1; let _=c; }} fn f(){}
+E0506: trait U{type C<'a,'b:'a>:'a where Self:'a; fn c<'a,'b>(&'a self,_:&'b u8)->Self::C<'a,'b>; fn r(&self){ let mut x=0u8; let c=self.c(&x); x=1; let _=c; }} fn f(){}
+E0506: trait U{type C<'a,'b>:'a where Self:'a,'b:'a; fn c<'a,'b>(&'a self,_:&'b u8)->Self::C<'a,'b>; fn r(&self){ let mut x=0u8; let c=self.c(&x); x=1; let _=c; }} fn f(){}
+E0506: trait U{type C<'a,'b> where Self:'a; fn c<'a,'b>(&'a self,_:&'b u8)->Self::C<'a,'b>; fn r(&self){ let mut x=0u8; let c=self.c(&x); x=1; let _=c; }} fn f(){}
+ok: trait U{type C<'a>:'static where Self:'a; fn c<'a>(&'a mut self)->Self::C<'a>;} fn f<T:U>(mut t:T){ let a=t.c(); let b=t.c(); }
+ok BUT E0499: trait U{type C<'a>:'static where Self:'a; fn c<'a>(&'a mut self)->Self::C<'a>;} fn f<T:U>(mut t:T){ let a=t.c(); let b=t.c(); drop(a); }
+ok BUT E0506: trait U{type C<'a,'b>:'a where Self:'a; fn c<'a,'b>(&'a self,_:&'b u8)->Self::C<'a,'b>; fn r(&self){ let mut x=0u8; let c=self.c(&x); x=1; drop(c); }} fn f(){}
+E0499: trait U{type C<'a>:'a+Clone where Self:'a; fn c<'a>(&'a mut self)->Self::C<'a>;} fn f<T:U>(mut t:T){ let a=t.c(); let b=t.c(); }

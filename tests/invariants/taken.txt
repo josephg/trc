@@ -150,3 +150,9 @@ E0597: fn f() { dbg!({ let a=1; &a }); }
 E0716: fn f() { id({ s().as_str() }); }
 E0716: fn f() { id({ (s().as_str(),1) }); }
 ok: fn f() { id({ s().as_str().len() }); }
+ok: fn f(x:Option<Option<String>>)->Option<String> { Some(x??) }
+ok: fn f(x:Option<&u8>)->Option<bool> { Some(x?==&1) }
+ok: fn f(x:Option<String>)->Option<bool> { Some(x?==*"a") }
+ok: fn f(x:Option<&u8>)->Option<u8> { Some(x?+1) }
+ok: fn f(x:(Option<&mut u8>,u8))->Option<bool> { Some(x.0?==&mut 1) }
+E0502: fn f()->Option<bool> { let mut s=s(); let x=Some(&s); Some(x?=={ s.push('a'); "" }) }

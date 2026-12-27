@@ -209,6 +209,68 @@ pub(super) fn unknown_in(g: &G, t: Ty) -> bool {
     }
     mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(..)) || g.opened(t).parts.iter().any(|t| unknown_in(g, *t))
 }
+/// Which of its own lifetimes can be in a value of the associated type `it`? With bounds `: 'x` on it those that are
+/// known to outlive each `'x`, so none with `'static`.
+fn held_in(g: &G, it: u32) -> Vec<bool> {
+    let list = g.own_life_list(it);
+    if list == 0 {
+        return vec![];
+    }
+    let past = g.skip_angles(list);
+    // The lifetimes that stand behind the `:` at `q`, and where that ends.
+    let bounds = |mut q: u32| {
+        let mut l = vec![];
+        while matches!(g.tok(q), k::COLON | k::PLUS) {
+            q += 1;
+            if g.tok(q) & 63 == k::LIFE {
+                l.push(g.tok(q) >> 6);
+                q += 1;
+                continue;
+            }
+            while !matches!(g.tok(q) & 63, k::PLUS | k::COMMA | k::EQ | k::SEMI | k::LC | k::EOF | k::GT)
+                && g.tok(q) != kw(s::WHERE)
+            {
+                q = if g.tok(q) == k::LT { g.skip_angles(q) } else { q + 1 };
+            }
+        }
+        (l, q)
+    };
+    let (of_item, mut q) = bounds(past);
+    // `long: short`, from the list and from behind `where`.
+    let (mut names, mut pairs) = (vec![], vec![]);
+    let mut p = list + 1;
+    while p < past && g.tok(p) & 63 == k::LIFE {
+        names.push(g.tok(p) >> 6);
+        let (l, end) = bounds(p + 1);
+        pairs.extend(l.into_iter().map(|x| (g.tok(p) >> 6, x)));
+        p = end + 1;
+    }
+    if g.tok(q) == kw(s::WHERE) {
+        while !matches!(g.tok(q) & 63, k::SEMI | k::EQ | k::EOF | k::LC) {
+            q += 1;
+            if g.tok(q) & 63 == k::LIFE && g.tok(q + 1) == k::COLON {
+                let long = g.tok(q) >> 6;
+                let (l, end) = bounds(q + 1);
+                pairs.extend(l.into_iter().map(|x| (long, x)));
+                q = end - 1;
+            }
+        }
+    }
+    let outlives = |long: u32, short: u32| {
+        let mut l = vec![long];
+        let mut i = 0;
+        while i < l.len() {
+            let more: Vec<u32> = pairs.iter().filter(|x| x.0 == l[i] && !l.contains(&x.1)).map(|x| x.1).collect();
+            l.extend(more);
+            i += 1;
+        }
+        l.contains(&short)
+    };
+    names
+        .iter()
+        .map(|n| of_item.iter().all(|x| *x != s::STATIC && outlives(*n, *x)))
+        .collect()
+}
 /// The structs and enums in a type.
 fn adts_in(g: &G, t: Ty, f: &mut impl FnMut(u32)) {
     if t == NONE || t & LOCAL != 0 {
@@ -244,8 +306,12 @@ fn reach(
         if params {
             out.push(how);
         }
-        // The lifetimes of a `T::Item<'a>`.
-        return out.extend((0..o.n).map(|_| through(ALL)));
+        // The lifetimes of a `T::Item<'a>`: with `type Item<'a, 'b>: 'a` only those that outlive `'a`.
+        let held = match g.tys[(t & BASE) as usize] {
+            Tk::Proj(it, _) if o.n != 0 => held_in(g, it),
+            _ => vec![],
+        };
+        return out.extend((0..o.n as usize).map(|i| if held.get(i) == Some(&false) { 0 } else { through(ALL) }));
     }
     if mods(t) == 0 {
         if let Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) = g.tys[t as usize] {

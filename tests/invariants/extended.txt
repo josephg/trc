@@ -229,3 +229,7 @@ E0716: fn f() { let x=vec![s()].iter(); use_(&x); }
 ok: fn f() { let x=vec![s()].iter().count(); use_(&x); }
 ok: fn f() { let x=&Box::new(r()).0; use_(&x); }
 ok: fn f() { let x=&*Box::new(r()); use_(&x); }
+ok: fn f() { let x=&(*(&t()==&t()).then_some(&1).unwrap()); use_(&x); }
+ok: struct N(u8); impl std::ops::Mul for &N { type Output=Box<N>; fn mul(self,o:&N)->Box<N> { Box::new(N(1)) } } fn n()->N { N(c() as u8) } fn f() { let x=&(*(&n()*&n())); use_(&x); }
+E0716,E0716: struct N(u8); impl<'a> std::ops::Mul<&'a N> for &'a N { type Output=&'a N; fn mul(self,o:&'a N)->&'a N { o } } fn n()->N { N(c() as u8) } fn f() { let x=&(*(&n()*&n())); use_(&x); }
+E0716: struct N(u8); impl<'a> std::ops::Mul<&'a N> for u8 { type Output=&'a N; fn mul(self,o:&'a N)->&'a N { o } } fn n()->N { N(c() as u8) } fn f() { let x=&*(1*&n()); use_(&x); }
