@@ -360,7 +360,7 @@ pub struct Known {
     pub drops: HashMap<Ty, Option<Rc<[bool]>>>,
     /// Per type: does its drop use what closures in it have captured?
     pub inner_drops: HashMap<Ty, bool>,
-    pub reach: HashMap<AdtId, Rc<(Vec<u8>, Vec<u8>)>>,
+    pub reach: HashMap<(AdtId, bool), Rc<(Vec<u8>, Vec<u8>)>>,
     /// See `calm.rs`: per type, and per fn.
     pub about: std::cell::RefCell<crate::util::Pages<u32>>,
     pub calm: HashMap<FnId, bool>,
@@ -4079,13 +4079,21 @@ impl Fx<'_> {
         }
         // The text says `T::Elem`, which a bound says is `L` or `Vec<L>`: then it is `L` that lives so long.
         let mut named: Vec<(Ty, u32)> = vec![];
+        let g = self.g;
         let mut all = |l: &[u32], y: u32| {
-            for x in l {
+            let mut l = l.iter();
+            while let Some(x) = l.next() {
                 match slot(*x) {
                     Slot::Region(x) if x >= BOUND || x == STATIC => {}
                     Slot::Region(x) => out.push((x, y)),
                     Slot::Param(i) => types.push((Ty::param(i), y)),
-                    Slot::Proj(i) => types.push((tys.get(i as usize).copied().unwrap_or(Ty::NONE), y)),
+                    // `<T as Tr<'a>>::Item: 'b` says nothing of the `'a`, which stands behind it.
+                    Slot::Proj(i) => {
+                        let of = tys.get(i as usize).copied();
+                        types.push((of.unwrap_or(Ty::NONE), y));
+                        let behind = of.map_or(0, |t| g.opened(t).n as usize);
+                        l = l.as_slice().get(behind..).unwrap_or(&[]).iter();
+                    }
                 }
             }
         };

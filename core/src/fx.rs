@@ -3709,6 +3709,16 @@ impl<'g> Fx<'g> {
         }
         l.sort_unstable();
         l.dedup();
+        if l.len() > 1 && self.kb.1 != 0 {
+            // Known bounds have what `<A as Tr>::Item` in their arguments is, those from the text the item itself.
+            let mut seen = vec![];
+            l.retain(|(it, a)| {
+                let is = (*it, self.nz_or(*a));
+                let new = !seen.contains(&is);
+                seen.push(is);
+                new
+            });
+        }
         self.slo.own_args = marking;
         match l[..] {
             [(it, a)] => {
@@ -9732,11 +9742,22 @@ impl<'g> Fx<'g> {
     /// The same for instruction `i`, one of the last.
     pub(super) fn tell_at(&mut self, i: u32, kind: u32) {
         if self.g.loud {
-            let at = At { i, tok: self.told(), kind };
-            let l = &mut self.b.at;
-            let n = l.iter().rposition(|a| a.i < i).map_or(0, |n| n + 1);
-            l.insert(n, at);
+            let tok = self.told();
+            self.tell_place(At { i, tok, kind });
         }
+    }
+    fn tell_place(&mut self, at: At) {
+        let l = &mut self.b.at;
+        let n = l.iter().rposition(|a| a.i < at.i).map_or(0, |n| n + 1);
+        l.insert(n, at);
+    }
+    /// The call `i` of a value of type `t` by the trait `by` may lead to a fn with `#[track_caller]`: that sees the
+    /// method of the trait, also if this body has a caller to tell of.
+    #[cold]
+    pub(super) fn tell_method(&mut self, i: u32, t: Ty, by: CallBy) {
+        // What is behind a reference here an instance finds out, see `places::told_place`.
+        let tok = self.g.place_of_method(if t.is_local() { t::UNIT } else { t }, by);
+        self.tell_place(At { i, tok, kind: pn::MAY | crate::places::HERE });
     }
     #[inline]
     fn raw(&mut self, op: u8, x: u16, ty: Ty, a: u32, b: u32) -> Ref {
@@ -23378,6 +23399,7 @@ impl<'g> Fx<'g> {
     #[cold]
     pub fn no_size(&self, mut t: Ty, tk: u32) -> ! {
         // Of a struct whose last field has no size that is the culprit.
+        let whole_type = t;
         while !t.is_local() && mods(t) == 0 && matches!(self.g.tys[t], Tk::App(..) | Tk::Struct(_)) {
             match self.g.tail_type(t) {
                 t::UNIT => break,
@@ -23390,7 +23412,25 @@ impl<'g> Fx<'g> {
             None
         };
         let tk = of_value.unwrap_or(tk);
-        fail(tk, format!("the size for values of type `{}` cannot be known at compilation time", self.tn(t)))
+        let text = format!("the size for values of type `{}` cannot be known at compilation time", self.tn(t));
+        let error = CompileError::new(tk, text);
+        if whole_type == t {
+            error.raise();
+        }
+        let (whole, part) = crate::typenames::telling(|| (self.tn(whole_type), self.tn(t)));
+        let last_field = self
+            .adt_of(whole_type)
+            .and_then(|a| crate::fail::unless_wrong(|| crate::sizeless::last_field(self.g, &self.g.adts[a])).flatten());
+        let why = Remark {
+            level: "note",
+            text: format!("required because it appears within the type `{whole}`"),
+            places: last_field.into_iter().collect(),
+            ..Remark::default()
+        };
+        error
+            .help(format!("within `{whole}`, the trait `Sized` is not implemented for `{part}`"))
+            .remark(why)
+            .raise()
     }
     /// The same for a part of a type that is read: in an alias it is an error only where that is used.
     #[cold]

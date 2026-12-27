@@ -201,8 +201,8 @@ def all_steps(setup, changed):
             # All of our programs here, plain and with -O, as each mended bug has one: a quarter of a minute. Else a sample.
             which = shlex.join(all_programs) if target == LINUX and name in ("", "-O") else programs
             steps.append((f"{short}{name}", f"tests/target.sh {compiler} {target} {which} {more}", {"FLAGS": options, "JOBS": "16" if which != programs else "4"}))
-    # Without the places of panics, which on wasm are in globals. One reads them.
-    quiet = shlex.join(f for f in shlex.split(programs) if f != "tests/run_bugs/derive_track.rs")
+    # Without the places of panics, which on wasm are in globals.
+    quiet = shlex.join(check.without_places(shlex.split(programs)))
     steps.append(("wasm-quiet", f"tests/target.sh {compiler} {WASM} {quiet}", {"FLAGS": "--no-panic-messages"}))
     for name, options in [("", ""), ("-O", "-O")]:
         steps.append((f"realtests{name}", f"tools/realtests.sh {compiler}", {"FLAGS": options}))

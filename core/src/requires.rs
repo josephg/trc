@@ -3,7 +3,7 @@
 //! found again by the names around the place. Only for errors, and in doubt nothing is said.
 use crate::around::{around_argument, own_fns, Reasons, Value};
 use crate::attr;
-use crate::fail::{unless_wrong, Labelled, Remark};
+use crate::fail::{unless_wrong, Applicability, Edit, Labelled, Remark};
 use crate::glob::*;
 use crate::lex::Token;
 use crate::lex::{k, kw, odd, s};
@@ -48,9 +48,18 @@ fn required(g: &G, at: u32, tr: TraitId, name: &str) -> Reasons {
                     } else {
                         marked.iter().map(unsatisfied).collect()
                     },
-                    remarks: vec![item.remark(g, &bound)],
+                    remarks: std::iter::once(item.remark(g, &bound))
+                        .chain(item.relaxing(g, &bound))
+                        .collect(),
                     extent: None,
                 }
+            }
+            // The fn of the trait itself.
+            None if of_call
+                && crate::around::called_fn(g, spans::bracket_behind_path(g, user.start))
+                    .is_some_and(|f| f.home.as_trait() == Some(tr)) =>
+            {
+                return Reasons { beside: vec![call], ..Reasons::default() }
             }
             // A fn of a library.
             None if of_call && !is_known && tr != g.lang_tr(La::TSIZED) => {
@@ -386,6 +395,29 @@ impl Item {
         };
         let to = list.get(number + 1).copied().unwrap_or(end);
         (*from..to).any(|q| g.tok(q).kind() == k::IDENT && g.tok(q).payload() == param)
+    }
+    /// The proposal to ask for no size, of a fn of this program.
+    fn relaxing(&self, g: &G, bound: &Asking) -> Option<Remark> {
+        if !bound.is_implicit || !g.own(self.name) || self.params.is_none() {
+            return None;
+        }
+        let mut last = bound.tok;
+        let has_bounds = g.tok(last + 1) == k::COLON;
+        while !matches!(g.tok(last + 1), k::COMMA | k::GT | k::SHR | k::EQ | k::EOF) {
+            last = if g.tok(last + 1) == k::LT {
+                g.skip_angles(last + 1) - 1
+            } else {
+                g.behind_tree(last + 1) - 1
+            };
+        }
+        let with = if has_bounds { " + ?Sized" } else { ": ?Sized" };
+        Some(Remark {
+            level: "help",
+            text: "consider relaxing the implicit `Sized` restriction".into(),
+            ways: vec![vec![Edit::behind(last, with)]],
+            applicability: Applicability::MachineApplicable,
+            ..Remark::default()
+        })
     }
     /// `note: required by a bound in ..`
     fn remark(&self, g: &G, bound: &Asking) -> Remark {

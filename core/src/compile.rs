@@ -662,6 +662,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         natures: job.prev.map_or_else(ByType::new, |old| old.natures.shared()),
         found: job.prev.map_or_else(ByType::new, |old| old.found.shared()),
         offs: fresh(job, 1 << 26),
+        states: fresh(job, 1 << 26),
         shapes: fresh(job, 1 << 24),
         dynuse: Default::default(),
         dynb: ByType::new(),
@@ -1110,7 +1111,7 @@ fn declare(g: &'static G, job: &Job, chunks: Vec<collect::Chunk>) {
         link::check_static_libs(g);
     }
     if !o.lib {
-        *g.has_static.get_mut() = !link::native_libs(g, &|_| Some(String::new())).1.is_empty();
+        *g.has_static.get_mut() = !link::native_libs(g, &|_| Some(String::new())).archives.is_empty();
     }
     *g.nsym.get_mut() = g.syms.count();
     *g.dfn0.get_mut() = FnId::new(g.fns.len());

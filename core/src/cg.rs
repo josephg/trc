@@ -2083,13 +2083,8 @@ where
         if a.i != i {
             return;
         }
-        if a.what() == pn::MAY {
-            let f = target
-                .as_fn()
-                .or_else(|| target.as_instance().and_then(|i| g.told_of(i).as_fn()));
-            if !f.is_some_and(|f| g.fns[f].track) {
-                return;
-            }
+        if a.what() == pn::MAY && !crate::places::is_asked(g, b, &b.insts[i as usize], target) {
+            return;
         }
         self.site(Site { at: 0, i, x: Opnd::No, y: Opnd::No });
     }

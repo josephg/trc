@@ -27,6 +27,8 @@ pub struct More {
     pub wanted: Option<String>,
     /// Of a type that does not implement a trait.
     pub unmet: Option<Unmet>,
+    /// Where the mark begins, if that is not where the error is: recover.rs knows an error by its place.
+    pub begins: Option<u32>,
     /// How much is marked.
     pub extent: Option<crate::marks::Extent>,
     /// Other places, with what is said there.
@@ -70,6 +72,8 @@ pub struct Unmet {
     pub asked: TraitId,
     /// The value is an argument of a macro like `println`, for a placeholder in its text.
     pub is_formatted: bool,
+    /// From which type to which the value is to be cast.
+    pub cast: Option<(String, String)>,
 }
 /// `note: the lint level is defined here`
 #[derive(Clone, Default)]
@@ -292,6 +296,17 @@ pub fn guard<R>(f: impl FnOnce() -> R) -> Result<R, CompileError> {
             CompileError::new(0, format!("{INTERNAL}: {m}"))
         }
     })
+}
+/// The value of `f`. If the program is wrong there, `explain` gets the error on its way to whoever tells it. A crash
+/// goes on as it is.
+pub fn explained<R>(f: impl FnOnce() -> R, explain: impl FnOnce(CompileError) -> CompileError) -> R {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(value) => value,
+        Err(error) => match error.downcast::<CompileError>() {
+            Ok(error) => explain(*error).raise(),
+            Err(crash) => std::panic::resume_unwind(crash),
+        },
+    }
 }
 /// What `f` finds out, for the words of an error that is told anyway. None if the program is wrong there, too. A crash
 /// is none of that: it goes on.

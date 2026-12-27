@@ -167,6 +167,10 @@ pub struct Syms {
     /// them, and to look for them in the table would touch all of it.
     keys: VArr<u64>,
     first: u32,
+    /// How many names of images are in the table, as they occur here; and whether any name is in a level behind the
+    /// first.
+    again: AtomicU32,
+    deep: std::sync::atomic::AtomicBool,
     /// The symbols of images. Asked only about names that are new here.
     old: Vec<crate::image::OldSyms>,
     /// `G::patsym`, and the names with `DROPS` that occur here.
@@ -224,7 +228,9 @@ impl Syms {
     }
     /// Are there more names than was thought? The table still works, but gets slow.
     pub fn crowded(&self) -> bool {
-        !crate::project::on() && self.count() as u64 * 4 > self.tabs[0].1 * 3
+        // Those of the images are not in it, but for the ones that occur.
+        let there = self.count() as u64 - self.first as u64 + self.again.load(Relaxed) as u64;
+        !crate::project::on() && there * 4 > self.tabs[0].1 * 3
     }
     /// Is it as small as it gets? With several threads there is little time to notice that it is crowded.
     pub fn small(&self) -> bool {
@@ -234,7 +240,10 @@ impl Syms {
     pub fn grow(&mut self) {
         let new = Self::levels((self.tabs[0].1 as usize + 1) * 8);
         let old = std::mem::replace(&mut self.tabs, new);
-        for (t, mask) in old {
+        // To look whether a level is empty touches all of its memory, which else nobody has: four times as much as the
+        // one before.
+        let levels = if self.deep.swap(false, Relaxed) { LEVELS } else { 1 };
+        for &(t, mask) in &old[..levels] {
             let mut any = false;
             for i in 0..mask + WIN {
                 let s = unsafe { &*t.add(i as usize) };
@@ -243,16 +252,21 @@ impl Syms {
                     continue;
                 }
                 any = true;
-                let e = self
+                let (level, e) = self
                     .tabs
                     .iter()
-                    .find_map(|(t, mask)| {
+                    .enumerate()
+                    .find_map(|(level, (t, mask))| {
                         let i = home(key) & mask;
                         (i..i + WIN)
                             .map(|i| unsafe { &*t.add(i as usize) })
                             .find(|s| s.key.load(Relaxed) == 0)
+                            .map(|s| (level, s))
                     })
                     .expect("symbol table full");
+                if level != 0 {
+                    self.deep.store(true, Relaxed);
+                }
                 e.key.store(key, Relaxed);
                 e.id.store(id, Relaxed);
             }
@@ -275,6 +289,8 @@ impl Syms {
             names: VArr::new(old + src_len + PRE.len() + 2 + FRESH),
             keys: VArr::new(src_len + PRE.len() + 2 + FRESH),
             first: 0,
+            again: 0.into(),
+            deep: false.into(),
             old: vec![],
             marks: std::ptr::null(),
             drops: Default::default(),
@@ -305,6 +321,8 @@ impl Syms {
             names: self.names.shared(),
             keys: self.keys.shared(),
             first: self.first,
+            again: self.again.load(Relaxed).into(),
+            deep: self.deep.load(Relaxed).into(),
             old: self.old.clone(),
             marks: self.marks,
             drops: Default::default(),
@@ -387,6 +405,7 @@ impl Syms {
                             self.drops.lock().unwrap().push(id);
                         }
                         s.id.store(id + 1, Release);
+                        self.again.fetch_add(1, Relaxed);
                         return Some(id);
                     }
                 }
@@ -485,6 +504,7 @@ impl Syms {
     #[cold]
     #[inline(never)]
     fn higher(&self, key: u64, off: u32) -> u32 {
+        self.deep.store(true, Relaxed);
         self.tabs[1..]
             .iter()
             .find_map(|(t, mask)| self.probe(*t, home(key) & mask, key, off))
