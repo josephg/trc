@@ -808,6 +808,34 @@ impl<'g> Fx<'g> {
                 || mods(self.sh(inner)) != 0
                 || !(self.may_open(inner) && self.lacks_size(inner)) && self.opaque_sized(inner))
     }
+    /// Is `ty` a `&_` of which nothing is known, not even that it is a number? As the left operand of an operator the
+    /// right one may tell more.
+    pub(super) fn refers_to_open(&mut self, ty: Ty) -> bool {
+        let ty = self.sh(ty);
+        if mods(ty) == 0 || !self.on() {
+            return false;
+        }
+        let (kind, of) = self.der(ty);
+        let of = self.sh(of);
+        kind <= MUTREF && self.is_var(of) && !self.learn(of)
+    }
+    /// `&a.into() - &b`: the left operand `l`, a `&_`, of the operator `tk`. If a single impl or bound is for the type
+    /// of the right one, that tells what it is.
+    #[cold]
+    pub(super) fn told_by_right(&mut self, tk: u32, l: E, right: Ty) -> E {
+        let sides = self.tuple(&[l.ty(), right]);
+        let tr = self.trait_of_operator(tk);
+        self.fuel = FUEL;
+        let only = match self.select(tr, sides, 0) {
+            Pick::Impl(i, gv) => Some(self.inst(self.g.timpls[i].args, gv)),
+            Pick::Env(i) => Some(self.env[i].args),
+            _ => None,
+        };
+        if let Some(only) = only {
+            self.unify(sides, only);
+        }
+        self.known_ref(l)
+    }
     /// The left operand of an operator is `&_`, of which the rest of the body tells more. Only of numbers can that be
     /// used, so it is taken for one here.
     #[cold]

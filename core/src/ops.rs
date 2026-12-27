@@ -126,12 +126,17 @@ impl<'g> Fx<'g> {
             l
         }
     }
+    /// That of the binary operator `tk`, from `*` to `|`.
+    pub(super) fn trait_of_operator(&self, tk: u32) -> TraitId {
+        let all = [La::MUL, La::DIV, La::REM, La::ADD, La::SUB, La::SHL, La::SHR, La::BITAND, La::BITXOR, La::BITOR];
+        self.lang_tr(all[(tk - k::STAR) as usize])
+    }
     #[cold]
     #[inline(never)]
     pub(super) fn over_bin(&mut self, (tk, at): (u32, u32), l: E, r: E, t0: u32, given: usize) -> E {
-        let o = [La::MUL, La::DIV, La::REM, La::ADD, La::SUB, La::SHL, La::SHR, La::BITAND, La::BITXOR, La::BITOR];
+        let tr = self.trait_of_operator(tk);
         if self.kctx {
-            self.gated_op(at, self.lang_tr(o[(tk - k::STAR) as usize]), l.ty(), r.ty());
+            self.gated_op(at, tr, l.ty(), r.ty());
         }
         if let Some((l, r)) = self.lit_refs(tk, l, r) {
             if self.tl_on {
@@ -149,7 +154,7 @@ impl<'g> Fx<'g> {
         } else {
             r
         };
-        let (base, tr) = (self.args.len(), self.lang_tr(o[(tk - k::STAR) as usize]));
+        let base = self.args.len();
         let r = self.operand(tr, self.sh(l.ty()), r);
         if self.tl_on {
             self.tl.arg();
