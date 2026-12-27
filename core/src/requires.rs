@@ -217,7 +217,7 @@ struct Asking {
 /// All of this crate that have this name and could have bounds.
 fn items_named(g: &G, symbol: u32) -> Vec<Item> {
     let mut items: Vec<Item> = own_fns(g)
-        .filter(|f| f.name == symbol && f.sig != 0 && f.tr & IMPLF == 0)
+        .filter(|f| f.name == symbol && f.sig != 0 && !f.home.is_impl())
         .filter_map(|f| Item::of_fn(g, f))
         .collect();
     let has_name = |adt: &&Adt| {
@@ -241,7 +241,9 @@ fn items_named(g: &G, symbol: u32) -> Vec<Item> {
 /// How rustc names an item: by its path from the root of the crate if there is another one with its name, and without.
 fn names(g: &G, module: u32, tok: u32, name: u32) -> (String, String) {
     let short: String = g.name(name).into();
-    let fns = own_fns(g).filter(|f| f.name == name && f.self_ty == NONE && f.tr == 0).count();
+    let fns = own_fns(g)
+        .filter(|f| f.name == name && f.self_ty == NONE && f.home.is_own())
+        .count();
     let adts = (g.base.adts as usize..g.adts.len()).filter(|i| g.adts[*i].name == name).count();
     let traits = own_traits(g).filter(|i| g.traits[*i as usize].name == name).count();
     if fns + adts + traits <= 1 {
@@ -263,8 +265,8 @@ impl Item {
     fn of_fn(g: &G, f: &Func) -> Option<Item> {
         let name = crate::around::name_of(g, f)?;
         let own = g.name(f.name);
-        if f.tr != 0 {
-            let of = Item::of_trait(g, &g.traits[f.tr as usize - 1]);
+        if !f.home.is_own() {
+            let of = Item::of_trait(g, &g.traits[f.home.expect_trait() as usize]);
             let (path, short) = (format!("{}::{own}", of.path), format!("{}::{own}", of.short));
             return Some(Item { name, path, short, owner: Some(of.name), params: Some(f.sig) });
         }

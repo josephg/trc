@@ -322,7 +322,7 @@ struct Head {
 fn bare_aty(tr: u32, tok: u32) -> AType {
     AType {
         name: s::IMPL,
-        tr,
+        of: Giver::Trait(tr).into(),
         tok,
         b0: 0,
         nb: 0,

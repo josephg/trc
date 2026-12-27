@@ -279,7 +279,7 @@ pub fn kind_of_def(g: &G, x: Def) -> &'static str {
         d::ALIAS => "type alias",
         d::FN => kind_of_fn(&g.fns[di(x)]),
         d::CONST if g.consts[di(x)].kind != 0 => "static",
-        d::CONST if g.consts[di(x)].igt != 0 || g.consts[di(x)].tr != 0 => "associated constant",
+        d::CONST if g.consts[di(x)].igt != 0 || !g.consts[di(x)].home.is_own() => "associated constant",
         d::CONST => "constant",
         d::CTOR if g.adts[di(x)].kind == 1 => "tuple struct constructor",
         d::CTOR => "unit struct",
@@ -293,7 +293,7 @@ pub fn kind_of_def(g: &G, x: Def) -> &'static str {
 pub fn kind_of_fn(f: &Func) -> &'static str {
     if f.has_self {
         "method"
-    } else if f.self_ty != NONE || f.tr != 0 {
+    } else if f.self_ty != NONE || !f.home.is_own() {
         "associated function"
     } else {
         "function"

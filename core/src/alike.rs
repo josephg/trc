@@ -18,9 +18,13 @@ const MOST_WITHIN: usize = 4;
 
 fn members(g: &G) -> &Members {
     g.lenient.members.get_or_init(|| {
-        let of_type = |self_ty: Ty, tr: u32| tr == 0 && self_ty != NONE || tr != 0 && tr & IMPLF == 0;
-        let fns = g.all(&g.fns).filter(|i| of_type(g.fns[*i].self_ty, g.fns[*i].tr));
-        let consts = g.all(&g.consts).filter(|i| of_type(g.consts[*i].self_ty, g.consts[*i].tr));
+        let of_type = |self_ty: Ty, home: HomeBits| match home.get() {
+            Home::Own => self_ty != NONE,
+            Home::Trait(_) => true,
+            Home::Impl(_) => false,
+        };
+        let fns = g.all(&g.fns).filter(|i| of_type(g.fns[*i].self_ty, g.fns[*i].home));
+        let consts = g.all(&g.consts).filter(|i| of_type(g.consts[*i].self_ty, g.consts[*i].home));
         let mut all: Members = fns.map(|i| (g.fns[i].name, mkdef(d::FN, i as u32))).collect();
         all.extend(consts.map(|i| (g.consts[i].name, mkdef(d::CONST, i as u32))));
         all.sort_by_key(|x| (g.name(x.0), x.1));
@@ -94,17 +98,14 @@ impl Fx<'_> {
     /// Has type `ty` the member `def`, by itself or by a trait?
     fn has_member(&mut self, ty: Ty, def: Def) -> bool {
         let g = self.g;
-        let (tr, of) = match dk(def) {
-            d::FN => (g.fns[di(def)].tr, g.fns[di(def)].self_ty),
-            _ => (g.consts[di(def)].tr, g.consts[di(def)].self_ty),
+        let (home, of) = match dk(def) {
+            d::FN => (g.fns[di(def)].home, g.fns[di(def)].self_ty),
+            _ => (g.consts[di(def)].home, g.consts[di(def)].self_ty),
         };
-        guard(|| {
-            if tr == 0 {
-                self.usable(def) && self.may_be(of, ty)
-            } else {
-                let tr = tr - 1;
-                (self.implements_any(tr, ty) || self.has_blanket(tr, ty)) && self.has_impl(tr, ty)
-            }
+        // `members` has none of an impl of a trait.
+        guard(|| match home.as_trait() {
+            None => self.usable(def) && self.may_be(of, ty),
+            Some(tr) => (self.implements_any(tr, ty) || self.has_blanket(tr, ty)) && self.has_impl(tr, ty),
         })
         .unwrap_or(false)
     }
@@ -170,8 +171,8 @@ impl Fx<'_> {
         }
         // What two traits have is not proposed, unless the type itself has it.
         let is_own = |def: Def| match dk(def) {
-            d::FN => g.fns[di(def)].tr == 0,
-            _ => g.consts[di(def)].tr == 0,
+            d::FN => g.fns[di(def)].home.is_own(),
+            _ => g.consts[di(def)].home.is_own(),
         };
         let own: Vec<u32> = found.iter().filter(|x| is_own(x.1)).map(|x| x.0).collect();
         let all: Vec<u32> = found.iter().map(|x| x.0).collect();

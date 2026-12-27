@@ -663,7 +663,7 @@ fn bounded_in(g: &G, bounds: &[Bound], tr: u32) -> Option<u32> {
         let (of, args) = if b.tr & BIND == 0 {
             (b.tr, b.args)
         } else if tr == NONE && b.tr < crate::fx::OPQ && b.args & LOCAL == 0 {
-            (g.atys[(b.tr & !BIND) as usize].tr, g.tuple_of(b.args)[0])
+            (g.trait_of(b.tr & !BIND), g.tuple_of(b.args)[0])
         } else {
             continue;
         };

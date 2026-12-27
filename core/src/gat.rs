@@ -58,7 +58,7 @@ impl Fx<'_> {
             }
             return a;
         }
-        self.fit(x.gt, g.traits[x.tr as usize].module, &mut l, tk);
+        self.fit(x.gt, g.traits[x.of.expect_trait() as usize].module, &mut l, tk);
         self.own_sized(&x, &l, tk, at);
         let own = self.tuple(&l);
         let r = self.tuple(&[a, own]);
@@ -109,7 +109,11 @@ impl Fx<'_> {
         if x.gt == 0 {
             u64::MAX
         } else {
-            self.open_own(x.gt, self.g.bounds.slice(x.w0 as usize, x.nw as usize), self.g.traits[x.tr as usize].np)
+            self.open_own(
+                x.gt,
+                self.g.bounds.slice(x.w0 as usize, x.nw as usize),
+                self.g.traits[x.of.expect_trait() as usize].np,
+            )
         }
     }
     /// The same for those in the list at `gt`, of which the bounds `l` tell more; `n` parameters are around them.
@@ -190,7 +194,7 @@ impl Fx<'_> {
             } else {
                 self.elems(a)
             }
-        } else if self.g.traits[self.g.atys[it as usize].tr as usize].np == 1 {
+        } else if self.g.traits[self.g.trait_of(it) as usize].np == 1 {
             vec![a]
         } else {
             self.elems(a)
@@ -239,7 +243,7 @@ impl Fx<'_> {
             wrong_count(tk, "associated type", name, "generic", (np, np), l.len() as u32).raise();
         }
         let x = self.g.atys[it as usize];
-        self.fit(x.gt, self.g.traits[x.tr as usize].module, &mut l, tk);
+        self.fit(x.gt, self.g.traits[x.of.expect_trait() as usize].module, &mut l, tk);
         self.own_sized(&x, &l, tk, self.p);
         let own = self.tuple(&l);
         self.tuple(&[a, own])
@@ -453,7 +457,9 @@ impl Fx<'_> {
                 ),
             );
         }
-        if (gt | x.gt) & GC != 0 && self.cpars(gt, self.module) != self.cpars(x.gt, g.traits[x.tr as usize].module) {
+        if (gt | x.gt) & GC != 0
+            && self.cpars(gt, self.module) != self.cpars(x.gt, g.traits[x.of.expect_trait() as usize].module)
+        {
             fail(at - 1, format!("type `{}` has an incompatible generic parameter for its trait", g.name(x.name)));
         }
         self.gat = gt;

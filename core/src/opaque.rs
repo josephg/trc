@@ -35,7 +35,7 @@ pub const ALI: u8 = 64;
 pub const ALIAS: u32 = 1;
 const DEF: u32 = 1 << 31;
 /// In place of the fn that defines it: none is known.
-pub const NOFN: u32 = OPAQUE - 1;
+pub const NOFN: u32 = (1 << 31) - 1;
 
 impl Fx<'_> {
     /// `impl A + B` at `start`.
@@ -69,7 +69,7 @@ impl Fx<'_> {
             let ali = at & ALI != 0;
             let it = g.atys.extend(&[AType {
                 name: if ali { 0 } else { self.chain.1 },
-                tr: OPAQUE | if ali { NOFN } else { self.chain.0 },
+                of: if ali { Giver::Alias } else { Giver::Fn(self.chain.0) }.into(),
                 tok: start,
                 b0: 0,
                 nb: 0,
@@ -155,7 +155,7 @@ impl Fx<'_> {
         let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();
         let it = g.atys.extend(&[AType {
             name: self.chain.1,
-            tr: OPAQUE | self.chain.0,
+            of: Giver::Fn(self.chain.0).into(),
             tok: tk,
             b0: 0,
             nb: 0,
@@ -249,7 +249,7 @@ impl Fx<'_> {
                 let l = g.intern_tuple(&l);
                 for it in t.t0..t.t0 + t.nt {
                     let d = g.defined(it);
-                    if d != it && g.atys[d as usize].tr == OPAQUE | (t.f0 + k) {
+                    if d != it && g.atys[d as usize].of.get() == Giver::Fn(t.f0 + k) {
                         g.iitems.set(slot(it), g.intern(Tk::Proj(d, l)) + 1);
                     }
                 }
@@ -635,7 +635,7 @@ impl Fx<'_> {
             .map(|i| i as u32)
             .filter(|i| {
                 let x = &self.g.atys[*i as usize];
-                x.tr & OPAQUE != 0 && x.al != 0 && x.al & DEF == 0
+                x.of.is_opaque() && x.al != 0 && x.al & DEF == 0
             })
             .collect();
         (self.hides, self.bare) = (true, true);
@@ -693,7 +693,7 @@ impl Fx<'_> {
             return None;
         }
         let (of, own) = self.own_split(it, a);
-        let alone = self.g.traits[self.g.atys[it as usize].tr as usize].np == 1;
+        let alone = self.g.traits[self.g.trait_of(it) as usize].np == 1;
         if own.is_some()
             || !(if alone {
                 self.sh(of) == t::PARAM0
@@ -964,11 +964,11 @@ impl Fx<'_> {
                 self.unlike_before();
             }
             // The same body, read again, has closures with other numbers.
-            if x.al != 0 && x.hid != 0 && x.hid != t + 1 && x.tr != OPAQUE | self.cur {
+            if x.al != 0 && x.hid != 0 && x.hid != t + 1 && x.of.as_fn() != Some(self.cur) {
                 self.unlike_before();
             }
-            if x.al != 0 && self.cur != u32::MAX && (x.hid == 0 || x.tr == OPAQUE | NOFN) {
-                x.tr = OPAQUE | self.cur;
+            if x.al != 0 && self.cur != u32::MAX && (x.hid == 0 || x.of.get() == Giver::Alias) {
+                x.of = Giver::Fn(self.cur).into();
             }
             // Before the type itself: who finds that finds this, too.
             if self.g.may_lack_opaque(it) {
@@ -991,7 +991,7 @@ pub fn check(g: &G, fx: &mut Fx) {
     }
     for it in g.base.atys..g.atys.len() as u32 {
         let x = g.atys[it as usize];
-        if x.tr & OPAQUE == 0
+        if !x.of.is_opaque()
             || x.al == 0
             || x.al & DEF != 0
             || x.hid == 0
@@ -1007,11 +1007,9 @@ pub fn check(g: &G, fx: &mut Fx) {
         };
         fx.enter_wf(b0, nb, None, x.tok);
         // rustc tells it where the fn gives the value, if a fn does.
-        let f = x.tr & !OPAQUE;
-        let place = if f != NOFN && g.fns[f as usize].body != 0 {
-            last_value(g, g.fns[f as usize].body)
-        } else {
-            x.tok
+        let place = match x.of.as_fn().map(|f| g.fns[f as usize].body) {
+            Some(body) if body != 0 => last_value(g, body),
+            _ => x.tok,
         };
         let id: Vec<Ty> = (0..t::params()).map(|i| t::PARAM0 + i).collect();
         // Of a closure: what the fn that it is in asks for. It is checked there that it meets the bounds.
@@ -1170,7 +1168,7 @@ pub fn link(g: &G, fx: &mut Fx) {
         }
         let i = g.atys.extend(&[AType {
             name: g.fns[f as usize].opaques,
-            tr: OPAQUE | f,
+            of: Giver::Fn(f).into(),
             tok: g.atys[it as usize].tok,
             b0: 0,
             nb: 0,
@@ -1186,8 +1184,8 @@ pub fn link(g: &G, fx: &mut Fx) {
         }]);
         g.fns.at(f as usize).opaques = i + 1;
         let x = g.atys.at(it as usize);
-        if x.tr == OPAQUE | NOFN {
-            x.tr = OPAQUE | f;
+        if x.of.get() == Giver::Alias {
+            x.of = Giver::Fn(f).into();
         }
     };
     let addk = |c: u32, it: u32| {
@@ -1284,7 +1282,7 @@ pub fn link(g: &G, fx: &mut Fx) {
     }
     for it in g.base.atys..last {
         let mut x = g.atys[it as usize];
-        if x.tr & OPAQUE == 0 || x.al == 0 || x.al & DEF != 0 {
+        if !x.of.is_opaque() || x.al == 0 || x.al & DEF != 0 {
             continue;
         }
         if x.w0 != 0 {
@@ -1409,7 +1407,7 @@ pub fn link(g: &G, fx: &mut Fx) {
         if dummy == 0 {
             dummy = g.atys.extend(&[AType {
                 name: 0,
-                tr: OPAQUE | NOFN,
+                of: Giver::Alias.into(),
                 tok: 0,
                 b0: 0,
                 nb: 0,
@@ -1519,7 +1517,7 @@ impl G {
         }
         for it in self.base.atys..self.atys.len() as u32 {
             let x = &self.atys[it as usize];
-            if x.tr & OPAQUE != 0 && x.al != 0 && x.al & DEF == 0 && x.hid == 0 {
+            if x.of.is_opaque() && x.al != 0 && x.al & DEF == 0 && x.hid == 0 {
                 fail(x.tok, "unconstrained opaque type");
             }
         }

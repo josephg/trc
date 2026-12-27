@@ -168,7 +168,7 @@ pub fn find(g: &G, end: u32) -> Vec<bool> {
     };
     let may = |i: &usize| {
         let f = &g.fns[lo as usize + i];
-        f.body != 0 && f.import == 0 && f.tr == 0 && !g.is_short(lo + *i as u32)
+        f.body != 0 && f.import == 0 && f.home.is_own() && !g.is_short(lo + *i as u32)
     };
     let mut idle = vec![false; (end - lo) as usize];
     let list: Vec<usize> = (0..idle.len()).filter(may).collect();

@@ -107,13 +107,11 @@ pub fn trait_bounds(g: &G, i: usize) {
             if mods(t) != 0 || t & LOCAL != 0 {
                 return false;
             }
-            let (tr, x) = (g.atys[a as usize].tr, g.own_split(a, x).0);
+            let (of, x) = (g.atys[a as usize].of, g.own_split(a, x).0);
             if (t0.t0..t0.t0 + t0.nt).contains(&a) {
                 return n > 0 && x == me;
             }
-            if tr & OPAQUE != 0 {
-                return false;
-            }
+            let Some(tr) = of.as_trait() else { return false };
             n += 1;
             t = g.trargs(tr, &x)[0];
         }
@@ -638,7 +636,7 @@ fn big_signatures(g: &G, lib: bool) {
     let last = g.crates.last().map_or(0, |c| c.tok);
     for i in g.base.fns as usize..g.fns.len() {
         let f = &g.fns[i];
-        if f.body == 0 || f.np != 0 || f.tr != 0 || f.self_ty != NONE || f.derived() || f.sig < last {
+        if f.body == 0 || f.np != 0 || !f.home.is_own() || f.self_ty != NONE || f.derived() || f.sig < last {
             continue;
         }
         let named = || {
@@ -1009,8 +1007,8 @@ fn check_impls(g: &'static G, fx: &mut Fx, first_derived: usize, traits: bool) {
     if traits {
         for i in g.base.atys as usize..g.atys.len() {
             let x = &g.atys[i];
-            if x.hid != 0 && x.tr & OPAQUE == 0 && x.name != lex::s::IMPL {
-                fx.alone(|fx| default_types(g, fx, x.tr));
+            if x.hid != 0 && !x.of.is_opaque() && x.name != lex::s::IMPL {
+                fx.alone(|fx| default_types(g, fx, x.of.expect_trait()));
             }
         }
     }

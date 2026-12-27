@@ -42,18 +42,21 @@ impl Fx<'_> {
         for i in 0..fun.np as u32 {
             let var = self.ltl[(gv + i) as usize];
             // A parameter of the impl is one of the type that it is of.
-            let of_type = g.adt(fun.self_ty).filter(|_| fun.tr == 0 && fun.self_ty != NONE).and_then(|a| {
-                let Tk::App(adt, from, n) = g.tys[fun.self_ty as usize] else {
-                    return None;
-                };
-                let at = g
-                    .tylist
-                    .slice(from as usize, n as usize)
-                    .iter()
-                    .position(|t| *t == t::PARAM0 + i)?;
-                let _ = a;
-                Some((mkdef(d::CTOR, adt), at as u32))
-            });
+            let of_type = g
+                .adt(fun.self_ty)
+                .filter(|_| fun.home.is_own() && fun.self_ty != NONE)
+                .and_then(|a| {
+                    let Tk::App(adt, from, n) = g.tys[fun.self_ty as usize] else {
+                        return None;
+                    };
+                    let at = g
+                        .tylist
+                        .slice(from as usize, n as usize)
+                        .iter()
+                        .position(|t| *t == t::PARAM0 + i)?;
+                    let _ = a;
+                    Some((mkdef(d::CTOR, adt), at as u32))
+                });
             let (owner, param) = of_type.unwrap_or((mkdef(d::FN, f as u32), i));
             self.origins.push(Origin { var, owner, param, tok: self.p });
         }
@@ -545,7 +548,7 @@ impl Fx<'_> {
             let f = &g.fns[di(owner)];
             let kind = if is_method {
                 "method"
-            } else if f.tr != 0 || f.self_ty != NONE && f.self_ty != 0 {
+            } else if !f.home.is_own() || f.self_ty != NONE && f.self_ty != 0 {
                 "associated function"
             } else {
                 "function"

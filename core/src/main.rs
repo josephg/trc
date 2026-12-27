@@ -77,6 +77,7 @@ mod ir;
 mod itemattrs;
 mod jitter;
 mod json;
+mod keys;
 mod known;
 mod labels;
 mod layout;

@@ -1658,8 +1658,8 @@ pub fn build(g: &G, c: usize) {
     let mut has = false;
     twice(&mut fx, |fx| {
         kc.ty = head(g, fx, kc);
-        if kc.tr != 0 && kc.tr & IMPLF == 0 {
-            fx.open_const(kc.tr - 1, kc.ty, kc.tok + 1);
+        if kc.home.as_trait().is_some() {
+            fx.open_const(kc.home.expect_trait(), kc.ty, kc.tok + 1);
         }
         // Before its IR is there: it may name itself, which shows when it gets a value.
         state(g, c).store(1, Relaxed);
@@ -1684,7 +1684,7 @@ pub fn build(g: &G, c: usize) {
         fx.const_drops(kc.tok);
         fx.store_init(kc.ty);
         g.kbodies.publish(c, fx.b.keep(g));
-    } else if kc.tr == 0 || kc.tr & IMPLF != 0 || g.tok(fx.p) != k::SEMI {
+    } else if kc.home.as_trait().is_none() || g.tok(fx.p) != k::SEMI {
         fail(fx.p, "expected `=`");
     }
     state(g, c).store(2, Release);
@@ -1828,11 +1828,11 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
 #[cold]
 pub fn for_all(g: &G, c: u32, args: Ty) -> Option<u32> {
     let k = &g.consts[c as usize];
-    let c = if k.tr == 0 || k.tr & IMPLF != 0 {
+    let c = if k.home.as_trait().is_none() {
         c
     } else {
         // The only impl of the trait is for all types.
-        let mut l = g.impls_of(k.tr - 1).into_iter().map(|i| i as usize);
+        let mut l = g.impls_of(k.home.expect_trait()).into_iter().map(|i| i as usize);
         let (Some(i), None) = (l.next(), l.next()) else {
             return None;
         };
@@ -1840,7 +1840,7 @@ pub fn for_all(g: &G, c: u32, args: Ty) -> Option<u32> {
         if x.args != t::PARAM0 || x.np != 1 || k.np != 1 {
             return None;
         }
-        match g.iitems[(x.items + g.iitem(mkdef(d::CONST, c), k.tr - 1)) as usize] {
+        match g.iitems[(x.items + g.iitem(mkdef(d::CONST, c), k.home.expect_trait())) as usize] {
             0 => return None,
             m => di(m) as u32,
         }
@@ -2597,7 +2597,7 @@ impl Vm<'_> {
         code.len = g.name(fun.name) == "len"
             && g.in_core(fun.module)
             && fun.nparams == 1
-            && fun.tr == 0
+            && fun.home.is_own()
             && (fun.self_ty == t::STR
                 || mods(fun.self_ty) == 0
                     && fun.self_ty & LOCAL == 0
