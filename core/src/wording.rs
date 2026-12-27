@@ -81,6 +81,8 @@ fn params_around(g: &G, at: u32) -> Vec<String> {
             _ => q += 1,
         }
     };
+    // The name before the list of parameters.
+    let before = |list: u32, behind: u32| if list == 0 { behind - 1 } else { (list & !GC) - 1 };
     for i in g.base.fns as usize..g.fns.len() {
         let f = &g.fns[i];
         if f.sig == 0 {
@@ -89,7 +91,7 @@ fn params_around(g: &G, at: u32) -> Vec<String> {
         let of = f.of_trait();
         let outer = of.map_or(f.igt, |t| g.traits[t as usize].gt);
         look(Scope {
-            from: f.sig - 1,
+            from: before(f.gt, f.sig),
             to: end(f.sig),
             is_trait: of.is_some(),
             lists: [outer, f.gt],
@@ -99,12 +101,24 @@ fn params_around(g: &G, at: u32) -> Vec<String> {
     for i in g.base.adts as usize..g.adts.len() {
         let a = &g.adts[i];
         if a.tok != 0 {
-            look(Scope { from: a.tok - 1, to: end(a.tok), is_trait: false, lists: [a.gt, 0], head: 0 });
+            look(Scope {
+                from: before(a.gt, a.tok),
+                to: end(a.tok),
+                is_trait: false,
+                lists: [a.gt, 0],
+                head: 0,
+            });
         }
     }
     for i in g.base.aliases as usize..g.aliases.len() {
         let a = &g.aliases[i];
-        look(Scope { from: a.tok - 1, to: end(a.tok), is_trait: false, lists: [a.gt, 0], head: 0 });
+        look(Scope {
+            from: before(a.gt, a.tok),
+            to: end(a.tok),
+            is_trait: false,
+            lists: [a.gt, 0],
+            head: 0,
+        });
     }
     for i in g.base.traits as usize..g.traits.len() {
         let t = &g.traits[i];

@@ -989,6 +989,9 @@ impl G {
             Tk::Tuple(a, n) => {
                 (0..n).any(|i| self.holds_self(self.tylist[(a + i) as usize], i + 1 != n || top && mods(t) == 0))
             }
+            Tk::Dyn(_, args, _) | Tk::FnPtr(args, _) => {
+                self.tuple_of(args).iter().any(|arg| self.holds_self(*arg, false))
+            }
             _ => false,
         }
     }

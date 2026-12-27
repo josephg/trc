@@ -24,6 +24,49 @@ fn last_of(g: &G, mut t: Ty) -> Ty {
     }
 }
 
+/// Where struct `adt` is applied to the parameter `arg` in the head of the item whose name, or `(`, is at `tk`.
+#[cold]
+fn application(g: &G, tk: u32, adt: u32, arg: Ty) -> Option<u32> {
+    let name = crate::wording::with_names(g, &g.tyname(arg), tk);
+    let is_item = |q: &u32| {
+        let items = [s::FN, s::STRUCT, s::ENUM, s::TRAIT, s::IMPL, s::TYPE, s::CONST];
+        items.iter().any(|word| g.tok(*q) == kw(*word))
+    };
+    let from = (tk.saturating_sub(1000)..tk).rev().find(is_item)?;
+    (from..cond::end(g, tk)).find(|q| is_application(g, *q, adt, &name))
+}
+
+/// Is `S<.., name, ..>` of struct `adt` at `q`?
+#[cold]
+pub fn is_application(g: &G, q: u32, adt: u32, name: &str) -> bool {
+    let is_name = g.tok(q) & 63 == k::IDENT && g.tok(q) >> 6 == g.adts[adt as usize].name;
+    if !is_name || g.tok(q + 1) != k::LT {
+        return false;
+    }
+    let end = g.skip_angles(q + 1) - 1;
+    let is_arg = |p: &u32| (*p + 1 == end || g.tok(*p + 1) == k::COMMA) && g.tok_text(g.tok(*p)) == name;
+    crate::spans::list(g, q + 2, end).iter().any(is_arg)
+}
+
+/// Of which struct in `ty` is `Self` an argument that needs a size?
+#[cold]
+pub fn needs_self(g: &G, ty: Ty) -> Option<u32> {
+    match g.tys[(ty & BASE) as usize] {
+        Tk::App(adt, first, n) => {
+            let args = g.tylist.slice(first as usize, n as usize);
+            let is_own = |(i, arg): (usize, &Ty)| *arg == t::PARAM0 && !relaxed(g, adt, i as u32);
+            if args.iter().enumerate().any(is_own) {
+                return Some(adt);
+            }
+            args.iter().find_map(|arg| needs_self(g, *arg))
+        }
+        Tk::Dyn(_, args, _) | Tk::FnPtr(args, _) => g.tuple_of(args).iter().find_map(|arg| needs_self(g, *arg)),
+        Tk::Tuple(..) => g.tuple_of(ty & BASE).iter().find_map(|arg| needs_self(g, *arg)),
+        Tk::Array(inner, _) | Tk::Slice(inner) | Tk::Ptr(inner) => needs_self(g, inner),
+        _ => None,
+    }
+}
+
 impl Fx<'_> {
     /// Is `t`, or what it ends in, a parameter or associated type that may have no size? `l`: the bounds there.
     fn may_lack_size(&self, t: Ty, l: &[Bound]) -> bool {
@@ -53,6 +96,22 @@ impl Fx<'_> {
     pub fn sized_bounds(&self, l: &[Bound], own: usize, tk: u32) {
         let g = self.g;
         for (i, b) in l.iter().enumerate().skip(own) {
+            if let Some(ty) = self.of_bound(b) {
+                g.alone(|| {
+                    if let Err(mut e) = crate::glob::guard(|| self.sized_args(ty, l, tk, false)) {
+                        if self.has_bound_lifetime(b, ty) {
+                            return;
+                        }
+                        // `Item = S<T>` is one thing to rustc.
+                        if b.tr & BIND == 0 {
+                            e.tok = self.clause(&l[..i], b, tk).unwrap_or(e.tok);
+                        } else if g.tok(e.tok - 1) == k::EQ {
+                            e.tok -= 2;
+                        }
+                        e.raise();
+                    }
+                });
+            }
             if !self.has_args(b) {
                 continue;
             }
@@ -120,7 +179,8 @@ impl Fx<'_> {
                 for i in 0..n {
                     let x = g.tylist[(s + i) as usize];
                     if !self.relaxed(a, i) && open(x) {
-                        self.reject_unsized(x, l, tk);
+                        let at = guard(|| application(g, tk, a, x)).ok().flatten();
+                        self.reject_unsized(x, l, at.unwrap_or(tk));
                     }
                     self.sized_args(x, l, tk, false);
                 }
@@ -205,10 +265,10 @@ impl Fx<'_> {
     pub fn open_const(&mut self, tr: u32, ty: Ty, tk: u32) {
         let (g, was) = (self.g, self.rlx);
         let t = &g.traits[tr as usize];
-        if t.gt == 0 || !g.hasp(ty) {
+        if !g.hasp(ty) {
             return;
         }
-        self.rlx = self.open_params(&mut vec![s::SELFTY], t.gt, t.tok);
+        self.rlx = self.open_params(&mut vec![s::SELFTY], t.gt, t.tok) & !1 | !g.self_sized(tr) as u64;
         if self.rlx != 0 {
             self.sized_args(ty, g.bounds.slice(t.b0 as usize, t.nb as usize), tk, false);
         }
@@ -260,7 +320,9 @@ impl Fx<'_> {
             let of_self = !g.self_sized(i as u32) as u64;
             let of_trait = g.bounds.slice(t.b0 as usize, t.nb as usize);
             let types = g.atys.slice(t.t0 as usize, t.nt as usize);
-            if !of_trait.iter().any(|b| self.has_args(b)) && types.iter().all(|x| x.nb == 0) {
+            if !of_trait.iter().any(|b| self.has_args(b) || self.of_bound(b).is_some())
+                && types.iter().all(|x| x.nb == 0)
+            {
                 continue;
             }
             let of_params = self.open_params(&mut vec![s::SELFTY], t.gt, t.tok) & !1;
@@ -277,7 +339,7 @@ impl Fx<'_> {
             let l = g.bounds.slice(f.b0 as usize, f.nb as usize);
             // Those of the impl or trait are looked at there.
             let own = if f.tr == 0 { f.nib as usize } else { 0 };
-            if f.derived() || !l[own..].iter().any(|b| self.has_args(b)) {
+            if f.derived() || !l[own..].iter().any(|b| self.has_args(b) || self.of_bound(b).is_some()) {
                 continue;
             }
             self.rlx = self.relaxed_of(i);
@@ -290,6 +352,19 @@ impl Fx<'_> {
                 None => self.sized_bounds(l, own, f.sig),
             }
         }
+    }
+    /// The type with parts that bound `b` is about: `S<T>` of `S<T>: Clone` and of `I: Iterator<Item = S<T>>`.
+    fn of_bound(&self, b: &Bound) -> Option<Ty> {
+        let g = self.g;
+        if b.args & LOCAL != 0 {
+            return None;
+        }
+        let ty = if b.tr & BIND != 0 { g.pair(b.args).1 } else { g.bself(b) };
+        let mut inner = ty;
+        while mods(inner) != 0 {
+            inner = g.deref(inner).1;
+        }
+        (inner >= t::PARAM0 + t::NPARAM && g.hasp(inner)).then_some(ty)
     }
     /// Are there arguments in bound `b`, not only references or numbers, that may have no size?
     fn has_args(&self, b: &Bound) -> bool {

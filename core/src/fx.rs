@@ -47,7 +47,7 @@ mod resting;
 #[path = "say.rs"]
 pub mod say;
 #[path = "sizes.rs"]
-mod sizes;
+pub mod sizes;
 #[path = "soft.rs"]
 pub mod soft;
 #[path = "unsatisfied.rs"]
