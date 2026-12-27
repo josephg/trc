@@ -1709,7 +1709,7 @@ impl Fx<'_> {
             _ if ty.is_local() => false,
             _ => match self.g.tys[ty] {
                 Tk::FnDef(..) => true,
-                Tk::Closure(c, _) => !self.g.clos[c].kind.is_block(),
+                Tk::Closure(c, _) => !self.g.clos[c].kind.peek().is_block(),
                 _ => false,
             },
         }
@@ -1767,11 +1767,11 @@ impl Fx<'_> {
             crate::ceval::need(g, c);
             let c = &g.consts[c];
             return (
-                c.ty,
-                if c.scalar {
-                    Cv::Num(c.val as i128)
+                c.ty.peek(),
+                if c.scalar.peek() {
+                    Cv::Num(c.val.peek() as i128)
                 } else {
-                    Cv::At(c.obj, 0)
+                    Cv::At(c.obj.peek(), 0)
                 },
             );
         }

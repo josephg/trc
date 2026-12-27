@@ -367,10 +367,10 @@ fn twice<R>(fx: &mut Fx, mut f: impl FnMut(&mut Fx) -> R) -> R {
 }
 /// Reads const `c`, and gives its value if that is known now.
 fn initial(g: &'static G, c: ConstId, fx: &mut Fx<'static>) -> Option<i64> {
-    let kc = g.consts.at(c);
+    let kc = &g.consts[c];
     let v = twice(fx, |fx| {
         fx.lf = 0;
-        kc.ty = head(g, fx, kc);
+        kc.ty.set(head(g, fx, kc));
         HEADS.with(|h| h.borrow_mut().push(c));
         if fx.lf & 1 != 0 {
             g.note_life(LifeIn::Const, c.row());
@@ -389,12 +389,12 @@ fn initial(g: &'static G, c: ConstId, fx: &mut Fx<'static>) -> Option<i64> {
         let ty = if g.aliased.load(std::sync::atomic::Ordering::Relaxed) {
             let l = g.const_defs(c);
             if l.is_empty() {
-                kc.ty
+                kc.ty.peek()
             } else {
-                fx.hide_const(l, kc.ty)
+                fx.hide_const(l, kc.ty.peek())
             }
         } else {
-            kc.ty
+            kc.ty.peek()
         };
         if g.bck != 0 {
             fx.tl_const(c);
@@ -452,7 +452,7 @@ pub fn busy() -> bool {
 }
 pub fn eval(g: &G, c: ConstId) {
     let _reading = crate::pre::Reading::constant(g, c);
-    let kc = g.consts.at(c);
+    let kc = &g.consts[c];
     if kc.state.get() == ValueIs::Evaluating {
         cycle(g, c);
     }
@@ -465,7 +465,7 @@ pub fn eval(g: &G, c: ConstId) {
     let g: &'static G = g.forever();
     let mut fx = evaluator(g);
     let v = initial(g, c, &mut fx);
-    let ty = kc.ty;
+    let ty = kc.ty.peek();
     if kc.import.is_some() {
         if g.tok(fx.p) == k::EQ {
             fail(kc.tok - 1, "incorrect `static` inside `extern` block");
@@ -478,7 +478,7 @@ pub fn eval(g: &G, c: ConstId) {
                 fail(crate::attr::head_of(g, kc.tok - 1), "extern static is too large for the target architecture");
             }
         }
-        kc.obj = g.new_obj(Obj {
+        kc.obj.set(g.new_obj(Obj {
             unset: vec![],
             bytes: vec![],
             relocs: vec![],
@@ -487,13 +487,13 @@ pub fn eval(g: &G, c: ConstId) {
             own: Some(c),
             var: true,
             val: false,
-        });
+        }));
         // Every linker has one in each program or library, which tells it from others: whoever declares it means the
         // same. std (linux_like.rs) keeps to its own list of what to drop if there is none.
         if g.pw == 8 && g.link_name_of(kc) == "__dso_handle" {
             fill(
                 g,
-                kc.obj,
+                kc.obj.peek(),
                 Obj {
                     unset: vec![],
                     bytes: vec![0; 8],
@@ -506,10 +506,10 @@ pub fn eval(g: &G, c: ConstId) {
                 },
             );
         } else if crate::attr::bound(g, g.link_name_of(kc)).is_some() {
-            kc.val = crate::attr::AT_BOUND;
+            kc.val.set(crate::attr::AT_BOUND);
             g.firsts.lock().unwrap().push((c, crate::attr::BOUND));
         } else {
-            g.cells.lock().unwrap().push((kc.obj, c));
+            g.cells.lock().unwrap().push((kc.obj.peek(), c));
         }
     } else if kc.kind.is_static() && !g.no_size(ty) && !(g.aliased.load(Relaxed) && g.has_opaque(ty, 0)) {
         crate::glob::moved(0, || kc.tok - 1, || g.layout(ty));
@@ -535,21 +535,22 @@ pub fn eval(g: &G, c: ConstId) {
     }
     if v.is_some() && fx.b.insts.iter().any(|i| i.op != op::NOP) {
         fx.store_init(ty);
-        let o = run(g, &body(g, &mut fx), &fx.marks, kc.tok, false, if kc.kind.is_static() { kc.obj } else { NONE });
+        let o =
+            run(g, &body(g, &mut fx), &fx.marks, kc.tok, false, if kc.kind.is_static() { kc.obj.peek() } else { NONE });
         valid(g, ty, o, kc.tok);
         if fx.cmut {
             legit(g, kc.kind, ty, o, kc.tok);
         }
     }
     if let (Some(v), true) = (v, kd != 0) {
-        kc.scalar = true;
-        kc.val = v;
+        kc.scalar.set(true);
+        kc.val.set(v);
         valid_num(g, ty, v, kc.tok);
         if kc.kind.is_static() {
             let n = 1usize << (kd & 3);
             fill(
                 g,
-                kc.obj,
+                kc.obj.peek(),
                 Obj {
                     unset: vec![],
                     bytes: v.to_le_bytes()[..n].to_vec(),
@@ -564,24 +565,27 @@ pub fn eval(g: &G, c: ConstId) {
         }
     } else {
         fx.store_init(ty);
-        kc.obj = run(
+        kc.obj.set(run(
             g,
             &body(g, &mut fx),
             &fx.marks,
             kc.tok,
             !kc.kind.is_static(),
-            if kc.kind.is_static() { kc.obj } else { NONE },
-        );
-        valid(g, ty, kc.obj, kc.tok);
+            if kc.kind.is_static() { kc.obj.peek() } else { NONE },
+        ));
+        valid(g, ty, kc.obj.peek(), kc.tok);
         if fx.cmut {
-            legit(g, kc.kind, ty, kc.obj, kc.tok);
+            legit(g, kc.kind, ty, kc.obj.peek(), kc.tok);
         }
         // A number is one, no matter how it came about: constants with parameters count on it.
         if !kc.kind.is_static() {
-            kc.holds = holds(g, ty, kc.obj, 0);
-            (kc.scalar, kc.val) = scalar(g, kc.obj, ty);
-            if kc.scalar {
-                kc.obj = 0;
+            let obj = kc.obj.peek();
+            kc.holds.set(holds(g, ty, obj, 0));
+            let (is_scalar, val) = scalar(g, obj, ty);
+            kc.val.set(val);
+            kc.scalar.set(is_scalar);
+            if is_scalar {
+                kc.obj.set(0);
             }
         }
     }
@@ -621,8 +625,8 @@ fn holds_cell(g: &G, x: Def) -> bool {
 /// `{ let mut a = Some(Cell::new(0)); a = None; &{a} }`: rustc goes by what `a` ever was, not by the value at the end.
 #[cold]
 fn held_cell(g: &G, c: &Konst) {
-    if mods(c.ty) == 0 || {
-        let (k, to) = g.deref(c.ty);
+    if mods(c.ty.peek()) == 0 || {
+        let (k, to) = g.deref(c.ty.peek());
         k != REF || !g.cells(to)
     } {
         return;
@@ -852,8 +856,8 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
                 if !loose
                     && c.import.is_none()
                     && c.np == 0
-                    && c.ty != Ty::NONE
-                    && at as u128 + size > g.layout(c.ty).size as u128
+                    && c.ty.peek() != Ty::NONE
+                    && at as u128 + size > g.layout(c.ty.peek()).size as u128
                 {
                     bad("a dangling reference (going beyond the bounds of its allocation)");
                 }
@@ -861,9 +865,9 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
                     && size != 0
                     && c.import.is_none()
                     && c.kind != ConstKind::StaticMut
-                    && c.ty != Ty::NONE
+                    && c.ty.peek() != Ty::NONE
                     && g.cells(to)
-                    && !g.cells(c.ty)
+                    && !g.cells(c.ty.peek())
                 {
                     bad("`UnsafeCell` in read-only memory");
                 }
@@ -1111,9 +1115,9 @@ fn seek(g: &G, t: Ty, ob: &Obj, off: u32, r: &mut u8) {
 }
 /// The object of a static, for its address: it need not have a value yet.
 fn reserve(g: &G, c: ConstId) {
-    let x = g.consts.at(c);
-    if x.obj == 0 {
-        x.obj = g.new_obj(Obj {
+    let x = &g.consts[c];
+    if x.obj.peek() == 0 {
+        x.obj.set(g.new_obj(Obj {
             unset: vec![],
             bytes: vec![],
             relocs: vec![],
@@ -1122,7 +1126,7 @@ fn reserve(g: &G, c: ConstId) {
             own: Some(c),
             var: true,
             val: false,
-        });
+        }));
     }
 }
 /// The place of the object is a new one: another thread may be looking at the old.
@@ -1136,8 +1140,8 @@ pub fn declare(g: &G, c: ConstId) {
         return;
     }
     let _held = hold();
-    let kc = g.consts.at(c);
-    if kc.obj != 0 {
+    let kc = &g.consts[c];
+    if kc.obj.peek() != 0 {
         return;
     }
     let g: &'static G = g.forever();
@@ -1147,7 +1151,7 @@ pub fn declare(g: &G, c: ConstId) {
     }
     g.consts[c].state.set(ValueIs::Evaluating);
     let mut fx = evaluator(g);
-    crate::image::within(g, kc.module, || kc.ty = head(g, &mut fx, kc));
+    crate::image::within(g, kc.module, || kc.ty.set(head(g, &mut fx, kc)));
     g.consts[c].state.set(ValueIs::Unknown);
     reserve(g, c);
     g.declared.lock().unwrap().push(c);
@@ -1161,21 +1165,21 @@ pub fn active(g: &G, c: ConstId) -> bool {
 pub fn type_of(g: &G, c: ConstId) -> Ty {
     if g.consts[c].state.get() != ValueIs::Known {
         let _held = hold();
-        let kc = g.consts.at(c);
+        let kc = &g.consts[c];
         if kc.state.get() == ValueIs::Unknown {
             let g: &'static G = g.forever();
             let mut fx = evaluator(g);
             // `ty` is still NONE, unless it was read before: then other threads may be looking at it
             g.consts[c].state.set(ValueIs::Evaluating);
-            crate::image::within(g, kc.module, || kc.ty = head(g, &mut fx, kc));
+            crate::image::within(g, kc.module, || kc.ty.set(head(g, &mut fx, kc)));
             g.consts[c].state.set(ValueIs::Unknown);
             done(fx);
         }
-        if kc.ty == Ty::NONE {
+        if kc.ty.peek() == Ty::NONE {
             cycle(g, c);
         }
     }
-    g.consts[c].ty
+    g.consts[c].ty.peek()
 }
 /// A parameter `T`, and the type that stands for it.
 #[derive(Clone, Copy)]
@@ -1725,7 +1729,7 @@ fn head(g: &G, fx: &mut Fx, kc: &Konst) -> Ty {
 pub fn build(g: &G, c: ConstId) {
     let _shown = Shown(crate::glob::show(false));
     let _reading = crate::pre::Reading::constant(g, c);
-    let kc = g.consts.at(c);
+    let kc = &g.consts[c];
     if kc.state.get() != ValueIs::Unknown {
         return;
     }
@@ -1738,9 +1742,9 @@ pub fn build(g: &G, c: ConstId) {
     let mut fx = evaluator(g);
     let mut has = false;
     twice(&mut fx, |fx| {
-        kc.ty = head(g, fx, kc);
+        kc.ty.set(head(g, fx, kc));
         if kc.home.as_trait().is_some() {
-            fx.open_const(kc.home.expect_trait(), kc.ty, kc.tok + 1);
+            fx.open_const(kc.home.expect_trait(), kc.ty.peek(), kc.tok + 1);
         }
         // Before its IR is there: it may name itself, which shows when it gets a value.
         g.consts[c].state.set(ValueIs::Evaluating);
@@ -1751,7 +1755,7 @@ pub fn build(g: &G, c: ConstId) {
             if g.bck != 0 {
                 fx.tl_const(c);
             }
-            fx.const_init(kc.ty);
+            fx.const_init(kc.ty.peek());
         }
     });
     if has {
@@ -1763,7 +1767,7 @@ pub fn build(g: &G, c: ConstId) {
             fx.check_trail(fx.g.consts[c].name);
         }
         fx.const_drops(kc.tok);
-        fx.store_init(kc.ty);
+        fx.store_init(kc.ty.peek());
         g.kbodies.row(c).set(fx.b.keep(g));
     } else if kc.home.as_trait().is_none() || g.tok(fx.p) != k::SEMI {
         fail(fx.p, "expected `=`");
@@ -1901,8 +1905,9 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
     if k2.np == 0 {
         need(g, c2);
         let k2 = &g.consts[c2];
-        r.obj.put(k2.obj);
-        (r.scalar, r.val, r.holds, r.over) = (k2.scalar, k2.val, k2.holds, k2.name == s::REF && k2.vis != 0);
+        r.obj.put(k2.obj.peek());
+        (r.scalar, r.val, r.holds, r.over) =
+            (k2.scalar.peek(), k2.val.peek(), k2.holds.peek(), k2.name == s::REF && k2.vis.peek() != 0);
     } else if (c2, a2) != (c, args) {
         let x = g.kinsts[inst(g, c2, a2) as usize].clone();
         (r.scalar, r.val, r.obj, r.holds) = (x.scalar, x.val, x.obj, x.holds);
@@ -1921,8 +1926,8 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
             fail(k2.tok, format!("no value for a constant of `{}`", crate::lenient::WRONG));
         };
         let b = body.instance(g, args, &mut own);
-        let ty = g.subst(g.consts[c].ty, l);
-        let same = if ty == g.consts[c].ty {
+        let ty = g.subst(g.consts[c].ty.peek(), l);
+        let same = if ty == g.consts[c].ty.peek() {
             depends(g, &b).map(|n| (c, n))
         } else {
             None
@@ -1975,7 +1980,7 @@ pub fn for_all(g: &G, c: ConstId, args: Ty) -> Option<u32> {
     if k.np == 0 {
         return Some(inst(g, c, args));
     }
-    if g.consts[c].state.get() != ValueIs::Known || g.hasp(k.ty) {
+    if g.consts[c].state.get() != ValueIs::Known || g.hasp(k.ty.peek()) {
         return None;
     }
     let mut own = Own::default();
@@ -2037,18 +2042,22 @@ fn routine(g: &G, tok: u32) -> bool {
 /// Runs the body of const `c`, a block in a fn without type parameters. No other thread knows it, so this one takes the
 /// lock only for what it refers to.
 pub fn settle_value(g: &G, c: ConstId, b: &mut Body, cmut: bool, late: bool) {
-    let k = g.consts.at(c);
+    let k = &g.consts[c];
     let ir = if late { shown(g, b) } else { b.ir() };
     let (obj, over) = run1(g, &ir, &[], k.tok, true, NONE, promoted(g, c));
     later(g);
     if over {
-        k.vis = 1;
+        k.vis.set(1);
     }
-    valid(g, k.ty, obj, k.tok);
+    valid(g, k.ty.peek(), obj, k.tok);
     if cmut {
-        legit(g, ConstKind::Const, k.ty, obj, k.tok);
+        legit(g, ConstKind::Const, k.ty.peek(), obj, k.tok);
     }
-    (k.obj, (k.scalar, k.val), k.holds) = (obj, scalar(g, obj, k.ty), holds(g, k.ty, obj, 0));
+    let (is_scalar, val) = scalar(g, obj, k.ty.peek());
+    k.obj.set(obj);
+    k.val.set(val);
+    k.holds.set(holds(g, k.ty.peek(), obj, 0));
+    k.scalar.set(is_scalar);
 }
 /// After constants in a body were read that nobody evaluates yet: see `outer`.
 pub fn later(g: &G) {
@@ -2522,7 +2531,7 @@ impl Vm<'_> {
             return Some(ob.bytes.len() as u64);
         };
         let c = &self.g.consts[own];
-        (c.import.is_none()).then(|| self.g.layout(c.ty).size as u64)
+        (c.import.is_none()).then(|| self.g.layout(c.ty.peek()).size as u64)
     }
     /// `p` is compared with the number `n`: fails unless it is certain that they differ, whatever the address of the
     /// object is.
@@ -3386,7 +3395,7 @@ impl Vm<'_> {
                     }
                     self.step();
                     let mut l: Vec<Cv> = Vec::with_capacity(n);
-                    if f.is_closure() && g.clos[f.expect_closure()].caps.len() != 0 {
+                    if f.is_closure() && g.clos[f.expect_closure()].caps.peek().len() != 0 {
                         l.push(own);
                     }
                     for j in skip..n {
@@ -3662,7 +3671,7 @@ impl Vm<'_> {
             for r in &mut relocs {
                 if let Some(c) = g.ob(r.1 as usize).own {
                     if let Some(own) = g.meant_static(c) {
-                        r.1 = g.consts[own].obj;
+                        r.1 = g.consts[own].obj.peek();
                     }
                 }
             }

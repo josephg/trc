@@ -18,7 +18,7 @@ pub fn name(g: &G, of: &Clo) -> String {
 }
 
 fn kind(g: &G, of: &Clo) -> &'static str {
-    match of.kind {
+    match of.kind.peek() {
         CloKind::Async if of.asy => "async closure body",
         CloKind::Async => "async block",
         CloKind::Gen => "gen block",
@@ -36,9 +36,9 @@ fn written(g: &G, of: &Clo) -> Option<String> {
         return None;
     }
     let first = g.tok(of.tok);
-    let extent = if of.kind == CloKind::Async && of.asy {
+    let extent = if of.kind.peek() == CloKind::Async && of.asy {
         Extent::Thing
-    } else if matches!(of.kind, CloKind::Async | CloKind::Gen | CloKind::AsyncGen) {
+    } else if matches!(of.kind.peek(), CloKind::Async | CloKind::Gen | CloKind::AsyncGen) {
         // The future of an `async fn` begins at none of these words.
         (first == kw(s::ASYNC) || first.payload() == s::GEN && matches!(first.kind(), k::IDENT | k::KW))
             .then_some(Extent::Scrutinee)?

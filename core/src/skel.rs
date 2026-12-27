@@ -57,7 +57,7 @@ impl Fx<'_> {
             Tk::Array(e, n) => return self.array_skel(e, n, deep),
             Tk::App(_, a) => g.list(a),
             Tk::Tuple(..) => &[],
-            Tk::Closure(c, _) if !g.clos[c].kind.is_block() => &[],
+            Tk::Closure(c, _) if !g.clos[c].kind.peek().is_block() => &[],
             _ => return Err(No::Unsure),
         };
         let lang = |l: La| self.adt_of(t).is_some_and(|a| g.is_lang(a, l) && a.row() != 0);

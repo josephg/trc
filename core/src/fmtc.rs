@@ -1093,7 +1093,7 @@ impl Fx<'_> {
         l.sort_by_key(|x| (x.1, std::cmp::Reverse(g.crate_of(g.consts[x.0].module)), x.0));
         for (c, _) in l {
             let k = &g.consts[c];
-            if mods(k.ty) == 0 && g.hasp(k.ty) || g.layout(k.ty).size % 8 != 0 {
+            if mods(k.ty.peek()) == 0 && g.hasp(k.ty.peek()) || g.layout(k.ty.peek()).size % 8 != 0 {
                 fail(k.tok, "unsupported: a static of this type with code that runs before `main`");
             }
             let u = std::mem::replace(&mut self.uns, true);
@@ -1105,7 +1105,7 @@ impl Fx<'_> {
             let mut sig: Vec<Ty> = args.iter().map(|a| a.ty()).collect();
             sig.extend([t::UNIT, t::CABI]);
             let ty = g.intern(Tk::FnPtr(g.intern_tuple(&sig), t::UNMARKED));
-            for i in 0..g.layout(k.ty).size / 8 {
+            for i in 0..g.layout(k.ty.peek()).size / 8 {
                 let base = self.args.len();
                 let f = self.load(ty, p, o + 8 * i as u32);
                 self.push_arg(E::new(ty, S(f)));

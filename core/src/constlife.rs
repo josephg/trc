@@ -200,7 +200,7 @@ impl Maker<'_, '_> {
             }
         }
         let around = self.given.replace(sig.clone());
-        let value = self.asked(s, &sig.ret, k.ty, &own, &parts, &args);
+        let value = self.asked(s, &sig.ret, k.ty.peek(), &own, &parts, &args);
         self.given = around;
         let Some(value) = value else { return };
         for to in [u.node, u.at] {

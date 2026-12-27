@@ -629,7 +629,7 @@ impl Trait {
 #[derive(Clone)]
 pub struct AType {
     pub name: u32, // or, of an opaque type, a link: `before`
-    pub of: GiverBits,
+    pub of: Told<GiverBits>,
     pub tok: u32, // after the name
     pub b0: u32,
     pub nb: u32,
@@ -735,30 +735,31 @@ pub struct Sel {
 pub struct Clo {
     /// In the source: the memory of what macros make is used again for the next body.
     pub tok: u32,
-    pub st: u32, // `CORO`: the field with its state, behind the captures
-    pub caps: List,
-    pub inner: List, // `CORO`: what is there at some `.await`
-    pub at: u32,     // and for each field behind the state the only state that needs it, or `NONE`: in `G::states`
-    pub real: List,  // the same with what a captured reference points to: `caps` has `&()` for it
-    pub kind: CloKind,
-    pub params: Ty,
-    pub ret: Ty,
+    pub st: Told<u32>, // `CORO`: the field with its state, behind the captures
+    pub caps: Told<List>,
+    pub inner: Told<List>, // `CORO`: what is there at some `.await`
+    pub at: Told<u32>, // and for each field behind the state the only state that needs it, or `NONE`: in `G::states`
+    pub real: Told<List>, // the same with what a captured reference points to: `caps` has `&()` for it
+    pub kind: Told<CloKind>,
+    pub params: Told<Ty>,
+    pub ret: Told<Ty>,
     pub kept: ToldRef<crate::ir::Kept>,
-    pub konst: bool,      // `const || ..`
-    pub up: Maybe<CloId>, // the closure around it
-    pub asy: bool,        // the future of an `async` closure
-    pub within: CloInBits,
-    pub sibling: u32, // how many of those before it are in the same closure, or in none like it: a part of its name
+    pub konst: bool,             // `const || ..`
+    pub up: Told<Option<CloId>>, // the closure around it
+    pub asy: bool,               // the future of an `async` closure
+    pub within: Told<CloInBits>,
+    // how many of those before it are in the same closure, or in none like it: a part of its name
+    pub sibling: Told<u32>,
 
     /// Of an `async` closure: does its future refer to what it holds?
-    pub lends: bool,
+    pub lends: Told<bool>,
     /// Of such a future: that closure, for which there is room behind the fields (`G::room`).
-    pub lent: Maybe<CloId>,
+    pub lent: Told<Option<CloId>>,
 }
 impl Clo {
     /// Is it one of the two that are bound to each other, an `async` closure or its future?
     pub fn is_lending(&self) -> bool {
-        self.lends || self.lent.is_some()
+        self.lends.peek() || self.lent.peek().is_some()
     }
 }
 /// What a row of `G::clos` is. The order counts: closures, blocks, coroutines.
@@ -834,21 +835,21 @@ pub struct Konst {
     pub module: u32,
     pub self_ty: Ty,
     pub tok: u32, // at `:`
-    pub ty: Ty,
+    pub ty: Told<Ty>,
     pub state: Told<ValueIs>,
     pub kind: ConstKind,
     pub unsaf: bool,
-    pub val: i64,
-    pub obj: u32,
-    pub scalar: bool,
-    pub holds: u8, // see `ceval::holds`
+    pub val: Told<i64>,
+    pub obj: Told<u32>,
+    pub scalar: Told<bool>,
+    pub holds: Told<u8>, // see `ceval::holds`
 
     pub igt: u32,
     pub home: HomeBits,
     pub np: u32,
     pub b0: u32,
-    pub nb: u32,  // as in `Func`; with parameters, only instances have a value
-    pub vis: u32, // likewise
+    pub nb: u32,        // as in `Func`; with parameters, only instances have a value
+    pub vis: Told<u32>, // likewise
 
     pub import: ExternalBits, // `val` 1: see `G::weaks`
 
@@ -866,19 +867,19 @@ pub struct KInst {
     pub val: i64,
     pub obj: Told<u32>,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Alias {
     pub module: u32,
     pub tok: u32,
-    pub ty: Ty, // over its parameters
-    pub state: AliasIs,
+    pub ty: Told<Ty>, // over its parameters
+    pub state: Told<AliasIs>,
     pub gt: u32, // token of `<`, or 0
     pub lt: u32,
     pub np: u32,
-    pub bad: Ty, // what has no size and needs one, which is wrong only where the alias is used; or 0
+    pub bad: Told<Ty>, // what has no size and needs one, which is wrong only where the alias is used; or 0
 
     /// It names `dyn` types, see `G::aldyns`.
-    pub dy: bool,
+    pub dy: Told<bool>,
 }
 /// One name in the path of a `use`, after step `up` (+ 1; 0: it is the first). Imports in braces share the path before
 /// them.

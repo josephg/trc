@@ -671,7 +671,7 @@ impl Fx<'_> {
             .g
             .all(&self.g.consts)
             .map(|i| &self.g.consts[i])
-            .find(|c| c.kind.is_static() && c.obj == o)
+            .find(|c| c.kind.is_static() && c.obj.peek() == o)
         {
             self.tell_later(self.p, format!("cannot move out of static item `{}`", self.g.name(c.name)));
         }

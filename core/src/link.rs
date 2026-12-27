@@ -456,7 +456,7 @@ pub fn own_address(
 ) -> i64 {
     let at = match f.get() {
         Linked::Static(c) => {
-            let at = object_at[g.consts[c].obj as usize];
+            let at = object_at[g.consts[c].obj.peek() as usize];
             number(at).unwrap_or(at) as usize
         }
         // Of another crate, and never made for this program.
@@ -616,7 +616,7 @@ pub fn extern_statics<'g, C: Gen>(g: &'g G, cgs: &[C], o: &Order, names: &mut Ve
 /// The imports that a program can do without: all but the first `strong` that only statics of `G::weaks` are for.
 pub fn weak_imports(g: &G, statics: &[(usize, usize)], strong: usize) -> Vec<usize> {
     let cells = g.cells_here().lock().unwrap();
-    let is_weak = |object: usize| cells.iter().any(|x| x.0 as usize == object && g.consts[x.1].val != 0);
+    let is_weak = |object: usize| cells.iter().any(|x| x.0 as usize == object && g.consts[x.1].val.peek() != 0);
     statics
         .iter()
         .map(|x| x.1)
@@ -728,8 +728,8 @@ pub fn first_reached<C: Gen>(
     todo.extend(
         g.own_consts()
             .map(|i| &g.consts[i])
-            .filter(|k| k.kind.is_static() && k.obj != 0)
-            .map(|k| RelocTarget::Object(k.obj as usize)),
+            .filter(|k| k.kind.is_static() && k.obj.peek() != 0)
+            .map(|k| RelocTarget::Object(k.obj.peek() as usize)),
     );
     let mut found = None;
     visit(g, cgs, o, fnpos, &o.code_objects, todo, &mut |t| match t {
@@ -1006,7 +1006,7 @@ pub fn order<C: Gen>(
     }
     for s in sections(g) {
         for c in s.members {
-            w.reach(g.consts[c].obj as usize);
+            w.reach(g.consts[c].obj.peek() as usize);
         }
         w.follow_objects();
     }
@@ -1057,7 +1057,7 @@ pub fn order<C: Gen>(
             for f in now {
                 match f.get() {
                     Linked::Static(c) => {
-                        w.reach(g.consts[c].obj as usize);
+                        w.reach(g.consts[c].obj.peek() as usize);
                         w.follow_objects();
                     }
                     Linked::Fn(f) => match fnpos[f].get() {
@@ -1323,7 +1323,8 @@ impl Walk<'_> {
                 continue;
             }
             // Else it may be a static of a C library.
-            let declared = |c: &ConstId| g.consts[*c].import.is_some() && g.consts[*c].val != crate::attr::AT_BOUND;
+            let declared =
+                |c: &ConstId| g.consts[*c].import.is_some() && g.consts[*c].val.peek() != crate::attr::AT_BOUND;
             if let Some(c) = g.ob(o).own.filter(|c| declared(c) && g.ob(o).relocs.is_empty()) {
                 g.cells_here().lock().unwrap().push((o as u32, c));
             }
@@ -1334,7 +1335,7 @@ impl Walk<'_> {
     fn own_static(&self, o: usize) -> Option<u32> {
         let g = self.g;
         let c = g.ob(o).own?;
-        let to = g.consts[g.meant_static(c)?].obj;
+        let to = g.consts[g.meant_static(c)?].obj.peek();
         if (to as usize) < self.first_own {
             fail(g.consts[c].tok, "unsupported: a static that the library declares and has");
         }
@@ -1370,7 +1371,7 @@ impl Section {
     fn objects(&self, g: &G) -> Vec<usize> {
         self.members
             .iter()
-            .map(|c| g.consts[*c].obj as usize)
+            .map(|c| g.consts[*c].obj.peek() as usize)
             .filter(|o| *o != 0)
             .collect()
     }
@@ -1388,7 +1389,7 @@ pub fn sections(g: &G) -> Vec<Section> {
             sections.push(Section { name, bounds: vec![], members: vec![] });
             sections.len() - 1
         });
-        sections[i].bounds.push((k.obj, is_end));
+        sections[i].bounds.push((k.obj.peek(), is_end));
     }
     // Nobody asks: then it does not matter which static is where.
     if sections.is_empty() {

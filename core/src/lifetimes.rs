@@ -1874,7 +1874,7 @@ impl Fx<'_> {
             return None;
         }
         let (of, more) = self.item_args(it, a);
-        let types = g.trargs(x.of.expect_trait(), &of).to_vec();
+        let types = g.trargs(x.of.peek().expect_trait(), &of).to_vec();
         // In a trait no impl says what `Self::Item` is.
         if self.is_param(types[0]) && g.tok(start) == kw(s::SELFTY) {
             return None;
@@ -1885,7 +1885,7 @@ impl Fx<'_> {
         let (mut pats, mut at) = (vec![], 0);
         let lifes;
         if matches!(g.tok(start), k::LT | k::SHL) {
-            (lifes, pats) = self.split_said(x.of.expect_trait(), &types, said)?;
+            (lifes, pats) = self.split_said(x.of.peek().expect_trait(), &types, said)?;
             at = lifes.len() + pats.iter().map(Vec::len).sum::<usize>();
         } else {
             for (i, t) in types.iter().enumerate() {
@@ -1906,7 +1906,7 @@ impl Fx<'_> {
                 };
                 pats.push(self.said_here(&p));
             }
-            lifes = self.above_impl(x.of.expect_trait()).unwrap_or_default();
+            lifes = self.above_impl(x.of.peek().expect_trait()).unwrap_or_default();
         }
         let of_item = g.own_life_count(it) as usize;
         let own = said.get(at..at + of_item).unwrap_or(&[]);
@@ -1940,7 +1940,7 @@ impl Fx<'_> {
         if depth > ITEMS_DEEP || x.np as usize != more.len() {
             return None;
         }
-        let (im, mut params) = self.chosen(x.of.expect_trait(), self.args_of_trait(types))?;
+        let (im, mut params) = self.chosen(x.of.peek().expect_trait(), self.args_of_trait(types))?;
         let head = self.known_head(im)?;
         let mut own = vec![UNKNOWN; head.n as usize];
         let mut parts: Vec<Option<Vec<u32>>> = params.iter().map(|t| (self.entries(*t) == 0).then(Vec::new)).collect();
@@ -2614,7 +2614,7 @@ impl Fx<'_> {
             return x.clone();
         }
         let r = self.read(|fx| {
-            let x = fx.g.aliases[a];
+            let x = &fx.g.aliases[a];
             fx.reset();
             (fx.p, fx.module) = (x.tok, x.module);
             // `T::Residual` in it is found by the bounds on its parameters.
@@ -2643,7 +2643,7 @@ impl Fx<'_> {
     }
     /// What stands behind the `=` of parameter `i` of alias `a`, if there is one.
     fn alias_default(&mut self, a: AliasId, i: u32) -> Option<Pat> {
-        let x = self.g.aliases[a];
+        let x = &self.g.aliases[a];
         let q = if x.gt & !GC == 0 {
             return None;
         } else {
@@ -4344,8 +4344,8 @@ impl Fx<'_> {
             None
         } else {
             self.read(|fx| {
-                let x = &g.traits[a.of.expect_trait()];
-                fx.enter_trait(a.of.expect_trait(), x);
+                let x = &g.traits[a.of.peek().expect_trait()];
+                fx.enter_trait(a.of.peek().expect_trait(), x);
                 // Its own come behind those of the trait.
                 fx.start_record(&[x.lt, g.own_life_list(it)], None);
                 fx.number_in_order();

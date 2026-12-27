@@ -1295,7 +1295,7 @@ fn connect_statics(g: &G) {
         return;
     }
     g.cells_here().lock().unwrap().retain(|&(cell, c)| {
-        let own = g.meant_static(c).map(|own| g.consts[own].obj);
+        let own = g.meant_static(c).map(|own| g.consts[own].obj.peek());
         let in_asm = || statics.get(g.link_name_of(&g.consts[c])).copied();
         let Some(object) = own.or_else(in_asm) else { return true };
         let pointer = Obj {
@@ -1617,7 +1617,7 @@ fn builtin(g: &G) {
         .atys
         .push(AType {
             name: lex::s::OUTPUT,
-            of: Giver::Trait(FNONCE).into(),
+            of: Told::new(Giver::Trait(FNONCE).into()),
             tok: 0,
             b0: 0,
             nb: 0,

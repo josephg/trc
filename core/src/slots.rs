@@ -351,15 +351,15 @@ impl G {
         // Those of the trait come first, and then as one tuple those of the fn itself.
         let x = &self.atys[it];
         if x.np == 0 {
-            return self.trargs(x.of.expect_trait(), &a).to_vec();
+            return self.trargs(x.of.peek().expect_trait(), &a).to_vec();
         }
         let l = self.tuple_of(a);
-        [self.trargs(x.of.expect_trait(), &l[0]), &list(l[1])].concat()
+        [self.trargs(x.of.peek().expect_trait(), &l[0]), &list(l[1])].concat()
     }
     /// The fn in whose result the `impl Trait` numbered `it` is.
     pub fn fn_that_hides(&self, it: ATyId) -> Option<FnId> {
         let x = &self.atys[it];
-        let t = match x.of.get() {
+        let t = match x.of.peek().get() {
             Giver::Fn(f) => return Some(f),
             Giver::Alias => return None,
             Giver::Trait(tr) => &self.traits[tr],

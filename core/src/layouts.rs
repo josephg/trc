@@ -163,7 +163,7 @@ pub fn endless_closure(g: &G, circle: &[Ty]) -> ! {
             _ => None,
         })
         .collect();
-    let is_coro = |c: CloId| g.clos[c].kind.is_block();
+    let is_coro = |c: CloId| g.clos[c].kind.peek().is_block();
     let plain = |x: &&(CloId, Ty)| is_coro(x.0) && g.tuple_of(x.1).is_empty();
     let c = all
         .iter()
@@ -172,15 +172,19 @@ pub fn endless_closure(g: &G, circle: &[Ty]) -> ! {
         .unwrap_or(&all[0])
         .0;
     let c = &g.clos[c];
-    if !c.kind.is_block() {
+    if !c.kind.peek().is_block() {
         fail(c.tok, "cannot resolve opaque type");
     }
-    let of_fn = c.within.as_fn().is_some_and(|f| g.fns[f].asyn && c.tok <= g.fns[f].body());
+    let of_fn = c
+        .within
+        .peek()
+        .as_fn()
+        .is_some_and(|f| g.fns[f].asyn && c.tok <= g.fns[f].body());
     fail(
         c.tok,
         format!(
             "recursion in {} requires boxing",
-            match c.kind {
+            match c.kind.peek() {
                 CloKind::Async if of_fn => "an async fn",
                 CloKind::Async => "an async block",
                 CloKind::Gen if of_fn => "a gen fn",
@@ -1007,17 +1011,19 @@ impl G {
             }
             Tk::FnDef(..) => Layout { size: 0, lg: 0, kind: 0 },
             // What only one state needs is behind the rest and shares its room with that of others.
-            Tk::Closure(c, a) if self.clos[c].kind.is_block() => {
+            Tk::Closure(c, a) if self.clos[c].kind.peek().is_block() => {
                 let _in = Inside::closure(self, ty);
                 let c = &self.clos[c];
                 let a = self.tuple_of(a);
-                let p: Vec<Part> = self.list(c.caps).iter().map(|t| self.part(self.subst(*t, a))).collect();
-                let at = self.states.slice(c.at as usize, (c.caps.len() - c.st - 1) as usize);
+                let p: Vec<Part> = self.list(c.caps.peek()).iter().map(|t| self.part(self.subst(*t, a))).collect();
+                let at = self
+                    .states
+                    .slice(c.at.peek() as usize, (c.caps.peek().len() - c.st.peek() - 1) as usize);
                 let state = |i: usize| {
-                    if i <= c.st as usize {
+                    if i <= c.st.peek() as usize {
                         NONE
                     } else {
-                        at[i - c.st as usize - 1]
+                        at[i - c.st.peek() as usize - 1]
                     }
                 };
                 let mut l: Vec<usize> = (0..p.len()).collect();
@@ -1055,7 +1061,7 @@ impl G {
                 let _in = Inside::closure(self, ty);
                 let c = &self.clos[c];
                 let a = self.tuple_of(a);
-                let p: Vec<Part> = self.list(c.caps).iter().map(|t| self.part(self.subst(*t, a))).collect();
+                let p: Vec<Part> = self.list(c.caps.peek()).iter().map(|t| self.part(self.subst(*t, a))).collect();
                 let l = layout::fields(&p, 0, Shape::Sized, &mut of);
                 self.keep_offsets(ty, &of);
                 (x.niche, x.un) = (l.niche, p.iter().any(|f| f.un));

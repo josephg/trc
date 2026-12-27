@@ -94,7 +94,7 @@ impl G {
             }
             Tk::Closure(c, _) => {
                 let of = &self.clos[c];
-                match of.kind {
+                match of.kind.peek() {
                     CloKind::Unread => add(of.tok, "closure", Extent::Closure),
                     CloKind::Async if !of.asy => add(of.tok, "`async` block", Extent::Scrutinee),
                     _ => {}
@@ -150,7 +150,7 @@ impl G {
             Tk::FnDef(f, _) => self.kind_of_item(f),
             Tk::FnPtr(..) => "fn pointer",
             Tk::Dyn(..) => "trait object",
-            Tk::Closure(c, _) => match self.clos[c].kind {
+            Tk::Closure(c, _) => match self.clos[c].kind.peek() {
                 CloKind::Async => "`async` block",
                 CloKind::Gen => "`gen` block",
                 CloKind::AsyncGen => "`async gen` block",
@@ -170,7 +170,7 @@ impl G {
         match self.tys[ty] {
             Tk::FnDef(f, _) => self.kind_of_item(f).into(),
             Tk::FnPtr(..) => "fn pointer".into(),
-            Tk::Closure(c, _) => match self.clos[c].kind {
+            Tk::Closure(c, _) => match self.clos[c].kind.peek() {
                 CloKind::Async => "`async` block",
                 CloKind::Gen => "`gen` block",
                 CloKind::AsyncGen => "`async gen` block",

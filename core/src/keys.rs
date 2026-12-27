@@ -326,6 +326,14 @@ pub enum Giver {
 #[repr(transparent)]
 pub struct GiverBits(u32);
 impl GiverBits {
+    #[inline(always)]
+    pub fn bits(self) -> u32 {
+        self.0
+    }
+    #[inline(always)]
+    pub fn of_bits(bits: u32) -> GiverBits {
+        GiverBits(bits)
+    }
     /// Not of a trait.
     const OPAQUE: u32 = 1 << 31;
     const ALIAS: u32 = u32::MAX;
@@ -764,6 +772,15 @@ pub struct CloInBits {
 }
 impl CloInBits {
     pub const OTHER: CloInBits = CloInBits { of: Maybe::NONE, then: 0 };
+    /// For `Told`.
+    #[inline(always)]
+    pub fn bits(self) -> u64 {
+        (self.of.bits() as u64) << 32 | self.then as u64
+    }
+    #[inline(always)]
+    pub fn of_bits(bits: u64) -> CloInBits {
+        CloInBits { of: Maybe::of_bits((bits >> 32) as u32), then: bits as u32 }
+    }
     #[inline]
     pub fn get(self) -> CloIn {
         match (self.of.get(), Maybe::of_bits(self.then).get()) {

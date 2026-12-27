@@ -449,7 +449,7 @@ impl Fx<'_> {
         if let Some(x) = self.tl.known.alias_trees.get(&a) {
             return x.clone();
         }
-        let x = self.g.aliases[a];
+        let x = &self.g.aliases[a];
         let l = self
             .read_in(x.module, |fx| {
                 fx.reset();

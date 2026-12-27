@@ -401,14 +401,14 @@ impl<'a> Writer<'a> {
     }
     fn closure(&mut self, c: CloId, l: &[Ty], env: &Env) {
         let g = self.g;
-        if let Some(own) = g.clos[c].within.as_fn() {
+        if let Some(own) = g.clos[c].within.peek().as_fn() {
             self.func(own, l, env);
         }
         let mut around = Some(c);
         let mut way = vec![];
         while let Some(c) = around {
             way.push(c);
-            around = g.clos[c].up.get();
+            around = g.clos[c].up.peek();
         }
         for c in way.into_iter().rev() {
             let n = self.number(c);
@@ -420,10 +420,10 @@ impl<'a> Writer<'a> {
     /// How many closures come before closure `c` in what is around it.
     fn number(&self, c: CloId) -> u32 {
         let x = &self.g.clos[c];
-        if x.within.as_fn().is_none() {
+        if x.within.peek().as_fn().is_none() {
             0
         } else {
-            x.sibling
+            x.sibling.peek()
         }
     }
     /// Has the last of the parameters at `gt`, which belong to a trait, the default `Self`?

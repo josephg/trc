@@ -1086,7 +1086,8 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
             (f.b0, f.nb, f.nib) = (b0, nb, nb);
         } else if dk(x) == d::CONST {
             let c = g.consts.at(ConstId::of(x));
-            (c.self_ty, c.igt, c.np, c.b0, c.nb, c.vis) = (ty, im.gt, np, b0, nb as u32, vis);
+            (c.self_ty, c.igt, c.np, c.b0, c.nb) = (ty, im.gt, np, b0, nb as u32);
+            c.vis.set(vis);
             g.mark(n, 1);
         } else {
             fail(g.type_at[di(x)], "associated types are only allowed in impls of traits");

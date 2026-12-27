@@ -1640,7 +1640,7 @@ impl<'g> Fx<'g> {
         self.g.sees(
             match dk(x) {
                 d::FN => self.g.fns[FnId::of(x)].vis,
-                d::CONST => self.g.consts[ConstId::of(x)].vis,
+                d::CONST => self.g.consts[ConstId::of(x)].vis.peek(),
                 _ => 0,
             } & !LEAK,
             self.module,
@@ -4071,7 +4071,7 @@ impl<'g> Fx<'g> {
         let (kind, params, ret) = if self.pclos.is_empty() {
             let x = &self.g.clos[c];
             let a = self.g.tuple_of(a);
-            (x.kind, self.g.subst(x.params, a), self.g.subst(x.ret, a))
+            (x.kind.peek(), self.g.subst(x.params.peek(), a), self.g.subst(x.ret.peek(), a))
         } else {
             let x = self.clo_of(me);
             (x.kind, x.params, x.ret)
@@ -4922,9 +4922,9 @@ impl<'g> Fx<'g> {
             let x = &g.atys[it];
             let (a, o) = g.own_split(it, a);
             let l = if o == t::UNIT {
-                g.trargs(x.of.expect_trait(), &a).to_vec()
+                g.trargs(x.of.peek().expect_trait(), &a).to_vec()
             } else {
-                [g.trargs(x.of.expect_trait(), &a), g.tuple_of(o)].concat()
+                [g.trargs(x.of.peek().expect_trait(), &a), g.tuple_of(o)].concat()
             };
             let old = std::mem::replace(&mut self.said, true);
             // First what its associated types are: supertraits may name them, and so on without end if they are not
@@ -5310,7 +5310,7 @@ impl<'g> Fx<'g> {
                 continue;
             }
             let it = tr.expect_item();
-            if !g.atys[it].of.is_trait(im.tr) {
+            if !g.atys[it].of.peek().is_trait(im.tr) {
                 continue;
             }
             let (a, t) = self.pair(a);
@@ -5763,7 +5763,7 @@ impl<'g> Fx<'g> {
             for r in g.bounds.slice((t.b0 + t.ns) as usize, (t.nb - t.ns) as usize) {
                 // What a trait says of its own associated types is implied too.
                 if let Tk::Proj(it, a) = g.kind(g.bself(r)) {
-                    if g.atys[it].of.is_trait(b.tr.expect_trait()) && self.own_split(it, a).0 == me {
+                    if g.atys[it].of.peek().is_trait(b.tr.expect_trait()) && self.own_split(it, a).0 == me {
                         continue;
                     }
                 }
@@ -6013,13 +6013,13 @@ impl<'g> Fx<'g> {
         let im = g.timpls[k.home.expect_impl()];
         self.enter_const(&k);
         let tk = &g.consts[ConstId::of(g.names.get(Owner::of_trait(im.tr), k.name).val)];
-        let want = self.nz(g.subst(tk.ty, g.trargs(im.tr, &im.args)));
-        if want != k.ty && !g.but_marks(want, k.ty) {
+        let want = self.nz(g.subst(tk.ty.peek(), g.trargs(im.tr, &im.args)));
+        if want != k.ty.peek() && !g.but_marks(want, k.ty.peek()) {
             CompileError::new(
                 k.tok,
                 format!("implemented const `{}` has an incompatible type for trait", g.name(k.name)),
             )
-            .label(g.mismatch_label(want, k.ty))
+            .label(g.mismatch_label(want, k.ty.peek()))
             .raise();
         }
         self.check_const_fits(c, ConstId::of(g.names.get(Owner::of_trait(im.tr), k.name).val));
@@ -6074,7 +6074,7 @@ impl<'g> Fx<'g> {
                 Tk::Closure(..) if !self.pclos.is_empty() => self.clo_of(t).caps.clone(),
                 Tk::Closure(c, a) => {
                     let (c, a) = (&g.clos[c], g.tuple_of(a));
-                    let captured = g.list(c.caps);
+                    let captured = g.list(c.caps.peek());
                     captured.iter().map(|t| g.subst(*t, a)).collect()
                 }
                 _ => return Pick::No,
@@ -6690,7 +6690,7 @@ impl<'g> Fx<'g> {
                 };
                 let (c, a) = (&self.g.clos[c], self.g.tuple_of(a));
                 self.g
-                    .list(c.caps)
+                    .list(c.caps.peek())
                     .iter()
                     .map(|t| self.builtin(tr, self.g.subst(*t, a)))
                     .min()
@@ -6739,10 +6739,10 @@ impl<'g> Fx<'g> {
     fn other_result(&self, it: ATyId, args: Ty, wanted: &str, is: &str) -> String {
         let g = self.g;
         let x = &g.atys[it];
-        let me = self.sh(self.trself(x.of.expect_trait(), args));
+        let me = self.sh(self.trself(x.of.peek().expect_trait(), args));
         let mut name = crate::typenames::for_label(g, || self.tn(me));
-        if x.of.expect_trait() < g.base.traits {
-            match (g.name(g.traits[x.of.expect_trait()].name), g.name(x.name)) {
+        if x.of.peek().expect_trait() < g.base.traits {
+            match (g.name(g.traits[x.of.peek().expect_trait()].name), g.name(x.name)) {
                 ("FnOnce", "Output") => {
                     if let (0, true, Tk::FnDef(f, _)) = (mods(me), !me.is_local(), g.kind(me)) {
                         name = g.name(g.fns[f].name).into();
@@ -6766,11 +6766,11 @@ impl<'g> Fx<'g> {
     #[cold]
     fn projection(&self, it: ATyId, args: Ty) -> String {
         let x = &self.g.atys[it];
-        let (of, name) = (self.g.name(self.g.traits[x.of.expect_trait()].name), self.g.name(x.name));
+        let (of, name) = (self.g.name(self.g.traits[x.of.peek().expect_trait()].name), self.g.name(x.name));
         if !args.is_local() {
             return self.g.tyname(self.g.intern(Tk::Proj(it, args)));
         }
-        format!("<{} as {of}>::{name}", self.tn(self.trself(x.of.expect_trait(), args)))
+        format!("<{} as {of}>::{name}", self.tn(self.trself(x.of.peek().expect_trait(), args)))
     }
     /// Proves a bound, unifying it with what proves it; false if inference must get further first.
     fn prove(&mut self, tr: Asks, args: Ty, site: Written) -> bool {
@@ -7616,7 +7616,7 @@ impl<'g> Fx<'g> {
                 Ty::NONE => None,
                 is if mods(is) != 0 => None,
                 is => match g.tys[is] {
-                    Tk::Proj(it, _) if g.atys[it].of.is_trait(im.tr) => Some(it),
+                    Tk::Proj(it, _) if g.atys[it].of.peek().is_trait(im.tr) => Some(it),
                     _ => None,
                 },
             };
@@ -7636,7 +7636,7 @@ impl<'g> Fx<'g> {
             };
             self.piece_at(im.tok, place, |fx| {
                 match of {
-                    Tk::Proj(it, _) if g.atys[it].of.is_trait(im.tr) => {
+                    Tk::Proj(it, _) if g.atys[it].of.peek().is_trait(im.tr) => {
                         fx.prove_item(b.tr, a, im, it);
                     }
                     _ => {
@@ -9507,7 +9507,7 @@ impl<'g> Fx<'g> {
             return false;
         };
         let of = &self.g.clos[c];
-        matches!(of.kind, CloKind::Async | CloKind::Gen | CloKind::AsyncGen)
+        matches!(of.kind.peek(), CloKind::Async | CloKind::Gen | CloKind::AsyncGen)
             && !of.asy
             && of.tok != 0
             && self.g.own(of.tok)
@@ -17369,22 +17369,25 @@ impl<'g> Fx<'g> {
         if self.tl_on {
             self.tl.of_const = a;
         }
-        (a, self.inst(k.ty, gv))
+        (a, self.inst(k.ty.peek(), gv))
     }
     /// Const or static `c`, named by a closure in its own value: it is there before the closure is called.
     #[cold]
     fn const_own(&mut self, c: ConstId) -> E {
         let k = self.g.consts[c].clone();
         if k.kind.is_static() {
-            return E::new(k.ty, L(mk(OBJ, k.obj), 0));
+            return E::new(k.ty.peek(), L(mk(OBJ, k.obj.peek()), 0));
         }
         let none = self.g.intern_tuple(&[]);
-        if self.cls(k.ty) == Cls::Scalar && mods(k.ty) == 0 && !matches!(self.lk(k.ty), Lt::FnPtr(_, _)) {
-            return E::new(k.ty, S(self.raw(op::ACONST, 0, k.ty, c.bits(), none.bits())));
+        if self.cls(k.ty.peek()) == Cls::Scalar
+            && mods(k.ty.peek()) == 0
+            && !matches!(self.lk(k.ty.peek()), Lt::FnPtr(_, _))
+        {
+            return E::new(k.ty.peek(), S(self.raw(op::ACONST, 0, k.ty.peek(), c.bits(), none.bits())));
         }
         let r = self.raw(op::ACADDR, 0, t::USIZE, c.bits(), none.bits());
-        self.roots.push((r, k.ty));
-        self.const_use(E::new(k.ty, L(r, 0)), 3)
+        self.roots.push((r, k.ty.peek()));
+        self.const_use(E::new(k.ty.peek(), L(r, 0)), 3)
     }
     fn const_place(&mut self, c: ConstId) -> E {
         let k = &self.g.consts[c];
@@ -17420,22 +17423,22 @@ impl<'g> Fx<'g> {
         }
         if (self.cmode || self.kclo) && self.g.consts[c].kind.is_static() {
             crate::ceval::declare(self.g, c);
-            if self.cls(self.g.consts[c].ty) == Cls::Unit {
+            if self.cls(self.g.consts[c].ty.peek()) == Cls::Unit {
                 crate::ceval::need(self.g, c);
             }
         } else {
             crate::ceval::need(self.g, c);
         }
         let c = &self.g.consts[c];
-        if c.scalar && !c.kind.is_static() {
-            return E::new(c.ty, S(self.imm(c.val)));
+        if c.scalar.peek() && !c.kind.is_static() {
+            return E::new(c.ty.peek(), S(self.imm(c.val.peek())));
         }
-        let p = mk(OBJ, c.obj);
+        let p = mk(OBJ, c.obj.peek());
         E::new(
-            c.ty,
+            c.ty.peek(),
             if !c.kind.is_static() {
-                let e = E::new(c.ty, L(p, 0));
-                self.const_use(e, c.holds).v()
+                let e = E::new(c.ty.peek(), L(p, 0));
+                self.const_use(e, c.holds.peek()).v()
             } else {
                 L(p, 0)
             },
@@ -17449,14 +17452,14 @@ impl<'g> Fx<'g> {
         }
         crate::ceval::need(self.g, c);
         let k = &self.g.consts[c];
-        let p = mk(OBJ, k.obj);
-        let y = self.g.layout(k.ty);
+        let p = mk(OBJ, k.obj.peek());
+        let y = self.g.layout(k.ty.peek());
         // One without size is the same for all.
         if self.g.target.arch == crate::target::Arch::Wasm32 || y.size == 0 {
-            return E::new(k.ty, L(p, 0));
+            return E::new(k.ty.peek(), L(p, 0));
         }
         let p = self.raw(op::THREAD, 0, t::USIZE, p, NOREF);
-        E::new(k.ty, L(p, 0))
+        E::new(k.ty.peek(), L(p, 0))
     }
     /// A static from an `extern` block: one of this program, or behind an address that the loader finds out.
     #[cold]
@@ -17470,23 +17473,23 @@ impl<'g> Fx<'g> {
             let v = self.const_place(own).v();
             self.uns = u;
             if !self.cmode {
-                return E::new(k.ty, v);
+                return E::new(k.ty.peek(), v);
             }
         }
         // No constant can read it. `ceval::publish` or the writers of files make an address in a constant that of the
         // static, not of its slot.
         if self.cmode {
-            return E::new(k.ty, L(mk(OBJ, k.obj), 0));
+            return E::new(k.ty.peek(), L(mk(OBJ, k.obj.peek()), 0));
         }
         if k.tls {
             self.err("unsupported: a `thread_local` static of another program");
         }
         // The slot itself is what has the address as its value.
-        if k.val != 0 {
-            return E::new(k.ty, L(mk(OBJ, k.obj), 0));
+        if k.val.peek() != 0 {
+            return E::new(k.ty.peek(), L(mk(OBJ, k.obj.peek()), 0));
         }
-        let p = self.load(t::USIZE, mk(OBJ, k.obj), 0);
-        E::new(k.ty, L(p, 0))
+        let p = self.load(t::USIZE, mk(OBJ, k.obj.peek()), 0);
+        E::new(k.ty.peek(), L(p, 0))
     }
     fn aggdst(&mut self, ty: Ty, dst: Dst) -> (Dst, V) {
         if dst.p != NOREF {
@@ -23172,33 +23175,33 @@ impl<'g> Fx<'g> {
 
     // ------------------------------------------------------------ types
     pub(super) fn alias_ty(&mut self, a: AliasId) -> Ty {
-        let al = self.g.aliases.at(a);
-        if al.state == AliasIs::NotWellFormed {
+        let al = &self.g.aliases[a];
+        if al.state.peek() == AliasIs::NotWellFormed {
             let at = self.p - 1;
-            al.state = AliasIs::Unread;
+            al.state.set(AliasIs::Unread);
             let e = guard(|| self.alias_ty(a));
             fail(at, e.err().map_or("a type that is not well-formed".into(), |e| e.msg));
         }
-        if al.state == AliasIs::Read {
-            if al.bad != t::UNIT {
-                self.no_size_in_alias(al.bad);
+        if al.state.peek() == AliasIs::Read {
+            if al.bad.peek() != t::UNIT {
+                self.no_size_in_alias(al.bad.peek());
             }
             if al.module != self.module {
-                self.see_ty(al.ty, self.p - 1);
+                self.see_ty(al.ty.peek(), self.p - 1);
             }
-            return al.ty;
+            return al.ty.peek();
         }
         if self.puts_off == PutsOff::ConstantsAndAliases {
             self.deferred = true;
             return t::UNIT;
         }
-        if al.state == AliasIs::Reading {
+        if al.state.peek() == AliasIs::Reading {
             let g = self.g;
             let name = (0..al.tok).rev().find(|q| g.tok(*q) == kw(s::TYPE)).map_or(0, |q| q + 1);
             let name = g.name(g.tok(name).payload());
             fail(al.tok, format!("cycle detected when expanding type alias `{name}`"));
         }
-        al.state = AliasIs::Reading;
+        al.state.set(AliasIs::Reading);
         // It may be inside of a `>>`.
         let half = (std::mem::take(&mut self.half), std::mem::take(&mut self.halfo), self.eqp);
         let save = (
@@ -23216,7 +23219,8 @@ impl<'g> Fx<'g> {
         let dyns = std::mem::take(&mut self.aldyn);
         let ty = if self.puts_off.constants() {
             guard(|| self.read_alias(a)).unwrap_or_else(|e| {
-                (al.state, self.deferred) = (AliasIs::Unread, true);
+                al.state.set(AliasIs::Unread);
+                self.deferred = true;
                 e.raise()
             })
         } else {
@@ -23224,10 +23228,11 @@ impl<'g> Fx<'g> {
         };
         let dyns = std::mem::replace(&mut self.aldyn, dyns);
         if !dyns.is_empty() {
-            al.dy = true;
+            al.dy.set(true);
             self.g.aldyns.lock().unwrap().extend(dyns.iter().map(|d| (a, *d)));
         }
-        (self.missed, al.bad) = (missed, std::mem::replace(&mut self.bad, bad));
+        self.missed = missed;
+        al.bad.set(std::mem::replace(&mut self.bad, bad));
         (
             self.p,
             self.module,
@@ -23240,19 +23245,19 @@ impl<'g> Fx<'g> {
         (self.half, self.halfo, self.eqp) = half;
         if self.puts_off.constants() && self.deferred {
             // As if nobody had asked: whoever needs it reads it again.
-            al.state = AliasIs::Unread;
+            al.state.set(AliasIs::Unread);
             return t::UNIT;
         }
-        al.ty = ty;
-        al.state = AliasIs::Read;
-        if al.bad != t::UNIT {
-            self.no_size_in_alias(al.bad);
+        al.ty.set(ty);
+        al.state.set(AliasIs::Read);
+        if al.bad.peek() != t::UNIT {
+            self.no_size_in_alias(al.bad.peek());
         }
         self.see_ty(ty, self.p - 1);
         ty
     }
     fn read_alias(&mut self, a: AliasId) -> Ty {
-        let al = self.g.aliases[a];
+        let al = &self.g.aliases[a];
         (self.p, self.module, self.self_ty) = (al.tok, al.module, Ty::NONE);
         self.unscope();
         let old = (self.impls, self.stands, self.alw);
@@ -23292,7 +23297,7 @@ impl<'g> Fx<'g> {
             (self.p, self.half, self.halfo) = (al.tok, false, false);
         }
     }
-    fn read_alias1(&mut self, al: Alias) -> Ty {
+    fn read_alias1(&mut self, al: &Alias) -> Ty {
         if al.gt == 0 {
             // `type A<'a> where &'a u8: Tr = ..`
             if self.g.mine(al.tok) && self.g.tok(al.tok - 3) != kw(s::TYPE) {
@@ -23370,7 +23375,7 @@ impl<'g> Fx<'g> {
     }
     fn applied_alias1(&mut self, a: AliasId, mut l: Vec<Ty>, tk: u32, open: bool) -> Ty {
         let ty = self.alias_ty(a);
-        if self.g.aliases[a].dy {
+        if self.g.aliases[a].dy.peek() {
             self.alias_dyns(a, tk);
         }
         if ty.is_local() || self.g.life_slots(ty) != 0 {
@@ -23398,11 +23403,11 @@ impl<'g> Fx<'g> {
             self.g.wfs.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         if l.len() < np as usize && !(open && l.is_empty()) {
-            let x = self.g.aliases.at(a);
+            let x = &self.g.aliases[a];
             self.defaults(x.gt, x.module, None, &mut l);
         }
         if l.len() != np as usize && !(open && l.is_empty()) {
-            let x = self.g.aliases.at(a);
+            let x = &self.g.aliases[a];
             let takes = crate::wording::takes(self.g, x.gt);
             let name = self.g.tok_text(self.g.tok(x.tok));
             crate::wording::wrong_count(tk, "type alias", &name, "generic", takes, l.len() as u32).raise();
@@ -23440,7 +23445,7 @@ impl<'g> Fx<'g> {
     pub fn resolve_aliases(&mut self) {
         let g = self.g;
         for a in g.own_aliases() {
-            if g.aliases[a].state == AliasIs::Read {
+            if g.aliases[a].state.peek() == AliasIs::Read {
                 continue;
             }
             crate::ceval::ran();
@@ -23458,7 +23463,7 @@ impl<'g> Fx<'g> {
             }
             let Err(e) = guard(|| read(self)) else { continue };
             if g.old.making
-                || g.aliases[a].state != AliasIs::Reading
+                || g.aliases[a].state.peek() != AliasIs::Reading
                 || !(crate::ceval::ran()
                     || e.msg.starts_with("constant evaluation overflows")
                     || e.msg.starts_with("attempt to ")
@@ -23472,7 +23477,7 @@ impl<'g> Fx<'g> {
             if g.tok(end) != k::SEMI && g.tok(end) != kw(s::WHERE) {
                 fail(end, "expected `;`");
             }
-            g.aliases.at(a).state = AliasIs::NotWellFormed;
+            g.aliases[a].state.set(AliasIs::NotWellFormed);
         }
         (self.missed, self.bad) = (0, t::UNIT);
     }

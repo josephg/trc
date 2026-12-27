@@ -109,7 +109,7 @@ impl G {
     #[cold]
     pub fn own_answer(&self, it: ATyId, args: Ty, is: Ty, tk: u32) {
         let a = &self.atys[it];
-        if crate::inside() || self.traits[a.of.expect_trait()].lt != 0 || self.tok(a.tok) == crate::lex::k::LT {
+        if crate::inside() || self.traits[a.of.peek().expect_trait()].lt != 0 || self.tok(a.tok) == crate::lex::k::LT {
             return;
         }
         let mut l = vec![];

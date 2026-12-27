@@ -1934,8 +1934,8 @@ impl Fx<'_> {
         let p = mk(LOC, l);
         let (c, args) = g.coro(t).unwrap();
         let c = g.clos[c].clone();
-        let n = c.st;
-        let sty = g.list(c.caps)[n as usize];
+        let n = c.st.peek();
+        let sty = g.list(c.caps.peek())[n as usize];
         let f = self.e1(op::FIELD, t, p, n);
         let st = self.load(sty, f, 0);
         let r = self.newlocal(sty, 0);
@@ -1972,7 +1972,7 @@ impl Fx<'_> {
         let last = self.imm(PANICKED as i64);
         let e = self.e2(op::LE, sty, mk(LOC, r), last);
         self.br(true, e, end);
-        if c.kind == CloKind::Gen || c.kind.is_coroutine() {
+        if c.kind.peek() == CloKind::Gen || c.kind.peek().is_coroutine() {
             let high = self.imm(if sty == t::U16 { 1 << 15 } else { 1 << 7 });
             let v = self.e2(op::OR, sty, mk(LOC, r), high);
             let f = self.e1(op::FIELD, t, p, n);
@@ -1980,7 +1980,7 @@ impl Fx<'_> {
         }
         let pin = g.adts[self.lang_adt(La::PIN)];
         let to = self.ptr_to(t, MUTREF);
-        if c.kind == CloKind::Gen {
+        if c.kind.peek() == CloKind::Gen {
             let base = self.args.len();
             self.push_val(E::new(to, S(p)));
             self.call_tr(self.lang_tr(La::ITERATOR), 0, &[t], base, ND, Ty::NONE);
@@ -1994,9 +1994,9 @@ impl Fx<'_> {
         self.put(Dst { p: q, off: o }, E::new(to, S(p)));
         let base = self.args.len();
         self.push_val(E::new(pt, v));
-        if c.kind.is_coroutine() {
+        if c.kind.peek().is_coroutine() {
             // It does not look at what it is given.
-            let r = g.subst(g.pair(c.params).1, g.tuple_of(args));
+            let r = g.subst(g.pair(c.params.peek()).1, g.tuple_of(args));
             let d = self.memlocal(r);
             let e = match self.cls(r) {
                 Cls::Unit => E::new(r, Unit),
@@ -2013,7 +2013,7 @@ impl Fx<'_> {
             if g.unwinds && g.room(t).is_some() {
                 self.owe(t, p);
             }
-            self.call_tr(self.lang_tr(G::flow_tr(c.kind)), 0, &[t], base, ND, Ty::NONE);
+            self.call_tr(self.lang_tr(G::flow_tr(c.kind.peek())), 0, &[t], base, ND, Ty::NONE);
             self.forget(m);
         }
         self.bind(end);
@@ -2058,7 +2058,7 @@ impl Fx<'_> {
     /// closure, and the closure's address.
     fn lent_room(&mut self, t: Ty, p: Ref) -> Option<(Ref, Ty, Ref)> {
         let (c, o) = self.g.room(t)?;
-        let n = self.g.clos[self.g.coro(t).unwrap().0].caps.len();
+        let n = self.g.clos[self.g.coro(t).unwrap().0].caps.peek().len();
         let r = self.e1(op::FIELD, t, p, n);
         Some((r, c, self.e1(op::PADD, t::USIZE, r, o)))
     }
@@ -2111,8 +2111,8 @@ impl Fx<'_> {
             self.br(false, x, no);
             // All its references into where the closure was. That to a part is to where the variable would begin, so it
             // may lie outside.
-            for i in 0..c.st {
-                let y = g.subst(g.list(c.caps)[i as usize], g.tuple_of(a));
+            for i in 0..c.st.peek() {
+                let y = g.subst(g.list(c.caps.peek())[i as usize], g.tuple_of(a));
                 if y.base() != t::NEVER || mods(y) == 0 {
                     continue;
                 }

@@ -51,7 +51,7 @@ fn fn_head(g: &G, f: &Func) -> (u32, u32) {
 }
 fn item_head(g: &G, it: ATyId) -> (u32, u32) {
     let x = &g.atys[it];
-    if it < g.base.atys || x.of.is_opaque() {
+    if it < g.base.atys || x.of.peek().is_opaque() {
         (0, 0)
     } else {
         (x.tok, end(g, x.tok))
@@ -216,7 +216,7 @@ impl Fx<'_> {
             return false;
         };
         let x = g.atys[it].clone();
-        if it < g.base.atys || x.of.is_opaque() {
+        if it < g.base.atys || x.of.peek().is_opaque() {
             return true;
         }
         let (a, own) = self.own_split(it, a);
@@ -227,12 +227,12 @@ impl Fx<'_> {
         }
         // One that says `const` holds for every impl.
         if !l.iter().any(|(c, b)| *c && b.tr == tr && at(b))
-            && !self.cholds(always, x.of.expect_trait().into(), a, depth + 1)
+            && !self.cholds(always, x.of.peek().expect_trait().into(), a, depth + 1)
         {
             return false;
         }
         let gv = self.ltl.len() as u32;
-        let mut to = if g.traits[x.of.expect_trait()].np == 1 {
+        let mut to = if g.traits[x.of.peek().expect_trait()].np == 1 {
             vec![a]
         } else {
             self.elems(a)

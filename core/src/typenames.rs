@@ -378,7 +378,7 @@ impl G {
         for bound in bounds.iter().filter(|bound| bound.tr.as_item().is_some()) {
             let of = &self.atys[bound.tr.expect_item()];
             let value = self.tyname(self.subst(self.pair(bound.args).1, &args));
-            if let Some(name) = names.iter_mut().find(|name| of.of.is_trait(name.0)) {
+            if let Some(name) = names.iter_mut().find(|name| of.of.peek().is_trait(name.0)) {
                 name.2.push(format!("{} = {value}", self.name(of.name)));
             }
         }

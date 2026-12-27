@@ -330,7 +330,7 @@ struct Head {
 fn bare_aty(tr: TraitId, tok: u32) -> AType {
     AType {
         name: s::IMPL,
-        of: Giver::Trait(tr).into(),
+        of: Told::new(Giver::Trait(tr).into()),
         tok,
         b0: 0,
         nb: 0,
@@ -1473,13 +1473,13 @@ impl<'g> Collect<'g> {
         self.o.aliases.push(Alias {
             module: self.m,
             tok: self.p,
-            ty: t::UNIT,
-            state: AliasIs::Unread,
+            ty: Told::new(t::UNIT),
+            state: Told::new(AliasIs::Unread),
             gt,
             lt,
             np,
-            bad: t::UNIT,
-            dy: false,
+            bad: Told::new(t::UNIT),
+            dy: Told::new(false),
         });
         self.define(name, mkdef(d::ALIAS, id), Def::NONE, h.vis, h.at);
         let q = self.p;

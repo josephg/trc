@@ -113,7 +113,7 @@ pub fn trait_bounds(g: &G, i: TraitId) {
             if mods(t) != 0 || t.is_local() {
                 return false;
             }
-            let (of, x) = (g.atys[a].of, g.own_split(a, x).0);
+            let (of, x) = (g.atys[a].of.peek(), g.own_split(a, x).0);
             if t0.t0.run(t0.nt).any(|i| i == a) {
                 return n > 0 && x == me;
             }
@@ -494,9 +494,9 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
         for i in g.own_consts() {
             fx.alone(|fx| {
                 let c = &g.consts[i];
-                if c.kind == ConstKind::Static && c.ty != Ty::NONE {
+                if c.kind == ConstKind::Static && c.ty.peek() != Ty::NONE {
                     fx.enter_wf(0, 0, None, c.tok + 1);
-                    fx.wf(c.ty, c.tok + 1);
+                    fx.wf(c.ty.peek(), c.tok + 1);
                 }
             });
         }
@@ -1081,8 +1081,8 @@ fn check_impls(g: &'static G, fx: &mut Fx, first_derived: TImplId, traits: bool)
     if traits {
         for i in g.own_atys() {
             let x = &g.atys[i];
-            if x.hid.get().is_some() && !x.of.is_opaque() {
-                fx.alone(|fx| default_types(g, fx, x.of.expect_trait()));
+            if x.hid.get().is_some() && !x.of.peek().is_opaque() {
+                fx.alone(|fx| default_types(g, fx, x.of.peek().expect_trait()));
             }
         }
     }
@@ -1169,7 +1169,7 @@ fn constants(g: &'static G, fx: &mut Fx, lib: bool, needs_std: bool, traits: boo
     ceval::all(g);
     for c in own_consts(g) {
         g.alone(|| {
-            if c.kind.is_static() && c.ty >= t::NEVER && mods(c.ty) == 0 && g.lx(c.ty).un {
+            if c.kind.is_static() && c.ty.peek() >= t::NEVER && mods(c.ty.peek()) == 0 && g.lx(c.ty.peek()).un {
                 fail(c.tok - 1, "static of uninhabited type");
             }
         });
@@ -1189,16 +1189,16 @@ fn constants(g: &'static G, fx: &mut Fx, lib: bool, needs_std: bool, traits: boo
         if n == attr::ALLOCATOR && c.expect_static() >= g.base.consts {
             let c = &g.consts[c.expect_static()];
             let tr = g.galloc_fn(0).map_or(COPY, |x| x.0);
-            if !g.holds(tr.into(), c.ty, 0) {
-                g.unmet(Written::at(c.tok + 1), tr, c.ty).raise();
+            if !g.holds(tr.into(), c.ty.peek(), 0) {
+                g.unmet(Written::at(c.tok + 1), tr, c.ty.peek()).raise();
             }
         }
     }
     if g.core.0 != 0 {
         let sync = g.lang_tr(La::SYNC);
         for c in own_consts(g) {
-            if c.kind == ConstKind::Static && !c.tls && has_init(g, c.tok) && !g.holds(sync.into(), c.ty, 0) {
-                let msg = format!("`{}` cannot be shared between threads safely", g.tyname(c.ty));
+            if c.kind == ConstKind::Static && !c.tls && has_init(g, c.tok) && !g.holds(sync.into(), c.ty.peek(), 0) {
+                let msg = format!("`{}` cannot be shared between threads safely", g.tyname(c.ty.peek()));
                 g.fault(CompileError::new(c.tok + 1, msg));
             }
         }

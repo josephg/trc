@@ -462,7 +462,7 @@ impl G {
         }
         if let Some(Tk::Proj(it, a)) = self.itself(t) {
             // Of an opaque type only what it is applied to can be `Self`.
-            if let (true, Some(of)) = (projs, self.atys[it].of.as_trait()) {
+            if let (true, Some(of)) = (projs, self.atys[it].of.peek().as_trait()) {
                 let np = self.traits[tr].np;
                 let mut l = vec![Bound {
                     tr: tr.into(),
@@ -781,8 +781,8 @@ impl G {
         }
         let direct = mods(t) == 0
             && matches!(self.itself(t), Some(Tk::Closure(c, _))
-                if { let c = &self.clos[c]; c.caps.len() != 0
-                    && (!once || c.kind == CloKind::FnOnce || !self.needs_drop(t) && !c.is_lending()) });
+                if { let c = &self.clos[c]; c.caps.peek().len() != 0
+                    && (!once || c.kind.peek() == CloKind::FnOnce || !self.needs_drop(t) && !c.is_lending()) });
         if direct {
             return self.code_of(t, depth);
         }

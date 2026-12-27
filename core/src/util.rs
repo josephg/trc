@@ -774,15 +774,23 @@ impl<T, K: Key> VArr<T, K> {
     #[inline]
     pub fn set(&self, i: K, v: T) {
         let i = i.row();
-        debug_assert!(i < self.cap);
+        if i >= self.cap {
+            behind(i, self.cap);
+        }
+        // SAFETY: there is room for it.
         unsafe { self.ptr.add(i).write(v) }
     }
+    /// A row to be changed: only between the phases, where this thread is the only one. What is written while others
+    /// may look is a `Told` in the row.
     #[inline]
     #[allow(clippy::mut_from_ref)]
     #[track_caller]
     pub fn at(&self, i: K) -> &mut T {
+        assert!(!crate::par::is_among(), "a row of a table is changed while others may read it");
         let i = i.row();
         self.has(i);
+        // SAFETY: the row is there, and no other thread is at work. That this one has no other reference to it is up to
+        // the caller: a phase takes one row, changes it and lets it go.
         unsafe { &mut *self.ptr.add(i) }
     }
     #[inline]

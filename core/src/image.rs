@@ -632,13 +632,15 @@ fn close(g: &G) {
         }
     }
     for i in (0..g.consts.len()).map(ConstId::new) {
-        let c = g.consts.at(i);
-        if c.np == 0 && (g.old.making || i < b.consts && old(c.obj)) {
+        let c = &g.consts[i];
+        if c.np == 0 && (g.old.making || i < b.consts && old(c.obj.peek())) {
             continue;
         }
-        if (c.state.get() != ValueIs::Unknown || c.obj != 0) && (c.np != 0 || !c.scalar || c.kind.is_static()) {
+        if (c.state.get() != ValueIs::Unknown || c.obj.peek() != 0)
+            && (c.np != 0 || !c.scalar.peek() || c.kind.is_static())
+        {
             c.state.set(ValueIs::Unknown);
-            c.obj = 0;
+            c.obj.set(0);
         }
     }
     // `const { .. }` and promoted operands come back only when the body around them is read again.
@@ -1633,7 +1635,7 @@ pub fn open(path: &str, target: &'static Target) -> Result<Arc<Image>, String> {
         use std::os::unix::fs::FileExt;
         file.read_exact_at(&mut head, 0).map_err(io)?;
     }
-    let mut h: Head = read(&head);
+    let h: Head = read(&head);
     if h.magic != MAGIC {
         return Err(bad("it is not a library made by derust"));
     }

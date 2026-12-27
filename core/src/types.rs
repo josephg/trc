@@ -15,6 +15,15 @@ crate::zeroed_by! {
 }
 impl List {
     pub const EMPTY: List = List { start: 0, n: 0 };
+    /// For `Told`.
+    #[inline(always)]
+    pub fn bits(self) -> u64 {
+        (self.start as u64) << 32 | self.n as u64
+    }
+    #[inline(always)]
+    pub fn of_bits(bits: u64) -> List {
+        List { start: (bits >> 32) as u32, n: bits as u32 }
+    }
     /// Its place in `tylist`, for `Lt`.
     #[inline(always)]
     pub const fn start(self) -> u32 {
@@ -963,8 +972,8 @@ impl G {
                 };
                 format!(
                     "<{} as {}>::{}{own}",
-                    self.tyname(self.trargs(x.of.expect_trait(), &a)[0]),
-                    self.name_of_trait(x.of.expect_trait(), &a),
+                    self.tyname(self.trargs(x.of.peek().expect_trait(), &a)[0]),
+                    self.name_of_trait(x.of.peek().expect_trait(), &a),
                     self.name(x.name)
                 )
             }
