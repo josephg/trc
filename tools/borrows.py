@@ -108,7 +108,7 @@ def run(args):
 
     def job(name):
         command = [*([apps.BUSY] if os.path.exists(apps.BUSY) else []), sys.executable, os.path.abspath(__file__), args.compiler, "--one", name]
-        done = subprocess.run(command, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, env={**os.environ, "CORES": apps.JOBS})
+        done = subprocess.run(command, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, env={**{name: value for name, value in os.environ.items() if name != "FIRST"}, "CORES": apps.JOBS})
         lines = [line for line in done.stdout.splitlines() if line.startswith(f"{name}: ")]
         print(lines[-1] if lines else f"{name}: NOT LOOKED AT: {(done.stdout + done.stderr)[-600:]}", flush=True)
         if done.returncode or not lines or "not compiled: " in lines[-1]:
