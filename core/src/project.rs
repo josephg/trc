@@ -148,7 +148,7 @@ pub struct Left {
     pub made: Vec<(u32, u32, u32)>,
     renamed: Vec<(u32, u32)>,
     pub files: Option<One<Libs>>,
-    pub by_trait: Vec<(u32, u32)>,
+    pub by_trait: Vec<(TraitId, u32)>,
     /// Names that this crate gives to macros that are programs.
     pub foreign: Vec<u32>,
     /// Can one be led to such macros from here?
@@ -156,7 +156,7 @@ pub struct Left {
     /// Fns and statics that are only declared, see `G::connect`.
     pub declared: [Vec<u32>; 2],
     /// Its trait aliases.
-    pub aliases: Vec<u32>,
+    pub aliases: Vec<TraitId>,
     /// Names of types, aliases and traits with lifetimes.
     pub long: Vec<u32>,
     flags: [bool; 8],
@@ -369,9 +369,7 @@ pub fn finish(g: &'static G, id: u64) {
         files: g.files.old.last().copied().filter(|l| g.mine(l.first())),
         macros: *g.mac.procs,
         declared: g.own_declared(),
-        aliases: (g.base.traits..g.traits.len() as u32)
-            .filter(|t| g.traits[*t as usize].is_alias())
-            .collect(),
+        aliases: g.own_traits().filter(|t| g.traits[*t].is_alias()).collect(),
         long: crate::life::long_names(g, true),
         foreign: g.names.new_ones().filter_map(|e| crate::order::foreign(g, e)).collect(),
         by_trait: shared::by_trait(g, g.base.timpls as usize, g.timpls.len()),

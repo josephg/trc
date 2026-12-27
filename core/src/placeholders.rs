@@ -493,8 +493,8 @@ fn text_for(g: &G, q: u32) -> Option<(u32, usize, Option<String>)> {
 
 /// `e`, which says that the value at `tok` does not implement trait `tr`, and the placeholder that asks for it.
 #[cold]
-pub fn explain(g: &G, tok: u32, tr: u32, mut e: CompileError) -> CompileError {
-    let Some(kind) = crate::fx::fmtc::KINDS.iter().position(|lang| g.lang[*lang as usize] == tr) else {
+pub fn explain(g: &G, tok: u32, tr: TraitId, mut e: CompileError) -> CompileError {
+    let Some(kind) = crate::fx::fmtc::KINDS.iter().position(|lang| g.lang_tr(*lang) == tr) else {
         return e;
     };
     if tok == 0 || tok == NONE {

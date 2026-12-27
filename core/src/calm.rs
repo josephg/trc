@@ -132,13 +132,13 @@ impl Fx<'_> {
             return false;
         }
         g.bounds.slice(fun.b0 as usize, fun.nb as usize).iter().all(|b| {
-            if b.tr & BIND != 0 {
-                b.tr == BIND | g.traits[FNONCE as usize].t0
+            if !b.tr.is_trait() {
+                b.tr == Asks::item(g.traits[FNONCE].t0)
             } else {
-                (FNONCE..=FN).contains(&b.tr)
-                    || g.traits[b.tr as usize].np < 2
-                        && g.traits[b.tr as usize].lt == 0
-                        && self.trait_lives(b.tr, 0) != 1
+                is_fn_trait(b.tr)
+                    || g.traits[b.tr.expect_trait()].np < 2
+                        && g.traits[b.tr.expect_trait()].lt == 0
+                        && self.trait_lives(b.tr.expect_trait(), 0) != 1
             }
         })
     }
@@ -148,11 +148,11 @@ impl Fx<'_> {
         let g = self.g;
         let fun = &g.fns[f as usize];
         // Also `F: FnMut(Self::Item)`: what that is may have some.
-        let asks = |b: &Bound| (FNONCE..=FN).contains(&b.tr) && (g.life_slots(b.args) != 0 || g.hasj(b.args));
+        let asks = |b: &Bound| is_fn_trait(b.tr) && (g.life_slots(b.args) != 0 || g.hasj(b.args));
         let bounds = g.bounds.slice(fun.b0 as usize, fun.nb as usize);
         // Another trait may have an `impl<F: Fn(&u8)> Handler for F`, or ask for that itself.
-        let other = |b: &Bound| b.tr & BIND == 0 && !(FNONCE..=FN).contains(&b.tr) && !g.is_auto(b.tr);
-        let other = bounds.iter().any(other) || fun.of_trait().is_some_and(|tr| !(FNONCE..=FN).contains(&tr));
+        let other = |b: &Bound| b.tr.is_trait() && !is_fn_trait(b.tr) && !g.is_auto(b.tr);
+        let other = bounds.iter().any(other) || fun.of_trait().is_some_and(|tr| !is_fn_trait(tr));
         if !other && !bounds.iter().any(asks) {
             return false;
         }
@@ -184,7 +184,10 @@ impl Fx<'_> {
                 _ => {
                     self.is_param(t)
                         && self.env.iter().any(|b| {
-                            b.tr & BIND == 0 && b.args & LOCAL == 0 && asks(b) && g.trargs(b.tr, &b.args)[0] == t
+                            b.tr.is_trait()
+                                && b.args & LOCAL == 0
+                                && asks(b)
+                                && g.trargs(b.tr.expect_trait(), &b.args)[0] == t
                         })
                 }
             }
@@ -219,14 +222,14 @@ impl Fx<'_> {
         let r = fun.opaques == 0
             && !fun.vari
             && !fun.asyn
-            && fun.of_trait().is_none_or(|t| g.traits[t as usize].lt == 0)
+            && fun.of_trait().is_none_or(|t| g.traits[t].lt == 0)
             && self.says_little(f as u32)
             && !self.asks_any(f as u32)
             && !g
                 .bounds
                 .slice(fun.b0 as usize, fun.nb as usize)
                 .iter()
-                .any(|b| b.tr & BIND == 0 && self.trait_lives(b.tr, 0) == 1);
+                .any(|b| b.tr.is_trait() && self.trait_lives(b.tr.expect_trait(), 0) == 1);
         *self.tl.known.little.at(f) = 2 - r as u8;
         r
     }
@@ -240,10 +243,10 @@ impl Fx<'_> {
         };
         let params = g.tylist.slice(g.fns[f].params as usize, g.fns[f].nparams as usize);
         // `f.call((&x,))`: `F: Fn(&'a u8)` may name one.
-        if (FNONCE..=FN).contains(&tr) {
+        if is_fn_trait(tr) {
             return true;
         }
-        let x = &g.traits[tr as usize];
+        let x = &g.traits[tr];
         let (typed, items) = (x.np > 1 || x.lt != 0, params.iter().any(|t| self.tl_about(*t) & HIDDEN != 0));
         if !typed && !items {
             return false;
@@ -260,10 +263,10 @@ impl Fx<'_> {
         let fun = &g.fns[self.cur as usize];
         let mut r = (false, false);
         for b in g.bounds.slice(fun.b0 as usize, fun.nb as usize) {
-            if b.tr & BIND != 0 {
-                r.1 |= b.tr != BIND | g.traits[FNONCE as usize].t0 && g.life_slots(g.tuple_of(b.args)[1]) != 0;
-            } else if !(FNONCE..=FN).contains(&b.tr) {
-                let x = &g.traits[b.tr as usize];
+            if !b.tr.is_trait() {
+                r.1 |= b.tr != Asks::item(g.traits[FNONCE].t0) && g.life_slots(g.tuple_of(b.args)[1]) != 0;
+            } else if !is_fn_trait(b.tr) {
+                let x = &g.traits[b.tr.expect_trait()];
                 r.0 |= x.lt != 0 || x.np > 1 && g.life_slots(b.args) != 0;
             }
         }
@@ -521,9 +524,7 @@ impl Maker<'_, '_> {
                 }
                 // Those of a trait may be known from a bound.
                 if c.f != NONE
-                    && (self.g.fns[c.f as usize]
-                        .of_trait()
-                        .is_some_and(|t| self.g.traits[t as usize].lt != 0)
+                    && (self.g.fns[c.f as usize].of_trait().is_some_and(|t| self.g.traits[t].lt != 0)
                         || self.fx.by_named_bound(c.f as usize))
                 {
                     return false;
@@ -553,11 +554,11 @@ impl Maker<'_, '_> {
                 let fun = &self.g.fns[f as usize];
                 let bounds = self.g.bounds.slice(fun.b0 as usize, fun.nb as usize);
                 let own = |b: &Bound| {
-                    if b.tr & BIND != 0 {
-                        b.tr != BIND | self.g.traits[FNONCE as usize].t0
+                    if !b.tr.is_trait() {
+                        b.tr != Asks::item(self.g.traits[FNONCE].t0)
                     } else {
-                        !(FNONCE..=FN).contains(&b.tr)
-                            && (self.g.traits[b.tr as usize].np > 1 || self.g.traits[b.tr as usize].lt != 0)
+                        !is_fn_trait(b.tr)
+                            && (self.g.traits[b.tr.expect_trait()].np > 1 || self.g.traits[b.tr.expect_trait()].lt != 0)
                     }
                 };
                 !s.params.iter().any(|p| p.l.contains(&STATIC))
@@ -578,12 +579,14 @@ impl Maker<'_, '_> {
     fn calls_with_named(&mut self, f: u32) -> bool {
         let g = self.g;
         let fun = &g.fns[f as usize];
-        let calls = |tr: u32| (FNONCE..=FN).contains(&tr);
         let named = |a: &Ask| {
             let mut l = a.args.iter().flat_map(|p| &p.l);
-            calls(a.tr) && l.any(|x| matches!(slot(*x), Slot::Region(x) if x != STATIC && x < BOUND))
+            is_fn_trait(a.tr) && l.any(|x| matches!(slot(*x), Slot::Region(x) if x != STATIC && x < BOUND))
         };
-        g.bounds.slice(fun.b0 as usize, fun.nb as usize).iter().any(|b| calls(b.tr))
+        g.bounds
+            .slice(fun.b0 as usize, fun.nb as usize)
+            .iter()
+            .any(|b| is_fn_trait(b.tr))
             && self.fx.known_sig(f).is_some_and(|s| s.asks.iter().any(named))
     }
     /// Does fn `f` ask that something lives for ever?
@@ -594,14 +597,16 @@ impl Maker<'_, '_> {
         let g = self.g;
         let fun = &g.fns[f as usize];
         let bounds = g.bounds.slice(fun.b0 as usize, fun.nb as usize);
-        let r = bounds.iter().any(|b| b.tr & BIND == 0 && self.fx.trait_lives(b.tr, 0) == 1)
+        let r = bounds
+            .iter()
+            .any(|b| b.tr.is_trait() && self.fx.trait_lives(b.tr.expect_trait(), 0) == 1)
             || !self.fx.says_little(f)
                 && self.fx.known_sig(f).is_none_or(|s| {
                     // `for<'a> T: Tr<'a>` may have an impl only for what lives longer than any `'a`.
                     let any = |x: &u32| *x > BOUND && *x != UNKNOWN && *x & PARAM == 0;
                     let for_all = |a: &Ask| {
                         let args = a.args.iter().flat_map(|p| &p.l);
-                        !(FNONCE..=FN).contains(&a.tr) && a.lifes.iter().chain(&a.own).chain(args).any(any)
+                        !is_fn_trait(a.tr) && a.lifes.iter().chain(&a.own).chain(args).any(any)
                     };
                     s.params.iter().any(|p| p.l.contains(&STATIC))
                         || s.outlives.iter().chain(&s.types).any(|x| x.1 == STATIC)

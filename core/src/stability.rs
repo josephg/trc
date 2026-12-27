@@ -30,7 +30,7 @@ pub fn older(g: &G, x: Def) -> bool {
         d::MOD => i < *g.staged,
         d::TYPE => i >= t::NPRIM && i < b.tys,
         d::CONST => i < b.consts,
-        d::TRAIT => i < b.traits,
+        d::TRAIT => i < b.traits.bits(),
         d::ALIAS => i < b.aliases,
         d::CTOR => i < b.adts,
         d::VARIANT => g.variants[i as usize].adt < b.adts,
@@ -65,7 +65,7 @@ pub fn def_at(g: &G, x: Def) -> Option<u32> {
             variant_at(g, attr::name_at(g, a), v.name)?
         }
         d::ALIAS => back(g.aliases[i].tok, s::TYPE),
-        d::TRAIT => back(g.traits[i].tok, s::TRAIT),
+        d::TRAIT => back(g.traits[TraitId::new(i)].tok, s::TRAIT),
         d::CONST => back(g.consts[i].tok, if g.consts[i].kind == 0 { s::CONST } else { s::STATIC }),
         d::MOD => back(g.modules[i].tok, s::MOD),
         _ => return None,
@@ -87,7 +87,7 @@ fn mark(g: &G, x: Def) -> Option<(u32, u32)> {
     }
     if dk(x) == d::FN {
         if let Some(t) = g.fns[di(x)].of_trait() {
-            return mark(g, mkdef(d::TRAIT, t));
+            return mark(g, mkdef(d::TRAIT, t.bits()));
         }
     }
     inner_attr(g, file_begin(g, q)?, "unstable")
@@ -179,8 +179,8 @@ pub fn through(g: &G, x: Def) -> bool {
 }
 /// The fns of trait `tr` of a library of which each impl must have one, by `rustc_must_implement_one_of(a, b)`.
 #[cold]
-pub fn one_of(g: &G, tr: u32) -> Option<Vec<u32>> {
-    let (a, end) = item_attr(g, def_at(g, mkdef(d::TRAIT, tr))?, "rustc_must_implement_one_of")?;
+pub fn one_of(g: &G, tr: TraitId) -> Option<Vec<u32>> {
+    let (a, end) = item_attr(g, def_at(g, mkdef(d::TRAIT, tr.bits()))?, "rustc_must_implement_one_of")?;
     Some(
         (a + 2..end - 1)
             .filter(|q| g.tok(*q).kind() == k::IDENT)

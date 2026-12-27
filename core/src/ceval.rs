@@ -1151,8 +1151,8 @@ pub fn type_of(g: &G, c: usize) -> Ty {
 #[derive(Clone, Copy)]
 pub struct Around<'a> {
     pub self_ty: Ty,
-    /// The trait of the impl, or `NONE`, and its arguments.
-    pub own: u32,
+    /// The trait of the impl, and its arguments.
+    pub own: Option<TraitId>,
     pub owna: Ty,
     /// The type parameters in scope, as in `Fx::psc`. Only the `n` of `[x; n]` may name them.
     pub params: &'a [(u32, Ty, Ty)],
@@ -1161,7 +1161,7 @@ pub struct Around<'a> {
 }
 impl Around<'_> {
     fn of_type(self_ty: Ty) -> Self {
-        Around { self_ty, own: NONE, owna: NONE, params: &[], bounds: &[] }
+        Around { self_ty, own: None, owna: NONE, params: &[], bounds: &[] }
     }
 }
 /// Evaluates the expression at `p`, of scalar type `ty`, in the scope of an item. Returns the position after it, too.

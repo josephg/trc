@@ -59,7 +59,7 @@ pub struct InText {
 /// `name` does not implement trait `tr` with the arguments `args`.
 #[derive(Clone)]
 pub struct Unmet {
-    pub tr: u32,
+    pub tr: TraitId,
     /// Its name, with a path if there is another of that name.
     pub of: String,
     /// The type, if it is known.
@@ -67,7 +67,7 @@ pub struct Unmet {
     pub name: String,
     pub args: Vec<String>,
     /// The trait that is asked for, if that is implemented only for what implements `tr`; else the same.
-    pub asked: u32,
+    pub asked: TraitId,
     /// The value is an argument of a macro like `println`, for a placeholder in its text.
     pub is_formatted: bool,
 }
@@ -285,7 +285,7 @@ thread_local! {
 thread_local! {
     /// `G::auto` took something for granted that `G::leaked` must look at. What `auto` said yes to provided that this
     /// holds too: only `Fx` knows how the closures of the body it reads are called.
-    pub static LEFT: std::cell::RefCell<Vec<(u32, Ty)>> = const { std::cell::RefCell::new(vec![]) };
+    pub static LEFT: std::cell::RefCell<Vec<(crate::keys::TraitId, Ty)>> = const { std::cell::RefCell::new(vec![]) };
     pub static GRANTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 pub fn shown() -> bool {

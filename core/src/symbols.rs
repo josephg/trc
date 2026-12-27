@@ -230,7 +230,7 @@ impl<'a> Writer<'a> {
         if x.home.is_own() && x.self_ty == NONE {
             self.item(x.module, x.name);
         } else if let Some(tr) = x.of_trait() {
-            let t = &g.traits[tr as usize];
+            let t = &g.traits[tr];
             self.item(t.module, t.name);
             self.put("::");
             self.put(g.name(x.name));
@@ -240,7 +240,7 @@ impl<'a> Writer<'a> {
             self.ty(x.self_ty, &NOTHING);
             if !x.home.is_own() {
                 let im = &g.timpls[x.home.expect_impl() as usize];
-                let t = &g.traits[im.tr as usize];
+                let t = &g.traits[im.tr];
                 self.put(" as ");
                 self.item(t.module, t.name);
                 let l = g.trargs(im.tr, &im.args);
@@ -362,7 +362,7 @@ impl<'a> Writer<'a> {
             } else {
                 g.timpls[x.home.expect_impl() as usize].tr
             };
-            let t = &g.traits[tr as usize];
+            let t = &g.traits[tr];
             self.put("<");
             if own {
                 if let Some(s) = a.first() {
@@ -550,8 +550,8 @@ impl<'a> Writer<'a> {
             Tk::Dyn(d, l, _) => {
                 self.put("dyn ");
                 let (tr, items, autos) = g.shape(d);
-                if tr != NONE {
-                    let x = &g.traits[tr as usize];
+                if let Some(tr) = tr {
+                    let x = &g.traits[tr];
                     self.item(x.module, x.name);
                     let l = g.tuple_of(l);
                     let (a, v) = l.split_at(l.len() - items.len());
@@ -572,10 +572,10 @@ impl<'a> Writer<'a> {
                     }
                 }
                 for (i, a) in autos.iter().enumerate() {
-                    if i != 0 || tr != NONE {
+                    if i != 0 || tr.is_some() {
                         self.put(" + ");
                     }
-                    let x = &g.traits[*a as usize];
+                    let x = &g.traits[*a];
                     self.item(x.module, x.name);
                 }
             }

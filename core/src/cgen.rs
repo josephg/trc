@@ -349,7 +349,7 @@ impl Fx<'_> {
                 _ => return NONE,
             },
             d::TRAIT => {
-                let x = &g.traits[di(of)];
+                let x = &g.traits[TraitId::at(di(of) as u32)];
                 (x.gt, x.module)
             }
             d::ALIAS => {

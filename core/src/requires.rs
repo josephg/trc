@@ -12,11 +12,11 @@ use crate::spans;
 
 /// What asks at `at` for trait `tr`.
 #[cold]
-pub fn reasons(g: &G, at: u32, tr: u32) -> Reasons {
+pub fn reasons(g: &G, at: u32, tr: TraitId) -> Reasons {
     guard(|| required(g, at, tr)).unwrap_or_default()
 }
 
-fn required(g: &G, at: u32, tr: u32) -> Reasons {
+fn required(g: &G, at: u32, tr: TraitId) -> Reasons {
     for user in users(g, at) {
         let mut items = items_named(g, g.tok(user.name).payload());
         items.extend(user.item);
@@ -43,7 +43,7 @@ fn required(g: &G, at: u32, tr: u32) -> Reasons {
                 }
             }
             // A fn of a library.
-            None if of_call && !is_known && tr != g.lang[La::TSIZED as usize] => {
+            None if of_call && !is_known && tr != g.lang_tr(La::TSIZED) => {
                 return Reasons { beside: vec![call], ..Reasons::default() }
             }
             None => {}
@@ -54,7 +54,7 @@ fn required(g: &G, at: u32, tr: u32) -> Reasons {
 
 /// The bound with trait `tr` of what is named at `name`, if that is one item of this program.
 #[cold]
-pub fn bound_of(g: &G, name: u32, tr: u32) -> Option<Remark> {
+pub fn bound_of(g: &G, name: u32, tr: TraitId) -> Option<Remark> {
     let find = || {
         let items = items_named(g, g.tok(name).payload());
         let [item] = &items[..] else { return None };
@@ -173,8 +173,8 @@ fn given_type(g: &G, at: u32) -> Option<User> {
         }
         g.tok(last).payload()
     };
-    let of = own_traits(g).find(|t| g.traits[*t as usize].name == symbol)?;
-    let list = &g.traits[of as usize];
+    let of = own_traits(g).find(|t| g.traits[*t].name == symbol)?;
+    let list = &g.traits[of];
     let symbol = g.tok(name).payload();
     let types = (list.t0..list.t0 + list.nt).map(|i| &g.atys[i as usize]);
     let ty = types.into_iter().find(|ty| ty.name == symbol && ty.tok != 0)?;
@@ -189,10 +189,8 @@ fn given_type(g: &G, at: u32) -> Option<User> {
     Some(User { name, start: name, which: Which::Any, item: Some(item) })
 }
 
-fn own_traits(g: &G) -> impl Iterator<Item = u32> + '_ {
-    (g.base.traits as usize..g.traits.len())
-        .map(|i| i as u32)
-        .filter(|i| g.traits[*i as usize].tok != 0)
+fn own_traits(g: &G) -> impl Iterator<Item = TraitId> + '_ {
+    g.own_traits().filter(|i| g.traits[*i].tok != 0)
 }
 
 /// Something with bounds.
@@ -233,7 +231,7 @@ fn items_named(g: &G, symbol: u32) -> Vec<Item> {
         }
         Item { name, path, short, owner: None, params: None }
     }));
-    let traits = own_traits(g).map(|i| &g.traits[i as usize]);
+    let traits = own_traits(g).map(|i| &g.traits[i]);
     items.extend(traits.filter(|t| t.name == symbol).map(|t| Item::of_trait(g, t)));
     items
 }
@@ -245,7 +243,7 @@ fn names(g: &G, module: u32, tok: u32, name: u32) -> (String, String) {
         .filter(|f| f.name == name && f.self_ty == NONE && f.home.is_own())
         .count();
     let adts = (g.base.adts as usize..g.adts.len()).filter(|i| g.adts[*i].name == name).count();
-    let traits = own_traits(g).filter(|i| g.traits[*i as usize].name == name).count();
+    let traits = own_traits(g).filter(|i| g.traits[*i].name == name).count();
     if fns + adts + traits <= 1 {
         return (short.clone(), short);
     }
@@ -266,7 +264,7 @@ impl Item {
         let name = crate::around::name_of(g, f)?;
         let own = g.name(f.name);
         if !f.home.is_own() {
-            let of = Item::of_trait(g, &g.traits[f.home.expect_trait() as usize]);
+            let of = Item::of_trait(g, &g.traits[f.home.expect_trait()]);
             let (path, short) = (format!("{}::{own}", of.path), format!("{}::{own}", of.short));
             return Some(Item { name, path, short, owner: Some(of.name), params: Some(f.sig) });
         }
@@ -293,8 +291,8 @@ impl Item {
         Some(Item { name, path: module + &short, short, owner: Some(head), params: Some(f.sig) })
     }
     /// The only bound with trait `tr` that can be meant.
-    fn bound(&self, g: &G, tr: u32, which: &Which) -> Option<Asking> {
-        let symbol = g.traits[tr as usize].name;
+    fn bound(&self, g: &G, tr: TraitId, which: &Which) -> Option<Asking> {
+        let symbol = g.traits[tr].name;
         let mut bounds = bounds_of(g, self.name, symbol);
         if let Some(owner) = self.owner {
             bounds.extend(bounds_of(g, owner, symbol));
@@ -310,7 +308,7 @@ impl Item {
         }
         match bounds[..] {
             [tok] => return Some(Asking { tok, is_implicit: false }),
-            [] if tr == g.lang[La::TSIZED as usize] => {}
+            [] if tr == g.lang_tr(La::TSIZED) => {}
             _ => return None,
         }
         let is_open = |q: &u32| g.tok(*q + 1) == k::COLON && g.tok(*q + 2) == odd::QUEST;
