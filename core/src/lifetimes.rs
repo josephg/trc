@@ -95,7 +95,7 @@ pub const HOLE: u32 = PARAM | 0xffff;
 pub const ITEMS_DEEP: u32 = 64;
 
 /// The signature of a fn.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Sig {
     /// What `'_` means in the result, if one does.
     pub left_out: Option<Input>,
@@ -129,7 +129,7 @@ pub struct Sig {
 }
 /// What the text says of an `impl Trait` in a result: which lifetimes the type that it hides may have, and which that
 /// has to outlive.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Hides {
     /// All of the fn: since 2024, and in traits.
     pub all: bool,
@@ -317,6 +317,8 @@ pub struct Known {
     /// Per impl: is there a `'static` in its header?
     pub forever: HashMap<u32, bool>,
     sigs: HashMap<u32, Option<Rc<Sig>>>,
+    /// Of fns of traits: see `Fx::plain_kind`.
+    pub(super) plain_fns: HashMap<u32, Option<matching::Plain>>,
     fields: HashMap<u32, Option<Rc<Fields>>>,
     aliases: HashMap<usize, Option<Rc<(Pat, Vec<(u32, u32)>)>>>,
     /// What stands for a parameter of an ADT that is left out.
@@ -2500,6 +2502,13 @@ impl Fx<'_> {
         let fun = &self.g.fns[f as usize];
         fun.sig != 0 && !fun.derived()
     }
+    /// The trait in the header of impl `x` for `me`: each lifetime that is left out there is one of its own.
+    pub(super) fn trait_of_header(&mut self, x: &Impl, me: Ty) -> Option<Ask> {
+        let was = std::mem::replace(&mut self.slo.binders[0].elides, ARGS);
+        let r = self.read_ask(x.ty_tok, me);
+        self.slo.binders[0].elides = was;
+        r
+    }
     /// The lifetimes in the signature of fn `f`, or `None` if they cannot be read.
     pub(super) fn known_sig(&mut self, f: u32) -> Option<Rc<Sig>> {
         if let Some(x) = self.tl.known.sigs.get(&f) {
@@ -2743,7 +2752,8 @@ impl Fx<'_> {
         r.n = self.number_names();
         // Also what the arguments of the trait in the header ask.
         if let Some(x) = im.map(|i| g.impl_at(i)).filter(|x| x.for_tok != 0 && !part_known) {
-            r.of_impl = self.read_ask(x.ty_tok, fun.self_ty);
+            r.of_impl = self.trait_of_header(x, fun.self_ty);
+            r.n = self.slo.binders[0].n + 1;
             for (t, p) in r.of_impl.iter().flat_map(|a| a.types.iter().zip(&a.args)) {
                 self.implied(*t, &p.l, &p.tys, &mut part.implied.0, &mut part.implied.1);
             }
@@ -2754,6 +2764,7 @@ impl Fx<'_> {
                 (of_impl, own.pairs(&p.implied.0), own.types(&p.implied.1))
             });
             r.of_impl = of_impl;
+            r.n = self.slo.binders[0].n + 1;
             r.outlives.extend(outlives);
             r.types.extend(types);
         } else if let Some(i) = im {
@@ -4340,10 +4351,13 @@ impl Fx<'_> {
         if g.traits[tr as usize].np > 1 || g.traits[tr as usize].lt != 0 {
             // Behind the last name of the path.
             let mut q = x.ty_tok;
-            while g.tok(q) != k::LT && q < x.for_tok {
+            while !matches!(g.tok(q), k::LT | k::SHL) && q < x.for_tok {
                 q += 1;
             }
-            self.p = q + 1;
+            self.p = q;
+            if q < x.for_tok {
+                self.open_lt();
+            }
             let mut consts = vec![false];
             let gt = g.traits[tr as usize].gt;
             if gt & !GC != 0 {

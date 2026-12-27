@@ -95,7 +95,7 @@ pub struct Lives {
     /// Per place, what is in it.
     pub(super) of: Vec<Option<Option<Full>>>,
     /// Parameters and associated types that have to outlive a lifetime: which, that, where.
-    types: Vec<(Ty, u32, u32)>,
+    pub(super) types: Vec<(Ty, u32, u32)>,
     /// Questions that found no answer: where in the program, and which line of the checker asked.
     pub lost: Vec<Lost>,
     /// The token of the event that is looked at.
@@ -178,6 +178,14 @@ pub struct Lost {
 }
 
 impl Lives {
+    /// With `n` lifetimes from outside, `'static` included.
+    pub(super) fn given(n: u32) -> Self {
+        let mut s = Lives { at: EVERYWHERE, ..Default::default() };
+        for _ in 0..n {
+            s.fresh();
+        }
+        s
+    }
     /// A question found no answer. The place in the text of the checker that calls this says which.
     #[cold]
     #[track_caller]
@@ -329,7 +337,7 @@ impl Lives {
         l.find(|x| !known.contains(&x.0)).map(|x| x.0)
     }
     /// The edges on the shortest way from `a` to each one that it has to outlive, as the last edge of the way.
-    fn reach(&self, a: u32) -> Vec<u32> {
+    pub(super) fn reach(&self, a: u32) -> Vec<u32> {
         let mut r = Reach::default();
         self.reach_in(a, &mut r);
         r.by
@@ -363,7 +371,7 @@ impl Lives {
     }
     /// Which edge on the way from `a` to `b` is to blame: the most telling one, and of these the last. What is returned
     /// out of a `match` is so where it stands there.
-    fn blame(&self, by: &[u32], a: u32, b: u32) -> Edge {
+    pub(super) fn blame(&self, by: &[u32], a: u32, b: u32) -> Edge {
         let mut best = *self.blamed(by, a, b);
         let mut from = best.long;
         while best.why == Why::Return && from != a {
@@ -437,13 +445,9 @@ impl Maker<'_, '_> {
         let mut s = Lives {
             of: vec![None; self.nodes.len()],
             sig: Some(sig.clone()),
-            at: EVERYWHERE,
             alone: self.fx.tl.asked.iter().any(|x| x.2 == ALONE),
-            ..Default::default()
+            ..Lives::given(sig.n)
         };
-        for _ in 0..sig.n {
-            s.fresh();
-        }
         if self.fx.cur != NONE {
             s.here = self.g.fns[self.fx.cur as usize].sig;
         }
@@ -462,7 +466,7 @@ impl Maker<'_, '_> {
     }
     /// Have all questions found an answer? One that has not may hide an error of the program, so it is a bug of this
     /// compiler, and `check_trail` stops with it.
-    fn answered(&mut self, s: &Lives) {
+    pub(super) fn answered(&mut self, s: &Lives) {
         let unread = std::mem::take(&mut self.fx.tl.known.unread);
         if s.lost.is_empty() && unread.is_empty() {
             return;
@@ -1403,7 +1407,7 @@ impl Maker<'_, '_> {
         self.ask_form(s, a.ty, &p, tk);
     }
     /// As a pattern, in which what stands for a parameter has a place.
-    fn pattern_of(&mut self, a: &Full) -> Pat {
+    pub(super) fn pattern_of(&mut self, a: &Full) -> Pat {
         let mut p = Pat::default();
         self.fx.unknown(a.ty, &mut p.l, &mut p.tys);
         let mut l = a.l.iter();
@@ -2975,24 +2979,8 @@ impl Maker<'_, '_> {
             s.lose([a.ty, b.ty]);
             return;
         }
-        // An object behind a pointer is coerced to one that lives shorter, also in what coerces as the pointer in it
-        // does, as a `Pin` or a `Cell`; and so is a struct that ends in one, as `Archive<dyn Read + 'a>`.
-        let (mut at, mut t) = (0, b.ty);
-        while let Some(holds) = self.coerces_by_first(t) {
-            let o = self.g.opened(t);
-            (at, t) = (at + o.n as usize, o.parts[0]);
-            if !holds {
-                if let Some(x) = self.object_at(t).and_then(|i| l.get_mut(at + i)) {
-                    *x = var;
-                }
-                break;
-            }
-        }
-        if mods(t) != 0 {
-            let to = self.g.deref(t).1;
-            if let Some(x) = self.object_at(to).and_then(|i| l.get_mut(at + self.g.opened(t).n as usize + i)) {
-                *x = var;
-            }
+        if !self.exact {
+            self.shorter_objects(b.ty, var, &mut l);
         }
         // The type of an object of a trait alias does not say what it binds: one that takes any lifetime takes this
         // one.
@@ -3008,6 +2996,27 @@ impl Maker<'_, '_> {
             }
             if v & CONTRA != 0 {
                 s.edge(*y, *x, tk, why);
+            }
+        }
+    }
+    /// An object behind a pointer is coerced to one that lives shorter, also in what coerces as the pointer in it does,
+    /// as a `Pin` or a `Cell`; and so is a struct that ends in one, as `Archive<dyn Read + 'a>`. `l`: the variances.
+    fn shorter_objects(&self, ty: Ty, var: u8, l: &mut [u8]) {
+        let (mut at, mut t) = (0, ty);
+        while let Some(holds) = self.coerces_by_first(t) {
+            let o = self.g.opened(t);
+            (at, t) = (at + o.n as usize, o.parts[0]);
+            if !holds {
+                if let Some(x) = self.object_at(t).and_then(|i| l.get_mut(at + i)) {
+                    *x = var;
+                }
+                break;
+            }
+        }
+        if mods(t) != 0 {
+            let to = self.g.deref(t).1;
+            if let Some(x) = self.object_at(to).and_then(|i| l.get_mut(at + self.g.opened(t).n as usize + i)) {
+                *x = var;
             }
         }
     }
@@ -3567,7 +3576,7 @@ impl Maker<'_, '_> {
         }
     }
     /// The parameters of types in `t`.
-    fn all_params(&self, t: Ty, f: &mut impl FnMut(u32)) {
+    pub(super) fn all_params(&self, t: Ty, f: &mut impl FnMut(u32)) {
         if mods(t) == 0 {
             if let Tk::Param(i) = self.g.tys[t as usize] {
                 return f(i);

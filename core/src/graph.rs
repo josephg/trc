@@ -259,6 +259,8 @@ pub struct Maker<'a, 'g> {
     pub notes: bool,
     /// While a closure is looked at: `Maker::kept_by`.
     pub inner: Option<(u32, Vec<u32>)>,
+    /// `relate`: only what is a subtype goes where a type is asked for, nothing that is coerced to it.
+    pub exact: bool,
 }
 
 impl<'a, 'g> Maker<'a, 'g> {
@@ -283,6 +285,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             shadowed: false,
             notes: false,
             inner: None,
+            exact: false,
         };
         m.types();
         if !m.fx.tl.holds.is_empty() {

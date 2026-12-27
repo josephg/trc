@@ -105,6 +105,8 @@ pub mod intrin;
 pub mod lifetimes;
 #[path = "loans.rs"]
 pub mod loans;
+#[path = "matching.rs"]
+pub mod matching;
 #[path = "migrate.rs"]
 mod migrate;
 #[path = "nearby.rs"]
@@ -5823,6 +5825,7 @@ impl<'g> Fx<'g> {
             .label(g.mismatch_label(want, k.ty))
             .raise();
         }
+        self.check_const_fits(c as u32, di(g.names.get(TROWN | im.tr, k.name).val) as u32);
     }
     /// What proves `args: tr`? Binds no inference variable; an impl's arguments are left in `ltl`.
     fn select(&mut self, tr: u32, args: Ty, depth: u32) -> Pick {
@@ -24288,6 +24291,10 @@ impl<'g> Fx<'g> {
                 self.check_impl_fn(fun);
             }
             self.assume_fn(fun);
+            if fun.home.is_impl() && self.tl_on {
+                let tf = g.names.get(TROWN | g.timpls[fun.home.expect_impl() as usize].tr, fun.name).val;
+                self.check_fits(f as u32, di(tf) as u32);
+            }
         }
         let mut ptys = g.tylist.slice(fun.params as usize, fun.nparams as usize);
         let mut nptys: Vec<Ty>;
