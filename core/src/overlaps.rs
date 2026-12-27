@@ -391,11 +391,33 @@ pub fn cands(g: &'static G, fx: &mut Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, 
     }
     bad.sort_unstable();
     // Two expansions of a `macro m() {}` do not mean the same by a name.
-    let is_other = |at: u32, other: u32| g.feat(mac::DECL) && g.ctx(at) != g.ctx(other);
+    let is_other = |at: u32, other: u32| {
+        let is_modern = |q: u32| g.ctx(q) != 0 && of_modern_macro(g, q);
+        g.feat(mac::DECL) && g.ctx(at) != g.ctx(other) && (is_modern(at) || is_modern(other))
+    };
     for (_, name, at, other) in bad.into_iter().filter(|x| !is_other(x.2, x.3)) {
         g.fault(duplicate(g, name, at, other));
     }
     twins
+}
+
+/// Was token `q` written by a `macro m() {}`, and not by a `macro_rules!`?
+#[cold]
+fn of_modern_macro(g: &G, q: u32) -> bool {
+    let Ok(mut at) = guard(|| g.text_of(q)) else {
+        return false;
+    };
+    while at > 1 && !matches!(g.tok(at) & 63, lex::k::EOF | lex::k::GAP) {
+        at -= 1;
+        if matches!(g.tok(at) & 63, lex::k::RP | lex::k::RB | lex::k::RC) {
+            at = crate::attr::open_of(g, at);
+        } else if g.tok(at) == lex::kw(lex::s::MACRO) {
+            return true;
+        } else if g.tok(at) & 63 == lex::k::MACID && g.tok(at) >> 6 == lex::s::MACRO_RULES {
+            return false;
+        }
+    }
+    false
 }
 
 /// Two items of a type are called `name`, at `at` and at `other`.

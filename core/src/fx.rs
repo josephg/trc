@@ -15,6 +15,8 @@ mod asmx;
 pub use asmx::Entries;
 #[path = "alike.rs"]
 pub mod alike;
+#[path = "annotations.rs"]
+pub mod annotations;
 #[path = "assign.rs"]
 mod assign;
 #[path = "casts.rs"]
@@ -872,6 +874,9 @@ pub struct Fx<'g> {
     pub results: Vec<(u32, Ty)>,
     /// And the types of what is left out, by the token that stands there.
     pub given_types: Vec<(u32, Ty)>,
+    /// And the variables with their types, and where the type parameters come from that may stay open.
+    let_types: Vec<(u32, Ty)>,
+    origins: Vec<annotations::Origin>,
     /// Is the body read again for what `unsafe` code does with a type that nothing tells? See fallen.rs.
     watching: bool,
     // behind a field of a union; calls of `deref` on such ones, or fields of them, that nobody wrote
@@ -1161,6 +1166,8 @@ impl<'g> Fx<'g> {
             telling: false,
             results: vec![],
             given_types: vec![],
+            let_types: vec![],
+            origins: vec![],
             watching: false,
             within: None,
             leaning: std::collections::HashMap::new(),
@@ -6559,7 +6566,14 @@ impl<'g> Fx<'g> {
         let mut own = own.into_iter();
         let mut errors = unmet.into_iter().filter(|_| own.next() == Some(true)).map(|x| x.1);
         let first = errors.next().unwrap();
-        self.others.extend(errors);
+        // Of closures and fns one of the bounds says all; and of what a type is the first does.
+        let is_plain = |e: &CompileError| {
+            let of_fn = e.msg.contains("closure") || e.msg.contains("signature") || e.msg.contains("Fn");
+            e.has_code("E0277") && !of_fn
+        };
+        if is_plain(&first) {
+            self.others.extend(errors.filter(is_plain));
+        }
         first.raise()
     }
     /// The same for inherent constant `c`, whose name is before the cursor.
@@ -13914,6 +13928,7 @@ impl<'g> Fx<'g> {
         };
         if self.telling {
             self.results.push((self.p + (self.t() >> 6), ret));
+            self.note_origins(f, gv);
         }
         let ns = std::mem::replace(&mut self.nostruct, false);
         self.counted = (self.p, fun.nparams - skip | (fun.vari as u32) << 31);
@@ -17449,6 +17464,9 @@ impl<'g> Fx<'g> {
         } else {
             let s = self.fresh(a.np);
             let t = self.newlt(Lt::App(ai, s, a.np));
+            if self.telling {
+                self.note_origins_of_type(ai, s, a.np);
+            }
             if a.nb != 0 {
                 self.wf_app(ai, t, self.p - 1);
             }
@@ -20755,6 +20773,9 @@ impl<'g> Fx<'g> {
         }
         if let Some(l) = &mut self.lnt {
             l.var(self.vars.len(), sym);
+        }
+        if self.telling {
+            self.let_types.push((self.bound_at, ty));
         }
         self.vars.push(E::new(ty, v));
         self.undo.push((sym, self.scope[sym as usize]));

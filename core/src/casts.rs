@@ -115,7 +115,8 @@ impl Fx<'_> {
         let is_reference = |ty: Ty| matches!(self.der(ty).0, REF | MUTREF);
         let is_pointer = |ty: Ty| self.der(ty).0 > MUTREF;
         let is_fn = matches!(self.lk_any(from), Lt::FnPtr(..) | Lt::FnDef(..));
-        let is_plain = is_number || from == t::BOOL || from == t::CHAR || is_pointer(from) || self.is_cenum(from);
+        let is_cenum = |ty: Ty| mods(ty) == 0 && self.is_cenum(ty);
+        let is_plain = is_number || from == t::BOOL || from == t::CHAR || is_pointer(from) || is_cenum(from);
         let invalid = || CompileError::new(start, format!("casting `{a}` as `{b}` is invalid")).with_code(606);
 
         // A number whose type is still open is none of the types that `G` knows.
@@ -143,7 +144,7 @@ impl Fx<'_> {
                 invalid().remark(help("remove the unneeded borrow", vec![borrow]))
             } else if is_of_number {
                 way(invalid(), "dereference the expression", &|p| vec![before(p, "*")])
-            } else if is_int(to) && self.is_cenum(inner) && !is_borrow {
+            } else if is_int(to) && is_cenum(inner) && !is_borrow {
                 maybe(invalid(), "try dereferencing before the cast", &|p| vec![before(p, "*")])
             } else if to == t::BOOL && (inner == t::STR || matches!(self.lk_any(inner), Lt::Slice(..))) {
                 let text =
@@ -152,7 +153,7 @@ impl Fx<'_> {
                     let call = Edit { from: p.word, to: p.end, is_behind: true, with: ".is_empty()".into() };
                     vec![before(p, "!"), call]
                 })
-            } else if is_int(to) && !self.is_cenum(inner) {
+            } else if is_int(to) && !is_cenum(inner) {
                 invalid().help("cast through a raw pointer first")
             } else {
                 invalid()
@@ -190,7 +191,7 @@ impl Fx<'_> {
                 e
             };
         }
-        if is_float(to) && (from == t::BOOL || from == t::CHAR || self.is_cenum(from)) {
+        if is_float(to) && (from == t::BOOL || from == t::CHAR || is_cenum(from)) {
             return invalid().help("cast through an integer first");
         }
         let is_target = is_int(to) || is_float(to) || is_pointer(to) || matches!(self.lk_any(to), Lt::FnPtr(..));

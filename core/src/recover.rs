@@ -103,11 +103,20 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
         if e.tok == 0 {
             e.tok = fx.lost(f);
         }
+        let annotated = if e.msg == "type annotations needed" {
+            guard(|| fx.annotate(e.clone())).ok()
+        } else {
+            None
+        };
         g.blame(&mut e);
         if left.parts.is_empty() {
             if (e.tok, e.code()) != (first.tok, first.code()) && e.msg != first.msg {
                 break;
             }
+        }
+        if let Some(better) = annotated {
+            e = better;
+            g.blame(&mut e);
         }
         // What stands for a part begins elsewhere than that.
         let again = left.typed.iter().position(|x| (x.0.from..x.0.to).contains(&e.tok));

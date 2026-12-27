@@ -211,7 +211,7 @@ impl G {
 /// What a type is, as in "no method named `f` found for struct `S`".
 #[cold]
 pub fn kind_of(g: &G, ty: Ty) -> &'static str {
-    if ty & LOCAL != 0 {
+    if ty & LOCAL != 0 && !is_ptr(ty) {
         return "type";
     }
     if is_ptr(ty) {

@@ -443,7 +443,7 @@ impl Fx<'_> {
     }
     /// Where the variable that is at `q`, not a field or a path, is declared by a `let` or as the parameter of a
     /// closure.
-    fn declared(&self, q: u32) -> Option<u32> {
+    pub(super) fn declared(&self, q: u32) -> Option<u32> {
         let name = self.g.tok(q);
         if name & 63 != k::IDENT || matches!(self.g.tok(q - 1) & 63, k::DOT | k::PATH) {
             return None;
