@@ -338,7 +338,7 @@ impl Fx<'_> {
                     self.fails(|_| "constant evaluation overflows or panics".into());
                     return self.wlit(ty, 0);
                 }
-                _ => {}
+                _ => self.doubt128(o, (x, y), sg),
             }
         }
         let small = self.b.cval(a.1) == Some(0) && self.b.cval(b.1) == Some(0);
@@ -572,6 +572,9 @@ impl Fx<'_> {
             return self.wjoin(ty, a, b);
         }
         if !self.nochk() {
+            if let Some(far) = self.b.cval(n) {
+                self.doubt128(o, (0, far as u128), ty == t::I128);
+            }
             let top = self.imm(128);
             let c = self.bin(op::GE, W, n, top);
             self.never_if(c, if o == op::SHL { pn::SHL } else { pn::SHR });

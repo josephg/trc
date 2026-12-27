@@ -45,7 +45,8 @@ impl Fx<'_> {
     fn left_over(&self) -> Option<&'static str> {
         left_over!(self;
             rest {
-                ub: self.g.ub, st: 0, opat: 0, tail: 0, branch: (0, 0), own_adt: NONE, cut: (0, NOREF),
+                ub: self.g.ub, head_rlx: 0, asker: None, st: 0, opat: 0, tail: 0, branch: (0, 0), own_adt: NONE,
+                    cut: (0, NOREF),
                 marking: false, bound_at: 0, block_start: 0, last_call: 0, last_side: 0, dead: false, div: false,
                 nostruct: false, need_safe: false, mwant: NONE, counted: (0, 0), hinted: 0, guess: false,
                 alt_lo: usize::MAX, choosing: false, chosen: 0, ln: 0, cmode: false, kclo: false, kctx: false,
@@ -61,7 +62,7 @@ impl Fx<'_> {
                 lend_ok: false, mutp: 0, lent_star: 0, half_or: 0, halfo: false, plain: false,
             }
             empty {
-                cheads kept ltl vars undo loopstack cx args hints opens asms again choice ends lents named reps anys
+                cheads kept ltl vars undo loopstack cx args hints opens asms again choice ends lents named temps reps anys
                 numeq raws good lent negs ptr_casts narrow dyns lits late pn chk unal pclos iconsts early roots cpin
                 marks later trans unsized_values simds divs psc apb targs binops casts env cparq goals proofs hid hidt
                 unlike defs aldyn held seenp unasked saids binds tried noted pending tq wrong_move moving
@@ -75,7 +76,7 @@ impl Fx<'_> {
                 p huge module self_ty b base_of telling watching ret lt ltps tl_on nominal_ty exact slo tl safe strict lnt sures odds stars
                 refcasts nulls nolazy deferred jl wides wat wnext fast dr bdr unw pk d cinit argin cargs rdst castv
                 rems movev fatv wide cread unsz trial thunk openp relaxes mrlx opent own owna wh spec missed projs
-                projp bare known al chain implied sized rlx rlx_read own_rlx szd lf forever risk loose ufld within
+                projp bare known al chain implied sized rlx rlx_read rlx_impl own_rlx szd lf forever risk loose ufld within
                 coro aout pt given_item unheld last_text whalf asked assigned_value
                 // Of the declaration that a lenient go checks, which may begin anew for each part.
                 parts

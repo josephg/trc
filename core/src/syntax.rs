@@ -137,6 +137,14 @@ impl G {
         known(self, || cut(self).one_item(q, around));
     }
 }
+/// The list of parameters at `<` does not end: fails where it should, if that is in the head of an item.
+#[cold]
+pub fn unclosed_params(g: &G, open: u32) {
+    let items = [s::FN, s::STRUCT, s::ENUM, s::TRAIT, s::TYPE, s::UNION];
+    if open > 2 && (g.tok(open - 1) == kw(s::IMPL) || items.iter().any(|word| g.tok(open - 2) >> 6 == *word)) {
+        cut(g).params(open);
+    }
+}
 fn cut(g: &G) -> Skim<'_, true> {
     Skim {
         g,
@@ -211,7 +219,11 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         }
     }
     pub fn wrong(&self, q: u32, what: &str) -> ! {
-        fail(q, format!("expected {what}, found {}", self.found(q)))
+        match self.found(q) {
+            // The texts are not together yet. What is found is added when the error is told.
+            found if found == "``" => fail(q, format!("expected {what}")),
+            found => fail(q, format!("expected {what}, found {found}")),
+        }
     }
     fn close(&self, q: u32) -> u32 {
         q + (self.g.tok(q) >> 6)
@@ -939,7 +951,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let mut q = self.lt(q);
         while !matches!(self.t(q), k::GT | k::SHR | k::GE | k::SHREQ) {
             q = self.attrs(q);
-            let t = self.t(q);
+            let (t, start) = (self.t(q), q);
             if t & 63 == k::LIFE {
                 self.life(q);
                 q += 1;
@@ -973,10 +985,55 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             if self.t(q) == k::COMMA {
                 q += 1;
             } else if !matches!(self.t(q), k::GT | k::SHR | k::GE | k::SHREQ) {
-                self.wrong(q, "one of `,`, `:`, `=`, or `>`");
+                self.after_param(start, q);
             }
         }
         self.gt(q)
+    }
+    /// The parameter at `start` ends before `q`, where there is neither `,` nor `>`.
+    #[cold]
+    fn after_param(&self, start: u32, q: u32) -> ! {
+        let kind = self.t(start) & 63;
+        let is_const = self.t(start) == kw(s::CONST);
+        let has_default = (start..q).any(|at| self.t(at) == k::EQ);
+        let has_bounds = !is_const && !has_default && self.t(start + 1) == k::COLON;
+        let is_bare = q == start + 1;
+        let last = self.t(q - 1);
+        if is_bare && kind == k::IDENT && self.t(start - 1) == k::LT && self.t(start - 2) == kw(s::IMPL) {
+            // `impl <X as Trait>::Type`
+            self.wrong(q, "one of `!`, `(`, `+`, `::`, `<`, `>`, or `as`");
+        }
+        if has_bounds && kind != k::LIFE && matches!(last, k::COLON | k::PLUS) {
+            let bound = "`?`, `[`, `async`, `const`, `for`, `use`, `~`, lifetime, or path";
+            self.wrong(q, &format!("one of `!`, `(`, `,`, `=`, `>`, {bound}"));
+        }
+        let is_path = !is_bare && kind != k::LIFE && !(is_const && has_default);
+        let (ends_in_name, ends_in_args) = (is_path && last & 63 == k::IDENT, is_path && last == k::GT);
+        // `Fn(A)`, and what it gives.
+        let ends_in_inputs = has_bounds && kind != k::LIFE && last == k::RP;
+        let is_result = has_bounds && ends_in_name && self.t(q - 2) == k::ARROW;
+        let is_pointer = ends_in_name && matches!(self.t(q - 2) & 63, k::AND | k::LIFE);
+        let follow = [
+            ("!", (!has_bounds || is_result) && (ends_in_name || ends_in_args)),
+            ("(", ends_in_name),
+            ("+", !is_bare && !is_pointer && (has_bounds || ends_in_name || ends_in_args)),
+            (",", true),
+            ("->", ends_in_inputs),
+            ("::", ends_in_name || ends_in_args || ends_in_inputs),
+            (":", is_bare),
+            ("<", ends_in_name),
+            ("=", kind != k::LIFE && !has_default),
+            (">", true),
+        ];
+        // At least `,` and `>`.
+        let may: Vec<String> = follow
+            .iter()
+            .filter(|(_, may)| *may)
+            .map(|(text, _)| format!("`{text}`"))
+            .collect();
+        let (last, others) = may.split_last().unwrap();
+        let comma = if others.len() > 1 { "," } else { "" };
+        self.wrong(q, &format!("one of {}{comma} or {last}", others.join(", ")));
     }
     fn const_arg(&mut self, q: u32) -> u32 {
         let t = self.t(q);

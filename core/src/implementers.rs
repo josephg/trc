@@ -71,7 +71,7 @@ pub fn remark(g: &G, unmet: &Unmet) -> Option<Remark> {
         // What is meant is the type behind the reference.
         return None;
     }
-    let of_wanted = format!("{}{}", g.name(of.name), listed(&unmet.args));
+    let of_wanted = format!("{}{}", g.name(of.name), crate::wording::listed(&unmet.args));
     if all.iter().any(|x| x.of == of_wanted) {
         all.retain(|x| x.of == of_wanted);
     }
@@ -79,14 +79,6 @@ pub fn remark(g: &G, unmet: &Unmet) -> Option<Remark> {
         0 => None,
         1 => Some(of_one(&all[0])),
         _ => Some(of_several(g, unmet.tr, &all)),
-    }
-}
-
-fn listed(args: &[String]) -> String {
-    if args.is_empty() {
-        String::new()
-    } else {
-        format!("<{}>", args.join(", "))
     }
 }
 
@@ -149,7 +141,7 @@ fn whole_trait(g: &G, tr: u32) -> String {
             names.push(g.tok_text(g.tok(q)));
         }
     }
-    format!("{}{}", g.name(of.name), listed(&names))
+    format!("{}{}", g.name(of.name), crate::wording::listed(&names))
 }
 
 fn implementer(g: &G, im: &TImpl, wanted: &Kind) -> Option<Implementer> {
@@ -184,7 +176,7 @@ fn implementer(g: &G, im: &TImpl, wanted: &Kind) -> Option<Implementer> {
         Some((_, count)) => count.parse().unwrap_or(u64::MAX),
         None => 0,
     };
-    let of = format!("{}{}", g.name(g.traits[im.tr as usize].name), listed(&others));
+    let of = format!("{}{}", g.name(g.traits[im.tr as usize].name), crate::wording::listed(&others));
     Some(Implementer { likeness, length, me: name, of, head })
 }
 

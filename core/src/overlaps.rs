@@ -201,11 +201,7 @@ pub fn conflict_text(g: &G, a: &TImpl, b: &TImpl) -> String {
         .iter()
         .map(|ty| crate::wording::without_params(&g.tyname(*ty)))
         .collect();
-    let args = if args.is_empty() {
-        String::new()
-    } else {
-        format!("<{}>", args.join(", "))
-    };
+    let args = crate::wording::listed(&args);
     let of = if open(types[0]) {
         String::new()
     } else {
