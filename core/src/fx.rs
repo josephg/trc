@@ -3012,7 +3012,9 @@ impl<'g> Fx<'g> {
             // The type that stands for a constant is in the way of no `derive`.
             if t == kw(s::CONST) {
                 let n = self.t() >> 6;
-                let me = self.psc.iter().rev().find(|x| x.0 == n).unwrap().1;
+                let Some(me) = self.psc.iter().rev().find(|x| x.0 == n).map(|x| x.1) else {
+                    self.err("expected identifier")
+                };
                 out.extend([Bound { tr: COPY, args: me }, Bound { tr: CLONE, args: me }]);
                 self.p += 2;
                 let of = self.ty();
