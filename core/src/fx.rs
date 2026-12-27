@@ -23582,7 +23582,7 @@ impl<'g> Fx<'g> {
                 let cur = self.tpath(t);
                 if self.t() == k::BANG && self.g.tok(self.p - 1).kind() == k::MACID {
                     self.p = start;
-                    let r = self.mac_ty(); // what it stands for was read as a type of its own
+                    let r = self.mac_ty_said(); // what it stands for was read as a type of its own
 
                     self.nominal_ty = true;
                     return r;
@@ -23685,7 +23685,7 @@ impl<'g> Fx<'g> {
                 self.p += odd::wrongs(t);
                 self.g.wrong_type()
             }
-            _ => self.mac_ty(),
+            _ => self.mac_ty_said(),
         }
     }
 

@@ -246,6 +246,14 @@ impl Fx<'_> {
         self.trees.end(begun);
         r
     }
+    /// What a macro writes, or `$t`, is a type of its own in this one.
+    pub(super) fn mac_ty_said(&mut self) -> Ty {
+        let r = self.mac_ty();
+        if self.trees.on {
+            self.trees.same();
+        }
+        r
+    }
     /// The same with a tree of its own.
     fn a_tree(&mut self, f: impl FnOnce(&mut Self) -> Ty) -> Tree {
         let around = std::mem::take(&mut self.trees.nodes);

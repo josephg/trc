@@ -770,7 +770,8 @@ impl Fx<'_> {
         let g = self.g;
         // The impl around it may say itself what it is.
         let t = match self.item_of_impl(it, args) {
-            Some(is) => is,
+            // One with lifetimes of its own stays what it is in the type, too.
+            Some(is) if g.own_life_count(it) == 0 => is,
             _ if t & LOCAL == 0 && g.hasj(t) => self.nz(t),
             _ => t,
         };
@@ -824,7 +825,7 @@ impl Fx<'_> {
             }
             pats.push(out.l.split_off(from));
         }
-        if let Some((header, lifes)) = w.this.clone().filter(|_| more.is_empty()) {
+        if let Some((header, lifes)) = w.this.clone().filter(|_| more.is_empty() && lent.is_empty()) {
             if let Some(item) = self.item_of_own(&header, w.im, it, &of) {
                 let mut scope = Scope::of(lifes);
                 let own = header.items[item].names.iter().zip(&lent);
