@@ -152,7 +152,7 @@ pub fn variable(g: &G, at: u32, name: &str) -> Option<u32> {
             }
             t if matches!(t & 63, k::RP | k::RB | k::RC) => q = attr::open_of(g, q),
             // The pattern of an arm, or the parameters of a closure: they are not looked through.
-            t if matches!(t & 63, k::FATARROW | k::OR | k::OROR | k::EOF | k::GAP) => return None,
+            t if matches!(t & 63, k::FATARROW | k::OR | k::OROR | k::EOF) => return None,
             _ => {}
         }
     }
@@ -169,7 +169,7 @@ fn in_pattern(g: &G, from: u32, name: &str) -> Option<u32> {
             k::LP | k::LB | k::LC => depth += 1,
             k::RP | k::RB | k::RC if depth == 0 => return None,
             k::RP | k::RB | k::RC => depth -= 1,
-            k::EQ | k::SEMI | k::EOF | k::GAP => return None,
+            k::EQ | k::SEMI | k::EOF => return None,
             k::COLON if depth == 0 => in_type = true,
             k::COMMA if depth == 0 => in_type = false,
             k::IDENT | k::KW if !in_type && g.tok_text(word) == name => {
@@ -196,7 +196,7 @@ fn lifetimes(g: &G, tok: u32, name: &str) -> Vec<Remark> {
                 continue;
             }
             // A bound or a pointer to a fn could have it for itself.
-            k::EOF | k::GAP => return found,
+            k::EOF => return found,
             _ => {}
         }
         let is_bound = word == kw(s::DYN) || word == kw(s::WHERE) || word == kw(s::IMPL) && !begins_item(g, q);
@@ -237,7 +237,7 @@ fn lifetimes(g: &G, tok: u32, name: &str) -> Vec<Remark> {
 
 /// Does the `impl` at `q` begin an item?
 fn begins_item(g: &G, q: u32) -> bool {
-    matches!(g.tok(q - 1) & 63, k::RC | k::LC | k::SEMI | k::RB | k::EOF | k::GAP) || g.tok(q - 1) == kw(s::UNSAFE)
+    matches!(g.tok(q - 1) & 63, k::RC | k::LC | k::SEMI | k::RB | k::EOF) || g.tok(q - 1) == kw(s::UNSAFE)
 }
 
 /// Traits that can be derived.
@@ -382,7 +382,7 @@ fn declaring(g: &G, tok: u32, name: &str) -> Option<(u32, u32)> {
                 q = attr::open_of(g, q);
                 continue;
             }
-            k::EOF | k::GAP => return None,
+            k::EOF => return None,
             _ => {}
         }
         let is_item = [s::FN, s::STRUCT, s::ENUM, s::TRAIT, s::TYPE]
@@ -434,7 +434,7 @@ fn all_bounds(g: &G, item: u32, param: u32) -> Option<u32> {
 /// Where the `{` or `;` of the item is.
 fn end_of_head(g: &G, item: u32) -> u32 {
     let mut q = item + 1;
-    while !matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EOF | k::GAP) {
+    while !matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EOF) {
         q = if g.tok(q) == k::LT {
             g.skip_angles(q)
         } else {

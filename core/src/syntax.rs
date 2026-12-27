@@ -49,31 +49,23 @@ pub fn first(g: &G) -> Option<CompileError> {
         .collect();
     cuts.retain(|c| c.file.rank.load(Relaxed) != RUNTIME && !c.file.path.starts_with('<'));
     cuts.sort_by_key(|c| (c.file.rank.load(Relaxed), c.base));
-    // A long file is in pieces with room between them: a `GAP` at the end of each leads to the next.
-    let goes_on = |c: u32, next: u32| {
-        let t = g.tok(c);
-        t & 63 == k::GAP && c + (t >> 6) == next
-    };
-    cuts.chunk_by(|a, b| std::ptr::eq(a.file, b.file) && goes_on(a.base + a.n, b.base))
-        .find_map(|pieces| {
-            let (start, last) = (pieces[0].base, pieces[pieces.len() - 1]);
-            let end = (last.base..last.base + last.n)
-                .find(|q| g.tok(*q) & 63 == k::EOF)
-                .unwrap_or(last.base + last.n);
-            let mut x = Skim::<true> {
-                g,
-                half: false,
-                eq: false,
-                halfo: false,
-                cmp: false,
-                groups: 0,
-                lets: false,
-                cut: false,
-            };
-            guard(|| x.items(start, end, Around::Module))
-                .err()
-                .filter(|e| e.tok != 0 && !e.msg.starts_with("internal"))
-        })
+    cuts.into_iter().find_map(|c| {
+        let (start, end) = (c.base, c.base + c.n);
+        let end = (start..end).find(|q| g.tok(*q) & 63 == k::EOF).unwrap_or(end);
+        let mut x = Skim::<true> {
+            g,
+            half: false,
+            eq: false,
+            halfo: false,
+            cmp: false,
+            groups: 0,
+            lets: false,
+            cut: false,
+        };
+        guard(|| x.items(start, end, Around::Module))
+            .err()
+            .filter(|e| e.tok != 0 && !e.msg.starts_with("internal"))
+    })
 }
 
 impl G {
@@ -81,7 +73,7 @@ impl G {
     #[cold]
     pub fn cut_stmt(&self, q: u32, end: u32) -> u32 {
         if self.reads_cut(q) && self.tok(q) != k::SEMI && !self.features() {
-            known(self, || cut(self).statement(q, end));
+            known(|| cut(self).statement(q, end));
         }
         self.skip_stmt(q, end)
     }
@@ -96,7 +88,7 @@ impl G {
         if whole(guard(|| cut(self).ty(q + 1, true))) || whole(guard(|| cut(self).pat(q + 1, true))) {
             return;
         }
-        known(self, || cut(self).inside(q, In::Block));
+        known(|| cut(self).inside(q, In::Block));
     }
     /// The fragment of `kind` at `q`, which a macro takes and does not use.
     #[cold]
@@ -104,7 +96,7 @@ impl G {
         if self.features() {
             return;
         }
-        known(self, || {
+        known(|| {
             let mut x = cut(self);
             let q = x.attrs(q);
             match kind {
@@ -137,7 +129,7 @@ impl G {
         l
     }
     pub fn check_cut(&self, (q, around): (u32, Around)) {
-        known(self, || cut(self).one_item(q, around));
+        known(|| cut(self).one_item(q, around));
     }
 }
 /// The list of parameters at `<` does not end: fails where it should, if that is in the head of an item.
@@ -160,12 +152,10 @@ fn cut(g: &G) -> Skim<'_, true> {
         cut: true,
     }
 }
-/// Without the errors that say that something is not known here, or that a long file goes on in another piece in the
-/// middle of an item.
-fn known<T>(g: &G, f: impl FnOnce() -> T) {
-    let gap = |e: &CompileError| (e.tok..e.tok + 3).any(|q| g.tok(q) & 63 == k::GAP);
+/// Without the errors that say that something is not known here.
+fn known<T>(f: impl FnOnce() -> T) {
     if let Err(e) = guard(f) {
-        if e.tok != 0 && !gap(&e) && !e.msg.starts_with("internal") {
+        if e.tok != 0 && !e.msg.starts_with("internal") {
             std::panic::resume_unwind(Box::new(e));
         }
     }
@@ -847,11 +837,6 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let open = q - 1;
         q = self.inner_attrs(q);
         while q < end {
-            // The file goes on in another piece. Only the items of modules may be in several.
-            if self.t(q) & 63 == k::GAP {
-                q = self.group(q) - 1;
-                continue;
-            }
             self.diff_marker(q);
             // An error of its own, that is told later.
             if self.t(q) == k::SEMI {

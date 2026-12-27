@@ -707,7 +707,7 @@ impl G {
                     if depth == 0 {
                         break;
                     }
-                    if matches!(t & 63, k::EOF | k::GAP) {
+                    if matches!(t & 63, k::EOF) {
                         return p - 1;
                     }
                     q -= 1;

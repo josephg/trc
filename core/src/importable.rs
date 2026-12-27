@@ -126,7 +126,7 @@ pub fn kind(g: &G, def: Def) -> &'static str {
 pub fn module_around(g: &G, tok: u32, block: bool) -> u32 {
     let mut open = crate::around::opener(g, tok);
     let mut found = None;
-    while found.is_none() && !matches!(g.tok(open) & 63, k::EOF | k::GAP) {
+    while found.is_none() && !matches!(g.tok(open) & 63, k::EOF) {
         if block && g.tok(open) & 63 == k::LC {
             let is_it = |m: &usize| g.modules[*m].block && g.modules[*m].tok == open;
             found = (*g.root as usize..g.modules.len()).find(is_it).map(|m| m as u32);
@@ -147,7 +147,7 @@ pub fn module_around(g: &G, tok: u32, block: bool) -> u32 {
 /// Before which token a `use` is written: the first one that is there, or the first item.
 fn place_of_use(g: &G, module: u32, tok: u32) -> u32 {
     let mut open = crate::around::opener(g, tok);
-    while !matches!(g.tok(open) & 63, k::EOF | k::GAP) {
+    while !matches!(g.tok(open) & 63, k::EOF) {
         if g.tok(open) & 63 == k::LC && g.tok(open - 2) == kw(s::MOD) && g.modules[module as usize].tok == open - 1 {
             break;
         }
@@ -158,7 +158,7 @@ fn place_of_use(g: &G, module: u32, tok: u32) -> u32 {
         first = g.behind_tree(first + 2);
     }
     let mut item = first;
-    while !matches!(g.tok(item) & 63, k::EOF | k::GAP | k::RC) {
+    while !matches!(g.tok(item) & 63, k::EOF | k::RC) {
         if g.tok(keyword(g, item)) == kw(s::USE) {
             return item;
         }

@@ -69,7 +69,7 @@ fn evaluated(g: &G, q: u32) -> u32 {
         return operation_start(g, q);
     }
     let mut p = q;
-    while !matches!(g.tok(p) & 63, k::EQ | k::SEMI | k::EOF | k::GAP) {
+    while !matches!(g.tok(p) & 63, k::EQ | k::SEMI | k::EOF) {
         p += if crate::mac::opens(g.tok(p)) { g.tok(p) >> 6 } else { 0 } + 1;
     }
     if g.tok(p) == k::EQ {
@@ -144,7 +144,7 @@ pub fn matched_value(g: &G, q: u32) -> Option<u32> {
     loop {
         let before = g.tok(start - 1);
         match before & 63 {
-            k::SEMI | k::EOF | k::GAP => return None,
+            k::SEMI | k::EOF => return None,
             k::RP | k::RB | k::RC | k::NTC => start = open_of(g, start - 1),
             k::KW if before == kw(s::LET) => return (end == k::EQ).then_some(p + 1),
             k::KW if before == kw(s::FOR) => return (end == kw(s::IN)).then_some(p + 1),
@@ -166,7 +166,7 @@ pub fn matched_value(g: &G, q: u32) -> Option<u32> {
 fn impl_start(g: &G, q: u32) -> u32 {
     let mut p = q;
     while g.tok(p) != kw(s::IMPL) {
-        if matches!(g.tok(p) & 63, k::SEMI | k::LC | k::RC | k::EOF | k::GAP) || p == 0 {
+        if matches!(g.tok(p) & 63, k::SEMI | k::LC | k::RC | k::EOF) || p == 0 {
             return q;
         }
         p -= 1;
@@ -186,7 +186,7 @@ pub fn in_body(g: &G, q: u32) -> bool {
                     return true;
                 }
             }
-            k::EOF | k::GAP => return false,
+            k::EOF => return false,
             _ => {}
         }
         if p < 2 {
@@ -201,7 +201,7 @@ pub fn head_words(g: &G, open: u32) -> Vec<u32> {
     (1..open)
         .rev()
         .map(|q| g.tok(q))
-        .take_while(|word| !matches!(word & 63, k::SEMI | k::LC | k::RC | k::EOF | k::GAP))
+        .take_while(|word| !matches!(word & 63, k::SEMI | k::LC | k::RC | k::EOF))
         .collect()
 }
 
@@ -266,7 +266,7 @@ pub fn open_angle(g: &G, q: u32) -> u32 {
             k::LT => depth -= 1,
             k::SHL => depth -= 2,
             k::RP | k::RB | k::RC => p = open_of(g, p),
-            k::SEMI | k::EOF | k::GAP => return q,
+            k::SEMI | k::EOF => return q,
             _ => {}
         }
         if depth <= 0 {
@@ -335,7 +335,7 @@ pub fn bracket_around(g: &G, mut q: u32) -> Option<u32> {
             k::LB => return Some(q),
             k::RB => return Some(open_of(g, q)),
             k::RP | k::RC | k::NTC => q = open_of(g, q),
-            k::SEMI | k::LC | k::EOF | k::GAP => return None,
+            k::SEMI | k::LC | k::EOF => return None,
             _ => {}
         }
         q -= 1;
@@ -691,7 +691,7 @@ fn named_type(g: &G, open: u32) -> u32 {
 pub fn generics_of(g: &G, sig: u32) -> u32 {
     let mut p = sig;
     while p > 2 && g.tok(p - 2) != kw(s::FN) {
-        if matches!(g.tok(p) & 63, k::LC | k::RC | k::SEMI | k::EOF | k::GAP) {
+        if matches!(g.tok(p) & 63, k::LC | k::RC | k::SEMI | k::EOF) {
             return sig;
         }
         p -= 1;
@@ -792,7 +792,7 @@ pub fn is_free_else(g: &G, at: u32) -> bool {
     let mut p = at;
     while g.tok(p) & 63 != k::LC {
         match g.tok(p) & 63 {
-            k::EOF | k::GAP | k::LP | k::LB => return false,
+            k::EOF | k::LP | k::LB => return false,
             _ if p < 2 => return false,
             _ => p -= 1,
         }
@@ -840,7 +840,7 @@ fn is_untyped(g: &G, start: u32) -> bool {
 /// The token of a bound with trait `name` in the head of the fn with its parameters at `sig`, if possible for `param`.
 #[cold]
 pub fn own_bound(g: &G, sig: u32, name: u32, param: &str) -> Option<u32> {
-    let end = (sig..).find(|q| matches!(g.tok(*q) & 63, k::LC | k::SEMI | k::EOF | k::GAP))?;
+    let end = (sig..).find(|q| matches!(g.tok(*q) & 63, k::LC | k::SEMI | k::EOF))?;
     let start = generics_of(g, sig);
     let bounds: Vec<u32> = (start..end)
         .filter(|q| g.tok(*q) & 63 == k::IDENT && g.tok(*q) >> 6 == name)
@@ -887,7 +887,7 @@ pub fn item_around(g: &G, mut q: u32) -> Option<u32> {
                 let items = [s::IMPL, s::TRAIT, s::MOD, s::EXTERN, s::FN];
                 return items.into_iter().find(|item| words.contains(&kw(*item)));
             }
-            k::EOF | k::GAP => return None,
+            k::EOF => return None,
             _ => {}
         }
     }
@@ -901,7 +901,7 @@ pub fn untyped_let(g: &G, q: u32) -> Option<u32> {
     let mut assigned = false;
     loop {
         match g.tok(p) & 63 {
-            k::SEMI | k::LC | k::EOF | k::GAP => return None,
+            k::SEMI | k::LC | k::EOF => return None,
             k::RP | k::RB | k::RC | k::NTC => p = open_of(g, p),
             k::EQ => assigned = true,
             k::COLON if assigned => return None,

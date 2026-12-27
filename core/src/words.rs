@@ -120,10 +120,6 @@ fn crates(g: &G, files: &[(u32, u32)]) -> HashSet<u32> {
     let mut q = a;
     while q < b {
         let t = g.tok(q);
-        if t & 63 == k::GAP {
-            q += t >> 6;
-            continue;
-        }
         if t == kw(s::EXTERN) && g.tok(q + 1) == kw(s::CRATE) && g.tok(q + 3) & 63 == k::SEMI {
             l.insert(g.tok(q + 2) >> 6);
         }
@@ -154,10 +150,6 @@ impl Reader<'_> {
             let (t, n) = (g.tok(q), g.tok(q + 1));
             self.spell(q, around.last().copied());
             match t & 63 {
-                k::GAP => {
-                    q += t >> 6;
-                    continue;
-                }
                 k::HASH if n & 63 == k::LB || n == k::BANG && g.tok(q + 2) & 63 == k::LB => {
                     if n & 63 == k::LB {
                         if let Some(e) = cut_out(g, q, around.last().copied().unwrap_or(b)) {
@@ -522,7 +514,7 @@ impl Reader<'_> {
     fn has_symbol(&self, mut q: u32) -> bool {
         let g = self.g;
         while g.tok(q - 1) & 63 != k::RB {
-            if matches!(g.tok(q - 1) & 63, k::SEMI | k::RC | k::LC | k::GAP | k::EOF) {
+            if matches!(g.tok(q - 1) & 63, k::SEMI | k::RC | k::LC | k::EOF) {
                 return false;
             }
             q -= 1;

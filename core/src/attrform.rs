@@ -679,7 +679,7 @@ pub fn around(g: &G, p: u32) -> u32 {
 /// The end of the file with the token `p`.
 fn file_end(g: &G, mut p: u32) -> u32 {
     while g.tok(p) & 63 != k::EOF {
-        p += if matches!(g.tok(p) & 63, k::LC | k::LP | k::LB | k::GAP) {
+        p += if matches!(g.tok(p) & 63, k::LC | k::LP | k::LB) {
             g.tok(p) >> 6
         } else {
             1

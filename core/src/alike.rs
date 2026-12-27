@@ -200,7 +200,7 @@ impl Fx<'_> {
         let place = crate::importable::place_of(g, def, String::new());
         let container = place.as_ref().filter(|_| kind != "an associated function").map(|place| {
             let mut tok = crate::around::opener(g, place.tok);
-            while !matches!(g.tok(tok - 1) & 63, k::SEMI | k::LC | k::RC | k::RB | k::EOF | k::GAP) {
+            while !matches!(g.tok(tok - 1) & 63, k::SEMI | k::LC | k::RC | k::RB | k::EOF) {
                 tok -= 1;
             }
             Labelled { tok, extent: Extent::Line, label: String::new() }

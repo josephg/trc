@@ -422,7 +422,7 @@ pub fn without_params(text: &str) -> String {
 #[cold]
 pub fn token(g: &G, q: u32) -> String {
     let t = g.tok(q);
-    if matches!(t & 63, k::EOF | k::GAP) {
+    if matches!(t & 63, k::EOF) {
         return "`<eof>`".into();
     }
     if t & 63 == k::NTO {

@@ -380,7 +380,7 @@ fn block_with_a_value(g: &G, q: u32) -> Option<u32> {
             k::RP | k::RB | k::RC | k::NTC => open_of(g, p) - 1,
             k::LC if matches!(g.tok(p - 1), k::EQ | k::SEMI) => return Some(p),
             k::LC if g.tok(p - 1) & 63 == k::RP || g.tok(p - 1) == k::OR => return None,
-            k::EOF | k::GAP => return None,
+            k::EOF => return None,
             _ => p - 1,
         };
     }
@@ -394,7 +394,7 @@ fn no_field_beside_missing(g: &G, found: &mut Vec<CompileError>) {
         while g.tok(open) & 63 != k::LC {
             open = match g.tok(open) & 63 {
                 k::RP | k::RB | k::RC | k::NTC => open_of(g, open) - 1,
-                k::SEMI | k::EOF | k::GAP => return None,
+                k::SEMI | k::EOF => return None,
                 _ => open - 1,
             };
         }
@@ -428,7 +428,7 @@ fn call_of(g: &G, q: u32) -> Option<u32> {
     while g.tok(p) & 63 != k::LP {
         p = match g.tok(p) & 63 {
             k::RP | k::RB | k::RC | k::NTC => open_of(g, p) - 1,
-            k::LB | k::LC | k::SEMI | k::EOF | k::GAP => return None,
+            k::LB | k::LC | k::SEMI | k::EOF => return None,
             _ => p - 1,
         };
     }
@@ -468,7 +468,7 @@ pub fn is_method(g: &G, close: u32) -> bool {
 /// Where the group opens that `q` is directly in.
 fn group_around(g: &G, mut q: u32) -> u32 {
     let inner = q;
-    while q > 0 && !matches!(g.tok(q) & 63, k::EOF | k::GAP) {
+    while q > 0 && !matches!(g.tok(q) & 63, k::EOF) {
         q -= 1;
         if opens(g.tok(q)) && q + (g.tok(q) >> 6) >= inner {
             return q;
@@ -478,7 +478,7 @@ fn group_around(g: &G, mut q: u32) -> u32 {
 }
 fn block_end(g: &G, q: u32) -> u32 {
     let mut p = q;
-    while !matches!(g.tok(p) & 63, k::RC | k::EOF | k::GAP) {
+    while !matches!(g.tok(p) & 63, k::RC | k::EOF) {
         p += if opens(g.tok(p)) { g.tok(p) >> 6 } else { 0 } + 1;
     }
     p

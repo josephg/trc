@@ -40,7 +40,7 @@ fn sign_before(g: &G, at: u32) -> Option<u32> {
         q -= 1;
         match g.tok(q) & 63 {
             k::RP | k::RB | k::RC | k::NTC => q = crate::attr::open_of(g, q),
-            k::LP | k::LB | k::LC | k::SEMI | k::COMMA | k::EOF | k::GAP | k::FATARROW => return sign,
+            k::LP | k::LB | k::LC | k::SEMI | k::COMMA | k::EOF | k::FATARROW => return sign,
             _ if g.tok(q) == kw(s::LET) => return None,
             _ if assigns(g.tok(q)) => sign = Some(q),
             _ => {}
