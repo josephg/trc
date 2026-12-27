@@ -154,7 +154,7 @@ impl Maker<'_, '_> {
                         k.short.events.push(i);
                     }
                 }
-                K::Item | K::Dead => {
+                K::Item | K::Dead | K::Guard | K::GuardEnd => {
                     if read {
                         k.short.events.push(i);
                     }

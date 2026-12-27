@@ -417,7 +417,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
         || g.bounds
             .slice(g.base.bounds as usize, g.bounds.len() - g.base.bounds as usize)
             .iter()
-            .any(|b| b.tr & BIND == 0 && (ask(&g.traits[b.tr as usize]) || knot(b)));
+            .any(|b| b.tr & BIND == 0 && (ask(&g.traits[b.tr as usize]) || knot(b) || g.hasj(b.args)));
     let j = |t: &Ty| *t != NONE && g.hasj(*t);
     let own = g.all(&g.atys).map(|i| &g.atys[i]).any(|x| x.sized || x.nw != 0);
     for (it, a, tk) in std::mem::take(&mut *g.gats.lock().unwrap()) {
@@ -527,8 +527,15 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
                     return;
                 }
                 fx.enter_wf(0, 0, None, t.tok - 1);
-                fx.assume_self(i as u32);
-                fx.assume_all(g.bounds.slice(t.b0 as usize, t.nb as usize));
+                // What is wrong with the bounds may show here already, where nobody knows a place.
+                glob::moved(
+                    0,
+                    || t.tok - 1,
+                    || {
+                        fx.assume_self(i as u32);
+                        fx.assume_all(g.bounds.slice(t.b0 as usize, t.nb as usize));
+                    },
+                );
                 fx.wf_bounds(t.b0, t.nb, t.tok - 1);
                 for x in g.atys.slice(t.t0 as usize, t.nt as usize) {
                     // One that stands for `impl Trait` in a fn names the parameters of that.
@@ -988,6 +995,7 @@ fn fields(g: &'static G, first_derived: usize) {
     g.alone(|| occur(g));
     g.alone(|| finite(g));
     subt("fields");
+    crate::derives::asks(g);
     if first_derived != g.timpls.len() {
         g.alone(|| derived_bounds(g, first_derived));
     }

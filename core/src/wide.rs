@@ -922,11 +922,11 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn fresh_start(&mut self) {
         let w = std::mem::take(&mut self.wides);
-        let l = (self.nolazy, self.deferred);
+        let l = (self.nolazy, self.deferred, self.watching, self.telling);
         let new = Fx::new(self.g);
         let mut old = std::mem::replace(self, new);
         std::mem::swap(&mut self.x, &mut old.x);
-        (self.nolazy, self.deferred) = l;
+        (self.nolazy, self.deferred, self.watching, self.telling) = l;
         self.wides = w;
     }
     /// Runs `f`, again and again while it finds types to be wide that it took for others. What it found is all that the

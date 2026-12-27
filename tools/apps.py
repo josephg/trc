@@ -151,6 +151,15 @@ def add(names):
 # ---- one program ----
 
 
+def note_what_runs(session, path):
+    """Adds to `path` what all threads of a session do. One compile never ended (tantivy, 2026-12-27) and could not be made to do it again:
+    a thread without processor time waits for another one, one with much of it goes round in a circle."""
+    columns = "pid,lwp,ppid,stat,etime,time,wchan:28,args"
+    seen = subprocess.run(["ps", "-L", "-s", str(session), "-o", columns], capture_output=True, text=True, errors="replace")
+    with open(path, "a") as f:
+        f.write(f"== {time.strftime('%Y-%m-%d %H:%M')}\n" + "".join(line[:400] + "\n" for line in seen.stdout.splitlines()))
+
+
 class Built(cratetests.Project):
     """An app, built in the sandbox with one of the compilers."""
 
@@ -195,6 +204,7 @@ class Built(cratetests.Project):
         try:
             out, said = cargo.communicate(timeout=BUILD_SECONDS)
         except subprocess.TimeoutExpired:
+            note_what_runs(cargo.pid, f"{APPS}/hangs.txt")
             os.killpg(cargo.pid, signal.SIGKILL)
             out, _ = cargo.communicate()
             return 1, out, f"error: more than {BUILD_SECONDS} s"

@@ -1412,6 +1412,10 @@ impl Fx<'_> {
                 }
             });
             if rest.is_none() || k != 0 {
+                // How long it is.
+                if self.tl_on {
+                    self.tl_look();
+                }
                 let k = self.imm(k as i64);
                 self.test(if rest.is_some() { op::GE } else { op::EQ }, t::USIZE, n, k, fl);
             }
@@ -1524,7 +1528,7 @@ impl Fx<'_> {
                         } else {
                             j << 1 | after as u32
                         };
-                        self.tl.part(trail::El::At(i));
+                        self.tl.part(trail::El::At(i, if len.is_some() { 0 } else { k as u32 }));
                     }
                     self.pattern(E::new(el, L(q, off)), mode, fl);
                     self.tl.pp = pp;
