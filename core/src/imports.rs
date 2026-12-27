@@ -1050,7 +1050,7 @@ fn item_tok(g: &G, x: Def, m: u32) -> u32 {
         d::TYPE => g.adt(i as Ty).map_or((0, 0), |a| (a.tok - 1, a.module)),
         d::CTOR => (g.adts[i].tok - 1, g.adts[i].module),
         d::ALIAS => (g.aliases[i].tok, g.aliases[i].module),
-        d::FN => (g.fns[i].sig - 1, g.fns[i].module),
+        d::FN => (g.fns[FnId::new(i)].sig - 1, g.fns[FnId::new(i)].module),
         d::CONST => (g.consts[ConstId::new(i)].tok - 1, g.consts[ConstId::new(i)].module),
         d::TRAIT => (g.traits[TraitId::new(i)].tok, g.traits[TraitId::new(i)].module),
         _ => (0, 0),

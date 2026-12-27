@@ -3959,7 +3959,7 @@ impl<'g> X<'g> {
         let g = self.g;
         let from = if g.tok(q - 1) == k::PATH { *g.root } else { self.module };
         let x = g.lexical(from, g.tok(q).payload(), 1);
-        if dk(x) == d::FN && crate::collect::fn_attr(g, di(x) as u32, "proc_macro").is_some() {
+        if dk(x) == d::FN && crate::collect::fn_attr(g, FnId::of(x), "proc_macro").is_some() {
             fail(q, "can't use a procedural macro from the same crate that defines it");
         }
     }

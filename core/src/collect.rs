@@ -296,11 +296,11 @@ fn find_main(g: &G) {
     }
     // The program has one for the linker.
     if g.feat(NOMAIN) {
-        f = g.symbol_fn("main").map_or(0, |f| mkdef(d::FN, f));
+        f = g.symbol_fn("main").map_or(0, FnId::def);
     }
     if *g.testing || *g.procmac {
         // It calls the tests, see `Fx::tests`; a `main` is one fn of many.
-        let m = g.fns[FCLONE as usize];
+        let m = g.fns[FCLONE];
         let sig = g.crates.last().unwrap().tok;
         let f = g.fns.push(Func {
             name: s::MAIN,
@@ -320,13 +320,13 @@ fn find_main(g: &G) {
             sized: false,
             ..m
         });
-        (*g.main.get_mut(), *g.start.get_mut()) = (f, f);
-    } else if dk(f) == d::FN && g.fns[di(f)].body != 0 {
-        *g.main.get_mut() = di(f) as u32;
+        (*g.main.get_mut(), *g.start.get_mut()) = (Some(f), Some(f));
+    } else if dk(f) == d::FN && g.fns[FnId::of(f)].body != 0 {
+        *g.main.get_mut() = Some(FnId::of(f));
         // Room for the fn that calls it and does what comes before and after, see `Fx::start`.
-        let m = g.fns[di(f)];
+        let m = g.fns[FnId::of(f)];
         if !g.feat(NOMAIN) && g.real_std("rt", "lang_start", 1).is_some() {
-            *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m });
+            *g.start.get_mut() = Some(g.fns.push(Func { import: 3, body: 0, ..m }));
         }
     }
 }

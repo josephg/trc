@@ -131,34 +131,31 @@ pub struct Items<'a>(Scan<'a>);
 /// `fields`: names of fields in bodies, by their places, with the `Adt::tok` of the struct they are of. `paths`: also
 /// where paths are, for olds.rs. `called`: fns that are called, by the places of their names, and `NONE`
 /// for variables.
-pub fn items<'a>(g: &'a G, fields: &[(u32, u32)], called: &[(u32, u32)], paths: bool) -> Items<'a> {
+pub fn items<'a>(g: &'a G, fields: &[(u32, u32)], called: &[(u32, Option<FnId>)], paths: bool) -> Items<'a> {
     Items(scan(g, fields, called, paths))
 }
 /// The names of what the call of `f` uses, by where they are declared: that of the fn, and the trait it is of. `None`
 /// if the items are read elsewhere, as those of an included file: then what counts is the name.
-fn declared(g: &G, f: u32) -> Option<Vec<u32>> {
+fn declared(g: &G, f: Option<FnId>) -> Option<Vec<u32>> {
     // A variable.
-    if f == NONE {
-        return Some(vec![]);
-    }
-    if crate::stability::def_at(g, mkdef(d::FN, f)).is_some_and(|q| q >= crate::X0) {
+    let Some(f) = f else { return Some(vec![]) };
+    if crate::stability::def_at(g, f.def()).is_some_and(|q| q >= crate::X0) {
         return None;
     }
-    let fun = &g.fns[f as usize];
+    let fun = &g.fns[f];
     let at = |x: Def| crate::stability::def_at(g, x).filter(|q| g.mine(*q)).map(|q| q + 1);
     if fun.home.is_impl() {
         let im = &g.timpls[fun.home.expect_impl() as usize];
         let t = &g.traits[im.tr];
-        let of_trait = (t.f0..t.f0 + t.nf)
-            .find(|i| g.fns[*i as usize].of_trait() == Some(im.tr) && g.fns[*i as usize].name == fun.name);
-        let used = [at(mkdef(d::TRAIT, im.tr.bits())), of_trait.and_then(|f| at(mkdef(d::FN, f)))];
+        let of_trait = (t.f0.run(t.nf)).find(|i| g.fns[*i].of_trait() == Some(im.tr) && g.fns[*i].name == fun.name);
+        let used = [at(mkdef(d::TRAIT, im.tr.bits())), of_trait.and_then(|f| at(f.def()))];
         return Some(used.into_iter().flatten().collect());
     }
     let of = fun.of_trait().and_then(|t| at(mkdef(d::TRAIT, t.bits())));
-    Some([at(mkdef(d::FN, f)), of].into_iter().flatten().collect())
+    Some([at(f.def()), of].into_iter().flatten().collect())
 }
 /// All items of the program.
-fn scan<'a>(g: &'a G, fields: &[(u32, u32)], called: &[(u32, u32)], paths: bool) -> Scan<'a> {
+fn scan<'a>(g: &'a G, fields: &[(u32, u32)], called: &[(u32, Option<FnId>)], paths: bool) -> Scan<'a> {
     let mut typed: HashMap<u32, Vec<u32>> = HashMap::default();
     for (q, adt) in fields {
         let l = typed.entry(*q).or_default();
@@ -167,7 +164,7 @@ fn scan<'a>(g: &'a G, fields: &[(u32, u32)], called: &[(u32, u32)], paths: bool)
         }
     }
     let mut known: HashMap<u32, Vec<u32>> = HashMap::default();
-    let mut of_fn: HashMap<u32, Option<Vec<u32>>> = HashMap::default();
+    let mut of_fn: HashMap<Option<FnId>, Option<Vec<u32>>> = HashMap::default();
     let mut open = vec![];
     for (q, f) in called {
         if let Some(q) = g.given(*q) {
