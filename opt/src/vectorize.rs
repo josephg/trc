@@ -40,6 +40,11 @@ enum Reduction {
     And,
     Or,
     Xor,
+    /// The larger of two, or the smaller one.
+    Extreme {
+        is_largest: bool,
+        is_signed: bool,
+    },
 }
 impl Reduction {
     fn of(o: Binary) -> Option<Reduction> {
@@ -51,13 +56,40 @@ impl Reduction {
             _ => return None,
         })
     }
-    fn binary(self) -> Binary {
-        match self {
+    /// What puts two parts together, but for `Extreme`.
+    fn binary(self) -> Option<Binary> {
+        Some(match self {
             Reduction::Add => Binary::Add,
             Reduction::And => Binary::And,
             Reduction::Or => Binary::Or,
             Reduction::Xor => Binary::Xor,
+            Reduction::Extreme { .. } => return None,
+        })
+    }
+    /// Is `v` the larger or smaller one of `p` and something else, and of what?
+    fn extreme(f: &Func, v: Value, p: Value) -> Option<(Reduction, Value)> {
+        let Def::Pure(Pure::Select(q, a, b)) = f.values[v].def else {
+            return None;
+        };
+        let Def::Pure(Pure::Compare(o, c, d)) = f.values[q].def else {
+            return None;
+        };
+        let x = match (a == p, b == p) {
+            (true, false) => b,
+            (false, true) => a,
+            _ => return None,
+        };
+        if (c, d) != (a, b) && (c, d) != (b, a) {
+            return None;
         }
+        let is_signed = match o {
+            Compare::LessSigned | Compare::LessEqualSigned => true,
+            // Of 8 bytes there is no question without signs.
+            Compare::LessUnsigned | Compare::LessEqualUnsigned if f.type_of(p) == Type::I32 => false,
+            _ => return None,
+        };
+        // `c < d` picks `a`.
+        Some((Reduction::Extreme { is_largest: c == b, is_signed }, x))
     }
 }
 /// What a parameter of the loop is.
@@ -112,17 +144,15 @@ impl Plan {
             } else if let (Some(by), Type::I64) = (step, t) {
                 roles.push(Role::Steps(by as i64));
             } else if matches!(t, Type::I32 | Type::I64) {
-                let (o, x, only_if) = match f.values[next].def {
-                    Def::Pure(Pure::Select(q, a, b)) if b == p => {
-                        let (o, x) = sum(a)?;
-                        (o, x, Some(q))
-                    }
-                    _ => {
-                        let (o, x) = sum(next)?;
-                        (o, x, None)
-                    }
+                let part = |v: Value| {
+                    Reduction::extreme(f, v, p).or_else(|| sum(v).and_then(|(o, x)| Some((Reduction::of(o)?, x))))
                 };
-                roles.push(Role::Collects(Reduction::of(o)?, x, only_if));
+                let ((o, x), only_if) = match (part(next), f.values[next].def) {
+                    (Some(l), _) => (l, None),
+                    (None, Def::Pure(Pure::Select(q, a, b))) if b == p => (part(a)?, Some(q)),
+                    _ => return None,
+                };
+                roles.push(Role::Collects(o, x, only_if));
                 collected.insert(p);
             } else {
                 return None;
@@ -373,11 +403,11 @@ impl Plan {
                 }
                 Role::Collects(o, ..) => {
                     let container = container(f.type_of(*p).bytes() * self.lanes)?;
-                    let nothing = f.number(container, 0);
-                    let nothing = if *o == Reduction::And {
-                        all_ones(f, container)
-                    } else {
-                        nothing
+                    let nothing = match o {
+                        Reduction::And => all_ones(f, container),
+                        // The first of these is there from the beginning, and may be so more than once.
+                        Reduction::Extreme { .. } => self.everywhere(f, *s)?,
+                        _ => f.number(container, 0),
                     };
                     now.push((0..self.groups).map(|_| f.parameter(top, container)).collect());
                     start.extend((0..self.groups).map(|_| nothing));
@@ -422,7 +452,10 @@ impl Plan {
                         }
                         let q = w.lanes_of(*q)?;
                         let q = w.resized(q, bytes)?;
-                        x = if *o == Reduction::And {
+                        x = if let Reduction::Extreme { .. } = o {
+                            let first = self.everywhere(w.f, self.start[n])?;
+                            w.picked(q, x, first)
+                        } else if *o == Reduction::And {
                             // All ones where it is not wanted.
                             let t = w.f.type_of(x);
                             let ones = all_ones(w.f, t);
@@ -457,7 +490,10 @@ impl Plan {
                     let mut w = Writer { f, block: self.block, lanes: self.lanes, names, made: HashMap::default() };
                     let all = next[n].clone().into_iter().reduce(|a, b| w.collect(*o, t.bytes(), a, b))?;
                     let sum = w.across(*o, t, all);
-                    make(f, Pure::Binary(o.binary(), self.start[n], sum))
+                    match o.binary() {
+                        Some(o) => make(f, Pure::Binary(o, self.start[n], sum)),
+                        None => sum,
+                    }
                 }
             });
         }
@@ -467,6 +503,12 @@ impl Plan {
         let way = f.blocks[self.from].end.edges_mut().find(|e| e.to == self.block)?;
         *way = Edge { to: first, arguments: vec![] };
         Some(())
+    }
+    /// A number from before the loop in all lanes.
+    fn everywhere(&self, f: &mut Func, v: Value) -> Option<Value> {
+        let (names, made) = (HashMap::default(), HashMap::default());
+        let mut w = Writer { f, block: self.block, lanes: self.lanes, names, made };
+        Some(w.everywhere(v)?.v)
     }
     /// `v`, an address, as it is in the first round.
     fn at_start(&self, f: &mut Func, v: Value) -> Value {
@@ -848,8 +890,28 @@ impl Writer<'_> {
         };
         Some(Lanes { v, bytes })
     }
+    /// The lanes of `x` where `q` is all ones, else those of `y`.
+    fn picked(&mut self, q: Value, x: Value, y: Value) -> Value {
+        let long = [q, x, y].iter().any(|v| self.f.type_of(*v) == Type::V256);
+        let o = plain(3, 1, 0x4c, if long { Type::V256 } else { Type::V128 });
+        self.f.pure(Pure::Vector(o, [Some(y), Some(x), Some(q)]))
+    }
     fn collect(&mut self, o: Reduction, bytes: u32, a: Value, b: Value) -> Value {
         match (o, bytes) {
+            (Reduction::Extreme { is_largest, is_signed }, 4) => {
+                let op = match (is_largest, is_signed) {
+                    (true, true) => 0x3d,
+                    (true, false) => 0x3f,
+                    (false, true) => 0x39,
+                    (false, false) => 0x3b,
+                };
+                self.op(2, op, a, b)
+            }
+            (Reduction::Extreme { is_largest, .. }, _) => {
+                let is_more = self.op(2, 0x37, a, b);
+                let (x, y) = if is_largest { (a, b) } else { (b, a) };
+                self.picked(is_more, x, y)
+            }
             (Reduction::Add, 4) => self.op(1, 0xfe, a, b),
             (Reduction::Add, _) => self.op(1, 0xd4, a, b),
             (Reduction::And, _) => self.op(1, 0xdb, a, b),

@@ -58,8 +58,12 @@ fn both_load(old: &Func) -> Option<Func> {
         }
         // Their own loads stay where they are, and are known: a load that goes up may go up once more.
         for n in 0.. {
-            let [Some(x), Some(y)] = [yes, no].map(|b| f.blocks[b].steps.get(n)) else { break };
-            let (Effect::Load(t, p), Effect::Load(u, q)) = (&x.effect, &y.effect) else { break };
+            let [Some(x), Some(y)] = [yes, no].map(|b| f.blocks[b].steps.get(n)) else {
+                break;
+            };
+            let (Effect::Load(t, p), Effect::Load(u, q)) = (&x.effect, &y.effect) else {
+                break;
+            };
             if (t, p) != (u, q) {
                 break;
             }

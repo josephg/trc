@@ -358,6 +358,21 @@ fn array_loop(r: &mut Random) -> Func {
         let t = f.type_of(*s);
         let x = pick(&mut f, r, &have, t);
         let sum = f.pure(Pure::Binary(r.of(&[Binary::Add, Binary::Add, Binary::And, Binary::Or, Binary::Xor]), *s, x));
+        let sum = if r.below(3) == 0 {
+            // The larger or smaller of the two, in each of the ways to say that.
+            let o = r.of(&[
+                Compare::LessSigned,
+                Compare::LessEqualSigned,
+                Compare::LessUnsigned,
+                Compare::LessEqualUnsigned,
+            ]);
+            let (a, b) = if r.below(2) == 0 { (*s, x) } else { (x, *s) };
+            let q = f.pure(Pure::Compare(o, a, b));
+            let (a, b) = if r.below(2) == 0 { (*s, x) } else { (x, *s) };
+            f.pure(Pure::Select(q, a, b))
+        } else {
+            sum
+        };
         let c = pick(&mut f, r, &have, I32);
         let zero = f.number(I32, 0);
         let c = f.pure(Pure::Compare(Compare::LessSigned, c, zero));
