@@ -50,7 +50,13 @@ pub use crate::told::{Told, ToldRef};
 pub use crate::{
     builtin::*, calls::*, fail::*, ids::*, insts::CodeRef, keys::*, layouts::*, lookup::*, traits::*, types::*,
 };
-use crate::{column::Column, layout::*, lex::*, mac::*, util::*};
+use crate::{
+    column::{ByType, Column},
+    layout::*,
+    lex::*,
+    mac::*,
+    util::*,
+};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8};
 use std::sync::Mutex;
@@ -1109,16 +1115,16 @@ pub struct G {
     pub tylist: Hot<Ty>,
     pub tymap: crate::shared::One<Ids<16>>,
     /// Per type: what is in it.
-    pub natures: VArr<Told<Nature>, Ty>,
-    pub lay: VArr<Told<Layout>, Ty>, // computed on demand by any worker
+    pub natures: ByType<Told<Nature>>,
+    pub lay: ByType<Told<Layout>>, // computed on demand by any worker
     /// Per type, by what it is: of an `App`, a tuple or a closure with a layout where the offsets of its fields begin
     /// in `offs`, see `G::first_offset`; of a `Proj` what it was found to be, see `G::projected`.
-    pub found: VArr<Told<u32>, Ty>,
+    pub found: ByType<Told<u32>>,
     pub offs: VArr<u32>,
     /// See `Clo::at`.
     pub states: VArr<u32>,
     /// Per type, once it has a layout, `publish`ed before that: place in `lxs`, + 1, if there is something to say.
-    pub lxi: VArr<Told<u32>, Ty>,
+    pub lxi: ByType<Told<u32>>,
     pub lxs: VArr<LxKept>,
     /// Per type: `nd` + 1, or 0 if not known yet, in the lowest two bits; above them the same for `has_glue`,
     /// `cells` and `flat`. One atomic byte; workers that race write the same.
@@ -1128,9 +1134,9 @@ pub struct G {
     /// See `G::tail`; 0: not asked yet.
     pub tails: Column<AtomicU8>,
     /// Per type, memoised (`publish`): `drop_target` + 1. The second is for `pre::quiet`.
-    pub dtarget: [VArr<Told<Option<(CodeRef, u32)>>, Ty>; 2],
+    pub dtarget: [ByType<Told<Option<(CodeRef, u32)>>>; 2],
     /// Per type, memoised: the address of the list `dyn_bounds`.
-    pub dynb: VArr<ToldRef<Box<[Bound]>>, Ty>,
+    pub dynb: ByType<ToldRef<Box<[Bound]>>>,
     /// The shapes of `dyn` types, see object.rs.
     pub shapes: VArr<u32>,
     pub shapemap: crate::shared::One<Mutex<HashMap<Vec<u32>, u32>>>,
