@@ -154,11 +154,11 @@ impl Fx<'_> {
     fn was_open(&self, ty: Ty) -> bool {
         let of_var = |ty: Ty| {
             let is_var = ty != Ty::NONE && ty.is_local() && mods(ty) == 0;
-            is_var.then(|| self.lt[ty.local_number() as usize])
+            is_var.then(|| self.lt.at(ty.local_number() as usize))
         };
         let is_var = |ty: Ty| matches!(of_var(ty), Some(Lt::Link(_) | Lt::Var));
         let to_other = matches!(of_var(ty), Some(Lt::Link(to)) if is_var(to));
-        to_other || is_var(ty) && self.lt.iter().any(|of| matches!(of, Lt::Link(to) if *to == ty))
+        to_other || is_var(ty) && self.lt.iter().any(|of| matches!(of, Lt::Link(to) if to == ty))
     }
     /// The type of the impl, for the arguments that are known by now.
     fn type_of(&self, asker: &Asker) -> String {

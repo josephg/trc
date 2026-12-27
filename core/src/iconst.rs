@@ -707,7 +707,7 @@ impl Fx<'_> {
         let g = self.g;
         crate::ceval::fields(g, a);
         let a = &g.adts[a];
-        (a.np as u32, unsafe { &*(g.fields.slice(a.fields as usize, a.nfields as usize) as *const [Field]) })
+        (a.np as u32, g.forever().fields.slice(a.fields as usize, a.nfields as usize))
     }
     /// How many elements the constant operand `p..q` has, if it is an array that shows it.
     fn prom_len(&mut self, p: u32, q: u32) -> Option<u32> {

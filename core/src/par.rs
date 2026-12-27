@@ -1,26 +1,50 @@
 //! Worker threads that live as long as the process. A compilation has about six parallel phases of a millisecond or
 //! less, and starting eight threads takes a tenth of one; waking them a quarter of that.
 use std::any::Any;
-use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::*};
-use std::sync::{Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{current, park, Builder, Thread};
 
-struct Job<'a> {
+/// What several threads do together: a number for each. What the closure refers to may be on the stack of who asks for
+/// it.
+#[derive(Clone, Copy)]
+struct Work<'a> {
     run: &'a (dyn Fn(usize) + Sync),
+    /// See `Shared`.
+    wanted: Option<&'a AtomicBool>,
+}
+impl Work<'_> {
+    /// For threads that live longer than what it refers to.
+    ///
+    /// # Safety
+    /// Whoever calls this does not return, nor unwind, before all others are done with `run` and `wanted`.
+    unsafe fn lasting(self) -> Work<'static> {
+        unsafe { std::mem::transmute::<Work<'_>, Work<'static>>(self) }
+    }
+}
+struct Job {
+    work: Work<'static>,
     left: AtomicUsize,
     main: Thread,
     panic: Mutex<Option<Box<dyn Any + Send>>>,
 }
 /// What worker `i` should do, if anything; its handle once it runs.
 #[repr(align(128))]
-struct Seat {
-    job: AtomicPtr<Job<'static>>,
-    thread: AtomicPtr<Thread>,
+struct Seat(Mutex<(Option<Arc<Job>>, Option<Thread>)>);
+impl Seat {
+    /// Gives the worker this to do. One that has not begun yet looks here before it sleeps.
+    fn give(&self, job: &Arc<Job>) {
+        let mut seat = self.0.lock().unwrap();
+        seat.0 = Some(job.clone());
+        let thread = seat.1.clone();
+        drop(seat);
+        if let Some(t) = thread {
+            t.unpark();
+        }
+    }
 }
 const MAX: usize = 256;
-static SEATS: [Seat; MAX] =
-    [const { Seat { job: AtomicPtr::new(null_mut()), thread: AtomicPtr::new(null_mut()) } }; MAX];
+static SEATS: [Seat; MAX] = [const { Seat(Mutex::new((None, None))) }; MAX];
 /// How many workers exist or are being started, with the caller as number 0.
 static SIZE: AtomicUsize = AtomicUsize::new(1);
 
@@ -53,19 +77,14 @@ fn spawn(i: usize, n: usize) {
     }
 }
 fn work(seat: &'static Seat, i: usize) -> ! {
-    let mut me = current(); // for good: this never returns
-                            // `SeqCst` here and in `par`: either that sees the handle and wakes us, or we see its job.
-    seat.thread.store(&mut me, SeqCst);
+    seat.0.lock().unwrap().1 = Some(current());
     loop {
-        let job = seat.job.load(SeqCst);
-        if job.is_null() {
+        let job = seat.0.lock().unwrap().0.take();
+        let Some(job) = job else {
             park();
             continue;
-        }
-        seat.job.store(null_mut(), Relaxed);
-        // The job is there until `left` says that all are done.
-        let job = unsafe { &*job };
-        if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (job.run)(i))) {
+        };
+        if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (job.work.run)(i))) {
             *job.panic.lock().unwrap() = Some(e);
         }
         let main = job.main.clone();
@@ -91,14 +110,6 @@ pub fn start(n: usize) {
         for i in old..n {
             spawn(i, 0);
         }
-    }
-}
-/// In a process just forked: the workers are those of the other one.
-pub fn forked() {
-    SIZE.store(1, Relaxed);
-    for s in &SEATS {
-        s.job.store(null_mut(), Relaxed);
-        s.thread.store(null_mut(), Relaxed);
     }
 }
 /// As many as run at the same time here, up to 16: a second one for each core still helps a little.
@@ -137,24 +148,21 @@ pub fn par(n: usize, f: impl Fn(usize) + Sync) {
         return f(0);
     }
     if POOLED.load(Relaxed) {
-        return shared(n, &f, null_mut());
+        return shared(n, Work { run: &f, wanted: None });
     }
     start(n);
-    let job = Job { run: &f, left: AtomicUsize::new(n - 1), main: current(), panic: Mutex::new(None) };
-    let p = &job as *const Job as *mut Job<'static>;
+    // SAFETY: this waits until `left` says that all have done it.
+    let work = unsafe { Work { run: &f, wanted: None }.lasting() };
+    let job = Arc::new(Job { work, left: AtomicUsize::new(n - 1), main: current(), panic: Mutex::new(None) });
     for s in &SEATS[1..n] {
-        s.job.store(p, SeqCst);
-    }
-    for s in &SEATS[1..n] {
-        if let Some(t) = unsafe { s.thread.load(SeqCst).as_ref() } {
-            t.unpark();
-        }
+        s.give(&job);
     }
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(0)));
     while job.left.load(Acquire) != 0 {
         park();
     }
-    if let Some(e) = job.panic.into_inner().unwrap().or(r.err()) {
+    let panic = job.panic.lock().unwrap().take();
+    if let Some(e) = panic.or(r.err()) {
         std::panic::resume_unwind(e);
     }
 }
@@ -162,19 +170,10 @@ pub fn par(n: usize, f: impl Fn(usize) + Sync) {
 /// any more.
 #[cfg(target_os = "linux")]
 pub fn last(n: usize, f: fn(usize)) {
-    let job = Box::leak(Box::new(Job {
-        run: Box::leak(Box::new(f)),
-        left: AtomicUsize::new(n),
-        main: current(),
-        panic: Mutex::new(None),
-    }));
+    let work = Work { run: Box::leak(Box::new(f)), wanted: None };
+    let job = Arc::new(Job { work, left: AtomicUsize::new(n), main: current(), panic: Mutex::new(None) });
     for s in &SEATS[1..n] {
-        s.job.store(job, SeqCst);
-    }
-    for s in &SEATS[1..n] {
-        if let Some(t) = unsafe { s.thread.load(SeqCst).as_ref() } {
-            t.unpark();
-        }
+        s.give(&job);
     }
     f(0)
 }
@@ -213,15 +212,28 @@ pub fn map<S, R: Send>(
 
 /// Work that others may help with, while the one who has begun it waits for them.
 struct Shared {
-    run: *const (dyn Fn(usize) + Sync),
-    /// The next number of a helper, and how many there may be.
+    /// Which it is of all that there were.
+    nth: usize,
+    /// If it has `wanted`: who has left may be replaced by others while that says that there is work.
+    work: Work<'static>,
+    /// The next number of a helper, and how many there may be. `closed`: nobody may begin any
+    /// more.
     next: usize,
     most: usize,
-    /// If there: who has left may be replaced by others while this says that there is work.
-    wanted: *const AtomicBool,
+    closed: bool,
     /// So many are at it.
     busy: usize,
-    panic: Option<Box<dyn std::any::Any + Send>>,
+    panic: Option<Box<dyn Any + Send>>,
+}
+impl Shared {
+    /// Can one more help? Then whoever asks does.
+    fn wants_help(&self) -> bool {
+        !self.closed
+            && match self.work.wanted {
+                None => self.next < self.most,
+                Some(wanted) => self.busy + 1 < self.most && wanted.swap(false, SeqCst),
+            }
+    }
 }
 /// A piece of work for one thread. What is more urgent has a larger number.
 struct Task {
@@ -249,13 +261,20 @@ impl Ord for Task {
 #[derive(Default)]
 struct Pool {
     tasks: std::collections::BinaryHeap<Task>,
-    /// Addresses of `Shared`, each on the stack of the one who waits for it.
-    open: Vec<usize>,
+    /// Each is there until the one who has begun it goes on.
+    open: Vec<Shared>,
+    /// How many tasks and `Shared` there were.
     asked: usize,
     /// Tasks that are waiting or being done.
     left: usize,
     /// Threads that have nothing to do.
     idle: usize,
+}
+impl Pool {
+    fn shared(&mut self, nth: usize) -> &mut Shared {
+        let s = self.open.iter_mut().find(|s| s.nth == nth);
+        s.expect("it is there until all are done with it")
+    }
 }
 static POOL: Mutex<Option<Pool>> = Mutex::new(None);
 /// There may be something to do.
@@ -323,27 +342,18 @@ fn serve(stays: bool) {
         let help = if first == Some(FIRST) {
             None
         } else {
-            p.open.iter().copied().find(|s| {
-                let s = unsafe { &*(*s as *const Shared) };
-                if s.wanted.is_null() {
-                    s.next < s.most
-                } else {
-                    s.busy + 1 < s.most && unsafe { (*s.wanted).swap(false, SeqCst) }
-                }
-            })
+            p.open.iter_mut().find(|s| s.wants_help())
         };
-        if let Some(at) = help {
-            let (run, k) = {
-                // It stays where it is as long as `busy` is not 0.
-                let s = unsafe { &mut *(at as *mut Shared) };
-                (s.next, s.busy) = (s.next + 1, s.busy + 1);
-                (s.run, s.next - 1)
-            };
+        if let Some(s) = help {
+            let (nth, work, k) = (s.nth, s.work, s.next);
+            s.next += 1;
+            // It is there as long as this is not 0 again.
+            s.busy += 1;
             drop(lock);
             fresh();
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { (*run)(k) }));
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (work.run)(k)));
             lock = POOL.lock().unwrap();
-            let s = unsafe { &mut *(at as *mut Shared) };
+            let s = lock.as_mut().unwrap().shared(nth);
             s.busy -= 1;
             if let Err(e) = r {
                 s.panic = Some(e);
@@ -377,7 +387,7 @@ pub fn crowd(n: usize, f: impl Fn(usize) + Sync, wanted: &AtomicBool) {
     if n <= 1 {
         return f(0);
     }
-    shared(n, &f, wanted)
+    shared(n, Work { run: &f, wanted: Some(wanted) })
 }
 /// There is work for one more in the `crowd` with this.
 pub fn call(wanted: &AtomicBool) {
@@ -398,33 +408,39 @@ pub fn wait(n: &mut u32) {
     }
 }
 /// `par` in a project: whoever has nothing else to do helps. All numbers below `n` are used, if need be by the caller.
-fn shared(n: usize, f: &(dyn Fn(usize) + Sync), wanted: *const AtomicBool) {
-    // SAFETY: nobody uses it once this returns.
-    let run = unsafe { std::mem::transmute::<*const (dyn Fn(usize) + Sync), *const (dyn Fn(usize) + Sync)>(f) };
-    let mut s = Shared { run, next: 1, most: n, wanted, busy: 0, panic: None };
-    let at = &raw mut s;
-    {
+fn shared(n: usize, work: Work) {
+    // SAFETY: this waits until nobody is `busy`, and `closed` keeps others away.
+    let lasting = unsafe { work.lasting() };
+    let nth = {
         let mut p = POOL.lock().unwrap();
         let p = p.get_or_insert_default();
-        p.open.push(at as usize);
+        p.asked += 1;
+        let nth = p.asked;
+        p.open
+            .push(Shared { nth, work: lasting, next: 1, most: n, closed: false, busy: 0, panic: None });
         for _ in 0..p.idle.min(n - 1) {
             WORK.notify_one();
         }
-    }
-    let mut r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(0)));
+        nth
+    };
+    let mut r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (work.run)(0)));
     let mut lock = POOL.lock().unwrap();
-    lock.as_mut().unwrap().open.retain(|x| *x != at as usize);
-    let from = unsafe { std::mem::replace(&mut (*at).next, n) };
-    if from < n && r.is_ok() && wanted.is_null() {
+    let s = lock.as_mut().unwrap().shared(nth);
+    s.closed = true;
+    let from = s.next;
+    if from < n && r.is_ok() && work.wanted.is_none() {
         drop(lock);
-        r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (from..n).for_each(f)));
+        r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (from..n).for_each(work.run)));
         lock = POOL.lock().unwrap();
     }
-    while unsafe { (*at).busy } != 0 {
+    while lock.as_mut().unwrap().shared(nth).busy != 0 {
         lock = DONE.wait(lock).unwrap();
     }
+    let p = lock.as_mut().unwrap();
+    let at = p.open.iter().position(|s| s.nth == nth).expect("only this takes it away");
+    let panic = p.open.remove(at).panic;
     drop(lock);
-    if let Some(e) = s.panic.take().or(r.err()) {
+    if let Some(e) = panic.or(r.err()) {
         std::panic::resume_unwind(e);
     }
 }

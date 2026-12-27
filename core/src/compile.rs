@@ -400,7 +400,7 @@ fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize,
         connect_statics(g);
         let mut missing = vec![];
         let order =
-            told(g, guard(|| link::order(g, g.codes.all::<C>(), &[], &places, g.pbatch.raw(), &mut missing, &first)))?;
+            told(g, guard(|| link::order(g, g.codes.all::<C>(), &[], &places, &g.pbatch, &mut missing, &first)))?;
         clock.mark("order");
         if missing.is_empty() {
             break order;
@@ -539,10 +539,10 @@ fn read(job: &Job, at: image::Free) -> Result<(&'static [u8], usize, image::Free
             toks: shared::take_tokens(job.win.no, len + load::PAD),
         })
         .map_err(|e| fails(e.msg))?;
-        let to = unsafe { std::slice::from_raw_parts_mut(old.src.as_ptr().add(at.text) as *mut u8, len) };
+        let to = old.src.room(at.text, len);
         // One that gets shorter meanwhile is like one that is changed: the next build sees that.
         std::io::Read::read_exact(&mut f, to).map_err(|e| fails(e.to_string()))?;
-        return Ok((old.src, len, at));
+        return Ok((old.src.whole(), len, at));
     }
     let r = match &job.given {
         Some(l) => Ok(util::copied(l[input], at.text, room)),
@@ -637,7 +637,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         isa: crate::features::isa(target.arch, &o.features),
         pw,
         pk,
-        src,
+        src: crate::atoms::Text::over(src),
         toks,
         syms: Phase::new(lex::Syms::new(len, nsym)),
         path: o.input.clone(),
@@ -1123,7 +1123,7 @@ fn declare(g: &'static G, job: &Job, chunks: Vec<collect::Chunk>) {
             let p = X0 as usize - mac::PTOKS;
             // The room for them, see `in_prelude`.
             let out = g.toks.room(p, mac::PTOKS);
-            let n = mac::lex_prelude(g.src.as_ptr(), load::MADE, out, &g.syms);
+            let n = mac::lex_prelude(g.src, load::MADE, out, &g.syms);
             mac::prelude(g, p as u32, n as u32);
         }
     }
@@ -1266,7 +1266,7 @@ fn arrange<C: Gen>(
 ) -> Result<link::Order, Stop> {
     loop {
         let mut missing = vec![];
-        let order = told(g, guard(|| link::order(g, cgs, batches, places, g.pbatch.raw(), &mut missing, &[])))?;
+        let order = told(g, guard(|| link::order(g, cgs, batches, places, &g.pbatch, &mut missing, &[])))?;
         subt("order");
         if missing.is_empty() {
             return Ok(order);

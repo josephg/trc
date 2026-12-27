@@ -5536,7 +5536,7 @@ impl X<'_> {
                     }
                 }
                 if mark(t) {
-                    let v = tok(k::STR, g.syms.intern(key_of(g.src, s, n) | 1 << 63, s as u32));
+                    let v = tok(k::STR, g.syms.intern(key_of(&g.src, s, n) | 1 << 63, s as u32));
                     l.push((q, self.pos - self.start));
                     for t in [k::HASH, tok(k::LB, 4), tok(k::IDENT, s::DOC), k::EQ, v, k::RB] {
                         self.push(t, q);
@@ -5885,11 +5885,9 @@ pub fn decl(g: &G, p: u32) -> (u32, u32, u32) {
 
 /// Lexes the macros of `core` behind the source: `src` is the source, `end` the end of the space for its text, `out`
 /// where the tokens go. Returns the number of tokens.
-pub fn lex_prelude(src: *const u8, end: usize, out: &mut [u32], syms: &Syms) -> usize {
-    let all = unsafe {
-        std::ptr::copy_nonoverlapping(PRELUDE.as_ptr(), (src as *mut u8).add(end), PRELUDE.len());
-        std::slice::from_raw_parts(src, end + PRELUDE.len() + 128)
-    };
+pub fn lex_prelude(src: crate::atoms::Text, end: usize, out: &mut [u32], syms: &Syms) -> usize {
+    src.put(end, PRELUDE.as_bytes());
+    let all = &src[..end + PRELUDE.len() + 128];
     let n = lex(all, end, end + PRELUDE.len(), out, syms, None, None).unwrap_or_else(|e| panic!("prelude: {}", e.1));
     assert!(n < PTOKS);
     for t in &mut out[..n] {
@@ -6778,7 +6776,7 @@ impl G {
         let near = if p != 0 {
             let near = last.iter().find(|x| same && x.0 >= c.base && p.wrapping_sub(x.1) < 64);
             l = match near {
-                Some(x) => match crate::lex::newlines(self.src, x.1) & !(!0 << (p - x.1)) {
+                Some(x) => match crate::lex::newlines(&self.src, x.1) & !(!0 << (p - x.1)) {
                     0 => x.2,
                     m => (x.2 .0 + m.count_ones(), x.1 + 64 - m.leading_zeros() as usize),
                 },
@@ -6802,7 +6800,7 @@ impl G {
                     (q - c.base - n, s)
                 }
             };
-            p = crate::lex::nth(self.src, s, n, &mut l).unwrap_or_else(|| {
+            p = crate::lex::nth(&self.src, s, n, &mut l).unwrap_or_else(|| {
                 let p = self.offset(q);
                 l = self.line_in(c, p);
                 p
@@ -6935,7 +6933,7 @@ impl G {
         if self.mine(r) {
             last(&self.mac.log)
         } else if let Some(l) = self.left_by(r) {
-            last(if r < X0 { l.log.0 } else { l.log.1 })
+            last(if r < X0 { l.macro_scopes() } else { l.log.1 })
         } else {
             self.mac.logs.iter().rev().find_map(|l| last(if r < X0 { l.0 } else { l.1 }))
         }

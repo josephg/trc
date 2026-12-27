@@ -1,6 +1,7 @@
 //! What a panic says, and where. The code of a check that fails only calls the panic routine (`cg::RPANIC`): the
 //! address behind that call finds the message and the place in a table, which is all that both cost. It is made here;
 //! `rt_report` of core/rt/routines.rs reads it. Design: docs/design/panics.md.
+use crate::plain::Written;
 use crate::{glob::*, ir::*, load::File};
 
 /// Kinds of messages. Up to `EXPLICIT` they are in `TEXTS`, from `INDEX` on with operands.
@@ -104,6 +105,9 @@ struct Part {
     file: u32,
     flags: u32,
 }
+crate::plain! {
+    Part { at rec file flags }
+}
 /// The place is that of the caller | and the fn, which calls nothing, has pushed the address behind the call | a
 /// routine | one that only overflows.
 const TRACK: u32 = 1;
@@ -117,8 +121,8 @@ const BARE: u32 = 16;
 pub struct Sites {
     /// Of the fn being compiled.
     pub raw: Vec<Site>,
-    rec: Vec<u8>,
-    parts: Vec<Part>,
+    rec: Written<u8>,
+    parts: Written<Part>,
     /// Not looked for yet in those of an image.
     files: Vec<(Option<&'static File>, u32)>,
 }
@@ -203,11 +207,15 @@ impl Sites {
                 if cur.is_none() {
                     self.rest(g, b, at, up);
                 }
-                self.parts
-                    .push(Part { at: s.at - 1, rec: self.rec.len() as u32, file: file as u32, flags: 0 });
+                self.parts.to_mut().push(Part {
+                    at: s.at - 1,
+                    rec: self.rec.len() as u32,
+                    file: file as u32,
+                    flags: 0,
+                });
                 (cur, line, at) = (None, 0, s.at - 1);
             } else if cur != Some(file) {
-                self.parts.push(Part {
+                self.parts.to_mut().push(Part {
                     at,
                     rec: self.rec.len() as u32,
                     file: file as u32,
@@ -223,35 +231,35 @@ impl Sites {
                 cur = Some(file);
             }
             let (l, col) = g.place(q);
-            var(&mut self.rec, (s.at - at) as u64);
+            var(self.rec.to_mut(), (s.at - at) as u64);
             let kind = match a.what() {
                 pn::OP => op_kind(ins.op) + if s.i & BY0 != 0 { pn::ZERO } else { 0 },
                 pn::MAY => pn::CALL,
                 k => k,
             };
-            self.rec.push(kind as u8);
-            var(&mut self.rec, zig(l as i64 - line));
-            var(&mut self.rec, col as u64);
+            self.rec.to_mut().push(kind as u8);
+            var(self.rec.to_mut(), zig(l as i64 - line));
+            var(self.rec.to_mut(), col as u64);
             (line, at) = (l as i64, s.at);
             match kind {
                 pn::INDEX..=pn::ORDER => {
-                    opnd(&mut self.rec, s.x);
-                    opnd(&mut self.rec, s.y);
+                    opnd(self.rec.to_mut(), s.x);
+                    opnd(self.rec.to_mut(), s.y);
                 }
                 pn::ALIGN | pn::ENUM => {
-                    opnd(&mut self.rec, s.x);
-                    opnd(&mut self.rec, s.y);
+                    opnd(self.rec.to_mut(), s.x);
+                    opnd(self.rec.to_mut(), s.y);
                 }
                 pn::TEXT => {
                     let t = &g.ob(ins.a as usize).bytes;
-                    var(&mut self.rec, t.len() as u64);
-                    self.rec.extend(t);
+                    var(self.rec.to_mut(), t.len() as u64);
+                    self.rec.to_mut().extend(t);
                 }
                 pn::COND => {
                     let mut t = String::new();
                     g.write_text(ins.a, ins.b, &mut t);
-                    var(&mut self.rec, t.len() as u64);
-                    self.rec.extend(t.as_bytes());
+                    var(self.rec.to_mut(), t.len() as u64);
+                    self.rec.to_mut().extend(t.as_bytes());
                 }
                 _ => {}
             }
@@ -266,7 +274,7 @@ impl Sites {
     /// From `at` on there are no records of a fn that tells the place of its caller.
     fn rest(&mut self, g: &G, b: &Ir, at: u32, up: Option<u32>) {
         let (file, flags) = g.cut(b.def).map_or((0, BARE), |c| (self.file(c.file, b.def) as u32, 0));
-        self.parts.push(Part {
+        self.parts.to_mut().push(Part {
             at,
             rec: self.rec.len() as u32,
             file,
@@ -288,16 +296,18 @@ impl Sites {
     /// records. Gives its line.
     fn tracked(&mut self, g: &G, b: &Ir, up: Option<u32>) -> i64 {
         let (l, col) = if b.def == 0 { (0, 0) } else { g.place(b.def) };
-        var(&mut self.rec, up.unwrap_or(0) as u64);
-        var(&mut self.rec, l as u64);
-        var(&mut self.rec, col as u64);
+        var(self.rec.to_mut(), up.unwrap_or(0) as u64);
+        var(self.rec.to_mut(), l as u64);
+        var(self.rec.to_mut(), col as u64);
         l as i64
     }
     /// Code that says nothing starts at `at`.
     #[inline]
     pub fn none(&mut self, at: u32) {
         if self.parts.last().is_some_and(|p| p.flags & TRACK != 0) {
-            self.parts.push(Part { at, rec: self.rec.len() as u32, file: 0, flags: BARE });
+            self.parts
+                .to_mut()
+                .push(Part { at, rec: self.rec.len() as u32, file: 0, flags: BARE });
         }
     }
     /// `up` of the fn that starts at `at`.
@@ -325,7 +335,7 @@ impl Sites {
     pub fn absorb(&mut self, o: &Sites, at: u32) {
         let by: Vec<u32> = o.files.iter().map(|f| self.file(f.0.unwrap(), f.1) as u32).collect();
         let rec = self.rec.len() as u32;
-        self.parts.extend(o.parts.iter().map(|p| Part {
+        self.parts.to_mut().extend(o.parts.iter().map(|p| Part {
             at: p.at + at,
             rec: p.rec + rec,
             file: if p.flags & BARE != 0 {
@@ -335,7 +345,7 @@ impl Sites {
             },
             flags: p.flags,
         }));
-        self.rec.extend(&o.rec);
+        self.rec.to_mut().extend(&*o.rec);
     }
     pub fn count(&self) -> u32 {
         self.parts.len() as u32
@@ -345,17 +355,17 @@ impl Sites {
         (crate::pre::bytes(&self.parts), &self.rec, self.files.iter().map(|f| f.1).collect())
     }
     pub fn lent(r: &crate::pre::Raw) -> Sites {
-        use crate::pre::{lent, list};
+        use crate::pre::list;
         Sites {
             raw: vec![],
-            rec: lent(r.rec),
-            parts: lent(list(r.parts)),
+            rec: r.rec.into(),
+            parts: list(r.parts).into(),
             files: r.files.iter().map(|q| (None, *q)).collect(),
         }
     }
     /// The code of routine `n` starts at `at`.
     pub fn routine(&mut self, n: u32, at: u32, up: u32) {
-        self.parts.push(Part {
+        self.parts.to_mut().push(Part {
             at,
             rec: self.rec.len() as u32,
             file: 0,
@@ -369,7 +379,7 @@ impl Sites {
                     0
                 },
         });
-        var(&mut self.rec, if up == NONE { 0 } else { up as u64 });
+        var(self.rec.to_mut(), if up == NONE { 0 } else { up as u64 });
     }
 }
 

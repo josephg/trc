@@ -939,7 +939,7 @@ pub fn order<C: Gen>(
     cgs: &[C],
     batches: &[Batch],
     fnpos: &VArr<FnPlace, FnId>,
-    instances: *const Batch,
+    instances: &VArr<Batch>,
     missing: &mut Vec<u32>,
     roots: &[CodeRef],
 ) -> Order {
@@ -1130,7 +1130,7 @@ pub fn order<C: Gen>(
 struct Walk<'g> {
     g: &'g G,
     fnpos: &'g VArr<FnPlace, FnId>,
-    instances: *const Batch,
+    instances: &'g VArr<Batch>,
     /// How many buffers with code this walk knows.
     buffers: usize,
     missing: &'g mut Vec<u32>,
@@ -1219,8 +1219,7 @@ impl Walk<'_> {
                 // Code in a buffer that came after `cgs` is for the next walk.
                 crate::instances::finished(g, i).filter(|b| (b.worker as usize) < self.buffers)
             } else {
-                // SAFETY: there is a batch for each instance.
-                Some(unsafe { *self.instances.add(i as usize) })
+                Some(self.instances[i as usize])
             };
             let Some(batch) = batch else {
                 return self.missing.push(i);

@@ -302,9 +302,10 @@ impl G {
         }
         for a in self.adts.slice(self.base.adts, self.own_adts().len()) {
             for i in a.variants..a.variants + a.nvariants {
-                let x = self.variants.at(i as usize);
-                if x.state == DiscIs::Evaluating {
-                    (x.disc, x.state) = (0, DiscIs::Known);
+                let x = &self.variants[i as usize];
+                if x.state.peek() == DiscIs::Evaluating {
+                    x.disc.set(0);
+                    x.state.set(DiscIs::Known);
                 }
             }
         }

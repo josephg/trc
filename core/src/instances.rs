@@ -718,8 +718,7 @@ fn unless_error(r: Result<&'static ir::Kept, CompileError>, fx: &mut fx::Fx) -> 
 
 /// Where the IR of fn `f` goes, if whoever asks first makes it.
 pub fn body_slot(g: &G, f: FnId) -> &Slot<ir::Kept> {
-    // SAFETY: `g` stays, and the word is there as long as it, 0 at first. Nobody else reads or writes `gbodies`.
-    unsafe { Slot::at(g.gbodies.spot(f)) }
+    g.gbodies.row(f)
 }
 
 /// Is `f` one of the four fns by which all memory is asked for, and has this program of a project an allocator of its

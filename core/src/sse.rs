@@ -1000,6 +1000,7 @@ impl Cg<X64> {
             self.e(*c as u64, 1);
         }
         self.relocs
+            .to_mut()
             .extend(rel.iter().map(|r| Reloc { at: n0 + r.at, target: r.target }));
         n0 as usize
     }

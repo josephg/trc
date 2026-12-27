@@ -2077,7 +2077,7 @@ impl Fx<'_> {
     fn is_a(&mut self, e: E, ty: Ty, x: u32, fl: u32) -> (Ref, u32) {
         let scalar = self.is_cenum(ty);
         let pl = if scalar { (NOREF, 0) } else { self.place(e) };
-        let v = self.g.variants[x as usize];
+        let v = &self.g.variants[x as usize];
         if self.g.adts[v.adt].nvariants > 1 {
             let c = self.imm(self.g.disc(x as usize));
             if scalar {

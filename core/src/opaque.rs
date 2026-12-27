@@ -882,7 +882,7 @@ impl Fx<'_> {
                 // A part of another type that nothing tells, unless it is that of what never returns.
                 let me = self.sh(v);
                 if !self.divs.iter().any(|d| self.sh(*d) == me)
-                    && (me != v || self.lt.iter().any(|x| matches!(x, Lt::Link(t) if *t == me)) || {
+                    && (me != v || self.lt.iter().any(|x| matches!(x, Lt::Link(t) if t == me)) || {
                         let r = self.g.fns[self.cur.unwrap()].ret;
                         mods(r) != 0
                             || !matches!(self.g.itself(r), Some(Tk::Proj(it, _)) if self.g.defined(it) == self.hid[i].0)

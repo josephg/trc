@@ -1193,12 +1193,12 @@ impl<'g> Collect<'g> {
             self.o.variants.push(Variant {
                 name,
                 adt: id,
-                disc: 0,
+                disc: Told::new(0),
                 fields: 0,
                 nfields: 0,
                 tok,
                 kind,
-                state: DiscIs::Unknown,
+                state: Told::new(DiscIs::Unknown),
                 dflt,
                 open: r & attr::INERT != 0,
             });

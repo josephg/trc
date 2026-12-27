@@ -143,6 +143,8 @@ impl<T> Default for Slot<T> {
         Slot(AtomicUsize::new(0), PhantomData)
     }
 }
+// SAFETY: 0 is an empty slot, which refers to nothing.
+unsafe impl<T> crate::zeroed::Zeroed for Slot<T> {}
 const MAKER: usize = 1;
 const FAILED: usize = 2;
 /// What is in a slot with this in it.
@@ -172,13 +174,6 @@ impl<T> Drop for Claim<'_, T> {
     }
 }
 impl<T> Slot<T> {
-    /// The slot at `p`.
-    ///
-    /// # Safety
-    /// `p` stays valid, and while threads share it, it is read and written only as a `Slot` or by atomic operations.
-    pub unsafe fn at<'a>(p: *mut usize) -> &'a Slot<T> {
-        unsafe { &*(p as *const Slot<T>) }
-    }
     /// What is in it; if nothing is, `make` fills it. If that unwinds it is empty again, or `FAILED` if `once`.
     pub fn get(&self, once: bool, make: impl FnOnce() -> &'static T) -> Filled<T> {
         loop {

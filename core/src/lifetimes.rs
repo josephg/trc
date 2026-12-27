@@ -4980,7 +4980,7 @@ impl Fx<'_> {
         let mut p = a.tok + 1;
         for v in a.variants..a.variants + a.nvariants {
             p = g.present(p, NONE, |q| g.skip_variant(q)) + 1;
-            let v = g.variants[v as usize];
+            let v = &g.variants[v as usize];
             self.each_in(p, v.kind, f)?;
             if v.kind != Form::Unit {
                 p += g.tok(p).payload() + 1;

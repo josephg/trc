@@ -127,9 +127,9 @@ impl Drop for Code {
 /// `Gen::absorb` but for the frames.
 pub fn absorb(
     code: &mut Code,
-    relocs: &mut Vec<Reloc>,
+    relocs: &mut crate::plain::Written<Reloc>,
     sites: &mut Sites,
-    (c, r, s): (&Code, Vec<Reloc>, &Sites),
+    (c, r, s): (&Code, &[Reloc], &Sites),
 ) -> [u32; 4] {
     code.n = code.n.next_multiple_of(16);
     let at = code.n as u32;
@@ -138,7 +138,7 @@ pub fn absorb(
     }
     code.extend(c.part(0, c.n));
     let l = [at, relocs.len() as u32, 0, sites.count()];
-    relocs.extend(r.into_iter().map(|r| Reloc { at: r.at + at, ..r }));
+    relocs.to_mut().extend(r.iter().map(|r| Reloc { at: r.at + at, ..*r }));
     sites.absorb(s, at);
     l
 }
@@ -169,7 +169,7 @@ pub trait Gen: Send + Sync + Sized {
     fn need(&self) -> [u32; 2] {
         [0; 2]
     }
-    fn relocs(&self) -> &Vec<Reloc>;
+    fn relocs(&self) -> &[Reloc];
     fn sites(&self) -> &Sites;
     fn unw(&self) -> &Unw;
     fn lines(&self) -> &Lines {
@@ -212,6 +212,9 @@ pub struct Reloc {
     pub at: u32,
     /// See `RelocTarget`.
     pub target: u32,
+}
+crate::plain! {
+    Reloc { at target }
 }
 impl Reloc {
     #[inline(always)]
@@ -476,7 +479,7 @@ pub struct Signs {
 }
 pub struct Cg<I> {
     pub code: Code,
-    pub relocs: Vec<Reloc>,
+    pub relocs: crate::plain::Written<Reloc>,
 
     /// The last call with `SIMDC` that left a vector in the first register: which, the end of its code, and where it
     /// wrote it.
@@ -585,7 +588,7 @@ where
             ix: None,
             aligns: 0,
             code: Code::new(cap, sure),
-            relocs: vec![],
+            relocs: Default::default(),
             home: vec![],
             kinds: vec![],
             loc: vec![],
@@ -649,13 +652,8 @@ where
     }
     fn old(r: &crate::pre::Raw) -> Self {
         let mut x = Self::new(0, 0);
-        (x.code, x.relocs, x.sites, x.lines, x.unw) = (
-            Code::old(r.code),
-            crate::pre::lent(crate::pre::list(r.relocs)),
-            Sites::lent(r),
-            Lines::lent(r),
-            Unw::lent(r),
-        );
+        (x.code, x.relocs, x.sites, x.lines, x.unw) =
+            (Code::old(r.code), crate::pre::list(r.relocs).into(), Sites::lent(r), Lines::lent(r), Unw::lent(r));
         x
     }
     fn settle(&mut self) {
@@ -670,7 +668,7 @@ where
     fn need(&self) -> [u32; 2] {
         self.nudge.need()
     }
-    fn relocs(&self) -> &Vec<Reloc> {
+    fn relocs(&self) -> &[Reloc] {
         &self.relocs
     }
     fn sites(&self) -> &Sites {
@@ -686,7 +684,7 @@ where
         &self.unw
     }
     fn absorb(&mut self, o: Self) -> [u32; 4] {
-        let mut l = absorb(&mut self.code, &mut self.relocs, &mut self.sites, (&o.code, o.relocs, &o.sites));
+        let mut l = absorb(&mut self.code, &mut self.relocs, &mut self.sites, (&o.code, &o.relocs, &o.sites));
         l[2] = self.unw.frs.len() as u32;
         self.unw.absorb(o.unw, l[0]);
         self.lines.absorb(&o.lines, l[0]);
@@ -744,7 +742,7 @@ where
             }
             self.code.hi = self.code.hi.max(self.code.n);
             self.code.n = n0;
-            self.relocs.truncate(r0);
+            self.relocs.to_mut().truncate(r0);
         }
         if !self.sites.raw.is_empty() || b.track {
             self.track(g, b);
@@ -881,7 +879,7 @@ where
             .note(self.code.n as u32, crate::routines::FRAME[g.target.arch as usize][n as usize]);
         self.sites
             .routine(n, self.code.n as u32, crate::routines::UP[g.target.arch as usize][n as usize]);
-        append(g, n, &mut self.code, &mut self.relocs, self.depth);
+        append(g, n, &mut self.code, self.relocs.to_mut(), self.depth);
     }
     fn moved(&mut self, g: &G, t: Ty) {
         let l = g.layout(t);

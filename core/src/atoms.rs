@@ -51,6 +51,36 @@ impl Words {
         self.0.as_ptr() as *mut u8
     }
 }
+/// All source text: that of files, and behind it what macros make. Whoever has taken a place in it writes that once,
+/// before anybody is told of it, while others read what is elsewhere.
+#[derive(Clone, Copy)]
+pub struct Text(&'static [u8]);
+impl std::ops::Deref for Text {
+    type Target = [u8];
+    #[inline(always)]
+    fn deref(&self) -> &[u8] {
+        self.0
+    }
+}
+impl Text {
+    /// Memory that may be written, but for what is there already.
+    pub fn over(all: &'static [u8]) -> Text {
+        Text(all)
+    }
+    pub fn whole(self) -> &'static [u8] {
+        self.0
+    }
+    /// Room for `n` bytes that this thread has just taken for itself.
+    #[allow(clippy::mut_from_ref)]
+    pub fn room(self, at: usize, n: usize) -> &'static mut [u8] {
+        let l = &self.0[at..at + n];
+        // SAFETY: nobody else has been told of it, and the memory may be written, see `over`.
+        unsafe { std::slice::from_raw_parts_mut(l.as_ptr().cast_mut(), n) }
+    }
+    pub fn put(self, at: usize, text: &[u8]) {
+        self.room(at, text.len()).copy_from_slice(text);
+    }
+}
 #[test]
 fn what_is_written_is_there() {
     let w = Words::over(crate::util::rows(64));

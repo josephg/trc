@@ -79,6 +79,9 @@ struct Head {
     relocs: (u32, u32),
     unset: (u32, u32),
 }
+crate::plain! {
+    Head { align flags own code bytes relocs unset }
+}
 
 /// What one image has. `from`: its first object, fn, closure and const.
 pub struct Part {
@@ -167,20 +170,7 @@ pub struct Raw {
     /// `Ir::lines` and `Ir::into` of the bodies, `lines::Ready`, the fns that `Known` looks at, and `G::bodies`.
     pub lines: [&'static [u8]; 4],
 }
-/// A list that lies in an image. Never to be dropped or changed.
-pub fn lent<T>(b: &'static [T]) -> Vec<T> {
-    if b.is_empty() {
-        vec![]
-    } else {
-        unsafe { Vec::from_raw_parts(b.as_ptr() as *mut T, b.len(), b.len()) }
-    }
-}
-pub fn bytes<T>(v: &[T]) -> &[u8] {
-    unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) }
-}
-pub fn list<T>(b: &'static [u8]) -> &'static [T] {
-    unsafe { std::slice::from_raw_parts(b.as_ptr() as *const T, b.len() / std::mem::size_of::<T>()) }
-}
+pub use crate::plain::{bytes, list};
 fn hash(k: &Key) -> usize {
     let h = mix((k[0] as u64) << 32 | k[1] as u64, 0x9E37_79B9_7F4A_7C15);
     mix(h ^ ((k[2] as u64) << 32 | k[3] as u64), 0x9E37_79B9_7F4A_7C15) as usize
@@ -316,8 +306,8 @@ impl G {
     #[inline(never)]
     fn old_ob(&self, i: usize) -> &Obj {
         let (o, h) = self.old_head(i);
-        fn part<T>(l: &'static [T], x: (u32, u32)) -> Vec<T> {
-            lent(&l[x.0 as usize..(x.0 + x.1) as usize])
+        fn part<T: Clone>(l: &[T], x: (u32, u32)) -> Vec<T> {
+            l[x.0 as usize..(x.0 + x.1) as usize].to_vec()
         }
         let new = Box::leak(Box::new(Obj {
             bytes: part(o.bytes, h.bytes),

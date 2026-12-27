@@ -1300,7 +1300,7 @@ impl Emit for Cg<X64> {
     }
     fn codeaddr(&mut self, r: u32, target: u32) {
         self.head(W, LEA, 5, r, 0, 0);
-        self.relocs.push(Reloc { at: self.code.n as u32, target });
+        self.relocs.to_mut().push(Reloc { at: self.code.n as u32, target });
         self.e(0, 4);
     }
     // mov r, fs:[0]; lea r, [r + n], where the linker writes n.
@@ -1312,7 +1312,7 @@ impl Emit for Cg<X64> {
         if low == 4 {
             self.e(0x24, 1);
         }
-        self.relocs.push(Reloc { at: self.code.n as u32, target: ROBJ | o });
+        self.relocs.to_mut().push(Reloc { at: self.code.n as u32, target: ROBJ | o });
         self.e(0, 4);
     }
     fn jump(&mut self, b: &Ir, l: u32) {
@@ -1419,7 +1419,7 @@ impl Emit for Cg<X64> {
     }
     fn trap(&mut self) -> u32 {
         let at = self.code.n as u32;
-        self.relocs.push(Reloc { at: at + 1, target: RPANIC });
+        self.relocs.to_mut().push(Reloc { at: at + 1, target: RPANIC });
         self.e(0xe8, 5);
         at
     }
@@ -2118,7 +2118,9 @@ impl Emit for Cg<X64> {
         } else {
             self.e(0xe8, 1);
         } // an imported fn: through its slot; what the crates of the library declare for each other is none
-        self.relocs.push(Reloc { at: self.code.n as u32, target: target.bits() });
+        self.relocs
+            .to_mut()
+            .push(Reloc { at: self.code.n as u32, target: target.bits() });
         self.e(0, 4);
         // C leaves the upper bits of small results open.
         if let Some(f) = f {
@@ -2189,7 +2191,9 @@ impl Emit for Cg<X64> {
     }
     fn tail(&mut self, target: CodeRef) {
         self.e(0xe9, 1);
-        self.relocs.push(Reloc { at: self.code.n as u32, target: target.bits() });
+        self.relocs
+            .to_mut()
+            .push(Reloc { at: self.code.n as u32, target: target.bits() });
         self.e(0, 4);
     }
     fn unless_flag(&mut self, off: i32) -> usize {

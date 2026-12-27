@@ -1029,6 +1029,8 @@ impl From<ConstId> for LinkedBits {
 }
 crate::plain_keys! {
     Def: u32;
+    FnId: u32;
+    crate::insts::CodeRef: u32;
     Ty: u32;
     CallableBits: u32;
 }

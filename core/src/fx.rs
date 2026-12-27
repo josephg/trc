@@ -286,20 +286,36 @@ struct LinkNote {
     /// All local types, only with DERUST_STRICT.
     copy: Vec<Lt>,
 }
-/// The local types. `sh` may need a new one, `Lt::Ptr`, with nothing but a `&self`: hence the cell. References into it
-/// are never kept.
+/// The local types. `sh` may need a new one, `Lt::Ptr`, with nothing but a `&self`: hence the cell.
 #[derive(Default)]
-struct Lts(std::cell::UnsafeCell<Vec<Lt>>);
-impl std::ops::Deref for Lts {
-    type Target = Vec<Lt>;
-    #[inline]
-    fn deref(&self) -> &Vec<Lt> {
-        unsafe { &*self.0.get() }
+struct Lts(std::cell::RefCell<Vec<Lt>>);
+impl Lts {
+    #[inline(always)]
+    fn at(&self, i: usize) -> Lt {
+        self.0.borrow()[i]
     }
-}
-impl std::ops::DerefMut for Lts {
+    fn get(&self, i: usize) -> Option<Lt> {
+        self.0.borrow().get(i).copied()
+    }
     #[inline]
-    fn deref_mut(&mut self) -> &mut Vec<Lt> {
+    fn set(&self, i: usize, to: Lt) {
+        self.0.borrow_mut()[i] = to;
+    }
+    /// Returns it as a type.
+    #[inline]
+    fn push(&self, x: Lt) -> Ty {
+        let mut all = self.0.borrow_mut();
+        all.push(x);
+        Ty::local(all.len() as u32 - 1)
+    }
+    fn len(&self) -> usize {
+        self.0.borrow().len()
+    }
+    fn iter(&self) -> impl Iterator<Item = Lt> + '_ {
+        (0..self.len()).map(|i| self.at(i))
+    }
+    /// For what goes over all of them.
+    fn all(&mut self) -> &mut Vec<Lt> {
         self.0.get_mut()
     }
 }
@@ -1823,7 +1839,7 @@ impl<'g> Fx<'g> {
     }
     /// `reset` between signatures, most of which only read types.
     pub fn reset_sig(&mut self) {
-        if self.b.insts.is_empty() && self.lt.is_empty() && self.vars.is_empty() && self.b.labels.len() == 1 {
+        if self.b.insts.is_empty() && self.lt.len() == 0 && self.vars.is_empty() && self.b.labels.len() == 1 {
             self.x.reset();
             self.psc.clear();
             self.half = false;
@@ -2071,8 +2087,7 @@ impl<'g> Fx<'g> {
         if self.lt.len() as u32 == self.wnext && !self.trying {
             return self.forced();
         }
-        self.lt.push(if int { Lt::IntVar } else { Lt::Var });
-        Ty::local(self.lt.len() as u32 - 1)
+        self.lt.push(if int { Lt::IntVar } else { Lt::Var })
     }
     fn remod(&self, base: Ty, ms: u32) -> Ty {
         let mut b = base;
@@ -2100,21 +2115,19 @@ impl<'g> Fx<'g> {
         l.retain(|x| matches!(self.lt.get(x.local_number() as usize), Some(Lt::Ptr(_))));
         if let Some(x) = l
             .iter()
-            .find(|x| matches!(self.lt[x.local_number() as usize], Lt::Ptr(u) if u == t))
+            .find(|x| matches!(self.lt.at(x.local_number() as usize), Lt::Ptr(u) if u == t))
         {
             return *x;
         }
-        // SAFETY: no reference into the list is alive.
-        let v = unsafe { &mut *self.lt.0.get() };
-        v.push(Lt::Ptr(t));
-        l.push(Ty::local(v.len() as u32 - 1));
-        *l.last().unwrap()
+        let new = self.lt.push(Lt::Ptr(t));
+        l.push(new);
+        new
     }
     /// `G::deref`, also for local types.
     #[inline]
     fn der(&self, t: Ty) -> (u32, Ty) {
         if t.is_local() && mods(t) >> 3 == 0 {
-            if let Lt::Ptr(i) = self.lt[t.local_number() as usize] {
+            if let Lt::Ptr(i) = self.lt.at(t.local_number() as usize) {
                 return (mods(t), i);
             }
         }
@@ -2124,7 +2137,7 @@ impl<'g> Fx<'g> {
     #[inline]
     pub(crate) fn sh(&self, mut t: Ty) -> Ty {
         while t.is_local() && t != Ty::NONE {
-            match self.lt[t.local_number() as usize] {
+            match self.lt.at(t.local_number() as usize) {
                 Lt::Link(u) => t = if mods(t) == 0 { u } else { self.remod(u, mods(t)) },
                 _ => break,
             }
@@ -2145,7 +2158,7 @@ impl<'g> Fx<'g> {
         if !t.is_local() || t == Ty::NONE {
             return t;
         }
-        let r = match self.lt[t.local_number() as usize] {
+        let r = match self.lt.at(t.local_number() as usize) {
             Lt::IntVar if dflt => t::I32,
             Lt::FloatVar if dflt => t::F64,
             Lt::Ptr(e) => {
@@ -2251,7 +2264,7 @@ impl<'g> Fx<'g> {
         }
         let var = |s: &Self, x: Ty| {
             if x.is_local() && mods(x) == 0 {
-                match s.lt[x.local_number() as usize] {
+                match s.lt.at(x.local_number() as usize) {
                     Lt::IntVar => 1,
                     Lt::Var => 2,
                     Lt::FloatVar => 3,
@@ -2346,7 +2359,7 @@ impl<'g> Fx<'g> {
     /// Structural view of a (head-resolved, non-pointer) type.
     fn lk(&self, t: Ty) -> Lt {
         if t.is_local() {
-            return match self.lt[t.local_number() as usize] {
+            return match self.lt.at(t.local_number() as usize) {
                 Lt::Array(e, n) if n.ty().is_some() => Lt::Array(e, self.ln(n)),
                 l => l,
             };
@@ -2370,7 +2383,7 @@ impl<'g> Fx<'g> {
     }
     pub(super) fn is_var(&self, t: Ty) -> bool {
         let t = self.sh(t);
-        t != Ty::NONE && t.is_local() && mods(t) == 0 && matches!(self.lt[t.local_number() as usize], Lt::Var)
+        t != Ty::NONE && t.is_local() && mods(t) == 0 && matches!(self.lt.at(t.local_number() as usize), Lt::Var)
     }
     /// A bare generic parameter: a value whose register class only the instance knows. Kept in memory.
     /// So is an associated type of one.
@@ -2381,7 +2394,7 @@ impl<'g> Fx<'g> {
             || t.is_local()
                 && mods(t) == 0
                 && t != Ty::NONE
-                && matches!(self.lt[t.local_number() as usize], Lt::Opq(..))
+                && matches!(self.lt.at(t.local_number() as usize), Lt::Opq(..))
     }
     /// The register class of a value of this type is not known yet: a parameter, or a variable that a later statement
     /// may fix. Such values live in memory. Reading one after its type became known loads it (`pre`).
@@ -2399,7 +2412,7 @@ impl<'g> Fx<'g> {
         let a = if mods(t) != 0 || t.is_prim() {
             return t;
         } else if t.is_local() {
-            let Lt::App(a, ..) = self.lt[t.local_number() as usize] else {
+            let Lt::App(a, ..) = self.lt.at(t.local_number() as usize) else {
                 return t;
             };
             a
@@ -2444,7 +2457,7 @@ impl<'g> Fx<'g> {
         if !b.is_local() {
             return self.g.no_size(b);
         }
-        match self.lt[b.local_number() as usize] {
+        match self.lt.at(b.local_number() as usize) {
             Lt::Slice(_) | Lt::Dyn(..) => true,
             Lt::Var => self.late_var(b.local_number(), false),
             // Its arguments are not known yet, and it may be one of these.
@@ -2497,7 +2510,7 @@ impl<'g> Fx<'g> {
             return false;
         }
         if b.is_local() {
-            return match self.lt[b.local_number() as usize] {
+            return match self.lt.at(b.local_number() as usize) {
                 Lt::Var => self.late_var(b.local_number(), true),
                 Lt::Opq(it, _) if self.g.may_lack_opaque(it) => self.late_var(b.local_number(), true),
                 Lt::App(..) => {
@@ -2704,8 +2717,7 @@ impl<'g> Fx<'g> {
         r
     }
     fn newlt(&mut self, l: Lt) -> Ty {
-        self.lt.push(l);
-        Ty::local(self.lt.len() as u32 - 1)
+        self.lt.push(l)
     }
     fn mkfnptr(&mut self, e: Ty, m: Ty) -> Ty {
         let e = self.norm(e, false);
@@ -4688,9 +4700,9 @@ impl<'g> Fx<'g> {
     pub(super) fn link(&mut self, v: Ty, to: Ty) {
         let i = v.local_number();
         if self.noting != 0 {
-            self.noted.push((i, self.lt[i as usize]));
+            self.noted.push((i, self.lt.at(i as usize)));
         }
-        self.lt[i as usize] = Lt::Link(to);
+        self.lt.set(i as usize, Lt::Link(to));
     }
     /// Begins to note which variables get a type, for `undo_links` or `end_note`.
     fn note_links(&mut self) -> LinkNote {
@@ -4709,7 +4721,7 @@ impl<'g> Fx<'g> {
         let note = self.note_links();
         let n = note.types;
         if self.g.watched && (n < 1 << 10 || crate::util::mix(n as u64, self.p as u64) & 255 == 0) {
-            return LinkNote { copy: self.lt.to_vec(), ..note };
+            return LinkNote { copy: self.lt.iter().collect(), ..note };
         }
         note
     }
@@ -4729,7 +4741,7 @@ impl<'g> Fx<'g> {
         self.cut_lt(note.types);
         while self.noted.len() > note.noted {
             let (i, old) = self.noted.pop().unwrap();
-            if let Some(x) = self.lt.get_mut(i as usize) {
+            if let Some(x) = self.lt.all().get_mut(i as usize) {
                 *x = old;
             }
         }
@@ -4740,12 +4752,12 @@ impl<'g> Fx<'g> {
             facts.risks.truncate(note.risks);
         }
         // Something that writes to `lt` without `link` would show here.
-        assert!(note.copy.is_empty() || *self.lt == note.copy, "a trial left something in the local types");
+        assert!(note.copy.is_empty() || *self.lt.all() == note.copy, "a trial left something in the local types");
     }
     /// Forgets all local types from `n` on, and what is known by them.
     #[inline]
     fn cut_lt(&mut self, n: usize) {
-        self.lt.truncate(n);
+        self.lt.all().truncate(n);
         while self.moving.last().is_some_and(|x| x.0.local_number() as usize >= n) {
             self.moving.pop();
         }
@@ -7116,7 +7128,7 @@ impl<'g> Fx<'g> {
         while i < self.pending.len() {
             self.polls = true;
             let o = self.pending[i];
-            let waits = !all && o.watch != NONE && !matches!(self.lt[o.watch as usize], Lt::Link(_));
+            let waits = !all && o.watch != NONE && !matches!(self.lt.at(o.watch as usize), Lt::Link(_));
             if waits
                 || !(if self.telling {
                     self.try_with_others(i)
@@ -7257,7 +7269,7 @@ impl<'g> Fx<'g> {
         if !self.pending.is_empty() && self.lt.iter().any(|x| matches!(x, Lt::FloatVar)) {
             self.single();
         }
-        for x in self.lt.iter_mut() {
+        for x in self.lt.all().iter_mut() {
             match x {
                 Lt::IntVar => *x = Lt::Link(t::I32),
                 Lt::FloatVar => *x = Lt::Link(t::F64),
@@ -8543,7 +8555,7 @@ impl<'g> Fx<'g> {
             return None;
         }
         if t.is_local() {
-            return match self.lt[t.local_number() as usize] {
+            return match self.lt.at(t.local_number() as usize) {
                 Lt::App(a, ..) => Some(a),
                 _ => None,
             };
@@ -8643,7 +8655,7 @@ impl<'g> Fx<'g> {
     }
     /// Type and place of field `fi` (global index) of nominal type `ty` at `p + off`.
     fn fplace(&mut self, ty: Ty, p: Ref, off: u32, fi: u32) -> (Ty, Ref, u32) {
-        let f = self.g.fields[fi as usize];
+        let f = &self.g.fields[fi as usize];
         let ty = self.sh(ty);
         if self.pk {
             let r = self.fplace1(ty, p, off, fi);
@@ -8659,7 +8671,7 @@ impl<'g> Fx<'g> {
             return r;
         }
         if !ty.is_local() && self.g.plain(ty) && !matches!(self.g.itself(ty), Some(Tk::App(..))) {
-            return (self.plain_ty(f.ty), p, off + f.off);
+            return (self.plain_ty(f.ty), p, off + f.off.peek());
         }
         self.fplace1(ty, p, off, fi)
     }
@@ -8671,9 +8683,9 @@ impl<'g> Fx<'g> {
     }
     #[inline]
     pub(crate) fn fplace1(&mut self, ty: Ty, p: Ref, off: u32, fi: u32) -> (Ty, Ref, u32) {
-        let f = self.g.fields[fi as usize];
+        let f = &self.g.fields[fi as usize];
         if !ty.is_local() && self.g.plain(ty) && !matches!(self.g.itself(ty), Some(Tk::App(..))) {
-            return (self.plain_ty(f.ty), p, off + f.off);
+            return (self.plain_ty(f.ty), p, off + f.off.peek());
         }
         if !ty.is_local() && self.g.canon(ty) {
             let q = self.addr(p, off);
@@ -9559,7 +9571,7 @@ impl<'g> Fx<'g> {
             };
         }
         if t.is_local() {
-            return match self.lt[t.local_number() as usize] {
+            return match self.lt.at(t.local_number() as usize) {
                 Lt::IntVar | Lt::FloatVar => Cls::Scalar,
                 Lt::Var => {
                     if self.opent.get() == 0 {
@@ -10986,7 +10998,7 @@ impl<'g> Fx<'g> {
     /// `fl`: a float will do too. Is it `f16`?
     fn need_num(&mut self, t: Ty, fl: bool) -> bool {
         let t = self.sh(t);
-        if is_int(t) || t.is_local() && mods(t) == 0 && matches!(self.lt[t.local_number() as usize], Lt::IntVar) {
+        if is_int(t) || t.is_local() && mods(t) == 0 && matches!(self.lt.at(t.local_number() as usize), Lt::IntVar) {
             return false;
         }
         if fl && self.is_flo(t) {
@@ -11006,7 +11018,7 @@ impl<'g> Fx<'g> {
     }
     fn is_flo(&self, t: Ty) -> bool {
         let t = self.sh(t);
-        is_float(t) || t.is_local() && mods(t) == 0 && matches!(self.lt[t.local_number() as usize], Lt::FloatVar)
+        is_float(t) || t.is_local() && mods(t) == 0 && matches!(self.lt.at(t.local_number() as usize), Lt::FloatVar)
     }
     /// A cast from or to a float.
     #[inline(never)]
@@ -11361,16 +11373,16 @@ impl<'g> Fx<'g> {
             self.numbers_in(e.ty(), &mut l);
         }
         let at = |v: Ty| v.local_number() as usize;
-        let old: Vec<Lt> = l.iter().map(|v| self.lt[at(*v)]).collect();
+        let old: Vec<Lt> = l.iter().map(|v| self.lt.at(at(*v))).collect();
         for (v, o) in l.iter().zip(&old) {
             let n = self.newvar(true);
-            self.lt[at(n)] = *o;
-            self.lt[at(*v)] = Lt::Link(n);
+            self.lt.set(at(n), *o);
+            self.lt.set(at(*v), Lt::Link(n));
             self.numeq.push((*v, n, self.p - 1, (e.ty(), to)));
         }
         let r = self.cast(e, to);
         for (v, o) in l.iter().zip(&old) {
-            self.lt[at(*v)] = *o;
+            self.lt.set(at(*v), *o);
         }
         r
     }
@@ -17918,7 +17930,7 @@ impl<'g> Fx<'g> {
             if is_int(w) {
                 return w;
             }
-            if w.is_local() && mods(w) == 0 && matches!(self.lt[w.local_number() as usize], Lt::IntVar) {
+            if w.is_local() && mods(w) == 0 && matches!(self.lt.at(w.local_number() as usize), Lt::IntVar) {
                 return w;
             }
         }
@@ -18340,7 +18352,7 @@ impl<'g> Fx<'g> {
     /// Same for field `fi` of a value of type `ty` being built at `ds`.
     fn finit(&mut self, ty: Ty, ds: Dst, fi: u32) {
         if self.adt_of(ty).is_some_and(|a| self.g.adts[a].np == 0) {
-            let f = self.g.fields[fi as usize];
+            let f = &self.g.fields[fi as usize];
             self.see_named(&f, self.field_tok());
             let t = self.plain_ty(f.ty);
             if !self.g.plain(ty) {
@@ -18351,14 +18363,14 @@ impl<'g> Fx<'g> {
                 }
                 return;
             }
-            self.init(t, Dst { p: ds.p, off: ds.off + f.off });
+            self.init(t, Dst { p: ds.p, off: ds.off + f.off.peek() });
             if self.dr {
-                self.part(f.ty, ds.p, ds.off + f.off);
+                self.part(f.ty, ds.p, ds.off + f.off.peek());
             }
             return;
         }
         // The offset may depend on what this very expression infers, so evaluate first.
-        let f = self.g.fields[fi as usize];
+        let f = &self.g.fields[fi as usize];
         self.see_named(&f, self.field_tok());
         let fty = if !ty.is_local() && self.g.canon(ty) {
             self.nz(f.ty)
@@ -18765,7 +18777,7 @@ impl<'g> Fx<'g> {
                     let mut found = false;
                     if a.is_enum() {
                         if within != NONE {
-                            let v = self.g.variants[std::mem::replace(&mut within, NONE) as usize];
+                            let v = &self.g.variants[std::mem::replace(&mut within, NONE) as usize];
                             let i = if idx != (v.kind == Form::Tuple) {
                                 None
                             } else if idx {
@@ -18903,7 +18915,7 @@ impl<'g> Fx<'g> {
                 .variants
                 .slice(a.variants as usize, a.nvariants as usize)
                 .iter()
-                .any(|v| v.state == DiscIs::Evaluating)
+                .any(|v| v.state.peek() == DiscIs::Evaluating)
             {
                 fail(
                     tk,
@@ -19240,8 +19252,7 @@ impl<'g> Fx<'g> {
             } else {
                 let a = self.ltl.len() as u32;
                 self.ltl.extend(&tys);
-                self.lt.push(Lt::Tuple(Elems::own(a, tys.len() as u32)));
-                Ty::local(self.lt.len() as u32 - 1)
+                self.lt.push(Lt::Tuple(Elems::own(a, tys.len() as u32)))
             };
             self.land(s0);
             for f in fix {
@@ -19386,8 +19397,8 @@ impl<'g> Fx<'g> {
             s.rewind(&mark);
             s.d.ext = ext;
             s.nostruct = ns;
-            s.lt.push(Lt::Array(ptr, Len::ZERO));
-            s.array_(Ty::local(s.lt.len() as u32 - 1), dst, 0)
+            let ty = s.lt.push(Lt::Array(ptr, Len::ZERO));
+            s.array_(ty, dst, 0)
         };
         let (mut n, mut repeated) = (0u32, None);
         let whole = self.tl_whole(end, Ty::NONE);
@@ -19495,8 +19506,8 @@ impl<'g> Fx<'g> {
                         self.rewind(&mark);
                         self.d.ext = ext;
                         self.nostruct = ns;
-                        self.lt.push(Lt::Array(f, Len::ZERO));
-                        return self.array_(Ty::local(self.lt.len() as u32 - 1), dst, n);
+                        let ty = self.lt.push(Lt::Array(f, Len::ZERO));
+                        return self.array_(ty, dst, n);
                     }
                 }
             } else {
@@ -19572,8 +19583,7 @@ impl<'g> Fx<'g> {
         } else if !ne.is_local() {
             self.intern(Tk::Array(ne, n))
         } else {
-            self.lt.push(Lt::Array(ne, n));
-            Ty::local(self.lt.len() as u32 - 1)
+            self.lt.push(Lt::Array(ne, n))
         };
         if dst.p == NOREF {
             self.b.locals[ri(ds.p)].ty = ty;
@@ -19694,7 +19704,7 @@ impl<'g> Fx<'g> {
                 && if !t.is_local() {
                     self.g.no_size(t)
                 } else {
-                    match self.lt[t.local_number() as usize] {
+                    match self.lt.at(t.local_number() as usize) {
                         Lt::Slice(_) | Lt::Dyn(..) => true,
                         Lt::App(d, ..) if self.g.adts[d].tail != t::UNIT => {
                             let e = self.end_var(t);
@@ -23021,7 +23031,7 @@ impl<'g> Fx<'g> {
                 self.err("field bound multiple times in the pattern");
             }
             seen.push(i);
-            let f = self.g.fields[(fields + i) as usize];
+            let f = &self.g.fields[(fields + i) as usize];
             self.see_field(&f, self.p);
             let t = self.let_alts(dr, alt, old);
             let want = self.inst(f.ty, gv);
@@ -25224,14 +25234,14 @@ impl<'g> Fx<'g> {
         {
             self.drain();
         }
-        if !self.lt.is_empty() {
+        if self.lt.len() != 0 {
             let mut un = false;
             for i in 0..self.lt.len() {
                 let r = self.norm(Ty::local(i as u32), true);
                 un |= r.is_local();
                 self.b.ltres.push(r);
                 if !r.is_local() {
-                    self.lt[i] = Lt::Link(r);
+                    self.lt.set(i, Lt::Link(r));
                 }
             }
             // It is read again, see `late_cast`.

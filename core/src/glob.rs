@@ -188,11 +188,11 @@ pub struct Glob {
     pub vis: u32,
     pub next: u32,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Field {
     pub name: u32,
     pub ty: Ty,
-    pub off: u32,
+    pub off: Told<u32>,
     pub vis: u32, // module in which it is visible, `LEAK`
 }
 /// What can be said of types that are not known to their end. The order counts: the least of several is what is said of
@@ -432,18 +432,18 @@ pub enum LifeIn {
 pub const IGNORE: u32 = 1;
 pub const SHOULD_PANIC: u32 = 2;
 pub const BENCH: u32 = 4;
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Variant {
     pub name: u32,
     pub adt: AdtId,
-    pub disc: i64, // see `G::disc`
+    pub disc: Told<i64>, // see `G::disc`
     pub fields: u32,
     pub nfields: u32,
     pub tok: u32, // after the `=`, or 0
     pub kind: Form,
     // of `disc`: 0 not known, 1 being evaluated, 2 known, 3 known and of 128 bits: `disc` is the type that stands for
     // the number
-    pub state: DiscIs,
+    pub state: Told<DiscIs>,
     pub dflt: bool, // that of `derive(Default)`
     pub open: bool, // `#[non_exhaustive]`
 }
@@ -1066,7 +1066,7 @@ pub struct G {
     pub files: crate::load::Files,
     /// If the crate is read from an image and not from files: their text.
     pub given: Option<std::collections::HashMap<String, &'static [u8]>>,
-    pub src: &'static [u8],
+    pub src: crate::atoms::Text,
     pub toks: Words,
     pub syms: Phase<Syms>,
     /// Number of symbols in the source.
@@ -1160,7 +1160,7 @@ pub struct G {
     pub pbatch: Phase<VArr<crate::link::Batch>>,
     pub clos: VArr<Clo, CloId>,
     /// IR of generic fns, indexed by fn.
-    pub gbodies: VArr<usize, FnId>,
+    pub gbodies: VArr<crate::waits::Slot<crate::ir::Kept>, FnId>,
     /// The second bodies of generic fns, see `Fx::wide`, made by whoever needs one first.
     pub wbodies: crate::shared::One<Mutex<HashMap<u32, std::sync::Arc<crate::waits::Slot<crate::ir::Kept>>>>>,
     /// The closures of second bodies: (fn, number there).
@@ -1415,8 +1415,6 @@ pub struct G {
     /// With `lines`: of the images.
     pub ready_lines: std::sync::OnceLock<Vec<crate::lines::Ready>>,
 }
-unsafe impl Sync for G {}
-unsafe impl Send for G {}
 
 impl G {
     /// It is never given back while someone uses it, so it can be used for as long as the process runs.
@@ -1440,9 +1438,7 @@ impl G {
     }
     /// Writes a text where macros put theirs, at a place that was just taken for it.
     pub fn put_text(&self, at: usize, text: &[u8]) {
-        let to = &self.src[at..at + text.len()];
-        // SAFETY: it is within the source, and nobody else has been told of this place.
-        unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), to.as_ptr().cast_mut(), text.len()) };
+        self.src.put(at, text);
     }
     pub fn name(&self, sym: u32) -> &str {
         if sym < s::NPRE {

@@ -716,7 +716,7 @@ impl Emit for Cg<Arm64> {
         self.codeaddr(r, ROBJ | o);
     }
     fn codeaddr(&mut self, r: u32, target: u32) {
-        self.relocs.push(Reloc { at: self.code.n as u32, target });
+        self.relocs.to_mut().push(Reloc { at: self.code.n as u32, target });
         self.w(0x90000000 | r);
         self.w(0x91000000 | r | r << 5);
     }
@@ -824,7 +824,7 @@ impl Emit for Cg<Arm64> {
             self.stand();
         }
         let at = self.code.n as u32;
-        self.relocs.push(Reloc { at, target: RPANIC });
+        self.relocs.to_mut().push(Reloc { at, target: RPANIC });
         self.w(0x94000000);
         t
     }
@@ -938,14 +938,18 @@ impl Emit for Cg<Arm64> {
         }
     }
     fn call_to(&mut self, _: &G, target: CodeRef) {
-        self.relocs.push(Reloc { at: self.code.n as u32, target: target.bits() });
+        self.relocs
+            .to_mut()
+            .push(Reloc { at: self.code.n as u32, target: target.bits() });
         self.w(0x94000000);
     }
     fn call_reg(&mut self, r: u32) {
         self.w(0xd63f0000 | r << 5);
     }
     fn tail(&mut self, target: CodeRef) {
-        self.relocs.push(Reloc { at: self.code.n as u32, target: target.bits() });
+        self.relocs
+            .to_mut()
+            .push(Reloc { at: self.code.n as u32, target: target.bits() });
         self.w(0x14000000);
     }
     fn unless_flag(&mut self, off: i32) -> usize {

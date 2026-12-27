@@ -245,7 +245,7 @@ pub fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods]) -> Vec<Hole> {
     let mut b = Base::end(g);
     // Other crates may be making types: those of this list lie together all the same.
     let types: usize = list.iter().map(|x| x.1.adts.len()).sum();
-    b.ty = unsafe { g.tys.alloc(types).offset_from(g.tys.raw()) } as u32;
+    b.ty = g.tys.claim(types).bits();
     let mut names = 0;
     let bases: Vec<Base> = list
         .iter()
@@ -565,7 +565,7 @@ impl Placed<'_> {
         }
         for (i, x) in p.variants.iter().enumerate() {
             g.variants
-                .set(b.variants as usize + i, Variant { adt: AdtId::at(b.adts + x.adt.bits()), ..*x });
+                .set(b.variants as usize + i, Variant { adt: AdtId::at(b.adts + x.adt.bits()), ..x.clone() });
             if matches!(x.kind, Form::Tuple | Form::Unit) {
                 g.mark(x.name, 1);
             }
@@ -796,7 +796,7 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
         }
         for i in 0..p.variants.len() as u32 {
             // The last such name that is not within brackets.
-            let v = g.variants[(b.variants + i) as usize];
+            let v = &g.variants[(b.variants + i) as usize];
             let a = &g.adts[v.adt];
             let (mut q, mut at) = (a.tok + 1, a.tok);
             while g.tok(q).kind() != k::RC {

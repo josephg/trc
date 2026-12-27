@@ -86,6 +86,10 @@ words! {
         };
         *ALL.get(b as usize).unwrap_or(&CloKind::Unread)
     };
+    DiscIs: AtomicU8, x => x as u8, b => {
+        const ALL: [DiscIs; 4] = [DiscIs::Unknown, DiscIs::Evaluating, DiscIs::Known, DiscIs::KnownWide];
+        *ALL.get(b as usize).unwrap_or(&DiscIs::Unknown)
+    };
     usize: AtomicU64, x => x as u64, b => b as usize;
     bool: AtomicU8, x => x as u8, b => b != 0;
     FnId: AtomicU32, x => x.bits(), b => FnId::at(b);

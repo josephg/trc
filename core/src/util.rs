@@ -658,8 +658,8 @@ impl Drop for Held<'_> {
         self.0 .0.store(false, Release);
     }
 }
-unsafe impl<T, K> Sync for VArr<T, K> {}
-unsafe impl<T, K> Send for VArr<T, K> {}
+unsafe impl<T: Send + Sync, K> Sync for VArr<T, K> {}
+unsafe impl<T: Send + Sync, K> Send for VArr<T, K> {}
 /// Macros can make any amount of code of a few lines.
 #[cold]
 #[inline(never)]
@@ -746,13 +746,16 @@ impl<T, K: Key> VArr<T, K> {
     /// Appends a run of elements. Safe to call from several threads as long as nobody uses `push`.
     pub fn extend(&self, v: &[T]) -> K::New
     where
-        T: Copy,
+        T: Clone,
     {
         let n = self.count().fetch_add(v.len(), AcqRel);
-        if n + v.len() > self.cap {
+        if v.len() > self.cap.saturating_sub(n) {
             full();
         }
-        unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), self.ptr.add(n), v.len()) };
+        for (i, x) in v.iter().enumerate() {
+            // SAFETY: there is room, and no other thread has these numbers.
+            unsafe { self.ptr.add(n + i).write(x.clone()) };
+        }
         K::new(n)
     }
     /// Claims `n` consecutive rows, which are all 0, to be filled by the caller. Thread-safe like `extend`.
@@ -989,7 +992,7 @@ pub fn retain_from<T: Copy>(l: &mut Vec<T>, from: u32, mut keep: impl FnMut(&T) 
 #[derive(Default)]
 pub struct Phase<T>(UnsafeCell<T>);
 // SAFETY: `get_mut` is refused where other threads may be reading.
-unsafe impl<T> Sync for Phase<T> {}
+unsafe impl<T: Send + Sync> Sync for Phase<T> {}
 impl<T> Phase<T> {
     pub const fn new(v: T) -> Self {
         Phase(UnsafeCell::new(v))

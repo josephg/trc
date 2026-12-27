@@ -1129,10 +1129,7 @@ impl Ir<'_> {
                 let n = l[0];
                 l = &l[1..];
                 let lines = get(&mut l, (n >> 32) as u32);
-                Box::leak(Box::new(Notes {
-                    lines: crate::pre::lent(lines),
-                    into: crate::pre::lent(get(&mut l, n as u32)),
-                }))
+                Box::leak(Box::new(Notes { lines: lines.to_vec(), into: get(&mut l, n as u32).to_vec() }))
             }
             _ => &NO_NOTES,
         };
@@ -1333,6 +1330,13 @@ impl<'a> Ir<'a> {
         self.insts
             .iter()
             .any(|i| i.op == op::DROP && g.needs_drop(crate::glob::res(g, self.ltres, i.ty)))
+    }
+    /// The instance that `instance` has put in `own`, but for the number of calls.
+    pub fn with<'b>(&self, own: &'b Own) -> Ir<'b>
+    where
+        'a: 'b,
+    {
+        Ir { ltres: &own.ltres, params: &own.params, ..*self }
     }
     /// The instance of this generic body for `args`. All types that depend on parameters sit in `ltres` (see `keep`),
     /// so nothing else needs a look: codegen resolves them as it does inferred types.

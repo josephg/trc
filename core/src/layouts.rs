@@ -1094,7 +1094,7 @@ impl G {
                 let l;
                 (l, x) = self.lay_adt(a, &p, &mut of, ty);
                 for (j, o) in of.iter().enumerate() {
-                    self.fields.at(ad.f0 as usize + j).off = *o;
+                    self.fields[ad.f0 as usize + j].off.set(*o);
                 }
                 l
             }
@@ -1151,8 +1151,8 @@ impl G {
     pub fn disc128(&self, v: usize) -> i128 {
         let d = self.disc(v);
         let x = &self.variants[v];
-        if x.state == DiscIs::KnownWide {
-            crate::ceval::wide_of(self, Ty::of_bits(x.disc as u32)) as i128
+        if x.state.peek() == DiscIs::KnownWide {
+            crate::ceval::wide_of(self, Ty::of_bits(x.disc.peek() as u32)) as i128
         } else {
             d as i128
         }
@@ -1161,8 +1161,8 @@ impl G {
     #[inline]
     pub fn disc(&self, v: usize) -> i64 {
         let x = &self.variants[v];
-        if x.state == DiscIs::Known {
-            x.disc
+        if x.state.peek() == DiscIs::Known {
+            x.disc.peek()
         } else {
             crate::ceval::disc(self, v)
         }
@@ -1241,7 +1241,7 @@ impl G {
             }
             Tk::Struct(_) | Tk::Enum(_) => {
                 self.layout(t);
-                self.fields[i as usize].off as u64
+                self.fields[i as usize].off.peek() as u64
             }
             _ => 0,
         }

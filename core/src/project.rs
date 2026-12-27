@@ -71,16 +71,19 @@ pub fn real(env: Option<&Env>, p: &str) -> std::path::PathBuf {
 }
 
 impl Left {
-    /// There are more places at which a scope of macros begins, in the text of a file. While this and the next one run
-    /// nothing else may.
+    /// Where a scope of macros begins in the text of files, and which.
+    pub fn macro_scopes(&self) -> &'static [(u32, u32)] {
+        self.log.0.get().expect("set by `finish`")
+    }
+    /// There are more of those. While this and the next one run nothing else may.
     pub fn more_scopes(&'static self, l: &[(u32, u32)]) {
-        let at = &raw const self.log.0 as *mut &'static [(u32, u32)];
-        unsafe { at.write([self.log.0, l].concat().leak()) };
+        let all = [self.macro_scopes(), l].concat();
+        self.log.0.set(Box::leak(Box::new(&*all.leak())));
     }
     /// Another stretch of source.
     pub fn more_files(&'static self, c: &'static load::Cut) {
         if let Some(l) = &self.files {
-            unsafe { (&raw const **l as *mut Libs).write(l.and(c)) };
+            l.add(c);
         }
     }
 }
@@ -150,7 +153,7 @@ pub struct Left {
     oimpls: Vec<TImplId>,
     kdefs: Vec<(ConstId, ATyId)>,
     binders: Vec<(Bound, u32)>,
-    pub log: (&'static [(u32, u32)], &'static [(u32, u32)]),
+    pub log: (ToldRef<&'static [(u32, u32)]>, &'static [(u32, u32)]),
     pub made: Vec<(u32, u32, u32)>,
     renamed: Vec<(u32, u32)>,
     pub files: Option<One<Libs>>,
@@ -196,8 +199,6 @@ pub fn other_owner(g: &G, i: impl Key) -> Option<&'static G> {
 }
 /// An empty crate that stands on the library: all others begin with what it has.
 static GROUND: OnceLock<&'static G> = OnceLock::new();
-unsafe impl Sync for Left {}
-unsafe impl Send for Left {}
 
 fn flags(g: &G) -> [bool; 8] {
     [
@@ -469,7 +470,12 @@ pub fn finish(g: &'static G, id: u64) {
         oimpls: g.oimpls.lock().unwrap().iter().filter(|x| own(x.bits())).copied().collect(),
         kdefs: g.kdefs.lock().unwrap().iter().filter(|x| own(x.0.bits())).copied().collect(),
         binders: g.binders.lock().unwrap().iter().filter(|x| g.mine(x.1)).copied().collect(),
-        log: g.mac.logs.last().copied().unwrap(),
+        log: g
+            .mac
+            .logs
+            .last()
+            .map(|l| (ToldRef::new(Some(Box::leak(Box::new(l.0)))), l.1))
+            .unwrap(),
         made: g.mac.made.clone(),
         renamed: g.mac.renamed.iter().filter(|x| x.1 == g.root.peek()).copied().collect(),
         files: g.files.old.last().copied().filter(|l| g.mine(l.first())),
@@ -972,7 +978,7 @@ impl Project {
     /// The files of call `i` that have another text now, with that; nothing for one that cannot be read.
     fn changed(&self, i: usize) -> Vec<(usize, Option<Vec<u8>>)> {
         self.note_late_files(i);
-        let src = GROUND.get().unwrap().src.as_ptr();
+        let src = GROUND.get().unwrap().src;
         let mut out = vec![];
         for (k, f) in self.files[i].lock().unwrap().iter_mut().enumerate() {
             let now = stamp(&f.path);
@@ -983,7 +989,7 @@ impl Project {
                 out.push((k, None));
                 continue;
             };
-            let old = unsafe { std::slice::from_raw_parts(src.add(f.text.0), f.text.1 - f.text.0) };
+            let old = &src[f.text.0..f.text.1];
             // The place in the tables is without a byte order mark.
             if new.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&new) != old {
                 out.push((k, Some(new)));

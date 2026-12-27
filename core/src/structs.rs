@@ -453,13 +453,13 @@ pub fn discs(g: &G, a: &Adt) {
     if vs.iter().all(|v| v.tok == 0) {
         return;
     }
-    if vs[0].state == DiscIs::KnownWide {
+    if vs[0].state.peek() == DiscIs::KnownWide {
         return wide_discs(g, a);
     }
-    let mut l: Vec<i64> = vs.iter().map(|v| v.disc).collect();
+    let mut l: Vec<i64> = vs.iter().map(|v| v.disc.peek()).collect();
     l.sort_unstable();
     if l.windows(2).any(|w| w[0] == w[1]) {
-        let all: Vec<i64> = vs.iter().map(|v| v.disc).collect();
+        let all: Vec<i64> = vs.iter().map(|v| v.disc.peek()).collect();
         same_discs(g, a, &all, |disc| {
             if matches!(a.int_type(), Some(t::U64 | t::USIZE)) {
                 (disc as u64).to_string()

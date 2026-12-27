@@ -95,7 +95,7 @@ pub const EXTENTS: [(&str, Extent); 25] = [
 #[cold]
 pub fn stretch(g: &G, q: u32, extent: Extent, msg: &str) -> (usize, usize) {
     if extent == Extent::Meta {
-        return (g.offset(q), behind_meta(g.src, g.offset(q)));
+        return (g.offset(q), behind_meta(&g.src, g.offset(q)));
     }
     let end = unless_wrong(|| behind(g, q, extent, msg)).unwrap_or(q + 1).max(q + 1);
     let last = if matches!(g.tok(end), k::SHR | k::SHREQ) && is_half_open(g, q, end) {

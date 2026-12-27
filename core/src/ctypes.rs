@@ -338,9 +338,9 @@ impl Types<'_> {
         let field = |i: u32| g.subst(g.fields[i as usize].ty, args);
         let empty = |x: Ty| mods(x) == 0 && g.plain(x) && !g.no_size(x) && g.layout(x).size == 0;
         let (one, other) = if v[0].nfields == 1 && !empty(field(v[0].fields)) {
-            (v[0], v[1])
+            (&v[0], &v[1])
         } else if v[1].nfields == 1 {
-            (v[1], v[0])
+            (&v[1], &v[0])
         } else {
             return None;
         };

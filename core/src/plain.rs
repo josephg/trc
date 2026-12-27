@@ -52,6 +52,8 @@ macro_rules! plain_keys { ($($t:ty: $of:ty;)*) => { $(
     };
 )* } }
 
+/// A list that is written, or lies in an image for good.
+pub type Written<T> = std::borrow::Cow<'static, [T]>;
 /// What lies there.
 pub fn bytes<T: Plain>(l: &[T]) -> &[u8] {
     const { assert!(T::WHOLE) };

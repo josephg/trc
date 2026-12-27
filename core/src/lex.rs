@@ -190,8 +190,7 @@ pub struct Syms {
     /// Room for names that are not in the source as they should be, where macros put their text: how much of it is
     /// used, and all text up to its end.
     room: Option<One<Alone<AtomicUsize>>>,
-    text: usize,
-    end: usize,
+    text: Option<crate::atoms::Text>,
     /// Edition 2021 or later: names directly before a literal or `#` are reserved.
     pub strict: bool,
     /// Edition 2015: `async`, `await` and `try` are no keywords.
@@ -325,8 +324,7 @@ impl Syms {
             includes: false.into(),
             spots: Default::default(),
             room: None,
-            text: 0,
-            end: 0,
+            text: None,
             strict: true,
             e24: false,
             e15: false,
@@ -335,8 +333,8 @@ impl Syms {
         };
         t
     }
-    pub fn text_at(&mut self, room: One<Alone<AtomicUsize>>, src: &[u8], strict: bool) {
-        (self.room, self.text, self.end, self.strict) = (Some(room), src.as_ptr() as usize, src.len(), strict);
+    pub fn text_at(&mut self, room: One<Alone<AtomicUsize>>, src: crate::atoms::Text, strict: bool) {
+        (self.room, self.text, self.strict) = (Some(room), Some(src), strict);
     }
     /// The same symbols for another crate, with what is only of that. The table stays where it is, see `crowded`.
     pub fn for_other(&self) -> Self {
@@ -358,7 +356,6 @@ impl Syms {
             spots: Default::default(),
             room: self.room,
             text: self.text,
-            end: self.end,
             blocks: self.blocks,
             places: self.places,
             ..*self
@@ -444,10 +441,8 @@ impl Syms {
     /// `off`? Numbers are not compared, which may have a suffix, nor what is not ASCII, which has more than one
     /// spelling.
     fn same(&self, id: u32, off: u32) -> bool {
-        if self.text == 0 {
-            return true;
-        }
-        let at = |o: u32, i: usize| unsafe { *((self.text + o as usize + i) as *const u8) };
+        let Some(text) = self.text else { return true };
+        let at = |o: u32, i: usize| text[o as usize + i];
         let of = |i: usize| {
             if id < s::NPRE {
                 PRE[id as usize].as_bytes().get(i).copied().unwrap_or(0)
@@ -1781,13 +1776,12 @@ fn wide_name(src: &[u8], p: usize, syms: &Syms) -> (u32, usize) {
     if !src[p..e].is_ascii() {
         if let Some(n) = unicode::nfc(std::str::from_utf8(&src[p..e]).unwrap()) {
             // Names are where the source is, but this one is not in there.
-            let at = syms.room.expect("set by `text_at`").0.fetch_add(n.len() + 16, Relaxed);
-            if at + n.len() + 128 > syms.end {
+            let (room, text) = syms.room.zip(syms.text).expect("set by `text_at`");
+            let at = room.0.fetch_add(n.len() + 16, Relaxed);
+            if at + n.len() + 128 > text.len() {
                 fail(0, "too many names that are not in NFC");
             }
-            unsafe {
-                std::ptr::copy_nonoverlapping(n.as_ptr(), (syms.text as *mut u8).add(at), n.len());
-            }
+            text.put(at, n.as_bytes());
             return (syms.intern(key_of(format!("{n}\0\0\0\0\0\0\0\0").as_bytes(), 0, n.len()), at as u32), e);
         }
     }
