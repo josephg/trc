@@ -11,7 +11,7 @@
         --unchecked   with -C borrowck=no, results in files of their own: what the borrow checker rejects may be wrong code too
                       ends with an error if one of them could not be compared, for example because the disk is full
         --engine COMPILER  after that builds each program once more, with one process of COMPILER for all its crates (tools/oneprocess.py),
-                      and runs the tests and commands with ITS programs; not with -O. The result has a line of its own: right, wrong or not tried
+                      and runs the tests and commands with ITS programs; not with -O. The result has a line of its own: right, wrong, now and then, or not tried
     tools/apps.py show [COMPILER] [-O] [--unchecked] [-v]  the table of the last results, the failures by their cause, and where the
                       time went; results that are not from COMPILER are named as such and counted apart
     tools/apps.py table [-O]             writes them into tests/apps-results.tsv: causes, with who has them, and programs
@@ -74,6 +74,7 @@ SHARE_SECONDS = 240  # so long a job of the queue begins further programs: with 
 # A crate may take our compiler so many times the processor time of the last run, or of rustc if there was none, but always these seconds.
 TIMES, LEAST = 3, 10
 JOBS = "8"
+TRIES = 3  # builds by the engine: it has many threads, and what depends on which is first shows only sometimes
 CALL = '"$DERUST" $DERUST_FLAGS "$@"'
 WRAPPER = cratetests.WRAPPER.replace('"$DERUST" "$@"', CALL)
 # Writes down the processor time of each call, by package and crate. A compiler that a signal ended must look so to cargo.
@@ -479,32 +480,43 @@ def failing_tests(engine, target, program):
     return len(wanted), failures
 
 
+def engine_builds(app, args, ours):
+    """Builds it once: the engine, its programs, and what went wrong, if anything did."""
+    engine = Engine(app, args, ours)
+    shutil.rmtree(engine.target, ignore_errors=True)
+    programs, _ = engine.build()
+    missing = [target for target, program in programs.items() if not os.path.exists(program)]
+    return engine, programs, engine.why or (f"it says nothing, but does not make {missing[0]}" if missing else "")
+
+
 def try_engine(app, args, ours):
-    """What the engine makes of all that the wrapper has built: right, wrong or not tried, and why."""
+    """What the engine makes of all that the wrapper has built: right, wrong, `now and then` if that differs from one time to the next, or not tried, and why."""
     result = {"compiler": args.engine_key}
     if args.O:
         return {**result, "verdict": "not tried", "why": "-O"}
-    engine = Engine(app, args, ours)
+    tried, tests, failures, runs = [], None, [], []
     try:
-        programs, _ = engine.build()
+        for _ in range(TRIES):
+            engine, programs, wrong = engine_builds(app, args, ours)
+            tried.append((engine, wrong))
+            if not wrong and tests is None:
+                tests = 0
+                for target, program in programs.items():
+                    count, failed = failing_tests(engine, target, program)
+                    tests, failures = tests + count, failures + failed
+                # A program that the wrapper has not built is not there on either side.
+                runs = compare_runs(app, ours, engine)
     except oneprocess.NotTried as reason:
         return {**result, "verdict": "not tried", "why": str(reason)}
     except Exception as problem:  # of these scripts: it must not cost the result of the wrapper
         return {**result, "verdict": "not tried", "why": f"no plan: {problem!r}", "said": traceback.format_exc()[-3000:]}
-    result.update(calls=engine.count, left_out=engine.dropped, seconds=[round(ours.time["build"], 1), round(engine.time["build"], 1)])
-    if engine.why:
-        return {**result, "verdict": "wrong", "why": engine.why, "said": engine.said[-3000:]}
-    missing = [target for target, program in programs.items() if not os.path.exists(program)]
-    if missing:
-        return {**result, "verdict": "wrong", "why": f"it says nothing, but does not make {missing[0]}"}
-    tests, failures = 0, []
-    for target, program in programs.items():
-        count, failed = failing_tests(engine, target, program)
-        tests, failures = tests + count, failures + failed
-    # A program that the wrapper has not built is not there on either side.
-    runs = compare_runs(app, ours, engine)
-    why = "a test fails" if failures else "a command says something else" if runs else ""
-    return {**result, "verdict": "wrong" if why else "right", "why": why, "tests": tests, "failures": failures, "runs": runs}
+    engine, wrong = next((x for x in tried if x[1]), tried[0])
+    good = sum(not wrong for _, wrong in tried)
+    result.update(calls=engine.count, left_out=engine.dropped, tries=[good, TRIES], seconds=[round(ours.time["build"], 1), round(min(engine.time["build"] for engine, _ in tried), 1)])
+    result.update(tests=tests or 0, failures=failures, runs=runs, said=engine.said[-3000:] if wrong else "")
+    why = "a test fails" if failures else "a command says something else" if runs else wrong
+    verdict = "wrong" if failures or runs or not good else "now and then" if wrong else "right"
+    return {**result, "verdict": verdict, "why": why}
 
 
 def compare(app, args, directory):
