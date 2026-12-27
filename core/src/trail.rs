@@ -280,8 +280,6 @@ pub struct Trail {
     /// with the call.
     pub begun: Vec<(u32, u32)>,
     pub calls: Vec<Called>,
-    /// Has a fn item become a pointer?
-    pub reified: bool,
     /// Uses of constants of impls and traits; what the last such constant was given for its parameters; where the path
     /// of the pattern at the cursor begins.
     pub named: Vec<super::constlife::Named>,
@@ -295,6 +293,8 @@ pub struct Trail {
     pub asked: Vec<(u32, u32, u32)>,
     /// The value that each closure is, in this order, and which closure that is.
     pub closed: Vec<(u32, u32)>,
+    /// The calls that stand for a fn that became a pointer, see `REIFIED`.
+    pub pointed: Vec<u32>,
     /// Blocks with items of their own that have been read, the inner ones first: from where, to where, and their
     /// module.
     pub mods: Vec<(u32, u32, u32)>,
@@ -345,12 +345,12 @@ impl Trail {
         self.came = (0, 0);
         self.begun.clear();
         self.calls.clear();
-        self.reified = false;
         self.named.clear();
         self.args.clear();
         self.params.clear();
         self.asked.clear();
         self.closed.clear();
+        self.pointed.clear();
         self.mods.clear();
         self.block = 0;
         self.written.clear();
@@ -1672,7 +1672,7 @@ impl Fx<'_> {
         self.tl.put(Call, 0, tk, self.tl.calls.len() as u32 - 1, 0);
         let n = self.tl.root(El::Temp, ptr);
         self.tl.put(Item, REIFIED, tk, n, to);
-        self.tl.reified = true;
+        self.tl.pointed.push(self.tl.calls.len() as u32 - 1);
         self.tl.made(n, tk);
     }
     /// Of an argument of a format string, which is of type `ty`: the pointer that is kept until all arguments are
