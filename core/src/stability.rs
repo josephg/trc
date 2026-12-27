@@ -218,6 +218,21 @@ pub fn refuse_at(g: &G, at: Option<(u32, u32)>, q: u32) {
 pub fn const_unstable(g: &G, f: FnId, p: u32) -> bool {
     lacks(g, p, fn_attr(g, f, "rustc_const_unstable"))
 }
+/// The feature that the `const` fn `callee` needs to be one, if `caller` must do without. Only a caller that has an
+/// attribute for that is asked: of others the module that they are in would decide.
+#[cold]
+pub fn exposes(g: &G, caller: FnId, callee: FnId) -> Option<String> {
+    let says = |f: FnId, name: &str| fn_attr(g, f, name);
+    let indirect = |f: FnId| says(f, "rustc_const_stable_indirect").is_some();
+    if says(caller, "rustc_const_stable").is_none() && !indirect(caller) || indirect(callee) {
+        return None;
+    }
+    let feature = feature_at(g, says(callee, "rustc_const_unstable")?);
+    let is_allowed = says(caller, "rustc_allow_const_fn_unstable").is_some_and(|(from, to)| {
+        (from + 1..to).any(|q| g.tok(q).kind() == k::IDENT && g.name(g.tok(q).payload()) == feature)
+    });
+    (!is_allowed).then_some(feature)
+}
 /// Does the crate of token `p` lack the feature that the attribute `unstable` at `at` names?
 fn lacks(g: &G, p: u32, at: Option<(u32, u32)>) -> bool {
     let (own, a) = (g.own(p), crate::image::away());
