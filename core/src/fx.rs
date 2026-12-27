@@ -22271,6 +22271,11 @@ impl<'g> Fx<'g> {
             {
                 std::panic::resume_unwind(Box::new(e));
             }
+            // That error is not told here, but the alias has to end all the same.
+            let end = g.skip_ty(g.aliases[a].tok);
+            if g.tok(end) != k::SEMI && g.tok(end) != kw(s::WHERE) {
+                fail(end, "expected `;`");
+            }
             g.aliases.at(a).state = 3;
         }
         (self.missed, self.bad) = (0, 0);
