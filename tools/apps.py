@@ -105,7 +105,7 @@ again="$(dirname "$0")/failed/$2-$$.sh"
 } > "$again"
 exit $code''')
 
-KEPT = 2  # another number if what is kept, or how rustc is called, changes: then nothing old counts
+KEPT = 3  # another number if what is kept, or how rustc is called, changes: then nothing old counts
 LIBC = ctypes.CDLL(None)
 ASKED = "APPS_ASKED"  # when `run` asked `busy` for a job
 REPORT = "== done: "  # begins the lines that `some` writes for `run`
@@ -214,9 +214,12 @@ class Watch(threading.Thread):
                     limit = resource.prlimit(pid, resource.RLIMIT_CPU)[0] - ROOM
                     if 0 < limit < seconds:
                         path = note_hang(self.app, pid, f"{seconds} s of processor time, {limit} allowed")
-                        os.kill(pid, signal.SIGXCPU)  # not there any more: it has ended by itself, just in time
+                        with open(f"/proc/{pid}/stat") as f:
+                            if f.read().rpartition(")")[2].split()[0] in "ZX":
+                                continue  # it has ended by itself, just in time
+                        os.kill(pid, signal.SIGXCPU)
                         self.paths.append(path)
-                except (ProcessLookupError, PermissionError):
+                except (ProcessLookupError, PermissionError, FileNotFoundError):
                     pass  # it has ended
 
 
@@ -252,6 +255,7 @@ class Built(cratetests.Project):
         self.flags = ""
         self.built, self.errors, self.crashes = set(), {}, []
         self.hangs = []  # files with the stacks of the compilers that were stopped
+        self.again = []  # the crates that were stopped, and had a second chance
         self.done = {}  # what `build` gave, by the flags
         self.time = collections.Counter()  # seconds, by what they were for
         self.crates = {}  # processor time of the compiler for each crate, of the first build
@@ -331,8 +335,13 @@ class Built(cratetests.Project):
 
     def build_now(self):
         with self.timed("build without borrowck" if self.flags != self.noted else "build"):
-            _, out, said = self.cargo("build", "--keep-going", *self.library(), "--bins", "--examples", "--tests", "--message-format=json",
-                                      "-j", JOBS, *self.options, *self.asked)
+            command = ["build", "--keep-going", *self.library(), "--bins", "--examples", "--tests", "--message-format=json", *self.options, *self.asked]
+            _, out, said = self.cargo(*command, "-j", JOBS)
+            # With many more threads than cores a compilation takes three times its usual processor time (boa_engine, 28 December 2026).
+            # So what was stopped has a second chance, one at a time; `again` tells that it needed one.
+            if self.hangs and "signal: 24" in said:
+                self.again = re.findall(r"could not compile (`[^`]+`[^\n]*)\n\nCaused by:\n[^\n]*\(signal: 24", said)
+                _, out, said = self.cargo(*command, "-j", "1")
         self.crates = self.crates or self.read_times()
         programs, self.built, self.errors, self.libraries = {}, set(), {}, {}
         for message in map(json.loads, (line for line in out.splitlines() if line.startswith("{"))):
@@ -427,7 +436,7 @@ class AgainstKept(cratetests.Comparison):
     """Our side of an app against what is kept of rustc's."""
 
     def __init__(self, theirs, ours, kept):
-        self.theirs, self.ours, self.wanted, self.seconds, self.too_long = theirs, ours, kept["wanted"], kept.get("seconds", {}), kept.get("too long", [])
+        self.theirs, self.ours, self.wanted, self.seconds, self.too_long = theirs, ours, kept["wanted"], kept["seconds"], kept["too long"]
         self.programs, self.errors, self.failures, self.unsteady, self.slow = {}, {}, [], [], []
         self.count = self.good = sum(map(len, self.wanted.values()))
 
@@ -471,7 +480,7 @@ def keep(app, args, theirs, both):
         commands[command] = first if first == second else None
     write_json(kept_file(app, args), {
         "for": kept_for(app, args), "at": time.strftime("%Y-%m-%d %H:%M"), "manifests": read_manifests(theirs), "built": sorted(theirs.built),
-        "errors": theirs.errors, "wanted": both.wanted, "seconds": both.seconds, "too long": both.too_long, "commands": commands, "time": theirs.time, "crates": theirs.crates})
+        "errors": theirs.errors, "wanted": both.wanted, "seconds": both.seconds, "too long": both.too_long, "cut": both.cut, "commands": commands, "time": theirs.time, "crates": theirs.crates})
 
 
 def is_slow(theirs, ours):
@@ -646,6 +655,7 @@ def compare(app, args, directory):
     result["kept"] = bool(before)
     result["crashes"] = ours.crashes
     result["hangs"] = ours.hangs
+    result["compiled again"] = ours.again
     result["time"] = {f"{name}, {what}": round(seconds, 1) for name, project in (("rustc", theirs), ("derust", ours)) for what, seconds in project.time.items()}
     if args.engine:
         ours.flags = UNCHECKED if args.unchecked else ""  # `compare_both` may have built without borrowck last
@@ -982,6 +992,7 @@ def summary(app, result):
     more += f", {len(result['unsteady'])} tests fail only now and then" if result.get("unsteady") else ""
     more += "".join(f", {'right, but ' if result['verdict'] == 'ok' else ''}slow: {target} {ours / max(theirs, 0.1):.1f} times rustc's {theirs:.0f} s" for target, theirs, ours in result.get("slow tests", []))
     more += "".join(f", stopped, stacks in {path}" for path in [*result.get("hangs", []), *result.get("engine", {}).get("hangs", [])])
+    more += f", took too long at first: {'; '.join(result['compiled again'])}" if result.get("compiled again") else ""
     more += f", {len(result['too long'])} test programs not run: too long with rustc, too" if result.get("too long") else ""
     more += f", {len(result['not compared'])} commands not compared" if result.get("not compared") else ""
     more += f", without {len(result['dropped'])} dependencies" if result.get("dropped") else ""

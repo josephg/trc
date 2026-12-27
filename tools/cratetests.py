@@ -84,6 +84,7 @@ os.execv(os.environ["DERUST"], ["derust", *arguments])
 """
 BUILD_SECONDS = 900
 RUN_SECONDS = 120  # a test program of ours, or TIMES what rustc's took if that is more, but MOST at most
+CRASHES = 25  # so many tests that crash are looked behind in a program
 ALONE_SECONDS = 60  # one test by itself
 MOST = 300
 TIMES = 5
@@ -379,11 +380,14 @@ class Comparison:
     def __init__(self, theirs, ours):
         self.theirs, self.ours = theirs, ours
         self.programs, self.errors = theirs.build()
-        self.wanted, self.seconds, self.too_long = {}, {}, []
+        self.wanted, self.seconds, self.too_long, self.cut = {}, {}, [], {}  # `cut`: {target: how rustc's own program ended before its time}
         for target, program in self.programs.items():
             theirs.allowed[program] = MOST
             started = time.time()
             found, code, _ = theirs.tests(program)
+            if isinstance(code, int) and code > 128:  # what lies behind the crash counts, too
+                found = {**self.behind_crashes(theirs, program), **found}
+                self.cut[target] = how_it_ended(code)
             self.wanted[target], self.seconds[target] = passed(found), round(time.time() - started, 1)
             if code == "no end":  # no test of it counts, for ours could not be held to anything
                 self.too_long.append(target)
@@ -412,7 +416,7 @@ class Comparison:
             if target in self.seconds and seconds > max(SLOW_SECONDS, SLOW * self.seconds[target]):
                 self.slow.append((target, self.seconds[target], seconds))
             if target != DOC and isinstance(code, int) and code > 128:
-                found = {**self.behind_crashes(target, mine[target]), **found}
+                found = {**self.behind_crashes(self.ours, mine[target]), **found}
             bad = sorted((test for test in tests if found.get(test) != "ok"), key=lambda test: found.get(test) is None)
             for test in bad[:MANY]:
                 self.look_again(target, mine.get(target), test, found.get(test))
@@ -422,11 +426,11 @@ class Comparison:
             if code not in (0, 101):
                 self.failures.append((target, WHOLE, f"{how_it_ended(code)}\n{output[-1500:]}"))
 
-    def behind_crashes(self, target, program):
+    def behind_crashes(self, project, program):
         """The tests of a program that is killed, in one thread: so the last that has begun is the one that did it. Without that one again, for what comes behind."""
         found, killers = {}, []
-        for _ in range(8):
-            code, out, _ = self.ours.run(program, "--test-threads=1", *(["--exact"] if killers else []), *(x for test in killers for x in ("--skip", test)))
+        for _ in range(CRASHES):
+            code, out, _ = project.run(program, "--test-threads=1", *(["--exact"] if killers else []), *(x for test in killers for x in ("--skip", test)))
             found = {**dict(OUTCOME.findall(out)), **found}
             begun = re.findall(r"(?m)^test (.+?)(?: - should panic)? \.\.\.(?! ?(?:ok|FAILED|ignored|bench))", out)
             if not isinstance(code, int) or code < 129 or not begun or begun[-1] in killers:
