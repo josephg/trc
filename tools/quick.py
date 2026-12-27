@@ -41,7 +41,7 @@ SAMPLE = 9
 OPTIONS = {"-O": "-O", "-O-asserts": "-O -C debug-assertions=on", "-noopt": "-C opt=-all"}
 STEP_SECONDS = 400
 LONGER = {"compile-cost": 1500}  # it may have to build the release version first, or wait for who does; each of its counts has a limit of its own
-ONLY_LEAF = {"compile-cost", "program-cost"}  # counts of instructions, which another processor changes by a few percent
+ONLY_LEAF = {"compile-cost", "program-cost", "real-cost"}  # counts of instructions, which another processor changes by a few percent
 CHANGED_TEST = re.compile(r"^tests/(run|core|panic|realstd|reject)[^/]*/[^/]*\.rs$")
 OTHER_SYSTEMS = re.compile(r"^tests/run_(freebsd|linux|libc)/")
 FAILURE_LINE = re.compile(r"FAIL|BAD|DIFFERENT|error")
@@ -386,7 +386,7 @@ def run_all_steps(args):
         left_out = [s[0] for s in steps if s[0] in ONLY_LEAF]
         steps = [s for s in steps if s[0] not in ONLY_LEAF]
         if left_out:
-            print(f"not here, as their numbers are from leaf: {', '.join(left_out)}. Run them with --on leaf --only NAME", flush=True)
+            print(f"NOT RUN: {', '.join(left_out)}: their numbers are from leaf. Run them with --on leaf --only NAME", flush=True)
     if not steps:
         sys.exit(f"no step has any of {args.only!r} in its name")
     print(f"{len(steps)} steps, as they end: ", end="", flush=True)

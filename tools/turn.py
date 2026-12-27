@@ -11,6 +11,7 @@ busy CMD: each has a ticket in target/queue, TIME.PID, with a 0 in front for `ca
   Who will be through in 30 seconds, by its last three times or its own `timeout`, starts at once, whatever stands in line, and who will in 100 waits for one minute at most:
   behind most of these somebody waits. For them, and for tools/dev.py, 8 of 32 cores stay free of all others but the FIRST ones. (Not while the machine drains for a timing: then as below.)
   LATER=1 busy CMD: behind all that is not `later` (fuzzers and rounds, which can wait), and only while none of these waits. Every fuzzer (*fuzz*.py) is one.
+  One round over real programs (TURN_YIELDS=1) has a place at any time, with 6 cores, or 4 on simbox.
   TURN_YIELDS=1 as well: no timing waits for it, it is frozen while one runs. Only for what looks into the file $TURN_PAUSED before it calls something too slow: there it finds for how many
   seconds it has stood still. A `timeout` or a fuzzer with limits of its own would count them.
   FIRST=1 busy CMD: in front of all others, for what lands on main. Of quick.py with it only two run at a time, but for that of tools/landing.py: it says LANDING=1 and is before them.
@@ -130,7 +131,7 @@ waits = False  # for a timing, by `holds_back`
 def draw():
     """In the ticket is how many cores CMD uses, if it was given to this machine, and if it waits for a timing."""
     with open(TICKET, "w") as f:
-        f.write(str(CORES) + (" given" if get("ON") else "") + (" waits" if waits else "") + (" tests" if TESTS else ""))
+        f.write(str(CORES) + (" given" if get("ON") else "") + (" waits" if waits else "") + (" tests" if TESTS else "") + (" round" if YIELDS else ""))
 
 
 def wants(ticket):
@@ -340,6 +341,14 @@ def take_cores(others, since, early=False, quick=False):
     return free[:CORES] if enough else None
 
 
+def place_of_a_round():
+    """For a round over real programs (TURN_YIELDS=1): one of them has a place at any time, whoever waits, for these programs are the best measure of what is right. In the order in which they came, so different rounds take turns.
+    The lock of that place, or None."""
+    if any(b" round" in read(f"{LINE}/{t}") for t in living(LINE, ("busy",)) if t < os.path.basename(TICKET)):
+        return None
+    return lock("round.lock", fcntl.LOCK_EX)
+
+
 def tests_before():
     """For quick.py with FIRST=1, but without LANDING=1: tests of an agent before it hands something in. Only two of them run at a time, in the order in which they came.
     The lock for one of the two places, or None. Those that wait let others pass."""
@@ -377,9 +386,12 @@ def start_busy(held):
         if held[0] is None:
             return False
     before, since, now = ahead(), 0, time.time()
-    if LATE and any(not t.startswith("z") for t in living(LINE, ("busy",))):
+    place = place_of_a_round() if YIELDS else None
+    if place is not None:
+        held.append(place)
+    elif LATE and any(not t.startswith("z") for t in living(LINE, ("busy",))):
         return False
-    quick = not LATE and 0 < EXPECTED <= (SOON if now - came(os.path.basename(TICKET)) >= 60 else QUICK)
+    quick = place is not None or not LATE and 0 < EXPECTED <= (SOON if now - came(os.path.basename(TICKET)) >= 60 else QUICK)
     landing = False
     if drains():
         since, quick = draining_since(), False
@@ -858,6 +870,8 @@ SHORT = 0 < EXPECTED <= FILL
 LATE = KIND == "busy" and not get("FIRST") and (bool(get("LATER")) or get("TURN_NAME") == "fuzzall" or any("fuzz" in os.path.basename(a) and a.endswith((".py", ".sh")) for a in CMD))
 TESTS = KIND == "busy" and bool(get("FIRST")) and not get("LANDING") and any(os.path.basename(a) == "quick.py" for a in CMD)  # see `tests_before`
 YIELDS = KIND == "busy" and get("TURN_YIELDS") == "1"  # it is frozen while a timing runs, see `make_way`
+if YIELDS:
+    CORES, MOST = (2, 4) if TOTAL <= 16 else (4, 6)
 KEEP = 0 if get("FIRST") else TOTAL * 8 // 32
 FOLDER = folder()
 TICKET = LINE + "/" + ("z" if LATE or KIND == "quiet" and get("LATER") else "") + (("00" if get("FIRST") else "") + ("0" if is_build(CMD) or get("LANDING") else "") if KIND == "busy" else "") + f"{time.time_ns()}.{os.getpid()}"
