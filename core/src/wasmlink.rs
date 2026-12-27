@@ -584,7 +584,7 @@ pub fn link(
     mut o: Order,
     threads: usize,
 ) -> (*mut u8, usize) {
-    if let Some(f) = native_libs(g, &|_| None).1.first() {
+    if let Some(f) = native_libs(g, &|_| None).archives.first() {
         fail(0, format!("unsupported: linking the static library `{f}` for wasm"));
     }
     let stack = g.orders.link.stack;
