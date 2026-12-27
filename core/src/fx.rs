@@ -2815,7 +2815,9 @@ impl<'g> Fx<'g> {
         };
         self.trees.calls = calls;
         let mk = std::mem::take(&mut self.marking);
+        let saying = std::mem::take(&mut self.trees.on);
         let b = self.applied(start, tr, me, l);
+        self.trees.on = saying;
         self.marking = mk;
         if self.binds.len() != old && old != 0 {
             fail(start, "unsupported: nested associated type constraints");
@@ -23640,7 +23642,10 @@ impl<'g> Fx<'g> {
                         if di(cur) < t::NPRIM as usize && l.is_empty() {
                             di(cur) as u32
                         } else {
+                            // The defaults that it reads say nothing here.
+                            let saying = std::mem::take(&mut self.trees.on);
                             let r = self.apply(start, di(cur) as u32, &l);
+                            self.trees.on = saying;
                             // The type of a const parameter may have been read on the way.
                             self.nominal_ty = true;
                             r
@@ -23652,10 +23657,11 @@ impl<'g> Fx<'g> {
                         }
                         let types = if marking { l.clone() } else { vec![] };
                         let saying = std::mem::take(&mut self.trees.on);
+                        let args = if saying { self.tuple(&l) } else { t::UNIT };
                         let r = self.applied_alias(di(cur), l, start, false);
                         self.trees.on = saying;
                         if saying {
-                            self.trees.is(said::Of::Alias(di(cur) as u32));
+                            self.trees.is(said::Of::Alias { it: di(cur) as u32, args });
                         }
                         self.nominal_ty = false;
                         if marking {

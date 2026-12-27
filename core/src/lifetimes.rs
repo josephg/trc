@@ -1649,7 +1649,7 @@ impl Fx<'_> {
         Some(self.said_here(&p))
     }
     /// Which impl it is may be up to the bounds here.
-    fn assume_own(&mut self) {
+    pub(super) fn assume_own(&mut self) {
         if self.env.is_empty() && self.kb.1 != 0 {
             self.assume_all(self.g.bounds.slice(self.kb.0 as usize, self.kb.1 as usize));
         }
@@ -3540,7 +3540,7 @@ impl Fx<'_> {
         }
     }
     /// `t` with those associated types in it replaced of which the impl itself says what they are.
-    fn own_items(&self, t: Ty) -> Ty {
+    pub(super) fn own_items(&self, t: Ty) -> Ty {
         self.g
             .with_items(t, &|it, a| Some(self.own_item(self.g.intern(Tk::Proj(it, a)))))
     }
@@ -4820,7 +4820,7 @@ impl Fx<'_> {
     }
 }
 /// Where the type `impl A + B` at `q` ends.
-fn impl_end(g: &G, mut q: u32) -> (u32, bool) {
+pub(super) fn impl_end(g: &G, mut q: u32) -> (u32, bool) {
     q += 1;
     let mut deep = 0;
     loop {

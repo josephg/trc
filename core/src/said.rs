@@ -19,7 +19,7 @@ pub enum Life {
     Header(u32),
 }
 impl Life {
-    fn called(name: u32) -> Self {
+    pub(super) fn called(name: u32) -> Self {
         match name {
             s::STATIC => Life::Static,
             s::UNDERSCORE => Life::LeftOut,
@@ -50,7 +50,11 @@ pub enum Of {
     Same,
     /// That number of the parameters of an alias.
     Param(u32),
-    Alias(u32),
+    /// An alias, and the types that it is given.
+    Alias {
+        it: u32,
+        args: Ty,
+    },
     /// An associated type, and what its trait is given, as in `Tk::Proj`.
     Item {
         it: u32,
