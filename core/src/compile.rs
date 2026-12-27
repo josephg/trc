@@ -330,7 +330,7 @@ pub fn check_some(g: &'static G, fns: &[u32]) -> Result<(), Stop> {
         });
         // For the code that is made of it next.
         if read.is_some() {
-            g.gbodies.set(*f as usize, fx.b.keep(g));
+            g.gbodies.publish(*f as usize, fx.b.keep(g));
         }
     }
     errs.check(g, || crate::life::bodies(g));

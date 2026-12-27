@@ -192,6 +192,8 @@ fn hold() -> Option<Held> {
     crate::jitter::point("constants");
     Some(Held(l))
 }
+/// How far const `c` is: `Konst::state`. Other threads read it at any time; what the rest of the row says is there with
+/// 2.
 fn state(g: &G, c: usize) -> &std::sync::atomic::AtomicU8 {
     unsafe { std::sync::atomic::AtomicU8::from_ptr(&raw mut (*g.consts.spot(c)).state) }
 }
@@ -217,7 +219,7 @@ fn make(g: &G, c: usize) {
 }
 /// Is this thread evaluating const `c`, of which it knows the type? A closure in there may name it.
 pub fn within(g: &G, c: usize) -> bool {
-    HELD.get() && g.consts[c].state == 1 && HEADS.with(|h| h.borrow().contains(&c))
+    HELD.get() && state(g, c).load(Relaxed) == 1 && HEADS.with(|h| h.borrow().contains(&c))
 }
 /// Evaluates something under the lock, and the statics whose addresses it took when nothing is being evaluated any
 /// more: they may read what it was.
@@ -353,7 +355,7 @@ fn initial(g: &'static G, c: usize, fx: &mut Fx<'static>) -> Option<i64> {
 pub fn closure(g: &G, c: usize, x: usize) {
     let g: &'static G = unsafe { &*(g as *const G) };
     outer(g, || {
-        if !g.clos[x].kept.is_null() {
+        if !g.clo_kept(x as u32).is_null() {
             return;
         }
         if g.consts[c].np != 0 {
@@ -403,7 +405,7 @@ pub fn eval(g: &G, c: usize) {
     if kc.state == 2 {
         return;
     }
-    kc.state = 1;
+    state(g, c).store(1, Relaxed);
     let _shown = Shown(crate::glob::show(false));
     let _asked = Asked(g, c);
     let g: &'static G = unsafe { &*(g as *const G) };
@@ -1072,10 +1074,10 @@ pub fn declare(g: &G, c: usize) {
     if kc.state != 0 {
         cycle()
     }
-    kc.state = 1;
+    state(g, c).store(1, Relaxed);
     let mut fx = evaluator(g);
     crate::image::within(g, kc.module, || kc.ty = head(g, &mut fx, kc));
-    kc.state = 0;
+    state(g, c).store(0, Relaxed);
     reserve(g, c);
     g.declared.lock().unwrap().push(c as u32);
     done(fx);
@@ -1092,9 +1094,10 @@ pub fn type_of(g: &G, c: usize) -> Ty {
         if kc.state == 0 {
             let g: &'static G = unsafe { &*(g as *const G) };
             let mut fx = evaluator(g);
-            kc.state = 1; // `ty` is still NONE, unless it was read before: then other threads may be looking at it
+            // `ty` is still NONE, unless it was read before: then other threads may be looking at it
+            state(g, c).store(1, Relaxed);
             crate::image::within(g, kc.module, || kc.ty = head(g, &mut fx, kc));
-            kc.state = 0;
+            state(g, c).store(0, Relaxed);
             done(fx);
         }
         if kc.ty == NONE {
@@ -1646,7 +1649,7 @@ pub fn build(g: &G, c: usize) {
         return;
     }
     if let Some(k) = g.old_ir(crate::pre::CONSTIR, c as u32) {
-        g.kbodies.set(c, k);
+        g.kbodies.publish(c, k);
         state(g, c).store(2, Release);
         return;
     }
@@ -1659,7 +1662,7 @@ pub fn build(g: &G, c: usize) {
             fx.open_const(kc.tr - 1, kc.ty, kc.tok + 1);
         }
         // Before its IR is there: it may name itself, which shows when it gets a value.
-        kc.state = 1;
+        state(g, c).store(1, Relaxed);
         has = fx.at_eq();
         if has {
             fx.p += 1;
@@ -1680,7 +1683,7 @@ pub fn build(g: &G, c: usize) {
         }
         fx.const_drops(kc.tok);
         fx.store_init(kc.ty);
-        g.kbodies.set(c, fx.b.keep(g));
+        g.kbodies.publish(c, fx.b.keep(g));
     } else if kc.tr == 0 || kc.tr & IMPLF != 0 || g.tok(fx.p) != k::SEMI {
         fail(fx.p, "expected `=`");
     }
@@ -1781,7 +1784,7 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
         (r.scalar, r.val, r.obj, r.holds) = (x.scalar, x.val, x.obj, x.holds);
     } else {
         need(g, c as usize);
-        if g.consts[c as usize].state != 2 {
+        if state(g, c as usize).load(Acquire) != 2 {
             cycle(g, c);
         }
         let Tk::Tuple(s, n) = g.tys[args as usize] else {
@@ -1789,7 +1792,7 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
         };
         let mut own = Own::default();
         let l = g.tylist.slice(s as usize, n as usize);
-        let body = g.kbodies.raw_get(c);
+        let body = g.kbodies.read(c);
         if body.is_null() {
             // One of a trait whose impl lacks it, which has been told: this only follows from that.
             fail(k2.tok, format!("no value for a constant of `{}`", crate::lenient::WRONG));
@@ -1847,11 +1850,11 @@ pub fn for_all(g: &G, c: u32, args: Ty) -> Option<u32> {
     if k.np == 0 {
         return Some(inst(g, c, args));
     }
-    if k.state != 2 || g.hasp(k.ty) {
+    if state(g, c as usize).load(Acquire) != 2 || g.hasp(k.ty) {
         return None;
     }
     let mut own = Own::default();
-    let body = g.kbodies.raw_get(c);
+    let body = g.kbodies.read(c);
     if body.is_null() {
         return None;
     }

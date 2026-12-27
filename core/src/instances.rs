@@ -14,7 +14,7 @@ use crate::{
     waits::{self, Filled, Slot},
 };
 use std::collections::{hash_map::Entry, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering::*};
 use std::sync::{Condvar, Mutex};
 use std::time::Instant;
 
@@ -526,7 +526,7 @@ fn body_for(g: &'static G, ins: Instance, fx: &mut Option<Fx<'static>>) -> (*con
     let b = if let Some(c) = closure {
         g.clo_ir(c, fx)
     } else if g.win.no == 0 && ins.f >= g.base.fns && ins.f < *g.dfn0 {
-        g.gbodies.raw_get(ins.f)
+        g.gbodies.read(ins.f)
     } else {
         // Also one without parameters: read a second time for the pass, its closures and constants would be there
         // twice.
@@ -587,9 +587,9 @@ fn wide_closure(g: &'static G, c: u32, f: u32, args: Ty, fx: &mut Option<Fx<'sta
 #[cold]
 fn stub<C: Gen>(g: &'static G, ins: Instance, c: &mut C, r: &mut link::Batch) -> bool {
     let b = if ins.f & CLOF != 0 {
-        g.clos[(ins.f & !CLOF) as usize].kept
+        g.clo_kept(ins.f & !CLOF)
     } else {
-        g.gbodies.raw_get(ins.f)
+        g.gbodies.read(ins.f)
     };
     if !waits::is_there(b as usize) || ins.args != t::UNIT && g.tuple_of(ins.args).iter().any(|t| g.no_size(*t)) {
         return false;
@@ -764,7 +764,7 @@ impl G {
         let g: &'static G = unsafe { &*(self as *const G) };
         let now = || g.wclos.lock().unwrap().get(&(f, n)).copied();
         if let Some(c) = now().or_else(|| g.made([pre::WCLO, f, n, 0])) {
-            let k = g.clos[c as usize].kept;
+            let k = g.clo_kept(c);
             if !k.is_null() {
                 return (c, k);
             }
@@ -786,13 +786,25 @@ impl G {
             }),
         );
         let c = now().unwrap();
-        (c, g.clos[c as usize].kept)
+        (c, g.clo_kept(c))
+    }
+    /// The IR of closure `c`, or null. Another thread may just be telling it: `set_clo_kept`.
+    pub fn clo_kept(&self, c: u32) -> *const ir::Kept {
+        self.kept_of(c).load(Acquire)
+    }
+    pub fn set_clo_kept(&self, c: u32, k: *const ir::Kept) {
+        self.kept_of(c).store(k as *mut ir::Kept, Release);
+    }
+    fn kept_of(&self, c: u32) -> &AtomicPtr<ir::Kept> {
+        // SAFETY: the row stays where it is, and its field is only written here once there are several threads.
+        unsafe { AtomicPtr::from_ptr(&raw mut (*self.clos.spot(c as usize)).kept as *mut *mut ir::Kept) }
     }
     /// The IR of closure `c`. If it is from an image, the body it is in has to be read here first.
     pub fn clo_ir(&self, c: u32, fx: &mut Option<fx::Fx<'static>>) -> *const ir::Kept {
         let x = &self.clos[c as usize];
-        if c >= self.base.clos || !x.kept.is_null() {
-            return x.kept;
+        let kept = self.clo_kept(c);
+        if c >= self.base.clos || !kept.is_null() {
+            return kept;
         }
         if let Some(k) = self.old_ir(pre::CLOIR, c) {
             return k;
@@ -800,7 +812,7 @@ impl G {
         let g: &'static G = unsafe { &*(self as *const G) };
         if x.own == NOWN && x.nth != NONE {
             ceval::closure(self, x.nth as usize, c as usize);
-            return self.clos[c as usize].kept;
+            return self.clo_kept(c);
         }
         if x.own == NOWN {
             fail(x.tok, "internal compiler error: a closure of a constant of the library is not in its image");
@@ -808,11 +820,11 @@ impl G {
         let fx = fx.get_or_insert_with(|| fx::Fx::new(g));
         dep_body(g, x.own, fx);
         // The body may have been there without being read.
-        if self.clos[c as usize].kept.is_null() {
+        if self.clo_kept(c).is_null() {
             let slot = g.wbodies.lock().unwrap().entry(x.own | 1 << 30).or_default().clone();
             filled(g, x.own, slot.get(false, || unless_error(read_as_there(g, x.own, fx, false), fx)));
         }
-        self.clos[c as usize].kept
+        self.clo_kept(c)
     }
 }
 
@@ -889,7 +901,7 @@ pub fn ask_own(g: &G, it: u32) {
     let g: &'static G = unsafe { &*(g as *const G) };
     let x = g.atys[it as usize];
     // Of another crate: only what a constant defines, the fns are asked in `reveal`.
-    if x.hid != 0 || it < g.base.atys && x.tr & !OPAQUE != fx::opaque::NOFN {
+    if g.hid_of(it) != 0 || it < g.base.atys && x.tr & !OPAQUE != fx::opaque::NOFN {
         return;
     }
     if !*g.sigs && x.tr & !OPAQUE == fx::opaque::NOFN {
@@ -916,7 +928,7 @@ pub fn ask_own(g: &G, it: u32) {
     if let Err(e) = r {
         std::panic::resume_unwind(Box::new(e));
     }
-    if f != fx::opaque::NOFN && g.atys[it as usize].hid == 0 {
+    if f != fx::opaque::NOFN && g.hid_of(it) == 0 {
         same_opaque(g, it);
     }
 }
@@ -931,6 +943,6 @@ fn same_opaque(g: &G, it: u32) {
         .find(|x| x.tok == tok && x.tr & OPAQUE != 0 && x.hid != 0)
         .map(|x| x.hid);
     if let Some(hid) = known {
-        g.atys.at(it as usize).hid = hid;
+        g.set_hid(it, hid);
     }
 }

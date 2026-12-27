@@ -595,7 +595,7 @@ impl G {
             self.trargs(tr, &t)[0]
         };
         if let (0, Tk::Proj(it, a)) = (mods(l), self.tys[(l & BASE) as usize]) {
-            if self.opaque(it) && shown() && !self.hasp(a) && self.atys[it as usize].hid != 0 {
+            if self.opaque(it) && shown() && !self.hasp(a) && self.hid_of(it) != 0 {
                 l = self.reveal(it, a);
             }
         }
