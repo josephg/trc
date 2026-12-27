@@ -73,3 +73,8 @@ lifetime-may-not-live-long-enough: trait Co<'a>{type Ty;} impl<'a,T:'a> Co<'a> f
 ok: trait Co<'a>{type Ty;} impl<'a,T:'a> Co<'a> for Box<T>{type Ty=&'a T;} impl<'a,'x:'a,T> Co<'a> for W<T> where T:Co<'a,Ty=&'a &'x ()>{type Ty=&'a &'x ();} fn f<'a,'c>(x:<W<Box<&'c ()>> as Co<'a>>::Ty)->&'a &'c () { x }
 ok: trait Co<'a>{type Ty;} impl<'a,T:'a> Co<'a> for Box<T>{type Ty=&'a T;} impl<'a,'x:'a,T> Co<'a> for W<T> where T:Co<'a,Ty=&'a &'x ()>{type Ty=&'a &'x ();} fn f<'a,'c>(x:<W<Box<&'c ()>> as Co<'a>>::Ty)->&'c () { x }
 lifetime-may-not-live-long-enough: trait Co<'a>{type Ty;} impl<'a,T:'a> Co<'a> for Box<T>{type Ty=&'a T;} impl<'a,'x:'a,T> Co<'a> for W<T> where T:Co<'a,Ty=&'a &'x ()>{type Ty=&'a &'x ();} fn f<'a,'c>(x:<W<Box<&'c ()>> as Co<'a>>::Ty)->&'static () { x }
+ok: trait Yo<'a>:'static{type O:'a; fn t<F>(&'a mut self,f:F) where F:'static+for<'b> FnOnce(&'b mut Self::O);} fn go<'a,Y:Yo<'a>,F>(c:&'a mut Y,f:F) where F:'static+for<'b> FnOnce(&'b mut Y::O) {} impl<'a,T:'static+for<'b> Yo<'b>> Yo<'a> for Option<T> { type O=Option<<T as Yo<'a>>::O>; fn t<F>(&'a mut self,f:F) where F:'static+for<'b> FnOnce(&'b mut Self::O) { go(self,f) } } fn f() {}
+ok: fn g<'a,L:Le<'a>>(l:&'a L,f:impl Fn(L::I)) { f(l.n()) } fn f<'a,L:Le<'a>>(l:&'a L) { g(l,|x| drop(x)) }
+ok: fn g<'a,L:Le<'a>>(l:&'a L,f:impl Fn(L::I)->L::I)->L::I { f(l.n()) } fn f<'a,'b,L:Le<'a>>(l:&'a L)->L::I { g(l,|x| x) }
+ok: fn g<'a,L:Le<'a>>(l:&'a L)->Box<dyn Fn(L::I)->L::I+'a> { Box::new(|x| x) } fn f() {}
+lifetime-may-not-live-long-enough: fn g<'a,L:Le<'a,I=&'a u8>>(l:&'a L,f:impl Fn(L::I)->&'a u8)->&'a u8 { f(l.n()) } fn f<'a,L:Le<'a,I=&'a u8>>(l:&'a L)->&'static u8 { g(l,|x| x) }

@@ -2653,6 +2653,17 @@ impl Fx<'_> {
             let a = self.own_trait(tr, &r);
             r.asks.push(a);
         }
+        // Now all bounds are there that say what a `T::Item` leaves out.
+        let left_out = |p: &Pat| !p.tys.is_empty() && p.l.contains(&UNKNOWN);
+        let of_asks = |a: &Ask| a.args.iter().chain(a.items.iter().map(|x| &x.1)).any(left_out);
+        if r.params.iter().chain([&r.ret]).any(left_out) || r.asks.iter().chain(&r.whole).any(of_asks) {
+            let asks = r.asks.clone();
+            let of_asks = r.asks.iter_mut().chain(&mut r.whole);
+            let of_asks = of_asks.flat_map(|a| a.args.iter_mut().chain(a.items.iter_mut().map(|x| &mut x.1)));
+            for p in r.params.iter_mut().chain([&mut r.ret]).chain(of_asks) {
+                self.fill_by_bounds(p, &asks);
+            }
+        }
         r.late = self.late(&r, mine & !GC, own_where);
         let types: Vec<Ty> = g
             .tylist
