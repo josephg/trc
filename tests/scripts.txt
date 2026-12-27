@@ -38,4 +38,5 @@ quick steps-of-check python3 tools/check.py --list
 quick format python3 tools/format.py --check
 quick foreign-reach python3 tests/foreign_reach.py {cc}
 quick cpus python3 tests/cpus.py {cc}
+quick arms python3 tests/arms.py {cc}
 quick vecfuzz python3 tools/vecfuzz.py --cc {cc} -n 16

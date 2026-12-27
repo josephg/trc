@@ -205,7 +205,12 @@ impl Inl {
                 op::EQ..=op::GE => kind(self.g, self.s.ins[c].ty) & FL == 0,
                 o => o == op::ISVAR,
             };
-        if one.sets.iter().chain(two.sets.iter()).any(|j| reads(j.0, &early)) || moves && reads(c as u32, &early) {
+        // What its own arm sets before, and it reads, would come later than it: `w = 0; x = w`.
+        let hasty = |(n, j): (usize, &(u32, u16))| early.iter().any(|e| e.0 == j.0) && reads(j.0, &two.sets[..n]);
+        if one.sets.iter().chain(two.sets.iter()).any(|j| reads(j.0, &early))
+            || moves && reads(c as u32, &early)
+            || two.sets.iter().enumerate().any(hasty)
+        {
             early.n = 0;
         }
         let mut late = Few::<PICKS>::default();
