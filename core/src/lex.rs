@@ -1,7 +1,7 @@
 //! Lexer. A token is one u32: 6-bit kind + 26-bit payload. No positions are stored: diagnostics
 //! re-lex. Open brackets carry the distance to their partner, so any `{...}` can be skipped in O(1).
 use crate::{glob::fail, shared::One, unicode, util::*};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 
 macro_rules! kinds {
     ($($n:ident)*) => {
@@ -159,7 +159,7 @@ const FRESH: usize = 1 << 25;
 /// where that is, and nothing ever moves. Names of up to 8 bytes are their own key (exact); longer ones use a 63-bit
 /// hash with the top bit set. Ids are dense but schedule-dependent: never order by them.
 pub struct Syms {
-    tabs: [(*mut Slot, u64); LEVELS],
+    tabs: [Level; LEVELS],
     /// Every new name writes this, every name read needs the fields around it.
     next: One<Alone<AtomicU32>>,
     pub names: VArr<u32>,
@@ -174,7 +174,7 @@ pub struct Syms {
     /// The symbols of images. Asked only about names that are new here.
     old: Vec<crate::image::OldSyms>,
     /// `G::patsym`, and the names with `DROPS` that occur here.
-    marks: *const u8,
+    marks: Option<VArr<crate::told::Told<u8>>>,
     pub drops: std::sync::Mutex<Vec<u32>>,
     /// Was there a `MACID`?
     pub macs: std::sync::atomic::AtomicBool,
@@ -189,7 +189,7 @@ pub struct Syms {
     pub spots: std::sync::Mutex<Vec<usize>>,
     /// Room for names that are not in the source as they should be, where macros put their text: how much of it is
     /// used, and all text up to its end.
-    room: *const std::sync::atomic::AtomicUsize,
+    room: Option<One<Alone<AtomicUsize>>>,
     text: usize,
     end: usize,
     /// Edition 2021 or later: names directly before a literal or `#` are reserved.
@@ -209,8 +209,37 @@ struct Slot {
     key: AtomicU64,
     id: AtomicU32, // id + 1
 }
-unsafe impl Sync for Syms {}
-unsafe impl Send for Syms {}
+crate::zeroed! {
+    Slot { key id }
+}
+/// As many homes as a power of two, and `WIN` slots more.
+#[derive(Clone, Copy)]
+struct Level(&'static [Slot]);
+impl Level {
+    #[inline(always)]
+    fn homes(self) -> u64 {
+        self.0.len() as u64 - WIN
+    }
+    /// The slots where the name with `key` may be.
+    #[inline(always)]
+    fn near(self, key: u64) -> &'static [Slot] {
+        let i = (home(key) & (self.homes() - 1)) as usize;
+        &self.0[i..i + WIN as usize]
+    }
+}
+impl Slot {
+    /// The number of the name whose key is there. Another thread may be entering it: the number comes after the key.
+    #[inline(always)]
+    fn number(&self) -> u32 {
+        loop {
+            let id = self.id.load(Acquire);
+            if id != 0 {
+                return id - 1;
+            }
+            std::hint::spin_loop();
+        }
+    }
+}
 const LEVELS: usize = 5;
 const WIN: u64 = 16;
 /// From the top bytes of the product: a bit of it depends only on the bits of the key below it, and the end of a name
@@ -220,33 +249,32 @@ fn home(key: u64) -> u64 {
     key.wrapping_mul(0x9E37_79B9_7F4A_7C15).swap_bytes()
 }
 impl Syms {
-    fn levels(cap: usize) -> [(*mut Slot, u64); LEVELS] {
+    fn levels(cap: usize) -> [Level; LEVELS] {
         // One reservation: levels that are not needed cost nothing.
         let at = |i: usize| cap * ((1 << (2 * i)) - 1) / 3 + i * WIN as usize;
-        let p = reserve(at(LEVELS) * 16) as *mut Slot;
-        std::array::from_fn(|i| (unsafe { p.add(at(i)) }, (cap << (2 * i)) as u64 - 1))
+        let all = rows(at(LEVELS));
+        std::array::from_fn(|i| Level(&all[at(i)..at(i + 1)]))
     }
     /// Are there more names than was thought? The table still works, but gets slow.
     pub fn crowded(&self) -> bool {
         // Those of the images are not in it, but for the ones that occur.
         let there = self.count() as u64 - self.first as u64 + self.again.load(Relaxed) as u64;
-        !crate::project::on() && there * 4 > self.tabs[0].1 * 3
+        !crate::project::on() && there * 4 > (self.tabs[0].homes() - 1) * 3
     }
     /// Is it as small as it gets? With several threads there is little time to notice that it is crowded.
     pub fn small(&self) -> bool {
-        !crate::project::on() && self.tabs[0].1 < 4096
+        !crate::project::on() && self.tabs[0].homes() - 1 < 4096
     }
     /// Makes it larger, while nobody else uses it. Numbers stay.
     pub fn grow(&mut self) {
-        let new = Self::levels((self.tabs[0].1 as usize + 1) * 8);
+        let new = Self::levels(self.tabs[0].homes() as usize * 8);
         let old = std::mem::replace(&mut self.tabs, new);
         // To look whether a level is empty touches all of its memory, which else nobody has: four times as much as the
         // one before.
         let levels = if self.deep.swap(false, Relaxed) { LEVELS } else { 1 };
-        for &(t, mask) in &old[..levels] {
+        for level in &old[..levels] {
             let mut any = false;
-            for i in 0..mask + WIN {
-                let s = unsafe { &*t.add(i as usize) };
+            for s in level.0 {
                 let (key, id) = (s.key.load(Relaxed), s.id.load(Relaxed));
                 if key == 0 {
                     continue;
@@ -256,12 +284,9 @@ impl Syms {
                     .tabs
                     .iter()
                     .enumerate()
-                    .find_map(|(level, (t, mask))| {
-                        let i = home(key) & mask;
-                        (i..i + WIN)
-                            .map(|i| unsafe { &*t.add(i as usize) })
-                            .find(|s| s.key.load(Relaxed) == 0)
-                            .map(|s| (level, s))
+                    .find_map(|(level, slots)| {
+                        let free = slots.near(key).iter().find(|s| s.key.load(Relaxed) == 0);
+                        free.map(|s| (level, s))
                     })
                     .expect("symbol table full");
                 if level != 0 {
@@ -292,14 +317,14 @@ impl Syms {
             again: 0.into(),
             deep: false.into(),
             old: vec![],
-            marks: std::ptr::null(),
+            marks: None,
             drops: Default::default(),
             macs: false.into(),
             raws: One::new(0.into()),
             rules: false.into(),
             includes: false.into(),
             spots: Default::default(),
-            room: std::ptr::null(),
+            room: None,
             text: 0,
             end: 0,
             strict: true,
@@ -310,8 +335,8 @@ impl Syms {
         };
         t
     }
-    pub fn text_at(&mut self, room: *const std::sync::atomic::AtomicUsize, src: &[u8], strict: bool) {
-        (self.room, self.text, self.end, self.strict) = (room, src.as_ptr() as usize, src.len(), strict);
+    pub fn text_at(&mut self, room: One<Alone<AtomicUsize>>, src: &[u8], strict: bool) {
+        (self.room, self.text, self.end, self.strict) = (Some(room), src.as_ptr() as usize, src.len(), strict);
     }
     /// The same symbols for another crate, with what is only of that. The table stays where it is, see `crowded`.
     pub fn for_other(&self) -> Self {
@@ -324,7 +349,7 @@ impl Syms {
             again: self.again.load(Relaxed).into(),
             deep: self.deep.load(Relaxed).into(),
             old: self.old.clone(),
-            marks: self.marks,
+            marks: self.marks.as_ref().map(|m| m.shared()),
             drops: Default::default(),
             macs: self.macs.load(Relaxed).into(),
             raws: self.raws,
@@ -348,16 +373,16 @@ impl Syms {
         }
     }
     /// The symbols of an image keep their numbers; new ones go behind.
-    pub fn stand_on(&mut self, n: usize, l: Vec<crate::image::OldSyms>, marks: *const u8) {
+    pub fn stand_on(&mut self, n: usize, l: Vec<crate::image::OldSyms>, marks: VArr<crate::told::Told<u8>>) {
         self.next.0.store(n as u32, Relaxed);
         self.first = n as u32;
         self.old = l;
-        self.marks = marks;
+        self.marks = Some(marks);
     }
     /// The first name that is new here, and the keys from it on.
     pub fn new_keys(&self) -> (usize, &[u64]) {
         let n = self.first as usize;
-        (n, unsafe { std::slice::from_raw_parts(self.keys.raw(), self.count() - n) })
+        (n, self.keys.first(self.count() - n))
     }
     pub fn count(&self) -> usize {
         self.next.0.load(Relaxed) as usize
@@ -374,26 +399,18 @@ impl Syms {
     }
     #[inline]
     pub fn intern(&self, key: u64, off: u32) -> u32 {
-        let (t, mask) = self.tabs[0];
-        self.probe(t, home(key) & mask, key, off)
-            .unwrap_or_else(|| self.higher(key, off))
+        self.probe(self.tabs[0], key, off).unwrap_or_else(|| self.higher(key, off))
     }
-    /// Looks through the `WIN` slots from `i` on, and enters the name if one is free.
+    /// Looks through the slots where it may be in this level, and enters the name if one is free.
     #[inline(always)]
-    fn probe(&self, t: *mut Slot, mut i: u64, key: u64, off: u32) -> Option<u32> {
-        let end = i + WIN;
-        while i < end {
-            let s = unsafe { &*t.add(i as usize) };
+    fn probe(&self, level: Level, key: u64, off: u32) -> Option<u32> {
+        let (slots, mut i) = (level.near(key), 0);
+        while let Some(s) = slots.get(i) {
             let cur = s.key.load(Acquire);
             if cur == key {
-                loop {
-                    let id = s.id.load(Acquire);
-                    if id != 0 {
-                        debug_assert!(self.same(id - 1, off), "two names have the same hash");
-                        return Some(id - 1);
-                    }
-                    std::hint::spin_loop();
-                }
+                let id = s.number();
+                debug_assert!(self.same(id, off), "two names have the same hash");
+                return Some(id);
             }
             if cur == 0 {
                 if s.key.compare_exchange(0, key, AcqRel, Acquire).is_err() {
@@ -401,7 +418,11 @@ impl Syms {
                 }
                 if !self.old.is_empty() {
                     if let Some(id) = self.older(key) {
-                        if unsafe { *self.marks.add(id as usize) } & crate::glob::DROPS != 0 {
+                        if self
+                            .marks
+                            .as_ref()
+                            .is_some_and(|m| m.row(id as usize).peek() & crate::glob::DROPS != 0)
+                        {
                             self.drops.lock().unwrap().push(id);
                         }
                         s.id.store(id + 1, Release);
@@ -474,22 +495,13 @@ impl Syms {
         b[..n.len()].copy_from_slice(n.as_bytes());
         key_of(&b, 0, n.len())
     }
-    /// Another thread may be entering it: its number comes after the key.
     fn here(&self, key: u64) -> Option<u32> {
         // Where there is still room, there is none in the later levels.
-        for (t, mask) in &self.tabs {
-            let h = home(key) & mask;
-            for i in h..h + WIN {
-                let s = unsafe { &*t.add(i as usize) };
+        for level in &self.tabs {
+            for s in level.near(key) {
                 match s.key.load(Acquire) {
                     0 => return None,
-                    k if k == key => loop {
-                        let id = s.id.load(Acquire);
-                        if id != 0 {
-                            return Some(id - 1);
-                        }
-                        std::hint::spin_loop();
-                    },
+                    k if k == key => return Some(s.number()),
                     _ => {}
                 }
             }
@@ -507,7 +519,7 @@ impl Syms {
         self.deep.store(true, Relaxed);
         self.tabs[1..]
             .iter()
-            .find_map(|(t, mask)| self.probe(*t, home(key) & mask, key, off))
+            .find_map(|level| self.probe(*level, key, off))
             .expect("symbol table full")
     }
 }
@@ -1769,7 +1781,7 @@ fn wide_name(src: &[u8], p: usize, syms: &Syms) -> (u32, usize) {
     if !src[p..e].is_ascii() {
         if let Some(n) = unicode::nfc(std::str::from_utf8(&src[p..e]).unwrap()) {
             // Names are where the source is, but this one is not in there.
-            let at = unsafe { &*syms.room }.fetch_add(n.len() + 16, Relaxed);
+            let at = syms.room.expect("set by `text_at`").0.fetch_add(n.len() + 16, Relaxed);
             if at + n.len() + 128 > syms.end {
                 fail(0, "too many names that are not in NFC");
             }

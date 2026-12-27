@@ -815,7 +815,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
 /// The symbols that are there before the text is read.
 fn symbols(g: &G, job: &Job) {
     let o = job.o;
-    g.syms.get_mut().text_at(&g.mac.text.0, g.src, o.edition.as_str() >= "2021");
+    g.syms.get_mut().text_at(g.mac.text, g.src, o.edition.as_str() >= "2021");
     g.syms.get_mut().e15 = o.edition == "2015";
     g.syms.get_mut().e24 = o.edition == "2024";
     // SAFETY: there `globals` has reserved so many behind the tokens, all 0, and nobody else has them.

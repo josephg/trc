@@ -710,6 +710,14 @@ impl<T: Zeroed, K: Key> VArr<T, K> {
         unsafe { &*self.ptr.add(i) }
     }
 }
+impl<T: Zeroed> VArr<T, usize> {
+    /// The first `n` rows, written or not.
+    pub fn first(&self, n: usize) -> &[T] {
+        assert!(n <= self.cap);
+        // SAFETY: as in `row`.
+        unsafe { std::slice::from_raw_parts(self.ptr, n) }
+    }
+}
 impl<T, K: Key> VArr<T, K> {
     #[inline]
     pub fn len(&self) -> usize {

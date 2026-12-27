@@ -1900,7 +1900,7 @@ impl Image {
         g.syms.get_mut().stand_on(
             self.head.nsym as usize,
             self.tables().iter().map(|m| m.syms()).collect(),
-            g.patsym.raw().cast(),
+            g.patsym.shared(),
         );
         g.syms.raws.store(self.head.raws, Relaxed);
         Ok(())

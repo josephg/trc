@@ -361,7 +361,7 @@ pub fn symbols(old: &G, new: &G) {
     let mine = new.syms.get_mut();
     let (strict, e15, e24) = (mine.strict, mine.e15, mine.e24);
     *mine = old.syms.for_other();
-    mine.text_at(&new.mac.text.0, new.src, strict);
+    mine.text_at(new.mac.text, new.src, strict);
     (mine.e15, mine.e24) = (e15, e24);
 }
 
