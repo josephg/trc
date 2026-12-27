@@ -116,8 +116,8 @@ pub struct Lives {
     hidden: Vec<(Full, u32)>,
     /// Each type that came into the body, and where: see `Maker::all_hold`.
     pub(super) entered: Vec<(Full, u32)>,
-    /// The places of the made-up calls by which a fn becomes a pointer. What their types say of themselves is for who
-    /// calls the pointer to see to.
+    /// The places of the made-up calls by which a fn becomes a pointer, and the parameters of closures. What their
+    /// types say of themselves is for who calls to see to.
     assumed: Vec<u32>,
     /// The lifetimes that leave a body in what it gives back without a type that says so: which body, 0 for that of the
     /// fn, and which lifetime.
@@ -407,7 +407,8 @@ impl Maker<'_, '_> {
         let Some(f) = self.fx.cur else { return vec![] };
         let Some(sig) = self.fx.known_sig(f) else {
             if self.fx.has_text(f) {
-                fail(self.g.fns[f].sig, "the lifetimes in this signature are not known");
+                let why = self.fx.tl.known.unread.last().map_or(String::new(), |x| format!(": {}", x.1));
+                fail(self.g.fns[f].sig, format!("the lifetimes in this signature are not known{why}"));
             }
             return vec![];
         };
@@ -4127,13 +4128,19 @@ impl Maker<'_, '_> {
                 // `_` says nothing.
                 if g.tok(q) != kw(s::UNDERSCORE) {
                     let is = Full { ty: args[i], l: (*l).into() };
-                    let Some(a) = self.fx.known_at(q, here, false).and_then(|p| self.said_beside(&p, &is)) else {
+                    let from = if q == c.said + 1 { c.said } else { q };
+                    let Some(a) = self.fx.known_in_list(from, here).and_then(|p| self.said_beside(&p, &is)) else {
                         return s.lose([args[i], Ty::NONE]);
                     };
                     let a = s.written(a);
                     self.relate(s, &a, &is, INV, tk, Why::Told);
                 }
-                (q, i) = (g.skip_ty(q), i + 1);
+                q = if q == c.said + 1 {
+                    skip_first(g, c.said)
+                } else {
+                    g.skip_ty(q)
+                };
+                i += 1;
             }
             if g.tok(q) != k::COMMA {
                 return;
@@ -4158,7 +4165,8 @@ impl Maker<'_, '_> {
             }
         };
         for (a, b) in needs.outlives.iter().filter(|x| x.1 & PERHAPS == 0) {
-            if at(*a) != UNKNOWN && at(*b) != UNKNOWN {
+            // Where it is any, `general` asks.
+            if at(*a) < BOUND && at(*b) < BOUND {
                 s.edge(at(*a), at(*b), tk, Why::Predicate);
             }
         }
@@ -4166,7 +4174,7 @@ impl Maker<'_, '_> {
             let Some(i) = t.param_row().map(|i| i as usize) else {
                 continue;
             };
-            if at(*b) != UNKNOWN && i < params.len() {
+            if at(*b) < BOUND && i < params.len() {
                 self.all_outlive(s, params[i], parts[i], at(*b), tk, Why::Predicate);
             }
         }
@@ -5549,6 +5557,8 @@ impl Maker<'_, '_> {
             changed: vec![],
         });
         s.cur = e.node;
+        // What the types of its parameters say of themselves is given to its body: who calls it sees to that.
+        s.assumed.extend(self.fx.tl.asked_of(e.node).iter().map(|a| a.1));
         let l: Vec<(u32, u32, u32)> = self.fx.tl.asked_of(e.node).iter().filter(|a| a.2 > ALONE).copied().collect();
         for (_, n, q) in l {
             let ty = self.ty(n);

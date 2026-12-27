@@ -2071,7 +2071,7 @@ impl Fx<'_> {
         let g = self.g;
         let laid = self.read_in(g.traits[tr].module, |fx| {
             fx.enter_trait(tr, &g.traits[tr]);
-            let (ty, tree) = fx.tree_at(q).ok_or("a default in a trait not read")?;
+            let (ty, tree) = fx.tree_at(q, false).ok_or("a default in a trait not read")?;
             fx.start_record(&[], None);
             let (mut w, lifes) = fx.in_trait(tr);
             let mut p = Pat::default();
@@ -2108,7 +2108,7 @@ impl Fx<'_> {
         };
         self.enter_const(k);
         (self.inbody, self.kb) = (false, (k.b0, k.nb));
-        let (ty, tree) = self.tree_at(k.tok + 1).ok_or("the type of a constant not read")?;
+        let (ty, tree) = self.tree_at(k.tok + 1, false).ok_or("the type of a constant not read")?;
         self.start_record(&[], im);
         let mut r = Sig::default();
         let (mut w, lifes) = if let Some(x) = &around {
@@ -2195,7 +2195,7 @@ impl Fx<'_> {
             // `T::Residual` in it is found by the bounds on its parameters.
             fx.wh = if g.tok(end) == kw(s::WHERE) { end } else { 0 };
             fx.generics(x.gt & !GC, 0, false);
-            let (ty, tree) = fx.tree_at(q).ok_or("an alias not read")?;
+            let (ty, tree) = fx.tree_at(q, false).ok_or("an alias not read")?;
             fx.start_record(&[], None);
             let mut w = Laying::new(None, t::UNIT);
             let mut lifes = vec![];
@@ -2208,9 +2208,9 @@ impl Fx<'_> {
         });
         self.or_gap(laid, String::new)
     }
-    /// The type at `q` and its tree.
-    fn tree_at(&mut self, q: u32) -> Option<(Ty, Tree)> {
-        (self.p, self.half, self.halfo) = (q, false, false);
+    /// The type at `q` and its tree. `half`: it begins with the second half of a `<<`.
+    fn tree_at(&mut self, q: u32, half: bool) -> Option<(Ty, Tree)> {
+        (self.p, self.half, self.halfo) = (q, false, half);
         let mut ty = t::UNIT;
         let mut l = self.trees_of(false, |fx| {
             ty = fx.ty_unsized();
@@ -2294,10 +2294,23 @@ impl Fx<'_> {
     pub(super) fn known_at(&mut self, q: u32, sig: &Sig, own: bool) -> Option<Pat> {
         self.known_type_at(q, sig, own).map(|x| x.1)
     }
+    /// The same of a type in a list between `<` and `>`. `q`: where it is, or the `<` before the first one: that may be
+    /// the first half of a `<<`.
+    pub(super) fn known_in_list(&mut self, q: u32, sig: &Sig) -> Option<Pat> {
+        let (q, half) = match self.g.tok(q) {
+            k::SHL => (q, true),
+            k::LT => (q + 1, false),
+            _ => (q, false),
+        };
+        self.type_at(q, half, sig, false).map(|x| x.1)
+    }
     /// The same, and the type itself.
     pub(super) fn known_type_at(&mut self, q: u32, sig: &Sig, own: bool) -> Option<(Ty, Pat)> {
+        self.type_at(q, false, sig, own)
+    }
+    fn type_at(&mut self, q: u32, half: bool, sig: &Sig, own: bool) -> Option<(Ty, Pat)> {
         self.laid_in_body(q, |fx, im| {
-            let (ty, tree) = fx.tree_at(q).ok_or("a type in a body not read")?;
+            let (ty, tree) = fx.tree_at(q, half).ok_or("a type in a body not read")?;
             let (mut w, lifes) = fx.in_sig(im, fx.self_ty, sig);
             (w.result, w.unsaid) = (if own { None } else { Some(None) }, UNKNOWN);
             let mut p = Pat::default();

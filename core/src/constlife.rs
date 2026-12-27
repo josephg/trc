@@ -284,9 +284,10 @@ impl Maker<'_, '_> {
                 });
                 q += 1;
             } else {
-                let p = self.fx.known_at(q, here, false)?;
+                let first = q == list + 1;
+                let p = self.fx.known_in_list(if first { list } else { q }, here)?;
                 types.extend_from_slice(&self.said(&p, *o.parts.get(i)?)?.l);
-                (q, i) = (g.skip_ty(q), i + 1);
+                (q, i) = (if first { skip_first(g, list) } else { g.skip_ty(q) }, i + 1);
             }
             if g.tok(q) == k::COMMA {
                 q += 1;

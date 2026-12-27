@@ -2223,3 +2223,25 @@ pub(super) fn own_list(g: &G, sig: u32) -> u32 {
         }
     }
 }
+/// Behind the first type of the list that begins at `list`, with a `<` or the first half of a `<<`.
+pub(super) fn skip_first(g: &G, list: u32) -> u32 {
+    if g.tok(list) != k::SHL {
+        return g.skip_ty(list + 1);
+    }
+    // `<<T as Tr>::Item, ..>`: behind the `>` that ends the second `<` comes the rest of the path.
+    let (mut q, mut deep) = (list + 1, 1);
+    while deep > 0 {
+        match g.tok(q) {
+            k::LT => deep += 1,
+            k::SHL => deep += 2,
+            k::GT => deep -= 1,
+            k::SHR => deep -= 2,
+            _ => {}
+        }
+        q += 1;
+    }
+    while g.tok(q) == k::PATH {
+        q = g.skip_ty(q + 1);
+    }
+    q
+}
