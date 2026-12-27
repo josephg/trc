@@ -1157,9 +1157,7 @@ fn declare(g: &'static G, job: &Job, chunks: Vec<collect::Chunk>) {
         link::check_static_libs(g);
     }
     if !o.lib {
-        // One that is not there is told when the program is put together: if nobody names its crate, nobody needs it.
-        let native = guard(|| link::native_libs(g, &|_| Some(String::new())));
-        g.has_static.put(native.is_ok_and(|native| !native.archives.is_empty()));
+        g.has_static.put(link::has_static_libs(g));
     }
     g.nsym.put(g.syms.count());
     g.dfn0.put(FnId::new(g.fns.len()));

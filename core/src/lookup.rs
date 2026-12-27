@@ -583,20 +583,24 @@ impl G {
     }
     /// The crate that the one with this `root` was given as `sym`, and notes that this one is named.
     fn crate_given(&self, root: u32, sym: u32) -> Def {
-        let r = self.names.get(root, EXT | sym).ty;
-        if dk(r) == d::MOD && root == self.root.peek() {
-            let named = |l: &std::collections::BTreeSet<u32>| l.contains(&(di(r) as u32));
-            if !named(&self.named_crates.read().unwrap()) {
-                self.named_crates.write().unwrap().insert(di(r) as u32);
+        self.is_named(root, self.names.get(root, EXT | sym).ty)
+    }
+    /// The one with this `root` has found the crate `of` by its name.
+    fn is_named(&self, root: u32, of: Def) -> Def {
+        if dk(of) == d::MOD && root == self.root.peek() {
+            let module = di(of) as u32;
+            let known = self.named_crates.read().unwrap().contains(&module);
+            if !known {
+                self.named_crates.write().unwrap().insert(module);
             }
         }
-        r
+        of
     }
     /// Has this crate looked for the one that it was given as `name`?
     pub fn was_named(&self, name: &str) -> bool {
-        let r = |sym| self.names.get(self.root.peek(), EXT | sym).ty;
-        let named = self.named_crates.read().unwrap();
-        self.syms.find(name).is_some_and(|sym| named.contains(&(di(r(sym)) as u32)))
+        let id = self.crates.last().unwrap().externs.iter().find(|x| x.0 == name).unwrap().1;
+        let root = self.crates.iter().find(|c| c.id == id).unwrap().root;
+        self.named_crates.read().unwrap().contains(&root)
     }
     /// What the prelude has for module `m` as `sym`.
     #[inline]
@@ -778,7 +782,7 @@ impl G {
     fn no_prelude(&self, root: u32, sym: u32) -> Option<Def> {
         let user = self.crate_with(root)?;
         let id = user.externs.iter().find(|x| x.0 == self.name(sym))?.1;
-        Some(mkdef(d::MOD, self.crates.iter().find(|c| c.id == id)?.root))
+        Some(self.is_named(root, mkdef(d::MOD, self.crates.iter().find(|c| c.id == id)?.root)))
     }
     /// The crate that has the name `sym` in the crate of module `m`: what `::sym` is there.
     #[inline(never)]

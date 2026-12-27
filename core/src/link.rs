@@ -197,6 +197,9 @@ pub struct Native {
     pub files: Vec<String>,
     /// The files of the static ones.
     pub archives: Vec<String>,
+    /// The first one that is nowhere. Who only asks what there is need not mind: if nobody names its crate, nobody
+    /// needs it.
+    missing: Option<CompileError>,
 }
 
 /// Where the system has its libraries, if it is one like that of the target, and there they are files.
@@ -243,6 +246,19 @@ pub fn extern_name_places(g: &G, name: &str) -> ExternName {
 
 /// `soname`: what a file says that its name is, or `None` if it is no library.
 pub fn native_libs(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> Native {
+    let mut native = native_libs_here(g, soname);
+    match native.missing.take() {
+        Some(e) => e.raise(),
+        None => native,
+    }
+}
+
+/// Does the program take in static libraries? One that is not there is told when the program is put together.
+pub fn has_static_libs(g: &G) -> bool {
+    !native_libs_here(g, &|_| Some(String::new())).archives.is_empty()
+}
+
+fn native_libs_here(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> Native {
     // Those of the crates that depend on others come first, as a linker wants them.
     let mut wanted: Vec<(String, u64)> = vec![];
     let of_others = g.crates.iter().rev().skip(1).flat_map(|c| c.libs.iter().cloned());
@@ -255,6 +271,10 @@ pub fn native_libs(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> Native {
     if wanted.is_empty() {
         return Native::default();
     }
+    let mut missing: Option<CompileError> = None;
+    let mut lacks = |text: String| {
+        missing.get_or_insert_with(|| CompileError::new(0, text));
+    };
 
     let mac = g.target.os == "macos";
     let dirs = crate::image::DIRS.lock().unwrap().clone();
@@ -271,7 +291,8 @@ pub fn native_libs(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> Native {
     for (name, kind) in wanted {
         if kind == ARCHIVE {
             if !std::path::Path::new(&name).is_file() {
-                fail(0, format!("cannot find the library `{name}`"));
+                lacks(format!("cannot find the library `{name}`"));
+                continue;
             }
             archives.push(name);
             continue;
@@ -304,7 +325,10 @@ pub fn native_libs(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> Native {
         };
         let archive = || find(&format!("lib{name}.a"));
         if kind == STATIC {
-            archives.push(archive().unwrap_or_else(|| no_static(&name)));
+            match archive() {
+                Some(file) => archives.push(file),
+                None => lacks(no_static(&name)),
+            }
             continue;
         }
         // As a linker, takes a static one if there is no other.
@@ -323,7 +347,8 @@ pub fn native_libs(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> Native {
                 .and_then(|f| soname(&f))
                 .unwrap_or_else(|| fail(0, format!("unsupported: `{p}` is no library for this target"))),
             None if !mac => {
-                fail(0, format!("cannot find the library `{name}`: `{file}` is not in a directory given by `-L`"))
+                lacks(format!("cannot find the library `{name}`: `{file}` is not in a directory given by `-L`"));
+                continue;
             }
             None if kind == FRAMEWORK => format!("/System/Library/Frameworks/{file}"),
             None => format!("/usr/lib/{file}"),
@@ -336,12 +361,10 @@ pub fn native_libs(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> Native {
             }
             let c = std::ffi::CString::new(&its_name[..]).unwrap_or_default();
             if !unsafe { dlopen_preflight(c.as_ptr()) } {
-                fail(
-                    0,
-                    format!(
-                        "cannot find the library `{name}`: neither in a directory given by `-L`, nor as `{its_name}`"
-                    ),
-                );
+                lacks(format!(
+                    "cannot find the library `{name}`: neither in a directory given by `-L`, nor as `{its_name}`"
+                ));
+                continue;
             }
         }
         // A library may be made without a name in it: then its file is the name.
@@ -350,7 +373,7 @@ pub fn native_libs(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> Native {
             dynamic.push(its_name);
         }
     }
-    Native { dynamic, files, archives }
+    Native { dynamic, files, archives, missing }
 }
 
 /// The file `file` in the directory of the newest gcc: what C++ needs is there.
@@ -371,13 +394,11 @@ fn of_gcc(file: &str) -> Option<String> {
         .map(|p| p.join(file).to_string_lossy().into_owned())
 }
 
-fn no_static(name: &str) -> ! {
-    fail(
-        0,
-        format!(
-            "could not find native static library `{name}`, perhaps an -L flag is missing? There is no `lib{name}.a` \
-            in the directories that it gives"
-        ),
+/// What to say of a static library that is nowhere.
+fn no_static(name: &str) -> String {
+    format!(
+        "could not find native static library `{name}`, perhaps an -L flag is missing? There is no `lib{name}.a` in \
+        the directories that it gives"
     )
 }
 
@@ -386,7 +407,7 @@ pub fn check_static_libs(g: &G) {
     for (name, kind) in own_libs(g) {
         let there = |d: &String| std::path::Path::new(&format!("{d}/lib{name}.a")).is_file();
         if kind == STATIC && !crate::image::DIRS.lock().unwrap().iter().any(there) {
-            no_static(&name);
+            fail(0, no_static(&name));
         }
     }
 }
