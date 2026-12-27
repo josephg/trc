@@ -1727,8 +1727,8 @@ impl Fx<'_> {
         open(self, p) || open(self, r)
     }
     /// Where each of the arguments from the cursor on starts, and the `)`. Commas between the bars of a closure or in
-    /// type arguments separate nothing.
-    fn arg_starts(&self, n: usize) -> Vec<u32> {
+    /// type arguments separate nothing. Attributes in front of one are behind us, and those that a `cfg` leaves out.
+    fn arg_starts(&mut self, n: usize) -> Vec<u32> {
         let g = self.g;
         let mut q = self.p;
         let mut l = vec![q];
@@ -1736,6 +1736,13 @@ impl Fx<'_> {
         loop {
             let t = g.tok(q);
             match t.kind() {
+                k::HASH if due => {
+                    let here = std::mem::replace(&mut self.p, q);
+                    self.elem();
+                    q = std::mem::replace(&mut self.p, here);
+                    *l.last_mut().unwrap() = q;
+                    continue;
+                }
                 k::LP | k::LB | k::LC | k::NTO => {
                     q += t.payload() + 1;
                     due = false;
@@ -1870,6 +1877,9 @@ impl Fx<'_> {
                 }
                 if !self.eat(k::COMMA) && self.p != at[n] {
                     self.err("expected `,` or `)`");
+                }
+                if self.t() == k::HASH {
+                    self.elem();
                 }
                 if self.p != at[i + 1] {
                     self.err("expected `,` or `)`");
