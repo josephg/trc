@@ -1776,27 +1776,29 @@ fn link(g: &G, p: u32, end: u32) {
 /// `$x:meta`.
 #[cold]
 pub fn each(g: &G, mut p: u32, end: u32, f: &mut dyn FnMut(u32, u32)) {
-    fn one(g: &G, mut p: u32, mut end: u32, f: &mut dyn FnMut(u32, u32)) {
-        loop {
-            let t = g.tok(p);
-            if t.kind() == k::NTO {
-                (p, end) = (p + 1, p + t.payload());
-            } else if t == kw(s::UNSAFE) {
-                (p, end) = (p + 2, p + 1 + g.tok(p + 1).payload());
-            } else {
-                break;
-            }
-        }
-        if g.tok(p) == tok(k::IDENT, s::CFG_ATTR) {
-            each_cfg_attr(g, p, |a, e| one(g, a, e, f));
-        } else if g.tok(p).kind() == k::IDENT {
-            f(p, end);
-        }
-    }
     while p < end && g.tok(p) == k::HASH {
         let e = p + 1 + g.tok(p + 1).payload();
-        one(g, p + 2, e, f);
+        each_within(g, p + 2, e, f);
         p = e + 1;
+    }
+}
+/// The same for what stands between the brackets of one attribute.
+#[cold]
+pub fn each_within(g: &G, mut p: u32, mut end: u32, f: &mut dyn FnMut(u32, u32)) {
+    loop {
+        let t = g.tok(p);
+        if t.kind() == k::NTO {
+            (p, end) = (p + 1, p + t.payload());
+        } else if t == kw(s::UNSAFE) {
+            (p, end) = (p + 2, p + 1 + g.tok(p + 1).payload());
+        } else {
+            break;
+        }
+    }
+    if g.tok(p) == tok(k::IDENT, s::CFG_ATTR) {
+        each_cfg_attr(g, p, |a, e| each_within(g, a, e, f));
+    } else if g.tok(p).kind() == k::IDENT {
+        f(p, end);
     }
 }
 /// Does a macro give the name for the linker in the attributes at `p..end`? Only who can call it may read the item.
