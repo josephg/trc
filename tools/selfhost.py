@@ -13,6 +13,7 @@ import argparse
 import concurrent.futures
 import glob
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -31,6 +32,8 @@ SECONDS, SECONDS_CORE = 120, 600
 # The same in CPU seconds for the compilation of a test. The library has no such limit: derust-debug is slow code, and needs 12 s for core alone on a fast machine.
 CPU_SECONDS = 90
 LIMITED = ["sh", "-c", f'ulimit -t {CPU_SECONDS}; exec "$@"', "sh"]
+# Each build of the compiler has its own number, and says it where something went wrong within.
+NUMBER = re.compile(r", build \d+")
 SHOWN = 10
 PARTS = 16
 NAMES = ["derust-debug", "derust-O"]
@@ -68,7 +71,7 @@ def compile_test(compiler, cache, file, options, output):
         with open(output, "rb") as f:
             made = f.read()
         os.unlink(output)
-    return done.returncode, done.stderr, made
+    return done.returncode, NUMBER.sub(", build ID", done.stderr), made
 
 
 def make_library(compiler, cache):
@@ -81,14 +84,21 @@ def make_library(compiler, cache):
     return f"cannot make the library, ends with {done.returncode}: {done.stderr[-1000:]}" if done.returncode else None
 
 
+def first_difference(one, other):
+    """The first place where two texts or files differ."""
+    return next((i for i, (x, y) in enumerate(zip(one, other)) if x != y), min(len(one), len(other)))
+
+
 def difference(expected, found):
     """How two results of compile_test differ, or None."""
     if expected[0] != found[0]:
         return f"ends with {found[0]} instead of {expected[0]}: {found[1][:300]}"
     if expected[1] != found[1]:
-        return f"says something else: {found[1][:200]!r} instead of {expected[1][:200]!r}"
+        at = first_difference(expected[1], found[1])
+        start = max(at - 60, 0)
+        return f"says something else, from character {at} on: {found[1][start:at + 200]!r} instead of {expected[1][start:at + 200]!r}"
     if expected[2] != found[2]:
-        at = next((i for i, (x, y) in enumerate(zip(expected[2], found[2])) if x != y), min(len(expected[2]), len(found[2])))
+        at = first_difference(expected[2], found[2])
         return f"makes another program, from byte {at} on, {len(found[2])} bytes instead of {len(expected[2])}"
     return None
 
