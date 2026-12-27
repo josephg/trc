@@ -23,7 +23,8 @@ pub(super) struct Asked {
 /// So deep may an impl need others.
 const DEEP: u32 = 6;
 
-fn bound(x: u32) -> bool {
+/// Does a bound bind it, `for<'x>`?
+pub(super) fn bound(x: u32) -> bool {
     x > BOUND && x != UNKNOWN
 }
 /// Does the type bind the lifetime itself, as `fn(&u8)`? Then it is none that the type has to outlive anything with,
@@ -294,7 +295,15 @@ impl Maker<'_, '_> {
                     let ret = ask.and_then(|a| Some((&a.items.first()?.1, *a.sugar.last()?)));
                     let ret = ret.map(|(p, t)| (p, self.fx.nz_or(t)));
                     let ret = ret.and_then(|(p, t)| self.asked(s, p, t, own, parts, args));
-                    self.takes_these(s, &to, of.split_off(1).into_iter().map(Some).collect(), ret, false, tk);
+                    self.takes_these(
+                        s,
+                        &to,
+                        of.split_off(1).into_iter().map(Some).collect(),
+                        ret,
+                        false,
+                        depth > 0,
+                        tk,
+                    );
                 }
                 continue;
             }
