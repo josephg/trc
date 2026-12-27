@@ -11742,6 +11742,9 @@ impl<'g> Fx<'g> {
                     if self.cmode && kd == 0 {
                         return E::new(e.ty(), S(self.imm(-v)));
                     }
+                    if !self.cmode {
+                        self.doubt(op::SUB, e.ty(), 0, v);
+                    }
                 }
                 if self.sh(e.ty()) == t::F16 {
                     return E::new(t::F16, S(self.half_neg(a)));

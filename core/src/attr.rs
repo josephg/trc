@@ -3156,7 +3156,7 @@ pub fn assignment(g: &G, sign: u32) -> Option<u32> {
     (!declares && start < sign).then_some(start)
 }
 /// Where the `<` is for the `>` at `close`, if that ends arguments and is no comparison. `next`: what comes behind it.
-fn start_of_arguments(g: &G, close: u32, next: u32) -> Option<u32> {
+pub fn start_of_arguments(g: &G, close: u32, next: u32) -> Option<u32> {
     let mut depth = 0;
     let mut q = close;
     loop {
