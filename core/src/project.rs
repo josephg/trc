@@ -826,6 +826,9 @@ pub fn sees(no: u16) -> Sees {
 
 /// Reads all libraries of the file, and compiles the program `o` with them.
 pub fn run(path: &str, o: &opts::Opts, world: bool) -> i32 {
+    let parts = std::env::var(PARTS).unwrap_or_default();
+    std::env::remove_var(PARTS);
+    let _ = BEGAN.set((if world { "DERUST_WORLD" } else { "DERUST_TREE" }, path.to_string(), parts));
     let mut all = match calls(path, world) {
         Ok(all) => all,
         Err(e) => {
@@ -902,7 +905,15 @@ impl Project {
         self.start();
         par::pool(self.threads);
         pm::rest();
-        if let Some((i, e)) = self.failed.lock().unwrap().take() {
+        let failed = self.failed.lock().unwrap().take();
+        static BUILT: AtomicBool = AtomicBool::new(false);
+        let is_first = !BUILT.swap(true, Relaxed);
+        if matches!(failed, Some((_, Stop::More))) {
+            if let Some(code) = with_more_of_std(is_first) {
+                return code;
+            }
+        }
+        if let Some((i, e)) = failed {
             eprintln!("project: crate `{}` ({i}) failed: {e:?}", self.all[i].o.name);
             return 1;
         }
@@ -1293,6 +1304,37 @@ fn ranks(all: &[Call]) -> Vec<u32> {
     }
     ranks
 }
+/// Parts of the library that crates of the project name and nobody could know of before, with commas between them.
+const PARTS: &str = "DERUST_PARTS";
+/// What the environment said when the process began, which no macro or build script gets to see: the name of the
+/// variable with the plan, that, and `PARTS`.
+static BEGAN: OnceLock<(&str, String, String)> = OnceLock::new();
+/// A crate names a part of the library that is not below the others, such as `test`. It would have to be there before
+/// all of them: so the process begins anew with it. One that has built before says that by its code, as when its
+/// tables are full. `None` if that is not what was missing.
+#[cold]
+fn with_more_of_std(is_first: bool) -> Option<i32> {
+    let mut wanted = std::mem::take(&mut *crate::realstd::WANTED.lock().unwrap());
+    wanted.sort_unstable();
+    wanted.dedup();
+    let (plan, path, had) = BEGAN.get()?;
+    wanted.retain(|n| !had.split(',').any(|h| h == *n));
+    if wanted.is_empty() {
+        return None;
+    }
+    if !is_first {
+        return Some(AGAIN);
+    }
+    let all: Vec<&str> = had.split(',').filter(|n| !n.is_empty()).chain(wanted).collect();
+    let mut again = std::process::Command::new(std::env::current_exe().ok()?);
+    again
+        .args(std::env::args_os().skip(1))
+        .env(plan, path)
+        .env(PARTS, all.join(","));
+    let e = std::os::unix::process::CommandExt::exec(&mut again);
+    opts::error(&format!("cannot begin again with more of the library: {e}"), "");
+    Some(1)
+}
 /// Does a program of the project have other checks for overflow and the like than the image of the library? All
 /// programs share what is read of its bodies, so none may be one that the image has for its own checks.
 static OTHER_CHECKS: AtomicBool = AtomicBool::new(false);
@@ -1311,6 +1353,14 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
         if let (Ok(p), Some(Ok(b))) = (crate::realstd::more("proc_macro"), crate::realstd::base_with("proc_macro")) {
             more.push(("proc_macro".into(), p));
             base = Some(b);
+        }
+    }
+    for name in BEGAN.get().map_or("", |b| &b.2).split(',').filter(|n| !n.is_empty()) {
+        if !more.iter().any(|m| m.0 == name) {
+            more.push((name.into(), crate::realstd::more(name)?));
+            if let Some(b) = crate::realstd::base_with(name) {
+                base = Some(b?);
+            }
         }
     }
     for c in &mut all {

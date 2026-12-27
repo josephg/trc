@@ -75,6 +75,11 @@ PROJECTS = {
         ),
         ("all_back", "bin", [f"back{i}" for i in range(1, 6)], 'fn main() { println!("' + "{} " * 5 + '", ' + ", ".join(f"back{i}::f(2)" for i in (3, 1, 5, 2, 4)) + "); }", "17 13 21 15 19"),
     ],
+    # Parts of the library that nobody could know of before: the process begins anew with them.
+    "more_of_std": [
+        ("names_test", "lib", [], '#![feature(test)]\nextern crate test; pub fn same(x: u32) -> u32 { test::black_box(x) }', None),
+        ("asks_test", "bin", ["names_test"], 'extern crate proc_macro; fn main() { println!("{} {}", names_test::same(3), proc_macro::is_available()); }', "3 false"),
+    ],
     # What the library does with too large numbers is for each program to say, also where it asks for that itself, as `pow`.
     "overflow": [
         (
