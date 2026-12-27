@@ -858,6 +858,9 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     }
     if let (Some(unmet), Extent::Thing) = (unmet, extent) {
         extent = crate::spans::extent_of_callee(g, start, unmet.asked).unwrap_or(extent);
+        extent = unless_wrong(|| crate::sizeless::extent_of_field(g, start))
+            .flatten()
+            .unwrap_or(extent);
     }
     if let Some(wanted) = e.more.as_ref().and_then(|more| more.wanted.as_ref()) {
         let reasons = crate::around::reasons(g, start, wanted, &label);

@@ -107,13 +107,11 @@ pub fn bound_of(g: &G, name: u32, tr: TraitId) -> Option<Remark> {
 /// The name of `tr` in the `#[derive(..)]` of the struct or enum in whose fields `at` is: what that makes asks for it.
 #[cold]
 pub fn deriving(g: &G, at: u32, tr: TraitId) -> Option<Labelled> {
-    // The name of the field stands before its type.
-    let name = |ty: u32| if g.tok(ty - 1) == k::COLON { ty - 2 } else { ty };
     let holds = |adt: &&Adt| {
         let fields = crate::sizeless::written_fields(g, adt);
         fields
             .iter()
-            .any(|field| matches!(field.extent, Extent::UpTo(end) if (name(field.tok)..end).contains(&at)))
+            .any(|field| matches!(field.extent, Extent::UpTo(end) if (field.tok..end).contains(&at)))
     };
     let adt = g.own_adts().map(|i| &g.adts[i]).filter(|adt| g.own(adt.tok)).find(holds)?;
     let name = attr::name_at(g, adt);

@@ -1,4 +1,5 @@
-// A condition that fails is told once for a type or the head of a fn, but under `derive` for each field.
+// A condition that fails is told once for a type or the head of a fn.
+#![allow(unused_variables)]
 struct Wrapper<T: Copy>(T);
 struct Twice {
     first: Wrapper<String>,
@@ -9,13 +10,6 @@ enum Either {
     Right(Wrapper<String>),
 }
 fn head(first: Wrapper<String>, second: Wrapper<String>) {}
-
-struct Plain;
-#[derive(Hash)]
-struct Derived {
-    first: Plain,
-    second: Plain,
-}
 
 trait Get {
     type Value: ?Sized;

@@ -207,6 +207,17 @@ fn help(text: &str, edits: Vec<Edit>) -> Remark {
     }
 }
 
+/// How far the field goes that begins at `at`, in a struct or enum of this program.
+#[cold]
+pub fn extent_of_field(g: &G, at: u32) -> Option<Extent> {
+    let adts = g
+        .own_adts()
+        .map(|i| &g.adts[i])
+        .filter(|adt| adt.is_written() && g.own(adt.tok));
+    let mut fields = adts.flat_map(|adt| written_fields(g, adt));
+    fields.find(|field| field.tok == at).map(|field| field.extent)
+}
+
 /// Where the fields of the struct or enum `adt` of this program are written, in their order.
 #[cold]
 pub fn written_fields(g: &G, adt: &Adt) -> Vec<Labelled> {

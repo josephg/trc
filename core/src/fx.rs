@@ -2811,6 +2811,30 @@ impl<'g> Fx<'g> {
         let b = self.trait_ref(me);
         (b.tr.expect_trait(), b.args)
     }
+    /// The path from `start` to the cursor names `def`, which is no trait.
+    #[cold]
+    fn no_trait(&self, start: u32, def: Def) -> ! {
+        let g = self.g;
+        let name = g.name(g.tok(self.p - 1).payload());
+        if def.is_none() {
+            fail(start, format!("cannot find trait `{name}` in this scope"));
+        }
+        if !matches!(dk(def), d::MOD | d::TYPE | d::VARIANT | d::ALIAS | d::ATYPE) {
+            CompileError::new(start, format!("cannot find trait `{name}` in this scope"))
+                .with_code(404)
+                .raise();
+        }
+        let kind = crate::wording::kind_of_def(g, def);
+        let path = crate::requires::as_written(g, start, self.p);
+        let label = if dk(def) == d::ALIAS {
+            "type aliases cannot be used as traits"
+        } else {
+            "not a trait"
+        };
+        CompileError::new(start, format!("expected trait, found {kind} `{path}`"))
+            .label(label)
+            .raise()
+    }
     /// `value`: in the path of a value, where `Fn<(A,)>` needs no feature.
     fn trait_ref0(&mut self, me: Ty, value: bool) -> Bound {
         let start = self.p;
@@ -2824,7 +2848,7 @@ impl<'g> Fx<'g> {
         }
         let cur = self.tpath(t);
         if dk(cur) != d::TRAIT {
-            fail(start, format!("cannot find trait `{}` in this scope", self.g.name(self.g.tok(self.p - 1).payload())));
+            self.no_trait(start, cur);
         }
         let tr = TraitId::at(di(cur) as u32);
         if self.puts_off.constants() && self.g.traits[tr].state != BoundsAre::Read {

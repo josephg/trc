@@ -723,17 +723,17 @@ token|expected struct, variant or union type, found trait `*`|not a struct, vari
 token|expected struct, variant or union type, found type parameter `*`|not a struct
 token|expected token: `*`|expected `{0}`
 token|expected trait bound, found `*` type|not a trait
-token|expected trait, found associated type `*`|not a trait
-token|expected trait, found builtin type `*`|not a trait
-token|expected trait, found enum `*`|not a trait
-token|expected trait, found module `*`|not a trait
+path|expected trait, found associated type `*`|not a trait
+path|expected trait, found builtin type `*`|not a trait
+path|expected trait, found enum `*`|not a trait
+path|expected trait, found module `*`|not a trait
 token|expected trait, found self type `*`|`{0}` is only available in impls, traits, and type definitions
-token|expected trait, found struct `*`|not a trait
-token|expected trait, found trait alias `*`|not a trait
-token|expected trait, found type alias `*`|type aliases cannot be used as traits
-token|expected trait, found type parameter `*`|not a trait
-token|expected trait, found union `*`|not a trait
-token|expected trait, found variant `*`|not a trait
+path|expected trait, found struct `*`|not a trait
+path|expected trait, found trait alias `*`|not a trait
+path|expected trait, found type alias `*`|type aliases cannot be used as traits
+path|expected trait, found type parameter `*`|not a trait
+path|expected trait, found union `*`|not a trait
+path|expected trait, found variant `*`|not a trait
 token|expected tuple struct or tuple variant, found associated constant `*`|not a tuple struct or tuple variant
 token|expected tuple struct or tuple variant, found associated function `*`|`fn` calls are not allowed in patterns
 token|expected tuple struct or tuple variant, found constant `*`|not a tuple struct or tuple variant
