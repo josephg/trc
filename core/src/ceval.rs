@@ -1414,7 +1414,7 @@ fn read_fields(g: &G, adt: u32) {
             let vis = if !a.is_enum() {
                 crate::collect::vis_at(g, a.module, &mut p)
             } else if g.tok(p) == kw(s::PUB) {
-                fail(p, "visibility qualifiers are not permitted here")
+                crate::definitions::no_visibility(g, p, crate::definitions::OF_ENUM)
             } else {
                 0
             };

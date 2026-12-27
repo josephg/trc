@@ -10,6 +10,10 @@ use std::collections::HashMap;
 
 #[path = "ranges.rs"]
 mod ranges;
+#[path = "uncovered.rs"]
+mod uncovered;
+#[path = "witnesses.rs"]
+mod witnesses;
 
 /// Patterns to check: the nodes of each row follow each other. `ty`: of the scrutinee; `valid`: it is known to hold a
 /// value, so that variants of empty types cannot be there.
@@ -24,6 +28,7 @@ pub const MATCH: u8 = 0;
 pub const LET: u8 = 1;
 pub const PARAM: u8 = 2;
 pub const FOR: u8 = 3;
+pub const CLOSURE: u8 = 4;
 /// A place. `ty`: NONE if nothing may be known about it. `top`: the scrutinee itself.
 #[derive(Clone, Copy)]
 struct Col {
@@ -150,21 +155,25 @@ impl Fx<'_> {
             };
             let nz = std::cell::RefCell::new(&mut nz as &mut dyn FnMut(Ty) -> Ty);
             let mut cx = Cx { g, nz: Some(&nz), n: &c.nodes, module, fuel: 20_000_000, tk: c.tk, led: false };
-            let Some(w) = cx.find(&[Col { ty, valid: c.valid, top: true }], rows) else {
+            let cols = [Col { ty, valid: c.valid, top: true }];
+            let Some(first) = cx.find(&cols, rows.clone()) else {
                 continue;
             };
-            let w = &w[0];
-            let refutable = |of: &str| (format!("refutable pattern in {of}"), format!("pattern `{w}` not covered"));
-            let (first, label) = match c.what {
-                MATCH if c.nodes.is_empty() => {
-                    (format!("non-exhaustive patterns: type `{}` is non-empty", self.g.tyname(ty)), String::new())
-                }
-                MATCH => (format!("non-exhaustive patterns: `{w}` not covered"), format!("pattern `{w}` not covered")),
+            cx.fuel = 1_000_000;
+            let mut all: Vec<_> = cx.witnesses(&cols, rows).into_iter().map(|mut row| row.remove(0)).collect();
+            if all.is_empty() {
+                // It gave up, or knows better: what is told is what was found.
+                all.push(witnesses::Witness::plain(&first[0]));
+            }
+            let refutable = |of: &str| self.refutable(c.tk, ty, of, &all);
+            let e = match c.what {
+                MATCH => self.uncovered(c.tk, ty, &all),
                 LET => refutable("local binding"),
                 PARAM => refutable("function argument"),
+                CLOSURE => refutable("closure argument"),
                 _ => refutable("`for` loop binding"),
             };
-            CompileError::new(c.tk, first).label(label).raise();
+            e.raise();
         }
     }
 }
@@ -647,8 +656,8 @@ impl Cx<'_> {
         }
         None
     }
-    fn numbers(&mut self, c: Col, rest: &[Col], rows: &[Row], pre: &str) -> Option<Vec<String>> {
-        let ty = c.ty;
+    /// The numbers of a type, from the first to behind the last.
+    fn bounds(g: &G, ty: Ty) -> (Pt, Pt) {
         let (lo, hi) = match ty {
             t::BOOL => (0, 2),
             t::CHAR => (0, 0x11_0000),
@@ -656,7 +665,7 @@ impl Cx<'_> {
             t::ISIZE => (-INF, INF),
             t::I128 | t::U128 => (i128::MIN, i128::MAX),
             _ => {
-                let bits = 8 * self.g.layout(ty).size;
+                let bits = 8 * g.layout(ty).size;
                 if is_signed(ty) {
                     (-(1i128 << (bits - 1)), 1 << (bits - 1))
                 } else {
@@ -664,7 +673,11 @@ impl Cx<'_> {
                 }
             }
         };
-        let (lo, hi): (Pt, Pt) = ((lo, false), (hi, is_wide(ty)));
+        ((lo, false), (hi, is_wide(ty)))
+    }
+    /// Those that a node of a pattern asks for.
+    fn range_of(g: &G, ty: Ty, x: &Pn) -> (Pt, Pt) {
+        let (lo, hi) = Cx::bounds(g, ty);
         let num = |v: i128| {
             if is_signed(ty) || is_wide(ty) {
                 order(ty, v)
@@ -672,18 +685,79 @@ impl Cx<'_> {
                 v as u64 as i128
             }
         };
-        let range = |x: &Pn| {
-            (
-                if x.x & pn::NOLO != 0 { lo } else { (num(x.a), false) },
-                if x.x & pn::NOHI != 0 {
-                    hi
-                } else if x.x & pn::EXCL != 0 {
-                    (num(x.b), false)
+        (
+            if x.x & pn::NOLO != 0 { lo } else { (num(x.a), false) },
+            if x.x & pn::NOHI != 0 {
+                hi
+            } else if x.x & pn::EXCL != 0 {
+                (num(x.b), false)
+            } else {
+                after(num(x.b))
+            },
+        )
+    }
+    /// The pattern for the numbers from `a` to before `b`.
+    fn show_range(g: &G, ty: Ty, a: Pt, b: Pt) -> String {
+        if is_wide(ty) {
+            let one = |v: i128| match v {
+                i128::MIN if ty == t::I128 => "i128::MIN".into(),
+                i128::MAX => format!("{}::MAX", g.tyname(ty)),
+                _ if ty == t::U128 => format!("{}_u128", order(ty, v) as u128),
+                _ => format!("{v}_i128"),
+            };
+            let last = if b.1 { b.0 } else { b.0 - 1 };
+            return if a.0 == last {
+                one(last)
+            } else if b.1 {
+                format!("{}..", one(a.0))
+            } else {
+                format!("{}..={}", one(a.0), one(last))
+            };
+        }
+        let (a, b) = (a.0, b.0);
+        let one = |v: i128| {
+            if ty == t::CHAR {
+                format!("{:?}", char::from_u32(v as u32).unwrap_or('\u{fffd}'))
+            } else if ty == t::BOOL {
+                (v == 1).to_string()
+            } else {
+                let bits = 8 * g.layout(ty).size;
+                let n = g.tyname(ty);
+                if v == if is_signed(ty) { -(1i128 << (bits - 1)) } else { -1 } {
+                    format!("{n}::MIN")
+                } else if v == (1i128 << (bits - is_signed(ty) as u32)) - 1 {
+                    format!("{n}::MAX")
                 } else {
-                    after(num(x.b))
-                },
-            )
+                    format!("{v}_{n}")
+                }
+            }
         };
+        let largest = Cx::largest(g, ty);
+        let last = if a < 0xe000 && b == 0xe000 && ty == t::CHAR {
+            0xd7ff
+        } else {
+            b - 1
+        };
+        if a == -INF {
+            if b == -largest - 1 {
+                format!("..{}", one(b))
+            } else {
+                format!("..={}", one(last))
+            }
+        } else if b == INF {
+            // What is behind the last number is shown as that.
+            format!("{}..", one(a.min(largest)))
+        } else if a == last {
+            one(a)
+        } else {
+            format!("{}..={}", one(a), one(last))
+        }
+    }
+    fn numbers(&mut self, c: Col, rest: &[Col], rows: &[Row], pre: &str) -> Option<Vec<String>> {
+        let ty = c.ty;
+        let g = self.g;
+        let (lo, hi) = Cx::bounds(g, ty);
+        let range = |x: &Pn| Cx::range_of(g, ty, x);
         // Surrogates are no characters.
         let mut l: Vec<(Pt, Pt)> = if ty == t::CHAR {
             vec![((0xd800, false), (0xe000, false))]
@@ -706,72 +780,7 @@ impl Cx<'_> {
         if gap.is_none() && at < hi {
             gap = Some((at, hi));
         }
-        let show = |a: Pt, b: Pt| {
-            if is_wide(ty) {
-                let one = |v: i128| match v {
-                    i128::MIN if ty == t::I128 => "i128::MIN".into(),
-                    i128::MAX => format!("{}::MAX", self.g.tyname(ty)),
-                    _ if ty == t::U128 => format!("{}_u128", order(ty, v) as u128),
-                    _ => format!("{v}_i128"),
-                };
-                let last = if b.1 { b.0 } else { b.0 - 1 };
-                return format!(
-                    "{pre}{}",
-                    if a.0 == last {
-                        one(last)
-                    } else if b.1 {
-                        format!("{}..", one(a.0))
-                    } else {
-                        format!("{}..={}", one(a.0), one(last))
-                    }
-                );
-            }
-            let (a, b) = (a.0, b.0);
-            let one = |v: i128| {
-                if ty == t::CHAR {
-                    format!("{:?}", char::from_u32(v as u32).unwrap_or('\u{fffd}'))
-                } else if ty == t::BOOL {
-                    (v == 1).to_string()
-                } else {
-                    let bits = 8 * self.g.layout(ty).size;
-                    let n = self.g.tyname(ty);
-                    if v == if is_signed(ty) { -(1i128 << (bits - 1)) } else { -1 } {
-                        format!("{n}::MIN")
-                    } else if v == (1i128 << (bits - is_signed(ty) as u32)) - 1 {
-                        format!("{n}::MAX")
-                    } else {
-                        format!("{v}_{n}")
-                    }
-                }
-            };
-            let last = if a < 0xe000 && b == 0xe000 && ty == t::CHAR {
-                0xd7ff
-            } else {
-                b - 1
-            };
-            format!(
-                "{pre}{}",
-                if a == -INF {
-                    format!("..{}", one(b))
-                } else if b == INF {
-                    format!(
-                        "{}..",
-                        one(
-                            if ty == t::USIZE && a > 0 && a > u32::MAX as i128 || ty == t::ISIZE && a > i32::MAX as i128
-                            {
-                                (1i128 << (8 * self.g.layout(ty).size - is_signed(ty) as u32)) - 1
-                            } else {
-                                a
-                            }
-                        )
-                    )
-                } else if a == last {
-                    one(a)
-                } else {
-                    format!("{}..={}", one(a), one(last))
-                }
-            )
-        };
+        let show = |a: Pt, b: Pt| format!("{pre}{}", Cx::show_range(g, ty, a, b));
         if let (Some((a, b)), false) = (gap, lead) {
             let w = show(a, b);
             let l = rows.iter().filter(|r| r[0] == NONE).map(|r| r[1..].to_vec()).collect();

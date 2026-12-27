@@ -66,6 +66,8 @@ pub struct Unmet {
     pub args: Vec<String>,
     /// The trait that is asked for, if that is implemented only for what implements `tr`; else the same.
     pub asked: u32,
+    /// The value is an argument of a macro like `println`, for a placeholder in its text.
+    pub is_formatted: bool,
 }
 /// `note: the lint level is defined here`
 #[derive(Clone, Default)]
@@ -76,6 +78,8 @@ pub struct Remark {
     /// The first is where it is, or each of them if `all_primary`.
     pub places: Vec<Labelled>,
     pub all_primary: bool,
+    /// And stretches of the text, in the file of the error.
+    pub in_text: Vec<InText>,
     /// Of a help: ways to change the text, of which one is enough.
     pub ways: Vec<Vec<Edit>>,
     pub applicability: Applicability,

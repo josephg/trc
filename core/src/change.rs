@@ -127,7 +127,7 @@ impl Change {
         match drawing.form {
             Form::Added => {
                 out.push(numbered(self.line, '|', &drawing.result[0].0));
-                out.push(format!("{margin} | {}", drawing.signs()));
+                out.push(format!("{margin} | {}", drawing.signs(&self.text)));
                 return out;
             }
             Form::NewLine => out.push(numbered(self.line, '+', &drawing.result[0].0)),
@@ -206,7 +206,7 @@ impl Change {
 
 impl Drawing {
     /// What stands below the only line: what is new in it.
-    fn signs(&self) -> String {
+    fn signs(&self, text: &str) -> String {
         let line = &self.result[0].0;
         let mut signs = String::new();
         for (patch, column) in self.patches.iter().zip(&self.columns) {
@@ -219,7 +219,7 @@ impl Drawing {
             };
             let start = width(&line[..*column]) + before;
             signs += &" ".repeat(start.saturating_sub(signs.len()));
-            let sign = if patch.start == patch.end { "+" } else { "~" };
+            let sign = if !patch.loses(text) { "+" } else { "~" };
             signs += &sign.repeat(width(new));
         }
         signs

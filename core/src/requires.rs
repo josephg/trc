@@ -51,6 +51,17 @@ fn required(g: &G, at: u32, tr: u32) -> Reasons {
     Reasons::default()
 }
 
+/// The bound with trait `tr` of what is named at `name`, if that is one item of this program.
+#[cold]
+pub fn bound_of(g: &G, name: u32, tr: u32) -> Option<Remark> {
+    let find = || {
+        let items = items_named(g, g.tok(name) >> 6);
+        let [item] = &items[..] else { return None };
+        Some(item.remark(g, &item.bound(g, tr, &Which::Any)?))
+    };
+    guard(find).ok().flatten()
+}
+
 /// Which type of an item it is that has to implement the trait.
 enum Which {
     /// That of an argument of a fn, `self` not counted.

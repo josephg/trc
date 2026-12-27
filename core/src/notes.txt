@@ -109,7 +109,6 @@ SIMD types are experimental and possibly buggy|note: this compiler was built on 
 `*` is parsed as a prefix in Rust 0 and onward|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2021/reserving-syntax.html>
 `*` loops are experimental|note: see issue #118898 <https://github.com/rust-lang/rust/issues/118898> for more information
 `*` loops are experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
-`*` may be followed by `*`, which is not allowed for `*` fragments|note: allowed there are: `=>`, `,` or `;`
 `*` may be missing an `*` clause|help: consider adding an `{1}` block that evaluates to the expected type
 `*` must be attached to each individual binding|note: `mut` may be followed by `variable` and `variable @ pattern`
 `*` must be followed by a named binding|note: `mut` may be followed by `variable` and `variable @ pattern`
@@ -580,10 +579,6 @@ invalid generic `*` parameter type: `*`|note: type of `{0}` must not be a method
 invalid generic `*` parameter type: `*`|help: use a concrete type such as `self`, `&self`, `&mut self`, `self: Box<Self>`, `self: Rc<Self>`, `self: Arc<Self>`, or `self: Pin<P>` (where P is one of the previous types except `Self`)
 invalid infostring for frontmatter|note: frontmatter infostrings must be a single identifier immediately following the opening
 invalid match on `*` state|note: a local variable must be the scrutinee within a `{0}`
-invalid reference to positional argument 0 (no arguments were given)|note: positional arguments are zero-based
-invalid reference to positional argument 0 (no arguments were given)|note: for information about formatting flags, visit https://doc.rust-lang.org/std/fmt/index.html
-invalid reference to positional argument 0 (there are 0 arguments)|note: positional arguments are zero-based
-invalid reference to positional argument 0 (there is 0 argument)|note: positional arguments are zero-based
 invalid register class `*`: unknown register class|note: the following register classes are supported on this target: `reg`, `reg_abcd`, `reg_byte`, `xmm_reg`, `ymm_reg`, `zmm_reg`, `kreg`, `kreg0`, `mmx_reg`, `x87_reg`, and `tmm_reg`
 invalid string literal|note: unprefixed guarded string literals are reserved for future use since Rust 2024
 invalid suffix `*` for float literal|help: valid suffixes are `f32` and `f64`
@@ -724,8 +719,6 @@ reference to field of packed struct is unaligned|note: creating a misaligned ref
 reference to field of packed struct is unaligned|help: copy the field contents to a local variable, or replace the reference with a raw pointer and use `read_unaligned`/`write_unaligned` (loads and stores via `*p` must be properly aligned even when using raw pointers)
 referencing function parameters is not allowed in naked functions|help: follow the calling convention in asm block to use parameters
 refutable pattern in assignment|note: for more information, visit https://doc.rust-lang.org/book/ch19-02-refutability.html
-refutable pattern in local binding|note: `let` bindings require an "irrefutable pattern", like a `struct` or an `enum` with only one variant
-refutable pattern in local binding|note: for more information, visit https://doc.rust-lang.org/book/ch19-02-refutability.html
 register class `*` can only be used as a clobber in stable|note: see issue #133416 <https://github.com/rust-lang/rust/issues/133416> for more information
 register class `*` can only be used as a clobber in stable|help: add `#![feature(asm_experimental_reg)]` to the crate attributes to enable
 register class `*` can only be used as a clobber in stable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date

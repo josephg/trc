@@ -3,6 +3,7 @@
 
 Code, first line and place of each are compared, and that is the same text with one thread and with eight. Of those in
 tests/all_errors/whole the whole text is that of rustc, and with --error-format=json each field.
+In first_errors.txt each line is a program that is not finished: the whole text of its first error is that of rustc.
 """
 import difflib
 import subprocess
@@ -11,8 +12,17 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-# A panic is in a macro of the library, whose text we do not have; two places of the error stand in another order.
-OTHER_JSON = {"constants.rs", "brackets_mixed.rs"}
+# A panic is in a macro of the library, whose text we do not have; two places of the error stand in another order; rustc
+# has a label without text, or a help, which only JSON shows; changes within a text are told as of the whole text.
+OTHER_JSON = {
+    "constants.rs",
+    "brackets_mixed.rs",
+    "left_out.rs",
+    "placeholders.rs",
+    "format_texts.rs",
+    "operands.rs",
+    "casts_of_pointers.rs",
+}
 sys.path.insert(0, str(HERE.parent / "tools"))
 import json_messages  # noqa: E402
 import messages  # noqa: E402
@@ -59,6 +69,19 @@ def difference(ours, theirs):
     return "\n".join(lines) or None
 
 
+def first_error(text):
+    return text.split("\n\n")[0]
+
+
+def failure_of_line(compiler, line, directory):
+    """Like `failure`, for a line of first_errors.txt, in which `\\n` is a new line."""
+    source = Path(directory) / "line.rs"
+    source.write_text(line.replace("\\n", "\n") + "\nfn main() {}\n")
+    ours = said([compiler], source, directory)
+    theirs = said(["rustc", f"+{rustversion.VERSION}"], source, directory)
+    return difference(first_error(ours), first_error(theirs))
+
+
 def main():
     compiler, *files = sys.argv[1:]
     sources = [Path(f) for f in files] or sorted((HERE / "all_errors").rglob("*.rs"))
@@ -68,6 +91,11 @@ def main():
         for source in sources:
             why = failure(compiler, source, directory)
             print(f"FAIL {source.name}:\n{why}" if why else f"ok {source.name}")
+            failed += bool(why)
+        lines = [] if files else (HERE / "all_errors" / "first_errors.txt").read_text().splitlines()
+        for line in lines:
+            why = failure_of_line(compiler, line, directory)
+            print(f"FAIL {line}:\n{why}" if why else f"ok {line}")
             failed += bool(why)
     sys.exit(failed != 0)
 
