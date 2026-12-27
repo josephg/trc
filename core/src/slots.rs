@@ -57,8 +57,6 @@ pub struct Binder {
     off: u32,
     /// How many slots there are before this argument.
     base: u32,
-    /// Of an object: where `Record::l` has its lifetime.
-    pub own: usize,
     /// Does the object live as long as the reference to it, as nothing else is said?
     pub near: bool,
     marks: Marks,
@@ -88,8 +86,6 @@ pub struct Slots {
     /// `&'a` stands before the token, where an object may begin, which then lives for `'a`: which binder, and which of
     /// its lifetimes.
     near: Option<(u32, usize, u32)>,
-    /// An object may begin at this token, as argument `.2` of the types of `.1`, which is given the lifetimes `.3`.
-    pub owner: Option<(u32, Def, u32, Vec<u32>)>,
     /// What lifetimes.rs reads.
     pub rec: Option<Box<Record>>,
     /// The alias that the path before the cursor names.
@@ -372,26 +368,16 @@ impl G {
     /// has some: that of an `impl Trait` may hold what this captures, and `<&'a F as IntoIterator>::IntoIter` holds
     /// `'a`. An impl for a struct says itself what it is.
     pub fn captured_in(&self, it: ATyId, a: Ty) -> u32 {
-        // With types of its own `a` has these beside those of the trait.
-        if self.atys[it].np != 0 && !self.is_hidden(it) {
+        if self.is_hidden(it) {
             return 0;
         }
-        let l = self.trargs(self.trait_of(it), &a);
-        let holds = l[0].base().is_row()
-            && match (self.deref(l[0]), self.tys[l[0].base()]) {
-                (_, Tk::Proj(it, a)) if mods(l[0]) == 0 => {
-                    self.is_hidden(it) || self.captured_in(it, a) != 0 || self.own_life_count(it) != 0
-                }
-                ((REF | MUTREF, to), Tk::Param(_)) if mods(l[0]) != 0 => mods(to) == 0,
-                // `<T as Tr<&'a u8>>::Item`
-                (_, Tk::Param(_)) => mods(l[0]) == 0,
-                _ => false,
-            };
-        if holds {
-            l.iter().map(|t| self.life_slots(*t)).sum()
-        } else {
-            0
-        }
+        // One with types of its own has these beside those of the trait.
+        let (of, more) = match self.atys[it].np {
+            0 => (a, &[][..]),
+            _ => (self.tuple_of(a)[0], self.tuple_of(self.tuple_of(a)[1])),
+        };
+        let of = self.trargs(self.trait_of(it), &of);
+        of.iter().chain(more).map(|t| self.life_slots(*t)).sum()
     }
     /// What the `impl Trait` numbered `it` says that associated types are, as `impl Iterator<Item = T>`.
     pub fn item_types(&self, it: ATyId) -> impl Iterator<Item = (ATyId, Ty)> + '_ {
@@ -630,9 +616,6 @@ impl<'g> Fx<'g> {
             .binders
             .push(Binder { was: self.marking, first, base: object as u32, ..Default::default() });
         self.marking = true;
-        if object && self.slo.rec.is_some() {
-            self.record_own(near.map(|(_, k, i)| (k, i)), start);
-        }
         if let Some((_, k, i)) = near {
             self.mark_own(Some((k, i)));
             self.slo.binders.last_mut().unwrap().near = true;
@@ -743,14 +726,6 @@ impl<'g> Fx<'g> {
     pub(super) fn slot(&mut self, name: u32) -> Option<(usize, u32)> {
         let r = self.bound_by(name);
         let d = self.slo.binders.len() - 1;
-        if self.slo.rec.is_some() {
-            // `fn f(x: &'static u8) -> &u8`
-            let near = || self.slo.binders.iter().rev().find(|b| b.elides != 0);
-            let forever = r.is_none()
-                && name == s::UNDERSCORE
-                && near().is_some_and(|b| b.elides == OUT && b.inputs[..] == [Input::Static]);
-            self.record(r, if forever { s::STATIC } else { name });
-        }
         if let Some((k, i)) = r {
             let at = self.slot_in(k, d + 1);
             self.slo.binders[k].marks.push((at.0, at.1, i));
@@ -777,9 +752,6 @@ impl<'g> Fx<'g> {
     pub(super) fn slot_bound(&mut self) {
         let name = self.g.tok(self.p - 1).payload();
         let r = self.bound_by(name);
-        if self.slo.rec.is_some() {
-            self.record_bound(r, name);
-        }
         self.slo.bound_at = self.p;
         self.mark_own(r);
         self.slo.binders.last_mut().unwrap().near = false;
@@ -820,9 +792,6 @@ impl<'g> Fx<'g> {
     /// Where the type at the cursor begins, for `slot_type`.
     #[cold]
     pub(super) fn slot_here(&mut self) -> (u32, Vec<usize>) {
-        if self.slo.rec.is_some() {
-            self.record_here();
-        }
         (self.slo.binders.last().unwrap().off, self.slo.binders.iter().map(|b| b.marks.len()).collect())
     }
     /// The type that began at `at` is `t`. What the text says of its lifetimes counts only if `plain`: not in the
@@ -839,9 +808,6 @@ impl<'g> Fx<'g> {
         }
         let whole = own.is_some() && self.slo.binders.last().unwrap().off == at.0 + n;
         let alias = self.slo.alias.filter(|_| !plain && !whole);
-        if self.slo.rec.is_some() {
-            self.record_type(t, n, plain);
-        }
         self.slo.alias = None;
         if !plain && !whole {
             let marks = alias.and_then(|a| self.marks_by_alias(a, n, &at)).unwrap_or_default();

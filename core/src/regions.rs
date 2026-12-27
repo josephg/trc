@@ -1042,7 +1042,7 @@ impl Maker<'_, '_> {
             return;
         };
         let Some(by) = g.fn_that_hides(me) else { return };
-        for ask in self.fx.asks_at(g.atys[me].tok, by, sig) {
+        for ask in self.fx.asks_at(me, by, sig) {
             // Those of a `for<'a>`, and what closures take and give, are asked for elsewhere.
             let lists = ask.args.iter().chain(ask.items.iter().map(|x| &x.1));
             let any = |x: &u32| *x >= BOUND && *x != UNKNOWN;
@@ -1304,7 +1304,7 @@ impl Maker<'_, '_> {
         g.bounds.slice(x.b0 as usize, x.nb as usize).iter().find(given)?;
         let by = g.fn_that_hides(me)?;
         let sig = self.fx.known_sig(by)?;
-        let mut asks = self.fx.asks_at(x.tok, by, &sig);
+        let mut asks = self.fx.asks_at(me, by, &sig);
         asks.retain(|a| a.who == ITSELF);
         let name = g.atys[it].name;
         let mut p = self.below(&asks, g.trait_of(it)).find_map(|a| self.fx.item_above(a, name, 0))?;
@@ -2184,6 +2184,20 @@ impl Maker<'_, '_> {
         }
         Some(p)
     }
+    /// The lifetimes in the associated type `t` that the bounds of the signature tell: those that its trait is given.
+    fn slots_of_item(&mut self, s: &mut Lives, t: Ty) -> Option<Vec<u32>> {
+        let g = self.g;
+        let (0, Tk::Proj(it, args)) = (mods(t), g.tys[t.base()]) else {
+            return None;
+        };
+        if g.is_hidden(it) || g.atys[it].np != 0 || g.own_life_count(it) != 0 {
+            return None;
+        }
+        let tr = g.trait_of(it);
+        let args = g.trargs(tr, &args).to_vec();
+        let (own, parts) = self.given_to(s, tr, &args);
+        Some(own.into_iter().chain(parts.into_iter().flatten()).collect())
+    }
     /// The lifetimes of the trait `tr`, and those in its arguments: a type that holds an associated type of it has no
     /// slots for them, so it is what the bound here says.
     fn given_to(&mut self, s: &mut Lives, tr: TraitId, args: &[Ty]) -> (Vec<u32>, Vec<Vec<u32>>) {
@@ -2192,6 +2206,13 @@ impl Maker<'_, '_> {
         let ask = sig
             .as_ref()
             .and_then(|c| c.asks.iter().find(|a| a.who == args[0] && a.tr == tr));
+        // Or the trait of an associated type says it: `<D as Dc<'d>>::Seq` with `type Seq: Sd<'d>`.
+        let declared = match (&sig, ask) {
+            (Some(c), None) => self.fx.declared_among(&c.asks, args[0]).into_iter().find(|a| a.tr == tr),
+            _ => None,
+        };
+        let of_item = declared.as_ref().and_then(|_| self.slots_of_item(s, args[0]));
+        let ask = ask.or(declared.as_ref());
         let own = ask.map_or(vec![], |a| known(&a.lifes));
         // `where &'a F: IntoIterator`: it is that lifetime, if there is only one such bound.
         let mut whole = sig.iter().flat_map(|c| &c.whole).filter(|a| a.who == args[0] && a.tr == tr);
@@ -2204,7 +2225,7 @@ impl Maker<'_, '_> {
                 let said = ask
                     .and_then(|a| a.args.get(i.wrapping_sub(1)))
                     .map(|p| known(&regions_of(p)))
-                    .or_else(|| me.clone().filter(|l| i == 0 && !l.contains(&UNKNOWN)))
+                    .or_else(|| me.clone().or(of_item.clone()).filter(|l| i == 0 && !l.contains(&UNKNOWN)))
                     .filter(|l| l.len() == n);
                 if n == 0 {
                     vec![]
@@ -2268,7 +2289,7 @@ impl Maker<'_, '_> {
         };
         let by = g.fn_that_hides(me)?;
         let sig = self.fx.known_sig(by)?;
-        let mut asks = self.fx.asks_at(g.atys[me].tok, by, &sig);
+        let mut asks = self.fx.asks_at(me, by, &sig);
         asks.retain(|a| a.who == who);
         let ask = self.below(&asks, tr).next()?.clone();
         // What it captures has one slot, so which lifetime is meant is known if there is just one.
@@ -5104,7 +5125,7 @@ impl Maker<'_, '_> {
         let x = &g.atys[it];
         let (by, args) = (g.fn_that_hides(it)?, g.hidden_args(it, args));
         let sig = self.fx.known_sig(by)?;
-        let asks = self.fx.asks_at(x.tok, by, &sig);
+        let asks = self.fx.asks_at(it, by, &sig);
         let (ask, takes, gives) = match asks.iter().find(|a| is_fn_trait(a.tr)) {
             Some(ask) => {
                 let bounds = g.bounds.slice(x.b0 as usize, x.nb as usize);
