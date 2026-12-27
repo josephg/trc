@@ -90,9 +90,6 @@ impl Fx<'_> {
                 return t::UNIT;
             }
         }
-        if self.slo.rec.is_some() {
-            return self.impl_known(start);
-        }
         let at = self.impls;
         if at == 0 {
             fail(start, format!("`impl Trait` is not allowed in {}", crate::spans::kind_of_place(self.g, start)));
@@ -327,7 +324,7 @@ impl Fx<'_> {
                     continue;
                 }
                 let list = |s: List| g.list(s);
-                match (g.tys[p], if mods(v) == 0 { g.tys[v] } else { Tk::Prim }) {
+                match (g.tys[p], g.itself(v).unwrap_or(Tk::Prim)) {
                     (Tk::Proj(it, _), _) if g.atys[it].name == s::IMPL && !g.opaque(it) => {
                         g.iitems.set(slot(it), ImplItem::of_ty(v));
                         let y = g.atys[it].clone();

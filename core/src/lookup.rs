@@ -107,7 +107,7 @@ impl G {
     /// Is what is visible in `vis` so in the whole crate?
     #[inline]
     pub fn open(&self, vis: u32) -> bool {
-        vis == 0 || vis == *self.root
+        vis == 0 || vis == self.root.peek()
     }
     /// The smaller of two areas in which something is visible, of which one is in the other.
     pub fn narrower(&self, a: u32, b: u32) -> u32 {
@@ -286,7 +286,7 @@ impl G {
     /// In a module of another crate that is but a lint.
     #[cold]
     fn lets_clash(&self, m: u32) -> bool {
-        m < *self.root && self.syms.find("ambiguous_glob_imports").is_some_and(|n| self.allows(n))
+        m < self.root.peek() && self.syms.find("ambiguous_glob_imports").is_some_and(|n| self.allows(n))
     }
     /// The same, whatever the module itself has under the name.
     pub fn clash_of(&self, m: u32, sym: u32, ns: usize) -> bool {
@@ -387,13 +387,13 @@ impl G {
                 first = r;
             }
             // All names of another crate are known from the start.
-            late &= t < *self.root || self.traits[TraitId::at(di(r) as u32)].module == t;
+            late &= t < self.root.peek() || self.traits[TraitId::at(di(r) as u32)].module == t;
             from.push(t);
         }
         if from.len() > 1 && !late {
             return Def::NONE;
         }
-        if from.len() == 1 && from[0] >= *self.root && self.names.get(from[0], sym).ty.is_none() {
+        if from.len() == 1 && from[0] >= self.root.peek() && self.names.get(from[0], sym).ty.is_none() {
             return self.first_glob(from[0], sym);
         }
         first
@@ -567,7 +567,7 @@ impl G {
     #[inline]
     pub fn scoped(&self, m: u32, sym: u32, ns: usize) -> Def {
         let mut r = self.lexical(m, sym, ns);
-        if r.is_none() && ns == 0 && *self.others {
+        if r.is_none() && ns == 0 && self.others.peek() {
             r = self.other_crate(m, sym);
         }
         if r.is_none() {
@@ -584,7 +584,7 @@ impl G {
     /// What the prelude has for module `m` as `sym`.
     #[inline]
     pub fn in_prel(&self, m: u32, sym: u32, ns: usize) -> Def {
-        if *self.prel == 0 {
+        if self.prel.peek() == 0 {
             return Def::NONE;
         }
         let p = self.prel_in(m);
@@ -597,11 +597,11 @@ impl G {
     /// The prelude of module `m`, or `NONE`.
     #[inline]
     pub fn prel_in(&self, m: u32) -> u32 {
-        if m >= *self.root {
+        if m >= self.root.peek() {
             if self.feat(crate::mac::BARE) && self.bare(m) {
                 NONE
             } else {
-                *self.prel
+                self.prel.peek()
             }
         } else if self.in_core(m) {
             self.prelc[3]
@@ -612,7 +612,7 @@ impl G {
     #[cold]
     fn prel_of(&self, m: u32) -> u32 {
         let r = self.crate_of(m);
-        self.crate_with(r).map_or(*self.prel, |c| {
+        self.crate_with(r).map_or(self.prel.peek(), |c| {
             if c.feats & crate::mac::BARE != 0 && self.bare(m) {
                 NONE
             } else {
@@ -687,7 +687,7 @@ impl G {
     /// `core::intrinsics` has only what was stable before it.
     #[cold]
     pub fn gated(&self, m: u32, sym: u32) -> bool {
-        m == *self.intrm
+        m == self.intrm.peek()
             && (sym == NONE || !matches!(self.name(sym), "transmute" | "copy" | "copy_nonoverlapping" | "write_bytes"))
             && !self.writes("core_intrinsics")
     }
@@ -695,7 +695,7 @@ impl G {
     /// was not? Then a lint says so.
     #[cold]
     pub fn by_accident(&self, m: u32, sym: u32, q: u32) {
-        if m == *self.intrm && self.own(q) && !self.gated(m, sym) && self.gated(m, NONE) {
+        if m == self.intrm.peek() && self.own(q) && !self.gated(m, sym) && self.gated(m, NONE) {
             self.lint.note(
                 self,
                 q,
@@ -771,11 +771,13 @@ impl G {
                 if sym == crate::lex::s::STD
                     && self.unseen.name
                     && !self.std.load(Relaxed)
-                    && self.crate_of(m) == *self.root =>
+                    && self.crate_of(m) == self.root.peek() =>
             {
                 Def::NONE
             }
-            Def::NONE if sym == crate::lex::s::ALLOC && !self.alloc.load(Relaxed) && self.crate_of(m) == *self.root => {
+            Def::NONE
+                if sym == crate::lex::s::ALLOC && !self.alloc.load(Relaxed) && self.crate_of(m) == self.root.peek() =>
+            {
                 Def::NONE
             }
             Def::NONE => self.names.get(0, sym).ty,
@@ -835,12 +837,12 @@ impl G {
     }
     /// Is it the `$crate` of this one?
     pub fn is_root(&self, t: u32) -> bool {
-        crate::mac::dollar(t) && self.names.get(0, t.payload()).ty == mkdef(d::MOD, *self.root)
+        crate::mac::dollar(t) && self.names.get(0, t.payload()).ty == mkdef(d::MOD, self.root.peek())
     }
     /// The root of the crate that module `m` is in.
     #[inline]
     pub fn crate_of(&self, mut m: u32) -> u32 {
-        let r = *self.root;
+        let r = self.root.peek();
         if m >= r {
             return r;
         }

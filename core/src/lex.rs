@@ -1,7 +1,7 @@
 //! Lexer. A token is one u32: 6-bit kind + 26-bit payload. No positions are stored: diagnostics
 //! re-lex. Open brackets carry the distance to their partner, so any `{...}` can be skipped in O(1).
 use crate::{glob::fail, shared::One, unicode, util::*};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 
 macro_rules! kinds {
     ($($n:ident)*) => {
@@ -163,7 +163,7 @@ const FRESH: usize = 1 << 25;
 /// where that is, and nothing ever moves. Names of up to 8 bytes are their own key (exact); longer ones use a 63-bit
 /// hash with the top bit set. Ids are dense but schedule-dependent: never order by them.
 pub struct Syms {
-    tabs: [(*mut Slot, u64); LEVELS],
+    tabs: [Level; LEVELS],
     /// Every new name writes this, every name read needs the fields around it.
     next: One<Alone<AtomicU32>>,
     pub names: VArr<u32>,
@@ -178,7 +178,7 @@ pub struct Syms {
     /// The symbols of images. Asked only about names that are new here.
     old: Vec<crate::image::OldSyms>,
     /// `G::patsym`, and the names with `DROPS` that occur here.
-    marks: *const u8,
+    marks: Option<VArr<crate::told::Told<u8>>>,
     pub drops: std::sync::Mutex<Vec<u32>>,
     /// Was there a `MACID`?
     pub macs: std::sync::atomic::AtomicBool,
@@ -193,7 +193,7 @@ pub struct Syms {
     pub spots: std::sync::Mutex<Vec<usize>>,
     /// Room for names that are not in the source as they should be, where macros put their text: how much of it is
     /// used, and all text up to its end.
-    room: *const std::sync::atomic::AtomicUsize,
+    room: Option<One<Alone<AtomicUsize>>>,
     text: usize,
     end: usize,
     /// Edition 2021 or later: names directly before a literal or `#` are reserved.
@@ -203,18 +203,47 @@ pub struct Syms {
     /// Edition 2024, where `'gen` is none.
     pub e24: bool,
     /// For each 64 bytes of source what tells which token is where, see `lex1`.
-    pub blocks: *mut u32,
+    pub blocks: &'static [AtomicU32],
     /// With `-g`: the tokens of the program, and for each of those where it is in the source, or 0 if it is in that of
     /// an image. Else null.
-    pub places: (*const u32, *mut u32),
+    pub places: (usize, &'static [AtomicU32]),
 }
 #[repr(C, align(16))]
 struct Slot {
     key: AtomicU64,
     id: AtomicU32, // id + 1
 }
-unsafe impl Sync for Syms {}
-unsafe impl Send for Syms {}
+crate::zeroed! {
+    Slot { key id }
+}
+/// As many homes as a power of two, and `WIN` slots more.
+#[derive(Clone, Copy)]
+struct Level(&'static [Slot]);
+impl Level {
+    #[inline(always)]
+    fn homes(self) -> u64 {
+        self.0.len() as u64 - WIN
+    }
+    /// The slots where the name with `key` may be.
+    #[inline(always)]
+    fn near(self, key: u64) -> &'static [Slot] {
+        let i = (home(key) & (self.homes() - 1)) as usize;
+        &self.0[i..i + WIN as usize]
+    }
+}
+impl Slot {
+    /// The number of the name whose key is there. Another thread may be entering it: the number comes after the key.
+    #[inline(always)]
+    fn number(&self) -> u32 {
+        loop {
+            let id = self.id.load(Acquire);
+            if id != 0 {
+                return id - 1;
+            }
+            std::hint::spin_loop();
+        }
+    }
+}
 const LEVELS: usize = 5;
 const WIN: u64 = 16;
 /// From the top bytes of the product: a bit of it depends only on the bits of the key below it, and the end of a name
@@ -224,33 +253,32 @@ fn home(key: u64) -> u64 {
     key.wrapping_mul(0x9E37_79B9_7F4A_7C15).swap_bytes()
 }
 impl Syms {
-    fn levels(cap: usize) -> [(*mut Slot, u64); LEVELS] {
+    fn levels(cap: usize) -> [Level; LEVELS] {
         // One reservation: levels that are not needed cost nothing.
         let at = |i: usize| cap * ((1 << (2 * i)) - 1) / 3 + i * WIN as usize;
-        let p = reserve(at(LEVELS) * 16) as *mut Slot;
-        std::array::from_fn(|i| (unsafe { p.add(at(i)) }, (cap << (2 * i)) as u64 - 1))
+        let all = rows(at(LEVELS));
+        std::array::from_fn(|i| Level(&all[at(i)..at(i + 1)]))
     }
     /// Are there more names than was thought? The table still works, but gets slow.
     pub fn crowded(&self) -> bool {
         // Those of the images are not in it, but for the ones that occur.
         let there = self.count() as u64 - self.first as u64 + self.again.load(Relaxed) as u64;
-        !crate::project::on() && there * 4 > self.tabs[0].1 * 3
+        !crate::project::on() && there * 4 > (self.tabs[0].homes() - 1) * 3
     }
     /// Is it as small as it gets? With several threads there is little time to notice that it is crowded.
     pub fn small(&self) -> bool {
-        !crate::project::on() && self.tabs[0].1 < 4096
+        !crate::project::on() && self.tabs[0].homes() - 1 < 4096
     }
     /// Makes it larger, while nobody else uses it. Numbers stay.
     pub fn grow(&mut self) {
-        let new = Self::levels((self.tabs[0].1 as usize + 1) * 8);
+        let new = Self::levels(self.tabs[0].homes() as usize * 8);
         let old = std::mem::replace(&mut self.tabs, new);
         // To look whether a level is empty touches all of its memory, which else nobody has: four times as much as the
         // one before.
         let levels = if self.deep.swap(false, Relaxed) { LEVELS } else { 1 };
-        for &(t, mask) in &old[..levels] {
+        for level in &old[..levels] {
             let mut any = false;
-            for i in 0..mask + WIN {
-                let s = unsafe { &*t.add(i as usize) };
+            for s in level.0 {
                 let (key, id) = (s.key.load(Relaxed), s.id.load(Relaxed));
                 if key == 0 {
                     continue;
@@ -260,12 +288,9 @@ impl Syms {
                     .tabs
                     .iter()
                     .enumerate()
-                    .find_map(|(level, (t, mask))| {
-                        let i = home(key) & mask;
-                        (i..i + WIN)
-                            .map(|i| unsafe { &*t.add(i as usize) })
-                            .find(|s| s.key.load(Relaxed) == 0)
-                            .map(|s| (level, s))
+                    .find_map(|(level, slots)| {
+                        let free = slots.near(key).iter().find(|s| s.key.load(Relaxed) == 0);
+                        free.map(|s| (level, s))
                     })
                     .expect("symbol table full");
                 if level != 0 {
@@ -296,26 +321,26 @@ impl Syms {
             again: 0.into(),
             deep: false.into(),
             old: vec![],
-            marks: std::ptr::null(),
+            marks: None,
             drops: Default::default(),
             macs: false.into(),
             raws: One::new(0.into()),
             rules: false.into(),
             includes: false.into(),
             spots: Default::default(),
-            room: std::ptr::null(),
+            room: None,
             text: 0,
             end: 0,
             strict: true,
             e24: false,
             e15: false,
-            blocks: std::ptr::null_mut(),
-            places: (std::ptr::null(), std::ptr::null_mut()),
+            blocks: &[],
+            places: (0, &[]),
         };
         t
     }
-    pub fn text_at(&mut self, room: *const std::sync::atomic::AtomicUsize, src: &[u8], strict: bool) {
-        (self.room, self.text, self.end, self.strict) = (room, src.as_ptr() as usize, src.len(), strict);
+    pub fn text_at(&mut self, room: One<Alone<AtomicUsize>>, src: &[u8], strict: bool) {
+        (self.room, self.text, self.end, self.strict) = (Some(room), src.as_ptr() as usize, src.len(), strict);
     }
     /// The same symbols for another crate, with what is only of that. The table stays where it is, see `crowded`.
     pub fn for_other(&self) -> Self {
@@ -328,7 +353,7 @@ impl Syms {
             again: self.again.load(Relaxed).into(),
             deep: self.deep.load(Relaxed).into(),
             old: self.old.clone(),
-            marks: self.marks,
+            marks: self.marks.as_ref().map(|m| m.shared()),
             drops: Default::default(),
             macs: self.macs.load(Relaxed).into(),
             raws: self.raws,
@@ -352,16 +377,16 @@ impl Syms {
         }
     }
     /// The symbols of an image keep their numbers; new ones go behind.
-    pub fn stand_on(&mut self, n: usize, l: Vec<crate::image::OldSyms>, marks: *const u8) {
+    pub fn stand_on(&mut self, n: usize, l: Vec<crate::image::OldSyms>, marks: VArr<crate::told::Told<u8>>) {
         self.next.0.store(n as u32, Relaxed);
         self.first = n as u32;
         self.old = l;
-        self.marks = marks;
+        self.marks = Some(marks);
     }
     /// The first name that is new here, and the keys from it on.
     pub fn new_keys(&self) -> (usize, &[u64]) {
         let n = self.first as usize;
-        (n, unsafe { std::slice::from_raw_parts(self.keys.raw(), self.count() - n) })
+        (n, self.keys.first(self.count() - n))
     }
     pub fn count(&self) -> usize {
         self.next.0.load(Relaxed) as usize
@@ -378,26 +403,18 @@ impl Syms {
     }
     #[inline]
     pub fn intern(&self, key: u64, off: u32) -> u32 {
-        let (t, mask) = self.tabs[0];
-        self.probe(t, home(key) & mask, key, off)
-            .unwrap_or_else(|| self.higher(key, off))
+        self.probe(self.tabs[0], key, off).unwrap_or_else(|| self.higher(key, off))
     }
-    /// Looks through the `WIN` slots from `i` on, and enters the name if one is free.
+    /// Looks through the slots where it may be in this level, and enters the name if one is free.
     #[inline(always)]
-    fn probe(&self, t: *mut Slot, mut i: u64, key: u64, off: u32) -> Option<u32> {
-        let end = i + WIN;
-        while i < end {
-            let s = unsafe { &*t.add(i as usize) };
+    fn probe(&self, level: Level, key: u64, off: u32) -> Option<u32> {
+        let (slots, mut i) = (level.near(key), 0);
+        while let Some(s) = slots.get(i) {
             let cur = s.key.load(Acquire);
             if cur == key {
-                loop {
-                    let id = s.id.load(Acquire);
-                    if id != 0 {
-                        debug_assert!(self.same(id - 1, off), "two names have the same hash");
-                        return Some(id - 1);
-                    }
-                    std::hint::spin_loop();
-                }
+                let id = s.number();
+                debug_assert!(self.same(id, off), "two names have the same hash");
+                return Some(id);
             }
             if cur == 0 {
                 if s.key.compare_exchange(0, key, AcqRel, Acquire).is_err() {
@@ -405,7 +422,11 @@ impl Syms {
                 }
                 if !self.old.is_empty() {
                     if let Some(id) = self.older(key) {
-                        if unsafe { *self.marks.add(id as usize) } & crate::glob::DROPS != 0 {
+                        if self
+                            .marks
+                            .as_ref()
+                            .is_some_and(|m| m.row(id as usize).peek() & crate::glob::DROPS != 0)
+                        {
                             self.drops.lock().unwrap().push(id);
                         }
                         s.id.store(id + 1, Release);
@@ -478,22 +499,13 @@ impl Syms {
         b[..n.len()].copy_from_slice(n.as_bytes());
         key_of(&b, 0, n.len())
     }
-    /// Another thread may be entering it: its number comes after the key.
     fn here(&self, key: u64) -> Option<u32> {
         // Where there is still room, there is none in the later levels.
-        for (t, mask) in &self.tabs {
-            let h = home(key) & mask;
-            for i in h..h + WIN {
-                let s = unsafe { &*t.add(i as usize) };
+        for level in &self.tabs {
+            for s in level.near(key) {
                 match s.key.load(Acquire) {
                     0 => return None,
-                    k if k == key => loop {
-                        let id = s.id.load(Acquire);
-                        if id != 0 {
-                            return Some(id - 1);
-                        }
-                        std::hint::spin_loop();
-                    },
+                    k if k == key => return Some(s.number()),
                     _ => {}
                 }
             }
@@ -511,7 +523,7 @@ impl Syms {
         self.deep.store(true, Relaxed);
         self.tabs[1..]
             .iter()
-            .find_map(|(t, mask)| self.probe(*t, home(key) & mask, key, off))
+            .find_map(|level| self.probe(*level, key, off))
             .expect("symbol table full")
     }
 }
@@ -520,8 +532,7 @@ const K1: u64 = 0xa076_1d64_78bd_642f;
 const K2: u64 = 0xe703_7ed1_a0b4_28db;
 #[inline]
 fn rd8(b: &[u8], p: usize) -> u64 {
-    debug_assert!(p + 8 <= b.len());
-    unsafe { (b.as_ptr().add(p) as *const u64).read_unaligned() }
+    u64::from_le_bytes(*b[p..].first_chunk().expect("behind a text are zeros"))
 }
 #[inline]
 pub fn key_of(b: &[u8], p: usize, n: usize) -> u64 {
@@ -580,16 +591,21 @@ struct Bits {
     start: u64,
     nl: u64,
 }
+/// The 64 bytes from `p` on. Behind the text that is read there are at least 128 zeros.
+#[inline(always)]
+fn block(src: &[u8], p: usize) -> &[u8; 64] {
+    src[p..].first_chunk().expect("behind a text are zeros")
+}
 #[cfg(target_arch = "aarch64")]
 #[inline(always)]
-fn classify(p: *const u8) -> (u64, u64, u64) {
+fn classify(b: &[u8; 64]) -> (u64, u64, u64) {
     use std::arch::aarch64::*;
     // Nibble-table classification: bit set in LO[c & 15] & HI[c >> 4] when c is an identifier byte.
     // 1: digits 30-39, 2: 41-4F/61-6F, 4: 50-5A/70-7A, 8: 5F; and for whitespace 16: 09-0D, 32: 20
     const LO: [u8; 16] = [37, 7, 7, 7, 7, 7, 7, 7, 7, 23, 22, 18, 18, 18, 2, 10];
     const HI: [u8; 16] = [16, 0, 32, 1, 2, 12, 2, 4, 0, 0, 0, 0, 0, 0, 0, 0];
     unsafe {
-        let v = vld1q_u8_x4(p);
+        let v = vld1q_u8_x4(b.as_ptr());
         let (lo, hi, m) = (vld1q_u8(LO.as_ptr()), vld1q_u8(HI.as_ptr()), vdupq_n_u8(15));
         let bit = vreinterpretq_u8_u64(vdupq_n_u64(0x8040_2010_0804_0201));
         let class = |x| vandq_u8(vqtbl1q_u8(lo, vandq_u8(x, m)), vqtbl1q_u8(hi, vshrq_n_u8::<4>(x)));
@@ -613,7 +629,7 @@ fn classify(p: *const u8) -> (u64, u64, u64) {
 // x86-64 picks its version at compile time, so that it inlines: see .cargo/config.toml.
 #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw", target_feature = "avx512vbmi"))]
 #[inline(always)]
-fn classify(p: *const u8) -> (u64, u64, u64) {
+fn classify(b: &[u8; 64]) -> (u64, u64, u64) {
     use std::arch::x86_64::*;
     // Bit 7 set for identifier bytes; VPERMI2B looks up all of ASCII at once.
     static ID: [u8; 128] = {
@@ -626,7 +642,7 @@ fn classify(p: *const u8) -> (u64, u64, u64) {
         t
     };
     unsafe {
-        let v = _mm512_loadu_si512(p.cast());
+        let v = _mm512_loadu_si512(b.as_ptr().cast());
         let id = _mm512_permutex2var_epi8(
             _mm512_loadu_si512(ID.as_ptr().cast()),
             v,
@@ -641,12 +657,12 @@ fn classify(p: *const u8) -> (u64, u64, u64) {
     not(all(target_feature = "avx512bw", target_feature = "avx512vbmi"))
 ))]
 #[inline(always)]
-fn classify(p: *const u8) -> (u64, u64, u64) {
+fn classify(b: &[u8; 64]) -> (u64, u64, u64) {
     use std::arch::x86_64::*;
     let mut r = (0, 0, 0);
     for i in 0..4 {
         unsafe {
-            let v = _mm_loadu_si128(p.add(i * 16).cast());
+            let v = _mm_loadu_si128(b[i * 16..].as_ptr().cast());
             let c = |x| _mm_set1_epi8(x);
             let within = |x, lo, n| {
                 let d = _mm_sub_epi8(x, c(lo));
@@ -668,15 +684,9 @@ fn classify(p: *const u8) -> (u64, u64, u64) {
 }
 #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 #[inline(always)]
-fn classify(p: *const u8) -> (u64, u64, u64) {
-    let (mut a, mut b, mut c) = (0, 0, 0);
-    for i in 0..64 {
-        let x = unsafe { *p.add(i) };
-        a |= ((CLASS[x as usize] & 1) as u64) << i;
-        b |= ((CLASS[x as usize] >> 3 & 1) as u64) << i;
-        c |= ((x == 10) as u64) << i;
-    }
-    (a, b, c)
+fn classify(b: &[u8; 64]) -> (u64, u64, u64) {
+    let bits = |f: fn(u8) -> bool| (0..64).fold(0, |m, i| m | (f(b[i]) as u64) << i);
+    (bits(|c| CLASS[c as usize] & 1 != 0), bits(|c| CLASS[c as usize] & 8 != 0), bits(|c| c == b'\n'))
 }
 /// Punctuation by first byte: token kind, and kind when followed by `=` / by the same byte.
 #[rustfmt::skip]
@@ -706,22 +716,22 @@ pub fn lex(
     src: &[u8],
     begin: usize,
     end: usize,
-    out: *mut u32,
+    out: &mut [u32],
     syms: &Syms,
     pos: Option<&mut Vec<u32>>,
     loose: Option<&mut Loose>,
 ) -> Result<usize, LexErr> {
-    let nth = (out as usize).wrapping_sub(syms.places.0 as usize) / 4;
+    let nth = (out.as_ptr() as usize).wrapping_sub(syms.places.0) / 4;
     let r = if pos.is_some() {
-        lex1::<true, false>(src, begin, end, out, syms, pos, std::ptr::null_mut(), loose)
-    } else if !syms.places.1.is_null() && nth < crate::load::X0 as usize {
-        lex1::<false, true>(src, begin, end, out, syms, None, unsafe { syms.places.1.add(nth) }, loose)
+        lex1::<true, false>(src, begin, end, out, syms, pos, &[], loose)
+    } else if nth < syms.places.1.len() {
+        lex1::<false, true>(src, begin, end, out, syms, None, &syms.places.1[nth..], loose)
     } else {
-        lex1::<false, false>(src, begin, end, out, syms, None, std::ptr::null_mut(), loose)
+        lex1::<false, false>(src, begin, end, out, syms, None, &[], loose)
     };
     if syms.e15 {
         if let Ok(n) = r {
-            unkey(unsafe { std::slice::from_raw_parts_mut(out, n) }, syms);
+            unkey(&mut out[..n], syms);
         }
     }
     r
@@ -729,10 +739,10 @@ pub fn lex(
 /// Where the token is that comes `n` after the one at `p`, if there is nothing but names, punctuation, and simple
 /// numbers and strings in between: what `lex` says, only sooner. `line`: the number of the line and where it begins.
 pub fn nth(src: &[u8], p: usize, mut n: u32, line: &mut (u32, usize)) -> Option<usize> {
-    let at = |i: usize| unsafe { *src.get_unchecked(i) }; // behind the last token are 128 NUL bytes, and those end it
+    let at = |i: usize| src[i]; // behind the last token are 128 NUL bytes, and those end it
     let (mut base, mut prev, mut skip) = (p, 0, 0);
     loop {
-        let (id, ws, nl) = classify(unsafe { src.as_ptr().add(base) });
+        let (id, ws, nl) = classify(block(src, base));
         let mut start = !ws & !(id & (id << 1 | prev)) & !0 << skip;
         prev = id >> 63;
         skip = 0;
@@ -838,7 +848,7 @@ pub fn nth(src: &[u8], p: usize, mut n: u32, line: &mut (u32, usize)) -> Option<
 /// Where the last line up to `p` begins, but not before `s`; and how many end in the at most 128 bytes from `from` on
 /// to `p`.
 pub fn line_at(src: &[u8], s: usize, from: usize, p: usize) -> (usize, u32) {
-    let nl = |i: usize| classify(unsafe { src.as_ptr().add(i) }).2;
+    let nl = |i: usize| classify(block(src, i)).2;
     let up_to = |i: usize, n: usize| {
         let m = nl(i);
         if n > 63 {
@@ -867,12 +877,12 @@ pub fn line_at(src: &[u8], s: usize, from: usize, p: usize) -> (usize, u32) {
 #[inline]
 pub fn newlines(src: &[u8], p: usize) -> u64 {
     debug_assert!(p + 64 <= src.len());
-    classify(unsafe { src.as_ptr().add(p) }).2
+    classify(block(src, p)).2
 }
 /// How many lines end before each 128 bytes of `src[s..e]`, and in all of it.
 pub fn ends(src: &[u8], s: usize, e: usize) -> Vec<u32> {
     let mut o = Vec::with_capacity((e - s) / 128 + 2);
-    let nl = |i: usize| classify(unsafe { src.as_ptr().add(i) }).2;
+    let nl = |i: usize| classify(block(src, i)).2;
     let (mut n, mut p) = (0, s);
     while p + 128 <= e {
         o.push(n);
@@ -938,10 +948,10 @@ fn lex1<const POS: bool, const AT: bool>(
     src: &[u8],
     begin: usize,
     end: usize,
-    out: *mut u32,
+    out: &mut [u32],
     syms: &Syms,
     mut pos: Option<&mut Vec<u32>>,
-    places: *mut u32,
+    places: &[AtomicU32],
     mut loose: Option<&mut Loose>,
 ) -> Result<usize, LexErr> {
     let mut n = 0usize;
@@ -949,22 +959,20 @@ fn lex1<const POS: bool, const AT: bool>(
     let mut open: Vec<u32> = Vec::with_capacity(64);
     macro_rules! at {
         ($i:expr) => {
-            unsafe { *src.get_unchecked($i) }
+            src[$i]
         };
     }
     macro_rules! push {
         ($t:expr, $s:expr) => {{
             let t = $t;
-            unsafe { *out.add(n) = t };
+            out[n] = t;
             if POS {
                 if let Some(v) = &mut pos {
                     v.push($s as u32)
                 }
             }
             if AT {
-                unsafe {
-                    *places.add(n) = $s as u32;
-                }
+                places[n].store($s as u32, Relaxed);
             }
             n += 1;
         }};
@@ -995,15 +1003,10 @@ fn lex1<const POS: bool, const AT: bool>(
     // The name right before a quote or `#`, if it is not the suffix of another literal.
     macro_rules! before {
         ($st:expr) => {
-            if n > 0 && unsafe { *out.add(n - 1) } == odd::SUFFIX {
+            if n > 0 && out[n - 1] == odd::SUFFIX {
                 None
             } else {
-                prefix(
-                    src,
-                    begin,
-                    $st,
-                    n > 2 && unsafe { *out.add(n - 3) == odd::SUFFIX && *out.add(n - 2) == k::HASH },
-                )
+                prefix(src, begin, $st, n > 2 && out[n - 3] == odd::SUFFIX && out[n - 2] == k::HASH)
             }
         };
     }
@@ -1015,7 +1018,7 @@ fn lex1<const POS: bool, const AT: bool>(
     macro_rules! stale {
         () => {
             if about.0 < n {
-                let next = unsafe { *out.add(about.0) };
+                let next = out[about.0];
                 if next == k::SEMI {
                     return Err(LexErr(about.1, NOTHING));
                 }
@@ -1031,8 +1034,8 @@ fn lex1<const POS: bool, const AT: bool>(
         let inside = docs || mac.is_some_and(|mac| mac.is_open(&open)); // never if `about.0 == n`
         // Mostly: behind another one, or before an item, a field or a statement. A CR in it: see `load::text`.
         let usual = at!($s + 2) != b'!'
-            && (about.0 == n || !inside && (l == 0 || unsafe { *out.add(open[l - 1] as usize) } == k::LC)
-                && (n == 0 || DOC_AFTER >> (unsafe { *out.add(n - 1) } & 63) & 1 != 0))
+            && (about.0 == n || !inside && (l == 0 || out[open[l - 1] as usize] == k::LC)
+                && (n == 0 || DOC_AFTER >> (out[n - 1] & 63) & 1 != 0))
                     && !(POS && src[$s..e].contains(&b'\r'));
         let m =
             if usual { NONE } else { doc(src, begin, ($s, $s + 3, e), out, n,
@@ -1040,22 +1043,20 @@ fn lex1<const POS: bool, const AT: bool>(
                     syms)? };
                         if m == NONE { stale!(); about = (n, $s); } else {
                             if POS { if let Some(v) = &mut pos { v.extend((0..m).map(|_| $s as u32)); } }
-                                if AT { for i in n..n + m { unsafe { *places.add(i) = $s as u32; } } } n += m; } }}; }
+                                if AT { for i in n..n + m { places[i].store($s as u32, Relaxed); } } n += m; } }}; }
     let mut base = begin;
     let mut b;
     // Notes for `G::offset` how many tokens are before the block at `base`, but for the first one, and above that where
     // in it the next can start. Blocks within comments and literals have 0. Two stretches of source never have the same
     // word.
-    let marks = if POS { std::ptr::null_mut() } else { syms.blocks };
+    let marks = if POS { &[][..] } else { syms.blocks };
     macro_rules! mark {
         ($from:expr) => {
             mark!($from, 0)
         };
         ($from:expr, $more:expr) => {
-            if !marks.is_null() && base != begin && base < end {
-                unsafe {
-                    *marks.add(base >> 6) = (n + $more) as u32 | (($from).max(base) - base << 26) as u32;
-                }
+            if !marks.is_empty() && base != begin && base < end {
+                marks[base >> 6].store((n + $more) as u32 | (($from).max(base) - base << 26) as u32, Relaxed);
             }
         };
     }
@@ -1066,7 +1067,7 @@ fn lex1<const POS: bool, const AT: bool>(
             block!($from, 0)
         };
         ($from:expr, $more:expr) => {{
-            let (id, ws, nl) = classify(unsafe { src.as_ptr().add(base) });
+            let (id, ws, nl) = classify(block(src, base));
             let prev = base > begin && CLASS[at!(base - 1) as usize] & 1 != 0;
             b = Bits { id, start: !ws & !(id & (id << 1 | prev as u64)), nl };
             mark!($from, $more);
@@ -1166,10 +1167,8 @@ fn lex1<const POS: bool, const AT: bool>(
                 let (f, kind) = number(src, st)?;
                 push!(tok(kind, syms.intern(key_of(src, st, f - st), st as u32)), st);
                 // `e` can be within the number.
-                if off + len >= 64 && !marks.is_null() {
-                    unsafe {
-                        *marks.add(base >> 6) = 0;
-                    }
+                if off + len >= 64 && !marks.is_empty() {
+                    marks[base >> 6].store(0, Relaxed);
                 }
                 if f != e {
                     tail = f;
@@ -1200,10 +1199,10 @@ fn lex1<const POS: bool, const AT: bool>(
                 let Some(o) = open.pop() else {
                     return Err(LexErr(st, UNMATCHED));
                 };
-                let ot = unsafe { &mut *out.add(o as usize) };
+                let ot = &mut out[o as usize];
                 if *ot != k::$o {
                     open.push(o);
-                    let kinds = open.iter().map(|o| unsafe { *out.add(*o as usize) } & 63).collect();
+                    let kinds = open.iter().map(|o| out[*o as usize] & 63).collect();
                     return Err(wrong_bracket(src, st, end, kinds));
                 }
                 if about.0 == n {
@@ -1255,7 +1254,7 @@ fn lex1<const POS: bool, const AT: bool>(
                             b.start = 0;
                             break;
                         }
-                        let (_, _, nl) = classify(unsafe { src.as_ptr().add(base) });
+                        let (_, _, nl) = classify(block(src, base));
                         if nl != 0 {
                             tail = base + nl.trailing_zeros() as usize;
                             block!(tail);
@@ -1439,10 +1438,7 @@ fn lex1<const POS: bool, const AT: bool>(
                         if d == b'=' {
                             two!(k::NE)
                         } else {
-                            if n > 0
-                                && unsafe { *out.add(n - 1) } & 63 == k::IDENT
-                                && !mac.is_some_and(|mac| mac.is_open(&open))
-                            {
+                            if n > 0 && out[n - 1] & 63 == k::IDENT && !mac.is_some_and(|mac| mac.is_open(&open)) {
                                 mac = Some(Called { depth: open.len(), bang: n as u32 });
                             }
                             bang(out, n, syms, loose.is_some() || !open.is_empty());
@@ -1512,11 +1508,9 @@ fn lex1<const POS: bool, const AT: bool>(
         let at = pos.map_or(end, |v| v[o as usize] as usize);
         return Err(LexErr(at, "unclosed bracket"));
     }
-    unsafe {
-        *out.add(n) = k::EOF;
-        if AT {
-            *places.add(n) = end as u32;
-        }
+    out[n] = k::EOF;
+    if AT {
+        places[n].store(end as u32, Relaxed);
     }
     Ok(n)
 }
@@ -1524,11 +1518,11 @@ fn lex1<const POS: bool, const AT: bool>(
 /// Notes that the last token is directly before a `!`.
 #[cold]
 #[inline(never)]
-fn bang(out: *mut u32, n: usize, syms: &Syms, inside: bool) {
+fn bang(out: &mut [u32], n: usize, syms: &Syms, inside: bool) {
     if n == 0 {
         return;
     }
-    let t = unsafe { &mut *out.add(n - 1) };
+    let t = &mut out[n - 1];
     if *t & 63 != k::IDENT {
         return;
     }
@@ -1803,7 +1797,7 @@ fn wide_name(src: &[u8], p: usize, syms: &Syms) -> (u32, usize) {
     if !src[p..e].is_ascii() {
         if let Some(n) = unicode::nfc(std::str::from_utf8(&src[p..e]).unwrap()) {
             // Names are where the source is, but this one is not in there.
-            let at = unsafe { &*syms.room }.fetch_add(n.len() + 16, Relaxed);
+            let at = syms.room.expect("set by `text_at`").0.fetch_add(n.len() + 16, Relaxed);
             if at + n.len() + 128 > syms.end {
                 fail(0, "too many names that are not in NFC");
             }
@@ -1895,7 +1889,7 @@ fn doc(
     src: &[u8],
     begin: usize,
     (st, s, e): (usize, usize, usize),
-    out: *mut u32,
+    out: &mut [u32],
     n: usize,
     inside: Option<usize>,
     open: &[u32],
@@ -1906,7 +1900,6 @@ fn doc(
             return Err(LexErr(p, "bare CR not allowed in doc-comment"));
         }
     }
-    let t = |i: usize| if i < n { unsafe { *out.add(i) } } else { 0 };
     let inner = src[st + 2] == b'!';
     if let Some(room) = inside {
         // There is room for a token per byte, and `room` more.
@@ -1915,7 +1908,7 @@ fn doc(
         }
         let mut m = n;
         let mut push = |t: u32| {
-            unsafe { *out.add(m) = t };
+            out[m] = t;
             m += 1;
         };
         push(k::HASH);
@@ -1929,6 +1922,7 @@ fn doc(
         push(k::RB);
         return Ok(m - n);
     }
+    let t = |i: usize| if i < n { out[i] } else { 0 };
     let prev = if n > 0 { t(n - 1).kind() } else { k::EOF };
     // Is the `{` at `o` that of a type with fields or variants?
     let adt = |o: usize| {
@@ -2313,7 +2307,7 @@ fn classify_matches_the_class_table() {
                 b[at] = c;
                 let bits = |f: fn(u8) -> bool| (0..64).fold(0u64, |m, i| m | (f(b[i]) as u64) << i);
                 assert_eq!(
-                    classify(b.as_ptr()),
+                    classify(&b),
                     (bits(|x| CLASS[x as usize] & 1 != 0), bits(|x| CLASS[x as usize] & 8 != 0), bits(|x| x == b'\n')),
                     "byte {c} at {at}"
                 );

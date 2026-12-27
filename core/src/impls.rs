@@ -31,7 +31,7 @@ fn orphan(g: &G, tr: TraitId, args: Ty, im: &Impl) {
         Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => Some(a),
         _ => None,
     };
-    if tr < NBT && !(neg && !g.in_core(*g.root)) && !adt(l[0]).is_some_and(|a| a < g.base.adts) {
+    if tr < NBT && !(neg && !g.in_core(g.root.peek())) && !adt(l[0]).is_some_and(|a| a < g.base.adts) {
         return;
     }
     if g.is_auto(tr) && adt(l[0]).is_none() | (mods(l[0]) != 0) && !matches!(g.kind(l[0]), Tk::Param(_)) {
@@ -246,7 +246,7 @@ pub fn trait_impl(g: &G, fx: &mut Fx, im: &Impl) {
     if !im.neg && !special {
         g.alone(|| nothing_missing(g, im, tr, &t, &items));
     }
-    if !im.neg && !im.part && tr < g.base.traits && *g.staged > g.old.modules {
+    if !im.neg && !im.part && tr < g.base.traits && g.staged.peek() > g.old.modules {
         if let Some(l) = collect::one_of(g, tr) {
             if !(0..t.nf).any(|i| items[i as usize].is_some() && l.contains(&g.fns[t.f0.nth(i)].name)) {
                 let names: Vec<_> = l.iter().map(|n| format!("`{}`", g.name(*n))).collect();
@@ -504,7 +504,7 @@ fn nothing_missing(g: &G, im: &Impl, tr: TraitId, t: &Trait, items: &[Def]) {
         let lacks = if !f.has_body() {
             !may_lack(f.sig)
         } else {
-            *g.staged > g.old.modules && collect::bodiless(g, t.f0.nth(i).def(), im.ty_tok)
+            g.staged.peek() > g.old.modules && collect::bodiless(g, t.f0.nth(i).def(), im.ty_tok)
         };
         if lacks {
             missing.push((f.sig, f.name));
@@ -694,7 +694,7 @@ fn whole(g: &G, ty: Ty, np: u32, tk: u32, tr: &str) {
 
 /// Notes in the definition of `ty` that impl `id` is its `Drop`. That must be for all types of the kind.
 fn drop_impl(g: &G, ty: Ty, id: TImplId, np: u32, im: &Impl) {
-    let a = match if mods(ty) == 0 { g.tys[ty] } else { Tk::Prim } {
+    let a = match g.itself(ty).unwrap_or(Tk::Prim) {
         Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => a,
         _ => fail(im.ty_tok, "the `Drop` trait may only be implemented for local structs and enums"),
     };
@@ -704,9 +704,9 @@ fn drop_impl(g: &G, ty: Ty, id: TImplId, np: u32, im: &Impl) {
         fail(attr::name_at(g, x), "the trait `Copy` cannot be implemented for this type; the type has a destructor");
     }
     x.drop = Some(id).into();
-    *g.dr.get_mut() = true;
-    *g.mayd.get_mut() = true;
-    if g.core.0 == *g.root {
+    g.dr.put(true);
+    g.mayd.put(true);
+    if g.core.0 == g.root.peek() {
         g.noisy.lock().unwrap().push(a);
     }
 }
@@ -736,7 +736,7 @@ fn hand_impl(g: &G, tr: TraitId, ty: Ty, im: &Impl) {
     if a.derive & by_hand == 0 {
         g.adts.at(row).derive |= by_hand;
     }
-    *g.hc.get_mut() = true;
+    g.hc.put(true);
 }
 
 /// Impls of `CoerceUnsized` and `DispatchFromDyn` say that a struct can become another of its kind: one of its fields
@@ -751,7 +751,7 @@ pub fn coercions(g: &'static G, fx: &mut Fx) {
         }
         let name = if disp { "DispatchFromDyn" } else { "CoerceUnsized" };
         let (from, to) = g.pair(im.args);
-        if mods(from) != 0 && g.core.0 == *g.root {
+        if mods(from) != 0 && g.core.0 == g.root.peek() {
             continue;
         } // those of pointers are in core
         let of = |t: Ty| adt_no(g, t).filter(|a| !g.adts[*a].is_enum());
@@ -988,7 +988,7 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
     } else {
         0
     };
-    let mut own = g.core.0 == *g.root || g.feat(mac::RUSTC) && allowed(g, im);
+    let mut own = g.core.0 == g.root.peek() || g.feat(mac::RUSTC) && allowed(g, im);
     let ty = if own || g.feat(mac::EXTTY) || g.edition(fx.p) < "2021" || {
         let mut q = fx.p;
         while g.tok(q).kind() == lex::k::NTO {
@@ -1001,7 +1001,7 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
         fx.ty()
     };
     let object = mods(ty) == 0 && matches!(g.itself(ty), Some(Tk::Dyn(..)));
-    if own && g.core.0 != *g.root && mods(ty) == 0 {
+    if own && g.core.0 != g.root.peek() && mods(ty) == 0 {
         if let Some((n, q)) = match g.tys[ty] {
             Tk::Dyn(d, _, _) => g.shape(d).0.map(|tr| {
                 let t = &g.traits[tr];

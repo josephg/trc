@@ -258,4 +258,5 @@ def main():
     sys.exit(any(kind.startswith(("MISSED", "ALARM", "CRASH")) for kind in counts) or not counts["rejected by both"] + counts["accepted by both"])
 
 
-main()
+if __name__ == "__main__":
+    main()

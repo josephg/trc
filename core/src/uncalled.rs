@@ -199,13 +199,13 @@ pub fn find(g: &G, end: FnId) -> Vec<bool> {
         n.read_outside(a.max(1), b, &bodies);
     }
     n.read_made(&bodies);
-    let tests = if *g.testing {
+    let tests = if g.testing.peek() {
         g.test_fns().iter().map(|t| t.f).collect()
     } else {
         vec![]
     };
     // The compiler calls these, by the `main` that it makes.
-    let macros: Vec<FnId> = if *g.procmac {
+    let macros: Vec<FnId> = if g.procmac.peek() {
         g.mac_fns().iter().map(|m| m.f).collect()
     } else {
         vec![]
@@ -213,10 +213,10 @@ pub fn find(g: &G, end: FnId) -> Vec<bool> {
     // A C library may ask for what has a name for the linker.
     let named: Vec<FnId> = g.exports.lock().unwrap().iter().filter_map(|x| x.0.as_fn()).collect();
     // What the system starts is a fn made around `main`, with the same signature.
-    let main: Vec<FnId> = if g.main.is_none() || *g.testing {
+    let main: Vec<FnId> = if g.main.peek().is_none() || g.testing.peek() {
         vec![]
     } else {
-        let sig = g.fns[g.main.unwrap()].sig;
+        let sig = g.fns[g.main.peek().unwrap()].sig;
         list.iter()
             .map(|i| lo.nth(*i as u32))
             .filter(|f| g.fns[*f].sig == sig)

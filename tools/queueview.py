@@ -107,6 +107,14 @@ def holds(pid, name):
         return False
 
 
+def has_cores(pid):
+    """Has it some of the cores? A round over real programs does not hold machine.lock, for it makes way for a timing."""
+    try:
+        return any(link(f"/proc/{pid}/fd/{f}").startswith(DIR + "/cores/") for f in os.listdir(f"/proc/{pid}/fd"))
+    except OSError:
+        return False
+
+
 def children(pid):
     """The command and the begin of each child."""
     pids = read(f"/proc/{pid}/task/{pid}/children").split()
@@ -303,7 +311,9 @@ def phase(now, running, timings, done):
         return "Running benchmarks", lines + ([["probably in about ", {"left": free}, " (a guess, by earlier runs and time limits)"]] if free is not None else [])
     in_row = first and now - first < ROW and any(int(t["arrived"]) <= first for t in timings)
     away = os.path.exists(DIR + "/elsewhere") and now - os.path.getmtime(DIR + "/elsewhere") < 100
-    came = [max(t["arrived"], last) for t in timings if t["given"] or not away]  # the others stop nobody: see `timings` in tools/turn.py
+    never = os.path.exists(DIR + "/no-drain")
+    in_row = in_row and not never
+    came = [max(t["arrived"], last) for t in timings if (t["given"] or not away) and not never]  # the others stop nobody: see `timings` in tools/turn.py
     if timings and (in_row or came and min(came) + DRAIN <= now):
         lines = [[f"for {timings[0]['who']}, {timings[0]['short']}, which waits for ", {"since": timings[0]["arrived"]}]]
         if running:
@@ -316,7 +326,7 @@ def phase(now, running, timings, done):
             lines.append([f"then {len(timings) - 1} more: " + "; ".join(f"{t['who']}, {t['short']}" for t in timings[1:])])
         return "Draining for benchmarks", lines
     if timings and not came:
-        wait = [f"{len(timings)} benchmark{'s wait' if len(timings) > 1 else ' waits'} until this machine is free by itself: simbox takes them now, so they stop nobody here"]
+        wait = [f"{len(timings)} benchmark{'s wait' if len(timings) > 1 else ' waits'} until this machine is free by itself: " + ("they stop nobody here for now, by the file target/no-drain" if never else "simbox takes them now, so they stop nobody here")]
         return ("Running tests" if running else "Idle"), ([[f"{len(running)} job{'s' * (len(running) > 1)}"]] if running else []) + [wait]
     wait = [f"{len(timings)} benchmark{'s wait' if len(timings) > 1 else ' waits'}: draining for them begins in ", {"left": min(came) + DRAIN}, " at the latest, sooner if the machine gets free"] if timings else ["no benchmark is waiting"]
     return ("Running tests" if running else "Idle"), ([[f"{len(running)} job{'s' * (len(running) > 1)}"]] if running else []) + [wait]
@@ -350,11 +360,12 @@ def state():
             waiting_pids.add(pid)
             if pid in alive:
                 s = alive[pid]
-                cores, _, given = read(f"{DIR}/{folder}/{ticket}").partition(" ")
-                rank = "given to " + os.uname().nodename if given else "later" if ticket.startswith("z") else "goes first" if folder == "queue" and ticket.startswith("00") else ""
+                cores, *said = read(f"{DIR}/{folder}/{ticket}").split() or [""]
+                given = "given" in said
+                rank = "given to " + os.uname().nodename if given else "a round: one at a time has a place" if "round" in said else "later" if ticket.startswith("z") else "two of these at a time" if "waits" in said and "tests" in said else "goes first" if folder == "queue" and ticket.startswith("00") else ""
                 found.append(job(s["kind"], s["folder"], s["command"], s["name"], ticket, cores, given=given, id=ticket, arrived=arrival(ticket), note=rank, pid=pid, parent=s["parent"]))
     for pid, s in alive.items():
-        if pid in waiting_pids or not holds(pid, "machine.lock"):
+        if pid in waiting_pids or not (holds(pid, "machine.lock") or has_cores(pid)):
             continue
         log = next((started.pop(t) for t in list(started) if t.endswith("." + pid)), None)
         if log:
@@ -387,7 +398,7 @@ def state():
             why = "Less than 12 GB of memory are free. Nothing new starts until there are."
     disks = {d: shutil.disk_usage(d).free / 2**30 for d in ("/scratch", "/home") if os.path.isdir(d)}
     return dict(now=now, host=os.uname().nodename, processor=processor(), many=runs, title=title, lines=lines, running=running, waiting=timings + waiting + pausing, why=why, cores=cores, used=used, asked=sum(w["cores"] or 0 for w in waiting), busy=at_work(),
-                load=os.getloadavg()[0], free=memory["MemAvailable"], memory=memory["MemTotal"], disks=disks, done=done, lane=lane(now), whos=whos, who_since=max(now - WHO_HOURS * 3600, since))
+                load=os.getloadavg()[0], free=memory["MemAvailable"], memory=memory["MemTotal"], disks=disks, welcome=os.path.exists(DIR + "/tests-welcome"), done=done, lane=lane(now), whos=whos, who_since=max(now - WHO_HOURS * 3600, since))
 
 
 PAGE = """<!DOCTYPE html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Queue</title><style>
@@ -432,7 +443,7 @@ function show(id, jobs, times) {
   for (const j of jobs) {
     const row = add(box, "div", "", "job")
     add(add(row, "div", j.who), "small", "on " + name + (j.kind ? ", " + j.kind : "") + (j.cores && j.kind != "timing alone" ? ", " + j.cores + (j.cores > 1 ? " cores" : " core") : "") + (j.note ? ", " + j.note : ""))
-    if (name == "simbox" && leafAnswers && ["busy", "build"].includes(j.kind) && id != "done") add(row.firstChild, "small", "tests belong on leaf", "bad")
+    if (name == "simbox" && !s.welcome && leafAnswers && ["busy", "build"].includes(j.kind) && id != "done") add(row.firstChild, "small", "tests belong on leaf", "bad")
     add(row, "code", j.short).title = j.command + "\\n" + j.folder
     const [big, small, bad] = times(j), t = add(row, "div", big, bad ? "time bad" : "time"); add(t, "small", small)
     row.onclick = () => { if (!String(getSelection())) look(j, me) }

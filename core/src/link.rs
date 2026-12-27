@@ -477,7 +477,7 @@ pub fn imports<'g>(g: &'g G, externs: &[FnId]) -> (Vec<&'g str>, usize) {
     let mut names = vec![];
     for &f in externs {
         let name = g.link_name(&g.fns[f]);
-        if let Some(main) = g.main.filter(|_| name == "main" && !g.feat(crate::mac::NOMAIN)) {
+        if let Some(main) = g.main.peek().filter(|_| name == "main" && !g.feat(crate::mac::NOMAIN)) {
             fail(g.fns[main].sig - 1, "entry symbol `main` declared multiple times");
         }
         let n = number_in(&mut names, name) as u32;
@@ -552,7 +552,7 @@ pub fn extern_statics<'g, C: Gen>(g: &'g G, cgs: &[C], o: &Order, names: &mut Ve
             }
         }
     }
-    for i in (g.base.objs as usize..*g.nstr1 as usize).chain(o.literals.iter().copied()) {
+    for i in (g.base.objs as usize..g.nstr1.peek() as usize).chain(o.literals.iter().copied()) {
         for r in &g.ob(i).relocs {
             add(r.1);
         }
@@ -890,7 +890,7 @@ pub fn order<C: Gen>(
     missing: &mut Vec<u32>,
     roots: &[CodeRef],
 ) -> Order {
-    let (first_own, first_made) = (g.base.objs as usize, *g.nstr1 as usize);
+    let (first_own, first_made) = (g.base.objs as usize, g.nstr1.peek() as usize);
     let code_objects = g.fnobjs.lock().unwrap().0.clone();
     let own_code_objects = code_objects.len();
     let mut w = Walk {
@@ -936,7 +936,7 @@ pub fn order<C: Gen>(
     let mut lates = g.lates.lock().unwrap().clone();
     lates.sort_unstable();
     // Those of other crates only when a static library asks for them.
-    let mut exports = if *g.has_static { g.far_exports() } else { vec![] };
+    let mut exports = if g.has_static.peek() { g.far_exports() } else { vec![] };
     for f in lates {
         if let Where::Instance(i) = fnpos[f].get() {
             if !exports.contains(&f.into()) {
@@ -1420,7 +1420,7 @@ pub fn show_all<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<FnPlace, FnId>
         };
         println!("c{i} {} {}\t{others}{refs}", b.size(), names[i].replace(['\n', '\t'], " "));
     }
-    for i in (g.base.objs as usize..*g.nstr1 as usize).chain(o.literals.iter().copied()) {
+    for i in (g.base.objs as usize..g.nstr1.peek() as usize).chain(o.literals.iter().copied()) {
         let x = g.ob(i);
         let its_code = code_of.get(&(i as u32)).map(|t| show(RelocTarget::Code(*t)));
         let refs: String = x.relocs.iter().map(|r| format!(" o{}", r.1)).chain(its_code).collect();
@@ -1492,11 +1492,10 @@ impl Site {
             // Not if more has to be put aside than stays. The code of an image comes behind that of a small program.
             if kept == batches.len() || code.n - end <= end {
                 if total > end && total - end < crate::util::HUGE {
-                    crate::util::soon_used(unsafe { code.p.add(end) }, total - end);
+                    code.soon_used(end, total);
                 }
                 return Site {
-                    // SAFETY: `Code::new` leaves this room in front.
-                    img: Img(unsafe { code.p.sub(crate::macho::HEADER_ROOM) }),
+                    img: Img(code.whole()),
                     kept,
                     worker: first.worker,
                     aside_from: end,
@@ -1525,7 +1524,7 @@ impl Site {
             let from = if b.worker == self.worker {
                 self.aside[b.start as usize - self.aside_from..].as_ptr()
             } else {
-                unsafe { cgs[b.worker as usize].code().p.add(b.start as usize) }
+                cgs[b.worker as usize].code().part(b.start as usize, b.end as usize).as_ptr()
             };
             // SAFETY: the places of batches are apart from each other, and `Shape` has counted all of them.
             unsafe { std::ptr::copy_nonoverlapping(from, to, b.size()) };
@@ -1758,7 +1757,7 @@ pub fn equal_constants(g: &G, objects: impl Iterator<Item = usize>) -> Vec<(usiz
 
 /// The statics of the program of which each thread has a copy.
 pub fn thread_statics(g: &G, o: &Order) -> Vec<usize> {
-    (g.base.objs as usize..*g.nstr1 as usize)
+    (g.base.objs as usize..g.nstr1.peek() as usize)
         .chain(o.literals.iter().copied())
         .filter(|i| {
             let o = g.ob(*i);
@@ -1830,7 +1829,7 @@ pub fn place(g: &G, o: Order, code_objects: &[(u32, CodeRef)], fnpos: &VArr<FnPl
     // `object_at` of what gets its address only later, so that it is left out until then.
     const LATER: u64 = 1;
 
-    let first_made = *g.nstr1 as usize;
+    let first_made = g.nstr1.peek() as usize;
     let own = g.base.objs as usize..first_made;
     let Order { batches, literals, batch_of, .. } = o;
     let object = |i: usize| g.ob(i);
@@ -1883,7 +1882,7 @@ pub fn place(g: &G, o: Order, code_objects: &[(u32, CodeRef)], fnpos: &VArr<FnPl
     // `static`s must stay addressable in data that can be written to.
     let is_static = |i: usize| {
         if own.contains(&i) {
-            i >= *g.nstr0 as usize
+            i >= g.nstr0.peek() as usize
         } else {
             object(i).var
         }

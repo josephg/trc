@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """dev CMD: a lane of its own beside the line of tools/turn.py, on leaf as ~/src/derust/dev, for whoever tries a guess: an incremental build in an own folder, then the new compiler on a small program.
 
-    TURN_NAME="borrow checker" ~/src/derust/dev cargo build --profile iter --offline
+    TURN_NAME="borrow checker" ~/src/derust/dev cargo build --profile iter --locked
 
 It starts at once, whatever stands in line. For that it is small: one job for each name at a time (the next one waits for it), 4 cores, 12 GB of memory, 20 minutes, and behind the jobs of the line where cores are short.
 What takes a machine goes into the line: quick.py, checks, rounds over programs, fuzzers are refused.
@@ -59,6 +59,8 @@ def waiting():
     except OSError:
         away = False
     found = []
+    if os.path.exists(f"{DIR}/no-drain"):
+        return found
     for path in glob.glob(f"{DIR}/timings/*"):
         name = os.path.basename(path)
         if os.path.exists(f"/proc/{name.rpartition('.')[2]}") and (not away or "given" in read(path)):

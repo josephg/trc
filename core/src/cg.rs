@@ -10,7 +10,7 @@ use crate::{glob::*, ir::*, lines::Lines, link::Batch, nudge::*, places::*, unwi
 
 /// Growable raw code buffer in reserved memory. Positions are in bytes.
 pub struct Code {
-    pub p: *mut u8,
+    p: *mut u8,
     pub n: usize,
     cap: usize,
     // bytes before this may be nonzero
@@ -18,6 +18,7 @@ pub struct Code {
     /// Bytes that are lent, see `settle`, or 0.
     lent: usize,
 }
+// SAFETY: the memory is its own, as that of a `Vec`.
 unsafe impl Send for Code {}
 unsafe impl Sync for Code {}
 impl Code {
@@ -43,7 +44,7 @@ impl Code {
     /// Nothing is added any more: it goes where it takes no more room than it needs, for good.
     pub fn settle(&mut self) {
         if self.lent != 0 {
-            let p = crate::shared::keep_code(unsafe { std::slice::from_raw_parts(self.p, self.n) });
+            let p = crate::shared::keep_code(self.part(0, self.n));
             self.leave();
             (self.p, self.cap) = (p, self.n);
         }
@@ -51,29 +52,71 @@ impl Code {
     fn leave(&mut self) {
         let n = std::mem::take(&mut self.lent);
         if n != 0 {
-            crate::util::hand_back(unsafe { self.p.sub(crate::macho::HEADER_ROOM) }, n);
+            crate::util::hand_back(self.whole(), n);
         }
     }
     /// Gives what is behind the first `at` bytes, and erases it there, as well as what abandoned attempts left after
     /// the end.
     pub fn cut_tail(&self, at: usize) -> Vec<u8> {
-        unsafe {
-            let t = std::slice::from_raw_parts(self.p.add(at), self.n - at).to_vec();
-            std::ptr::write_bytes(self.p.add(at), 0, self.hi.max(self.n) - at);
-            t
-        }
+        let tail = self.part(at, self.n).to_vec();
+        // SAFETY: there has been code up to `hi`, so there is so much memory. Nobody looks at it now: the linker calls
+        // this first.
+        unsafe { std::ptr::write_bytes(self.p.add(at), 0, self.hi.max(self.n) - at) };
+        tail
+    }
+    /// What there is from one place to another.
+    pub fn part(&self, from: usize, to: usize) -> &[u8] {
+        assert!(from <= to && to <= self.n);
+        // SAFETY: so much has been written.
+        unsafe { std::slice::from_raw_parts(self.p.add(from), to - from) }
+    }
+    /// Writes these at a place, within the code or behind it.
+    #[inline(always)]
+    pub fn put_at<const N: usize>(&mut self, at: usize, b: [u8; N]) {
+        assert!(at + N <= self.cap, "code without room for it");
+        // SAFETY: there is room.
+        unsafe { (self.p.add(at) as *mut [u8; N]).write(b) };
+    }
+    /// Adds the first `n` of these. The others may be written behind them, where there is nothing yet.
+    #[inline(always)]
+    pub fn put<const N: usize>(&mut self, b: [u8; N], n: usize) {
+        self.put_at(self.n, b);
+        self.n += n;
+    }
+    pub fn extend(&mut self, b: &[u8]) {
+        assert!(b.len() <= self.cap - self.n, "code without room for it");
+        // SAFETY: there is room, and `b` is none of it, as nobody else has a `&mut` to this.
+        unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), self.p.add(self.n), b.len()) };
+        self.n += b.len();
+    }
+    /// Moves `n` bytes within it.
+    pub fn shift(&mut self, from: usize, to: usize, n: usize) {
+        assert!(from.max(to) + n <= self.cap);
+        // SAFETY: both are within it.
+        unsafe { std::ptr::copy(self.p.add(from), self.p.add(to), n) };
+    }
+    /// The byte at `i`, which is there.
+    #[inline(always)]
+    pub fn byte(&self, i: usize) -> u8 {
+        self.part(i, i + 1)[0]
+    }
+    /// The memory from the room for the header on, for the linker, which builds the image around the code.
+    pub fn whole(&self) -> *mut u8 {
+        // `new` leaves this room in front.
+        self.p.wrapping_sub(crate::macho::HEADER_ROOM)
+    }
+    /// It will soon be written behind `at`, up to `end`.
+    pub fn soon_used(&self, at: usize, end: usize) {
+        crate::util::soon_used(self.p.wrapping_add(at), end - at);
     }
     #[inline(always)]
     pub fn w(&mut self, x: u32) {
-        unsafe {
-            *(self.p.add(self.n) as *mut u32) = x;
-        }
-        self.n += 4;
+        self.put(x.to_le_bytes(), 4);
     }
+    /// The step at `i`, on machines where each has 4 bytes.
     #[inline(always)]
-    pub fn at(&mut self, i: usize) -> &mut u32 {
-        debug_assert!(i < self.n);
-        unsafe { &mut *(self.p.add(i) as *mut u32) }
+    pub fn word(&self, i: usize) -> u32 {
+        u32::from_le_bytes(*self.part(i, i + 4).first_chunk().unwrap())
     }
 }
 impl Drop for Code {
@@ -93,10 +136,7 @@ pub fn absorb(
     if code.n + c.n >= code.cap {
         fail(0, "program too large");
     }
-    unsafe {
-        std::ptr::copy_nonoverlapping(c.p, code.p.add(code.n), c.n);
-    }
-    code.n += c.n;
+    code.extend(c.part(0, c.n));
     let l = [at, relocs.len() as u32, 0, sites.count()];
     relocs.extend(r.into_iter().map(|r| Reloc { at: r.at + at, ..r }));
     sites.absorb(s, at);
@@ -226,9 +266,6 @@ pub const INDIRECT: u32 = NONE - 1;
 /// Appends the code of routine `n`; its signature.
 pub fn append(g: &G, n: u32, code: &mut Code, relocs: &mut Vec<Reloc>, depth: u32) -> u64 {
     let (b, sig, rel) = crate::routines::CODE[g.target.arch as usize][n as usize];
-    unsafe {
-        std::ptr::copy_nonoverlapping(b.as_ptr(), code.p.add(code.n), b.len());
-    }
     for &(at, t) in rel {
         relocs.push(Reloc {
             at: code.n as u32 + at,
@@ -241,7 +278,7 @@ pub fn append(g: &G, n: u32, code: &mut Code, relocs: &mut Vec<Reloc>, depth: u3
             },
         });
     }
-    code.n += b.len();
+    code.extend(b);
     sig
 }
 /// A register machine: masks of registers, and the encoding of each step. Register numbers are the machine's own; from

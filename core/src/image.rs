@@ -6,6 +6,7 @@
 //! An image holds one crate and names the image it stands on, by path and the sum of its content, and so on down to our
 //! core; of these it has only what its crate changed there. So a compilation stands on a row of images: if its
 //! dependencies are in several rows, `stand` makes one that has them all, from the text that is in the others.
+use crate::plain::{bytes, bytes_of, list, read, Plain};
 use crate::{
     glob::*,
     ir::{op, Inst},
@@ -174,6 +175,12 @@ struct Head {
     hsum: u64,
     mtime: u64,
 }
+crate::plain! {
+    Head {
+        magic compiler target size tail sum info secs symtab keys names types parts pre iparts report unwind_fns patches nth whole covers bound key0 nsym text toks mactext xnext raws flags hsum mtime
+    }
+    Sec { region _pad at off len }
+}
 const HEAD_LEN: usize = std::mem::size_of::<Head>();
 /// Of the crate alone, but for `lang`.
 struct Info {
@@ -240,9 +247,6 @@ fn spread(key: u64) -> u64 {
     let h = key.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     h ^ h >> 29
 }
-fn bytes<T>(v: &[T]) -> &[u8] {
-    unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) }
-}
 
 #[derive(Default)]
 struct Out(Vec<u8>);
@@ -255,7 +259,7 @@ impl Out {
         self.0.extend(x.as_bytes());
     }
     /// To be used where it lies.
-    fn raw<T>(&mut self, l: &[T]) {
+    fn raw<T: Plain>(&mut self, l: &[T]) {
         self.0.resize(self.0.len().next_multiple_of(8), 0);
         self.n(l.len() as u64);
         self.0.extend(bytes(l));
@@ -286,7 +290,7 @@ impl In {
     fn s(&mut self) -> Option<String> {
         self.str().map(String::from)
     }
-    fn raw<T>(&mut self) -> Option<&'static [T]> {
+    fn raw<T: Plain>(&mut self) -> Option<&'static [T]> {
         self.0 = self.0.get(self.0.as_ptr().align_offset(8)..)?;
         let n = (self.n()? as usize).checked_mul(std::mem::size_of::<T>())?;
         let (a, b) = self.0.split_at_checked(n)?;
@@ -1066,7 +1070,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
                 .mac
                 .renamed
                 .iter()
-                .filter(|x| x.1 == *g.root)
+                .filter(|x| x.1 == g.root.peek())
                 .copied()
                 .collect::<Vec<_>>()
                 .leak(),
@@ -1095,12 +1099,12 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
             },
             lang: [
                 g.core.0,
-                if g.core.0 == *g.root {
+                if g.core.0 == g.root.peek() {
                     g.modules.len() as u32 - g.core.0
                 } else {
                     g.core.1
                 },
-                *g.prel,
+                g.prel.peek(),
             ]
             .into_iter()
             .chain(*g.lang)
@@ -1165,7 +1169,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
         near
     });
     for s in marks {
-        let (at, b) = part(g.syms.blocks as *const u8, s);
+        let (at, b) = part(g.syms.blocks.as_ptr() as *const u8, s);
         l.push((BLOCKS as u32, at, b));
     }
     // Tokens that are not from macros have none: all zero, as memory is anyhow.
@@ -1242,21 +1246,21 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
         toks: ends(1) as u64, // Those of the next one begin at a page, so that only tables share pages.
         mactext: (mactext + 1).next_multiple_of(ALIGN) as u64,
         xnext: ((xnext * 4 + 256).next_multiple_of(ALIGN) / 4) as u64,
-        raws: if g.core.0 != *g.root {
+        raws: if g.core.0 != g.root.peek() {
             g.syms.raws.load(Relaxed)
         } else {
             0
         },
-        flags: *g.dr as u64
-            | (*g.hc as u64) << 1
-            | (*g.adtb as u64) << 2
+        flags: g.dr.peek() as u64
+            | (g.hc.peek() as u64) << 1
+            | (g.adtb.peek() as u64) << 2
             | (macs as u64) << 3
-            | (*g.mac.core as u64) << 4
+            | (g.mac.core.peek() as u64) << 4
             | (g.externs() as u64) << 5
             | (packed as u64) << 6
             | (g.owned.load(Relaxed) as u64) << 7
-            | (*g.mac.procs as u64) << 8
-            | ((*g.mayd && g.core.0 != *g.root && !whole) as u64) << 9
+            | (g.mac.procs.peek() as u64) << 8
+            | ((g.mayd.peek() && g.core.0 != g.root.peek() && !whole) as u64) << 9
             | (if g.old.making {
                 g.opt.has(crate::opt::WRAP)
             } else {
@@ -1287,12 +1291,13 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
         types.extend(g.tymap.dump(i, over.iter().map(|m| m.types()[i])));
     }
     let (mut end, mut all) = (ALIGN, vec![]);
-    let mut put_at = |b: &[u8], skew: usize| {
+    let mut put_at = |b, skew: usize| {
+        let b: &[u8] = b;
         // What gets a mapping of its own fills whole pages, and lies in them as it does in memory.
         let n = if b.len() > SMALL { ALIGN } else { 64 };
         let at = end.next_multiple_of(n) + if b.len() > SMALL { skew } else { 0 };
         end = (at + b.len()).next_multiple_of(n);
-        all.push((at, b.as_ptr() as usize, b.len()));
+        all.push((at, b));
         (at as u64, b.len() as u64)
     };
     let secs: Vec<Sec> = l
@@ -1302,7 +1307,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
             Sec { region, _pad: 0, at: at as u64, off, len }
         })
         .collect();
-    let mut put = |b: &[u8]| put_at(b, 0);
+    let mut put = |b| put_at(b, 0);
     let mut patch: Vec<u8> = vec![];
     for (r, at, b) in &patches {
         let mut o = Out(patch);
@@ -1384,6 +1389,9 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
     } else {
         (reserve(size) as usize, false)
     };
+    // SAFETY: there is so much memory, all 0 or of the last image, and nobody else has it.
+    let f = unsafe { std::slice::from_raw_parts_mut(f as *mut u8, size) };
+    let pieces: Vec<Mutex<&mut [u8]>> = f.chunks_mut(CHUNK).map(Mutex::new).collect();
     let sums = par::map(
         threads,
         size.div_ceil(CHUNK),
@@ -1391,36 +1399,32 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
         |_, i| {
             let (s, e) = (i * CHUNK, ((i + 1) * CHUNK).min(size));
             // Between the pieces are zeros, as they are in new memory.
-            let clear = |x: usize, y: usize| {
+            let mut piece = pieces[i].lock().unwrap();
+            let clear = |piece: &mut [u8], x: usize, y: usize| {
                 if used {
-                    unsafe {
-                        std::ptr::write_bytes((f + x) as *mut u8, 0, y - x);
-                    }
+                    piece[x - s..y - s].fill(0);
                 }
             };
             let mut done = s;
-            for &(at, b, n) in &all[all.partition_point(|x| x.0 + x.2 <= s)..] {
+            for &(at, b) in &all[all.partition_point(|x| x.0 + x.1.len() <= s)..] {
                 if at >= e {
                     break;
                 }
-                let (x, y) = (at.max(s), (at + n).min(e));
+                let (x, y) = (at.max(s), (at + b.len()).min(e));
                 if x >= y {
                     continue;
                 }
-                clear(done, x);
-                unsafe {
-                    std::ptr::copy_nonoverlapping((b + x - at) as *const u8, (f + x) as *mut u8, y - x);
-                }
+                clear(&mut piece, done, x);
+                piece[x - s..y - s].copy_from_slice(&b[x - at..y - at]);
                 done = y;
             }
-            clear(done, e);
-            hash(unsafe { std::slice::from_raw_parts((f + s) as *const u8, e - s) })
+            clear(&mut piece, done, e);
+            hash(&piece)
         },
     );
-    let f = unsafe { std::slice::from_raw_parts_mut(f as *mut u8, size) };
     (h.size, h.sum) = (size as u64, hash(bytes(&sums)));
-    h.hsum = hash(&bytes(std::slice::from_ref(&h))[..HEAD_LEN - 16]);
-    f[..HEAD_LEN].copy_from_slice(bytes(std::slice::from_ref(&h)));
+    h.hsum = hash(&bytes_of(&h)[..HEAD_LEN - 16]);
+    f[..HEAD_LEN].copy_from_slice(bytes_of(&h));
     f
 }
 /// Memory for an image that is given up once it is written, and whether another one was there before.
@@ -1628,23 +1632,23 @@ pub fn open(path: &str, target: &'static Target) -> Result<Arc<Image>, String> {
     if !md.is_file() {
         return Err(bad("not a regular file"));
     }
-    let mut h: Head = unsafe { std::mem::zeroed() };
     let left = md.len();
     if left < ALIGN as u64 {
         return Err(bad("it is not a library made by derust"));
     }
+    let mut head = [0; HEAD_LEN];
     {
         use std::os::unix::fs::FileExt;
-        file.read_exact_at(unsafe { std::slice::from_raw_parts_mut(&raw mut h as *mut u8, HEAD_LEN) }, 0)
-            .map_err(io)?;
+        file.read_exact_at(&mut head, 0).map_err(io)?;
     }
+    let mut h: Head = read(&head);
     if h.magic != MAGIC {
         return Err(bad("it is not a library made by derust"));
     }
     if h.compiler != ID {
         return Err(bad("it was made by another version of derust"));
     }
-    if h.hsum != hash(&bytes(std::slice::from_ref(&h))[..HEAD_LEN - 16]) {
+    if h.hsum != hash(&bytes_of(&h)[..HEAD_LEN - 16]) {
         return Err(bad("the file is damaged"));
     }
     if h.target != target.id as u64 {
@@ -1709,7 +1713,7 @@ pub fn open(path: &str, target: &'static Target) -> Result<Arc<Image>, String> {
 fn bundled(path: &str, map: &'static [u8], h: &Head) -> Option<()> {
     let (mut at, mut below) = (h.size as usize, None::<Arc<Image>>);
     while at < map.len() {
-        let x = unsafe { std::ptr::read(map.get(at..at + HEAD_LEN)?.as_ptr() as *const Head) };
+        let x = read::<Head>(map.get(at..at + HEAD_LEN)?);
         let m = map.get(at..at + x.size as usize)?;
         if x.size == 0 || x.nth != below.as_ref().map_or(0, |b| b.head.nth + 1) {
             return None;
@@ -1731,7 +1735,7 @@ fn bundled(path: &str, map: &'static [u8], h: &Head) -> Option<()> {
 /// Makes one file of the image `top`, which is whole, and those that it stands on: it has all their tables, so only
 /// their code and `Info` are put behind it.
 pub fn bundle(top: &[u8], base: &Image, threads: usize) -> &'static mut [u8] {
-    let mut h = unsafe { std::ptr::read(top.as_ptr() as *const Head) };
+    let mut h = read::<Head>(top);
     // What goes where: the heads, then where a piece begins, and it.
     let (mut heads, mut l, mut end) = (vec![], vec![(0, top)], top.len());
     for m in base.row() {
@@ -1755,47 +1759,42 @@ pub fn bundle(top: &[u8], base: &Image, threads: usize) -> &'static mut [u8] {
     }
     h.tail = end as u64 - h.size;
     for (s, x) in &heads {
-        l.push((*s, bytes(std::slice::from_ref(x))));
+        l.push((*s, bytes_of(x)));
     }
     l.sort_unstable_by_key(|x| x.0);
     debug_assert!(l.is_sorted_by_key(|x| x.0 + x.1.len()));
-    let f = reserve(end) as usize;
+    // SAFETY: new memory, all 0, which nobody else has.
+    let f = unsafe { std::slice::from_raw_parts_mut(reserve(end), end) };
+    let pieces: Vec<Mutex<&mut [u8]>> = f.chunks_mut(CHUNK).map(Mutex::new).collect();
     let sums = par::map(
         threads,
         end.div_ceil(CHUNK),
         |_| (),
         |_, i| {
             let (s, e) = (i * CHUNK, ((i + 1) * CHUNK).min(end));
+            let mut piece = pieces[i].lock().unwrap();
             for &(at, b) in &l[l.partition_point(|x| x.0 + x.1.len() <= s)..] {
                 if at >= e {
                     break;
                 }
                 let (x, y) = (at.max(s), (at + b.len()).min(e));
                 if x < y {
-                    unsafe {
-                        std::ptr::copy_nonoverlapping(b[x - at..].as_ptr(), (f + x) as *mut u8, y - x);
-                    }
+                    piece[x - s..y - s].copy_from_slice(&b[x - at..y - at]);
                 }
             }
             if i == 0 {
-                unsafe {
-                    std::ptr::write_bytes(f as *mut u8, 0, HEAD_LEN);
-                }
+                piece[..HEAD_LEN].fill(0);
             }
-            hash(unsafe { std::slice::from_raw_parts((f + s) as *const u8, e - s) })
+            hash(&piece)
         },
     );
-    let f = unsafe { std::slice::from_raw_parts_mut(f as *mut u8, end) };
     h.sum = hash(bytes(&sums));
-    h.hsum = hash(&bytes(std::slice::from_ref(&h))[..HEAD_LEN - 16]);
-    f[..HEAD_LEN].copy_from_slice(bytes(std::slice::from_ref(&h)));
+    h.hsum = hash(&bytes_of(&h)[..HEAD_LEN - 16]);
+    f[..HEAD_LEN].copy_from_slice(bytes_of(&h));
     f
 }
 fn cut(map: &'static [u8], x: (u64, u64)) -> &'static [u8] {
     &map[x.0 as usize..(x.0 + x.1) as usize]
-}
-fn list<T>(b: &'static [u8]) -> &'static [T] {
-    unsafe { std::slice::from_raw_parts(b.as_ptr() as *const T, b.len() / std::mem::size_of::<T>()) }
 }
 impl Image {
     /// The one it holds.
@@ -1864,9 +1863,9 @@ impl Image {
     fn syms(&self) -> OldSyms {
         (self.head.key0 as u32, list(cut(self.map, self.head.keys)), list(cut(self.map, self.head.symtab)))
     }
-    fn types(&self) -> [*const u64; 16] {
-        let t: &[u64] = list(cut(self.map, self.head.types));
-        std::array::from_fn(|i| &t[self.head.parts[i] as usize] as *const u64)
+    fn types(&self) -> [Slots; 16] {
+        let t = list(cut(self.map, self.head.types));
+        self.head.parts.map(|at| Slots::written(&t[at as usize..]))
     }
     pub fn free(&self) -> Free {
         Free { text: self.head.text as usize, toks: self.head.toks as usize }
@@ -1908,7 +1907,7 @@ impl Image {
         g.syms.get_mut().stand_on(
             self.head.nsym as usize,
             self.tables().iter().map(|m| m.syms()).collect(),
-            g.patsym.raw().cast(),
+            g.patsym.shared(),
         );
         g.syms.raws.store(self.head.raws, Relaxed);
         Ok(())
@@ -1920,7 +1919,7 @@ impl Image {
             g.src.as_ptr() as *mut u8,
             g.toks as *mut u8,
             unsafe { g.toks.add(crate::lex::XMAX) } as *mut u8,
-            g.syms.blocks as *mut u8,
+            g.syms.blocks.as_ptr() as *mut u8,
         ]);
         for (m, s) in self.laid().into_iter().filter(|x| which(x.1.region as usize)) {
             let (p, n) = (unsafe { to[s.region as usize].add(s.at as usize) }, s.len as usize);
@@ -1954,7 +1953,7 @@ impl Image {
     pub fn load_code(&self, g: &G) {
         let row = self.row();
         for m in row.iter().filter(|m| m.head.pre[1].1 != 0) {
-            let (p, im) = (m.head.pre.map(|x| cut(m.map, x)), list::<u64>(cut(m.map, m.head.pre[18])));
+            let (p, im) = (m.head.pre.map(|x| cut(m.map, x)), list::<AtomicU64>(cut(m.map, m.head.pre[18])));
             g.take(
                 std::array::from_fn(|i| p[i]),
                 crate::pre::Raw {
@@ -1972,8 +1971,8 @@ impl Image {
             // In a project the first of all has done that.
             if g.win.no == 0 {
                 g.instmap
-                    .stand_on(std::iter::once(std::array::from_fn(|i| &im[m.head.iparts[i] as usize] as *const u64)));
-                g.kmap.stand_on(std::iter::once([list::<u64>(p[19]).as_ptr()]));
+                    .stand_on(std::iter::once(m.head.iparts.map(|at| Slots::written(&im[at as usize..]))));
+                g.kmap.stand_on(std::iter::once([Slots::written(list(p[19]))]));
             }
             (g.old.get_mut().nsym, g.old.get_mut().modules) = (m.head.nsym as u32, m.head.bound[0] as u32);
             g.report.store(m.head.report as u32, Relaxed);
@@ -2012,16 +2011,18 @@ impl Image {
                 .collect(),
         );
         g.tymap.stand_on(tables.iter().map(|m| m.types()));
-        (*g.dr.get_mut(), *g.hc.get_mut(), *g.adtb.get_mut(), *g.mac.core.get_mut(), *g.has_externs.get_mut()) =
-            (h.flags & 1 != 0, h.flags & 2 != 0, h.flags & 4 != 0, h.flags & 16 != 0, h.flags & 32 != 0);
-        *g.mayd.get_mut() |= h.flags & 512 != 0;
+        for (flag, cell) in [(1, &g.dr), (2, &g.hc), (4, &g.adtb), (16, &g.mac.core), (32, &g.has_externs)] {
+            cell.put(h.flags & flag != 0);
+        }
+        g.mayd.put(g.mayd.peek() | (h.flags & 512 != 0));
         g.mac.list.set_len(g.mac.defs.len());
         g.mac.xnext.0.store(h.xnext as usize, Relaxed);
         g.packed.store(h.flags & 64 != 0, Relaxed);
         g.owned.store(h.flags & 128 != 0, Relaxed);
-        *g.mac.procs.get_mut() = h.flags & 256 != 0;
+        g.mac.procs.put(h.flags & 256 != 0);
         let l = &self.info.lang;
-        (*g.core.get_mut(), *g.prel.get_mut()) = ((l[0], l[1]), l[2]);
+        *g.core.get_mut() = (l[0], l[1]);
+        g.prel.put(l[2]);
         g.lang.get_mut().copy_from_slice(&l[3..]);
         let (mut exports, mut ctors) = (g.exports.lock().unwrap(), g.ctors.lock().unwrap());
         // By position: expansions are behind all text.
@@ -2086,7 +2087,7 @@ impl Image {
 impl G {
     /// Are there fns declared in `extern` blocks?
     fn externs(&self) -> bool {
-        *self.has_externs
+        self.has_externs.peek()
             || self.own_fns().any(|f| {
                 let x = &self.fns[f];
                 !x.has_body() && x.home.is_own() && self.meant(f).is_none()
@@ -2154,6 +2155,6 @@ pub fn in_text_of<R>(g: &G, m: u32, f: impl FnOnce() -> R) -> R {
         }
     }
     let r = g.crate_of(m);
-    let _back = Back(AWAY.replace(if r == *g.root { 0 } else { r }));
+    let _back = Back(AWAY.replace(if r == g.root.peek() { 0 } else { r }));
     f()
 }

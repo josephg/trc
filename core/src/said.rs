@@ -65,6 +65,8 @@ pub enum Of {
     /// `Name<'a> = T` in the list of a trait: its own, and the type.
     Bind(u32),
     Hidden,
+    /// `_`
+    Hole,
 }
 /// The tree of one type among the nodes of an item.
 #[derive(Clone)]
@@ -405,31 +407,6 @@ impl Fx<'_> {
     pub(super) fn said_left_out(&mut self, lt: u32) {
         for _ in 0..self.g.lifes_of(lt).len() {
             self.trees.life(Life::LeftOut);
-        }
-    }
-}
-/// Where the borrow checker has the lifetimes of signatures and impls from, as long as there are two ways.
-#[derive(Clone, Copy, PartialEq)]
-#[repr(u8)]
-pub enum Reading {
-    /// From the trees.
-    Trees,
-    /// `-C borrowck=text`, for tests: from the text, read again.
-    Text,
-    /// `-C borrowck=both`, for tests: so, and it is told where the trees differ.
-    Both,
-}
-static READING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(Reading::Trees as u8);
-impl Reading {
-    pub fn set(self) {
-        READING.store(self as u8, std::sync::atomic::Ordering::Relaxed);
-    }
-    #[inline]
-    pub fn now() -> Self {
-        match READING.load(std::sync::atomic::Ordering::Relaxed) {
-            0 => Reading::Trees,
-            1 => Reading::Text,
-            _ => Reading::Both,
         }
     }
 }

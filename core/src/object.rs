@@ -1828,7 +1828,7 @@ impl Fx<'_> {
         let t = x[0];
         let g = self.g;
         self.reset();
-        if *g.dr {
+        if g.dr.peek() {
             self.drops_on();
         }
         self.fast = crate::load::X0;
@@ -2248,7 +2248,7 @@ impl Fx<'_> {
     fn meta_body(&mut self, f: FnId, t: Ty) {
         let g = self.g;
         self.reset();
-        if *self.g.dr {
+        if self.g.dr.peek() {
             self.drops_on();
         }
         self.fast = crate::load::X0;

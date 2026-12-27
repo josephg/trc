@@ -116,7 +116,7 @@ impl G {
         let s = s?;
         let (v, iargs) = self.slot(&s, self.iitem(it.def(), tr));
         // An impl whose types are yet to be read: it stays as it is until then.
-        if v.is_none() && *self.ready == 1 {
+        if v.is_none() && self.ready.peek() == 1 {
             return Some(p);
         }
         if v.is_none() {
@@ -134,7 +134,7 @@ impl G {
         };
         drop(level);
         // Nor is it noted if a part of it stays as it is.
-        if *self.ready != 1 || !self.hasj(r) {
+        if self.ready.peek() != 1 || !self.hasj(r) {
             self.keep_projected(p, r);
         }
         Some(self.known(r))
@@ -368,7 +368,7 @@ impl G {
             return self.intern(Tk::Proj(it, args));
         }
         // Nor can anything be said of an associated type whose impl is yet to be read, see `try_proj`.
-        if *self.ready == 1 && self.hasj(args) {
+        if self.ready.peek() == 1 && self.hasj(args) {
             return self.intern(Tk::Proj(it, args));
         }
         let (tr, of) = (self.trait_of(it), self.own_split(it, args).0);

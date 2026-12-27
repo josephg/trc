@@ -32,13 +32,13 @@ const PLAIN: &[&str] = &[
 
 pub fn read(g: &G, items: &mut Items) -> Vec<(u32, String)> {
     let s = &mut items.0;
-    let modules: HashMap<u32, u32> = (*g.root..g.modules.len() as u32)
+    let modules: HashMap<u32, u32> = (g.root.peek()..g.modules.len() as u32)
         .map(|m| (g.modules[m as usize].tok, m))
         .collect();
     let mut found = vec![];
     for (q, module) in std::mem::take(&mut s.paths) {
         let of = if module == 0 {
-            Some(*g.root)
+            Some(g.root.peek())
         } else {
             s.items.get(module as usize).and_then(|x| modules.get(&x.tok).copied())
         };
@@ -54,7 +54,7 @@ pub fn read(g: &G, items: &mut Items) -> Vec<(u32, String)> {
         }
     }
     for im in (0..g.imports.len()).map(|i| &g.imports[i]) {
-        if !g.mine(im.tok) || im.tok >= X0 || im.module < *g.root || im.flags & crate::glob::GLOB != 0 {
+        if !g.mine(im.tok) || im.tok >= X0 || im.module < g.root.peek() || im.flags & crate::glob::GLOB != 0 {
             continue;
         }
         // Of two with one name nothing is known.
@@ -151,7 +151,7 @@ fn named(g: &G, m: u32, q: u32) -> Vec<Def> {
         return (0..2).map(|ns| g.lookup(m, first.payload(), ns)).collect();
     }
     let mut cur = if first == kw(s::CRATE) {
-        mkdef(d::MOD, *g.root)
+        mkdef(d::MOD, g.root.peek())
     } else if first == kw(s::SELF) {
         mkdef(d::MOD, g.real(m))
     } else if first == kw(s::SUPER) {

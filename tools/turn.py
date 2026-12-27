@@ -10,7 +10,8 @@ busy CMD: each has a ticket in target/queue, TIME.PID, with a 0 in front for `ca
   CORES=N busy CMD: so many at most, by a quota. Else by CMD: `-j N` or JOBS=N, 8 for cargo, 16 for quick.py, and 4 for what is not known; never more than 16 (`cores_of`). CMD finds the number in CORES, and the name of the machine in MACHINE.
   Who will be through in 30 seconds, by its last three times or its own `timeout`, starts at once, whatever stands in line, and who will in 100 waits for one minute at most:
   behind most of these somebody waits. For them, and for tools/dev.py, 8 of 32 cores stay free of all others but the FIRST ones. (Not while the machine drains for a timing: then as below.)
-  LATER=1 busy CMD: behind all that is not `later` (fuzzers and rounds, which can wait), and among the others after 30 minutes.
+  LATER=1 busy CMD: behind all that is not `later` (fuzzers and rounds, which can wait), and only while none of these waits. Every fuzzer (*fuzz*.py) is one.
+  One round over real programs (TURN_YIELDS=1) has a place at any time, with 6 cores, or 4 on simbox.
   TURN_YIELDS=1 as well: no timing waits for it, it is frozen while one runs. Only for what looks into the file $TURN_PAUSED before it calls something too slow: there it finds for how many
   seconds it has stood still. A `timeout` or a fuzzer with limits of its own would count them.
   FIRST=1 busy CMD: in front of all others, for what lands on main. Of quick.py with it only two run at a time, but for that of tools/landing.py: it says LANDING=1 and is before them.
@@ -130,7 +131,7 @@ waits = False  # for a timing, by `holds_back`
 def draw():
     """In the ticket is how many cores CMD uses, if it was given to this machine, and if it waits for a timing."""
     with open(TICKET, "w") as f:
-        f.write(str(CORES) + (" given" if get("ON") else "") + (" waits" if waits else "") + (" tests" if TESTS else ""))
+        f.write(str(CORES) + (" given" if get("ON") else "") + (" waits" if waits else "") + (" tests" if TESTS else "") + (" round" if YIELDS else ""))
 
 
 def wants(ticket):
@@ -142,8 +143,8 @@ def move_up():
     global TICKET
     name = os.path.basename(TICKET)
     waited = time.time() - came(name)
-    if KIND == "busy" and get("LATER"):
-        rank = "" if waited >= OLD else None  # a round takes what is left: even then it is only one among all
+    if LATE:
+        rank = None if name.startswith("z") else "z"  # it takes what is left; the other one came when this file did not know that
     elif waited >= AGED and not name.startswith("0") or waited >= OLD and KIND == "busy" and not name.startswith("00"):
         rank = ("000" if waited >= OLD else "0") if KIND == "busy" else ""
     else:
@@ -259,7 +260,9 @@ def timings():
 
 
 def drains():
-    """May no busy job start, because a timing has waited for long enough or is one of those in a row?"""
+    """May no busy job start, because a timing has waited for long enough or is one of those in a row? Never while there is a file target/no-drain: then a timing waits until the machine is free by itself."""
+    if os.path.exists(DIR + "/no-drain"):
+        return False
     began, ended = last()
     return any(in_row(at, began) or time.time() - max(at, ended) >= DRAIN and stops for at, stops in timings())
 
@@ -293,6 +296,8 @@ def is_calm(since, given):
     Where so much is given out that it counts on jobs that don't use what they have (`given`: with CMD's), only with up to 20."""
     if get("DERUST_LOCKS") and os.path.exists(DIR + "/calm"):  # for tests
         return read(DIR + "/calm") == b"1" and time.time() - since >= 1
+    if TOTAL <= 16 and given > TOTAL * 5 / 4:  # simbox: two quick.py, or three programs of a round. With 31 of 16 cores given out it had a load of 64, and tests ran out of time
+        return False
     window = [x for x in seen if x[0] >= since + 2]  # the first two seconds of a job say little
     if len(window) < 2 or window[-1][0] - window[0][0] < 5:
         return False
@@ -319,7 +324,7 @@ def take_cores(others, since, early=False, quick=False):
         left = len(free)
     enough = not begun and not others or CORES <= left < min(others, default=slots + 1) and memory >= 12
     if quick:  # whatever else has been given out: it is gone again before it matters
-        enough = CORES <= len(free) and (not begun or memory >= 8)
+        enough = CORES <= len(free) - (TOTAL // 2 if TOTAL <= 16 else 0) and (not begun or memory >= 8)
     if since and enough:
         # Those that make way for a timing do not matter for it.
         taken = [n for n in set(range(slots)) - {n for n, _ in free} if os.stat(f"{DIR}/cores/{n}").st_mtime != 1 and int(read(f"{DIR}/cores/{n}") or 0) < since]
@@ -334,6 +339,14 @@ def take_cores(others, since, early=False, quick=False):
         os.pwrite(f, b"%d" % time.time(), 0)
         os.utime(f, (0, 1 if YIELDS else time.time() + EXPECTED if EXPECTED else 0))
     return free[:CORES] if enough else None
+
+
+def place_of_a_round():
+    """For a round over real programs (TURN_YIELDS=1): one of them has a place at any time, whoever waits, for these programs are the best measure of what is right. In the order in which they came, so different rounds take turns.
+    The lock of that place, or None."""
+    if any(b" round" in read(f"{LINE}/{t}") for t in living(LINE, ("busy",)) if t < os.path.basename(TICKET)):
+        return None
+    return lock("round.lock", fcntl.LOCK_EX)
 
 
 def tests_before():
@@ -356,7 +369,7 @@ def holds_back(now):
     It writes so into its ticket, for others to go ahead of it."""
     global waits
     began, ended = last()
-    stopping = [at for at, stops in timings() if stops]
+    stopping = [] if os.path.exists(DIR + "/no-drain") else [at for at, stops in timings() if stops]
     late = EXPECTED > FILL and not get("FIRST") and stopping and max(min(stopping), ended) + DRAIN + FILL < now + EXPECTED
     if bool(late) != waits:
         waits = bool(late)
@@ -373,7 +386,12 @@ def start_busy(held):
         if held[0] is None:
             return False
     before, since, now = ahead(), 0, time.time()
-    quick = not get("LATER") and 0 < EXPECTED <= (SOON if now - came(os.path.basename(TICKET)) >= 60 else QUICK)
+    place = place_of_a_round() if YIELDS else None
+    if place is not None:
+        held.append(place)
+    elif LATE and any(not t.startswith("z") for t in living(LINE, ("busy",))):
+        return False
+    quick = place is not None or not LATE and 0 < EXPECTED <= (SOON if now - came(os.path.basename(TICKET)) >= 60 else QUICK)
     landing = False
     if drains():
         since, quick = draining_since(), False
@@ -848,11 +866,15 @@ TOTAL = int(get("TURN_CORES", str(os.cpu_count())))  # another number is for tes
 CORES, MOST = (min(TOTAL, n) for n in cores_of(CMD)) if KIND == "busy" else (TOTAL, TOTAL)
 EXPECTED = expected(CMD) if KIND == "busy" else 0
 SHORT = 0 < EXPECTED <= FILL
+# What can wait: fuzzers do not say so themselves.
+LATE = KIND == "busy" and not get("FIRST") and (bool(get("LATER")) or get("TURN_NAME") == "fuzzall" or any("fuzz" in os.path.basename(a) and a.endswith((".py", ".sh")) for a in CMD))
 TESTS = KIND == "busy" and bool(get("FIRST")) and not get("LANDING") and any(os.path.basename(a) == "quick.py" for a in CMD)  # see `tests_before`
 YIELDS = KIND == "busy" and get("TURN_YIELDS") == "1"  # it is frozen while a timing runs, see `make_way`
+if YIELDS:
+    CORES, MOST = (2, 4) if TOTAL <= 16 else (4, 6)
 KEEP = 0 if get("FIRST") else TOTAL * 8 // 32
 FOLDER = folder()
-TICKET = LINE + "/" + ("z" if get("LATER") else "") + (("00" if get("FIRST") else "") + ("0" if is_build(CMD) or get("LANDING") else "") if KIND == "busy" else "") + f"{time.time_ns()}.{os.getpid()}"
+TICKET = LINE + "/" + ("z" if LATE or KIND == "quiet" and get("LATER") else "") + (("00" if get("FIRST") else "") + ("0" if is_build(CMD) or get("LANDING") else "") if KIND == "busy" else "") + f"{time.time_ns()}.{os.getpid()}"
 VERSION = (0, 0)
 VERSION = version()
 if (old := ENV.pop(b"TURN_TICKET", b"").decode()).endswith(f".{os.getpid()}"):  # see `renew`

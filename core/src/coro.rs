@@ -779,7 +779,7 @@ impl Fx<'_> {
         let mut l: Vec<(u32, u32)> = self
             .undo
             .iter()
-            .filter(|u| u.0 as usize != *self.g.nsym)
+            .filter(|u| u.0 as usize != self.g.nsym.peek())
             .flat_map(|u| [(u.1, u.0), (self.scope[u.0 as usize], u.0)])
             .filter(|i| i.0 > base)
             .collect();
@@ -825,7 +825,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn scope_ends(&mut self, mark: usize) {
         for i in mark..self.undo.len() {
-            if self.undo[i].0 as usize == *self.g.nsym {
+            if self.undo[i].0 as usize == self.g.nsym.peek() {
                 continue;
             }
             let v = self.scope[self.undo[i].0 as usize];

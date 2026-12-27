@@ -1127,3 +1127,7 @@ tests/reject_surface/fnonce_called_twice.rs
 tests/all_errors/borrows.rs
 tests/all_errors/whole/mutable.rs
 first_errors.txt: fn f() { let v = vec![1]; v.push(2); }
+tests/reject_gaps/lint_unused_mut.rs
+tests/reject_gaps/lint_unused_mut_captured.rs
+tests/reject_gaps/lint_option.rs
+tests/reject_gaps/lint_unused_mut_late.rs

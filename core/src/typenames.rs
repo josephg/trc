@@ -139,7 +139,7 @@ impl G {
         if self.own(tok) {
             let mut path = plain;
             let mut around = module;
-            while around != *self.root && around != 0 {
+            while around != self.root.peek() && around != 0 {
                 let of = &self.modules[around as usize];
                 if !of.block {
                     path = format!("{}::{path}", self.name(of.name));
@@ -479,7 +479,7 @@ fn ambiguous(g: &G) -> Ambiguous {
     for i in g.own_traits() {
         add(Kind::Type, g.traits[i].name, mkdef(d::TRAIT, i.bits()));
     }
-    for i in (*g.root as usize..g.modules.len()).filter(|i| !g.modules[*i].block) {
+    for i in (g.root.peek() as usize..g.modules.len()).filter(|i| !g.modules[*i].block) {
         add(Kind::Type, g.modules[i].name, mkdef(d::MOD, i as u32));
     }
     for i in g.own_fns().filter(|i| g.fns[*i].self_ty == Ty::NONE && g.fns[*i].home.is_own()) {
