@@ -590,8 +590,11 @@ crate::plain! {
 }
 /// Room for what stays, in words, that one thread fills.
 #[derive(Default)]
-struct Shelf(&'static mut [u64]);
+pub struct Shelf(&'static mut [u64]);
 impl Shelf {
+    pub fn new(room: &'static mut [u64]) -> Shelf {
+        Shelf(room)
+    }
     fn take(&mut self, words: usize) -> &'static mut [u64] {
         let (taken, rest) = std::mem::take(&mut self.0).split_at_mut(words);
         self.0 = rest;
@@ -608,7 +611,7 @@ impl Shelf {
             std::slice::from_raw_parts(to, l.len())
         }
     }
-    fn one<T: Copy>(&mut self, x: T) -> &'static T {
+    pub fn one<T: Copy>(&mut self, x: T) -> &'static T {
         &self.list(&[x])[0]
     }
 }
@@ -816,10 +819,9 @@ impl Body {
         ROOM.with_borrow_mut(|(of, shelf)| {
             if *of != whose || shelf.0.len() < n {
                 let n = n.max(PART);
-                let p = g.arena.alloc(n);
-                crate::util::soon_used(p as *mut u8, n * 8);
-                // SAFETY: these rows of the arena, all 0, are this thread's alone.
-                (*of, *shelf) = (whose, Shelf(unsafe { std::slice::from_raw_parts_mut(p, n) }));
+                let room = g.arena.room(n);
+                crate::memory::soon_written(bytes(room));
+                (*of, *shelf) = (whose, Shelf(room));
             }
             self.put_on(shelf)
         })

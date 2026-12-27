@@ -13,6 +13,7 @@
 //!   program may depend on them;
 //! - a `CodeRef` is code: a fn, an index into `G::fns`, or an instance of a generic one, an index into `G::insts`;
 //! - a batch is a piece of code that stays together, an index into `Order::batches`.
+use crate::memory::{all_used, reserve, will_fill, Stretch};
 use crate::{cg::*, glob::*, unwind::part, util::*};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -144,62 +145,11 @@ pub fn align_up(x: usize, n: usize) -> usize {
     (x + n - 1) & !(n - 1)
 }
 
-/// The memory of the finished program while several threads write it, by places from its beginning. Each writes and
-/// reads only the bytes of the batches, symbols or pages that it took for itself: whoever hands out work sees to that.
-/// That nobody goes beyond the end is looked at here.
-#[derive(Clone, Copy)]
-pub struct Img {
-    p: *mut u8,
-    n: usize,
-}
-// SAFETY: see above.
-unsafe impl Sync for Img {}
-impl Img {
-    /// `p`: so many bytes that nobody else has.
-    fn new(p: *mut u8, n: usize) -> Img {
-        Img { p, n }
-    }
-    /// New memory, which all threads will write.
-    pub fn reserve(n: usize, threads: usize) -> Img {
-        let p = reserve(n);
-        all_used(threads, &[(p, n)]);
-        Img { p, n }
-    }
-    #[inline]
-    fn at(&self, at: usize, n: usize) -> *mut u8 {
-        assert!(at <= self.n && n <= self.n - at, "written beyond the end of the program");
-        self.p.wrapping_add(at)
-    }
-    #[inline]
-    pub fn put(&self, at: usize, b: &[u8]) {
-        // SAFETY: there is room, and only this thread is there.
-        unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), self.at(at, b.len()), b.len()) };
-    }
-    pub fn clear(&self, at: usize, n: usize) {
-        // SAFETY: as in `put`.
-        unsafe { std::ptr::write_bytes(self.at(at, n), 0, n) };
-    }
-    /// What has been written there.
-    pub fn part(&self, at: usize, n: usize) -> &[u8] {
-        // SAFETY: there is so much, and nobody writes it while this thread looks at it.
-        unsafe { std::slice::from_raw_parts(self.at(at, n), n) }
-    }
-    #[inline]
-    pub fn byte(&self, at: usize) -> u8 {
-        self.part(at, 1)[0]
-    }
-    #[inline]
-    pub fn word(&self, at: usize) -> u32 {
-        u32::from_le_bytes(*self.part(at, 4).first_chunk().unwrap())
-    }
-    #[inline]
-    pub fn put_word(&self, at: usize, x: u32) {
-        self.put(at, &x.to_le_bytes());
-    }
-    /// All of it, when it is done.
-    pub fn done(self) -> (*mut u8, usize) {
-        (self.p, self.n)
-    }
+/// New memory for a finished program, which all threads will write.
+pub fn new_image(n: usize, threads: usize) -> Stretch {
+    let all = reserve(n);
+    all_used(threads, &[all]);
+    all
 }
 
 /// The place of `x` in the list, where it is put if it is new.
@@ -509,19 +459,19 @@ impl G {
 }
 
 thread_local!(
-    /// Memory in which this thread puts a program together, and how much; until `image_is_written`.
-    static IMAGE: std::cell::Cell<(*mut u8, usize)> = const { std::cell::Cell::new((std::ptr::null_mut(), 0)) }
+    /// Memory in which this thread puts a program together; until `image_is_written`.
+    static IMAGE: std::cell::Cell<Stretch> = const { std::cell::Cell::new(Stretch::NOTHING) }
 );
-fn image_memory(total: usize) -> *mut u8 {
-    let p = crate::util::lend(total);
-    IMAGE.set((p, total));
-    p
+fn image_memory(total: usize) -> Stretch {
+    let all = crate::memory::lend(total);
+    IMAGE.set(all);
+    all
 }
 /// Nobody needs the last program of this thread any more.
 pub fn image_is_written() {
-    let (p, n) = IMAGE.replace((std::ptr::null_mut(), 0));
-    if n != 0 {
-        crate::util::hand_back(p, n);
+    let all = IMAGE.replace(Stretch::NOTHING);
+    if all.len() != 0 {
+        crate::memory::hand_back(all);
     }
 }
 
@@ -1523,7 +1473,7 @@ fn show_addresses(g: &G, batches: &[Batch], bases: &[usize], batch_of: &[u32], f
 /// code of a small program is never copied. The rest of that worker's code is put aside: between its instances there
 /// may be some of the library's image. Without such batches it is a new place.
 pub struct Site {
-    pub img: Img,
+    pub img: Stretch,
     kept: usize,
     /// The worker, and its code from byte `aside_from` on.
     worker: u32,
@@ -1535,7 +1485,7 @@ impl Site {
     pub fn new<C: Gen>(cgs: &[C], batches: &[Batch], bases: &[usize], total: usize, threads: usize) -> Self {
         let first = &batches[0];
         let code = cgs[first.worker as usize].code();
-        if first.start == 0 && bases[0] == crate::macho::HEADER_ROOM && total <= code.bytes() {
+        if first.start == 0 && bases[0] == crate::macho::HEADER_ROOM && total <= code.whole().len() {
             let fits_behind = |i: &usize| {
                 let (b, before) = (&batches[*i], &batches[*i - 1]);
                 b.worker == first.worker && b.start == before.end && bases[*i] == bases[0] + b.start as usize
@@ -1544,11 +1494,11 @@ impl Site {
             let end = batches[kept - 1].end as usize;
             // Not if more has to be put aside than stays. The code of an image comes behind that of a small program.
             if kept == batches.len() || code.n - end <= end {
-                if total > end && total - end < crate::util::HUGE {
+                if total > end && total - end < crate::memory::HUGE {
                     code.soon_used(end, total);
                 }
                 return Site {
-                    img: Img::new(code.whole(), total),
+                    img: code.whole().cut(0, total),
                     kept,
                     worker: first.worker,
                     aside_from: end,
@@ -1564,9 +1514,9 @@ impl Site {
         if threads == 1 {
             will_fill(img, total);
         } else {
-            all_used(threads, &[(img, total)]);
+            all_used(threads, &[img]);
         }
-        Site { img: Img::new(img, total), kept: 0, worker: NONE, aside_from: 0, aside: vec![] }
+        Site { img, kept: 0, worker: NONE, aside_from: 0, aside: vec![] }
     }
 
     /// Copies the code of batch `i` to its place, offset `at`, if it is not there.

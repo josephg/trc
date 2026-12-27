@@ -667,7 +667,7 @@ fn rules_at(g: &G, chunks: &[Chunk]) -> Vec<u32> {
         .lock()
         .unwrap()
         .iter()
-        .filter_map(|p| u32::try_from(p.checked_sub(g.toks.address() as usize)? / 4).ok())
+        .filter_map(|p| u32::try_from(p.checked_sub(g.toks.address())? / 4).ok())
         .filter(|q| inside(*q) && is(*q))
         .collect();
     l.sort_unstable();

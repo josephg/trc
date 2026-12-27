@@ -11,8 +11,9 @@ use crate::{
     glob::*,
     lex::{self, k, s, LexErr},
     mac,
+    memory::{huge_pages, will_fill, MUCH},
     par::par,
-    util::{huge_pages, will_fill, Phase, MUCH},
+    util::Phase,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -265,7 +266,7 @@ impl Room {
         }
         self.e = s + n;
         if n == BIG {
-            will_fill(g.src[s..].as_ptr().cast_mut(), n);
+            will_fill(g.src.memory().cut(s, n), n);
         }
     }
     fn toks(&mut self, g: &G, n: usize) {
@@ -280,7 +281,7 @@ impl Room {
         }
         self.te = t + n;
         if n == BIG {
-            will_fill(g.toks.behind(t).address(), n * 4);
+            will_fill(g.toks.behind(t).memory(), n * 4);
         }
     }
 }
@@ -826,7 +827,7 @@ impl File {
 impl Files {
     /// The root file has `len` bytes, and its place starts at `at`.
     pub fn new(at: crate::image::Free, len: usize) -> Files {
-        let end = |at: usize| (at + len + PAD).next_multiple_of(crate::util::PAGE);
+        let end = |at: usize| (at + len + PAD).next_multiple_of(crate::memory::PAGE);
         Files {
             text: end(at.text).into(),
             toks: end(at.toks).into(),
@@ -968,7 +969,7 @@ pub fn load(
     threads: &mut usize,
     more: bool,
 ) -> Result<Vec<Chunk>, CompileError> {
-    if at.toks.max((at.text + TOKS).saturating_sub(MADE)) + len > TOKS - PAD - 2 * crate::util::PAGE {
+    if at.toks.max((at.text + TOKS).saturating_sub(MADE)) + len > TOKS - PAD - 2 * crate::memory::PAGE {
         fail(0, "file too large");
     }
     let end = at.text + len;

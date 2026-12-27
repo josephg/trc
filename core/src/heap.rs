@@ -45,7 +45,7 @@ impl Heap {
         }
         let mut p = self.at.get();
         if p + n > self.end.get() {
-            p = crate::util::reserve_kept(CHUNK) as usize;
+            p = crate::memory::reserve_kept(CHUNK).start() as usize;
             self.end.set(p + CHUNK);
         }
         self.at.set(p + n);

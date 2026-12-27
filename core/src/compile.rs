@@ -18,12 +18,12 @@ use crate::{
     link::{self, FnPlace},
     lint,
     load::{self, X0},
-    mac, mention, opt, opts, par, pm, pre, prelude_of, project, realstd,
+    mac, memory, mention, opt, opts, par, pm, pre, prelude_of, project, realstd,
     report::{report, tell, told, Errors},
     routines, shared,
     stdnames::{flat_preludes, lang_items, names_that_drop},
-    subt,
-    util::{self, *},
+    subt, system,
+    util::*,
 };
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
 use std::sync::Mutex;
@@ -122,8 +122,8 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
         None => job.base.as_ref().map_or(image::Free::default(), |b| b.free()),
     };
     let (src, len, at) = read(&job, at)?;
-    if len < util::MUCH {
-        util::huge_pages(false);
+    if len < memory::MUCH {
+        memory::huge_pages(false);
     }
     let plan = Plan::new(&job, len);
     let mut threads = if plan.in_order { 1 } else { plan.threads };
@@ -280,14 +280,13 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     if plan.free && order.batches.len() >= if g.lines { 256 } else { 4096 } {
         threads = threads.max(8);
     }
-    let (p, n) = told(g, guard(|| C::link(g, &cgs, batches, &places, order, threads)))?;
+    let program = told(g, guard(|| C::link(g, &cgs, batches, &places, order, threads)))?;
     clock.mark("link");
     if o.map {
         print_places(g, batches, &places);
     }
-    // SAFETY: the file as `C::link` has written it, in memory that is never given back.
-    let program = unsafe { std::slice::from_raw_parts(p, n) };
-    outputs(g, o, lib, program)?;
+    let n = program.len();
+    outputs(g, o, lib, program.part(0, n))?;
     clock.mark("write");
     if o.time {
         statistics(g, &clock, &size, &cgs, places.len(), n, threads);
@@ -414,10 +413,10 @@ fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize,
     }
     let cgs = g.codes.all::<C>();
     reached_errors(g, cgs, &order, &places)?;
-    let (p, n) = told(g, guard(|| C::link(g, cgs, &[], &places, order, threads)))?;
+    let program = told(g, guard(|| C::link(g, cgs, &[], &places, order, threads)))?;
     clock.mark("link");
-    // SAFETY: the file as `C::link` has written it, in memory that is given back after this.
-    let r = outputs(g, o, &mut [], unsafe { std::slice::from_raw_parts(p, n) });
+    let n = program.len();
+    let r = outputs(g, o, &mut [], program.part(0, n));
     link::image_is_written();
     r?;
     clock.mark("write");
@@ -545,10 +544,10 @@ fn read(job: &Job, at: image::Free) -> Result<(&'static [u8], usize, image::Free
         return Ok((old.src.whole(), len, at));
     }
     let r = match &job.given {
-        Some(l) => Ok(util::copied(l[input], at.text, room)),
+        Some(l) => Ok(memory::copied(l[input], at.text, room)),
         None => match realstd::patched(input) {
-            None => util::map_file(input, at.text, room),
-            Some(t) => t.map(|t| util::copied(t, at.text, room)),
+            None => memory::map_file(input, at.text, room),
+            Some(t) => t.map(|t| memory::copied(t, at.text, room)),
         },
     };
     r.map(|(src, len)| (src, len, at)).map_err(|e| {
@@ -573,9 +572,8 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
     } else {
         // `own` and `room` together.
         let n = 2 * lex::XMAX + (load::MADE + mac::TEXT >> 6);
-        let p = reserve_more(at.toks * 4, own, len / 2, room);
-        // SAFETY: new memory for so many words, all 0, which nobody else has.
-        Words::over(unsafe { std::slice::from_raw_parts(p as *const AtomicU32, n) })
+        let p = memory::reserve_more(at.toks * 4, own, len / 2, room);
+        Words::over(&memory::all(p)[..n])
     };
     let nsym = job.base.as_ref().map_or(0, |b| b.nsym());
     // a token has at least a byte; macros make more than there is in the source
@@ -848,7 +846,7 @@ fn symbols(g: &G, job: &Job) {
     // They lie behind the tokens and their `side` words.
     g.syms.get_mut().blocks = g.toks.behind(2 * lex::XMAX).atoms();
     if g.lines && job.prev.is_none() {
-        g.syms.get_mut().places = (g.toks.address() as usize, util::rows(X0 as usize));
+        g.syms.get_mut().places = (g.toks.address(), memory::rows(X0 as usize));
     }
     if let Some(old) = job.prev {
         // All write where the tokens of their own text and expansions are.
@@ -1117,7 +1115,7 @@ fn declare(g: &'static G, job: &Job, chunks: Vec<collect::Chunk>) {
     if g.syms.macs.load(Relaxed) || project::on() {
         *g.side.get_mut() = g.toks.behind(lex::XMAX);
         if g.lines && g.sources.is_empty() {
-            *g.sources.get_mut() = Words::over(util::rows(lex::XMAX - X0 as usize));
+            *g.sources.get_mut() = Words::over(memory::rows(lex::XMAX - X0 as usize));
         }
         if !g.mac.core.peek() {
             let p = X0 as usize - mac::PTOKS;
@@ -1389,7 +1387,7 @@ fn remove(path: &str, n: usize) {
     };
     let _ = std::fs::remove_file(path);
     if let Some(f) = old {
-        util::aside(move || drop(f));
+        memory::aside(move || drop(f));
     }
 }
 
@@ -1462,7 +1460,7 @@ fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> Result<(), Stop
                 .create_new(true)
                 .mode(0o755)
                 .open(&o.bin)
-                .and_then(|mut f| util::write_all(&mut f, bin))
+                .and_then(|mut f| system::write_all(&mut f, bin))
         };
         one(&o.bin, "link", r)?;
     }

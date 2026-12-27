@@ -510,7 +510,7 @@ pub fn image(target: &'static Target, src: Option<&str>, bare: bool) -> Result<S
             eprintln!("derust: {why}; the images of the library go to `{}`", d.display());
         }
         // Only what is ours.
-        let mine = || std::fs::symlink_metadata(&d).is_ok_and(|m| m.is_dir() && m.uid() == unsafe { geteuid() });
+        let mine = || std::fs::symlink_metadata(&d).is_ok_and(|m| m.is_dir() && m.uid() == crate::system::user());
         let last = d.join("libstd");
         let done = || last.exists().then(|| last.to_string_lossy().into_owned());
         if mine() {
@@ -889,7 +889,7 @@ fn old(dir: &Path) {
         let Ok(l) = std::fs::symlink_metadata(d.join("lock")) else {
             continue;
         };
-        if m.is_dir() && m.uid() == unsafe { geteuid() } && l.is_file() {
+        if m.is_dir() && m.uid() == crate::system::user() && l.is_file() {
             others.push((age(&l), d));
         }
     }
@@ -930,9 +930,6 @@ fn old(dir: &Path) {
         let _ = std::fs::remove_file(d.join("lock"));
         let _ = std::fs::remove_dir(d);
     }
-}
-extern "C" {
-    fn geteuid() -> u32;
 }
 /// What `lock` begins with.
 const MARK: &[u8] = b"images of the library of Rust, made by derust\n";

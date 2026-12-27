@@ -108,6 +108,7 @@ mod lookup;
 mod mac;
 mod macho;
 mod marks;
+mod memory;
 mod mention;
 mod metavars;
 mod mistakes;
@@ -149,6 +150,7 @@ mod stability;
 mod stdpack;
 mod stores;
 mod symbols;
+mod system;
 mod target;
 mod transmute;
 #[rustfmt::skip] // generated
@@ -193,7 +195,7 @@ static HEAP: heap::Global = heap::Global;
 
 fn main() {
     #[cfg(target_os = "linux")]
-    util::no_page();
+    system::no_page();
     internal::listen();
     // See project.rs. Not for the compilers that make the images of the library.
     let tree = std::env::var("DERUST_TREE").ok();
@@ -211,7 +213,7 @@ fn main() {
     crash::explain(args);
     #[cfg(target_os = "linux")]
     if args.len() > 16 {
-        util::many_files();
+        system::many_files();
     }
     let o = opts::parse(args);
     // Never unwind, drop or free anything on the way out.
@@ -228,7 +230,7 @@ fn main() {
                 };
             }
             opts::end_of_report();
-            util::end(internal::tell(c))
+            memory::end(internal::tell(c))
         })
         .unwrap()
         .join()

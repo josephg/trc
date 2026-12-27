@@ -1,5 +1,6 @@
 //! `Words`: the tokens of all files and expansions, and what lies beside each of them. Threads fill parts of it at the
 //! same time, each its own, and read what others have filled before.
+use crate::memory::Stretch;
 use std::sync::atomic::{AtomicU32, Ordering::*};
 
 #[derive(Clone, Copy, Default)]
@@ -46,9 +47,12 @@ impl Words {
         // SAFETY: nobody else has been told of it. An atomic number may be written through a `&`.
         unsafe { std::slice::from_raw_parts_mut(l.as_ptr() as *mut u32, n) }
     }
-    /// For what goes by addresses: images, and the hints for the memory.
-    pub fn address(self) -> *mut u8 {
-        self.0.as_ptr() as *mut u8
+    pub fn address(self) -> usize {
+        self.0.as_ptr() as usize
+    }
+    /// For what goes by bytes: images, and the hints for the memory.
+    pub fn memory(self) -> Stretch {
+        Stretch::over(crate::plain::bytes(self.0))
     }
 }
 /// All source text: that of files, and behind it what macros make. Whoever has taken a place in it writes that once,
@@ -70,6 +74,9 @@ impl Text {
     pub fn whole(self) -> &'static [u8] {
         self.0
     }
+    pub fn memory(self) -> Stretch {
+        Stretch::over(self.0)
+    }
     /// Room for `n` bytes that this thread has just taken for itself.
     #[allow(clippy::mut_from_ref)]
     pub fn room(self, at: usize, n: usize) -> &'static mut [u8] {
@@ -83,7 +90,7 @@ impl Text {
 }
 #[test]
 fn what_is_written_is_there() {
-    let w = Words::over(crate::util::rows(64));
+    let w = Words::over(crate::memory::rows(64));
     w.room(8, 4).copy_from_slice(&[1, 2, 3, 4]);
     w.set(9, 7);
     assert_eq!((w.part(8, 4), w.get(12), w.behind(9).get(0)), (&[1, 7, 3, 4][..], 0, 7));

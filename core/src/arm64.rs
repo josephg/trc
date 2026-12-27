@@ -3,6 +3,7 @@ use crate::{
     cg::*,
     glob::*,
     ir::*,
+    memory::Stretch,
     opt::{magic, smagic},
     places::*,
 };
@@ -532,7 +533,7 @@ impl Emit for Cg<Arm64> {
         fnpos: &crate::util::VArr<crate::link::FnPlace, FnId>,
         o: crate::link::Order,
         threads: usize,
-    ) -> (*mut u8, usize) {
+    ) -> Stretch {
         crate::macho::link(g, cgs, fnpos, o, threads)
     }
     const EXTRA: u64 = 0;

@@ -663,12 +663,7 @@ impl G {
     }
     /// Puts it in the arena.
     fn stays(&self, k: crate::ir::Kept) -> &'static crate::ir::Kept {
-        let p = self.arena.alloc(std::mem::size_of_val(&k).div_ceil(8)) as *mut crate::ir::Kept;
-        // SAFETY: there is room for it, nobody else has it, and the arena stays.
-        unsafe {
-            p.write(k);
-            &*p
-        }
+        crate::ir::Shelf::new(self.arena.room(std::mem::size_of_val(&k).div_ceil(8))).one(k)
     }
     /// What `Inl::flat` finds for fn or closure `f`: `None`: the image does not know that for this program.
     pub fn old_flat(&self, f: CallableBits, wide: bool) -> Option<Option<&'static crate::ir::Kept>> {

@@ -8,6 +8,7 @@
 //!
 //! wasm has numbers of any length, and the code has room for the longest. `shrink` writes each as short as it can be,
 //! once to learn how long all is and once more, by several threads, into the module.
+use crate::memory::Stretch;
 use crate::{cg::*, glob::*, link::*, util::*, wasm::*};
 use std::{
     collections::HashMap,
@@ -595,7 +596,7 @@ pub fn link(
     fnpos: &VArr<FnPlace, FnId>,
     mut o: Order,
     threads: usize,
-) -> (*mut u8, usize) {
+) -> Stretch {
     if let Some(f) = native_libs(g, &|_| None).archives.first() {
         fail(0, format!("unsupported: linking the static library `{f}` for wasm"));
     }
@@ -722,7 +723,7 @@ pub fn link(
         leb(&mut first_code, body.len());
         first_code.extend(body);
     }
-    let write = |i: usize, to: Option<(&Img, usize)>| {
+    let write = |i: usize, to: Option<(Stretch, usize)>| {
         let b = &all[i];
         let types = &call_types[b.worker as usize];
         shrink(&cgs[b.worker as usize], b, to, |target| match Target::of(target) {
@@ -771,7 +772,7 @@ pub fn link(
     };
     let behind_data = data + data_len;
     let total = behind_data + names.len();
-    let img = Img::reserve(total, threads);
+    let img = crate::link::new_image(total, threads);
 
     // ---- and there it is written
     let put = |off: usize, b: &[u8]| img.put(off, b);
@@ -792,9 +793,9 @@ pub fn link(
     }
     each_batch(threads, &bases, |i| {
         // `sizes` has how long each batch is, so no two threads write to the same place.
-        write(i, Some((&img, bases[i])));
+        write(i, Some((img, bases[i])));
     });
-    img.done()
+    img
 }
 
 /// The room that code has for the number of a fn or type, and for an address.
@@ -1183,7 +1184,7 @@ fn merge(g: &G, cgs: &[Wasm], fnpos: &VArr<FnPlace, FnId>, ours: usize, o: &mut 
 
 /// Writes the fns of `b` to `to`, if there is one, with the numbers that `value` tells in as few bytes as they need,
 /// and says how many bytes that is.
-fn shrink(c: &Wasm, b: &Batch, to: Option<(&Img, usize)>, value: impl Fn(u32) -> (u32, u32)) -> usize {
+fn shrink(c: &Wasm, b: &Batch, to: Option<(Stretch, usize)>, value: impl Fn(u32) -> (u32, u32)) -> usize {
     let old = |at: u32| c.code().byte(at as usize);
     let unsigned = |v: u32| (32 - (v | 1).leading_zeros()).div_ceil(7);
     // What an address needs, as a signed number.
@@ -1234,7 +1235,7 @@ fn shrink(c: &Wasm, b: &Batch, to: Option<(&Img, usize)>, value: impl Fn(u32) ->
 }
 
 /// `v` in `n` bytes.
-fn number(to: &Img, at: &mut usize, v: u32, n: u32) {
+fn number(to: Stretch, at: &mut usize, v: u32, n: u32) {
     for j in 0..n {
         to.put(*at, &[(v as i32 >> (7 * j)) as u8 & 127 | ((j + 1 != n) as u8) << 7]);
         *at += 1;

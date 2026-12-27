@@ -7,6 +7,7 @@ use crate::{
     features::isa,
     glob::*,
     ir::*,
+    memory::Stretch,
     opt::{magic, smagic},
     places::*,
 };
@@ -1075,7 +1076,7 @@ impl Emit for Cg<X64> {
         fnpos: &crate::util::VArr<crate::link::FnPlace, FnId>,
         o: crate::link::Order,
         threads: usize,
-    ) -> (*mut u8, usize) {
+    ) -> Stretch {
         crate::elf::link(g, cgs, fnpos, o, threads)
     }
     const TEMPS: u64 = 0b111 << 8;

@@ -719,7 +719,7 @@ impl Objects {
     /// address of a symbol, `got`: of the pointer to it.
     pub fn put(
         &self,
-        img: &crate::link::Img,
+        img: crate::memory::Stretch,
         own: &dyn Fn(LinkedBits) -> i64,
         stub: &dyn Fn(usize) -> i64,
         got: &dyn Fn(usize) -> i64,

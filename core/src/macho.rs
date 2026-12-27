@@ -11,6 +11,7 @@
 //!   `.dSYM` beside it.
 //! - `__LINKEDIT`, for the loader: which pointers it has to fill in, the names of imports; the table of symbols; the
 //!   signature.
+use crate::memory::Stretch;
 use crate::{cg::*, glob::*, link::*, objs::*, par::par, undefined, unwind::*, util::*};
 use std::sync::atomic::{AtomicUsize, Ordering::*};
 
@@ -432,7 +433,7 @@ const CODE_DIRECTORY: usize = 88;
 /// Signs the image, whose signature is to be at `at`: hashes all pages in front of that. The system only runs signed
 /// programs; this signature says nothing about who made it. `text_size`: of the segment with the code; `uuid`: where
 /// that is, which has to be in the first page.
-fn sign(img: &Img, at: usize, text_size: usize, uuid: usize, threads: usize) {
+fn sign(img: Stretch, at: usize, text_size: usize, uuid: usize, threads: usize) {
     let pages = at.div_ceil(PAGE);
     let hashes = at + SIGNATURE_HEAD;
     let size = SIGNATURE_HEAD + pages * 32;
@@ -491,7 +492,7 @@ fn sign(img: &Img, at: usize, text_size: usize, uuid: usize, threads: usize) {
 /// Lays out, relocates, hashes and returns the finished image as (pointer, length). First it is found out what the
 /// program needs from elsewhere, for the number of imports decides where everything is. Then the tables are made that
 /// say where things are, and at last all is written into the image, the code by several threads.
-pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order, threads: usize) -> (*mut u8, usize) {
+pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order, threads: usize) -> Stretch {
     let code_objects = std::mem::take(&mut o.code_objects);
     let (tries, core_panics, unwinds) = (o.tries, o.core_panics, o.unwinds);
 
@@ -946,7 +947,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
     for (at, n) in &numbers {
         put(*at, &n.to_le_bytes());
     }
-    c_objects.put(&img, &ours, &|i| stub_of(i) as i64, &|i| pointer_to(i) as i64);
+    c_objects.put(img, &ours, &|i| stub_of(i) as i64, &|i| pointer_to(i) as i64);
     for (at, value) in &slots {
         put(*at, &value.to_le_bytes());
     }
@@ -992,10 +993,10 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
     });
 
     if let Some(l) = &lines {
-        l.write(&img, file_end, threads);
+        l.write(img, file_end, threads);
     }
     if let Some(s) = &symbols {
-        s.write(&img, symbols_at, symbol_names_at, threads, |x, name| {
+        s.write(img, symbols_at, symbol_names_at, threads, |x, name| {
             // A local symbol in the first section: the name, what it is, the section, two bytes 0, the address.
             let mut e = [0u8; SYMBOL];
             e[..4].copy_from_slice(&name.to_le_bytes());
@@ -1005,6 +1006,6 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
         });
     }
     // Last, as it hashes all of this.
-    sign(&img, signature_at, data, uuid_at, threads);
-    img.done()
+    sign(img, signature_at, data, uuid_at, threads);
+    img
 }

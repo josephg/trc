@@ -4,7 +4,8 @@
 use crate::{
     glob::*,
     lex::{k, kw, s},
-    link::{Batch, FnPlace, Img},
+    link::{Batch, FnPlace},
+    memory::Stretch,
     par::par,
     util::*,
     HashMap,
@@ -126,7 +127,7 @@ impl Symbols {
     /// is at that place of the text.
     pub fn write<const N: usize>(
         &self,
-        img: &Img,
+        img: Stretch,
         table: usize,
         text: usize,
         threads: usize,

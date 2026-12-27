@@ -579,15 +579,15 @@ impl<'a, C: Gen> Eh<'a, C> {
     /// code is.
     pub fn write(
         &self,
-        img: &crate::link::Img,
+        img: crate::memory::Stretch,
         out: usize,
         at: usize,
         pers: usize,
         code: &(dyn Fn(CodeRef) -> usize + Sync),
         threads: usize,
     ) {
-        struct To<'a>(&'a crate::link::Img, usize);
-        impl To<'_> {
+        struct To(crate::memory::Stretch, usize);
+        impl To {
             fn put(&self, b: &[u8], p: &mut usize) {
                 self.0.put(self.1 + *p, b);
                 *p += b.len();

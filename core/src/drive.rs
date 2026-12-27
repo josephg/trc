@@ -6,7 +6,7 @@ use crate::{
     arm64, cg, compile,
     glob::{self, *},
     image::{self, Crate, Image},
-    inside, lex, load, opts, pm, realstd, subt, target, util, wasm, x64, INSIDE,
+    inside, lex, load, memory, opts, pm, realstd, subt, system, target, wasm, x64, INSIDE,
 };
 use std::collections::{hash_map::Entry, HashMap};
 use std::sync::Arc;
@@ -266,12 +266,9 @@ fn once1(j: Job) -> Result<(), Stop> {
 /// something there.
 pub fn places(dir: &str, name: &str) -> impl Iterator<Item = std::path::PathBuf> {
     use std::os::unix::fs::MetadataExt;
-    extern "C" {
-        fn geteuid() -> u32;
-    }
     [std::path::Path::new(dir).join(name), std::env::temp_dir().join(name)]
         .into_iter()
-        .filter(|p| std::fs::symlink_metadata(p).map_or(true, |m| m.is_file() && m.uid() == unsafe { geteuid() }))
+        .filter(|p| std::fs::symlink_metadata(p).map_or(true, |m| m.is_file() && m.uid() == system::user()))
 }
 
 /// The right to make the image `p`. cargo starts the tests of a crate all at once, and each would make the same images:
@@ -569,7 +566,7 @@ pub fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, 
                 .collect::<Result<Vec<_>, _>>()?;
             // One of the library may do what others may not, also here.
             let old = INSIDE.swap(c.metadata == "std", std::sync::atomic::Ordering::Relaxed);
-            let maps = util::maps();
+            let maps = memory::maps();
             let r = run(Job {
                 o: &o,
                 base: Some(cur.clone()),
@@ -587,7 +584,7 @@ pub fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, 
             });
             INSIDE.store(old, std::sync::atomic::Ordering::Relaxed);
             // A large program does this for a hundred crates.
-            util::give_back(maps);
+            memory::give_back(maps);
             if r == Err(Stop::Failed) {
                 return Err(String::new());
             }

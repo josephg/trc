@@ -2,13 +2,13 @@
 //!
 //! The memory of a table comes from the system and is all 0. A wrong number that is behind the last row but within the
 //! room of the table gives such a row: a wrong answer perhaps, but a value of its type and no memory of somebody else.
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, AtomicUsize};
 
 /// # Safety
 /// All bytes 0 must be a value of the type. For a struct use `zeroed!`, which has this proved field by field.
 pub unsafe trait Zeroed {}
 macro_rules! numbers { ($($t:ty)*) => { $(unsafe impl Zeroed for $t {})* } }
-numbers! { u8 u16 u32 u64 usize i32 i64 AtomicU8 AtomicU32 AtomicU64 }
+numbers! { u8 u16 u32 u64 usize i32 i64 AtomicU8 AtomicU32 AtomicU64 AtomicUsize }
 // `false`.
 unsafe impl Zeroed for bool {}
 // Null: whoever reads one asks.

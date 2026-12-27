@@ -11,6 +11,7 @@
 //!   data of C libraries; what each thread gets a copy of; all other data. Behind that, only in memory, large zeros.
 //! - Can be read: tables for the loader and for the unwinder.
 //! - Not loaded, and only with a table of symbols: that, the names of the sections, what `-g` adds, section headers.
+use crate::memory::Stretch;
 use crate::{cg::*, glob::*, link::*, objs::*, undefined, unwind::*, util::*};
 use std::sync::atomic::Ordering::*;
 
@@ -630,7 +631,7 @@ fn attempt(at: usize) -> Asm {
 /// Code of an image that was made when a fn was only declared goes through a pointer to it, which there is none of if
 /// the fn is in the program after all: `call [rip + n]` becomes `call` with a prefix that does nothing, and
 /// `mov r, [rip + n]` becomes `lea`. `field`: where n is.
-fn no_pointer(img: &Img, field: usize) {
+fn no_pointer(img: Stretch, field: usize) {
     match (img.byte(field - 2), img.byte(field - 1)) {
         (0xff, 0x15) => img.put(field - 2, &[0x67, 0xe8]),
         (0x8b, x) if x & 0xc7 == 5 => img.put(field - 2, &[0x8d]),
@@ -639,7 +640,7 @@ fn no_pointer(img: &Img, field: usize) {
 }
 
 /// For an address that is a number `lea r, [rip + n]` becomes `mov r, n`. `field`: where n is.
-fn load_number(img: &Img, field: usize) {
+fn load_number(img: Stretch, field: usize) {
     let register = img.byte(field - 1) >> 3 & 7;
     img.put(field - 3, &[0x48 | img.byte(field - 3) >> 2 & 1, 0xc7, 0xc0 | register]);
 }
@@ -741,7 +742,7 @@ impl Routines {
 /// Makes the program and gives its bytes. First it is found out what the program needs from elsewhere, for the number
 /// of imports decides where everything is. Then the tables are made that say where things are, and at last all is
 /// written into the image, the code by several threads.
-pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order, threads: usize) -> (*mut u8, usize) {
+pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order, threads: usize) -> Stretch {
     // Position-independent, like what rustc makes. The code always is; only pointers in data need the loader.
     let code_objects = std::mem::take(&mut o.code_objects);
     let is_freebsd = g.target.os == "freebsd";
@@ -1208,7 +1209,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
     // C libraries and data.
     (c_objects.calls[3].1, c_objects.tls) = (thread.size, thread.align);
     let stub_of = |i: usize| (routines.stubs + i * STUB) as i64;
-    c_objects.put(&img, &ours, &stub_of, &|i| pointer_to(i) as i64);
+    c_objects.put(img, &ours, &stub_of, &|i| pointer_to(i) as i64);
     for &i in &p.objects {
         // Large zeros are behind the end of the file.
         if p.object_at[i] != 0 && p.object_at[i] < p.file_end as u64 {
@@ -1249,7 +1250,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
     put(tables_offset + versions_at, &symbol_versions);
     if let Some((t, at)) = &frame_tables {
         let personality = if unwinds { unwinding(part::PERSONALITY) } else { 0 };
-        t.write(&img, tables_offset + at, tables_address + at, personality, &code, threads);
+        t.write(img, tables_offset + at, tables_address + at, personality, &code, threads);
     }
     crate::subt(" unwind");
 
@@ -1257,7 +1258,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
         // The table begins with an empty entry.
         let names_at = fn_symbols_at + SYMBOL + s.n * SYMBOL;
         put(fn_symbols_at, &[0; SYMBOL]);
-        s.write(&img, fn_symbols_at + SYMBOL, names_at, threads, |x, name| {
+        s.write(img, fn_symbols_at + SYMBOL, names_at, threads, |x, name| {
             // A local fn in section 1, `.text`: the name, 2 for a fn, the section, address, size.
             let mut e = [0u8; SYMBOL];
             e[..4].copy_from_slice(&name.to_le_bytes());
@@ -1385,7 +1386,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
                 ..not_loaded(".debug_str", sh::PROGBITS, names_at, s.text, 1)
             });
             let mut from = section_names_at + section_names.len();
-            l.write(&img, from, threads);
+            l.write(img, from, threads);
             for (n, size) in crate::lines::SECTIONS.iter().zip(l.sizes()) {
                 sections.push(not_loaded(&format!(".{n}"), sh::PROGBITS, from, size, 1));
                 from += size;
@@ -1420,7 +1421,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
                             // It was only declared when this code of an image was made, and is in the program after
                             // all.
                             Some(f) if f < g.base.fns || g.win.no != 0 => {
-                                no_pointer(&img, field);
+                                no_pointer(img, field);
                                 code(x)
                             }
                             _ => code(x),
@@ -1432,7 +1433,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
                     Some(n) => {
                         // One in the copies of a thread is already asked for as a number.
                         if n & THREAD == 0 {
-                            load_number(&img, field);
+                            load_number(img, field);
                         }
                         img.put_word(field, n as u32);
                         continue;
@@ -1447,5 +1448,5 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
             img.put_word(field, distance as u32);
         }
     });
-    img.done()
+    img
 }

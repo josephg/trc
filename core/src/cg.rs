@@ -6,76 +6,70 @@
 //! is empty and there is nothing to merge.
 //!  This file walks the IR and places values; `Emit` is what a machine adds to it: its registers and how each step is
 //! encoded.
+use crate::memory::Stretch;
 use crate::{glob::*, ir::*, lines::Lines, link::Batch, nudge::*, places::*, unwind::*, util::VArr};
 
 /// Growable raw code buffer in reserved memory. Positions are in bytes.
 pub struct Code {
-    p: *mut u8,
+    /// All of it, with the room for a header in front, and that behind this.
+    all: Stretch,
+    code: Stretch,
     pub n: usize,
-    cap: usize,
     // bytes before this may be nonzero
     hi: usize,
-    /// Bytes that are lent, see `settle`, or 0.
-    lent: usize,
+    /// Is `all` lent, see `settle`?
+    lent: bool,
 }
-// SAFETY: the memory is its own, as that of a `Vec`.
-unsafe impl Send for Code {}
-unsafe impl Sync for Code {}
 impl Code {
     /// Room for the header in front lets the linker build the image around the code (see `macho::link`).
     /// `sure`: bytes of code to expect at least.
     pub fn new(cap: usize, sure: usize) -> Self {
-        let all = crate::macho::HEADER_ROOM + cap;
-        let lent = if crate::project::on() { all } else { 0 };
-        let p = if lent != 0 {
-            crate::util::lend(all)
+        let n = crate::macho::HEADER_ROOM + cap;
+        let lent = crate::project::on();
+        let all = if lent {
+            crate::memory::lend(n)
         } else {
-            crate::util::reserve_sure(all, sure)
+            crate::memory::reserve_sure(n, sure)
         };
-        Code { p: unsafe { p.add(crate::macho::HEADER_ROOM) }, n: 0, cap, hi: 0, lent }
+        Code { all, code: all.cut(crate::macho::HEADER_ROOM, cap), n: 0, hi: 0, lent }
     }
     /// That of an image: nobody adds to it.
     pub fn old(b: &'static [u8]) -> Self {
-        Code { p: b.as_ptr() as *mut u8, n: b.len(), cap: 0, hi: 0, lent: 0 }
+        Code { all: Stretch::NOTHING, code: Stretch::over(b), n: b.len(), hi: 0, lent: false }
     }
+    /// For how much there is room.
     pub fn bytes(&self) -> usize {
-        self.cap
+        self.code.len()
     }
     /// Nothing is added any more: it goes where it takes no more room than it needs, for good.
     pub fn settle(&mut self) {
-        if self.lent != 0 {
-            let p = crate::shared::keep_code(self.part(0, self.n));
+        if self.lent {
+            let kept = crate::shared::keep_code(self.part(0, self.n));
             self.leave();
-            (self.p, self.cap) = (p, self.n);
+            (self.all, self.code) = (Stretch::NOTHING, kept);
         }
     }
     fn leave(&mut self) {
-        let n = std::mem::take(&mut self.lent);
-        if n != 0 {
-            crate::util::hand_back(self.whole(), n);
+        if std::mem::take(&mut self.lent) {
+            crate::memory::hand_back(self.all);
         }
     }
     /// Gives what is behind the first `at` bytes, and erases it there, as well as what abandoned attempts left after
-    /// the end.
+    /// the end. The linker calls this before it looks at any code.
     pub fn cut_tail(&self, at: usize) -> Vec<u8> {
         let tail = self.part(at, self.n).to_vec();
-        // SAFETY: there has been code up to `hi`, so there is so much memory. Nobody looks at it now: the linker calls
-        // this first.
-        unsafe { std::ptr::write_bytes(self.p.add(at), 0, self.hi.max(self.n) - at) };
+        self.code.clear(at, self.hi.max(self.n) - at);
         tail
     }
     /// What there is from one place to another.
     pub fn part(&self, from: usize, to: usize) -> &[u8] {
         assert!(from <= to && to <= self.n);
-        // SAFETY: so much has been written.
-        unsafe { std::slice::from_raw_parts(self.p.add(from), to - from) }
+        self.code.part(from, to - from)
     }
     /// Writes these at a place, within the code or behind it.
     #[inline(always)]
     pub fn put_at<const N: usize>(&mut self, at: usize, b: [u8; N]) {
-        assert!(at + N <= self.cap, "code without room for it");
-        // SAFETY: there is room.
-        unsafe { (self.p.add(at) as *mut [u8; N]).write(b) };
+        self.code.put(at, &b);
     }
     /// Adds the first `n` of these. The others may be written behind them, where there is nothing yet.
     #[inline(always)]
@@ -84,30 +78,26 @@ impl Code {
         self.n += n;
     }
     pub fn extend(&mut self, b: &[u8]) {
-        assert!(b.len() <= self.cap - self.n, "code without room for it");
-        // SAFETY: there is room, and `b` is none of it, as nobody else has a `&mut` to this.
-        unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), self.p.add(self.n), b.len()) };
+        self.code.put(self.n, b);
         self.n += b.len();
     }
     /// Moves `n` bytes within it.
     pub fn shift(&mut self, from: usize, to: usize, n: usize) {
-        assert!(from.max(to) + n <= self.cap);
-        // SAFETY: both are within it.
-        unsafe { std::ptr::copy(self.p.add(from), self.p.add(to), n) };
+        self.code.shift(from, to, n);
     }
     /// The byte at `i`, which is there.
     #[inline(always)]
     pub fn byte(&self, i: usize) -> u8 {
         self.part(i, i + 1)[0]
     }
-    /// The memory from the room for the header on, for the linker, which builds the image around the code.
-    pub fn whole(&self) -> *mut u8 {
-        // `new` leaves this room in front.
-        self.p.wrapping_sub(crate::macho::HEADER_ROOM)
+    /// The memory from the room for the header on, for the linker, which builds the image around the code. There is
+    /// none in front of code that has settled.
+    pub fn whole(&self) -> Stretch {
+        self.all
     }
     /// It will soon be written behind `at`, up to `end`.
     pub fn soon_used(&self, at: usize, end: usize) {
-        crate::util::soon_used(self.p.wrapping_add(at), end - at);
+        self.code.soon_used(at, end - at);
     }
     #[inline(always)]
     pub fn w(&mut self, x: u32) {
@@ -133,7 +123,7 @@ pub fn absorb(
 ) -> [u32; 4] {
     code.n = code.n.next_multiple_of(16);
     let at = code.n as u32;
-    if code.n + c.n >= code.cap {
+    if code.n + c.n >= code.bytes() {
         fail(0, "program too large");
     }
     code.extend(c.part(0, c.n));
@@ -205,7 +195,7 @@ pub trait Gen: Send + Sync + Sized {
         fnpos: &VArr<crate::link::FnPlace, FnId>,
         o: crate::link::Order,
         threads: usize,
-    ) -> (*mut u8, usize);
+    ) -> Stretch;
 }
 #[derive(Clone, Copy)]
 pub struct Reloc {
@@ -326,7 +316,7 @@ pub trait Emit: Sized {
         fnpos: &VArr<crate::link::FnPlace, FnId>,
         o: crate::link::Order,
         threads: usize,
-    ) -> (*mut u8, usize);
+    ) -> Stretch;
     fn arg(i: usize) -> u32;
     fn temps(&self) -> u64;
     fn movi(&mut self, r: u32, v: i64);
@@ -647,7 +637,7 @@ where
         fnpos: &VArr<crate::link::FnPlace, FnId>,
         o: crate::link::Order,
         threads: usize,
-    ) -> (*mut u8, usize) {
+    ) -> Stretch {
         <Self as Emit>::link(g, cgs, batches, fnpos, o, threads)
     }
     fn old(r: &crate::pre::Raw) -> Self {
@@ -707,7 +697,7 @@ where
     }
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32) {
         let (n0, r0) = (self.code.n, self.relocs.len());
-        if n0 + b.insts.len() * 96 + 16384 >= self.code.cap {
+        if n0 + b.insts.len() * 96 + 16384 >= self.code.bytes() {
             fail(0, "program too large");
         }
         if b.lib & crate::pre::NAKED != 0 {

@@ -656,7 +656,10 @@ fn place(g: &G) -> Free {
     let last = |f: &dyn Fn(&load::Cut) -> usize| g.files.all().iter().map(|c| f(c)).max().unwrap_or(0);
     let text = last(&|c| c.e + load::PAD);
     let toks = last(&|c| (c.base + c.n) as usize + 2);
-    Free { text: text.next_multiple_of(util::PAGE), toks: toks.next_multiple_of(util::PAGE) }
+    Free {
+        text: text.next_multiple_of(crate::memory::PAGE),
+        toks: toks.next_multiple_of(crate::memory::PAGE),
+    }
 }
 
 /// The path of a library without its ending: cargo names the one with only the metadata or the whole.
@@ -1506,6 +1509,7 @@ pub fn lists() -> One<Lists> {
 /// With `PROJECT_MEMORY=1`: how much memory each table has, and what else is large.
 #[cfg(target_os = "linux")]
 fn memory(g: &G) {
+    use crate::{memory::Stretch, plain::bytes, system};
     use load::X0;
     let text = std::fs::read_to_string("/proc/self/smaps").unwrap_or_default();
     let (mut l, mut at): (Vec<(usize, usize, usize)>, _) = (vec![], (0, 0));
@@ -1518,37 +1522,26 @@ fn memory(g: &G) {
             l.push((at.0, at.1, n.trim().trim_end_matches(" kB").trim().parse().unwrap_or(0)));
         }
     }
-    let page = |a: usize, n: usize| -> usize {
-        // Pages of a part of a mapping: asked one by one.
-        extern "C" {
-            fn mincore(a: *mut u8, n: usize, v: *mut u8) -> i32;
-        }
-        let (s, e) = (a & !4095, (a + n).next_multiple_of(4096));
-        let mut v = vec![0u8; (e - s) / 4096];
-        unsafe { mincore(s as *mut u8, e - s, v.as_mut_ptr()) };
-        v.iter().filter(|x| **x & 1 != 0).count() * 4
-    };
+    let kb = |l: Stretch| system::pages_there(l) * 4;
     let all: usize = l.iter().map(|x| x.2).sum();
     let mut out: Vec<(usize, String)> = vec![];
-    macro_rules! tables { ($($f:ident)*) => { $(out.push((page(g.$f.raw() as usize,
-        g.$f.cap() * std::mem::size_of_val(unsafe { &*g.$f.raw() })),
-        stringify!($f).into()));)* } }
+    macro_rules! tables { ($($f:ident)*) => { $(out.push((kb(g.$f.memory(g.$f.cap())), stringify!($f).into()));)* } }
     tables! { modules globs adts variants fields fns consts aliases traits atys titems timpls iitems bounds cands lib_impls tys
     impl_links item_links    tylist natures lay found offs lxi lxs clos states tsym patsym insts pbatch kinsts objs gbodies kbodies type_at calls objcode }
-    out.push((page(g.arena.raw() as usize, g.arena.len() * 8), "arena (bodies)".into()));
-    let toks = g.toks.address() as usize;
-    let end = g.mac.xnext.0.load(Relaxed);
-    out.push((page(toks, X0 as usize * 4), "tokens of files".into()));
-    out.push((page(toks + X0 as usize * 4, (end - X0 as usize) * 4), "expansions".into()));
-    out.push((page(g.side.behind(X0 as usize).address() as usize, (end - X0 as usize) * 4), "sides".into()));
+    out.push((kb(g.arena.memory(g.arena.len())), "arena (bodies)".into()));
+    let toks = g.toks.memory();
+    let own = (g.mac.xnext.0.load(Relaxed) - X0 as usize) * 4;
+    out.push((kb(toks.cut(0, X0 as usize * 4)), "tokens of files".into()));
+    out.push((kb(toks.cut(X0 as usize * 4, own)), "expansions".into()));
+    out.push((kb(g.side.behind(X0 as usize).memory().cut(0, own)), "sides".into()));
     if !g.sources.is_empty() {
-        out.push((page(g.sources.address() as usize, (end - X0 as usize) * 4), "sources".into()));
+        out.push((kb(g.sources.memory().cut(0, own)), "sources".into()));
     }
     if !g.syms.places.1.is_empty() {
-        out.push((page(g.syms.places.1.as_ptr() as usize, X0 as usize * 4), "places".into()));
+        out.push((kb(Stretch::over(bytes(g.syms.places.1))), "places".into()));
     }
-    out.push((page(g.src.as_ptr() as usize, load::MADE), "text".into()));
-    out.push((page(g.syms.blocks.as_ptr() as usize, load::MADE / 16), "blocks".into()));
+    out.push((kb(g.src.memory().cut(0, load::MADE)), "text".into()));
+    out.push((kb(Stretch::over(bytes(g.syms.blocks)).cut(0, load::MADE / 16)), "blocks".into()));
     out.sort();
     let known: usize = out.iter().map(|x| x.0).sum();
     eprintln!("memory: {} MB, of these known {} MB; {} mappings", all >> 10, known >> 10, l.len());

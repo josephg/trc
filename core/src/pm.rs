@@ -8,10 +8,10 @@ use crate::{
     glob::*,
     lex::*,
     mac::{Macro, Native, CTX},
-    util::map_shared,
+    memory::map_shared,
 };
 use std::collections::{BTreeMap, HashMap};
-use std::os::fd::AsRawFd;
+use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::{atomic::AtomicU64, Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
@@ -285,24 +285,6 @@ impl G {
 }
 
 // ---------------------------------------------------------------- processes
-extern "C" {
-    fn poll(p: *mut Poll, n: Nfds, ms: i32) -> i32;
-    fn fcntl(f: i32, c: i32, ...) -> i32;
-    fn read(f: i32, p: *mut std::ffi::c_void, n: usize) -> isize;
-    fn write(f: i32, p: *const std::ffi::c_void, n: usize) -> isize;
-}
-#[cfg(target_os = "linux")]
-type Nfds = u64;
-#[cfg(not(target_os = "linux"))]
-type Nfds = u32;
-#[repr(C)]
-struct Poll {
-    fd: i32,
-    want: i16,
-    got: i16,
-}
-const IN: i16 = 1;
-const OUT: i16 = 4;
 /// A text that both sides know under its number: the token it is as an identifier (0: not known yet), and those it is
 /// as a literal.
 struct Text {
@@ -519,12 +501,8 @@ impl Kid {
         }
         let child = crate::util::start(c.stdin(Stdio::piped()).stdout(Stdio::piped()))
             .map_err(|e| format!("cannot start `{path}`: {e}"))?;
-        const NOWAIT: i32 = if cfg!(target_os = "linux") { 0x800 } else { 4 };
-        for f in [child.stdin.as_ref().unwrap().as_raw_fd(), child.stdout.as_ref().unwrap().as_raw_fd()] {
-            unsafe {
-                fcntl(f, 4, fcntl(f, 3) | NOWAIT);
-            }
-        }
+        crate::system::never_waits(child.stdin.as_ref().unwrap());
+        crate::system::never_waits(child.stdout.as_ref().unwrap());
         Ok(Kid {
             version: version(path),
             path: path.into(),
@@ -558,19 +536,16 @@ impl Kid {
     }
     /// Waits until one of the pipes is ready; true: there is something to read.
     fn ready(&mut self, out: bool) -> Result<bool, String> {
-        let (i, o) = (self.child.stdin.as_ref().unwrap().as_raw_fd(), self.child.stdout.as_ref().unwrap().as_raw_fd());
+        let (to, from) = (self.child.stdin.as_ref().unwrap(), self.child.stdout.as_ref().unwrap());
         loop {
             let left = self.end.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return Err(late());
             }
-            let mut p = [Poll { fd: o, want: IN, got: 0 }, Poll { fd: i, want: OUT, got: 0 }];
-            let n = unsafe { poll(p.as_mut_ptr(), 1 + out as Nfds, left.as_millis().clamp(1, 1 << 30) as i32) };
-            if n < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
-                return Err("cannot wait for the macro".into());
-            }
-            if n > 0 {
-                return Ok(p[0].got != 0);
+            match crate::system::ready(from, out.then_some(to), left) {
+                Ok(Some(read)) => return Ok(read),
+                Ok(None) => {}
+                Err(_) => return Err("cannot wait for the macro".into()),
             }
         }
     }
@@ -607,15 +582,17 @@ impl Kid {
             b.extend(w.to_ne_bytes());
         }
         self.sent = self.texts.len();
-        let f = self.child.stdin.as_ref().unwrap().as_raw_fd();
         let mut at = 0;
         while at < b.len() {
-            let r = unsafe { write(f, b[at..].as_ptr().cast(), b.len() - at) };
-            if r > 0 {
-                at += r as usize;
-                continue;
-            }
-            match std::io::Error::last_os_error().kind() {
+            let e = match self.child.stdin.as_ref().unwrap().write(&b[at..]) {
+                Ok(n) if n > 0 => {
+                    at += n;
+                    continue;
+                }
+                Ok(_) => return Err(self.gone()),
+                Err(e) => e,
+            };
+            match e.kind() {
                 std::io::ErrorKind::Interrupted => {}
                 std::io::ErrorKind::WouldBlock => {
                     if self.ready(true)? {
@@ -634,13 +611,12 @@ impl Kid {
     }
     /// Reads what there is, at least a byte: how many. 0: it is closed.
     fn some(&mut self, b: &mut [u8]) -> Result<usize, String> {
-        let f = self.child.stdout.as_ref().unwrap().as_raw_fd();
         loop {
-            let r = unsafe { read(f, b.as_mut_ptr().cast(), b.len()) };
-            if r >= 0 {
-                return Ok(r as usize);
-            }
-            match std::io::Error::last_os_error().kind() {
+            let e = match self.child.stdout.as_mut().unwrap().read(b) {
+                Ok(n) => return Ok(n),
+                Err(e) => e,
+            };
+            match e.kind() {
                 std::io::ErrorKind::Interrupted => {}
                 std::io::ErrorKind::WouldBlock => {
                     self.ready(false)?;

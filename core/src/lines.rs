@@ -9,9 +9,10 @@ use crate::{
     glob::*,
     ir::*,
     lex::{k, odd},
-    link::{Batch, Img},
+    link::Batch,
     load::X0,
     mac::{CTX, PTOKS},
+    memory::Stretch,
     par,
     places::pn,
     symbols::{Symbol, Symbols},
@@ -1474,7 +1475,7 @@ impl Tables {
         self.sizes().iter().sum()
     }
     /// Writes them to `at` of the image.
-    pub fn write(&self, img: &Img, mut at: usize, threads: usize) {
+    pub fn write(&self, img: Stretch, mut at: usize, threads: usize) {
         let l: Vec<(usize, &Vec<u8>)> = self
             .parts
             .iter()

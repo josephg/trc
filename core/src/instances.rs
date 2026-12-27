@@ -98,7 +98,7 @@ const OBJECT: u32 = 1 << 31;
 /// is sealed when this is done. Whoever has nothing to do helps.
 pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize, errs: &Errors) {
     const SEEN: [usize; 2] = [1 << 26, 1 << 24];
-    let seen = SEEN.map(crate::util::Lent::<std::sync::atomic::AtomicU8>::new);
+    let seen = SEEN.map(crate::memory::Lent::<std::sync::atomic::AtomicU8>::new);
     let is_new = |set: usize, i: u32| {
         let at = &seen[set][i as usize];
         at.load(Relaxed) == 0 && at.swap(1, Relaxed) == 0

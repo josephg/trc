@@ -11,6 +11,7 @@ use crate::{
     cg::*,
     glob::*,
     ir::*,
+    memory::Stretch,
     places::pn,
 };
 use std::sync::Mutex;
@@ -412,7 +413,7 @@ impl Gen for Wasm {
         fnpos: &crate::util::VArr<crate::link::FnPlace, FnId>,
         o: crate::link::Order,
         threads: usize,
-    ) -> (*mut u8, usize) {
+    ) -> Stretch {
         crate::wasmlink::link(g, cgs, batches, fnpos, o, threads)
     }
     fn func(&mut self, g: &G, b: &Ir, _: bool) -> (u32, u32) {
