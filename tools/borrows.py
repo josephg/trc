@@ -119,7 +119,7 @@ def run(args):
     def job(name):
         apps.wait_for_room()
         command = [*([apps.BUSY] if os.path.exists(apps.BUSY) else []), sys.executable, os.path.abspath(__file__), args.compiler, "--one", name, *(["--plain"] if args.plain else []), *(["--keep"] if args.keep else [])]
-        done = subprocess.run(command, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, env={**{name: value for name, value in os.environ.items() if name != "FIRST"}, "CORES": apps.JOBS})
+        done = subprocess.run(command, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, preexec_fn=apps.end_with_parent if sys.platform == "linux" else None, env={**{name: value for name, value in os.environ.items() if name != "FIRST"}, "CORES": apps.JOBS})
         lines = [line for line in done.stdout.splitlines() if line.startswith(f"{name}: ")]
         print(lines[-1] if lines else f"{name}: NOT LOOKED AT: {(done.stdout + done.stderr)[-600:]}", flush=True)
         if done.returncode or not lines or "not compiled: " in lines[-1]:
