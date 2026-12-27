@@ -298,7 +298,9 @@ pub fn forget(g: &'static G, edit: &Edit) {
     }
     // The closures in them have code of their own.
     let of: HashSet<FnId> = edit.fns.iter().chain(&edit.moved).copied().collect();
-    let closures = g.own_clos().filter(|c| g.clos[*c].own.get().is_some_and(|f| of.contains(&f)));
+    let closures = g
+        .own_clos()
+        .filter(|c| g.clos[*c].within.as_fn().is_some_and(|f| of.contains(&f)));
     let changed: Vec<CallableBits> = of
         .iter()
         .map(|f| (*f).into())

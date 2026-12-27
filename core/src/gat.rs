@@ -424,7 +424,7 @@ impl Fx<'_> {
         self.g.gate(self.p, "associated_type_defaults");
         self.p += 1;
         let t = self.ty_unsized();
-        self.g.atys.at(a).hid = Maybe::from(Some(t)).bits();
+        self.g.atys.at(a).hid = Some(t).into();
     }
     /// With the cursor behind the name of an associated type in impl `im`: reads its parameters and goes to the type.
     /// The bounds are kept for `check_impl`.

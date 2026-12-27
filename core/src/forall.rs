@@ -141,7 +141,7 @@ impl<'g> Fx<'g> {
         if depth > DEEP
             || tr <= FN
             || g.is_auto(tr)
-            || g.traits[tr].lang != 0
+            || g.traits[tr].lang.is_some()
             || self.is_var(me)
             || self.dynamic(me)
             || matches!(self.lk_any(me), Lt::Opq(..))

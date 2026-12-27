@@ -175,7 +175,7 @@ pub fn endless_closure(g: &G, circle: &[Ty]) -> ! {
     if !c.kind.is_block() {
         fail(c.tok, "cannot resolve opaque type");
     }
-    let of_fn = c.own.get().is_some_and(|f| g.fns[f].asyn && c.tok <= g.fns[f].body());
+    let of_fn = c.within.as_fn().is_some_and(|f| g.fns[f].asyn && c.tok <= g.fns[f].body());
     fail(
         c.tok,
         format!(
@@ -474,7 +474,7 @@ impl G {
     #[cold]
     pub fn unlaid(&self, l: &[Ty]) {
         for &t in l {
-            self.set_gp(t, self.gp(t) | 64);
+            self.set_nature(t, self.nature(t).and(Nature::CLOSURE));
         }
         // And of all that was made of them.
         for t in (self.base.tys..self.tys.len() as u32).map(Ty::at) {
@@ -482,7 +482,7 @@ impl G {
                 self.tylist
                     .slice(a as usize, n as usize)
                     .iter()
-                    .fold(0, |x, t| x | self.gp(t.base()))
+                    .fold(Nature::NONE, |x, t| x.and(self.nature(t.base())))
             };
             let x = match self.tys[t] {
                 Tk::Array(e, _)
@@ -491,13 +491,13 @@ impl G {
                 | Tk::FnPtr(e, _)
                 | Tk::Dyn(_, e, _)
                 | Tk::FnDef(_, e)
-                | Tk::Proj(_, e) => self.gp(e.base()),
+                | Tk::Proj(_, e) => self.nature(e.base()),
                 Tk::Tuple(a, n) => list(a, n),
-                Tk::App(d, a, n) => list(a, n) | self.gp(self.adts[d].ty.base()),
-                _ => 0,
+                Tk::App(d, a, n) => list(a, n).and(self.nature(self.adts[d].ty.base())),
+                _ => Nature::NONE,
             };
-            if x & 64 != 0 {
-                self.set_gp(t, self.gp(t) | 64);
+            if x.has_any(Nature::CLOSURE) {
+                self.set_nature(t, self.nature(t).and(Nature::CLOSURE));
             }
         }
     }
@@ -603,7 +603,7 @@ impl G {
             return Some(own);
         }
         let told = || {
-            let end = Maybe::of_bits(self.end_of_opaque(it)).get();
+            let end = self.end_of_opaque(it).get();
             end.map(|end| self.subst(end, self.tuple_of(args)))
         };
         if let Some(end) = told() {
@@ -747,7 +747,7 @@ impl G {
         if t.is_prim()
             || mods(t) != 0
             || !matches!(self.tys[t], Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..)
-                if self.adts[a].thin != 0)
+                if self.adts[a].thin != Thin::No)
         {
             t
         } else {
@@ -789,12 +789,12 @@ impl G {
             _ => return None,
         };
         let a = &self.adts[i];
-        if a.thin == 0 || a.nf == 0 {
+        if a.thin == Thin::No || a.nf == 0 {
             return None;
         }
         let f = |k: u32| self.subst(self.fields[k as usize].ty, l);
         match a.thin {
-            1 => {
+            Thin::Transparent => {
                 // With parameters only a marker is known to be empty.
                 let sized = |f: Ty| {
                     mods(f) != 0
@@ -812,7 +812,7 @@ impl G {
                     }
                 }))
             }
-            2 => {
+            Thin::LikeOption => {
                 let (v, w) = (&self.variants[a.variants as usize], &self.variants[a.variants as usize + 1]);
                 if v.nfields > 1 && w.nfields > 1 {
                     return None;
@@ -835,7 +835,8 @@ impl G {
                 };
                 of(v, w).or_else(|| of(w, v))
             }
-            _ => {
+            // The allocator behind the pointer.
+            Thin::Box | Thin::No => {
                 let y = f(a.f0 + 1);
                 (self.plain(y) && mods(y) == 0 && self.layout(y).size == 0).then(|| f(a.f0))
             }
@@ -852,7 +853,7 @@ impl G {
             Tk::Struct(a) | Tk::App(a, ..) => {
                 self.is_lang(a, La::NON_NULL)
                     || self.is_lang(a, La::NON_ZERO) && self.layout(t).size != 16
-                    || matches!(self.adts[a].thin, 1 | 3)
+                    || matches!(self.adts[a].thin, Thin::Transparent | Thin::Box)
                         && !self.hides(a)
                         && self.thin_field(t).is_some_and(|x| self.never_null(x))
             }
@@ -996,7 +997,7 @@ impl G {
                     .map(|t| self.part(*t))
                     .collect();
                 let l = layout::fields(&p, 0, Shape::Tail, &mut of);
-                self.appoff.publish(ty, self.offs.extend(&of));
+                self.keep_offsets(ty, &of);
                 (x.niche, x.un) = (l.niche, p.iter().any(|f| f.un));
                 let size = if self.no_size(ty) {
                     of[of.len() - 1] as u64 + p[p.len() - 1].size
@@ -1053,7 +1054,7 @@ impl G {
                     size += o as u64 + r.size as u64;
                     align = align.max(al);
                 }
-                self.appoff.publish(ty, self.offs.extend(&of));
+                self.keep_offsets(ty, &of);
                 self.lay_ok(ty, up(size, align), align)
             }
             Tk::Closure(c, a) => {
@@ -1067,7 +1068,7 @@ impl G {
                     .map(|t| self.part(self.subst(*t, a)))
                     .collect();
                 let l = layout::fields(&p, 0, Shape::Sized, &mut of);
-                self.appoff.publish(ty, self.offs.extend(&of));
+                self.keep_offsets(ty, &of);
                 (x.niche, x.un) = (l.niche, p.iter().any(|f| f.un));
                 self.lay_ok(ty, l.size, l.lg)
             }
@@ -1115,7 +1116,7 @@ impl G {
                     .collect();
                 let l;
                 (l, x) = self.lay_adt(a, &p, &mut of, ty);
-                self.appoff.publish(ty, self.offs.extend(&of));
+                self.keep_offsets(ty, &of);
                 l
             }
             // Only as the last field of a struct is this asked: nothing, and then the elements.
@@ -1130,7 +1131,7 @@ impl G {
                         if self.aliased.load(Relaxed) || crate::ceval::busy() {
                             crate::instances::ask_own(self, it);
                         }
-                        self.hid_of(it) != 0
+                        self.hid_of(it).is_some()
                     }) =>
             {
                 let r = self.reveal(it, a);
@@ -1220,17 +1221,28 @@ impl G {
             self.disc(v as usize);
         }
     }
+    /// Where the offsets of the fields of `t` begin in `offs`: of an `App`, a tuple or a closure that has a layout.
+    #[inline]
+    fn first_offset(&self, t: Ty) -> u32 {
+        debug_assert!(matches!(self.tys[t], Tk::App(..) | Tk::Tuple(..) | Tk::Closure(..)));
+        self.found.read(t)
+    }
+    #[inline]
+    fn keep_offsets(&self, t: Ty, offsets: &[u32]) {
+        debug_assert!(matches!(self.tys[t], Tk::App(..) | Tk::Tuple(..) | Tk::Closure(..)));
+        self.found.publish(t, self.offs.extend(offsets));
+    }
     /// Byte offset of a tuple element, or of a field (global index) of an applied generic type.
     pub fn field_off(&self, t: Ty, i: u32) -> u64 {
         match self.tys[t] {
             Tk::App(a, ..) => {
                 self.layout(t);
-                self.offs[(self.appoff.read(t) + i - self.adts[a].f0) as usize] as u64
+                self.offs[(self.first_offset(t) + i - self.adts[a].f0) as usize] as u64
             }
             Tk::Array(e, _) => i as u64 * self.layout(e).size as u64,
             Tk::Closure(..) | Tk::Tuple(..) => {
                 self.layout(t);
-                self.offs[(self.appoff.read(t) + i) as usize] as u64
+                self.offs[(self.first_offset(t) + i) as usize] as u64
             }
             Tk::Struct(_) | Tk::Enum(_) => {
                 self.layout(t);
