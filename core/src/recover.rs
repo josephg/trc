@@ -43,6 +43,8 @@ struct Open {
 /// What stands for the parts that are left out so far.
 struct Left<'g> {
     g: &'g G,
+    /// The `{` of the body.
+    body: u32,
     parts: Vec<Part>,
     /// Are the tokens of the program not in place now?
     out: bool,
@@ -68,6 +70,7 @@ pub fn all_errors(g: &G, f: FnId, first: CompileError) -> Vec<CompileError> {
     }
     let mut left = Left {
         g,
+        body,
         out: false,
         parts: vec![],
         typed: vec![],
@@ -563,6 +566,13 @@ impl Left<'_> {
         }
         if self.parts.is_empty() {
             return false;
+        }
+        // A bound of `-> impl Tr`, and the value of the body has lost its type with a part of it. That of a body that
+        // ends with `;` is `()` anyway.
+        let of_unit = ["`()`", "`(): "].iter().any(|unit| e.msg.contains(unit));
+        let has_value = g.tok(self.body + g.tok(self.body).payload() - 1) != k::SEMI;
+        if e.tok < self.body && e.has_code("E0277") && of_unit && has_value {
+            return true;
         }
         // It is about the tokens that stand there instead.
         let is_typed = |x: &Part| self.typed.iter().any(|typed| typed.0 == *x);
