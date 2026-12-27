@@ -41,7 +41,6 @@ const GE: u32 = 13;
 const LE: u32 = 14;
 const GT: u32 = 15;
 const P: u32 = 10;
-const NP: u32 = 11;
 const S: u32 = 8;
 const NS: u32 = 9;
 // Opcodes; of two bytes, the first is the low one.
@@ -1563,7 +1562,7 @@ impl Emit for Cg<X64> {
                 }
                 let mut idx = self.reg(b, y, B);
                 let (n, off) = self.base(b, x, A);
-                let mut s = 0;
+                let mut s;
                 if matches!(sz, 1 | 2 | 4 | 8) {
                     s = sz.trailing_zeros();
                 } else {

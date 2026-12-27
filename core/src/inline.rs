@@ -430,7 +430,6 @@ struct State {
     /// The last of `had` in each slot; of an earlier body unless `had` says the same slot (the upper 8 bits of the
     /// hash).
     heads: Vec<u32>,
-    gen: u32,
     /// How often locals changed.
     ver: Vec<u32>,
     cse: bool,
@@ -6923,7 +6922,7 @@ impl Inl {
                         } else {
                             if s.jump && s.lift && s.past(k) {
                                 i = s.ins[k];
-                                (n1, n2) = (s.next(k), n1);
+                                n1 = s.next(k);
                             }
                             if s.jump
                                 && rk(i.a) == TMP

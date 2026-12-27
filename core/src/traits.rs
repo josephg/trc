@@ -150,11 +150,8 @@ impl Drop for Above {
 }
 
 impl G {
-    /// Is concrete type `t` an instance of `p`? Binds the parameters of `p` in `b`.
-    fn mat(&self, p: Ty, t: Ty, b: &mut [Ty]) -> bool {
-        self.matr(p, t, b, 0)
-    }
-    /// The same where the parameters in `rlx` may be a type without a size.
+    /// Is concrete type `t` an instance of `p`? Binds the parameters of `p` in `b`. The parameters in `rlx` may be a
+    /// type without a size.
     pub fn matr(&self, p: Ty, t: Ty, b: &mut [Ty], rlx: u64) -> bool {
         if !self.hasv(p) {
             return p == t;
