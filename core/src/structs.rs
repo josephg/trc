@@ -390,7 +390,9 @@ pub fn drop_bounds(g: &'static G, fx: &mut fx::Fx) {
     for i in g.own_adts() {
         fx.alone(|fx| {
             let a = &g.adts[i];
-            if a.derive >> COPY.bits() & 1 != 0
+            // A lenient go has told of the fields by now, see `copy_fields`.
+            if !g.lenient.on
+                && a.derive >> COPY.bits() & 1 != 0
                 && g.nd(if a.np == 0 {
                     a.ty
                 } else {

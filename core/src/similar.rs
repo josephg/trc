@@ -32,13 +32,16 @@ pub fn proposals(g: &G, msg: &str, tok: u32) -> Derived {
         return Derived { notes: crate::similar_macros::proposals(g, msg, tok), ..Derived::default() };
     }
     let of_missing = || msg.strip_prefix("cannot find ")?.split(" `").next();
-    // What is there is no trait.
-    let is_other = msg.starts_with("expected trait, found ") && !msg.contains(" found self type ");
-    let Some(what) = is_other.then_some("trait").or_else(of_missing) else {
+    // What is there is something else.
+    let is_no_trait = msg.starts_with("expected trait, found ") && !msg.contains(" found self type ");
+    let is_no_type = msg.starts_with("expected type, found module ");
+    let is_other = is_no_trait || is_no_type;
+    let of_other = is_other.then_some(if is_no_trait { "trait" } else { "type" });
+    let Some(what) = of_other.or_else(of_missing) else {
         return Derived::default();
     };
     let name = msg.split('`').nth(1).unwrap_or("");
-    if is_other && name.contains("::") {
+    if is_no_trait && name.contains("::") {
         return Derived::default();
     }
     let is_first = g.original(tok - 1) != k::PATH;

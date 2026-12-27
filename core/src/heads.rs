@@ -122,7 +122,10 @@ impl G {
     /// The lifetime parameter at `q` of the list at `q0`.
     fn lifetime(&self, q0: u32, q: u32) {
         let t = self.tok(q);
-        if t.payload() == s::STATIC || t.payload() == s::UNDERSCORE {
+        if t.payload() == s::UNDERSCORE {
+            fail(q, crate::life::RESERVED);
+        }
+        if t.payload() == s::STATIC {
             fail(q, format!("invalid lifetime parameter name: `'{}`", self.name(t.payload())));
         }
         self.life(q);

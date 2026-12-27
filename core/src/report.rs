@@ -105,7 +105,9 @@ impl Errors {
         // constant it belongs to the declarations.
         let mut known = vec![];
         for old in kept {
-            let is_same = |e: &CompileError| e.tok == old.tok && e.code() == old.code();
+            // Of a field several traits may be asked.
+            let asked = |e: &CompileError| Some(e.more.as_ref()?.unmet.as_ref()?.asked);
+            let is_same = |e: &CompileError| e.tok == old.tok && e.code() == old.code() && asked(e) == asked(&old);
             let better = errs.iter().position(|e| old.code().is_some() && is_same(e));
             match better {
                 None => known.push(old),
@@ -198,6 +200,8 @@ pub struct Told {
     pub parts: Vec<Part>,
     /// The token of the macro call that made the place, or 0.
     pub call: u32,
+    /// Of a field that something made by a `derive` is asked of: where that `derive` is.
+    derive: Option<usize>,
     /// What is told behind it.
     pub next: Vec<Told>,
     /// Is its place known? Else it is the start of the crate.
@@ -438,7 +442,7 @@ fn pass(e: &Told, no_bodies: bool) -> u8 {
     const CALLED: u8 = 7;
     const OVERLAPS: u8 = 8;
     const BODIES: u8 = 9;
-    let types = if e.of_body { BODIES } else { TYPES };
+    let types = if e.of_body || e.derive.is_some() { BODIES } else { TYPES };
     let Some(code) = e.code.as_deref() else {
         let of_macro = ["cannot find macro `", "cannot find derive macro `", "cannot find attribute `"];
         return if e.is_of_format() || of_macro.iter().any(|begins| e.msg.starts_with(begins)) {
@@ -543,7 +547,8 @@ fn tell_all(g: &G, errs: &[CompileError], declared: &[CompileError]) -> Result<(
     };
     all.retain(|e| !e.of_body || !is_told(e));
     let no_bodies = all.iter().any(|e| ENDS_TYPES.iter().chain(&ENDS_ALL).any(|code| e.has(code)));
-    let when = |e: &Told| (e.order.0, e.order.1 + e.turn.0, e.turn.1);
+    // What a `derive` makes stands behind the type, one impl behind the other.
+    let when = |e: &Told| (e.order.0, e.derive.unwrap_or(e.order.1 + e.turn.0), e.order.1 + e.turn.0, e.turn.1);
     all.sort_by(|a, b| {
         let by_text =
             |a: &Told, b: &Told| (when(a), &a.msg, &a.place, a.call).cmp(&(when(b), &b.msg, &b.place, b.call));
@@ -794,6 +799,9 @@ pub fn told_as(g: &G, e: &CompileError) -> Told {
         of_body: false,
         placed: e.tok != 0 || e.at.is_some(),
         of_program: e.tok < crate::X0,
+        derive: g
+            .derive_asking(&e)
+            .map(|(_, tok)| g.offset(tok).saturating_sub(g.cut(tok).map_or(0, |c| c.file.s))),
         named: if e.code().is_some() {
             Named::at(g, e.tok)
         } else {
@@ -894,7 +902,6 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
             .unwrap_or_default();
         beside.extend(of_question.0);
         remarks.splice(0..0, of_question.1);
-        beside.extend(unless_wrong(|| crate::requires::deriving(g, start, tr)).flatten());
         let argument = unmet.and_then(|unmet| unmet.argument).unwrap_or(start);
         let reasons = crate::requires::reasons(g, argument, tr, unmet.map_or("", |unmet| &unmet.name));
         beside.extend(reasons.beside);
@@ -906,6 +913,14 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
         let of_bounds = chain.chain(reasons.remarks).chain(cast.clone());
         remarks.splice(at..at, implementers.into_iter().chain(of_bounds));
         remarks.extend(origin);
+    }
+    let mut made_by = None;
+    if let Some((tr, derive)) = g.derive_asking(e) {
+        let label = "in this derive macro expansion".into();
+        made_by = Some((tr, Labelled { tok: derive, extent: Extent::Token, label }));
+        extent = unless_wrong(|| crate::sizeless::extent_of_field(g, start))
+            .flatten()
+            .unwrap_or(extent);
     }
     if let Some(other) = e.more.as_ref().and_then(|more| more.other_type.as_ref()) {
         let reasons = crate::requires::reasons_of_type(g, start, other.item);
@@ -990,13 +1005,19 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
             .filter_map(|label| Marked::of(g, label, false)),
     );
     let made = if opts::JSON.get().is_some() {
-        crate::expansions::of_error(g, msg, start, &marked[0].place, &beside, &calls)
+        let place = marked[0].place.clone();
+        let of_derive = made_by
+            .as_ref()
+            .and_then(|(tr, label)| crate::expansions::of_derive(g, *tr, label, &place));
+        let others = crate::expansions::of_error(g, msg, start, &place, &beside, &calls);
+        of_derive.into_iter().chain(others).collect()
     } else {
         vec![]
     };
     marked.extend(
         calls
             .iter()
+            .chain(made_by.as_ref().map(|(_, label)| label))
             .filter_map(|label| Marked::of(g, label, false))
             .map(|x| Marked { of_call: true, ..x }),
     );

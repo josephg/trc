@@ -81,6 +81,8 @@ def in_one_library(message):
             # Its files are not the same to the byte: ours has what stands for the parts that we do not need.
             span["file_name"] = re.sub(r"^\S*/library/", "/library/", span["file_name"])
             span["byte_start"] = span["byte_end"] = 0
+        if span["expansion"]:
+            in_one_library({"spans": [span["expansion"]["span"], span["expansion"]["def_site_span"]]})
     for child in message.get("children", []):
         in_one_library(child)
 

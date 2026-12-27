@@ -552,10 +552,19 @@ impl G {
     /// Leaves out the bounds that are not met because of something else that is told, or are told already.
     /// Is it told of a field that what a `derive` makes calls something for? It does so for each field and each trait.
     fn is_of_derive(&self, e: &CompileError) -> bool {
+        self.derive_asking(e).is_some()
+    }
+    /// The trait that `e` says a field lacks, and where the `derive` names it that asks for it.
+    #[cold]
+    pub fn derive_asking(&self, e: &CompileError) -> Option<(TraitId, u32)> {
+        if e.tok >= crate::X0 {
+            return None;
+        }
         let asked = e.more.as_ref().and_then(|more| more.unmet.as_ref()).map(|unmet| unmet.asked);
         let compared = e.has_code("E0369").then(|| TraitId::at(self.lang[La::EQ as usize]));
-        let is_of = |tr| unless_wrong(|| crate::requires::deriving(self, e.tok, tr)).flatten().is_some();
-        asked.or(compared).is_some_and(is_of)
+        let tr = asked.or(compared)?;
+        let place = unless_wrong(|| crate::requires::deriving(self, e.tok, tr)).flatten()?;
+        Some((tr, place.tok))
     }
     fn leave_out_bounds(&self, all: &mut Vec<CompileError>) {
         let bound = |e: &CompileError| e.has_code("E0277");
@@ -586,7 +595,7 @@ impl G {
                 && !is_impl(e)
                 && !is_parameter(e)
                 && (!is_derived(e) || is_once(e))
-                && self.is_behind(e, all, &|x| x.msg == e.msg && !is_impl(x))
+                && self.is_behind(e, all, &|x| x.msg == e.msg && !is_impl(x) && is_derived(x) == is_derived(e))
         });
         let causes = ["E0072", "E0119", "E0184", "E0204", "E0275", "E0391"];
         self.leave_out(all, |e, all| {

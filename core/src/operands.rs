@@ -585,12 +585,18 @@ fn with_operands(g: &G, mut e: CompileError, sign: u32, tr: TraitId, left: &str,
     let Some(a) = g.own_adts().map(|i| &g.adts[i]).find(is_own) else {
         return e;
     };
-    let name = g.name(g.traits[tr].name);
     let of_other = if left == right {
         String::new()
     } else {
         format!("<{right}>")
     };
+    with_missing_impl(g, e, tr, a, &of_other)
+}
+
+/// `e` with what says that the type `a` of this program could have an impl of `tr`, one for an operator.
+#[cold]
+pub fn with_missing_impl(g: &G, mut e: CompileError, tr: TraitId, a: &Adt, of_other: &str) -> CompileError {
+    let (name, left) = (g.name(g.traits[tr].name), g.name(a.name));
     let derived = match name {
         "PartialEq" => Some("PartialEq"),
         "PartialOrd" => Some("PartialEq, PartialOrd"),
@@ -604,7 +610,8 @@ fn with_operands(g: &G, mut e: CompileError, sign: u32, tr: TraitId, left: &str,
     if let Some(derived) = derived {
         let attribute = Edit { from: head, to: head, is_behind: false, with: format!("#[derive({derived})]\n") };
         let text = format!("consider annotating `{left}` with `#[derive({derived})]`");
-        e = e.remark(Remark { applicability: Applicability::MaybeIncorrect, ..help(&text, vec![attribute]) });
+        let (ways, applicability) = (vec![vec![attribute]], Applicability::MaybeIncorrect);
+        e = e.remark(Remark { level: "help", text, ways, applicability, ..Remark::default() });
     }
     e
 }

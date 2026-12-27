@@ -1799,39 +1799,6 @@ impl<'g> Fx<'g> {
         self.p += 1;
         t.payload()
     }
-    /// Fails if `ty`, a field of a type that derives `PartialEq`, can be compared with nothing: rustc finds that in the
-    /// `==` that the derive makes. In an enum references are compared.
-    #[cold]
-    pub fn compared_by_derive(&self, ty: Ty, is_enum: bool, tk: u32) {
-        let tr = self.lang_tr(La::EQ);
-        if !self.implements_any(tr, ty) {
-            let name = format!("{}{}", if is_enum { "&" } else { "" }, self.tn(ty));
-            crate::wording::no_operator(self.g, tk, tr, "==", &name, &[]).raise();
-        }
-    }
-    /// `own` is like the type `of` that impl `im` of `tr` is for. Do its parts have an impl of the trait where that one
-    /// asks for it?
-    fn parts_implement(&self, tr: TraitId, im: &TImpl, of: Ty, own: Ty) -> bool {
-        let g = self.g;
-        let parts_of_impl: Vec<Ty> = match g.kind(of) {
-            Tk::Tuple(parts) | Tk::App(_, parts) => g.list(parts).to_vec(),
-            Tk::Array(part, _) | Tk::Slice(part) => vec![part],
-            _ => return true,
-        };
-        let parts: Vec<Ty> = match self.lk_any(own) {
-            Lt::Tuple(parts) | Lt::App(_, parts) => self.telems(parts).collect(),
-            Lt::Array(part, _) | Lt::Slice(part) => vec![part],
-            _ => return true,
-        };
-        let bounds = g.bounds.slice(im.b0 as usize, im.nb as usize);
-        let asks = |part: Ty| bounds.iter().any(|b| b.tr == tr && g.bself(b) == part);
-        let mut both = parts_of_impl.into_iter().zip(parts);
-        both.all(|(part, own)| {
-            // `impl PartialEq<ByteStr> for Vec<u8>` is for none but that.
-            let is_other = !g.hasp(part) && !own.is_local() && part != own;
-            !is_other && (!asks(part) || self.implements_any(tr, own))
-        })
-    }
     // ------------------------------------------------------------ expressions
     fn mark(&self) -> Mark {
         Mark {

@@ -462,9 +462,13 @@ impl Fx<'_> {
             return self.g.val(ty, v as i64);
         }
         if !(t::BOOL..t::STR).contains(&ty) && (!self.as_tree(ty) || ty == t::UNIT && want != ty) {
+            let wants_type = want == Ty::NONE;
+            if wants_type {
+                self.variant_for_type(p);
+            }
             fail(
                 p,
-                if ty == t::UNIT && want == Ty::NONE {
+                if ty == t::UNIT && wants_type {
                     "constant provided when a type was expected".into()
                 } else if matches!(self.lk_any(ty), Lt::FnDef(..)) {
                     "a function where a type or a constant was expected as generic argument".into()
@@ -871,6 +875,7 @@ impl Fx<'_> {
                 fail(tk, "type provided when a constant was expected");
             }
             if is != NO_CONST && due == NO_CONST {
+                self.variant_for_type(tk);
                 fail(tk, "constant provided when a type was expected");
             }
             if is == due || due == ANYT {
