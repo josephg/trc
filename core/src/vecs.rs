@@ -58,8 +58,10 @@ fn may_leave(o: u8) -> bool {
 fn is_op(b: &Ir, i: &Inst) -> bool {
     matches!(i.op, op::CALL | op::CALLG) && b.extra[i.b as usize] & SIMDC != 0
 }
-/// `Vecs::points` for `b`, in which `uses` says of an instruction whether it is AVX.
-fn points(b: &Ir, uses: impl Fn(&Inst) -> bool, out: &mut Vec<u8>) {
+/// `Vecs::points` for `b`, in which `uses` says of an instruction whether it is AVX. `has`: the program is only for
+/// processors that have it, so it is there from the start; else a loop would have to tidy up each time round, for who
+/// comes in.
+fn points(b: &Ir, has: bool, uses: impl Fn(&Inst) -> bool, out: &mut Vec<u8>) {
     let n = b.insts.len();
     out.clear();
     out.resize(n, 0);
@@ -68,7 +70,7 @@ fn points(b: &Ir, uses: impl Fn(&Inst) -> bool, out: &mut Vec<u8>) {
     loop {
         let mut changed = false;
         // Is there a way here from above, and what is known on it?
-        let mut now = Some((false, false));
+        let mut now = Some((has, false));
         let mut go = |l: usize, now: (bool, bool)| {
             let new = (at[l].0 & now.0, at[l].1 | now.1);
             changed |= new != at[l];
@@ -306,8 +308,8 @@ impl Plan<'_> {
 }
 
 impl Vecs {
-    /// `free`: registers that nobody else in this fn uses.
-    pub fn plan(&mut self, g: &G, b: &Ir, home: &[i32], free: u32) {
+    /// `free`: registers that nobody else in this fn uses. `has`: see `points`.
+    pub fn plan(&mut self, g: &G, b: &Ir, home: &[i32], free: u32, has: bool) {
         self.of.clear();
         self.all.clear();
         self.steps.clear();
@@ -330,7 +332,7 @@ impl Vecs {
             return;
         }
         if self.avx {
-            points(b, |i| is_op(i) && has_avx(b.extra[i.b as usize]), &mut self.points);
+            points(b, has, |i| is_op(i) && has_avx(b.extra[i.b as usize]), &mut self.points);
         }
         if free == 0 {
             return;

@@ -439,6 +439,9 @@ pub struct Cg<I> {
     /// The last call with `SIMDC` that left a vector in the first register: which, the end of its code, and where it
     /// wrote it.
     pub vlast: (usize, usize, Ref),
+    /// x86-64: the call that takes the vector at this place, and not what the comparison before it would have made of
+    /// it. See `only_signs`.
+    pub signs: Option<(usize, Ref)>,
     pub vecs: crate::vecs::Vecs,
     pub home: Vec<i32>, // per local: register, or !frame offset; i32::MAX if unused
     pub kinds: Vec<u8>,
@@ -527,6 +530,7 @@ where
             win: false,
             out_align: 16,
             vlast: (0, 0, NOREF),
+            signs: None,
             vecs: Default::default(),
             insts: Default::default(),
             modes: false,
@@ -1530,7 +1534,8 @@ where
         self.vecs.avx = false;
         if Self::VECS && !b.win && (b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::VECTORS)) {
             let free = (Self::FLOCALS & !self.busy) >> 32;
-            self.vecs.plan(g, b, &self.home, free as u32);
+            let has = self.isa_bits & crate::features::isa::AVX != 0;
+            self.vecs.plan(g, b, &self.home, free as u32, has);
         }
         let vecs = !self.vecs.of.is_empty();
         self.modes = b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::MODES);

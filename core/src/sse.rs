@@ -3,6 +3,7 @@
 use crate::{
     cg::*,
     glob::*,
+    inline::each_ref,
     ir::*,
     neon::{by_name, bytes, constant, lanes, splat, types},
     x64::X64,
@@ -69,6 +70,81 @@ fn rows<'a>(
 const SP: u32 = 4;
 const CX: u32 = 1;
 
+/// The code of a line of a table that is one instruction of AVX, taken apart, so that it can have other registers than
+/// the first ones.
+struct Avx {
+    /// The second and third byte of the long prefix, but for what says which registers.
+    map: u8,
+    how: u8,
+    op: u8,
+    /// Which operand, the first or the second, is the one in the prefix and which that at the end.
+    n: usize,
+    m: usize,
+    /// It ends with the number.
+    num: bool,
+}
+impl Avx {
+    /// `two`: it reads two vectors and makes one. Else it makes a number of one.
+    fn of(code: &str, two: bool) -> Option<Avx> {
+        let (code, num) = code.strip_suffix("ii").map_or((code, false), |c| (c, true));
+        let bytes = |c: &str| -> Option<Vec<u8>> {
+            (0..c.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(c.get(i..i + 2)?, 16).ok())
+                .collect()
+        };
+        // `vmovdqa` of the second register to the first at the end.
+        let (code, to) = match code.strip_suffix("c5fd6fc1").or(code.strip_suffix("c5f96fc1")) {
+            Some(c) if two && !c.is_empty() => (c, 1),
+            _ => (code, 0),
+        };
+        let b = bytes(code)?;
+        let (map, how, op, end) = match b[..] {
+            [0xc5, how, op, end] if how & 0x80 != 0 => (1, how & 0x7f, op, end),
+            [0xc4, map, how, op, end] if map & 0xe0 == 0xe0 => (map & 31, how, op, end),
+            _ => return None,
+        };
+        let (n, m) = ((!how >> 3 & 15) as usize, (end & 7) as usize);
+        let fits = if two {
+            // Each of them once; what is there only once may be something that the instruction does not read.
+            end >> 6 == 3 && end >> 3 & 7 == to && n + m == 1
+        } else {
+            end == 0xc0 && n == 0 && map == 1 && matches!(op, 0xd7 | 0x50)
+        };
+        fits.then_some(Avx { map, how: how & 0x87, op, n, m, num })
+    }
+}
+
+/// Is the comparison `i`, `x < 0` for each lane, only there for a `simd_bitmask` right behind it? That takes the
+/// highest bit of each lane, which of `x` is the same. So core_arch writes `_mm_movemask_epi8`. Returns the call that
+/// is behind it.
+fn only_signs(g: &G, b: &Ir, i: usize, args: &[(Ref, u8)], ps: &[Ty], sret: Ref, ret: Ty) -> Option<usize> {
+    const LONG: usize = 1 << 14;
+    let of = types(g, *ps.first()?)?;
+    if !of.contains('i') || types(g, ret)? != of || rk(sret) != ADDR || rk(args[0].0) != ADDR || args[0].0 == sret {
+        return None;
+    }
+    let next = (i + 1..b.insts.len()).find(|j| b.insts[*j].op != op::NOP)?;
+    let c = b.insts[next];
+    let takes = matches!(c.op, op::CALL | op::CALLG)
+        && b.extra[c.b as usize] & SIMDC != 0
+        && crate::vecs::callee_name(g, b, &c) == "simd_bitmask"
+        && b.extra[c.b as usize + 2] == sret;
+    let lane = g.layout(g.vector(ps[0])?.0).size as usize;
+    if !takes || b.insts.len() > LONG || crate::neon::lanes(g, b, args[1].0, i, lane) != Some(0) {
+        return None;
+    }
+    // Nobody else looks at it: it is there where it is made and where it is taken.
+    let (mut places, mut extra) = (0, b.extra.to_vec());
+    for ins in b.insts {
+        places += (matches!(ins.op, op::SET | op::SETVAR) && ins.a == ri(sret) as u32) as usize * 3;
+        each_ref(&mut { *ins }, &mut extra, |r| {
+            places += (matches!(rk(*r), ADDR | LOC) && ri(*r) == ri(sret)) as usize
+        });
+    }
+    (places == 2).then_some(next)
+}
+
 impl Cg<X64> {
     pub fn simd1(&mut self, g: &G, b: &Ir, i: usize) -> bool {
         let done = self.simd2(g, b, i);
@@ -122,7 +198,7 @@ impl Cg<X64> {
         }
         let level = b.extra[x] >> LEVEL & 15;
         // Reference, and the kind of a number that is in memory there.
-        let args: Vec<(Ref, u8)> = (0..n)
+        let mut args: Vec<(Ref, u8)> = (0..n)
             .map(|j| {
                 let t = if ins.op == op::CALLG {
                     b.extra[x + 2 + n + j]
@@ -141,6 +217,15 @@ impl Cg<X64> {
             })
             .collect();
         let sret = b.extra[x + 1];
+        if name == "simd_lt" {
+            if let Some(next) = only_signs(g, b, i, &args, &ps, sret, ret) {
+                self.signs = Some((next, args[0].0));
+                self.simd_end(g, b, i, ret, sret);
+                return true;
+            }
+        } else if let Some((_, of)) = self.signs.take_if(|s| s.0 == i) {
+            args[0].0 = of;
+        }
         let number = |t: Ty| g.layout(g.inner(t)).kind;
         let operands = |c: &Self| args.iter().fold(0, |s, a| s | c.vec_set(a.0));
         if matches!(name, "simd_shuffle" | "simd_extract" | "simd_extract_dyn" | "simd_insert" | "simd_insert_dyn") {
@@ -305,6 +390,18 @@ impl Cg<X64> {
             self.simd_end(g, b, i, ret, sret);
             return true;
         }
+        // One instruction may take vectors from where they live, and leave its own where that is to live.
+        let home = |c: &Self, a: Ref, t: Ty| c.vecs.at(a).filter(|r| r.1 == g.layout(t).size).map(|r| r.0);
+        let short = match (kinds, to) {
+            ("vv" | "vvi" | "vvj", "v") => Avx::of(code, true),
+            ("v", "x") => Avx::of(code, false),
+            _ => None,
+        }
+        .filter(|_| {
+            (0..n.min(2)).all(|j| !kinds[j..].starts_with('v') || args[j].1 | number(ps[j]) == 0)
+                && (number(ret) != 0) == (to == "x")
+        });
+        let lives = |c: &Self, j: usize| short.as_ref().and_then(|_| home(c, args[j].0, ps[j]));
         let mut v = 0;
         // What the last one made is in v0 still.
         let mut had = [false; 2];
@@ -312,6 +409,7 @@ impl Cg<X64> {
             for j in (0..2.min(n)).rev() {
                 if (j == 0 || kinds.starts_with("vv"))
                     && args[j].1 | number(ps[j]) == 0
+                    && lives(self, j).is_none()
                     && self.just(g, b, i, args[j].0, ps[j])
                 {
                     had[j] = true;
@@ -330,7 +428,7 @@ impl Cg<X64> {
                 v += 1;
                 continue;
             }
-            if v < 2 && j < 2 && had[j] {
+            if v < 2 && j < 2 && (had[j] || lives(self, j).is_some()) {
                 v += 1;
                 continue;
             }
@@ -366,9 +464,21 @@ impl Cg<X64> {
                 _ => self.drop1(b, a),
             }
         }
-        self.bytes_of(code, num);
+        // Where the result lives, if it is there already.
+        let mut there = None;
+        if let Some(x) = &short {
+            let at = [0, 1].map(|j: usize| if j < n { lives(self, j).unwrap_or(j as u32) } else { 0 });
+            there = home(self, sret, ret).filter(|_| to == "v");
+            self.avx(x, there.unwrap_or(0), at);
+            if x.num {
+                self.e(num.unwrap_or(0) as u8 as u64, 1);
+            }
+        } else {
+            self.bytes_of(code, num);
+        }
         match to {
             "-" | "x" => {}
+            _ if there.is_some() => {}
             "t" => {
                 let (r, o) = self.base(b, sret, CX);
                 for (i, s) in [Self::A, Self::B].into_iter().enumerate() {
@@ -396,6 +506,20 @@ impl Cg<X64> {
         }
         self.simd_end(g, b, i, ret, sret);
         true
+    }
+    /// `x` with the result in `d` and its operands in `at`.
+    fn avx(&mut self, x: &Avx, d: u32, at: [u32; 2]) {
+        let two = x.n != x.m;
+        let (n, m) = (if two { at[x.n] } else { 0 }, at[x.m]);
+        let how = (x.how as u32 | (!n & 15) << 3) as u64;
+        let end = (0xc0 | (d & 7) << 3 | m & 7) as u64;
+        let far = if d < 8 { 0x80 } else { 0 };
+        if x.map == 1 && x.how & 0x80 == 0 && m < 8 {
+            self.e(0xc5 | (far | how) << 8 | (x.op as u64) << 16 | end << 24, 4);
+        } else {
+            let map = far | 0x40 | if m < 8 { 0x20 } else { 0 } | x.map as u64;
+            self.e(0xc4 | map << 8 | how << 16 | (x.op as u64) << 24 | end << 32, 5);
+        }
     }
     fn bytes_of(&mut self, code: &str, num: Option<i64>) {
         for c in code.as_bytes().chunks(2) {
@@ -884,4 +1008,18 @@ fn plan(l: &[(u32, u32)], sx: u32, level: u32) -> Option<Vec<Step>> {
         }
     }
     Some(o)
+}
+
+#[test]
+fn one_instruction() {
+    let is = |code, two| Avx::of(code, two).map(|x| (x.map, x.how, x.op, x.n, x.m, x.num));
+    // vpaddb ymm0, ymm0, ymm1; vpcmpgtb ymm1, ymm1, ymm0 and a copy; vcmpps with a number; vpmovmskb eax, ymm0
+    assert_eq!(is("c5fdfcc1", true), Some((1, 5, 0xfc, 0, 1, false)));
+    assert_eq!(is("c5f564c8c5fd6fc1", true), Some((1, 5, 0x64, 1, 0, false)));
+    assert_eq!(is("c5f8c2c1ii", true), Some((1, 0, 0xc2, 0, 1, true)));
+    assert_eq!(is("c5fdd7c0", false), Some((1, 5, 0xd7, 0, 0, false)));
+    // SSE; two of them; one that reads the same twice
+    for code in ["660ffcc1", "c5f5efc9c5f5f8c8", "c5fdefc0"] {
+        assert_eq!(is(code, true), None);
+    }
 }
