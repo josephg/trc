@@ -741,7 +741,8 @@ impl<'g> Fx<'g> {
                         l = self.known(l);
                     }
                     self.learn(l.ty());
-                    if l.ty().is_local() && mods(self.sh(l.ty())) != 0 {
+                    let waits = l.ty().is_local() && self.refers_to_open(l.ty());
+                    if l.ty().is_local() && mods(self.sh(l.ty())) != 0 && !waits {
                         l = self.known_ref(l);
                     }
                     let own = self.on() && !self.prim(l.ty());
@@ -787,12 +788,20 @@ impl<'g> Fx<'g> {
                     if DR && own {
                         self.land(m0);
                     }
+                    let own = if waits {
+                        l = self.told_by_right(t, l, r.ty());
+                        !self.prim(l.ty())
+                    } else {
+                        own
+                    };
                     self.st = st;
                     self.binat = at;
                     l = if own || self.on() && !self.prim(r.ty()) {
                         self.over_bin((t, at), l, r, t0, given)
                     } else {
-                        if self.tl_on {
+                        if self.tl_on && waits {
+                            self.tl_arith(given, at);
+                        } else if self.tl_on {
                             self.tl_operands(left, at);
                         }
                         self.arith(t, l, r, t0)
@@ -1486,7 +1495,7 @@ impl<'g> Fx<'g> {
         true
     }
     /// Is there a `ref` in the pattern from `q` to `end` that is for a part of the value itself? One behind an `&` is
-    /// for what that leads to.
+    /// for what that leads to, and one behind `a @` does not count, as `a` takes the value.
     pub(crate) fn binds_by_ref(&self, mut q: u32, end: u32) -> bool {
         let g = self.g;
         while q < end {
@@ -1495,7 +1504,9 @@ impl<'g> Fx<'g> {
             if t == kw(s::REF) {
                 return true;
             }
-            if !matches!(t, k::AND | k::ANDAND) {
+            if t.kind() == k::IDENT && g.tok(q) == k::AT {
+                q += 1;
+            } else if !matches!(t, k::AND | k::ANDAND) {
                 continue;
             }
             while matches!(g.tok(q), k::AND | k::ANDAND) || g.tok(q) == kw(s::MUT) {

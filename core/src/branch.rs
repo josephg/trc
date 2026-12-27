@@ -632,7 +632,7 @@ impl<'g> Fx<'g> {
                 if !guard && self.g.edition_of(self.p - 1) < "2024" {
                     fail(self.p - 1, "let chains are only allowed in Rust 2024 or later");
                 }
-                if self.tl_on && !guard {
+                if self.tl_on {
                     self.room
                         .tl
                         .chained
@@ -831,7 +831,7 @@ impl<'g> Fx<'g> {
             self.leave(scr);
             self.exit_to(base);
             if self.tl_on && y24 {
-                self.tl_condition_ends(chained, mark, b1);
+                self.tl_condition_ends(chained, mark, b1, false);
             } else {
                 if self.tl_on {
                     self.tl_past(b1, true);
@@ -1118,6 +1118,7 @@ impl<'g> Fx<'g> {
             self.bind_base = mark;
             self.tagc = tagc;
             (self.div, self.arm) = (false, true);
+            (self.tl.guard_from, self.tl.guard_chained) = (NONE, self.tl.chained.len());
             let (b0, k1, first) = (self.pends(), self.pn.len(), self.p);
             let alts = if again.is_some() { None } else { self.guarded_alts() };
             if let Some((guard, nested)) = alts.filter(|a| self.let_ahead(a.0 + 1)) {
@@ -1263,6 +1264,8 @@ impl<'g> Fx<'g> {
                 self.matched(b0);
             }
             self.arm = false;
+            let of_guard = std::mem::replace(&mut self.tl.guard_from, NONE);
+            let chained = self.tl.guard_chained;
             self.want(k::FATARROW, "`=>`");
             let (w, d) = self.mw(&m);
             // As a statement, such a body ends with its block, whatever comes next.
@@ -1299,8 +1302,10 @@ impl<'g> Fx<'g> {
             self.leave(base);
             if self.tl_on {
                 self.tl_past(b, true);
+                self.tl_condition_ends(chained, mark, of_guard, true);
+            } else {
+                self.pop_scope(mark);
             }
-            self.pop_scope(mark);
             if self.tl_on {
                 self.room.tl.put(trail::K::Arm, 0, self.room.p, 0, 0);
             }
@@ -1504,7 +1509,7 @@ impl<'g> Fx<'g> {
         };
         self.set(l, a);
     }
-    pub(super) fn may_change(&mut self, t: Ty) -> bool {
+    fn may_change(&mut self, t: Ty) -> bool {
         if mods(t) != 0 || t.is_prim() {
             return false;
         }
@@ -1539,6 +1544,10 @@ impl<'g> Fx<'g> {
     fn guard1(&mut self) -> u32 {
         if self.tl_on {
             let from = self.tl.at();
+            // Of several alternatives with a guard the last one stands for all.
+            let first = self.tl.guard_from.min(self.tl.brief.len() as u32);
+            let chained = self.tl.guard_chained;
+            self.tl.chained.truncate(chained);
             let hold = self.tl.holds.len() as u32;
             self.tl.holds.push(vec![]);
             self.room.tl.put(trail::K::Guard, 0, self.room.p, hold, self.room.tl.guard_of);
@@ -1546,6 +1555,7 @@ impl<'g> Fx<'g> {
             let f = self.guard0();
             let x = std::mem::replace(&mut self.tl.fork, NONE) != NONE;
             self.room.tl.put(trail::K::GuardEnd, x as u8, self.room.p, hold, from);
+            (self.tl.guard_from, self.tl.guard_chained) = (first, chained);
             return f;
         }
         self.guard0()
@@ -1932,7 +1942,7 @@ impl<'g> Fx<'g> {
             self.leave(scr);
             self.exit_to(m);
             if self.tl_on {
-                self.tl_condition_ends(chained, mark, b);
+                self.tl_condition_ends(chained, mark, b, false);
             } else {
                 self.pop_scope(mark);
             }

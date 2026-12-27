@@ -1,0 +1,62 @@
+#head
+#![allow(warnings)]
+use std::{cell::*, sync::*, rc::Rc};
+fn id<T>(t: T) -> T { t } fn use_<T>(_: T) {} fn t() -> String { String::new() }
+struct D<'a>(&'a u8); impl<'a> Drop for D<'a> { fn drop(&mut self) {} }
+impl<'a> D<'a> { fn get(&self) -> &'a u8 { self.0 } fn by(&self) -> &u8 { self.0 } fn on(&self) -> D<'_> { D(self.0) } fn n(&self) -> u8 { 0 } }
+struct N<'a>(&'a u8); impl<'a> N<'a> { fn by(&self) -> &u8 { self.0 } fn n(&self) -> u8 { 0 } }
+struct S { a: String, b: String } fn d(x: &u8) -> D<'_> { D(x) } fn c() -> bool { true }
+fn main() {}
+#end
+# `a @ pattern`: what is moved or borrowed as `&mut` cannot be bound twice, whatever is done with it.
+borrow-of-moved-value: fn f() { let a @ ref b=t(); }
+borrow-of-moved-value: fn f() { let a @ (ref b,_)=(t(),1); }
+E0382,cannot-move-out-of-value-because-it-is-borrowed BUT borrow-of-moved-value,cannot-move-out-of-value-because-it-is-borrowed: fn f() { let ref b @ a=t(); }
+ok: fn f() { let ref a @ (ref b,_)=(t(),1); }
+cannot-borrow-value-as-immutable-because-it-is-also: fn f() { let ref mut a @ (ref b,_)=(t(),1); }
+cannot-borrow-value-as-mutable-because-it-is-also: fn f() { let ref a @ (ref mut b,_)=(t(),1); }
+cannot-borrow-value-as-mutable-more-than-once-at: fn f() { let ref mut a @ (ref mut b,_)=(t(),1); }
+ok: fn f() { let a @ (b,_)=(1,2); }
+E0382: fn f() { let a @ (b,_)=(t(),2); }
+ok: fn f() { let a @ (_,b)=(t(),2); }
+E0382,cannot-move-out-of-value-because-it-is-borrowed BUT cannot-move-out-of-value-because-it-is-borrowed: fn f() { let ref a @ (b,_)=(t(),1); }
+ok: fn f() { let ref a @ (b,_)=(1,1); }
+ok: fn f() { let ref mut a @ (b,_)=(1,1); }
+ok: fn f() { let a @ b=1; }
+E0382: fn f() { let a @ b=t(); }
+ok: fn f() { let a @ ref b=1; }
+ok: fn f() { let mut a @ ref b=1; }
+ok: fn f() { let a @ ref mut b=1; }
+ok: fn f() { let a @ &b=&1; }
+ok: fn f() { let a @ &ref b=&t(); }
+E0505,E0716,borrow-of-moved-value BUT borrow-of-moved-value: fn f() { let a @ (ref b,ref c)=(t(),1); use_(b); }
+borrow-of-moved-value: fn f() { let a @ Some(ref b)=Some(t()) else { return }; }
+borrow-of-moved-value: fn f() { match t() { a @ ref b=>{} } }
+borrow-of-moved-value: fn f() { match (t(),1) { a @ (ref b,_)=>{} } }
+ok: fn f() { match (1,1) { a @ (ref b,_)=>{ use_(a); use_(b) } } }
+ok: fn f() { match (1,1) { a @ (ref mut b,_)=>{ use_(a) } } }
+cannot-borrow-value-as-mutable-because-it-is-also: fn f() { match (1,1) { ref a @ (ref mut b,_)=>{} } }
+ok: fn f() { match &t() { a @ b=>{} } }
+E0382: fn f() { match &mut t() { a @ b=>{} } }
+borrow-of-moved-value: fn f() { match &mut (t(),1) { a @ (b,_)=>{} } }
+ok: fn f() { match &(t(),1) { a @ (b,_)=>{ use_(a); use_(b) } } }
+borrow-of-moved-value: fn g(a @ ref b:String) {}
+borrow-of-moved-value: fn g(a @ (ref b,_):(String,u8)) {}
+borrow-of-moved-value: fn f() { let z=|a @ ref b:String| {}; }
+borrow-of-moved-value: fn f() { if let a @ ref b=t() {} }
+borrow-of-moved-value: fn f() { for a @ ref b in [t()] {} }
+borrow-of-moved-value: fn f() { let a @ [ref b,..]=[t(),t()]; }
+ok: fn f() { let [a @ ..,ref b]=[t(),t()]; }
+ok: fn f() { let a @ (_,_)=(t(),1); }
+ok: fn f() { match (t(),1) { a @ (_,1)=>{} _=>{} } }
+borrow-of-moved-value: fn f() { match (t(),1) { a @ (ref b,_) if c()=>{} _=>{} } }
+borrow-of-moved-value: fn f() { match (t(),1) { a @ (_,ref b)=>{ use_(a) } } }
+borrow-of-moved-value: fn f() { let x=(t(),1); let a @ (ref b,_)=x; }
+ok: fn f() { let x=(t(),1); let ref a @ (ref b,_)=x; use_(x); }
+E0510: fn f(mut x:&mut [(u8,[u8;2])]) { x[1].1[{x=&mut [];0}]; }
+ok: fn f() { let a @ (ref b,_)=(1,1); use_(b); }
+ok: fn f() { let a @ (ref b,_)=(1,1); use_(a); }
+ok: fn f() { let (a @ (ref b,_),ref c)=((1,1),1); use_(b); }
+ok: fn f() { let ref a @ (ref b,_)=(1,1); use_(b); }
+E0716: fn f() { let mut a @ (ref b,_)=(c() as u8,1); use_(b); }
+ok: fn f() { let x=(1,1); let a @ (ref b,_)=x; use_(b); }

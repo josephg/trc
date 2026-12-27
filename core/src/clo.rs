@@ -56,7 +56,9 @@ pub struct Notes {
     order: Vec<(u32, u32)>,
     /// Loads of the pointer of a box, whose type this is.
     boxes: Vec<(u32, Ty)>,
-    /// The same where the pointer is copied, as it is one that may be fat by instance: from where.
+    /// Loads of a `&mut` of this type that is lent as a `&` or `*const`.
+    lent: Vec<(u32, Ty)>,
+    /// The same as `boxes` where the pointer is copied, as it is one that may be fat by instance: from where.
     copied: Vec<(Ref, u32, Ty)>,
     /// Where the accesses in `roots` are written, and `PClo::why`.
     at: Vec<u32>,
@@ -64,7 +66,7 @@ pub struct Notes {
     /// What the rules since 2021 would change: see migrate.rs.
     changes: u8,
     /// For `trim`, of the lists in the order there.
-    settled: Settled<7>,
+    settled: Settled<8>,
 }
 impl Notes {
     /// Addresses of what references are made to.
@@ -79,6 +81,7 @@ impl Notes {
         self.ends.clear();
         self.order.clear();
         self.boxes.clear();
+        self.lent.clear();
         self.copied.clear();
         self.at.clear();
         self.settled.clear();
@@ -89,8 +92,18 @@ impl Notes {
 enum Step {
     Var(u32),
     Field(u32, Ty),
-    Deref(Ty, Ty), // type of the pointer; of the box, or `NONE`
+    Deref(Through),
     Elem,
+}
+/// What a dereference goes through.
+#[derive(Clone, Copy, PartialEq)]
+struct Through {
+    /// The type of the pointer, as it is read.
+    pointer: Ty,
+    /// Of the box that it is in, or `NONE`.
+    boxed: Ty,
+    /// Of the `&mut` that is there, if it is read as a `&`, or `NONE`. That is what a `move` closure holds.
+    lent: Ty,
 }
 #[derive(Clone, Copy, PartialEq)]
 struct Node {
@@ -951,16 +964,10 @@ impl Fx<'_> {
         let cmp = (op::EQ..=op::GE).contains(&o);
         self.narrow_(l.ty());
         let shift = o == op::SHL || o == op::SHR;
-        if self.wide(r.ty()) && !shift {
-            self.unify(l.ty(), r.ty());
-        }
         let ty = if cmp {
             t::BOOL
         } else {
             let v = self.newvar(false);
-            if self.wide(v) {
-                self.unify(l.ty(), v);
-            }
             self.narrow_(v);
             v
         };
@@ -976,6 +983,10 @@ impl Fx<'_> {
                         crate::places::pn::SHR
                     },
                 )
+            } else if self.wide(r.ty()) {
+                // Once the left one is known, the body is read again in any case: then with two halves, or with an
+                // impl.
+                self.imm(0)
             } else {
                 self.s(r)
             },
@@ -988,6 +999,10 @@ impl Fx<'_> {
             if let Some(x) = self.rems.0.iter().find(|x| x.0 == self.p - 1) {
                 return E::new(ty, S(self.frem(x.1, a, b)));
             }
+        }
+        if self.wide(ty) {
+            let v = self.poison(ty);
+            return E::new(ty, v);
         }
         E::new(ty, S(self.e2(o, l.ty(), a, b)))
     }
@@ -1714,8 +1729,8 @@ impl Fx<'_> {
         open(self, p) || open(self, r)
     }
     /// Where each of the arguments from the cursor on starts, and the `)`. Commas between the bars of a closure or in
-    /// type arguments separate nothing.
-    fn arg_starts(&self, n: usize) -> Vec<u32> {
+    /// type arguments separate nothing. Attributes in front of one are behind us, and those that a `cfg` leaves out.
+    fn arg_starts(&mut self, n: usize) -> Vec<u32> {
         let g = self.g;
         let mut q = self.p;
         let mut l = vec![q];
@@ -1723,6 +1738,13 @@ impl Fx<'_> {
         loop {
             let t = g.tok(q);
             match t.kind() {
+                k::HASH if due => {
+                    let here = std::mem::replace(&mut self.p, q);
+                    self.elem();
+                    q = std::mem::replace(&mut self.p, here);
+                    *l.last_mut().unwrap() = q;
+                    continue;
+                }
                 k::LP | k::LB | k::LC | k::NTO => {
                     q += t.payload() + 1;
                     due = false;
@@ -1857,6 +1879,9 @@ impl Fx<'_> {
                 }
                 if !self.eat(k::COMMA) && self.p != at[n] {
                     self.err("expected `,` or `)`");
+                }
+                if self.t() == k::HASH {
+                    self.elem();
                 }
                 if self.p != at[i + 1] {
                     self.err("expected `,` or `)`");
@@ -2386,6 +2411,7 @@ impl Fx<'_> {
     ) -> E {
         use std::mem::{replace, take};
         let g = self.g;
+        let briefs = self.tl.brief.len() as u32;
         let was = (self.tl.sc, self.tl.pp, self.tl.fork, self.tl.from, self.tl.own);
         if self.tl_on {
             self.tl.flush();
@@ -2530,6 +2556,8 @@ impl Fx<'_> {
             e = self.rv(e);
         }
         if !self.dead {
+            // What the body leaves without a name ends before the parameters.
+            self.tl.rest = briefs;
             self.ret_(e);
         } else {
             let e = self.coerce(e, ret);
@@ -3033,7 +3061,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn trim(&mut self, n: u32) {
         let x = &mut self.notes;
-        let [roots, uses, taken, ends, peeks, boxes, copied] = x.settled.before(n);
+        let [roots, uses, taken, ends, peeks, boxes, lent, copied] = x.settled.before(n);
         retain_from(&mut x.roots, roots, |r| r.0 < n);
         x.at.truncate(x.roots.len());
         retain_from(&mut x.uses, uses, |r| rk(r.0) != TMP || (ri(r.0) as u32) < n);
@@ -3041,10 +3069,34 @@ impl Fx<'_> {
         retain_from(&mut x.ends, ends, |r| *r < n);
         retain_from(&mut x.peeks, peeks, |r| *r < n);
         retain_from(&mut x.boxes, boxes, |r| r.0 < n);
+        retain_from(&mut x.lent, lent, |r| r.0 < n);
         retain_from(&mut x.copied, copied, |r| (ri(r.0) as u32) < n);
-        let lens =
-            [x.roots.len(), x.uses.len(), x.taken.len(), x.ends.len(), x.peeks.len(), x.boxes.len(), x.copied.len()];
+        let lens = [
+            x.roots.len(),
+            x.uses.len(),
+            x.taken.len(),
+            x.ends.len(),
+            x.peeks.len(),
+            x.boxes.len(),
+            x.lent.len(),
+            x.copied.len(),
+        ];
         x.settled.set(n, lens);
+    }
+    /// The reference `e` that a closure has captured is lent on as `kind`, before it becomes another one: by what a
+    /// closure reads its captures get their types and it its traits.
+    #[cold]
+    pub(super) fn lent_before(&mut self, e: E, kind: u32) -> E {
+        let was = self.sh(e.ty());
+        let (held, to) = self.der(was);
+        let from = self.pos();
+        let e = self.rv(e.typed(self.ptr_to(to, kind)));
+        if held != kind {
+            let insts = self.room.b.insts[from as usize..].iter().zip(from..);
+            let loads = insts.filter(|(i, _)| i.op == op::LOAD && mods(i.ty) != 0);
+            self.room.notes.lent.extend(loads.map(|(_, at)| (at, was)));
+        }
+        e
     }
     fn note_copied(&mut self, v: V, t: Ty) {
         if let L(p, o) | M(p, o) = v {
@@ -3170,8 +3222,14 @@ impl Fx<'_> {
                 if self.may_fat(ty) && self.der(ty).0 <= MUTREF
                     || mods(ty) != 0 && (self.der(ty).0 == REF || self.der(ty).0 == MUTREF && $mode == READ)
                 {
-                    let d =
-                        add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Deref(self.norm(ty, false), $box) });
+                    let d = add(
+                        &mut nodes,
+                        Node {
+                            par: m.0 - 1,
+                            off: m.1,
+                            step: Step::Deref(Through { pointer: self.norm(ty, false), boxed: $box, lent: Ty::NONE }),
+                        },
+                    );
                     used!(
                         (d, 0, m.2),
                         Ty::NONE,
@@ -3215,7 +3273,7 @@ impl Fx<'_> {
                     let r = $r;
                     let m = at!(r);
                     if m.0 != 0 && !known!(r) {
-                        let md = if let Step::Deref(t, _) = nodes[m.0 as usize - 1].step {
+                        let md = if let Step::Deref(Through { pointer: t, .. }) = nodes[m.0 as usize - 1].step {
                             if self.der(t).0 == MUTREF {
                                 WRITE
                             } else {
@@ -3253,16 +3311,19 @@ impl Fx<'_> {
                         }
                     }
                     if mods(ty) != 0 && self.der(ty).0 <= MUTREF {
+                        let noted =
+                            |l: &[(u32, Ty)]| l.iter().find(|x| x.0 == i as u32).map_or(Ty::NONE, |x| self.sh(x.1));
                         im[i] = (
                             add(
                                 &mut nodes,
                                 Node {
                                     par: m.0 - 1,
                                     off: m.1,
-                                    step: Step::Deref(
-                                        self.norm(ty, false),
-                                        notes.boxes.iter().find(|x| x.0 == i as u32).map_or(Ty::NONE, |x| self.sh(x.1)),
-                                    ),
+                                    step: Step::Deref(Through {
+                                        pointer: self.norm(ty, false),
+                                        boxed: noted(&notes.boxes),
+                                        lent: noted(&notes.lent),
+                                    }),
                                 },
                             ),
                             0,
@@ -3546,7 +3607,9 @@ impl Fx<'_> {
             }
         }
         for it in &mut items {
-            let Node { par, off, step: Step::Deref(t, bx) } = nodes[it.at.node as usize] else {
+            let Node { par, off, step: Step::Deref(Through { pointer: t, boxed: bx, .. }) } =
+                nodes[it.at.node as usize]
+            else {
                 continue;
             };
             // A reference to all that one points to is a copy of that one. So is one to what a box holds, if that has a
@@ -3775,7 +3838,7 @@ impl Fx<'_> {
         };
         loop {
             let q = self.path_among(paths, at);
-            let Node { par, off, step: Step::Deref(_, bx) } = nodes[at.node as usize] else {
+            let Node { par, off, step: Step::Deref(Through { boxed: bx, .. }) } = nodes[at.node as usize] else {
                 return q;
             };
             if q != NONE || bx == Ty::NONE {
@@ -3891,7 +3954,9 @@ impl Fx<'_> {
         }
         if val {
             if outer != NONE {
-                let Node { par, off, step: Step::Deref(t, x) } = nodes[outer as usize] else {
+                let Node { par, off, step: Step::Deref(Through { pointer: t, boxed: x, lent }) } =
+                    nodes[outer as usize]
+                else {
                     unreachable!()
                 };
                 at = if x != Ty::NONE {
@@ -3901,13 +3966,13 @@ impl Fx<'_> {
                         node: par,
                         off,
                         size: self.g.pw as u64 * if self.is_fat(t) { 2 } else { 1 },
-                        ty: t,
+                        ty: if lent != Ty::NONE { lent } else { t },
                     }
                 };
             }
         } else if inner != NONE {
             let n = inner;
-            let Step::Deref(t, _) = nodes[n as usize].step else {
+            let Step::Deref(Through { pointer: t, .. }) = nodes[n as usize].step else {
                 unreachable!()
             };
             let (k, inner) = self.der(t);
@@ -4129,8 +4194,14 @@ impl Fx<'_> {
                         let q = self.addr(r, o);
                         self.e1(op::FIELD, ty, q, i)
                     }
-                    Step::Deref(ty, t) => {
-                        let (S(r) | F(r, _)) = self.rv(E::new(ty, v)).v() else {
+                    Step::Deref(Through { pointer: ty, boxed: t, lent }) => {
+                        let e = E::new(ty, v);
+                        let e = if lent != Ty::NONE && self.incl {
+                            self.lent_before(e.typed(lent), REF)
+                        } else {
+                            self.rv(e)
+                        };
+                        let (S(r) | F(r, _)) = e.v() else {
                             self.err("unsupported capture")
                         };
                         if t != Ty::NONE && self.incl {

@@ -13,7 +13,7 @@ def one(i):
     x = subprocess.run(['rustc', '--edition', '2021', '-A', 'warnings', '--emit=metadata', '-o', d + '.o', d], capture_output=True, timeout=60)
     y = subprocess.run([a.cc, d, '-o', d + '.p'], capture_output=True, timeout=10)
     os.unlink(d)
-    if (x.returncode == 0) == (y.returncode == 0) and y.returncode in (0, 1) and b'internal' not in y.stderr: return x.returncode == 0
+    if (x.returncode == 0) == (y.returncode == 0) and y.returncode in (0, 1) and b'error: internal' not in y.stderr: return x.returncode == 0
     if y.returncode == 1 and b'suffix' in y.stderr: return False # we reject these also where nobody looks at them
     return f'{t!r}: rustc {x.returncode} {x.stderr.decode().splitlines()[:1]}, we {y.returncode} {y.stderr.decode().splitlines()[:1]}'
 with tempfile.TemporaryDirectory() as D, ThreadPoolExecutor(a.j) as e: l = list(e.map(one, range(a.n)))

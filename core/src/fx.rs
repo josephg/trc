@@ -165,8 +165,6 @@ mod skel;
 pub mod slots;
 #[path = "solve/mod.rs"]
 pub mod solve;
-#[path = "straight.rs"]
-pub mod straight;
 #[path = "tails.rs"]
 mod tails;
 #[path = "trail.rs"]

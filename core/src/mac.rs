@@ -1810,7 +1810,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             _ => fail(q, "expected pattern"),
         }
     }
-    fn attrs(&self, mut q: u32) -> u32 {
+    fn attrs(&mut self, mut q: u32) -> u32 {
         while self.t(q) == k::HASH && self.t(q + 1).kind() == k::LB {
             if DEEP {
                 self.attribute(q + 1);
@@ -6957,40 +6957,17 @@ impl G {
         }
         let (of, last) = LAST.get();
         let same = of == self.id;
-        let (mut p, mut l) = (self.put(q), (0, 0));
-        let near = if p != 0 {
-            let near = last.iter().find(|x| same && x.0 >= c.base && p.wrapping_sub(x.1) < 64);
-            l = match near {
-                Some(x) => match crate::lex::newlines(self.src, x.1) & !(!0 << (p - x.1)) {
-                    0 => x.2,
-                    m => (x.2 .0 + m.count_ones(), x.1 + 64 - m.leading_zeros() as usize),
-                },
-                None => self.line_in(c, p),
-            };
-            near
-        } else {
-            let near = last
-                .iter()
-                .filter(|x| x.2 .0 != 0 && q >= x.0 && q - x.0 < 64 && x.0 >= c.base)
-                .max_by_key(|x| x.0);
-            let (n, s) = match near {
-                Some(x) => {
-                    l = x.2;
-                    (q - x.0, x.1)
-                }
-                None if c.n >> 26 != 0 => return self.line(c.file, self.offset(q)),
-                None => {
-                    let (n, s, ..) = NEAR.with(|near| self.around(c, q - c.base, near));
-                    l = self.line_in(c, s);
-                    (q - c.base - n, s)
-                }
-            };
-            p = crate::lex::nth(self.src, s, n, &mut l).unwrap_or_else(|| {
-                let p = self.offset(q);
-                l = self.line_in(c, p);
-                p
-            });
-            near
+        let p = match self.put(q) {
+            0 => self.offset(q),
+            p => p,
+        };
+        let near = last.iter().find(|x| same && x.0 >= c.base && p.wrapping_sub(x.1) < 64);
+        let l = match near {
+            Some(x) => match crate::lex::newlines(self.src, x.1) & !(!0 << (p - x.1)) {
+                0 => x.2,
+                m => (x.2 .0 + m.count_ones(), x.1 + 64 - m.leading_zeros() as usize),
+            },
+            None => self.line_in(c, p),
         };
         let col = match near {
             Some(x) if x.2 == l => x.3 + self.chars(x.1, p),

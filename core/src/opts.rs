@@ -73,6 +73,8 @@ pub struct Opts {
     pub externs: Vec<(String, String)>,
     /// Those that only an `extern crate` finds: `--extern noprelude:name`.
     pub no_prelude: Vec<String>,
+    /// Those that are loaded if nobody names them, too: `--extern force:name`.
+    pub forced: Vec<String>,
     pub base: Option<String>,
     /// Other libraries to link (`-l`), as in `link::native_libs`.
     pub libs: Vec<(String, u64)>,
@@ -110,8 +112,6 @@ pub struct Opts {
     pub bck: u8,
     /// With the verdicts of rustc 1.100 without `-Zpolonius`.
     pub nll: bool,
-    /// `-C borrowck=full`
-    pub full: bool,
     pub libopt: bool,
     /// May code that is in the image be used?
     pub pre: bool,
@@ -933,16 +933,15 @@ pub fn parse(args: &[String]) -> Opts {
         given: Default::default(),
         features,
         nll: borrowck == "nll",
-        full: borrowck == "full",
         bck: if has("--library") {
             0
         } else {
             match borrowck.as_str() {
-                "yes" | "on" | "nll" | "full" => crate::fx::borrowck::CHECK,
+                "yes" | "on" | "nll" => crate::fx::borrowck::CHECK,
                 "" | "no" | "off" => 0,
                 "show" => crate::fx::borrowck::SHOW,
                 "trail" => crate::fx::borrowck::TRAIL,
-                v => bad(format!("`-C borrowck={v}`: yes, no, nll, full, show or trail")),
+                v => bad(format!("`-C borrowck={v}`: yes, no, nll, show or trail")),
             }
         },
         pre: !has("--no-precompiled")
@@ -1001,6 +1000,7 @@ pub fn parse(args: &[String]) -> Opts {
         base: last("--image").filter(|x| *x != "none").map(|x| x.into()),
         externs: vec![],
         no_prelude: vec![],
+        forced: vec![],
         libs: vec![],
         bin: String::new(),
         rlib: String::new(),
@@ -1027,6 +1027,9 @@ pub fn parse(args: &[String]) -> Opts {
         let (how, n) = n.rsplit_once(':').unwrap_or(("", n));
         if how.split(',').any(|x| x == "nounused") {
             silent.push(n.to_string());
+        }
+        if how.split(',').any(|x| x == "force") {
+            o.forced.push(n.into());
         }
         if how.split(',').any(|x| x == "noprelude") {
             o.no_prelude.push(n.into());

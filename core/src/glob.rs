@@ -1018,9 +1018,6 @@ pub struct G {
     pub bck: u8,
     /// `-C borrowck=nll`
     pub nll: bool,
-    /// `-C borrowck=full`: the borrow checker takes none of its quick paths, which must not change any answer: see
-    /// tools/fullcheck.py.
-    pub full: bool,
     /// `-C debug-assertions`, for `ub_checks()` and `ubchk.rs`.
     pub ub: bool,
     /// The routines of the runtime are made, which may have no objects.
@@ -1375,6 +1372,8 @@ pub struct G {
     /// Statics with fns that are called before `main`, and which come first, see `Fx::before_main`; those in other
     /// sections, and the bounds of these.
     pub firsts: Mutex<Vec<(ConstId, u32)>>,
+    /// The root modules of the crates that this one has looked for by their names, see `drive::unnamed`.
+    pub named_crates: std::sync::RwLock<std::collections::BTreeSet<u32>>,
     /// `--crate-type proc-macro`
     pub procmac: Told<bool>,
     /// With `--test`.

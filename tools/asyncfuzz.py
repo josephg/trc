@@ -87,6 +87,8 @@ fn nest(n: i32) -> N { let s = |a: i32| S { a, b: 3, c: 1 << 33 | a as u64, d: [
 #[inline(never)] fn moved<T>(t: T) -> T { over(3); std::hint::black_box(t) }
 #[inline(never)] fn over(n: u64) -> u64 { let a = std::hint::black_box([n; 70]); a[9] }
 fn apply<R>(f: impl FnOnce(u8) -> R) -> R { let r = f(1); over(5); r }
+type Later<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>;
+fn boxed<'a, T: 'a, F: std::future::Future<Output = T> + 'a>(f: impl FnOnce(u8) -> F + 'a) -> Box<dyn FnOnce(u8) -> Later<'a, T> + 'a> { Box::new(move |z| Box::pin(f(z))) }
 """
 
 class Var:
@@ -173,14 +175,14 @@ class Gen:
         """A closure or an async block that uses parts of a variable, and what it gives."""
         r = s.r; v, w = s.new(), s.new(); out = [f'let mut {v}: N = nest({r.randrange(90)});']; ref = r.randrange(5); at = v
         if ref < 2: at = w; out.append(f'let {w} = &{"mut " if ref else ""}{v};')
-        way = s.used(at, t, r.randrange(1, 3), ref == 0, True)
+        way = s.used(at, t, r.randrange(1, 3), [True, None, False][min(ref, 2)], True)
         return '{ ' + ' '.join(out) + f' {way} }}'
     def used(s, v, t, deep, shared, wait):
-        """Of type t: code that makes something that uses parts of `v`, and calls or awaits it. `shared`: `v` is a `&`. `wait`: may there be an `.await`?"""
+        """Of type t: code that makes something that uses parts of `v`, and calls or awaits it. `shared`: `v` is a `&`, or None: a `&mut`. `wait`: may there be an `.await`?"""
         r = s.r; asy = wait and s.p(.75); mv = 'move ' if s.p(.7) else ''; f = s.new()
         places = lambda u: [f'{v}.{x}' for x in {'i32': ['i.1.a', 'i.1.d[1]', 'b.a', 'b.d[0]'], 'u64': ['i.1.c', 'i.1.e.1', 'b.c', 'b.e.1', 'p.n', 'q.1.n'], 'u8': ['a', 'i.1.b', 'i.1.e.0', 'q.0'], 'S': ['i.1'], '[i32; 4]': ['i.1.d', 'b.d'], '(u8, u64)': ['i.1.e', 'b.e'], 'D': ['p.a', 'p.b', 'q.1.a', 'q.1.b'], 'P': ['p', 'q.1']}[u]]
         any_ = lambda l: r.choice(places(r.choice(l))); plain = ['i32', 'u64', 'u8', 'S', '[i32; 4]', '(u8, u64)', 'D', 'P']
-        kind = r.randrange(4) if asy else 4; inside = asy; l = []; calls = 0
+        kind = r.randrange(4) if asy else 4; inside = asy; l = []; s.takes = kind == 1 # such a block takes what the closure has: it can be called only once
         stop = lambda: f'y({r.randrange(3)}, ()).await;' if inside else 'over(4);'
         for _ in range(r.randrange(1, 4)):
             c = r.randrange(9); n = s.new()
@@ -188,18 +190,21 @@ class Gen:
             elif c < 5: l.append(f'let {n} = &{any_(plain)}; {stop()} {n}.say();')
             elif c == 5 and not shared: l.append(f'{r.choice(places("u64"))} ^= 5; {stop()}')
             elif c == 6 and not shared: l.append(f'let {n} = &mut {r.choice(places("i32"))}; {stop()} *{n} ^= 3; {n}.say();')
-            elif c == 7 and not shared and s.p(.4): l.append(f'let {n} = {r.choice(places("D"))}; {stop()} {n}.say();'); calls = 1
+            elif c == 7 and shared is False and s.p(.4): l.append(f'let {n} = {r.choice(places("D"))}; {stop()} {n}.say();'); s.takes = True
             else: l.append(stop())
         if t in ('i32', 'u64', 'u8', 'S', '[i32; 4]', '(u8, u64)') and s.p(.8): x = r.choice(places(t))
         else: x = s.lit(t)
-        if deep > 1 and s.p(.6): x = s.used(v, t, deep - 1, shared, inside)
+        if deep > 1 and s.p(.6): takes = s.takes; x = s.used(v, t, deep - 1, shared, inside); s.takes |= takes or shared is not True and 'move ' in x
         b = '{ ' + ' '.join(l) + f' {stop()} {x} }}'
         if kind == 0: # a block
             return r.choice(['{%s}.await', 'moved(%s).await', 'pass(%s).await', 'Box::pin(%s).await', '{ let g = %s; over(2); moved(g).await }']) % f'async {mv}{b}'
         a = f'|_z: u8| {b}' if kind != 1 else f'|_z: u8| async {r.choice(["move ", "move ", mv])}{b}'
         c = (f'async {mv}' if kind > 1 and asy else mv) + a; w = '.await' if asy else ''
-        l = [f'apply({c}){w}', f'apply(moved({c})){w}', f'moved(apply({c})){w}', f'{{ let {f} = moved({c}); let g = {f}(1); over(6); g{w} }}', f'{{ let mut {f} = {c}; {f}(1){w} }}', f'(moved(Box::new({c}) as Box<dyn FnOnce(u8) -> _>))(1){w}']
-        if asy: l += [f'once(1u8, {c}).await', f'plain(1u8, {c}).await'] + ([] if calls else [f'twice(1u8, {c}).await'])
+        static = t.replace('&str', "&'static str")
+        boxed = f'(moved(Box::new({c}) as Box<dyn FnOnce(u8) -> {static}>))(1)'
+        if asy: boxed = f'(moved(boxed({c})))(1).await'
+        l = [f'apply({c}){w}', f'apply(moved({c})){w}', f'moved(apply({c})){w}', f'{{ let mut {f} = moved({c}); let g = {f}(1); over(6); g{w} }}', f'{{ let mut {f} = {c}; {f}(1){w} }}', boxed]
+        if asy: l += [f'once(1u8, {c}).await', f'plain(1u8, {c}).await'] + ([] if s.takes else [f'twice(1u8, {c}).await'])
         return r.choice(l)
     def expr(s, t, d):
         r = s.r
@@ -395,7 +400,7 @@ def program(seed):
     if WIDE: out += WIDE_HEAD
     if MACROS: out = out.replace('fn main() { ', 'fn main() { dbg!(1); ')
     turn = coroutines if CORO else lambda p: p
-    return turn(out.replace('&str, ', "&'static str, ").replace(': &str', ": &'static str").replace('-> &str', "-> &'static str") + g.fn('test', 'u64', [], 3))
+    return turn(out.replace('Option<&str>', "Option<&'static str>").replace('&str, ', "&'static str, ").replace(': &str', ": &'static str").replace('-> &str', "-> &'static str") + g.fn('test', 'u64', [], 3))
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--cc', required=True); p.add_argument('-n', type=int, default=100); p.add_argument('-s', type=int, default=0); p.add_argument('-j', type=int, default=3)

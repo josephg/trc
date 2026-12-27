@@ -453,6 +453,10 @@ impl G {
                     continue;
                 }
                 let gv = if VIS { self.narrower(cv, gb.vis) } else { 0 };
+                // `use Trait::*` would bring its fns, with a feature that is missing here.
+                if dk(gb.target) == d::TRAIT {
+                    continue;
+                }
                 let (own, tm) = if dk(gb.target) == d::MOD {
                     ((di(gb.target) as u32).into(), di(gb.target) as u32)
                 } else {
@@ -579,7 +583,28 @@ impl G {
     /// The crate `sym` among those that the crate of `m` was given: such a name hides one of the prelude.
     #[cold]
     pub fn other_crate(&self, m: u32, sym: u32) -> Def {
-        self.names.get(self.crate_of(m), EXT | sym).ty
+        self.crate_given(self.crate_of(m), sym)
+    }
+    /// The crate that the one with this `root` was given as `sym`, and notes that this one is named.
+    fn crate_given(&self, root: u32, sym: u32) -> Def {
+        self.is_named(root, self.names.get(root, EXT | sym).ty)
+    }
+    /// The one with this `root` has found the crate `of` by its name.
+    fn is_named(&self, root: u32, of: Def) -> Def {
+        if dk(of) == d::MOD && root == self.root.peek() {
+            let module = di(of) as u32;
+            let known = self.named_crates.read().unwrap().contains(&module);
+            if !known {
+                self.named_crates.write().unwrap().insert(module);
+            }
+        }
+        of
+    }
+    /// Has this crate looked for the one that it was given as `name`?
+    pub fn was_named(&self, name: &str) -> bool {
+        let id = self.crates.last().unwrap().externs.iter().find(|x| x.0 == name).unwrap().1;
+        let root = self.crates.iter().find(|c| c.id == id).unwrap().root;
+        self.named_crates.read().unwrap().contains(&root)
     }
     /// What the prelude has for module `m` as `sym`.
     #[inline]
@@ -751,7 +776,7 @@ impl G {
     /// What `extern crate sym` finds in the crate of module `m`.
     pub fn krate(&self, m: u32, sym: u32) -> Def {
         let root = self.crate_of(m);
-        match self.names.get(root, EXT | sym).ty {
+        match self.crate_given(root, sym) {
             Def::NONE => self.no_prelude(root, sym).unwrap_or_else(|| self.names.get(0, sym).ty),
             r => r,
         }
@@ -761,12 +786,12 @@ impl G {
     fn no_prelude(&self, root: u32, sym: u32) -> Option<Def> {
         let user = self.crate_with(root)?;
         let id = user.externs.iter().find(|x| x.0 == self.name(sym))?.1;
-        Some(mkdef(d::MOD, self.crates.iter().find(|c| c.id == id)?.root))
+        Some(self.is_named(root, mkdef(d::MOD, self.crates.iter().find(|c| c.id == id)?.root)))
     }
     /// The crate that has the name `sym` in the crate of module `m`: what `::sym` is there.
     #[inline(never)]
     pub fn outside(&self, m: u32, sym: u32) -> Def {
-        match self.names.get(self.crate_of(m), EXT | sym).ty {
+        match self.crate_given(self.crate_of(m), sym) {
             Def::NONE
                 if sym == crate::lex::s::STD
                     && self.unseen.name
