@@ -1,6 +1,8 @@
 // The highest bits of lanes: a comparison with 0 before `_mm_movemask_epi8` and the like is left out only where that is the same.
 #![feature(core_intrinsics, repr_simd)]
 #![allow(internal_features, non_camel_case_types)]
+#[cfg(target_arch = "x86_64")]
+mod x {
 use std::arch::x86_64::*;
 use std::hint::black_box as b;
 use std::intrinsics::simd::{simd_bitmask, simd_lt};
@@ -43,7 +45,7 @@ unsafe fn large(x: __m512i) -> (u16, u8, u64, u32) { (_mm512_movepi32_mask(x), _
 #[target_feature(enable = "avx2")]
 unsafe fn middle(x: __m256i) -> (i32, i32, i32) { (_mm256_movemask_epi8(x), _mm256_movemask_ps(_mm256_castsi256_ps(x)), _mm256_movemask_pd(_mm256_castsi256_pd(x))) }
 fn show(x: i8s) -> [i8; 16] { unsafe { std::mem::transmute(x) } }
-fn main() {
+pub fn main() {
     let x = b(i8s([1, -1, 0, -128, 127, 5, -7, 0, 0, 3, -3, 1, 1, -1, -1, 4]));
     println!("{:x} {:x} {:?} {:?}", signs(x), twice(x).0, show(twice(x).1), after(x));
     println!("{:x} {:x} {:x}", one(x), most(x), swapped(x));
@@ -55,4 +57,9 @@ fn main() {
     if is_x86_feature_detected!("avx512bw") && is_x86_feature_detected!("avx512dq") { println!("{:x?}", unsafe { large(std::mem::transmute(l)) }); }
     if is_x86_feature_detected!("avx2") { println!("{:x?}", unsafe { middle(std::mem::transmute([l[0], l[1], l[2], l[3], l[4], l[5], l[6], l[7]])) }); }
     if is_x86_feature_detected!("avx2") { println!("{:?}", unsafe { find(&text, b(4)) }); }
+}
+}
+fn main() {
+    #[cfg(target_arch = "x86_64")]
+    x::main();
 }
