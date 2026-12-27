@@ -1,5 +1,5 @@
 # How much of our errors is as in rustc's .stderr, tools/messages.py, written by --update tests-1.101.0.
-# messages of 10542 tests: number 7630 (72.4%), places 5692 (54.0%), lines 5431 (51.5%), codes 6484 (61.5%), heads 4348 (41.2%), exact 957 (9.1%)
+# messages of 10542 tests: number 7629 (72.4%), places 5691 (54.0%), lines 5430 (51.5%), codes 6483 (61.5%), heads 4347 (41.2%), exact 957 (9.1%)
 = exact
 abi: abi-typo-unstable#feature_disabled
 allocator: function-allocator
@@ -378,7 +378,7 @@ linkage-attr: linkage3 linkage4
 linkage-attr/raw-dylib/windows: link-ordinal-invalid-format link-ordinal-not-foreign-fn
 lint: anonymous-reexport bare-trait-objects-path c-void-returns cli-lint-override#forbid_warn cli-lint-override#warn_deny dropping_copy_types-issue-125189 dropping_copy_types-issue-125189-can-not-fixed dropping_copy_types-macros dropping_references-can-fixed extern-C-fnptr-lints-slices forbid-always-trumps-cli#allow-first-lint forbid-always-trumps-cli#allow-first-mix2 forbid-always-trumps-cli#forbid-first-group forbid-always-trumps-cli#forbid-first-lint forbid-always-trumps-cli#forbid-first-mix1 forbid-always-trumps-cli#forbid-first-mix2 forbid-group-group-1 forgetting_copy_types-can-fixed forgetting_references-can-fixed issue-35075 issue-63364 issue-79744 issue-99387 lint-attr-non-item-node lint-change-warnings lint-forbid-attr lint-forbid-cmdline-1 lint-group-nonstandard-style lint-misplaced-attr lint-missing-doc-crate-flags lint-nonstandard-style-unicode-2 lint-removed lint-removed-cmdline lint-renamed lint-renamed-cmdline lint-shorthand-field lint-struct-necessary lint-type-overflow2 lint-unconditional-drop-recursion negative_literals recommend-literal renamed-lints-still-apply static-mut-refs-interior-mutability static-mut-refs-interior-mutability-no-sugg unused-borrows unused-parens-trailing-space-issue-158583 unused_parens_follow_ident warn-unused-inline-on-fn-prototypes
 lint/dangling-pointers-from-temporaries: allow calls cstring-as-ptr example-from-issue123613 ext methods temporaries types
-lint/dead-code: closure-bang lint-dead-code-1 lint-dead-code-5 lint-dead-code-6 offset-of pub-field-in-priv-mod unused-adt-impl-pub-trait-with-assoc-const unused-struct-derive-default unused-struct-variant unused-variant
+lint/dead-code: closure-bang lint-dead-code-1 lint-dead-code-5 lint-dead-code-6 offset-of pub-field-in-priv-mod unused-adt-impl-pub-trait-with-assoc-const unused-struct-derive-default unused-variant
 lint/dead-code-pub-in-binary: allow-dead-code-transitive basic deny-lint interaction-allow-dead-code library no-mangle-items
 lint/decorate-ice: decorate-can-emit-warnings
 lint/for-loops-over-fallibles: macro-issue-140747 macro-iterator-next
@@ -753,7 +753,7 @@ lifetimes/raw: raw-lt-invalid-raw-id use-of-undeclared-raw-lifetimes
 limits: issue-17913
 link-native-libs: issue-43925 link-attr-validation-late
 lint: const-n-is-zero deny-inside-forbid-ignored#cli_forbid deny-inside-forbid-ignored#cli_forbid_warnings deny-inside-forbid-ignored#source_only forbid-group-group-2 implicit_autorefs inline-exported invalid_null_args invalid_value issue-103435-extra-parentheses issue-104392 issue-70819-dont-override-forbid-in-same-scope lint-attr-everywhere-early lint-attr-everywhere-late lint-deref-nullptr lint-missing-doc lint-nonstandard-style-unicode-1 lint-nonstandard-style-unicode-3 lint-output-format lint-overflowing-ops#noopt lint-overflowing-ops#opt lint-overflowing-ops#opt_with_overflow_checks lint-qualification lint-stability-fields-deprecated lint-unconditional-recursion opaque-ty-ffi-normalization-cycle outer-forbid reasons-erroneous reasons-forbidden reference_casting runtime-symbols static-mut-refs#e2024 suggestions unaligned_references#current unaligned_references#next unnecessary-extern-crate unused-parens-for-macro-call-with-brace unused-parens-macro-pat-issue-86959#e2018 unused-parens-macro-pat-issue-86959#e2021
-lint/dead-code: allow-trait-or-impl issue-41883 lint-dead-code-3 lint-dead-code-4 multiple-dead-codes-in-the-same-struct tuple-struct-field
+lint/dead-code: allow-trait-or-impl issue-41883 lint-dead-code-3 lint-dead-code-4 multiple-dead-codes-in-the-same-struct tuple-struct-field unused-struct-variant
 lint/dead-code-pub-in-binary: library-normal
 lint/improper-ctypes: lint-73249-3 lint-73249-5 lint-73251-2 lint-94223 lint-enum
 lint/internal: trivial-diagnostics

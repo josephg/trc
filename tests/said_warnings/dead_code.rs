@@ -1,4 +1,4 @@
-// Uses that are easy to overlook: rustc 1.101 finds two more, a field that nothing reads and `m::n::a`.
+// Uses that are easy to overlook: rustc 1.101 finds one more, `m::n::a`.
 use std::collections::HashMap;
 struct A; impl A { fn new() -> A { A } fn via_value(x: u8) -> u8 { x } fn via_self(&self) { Self::inner() } fn inner() {} fn turbo<T>(&self) {} fn chained(self) -> Self { self } fn in_const() -> u8 { 1 } const fn cf() -> usize { 2 } fn in_macro(&self) -> u8 { 1 } fn in_own(&self) -> u8 { 2 } fn only_dead(&self) {} }
 macro_rules! call { ($o:expr, $m:ident) => { $o.$m() } } macro_rules! path { ($p:path) => { $p(1) } } macro_rules! name { ($i:ident) => { $i } }
@@ -16,3 +16,6 @@ fn dead1() { dead2(); A::new().only_dead(); } fn dead2() { dead1() }
 struct G<T>(T); impl<T> G<T> { fn get(&self) -> &T { &self.0 } fn set(&mut self, t: T) { self.0 = t } } impl G<u8> { fn special(&self) {} }
 pub fn main() { let a = A::new(); let v: Vec<u8> = vec![1u8].into_iter().map(A::via_value).map(helper).collect(); a.via_self(); a.turbo::<u8>(); let a = a.chained().chained(); static S: [u8; A::cf()] = [0; A::cf()]; let _ = [0u8; len()];
  println!("{} {:?} {}", a.in_macro(), v, S.len()); let _ = call!(a, in_own); let _ = path!(p2); let f = name!(cb); f(); let c = Closures { f: ptr }; (c.f)(); let _ = vec![0; in_arr()]; let d: &dyn Shape = &a; d.name(); gen(&a); let _ = B + B; for _ in B {} let _ = v.ext(); a.sub(); let _ = fut(); let _ = En::from_u8(1); m::a(); see(); let _ = HashMap::<u8, u8>::new(); let _ = G(1u8).get(); let _ = None.unwrap_or_else(dflt); }
+// A parameter behind a comma is no field in a pattern.
+mod told { pub struct At { msg: u8, line: u8, col: u8 } pub fn at(line: u8, col: u8, msg: u8) -> At { At { msg: msg, line: line, col: col } } } pub use told::at;
+pub struct Two { a: u8, b: u8, c: u8 } pub fn two(t: Two) -> u8 { let Two { a, b: _, c } = t; a + c } pub fn make() -> Two { Two { a: 1, b: 2, c: 3 } }

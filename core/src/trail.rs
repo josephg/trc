@@ -1441,7 +1441,7 @@ impl Fx<'_> {
             p.tk = recv;
         }
         let direct = way.iter().all(|x| x.0 != El::Deref);
-        direct && way.len() > 1 && !self.cmode && !self.lasting(recv, m) && !self.unsure
+        direct && way.len() > 1 && !self.cmode && self.lasts_or_not(recv, m) == Some(false)
     }
     /// The outer `&` of the `&&` at `amp`, of type `ty`: it borrows the pointer that was read last, which has no name.
     #[cold]

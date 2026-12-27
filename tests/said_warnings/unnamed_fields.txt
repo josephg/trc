@@ -1,0 +1,77 @@
+warning: field `0` is never read
+ --> unnamed_fields.rs:3:10
+  |
+3 | struct Q(u8); struct R(u8, u8); struct S(u8, (u8, u8)); struct T(R, u8); struct V(u8); struct W(u8, u8); struct X<T>(T, u8); struct Y...
+  |          ^^
+  |
+  = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `0` is never read
+ --> unnamed_fields.rs:3:42
+  |
+3 | struct Q(u8); struct R(u8, u8); struct S(u8, (u8, u8)); struct T(R, u8); struct V(u8); struct W(u8, u8); struct X<T>(T, u8); struct Y...
+  |                                          ^^
+
+warning: field `1` is never read
+ --> unnamed_fields.rs:3:69
+  |
+3 | struct Q(u8); struct R(u8, u8); struct S(u8, (u8, u8)); struct T(R, u8); struct V(u8); struct W(u8, u8); struct X<T>(T, u8); struct Y...
+  |                                                                     ^^
+
+warning: field `0` is never read
+ --> unnamed_fields.rs:3:97
+  |
+3 | struct Q(u8); struct R(u8, u8); struct S(u8, (u8, u8)); struct T(R, u8); struct V(u8); struct W(u8, u8); struct X<T>(T, u8); struct Y...
+  |                                                                                                 ^^
+
+warning: field `1` is never read
+ --> unnamed_fields.rs:3:121
+  |
+3 | struct Q(u8); struct R(u8, u8); struct S(u8, (u8, u8)); struct T(R, u8); struct V(u8); struct W(u8, u8); struct X<T>(T, u8); struct Y...
+  |                                                                                                                         ^^
+
+warning: field `0` is never read
+ --> unnamed_fields.rs:4:23
+  |
+4 | enum A { One(u8), Two(u8, u8), Three(u8), Four(String), Five(u8), Six(u8, u8), Seven(u8), Never(u8) }
+  |                       ^^
+
+warning: field `0` is never read
+ --> unnamed_fields.rs:4:48
+  |
+4 | enum A { One(u8), Two(u8, u8), Three(u8), Four(String), Five(u8), Six(u8, u8), Seven(u8), Never(u8) }
+  |                                                ^^^^^^
+
+warning: field `0` is never read
+ --> unnamed_fields.rs:4:62
+  |
+4 | enum A { One(u8), Two(u8, u8), Three(u8), Four(String), Five(u8), Six(u8, u8), Seven(u8), Never(u8) }
+  |                                                              ^^
+
+warning: field `1` is never read
+ --> unnamed_fields.rs:4:75
+  |
+4 | enum A { One(u8), Two(u8, u8), Three(u8), Four(String), Five(u8), Six(u8, u8), Seven(u8), Never(u8) }
+  |                                                                           ^^
+
+warning: variant `Never` is never constructed
+ --> unnamed_fields.rs:4:91
+  |
+4 | enum A { One(u8), Two(u8, u8), Three(u8), Four(String), Five(u8), Six(u8, u8), Seven(u8), Never(u8) }
+  |                                                                                           ^^^^^
+
+warning: field `0` is never read
+ --> unnamed_fields.rs:5:14
+  |
+5 | enum B { One(u8) } enum Op { Add(Box<Op>, Box<Op>), Num(u8) }
+  |              ^^
+
+warning: field `0` is never read
+ --> unnamed_fields.rs:5:57
+  |
+5 | enum B { One(u8) } enum Op { Add(Box<Op>, Box<Op>), Num(u8) }
+  |                                                         ^^
+
+warning: 12 warnings emitted
+
+exit 0

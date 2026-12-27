@@ -6,7 +6,7 @@ use super::{
     migrate::Part,
     *,
 };
-use crate::util::Buckets;
+use crate::util::{retain_from, Buckets, Settled};
 
 /// A closure of the fn being checked. Its types may still be inferred.
 pub struct PClo {
@@ -51,6 +51,8 @@ pub struct Notes {
     why: [(u32, u8); 2],
     /// What the rules since 2021 would change: see migrate.rs.
     changes: u8,
+    /// For `trim`, of the lists in the order there.
+    settled: Settled<7>,
 }
 impl Notes {
     /// Addresses of what references are made to.
@@ -67,6 +69,7 @@ impl Notes {
         self.boxes.clear();
         self.copied.clear();
         self.at.clear();
+        self.settled.clear();
     }
 }
 /// Step from a captured variable to a place in it. `off`: constant offset in the parent before the step.
@@ -2850,6 +2853,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn note_whole(&mut self, i: usize, r: Ref, off: u32, ty: Ty) {
         self.notes.uses.insert(i, (r, off, READ, ty));
+        self.notes.settled.inserted(1, i);
     }
     /// The same place by an access of its own, so that parts of a pattern can be captured one by one.
     #[cold]
@@ -2933,14 +2937,18 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn trim(&mut self, n: u32) {
         let x = &mut self.notes;
-        x.roots.retain(|r| r.0 < n);
+        let [roots, uses, taken, ends, peeks, boxes, copied] = x.settled.before(n);
+        retain_from(&mut x.roots, roots, |r| r.0 < n);
         x.at.truncate(x.roots.len());
-        x.uses.retain(|r| rk(r.0) != TMP || (ri(r.0) as u32) < n);
-        x.taken.retain(|r| *r < n);
-        x.ends.retain(|r| *r < n);
-        x.peeks.retain(|r| *r < n);
-        x.boxes.retain(|r| r.0 < n);
-        x.copied.retain(|r| (ri(r.0) as u32) < n);
+        retain_from(&mut x.uses, uses, |r| rk(r.0) != TMP || (ri(r.0) as u32) < n);
+        retain_from(&mut x.taken, taken, |r| *r < n);
+        retain_from(&mut x.ends, ends, |r| *r < n);
+        retain_from(&mut x.peeks, peeks, |r| *r < n);
+        retain_from(&mut x.boxes, boxes, |r| r.0 < n);
+        retain_from(&mut x.copied, copied, |r| (ri(r.0) as u32) < n);
+        let lens =
+            [x.roots.len(), x.uses.len(), x.taken.len(), x.ends.len(), x.peeks.len(), x.boxes.len(), x.copied.len()];
+        x.settled.set(n, lens);
     }
     fn note_copied(&mut self, v: V, t: Ty) {
         if let L(p, o) | M(p, o) = v {
