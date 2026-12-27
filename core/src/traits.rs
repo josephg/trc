@@ -1,5 +1,7 @@
 //! Which type has which trait: `holds` and `select` for types without parameters, `follows` with bounds in scope,
 //! `auto`.
+use crate::fail::Unmet;
+use crate::unmet::Step;
 use crate::{attr, glob::*, lex::*, util::*};
 
 thread_local!(static GOALS: std::cell::RefCell<Goals> = const { std::cell::RefCell::new(Goals { l: vec![],
@@ -720,9 +722,23 @@ impl G {
     /// The error where `t: tr` does not hold.
     #[cold]
     pub fn unmet(&self, site: Written, tr: TraitId, t: Ty) -> CompileError {
-        let (whole, first) = (t, tr);
-        let crate::unmet::Innermost { goal, inside, impls } = self.innermost(tr, t);
-        let (tr, t) = (goal.tr, goal.args);
+        self.unmet_for(site, tr, t, vec![], &[])
+    }
+    /// The same, where `outer` stands between that and what was asked for.
+    #[cold]
+    pub fn unmet_for(&self, site: Written, tr: TraitId, t: Ty, outer: Vec<Step>, env: &[Bound]) -> CompileError {
+        let first = tr;
+        let mut why = self.innermost(tr, t, env);
+        why.steps.extend(outer);
+        let borrowed = crate::unmet::borrowed_instead(self, site, &mut why, env);
+        let inner = if borrowed.is_none() {
+            crate::unmet::inner_value(self, site, &why)
+        } else {
+            None
+        };
+        let crate::unmet::Innermost { goal, steps, root } = why;
+        // Of the same type rustc says what was asked for in the first place: `String: Pattern`, not `String: FnMut`.
+        let (tr, t) = root.map_or((goal.tr, goal.args), |root| (root.tr, root.args));
         let mut l = if t.is_local() { t::UNIT } else { self.trargs(tr, &t)[0] };
         if let (0, Tk::Proj(it, a)) = (mods(l), self.kind(l)) {
             if self.opaque(it) && shown() && !self.hasp(a) && self.atys[it].hid.get().is_some() {
@@ -740,21 +756,46 @@ impl G {
             ("Send", Some(n)) => CompileError::on(site, format!("{n} cannot be sent between threads safely")),
             ("Sync", Some(n)) => CompileError::on(site, format!("{n} cannot be shared between threads safely")),
             _ => {
-                let args = if t.is_local() { &[] } else { &self.trargs(tr, &t)[1..] };
-                let args: Vec<String> = self.written_args(tr, l, args).iter().map(|x| self.tyname(*x)).collect();
-                let mut e = self.unmet_error(site, tr, &self.tyname(l), &args);
-                if let Some(unmet) = e.more.as_mut().and_then(|more| more.unmet.as_mut()) {
-                    (unmet.me, unmet.asked) = (Some(l), first);
+                let error_for = |tr: TraitId, me: Ty, args: &Ty| {
+                    let args = if args.is_local() {
+                        &[]
+                    } else {
+                        &self.trargs(tr, args)[1..]
+                    };
+                    let names = self
+                        .written_args(tr, me, args)
+                        .iter()
+                        .map(|x| self.tyname(*x))
+                        .collect::<Vec<_>>();
+                    self.unmet_error(site, tr, &self.tyname(me), &names)
+                };
+                let mut e = error_for(tr, l, &t);
+                // The outermost of the types that hold one another.
+                let around = steps.iter().map_while(|step| match step {
+                    Step::Within(ty) => Some(*ty),
+                    Step::Impl(_) => None,
+                });
+                let around = around.last().map(|ty| self.tyname(ty));
+                if let Some(around) = around.as_ref().filter(|_| e.msg.ends_with("is not satisfied")) {
+                    e.msg += &format!(" in `{around}`");
                 }
-                if inside && self.is_auto(first) && e.msg.ends_with("is not satisfied") {
-                    e.msg += &format!(" in `{}`", self.tyname(self.trargs(first, &whole)[0]));
-                }
-                let needs = impls
-                    .into_iter()
-                    .map(|goal| self.need_of_impl(goal))
-                    .collect::<Option<Vec<_>>>();
-                for need in crate::unmet::notes_of_impls(needs.unwrap_or_default()) {
-                    e = e.note(need);
+                let more = e.more.get_or_insert_default();
+                more.begins = inner;
+                if let Some(told) = more.unmet.take() {
+                    let mut unmet = told.clone();
+                    if root.is_some() {
+                        let of_goal = error_for(goal.tr, l, &goal.args).more.and_then(|more| more.unmet);
+                        unmet = Unmet { told: Some(Box::new(told)), ..of_goal.unwrap_or(unmet) };
+                    }
+                    more.unmet = Some(Unmet {
+                        me: Some(l),
+                        asked: first,
+                        within: around,
+                        borrowed,
+                        chain: self.notes_of_steps(l, &steps),
+                        argument: inner.and(site.token()),
+                        ..unmet
+                    });
                 }
                 e
             }

@@ -22,6 +22,8 @@ use syntax::In;
 
 #[path = "misfit.rs"]
 mod misfit;
+#[path = "no_rule.rs"]
+mod no_rule;
 #[path = "rules.rs"]
 pub mod rules;
 #[path = "syntax.rs"]
@@ -1026,6 +1028,8 @@ struct Skim<'g, const DEEP: bool> {
     groups: u32, // that `inside` was called for
     lets: bool,  // a `let` may follow: this is a condition
     cut: bool,   // what is read is cut out by a `cfg`
+    /// What is not Rust in the blocks so far, if one goes on behind it.
+    broken: Option<Vec<syntax::Broken>>,
 }
 fn skim(g: &G) -> Skim<'_, false> {
     Skim {
@@ -1037,6 +1041,7 @@ fn skim(g: &G) -> Skim<'_, false> {
         groups: 0,
         lets: false,
         cut: false,
+        broken: None,
     }
 }
 impl<const DEEP: bool> Skim<'_, DEEP> {
@@ -1164,7 +1169,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                             && !self.is(q, s::YIELD)
                             && !(DEEP && path_kw(self.t(q)))
                         {
-                            fail(q, "expected field or method name");
+                            fail(q, format!("unexpected token: {}", crate::wording::token(self.g, q)));
                         }
                         q += 1 + (self.t(q).kind() == k::FLOAT && self.t(q + 1).kind() == k::INT) as u32;
                         if self.t(q) == k::PATH {
@@ -1751,6 +1756,9 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             }
             k::IDENT if self.t(q + 1) == k::AT => return self.pat1(q + 2),
             k::DOT2 | k::DOT2EQ => {
+                if DEEP && self.t(q + 1) == k::DOT && !self.bound_starts(q + 2) {
+                    crate::follow::three_dots(q).raise();
+                }
                 q += 1;
                 return if self.bound_starts(q) { self.range_end(q) } else { q };
             }
@@ -3191,6 +3199,8 @@ pub struct X<'g> {
     marks: bool,
     /// Where the rule that got furthest did not match.
     far: u32,
+    /// After an error: which step of a rule was looked at last.
+    seen: Option<u32>,
     pub locals: Vec<LocalMac>,
     /// Contexts of expansions of these that say `GLOBAL`: position, index in `locals`.
     home_of: Vec<(u32, u32)>,
@@ -3294,6 +3304,7 @@ impl<'g> X<'g> {
             depth: 0,
             marks: false,
             far: 0,
+            seen: None,
             locals: vec![],
             home_of: vec![],
             module: 0,
@@ -3698,9 +3709,9 @@ impl<'g> X<'g> {
         }
         let m = if q == p && p >= X0 && {
             let w = g.sidew(p);
-            w & CTX != 0 && g.sidew((w & !CTX) + 1) & INNER != 0
+            w & CTX != 0 && g.body_of(w).inner
         } {
-            let r = g.crate_at(g.sidew((g.sidew(p) & !CTX) + 1) & !INNER).root;
+            let r = g.crate_at(g.body_of(g.sidew(p)).open).root;
             global(g.mac_at(r, sym, r, q).0)
         } else if q == p {
             let mut l = self.live;
@@ -4376,29 +4387,37 @@ impl<'g> X<'g> {
         let (s, e) = (open + 1, open + self.g.tok(open).payload());
         self.far = call;
         for arm in &m.arms {
-            if !self.run(arm, s, e, call) {
+            if !self.run::<false>(arm, s, e, call) {
                 continue;
             }
             if !arm.idle.is_empty() {
                 self.idle(arm);
             }
-            self.begin(call, m.at.load(Relaxed), m.open | if m.inner { INNER } else { 0 }, &m.ctxs);
+            self.begin(call, m.at.load(Relaxed), BodyOf { open: m.open, inner: m.inner }.word(), &m.ctxs);
             self.reps.clear();
             self.at.clear();
             self.at.resize(arm.vars.len(), (0, 0));
             self.write(m, arm, 0, arm.out.len());
             return self.done(m.ctxs.len());
         }
-        if self.far >= s && self.far < e {
-            fail(self.far, format!("no rules expected {}", crate::wording::token(self.g, self.far)))
-        }
-        fail(if s < e { e } else { call }, "unexpected end of macro invocation")
+        let error = if self.far >= s && self.far < e {
+            CompileError::new(self.far, format!("no rules expected {}", no_rule::given(self.g, self.far)))
+        } else {
+            let text = "unexpected end of macro invocation";
+            if s < e {
+                CompileError::new(e - 1, text).marking(crate::marks::Extent::Behind)
+            } else {
+                CompileError::new(call, text)
+            }
+        };
+        let stuck = guard(|| self.stuck(m, s..e, call)).ok().flatten();
+        no_rule::explained(self.g, error, m, stuck).raise()
     }
     /// Expands the call of `m`, which has no `ctxs`: then with `marks` all that it writes has the place it is from as
     /// `side` word.
     #[cold]
     fn expand_marked(&mut self, m: &Macro, call: u32, (open, end): (u32, u32), ctxs: &[u32]) -> Option<(u32, u32)> {
-        let arm = m.arms.iter().find(|arm| self.run(arm, open + 1, end, call))?;
+        let arm = m.arms.iter().find(|arm| self.run::<false>(arm, open + 1, end, call))?;
         if !arm.idle.is_empty() {
             self.idle(arm);
         }
@@ -4423,7 +4442,8 @@ impl<'g> X<'g> {
         self.ev.len() as u32 - 1
     }
     /// Matches `s..e` against one rule, like rustc: all ways at once, but only one of them may meet a fragment.
-    fn run(&mut self, arm: &Arm, s: u32, e: u32, call: u32) -> bool {
+    /// `LOOKS`: after an error, to find in `seen` the step at which it ends.
+    fn run<const LOOKS: bool>(&mut self, arm: &Arm, s: u32, e: u32, call: u32) -> bool {
         let g = self.g;
         let mut sk = skim(g);
         let mut q = s;
@@ -4432,7 +4452,7 @@ impl<'g> X<'g> {
         self.cur.push(Th { ip: 0, ev: NONE });
         loop {
             // While there is only one way, it needs no lists.
-            if self.cur.len() == 1 && !sk.half {
+            if !LOOKS && self.cur.len() == 1 && !sk.half {
                 let mut th = self.cur[0];
                 loop {
                     let Sign { is: t, tokens: n } = if q == e {
@@ -4483,6 +4503,9 @@ impl<'g> X<'g> {
             self.bb.clear();
             while let Some(mut th) = self.cur.pop() {
                 loop {
+                    if LOOKS {
+                        self.look(arm, th.ip);
+                    }
                     match arm.ops[th.ip as usize] {
                         Op::Tok(x) => {
                             if x == t || x & t.kind() == k::STR && g.same_doc(x, t) || same_word(x, t) {
@@ -4546,6 +4569,8 @@ impl<'g> X<'g> {
                 }
                 if ends == 1 {
                     self.matched(arm, end);
+                } else {
+                    self.far = e;
                 }
                 return ends == 1;
             }
@@ -4580,6 +4605,30 @@ impl<'g> X<'g> {
                 _ => fail(call, "local ambiguity when calling macro: multiple parsing options"),
             }
         }
+    }
+    /// Like rustc: the last way that is left at each token tells what is expected there, but not that the end is.
+    fn look(&mut self, arm: &Arm, step: u32) {
+        let is_last = self.cur.is_empty() && !matches!(arm.ops[step as usize], Op::End);
+        if self.seen.is_none() || is_last {
+            self.seen = Some(step);
+        }
+    }
+    /// The rule that takes most of `given`, and the step of it that does not fit, each by its number.
+    #[cold]
+    fn stuck(&mut self, m: &Macro, given: std::ops::Range<u32>, call: u32) -> Option<no_rule::Stuck> {
+        let mut best = None;
+        let mut farthest = None;
+        for (rule, arm) in m.arms.iter().enumerate() {
+            (self.seen, self.far) = (None, given.start);
+            if self.run::<true>(arm, given.start, given.end, call) {
+                return None;
+            }
+            if farthest.is_none_or(|farthest| self.far > farthest) {
+                farthest = Some(self.far);
+                best = self.seen.map(|step| no_rule::Stuck { rule, step: step as usize });
+            }
+        }
+        best
     }
     fn matched(&mut self, arm: &Arm, mut ev: u32) {
         while self.lv.len() < arm.nlv {
@@ -6452,7 +6501,7 @@ impl G {
             return None;
         }
         let head = self.head_of(q)?;
-        let open = self.sidew(head + 1) & !INNER;
+        let open = self.body_of(head).open;
         if open == 0 || q <= head + 2 {
             return None;
         }
@@ -6502,8 +6551,8 @@ impl G {
                 return self.srcpos(q);
             };
             // Whoever passes on an argument leaves the word that it has.
-            let passed = c > head || self.tok(c) != self.tok(head) || self.sidew(c + 1) != self.sidew(head + 1);
-            let open = self.sidew(head + 1) & !INNER;
+            let passed = c > head || self.tok(c) != self.tok(head) || self.body_of(c) != self.body_of(head);
+            let open = self.body_of(head).open;
             let of_source = (open >= X0 || open < X0 - PTOKS as u32) && counts(open);
             p = match () {
                 _ if open == 0 && passed => self.in_args(p, head),
@@ -6544,7 +6593,7 @@ impl G {
                 p = w;
                 continue;
             }
-            let (call, open) = (self.tok(w & !CTX), self.sidew((w & !CTX) + 1) & !INNER);
+            let (call, open) = (self.tok(w & !CTX), self.body_of(w).open);
             let local = open != 0
                 && !(X0 - PTOKS as u32..X0).contains(&open)
                 && self.crate_at(open).root == self.crate_at(call).root;
@@ -6595,7 +6644,7 @@ impl G {
     /// From where the macro whose expansion has the token at `q` took it: from its rules or its arguments. An expansion
     /// does not note that, so it is made once more. `head`: the last of its contexts.
     fn in_body(&self, q: u32, head: u32) -> Option<u32> {
-        let (call, open) = (self.tok(head), self.sidew(head + 1) & !INNER);
+        let (call, open) = (self.tok(head), self.body_of(head).open);
         let again = || {
             let mut m = define(self, self.tok(call).payload(), open, GLOBAL, 0);
             let ctxs = std::mem::take(&mut m.ctxs);
@@ -6641,7 +6690,7 @@ impl G {
         if w & CTX == 0 {
             w
         } else {
-            match self.sidew((w & !CTX) + 1) & !INNER {
+            match self.body_of(w).open {
                 0 => self.tok(w & !CTX),
                 o => o,
             }
@@ -7415,8 +7464,26 @@ pub fn at_mac(g: &G, p: u32) -> bool {
     q != p && g.tok(q).kind() == k::MACID
 }
 pub use crate::attr::{BUILTIN, EXPORTED, LOCAL_INNER, SEMI, USED};
-/// In the word next to `Macro::open`: `Macro::inner`.
-pub(crate) const INNER: u32 = 1 << 30;
+/// The macro that has written an expansion: where its body opens, 0 for what no text has, and `Macro::inner`.
+#[derive(Clone, Copy, PartialEq)]
+pub struct BodyOf {
+    pub open: u32,
+    pub inner: bool,
+}
+impl BodyOf {
+    const INNER: u32 = 1 << 30;
+    /// As it is next to a context, where tokens have their `side` word.
+    fn word(self) -> u32 {
+        self.open | if self.inner { Self::INNER } else { 0 }
+    }
+}
+impl G {
+    /// Of the context `c`, with or without `CTX`.
+    pub fn body_of(&self, c: u32) -> BodyOf {
+        let word = self.marked_side((c & !CTX) + 1);
+        BodyOf { open: word & !BodyOf::INNER, inner: word & BodyOf::INNER != 0 }
+    }
+}
 
 /// Resolves imports of macros; is there progress? Those of the prelude, as in `use format_args as f`, stand behind all
 /// others.
