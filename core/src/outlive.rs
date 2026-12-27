@@ -267,32 +267,43 @@ impl Item {
         Item { at, end }
     }
 }
-/// Fn `f` of an impl of a trait.
-#[cold]
-pub fn method(g: &G, f: &Func) {
-    let id = f.home.expect_impl();
-    let Some(mine) = Item::func(g, f).filter(|x| x.asks_some(g)) else {
-        return;
-    };
-    let Some(im) = g.impls.slice(0, g.impls.len()).iter().find(|x| x.for_tok != 0 && x.id == id) else {
-        return;
-    };
-    let tf = g.names.get(Owner::of_trait(g.timpls[id].tr), f.name).val;
-    if dk(tf) != d::FN {
-        return;
+/// How many `&` leave out their lifetime in the types of fn `f`, or `None` if its head writes a lifetime or is not
+/// plain. `method`: its `&self` does not count.
+pub fn refs_that_leave_out(g: &G, f: &Func, method: bool) -> Option<u32> {
+    let x = Item::func(g, f)?;
+    if (x.at..x.end).any(|q| is_life(g.tok(q))) {
+        return None;
     }
-    let tf = &g.fns[FnId::of(tf)];
     let close = f.sig + g.tok(f.sig).payload();
-    let stop = (close..mine.end).find(|q| g.tok(*q) == kw(s::WHERE)).unwrap_or(mine.end);
-    let mut types = parts(g, f.sig + 1, close);
-    // What an `impl Trait` of the trait hides is not known to who calls it.
-    let Some(theirs) = Item::func(g, tf) else {
-        return;
+    let from = if method {
+        (f.sig..close).find(|q| g.tok(*q) == kw(s::SELF))?
+    } else {
+        f.sig
     };
-    if !(tf.sig + g.tok(tf.sig).payload()..theirs.end).any(|q| g.tok(q) == kw(s::IMPL)) {
-        types.push((close + 1, stop));
+    let end = (close..x.end).find(|q| g.tok(*q) == kw(s::WHERE)).unwrap_or(x.end);
+    let mut n = 0;
+    for q in from..end {
+        match g.tok(q) {
+            k::AND => n += 1,
+            k::ANDAND => n += 2,
+            // An attribute, or the length of an array, may have others.
+            k::HASH | k::SEMI => return None,
+            _ => {}
+        }
     }
-    stricter(g, im, mine, theirs, types, g.bounds.slice(tf.b0 as usize, tf.nb as usize));
+    Some(n)
+}
+/// Is the first parameter of fn `f` a `self` or `&self` without a type?
+pub fn plain_self(g: &G, f: &Func) -> bool {
+    f.has_self
+        && (f.sig + 1..f.sig + 6)
+            .find(|q| g.tok(*q) == kw(s::SELF))
+            .is_some_and(|q| g.tok(q + 1) != k::COLON)
+}
+/// The bounds on lifetimes that the text of fn `f` has: the name that one is on, and where the lifetime is.
+#[cold]
+pub fn asks_of(g: &G, f: &Func) -> Vec<(u32, u32)> {
+    Item::func(g, f).map_or(vec![], |x| asks(g, x.at, x.end, &mut false))
 }
 /// The associated type of impl `im` whose name is before `at`.
 #[cold]

@@ -298,7 +298,9 @@ fn find_main(g: &G) {
     if g.feat(NOMAIN) {
         f = g.symbol_fn("main").map_or(Def::NONE, FnId::def);
     }
-    if *g.testing || *g.procmac {
+    // With `#![no_main]` the program starts as it says itself, with `--test` too: nobody calls the tests then.
+    let makes_main = if *g.testing { !g.feat(NOMAIN) } else { *g.procmac };
+    if makes_main {
         // It calls the tests, see `Fx::tests`; a `main` is one fn of many.
         let m = g.fns[FCLONE];
         let sig = g.crates.last().unwrap().tok;

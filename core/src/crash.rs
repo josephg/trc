@@ -104,8 +104,8 @@ static LIBRARY: AtomicUsize = AtomicUsize::new(0);
 static KNOWN: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
 static KNOWN_LENGTH: AtomicUsize = AtomicUsize::new(0);
 
-/// From here on a crash ends the compiler as if it had only told `text`. For a lenient go, in which much is not as it
-/// should be. In the file for crashes it is noted all the same.
+/// From here on a crash ends the compiler as if it had told `text`, the error that is known, and one line more says
+/// that it crashed. For a lenient go, in which much is not as it should be.
 #[cold]
 pub fn tell_instead(text: String) {
     let text = text.leak();
@@ -184,6 +184,9 @@ extern "C" fn handler(signal: i32, info: *const u8, context: *const u8) {
     // A stack that is full ends at the page that is touched. `0` and `1` stand for no handler.
     let library = LIBRARY.load(Relaxed);
     if address.abs_diff(sp) < 1 << 20 && library > 1 {
+        if SAID.swap(1, Relaxed) == 0 {
+            full_stack();
+        }
         let library: extern "C" fn(i32, *const u8, *const u8) = unsafe { std::mem::transmute(library) };
         return library(signal, info, context);
     }
@@ -205,32 +208,77 @@ extern "C" fn handler(signal: i32, info: *const u8, context: *const u8) {
     }
     let start = start_of(ip);
     let place = (start != 0 && start == start_of(handler as *const () as usize)).then(|| ip - start);
-    let known = KNOWN.load(Relaxed);
-    if known.is_null() {
+    let is_known = tell_known();
+    if !is_known {
         say(&Out(2), "\nerror: internal compiler error: ", address, place);
     } else {
-        unsafe {
-            write(2, known as *const c_void, KNOWN_LENGTH.load(Relaxed));
-        }
+        say(&Out(2), "error: the compiler crashed while it looked for other errors: ", address, place);
     }
-    let notes = NOTES.load(Relaxed);
-    if !notes.is_null() {
-        const APPEND: i32 = if cfg!(target_os = "linux") {
-            1 | 0x400 | 0x40
-        } else {
-            1 | 8 | 0x200
-        };
-        let f = unsafe { open(notes, APPEND, 0o644) };
-        if f >= 0 {
-            say(&Out(f), "CRASH ", address, place);
-            name(f, place);
-        }
-    }
-    if !known.is_null() {
-        unsafe { _exit(1) }
+    if let Some(f) = notes() {
+        say(&f, "CRASH ", address, place);
+        name(f.0, place);
     }
     name(2, place);
+    if is_known {
+        leave(1)
+    }
     // The same happens again when this returns, and ends the program as if nobody had listened.
+}
+/// Ends the compiler without a word to anybody: other threads may still be at work, and hold what the usual way asks
+/// for.
+pub fn leave(code: i32) -> ! {
+    unsafe { _exit(code) }
+}
+/// Writes the error that is known. Was there one?
+pub fn tell_known() -> bool {
+    let known = KNOWN.load(Relaxed);
+    if known.is_null() {
+        return false;
+    }
+    unsafe {
+        write(2, known as *const c_void, KNOWN_LENGTH.load(Relaxed));
+    }
+    true
+}
+/// The file for crashes, if one is named.
+fn notes() -> Option<Out> {
+    const APPEND: i32 = if cfg!(target_os = "linux") {
+        1 | 0x400 | 0x40
+    } else {
+        1 | 8 | 0x200
+    };
+    let file = NOTES.load(Relaxed);
+    let f = if file.is_null() {
+        -1
+    } else {
+        unsafe { open(file, APPEND, 0o644) }
+    };
+    (f >= 0).then_some(Out(f))
+}
+/// The library tells of a full stack and ends the program. Beside an error that is known that error is told, and this
+/// is one line more.
+fn full_stack() {
+    const FULL: &str = concat!("the stack is full, build ", env!("DERUST_ID"), "\n   ");
+    if let Some(f) = notes() {
+        f.text("CRASH ");
+        f.text(FULL);
+        command(&f);
+    }
+    if tell_known() {
+        Out(2).text("error: the compiler crashed while it looked for other errors: ");
+        Out(2).text(FULL);
+        command(&Out(2));
+        leave(1)
+    }
+}
+/// The arguments of the compiler, up to the end of the line.
+fn command(to: &Out) {
+    let args = unsafe { std::slice::from_raw_parts(ARGS.load(Relaxed), COUNT.load(Relaxed)) };
+    for a in args {
+        to.text(" ");
+        to.text(a);
+    }
+    to.text("\n");
 }
 fn say(to: &Out, what: &str, address: usize, place: Option<usize>) {
     to.text(what);
@@ -243,12 +291,7 @@ fn say(to: &Out, what: &str, address: usize, place: Option<usize>) {
         to.text(", by code that is not the compiler's");
     }
     to.text(concat!(", build ", env!("DERUST_ID"), "\n   "));
-    let args = unsafe { std::slice::from_raw_parts(ARGS.load(Relaxed), COUNT.load(Relaxed)) };
-    for a in args {
-        to.text(" ");
-        to.text(a);
-    }
-    to.text("\n");
+    command(to);
 }
 /// Has another program write which fn that is, to the file `to`.
 fn name(to: i32, place: Option<usize>) {

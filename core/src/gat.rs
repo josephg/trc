@@ -11,7 +11,8 @@ impl Fx<'_> {
     pub(super) fn own_args(&mut self, it: ATyId, a: Ty, tk: u32) -> Ty {
         let turbo = self.t() == k::PATH && self.at_lt(1);
         // Said for this one, also if it has no list: else the next that has one would be taken for it, in another body.
-        let marking = std::mem::take(&mut self.slo.own_args);
+        let marking = self.slo.own_args;
+        self.slo.own_args = false;
         let x = &self.g.atys[it];
         if x.np == 0 && !self.at_lt(0) && !turbo {
             if !self.inbody && matches!(self.g.tok(x.tok - 1), k::GT | k::SHR) {
@@ -38,7 +39,11 @@ impl Fx<'_> {
         self.marking |= marking;
         let mut l = if self.at_lt(0) {
             self.argof = Def::NONE;
-            self.targ_list()
+            let saying = self.trees.hush();
+            self.trees.on = saying.on || saying.wanted;
+            let l = self.targ_list();
+            self.trees.go_on(saying);
+            l
         } else {
             vec![]
         };

@@ -390,6 +390,10 @@ pub const ODD: u8 = 4;
 /// In `G::patsym`: a name of our core that leads to types that need drop.
 pub const DROPS: u8 = 128;
 impl Func {
+    /// How many parameters it has behind the first `skip`. One whose signature is wrong has none, not even a `self`.
+    pub fn params_behind(&self, skip: u32) -> u32 {
+        self.nparams.saturating_sub(skip)
+    }
     /// Is it in no impl for a type, but free or in a trait?
     pub fn has_no_type(&self) -> bool {
         self.self_ty == NONE
@@ -903,14 +907,14 @@ pub struct G {
     pub patsym: VArr<u8>,
 
     // ---- Types, and what is known of each: these have the index of its base in `tys`.
-    pub tys: Hot<Tk>,
+    pub tys: Hot<Tk, Ty>,
     pub tylist: Hot<Ty>,
     pub tymap: crate::shared::One<Ids<16>>,
     /// Per type: bit 0 if a generic parameter occurs in it, bit 1: see `canon`. Once bit 2 is set, 3 and 4 say if it is
     /// `Copy`, `Clone`. Bit 5: contains a `Proj`. Bit 6: contains a closure. Bit 7: contains a struct or enum that is
     /// not visible in the whole crate.
-    pub gp: VArr<u8>,
-    pub lay: VArr<u64>, // `Layout::pack`; computed on demand by any worker: only `publish` and `read`
+    pub gp: VArr<u8, Ty>,
+    pub lay: VArr<u64, Ty>, // `Layout::pack`; computed on demand by any worker: only `publish` and `read`
     /// Per `App` type with a layout: start of its field offsets in `offs`.
     pub appoff: VArr<u32>,
     pub offs: VArr<u32>,

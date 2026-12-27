@@ -806,7 +806,8 @@ pub fn staged(g: &G) {
     if g.core.1 == u32::MAX {
         return;
     }
-    let m = g.stabs.lock().unwrap();
+    // Not with the list locked: an error may be raised here, and who asks for it next would crash.
+    let m = g.stabs.lock().unwrap().clone();
     for x in m.iter().filter(|x| x.1 == 2) {
         if !m.iter().any(|y| y.1 != 2 && y.0 == x.0) {
             fail(x.3, format!("feature `{}` implying `{}` does not exist", x.0, String::from_utf8_lossy(&x.2)));

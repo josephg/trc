@@ -74,7 +74,7 @@ impl Fx<'_> {
             other {
                 // Set once.
                 names // Tables, room that is used again, and what is the same for the whole crate.
-                g macs theirs sited home up readers scope pls tycache ncache notes scratch npool pool reached low leaning
+                trees g macs theirs sited home up readers scope pls tycache ncache notes scratch npool pool reached low leaning
                 foreign fuel sigb sigf x hy
                 // Given before `reset` or set at the start of each body, or read only after something else says so.
                 pointed_at p huge module self_ty b base_of telling results given_types let_types given_up taken right_operand origins watching ret lt ltps tl_on nominal_ty exact slo tl safe strict lnt sures odds stars

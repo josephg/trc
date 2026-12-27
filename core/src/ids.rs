@@ -247,7 +247,7 @@ pub struct Route {
     pub own: u16,
     pub lists: crate::shared::One<crate::shared::Lists>,
     /// To find the crate of a struct or enum.
-    pub tys: Hot<Tk>,
+    pub tys: Hot<Tk, Ty>,
     /// `$crate` of each crate, a name in module 0.
     pub roots: Vec<NameSlot>,
     pub sees: Vec<u16>,

@@ -36,6 +36,26 @@ impl Key for usize {
         self
     }
 }
+/// Of the tables that have something for each type. As long as a `Ty` is a u32, this is said of any u32.
+impl Key for Ty {
+    type New = Ty;
+    #[inline(always)]
+    fn new(row: usize) -> Ty {
+        row as Ty
+    }
+    #[inline(always)]
+    fn row_of(new: Ty) -> usize {
+        new as usize
+    }
+    #[inline(always)]
+    fn of_row(row: usize) -> Ty {
+        row as Ty
+    }
+    #[inline(always)]
+    fn row(self) -> usize {
+        self as usize
+    }
+}
 /// Types of keys, in 4 bytes. They have an order, which is that of the rows, but nothing can be added to one.
 macro_rules! keys { ($($(#[$about:meta])* $key:ident $(= $kind:ident)?)*) => { $(
     $(#[$about])*

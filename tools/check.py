@@ -38,7 +38,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 4624, 'tests': 1836, 'wasm': 1817}
+COUNTS = {'rejects': 4629, 'tests': 1836, 'wasm': 1817}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"
@@ -306,7 +306,7 @@ class Steps:
         # Foreign code only runs shut in, for which Linux needs bwrap; simbox has none. tools/maccheck.py runs them too.
         shut_in = sys.platform == "darwin" or shutil.which("bwrap")
         run = f"python3 tools/cratetests.py {self.compiler} --quick -j {self.jobs}"
-        self.add("cratetests", run if shut_in else "echo SKIPPED: no bwrap here", limit=False)
+        self.add("cratetests", run if shut_in else "echo NOT RUN: no bwrap here, and foreign code only runs shut in", limit=False)
         self.add("cargo", f"bash tests/cargo.sh {self.compiler}")
         self.add("selfhost", f"python3 tools/selfhost.py {self.compiler} -j {self.jobs}", limit=False)
         self.add("damage", f"python3 tests/damage.py {self.compiler} 200")
@@ -394,7 +394,17 @@ def write_hashes(results, path):
         f.write("".join(x + "\n" for x in sorted(lines)))
 
 
+def report_not_run(outputs):
+    """A test that lacks a tool or is not for this machine says `NOT RUN: why`: those are named at the end, whatever else went well."""
+    lacking = [(name, line) for name, output in outputs for line in output.splitlines() if "NOT RUN" in line[:60]]
+    for name, line in lacking:
+        print(f"{name}: {line[:200]}")
+    if lacking:
+        print(f"{len(lacking)} tests were NOT RUN")
+
+
 def report(results, started):
+    report_not_run([(name, output) for name, _, _, output in results])
     slowest = sorted(results, key=lambda r: -r[2])
     print("seconds:", ", ".join(f"{name} {seconds:.0f}" for name, _, seconds, _ in slowest))
     failed = [name for name, passed, _, _ in results if not passed]

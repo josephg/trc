@@ -22,6 +22,8 @@ one() { [ -z "$without" ] || ! grep -qxF "$1" <<<"$without" || { echo "ok $1: on
       [ "$marked" = "$gaps" ] && { echo "ok $1: accepted, a known gap"; exit; }
     fi
     case "$r $e" in "1 error: internal"*|"1 error: unsupported"*) echo "FAIL $1: $e"; exit;; "1 error: "*|"1 error["*) ;; *) echo "FAIL $1: exit $r $e"; exit;; esac
+    case $e in *"the compiler crashed while it looked for other errors"*) echo "FAIL $1: ${e##*error: the compiler}"; exit;; esac
+    case $e in *"the compiler could not decide something while"*) [ $j = 1 ] && echo "$1" >> "$undecided";; esac
     # The same errors with any number of threads
     [ $j = 1 ] && first=$e; [ "$e" = "$first" ] || { echo "FAIL $1: with -j $j not as with -j 1: $e"; exit; }; done
   if [ "$marked" ]; then
@@ -34,7 +36,8 @@ one() { [ -z "$without" ] || ! grep -qxF "$1" <<<"$without" || { echo "ok $1: on
   fi
   echo "ok $1: $(head -1 <<<"$e")"; }
 export -f one
-unmarked=$(mktemp); export unmarked
+unmarked=$(mktemp) undecided=$(mktemp); export unmarked undecided
 printf '%s\n' "$@" | xargs -P ${JOBS:-4} -I{} bash -c 'one {}' | sort
 echo "$(grep -c '^tests/' "$known") known gaps; $(sort -u "$unmarked" | wc -l | xargs) files have errors in lines without a mark" >&2
-rm -f "$unmarked"
+[ ! -s "$undecided" ] || echo "in $(sort -u "$undecided" | wc -l | xargs) files something was not decided beside the errors: $(sort -u "$undecided" | head -5 | xargs) .." >&2
+rm -f "$unmarked" "$undecided"

@@ -45,8 +45,16 @@ A signature, field or impl header is read once into a list of these:
 For a call the main pass knows the type arguments. Their slots get new lifetimes, each `k` gets a new one, and writing out the pattern gives the lists of all parameters and of the result.
 No type is walked there either. `fn f<'a, T>(x: &'a Vec<T>) -> Option<&'a T>` is `[R1, P0] -> [R1, P0]`.
 
-**Reading the text.** The reader of types that the main pass has already (`Fx::ty`) resolves names, aliases, `Self` and defaults. It writes the list on the side while a flag is set, which only the checker does.
-A second reader of types would have to repeat the hardest part. Cost with the flag off: a test per type that is read, less than 0.05 % by my guess, to be measured.
+**Reading the text.** A type knows no lifetimes, and the text does not have the places of the type as it is in the end: `type P<'a> = &'a (u8, &'a u8)` names one lifetime for two places,
+and `Self::Item` none at all. So it goes in two steps:
+1. The reader of types that the main pass has already (`Fx::ty_unsized`) writes a **tree** in the form of the text (said.rs): which lifetimes stand there, and what an alias, `Self`, an associated type or an object is given.
+   Bounds are written as demands (`Demand`), each with a tree of its own and the names of its `for<..>`.
+2. Where a list is wanted, type and tree are walked together (lay.rs). At an alias the walk goes on in the tree of the alias, at `Self` in that of the header, at an associated type in that of the impl that is chosen.
+   So these are put in, and no text is looked for a second time.
+
+Signatures, the headers of impls with their bounds, associated types, aliases and defaults are read that way. Fields, constants, what a trait declares, and types in bodies still go the way of before: the same
+reader writes the list itself while it reads (`Slots::rec`, lifetimes.rs), and what the text leaves out is looked for elsewhere. That was where the faults were, and it goes step by step.
+`-C borrowck=both` reads signatures and impls in both ways and tells where they differ (both.rs); `-C borrowck=text` checks by the old way. What cannot be laid out makes the body undecided, with the reason.
 
 **Associated types.** The part without a prototype. With flat lists it becomes simple in the usual case. Selection says which impl it is and with which type arguments (`Sel`). The header of the impl
 is a pattern too. Laid beside the list of the concrete type, `Region(k)` takes one lifetime, and `Param(i)` takes as many as its type has slots. If something is met twice, both must be equal.

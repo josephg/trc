@@ -511,48 +511,6 @@ extern "C" fn let_go() {
     }
     crate::par::last(crate::par::size(), part);
 }
-/// For tests: with `DERUST_STRICT` set, a crash ends the compiler with code 70, also one that would be caught, as in
-/// the lints. Is it a path, the crash and the command are added to that file: a test of a wrong program is content with
-/// any code. `count:PATH` adds them, too, but goes on: tools/caught.py.
-pub fn strict() {
-    let Some(to) = std::env::var_os("DERUST_STRICT").filter(|x| !x.is_empty()) else {
-        return;
-    };
-    crate::crash::look_up(to.to_str().unwrap_or(""));
-    let tell = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |p| {
-        tell(p);
-        // Whoever read it has gone, as in `derust --map .. | grep -q ..`.
-        if p.payload()
-            .downcast_ref::<String>()
-            .is_some_and(|m| m.starts_with("failed printing to "))
-        {
-            return;
-        }
-        let counts = to.to_str().and_then(|t| t.strip_prefix("count:"));
-        if to != "1" {
-            let text = format!(
-                "CRASH {}\n    {}\n",
-                p.to_string().replace('\n', " "),
-                std::env::args().collect::<Vec<_>>().join(" ")
-            );
-            let file = std::fs::File::options()
-                .create(true)
-                .append(true)
-                .open(counts.map_or(to.as_os_str(), |f| f.as_ref()));
-            if let Err(e) = file.and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes())) {
-                eprintln!("error: cannot write {to:?}: {e}");
-            }
-        }
-        if counts.is_some() {
-            return;
-        }
-        extern "C" {
-            fn _exit(c: i32) -> !;
-        }
-        unsafe { _exit(70) }
-    }));
-}
 /// Says why the program ends if a page of a mapped file cannot be had. On tmpfs that happens also for a hole that is
 /// only read, if no memory is left for it.
 #[cfg(target_os = "linux")]
@@ -874,31 +832,33 @@ impl<T, K: Key> Index<K> for VArr<T, K> {
 /// `G::tylist` make half of all reads of tables, and to check them, too, costs about as much as all others together.
 /// They are to be checked by what a `Ty` is, once it is a type of its own.
 #[repr(transparent)]
-pub struct Hot<T>(pub VArr<T>);
-impl<T> Deref for Hot<T> {
-    type Target = VArr<T>;
+pub struct Hot<T, K = usize>(pub VArr<T, K>);
+impl<T, K> Deref for Hot<T, K> {
+    type Target = VArr<T, K>;
     #[inline(always)]
-    fn deref(&self) -> &VArr<T> {
+    fn deref(&self) -> &VArr<T, K> {
         &self.0
     }
 }
-impl<T: Copy> Hot<T> {
+impl<T: Copy, K: Key> Hot<T, K> {
     pub fn shared(&self) -> Self {
         Hot(self.0.shared())
     }
     #[inline]
     #[cfg_attr(debug_assertions, track_caller)]
-    pub fn slice(&self, s: usize, n: usize) -> &[T] {
+    pub fn slice(&self, s: K, n: usize) -> &[T] {
+        let s = s.row();
         debug_assert!(s + n <= self.len());
         // SAFETY: none in a build without debug assertions, see above: whoever asks must have it from a type.
         unsafe { std::slice::from_raw_parts(self.0.ptr.add(s), n) }
     }
 }
-impl<T> Index<usize> for Hot<T> {
+impl<T, K: Key> Index<K> for Hot<T, K> {
     type Output = T;
     #[inline]
     #[cfg_attr(debug_assertions, track_caller)]
-    fn index(&self, i: usize) -> &T {
+    fn index(&self, i: K) -> &T {
+        let i = i.row();
         debug_assert!(i < self.0.count().load(Relaxed));
         // SAFETY: as for `slice`.
         unsafe { &*self.0.ptr.add(i) }

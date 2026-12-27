@@ -25,7 +25,7 @@ chacha20poly1305 0.11.0
 choose 1.3.7 $ choose 0 2 -i Cargo.toml $ echo 'a:b:c' | choose -f : 1:2
 chumsky 0.14.2
 ciborium 0.2.2
-clap 4.6.10 features=derive
+clap 4.6.10 features=derive $ demo --name x --count 3 $ demo --help $ git --help; git clone; git clone a; git stash push -m x $ git-derive diff a b --color=always; git-derive push origin $ find --name a -o --empty --help $ pacman -S -i x; pacman -Q --help $ escaped-positional -f -p bob -- sloppy slop $ cargo-example-derive example-derive --help; stdio-fixture
 comrak 1.4.0 $ comrak --help; echo '# a *b* ~~c~~ | d' | comrak -e strikethrough
 cranelift-codegen 0.139.1
 cranelift-jit 0.139.1

@@ -315,4 +315,4 @@ if __name__ == '__main__':
             if k == 'FAIL': print(m, flush=True)
             if k == 'rejected': why[m[:60]] = why.get(m[:60], 0) + 1
     if a.v: print('\n'.join(f'{v:5} {k}' for k, v in sorted(why.items(), key=lambda x: -x[1])[:20]))
-    print(n); sys.exit(1 if n.get('FAIL') else 0)
+    print(n); sys.exit(1 if n.get('FAIL') or not n.get('ok') else 0)
