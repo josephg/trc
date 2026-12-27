@@ -432,7 +432,7 @@ impl<'g> Fx<'g> {
             self.err("expected `is`");
         }
         self.p += 1;
-        if self.nolazy && self.t() != k::BANG {
+        if self.puts_off.constants() && self.t() != k::BANG {
             self.deferred = true;
             self.p = end + 1;
             return t::UNIT;

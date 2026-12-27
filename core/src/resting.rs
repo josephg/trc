@@ -77,7 +77,7 @@ impl Fx<'_> {
                 foreign fuel sigb sigf x hy
                 // Given before `reset` or set at the start of each body, or read only after something else says so.
                 pointed_at p huge module self_ty b base_of telling results given_types let_types given_up taken origins watching ret lt ltps tl_on nominal_ty exact slo tl safe strict lnt sures odds stars
-                refcasts nulls nolazy deferred jl wides wat wnext fast dr bdr unw pk d cinit argin cargs rdst castv
+                refcasts nulls puts_off deferred jl wides wat wnext fast dr bdr unw pk d cinit argin cargs rdst castv
                 rems movev fatv wide cread unsz trial thunk openp relaxes mrlx opent own owna wh spec missed projs
                 projp bare known al chain implied sized rlx rlx_read rlx_impl own_rlx szd lf forever risk loose ufld within
                 coro aout pt given_item unheld last_text whalf asked assigned_value

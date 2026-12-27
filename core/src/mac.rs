@@ -904,7 +904,7 @@ pub fn path_start(t: u32) -> bool {
 fn path_kw(t: u32) -> bool {
     t.kind() == k::KW && (matches!(t.payload(), s::SELF | s::SELFTY | s::SUPER | s::CRATE) || t.payload() >= s::NPRE)
 }
-fn literal(t: u32) -> bool {
+pub fn literal(t: u32) -> bool {
     matches!(t.kind(), k::INT..=k::BSTR) || t == kw(s::TRUE) || t == kw(s::FALSE)
 }
 fn begins_expr(t: u32) -> bool {
