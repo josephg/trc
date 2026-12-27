@@ -368,8 +368,8 @@ class Layers:
         if not self.in_loop:
             if k < .5:
                 return self.over_slice(d, known)
-            if .58 <= k < .64:
-                return self.pick(self.same_slice, self.merged, self.in_order)(known)
+            if .58 <= k < .66:
+                return self.pick(self.same_slice, self.merged, self.in_order, self.in_memory, self.in_memory)(known)
             if k < .58 and self.generic:
                 return f'g{r.randrange(self.generic)}::<{self.pick("u8", "u16", "i32", "u64")}>(l, {x()}, {x()}).up()'
         return self.pick(
@@ -443,6 +443,23 @@ class Layers:
                           f'{self.pick("#[inline(always)] ", "")}fn b{k}(x: &E, y: &E) -> bool {{ use std::cmp::Ordering::*; ({self.r.choice(self.ORDERS)}) {said} {self.pick("Less", "Greater")} }}')
         call = f'&mut {self.pick("|x: &E, y: &E| ", "|x, y| ")}b{k}(x, y)'
         return f'({{ let v: Vec<E> = {self.elements(known, 12)}.collect(); (unsafe {{ m{k}(&v, {call}) }}) & 0xffff }})'
+
+    def in_memory(self, known):
+        """A number from a fn whose slice, as a parameter or a variable, has its address taken: then it lies in memory. Beside it small values are copied."""
+        k, r = len(self.steps), self.r
+        part = lambda: self.pick('b"other one"', '&v[v.len() / 2..]', '&v[..v.len().min(y & 7)]', 'w', '&v[(x & 3).min(v.len())..]')
+        test = lambda: self.pick('x > y', 'x & 1 == 0', 'v.len() > 3', 'y & 3 != 1')
+        does = [f'if {test()} {{ v = {part()}; }}', f'v = {part()};', 'cut(&mut v);', 'held(&v);', 'n = n * 31 ^ v.len();', 'n = n * 31 ^ length(&v);', f'let a = S1({self.pick("x", "y", "n")}); let b = a; held(&a); held(&b); n ^= b.0;',
+                f'let a = (x as u32, {self.pick("y", "n")} as u8); let b = a; held(&a); held(&b); n ^= b.0 as usize ^ (b.1 as usize) << 9;', 'n = n.wrapping_mul(7) ^ v.first().map_or(300, |x| *x as usize);', f'if {test()} {{ let to = {part()}; let o = std::mem::replace(&mut v, to); n += o.len(); held(&o); }}',
+                'let f = |i: usize| v.get(i).map_or(77, |x| *x as usize); n ^= f(x & 7); held(&f);', 'for i in 0..y & 3 { if v.len() > i { cut(&mut v); } n = n * 3 + v.len(); }']
+        body = [r.choice(does) for _ in range(r.randint(2, 5))]
+        # Mostly a small copy, a new value, and both as a parameter: these are what other passes look at.
+        body += [x for x in (does[6], does[r.randrange(2)]) if r.random() < .75]
+        r.shuffle(body)
+        body = ' '.join(body)
+        param, begin = self.pick(("mut v: &'l [u8]", ''), ("mut v: &'l [u8]", ''), ("mut v: &'l [u8]", ''), ("w0: &'l [u8]", 'let mut v = w0; '))
+        self.steps.append(f'{self.pick("#[inline(never)] ", "#[inline(never)] ", "")}fn s{k}<\'l>({param}, w: &\'l [u8], x: usize, y: usize) -> usize {{ {begin}let mut n = 1usize; {body} n.wrapping_mul(31) ^ v.len() ^ length(&v) << 5 }}')
+        return f'(s{k}({self.part(known)}, l, {self.number(0, known)}, {self.number(0, known)}) & 0xffff)'
 
     def in_order(self, known):
         """A number from what the library sorts and searches by an order."""
@@ -607,6 +624,10 @@ nums! { u8 u16 i32 u64 }
 fn stir(m: &mut [u16], n: usize) { let k = m.len(); m[n % k] = m[(n >> 3) % k].wrapping_add(n as u16); }
 #[derive(Clone, Copy, Debug)] struct E(f64, usize);
 struct W<T>(T);
+#[derive(Clone, Copy)] struct S1(usize);
+#[inline(never)] fn held<T>(x: &T) { std::hint::black_box(x); }
+#[inline(never)] fn length(x: &&[u8]) -> usize { x.len() }
+#[inline(never)] fn cut(x: &mut &[u8]) { if let Some((_, l)) = x.split_first() { *x = l; } }
 #[inline(never)] fn made<T>(t: T) -> T { t }
 #[inline(never)] fn boxed<T>(t: T) -> Box<T> { Box::new(t) }
 fn wrap<T>(t: T) -> W<T> { W(made(t)) }
