@@ -3264,7 +3264,7 @@ impl Fx<'_> {
                                 ins.ty
                             } else {
                                 let e = self.norm(ins.ty, true);
-                                let n = self.ln(x[3]);
+                                let n = self.ln(Len::of_bits(x[3]));
                                 if e & LOCAL != 0 || Self::ln_open(n) {
                                     NONE
                                 } else {
@@ -3935,7 +3935,8 @@ impl Fx<'_> {
             && t >= t::NPRIM
             && match self.g.tys[t as usize] {
                 Tk::Array(e, n) => {
-                    matches!(self.lk(self.norm(x, true)), Lt::Array(f, m) if e == f && m <= n) || self.has_part(e, x)
+                    matches!(self.lk(self.norm(x, true)), Lt::Array(f, m) if e == f && m.or_many() <= n.or_many())
+                        || self.has_part(e, x)
                 }
                 _ => self.g.all_fields(t).iter().any(|f| self.has_part(f.2, x)),
             }

@@ -521,10 +521,9 @@ impl<'a> Writer<'a> {
                 self.put("[");
                 self.ty(e, env);
                 self.put("; ");
-                if n < LEN {
-                    self.put(&n.to_string());
-                } else {
-                    self.ty(n & !LEN, env);
+                match n.get() {
+                    Length::Number(n) => self.put(&n.to_string()),
+                    Length::Type(t) => self.ty(t, env),
                 }
                 self.put("]");
             }

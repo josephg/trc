@@ -2041,7 +2041,7 @@ impl Inl {
                 op::FILL => {
                     let e = i.a as usize;
                     let (v, d) = (self.m(b, &w, b.extra[e + 2]), self.at(b, &w, b.extra[e]));
-                    let c = g.flen(lt, b.extra[e + 3], g.layout(ty).size);
+                    let c = g.flen(lt, Len::of_bits(b.extra[e + 3]), g.layout(ty).size);
                     let d = (d.0, d.1.wrapping_add(b.extra[e + 1]));
                     self.copy(op::FILL, i.x, ty, d, (v, c));
                     let past = self.past(b.extra[e], d.0, d.1, g.layout(ty).size as u64 * c as u64);
@@ -2761,7 +2761,7 @@ impl Inl {
             return None;
         }
         if c >= 16 {
-            self.copy(op::COPY, WHOLE, g.intern(Tk::Array(t::U8, c as u32)), d, s);
+            self.copy(op::COPY, WHOLE, g.intern(Tk::Array(t::U8, Len::of(c as u32))), d, s);
         } else {
             let ty = match c {
                 1 => t::U8,
@@ -3000,7 +3000,11 @@ impl Inl {
             return None;
         }
         if let Tk::Array(e, n) = g.tys[t as usize] {
-            return if n == 1 { self.cheap(e, al, deep + 1) } else { None };
+            return if n == Len::of(1) {
+                self.cheap(e, al, deep + 1)
+            } else {
+                None
+            };
         }
         let own = g.is_box(t) || g.adt(t).is_some_and(|a| a.drop != 0);
         if own {

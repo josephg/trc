@@ -710,7 +710,7 @@ impl crate::fx::Fx<'_> {
                 self.needs_use(g.tylist[(a + i) as usize], many)
                     .map(|x| format!("{x} in tuple element {i}"))
             }),
-            Tk::Array(e, n) if n != 0 => self.needs_use(e, true).map(|n| format!("array{s} of {n}")),
+            Tk::Array(e, n) if !n.is_zero() => self.needs_use(e, true).map(|n| format!("array{s} of {n}")),
             Tk::Closure(..) if g.coro(t).is_none() => Some(format!("closure{s}")),
             Tk::Closure(c, _) => {
                 let tr = g.lang_tr(crate::glob::G::flow_tr(g.clos[c as usize].kind)).into();

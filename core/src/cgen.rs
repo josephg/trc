@@ -1,6 +1,6 @@
 //! Const generics: `const N: T` in parameter lists, constants as generic arguments, lengths of arrays that depend on
 //! them. A constant argument is the type `Tk::Val`, so that it is inferred, substituted and compared as types are; a
-//! parameter is `Tk::Param` as others are. Only an array type looks into them: see `LEN`.
+//! parameter is `Tk::Param` as others are. Only an array type looks into them: see `Len`.
 use super::*;
 use crate::ceval::{Around, TypeParam};
 
@@ -10,48 +10,44 @@ const ANYT: Ty = t::NEVER;
 impl Fx<'_> {
     /// A length as it is now: a number if that is known.
     #[inline]
-    pub(super) fn ln(&self, n: u32) -> u32 {
-        if n < LEN {
-            n
+    pub(super) fn ln(&self, n: Len) -> Len {
+        let Some(t) = n.ty() else { return n };
+        let t = self.sh(t);
+        if t & LOCAL != 0 {
+            Len::of_ty(t)
         } else {
-            let t = self.sh(n & !LEN);
-            if t & LOCAL != 0 {
-                LEN | t
-            } else {
-                self.g.len_of(t)
-            }
+            self.g.len_of(t)
         }
     }
     /// The length `n` of an array that a pattern takes apart, which has `k` elements, or as many with `exact`.
-    pub(super) fn known_len(&mut self, n: u32, k: u32, exact: bool, tk: u32) -> u32 {
-        if n < LEN {
-            return n;
-        }
+    pub(super) fn known_len(&mut self, n: Len, k: u32, exact: bool, tk: u32) -> u32 {
+        let t = match n.get() {
+            Length::Number(n) => return n,
+            Length::Type(t) => t,
+        };
         if exact && Self::ln_open(self.ln(n)) {
             let v = self.g.val(t::USIZE, k as i64);
-            self.unify(n & !LEN, v);
+            self.unify(t, v);
         }
-        let n = self.ln(n);
-        if n >= LEN && !Self::ln_open(n) && matches!(self.g.tys[(n & !LEN) as usize], Tk::Val(..)) {
-            fail(tk, "unsupported: a pattern for an array of 2^31 or more elements");
-        }
-        if n >= LEN {
-            fail(
+        match self.ln(n).get() {
+            Length::Number(n) => n,
+            Length::Type(t) => fail(
                 tk,
-                if Self::ln_open(n) {
+                if t & LOCAL != 0 {
                     "type annotations needed"
+                } else if matches!(self.g.tys[t as usize], Tk::Val(..)) {
+                    "unsupported: a pattern for an array of 2^31 or more elements"
                 } else {
                     "cannot pattern-match on an array without a fixed length"
                 },
-            );
+            ),
         }
-        n
     }
     #[inline]
-    pub(super) fn ln_open(n: u32) -> bool {
-        n >= LEN && n & LOCAL != 0
+    pub(super) fn ln_open(n: Len) -> bool {
+        n.ty().is_some_and(|t| t & LOCAL != 0)
     }
-    pub(super) fn mkarr(&mut self, e: Ty, n: u32) -> Ty {
+    pub(super) fn mkarr(&mut self, e: Ty, n: Len) -> Ty {
         let (e, n) = (self.norm(e, false), self.ln(n));
         if e & LOCAL == 0 && !Self::ln_open(n) {
             self.intern(Tk::Array(e, n))
@@ -60,21 +56,19 @@ impl Fx<'_> {
         }
     }
     #[inline]
-    pub(super) fn same_len(&mut self, n: u32, m: u32) -> bool {
+    pub(super) fn same_len(&mut self, n: Len, m: Len) -> bool {
         n == m
-            || n | m >= LEN && {
+            || !Len::are_numbers(n, m) && {
                 let (a, b) = (self.g.len_ty(n), self.g.len_ty(m));
                 self.unify(a, b)
             }
     }
     /// The value of a length.
     #[inline]
-    pub(super) fn len_val(&mut self, n: u32) -> Ref {
-        let n = self.ln(n);
-        if n < LEN {
-            self.imm(n as i64)
-        } else {
-            self.raw(op::ACONST, 0, t::USIZE, crate::ceval::CPAR.bits(), n & !LEN)
+    pub(super) fn len_val(&mut self, n: Len) -> Ref {
+        match self.ln(n).get() {
+            Length::Number(n) => self.imm(n as i64),
+            Length::Type(t) => self.raw(op::ACONST, 0, t::USIZE, crate::ceval::CPAR.bits(), t),
         }
     }
     /// What const parameter `sym` stands for, and its type.
@@ -272,7 +266,7 @@ impl Fx<'_> {
                 let o = crate::ceval::obj(g, crate::ceval::inst(g, crate::ceval::CPAR, l[0]));
                 return self.put(d, E::new(ty, S(mk(OBJ, o))));
             };
-            let a = g.intern(Tk::Val(g.intern(Tk::Array(el, l.len() as u32)), lo, 0));
+            let a = g.intern(Tk::Val(g.intern(Tk::Array(el, Len::of(l.len() as u32))), lo, 0));
             let (p, n) =
                 (mk(OBJ, crate::ceval::obj(g, crate::ceval::inst(g, crate::ceval::CPAR, a))), self.imm(l.len() as i64));
             return self.put(d, E::new(ty, F(p, n)));
@@ -729,11 +723,11 @@ impl Fx<'_> {
         }
         self.g.tok(q) == kw(s::UNDERSCORE) && self.g.tok(q + 1).kind() == k::RP
     }
-    pub fn const_usize(&mut self) -> u32 {
+    pub fn const_usize(&mut self) -> Len {
         let t = self.t();
         if t.kind() == k::INT && self.peek(1) == k::RB {
             self.p += 1;
-            return t.payload();
+            return Len::of(t.payload());
         }
         if let Some((n, ty, end)) = self.bare(self.p) {
             if self.g.tok(end).kind() == k::RB {
@@ -741,13 +735,13 @@ impl Fx<'_> {
                     self.param_of_other_type(self.p, n, t::USIZE);
                 }
                 self.p = end;
-                return self.ln(LEN | n);
+                return self.ln(Len::of_ty(n));
             }
             self.err("generic parameters may not be used in const operations");
         }
         if self.holes && self.inbody && (t == kw(s::UNDERSCORE) || t.kind() == k::LP && self.shut_hole()) {
             self.p += 1 + if t.kind() == k::LP { t.payload() } else { 0 };
-            return LEN | self.newvar(false);
+            return Len::of_ty(self.newvar(false));
         }
         if self.puts_off.constants() {
             self.deferred = true;
@@ -757,13 +751,13 @@ impl Fx<'_> {
                 }
                 self.p += 1;
             }
-            return 0;
+            return Len::ZERO;
         }
         let v = self.const_num(t::USIZE, false).1 as u64 as i128;
-        if (0..LEN as i128).contains(&v) {
-            v as u32
-        } else if v >= LEN as i128 && v <= if self.g.pw == 8 { u64::MAX } else { u32::MAX as u64 } as i128 {
-            LEN | self.g.val(t::USIZE, v as i64)
+        if (0..Len::END as i128).contains(&v) {
+            Len::of(v as u32)
+        } else if v >= Len::END as i128 && v <= if self.g.pw == 8 { u64::MAX } else { u32::MAX as u64 } as i128 {
+            Len::of_ty(self.g.val(t::USIZE, v as i64))
         } else {
             self.err("expected constant array length")
         }

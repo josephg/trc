@@ -323,8 +323,8 @@ impl Flat {
                     self.b.extra.extend(&k.extra[e..e + 4]);
                     if i.op == op::FILL {
                         let n = self.b.extra.last_mut().unwrap();
-                        if *n >= LEN {
-                            *n = LEN | f.ty(g, *n & !LEN);
+                        if let Some(t) = Len::of_bits(*n).ty() {
+                            *n = Len::of_ty(f.ty(g, t)).bits();
                         }
                     }
                 }

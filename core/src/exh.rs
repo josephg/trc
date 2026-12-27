@@ -390,7 +390,7 @@ impl Cx<'_> {
                     more,
                 ))
             }
-            Tk::Array(el, n) => self.seq(c, el, Some(n), rest, &rows, &pre, head.is_some()),
+            Tk::Array(el, n) => self.seq(c, el, Some(n.or_many()), rest, &rows, &pre, head.is_some()),
             Tk::Slice(el) => self.seq(c, el, None, rest, &rows, &pre, head.is_some()),
             _ => {
                 if lead.is_some() {
@@ -491,7 +491,7 @@ impl Cx<'_> {
         let g = self.g;
         let c = Col { ty, valid: true, top: false };
         match g.tys[ty as usize] {
-            Tk::Array(e, n) => n != 0 && self.empty(e, depth + 1),
+            Tk::Array(e, n) => !n.is_zero() && self.empty(e, depth + 1),
             Tk::Tuple(..) | Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => {
                 if let Some(a) = g.adt(ty).filter(|a| a.is_enum()) {
                     return !(a.nvariants == 0 && self.open_enum(ty))

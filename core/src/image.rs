@@ -659,7 +659,7 @@ fn close(g: &G) {
             Tk::Struct(a) | Tk::Enum(a) => adt(a),
             Tk::App(a, s, n) => adt(a) | list(s, n),
             Tk::Tuple(s, n) => list(s, n),
-            Tk::Array(e, n) => gp(e) | if n >= LEN { gp(n & !LEN) } else { 0 },
+            Tk::Array(e, n) => gp(e) | n.ty().map_or(0, gp),
             Tk::Slice(e)
             | Tk::Ptr(e)
             | Tk::FnPtr(e, _)

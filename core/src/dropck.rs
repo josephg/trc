@@ -358,7 +358,7 @@ fn reach(
     let how = match g.tys[(t & BASE) as usize] {
         _ if mods(t) != 0 => through(0),
         Tk::Dyn(..) | Tk::Proj(..) => through(ALL),
-        Tk::FnPtr(..) | Tk::Ptr(_) | Tk::Array(_, 0) => through(0),
+        Tk::FnPtr(..) | Tk::Ptr(_) | Tk::Array(_, Len::ZERO) => through(0),
         _ => how,
     };
     out.extend((0..o.n).map(|_| how));

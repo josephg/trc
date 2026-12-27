@@ -639,7 +639,7 @@ impl Body {
     /// Replaces inferred types by what they are, and moves every type that depends on generic parameters to a new
     /// `ltres`, one entry per distinct type without its outer pointers. So an instance substitutes only what it needs.
     fn slot_types(&mut self, g: &crate::glob::G) {
-        use crate::glob::{mods, res, Ty, BASE, LEN, LOCAL, NONE};
+        use crate::glob::{mods, res, Len, Ty, BASE, LOCAL, NONE};
         let old = std::mem::take(&mut self.ltres);
         let mut new = std::mem::take(&mut self.slots);
         new.clear();
@@ -682,10 +682,9 @@ impl Body {
             }
             if i.op == op::FILL {
                 let n = &mut self.extra[i.a as usize + 3];
-                if *n >= LEN {
-                    *n &= !LEN;
-                    slot(n);
-                    *n |= LEN;
+                if let Some(mut t) = Len::of_bits(*n).ty() {
+                    slot(&mut t);
+                    *n = Len::of_ty(t).bits();
                 }
             }
         }
@@ -711,7 +710,7 @@ impl Body {
     }
     /// For the body of a closure, whose inferred types are in the table of the fn it is in: makes all types global.
     pub fn settle(&mut self, g: &crate::glob::G) {
-        use crate::glob::{res, LEN, LOCAL, NONE};
+        use crate::glob::{res, Len, LOCAL, NONE};
         let lt = std::mem::take(&mut self.ltres);
         let f = |t: &mut u32| {
             if *t & LOCAL != 0 && *t != NONE {
@@ -732,10 +731,9 @@ impl Body {
             }
             if i.op == op::FILL {
                 let n = &mut self.extra[i.a as usize + 3];
-                if *n >= LEN {
-                    *n &= !LEN;
-                    f(n);
-                    *n |= LEN;
+                if let Some(mut t) = Len::of_bits(*n).ty() {
+                    f(&mut t);
+                    *n = Len::of_ty(t).bits();
                 }
             }
         }

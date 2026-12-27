@@ -58,15 +58,7 @@ impl G {
             Tk::Tuple(a, n) => {
                 format!("({}{})", list(self.tylist.slice(a as usize, n as usize)), if n == 1 { "," } else { "" })
             }
-            Tk::Array(e, n) => format!(
-                "[{}; {}]",
-                self.long(e, life),
-                if n < LEN {
-                    n.to_string()
-                } else {
-                    self.long(n & !LEN, life)
-                }
-            ),
+            Tk::Array(e, n) => format!("[{}; {}]", self.long(e, life), n.said(|n| self.long(n, life))),
             Tk::Slice(e) => format!("[{}]", self.long(e, life)),
             Tk::Ptr(i) => self.long(i, life),
             Tk::FnPtr(l, mark) => {

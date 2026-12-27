@@ -641,7 +641,7 @@ impl G {
                 return r;
             }
             if let Tk::Array(e, n) = self.tys[u as usize] {
-                if n != 1 {
+                if n != Len::of(1) {
                     return r;
                 }
                 r.push(u);

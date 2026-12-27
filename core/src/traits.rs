@@ -176,8 +176,7 @@ impl G {
         };
         match (self.tys[p as usize], self.tys[t as usize]) {
             (Tk::Array(e, n), Tk::Array(f, m)) => {
-                (n == m && n < LEN || n >= LEN && self.matr(n & !LEN, self.len_ty(m), b, rlx))
-                    && self.matr(e, f, b, rlx)
+                n.ty().map_or(n == m, |n| self.matr(n, self.len_ty(m), b, rlx)) && self.matr(e, f, b, rlx)
             }
             (Tk::Slice(e), Tk::Slice(f)) => self.matr(e, f, b, rlx),
             (Tk::FnPtr(e, x), Tk::FnPtr(f, y)) => x == y && self.matr(e, f, b, rlx),

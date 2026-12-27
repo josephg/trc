@@ -73,7 +73,7 @@ fn leaves(g: &G, t: Ty, off: u32, f: &mut dyn FnMut(u32, u8)) {
     match g.tys[t as usize] {
         Tk::Array(e, n) => {
             let z = g.layout(e).size;
-            for i in 0..if z == 0 { n.min(1) } else { n } {
+            for i in 0..if z == 0 { n.or_many().min(1) } else { n.known() } {
                 leaves(g, e, off + i * z, f);
             }
         }

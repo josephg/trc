@@ -242,7 +242,7 @@ impl Fx<'_> {
                 }
                 if t.kind() == k::LB && rest.is_none() && self.is_var(e.ty()) {
                     let element = self.newvar(false);
-                    let array = self.newlt(Lt::Array(element, l.len() as u32));
+                    let array = self.newlt(Lt::Array(element, Len::of(l.len() as u32)));
                     self.unify(e.ty(), array);
                 }
                 self.learn(e.ty());

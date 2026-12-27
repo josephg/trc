@@ -493,8 +493,8 @@ impl G {
             return;
         }
         if let Tk::Array(_, n) = self.tys[t as usize] {
-            if n >= LEN {
-                self.params_in(n & BASE, out);
+            if let Some(n) = n.ty() {
+                self.params_in(n, out);
             }
         }
         for t in self.parts_of(t) {
