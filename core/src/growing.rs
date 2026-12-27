@@ -77,7 +77,8 @@ impl Fx<'_> {
                 wrong.push((self.name_of_local(i).unwrap_or(body), t));
             }
         }
-        // A parameter may have no local, if nobody uses it. Nothing tells the place of a temporary: what has a name says it better.
+        // A parameter may have no local, if nobody uses it. Nothing tells the place of a temporary: what has a name
+        // says it better.
         wrong.sort_by_key(|x| (x.0 == body, x.0));
         if let Some((at, t)) = wrong.first() {
             CompileError::new(*at, format!("overflow while adding drop-check rules for `{}`", self.tn(*t)))
@@ -96,7 +97,7 @@ impl Fx<'_> {
             return found;
         }
         let end = fun.sig + g.tok(fun.sig).payload();
-        for t in g.tylist.slice(fun.params as usize, fun.nparams as usize) {
+        for t in g.list(fun.params) {
             at = g.present(at, end, |q| g.skip_field(q, end));
             if self.nd(*t) && is_endless(g, *t, 0, &mut HashSet::new()) {
                 found.push((at, *t));
