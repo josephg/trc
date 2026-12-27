@@ -3698,9 +3698,9 @@ impl<'g> X<'g> {
         }
         let m = if q == p && p >= X0 && {
             let w = g.sidew(p);
-            w & CTX != 0 && g.sidew((w & !CTX) + 1) & INNER != 0
+            w & CTX != 0 && g.body_of(w).inner
         } {
-            let r = g.crate_at(g.sidew((g.sidew(p) & !CTX) + 1) & !INNER).root;
+            let r = g.crate_at(g.body_of(g.sidew(p)).open).root;
             global(g.mac_at(r, sym, r, q).0)
         } else if q == p {
             let mut l = self.live;
@@ -4382,7 +4382,7 @@ impl<'g> X<'g> {
             if !arm.idle.is_empty() {
                 self.idle(arm);
             }
-            self.begin(call, m.at.load(Relaxed), m.open | if m.inner { INNER } else { 0 }, &m.ctxs);
+            self.begin(call, m.at.load(Relaxed), BodyOf { open: m.open, inner: m.inner }.word(), &m.ctxs);
             self.reps.clear();
             self.at.clear();
             self.at.resize(arm.vars.len(), (0, 0));
@@ -6452,7 +6452,7 @@ impl G {
             return None;
         }
         let head = self.head_of(q)?;
-        let open = self.sidew(head + 1) & !INNER;
+        let open = self.body_of(head).open;
         if open == 0 || q <= head + 2 {
             return None;
         }
@@ -6502,8 +6502,8 @@ impl G {
                 return self.srcpos(q);
             };
             // Whoever passes on an argument leaves the word that it has.
-            let passed = c > head || self.tok(c) != self.tok(head) || self.sidew(c + 1) != self.sidew(head + 1);
-            let open = self.sidew(head + 1) & !INNER;
+            let passed = c > head || self.tok(c) != self.tok(head) || self.body_of(c) != self.body_of(head);
+            let open = self.body_of(head).open;
             let of_source = (open >= X0 || open < X0 - PTOKS as u32) && counts(open);
             p = match () {
                 _ if open == 0 && passed => self.in_args(p, head),
@@ -6544,7 +6544,7 @@ impl G {
                 p = w;
                 continue;
             }
-            let (call, open) = (self.tok(w & !CTX), self.sidew((w & !CTX) + 1) & !INNER);
+            let (call, open) = (self.tok(w & !CTX), self.body_of(w).open);
             let local = open != 0
                 && !(X0 - PTOKS as u32..X0).contains(&open)
                 && self.crate_at(open).root == self.crate_at(call).root;
@@ -6595,7 +6595,7 @@ impl G {
     /// From where the macro whose expansion has the token at `q` took it: from its rules or its arguments. An expansion
     /// does not note that, so it is made once more. `head`: the last of its contexts.
     fn in_body(&self, q: u32, head: u32) -> Option<u32> {
-        let (call, open) = (self.tok(head), self.sidew(head + 1) & !INNER);
+        let (call, open) = (self.tok(head), self.body_of(head).open);
         let again = || {
             let mut m = define(self, self.tok(call).payload(), open, GLOBAL, 0);
             let ctxs = std::mem::take(&mut m.ctxs);
@@ -6641,7 +6641,7 @@ impl G {
         if w & CTX == 0 {
             w
         } else {
-            match self.sidew((w & !CTX) + 1) & !INNER {
+            match self.body_of(w).open {
                 0 => self.tok(w & !CTX),
                 o => o,
             }
@@ -7415,8 +7415,26 @@ pub fn at_mac(g: &G, p: u32) -> bool {
     q != p && g.tok(q).kind() == k::MACID
 }
 pub use crate::attr::{BUILTIN, EXPORTED, LOCAL_INNER, SEMI, USED};
-/// In the word next to `Macro::open`: `Macro::inner`.
-pub(crate) const INNER: u32 = 1 << 30;
+/// The macro that has written an expansion: where its body opens, 0 for what no text has, and `Macro::inner`.
+#[derive(Clone, Copy, PartialEq)]
+pub struct BodyOf {
+    pub open: u32,
+    pub inner: bool,
+}
+impl BodyOf {
+    const INNER: u32 = 1 << 30;
+    /// As it is next to a context, where tokens have their `side` word.
+    fn word(self) -> u32 {
+        self.open | if self.inner { Self::INNER } else { 0 }
+    }
+}
+impl G {
+    /// Of the context `c`, with or without `CTX`.
+    pub fn body_of(&self, c: u32) -> BodyOf {
+        let word = self.marked_side((c & !CTX) + 1);
+        BodyOf { open: word & !BodyOf::INNER, inner: word & BodyOf::INNER != 0 }
+    }
+}
 
 /// Resolves imports of macros; is there progress? Those of the prelude, as in `use format_args as f`, stand behind all
 /// others.

@@ -153,7 +153,7 @@ pub fn by_hand(g: &G, q: u32) -> bool {
         // first token there, and differs from it.
         let c = g.ctx(w);
         if if c != 0 {
-            g.sidew((c & !crate::mac::CTX) + 1) & !crate::mac::INNER == 0
+            g.body_of(c).open == 0
         } else {
             g.tok(g.sidew(w)) != g.tok(w)
         } {
