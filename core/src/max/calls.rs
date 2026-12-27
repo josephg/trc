@@ -39,7 +39,7 @@ where
     /// that comes from C.
     pub fn refer(&self, target: CodeRef) -> (u32, u8) {
         let g = self.g;
-        let Some((n, f)) = target.as_fn().map(|n| (n, &g.fns[n as usize])).filter(|(_, f)| f.body == 0) else {
+        let Some((n, f)) = target.as_fn().map(|n| (n, &g.fns[n])).filter(|(_, f)| f.body == 0) else {
             return (target.bits(), 0);
         };
         let soft = f.cabi
@@ -76,8 +76,8 @@ where
         match self.told(i) {
             None => false,
             Some(pn::MAY) => {
-                let f = target.as_fn().or_else(|| target.as_instance().map(|i| g.told_of(i)));
-                f.is_some_and(|f| f & CLOF == 0 && g.fns[f as usize].track)
+                let f = target.as_fn().or_else(|| g.told_of(target.as_instance()?).as_fn());
+                f.is_some_and(|f| g.fns[f].track)
             }
             Some(_) => true,
         }
@@ -90,10 +90,8 @@ where
             return false;
         }
         let f = b.gcalls[(ins.a & !GENF) as usize].0;
-        if !(FRT..NBF).contains(&f) {
-            return false;
-        }
-        let o = match f - FRT {
+        let Some(routine) = routine_of(f) else { return false };
+        let o = match routine {
             FLOOR => Unary::Floor,
             CEIL => Unary::Ceil,
             TRUNC => Unary::CutOff,
@@ -140,7 +138,7 @@ where
         let (g, b) = (self.g, self.b);
         let ins = b.insts[i];
         let target = if ins.a & GENF == 0 {
-            g.called(ins.a)
+            g.called(FnId::at(ins.a))
         } else {
             self.cg.gcallee(g, b, ins.a)
         };
@@ -201,7 +199,7 @@ where
         let sret = b.extra[x + 1];
         let is_typed = ins.op == op::CALLG;
         let rt = if is_typed { g.inner(res(g, b.ltres, ins.ty)) } else { 0 };
-        let is_value = ins.a & GENF != 0 && b.gcalls[(ins.a & !GENF) as usize].0.wrapping_sub(FCALL) <= FPTR - FCALL;
+        let is_value = ins.a & GENF != 0 && is_value_call(b.gcalls[(ins.a & !GENF) as usize].0);
         let mut signature = None;
         let mut loads = 0;
         let goal = if is_typed && is_value {

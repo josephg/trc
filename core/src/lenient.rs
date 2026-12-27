@@ -545,7 +545,7 @@ impl G {
     }
     /// Is what the borrow checker says of the body of fn `f` in doubt, as its head is wrong?
     #[cold]
-    pub fn doubts_loans(&self, f: u32, e: &CompileError, kept: &[CompileError]) -> bool {
+    pub fn doubts_loans(&self, f: FnId, e: &CompileError, kept: &[CompileError]) -> bool {
         let of_loans = [
             "E0381", "E0382", "E0499", "E0502", "E0503", "E0505", "E0506", "E0507", "E0515", "E0521", "E0594", "E0596",
             "E0597", "E0716",
@@ -553,7 +553,7 @@ impl G {
         if !of_loans.iter().any(|code| e.has_code(code)) && !e.msg.starts_with("lifetime may not") {
             return false;
         }
-        let (from, to) = self.declaration(self.fns[f as usize].sig);
+        let (from, to) = self.declaration(self.fns[f].sig);
         kept.iter().any(|x| (from..to).contains(&x.tok))
     }
 
@@ -588,7 +588,7 @@ impl G {
         for &(name, def, _) in self.items(im) {
             self.lose(name);
             if dk(def) == d::FN {
-                self.lose_fn(di(def));
+                self.lose_fn(FnId::of(def));
             }
         }
     }
@@ -642,7 +642,7 @@ impl G {
     }
     /// Nor can fn `f`: it has no parameters then, and its body is not looked at.
     #[cold]
-    pub fn lose_fn(&self, f: usize) {
+    pub fn lose_fn(&self, f: FnId) {
         let x = self.fns.at(f);
         (x.params, x.nparams, x.ret, x.body) = (0, 0, t::UNIT, 0);
         // It still has those of its impl.
@@ -683,7 +683,7 @@ impl G {
         if !items[..3].contains(&self.tok(q)) {
             return true;
         }
-        let own = self.fns.slice(self.base.fns as usize, self.fns.len() - self.base.fns as usize);
+        let own = self.fns.slice(self.base.fns, self.own_fns().len());
         let around = own.iter().any(|f| f.nig != 0 && (q..to).contains(&f.sig));
         around || self.tok(q + 2) == k::LT || (q..to).any(|q| self.tok(q) == kw(s::IMPL))
     }

@@ -197,11 +197,11 @@ where
         let x = ins.b as usize;
         let n = (b.extra[x] & NARGS) as usize;
         let f = if ins.a & GENF == 0 {
-            ins.a
+            FnId::at(ins.a)
         } else {
-            b.gcalls[(ins.a & !GENF) as usize].0
+            b.gcalls[(ins.a & !GENF) as usize].0.expect_fn()
         };
-        let fun = &g.fns[f as usize];
+        let fun = &g.fns[f];
         let name = g.name(fun.name);
         if name == "asm_" {
             return Err(NotYet("`asm!`"));

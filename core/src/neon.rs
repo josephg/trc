@@ -185,10 +185,10 @@ pub fn splat(b: &Ir, g: &G, r: Ref, i: usize) -> Option<Ref> {
                     continue;
                 }
                 let f = &g.fns[if x.a & GENF == 0 {
-                    x.a
+                    FnId::at(x.a)
                 } else {
-                    b.gcalls[(x.a & !GENF) as usize].0
-                } as usize];
+                    b.gcalls[(x.a & !GENF) as usize].0.expect_fn()
+                }];
                 // `Simd::splat` in core is just that.
                 return if e[0] & NARGS == 1
                     && (g.name(f.name) == "simd_splat" && e[0] & SIMDC != 0
@@ -229,10 +229,10 @@ impl Cg<Arm64> {
         }
         let c = b.insts[i].a;
         let fun = &g.fns[if c & GENF == 0 {
-            c
+            FnId::at(c)
         } else {
-            b.gcalls[(c & !GENF) as usize].0
-        } as usize];
+            b.gcalls[(c & !GENF) as usize].0.expect_fn()
+        }];
         if *crate::instances::DUMP && g.name(fun.name).starts_with("simd_") {
             eprintln!(
                 "in Rust: {} {:?}",
@@ -256,12 +256,12 @@ impl Cg<Arm64> {
         let x = ins.b as usize;
         let n = (b.extra[x] & NARGS) as usize;
         let f = if ins.a & GENF == 0 {
-            ins.a
+            FnId::at(ins.a)
         } else {
-            b.gcalls[(ins.a & !GENF) as usize].0
+            b.gcalls[(ins.a & !GENF) as usize].0.expect_fn()
         };
         let (ps, ret, ..) = crate::cabi::callee(g, b, ins.a);
-        let fun = &g.fns[f as usize];
+        let fun = &g.fns[f];
         let name = g.name(fun.name);
         if name == "asm_" {
             return self.asm(g, b, i);
@@ -332,7 +332,7 @@ impl Cg<Arm64> {
         };
         let row = *self
             .insts
-            .entry((f, ps.first().copied().unwrap_or(0), ret))
+            .entry((f.bits(), ps.first().copied().unwrap_or(0), ret))
             .or_insert_with(find);
         let Some((kinds, words)) = row else { return false };
         let (kinds, to) = kinds.split_once('>').unwrap();
@@ -543,7 +543,7 @@ impl Cg<Arm64> {
         let x = b.insts[i].b as usize;
         let (block, code) = (b.extra[x + 2], b.extra[x + 3]);
         if rk(block) != ADDR || rk(code) != OBJ {
-            fail(g.fns[b.insts[i].a as usize].sig, "unsupported: `asm!` in a coroutine");
+            fail(g.fns[FnId::at(b.insts[i].a)].sig, "unsupported: `asm!` in a coroutine");
         }
         let o = g.ob(ri(code));
         let w: Vec<u32> = o.bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect();
@@ -555,7 +555,7 @@ impl Cg<Arm64> {
             self.drop1(b, *r);
         }
         if o + (w[5..].len() as i32) * 16 > 32000 {
-            fail(g.fns[b.insts[i].a as usize].sig, "unsupported: `asm!` in a fn with that many variables");
+            fail(g.fns[FnId::at(b.insts[i].a)].sig, "unsupported: `asm!` in a fn with that many variables");
         }
         // Register, class, place.
         let go = |s: &mut Self, store: bool, w: u32| {
