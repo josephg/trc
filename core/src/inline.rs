@@ -33,7 +33,11 @@ pub const HINTED: usize = 100;
 const FEW: usize = 40;
 /// The same on wasm: `HINTED` makes programs a tenth larger there and not faster.
 const WASM: usize = 60;
-/// No limit is above it.
+/// The same with `#[inline(always)]`, and how much memory such a one may bring. Generic code on vectors, as that of
+/// memchr and aho-corasick, is made of these, and has its vectors in registers only if it is one fn.
+const EAGER: usize = 500;
+const EAGER_FRAME: u32 = 4096;
+/// No limit is above it, but for `EAGER`.
 const MOST: usize = 128;
 const LARGE: usize = 4000;
 const DEEP: u32 = 12;
@@ -53,6 +57,8 @@ pub const NEVER: u8 = 2;
 pub const OUT: u8 = 4;
 /// Of core: a lint is about its calls, see denied.rs.
 pub const LOOK: u8 = 8;
+/// With `HINT_`: `#[inline(always)]`. (16 is `collect::NEWFN`.)
+pub const ALWAYS: u8 = 32;
 /// `Ir::info`: its only `RET` is at its end.
 pub const SINGLE: u32 = 1;
 /// It may write to memory that is not its own, or what it calls.
@@ -750,7 +756,7 @@ impl Inl {
             {
                 return None;
             }
-            if !x.derived() && g.tok(x.body) >> 6 > 8 * self.limit.max(HINTED) as u32 {
+            if !x.derived() && g.tok(x.body) >> 6 > 8 * self.limit(f).max(HINTED) as u32 {
                 return None;
             }
             let p = g.gbodies.read(f);
@@ -828,8 +834,16 @@ impl Inl {
         let g = self.g;
         self.first.get_or_insert_with(|| crate::fx::Fx::new(g)).relaxed_of(f as usize)
     }
+    /// Has `f` `#[inline(always)]`, and is it to be done here?
+    fn eager(&self, f: u32) -> bool {
+        let g = self.g;
+        !self.few && g.pw == 8 && f != NONE && f & CLOF == 0 && f >= NBF && g.fns[f as usize].inl & ALWAYS != 0
+    }
     fn limit(&self, f: u32) -> usize {
         let g = self.g;
+        if self.eager(f) {
+            return EAGER.max(self.limit);
+        }
         if f & CLOF != 0 || g.win.no != 0 || f < g.base.fns || f >= *g.dfn0 || g.fns[f as usize].inl & HINT_ != 0 {
             let h = if g.pw != 4 {
                 HINTED
@@ -2659,7 +2673,14 @@ impl Inl {
     fn fits(&self, f: u32, k: &Kept, least: bool, told: bool) -> bool {
         (if least { k.least() } else { k.cost }) as usize <= self.limit(f)
             && (k.at.is_empty() || !k.track || told)
-            && (k.frame == 0 || k.frame <= FRAME && self.s.frame + k.frame <= 4 * FRAME)
+            && (k.frame == 0 || {
+                let (one, all) = if self.eager(f) {
+                    (EAGER_FRAME, 2 * EAGER_FRAME)
+                } else {
+                    (FRAME, 4 * FRAME)
+                };
+                k.frame <= one && self.s.frame + k.frame <= all
+            })
     }
     /// The closure that is behind a `dyn` type, if `v` is the vtable of one.
     #[cold]

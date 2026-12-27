@@ -73,6 +73,8 @@ pub const TRACK: u32 = ALWAYS;
 pub const FEAT: u32 = BUILTIN;
 /// Before a fn: `#[inline]`.
 pub const HINT: u32 = INERT;
+/// Before a fn, with `HINT`: `#[inline(always)]`.
+pub const EAGER: u32 = MARK;
 /// Before a static: its fns are called before `main`.
 pub const EARLY: u32 = INERT;
 /// Before a fn: `#[inline(never)]` or `#[cold]`.
