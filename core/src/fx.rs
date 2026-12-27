@@ -14993,7 +14993,7 @@ impl<'g> Fx<'g> {
         let nt = self.p - 1;
         let mut e = e.typed(self.sh(e.ty()));
         let (e0, plain) = (e, std::mem::take(&mut self.plain));
-        if !plain && self.g.patsym.raw_get(name) & ODD != 0 {
+        if !plain && self.g.marks_of(name) & ODD != 0 {
             return self.probe(e0, name, nt);
         }
         let mut refs = 0;
@@ -15377,7 +15377,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn probe(&mut self, e0: E, name: u32, nt: u32) -> E {
         let mut e = e0;
-        let odd = self.g.patsym.raw_get(name) & ODD != 0;
+        let odd = self.g.marks_of(name) & ODD != 0;
         let mut cp = false;
         if !self.divs.is_empty() {
             let mut t = self.sh(e.ty());
@@ -15661,7 +15661,7 @@ impl<'g> Fx<'g> {
     }
     /// What inherent impls of core on type `ty`, which is not nominal, are entered under, if one has `name`.
     pub(super) fn own_prim(&self, ty: Ty, name: u32) -> Ty {
-        if self.g.patsym.raw_get(name) & 2 == 0 {
+        if self.g.marks_of(name) & 2 == 0 {
             NONE
         } else {
             match self.own_prim1(ty, name) {
@@ -22291,7 +22291,7 @@ impl<'g> Fx<'g> {
             fail(self.p - 1, "`..` patterns are not allowed here");
         }
         if n & 63 != k::IDENT
-            || self.g.patsym.raw_get(n >> 6) & 1 != 0
+            || self.g.marks_of(n >> 6) & 1 != 0
                 && matches!(dk(self.scoped(self.module, n >> 6, 1)), d::CONST | d::CTOR | d::VARIANT)
             || !matches!(self.t() & 63, k::COMMA | k::RP | k::RC | k::RB | k::COLON | k::SEMI | k::AT | k::OR)
         {

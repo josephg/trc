@@ -37,6 +37,11 @@ impl G {
             AtomicU8::from_ptr(self.patsym.spot(sym as usize)).fetch_or(bit, Relaxed);
         }
     }
+    /// Its bits in `G::patsym`.
+    #[inline]
+    pub fn marks_of(&self, sym: u32) -> u8 {
+        unsafe { AtomicU8::from_ptr(self.patsym.spot(sym as usize)).load(Relaxed) }
+    }
     pub fn unmark(&self, sym: u32, bit: u8) {
         unsafe {
             AtomicU8::from_ptr(self.patsym.spot(sym as usize)).fetch_and(!bit, Relaxed);
