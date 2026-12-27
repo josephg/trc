@@ -868,6 +868,10 @@ pub struct Fx<'g> {
     base_of: (u32, E),
     /// This body is read again because of an error in it, see recover.rs.
     pub telling: bool,
+    /// Then: by the token that ends a call or a `S { .. }`, the type that it has whatever is wrong in it.
+    pub results: Vec<(u32, Ty)>,
+    /// And the types of what is left out, by the token that stands there.
+    pub given_types: Vec<(u32, Ty)>,
     /// Is the body read again for what `unsafe` code does with a type that nothing tells? See fallen.rs.
     watching: bool,
     // behind a field of a union; calls of `deref` on such ones, or fields of them, that nobody wrote
@@ -1155,6 +1159,8 @@ impl<'g> Fx<'g> {
             behind: 0,
             base_of: (0, E::new(NONE, Unit)),
             telling: false,
+            results: vec![],
+            given_types: vec![],
             watching: false,
             within: None,
             leaning: std::collections::HashMap::new(),
@@ -6519,6 +6525,7 @@ impl<'g> Fx<'g> {
         }
         // Those of an inherent impl are of the type that the fn is called on.
         self.asker = (f.tr == 0 && f.nib != 0).then_some((id as u32, gv));
+        let mut unmet = vec![];
         for (k, b) in g.bounds.slice(f.b0 as usize, f.nb as usize).iter().enumerate() {
             if k == f.nib as usize {
                 self.asker = None;
@@ -6529,9 +6536,31 @@ impl<'g> Fx<'g> {
             } else {
                 self.inst(b.args, gv)
             };
-            self.oblige(b.tr, a, tk);
+            if self.telling {
+                unmet.extend(guard(|| self.oblige(b.tr, a, tk)).err().map(|e| (b.tr, e)));
+            } else {
+                self.oblige(b.tr, a, tk);
+            }
+        }
+        if !unmet.is_empty() {
+            self.tell_all_unmet(unmet);
         }
         self.asker = None;
+    }
+    /// Raises the first of the errors `unmet` of one call, and keeps the others that do not follow from one.
+    #[cold]
+    fn tell_all_unmet(&mut self, unmet: Vec<(u32, CompileError)>) -> ! {
+        let follows = |i: usize| {
+            let of = |i: usize| unmet[i].0;
+            let is_super = |j: usize| of(j) & BIND == 0 && of(i) & BIND == 0 && self.g.has_super(of(j), of(i), 0);
+            (0..unmet.len()).any(|j| j != i && is_super(j))
+        };
+        let own: Vec<bool> = (0..unmet.len()).map(|i| !follows(i)).collect();
+        let mut own = own.into_iter();
+        let mut errors = unmet.into_iter().filter(|_| own.next() == Some(true)).map(|x| x.1);
+        let first = errors.next().unwrap();
+        self.others.extend(errors);
+        first.raise()
     }
     /// The same for inherent constant `c`, whose name is before the cursor.
     #[inline(never)]
@@ -6558,7 +6587,14 @@ impl<'g> Fx<'g> {
         while i < self.pending.len() {
             self.polls = true;
             let o = self.pending[i];
-            if !all && o.watch != NONE && !matches!(self.lt[o.watch as usize], Lt::Link(_)) || !self.try_again(i) {
+            let waits = !all && o.watch != NONE && !matches!(self.lt[o.watch as usize], Lt::Link(_));
+            if waits
+                || !(if self.telling {
+                    self.try_with_others(i)
+                } else {
+                    self.try_again(i)
+                })
+            {
                 i += 1;
                 continue;
             }
@@ -6566,6 +6602,20 @@ impl<'g> Fx<'g> {
             i = 0;
         }
         self.polls = false;
+    }
+    /// `try_again`; if that is an error, those of the other bounds of the same call are kept too.
+    #[cold]
+    fn try_with_others(&mut self, i: usize) -> bool {
+        let first = match guard(|| self.try_again(i)) {
+            Ok(proved) => return proved,
+            Err(first) => first,
+        };
+        let call = self.pending[i].tk;
+        let mut unmet = vec![(self.pending[i].tr, first)];
+        for ob in self.pending.split_off(i + 1).into_iter().filter(|ob| ob.tk == call) {
+            unmet.extend(guard(|| self.prove(ob.tr, ob.args, ob.tk)).err().map(|e| (ob.tr, e)));
+        }
+        self.tell_all_unmet(unmet)
     }
     /// `prove` for the waiting bound `i`, unless its types are as open as when that was last in vain. A long fn may
     /// have a thousand bounds that wait for its end, and each call in it asks for all of them.
@@ -13828,6 +13878,9 @@ impl<'g> Fx<'g> {
         } else {
             fun.ret
         };
+        if self.telling {
+            self.results.push((self.p + (self.t() >> 6), ret));
+        }
         let ns = std::mem::replace(&mut self.nostruct, false);
         self.counted = (self.p, fun.nparams - skip | (fun.vari as u32) << 31);
         let gt = |t: u32| matches!(t, k::GT | k::SHR);
@@ -16837,6 +16890,9 @@ impl<'g> Fx<'g> {
             k::DOT2 | k::DOT2EQ if self.on() => self.range_val(None, want),
             k::ODD if t == crate::lex::odd::ANYTHING => {
                 self.p += 1;
+                if let Some(&(_, ty)) = self.given_types.iter().find(|x| x.0 == tk) {
+                    return E::new(ty, self.poison(ty));
+                }
                 self.div = true;
                 Self::never()
             }
@@ -17762,6 +17818,9 @@ impl<'g> Fx<'g> {
             }
         }
         let end = self.p + (self.t() >> 6);
+        if self.telling {
+            self.results.push((end, ty));
+        }
         self.p += 1;
         let ns = std::mem::replace(&mut self.nostruct, false);
         if self.cmode && dk(x) == d::VARIANT {

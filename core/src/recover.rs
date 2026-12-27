@@ -45,6 +45,8 @@ struct Left<'g> {
     parts: Vec<Part>,
     /// Are the tokens of the program not in place now?
     out: bool,
+    /// Of parts whose type is known all the same: the part, the token that stands for it, and the type.
+    typed: Vec<(Part, u32, Ty)>,
     /// The tokens there now or before, whichever are not in the program.
     tokens: Vec<(u32, u32)>,
     /// Names of variables without a type, and where they are these: from the pattern to the end of the block.
@@ -67,6 +69,7 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
         g,
         out: false,
         parts: vec![],
+        typed: vec![],
         tokens: vec![],
         open: vec![],
         untyped: vec![],
@@ -81,6 +84,7 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
     for round in 0..rounds {
         let mut fx = Fx::new(g);
         fx.telling = true;
+        fx.given_types = left.typed.iter().map(|x| (x.1, x.2)).collect();
         // The borrow checker has nothing to say beside other errors.
         let read = guard(|| {
             crate::typenames::telling(|| {
@@ -133,15 +137,33 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
         let same = |x: &CompileError| {
             x.msg == e.msg && x.has_code("E0277") && part.is_some_and(|part| (part.from..part.to).contains(&x.tok))
         };
+        let others: Vec<CompileError> = fx
+            .others
+            .drain(..)
+            .map(|mut e| {
+                g.blame(&mut e);
+                e
+            })
+            .collect();
+        let again = left.typed.iter().position(|x| (x.0.from..x.0.to).contains(&e.tok));
+        let result = known_result(&mut fx, &e, part);
         if !left.follows(&e, part) && !found.iter().any(same) {
             found.push(e);
         }
+        found.extend(others.into_iter().filter(|e| !left.follows(e, part)));
         left.unknown_told |= unknown;
+        // The known type of that does not fit where it stands, so now it fits everywhere.
+        if let Some(i) = again {
+            let (part, ..) = left.typed.swap_remove(i);
+            left.open.extend(names_without_type(g, part));
+            left.swap();
+            continue;
+        }
         let Some(part) = part else { break };
         if mismatch && at == part.from {
             left.no_type(match_of_arm(g, part.from));
         }
-        left.leave_out(part);
+        left.leave_out(part, result);
         left.swap();
         if round + 1 == rounds {
             eprintln!("note: errors behind the {}th of this body are not looked for\n", found.len());
@@ -484,7 +506,8 @@ impl Left<'_> {
             return false;
         }
         // It is about the tokens that stand there instead.
-        if self.parts.iter().any(|x| (x.from + 1..x.to).contains(&e.tok)) {
+        let is_typed = |x: &Part| self.typed.iter().any(|typed| typed.0 == *x);
+        if self.parts.iter().any(|x| (x.from + 1..x.to).contains(&e.tok) && !is_typed(x)) {
             return true;
         }
         // A block stands for the value of a `let` with an `else`.
@@ -574,7 +597,8 @@ impl Left<'_> {
         let ends = |q: &u32| matches!(g.tok(*q) & 63, k::LC | k::SEMI) || g.tok(*q) == kw(s::ELSE);
         (value, flat(g, value, block_end(g, value)).find(ends).unwrap_or(value + 1))
     }
-    fn leave_out(&mut self, part: Part) {
+    /// `ty`: the type that it has all the same, if that is known.
+    fn leave_out(&mut self, part: Part, ty: Option<Ty>) {
         let g = self.g;
         let Part { from, to, kind } = part;
         let mut put = |at: u32, token: u32| {
@@ -619,8 +643,30 @@ impl Left<'_> {
             }
         }
         self.parts.push(part);
-        self.open.extend(names_without_type(g, part));
+        match ty {
+            Some(ty) => self.typed.push((part, if to - from <= 2 { to - 1 } else { to - 2 }, ty)),
+            None => self.open.extend(names_without_type(g, part)),
+        }
     }
+}
+
+/// The type of `part`, a call or `S { .. }`, that it has whatever its arguments or fields are: error `e` is about
+/// these.
+fn known_result(fx: &mut Fx, e: &CompileError, part: Option<Part>) -> Option<Ty> {
+    const INSIDE: [&str; 9] = ["E0026", "E0057", "E0061", "E0063", "E0133", "E0277", "E0451", "E0560", "E0062"];
+    let part = part.filter(|part| part.kind == Kind::Expression)?;
+    if !INSIDE.iter().any(|code| e.has_code(code)) {
+        return None;
+    }
+    let g = fx.g;
+    let close = part.to - 1;
+    let ty = fx.results.iter().rev().find(|x| x.0 == close)?.1;
+    if crate::spans::primary_start(g, open_of(g, close)) != part.from {
+        return None;
+    }
+    let ty = guard(|| fx.norm(ty, true)).ok()?;
+    // Types of one reading mean nothing in the next.
+    (ty & LOCAL == 0 && ty != t::NEVER && !g.hasc(ty)).then_some(ty)
 }
 
 /// The first token of the `match` and that behind it, if the value of an arm begins at `q`.
