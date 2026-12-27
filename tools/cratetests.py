@@ -102,7 +102,7 @@ MANY = 40  # so many tests at most are run by themselves
 
 
 def limits(memory=MEMORY, seconds=CPU_SECONDS):
-    resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds))
+    resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds + 5))  # the first is SIGXCPU, which nothing else sends; at the second it would be SIGKILL
     if sys.platform == "linux":
         resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
 
@@ -342,6 +342,8 @@ class Project:
                                   timeout=seconds, stdin=subprocess.DEVNULL, preexec_fn=lambda: limits(1 << 42 if self.wasm else MEMORY, max(CPU_SECONDS, 0 if MAC else 4 * seconds)))
         except subprocess.TimeoutExpired as late:
             return "no end", (late.stdout or b"").decode(errors="replace"), ""
+        if done.returncode in (128 + signal.SIGXCPU, -signal.SIGXCPU):  # too much processor time is too long, no crash
+            return "no end", done.stdout, done.stderr
         return done.returncode, done.stdout, done.stderr
 
     def tests(self, program):
