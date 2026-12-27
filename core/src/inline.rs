@@ -20,8 +20,6 @@ pub mod select;
 
 /// Marks where a loop starts and ends: `a` = 1 or 2.
 const MARK: u8 = op::NOP;
-/// How far `lanes_named` looks back.
-const NEAR_COPY: usize = 16;
 /// How many places `values` leaves before a loop without another in it, and how many of them it may use for what is
 /// computed there; `finish` takes all or none.
 const ROOM: usize = 8;
@@ -1445,6 +1443,14 @@ impl Inl {
         self.s.extra.extend([d.0, d.1, s.0, s.1]);
         self.put(op, x, t, e, 0);
     }
+    /// Is the pointer `p` of the program known to lead to `off` in `to`, a local without room for `n` bytes there?
+    fn past(&self, p: Ref, to: Ref, off: u32, n: u64) -> bool {
+        if rk(p) == ADDR || rk(to) != ADDR {
+            return false;
+        }
+        let ty = self.s.locals[ri(to)].ty;
+        ty != NONE && off as u64 + n > self.g.layout(ty).size as u64
+    }
     /// A loop starts (`a` = 1) or ends (2). `lsets`: the part of `sets` that is in it; its number goes with the start.
     fn mark(&mut self, a: u32) {
         if a == 1 {
@@ -1998,13 +2004,12 @@ impl Inl {
                     let e = i.a as usize;
                     let (d, s) = (self.at(b, &w, b.extra[e]), self.at(b, &w, b.extra[e + 2]));
                     if g.layout(ty).size != 0 {
-                        self.copy(
-                            op::COPY,
-                            i.x,
-                            ty,
-                            (d.0, d.1.wrapping_add(b.extra[e + 1])),
-                            (s.0, s.1.wrapping_add(b.extra[e + 3])),
-                        );
+                        let d = (d.0, d.1.wrapping_add(b.extra[e + 1]));
+                        let s = (s.0, s.1.wrapping_add(b.extra[e + 3]));
+                        self.copy(op::COPY, i.x, ty, d, s);
+                        let n = g.layout(ty).size as u64;
+                        let past = self.past(b.extra[e], d.0, d.1, n) || self.past(b.extra[e + 2], s.0, s.1, n);
+                        self.s.ins.last_mut().unwrap().b = if past { PAST } else { i.b };
                     }
                     continue;
                 }
@@ -2012,7 +2017,10 @@ impl Inl {
                     let e = i.a as usize;
                     let (v, d) = (self.m(b, &w, b.extra[e + 2]), self.at(b, &w, b.extra[e]));
                     let c = g.flen(lt, b.extra[e + 3], g.layout(ty).size);
-                    self.copy(op::FILL, i.x, ty, (d.0, d.1.wrapping_add(b.extra[e + 1])), (v, c));
+                    let d = (d.0, d.1.wrapping_add(b.extra[e + 1]));
+                    self.copy(op::FILL, i.x, ty, d, (v, c));
+                    let past = self.past(b.extra[e], d.0, d.1, g.layout(ty).size as u64 * c as u64);
+                    self.s.ins.last_mut().unwrap().b = if past { PAST } else { i.b };
                     continue;
                 }
                 op::CALL | op::CALLG => {
@@ -6236,7 +6244,8 @@ impl Inl {
             self.uv(d.0);
             self.uv(s.0);
             self.s.extra[e..e + 4].copy_from_slice(&[d.0, d.1, s.0, s.1]);
-            self.put(op::COPY, i.x, i.ty, i.a, 0);
+            let past = self.past(x[0], d.0, d.1, z as u64) || self.past(x[2], s.0, s.1, z as u64);
+            self.put(op::COPY, i.x, i.ty, i.a, if past { PAST } else { i.b });
             self.copied(d, s, g.layout(i.ty).size);
             return;
         }
@@ -6647,14 +6656,9 @@ impl Inl {
             if f & CLOF != 0 || g.name(g.fns[f as usize].name) != "simd_shuffle" || rk(from) != ADDR {
                 continue;
             }
-            // Only over what surely writes elsewhere.
-            let copy = (0..k).rev().map(|j| s.ins[j]).take(NEAR_COPY).find_map(|c| match c.op {
-                op::COPY if s.extra[c.a as usize] == from => Some(Some(c)),
-                op::COPY if rk(s.extra[c.a as usize]) == ADDR => None,
-                op::ACADDR | op::NOP => None,
-                _ => Some(None),
-            });
-            let Some(Some(c)) = copy else { continue };
+            let Some(&c) = writer_before(&s.ins[..k], &s.extra, from).filter(|c| c.op == op::COPY) else {
+                continue;
+            };
             let e = &s.extra[c.a as usize..];
             let (o, of, p) = (e[1], e[2], e[3]);
             if (o, p) != (0, 0) || !(rk(of) == OBJ || rk(of) == TMP && s.ins[ri(of)].op == op::ACADDR) {

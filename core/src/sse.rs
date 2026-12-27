@@ -6,7 +6,7 @@ use crate::{
     inline::each_ref,
     ir::*,
     neon::{by_name, bytes, constant, lanes, splat, types},
-    x64::X64,
+    x64::{Map, Opcode, Operands, Prefix, X64},
 };
 use std::sync::LazyLock;
 
@@ -107,7 +107,7 @@ impl Avx {
         let (n, m) = ((!how >> 3 & 15) as usize, (end & 7) as usize);
         let fits = if two {
             // Each of them once; what is there only once may be something that the instruction does not read.
-            end >> 6 == 3 && end >> 3 & 7 == to && n + m == 1
+            end >= 0xc0 && end >> 3 & 7 == to && n + m == 1
         } else {
             end == 0xc0 && n == 0 && map == 1 && matches!(op, 0xd7 | 0x50)
         };
@@ -149,6 +149,77 @@ fn only_signs(g: &G, b: &Ir, i: usize, args: &[(Ref, u8)], ps: &[Ty], sret: Ref,
         });
     }
     (places == 2).then_some(next)
+}
+
+/// That of the byte `p`, which is 0 for none.
+fn prefix(p: u32) -> Prefix {
+    match p {
+        0x66 => Prefix::P66,
+        0xf3 => Prefix::F3,
+        0xf2 => Prefix::F2,
+        _ => Prefix::No,
+    }
+}
+
+/// The number behind the registers of an instruction in a table.
+enum Number {
+    None,
+    /// `ii`: that of the call.
+    Given,
+    Is(u8),
+}
+/// An instruction of SSE between registers, as a table has it.
+struct OldForm {
+    opcode: Opcode,
+    operands: Operands,
+    number: Number,
+}
+impl OldForm {
+    /// The one that `code` begins with, and what is behind it.
+    fn first(code: &str) -> Option<(OldForm, &str)> {
+        let mut rest = code;
+        let mut next = || {
+            let (byte, behind) = rest.split_at_checked(2)?;
+            rest = behind;
+            Some(byte)
+        };
+        let number = |byte: &str| u8::from_str_radix(byte, 16).ok();
+        let mut byte = number(next()?)?;
+        let first = prefix(byte as u32);
+        if first != Prefix::No {
+            byte = number(next()?)?;
+        }
+        let mut rex = 0;
+        if (0x40..0x50).contains(&byte) {
+            rex = byte as u32;
+            byte = number(next()?)?;
+        }
+        if byte != 0x0f {
+            return None;
+        }
+        let mut op = number(next()?)?;
+        let map = match op {
+            0x38 => Map::M38,
+            0x3a => Map::M3a,
+            _ => Map::Plain,
+        };
+        if map != Map::Plain {
+            op = number(next()?)?;
+        }
+        let registers = number(next()?).filter(|m| *m >= 0xc0)? as u32;
+        let has_number = map == Map::M3a || map == Map::Plain && matches!(op, 0x70..=0x73 | 0xc2 | 0xc4..=0xc6);
+        let number = if !has_number {
+            Number::None
+        } else {
+            match next()? {
+                "ii" => Number::Given,
+                n => Number::Is(number(n)?),
+            }
+        };
+        let opcode = Opcode { prefix: first, map, op, wide: rex & 8 != 0 };
+        let operands = Operands::registers(registers >> 3 & 7 | (rex & 4) << 1, registers & 7 | (rex & 1) << 3);
+        Some((OldForm { opcode, operands, number }, rest))
+    }
 }
 
 impl Cg<X64> {
@@ -229,13 +300,13 @@ impl Cg<X64> {
             .collect();
         let sret = b.extra[x + 1];
         if name == "simd_lt" {
-            if let Some(next) = only_signs(g, b, i, &args, &ps, sret, ret) {
-                self.signs = Some((next, args[0].0));
+            if let Some(taker) = only_signs(g, b, i, &args, &ps, sret, ret) {
+                self.signs = Some(Signs { taker, of: args[0].0 });
                 self.simd_end(g, b, i, ret, sret);
                 return true;
             }
-        } else if let Some((_, of)) = self.signs.take_if(|s| s.0 == i) {
-            args[0].0 = of;
+        } else if let Some(s) = self.signs.take_if(|s| s.taker == i) {
+            args[0].0 = s.of;
         }
         let number = |t: Ty| g.layout(g.inner(t)).kind;
         let operands = |c: &Self| args.iter().fold(0, |s, a| s | c.vec_set(a.0));
@@ -522,6 +593,22 @@ impl Cg<X64> {
         self.simd_end(g, b, i, ret, sret);
         true
     }
+    /// Of the instructions in `code`, from the start on, those of SSE in the form of AVX. Returns what is left: from
+    /// the first one on that is something else.
+    fn old_forms<'a>(&mut self, mut code: &'a str, num: Option<i64>) -> &'a str {
+        while let Some((old, rest)) = OldForm::first(code) {
+            if !self.as_vex(old.opcode, old.operands) {
+                break;
+            }
+            match old.number {
+                Number::None => {}
+                Number::Given => self.e(num.unwrap_or(0) as u8 as u64, 1),
+                Number::Is(n) => self.e(n as u64, 1),
+            }
+            code = rest;
+        }
+        code
+    }
     /// `x` with the result in `d` and its operands in `at`.
     fn avx(&mut self, x: &Avx, d: u32, at: [u32; 2]) {
         let two = x.n != x.m;
@@ -537,6 +624,7 @@ impl Cg<X64> {
         }
     }
     fn bytes_of(&mut self, code: &str, num: Option<i64>) {
+        let code = if self.vex { self.old_forms(code, num) } else { code };
         for c in code.as_bytes().chunks(2) {
             let c = if c == b"ii" {
                 num.unwrap_or(0) as u8
@@ -600,6 +688,16 @@ impl Cg<X64> {
     }
     /// An instruction with the prefix `p`, 0x0f `op`, and two registers.
     fn vv0(&mut self, p: u32, op: u32, r: u32, m: u32) {
+        if self.vex {
+            let map = match op >> 8 & 0xff {
+                0 => Map::Plain,
+                0x3a => Map::M3a,
+                _ => Map::M38,
+            };
+            if self.as_vex(Opcode { prefix: prefix(p), map, op: op as u8, wide: false }, Operands::registers(r, m)) {
+                return;
+            }
+        }
         if p != 0 {
             self.e(p as u64, 1);
         }
@@ -657,19 +755,10 @@ impl Cg<X64> {
             constant(g, b, arg.0).filter(|_| lane.kind & FL == 0)
         } else if rk(arg.0) == ADDR {
             // It was written to memory just before, for the call.
-            let write = (i.saturating_sub(8)..i).rev().map(|j| b.insts[j]).find_map(|x| match x.op {
-                op::NOP | op::ACADDR => None,
-                op::STORE
-                    if x.a == arg.0
-                        && x.x == 0
-                        && g.layout(g.inner(res(g, b.ltres, x.ty))).kind & 3 == lane.kind & 3 =>
-                {
-                    Some(b.cval(x.b))
-                }
-                op::STORE if rk(x.a) == ADDR && ri(x.a) != ri(arg.0) => None,
-                _ => Some(None),
-            });
-            write.flatten()
+            let same_kind = |x: &Inst| g.layout(g.inner(res(g, b.ltres, x.ty))).kind & 3 == lane.kind & 3;
+            writer_before(&b.insts[..i], b.extra, arg.0)
+                .filter(|x| x.op == op::STORE && x.x == 0 && same_kind(x))
+                .and_then(|x| b.cval(x.b))
         } else {
             None
         };

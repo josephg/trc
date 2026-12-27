@@ -922,6 +922,9 @@ pub struct Fx<'g> {
     let_types: Vec<(u32, Ty)>,
     /// The `;` behind the last expression of a block, which would be its value without that, and the type of it.
     given_up: Vec<(u32, Ty)>,
+    /// The right operand of an operator of the language that is of another type than the left one: where it begins, and
+    /// the type that it should have.
+    pub right_operand: Option<(u32, Ty)>,
     /// What the call that was looked at last takes.
     taken: Option<arguments::Taken>,
     origins: Vec<annotations::Origin>,
@@ -1282,6 +1285,7 @@ impl<'g> Fx<'g> {
             let_types: vec![],
             given_up: vec![],
             taken: None,
+            right_operand: None,
             origins: vec![],
             watching: false,
             within: None,
@@ -10195,6 +10199,10 @@ impl<'g> Fx<'g> {
             _ => self.rv(e),
         };
         match e.v() {
+            // As another type than it has: that goes on being a pointer, see `ir::PAST`.
+            S(p) if rk(p) == ADDR && self.b.locals[ri(p)].ty != inner && self.der(self.sh(e.ty())).0 > MUTREF => {
+                E::new(inner, L(self.e1(op::PADD, 0, p, 0), 0))
+            }
             S(p) => E::new(inner, L(p, 0)),
             F(a, b) => E::new(inner, F(a, b)),
             _ if self.is_open_ptr(e.ty()) => {
@@ -16518,7 +16526,7 @@ impl<'g> Fx<'g> {
             true
         };
         behind && self.own.is_some() && !self.nostruct && {
-            let t = self.tdef(self.self_ty);
+            let t = di(self.tdef(self.self_ty)) as u32;
             self.assoc(t, self.peek(1).payload()) == 0
         }
     }
@@ -17892,7 +17900,7 @@ impl<'g> Fx<'g> {
                     self.tag(vd, ds, ty);
                     self.counted = (self.p, n as u32);
                     if self.telling {
-                        self.note_taken_fields(ty, fields, n as usize);
+                        self.note_taken_fields(vd, ty, fields, n as usize);
                     }
                     self.p += 1;
                     let s0 = self.due();

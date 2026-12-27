@@ -788,7 +788,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threa
 
     // ---- Where everything is.
 
-    let runpath = crate::linkargs::args().rpath.join(":");
+    let runpath = g.orders.link.rpath.join(":");
     // The number of entries has to be known before they are made: 12 are always there.
     let dynamic_count = 12
         + !runpath.is_empty() as usize
@@ -1079,7 +1079,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threa
     let headers_size = PROGRAM_HEADER * count;
     let interp = os.interp.len();
     let data_size = p.data_end - p.data;
-    let stack = crate::linkargs::args().stack.unwrap_or(0) as usize;
+    let stack = g.orders.link.stack.unwrap_or(0) as usize;
     let mut segments = vec![
         ProgramHeader::new(pt::PHDR, R, HEADER, HEADER, headers_size, 8),
         ProgramHeader::new(pt::INTERP, R, tables_offset, tables_address, interp, 1),

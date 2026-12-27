@@ -247,6 +247,12 @@ fn make(g: &G, c: usize) {
     outer(g, || {
         // One with parameters has IR, which all programs share.
         if let (true, Some(owner)) = (g.consts[c].np != 0, crate::project::other_owner(g, c as u32)) {
+            // Whether code and IR of an image are right is for each crate to say. One that has taken a body from there
+            // has to get the constants within it from there, too: they are in no text that could be read alone.
+            if let Some(k) = g.old_ir(crate::pre::CONSTIR, c as u32) {
+                g.kbodies.publish(c, Some(k));
+                return state(g, c).store(2, Release);
+            }
             return as_owner(g, owner, || make(owner, c));
         }
         crate::image::within(g, g.consts[c].module, || {
