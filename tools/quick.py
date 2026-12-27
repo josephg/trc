@@ -29,6 +29,7 @@ import rustversion  # rustc of the version that we follow
 
 HOST = os.environ.get("DERUST_HOST", "leaf")
 DIRECTORY = "src/derust/target/check/quick"
+ROOM = "/scratch/derust/tmp"  # for temporary files, on the fast disk of leaf: one byte at a time takes ten times as long below target/
 ROOT_THERE = "/home/seph/src/derust"  # not relative to DIRECTORY, which is behind a link
 LINUX = "x86_64-unknown-linux-gnu"
 WASM = "wasm32-wasip1"
@@ -67,6 +68,14 @@ def send_and_run(commit, only, jobs):
 
 # ---- on HOST ----
 
+def room_for_files(root):
+    """The folder for temporary files."""
+    if not os.path.isdir(os.path.dirname(ROOM)):
+        return f"{root}/target/tmp"
+    os.makedirs(ROOM, exist_ok=True)
+    return ROOM
+
+
 class Setup:
     """The compiler that is tested, and what the test scripts want to have in their environment."""
 
@@ -77,7 +86,7 @@ class Setup:
             os.environ,
             RUSTUP_AUTO_INSTALL="0",
             CARGO_HOME=f"{self.root}/target/cargo-home",
-            TMPDIR=f"{self.root}/target/tmp",
+            TMPDIR=room_for_files(self.root),
             ORACLE=f"{self.root}/target/oracle",
             DERUST_CACHE=os.path.abspath("target/std"),
             JOBS="4",
