@@ -7,7 +7,7 @@ use crate::marks::Extent;
 
 const VARIANTS: &str = "enum variants can be `Variant`, `Variant = <integer>`, `Variant(Type, ..., TypeN)` or \
     `Variant { fields: Types }`";
-const MISSING: &str = "help: missing `,`";
+pub const MISSING: &str = "help: missing `,`";
 
 /// The error `e` within the definition whose name is at `name`: a `struct`, for example.
 #[cold]
@@ -19,34 +19,23 @@ pub fn within(e: CompileError, kind: &str, name: u32) -> CompileError {
     e.beside(name, Extent::Token, format!("while parsing this {kind}"))
 }
 
-/// The error `e` in a variant of the `enum` with the name at `name`. `is_variant`: does one begin at a token?
+/// The error `e` in a variant of the `enum` with the name at `name`.
 #[cold]
-pub fn within_enum(g: &G, e: CompileError, name: u32, is_variant: impl FnOnce(u32) -> bool) -> CompileError {
+pub fn within_enum(g: &G, e: CompileError, name: u32) -> CompileError {
     let q = e.tok;
-    if q == 0 {
+    if q == 0 || e.msg.ends_with("definition cannot be nested inside `enum`") {
         return e;
     }
-    if e.msg.ends_with("definition cannot be nested inside `enum`") {
-        return e;
-    }
-    let is_own = |place: &Labelled| place.label.starts_with("while parsing this struct");
-    if e.more.as_ref().is_some_and(|more| more.beside.iter().any(is_own)) {
-        // The fields of a variant.
+    // Only a `,` is missing, or it is about the fields of a variant.
+    let is_whole = |place: &Labelled| place.label == MISSING || place.label.starts_with("while parsing this struct");
+    if e.more.as_ref().is_some_and(|more| more.beside.iter().any(is_whole)) {
         return e;
     }
     // Of the list itself, or of one within a variant?
     let is_of_list = crate::attr::open_of(g, close_around(g, q)) == open_behind(g, name);
     let is_field = is_of_list && g.tok(q) == k::COLON && g.tok(q - 1) & 63 == k::IDENT;
-    let misses_comma = e.msg.starts_with("expected one of ") && is_of_list;
-    if misses_comma && !is_field {
-        // For one of these it goes on as if it were a `,`.
-        let is_like_comma = matches!(g.tok(q), k::SEMI | k::DOT | k::LT);
-        let next = q + is_like_comma as u32;
-        return if is_variant(next) {
-            e
-        } else {
-            without_comma(e).help(VARIANTS)
-        };
+    if e.msg.starts_with("expected one of ") && is_of_list && !is_field {
+        return e.help(VARIANTS);
     }
     if is_of_list && g.tok(q) == k::COMMA {
         return e.remark(Remark {
@@ -56,7 +45,7 @@ pub fn within_enum(g: &G, e: CompileError, name: u32, is_variant: impl FnOnce(u3
             ..Remark::default()
         });
     }
-    let e = within(without_comma(e), "enum", name).help(VARIANTS);
+    let e = within(e, "enum", name).help(VARIANTS);
     if !is_field {
         return e;
     }
@@ -66,13 +55,6 @@ pub fn within_enum(g: &G, e: CompileError, name: u32, is_variant: impl FnOnce(u3
         ways: vec![vec![Edit { from: name - 1, to: name, is_behind: false, with: "struct".into() }]],
         ..Remark::default()
     })
-}
-
-fn without_comma(mut e: CompileError) -> CompileError {
-    if let Some(more) = &mut e.more {
-        more.beside.retain(|place| place.label != MISSING);
-    }
-    e
 }
 
 fn close_around(g: &G, mut q: u32) -> u32 {

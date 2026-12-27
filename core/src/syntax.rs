@@ -281,7 +281,11 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             if self.t(q) != k::COMMA {
                 // A first value in `[` may also have a `;` behind it.
                 let is_array = start == first && kind == Ended::Value && close == "`]`";
-                self.no_comma(first - 1, q, kind, close, is_array);
+                // For one of these it goes on as if it were a `,`.
+                let is_like_comma = matches!(self.t(q), k::SEMI | k::DOT | k::LT);
+                let next = q + is_like_comma as u32;
+                let goes_on = next < end && guard(|| one(self, next)).is_ok();
+                self.no_comma(first - 1, q, kind, close, (is_array, goes_on));
             }
             q += 1;
         }
@@ -337,9 +341,16 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         }
         follow::open_body(self.g, start, body, semi, after).raise();
     }
-    /// What ends before `q` in a list, whose bracket is at `open`, has no `,` behind it.
+    /// What ends before `q` in a list, whose bracket is at `open`, has no `,` behind it. `goes_on`: is there another?
     #[cold]
-    fn no_comma(&mut self, open: u32, q: u32, kind: Ended, close: &'static str, is_array: bool) -> ! {
+    fn no_comma(
+        &mut self,
+        open: u32,
+        q: u32,
+        kind: Ended,
+        close: &'static str,
+        (is_array, goes_on): (bool, bool),
+    ) -> ! {
         let mut ends = vec!["`,`", close];
         if kind == Ended::Whole {
             CompileError::new(q, "expected `,`")
@@ -361,11 +372,11 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             self.missing(q, kind, &ends);
         }
         let e = follow::missing(self.g, q, kind, &ends);
-        // Only if more follows is it that.
-        if self.t(q) == k::SEMI && q + 1 == self.close(open) {
-            e.raise();
+        if goes_on {
+            e.beside(q - 1, Extent::Behind, definitions::MISSING).raise()
+        } else {
+            e.raise()
         }
-        e.beside(q - 1, Extent::Behind, "help: missing `,`").raise()
     }
     fn fn_type_param(&mut self, q: u32) -> u32 {
         let mut q = self.attrs(q);
@@ -1570,7 +1581,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let variants = guard(|| self.list(q + 1, self.close(q), Ended::Variant, "`}`", |x, q| x.variant(q)));
         if let Err(e) = variants {
             let g = self.g;
-            definitions::within_enum(g, e, name, |q| guard(|| self.variant(q)).is_ok()).raise();
+            definitions::within_enum(g, e, name).raise();
         }
         self.group(q)
     }
