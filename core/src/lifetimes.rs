@@ -992,6 +992,33 @@ impl Fx<'_> {
         self.tl.known.defaults_of_traits.insert((tr, i), r.clone());
         r
     }
+    /// The same for `type Item = &'a Self::Of;` in a trait.
+    fn known_default_of_item(&mut self, it: ATyId) -> Option<Rc<Pat>> {
+        let g = self.g;
+        let tr = g.trait_of(it);
+        let (mut q, mut deep) = (g.atys[it].tok, 0);
+        while deep > 0 || g.tok(q) != k::EQ {
+            match g.tok(q) {
+                k::LT => deep += 1,
+                k::SHL => deep += 2,
+                k::GT => deep -= 1,
+                k::SHR => deep -= 2,
+                k::SEMI | k::EOF => return None,
+                _ => {}
+            }
+            q += 1;
+        }
+        self.read(|fx| {
+            let x = &g.traits[tr];
+            fx.enter_trait(tr, x);
+            fx.item_names(x.lt);
+            fx.p = q + 1;
+            fx.ty_unsized();
+            let p = fx.recorded();
+            fx.end_record();
+            Rc::new(p)
+        })
+    }
     /// Behind the `=` of parameter `i` in the list at `gt`.
     pub(super) fn default_at(&self, gt: u32, i: u32) -> Option<u32> {
         let g = self.g;
@@ -1948,7 +1975,13 @@ impl Fx<'_> {
             params.push(t);
             parts.push(Some(l));
         }
-        let mut p = head.items.iter().find(|y| y.0 == x.name)?.1.clone();
+        let Some((_, p)) = head.items.iter().find(|y| y.0 == x.name) else {
+            // The impl leaves it to the trait.
+            let p = self.known_default_of_item(it).filter(|_| lent.is_empty() && x.np == 0)?;
+            let given: Vec<_> = pats.into_iter().map(Some).collect();
+            return self.put_types(&p, lifes, &given, types, depth);
+        };
+        let mut p = p.clone();
         // Those of `type Of<'a>` stand behind those of the impl.
         let of_impl = own.len() as u32;
         own.extend(lent);
@@ -1982,6 +2015,71 @@ impl Fx<'_> {
         let bound = |x: &u32| matches!(slot(*x), Slot::Region(BOUND..)) && *x != STATIC;
         Some(gives.l.clone()).filter(|l| known && !l.iter().any(bound))
     }
+    /// The same for the bound `F: Fn(&'a A) -> B`, where `F` is `for<'x> fn(&'x A) -> C<'x>`. What another type gives
+    /// is not known here.
+    fn own_by_pointer(
+        &mut self,
+        ask: &Ask,
+        own: &mut [u32],
+        parts: &mut [Option<Vec<u32>>],
+        params: &[Ty],
+        depth: u32,
+    ) -> Option<()> {
+        let g = self.g;
+        let i = ask.who.checked_sub(t::PARAM0)? as usize;
+        let who = *params.get(i)?;
+        let Tk::FnPtr(e, _) = g.tys[(who & BASE) as usize] else {
+            return None;
+        };
+        let types: Vec<Ty> = g.tuple_of(e).iter().copied().filter(|t| *t != t::CABI).collect();
+        let mut left = &parts.get(i)?.clone()?[..];
+        let mut lists = vec![];
+        for t in &types {
+            let (l, more) = left.split_at_checked(self.entries(*t))?;
+            lists.push(l);
+            left = more;
+        }
+        let gives = lists.pop()?;
+        if !left.is_empty() || lists.len() != ask.args.len() {
+            return None;
+        }
+        // What those that it binds are here. All that the type itself binds have one number.
+        let mut bound: HashMap<u32, u32> = HashMap::default();
+        for (p, l) in ask.args.iter().zip(lists) {
+            let given = self.put_types(p, own, parts, params, depth + 1)?;
+            if given.len() != l.len() {
+                return None;
+            }
+            for (x, y) in l.iter().zip(given).filter(|(x, _)| lay::is_bound(**x)) {
+                bound
+                    .entry(*x)
+                    .and_modify(|z| *z = if *z == y { y } else { UNKNOWN })
+                    .or_insert(y);
+            }
+        }
+        let at = |x: &u32| {
+            if lay::is_bound(*x) {
+                bound.get(x).copied().unwrap_or(UNKNOWN)
+            } else {
+                *x
+            }
+        };
+        let gives: Vec<u32> = gives.iter().map(at).collect();
+        let said = &ask.items.first()?.1;
+        if let (true, Some(Slot::Param(i))) = (said.l.len() == 1, said.l.first().map(|x| slot(*x))) {
+            let part = parts.get_mut(i as usize).filter(|x| x.is_none())?;
+            *part = Some(gives).filter(|l| !l.contains(&UNKNOWN));
+        } else if said.l.len() == gives.len() {
+            for (x, y) in said.l.iter().zip(gives) {
+                if let Slot::Region(x @ 1..BOUND) = slot(*x) {
+                    if let Some(o) = own.get_mut(x as usize - 1).filter(|o| **o == UNKNOWN) {
+                        *o = y;
+                    }
+                }
+            }
+        }
+        Some(())
+    }
     /// The lifetimes of impl `im` that only its bounds tell: `'x` in `impl<'a, 'x, T: Tr<'a, Item = &'x u8>> Tr<'a> for
     /// W<T>` is that of `T::Item`.
     fn own_by_bounds(
@@ -1994,9 +2092,11 @@ impl Fx<'_> {
     ) {
         let g = self.g;
         let Some(needs) = self.known_needs(im) else { return };
-        // No impl says what `F: Fn(A) -> B` gives, and its types stand elsewhere: see `Ask::sugar`.
-        let told = |a: &&Ask| !a.items.is_empty() && !is_fn_trait(a.tr);
-        for ask in needs.asks.iter().filter(told) {
+        for ask in needs.asks.iter().filter(|a| !a.items.is_empty()) {
+            if is_fn_trait(ask.tr) {
+                self.own_by_pointer(ask, own, parts, params, depth);
+                continue;
+            }
             let (Slot::Param(i), of) = (slot(ask.who.wrapping_sub(t::PARAM0) | PARAM), &g.traits[ask.tr]) else {
                 continue;
             };
