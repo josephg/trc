@@ -90,6 +90,20 @@ fn allocates(seed: u64, f: &Func) {
         panic!("seed {seed}: {wrong:#?}");
     }
 }
+/// The same body with 0 in all its places from the beginning.
+fn written_first(mut f: Func) -> Func {
+    let entry = f.entry();
+    let steps = f.blocks[entry].steps.len();
+    let zero = f.number(Type::I64, 0);
+    for s in f.slots.keys().collect::<Vec<_>>() {
+        let base = f.pure(Pure::SlotAddress(s, 0));
+        for n in 0..f.slots[s].bytes / 8 {
+            f.step(entry, Effect::Store(Place { base, offset: 8 * n as i32 }, zero));
+        }
+    }
+    f.blocks[entry].steps.rotate_left(steps);
+    f
+}
 fn sizes(f: &Func) -> (usize, usize, usize) {
     let g = Graph::of(f);
     let steps = || g.order.iter().flat_map(|b| &f.blocks[*b].steps);
@@ -179,6 +193,8 @@ fn stages_change_nothing() {
         check("reuse again", seed, &once, &end);
         let fewer = forward(&end);
         check("forward again", seed, &end, &fewer);
+        // What a body reads that nobody has written is another thing once two places are one; no valid program does that.
+        let fewer = written_first(fewer);
         let united = unite(fewer.clone());
         check("unite", seed, &fewer, &united);
         slots_gone += united.slots.iter().filter(|s| s.1.lies.is_some()).count();

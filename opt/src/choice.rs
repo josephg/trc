@@ -20,7 +20,7 @@ pub fn choose(old: &Func) -> Func {
         let g = Graph::of(&f);
         let mut changed = false;
         for &b in g.order.iter().rev() {
-            changed |= one(&mut f, &g, b);
+            changed |= one(&mut f, b);
         }
         if !changed {
             return f;
@@ -74,7 +74,7 @@ fn both_load(old: &Func) -> Option<Func> {
     }
     (!known.is_empty()).then(|| simplify_with(&f, &known, &HashSet::default()))
 }
-fn one(f: &mut Func, g: &Graph, b: Block) -> bool {
+fn one(f: &mut Func, b: Block) -> bool {
     let End::Branch(c, yes, no) = &f.blocks[b].end else {
         return false;
     };
@@ -85,10 +85,6 @@ fn one(f: &mut Func, g: &Graph, b: Block) -> bool {
     let Some((x, y)) = pairs.find(|(x, y)| x.to == y.to) else {
         return false;
     };
-    // A loop goes on or not: that is no choice of values.
-    if g.dominates(x.to, b) {
-        return false;
-    }
     let to = x.to;
     let pairs: Vec<(Value, Value)> = x.arguments.iter().copied().zip(y.arguments.iter().copied()).collect();
     let differ = pairs.iter().filter(|(x, y)| x != y);

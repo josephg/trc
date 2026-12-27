@@ -156,6 +156,11 @@ fn asks_last(f: &Func, g: &Graph, l: &Loop) -> Option<Func> {
     if l.inside[yes.to] == l.inside[no.to] || backs.iter().any(is_last) {
         return None;
     }
+    // Nothing is done behind the question: then it is the end of the round that it stands at.
+    let is_empty = |b: &Block| f.blocks[*b].steps.is_empty() && matches!(f.blocks[*b].end, End::Jump(_));
+    if l.inside.iter().filter(|x| *x.1).all(|(b, _)| b == l.head || is_empty(&b)) {
+        return None;
+    }
     let steps = &f.blocks[l.head].steps;
     let is_short = steps.len() <= HEAD && steps.iter().all(|s| matches!(s.effect, Effect::Load(..)));
     // Whoever goes on goes there, and from nowhere else.
