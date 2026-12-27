@@ -572,10 +572,10 @@ def without_options(project, i, option):
     return smaller
 
 
-def edit(project, chance):
+def edit(project, chance, texts=True):
     """Changes a source as somebody would: a number, a line that moves the others, or a file that is only included. Gives its name."""
     crates = [f"src/{c.name}.rs" for c in project.calls if f"src/{c.name}.rs" in project.files]
-    file = chance.choice(crates + [n for n in project.files if n.endswith((".txt", "_made.rs"))])
+    file = chance.choice(crates + [n for n in project.files if n.endswith("_made.rs") or texts and n.endswith(".txt")])
     text = project.files[file]
     numbers = list(re.finditer(r"\b\d{3,}\b", text))
     if file.endswith(".txt"):
@@ -603,7 +603,7 @@ def edited(project, args, times=3):
         answer = p.stdout.readline()
         while answer.startswith("built 0 ") and len(changed) < times:
             time.sleep(0.05)  # a file that was changed just before it was read is read again
-            changed.append(edit(project, chance))
+            changed.append(edit(project, chance, "texts" not in args.without))
             p.stdin.write("build\n")
             p.stdin.flush()
             answer = p.stdout.readline()
@@ -705,7 +705,7 @@ def main():
     parser.add_argument("--keep")
     parser.add_argument("--reduce", type=int, nargs="?", const=600, default=0, help="for so many seconds at most (600)")
     parser.add_argument("--no-edits", action="store_true", help="no process that stays")
-    parser.add_argument("--without", type=lambda x: x.split(","), default=[], help=f"parts to leave out: {', '.join(PARTS)}, tests")
+    parser.add_argument("--without", type=lambda x: x.split(","), default=[], help=f"parts to leave out: {', '.join(PARTS)}, tests, texts (edits of files that a macro names late)")
     args = parser.parse_args()
     os.environ.setdefault("RUSTUP_AUTO_INSTALL", "0")
     subprocess.run([args.derust, "--make-std"], capture_output=True, timeout=600)
