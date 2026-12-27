@@ -1073,9 +1073,7 @@ fn merge(g: &G, cgs: &[Wasm], fnpos: &VArr<FnPlace, FnId>, ours: usize, o: &mut 
         }
     };
     let relocs = |b: &Batch| b.relocs(cgs);
-    let code = |b: &Batch| unsafe {
-        std::slice::from_raw_parts(cgs[b.worker as usize].code().p.add(b.start as usize), b.size())
-    };
+    let code = |b: &Batch| cgs[b.worker as usize].code().part(b.start as usize, b.end as usize);
     let sigs = |b: &Batch| fns_in(cgs, b).iter().map(|f| f.1);
     let alike = |is: &[u32], a: &Batch, b: &Batch| {
         let (x, y) = (&cgs[a.worker as usize], &cgs[b.worker as usize]);
@@ -1183,7 +1181,7 @@ fn merge(g: &G, cgs: &[Wasm], fnpos: &VArr<FnPlace, FnId>, ours: usize, o: &mut 
 /// Writes the fns of `b` to `to`, if there is one, with the numbers that `value` tells in as few bytes as they need,
 /// and says how many bytes that is.
 fn shrink(c: &Wasm, b: &Batch, to: Option<*mut u8>, value: impl Fn(u32) -> (u32, u32)) -> usize {
-    let old = |at: u32| unsafe { *c.code().p.add(at as usize) };
+    let old = |at: u32| c.code().byte(at as usize);
     let unsigned = |v: u32| (32 - (v | 1).leading_zeros()).div_ceil(7);
     // What an address needs, as a signed number.
     let short = |v: u32, n: u32| {
@@ -1221,14 +1219,22 @@ fn shrink(c: &Wasm, b: &Batch, to: Option<*mut u8>, value: impl Fn(u32) -> (u32,
             for r in &relocs[first..r] {
                 let (v, z) = value(r.target);
                 unsafe {
-                    std::ptr::copy_nonoverlapping(c.code().p.add(from as usize), to.add(at), (r.at - from) as usize);
+                    std::ptr::copy_nonoverlapping(
+                        c.code().part(from as usize, r.at as usize).as_ptr(),
+                        to.add(at),
+                        (r.at - from) as usize,
+                    );
                 }
                 at += (r.at - from) as usize;
                 number(to, &mut at, v, short(v, z));
                 from = r.at + z;
             }
             unsafe {
-                std::ptr::copy_nonoverlapping(c.code().p.add(from as usize), to.add(at), (end - from) as usize);
+                std::ptr::copy_nonoverlapping(
+                    c.code().part(from as usize, end as usize).as_ptr(),
+                    to.add(at),
+                    (end - from) as usize,
+                );
             }
         }
         n += (unsigned(size) + size) as usize;

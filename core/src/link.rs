@@ -1476,11 +1476,10 @@ impl Site {
             // Not if more has to be put aside than stays. The code of an image comes behind that of a small program.
             if kept == batches.len() || code.n - end <= end {
                 if total > end && total - end < crate::util::HUGE {
-                    crate::util::soon_used(unsafe { code.p.add(end) }, total - end);
+                    code.soon_used(end, total);
                 }
                 return Site {
-                    // SAFETY: `Code::new` leaves this room in front.
-                    img: Img(unsafe { code.p.sub(crate::macho::HEADER_ROOM) }),
+                    img: Img(code.whole()),
                     kept,
                     worker: first.worker,
                     aside_from: end,
@@ -1509,7 +1508,7 @@ impl Site {
             let from = if b.worker == self.worker {
                 self.aside[b.start as usize - self.aside_from..].as_ptr()
             } else {
-                unsafe { cgs[b.worker as usize].code().p.add(b.start as usize) }
+                cgs[b.worker as usize].code().part(b.start as usize, b.end as usize).as_ptr()
             };
             // SAFETY: the places of batches are apart from each other, and `Shape` has counted all of them.
             unsafe { std::ptr::copy_nonoverlapping(from, to, b.size()) };

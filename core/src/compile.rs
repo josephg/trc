@@ -1463,7 +1463,9 @@ fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VAr
             .filter(|x| *x > s)
             .min()
             .unwrap_or(b.end);
-        let hex: String = unsafe { std::slice::from_raw_parts(c.code().p.add(s as usize), (e - s) as usize) }
+        let hex: String = c
+            .code()
+            .part(s as usize, e as usize)
             .iter()
             .map(|x| format!("{x:02x}"))
             .collect();

@@ -1109,7 +1109,7 @@ pub fn make<C: crate::cg::Gen + 'static>(
     let (sigs, isigs) = c.raw_sigs();
     let ready = crate::lines::Ready::make(g, c, i0, threads);
     g.old.get_mut().new = Some(Raw {
-        code: unsafe { std::slice::from_raw_parts(c.code().p, c.code().n) },
+        code: c.code().part(0, c.code().n),
         relocs: bytes::<Reloc>(c.relocs()),
         parts,
         rec,
