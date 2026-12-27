@@ -106,8 +106,37 @@ impl Fx<'_> {
     /// They end: without a lifetime nothing of them stays.
     pub fn end_said(&mut self, from: usize) {
         self.trees.on = false;
+        if std::env::var("TREES").is_ok() && self.p < crate::X0 {
+            self.show_said(from);
+        }
         if self.trees.nodes[from..].iter().all(|x| *x == Node::Nothing) {
             self.trees.nodes.truncate(from);
         }
+    }
+    #[cold]
+    fn show_said(&self, from: usize) {
+        let mut l = String::new();
+        let mut ends = vec![];
+        for (i, x) in self.trees.nodes.iter().enumerate().skip(from) {
+            while ends.last() == Some(&i) {
+                ends.pop();
+                l.push_str("] ");
+            }
+            match x {
+                Node::Nothing => l.push_str(". "),
+                Node::Type { of, nodes } => {
+                    ends.push(i + *nodes as usize);
+                    l.push_str(&match of {
+                        Of::Alias(_) => "alias[".into(),
+                        Of::Item(it) => format!("{}[", self.g.name(self.g.atys[*it as usize].name)),
+                        of => format!("{of:?}["),
+                    });
+                }
+                Node::Life(Life::Named(n)) => l.push_str(&format!("'{} ", self.g.name(*n))),
+                Node::Life(x) => l.push_str(&format!("{x:?} ")),
+            }
+        }
+        l.push_str(&"] ".repeat(ends.len()));
+        eprintln!("TREE {l}");
     }
 }
