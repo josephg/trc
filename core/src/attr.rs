@@ -264,6 +264,7 @@ fn known(g: &G, q: u32, n: &str) {
     };
     if no == "unknown feature"
         && (g.feature("staged_api")
+            || named_on_top(g, "staged_api")
             || g.crates.last().is_some_and(|c| {
                 c.externs
                     .iter()
@@ -273,6 +274,20 @@ fn known(g: &G, q: u32, n: &str) {
         return;
     }
     fail(q, format!("{no} `{n}`"));
+}
+/// Is `name` anywhere in the attributes `#![..]` at the start of the crate? `feature` may come later than what needs
+/// it.
+#[cold]
+fn named_on_top(g: &G, name: &str) -> bool {
+    let mut q = g.mac.top.load(Relaxed);
+    while g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG {
+        let end = q + 3 + g.tok(q + 2).payload();
+        if (q + 3..end).any(|i| g.tok(i).kind() == k::IDENT && g.name(g.tok(i).payload()) == name) {
+            return true;
+        }
+        q = end;
+    }
+    false
 }
 /// Is the attribute at `p` one of those `#![..]` at the start of the crate?
 #[cold]

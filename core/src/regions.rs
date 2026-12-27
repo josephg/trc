@@ -1697,7 +1697,8 @@ impl Maker<'_, '_> {
         // What the slots say of them, if nothing else does.
         lifes.resize(self.g.trait_life_count(it) as usize, UNKNOWN);
         let slots = gat.get(self.g.own_life_count(it) as usize..).unwrap_or(&[]);
-        for (x, y) in lifes.iter_mut().zip(slots).filter(|(x, _)| **x == UNKNOWN) {
+        // `<A as Ka<'a>>::Key` says it itself, also where the bound is `A: for<'b> Ka<'b>`.
+        for (x, y) in lifes.iter_mut().zip(slots).filter(|(x, y)| **x == UNKNOWN || **y < BOUND) {
             *x = *y;
         }
         // `F::Output` with `F: FnOnce() -> T` is what `T` stands for.

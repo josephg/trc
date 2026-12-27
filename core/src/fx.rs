@@ -15530,9 +15530,6 @@ impl<'g> Fx<'g> {
                             if let Some(x) = self.over_deref(e) {
                                 return self.method_behind(x, name, e0, nt);
                             }
-                            // Perhaps it is one for what an `impl Trait` of this fn is.
-                            self.uncover_for(f.self_ty, ty);
-                            self.no_method(e0, name, nt);
                         }
                         // Nor is it there if the impl's bounds do not hold.
                         if (f.nib != 0 || self.telling) && !self.reaches(f, ty) {
@@ -15547,7 +15544,9 @@ impl<'g> Fx<'g> {
                             if let Some(x) = self.over_deref(e) {
                                 return self.method_behind(x, name, e0, nt);
                             }
-                            self.no_method(e0, name, nt);
+                            if self.may_be(f.self_ty, ty) {
+                                self.no_method(e0, name, nt);
+                            }
                         }
                         if self.ltat != 0 {
                             self.lifes_given(f, true);
@@ -15557,10 +15556,7 @@ impl<'g> Fx<'g> {
                             let (gv, ok) = self.callee_args(f, ty);
                             if !ok {
                                 self.uncover_for(f.self_ty, ty);
-                                fail(
-                                    nt,
-                                    format!("method `{}` is not implemented for `{}`", self.g.name(name), self.tn(ty)),
-                                );
+                                self.no_method(e0, name, nt);
                             }
                             self.bind_targs(nt, f, gv);
                             pt = self.inst(pt, gv);
@@ -15569,10 +15565,7 @@ impl<'g> Fx<'g> {
                             self.no_targs(nt);
                             if !self.unify(f.self_ty, ty) {
                                 self.uncover_for(f.self_ty, ty);
-                                fail(
-                                    nt,
-                                    format!("method `{}` is not implemented for `{}`", self.g.name(name), self.tn(ty)),
-                                );
+                                self.no_method(e0, name, nt);
                             }
                             0
                         };
@@ -23693,6 +23686,8 @@ impl<'g> Fx<'g> {
                             let r = x.1;
                             if self.trees.on && self.trees.params {
                                 self.trees.is(said::Of::Param(r.param_number()));
+                            } else if self.trees.on && sym == s::SELFTY {
+                                self.trees.is(said::Of::This);
                             }
                             return r;
                         }
