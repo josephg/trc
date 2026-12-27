@@ -730,10 +730,10 @@ def compare_apart(app, args):
     return "" if code == 0 else f"apps.py ends with {code}: {''.join(last)[-600:]}"
 
 
-def job(args, todo, tell):
-    """One job of the queue behind the other work of the machine. Calls `tell` for each program that is done, and returns their number."""
+def job(args, todo, tell, first):
+    """One job of the queue. One of them at a time is `first`: else a run of all programs would stand still for as long as the line is long. Calls `tell` for each program that is done, and returns their number."""
     command = [sys.executable, os.path.abspath(__file__), "some", args.compiler, todo, args.key, *options(args)]
-    environment = {**os.environ, "CORES": JOBS, "LATER": os.environ.get("LATER", "1"), ASKED: str(time.time())}
+    environment = {**os.environ, "CORES": JOBS, **({"FIRST": "1"} if first else {}), ASKED: str(time.time())}
     at_work = subprocess.Popen([*([BUSY] if os.path.exists(BUSY) else []), *command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", stdin=subprocess.DEVNULL, env=environment)
     count, last = 0, collections.deque(maxlen=12)
     for text in at_work.stdout:
@@ -758,8 +758,8 @@ def compare_all(wanted, args):
             told[name] = problem
             print(f"{name}: {problem}" if problem else summary(apps[name], read_result(apps[name], args)), flush=True)
 
-    def work(_):
-        while os.path.getsize(todo) and job(args, todo, tell):
+    def work(number):
+        while os.path.getsize(todo) and job(args, todo, tell, number == 0):
             pass
 
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:

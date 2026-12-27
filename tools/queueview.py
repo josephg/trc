@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A page to watch the queue of the machine for tests (tools/turn.py): what runs, what waits and why, what is done.
 Runs on that machine, for 127.0.0.1 alone; tools/queueview.sh starts it and opens the way to it. queueview.py [PORT]"""
-import http.server, json, os, re, shutil, sys, threading, time, urllib.parse
+import functools, http.server, json, os, re, shutil, sys, threading, time, urllib.parse
 
 DIR = os.environ.get("DERUST_LOCKS") or os.path.expanduser("~/src/derust/target")
 # As in tools/turn.py: seconds until a timing that waits stops the others, and those that timings have in a row, and until short jobs start all the same.
@@ -51,11 +51,27 @@ def shorten(command):
     return re.sub(r"(?<!\S)\S*/(?=[^/\s])", "", command)
 
 
+@functools.lru_cache(4096)
+def built_there(folder, command):
+    """Which of our compilers a `cargo build` makes, as well as the folder tells: the commit by its name, or by git, or only where it is."""
+    manifest = os.path.join(folder, (re.findall(r"--manifest-path[ =](\S+)", command) or ["Cargo.toml"])[-1])
+    if 'name = "derust"' not in read(manifest):
+        return ""
+    commit = re.search(r"(?:builds/|quick/|source\.)([0-9a-f]{8})", manifest)
+    if commit:
+        return f" (derust, commit {commit[1]})"
+    root = os.path.dirname(os.path.dirname(os.path.realpath(manifest)))
+    head = read(root + "/.git/HEAD").strip()
+    if head:
+        return f" (derust, branch {head[16:]})" if head.startswith("ref: refs/heads/") else f" (derust, commit {head[:8]})"
+    return f" (derust, sources in {root.replace(HOME + '/', '').replace('/scratch/derust/', '')})"
+
+
 def job(kind, folder, command, name="", ticket="", cores="", **more):
     build = re.search(r"\bcargo (\+\S+ )?build\b", command)
     label = "timing alone" if kind == "quiet" else "build" if build else "busy"
     more.setdefault("id", "")
-    return dict(kind=label, who=whose(name, folder, command, ticket), short=shorten(command), command=command, folder=folder, cores=int(cores) if cores.isdigit() else 0, **more)
+    return dict(kind=label, who=whose(name, folder, command, ticket), short=shorten(command) + (built_there(folder, command) if build else ""), command=command, folder=folder, cores=int(cores) if cores.isdigit() else 0, **more)
 
 
 def born(pid):
@@ -277,7 +293,7 @@ def state():
             waiting_pids.add(pid)
             if pid in alive:
                 s = alive[pid]
-                rank = "later" if ticket.startswith("z") else "first: lands on main" if folder == "queue" and ticket.startswith("00") else ""
+                rank = "later" if ticket.startswith("z") else "goes first" if folder == "queue" and ticket.startswith("00") else ""
                 found.append(job(s["kind"], s["folder"], s["command"], s["name"], ticket, read(f"{DIR}/{folder}/{ticket}"), id=ticket, arrived=arrival(ticket), note=rank, pid=pid, parent=s["parent"]))
     for pid, s in alive.items():
         if pid in waiting_pids or not holds(pid, "machine.lock"):

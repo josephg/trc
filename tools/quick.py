@@ -68,7 +68,7 @@ def send_and_run(commit, only, jobs):
     archive = subprocess.Popen(["git", "archive", commit, ".cargo", "core", "tools", "tests", "bench/runtime", "docs/CREEP.md"], stdout=subprocess.PIPE)
     subprocess.run(["ssh", HOST, f"mkdir -p {place} && tar x -m -C {place}"], stdin=archive.stdout, check=True)
     # COMMIT may be older than these.
-    subprocess.run(["scp", "-q", __file__, check.__file__, rustversion.__file__, f"{HOST}:{place}/tools/"], check=True)
+    subprocess.run(["scp", "-q", __file__, check.__file__, rustversion.__file__, os.path.join(os.path.dirname(os.path.abspath(__file__)), "built.py"), f"{HOST}:{place}/tools/"], check=True)
     call = ["env", f"CORES={cores_for(only)}", *(["FIRST=1"] if os.environ.get("FIRST") else []), f"{ROOT_THERE}/busy", "timeout", str(max(900, 7200 // jobs)), "python3", "tools/quick.py", "--there", commit, "--only", only, "-j", str(jobs)]
     call += ["--changed", *changed]
     print(f"{commit} on {HOST}, {len(changed)} changed tests", flush=True)
@@ -110,6 +110,7 @@ class Setup:
     """The compiler that is tested, and what the test scripts want to have in their environment."""
 
     def __init__(self, commit):
+        self.commit = commit
         self.root = os.path.expanduser("~/src/derust")
         self.compiler = os.path.abspath("core/target/release/derust")
         self.cores = Cores()
@@ -140,11 +141,17 @@ class Setup:
             os.makedirs("target", exist_ok=True)
             os.symlink(f"{self.root}/target/bench", "target/bench")
         # Not the build that is shipped, which takes minutes: `landing.py full` tests that one.
-        done = self.shell("cd core && cargo build --profile iter --offline && mkdir -p target/release && ln -f target/iter/derust target/release/",
-                          CARGO_BUILD_JOBS=str(min(16, self.cores.all)), CARGO_PROFILE_ITER_CODEGEN_UNITS="64", CARGO_PROFILE_ITER_INCREMENTAL="false")
-        if done.returncode != 0 or "warning: unused" in done.stdout:
-            why = "does not compile" if done.returncode else "something is unused, which is not allowed"
-            sys.exit(f"{check.first_errors(done.stdout)}\nBUILD FAILED: {why}")
+        # Of each commit there is one for all who test it, see tools/built.py.
+        done = self.shell(f"python3 tools/built.py {self.commit[:8]} --here --inside --from .")
+        if done.returncode != 0:
+            sys.exit(f"{check.first_errors(done.stdout)}\nBUILD FAILED: does not compile")
+        compiler = done.stdout.split()[-1]
+        with open(f"{os.path.dirname(compiler)}/log") as f:
+            said = f.read()
+        if "warning: unused" in said:
+            sys.exit(f"{check.first_errors(said)}\nBUILD FAILED: something is unused, which is not allowed")
+        os.makedirs(os.path.dirname(self.compiler), exist_ok=True)
+        shutil.copy2(compiler, self.compiler)
 
     def make_images(self):
         """Has the images of the real library made before many steps want them: tests may neither write so much nor run so long."""
