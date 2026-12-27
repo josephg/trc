@@ -1519,7 +1519,7 @@ impl<'g> Fx<'g> {
             (di(x) as u32) < *self.g.staged
         } else {
             // Whatever it is: of a trait, for example, its number says nothing here, but then nothing is found either.
-            self.g.older_type(Ty::at(di(x) as u32))
+            self.g.older_type(Ty::of_bits(di(x) as u32))
         }
     }
     /// Rejects the use at `tk` of `x` if that is an item of a library that needs a feature.

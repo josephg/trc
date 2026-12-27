@@ -89,6 +89,7 @@ impl Def {
     }
     /// The struct, enum or primitive type that it is: for `d::TYPE` only. Of `NONE` it is `()`, which has no items.
     #[inline(always)]
+    #[cfg_attr(debug_assertions, track_caller)]
     pub fn ty(self) -> Ty {
         debug_assert!(self.kind() == d::TYPE || self.is_none(), "a definition is taken for a type: {self:?}");
         Ty::at(self.number())

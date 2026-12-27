@@ -571,7 +571,7 @@ fn forget_opaques(g: &G) {
             continue;
         }
         let own = i >= b.atys;
-        if own && g.told_by_const(i) || !own && Ty::at(hidden - 1).base().bits() < b.tys {
+        if own && g.told_by_const(i) || !own && Ty::of_bits(hidden - 1).base().bits() < b.tys {
             continue;
         }
         g.atys.at(i).hid = 0;
