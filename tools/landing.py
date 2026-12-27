@@ -108,7 +108,9 @@ def after_landing(landed, before, on_mac):
 
 def follow(landed, before, on_mac, report=()):
     report = list(report)
-    jobs = {"compile time": compile_time, "fuzzers": fuzz, "tidying up": tidy}
+    # No times: they need the machine for themselves, and the big single files that they measure are no yardstick any more (user, 28
+    # December 2026). Each landing's release build is counted by itself; `compile_time` comes back with the crate of many files.
+    jobs = {"fuzzers": fuzz, "tidying up": tidy}
     if on_mac:
         jobs["main folder, FreeBSD"] = main_folder_and_freebsd
     with ThreadPoolExecutor() as pool:
