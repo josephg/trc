@@ -924,8 +924,8 @@ impl Fx<'_> {
         let w = std::mem::take(&mut self.wides);
         let l = (self.nolazy, self.deferred);
         let new = Fx::new(self.g);
-        let old = std::mem::replace(self, new);
-        self.x = old.x;
+        let mut old = std::mem::replace(self, new);
+        std::mem::swap(&mut self.x, &mut old.x);
         (self.nolazy, self.deferred) = l;
         self.wides = w;
     }

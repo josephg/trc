@@ -620,7 +620,7 @@ impl G {
     #[cold]
     fn prel_of(&self, m: u32) -> u32 {
         let r = self.crate_of(m);
-        self.crates.iter().find(|c| c.root == r).map_or(*self.prel, |c| {
+        self.crate_with(r).map_or(*self.prel, |c| {
             if c.feats & crate::mac::BARE != 0 && self.bare(m) {
                 NONE
             } else {
@@ -767,7 +767,7 @@ impl G {
     /// The crate `sym` that was given to the one with this `root` as `--extern noprelude:sym`.
     #[cold]
     fn no_prelude(&self, root: u32, sym: u32) -> Option<Def> {
-        let user = self.crates.iter().find(|c| c.root == root)?;
+        let user = self.crate_with(root)?;
         let id = user.externs.iter().find(|x| x.0 == self.name(sym))?.1;
         Some(mkdef(d::MOD, self.crates.iter().find(|c| c.id == id)?.root))
     }
@@ -799,7 +799,7 @@ impl G {
     #[cold]
     fn root15_(&self, m: u32) -> Option<u32> {
         let r = self.crate_of(m);
-        self.crates.iter().any(|c| c.root == r && c.edition == "2015").then_some(r)
+        self.crate_with(r).is_some_and(|c| c.edition == "2015").then_some(r)
     }
     /// The root of the crate of module `m` if the path that begins at `q` there is from a macro of edition 2015, and
     /// the crate is not: names are looked up in the root, and then among the crates.

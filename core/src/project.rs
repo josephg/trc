@@ -150,6 +150,14 @@ pub struct Left {
     pub by_trait: Vec<(u32, u32)>,
     /// Names that this crate gives to macros that are programs.
     pub foreign: Vec<u32>,
+    /// Can one be led to such macros from here?
+    pub macros: bool,
+    /// Fns and statics that are only declared, see `G::connect`.
+    pub declared: [Vec<u32>; 2],
+    /// Its trait aliases.
+    pub aliases: Vec<u32>,
+    /// Names of types, aliases and traits with lifetimes.
+    pub long: Vec<u32>,
     flags: [bool; 8],
 }
 static LEFT: [OnceLock<Left>; shared::CRATES] = [const { OnceLock::new() }; shared::CRATES];
@@ -158,6 +166,10 @@ pub fn left(no: u16) -> Option<&'static Left> {
 }
 /// All that the compiler knows of a crate that is read.
 static CRATE: [OnceLock<&'static G>; shared::CRATES] = [const { OnceLock::new() }; shared::CRATES];
+/// All that is known of the crate with window `no`, which has been read.
+pub fn table_of(no: u16) -> &'static G {
+    CRATE[no as usize].get().expect("a crate that is not there yet")
+}
 /// An empty crate that stands on the library: all others begin with what it has.
 static GROUND: OnceLock<&'static G> = OnceLock::new();
 unsafe impl Sync for Left {}
@@ -329,6 +341,10 @@ pub fn finish(g: &'static G, id: u64) {
         made: g.mac.made.clone(),
         renamed: g.mac.renamed.iter().filter(|x| x.1 == *g.root).copied().collect(),
         files: g.files.old.last().copied().filter(|l| g.mine(l.first())),
+        macros: *g.mac.procs,
+        declared: g.own_declared(),
+        aliases: (g.base.traits..g.traits.len() as u32).filter(|t| g.traits[*t as usize].is_alias()).collect(),
+        long: crate::life::long_names(g, true),
         foreign: g.names.new_ones().filter_map(|e| crate::order::foreign(g, e)).collect(),
         by_trait: shared::by_trait(g, g.base.timpls as usize, g.timpls.len()),
         flags: flags(g),
@@ -1064,7 +1080,10 @@ impl Project {
         if f.is_none_or(|f| f.0 > i) {
             *f = Some((i, e));
         }
-        par::stop();
+        // The check that finds the error must not be among what is given up.
+        if e != Stop::Elsewhere {
+            par::stop();
+        }
     }
 }
 

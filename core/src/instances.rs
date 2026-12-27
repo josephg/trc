@@ -7,14 +7,14 @@ use crate::{
     fx::Fx,
     glob::{self, CodeRef, *},
     image, inline, ir, lines, link, mention, opt,
-    par::par,
+    par::{self, par},
     pre,
     report::Errors,
     util::*,
 };
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::*};
+use std::sync::{Condvar, Mutex};
 use std::time::Instant;
 
 pub static DUMP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("DUMP").is_some());
@@ -94,9 +94,16 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
     };
     // Instances to look at; how many are waiting there or being looked at.
     let (todo, open) = (Mutex::new(vec![]), AtomicUsize::new(0));
+    // Those who have nothing to do sleep here for a moment.
+    let more = Condvar::new();
+    let wanted = AtomicBool::new(false);
     let add = |l: Vec<u32>| {
-        open.fetch_add(l.len(), SeqCst);
-        todo.lock().unwrap().extend(l);
+        if !l.is_empty() {
+            open.fetch_add(l.len(), SeqCst);
+            todo.lock().unwrap().extend(l);
+            more.notify_one();
+            par::call(&wanted);
+        }
     };
     // Those that this program can use in place of `calls`, objects followed. New ones only.
     let follow = |calls: &[u32], new: &mut Vec<u32>| {
@@ -138,7 +145,8 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
     follow(&l, &mut first);
     add(first);
     let used: Mutex<Vec<usize>> = Mutex::new(vec![]);
-    par(threads, |_| {
+    let work = |me: usize| {
+        let mut tired = 0;
         // The place of its buffer, once there is something in it.
         let (mut w, mut place): (Option<Worker<C>>, Option<usize>) = (None, None);
         let buffer = || C::new(64 << 20, 1 << 12);
@@ -160,10 +168,24 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
                 // Others may be waiting for what is here, and this one may have to wait for them.
                 seal(&mut w, &mut place);
                 own.append(&mut wait);
-                if own.is_empty() && open.load(SeqCst) == 0 {
+                if !own.is_empty() {
+                    // Another program makes these.
+                    par::wait(&mut tired);
+                    continue;
+                }
+                if open.load(SeqCst) == 0 {
+                    more.notify_all();
                     break;
                 }
-                std::thread::yield_now();
+                let l = todo.lock().unwrap();
+                if !l.is_empty() {
+                    continue;
+                }
+                let (l, slept) = more.wait_timeout(l, std::time::Duration::from_micros(200)).unwrap();
+                // Then it is of more use elsewhere. The one who has begun this stays.
+                if me != 0 && slept.timed_out() && l.is_empty() {
+                    break;
+                }
                 continue;
             };
             let m = g.made.spot(i as usize);
@@ -228,14 +250,16 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
         show(old);
         pre::loud();
         used.lock().unwrap().extend(places);
-    });
+    };
+    par::crowd(threads, work, &wanted);
     for (p, n) in seen.into_iter().zip(SEEN) {
         crate::util::hand_back(p as *mut u8, n);
     }
     if errs.none() {
         for p in used.into_inner().unwrap() {
+            let mut n = 0;
             while !g.codes.is_sealed(p) {
-                std::thread::yield_now();
+                par::wait(&mut n);
             }
         }
     }
@@ -662,10 +686,26 @@ pub fn wide_ir<'g>(g: &'g G, f: u32, thunk: bool, fx: &mut fx::Fx<'g>) -> *const
     }) as *const ir::Kept
 }
 
+/// The message of an error that somebody else tells.
+pub const ELSEWHERE: &str = "error in a dependency";
 /// The IR of generic fn `f` of another crate, which is made by whoever asks first. The others wait: that depends on no
 /// other body.
 pub fn dep_body<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
     let slot = unsafe { AtomicUsize::from_ptr(g.gbodies.spot(f as usize) as *mut usize) };
+    // One of another crate of a project is read as that crate does, which checks it: nobody will do that later.
+    if g.win.no != 0 && f >= g.win.first_row() {
+        let p = slot.load(Acquire);
+        if p > 2 {
+            return p as *const ir::Kept;
+        }
+        let no = crate::shared::crate_of_row(f);
+        if no != g.win.no {
+            let owner = crate::project::table_of(no);
+            // What is wrong in it is for that crate to tell.
+            let read = guard(|| image::at_home(|| fx::with_kept(owner, true, |fx| dep_body(owner, f, fx))));
+            return read.unwrap_or_else(|_| fail(0, ELSEWHERE));
+        }
+    }
     // One of a project with hidden types is read as its own crate does, so that these are the same for all.
     if g.win.no != 0 && f >= g.win.first_row() && g.fns[f as usize].opaques != 0 && slot.load(Acquire) <= 2 {
         let g: &'static G = unsafe { &*(g as *const G) };
@@ -676,6 +716,7 @@ pub fn dep_body<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
         }
         return slot.load(Acquire) as *const ir::Kept;
     }
+    let mut tired = 0;
     loop {
         match slot.load(Acquire) {
             0 => {
@@ -702,8 +743,8 @@ pub fn dep_body<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
                     }
                 }
             }
-            1 => std::thread::yield_now(),
-            2 => fail(0, "error in a dependency"),
+            1 => par::wait(&mut tired),
+            2 => fail(0, ELSEWHERE),
             p => return p as *const ir::Kept,
         }
     }

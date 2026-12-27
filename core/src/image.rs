@@ -2045,7 +2045,7 @@ impl G {
         let l = &*self.crates;
         if self.win.no != 0 {
             let no = self.crate_of_token(q);
-            if let Some(c) = l.iter().rfind(|c| no != 0 && crate::shared::crate_of_row(c.root) == no) {
+            if let Some(c) = (no != 0).then(|| self.crate_number(no)).flatten() {
                 return c;
             }
         }
@@ -2061,6 +2061,18 @@ thread_local! {
     /// The root of the crate whose code this thread compiles, if that is not the one being compiled: `cfg` in its
     /// bodies asks for this.
     static AWAY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+/// `f()`, for a crate that reads something of its own, whatever this thread was doing.
+pub fn at_home<R>(f: impl FnOnce() -> R) -> R {
+    struct Back(u32, bool);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            AWAY.set(self.0);
+            crate::glob::show(self.1);
+        }
+    }
+    let _back = Back(AWAY.replace(0), crate::glob::show(false));
+    f()
 }
 /// The next work of this thread is for the crate that is compiled.
 pub fn come_back() {

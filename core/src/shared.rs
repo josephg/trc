@@ -166,6 +166,26 @@ pub struct Lists {
 }
 
 impl G {
+    /// The crate whose root module is `root`.
+    pub fn crate_with(&self, root: u32) -> Option<&crate::Crate> {
+        match self.win.no {
+            0 => self.crates.iter().find(|c| c.root == root),
+            _ => match crate_of_row(root) {
+                // One of the library: these come first, and are few.
+                0 => {
+                    let n = self.crates.len().saturating_sub(self.sees.list.len());
+                    self.crates[..n].iter().find(|c| c.root == root)
+                }
+                no => self.crate_number(no).filter(|c| c.root == root),
+            },
+        }
+    }
+    /// The crate with window `no`, itself or one below: these are at the end of the list, in the order of the numbers.
+    pub fn crate_number(&self, no: u16) -> Option<&crate::Crate> {
+        let l = &self.sees.list;
+        let i = l.binary_search(&no).ok()?;
+        self.crates.get((self.crates.len() + i).checked_sub(l.len())?)
+    }
     /// Is type `t` a struct or enum of another crate, or one that is built in? In a project types have no order.
     pub fn older_type(&self, t: Ty) -> bool {
         match self.tys[(t & BASE) as usize] {

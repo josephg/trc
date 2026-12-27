@@ -17,7 +17,9 @@ pub fn reserve(bytes: usize) -> *mut u8 {
     const ALL: usize = 32 << 30;
     static ROOM: Spin<(usize, usize)> = Spin(AtomicUsize::new(0), UnsafeCell::new((0, 0)));
     // What is smaller than this is there to be used.
-    if !(64 << 20..=ALL / 8).contains(&bytes) {
+    // In a project hundreds of crates ask, and each mapping makes all faults and the end of the process slower.
+    let least = if crate::project::on() { 0 } else { 64 << 20 };
+    if !(least..=ALL / 8).contains(&bytes) {
         let p = reserve_one(bytes);
         MAPS.add(p as usize, bytes);
         return p;
@@ -27,10 +29,11 @@ pub fn reserve(bytes: usize) -> *mut u8 {
     let n = bytes.next_multiple_of(PAGE);
     if l.1 - l.0 < n {
         let p = reserve_one(ALL) as usize;
+        BLOCKS.add(p, ALL);
         *l = (p, p + ALL);
     }
     l.0 += n;
-    MAPS.add(l.0 - n, n);
+    MAPS.add((l.0 - n) | CUT, n);
     (l.0 - n) as *mut u8
 }
 fn reserve_one(bytes: usize) -> *mut u8 {
@@ -271,6 +274,11 @@ pub fn lend(bytes: usize) -> *mut u8 {
     let old = LENT.lock().unwrap().get_mut(&n).and_then(|l| l.pop());
     old.map_or_else(|| reserve(n), |p| p as *mut u8)
 }
+/// The same as `hand_back` for memory that is all 0 again: its pages stay, so that the next one has no faults.
+pub fn hand_back_clean(p: *mut u8, bytes: usize) {
+    let n = bytes.max(1 << 20).next_power_of_two();
+    LENT.lock().unwrap().entry(n).or_default().push(p as usize);
+}
 /// Returns what `lend` has given for `bytes`. Nobody may use it any more.
 pub fn hand_back(p: *mut u8, bytes: usize) {
     let n = bytes.max(1 << 20).next_power_of_two();
@@ -297,6 +305,10 @@ pub fn reserve_kept(bytes: usize) -> *mut u8 {
 }
 /// In the place where memory starts: it stays.
 const KEPT: usize = 1;
+/// The same: it is a part of one of `BLOCKS`.
+const CUT: usize = 2;
+/// The mappings that `reserve` cuts tables from.
+static BLOCKS: Pieces<1024> = Pieces::new();
 /// How many pieces of `MAPS` there are.
 pub fn maps() -> usize {
     MAPS.len()
@@ -312,7 +324,7 @@ pub fn give_back(from: usize) {
         let (p, n) = (m.0.load(Relaxed), m.1.load(Relaxed));
         if p & KEPT == 0 {
             unsafe {
-                munmap(p as *mut c_void, n);
+                munmap((p & !CUT) as *mut c_void, n);
             }
             continue;
         }
@@ -403,8 +415,13 @@ extern "C" fn let_go() {
     const GIVEN_UP: usize = 2;
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     static DONE: AtomicUsize = AtomicUsize::new(0);
+    /// The blocks go in so many parts: which of their pages are there is not known, but that takes no time.
+    const PARTS: usize = 256;
+    fn blocks() -> usize {
+        if crate::project::on() { BLOCKS.len() * PARTS } else { 0 }
+    }
     fn all() -> usize {
-        (MAPS.len() + FILES.len()) * (FRONT + 1)
+        blocks() + (MAPS.len() + FILES.len()) * (FRONT + 1)
     }
     fn part(w: usize) {
         if w == 1 && STUCK.load(Relaxed) {
@@ -428,10 +445,26 @@ extern "C" fn let_go() {
                 if i >= all() {
                     break;
                 }
+                if i < blocks() {
+                    let b = &BLOCKS.list[i / PARTS];
+                    let n = b.1.load(Relaxed) / PARTS;
+                    unsafe {
+                        madvise((b.0.load(Relaxed) + i % PARTS * n) as *mut c_void, n, 4);
+                    }
+                    DONE.fetch_add(1, Release);
+                    continue;
+                }
+                let i = i - blocks();
+                let count = MAPS.len() + FILES.len();
                 // Not all pieces of one after another, as they share what the kernel locks.
-                let (i, k) = (i % (all() / (FRONT + 1)), i / (all() / (FRONT + 1)));
+                let (i, k) = (i % count, i / count);
                 let m = MAPS.list[..MAPS.len()].get(i).unwrap_or_else(|| &FILES.list[i - MAPS.len()]);
-                let (p, n) = (m.0.load(Relaxed) & !KEPT, m.1.load(Relaxed));
+                let (p, n) = (m.0.load(Relaxed), m.1.load(Relaxed));
+                if p & CUT != 0 && blocks() != 0 {
+                    DONE.fetch_add(1, Release);
+                    continue;
+                }
+                let p = p & !(KEPT | CUT);
                 let (at, end) = ((k * PIECE).min(n), if k == FRONT { n } else { ((k + 1) * PIECE).min(n) });
                 if at < end {
                     unsafe {

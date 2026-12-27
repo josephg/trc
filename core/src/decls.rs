@@ -290,7 +290,10 @@ fn traits(g: &'static G) {
             }
         }
     }
-    for i in g.all(&g.traits).map(|i| i as u32) {
+    let below = g.sees.list.iter().filter_map(|c| crate::project::left(*c)).flat_map(|l| &l.aliases);
+    let library = if g.win.no == 0 { g.base.traits as usize } else { crate::shared::ground_len(9) };
+    let own = g.base.traits as usize..g.traits.len();
+    for i in (0..library).chain(own).map(|i| i as u32).chain(below.copied()) {
         if g.traits[i as usize].is_alias() {
             all(g, i, i, g.stands.get_mut());
         }

@@ -116,7 +116,7 @@ pub fn par(n: usize, f: impl Fn(usize) + Sync) {
         return f(0);
     }
     if POOLED.load(Relaxed) {
-        return shared(n, &f);
+        return shared(n, &f, null_mut());
     }
     start(n);
     let job = Job { run: &f, left: AtomicUsize::new(n - 1), main: current(), panic: Mutex::new(None) };
@@ -198,6 +198,8 @@ struct Shared {
     /// The next number of a helper, and how many there may be.
     next: usize,
     most: usize,
+    /// If there: who has left may be replaced by others while this says that there is work.
+    wanted: *const AtomicBool,
     /// So many are at it.
     busy: usize,
     panic: Option<Box<dyn std::any::Any + Send>>,
@@ -304,7 +306,11 @@ fn serve(stays: bool) {
         } else {
             p.open.iter().copied().find(|s| {
                 let s = unsafe { &*(*s as *const Shared) };
-                s.next < s.most
+                if s.wanted.is_null() {
+                    s.next < s.most
+                } else {
+                    s.busy + 1 < s.most && unsafe { (*s.wanted).swap(false, SeqCst) }
+                }
             })
         };
         if let Some(at) = help {
@@ -345,11 +351,37 @@ fn serve(stays: bool) {
         }
     }
 }
+/// `f(k)` for the caller, `k` = 0, and for up to `n` - 1 others that have nothing else to do. These may leave when they
+/// find nothing to do in it, and others come when `call` was used after that.
+pub fn crowd(n: usize, f: impl Fn(usize) + Sync, wanted: &AtomicBool) {
+    if n <= 1 {
+        return f(0);
+    }
+    shared(n, &f, wanted)
+}
+/// There is work for one more in the `crowd` with this.
+pub fn call(wanted: &AtomicBool) {
+    if !wanted.swap(true, SeqCst) {
+        let p = POOL.lock().unwrap();
+        if p.as_ref().is_some_and(|p| p.idle != 0) {
+            WORK.notify_one();
+        }
+    }
+}
+/// Waits a little for something that another thread is doing, longer each time.
+pub fn wait(n: &mut u32) {
+    *n += 1;
+    match *n {
+        0..30 => std::hint::spin_loop(),
+        30..40 => std::thread::yield_now(),
+        _ => std::thread::sleep(std::time::Duration::from_micros(20)),
+    }
+}
 /// `par` in a project: whoever has nothing else to do helps. All numbers below `n` are used, if need be by the caller.
-fn shared(n: usize, f: &(dyn Fn(usize) + Sync)) {
+fn shared(n: usize, f: &(dyn Fn(usize) + Sync), wanted: *const AtomicBool) {
     // SAFETY: nobody uses it once this returns.
     let run = unsafe { std::mem::transmute::<*const (dyn Fn(usize) + Sync), *const (dyn Fn(usize) + Sync)>(f) };
-    let mut s = Shared { run, next: 1, most: n, busy: 0, panic: None };
+    let mut s = Shared { run, next: 1, most: n, wanted, busy: 0, panic: None };
     let at = &raw mut s;
     {
         let mut p = POOL.lock().unwrap();
@@ -363,7 +395,7 @@ fn shared(n: usize, f: &(dyn Fn(usize) + Sync)) {
     let mut lock = POOL.lock().unwrap();
     lock.as_mut().unwrap().open.retain(|x| *x != at as usize);
     let from = unsafe { std::mem::replace(&mut (*at).next, n) };
-    if from < n && r.is_ok() {
+    if from < n && r.is_ok() && wanted.is_null() {
         drop(lock);
         r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (from..n).for_each(f)));
         lock = POOL.lock().unwrap();

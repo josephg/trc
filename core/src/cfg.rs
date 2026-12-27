@@ -25,7 +25,7 @@ impl G {
         if m == 0 {
             self.crates.last()
         } else {
-            self.crates.iter().find(|c| c.root == m)
+            self.crate_with(m)
         }
         .unwrap()
         .edition
@@ -42,7 +42,7 @@ impl G {
         if let Some(x) = l.iter().find(|x| x.0 == m) {
             return x.1;
         }
-        let s: &'static Set = Box::leak(Box::new(self.cfg_set(self.crates.iter().find(|c| c.root == m).unwrap())));
+        let s: &'static Set = Box::leak(Box::new(self.cfg_set(self.crate_with(m).unwrap())));
         l.push((m, s));
         s
     }

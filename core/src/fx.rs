@@ -976,15 +976,26 @@ pub fn with_kept<R>(g: &G, body: bool, f: impl FnOnce(&mut Fx<'static>) -> R) ->
         };
     }
     let g: &'static G = unsafe { &*(g as *const G) };
+    // In a project a thread reads for one crate after the other: it keeps those for a few.
+    const FEW: usize = 6;
     let mut fx = KEPT
-        .with(|k| k[body as usize].borrow_mut().pop())
-        .filter(|f| std::ptr::eq(f.g, g) && f.has_all_names())
+        .with(|k| {
+            let mut l = k[body as usize].borrow_mut();
+            let at = l.iter().rposition(|f| std::ptr::eq(f.g, g))?;
+            Some(l.remove(at))
+        })
+        .filter(|f| f.has_all_names())
         .unwrap_or_else(|| Box::new(Fx::new(g)));
     if g.body_order == crate::bodies::Order::Alone {
         fx.anew();
     }
     let r = f(&mut fx);
-    KEPT.with(|k| k[body as usize].borrow_mut().push(fx));
+    let old = KEPT.with(|k| {
+        let mut l = k[body as usize].borrow_mut();
+        l.push(fx);
+        (l.len() > FEW).then(|| l.remove(0))
+    });
+    drop(old);
     r
 }
 /// How many there were: `SUBT=1` shows it, for tests/threads.py.
@@ -1013,10 +1024,19 @@ impl Scope {
         Scope { l: std::mem::ManuallyDrop::new(l), lent }
     }
 }
-impl Drop for Scope {
+impl Drop for Fx<'_> {
+    /// Each change of `scope` is noted in `undo`: taken back, all of it is 0.
     fn drop(&mut self) {
-        if self.lent != 0 {
-            crate::util::hand_back(self.l.as_mut_ptr() as *mut u8, self.lent);
+        if self.scope.lent != 0 {
+            for (sym, old) in std::mem::take(&mut self.undo).into_iter().rev() {
+                if let Some(x) = self.scope.get_mut(sym as usize) {
+                    *x = old;
+                }
+            }
+            if self.g.watched {
+                assert!(self.scope.iter().all(|x| *x == 0), "a name is left in `Fx::scope`");
+            }
+            crate::util::hand_back_clean(self.scope.l.as_mut_ptr() as *mut u8, self.scope.lent);
         }
     }
 }

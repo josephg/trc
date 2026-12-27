@@ -213,6 +213,8 @@ pub enum Stop {
     Failed,
     /// Bodies needed files that were not read before, `load::WANTED`, or `DROPS`: the next go begins with them.
     Again,
+    /// In a project: a body of another crate is wrong. That crate tells it, when it is checked.
+    Elsewhere,
     /// There is an error in a declaration, and it has not been told: the next go finds all others.
     Lenient,
     /// It needs crates of the library that are not there, `realstd::WANTED`, or is to go without some, `SPARE`.

@@ -57,6 +57,12 @@ impl Errors {
     /// Tells them in the order of the source, each once, and forgets them.
     pub fn tell(&self, g: &G) -> Result<(), Stop> {
         let mut errs = std::mem::take(&mut *self.list());
+        if g.win.no != 0 && !errs.is_empty() {
+            errs.retain(|e| e.msg != crate::instances::ELSEWHERE);
+            if errs.is_empty() {
+                return Err(Stop::Elsewhere);
+            }
+        }
         errs.retain(|e| !g.is_consequence(e));
         if g.lenient.on {
             errs.extract_if(.., |e| e.has_code("E0046")).for_each(|e| g.keep(e));

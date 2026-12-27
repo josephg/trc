@@ -468,21 +468,23 @@ fn all_there(g: &G) -> Result<(), Stop> {
 fn read(job: &Job, at: image::Free) -> Result<(&'static [u8], usize, image::Free), Stop> {
     let (input, room) = (&job.o.input[..], load::MADE + mac::TEXT);
     if let Some(old) = job.prev {
-        // Among the text of all.
-        let t = std::fs::read(project::real(job.env, input)).map_err(|e| {
+        // Among the text of all, straight from the file.
+        let fails = |e: String| {
             opts::error(&format!("{input}: {e}"), "");
             Stop::Failed
-        })?;
+        };
+        let path = project::real(job.env, input);
+        let mut f = std::fs::File::open(&path).map_err(|e| fails(e.to_string()))?;
+        let len = f.metadata().map_err(|e| fails(e.to_string()))?.len() as usize;
         let at = guard(|| image::Free {
-            text: shared::take_text(t.len() + load::PAD),
-            toks: shared::take_tokens(job.win.no, t.len() + load::PAD + load::GAPS),
+            text: shared::take_text(len + load::PAD),
+            toks: shared::take_tokens(job.win.no, len + load::PAD + load::GAPS),
         })
-        .map_err(|e| {
-            opts::error(&format!("{input}: {}", e.msg), "");
-            Stop::Failed
-        })?;
-        unsafe { std::ptr::copy_nonoverlapping(t.as_ptr(), old.src.as_ptr().add(at.text) as *mut u8, t.len()) };
-        return Ok((old.src, t.len(), at));
+        .map_err(|e| fails(e.msg))?;
+        let to = unsafe { std::slice::from_raw_parts_mut(old.src.as_ptr().add(at.text) as *mut u8, len) };
+        // One that gets shorter meanwhile is like one that is changed: the next build sees that.
+        std::io::Read::read_exact(&mut f, to).map_err(|e| fails(e.to_string()))?;
+        return Ok((old.src, len, at));
     }
     let r = match &job.given {
         Some(l) => Ok(util::copied(l[input], at.text, room)),
@@ -530,6 +532,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         }),
         lists: (project::on() && job.prev.is_none()).then(project::lists),
         env: job.env,
+        only_lib: job.only_lib,
         codes: Default::default(),
         made: fresh(job, if project::on() { 1 << 26 } else { 1 }),
         calls: fresh(job, if project::on() { 1 << 30 } else { 1 }),
