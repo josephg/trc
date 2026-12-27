@@ -636,10 +636,15 @@ def why(args):
     os.makedirs(f"{directory}/failed")
     with open(f"{directory}/wrapper", "w") as f:
         f.write(KEEPER)
-    _, _, said = project.cargo("build", "--keep-going", *project.library(), "--bins", "--examples", "--tests", "-j", JOBS, *project.options, *project.asked)
-    for part in re.split(r"\n(?=error)", said):
-        if part.startswith("error"):
-            print(part[: args.length], end="\n\n")
+    code, _, said = project.cargo("build", "--keep-going", *project.library(), "--bins", "--examples", "--tests", "-j", JOBS, *project.options, *project.asked)
+    errors = [part for part in re.split(r"\n(?=error)", said) if part.startswith("error")]
+    for part in errors:
+        print(part[: args.length], end="\n\n")
+    if code and not errors:
+        # What runs cargo has failed, or it was too slow.
+        sys.exit(f"apps.py: cargo ended with {code} and named no error:\n{said[-args.length:]}")
+    if not code:
+        print(f"built, in {directory}")
 
 
 def again(args):
