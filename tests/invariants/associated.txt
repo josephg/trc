@@ -15,3 +15,19 @@ ok: fn f<'a>(v:&Vec<&'a u8>)->&'a u8 { v.iter().copied().next().unwrap() }
 E0621: fn f<'a>(v:&Vec<&'a u8>)->&'a &'a u8 { v.iter().next().unwrap() }
 E0499: trait Le{type I<'a> where Self:'a; fn n<'a>(&'a mut self)->Self::I<'a>;} fn f<L:Le>(mut l:L) { let a=l.n(); let b=l.n(); use_(a); }
 ok: trait Le{type I<'a> where Self:'a; fn n<'a>(&'a mut self)->Self::I<'a>;} fn f<L:Le>(mut l:L) { let a=l.n(); use_(a); let b=l.n(); }
+E0499: trait Le{type I<'a> where Self:'a; fn n<'a>(&'a mut self)->Self::I<'a>;} fn f<L:Le>(mut l:L) { let a=l.n(); let b=l.n();}
+E0499: trait Le{type I<'a> where Self:'a; fn n<'a>(&'a mut self)->Self::I<'a>;} fn f<L:Le>(mut l:L) { let a=Some(l.n()); let b=l.n();}
+E0499: trait Le{type I<'a> where Self:'a; fn n<'a>(&'a mut self)->Self::I<'a>;} fn f<L:Le>(mut l:L) { let a=&l.n(); let b=l.n();}
+ok: trait Le{type I<'a> where Self:'a; fn n<'a>(&'a mut self)->Self::I<'a>;} fn f<L:Le>(mut l:L) { let a=std::mem::ManuallyDrop::new(l.n()); let b=l.n();}
+ok: trait Le{type I<'a>:Copy where Self:'a; fn n<'a>(&'a mut self)->Self::I<'a>;} fn f<L:Le>(mut l:L) { let a=l.n(); let b=l.n();}
+ok: trait Le{type I<'a> where Self:'a; fn n<'a>(&'a mut self)->Self::I<'a>;} fn f<L:Le>(mut l:L) { l.n(); l.n(); }
+E0499 BUT ok: trait Le{type I<'a> where Self:'a; fn n<'a>(&'a mut self)->Self::I<'a>;} struct W<'a,L:Le+'a>(L::I<'a>); fn f<L:Le>(mut l:L) { let a=W::<L>(l.n()); let b=l.n(); }
+E0499 BUT ok: trait Le<'a>{type I; fn n(&'a mut self)->Self::I;} fn f<L:for<'a> Le<'a>>(mut l:L) { let a=l.n(); let b=l.n(); drop(a);}
+E0499 BUT ok: trait Le<'a>{type I; fn n(&'a mut self)->Self::I;} fn f<L:for<'a> Le<'a>>(mut l:L) { let a=l.n(); let b=l.n(); }
+E0505 BUT ok: trait Le<'a>{type I; fn n(&'a self)->Self::I;} fn f<L:for<'a> Le<'a>>(l:L) { let a=l.n(); drop(l); drop(a);}
+ok: trait Le<'a>{type I; fn n(&'a self)->Self::I;} fn f<L:for<'a> Le<'a>>(l:L) { let a=l.n(); drop(a); drop(l);}
+ok: trait Le<'a>{type I; fn n(&'a self)->Self::I;} fn f<'b,L:for<'a> Le<'a>>(l:&'b L)-> <L as Le<'b>>::I { l.n() }
+lifetime-may-not-live-long-enough BUT ok: trait Le<'a>{type I; fn n(&'a self)->Self::I;} fn f<'b,'c,L:for<'a> Le<'a>>(l:&'b L)-> <L as Le<'c>>::I { l.n() }
+ok: trait Le<'a>{type I; fn n(&'a self)->Self::I;} fn f<L:for<'a> Le<'a,I=u8>>(l:L)-> u8 { let a=l.n(); drop(l); a }
+E0597 BUT ok: trait Le<A>{type I; fn n(&self,a:A)->Self::I;} fn f<'b,L:for<'a> Le<&'a u8>>(l:L) { let r; { let x=1u8; r=l.n(&x); } drop(r); }
+ok: trait Le<A>{type I; fn n(&self,a:A)->Self::I;} fn f<'b,L:for<'a> Le<&'a u8,I=u8>>(l:L) { let r; { let x=1u8; r=l.n(&x); } drop(r); }

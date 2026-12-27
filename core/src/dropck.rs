@@ -16,7 +16,8 @@ impl Fx<'_> {
         if let Some(r) = self.tl.known.drops.get(&t) {
             return r.clone();
         }
-        let r = if self.g.life_slots(t) != 0 && (self.g.drops_now(t) || opaque_in(self.g, t)) {
+        // What is `Copy` by a bound has no destructor.
+        let r = if self.g.life_slots(t) != 0 && (self.g.drops_now(t) || unknown_in(self.g, t) && self.moves_out(t)) {
             self.find_reach(t)
         } else {
             None
@@ -201,13 +202,12 @@ fn dangling(g: &G, i: usize) -> (Vec<bool>, Vec<bool>) {
     }
     (lives, types)
 }
-/// Is there an `impl Trait` in the type? What the drop of that does is not known.
-pub(super) fn opaque_in(g: &G, t: Ty) -> bool {
+/// Is there an `impl Trait` or a `T::Item<'a>` in the type? What the drop of that does is not known.
+pub(super) fn unknown_in(g: &G, t: Ty) -> bool {
     if t == NONE || t & LOCAL != 0 {
         return false;
     }
-    mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(it, _) if g.is_hidden(it))
-        || g.opened(t).parts.iter().any(|t| opaque_in(g, *t))
+    mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(..)) || g.opened(t).parts.iter().any(|t| unknown_in(g, *t))
 }
 /// The structs and enums in a type.
 fn adts_in(g: &G, t: Ty, f: &mut impl FnMut(u32)) {
@@ -235,17 +235,18 @@ fn reach(
     inner: &mut Vec<(Ty, u8)>,
 ) {
     let o = g.opened(t);
-    if o.open {
-        if params {
-            out.push(how);
-        }
-        return;
-    }
     if mods(t) == 0 && matches!(g.tys[t as usize], Tk::Closure(..)) {
         inner.push((t, how));
     }
     // The drop of one that is dropped goes as far as `by` says; all of what is used is used.
     let through = |by: u8| if how == DROPPED { by } else { how };
+    if o.open {
+        if params {
+            out.push(how);
+        }
+        // The lifetimes of a `T::Item<'a>`.
+        return out.extend((0..o.n).map(|_| through(ALL)));
+    }
     if mods(t) == 0 {
         if let Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) = g.tys[t as usize] {
             let v = of(a);
