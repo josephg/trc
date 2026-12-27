@@ -2542,7 +2542,9 @@ impl Fx<'_> {
             it = g.atys[it as usize - 1].name;
         }
         if alias {
-            it = g.all(&g.atys).map(|i| i as u32)
+            it = g
+                .all(&g.atys)
+                .map(|i| i as u32)
                 .find(|i| g.atys[*i as usize].tok == start && g.opaque(*i))
                 .map_or(0, |i| i + 1);
         }

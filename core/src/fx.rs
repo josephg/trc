@@ -486,8 +486,8 @@ pub struct Fx<'g> {
     /// Where the variable stands that is bound next.
     pub bound_at: u32,
     scope: std::mem::ManuallyDrop<Vec<u32>>, // symbol -> var index + 1
-    undo: Vec<(u32, u32)>, // (symbol, previous)
-    pls: Vec<V>,           // places of the parameters
+    undo: Vec<(u32, u32)>,                   // (symbol, previous)
+    pls: Vec<V>,                             // places of the parameters
     loopstack: Vec<u32>,
     cx: Vec<LoopCx>,
     args: Vec<(Ref, u32)>,
@@ -13647,7 +13647,9 @@ impl<'g> Fx<'g> {
         }
         let name = g.tok(open - 1) >> 6;
         if start + 1 != open {
-            let variant = g.all(&g.variants).any(|i| g.variants[i].name == name && g.variants[i].kind == 1);
+            let variant = g
+                .all(&g.variants)
+                .any(|i| g.variants[i].name == name && g.variants[i].kind == 1);
             return if variant && g.name(name).starts_with(char::is_uppercase) {
                 "enum variant"
             } else {
@@ -14960,10 +14962,10 @@ impl<'g> Fx<'g> {
     #[cold]
     fn derefs(&self, adt: &Adt) -> bool {
         let (g, deref) = (self.g, self.lang(La::DEREF));
-        g.impls_of(deref).into_iter().map(|i| &g.timpls[i as usize]).any(|im| {
-            im.args & LOCAL == 0
-                && g.adt(g.trargs(im.tr, &im.args)[0]).is_some_and(|x| x.tok == adt.tok)
-        })
+        g.impls_of(deref)
+            .into_iter()
+            .map(|i| &g.timpls[i as usize])
+            .any(|im| im.args & LOCAL == 0 && g.adt(g.trargs(im.tr, &im.args)[0]).is_some_and(|x| x.tok == adt.tok))
     }
     /// If struct or enum `ty` has no `name` with any arguments, rustc writes it with its parameters: `S<T>`.
     #[cold]

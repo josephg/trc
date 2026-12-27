@@ -246,7 +246,11 @@ impl Room {
     }
     fn text(&mut self, g: &G, n: usize) {
         let n = Room::piece(g, n);
-        let s = if g.win.no != 0 { crate::shared::take_text(n) } else { Room::take(&g.files.text, n, MADE) };
+        let s = if g.win.no != 0 {
+            crate::shared::take_text(n)
+        } else {
+            Room::take(&g.files.text, n, MADE)
+        };
         // If nobody else took any since, the rest of the last piece is not lost.
         if s != self.e {
             self.s = s;

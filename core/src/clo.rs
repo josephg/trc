@@ -3610,7 +3610,9 @@ impl Fx<'_> {
         // move of the reference.
         if self.wide {
             let nth = self.pclos.len() as u32;
-            if let Some(x) = self.g.all(&self.g.clos)
+            if let Some(x) = self
+                .g
+                .all(&self.g.clos)
                 .map(|i| &self.g.clos[i])
                 .find(|x| x.own == self.cur && x.nth == nth)
             {

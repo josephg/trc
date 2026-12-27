@@ -133,7 +133,8 @@ fn declared(g: &G, f: u32) -> Option<Vec<u32>> {
     if fun.tr & IMPLF != 0 && fun.tr != 0 {
         let im = &g.timpls[(fun.tr & !IMPLF) as usize];
         let t = &g.traits[im.tr as usize];
-        let of_trait = (t.f0..t.f0 + t.nf).find(|i| g.fns[*i as usize].of_trait() == Some(im.tr) && g.fns[*i as usize].name == fun.name);
+        let of_trait = (t.f0..t.f0 + t.nf)
+            .find(|i| g.fns[*i as usize].of_trait() == Some(im.tr) && g.fns[*i as usize].name == fun.name);
         let used = [at(mkdef(d::TRAIT, im.tr)), of_trait.and_then(|f| at(mkdef(d::FN, f)))];
         return Some(used.into_iter().flatten().collect());
     }

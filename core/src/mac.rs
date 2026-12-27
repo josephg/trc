@@ -6,13 +6,13 @@
 //! front of the expansion, `tok(c)` the position of the call, `side(c)` the same kind of word for the token in the
 //! macro's body, `tok(c + 1) >> 6` = `Macro::at`.
 use crate::load::{PAD, X0};
+use crate::shared::One;
 use crate::{
     glob::*,
     lex::*,
     util::{Alone, Phase, VArr},
 };
 use std::cell::Cell;
-use crate::shared::One;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
 use syntax::In;
 
@@ -3313,7 +3313,11 @@ impl<'g> X<'g> {
             least.max(1 << 16).max(made / 128)
         };
         let no = self.g.win.no;
-        let size = if no == 0 { size } else { size.next_multiple_of(1 << crate::shared::PIECE) };
+        let size = if no == 0 {
+            size
+        } else {
+            size.next_multiple_of(1 << crate::shared::PIECE)
+        };
         let new = self.g.mac.xnext.0.fetch_add(size, Relaxed);
         self.g.mac.taken.fetch_add(size, Relaxed);
         if no != 0 && new + size <= XMAX {

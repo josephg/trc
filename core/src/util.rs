@@ -1,7 +1,7 @@
 //! Memory primitives. Everything large lives in reserved virtual memory: arrays never move, never
 //! copy on growth, and only pay for the pages they touch.
-use std::collections::HashMap;
 use std::cell::UnsafeCell;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ops::{Deref, Index};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
@@ -604,7 +604,12 @@ fn full() -> ! {
 impl<T: Copy> VArr<T> {
     fn at_front(p: *mut u8, cap: usize) -> Self {
         const { assert!(std::mem::align_of::<T>() <= FRONT) };
-        VArr { ptr: unsafe { p.add(FRONT) } as *mut T, cap, n: p as *const AtomicUsize, table: 0 }
+        VArr {
+            ptr: unsafe { p.add(FRONT) } as *mut T,
+            cap,
+            n: p as *const AtomicUsize,
+            table: 0,
+        }
     }
     /// For arrays that are filled front to back and may get large.
     pub fn large(cap: usize) -> Self {

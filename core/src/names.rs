@@ -279,7 +279,8 @@ impl G {
         }
         at.push(self.srcpos(tok));
         at.reverse();
-        let bodies: std::collections::HashMap<u32, u32> = self.all(&self.fns)
+        let bodies: std::collections::HashMap<u32, u32> = self
+            .all(&self.fns)
             .map(|i| (&self.fns[i], i as u32))
             .filter(|(f, _)| f.body != 0 && !f.derived() && self.real(f.module) == r)
             .map(|(f, i)| (f.body, i))

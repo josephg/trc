@@ -577,7 +577,10 @@ impl G {
                 n.starts_with("panic") || n.ends_with("_default_msg") || n == "drop_glue"
             }
         };
-        self.all(&self.fns).map(|f| f as u32).filter(|f| *f >= from && is(&self.fns[*f as usize])).collect()
+        self.all(&self.fns)
+            .map(|f| f as u32)
+            .filter(|f| *f >= from && is(&self.fns[*f as usize]))
+            .collect()
     }
     /// Where the bodies of the fns from number `from` on begin, in order, and whose they are.
     #[cold]

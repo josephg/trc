@@ -699,7 +699,15 @@ pub fn leave(g: &G, id: u64) {
         })));
     }
     let libs = crate::link::own_libs(g);
-    let named = g.mac.named.lock().unwrap().iter().map(|n| g.name(*n)).collect::<Vec<_>>().join("\n");
+    let named = g
+        .mac
+        .named
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|n| g.name(*n))
+        .collect::<Vec<_>>()
+        .join("\n");
     let c = g.crates.get_mut().last_mut().unwrap();
     c.id = id;
     c.libs = libs;
@@ -854,11 +862,14 @@ fn own_binders(g: &G) -> Vec<(u32, u32)> {
     if crate::inside() || found.is_empty() {
         return vec![];
     }
-    let written: std::collections::HashSet<(u32, u32)> =
-{
-            let from = if g.win.no == 0 { 0 } else { g.base.bounds as usize };
-            g.bounds.slice(from, g.bounds.len() - from).iter().map(|b| (b.tr, b.args)).collect()
-        };
+    let written: std::collections::HashSet<(u32, u32)> = {
+        let from = if g.win.no == 0 { 0 } else { g.base.bounds as usize };
+        g.bounds
+            .slice(from, g.bounds.len() - from)
+            .iter()
+            .map(|b| (b.tr, b.args))
+            .collect()
+    };
     found.retain(|x| written.contains(&(x.0, x.1)));
     found.sort_unstable();
     found.dedup_by_key(|x| (x.0, x.1));

@@ -214,7 +214,11 @@ impl Route {
                     c if c == self.own => Ok(None),
                     c => {
                         let (p, mask) = crate::shared::names_of(c);
-                        Ok(if p.is_null() { None } else { Names::seek(p, mask, owner, sym) })
+                        Ok(if p.is_null() {
+                            None
+                        } else {
+                            Names::seek(p, mask, owner, sym)
+                        })
                     }
                 };
             }
@@ -230,7 +234,13 @@ impl Route {
                         .sees
                         .iter()
                         .map(|c| crate::shared::names_of(*c))
-                        .find_map(|(p, mask)| if p.is_null() { None } else { Names::seek(p, mask, owner, sym) })
+                        .find_map(|(p, mask)| {
+                            if p.is_null() {
+                                None
+                            } else {
+                                Names::seek(p, mask, owner, sym)
+                            }
+                        })
                         .map(Some)
                         .ok_or(())
                 }

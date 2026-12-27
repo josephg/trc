@@ -142,7 +142,8 @@ impl G {
                 self.tsym.publish(name as usize, i + 1);
             } else {
                 let at = &raw mut self.titems.at(before as usize - 1).next;
-                unsafe { std::sync::atomic::AtomicU32::from_ptr(at) }.store(i + 1, std::sync::atomic::Ordering::Release);
+                unsafe { std::sync::atomic::AtomicU32::from_ptr(at) }
+                    .store(i + 1, std::sync::atomic::Ordering::Release);
             }
             return;
         }
@@ -334,7 +335,8 @@ impl G {
             self.timpls.at(id as usize).next = next;
             if before != 0 {
                 let at = &raw mut self.timpls.at(before as usize - 1).next;
-                unsafe { std::sync::atomic::AtomicU32::from_ptr(at) }.store(id + 1, std::sync::atomic::Ordering::Release);
+                unsafe { std::sync::atomic::AtomicU32::from_ptr(at) }
+                    .store(id + 1, std::sync::atomic::Ordering::Release);
             }
             let e = l.impls.at(TROWN | tr, head);
             e.put(0, n + 1);

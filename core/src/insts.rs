@@ -438,7 +438,11 @@ impl G {
         }
         // Which definition a declaration leads to is for each program of a project to say, when it is linked.
         if self.win.no != 0 {
-            return if x.body == 0 { CodeRef::of_fn(f) } else { self.instance_code(f, t::UNIT, 0) };
+            return if x.body == 0 {
+                CodeRef::of_fn(f)
+            } else {
+                self.instance_code(f, t::UNIT, 0)
+            };
         }
         let f = if x.body == 0 && x.import & attr::OWN != 0 {
             if x.cabi && f >= self.base.fns && self.target.arch == crate::target::Arch::Wasm32 {

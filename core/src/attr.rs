@@ -2339,7 +2339,8 @@ impl G {
             }
         }
         if !self.joined()
-            && self.all(&self.consts)
+            && self
+                .all(&self.consts)
                 .any(|i| self.consts[i].import != 0 && names.contains_key(self.link_name_of(&self.consts[i])))
         {
             return Default::default();
@@ -2437,8 +2438,14 @@ impl G {
         let is_open = |x: &Func| x.body == 0 && x.tr == 0 && x.intr != intr::OTHER && x.gt & !GC == 0;
         // A program that declares nothing either: only the names that the library declares are looked up.
         let plain = known
-            && !self.all(&self.fns).filter(|i| *i >= lib.0 as usize).any(|i| i as u32 != *self.start && is_open(&self.fns[i]))
-            && !self.all(&self.consts).filter(|i| *i >= lib.1 as usize).any(|i| self.consts[i].import != 0);
+            && !self
+                .all(&self.fns)
+                .filter(|i| *i >= lib.0 as usize)
+                .any(|i| i as u32 != *self.start && is_open(&self.fns[i]))
+            && !self
+                .all(&self.consts)
+                .filter(|i| *i >= lib.1 as usize)
+                .any(|i| self.consts[i].import != 0);
         let l = if plain { &self.old.named } else { &*l };
         let mut names = std::collections::HashMap::<&str, u32, Bh>::default();
         // While the library is made, that is the one that most programs get. The later one of them is made on the

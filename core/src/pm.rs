@@ -429,7 +429,11 @@ fn limit() -> u32 {
 /// The crate `name` of a project is done: its macros end.
 pub fn end_of(name: &str, metadata: &str) {
     let of = format!("\0{name}\0{metadata}");
-    let done: Vec<_> = KIDS.lock().unwrap_or_else(|e| e.into_inner()).extract_if(.., |k| k.0.ends_with(&of)).collect();
+    let done: Vec<_> = KIDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .extract_if(.., |k| k.0.ends_with(&of))
+        .collect();
     for k in done {
         if let Some(mut k) = held(&k.1).take() {
             k.stop();

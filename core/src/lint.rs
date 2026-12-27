@@ -825,7 +825,9 @@ impl Lints {
     #[cold]
     pub fn may_want(&self, l: u8) -> bool {
         self.wants(l)
-            || !self.looked && (SEEN[self.no as usize].load(Relaxed) != 0 || SAID.get().is_some_and(|s| s.all || !s.levels.is_empty()))
+            || !self.looked
+                && (SEEN[self.no as usize].load(Relaxed) != 0
+                    || SAID.get().is_some_and(|s| s.all || !s.levels.is_empty()))
     }
     fn wanted(&mut self, l: u8, lvl: u8) {
         if lvl < WARN {

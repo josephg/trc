@@ -114,6 +114,7 @@ mod typenames;
 mod types;
 #[rustfmt::skip] // generated
 mod routines;
+mod project;
 mod sha;
 mod shared;
 mod simdcheck;
@@ -127,7 +128,6 @@ mod stdpack;
 mod stores;
 mod symbols;
 mod target;
-mod project;
 mod transmute;
 #[rustfmt::skip] // generated
 mod unicode;

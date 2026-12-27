@@ -4,9 +4,9 @@
 //! same bytes with that code and without (`--no-precompiled`): what the image made has to be found again by whoever
 //! would make it here, which is what the table `keys` is for. Design: docs/design/precompiled.md.
 use crate::{
-    shared::One,
     cg::{Reloc, RelocTarget},
     glob::*,
+    shared::One,
     util::*,
 };
 use std::collections::{HashMap, HashSet};

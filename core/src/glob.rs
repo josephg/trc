@@ -703,8 +703,8 @@ pub struct G {
     pub sees: Phase<crate::shared::Sees>,
     pub lists: Option<crate::shared::One<crate::shared::Lists>>,
     pub env: Option<&'static crate::project::Env>,
-    /// In a project: see `shared::Codes`. By instance, what is known of its code; what all of that refers to: instances,
-    /// and objects with `OBJECT`; by object, the bits of the code that it stands for, + 1.
+    /// In a project: see `shared::Codes`. By instance, what is known of its code; what all of that refers to:
+    /// instances, and objects with `OBJECT`; by object, the bits of the code that it stands for, + 1.
     pub codes: crate::shared::One<crate::shared::Codes>,
     pub made: VArr<crate::shared::Made>,
     pub calls: VArr<u32>,
@@ -937,10 +937,13 @@ pub struct G {
     /// The impls of other crates for opaque types of aliases.
     pub oimpls: Mutex<Vec<u32>>,
     /// The bodies that define opaque types, with the thread that reads each now, and which one a thread waits for.
-    pub reading: crate::shared::One<Mutex<(
-        std::collections::HashMap<u32, Option<std::thread::ThreadId>>,
-        std::collections::HashMap<std::thread::ThreadId, u32>,
-    )>>,    /// Auto traits of types in which there are opaque ones, asked for in bodies: token, trait, type, bounds in scope.
+    pub reading: crate::shared::One<
+        Mutex<(
+            std::collections::HashMap<u32, Option<std::thread::ThreadId>>,
+            std::collections::HashMap<std::thread::ThreadId, u32>,
+        )>,
+    >,
+    /// Auto traits of types in which there are opaque ones, asked for in bodies: token, trait, type, bounds in scope.
     /// See `leaked`.
     pub leaks: std::sync::Mutex<Vec<(u32, u32, Ty, Vec<Bound>)>>,
 

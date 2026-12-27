@@ -1,6 +1,6 @@
 //! Lexer. A token is one u32: 6-bit kind + 26-bit payload. No positions are stored: diagnostics
 //! re-lex. Open brackets carry the distance to their partner, so any `{...}` can be skipped in O(1).
-use crate::{shared::One, glob::fail, unicode, util::*};
+use crate::{glob::fail, shared::One, unicode, util::*};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
 
 macro_rules! kinds {
@@ -242,7 +242,11 @@ impl Syms {
         // Large files have a name per 500 bytes and more, those of 1 MB one per 400, small ones written by hand one per
         // 130. Room to spare costs a few page faults, too little a second probe for some names.
         let t = Syms {
-            tabs: Self::levels((src_len / 400).max(if crate::project::on() { 1 << 18 } else { 4096 }).next_power_of_two()),
+            tabs: Self::levels(
+                (src_len / 400)
+                    .max(if crate::project::on() { 1 << 18 } else { 4096 })
+                    .next_power_of_two(),
+            ),
             next: One::new(Alone(AtomicU32::new(0))),
             names: VArr::new(old + src_len + PRE.len() + 2 + FRESH),
             keys: VArr::new(src_len + PRE.len() + 2 + FRESH),

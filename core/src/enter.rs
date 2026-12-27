@@ -712,10 +712,7 @@ impl Base {
             g.fns.lengthen(self.fns as usize),
             g.consts.lengthen(self.consts as usize),
             g.adts.lengthen(self.adts as usize),
-            (
-                g.tys.spot(first_type) as *mut u8,
-                (self.ty as usize - first_type) * std::mem::size_of::<Tk>(),
-            ),
+            (g.tys.spot(first_type) as *mut u8, (self.ty as usize - first_type) * std::mem::size_of::<Tk>()),
             g.variants.lengthen(self.variants as usize),
             g.aliases.lengthen(self.aliases as usize),
             g.traits.lengthen(self.traits as usize),

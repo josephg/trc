@@ -831,7 +831,11 @@ pub fn signatures(g: &'static G, threads: usize, lib: bool) {
     g.alone(|| life::check(g));
     subt("lifetimes");
     // In a project objects of all crates lie side by side. A program has those that it reaches.
-    *g.nstr1.get_mut() = if g.win.no == 0 { g.objs.len() as u32 } else { g.base.objs };
+    *g.nstr1.get_mut() = if g.win.no == 0 {
+        g.objs.len() as u32
+    } else {
+        g.base.objs
+    };
 }
 
 /// The structs, enums and unions of this crate.

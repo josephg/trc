@@ -101,7 +101,11 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
     let follow = |calls: &[u32], new: &mut Vec<u32>| {
         let mut objects = vec![];
         let instance = |i: u32, new: &mut Vec<u32>| {
-            let i = if i < g.base.insts && g.unfit(i) { g.again(i, 0) } else { i };
+            let i = if i < g.base.insts && g.unfit(i) {
+                g.again(i, 0)
+            } else {
+                i
+            };
             if is_new(0, i) {
                 new.push(i);
             }
@@ -185,7 +189,11 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
                     let p = *place.get_or_insert_with(|| g.codes.place());
                     let b = x.batch(i as usize, p - g.old.parts.len(), errs);
                     g.pbatch.set(i as usize, b);
-                    let calls = if b.end_fn == u32::MAX { vec![] } else { calls_of(g, &x.c, &b) };
+                    let calls = if b.end_fn == u32::MAX {
+                        vec![]
+                    } else {
+                        calls_of(g, &x.c, &b)
+                    };
                     let first = g.calls.extend(&calls);
                     unsafe {
                         (&raw mut (*m).first).write(first);
@@ -835,7 +843,11 @@ pub fn own_body(g: &'static G, f: u32, fx: &mut fx::Fx) -> Result<(), CompileErr
             fx.publish();
             fx.b.keep(g)
         };
-        let k = if f < g.base.fns { image::within(g, g.fns[f as usize].module, read) } else { read() };
+        let k = if f < g.base.fns {
+            image::within(g, g.fns[f as usize].module, read)
+        } else {
+            read()
+        };
         unsafe { AtomicUsize::from_ptr(g.gbodies.spot(f as usize) as *mut usize) }.store(k as usize, Release);
         if g.fns[f as usize].np == 0 && f >= g.base.fns {
             g.lates.lock().unwrap().push(f);

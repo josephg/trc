@@ -120,7 +120,11 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
                 fx: Fx::new(g),
                 inl: (g.opt.has(opt::INLINE) && !only_check).then(|| Inl::new(g)),
                 // Nothing is made if this is only a check.
-                code: if only_check { C::new(1 << 16, 1 << 10) } else { C::new(size.code(), size.bytes / 5 / threads) },
+                code: if only_check {
+                    C::new(1 << 16, 1 << 10)
+                } else {
+                    C::new(size.code(), size.bytes / 5 / threads)
+                },
             };
             if g.short != 0 {
                 bodies.read_short(&mut w);
@@ -257,8 +261,8 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         }
     }
 
-    /// Checks fn `f` of a library of a project, unless a program that needs its code already has. If others may need its
-    /// IR they find it: it is not read again, as its closures and constants would be there twice.
+    /// Checks fn `f` of a library of a project, unless a program that needs its code already has. If others may need
+    /// its IR they find it: it is not read again, as its closures and constants would be there twice.
     fn for_all(&self, w: &mut Worker<C>, f: u32, opaque: bool) {
         let (g, errs) = (self.g, self.errs);
         if opaque {

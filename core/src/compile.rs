@@ -15,11 +15,11 @@ use crate::{
     link::{self, FnPlace},
     lint,
     load::{self, X0},
-    mac, mention, opt, opts, par, pm, pre, prelude_of, realstd,
+    mac, mention, opt, opts, par, pm, pre, prelude_of, project, realstd,
     report::{report, tell, told, Errors},
-    routines,
+    routines, shared,
     stdnames::{flat_preludes, lang_items, names_that_drop},
-    project, shared, subt,
+    subt,
     util::{self, *},
 };
 use std::sync::atomic::{AtomicUsize, Ordering::*};
@@ -332,7 +332,8 @@ fn program<C: Gen + 'static>(
         clock.mark("code");
         connect_asm_statics(g);
         let mut missing = vec![];
-        let order = told(g, guard(|| link::order(g, g.codes.all::<C>(), &[], &places, g.pbatch.raw(), &mut missing, &first)))?;
+        let order =
+            told(g, guard(|| link::order(g, g.codes.all::<C>(), &[], &places, g.pbatch.raw(), &mut missing, &first)))?;
         clock.mark("order");
         if missing.is_empty() {
             break order;
@@ -480,7 +481,11 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
     let mut g = G {
         id: GS.fetch_add(1, Relaxed),
         win: job.win,
-        sees: Phase::new(if job.win.no == 0 { Default::default() } else { project::sees(job.win.no) }),
+        sees: Phase::new(if job.win.no == 0 {
+            Default::default()
+        } else {
+            project::sees(job.win.no)
+        }),
         lists: (project::on() && job.prev.is_none()).then(project::lists),
         env: job.env,
         codes: Default::default(),
@@ -920,7 +925,14 @@ fn first_own(g: &G, job: &Job, at: image::Free) -> image::Base {
         // All crates of a project add to these tables at once: what is of the library is below its own numbers.
         Some(old) => {
             let old = &*old.base;
-            image::Base { insts: old.insts, objs: old.objs, clos: old.clos, kinsts: old.kinsts, tys: old.tys, ..base }
+            image::Base {
+                insts: old.insts,
+                objs: old.objs,
+                clos: old.clos,
+                kinsts: old.kinsts,
+                tys: old.tys,
+                ..base
+            }
         }
     }
 }

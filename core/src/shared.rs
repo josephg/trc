@@ -225,7 +225,9 @@ impl G {
     }
     /// All impls of trait `tr`, by number.
     pub fn impls_of(&self, tr: u32) -> Vec<u32> {
-        let own = (self.base.timpls as usize..self.timpls.len()).filter(|i| self.timpls[*i].tr == tr).map(|i| i as u32);
+        let own = (self.base.timpls as usize..self.timpls.len())
+            .filter(|i| self.timpls[*i].tr == tr)
+            .map(|i| i as u32);
         let mut l = vec![];
         if self.win.no == 0 {
             l.extend((0..self.base.timpls).filter(|i| self.timpls[*i as usize].tr == tr));

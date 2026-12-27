@@ -253,7 +253,8 @@ pub fn task(urgent: (u8, usize), run: impl FnOnce() + Send + 'static) {
     let p = p.get_or_insert_default();
     p.asked += 1;
     p.left += 1;
-    p.tasks.push(Task { urgent, nth: std::cmp::Reverse(p.asked), run: Box::new(run) });
+    p.tasks
+        .push(Task { urgent, nth: std::cmp::Reverse(p.asked), run: Box::new(run) });
     WORK.notify_one();
 }
 /// Does all tasks, and those that they add, with `n` threads, of which the caller is one. The others stay and wait for

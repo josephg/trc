@@ -95,7 +95,11 @@ impl G {
     pub fn expansions(&self) -> Vec<(u32, u32)> {
         let end = self.mac.xnext.0.load(Relaxed) as u32;
         if self.win.no == 0 {
-            return if end > self.base.xtok { vec![(self.base.xtok, end)] } else { vec![] };
+            return if end > self.base.xtok {
+                vec![(self.base.xtok, end)]
+            } else {
+                vec![]
+            };
         }
         let mut l: Vec<(u32, u32)> = vec![];
         for i in self.base.xtok >> shared::PIECE..end.div_ceil(1 << shared::PIECE) {
@@ -191,10 +195,10 @@ pub fn tables(old: &G, new: &mut G) {
     (new.mac.xnext, new.mac.text) = (old.mac.xnext, old.mac.text);
     macro_rules! same { ($($f:ident)*) => { $(new.$f = old.$f.shared();)* } }
     same! { tys tylist gp lay appoff offs lxi lxs shapes clos tsym patsym insts pbatch kinsts objs gbodies kbodies type_at
-        arena made calls objcode }
+    arena made calls objcode }
     macro_rules! one { ($($f:ident)*) => { $(new.$f = old.$f;)* } }
     one! { tymap shapemap instmap reading wbodies wclos kmap klock cbodies cnums objlock strs vtabs fnobjs lists codes cells unsure paths recs
-        asm_statics }
+    asm_statics }
     // Lists by kinds of types are not kept yet when crates come side by side: long lists are read from end to end.
     new.crowds.limits = (u32::MAX, u32::MAX);
 }
@@ -214,7 +218,11 @@ pub fn enter(old: &G, new: &G, base: &Image) {
     new.old.get_mut().share(&old.old);
     let sees = &new.sees.list;
     let w = new.win.no;
-    let below = || sees.iter().filter(|c| **c != w).map(|c| LEFT[*c as usize].get().expect("a crate below is not done"));
+    let below = || {
+        sees.iter()
+            .filter(|c| **c != w)
+            .map(|c| LEFT[*c as usize].get().expect("a crate below is not done"))
+    };
     new.names.get_mut().stand_among(
         &old.names,
         Route {
@@ -282,7 +290,14 @@ pub fn finish(g: &'static G, id: u64) {
         krate: g.crates.last().unwrap().clone(),
         exports: g.exports.lock().unwrap().iter().filter(|x| of(x.0)).copied().collect(),
         firsts: g.firsts.lock().unwrap().iter().filter(|x| own(x.0)).copied().collect(),
-        ctors: g.ctors.lock().unwrap().iter().filter(|x| own(*x.1)).map(|(a, b)| (*a, *b)).collect(),
+        ctors: g
+            .ctors
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|x| own(*x.1))
+            .map(|(a, b)| (*a, *b))
+            .collect(),
         oimpls: g.oimpls.lock().unwrap().iter().filter(|x| own(**x)).copied().collect(),
         kdefs: g.kdefs.lock().unwrap().iter().filter(|x| own(x.0)).copied().collect(),
         binders: g.binders.lock().unwrap().iter().filter(|x| g.mine(x.1)).copied().collect(),
@@ -354,7 +369,11 @@ fn call<'a>(mut parts: impl Iterator<Item = &'a str>, world: bool) -> Call {
             _ => words.push(a.to_string()),
         }
     }
-    let args = if kind == Kind::Run { vec!["x.rs".to_string()] } else { words.clone() };
+    let args = if kind == Kind::Run {
+        vec!["x.rs".to_string()]
+    } else {
+        words.clone()
+    };
     let o = opts::parse(args.leak());
     Call { debug: o.lines, o, env: Box::leak(Box::new(env)), kind, needs, words }
 }
@@ -370,7 +389,10 @@ fn text_of(c: &Call) -> usize {
             .flatten()
             .map(|e| e.path())
             .filter(|p| p != dir && p.is_dir())
-            .filter(|p| !p.file_name().is_some_and(|n| ["tests", "benches", "examples", "target", ".git"].iter().any(|x| n == *x)))
+            .filter(|p| {
+                !p.file_name()
+                    .is_some_and(|n| ["tests", "benches", "examples", "target", ".git"].iter().any(|x| n == *x))
+            })
             .map(|p| text_in(&p))
             .sum(),
         _ => 0,
@@ -407,7 +429,13 @@ pub const GOES: usize = 3;
 fn divide(g: &G, all: &[Call]) -> Result<(Vec<Window>, Vec<usize>), String> {
     let sizes: Vec<usize> = all
         .iter()
-        .map(|c| if c.kind == Kind::Run { 0 } else { text_of(c) + (64 << 10) })
+        .map(|c| {
+            if c.kind == Kind::Run {
+                0
+            } else {
+                text_of(c) + (64 << 10)
+            }
+        })
         .collect();
     let total: usize = sizes.iter().sum();
     const LEAST: usize = 8192;
@@ -474,11 +502,9 @@ impl Project {
         for (n, p) in &self.all[i].o.externs {
             match self.makers.get(unended(p)) {
                 Some(k) => libs.push((n.clone(), *k)),
-                None => {
-                    procs.push(pm::open(n, p).ok_or_else(|| {
-                        format!("`{}` needs `{p}`, which is no crate of the project", self.all[i].o.name)
-                    })?)
-                }
+                None => procs.push(pm::open(n, p).ok_or_else(|| {
+                    format!("`{}` needs `{p}`, which is no crate of the project", self.all[i].o.name)
+                })?),
             }
         }
         Ok((libs, procs))
@@ -556,7 +582,9 @@ pub fn run(path: &str, o: &opts::Opts, world: bool) -> i32 {
         needs: vec![],
         words: vec![],
         env: Box::leak(Box::new(Env {
-            vars: std::env::vars().filter(|x| x.0.starts_with("CARGO_") || x.0 == "OUT_DIR").collect(),
+            vars: std::env::vars()
+                .filter(|x| x.0.starts_with("CARGO_") || x.0 == "OUT_DIR")
+                .collect(),
             dir: std::env::current_dir().map_or(String::new(), |d| d.to_string_lossy().into_owned()),
         })),
     };
@@ -582,7 +610,8 @@ pub fn run(path: &str, o: &opts::Opts, world: bool) -> i32 {
             if o.time {
                 let ms = |i: usize| p.times[i].load(Relaxed) as f64 / 1e3;
                 eprintln!(
-                    "project: {n} crates, {threads} threads, {:.2} ms; began at {:.2}, front ends until {:.2}, checks until {:.2}, last crate until {:.2}",
+                    "project: {n} crates, {threads} threads, {:.2} ms; began at {:.2}, front ends until {:.2}, checks \
+                        until {:.2}, last crate until {:.2}",
                     start.elapsed().as_secs_f64() * 1e3,
                     ms(0),
                     ms(1),
@@ -678,7 +707,9 @@ impl Project {
             Stop::Failed
         };
         p.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
-        let r = util::start(&mut p).and_then(|c| c.wait_with_output()).map_err(|e| fails(e.to_string()))?;
+        let r = util::start(&mut p)
+            .and_then(|c| c.wait_with_output())
+            .map_err(|e| fails(e.to_string()))?;
         if !r.status.success() {
             return Err(fails(format!("{}\n{}", r.status, String::from_utf8_lossy(&r.stderr))));
         }
@@ -725,7 +756,9 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
     // What parts of the library anybody names is below all crates.
     let mut more: Vec<(String, String)> = vec![];
     let mut base = o.base.clone();
-    let home = base.as_ref().and_then(|b| std::path::Path::new(b).parent().map(|p| p.to_path_buf()));
+    let home = base
+        .as_ref()
+        .and_then(|b| std::path::Path::new(b).parent().map(|p| p.to_path_buf()));
     if all.iter().any(|c| c.o.procmac || c.o.name == "proc_macro2") {
         if let (Ok(p), Some(Ok(b))) = (crate::realstd::more("proc_macro"), crate::realstd::base_with("proc_macro")) {
             more.push(("proc_macro".into(), p));
@@ -838,10 +871,11 @@ fn memory(g: &G) {
     };
     let all: usize = l.iter().map(|x| x.2).sum();
     let mut out: Vec<(usize, String)> = vec![];
-    macro_rules! tables { ($($f:ident)*) => { $(out.push((page(g.$f.raw() as usize, g.$f.cap() * std::mem::size_of_val(unsafe { &*g.$f.raw() })),
+    macro_rules! tables { ($($f:ident)*) => { $(out.push((page(g.$f.raw() as usize,
+        g.$f.cap() * std::mem::size_of_val(unsafe { &*g.$f.raw() })),
         stringify!($f).into()));)* } }
     tables! { modules globs adts variants fields fns consts aliases traits atys titems timpls iitems bounds cands lib_impls tys
-        tylist gp lay appoff offs lxi lxs clos tsym patsym insts pbatch kinsts objs gbodies kbodies type_at made calls objcode }
+    tylist gp lay appoff offs lxi lxs clos tsym patsym insts pbatch kinsts objs gbodies kbodies type_at made calls objcode }
     out.push((page(g.arena.raw() as usize, g.arena.len() * 8), "arena (bodies)".into()));
     let toks = g.toks as usize;
     let end = g.mac.xnext.0.load(Relaxed);

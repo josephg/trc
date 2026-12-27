@@ -158,12 +158,14 @@ impl Fx<'_> {
         }
         let name = g.tok_text(g.tok(q));
         let inside = |from: u32, n: u32| (from..from + n.max(1)).contains(&fields);
-        let owner = g.all(&g.variants)
+        let owner = g
+            .all(&g.variants)
             .map(|i| &g.variants[i])
             .find(|v| inside(v.fields, v.nfields) && v.nfields != 0)
             .map(|v| format!("variant `{}::{}`", g.name(g.adts[v.adt as usize].name), g.name(v.name)))
             .or_else(|| {
-                let adt = g.all(&g.adts)
+                let adt = g
+                    .all(&g.adts)
                     .map(|i| &g.adts[i])
                     .find(|a| inside(a.fields, a.nfields) && a.nfields != 0 && !a.is_enum())?;
                 Some(format!("{} `{}`", crate::wording::adt_kind(adt), g.name(adt.name)))
