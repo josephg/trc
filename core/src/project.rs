@@ -470,11 +470,11 @@ pub fn finish(g: &'static G, id: u64) {
         declared: g.own_declared(),
         aliases: g.own_traits().filter(|t| g.traits[*t].is_alias()).collect(),
         long: crate::life::long_names(g, true),
-        foreign: g.names.new_ones().filter_map(|e| crate::order::foreign(g, e)).collect(),
+        foreign: g.names.new_ones().filter_map(|e| crate::order::foreign(g, &e)).collect(),
         by_trait: shared::by_trait(g, g.base.timpls.row(), g.timpls.len()),
         flags: flags(g),
     };
-    shared::publish_names(no, g.names.memory());
+    shared::publish_names(no, g.names.own());
     begun(g);
     let _ = LEFT[no as usize].set(l);
 }

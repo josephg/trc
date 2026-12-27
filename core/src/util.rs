@@ -292,6 +292,13 @@ pub fn hand_back(p: *mut u8, bytes: usize) {
         LENT.lock().unwrap().entry(n).or_default().push(p as usize);
     }
 }
+/// So many rows, all 0 at first, for as long as the process runs. What has never been touched takes no memory.
+pub fn rows<T: Zeroed>(n: usize) -> &'static [T] {
+    const { assert!(!std::mem::needs_drop::<T>() && std::mem::align_of::<T>() <= PAGE) };
+    let p = reserve(n * std::mem::size_of::<T>()) as *const T;
+    // SAFETY: new memory of the system is all 0, a value of `T`, begins at a page, and nobody else has it.
+    unsafe { std::slice::from_raw_parts(p, n) }
+}
 /// Rows, all 0 at first, whose memory is lent and goes back when this is dropped.
 pub struct Lent<T: Zeroed> {
     rows: *mut T,

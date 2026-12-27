@@ -12,7 +12,7 @@
 //! A compilation alone is number 0, which owns all, and pays a comparison here and there.
 use crate::{glob::*, util::*};
 use std::ops::Deref;
-use std::sync::atomic::{AtomicPtr, AtomicU16, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::Mutex;
 
 /// One value for all crates of a process that need it.
@@ -65,9 +65,8 @@ fn ends() -> &'static [AtomicUsize] {
         std::slice::from_raw_parts(reserve_kept(CRATES * TABLES * 8) as *const AtomicUsize, CRATES * TABLES)
     })
 }
-/// The table of names of a crate that is done: slots and mask.
-static NAMES: [(AtomicPtr<NameSlot>, AtomicUsize); CRATES] =
-    [const { (AtomicPtr::new(std::ptr::null_mut()), AtomicUsize::new(0)) }; CRATES];
+/// The table of names of a crate that is done.
+static NAMES: [ToldRef<Table>; CRATES] = [const { ToldRef::NOTHING }; CRATES];
 
 /// The part of the tables that a crate may fill. `no`: its number, 0 for a compilation alone.
 #[derive(Clone, Copy, Default, Debug)]
@@ -120,12 +119,11 @@ pub fn note_pieces(no: u16, at: usize, size: usize) {
     }
 }
 /// The names of crate `no` are there: from now on others may ask for them.
-pub fn publish_names(no: u16, (p, slots): (*const NameSlot, usize)) {
-    NAMES[no as usize].1.store(slots - 1, Relaxed);
-    NAMES[no as usize].0.store(p as *mut NameSlot, Release);
+pub fn publish_names(no: u16, names: Table) {
+    NAMES[no as usize].set(Box::leak(Box::new(names)));
 }
-pub fn names_of(no: u16) -> (*const NameSlot, usize) {
-    (NAMES[no as usize].0.load(Acquire), NAMES[no as usize].1.load(Relaxed))
+pub fn names_of(no: u16) -> Option<Table> {
+    NAMES[no as usize].get().copied()
 }
 
 /// Which crates one can see, itself among them.

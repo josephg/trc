@@ -1478,18 +1478,21 @@ pub fn symbol((n0, keys, tab): &OldSyms, key: u64) -> Option<u32> {
 fn names(n: &Names, over: &[&Image]) -> Vec<NameSlot> {
     let all = || {
         n.new_ones()
-            .chain(over.iter().flat_map(|m| list::<NameSlot>(cut(m.map, m.head.names))))
+            .chain(
+                over.iter()
+                    .flat_map(|m| list::<NameSlot>(cut(m.map, m.head.names)).iter().copied()),
+            )
             .filter(|e| e.ty.is_some() || e.val.is_some())
     };
     let c = (all().count() * 2 + 2).next_power_of_two();
-    let mut v = vec![NameSlot { key: 0, ty: Def::NONE, tvis: 0, val: Def::NONE, vvis: 0 }; c];
+    let mut v = vec![NameSlot::NONE; c];
     for e in all() {
         let mut i = Names::home(e.key, e.sym()) & (c - 1);
         while v[i].key != 0 && v[i].key != e.key {
             i = (i + 1) & (c - 1);
         }
         if v[i].key == 0 {
-            v[i] = *e;
+            v[i] = e;
         }
     }
     v
@@ -1999,8 +2002,8 @@ impl Image {
             tables
                 .iter()
                 .map(|m| {
-                    let t: &[NameSlot] = list(cut(m.map, m.head.names));
-                    (t.as_ptr(), t.len() - 1, m.head.bound.map(|b| b as u32))
+                    let table = Table::over(list(cut(m.map, m.head.names)));
+                    (table, m.head.bound.map(|b| b as u32))
                 })
                 .collect(),
         );

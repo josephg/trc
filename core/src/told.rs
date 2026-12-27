@@ -132,6 +132,7 @@ pub struct ToldRef<T: 'static>(AtomicPtr<T>, PhantomData<&'static T>);
 // SAFETY: null, which `get` says is nothing.
 unsafe impl<T> Zeroed for ToldRef<T> {}
 impl<T> ToldRef<T> {
+    pub const NOTHING: Self = ToldRef(AtomicPtr::new(std::ptr::null_mut()), PhantomData);
     pub fn new(x: Option<&'static T>) -> Self {
         ToldRef(AtomicPtr::new(x.map_or(std::ptr::null_mut(), |x| std::ptr::from_ref(x).cast_mut())), PhantomData)
     }
