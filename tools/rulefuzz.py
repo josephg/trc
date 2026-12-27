@@ -171,6 +171,7 @@ def main():
                     told.add((kind, text))
                     print(f"{kind} {name} {theirs}{' / ' if theirs and ours else ''}{ours}: {'' if kind == 'crash' else text}")
     print(f"{args.n} programs: {dict(counts)}")
+    sys.exit(any(counts[kind] for kind in ("ACCEPTED", "REJECTED", "crash")) or not counts)
 
 
 main()

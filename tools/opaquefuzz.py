@@ -251,7 +251,7 @@ def main():
                 if text:
                     print(kind, text, flush=True)
     print(", ".join(f"{n} {kind}" for kind, n in counts.items()))
-    sys.exit("BAD" in counts)
+    sys.exit("BAD" in counts or "same" not in counts)
 
 
 main()

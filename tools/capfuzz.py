@@ -14,6 +14,7 @@ import os
 import random
 import re
 import subprocess
+import sys
 
 import rustversion
 
@@ -381,6 +382,7 @@ def main():
                 print(f"{seed}: {result} {why}", flush=True)
     print(f"{fns} fns that rustc takes")
     print(dict(total))
+    sys.exit(any(kind not in ("ok", "rejected") for kind in total) or not total["ok"])
 
 
 if __name__ == "__main__":

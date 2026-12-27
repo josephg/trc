@@ -123,7 +123,7 @@ def main():
             if kind != 'ok' and (kind == 'FAIL' or count['bad'] <= 2):
                 print(f'{kind} {seed}: {text}', flush=True)
     print(count)
-    sys.exit(count['FAIL'] != 0)
+    sys.exit(count['FAIL'] != 0 or not count['ok'])
 
 
 main()

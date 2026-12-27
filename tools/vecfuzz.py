@@ -281,7 +281,7 @@ def main():
     parser.add_argument("--tmp")
     args = parser.parse_args()
     if not IS_ARM and (sys.platform != "linux" or "avx2" not in open("/proc/cpuinfo").read()):
-        return print("vecfuzz.py: only on arm64, or x86-64 Linux with AVX2")
+        return print("NOT RUN: vecfuzz: only on arm64, or x86-64 Linux with AVX2")
     compiler = os.path.abspath(args.cc)
     if args.tmp:
         tempfile.tempdir = os.path.abspath(args.tmp)
@@ -297,7 +297,7 @@ def main():
     wrong = [w for l in found for w in l]
     print("\n".join(wrong[:20]))
     print(f"{found.count([])} programs ok, {args.n - found.count([])} bad")
-    sys.exit(bool(wrong))
+    sys.exit(bool(wrong) or not found)
 
 
 if __name__ == "__main__":

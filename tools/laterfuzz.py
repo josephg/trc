@@ -125,7 +125,7 @@ def main():
             if message:
                 print(message, flush=True)
     print(dict(counts))
-    return 1 if counts["DIFF"] or counts["COMPILE"] else 0
+    return 1 if counts["DIFF"] or counts["COMPILE"] or not counts["ok"] else 0
 
 
 if __name__ == "__main__":

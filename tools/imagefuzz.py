@@ -50,7 +50,7 @@ def main():
     first = round_of(compiler, folder, 0)
     expected = {case: digest for case, digest, *_ in first[3]}
     print("first", first[3], flush=True)
-    ends, rounds, seed = time.time() + minutes * 60, 0, 1
+    ends, rounds, found, seed = time.time() + minutes * 60, 0, 0, 1
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
         waiting = set()
         while time.time() < ends or waiting:
@@ -63,13 +63,15 @@ def main():
                 rounds += 1
                 bad = [r for r in results if expected[r[0]] != r[1]]
                 if bad:
+                    found += 1
                     print(f"DIFFERENT seed {number}, image by {threads} threads: {bad}", flush=True)
                 kept = len(glob.glob(os.path.join(folder, "found", "*")))
                 if bad and kept < 6:
                     shutil.move(cache, os.path.join(folder, "found", f"s{number}"))
                 else:
                     shutil.rmtree(cache)
-    print(f"{rounds} images, {rounds * len(expected)} programs")
+    print(f"{rounds} images, {rounds * len(expected)} programs, {found} images that give others")
+    sys.exit(found != 0 or not rounds)
 
 
 main()

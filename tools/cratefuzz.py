@@ -552,6 +552,9 @@ def report(results, verbose):
     accepted = counts["ok"] + counts["ok changed"] + counts["FAIL"] + counts["rustc differs too"]
     print(f"splits accepted by rustc: {accepted} of {accepted + counts['invalid']}")
     print(dict(counts))
+    if not counts["ok"] + counts["ok changed"]:
+        print("nothing was compared")
+        return 1
     return counts["FAIL"]
 
 

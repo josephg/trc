@@ -730,4 +730,4 @@ if __name__ == '__main__':
         for seed, (k, msg) in ex.map(lambda s: one(a, s), range(a.s, a.s + a.n)):
             count[k] = count.get(k, 0) + 1
             if k not in ('ok', 'rejected', 'endless') or k == 'rejected' and a.v: print(seed, k, '\n'.join(msg.split('\n')[:3]), flush=True)
-    print(count); sys.exit(any(k in count for k in ('DIFF', 'COMPILE', 'HANG')))
+    print(count); sys.exit(any(k in count for k in ('DIFF', 'COMPILE', 'HANG')) or not count.get('ok'))
