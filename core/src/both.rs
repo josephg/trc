@@ -2,7 +2,7 @@
 //! (lay.rs). Only for tests, as long as there are two ways.
 use super::{
     lay::{is_bound, regions_in},
-    lifetimes::{self, slot, Ask, Head, Hides, Needs, Pat, Sig, Slot, BOUND, PERHAPS, STATIC},
+    lifetimes::{self, slot, Ask, Fields, Head, Hides, Needs, Pat, Sig, Slot, BOUND, PERHAPS, STATIC},
     slots::Input,
     *,
 };
@@ -12,6 +12,38 @@ impl Fx<'_> {
         let g = self.g;
         let types: Vec<String> = a.types.iter().chain(&a.sugar).map(|t| self.tn(*t)).collect();
         format!("{}: {}<{}>", self.tn(a.who), g.name(g.traits[a.tr].name), types.join(", "))
+    }
+    #[cold]
+    pub(super) fn compare_fields(&mut self, a: AdtId, old: Option<&Fields>) {
+        let name = self.g.name(self.g.adts[a].name).to_string();
+        let new = self.by_trees(self.g.adts[a].module, |fx| fx.known_fields(a)).flatten();
+        let (Some(old), Some(new)) = (old, new.as_deref()) else {
+            if old.is_some() || new.is_some() {
+                eprintln!("BOTH fields gap {}: {name}", if new.is_none() { "new" } else { "old" });
+            }
+            return;
+        };
+        // Both number the lifetimes in the order of the list.
+        let mut same = Same::default();
+        for (i, (x, y)) in new.l.iter().zip(&old.l).enumerate() {
+            same.bound.clear();
+            if same.pat(x, y) {
+                eprintln!("BOTH fields same: {name}");
+            } else {
+                eprintln!("BOTH fields differs: {name}: {i}: old {y:?} new {x:?}");
+            }
+        }
+        let all = |x: &Fields| {
+            let mut l = (x.outlives.clone(), x.types.clone(), x.said.clone(), x.said_types.clone());
+            l.2.sort();
+            l.2.dedup();
+            l.3.sort();
+            l.3.dedup();
+            l
+        };
+        if new.n != old.n || new.at != old.at || new.l.len() != old.l.len() || all(new) != all(old) {
+            eprintln!("BOTH fields follow differs: {name}: old {:?} new {:?}", all(old), all(new));
+        }
     }
     #[cold]
     pub(super) fn compare_head(&mut self, im: TImplId, i: usize, old: &Head) {

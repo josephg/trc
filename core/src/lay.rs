@@ -3,8 +3,8 @@
 //! again.
 use super::{
     lifetimes::{
-        alone, impl_end, own_lifes, own_list, say_of, slot, Ask, Head, Hides, Needs, Pat, Sig, Slot, BOUND, PROJ,
-        STATIC, UNKNOWN,
+        alone, impl_end, own_lifes, own_list, say_of, slot, Ask, Fields, Head, Hides, Needs, Pat, Sig, Slot, BOUND,
+        PARAM, PROJ, STATIC, UNKNOWN,
     },
     said::{Demand, Hidden, Is, Life, Node, Of, Tree, Whose, Writer},
     slots::Input,
@@ -105,7 +105,11 @@ struct Laying {
     result: Option<Option<u32>>,
     /// The header of the impl around it, and what its lifetimes are.
     this: Option<(Rc<HeaderTrees>, Vec<Region>)>,
+    /// Of a struct or enum: itself, with its own parameters.
+    adt: Option<Pat>,
     im: Option<usize>,
+    /// How many items that the impl gives are around what is laid out.
+    deep: u32,
     /// The names of the fn that each use may take as it likes.
     late: Vec<u32>,
     /// What the header says: `Self: Tr<'a, X>`; of a fn of a trait that trait.
@@ -131,7 +135,9 @@ impl Laying {
             inputs: vec![],
             result: None,
             this: None,
+            adt: None,
             im,
+            deep: 0,
             late: vec![],
             of: None,
             me,
@@ -636,6 +642,10 @@ impl Fx<'_> {
                 return if let Binds::Around(x) = scope.binds { x } else { BOUND };
             }
             Life::Header(_) if scope.binds.by_type() => return BOUND,
+            Life::OfObject => {
+                w.takes.push(None);
+                return BOUND;
+            }
             Life::LeftOut if scope.binds == Binds::Demand => {
                 if let Some(only) = w.bound_out {
                     return only.unwrap_or(UNKNOWN);
@@ -774,6 +784,10 @@ impl Fx<'_> {
                 };
                 let of = Scope { lifes, given: Some(given), around: None, binds: Binds::No, here: false };
                 self.lay(t, &alias.tree, &of, STATIC, w, out)
+            }
+            Of::This if w.adt.is_some() => {
+                w.adt.iter().for_each(|p| out.add(p));
+                Ok(())
             }
             Of::This => match w.this.clone() {
                 Some((header, lifes)) => self.lay(t, &header.this, &Scope::of(lifes), STATIC, w, out),
@@ -1012,7 +1026,10 @@ impl Fx<'_> {
         let g = self.g;
         let written = t;
         // The impl around it may say itself what it is.
-        let t = match self.item_of_impl(it, args) {
+        let by_impl = self.item_of_impl(it, args);
+        // That may be the same item of another type: `type T = <&'a A as Tr>::T` in an impl for `&'a W<A>`.
+        let of_other = by_impl.is_some_and(|is| is != written);
+        let t = match by_impl {
             // One with lifetimes of its own stays what it is in the type, too.
             Some(is) if g.own_life_count(it) == 0 => is,
             _ if !t.is_local() && g.hasj(t) => self.nz(t),
@@ -1074,7 +1091,14 @@ impl Fx<'_> {
                 let item = &header.items[item];
                 let t = self.nz_or(item.ty);
                 self.is_item(written, t);
-                return self.lay(t, &item.tree, &Scope::of(lifes), STATIC, w, out);
+                // `type Next = <Self as Next>::Next` says nothing.
+                if w.deep > lifetimes::ITEMS_DEEP {
+                    return Err("an item that is itself");
+                }
+                w.deep += 1;
+                let r = self.lay(t, &item.tree, &Scope::of(lifes), STATIC, w, out);
+                w.deep -= 1;
+                return r;
             }
         }
         let mut lists = vec![];
@@ -1084,7 +1108,8 @@ impl Fx<'_> {
             lists.push((*t, out.l.split_off(from)));
         }
         let o = self.opened(t);
-        if o.open && matches!(g.tys[t.base()], Tk::Proj(x, _) if x == it && mods(t) == 0) {
+        let stays = matches!(g.tys[t.base()],Tk::Proj(x,a)if x  ==  it  &&  mods(t) ==  0  && !(of_other  &&  self.is_of_other(it,a,&of)));
+        if o.open && stays {
             // It stays what it is: first its own lifetimes, then those of the trait, then those in the types.
             out.l.push(PROJ | out.tys.len() as u32);
             out.tys.push(t);
@@ -1118,6 +1143,11 @@ impl Fx<'_> {
         };
         out.l.extend(l);
         Ok(())
+    }
+    /// Is the item `it` with the arguments `a` that of other types than `of`?
+    fn is_of_other(&mut self, it: ATyId, a: Ty, of: &[Ty]) -> bool {
+        let (of_trait, _) = self.item_args(it, a);
+        *self.g.trargs(self.g.trait_of(it), &of_trait) != *of
     }
     /// The type `t` of the signature is `is` here, though it is still written as a projection.
     fn is_item(&mut self, t: Ty, is: Ty) {
@@ -1334,6 +1364,60 @@ impl Fx<'_> {
         let wh = g.find_where(fun.sig + g.tok(fun.sig).payload() + 1);
         Ok(self.finish_sig(fun, r, mine & !GC, wh))
     }
+    /// `known_fields` from trees.
+    pub(super) fn fields_by_trees(&mut self, id: AdtId) -> Option<Fields> {
+        let laid = self.read_in(self.g.adts[id].module, |fx| fx.laid_fields(id));
+        match laid.unwrap_or(Err("an error in it")) {
+            Ok(r) => r,
+            Err(gap) => {
+                self.not_laid(format!("the fields of `{}`: {gap}", self.g.name(self.g.adts[id].name)));
+                None
+            }
+        }
+    }
+    fn laid_fields(&mut self, id: AdtId) -> Result<Option<Fields>, Gap> {
+        let g = self.g;
+        let a = g.adts[id];
+        self.enter_adt(&a);
+        let (mut at, mut demands, mut whole) = (vec![], vec![], false);
+        let trees = self.trees_of(false, |fx| {
+            whole = fx
+                .each_field(id, &mut |fx| {
+                    at.push(fx.p);
+                    fx.ty_unsized();
+                })
+                .is_some();
+            let nodes = fx.trees.nodes.len();
+            fx.trees.demands = Some(vec![]);
+            fx.read_demands(&[a.lt.max(a.gt & !GC), a.wh]);
+            fx.trees.nodes.truncate(nodes);
+            demands = fx.trees.demands.take()?;
+            Some(())
+        });
+        let trees = trees.filter(|l| whole && l.len() == a.nf as usize).ok_or("not read")?;
+        self.start_record(&[], None);
+        let mut w = Laying::new(None, a.ty);
+        let mut lifes = vec![];
+        if a.lt != 0 {
+            w.number(own_lifes(g, a.lt).into_iter().map(Life::Named), &mut lifes);
+        }
+        let own = (1..=w.n).chain((0..a.np).map(|i| PARAM | i)).collect();
+        w.adt = Some(Pat { l: own, ..Default::default() });
+        let scope = Scope::of(lifes);
+        let mut said = self.lay_demands(&demands, &scope, &mut w)?;
+        let known = self.fill_said(&mut said, &[]);
+        let mut r = Fields { at, n: w.n + 1, ..Default::default() };
+        for (f, tree) in g.fields.slice(a.f0 as usize, a.nf as usize).iter().zip(&trees) {
+            let mut p = Pat::default();
+            self.lay(f.ty, tree, &scope, STATIC, &mut w, &mut p)?;
+            let mut p = self.said_by_bounds(p, &known);
+            self.fill_by_bounds(&mut p, &known);
+            r.l.push(p);
+        }
+        (r.outlives, r.types) = (said.outlives, said.types);
+        r.outlives.append(&mut w.among);
+        Ok(self.finish_fields(id, r))
+    }
     /// What the bounds of each `impl Trait` in the result say of lifetimes.
     fn lay_hides(&mut self, l: &[Hidden], scope: &Scope, w: &mut Laying) -> Result<Option<Hides>, Gap> {
         let g = self.g;
@@ -1448,11 +1532,20 @@ impl Fx<'_> {
                 let object = self.object_of_part(mkdef(d::TRAIT, ti.tr.bits()), i as u32, &a.lifes);
                 self.lay(*t, tree, &scope, object, w, &mut p)?;
             } else {
-                let lists: Vec<Vec<u32>> = [&me].into_iter().chain(&a.args).map(|p| p.l.clone()).collect();
-                let given = (&types[..=i], &a.lifes[..], &lists[..]);
-                if !self.lay_default(ti.tr, i, given, &mut p) {
-                    self.unknown(*t, &mut p.l, &mut p.tys);
+                // The default may repeat what is in them, so their open types have numbers in one list.
+                let mut before = Pat::default();
+                let mut lists = vec![];
+                for q in [&me].into_iter().chain(&a.args) {
+                    before.add(q);
+                    lists.push(std::mem::take(&mut before.l));
                 }
+                let given = (&types[..=i], &a.lifes[..], &lists[..]);
+                p = if self.lay_default(ti.tr, i, given, &mut before) {
+                    alone(before.l, &before.tys, &before.of)
+                } else {
+                    self.unknown(*t, &mut p.l, &mut p.tys);
+                    p
+                };
             }
             a.args.push(p);
         }

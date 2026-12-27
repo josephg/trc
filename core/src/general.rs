@@ -165,7 +165,11 @@ impl Maker<'_, '_> {
         };
         // `where &'a T: Tr` goes before an impl, also for lifetimes that this does not fit.
         let told = |x: &Ask| {
-            x.who == types[0] && x.tr == tr && x.own.len() == a.of[0].l.len() && given_these(g, x, &types[1..])
+            !x.names_nothing(g)
+                && x.who == types[0]
+                && x.tr == tr
+                && x.own.len() == a.of[0].l.len()
+                && given_these(g, x, &types[1..])
         };
         if here.whole.iter().any(told) {
             self.by_ask(s, here, tr, &a.lifes, &a.of, tk);
