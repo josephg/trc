@@ -444,7 +444,7 @@ impl Fx<'_> {
         let first = if q >= crate::X0 {
             q - (q - crate::X0).min(4096)
         } else {
-            self.g.fns[self.cur.unwrap()].body
+            self.g.fns[self.cur.unwrap()].body()
         };
         let binds = |p: &u32| {
             self.g.tok(*p) == name

@@ -549,7 +549,7 @@ pub fn no_main(g: &G) -> &'static str {
 pub fn foreign_main(g: &G) {
     for f in g.own_fns() {
         let f = &g.fns[f];
-        if f.name == lex::s::MAIN && f.body == 0 && f.home.is_own() && f.self_ty == NONE && g.own(f.sig) {
+        if f.name == lex::s::MAIN && !f.has_body() && f.home.is_own() && f.self_ty == NONE && g.own(f.sig) {
             fail(attr::head_of(g, f.sig - 1), "the `main` function cannot be declared in an `extern` block");
         }
     }

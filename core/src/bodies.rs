@@ -213,7 +213,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         while let Some(b) = self.batches.get(self.next_short.fetch_add(1, Relaxed)) {
             for f in b.fns() {
                 let x = &g.fns[f];
-                if x.body == 0 || x.np == 0 && !g.is_short(f) || x.opaques.is_some() {
+                if !x.has_body() || x.np == 0 && !g.is_short(f) || x.opaques.is_some() {
                     continue;
                 }
                 self.keep(w, f, |_| ());
@@ -251,7 +251,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         b.worker = (number + self.g.old.parts.len()) as u32;
         b.begin(&w.code);
         for f in b.fns() {
-            if self.g.fns[f].body != 0 && !self.definers.contains(&f) {
+            if self.g.fns[f].has_body() && !self.definers.contains(&f) {
                 if alone {
                     w.fx.anew();
                 }
@@ -495,7 +495,7 @@ fn cut(g: &G, nf: usize) -> Vec<Batch> {
     let f = g.base.fns.row();
     let (mut f0, mut cost) = (f, 0);
     for f in f..nf {
-        let b = g.fns[FnId::new(f)].body;
+        let b = g.fns[FnId::new(f)].body();
         if b != 0 {
             cost += 40 + g.tok(b).payload();
         }

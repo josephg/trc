@@ -784,7 +784,7 @@ impl Fx<'_> {
         g.bck != 0
             && f >= g.base.fns
             && !fun.derived()
-            && fun.body != 0
+            && fun.has_body()
             && !self.thunk
             && !self.wide
             && !self.cread

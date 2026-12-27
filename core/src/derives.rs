@@ -74,7 +74,7 @@ pub fn derives(g: &'static G) {
             let id = TImplId::new(g.timpls.len());
             let mut items = vec![ImplItem::NONE; (x.nf + x.nc + x.nt) as usize];
             // Those of the real `Eq` have bodies.
-            if x.nf != 0 && g.fns[x.f0].body == 0 {
+            if x.nf != 0 && !g.fns[x.f0].has_body() {
                 let r = ty | REF << 24;
                 let lt = |l: La| g.adts[g.lang_adt(l)].ty;
                 let (ps, ret) = match lang {
@@ -103,11 +103,10 @@ pub fn derives(g: &'static G) {
                     module: a.module,
                     self_ty: ty,
                     sig: a.tok,
-                    body: a.tok,
+                    code: FnCode::Derived.into(),
                     params: g.tylist.extend(&ps),
                     nparams: ps.len() as u32,
                     ret,
-                    import: 1,
                     igt: a.gt,
                     gt: 0,
                     home: Home::Impl(id).into(),

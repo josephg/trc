@@ -72,7 +72,7 @@ enum Around<'g> {
 impl Around<'_> {
     fn of(g: &G, tok: u32) -> Around<'_> {
         let around = fn_around(g, tok);
-        let from = around.map_or(0, |f| f.body);
+        let from = around.map_or(0, |f| f.body());
         let is_closure = |start: &u32| {
             matches!(g.tok(*start), k::OR | k::OROR)
                 && !crate::spans::ends_operand(g.tok(start - 1))
@@ -98,7 +98,7 @@ impl Around<'_> {
     /// All that is before its body.
     fn head(&self, g: &G, label: &str) -> Option<Labelled> {
         let (tok, extent) = match *self {
-            Around::Fn(f) if f.asyn => (f.body, Extent::Group),
+            Around::Fn(f) if f.asyn => (f.body(), Extent::Group),
             Around::Fn(f) => (crate::attr::head_of(g, f.sig - 1), Extent::Head),
             Around::Closure(start) => (start, Extent::Closure),
             Around::Nothing => return None,
@@ -111,8 +111,8 @@ impl Around<'_> {
 fn with_result(g: &G, f: &Func) -> Remark {
     let behind = g.behind_tree(f.sig);
     let mut way = vec![Edit::behind(behind - 1, " -> Result<(), Box<dyn std::error::Error>>")];
-    let end = f.body + g.tok(f.body).payload();
-    let has_value = end != f.body + 1 && g.tok(end - 1) != k::SEMI;
+    let end = f.body() + g.tok(f.body()).payload();
+    let has_value = end != f.body() + 1 && g.tok(end - 1) != k::SEMI;
     if !has_value {
         way.push(Edit::before(end, format!("    Ok(())\n{}", super::exh::uncovered::indentation(g, end))));
     }

@@ -1885,7 +1885,7 @@ impl Fx<'_> {
             }
             let e = if self.incl { self.leaf(e) } else { e };
             if let Some(of) = obj(r.1).own {
-                if g.consts[of].import != 0 {
+                if g.consts[of].import.is_some() {
                     fail(tk, "constant cannot be used as pattern: it refers to memory of another library");
                 }
                 if g.consts[of].kind == ConstKind::StaticMut {

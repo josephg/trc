@@ -1207,7 +1207,7 @@ impl G {
         }
         if t.auto && self.fn_ptr_trait(tr) && self.holds(tr.into(), ta, 0) {
             let f0 = &self.fns[f];
-            return if f0.body != 0 {
+            return if f0.has_body() {
                 (f.into(), args)
             } else {
                 (FADDR.into(), f0.ret)

@@ -71,19 +71,19 @@ fn intrinsics(g: &G) {
     // The fn with a body that has this name in module `m`.
     let with_body = |m: u32, name: u32| {
         let t = g.names.get(m, name).val;
-        (dk(t) == d::FN && g.fns[FnId::of(t)].body != 0).then_some(t)
+        (dk(t) == d::FN && g.fns[FnId::of(t)].has_body()).then_some(t)
     };
     for f in l {
         let x = g.fns.at(f);
         let core = g.in_core(x.module);
         // A program may give a body, for a compiler that does not know the intrinsic. Ours does.
-        if x.body != 0 && !core && !crate::inside() && *g.intrm != NONE {
+        if x.has_body() && !core && !crate::inside() && *g.intrm != NONE {
             if let Some(t) = with_body(*g.intrm, x.name).filter(|_| is_known(g, x)) {
                 g.names.at(x.module, x.name).mean(1, t);
             }
             continue;
         }
-        if x.body != 0 {
+        if x.has_body() {
             if core && g.name(x.name) == "const_eval_select" {
                 x.intr = intr::CHOOSE;
             }
@@ -99,7 +99,7 @@ fn intrinsics(g: &G) {
             declared(g, x);
         }
         // Nothing for the linker.
-        (x.import, x.cabi) = (attr::OWN, false);
+        (x.code, x.cabi) = (FnCode::Intrinsic.into(), false);
         if x.intr == 0 {
             x.intr = match g.name(x.name) {
                 "in_const" => intr::CONSTS,
@@ -124,7 +124,7 @@ fn intrinsics(g: &G) {
         if !core && crate::inside() {
             // Its types say more here: see `intr::TWIN`.
             x.konst |= g.fns[FnId::of(t)].konst;
-            (x.intr, x.import) = (intr::TWIN, attr::OWN | di(t) as u32);
+            (x.intr, x.code) = (intr::TWIN, FnCode::Same(FnId::of(t)).into());
         } else {
             g.names.at(x.module, x.name).mean(1, t);
         }
@@ -426,7 +426,12 @@ impl Placed<'_> {
                     module: self.module(x.module),
                     self_ty,
                     sig: x.sig,
-                    body: x.body,
+                    code: if x.body != 0 {
+                        FnCode::Text(x.body)
+                    } else {
+                        FnCode::None
+                    }
+                    .into(),
                     params: 0,
                     nparams: 0,
                     ret: 0,
@@ -454,7 +459,6 @@ impl Placed<'_> {
                     } else {
                         0
                     },
-                    import: 0,
                     igt,
                     gt: x.gt,
                     home,
@@ -507,7 +511,11 @@ impl Placed<'_> {
                     module: self.module(x.module),
                     self_ty,
                     tok: x.tok,
-                    import: if x.kind & 4 != 0 { attr::EXT } else { 0 },
+                    import: if x.kind & 4 != 0 {
+                        External::Declared.into()
+                    } else {
+                        ExternalBits::NONE
+                    },
                     ty: NONE,
                     state: ValueIs::Unknown,
                     kind: match x.kind & 3 {

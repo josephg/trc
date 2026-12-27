@@ -189,7 +189,7 @@ impl G {
     /// The parameter of `f` that is `#[rustc_splat]`, or `NONE`.
     #[cold]
     pub fn splat(&self, f: &crate::glob::Func, check: bool) -> u32 {
-        if f.sig == 0 || f.derived() || f.import == 3 {
+        if f.sig == 0 || f.derived() || matches!(f.code.get(), FnCode::Start(_) | FnCode::Lost) {
             return NONE;
         }
         let (mut p, end, mut i, mut r) = (f.sig + 1, f.sig + self.tok(f.sig).payload(), 0, NONE);

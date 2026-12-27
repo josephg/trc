@@ -1301,7 +1301,7 @@ fn print_places(g: &G, batches: &[link::Batch], places: &VArr<FnPlace, FnId>) {
     let mut at = 0x1_0000_0400u64;
     for b in batches {
         for f in b.fns() {
-            if g.fns[f].body == 0 {
+            if !g.fns[f].has_body() {
                 continue;
             }
             if let Some((_, place)) = places[f].batch() {
@@ -1433,7 +1433,7 @@ fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> Result<(), Stop
 fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VArr<FnPlace, FnId>) {
     let l: Vec<FnId> = g
         .own_fns()
-        .filter(|f| g.fns[*f].body != 0 && g.name(g.fns[*f].name).starts_with("rt_"))
+        .filter(|f| g.fns[*f].has_body() && g.name(g.fns[*f].name).starts_with("rt_"))
         .collect();
     println!("{} {}", g.target.arch as u32, l.len());
     for &f in &l {
@@ -1442,7 +1442,7 @@ fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VAr
         let c = &cgs[b.worker as usize];
         let e = b
             .fns()
-            .filter(|x| g.fns[*x].body != 0)
+            .filter(|x| g.fns[*x].has_body())
             .filter_map(|x| fnpos[x].batch())
             .map(|x| x.1)
             .filter(|x| *x > s)
@@ -1597,11 +1597,10 @@ fn builtin(g: &G) {
             module: 0,
             self_ty: t::PARAM0,
             sig: 0,
-            body: 0,
+            code: FnCodeBits::NONE,
             params: g.tylist.push(t::PARAM0 | REF << 24),
             nparams: 1,
             ret: t::PARAM0,
-            import: 0,
             igt: 0,
             gt: 0,
             home: Home::Trait(CLONE).into(),

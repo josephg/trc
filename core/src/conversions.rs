@@ -252,8 +252,8 @@ impl Unlike<'_> {
             return None;
         };
         let around = around::own_fns(g)
-            .filter(|f| f.body != 0 && (f.body..f.body + g.tok(f.body).payload()).contains(&self.from))
-            .max_by_key(|f| f.body)?;
+            .filter(|f| f.has_body() && (f.body()..f.body() + g.tok(f.body()).payload()).contains(&self.from))
+            .max_by_key(|f| f.body())?;
         let arrow = around.sig + g.tok(around.sig).payload() + 1;
         let given = g.tok(arrow + 1);
         let given = if g.tok(arrow) == k::ARROW && given & 63 == k::IDENT {

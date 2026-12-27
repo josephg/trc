@@ -269,8 +269,8 @@ impl G {
         let bodies: std::collections::HashMap<u32, FnId> = self
             .all(&self.fns)
             .map(|i| (&self.fns[i], i))
-            .filter(|(f, _)| f.body != 0 && !f.derived() && self.real(f.module) == r)
-            .map(|(f, i)| (f.body, i))
+            .filter(|(f, _)| f.has_body() && !f.derived() && self.real(f.module) == r)
+            .map(|(f, i)| (f.body(), i))
             .collect();
         let (mut l, mut seen): (Vec<Option<FnId>>, Vec<u32>) = (vec![], vec![]);
         for p in at {

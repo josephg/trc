@@ -873,7 +873,7 @@ fn is_untyped(g: &G, start: u32) -> bool {
     let is_statement = || {
         let open = start - 1;
         let mut own = g.own_fns().map(|i| &g.fns[i]);
-        let gives_nothing = own.any(|f| f.body == open && g.tok(f.sig + g.tok(f.sig).payload() + 1) != k::ARROW);
+        let gives_nothing = own.any(|f| f.body() == open && g.tok(f.sig + g.tok(f.sig).payload() + 1) != k::ARROW);
         gives_nothing || unless_wrong(|| g.skip_expr(start)).is_some_and(|end| g.tok(end) == k::SEMI)
     };
     match words.first() {

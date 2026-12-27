@@ -749,7 +749,7 @@ impl Inl {
             let x = &g.fns[f];
             // With a global allocator these have another body, also in the code of the image, which knows nothing of
             // it.
-            if matches!(x.import, 5..=9) {
+            if x.code.is_of_alloc() {
                 return None;
             }
             // These look at who calls them, or are something else than what is written there.
@@ -758,16 +758,16 @@ impl Inl {
             }
             // `cold_path` is never inlined, too, but has nothing in it.
             if f < NBF
-                || x.body == 0
+                || !x.has_body()
                 || x.cabi
                 || x.vari
                 || x.opaques.is_some() && !self.known(of)
-                || x.inl & NEVER != 0 && g.tok(x.body) >> 6 > 1
+                || x.inl & NEVER != 0 && g.tok(x.body()) >> 6 > 1
                 || self.volatile.contains(&x.name)
             {
                 return None;
             }
-            if !x.derived() && g.tok(x.body) >> 6 > 8 * self.limit(of).max(HINTED) as u32 {
+            if !x.derived() && g.tok(x.body()) >> 6 > 8 * self.limit(of).max(HINTED) as u32 {
                 return None;
             }
             if let Some(k) = g.body(f.into()).filter(|_| !crate::instances::is_of_allocator(g, f)) {

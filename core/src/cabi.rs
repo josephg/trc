@@ -436,7 +436,7 @@ pub fn callee(g: &G, b: &Ir, c: u32) -> CFn {
         let c = FnId::at(c);
         let (p, r) = sig_of(g, c, &[]);
         let x = &g.fns[c];
-        if x.body == 0 && (!g.in_core(x.module) || g.name(g.modules[x.module as usize].name) == "libm_") {
+        if !x.has_body() && (!g.in_core(x.module) || g.name(g.modules[x.module as usize].name) == "libm_") {
             no_soft(g, 0, &p, r);
         }
         return (p, r, NONE, x.win);
@@ -487,7 +487,7 @@ pub fn check(g: &G) {
             continue;
         }
         let l = g.tylist.slice(f.params as usize, f.nparams as usize);
-        if f.body == 0 {
+        if !f.has_body() {
             if l.iter().chain([&f.ret]).any(|t| g.vector(*t).is_some()) && !g.writes("simd_ffi") {
                 fail(f.sig, "use of a SIMD type in FFI is highly experimental and may result in invalid code");
             }
@@ -514,13 +514,13 @@ pub fn check(g: &G) {
 }
 /// Rejects an `extern "custom"` that is not `unsafe`, has parameters or a result, or a body other than a `naked_asm!`.
 fn custom(g: &G, f: &Func) {
-    if f.body != 0 && !g.nakeds.lock().unwrap().contains(&f.body) {
+    if f.has_body() && !g.nakeds.lock().unwrap().contains(&f.body()) {
         fail(f.sig, "an `extern \"custom\"` function can only be declared externally or defined via naked functions");
     }
     if !f.unsaf {
         fail(
             f.sig,
-            if f.body == 0 && f.home.is_own() {
+            if !f.has_body() && f.home.is_own() {
                 "foreign functions with the \"custom\" ABI cannot be safe"
             } else {
                 "functions with the \"custom\" ABI must be unsafe"

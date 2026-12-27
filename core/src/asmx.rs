@@ -79,7 +79,7 @@ impl Fx<'_> {
         if !naked {
             self.risky("use of inline assembly", tk);
         } else if !global
-            && (self.cur.is_none() || g.own(tk) && !g.nakeds.lock().unwrap().contains(&g.fns[self.cur.unwrap()].body))
+            && (self.cur.is_none() || g.own(tk) && !g.nakeds.lock().unwrap().contains(&g.fns[self.cur.unwrap()].body()))
         {
             fail(tk, "the `naked_asm!` macro can only be used in functions marked with `#[unsafe(naked)]`");
         }
@@ -386,7 +386,7 @@ impl Fx<'_> {
                     if let Lt::FnDef(f, _) = self.lk_any(v.ty()) {
                         // rustc writes the name into the assembly, where a linker does not find it then.
                         let x = &g.fns[f];
-                        let n = match g.meant(f).filter(|_| x.body == 0) {
+                        let n = match g.meant(f).filter(|_| !x.has_body()) {
                             Some(own) => g.export_name(own),
                             None => g.link_name(x),
                         };
@@ -788,9 +788,9 @@ impl Fx<'_> {
     /// The first of the fns that stand for the same `global_asm!` as this one.
     fn asm_first(&self) -> FnId {
         let fns = &self.g.fns;
-        let body = fns[self.cur.unwrap()].body;
+        let body = fns[self.cur.unwrap()].body();
         let cur = self.cur.unwrap();
-        FnId::at(0).run(cur.bits()).find(|f| fns[*f].body == body).unwrap_or(cur)
+        FnId::at(0).run(cur.bits()).find(|f| fns[*f].body() == body).unwrap_or(cur)
     }
     /// The body of a fn that stands for a name in the `global_asm!` at `tk`, if that is known already and another fn
     /// has its code: a jump into that. A text can have hundreds of names and megabytes.

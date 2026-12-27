@@ -1451,7 +1451,7 @@ impl Fx<'_> {
             obj: 0,
             scalar: false,
             holds: 0,
-            import: 0,
+            import: ExternalBits::NONE,
             igt: 0,
             home: HomeBits::OWN,
             np,
