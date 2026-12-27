@@ -3,6 +3,7 @@ use crate::change::{Change, Patch};
 use crate::excerpt::{self, Expansion, Mark, Part, Section};
 use crate::expansions::Made;
 use crate::fail::{Edit, InText, Labelled, Remark};
+use crate::fx::operands::Turn;
 use crate::helps::Wrong;
 use crate::lex::Token;
 use crate::marks::{self, Extent};
@@ -15,7 +16,7 @@ use std::sync::{Mutex, MutexGuard};
 pub struct Errors {
     all: Mutex<Vec<CompileError>>,
     /// The fns in whose bodies an error is, with that: there may be more, see recover.rs.
-    bodies: Mutex<Vec<(u32, CompileError)>>,
+    bodies: Mutex<Vec<(FnId, CompileError)>>,
 }
 
 impl Errors {
@@ -41,7 +42,7 @@ impl Errors {
         }
     }
     /// What `read` makes of the body of `f`, if there is no error in it.
-    pub fn in_body<'g, R>(&self, fx: &mut Fx<'g>, f: u32, read: impl FnOnce(&mut Fx<'g>) -> R) -> Option<R> {
+    pub fn in_body<'g, R>(&self, fx: &mut Fx<'g>, f: FnId, read: impl FnOnce(&mut Fx<'g>) -> R) -> Option<R> {
         match guard(|| read(fx)) {
             Ok(r) => Some(r),
             Err(mut e) => {
@@ -140,6 +141,8 @@ fn one_of_each_declaration(g: &G, errs: &mut Vec<CompileError>, kept: &[CompileE
 #[derive(Clone)]
 pub struct Told {
     pub order: (u32, usize),
+    /// How much further on it is told, of an operation: at which of its operands, and before or behind that.
+    turn: (usize, Turn),
     pub code: Option<String>,
     pub msg: String,
     /// ` --> a.rs:1:5`
@@ -457,9 +460,10 @@ fn tell_all(g: &G, errs: &[CompileError], declared: &[CompileError]) -> Result<(
     };
     all.retain(|e| !e.of_body || !is_told(e));
     let no_bodies = all.iter().any(|e| ENDS_TYPES.iter().chain(&ENDS_ALL).any(|code| e.has(code)));
+    let when = |e: &Told| (e.order.0, e.order.1 + e.turn.0, e.turn.1);
     all.sort_by(|a, b| {
         let by_text =
-            |a: &Told, b: &Told| (a.order, &a.msg, &a.place, a.call).cmp(&(b.order, &b.msg, &b.place, b.call));
+            |a: &Told, b: &Told| (when(a), &a.msg, &a.place, a.call).cmp(&(when(b), &b.msg, &b.place, b.call));
         pass(a, no_bodies).cmp(&pass(b, no_bodies)).then_with(|| by_text(a, b))
     });
     all.dedup_by(|a, b| (a.order, a.call) == (b.order, b.call) && a.msg == b.msg && a.place == b.place);
@@ -496,7 +500,7 @@ pub fn no_main(g: &G) -> &'static str {
         .lock()
         .unwrap()
         .iter()
-        .any(|e| e.1 == attr::HANDLER && e.0 >= g.base.fns)
+        .any(|e| e.1 == attr::HANDLER && e.0 >= g.base.fns.into())
     {
         return "`#[panic_handler]` function required, but not found";
     }
@@ -509,7 +513,7 @@ pub fn no_main(g: &G) -> &'static str {
 
 #[cold]
 pub fn foreign_main(g: &G) {
-    for f in g.base.fns as usize..g.fns.len() {
+    for f in g.own_fns() {
         let f = &g.fns[f];
         if f.name == lex::s::MAIN && f.body == 0 && f.home.is_own() && f.self_ty == NONE && g.own(f.sig) {
             fail(attr::head_of(g, f.sig - 1), "the `main` function cannot be declared in an `extern` block");
@@ -542,7 +546,8 @@ pub fn without_main(g: &G) -> CompileError {
     let place = behind_root(g);
     let mut error = CompileError::new(0, msg).with_code(601);
     error.at = place;
-    let mut elsewhere: Vec<u32> = (g.base.fns as usize..g.fns.len())
+    let mut elsewhere: Vec<u32> = g
+        .own_fns()
         .map(|f| &g.fns[f])
         .filter(|f| f.name == lex::s::MAIN && f.home.is_own() && f.self_ty == NONE && f.sig < crate::X0 && g.own(f.sig))
         .map(|f| attr::head_of(g, f.sig - 1))
@@ -693,10 +698,12 @@ pub fn told_as(g: &G, e: &CompileError) -> Told {
         Some((f, o)) => (f.rank.load(Relaxed), o - f.s),
         None => (g.order(tok).0, g.cut(tok).map_or(0, |c| g.offset(tok) - c.file.s)),
     };
-    let behind = guard(|| crate::fx::operands::told_behind(g, &e)).ok().flatten();
-    let order = behind.map_or(order, |behind| (order.0, order.1 + (g.offset(behind) - g.offset(behind - 1)) + 1));
+    let turn = guard(|| crate::fx::operands::turn(g, &e)).ok().flatten();
+    let turn =
+        turn.map_or((0, Turn::Here), |(operand, turn)| (g.offset(operand).saturating_sub(g.offset(e.tok)), turn));
     Told {
         order,
+        turn,
         of_body: false,
         placed: e.tok != 0 || e.at.is_some(),
         named: if e.code().is_some() {
@@ -778,7 +785,9 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
         let reasons = crate::requires::reasons(g, start, tr, unmet.map_or("", |unmet| &unmet.name));
         beside.extend(reasons.beside);
         let at = remarks.iter().position(|remark| remark.once).unwrap_or(remarks.len());
+        let origin = implementers.as_ref().and_then(|remark| crate::implementers::origin(g, remark));
         remarks.splice(at..at, implementers.into_iter().chain(reasons.remarks));
+        remarks.extend(origin);
     }
     let place = match e.at {
         Some((file, start)) if e.spot == 0 => {
@@ -874,28 +883,30 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
         (vec![], derived.notes)
     };
     let own = derived.remark.into_iter().chain(before);
-    let remarks = own
-        .chain(remarks)
-        .chain(behind)
-        .chain(proposals)
-        .map(within_text)
-        .map(|remark| Part {
-            level: remark.level,
-            text: remark.text,
-            once: remark.once,
-            sections: {
-                let of_place = |(i, label)| Marked::of(g, label, i == 0 || remark.all_primary);
-                let of_text = |x: &InText| Marked {
-                    primary: x.primary,
-                    label: x.label.clone(),
-                    ..Marked::at(Stretch { file, start: x.start, end: x.end })
-                };
-                let places = remark.places.iter().enumerate().filter_map(of_place);
-                sections(g, places.chain(remark.in_text.iter().map(of_text)).collect(), &made)
-            },
-            changes: remark.ways.iter().filter_map(|way| change(g, way)).collect(),
-            applicability: remark.applicability,
-        });
+    let mut remarks: Vec<Remark> = own.chain(remarks).chain(behind).chain(proposals).collect();
+    // Changes come behind all else.
+    remarks.sort_by_key(|remark| !remark.ways.is_empty());
+    let remarks = remarks.into_iter().map(within_text).map(|remark| Part {
+        level: remark.level,
+        text: remark.text,
+        once: remark.once,
+        sections: {
+            let of_place = |(i, label): (usize, &Labelled)| {
+                let is_call = label.extent == Extent::Call;
+                let marked = Marked::of(g, label, !is_call && (i == 0 || remark.all_primary))?;
+                Some(Marked { of_call: is_call, ..marked })
+            };
+            let of_text = |x: &InText| Marked {
+                primary: x.primary,
+                label: x.label.clone(),
+                ..Marked::at(Stretch { file, start: x.start, end: x.end })
+            };
+            let places = remark.places.iter().enumerate().filter_map(of_place);
+            sections(g, places.chain(remark.in_text.iter().map(of_text)).collect(), &made)
+        },
+        changes: remark.ways.iter().filter_map(|way| change(g, way)).collect(),
+        applicability: remark.applicability,
+    });
     std::iter::once(error).chain(remarks).collect()
 }
 
@@ -1065,9 +1076,8 @@ pub struct Stretch {
 }
 
 impl Stretch {
-    /// None if the text is not known: that of a library in an image.
     pub fn of(g: &G, tok: u32, extent: Extent, msg: &str) -> Option<Stretch> {
-        let cut = g.cut(tok).filter(|_| g.old_spot(tok).is_none())?;
+        let cut = g.cut(tok)?;
         let (start, end) = marks::stretch(g, tok, extent, msg);
         Some(Stretch { file: cut.file, start, end })
     }

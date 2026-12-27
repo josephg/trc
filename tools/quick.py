@@ -39,6 +39,7 @@ WASM = "wasm32-wasip1"
 SAMPLE = 9
 OPTIONS = {"-O": "-O", "-O-asserts": "-O -C debug-assertions=on", "-noopt": "-C opt=-all"}
 STEP_SECONDS = 400
+ONLY_LEAF = {"compile-cost", "program-cost"}  # counts of instructions, which another processor changes by a few percent
 CHANGED_TEST = re.compile(r"^tests/(run|core|panic|realstd|reject)[^/]*/[^/]*\.rs$")
 OTHER_SYSTEMS = re.compile(r"^tests/run_(freebsd|linux|libc)/")
 FAILURE_LINE = re.compile(r"FAIL|BAD|DIFFERENT|error")
@@ -160,6 +161,10 @@ class Setup:
         done = self.shell(f"{self.compiler} --make-std {' '.join(targets)}")
         if done.returncode != 0:
             sys.exit(f"{done.stdout[-3000:]}\nTHE IMAGES OF THE REAL LIBRARY FAIL")
+        # On simbox a link to a folder below /tmp. Without that folder wasmtime runs nothing.
+        cache = os.path.expanduser("~/.cache/wasmtime")
+        if os.path.islink(cache):
+            os.makedirs(os.path.realpath(cache), exist_ok=True)
 
 
 def files(*patterns):
@@ -317,7 +322,24 @@ def remove_copy(commit):
         shutil.rmtree(here)
 
 
+def remove_dead_copies():
+    """Those of runs that were ended before they could remove them: an hour old, and no process works in them."""
+    here = os.path.dirname(os.path.realpath(os.getcwd()))
+    if not here.endswith("/check/quick"):
+        return
+    used = set()
+    for process in glob.glob("/proc/[0-9]*/cwd"):
+        try:
+            used.add(os.readlink(process))
+        except OSError:
+            pass
+    for folder in glob.glob(f"{here}/*-*"):
+        if re.search(r"/[0-9a-f]{8,}-\d+$", folder) and time.time() - os.path.getmtime(folder) > 3600 and not any((u + "/").startswith(folder + "/") for u in used):
+            shutil.rmtree(folder, ignore_errors=True)
+
+
 def run_there(args):
+    remove_dead_copies()
     try:
         return run_all_steps(args)
     finally:
@@ -337,6 +359,11 @@ def run_all_steps(args):
     setup.make_images()
     print(f"with the images of the real library {time.time() - started:.0f} s", flush=True)
     steps = [s for s in all_steps(setup, args.changed) if chosen(s[0], args.only)]
+    if os.uname().nodename != "leaf":
+        left_out = [s[0] for s in steps if s[0] in ONLY_LEAF]
+        steps = [s for s in steps if s[0] not in ONLY_LEAF]
+        if left_out:
+            print(f"not here, as their numbers are from leaf: {', '.join(left_out)}. Run them with --on leaf --only NAME", flush=True)
     if not steps:
         sys.exit(f"no step has any of {args.only!r} in its name")
     print(f"{len(steps)} steps, as they end: ", end="", flush=True)

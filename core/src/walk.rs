@@ -1347,7 +1347,7 @@ impl<'g> Collect<'g> {
             lt,
             tok: self.p,
             np: n + 1,
-            f0: self.o.fns.len() as u32,
+            f0: FnId::new(self.o.fns.len()),
             nf: 0,
             c0: ConstId::new(self.o.consts.len()),
             nc: 0,
@@ -1406,11 +1406,11 @@ impl<'g> Collect<'g> {
             a.lang = self.o.lang;
         }
         if h.ctr {
-            for f in &mut self.o.fns[a.f0 as usize..] {
+            for f in &mut self.o.fns[a.f0.row()..] {
                 f.tr |= KONST;
             }
         }
-        a.nf = self.o.fns.len() as u32 - a.f0;
+        a.nf = self.o.fns.len() as u32 - a.f0.bits();
         a.nc = self.o.consts.len() as u32 - a.c0.bits();
         a.nt = self.o.atys.len() as u32 - a.t0;
         if a.nf + a.nc + a.nt != 0 {
@@ -1422,7 +1422,7 @@ impl<'g> Collect<'g> {
     /// Trait `a` has items: rejects those that must not.
     fn no_items(&self, h: &Head, a: &Trait) {
         if h.auto {
-            let f = self.o.fns.get(a.f0 as usize).map(|f| f.sig - 1);
+            let f = self.o.fns.get(a.f0.row()).map(|f| f.sig - 1);
             let c = self.o.consts.get(a.c0.row()).map(|c| c.tok);
             let t = self.o.atys.get(a.t0 as usize).map(|t| t.tok);
             let first = [f, c, t].into_iter().flatten().min().unwrap();

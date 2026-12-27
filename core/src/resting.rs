@@ -56,7 +56,7 @@ impl Fx<'_> {
                 bind_base: 0, arm: false, rewide: false, neg: NONE, incl: false, vbase: 0, pfi: 0, cmut: false,
                 cold: NONE, trying: false, noting: 0, argof: Def::NONE, impls: 0, argat: 0, eqp: NONE, half: false,
                     pty: NONE,
-                gret: NOREF, binat: 0, cur: u32::MAX, polls: false, inbody: false, holes: false, trown: None,
+                gret: NOREF, binat: 0, cur: None, polls: false, inbody: false, holes: false, trown: None,
                 kb: (0, 0), pl: 0, granting: false, supq: 0, scand: 0, dfl: (0, 0), coh: false, bad: 0, projd: 0,
                 projt: 0, derefs: (0, 0), waits: 0, hiding: false, hides: false, alw: 0, opqs: false, bhd: 0,
                 implying: false, nest: 0, said: false, never: NONE, ghost: false, gener: false, used: false,

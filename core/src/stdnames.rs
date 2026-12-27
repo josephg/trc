@@ -9,7 +9,7 @@ use crate::{
 /// Finds what the compiler must know of core.
 pub fn lang_items(g: &G) {
     prelude_of(g, "2021");
-    for i in g.base.fns as usize..g.fns.len() {
+    for i in g.own_fns() {
         let f = g.fns.at(i);
         if f.intr != 0 {
             continue;
@@ -50,7 +50,7 @@ pub fn lang_items(g: &G) {
     }
     let l = g.lang.get_mut();
     // Fns, by name.
-    for i in g.base.fns as usize..g.fns.len() {
+    for i in g.own_fns() {
         let f = &g.fns[i];
         if matches!(g.name(g.modules[f.module as usize].name), "imp" | "pers_") {
             if let Some(k) = g
@@ -58,7 +58,7 @@ pub fn lang_items(g: &G) {
                 .strip_prefix("__")
                 .and_then(|n| LANGS.iter().position(|x| *x == n))
             {
-                l[k] = i as u32;
+                l[k] = i.bits();
             }
         }
     }
@@ -334,7 +334,7 @@ impl Drops {
             }
         }
         for i in 0..g.fns.len() {
-            let f = &g.fns[i];
+            let f = &g.fns[FnId::new(i)];
             if self.within(f.self_ty) || in_block(f.module) {
                 continue;
             }
@@ -343,7 +343,7 @@ impl Drops {
             if !self.within(f.ret) && !params.iter().any(|t| self.keeps(*t)) {
                 continue;
             }
-            g.fns.at(i).gives = true;
+            g.fns.at(FnId::new(i)).gives = true;
             let method = !f.home.is_own() || f.self_ty != NONE;
             if method && show {
                 eprintln!("method {}", g.name(f.name));
@@ -365,7 +365,7 @@ impl Drops {
                 && match dk(x) {
                     d::TYPE => self.within(di(x) as u32),
                     d::ALIAS => self.within(g.aliases[di(x)].ty),
-                    d::FN => g.fns[di(x)].gives,
+                    d::FN => g.fns[FnId::of(x)].gives,
                     d::CONST => self.within(g.consts[ConstId::of(x)].ty),
                     _ => false,
                 }

@@ -33,7 +33,7 @@ pub struct Vecs {
     pub calls: Vec<(u32, u64)>,
     /// The fn has calls of AVX, and these say where; else they are empty.
     pub avx: bool,
-    /// By instruction: `SAFE` and `DIRTY`.
+    /// By instruction: `SAFE`, `DIRTY` and `CLEAN`.
     pub points: Vec<u8>,
 }
 /// Here the processor surely has AVX: on each way to this place it was used already, or it will be whatever comes. The
@@ -58,64 +58,106 @@ fn may_leave(o: u8) -> bool {
 fn is_op(b: &Ir, i: &Inst) -> bool {
     matches!(i.op, op::CALL | op::CALLG) && b.extra[i.b as usize] & SIMDC != 0
 }
-/// `Vecs::points` for `b`, in which `uses` says of an instruction whether it is AVX.
-///  A loop that is entered without it tidies up each time round, also in a program that is only for processors with
-/// AVX. That is not in vain as long as 16 bytes are done with SSE: with something left in the high halves each of those
-/// waits for what was in its register before (a search in ripgrep took 1.6 times as long, 27 Dec 2026).
-fn points(b: &Ir, uses: impl Fn(&Inst) -> bool, out: &mut Vec<u8>) {
-    let n = b.insts.len();
+/// Which instructions of a body are AVX.
+struct Uses<'a> {
+    /// The program is only for processors that have it.
+    certain: bool,
+    /// Is this one that needs it, so that the processor has it where the program comes here?
+    needs: &'a dyn Fn(&Inst) -> bool,
+    /// Is this one made with registers of 32 bytes, if the processor surely has them?
+    takes: &'a dyn Fn(&Inst) -> bool,
+}
+/// `Vecs::points` for `b`.
+///  What holds behind it: the high halves are in use only where AVX is certain, and there all that has to do with
+/// vectors is in the form of AVX (`Cg::vex`). So the old form never meets them, for which a processor may take 100
+/// cycles: docs/research/cpu-costs.md. tests/forms.py looks for it in finished code.
+fn points(b: &Ir, uses: &Uses, out: &mut Vec<u8>) {
     out.clear();
-    out.resize(n, 0);
-    // Forwards: used on all ways, on some way. A label has the former until a way without it is found.
-    let mut at = vec![(true, false); b.labels.len()];
+    out.resize(b.insts.len(), 0);
+    certain_before(b, uses, out);
+    certain_later(b, uses, out);
+    in_use(b, uses, out);
+}
+/// Forwards: where it was used already on all ways. A label has that until a way without it is found.
+fn certain_before(b: &Ir, uses: &Uses, out: &mut [u8]) {
+    let mut at = vec![true; b.labels.len()];
     loop {
         let mut changed = false;
-        // Is there a way here from above, and what is known on it?
-        let mut now = Some((false, false));
-        let mut go = |l: usize, now: (bool, bool)| {
-            let new = (at[l].0 & now.0, at[l].1 | now.1);
-            changed |= new != at[l];
-            at[l] = new;
-            new
+        // Is there a way here from above, and was it used on it?
+        let mut now = Some(uses.certain);
+        let mut go = |l: usize, now: bool| {
+            changed |= at[l] && !now;
+            at[l] &= now;
+            at[l]
         };
-        for (i, ins) in b.insts.iter().enumerate() {
+        for (ins, out) in b.insts.iter().zip(&mut *out) {
             if ins.op == op::LABEL {
-                let l = label(b, ins.a);
-                now = Some(go(l, now.unwrap_or((true, false))));
+                now = Some(go(label(b, ins.a), now.unwrap_or(true)));
             }
-            let Some(s) = &mut now else { continue };
-            out[i] = s.0 as u8 * SAFE;
+            let Some(used) = &mut now else { continue };
+            *out = if *used { SAFE } else { 0 };
             match ins.op {
                 op::JMP => {
-                    go(label(b, ins.a), *s);
+                    go(label(b, ins.a), *used);
                     now = None;
                 }
                 op::BRT | op::BRF => {
-                    go(label(b, ins.b), *s);
+                    go(label(b, ins.b), *used);
                 }
                 op::RET | op::RETG | op::TRAP => now = None,
-                _ if uses(ins) => *s = (true, true),
-                _ => {}
+                _ => *used |= (uses.needs)(ins),
             }
         }
         if !changed {
             break;
         }
     }
-    // Labels that are reached with it and without: who comes with it tidies up first.
-    let mixed: Vec<bool> = at.iter().map(|a| a.1 && !a.0).collect();
+}
+/// Backwards: will it be used, whatever comes? A label has it as soon as that is shown.
+fn certain_later(b: &Ir, uses: &Uses, out: &mut [u8]) {
+    let mut at = vec![false; b.labels.len()];
+    loop {
+        let (mut will, mut changed) = (false, false);
+        for (ins, out) in b.insts.iter().zip(&mut *out).rev() {
+            match ins.op {
+                op::JMP => will = at[label(b, ins.a)],
+                op::BRT | op::BRF => will &= at[label(b, ins.b)],
+                _ if (uses.needs)(ins) => will = true,
+                op::LABEL => {
+                    let l = label(b, ins.a);
+                    changed |= will && !at[l];
+                    at[l] |= will;
+                }
+                o if may_leave(o) => will = false,
+                _ => {}
+            }
+            if will {
+                *out |= SAFE;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+/// Where the high halves may be in use. Who comes with that to a label where AVX is not certain tidies up first.
+fn in_use(b: &Ir, uses: &Uses, out: &mut [u8]) {
+    let mut certain = vec![false; b.labels.len()];
+    for (ins, out) in b.insts.iter().zip(&*out).filter(|x| x.0.op == op::LABEL) {
+        certain[label(b, ins.a)] = out & SAFE != 0;
+    }
     let mut dirty = vec![false; b.labels.len()];
     loop {
         let (mut now, mut changed) = (Some(false), false);
-        for (i, ins) in b.insts.iter().enumerate() {
+        for (ins, out) in b.insts.iter().zip(&mut *out) {
             let to = match ins.op {
                 op::LABEL | op::JMP => Some(label(b, ins.a)),
                 op::BRT | op::BRF => Some(label(b, ins.b)),
                 _ => None,
             };
             if let (Some(l), Some(d)) = (to, &mut now) {
-                if mixed[l] && *d {
-                    out[i] |= CLEAN;
+                if !certain[l] && *d {
+                    *out |= CLEAN;
                     *d = false;
                 }
                 changed |= *d && !dirty[l];
@@ -126,45 +168,27 @@ fn points(b: &Ir, uses: impl Fn(&Inst) -> bool, out: &mut Vec<u8>) {
             }
             let Some(d) = &mut now else { continue };
             if *d {
-                out[i] |= DIRTY;
+                *out |= DIRTY;
             }
             match ins.op {
                 op::JMP | op::RET | op::RETG | op::TRAP => now = None,
-                _ if uses(ins) => *d = true,
                 // It is tidied up before a call.
                 op::CALL | op::CALLG | op::DROP if !is_op(b, ins) => *d = false,
-                _ => {}
+                _ => *d |= (uses.needs)(ins) || *out & SAFE != 0 && (uses.takes)(ins),
             }
         }
         if !changed {
             break;
         }
     }
-    // Backwards: will it be used, whatever comes? A label has it as soon as that is shown.
-    let mut at = vec![false; b.labels.len()];
-    loop {
-        let (mut will, mut changed) = (false, false);
-        for (i, ins) in b.insts.iter().enumerate().rev() {
-            match ins.op {
-                op::JMP => will = at[label(b, ins.a)],
-                op::BRT | op::BRF => will &= at[label(b, ins.b)],
-                _ if uses(ins) => will = true,
-                op::LABEL => {
-                    let l = label(b, ins.a);
-                    changed |= will && !at[l];
-                    at[l] |= will;
-                }
-                o if may_leave(o) => will = false,
-                _ => {}
-            }
-            if will {
-                out[i] |= SAFE;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
+}
+/// Up to so many bytes of vectors are copied without a loop.
+const WIDE_COPY: u32 = 256;
+/// Is a copy of something with layout `l`, of which `whole` says that it is all of a vector, made 32 bytes at a time if
+/// there is AVX? What consists of vectors of 32 bytes is read as such, and after writes of 16 the processor waits long
+/// for both halves.
+pub fn copies_wide(whole: bool, l: crate::layouts::Layout) -> bool {
+    whole && l.size == 32 || l.align() >= 32 && l.size != 0 && l.size % 32 == 0 && l.size <= WIDE_COPY
 }
 
 /// What an instruction does with the candidates.
@@ -185,11 +209,11 @@ pub fn has_avx(how: u32) -> bool {
 /// The name of the intrinsic that `ins`, a call with `SIMDC`, calls.
 pub fn callee_name<'g>(g: &'g G, b: &Ir, ins: &Inst) -> &'g str {
     let f = if ins.a & GENF == 0 {
-        ins.a
+        FnId::at(ins.a)
     } else {
-        b.gcalls[(ins.a & !GENF) as usize].0
+        b.gcalls[(ins.a & !GENF) as usize].0.expect_fn()
     };
-    g.name(g.fns[f as usize].name)
+    g.name(g.fns[f].name)
 }
 
 struct Plan<'a> {
@@ -309,31 +333,36 @@ impl Plan<'_> {
 }
 
 impl Vecs {
-    /// `free`: registers that nobody else in this fn uses.
-    pub fn plan(&mut self, g: &G, b: &Ir, home: &[i32], free: u32) {
+    /// `free`: registers that nobody else in this fn uses. `certain`: the program is only for processors with AVX.
+    pub fn plan(&mut self, g: &G, b: &Ir, home: &[i32], free: u32, certain: bool) {
         self.of.clear();
         self.all.clear();
         self.steps.clear();
         self.calls.clear();
         self.avx = false;
         self.points.clear();
-        let is_op = |i: &Inst| is_op(b, i);
-        let mut any = false;
-        for i in b.insts.iter().filter(|i| is_op(i)) {
-            let how = b.extra[i.b as usize];
-            any = true;
-            self.avx |= has_avx(how) && g.target.arch == crate::target::Arch::X64;
-            // Its registers are twice as wide and as many: not here.
-            if how >> LEVEL & 7 >= 6 {
-                self.avx = false;
-                return;
-            }
-        }
-        if !any {
+        let is_x86 = g.target.arch == crate::target::Arch::X64;
+        let ops = || b.insts.iter().filter(|i| is_op(b, i));
+        if ops().next().is_none() {
             return;
         }
+        // Their registers are twice as wide and as many: not here.
+        if ops().any(|i| b.extra[i.b as usize] >> LEVEL & 7 >= 6) {
+            return;
+        }
+        let needs = |i: &Inst| is_op(b, i) && has_avx(b.extra[i.b as usize]);
+        let takes = |i: &Inst| {
+            if i.op == op::COPY {
+                return copies_wide(i.x & WHOLE != 0, g.layout(res(g, b.ltres, i.ty)));
+            }
+            is_op(b, i) && {
+                let (params, ret, ..) = crate::cabi::callee(g, b, i.a);
+                params.into_iter().chain([ret]).any(|t| g.layout(t).size >= 32)
+            }
+        };
+        self.avx = is_x86 && ops().any(|i| needs(i) || certain && takes(i));
         if self.avx {
-            points(b, |i| is_op(i) && has_avx(b.extra[i.b as usize]), &mut self.points);
+            points(b, &Uses { certain, needs: &needs, takes: &takes }, &mut self.points);
         }
         if free == 0 {
             return;
@@ -353,7 +382,7 @@ impl Vecs {
         }
         if candidates.len() > MOST {
             let mut uses = vec![0u32; b.locals.len()];
-            for i in b.insts.iter().filter(|i| is_op(i) || i.op == op::COPY) {
+            for i in b.insts.iter().filter(|i| is_op(b, i) || i.op == op::COPY) {
                 let (x, n) = if i.op == op::COPY {
                     (i.a as usize, 3)
                 } else {
@@ -450,7 +479,7 @@ impl Vecs {
                         }
                         self.calls.push((i as u32, over));
                     }
-                    let really = calls && !(ins.op != op::DROP && ins.op != op::THREAD && is_op(&ins));
+                    let really = calls && !(ins.op != op::DROP && ins.op != op::THREAD && is_op(b, &ins));
                     for c in 0..n {
                         let (bit, w) = (1 << c, weight[i] as i64);
                         if d.writes & bit != 0 {

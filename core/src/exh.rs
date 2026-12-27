@@ -440,7 +440,7 @@ impl Cx<'_> {
             Tk::Struct(a) | Tk::Enum(a) => (a, &[]),
             _ => return vec![],
         };
-        crate::ceval::fields(g, a);
+        crate::ceval::fields(g, a as usize);
         let (f, n) = if v == NONE {
             let a = &g.adts[a as usize];
             (a.fields, a.nfields)
@@ -510,7 +510,7 @@ impl Cx<'_> {
             Tk::Struct(a) | Tk::Enum(a) => (a, &[]),
             _ => return false,
         };
-        crate::ceval::fields(g, a);
+        crate::ceval::fields(g, a as usize);
         if g.is_union(c.ty) {
             return false;
         }

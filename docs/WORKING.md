@@ -22,7 +22,7 @@ What the user decided, and how the tools and machines work. Everything else is l
 ## Data in the compiler
 A number that says nothing of what it is has been behind many of our bugs. So, in new code and where you change old code:
 - **A token** is taken apart with `t.kind()` and `t.payload()`, not with `& 63` and `>> 6`.
-- **A number that may be of several tables** is an enum, as `Asked`, `Giver` and `Home` in keys.rs. A table with a type of key, as `traits` with `TraitId`, is indexed by nothing else; `expect_trait` only where the fn has asked before, else `as_trait` or `match`. If its size matters, the packed form is private to that file. No new flags in numbers, no new "+ 1, or 0", no new mark such as `NONE`: `Option` says it.
+- **A number that may be of several tables** is an enum, as `Asked`, `Callable`, `Linked`, `Giver` and `Home` in keys.rs. A table with a type of key, as `traits` with `TraitId`, `consts` with `ConstId` and `fns` with `FnId`, is indexed by nothing else; `expect_trait` only where the fn has asked before, else `as_trait` or `match`. If its size matters, the packed form is private to that file. No new flags in numbers, no new "+ 1, or 0", no new mark such as `NONE`: `Option` says it.
 - **Looking back among tokens** goes by `G::back` (back.rs), which ends at the beginning of a file or an expansion.
 - **What belongs to one body, statement or trial** goes into a struct that is made and dropped with it, not into a field that somebody has to reset.
 - **Prefer the plain form**: a `Vec` in a struct with named fields, ranges and slices, and one fn that checks what must hold. `unsafe` only where a safe form was measured and is slower, or in a small structure with tests of its own.

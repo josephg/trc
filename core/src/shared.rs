@@ -355,6 +355,8 @@ pub struct Codes {
     list: AtomicUsize,
     n: AtomicUsize,
     sealed: Vec<std::sync::atomic::AtomicBool>,
+    /// Is the code of the image there, which is the first?
+    begun: std::sync::Once,
 }
 const BUFFERS: usize = 1 << 16;
 impl Default for Codes {
@@ -363,6 +365,7 @@ impl Default for Codes {
             list: AtomicUsize::new(0),
             n: AtomicUsize::new(0),
             sealed: (0..BUFFERS).map(|_| Default::default()).collect(),
+            begun: std::sync::Once::new(),
         }
     }
 }
@@ -377,6 +380,10 @@ impl Codes {
             Ok(_) => new as *mut C,
             Err(p) => p as *mut C,
         }
+    }
+    /// `first` puts the code of the image there, once, before anybody asks for a place.
+    pub fn begin(&self, first: impl FnOnce()) {
+        self.begun.call_once(first);
     }
     /// The place of a buffer that is begun now.
     pub fn place(&self) -> usize {
@@ -411,7 +418,7 @@ crate::zeroed! { Made { state first n } }
 
 /// Which fns and closures have taken in the body of which others, or have looked at it to say that they do not.
 pub struct Taken {
-    by: [Mutex<std::collections::HashMap<u32, Vec<u32>, Bh>>; 64],
+    by: [Mutex<std::collections::HashMap<CallableBits, Vec<CallableBits>, Bh>>; 64],
 }
 impl Default for Taken {
     fn default() -> Self {
@@ -420,19 +427,19 @@ impl Default for Taken {
 }
 impl Taken {
     /// `by` has read the body of `f`.
-    pub fn note(&self, f: u32, by: u32) {
-        let mut l = self.by[f as usize & 63].lock().unwrap();
+    pub fn note(&self, f: CallableBits, by: CallableBits) {
+        let mut l = self.by[f.bits() as usize & 63].lock().unwrap();
         let l = l.entry(f).or_default();
         if !l.contains(&by) {
             l.push(by);
         }
     }
     /// Those in `l`, and all whose code depends on them.
-    pub fn with(&self, l: impl Iterator<Item = u32>) -> std::collections::HashSet<u32> {
-        let mut all: std::collections::HashSet<u32> = l.collect();
-        let mut todo: Vec<u32> = all.iter().copied().collect();
+    pub fn with(&self, l: impl Iterator<Item = CallableBits>) -> std::collections::HashSet<CallableBits> {
+        let mut all: std::collections::HashSet<CallableBits> = l.collect();
+        let mut todo: Vec<CallableBits> = all.iter().copied().collect();
         while let Some(f) = todo.pop() {
-            for by in self.by[f as usize & 63].lock().unwrap().get(&f).into_iter().flatten() {
+            for by in self.by[f.bits() as usize & 63].lock().unwrap().get(&f).into_iter().flatten() {
                 if all.insert(*by) {
                     todo.push(*by);
                 }

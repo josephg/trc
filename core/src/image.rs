@@ -53,7 +53,7 @@ const LONG: usize = 1 << 24;
 /// compiler or to crates it depends on.
 #[derive(Clone, Copy, Default)]
 pub struct Base {
-    pub fns: u32,
+    pub fns: FnId,
     pub consts: ConstId,
     pub adts: u32,
     pub aliases: u32,
@@ -671,7 +671,7 @@ fn close(g: &G) {
         };
         g.gp.set(t, g.gp.raw_get(t as u32) & !(128 | 4 | 8 | 16) | h);
     }
-    for i in b.fns as usize..g.fns.len() {
+    for i in b.fns.run((g.fns.len() - b.fns.row()) as u32) {
         let f = g.fns.at(i);
         if !f.home.is_impl()
             && g.tylist
@@ -818,7 +818,7 @@ fn no_holes(g: &G) {
         }
     }
     let b = &*g.base;
-    clear(&g.fns, b.fns);
+    clear(&g.fns, b.fns.bits());
     clear(&g.consts, b.consts.bits());
     clear(&g.adts, b.adts);
     clear(&g.aliases, b.aliases);
@@ -993,8 +993,8 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
             .lock()
             .unwrap()
             .iter()
-            .map(|x| (x.0.bits(), *x.1))
-            .filter(|x| x.1 >= g.base.fns)
+            .map(|x| (x.0.bits(), x.1.bits()))
+            .filter(|x| x.1 >= g.base.fns.bits())
             .collect();
         ctors.sort_unstable();
         let mut early: Vec<_> = g
@@ -1055,7 +1055,9 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
                 .leak(),
             exports: g.exports.lock().unwrap()
                 [base.map_or(vec![], |b| b.row()).iter().map(|m| m.info.exports.len()).sum()..]
-                .to_vec()
+                .iter()
+                .map(|x| (x.0.bits(), x.1))
+                .collect::<Vec<_>>()
                 .leak(),
             early: early.leak(),
             renamed: g
@@ -1977,7 +1979,8 @@ impl Image {
         for i in row.iter().map(|m| &m.info) {
             if !i.decls.is_empty() {
                 let o = g.old.get_mut();
-                (o.decls, o.named) = (i.decls.to_vec(), i.named.to_vec());
+                (o.decls, o.named) =
+                    (i.decls.to_vec(), i.named.iter().map(|x| (LinkedBits::of_bits(x.0), x.1)).collect());
             }
             if !i.leads.is_empty() {
                 g.old.get_mut().leads = i.leads.to_vec();
@@ -2037,17 +2040,18 @@ impl Image {
         debug_assert!(made.is_sorted(), "each program would sort these again");
         for m in row {
             let i = &m.info;
-            exports.extend(i.exports);
+            exports.extend(i.exports.iter().map(|x| (LinkedBits::of_bits(x.0), x.1)));
             g.firsts.lock().unwrap().extend(i.early.iter().map(|x| (ConstId::at(x.0), x.1)));
             g.mac.renamed.get_mut().extend(i.renamed);
             if !i.decls.is_empty() {
                 let o = g.old.get_mut();
-                (o.decls, o.named) = (i.decls.to_vec(), i.named.to_vec());
+                (o.decls, o.named) =
+                    (i.decls.to_vec(), i.named.iter().map(|x| (LinkedBits::of_bits(x.0), x.1)).collect());
             }
             if !i.leads.is_empty() {
                 g.old.get_mut().leads = i.leads.to_vec();
             }
-            ctors.extend(i.ctors.iter().map(|x| (Def::of_bits(x.0), x.1)));
+            ctors.extend(i.ctors.iter().map(|x| (Def::of_bits(x.0), FnId::at(x.1))));
             if !i.oimpls.is_empty() {
                 g.oimpls.lock().unwrap().extend(i.oimpls.iter().map(|x| x.0));
                 g.aliased.store(true, Relaxed);
@@ -2075,9 +2079,9 @@ impl G {
     /// Are there fns declared in `extern` blocks?
     fn externs(&self) -> bool {
         *self.has_externs
-            || (self.base.fns as usize..self.fns.len()).any(|f| {
+            || self.own_fns().any(|f| {
                 let x = &self.fns[f];
-                x.body == 0 && x.home.is_own() && self.meant(f as u32).is_none()
+                x.body == 0 && x.home.is_own() && self.meant(f).is_none()
             })
     }
     /// The crate that has the token at `q`, or whose macros made it.

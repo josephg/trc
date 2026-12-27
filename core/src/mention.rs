@@ -11,7 +11,7 @@ use std::collections::HashSet;
 /// What a body mentions: a fn or closure, a value to drop, a vtable of a type for a `dyn` type, a constant.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Item {
-    Fn(u32, Ty),
+    Fn(CallableBits, Ty),
     Drop(Ty),
     Table(Ty, Ty),
     Const(ConstId, Ty),
@@ -50,8 +50,8 @@ pub fn items(g: &G, b: &Ir, dead: bool, out: &mut Vec<Item>) {
             _ if !on => {}
             op::ACONST | op::ACADDR => out.push(Item::Const(ConstId::at(i.a), ty(i.b))),
             op::FNADDR if i.a == 0 => match g.tys[ty(i.b) as usize] {
-                Tk::FnDef(f, a) => out.push(Item::Fn(f, a)),
-                Tk::Closure(c, a) => out.push(Item::Fn(CLOF | c, a)),
+                Tk::FnDef(f, a) => out.push(Item::Fn(f.into(), a)),
+                Tk::Closure(c, a) => out.push(Item::Fn(CallableBits::closure(c), a)),
                 _ => {}
             },
             op::FNADDR if i.a == 1 => {
@@ -61,7 +61,7 @@ pub fn items(g: &G, b: &Ir, dead: bool, out: &mut Vec<Item>) {
             op::DROP => out.push(Item::Drop(ty(i.ty))),
             op::CALL | op::CALLG if b.extra[i.b as usize] & (CCALL | SIMDC) == 0 => {
                 if i.a & GENF == 0 {
-                    out.push(Item::Fn(i.a, t::UNIT));
+                    out.push(Item::Fn(FnId::at(i.a).into(), t::UNIT));
                     continue;
                 }
                 let (f, s, n) = b.gcalls[(i.a & !GENF) as usize];
@@ -99,7 +99,7 @@ pub fn note(g: &G, b: &Ir) {
 /// Does a branch of `b`, an instance of `raw`, the body of generic fn `f`, that is never taken call `f` for other
 /// types, and that again, without an end?
 #[cold]
-pub fn endless(g: &G, raw: &Kept, b: &Ir, f: u32) {
+pub fn endless(g: &G, raw: &Kept, b: &Ir, f: CallableBits) {
     let next = |b: &Ir, out: &mut Vec<Ty>| {
         let mut on = false;
         for i in b.insts {
@@ -131,11 +131,9 @@ pub fn endless(g: &G, raw: &Kept, b: &Ir, f: u32) {
 }
 
 /// Where generic fn `f` calls itself by its name, else where it is.
-fn own_call(g: &G, f: u32) -> u32 {
-    if f & CLOF != 0 {
-        return g.ftok(f);
-    }
-    let fun = &g.fns[f as usize];
+fn own_call(g: &G, f: CallableBits) -> u32 {
+    let Some(f) = f.as_fn() else { return g.ftok(f) };
+    let fun = &g.fns[f];
     let called = |q: u32| g.tok(q) == tok(k::IDENT, fun.name) && matches!(g.tok(q + 1).kind(), k::LP | k::PATH);
     (fun.body..fun.body + g.tok(fun.body).payload())
         .find(|q| called(*q))
@@ -160,10 +158,9 @@ pub fn walk(g: &'static G, lib: bool) -> Vec<CompileError> {
     let _shown = Shown(show(true));
     let r = from(g, l);
     // Does the program need the fn where that is?
-    if r.is_empty() || lib || *g.main == NONE {
-        r
-    } else {
-        from(g, vec![Item::Fn(*g.main, t::UNIT)])
+    match *g.main {
+        Some(main) if !r.is_empty() && !lib => from(g, vec![Item::Fn(main.into(), t::UNIT)]),
+        _ => r,
     }
 }
 /// The first error of what `main` and the exported fns of the crate need, whether code for it is left or not.
@@ -175,10 +172,11 @@ pub fn main(g: &'static G) -> Option<CompileError> {
         .lock()
         .unwrap()
         .iter()
-        .filter(|x| x.0 & crate::attr::OWN == 0 && x.0 >= g.base.fns && g.fns[x.0 as usize].body != 0)
-        .map(|x| Item::Fn(x.0, t::UNIT))
+        .filter_map(|x| x.0.as_fn())
+        .filter(|f| *f >= g.base.fns && g.fns[*f].body != 0)
+        .map(|f| Item::Fn(f.into(), t::UNIT))
         .collect();
-    l.push(Item::Fn(*g.main, t::UNIT));
+    l.extend(g.main.map(|f| Item::Fn(f.into(), t::UNIT)));
     from(g, l).into_iter().next()
 }
 fn from(g: &'static G, todo: Vec<Item>) -> Vec<CompileError> {
@@ -212,11 +210,11 @@ impl Walk {
                     return;
                 }
                 if let Some(a) = g.adt(t).filter(|a| a.drop != 0) {
-                    let f = di(g.iitems[g.timpls[a.drop as usize - 1].items as usize].def()) as u32;
-                    if g.fns[f as usize].np == 0 {
-                        self.todo.push(Item::Fn(f, t::UNIT));
+                    let f = FnId::of(g.iitems[g.timpls[a.drop as usize - 1].items as usize].def());
+                    if g.fns[f].np == 0 {
+                        self.todo.push(Item::Fn(f.into(), t::UNIT));
                     } else if let Some(s) = g.select(DROP, t, 0) {
-                        self.todo.push(Item::Fn(f, s.iargs));
+                        self.todo.push(Item::Fn(f.into(), s.iargs));
                     }
                 }
                 if let Tk::Array(e, _) | Tk::Slice(e) = g.tys[t as usize] {
@@ -233,8 +231,8 @@ impl Walk {
                 let (t, o) = g.unsized_end(t, o);
                 self.todo.push(Item::Drop(t));
                 match g.tys[t as usize] {
-                    Tk::Closure(c, a) => return self.todo.push(Item::Fn(CLOF | c, a)),
-                    Tk::FnDef(f, a) => return self.todo.push(Item::Fn(f, a)),
+                    Tk::Closure(c, a) => return self.todo.push(Item::Fn(CallableBits::closure(c), a)),
+                    Tk::FnDef(f, a) => return self.todo.push(Item::Fn(f.into(), a)),
                     _ => {}
                 }
                 if let Some(b) = if g.is_dyn(o) { g.dyn_ref(o, o) } else { None } {
@@ -255,11 +253,11 @@ impl Walk {
         for s in g.slots(b) {
             match s {
                 crate::fx::object::Slot::Fn(f, args) => {
-                    let tr = g.fns[f as usize].home.expect_trait();
+                    let tr = g.fns[f].home.expect_trait();
                     let l = g.trargs(tr, &args);
                     let a = g.on_self(t, &l[1..]);
                     self.todo
-                        .push(Item::Fn(f, if g.traits[tr].np == 1 { g.intern_tuple(&[a]) } else { a }));
+                        .push(Item::Fn(f.into(), if g.traits[tr].np == 1 { g.intern_tuple(&[a]) } else { a }));
                 }
                 crate::fx::object::Slot::Up(b) => self.table(t, b),
                 _ => {}
@@ -275,9 +273,9 @@ impl Walk {
         let code = g.fnobjs.lock().unwrap().0.iter().find(|x| x.0 == o).map(|x| x.1);
         if let Some(c) = code {
             match c.as_instance().map(|i| g.insts[i as usize]) {
-                Some(x) if x.f < NBF => self.made(x.f, x.args),
+                Some(x) if x.f.as_fn().is_some_and(|f| f < NBF) => self.made(x.f.expect_fn().into(), x.args),
                 Some(x) => self.todo.push(Item::Fn(x.f, x.args)),
-                None => self.todo.push(Item::Fn(c.bits(), t::UNIT)),
+                None => self.todo.push(Item::Fn(c.as_fn().unwrap().into(), t::UNIT)),
             }
             return;
         }
@@ -300,7 +298,7 @@ impl Walk {
         }
     }
     /// What a fn does that the compiler makes, given what `Instance::args` of it is: often a type, not a list of them.
-    fn made(&mut self, f: u32, a: Ty) {
+    fn made(&mut self, f: FnId, a: Ty) {
         let g = self.g;
         match f {
             FCLONE => self.cloned(a),
@@ -311,8 +309,8 @@ impl Walk {
                     t = g.deref(t).1;
                 }
                 match g.tys[t as usize] {
-                    Tk::Closure(c, a) => self.todo.push(Item::Fn(CLOF | c, a)),
-                    Tk::FnDef(h, a) => self.todo.push(Item::Fn(h, a)),
+                    Tk::Closure(c, a) => self.todo.push(Item::Fn(CallableBits::closure(c), a)),
+                    Tk::FnDef(h, a) => self.todo.push(Item::Fn(h.into(), a)),
                     _ => {}
                 }
             }
@@ -330,45 +328,39 @@ impl Walk {
             _ => g.clone_fields(t).iter().map(|field| field.2).collect(),
         };
         for part in parts {
-            self.todo.push(Item::Fn(FCLONE, g.intern_tuple(&[part])));
+            self.todo.push(Item::Fn(FCLONE.into(), g.intern_tuple(&[part])));
         }
     }
-    fn fun(&mut self, f: u32, a: Ty) {
+    fn fun(&mut self, f: CallableBits, a: Ty) {
         let g = self.g;
-        if f & CLOF == 0 && f < NBF && f != FCLONE {
+        if !f.is_closure() && f < NBF.into() && f != FCLONE {
             if a != t::UNIT {
-                self.made(f, a);
+                self.made(f.expect_fn(), a);
             }
             return;
         }
-        if f & CLOF == 0 && g.fns[f as usize].np != 0 && g.fns[f as usize].of_trait().is_some() {
-            if g.fn_virt(f, a) {
+        if let Some(f) = f.as_fn().filter(|f| g.fns[*f].np != 0 && g.fns[*f].of_trait().is_some()) {
+            if g.fn_virt(f.into(), a) {
                 return;
             }
             let (m, l) = g.resolved(f, a);
             let l = if l == NONE { t::UNIT } else { l };
-            if m < NBF {
-                return self.made(m, l);
+            if let Some(m) = m.as_fn().filter(|m| *m < NBF) {
+                return self.made(m.into(), l);
             }
-            if (m, l) != (f, a) {
+            if (m, l) != (f.into(), a) {
                 return self.todo.push(Item::Fn(m, l));
             }
         }
-        let of = if f & CLOF != 0 {
-            g.clos[(f & !CLOF) as usize].own
-        } else {
-            f
-        };
-        if of != NOWN && of < g.base.fns && !self.own(a) {
+        if g.fn_of(f).is_some_and(|f| f < g.base.fns) && !self.own(a) {
             return;
         }
-        if f & CLOF == 0 && g.fns[f as usize].body == 0 {
-            return;
-        }
-        let b = if f & CLOF != 0 {
-            g.clo_ir(f & !CLOF, &mut self.fx)
-        } else {
-            Some(crate::instances::dep_body(g, f, self.fx.get_or_insert_with(|| crate::fx::Fx::new(g))))
+        let b = match f.get() {
+            Callable::Closure(c) => g.clo_ir(c, &mut self.fx),
+            Callable::Fn(f) if g.fns[f].body == 0 => return,
+            Callable::Fn(f) => {
+                Some(crate::instances::dep_body(g, f, self.fx.get_or_insert_with(|| crate::fx::Fx::new(g))))
+            }
         };
         let Some(b) = b else { return };
         let mut own = Own::default();

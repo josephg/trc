@@ -230,10 +230,10 @@ impl Cg<X64> {
         }
         let c = b.insts[i].a;
         let fun = &g.fns[if c & GENF == 0 {
-            c
+            FnId::at(c)
         } else {
-            b.gcalls[(c & !GENF) as usize].0
-        } as usize];
+            b.gcalls[(c & !GENF) as usize].0.expect_fn()
+        }];
         if *crate::instances::DUMP && g.name(fun.name).starts_with("simd_") {
             eprintln!(
                 "in Rust: {} {:?}",
@@ -257,11 +257,11 @@ impl Cg<X64> {
         let x = ins.b as usize;
         let n = (b.extra[x] & NARGS) as usize;
         let f = if ins.a & GENF == 0 {
-            ins.a
+            FnId::at(ins.a)
         } else {
-            b.gcalls[(ins.a & !GENF) as usize].0
+            b.gcalls[(ins.a & !GENF) as usize].0.expect_fn()
         };
-        let fun = &g.fns[f as usize];
+        let fun = &g.fns[f];
         let name = g.name(fun.name);
         if name == "asm_" {
             return self.asm(g, b, i);
@@ -662,7 +662,7 @@ impl Cg<X64> {
                 }
                 self.e(off as u32 as u64, 4);
             }
-            16 => self.rm(0, if store { 0x110f } else { 0x100f }, v, n, off),
+            16 => self.xm(0, if store { 0x110f } else { 0x100f }, v, n, off),
             4 | 8 => self.mem(store, size.trailing_zeros() as u8, 32 + v, n, off),
             _ => {
                 if store {
@@ -930,7 +930,7 @@ impl Cg<X64> {
                     }
                     Step::High(v, p) => {
                         let a = at[p.0 as usize];
-                        self.rm(0, 0x160f, v, a.0, a.1 + p.1 as i32);
+                        self.xm(0, 0x160f, v, a.0, a.1 + p.1 as i32);
                     }
                     Step::Op(p, op, r, m) => self.vv0(p, op, r, m),
                     Step::Num(p, op, r, m, n) => {
@@ -1007,7 +1007,7 @@ impl Cg<X64> {
         let x = b.insts[i].b as usize;
         let (block, code) = (b.extra[x + 2], b.extra[x + 3]);
         if rk(block) != ADDR || rk(code) != OBJ {
-            fail(g.fns[b.insts[i].a as usize].sig, "unsupported: `asm!` in a coroutine");
+            fail(g.fns[FnId::at(b.insts[i].a)].sig, "unsupported: `asm!` in a coroutine");
         }
         let l = &g.ob(ri(code)).bytes;
         let w = |i: usize| u32::from_le_bytes(l[4 * i..][..4].try_into().unwrap());

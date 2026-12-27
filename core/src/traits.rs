@@ -689,7 +689,8 @@ impl G {
     #[cold]
     pub fn unmet(&self, site: Written, tr: TraitId, t: Ty) -> CompileError {
         let (whole, first) = (t, tr);
-        let (tr, t, inside) = self.innermost(tr, t);
+        let crate::unmet::Innermost { goal, inside, impls } = self.innermost(tr, t);
+        let (tr, t) = (goal.tr, goal.args);
         let mut l = if t & LOCAL != 0 {
             t::UNIT
         } else {
@@ -719,6 +720,13 @@ impl G {
                 }
                 if inside && self.is_auto(first) && e.msg.ends_with("is not satisfied") {
                     e.msg += &format!(" in `{}`", self.tyname(self.trargs(first, &whole)[0]));
+                }
+                let needs = impls
+                    .into_iter()
+                    .map(|goal| self.need_of_impl(goal))
+                    .collect::<Option<Vec<_>>>();
+                for need in crate::unmet::notes_of_impls(needs.unwrap_or_default()) {
+                    e = e.note(need);
                 }
                 e
             }
@@ -814,6 +822,10 @@ impl G {
             }
         }
         false
+    }
+    /// The fns of this crate.
+    pub fn own_fns(&self) -> impl DoubleEndedIterator<Item = FnId> + ExactSizeIterator + Clone + use<> {
+        (self.base.fns.row()..self.fns.len()).map(FnId::new)
     }
     /// The constants of this crate.
     pub fn own_consts(&self) -> impl DoubleEndedIterator<Item = ConstId> + ExactSizeIterator + Clone + use<> {
@@ -1129,57 +1141,69 @@ impl G {
         }
     }
     /// What a call of trait fn `f` with concrete arguments (a tuple type) calls.
-    pub fn resolve(&self, f: u32, args: Ty, depth: u32) -> CodeRef {
+    pub fn resolve(&self, f: FnId, args: Ty, depth: u32) -> CodeRef {
         let (m, l) = self.resolved(f, args);
         if l == NONE {
-            self.plain_fn(m)
+            self.plain_fn(m.expect_fn().into())
         } else {
             self.instance_code(m, l, depth)
         }
     }
     /// The definition that trait fn `f` applied to `args` means, and its arguments, `NONE` if it has none.
-    pub fn resolved(&self, f: u32, args: Ty) -> (u32, Ty) {
+    pub fn resolved(&self, f: FnId, args: Ty) -> (CallableBits, Ty) {
         let Tk::Tuple(a, n) = self.tys[args as usize] else {
             unreachable!()
         };
         let l = self.tylist.slice(a as usize, n as usize);
-        let tr = self.fns[f as usize].home.expect_trait();
+        let tr = self.fns[f].home.expect_trait();
         let t = self.traits[tr];
         let f = if f == FCLONE { t.f0 } else { f };
         let (own, rest) = l.split_at(t.np as usize);
         let ta = if t.np == 1 { own[0] } else { self.intern_tuple(own) };
         if let Some((c, a)) = self.flows(tr, ta) {
-            return if f == t.f0 { (CLOF | c, a) } else { (f, args) };
+            return if f == t.f0 {
+                (CallableBits::closure(c), a)
+            } else {
+                (f.into(), args)
+            };
         }
         if tr == CLONE && !self.by_hand(CLONE, ta) {
-            return if f == t.f0 { (FCLONE, ta) } else { (f, args) };
+            return if f == t.f0 {
+                (FCLONE.into(), ta)
+            } else {
+                (f.into(), args)
+            };
         }
         if t.auto && self.fn_ptr_trait(tr) && self.holds(tr.into(), ta, 0) {
-            let f0 = &self.fns[f as usize];
-            return if f0.body != 0 { (f, args) } else { (FADDR, f0.ret) };
+            let f0 = &self.fns[f];
+            return if f0.body != 0 {
+                (f.into(), args)
+            } else {
+                (FADDR.into(), f0.ret)
+            };
         }
         if is_fn_trait(tr) && self.callable(l[0]).is_some() {
-            return (FSPREAD, self.intern_tuple(&[l[0], l[1], FKIND[(fn_rank(tr)) as usize]]));
+            return (FSPREAD.into(), self.intern_tuple(&[l[0], l[1], FKIND[(fn_rank(tr)) as usize]]));
         }
         let Some(s) = self.select(tr, ta, 0) else {
             if self.virt(tr, ta) || t.is(La::TRANSMUTE) {
-                return (f, args);
+                return (f.into(), args);
             }
             self.unmet(Written::NOWHERE, tr, ta).raise()
         };
-        let (m, iargs) = self.slot(&s, f - t.f0);
+        let (m, iargs) = self.slot(&s, f.behind(t.f0));
         if m.is_none() {
-            return (f, args);
+            return (f.into(), args);
         }
         let Tk::Tuple(a, n) = self.tys[iargs as usize] else {
             unreachable!()
         };
         let k = n + rest.len() as u32;
         if k == 0 {
-            return (di(m.def()) as u32, NONE);
+            return (FnId::of(m.def()).into(), NONE);
         }
         (
-            di(m.def()) as u32,
+            FnId::of(m.def()).into(),
             if rest.is_empty() {
                 iargs
             } else {
@@ -1219,7 +1243,7 @@ impl G {
     pub fn skips(&self, im: &TImpl, k: u32) -> bool {
         let t = &self.traits[im.tr];
         (if k < t.nf {
-            self.fns[(t.f0 + k) as usize].sized
+            self.fns[t.f0.nth(k)].sized
         } else if k < t.nf + t.nc {
             false
         } else {

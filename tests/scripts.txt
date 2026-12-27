@@ -40,5 +40,7 @@ quick foreign-reach python3 tests/foreign_reach.py {cc}
 quick cpus python3 tests/cpus.py {cc}
 quick arms python3 tests/arms.py {cc}
 quick program-cost python3 tests/program_cost.py {cc}
+full searches python3 tests/searches.py {cc}
+quick forms python3 tests/forms.py {cc}
 quick compile-cost python3 tests/compile_cost.py {cc}
 quick vecfuzz python3 tools/vecfuzz.py --cc {cc} -n 16

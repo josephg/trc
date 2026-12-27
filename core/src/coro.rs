@@ -2049,7 +2049,7 @@ impl Fx<'_> {
     }
     /// Calls `f` for the future that this body is.
     #[cold]
-    pub(super) fn lent_call(&mut self, f: u32) {
+    pub(super) fn lent_call(&mut self, f: FnId) {
         self.coro.own.push(self.b.gargs.len() as u32);
         self.meta_call(f, t::UNIT, &[mk(LOC, 0)], t::UNIT);
     }
@@ -2087,10 +2087,10 @@ impl Fx<'_> {
     }
     /// The body of `FBEGIN` and `FEND` for a future of type `t`.
     #[cold]
-    pub fn lent_shim(&mut self, f: u32, t: Ty) {
+    pub fn lent_shim(&mut self, f: FnId, t: Ty) {
         self.retry(|s| s.lent_body(f, t))
     }
-    fn lent_body(&mut self, f: u32, t: Ty) {
+    fn lent_body(&mut self, f: FnId, t: Ty) {
         let g = self.g;
         self.reset();
         self.fast = crate::load::X0;

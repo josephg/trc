@@ -84,7 +84,7 @@ fn params_around(g: &G, at: u32) -> Vec<String> {
     };
     // The name before the list of parameters.
     let before = |list: u32, behind: u32| if list == 0 { behind - 1 } else { (list & !GC) - 1 };
-    for i in g.base.fns as usize..g.fns.len() {
+    for i in g.own_fns() {
         let f = &g.fns[i];
         if f.sig == 0 {
             continue;
@@ -194,7 +194,8 @@ pub fn no_operator(g: &G, tok: u32, tr: TraitId, sign: &str, me: &str, others: &
     let assigns = sign.ends_with('=') && !["==", "!=", "<=", ">="].contains(&sign);
     if assigns {
         let msg = format!("binary assignment operation `{sign}` cannot be applied to type `{me}`");
-        return CompileError::new(tok, msg).with_code(368);
+        let e = CompileError::new(tok, msg).with_code(368);
+        return crate::fx::operands::beside_assignment(g, e, tr, me);
     }
     let msg = if sign.contains(['=', '>', '<']) && !matches!(sign, "<<" | ">>") {
         format!("binary operation `{sign}` cannot be applied to type `{me}`")
@@ -281,7 +282,7 @@ pub fn kind_of_def(g: &G, x: Def) -> &'static str {
             _ => "unit variant",
         },
         d::ALIAS => "type alias",
-        d::FN => kind_of_fn(&g.fns[di(x)]),
+        d::FN => kind_of_fn(&g.fns[FnId::of(x)]),
         d::CONST if g.consts[ConstId::of(x)].kind != 0 => "static",
         d::CONST if g.consts[ConstId::of(x)].igt != 0 || !g.consts[ConstId::of(x)].home.is_own() => {
             "associated constant"

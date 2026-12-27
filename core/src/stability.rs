@@ -6,7 +6,7 @@ use crate::{attr, glob::*, lex::*, mac::*};
 /// itself, all may be called.
 #[cold]
 #[inline(never)]
-pub fn is_unstable(g: &G, f: u32, p: u32) -> bool {
+pub fn is_unstable(g: &G, f: FnId, p: u32) -> bool {
     lacks(g, p, fn_attr(g, f, "unstable"))
 }
 /// The same for constant `c` of a trait.
@@ -26,7 +26,7 @@ pub fn unstable_const(g: &G, c: ConstId, p: u32) -> bool {
 pub fn older(g: &G, x: Def) -> bool {
     let (i, b) = (di(x) as u32, &g.base);
     match dk(x) {
-        d::FN => i < b.fns,
+        d::FN => i < b.fns.bits(),
         d::MOD => i < *g.staged,
         d::TYPE => i >= t::NPRIM && i < b.tys,
         d::CONST => i < b.consts.bits(),
@@ -48,7 +48,7 @@ pub fn def_at(g: &G, x: Def) -> Option<u32> {
         q
     };
     let q = match dk(x) {
-        d::FN => back(g.fns[i].sig, s::FN),
+        d::FN => back(g.fns[FnId::new(i)].sig, s::FN),
         d::TYPE => {
             let a = g.adt(i as Ty)?;
             if a.tok == 0 {
@@ -93,7 +93,7 @@ fn mark(g: &G, x: Def) -> Option<(u32, u32)> {
         return r;
     }
     if dk(x) == d::FN {
-        if let Some(t) = g.fns[di(x)].of_trait() {
+        if let Some(t) = g.fns[FnId::of(x)].of_trait() {
             return mark(g, mkdef(d::TRAIT, t.bits()));
         }
     }
@@ -215,7 +215,7 @@ pub fn refuse_at(g: &G, at: Option<(u32, u32)>, q: u32) {
 /// Is fn `f` of a library `const` only with a feature that the crate of token `p` does not have?
 #[cold]
 #[inline(never)]
-pub fn const_unstable(g: &G, f: u32, p: u32) -> bool {
+pub fn const_unstable(g: &G, f: FnId, p: u32) -> bool {
     lacks(g, p, fn_attr(g, f, "rustc_const_unstable"))
 }
 /// Does the crate of token `p` lack the feature that the attribute `unstable` at `at` names?
@@ -250,8 +250,8 @@ fn lacks(g: &G, p: u32, at: Option<(u32, u32)>) -> bool {
 }
 /// Where attribute `name` of fn `f` is, and its end.
 #[cold]
-pub fn fn_attr(g: &G, f: u32, name: &str) -> Option<(u32, u32)> {
-    item_attr(g, g.fn_word(&g.fns[f as usize])?, name)
+pub fn fn_attr(g: &G, f: FnId, name: &str) -> Option<(u32, u32)> {
+    item_attr(g, g.fn_word(&g.fns[f])?, name)
 }
 /// The same for the item whose keyword is at `q`.
 #[cold]

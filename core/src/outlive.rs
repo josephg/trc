@@ -281,7 +281,7 @@ pub fn method(g: &G, f: &Func) {
     if dk(tf) != d::FN {
         return;
     }
-    let tf = &g.fns[di(tf)];
+    let tf = &g.fns[FnId::of(tf)];
     let close = f.sig + g.tok(f.sig).payload();
     let stop = (close..mine.end).find(|q| g.tok(*q) == kw(s::WHERE)).unwrap_or(mine.end);
     let mut types = parts(g, f.sig + 1, close);

@@ -167,7 +167,7 @@ pub fn trait_impl(g: &G, fx: &mut Fx, im: &Impl) {
     }
     if !im.neg && !im.part && tr < g.base.traits && *g.staged > g.old.modules {
         if let Some(l) = collect::one_of(g, tr) {
-            if !(0..t.nf).any(|i| items[i as usize].is_some() && l.contains(&g.fns[(t.f0 + i) as usize].name)) {
+            if !(0..t.nf).any(|i| items[i as usize].is_some() && l.contains(&g.fns[t.f0.nth(i)].name)) {
                 let names: Vec<_> = l.iter().map(|n| format!("`{}`", g.name(*n))).collect();
                 fail(im.ty_tok, format!("not all trait items implemented, missing one of: {}", names.join(", ")));
             }
@@ -317,7 +317,7 @@ fn check_projected(g: &G, fx: &mut Fx, ti: &TImpl, at: u32) {
 /// a token, until `impl_types`.
 fn item_at(g: &G, x: Def) -> u32 {
     match dk(x) {
-        d::FN => g.fns[di(x)].sig - 1,
+        d::FN => g.fns[FnId::of(x)].sig - 1,
         d::CONST => g.consts[ConstId::of(x)].tok - 1,
         _ => g.type_at[di(x)] - 1,
     }
@@ -343,7 +343,7 @@ fn match_items(g: &G, own: &Header, t: &Trait) -> Vec<Def> {
             }
             let new = match dk(of_trait) {
                 d::CONST => true,
-                d::FN => g.fns[di(of_trait)].inl & collect::NEWFN != 0,
+                d::FN => g.fns[FnId::of(of_trait)].inl & collect::NEWFN != 0,
                 _ => false,
             };
             if new && collect::older(g, of_trait) {
@@ -351,7 +351,7 @@ fn match_items(g: &G, own: &Header, t: &Trait) -> Vec<Def> {
             }
             match dk(x) {
                 d::FN => {
-                    let declared = &g.fns[di(of_trait)];
+                    let declared = &g.fns[FnId::of(of_trait)];
                     if g.feat(mac::FINALF) && collect::is_final(g, declared) {
                         let name = g.name(name);
                         fail(
@@ -362,7 +362,7 @@ fn match_items(g: &G, own: &Header, t: &Trait) -> Vec<Def> {
                         );
                     }
                     let track = declared.track;
-                    let f = g.fns.at(di(x));
+                    let f = g.fns.at(FnId::of(x));
                     f.track |= track;
                     (f.self_ty, f.igt, f.b0, f.nb, f.home) = (ty, im.gt, b0, nb as u16, Home::Impl(im.id).into());
                 }
@@ -419,11 +419,11 @@ fn nothing_missing(g: &G, im: &Impl, tr: TraitId, t: &Trait, items: &[Def]) {
         }
     }
     for i in (0..t.nf).filter(|i| fns[*i as usize].is_none()) {
-        let f = &g.fns[(t.f0 + i) as usize];
+        let f = &g.fns[t.f0.nth(i)];
         let lacks = if f.body == 0 {
             !may_lack(f.sig)
         } else {
-            *g.staged > g.old.modules && collect::bodiless(g, mkdef(d::FN, t.f0 + i), im.ty_tok)
+            *g.staged > g.old.modules && collect::bodiless(g, t.f0.nth(i).def(), im.ty_tok)
         };
         if lacks {
             missing.push((f.sig, f.name));
@@ -537,7 +537,7 @@ fn plain_head(g: &'static G, fx: &mut Fx, im: &Impl, args: Ty) {
     let ty = g.trargs(x.tr, &x.args)[0];
     for &(_, i, _) in g.items(im) {
         match dk(i) {
-            d::FN => g.fns.at(di(i)).self_ty = ty,
+            d::FN => g.fns.at(FnId::of(i)).self_ty = ty,
             d::CONST => g.consts.at(ConstId::of(i)).self_ty = ty,
             _ => {}
         }
@@ -1007,7 +1007,7 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
     }
     for &(n, x, vis) in g.items(im) {
         if dk(x) == d::FN {
-            let f = g.fns.at(di(x));
+            let f = g.fns.at(FnId::of(x));
             f.vis = vis;
             f.self_ty = ty;
             f.igt = im.gt;

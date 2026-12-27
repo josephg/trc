@@ -3959,7 +3959,7 @@ impl<'g> X<'g> {
         let g = self.g;
         let from = if g.tok(q - 1) == k::PATH { *g.root } else { self.module };
         let x = g.lexical(from, g.tok(q).payload(), 1);
-        if dk(x) == d::FN && crate::collect::fn_attr(g, di(x) as u32, "proc_macro").is_some() {
+        if dk(x) == d::FN && crate::collect::fn_attr(g, FnId::of(x), "proc_macro").is_some() {
             fail(q, "can't use a procedural macro from the same crate that defines it");
         }
     }
@@ -6411,6 +6411,14 @@ impl G {
     }
     /// Where this crate has the token at `q`: in the innermost macro of its own that wrote it, else in the call.
     pub fn text_of(&self, q: u32) -> u32 {
+        self.text_in(q, |open| self.own(open))
+    }
+    /// The same, but a macro of a library counts too.
+    pub fn text_of_any(&self, q: u32) -> u32 {
+        self.text_in(q, |_| true)
+    }
+    /// The same for the macros whose text begins at a token for which `counts` holds.
+    fn text_in(&self, q: u32, counts: impl Fn(u32) -> bool) -> u32 {
         let mut p = q;
         while p >= X0 && p != NONE {
             let w = self.sidew(p);
@@ -6425,7 +6433,7 @@ impl G {
             // Whoever passes on an argument leaves the word that it has.
             let passed = c > head || self.tok(c) != self.tok(head) || self.sidew(c + 1) != self.sidew(head + 1);
             let open = self.sidew(head + 1) & !INNER;
-            let of_source = (open >= X0 || open < X0 - PTOKS as u32) && self.own(open);
+            let of_source = (open >= X0 || open < X0 - PTOKS as u32) && counts(open);
             p = match () {
                 _ if open == 0 && passed => self.in_args(p, head),
                 _ if open != 0 && (passed || of_source) => self.in_body(p, head),

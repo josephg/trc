@@ -64,6 +64,11 @@ macro_rules! keys { ($($(#[$about:meta])* $key:ident $kind:ident)*) => { $(
         pub fn nth(self, n: u32) -> Self {
             $key(self.0 + n)
         }
+        /// How many rows it is behind `first`, which is not behind it.
+        #[inline(always)]
+        pub fn behind(self, first: Self) -> u32 {
+            self.0 - first.0
+        }
         /// This row and those behind it, `n` in all.
         #[inline(always)]
         pub fn run(self, n: u32) -> impl DoubleEndedIterator<Item = Self> + ExactSizeIterator + Clone + use<> {
@@ -71,6 +76,7 @@ macro_rules! keys { ($($(#[$about:meta])* $key:ident $kind:ident)*) => { $(
         }
         /// The item `x`, which is known to be one of these.
         #[inline(always)]
+        #[track_caller]
         pub fn of(x: Def) -> Self {
             debug_assert_eq!(dk(x), d::$kind);
             $key(di(x) as u32)
@@ -107,7 +113,29 @@ keys! {
     TraitId TRAIT
     /// A row of `G::consts`: a constant or a static.
     ConstId CONST
+    /// A row of `G::fns`.
+    FnId FN
 }
+/// A key in a row that may have none, in 4 bytes: 0, or the number of the row + 1. Whoever wants to know asks `get`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct Maybe<K>(u32, std::marker::PhantomData<K>);
+impl<K: Key> Maybe<K> {
+    pub const NONE: Self = Maybe(0, std::marker::PhantomData);
+    #[inline(always)]
+    pub fn get(self) -> Option<K> {
+        (self.0 != 0).then(|| K::of_row(self.0 as usize - 1))
+    }
+}
+impl<K: Key> From<Option<K>> for Maybe<K> {
+    #[inline(always)]
+    fn from(x: Option<K>) -> Self {
+        Maybe(x.map_or(0, |k| k.row() as u32 + 1), std::marker::PhantomData)
+    }
+}
+// SAFETY: none.
+unsafe impl<K> crate::zeroed::Zeroed for Maybe<K> {}
+
 /// What a bound asks of its arguments.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Asked {
@@ -219,7 +247,7 @@ pub enum Giver {
     /// `type T;` in this trait, or what an `impl Trait` in the result of one of its fns stands for.
     Trait(TraitId),
     /// The `impl Trait` in the result of this fn.
-    Fn(u32),
+    Fn(FnId),
     /// The same in an alias, while no fn is known that says what it is.
     Alias,
 }
@@ -238,7 +266,7 @@ impl GiverBits {
         } else if self.0 == Self::ALIAS {
             Giver::Alias
         } else {
-            Giver::Fn(self.0 & !Self::OPAQUE)
+            Giver::Fn(FnId(self.0 & !Self::OPAQUE))
         }
     }
     /// The trait, if it is of one.
@@ -262,7 +290,7 @@ impl GiverBits {
         }
     }
     #[inline]
-    pub fn as_fn(self) -> Option<u32> {
+    pub fn as_fn(self) -> Option<FnId> {
         match self.get() {
             Giver::Fn(f) => Some(f),
             _ => None,
@@ -283,7 +311,7 @@ impl From<Giver> for GiverBits {
     fn from(x: Giver) -> Self {
         let bits = match x {
             Giver::Trait(tr) => tr.0,
-            Giver::Fn(f) => Self::OPAQUE | f,
+            Giver::Fn(f) => Self::OPAQUE | f.0,
             Giver::Alias => Self::ALIAS,
         };
         debug_assert!(Self(bits).get() == x);
@@ -418,3 +446,132 @@ unsafe impl crate::zeroed::Zeroed for ImplItem {}
 // SAFETY: trait 0, and `Own`.
 unsafe impl crate::zeroed::Zeroed for GiverBits {}
 unsafe impl crate::zeroed::Zeroed for HomeBits {}
+
+/// What has code of its own: `Instance::f`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Callable {
+    /// Below `NBF` one that the compiler makes, as `FDROP`.
+    Fn(FnId),
+    Closure(u32),
+}
+/// `Callable` in 4 bytes.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(transparent)]
+pub struct CallableBits(u32);
+impl CallableBits {
+    const CLOSURE: u32 = 1 << 31;
+    /// For images and hashes.
+    #[inline(always)]
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+    #[inline(always)]
+    pub const fn of_bits(bits: u32) -> Self {
+        CallableBits(bits)
+    }
+    #[inline(always)]
+    pub fn closure(c: u32) -> Self {
+        CallableBits(Self::CLOSURE | c)
+    }
+    #[inline(always)]
+    pub fn get(self) -> Callable {
+        match self.as_fn() {
+            Some(f) => Callable::Fn(f),
+            None => Callable::Closure(self.0 & !Self::CLOSURE),
+        }
+    }
+    #[inline(always)]
+    pub fn as_fn(self) -> Option<FnId> {
+        (self.0 & Self::CLOSURE == 0).then_some(FnId(self.0))
+    }
+    #[inline(always)]
+    pub fn as_closure(self) -> Option<u32> {
+        (self.0 & Self::CLOSURE != 0).then_some(self.0 & !Self::CLOSURE)
+    }
+    #[inline(always)]
+    #[track_caller]
+    pub fn expect_closure(self) -> u32 {
+        self.as_closure().expect("a fn is taken for a closure")
+    }
+    /// The fn, where it is known to be one.
+    #[inline(always)]
+    #[track_caller]
+    pub fn expect_fn(self) -> FnId {
+        self.as_fn().expect("a closure is taken for a fn")
+    }
+    #[inline(always)]
+    pub fn is_closure(self) -> bool {
+        self.0 & Self::CLOSURE != 0
+    }
+}
+impl From<FnId> for CallableBits {
+    #[inline(always)]
+    fn from(f: FnId) -> Self {
+        CallableBits(f.0)
+    }
+}
+impl PartialEq<FnId> for CallableBits {
+    #[inline(always)]
+    fn eq(&self, f: &FnId) -> bool {
+        self.0 == f.0
+    }
+}
+// SAFETY: fn 0.
+unsafe impl crate::zeroed::Zeroed for CallableBits {}
+
+/// What a linker knows by a name.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Linked {
+    Fn(FnId),
+    Static(ConstId),
+}
+/// `Linked` in 4 bytes.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[repr(transparent)]
+pub struct LinkedBits(u32);
+impl LinkedBits {
+    const STATIC: u32 = 1 << 31;
+    /// For images.
+    #[inline(always)]
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+    #[inline(always)]
+    pub const fn of_bits(bits: u32) -> Self {
+        LinkedBits(bits)
+    }
+    #[inline(always)]
+    pub fn get(self) -> Linked {
+        if self.0 & Self::STATIC == 0 {
+            Linked::Fn(FnId(self.0))
+        } else {
+            Linked::Static(ConstId(self.0 & !Self::STATIC))
+        }
+    }
+    #[inline(always)]
+    pub fn as_fn(self) -> Option<FnId> {
+        (self.0 & Self::STATIC == 0).then_some(FnId(self.0))
+    }
+    /// The static, where it is known to be one.
+    #[inline(always)]
+    #[track_caller]
+    pub fn expect_static(self) -> ConstId {
+        self.as_static().expect("a fn is taken for a static")
+    }
+    #[inline(always)]
+    pub fn as_static(self) -> Option<ConstId> {
+        (self.0 & Self::STATIC != 0).then_some(ConstId(self.0 & !Self::STATIC))
+    }
+}
+impl From<FnId> for LinkedBits {
+    #[inline(always)]
+    fn from(f: FnId) -> Self {
+        LinkedBits(f.0)
+    }
+}
+impl From<ConstId> for LinkedBits {
+    #[inline(always)]
+    fn from(c: ConstId) -> Self {
+        LinkedBits(Self::STATIC | c.0)
+    }
+}

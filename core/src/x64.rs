@@ -201,6 +201,10 @@ fn vex_start(o: Opcode, at: Operands) -> Option<Start> {
         Start { bytes, len: 5 }
     })
 }
+/// `op` as `Cg::rr` has it, with `0f` in its low byte.
+fn opcode(f: u32, op: u32) -> Opcode {
+    Opcode { prefix: prefix(f), map: Map::Plain, op: (op >> 8) as u8, wide: f & W != 0 }
+}
 /// That of the flags `f` as `Cg::head` has them.
 fn prefix(f: u32) -> Prefix {
     match f & (P16 | F3 | F2) {
@@ -225,12 +229,6 @@ impl Cg<X64> {
     /// Prefixes, opcode and ModRM byte `m`, whose register fields are `r`, `x` (index) and `b` (rm or base).
     #[inline(always)]
     fn head(&mut self, f: u32, op: u32, m: u32, r: u32, x: u32, b: u32) {
-        if self.vex && op & 0xff == 0x0f {
-            let o = Opcode { prefix: prefix(f), map: Map::Plain, op: (op >> 8) as u8, wide: f & W != 0 };
-            if self.as_vex(o, Operands { mode: m as u8, reg: r, index: x, base: b }) {
-                return;
-            }
-        }
         let mut n = 1 + (op & 0xff == 0x0f) as usize;
         let mut v = op as u64 | ((m | (r & 7) << 3) as u64) << (8 * n);
         n += 1;
@@ -367,6 +365,42 @@ impl Cg<X64> {
     pub fn rm(&mut self, f: u32, op: u32, r: u32, b: u32, off: i32) {
         self.rmx(f, op, r, b, RSP, 0, off)
     }
+    /// `rr` for an instruction on vectors or floats, which may have to be in the form of AVX (`Cg::vex`). What works on
+    /// general registers does not ask for that: it is most of all code.
+    fn xr(&mut self, f: u32, op: u32, r: u32, m: u32) {
+        if !(self.vex && self.as_vex(opcode(f, op), Operands::registers(r, m))) {
+            self.rr(f, op, r, m);
+        }
+    }
+    /// `rmx` for such a one.
+    #[allow(clippy::too_many_arguments)]
+    fn xmx(&mut self, f: u32, op: u32, r: u32, b: u32, x: u32, s: u32, off: i32) {
+        if !(self.vex && self.vex_memory(opcode(f, op), r, b, x, s, off)) {
+            self.rmx(f, op, r, b, x, s, off);
+        }
+    }
+    pub fn xm(&mut self, f: u32, op: u32, r: u32, b: u32, off: i32) {
+        self.xmx(f, op, r, b, RSP, 0, off)
+    }
+    #[cold]
+    fn vex_memory(&mut self, o: Opcode, r: u32, b: u32, x: u32, s: u32, off: i32) -> bool {
+        let (mode, len) = match off {
+            0 if b & 7 != 5 => (0, 0),
+            _ if fits8(off) => (0x40, 1),
+            _ => (0x80, 4),
+        };
+        let indexed = b & 7 == RSP || x != RSP;
+        let low = if indexed { 4 } else { b & 7 };
+        let at = Operands { mode: (mode | low) as u8, reg: r, index: if x == RSP { 0 } else { x }, base: b };
+        if !self.as_vex(o, at) {
+            return false;
+        }
+        if indexed {
+            self.e(((x & 7) << 3 | b & 7 | s << 6) as u64, 1);
+        }
+        self.e(off as u32 as u64, len);
+        true
+    }
     /// ALU operation `o` (0 add, 1 or, 4 and, 5 sub, 6 xor, 7 cmp) on `d`, for kind `k`; in 8 and 16 bits only if
     /// `narrow`.
     fn alu(&mut self, o: u32, k: u8, narrow: bool, d: u32, s: Src) {
@@ -474,12 +508,12 @@ impl Cg<X64> {
     fn vmov(&mut self, d: u32, s: u32) {
         match (d > 31, s > 31) {
             (true, true) => self.vv(0, 0x280f, d, s),
-            (true, _) => self.rr(P16 | W, 0x6e0f, d & 31, s),
-            _ => self.rr(P16 | W, 0x7e0f, s & 31, d),
+            (true, _) => self.xr(P16 | W, 0x6e0f, d & 31, s),
+            _ => self.xr(P16 | W, 0x7e0f, s & 31, d),
         }
     }
     fn vv(&mut self, f: u32, op: u32, d: u32, s: u32) {
-        self.rr(f, op, d & 31, s & 31);
+        self.xr(f, op, d & 31, s & 31);
     }
     fn fcmp(&mut self, b: &Ir, k: u8, c: Inst) -> u32 {
         // `<` as `>` the other way round: only those are false for NaN by one flag.
@@ -521,7 +555,7 @@ impl Cg<X64> {
         if ins.op == op::BITS {
             let n = self.ireg(b, ins.a, A);
             let d = self.fdst(b, i);
-            self.rr(P16 | (k & 3 == 3) as u32 * W, 0x6e0f, d & 31, n);
+            self.xr(P16 | (k & 3 == 3) as u32 * W, 0x6e0f, d & 31, n);
             return self.ffin(b, i, d);
         }
         let n = self.freg(b, ins.a, XA);
@@ -568,7 +602,7 @@ impl Cg<X64> {
                 1,
             );
             let d = self.dst(b, i);
-            self.rr(P16, 0x7e0f, t & 31, d);
+            self.xr(P16, 0x7e0f, t & 31, d);
             self.alu(4, 10, false, d, Src::I(1));
             return self.fin(b, i, d);
         }
@@ -609,18 +643,18 @@ impl Cg<X64> {
                 self.mov(A, n);
                 self.rr(W, 0x85, A, A);
                 let big = self.hop(S);
-                self.rr(f, 0x2a0f, d & 31, A);
+                self.xr(f, 0x2a0f, d & 31, A);
                 let end = self.hop(16);
                 self.land(big);
                 self.mov(B, A);
                 self.shr(A, 1);
                 self.alu(4, 10, false, B, Src::I(1));
                 self.alu(1, KPTR, false, A, Src::R(B));
-                self.rr(f, 0x2a0f, d & 31, A);
+                self.xr(f, 0x2a0f, d & 31, A);
                 self.vv(fp(to), 0x580f, d, d);
                 self.land(end);
             } else {
-                self.rr(f, 0x2a0f, d & 31, n);
+                self.xr(f, 0x2a0f, d & 31, n);
             }
             return self.ffin(b, i, d);
         }
@@ -645,14 +679,14 @@ impl Cg<X64> {
                 self.movi(XB, 0x43e0_0000_0000_0000);
                 self.vv(P16, 0x2e0f, XA, XB);
                 let big = self.hop(HS);
-                self.rr(F2 | W, 0x2c0f, A, XA & 31);
+                self.xr(F2 | W, 0x2c0f, A, XA & 31);
                 self.rr(W, 0x85, A, A);
                 let e1 = self.hop(NS);
                 self.movi(A, 0);
                 let e2 = self.hop(16);
                 self.land(big);
                 self.vv(F2, 0x5c0f, XA, XB);
-                self.rr(F2 | W, 0x2c0f, A, XA & 31);
+                self.xr(F2 | W, 0x2c0f, A, XA & 31);
                 self.rr(W, 0xba0f, 7, A);
                 self.e(63, 1); // btc: the bit was set if it was too large
                 let e3 = self.hop(HS);
@@ -662,7 +696,7 @@ impl Cg<X64> {
                 }
             }
             7 => {
-                self.rr(F2 | W, 0x2c0f, A, XA & 31);
+                self.xr(F2 | W, 0x2c0f, A, XA & 31);
                 self.alu(7, KPTR, false, A, Src::I(1));
                 let e1 = self.hop(1); // no overflow: not the smallest
                 self.vv(0, 0x570f, XB, XB);
@@ -691,7 +725,7 @@ impl Cg<X64> {
                 self.vv(F2, 0x5f0f, XA, XB);
                 self.movi(XB, (hi as f64).to_bits() as i64);
                 self.vv(F2, 0x5d0f, XA, XB);
-                self.rr(F2 | W, 0x2c0f, A, XA & 31);
+                self.xr(F2 | W, 0x2c0f, A, XA & 31);
             }
         }
         let d = self.dst(b, i);
@@ -1030,9 +1064,9 @@ impl Cg<X64> {
         self.movi(x, -(n as i64));
         let top = self.code.n;
         if let Some((s, o)) = s {
-            self.rmx(0, MOVUPS, 0, s, x, 0, o + n);
+            self.xmx(0, MOVUPS, 0, s, x, 0, o + n);
         }
-        self.rmx(0, MOVUPS + 0x100, 0, d, x, 0, doff + n);
+        self.xmx(0, MOVUPS + 0x100, 0, d, x, 0, doff + n);
         self.alu(0, KPTR, false, x, Src::I(16));
         self.e((0x75 | ((top as i32 - self.code.n as i32 - 2) as u8 as u32) << 8) as u64, 2);
         if x == RCX {
@@ -1045,7 +1079,7 @@ impl Emit for Cg<X64> {
         g: &G,
         cgs: &[Self],
         _: &[crate::link::Batch],
-        fnpos: &crate::util::VArr<crate::link::FnPlace>,
+        fnpos: &crate::util::VArr<crate::link::FnPlace, FnId>,
         o: crate::link::Order,
         threads: usize,
     ) -> (*mut u8, usize) {
@@ -1161,7 +1195,7 @@ impl Emit for Cg<X64> {
     fn memx(&mut self, store: bool, k: u8, r: u32, n: u32, ix: Option<(u32, u32)>, off: i32) {
         let (x, s) = ix.unwrap_or((RSP, 0));
         if r > 31 {
-            return self.rmx(fp(k), if store { 0x110f } else { 0x100f }, r & 31, n, x, s, off);
+            return self.xmx(fp(k), if store { 0x110f } else { 0x100f }, r & 31, n, x, s, off);
         }
         let (f, op) = match (store, k & 3) {
             (true, 0) => (if r > 3 { P8 } else { 0 }, 0x88),
@@ -1175,7 +1209,7 @@ impl Emit for Cg<X64> {
     }
     fn wide(&mut self, store: bool, lg: u8, v: u32, n: u32, off: i32) {
         if lg == 4 {
-            return self.rm(0, if store { MOVUPS + 0x100 } else { MOVUPS }, v, n, off);
+            return self.xm(0, if store { MOVUPS + 0x100 } else { MOVUPS }, v, n, off);
         }
         // vmovups, of `v` below 8: VEX or EVEX, the opcode, and always four bytes of offset.
         let b = if n > 7 { 0xc1u64 } else { 0xe1 } | if lg == 6 { 0x10 } else { 0 };
@@ -1198,8 +1232,8 @@ impl Emit for Cg<X64> {
                 3 => (0x7e0f, 0xd60f, F3, P16),
                 _ => (0x6e0f, 0x7e0f, P16, P16),
             };
-            c.rm(f, load, 0, s, soff + at);
-            c.rm(g, store, 0, d, doff + at);
+            c.xm(f, load, 0, s, soff + at);
+            c.xm(g, store, 0, d, doff + at);
         };
         let n = size as i32;
         if (16..=32).contains(&n) {
@@ -1256,7 +1290,7 @@ impl Emit for Cg<X64> {
             if bytes == 32 {
                 self.vex(L256, 1, 0x28, d, 0, s); // vmovaps
             } else {
-                self.rr(0, 0x280f, d, s);
+                self.xr(0, 0x280f, d, s);
             }
         }
     }
@@ -1265,8 +1299,8 @@ impl Emit for Cg<X64> {
         self.e(0x77f8c5, 3);
     }
     fn copy16(&mut self, d: u32, doff: i32, s: u32, soff: i32) {
-        self.rm(0, MOVUPS, 0, s, soff);
-        self.rm(0, MOVUPS + 0x100, 0, d, doff);
+        self.xm(0, MOVUPS, 0, s, soff);
+        self.xm(0, MOVUPS + 0x100, 0, d, doff);
     }
     fn objaddr(&mut self, r: u32, o: u32) {
         self.codeaddr(r, ROBJ | o);
@@ -1802,7 +1836,7 @@ impl Emit for Cg<X64> {
             op::BITS => {
                 let n = self.freg(b, x, XA);
                 let d = self.dst(b, i);
-                self.rr(P16 | wd(k), 0x7e0f, n & 31, d);
+                self.xr(P16 | wd(k), 0x7e0f, n & 31, d);
                 self.fin(b, i, d);
             }
             op::UMULH => {
@@ -2071,7 +2105,7 @@ impl Emit for Cg<X64> {
     }
     fn call_to(&mut self, g: &G, target: CodeRef) {
         let f = if let Some(f) = target.as_fn() {
-            Some(&g.fns[f as usize]).filter(|f| f.body == 0)
+            Some(&g.fns[f]).filter(|f| f.body == 0)
         } else {
             None
         };
@@ -2271,7 +2305,7 @@ impl Emit for Cg<X64> {
         if mem || l.kind != 0 && ins.x == 0 {
             let bytes = (cnt as u64 * l.size as u64) as u32;
             if !mem && b.cval(val) == Some(0) {
-                self.rr(P16, 0xef0f, 0, 0);
+                self.xr(P16, 0xef0f, 0, 0);
             } else {
                 let v = if mem {
                     let (s, so) = self.base(b, val, A);
@@ -2280,14 +2314,14 @@ impl Emit for Cg<X64> {
                 } else {
                     self.ireg(b, val, A)
                 };
-                self.rr(P16 | wd(kind), 0x6e0f, 0, v); // movd, movq
+                self.xr(P16 | wd(kind), 0x6e0f, 0, v); // movd, movq
                 if kind & 3 == 0 {
-                    self.rr(P16, 0x600f, 0, 0);
+                    self.xr(P16, 0x600f, 0, 0);
                 } // punpcklbw
                 if kind & 3 < 2 {
                     self.e(0x00c0_700f_f2, 5);
                 } // pshuflw 0
-                self.rr(P16, 0x700f, 0, 0);
+                self.xr(P16, 0x700f, 0, 0);
                 self.e(if kind & 3 == 3 { 0x44 } else { 0 }, 1); // pshufd
             }
             let (n, off) = self.base(b, dp, B);
@@ -2295,15 +2329,15 @@ impl Emit for Cg<X64> {
             if bytes < 16 {
                 let mut o = 0;
                 if bytes & 8 != 0 {
-                    self.rm(P16, 0xd60f, 0, n, off);
+                    self.xm(P16, 0xd60f, 0, n, off);
                     o += 8;
                 }
                 if bytes & 4 != 0 {
-                    self.rm(P16, 0x7e0f, 0, n, off + o);
+                    self.xm(P16, 0x7e0f, 0, n, off + o);
                     o += 4;
                 }
                 if bytes & 3 != 0 {
-                    self.rr(P16, 0x7e0f, 0, A);
+                    self.xr(P16, 0x7e0f, 0, A);
                 }
                 if bytes & 2 != 0 {
                     self.mem(true, 9, A, n, off + o);
@@ -2318,11 +2352,11 @@ impl Emit for Cg<X64> {
                 self.blocks(n, off, None, bytes);
             } else {
                 for j in 0..bytes as i32 / 16 {
-                    self.rm(0, MOVUPS + 0x100, 0, n, off + j * 16);
+                    self.xm(0, MOVUPS + 0x100, 0, n, off + j * 16);
                 }
             }
             if bytes & 15 != 0 {
-                self.rm(0, MOVUPS + 0x100, 0, n, off + bytes as i32 - 16);
+                self.xm(0, MOVUPS + 0x100, 0, n, off + bytes as i32 - 16);
             }
             return;
         }

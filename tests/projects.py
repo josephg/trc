@@ -4,9 +4,12 @@ Each of its programs has to say what it should, and to be the same file every ti
 import argparse
 import os
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 # Per project its crates: name, "lib" or "bin", what it needs, its text, what the program has to print, and maybe more options.
@@ -118,7 +121,97 @@ PROJECTS = {
         ("near", "lib", [], "pub enum E<S> { T, L { u: S } }\nimpl<S: Clone> Clone for E<S> { fn clone(&self) -> Self { match self { Self::L { u } => Self::L { u: u.clone() }, Self::T => Self::T } } }", None),
         ("clones", "bin", ["near"], 'use near::E; struct W(E<u32>); trait Make { type Out; fn make(&self) -> Self::Out; } struct P { x: u32 }\nimpl Make for W { type Out = P; fn make(&self) -> P { match self.0.clone() { E::L { u } => Self::Out { x: u }, E::T => Self::Out { x: 0 } } } }\nfn main() { println!("{}", W(E::L { u: 5 }).make().x); }', "5"),
     ],
+    # The body of `join` for `str` comes from the image of the library, and the closures in it were looked for by the program, which with other options takes nothing from there (clap).
+    "second_body": [
+        ("words", "lib", [], "pub fn both() -> Vec<String> { vec![String::from(\"a\"), String::from(\"b\")] }", None),
+        ("aborts", "bin", ["words"], 'fn main() { println!("{}", words::both().join(", ")); }', "a, b", ["-C", "panic=abort"]),
+    ],
+    # `twice` is asked for by the C library alone, and is of a crate that the program does not call (mlua, rustls).
+    "asked_by_c": [
+        ("gives", "lib", [], "#[no_mangle] pub extern \"C\" fn twice(x: u32) -> u32 { x * 2 }", None),
+        ("binds", "lib", ["gives"], 'use gives as _;\n#[link(name = "part", kind = "static")] extern "C" { fn four(x: u32) -> u32; }\npub fn f(x: u32) -> u32 { unsafe { four(x) } }', None),
+        ("calls", "bin", ["binds"], 'fn main() { println!("{}", binds::f(3)); }', "12"),
+        ("too", "bin", ["binds"], 'fn main() { println!("{}", binds::f(4)); }', "16"),
+        # At the same time, another library: each program has a list of its own of what it has read (bat).
+        ("others", "lib", ["gives"], 'use gives as _;\n#[link(name = "more", kind = "static")] extern "C" { fn nine() -> u32; }\npub fn f() -> u32 { unsafe { nine() } }', None),
+        *((f"nine{i}", "bin", ["others"], 'fn main() { println!("{}", others::f()); }', "18") for i in range(4)),
+    ],
+    # A build script finds a jobserver that is there: with the one of the cargo that made the plan `make` did one thing after the other (jemalloc in fd-find). With one
+    # thread it has nothing to give, so first something is put in.
+    "jobs": [
+        (
+            "script",
+            "bin",
+            [],
+            'use std::io::{Read, Write};\nfn main() { let l = std::env::var("CARGO_MAKEFLAGS").unwrap(); let l = l.split("--jobserver-auth=").nth(1).unwrap(); let (r, w) = l.split_once(\',\').unwrap(); '
+            'let mut b = [b\'+\']; std::fs::OpenOptions::new().write(true).open(format!("/dev/fd/{w}")).unwrap().write_all(&b).unwrap(); '
+            'std::fs::File::open(format!("/dev/fd/{r}")).unwrap().read_exact(&mut b).unwrap(); }',
+            None,
+        ),
+        ("ran", "run", ["script"], None, None),
+        ("last", "bin", ["ran"], 'fn main() { println!("done"); }', "done"),
+    ],
+    # cargo names files from the folder of the package: from there, too, a file in an attribute is looked for, not from where the compiler began (clap).
+    "doc_files": [
+        ("words", "lib", [], "#![doc = include_str!(\"words.md\")]\n#[doc = include_str!(\"words.md\")]\npub fn f() -> usize { include_str!(\"words.md\").len() }", None),
+        ("reads", "bin", ["words"], 'fn main() { println!("{}", words::f()); }', "6"),
+    ],
+    # Machine code is for programs that make it in the same way. That of one with `panic=abort` cleans nothing up, and `sorts` was missing in the output of the other.
+    "ways": [
+        (
+            "b",
+            "lib",
+            [],
+            'pub struct Told(pub &\'static str);\nimpl Drop for Told { fn drop(&mut self) { print!("{} ", self.0); } }\n'
+            'pub fn sorts(n: u32) -> u32 { let _t = Told("sorts"); let mut v: Vec<(u32, String)> = (0..n).map(|x| (n - x, x.to_string())).collect(); '
+            'v.sort_by(|a, b| if a.0 == 3 { panic!() } else { a.0.cmp(&b.0) }); v[0].0 }\n'
+            'pub fn each<T>(v: Vec<T>, f: impl Fn(T)) { v.into_iter().for_each(|x| { let _t = Told("item"); f(x) }) }',
+            None,
+        ),
+        *(
+            (
+                f"u{i}",
+                "bin",
+                ["b"],
+                'fn main() { println!("{}", std::panic::catch_unwind(|| b::sorts(30)).is_err()); '
+                'println!("{}", std::panic::catch_unwind(|| b::each(vec![1, 2], |x| if x == 2 { panic!() })).is_err()); }',
+                "sorts true\nitem item true",
+                ["-C", f"opt-level={i % 2 * 3}"],
+            )
+            for i in range(4)
+        ),
+        *(
+            (f"a{i}", "bin", ["b"], "fn main() { b::each(vec![1], |_| ()); if std::env::args().count() > 5 { b::sorts(30); } }", "item", ["-C", "panic=abort"])
+            for i in range(4)
+        ),
+    ],
 }
+
+
+# What is edited while the compiler stays: the crate, the text and what comes in its place, and what each program says then. Code that was made in any way is made anew.
+EDITS = {
+    "ways": ("b", 'Told("sorts")', 'Told("sorted")', {**{f"u{i}": "sorted true\nitem item true" for i in range(4)}, **{f"a{i}": "item" for i in range(4)}}),
+}
+# Files beside the crates of a project.
+FILES = {"doc_files": {"words.md": "words\n"}}
+# What a project needs of C: static libraries, the name and the text of each.
+C = {
+    "asked_by_c": [
+        ("part", "unsigned twice(unsigned); unsigned four(unsigned x) { return twice(twice(x)); }"),
+        ("more", "unsigned twice(unsigned); unsigned v[3] = {4, 5}; static unsigned sum(void) { return v[0] + v[1]; } unsigned nine(void) { return twice(sum()); }"),
+    ]
+}
+
+
+def c_library(name, text, at):
+    """Makes `lib{name}.a` in `at`. Is there a compiler for that?"""
+    cc = shutil.which("cc") or shutil.which("clang")
+    if not cc or not shutil.which("ar"):
+        return False
+    (at / f"{name}.c").write_text(text)
+    subprocess.run([cc, "-c", "-O1", f"{name}.c", "-o", f"{name}.o"], cwd=at, check=True)
+    subprocess.run(["ar", "rcs", f"lib{name}.a", f"{name}.o"], cwd=at, check=True)
+    return True
 
 
 def plan(crates, at):
@@ -126,12 +219,18 @@ def plan(crates, at):
     lines, number = [], {c[0]: i for i, c in enumerate(crates)}
     below = {}
     for name, kind, needs, text, _, *more in crates:
+        if kind == "run":
+            # A build script, with what cargo said when the plan was made.
+            old = "\x1eCARGO_MAKEFLAGS=-j --jobserver-fds=997,998 --jobserver-auth=997,998"
+            lines.append("\x1f".join(["R", str(number[needs[0]]), "\x1d" + str(at), old, f"{at}/{needs[0]}-{needs[0]}"]))
+            below[name] = [needs[0], *below[needs[0]]]
+            continue
         (at / f"{name}.rs").write_text(text)
         below[name] = sorted({n for d in needs for n in [d, *below[d]]}, key=number.get)
-        words = ["--crate-name", name, "--edition=2021", str(at / f"{name}.rs"), "--crate-type", kind, "--out-dir", str(at)]
+        words = ["--crate-name", name, "--edition=2021", f"{name}.rs", "--crate-type", kind, "--out-dir", str(at)]
         words += ["--emit=metadata,link" if kind == "lib" else "--emit=link", "-C", f"metadata={name}", "-C", f"extra-filename=-{name}"]
         words += [w for options in more for w in options]
-        words += ["-L", f"dependency={at}", *(w for d in needs for w in ("--extern", f"{d}={at}/lib{d}-{d}.rmeta"))]
+        words += ["-L", f"dependency={at}", "-L", f"native={at}", *(w for d in needs if d != "ran" for w in ("--extern", f"{d}={at}/lib{d}-{d}.rmeta"))]
         head = ["L" if kind == "lib" else "P", " ".join(str(number[n]) for n in below[name])]
         lines.append("\x1f".join([*head, "\x1d" + str(at), *words]))
     return "\n".join(lines) + "\n"
@@ -195,9 +294,46 @@ def rounds(derust, name, at, programs, times, threads):
 def run(derust, name, crates, times, threads):
     with tempfile.TemporaryDirectory() as d:
         at = Path(d)
+        if not all(c_library(*x, at) for x in C.get(name, [])):
+            print(f"projects: {name} is left out, there is no C compiler")
+            return []
+        for file, text in FILES.get(name, {}).items():
+            (at / file).write_text(text)
         (at / "plan").write_text(plan(crates, at))
         programs = [(at / f"{c[0]}-{c[0]}", c[4]) for c in crates if c[1] == "bin"]
-        return rounds(derust, name, at, programs, times, threads)
+        bad = rounds(derust, name, at, programs, times, threads)
+    return bad + (edited(derust, name, crates, threads) if name in EDITS else [])
+
+
+def edited(derust, name, crates, threads):
+    """Builds, edits, and builds again in the same process."""
+    crate, old, new, says = EDITS[name]
+    with tempfile.TemporaryDirectory() as d:
+        at = Path(d)
+        (at / "plan").write_text(plan(crates, at))
+        env = {**os.environ, "DERUST_WORLD": str(at / "plan"), "DERUST_STAY": "1"}
+        with subprocess.Popen([derust, "x.rs", threads], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as p:
+            clock = threading.Timer(60, p.kill)
+            clock.start()
+            bad = [] if p.stdout.readline().startswith("built 0 ") else [f"{name}, staying: the first build fails"]
+            file = at / f"{crate}.rs"
+            text = file.read_text()
+            assert old in text
+            time.sleep(0.05)  # A file that was changed just before it was read is read again.
+            file.write_text(text.replace(old, new))
+            for _ in range(2):  # The second time there is nothing to do.
+                p.stdin.write("build\n")
+                p.stdin.flush()
+                if not bad and not p.stdout.readline().startswith("built 0 "):
+                    bad.append(f"{name}, staying: the build after an edit fails")
+            p.stdin.close()
+            p.wait()
+            clock.cancel()
+        for program, right in says.items() if not bad else []:
+            out = subprocess.run([at / f"{program}-{program}"], capture_output=True, text=True, timeout=10).stdout.strip()
+            if out != right:
+                bad.append(f"{name}, after an edit: {program} says {out!r}, not {right!r}")
+        return bad
 
 
 def run_plan(derust, file, times, threads):

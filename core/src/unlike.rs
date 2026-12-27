@@ -40,8 +40,8 @@ enum Shape {
 impl G {
     /// The type of fn `f` with the arguments that have these names: `fn(u8) -> T {path::<T>}`.
     #[cold]
-    pub fn name_of_fn(&self, f: u32, args: &[String]) -> String {
-        let f = &self.fns[f as usize];
+    pub fn name_of_fn(&self, f: FnId, args: &[String]) -> String {
+        let f = &self.fns[f];
         let named = |ty: Ty| {
             let given = |i: usize| args.get(i).cloned().unwrap_or("_".into());
             crate::wording::replace_params(&self.tyname(ty), given)
@@ -60,8 +60,8 @@ impl G {
         format!("{lifetimes}{unsafety}{abi}{signature} {{{path}}}")
     }
     /// What the type of the fn `f` itself is.
-    fn kind_of_item(&self, f: u32) -> &'static str {
-        let f = &self.fns[f as usize];
+    fn kind_of_item(&self, f: FnId) -> &'static str {
+        let f = &self.fns[f];
         if !f.derived() || f.import != 2 {
             return "fn item";
         }

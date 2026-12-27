@@ -391,17 +391,14 @@ impl Lives {
 impl Maker<'_, '_> {
     /// The errors about lifetimes that come from outside.
     pub fn outlives(&mut self) -> Vec<(u32, String)> {
-        let f = self.fx.cur;
-        if f == NONE {
-            return vec![];
-        }
+        let Some(f) = self.fx.cur else { return vec![] };
         let calm = self.calm();
         if calm && self.g.bck < borrowck::SHOW {
             return vec![];
         }
         let Some(sig) = self.fx.known_sig(f) else {
             if self.fx.has_text(f) {
-                fail(self.g.fns[f as usize].sig, "the lifetimes in this signature are not known");
+                fail(self.g.fns[f].sig, "the lifetimes in this signature are not known");
             }
             return vec![];
         };
@@ -444,8 +441,8 @@ impl Maker<'_, '_> {
         for _ in 0..sig.n {
             s.fresh();
         }
-        if self.fx.cur != NONE {
-            s.here = self.g.fns[self.fx.cur as usize].sig;
+        if self.fx.cur.is_some() {
+            s.here = self.g.fns[self.fx.cur.unwrap()].sig;
         }
         self.shadowed = self.shadows();
         if self.shadowed {
@@ -515,10 +512,10 @@ impl Maker<'_, '_> {
     }
     /// Is there an `impl Trait` in the type of parameter `i` of the fn that is read?
     fn names_hidden(&self, i: u32) -> bool {
-        if self.fx.cur == NONE {
+        if self.fx.cur.is_none() {
             return false;
         }
-        let fun = &self.g.fns[self.fx.cur as usize];
+        let fun = &self.g.fns[self.fx.cur.unwrap()];
         let mut l = vec![];
         if i < fun.nparams as u32 {
             self.opaques_in(self.g.tylist[(fun.params + i) as usize], &mut 0, &mut l);
@@ -746,7 +743,7 @@ impl Maker<'_, '_> {
             return;
         }
         let (b, why) = if to == NONE {
-            let ret = self.g.fns[self.fx.cur as usize].ret;
+            let ret = self.g.fns[self.fx.cur.unwrap()].ret;
             if let Some(h) = &sig.hides {
                 self.leaves_fn(s, &a);
                 if !self.only_hidden(ret) {
@@ -853,7 +850,7 @@ impl Maker<'_, '_> {
     /// The result `from` in the body of an `async fn`, for which its text says `p`.
     fn give_out(&mut self, s: &mut Lives, p: &Pat, from: u32, tk: u32) {
         let g = self.g;
-        let Some(it) = g.fns[self.fx.cur as usize].opaques.checked_sub(1) else {
+        let Some(it) = g.fns[self.fx.cur.unwrap()].opaques.checked_sub(1) else {
             return;
         };
         let Some(b) = g.bounds.slice(g.atys[it as usize].b0 as usize, 2).get(1) else {
@@ -861,7 +858,7 @@ impl Maker<'_, '_> {
         };
         let ty = g.tuple_of(b.args)[1];
         let Some(a) = self.held(s, from) else { return };
-        if self.fx.known_sig(self.fx.cur).is_some_and(|g| g.hides.is_some()) {
+        if self.fx.known_sig(self.fx.cur.unwrap()).is_some_and(|g| g.hides.is_some()) {
             self.leaves_fn(s, &a);
             if self.only_hidden(ty) {
                 return s.hidden.push((a, tk));
@@ -2622,7 +2619,7 @@ impl Maker<'_, '_> {
         let Tk::FnDef(f, a) = self.g.tys[t as usize] else {
             return None;
         };
-        let fun = &self.g.fns[f as usize];
+        let fun = &self.g.fns[f];
         let sig = self.fx.known_sig(f)?;
         // What an `impl Trait` in it captures is not in its type.
         if sig.hides.is_none() && sig.out.is_none() && self.about(fun.ret) & (LIVES | OPEN) == 0 {
@@ -2932,10 +2929,10 @@ impl Maker<'_, '_> {
     /// Is there such a bound here?
     fn shadows(&self) -> bool {
         let g = self.g;
-        if self.fx.cur == NONE {
+        if self.fx.cur.is_none() {
             return false;
         }
-        let fun = &g.fns[self.fx.cur as usize];
+        let fun = &g.fns[self.fx.cur.unwrap()];
         let mut bounds = g.bounds.slice(fun.b0 as usize, fun.nb as usize).iter();
         bounds.any(|b| b.tr.is_trait() && self.has_impls(g.trargs(b.tr.expect_trait(), &b.args)[0]))
     }
@@ -3221,7 +3218,7 @@ impl Maker<'_, '_> {
         }
         // Those in `Self` may not be known; but in a fn of the impl that is what its header says.
         let me = s.sig.as_ref().and_then(|x| x.me.as_ref()).map(regions_of);
-        let own = (self.fx.cur != NONE).then(|| g.fns[self.fx.cur as usize].self_ty);
+        let own = self.fx.cur.map(|f| g.fns[f].self_ty);
         let around = (g.own_life_count(it) + g.trait_life_count(it)) as usize;
         let mut caught = a.l.get(around..).unwrap_or(&[]);
         let of: Vec<Full> = g
@@ -3579,7 +3576,7 @@ impl Maker<'_, '_> {
         while i < all.len() {
             let id = all[i];
             i += 1;
-            crate::ceval::fields(g, id);
+            crate::ceval::fields(g, id as usize);
             let x = &g.adts[id as usize];
             let (n, np) = (if x.lt == 0 { 0 } else { g.lifes_of(x.lt).len() }, x.np as usize);
             let fixed = if id == g.lang[La::PHANTOM as usize] {
@@ -3697,24 +3694,23 @@ impl Maker<'_, '_> {
     // ------------------------------------------------------------ calls
     fn called(&mut self, s: &mut Lives, sig: &Sig, i: usize, tk: u32) {
         let c = self.fx.tl.calls[i];
-        if c.f == NONE {
-            self.called_value(s, sig, &c, tk);
-        } else {
-            self.called_fn(s, sig, &c, tk);
+        match c.f {
+            None => self.called_value(s, sig, &c, tk),
+            Some(_) => self.called_fn(s, sig, &c, tk),
         }
     }
     fn called_fn(&mut self, s: &mut Lives, here: &Sig, c: &Called, tk: u32) {
         s.gave.clear();
-        let mut fun = &self.g.fns[c.f as usize];
+        let mut f = c.f.unwrap();
+        let mut fun = &self.g.fns[f];
         let mut args: Vec<Ty> = (0..fun.np as u32)
             .map(|i| self.looked_up(self.fx.ltl.get((c.gv + i) as usize).copied().unwrap_or(NONE)))
             .collect();
-        let mut c = *c;
-        if let Some((f, of)) = self.of_derived(fun, &args) {
-            (c.f, args, fun) = (f, of, &self.g.fns[f as usize]);
+        if let Some((of_impl, of)) = self.of_derived(fun, &args) {
+            (f, args, fun) = (of_impl, of, &self.g.fns[of_impl]);
         }
-        let c = &c;
-        let Some(sig) = self.fx.known_sig(c.f) else {
+        let c = &Called { f: Some(f), ..*c };
+        let Some(sig) = self.fx.known_sig(f) else {
             s.lose([NONE; 2]);
             return;
         };
@@ -3729,8 +3725,8 @@ impl Maker<'_, '_> {
             && args.iter().all(none)
             && !self.lives_in(c.to)
             && !given.iter().any(|n| self.lives_in(*n))
-            && !self.fx.takes_fn(c.f, c.gv)
-            && !self.asks_any(c.f)
+            && !self.fx.takes_fn(f, c.gv)
+            && !self.asks_any(f)
             && !args.iter().any(|t| s.clos.contains_key(t))
         {
             return;
@@ -3743,7 +3739,7 @@ impl Maker<'_, '_> {
             if self.g.tok(c.said) == k::LT && self.g.tok(self.g.skip_angles(c.said)) != k::PATH {
                 self.said_args(s, here, c, &sig, &own, &parts, &args, tk);
             }
-            self.said_type(s, here, c.f, &sig, &own, &parts, &args, tk);
+            self.said_type(s, here, f, &sig, &own, &parts, &args, tk);
         }
         if let Some(tr) = fun.of_trait() {
             let lifes = own_lifes(self.g, self.g.traits[tr].lt);
@@ -3813,7 +3809,7 @@ impl Maker<'_, '_> {
         let bounds = self.g.bounds.slice(fun.b0 as usize, fun.nb as usize);
         // Is something given that can be called?
         let code = |t: &Ty| mods(*t) == 0 && matches!(self.g.tys[*t as usize], Tk::FnDef(..) | Tk::FnPtr(..));
-        let some = !s.clos.is_empty() || args.iter().any(code) || self.fx.takes_fn(c.f, c.gv);
+        let some = !s.clos.is_empty() || args.iter().any(code) || self.fx.takes_fn(f, c.gv);
         for b in bounds {
             if some && !self.called_as(s, b, bounds, &sig, &own, &parts, &args, tk) {
                 self.called_back(s, b, None, &own, &parts, &args, tk);
@@ -3821,7 +3817,7 @@ impl Maker<'_, '_> {
             }
             self.bound_asks(s, here, b, &sig, &own, &parts, &args, tk);
         }
-        self.general(s, here, c.f, &sig, &own, &parts, &args, tk);
+        self.general(s, here, f, &sig, &own, &parts, &args, tk);
         self.for_any_life(s, here, c, &sig, &args, tk);
     }
     /// The fn asks for `for<'a> T: Foo<'a>`, and of the parameter that is given for `T` only `Foo<'x>` is known.
@@ -3863,7 +3859,7 @@ impl Maker<'_, '_> {
             let types = self
                 .g
                 .tylist
-                .slice(self.g.fns[c.f as usize].params as usize, self.g.fns[c.f as usize].nparams as usize);
+                .slice(self.g.fns[c.f.unwrap()].params as usize, self.g.fns[c.f.unwrap()].nparams as usize);
             let at = types.iter().position(|t| {
                 let mut has = false;
                 self.all_params(*t, &mut |i| has |= t::PARAM0 + i == ask.who);
@@ -3928,7 +3924,7 @@ impl Maker<'_, '_> {
         tk: u32,
     ) {
         let g = self.g;
-        let fun = &g.fns[c.f as usize];
+        let fun = &g.fns[c.f.unwrap()];
         let list = if fun.gt & !GC != 0 {
             fun.gt & !GC
         } else {
@@ -4762,7 +4758,7 @@ impl Maker<'_, '_> {
         let Tk::FnDef(i, a) = self.g.tys[t as usize] else {
             return;
         };
-        let fun = &self.g.fns[i as usize];
+        let fun = &self.g.fns[i];
         // Which impl it is of, and what an `async fn` gives, is not said by its own text.
         if fun.of_trait().is_some() {
             return;
@@ -5242,13 +5238,13 @@ impl Maker<'_, '_> {
     }
     /// A call of a closure, of a pointer to a fn, or of an object.
     /// A fn that `derive` makes has no text. It is that of the trait, whose types are then these.
-    fn of_derived(&mut self, fun: &Func, args: &[Ty]) -> Option<(u32, Vec<Ty>)> {
+    fn of_derived(&mut self, fun: &Func, args: &[Ty]) -> Option<(FnId, Vec<Ty>)> {
         if !fun.derived() || fun.import == 2 || args.contains(&NONE) {
             return None;
         }
         let im = &self.g.timpls[fun.home.expect_impl() as usize];
         let tr = &self.g.traits[im.tr];
-        let f = (tr.f0..tr.f0 + tr.nf).find(|f| self.g.fns[*f as usize].name == fun.name)?;
+        let f = (tr.f0.run(tr.nf)).find(|f| self.g.fns[*f].name == fun.name)?;
         let of: Option<Vec<Ty>> = self
             .g
             .trargs(im.tr, &im.args)
@@ -5259,12 +5255,12 @@ impl Maker<'_, '_> {
         Some((f, of?))
     }
     /// The value that is called is the fn `f` itself: as if by its name.
-    fn called_item(&mut self, s: &mut Lives, sig: &Sig, c: &Called, (f, args): (u32, Ty), tk: u32) {
+    fn called_item(&mut self, s: &mut Lives, sig: &Sig, c: &Called, (f, args): (FnId, Ty), tk: u32) {
         let gv = self.fx.ltl.len() as u32;
-        if self.g.fns[f as usize].np != 0 {
+        if self.g.fns[f].np != 0 {
             self.fx.ltl.extend(self.g.tuple_of(args));
         }
-        self.called_fn(s, sig, &Called { f, gv, args: (c.args.0 + 1, c.args.1), to: c.to, said: 0 }, tk);
+        self.called_fn(s, sig, &Called { f: Some(f), gv, args: (c.args.0 + 1, c.args.1), to: c.to, said: 0 }, tk);
         self.fx.ltl.truncate(gv as usize);
     }
     /// A call of a value whose type has an impl of `FnOnce`.
@@ -5832,7 +5828,7 @@ impl Maker<'_, '_> {
     }
     /// What rustc says if `a` has to outlive `b`, as `report_region_error` does.
     fn said_of(&self, sig: &Sig, params: &[(u32, u32)], a: u32, b: u32, why: Why) -> String {
-        let fun = &self.g.fns[self.fx.cur as usize];
+        let fun = &self.g.fns[self.fx.cur.unwrap()];
         let named = |x: u32| sig.names.iter().any(|n| n.1 == x);
         let of = |x: u32| sig.params.iter().position(|p| p.l.contains(&x));
         let anon = if named(b) && !named(a) {

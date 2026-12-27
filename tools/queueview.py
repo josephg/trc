@@ -187,13 +187,14 @@ def many(jobs):
         lines = [line for line in text[total.end() if total else 0 :].splitlines() if re.match(r"(ok|fails|out) +\S+ +\d|\S+: apps\.py ends", line)]
         counts = {}
         for line in lines:
-            for what in [line.split()[0] if re.match("ok|fails|out", line) else "not compared", *re.findall(r"engine: (right|wrong|not tried)", line)]:
-                what = "engine " + what if what in ("right", "wrong", "not tried") else what
+            for what in [line.split()[0] if re.match("ok|fails|out", line) else "not compared", *re.findall(r"engine: (right|wrong|now and then|not tried)", line)]:
+                what = "engine " + what if what in ("right", "wrong", "now and then", "not tried") else what
                 counts[what] = counts.get(what, 0) + 1
         done, of = len(lines), int(total[1]) if total else 0
         shown = dict(run, total=of, done=done, counts=counts, short=shorten(run["command"]), who=whose(run["name"], run["folder"], run["command"], ""), kind="many programs", cores=0, arrived=run["start"], cpu=0)
         if now - run["seen"] < 5:
-            alive.append(dict(shown, jobs=begun_by(run, jobs)))
+            last = text.rstrip().rpartition("\n")[2]
+            alive.append(dict(shown, jobs=begun_by(run, jobs), note=last[3:] if last.startswith("-- waits") else ""))
             continue
         later = next((other for other in runs[i + 1 :] if other["work"] == run["work"]), None)
         whole = total and done >= of
@@ -361,7 +362,7 @@ body { font: 15px/1.45 system-ui, sans-serif; max-width: 1000px; margin: 0 auto;
  h1 { font-size: 2em; line-height: 1.2; margin: .2em 0 } .lines { font-size: 1.15em; margin-bottom: 1em; overflow-wrap: anywhere } .lines b { font-variant-numeric: tabular-nums } h2 { font-size: 1em; margin: 1.6em 0 .3em }
 .dim, .job small { color: var(--dim) } .bad { color: var(--bad) } .why { font-weight: 600; margin: .3em 0 }
 .job { display: grid; grid-template-columns: 11em 1fr 18em; gap: 0 1em; padding: .4em 0; border-top: 1px solid var(--line); cursor: pointer }
-.job small { display: block } .job code { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap } .job.open code { white-space: pre-wrap; overflow-wrap: anywhere }
+.job small { display: block } .job small.bad { color: var(--bad) } .job code { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap } .job.open code { white-space: pre-wrap; overflow-wrap: anywhere }
 .many .bar { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; margin: .3em 0; grid-column: 1 / 4 } .bar i { display: block; height: 100%; background: var(--good) }
 dialog { width: min(1100px, 96vw); height: 92vh; max-width: none; max-height: none; box-sizing: border-box; border: 1px solid var(--line); border-radius: 8px; padding: 0 } dialog[open] { display: flex; flex-direction: column } dialog::backdrop { background: #0008 }
 #top { padding: .7em 1em; border-bottom: 1px solid var(--line); overflow-wrap: anywhere } #top button { float: right; font: inherit; margin-left: 1em } #what { max-height: 6em; overflow: auto; font: 12px/1.4 ui-monospace, monospace; color: var(--dim) }
@@ -377,19 +378,23 @@ const span = s => (s = Math.max(0, Math.round(s)), s < 60 ? s + " s" : s < 3600 
 function add(to, tag, text, cls) { const e = to.appendChild(document.createElement(tag)); e.textContent = text; if (cls) e.className = cls; return e }
 const clock = t => (t = Math.max(0, Math.round(t)), (t >= 3600 ? Math.floor(t / 3600) + ":" + String(Math.floor(t % 3600 / 60)).padStart(2, "0") : Math.floor(t / 60)) + ":" + String(t % 60).padStart(2, "0"))
 const at = t => new Date(t * 1000).toTimeString().slice(0, 5)
+let leafAnswers = false
 // One machine: its part of the page, and what the server there says every two seconds.
 function machine(name, base) {
 const box = $("machines").appendChild(document.createElement("section")); box.className = "machine"; box.id = name; box.append($("new").content.cloneNode(true))
 const part = x => box.querySelector("." + x), link = add($("all"), "a", name); link.href = "#" + name
 const me = { name, base, inform, doing, jobs: () => s ? [...s.many, ...s.running, ...s.waiting, ...s.done] : [] }
 part("title").textContent = name
-function tell() { link.textContent = s ? `${name}: ${s.title}, ${s.busy.toFixed(0)} of ${s.cores} cores at work, ${s.running.length} running, ${s.waiting.length} waiting` : `${name}: no answer` }
+function tell() {
+  if (name == "leaf") leafAnswers = !!s
+  link.textContent = s ? `${name}: ${s.title}, ${s.busy.toFixed(0)} of ${s.cores} cores at work, ${s.running.length} running, ${s.waiting.length} waiting` : `${name}: no answer` }
 function show(id, jobs, times) {
   const box = part(id); box.textContent = ""
   if (!jobs.length) add(box, "div", "nothing", "dim")
   for (const j of jobs) {
     const row = add(box, "div", "", "job")
     add(add(row, "div", j.who), "small", "on " + name + (j.kind ? ", " + j.kind : "") + (j.cores && j.kind != "timing alone" ? ", " + j.cores + (j.cores > 1 ? " cores" : " core") : "") + (j.note ? ", " + j.note : ""))
+    if (name == "simbox" && leafAnswers && ["busy", "build"].includes(j.kind) && id != "done") add(row.firstChild, "small", "tests belong on leaf", "bad")
     add(row, "code", j.short).title = j.command + "\\n" + j.folder
     const [big, small, bad] = times(j), t = add(row, "div", big, bad ? "time bad" : "time"); add(t, "small", small)
     row.onclick = () => { if (!String(getSelection())) look(j, me) }
@@ -427,6 +432,7 @@ function draw() {
 // What a run over many programs does now: its time is mostly spent in line.
 function doing(j) {
   const work = j.jobs.filter(x => x.start), wait = j.jobs.filter(x => !x.start)
+  if (j.note) return j.note
   if (work.length) return "at work on " + (work.map(x => x.on).filter(x => x).join(", ") || "its next program")
   return wait.length ? "waiting for the machine for " + span(s.now - Math.min(...wait.map(x => x.arrived))) : "getting ready"
 }
