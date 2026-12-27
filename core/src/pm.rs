@@ -224,7 +224,9 @@ fn parts<'g>(g: &'g G, m: &Macro) -> [&'g str; 3] {
     [(); 3].map(|_| l.next().unwrap())
 }
 /// Bits of `Shared::shadow` that only the imports of the crate told.
-static HIDDEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// By crate of a project, for all goes of it.
+static HIDDEN: [std::sync::atomic::AtomicU32; crate::shared::CRATES] =
+    [const { std::sync::atomic::AtomicU32::new(0) }; crate::shared::CRATES];
 impl G {
     pub fn is_helper(&self, m: &Macro, name: &str) -> bool {
         parts(self, m)[1].split(' ').any(|h| h == name)
@@ -238,7 +240,7 @@ impl G {
             .or_else(|| crate::attr::TESTS.iter().find(|x| x.0 == self.name(name)).map(|x| x.1));
         if let Some(b) = bit {
             if *self.mac.shadow & b == 0 {
-                HIDDEN.fetch_or(b, Relaxed);
+                HIDDEN[self.win.first()].fetch_or(b, Relaxed);
                 crate::fail(0, "a renamed macro");
             }
         }
@@ -246,12 +248,12 @@ impl G {
     /// Did `renames` find one? Then all is done once more, and `note_foreign` knows.
     #[cold]
     pub fn renamed(&self) -> bool {
-        *self.mac.procs && HIDDEN.load(Relaxed) & !*self.mac.shadow != 0
+        *self.mac.procs && HIDDEN[self.win.first()].load(Relaxed) & !*self.mac.shadow != 0
     }
     /// Once all crates are known: the names that matter where attributes are read.
     #[cold]
     pub fn note_foreign(&self) {
-        *self.mac.shadow.get_mut() |= HIDDEN.load(Relaxed);
+        *self.mac.shadow.get_mut() |= HIDDEN[self.win.first()].load(Relaxed);
         for i in self.all(&self.mac.defs) {
             let d = self.mac.defs[i];
             if !d.native.foreign() {
@@ -423,6 +425,16 @@ fn limit() -> u32 {
         .and_then(|x| x.parse().ok())
         .filter(|x| *x > 0)
         .unwrap_or(60)
+}
+/// The crate `name` of a project is done: its macros end.
+pub fn end_of(name: &str, metadata: &str) {
+    let of = format!("\0{name}\0{metadata}");
+    let done: Vec<_> = KIDS.lock().unwrap_or_else(|e| e.into_inner()).extract_if(.., |k| k.0.ends_with(&of)).collect();
+    for k in done {
+        if let Some(mut k) = held(&k.1).take() {
+            k.stop();
+        }
+    }
 }
 /// No call is under way and none comes: ends all.
 pub fn end() {
@@ -1115,7 +1127,7 @@ pub fn call(g: &G, m: &Macro, call: u32, a: &[u32], b: &[u32], place: u64, first
     let name = g.name(m.name);
     // A library that is compiled again for a row, or whose body is read here, was compiled with other variables.
     let (own, me) = (g.crates.last().unwrap(), g.crate_at(call));
-    let (vars, whose) = if g.given.is_none() && std::ptr::eq(own, me) {
+    let (vars, whose) = if g.win.no == 0 && g.given.is_none() && std::ptr::eq(own, me) {
         ("", String::new())
     } else {
         (&me.vars[..], format!("{path}\0{}\0{}", me.name, me.metadata))

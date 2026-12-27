@@ -9,13 +9,13 @@ use crate::{
     glob::*,
     image::{self, Free, Image},
     load::{self, Lib, Libs, X0},
-    opts, pm,
+    opts, par, pm,
     shared::{self, Lists, One, Sees, Window},
     util,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::*};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 /// Is this process one for a project?
 static ON: AtomicBool = AtomicBool::new(false);
@@ -370,10 +370,10 @@ fn text_in(dir: &std::path::Path) -> usize {
         .sum()
 }
 /// As often may a crate be read again, because something it needs was found too late.
-const GOES: usize = 3;
+pub const GOES: usize = 3;
 /// Divides what the ground leaves of the tables among the crates, each with room for `GOES` goes. The windows of call
 /// `i` are number 1 + i * GOES and those behind it.
-fn divide(g: &G, all: &[Call]) -> Result<Vec<Window>, String> {
+fn divide(g: &G, all: &[Call]) -> Result<(Vec<Window>, Vec<usize>), String> {
     let sizes: Vec<usize> = all
         .iter()
         .map(|c| text_of(c) + (64 << 10))
@@ -400,7 +400,7 @@ fn divide(g: &G, all: &[Call]) -> Result<Vec<Window>, String> {
             row = end;
         }
     }
-    Ok(l)
+    Ok((l, sizes))
 }
 /// Where the text and the tokens of the first crate may go, behind those of the library.
 fn place(g: &G) -> Free {
@@ -417,6 +417,9 @@ struct Project {
     all: Vec<Call>,
     /// Which call makes the library at this path, without its ending.
     makers: HashMap<String, usize>,
+    threads: usize,
+    /// About how much text each reads.
+    sizes: Vec<usize>,
     /// The window that a call was done with.
     done: Vec<OnceLock<u16>>,
 }
@@ -440,6 +443,8 @@ impl Project {
     /// Compiles crate `i`: a library up to its signatures, and its bodies are checked if `checks`; or a program.
     fn compile(&self, i: usize, lib: bool) -> Result<(), Stop> {
         let c = &self.all[i];
+        // Libraries come side by side, each on one thread; the program has all.
+        let own = opts::Opts { threads: if lib { 1 } else { self.threads }, ..c.o.clone() };
         let fails = |e: String| {
             opts::error(&e, "");
             Stop::Failed
@@ -459,7 +464,7 @@ impl Project {
             let no = (1 + i * GOES + go) as u16;
             let _ = SEES[no as usize].set(Sees::new(sees.iter().copied().chain([no]).collect()));
             let r = drive::once(Job {
-                o: &c.o,
+                o: &own,
                 base: Some(self.on.clone()),
                 externs: externs.clone(),
                 procs: procs.clone(),
@@ -474,6 +479,7 @@ impl Project {
             });
             match r {
                 Ok(()) => {
+                    pm::end_of(&c.o.name, &c.o.metadata);
                     let _ = self.done[i].set(no);
                     return Ok(());
                 }
@@ -509,18 +515,20 @@ pub fn run(path: &str, o: &opts::Opts) -> i32 {
     match project(all, o) {
         Ok(p) => {
             let n = p.all.len();
-            for i in 0..n {
-                let began = std::time::Instant::now();
-                if let Err(e) = p.compile(i, i + 1 != n) {
-                    eprintln!("project: crate `{}` ({i}) failed: {e:?}", p.all[i].o.name);
-                    return 1;
-                }
-                if std::env::var_os("TREE_TIMES").is_some() {
-                    eprintln!("crate {:28} {:8.2} ms", p.all[i].o.name, began.elapsed().as_secs_f64() * 1e3);
-                }
+            let threads = if o.threads == 0 { par::cores() } else { o.threads };
+            let r = p.libraries(threads);
+            let libs = start.elapsed().as_secs_f64() * 1e3;
+            let r = r.and_then(|()| p.compile(n - 1, false).map_err(|e| (n - 1, e)));
+            pm::end();
+            if let Err((i, e)) = r {
+                eprintln!("project: crate `{}` ({i}) failed: {e:?}", p.all[i].o.name);
+                return 1;
             }
             if o.time {
-                eprintln!("project: {n} crates, {:.2} ms", start.elapsed().as_secs_f64() * 1e3);
+                eprintln!(
+                    "project: {n} crates, {threads} threads; libraries {libs:.2} ms, all {:.2} ms",
+                    start.elapsed().as_secs_f64() * 1e3
+                );
             }
             0
         }
@@ -528,6 +536,82 @@ pub fn run(path: &str, o: &opts::Opts) -> i32 {
             opts::error(&e, "");
             1
         }
+    }
+}
+impl Project {
+    /// Reads all but the last crate, side by side where they do not need each other. The one with the longest way to
+    /// the end behind it goes first.
+    fn libraries(&self, threads: usize) -> Result<(), (usize, Stop)> {
+        struct State {
+            ready: std::collections::BinaryHeap<(usize, std::cmp::Reverse<usize>)>,
+            left: Vec<usize>,
+            open: usize,
+            failed: Option<(usize, Stop)>,
+        }
+        let n = self.all.len() - 1;
+        let (mut users, mut left) = (vec![vec![]; n], vec![0; n]);
+        for i in 0..n {
+            let (libs, _) = self.externs(i).map_err(|e| {
+                opts::error(&e, "");
+                (i, Stop::Failed)
+            })?;
+            let mut l: Vec<usize> = libs.into_iter().map(|x| x.1).collect();
+            l.sort_unstable();
+            l.dedup();
+            left[i] = l.len();
+            l.into_iter().for_each(|k| users[k].push(i));
+        }
+        let mut way = vec![0; n];
+        for i in (0..n).rev() {
+            way[i] = self.sizes[i] + users[i].iter().map(|k: &usize| way[*k]).max().unwrap_or(0);
+        }
+        let ready = (0..n).filter(|i| left[*i] == 0).map(|i| (way[i], std::cmp::Reverse(i))).collect();
+        let state = Mutex::new(State { ready, left, open: n, failed: None });
+        let more = Condvar::new();
+        let work = || {
+            let mut s = state.lock().unwrap();
+            loop {
+                if s.open == 0 || s.failed.is_some() {
+                    return;
+                }
+                let Some((_, std::cmp::Reverse(i))) = s.ready.pop() else {
+                    s = more.wait(s).unwrap();
+                    continue;
+                };
+                drop(s);
+                let r = self.compile(i, true);
+                s = state.lock().unwrap();
+                match r {
+                    Ok(()) => {
+                        s.open -= 1;
+                        for k in &users[i] {
+                            s.left[*k] -= 1;
+                            if s.left[*k] == 0 {
+                                s.ready.push((way[*k], std::cmp::Reverse(*k)));
+                            }
+                        }
+                    }
+                    // Of several errors the first one of the plan is told.
+                    Err(e) => {
+                        if s.failed.is_none_or(|f| f.0 > i) {
+                            s.failed = Some((i, e));
+                        }
+                    }
+                }
+                more.notify_all();
+            }
+        };
+        std::thread::scope(|t| {
+            for _ in 1..threads.min(n) {
+                let _ = std::thread::Builder::new().stack_size(256 << 20).spawn_scoped(t, || {
+                    par::low(256 << 20);
+                    work()
+                });
+            }
+            work()
+        });
+        let s = state.into_inner().unwrap();
+        s.failed.map_or(Ok(()), Err)
     }
 }
 
@@ -544,7 +628,6 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
         }
     }
     for c in &mut all {
-        c.o.threads = o.threads;
         c.o.externs.retain(|e| {
             let of_std = home.is_some() && std::path::Path::new(&e.1).parent() == home.as_deref();
             if of_std && !more.contains(e) {
@@ -583,7 +666,8 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
         only_lib: true,
     })
     .map_err(|_| "cannot read the library")?;
-    shared::set_windows(divide(GROUND.get().unwrap(), &all)?);
+    let (windows, sizes) = divide(GROUND.get().unwrap(), &all)?;
+    shared::set_windows(windows);
     let mut makers = HashMap::new();
     for (i, c) in all.iter().enumerate() {
         for f in [&c.o.rlib, &c.o.rmeta] {
@@ -593,7 +677,7 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
         }
     }
     let done = all.iter().map(|_| OnceLock::new()).collect();
-    Ok(Project { on, std, all, makers, done })
+    Ok(Project { threads: o.threads, on, std, all, makers, sizes, done })
 }
 
 /// The lists that all crates of a project enter things in, for the ground.

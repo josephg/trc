@@ -68,7 +68,8 @@ impl Fine {
 /// In a round that is not strict: does it still wait for what another import will define? That goes before all that
 /// globs bring, so the first round of that kind takes only names that no import has. Often it is enough: `pub use lib
 /// as path; pub use fill::*;` with a glob in `fill` that needs `path`.
-static CAREFUL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static CAREFUL: [std::sync::atomic::AtomicBool; crate::shared::CRATES] =
+    [const { std::sync::atomic::AtomicBool::new(false) }; crate::shared::CRATES];
 /// A definition, and where it is visible under the name that was looked up.
 type Seen = (Def, u32);
 /// What `sym` is in module `m` for module `from`: 0 if it is private there. `strict`: `WAIT` if that may change;
@@ -88,7 +89,7 @@ fn look(g: &G, m: u32, sym: u32, ns: usize, strict: bool, from: u32) -> Seen {
     let x = &g.modules[m as usize];
     let r = if r.0 != 0 && dk(r.0) != d::IMPORT {
         r
-    } else if r.0 != 0 && (strict || CAREFUL.load(std::sync::atomic::Ordering::Relaxed)) {
+    } else if r.0 != 0 && (strict || CAREFUL[g.win.no as usize].load(std::sync::atomic::Ordering::Relaxed)) {
         return (WAIT, 0);
     } else if x.globs != 0 {
         if !g.mac.awaited.is_empty()
@@ -524,12 +525,12 @@ impl Imports {
                 any = true;
                 false
             });
-            let careful = CAREFUL.load(std::sync::atomic::Ordering::Relaxed);
+            let careful = CAREFUL[g.win.no as usize].load(std::sync::atomic::Ordering::Relaxed);
             if !any && !strict && !careful {
                 break;
             }
             self.loose |= any && !strict;
-            CAREFUL.store(strict && !any, std::sync::atomic::Ordering::Relaxed);
+            CAREFUL[g.win.no as usize].store(strict && !any, std::sync::atomic::Ordering::Relaxed);
             strict = any;
         }
     }

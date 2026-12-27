@@ -1404,7 +1404,7 @@ pub fn lints(g: &G, p: u32, end: u32) {
     if !crate::inside() && g.own(p) {
         g.lintat.lock().unwrap().push((p, end));
         if g.tok(p) & 63 == k::IDENT && matches!(g.name(g.tok(p) >> 6), "warn" | "deny" | "forbid") {
-            crate::lint::seen();
+            crate::lint::seen(g);
         }
     }
     if p + 1 == end || g.tok(p + 1) & 63 != k::LP {

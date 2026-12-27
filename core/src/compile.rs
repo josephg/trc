@@ -471,7 +471,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         stabs: Default::default(),
         lintat: Default::default(),
         docmacs: Default::default(),
-        lint: Default::default(),
+        lint: Phase::new(lint::Lints::of(job.win.no)),
         lay: VArr::new(LOCAL as usize),
         tylist: VArr::new(cap * 2),
         tymap: Default::default(),

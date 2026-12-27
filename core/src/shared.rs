@@ -75,6 +75,13 @@ pub struct Window {
     pub rows: (u32, u32),
 }
 impl Window {
+    /// The number of the first go of this crate.
+    pub fn first(&self) -> usize {
+        match self.no as usize {
+            0 => 0,
+            n => n - (n - 1) % crate::project::GOES,
+        }
+    }
     /// Takes possession of the rows.
     pub fn claim(&self) {
         for i in self.rows.0 as usize >> STEP..self.rows.1 as usize >> STEP {

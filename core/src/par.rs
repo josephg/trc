@@ -98,6 +98,10 @@ pub fn forked() {
         s.thread.store(null_mut(), Relaxed);
     }
 }
+/// As many as run at the same time here, up to 16: a second one for each core still helps a little.
+pub fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(16))
+}
 /// How many threads there are.
 pub fn size() -> usize {
     SIZE.load(Relaxed).max(1)

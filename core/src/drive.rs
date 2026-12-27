@@ -219,7 +219,9 @@ pub enum Stop {
 pub fn once(j: Job) -> Result<(), Stop> {
     show(false);
     let r = once1(j);
-    pm::end();
+    if !crate::project::on() {
+        pm::end();
+    }
     r
 }
 
