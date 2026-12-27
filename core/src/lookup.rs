@@ -123,7 +123,7 @@ impl G {
     }
     /// A struct or enum in the (global) type `t` that is not visible in all of the area `from`.
     pub fn hidden(&self, t: Ty, from: u32) -> Option<&Adt> {
-        if t == Ty::NONE || t.is_local() || self.gp(t.base()) & 128 == 0 {
+        if t == Ty::NONE || t.is_local() || !self.nature(t.base()).has_any(Nature::HIDDEN) {
             return None;
         }
         let list = |a: u32, n: u32| {
@@ -245,7 +245,7 @@ impl G {
                 }
             }
         }
-        if self.gp(ty.base()) & 128 == 0 {
+        if !self.nature(ty.base()).has_any(Nature::HIDDEN) {
             return;
         }
         let v = self.trargs(tr, &args).iter().fold(

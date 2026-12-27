@@ -411,7 +411,7 @@ fn nothing_missing(g: &G, im: &Impl, tr: TraitId, t: &Trait, items: &[Def]) {
     }
     for i in (0..t.nt).filter(|i| types[*i as usize].is_none()) {
         let a = &g.atys[t.t0.nth(i)];
-        if a.name != lex::s::IMPL && a.hid == 0 && !may_lack(a.tok) {
+        if a.name != lex::s::IMPL && a.hid.is_none() && !may_lack(a.tok) {
             missing.push((a.tok, a.name));
         }
     }
@@ -659,8 +659,8 @@ pub fn coercions(g: &'static G, fx: &mut Fx) {
     for i in g.own_timpls() {
         let im = &g.timpls[i];
         let l = g.traits[im.tr].lang;
-        let disp = l == La::DISPATCH as u8 + 1;
-        if !disp && l != La::COERCE as u8 + 1 || im.neg {
+        let disp = l.is(La::DISPATCH);
+        if !disp && !l.is(La::COERCE) || im.neg {
             continue;
         }
         let name = if disp { "DispatchFromDyn" } else { "CoerceUnsized" };

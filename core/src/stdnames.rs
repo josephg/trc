@@ -64,14 +64,14 @@ pub fn lang_items(g: &G) {
     }
     for i in (0..g.traits.len()).map(TraitId::new) {
         let t = &g.traits[i];
-        if t.lang != 0 {
-            l[t.lang as usize - 1] = i.bits();
+        if let Some(lang) = t.lang.get() {
+            l[lang as usize] = i.bits();
         }
     }
     for i in (0..g.adts.len()).map(AdtId::new) {
         let t = &g.adts[i];
-        if t.lang != 0 {
-            l[t.lang as usize - 1] = i.bits();
+        if let Some(lang) = t.lang.get() {
+            l[lang as usize] = i.bits();
         }
     }
     // Core has no attribute for these.
