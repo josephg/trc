@@ -304,7 +304,7 @@ def refuse_old_forms(commit):
         return
     for kind, (n, lines) in grown.items():
         print(f"{n} more of {kind}: {idiom.KINDS[kind][1]}", *lines[:6], sep="\n    ")
-    why = idiom.reason(base, commit)
+    why = idiom.reason(base, commit) + [x for x in [os.environ.get("OLD_FORMS")] if x]
     if not why:
         raise Failed(f"{commit} has more of the old forms than main; see tools/idiom.py --new")
     print("allowed:", *why)

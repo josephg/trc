@@ -33,6 +33,9 @@ KINDS = {
     "token-back": (r"\b(?:q|p|i|at|t) -= 1\b", "a walk backwards by hand"),
 }
 
+# There is nothing better to write yet: the first goes as each table gets a key of its own, the other with a type for types.
+NOT_YET = ("index-cast", "flag-in-number")
+
 
 def numbers(text):
     """{kind: how often it is in the text of a file}"""
@@ -70,7 +73,7 @@ def new(base, commit=None):
                 for kind, n in numbers(line).items():
                     if n:
                         lines[kind].append(f"{name}:{i}: {line.strip()[:150]}")
-    return {kind: (n, lines[kind]) for kind, n in more.items() if n > 0}
+    return {kind: (n, lines[kind]) for kind, n in more.items() if n > 0 and kind not in NOT_YET}
 
 
 def count():
