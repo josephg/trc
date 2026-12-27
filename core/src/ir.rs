@@ -1174,8 +1174,8 @@ impl<'a> Ir<'a> {
     /// Prints the body, for looking at what is made (env `DUMP`).
     #[cold]
     pub fn dump(&self, g: &crate::glob::G, name: &str) {
-        use crate::glob::{res, Tk, TYOWN};
-        let _ = (TYOWN, |t: Tk| t);
+        use crate::glob::{res, Tk};
+        let _ = |t: Tk| t;
         let r = |r: Ref| {
             if r == NOREF {
                 "-".to_string()

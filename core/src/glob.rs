@@ -36,7 +36,7 @@
 //! - `Instance::f`: a fn or a closure, see `keys::Callable`; below `NBF` a fn that the compiler makes, as `FDROP`;
 //! - `Bound::tr`: a trait or an associated type, see `keys::Asked`;
 //! - `vis`: a module, with `LEAK` or without;
-//! - owners in `Names`: a module, `TYOWN` and a type, `TROWN` and a trait; see there for `BLOCK`, `HEAD`, `SCOPE`,
+//! - `Owner`, whose a name in `Names` is: a module, a type or a trait. See there for `BLOCK`, `HEAD`, `SCOPE` and
 //!   `EXT`.
 //!
 //! Where 0 is a number like others, a field that may have none is one more than the number ("+ 1"), or is `NONE`.

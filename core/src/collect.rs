@@ -348,11 +348,11 @@ pub fn macros_of(g: &G, root: u32) -> Vec<(u32, Def, usize)> {
     }
     let mut l = vec![];
     g.names.each(|e| {
-        let sym = e.key as u32 - 1;
+        let sym = e.sym();
         if sym & (EXT | SCOPE | MACSYM) != MACSYM || e.tvis != 0 {
             return;
         }
-        if let Some(i) = mods.iter().position(|m| *m == (e.key >> 32) as u32) {
+        if let Some(i) = mods.iter().position(|m| Owner::from(*m) == e.owner()) {
             l.push((sym, e.ty, i));
         }
     });

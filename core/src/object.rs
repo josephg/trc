@@ -1013,7 +1013,7 @@ impl Fx<'_> {
         let g = self.g;
         if t.kind() != k::IDENT
             || g.traits[tr].np as usize != self.tq.len() + 1
-            || g.names.get(TROWN | tr.bits(), t.payload()).val.is_some()
+            || g.names.get(Owner::of_trait(tr), t.payload()).val.is_some()
             || g.edition_of(start) >= "2021"
         {
             return None;

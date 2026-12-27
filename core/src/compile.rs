@@ -1575,7 +1575,7 @@ fn builtin(g: &G) {
             al: 0,
         }),
     );
-    g.names.set(TROWN | FNONCE.bits(), lex::s::OUTPUT, 0, x);
+    g.names.set(Owner::of_trait(FNONCE), lex::s::OUTPUT, 0, x);
     let x = g
         .fns
         .push(Func {
@@ -1619,7 +1619,7 @@ fn builtin(g: &G) {
             vis: 0,
         })
         .def();
-    g.names.set(TROWN | CLONE.bits(), lex::s::FCLONE, 1, x);
+    g.names.set(Owner::of_trait(CLONE), lex::s::FCLONE, 1, x);
     for _ in FCALL.bits()..FDROP.bits() {
         g.fns.push(Func {
             name: 0,
@@ -1637,7 +1637,7 @@ fn builtin(g: &G) {
         ret: t::UNIT,
         ..g.fns[FCLONE]
     });
-    g.names.set(TROWN | DROP.bits(), lex::s::FDROP, 1, FDROP.def());
+    g.names.set(Owner::of_trait(DROP), lex::s::FDROP, 1, FDROP.def());
     for _ in FMOVED.bits()..NBF.bits() {
         g.fns.push(Func { name: 0, home: HomeBits::OWN, nparams: 0, ..g.fns[FCLONE] });
     }

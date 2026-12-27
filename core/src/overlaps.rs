@@ -346,7 +346,7 @@ pub fn cands(g: &'static G, fx: &mut Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, 
     let mut twins = vec![];
     let mut bad = vec![];
     for &(owner, n, x) in clash {
-        let old = g.names.get(TYOWN | owner, n).val;
+        let old = g.names.get(Owner::of_type(owner), n).val;
         // A variant hides all others of its name.
         if dk(old) == d::VARIANT {
             continue;
@@ -355,7 +355,7 @@ pub fn cands(g: &'static G, fx: &mut Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, 
             di(old) as u32
         } else {
             let c = g.cands.push(Cand { def: old, next: 0 });
-            g.names.set(TYOWN | owner, n, 1, mkdef(d::CANDS, c));
+            g.names.set(Owner::of_type(owner), n, 1, mkdef(d::CANDS, c));
             c
         };
         let of = |x: Def| match dk(x) {

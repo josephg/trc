@@ -386,7 +386,9 @@ impl Drops {
         let (mut found, mut called) = (vec![], vec![vec![]; g.modules.len()]);
         let n = g.syms.count() as u32;
         g.names.each(|e| {
-            let (m, s) = ((e.key >> 32) as u32, e.key as u32 - 1);
+            let (Some(m), s) = (e.owner().as_module(), e.sym()) else {
+                return;
+            };
             if s >= n || m as usize >= g.modules.len() {
                 return;
             }
@@ -476,9 +478,11 @@ pub fn flat_preludes(g: &'static G) {
         }
         let mut l = vec![];
         g.names.each(|e| {
-            let m = (e.key >> 32) as u32;
-            if (m as usize) < n && from[1..].contains(&m) {
-                l.push(e.key as u32 - 1);
+            if e.owner()
+                .as_module()
+                .is_some_and(|m| (m as usize) < n && from[1..].contains(&m))
+            {
+                l.push(e.sym());
             }
         });
         l.sort_unstable();

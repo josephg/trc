@@ -277,7 +277,7 @@ pub fn method(g: &G, f: &Func) {
     let Some(im) = g.impls.slice(0, g.impls.len()).iter().find(|x| x.for_tok != 0 && x.id == id) else {
         return;
     };
-    let tf = g.names.get(TROWN | g.timpls[id as usize].tr.bits(), f.name).val;
+    let tf = g.names.get(Owner::of_trait(g.timpls[id as usize].tr), f.name).val;
     if dk(tf) != d::FN {
         return;
     }

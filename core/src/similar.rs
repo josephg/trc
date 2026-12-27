@@ -13,7 +13,7 @@ use crate::marks::Extent;
 use std::collections::HashMap;
 
 /// The names that each module has of its own, and each enum.
-pub type Names = HashMap<u32, Vec<u32>>;
+pub type Names = HashMap<Owner, Vec<u32>>;
 
 /// Something in scope: its kind, and the token that it is defined at if that is no item.
 struct Found {
@@ -244,27 +244,27 @@ pub fn names_of(g: &G, module: u32) -> Vec<u32> {
     let names = g.lenient.names_of_modules.get_or_init(|| {
         let mut all = Names::new();
         g.names.each(|e| {
-            let (owner, name) = ((e.key >> 32) as u32, e.key as u32 - 1);
+            let (owner, name) = (e.owner(), e.sym());
             // Those of macros have a mark of their own.
-            if name < SCOPE && owner & !(TYOWN - 1) & !TYOWN == 0 {
+            if name < SCOPE {
                 all.entry(owner).or_default().push(name);
             }
         });
         all
     });
-    let (mut open, mut seen, mut all) = (vec![module], vec![], vec![]);
+    let (mut open, mut seen, mut all) = (vec![Owner::from(module)], vec![], vec![]);
     while let Some(owner) = open.pop() {
         if seen.contains(&owner) {
             continue;
         }
         seen.push(owner);
         all.extend(names.get(&owner).into_iter().flatten());
-        if owner & TYOWN != 0 {
+        let Some(module) = owner.as_module() else {
             continue;
-        }
-        open.extend(g.globs_of(owner).into_iter().filter_map(|target| match dk(target) {
-            d::MOD => Some(di(target) as u32),
-            d::TYPE => Some(TYOWN | di(target) as u32),
+        };
+        open.extend(g.globs_of(module).into_iter().filter_map(|target| match dk(target) {
+            d::MOD => Some((di(target) as u32).into()),
+            d::TYPE => Some(Owner::of_type(di(target) as Ty)),
             _ => None,
         }));
     }

@@ -552,7 +552,7 @@ impl Fx<'_> {
             t = self.sh(t);
         }
         let Some(a) = self.adt_of(t) else { return };
-        let x = self.g.names.get(TYOWN | self.g.adts[a as usize].ty, n).val;
+        let x = self.g.names.get(Owner::of_type(self.g.adts[a as usize].ty), n).val;
         if dk(x) == d::VARIANT && self.g.variants[di(x)].kind == 2 && !self.g.old.making {
             let m = format!(
                 "pattern binding `{}` is named the same as one of the variants of the type `{}`",

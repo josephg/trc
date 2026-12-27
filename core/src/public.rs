@@ -49,7 +49,9 @@ impl Reach {
         let root = *g.root;
         let mut names: HashMap<u32, Vec<u32>> = HashMap::default();
         for e in g.names.new_ones() {
-            names.entry((e.key >> 32) as u32).or_default().push(e.key as u32 - 1);
+            if let Some(m) = e.owner().as_module() {
+                names.entry(m).or_default().push(e.sym());
+            }
         }
         let modules = (root..g.modules.len() as u32).map(|m| (g.modules[m as usize].tok, m)).collect();
         let mut reach = Reach { given: HashSet::default(), modules, root };

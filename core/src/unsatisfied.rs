@@ -137,7 +137,7 @@ impl Fx<'_> {
         types.into_iter().any(|ty| {
             let mut own = vec![];
             if let Some(a) = self.adt_of(ty) {
-                own.push(g.names.get(TYOWN | g.adts[a as usize].ty, name).val as Def);
+                own.push(g.names.get(Owner::of_type(g.adts[a as usize].ty), name).val as Def);
             }
             while let Some(x) = own.pop() {
                 if x.is_some() && dk(x) == d::CANDS {

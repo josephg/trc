@@ -116,8 +116,10 @@ fn nothing(g: &G) -> Vec<(u32, String)> {
         return vec![];
     }
     g.names.each(|e| {
-        let m = (e.key >> 32) as u32;
-        l.retain(|x| x.2 != m || !(e.ty.is_some() && g.sees(e.tvis, x.1) || e.val.is_some() && g.sees(e.vvis, x.1)));
+        let m = e.owner();
+        l.retain(|x| {
+            Owner::from(x.2) != m || !(e.ty.is_some() && g.sees(e.tvis, x.1) || e.val.is_some() && g.sees(e.vvis, x.1))
+        });
     });
     l.into_iter()
         .map(|x| (x.0, format!("unused import: `{}::*`", g.name(g.modules[x.2 as usize].name))))
