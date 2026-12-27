@@ -274,7 +274,7 @@ wf: wf-trait-associated-type-region
 allocator: two-allocators3
 asm: normalize-offsets-for-crlf
 associated-type-bounds: overlaping-bound-suggestion
-associated-types: associated-types-unsized hr-associated-type-bound-object hr-associated-type-bound-param-2 issue-20005 issue-38821 issue-54108#current
+associated-types: associated-types-unsized hr-associated-type-bound-object hr-associated-type-bound-param-2 issue-20005 issue-38821
 async-await: issue-86507
 async-await/async-closures: kind-due-to-rpit
 cfg: cfg_false_no_std-2
@@ -356,7 +356,7 @@ suggestions: incorrect-variant-literal
 abi: invalid-self-parameter-type-56806#next
 any: any_static#next
 associated-type-bounds: cant-see-copy-bound-from-child-rigid#next
-associated-types: associated-types-match-despite-generic issue-54108#next
+associated-types: associated-types-match-despite-generic
 async-await: inference_var_self_argument#next
 cast: ptr-to-trait-obj-different-regions-id-trait#next
 closures/deduce-signature: obligation-with-leaking-placeholders#next
