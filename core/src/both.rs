@@ -16,7 +16,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn compare_head(&mut self, im: TImplId, i: usize, old: &Head) {
         let name = self.name_of_impl(im);
-        match self.laid_needs_there(im, i) {
+        match self.laid_needs_there(i) {
             Err(gap) => eprintln!("BOTH head gap {gap}: {name}"),
             Ok(new) => {
                 Same::default().head(&name, &new.head, old);
@@ -26,7 +26,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn compare_needs(&mut self, im: TImplId, i: usize, old: &Needs) {
         let name = self.name_of_impl(im);
-        let new = match self.laid_needs_there(im, i) {
+        let new = match self.laid_needs_there(i) {
             Ok(new) => new,
             Err(gap) => return eprintln!("BOTH head gap {gap}: {name}"),
         };
@@ -66,10 +66,9 @@ impl Fx<'_> {
             }
         }
         // The old reading numbers what the header leaves out twice: the second one is nowhere else.
-        for (t, y) in old_types
-            .iter()
-            .filter(|x| x.0 != NONE && (x.1 & !PERHAPS == 0 || x.1 >= BOUND || there_is.contains(&(x.1 & !PERHAPS))))
-        {
+        for (t, y) in old_types.iter().filter(|x| {
+            x.0 != Ty::NONE && (x.1 & !PERHAPS == 0 || x.1 >= BOUND || there_is.contains(&(x.1 & !PERHAPS)))
+        }) {
             if !new_types.iter().any(|p| (p.0, same.old(p.1)) == (*t, *y)) {
                 eprintln!("BOTH lasts less: {name}: {}: {y}", self.tn(*t));
             }

@@ -63,7 +63,7 @@ pub struct Unmet {
     /// Its name, with a path if there is another of that name.
     pub of: String,
     /// The type, if it is known.
-    pub me: Option<u32>,
+    pub me: Option<Ty>,
     pub name: String,
     pub args: Vec<String>,
     /// The trait that is asked for, if that is implemented only for what implements `tr`; else the same.
@@ -192,7 +192,7 @@ impl CompileError {
     }
     #[cold]
     /// It is the type `ty` that does not implement the trait.
-    pub fn about(mut self, ty: u32) -> CompileError {
+    pub fn about(mut self, ty: Ty) -> CompileError {
         if let Some(unmet) = self.more.as_mut().and_then(|more| more.unmet.as_mut()) {
             unmet.me = Some(ty);
         }

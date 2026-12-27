@@ -11,7 +11,7 @@ const PICKS: usize = 2;
 pub const IF: u16 = 1;
 pub const UNLESS: u16 = 2;
 
-pub const EMPTY: Inst = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 };
+pub const EMPTY: Inst = Inst { op: op::NOP, uses: 0, x: 0, ty: t::UNIT, a: 0, b: 0 };
 
 /// A short list of instructions, each with what goes to its `x`, that needs no memory of its own. What is pushed has to
 /// fit.
@@ -261,7 +261,7 @@ impl Inl {
             });
             // A reference is not 0, and a value computed in vain may be: neither the type before nor after may say so.
             if n.op == op::CAST && one.calc.iter().chain(two.calc.iter()).any(|p| p.0 == j) {
-                (n.ty, n.b) = (plain(n.ty), plain(n.b));
+                (n.ty, n.b) = (plain(n.ty), plain(Ty::of_bits(n.b)).bits());
             }
             *new = (n, self.s.to[j as usize]);
         }
@@ -301,7 +301,7 @@ impl Inl {
     }
     /// A shift by a known number of bits that is not too large, or an unsigned division that is one.
     fn shifts(&self, i: &Inst) -> bool {
-        if i.ty == NONE || mods(i.ty) != 0 || !is_int(i.ty) || matches!(i.ty, t::I128 | t::U128) {
+        if i.ty == Ty::NONE || mods(i.ty) != 0 || !is_int(i.ty) || matches!(i.ty, t::I128 | t::U128) {
             return false;
         }
         let Some(c) = self.cval(i.b) else { return false };
@@ -315,7 +315,7 @@ impl Inl {
     fn arm(&self, mut k: usize) -> Option<Arm> {
         let (g, s) = (self.g, &self.s);
         let mut a = Arm::default();
-        let float = |t: Ty| t != NONE && mods(t) == 0 && kind(g, t) & FL != 0;
+        let float = |t: Ty| t != Ty::NONE && mods(t) == 0 && kind(g, t) & FL != 0;
         loop {
             k = self.skip(k);
             let i = *s.ins.get(k)?;
@@ -341,7 +341,10 @@ impl Inl {
                     each_ref(&mut { i }, &mut [], |r| {
                         late |= rk(*r) == LOC && a.sets.iter().any(|j| s.ins[j.0 as usize].a == ri(*r) as u32)
                     });
-                    if late || o == op::CAST && (float(i.b) || i.ty == NONE || mods(i.ty) == 0 && !is_int(i.ty)) {
+                    if late
+                        || o == op::CAST
+                            && (float(Ty::of_bits(i.b)) || i.ty == Ty::NONE || mods(i.ty) == 0 && !is_int(i.ty))
+                    {
                         return None;
                     }
                     a.calc.push(k as u32, 0);

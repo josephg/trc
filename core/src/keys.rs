@@ -36,6 +36,27 @@ impl Key for usize {
         self
     }
 }
+/// Of the tables that have something for each type: a row, so neither local nor a pointer.
+impl Key for Ty {
+    type New = Ty;
+    #[inline(always)]
+    fn new(row: usize) -> Ty {
+        Ty::at(row as u32)
+    }
+    #[inline(always)]
+    fn row_of(new: Ty) -> usize {
+        new.bits() as usize
+    }
+    #[inline(always)]
+    fn of_row(row: usize) -> Ty {
+        // `Maybe` holds any type this way.
+        Ty::of_bits(row as u32)
+    }
+    #[inline(always)]
+    fn row(self) -> usize {
+        self.bits() as usize
+    }
+}
 /// Types of keys, in 4 bytes. They have an order, which is that of the rows, but nothing can be added to one.
 macro_rules! keys { ($($(#[$about:meta])* $key:ident $(= $kind:ident)?)*) => { $(
     $(#[$about])*
@@ -447,7 +468,7 @@ impl ImplItem {
     pub const DEFAULT: ImplItem = ImplItem(1);
     #[inline(always)]
     pub fn of_ty(t: Ty) -> ImplItem {
-        ImplItem(t + 1)
+        ImplItem(t.bits() + 1)
     }
     #[inline(always)]
     pub fn is_none(self) -> bool {
@@ -467,7 +488,7 @@ impl ImplItem {
     #[inline(always)]
     pub fn ty(self) -> Ty {
         debug_assert!(self.0 != 0);
-        self.0 - 1
+        Ty::of_bits(self.0 - 1)
     }
 }
 impl From<Def> for ImplItem {

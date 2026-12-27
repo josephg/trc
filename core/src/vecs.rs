@@ -370,7 +370,7 @@ impl Vecs {
         let mut candidates = vec![];
         for (l, x) in b.locals.iter().enumerate() {
             let pair = x.flags & PAIR != 0 || l != 0 && b.locals[l - 1].flags & PAIR != 0;
-            if x.flags & MEM == 0 || x.flags & DFLAG != 0 || pair || x.ty == NONE || home[l] >= 0 {
+            if x.flags & MEM == 0 || x.flags & DFLAG != 0 || pair || x.ty == Ty::NONE || home[l] >= 0 {
                 continue;
             }
             let layout = g.layout(res(g, b.ltres, x.ty));

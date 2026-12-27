@@ -2,7 +2,7 @@
 //! alignment of a type; for the others only the place and the arguments are checked, and the error says that they are
 //! not supported.
 use crate::attr::{malformed, placed, refuse, stays, ADTS, CONST, FNS, IMPL, STATIC, TRAIT, TYPE};
-use crate::glob::{fail, guard, show, t, CompileError, Ty, G};
+use crate::glob::{fail, guard, show, CompileError, Ty, G};
 use crate::lex::Token;
 use crate::lex::{k, kw, s};
 use crate::mac::RUSTC;
@@ -119,7 +119,7 @@ fn layout(g: &G, q: u32, what: &str) -> String {
     let Some((ty, generic)) = type_of(g, q) else {
         return "unsupported: the layout of this type".into();
     };
-    if generic && ty.wrapping_sub(t::PARAM0) >= t::NPARAM {
+    if generic && !ty.is_param() {
         return "unsupported: the layout of a type with parameters".into();
     }
     if generic {

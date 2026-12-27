@@ -28,7 +28,7 @@ impl Fx<'_> {
     #[cold]
     #[inline(never)]
     fn far1(&self) -> bool {
-        !self.dead && !self.cmode && self.coro.out == NONE && self.quiet_due()
+        !self.dead && !self.cmode && self.coro.out == Ty::NONE && self.quiet_due()
     }
     /// `return` ends like this, with nothing left to do but the drops: jumps to them. Not if another one ends in
     /// another way.
@@ -49,7 +49,7 @@ impl Fx<'_> {
         }
         let to = far.last.last().unwrap().1;
         far.jumps.push((at, to));
-        self.raw(op::JMP, 0, 0, 0, 0);
+        self.raw(op::JMP, 0, t::UNIT, 0, 0);
         self.dead = true;
         true
     }
@@ -58,8 +58,8 @@ impl Fx<'_> {
         let l = match self.b.far.gives {
             Some(l) => l,
             None => {
-                let l = self.newlocal(NONE, 0);
-                self.newlocal(NONE, 0);
+                let l = self.newlocal(Ty::NONE, 0);
+                self.newlocal(Ty::NONE, 0);
                 self.b.far.gives = Some(l);
                 l
             }
@@ -153,7 +153,7 @@ impl Fx<'_> {
     /// Behind `elab`.
     #[inline]
     pub(super) fn share_ends(&mut self) {
-        if self.b.outs.len() > 1 && self.coro.out == NONE && !self.cmode {
+        if self.b.outs.len() > 1 && self.coro.out == Ty::NONE && !self.cmode {
             self.share_ends1();
         }
     }
@@ -211,14 +211,14 @@ impl Fx<'_> {
             } else {
                 let l = b.labels.len() as u32;
                 b.labels.push(Lab { refs: 0, alias: 0 });
-                b.insts[to as usize] = Inst { op: op::LABEL, uses: 0, x: 0, ty: 0, a: l, b: 0 };
+                b.insts[to as usize] = Inst { op: op::LABEL, uses: 0, x: 0, ty: t::UNIT, a: l, b: 0 };
                 l
             };
             b.labels[l as usize].refs += 1;
             for i in c.from..=o.end {
                 leave_out(b, i as usize);
             }
-            b.insts[c.from as usize] = Inst { op: op::JMP, uses: 0, x: 0, ty: 0, a: l, b: 0 };
+            b.insts[c.from as usize] = Inst { op: op::JMP, uses: 0, x: 0, ty: t::UNIT, a: l, b: 0 };
         }
     }
 }
@@ -249,7 +249,7 @@ fn leave_out(b: &mut Body, i: usize) {
     if x.op == op::JMP {
         b.labels[x.a as usize].refs -= 1;
     }
-    b.insts[i] = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 };
+    b.insts[i] = Inst { op: op::NOP, uses: 0, x: 0, ty: t::UNIT, a: 0, b: 0 };
 }
 /// For each node the first one that says the same, with all that is due after it.
 fn alike(nodes: &[Node]) -> Vec<u32> {
@@ -257,7 +257,7 @@ fn alike(nodes: &[Node]) -> Vec<u32> {
     let mut l: Vec<u32> = Vec::with_capacity(nodes.len());
     for (i, n) in nodes.iter().enumerate() {
         let up = if n.up == NONE { NONE } else { l[n.up as usize] };
-        l.push(*first.entry((n.ty, n.p, n.off, n.x, n.b, up)).or_insert(i as u32));
+        l.push(*first.entry((n.ty.bits(), n.p, n.off, n.x, n.b, up)).or_insert(i as u32));
     }
     l
 }

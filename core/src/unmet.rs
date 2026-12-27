@@ -55,7 +55,7 @@ impl G {
         let (mut tr, mut args) = (first, all);
         let mut inside = false;
         for _ in 0..32 {
-            if args & LOCAL != 0 || self.hasp(args) || self.hasj(args) {
+            if args.is_local() || self.hasp(args) || self.hasj(args) {
                 break;
             }
             let me = self.trargs(tr, &args)[0];
@@ -80,7 +80,7 @@ impl G {
         }
         // Of the same type rustc says what was asked for in the first place: `String: Pattern`, not `String: FnMut`.
         let me = |tr: TraitId, args: Ty| self.trargs(tr, &args)[0];
-        if tr != first && args & LOCAL == 0 {
+        if tr != first && !args.is_local() {
             let (mut asked, found) = (me(first, all), me(tr, args));
             let same = asked == found;
             while is_ptr(asked) && self.deref(asked).0 <= MUTREF {
@@ -102,7 +102,7 @@ impl G {
             if im.tr != tr.expect_trait() || im.part {
                 continue;
             }
-            let mut with = vec![NONE; im.np as usize];
+            let mut with = vec![Ty::NONE; im.np as usize];
             if !self.matr(im.args, args, &mut with, im.rlx) {
                 continue;
             }
@@ -114,7 +114,7 @@ impl G {
             if bounds.iter().any(|b| b.tr.is_trait() && self.fn_ptr_trait(b.tr.expect_trait())) {
                 continue;
             }
-            if found.is_some() || im.neg || with.contains(&NONE) {
+            if found.is_some() || im.neg || with.contains(&Ty::NONE) {
                 return Some(None);
             }
             let fails = |b: &Bound| b.tr.is_trait() && !self.hasj(b.args) && !self.holds(b.tr, b.args, 0);
@@ -152,7 +152,7 @@ impl G {
             return vec![];
         }
         let list = |from: u32, n: u32| self.tylist.slice(from as usize, n as usize).to_vec();
-        match self.tys[ty as usize] {
+        match self.tys[ty] {
             Tk::Tuple(from, n) => list(from, n),
             Tk::Array(part, _) | Tk::Slice(part) => vec![part],
             // What is derived asks it of the arguments.
@@ -172,7 +172,7 @@ impl G {
                 }
             }
             Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if tr > CLONE => {
-                let args = if let Tk::App(_, from, n) = self.tys[ty as usize] {
+                let args = if let Tk::App(_, from, n) = self.tys[ty] {
                     list(from, n)
                 } else {
                     vec![]

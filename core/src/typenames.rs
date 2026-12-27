@@ -100,7 +100,7 @@ impl G {
         let adt = &self.adts[adt];
         let style = self.style();
         let name = if style == Style::Exact {
-            self.trimmed_path(mkdef(d::TYPE, adt.ty))
+            self.trimmed_path(adt.ty.def())
         } else {
             self.name(adt.name).to_string()
         };
@@ -126,8 +126,8 @@ impl G {
                 (of.name, of.module, of.tok)
             }
             _ => {
-                let Some(of) = self.adt(di(def) as Ty) else {
-                    return self.tyname(di(def) as Ty);
+                let Some(of) = self.adt(def.ty()) else {
+                    return self.tyname(def.ty());
                 };
                 (of.name, of.module, of.tok)
             }
@@ -190,7 +190,7 @@ impl G {
                 d::VARIANT => self.variants[di(made)].adt,
                 _ => AdtId::of(made),
             };
-            let owner = turbofish(&self.trimmed_path(mkdef(d::TYPE, self.adts[adt].ty)), args);
+            let owner = turbofish(&self.trimmed_path(self.adts[adt].ty.def()), args);
             return if dk(made) == d::VARIANT {
                 format!("{owner}::{name}")
             } else {
@@ -277,7 +277,7 @@ impl G {
             let path = format!("{module}::<impl {me}>::{name}");
             return (path.clone(), path);
         };
-        (exact(mkdef(d::TYPE, adt.ty), adt.name) + short.strip_prefix(self.name(adt.name)).unwrap_or(&short), short)
+        (exact(adt.ty.def(), adt.name) + short.strip_prefix(self.name(adt.name)).unwrap_or(&short), short)
     }
     /// The names for the lifetimes of a fn that nobody named, `for<'a> `, and its parameters and result with these.
     pub fn signature(
@@ -468,7 +468,7 @@ fn ambiguous(g: &G) -> Ambiguous {
         }
     };
     for adt in g.own_adts().map(|i| &g.adts[i]).filter(|adt| adt.tok != 0) {
-        add(Kind::Type, adt.name, mkdef(d::TYPE, adt.ty));
+        add(Kind::Type, adt.name, adt.ty.def());
     }
     for i in g.own_aliases() {
         let alias = &g.aliases[i];
@@ -482,7 +482,7 @@ fn ambiguous(g: &G) -> Ambiguous {
     for i in (*g.root as usize..g.modules.len()).filter(|i| !g.modules[*i].block) {
         add(Kind::Type, g.modules[i].name, mkdef(d::MOD, i as u32));
     }
-    for i in g.own_fns().filter(|i| g.fns[*i].self_ty == NONE && g.fns[*i].home.is_own()) {
+    for i in g.own_fns().filter(|i| g.fns[*i].self_ty == Ty::NONE && g.fns[*i].home.is_own()) {
         add(Kind::Value, g.fns[i].name, i.def());
     }
     crate::importable::each_foreign_name(g, &mut add);

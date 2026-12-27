@@ -12,11 +12,11 @@ impl G {
             .unwrap()
             .iter()
             .find(|(k, x)| **x == o && *k >> 40 == 1)
-            .map(|(k, _)| *k as u32);
+            .map(|(k, _)| Ty::of_bits(*k as u32));
         here.or_else(|| {
             self.keys_of(crate::pre::PATH)
                 .find(|k| k[4] == o && k[1] == 1 << 8)
-                .map(|k| k[2])
+                .map(|k| Ty::of_bits(k[2]))
         })
     }
     /// Of type `t`: 0 its size, -1 if it has none. 1 its `TypeKind`, by the order in there. 2 how many traits a `dyn`
@@ -39,7 +39,7 @@ impl G {
                         12
                     }
                 } else {
-                    match self.tys[t as usize] {
+                    match self.tys[t] {
                         Tk::Tuple(..) => 0,
                         Tk::Array(..) => 1,
                         Tk::Slice(_) => 2,
@@ -79,7 +79,7 @@ impl G {
     /// The traits that `dyn` type `t` names, each as a `dyn` type of its own; last those that are auto traits.
     #[cold]
     pub fn dyn_parts(&self, t: Ty) -> Vec<(Ty, bool)> {
-        let Tk::Dyn(d, l, m) = self.tys[t as usize] else {
+        let Tk::Dyn(d, l, m) = self.tys[t] else {
             return vec![];
         };
         let (tr, items, autos) = self.shape(d);
@@ -88,7 +88,7 @@ impl G {
             .chain(
                 autos
                     .iter()
-                    .map(|a| (self.intern(Tk::Dyn(self.mkshape(None, &[], &[*a]), t::UNIT, 0)), true)),
+                    .map(|a| (self.intern(Tk::Dyn(self.mkshape(None, &[], &[*a]), t::UNIT, t::UNMARKED)), true)),
             )
             .collect()
     }
@@ -99,9 +99,7 @@ impl G {
             return None;
         }
         let (_, items, autos) = {
-            let Tk::Dyn(d, _, _) = self.tys[d as usize] else {
-                unreachable!()
-            };
+            let Tk::Dyn(d, _, _) = self.tys[d] else { unreachable!() };
             self.shape(d)
         };
         if !items.is_empty() || !autos.is_empty() {
@@ -124,17 +122,17 @@ impl G {
             return false;
         }
         if (tr == COPY || tr == CLONE) && !self.by_hand(tr.expect_trait(), args) {
-            if mods(args) != 0 || args < t::NPRIM {
+            if mods(args) != 0 || args.is_prim() {
                 return true;
             }
-            let Tk::App(_, a, n) = self.tys[args as usize] else {
+            let Tk::App(_, a, n) = self.tys[args] else {
                 return self.adt(args).is_some();
             };
             return self
                 .tylist
                 .slice(a as usize, n as usize)
                 .iter()
-                .all(|x| matches!(self.tys[(*x & BASE) as usize], Tk::Val(..)) || self.always(tr, *x, depth + 1));
+                .all(|x| matches!(self.tys[x.base()], Tk::Val(..)) || self.always(tr, *x, depth + 1));
         }
         let Some(s) = self.select(tr.expect_trait(), args, depth) else {
             return false;
@@ -150,7 +148,7 @@ impl G {
     }
     /// Is there a fn pointer in `t`?
     fn about_fns(&self, t: Ty) -> bool {
-        match self.tys[(t & BASE) as usize] {
+        match self.tys[t.base()] {
             Tk::FnPtr(_, _) => true,
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::Dyn(_, e, _) => self.about_fns(e),
             Tk::Tuple(a, n) | Tk::App(_, a, n) => (a..a + n).any(|i| self.about_fns(self.tylist[i as usize])),
@@ -169,7 +167,7 @@ impl G {
                 return false;
             }
             let l = self.trargs(b.tr.expect_trait(), &b.args);
-            let from = matches!(self.tys[(l[0] & BASE) as usize], Tk::Param(_)) as usize * (mods(l[0]) == 0) as usize;
+            let from = matches!(self.tys[l[0].base()], Tk::Param(_)) as usize * (mods(l[0]) == 0) as usize;
             if l[from..].iter().any(|t| self.hasv(*t)) {
                 return false;
             }
@@ -213,7 +211,7 @@ impl G {
     /// Is every parameter in `t` new, and nothing there a type that may have a lifetime that does not show?
     fn each_once(&self, t: Ty, seen: &mut [bool]) -> bool {
         let mut list = |a: u32, n: u32| (a..a + n).all(|i| self.each_once(self.tylist[i as usize], seen));
-        match self.tys[(t & BASE) as usize] {
+        match self.tys[t.base()] {
             Tk::Param(i) => !std::mem::replace(&mut seen[i as usize], true),
             Tk::Dyn(..) | Tk::Proj(..) | Tk::FnPtr(_, _) => false,
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.each_once(e, seen),

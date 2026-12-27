@@ -549,7 +549,7 @@ pub fn no_main(g: &G) -> &'static str {
 pub fn foreign_main(g: &G) {
     for f in g.own_fns() {
         let f = &g.fns[f];
-        if f.name == lex::s::MAIN && !f.has_body() && f.home.is_own() && f.self_ty == NONE && g.own(f.sig) {
+        if f.name == lex::s::MAIN && !f.has_body() && f.home.is_own() && f.self_ty == Ty::NONE && g.own(f.sig) {
             fail(attr::head_of(g, f.sig - 1), "the `main` function cannot be declared in an `extern` block");
         }
     }
@@ -583,7 +583,9 @@ pub fn without_main(g: &G) -> CompileError {
     let mut elsewhere: Vec<u32> = g
         .own_fns()
         .map(|f| &g.fns[f])
-        .filter(|f| f.name == lex::s::MAIN && f.home.is_own() && f.self_ty == NONE && f.sig < crate::X0 && g.own(f.sig))
+        .filter(|f| {
+            f.name == lex::s::MAIN && f.home.is_own() && f.self_ty == Ty::NONE && f.sig < crate::X0 && g.own(f.sig)
+        })
         .map(|f| attr::head_of(g, f.sig - 1))
         .collect();
     elsewhere.sort_unstable();
