@@ -197,7 +197,9 @@ fn nop(s: &mut State, n: usize) {
 /// Is it a vector of 16 bytes, maybe in structs?
 fn g_vec(g: &G, t: Ty) -> bool {
     let l = g.layout(t);
-    l.size == 16 && l.align() == 16 && l.kind == 0
+    l.kind == 0
+        && (l.size == 16 && l.align() == 16
+            || l.size == 32 && l.align() == 32 && g.target.arch == crate::target::Arch::X64)
 }
 /// Is there something to drop in `b`, or on the way of a panic through it?
 pub fn busy(g: &G, b: &Ir) -> bool {
@@ -2666,13 +2668,28 @@ impl Inl {
             return None;
         }
         let c = self.at(b, w, b.extra[x + 4]).0;
-        let c = self.cval(c).filter(|v| matches!(v, 1 | 2 | 4 | 8) || *v == 16 && g.pw == 8)?;
+        // 32: into or out of a vector.
+        let c = self
+            .cval(c)
+            .filter(|v| matches!(v, 1 | 2 | 4 | 8) || matches!(v, 16 | 32) && g.pw == 8)?;
+        if c == 32 {
+            let vector = [2, 3].into_iter().any(|n| {
+                let r = self.at(b, w, b.extra[x + n]).0;
+                rk(r) == ADDR && {
+                    let t = self.s.locals[ri(r)].ty;
+                    t != NONE && g_vec(g, t) && g.layout(t).size == 32
+                }
+            });
+            if !vector || !self.opt.has(crate::opt::VECTORS) {
+                return None;
+            }
+        }
         let (d, s) = (self.at(b, w, b.extra[x + 2]), self.at(b, w, b.extra[x + 3]));
         if rk(d.0) == ADDR && d.0 == s.0 {
             return None;
         }
-        if c == 16 {
-            self.copy(op::COPY, WHOLE, g.intern(Tk::Array(t::U8, 16)), d, s);
+        if c >= 16 {
+            self.copy(op::COPY, WHOLE, g.intern(Tk::Array(t::U8, c as u32)), d, s);
         } else {
             let ty = match c {
                 1 => t::U8,

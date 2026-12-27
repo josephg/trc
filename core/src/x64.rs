@@ -26,7 +26,8 @@ const P16: u32 = 2; // 16 bits
 const P8: u32 = 4; // names byte registers
 const F3: u32 = 8;
 const F2: u32 = 16;
-// Conditions; an odd one is the opposite of the even one before.
+const L256: u32 = 32; // 32 bytes, with `vex`
+                      // Conditions; an odd one is the opposite of the even one before.
 const O: u32 = 0;
 const LO: u32 = 2;
 const HS: u32 = 3;
@@ -119,7 +120,7 @@ impl Cg<X64> {
             F2 => 3,
             _ => 0,
         };
-        let last = (!v & 15) << 3 | pp;
+        let last = (!v & 15) << 3 | pp | if f & L256 != 0 { 4 } else { 0 };
         let modrm = 0xc0 | (r & 7) << 3 | m & 7;
         if map == 1 && f & W == 0 && m < 8 {
             let b = if r < 8 { 0x80 } else { 0 } | last;
@@ -149,8 +150,14 @@ impl Cg<X64> {
     fn count_bits(&mut self, k: u8, d: u32, n: u32) {
         let w = wd(k);
         // Constants of 64 bits need a register.
-        let c = if d != A && d != B && d != n { d } else { RDX };
-        let save = c == RDX && d != RDX;
+        let spare = self.free & 0xffff & !(1 << A | 1 << B | 1 << n | 1 << d);
+        let (c, save) = if d != A && d != B && d != n {
+            (d, false)
+        } else if spare != 0 {
+            (spare.trailing_zeros(), false)
+        } else {
+            (RDX, d != RDX)
+        };
         self.mov(A, n);
         if save {
             self.push(RDX);
@@ -1110,6 +1117,23 @@ impl Emit for Cg<X64> {
                 self.pop(t);
             }
         }
+    }
+    const VECS: bool = true;
+    fn vec_mem(&mut self, store: bool, r: u32, bytes: u32, n: u32, off: i32) {
+        self.vmem(store, bytes, r, n, off);
+    }
+    fn vec_mov(&mut self, d: u32, s: u32, bytes: u32) {
+        if d != s {
+            if bytes == 32 {
+                self.vex(L256, 1, 0x28, d, 0, s); // vmovaps
+            } else {
+                self.rr(0, 0x280f, d, s);
+            }
+        }
+    }
+    /// vzeroupper
+    fn vec_end(&mut self) {
+        self.e(0x77f8c5, 3);
     }
     fn copy16(&mut self, d: u32, doff: i32, s: u32, soff: i32) {
         self.rm(0, MOVUPS, 0, s, soff);

@@ -142,6 +142,10 @@ impl Cg<X64> {
             .collect();
         let sret = b.extra[x + 1];
         let number = |t: Ty| g.layout(g.inner(t)).kind;
+        let operands = |c: &Self| args.iter().fold(0, |s, a| s | c.vec_set(a.0));
+        if matches!(name, "simd_shuffle" | "simd_extract" | "simd_extract_dyn" | "simd_insert" | "simd_insert_dyn") {
+            self.vec_sync(true, operands(self));
+        }
         let special = match name {
             "simd_shuffle" => Some(self.shuffle(g, b, i, &ps, ret, &args, sret, level & 7)),
             "simd_extract" | "simd_extract_dyn" => Some(self.extract(g, b, &ps, ret, &args)),
@@ -150,6 +154,7 @@ impl Cg<X64> {
         };
         if let Some(done) = special {
             if done {
+                self.vec_sync(false, self.vec_set(sret));
                 self.simd_end(g, b, i, ret, sret);
             }
             return done;
@@ -249,6 +254,7 @@ impl Cg<X64> {
             return false;
         }
         if parts > 1 {
+            self.vec_sync(true, operands(self));
             let mut scratch = [Self::A, Self::B, CX].into_iter();
             let mut at = vec![];
             let one = |j: usize| g.layout(g.vector(ps[j]).unwrap().0).size;
@@ -295,6 +301,7 @@ impl Cg<X64> {
                 }
                 self.vmem(true, z, 0, r, o + (z * j) as i32);
             }
+            self.vec_sync(false, self.vec_set(sret));
             self.simd_end(g, b, i, ret, sret);
             return true;
         }
@@ -317,6 +324,7 @@ impl Cg<X64> {
         for (j, c) in kinds.bytes().enumerate().filter(|c| matches!(c.1, b'v' | b'u')) {
             let (a, k) = args[j];
             if c == b'u' {
+                self.vec_sync(true, self.vec_set(a));
                 let (n, o) = self.base(b, a, Self::A);
                 self.vmem(false, g.layout(g.vector(ps[j]).unwrap().0).size, v, n, o);
                 v += 1;
@@ -332,6 +340,8 @@ impl Cg<X64> {
             } else if number(ps[j]) != 0 {
                 let r = self.reg(b, a, Self::A);
                 self.mov(32 + v, r);
+            } else if let Some(r) = self.vecs.at(a).filter(|r| r.1 == g.layout(ps[j]).size) {
+                self.vec_mov(v, r.0, r.1);
             } else {
                 let (n, o) = self.base(b, a, Self::A);
                 self.vmem(false, g.layout(ps[j]).size, v, n, o);
@@ -365,11 +375,15 @@ impl Cg<X64> {
                     let t = g.tuple_of(ret)[i];
                     self.mem(true, g.layout(t).kind, s, r, o + g.field_off(ret, i as u32) as i32);
                 }
+                self.vec_sync(false, self.vec_set(sret));
             }
             _ => {
                 let k = number(ret);
                 if k != 0 {
                     self.mov(Self::A, 32);
+                } else if let Some(r) = self.vecs.at(sret).filter(|r| r.1 == g.layout(ret).size) {
+                    self.vec_mov(r.0, 0, r.1);
+                    self.vlast = (i, self.code.n, sret);
                 } else {
                     let (r, o) = self.base(b, sret, Self::A);
                     self.vmem(true, g.layout(ret).size, 0, r, o);
@@ -377,7 +391,7 @@ impl Cg<X64> {
                 }
             }
         }
-        if y {
+        if y && !self.vecs.avx {
             self.e(0x77f8c5, 3);
         }
         self.simd_end(g, b, i, ret, sret);
@@ -394,7 +408,7 @@ impl Cg<X64> {
         }
     }
     /// Moves `size` bytes, a power of two up to 64, between `v` and memory.
-    fn vmem(&mut self, store: bool, size: u32, v: u32, n: u32, off: i32) {
+    pub fn vmem(&mut self, store: bool, size: u32, v: u32, n: u32, off: i32) {
         match size {
             // vmovups of a whole zmm, with the prefix of AVX-512.
             64 => {
@@ -554,7 +568,7 @@ impl Cg<X64> {
         }
         let (n, o) = self.base(b, sret, Self::A);
         self.vmem(true, z, 0, n, o);
-        if z == 32 {
+        if z == 32 && !self.vecs.avx {
             self.e(0x77f8c5, 3);
         }
         if let Some(c) = idx {
@@ -601,10 +615,15 @@ impl Cg<X64> {
         if from.iter().any(|f| f.0 > 1) || from.chunks(16).any(|l| plan(l, sx, level).is_none()) {
             return false;
         }
+        if sr > 32 && !self.vecs.of.is_empty() {
+            return false;
+        }
         self.drop1(b, args[2].0);
         // One may be named twice, so both are read here.
         let at = [self.base(b, args[0].0, Self::A), self.base(b, args[1].0, Self::B)];
         let k = from.chunks(16).len() as u32;
+        // Where the pieces of the result wait. From 8 on may be vectors of `vecs.rs`.
+        let apart = if k > 2 { 8 } else { 6 };
         for (j, l) in from.chunks(16).enumerate() {
             for s in plan(l, sx, level).unwrap() {
                 match s {
@@ -639,22 +658,23 @@ impl Cg<X64> {
                 }
             }
             if k > 1 {
-                self.vv0(0, 0x28, 8 + j as u32, 0);
+                self.vv0(0, 0x28, apart + j as u32, 0);
             }
         }
         let (r, o) = self.base(b, sret, Self::A);
         if k == 1 {
             self.vmem(true, sr, 0, r, o);
         } else if sr == 32 && level > 3 {
-            self.e(0x183d43c4, 4);
-            self.e(0x01c1, 2);
-            self.vmem(true, 32, 8, r, o);
-            self.e(0x77f8c5, 3);
-        }
-        // vinsertf128 ymm8, ymm8, xmm9, 1
-        else {
+            // vinsertf128 ymm6, ymm6, xmm7, 1
+            self.e(0x184de3c4, 4);
+            self.e(0x01f7, 2);
+            self.vmem(true, 32, 6, r, o);
+            if !self.vecs.avx {
+                self.e(0x77f8c5, 3);
+            }
+        } else {
             for j in 0..k {
-                self.vmem(true, 16, 8 + j, r, o + 16 * j as i32);
+                self.vmem(true, 16, apart + j, r, o + 16 * j as i32);
             }
         }
         true
