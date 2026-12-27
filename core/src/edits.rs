@@ -300,13 +300,18 @@ pub fn forget(g: &'static G, edit: &Edit) {
     let of: HashSet<FnId> = edit.fns.iter().chain(&edit.moved).copied().collect();
     let closures =
         (g.base.clos..g.clos.len() as u32).filter(|c| g.clos[*c as usize].own.get().is_some_and(|f| of.contains(&f)));
-    let stale = g
-        .taken
-        .with(of.iter().map(|f| (*f).into()).chain(closures.map(CallableBits::closure)));
-    for i in g.base.insts..g.insts.len() as u32 {
-        if stale.contains(&g.insts[i as usize].f) {
-            g.made.at(i as usize).state = 0;
+    let changed: Vec<CallableBits> = of
+        .iter()
+        .map(|f| (*f).into())
+        .chain(closures.map(CallableBits::closure))
+        .collect();
+    for code in crate::project::Code::all() {
+        let stale = code.taken.with(changed.iter().copied());
+        for i in g.base.insts..g.insts.len() as u32 {
+            if stale.contains(&g.insts[i as usize].f) {
+                code.made.set(i as usize, crate::shared::Made { state: 0, first: 0, n: 0 });
+            }
         }
+        code.done.iter().for_each(|d| d.forget(&stale));
     }
-    g.done.iter().for_each(|d| d.forget(&stale));
 }

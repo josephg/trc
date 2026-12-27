@@ -295,7 +295,11 @@ fn inherit(g: &'static G, l: &[(usize, usize)]) {
             continue;
         }
         for k in 0..t.nf + t.nc + t.nt {
-            let up = if im.par != 0 { g.climb(im.par, k) } else { (0, 0) };
+            let up = if im.par != 0 {
+                g.climb(im.par, k)
+            } else {
+                (0, ImplItem::NONE)
+            };
             let (name, given) = if k < t.nf {
                 let f = &g.fns[t.f0.nth(k)];
                 (f.name, f.body != 0)
@@ -307,16 +311,16 @@ fn inherit(g: &'static G, l: &[(usize, usize)]) {
                 (n, n == lex::s::IMPL)
             };
             // What the impl right above leaves out is final as well.
-            if g.iitems[(im.items + k) as usize] == 0 && up.1 == 0 && k >= t.nf + t.nc && !im.part {
+            if g.iitems[(im.items + k) as usize].is_none() && up.1.is_none() && k >= t.nf + t.nc && !im.part {
                 g.iitems
                     .set((im.items + k) as usize, g.default_type(t.t0 + k - t.nf - t.nc, im.args, im.np));
             }
-            if g.iitems[(im.items + k) as usize] == 0 {
-                if !given && up.1 == 0 && !im.part && !g.skips(&im, k) {
+            if g.iitems[(im.items + k) as usize].is_none() {
+                if !given && up.1.is_none() && !im.part && !g.skips(&im, k) {
                     fail(im.tok, format!("not all trait items implemented, missing: `{}`", g.name(name)));
                 }
             } else if im.par != 0 && !g.is_default(&g.timpls[im.par as usize - 1], k) {
-                let v = g.iitems[(im.items + k) as usize];
+                let v = g.iitems[(im.items + k) as usize].def();
                 fail(
                     if k < t.nf {
                         g.fns[FnId::of(v)].sig

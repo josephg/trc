@@ -16,16 +16,16 @@ impl G {
             .filter(|f| self.fns[*f].sig <= x.tok)
             .max_by_key(|f| self.fns[*f].sig)
     }
-    /// What associated type `it` of a trait is (+ 1) in an impl with the arguments `args` and `np` parameters that does
-    /// not say it, or 0.
-    pub fn default_type(&self, it: u32, args: Ty, np: u32) -> u32 {
+    /// What associated type `it` of a trait is in an impl with the arguments `args` and `np` parameters that does
+    /// not say it, if it has a default.
+    pub fn default_type(&self, it: u32, args: Ty, np: u32) -> ImplItem {
         let x = &self.atys[it as usize];
         if x.hid == 0 || x.name == s::IMPL {
-            return 0;
+            return ImplItem::NONE;
         }
         let mut l = self.trargs(self.trait_of(it), &args).to_vec();
         l.extend((0..x.np).map(|i| t::PARAM0 + np + i));
-        self.subst(x.hid - 1, &l) + 1
+        ImplItem::of_ty(self.subst(x.hid - 1, &l))
     }
     /// Where impl `im` gives the associated type `it` of its trait.
     #[cold]
@@ -34,8 +34,8 @@ impl G {
         if x.name == s::IMPL {
             let f = self
                 .fn_around(t, x)
-                .map_or(0, |f| self.iitems[(im.items + f.behind(t.f0)) as usize]);
-            return if f != 0 { self.fns[FnId::of(f)].sig } else { im.tok };
+                .map_or(Def::NONE, |f| self.iitems[(im.items + f.behind(t.f0)) as usize].def());
+            return if f.is_some() { self.fns[FnId::of(f)].sig } else { im.tok };
         }
         let mut q = im.tok;
         while self.tok(q).kind() != k::LC {
@@ -107,10 +107,10 @@ impl G {
         let s = s?;
         let (v, iargs) = self.slot(&s, self.iitem(mkdef(d::ATYPE, it), tr));
         // An impl whose types are yet to be read: it stays as it is until then.
-        if v == 0 && *self.ready == 1 {
+        if v.is_none() && *self.ready == 1 {
             return Some(p);
         }
-        if v == 0 {
+        if v.is_none() {
             self.no_type(it, &self.timpls[s.im as usize])
         }
         let level = Nest::on(&DEPTH);
@@ -119,9 +119,9 @@ impl G {
         };
         let l = self.tylist.slice(a as usize, n as usize);
         let r = if whole == args {
-            self.subst(v - 1, l)
+            self.subst(v.ty(), l)
         } else {
-            self.subst(v - 1, &[l, self.tuple_of(self.own_split(it, whole).1)].concat())
+            self.subst(v.ty(), &[l, self.tuple_of(self.own_split(it, whole).1)].concat())
         };
         drop(level);
         // Nor is it noted if a part of it stays as it is.
@@ -143,7 +143,7 @@ impl G {
             .any(|i| self.tok(i) == kw(crate::lex::s::TYPE) && self.tok(i + 1) == tok(k::IDENT, x.name));
         // The `impl` in the result of a fn: that is missing.
         let gone = (0..t.nf)
-            .find(|k| hidden && self.iitems[(im.items + k) as usize] == 0 && self.fns[t.f0.nth(*k)].body == 0)
+            .find(|k| hidden && self.iitems[(im.items + k) as usize].is_none() && self.fns[t.f0.nth(*k)].body == 0)
             .map(|k| self.fns[t.f0.nth(k)].name);
         let gone = if hidden {
             gone
@@ -705,8 +705,8 @@ impl G {
         let r = chosen?;
         let k = self.iitem(mkdef(d::ATYPE, it), tr);
         let (v, iargs) = self.slot(&r, k);
-        (v != 0 && !self.is_default(&self.timpls[r.im as usize], k)).then(|| {
-            self.subst(v - 1, &[self.tuple_of(iargs), if own == t::UNIT { &[] } else { self.tuple_of(own) }].concat())
+        (v.is_some() && !self.is_default(&self.timpls[r.im as usize], k)).then(|| {
+            self.subst(v.ty(), &[self.tuple_of(iargs), if own == t::UNIT { &[] } else { self.tuple_of(own) }].concat())
         })
     }
     /// `t` with the associated types replaced that `env` tells: `S::Stack: List<Item = u8>`.

@@ -513,7 +513,13 @@ impl Fx<'_> {
         let ti = &g.timpls[x.id as usize];
         let it = di(g.names.get(TROWN | ti.tr.bits(), name).ty) as u32;
         let known = g.iitems[(ti.items + g.iitem(mkdef(d::ATYPE, it), ti.tr)) as usize];
-        Some(ItemTree { name, ty: known.checked_sub(1).unwrap_or(ty), tree: tree?.pop()?, names, hidden })
+        Some(ItemTree {
+            name,
+            ty: if known.is_none() { ty } else { known.ty() },
+            tree: tree?.pop()?,
+            names,
+            hidden,
+        })
     }
     fn region_of(&mut self, x: Life, scope: &Scope, w: &mut Laying) -> u32 {
         let mut at = Some(scope);

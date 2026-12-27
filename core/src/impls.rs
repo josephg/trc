@@ -158,7 +158,7 @@ pub fn trait_impl(g: &G, fx: &mut Fx, im: &Impl) {
     let own = Header { im, tr, ty, np, b0, nb };
     let mut items = match_items(g, &own, &t);
     if im.neg {
-        items.fill(0);
+        items.fill(Def::NONE);
     }
     // In a crate with specialization `inherit` asks what is missing.
     let special = g.feat(mac::SPECIAL);
@@ -167,23 +167,21 @@ pub fn trait_impl(g: &G, fx: &mut Fx, im: &Impl) {
     }
     if !im.neg && !im.part && tr < g.base.traits && *g.staged > g.old.modules {
         if let Some(l) = collect::one_of(g, tr) {
-            if !(0..t.nf).any(|i| items[i as usize] != 0 && l.contains(&g.fns[t.f0.nth(i)].name)) {
+            if !(0..t.nf).any(|i| items[i as usize].is_some() && l.contains(&g.fns[t.f0.nth(i)].name)) {
                 let names: Vec<_> = l.iter().map(|n| format!("`{}`", g.name(*n))).collect();
                 fail(im.ty_tok, format!("not all trait items implemented, missing one of: {}", names.join(", ")));
             }
         }
     }
     let marks = if im.neg { None } else { default_marks(g, &items) };
-    let types = (t.nf + t.nc) as usize;
-    // Associated types keep their token until `impl_types`; those that are not given are the default.
-    for (i, x) in items[types..].iter_mut().enumerate() {
-        *x = if *x == 0 && !special && !im.neg {
-            g.default_type(t.t0 + i as u32, args, np)
-        } else {
-            0
-        };
-    }
-    items.extend(marks.iter().flatten());
+    let types = t.nf + t.nc;
+    // `impl_types` reads those associated types that are given; the others are the default.
+    let given = items.iter().zip(0..).map(|(x, i)| match i {
+        i if i < types => (*x).into(),
+        i if x.is_none() && !special && !im.neg => g.default_type(t.t0 + i - types, args, np),
+        _ => ImplItem::NONE,
+    });
+    let items: Vec<ImplItem> = given.chain(marks.iter().flatten().copied()).collect();
 
     fx.rlx &= !fx.szd;
     fx.sized_bounds(&bounds, 0, im.ty_tok);
@@ -325,17 +323,17 @@ fn item_at(g: &G, x: Def) -> u32 {
     }
 }
 
-/// Puts the items of an impl in the order of the trait: fns, constants, types; 0 where there is none. They learn here
-/// what they belong to.
+/// Puts the items of an impl in the order of the trait: fns, constants, types; `NONE` where there is none. They learn
+/// here what they belong to.
 fn match_items(g: &G, own: &Header, t: &Trait) -> Vec<Def> {
     let &Header { im, tr, ty, np, b0, nb } = own;
-    let mut items = vec![0; (t.nf + t.nc + t.nt) as usize];
+    let mut items = vec![Def::NONE; (t.nf + t.nc + t.nt) as usize];
     for &(name, x, _) in g.items(im) {
         g.alone(|| {
             let e = g.names.get(TROWN | tr.bits(), name);
             let of_trait = if dk(x) == d::ATYPE { e.ty } else { e.val };
             let at = || item_at(g, x);
-            if of_trait == 0 || dk(of_trait) != dk(x) {
+            if of_trait.is_none() || dk(of_trait) != dk(x) {
                 let kind = match dk(x) {
                     d::FN => "method",
                     d::CONST => "const",
@@ -375,14 +373,14 @@ fn match_items(g: &G, own: &Header, t: &Trait) -> Vec<Def> {
                 _ => {}
             }
             let slot = &mut items[g.iitem(of_trait, tr) as usize];
-            if *slot != 0 {
+            if slot.is_some() {
                 let second = if dk(x) == d::ATYPE {
                     twice_at(g, im.ty_tok, name)
                 } else {
                     at()
                 };
                 let twice = format!("duplicate definitions with name `{}`", g.name(name));
-                fail(second, if of_trait != 0 { twice + ":" } else { twice });
+                fail(second, if of_trait.is_some() { twice + ":" } else { twice });
             }
             *slot = x;
         });
@@ -405,22 +403,22 @@ fn nothing_missing(g: &G, im: &Impl, tr: TraitId, t: &Trait, items: &[Def]) {
     };
     let (fns, others) = items.split_at(t.nf as usize);
     let (consts, types) = others.split_at(t.nc as usize);
-    if tr == DROP && fns.iter().all(|x| *x == 0) {
+    if tr == DROP && fns.iter().all(|x| x.is_none()) {
         fail(im.ty_tok, "not all trait items implemented, missing: `drop`");
     }
-    for i in (0..t.nc).filter(|i| consts[*i as usize] == 0) {
+    for i in (0..t.nc).filter(|i| consts[*i as usize].is_none()) {
         let c = &g.consts[t.c0.nth(i)];
         if !has_init(g, c.tok) || collect::bodiless(g, t.c0.nth(i).def(), im.ty_tok) {
             missing.push((c.tok, c.name));
         }
     }
-    for i in (0..t.nt).filter(|i| types[*i as usize] == 0) {
+    for i in (0..t.nt).filter(|i| types[*i as usize].is_none()) {
         let a = &g.atys[(t.t0 + i) as usize];
         if a.name != lex::s::IMPL && a.hid == 0 && !may_lack(a.tok) {
             missing.push((a.tok, a.name));
         }
     }
-    for i in (0..t.nf).filter(|i| fns[*i as usize] == 0) {
+    for i in (0..t.nf).filter(|i| fns[*i as usize].is_none()) {
         let f = &g.fns[t.f0.nth(i)];
         let lacks = if f.body == 0 {
             !may_lack(f.sig)
@@ -453,15 +451,18 @@ fn nothing_missing(g: &G, im: &Impl, tr: TraitId, t: &Trait, items: &[Def]) {
     }
 }
 
-/// For each item 1 if it is marked `default`, or 0; nothing if none is. This follows the items in `G::iitems`.
-fn default_marks(g: &G, items: &[Def]) -> Option<Vec<Def>> {
+/// For each item whether it is marked `default`; nothing if none is. This follows the items in `G::iitems`.
+fn default_marks(g: &G, items: &[Def]) -> Option<Vec<ImplItem>> {
     let marked = g.dflts.lock().unwrap();
     if marked.is_empty() {
         return None;
     }
-    let is = |x: Def| x != 0 && marked.contains(&(item_at(g, x) + 1));
-    let marks: Vec<Def> = items.iter().map(|x| is(*x) as Def).collect();
-    marks.contains(&1).then_some(marks)
+    let is = |x: Def| x.is_some() && marked.contains(&(item_at(g, x) + 1));
+    let marks: Vec<_> = items
+        .iter()
+        .map(|x| if is(*x) { ImplItem::DEFAULT } else { ImplItem::NONE })
+        .collect();
+    marks.contains(&ImplItem::DEFAULT).then_some(marks)
 }
 
 /// Is trait impl `im` for an associated type? What that is has to be known before anything can find the impl.
@@ -802,7 +803,7 @@ pub fn impl_types(g: &'static G, fx: &mut Fx, im: &Impl, id: usize) {
             fx.gat = 0;
         }
         g.iitems
-            .set((ti.items + g.iitem(g.names.get(TROWN | ti.tr.bits(), n).ty, ti.tr)) as usize, ty + 1);
+            .set((ti.items + g.iitem(g.names.get(TROWN | ti.tr.bits(), n).ty, ti.tr)) as usize, ImplItem::of_ty(ty));
     }
 }
 

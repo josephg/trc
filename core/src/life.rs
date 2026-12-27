@@ -213,8 +213,8 @@ impl W<'_> {
             s::SELF => mkdef(d::MOD, g.real(self.module)),
             s::SUPER => mkdef(d::MOD, g.real(g.modules[g.real(self.module) as usize].parent)),
             n => match g.lexical(self.module, n, 0) {
-                0 => match g.outside(self.module, n) {
-                    0 => g.scoped(self.module, n, 0),
+                Def::NONE => match g.outside(self.module, n) {
+                    Def::NONE => g.scoped(self.module, n, 0),
                     x => x,
                 },
                 x => x,

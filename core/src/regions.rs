@@ -2968,7 +2968,7 @@ impl Maker<'_, '_> {
         let tr = g.trait_of(it);
         let (im, params) = self.fx.chosen(tr, args)?;
         let is = g.iitems[(g.timpls[im as usize].items + g.iitem(mkdef(d::ATYPE, it), tr)) as usize];
-        (is != 0).then(|| self.fx.nz(g.subst(is - 1, &params)))
+        (is.is_some()).then(|| self.fx.nz(g.subst(is.ty(), &params)))
     }
 
     // ------------------------------------------------------------ relations

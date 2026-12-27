@@ -62,8 +62,10 @@ impl G {
     /// What the type of the fn `f` itself is.
     fn kind_of_item(&self, f: FnId) -> &'static str {
         let f = &self.fns[f];
-        match dk(f.igt) {
-            _ if !f.derived() || f.import != 2 => "fn item",
+        if !f.derived() || f.import != 2 {
+            return "fn item";
+        }
+        match dk(f.constructs()) {
             d::VARIANT => "enum constructor",
             _ => "struct constructor",
         }

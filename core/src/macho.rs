@@ -513,7 +513,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
     });
     let mut panics = Panics::new(g, cgs, &o, &mut names);
     let (libs, archives) = native_libs(g, &install_name);
-    let mut c_objects = Objects::load(g, &archives, &mut names, largest_align(g, &copied), &|_| true);
+    let mut c_objects =
+        Objects::load(g, &archives, std::mem::take(&mut o.c_files), &mut names, largest_align(g, &copied), &|_| true);
     let imports = names.len();
 
     // ---- Where everything is.

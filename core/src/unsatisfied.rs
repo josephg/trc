@@ -140,11 +140,11 @@ impl Fx<'_> {
                 own.push(g.names.get(TYOWN | g.adts[a as usize].ty, name).val as Def);
             }
             while let Some(x) = own.pop() {
-                if x != 0 && dk(x) == d::CANDS {
+                if x.is_some() && dk(x) == d::CANDS {
                     let Cand { def, next } = g.cands[di(x)];
                     own.push(def);
                     own.extend((next != 0).then(|| mkdef(d::CANDS, next - 1)));
-                } else if x != 0 && dk(x) == d::FN {
+                } else if x.is_some() && dk(x) == d::FN {
                     let f = &g.fns[FnId::of(x)];
                     if f.has_self && f.nib != 0 && self.may_be(f.self_ty, ty) && !self.reaches(f, ty) {
                         return true;

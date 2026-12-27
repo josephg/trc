@@ -10,6 +10,8 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn own_args(&mut self, it: u32, a: Ty, tk: u32) -> Ty {
         let turbo = self.t() == k::PATH && self.at_lt(1);
+        // Said for this one, also if it has no list: else the next that has one would be taken for it, in another body.
+        let marking = std::mem::take(&mut self.slo.own_args);
         let x = &self.g.atys[it as usize];
         if x.np == 0 && !self.at_lt(0) && !turbo {
             if !self.inbody && matches!(self.g.tok(x.tok - 1), k::GT | k::SHR) {
@@ -20,11 +22,11 @@ impl Fx<'_> {
             }
             return a;
         }
-        self.own_args1(it, a, tk, turbo)
+        self.own_args1(it, a, tk, turbo, marking)
     }
     #[cold]
     #[inline(never)]
-    fn own_args1(&mut self, it: u32, a: Ty, tk: u32, turbo: bool) -> Ty {
+    fn own_args1(&mut self, it: u32, a: Ty, tk: u32, turbo: bool, marking: bool) -> Ty {
         let g = self.g;
         let x = g.atys[it as usize];
         if turbo {
@@ -33,11 +35,9 @@ impl Fx<'_> {
         let old = self.binds.len();
         let at = self.p;
         // Of `T::Item<'a>` only what is in its own list has slots.
-        if std::mem::take(&mut self.slo.own_args) {
-            self.marking = true;
-        }
+        self.marking |= marking;
         let mut l = if self.at_lt(0) {
-            self.argof = 0;
+            self.argof = Def::NONE;
             let saying = self.trees.hush();
             self.trees.on = saying.on || saying.wanted;
             let l = self.targ_list();
