@@ -32,7 +32,7 @@ struct Op {
 /// the labels are.
 #[derive(Clone)]
 pub struct Entries {
-    first: u32,
+    first: FnId,
     at: std::sync::Arc<std::collections::HashMap<String, u32>>,
 }
 /// What `options` may say.
@@ -79,7 +79,7 @@ impl Fx<'_> {
         if !naked {
             self.risky("use of inline assembly", tk);
         } else if !global
-            && (self.cur == u32::MAX || g.own(tk) && !g.nakeds.lock().unwrap().contains(&g.fns[self.cur as usize].body))
+            && (self.cur.is_none() || g.own(tk) && !g.nakeds.lock().unwrap().contains(&g.fns[self.cur.unwrap()].body()))
         {
             fail(tk, "the `naked_asm!` macro can only be used in functions marked with `#[unsafe(naked)]`");
         }
@@ -135,7 +135,7 @@ impl Fx<'_> {
             n
         };
         // One for each, and one to save the register in.
-        let block = self.memlocal(g.intern(Tk::Array(t::U128, (2 * (commas + 1) * (slot / 16)).max(1))));
+        let block = self.memlocal(g.intern(Tk::Array(t::U128, Len::of((2 * (commas + 1) * (slot / 16)).max(1)))));
         // Where the blocks of `label` are.
         let mut blocks: Vec<u32> = vec![];
         let (mut ops, mut opts, mut abi): (Vec<Op>, u32, bool) = (vec![], 0, false);
@@ -217,7 +217,7 @@ impl Fx<'_> {
                         ins: w.starts_with("in"),
                         out: w.ends_with("out"),
                         late: w.ends_with("lateout"),
-                        ty: NONE,
+                        ty: Ty::NONE,
                         val: None,
                         to: None,
                         used: false,
@@ -266,7 +266,7 @@ impl Fx<'_> {
                             self.err("_ cannot be used for input operands");
                         }
                         let q = self.p;
-                        let v = self.expr(NONE, ND);
+                        let v = self.expr(Ty::NONE, ND);
                         let v = if matches!(self.lk_any(v.ty()), Lt::FnDef(..)) {
                             self.reify(v)
                         } else {
@@ -289,7 +289,7 @@ impl Fx<'_> {
                                 self.p += 1;
                             } else {
                                 let q = self.p;
-                                let v = self.expr(NONE, ND);
+                                let v = self.expr(Ty::NONE, ND);
                                 if self.tl_on {
                                     self.tl.take_as(trail::K::Set);
                                 }
@@ -311,7 +311,7 @@ impl Fx<'_> {
                         self.p += 1;
                     } else {
                         let q = self.p;
-                        let v = self.expr(NONE, ND);
+                        let v = self.expr(Ty::NONE, ND);
                         if self.tl_on {
                             self.tl.take_as(trail::K::Set);
                         }
@@ -332,7 +332,7 @@ impl Fx<'_> {
                         ins: false,
                         out: false,
                         late: false,
-                        ty: NONE,
+                        ty: Ty::NONE,
                         val: None,
                         to: None,
                         used: false,
@@ -358,12 +358,12 @@ impl Fx<'_> {
                     }
                     if std::mem::take(&mut o.used) {
                         self.whole = true;
-                        let v = self.apart(NONE, true);
+                        let v = self.apart(Ty::NONE, true);
                         o.ty = self.norm(v.ty(), false);
                         let r = self.s(v);
                         o.later = Some((r, 0));
                     } else {
-                        let (ty, v) = self.const_num(NONE, false);
+                        let (ty, v) = self.const_num(Ty::NONE, false);
                         (o.ty, o.val) = (ty, Some(v));
                     }
                     if o.ty != t::NEVER && !is_int(o.ty) && !matches!(self.lk_any(o.ty), Lt::IntVar) {
@@ -382,11 +382,11 @@ impl Fx<'_> {
                 }
                 "sym" => {
                     let q = self.p;
-                    let v = self.expr(NONE, ND);
+                    let v = self.expr(Ty::NONE, ND);
                     if let Lt::FnDef(f, _) = self.lk_any(v.ty()) {
                         // rustc writes the name into the assembly, where a linker does not find it then.
-                        let x = &g.fns[f as usize];
-                        let n = match g.meant(f).filter(|_| x.body == 0) {
+                        let x = &g.fns[f];
+                        let n = match g.meant(f).filter(|_| !x.has_body()) {
                             Some(own) => g.export_name(own),
                             None => g.link_name(x),
                         };
@@ -412,7 +412,7 @@ impl Fx<'_> {
                         ins: false,
                         out: false,
                         late: false,
-                        ty: NONE,
+                        ty: Ty::NONE,
                         val: None,
                         to: None,
                         used: false,
@@ -433,7 +433,7 @@ impl Fx<'_> {
                         ins: false,
                         out: false,
                         late: false,
-                        ty: NONE,
+                        ty: Ty::NONE,
                         val: Some(blocks.len() as i128),
                         to: None,
                         used: false,
@@ -620,7 +620,7 @@ impl Fx<'_> {
         }
         self.asm_call(tk, &lists, &later, made.align, &made.code, block);
         if has(NORETURN) && blocks.is_empty() {
-            self.raw(op::TRAP, 0, 0, 0, 0);
+            self.raw(op::TRAP, 0, t::UNIT, 0, 0);
             (self.dead, self.div) = (true, true);
             return Self::never();
         }
@@ -682,7 +682,7 @@ impl Fx<'_> {
             self.bind(next);
         }
         if never {
-            self.raw(op::TRAP, 0, 0, 0, 0);
+            self.raw(op::TRAP, 0, t::UNIT, 0, 0);
             self.dead = true;
             if self.tl_on {
                 self.tl_ends(t::NEVER);
@@ -767,7 +767,7 @@ impl Fx<'_> {
     /// which for an `asm!` of two instructions in a loop took most of the time. All of it too if `t` is not known yet.
     fn narrow(&self, t: Ty) -> u32 {
         let t = self.norm(t, false);
-        if t & LOCAL != 0 {
+        if t.is_local() {
             return 0;
         }
         match self.g.layout(t).size {
@@ -786,10 +786,11 @@ impl Fx<'_> {
         })
     }
     /// The first of the fns that stand for the same `global_asm!` as this one.
-    fn asm_first(&self) -> u32 {
+    fn asm_first(&self) -> FnId {
         let fns = &self.g.fns;
-        let body = fns[self.cur as usize].body;
-        (0..self.cur).find(|f| fns[*f as usize].body == body).unwrap_or(self.cur)
+        let body = fns[self.cur.unwrap()].body();
+        let cur = self.cur.unwrap();
+        FnId::at(0).run(cur.bits()).find(|f| fns[*f].body() == body).unwrap_or(cur)
     }
     /// The body of a fn that stands for a name in the `global_asm!` at `tk`, if that is known already and another fn
     /// has its code: a jump into that. A text can have hundreds of names and megabytes.
@@ -797,19 +798,19 @@ impl Fx<'_> {
     fn asm_entry(&mut self, tk: u32) -> Option<E> {
         let g = self.g;
         let entries = g.entries.lock().unwrap().get(&tk).cloned()?;
-        if entries.first == self.cur {
+        if Some(entries.first) == self.cur {
             return None;
         }
-        let at = *entries.at.get(g.export_name(self.cur))?;
+        let at = *entries.at.get(g.export_name(self.cur.unwrap()))?;
         self.p = tk + 1;
         self.p += self.t().payload() + 1;
         self.b.lib |= crate::pre::NAKED;
         let ty = self.mkfndef(entries.first, g.intern_tuple(&[]));
         let first = self.reify(E::new(ty, Unit));
         let first = self.s(first);
-        let block = self.memlocal(g.intern(Tk::Array(t::U128, 1)));
+        let block = self.memlocal(g.intern(Tk::Array(t::U128, Len::of(1))));
         self.asm_call(tk, &Default::default(), &[first], 1, crate::asm::far_entry(at).as_bytes(), block);
-        self.raw(op::TRAP, 0, 0, 0, 0);
+        self.raw(op::TRAP, 0, t::UNIT, 0, 0);
         (self.dead, self.div) = (true, true);
         Some(Self::never())
     }
@@ -855,14 +856,14 @@ impl Fx<'_> {
                 .insts
                 .get(ri(r))
                 .filter(|k| rk(r) == TMP && k.op == op::FNADDR)
-                .and_then(|k| match g.tys[(k.b & BASE) as usize] {
+                .and_then(|k| match g.tys[Ty::of_bits(k.b).base()] {
                     Tk::FnDef(f, _) => Some(f),
                     _ => None,
                 })
             else {
                 continue;
             };
-            let name = format!("{mac}{}", g.link_name(&g.fns[f as usize]));
+            let name = format!("{mac}{}", g.link_name(&g.fns[f]));
             o.used = true;
             text = text
                 .lines()
@@ -876,12 +877,12 @@ impl Fx<'_> {
                 .collect::<Vec<_>>()
                 .join("\n");
         }
-        if !g.exports.lock().unwrap().iter().any(|x| x.0 == self.cur) {
+        if !g.exports.lock().unwrap().iter().any(|x| x.0.as_fn() == self.cur) {
             return text;
         }
         // Of several names it is that of the first fn, which has the code for all: see `asm_entry`.
         let shared = ops.is_empty() && g.target.arch == Arch::X64;
-        let named = if shared { self.asm_first() } else { self.cur };
+        let named = if shared { self.asm_first() } else { self.cur.unwrap() };
         crate::asm::entered(g.target, &text, &format!("{mac}{}", g.export_name(named)))
     }
     /// The token behind the attributes at the cursor, which can only be `cfg`.
@@ -952,13 +953,13 @@ impl Fx<'_> {
     /// May `a` go in and `b` come out of one register?
     fn asm_like(&self, a: Ty, b: Ty) -> bool {
         let f = |t: Ty| {
-            if mods(t) != 0 || matches!(self.g.tys[t as usize], Tk::FnPtr(_, _)) || t == t::USIZE || t == t::ISIZE {
+            if mods(t) != 0 || matches!(self.g.tys[t], Tk::FnPtr(_, _)) || t == t::USIZE || t == t::ISIZE {
                 t::USIZE
             } else {
                 t
             }
         };
-        (a | b) & LOCAL != 0 || a == b || f(a) == f(b) || {
+        Ty::any_local([a, b]) || a == b || f(a) == f(b) || {
             let n = |t: Ty| self.g.layout(t);
             f(a) == t::USIZE && f(b) == t::USIZE || is_int(a) && is_int(b) && n(a).size == n(b).size
         }
@@ -966,7 +967,7 @@ impl Fx<'_> {
     /// The type of an operand, if it may be one. It may be known only at the end of the body.
     fn asm_type(&mut self, t: Ty, c: Class, q: u32, input: bool) -> Ty {
         let ty = self.norm(t, false);
-        if ty & LOCAL != 0 {
+        if ty.is_local() {
             self.asms.push((ty, c, q, input));
             return ty;
         }
@@ -977,7 +978,7 @@ impl Fx<'_> {
     pub(super) fn asm_settle(&mut self) {
         for (t, c, q, input) in std::mem::take(&mut self.asms) {
             let ty = self.norm(t, true);
-            if ty & LOCAL != 0 {
+            if ty.is_local() {
                 fail(q, "type annotations needed");
             }
             self.asm_known(ty, c, q, input);
@@ -989,8 +990,8 @@ impl Fx<'_> {
             return;
         }
         let mut x = ty;
-        if let Tk::App(a, l, _) = g.tys[(x & BASE) as usize] {
-            if mods(x) == 0 && a == g.lang[La::MAYBE_UNINIT as usize] {
+        if let Tk::App(a, l, _) = g.tys[x.base()] {
+            if mods(x) == 0 && g.is_lang(a, La::MAYBE_UNINIT) {
                 x = g.tylist[l as usize];
             }
         }
@@ -998,7 +999,7 @@ impl Fx<'_> {
         let ok = if mods(x) != 0 {
             !g.is_fat(x) && (input || matches!(g.deref(x).0, CPTR | MPTR))
         } else {
-            is_int(x) || matches!(x, t::F32 | t::F64) || v.is_some() || matches!(g.tys[x as usize], Tk::FnPtr(_, _))
+            is_int(x) || matches!(x, t::F32 | t::F64) || v.is_some() || matches!(g.tys[x], Tk::FnPtr(_, _))
         };
         if !ok {
             fail(q, format!("cannot use value of type `{}` for inline assembly", g.tyname(ty)));

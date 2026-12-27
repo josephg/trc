@@ -40,6 +40,14 @@ pub struct Fun {
     pub gt: u32,
     pub tr: u32,
     pub inl: u8,
+    /// In an `extern` block: what that says, by its number in `calls::ABIS`.
+    pub abi: u8,
+}
+/// What an `extern` block says of all fns in it: bits for `Fun::tr`, and `Fun::abi`.
+#[derive(Clone, Copy)]
+struct Extern {
+    tr: u32,
+    abi: u8,
 }
 const NOCONST: [&str; 2] =
     ["functions in traits cannot be declared const", "functions in trait impls cannot be declared const"];
@@ -75,7 +83,7 @@ pub struct Con {
 #[derive(Default)]
 pub struct Piece {
     /// What the trait that is being read is to the compiler, by one of its fns.
-    pub lang: u8,
+    pub lang: LangBits,
     pub names: Vec<Name>,
     pub fns: Vec<Fun>,
     pub consts: Vec<Con>,
@@ -326,15 +334,17 @@ fn bare_aty(tr: TraitId, tok: u32) -> AType {
         tok,
         b0: 0,
         nb: 0,
-        hid: 0,
-        end: 0,
+        hid: Maybe::NONE,
+        defines: Maybe::NONE,
+        end: Maybe::NONE,
         gt: 0,
         np: 0,
         w0: 0,
         nw: 0,
         rlx: false,
         sized: false,
-        al: 0,
+        stands: StandsBits::RESULT,
+        alias: Maybe::NONE,
     }
 }
 /// Lists the items in the chunk at `p..end`.
@@ -796,7 +806,7 @@ impl<'g> Collect<'g> {
                 }
                 let (n, c) = self.konst(0);
                 if n != s::UNDERSCORE {
-                    self.define(n, 0, c, h.vis, h.at);
+                    self.define(n, Def::NONE, c, h.vis, h.at);
                 }
             }
             s::STATIC => self.static_item(&h),
@@ -964,7 +974,7 @@ impl<'g> Collect<'g> {
         }
         let id =
             self.new_module(Module { name, parent: self.m, bare: flags & BARE != 0, tok: h.at, ..Default::default() });
-        self.define(name, mkdef(d::MOD, id), 0, h.vis, h.at);
+        self.define(name, mkdef(d::MOD, id), Def::NONE, h.vis, h.at);
         self.m = id;
         if path != NONE {
             if self.x.is_none() {
@@ -1007,8 +1017,9 @@ impl<'g> Collect<'g> {
         self.eat(kw(s::EXTERN));
         let win = if g.is_win(self.p) { WIN } else { 0 };
         // Is it an ABI of C?
-        let c;
-        (self.p, c) = g.abi(self.p);
+        let (word, c);
+        word = self.p;
+        (self.p, c) = g.abi(word);
         if h.konst && self.t() != kw(s::FN) {
             fail(self.p, "expected `fn`");
         }
@@ -1019,12 +1030,16 @@ impl<'g> Collect<'g> {
             definitions::no_visibility(g, h.start, definitions::OF_FOREIGN);
         }
         if !uns && g.edition_of(h.at - 1) >= "2024" {
-            fail(h.at - 1, "extern blocks must be unsafe");
+            CompileError::new(h.at - 1, "extern blocks must be unsafe")
+                .label("help: needs `unsafe` before the extern keyword: `unsafe`")
+                .marking(crate::marks::Extent::Item)
+                .raise();
         }
         if h.first != h.start && g.target.arch == crate::target::Arch::Wasm32 {
             self.from = attr::import_module(g, h.first, h.start);
         }
-        self.block(h.first, |x, e| x.extern_items(e, uns, if c { win } else { RUST }));
+        let of = Extern { tr: if c { win } else { RUST }, abi: (g.abi_no(word) / 8) as u8 };
+        self.block(h.first, |x, e| x.extern_items(e, uns, of));
         self.from = None;
     }
     /// One that is not `extern`. An intrinsic may be without a body.
@@ -1049,7 +1064,7 @@ impl<'g> Collect<'g> {
         if h.flags & attr::SYMBOL != 0 {
             self.symbol(h.first, h.start, f, false);
         }
-        self.define(n, 0, f, h.vis, at);
+        self.define(n, Def::NONE, f, h.vis, at);
     }
     /// A struct, an enum or a union.
     fn adt(&mut self, h: &Head) {
@@ -1066,10 +1081,10 @@ impl<'g> Collect<'g> {
             0
         };
         self.skip_where();
-        let id = self.o.adts.len() as u32;
+        let id = AdtId::new(self.o.adts.len());
         let mut a = Adt {
-            kind: 3,
-            lang: (h.flags >> 16) as u8,
+            kind: Form::Enum,
+            lang: LangBits::of_bits((h.flags >> 16) as u8),
             der: (h.flags >> 8) as u8,
             derive: (h.flags & 3) as u8,
             gt,
@@ -1084,21 +1099,26 @@ impl<'g> Collect<'g> {
             self.fields(h, &mut a);
         }
         a.thin = if a.repr & attr::TRANSPARENT != 0 {
-            1
+            Thin::Transparent
         } else if a.is_enum()
             && a.nvariants == 2
             && a.repr == 0
-            && self.o.variants[a.variants as usize..].iter().any(|v| v.kind != 2)
+            && self.o.variants[a.variants as usize..].iter().any(|v| v.kind != Form::Unit)
         {
-            2
+            Thin::LikeOption
         } else if a.is(La::BOX) {
-            3
+            Thin::Box
         } else {
-            0
+            Thin::No
         };
         // The name of a tuple or unit struct is also a value.
-        let ctor = if matches!(a.kind, 1 | 2) { mkdef(d::CTOR, id) } else { 0 };
-        self.define(name, mkdef(d::TYPE, id), ctor, h.vis, h.at);
+        let ctor = if matches!(a.kind, Form::Tuple | Form::Unit) {
+            id.def()
+        } else {
+            Def::NONE
+        };
+        // In a piece a type has the number of its struct or enum: see `enter::Base::name`.
+        self.define(name, mkdef(d::TYPE, id.bits()), ctor, h.vis, h.at);
         self.o.hc |= h.flags & 3 == 1 << COPY.bits();
         self.o.adts.push(a);
     }
@@ -1113,7 +1133,7 @@ impl<'g> Collect<'g> {
         }
     }
     /// The variants of enum `id`, which is `a`, with the cursor at the `{`.
-    fn variants(&mut self, h: &Head, id: u32, a: &mut Adt) {
+    fn variants(&mut self, h: &Head, id: AdtId, a: &mut Adt) {
         let g = self.g;
         if self.t().kind() != k::LC {
             fail(self.p, "expected `{`");
@@ -1148,11 +1168,11 @@ impl<'g> Collect<'g> {
             }
             let name = self.ident();
             let kind = match self.t().kind() {
-                k::LP => 1,
-                k::LC => 0,
-                _ => 2,
+                k::LP => Form::Tuple,
+                k::LC => Form::Named,
+                _ => Form::Unit,
             };
-            if kind != 2 {
+            if kind != Form::Unit {
                 let q = self.p;
                 self.skip_group();
                 self.heads(q);
@@ -1167,7 +1187,7 @@ impl<'g> Collect<'g> {
             if self.p != end && self.t() != k::COMMA {
                 fail(self.p, "expected one of `,` or `}`");
             }
-            if dflt && kind != 2 {
+            if dflt && kind != Form::Unit {
                 fail(at, "the `#[default]` attribute may only be used on unit enum variants");
             }
             self.o.variants.push(Variant {
@@ -1178,7 +1198,7 @@ impl<'g> Collect<'g> {
                 nfields: 0,
                 tok,
                 kind,
-                state: 0,
+                state: DiscIs::Unknown,
                 dflt,
                 open: r & attr::INERT != 0,
             });
@@ -1193,7 +1213,7 @@ impl<'g> Collect<'g> {
             a.repr = attr::repr(g, h.first, h.start, a);
         }
         let l = &self.o.variants[a.variants as usize..];
-        if a.repr >> attr::INT == 0 && l.iter().any(|v| v.kind != 2) && l.iter().any(|v| v.tok != 0) {
+        if a.repr >> attr::INT == 0 && l.iter().any(|v| v.kind != Form::Unit) && l.iter().any(|v| v.tok != 0) {
             fail(
                 a.tok - 1,
                 "`#[repr(inttype)]` must be specified for enums with explicit discriminants and non-unit variants",
@@ -1215,15 +1235,15 @@ impl<'g> Collect<'g> {
             }
         }
         a.kind = match self.t().kind() {
-            k::LC => 0,
-            k::LP => 1,
-            _ => 2,
+            k::LC => Form::Named,
+            k::LP => Form::Tuple,
+            _ => Form::Unit,
         };
-        if a.kind != 2 {
+        if a.kind != Form::Unit {
             self.skip_group();
         }
         self.skip_where();
-        if a.kind != 0 {
+        if a.kind != Form::Named {
             self.want(k::SEMI, "`;`");
         }
         self.heads(h.start);
@@ -1280,7 +1300,7 @@ impl<'g> Collect<'g> {
             }
         }
         let n = self.o.assoc.len() as u32 - items;
-        let id = self.o.ntimpls;
+        let id = TImplId::at(self.o.ntimpls);
         if for_tok != 0 {
             self.o.ntimpls += 1;
         } else {
@@ -1336,24 +1356,24 @@ impl<'g> Collect<'g> {
         let (gt, n) = self.skip_generics();
         let id = self.o.traits.len() as u32;
         let mut a = Trait {
-            lang: (flags >> 16) as u8,
+            lang: LangBits::of_bits((flags >> 16) as u8),
             name,
             module: self.m,
             gt,
             lt,
             tok: self.p,
             np: n + 1,
-            f0: self.o.fns.len() as u32,
+            f0: FnId::new(self.o.fns.len()),
             nf: 0,
             c0: ConstId::new(self.o.consts.len()),
             nc: 0,
-            t0: self.o.atys.len() as u32,
+            t0: ATyId::new(self.o.atys.len()),
             nt: 0,
             b0: 0,
             ns: 0,
             na: 0,
             nb: 0,
-            state: 0,
+            state: BoundsAre::Unread,
             sized: false,
             auto: h.auto || flags >> 16 == La::FNPTR as u32 + 1,
             uns: h.uns,
@@ -1380,7 +1400,7 @@ impl<'g> Collect<'g> {
             self.skip_to_semi();
             self.heads(h.start);
             self.o.traits.push(a);
-            return self.define(name, mkdef(d::TRAIT, id), 0, h.vis, at);
+            return self.define(name, mkdef(d::TRAIT, id), Def::NONE, h.vis, at);
         }
         while !self.at_body() {
             if self.t() == k::EOF {
@@ -1393,34 +1413,34 @@ impl<'g> Collect<'g> {
             self.p += 1;
         }
         self.heads(h.start);
-        self.o.lang = 0;
+        self.o.lang = LangBits::NONE;
         if !self.block(h.first, |c, e| c.trait_items(e, TraitId::at(id))) {
             return;
         }
         // Some are known by an attribute of one of their fns.
-        if a.lang == 0 {
+        if a.lang.is_none() {
             a.lang = self.o.lang;
         }
         if h.ctr {
-            for f in &mut self.o.fns[a.f0 as usize..] {
+            for f in &mut self.o.fns[a.f0.row()..] {
                 f.tr |= KONST;
             }
         }
-        a.nf = self.o.fns.len() as u32 - a.f0;
+        a.nf = self.o.fns.len() as u32 - a.f0.bits();
         a.nc = self.o.consts.len() as u32 - a.c0.bits();
-        a.nt = self.o.atys.len() as u32 - a.t0;
+        a.nt = self.o.atys.len() as u32 - a.t0.bits();
         if a.nf + a.nc + a.nt != 0 {
             self.no_items(h, &a);
         }
         self.o.traits.push(a);
-        self.define(name, mkdef(d::TRAIT, id), 0, h.vis, at);
+        self.define(name, mkdef(d::TRAIT, id), Def::NONE, h.vis, at);
     }
     /// Trait `a` has items: rejects those that must not.
     fn no_items(&self, h: &Head, a: &Trait) {
         if h.auto {
-            let f = self.o.fns.get(a.f0 as usize).map(|f| f.sig - 1);
+            let f = self.o.fns.get(a.f0.row()).map(|f| f.sig - 1);
             let c = self.o.consts.get(a.c0.row()).map(|c| c.tok);
-            let t = self.o.atys.get(a.t0 as usize).map(|t| t.tok);
+            let t = self.o.atys.get(a.t0.row()).map(|t| t.tok);
             let first = [f, c, t].into_iter().flatten().min().unwrap();
             fail(first, "auto traits cannot have associated items");
         }
@@ -1440,7 +1460,7 @@ impl<'g> Collect<'g> {
         if h.flags & (attr::GALLOC | attr::EARLY) != 0 {
             self.special(h.first, h.start, c, h.flags);
         }
-        self.define(n, 0, c, h.vis, at);
+        self.define(n, Def::NONE, c, h.vis, at);
     }
     /// `type name = ..;`, with the cursor at the name.
     fn alias(&mut self, h: &Head) {
@@ -1450,10 +1470,18 @@ impl<'g> Collect<'g> {
         let (gt, np) = self.skip_generics();
         self.want_eq(end);
         let id = self.o.aliases.len() as u32;
-        self.o
-            .aliases
-            .push(Alias { module: self.m, tok: self.p, ty: 0, state: 0, gt, lt, np, bad: 0, dy: false });
-        self.define(name, mkdef(d::ALIAS, id), 0, h.vis, h.at);
+        self.o.aliases.push(Alias {
+            module: self.m,
+            tok: self.p,
+            ty: t::UNIT,
+            state: AliasIs::Unread,
+            gt,
+            lt,
+            np,
+            bad: t::UNIT,
+            dy: false,
+        });
+        self.define(name, mkdef(d::ALIAS, id), Def::NONE, h.vis, h.at);
         let q = self.p;
         self.skip_to_semi();
         self.heads(h.start);
@@ -1489,7 +1517,7 @@ impl<'g> Collect<'g> {
             g.mac.feats.fetch_or(WITHSTD, Relaxed);
         }
         // What there is of the library needs no crate yet.
-        if !own && matches!(g.name(sym), "core" | "std" | "alloc") && g.krate(*g.root, sym) == 0 {
+        if !own && matches!(g.name(sym), "core" | "std" | "alloc") && g.krate(*g.root, sym).is_none() {
             if name != sym && name != s::UNDERSCORE {
                 fail(tk, "unsupported: another name for a crate of the library");
             }
@@ -1656,7 +1684,7 @@ impl<'g> Collect<'g> {
         let used = flags & USED != 0;
         if self.x.is_none() {
             let id = self.new_module(new);
-            self.define(name, mkdef(d::MOD, id), 0, vis, at);
+            self.define(name, mkdef(d::MOD, id), Def::NONE, vis, at);
             // `real` is wanted for what follows in the bodies around it.
             let (mut b, mut n) = (self.m, 0);
             while b & UP == 0 && self.mods[b as usize].block {
@@ -1712,7 +1740,7 @@ impl<'g> Collect<'g> {
         if r & BARE != 0 {
             g.modules.at(id as usize).bare = true;
         }
-        self.define(name, mkdef(d::MOD, id), 0, vis, at);
+        self.define(name, mkdef(d::MOD, id), Def::NONE, vis, at);
         self.sc.enter(used || r & USED != 0);
         self.sc.log(s);
         let depth = std::mem::take(&mut self.x.as_mut().unwrap().depth);
@@ -1813,7 +1841,7 @@ impl<'g> Collect<'g> {
         }
     }
     /// `un`: of an `unsafe extern` block, whose items may say `safe` or `unsafe`.
-    fn extern_items(&mut self, end: u32, un: bool, abi: u32) -> bool {
+    fn extern_items(&mut self, end: u32, un: bool, of: Extern) -> bool {
         while self.p < end {
             let first = self.p;
             let flags = self.attrs();
@@ -1825,7 +1853,7 @@ impl<'g> Collect<'g> {
                 return false;
             }
             if flags & PROC != 0 {
-                if !self.foreign_in(first, &mut |c, e| c.extern_items(e, un, abi)) {
+                if !self.foreign_in(first, &mut |c, e| c.extern_items(e, un, of)) {
                     return false;
                 }
                 continue;
@@ -1834,7 +1862,7 @@ impl<'g> Collect<'g> {
                 && !self.safety()
                 && at_mac(self.g, self.p)
             {
-                if !self.mac_in(flags, &mut |c, e| c.extern_items(e, un, abi)) {
+                if !self.mac_in(flags, &mut |c, e| c.extern_items(e, un, of)) {
                     return false;
                 }
                 continue;
@@ -1863,7 +1891,7 @@ impl<'g> Collect<'g> {
                 if flags & attr::SYMBOL != 0 {
                     self.symbol(first, start, c, true);
                 }
-                self.define(n, 0, c, vis, at);
+                self.define(n, Def::NONE, c, vis, at);
                 continue;
             }
             if self.t() == kw(s::TYPE) {
@@ -1883,15 +1911,16 @@ impl<'g> Collect<'g> {
             if self.g.name(n).starts_with("__enzyme_") {
                 self.g.gate(at, "link_enzyme_intrinsics");
             }
+            self.o.fns[di(f)].abi = of.abi;
             self.o.fns[di(f)].tr |=
-                if safe { 0 } else { UNSAFE } | abi | if flags & attr::TRACK != 0 { TRACKED } else { 0 };
+                if safe { 0 } else { UNSAFE } | of.tr | if flags & attr::TRACK != 0 { TRACKED } else { 0 };
             if flags & attr::SYMBOL != 0 {
                 self.symbol(first, start, f, true);
             }
             if let Some(m) = self.from {
                 self.import_from(m, f, n);
             }
-            self.define(n, 0, f, vis, at);
+            self.define(n, Def::NONE, f, vis, at);
         }
         true
     }
@@ -1911,8 +1940,8 @@ impl<'g> Collect<'g> {
             _ if self.t() == kw(s::WHERE) => fail(self.p, "`type`s inside `extern` blocks cannot have `where` clauses"),
             _ => {}
         }
-        let id = self.o.adts.len() as u32;
-        self.define(name, mkdef(d::TYPE, id), 0, vis, at);
+        let id = AdtId::new(self.o.adts.len());
+        self.define(name, mkdef(d::TYPE, id.bits()), Def::NONE, vis, at);
         let a = Adt { repr: attr::FOREIGN, ..self.bare_adt(name, vis) };
         self.o.adts.push(a);
         self.want(k::SEMI, "`;`");
@@ -2025,7 +2054,7 @@ impl<'g> Collect<'g> {
                 continue;
             }
             if (flags >> 16) as u8 != 0 && flags & attr::LOOK != attr::LOOK {
-                self.o.lang = (flags >> 16) as u8;
+                self.o.lang = LangBits::of_bits((flags >> 16) as u8);
             }
             if flags & DERIVED != 0 {
                 fail(self.p, NODERIVE);
@@ -2250,6 +2279,7 @@ impl<'g> Collect<'g> {
             gt,
             tr: if self.g.is_async(at) { ASYNC } else { 0 },
             inl,
+            abi: 0,
         });
         (name, mkdef(d::FN, self.o.fns.len() as u32 - 1))
     }

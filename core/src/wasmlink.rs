@@ -105,10 +105,10 @@ fn of_library(g: &G) -> Range<usize> {
         return 0..0;
     };
     let first = |m: u32| {
-        let (mut a, mut b) = (NBF as usize, g.base.fns as usize);
+        let (mut a, mut b) = (NBF.row(), g.base.fns.row());
         while a < b {
             let c = (a + b) / 2;
-            if g.fns[c].module < m {
+            if g.fns[FnId::new(c)].module < m {
                 a = c + 1;
             } else {
                 b = c;
@@ -116,7 +116,7 @@ fn of_library(g: &G) -> Range<usize> {
         }
         a
     };
-    first(g.crates[i].root)..g.crates.get(i + 1).map_or(g.base.fns as usize, |c| first(c.root))
+    first(g.crates[i].root)..g.crates.get(i + 1).map_or(g.base.fns.row(), |c| first(c.root))
 }
 
 /// A panic is nothing but a trap.
@@ -125,7 +125,7 @@ fn quiet(g: &G) -> bool {
 }
 
 /// What `link` calls of that crate: always, if `help` is `None`, or because code refers to that one of `HELP`.
-pub fn roots(g: &G, help: Option<usize>) -> Vec<u32> {
+pub fn roots(g: &G, help: Option<usize>) -> Vec<FnId> {
     if g.target.arch != crate::target::Arch::Wasm32 {
         return vec![];
     }
@@ -148,8 +148,8 @@ pub fn roots(g: &G, help: Option<usize>) -> Vec<u32> {
         return vec![];
     }
     of_library(g)
-        .filter(|&f| g.fns[f].body != 0 && l.contains(&g.link_name(&g.fns[f])))
-        .map(|f| f as u32)
+        .map(FnId::new)
+        .filter(|&f| g.fns[f].has_body() && l.contains(&g.link_name(&g.fns[f])))
         .collect()
 }
 /// The fns that the linker makes, by their places in `OWN`.
@@ -250,16 +250,19 @@ struct Runtime<'g> {
 
 impl Runtime<'_> {
     /// Its fn `name`, if it has one with a body.
-    fn find(&self, name: &str) -> Option<usize> {
+    fn find(&self, name: &str) -> Option<FnId> {
         let g = self.g;
-        self.fns.clone().find(|&f| g.fns[f].body != 0 && g.link_name(&g.fns[f]) == name)
+        self.fns
+            .clone()
+            .map(FnId::new)
+            .find(|&f| g.fns[f].has_body() && g.link_name(&g.fns[f]) == name)
     }
 }
 
 /// The numbers of fns.
 struct Numbers<'g> {
     /// Names, as in `G::link_name`, and one of the fns that declare each.
-    imports: Vec<(&'g str, usize)>,
+    imports: Vec<(&'g str, FnId)>,
     /// The number of each fn in `G::fns`, or 0. Nobody asks for that of the first import.
     of_fn: Vec<u32>,
     /// That of the first fn in each batch.
@@ -270,7 +273,7 @@ struct Numbers<'g> {
     sigs: Vec<Sig>,
     /// Fns from outside that only code calls which never runs. A module does not start if an import does not exist, but
     /// a call needs a fn of the right type: these come last and only trap.
-    missing: Vec<usize>,
+    missing: Vec<FnId>,
 }
 
 impl<'g> Numbers<'g> {
@@ -281,29 +284,28 @@ impl<'g> Numbers<'g> {
         cgs: &[Wasm],
         o: &mut Order,
         ours: usize,
-        places: &VArr<FnPlace>,
+        places: &VArr<FnPlace, FnId>,
         runtime: &Runtime,
         code_objects: &[(u32, CodeRef)],
-        (declared, reached): (&[u32], &[u32]),
+        (declared, reached): (&[FnId], &[FnId]),
     ) -> Self {
-        let name = |f: usize| g.link_name(&g.fns[f]);
-        let declared: Vec<usize> = declared.iter().map(|f| *f as usize).collect();
-        let outside: Vec<usize> = declared
+        let name = |f: FnId| g.link_name(&g.fns[f]);
+        let outside: Vec<FnId> = declared
             .iter()
             .copied()
             .filter(|&f| runtime.find(name(f)).is_none() && !OWN.contains(&name(f)))
             .collect();
         // Unlike elsewhere, a call only works with the types that the fn has.
         let mut seen: HashMap<&str, Sig> = HashMap::new();
-        let clash: Vec<usize> = declared
+        let clash: Vec<FnId> = declared
             .iter()
             .copied()
             .filter(|&f| {
                 g.fns[f].cabi && {
                     let n = name(f);
-                    let sig = imported(g, f as u32);
+                    let sig = imported(g, f);
                     sig != *seen.entry(n).or_insert_with(|| {
-                        let real = runtime.find(n).map(|f| imported(g, f as u32));
+                        let real = runtime.find(n).map(|f| imported(g, f));
                         real.or_else(|| OWN.iter().position(|x| *x == n).map(|i| OWNSIG[i]))
                             .unwrap_or(sig)
                     })
@@ -314,22 +316,22 @@ impl<'g> Numbers<'g> {
         let (mut imports, mut missing, mut of_fn) = (vec![], vec![], vec![0u32; g.fns.len()]);
         if !outside.is_empty() || !clash.is_empty() {
             let used = used_fns(g, cgs, o, code_objects);
-            for &f in clash.iter().filter(|f| used[**f]) {
+            for &f in clash.iter().filter(|f| used[f.row()]) {
                 fail(
                     g.fns[f].sig,
                     format!("`{}` has another signature elsewhere, or in the library: not possible on wasm", name(f)),
                 );
             }
-            for &f in outside.iter().filter(|f| used[**f]) {
-                if reached.len() < declared.len() && !reached.contains(&(f as u32)) && !g.in_lib(g.fns[f].module) {
+            for &f in outside.iter().filter(|f| used[f.row()]) {
+                if reached.len() < declared.len() && !reached.contains(&f) && !g.in_lib(g.fns[f].module) {
                     missing.push(f);
                     continue;
                 }
-                let i = imports.iter().position(|x: &(&str, usize)| x.0 == name(f)).unwrap_or_else(|| {
+                let i = imports.iter().position(|x: &(&str, FnId)| x.0 == name(f)).unwrap_or_else(|| {
                     imports.push((name(f), f));
                     imports.len() - 1
                 });
-                of_fn[f] = i as u32;
+                of_fn[f.row()] = i as u32;
             }
         }
 
@@ -340,39 +342,39 @@ impl<'g> Numbers<'g> {
             let first = first_own + (OWN.len() + sigs.len()) as u32;
             of_batch.push(first);
             if i < ours {
-                let coded = (b.first_fn..b.end_fn).filter(|f| {
-                    let x = &g.fns[*f as usize];
-                    x.body != 0 && x.np == 0 && places[*f as usize].batch().is_some()
+                let coded = b.fns().filter(|f| {
+                    let x = &g.fns[*f];
+                    x.has_body() && x.np == 0 && places[*f].batch().is_some()
                 });
                 for (n, f) in coded.enumerate() {
-                    of_fn[f as usize] = first + n as u32;
+                    of_fn[f.row()] = first + n as u32;
                 }
             }
             sigs.extend(fns_in(cgs, b).iter().map(|f| f.1));
         }
         for &f in &missing {
-            of_fn[f] = first_own + (OWN.len() + sigs.len()) as u32;
-            sigs.push(imported(g, f as u32));
+            of_fn[f.row()] = first_own + (OWN.len() + sigs.len()) as u32;
+            sigs.push(imported(g, f));
         }
 
         // Fns that have the number of another: of their instance, or of what they declare.
         for &f in g.lates.lock().unwrap().iter().chain(&o.fns_of_image) {
-            if let Where::Instance(i) = places[f as usize].get() {
-                of_fn[f as usize] = of_batch[o.batch_of[i as usize] as usize];
+            if let Where::Instance(i) = places[f].get() {
+                of_fn[f.row()] = of_batch[o.batch_of[i as usize] as usize];
             }
         }
-        for &f in &declared {
+        for &f in declared {
             if let Some(x) = runtime.find(name(f)) {
-                of_fn[f] = of_fn[x];
+                of_fn[f.row()] = of_fn[x.row()];
             } else if let Some(i) = OWN.iter().position(|x| *x == name(f)) {
-                of_fn[f] = first_own + i as u32;
+                of_fn[f.row()] = first_own + i as u32;
             }
         }
-        if *g.direct == u32::MAX {
-            for f in NBF as usize..g.fns.len() {
+        if g.direct.bits() == u32::MAX {
+            for f in (NBF.row()..g.fns.len()).map(FnId::new) {
                 let x = &g.fns[f];
-                if x.body == 0 && x.intr == 0 && x.import & crate::attr::OWN != 0 {
-                    of_fn[f] = of_fn[(x.import & !crate::attr::OWN) as usize];
+                if let Some(same) = x.code.same().filter(|_| x.intr == 0) {
+                    of_fn[f.row()] = of_fn[same.row()];
                 }
             }
         }
@@ -411,7 +413,7 @@ fn used_fns(g: &G, cgs: &[Wasm], o: &Order, code_objects: &[(u32, CodeRef)]) -> 
     let mut used = vec![false; g.fns.len()];
     let mut mark = |code: CodeRef| {
         if let Some(f) = code.as_fn() {
-            used[f as usize] = true;
+            used[f.row()] = true;
         }
     };
     for b in &o.batches {
@@ -578,11 +580,11 @@ pub fn link(
     g: &G,
     cgs: &[Wasm],
     batches: &[Batch],
-    fnpos: &VArr<FnPlace>,
+    fnpos: &VArr<FnPlace, FnId>,
     mut o: Order,
     threads: usize,
 ) -> (*mut u8, usize) {
-    if let Some(f) = native_libs(g, &|_| None).1.first() {
+    if let Some(f) = native_libs(g, &|_| None).archives.first() {
         fail(0, format!("unsupported: linking the static library `{f}` for wasm"));
     }
     let stack = g.orders.link.stack;
@@ -607,12 +609,12 @@ pub fn link(
         let name = if name == "__panic" && quiet(g) { "__trap" } else { name };
         match OWN.iter().position(|own| *own == name) {
             Some(i) => numbers.own(i),
-            None => runtime.find(name).map_or(0, |f| numbers.of_fn[f]),
+            None => runtime.find(name).map_or(0, |f| numbers.of_fn[f.row()]),
         }
     });
 
     let mut types = Types::default();
-    let import_types: Vec<u32> = numbers.imports.iter().map(|i| types.number(imported(g, i.1 as u32))).collect();
+    let import_types: Vec<u32> = numbers.imports.iter().map(|i| types.number(imported(g, i.1))).collect();
     let mut fn_types = vec![];
     for sig in OWNSIG.iter().chain(&numbers.sigs) {
         leb(&mut fn_types, types.number(*sig) as usize);
@@ -624,7 +626,7 @@ pub fn link(
         .iter()
         .filter(|x| match x.1.as_instance() {
             Some(i) => numbers.batch_of[i as usize] != u32::MAX,
-            None => fnpos[x.1.bits() as usize] != FnPlace::UNMADE,
+            None => fnpos[FnId::at(x.1.bits())] != FnPlace::UNMADE,
         })
         .map(|x| (numbers.code(x.1), x.0))
         .collect();
@@ -669,11 +671,11 @@ pub fn link(
     // Those of `HELP` that say where a panic comes from are made once, for programs that tell it; those without
     // messages have the globals for them too.
     let told =
-        g.loud || (0..g.insts.len()).any(|i| numbers.batch_of[i] != u32::MAX && (FRT..NBF).contains(&g.insts[i].f));
+        g.loud || (0..g.insts.len()).any(|i| numbers.batch_of[i] != u32::MAX && routine_of(g.insts[i].f).is_some());
     let exported = global_section(g, &mut o, &memory, told);
 
     let out = g.exported();
-    let main = *g.main != u32::MAX;
+    let main = g.main.is_some();
     let wasi = g.target.name == "wasm32-wasip1";
     let start = Start {
         wasi,
@@ -835,7 +837,7 @@ fn type_section(o: &mut Vec<u8>, types: &[Sig]) {
     section(o, sect::TYPE, types.len(), &s);
 }
 
-fn import_section(o: &mut Vec<u8>, imports: &[(&str, usize)], types: &[u32], runtime: &Runtime) {
+fn import_section(o: &mut Vec<u8>, imports: &[(&str, FnId)], types: &[u32], runtime: &Runtime) {
     if imports.is_empty() {
         return;
     }
@@ -843,7 +845,7 @@ fn import_section(o: &mut Vec<u8>, imports: &[(&str, usize)], types: &[u32], run
     for (&(name, f), t) in imports.iter().zip(types) {
         // `#[link(wasm_import_module = "..")]` is in front of the name.
         let (module, name) = name.split_once('\0').unwrap_or_else(|| {
-            let ours = runtime.fns.contains(&f);
+            let ours = runtime.fns.contains(&f.row());
             (if ours { "wasi_snapshot_preview1" } else { "env" }, name)
         });
         str(&mut s, module);
@@ -895,7 +897,14 @@ fn global_section<'a>(g: &'a G, o: &mut Vec<u8>, memory: &Memory, told: bool) ->
 }
 
 /// `others`: what is exported and no fn; `fns`: those with a name for others.
-fn export_section(g: &G, o: &mut Vec<u8>, others: &[(&str, u8, usize)], fns: &[u32], numbers: &Numbers, start: &Start) {
+fn export_section(
+    g: &G,
+    o: &mut Vec<u8>,
+    others: &[(&str, u8, usize)],
+    fns: &[FnId],
+    numbers: &Numbers,
+    start: &Start,
+) {
     let mut s = vec![];
     let mut export = |name: &str, kind: u8, number: usize| {
         str(&mut s, name);
@@ -913,27 +922,27 @@ fn export_section(g: &G, o: &mut Vec<u8>, others: &[(&str, u8, usize)], fns: &[u
             _ => "main",
         };
         let number = if start.real && !start.wasi {
-            numbers.of_fn[*g.main as usize]
+            numbers.of_fn[g.main.unwrap().row()]
         } else {
             numbers.own(own::START)
         };
         export(name, kind::FN, number as usize);
     }
     for &f in fns {
-        export(g.export_name(f), kind::FN, numbers.of_fn[f as usize] as usize);
+        export(g.export_name(f), kind::FN, numbers.of_fn[f.row()] as usize);
     }
     section(o, sect::EXPORT, others.len() + starts as usize + fns.len(), &s);
 }
 
 /// The body of that one of `OWN`. What nothing leads to is not there, and not called: see `roots`.
 fn own_body(g: &G, i: usize, numbers: &Numbers, runtime: &Runtime, start: &Start, heap: usize) -> Vec<u8> {
-    let call = |f: &mut Vec<u8>, callee: Option<usize>| {
-        if let Some(n) = callee.map(|c| numbers.of_fn[c]).filter(|n| *n != 0) {
+    let call = |f: &mut Vec<u8>, callee: Option<FnId>| {
+        if let Some(n) = callee.map(|c| numbers.of_fn[c.row()]).filter(|n| *n != 0) {
             f.push(op::CALL);
             leb(f, n as usize);
         }
     };
-    let main = Some(*g.main as usize).filter(|_| *g.main != u32::MAX);
+    let main = *g.main;
     // No variables.
     let mut f = vec![0];
     match i {
@@ -991,7 +1000,7 @@ fn name_section(
     cgs: &[Wasm],
     all: &[Batch],
     batch_of: &[u32],
-    fnpos: &VArr<FnPlace>,
+    fnpos: &VArr<FnPlace, FnId>,
     numbers: &Numbers,
     threads: usize,
 ) -> Vec<u8> {
@@ -1035,14 +1044,14 @@ fn name_section(
 /// Of instances with the same code only the first stays: those of a generic fn for two types with the same layout, for
 /// example. The first `ours` batches have none, and those without arguments are none without the code of the image,
 /// where the result has to be the same. The result: `Order::batch_of` without those that are gone.
-fn merge(g: &G, cgs: &[Wasm], fnpos: &VArr<FnPlace>, ours: usize, o: &mut Order) -> Vec<u32> {
+fn merge(g: &G, cgs: &[Wasm], fnpos: &VArr<FnPlace, FnId>, ours: usize, o: &mut Order) -> Vec<u32> {
     // For each batch the one that stays in its place.
     let mut is: Vec<u32> = (0..o.batches.len() as u32).collect();
     // Where a relocation leads, by batch and not by instance: a kind and a number.
     let to = |is: &[u32], c: &Wasm, t: u32| {
         match Target::of(t) {
             Target::Code(x) | Target::Address(x) => {
-                let instance = x.as_instance().or_else(|| match fnpos[x.bits() as usize].get() {
+                let instance = x.as_instance().or_else(|| match fnpos[FnId::at(x.bits())].get() {
                     // One of an image that is named as itself.
                     Where::Instance(i) => Some(i),
                     _ => None,
@@ -1076,7 +1085,7 @@ fn merge(g: &G, cgs: &[Wasm], fnpos: &VArr<FnPlace>, ours: usize, o: &mut Order)
     for (i, p) in o.batch_of.iter().enumerate() {
         if *p != u32::MAX {
             let x = &g.insts[i];
-            able[*p as usize] = *p as usize >= ours && (x.f & CLOF != 0 || x.f < NBF || g.fns[x.f as usize].np != 0);
+            able[*p as usize] = *p as usize >= ours && x.f.as_fn().is_none_or(|f| f < NBF || g.fns[f].np != 0);
         }
     }
     // Only those whose bytes are there twice are looked at any further, and all bytes only of those that end the same.

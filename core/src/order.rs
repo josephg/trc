@@ -58,7 +58,7 @@ pub struct Walk<'g> {
 }
 /// The name that `e` gives to a macro that is a program of its own.
 pub fn foreign(g: &G, e: &NameSlot) -> Option<u32> {
-    let sym = e.key as u32 - 1;
+    let sym = e.sym();
     let is = sym & (EXT | SCOPE | MACSYM) == MACSYM
         && dk(e.ty) == d::MACRO
         && di(e.ty) < g.mac.defs.len()
@@ -551,7 +551,7 @@ impl<'g> Walk<'g> {
                 } else {
                     let x = c.x.as_mut().unwrap();
                     x.scope = Some(0);
-                    x.note_use(self.place.m, q + 1, 0);
+                    x.note_use(self.place.m, q + 1, Def::NONE);
                 }
             }
             q += if opens(t) { t.payload() } else { 0 } + 1;
@@ -596,7 +596,10 @@ impl<'g> Walk<'g> {
     /// In a module that is not entered yet: is the path at `p` one that does not start there?
     fn outside(&self, p: u32) -> bool {
         let (g, t) = (self.g, self.g.tok(p));
-        t == k::PATH || t == kw(s::CRATE) || dollar(t) || t.kind() == k::IDENT && g.outside(*g.root, t.payload()) != 0
+        t == k::PATH
+            || t == kw(s::CRATE)
+            || dollar(t)
+            || t.kind() == k::IDENT && g.outside(*g.root, t.payload()).is_some()
     }
     fn wait(&mut self, c: &Collect<'g>, p: u32, start: u32, items: bool) {
         self.todo.push(Todo {
@@ -628,8 +631,8 @@ impl<'g> Walk<'g> {
             || if p == q {
                 !self.unsure.contains(&name)
                     && (self.place.new.is_empty()
-                        || g.names.get(CORE, MACSYM | name).ty != 0
-                        || *g.mac.uses && g.names.get(g.crate_of(self.place.m), EXT | MACSYM | name).ty != 0)
+                        || g.names.get(CORE, MACSYM | name).ty.is_some()
+                        || *g.mac.uses && g.names.get(g.crate_of(self.place.m), EXT | MACSYM | name).ty.is_some())
             } else {
                 self.place.new.is_empty() || self.outside(p)
             };

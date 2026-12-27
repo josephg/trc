@@ -79,14 +79,14 @@ impl Fx<'_> {
         if !(g.in_lib(a.module) && FREES.contains(&g.name(a.name)) || g.own(a.tok) && marked()) {
             return None;
         }
-        match g.tys[t as usize] {
+        match g.tys[t] {
             Tk::App(_, s, n) => Some(g.tylist.slice(s as usize, n as usize)),
             _ => Some(&[]),
         }
     }
     /// Has `t`, which needs drop, a `drop` of its own? What is no struct or enum has one if no field of it needs any.
     fn is_dropped_itself(&self, t: Ty, no_fields: bool) -> bool {
-        self.g.adt(t).map_or(no_fields, |a| a.drop != 0)
+        self.g.adt(t).map_or(no_fields, |a| a.drop.is_some())
     }
     /// The values in one of type `t` at `at`, itself or what can be moved out of it, that have a `drop` for which it
     /// matters when it is called: where they are and their types.
@@ -115,9 +115,9 @@ impl Fx<'_> {
         let g = self.g;
         let names = ["Send", "Sync", "Unpin", "UnwindSafe", "RefUnwindSafe"];
         let (mut sure, mut maybe) = (0, 0);
-        let mut add = |bit: usize, r: u8| {
-            sure |= ((r == 2) as u8) << bit;
-            maybe |= ((r != 0) as u8) << bit;
+        let mut add = |bit: usize, r: Answer| {
+            sure |= ((r == Answer::Yes) as u8) << bit;
+            maybe |= ((r != Answer::No) as u8) << bit;
         };
         add(7, self.builtin(CLONE, t));
         for tr in g.all(&g.traits) {
@@ -144,7 +144,7 @@ impl Fx<'_> {
         }
         if parts
             .iter()
-            .any(|x| x.ty == NONE || x.ty == t && x.off == 0 || !self.conc(x.ty))
+            .any(|x| x.ty == Ty::NONE || x.ty == t && x.off == 0 || !self.conc(x.ty))
         {
             return 0;
         }
@@ -203,7 +203,7 @@ impl Fx<'_> {
         if !g.lint.wants(crate::lint::l::if_let_rescope) || self.y24(q) {
             return false;
         }
-        let value = Some(self.d.scrutinee).filter(|t| *t != NONE);
+        let value = Some(self.d.scrutinee).filter(|t| *t != Ty::NONE);
         let matters = self.d.temporaries(due).chain(value).any(|t| {
             let t = self.norm(t, true);
             self.conc(t) && !g.hasj(t) && self.any_matters(t, true, &mut HashSet::new())

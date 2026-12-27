@@ -26,12 +26,12 @@ use Bad::*;
 pub fn read(g: &G) -> Vec<(u32, u8, String)> {
     let mut found = vec![];
     // Where something has no layout, that is an error of its own.
-    for i in g.base.fns as usize..g.fns.len() {
+    for i in g.own_fns() {
         if let Ok(l) = guard(|| signature(g, &g.fns[i])) {
             found.extend(l);
         }
     }
-    for i in g.base.aliases as usize..g.aliases.len() {
+    for i in g.own_aliases() {
         if let Ok(Some(x)) = guard(|| alias(g, &g.aliases[i])) {
             found.push(x);
         }
@@ -45,7 +45,7 @@ pub fn read(g: &G) -> Vec<(u32, u8, String)> {
 }
 /// A pointer to a C fn that has a name.
 fn alias(g: &G, a: &Alias) -> Option<(u32, u8, String)> {
-    if a.ty == NONE || a.ty == 0 || !g.mine(a.tok) || !g.lint.wants(l::improper_ctypes_definitions) {
+    if a.ty == Ty::NONE || a.ty == t::UNIT || !g.mine(a.tok) || !g.lint.wants(l::improper_ctypes_definitions) {
         return None;
     }
     pointers(g, a.ty)
@@ -54,15 +54,15 @@ fn alias(g: &G, a: &Alias) -> Option<(u32, u8, String)> {
 /// `t`, if it is an `Option` or the like of a pointer to a parameter of `f` that may have no size: it may be a wide
 /// one.
 fn maybe_wide(g: &G, f: &Func, t: Ty) -> Option<String> {
-    let Tk::App(a, s, 1) = g.tys[(t & BASE) as usize] else {
+    let Tk::App(a, s, 1) = g.tys[t.base()] else {
         return None;
     };
     let to = g.tylist[s as usize];
-    if mods(t) != 0 || !g.adts[a as usize].is_enum() || !is_ptr(to) || f.gt & !GC == 0 {
+    if mods(t) != 0 || !g.adts[a].is_enum() || !is_ptr(to) || f.gt & !GC == 0 {
         return None;
     }
     let to = g.deref(to).1;
-    let (0, Tk::Param(i)) = (mods(to), g.tys[(to & BASE) as usize]) else {
+    let (0, Tk::Param(i)) = (mods(to), g.tys[to.base()]) else {
         return None;
     };
     let mut names = vec![];
@@ -89,7 +89,7 @@ fn maybe_wide(g: &G, f: &Func, t: Ty) -> Option<String> {
     None
 }
 fn foreign_static(g: &G, c: &Konst) -> Option<(u32, u8, String)> {
-    if c.import & attr::EXT == 0 || c.ty == NONE || !g.lint.wants(l::improper_ctypes) {
+    if c.import.get() != Some(External::Declared) || c.ty == Ty::NONE || !g.lint.wants(l::improper_ctypes) {
         return None;
     }
     let mut x = Types { g, own: false, seen: vec![] };
@@ -102,7 +102,7 @@ fn signature(g: &G, f: &Func) -> Vec<(u32, u8, String)> {
     if f.sig == 0 || g.tok(f.sig).kind() != k::LP {
         return found;
     }
-    let own = f.body != 0 || !f.home.is_own();
+    let own = f.has_body() || !f.home.is_own();
     let (lint, what) = if own {
         (l::improper_ctypes_definitions, "fn")
     } else {
@@ -128,7 +128,7 @@ fn signature(g: &G, f: &Func) -> Vec<(u32, u8, String)> {
     }
     for (n, t) in params.iter().enumerate() {
         let mut c = Types { g, own, seen: vec![] };
-        let r = if let (0, Tk::Array(..)) = (mods(*t), g.tys[(*t & BASE) as usize]) {
+        let r = if let (0, Tk::Array(..)) = (mods(*t), g.tys[t.base()]) {
             Type(g.tyname(*t))
         } else if let Some(x) = maybe_wide(g, f, *t) {
             Type(x)
@@ -167,12 +167,12 @@ fn place(g: &G, f: &Func, n: usize) -> u32 {
 }
 /// What is wrong in the first pointer to a C fn in `t`.
 fn pointers(g: &G, t: Ty) -> Option<String> {
-    let b = t & BASE;
-    if b & LOCAL != 0 {
+    let b = t.base();
+    if b.is_local() {
         return None;
     }
     let any = |a: u32, n: u32| g.tylist.slice(a as usize, n as usize).iter().find_map(|x| pointers(g, *x));
-    match g.tys[b as usize] {
+    match g.tys[b] {
         Tk::Ptr(e) | Tk::Slice(e) | Tk::Array(e, _) => pointers(g, e),
         Tk::Tuple(a, n) | Tk::App(_, a, n) => any(a, n),
         Tk::FnPtr(l, _) if g.ptr_sig(l).2 & 1 != 0 => {
@@ -194,7 +194,7 @@ impl Types<'_> {
     }
     fn of(&mut self, t: Ty) -> Bad {
         let g = self.g;
-        if t & BASE & LOCAL != 0 {
+        if t.is_local() {
             return No;
         }
         if is_ptr(t) {
@@ -214,7 +214,7 @@ impl Types<'_> {
         }
         self.seen.push(t);
         let bad = || Type(g.tyname(t));
-        match g.tys[t as usize] {
+        match g.tys[t] {
             Tk::Prim => {
                 if t == t::CHAR || t == t::STR || t == t::UNIT {
                     bad()
@@ -246,10 +246,10 @@ impl Types<'_> {
             _ => No,
         }
     }
-    fn adt(&mut self, t: Ty, a: u32, args: &[Ty]) -> Bad {
+    fn adt(&mut self, t: Ty, a: AdtId, args: &[Ty]) -> Bad {
         let g = self.g;
-        let lang = |x: La| g.lang[x as usize] != 0 && a == g.lang[x as usize];
-        let ad = &g.adts[a as usize];
+        let lang = |x: La| g.lang[x as usize] != 0 && g.is_lang(a, x);
+        let ad = &g.adts[a];
         let bad = || Type(g.tyname(t));
         if g.is_box(t) {
             let x = g.boxed(t);
@@ -265,7 +265,7 @@ impl Types<'_> {
             return No;
         }
         crate::ceval::fields(g, a);
-        let ad = &g.adts[a as usize];
+        let ad = &g.adts[a];
         if ad.is_enum() {
             if ad.nvariants == 0 {
                 return No;
@@ -346,29 +346,29 @@ impl Types<'_> {
     }
     fn never_null(&self, x: Ty) -> bool {
         let g = self.g;
-        if x & BASE & LOCAL != 0 {
+        if x.is_local() {
             return true;
         }
         if is_ptr(x) {
             return g.deref(x).0 < 3;
         }
-        match g.tys[x as usize] {
+        match g.tys[x] {
             Tk::FnPtr(_, _) | Tk::Param(_) => true,
             Tk::Proj(it, _) => !g.opaque(it),
             Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => {
-                let args = if let Tk::App(_, s, n) = g.tys[x as usize] {
+                let args = if let Tk::App(_, s, n) = g.tys[x] {
                     g.tylist.slice(s as usize, n as usize)
                 } else {
                     &[]
                 };
-                let ad = &g.adts[a as usize];
-                if g.is_box(x) || g.lang[La::NON_NULL as usize] == a || non_zero(g, a) || promised(g, ad) {
+                let ad = &g.adts[a];
+                if g.is_box(x) || g.is_lang(a, La::NON_NULL) || non_zero(g, a) || promised(g, ad) {
                     return true;
                 }
                 // The only field that is not empty.
-                ad.repr & attr::TRANSPARENT != 0 && g.lang[La::UNSAFE_CELL as usize] != a && {
+                ad.repr & attr::TRANSPARENT != 0 && !g.is_lang(a, La::UNSAFE_CELL) && {
                     crate::ceval::fields(g, a);
-                    let ad = &g.adts[a as usize];
+                    let ad = &g.adts[a];
                     g.fields
                         .slice(ad.f0 as usize, ad.nf as usize)
                         .iter()
@@ -379,8 +379,8 @@ impl Types<'_> {
         }
     }
 }
-fn non_zero(g: &G, a: u32) -> bool {
-    g.lang[La::NON_ZERO as usize] == a
+fn non_zero(g: &G, a: AdtId) -> bool {
+    g.is_lang(a, La::NON_ZERO)
 }
 /// `#[rustc_nonnull_optimization_guaranteed]`.
 fn promised(g: &G, a: &Adt) -> bool {

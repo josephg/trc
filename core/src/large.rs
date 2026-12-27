@@ -30,7 +30,7 @@ impl Inl {
     fn large(&mut self, r: Ref) -> bool {
         rk(r) == ADDR && r != NOREF && {
             let x = self.s.locals[ri(r)];
-            x.ty != NONE
+            x.ty != Ty::NONE
                 && x.flags & (PAIR | DFLAG) == 0
                 && mods(x.ty) == 0
                 && !self.g.no_size(x.ty)
@@ -101,7 +101,7 @@ impl Inl {
             if rk(d) == ADDR
                 && (d == f || {
                     let t = self.s.locals[ri(d)].ty;
-                    t == NONE || self.s.locals[ri(d)].flags & PAIR != 0 || self.leaves(t).is_some()
+                    t == Ty::NONE || self.s.locals[ri(d)].flags & PAIR != 0 || self.leaves(t).is_some()
                 })
             {
                 continue;
@@ -239,7 +239,7 @@ impl Inl {
         let g = self.g;
         let i = b.insts[n];
         let x = i.b as usize;
-        if i.a & GENF != 0 || b.extra[x] & NARGS != 3 || g.pw != 8 || g.name(g.fns[i.a as usize].name) != "memset" {
+        if i.a & GENF != 0 || b.extra[x] & NARGS != 3 || g.pw != 8 || g.name(g.fns[FnId::at(i.a)].name) != "memset" {
             return None;
         }
         let c = self.at(b, w, b.extra[x + 4]).0;

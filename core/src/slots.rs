@@ -79,7 +79,7 @@ pub type Marks = Vec<(u32, u32, u32)>;
 #[derive(Default)]
 pub struct Slots {
     /// The associated type that was read last, and the arguments of its trait.
-    pub projected: Option<(u32, Ty)>,
+    pub projected: Option<(ATyId, Ty)>,
     /// The list of an associated type that may come next is read with `marking`.
     pub own_args: bool,
     /// Behind the last `+ 'a`.
@@ -93,7 +93,7 @@ pub struct Slots {
     /// What lifetimes.rs reads.
     pub rec: Option<Box<Record>>,
     /// The alias that the path before the cursor names.
-    pub alias: Option<usize>,
+    pub alias: Option<AliasId>,
     /// The types that it is given.
     pub alias_types: Vec<Ty>,
 }
@@ -249,14 +249,14 @@ impl G {
     fn bound_slots_in(&self, t: Ty, at: &mut u32, types: &mut u32, out: &mut Vec<(u32, u32, u32)>) {
         let o = self.opened(t);
         if mods(t) == 0 {
-            let (d, e, m) = match self.tys[t as usize] {
+            let (d, e, m) = match self.tys[t] {
                 Tk::FnPtr(e, m) => (NONE, e, m),
                 Tk::Dyn(d, e, m) => (d, e, m),
-                _ => (NONE, NONE, 0),
+                _ => (NONE, Ty::NONE, t::UNMARKED),
             };
             let of = *types;
-            *types += (e != NONE) as u32;
-            if m != 0 {
+            *types += (e != Ty::NONE) as u32;
+            if m != t::UNMARKED {
                 let (tr, lifes) = if d == NONE {
                     (None, 0)
                 } else {
@@ -291,7 +291,7 @@ impl G {
     }
     pub fn opened(&self, t: Ty) -> Open<'_> {
         let open = |open| Open { n: 0, parts: Parts::NONE, open };
-        if t == NONE || t & BASE >= LOCAL {
+        if t == Ty::NONE || !t.base().is_row() {
             return open(true);
         }
         if mods(t) != 0 {
@@ -299,7 +299,7 @@ impl G {
             return Open { n: (k <= MUTREF) as u32, parts: Parts::One([i]), open: false };
         }
         let list = |a: u32, n: u32| Parts::Listed(self.tylist.slice(a as usize, n as usize));
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::Struct(a) | Tk::Enum(a) => Open { n: self.adt_lifes(a), parts: Parts::NONE, open: false },
             Tk::App(a, s, n) => Open { n: self.adt_lifes(a), parts: list(s, n), open: false },
             Tk::Tuple(s, n) => Open { n: 0, parts: list(s, n), open: false },
@@ -328,16 +328,16 @@ impl G {
         }
     }
     /// Is it an `impl Trait` in a result, also in that of a fn of a trait?
-    pub fn is_hidden(&self, it: u32) -> bool {
-        self.opaque(it) || self.atys[it as usize].name == s::IMPL
+    pub fn is_hidden(&self, it: ATyId) -> bool {
+        self.opaque(it) || self.atys[it].name == s::IMPL
     }
     /// How many slots the `impl Trait` numbered `it` has without those of its arguments: what it captures, and what is
     /// in the associated types that it names.
-    pub fn hidden_slots(&self, it: u32) -> u32 {
+    pub fn hidden_slots(&self, it: ATyId) -> u32 {
         1 + self.item_types(it).map(|x| self.life_slots(x.1)).sum::<u32>().max(1)
     }
     /// What stands for the parameters of the fn with the `impl Trait` numbered `it`, whose arguments are `a`.
-    pub fn hidden_args(&self, it: u32, a: Ty) -> Vec<Ty> {
+    pub fn hidden_args(&self, it: ATyId, a: Ty) -> Vec<Ty> {
         let list = |t: Ty| {
             if t == t::UNIT {
                 vec![]
@@ -349,7 +349,7 @@ impl G {
             return list(a);
         }
         // Those of the trait come first, and then as one tuple those of the fn itself.
-        let x = &self.atys[it as usize];
+        let x = &self.atys[it];
         if x.np == 0 {
             return self.trargs(x.of.expect_trait(), &a).to_vec();
         }
@@ -357,28 +357,28 @@ impl G {
         [self.trargs(x.of.expect_trait(), &l[0]), &list(l[1])].concat()
     }
     /// The fn in whose result the `impl Trait` numbered `it` is.
-    pub fn fn_that_hides(&self, it: u32) -> Option<u32> {
-        let x = &self.atys[it as usize];
+    pub fn fn_that_hides(&self, it: ATyId) -> Option<FnId> {
+        let x = &self.atys[it];
         let t = match x.of.get() {
             Giver::Fn(f) => return Some(f),
             Giver::Alias => return None,
             Giver::Trait(tr) => &self.traits[tr],
         };
-        (t.f0..t.f0 + t.nf)
-            .filter(|i| self.fns[*i as usize].sig < x.tok)
-            .max_by_key(|i| self.fns[*i as usize].sig)
+        (t.f0.run(t.nf))
+            .filter(|i| self.fns[*i].sig < x.tok)
+            .max_by_key(|i| self.fns[*i].sig)
     }
     /// How many slots the arguments `a` of the trait have, for its associated type `it` that is not known, if `Self`
     /// has some: that of an `impl Trait` may hold what this captures, and `<&'a F as IntoIterator>::IntoIter` holds
     /// `'a`. An impl for a struct says itself what it is.
-    pub fn captured_in(&self, it: u32, a: Ty) -> u32 {
+    pub fn captured_in(&self, it: ATyId, a: Ty) -> u32 {
         // With types of its own `a` has these beside those of the trait.
-        if self.atys[it as usize].np != 0 && !self.is_hidden(it) {
+        if self.atys[it].np != 0 && !self.is_hidden(it) {
             return 0;
         }
         let l = self.trargs(self.trait_of(it), &a);
-        let holds = l[0] & BASE < LOCAL
-            && match (self.deref(l[0]), self.tys[(l[0] & BASE) as usize]) {
+        let holds = l[0].base().is_row()
+            && match (self.deref(l[0]), self.tys[l[0].base()]) {
                 (_, Tk::Proj(it, a)) if mods(l[0]) == 0 => {
                     self.is_hidden(it) || self.captured_in(it, a) != 0 || self.own_life_count(it) != 0
                 }
@@ -394,8 +394,8 @@ impl G {
         }
     }
     /// What the `impl Trait` numbered `it` says that associated types are, as `impl Iterator<Item = T>`.
-    pub fn item_types(&self, it: u32) -> impl Iterator<Item = (u32, Ty)> + '_ {
-        let x = &self.atys[it as usize];
+    pub fn item_types(&self, it: ATyId) -> impl Iterator<Item = (ATyId, Ty)> + '_ {
+        let x = &self.atys[it];
         self.bounds
             .slice(x.b0 as usize, x.nb as usize)
             .iter()
@@ -403,7 +403,7 @@ impl G {
             .map(|b| (b.tr.expect_item(), self.tuple_of(b.args)[1]))
     }
     /// How many lifetimes the associated type `it` has as parameters.
-    pub fn own_life_count(&self, it: u32) -> u32 {
+    pub fn own_life_count(&self, it: ATyId) -> u32 {
         let lt = self.own_life_list(it);
         if lt == 0 {
             0
@@ -412,23 +412,23 @@ impl G {
         }
     }
     /// How many lifetimes the trait of the associated type `it` has as parameters.
-    pub fn trait_life_count(&self, it: u32) -> u32 {
+    pub fn trait_life_count(&self, it: ATyId) -> u32 {
         if self.is_hidden(it) {
             return 0;
         }
         self.lifes_of(self.traits[self.trait_of(it)].lt).len() as u32
     }
     /// Where the `<` of its list is, or 0: `AType::gt` tells only of one with types in it.
-    pub fn own_life_list(&self, it: u32) -> u32 {
-        let x = &self.atys[it as usize];
+    pub fn own_life_list(&self, it: ATyId) -> u32 {
+        let x = &self.atys[it];
         if self.is_hidden(it) || x.tok == 0 {
             0
         } else {
             super::lifetimes::own_list(self, x.tok)
         }
     }
-    fn adt_lifes(&self, a: u32) -> u32 {
-        let lt = self.adts[a as usize].lt;
+    fn adt_lifes(&self, a: AdtId) -> u32 {
+        let lt = self.adts[a].lt;
         if lt == 0 {
             0
         } else {
@@ -474,13 +474,13 @@ impl G {
     /// Is the slot of a mark's list bound? For the names of types: the entries of `m`.
     #[cold]
     pub fn mark_of(&self, m: Ty) -> Vec<(u32, u32, u32)> {
-        if m == 0 {
+        if m == t::UNMARKED {
             return vec![];
         }
         self.tuple_of(m)
             .iter()
             .map(|x| {
-                let Tk::Val(_, at, by) = self.tys[*x as usize] else {
+                let Tk::Val(_, at, by) = self.tys[*x] else {
                     unreachable!()
                 };
                 (at >> 24, at & 0xff_ffff, by)
@@ -489,7 +489,7 @@ impl G {
     }
     pub(super) fn mkmark(&self, l: &mut Vec<(u32, u32, u32)>) -> Ty {
         if l.is_empty() {
-            return 0;
+            return t::UNMARKED;
         }
         l.sort_unstable();
         let l: Vec<Ty> = l.iter().map(|x| self.intern(Tk::Val(t::U32, x.0 << 24 | x.1, x.2))).collect();
@@ -501,7 +501,7 @@ impl G {
         if mods(t) != 0 {
             return self.marked(self.deref(t).1);
         }
-        matches!(self.tys[t as usize], Tk::FnPtr(_, m) | Tk::Dyn(_, _, m) if m != 0)
+        matches!(self.tys[t], Tk::FnPtr(_, m) | Tk::Dyn(_, _, m) if m != t::UNMARKED)
             || self.opened(t).parts.iter().any(|t| self.marked(*t))
     }
     /// Are two known types that are not the same equal but for their marks?
@@ -510,7 +510,7 @@ impl G {
         if a == b {
             return true;
         }
-        if a == NONE || b == NONE || (mods(a) != 0) != (mods(b) != 0) {
+        if a == Ty::NONE || b == Ty::NONE || (mods(a) != 0) != (mods(b) != 0) {
             return false;
         }
         if mods(a) != 0 {
@@ -520,15 +520,15 @@ impl G {
         let list = |a: u32, b: u32, n: u32| {
             (0..n).all(|i| self.but_marks(self.tylist[(a + i) as usize], self.tylist[(b + i) as usize]))
         };
-        match (self.tys[a as usize], self.tys[b as usize]) {
+        match (self.tys[a], self.tys[b]) {
             (Tk::FnPtr(a, _), Tk::FnPtr(b, _)) | (Tk::Slice(a), Tk::Slice(b)) | (Tk::Ptr(a), Tk::Ptr(b)) => {
                 self.but_marks(a, b)
             }
             (Tk::Array(a, n), Tk::Array(b, m)) => n == m && self.but_marks(a, b),
-            (Tk::Dyn(d, a, _), Tk::Dyn(e, b, _))
-            | (Tk::Proj(d, a), Tk::Proj(e, b))
-            | (Tk::FnDef(d, a), Tk::FnDef(e, b))
-            | (Tk::Closure(d, a), Tk::Closure(e, b)) => d == e && self.but_marks(a, b),
+            (Tk::Dyn(d, a, _), Tk::Dyn(e, b, _)) => d == e && self.but_marks(a, b),
+            (Tk::Proj(d, a), Tk::Proj(e, b)) => d == e && self.but_marks(a, b),
+            (Tk::Closure(d, a), Tk::Closure(e, b)) => d == e && self.but_marks(a, b),
+            (Tk::FnDef(d, a), Tk::FnDef(e, b)) => d == e && self.but_marks(a, b),
             (Tk::App(d, a, n), Tk::App(e, b, _)) => d == e && list(a, b, n),
             (Tk::Tuple(a, n), Tk::Tuple(b, m)) => n == m && list(a, b, n),
             _ => false,
@@ -540,14 +540,14 @@ impl<'g> Fx<'g> {
     /// `G::life_slots`, also of what is not known yet.
     pub(super) fn life_slots(&self, t: Ty) -> u32 {
         let t = self.sh(t);
-        if t & LOCAL == 0 || t == NONE {
+        if !t.is_local() || t == Ty::NONE {
             return self.tl_slots(t);
         }
         count(t, &|t| self.opened(t))
     }
     pub(super) fn opened(&self, t: Ty) -> Open<'g> {
         let t = self.sh(t);
-        if t & LOCAL == 0 || t == NONE {
+        if !t.is_local() || t == Ty::NONE {
             return self.g.opened(t);
         }
         if mods(t) != 0 {
@@ -574,7 +574,7 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(super) fn marks_later(&mut self, t: Ty, m: Ty, of: Ty) -> Ty {
-        if t & LOCAL != 0 {
+        if t.is_local() {
             self.moving.push((t, m, of));
         }
         t
@@ -582,8 +582,8 @@ impl<'g> Fx<'g> {
     /// The mark of `t`, which had `m` when it was made and has the content `e` now. `d`: the shape of an object.
     #[inline]
     pub(super) fn mark_now(&self, t: Ty, e: Ty, m: Ty, d: u32) -> Ty {
-        if m == 0 {
-            0
+        if m == t::UNMARKED {
+            m
         } else {
             self.mark_again(t, e, m, d)
         }
@@ -607,7 +607,7 @@ impl<'g> Fx<'g> {
             l.len() == r.len() && l.iter().zip(r).all(|(a, b)| (a.0, a.2) == (b.0, b.2) && a.1 <= b.1)
         };
         let (l, r) = (self.g.mark_of(m), self.g.mark_of(n));
-        x & LOCAL != 0 && moved(&l, &r) || y & LOCAL != 0 && moved(&r, &l)
+        x.is_local() && moved(&l, &r) || y.is_local() && moved(&r, &l)
     }
     /// A fn pointer or, at the cursor, a `dyn` begins.
     #[cold]
@@ -791,7 +791,7 @@ impl<'g> Fx<'g> {
         if !self.slo.binders.last().unwrap().near {
             return;
         }
-        if self.g.traits[tr].state == 0 {
+        if self.g.traits[tr].state == BoundsAre::Unread {
             crate::decls::trait_bounds(self.g, tr);
         }
         if self.trait_lives(tr, 0) != 0 {
@@ -808,11 +808,11 @@ impl<'g> Fx<'g> {
         }
     }
     /// The associated type that `t` is, if it has lifetimes of its own and is not known here.
-    pub(super) fn gat(&self, t: Ty) -> Option<u32> {
-        if t >= LOCAL || mods(t) != 0 {
+    pub(super) fn gat(&self, t: Ty) -> Option<ATyId> {
+        if !t.is_row() || mods(t) != 0 {
             return None;
         }
-        let Tk::Proj(it, _) = self.g.tys[t as usize] else {
+        let Tk::Proj(it, _) = self.g.tys[t] else {
             return None;
         };
         (self.g.own_life_count(it) != 0).then_some(it)
@@ -864,7 +864,7 @@ impl<'g> Fx<'g> {
     }
     /// The marks that the type of alias `a` has, which has `n` slots and whose arguments began at `at`: those of the
     /// arguments are where these stand in it. With the binder of each.
-    fn marks_by_alias(&mut self, a: usize, n: u32, at: &(u32, Vec<usize>)) -> Option<Vec<(usize, (u32, u32, u32))>> {
+    fn marks_by_alias(&mut self, a: AliasId, n: u32, at: &(u32, Vec<usize>)) -> Option<Vec<(usize, (u32, u32, u32))>> {
         let d = self.slo.binders.len();
         if n == 0 || self.slo.binders.iter().zip(&at.1).all(|(b, n)| b.marks.len() <= *n) {
             return None;
@@ -911,19 +911,18 @@ impl<'g> Fx<'g> {
     /// its own `<..>` has, or that are left out.
     #[cold]
     #[inline(never)]
-    pub(super) fn sig_mark(&self, f: u32) -> Ty {
-        let fun = &self.g.fns[f as usize];
+    pub(super) fn sig_mark(&self, f: FnId) -> Ty {
+        let fun = &self.g.fns[f];
         if fun.sig == 0
-            || fun.derived()
-            || fun.import != 0
+            || !fun.is_written()
             || self.g.life_slots(
                 self.g
                     .intern_tuple(self.g.tylist.slice(fun.params as usize, fun.nparams as usize)),
             ) == 0
         {
-            return 0;
+            return t::UNMARKED;
         }
-        guard(|| Fx::new(self.g).read_sig(fun)).ok().flatten().unwrap_or(0)
+        guard(|| Fx::new(self.g).read_sig(fun)).ok().flatten().unwrap_or(t::UNMARKED)
     }
     fn read_sig(&mut self, fun: &Func) -> Option<Ty> {
         let g = self.g;
@@ -1001,7 +1000,7 @@ impl<'g> Fx<'g> {
         }
         self.p = end + 1;
         let known = self.slo.binders.last().unwrap().n;
-        if self.t() == k::ARROW && !fun.asyn && !(end..fun.body.max(end)).any(|q| g.tok(q) == kw(s::IMPL)) {
+        if self.t() == k::ARROW && !fun.asyn && !(end..fun.body().max(end)).any(|q| g.tok(q) == kw(s::IMPL)) {
             self.p += 1;
             self.slot_out();
             // In a method it is the one of `&self`.

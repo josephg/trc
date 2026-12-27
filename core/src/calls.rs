@@ -187,11 +187,10 @@ impl G {
     pub fn fn_marks(&self, f: &Func) -> usize {
         f.cabi as usize + 2 * f.unsaf as usize + 4 * f.vari as usize + if f.cabi { 8 * f.abi as usize } else { 0 }
     }
-    /// The number in `ABIS` of the C fn with signature `sig`, for `Func::abi`. `last`: `sig` and the result for one
-    /// that was declared before it. If nothing opens or closes a block between them, they are in the same one: so a
-    /// block with thousands of fns is read once, and not from its start for each of them.
+    /// The number in `ABIS` of the C fn with signature `sig`, for `Func::abi`. `block`: that of the `extern` block it
+    /// is in, if it is in one.
     #[cold]
-    pub fn fn_abi(&self, sig: u32, body: u32, last: (u32, u8)) -> u8 {
+    pub fn fn_abi(&self, sig: u32, block: u8) -> u8 {
         let q = self.word_before(sig);
         if q == 0 {
             return 0;
@@ -200,44 +199,11 @@ impl G {
         if self.tok(p).kind() == k::NTC {
             p -= 1;
         }
-        if self.tok(p) == kw(s::EXTERN) || body != 0 && self.tok(p).kind() != k::STR {
-            return 0;
+        if self.tok(p).kind() == k::STR {
+            (self.abi_no(p) / 8) as u8
+        } else {
+            block
         }
-        // In a block: that has it.
-        if self.tok(p).kind() != k::STR {
-            let mut n = 0;
-            loop {
-                match self.tok(p).kind() {
-                    k::RC => n += 1,
-                    k::LC if n == 0 => break,
-                    k::LC => n -= 1,
-                    _ => {}
-                }
-                if p == 0 {
-                    return 0;
-                }
-                if p == last.0 && n == 0 {
-                    return last.1;
-                }
-                p -= 1;
-                // Before an expansion lies that of another crate. The block is where the macro was called.
-                if p % (1 << crate::shared::PIECE) == (1 << crate::shared::PIECE) - 1
-                    && self.in_project()
-                    && !self.mine(p)
-                {
-                    if sig < crate::load::X0 {
-                        return 0;
-                    }
-                    p = self.root(sig, crate::load::X0);
-                    n = 0;
-                }
-            }
-            p -= 1;
-            if self.tok(p).kind() == k::NTC {
-                p -= 1;
-            }
-        }
-        (self.abi_no(p) / 8) as u8
     }
     /// Is `f` an `extern "rust-call"`?
     #[cold]
@@ -269,34 +235,34 @@ impl G {
     /// Is `t`, or what it refers to, a fn or a pointer to one by the convention of C, which has the `Fn` traits all the
     /// same?
     pub fn is_c(&self, t: Ty) -> bool {
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::FnPtr(l, _) => self.ptr_sig(l).2 & 1 != 0,
-            Tk::FnDef(f, _) => self.fns[f as usize].cabi,
+            Tk::FnDef(f, _) => self.fns[f].cabi,
             _ => false,
         }
     }
-    /// How a value of concrete type `t` can be called through the `Fn` traits, which safe fns without `...` have: (kind
-    /// as in `Clo`, parameters, result).
-    pub fn callable(&self, t: Ty) -> Option<(u8, Ty, Ty)> {
+    /// How a value of concrete type `t` can be called through the `Fn` traits, which safe fns without `...` have: (by
+    /// which of them, parameters, result).
+    pub fn callable(&self, t: Ty) -> Option<(CallBy, Ty, Ty)> {
         if mods(t) != 0 {
             let (k, i) = self.deref(t);
             let (c, p, r) = self.callable(i)?;
             return match k {
-                REF if c == 3 => Some((3, p, r)),
-                MUTREF if c >= 2 => Some((2, p, r)),
+                REF if c == CallBy::Fn => Some((c, p, r)),
+                MUTREF if c >= CallBy::FnMut => Some((CallBy::FnMut, p, r)),
                 _ => None,
             };
         }
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::FnPtr(l, _) => {
                 let (p, r, m) = self.ptr_sig(l);
                 if m & 6 != 0 || self.no_size(r) {
                     return None;
                 }
-                Some((3, self.plist(p), r))
+                Some((CallBy::Fn, self.plist(p), r))
             }
             Tk::FnDef(f, a) => {
-                let f = &self.fns[f as usize];
+                let f = &self.fns[f];
                 if f.unsaf || f.vari {
                     return None;
                 }
@@ -307,18 +273,38 @@ impl G {
                     .iter()
                     .map(|t| self.subst(*t, a))
                     .collect();
-                Some((3, self.plist(&l), self.subst(f.ret, a)))
+                Some((CallBy::Fn, self.plist(&l), self.subst(f.ret, a)))
             }
-            Tk::Closure(c, _) if self.clos[c as usize].kind >= CORO => None,
+            Tk::Closure(c, _) if self.clos[c].kind.is_block() => None,
             Tk::Closure(c, a) => {
-                let c = &self.clos[c as usize];
+                let c = &self.clos[c];
                 let a = self.tuple_of(a);
-                Some((c.kind, self.subst(c.params, a), self.subst(c.ret, a)))
+                Some((c.kind.call()?, self.subst(c.params, a), self.subst(c.ret, a)))
             }
             Tk::Dyn(..) => self.dyn_call(t),
             Tk::App(..) if self.is_box(t) => self.callable(self.boxed(t)),
             _ => None,
         }
+    }
+    /// The method that stands between the call of a value of type `t`, by the trait `by`, and the fn that this value is
+    /// or leads to: `call_once`, `call_mut` or `call` in core. rustc has code of its own for it, so a fn with
+    /// `#[track_caller]` sees its declaration as the place of the caller. Through a reference it is the method of what
+    /// that leads to.
+    #[cold]
+    pub fn place_of_method(&self, mut t: Ty, mut by: CallBy) -> u32 {
+        while mods(t) != 0 {
+            let (kind, inner) = self.deref(t);
+            by = if kind == MUTREF { CallBy::FnMut } else { CallBy::Fn };
+            t = inner;
+        }
+        self.fn_start(&self.fns[self.traits[by.trait_id()].f0])
+    }
+    /// Is `t` a fn with `#[track_caller]`, or a reference to one?
+    pub fn asks_for_caller(&self, mut t: Ty) -> bool {
+        while mods(t) != 0 {
+            t = self.deref(t).1;
+        }
+        matches!(self.tys[t], Tk::FnDef(f, _) if self.fns[f].track)
     }
     /// Does a call of a value of type `t` also drop it?
     pub fn consumed(&self, t: Ty) -> bool {
@@ -327,9 +313,9 @@ impl G {
     /// Is that so because it can only be called once?
     pub fn eaten(&self, t: Ty) -> bool {
         mods(t) == 0
-            && match self.tys[t as usize] {
-                Tk::Closure(c, _) => self.clos[c as usize].kind == 1,
-                Tk::App(..) if self.is_box(t) => self.callable(t).is_none_or(|x| x.0 == 1),
+            && match self.tys[t] {
+                Tk::Closure(c, _) => self.clos[c].kind == CloKind::FnOnce,
+                Tk::App(..) if self.is_box(t) => self.callable(t).is_none_or(|x| x.0 == CallBy::FnOnce),
                 Tk::App(..) | Tk::Struct(_) | Tk::Enum(_) => true,
                 _ => false,
             }
@@ -337,22 +323,18 @@ impl G {
     /// Or because its future takes it along?
     pub fn lends(&self, t: Ty) -> bool {
         mods(t) == 0
-            && match self.tys[t as usize] {
-                Tk::Closure(c, _) => self.clos[c as usize].lends != 0,
+            && match self.tys[t] {
+                Tk::Closure(c, _) => self.clos[c].is_lending(),
                 Tk::App(..) => self.is_box(t) && self.lends(self.boxed(t)),
                 _ => false,
             }
     }
     /// The closure that future `t` may have to keep, and where: behind the address where it was when it was called.
     pub fn room(&self, t: Ty) -> Option<(Ty, u32)> {
-        let (c, Tk::Closure(_, a)) = (self.coro(t)?.0, self.tys[t as usize]) else {
+        let (c, Tk::Closure(_, a)) = (self.coro(t)?.0, self.tys[t]) else {
             unreachable!()
         };
-        let c = self.clos[c as usize].lends;
-        if c == 0 {
-            return None;
-        }
-        let t = self.intern(Tk::Closure(c - 1, a));
+        let t = self.intern(Tk::Closure(self.clos[c].lent.get()?, a));
         Some((t, up(self.pw as u64, self.layout(t).lg) as u32))
     }
     /// How the inherent method `f` takes `self`: 0 by value, else the kind of reference.
@@ -375,12 +357,12 @@ impl G {
             })
     }
     /// Is `t` the type of an async block? Its number and arguments.
-    pub fn coro(&self, t: Ty) -> Option<(u32, Ty)> {
+    pub fn coro(&self, t: Ty) -> Option<(CloId, Ty)> {
         if mods(t) != 0 {
             return None;
         }
-        match self.tys[t as usize] {
-            Tk::Closure(c, a) if self.clos[c as usize].kind >= CORO => Some((c, a)),
+        match self.tys[t] {
+            Tk::Closure(c, a) if self.clos[c].kind.is_block() => Some((c, a)),
             _ => None,
         }
     }

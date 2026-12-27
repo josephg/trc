@@ -71,19 +71,19 @@ fn intrinsics(g: &G) {
     // The fn with a body that has this name in module `m`.
     let with_body = |m: u32, name: u32| {
         let t = g.names.get(m, name).val;
-        (dk(t) == d::FN && g.fns[di(t)].body != 0).then_some(t)
+        (dk(t) == d::FN && g.fns[FnId::of(t)].has_body()).then_some(t)
     };
     for f in l {
-        let x = g.fns.at(f as usize);
+        let x = g.fns.at(f);
         let core = g.in_core(x.module);
         // A program may give a body, for a compiler that does not know the intrinsic. Ours does.
-        if x.body != 0 && !core && !crate::inside() && *g.intrm != NONE {
+        if x.has_body() && !core && !crate::inside() && *g.intrm != NONE {
             if let Some(t) = with_body(*g.intrm, x.name).filter(|_| is_known(g, x)) {
                 g.names.at(x.module, x.name).mean(1, t);
             }
             continue;
         }
-        if x.body != 0 {
+        if x.has_body() {
             if core && g.name(x.name) == "const_eval_select" {
                 x.intr = intr::CHOOSE;
             }
@@ -99,7 +99,7 @@ fn intrinsics(g: &G) {
             declared(g, x);
         }
         // Nothing for the linker.
-        (x.import, x.cabi) = (attr::OWN, false);
+        (x.code, x.cabi) = (FnCode::Intrinsic.into(), false);
         if x.intr == 0 {
             x.intr = match g.name(x.name) {
                 "in_const" => intr::CONSTS,
@@ -114,7 +114,7 @@ fn intrinsics(g: &G) {
         }
         let mut t = with_body(m, x.name);
         // The other module of ours, lib/simd.rs.
-        if g.names.get(m, x.name).val == 0 && g.name(x.name).starts_with("simd_") {
+        if g.names.get(m, x.name).val.is_none() && g.name(x.name).starts_with("simd_") {
             let m = module_of(g, *g.root, "simd_");
             if m != NONE {
                 t = with_body(m, x.name);
@@ -123,8 +123,8 @@ fn intrinsics(g: &G) {
         let Some(t) = t else { continue };
         if !core && crate::inside() {
             // Its types say more here: see `intr::TWIN`.
-            x.konst |= g.fns[di(t)].konst;
-            (x.intr, x.import) = (intr::TWIN, attr::OWN | di(t) as u32);
+            x.konst |= g.fns[FnId::of(t)].konst;
+            (x.intr, x.code) = (intr::TWIN, FnCode::Same(FnId::of(t)).into());
         } else {
             g.names.at(x.module, x.name).mean(1, t);
         }
@@ -273,7 +273,7 @@ pub fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods]) -> Vec<Hole> {
     if b.ty >= LOCAL - 1 {
         fail(0, "too many types");
     }
-    let bad: Vec<(u32, u32)> = list
+    let bad: Vec<(Owner, u32)> = list
         .iter()
         .zip(&bases)
         .flat_map(|((i, piece), base)| put(g, piece, base, &mods[*i]))
@@ -316,27 +316,39 @@ fn adopt(g: &G, i0: u32, t0: u32) {
         if t.is(La::TSIZED) || g.innate(i).is_some() {
             g.traits.at(i).auto = true;
         }
-        let Some(&(_, to)) = ADOPTED.iter().find(|x| x.0 as u8 + 1 == t.lang) else {
+        let Some(&(_, to)) = ADOPTED.iter().find(|x| t.lang.is(x.0)) else {
             continue;
         };
         let e = g.names.get(t.module, t.name);
         if e.ty == mkdef(d::TRAIT, i.bits()) {
             g.names.set(t.module, t.name, 0, mkdef(d::TRAIT, to.bits()));
         }
-        g.traits.set(to, Trait { lang: 0, ..t });
-        g.traits
-            .set(i, Trait { lang: 0, nf: 0, nc: 0, nt: 0, ns: 0, na: 0, nb: 0, state: 2, ..t });
-        for f in t.f0..t.f0 + t.nf {
-            g.fns.at(f as usize).home = Home::Trait(to).into();
+        g.traits.set(to, Trait { lang: LangBits::NONE, ..t });
+        g.traits.set(
+            i,
+            Trait {
+                lang: LangBits::NONE,
+                nf: 0,
+                nc: 0,
+                nt: 0,
+                ns: 0,
+                na: 0,
+                nb: 0,
+                state: BoundsAre::Read,
+                ..t
+            },
+        );
+        for f in t.f0.run(t.nf) {
+            g.fns.at(f).home = Home::Trait(to).into();
         }
-        for a in t.t0..t.t0 + t.nt {
-            g.atys.at(a as usize).of = Giver::Trait(to).into();
+        for a in t.t0.run(t.nt) {
+            g.atys.at(a).of = Giver::Trait(to).into();
         }
         g.names.get_mut().reserve(t.nf as usize + t.nt as usize);
         // `Output` has a fixed number too.
         if to == FNONCE {
-            let a = g.atys[t.t0 as usize];
-            g.atys.set(OUTPUT as usize, a);
+            let a = g.atys[t.t0];
+            g.atys.set(OUTPUT, a);
             g.traits.at(to).t0 = OUTPUT;
         }
         if to == CLONE {
@@ -349,9 +361,10 @@ fn adopt(g: &G, i0: u32, t0: u32) {
             }
             x.tr = to;
             if to == FNONCE && dk(x.def) == d::ATYPE {
-                x.def = mkdef(d::ATYPE, OUTPUT);
+                x.def = OUTPUT.def();
             }
-            g.names.set(TROWN | to.bits(), x.name, (dk(x.def) != d::ATYPE) as usize, x.def);
+            g.names
+                .set(Owner::of_trait(to), x.name, (dk(x.def) != d::ATYPE) as usize, x.def);
             // `drop` is only entered in programs where something has one, see `signatures`.
             if to == DROP {
                 x.name = s::DERIVE;
@@ -360,7 +373,7 @@ fn adopt(g: &G, i0: u32, t0: u32) {
     }
 }
 /// Copies a piece into the tables. Returns names (owner, symbol) that were taken.
-fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
+fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(Owner, u32)> {
     let mut x = Placed { g, p, b, mods, bad: vec![] };
     x.fns();
     x.exports();
@@ -379,7 +392,7 @@ struct Placed<'a> {
     b: &'a Base,
     mods: &'a Mods,
     /// Names (owner, symbol) that were taken.
-    bad: Vec<(u32, u32)>,
+    bad: Vec<(Owner, u32)>,
 }
 impl Placed<'_> {
     #[inline]
@@ -390,7 +403,7 @@ impl Placed<'_> {
     /// parameters and their number. Items of a trait have its parameters, `Self` first.
     fn of_trait(&self, tr: u32) -> (HomeBits, Ty, u32, u32) {
         if tr == 0 {
-            (HomeBits::OWN, NONE, 0, 0)
+            (HomeBits::OWN, Ty::NONE, 0, 0)
         } else {
             let t = &self.p.traits[tr as usize - 1];
             (Home::Trait(self.b.trait_at(tr - 1)).into(), t::PARAM0, t.gt, t.np)
@@ -399,16 +412,12 @@ impl Placed<'_> {
     fn fns(&self) {
         let Placed { g, p, b, .. } = *self;
         let staged = g.feat(STAGED);
-        let mut declared = (0, 0);
         for (i, x) in p.fns.iter().enumerate() {
             let c = x.tr & CDEF != 0;
             let (home, self_ty, igt, _) =
                 self.of_trait(x.tr & !(CDEF | INNER | KONST | INTRF | UNSAFE | RUST | ASYNC | TRACKED | FEATF | WIN));
             let cabi = c || home.is_own() && x.body == 0 && x.tr & RUST == 0;
-            let abi = if cabi { g.fn_abi(x.sig, x.body, declared) } else { 0 };
-            if cabi && x.body == 0 {
-                declared = (x.sig, abi);
-            }
+            let abi = if cabi { g.fn_abi(x.sig, x.abi) } else { 0 };
             let feat = x.tr & (FEATF | UNSAFE) == FEATF && x.body != 0;
             // Has it this attribute?
             let has = |n| {
@@ -423,16 +432,21 @@ impl Placed<'_> {
                 );
             }
             g.fns.set(
-                b.fns as usize + i,
+                FnId::at(b.fns + i as u32),
                 Func {
                     name: x.name,
                     module: self.module(x.module),
                     self_ty,
                     sig: x.sig,
-                    body: x.body,
+                    code: if x.body != 0 {
+                        FnCode::Text(x.body)
+                    } else {
+                        FnCode::None
+                    }
+                    .into(),
                     params: 0,
                     nparams: 0,
-                    ret: 0,
+                    ret: t::UNIT,
                     has_self: false,
                     sized: false,
                     cabi,
@@ -446,7 +460,7 @@ impl Placed<'_> {
                     konst: x.tr & KONST != 0,
                     track: x.tr & TRACKED != 0,
                     anon: false,
-                    opaques: 0,
+                    opaques: Maybe::NONE,
                     imp: 0,
                     forever: false,
                     still: false,
@@ -457,7 +471,6 @@ impl Placed<'_> {
                     } else {
                         0
                     },
-                    import: 0,
                     igt,
                     gt: x.gt,
                     home,
@@ -472,10 +485,11 @@ impl Placed<'_> {
         }
         let bare = |x: &Fun| x.tr & (INTRF | CDEF) == INTRF;
         if p.fns.iter().any(bare) {
-            g.bare
-                .lock()
-                .unwrap()
-                .extend((0..p.fns.len()).filter(|&i| bare(&p.fns[i])).map(|i| b.fns + i as u32));
+            g.bare.lock().unwrap().extend(
+                (0..p.fns.len())
+                    .filter(|&i| bare(&p.fns[i]))
+                    .map(|i| FnId::at(b.fns + i as u32)),
+            );
         }
     }
     /// Names for the linker, and the allocator and the like, see `attr::symbol`.
@@ -494,8 +508,8 @@ impl Placed<'_> {
         g.exports.lock().unwrap().extend(
             p.exports
                 .iter()
-                .filter(|x| !early(x) && !attr::llvm(g, **x, b.fns))
-                .map(|x| (x.0 + if x.0 & attr::OWN != 0 { b.consts } else { b.fns }, x.1)),
+                .filter(|x| !early(x) && !attr::llvm(g, (LinkedBits::of_bits(x.0), x.1), b.fns))
+                .map(|x| (LinkedBits::of_bits(x.0 + if x.0 & attr::OWN != 0 { b.consts } else { b.fns }), x.1)),
         );
     }
     fn consts(&self) {
@@ -509,10 +523,18 @@ impl Placed<'_> {
                     module: self.module(x.module),
                     self_ty,
                     tok: x.tok,
-                    import: if x.kind & 4 != 0 { attr::EXT } else { 0 },
-                    ty: NONE,
-                    state: 0,
-                    kind: x.kind & 3,
+                    import: if x.kind & 4 != 0 {
+                        External::Declared.into()
+                    } else {
+                        ExternalBits::NONE
+                    },
+                    ty: Ty::NONE,
+                    state: ValueIs::Unknown,
+                    kind: match x.kind & 3 {
+                        0 => ConstKind::Const,
+                        1 => ConstKind::Static,
+                        _ => ConstKind::StaticMut,
+                    },
                     unsaf: x.kind & 3 == 2 || x.kind & 12 == 4,
                     val: (x.kind & (WEAK | 4) == WEAK | 4) as i64,
                     obj: 0,
@@ -532,32 +554,33 @@ impl Placed<'_> {
     fn types(&mut self) {
         let Placed { g, p, b, mods, .. } = *self;
         for (i, x) in p.adts.iter().enumerate() {
-            let (id, ty) = (b.adts + i as u32, b.ty + i as u32);
+            let (id, ty) = (AdtId::at(b.adts + i as u32), Ty::at(b.ty + i as u32));
             let m = self.module(x.module);
             let vis = mods.get(g, x.vis, m);
             g.adts
-                .set(id as usize, Adt { module: m, ty, variants: x.variants + b.variants, vis, ..*x });
+                .set(id, Adt { module: m, ty, variants: x.variants + b.variants, vis, ..*x });
             g.new_adt(ty, id, x.is_enum(), vis);
-            if matches!(x.kind, 1 | 2) {
+            if matches!(x.kind, Form::Tuple | Form::Unit) {
                 g.mark(x.name, 1);
             }
         }
         for (i, x) in p.variants.iter().enumerate() {
-            g.variants.set(b.variants as usize + i, Variant { adt: x.adt + b.adts, ..*x });
-            if matches!(x.kind, 1 | 2) {
+            g.variants
+                .set(b.variants as usize + i, Variant { adt: AdtId::at(b.adts + x.adt.bits()), ..*x });
+            if matches!(x.kind, Form::Tuple | Form::Unit) {
                 g.mark(x.name, 1);
             }
-            if !g
-                .names
-                .at(TYOWN | b.ty + x.adt, x.name)
-                .define(1, mkdef(d::VARIANT, b.variants + i as u32), 0)
-            {
-                self.bad.push((TYOWN | b.ty + x.adt, x.name));
+            if !g.names.at(Owner::of_type(Ty::at(b.ty + x.adt.bits())), x.name).define(
+                1,
+                mkdef(d::VARIANT, b.variants + i as u32),
+                0,
+            ) {
+                self.bad.push((Owner::of_type(Ty::at(b.ty + x.adt.bits())), x.name));
             }
         }
         for (i, x) in p.aliases.iter().enumerate() {
             g.aliases
-                .set(b.aliases as usize + i, Alias { module: self.module(x.module), ..*x });
+                .set(AliasId::at(b.aliases + i as u32), Alias { module: self.module(x.module), ..*x });
         }
     }
     fn traits(&mut self) {
@@ -567,25 +590,26 @@ impl Placed<'_> {
                 b.trait_at(i as u32),
                 Trait {
                     module: self.module(x.module),
-                    f0: x.f0 + b.fns,
+                    f0: x.f0.nth(b.fns),
                     c0: x.c0.nth(b.consts),
-                    t0: x.t0 + b.atys,
+                    t0: ATyId::at(b.atys + x.t0.bits()),
                     ..*x
                 },
             );
         }
         for (i, x) in p.atys.iter().enumerate() {
-            g.atys.set(b.atys as usize + i, AType { of: b.giver(x.of), ..*x });
+            g.atys.set(ATyId::at(b.atys + i as u32), AType { of: b.giver(x.of), ..*x });
         }
         for (i, x) in p.titems.iter().enumerate() {
-            let (def, tr) = (b.item(x.def) + if dk(x.def) == d::ATYPE { b.atys } else { 0 }, b.trait_at(x.tr.bits()));
+            let (def, tr) =
+                (b.item(x.def).nth(if dk(x.def) == d::ATYPE { b.atys } else { 0 }), b.trait_at(x.tr.bits()));
             g.titems.set(b.titems as usize + i, TItem { def, tr, name: x.name, n: 0 });
             if !g
                 .names
-                .at(TROWN | tr.bits(), x.name)
+                .at(Owner::of_trait(tr), x.name)
                 .define((dk(def) != d::ATYPE) as usize, def, 0)
             {
-                self.bad.push((TROWN | tr.bits(), x.name));
+                self.bad.push((Owner::of_trait(tr), x.name));
             }
         }
     }
@@ -595,11 +619,13 @@ impl Placed<'_> {
             let module = self.module(x.module);
             for y in &p.assoc[x.items as usize..(x.items + x.n) as usize] {
                 if dk(y.1) == d::FN {
-                    g.fns.at(di(b.item(y.1))).imp = g.base.impls + b.impls + i as u32 + 1;
+                    g.fns.at(FnId::of(b.item(y.1))).imp = g.base.impls + b.impls + i as u32 + 1;
                 }
             }
-            g.impls
-                .set(b.impls as usize + i, Impl { module, items: x.items + b.assoc, id: x.id + b.timpls, ..*x });
+            g.impls.set(
+                b.impls as usize + i,
+                Impl { module, items: x.items + b.assoc, id: TImplId::at(b.timpls + x.id.bits()), ..*x },
+            );
             for j in x.items as usize..(x.items + x.n) as usize {
                 let (n, y, v) = p.assoc[j];
                 g.assoc.set(
@@ -618,12 +644,12 @@ impl Placed<'_> {
             }
             let e = g.names.at(n.m, n.sym);
             let vis = if dk(n.val) == d::CTOR {
-                ctor_vis(g, &g.adts[di(n.val)])
+                ctor_vis(g, &g.adts[AdtId::of(n.val)])
             } else {
                 n.vis
             };
-            if (n.ty != 0 && !e.define(0, n.ty, n.vis)) | (n.val != 0 && !e.define(1, n.val, vis)) {
-                self.bad.push((n.m, n.sym));
+            if (n.ty.is_some() && !e.define(0, n.ty, n.vis)) | (n.val.is_some() && !e.define(1, n.val, vis)) {
+                self.bad.push((n.m.into(), n.sym));
             }
             if dk(n.ty) == d::TRAIT {
                 g.names.at(n.m, SCOPE | di(n.ty) as u32).widen(g, 0, n.ty, n.vis);
@@ -653,7 +679,7 @@ impl Placed<'_> {
                     shadows(g, x);
                 }
                 let t = if x.up == 0 { mkdef(d::MOD, m) } else { g.krate(m, x.sym) };
-                if t != 0 {
+                if t.is_some() {
                     g.names.set(m, EXT | x.name, 0, t);
                 }
             }
@@ -730,50 +756,48 @@ impl Base {
         x.as_trait().map_or(x, |tr| Giver::Trait(self.trait_at(tr.bits())).into())
     }
     fn item(&self, x: Def) -> Def {
-        x + match dk(x) {
+        x.nth(match dk(x) {
             d::FN => self.fns,
             d::CONST => self.consts,
             _ => 0,
-        }
+        })
     }
     fn name(&self, g: &G, mods: &Mods, x: &Name) -> Name {
         let m = mods.get(g, x.m, 0);
-        let ty = x.ty
-            + match dk(x.ty) {
-                d::MOD => mods.base,
-                d::TYPE => self.ty,
-                d::ALIAS => self.aliases,
-                d::TRAIT => self.traits,
-                _ => 0,
-            };
-        let val = x.val
-            + match dk(x.val) {
-                d::FN => self.fns,
-                d::CONST => self.consts,
-                d::CTOR => self.adts,
-                _ => 0,
-            };
+        let ty = x.ty.nth(match dk(x.ty) {
+            d::MOD => mods.base,
+            d::TYPE => self.ty,
+            d::ALIAS => self.aliases,
+            d::TRAIT => self.traits,
+            _ => 0,
+        });
+        let val = x.val.nth(match dk(x.val) {
+            d::FN => self.fns,
+            d::CONST => self.consts,
+            d::CTOR => self.adts,
+            _ => 0,
+        });
         Name { m, ty, val, vis: mods.get(g, x.vis, m), ..*x }
     }
 }
 /// Reports the names in `bad` that are defined twice. Which definition of a name came first is not known:
 /// that depended on the threads.
 #[cold]
-fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(u32, u32)]) {
-    let mut all: Vec<((u32, u32, usize), Def, u32)> = vec![];
+fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(Owner, u32)]) {
+    let mut all: Vec<((Owner, u32, usize), Def, u32)> = vec![];
     for ((c, p), b) in list.iter().zip(bases) {
         for x in &p.names {
             let n = b.name(g, &mods[*c], x);
             for (ns, x) in [n.ty, n.val].into_iter().enumerate() {
-                if x != 0 {
-                    all.push(((n.m, n.sym, ns), x, n.tok));
+                if x.is_some() {
+                    all.push(((n.m.into(), n.sym, ns), x, n.tok));
                 }
             }
         }
         for i in 0..p.variants.len() as u32 {
             // The last such name that is not within brackets.
             let v = g.variants[(b.variants + i) as usize];
-            let a = &g.adts[v.adt as usize];
+            let a = &g.adts[v.adt];
             let (mut q, mut at) = (a.tok + 1, a.tok);
             while g.tok(q).kind() != k::RC {
                 let t = g.tok(q);
@@ -782,17 +806,17 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
                 }
                 q += if opens(t) { t.payload() } else { 0 } + 1;
             }
-            all.push(((TYOWN | a.ty, v.name, 1), mkdef(d::VARIANT, b.variants + i), at));
+            all.push(((Owner::of_type(a.ty), v.name, 1), mkdef(d::VARIANT, b.variants + i), at));
         }
         for x in &p.titems {
-            let y = b.item(x.def) + if dk(x.def) == d::ATYPE { b.atys } else { 0 };
+            let y = b.item(x.def).nth(if dk(x.def) == d::ATYPE { b.atys } else { 0 });
             all.push((
-                (TROWN | x.tr.bits() + b.traits, x.name, (dk(y) != d::ATYPE) as usize),
+                (Owner::of_trait(b.trait_at(x.tr.bits())), x.name, (dk(y) != d::ATYPE) as usize),
                 y,
                 match dk(y) {
-                    d::FN => g.fns[di(y)].sig,
+                    d::FN => g.fns[FnId::of(y)].sig,
                     d::CONST => g.consts[ConstId::of(y)].tok,
-                    _ => g.atys[di(y)].tok,
+                    _ => g.atys[ATyId::of(y)].tok,
                 } - 1,
             ));
         }

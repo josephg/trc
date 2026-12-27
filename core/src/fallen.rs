@@ -24,7 +24,7 @@ impl Fx<'_> {
     /// Notes an operation, if somebody asks for them.
     #[cold]
     pub(super) fn note_risk(&mut self, tok: u32, kind: Kind, ty: Ty) {
-        if let Some(facts) = self.lnt.as_mut().filter(|_| ty & LOCAL != 0) {
+        if let Some(facts) = self.lnt.as_mut().filter(|_| ty.is_local()) {
             facts.risks.push(Risk { tok, kind, ty });
         }
     }
@@ -44,7 +44,7 @@ impl Fx<'_> {
     }
     fn look_at_risks(&mut self, open: &[Ty]) {
         let g = self.g;
-        if self.cur == NOWN || self.cur < g.base.fns || self.trial {
+        if self.cur.is_none_or(|f| f < g.base.fns) || self.trial {
             return;
         }
         if let Some(facts) = &self.lnt {
@@ -59,12 +59,12 @@ impl Fx<'_> {
             return;
         }
         // Nothing of this has been noted. That such a type stays open is rare, and `unsafe` in the same body more so.
-        let body = g.fns[self.cur as usize].body;
+        let body = g.fns[self.cur.unwrap()].body();
         let has_unsafe = |body: u32| (body..body + g.tok(body).payload()).any(|q| g.tok(q) == kw(s::UNSAFE));
-        if self.watching || body == 0 || !(g.fns[self.cur as usize].unsaf || has_unsafe(body)) {
+        if self.watching || body == 0 || !(g.fns[self.cur.unwrap()].unsaf || has_unsafe(body)) {
             return;
         }
-        let (f, mut fx) = (self.cur as usize, Fx::new(g));
+        let (f, mut fx) = (self.cur.unwrap(), Fx::new(g));
         fx.watching = true;
         let _ = guard(|| fx.read_body(f));
     }

@@ -69,7 +69,7 @@ impl Fx<'_> {
         let m = self.mark();
         self.p = a;
         let r = matches!(self.path(), P::Def(_, v) if self.p == b && matches!(dk(v), d::CTOR | d::VARIANT)
-            && { let own = self.pty; self.ctor(v, own).3 == 2 });
+            && { let own = self.pty; self.ctor(v, own).3 == Form::Unit });
         self.rewind(&m);
         r
     }
@@ -79,7 +79,7 @@ impl Fx<'_> {
         self.p = eq + 1;
         let dr = self.dr;
         if self.g.tok(tk) == kw(s::UNDERSCORE) {
-            let e = self.expr(NONE, ND);
+            let e = self.expr(Ty::NONE, ND);
             if self.tl_on && matches!(e.v(), L(..) | Var(_)) {
                 self.tl.pend = None;
             }
@@ -98,7 +98,7 @@ impl Fx<'_> {
         // As the `let` that it stands for keeps what it borrows; all of that ends with the statement.
         let old = if dr { self.begin_let() } else { (0, 0) };
         let longer = self.tl.longer.len();
-        let e = self.expr(NONE, ND);
+        let e = self.expr(Ty::NONE, ND);
         self.tl.not_longer(longer);
         let e = self.given(e);
         if self.tl_on {
@@ -125,7 +125,7 @@ impl Fx<'_> {
         }
         for x in out.l {
             self.p = x.tk;
-            let pl = self.binary(1, NONE, ND);
+            let pl = self.binary(1, Ty::NONE, ND);
             if self.tl_on {
                 self.tl.val = x.node;
                 self.tl.take_as(trail::K::Set);
@@ -166,8 +166,8 @@ impl Fx<'_> {
             if self.p == end && matches!(dk(vd), d::CTOR | d::VARIANT) {
                 let own = self.pty;
                 let (ty, _, _, kind) = self.ctor(vd, own);
-                if kind == 2 {
-                    if dk(vd) == d::VARIANT && self.g.adts[self.g.variants[di(vd)].adt as usize].nvariants > 1 {
+                if kind == Form::Unit {
+                    if dk(vd) == d::VARIANT && self.g.adts[self.g.variants[di(vd)].adt].nvariants > 1 {
                         self.err("refutable pattern in an assignment");
                     }
                     self.must(e.ty(), ty);
@@ -242,7 +242,7 @@ impl Fx<'_> {
                 }
                 if t.kind() == k::LB && rest.is_none() && self.is_var(e.ty()) {
                     let element = self.newvar(false);
-                    let array = self.newlt(Lt::Array(element, l.len() as u32));
+                    let array = self.newlt(Lt::Array(element, Len::of(l.len() as u32)));
                     self.unify(e.ty(), array);
                 }
                 self.learn(e.ty());
@@ -384,22 +384,22 @@ impl Fx<'_> {
                 let x = match dk(vd) {
                     d::VARIANT => vd,
                     d::CTOR if !named => vd,
-                    _ if named && dk(td) == d::TYPE && di(td) >= t::NPRIM as usize => match self.g.tys[di(td)] {
-                        Tk::Struct(a) => mkdef(d::CTOR, a),
-                        _ => 0,
+                    _ if named && dk(td) == d::TYPE && di(td) >= t::NPRIM as usize => match self.g.tys[td.ty()] {
+                        Tk::Struct(a) => a.def(),
+                        _ => Def::NONE,
                     },
-                    _ => 0,
+                    _ => Def::NONE,
                 };
-                if x == 0 {
+                if x.is_none() {
                     self.err("invalid left-hand side of assignment");
                 }
-                if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt as usize].nvariants > 1 {
+                if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt].nvariants > 1 {
                     self.err("refutable pattern in an assignment");
                 }
                 let own = self.pty;
                 let (ty, fields, n, kind) = self.ctor(x, own);
-                if named == (kind == 1) && !(named && matches!(self.peek(1).kind(), k::INT | k::RC))
-                    || kind == 2 && !named
+                if named == (kind == Form::Tuple) && !(named && matches!(self.peek(1).kind(), k::INT | k::RC))
+                    || kind == Form::Unit && !named
                 {
                     self.wrong_kind_of_pattern(self.p, x);
                 }

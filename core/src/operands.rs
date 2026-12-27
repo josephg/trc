@@ -1,6 +1,6 @@
 //! What is said of values that an operator, an index or a call cannot take.
 use super::*;
-use crate::fail::{Applicability, Edit, Remark};
+use crate::fail::{unless_wrong, Applicability, Edit, Remark};
 use crate::marks::Extent;
 
 /// The traits of the operators from `*` on, and of `*=` and those behind it.
@@ -65,7 +65,7 @@ impl Fx<'_> {
         if self.der(ty).0 > MUTREF {
             return Some(Operand::Other);
         }
-        if ty & LOCAL != 0 {
+        if ty.is_local() {
             let is_literal = mods(ty) == 0 && matches!(self.lk(ty), Lt::IntVar | Lt::FloatVar);
             return is_literal.then_some(Operand::Literal);
         }
@@ -78,7 +78,7 @@ impl Fx<'_> {
     /// An operator of the language takes two numbers of one kind.
     fn kind_of_number(&self, ty: Ty) -> Option<Operator> {
         let ty = self.sh(ty);
-        let is_open = |kind: Lt| ty & LOCAL != 0 && mods(ty) == 0 && self.lk(ty) == kind;
+        let is_open = |kind: Lt| ty.is_local() && mods(ty) == 0 && self.lk(ty) == kind;
         if is_int(ty) || is_open(Lt::IntVar) {
             Some(Operator::OfIntegers)
         } else {
@@ -108,7 +108,14 @@ impl Fx<'_> {
             e.raise()
         };
         if is_comparison && of_left != Operand::Literal {
-            e.raise();
+            match Asserted::at(g, place) {
+                Some(Asserted::Argument(tok)) => CompileError { tok, ..e }.marking(Extent::Expr).raise(),
+                Some(Asserted::Call(call)) => {
+                    let label = format!("expected because this is `{}`", self.tn(left));
+                    e.beside(call, Extent::Expr, label).raise()
+                }
+                None => e.raise(),
+            }
         }
         let (me, other) = (self.tn(left), self.tn(right));
         if of_left == Operand::Other && !is_comparison {
@@ -117,7 +124,7 @@ impl Fx<'_> {
         }
         let mut no_impl = g.unmet_error(Written::at(at), tr, &me, &[other.clone()]);
         let known = self.norm(left, false);
-        if known & LOCAL == 0 {
+        if !known.is_local() {
             no_impl = no_impl.about(known);
         }
         if is_float(self.sh(left)) && of_right == Operand::Literal && g.tok(place).kind() == k::INT {
@@ -177,7 +184,7 @@ impl Fx<'_> {
             let me = self.trself(tr, args);
             let of = &g.traits[tr];
             // Where an impl of this program is rustc shows that, too.
-            if g.own(of.tok) || self.adt_of(self.sh(me)).is_some_and(|a| g.own(g.adts[a as usize].tok)) {
+            if g.own(of.tok) || self.adt_of(self.sh(me)).is_some_and(|a| g.own(g.adts[a].tok)) {
                 return None;
             }
             let given = match self.lk_any(self.sh(args)) {
@@ -218,8 +225,8 @@ impl Fx<'_> {
         let Lent { times: of_left, inner: me } = self.behind_references(left);
         let Lent { times: of_right, inner: other } = self.behind_references(right);
         let is_number = |ty: Ty| self.kind_of_number(ty).is_some();
-        let are_alike =
-            self.same(me, other) != 0 || is_number(me) && self.kind_of_number(me) == self.kind_of_number(other);
+        let are_alike = self.same(me, other) != Answer::No
+            || is_number(me) && self.kind_of_number(me) == self.kind_of_number(other);
         if of_left <= of_right || !are_alike {
             return None;
         }
@@ -279,7 +286,7 @@ impl Fx<'_> {
         let mut e = CompileError::new(operand - 1, format!("cannot apply unary operator `{sign}` to type `{name}`"))
             .with_code(600);
         let of_sign = if sign == "-" { La::NEG } else { La::NOT };
-        let own = self.adt_of(ty).map(|a| &self.g.adts[a as usize]).filter(|a| self.g.own(a.tok));
+        let own = self.adt_of(ty).map(|a| &self.g.adts[a]).filter(|a| self.g.own(a.tok));
         if let Some(own) = own {
             let tr = self.g.lang_tr(of_sign);
             let of = self.g.name(self.g.traits[tr].name);
@@ -361,10 +368,7 @@ impl Fx<'_> {
         let g = self.g;
         let container = self.sh(container);
         let whole = self.tn(container);
-        let adt = self
-            .adt_of(container)
-            .map(|a| &g.adts[a as usize])
-            .filter(|a| g.in_lib(a.module));
+        let adt = self.adt_of(container).map(|a| &g.adts[a]).filter(|a| g.in_lib(a.module));
         let slice = match (adt.map(|a| g.name(a.name)), self.lk_any(container)) {
             (Some("String"), _) => "str".to_string(),
             (Some("Vec"), Lt::App(_, from, _)) => format!("[{}]", self.tn(self.telem(container, from, 0))),
@@ -402,7 +406,7 @@ impl Fx<'_> {
         let of_index = |tr: TraitId| crate::fail::Unmet {
             tr,
             of: "SliceIndex".into(),
-            me: (index & LOCAL == 0).then_some(index),
+            me: (!index.is_local()).then_some(index),
             name: name.clone(),
             args: vec![taken.clone()],
             asked: tr,
@@ -505,7 +509,7 @@ impl Fx<'_> {
         let mut e = CompileError::new(start, format!("expected function, found `{name}`"));
         if start + 1 == tk && g.tok(start).kind() == k::IDENT && start < crate::X0 {
             let variable = g.name(g.tok(start).payload());
-            if let Some(at) = guard(|| crate::helps::variable(g, start, variable)).ok().flatten() {
+            if let Some(at) = unless_wrong(|| crate::helps::variable(g, start, variable)).flatten() {
                 e = e.beside(at, Extent::Token, format!("`{variable}` has type `{name}`"));
             }
         }
@@ -517,7 +521,7 @@ impl Fx<'_> {
 /// beside them, and what could be done.
 #[cold]
 pub fn beside_operator(g: &G, e: CompileError, sign: u32, tr: TraitId, left: &str, right: &str) -> CompileError {
-    guard(|| with_operands(g, e.clone(), sign, tr, left, right)).unwrap_or(e)
+    unless_wrong(|| with_operands(g, e.clone(), sign, tr, left, right)).unwrap_or(e)
 }
 
 fn with_operands(g: &G, mut e: CompileError, sign: u32, tr: TraitId, left: &str, right: &str) -> CompileError {
@@ -563,7 +567,7 @@ fn with_operands(g: &G, mut e: CompileError, sign: u32, tr: TraitId, left: &str,
     }
     // A type of this program could have the trait.
     let is_own = |a: &&Adt| g.name(a.name) == left && g.mine(a.tok);
-    let Some(a) = (g.base.adts as usize..g.adts.len()).map(|i| &g.adts[i]).find(is_own) else {
+    let Some(a) = g.own_adts().map(|i| &g.adts[i]).find(is_own) else {
         return e;
     };
     let name = g.name(g.traits[tr].name);
@@ -638,7 +642,7 @@ pub fn beside_assignment(g: &G, e: CompileError, tr: TraitId, left: &str) -> Com
             None => marked,
         })
     };
-    let known = (e.tok < crate::X0).then(|| guard(with_places).ok().flatten()).flatten();
+    let known = (e.tok < crate::X0).then(|| unless_wrong(with_places).flatten()).flatten();
     known.unwrap_or(e)
 }
 
@@ -708,6 +712,32 @@ pub fn at_operand(g: &G, e: CompileError, cursor: u32) -> CompileError {
     }
 }
 
+/// Where rustc tells that the two values are unlike that `assert_eq!` or a macro like it compares.
+enum Asserted {
+    /// At the second one.
+    Argument(u32),
+    /// At the call of the macro.
+    Call(u32),
+}
+
+impl Asserted {
+    /// If `place` is the second value in what such a macro has made.
+    fn at(g: &G, place: u32) -> Option<Asserted> {
+        let is_right = place >= crate::X0
+            && g.tok(place) == k::STAR
+            && g.tok(place + 1).kind() == k::IDENT
+            && g.name(g.tok(place + 1).payload()) == "right_val";
+        let call = Some(g.srcpos(place)).filter(|call| is_right && *call < crate::X0)?;
+        let name = crate::invocation::name_of_call(g, call)?;
+        if !matches!(&name[..], "assert_eq" | "debug_assert_eq") {
+            return Some(Asserted::Call(call));
+        }
+        let open = (call..).find(|q| g.tok(*q) == k::BANG)? + 1;
+        let arguments = crate::spans::list(g, open + 1, open + g.tok(open).payload());
+        arguments.get(1).copied().map(Asserted::Argument)
+    }
+}
+
 /// When something is told of an operation, among what is told of its operands.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Turn {
@@ -725,6 +755,11 @@ pub fn turn(g: &G, e: &CompileError) -> Option<(u32, Turn)> {
     let at = Written::at(e.tok).token()?;
     let is_sign = |q: u32| crate::wording::operator(g, g.tok(q)).is_some() && crate::spans::ends_operand(g.tok(q - 1));
     let more = e.more.as_ref()?;
+    // What `assert_eq!` compares is told at its call.
+    let is_asserted = || crate::invocation::name_of_call(g, at).is_some_and(|name| name.contains("assert_"));
+    if more.unmet.is_some() && at < crate::X0 && is_asserted() {
+        return Some((at, Turn::NoImpl));
+    }
     if more.unmet.is_some() && is_sign(at) {
         let is_comparison = matches!(g.tok(at), k::EQEQ | k::NE | k::LT | k::GT | k::LE | k::GE);
         let is_literal = matches!(g.tok(at + 1).kind(), k::INT..=k::BSTR);

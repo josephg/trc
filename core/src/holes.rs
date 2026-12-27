@@ -60,7 +60,7 @@ impl<'g> Collect<'g> {
             if flags & BUILTIN != 0
                 && !crate::inside()
                 && g.core.0 != *g.root
-                && g.names.get(CORE, MACSYM | name).ty == 0
+                && g.names.get(CORE, MACSYM | name).ty.is_none()
             {
                 let mut q = p;
                 while g.tok(q).kind() != k::IDENT || g.name(g.tok(q).payload()) != "rustc_builtin_macro" {
@@ -749,7 +749,7 @@ fn in_order(g: &G, chunks: &[Chunk], mods: &[Mods], ids: &[u32], serial: bool) -
                     }
                     // Perhaps an import names it.
                     let open = if at {
-                        q != h.p || !known[sym as usize] && g.names.get(CORE, MACSYM | sym).ty == 0
+                        q != h.p || !known[sym as usize] && g.names.get(CORE, MACSYM | sym).ty.is_none()
                     } else {
                         *g.mac.procs
                     };
@@ -788,7 +788,7 @@ pub fn scopes(g: &G, chunks: &[Chunk], mods: &[Mods]) -> Vec<Vec<Piece>> {
         let first = rest.iter().find(|r| r.as_ref().map_or(true, |r| r.leaks));
         if !serial && matches!(first, Some(Ok(_))) {
             for n in exports {
-                g.names.set(*g.root, MACSYM | n, 0, 0);
+                g.names.set(*g.root, MACSYM | n, 0, Def::NONE);
             }
             continue;
         }

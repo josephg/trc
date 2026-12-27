@@ -35,9 +35,9 @@ pub(super) fn is_own(x: u32) -> bool {
 
 impl Fx<'_> {
     /// Does some bound of the fn `f` bind lifetimes, or does a trait in it?
-    pub(super) fn asks_any(&mut self, f: u32) -> bool {
+    pub(super) fn asks_any(&mut self, f: FnId) -> bool {
         let g = self.g;
-        let fun = &g.fns[f as usize];
+        let fun = &g.fns[f];
         if fun.nb == 0 {
             return false;
         }
@@ -87,14 +87,14 @@ impl Maker<'_, '_> {
         &mut self,
         s: &mut Lives,
         here: &Sig,
-        f: u32,
+        f: FnId,
         sig: &Sig,
         own: &[u32],
         parts: &[&[u32]],
         args: &[Ty],
         tk: u32,
     ) {
-        let fun = &self.g.fns[f as usize];
+        let fun = &self.g.fns[f];
         let bounds = self.g.bounds.slice(fun.b0 as usize, fun.nb as usize);
         let asks = all_asks(&sig.asks, &sig.whole);
         if self.asks_any(f) || !s.clos.is_empty() && s.alone {
@@ -102,7 +102,7 @@ impl Maker<'_, '_> {
         }
         // `F: Handler` with an `impl<F: Fn(&u8)> Handler for F` asks something of what can be called.
         for b in bounds.iter().filter(|b| b.tr.is_trait() && !is_fn_trait(b.tr)) {
-            let who = self.g.trargs(b.tr.expect_trait(), &b.args)[0].wrapping_sub(t::PARAM0) as usize;
+            let who = self.g.trargs(b.tr.expect_trait(), &b.args)[0].param_number() as usize;
             if !self.g.is_auto(b.tr) && args.get(who).is_some_and(|t| self.holds_code(s, *t)) {
                 self.fulfilled(s, here, std::slice::from_ref(b), &asks, own, parts, args, tk, 0);
             }
@@ -163,6 +163,18 @@ impl Maker<'_, '_> {
         } else {
             g.intern_tuple(&types)
         };
+        // `where &'a T: Tr` goes before an impl, also for lifetimes that this does not fit.
+        let told = |x: &Ask| {
+            !x.names_nothing(g)
+                && x.who == types[0]
+                && x.tr == tr
+                && x.own.len() == a.of[0].l.len()
+                && given_these(g, x, &types[1..])
+        };
+        if here.whole.iter().any(told) {
+            self.by_ask(s, here, tr, &a.lifes, &a.of, tk);
+            return;
+        }
         let found = guard(|| g.select(tr, args, 0));
         // Where only the bounds here decide, more than one impl may do.
         let found = match found {
@@ -179,12 +191,12 @@ impl Maker<'_, '_> {
             };
         };
         let Some(head) = self.fx.known_needs(im) else {
-            return s.lose([args, NONE]);
+            return s.lose([args, Ty::NONE]);
         };
         let params = g.tuple_of(iargs).to_vec();
         let mut same = vec![];
         let Some((mut own, mut parts)) = self.matched(&head.head, &params, &a.of, &mut same) else {
-            return s.lose([args, NONE]);
+            return s.lose([args, Ty::NONE]);
         };
         for (x, y) in head.head.lifes.iter().zip(&a.lifes) {
             match own.get_mut((*x as usize).wrapping_sub(1)) {
@@ -217,17 +229,12 @@ impl Maker<'_, '_> {
             s.edge(at(*x), at(*y), tk, Why::Predicate);
         }
         for (t, y) in head.types.iter().filter(|x| x.1 & PERHAPS == 0) {
-            if let Some((t, l)) = t
-                .checked_sub(t::PARAM0)
-                .and_then(|i| params.get(i as usize).zip(parts.get(i as usize)))
-            {
+            if let Some((t, l)) = t.param_row().and_then(|i| params.get(i as usize).zip(parts.get(i as usize))) {
                 self.all_outlive(s, *t, l, at(*y), tk, Why::Predicate);
             }
         }
         let parts: Vec<&[u32]> = parts.iter().map(|x| &x[..]).collect();
-        let bounds = g
-            .bounds
-            .slice(g.timpls[im as usize].b0 as usize, g.timpls[im as usize].nb as usize);
+        let bounds = g.bounds.slice(g.timpls[im].b0 as usize, g.timpls[im].nb as usize);
         self.fulfilled(s, here, bounds, &all_asks(&head.asks, &head.whole), &own, &parts, &params, tk, depth + 1);
     }
     /// The same for bounds of a fn or an impl, where `asks` is what the text says of the lifetimes in them. Those that
@@ -249,7 +256,7 @@ impl Maker<'_, '_> {
             let mut types = g.trargs(b.tr.expect_trait(), &b.args).to_vec();
             let me = types.remove(0);
             let who = me
-                .checked_sub(t::PARAM0)
+                .param_row()
                 .map(|i| i as usize)
                 .and_then(|i| Some(Full { ty: *args.get(i)?, l: (*parts.get(i)?).into() }))
                 .or_else(|| self.item_bound(s, b.tr.expect_trait(), me, asks, own, parts, args));
@@ -259,7 +266,7 @@ impl Maker<'_, '_> {
                 continue;
             }
             if calls {
-                if mods(types[0]) != 0 || !matches!(g.tys[types[0] as usize], Tk::Tuple(..)) {
+                if mods(types[0]) != 0 || !matches!(g.tys[types[0]], Tk::Tuple(..)) {
                     continue;
                 }
                 types = g.tuple_of(types[0]).to_vec();
@@ -314,8 +321,8 @@ impl Maker<'_, '_> {
         parts: &[&[u32]],
         args: &[Ty],
     ) -> Option<Full> {
-        let own_lives = mods(me) == 0
-            && matches!(self.g.tys[(me & BASE) as usize], Tk::Proj(it, _) if self.g.own_life_count(it) != 0);
+        let own_lives =
+            mods(me) == 0 && matches!(self.g.tys[me.base()], Tk::Proj(it, _) if self.g.own_life_count(it) != 0);
         let any = |a: &Ask| a.own.iter().any(|x| *x > BOUND && *x != UNKNOWN);
         let ask = asks.iter().find(|a| a.who == me && a.tr == tr && (own_lives || any(a)))?;
         let p = self.bound_whole(ask)?;
@@ -333,7 +340,7 @@ impl Maker<'_, '_> {
             s.narrow.push((Some(FNONCE), tk));
         }
     }
-    pub(super) fn asks_any(&mut self, f: u32) -> bool {
+    pub(super) fn asks_any(&mut self, f: FnId) -> bool {
         self.fx.asks_any(f)
     }
     /// Is such a fn called in this body, or one made a pointer?
@@ -341,7 +348,7 @@ impl Maker<'_, '_> {
         !self.fx.tl.pointed.is_empty()
             || (0..self.fx.tl.calls.len()).any(|i| {
                 let (f, gv) = (self.fx.tl.calls[i].f, self.fx.tl.calls[i].gv);
-                f != NONE && (self.asks_any(f) || self.fx.takes_fn(f, gv))
+                f.is_some_and(|f| self.asks_any(f) || self.fx.takes_fn(f, gv))
             })
     }
     /// The errors.

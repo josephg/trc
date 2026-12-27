@@ -19,7 +19,10 @@ import tempfile
 
 import rustversion  # noqa: F401  rustc of the version that we follow
 
-WAYS = [["-O"], ["-O", "-C", "opt=-vectors"], ["-O", "-C", "target-cpu=x86-64-v3"], ["-C", "debug-assertions=off"], ["-O", "-C", "opt=-inline"], ["-Omax"]]
+IS_ARM = os.uname().machine in ("arm64", "aarch64")
+# The default has AVX. Whether code asks before it uses that can only be seen without.
+OLD = [] if IS_ARM else ["-C", "target-cpu=x86-64"]
+WAYS = [["-O", *OLD], ["-O", "-C", "opt=-vectors", *OLD], ["-O"], ["-C", "debug-assertions=off", *OLD], ["-O", "-C", "opt=-inline"], ["-Omax", "-C", "opt=-vectors"]]
 HEAD = """#![allow(unused, unsafe_op_in_unsafe_fn, unused_unsafe)]
 use std::arch::x86_64::*;
 #[derive(Clone, Copy)] struct Pair128 { a: __m128i, n: u32, b: __m128i }
@@ -269,6 +272,7 @@ def outcome(command, source, folder, name):
 
 def one(compiler, seed, keep):
     with tempfile.TemporaryDirectory() as folder:
+        folder = os.path.realpath(folder)  # the tracer looks for the program in /proc/PID/maps
         source = f"{folder}/main.rs"
         with open(source, "w") as f:
             f.write(program(seed))
@@ -304,7 +308,7 @@ def main():
     parser.add_argument("--tmp")
     args = parser.parse_args()
     if not IS_SMALL and (sys.platform != "linux" or "avx2" not in open("/proc/cpuinfo").read()):
-        return print("vecfuzz.py: only on arm64, x86-64 Linux with AVX2, or with --wasm")
+        return print("NOT RUN: vecfuzz: only on arm64, x86-64 Linux with AVX2, or with --wasm")
     compiler = os.path.abspath(args.cc)
     if args.tmp:
         tempfile.tempdir = os.path.abspath(args.tmp)
@@ -320,7 +324,7 @@ def main():
     wrong = [w for l in found for w in l]
     print("\n".join(wrong[:20]))
     print(f"{found.count([])} programs ok, {args.n - found.count([])} bad")
-    sys.exit(bool(wrong))
+    sys.exit(bool(wrong) or not found)
 
 
 if __name__ == "__main__":

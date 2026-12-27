@@ -32,7 +32,7 @@ impl<'g> Fx<'g> {
         for i in 0..self.pending.len() {
             let Ob { tr, args, tk, .. } = self.pending[i];
             // What the fn itself asks for goes before any impl.
-            if !tr.is_trait() || self.env.iter().any(|b| b.tr == tr && self.same(b.args, args) != 0) {
+            if !tr.is_trait() || self.env.iter().any(|b| b.tr == tr && self.same(b.args, args) != Answer::No) {
                 continue;
             }
             let me = self.trself(tr.expect_trait(), args);

@@ -53,20 +53,20 @@ const LONG: usize = 1 << 24;
 /// compiler or to crates it depends on.
 #[derive(Clone, Copy, Default)]
 pub struct Base {
-    pub fns: u32,
+    pub fns: FnId,
     pub consts: ConstId,
-    pub adts: u32,
-    pub aliases: u32,
+    pub adts: AdtId,
+    pub aliases: AliasId,
     pub traits: TraitId,
-    pub timpls: u32,
+    pub timpls: TImplId,
     pub impls: u32,
     pub tys: u32,
-    pub atys: u32,
+    pub atys: ATyId,
     pub bounds: u32,
     pub macs: u32,
     pub objs: u32,
     pub insts: u32,
-    pub clos: u32,
+    pub clos: CloId,
     pub kinsts: u32,
     // its first token, and that of its expansions
     pub tok: u32,
@@ -464,9 +464,9 @@ fn tables(g: &G, nsym: usize) -> Vec<(*mut u8, usize)> {
         t(&g.cands, g.cands.len()),
         t(&g.tys, nt),
         t(&g.tylist, g.tylist.len()),
-        t(&g.gp, nt),
+        t(&g.natures, nt),
         t(&g.lay, nt),
-        t(&g.appoff, nt),
+        t(&g.found, nt),
         t(&g.offs, g.offs.len()),
         t(&g.lxi, nt),
         t(&g.lxs, g.lxs.len()),
@@ -484,9 +484,10 @@ fn tables(g: &G, nsym: usize) -> Vec<(*mut u8, usize)> {
         t(&g.lib_impls, g.lib_impls.len()),
         t(&g.impl_links, g.timpls.len()),
         t(&g.item_links, g.titems.len()),
+        t(&g.states, g.states.len()),
     ]
 }
-const NAMES: [&str; 41] = [
+const NAMES: [&str; 42] = [
     "modules",
     "globs",
     "adts",
@@ -504,9 +505,9 @@ const NAMES: [&str; 41] = [
     "cands",
     "tys",
     "tylist",
-    "gp",
+    "natures",
     "lay",
-    "appoff",
+    "found",
     "offs",
     "lxi",
     "lxs",
@@ -524,13 +525,14 @@ const NAMES: [&str; 41] = [
     "impls",
     "impl links",
     "item links",
+    "states",
     "text",
     "tokens",
     "side",
-    "marks",
+    "natures",
 ];
 /// Behind the tables: text, tokens, their side words, `Syms::blocks`.
-const TEXT: usize = 37;
+const TEXT: usize = 38;
 /// `Syms::names`, which the lexer adds to, and `G::patsym`, whose marks it reads.
 const SYMS: usize = 29;
 const MARKS: usize = 28;
@@ -565,23 +567,23 @@ fn pages(l: impl Iterator<Item = (usize, usize)>) -> Vec<(usize, usize)> {
 fn forget_opaques(g: &G) {
     let b = &*g.base;
     let mut below = false;
-    for i in 0..g.atys.len() {
+    for i in ATyId::at(0).run(g.atys.len() as u32) {
         let hidden = g.atys[i].hid;
-        if hidden == 0 || !g.opaque(i as u32) {
+        let Some(hidden) = hidden.get().filter(|_| g.opaque(i)) else {
+            continue;
+        };
+        let own = i >= b.atys;
+        if own && g.told_by_const(i) || !own && hidden.base().bits() < b.tys {
             continue;
         }
-        let own = i >= b.atys as usize;
-        if own && g.told_by_const(i as u32) || !own && (hidden - 1) & BASE < b.tys {
-            continue;
-        }
-        g.atys.at(i).hid = 0;
+        g.atys.at(i).hid = Maybe::NONE;
         below |= !own;
     }
     // Where `reveal` keeps what it found.
-    for t in if below { 0 } else { b.tys as usize }..g.tys.len() {
+    for t in (if below { 0 } else { b.tys }..g.tys.len() as u32).map(Ty::at) {
         if let Tk::Proj(it, _) = g.tys[t] {
-            if g.opaque(it) && g.atys[it as usize].hid == 0 {
-                g.appoff.set(t, 0);
+            if g.opaque(it) && g.atys[it].hid.is_none() {
+                g.found.set(t, 0);
             }
         }
     }
@@ -591,14 +593,11 @@ fn opaque_impls(g: &G) -> Vec<(u32, u32)> {
     if !g.aliased.load(std::sync::atomic::Ordering::Relaxed) {
         return vec![];
     }
-    let is_opaque = |i: &u32| {
-        let x = &g.timpls[*i as usize];
-        g.hasj(x.args) && matches!(g.tys[(g.trargs(x.tr, &x.args)[0] & BASE) as usize], Tk::Proj(it, _) if g.opaque(it))
+    let is_opaque = |i: &TImplId| {
+        let x = &g.timpls[*i];
+        g.hasj(x.args) && matches!(g.tys[g.trargs(x.tr, &x.args)[0].base()], Tk::Proj(it, _) if g.opaque(it))
     };
-    (g.base.timpls..g.timpls.len() as u32)
-        .filter(is_opaque)
-        .map(|i| (i, 0))
-        .collect()
+    g.own_timpls().filter(is_opaque).map(|i| (i.bits(), 0)).collect()
 }
 /// Makes the crate just read into what others see of it: its constants, but for numbers, get their value where they are
 /// used, and what is visible in all of it is private.
@@ -609,7 +608,7 @@ fn close(g: &G) {
         return;
     }
     // For consts with closures: numbers of these are not used again.
-    for i in 0..g.clos.len() {
+    for i in CloId::at(0).run(g.clos.len() as u32) {
         let c = g.clos.at(i);
         if c.kept.is_some() {
             c.kept = None;
@@ -634,8 +633,8 @@ fn close(g: &G) {
         if c.np == 0 && (g.old.making || i < b.consts && old(c.obj)) {
             continue;
         }
-        if (c.state != 0 || c.obj != 0) && (c.np != 0 || !c.scalar || c.kind != 0) {
-            (c.state, c.obj) = (0, 0);
+        if (c.state != ValueIs::Unknown || c.obj != 0) && (c.np != 0 || !c.scalar || c.kind.is_static()) {
+            (c.state, c.obj) = (ValueIs::Unknown, 0);
         }
     }
     // `const { .. }` and promoted operands come back only when the body around them is read again.
@@ -645,49 +644,51 @@ fn close(g: &G) {
             && matches!(g.consts[ConstId::at(i.a)].name, s::UNDERSCORE | s::REF)
     };
     g.cbodies.lock().unwrap().retain(|_, k| !k.insts.iter().any(forgotten));
-    let gp = |t: Ty| {
-        if t == NONE || t & BASE >= LOCAL {
-            0
+    let hides = |t: Ty| {
+        if t == Ty::NONE || !t.base().is_row() {
+            false
         } else {
-            g.gp.raw_get(t & BASE) & 128
+            g.natures.raw_get(t.base()).has_any(Nature::HIDDEN)
         }
     };
-    for t in b.tys as usize..g.tys.len() {
-        let list = |a: u32, n: u32| g.tylist.slice(a as usize, n as usize).iter().fold(0, |x, t| x | gp(*t));
-        let adt = |a: u32| if g.adts[a as usize].vis != 0 { 128 } else { 0 };
+    for t in (b.tys..g.tys.len() as u32).map(Ty::at) {
+        let list = |a: u32, n: u32| g.tylist.slice(a as usize, n as usize).iter().any(|t| hides(*t));
+        let adt = |a: AdtId| g.adts[a].vis != 0;
         let h = match g.tys[t] {
             Tk::Struct(a) | Tk::Enum(a) => adt(a),
-            Tk::App(a, s, n) => adt(a) | list(s, n),
+            Tk::App(a, s, n) => adt(a) || list(s, n),
             Tk::Tuple(s, n) => list(s, n),
-            Tk::Array(e, n) => gp(e) | if n >= LEN { gp(n & !LEN) } else { 0 },
+            Tk::Array(e, n) => hides(e) || n.ty().is_some_and(hides),
             Tk::Slice(e)
             | Tk::Ptr(e)
             | Tk::FnPtr(e, _)
             | Tk::Proj(_, e)
             | Tk::FnDef(_, e)
             | Tk::Closure(_, e)
-            | Tk::Dyn(_, e, _) => gp(e),
-            _ => 0,
+            | Tk::Dyn(_, e, _) => hides(e),
+            _ => false,
         };
-        g.gp.set(t, g.gp.raw_get(t as u32) & !(128 | 4 | 8 | 16) | h);
+        let forgotten = Nature::HIDDEN.and(Nature::ASKED).and(Nature::IS_COPY).and(Nature::IS_CLONE);
+        g.natures
+            .set(t, g.natures.raw_get(t).without(forgotten).and(Nature::HIDDEN.when(h)));
     }
-    for i in b.fns as usize..g.fns.len() {
+    for i in b.fns.run((g.fns.len() - b.fns.row()) as u32) {
         let f = g.fns.at(i);
         if !f.home.is_impl()
             && g.tylist
                 .slice(f.params as usize, f.nparams as usize)
                 .iter()
                 .chain([&f.ret])
-                .any(|t| gp(*t) != 0)
+                .any(|t| hides(*t))
         {
             f.vis |= LEAK;
         }
     }
-    for a in b.adts as usize..g.adts.len() {
+    for a in g.own_adts() {
         let a = g.adts[a];
         for f in a.f0..a.f0 + a.nf {
             let f = g.fields.at(f as usize);
-            if gp(f.ty) != 0 {
+            if hides(f.ty) {
                 f.vis |= LEAK;
             }
         }
@@ -705,14 +706,14 @@ pub fn leave(g: &G, id: u64) {
     g.lib_impls.extend(g.impls.slice(0, g.impls.len()));
     let own = |q: u32| g.mine(q);
     let (opaque, binders) = (opaque_impls(g), own_binders(g));
-    g.oimpls.lock().unwrap().extend(opaque.iter().map(|x| x.0));
+    g.oimpls.lock().unwrap().extend(opaque.iter().map(|x| TImplId::at(x.0)));
     {
         let mut l = g.binders.lock().unwrap();
         l.retain(|x| !own(x.1));
         l.extend(
             binders
                 .chunks(2)
-                .map(|x| (Bound { tr: Asks::of_bits(x[0].0), args: x[0].1 }, x[1].0)),
+                .map(|x| (Bound { tr: Asks::of_bits(x[0].0), args: Ty::of_bits(x[0].1) }, x[1].0)),
         );
     }
     let log: &'static [(u32, u32)] = g.mac.log.iter().filter(|x| own(x.0)).copied().collect::<Vec<_>>().leak();
@@ -792,15 +793,15 @@ fn no_holes(g: &G) {
         Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants
         nvariants gt lt np f0 nf wh b0 nb forever drop vis asks nasks }
         Variant { name adt disc fields nfields tok kind state dflt open }
-        Func { name module self_ty sig body params nparams ret import igt gt home b0 nb nig nib np has_self
+        Func { name module self_ty sig code params nparams ret igt gt home b0 nb nig nib np has_self
         sized cabi win vari unsaf asyn inner konst track anon opaques intr inl imp forever still gives
         abi vis feat }
         Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
-        Clo { tok st caps inner at real ncaps kind params ret kept konst up asy own nth sibling lends }
+        Clo { tok st caps inner at real ncaps kind params ret kept konst up asy within sibling lends lent }
         Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt home np b0 nb vis import tls }
         Alias { module tok ty state gt lt np bad dy }
         Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
-        AType { name of tok b0 nb hid end gt np w0 nw rlx sized al }
+        AType { name of tok b0 nb hid defines end gt np w0 nw rlx sized stands alias }
         TImpl { tr args np b0 nb items head tok neg part konst rlx dfl par }
         KInst { c args scalar over holds val obj }
         MDef { name open at depth exported inner items path native }
@@ -818,16 +819,16 @@ fn no_holes(g: &G) {
         }
     }
     let b = &*g.base;
-    clear(&g.fns, b.fns);
+    clear(&g.fns, b.fns.bits());
     clear(&g.consts, b.consts.bits());
-    clear(&g.adts, b.adts);
-    clear(&g.aliases, b.aliases);
+    clear(&g.adts, b.adts.bits());
+    clear(&g.aliases, b.aliases.bits());
     clear(&g.traits, b.traits.bits());
-    clear(&g.timpls, b.timpls);
-    clear(&g.atys, b.atys);
+    clear(&g.timpls, b.timpls.bits());
+    clear(&g.atys, b.atys.bits());
     clear(&g.modules, 0);
     clear(&g.variants, 0);
-    clear(&g.clos, b.clos);
+    clear(&g.clos, b.clos.bits());
     clear(&g.mac.defs, 0);
     clear(&g.kinsts, b.kinsts);
     clear(&g.lib_impls, b.impls);
@@ -897,7 +898,7 @@ fn own_binders(g: &G) -> Vec<(u32, u32)> {
         .unwrap()
         .iter()
         .filter(|x| g.mine(x.1))
-        .map(|x| (x.0.tr.bits(), x.0.args, x.1))
+        .map(|x| (x.0.tr.bits(), x.0.args.bits(), x.1))
         .collect();
     if crate::inside() || found.is_empty() {
         return vec![];
@@ -907,7 +908,7 @@ fn own_binders(g: &G) -> Vec<(u32, u32)> {
         g.bounds
             .slice(from, g.bounds.len() - from)
             .iter()
-            .map(|b| (b.tr.bits(), b.args))
+            .map(|b| (b.tr.bits(), b.args.bits()))
             .collect()
     };
     found.retain(|x| written.contains(&(x.0, x.1)));
@@ -993,8 +994,8 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
             .lock()
             .unwrap()
             .iter()
-            .map(|x| (*x.0, *x.1))
-            .filter(|x| x.1 >= g.base.fns)
+            .map(|x| (x.0.bits(), x.1.bits()))
+            .filter(|x| x.1 >= g.base.fns.bits())
             .collect();
         ctors.sort_unstable();
         let mut early: Vec<_> = g
@@ -1055,7 +1056,9 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
                 .leak(),
             exports: g.exports.lock().unwrap()
                 [base.map_or(vec![], |b| b.row()).iter().map(|m| m.info.exports.len()).sum()..]
-                .to_vec()
+                .iter()
+                .map(|x| (x.0.bits(), x.1))
+                .collect::<Vec<_>>()
                 .leak(),
             early: early.leak(),
             renamed: g
@@ -1074,7 +1077,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
                 .unwrap()
                 .iter()
                 .filter(|x| x.0 >= g.base.consts)
-                .map(|x| (x.0.bits(), x.1))
+                .map(|x| (x.0.bits(), x.1.bits()))
                 .collect::<Vec<_>>()
                 .leak(),
             oimpls: opaque_impls(g).leak(),
@@ -1195,7 +1198,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
     };
     // Those that std has for itself, as for the system's structs, are nothing that others could have a value of.
     let packed = if whole {
-        g.adts.slice(0, g.adts.len()).iter().any(|a| {
+        g.adts.slice(AdtId::at(0), g.adts.len()).iter().any(|a| {
             a.repr & (crate::attr::PACKED | crate::attr::SIMD) == crate::attr::PACKED
                 && g.open(a.vis)
                 && matches!(
@@ -1479,12 +1482,12 @@ fn names(n: &Names, over: &[&Image]) -> Vec<NameSlot> {
     let all = || {
         n.new_ones()
             .chain(over.iter().flat_map(|m| list::<NameSlot>(cut(m.map, m.head.names))))
-            .filter(|e| e.ty != 0 || e.val != 0)
+            .filter(|e| e.ty.is_some() || e.val.is_some())
     };
     let c = (all().count() * 2 + 2).next_power_of_two();
-    let mut v = vec![NameSlot { key: 0, ty: 0, tvis: 0, val: 0, vvis: 0 }; c];
+    let mut v = vec![NameSlot { key: 0, ty: Def::NONE, tvis: 0, val: Def::NONE, vvis: 0 }; c];
     for e in all() {
-        let mut i = Names::home(e.key, e.key as u32 - 1) & (c - 1);
+        let mut i = Names::home(e.key, e.sym()) & (c - 1);
         while v[i].key != 0 && v[i].key != e.key {
             i = (i + 1) & (c - 1);
         }
@@ -1977,7 +1980,8 @@ impl Image {
         for i in row.iter().map(|m| &m.info) {
             if !i.decls.is_empty() {
                 let o = g.old.get_mut();
-                (o.decls, o.named) = (i.decls.to_vec(), i.named.to_vec());
+                (o.decls, o.named) =
+                    (i.decls.to_vec(), i.named.iter().map(|x| (LinkedBits::of_bits(x.0), x.1)).collect());
             }
             if !i.leads.is_empty() {
                 g.old.get_mut().leads = i.leads.to_vec();
@@ -2037,30 +2041,34 @@ impl Image {
         debug_assert!(made.is_sorted(), "each program would sort these again");
         for m in row {
             let i = &m.info;
-            exports.extend(i.exports);
+            exports.extend(i.exports.iter().map(|x| (LinkedBits::of_bits(x.0), x.1)));
             g.firsts.lock().unwrap().extend(i.early.iter().map(|x| (ConstId::at(x.0), x.1)));
             g.mac.renamed.get_mut().extend(i.renamed);
             if !i.decls.is_empty() {
                 let o = g.old.get_mut();
-                (o.decls, o.named) = (i.decls.to_vec(), i.named.to_vec());
+                (o.decls, o.named) =
+                    (i.decls.to_vec(), i.named.iter().map(|x| (LinkedBits::of_bits(x.0), x.1)).collect());
             }
             if !i.leads.is_empty() {
                 g.old.get_mut().leads = i.leads.to_vec();
             }
-            ctors.extend(i.ctors.iter().copied());
+            ctors.extend(i.ctors.iter().map(|x| (Def::of_bits(x.0), FnId::at(x.1))));
             if !i.oimpls.is_empty() {
-                g.oimpls.lock().unwrap().extend(i.oimpls.iter().map(|x| x.0));
+                g.oimpls.lock().unwrap().extend(i.oimpls.iter().map(|x| TImplId::at(x.0)));
                 g.aliased.store(true, Relaxed);
             }
             if !i.binders.is_empty() {
                 g.binders.lock().unwrap().extend(
                     i.binders
                         .chunks(2)
-                        .map(|x| (Bound { tr: Asks::of_bits(x[0].0), args: x[0].1 }, x[1].0)),
+                        .map(|x| (Bound { tr: Asks::of_bits(x[0].0), args: Ty::of_bits(x[0].1) }, x[1].0)),
                 );
             }
             if !i.kdefs.is_empty() {
-                g.kdefs.lock().unwrap().extend(i.kdefs.iter().map(|x| (ConstId::at(x.0), x.1)));
+                g.kdefs
+                    .lock()
+                    .unwrap()
+                    .extend(i.kdefs.iter().map(|x| (ConstId::at(x.0), ATyId::at(x.1))));
                 g.aliased.store(true, Relaxed);
             }
             g.crates.get_mut().push(i.krate.clone());
@@ -2075,9 +2083,9 @@ impl G {
     /// Are there fns declared in `extern` blocks?
     fn externs(&self) -> bool {
         *self.has_externs
-            || (self.base.fns as usize..self.fns.len()).any(|f| {
+            || self.own_fns().any(|f| {
                 let x = &self.fns[f];
-                x.body == 0 && x.home.is_own() && self.meant(f as u32).is_none()
+                !x.has_body() && x.home.is_own() && self.meant(f).is_none()
             })
     }
     /// The crate that has the token at `q`, or whose macros made it.

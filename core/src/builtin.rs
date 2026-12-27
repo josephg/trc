@@ -10,7 +10,40 @@ macro_rules! langs {
             PartialEq)] #[repr(u8)] pub enum La {
             $($n),*
         }
+        impl La {
+            const ALL: [La; LANGS.len()] = [$(La::$n),*];
+        }
     }
+}
+/// Which of these a trait, a struct or an enum is, if any, in a byte.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[repr(transparent)]
+pub struct LangBits(u8);
+impl LangBits {
+    pub const NONE: LangBits = LangBits(0);
+    /// From the upper half of the flags of its attributes, see `itemattrs::lang`.
+    pub fn of_bits(bits: u8) -> LangBits {
+        LangBits(bits)
+    }
+    #[inline]
+    pub fn get(self) -> Option<La> {
+        La::ALL.get((self.0 as usize).wrapping_sub(1)).copied()
+    }
+    #[inline(always)]
+    pub fn is(self, lang: La) -> bool {
+        self.0 == lang as u8 + 1
+    }
+    #[inline(always)]
+    pub fn is_some(self) -> bool {
+        self.0 != 0
+    }
+    #[inline(always)]
+    pub fn is_none(self) -> bool {
+        self.0 == 0
+    }
+}
+crate::zeroed_by! {
+    LangBits = LangBits::NONE;
 }
 langs! { SYNC "sync" MAYBE_UNINIT "maybe_uninit" UNSAFE_CELL "unsafe_cell"
   CO_CELL "covariant_unsafe_cell" NON_NULL "non_null" PATTERN "pattern_type" NON_ZERO "non_zero"
@@ -60,7 +93,7 @@ pub const DEFAULT: u32 = 5;
 /// Traits known to the compiler, and `Clone::clone`. Whether a type has them follows from its structure.
 pub const COPY: TraitId = TraitId::at(0);
 pub const CLONE: TraitId = TraitId::at(1);
-pub const FCLONE: u32 = 0;
+pub const FCLONE: FnId = FnId::at(0);
 pub const HAND: u32 = 2;
 /// `FnOnce<Args>`, `FnMut<Args>` and `Fn<Args>`, with `FnOnce::Output`; the number of such traits.
 pub const FNONCE: TraitId = TraitId::at(2);
@@ -68,62 +101,102 @@ pub const FNMUT: TraitId = TraitId::at(3);
 pub const FN: TraitId = TraitId::at(4);
 pub const DROP: TraitId = TraitId::at(5);
 pub const NBT: TraitId = TraitId::at(6);
-pub const OUTPUT: u32 = 0;
+pub const OUTPUT: ATyId = ATyId::at(0);
 /// `FnOnce`, `FnMut` and `Fn`; a value is callable by one of them and those before it.
 pub const FN_TRAITS: [TraitId; 3] = [FNONCE, FNMUT, FN];
 /// Is it `FnOnce`, `FnMut` or `Fn`?
 #[inline(always)]
 pub fn is_fn_trait(tr: impl Into<Asks>) -> bool {
-    fn_rank_of(tr).is_some()
+    CallBy::of(tr).is_some()
 }
-/// The place of such a trait among them.
-#[inline(always)]
-pub fn fn_rank_of(tr: impl Into<Asks>) -> Option<u32> {
-    let tr = tr.into().as_trait()?;
-    (FNONCE..=FN).contains(&tr).then(|| tr.bits() - FNONCE.bits())
+/// How a value can be called: by the trait of that name and those before it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[repr(u8)]
+pub enum CallBy {
+    FnOnce,
+    FnMut,
+    Fn,
+}
+impl CallBy {
+    #[inline(always)]
+    pub fn of(tr: impl Into<Asks>) -> Option<CallBy> {
+        match tr.into().as_trait()? {
+            FNONCE => Some(CallBy::FnOnce),
+            FNMUT => Some(CallBy::FnMut),
+            FN => Some(CallBy::Fn),
+            _ => None,
+        }
+    }
+    #[inline(always)]
+    pub fn trait_id(self) -> TraitId {
+        FN_TRAITS[self as usize]
+    }
+    pub fn name(self) -> &'static str {
+        ["FnOnce", "FnMut", "Fn"][self as usize]
+    }
+    /// What stands for it among type arguments: with the arguments' tuple it goes along with calls of a value whose
+    /// type only an instance knows.
+    pub fn tag(self) -> Ty {
+        [t::U8, t::U16, t::U32][self as usize]
+    }
+    pub fn of_tag(tag: Ty) -> Option<CallBy> {
+        match tag {
+            t::U8 => Some(CallBy::FnOnce),
+            t::U16 => Some(CallBy::FnMut),
+            t::U32 => Some(CallBy::Fn),
+            _ => None,
+        }
+    }
 }
 /// The same for one that is known to be such a trait.
 #[inline(always)]
-pub fn fn_rank(tr: impl Into<Asks>) -> u32 {
-    fn_rank_of(tr).unwrap()
+pub fn fn_rank(tr: impl Into<Asks>) -> CallBy {
+    CallBy::of(tr).unwrap()
 }
 /// Calls of values, see `Fx::call_val`: the first argument is the address of the callee (`FCALL`), or this and its
 /// metadata (`FCALLM`), or a fn pointer (`FPTR`), and the only type argument its type.
-pub const FCALL: u32 = 1;
-pub const FCALLM: u32 = 2;
-pub const FPTR: u32 = 3;
+pub const FCALL: FnId = FnId::at(1);
+pub const FCALLM: FnId = FnId::at(2);
+pub const FPTR: FnId = FnId::at(3);
 /// `Drop::drop`. As an instance, for a type instead of arguments: what drops a value of that type.
-pub const FDROP: u32 = 4;
+pub const FDROP: FnId = FnId::at(4);
 /// The same for a value at an address that is not aligned for it, in or as a field of something packed: moves it to one
 /// that is.
-pub const FMOVED: u32 = 5;
+pub const FMOVED: FnId = FnId::at(5);
 /// What a fn of `FnPtr` without a body does: gives the fn pointer as the type that is its argument, also if that is a
 /// struct of one pointer.
-pub const FADDR: u32 = 6;
+pub const FADDR: FnId = FnId::at(6);
 /// Of a value with metadata: its size and its alignment, given the metadata, and what drops it, given its address too.
 /// See `Fx::with_meta`.
-pub const FSIZE: u32 = 7;
-pub const FALIGN: u32 = 8;
-pub const FDROPM: u32 = 9;
+pub const FSIZE: FnId = FnId::at(7);
+pub const FALIGN: FnId = FnId::at(8);
+pub const FDROPM: FnId = FnId::at(9);
 /// A callable type's code for those who know nothing of it: called with the address of the value and the arguments.
 /// `FONCE` drops the value too. See `Fx::shim`.
-pub const FSHIM: u32 = 10;
-pub const FONCE: u32 = 11;
+pub const FSHIM: FnId = FnId::at(10);
+pub const FONCE: FnId = FnId::at(11);
 /// The method of a `Fn` trait for what the compiler knows how to call: arguments are the type, that of the tuple, and
-/// `FKIND`. See `Fx::spread`.
-pub const FSPREAD: u32 = 12;
-/// Stands for `FnOnce`, `FnMut` and `Fn` among type arguments: with the arguments' tuple it goes along with calls of a
-/// value whose type only an instance knows.
-pub const FKIND: [u32; 3] = [t::U8, t::U16, t::U32];
+/// `CallBy::tag`. See `Fx::spread`.
+pub const FSPREAD: FnId = FnId::at(12);
 /// Drops a future made of an async block, given its address. See `Fx::drop_coro`.
-pub const FCORO: u32 = 13;
+pub const FCORO: FnId = FnId::at(13);
 /// Of the future of an `async move` closure, given its address: when it begins, and when it ends. See `Fx::lent_shim`.
-pub const FBEGIN: u32 = 14;
-pub const FEND: u32 = 15;
+pub const FBEGIN: FnId = FnId::at(14);
+pub const FEND: FnId = FnId::at(15);
 /// The first of the routines of the runtime, which are as generic fns that do not use their parameter.
-pub const FRT: u32 = 16;
+pub const FRT: FnId = FnId::at(16);
 /// Number of fns that are not in the source: smaller numbers in `Instance::f` are these.
-pub const NBF: u32 = FRT + crate::routines::N;
+pub const NBF: FnId = FnId::at(FRT.bits() + crate::routines::N);
+/// Is it one of `FCALL` to `FPTR`, a call of a value?
+#[inline]
+pub fn is_value_call(f: CallableBits) -> bool {
+    f.as_fn().is_some_and(|f| (FCALL..=FPTR).contains(&f))
+}
+/// The routine of the runtime that `f` calls, see `routines.rs`.
+#[inline]
+pub fn routine_of(f: CallableBits) -> Option<u32> {
+    f.as_fn().filter(|f| (FRT..NBF).contains(f)).map(|f| f.bits() - FRT.bits())
+}
 /// Those that the compiler knows. Others with `#[rustc_intrinsic]` are what their bodies say.
 /// By number, see `intr`.
 pub const INTRINSICS: &[&str] = &[

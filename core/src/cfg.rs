@@ -189,7 +189,7 @@ impl G {
     /// The parameter of `f` that is `#[rustc_splat]`, or `NONE`.
     #[cold]
     pub fn splat(&self, f: &crate::glob::Func, check: bool) -> u32 {
-        if f.sig == 0 || f.derived() || f.import == 3 {
+        if f.sig == 0 || f.derived() || matches!(f.code.get(), FnCode::Start(_) | FnCode::Lost) {
             return NONE;
         }
         let (mut p, end, mut i, mut r) = (f.sig + 1, f.sig + self.tok(f.sig).payload(), 0, NONE);
@@ -314,15 +314,15 @@ impl G {
     }
     /// What `f`, an `async` or `gen` fn, makes: `Clo::kind`.
     #[cold]
-    pub fn flow_of(&self, f: &Func) -> u8 {
+    pub fn flow_of(&self, f: &Func) -> CloKind {
         let mut q = self.fn_word(f).expect("an async fn is written");
         while self.tok(q) != kw(s::ASYNC) && self.tok(q) != GENI {
             q -= 1;
         }
         match self.tok(q) {
-            GENI if self.tok(q - 1) == kw(s::ASYNC) => crate::glob::AGEN,
-            GENI => crate::glob::GENR,
-            _ => crate::glob::CORO,
+            GENI if self.tok(q - 1) == kw(s::ASYNC) => CloKind::AsyncGen,
+            GENI => CloKind::Gen,
+            _ => CloKind::Async,
         }
     }
     /// Is the token at `q` a keyword that an item may start with, not that of `*const T` or `fn(T)`?

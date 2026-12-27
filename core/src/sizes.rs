@@ -7,10 +7,10 @@ fn last_of(g: &G, mut t: Ty) -> Ty {
         if mods(t) != 0 {
             return t::UNIT;
         }
-        if t < t::NPRIM {
+        if t.is_prim() {
             return t;
         }
-        if let Tk::Tuple(first, n) = g.tys[t as usize] {
+        if let Tk::Tuple(first, n) = g.tys[t] {
             if n == 0 {
                 return t::UNIT;
             }
@@ -26,7 +26,7 @@ fn last_of(g: &G, mut t: Ty) -> Ty {
 
 /// Where struct `adt` is applied to the parameter `arg` in the head of the item whose name, or `(`, is at `tk`.
 #[cold]
-fn application(g: &G, tk: u32, adt: u32, arg: Ty) -> Option<u32> {
+fn application(g: &G, tk: u32, adt: AdtId, arg: Ty) -> Option<u32> {
     let name = name_of(g, arg, tk);
     in_head(g, tk, |q| is_application(g, q, adt, &name))
 }
@@ -58,8 +58,8 @@ fn is_tuple(g: &G, q: u32, name: &str) -> bool {
 
 /// Is `S<.., name, ..>` of struct `adt` at `q`?
 #[cold]
-pub fn is_application(g: &G, q: u32, adt: u32, name: &str) -> bool {
-    let is_name = g.tok(q).kind() == k::IDENT && g.tok(q).payload() == g.adts[adt as usize].name;
+pub fn is_application(g: &G, q: u32, adt: AdtId, name: &str) -> bool {
+    let is_name = g.tok(q).kind() == k::IDENT && g.tok(q).payload() == g.adts[adt].name;
     if !is_name || g.tok(q + 1) != k::LT {
         return false;
     }
@@ -70,11 +70,11 @@ pub fn is_application(g: &G, q: u32, adt: u32, name: &str) -> bool {
 
 /// The first argument of the call of `f` that ends with the `)` at `close` whose type has the parameter `param`.
 #[cold]
-pub fn argument_with(g: &G, f: u32, param: u32, close: u32) -> Option<u32> {
-    if g.tok(close).kind() != k::RP || f >= g.fns.len() as u32 {
+pub fn argument_with(g: &G, f: FnId, param: u32, close: u32) -> Option<u32> {
+    if g.tok(close).kind() != k::RP || f.row() >= g.fns.len() {
         return None;
     }
-    let fun = &g.fns[f as usize];
+    let fun = &g.fns[f];
     let params = g.tylist.slice(fun.params as usize, fun.nparams as usize);
     let index = params.iter().position(|ty| g.occurs(*ty, param))?;
     let open = crate::attr::open_of(g, close);
@@ -85,8 +85,8 @@ pub fn argument_with(g: &G, f: u32, param: u32, close: u32) -> Option<u32> {
 
 /// Of which struct in `ty` is `Self` an argument that needs a size?
 #[cold]
-pub fn needs_self(g: &G, ty: Ty) -> Option<u32> {
-    match g.tys[(ty & BASE) as usize] {
+pub fn needs_self(g: &G, ty: Ty) -> Option<AdtId> {
+    match g.tys[ty.base()] {
         Tk::App(adt, first, n) => {
             let args = g.tylist.slice(first as usize, n as usize);
             let is_own = |(i, arg): (usize, &Ty)| *arg == t::PARAM0 && !relaxed(g, adt, i as u32);
@@ -96,7 +96,7 @@ pub fn needs_self(g: &G, ty: Ty) -> Option<u32> {
             args.iter().find_map(|arg| needs_self(g, *arg))
         }
         Tk::Dyn(_, args, _) | Tk::FnPtr(args, _) => g.tuple_of(args).iter().find_map(|arg| needs_self(g, *arg)),
-        Tk::Tuple(..) => g.tuple_of(ty & BASE).iter().find_map(|arg| needs_self(g, *arg)),
+        Tk::Tuple(..) => g.tuple_of(ty.base()).iter().find_map(|arg| needs_self(g, *arg)),
         Tk::Array(inner, _) | Tk::Slice(inner) | Tk::Ptr(inner) => needs_self(g, inner),
         _ => None,
     }
@@ -107,8 +107,8 @@ impl Fx<'_> {
     fn may_lack_size(&self, t: Ty, l: &[Bound]) -> bool {
         let g = self.g;
         let is_open = |t: Ty| {
-            if t.wrapping_sub(t::PARAM0) < t::NPARAM {
-                t - t::PARAM0 < 64 && self.rlx >> (t - t::PARAM0) & 1 != 0 && !g.asks_size(t, l)
+            if t.is_param() {
+                t.param_number() < 64 && self.rlx >> t.param_number() & 1 != 0 && !g.asks_size(t, l)
             } else {
                 g.open_proj(t) && !g.proj_size(t, l)
             }
@@ -116,7 +116,7 @@ impl Fx<'_> {
         let mut t = last_of(g, t);
         // An impl may say what a projection is, for all parameters (zerocopy names the fields of a struct so).
         while is_open(t) {
-            let Tk::Proj(it, args) = g.tys[t as usize] else {
+            let Tk::Proj(it, args) = g.tys[t] else {
                 return true;
             };
             match g.type_by_impl(it, args, l, 0) {
@@ -173,7 +173,7 @@ impl Fx<'_> {
     /// Is `arg` in the bound `b` something that a lifetime of its `for<'a>` may be in? Of that rustc asks nothing.
     #[cold]
     fn has_bound_lifetime(&self, b: &Bound, arg: Ty) -> bool {
-        let is_plain = arg == t::STR || arg.wrapping_sub(t::PARAM0) < t::NPARAM;
+        let is_plain = arg == t::STR || arg.is_param();
         !is_plain && self.g.binders.lock().unwrap().iter().any(|x| x.0 == *b)
     }
     fn has_no_size(&self, t: Ty, l: &[Bound]) -> bool {
@@ -206,10 +206,10 @@ impl Fx<'_> {
         let open = |t: Ty| self.may_lack_size(t, l);
         // What a projection stands for is looked at where a value of it is used.
         let is_told = || g.hasj(t) && l.iter().any(|b| g.bound_without_size(t, b).is_some());
-        if value && (last_of(g, t).wrapping_sub(t::PARAM0) < t::NPARAM && open(t) || is_told()) {
+        if value && (last_of(g, t).is_param() && open(t) || is_told()) {
             self.reject_unsized(t, l, tk);
         }
-        match g.tys[t as usize] {
+        match g.tys[t] {
             Tk::App(a, s, n) => {
                 for i in 0..n {
                     let x = g.tylist[(s + i) as usize];
@@ -242,9 +242,9 @@ impl Fx<'_> {
                     self.sized_args(*i, l, tk, false);
                 }
             }
-            Tk::Proj(it, a) if !g.opaque(it) && g.atys[it as usize].np != 0 => {
+            Tk::Proj(it, a) if !g.opaque(it) && g.atys[it].np != 0 => {
                 for (i, x) in g.tuple_of(self.own_split(it, a).1.unwrap()).iter().enumerate() {
-                    if open(*x) && self.own_open(&g.atys[it as usize]) >> i & 1 == 0 {
+                    if open(*x) && self.own_open(&g.atys[it]) >> i & 1 == 0 {
                         self.reject_unsized(*x, l, tk);
                     }
                     self.sized_args(*x, l, tk, false);
@@ -259,8 +259,7 @@ impl Fx<'_> {
     pub fn open_head(&self, tr: TraitId, args: &[Ty], l: &[Bound], tk: u32) {
         let g = self.g;
         let t = &g.traits[tr];
-        let is =
-            |t: &Ty| t.wrapping_sub(t::PARAM0) < 64 && self.rlx >> (*t - t::PARAM0) & 1 != 0 && !g.asks_size(*t, l);
+        let is = |t: &Ty| t.param_number() < 64 && self.rlx >> t.param_number() & 1 != 0 && !g.asks_size(*t, l);
         if t.tok == 0 || !args.iter().any(is) {
             return;
         }
@@ -278,7 +277,7 @@ impl Fx<'_> {
     /// The type `ty` that an impl gives the associated type `it`, whose size must be known unless that is `?Sized`.
     /// `own`: which of its own parameters are.
     #[cold]
-    pub fn open_value(&mut self, im: &TImpl, it: u32, ty: Ty, own: u64, l: &[Bound]) {
+    pub fn open_value(&mut self, im: &TImpl, it: ATyId, ty: Ty, own: u64, l: &[Bound]) {
         let (g, was) = (self.g, self.rlx);
         let l = &[g.bounds.slice(im.b0 as usize, im.nb as usize), l].concat()[..];
         self.rlx = if im.rlx == !0 { 0 } else { im.rlx } | own.checked_shl(im.np).unwrap_or(0);
@@ -286,10 +285,7 @@ impl Fx<'_> {
         while mods(end) == 0 && g.tail_type(end) != t::UNIT {
             end = g.tail_type(end);
         }
-        if !g.atys[it as usize].rlx
-            && end.wrapping_sub(t::PARAM0) < 64
-            && self.rlx >> (end - t::PARAM0) & 1 != 0
-            && !g.asks_size(end, l)
+        if !g.atys[it].rlx && end.param_number() < 64 && self.rlx >> end.param_number() & 1 != 0 && !g.asks_size(end, l)
         {
             self.no_size(ty, self.p - 1);
         }
@@ -314,7 +310,7 @@ impl Fx<'_> {
     pub fn open_decls(&mut self) {
         let g = self.g;
         let was = self.rlx;
-        for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) {
+        for a in g.adts.slice(g.base.adts, g.own_adts().len()) {
             if a.np == 0 {
                 continue;
             }
@@ -326,13 +322,13 @@ impl Fx<'_> {
         for t in g.traits.slice(g.base.traits, g.own_traits().len()) {
             // `Self` is looked at by `self_by_value`, and those of the fn itself were by `fn_bounds`.
             let params = t.gt != 0 && self.open_params(&mut vec![s::SELFTY], t.gt, t.tok) != 0;
-            for i in t.f0..t.f0 + t.nf {
-                let f = &g.fns[i as usize];
+            for i in t.f0.run(t.nf) {
+                let f = &g.fns[i];
                 let sig = || g.tylist.slice(f.params as usize, f.nparams as usize).iter().chain([&f.ret]);
                 if !params && !sig().any(|t| g.hasj(*t)) {
                     continue;
                 }
-                self.rlx = if params { self.relaxed_of(i as usize) & !1 } else { 0 };
+                self.rlx = if params { self.relaxed_of(i) & !1 } else { 0 };
                 let l = [g.bounds.slice(f.b0 as usize, f.nb as usize), g.bounds.slice(t.b0 as usize, t.nb as usize)]
                     .concat();
                 for t in sig() {
@@ -350,7 +346,7 @@ impl Fx<'_> {
             let t = &g.traits[i];
             let of_self = !g.self_sized(i) as u64;
             let of_trait = g.bounds.slice(t.b0 as usize, t.nb as usize);
-            let types = g.atys.slice(t.t0 as usize, t.nt as usize);
+            let types = g.atys.slice(t.t0, t.nt as usize);
             if !of_trait.iter().any(|b| self.has_args(b) || self.of_bound(b).is_some())
                 && types.iter().all(|x| x.nb == 0)
             {
@@ -361,12 +357,17 @@ impl Fx<'_> {
             self.sized_bounds(of_trait, 0, t.tok - 1);
             for x in types.iter().filter(|x| x.nb != 0) {
                 let own = if x.gt == 0 { 0 } else { self.own_open(x) };
-                self.rlx = of_params | own.checked_shl(t.np).unwrap_or(0) | (of_self & !x.sized as u64);
-                let all = [of_trait, g.bounds.slice(x.b0 as usize, x.nb as usize)].concat();
-                self.sized_bounds(&all, of_trait.len(), x.tok - 1);
+                // An `impl Trait` in the result of a fn: what that says in its `where` holds, too.
+                let of_fn = (x.name == s::IMPL).then(|| g.fn_around(t, x)).flatten().map(|f| &g.fns[f]);
+                let is_sized = x.sized || of_fn.is_some_and(|f| f.sized);
+                self.rlx = of_params | own.checked_shl(t.np).unwrap_or(0) | (of_self & !is_sized as u64);
+                let of_fn = of_fn.map_or(&[][..], |f| g.bounds.slice(f.b0 as usize, f.nb as usize));
+                let all = [of_trait, of_fn, g.bounds.slice(x.b0 as usize, x.nb as usize)].concat();
+                self.sized_bounds(&all, of_trait.len() + of_fn.len(), x.tok - 1);
             }
         }
-        for (i, f) in g.fns.slice(0, g.fns.len()).iter().enumerate().skip(g.base.fns as usize) {
+        for i in g.own_fns() {
+            let f = &g.fns[i];
             let l = g.bounds.slice(f.b0 as usize, f.nb as usize);
             // Those of the impl or trait are looked at there.
             let own = if f.home.is_own() { f.nib as usize } else { 0 };
@@ -387,7 +388,7 @@ impl Fx<'_> {
     /// The type with parts that bound `b` is about: `S<T>` of `S<T>: Clone` and of `I: Iterator<Item = S<T>>`.
     fn of_bound(&self, b: &Bound) -> Option<Ty> {
         let g = self.g;
-        if b.args & LOCAL != 0 {
+        if b.args.is_local() {
             return None;
         }
         let ty = if !b.tr.is_trait() { g.pair(b.args).1 } else { g.bself(b) };
@@ -395,13 +396,13 @@ impl Fx<'_> {
         while mods(inner) != 0 {
             inner = g.deref(inner).1;
         }
-        (inner >= t::PARAM0 + t::NPARAM && g.hasp(inner)).then_some(ty)
+        (inner >= Ty::param(t::NPARAM) && g.hasp(inner)).then_some(ty)
     }
     /// Are there arguments in bound `b`, not only references or numbers, that may have no size?
     fn has_args(&self, b: &Bound) -> bool {
         let g = self.g;
         let is_plain = |ty: &Ty| mods(*ty) != 0 || *ty < t::STR;
-        b.tr.is_trait() && b.args & LOCAL == 0 && {
+        b.tr.is_trait() && !b.args.is_local() && {
             let of = &g.traits[b.tr.expect_trait()];
             of.np > 1 && !g.trargs(b.tr.expect_trait(), &b.args)[1..].iter().all(is_plain)
         }
@@ -413,7 +414,7 @@ impl Fx<'_> {
             return 0;
         }
         if fun.home.is_impl() {
-            return g.timpls[fun.home.expect_impl() as usize].rlx_said();
+            return g.timpls[fun.home.expect_impl()].rlx_said();
         }
         // The fns of an impl come one after the other.
         if self.rlx_impl.0 != fun.igt {

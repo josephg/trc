@@ -188,7 +188,7 @@ impl Fx<'_> {
         if self.choosing {
             return self.pick_alt(e, mode, fail);
         }
-        let or = self.pnote(pn::OR, NONE, 0, 0);
+        let or = self.pnote(pn::OR, Ty::NONE, 0, 0);
         if self.tl_on {
             self.tl.put(trail::K::Alts, 0, self.p, 0, 0);
         }
@@ -206,7 +206,7 @@ impl Fx<'_> {
             let k0 = self.pn.len();
             self.pat1(e, mode, next);
             if self.pn.len() == k0 {
-                self.pnote(pn::WILD, NONE, 0, 0);
+                self.pnote(pn::WILD, Ty::NONE, 0, 0);
             }
             if k == 0 {
                 n = self.undo.len() - a0 + self.again.len() - r0;
@@ -348,7 +348,7 @@ impl Fx<'_> {
                     let nx = self.g.tok(std::mem::replace(&mut self.p, p)).kind();
                     match r {
                         P::Def(td, vd) => match if nx == k::LC { braced(td, vd) } else { vd } {
-                            x if dk(x) == d::VARIANT => (3, x),
+                            x if dk(x) == d::VARIANT => (3, x.bits()),
                             _ => return false,
                         },
                         _ => return false,
@@ -402,7 +402,7 @@ impl Fx<'_> {
                 P::Par(..) => fail(q, "const parameters cannot be referenced in patterns"),
                 P::Def(_, v) if dk(v) == d::CONST => {
                     let own = self.pty;
-                    if self.g.consts[ConstId::of(v)].kind != 0 {
+                    if self.g.consts[ConstId::of(v)].kind.is_static() {
                         fail(q, "statics cannot be referenced in patterns");
                     }
                     self.learn(ty);
@@ -429,7 +429,7 @@ impl Fx<'_> {
                 ),
                 _ => self.unknown_pat(q),
             }
-            let e = self.path_expr(NONE, ND);
+            let e = self.path_expr(Ty::NONE, ND);
             self.must(ty, e.ty());
             return self.litval(e);
         }
@@ -552,8 +552,8 @@ impl Fx<'_> {
             t = self.sh(t);
         }
         let Some(a) = self.adt_of(t) else { return };
-        let x = self.g.names.get(TYOWN | self.g.adts[a as usize].ty, n).val;
-        if dk(x) == d::VARIANT && self.g.variants[di(x)].kind == 2 && !self.g.old.making {
+        let x = self.g.names.get(Owner::of_type(self.g.adts[a].ty), n).val;
+        if dk(x) == d::VARIANT && self.g.variants[di(x)].kind == Form::Unit && !self.g.old.making {
             let m = format!(
                 "pattern binding `{}` is named the same as one of the variants of the type `{}`",
                 self.g.name(n),
@@ -731,7 +731,7 @@ impl Fx<'_> {
                         self.p += 1;
                         return;
                     }
-                    let e = if e.ty() & LOCAL != 0 && matches!(self.lk(e.ty()), Lt::Var) {
+                    let e = if e.ty().is_local() && matches!(self.lk(e.ty()), Lt::Var) {
                         self.tuple_shape(e.ty(), end);
                         e.typed(self.sh(e.ty()))
                     } else {
@@ -796,19 +796,19 @@ impl Fx<'_> {
                 self.tl.path = start;
                 let (td, mut vd) = match self.path() {
                     P::Def(a, b) => (a, b),
-                    P::MinMax(..) => (0, 0),
+                    P::MinMax(..) => (Def::NONE, Def::NONE),
                     P::Mac => return self.mac_pat(e, mode, fl),
                     P::Par(..) => fail(start, "const parameters cannot be referenced in patterns"),
                     _ => self.not_pat(start),
                 };
                 let nx = self.t().kind();
-                if vd == 0 && td == 0 || matches!(nx, k::DOT2 | k::DOT2EQ) {
+                if vd.is_none() && td.is_none() || matches!(nx, k::DOT2 | k::DOT2EQ) {
                     let (e, _) = self.strip(e, mode);
                     self.p = start;
                     return self.range_or_lit(e, fl);
                 }
-                if dk(vd) == d::CONST && nx == k::LC && td != 0 {
-                    vd = 0;
+                if dk(vd) == d::CONST && nx == k::LC && td.is_some() {
+                    vd = Def::NONE;
                 }
                 if dk(vd) == d::CONST && matches!(nx, k::LP | k::LC) {
                     fail(start, "expected struct, or tuple struct or variant, found a constant");
@@ -820,8 +820,8 @@ impl Fx<'_> {
                 let vd = if nx == k::LC { braced(td, vd) } else { vd };
                 let td = self.unalias(td);
                 let x = if nx == k::LC && dk(vd) != d::VARIANT {
-                    match (dk(td) == d::TYPE && di(td) >= t::NPRIM as usize).then(|| self.g.tys[di(td)]) {
-                        Some(Tk::Struct(a)) => mkdef(d::CTOR, a),
+                    match (dk(td) == d::TYPE && di(td) >= t::NPRIM as usize).then(|| self.g.tys[td.ty()]) {
+                        Some(Tk::Struct(a)) => a.def(),
                         _ => fail(start, "expected struct pattern"),
                     }
                 } else {
@@ -850,7 +850,7 @@ impl Fx<'_> {
                 if self.incl && dk(x) == d::VARIANT && !scalar {
                     self.open_read(di(x), pl, ty);
                 }
-                if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt as usize].nvariants > 1 {
+                if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt].nvariants > 1 {
                     if self.tl_on {
                         self.tl_look();
                     }
@@ -882,16 +882,21 @@ impl Fx<'_> {
                     self.open_ctor(x);
                 }
                 if nx != k::LP && nx != k::LC {
-                    if kind != 2 {
+                    if kind != Form::Unit {
                         self.bare_pattern(start, self.p, x);
                     }
                     return;
                 }
                 let end = self.p + self.t().payload();
                 self.p += 1;
-                let uni = kind == 0 && dk(x) != d::VARIANT && self.g.adts[di(x)].repr & crate::attr::UNION != 0;
-                if nx == k::LP && kind != 1
-                    || nx == k::LC && kind == 1 && !matches!(self.t().kind(), k::INT | k::RC) && self.t() != k::DOT2
+                let uni = kind == Form::Named
+                    && dk(x) != d::VARIANT
+                    && self.g.adts[AdtId::of(x)].repr & crate::attr::UNION != 0;
+                if nx == k::LP && kind != Form::Tuple
+                    || nx == k::LC
+                        && kind == Form::Tuple
+                        && !matches!(self.t().kind(), k::INT | k::RC)
+                        && self.t() != k::DOT2
                 {
                     self.wrong_kind_of_pattern(self.p - 1, x);
                 }
@@ -1189,7 +1194,7 @@ impl Fx<'_> {
             fail(self.p - 1, "inclusive range with no end");
         }
         let hi = ends.then(|| self.patval(e.ty()));
-        if !(is_int(ty) || ty == t::CHAR || is_float(ty) || ty & LOCAL != 0) {
+        if !(is_int(ty) || ty == t::CHAR || is_float(ty) || ty.is_local()) {
             fail(start, "only `char` and numeric types are allowed in range patterns");
         }
         // As numbers in the order of the type; one whose size is still open is read as if signed.
@@ -1382,7 +1387,7 @@ impl Fx<'_> {
                 fail(open, "type annotations needed");
             }
             let v = self.newvar(false);
-            let t = self.newlt(Lt::Array(v, k));
+            let t = self.newlt(Lt::Array(v, Len::of(k)));
             self.unify(e.ty(), t);
         }
         let ty = self.sh(e.ty());
@@ -1550,8 +1555,9 @@ impl Fx<'_> {
         self.p = end + 1;
     }
     pub(super) fn array_of(&mut self, el: Ty, n: u32) -> Ty {
+        let n = Len::of(n);
         let e = self.norm(el, false);
-        if e & LOCAL == 0 {
+        if !e.is_local() {
             self.intern(Tk::Array(e, n))
         } else {
             self.newlt(Lt::Array(e, n))
@@ -1564,7 +1570,7 @@ impl Fx<'_> {
             let lg = (b.len() - i).min(8).ilog2();
             let mut x = [0; 8];
             x[..1 << lg].copy_from_slice(&b[i..i + (1 << lg)]);
-            let ty = t::U8 + lg;
+            let ty = t::U8.nth(lg);
             let v = self.load(ty, p, i as u32);
             let k = self.imm(i64::from_le_bytes(x));
             self.test(op::EQ, ty, v, k, fl);
@@ -1591,9 +1597,10 @@ impl Fx<'_> {
             if slice {
                 self.intern(Tk::Slice(t::U8))
             } else {
-                self.intern(Tk::Array(t::U8, b.len() as u32))
+                self.intern(Tk::Array(t::U8, Len::of(b.len() as u32)))
             }
-        } | REF << 24;
+        }
+        .with_pointer(REF);
         let ty = self.sh(e.ty());
         self.must(ty, want);
         self.p = q;
@@ -1657,7 +1664,7 @@ impl Fx<'_> {
             self.tl_look();
         }
         let (own, tk) = (self.pty, self.p - 1);
-        if self.g.consts[c].kind != 0 {
+        if self.g.consts[c].kind.is_static() {
             self.cannot_shadow(tk, c.def());
         }
         if self.lnt.is_some() {
@@ -1671,16 +1678,78 @@ impl Fx<'_> {
             let (from, args, at) = (self.tl.path, self.tl.of_const, self.tl.pp);
             self.tl_constant(c, from, args, ty, at);
         }
-        if self.g.hasj(ty)
-            && ty & LOCAL == 0
-            && matches!(self.g.tys[(ty & BASE) as usize], Tk::Proj(it, _) if self.g.opaque(it))
-        {
+        if self.g.hasj(ty) && !ty.is_local() && matches!(self.g.tys[ty.base()], Tk::Proj(it, _) if self.g.opaque(it)) {
             fail(tk, format!("opaque type `{}` cannot be used in patterns", self.g.tyname(ty)));
         }
         if !self.matchable(ty) {
-            fail(tk, format!("constant of non-structural type `{}` in a pattern", self.g.tyname(ty)));
+            self.not_structural(c, ty, tk);
         }
         self.cpat(e.typed(self.sh(e.ty())), ty, v, fl, tk);
+    }
+    /// Is `ty` that of a fn or a closure, or does it have one as an argument?
+    fn holds_fn(&self, ty: Ty) -> bool {
+        let ty = self.norm(ty, false);
+        if mods(ty) != 0 {
+            return false;
+        }
+        match self.lk_any(ty) {
+            Lt::FnDef(..) => true,
+            Lt::App(_, first, count) | Lt::Tuple(first, count) => {
+                (0..count).any(|i| self.holds_fn(self.telem(ty, first, i)))
+            }
+            _ if ty.is_local() => false,
+            _ => match self.g.tys[ty] {
+                Tk::FnDef(..) => true,
+                Tk::Closure(c, _) => !self.g.clos[c].kind.is_block(),
+                _ => false,
+            },
+        }
+    }
+    #[cold]
+    fn not_structural(&self, c: ConstId, ty: Ty, tk: u32) -> ! {
+        let of = crate::typenames::telling(|| self.tn(ty));
+        let error = CompileError::new(tk, format!("constant of non-structural type `{of}` in a pattern"));
+        self.with_constant(error.label("constant of non-structural type"), c, tk)
+            .raise()
+    }
+    /// The arguments `args` of constant `c`, which is a pattern, are not the same for each call of the fn around.
+    #[cold]
+    fn depends_on_parameter(&self, c: ConstId, args: Ty, tk: u32) -> ! {
+        let g = self.g;
+        let error = CompileError::new(tk, "constant pattern cannot depend on generic parameters")
+            .with_code(158)
+            .label("`const` depends on a generic parameter");
+        let mut error = self.with_constant(error, c, tk);
+        let mut params = vec![];
+        g.params_in(args, &mut params);
+        for param in params {
+            let name = crate::wording::with_names(g, &g.tyname(Ty::param(param)), tk);
+            if let Some(place) = crate::around::declared_param(g, tk, &name) {
+                error = error.beside(place.tok, place.extent, "constant depends on this generic parameter");
+            }
+        }
+        error.raise()
+    }
+    /// `error` is about constant `c`, whose name is at `tk`: marks all of the path, and where the constant is defined.
+    fn with_constant(&self, error: CompileError, c: ConstId, tk: u32) -> CompileError {
+        let g = self.g;
+        let error = match crate::importable::place_without_value(g, c.def()) {
+            Some(place) => {
+                let head = crate::around::opener(g, place.tok);
+                let line = crate::spans::head_of_block(g, head).unwrap_or(place.tok);
+                let error = error.beside(line, crate::marks::Extent::Line, "");
+                error.beside(place.tok, place.extent, "constant defined here")
+            }
+            None => error,
+        };
+        // What is given to a macro is in the text.
+        let written = g.srcpos(tk);
+        if written >= crate::X0 || g.tok(written) != g.tok(tk) {
+            return error;
+        }
+        let tk = written;
+        let tok = crate::spans::path_with_types(g, tk);
+        CompileError { tok, ..error }.marking(crate::marks::Extent::UpTo(tk + 1))
     }
     /// Its type and value.
     fn const_val(&mut self, c: ConstId, own: Ty, tk: u32, want: Ty) -> (Ty, Cv) {
@@ -1698,12 +1767,15 @@ impl Fx<'_> {
             );
         }
         let (a, ty) = self.const_args(c, own, tk);
-        if self.norm(a, false) & LOCAL != 0 {
+        if self.norm(a, false).is_local() {
             self.must(want, ty);
             self.poll(true);
         }
         let a = self.norm(a, false);
-        if a & LOCAL != 0 {
+        if a.is_local() && self.holds_fn(ty) {
+            self.not_structural(c, ty, tk);
+        }
+        if a.is_local() {
             fail(tk, "unsupported: a constant of a type that is not known yet in a pattern");
         }
         if !self.conc(a) {
@@ -1715,7 +1787,13 @@ impl Fx<'_> {
                     .iter()
                     .any(|b| b.tr == tr && self.trself(b.tr.expect_trait(), b.args) == me)
             });
-            if let (true, Some(i)) = (open, crate::ceval::for_all(g, c, a)) {
+            if self.holds_fn(ty) {
+                self.not_structural(c, ty, tk);
+            }
+            // rustc evaluates it, and gives up where that needs a parameter, or if its type has one.
+            let of_all = Some(a).filter(|_| open).and_then(|a| crate::ceval::for_all(g, c, a));
+            let is_typed = ty.is_local() || !g.hasp(ty) || g.in_lib(self.module);
+            if let Some(i) = of_all.filter(|_| is_typed) {
                 let x = &g.kinsts[i as usize];
                 return (
                     ty,
@@ -1726,14 +1804,13 @@ impl Fx<'_> {
                     },
                 );
             }
-            fail(
-                tk,
-                if open {
-                    "unsupported: a constant from an impl for all types in a pattern"
-                } else {
-                    "constant pattern cannot depend on generic parameters"
-                },
-            );
+            // Which impl it is from is known if its type is more than a parameter. Of these `for_all` finds not all.
+            let has_impl =
+                g.consts[c].home.as_trait().is_some() && !matches!(g.tys[g.tuple_of(a)[0].base()], Tk::Param(_));
+            if open && has_impl && is_typed {
+                fail(tk, "unsupported: a constant from an impl for all types in a pattern");
+            }
+            self.depends_on_parameter(c, a, tk);
         }
         let x = &g.kinsts[crate::ceval::inst(g, c, a) as usize];
         (
@@ -1750,7 +1827,7 @@ impl Fx<'_> {
     fn other_eq(&self, ty: Ty, tok: u32) -> bool {
         let g = self.g;
         g.select(self.lang_tr(La::EQ), g.intern_tuple(&[ty, ty]), 0)
-            .is_some_and(|x| g.timpls[x.im as usize].tok != tok)
+            .is_some_and(|x| g.timpls[x.im].tok != tok)
     }
     /// Is `e`, of the concrete type `ty`, the value `c`?
     fn cpat(&mut self, e: E, ty: Ty, c: Cv, fl: u32, tk: u32) {
@@ -1806,10 +1883,10 @@ impl Fx<'_> {
             }
             let e = if self.incl { self.leaf(e) } else { e };
             if let Some(of) = obj(r.1).own {
-                if g.consts[of].import != 0 {
+                if g.consts[of].import.is_some() {
                     fail(tk, "constant cannot be used as pattern: it refers to memory of another library");
                 }
-                if g.consts[of].kind == 2 {
+                if g.consts[of].kind == ConstKind::StaticMut {
                     fail(tk, "constant cannot be used as pattern: it refers to mutable memory");
                 }
                 crate::ceval::need(g, of);
@@ -1824,7 +1901,7 @@ impl Fx<'_> {
             return;
         }
         let l = g.layout(ty);
-        if ty < t::NPRIM {
+        if ty.is_prim() {
             let wide = is_wide(ty);
             let v = if wide {
                 let Cv::Num(v) = self.wide_cv(c) else { unreachable!() };
@@ -1844,7 +1921,7 @@ impl Fx<'_> {
             return self.is_num(r, ty, v, fl);
         }
         let part = |c: Cv, o: u32| if let Cv::At(q, off) = c { Cv::At(q, off + o) } else { c };
-        match g.tys[ty as usize] {
+        match g.tys[ty] {
             Tk::Tuple(a, n) => {
                 let (p, o) = self.place(e);
                 let nd = self.pnote(pn::REC, ty, n as i128, 0);
@@ -1858,12 +1935,12 @@ impl Fx<'_> {
             }
             Tk::Array(el, n) => {
                 let (p, o) = self.place(e);
-                if self.incl && n != 0 {
+                if self.incl && !n.is_zero() {
                     self.note_all(p, o, ty);
                 }
-                let nd = self.pnote(pn::SEQ, ty, n as i128, 0);
+                let nd = self.pnote(pn::SEQ, ty, n.or_many() as i128, 0);
                 let z = g.layout(el).size;
-                for i in 0..if z == 0 { n.min(1) } else { n } {
+                for i in 0..if z == 0 { n.or_many().min(1) } else { n.known() } {
                     self.part_of(i);
                     self.cpat(E::new(el, L(p, o + i * z)), el, part(c, i * z), fl, tk);
                 }
@@ -1871,11 +1948,11 @@ impl Fx<'_> {
             }
             Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => {
                 let ai = self.adt_of(ty).unwrap();
-                let a = g.adts[ai as usize];
+                let a = g.adts[ai];
                 // A `==` by hand may do anything.
                 if (a.der & 1 == 0 && !g.holds(self.lang_tr(La::STRUCTEQ).into(), ty, 0)
-                    || a.der & 1 != 0 && a.np != 0 && ty & LOCAL == 0 && self.other_eq(ty, a.tok))
-                    && (ai == 0 || ai != g.lang[La::PATTERN as usize])
+                    || a.der & 1 != 0 && a.np != 0 && !ty.is_local() && self.other_eq(ty, a.tok))
+                    && (ai.row() == 0 || !g.is_lang(ai, La::PATTERN))
                 {
                     fail(tk, format!("constant of non-structural type `{}` in a pattern", g.tyname(ty)));
                 }
@@ -1940,7 +2017,7 @@ impl Fx<'_> {
         if to == t::STR {
             return self.bytes_pat(e, &obj(r.0).bytes[r.1 as usize..(r.1 + n) as usize], true, fl);
         }
-        let Tk::Slice(el) = g.tys[to as usize] else {
+        let Tk::Slice(el) = g.tys[to] else {
             fail(tk, format!("cannot use unsized non-slice type `{}` in constant patterns", g.tyname(to)))
         };
         let F(p, len) = self.deref(e).v() else { unreachable!() };
@@ -1968,10 +2045,10 @@ impl Fx<'_> {
             let (k, to) = g.deref(ty);
             return k > MUTREF || self.matchable(to);
         }
-        if ty < t::NPRIM {
+        if ty.is_prim() {
             return true;
         }
-        match g.tys[ty as usize] {
+        match g.tys[ty] {
             Tk::Array(e, _) | Tk::Slice(e) => self.matchable(e),
             Tk::Tuple(a, n) => g.tylist.slice(a as usize, n as usize).iter().all(|t| self.matchable(*t)),
             Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => self
@@ -1983,7 +2060,7 @@ impl Fx<'_> {
     /// In a closure: that it is this variant is read also if there is no other yet, see `#[non_exhaustive]`.
     #[cold]
     fn open_read(&mut self, x: usize, pl: (Ref, u32), ty: Ty) {
-        let a = &self.g.adts[self.g.variants[x].adt as usize];
+        let a = &self.g.adts[self.g.variants[x].adt];
         if a.nvariants == 1 && a.der & crate::attr::OPEN != 0 {
             self.note_all(pl.0, pl.1, ty);
         }
@@ -1993,7 +2070,7 @@ impl Fx<'_> {
         let scalar = self.is_cenum(ty);
         let pl = if scalar { (NOREF, 0) } else { self.place(e) };
         let v = self.g.variants[x as usize];
-        if self.g.adts[v.adt as usize].nvariants > 1 {
+        if self.g.adts[v.adt].nvariants > 1 {
             let c = self.imm(self.g.disc(x as usize));
             if scalar {
                 let e = if self.incl { self.leaf(e) } else { e };

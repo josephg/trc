@@ -17,11 +17,13 @@ pub fn check(g: &'static G, fx: &mut Fx, lib: bool) -> bool {
         start(g, None, true);
     } else if *g.testing {
         tests(g);
-        // Only native programs get the arguments that way.
-        start(g, None, g.pw == 8);
-    } else if !lib && *g.start == 0 && g.firsts.lock().unwrap().iter().any(|x| x.1 >= attr::FIRST) {
+        if !g.feat(mac::NOMAIN) {
+            // Only native programs get the arguments that way.
+            start(g, None, g.pw == 8);
+        }
+    } else if !lib && g.start.is_none() && g.firsts.lock().unwrap().iter().any(|x| x.1 >= attr::FIRST) {
         fail(0, "unsupported: code that runs before `main`, in a program without that of Rust");
-    } else if !lib && *g.main != u32::MAX && !g.feat(mac::NOMAIN) {
+    } else if !lib && g.main.is_some() && !g.feat(mac::NOMAIN) {
         return main_fn(g);
     }
     false
@@ -30,17 +32,18 @@ pub fn check(g: &'static G, fx: &mut Fx, lib: bool) -> bool {
 /// `G::start` is `fn(isize, *const *const u8) -> isize`, or without parameters if not `args`. `at`: where its body is,
 /// if not where it is itself.
 fn start(g: &G, at: Option<u32>, args: bool) {
-    let f = g.fns.at(*g.start as usize);
+    let f = g.fns.at(g.start.unwrap());
     let l = if args {
         vec![t::ISIZE, g.ptr_to(g.ptr_to(t::U8, CPTR), CPTR)]
     } else {
         vec![]
     };
-    (f.body, f.params, f.nparams, f.ret) = (at.unwrap_or(f.sig), g.tylist.extend(&l), l.len() as u32, t::ISIZE);
+    f.code = FnCode::Start(at.unwrap_or(f.sig)).into();
+    (f.params, f.nparams, f.ret) = (g.tylist.extend(&l), l.len() as u32, t::ISIZE);
 }
 
 fn main_fn(g: &G) -> bool {
-    let f = g.fns[*g.main as usize];
+    let f = g.fns[g.main.unwrap()];
     let not_allowed = |at: u32, what: &str| fail(at, format!("`main` function is not allowed to {what}"));
     if f.asyn {
         not_allowed(f.sig, "be `async`");
@@ -67,7 +70,7 @@ fn main_fn(g: &G) -> bool {
     if real {
         let tr = termination(g);
         // An opaque type is looked at in the call.
-        if tr.is_none_or(|tr| f.opaques == 0 && f.ret != t::UNIT && !g.holds(tr.into(), f.ret, 0)) {
+        if tr.is_none_or(|tr| f.opaques.is_none() && f.ret != t::UNIT && !g.holds(tr.into(), f.ret, 0)) {
             fail(f.sig, format!("`main` has invalid return type `{}`", g.tyname(f.ret)));
         }
     }
@@ -87,9 +90,9 @@ fn termination(g: &G) -> Option<TraitId> {
 /// May the fns with `#[test]` and `#[bench]` be called as such?
 fn tests(g: &G) {
     for t in &g.test_fns() {
-        let f = g.fns[t.f as usize];
+        let f = g.fns[t.f];
         let head = || attr::head_of(g, f.sig - 1);
-        if f.self_ty != NONE || !f.home.is_own() {
+        if f.self_ty != Ty::NONE || !f.home.is_own() {
             fail(t.at, "the `#[test]` attribute may only be used on a free function");
         }
         if f.asyn {
@@ -114,7 +117,7 @@ fn tests(g: &G) {
         if t.flags & (BENCH | SHOULD_PANIC) == SHOULD_PANIC && g.tok(arrow) == lex::k::ARROW {
             fail(head(), "functions using `#[should_panic]` must return `()`");
         }
-        if f.opaques == 0
+        if f.opaques.is_none()
             && f.ret != t::UNIT
             && f.ret != t::NEVER
             && !termination(g).is_some_and(|tr| g.holds(tr.into(), f.ret, 0))
@@ -131,25 +134,21 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
     let is_pub = |p: u32| g.tok(p) == kw(s::PUB) && g.tok(p + 1).kind() != k::LP;
     let macs = g.mac_fns();
     if !*g.testing {
-        let fns = g
-            .fns
-            .slice(g.base.fns as usize, g.fns.len() - g.base.fns as usize)
-            .iter()
-            .enumerate();
+        let fns = g.fns.slice(g.base.fns, g.own_fns().len()).iter().enumerate();
         let fns = fns
             .filter(|(i, f)| {
                 f.module == *g.root
-                    && f.self_ty == NONE
+                    && f.self_ty == Ty::NONE
                     && f.home.is_own()
-                    && f.import == 0
-                    && f.body != 0
+                    && f.is_written()
+                    && f.has_body()
                     && quals(g, f).is_some_and(|q| is_pub(q - 1))
-                    && !macs.iter().any(|m| m.f == g.base.fns + *i as u32)
+                    && !macs.iter().any(|m| m.f == g.base.fns.nth(*i as u32))
             })
             .map(|(_, f)| f.sig - 1);
         let adts = g
             .adts
-            .slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize)
+            .slice(g.base.adts, g.own_adts().len())
             .iter()
             .filter(|a| a.module == *g.root && a.vis == 0)
             .map(|a| a.tok);
@@ -173,9 +172,8 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
     }
     let ts = g.token_stream();
     for m in &macs {
-        let (mf, n) =
-            (g.fns[m.f as usize], ["", "proc_macro", "proc_macro_attribute", "proc_macro_derive"][m.kind as usize]);
-        if mf.module != *g.root || mf.self_ty != NONE || !mf.home.is_own() {
+        let (mf, n) = (g.fns[m.f], ["", "proc_macro", "proc_macro_attribute", "proc_macro_derive"][m.kind as usize]);
+        if mf.module != *g.root || mf.self_ty != Ty::NONE || !mf.home.is_own() {
             fail(mf.sig, format!("functions tagged with `#[{n}]` must currently reside in the root of the crate"));
         }
         if !quals(g, &mf).is_some_and(|q| is_pub(q - 1)) {
@@ -188,7 +186,7 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
         let l = g.tylist.slice(mf.params as usize, mf.nparams as usize);
         let fits = l.iter().chain([&mf.ret]).all(|t| {
             let t = fx.nz(*t);
-            t == ts || matches!(g.tys[t as usize], Tk::Param(..))
+            t == ts || matches!(g.tys[t], Tk::Param(..))
         });
         if mf.unsaf || mf.cabi || mf.asyn || l.len() != 1 + (m.kind == 2) as usize || !fits {
             fail(
@@ -202,11 +200,7 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
     }
     for (i, m) in macs.iter().enumerate() {
         // Where it says its name.
-        let mine = if m.kind == 3 {
-            m.at + 2
-        } else {
-            g.fns[m.f as usize].sig - 1
-        };
+        let mine = if m.kind == 3 { m.at + 2 } else { g.fns[m.f].sig - 1 };
         let other = g.names.get(*g.root, mac::MACSYM | g.tok(mine).payload()).ty;
         let at = if macs[..i].iter().any(|x| x.name == m.name) {
             mine

@@ -5,7 +5,7 @@
 //! opaque type, as others must know the type first, and short ones that are to be taken in by their callers.
 use crate::lex::Token;
 use crate::{
-    attr, attrform, ceval,
+    attrform, ceval,
     cg::Gen,
     compile::Size,
     dump,
@@ -67,9 +67,9 @@ pub struct Bodies<'a, C> {
     /// The batches with their code.
     pub done: VArr<Batch>,
     /// Where the code of each fn is.
-    pub places: VArr<FnPlace>,
+    pub places: VArr<FnPlace, FnId>,
     /// Fns that have been read before all others, see `read_definers`.
-    definers: Vec<u32>,
+    definers: Vec<FnId>,
     /// For each fn of this crate whether nobody calls it. Empty: not known.
     idle: Vec<bool>,
     /// Each thread leaves its number and its code here.
@@ -87,9 +87,9 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
     /// Reads and compiles all bodies. `free`: there may be more threads than `threads`.
     pub fn compile(g: &'static G, o: &opts::Opts, size: &Size, threads: usize, free: bool, errs: &'a Errors) -> Self {
         let only_check = o.bin.is_empty() || g.lenient.on;
-        let fns = g.fns.len().min(*g.dfn0 as usize);
+        let fns = g.fns.len().min(g.dfn0.row());
         let batches = cut(g, fns);
-        let places: VArr<FnPlace> = VArr::new(fns + 1);
+        let places: VArr<FnPlace, FnId> = VArr::new(fns + 1);
         places.set_len(fns);
         let done: VArr<Batch> = VArr::new(batches.len() + 1);
         done.set_len(batches.len());
@@ -104,7 +104,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         let idle = if only_check || o.routines {
             vec![]
         } else {
-            uncalled::find(g, fns as u32)
+            uncalled::find(g, FnId::new(fns))
         };
         subt("fns that nobody calls");
         let bodies = Bodies {
@@ -135,6 +135,9 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         }
         let (formed, next_item) = (fx::formed::Items::new(), AtomicUsize::new(0));
         par(threads.min(bodies.batches.len()), |number| {
+            if number != 0 {
+                crate::internal::try_out("a thread beside the first");
+            }
             let mut w = Worker {
                 fx: Fx::new(g),
                 inl: (g.opt.has(opt::INLINE) && !only_check).then(|| Inl::new(g)),
@@ -177,7 +180,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         bodies
     }
 
-    fn put_off(&self, fx: &mut Fx, f: u32) {
+    fn put_off(&self, fx: &mut Fx, f: FnId) {
         fx.anew();
         self.g.put_off.lock().unwrap().push(f);
     }
@@ -194,11 +197,11 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         let mut fx = Fx::new(g);
         for f in all {
             match own_body(g, f, &mut fx) {
-                Ok(()) if g.fns[f as usize].np != 0 => {}
-                Ok(()) if self.idle.get((f - g.base.fns) as usize) == Some(&true) => {
-                    self.places.set(f as usize, FnPlace::UNMADE)
+                Ok(()) if g.fns[f].np != 0 => {}
+                Ok(()) if self.idle.get(f.row() - g.base.fns.row()) == Some(&true) => {
+                    self.places.set(f, FnPlace::UNMADE)
                 }
-                Ok(()) => self.places.set(f as usize, self.instance_of(f)),
+                Ok(()) => self.places.set(f, self.instance_of(f)),
                 Err(e) => self.errs.add_and_reset(&mut fx, e),
             }
         }
@@ -208,14 +211,14 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
     fn read_short(&self, w: &mut Worker<C>) {
         let g = self.g;
         while let Some(b) = self.batches.get(self.next_short.fetch_add(1, Relaxed)) {
-            for f in b.first_fn..b.end_fn {
-                let x = &g.fns[f as usize];
-                if x.body == 0 || x.np == 0 && !g.is_short(f) || x.opaques != 0 {
+            for f in b.fns() {
+                let x = &g.fns[f];
+                if !x.has_body() || x.np == 0 && !g.is_short(f) || x.opaques.is_some() {
                     continue;
                 }
                 self.keep(w, f, |_| ());
                 // Whoever refers to it names the instance itself, see `G::dep_fn`: nobody asks for this number.
-                self.places.set(f as usize, FnPlace::instance(0));
+                self.places.set(f, FnPlace::instance(0));
             }
             self.short_done.fetch_add(1, Release);
         }
@@ -228,15 +231,15 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
     }
 
     /// Reads fn `f` and keeps its IR for instances. `and`: what else to do with it.
-    fn keep(&self, w: &mut Worker<C>, f: u32, and: impl FnOnce(&Fx)) {
+    fn keep(&self, w: &mut Worker<C>, f: FnId, and: impl FnOnce(&Fx)) {
         let g = self.g;
         let read = self.errs.in_body(&mut w.fx, f, |fx| {
-            fx.func(f as usize);
+            fx.func(f);
             fx.publish();
             and(fx);
         });
         if read.is_some() {
-            body_slot(g, f).put(w.fx.b.keep(g));
+            body_slot(g, f.into()).put(w.fx.b.keep(g));
         }
     }
 
@@ -247,8 +250,8 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         w.code.begin();
         b.worker = (number + self.g.old.parts.len()) as u32;
         b.begin(&w.code);
-        for f in b.first_fn..b.end_fn {
-            if self.g.fns[f as usize].body != 0 && !self.definers.contains(&f) {
+        for f in b.fns() {
+            if self.g.fns[f].has_body() && !self.definers.contains(&f) {
                 if alone {
                     w.fx.anew();
                 }
@@ -260,16 +263,16 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
     }
 
     /// The body of fn `f`, which is in batch `batch`.
-    fn body(&self, w: &mut Worker<C>, f: u32, batch: u32) {
+    fn body(&self, w: &mut Worker<C>, f: FnId, batch: u32) {
         let (g, errs) = (self.g, self.errs);
-        let (generic, opaque) = (g.fns[f as usize].np != 0, g.fns[f as usize].opaques != 0);
-        let place = |place| self.places.set(f as usize, place);
+        let (generic, opaque) = (g.fns[f].np != 0, g.fns[f].opaques.is_some());
+        let place = |place| self.places.set(f, place);
         if self.only_check && g.win.no != 0 {
             return self.for_all(w, f, opaque);
         }
         if self.only_check {
             errs.in_body(&mut w.fx, f, |fx| {
-                fx.func(f as usize);
+                fx.func(f);
                 fx.publish();
             });
             return;
@@ -278,7 +281,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         if g.short != 0 && generic && !opaque || g.is_short(f) {
             return;
         }
-        let idle = self.idle.get((f - g.base.fns) as usize).is_some_and(|x| *x);
+        let idle = self.idle.get(f.row() - g.base.fns.row()).is_some_and(|x| *x);
         if opaque {
             match own_body(g, f, &mut w.fx) {
                 Ok(()) if generic => {}
@@ -305,7 +308,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
 
     /// Checks fn `f` of a library of a project, unless a program that needs its code already has. If others may need
     /// its IR they find it: it is not read again, as its closures and constants would be there twice.
-    fn for_all(&self, w: &mut Worker<C>, f: u32, opaque: bool) {
+    fn for_all(&self, w: &mut Worker<C>, f: FnId, opaque: bool) {
         let (g, errs) = (self.g, self.errs);
         if opaque {
             if let Err(e) = own_body(g, f, &mut w.fx) {
@@ -313,13 +316,13 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
             }
             return;
         }
-        let Some(claim) = body_slot(g, f).claim_again() else {
+        let Some(claim) = body_slot(g, f.into()).claim_again() else {
             return;
         };
         // It stays, though most bodies of libraries are never needed: to read the others twice takes longer, a tenth of
         // all in a program that uses most of its libraries. That costs memory, 110 MB for bigtree.
         let read = errs.in_body(&mut w.fx, f, |fx| {
-            fx.func(f as usize);
+            fx.func(f);
             fx.publish();
         });
         if read.is_some() {
@@ -329,9 +332,9 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
 
     /// Do the bounds of fn `f`, which has no parameters, hold? With `for<'a> u8: Tr` they need not: rustc leaves that
     /// to the caller, and derives use it. Then nobody can call the fn, and it has no code.
-    fn callable(&self, f: u32) -> bool {
+    fn callable(&self, f: FnId) -> bool {
         let g = self.g;
-        let f = &g.fns[f as usize];
+        let f = &g.fns[f];
         g.bounds.slice(f.b0 as usize, f.nb as usize).iter().all(|b| {
             if !b.tr.is_trait() || g.hasp(b.args) && !g.hasj(b.args) {
                 return true;
@@ -341,13 +344,13 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         })
     }
     /// Reads fn `f`, which has no parameters, and makes its code.
-    fn code(&self, fx: &mut Fx<'static>, inl: &mut Option<Inl>, code: &mut C, f: u32, batch: u32) -> FnPlace {
+    fn code(&self, fx: &mut Fx<'static>, inl: &mut Option<Inl>, code: &mut C, f: FnId, batch: u32) -> FnPlace {
         let g = self.g;
-        fx.func(f as usize);
+        fx.func(f);
         // With opaque types it is compiled after all bodies are checked, as an instance.
         if fx.opqs {
             fx.publish();
-            body_slot(g, f).put(fx.b.keep(g));
+            body_slot(g, f.into()).put(fx.b.keep(g));
             g.lates.lock().unwrap().push(f);
             return self.instance_of(f);
         }
@@ -356,15 +359,18 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         }
         fx.p = 0;
         if *DUMP {
-            fx.b.ir().dump(g, g.name(g.fns[f as usize].name));
+            fx.b.ir().dump(g, g.name(g.fns[f].name));
         }
         code.depth(0);
         if let Some(x) = inl.as_ref().filter(|_| self.spare > 1 && fx.b.gcalls.len() >= 32) {
             self.callees_ahead(&glob::showing(self.seen, || x.wishes(&fx.b.ir())));
         }
-        let better = match guard(|| inl.as_mut().and_then(|x| glob::showing(self.seen, || x.top(f, &fx.b.ir())))) {
+        let better = match guard(|| {
+            inl.as_mut()
+                .and_then(|x| glob::showing(self.seen, || x.top(f.into(), &fx.b.ir())))
+        }) {
             // What it calls has a constant without a value: that is for the instance to say.
-            Err(_) if ceval::ran() && *g.main != u32::MAX && !g.old.making => {
+            Err(_) if ceval::ran() && g.main.is_some() && !g.old.making => {
                 *inl = None;
                 None
             }
@@ -375,11 +381,11 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
                 k.dump(g, "better");
             }
         }
-        FnPlace::in_batch(batch, code.func(g, &better.unwrap_or(fx.b.ir()), f == *g.main).0)
+        FnPlace::in_batch(batch, code.func(g, &better.unwrap_or(fx.b.ir()), Some(f) == *g.main).0)
     }
 
     /// In a program with one large body the other threads make the callees better that it will ask for.
-    fn callees_ahead(&self, wishes: &[(u32, Ty)]) {
+    fn callees_ahead(&self, wishes: &[(CallableBits, Ty)]) {
         if wishes.len() < 32 {
             return;
         }
@@ -393,7 +399,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         });
     }
 
-    fn instance_of(&self, f: u32) -> FnPlace {
+    fn instance_of(&self, f: FnId) -> FnPlace {
         instance_of(self.g, f)
     }
 
@@ -413,11 +419,12 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         if *g.has_static && errs.none() {
             errs.check(g, || {
                 for f in g.far_exports() {
-                    if f & attr::OWN != 0 {
-                        ceval::need(g, ConstId::at(f & !attr::OWN));
-                    } else {
-                        self.places.set(f as usize, FnPlace::instance(g.instance(f, t::UNIT, 0)));
-                        g.lates.lock().unwrap().push(f);
+                    match f.get() {
+                        Linked::Static(c) => ceval::need(g, c),
+                        Linked::Fn(f) => {
+                            self.places.set(f, FnPlace::instance(g.instance(f.into(), t::UNIT, 0)));
+                            g.lates.lock().unwrap().push(f);
+                        }
                     }
                 }
             });
@@ -428,7 +435,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
     pub fn check_main(&self, o: &opts::Opts) {
         let (g, errs) = (self.g, self.errs);
         let needs_none = o.lib || o.cdylib || g.feat(mac::NOMAIN) && g.target.arch == target::Arch::Wasm32;
-        if *g.main != u32::MAX || needs_none {
+        if g.main.is_some() || needs_none {
             return;
         }
         if errs.none() && !g.lenient.on {
@@ -448,7 +455,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
             errs.list().append(&mut g.lasts.lock().unwrap());
         }
         self.check_main(o);
-        if g.atys.len() > g.base.atys as usize && errs.none() {
+        if g.own_atys().len() != 0 && errs.none() {
             errs.check(g, || g.endless());
         }
         show(true);
@@ -478,22 +485,22 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
 }
 
 /// The code of `f`, which has no parameters, is made as an instance.
-fn instance_of(g: &G, f: u32) -> FnPlace {
-    FnPlace::instance(g.instance(f, g.intern_tuple(&[]), 0))
+fn instance_of(g: &G, f: FnId) -> FnPlace {
+    FnPlace::instance(g.instance(f.into(), g.intern_tuple(&[]), 0))
 }
 
 /// Cuts the fns of this crate, up to `nf`, into batches that take about the same time.
 fn cut(g: &G, nf: usize) -> Vec<Batch> {
     let mut batches = vec![];
-    let f = g.base.fns as usize;
+    let f = g.base.fns.row();
     let (mut f0, mut cost) = (f, 0);
     for f in f..nf {
-        let b = g.fns[f].body;
+        let b = g.fns[FnId::new(f)].body();
         if b != 0 {
             cost += 40 + g.tok(b).payload();
         }
         if cost > 6000 || f + 1 == nf || b != 0 && g.layout.is_some() {
-            batches.push(link::Batch { first_fn: f0 as u32, end_fn: f as u32 + 1, ..Default::default() });
+            batches.push(link::Batch { first_fn: FnId::new(f0), end_fn: FnId::new(f + 1), ..Default::default() });
             f0 = f + 1;
             cost = 0;
         }
@@ -503,17 +510,15 @@ fn cut(g: &G, nf: usize) -> Vec<Batch> {
 
 /// Reads the fns that define an opaque type of an alias or an impl. What such a type is must be known before a type
 /// with it in a field is used. Returns these fns.
-fn read_definers(g: &'static G, places: &VArr<FnPlace>, errs: &Errors) -> Vec<u32> {
+fn read_definers(g: &'static G, places: &VArr<FnPlace, FnId>, errs: &Errors) -> Vec<FnId> {
     if !g.aliased.load(Relaxed) {
         return vec![];
     }
-    let definers: Vec<u32> = (g.base.fns..g.fns.len() as u32)
-        .filter(|f| fx::opaque::defines(g, *f))
-        .collect();
+    let definers: Vec<FnId> = g.own_fns().filter(|f| fx::opaque::defines(g, *f)).collect();
     let mut fx = Fx::new(g);
     for &f in &definers {
         match own_body(g, f, &mut fx) {
-            Ok(()) if g.fns[f as usize].np == 0 => places.set(f as usize, instance_of(g, f)),
+            Ok(()) if g.fns[f].np == 0 => places.set(f, instance_of(g, f)),
             Ok(()) => {}
             Err(e) if e.msg == fx::opaque::AGAIN => {
                 fx.anew();

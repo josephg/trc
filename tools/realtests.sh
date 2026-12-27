@@ -26,6 +26,7 @@ export D=$(cd "$(dirname "$1")" && pwd)/$(basename "$1") T=$(mktemp -d) X=$FLAGS
     echo 'fn main() { let r = std::panic::catch_unwind(|| [1, 2][std::hint::black_box(2)]); println!("{:?} {}", vec![1.5], r.is_err()); }' > "$T/q.rs"
     for o in "" -O; do "$D" $X $o --no-panic-messages "$T/q.rs" -o "$T/q" 2> /dev/null && [ "$("$T/q" 2> /dev/null)" = "[1.5] true" ] || { bad=1; echo "FAIL --no-panic-messages $o"; }; done
     # The code of the library for wasm, with and without `-O`, at least once.
+    command -v wasmtime > /dev/null || echo "NOT RUN: realtests for wasm: there is no wasmtime"
     ! command -v wasmtime > /dev/null || { echo 'fn main() { let v: Vec<String> = (0..3).map(|i| format!("{i}")).collect(); println!("{}", v.join(" ")); }' > "$T/w.rs"
     for o in "" -O; do "$D" $X $o --target wasm32-wasip1 "$T/w.rs" -o "$T/w" 2> /dev/null && [ "$(wasmtime "$T/w" 2>&1)" = "0 1 2" ] || { bad=1; echo "FAIL wasm $o"; }; done; }; }
 one() {
@@ -45,4 +46,7 @@ one() {
     if cmp -s "$n.r.out" "$n.d.out"; then echo ok; else echo "FAIL $1: another output"; fi; rm -f "$n".*
 }
 export -f one
-printf '%s\n' "$@" | xargs -P "${JOBS:-4}" -I{} bash -c 'one {}' 2>/dev/null | sort | uniq -c | sort -rn > "$T/all"; cat "$T/all"; ! grep -q FAIL "$T/all" && [ ! "$bad" ]
+printf '%s\n' "$@" | xargs -P "${JOBS:-4}" -I{} bash -c 'one {}' 2>/dev/null | sort | uniq -c | sort -rn > "$T/all"; cat "$T/all"
+# A program that says nothing was killed, or the script had no room.
+n=$(sed -n 's/^ *\([0-9]*\) ok$/\1/p' "$T/all"); [ "${n:-0}" = $# ] || echo "FAIL: ${n:-0} of $# programs are ok"
+! grep -q FAIL "$T/all" && [ ! "$bad" ] && [ "${n:-0}" = $# ]

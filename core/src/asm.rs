@@ -6,7 +6,7 @@ use crate::{
     ir::{op, ri, rk, Ir, Ref, OBJ, TMP},
     target::{Arch, Target},
 };
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
 /// Of a register. `Low`: one of the first 16 vectors, or of the first four registers of x86; `Clobber`: only its name
 /// may be given; `Label`: the name of a block; `Mask`: `k1` to `k7`.
@@ -338,11 +338,18 @@ pub fn num(s: &str) -> Option<i64> {
     let v = p.bin(0)?;
     (p.sp() == 0 && p.i >= s.len()).then_some(v)
 }
-/// A line without comments: labels before it, then the instruction and its operands.
+/// A line without comments: labels before it, then what it says.
 struct Line {
     labels: Vec<String>,
+    said: Rc<Said>,
+}
+/// An instruction and its operands. Lines that say the same share it: a text that a program wrote has a million of
+/// them, and only some thousand that differ.
+struct Said {
     op: String,
     args: Vec<String>,
+    /// Its bytes on x86-64, if they do not depend on where it is.
+    code: std::cell::OnceCell<Vec<u8>>,
 }
 fn lines(t: &Target, text: &str) -> Result<Vec<Line>, String> {
     // Between C comments, those at the end of a line; and where else a line ends.
@@ -360,14 +367,31 @@ fn lines(t: &Target, text: &str) -> Result<Vec<Line>, String> {
         (Arch::Arm64, _) => (";", &["//"]),
         _ => (";", &["##", "#", "//"]),
     };
+    let several = s.contains(ends);
+    let mut known: HashMap<String, Rc<Said>> = HashMap::default();
     let mut l = vec![];
     for s in s.lines() {
         // A line for the C preprocessor, which takes no notice of it.
         if t.arch == Arch::Arm64 && s.trim_start().starts_with('#') {
             continue;
         }
-        let s = notes.iter().filter_map(|n| s.find(n)).min().map_or(s, |i| &s[..i]);
-        for s in s.split(ends) {
+        let s = if s.bytes().any(|c| matches!(c, b'#' | b'/' | b';')) {
+            notes.iter().filter_map(|n| s.find(n)).min().map_or(s, |i| &s[..i])
+        } else {
+            s
+        };
+        let mut rest = Some(s);
+        while let Some(s) = rest {
+            let s = match s.split_once(ends).filter(|_| several) {
+                Some((s, behind)) => {
+                    rest = Some(behind);
+                    s
+                }
+                None => {
+                    rest = None;
+                    s
+                }
+            };
             let s = unquoted(s);
             let (mut s, mut labels) = (s.trim(), vec![]);
             while let Some((a, b)) = s.split_once(':') {
@@ -378,11 +402,16 @@ fn lines(t: &Target, text: &str) -> Result<Vec<Line>, String> {
                 labels.push(a.to_string());
                 s = b.trim();
             }
-            let (op, args) = s.split_once(char::is_whitespace).unwrap_or((s, ""));
-            if labels.is_empty() && op.is_empty() {
+            if labels.is_empty() && s.is_empty() {
                 continue;
             }
-            l.push(Line { labels, op: op.to_ascii_lowercase(), args: split(args) });
+            let said = known.get(s).cloned().unwrap_or_else(|| {
+                let (op, args) = s.split_once(char::is_whitespace).unwrap_or((s, ""));
+                let said = Rc::new(Said { op: op.to_ascii_lowercase(), args: split(args), code: Default::default() });
+                known.insert(s.to_string(), said.clone());
+                said
+            });
+            l.push(Line { labels, said });
         }
     }
     Ok(l)
@@ -390,6 +419,9 @@ fn lines(t: &Target, text: &str) -> Result<Vec<Line>, String> {
 /// `s` without the quotes around names: `lea r9, [rip + "table"]`. What directives have as text is left as it is.
 fn unquoted(s: &str) -> std::borrow::Cow<'_, str> {
     let is_name = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.$".contains(&c));
+    if !s.contains('"') {
+        return s.into();
+    }
     let parts: Vec<&str> = s.split('"').collect();
     let takes_text = matches!(s.split_whitespace().next(), Some(".ascii" | ".asciz" | ".string" | ".section"));
     if parts.len() == 1 || parts.len() % 2 == 0 || takes_text || !parts.iter().skip(1).step_by(2).all(|s| is_name(s)) {
@@ -406,10 +438,11 @@ pub fn from_att(t: &Target, text: &str) -> Result<String, String> {
             s += n;
             s += ": ";
         }
-        let (op, args) = if l.op.is_empty() || l.op.starts_with('.') {
-            (l.op, l.args)
+        let said = &*l.said;
+        let (op, args) = if said.op.is_empty() || said.op.starts_with('.') {
+            (said.op.clone(), said.args.clone())
         } else {
-            crate::asm_att::intel(&l.op, &l.args)?
+            crate::asm_att::intel(&said.op, &said.args)?
         };
         s += &op;
         s.push(' ');
@@ -466,8 +499,8 @@ pub fn data(t: &Target, text: &str) -> Result<(String, Vec<u8>, u32), String> {
             return Err("unsupported: two labels in one section".into());
         }
         name = name.or(line.labels.into_iter().next());
-        if !line.op.is_empty() {
-            align = align.max(directive(t, &Line { labels: vec![], ..line }, &mut bytes)?);
+        if !line.said.op.is_empty() {
+            align = align.max(directive(t, &line.said, &mut bytes)?);
         }
     }
     Ok((name.ok_or("a section without a label")?, bytes, align))
@@ -542,7 +575,7 @@ pub fn operands(
             return Some(RelocTarget::Object(ri(r)));
         }
         let k = b.insts.get(ri(r)).filter(|k| rk(r) == TMP && k.op == op::FNADDR)?;
-        Some(RelocTarget::Address(g.code_of(res(g, b.ltres, k.b), depth)))
+        Some(RelocTarget::Address(g.code_of(res(g, b.ltres, crate::glob::Ty::of_bits(k.b)), depth)))
     };
     let value = |i: usize| {
         if addr(i).is_some() {
@@ -621,8 +654,13 @@ pub fn assemble(t: &Target, text: &str) -> Result<Assembled, String> {
         out.clear();
         rel.clear();
         let mut pair = false;
-        for (i, x) in l.iter().enumerate() {
+        for (i, line) in l.iter().enumerate() {
+            let x = &*line.said;
             at[i] = out.len();
+            if let Some(code) = x.code.get().filter(|_| !pair) {
+                out.extend(code);
+                continue;
+            }
             if x.op.is_empty() || std::mem::take(&mut pair) {
                 continue;
             }
@@ -631,7 +669,9 @@ pub fn assemble(t: &Target, text: &str) -> Result<Assembled, String> {
                 continue;
             }
             let named = std::cell::Cell::new(None);
+            let is_asked = std::cell::Cell::new(false);
             let to = |s: &str| {
+                is_asked.set(true);
                 if let Some((i, more)) = sym_and_more(s.strip_suffix("@PLT").unwrap_or(s)) {
                     named.set(Some((i, more)));
                     Ok(if t.arch == Arch::X64 { FAR + more } else { more })
@@ -648,7 +688,13 @@ pub fn assemble(t: &Target, text: &str) -> Result<Assembled, String> {
                         moved = true;
                         out.extend(crate::asm_x86::one(&x.op, &x.args, false, &to)?);
                     }
-                    r => out.extend(r?),
+                    r => {
+                        let code = r?;
+                        out.extend(&code);
+                        if !is_asked.get() {
+                            let _ = x.code.set(code);
+                        }
+                    }
                 }
                 // The distance has to be the last of the instruction.
                 if let Some((n, more)) = named.get() {
@@ -667,15 +713,16 @@ pub fn assemble(t: &Target, text: &str) -> Result<Assembled, String> {
             // The page of an address, and in the next line where in it: they are one for the linker.
             if x.op == "adrp" {
                 let no = || String::from("unsupported: `adrp` without an `add` of the same `sym` in the next line");
-                let ([r, s], Some(y)) = (&x.args[..], l.get(i + 1)) else {
+                let ([r, s], Some(next)) = (&x.args[..], l.get(i + 1)) else {
                     return Err(no());
                 };
+                let y = &*next.said;
                 let ([d, a, o], Some(n)) = (&y.args[..], sym(s.strip_suffix("@PAGE").unwrap_or(s))) else {
                     return Err(no());
                 };
                 let o = o.trim_start_matches('#');
                 if y.op != "add"
-                    || !y.labels.is_empty()
+                    || !next.labels.is_empty()
                     || !a.eq_ignore_ascii_case(r)
                     || sym(o.strip_prefix(":lo12:").or_else(|| o.strip_suffix("@PAGEOFF")).unwrap_or("")) != Some(n)
                 {
@@ -727,7 +774,7 @@ pub fn far_entry(distance: u32) -> String {
 /// For now the distance to a name of which only the linker knows where it is: too far for a short jump.
 const FAR: i64 = 1 << 20;
 /// Returns what the place of the code has to be a multiple of for it.
-fn directive(t: &Target, x: &Line, out: &mut Vec<u8>) -> Result<u32, String> {
+fn directive(t: &Target, x: &Said, out: &mut Vec<u8>) -> Result<u32, String> {
     let n = |s: &String| num(s).ok_or_else(|| format!("expected a number: `{s}`"));
     let size = match x.op.as_str() {
         ".byte" => 1,

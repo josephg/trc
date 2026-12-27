@@ -2,7 +2,7 @@
 //! `let` or the result of the fn. That stands in the tokens around the value, so nothing is noted while a body is read.
 //! Only for errors.
 use crate::attr;
-use crate::fail::{Labelled, Remark};
+use crate::fail::{unless_wrong, Labelled, Remark};
 use crate::glob::*;
 use crate::lex::Token;
 use crate::lex::{k, kw, s};
@@ -21,8 +21,8 @@ pub struct Reasons {
 /// What asks for the type `wanted` of the value at `from`. `label`: what stands beside that.
 #[cold]
 pub fn reasons(g: &G, from: u32, wanted: &str, label: &str) -> Reasons {
-    let mut found = guard(|| reason(g, from, wanted, label)).unwrap_or_default();
-    let parameter = |role: &str| guard(|| type_parameter(g, from, role, label)).ok().flatten();
+    let mut found = unless_wrong(|| reason(g, from, wanted, label)).unwrap_or_default();
+    let parameter = |role: &str| unless_wrong(|| type_parameter(g, from, role, label)).flatten();
     let (expected, other) = (parameter("expected"), parameter("found"));
     if expected.is_some() && other.is_some() {
         found.remarks.extend(of_two_parameters());
@@ -147,7 +147,7 @@ fn result_of_closure(g: &G, open: u32) -> Option<u32> {
     let start = opener(g, open);
     let arrow = (start + 1..open).rev().find(|q| g.tok(*q) == k::ARROW)?;
     let is_closure = matches!(g.tok(arrow - 1), k::OR | k::OROR);
-    (is_closure && guard(|| g.skip_ty(arrow + 1)).ok()? == open).then_some(arrow + 1)
+    (is_closure && unless_wrong(|| g.skip_ty(arrow + 1))? == open).then_some(arrow + 1)
 }
 
 /// What is said of the place whose `=` is at `sign`. A variable has its type from where it is declared.
@@ -259,21 +259,29 @@ fn fn_without_value(g: &G, at: u32) -> Option<u32> {
         return None;
     }
     let sig = attr::open_of(g, at - 2);
-    own_fns(g).find(|f| f.sig == sig && f.body != 0).and_then(|f| name_of(g, f))
+    own_fns(g).find(|f| f.sig == sig && f.has_body()).and_then(|f| name_of(g, f))
 }
 
 pub fn own_fns(g: &G) -> impl Iterator<Item = &Func> {
-    (g.base.fns as usize..g.fns.len()).map(|i| &g.fns[i])
+    g.own_fns().map(|i| &g.fns[i])
 }
 
 /// The structs, enums and unions of this program that are written in it.
 pub fn own_adts(g: &G) -> impl Iterator<Item = &Adt> {
-    (g.base.adts as usize..g.adts.len()).map(|i| &g.adts[i]).filter(|a| a.tok != 0)
+    g.own_adts().map(|i| &g.adts[i]).filter(|a| a.tok != 0)
 }
 
 /// Those of the fns with a body, and the tokens of that.
 fn own_bodies(g: &G) -> impl Iterator<Item = (&Func, std::ops::Range<u32>)> {
-    own_fns(g).filter(|f| f.body != 0).map(|f| (f, f.body..g.behind_tree(f.body)))
+    own_fns(g)
+        .filter(|f| f.has_body())
+        .map(|f| (f, f.body()..g.behind_tree(f.body())))
+}
+
+/// The innermost fn in whose body `tok` is, by its number.
+pub fn fn_id_around(g: &G, tok: u32) -> Option<FnId> {
+    let around = fn_around(g, tok)?;
+    g.own_fns().find(|f| std::ptr::eq(&g.fns[*f], around))
 }
 
 /// The innermost fn in whose body `tok` is.
@@ -287,13 +295,30 @@ pub fn name_of(g: &G, f: &Func) -> Option<u32> {
     Some(g.fn_word(f)? + 1)
 }
 
+/// Where the type parameter `name` or the argument `impl Trait` of that name is declared that is in scope at `tok`.
+pub fn declared_param(g: &G, tok: u32, name: &str) -> Option<Labelled> {
+    if tok >= crate::X0 {
+        return None;
+    }
+    if !name.starts_with("impl ") {
+        let tok = crate::helps::declaration_of(g, tok, name)?;
+        return Some(Labelled { tok, extent: Extent::Token, label: String::new() });
+    }
+    let f = fn_around(g, tok)?;
+    let types = (0..f.nparams).map(|i| spans::sig_type(g, f.sig, i));
+    let mut own = types.filter(|q| g.tok(*q) == kw(s::IMPL));
+    let is_it = |q: &u32| crate::requires::as_written(g, *q, g.skip_ty(*q)).replace('+', " + ") == name;
+    let found = own.clone().find(is_it).or_else(|| own.next())?;
+    Some(Labelled { tok: found, extent: Extent::Type, label: String::new() })
+}
+
 /// Where the type parameter is declared that the label says was expected, or found.
 fn type_parameter(g: &G, at: u32, role: &str, label: &str) -> Option<Labelled> {
     let (_, name) = label.split_once(&format!("{role} type parameter `"))?;
     let name = name.split('`').next()?;
     let around = own_fns(g)
-        .filter(|f| f.body != 0 && (f.sig..f.body + g.tok(f.body).payload()).contains(&at))
-        .max_by_key(|f| f.body)?;
+        .filter(|f| f.has_body() && (f.sig..f.body() + g.tok(f.body()).payload()).contains(&at))
+        .max_by_key(|f| f.body())?;
     let lists = [around.gt, around.igt].map(|list| list & !GC);
     let declared = lists.into_iter().filter(|list| *list != 0).find_map(|list| {
         let params = spans::list(g, list + 1, g.skip_angles(list) - 1);
@@ -324,13 +349,13 @@ fn result_by_argument(g: &G, start: u32, open: u32, value: &Value, label: &str) 
         return None;
     };
     let position = spans::list(g, open + 1, value.to).len() - 1;
-    let generic = |ty: Ty| match g.tys[(ty & BASE) as usize] {
+    let generic = |ty: Ty| match g.tys[ty.base()] {
         Tk::Param(i) if mods(ty) == 0 => Some(i),
         _ => None,
     };
     let (text, what, name) = match dk(def) {
         d::FN => {
-            let f = &g.fns[di(def)];
+            let f = &g.fns[FnId::of(def)];
             // rustc looks only at paths that are known without a type.
             let is_method = g.tok(open - 1).kind() == k::IDENT && g.tok(open - 2) == k::DOT;
             if !f.has_no_type() && !is_method {
@@ -349,7 +374,7 @@ fn result_by_argument(g: &G, start: u32, open: u32, value: &Value, label: &str) 
             ("type constructed contains", "type", variant.name)
         }
         _ => {
-            let adt = &g.adts[di(def)];
+            let adt = &g.adts[AdtId::of(def)];
             generic(g.fields[adt.fields as usize + position].ty)?;
             ("type constructed contains", "type", adt.name)
         }
@@ -391,7 +416,7 @@ fn argument_of_call(g: &G, value: &Value, label: &str) -> Option<Reasons> {
     let whole = spans::primary_start(g, name + 1);
     reasons
         .remarks
-        .extend(guard(|| result_by_argument(g, whole, open, value, label)).unwrap_or_default());
+        .extend(unless_wrong(|| result_by_argument(g, whole, open, value, label)).unwrap_or_default());
     // What a macro of the library has made has no place that could be shown.
     let is_made = !g.own(callee.name) && g.srcpos(callee.name) != callee.name;
     if callee.name != 0 && !is_made {
@@ -438,7 +463,7 @@ pub enum Called {
 /// The fn that is called at `open`, if the body was read again.
 pub fn called_fn(g: &G, open: u32) -> Option<&Func> {
     match *g.lenient.called.lock().unwrap().get(&open)? {
-        Called::Item(def) if dk(def) == d::FN => Some(&g.fns[di(def)]),
+        Called::Item(def) if dk(def) == d::FN => Some(&g.fns[FnId::of(def)]),
         _ => None,
     }
 }
@@ -520,14 +545,14 @@ impl Callee {
             }
         };
         match dk(def) {
-            d::FN => Callee::of_fn(g, &g.fns[di(def)]),
+            d::FN => Callee::of_fn(g, &g.fns[FnId::of(def)]),
             d::VARIANT => {
                 let variant = &g.variants[di(def)];
-                let of = &g.adts[variant.adt as usize];
+                let of = &g.adts[variant.adt];
                 let name = attr::variant_at(g, of, di(def) as u32 - of.variants);
                 Some(Callee { kind: "enum variant", kind_defined: "tuple variant", name, params: None })
             }
-            _ => Callee::of_struct(g, &g.adts[di(def)]),
+            _ => Callee::of_struct(g, &g.adts[AdtId::of(def)]),
         }
     }
     fn of_fn(g: &G, f: &Func) -> Option<Callee> {
@@ -620,7 +645,7 @@ fn type_of_result(g: &G, from: u32) -> Option<u32> {
             return None;
         }
         let open = attr::open_of(g, to);
-        if let Some(f) = own_fns(g).find(|f| f.body == open) {
+        if let Some(f) = own_fns(g).find(|f| f.body() == open) {
             return result_of(f);
         }
         if let Some(result) = result_of_closure(g, open) {

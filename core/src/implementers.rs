@@ -1,7 +1,7 @@
 //! Which types implement a trait: what rustc shows below the error that one does not. The choice, the
 //! order and the words are those of rustc's `report_similar_impl_candidates` (MIT or Apache-2.0). Only for errors.
 use crate::attr;
-use crate::fail::{Labelled, Remark, Unmet};
+use crate::fail::{unless_wrong, Labelled, Remark, Unmet};
 use crate::glob::*;
 use crate::lex::Token;
 use crate::lex::{k, kw, s};
@@ -49,7 +49,7 @@ pub fn remark(g: &G, unmet: &Unmet) -> Option<Remark> {
     if unmet.name.contains(PARAM) || unmet.args.iter().any(|arg| arg.contains(PARAM)) {
         return None;
     }
-    let ids: Vec<usize> = g
+    let ids: Vec<TImplId> = g
         .all(&g.timpls)
         .filter(|i| g.timpls[*i].tr == unmet.tr && !g.timpls[*i].neg)
         .collect();
@@ -65,7 +65,7 @@ pub fn remark(g: &G, unmet: &Unmet) -> Option<Remark> {
     let wanted = Kind::of(g, unmet)?;
     let mut all: Vec<Implementer> = ids
         .iter()
-        .filter_map(|i| guard(|| implementer(g, &g.timpls[*i], &wanted)).ok()?)
+        .filter_map(|i| unless_wrong(|| implementer(g, &g.timpls[*i], &wanted))?)
         .collect();
     let nearest = all.iter().map(|x| x.likeness).min()?;
     all.retain(|x| x.likeness == nearest);
@@ -243,7 +243,7 @@ fn implementer(g: &G, im: &TImpl, wanted: &Kind) -> Option<Implementer> {
     if likeness == Likeness::Other {
         let behind = kind.behind_pointers(g).0;
         if let Some(adt) = g.adt(behind).filter(|adt| !g.own(adt.tok)) {
-            crate::importable::visible_path(g, mkdef(d::TYPE, adt.ty), adt.name)?;
+            crate::importable::visible_path(g, adt.ty.def(), adt.name)?;
         }
     }
     // One that a `derive` has made has none.
@@ -309,7 +309,7 @@ enum Sort {
     Param,
     Projection,
     Never,
-    Adt(u32),
+    Adt(AdtId),
 }
 
 impl Sort {
@@ -317,7 +317,7 @@ impl Sort {
         if mods(ty) != 0 {
             return Sort::Pointer;
         }
-        match g.tys[ty as usize] {
+        match g.tys[ty] {
             Tk::Prim => match ty {
                 t::BOOL => Sort::Bool,
                 t::CHAR => Sort::Char,
@@ -327,7 +327,7 @@ impl Sort {
                 _ => Sort::Number,
             },
             Tk::Struct(adt) | Tk::Enum(adt) | Tk::App(adt, ..) => {
-                if g.name(g.adts[adt as usize].name) == "String" && adt < g.base.adts {
+                if g.name(g.adts[adt].name) == "String" && adt < g.base.adts {
                     Sort::Text
                 } else {
                     Sort::Adt(adt)
@@ -355,13 +355,13 @@ impl Kind {
             "{integer}" | "{float}" => Sort::Number,
             _ => return None,
         };
-        Some(Kind { ty: NONE, of })
+        Some(Kind { ty: Ty::NONE, of })
     }
     fn likeness(&self, g: &G, other: &Kind) -> Likeness {
         let ((a, sort), (b, other_sort)) = (self.behind_pointers(g), other.behind_pointers(g));
         if sort == Sort::Param || other_sort == Sort::Param {
             Likeness::Other
-        } else if a != NONE && a == b {
+        } else if a != Ty::NONE && a == b {
             Likeness::Same
         } else if sort == other_sort {
             Likeness::SameSort
@@ -371,13 +371,13 @@ impl Kind {
     }
     fn behind_pointers(&self, g: &G) -> (Ty, Sort) {
         let mut ty = self.ty;
-        while ty != NONE {
-            ty = match g.tys[(ty & BASE) as usize] {
+        while ty != Ty::NONE {
+            ty = match g.tys[ty.base()] {
                 Tk::Ptr(of) => of,
-                _ if mods(ty) != 0 => ty & BASE,
+                _ if mods(ty) != 0 => ty.base(),
                 _ => return (ty, Sort::of(g, ty)),
             }
         }
-        (NONE, self.of)
+        (Ty::NONE, self.of)
     }
 }

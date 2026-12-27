@@ -281,13 +281,18 @@ pub struct Drops {
 impl Drops {
     /// The types of the temporaries that the last `let` in a condition left on top of the first `due` values.
     pub(super) fn temporaries(&self, due: usize) -> impl Iterator<Item = Ty> + '_ {
-        self.sch.iter().take(self.temps).skip(due).map(|s| s.ty).filter(|t| *t != NONE)
+        self.sch
+            .iter()
+            .take(self.temps)
+            .skip(due)
+            .map(|s| s.ty)
+            .filter(|t| *t != Ty::NONE)
     }
     /// The values that are due, and their places if it is not certain that they are used.
     pub fn owed(&self) -> impl Iterator<Item = (Ty, V)> + '_ {
         self.sch
             .iter()
-            .filter(|s| s.ty != NONE)
+            .filter(|s| s.ty != Ty::NONE)
             .map(|s| (s.ty, if s.own == Own::Part { Unit } else { L(s.p, s.off) }))
     }
 }
@@ -357,49 +362,51 @@ impl Fx<'_> {
     /// May a value of this type need drop?
     #[inline]
     pub(crate) fn nd(&self, t: Ty) -> bool {
-        mods(t) == 0 && t >= t::NPRIM && self.bdr && self.nd1(t)
+        mods(t) == 0 && !t.is_prim() && self.bdr && self.nd1(t)
     }
     /// The closure that future `t` may have to keep, see `G::room`.
     #[cold]
-    fn lender(&self, t: Ty, lends: u32) -> Ty {
-        let Tk::Closure(_, a) = self.g.tys[t as usize] else {
+    fn lender(&self, t: Ty, closure: CloId) -> Ty {
+        let Tk::Closure(_, a) = self.g.tys[t] else {
             unreachable!()
         };
-        self.g.intern(Tk::Closure(lends - 1, a))
+        self.g.intern(Tk::Closure(closure, a))
     }
     fn nd1(&self, t: Ty) -> bool {
         let t = self.sh(t);
-        if mods(t) != 0 || t < t::NPRIM {
+        if mods(t) != 0 || t.is_prim() {
             return false;
         }
-        if t & LOCAL == 0 && !self.g.hasc(t) {
+        if !t.is_local() && !self.g.hasc(t) {
             return match self.g.nd(t) {
-                0 => false,
-                1 => !self.env.iter().any(|b| b.tr == COPY) || self.builtin(COPY, t) != 2 && self.nd_open(t),
+                Answer::No => false,
+                Answer::Maybe => {
+                    !self.env.iter().any(|b| b.tr == COPY) || self.builtin(COPY, t) != Answer::Yes && self.nd_open(t)
+                }
                 _ => true,
             };
         }
         let any = |s: u32, n: u32| (0..n).any(|i| self.nd(self.telem(t, s, i)));
         match self.lk(t) {
             Lt::Var => true,
-            Lt::Opq(..) => self.builtin(COPY, t) != 2,
-            Lt::Array(e, n) => n != 0 && self.nd(e),
+            Lt::Opq(..) => self.builtin(COPY, t) != Answer::Yes,
+            Lt::Array(e, n) => !n.is_zero() && self.nd(e),
             Lt::Tuple(s, n) => any(s, n),
             Lt::App(d, s, n) => {
-                let t = self.intern_app(d, Few::new().fill(0, n, |i| t::PARAM0 + i));
+                let t = self.intern_app(d, Few::new().fill(0, n, |i| Ty::param(i)));
                 match self.g.nd(t) {
-                    0 => false,
-                    1 => any(s, n) || self.g.nd_items(t, &mut vec![]),
+                    Answer::No => false,
+                    Answer::Maybe => any(s, n) || self.g.nd_items(t, &mut vec![]),
                     _ => true,
                 }
             }
-            Lt::Link(_) if t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) => {
+            Lt::Link(_) if !t.is_local() && matches!(self.g.tys[t], Tk::Closure(..)) => {
                 if self.pclos.is_empty() {
                     self.g.needs_drop(t)
                 } else {
                     let c = self.clo_of(t);
                     c.caps.iter().any(|c| self.nd(*c))
-                        || c.kind >= CORO && c.lends != 0 && self.nd(self.lender(t, c.lends))
+                        || matches!(c.lends, super::clo::Lends::Keeps(closure) if self.nd(self.lender(t, closure)))
                 }
             }
             _ => false,
@@ -409,7 +416,7 @@ impl Fx<'_> {
     /// Does a type that is not `Copy`, and needs drop only if a parameter does, have a part of which the bounds here do
     /// not say that it is `Copy`?
     fn nd_open(&self, t: Ty) -> bool {
-        match self.g.tys[t as usize] {
+        match self.g.tys[t] {
             Tk::Array(e, _) => self.nd(e),
             Tk::Tuple(..) | Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => {
                 self.g.drop_fields(t).iter().any(|x| self.nd(x.2))
@@ -487,14 +494,14 @@ impl Fx<'_> {
     fn path_of(&self, p: Ref, off: u32, ty: Ty) -> u32 {
         let is_it = |i: usize| {
             let r = &self.d.recs[i];
-            (r.0, r.1) == (p, off) && self.same(r.2, ty) != 0
+            (r.0, r.1) == (p, off) && self.same(r.2, ty) != Answer::No
         };
         if let Some(i) = self.d.rec_at.find((p, off), is_it) {
             return self.d.recs[i].3;
         }
         if off == 0 && matches!(rk(p), ADDR | LOC) {
             if let Some(&q) = self.b.lroot.get(ri(p)) {
-                if q != 0 && self.same(self.b.paths[q as usize - 1].ty, ty) != 0 {
+                if q != 0 && self.same(self.b.paths[q as usize - 1].ty, ty) != Answer::No {
                     return q - 1;
                 }
             }
@@ -572,7 +579,7 @@ impl Fx<'_> {
     }
     fn ev(&mut self, o: u8, a: u32, b: u32) {
         if !self.dead || self.ghost {
-            self.raw(o, 0, 0, a, b);
+            self.raw(o, 0, t::UNIT, a, b);
             self.d.moved = true;
             if o == op::MOVEP {
                 self.d.moves += 1;
@@ -582,7 +589,7 @@ impl Fx<'_> {
     /// The value at this place is used up by whoever reads it now.
     #[inline]
     pub(super) fn moved(&mut self, p: Ref, off: u32, ty: Ty) {
-        if !self.b.paths.is_empty() || matches!(rk(p), OBJ | TMP) && ty & BASE >= t::NPRIM {
+        if !self.b.paths.is_empty() || matches!(rk(p), OBJ | TMP) && !ty.base().is_prim() {
             self.moved1(p, off, ty);
         }
     }
@@ -596,8 +603,8 @@ impl Fx<'_> {
             return self.unowned(p, off, ty);
         }
         let copy = self.builtin(COPY, ty);
-        self.d.open |= copy == 1;
-        if copy != 2 {
+        self.d.open |= copy == Answer::Maybe;
+        if copy != Answer::Yes {
             self.movable(q);
             let tk = self.p.saturating_sub(1);
             self.ev(op::MOVEP, q, tk);
@@ -608,7 +615,7 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn unowned(&self, p: Ref, off: u32, ty: Ty) {
         if (rk(p) != ADDR || p == self.d.el.0)
-            && !(ty & LOCAL == 0 && self.g.gp(ty) & (4 | 8 << COPY.bits()) == 4 | 8 << COPY.bits())
+            && !(!ty.is_local() && self.g.nature(ty).has_all(Nature::ASKED.and(Nature::IS_COPY)))
         {
             self.unowned1(p, off, ty);
         }
@@ -620,7 +627,7 @@ impl Fx<'_> {
         let (mut ptr, mut elem) = (
             false,
             x.0 == p
-                && (x.1 == off && self.same(x.2, ty) != 0
+                && (x.1 == off && self.same(x.2, ty) != Answer::No
                     || off >= x.1 && self.conc(ty) && self.conc(x.2) && {
                         let (a, b) = (self.g.layout(ty).size as u32, self.g.layout(x.2).size as u32);
                         a < b && off < x.1 + b
@@ -634,7 +641,7 @@ impl Fx<'_> {
             match i.op {
                 op::ELEM | op::FIELD | op::PADD => {}
                 op::LOAD | op::CALL | op::CALLG => {
-                    ptr = i.ty != NONE && mods(i.ty) != 0;
+                    ptr = i.ty != Ty::NONE && mods(i.ty) != 0;
                     break;
                 }
                 _ => break,
@@ -645,10 +652,10 @@ impl Fx<'_> {
         // A pointer of two words is two numbers.
         if rk(p) == LOC && !self.d.boxes.contains(&p) {
             let l = &self.b.locals[ri(p)];
-            ptr = l.ty != NONE && mods(l.ty) != 0 || l.ty == t::USIZE && l.flags & OWNED == 0;
+            ptr = l.ty != Ty::NONE && mods(l.ty) != 0 || l.ty == t::USIZE && l.flags & OWNED == 0;
         }
         let fixed = rk(p) == OBJ && !self.g.ob(ri(p)).cst;
-        if !(ptr | elem | fixed) || self.builtin(COPY, ty) != 0 || self.sh(ty) == t::NEVER {
+        if !(ptr | elem | fixed) || self.builtin(COPY, ty) != Answer::No || self.sh(ty) == t::NEVER {
             return;
         }
         let t = self.tn(ty);
@@ -664,7 +671,7 @@ impl Fx<'_> {
             .g
             .all(&self.g.consts)
             .map(|i| &self.g.consts[i])
-            .find(|c| c.kind != 0 && c.obj == o)
+            .find(|c| c.kind.is_static() && c.obj == o)
         {
             self.tell_later(self.p, format!("cannot move out of static item `{}`", self.g.name(c.name)));
         }
@@ -681,7 +688,7 @@ impl Fx<'_> {
     /// Has it a `drop` of its own that needs all of it? That of a box does not touch what is in it.
     fn solid(&self, t: Ty) -> bool {
         self.adt_of(t)
-            .is_some_and(|d| self.g.adts[d as usize].drop != 0 && d != self.g.lang[La::BOX as usize])
+            .is_some_and(|d| self.g.adts[d].drop.is_some() && !self.g.is_lang(d, La::BOX))
     }
     fn movable(&self, q: u32) {
         let mut a = self.b.paths[q as usize].par;
@@ -954,7 +961,7 @@ impl Fx<'_> {
             if s.lim > m as u32 {
                 self.popped(i);
                 self.drop_due(s);
-                if self.coro.out != NONE {
+                if self.coro.out != Ty::NONE {
                     self.out_of_scope(L(s.p, 0));
                 }
             }
@@ -1038,7 +1045,7 @@ impl Fx<'_> {
             let s = self.d.sch[i];
             self.popped(i);
             if room {
-                self.raw(op::NOP, 0, 0, 0, 0);
+                self.raw(op::NOP, 0, t::UNIT, 0, 0);
             }
             self.drop_due(s);
         }
@@ -1060,7 +1067,7 @@ impl Fx<'_> {
     /// A variable or parameter at `v`; without a value yet unless `init`.
     #[inline]
     pub(super) fn declare(&mut self, ty: Ty, v: V, init: bool) {
-        if ty >= t::NPRIM && mods(ty) == 0 {
+        if !ty.is_prim() && mods(ty) == 0 {
             self.declare1(ty, v, init);
         }
     }
@@ -1075,7 +1082,7 @@ impl Fx<'_> {
             return;
         }
         // An argument of an `async fn` is owned by the future, up to here.
-        let held = if self.coro.out != NONE && rk(p) == TMP {
+        let held = if self.coro.out != Ty::NONE && rk(p) == TMP {
             self.path_of(p, 0, ty)
         } else {
             NONE
@@ -1103,7 +1110,7 @@ impl Fx<'_> {
     /// A value in flight at `p + off`, until `land` or `take_arg`.
     #[inline]
     pub(super) fn part(&mut self, ty: Ty, p: Ref, off: u32) {
-        if ty >= t::NPRIM && mods(ty) == 0 {
+        if !ty.is_prim() && mods(ty) == 0 {
             self.part1(ty, p, off);
         }
     }
@@ -1239,7 +1246,7 @@ impl Fx<'_> {
     }
     #[inline(never)]
     fn part1(&mut self, ty: Ty, p: Ref, off: u32) {
-        if self.nd(ty) || self.coro.out != NONE {
+        if self.nd(ty) || self.coro.out != Ty::NONE {
             self.d.sch.push(Sch {
                 ty,
                 p,
@@ -1423,7 +1430,7 @@ impl Fx<'_> {
             // A panic finds a static only by its address in a register or the frame.
             let at = |s: &mut Self, p: Ref, o: u32| {
                 if rk(p) == OBJ {
-                    (s.e1(op::PADD, 0, p, o), 0)
+                    (s.e1(op::PADD, t::UNIT, p, o), 0)
                 } else {
                     (p, o)
                 }
@@ -1565,7 +1572,7 @@ impl Fx<'_> {
     /// In a coroutine: the locals from `first` on are there until the statement around is over, and if that is a `let`,
     /// longer.
     fn outlives(&mut self, first: u32) {
-        if self.coro.out != NONE {
+        if self.coro.out != Ty::NONE {
             self.coro.kept.extend(first..self.b.locals.len() as u32);
         }
     }
@@ -1694,9 +1701,13 @@ impl Fx<'_> {
                 continue;
             }
             self.d.pend[i].done = true;
-            let copy = if x.src == NONE { 2 } else { self.builtin(COPY, x.ty) };
-            self.d.open |= copy == 1;
-            if copy != 2 {
+            let copy = if x.src == NONE {
+                Answer::Yes
+            } else {
+                self.builtin(COPY, x.ty)
+            };
+            self.d.open |= copy == Answer::Maybe;
+            if copy != Answer::Yes {
                 let tk = self.p.saturating_sub(1);
                 if x.sel.is_empty() {
                     self.ev(op::MOVEP, x.src, tk);
@@ -1761,9 +1772,9 @@ impl Fx<'_> {
     /// In a new closure: what it captures by value is path 0, until it is known if it owns that.
     pub(super) fn begin_env(&mut self) {
         self.reset_drops();
-        self.new_path(NONE, LIVE_IN, NONE, (mk(LOC, 0), 0));
+        self.new_path(NONE, LIVE_IN, Ty::NONE, (mk(LOC, 0), 0));
         self.d.sch.push(Sch {
-            ty: NONE,
+            ty: Ty::NONE,
             p: mk(LOC, 0),
             off: 0,
             path: 0,
@@ -1808,7 +1819,7 @@ impl Fx<'_> {
         let mut r = None;
         while q != NONE {
             let x = self.b.paths[q as usize];
-            if self.adt_of(self.sh(x.ty)).is_some_and(|d| self.g.adts[d as usize].drop != 0) {
+            if self.adt_of(self.sh(x.ty)).is_some_and(|d| self.g.adts[d].drop.is_some()) {
                 r = Some(q);
             }
             q = x.par;
@@ -1827,9 +1838,13 @@ impl Fx<'_> {
         l
     }
     /// Path `own[k]` is what capture `k` holds by value: a part of the closure, whose type is `clo`.
-    pub(super) fn end_env(&mut self, own: &[u32], ways: Vec<Vec<(u32, Ty)>>, clo: Ty, kind: u8) {
+    pub(super) fn end_env(&mut self, own: &[u32], ways: Vec<Vec<(u32, Ty)>>, clo: Ty, kind: CallBy) {
         // A future owns what it holds.
-        let kind = if self.coro.out != NONE { 1 } else { kind };
+        let kind = if self.coro.out != Ty::NONE {
+            CallBy::FnOnce
+        } else {
+            kind
+        };
         self.d.chains = ways;
         for (k, &q) in own.iter().enumerate() {
             if q != NONE {
@@ -1839,17 +1854,17 @@ impl Fx<'_> {
         }
         self.b.paths[0].ty = clo;
         for n in &mut self.b.nodes {
-            if n.ty == NONE {
-                n.ty = if kind == 1 { clo } else { t::UNIT };
+            if n.ty == Ty::NONE {
+                n.ty = if kind == CallBy::FnOnce { clo } else { t::UNIT };
             }
         }
         for i in 0..self.b.insts.len() {
             let x = &mut self.b.insts[i];
-            if x.op == op::DROP && x.ty == NONE {
-                if kind == 1 {
+            if x.op == op::DROP && x.ty == Ty::NONE {
+                if kind == CallBy::FnOnce {
                     x.ty = clo;
                 } else {
-                    *x = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 };
+                    *x = Inst { op: op::NOP, uses: 0, x: 0, ty: t::UNIT, a: 0, b: 0 };
                     self.b.ncalls -= 1;
                     self.b.ndrops -= 1;
                 }
@@ -1924,7 +1939,7 @@ impl Fx<'_> {
             match i.op {
                 op::FIELD | op::PADD | op::ELEM => of[n] = root(&of, i.a),
                 // What a box in it points to is a part of it.
-                op::LOAD if i.ty == NONE || i.ty == t::USIZE || mods(i.ty) != 0 => of[n] = root(&of, i.a),
+                op::LOAD if i.ty == Ty::NONE || i.ty == t::USIZE || mods(i.ty) != 0 => of[n] = root(&of, i.a),
                 op::LOAD
                 | op::COPY
                 | op::ISVAR
@@ -1957,7 +1972,7 @@ impl Fx<'_> {
     fn only_copied(&mut self) {
         for i in 0..self.b.insts.len() {
             let x = self.b.insts[i];
-            if x.op == op::MOVEP && x.b != NONE && self.builtin(COPY, self.b.paths[x.a as usize].ty) == 2 {
+            if x.op == op::MOVEP && x.b != NONE && self.builtin(COPY, self.b.paths[x.a as usize].ty) == Answer::Yes {
                 let x = &mut self.b.insts[i];
                 (x.op, x.a, x.b) = (op::NOP, 0, 0);
             }
@@ -1981,7 +1996,12 @@ impl Fx<'_> {
         let np = self.b.paths.len();
         // A value with a `drop` of its own is there as a whole or not at all: its fields may have paths too, but they
         // are no parts. Whoever assigns to one finds it there.
-        let solid: Vec<bool> = self.b.paths.iter().map(|x| x.ty != NONE && self.solid(self.sh(x.ty))).collect();
+        let solid: Vec<bool> = self
+            .b
+            .paths
+            .iter()
+            .map(|x| x.ty != Ty::NONE && self.solid(self.sh(x.ty)))
+            .collect();
         let elem: Vec<bool> = self
             .b
             .paths
@@ -1989,7 +2009,7 @@ impl Fx<'_> {
             .map(|x| {
                 x.par != NONE && {
                     let t = self.sh(self.b.paths[x.par as usize].ty);
-                    t != NONE && mods(t) == 0 && matches!(self.lk(t), Lt::Array(..))
+                    t != Ty::NONE && mods(t) == 0 && matches!(self.lk(t), Lt::Array(..))
                 }
             })
             .collect();
@@ -2027,7 +2047,7 @@ impl Fx<'_> {
         let w = np.div_ceil(64);
         // With many paths, flags may have to speak for what is there (`budget`); then the state also tells of which
         // paths the flag says nothing.
-        let much = np > FEW && self.coro.out == NONE;
+        let much = np > FEW && self.coro.out == Ty::NONE;
         let sw = if much { 3 * w } else { 2 * w };
         // Parts of each path, in the order made: parents come first.
         let (mut first, mut next) = (vec![NONE; np], vec![NONE; np]);
@@ -2267,7 +2287,7 @@ impl Fx<'_> {
                     };
                     // Parameters of an `async fn` are parts of what the future holds, which is due below them: one more
                     // or less of them is a change there.
-                    let asy = self.coro.out != NONE;
+                    let asy = self.coro.out != Ty::NONE;
                     let around = |q: u32, lowest: &[u32]| {
                         let (mut q, mut k) = (q, usize::MAX);
                         while q != NONE {
@@ -2569,7 +2589,7 @@ impl Fx<'_> {
         for (i, q) in late {
             if q != NONE {
                 let ty = self.b.paths[q as usize].ty;
-                if self.builtin(COPY, ty) == 0 {
+                if self.builtin(COPY, ty) == Answer::No {
                     if self.is_var(self.sh(ty)) {
                         fail(i & !(1 << 31), "type annotations needed");
                     }
@@ -2582,7 +2602,7 @@ impl Fx<'_> {
             *x = if ghosts.contains(&i) {
                 Inst { op: op::NOP, uses: 0, x: DEADD, ty: x.ty, a: 0, b: 0 }
             } else {
-                Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 }
+                Inst { op: op::NOP, uses: 0, x: 0, ty: t::UNIT, a: 0, b: 0 }
             };
             if rk(a) == TMP {
                 let y = &mut self.b.insts[ri(a)];

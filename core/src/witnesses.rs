@@ -94,7 +94,7 @@ impl Cx<'_> {
 
     /// `_` for a value of this place.
     fn anything(&self, col: &Col) -> Witness {
-        let has_none = col.ty != NONE && self.empty(col.ty, 0);
+        let has_none = col.ty != Ty::NONE && self.empty(col.ty, 0);
         Witness {
             special: has_none.then_some((col.ty, Special::Empty)).into_iter().collect(),
             ..wild()
@@ -150,7 +150,7 @@ impl Cx<'_> {
             Ctor::Only => self.fields(col, NONE),
             Ctor::Variant(v) => self.fields(col, *v),
             Ctor::Seq(a, b, _) => {
-                let (Tk::Array(el, _) | Tk::Slice(el)) = self.g.tys[col.ty as usize] else {
+                let (Tk::Array(el, _) | Tk::Slice(el)) = self.g.tys[col.ty] else {
                     return vec![];
                 };
                 vec![behind(el, col.valid); (a + b) as usize]
@@ -185,7 +185,7 @@ impl Cx<'_> {
             (true, true) => (vec![], vec![], vec![Ctor::Only]),
             (true, false) => (vec![], vec![Ctor::Only], vec![]),
         };
-        if ty == NONE {
+        if ty == Ty::NONE {
             // A field of an empty type that is not seen from here.
             return (vec![Ctor::Any(None)], vec![], vec![]);
         }
@@ -210,7 +210,7 @@ impl Cx<'_> {
             }
             return (present, missing, empty);
         }
-        match g.tys[ty as usize] {
+        match g.tys[ty] {
             _ if g.adt(ty).is_some_and(|a| a.is_enum()) => {
                 let a = *g.adt(ty).unwrap();
                 let is_open = a.der & crate::attr::OPEN != 0 && self.open_enum(ty);
@@ -218,7 +218,7 @@ impl Cx<'_> {
                     return (vec![], vec![], vec![Ctor::Any(Some(Special::Empty))]);
                 }
                 for v in a.variants..a.variants + a.nvariants {
-                    let has_none = |field: &Col| field.ty != NONE && self.empty(field.ty, 0);
+                    let has_none = |field: &Col| field.ty != Ty::NONE && self.empty(field.ty, 0);
                     if heads.iter().any(|node| node.a as u32 == v) {
                         present.push(Ctor::Variant(v));
                     } else if self.fields(col, v).iter().any(has_none) {
@@ -231,7 +231,7 @@ impl Cx<'_> {
                     missing.push(Ctor::Any(Some(Special::Open)));
                 }
             }
-            Tk::Array(el, n) => self.lengths(Some(n), el, heads, (&mut present, &mut missing, &mut empty)),
+            Tk::Array(el, n) => self.lengths(Some(n.or_many()), el, heads, (&mut present, &mut missing, &mut empty)),
             Tk::Slice(el) => self.lengths(None, el, heads, (&mut present, &mut missing, &mut empty)),
             Tk::Tuple(..) | Tk::Struct(_) | Tk::App(..) => return only(self.empty(ty, 0)),
             _ => {
@@ -359,7 +359,7 @@ impl Cx<'_> {
             Ctor::Seq(a, _, true) => {
                 let (mut start, mut end) = parts.split_at(a as usize);
                 // The length of an array is known: `[x, _, ..]` is `[x, ..]`.
-                if matches!(g.tys[col.ty as usize], Tk::Array(..)) {
+                if matches!(g.tys[col.ty], Tk::Array(..)) {
                     while let [others @ .., last] = start {
                         if !last.is_wild {
                             break;
@@ -405,9 +405,9 @@ impl Cx<'_> {
 }
 
 /// `S { a: 1, .. }`, `S(1, _)` or `S`.
-fn written_fields(g: &G, name: String, kind: u8, first: u32, parts: &[Witness]) -> String {
+fn written_fields(g: &G, name: String, kind: Form, first: u32, parts: &[Witness]) -> String {
     match kind {
-        0 => {
+        Form::Named => {
             let known = parts.iter().enumerate().filter(|(_, part)| !part.is_wild);
             let mut list: Vec<String> = known
                 .map(|(i, part)| format!("{}: {}", g.name(g.fields[first as usize + i].name), part.text))
@@ -417,7 +417,7 @@ fn written_fields(g: &G, name: String, kind: u8, first: u32, parts: &[Witness]) 
             }
             format!("{name} {{ {} }}", list.join(", "))
         }
-        1 if !parts.is_empty() => {
+        Form::Tuple if !parts.is_empty() => {
             let list: Vec<&str> = parts.iter().map(|x| &x.text[..]).collect();
             format!("{name}({})", list.join(", "))
         }

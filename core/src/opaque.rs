@@ -29,19 +29,67 @@ const UNSIZED: u8 = 8;
 
 /// In `Fx::impls`, with `RET`: in what an alias or an associated type of an impl stands for. `Fx::al` tells which.
 pub const ALI: u8 = 64;
-/// `AType::al`: 0 for the `impl` in the result of a fn, `ALIAS` for one in an alias, `ALIAS` + 1 + n for one in trait
-/// impl n. Such an opaque type is defined by the bodies of the items that `link` finds. Each of these that is a fn has
-/// an entry for it in its list, which has `DEF | it` here.
-pub const ALIAS: u32 = 1;
-const DEF: u32 = 1 << 31;
-/// In place of the fn that defines it: none is known.
-pub const NOFN: u32 = (1 << 31) - 1;
-
 impl Fx<'_> {
+    /// The parameter that an `impl A + B` at `start` is, whose bounds are only read for their trees.
+    fn impl_asked(&mut self, start: u32) -> Ty {
+        let me = Ty::param(self.psc.len() as u32);
+        self.psc.push((NONAME, me, cgen::NO_CONST));
+        self.p = start + 1;
+        self.whose_param(me);
+        let binds = std::mem::take(&mut self.binds);
+        self.bound_list(me, &mut vec![]);
+        self.binds = binds;
+        me
+    }
+    /// An `impl A + B` at `start` in the result, whose bounds are only read for their trees.
+    fn impl_given(&mut self, start: u32) -> Ty {
+        let (end, half) = lifetimes::impl_end(self.g, start);
+        let g = self.g;
+        let uses = (start..end).find(|q| g.tok(*q) == kw(s::USE)).map(|u| {
+            let list = (u + 1..g.skip_angles(u + 1)).map(|q| g.tok(q));
+            list.filter(|t| t.kind() == k::LIFE)
+                .map(|t| said::Life::called(t.payload()))
+                .collect()
+        });
+        self.p = start + 1;
+        // One within another says something of that one.
+        let within = std::mem::replace(&mut self.trees.hiding, true);
+        let around = if within {
+            None
+        } else {
+            self.trees.demands.replace(vec![])
+        };
+        let impls = std::mem::replace(&mut self.impls, RET | NEST);
+        self.whose_param(if within { lifetimes::WITHIN } else { lifetimes::ITSELF });
+        let binds = std::mem::take(&mut self.binds);
+        self.bound_list(lifetimes::ITSELF, &mut vec![]);
+        (self.binds, self.impls) = (binds, impls);
+        if !within {
+            self.trees.hiding = false;
+            let demands = std::mem::replace(&mut self.trees.demands, around).unwrap_or_default();
+            self.trees.hidden.push(said::Hidden { start, demands, uses });
+        }
+        (self.p, self.half) = (end, half);
+        t::UNIT
+    }
     /// `impl A + B` at `start`.
     #[cold]
     #[inline(never)]
     pub(super) fn impl_ty(&mut self, start: u32) -> Ty {
+        if self.trees.on {
+            self.trees.is(said::Of::Hidden);
+            if self.trees.alone {
+                if self.trees.demands.is_some() {
+                    return if self.trees.gives {
+                        self.impl_given(start)
+                    } else {
+                        self.impl_asked(start)
+                    };
+                }
+                (self.p, self.half) = lifetimes::impl_end(self.g, start);
+                return t::UNIT;
+            }
+        }
         if self.slo.rec.is_some() {
             return self.impl_known(start);
         }
@@ -65,36 +113,38 @@ impl Fx<'_> {
         }
         let g = self.g;
         let (me, it) = if ret {
-            let l: Vec<Ty> = (0..n).map(|i| t::PARAM0 + i).collect();
+            let l: Vec<Ty> = (0..n).map(|i| Ty::param(i)).collect();
             let ali = at & ALI != 0;
             let it = g.atys.extend(&[AType {
-                name: if ali { 0 } else { self.chain.1 },
+                name: if ali { 0 } else { self.chain.1.bits() },
                 of: if ali { Giver::Alias } else { Giver::Fn(self.chain.0) }.into(),
                 tok: start,
                 b0: 0,
                 nb: 0,
-                hid: 0,
-                end: 0,
+                hid: Maybe::NONE,
+                defines: Maybe::NONE,
+                end: Maybe::NONE,
                 gt: 0,
                 np: 0,
                 w0: 0,
                 nw: 0,
                 rlx: false,
                 sized: false,
-                al: if ali { self.al } else { 0 },
+                stands: if ali { self.stands.into() } else { StandsBits::RESULT },
+                alias: Maybe::NONE,
             }]);
             if ali {
-                g.atys.at(it as usize).w0 = self.alw;
+                g.atys.at(it).alias = self.alw.into();
             }
             if ali {
                 g.aliased.store(true, std::sync::atomic::Ordering::Relaxed);
             } else {
-                self.chain.1 = it + 1;
+                self.chain.1 = Some(it).into();
             }
-            (g.intern(Tk::Proj(it, g.intern_tuple(&l))), it)
+            (g.intern(Tk::Proj(it, g.intern_tuple(&l))), Some(it))
         } else {
-            self.psc.push((NONAME, t::PARAM0 + n, 0));
-            (t::PARAM0 + n, 0)
+            self.psc.push((NONAME, Ty::param(n), cgen::NO_CONST));
+            (Ty::param(n), None)
         };
         self.p = start + 1;
         if !matches!(self.t().kind(), k::IDENT | k::KW | k::PATH | k::LP | k::LB | k::ODD | k::LIFE | k::NTO) {
@@ -113,12 +163,12 @@ impl Fx<'_> {
         if l.is_empty() && (ret || n > 63 || self.rlx >> n & 1 == 0) && !self.sized_only(start) {
             fail(start, "at least one trait must be specified");
         }
-        if ret {
-            let x = g.atys.at(it as usize);
+        if let Some(it) = it {
+            let x = g.atys.at(it);
             (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
             if at & ALI == 0 {
-                if let Some(t) = g.fns[self.chain.0 as usize].of_trait() {
-                    g.atys.at(self.rets(t, start) as usize).hid = it + 1;
+                if let Some(t) = g.fns[self.chain.0].of_trait() {
+                    g.atys.at(self.rets(t, start)).defines = Some(it).into();
                 }
             }
         } else {
@@ -129,13 +179,13 @@ impl Fx<'_> {
     /// The result of an `async fn` that says it gives `out`: `impl Future<Output = out>`. In a trait an associated
     /// type, and if there is a body, whose result is `own`, that is what such a type stands for.
     #[cold]
-    pub(super) fn future_of(&mut self, out: Ty, tk: u32, kind: u8, tr: bool, own: Ty) -> Ty {
+    pub(super) fn future_of(&mut self, out: Ty, tk: u32, kind: CloKind, tr: bool, own: Ty) -> Ty {
         let g = self.g;
         let Some(ft) = self.lang_trait(G::flow_tr(kind)) else {
             fail(tk, "unsupported: async without the traits of core");
         };
-        let fill = |it: u32, me: Ty, out: Ty| {
-            let x = g.atys.at(it as usize);
+        let fill = |it: ATyId, me: Ty, out: Ty| {
+            let x = g.atys.at(it);
             (x.b0, x.nb) = (
                 g.bounds.extend(&[
                     Bound { tr: ft.into(), args: me },
@@ -147,62 +197,64 @@ impl Fx<'_> {
         let of = tr.then(|| self.ret_ty(tk));
         if let Some((it, me)) = of {
             fill(it, me, out);
-            if own == NONE {
+            if own == Ty::NONE {
                 return me;
             }
         }
-        let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();
+        let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| Ty::param(i)).collect();
         let it = g.atys.extend(&[AType {
-            name: self.chain.1,
+            name: self.chain.1.bits(),
             of: Giver::Fn(self.chain.0).into(),
             tok: tk,
             b0: 0,
             nb: 0,
-            hid: 0,
-            end: 0,
+            hid: Maybe::NONE,
+            defines: Maybe::NONE,
+            end: Maybe::NONE,
             gt: 0,
             np: 0,
             w0: 0,
             nw: 0,
             rlx: false,
             sized: false,
-            al: 0,
+            stands: StandsBits::RESULT,
+            alias: Maybe::NONE,
         }]);
-        self.chain.1 = it + 1;
+        self.chain.1 = Some(it).into();
         let me = g.intern(Tk::Proj(it, g.intern_tuple(&l)));
         fill(it, me, own);
         if let Some((t, me)) = of {
-            g.atys.at(t as usize).hid = it + 1;
+            g.atys.at(t).defines = Some(it).into();
             return me;
         }
         me
     }
     /// The associated type that the `impl` at `start`, in the result of a fn of trait `t`, stands for.
-    pub(super) fn rets(&self, t: TraitId, start: u32) -> u32 {
+    pub(super) fn rets(&self, t: TraitId, start: u32) -> ATyId {
         self.ret_at(t, start).unwrap()
     }
-    pub(super) fn ret_at(&self, t: TraitId, start: u32) -> Option<u32> {
+    pub(super) fn ret_at(&self, t: TraitId, start: u32) -> Option<ATyId> {
         let g = self.g;
         let t = &g.traits[t];
-        (t.t0..t.t0 + t.nt).find(|i| {
-            let x = &g.atys[*i as usize];
+        t.t0.run(t.nt).find(|i| {
+            let x = &g.atys[*i];
             x.name == s::IMPL && x.tok == start
         })
     }
     /// The associated type for what is at `start` in the result of the fn whose signature is read, and it with the
     /// parameters in scope.
-    fn ret_ty(&mut self, start: u32) -> (u32, Ty) {
+    fn ret_ty(&mut self, start: u32) -> (ATyId, Ty) {
         let g = self.g;
-        let f = g.fns[self.chain.0 as usize];
+        let f = g.fns[self.chain.0];
         let t = f.of_trait().unwrap();
         let it = self.rets(t, start);
-        let own: Vec<Ty> = (f.nig as u32..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();
+        let own: Vec<Ty> = (f.nig as u32..self.psc.len() as u32).map(|i| Ty::param(i)).collect();
         let mut args = self.identity(t);
         if !own.is_empty() {
             let own = g.intern_tuple(&own);
             args = g.intern_tuple(&[args, own]);
         }
-        g.atys.at(it as usize).np = own.len() as u32;
+        g.atys.at(it).np = own.len() as u32;
         (it, g.intern(Tk::Proj(it, args)))
     }
     /// `impl A + B` at `start`, in the result of a trait's fn: an associated type of the trait, with the parameters of
@@ -224,7 +276,7 @@ impl Fx<'_> {
         if relaxed && self.g.tok(start - 1) == k::ARROW && !g.asks_size(me, &l) {
             fail(start, "the size for values of type `impl ?Sized` cannot be known at compilation time");
         }
-        let x = g.atys.at(it as usize);
+        let x = g.atys.at(it);
         x.rlx = relaxed && !g.asks_size(me, &l);
         (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
         me
@@ -234,27 +286,27 @@ impl Fx<'_> {
     pub fn opaque_rets(&mut self, im: &TImpl) {
         let g = self.g;
         let t = g.traits[im.tr];
-        if im.neg || !(t.t0..t.t0 + t.nt).any(|i| g.atys[i as usize].name == s::IMPL) {
+        if im.neg || !t.t0.run(t.nt).any(|i| g.atys[i].name == s::IMPL) {
             return;
         }
-        let slot = |it: u32| (im.items + t.nf + t.nc + it - t.t0) as usize;
+        let slot = |it: ATyId| (im.items + t.nf + t.nc + it.behind(t.t0)) as usize;
         for k in 0..t.nf {
-            let tf = g.fns[(t.f0 + k) as usize];
+            let tf = g.fns[t.f0.nth(k)];
             let own = tf.np - tf.nig;
             let mut l = g.trargs(im.tr, &im.args).to_vec();
-            l.extend((0..own as u32).map(|i| t::PARAM0 + im.np + i));
+            l.extend((0..own as u32).map(|i| Ty::param(im.np + i)));
             let x = g.iitems[(im.items + k) as usize];
-            if x == 0 {
+            if x.is_none() {
                 let l = g.intern_tuple(&l);
-                for it in t.t0..t.t0 + t.nt {
+                for it in t.t0.run(t.nt) {
                     let d = g.defined(it);
-                    if d != it && g.atys[d as usize].of.get() == Giver::Fn(t.f0 + k) {
-                        g.iitems.set(slot(it), g.intern(Tk::Proj(d, l)) + 1);
+                    if d != it && g.atys[d].of.get() == Giver::Fn(t.f0.nth(k)) {
+                        g.iitems.set(slot(it), ImplItem::of_ty(g.intern(Tk::Proj(d, l))));
                     }
                 }
                 continue;
             }
-            let f = g.fns[di(x)];
+            let f = g.fns[FnId::of(x.def())];
             // Said elsewhere, in better words.
             if f.np - f.nig != own {
                 self.check_impl_fn(&f);
@@ -275,10 +327,10 @@ impl Fx<'_> {
                     continue;
                 }
                 let list = |s: u32, n: u32| g.tylist.slice(s as usize, n as usize);
-                match (g.tys[p as usize], if mods(v) == 0 { g.tys[v as usize] } else { Tk::Prim }) {
-                    (Tk::Proj(it, _), _) if g.atys[it as usize].name == s::IMPL && !g.opaque(it) => {
-                        g.iitems.set(slot(it), v + 1);
-                        let y = g.atys[it as usize];
+                match (g.tys[p], if mods(v) == 0 { g.tys[v] } else { Tk::Prim }) {
+                    (Tk::Proj(it, _), _) if g.atys[it].name == s::IMPL && !g.opaque(it) => {
+                        g.iitems.set(slot(it), ImplItem::of_ty(v));
+                        let y = g.atys[it];
                         // One within the bounds is what a type of that is.
                         for b in g.bounds.slice(y.b0 as usize, y.nb as usize) {
                             if b.tr.is_trait() {
@@ -311,7 +363,7 @@ impl Fx<'_> {
                     q = crate::collect::past_call(g, q);
                     continue;
                 }
-                if g.tok(q) == kw(s::IMPL) && g.iitems[slot(self.rets(im.tr, q))] == 0 {
+                if g.tok(q) == kw(s::IMPL) && g.iitems[slot(self.rets(im.tr, q))].is_none() {
                     let first = format!("method `{}` has an incompatible type for trait", g.name(f.name));
                     CompileError::new(f.sig - 1, first)
                         .label("there is no type where the result of the trait's fn has `impl Trait`")
@@ -342,7 +394,7 @@ impl Fx<'_> {
         }
         self.open_lt();
         let (mut l, mut lts) = (vec![], true);
-        let within = self.impls & ALI == 0 && self.g.fns[self.chain.0 as usize].of_trait().is_some();
+        let within = self.impls & ALI == 0 && self.g.fns[self.chain.0].of_trait().is_some();
         let mut me = !within;
         while !matches!(self.t(), k::GT | k::SHR | k::GE | k::SHREQ) {
             let t = self.t();
@@ -385,18 +437,18 @@ impl Fx<'_> {
     /// `?Sized` was read, of `me`.
     #[cold]
     pub(super) fn relaxed_opaque(&mut self, me: Ty) {
-        if me < LOCAL
+        if me.is_row()
             && mods(me) == 0
-            && matches!(self.g.tys[me as usize], Tk::Proj(it, _) if self.g.opaque(it)
-                || self.g.atys[it as usize].name == s::IMPL)
+            && matches!(self.g.tys[me], Tk::Proj(it, _) if self.g.opaque(it)
+                || self.g.atys[it].name == s::IMPL)
         {
             self.impls |= UNSIZED;
         }
     }
     /// Opaque type `it` for the arguments `a`.
-    pub(super) fn opq(&mut self, it: u32, a: Ty) -> Ty {
+    pub(super) fn opq(&mut self, it: ATyId, a: Ty) -> Ty {
         if self.bare {
-            if let Some(h) = self.hid.iter().find(|h| h.0 == it && h.2 == NONE) {
+            if let Some(h) = self.hid.iter().find(|h| h.0 == it && h.2 == Ty::NONE) {
                 if self.itself(a) {
                     return self.own_type(it, h.1);
                 }
@@ -406,7 +458,7 @@ impl Fx<'_> {
                 return self.own_type(it, v);
             }
         }
-        if a & LOCAL == 0 {
+        if !a.is_local() {
             let t = self.intern(Tk::Proj(it, a));
             if self.inbody || self.cmode {
                 self.know(t);
@@ -416,12 +468,12 @@ impl Fx<'_> {
         self.rigid(it, a)
     }
     /// One with variables, also an associated type that only an instance knows.
-    pub(super) fn rigid(&mut self, it: u32, a: Ty) -> Ty {
+    pub(super) fn rigid(&mut self, it: ATyId, a: Ty) -> Ty {
         // One that is the same: there is no end to the variables otherwise, as its bounds are about itself.
         if let Some(t) = self
             .seenp
             .iter()
-            .find(|t| matches!(self.lk(**t), Lt::Opq(i, b) if i == it && self.same(a, b) == 2))
+            .find(|t| matches!(self.lk(**t), Lt::Opq(i, b) if i == it && self.same(a, b) == Answer::Yes))
         {
             return *t;
         }
@@ -448,7 +500,7 @@ impl Fx<'_> {
         } else {
             self.gat_args(it, a)
         };
-        let x = &g.atys[it as usize];
+        let x = &g.atys[it];
         let old = std::mem::replace(&mut self.said, true);
         for b in g.bounds.slice(x.b0 as usize, x.nb as usize) {
             let args = self.inst(b.args, gv);
@@ -472,43 +524,45 @@ impl Fx<'_> {
     /// The type of what the body of `f` returns: its result with variables for the opaque types, which must meet their
     /// bounds.
     #[cold]
-    pub(super) fn hide(&mut self, f: usize) -> Ty {
+    pub(super) fn hide(&mut self, f: FnId) -> Ty {
         let g = self.g;
         let f = &g.fns[f];
-        let mut i = f.opaques;
-        while i != 0 {
-            let x = &g.atys[i as usize - 1];
-            if x.al == DEF | NOFN {
-            } else if x.al & DEF != 0 {
-                self.defs.push(x.al & !DEF);
-            } else {
-                let v = match self.known.iter().find(|k| k.0 == i - 1 && k.1 == NONE) {
-                    Some(k) => k.2,
-                    None => self.newvar(false),
-                };
-                self.hid.push((i - 1, v, NONE));
+        let mut last = f.opaques.get();
+        while let Some(it) = last {
+            let x = &g.atys[it];
+            match x.stands.get() {
+                Stands::DefinesNone => {}
+                Stands::Defines(it) => self.defs.push(it),
+                _ => {
+                    let v = match self.known.iter().find(|k| k.0 == it && k.1 == Ty::NONE) {
+                        Some(k) => k.2,
+                        None => self.newvar(false),
+                    };
+                    self.hid.push((it, v, Ty::NONE));
+                }
             }
-            i = x.name;
+            last = x.before();
         }
         self.hides = true;
         self.hid.reverse();
         let gv = self.ltl.len() as u32;
-        self.ltl.extend((0..f.np as u32).map(|i| t::PARAM0 + i));
+        self.ltl.extend((0..f.np as u32).map(|i| Ty::param(i)));
         self.hiding = true;
         let r = self.inst(f.ret, gv);
         let mut l = vec![];
         for i in 0..self.hid.len() {
-            if self.hid[i].2 != NONE {
+            if self.hid[i].2 != Ty::NONE {
                 continue;
             }
-            let x = &g.atys[self.hid[i].0 as usize];
+            let x = &g.atys[self.hid[i].0];
             for b in g.bounds.slice(x.b0 as usize, x.nb as usize) {
                 l.push((b.tr, self.inst(b.args, gv), x.tok));
             }
         }
         self.hiding = false;
-        if f.asyn {
-            self.aout = self.pair(l.last().unwrap().1).1;
+        // What its future gives is said last, unless its signature is wrong.
+        if let Some(gives) = l.last().filter(|_| f.asyn) {
+            self.aout = self.pair(gives.1).1;
         }
         for (tr, a, tk) in l {
             self.oblige(tr, a, Written::at(tk));
@@ -519,25 +573,25 @@ impl Fx<'_> {
     /// of which only the bounds are known. If it is taken for one of the type behind that, the body is read again, with
     /// that type for all of them: its values have another form.
     #[cold]
-    pub(super) fn uncover(&mut self, f: usize) {
+    pub(super) fn uncover(&mut self, f: FnId) {
         self.bare = false;
         self.known.clear();
         let ali = {
-            let (mut i, mut r) = (self.g.fns[f].opaques, false);
-            while i != 0 {
-                let x = &self.g.atys[i as usize - 1];
-                r |= x.al & DEF != 0 && x.al != DEF | NOFN;
-                i = x.name;
+            let (mut last, mut r) = (self.g.fns[f].opaques.get(), false);
+            while let Some(it) = last {
+                let x = &self.g.atys[it];
+                r |= matches!(x.stands.get(), Stands::Defines(_));
+                last = x.before();
             }
             r
         };
-        let Err(e) = guard(|| self.func_(f)) else { return };
+        let Err(e) = guard(|| self.func_(f.into())) else { return };
         // As rustc: only where types are compared may a fn look behind the type of a call of itself, not where a method
         // or an impl is looked for.
         if self.rewide || !ali && e.msg != OWN {
             std::panic::resume_unwind(Box::new(e));
         }
-        self.solve(|s| s.func_(f), true);
+        self.solve(|s| s.func_(f.into()), true);
     }
     /// `read` reads a body that defines opaque types of aliases, first with variables for them. What these are is known
     /// from the start when it is read again: only then all values have the form that they need, unless nothing came in
@@ -546,7 +600,7 @@ impl Fx<'_> {
     pub(super) fn solve(&mut self, mut read: impl FnMut(&mut Self), again: bool) {
         loop {
             let known = std::mem::take(&mut self.known);
-            let (n, nc) = (known.len(), self.g.clos.len() as u32);
+            let (n, nc) = (known.len(), CloId::new(self.g.clos.len()));
             self.fresh_start();
             (self.known, self.bare) = (known, true);
             let r = guard(|| read(self));
@@ -558,10 +612,10 @@ impl Fx<'_> {
             }
             for i in 0..self.hid.len() {
                 let (it, v, a) = self.hid[i];
-                let (v, a) = (self.norm(v, r.is_ok()), if a == NONE { a } else { self.norm(a, true) });
+                let (v, a) = (self.norm(v, r.is_ok()), if a == Ty::NONE { a } else { self.norm(a, true) });
                 // Its closures are others when it is read again.
-                if v & LOCAL == 0
-                    && (a == NONE || a & LOCAL == 0)
+                if !v.is_local()
+                    && (a == Ty::NONE || !a.is_local())
                     && !self.g.clo_in(v, nc)
                     && !self.known.iter().any(|k| k.0 == it && k.1 == a)
                 {
@@ -578,10 +632,14 @@ impl Fx<'_> {
     }
     /// What opaque type `it` of an alias with arguments `a` is in this body, which defines it.
     #[cold]
-    pub(super) fn alias_var(&mut self, it: u32, a: Ty) -> Ty {
+    pub(super) fn alias_var(&mut self, it: ATyId, a: Ty) -> Ty {
         let g = self.g;
         if !self.coh || self.hiding {
-            if let Some(h) = self.hid.iter().find(|h| h.0 == it && h.2 != NONE && self.same(h.2, a) == 2) {
+            if let Some(h) = self
+                .hid
+                .iter()
+                .find(|h| h.0 == it && h.2 != Ty::NONE && self.same(h.2, a) == Answer::Yes)
+            {
                 return h.1;
             }
         }
@@ -600,7 +658,7 @@ impl Fx<'_> {
         let l = self.elems(a);
         let gv = self.ltl.len() as u32;
         self.ltl.extend_from_slice(&l);
-        let x = g.atys[it as usize];
+        let x = g.atys[it];
         let old = std::mem::replace(&mut self.hiding, true);
         let l: Vec<_> = g
             .bounds
@@ -617,7 +675,7 @@ impl Fx<'_> {
     /// `t`, the type of an impl, with variables for the opaque types that this body defines.
     #[cold]
     pub(super) fn with_vars(&mut self, t: Ty) -> Ty {
-        if t & LOCAL != 0 || self.defs.is_empty() || self.g.hasp(t) {
+        if t.is_local() || self.defs.is_empty() || self.g.hasp(t) {
             return t;
         }
         let old = std::mem::replace(&mut self.hiding, true);
@@ -631,10 +689,9 @@ impl Fx<'_> {
         self.defs = self
             .g
             .all(&self.g.atys)
-            .map(|i| i as u32)
             .filter(|i| {
-                let x = &self.g.atys[*i as usize];
-                x.of.is_opaque() && x.al != 0 && x.al & DEF == 0
+                let x = &self.g.atys[*i];
+                x.of.is_opaque() && x.stands.is_open()
             })
             .collect();
         (self.hides, self.bare) = (true, true);
@@ -649,7 +706,7 @@ impl Fx<'_> {
             let e = self.elems(a);
             let gv = self.ltl.len() as u32;
             self.ltl.extend_from_slice(&e);
-            let x = g.atys[it as usize];
+            let x = g.atys[it];
             // They are for this one of several with the same arguments: `alias_var` takes the first.
             self.hid.swap(0, i);
             let old = std::mem::replace(&mut self.hiding, true);
@@ -663,7 +720,7 @@ impl Fx<'_> {
         l
     }
     /// The type `t` of a const that defines the opaque types in `defs`.
-    pub fn hide_const(&mut self, defs: Vec<u32>, t: Ty) -> Ty {
+    pub fn hide_const(&mut self, defs: Vec<ATyId>, t: Ty) -> Ty {
         (self.defs, self.hides, self.bare) = (defs, true, true);
         self.nz(t)
     }
@@ -686,7 +743,7 @@ impl Fx<'_> {
     /// The associated type `it` of the trait whose fn this is, with arguments `a`: what `it` is in this body, if that
     /// is its `impl` in a result.
     #[cold]
-    pub(super) fn own_rpitit(&self, it: u32, a: Ty) -> Option<Ty> {
+    pub(super) fn own_rpitit(&self, it: ATyId, a: Ty) -> Option<Ty> {
         let d = self.g.defined(it);
         if d == it {
             return None;
@@ -702,13 +759,16 @@ impl Fx<'_> {
         {
             return None;
         }
-        self.hid.iter().find(|h| h.0 == d && h.2 == NONE).map(|h| self.own_type(d, h.1))
+        self.hid
+            .iter()
+            .find(|h| h.0 == d && h.2 == Ty::NONE)
+            .map(|h| self.own_type(d, h.1))
     }
     /// A bound on `a` is not met. Is that since the fn itself is a part of it, whose result has opaque types? What
     /// these are may help.
     #[cold]
     pub(super) fn uncover_fn(&self, a: Ty) {
-        if !self.hides || self.bare || self.cur == u32::MAX || !self.names_fn(a) {
+        if !self.hides || self.bare || self.cur.is_none() || !self.names_fn(a) {
             return;
         }
         fail(self.p.saturating_sub(1), OWN);
@@ -720,13 +780,13 @@ impl Fx<'_> {
             return self.names_fn(self.deref_ty(t).1);
         }
         match self.lk_any(t) {
-            Lt::FnDef(f, a) => f == self.cur || self.names_fn(a),
+            Lt::FnDef(f, a) => Some(f) == self.cur || self.names_fn(a),
             Lt::Tuple(s, n) | Lt::App(_, s, n) => (0..n).any(|i| self.names_fn(self.telem(t, s, i))),
             _ => false,
         }
     }
     /// Is opaque type `it` a part of `t`?
-    fn names_opaque(&self, t: Ty, it: u32) -> bool {
+    fn names_opaque(&self, t: Ty, it: ATyId) -> bool {
         let t = self.sh(t);
         if mods(t) != 0 {
             return self.names_opaque(self.deref_ty(t).1, it);
@@ -738,19 +798,19 @@ impl Fx<'_> {
                 self.names_opaque(e, it)
             }
             // The `impl` in the result of a trait's fn, before an impl is known.
-            _ => t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Proj(i, _) if self.g.defined(i) == it),
+            _ => !t.is_local() && matches!(self.g.tys[t], Tk::Proj(i, _) if self.g.defined(i) == it),
         }
     }
     /// Are the arguments `a` the parameters of the fn itself?
     fn itself(&self, a: Ty) -> bool {
-        if a & LOCAL != 0 {
+        if a.is_local() {
             return self
                 .elems(a)
                 .iter()
                 .enumerate()
-                .all(|(i, t)| self.sh(*t) == t::PARAM0 + i as u32);
+                .all(|(i, t)| self.sh(*t) == Ty::param(i as u32));
         }
-        self.g.tuple_of(a).iter().enumerate().all(|(i, t)| *t == t::PARAM0 + i as u32)
+        self.g.tuple_of(a).iter().enumerate().all(|(i, t)| *t == Ty::param(i as u32))
     }
     /// `unify` where one side may be an opaque type of the fn whose body this is, as after a call of itself.
     #[cold]
@@ -759,14 +819,14 @@ impl Fx<'_> {
             if mods(t) != 0 {
                 None
             } else if let Lt::Opq(it, l) = s.lk(t) {
-                s.hid.iter().position(|h| h.0 == it && h.2 == NONE).filter(|_| s.itself(l))
+                s.hid.iter().position(|h| h.0 == it && h.2 == Ty::NONE).filter(|_| s.itself(l))
             } else {
                 None
             }
         };
         if self.bare && !self.defs.is_empty() {
             for (x, y) in [(a, b), (b, a)] {
-                if x & LOCAL == 0 && x != NONE && self.g.hasj(x) {
+                if !x.is_local() && x != Ty::NONE && self.g.hasj(x) {
                     let z = self.nz(x);
                     if self.sh(z) != x {
                         return Some(self.unify(z, y));
@@ -794,7 +854,7 @@ impl Fx<'_> {
         // Only the arguments of a call told that it is one of this fn itself. Its value was made as one of a type that
         // is not known yet.
         let me = if x == a { b } else { a };
-        if self.bare && me & LOCAL != 0 {
+        if self.bare && me.is_local() {
             self.link(me, self.hid[i].1);
             return Some(self.unify(a, b));
         }
@@ -811,7 +871,7 @@ impl Fx<'_> {
     pub(super) fn settle_hid(&mut self) {
         for i in 0..self.hid.len() {
             let v = self.hid[i].1;
-            if self.hid[i].2 != NONE {
+            if self.hid[i].2 != Ty::NONE {
                 continue;
             }
             if self.is_var(v) && self.is_told_by_cast(v) {
@@ -822,22 +882,21 @@ impl Fx<'_> {
                 let me = self.sh(v);
                 if !self.divs.iter().any(|d| self.sh(*d) == me)
                     && (me != v || self.lt.iter().any(|x| matches!(x, Lt::Link(t) if *t == me)) || {
-                        let r = self.g.fns[self.cur as usize].ret;
-                        mods(r) != 0
-                            || !matches!(self.g.tys[r as usize], Tk::Proj(it, _) if self.g.defined(it) == self.hid[i].0)
+                        let r = self.g.fns[self.cur.unwrap()].ret;
+                        mods(r) != 0 || !matches!(self.g.tys[r], Tk::Proj(it, _) if self.g.defined(it) == self.hid[i].0)
                     })
                 {
-                    fail(self.g.atys[self.hid[i].0 as usize].tok, "type annotations needed");
+                    fail(self.g.atys[self.hid[i].0].tok, "type annotations needed");
                 }
                 self.unify(v, t::UNIT);
             }
         }
     }
     /// `t`, which is what own opaque type `it` is.
-    fn own_type(&self, it: u32, t: Ty) -> Ty {
+    fn own_type(&self, it: ATyId, t: Ty) -> Ty {
         let t = self.sh(t);
         if self.names_opaque(t, it) {
-            fail(self.g.atys[it as usize].tok, "cannot resolve opaque type");
+            fail(self.g.atys[it].tok, "cannot resolve opaque type");
         }
         t
     }
@@ -848,7 +907,11 @@ impl Fx<'_> {
         for i in 0..self.hid.len() {
             for j in 0..i {
                 let ((it, v, a), (it2, w, b)) = (self.hid[i], self.hid[j]);
-                if it == it2 && a != NONE && b != NONE && self.norm(a, true) == self.norm(b, true) && !self.unify(v, w)
+                if it == it2
+                    && a != Ty::NONE
+                    && b != Ty::NONE
+                    && self.norm(a, true) == self.norm(b, true)
+                    && !self.unify(v, w)
                 {
                     self.unlike(self.p, w, v).raise();
                 }
@@ -856,19 +919,19 @@ impl Fx<'_> {
         }
         for i in 0..self.hid.len() {
             let (it, v, a) = self.hid[i];
-            if a != NONE && self.is_var(v) && !matches!(self.lk(v), Lt::IntVar | Lt::FloatVar) {
+            if a != Ty::NONE && self.is_var(v) && !matches!(self.lk(v), Lt::IntVar | Lt::FloatVar) {
                 continue;
             }
             let mut t = self.norm(v, true);
             self.own_type(it, t);
-            if a != NONE {
+            if a != Ty::NONE {
                 let a = self.norm(a, true);
-                if t & LOCAL != 0 {
-                    fail(self.g.atys[it as usize].tok, "type annotations needed");
+                if t.is_local() {
+                    fail(self.g.atys[it].tok, "type annotations needed");
                 }
                 t = self.as_alias(it, a, t);
             }
-            if a == NONE || !self.hidt.contains(&(it, t)) {
+            if a == Ty::NONE || !self.hidt.contains(&(it, t)) {
                 self.hidt.push((it, t));
             }
         }
@@ -881,32 +944,32 @@ impl Fx<'_> {
     /// Where the item is whose body this is.
     fn unlike_before(&self) -> ! {
         let mut at = self.def_tok();
-        if self.cur != u32::MAX && self.g.tok(at).kind() == k::LP {
+        if self.cur.is_some() && self.g.tok(at).kind() == k::LP {
             at = crate::spans::sig_type(self.g, at, u32::MAX);
         }
         fail(at, "concrete type differs from previous defining opaque type use")
     }
     fn def_tok(&self) -> u32 {
-        if self.cur == u32::MAX {
+        if self.cur.is_none() {
             self.p.saturating_sub(1)
         } else {
-            self.g.fns[self.cur as usize].sig
+            self.g.fns[self.cur.unwrap()].sig
         }
     }
     /// `t`, which is what opaque type `it` with arguments `a` is, with the parameters of its alias.
-    fn as_alias(&self, it: u32, a: Ty, t: Ty) -> Ty {
+    fn as_alias(&self, it: ATyId, a: Ty, t: Ty) -> Ty {
         let g = self.g;
         let tk = self.def_tok();
-        if a & LOCAL != 0 {
+        if a.is_local() {
             fail(tk, "type annotations needed");
         }
         let l = g.tuple_of(a);
         let (mut to, id) =
-            (vec![NONE; t::params() as usize], (0..t::params()).map(|i| t::PARAM0 + i).collect::<Vec<Ty>>());
+            (vec![Ty::NONE; t::params() as usize], (0..t::params()).map(|i| Ty::param(i)).collect::<Vec<Ty>>());
         for (i, x) in l.iter().enumerate() {
-            let p = x.wrapping_sub(t::PARAM0);
+            let p = x.param_number();
             if p >= to.len() as u32 {
-                let kind = if matches!(g.tys[(x & BASE) as usize], Tk::Val(..)) {
+                let kind = if matches!(g.tys[x.base()], Tk::Val(..)) {
                     "constant"
                 } else {
                     "type"
@@ -914,15 +977,15 @@ impl Fx<'_> {
                 let msg = format!("expected generic {kind} parameter, found `{}`", g.tyname(*x));
                 CompileError::new(tk, msg).with_code(792).raise();
             }
-            if to[p as usize] != NONE {
+            if to[p as usize] != Ty::NONE {
                 fail(tk, "non-defining opaque type use in defining scope");
             }
-            to[p as usize] = t::PARAM0 + i as u32;
+            to[p as usize] = Ty::param(i as u32);
         }
         if self
             .defs
             .iter()
-            .any(|d| *d != it && mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(o, _) if o == *d))
+            .any(|d| *d != it && mods(t) == 0 && matches!(g.tys[t], Tk::Proj(o, _) if o == *d))
         {
             fail(tk, "opaque type's hidden type cannot be another opaque type from the same scope");
         }
@@ -930,7 +993,7 @@ impl Fx<'_> {
             return t;
         }
         for p in 0..self.psc.len().min(id.len()) {
-            if to[p] != NONE {
+            if to[p] != Ty::NONE {
                 continue;
             }
             let mut o = id.clone();
@@ -948,7 +1011,7 @@ impl Fx<'_> {
             to[p] = t::UNIT;
         }
         for (i, x) in to.iter_mut().enumerate() {
-            if *x == NONE {
+            if *x == Ty::NONE {
                 *x = id[i];
             }
         }
@@ -957,23 +1020,29 @@ impl Fx<'_> {
     /// The body that was just checked is the one to be compiled: tells all what its opaque types are.
     pub fn publish(&self) {
         for (i, &(it, t)) in self.hidt.iter().enumerate() {
-            let x = self.g.atys.at(it as usize);
+            let x = self.g.atys.at(it);
             // With other arguments in the same body.
-            if x.al != 0 && self.hidt[..i].iter().any(|h| h.0 == it && h.1 != t) {
+            if x.stands != StandsBits::RESULT && self.hidt[..i].iter().any(|h| h.0 == it && h.1 != t) {
                 self.unlike_before();
             }
             // The same body, read again, has closures with other numbers.
-            if x.al != 0 && x.hid != 0 && x.hid != t + 1 && x.of.as_fn() != Some(self.cur) {
+            if x.stands != StandsBits::RESULT
+                && x.hid.get().is_some_and(|before| before != t)
+                && x.of.as_fn() != self.cur
+            {
                 self.unlike_before();
             }
-            if x.al != 0 && self.cur != u32::MAX && (x.hid == 0 || x.of.get() == Giver::Alias) {
-                x.of = Giver::Fn(self.cur).into();
+            if let Some(cur) = self
+                .cur
+                .filter(|_| x.stands != StandsBits::RESULT && (x.hid.is_none() || x.of.get() == Giver::Alias))
+            {
+                x.of = Giver::Fn(cur).into();
             }
             // Before the type itself: who finds that finds this, too.
             if self.g.may_lack_opaque(it) {
-                self.g.set_end(it, self.g.size_end(t) + 1);
+                self.g.set_end(it, Some(self.g.size_end(t)).into());
             }
-            self.g.set_hid(it, t + 1);
+            self.g.set_hid(it, Some(t).into());
         }
     }
     /// Only `Sized` and lifetimes, of which nothing is kept?
@@ -986,40 +1055,36 @@ impl Fx<'_> {
 #[cold]
 pub fn check(g: &G, fx: &mut Fx) {
     for &(f, name) in g.uses.lock().unwrap().iter() {
-        lifetimes(g, &g.fns[f as usize], name);
+        lifetimes(g, &g.fns[f], name);
     }
-    for it in g.base.atys..g.atys.len() as u32 {
-        let x = g.atys[it as usize];
-        if !x.of.is_opaque()
-            || x.al == 0
-            || x.al & DEF != 0
-            || x.hid == 0
-            || x.al == ALIAS && x.w0 == 0 && !g.hasp(x.hid - 1)
-        {
+    for it in g.own_atys() {
+        let x = g.atys[it];
+        let Some(hidden) = x.hid.get().filter(|_| x.of.is_opaque()) else {
+            continue;
+        };
+        if x.stands == StandsBits::ALIAS && x.alias.is_none() && !g.hasp(hidden) {
             continue;
         }
-        let (b0, nb) = if x.al == ALIAS {
-            (x.w0, x.nw)
-        } else {
-            let im = &g.timpls[(x.al - ALIAS - 1) as usize];
-            (im.b0, im.nb)
+        let (b0, nb) = match x.stands.get() {
+            Stands::Alias => (x.w0, x.nw),
+            Stands::Impl(im) => (g.timpls[im].b0, g.timpls[im].nb),
+            _ => continue,
         };
         fx.enter_wf(b0, nb, None, x.tok);
         // rustc tells it where the fn gives the value, if a fn does.
-        let place = match x.of.as_fn().map(|f| g.fns[f as usize].body) {
+        let place = match x.of.as_fn().map(|f| g.fns[f].body()) {
             Some(body) if body != 0 => last_value(g, body),
             _ => x.tok,
         };
-        let id: Vec<Ty> = (0..t::params()).map(|i| t::PARAM0 + i).collect();
+        let id: Vec<Ty> = (0..t::params()).map(|i| Ty::param(i)).collect();
         // Of a closure: what the fn that it is in asks for. It is checked there that it meets the bounds.
         let mut l = vec![];
-        g.closures_in(x.hid - 1, &mut l);
+        g.closures_in(hidden, &mut l);
         for (c, a) in &l {
-            let f = g.clos[*c as usize].own;
-            if f == crate::glob::NOWN {
+            let Some(f) = g.clos[*c].within.as_fn() else {
                 continue;
-            }
-            let f = g.fns[f as usize];
+            };
+            let f = g.fns[f];
             let mut asked: Vec<(Asks, Ty)> = g
                 .bounds
                 .slice(f.b0 as usize, f.nb as usize)
@@ -1031,7 +1096,7 @@ pub fn check(g: &G, fx: &mut Fx) {
             }
             for (tr, args) in asked {
                 let args = fx.nz(g.subst(args, g.tuple_of(*a)));
-                fx.demand(tr, args, g.clos[*c as usize].tok);
+                fx.demand(tr, args, g.clos[*c].tok);
             }
         }
         if !l.is_empty() {
@@ -1050,14 +1115,14 @@ pub fn check(g: &G, fx: &mut Fx) {
     }
 }
 /// Does fn `f` define the opaque type of an alias?
-pub fn defines(g: &G, f: u32) -> bool {
-    let mut i = g.fns[f as usize].opaques;
-    while i != 0 {
-        let x = &g.atys[i as usize - 1];
-        if x.al & DEF != 0 && x.al != DEF | NOFN {
+pub fn defines(g: &G, f: FnId) -> bool {
+    let mut last = g.fns[f].opaques.get();
+    while let Some(it) = last {
+        let x = &g.atys[it];
+        if matches!(x.stands.get(), Stands::Defines(_)) {
             return true;
         }
-        i = x.name;
+        last = x.before();
     }
     false
 }
@@ -1077,13 +1142,13 @@ fn lifetimes(g: &G, f: &Func, name: u32) {
     }
     let ret = after(q);
     // What it returns is told at the end of the body, as there it is defined.
-    let place = |q: u32| if q > ret { last_value(g, f.body) } else { q };
+    let place = |q: u32| if q > ret { last_value(g, f.body()) } else { q };
     let mut q = f.sig;
-    while q < f.body {
+    while q < f.body() {
         let t = g.tok(q);
         // `x: impl Fn(A<'_>)` has a parameter of its own there, and defines nothing.
         if t == kw(s::IMPL) && q < ret {
-            q = type_end(g, q + 1, f.body);
+            q = type_end(g, q + 1, f.body());
             continue;
         }
         if t == kw(s::FOR) && g.tok(q + 1) == k::LT {
@@ -1098,7 +1163,7 @@ fn lifetimes(g: &G, f: &Func, name: u32) {
         if closure && g.tok(q + 1).kind() == k::LP {
             within = after(q + 1);
             if g.tok(within) == k::ARROW {
-                within = type_end(g, within + 1, f.body);
+                within = type_end(g, within + 1, f.body());
             }
         }
         if t == name && g.tok(q + 1) == k::LT {
@@ -1155,55 +1220,57 @@ fn type_end(g: &G, mut q: u32, end: u32) -> u32 {
 /// their signature.
 #[cold]
 pub fn link(g: &G, fx: &mut Fx) {
-    let own = |it: u32| g.atys[it as usize].al;
-    let add = |f: u32, it: u32| {
-        let mut i = g.fns[f as usize].opaques;
-        while i != 0 {
-            let x = &g.atys[i as usize - 1];
-            if x.al == DEF | it {
+    let of_alias = |it: ATyId| g.atys[it].stands == StandsBits::ALIAS;
+    let add = |f: FnId, it: ATyId| {
+        let mut last = g.fns[f].opaques.get();
+        while let Some(i) = last {
+            let x = &g.atys[i];
+            if x.stands.get() == Stands::Defines(it) {
                 return;
             }
-            i = x.name;
+            last = x.before();
         }
         let i = g.atys.extend(&[AType {
-            name: g.fns[f as usize].opaques,
+            name: g.fns[f].opaques.bits(),
             of: Giver::Fn(f).into(),
-            tok: g.atys[it as usize].tok,
+            tok: g.atys[it].tok,
             b0: 0,
             nb: 0,
-            hid: 0,
-            end: 0,
+            hid: Maybe::NONE,
+            defines: Maybe::NONE,
+            end: Maybe::NONE,
             gt: 0,
             np: 0,
             w0: 0,
             nw: 0,
             rlx: false,
             sized: false,
-            al: DEF | it,
+            stands: Stands::Defines(it).into(),
+            alias: Maybe::NONE,
         }]);
-        g.fns.at(f as usize).opaques = i + 1;
-        let x = g.atys.at(it as usize);
+        g.fns.at(f).opaques = Some(i).into();
+        let x = g.atys.at(it);
         if x.of.get() == Giver::Alias {
             x.of = Giver::Fn(f).into();
         }
     };
-    let addk = |c: ConstId, it: u32| {
+    let addk = |c: ConstId, it: ATyId| {
         let mut l = g.kdefs.lock().unwrap();
         if !l.contains(&(c, it)) {
             l.push((c, it));
         }
     };
-    let (fns, ks, last) = (g.base.fns..g.fns.len() as u32, g.own_consts(), g.atys.len() as u32);
+    let (fns, ks, types) = (g.own_fns(), g.own_consts(), g.own_atys());
     let at = g.definers.lock().unwrap().clone();
     for q in at {
         let end = q - 1 + g.tok(q - 1).payload();
         let (f, c) = match crate::attr::fn_behind(g, q) {
-            Some(s) => (fns.clone().find(|f| g.fns[*f as usize].sig == s), None),
+            Some(s) => (fns.clone().find(|f| g.fns[*f].sig == s), None),
             None => (None, crate::attr::const_behind(g, q).and_then(|s| ks.clone().find(|c| g.consts[*c].tok == s))),
         };
         // What waited for a macro was read twice, at two places.
         let m = match (f, c) {
-            (Some(f), _) => g.fns[f as usize].module,
+            (Some(f), _) => g.fns[f].module,
             (_, Some(c)) => g.consts[c].module,
             _ => continue,
         };
@@ -1211,7 +1278,7 @@ pub fn link(g: &G, fx: &mut Fx) {
         fx.module = m;
         let mut p = q;
         while p < end {
-            let (start, mut cur) = (p, 0);
+            let (start, mut cur) = (p, Def::NONE);
             loop {
                 let t = g.tok(p);
                 if t == k::PATH {
@@ -1221,7 +1288,7 @@ pub fn link(g: &G, fx: &mut Fx) {
                 if t.kind() != k::IDENT && t.kind() != k::KW {
                     fail(p, "malformed `define_opaque` attribute input");
                 }
-                cur = if cur == 0 {
+                cur = if cur.is_none() {
                     fx.first(m, t.payload(), 0)
                 } else if t == kw(s::SUPER) {
                     g.up(cur)
@@ -1233,7 +1300,7 @@ pub fn link(g: &G, fx: &mut Fx) {
                     break;
                 }
             }
-            if cur == 0 {
+            if cur.is_none() {
                 fail(
                     start,
                     format!(
@@ -1243,19 +1310,19 @@ pub fn link(g: &G, fx: &mut Fx) {
                 );
             }
             let tys = match dk(cur) {
-                d::ALIAS => vec![fx.alias_ty(di(cur))],
+                d::ALIAS => vec![fx.alias_ty(AliasId::of(cur))],
                 d::TYPE
                     if di(cur) as u32 >= t::NPRIM
                         && di(cur) < g.tys.len()
-                        && matches!(g.tys[di(cur)], Tk::Struct(_) | Tk::Enum(_)) =>
+                        && matches!(g.tys[cur.ty()], Tk::Struct(_) | Tk::Enum(_)) =>
                 {
-                    g.all_fields(di(cur) as Ty).iter().map(|x| x.2).collect()
+                    g.all_fields(cur.ty()).iter().map(|x| x.2).collect()
                 }
                 _ => fail(start, "expected type alias or associated type with opaque types"),
             };
             let mut l = vec![];
             for ty in tys {
-                g.opaques_in(ty, 0, &mut |it| own(it) == ALIAS, &mut l);
+                g.opaques_in(ty, 0, &mut |it| of_alias(it), &mut l);
             }
             if l.is_empty() {
                 fail(start, "item does not contain any opaque types");
@@ -1276,14 +1343,14 @@ pub fn link(g: &G, fx: &mut Fx) {
             p += 1;
         }
     }
-    for it in g.base.atys..last {
-        let mut x = g.atys[it as usize];
-        if !x.of.is_opaque() || x.al == 0 || x.al & DEF != 0 {
+    for it in types {
+        let x = g.atys[it];
+        if !x.of.is_opaque() || !x.stands.is_open() {
             continue;
         }
-        if x.w0 != 0 {
+        if let Some(alias) = x.alias.get() {
             // What the alias asks of its arguments.
-            let al = g.aliases[x.w0 as usize - 1];
+            let al = g.aliases[alias];
             fx.reset();
             fx.used = true;
             fx.pl = al.gt;
@@ -1295,20 +1362,21 @@ pub fn link(g: &G, fx: &mut Fx) {
             fx.p = g.skip_angles(fx.p);
             fx.where_bounds(&mut l);
             // What stands for a constant is `Copy`: nothing to ask.
-            l.retain(|b| b.tr != COPY && b.tr != CLONE || !fx.psc.iter().any(|x| x.1 == b.args && x.2 != 0));
-            (x.w0, x.nw) = (g.bounds.extend(&l), l.len() as u32);
-            let y = g.atys.at(it as usize);
-            (y.w0, y.nw) = (x.w0, x.nw);
+            l.retain(|b| {
+                b.tr != COPY && b.tr != CLONE || !fx.psc.iter().any(|x| x.1 == b.args && x.2 != cgen::NO_CONST)
+            });
+            let y = g.atys.at(it);
+            (y.w0, y.nw) = (g.bounds.extend(&l), l.len() as u32);
         }
-        if x.al == ALIAS {
+        if x.stands == StandsBits::ALIAS {
             let len = |q: u32| g.tok(q).payload();
             if let Some(f) = fns
                 .clone()
                 .filter(|f| {
-                    let b = g.fns[*f as usize].body;
+                    let b = g.fns[*f].body();
                     b != 0 && b < x.tok && x.tok < b + len(b)
                 })
-                .max_by_key(|f| g.fns[*f as usize].body)
+                .max_by_key(|f| g.fns[*f].body())
             {
                 add(f, it);
                 continue;
@@ -1331,12 +1399,13 @@ pub fn link(g: &G, fx: &mut Fx) {
             }
             continue;
         }
-        let im = g.timpls[(x.al - ALIAS - 1) as usize];
+        let Stands::Impl(im) = x.stands.get() else { continue };
+        let im = g.timpls[im];
         let t = g.traits[im.tr];
         let mut some = im.items == 0;
         for i in 0..t.nf + t.nc {
-            let y = g.iitems[(im.items + i) as usize];
-            if y == 0 {
+            let y = g.iitems[(im.items + i) as usize].def();
+            if y.is_none() {
                 continue;
             }
             if i >= t.nf {
@@ -1350,11 +1419,11 @@ pub fn link(g: &G, fx: &mut Fx) {
                 }
                 continue;
             }
-            let f = di(y) as u32;
+            let f = FnId::of(y);
             if f < g.base.fns {
                 continue;
             }
-            let y = g.fns[f as usize];
+            let y = g.fns[f];
             fx.enter_wf(0, 0, Some(&y), y.sig);
             let mut l = vec![];
             for t in g
@@ -1366,7 +1435,7 @@ pub fn link(g: &G, fx: &mut Fx) {
             {
                 let t = fx.nz(t);
                 let t = fx.norm(t, false);
-                if t & LOCAL == 0 {
+                if !t.is_local() {
                     g.opaques_in(t, 0, &mut |o| o == it, &mut l);
                 }
             }
@@ -1380,58 +1449,61 @@ pub fn link(g: &G, fx: &mut Fx) {
         }
     }
     // Who calls one of the others needs a look at its signature: values of these types are in there.
-    let mut dummy = 0;
+    let mut dummy = Maybe::NONE;
     for f in fns {
-        let x = g.fns[f as usize];
+        let x = g.fns[f];
         if x.np != 0
-            || x.opaques != 0
+            || x.opaques.is_some()
             || !g
                 .tylist
                 .slice(x.params as usize, x.nparams as usize)
                 .iter()
                 .chain([&x.ret])
                 .any(|t| {
-                    *t != NONE && t & LOCAL == 0 && g.hasj(*t) && {
+                    *t != Ty::NONE && !t.is_local() && g.hasj(*t) && {
                         let mut l = vec![];
-                        g.opaques_in(*t, 0, &mut |o| g.atys[o as usize].al != 0, &mut l);
+                        g.opaques_in(*t, 0, &mut |o| g.atys[o].stands != StandsBits::RESULT, &mut l);
                         !l.is_empty()
                     }
                 })
         {
             continue;
         }
-        if dummy == 0 {
-            dummy = g.atys.extend(&[AType {
+        if dummy.is_none() {
+            dummy = Some(g.atys.extend(&[AType {
                 name: 0,
                 of: Giver::Alias.into(),
                 tok: 0,
                 b0: 0,
                 nb: 0,
-                hid: 0,
-                end: 0,
+                hid: Maybe::NONE,
+                defines: Maybe::NONE,
+                end: Maybe::NONE,
                 gt: 0,
                 np: 0,
                 w0: 0,
                 nw: 0,
                 rlx: false,
                 sized: false,
-                al: DEF | NOFN,
-            }]) + 1;
+                stands: StandsBits::DEFINES_NONE,
+                alias: Maybe::NONE,
+            }]))
+            .into();
         }
-        g.fns.at(f as usize).opaques = dummy;
+        g.fns.at(f).opaques = dummy;
     }
 }
 impl G {
     /// The opaque types in `t`, also in the bounds of these, that `yes` takes.
-    fn opaques_in(&self, t: Ty, depth: u32, yes: &mut impl FnMut(u32) -> bool, out: &mut Vec<u32>) {
-        if t == NONE || t & LOCAL != 0 || depth > 40 || !self.hasp(t) {
+    fn opaques_in(&self, t: Ty, depth: u32, yes: &mut impl FnMut(ATyId) -> bool, out: &mut Vec<ATyId>) {
+        if t == Ty::NONE || t.is_local() || depth > 40 || !self.hasp(t) {
             return;
         }
-        let l: Vec<Ty> = match self.tys[(t & BASE) as usize] {
+        let l: Vec<Ty> = match self.tys[t.base()] {
             Tk::Proj(it, a) => {
                 if self.opaque(it) && !out.contains(&it) && yes(it) {
                     out.push(it);
-                    let x = self.atys[it as usize];
+                    let x = self.atys[it];
                     for b in self.bounds.slice(x.b0 as usize, x.nb as usize) {
                         self.opaques_in(b.args, depth + 1, yes, out);
                     }
@@ -1449,11 +1521,11 @@ impl G {
         }
     }
     /// The closures in `t`, each with the arguments of the fn that it is in.
-    pub fn closures_in(&self, t: Ty, out: &mut Vec<(u32, Ty)>) {
-        if t == NONE || !self.hasc(t) {
+    pub fn closures_in(&self, t: Ty, out: &mut Vec<(CloId, Ty)>) {
+        if t == Ty::NONE || !self.hasc(t) {
             return;
         }
-        let l: Vec<Ty> = match self.tys[(t & BASE) as usize] {
+        let l: Vec<Ty> = match self.tys[t.base()] {
             Tk::Closure(c, a) => {
                 out.push((c, a));
                 return;
@@ -1467,12 +1539,12 @@ impl G {
         }
     }
     /// Is a closure in `t` whose number is `from` or later?
-    fn clo_in(&self, t: Ty, from: u32) -> bool {
-        if t == NONE {
+    fn clo_in(&self, t: Ty, from: CloId) -> bool {
+        if t == Ty::NONE {
             return false;
         }
         let list = |a: u32, n: u32| (a..a + n).any(|i| self.clo_in(self.tylist[i as usize], from));
-        match self.tys[(t & BASE) as usize] {
+        match self.tys[t.base()] {
             Tk::Closure(c, a) => c >= from || self.clo_in(a, from),
             Tk::Tuple(a, n) | Tk::App(_, a, n) => list(a, n),
             Tk::Array(e, _)
@@ -1487,20 +1559,20 @@ impl G {
     }
     /// The opaque types that const `c` defines.
     #[cold]
-    pub fn const_defs(&self, c: ConstId) -> Vec<u32> {
+    pub fn const_defs(&self, c: ConstId) -> Vec<ATyId> {
         self.kdefs.lock().unwrap().iter().filter(|x| x.0 == c).map(|x| x.1).collect()
     }
     /// Is what opaque type `it` is told by a constant, and stays when a library is written? A number is not evaluated
     /// again, others are. Closures get other numbers then.
-    pub fn told_by_const(&self, it: u32) -> bool {
-        let hidden = self.hid_of(it);
-        hidden != 0 && !self.clo_in(hidden - 1, 0) && self.kdefs.lock().unwrap().iter().any(|x| x.1 == it)
+    pub fn told_by_const(&self, it: ATyId) -> bool {
+        let hidden = self.hid_of(it).get();
+        hidden.is_some_and(|t| !self.clo_in(t, CloId::at(0))) && self.kdefs.lock().unwrap().iter().any(|x| x.1 == it)
     }
     /// Fails for an opaque type of an alias that nothing defines.
     #[cold]
     pub fn undefined(&self) {
         // Constants that a library evaluates again.
-        let defined: Vec<u32> = self
+        let defined: Vec<ATyId> = self
             .kdefs
             .lock()
             .unwrap()
@@ -1511,9 +1583,9 @@ impl G {
         for it in defined {
             crate::instances::ask_own(self, it);
         }
-        for it in self.base.atys..self.atys.len() as u32 {
-            let x = &self.atys[it as usize];
-            if x.of.is_opaque() && x.al != 0 && x.al & DEF == 0 && x.hid == 0 {
+        for it in self.own_atys() {
+            let x = &self.atys[it];
+            if x.of.is_opaque() && x.stands.is_open() && x.hid.is_none() {
                 fail(x.tok, "unconstrained opaque type");
             }
         }
@@ -1523,7 +1595,7 @@ impl G {
 use crate::layouts::{ASKED_IN_VAIN, IN_BODY, OWN_OPAQUE, SIZED};
 
 /// While a body is read: what others have asked in vain comes back when it ends.
-pub struct Asked(Vec<u32>, Vec<(u32, Ty)>, bool);
+pub struct Asked(Vec<ATyId>, Vec<(ATyId, Ty)>, bool);
 
 impl Asked {
     #[inline]
@@ -1544,11 +1616,11 @@ impl Fx<'_> {
     /// Body `f` was read. Was a pointer in it taken for thin that leads to an opaque type of `f` itself, and that has
     /// no size? Now this is known, and it has to be read once more.
     #[inline]
-    pub(super) fn asked_in_vain(&mut self, f: usize) -> bool {
+    pub(super) fn asked_in_vain(&mut self, f: FnId) -> bool {
         !ASKED_IN_VAIN.with_borrow(|all| all.is_empty()) && self.asked_in_vain1(f)
     }
     #[cold]
-    fn asked_in_vain1(&mut self, f: usize) -> bool {
+    fn asked_in_vain1(&mut self, f: FnId) -> bool {
         let g = self.g;
         let mut is_new = false;
         for it in ASKED_IN_VAIN.take() {
@@ -1556,7 +1628,7 @@ impl Fx<'_> {
                 self.publish();
                 fail(g.fns[f].sig, AGAIN);
             };
-            let is_open = || matches!(g.tys[found as usize], Tk::Param(_)) || g.open_proj(found);
+            let is_open = || matches!(g.tys[found], Tk::Param(_)) || g.open_proj(found);
             let lacks_size = mods(found) == 0 && (g.tail(found) != SIZED || is_open());
             let is_told = OWN_OPAQUE.with_borrow(|own| own.contains(&(it, found)));
             if lacks_size && !is_told {
@@ -1574,13 +1646,14 @@ impl Fx<'_> {
 /// Before the image of a library is saved, for which no body has been read yet: finds `AType::end` of each `impl Trait
 /// + ?Sized` in it. What is wrong with a body is told when all are read.
 pub fn ends(g: &G) {
-    let lacking: Vec<u32> = (g.base.atys..g.atys.len() as u32)
-        .filter(|&it| g.opaque(it) && g.atys[it as usize].tok != 0 && g.may_lack_opaque(it))
+    let lacking: Vec<ATyId> = g
+        .own_atys()
+        .filter(|&it| g.opaque(it) && g.atys[it].tok != 0 && g.may_lack_opaque(it))
         .collect();
     // Of fns that call each other the first may have to wait for the others.
     for _ in 0..2 {
         for &it in &lacking {
-            if g.end_of_opaque(it) == 0 {
+            if g.end_of_opaque(it).is_none() {
                 let _ = guard(|| crate::instances::ask_own(g, it));
             }
         }

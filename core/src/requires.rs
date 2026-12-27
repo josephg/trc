@@ -3,7 +3,7 @@
 //! found again by the names around the place. Only for errors, and in doubt nothing is said.
 use crate::around::{around_argument, own_fns, Reasons, Value};
 use crate::attr;
-use crate::fail::{Labelled, Remark};
+use crate::fail::{unless_wrong, Labelled, Remark};
 use crate::glob::*;
 use crate::lex::Token;
 use crate::lex::{k, kw, odd, s};
@@ -13,7 +13,7 @@ use crate::spans;
 /// What asks at `at` for trait `tr`, which the type called `name` has not.
 #[cold]
 pub fn reasons(g: &G, at: u32, tr: TraitId, name: &str) -> Reasons {
-    guard(|| required(g, at, tr, name)).unwrap_or_default()
+    unless_wrong(|| required(g, at, tr, name)).unwrap_or_default()
 }
 
 fn required(g: &G, at: u32, tr: TraitId, name: &str) -> Reasons {
@@ -70,7 +70,7 @@ pub fn bound_of(g: &G, name: u32, tr: TraitId) -> Option<Remark> {
         let [item] = &items[..] else { return None };
         Some(item.remark(g, &item.bound(g, tr, &Which::Any)?))
     };
-    guard(find).ok().flatten()
+    unless_wrong(find).flatten()
 }
 
 /// Which type of an item it is that has to implement the trait.
@@ -98,7 +98,7 @@ struct User {
 /// What the type or value at `at` is used for, the most likely first.
 fn users(g: &G, at: u32) -> Vec<User> {
     let mut users = vec![];
-    if let Some(open) = guard(|| around_argument(g, &Value::around(g, at))).ok().flatten() {
+    if let Some(open) = unless_wrong(|| around_argument(g, &Value::around(g, at))).flatten() {
         let mut name = open - 1;
         if matches!(g.tok(name), k::GT | k::SHR) {
             name = spans::open_angle(g, name) - 2;
@@ -196,7 +196,7 @@ fn given_type(g: &G, at: u32) -> Option<User> {
     let of = own_traits(g).find(|t| g.traits[*t].name == symbol)?;
     let list = &g.traits[of];
     let symbol = g.tok(name).payload();
-    let types = (list.t0..list.t0 + list.nt).map(|i| &g.atys[i as usize]);
+    let types = list.t0.run(list.nt).map(|i| &g.atys[i]);
     let ty = types.into_iter().find(|ty| ty.name == symbol && ty.tok != 0)?;
     let of_trait = Item::of_trait(g, list);
     let item = Item {
@@ -242,7 +242,7 @@ fn items_named(g: &G, symbol: u32) -> Vec<Item> {
         let variants = g.variants.slice(adt.variants as usize, adt.nvariants as usize);
         adt.name == symbol || variants.iter().any(|variant| variant.name == symbol)
     };
-    let adts = (g.base.adts as usize..g.adts.len()).map(|i| &g.adts[i]);
+    let adts = g.own_adts().map(|i| &g.adts[i]);
     items.extend(adts.filter(|adt| adt.tok != 0).filter(has_name).map(|adt| {
         let (path, short) = names(g, adt.module, adt.tok, adt.name);
         let mut name = adt.tok - 1;
@@ -262,7 +262,7 @@ fn names(g: &G, module: u32, tok: u32, name: u32) -> (String, String) {
     let fns = own_fns(g)
         .filter(|f| f.name == name && f.has_no_type() && f.home.is_own())
         .count();
-    let adts = (g.base.adts as usize..g.adts.len()).filter(|i| g.adts[*i].name == name).count();
+    let adts = g.own_adts().filter(|i| g.adts[*i].name == name).count();
     let traits = own_traits(g).filter(|i| g.traits[*i].name == name).count();
     if fns + adts + traits <= 1 {
         return (short.clone(), short);
@@ -277,8 +277,8 @@ impl Item {
         let crate::around::Called::Item(def) = *g.lenient.called.lock().unwrap().get(&open)? else {
             return None;
         };
-        let f = (dk(def) == d::FN).then(|| &g.fns[di(def)])?;
-        if di(def) >= g.base.fns as usize || g.srcpos(f.sig) != f.sig {
+        let f = (dk(def) == d::FN).then(|| &g.fns[FnId::of(def)])?;
+        if FnId::of(def) >= g.base.fns || g.srcpos(f.sig) != f.sig {
             return None;
         }
         Item::of_fn(g, f)

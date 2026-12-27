@@ -1,6 +1,7 @@
 //! The names of types as rustc writes them in its messages: with a path where the name alone could mean another item,
 //! with `'_` for lifetimes, and an `impl Trait` with its bounds. All that is only looked for once an error is certain
 //! and what was wrong is read again for it (`telling`); before that a type is called by its plain name.
+use crate::fail::unless_wrong;
 use crate::glob::*;
 use crate::lex::k;
 use crate::lex::Token;
@@ -95,11 +96,11 @@ impl G {
         }
     }
     /// The name of a struct, enum or union with these arguments.
-    pub fn name_of_adt(&self, adt: u32, args: &[String]) -> String {
-        let adt = &self.adts[adt as usize];
+    pub fn name_of_adt(&self, adt: AdtId, args: &[String]) -> String {
+        let adt = &self.adts[adt];
         let style = self.style();
         let name = if style == Style::Exact {
-            self.trimmed_path(mkdef(d::TYPE, adt.ty))
+            self.trimmed_path(adt.ty.def())
         } else {
             self.name(adt.name).to_string()
         };
@@ -125,8 +126,8 @@ impl G {
                 (of.name, of.module, of.tok)
             }
             _ => {
-                let Some(of) = self.adt(di(def) as Ty) else {
-                    return self.tyname(di(def) as Ty);
+                let Some(of) = self.adt(def.ty()) else {
+                    return self.tyname(def.ty());
                 };
                 (of.name, of.module, of.tok)
             }
@@ -184,13 +185,13 @@ impl G {
             };
             return owner + &turbofish(name, own);
         }
-        if f.derived() && f.import == 2 {
-            let adt = match dk(f.igt) {
-                d::VARIANT => self.variants[di(f.igt)].adt,
-                _ => di(f.igt) as u32,
+        if let Some(made) = f.constructs() {
+            let adt = match dk(made) {
+                d::VARIANT => self.variants[di(made)].adt,
+                _ => AdtId::of(made),
             };
-            let owner = turbofish(&self.trimmed_path(mkdef(d::TYPE, self.adts[adt as usize].ty)), args);
-            return if dk(f.igt) == d::VARIANT {
+            let owner = turbofish(&self.trimmed_path(self.adts[adt].ty.def()), args);
+            return if dk(made) == d::VARIANT {
                 format!("{owner}::{name}")
             } else {
                 owner
@@ -199,7 +200,7 @@ impl G {
         let tr = match f.home.get() {
             Home::Own => None,
             Home::Impl(im) => {
-                let of = &self.timpls[im as usize];
+                let of = &self.timpls[im];
                 Some((of.tr, self.trargs(of.tr, &of.args).iter().map(|arg| named(*arg)).collect::<Vec<_>>()))
             }
             Home::Trait(tr) => {
@@ -276,7 +277,7 @@ impl G {
             let path = format!("{module}::<impl {me}>::{name}");
             return (path.clone(), path);
         };
-        (exact(mkdef(d::TYPE, adt.ty), adt.name) + short.strip_prefix(self.name(adt.name)).unwrap_or(&short), short)
+        (exact(adt.ty.def(), adt.name) + short.strip_prefix(self.name(adt.name)).unwrap_or(&short), short)
     }
     /// The names for the lifetimes of a fn that nobody named, `for<'a> `, and its parameters and result with these.
     pub fn signature(
@@ -319,7 +320,7 @@ impl G {
         if self.tok(at) != crate::lex::kw(crate::lex::s::IMPL) {
             return false;
         }
-        let Ok(end) = guard(|| self.skip_ty(at)) else {
+        let Some(end) = unless_wrong(|| self.skip_ty(at)) else {
             return false;
         };
         let mut q = at + 1;
@@ -334,8 +335,8 @@ impl G {
     }
     /// May the opaque type `it` have no size? It is an `impl Trait + ?Sized`, and nothing else in there asks for one:
     /// not `Sized`, nor a trait like `Clone`.
-    pub fn may_lack_opaque(&self, it: u32) -> bool {
-        let item = &self.atys[it as usize];
+    pub fn may_lack_opaque(&self, it: ATyId) -> bool {
+        let item = &self.atys[it];
         self.is_relaxed_opaque(item.tok) && {
             let bounds = self.bounds.slice(item.b0 as usize, item.nb as usize);
             let asks = |bound: &Bound| bound.tr.is_trait() && self.self_sized(bound.tr.expect_trait());
@@ -345,7 +346,7 @@ impl G {
     /// Is there a `Sized` without a `?` among the bounds of the `impl` at `at`? It is not kept as one.
     fn says_sized(&self, at: u32) -> bool {
         let sized = crate::lex::tok(k::IDENT, crate::lex::s::SIZED);
-        let end = guard(|| self.skip_ty(at)).unwrap_or(at);
+        let end = unless_wrong(|| self.skip_ty(at)).unwrap_or(at);
         let mut q = at + 1;
         while q < end {
             if self.tok(q) == sized && !self.relaxing(crate::spans::path_start(self, q) - 1) {
@@ -360,11 +361,11 @@ impl G {
         false
     }
     /// `impl Iterator<Item = u8> + Clone`: the opaque type `item` with the arguments `args` of its fn.
-    pub fn name_of_opaque(&self, item: u32, args: Ty) -> String {
+    pub fn name_of_opaque(&self, item: ATyId, args: Ty) -> String {
         if self.style() == Style::Plain {
             return "impl Trait".into();
         }
-        let item = &self.atys[item as usize];
+        let item = &self.atys[item];
         let args = self.tuple_of(args).to_vec();
         let mut names: Vec<(TraitId, String, Vec<String>)> = vec![];
         let bounds = self.bounds.slice(item.b0 as usize, item.nb as usize);
@@ -375,7 +376,7 @@ impl G {
             names.push((bound.tr.expect_trait(), self.trimmed_path(mkdef(d::TRAIT, bound.tr.bits())), written));
         }
         for bound in bounds.iter().filter(|bound| bound.tr.as_item().is_some()) {
-            let of = &self.atys[bound.tr.expect_item() as usize];
+            let of = &self.atys[bound.tr.expect_item()];
             let value = self.tyname(self.subst(self.pair(bound.args).1, &args));
             if let Some(name) = names.iter_mut().find(|name| of.of.is_trait(name.0)) {
                 name.2.push(format!("{} = {value}", self.name(of.name)));
@@ -466,16 +467,13 @@ fn ambiguous(g: &G) -> Ambiguous {
             several.insert((kind, name));
         }
     };
-    for adt in (g.base.adts as usize..g.adts.len())
-        .map(|i| &g.adts[i])
-        .filter(|adt| adt.tok != 0)
-    {
-        add(Kind::Type, adt.name, mkdef(d::TYPE, adt.ty));
+    for adt in g.own_adts().map(|i| &g.adts[i]).filter(|adt| adt.tok != 0) {
+        add(Kind::Type, adt.name, adt.ty.def());
     }
-    for i in g.base.aliases as usize..g.aliases.len() {
+    for i in g.own_aliases() {
         let alias = &g.aliases[i];
         if g.tok(alias.tok - 1).kind() == k::IDENT {
-            add(Kind::Type, g.tok(alias.tok - 1).payload(), mkdef(d::ALIAS, i as u32));
+            add(Kind::Type, g.tok(alias.tok - 1).payload(), i.def());
         }
     }
     for i in g.own_traits() {
@@ -484,8 +482,8 @@ fn ambiguous(g: &G) -> Ambiguous {
     for i in (*g.root as usize..g.modules.len()).filter(|i| !g.modules[*i].block) {
         add(Kind::Type, g.modules[i].name, mkdef(d::MOD, i as u32));
     }
-    for i in (g.base.fns as usize..g.fns.len()).filter(|i| g.fns[*i].self_ty == NONE && g.fns[*i].home.is_own()) {
-        add(Kind::Value, g.fns[i].name, mkdef(d::FN, i as u32));
+    for i in g.own_fns().filter(|i| g.fns[*i].self_ty == Ty::NONE && g.fns[*i].home.is_own()) {
+        add(Kind::Value, g.fns[i].name, i.def());
     }
     crate::importable::each_foreign_name(g, &mut add);
     several

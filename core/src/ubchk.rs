@@ -82,7 +82,7 @@ impl Fx<'_> {
             _ => true,
         };
         if own || old.is_some_and(|i| self.raws[i].1 != e.ty()) {
-            p = self.e1(op::PADD, 0, p, 0);
+            p = self.e1(op::PADD, t::UNIT, p, 0);
         } else if let Some(i) = old {
             self.raws[i].2 = tk;
             return e;
@@ -243,7 +243,7 @@ impl Fx<'_> {
             || self.dead
             || !self.conc(to)
             || mods(to) != 0
-            || self.adt_of(to).is_none_or(|a| !g.adts[a as usize].is_enum())
+            || self.adt_of(to).is_none_or(|a| !g.adts[a].is_enum())
         {
             return e;
         }
@@ -263,7 +263,7 @@ impl Fx<'_> {
         // The runs of values that it may have.
         let all = u64::MAX >> (64 - (8 << lg));
         let runs: Vec<(u64, u64)> = if enc.big == NONE {
-            let a = &g.adts[self.adt_of(to).unwrap() as usize];
+            let a = &g.adts[self.adt_of(to).unwrap()];
             let mut l: Vec<u64> = (a.variants..a.variants + a.nvariants)
                 .map(|v| g.disc(v as usize) as u64 & all)
                 .collect();
@@ -288,7 +288,7 @@ impl Fx<'_> {
         if runs.iter().any(|r| r.1.wrapping_sub(r.0) & all == all) {
             return e;
         }
-        let u = t::U8 + lg as u32;
+        let u = t::U8.nth(lg as u32);
         let (e, x) = match e.v() {
             V::S(v) if g.layout(to).size == 1 << lg => (e, self.retype(v, to, u)),
             V::S(_) => {

@@ -333,6 +333,7 @@ class Layers:
     def __init__(self, seed):
         self.r, self.made, self.names = random.Random(seed), [], 0
         self.generic = 0  # how many of the fns `g0`.. there are
+        self.steps = []  # fns `s0`.. that `merged` calls
         self.arrays = []  # those of the body that is made
         self.in_loop = False  # then nothing is called that may loop itself: twelve layers of that would never end
 
@@ -360,11 +361,15 @@ class Layers:
         k = r.random()
         if k < .3:
             return f'({self.small(r.choice(self.SMALL), d - 1, known)} as usize)'
+        if k > .93:
+            return self.told_twice(d, known)
         if k < .38 and self.arrays:
             return f'({r.choice(self.arrays)}[{x()} & 7] as usize)'
         if not self.in_loop:
             if k < .5:
                 return self.over_slice(d, known)
+            if .58 <= k < .66:
+                return self.pick(self.same_slice, self.merged, self.in_order, self.in_memory, self.in_memory)(known)
             if k < .58 and self.generic:
                 return f'g{r.randrange(self.generic)}::<{self.pick("u8", "u16", "i32", "u64")}>(l, {x()}, {x()}).up()'
         return self.pick(
@@ -406,6 +411,80 @@ class Layers:
         self.in_loop = False
         return found
 
+    def told_twice(self, d, known):
+        """A number from the outcome of a test, maybe its opposite, that decides about something and is a number itself."""
+        b, x, y = self.name(), self.name(), self.name()
+        n = lambda: self.number(d - 2, known)
+        compared = f'(if {x} & 3 == {y} & 3 {{ {x}.cmp(&{y}) }} else {{ {self.pick(f"(({y} & 3) as f64).partial_cmp(&(({x} & 3) as f64)).unwrap()", f"({y} & 3).cmp(&({x} & 3))")} }}) {self.pick("==", "!=")} std::cmp::Ordering::{self.pick("Less", "Greater", "Equal")}'
+        asked = self.pick(compared, compared, f'{x} < {y}', f'{x} & 7 == {y} & 7 || {x} < 9')
+        used = [f'{b} as usize', f'!{b} as usize * 2', f'(if {b} {{ {x} }} else {{ {y} }})', f'(if !{b} {{ {x} }} else {{ 11 }})', f'({b} as u8 + 7) as usize']
+        self.r.shuffle(used)
+        return f'({{ let ({x}, {y}) = ({n()}, {n()}); let {b} = {self.pick("!", "")}({asked}); {" ^ ".join(used[:self.r.randint(2, 4)])} }})'
+
+    # Total orders of an `E`, with a float or without.
+    ORDERS = ['if x.0 == y.0 { x.1.cmp(&y.1) } else { y.0.partial_cmp(&x.0).unwrap() }', 'if x.0 != y.0 { x.0.partial_cmp(&y.0).unwrap() } else { y.1.cmp(&x.1) }', 'x.0.total_cmp(&y.0).then(x.1.cmp(&y.1))',
+              'x.1.cmp(&y.1).then_with(|| y.0.partial_cmp(&x.0).unwrap())', '(x.1 & 7, x.0 as i32).cmp(&(y.1 & 7, y.0 as i32)).then(x.1.cmp(&y.1))', 'match x.0.partial_cmp(&y.0) { Some(Equal) | None => x.1.cmp(&y.1), Some(o) => o }']
+
+    def elements(self, known, most):
+        """An iterator over a few `E`."""
+        i = self.name()
+        return f'(0..{self.r.randint(0, most)}usize).map(|{i}| E((({i} * {self.r.choice([3, 5, 7])} ^ {self.number(0, known)}) % {self.r.randint(1, 4)}) as f64, {i}.wrapping_mul(37) % 19))'
+
+    def merged(self, known):
+        """A number from steps through two halves, as a sort merges them: pointers move on by the outcome of a comparison, and a fn hands them back."""
+        k = len(self.steps)
+        uses = [f'l = l.wrapping_add({self.pick("first", "!first")} as usize & 1);', f'r = r.wrapping_add({self.pick("first", "!first")} as usize);', 'if first { n ^= 5; } else { n += 3; }', 'n += first as usize;']
+        self.r.shuffle(uses)
+        uses = ' '.join(uses[:self.r.randint(2, 5)])
+        said = self.pick('==', '==', '!=')
+        self.steps.append(f'#[inline(always)] unsafe fn s{k}<L: FnMut(&E, &E) -> bool>(mut l: *const E, mut r: *const E, mut n: usize, f: &mut L) -> (*const E, *const E, usize) {{ unsafe {{ let first = {self.pick("!", "!", "")}f(&*r, &*l); '
+                          f'let from = if {self.pick("", "!")}first {{ l }} else {{ r }}; n = n.wrapping_add((*from).1){self.pick("", " ^ (*l).1", ".wrapping_mul(31) ^ (*r).1")}; {uses} (l, r, n) }} }}\n'
+                          f'#[inline(never)] unsafe fn m{k}<L: FnMut(&E, &E) -> bool>(v: &[E], f: &mut L) -> usize {{ unsafe {{ let half = v.len() / 2; let (mut l, mut r, mut n) = (v.as_ptr(), v.as_ptr().add(half), 0); for _ in 0..half {{ (l, r, n) = s{k}(l, r, n, f); }} n }} }}\n'
+                          f'{self.pick("#[inline(always)] ", "")}fn b{k}(x: &E, y: &E) -> bool {{ use std::cmp::Ordering::*; ({self.r.choice(self.ORDERS)}) {said} {self.pick("Less", "Greater")} }}')
+        call = f'&mut {self.pick("|x: &E, y: &E| ", "|x, y| ")}b{k}(x, y)'
+        return f'({{ let v: Vec<E> = {self.elements(known, 12)}.collect(); (unsafe {{ m{k}(&v, {call}) }}) & 0xffff }})'
+
+    def in_memory(self, known):
+        """A number from a fn whose slice, as a parameter or a variable, has its address taken: then it lies in memory. Beside it small values are copied."""
+        k, r = len(self.steps), self.r
+        part = lambda: self.pick('b"other one"', '&v[v.len() / 2..]', '&v[..v.len().min(y & 7)]', 'w', '&v[(x & 3).min(v.len())..]')
+        test = lambda: self.pick('x > y', 'x & 1 == 0', 'v.len() > 3', 'y & 3 != 1')
+        does = [f'if {test()} {{ v = {part()}; }}', f'v = {part()};', 'cut(&mut v);', 'held(&v);', 'n = n.wrapping_mul(31) ^ v.len();', 'n = n.wrapping_mul(31) ^ length(&v);', f'let a = S1({self.pick("x", "y", "n")}); let b = a; held(&a); held(&b); n ^= b.0;',
+                f'let a = (x as u32, {self.pick("y", "n")} as u8); let b = a; held(&a); held(&b); n ^= b.0 as usize ^ (b.1 as usize) << 9;', 'n = n.wrapping_mul(7) ^ v.first().map_or(300, |x| *x as usize);', f'if {test()} {{ let to = {part()}; let o = std::mem::replace(&mut v, to); n ^= o.len(); held(&o); }}',
+                'let f = |i: usize| v.get(i).map_or(77, |x| *x as usize); n ^= f(x & 7); held(&f);', 'for i in 0..y & 3 { if v.len() > i { cut(&mut v); } n = n.wrapping_mul(3) ^ v.len(); }']
+        body = [r.choice(does) for _ in range(r.randint(2, 5))]
+        # Mostly a small copy, a new value, and both as a parameter: these are what other passes look at.
+        body += [x for x in (does[6], does[r.randrange(2)]) if r.random() < .75]
+        r.shuffle(body)
+        body = ' '.join(body)
+        param, begin = self.pick(("mut v: &'l [u8]", ''), ("mut v: &'l [u8]", ''), ("mut v: &'l [u8]", ''), ("w0: &'l [u8]", 'let mut v = w0; '))
+        self.steps.append(f'{self.pick("#[inline(never)] ", "#[inline(never)] ", "")}fn s{k}<\'l>({param}, w: &\'l [u8], x: usize, y: usize) -> usize {{ {begin}let mut n = 1usize; {body} n.wrapping_mul(31) ^ v.len() ^ length(&v) << 5 }}')
+        return f'(s{k}({self.part(known)}, l, {self.number(0, known)}, {self.number(0, known)}) & 0xffff)'
+
+    def in_order(self, known):
+        """A number from what the library sorts and searches by an order."""
+        order = self.r.choice(self.ORDERS)
+        sort = self.pick(f'v.sort_by(|x, y| {order});', f'v.sort_unstable_by(|x, y| {order});', f'v.sort_by(|y, x| {order});', f'let k = v.len() / 2; if k > 0 {{ v.select_nth_unstable_by(k, |x, y| {order}); v[..k].sort_by(|x, y| {order}); }}')
+        find = self.pick('0usize', f'v.iter().max_by(|x, y| {order}).map_or(1, |x| x.1)', f'v.iter().min_by(|x, y| {order}).map_or(1, |x| x.1)', f'v.binary_search_by(|x| {{ let y = &E(1.0, 9); {order} }}).unwrap_or_else(|i| i + 100)', 'v.partition_point(|x| x.0 < 1.0)')
+        return f'({{ use std::cmp::Ordering::*; let mut v: Vec<E> = {self.elements(known, 45)}.collect(); {sort} v.iter().fold({find}, |n, x| n.wrapping_mul(31) ^ x.1 ^ x.0 as usize) & 0xffff }})'
+
+    def same_slice(self, known):
+        """A number from several loops over the same slice, which is empty at first: each gives a reference to an element, or `None`."""
+        self.in_loop = True
+        s, i, sum_ = self.name(), self.name(), self.name()
+        better = lambda: self.pick('if x > y { y } else { x }', 'if x < y { y } else { x }', 'match x.cmp(y) { std::cmp::Ordering::Greater => y, _ => x }', 'match y.cmp(x) { std::cmp::Ordering::Greater => y, _ => x }')
+        one = lambda: self.pick(f'{s}.iter().min()', f'{s}.iter().max()', f'{s}.iter().reduce(|x, y| {better()})', f'{s}.iter().fold(None, |x: Option<&u8>, y| match x {{ Some(x) => Some({better()}), None => Some(y) }})',
+                                f'{s}.iter().rev().max()', f'{s}.iter().min_by_key(|x| **x ^ 5)', f'{s}.iter().max_by(|x, y| y.cmp(x))', f'{s}.iter().skip(1).min()', f'{s}.first()', f'{s}.iter().find(|x| **x as usize == {self.number(0, known)})')
+        rounds = []
+        for _ in range(self.r.randint(1, 3)):
+            x, y = one(), one()
+            rounds.append(self.pick(f'if {x} != {y} {{ {sum_} ^= {i} + 1; }}', f'if {x}.copied() == {y}.copied() {{ {sum_} += 3; }}', f'let (x, y) = ({x}, {y}); {sum_} = {sum_}.wrapping_mul(31) ^ x.map_or(5, |x| *x as usize) ^ y.map_or(9, |y| *y as usize);',
+                                    f'if let (Some(x), Some(y)) = ({x}, {y}) {{ {sum_} = {sum_} * 2 ^ (*x as usize + *y as usize); }}', f'{sum_} ^= match {x} {{ Some(x) => *x as usize, None => match {y} {{ Some(_) => 1000, None => 7 }} }};'))
+        part = self.part(known)
+        self.in_loop = False
+        body = f'let {s} = &all[..{i}]; {" ".join(rounds)}'
+        return f'({{ let all = {self.pick("", "&")}({part}){self.pick("", ".to_vec()")}; let mut {sum_} = 0usize; for {i} in 0..=all.len().min(5) {{ {body} }} {sum_} & 0xffff }})'
+
     def changes(self, sums, known, t):
         """What happens in a round of a loop: `sums` and arrays change, and it may go on at once, end, or leave the fn."""
         l = []
@@ -415,7 +494,7 @@ class Layers:
                 l.append(f'{self.r.choice(sums)} = {self.number(2, known + sums)};')
             elif k < .6 and self.arrays:
                 a = self.r.choice(self.arrays)
-                l.append(self.pick(f'{a}[{self.number(1, known + sums)} & 7] = {self.small("u16", 2, known + sums)};', f'{a}.swap({self.number(0, known)} & 7, {self.number(0, sums)} & 7);', f'stir(&mut {a}, {self.number(1, known + sums)});'))
+                l.append(self.pick(f'{a}[{self.number(1, known + sums)} & 7] = {self.small("u16", 2, known + sums)};', f'{a}.swap({self.number(0, known)} & 7, {self.number(0, sums)} & 7);', f'let n = {self.number(1, known + sums)}; stir(&mut {a}, n);'))
             elif k < .75:
                 l.append(f'if {self.test(1, known + sums)} {{ {self.r.choice(sums)} = {self.number(1, known + sums)}; {self.pick("continue", "break", "")} }}')
             elif k < .82:
@@ -529,7 +608,7 @@ class Layers:
                 # Bytes that are found and some that are not, from several places.
                 calls.append(f'{{ let mut k = K{i} {{ l: b"one\\x01two\\x03three\\x0de", last: {start}, sum: {i} }}; let mut h = {a}u64; for i in 0..6usize {{ let r = k.step((i * 3 + {a}) % 17, [{b}, 1, 3, 13, 101, 9][i]); '
                              f'h = mix(h, k.sum as u64 ^ r as u64); h = mix(h, {self.hashed(t)}); }} h64(h); nl(10); }}')
-        return '\n'.join([self.LOWEST, *fns]) + '\npub fn main() { ' + ' '.join(calls) + ' }\n'
+        return '\n'.join([self.LOWEST, *self.steps, *fns]) + '\npub fn main() { ' + ' '.join(calls) + ' }\n'
 
     @staticmethod
     def hashed(t):
@@ -543,7 +622,12 @@ trait Num: Copy { fn up(self) -> usize; fn down(n: usize) -> Self; fn add(self, 
 macro_rules! nums { ($($t:ident)*) => { $(impl Num for $t { fn up(self) -> usize { self as usize } fn down(n: usize) -> Self { n as $t } fn add(self, o: Self) -> Self { self.wrapping_add(o) } })* } }
 nums! { u8 u16 i32 u64 }
 fn stir(m: &mut [u16], n: usize) { let k = m.len(); m[n % k] = m[(n >> 3) % k].wrapping_add(n as u16); }
+#[derive(Clone, Copy, Debug)] struct E(f64, usize);
 struct W<T>(T);
+#[derive(Clone, Copy)] struct S1(usize);
+#[inline(never)] fn held<T>(x: &T) { std::hint::black_box(x); }
+#[inline(never)] fn length(x: &&[u8]) -> usize { x.len() }
+#[inline(never)] fn cut(x: &mut &[u8]) { if let Some((_, l)) = x.split_first() { *x = l; } }
 #[inline(never)] fn made<T>(t: T) -> T { t }
 #[inline(never)] fn boxed<T>(t: T) -> Box<T> { Box::new(t) }
 fn wrap<T>(t: T) -> W<T> { W(made(t)) }
@@ -671,4 +755,4 @@ if __name__ == '__main__':
     for x in bad[:30]: print(x)
     print(f'{sum(r[1] for r in res)} programs compared, {sum(r[2] for r in res)} rejected by rustc, {len(bad)} differences' + (f' (in {D})' if bad else ''))
     if not bad: shutil.rmtree(D)
-    sys.exit(bool(bad))
+    sys.exit(bool(bad) or not sum(r[1] for r in res))

@@ -529,7 +529,7 @@ impl Emit for Cg<Arm64> {
         g: &G,
         cgs: &[Self],
         _: &[crate::link::Batch],
-        fnpos: &crate::util::VArr<crate::link::FnPlace>,
+        fnpos: &crate::util::VArr<crate::link::FnPlace, FnId>,
         o: crate::link::Order,
         threads: usize,
     ) -> (*mut u8, usize) {
@@ -1134,7 +1134,7 @@ impl Emit for Cg<Arm64> {
                 return;
             }
             op::CAST => {
-                let (from, to) = (self.k(g, b, y), self.k(g, b, ins.ty));
+                let (from, to) = (self.k(g, b, Ty::of_bits(y)), self.k(g, b, ins.ty));
                 if (from | to) & FL != 0 {
                     return self.fcast(b, i, from, to);
                 }
@@ -1539,7 +1539,7 @@ impl Emit for Cg<Arm64> {
                 self.w(rrr(0x0a000000 | o | s, d, n, m));
                 self.fin(b, i, d);
             }
-            op::NOT if ins.ty & LOCAL != 0 && res(g, b.ltres, ins.ty) == t::BOOL || ins.ty == t::BOOL => {
+            op::NOT if ins.ty.is_local() && res(g, b.ltres, ins.ty) == t::BOOL || ins.ty == t::BOOL => {
                 let m = self.reg(b, x, A);
                 let d = self.dst(b, i);
                 self.w(0x52000000 | d | m << 5);
@@ -1761,7 +1761,7 @@ impl Emit for Cg<Arm64> {
         let e = ins.a as usize;
         let l = g.layout(res(g, b.ltres, ins.ty));
         let (dp, doff, val, cnt) =
-            (b.extra[e], b.extra[e + 1], b.extra[e + 2], g.flen(b.ltres, b.extra[e + 3], l.size));
+            (b.extra[e], b.extra[e + 1], b.extra[e + 2], g.flen(b.ltres, Len::of_bits(b.extra[e + 3]), l.size));
         if l.size == 0 || cnt == 0 {
             self.drop1(b, dp);
             self.drop1(b, val);

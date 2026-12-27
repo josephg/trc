@@ -201,8 +201,8 @@ def all_steps(setup, changed):
             # All of our programs here, plain and with -O, as each mended bug has one: a quarter of a minute. Else a sample.
             which = shlex.join(all_programs) if target == LINUX and name in ("", "-O") else programs
             steps.append((f"{short}{name}", f"tests/target.sh {compiler} {target} {which} {more}", {"FLAGS": options, "JOBS": "16" if which != programs else "4"}))
-    # Without the places of panics, which on wasm are in globals. One reads them.
-    quiet = shlex.join(f for f in shlex.split(programs) if f != "tests/run_bugs/derive_track.rs")
+    # Without the places of panics, which on wasm are in globals.
+    quiet = shlex.join(check.without_places(shlex.split(programs)))
     steps.append(("wasm-quiet", f"tests/target.sh {compiler} {WASM} {quiet}", {"FLAGS": "--no-panic-messages"}))
     for name, options in [("", ""), ("-O", "-O")]:
         steps.append((f"realtests{name}", f"tools/realtests.sh {compiler}", {"FLAGS": options}))
@@ -272,8 +272,8 @@ def all_steps(setup, changed):
 
 
 def only_ok(command):
-    """For scripts that print a line for each file: fails if one does not begin with `ok`."""
-    return f"! {command} | grep -v '^ok'"
+    """For scripts that print a line for each file: fails if one does not begin with `ok`, and if there is none at all, as when the script did not begin."""
+    return f"out=$({command}); grep -v '^ok' <<< \"$out\" && exit 1; n=$(grep -c '^ok' <<< \"$out\"); echo \"$n ok\"; [ $n != 0 ]"
 
 
 def run_step(setup, step):
@@ -370,6 +370,7 @@ def run_all_steps(args):
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
         results = list(pool.map(lambda s: run_step(setup, s), steps))
     print()
+    check.report_not_run([(name, output) for name, _, _, output in results])
     failed = report(args.commit, results)
     print(f"\nquick: {len(steps) - failed} of {len(steps)} steps passed, {time.time() - started:.0f} s")
     return failed != 0

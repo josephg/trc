@@ -1,7 +1,7 @@
 #!/bin/bash
 # link.sh COMPILER : programs that need other dynamic libraries than C's: one made here with `cc`, named by an attribute or by `-l`, also of a library crate; frameworks on a Mac.
 D=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); T=$(mktemp -d); cd $T; ulimit -t 20; n=0; bad=0
-command -v cc > /dev/null || { echo "link: skipped, no cc"; rm -rf "$T"; exit 0; }
+command -v cc > /dev/null || { echo "NOT RUN: link: there is no cc"; rm -rf "$T"; exit 0; }
 ok() { if [ "$2" = "$3" ]; then n=$((n + 1)); else echo "BAD link, $1: $2, not $3"; bad=1; fi; }
 echo 'int twice(int x) { return 2 * x; } int counter = 5;' > dy.c
 case $(uname) in Darwin) cc -dynamiclib dy.c -o libdy.dylib -install_name $T/libdy.dylib;; *) cc -shared -fPIC dy.c -Wl,-soname,libdy.so.1 -o libdy.so; ln -s libdy.so libdy.so.1;; esac || { echo "BAD link: cc"; rm -rf "$T"; exit 1; }
@@ -51,6 +51,18 @@ for o in "-O2" "-O0" "-Os -fcommon"; do
   cc -fPIC $o -c s1.c s2.c s3.c && rm -f libst.a && ar rcs libst.a s3.o s2.o s1.o 2> /dev/null || { echo "BAD link: cc $o"; bad=1; }
   $D s.rs -L native=$T -o s; ok "static, $o" "$(./s)" "three two"
 done
+# On Linux a name that no library has is an error, as it is for a linker: else only the start of the program would tell. The arguments that allow it do.
+if [ "$(uname)" = Linux ]; then
+  echo 'extern "C" { fn nobody_has(); static NEITHER: i32; } mod m { pub fn by() { unsafe { super::nobody_has() } } } fn main() { m::by(); println!("{}", unsafe { NEITHER }); }' > un.rs
+  $D un.rs -o un > un.said 2>&1; ok "undefined: error" "$? $(grep -cF -e 'error: undefined symbol: `nobody_has`' -e '--> un.rs:1:17' -e '`nobody_has` is referenced by `un::m::by`' -e 'undefined symbol: `NEITHER`' -e '`NEITHER` is referenced by `un::main`' un.said)" "1 5"
+  for a in --unresolved-symbols=ignore-all -z,undefs --warn-unresolved-symbols; do rm -f un; $D un.rs -C link-arg=-Wl,$a -o un > un.said 2>&1; ok "undefined: $a" "$? $(grep -c '^warning: undefined symbol' un.said) $(ls un)" "0 $([ $a = --warn-unresolved-symbols ] && echo 2 || echo 0) un"; done
+  sed 's/fn main/#[allow(dead_code)] pub fn main_/; s/$/ fn main() {}/' un.rs > never.rs; $D never.rs -o never && ./never; ok "undefined, but never called" $? 0
+  # Newer than our table of names, which is that of glibc 2.17: the libraries of this machine know.
+  echo 'extern "C" { fn gettid() -> i32; } fn main() { println!("{}", unsafe { gettid() } as u32 == std::process::id()); }' > tid.rs
+  $D tid.rs -o tid; ok "a name of a newer libc" "$(./tid)" true
+  echo 'extern "C" { fn twice(x: i32) -> i32; fn thrice(x: i32) -> i32; } fn main() { println!("{}", unsafe { twice(1) + thrice(1) }); }' > dy2.rs
+  $D dy2.rs -L $T -ldy -o dy2 > un.said 2>&1; ok "undefined in a dynamic library" "$? $(grep -c 'error: undefined symbol: `thrice`' un.said) $(grep -c 'symbol: `twice`' un.said)" "1 1 0"
+fi
 # A fn that is never to be reached has no code, and its section is empty.
 echo 'void never(void) { __builtin_unreachable(); } static int one = 1; int first(int x) { if (x > 100) never(); return x + one; } void (*held)(void) = never;' > n1.c
 echo 'void never(void); int entry(int x) { extern int first(int); if (x == 77) never(); return first(x); }' > n2.c

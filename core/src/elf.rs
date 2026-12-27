@@ -11,7 +11,7 @@
 //!   data of C libraries; what each thread gets a copy of; all other data. Behind that, only in memory, large zeros.
 //! - Can be read: tables for the loader and for the unwinder.
 //! - Not loaded, and only with a table of symbols: that, the names of the sections, what `-g` adds, section headers.
-use crate::{cg::*, glob::*, link::*, objs::*, unwind::*, util::*};
+use crate::{cg::*, glob::*, link::*, objs::*, undefined, unwind::*, util::*};
 use std::sync::atomic::Ordering::*;
 
 const PAGE: usize = 0x1000;
@@ -740,7 +740,7 @@ impl Routines {
 /// Makes the program and gives its bytes. First it is found out what the program needs from elsewhere, for the number
 /// of imports decides where everything is. Then the tables are made that say where things are, and at last all is
 /// written into the image, the code by several threads.
-pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threads: usize) -> (*mut u8, usize) {
+pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order, threads: usize) -> (*mut u8, usize) {
     // Position-independent, like what rustc makes. The code always is; only pointers in data need the loader.
     let code_objects = std::mem::take(&mut o.code_objects);
     let is_freebsd = g.target.os == "freebsd";
@@ -756,12 +756,18 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threa
     let statics = extern_statics(g, cgs, &o, &mut names);
     let mut weak = weak_imports(g, &statics, strong);
 
-    let (mut libs, archives) = native_libs(g, &soname);
+    let mut native = native_libs(g, &soname);
     let (tries, core_panics, unwinds) = (o.tries, o.core_panics, o.unwinds);
     let has_frames = o.unwinds || o.walks;
     let copied = thread_statics(g, &o);
-    let mut c_objects =
-        Objects::load(g, &archives, &mut names, largest_align(g, &copied), &|n| version(os.libs, n).is_some());
+    let mut c_objects = Objects::load(
+        g,
+        &native.archives,
+        std::mem::take(&mut o.c_files),
+        &mut names,
+        largest_align(g, &copied),
+        &|n| version(os.libs, n).is_some(),
+    );
 
     let vars: Vec<usize> = os.vars.iter().map(|n| number_in(&mut names, n)).collect();
     let start_import = number_in(&mut names, os.start);
@@ -776,14 +782,29 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threa
     }
 
     // Where the unwinder is, for a program that names it itself. Else it is opened when something panics.
-    if names.iter().any(|n| n.starts_with("_Unwind_")) && !libs.iter().any(|l| l == "libgcc_s.so.1") {
-        libs.push("libgcc_s.so.1".into());
+    if names.iter().any(|n| n.starts_with("_Unwind_")) && !native.dynamic.iter().any(|l| l == "libgcc_s.so.1") {
+        native.dynamic.push("libgcc_s.so.1".into());
     }
     if is_freebsd {
-        libraries_for_freebsd(os, &names, &mut libs);
+        libraries_for_freebsd(os, &names, &mut native.dynamic);
     }
     weak.extend((0..names.len()).filter(|i| names[*i].ends_with('@')));
     let versions = Versions::new(os, &mut names, &weak);
+    // A name without a version that nobody else has, either.
+    let is_there = |n: &str| {
+        os.vars.contains(&n)
+            || os.parts.iter().any(|p| p.0 == n)
+            || is_freebsd && BSD.iter().any(|x| !x.2.is_empty() && n.starts_with(x.2))
+    };
+    let is_open = |i: &usize| {
+        versions.of[*i].is_none() && !weak.contains(i) && !c_objects.local.contains_key(i) && !is_there(names[*i])
+    };
+    let open: Vec<&str> = (0..names.len()).filter(is_open).map(|i| names[i]).collect();
+    if !open.is_empty() {
+        let whole = undefined::Code { cgs, order: &o, places: fnpos };
+        undefined::check(g, &whole, open, &mut native);
+    }
+    let libs = native.dynamic;
     let imports = names.len();
 
     // ---- Where everything is.
@@ -859,7 +880,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threa
     let main = if unwinds {
         routines.wrappers
     } else {
-        code(CodeRef::of_fn(*g.main))
+        code(CodeRef::of_fn(g.main.unwrap()))
     };
     crate::subt("place");
 
@@ -912,7 +933,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threa
     // ---- The pointers that the loader fills in.
 
     let mut relocations: Vec<Relocation> = vec![];
-    let ours = |f: u32| own_address(g, f, fnpos, &code, &p.object_at);
+    let ours = |f: LinkedBits| own_address(g, f, fnpos, &code, &p.object_at);
     let address_of = |x: &Spot| match x {
         Spot::Sec(s, o) => c_objects.at(*s, *o) as u64,
         Spot::Own(f) => ours(*f) as u64,
@@ -1174,7 +1195,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threa
         put_code(asm);
     }
     if unwinds {
-        put_code(around_main(routines.wrappers, code(CodeRef::of_fn(*g.main)), unwinding(part::MAIN)));
+        put_code(around_main(routines.wrappers, code(CodeRef::of_fn(g.main.unwrap())), unwinding(part::MAIN)));
     }
     if tries {
         put_code(attempt(routines.wrappers + TRY));
@@ -1392,7 +1413,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threa
             let field = unsafe { begin.add(offset) };
             let to = match r.refers_to() {
                 RelocTarget::Code(x) => {
-                    let f = x.as_fn().filter(|f| g.fns[*f as usize].body == 0);
+                    let f = x.as_fn().filter(|f| !g.fns[*f].has_body());
                     // Not 0 only for a place within the code of a `global_asm!`, see `asm::far_entry`.
                     // SAFETY: as for `field`.
                     let within = unsafe { (field as *const u32).read_unaligned() } as usize;
@@ -1402,7 +1423,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threa
                             Some(f) if g.meant(f).is_none() => pointer_to(g.number_of(f)),
                             // It was only declared when this code of an image was made, and is in the program after
                             // all.
-                            Some(f) if f < g.base.fns || g.win.no != 0 && g.fns[f as usize].cabi => {
+                            Some(f) if f < g.base.fns || g.win.no != 0 && g.fns[f].cabi => {
                                 // SAFETY: such a reference has an instruction in front.
                                 unsafe { no_pointer(field) };
                                 code(x)

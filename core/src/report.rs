@@ -2,7 +2,7 @@
 use crate::change::{Change, Patch};
 use crate::excerpt::{self, Expansion, Mark, Part, Section};
 use crate::expansions::Made;
-use crate::fail::{Edit, InText, Labelled, Remark};
+use crate::fail::{unless_wrong, Edit, InText, Labelled, Remark};
 use crate::fx::operands::Turn;
 use crate::helps::Wrong;
 use crate::lex::Token;
@@ -16,7 +16,7 @@ use std::sync::{Mutex, MutexGuard};
 pub struct Errors {
     all: Mutex<Vec<CompileError>>,
     /// The fns in whose bodies an error is, with that: there may be more, see recover.rs.
-    bodies: Mutex<Vec<(u32, CompileError)>>,
+    bodies: Mutex<Vec<(FnId, CompileError)>>,
 }
 
 impl Errors {
@@ -28,6 +28,9 @@ impl Errors {
     }
     pub fn add(&self, g: &G, mut e: CompileError) {
         g.blame(&mut e);
+        if !e.is_internal() {
+            crate::internal::errors_are_known();
+        }
         self.list().push(e);
     }
     /// The same for one that `fx` has found, whose state is not to be trusted then.
@@ -42,7 +45,7 @@ impl Errors {
         }
     }
     /// What `read` makes of the body of `f`, if there is no error in it.
-    pub fn in_body<'g, R>(&self, fx: &mut Fx<'g>, f: u32, read: impl FnOnce(&mut Fx<'g>) -> R) -> Option<R> {
+    pub fn in_body<'g, R>(&self, fx: &mut Fx<'g>, f: FnId, read: impl FnOnce(&mut Fx<'g>) -> R) -> Option<R> {
         match guard(|| read(fx)) {
             Ok(r) => Some(r),
             Err(mut e) => {
@@ -70,7 +73,16 @@ impl Errors {
             errs.extract_if(.., |e| e.has_code("E0046")).for_each(|e| g.keep(e));
         }
         let kept = if g.lenient.on { g.take_kept() } else { vec![] };
-        for (f, first) in std::mem::take(&mut *self.bodies.lock().unwrap()) {
+        let mut bodies = std::mem::take(&mut *self.bodies.lock().unwrap());
+        // That of an `async fn` was read before the others, to find out what it gives.
+        for e in errs.iter().filter(|e| e.has_code("E0599") && e.tok < crate::X0) {
+            let f = crate::around::fn_id_around(g, e.tok);
+            let Some(f) = f.filter(|f| g.fns[*f].asyn && bodies.iter().all(|known| known.0 != *f)) else {
+                continue;
+            };
+            bodies.push((f, e.clone()));
+        }
+        for (f, first) in bodies {
             errs.retain(|e| (e.tok, &e.msg) != (first.tok, &first.msg));
             let more = crate::recover::all_errors(g, f, first);
             errs.extend(
@@ -82,6 +94,12 @@ impl Errors {
         if g.lenient.on {
             leave_out_doubted(g, &mut errs, &kept);
         }
+        // What was found of a body before all is known is told as it was found with that.
+        let is_better_known = |old: &CompileError| {
+            let is_same = |e: &CompileError| e.tok == old.tok && e.code() == old.code();
+            old.code().is_some() && errs.iter().any(is_same)
+        };
+        let kept: Vec<CompileError> = kept.into_iter().filter(|old| !is_better_known(old)).collect();
         tell_all(g, &errs, &kept)
     }
 }
@@ -91,7 +109,13 @@ impl Errors {
 fn leave_out_doubted(g: &G, errs: &mut Vec<CompileError>, declared: &[CompileError]) {
     let about_types = ["E0277", "E0282", "E0283", "E0308", "E0369", "E0599"];
     let of_types = declared.iter().filter(|e| !e.has_code("E0277"));
-    let doubtful: Vec<u32> = of_types.flat_map(|e| g.heads_of(e.tok)).collect();
+    let heads = |e: &CompileError| {
+        g.heads_of(e.tok)
+            .into_iter()
+            .map(|head| (head, e.has_code("E0392")))
+            .collect::<Vec<_>>()
+    };
+    let doubtful: Vec<(u32, bool)> = of_types.flat_map(heads).collect();
     // A trait that there can be no `dyn` of is so wherever it is named.
     let no_dyn: Vec<String> = declared
         .iter()
@@ -102,8 +126,15 @@ fn leave_out_doubted(g: &G, errs: &mut Vec<CompileError>, declared: &[CompileErr
     let no_dyn: Vec<&str> = no_dyn.iter().flat_map(|msg| crate::recover::words(msg)).collect();
     errs.retain(|e| {
         let mut names = e.texts().flat_map(crate::recover::words);
-        let mut doubted =
-            || names.any(|name| no_dyn.contains(&name) || doubtful.iter().any(|sym| g.name(*sym) == name));
+        let mut doubted = || {
+            names.any(|name| {
+                no_dyn.contains(&name)
+                    || doubtful.iter().any(|(sym, is_unused)| {
+                        // A parameter that is not used changes nothing in what the type has.
+                        g.name(*sym) == name && !(*is_unused && e.has_code("E0599"))
+                    })
+            })
+        };
         !(about_types.iter().any(|code| e.has_code(code)) && doubted())
     });
 }
@@ -228,9 +259,19 @@ fn leave_out_ours(all: &mut Vec<Told>) {
         "invalid constant expression",
     ];
     let is_ours = |e: &Told| ours.iter().any(|begins| e.msg.starts_with(begins));
+    let remember = |l: &[Told]| {
+        let internal = l.iter().filter(|e| e.msg.starts_with(crate::fail::INTERNAL));
+        internal.for_each(|e| crate::internal::remember(e.msg.clone()));
+    };
     if all.iter().all(is_ours) {
         all.sort_by_key(|e| e.order);
+        if let [first, others @ ..] = &all[..] {
+            remember(others);
+            crate::internal::is_the_error(&first.msg);
+        }
         all.truncate(1);
+    } else {
+        remember(all);
     }
     leave_out(all, is_ours);
 }
@@ -500,7 +541,7 @@ pub fn no_main(g: &G) -> &'static str {
         .lock()
         .unwrap()
         .iter()
-        .any(|e| e.1 == attr::HANDLER && e.0 >= g.base.fns)
+        .any(|e| e.1 == attr::HANDLER && e.0 >= g.base.fns.into())
     {
         return "`#[panic_handler]` function required, but not found";
     }
@@ -513,9 +554,9 @@ pub fn no_main(g: &G) -> &'static str {
 
 #[cold]
 pub fn foreign_main(g: &G) {
-    for f in g.base.fns as usize..g.fns.len() {
+    for f in g.own_fns() {
         let f = &g.fns[f];
-        if f.name == lex::s::MAIN && f.body == 0 && f.home.is_own() && f.self_ty == NONE && g.own(f.sig) {
+        if f.name == lex::s::MAIN && !f.has_body() && f.home.is_own() && f.self_ty == Ty::NONE && g.own(f.sig) {
             fail(attr::head_of(g, f.sig - 1), "the `main` function cannot be declared in an `extern` block");
         }
     }
@@ -546,9 +587,12 @@ pub fn without_main(g: &G) -> CompileError {
     let place = behind_root(g);
     let mut error = CompileError::new(0, msg).with_code(601);
     error.at = place;
-    let mut elsewhere: Vec<u32> = (g.base.fns as usize..g.fns.len())
+    let mut elsewhere: Vec<u32> = g
+        .own_fns()
         .map(|f| &g.fns[f])
-        .filter(|f| f.name == lex::s::MAIN && f.home.is_own() && f.self_ty == NONE && f.sig < crate::X0 && g.own(f.sig))
+        .filter(|f| {
+            f.name == lex::s::MAIN && f.home.is_own() && f.self_ty == Ty::NONE && f.sig < crate::X0 && g.own(f.sig)
+        })
         .map(|f| attr::head_of(g, f.sig - 1))
         .collect();
     elsewhere.sort_unstable();
@@ -697,7 +741,7 @@ pub fn told_as(g: &G, e: &CompileError) -> Told {
         Some((f, o)) => (f.rank.load(Relaxed), o - f.s),
         None => (g.order(tok).0, g.cut(tok).map_or(0, |c| g.offset(tok) - c.file.s)),
     };
-    let turn = guard(|| crate::fx::operands::turn(g, &e)).ok().flatten();
+    let turn = unless_wrong(|| crate::fx::operands::turn(g, &e)).flatten();
     let turn =
         turn.map_or((0, Turn::Here), |(operand, turn)| (g.offset(operand).saturating_sub(g.offset(e.tok)), turn));
     Told {
@@ -733,10 +777,14 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
         let derives = crate::helps::derived(g, unmet).is_some();
         crate::unimplemented::explained(g, unmet, tok, derives)
     };
-    let explained = unmet.and_then(|unmet| guard(|| explained(unmet)).ok());
+    let explained = unmet.and_then(|unmet| unless_wrong(|| explained(unmet)));
     let start = if e.spot == 0 { tok } else { e.spot };
     let mut derived = explained.unwrap_or_else(|| {
         // Of a name in a macro what its text has around it counts.
+        if e.has_code("E0599") {
+            // All is said already.
+            return labels::Derived::default();
+        }
         labels::derived(g, msg, if msg.starts_with("cannot find ") { start } else { tok })
     });
     let given = e.more.as_ref().map(|more| more.label.clone()).filter(|label| !label.is_empty());
@@ -745,9 +793,17 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     } else {
         usual
     };
-    let label = crate::closures::shortened(&derived.label.take().or(given).unwrap_or(usual));
+    let label = derived.label.take().or(given).unwrap_or(usual);
+    let label = if e.has_code("E0599") {
+        label
+    } else {
+        crate::closures::shortened(&label)
+    };
     let in_text = e.more.as_ref().map_or(&[][..], |more| &more.in_text);
-    let mut extent = e.more.as_ref().and_then(|more| more.extent).unwrap_or(extent);
+    // What ends in the text that a macro made says nothing of the call, which is shown instead.
+    let is_of_macro = |extent: &Extent| matches!(extent, Extent::UpTo(end) if *end >= crate::X0 && start < crate::X0);
+    let given_extent = e.more.as_ref().and_then(|more| more.extent);
+    let mut extent = given_extent.filter(|extent| !is_of_macro(extent)).unwrap_or(extent);
     let (beside, remarks) = e.more.as_ref().map_or((&[][..], &[][..]), |more| (&more.beside, &more.remarks));
     let (mut beside, mut remarks) = (beside.to_vec(), remarks.to_vec());
     // The same text is said of an operator and of an argument, which is marked as a whole.
@@ -770,11 +826,11 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     // Where the macro was called and where it is defined, if the place is in a definition.
     let mut calls = vec![];
     if e.at.is_some() && e.spot != 0 && e.spot != e.tok && tok != 0 {
-        let around = guard(|| crate::invocation::beside(g, e.spot, crate::invocation::call_around(g, tok)));
+        let around = unless_wrong(|| crate::invocation::beside(g, e.spot, crate::invocation::call_around(g, tok)));
         calls = around.unwrap_or_default();
     }
     let of_size = msg.starts_with("the size for values of type `").then(|| g.lang_tr(La::TSIZED));
-    let implementers = unmet.and_then(|unmet| guard(|| crate::implementers::remark(g, unmet)).ok().flatten());
+    let implementers = unmet.and_then(|unmet| unless_wrong(|| crate::implementers::remark(g, unmet)).flatten());
     if let Some(tr) = unmet.map(|unmet| unmet.asked).or(of_size) {
         let of_question = unmet
             .map(|unmet| crate::fx::question_mark::reasons(g, start, unmet))
@@ -805,7 +861,10 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     let is_new = |note: &Remark| remarks.iter().all(|remark| remark.text != note.text);
     let notes: Vec<Remark> = marks::notes(msg).into_iter().filter(is_new).collect();
     remarks.splice(at..at, notes);
-    let proposals = {
+    let proposals = if given_extent.is_some_and(|extent| is_of_macro(&extent)) {
+        // What a macro has made cannot be changed.
+        vec![]
+    } else {
         let wanted = e.more.as_ref().and_then(|more| more.wanted.as_deref());
         crate::helps::proposals(g, &Wrong { msg, tok: start, label: &label, code: e.code(), wanted, unmet })
     };
@@ -892,7 +951,7 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
         sections: {
             let of_place = |(i, label): (usize, &Labelled)| {
                 let is_call = label.extent == Extent::Call;
-                let marked = Marked::of(g, label, !is_call && (i == 0 || remark.all_primary))?;
+                let marked = Marked::of(g, label, !is_call && (i < remark.primaries.max(1) || remark.all_primary))?;
                 Some(Marked { of_call: is_call, ..marked })
             };
             let of_text = |x: &InText| Marked {

@@ -157,7 +157,7 @@ pub fn ctor_vis(g: &G, a: &Adt) -> u32 {
     } else {
         a.vis
     };
-    if a.kind != 1 {
+    if a.kind != Form::Tuple {
         return v;
     }
     let (mut p, end) = (a.tok + 1, a.tok + g.tok(a.tok).payload());

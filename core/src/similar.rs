@@ -3,7 +3,7 @@
 use crate::around::opener;
 use crate::attr::open_of;
 use crate::distance::best_match;
-use crate::fail::{Applicability, Edit, Labelled, Remark};
+use crate::fail::{unless_wrong, Applicability, Edit, Labelled, Remark};
 use crate::glob::*;
 use crate::importable;
 use crate::labels::Derived;
@@ -13,7 +13,7 @@ use crate::marks::Extent;
 use std::collections::HashMap;
 
 /// The names that each module has of its own, and each enum.
-pub type Names = HashMap<u32, Vec<u32>>;
+pub type Names = HashMap<Owner, Vec<u32>>;
 
 /// Something in scope: its kind, and the token that it is defined at if that is no item.
 struct Found {
@@ -62,7 +62,7 @@ pub fn proposals(g: &G, msg: &str, tok: u32) -> Derived {
     }
     // Of the first name of a path rustc keeps only the help.
     let is_whole = g.tok(tok + 1) != k::PATH;
-    let local = (found.tok != 0 && found.def == 0 && found.kind == "local variable").then_some(found.tok);
+    let local = (found.tok != 0 && found.def.is_none() && found.kind == "local variable").then_some(found.tok);
     if let Some(at) = local.filter(|_| other.strip_prefix('_') == Some(name)) {
         let places = vec![Labelled { tok: at, extent: Extent::Token, label: String::new() }];
         said.notes.push(note(format!("`{other}` defined here"), places));
@@ -71,7 +71,7 @@ pub fn proposals(g: &G, msg: &str, tok: u32) -> Derived {
         return said;
     }
     if is_whole && local.is_none() {
-        let place = if found.def == 0 {
+        let place = if found.def.is_none() {
             (found.tok != 0).then(|| Labelled { tok: found.tok, extent: Extent::Token, label: String::new() })
         } else {
             importable::place_of(g, found.def, String::new())
@@ -91,10 +91,10 @@ pub fn proposals(g: &G, msg: &str, tok: u32) -> Derived {
 
 /// Is `tok` a part of what defines `def`?
 fn is_within(g: &G, tok: u32, def: Def) -> bool {
-    let Some(place) = (def != 0).then(|| importable::place_of(g, def, String::new())).flatten() else {
+    let Some(place) = (def.is_some()).then(|| importable::place_of(g, def, String::new())).flatten() else {
         return false;
     };
-    place.tok <= tok && guard(|| g.skip_item(place.tok)).is_ok_and(|end| tok < end)
+    place.tok <= tok && unless_wrong(|| g.skip_item(place.tok)).is_some_and(|end| tok < end)
 }
 
 pub fn note(text: String, places: Vec<Labelled>) -> Remark {
@@ -109,6 +109,11 @@ fn help(text: &str, edit: Edit, applicability: Applicability) -> Remark {
         applicability,
         ..Remark::default()
     }
+}
+
+/// The same where it is certain.
+pub fn replaced_for_sure(text: &str, tok: u32, with: &str) -> Remark {
+    Remark { applicability: Applicability::MachineApplicable, ..replaced(text, tok, with) }
 }
 
 /// `with` in the place of the token `tok`.
@@ -152,7 +157,7 @@ fn alike(g: &G, msg: &str, what: &str, name: &str, tok: u32) -> Option<(String, 
                 if dk(def) == d::TYPE {
                     found
                         .entry(g.name(sym))
-                        .or_insert(Found { kind: "builtin type", def: 0, tok: 0 });
+                        .or_insert(Found { kind: "builtin type", def: Def::NONE, tok: 0 });
                 }
             }
         }
@@ -165,7 +170,7 @@ fn alike(g: &G, msg: &str, what: &str, name: &str, tok: u32) -> Option<(String, 
                 is_type && what == "type"
             };
             if fits {
-                found.insert(g.name(sym), Found { kind, def: 0, tok: found_at });
+                found.insert(g.name(sym), Found { kind, def: Def::NONE, tok: found_at });
             }
         }
     }
@@ -178,8 +183,8 @@ fn alike(g: &G, msg: &str, what: &str, name: &str, tok: u32) -> Option<(String, 
     let best = best_match(&names, name, None).filter(|best| *best != name)?;
     let found = found.remove(best)?;
     // `const Y: X = X("ö")` does not mean itself.
-    let place = (found.def != 0).then(|| crate::stability::def_at(g, found.def)).flatten();
-    if place.is_some_and(|at| at < tok && guard(|| g.skip_item(at)).is_ok_and(|end| tok < end) && is_value) {
+    let place = (found.def.is_some()).then(|| crate::stability::def_at(g, found.def)).flatten();
+    if place.is_some_and(|at| at < tok && unless_wrong(|| g.skip_item(at)).is_some_and(|end| tok < end) && is_value) {
         return None;
     }
     Some((best.to_string(), found))
@@ -190,7 +195,7 @@ fn item<'a>(g: &'a G, what: &str, sym: u32, def: Def) -> Option<(&'a str, Found)
         "value" | "function" | "function, tuple struct or tuple variant" => importable::fits(g, "value", def),
         _ => importable::fits(g, what, def),
     };
-    (def != 0 && is_needed).then(|| (g.name(sym), Found { kind: importable::kind(g, def), def, tok: 0 }))
+    (def.is_some() && is_needed).then(|| (g.name(sym), Found { kind: importable::kind(g, def), def, tok: 0 }))
 }
 
 /// The module that the path from `start` leads to before `tok`.
@@ -207,13 +212,13 @@ fn module_of_path(g: &G, start: u32, tok: u32) -> Option<u32> {
             _ => {
                 let def = if is_first {
                     match g.scoped(module, sym, 0) {
-                        0 => g.outside(module, sym),
+                        Def::NONE => g.outside(module, sym),
                         def => def,
                     }
                 } else {
                     g.lookup(module, sym, 0)
                 };
-                if dk(def) != d::MOD || def == 0 {
+                if dk(def) != d::MOD || def.is_none() {
                     return None;
                 }
                 di(def) as u32
@@ -244,27 +249,27 @@ pub fn names_of(g: &G, module: u32) -> Vec<u32> {
     let names = g.lenient.names_of_modules.get_or_init(|| {
         let mut all = Names::new();
         g.names.each(|e| {
-            let (owner, name) = ((e.key >> 32) as u32, e.key as u32 - 1);
+            let (owner, name) = (e.owner(), e.sym());
             // Those of macros have a mark of their own.
-            if name < SCOPE && owner & !(TYOWN - 1) & !TYOWN == 0 {
+            if name < SCOPE {
                 all.entry(owner).or_default().push(name);
             }
         });
         all
     });
-    let (mut open, mut seen, mut all) = (vec![module], vec![], vec![]);
+    let (mut open, mut seen, mut all) = (vec![Owner::from(module)], vec![], vec![]);
     while let Some(owner) = open.pop() {
         if seen.contains(&owner) {
             continue;
         }
         seen.push(owner);
         all.extend(names.get(&owner).into_iter().flatten());
-        if owner & TYOWN != 0 {
+        let Some(module) = owner.as_module() else {
             continue;
-        }
-        open.extend(g.globs_of(owner).into_iter().filter_map(|target| match dk(target) {
-            d::MOD => Some(di(target) as u32),
-            d::TYPE => Some(TYOWN | di(target) as u32),
+        };
+        open.extend(g.globs_of(module).into_iter().filter_map(|target| match dk(target) {
+            d::MOD => Some((di(target) as u32).into()),
+            d::TYPE => Some(Owner::of_type(target.ty())),
             _ => None,
         }));
     }
@@ -565,7 +570,7 @@ impl Around {
         if g.tok(of).kind() != k::IDENT || g.tok(of + 1) == k::PATH || dk(def) != d::TYPE {
             return false;
         }
-        let Some(adt) = g.adt(di(def) as Ty).filter(|adt| !adt.is_enum()) else {
+        let Some(adt) = g.adt(def.ty()).filter(|adt| !adt.is_enum()) else {
             return false;
         };
         (0..adt.nfields).any(|i| g.fields[(adt.fields + i) as usize].name == sym)

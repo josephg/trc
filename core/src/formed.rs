@@ -27,7 +27,7 @@ impl Items {
     }
     /// Looks at items until there are none left. `fx` knows the fields that its bodies have asked for.
     pub fn check(&self, g: &G, fx: &mut Fx) {
-        let (adts, impls) = (g.adts.len() - g.base.adts as usize, g.timpls.len() - g.base.timpls as usize);
+        let (adts, impls) = (g.own_adts().len(), g.own_timpls().len());
         loop {
             let from = self.next.fetch_add(FEW, Relaxed);
             if from >= adts + impls {
@@ -37,9 +37,9 @@ impl Items {
                 let l = fx.read(|fx| {
                     fx.reset();
                     if i < adts {
-                        fx.formed_adt(g.base.adts + i as u32)
+                        fx.formed_adt(g.base.adts.nth(i as u32))
                     } else {
-                        fx.formed_impl(g.base.timpls as usize + i - adts)
+                        fx.formed_impl(g.base.timpls.nth((i - adts) as u32))
                     }
                 });
                 let l = l.unwrap_or_default();
@@ -60,9 +60,9 @@ impl Items {
 const FEW: usize = 16;
 
 impl Fx<'_> {
-    fn formed_adt(&mut self, id: u32) -> Vec<(u32, String)> {
+    fn formed_adt(&mut self, id: AdtId) -> Vec<(u32, String)> {
         let g = self.g;
-        let a = &g.adts[id as usize];
+        let a = &g.adts[id];
         if a.nf == 0 || a.tok == 0 {
             return vec![];
         }
@@ -80,20 +80,20 @@ impl Fx<'_> {
         }
         l
     }
-    fn formed_impl(&mut self, im: usize) -> Vec<(u32, String)> {
+    fn formed_impl(&mut self, im: TImplId) -> Vec<(u32, String)> {
         let g = self.g;
         let t = &g.timpls[im];
         // One whose header has an error has no items: those that it seems to have are of others.
         if t.neg || t.tok == 0 || g.traits[t.tr].nt == 0 {
             return vec![];
         }
-        let Some(i) = self.impl_of_trait(im as u32) else {
+        let Some(i) = self.impl_of_trait(im) else {
             return vec![];
         };
         self.read(|fx| fx.read_items(i, im)).unwrap_or_default()
     }
     /// Impl `i` of `G::impl_at`, which is `im` of `G::timpls`: its associated types.
-    fn read_items(&mut self, i: usize, im: usize) -> Vec<(u32, String)> {
+    fn read_items(&mut self, i: usize, im: TImplId) -> Vec<(u32, String)> {
         let g = self.g;
         let (x, t) = (g.impl_at(i), &g.timpls[im]);
         if x.for_tok == 0 {
@@ -133,17 +133,17 @@ impl Fx<'_> {
         for i in (1..tr.np as u32).filter(open) {
             // `trait Of<'n, _B = &'n Self>`: all in the type lives as long as the lifetime that is given. Others are
             // not known here.
-            types.push((NONE, UNKNOWN));
+            types.push((Ty::NONE, UNKNOWN));
             for n in self.lent_self(tr.lt, tr.gt & !GC, i) {
                 let Some(y) = ask.as_ref().and_then(|a| a.lifes.get(n)).filter(|_| mods(me) == 0) else {
                     continue;
                 };
                 let l: Vec<u32> = std::iter::once(*y).chain(p.l.iter().copied()).collect();
-                self.implied(me | REF << 24, &l, &p.tys, &mut outlives, &mut types);
+                self.implied(me.with_pointer(REF), &l, &p.tys, &mut outlives, &mut types);
             }
         }
         let mut l = vec![];
-        for a in g.atys.slice(tr.t0 as usize, tr.nt as usize) {
+        for a in g.atys.slice(tr.t0, tr.nt as usize) {
             let Some(mut q) = self.item_type(i, a.name) else {
                 continue;
             };
@@ -154,8 +154,8 @@ impl Fx<'_> {
             let own_params = if g.tok(q) == k::LT { q } else { 0 };
             if g.tok(q) == k::LT {
                 g.generics(q, |name, _| {
-                    let t = t::PARAM0 + self.psc.len() as u32;
-                    self.psc.push((name, t, 0));
+                    let t = Ty::param(self.psc.len() as u32);
+                    self.psc.push((name, t, cgen::NO_CONST));
                 });
                 self.bind_names(q);
                 self.read_bounds(&[(q, None)], &mut outlives, &mut types, None);
@@ -181,7 +181,7 @@ impl Fx<'_> {
             let n = self.slo.binders[0].n + 1;
             // What the trait asks of the parameters of the item, as `S: Sub` with `trait Sub: 'static`.
             let mut args = g.trargs(t.tr, &t.args).to_vec();
-            args.extend((0..a.np).map(|i| t::PARAM0 + around as u32 + i));
+            args.extend((0..a.np).map(|i| Ty::param(around as u32 + i)));
             let of_own = g.bounds.slice(a.w0 as usize, a.nw as usize).iter();
             let mut known = g.bounds.slice(t.b0 as usize, t.nb as usize).to_vec();
             known.extend(of_own.map(|b| Bound { tr: b.tr, args: g.subst(b.args, &args) }));
@@ -266,16 +266,23 @@ impl Fx<'_> {
         let known =
             |a: u32, b: u32| a == b || env.known.get(a as usize).and_then(|l| l.get(b as usize)).is_none_or(|x| *x);
         for b in to {
-            for x in &p.l {
+            let mut past = 0;
+            for (i, x) in p.l.iter().enumerate() {
                 match slot(*x) {
-                    Slot::Region(x) if x != STATIC && x < BOUND && !known(x, *b) => {
+                    // `type Error: 'static` of a trait holds, whatever the trait is given.
+                    Slot::Proj(j) => {
+                        let t = p.tys[j as usize];
+                        if let Tk::Proj(it, _) = self.g.tys[t.base()] {
+                            if self.item_lives_for_ever(it) {
+                                past = i + 1 + self.g.opened(t).n as usize;
+                            }
+                        }
+                    }
+                    Slot::Region(x) if i >= past && x != STATIC && x < BOUND && !known(x, *b) => {
                         return Some(format!("the type `{}` does not fulfill the required lifetime", self.tn(t)))
                     }
-                    Slot::Param(i) if !self.param_lives(env, t::PARAM0 + i, *b, &known) => {
-                        return Some(format!(
-                            "the parameter type `{}` may not live long enough",
-                            self.tn(t::PARAM0 + i)
-                        ))
+                    Slot::Param(i) if !self.param_lives(env, Ty::param(i), *b, &known) => {
+                        return Some(format!("the parameter type `{}` may not live long enough", self.tn(Ty::param(i))))
                     }
                     _ => {}
                 }
@@ -299,10 +306,10 @@ impl Fx<'_> {
             });
         }
         for (u, b) in types {
-            if u == NONE
+            if u == Ty::NONE
                 || b >= BOUND
                 || field && b != STATIC
-                || !matches!(self.g.tys[(u & BASE) as usize], Tk::Param(_))
+                || !matches!(self.g.tys[u.base()], Tk::Param(_))
                 || self.param_lives(env, u, b, &known)
             {
                 continue;
@@ -314,7 +321,7 @@ impl Fx<'_> {
     fn param_lives(&mut self, env: &Env, t: Ty, b: u32, known: &impl Fn(u32, u32) -> bool) -> bool {
         env.types
             .iter()
-            .any(|(u, x)| (*u == t || *u == NONE) && (*x >= BOUND || known(*x, b)))
+            .any(|(u, x)| (*u == t || *u == Ty::NONE) && (*x >= BOUND || known(*x, b)))
             || env.bounds.iter().any(|x| {
                 x.tr.is_trait()
                     && self.g.trargs(x.tr.expect_trait(), &x.args)[0] == t

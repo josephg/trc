@@ -198,6 +198,8 @@ def compile_(t, src, args, sec=10, out=None):
     e = e.decode('utf-8', 'replace'); t and setattr(t, 'said', e); l = e.strip().split('\n'); first = next((x for x in l if ERROR.match(x)), l[0]) # macros may have printed something before
     if r is None: return 'hang', 'overflowed its stack, then ' * ('overflowed its stack' in e) + 'no end', None, 0, ''
     if r == 0: return 'ok', '', None, 0, ''
+    beside = re.search(r'the compiler crashed while it looked for other errors.*', e) # after errors that are right, perhaps
+    if beside: return 'crash', beside.group()[:200], None, 0, ''
     if r == 1 and ERROR.match(first) and 'internal' not in first[:20]:
         m = re.search(r'^ *--> (.*):(\d+):(\d+)$', e, re.M)
         return 'error', ERROR.sub('', first), int(m.group(2)) if m else None, int(m.group(3)) if m else 0, m.group(1) if m else ''

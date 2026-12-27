@@ -29,7 +29,7 @@ fn both_types(want: (&str, &str), is: (&str, &str)) -> String {
 /// A type as far as two of them are compared.
 enum Shape {
     Ref(u32, Ty),
-    Adt(u32, Vec<Ty>),
+    Adt(AdtId, Vec<Ty>),
     Tuple(Vec<Ty>),
     /// An array or slice.
     List(Ty),
@@ -40,8 +40,8 @@ enum Shape {
 impl G {
     /// The type of fn `f` with the arguments that have these names: `fn(u8) -> T {path::<T>}`.
     #[cold]
-    pub fn name_of_fn(&self, f: u32, args: &[String]) -> String {
-        let f = &self.fns[f as usize];
+    pub fn name_of_fn(&self, f: FnId, args: &[String]) -> String {
+        let f = &self.fns[f];
         let named = |ty: Ty| {
             let given = |i: usize| args.get(i).cloned().unwrap_or("_".into());
             crate::wording::replace_params(&self.tyname(ty), given)
@@ -60,23 +60,23 @@ impl G {
         format!("{lifetimes}{unsafety}{abi}{signature} {{{path}}}")
     }
     /// What the type of the fn `f` itself is.
-    fn kind_of_item(&self, f: u32) -> &'static str {
-        let f = &self.fns[f as usize];
-        match dk(f.igt) {
-            _ if !f.derived() || f.import != 2 => "fn item",
-            d::VARIANT => "enum constructor",
+    fn kind_of_item(&self, f: FnId) -> &'static str {
+        let f = &self.fns[f];
+        match f.constructs().map(dk) {
+            None => "fn item",
+            Some(d::VARIANT) => "enum constructor",
             _ => "struct constructor",
         }
     }
     /// The opaque types, closures and `async` blocks in type `ty`, each with the token that it begins at.
     fn unnamed_types(&self, ty: Ty, found: &mut Vec<(u32, &'static str, Extent)>) {
-        if ty == NONE {
+        if ty == Ty::NONE {
             return;
         }
         if is_ptr(ty) {
             return self.unnamed_types(self.deref(ty).1, found);
         }
-        if ty & LOCAL != 0 {
+        if ty.is_local() {
             return;
         }
         let mut add = |tok: u32, kind, extent| {
@@ -84,19 +84,19 @@ impl G {
                 found.push((tok, kind, extent));
             }
         };
-        match self.tys[ty as usize] {
+        match self.tys[ty] {
             Tk::Proj(item, _) if self.opaque(item) => {
-                let tok = self.atys[item as usize].tok;
+                let tok = self.atys[item].tok;
                 // An `async fn` has none in its text.
                 if self.tok(tok) == kw(s::IMPL) {
                     add(tok, "opaque type", Extent::Type);
                 }
             }
             Tk::Closure(c, _) => {
-                let of = &self.clos[c as usize];
+                let of = &self.clos[c];
                 match of.kind {
-                    0 => add(of.tok, "closure", Extent::Closure),
-                    CORO if !of.asy => add(of.tok, "`async` block", Extent::Scrutinee),
+                    CloKind::Unread => add(of.tok, "closure", Extent::Closure),
+                    CloKind::Async if !of.asy => add(of.tok, "`async` block", Extent::Scrutinee),
                     _ => {}
                 }
             }
@@ -111,8 +111,8 @@ impl G {
     }
     /// Is it the type of what an `async fn` gives?
     fn is_future(&self, ty: Ty) -> bool {
-        !is_ptr(ty) && ty & LOCAL == 0 && ty != NONE && {
-            let Tk::Proj(item, _) = self.tys[ty as usize] else {
+        !is_ptr(ty) && !ty.is_local() && ty != Ty::NONE && {
+            let Tk::Proj(item, _) = self.tys[ty] else {
                 return false;
             };
             self.opaque(item) && self.kind_of_type(ty) == "future"
@@ -120,11 +120,11 @@ impl G {
     }
     /// The shape of a type that is no pointer.
     fn outline(&self, ty: Ty) -> Shape {
-        if ty == NONE {
+        if ty == Ty::NONE {
             return Shape::Other;
         }
         let types = |first: u32, count: u32| self.tylist.slice(first as usize, count as usize).to_vec();
-        match self.tys[ty as usize] {
+        match self.tys[ty] {
             Tk::Prim if ty == t::UNIT => Shape::Tuple(vec![]),
             Tk::Prim => Shape::Prim,
             Tk::Tuple(first, count) => Shape::Tuple(types(first, count)),
@@ -135,26 +135,26 @@ impl G {
         }
     }
     fn prefix(&self, ty: Ty) -> &'static str {
-        if ty == NONE {
+        if ty == Ty::NONE {
             return "type";
         }
-        match self.tys[ty as usize] {
+        match self.tys[ty] {
             Tk::Prim if ty == t::UNIT => "unit type",
             Tk::Tuple(..) => "tuple",
             Tk::Array(..) => "array",
             Tk::Slice(..) => "slice",
-            Tk::Struct(adt) | Tk::Enum(adt) | Tk::App(adt, ..) => crate::wording::adt_kind(&self.adts[adt as usize]),
+            Tk::Struct(adt) | Tk::Enum(adt) | Tk::App(adt, ..) => crate::wording::adt_kind(&self.adts[adt]),
             Tk::Param(_) => "type parameter",
             Tk::Proj(item, _) if self.opaque(item) => "opaque type",
             Tk::Proj(..) => "associated type",
             Tk::FnDef(f, _) => self.kind_of_item(f),
             Tk::FnPtr(..) => "fn pointer",
             Tk::Dyn(..) => "trait object",
-            Tk::Closure(c, _) => match self.clos[c as usize].kind {
-                CORO => "`async` block",
-                GENR => "`gen` block",
-                AGEN => "`async gen` block",
-                COR | SCOR => "coroutine",
+            Tk::Closure(c, _) => match self.clos[c].kind {
+                CloKind::Async => "`async` block",
+                CloKind::Gen => "`gen` block",
+                CloKind::AsyncGen => "`async gen` block",
+                CloKind::Coroutine | CloKind::StaticCoroutine => "coroutine",
                 _ => "closure",
             },
             _ => "type",
@@ -164,24 +164,24 @@ impl G {
     #[cold]
     pub fn kind_of_type(&self, ty: Ty) -> String {
         let quoted = || format!("`{}`", self.tyname(ty));
-        if is_ptr(ty) || ty & LOCAL != 0 {
+        if is_ptr(ty) || ty.is_local() {
             return quoted();
         }
-        match self.tys[ty as usize] {
+        match self.tys[ty] {
             Tk::FnDef(f, _) => self.kind_of_item(f).into(),
             Tk::FnPtr(..) => "fn pointer".into(),
-            Tk::Closure(c, _) => match self.clos[c as usize].kind {
-                CORO => "`async` block",
-                GENR => "`gen` block",
-                AGEN => "`async gen` block",
-                COR | SCOR => "coroutine",
+            Tk::Closure(c, _) => match self.clos[c].kind {
+                CloKind::Async => "`async` block",
+                CloKind::Gen => "`gen` block",
+                CloKind::AsyncGen => "`async gen` block",
+                CloKind::Coroutine | CloKind::StaticCoroutine => "coroutine",
                 _ => "closure",
             }
             .into(),
             Tk::Param(_) => format!("type parameter {}", quoted()),
             Tk::Proj(item, _) if !self.opaque(item) => "associated type".into(),
             Tk::Proj(item, _) => {
-                let item = &self.atys[item as usize];
+                let item = &self.atys[item];
                 let bounds = self.bounds.slice(item.b0 as usize, item.nb as usize);
                 let is_future = bounds.iter().any(|b| b.tr == self.lang_tr(La::FUTURE));
                 if is_future { "future" } else { "opaque type" }.into()
@@ -202,7 +202,7 @@ impl G {
     }
     /// What differs below the same pointers and in the same types, if that has words of its own.
     fn unlike_within(&self, want: Ty, is: Ty) -> Option<String> {
-        if want == NONE || is == NONE {
+        if want == Ty::NONE || is == Ty::NONE {
             return None;
         }
         if is_ptr(want) && is_ptr(is) {
@@ -216,12 +216,12 @@ impl G {
                 None
             };
         }
-        if is_ptr(want) || is_ptr(is) || (want | is) & LOCAL != 0 {
+        if is_ptr(want) || is_ptr(is) || Ty::any_local([want, is]) {
             return None;
         }
-        match (self.tys[want as usize], self.tys[is as usize]) {
+        match (self.tys[want], self.tys[is]) {
             (Tk::Array(a, n), Tk::Array(b, m)) if a == b => {
-                let size = |n: u32| if n < LEN { n.to_string() } else { self.tyname(n & !LEN) };
+                let size = |n: Len| n.said(|n| self.tyname(n));
                 Some(format!("{ARRAY_SIZES} {}, found one with a size of {}", size(n), size(m)))
             }
             (Tk::Dyn(..), Tk::Dyn(..)) => {
@@ -267,7 +267,7 @@ impl Fx<'_> {
     #[cold]
     pub fn tn(&self, ty: Ty) -> String {
         let ty = self.norm(ty, false);
-        if ty & LOCAL == 0 || ty == NONE {
+        if !ty.is_local() || ty == Ty::NONE {
             return self.g.tyname(ty);
         }
         if is_ptr(ty) {
@@ -281,18 +281,14 @@ impl Fx<'_> {
         if !crate::typenames::has_room() {
             return "_".into();
         }
-        match self.lt[(ty & (LOCAL - 1)) as usize] {
+        match self.lt[ty.local_number() as usize] {
             Lt::IntVar => "{integer}".into(),
             Lt::FloatVar => "{float}".into(),
             Lt::Tuple(first, 1) => format!("({},)", names(first, 1)),
             Lt::Tuple(first, count) => format!("({})", names(first, count)),
             Lt::Array(of, n) => {
                 let n = self.ln(n);
-                let size = if Self::ln_open(n) || n >= LEN {
-                    "_".into()
-                } else {
-                    n.to_string()
-                };
+                let size = n.said(|_| "_".into());
                 format!("[{}; {size}]", self.tn(of))
             }
             Lt::Slice(of) => format!("[{}]", self.tn(of)),
@@ -348,6 +344,7 @@ impl Fx<'_> {
             Some(semicolon) => e.beside(semicolon, Extent::Token, "help: remove this semicolon to return this value"),
             None => e,
         };
+        let e = self.with_cloned_reference(want, is, e);
         let below_same =
             matches!((self.outline(want), self.outline(is)), (Shape::Ref(a, _), Shape::Ref(b, _)) if a == b);
         if self.is_simple(want) && self.is_simple(is) && !below_same {
@@ -409,11 +406,11 @@ impl Fx<'_> {
                 Shape::Other
             };
         }
-        if ty & LOCAL == 0 || ty == NONE {
+        if !ty.is_local() || ty == Ty::NONE {
             return self.g.outline(ty);
         }
         let types = |first: u32, count: u32| (first..first + count).map(|i| self.ltl[i as usize]).collect();
-        match self.lt[(ty & (LOCAL - 1)) as usize] {
+        match self.lt[ty.local_number() as usize] {
             Lt::IntVar | Lt::FloatVar => Shape::Prim,
             Lt::Tuple(first, count) => Shape::Tuple(types(first, count)),
             Lt::App(adt, first, count) => Shape::Adt(adt, types(first, count)),
@@ -422,19 +419,19 @@ impl Fx<'_> {
         }
     }
     /// What rustc puts before the name of a type.
-    fn prefix(&self, ty: Ty) -> &'static str {
+    pub(super) fn prefix(&self, ty: Ty) -> &'static str {
         if is_ptr(ty) {
             return ["reference", "mutable reference", "raw pointer", "raw pointer"][self.der(ty).0 as usize - 1];
         }
-        if ty & LOCAL == 0 || ty == NONE {
+        if !ty.is_local() || ty == Ty::NONE {
             return self.g.prefix(ty);
         }
-        match self.lt[(ty & (LOCAL - 1)) as usize] {
+        match self.lt[ty.local_number() as usize] {
             Lt::Tuple(_, 0) => "unit type",
             Lt::Tuple(..) => "tuple",
             Lt::Array(..) => "array",
             Lt::Slice(..) => "slice",
-            Lt::App(adt, ..) => crate::wording::adt_kind(&self.g.adts[adt as usize]),
+            Lt::App(adt, ..) => crate::wording::adt_kind(&self.g.adts[adt]),
             Lt::FnDef(f, _) => self.g.kind_of_item(f),
             Lt::FnPtr(..) => "fn pointer",
             Lt::Opq(..) => "opaque type",
@@ -495,7 +492,7 @@ impl Fx<'_> {
         }
     }
     /// How many of the last arguments of `adt` are the same in both and what its parameters have by default.
-    fn same_defaults(&self, adt: u32, args: &[Ty], others: &[Ty]) -> usize {
+    fn same_defaults(&self, adt: AdtId, args: &[Ty], others: &[Ty]) -> usize {
         let args: Vec<Ty> = args.iter().map(|x| self.norm(*x, false)).collect();
         let others: Vec<Ty> = others.iter().map(|x| self.norm(*x, false)).collect();
         let defaults = self.g.by_default(adt, &args).min(self.g.by_default(adt, &others));
@@ -524,11 +521,11 @@ impl Fx<'_> {
         inner.unwrap_or_else(|| expected_found(&self.kind_of_type(want), &self.kind_of_type(is)))
     }
     fn kind_of_type(&self, ty: Ty) -> String {
-        if ty & LOCAL == 0 || ty == NONE {
+        if !ty.is_local() || ty == Ty::NONE {
             return self.g.kind_of_type(ty);
         }
         if !is_ptr(ty) {
-            match self.lt[(ty & (LOCAL - 1)) as usize] {
+            match self.lt[ty.local_number() as usize] {
                 Lt::IntVar => return "integer".into(),
                 Lt::FloatVar => return "floating-point number".into(),
                 Lt::FnDef(f, _) => return self.g.kind_of_item(f).into(),

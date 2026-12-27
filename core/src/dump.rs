@@ -2,7 +2,7 @@
 //! alignment of a type; for the others only the place and the arguments are checked, and the error says that they are
 //! not supported.
 use crate::attr::{malformed, placed, refuse, stays, ADTS, CONST, FNS, IMPL, STATIC, TRAIT, TYPE};
-use crate::glob::{fail, guard, show, t, CompileError, Ty, G};
+use crate::glob::{fail, guard, show, CompileError, Ty, G};
 use crate::lex::Token;
 use crate::lex::{k, kw, s};
 use crate::mac::RUSTC;
@@ -119,7 +119,7 @@ fn layout(g: &G, q: u32, what: &str) -> String {
     let Some((ty, generic)) = type_of(g, q) else {
         return "unsupported: the layout of this type".into();
     };
-    if generic && ty.wrapping_sub(t::PARAM0) >= t::NPARAM {
+    if generic && !ty.is_param() {
         return "unsupported: the layout of a type with parameters".into();
     }
     if generic {
@@ -157,13 +157,9 @@ fn type_of(g: &G, mut q: u32) -> Option<(Ty, bool)> {
             }
             q += 1;
         }
-        let a = (g.base.aliases as usize..g.aliases.len())
-            .map(|i| &g.aliases[i])
-            .find(|a| a.tok == q + 1)?;
+        let a = g.own_aliases().map(|i| &g.aliases[i]).find(|a| a.tok == q + 1)?;
         return Some((a.ty, a.np != 0));
     }
-    let a = (g.base.adts as usize..g.adts.len())
-        .map(|i| &g.adts[i])
-        .find(|a| a.tok == behind)?;
+    let a = g.own_adts().map(|i| &g.adts[i]).find(|a| a.tok == behind)?;
     Some((a.ty, a.np != 0))
 }

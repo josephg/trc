@@ -13,24 +13,24 @@ pub fn same_bounds(g: &'static G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
         return;
     }
     // From the parameters of the impl to those of the type.
-    let mut to = vec![NONE; im.np as usize];
-    if let Tk::App(_, s, n) = g.tys[im.args as usize] {
+    let mut to = vec![Ty::NONE; im.np as usize];
+    if let Tk::App(_, s, n) = g.tys[im.args] {
         for (i, t) in g.tylist.slice(s as usize, n as usize).iter().enumerate() {
-            to[(t - t::PARAM0) as usize] = t::PARAM0 + i as u32;
+            to[t.param_number() as usize] = Ty::param(i as u32);
         }
     }
     let l = g.bounds.slice(im.b0 as usize, im.nb as usize);
     // Those that the type does not have are what a bound says.
-    while to.contains(&NONE) {
-        let n = to.iter().filter(|t| **t == NONE).count();
+    while to.contains(&Ty::NONE) {
+        let n = to.iter().filter(|t| **t == Ty::NONE).count();
         for b in l.iter().filter(|b| b.tr.as_item().is_some()) {
             let (x, t) = g.pair(b.args);
-            let t = t.wrapping_sub(t::PARAM0) as usize;
-            if t < to.len() && to[t] == NONE && !g.mentions(x, &|i| to[i as usize] == NONE) {
+            let t = t.param_number() as usize;
+            if t < to.len() && to[t] == Ty::NONE && !g.mentions(x, &|i| to[i as usize] == Ty::NONE) {
                 to[t] = g.intern(Tk::Proj(b.tr.expect_item(), g.subst(x, &to)));
             }
         }
-        if n == to.iter().filter(|t| **t == NONE).count() {
+        if n == to.iter().filter(|t| **t == Ty::NONE).count() {
             return;
         }
     }
@@ -43,15 +43,15 @@ pub fn same_bounds(g: &'static G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
 }
 
 /// A parameter that needs no size in type `a` needs none in the impl of `Drop` either.
-fn same_sizes(g: &G, a: u32, im: &TImpl) {
-    let Tk::App(_, s, n) = g.tys[(im.args & BASE) as usize] else {
+fn same_sizes(g: &G, a: AdtId, im: &TImpl) {
+    let Tk::App(_, s, n) = g.tys[im.args.base()] else {
         return;
     };
-    if im.rlx == !0 || g.in_core(g.adts[a as usize].module) {
+    if im.rlx == !0 || g.in_core(g.adts[a].module) {
         return;
     }
     for (i, t) in g.tylist.slice(s as usize, n as usize).iter().enumerate() {
-        let j = t.wrapping_sub(t::PARAM0);
+        let j = t.param_number();
         if j < 64 && im.rlx >> j & 1 == 0 && fx::relaxed(g, a, i as u32) {
             fail(
                 im.tok,
@@ -69,15 +69,15 @@ pub fn unions(g: &'static G, fx: &mut fx::Fx) {
         if mods(t) != 0 {
             return true;
         }
-        match g.tys[t as usize] {
+        match g.tys[t] {
             Tk::Tuple(a, n) => (a..a + n).all(|i| fits(g, fx, g.tylist[i as usize])),
             Tk::Array(e, _) => fits(g, fx, e),
-            Tk::App(a, ..) if a == g.lang[La::MANUALLY as usize] => true,
+            Tk::App(a, ..) if g.is_lang(a, La::MANUALLY) => true,
             Tk::Struct(_) if g.lenient.on && t == g.wrong_type() => true,
-            _ => fx.builtin(COPY, t) == 2,
+            _ => fx.builtin(COPY, t) == Answer::Yes,
         }
     }
-    for i in g.base.adts as usize..g.adts.len() {
+    for i in g.own_adts() {
         fx.alone(|fx| {
             let a = &g.adts[i];
             if a.repr & attr::UNION == 0 {
@@ -102,7 +102,7 @@ pub fn unions(g: &'static G, fx: &mut fx::Fx) {
                 fx.assume_all(&l.iter().map(|t| Bound { tr: CLONE.into(), args: *t }).collect::<Vec<_>>());
                 fx.demand(
                     COPY.into(),
-                    if a.np == 0 { a.ty } else { g.intern_app(i as u32, &l) },
+                    if a.np == 0 { a.ty } else { g.intern_app(i, &l) },
                     attr::derive_at(g, attr::name_at(g, a), lex::s::CLONE),
                 );
             }
@@ -113,7 +113,7 @@ pub fn unions(g: &'static G, fx: &mut fx::Fx) {
 /// Each lifetime of a type must occur in it.
 pub fn occur_lifetimes(g: &G) {
     use lex::k;
-    for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) {
+    for a in g.adts.slice(g.base.adts, g.own_adts().len()) {
         g.alone(|| {
             if a.lt == 0 || !g.mine(a.tok) {
                 return;
@@ -217,8 +217,8 @@ fn type_end(g: &G, mut q: u32, end: u32) -> u32 {
 
 /// Each type parameter of a type must occur in it, and not only as an argument for one that does not.
 pub fn occur(g: &G) {
-    let b = g.base.adts as usize;
-    if (b..g.adts.len()).all(|i| g.adts[i].np == 0) {
+    let b = g.base.adts.row();
+    if g.own_adts().all(|i| g.adts[i].np == 0) {
         return;
     }
     let mut seen = vec![0u64; g.adts.len() - b];
@@ -227,7 +227,7 @@ pub fn occur(g: &G) {
     }
     // What is behind something invariant, a projection or an object counts as used, whatever becomes of it there.
     fn of(g: &G, seen: &[u64], t: Ty, inv: bool) -> u64 {
-        if t & BASE < t::NPRIM || !g.hasv(t) {
+        if t.base().is_prim() || !g.hasv(t) {
             return 0;
         }
         let inv = inv || {
@@ -243,10 +243,10 @@ pub fn occur(g: &G) {
                 .iter()
                 .fold(0, |m, t| m | of(g, seen, *t, inv))
         };
-        match g.tys[(t & BASE) as usize] {
+        match g.tys[t.base()] {
             Tk::Param(i) => 1 << i,
             Tk::App(d, a, n) if d >= g.base.adts && !inv => (0..n)
-                .filter(|i| seen[(d - g.base.adts) as usize] >> i & 1 != 0)
+                .filter(|i| seen[d.behind(g.base.adts) as usize] >> i & 1 != 0)
                 .fold(0, |m, i| m | of(g, seen, g.tylist[(a + i) as usize], false)),
             Tk::App(_, a, n) | Tk::Tuple(a, n) => all(a, n, inv),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) => of(g, seen, e, inv),
@@ -257,7 +257,7 @@ pub fn occur(g: &G) {
     loop {
         let mut more = false;
         for i in b..g.adts.len() {
-            let a = &g.adts[i];
+            let a = &g.adts[AdtId::new(i)];
             if a.np != 0 {
                 let m = g
                     .fields
@@ -273,7 +273,7 @@ pub fn occur(g: &G) {
         }
     }
     for i in b..g.adts.len() {
-        let a = &g.adts[i];
+        let a = &g.adts[AdtId::new(i)];
         if a.np == 0 || seen[i - b].count_ones() >= a.np {
             continue;
         }
@@ -301,8 +301,7 @@ pub fn occur(g: &G) {
 
 /// Generic types must not hold themselves; for others that shows when they are laid out.
 pub fn finite(g: &G) {
-    let b = g.base.adts as usize;
-    if (b..g.adts.len()).all(|i| g.adts[i].np == 0) {
+    if g.own_adts().all(|i| g.adts[i].np == 0) {
         return;
     }
     // Parameters of which values are held in place.
@@ -311,7 +310,7 @@ pub fn finite(g: &G) {
         held: crate::util::Pages<u64>,
         state: crate::util::Pages<u8>,
         /// Those that are being looked at, each in the one before it.
-        around: Vec<u32>,
+        around: Vec<AdtId>,
     }
     impl S<'_> {
         fn ty(&mut self, t: Ty) -> u64 {
@@ -319,7 +318,7 @@ pub fn finite(g: &G) {
                 return 0;
             }
             let g = self.g;
-            match g.tys[t as usize] {
+            match g.tys[t] {
                 Tk::Param(i) => 1 << i,
                 Tk::Array(e, _) => self.ty(e),
                 Tk::Tuple(a, n) => g.tylist.slice(a as usize, n as usize).iter().fold(0, |m, t| m | self.ty(*t)),
@@ -330,7 +329,7 @@ pub fn finite(g: &G) {
                 Tk::App(d, a, n) => {
                     self.adt(d);
                     (0..n)
-                        .filter(|i| self.held.get(d as usize) >> i & 1 != 0)
+                        .filter(|i| self.held.get(d.row()) >> i & 1 != 0)
                         .collect::<Vec<_>>()
                         .into_iter()
                         .fold(0, |m, i| m | self.ty(g.tylist[(a + i) as usize]))
@@ -349,19 +348,19 @@ pub fn finite(g: &G) {
         /// Is a type that is being looked at one of those in `t`?
         fn around(&self, t: Ty) -> bool {
             let any = |a: u32, n: u32| self.g.tylist.slice(a as usize, n as usize).iter().any(|t| self.around(*t));
-            if mods(t) != 0 || t < t::NPRIM {
+            if mods(t) != 0 || t.is_prim() {
                 return false;
             }
-            match self.g.tys[t as usize] {
-                Tk::App(d, a, n) => self.state.get(d as usize) == 1 || any(a, n),
+            match self.g.tys[t] {
+                Tk::App(d, a, n) => self.state.get(d.row()) == 1 || any(a, n),
                 Tk::Tuple(a, n) => any(a, n),
                 Tk::Array(e, _) | Tk::Proj(_, e) => self.around(e),
                 _ => false,
             }
         }
-        fn adt(&mut self, d: u32) {
-            let (g, i) = (self.g, d as usize);
-            let a = &g.adts[i];
+        fn adt(&mut self, d: AdtId) {
+            let (g, i) = (self.g, d.row());
+            let a = &g.adts[d];
             if self.state.get(i) == 2 {
                 return;
             }
@@ -371,7 +370,7 @@ pub fn finite(g: &G) {
             }
             *self.state.at(i) = 1;
             self.around.push(d);
-            if a.state != 2 {
+            if a.state != FieldsAre::Read {
                 ceval::fields(g, d);
             }
             let m = g
@@ -384,31 +383,31 @@ pub fn finite(g: &G) {
         }
     }
     let mut s = S { g, held: Default::default(), state: Default::default(), around: vec![] };
-    for i in b..g.adts.len() {
+    for i in g.own_adts() {
         if g.adts[i].np != 0 {
-            s.adt(i as u32);
+            s.adt(i);
         }
     }
 }
 
 /// The bounds of an impl of `Drop` must follow from those of the type.
 pub fn drop_bounds(g: &'static G, fx: &mut fx::Fx) {
-    for i in g.base.adts as usize..g.adts.len() {
+    for i in g.own_adts() {
         fx.alone(|fx| {
             let a = &g.adts[i];
             if a.derive >> COPY.bits() & 1 != 0
                 && g.nd(if a.np == 0 {
                     a.ty
                 } else {
-                    g.intern_app(i as u32, &params(a.np))
-                }) == 2
+                    g.intern_app(i, &params(a.np))
+                }) == Answer::Yes
             {
                 crate::derives::not_copy(g, a.tok, "a field needs drop").raise();
             }
-            if a.drop != 0 {
-                let im = &g.timpls[a.drop as usize - 1];
+            if let Some(im) = a.drop.get() {
+                let im = &g.timpls[im];
                 same_bounds(g, fx, a, im);
-                same_sizes(g, i as u32, im);
+                same_sizes(g, i, im);
             }
         });
     }
@@ -419,16 +418,16 @@ pub fn drop_bounds(g: &'static G, fx: &mut fx::Fx) {
 #[cold]
 pub fn packed_tail(g: &G, a: &Adt) {
     let mut t = g.fields[(a.f0 + a.nf) as usize - 1].ty;
-    let mut drops = g.nd(t) != 0;
+    let mut drops = g.nd(t) != Answer::No;
     // What ends in a parameter may have to be dropped, also if this program has no `Drop`.
-    while let Tk::App(d, s, n) = g.tys[t as usize] {
-        if d == g.lang[La::MANUALLY as usize] {
+    while let Tk::App(d, s, n) = g.tys[t] {
+        if g.is_lang(d, La::MANUALLY) {
             return;
         }
-        let d = &g.adts[d as usize];
+        let d = &g.adts[d];
         t = g.subst(g.fields[(d.f0 + d.nf) as usize - 1].ty, g.tylist.slice(s as usize, n as usize));
     }
-    drops |= matches!(g.tys[t as usize], Tk::Param(_) | Tk::Proj(..));
+    drops |= matches!(g.tys[t], Tk::Param(_) | Tk::Proj(..));
     if drops {
         fail(
             attr::field_at(g, a, a.nf - 1).0,
@@ -453,13 +452,13 @@ pub fn discs(g: &G, a: &Adt) {
         g.disc(v as usize);
     }
     let vs = g.variants.slice(a.variants as usize, a.nvariants as usize);
-    if a.repr & attr::C != 0 && a.repr >> attr::INT != 0 && vs.iter().all(|v| v.kind == 2) {
+    if a.repr & attr::C != 0 && a.repr >> attr::INT != 0 && vs.iter().all(|v| v.kind == Form::Unit) {
         fail(attr::attr_of(g, a.tok - 1, "repr"), "conflicting representation hints");
     }
     if vs.iter().all(|v| v.tok == 0) {
         return;
     }
-    if vs[0].state == 3 {
+    if vs[0].state == DiscIs::KnownWide {
         return wide_discs(g, a);
     }
     let mut l: Vec<i64> = vs.iter().map(|v| v.disc).collect();
@@ -467,7 +466,7 @@ pub fn discs(g: &G, a: &Adt) {
     if l.windows(2).any(|w| w[0] == w[1]) {
         let all: Vec<i64> = vs.iter().map(|v| v.disc).collect();
         same_discs(g, a, &all, |disc| {
-            if a.repr >> attr::INT == t::U64 || a.repr >> attr::INT == t::USIZE {
+            if matches!(a.int_type(), Some(t::U64 | t::USIZE)) {
                 (disc as u64).to_string()
             } else {
                 disc.to_string()
@@ -531,7 +530,7 @@ fn wide_discs(g: &G, a: &Adt) {
         if w[0].1 == w[1].1 {
             let all: Vec<i128> = (a.variants..a.variants + a.nvariants).map(|v| g.disc128(v as usize)).collect();
             same_discs(g, a, &all, |disc| {
-                if a.repr >> attr::INT == t::U128 {
+                if a.int_type() == Some(t::U128) {
                     (disc as u128).to_string()
                 } else {
                     disc.to_string()

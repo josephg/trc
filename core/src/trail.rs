@@ -185,7 +185,7 @@ pub struct Pend {
 /// `f` it is one of the value that is the first argument.
 #[derive(Clone, Copy)]
 pub struct Called {
-    pub f: u32,
+    pub f: Option<FnId>,
     pub gv: u32,
     /// From where to where they are in `Trail::args`.
     pub args: (u32, u32),
@@ -254,7 +254,7 @@ pub struct Trail {
     /// Where it begins.
     pub from: u32,
     /// The fn that is called, if it has bounds, and where its types are: for the argument that is read next.
-    pub callee: Option<(u32, u32)>,
+    pub callee: Option<(FnId, u32)>,
     /// Within a coercion.
     pub co: bool,
     /// Nothing is written: who set it says itself what happens.
@@ -361,7 +361,7 @@ impl Trail {
         self.asked_kind = None;
         self.given.clear();
         self.indices.clear();
-        self.by = NONE;
+        self.by = Ty::NONE;
         self.pend = None;
         self.val = NONE;
         (self.quiet, self.clos, self.own) = (0, 0, 0);
@@ -381,7 +381,7 @@ impl Trail {
         let Some(p) = self.pend.take() else { return };
         (self.val, self.val_tk) = (p.node, p.tk);
         if self.quiet == 0 {
-            self.l.push(Ev { k: Use, x: 0, tk: p.tk, node: p.node, ty: p.ty });
+            self.l.push(Ev { k: Use, x: 0, tk: p.tk, node: p.node, ty: p.ty.bits() });
         }
     }
     /// Where the next event will be.
@@ -399,7 +399,7 @@ impl Trail {
     pub fn take_as(&mut self, k: K) {
         let Some(p) = self.pend.take() else { return };
         let was = std::mem::replace(&mut self.val, NONE);
-        self.put(k, 0, p.tk, p.node, p.ty);
+        self.put(k, 0, p.tk, p.node, p.ty.bits());
         if k == Set && was != NONE && self.carries(was) {
             self.put(Give, 0, p.tk, p.node, was);
         }
@@ -588,7 +588,7 @@ impl Trail {
     }
     /// Can a lifetime be in it? Not in a number.
     fn carries(&self, n: u32) -> bool {
-        self.nodes[n as usize].ty >= t::NPRIM
+        !self.nodes[n as usize].ty.is_prim()
     }
     /// Types are written from `q` to `end`.
     pub fn writes(&mut self, q: u32, end: u32) {
@@ -676,7 +676,7 @@ impl Trail {
             // `Deref` leads to different types when a method goes on by it more than once.
             if x.el == el && (el != El::Over || x.ty == ty) {
                 // Where a value was made of its parts, their types were not said.
-                if x.ty == NONE {
+                if x.ty == Ty::NONE {
                     self.nodes[i as usize].ty = ty;
                 }
                 return i;
@@ -747,7 +747,7 @@ impl Trail {
     }
     /// The pattern at the cursor is for a part of what the last one was for.
     pub fn part(&mut self, el: El) {
-        self.pp = self.step(self.pp, el, NONE);
+        self.pp = self.step(self.pp, el, Ty::NONE);
     }
     fn var(&mut self, i: u32, tk: u32, ty: Ty) -> u32 {
         let n = self.root(El::Var(tk), ty);
@@ -778,13 +778,13 @@ impl Trail {
 
 impl Fx<'_> {
     /// Is the body of `f` one to be checked?
-    pub(super) fn to_check(&self, f: usize) -> bool {
+    pub(super) fn to_check(&self, f: FnId) -> bool {
         let g = self.g;
         let fun = &g.fns[f];
         g.bck != 0
-            && f >= g.base.fns as usize
+            && f >= g.base.fns
             && !fun.derived()
-            && fun.body != 0
+            && fun.has_body()
             && !self.thunk
             && !self.wide
             && !self.cread
@@ -845,8 +845,8 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn tl_type(&mut self, ty: Ty, f: u32) -> Ty {
         let (ty, t) = (self.sh(ty), self.g.fields[f as usize].ty);
-        if ty & LOCAL == 0 {
-            if !matches!(self.g.tys[ty as usize], Tk::App(..)) {
+        if !ty.is_local() {
+            if !matches!(self.g.tys[ty], Tk::App(..)) {
                 return self.plain_ty(t);
             }
             if self.g.canon(ty) && !self.g.plain(ty) {
@@ -878,10 +878,17 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn tl_static(&mut self, c: ConstId, tk: u32, ty: Ty) {
         let c = &self.g.consts[c];
-        if c.kind == 0 {
+        if !c.kind.is_static() {
             return;
         }
-        let node = self.tl.root(if c.kind == 1 { El::Frozen(c.name) } else { El::Static }, ty);
+        let node = self.tl.root(
+            if c.kind == ConstKind::Static {
+                El::Frozen(c.name)
+            } else {
+                El::Static
+            },
+            ty,
+        );
         self.tl.pend = Some(Pend { tk, node, ty });
     }
     /// What is behind the brackets of `e[..]` at `lb`, where the operand `e` was `p`, of type `was`. The events since
@@ -938,7 +945,7 @@ impl Fx<'_> {
                 }
                 continue;
             }
-            if mods(t) == 0 && self.adt_of(t).is_none_or(|a| a != self.g.lang[La::BOX as usize]) {
+            if mods(t) == 0 && self.adt_of(t).is_none_or(|a| !self.g.is_lang(a, La::BOX)) {
                 break;
             }
             if mods(t) != 0 {
@@ -955,7 +962,7 @@ impl Fx<'_> {
         let one = match self.lk(t) {
             Lt::Array(e, _) | Lt::Slice(e) => {
                 let (e, ty) = (self.sh(e), self.sh(ty));
-                e == ty || self.same(e, ty) != 0
+                e == ty || self.same(e, ty) != Answer::No
             }
             _ => false,
         };
@@ -964,8 +971,8 @@ impl Fx<'_> {
         }
         self.tl.go(if one { El::Index } else { El::Over }, ty);
         if let (false, Some(p)) = (one, self.tl.pend) {
-            let by = std::mem::replace(&mut self.tl.by, NONE);
-            if by != NONE {
+            let by = std::mem::replace(&mut self.tl.by, Ty::NONE);
+            if by != Ty::NONE {
                 self.tl.indices.insert(p.node, by);
             }
             if self.tl.l.len() > n {
@@ -996,13 +1003,13 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn tl_ends(&mut self, ty: Ty) {
         self.tl.flush();
-        if ty != t::NEVER && (ty < t::NPRIM || mods(ty) != 0) {
+        if ty != t::NEVER && (ty.is_prim() || mods(ty) != 0) {
             return;
         }
         // Most types have values, which mostly is known already. It cannot be asked here: a closure in the type may not
         // be read yet.
-        if self.tl.none.get(ty as usize) == 1
-            || ty >= LOCAL
+        if self.tl.none.get(ty.bits() as usize) == 1
+            || !ty.is_row()
                 && matches!(
                     self.lk_any(self.sh(ty)),
                     Lt::IntVar | Lt::FloatVar | Lt::Ptr(_) | Lt::FnPtr(_, _) | Lt::FnDef(..)
@@ -1011,17 +1018,17 @@ impl Fx<'_> {
             return;
         }
         // But no closure is in a struct or an enum without parameters.
-        if ty < LOCAL && matches!(self.g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_)) && !self.valueless(ty) {
+        if ty.is_row() && matches!(self.g.tys[ty], Tk::Struct(_) | Tk::Enum(_)) && !self.valueless(ty) {
             return;
         }
         let at = self.last_token();
-        self.tl.put(Ends, 0, at, 0, ty);
+        self.tl.put(Ends, 0, at, 0, ty.bits());
     }
     /// The operand becomes a value of type `w`: a `&mut` is lent on, in a closure a `&` as well.
     #[cold]
     #[inline(never)]
     pub(super) fn tl_coerce(&mut self, w: Ty) {
-        if w == NONE || mods(w) == 0 {
+        if w == Ty::NONE || mods(w) == 0 {
             return;
         }
         let k = self.der(w).0;
@@ -1053,7 +1060,7 @@ impl Fx<'_> {
             x = self.deref_ty(x).1;
             x = self.sh(x);
         }
-        self.tl_relent(m, if k > MUTREF { w } else { NONE });
+        self.tl_relent(m, if k > MUTREF { w } else { Ty::NONE });
         if m && self.changes_kind(x, to) {
             self.tl.at_once();
         }
@@ -1066,7 +1073,7 @@ impl Fx<'_> {
         }
         let own = self.adt_of(x);
         // What is in a box is behind it without a call.
-        if own == Some(self.lang(La::BOX)) && self.adt_of(to) != own {
+        if own == Some(self.g.lang_adt(La::BOX)) && self.adt_of(to) != own {
             let inner = self.app_args(x);
             return self.changes_kind(self.sh(self.ltl[inner as usize]), to);
         }
@@ -1107,7 +1114,7 @@ impl Fx<'_> {
         let Some(v) = self.tl.nodes.get(self.tl.val as usize).map(|n| self.sh(n.ty)) else {
             return;
         };
-        if v == NONE || mods(v) == 0 || self.der(v).0 > MUTREF {
+        if v == Ty::NONE || mods(v) == 0 || self.der(v).0 > MUTREF {
             return;
         }
         let (m, to) = (self.der(w).0 == MUTREF, self.der(w).1);
@@ -1117,13 +1124,13 @@ impl Fx<'_> {
             return;
         }
         self.tl_way(v, to);
-        self.tl_relent(m, NONE);
+        self.tl_relent(m, Ty::NONE);
     }
     /// The value read last gets a place, one of type `t`: it is that or a pointer to that.
     #[cold]
     pub(super) fn tl_held(&mut self, t: Ty) {
-        let v = self.tl.nodes.get(self.tl.val as usize).map_or(NONE, |n| self.sh(n.ty));
-        if v == NONE || v == t || mods(v) == 0 || self.derefs_to(v, t).is_none() {
+        let v = self.tl.nodes.get(self.tl.val as usize).map_or(Ty::NONE, |n| self.sh(n.ty));
+        if v == Ty::NONE || v == t || mods(v) == 0 || self.derefs_to(v, t).is_none() {
             return self.tl.temp(self.p, t);
         }
         self.tl_way(v, t);
@@ -1134,13 +1141,13 @@ impl Fx<'_> {
         let Some(ty) = self.tl.nodes.get(self.tl.val as usize).map(|n| self.sh(n.ty)) else {
             return;
         };
-        if ty == NONE || mods(ty) == 0 || self.der(ty).0 > MUTREF {
+        if ty == Ty::NONE || mods(ty) == 0 || self.der(ty).0 > MUTREF {
             return;
         }
         let from = std::mem::replace(&mut self.tl.val, NONE);
         let (to, w) = (self.sh(self.der(ty).1), self.sh(w));
         // `w` may be a `*const T` of a call that does not know its `T` yet.
-        if to & LOCAL != 0 || self.g.life_slots(to) == 0 {
+        if to.is_local() || self.g.life_slots(to) == 0 {
             return;
         }
         let (n, tk) = (self.tl.root(El::Temp, w), self.tl.val_tk);
@@ -1151,7 +1158,7 @@ impl Fx<'_> {
     pub(super) fn tl_raw_lent(&mut self, place: u32, amp: u32, w: Ty) {
         let ty = self.sh(self.der(w).1);
         self.tl.val = NONE;
-        if ty < t::NPRIM || ty == NONE || ty & LOCAL != 0 || self.g.life_slots(ty) == 0 {
+        if ty.is_prim() || ty == Ty::NONE || ty.is_local() || self.g.life_slots(ty) == 0 {
             return;
         }
         let r = self.ptr_to(ty, if self.der(w).0 == MPTR { MUTREF } else { REF });
@@ -1165,8 +1172,8 @@ impl Fx<'_> {
             return;
         }
         let t = self.sh(self.tl.nodes[v as usize].ty);
-        if t == NONE
-            || t & LOCAL != 0
+        if t == Ty::NONE
+            || t.is_local()
             || mods(t) != 0
             || self.g.adt(t).is_none_or(|a| a.lt == 0)
             || self.g.life_slots(t) < 2
@@ -1191,8 +1198,8 @@ impl Fx<'_> {
     /// here if they were not yet.
     pub(super) fn tl_made(&mut self, ty: Ty) {
         self.tl.flush();
-        let ty = if ty & LOCAL != 0 { self.sh(ty) } else { ty };
-        if ty < t::NPRIM || ty & LOCAL != 0 && matches!(self.lk_any(ty), Lt::IntVar | Lt::FloatVar) {
+        let ty = if ty.is_local() { self.sh(ty) } else { ty };
+        if ty.is_prim() || ty.is_local() && matches!(self.lk_any(ty), Lt::IntVar | Lt::FloatVar) {
             self.tl.val = NONE;
         }
     }
@@ -1208,20 +1215,20 @@ impl Fx<'_> {
             }
         }
         // What is dropped with the statement holds its borrows until then.
-        if raw == NONE
+        if raw == Ty::NONE
             && self.tl.passes(p.node)
             && self.nd(self.tl.nodes[self.tl.nodes[p.node as usize].root as usize].ty)
         {
             self.tl.passing(p.node);
         }
         let t = self.sh(p.ty);
-        if raw != NONE && (t == NONE || t & LOCAL != 0 || self.g.life_slots(t) == 0) {
+        if raw != Ty::NONE && (t == Ty::NONE || t.is_local() || self.g.life_slots(t) == 0) {
             self.tl.val = NONE;
             return;
         }
         let ty = self.ptr_to(t, if m { MUTREF } else { REF });
         self.tl.point(p.node, p.tk, ty);
-        if raw != NONE {
+        if raw != Ty::NONE {
             self.tl_raw(raw);
         }
     }
@@ -1255,7 +1262,7 @@ impl Fx<'_> {
             let Place { par, el, ty, .. } = self.tl.nodes[n as usize];
             let up = self.sh(self.tl.nodes[par as usize].ty);
             if behind && matches!(el, El::Over | El::Index) && up == of {
-                self.tl.l.insert(at, Ev { k: Mut, x: 0, tk, node: n, ty });
+                self.tl.l.insert(at, Ev { k: Mut, x: 0, tk, node: n, ty: ty.bits() });
                 return;
             }
             behind |= el == El::Deref;
@@ -1348,7 +1355,7 @@ impl Fx<'_> {
         let Some(p) = self.tl.pend else { return };
         if by != 0 {
             let ends = matches!(by, REF | MUTREF) && self.tl_part_ends(p.node, by == MUTREF);
-            let raw = if by > MUTREF { self.ptr_to(e.ty(), by) } else { NONE };
+            let raw = if by > MUTREF { self.ptr_to(e.ty(), by) } else { Ty::NONE };
             self.tl_relent(by == MUTREF, raw);
             if ends {
                 self.tl.passing(p.node);
@@ -1375,7 +1382,7 @@ impl Fx<'_> {
         } else if mods(t) != 0 {
             return;
         }
-        self.tl_relent(m, NONE);
+        self.tl_relent(m, Ty::NONE);
     }
     /// Is the place `n`, of which a method is called, a part of a value without a name that ends with the statement, as
     /// in `[x][0].f()`? That value is written where the receiver begins.
@@ -1433,15 +1440,14 @@ impl Fx<'_> {
             || self.tl_came()
             || self.tl.calls.last().is_some_and(|c| {
                 c.to == n
-                    && (c.f == NONE
-                        || !self.g.fns[c.f as usize].derived()
-                            && !(c.args.0 == c.args.1 && self.promotable_fn(c.f as usize)))
+                    && c.f
+                        .is_none_or(|f| !self.g.fns[f].derived() && !(c.args.0 == c.args.1 && self.promotable_fn(f)))
             });
         self.tl_way(was, to);
         // `[a, b].iter()` borrows the array, though the method is one of slices.
         let mut array = false;
         if self.tl.pend.is_some() {
-            self.tl_relent(by == MUTREF, NONE);
+            self.tl_relent(by == MUTREF, Ty::NONE);
         } else {
             let (is, t) = (self.sh(self.tl.nodes[n as usize].ty), self.sh(to));
             array = is != t && matches!(self.lk_any(is), Lt::Array(..)) && matches!(self.lk_any(t), Lt::Slice(_));
@@ -1452,7 +1458,7 @@ impl Fx<'_> {
             self.tl.point(n, self.tl.val_tk, ty);
         }
         // Nothing is in a `[]`, which is there for ever.
-        let empty = matches!(self.lk_any(self.tl.nodes[n as usize].ty), Lt::Array(_, 0));
+        let empty = matches!(self.lk_any(self.tl.nodes[n as usize].ty), Lt::Array(_, Len::ZERO));
         if !empty && (made || array && !self.lasts(by, was) || self.tl.holds_local(n)) {
             if let Some(e) = self.tl.l.last().filter(|e| e.k == Lend) {
                 let of = e.ty;
@@ -1492,7 +1498,7 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn tl_part(&mut self, whole: u32, el: El) {
         if self.tl_on && whole != NONE {
-            let n = self.tl.step(whole, el, NONE);
+            let n = self.tl.step(whole, el, Ty::NONE);
             self.tl.give(n);
         }
     }
@@ -1502,7 +1508,7 @@ impl Fx<'_> {
             return false;
         }
         let t = self.sh(self.tl.nodes[n as usize].ty);
-        t >= t::NPRIM && (t & LOCAL == 0 || !matches!(self.lk_any(t), Lt::IntVar | Lt::FloatVar))
+        !t.is_prim() && (!t.is_local() || !matches!(self.lk_any(t), Lt::IntVar | Lt::FloatVar))
     }
     /// An operator follows, and this is its left operand. `compares`: that is only looked at, as by `eq(&l, &r)`.
     pub(super) fn tl_left(&mut self, compares: bool) -> Left {
@@ -1569,7 +1575,7 @@ impl Fx<'_> {
             let t = self.tl_type(ty, i);
             let n = self.tl.step(from, El::Field(i), t);
             if place.is_some() {
-                self.tl.put(Use, 0, tk, n, t);
+                self.tl.put(Use, 0, tk, n, t.bits());
             }
             if whole != NONE && self.tl.carries(n) {
                 let to = self.tl.step(whole, El::Field(i), t);
@@ -1611,20 +1617,23 @@ impl Fx<'_> {
     /// type `ret`.
     #[cold]
     #[inline(never)]
-    pub(super) fn tl_called(&mut self, f: usize, gv: u32, from: usize, tk: u32, ret: Ty, said: u32) {
+    pub(super) fn tl_called(&mut self, f: Option<FnId>, gv: u32, from: usize, tk: u32, ret: Ty, said: u32) {
         self.tl.flush();
-        if self.tl.formatted.0 != NONE && !self.g.full && f != NONE as usize && self.prints(f) {
+        if self.tl.formatted.0 != NONE && !self.g.full && f.is_some_and(|f| self.prints(f)) {
             self.tl_unformatted(from);
         }
         self.tl.formatted.0 = NONE;
         // No lifetime and no loan goes through it.
-        if !self.g.full
-            && f != NONE as usize
-            && said == 0
-            && (self.g.fns[f].still || self.holds_none(ret, false) && self.asks_little(f) && self.tl_lent_for(from, tk))
-            && !self.by_named_bound(f)
-            && !self.takes_fn(f as u32, gv)
-        {
+        let mut plain = |f: &FnId| {
+            let f = *f;
+            !self.g.full
+                && said == 0
+                && (self.g.fns[f].still
+                    || self.holds_none(ret, false) && self.asks_little(f) && self.tl_lent_for(from, tk))
+                && !self.by_named_bound(f)
+                && !self.takes_fn(f, gv)
+        };
+        if let Some(f) = f.filter(&mut plain) {
             let none = self.tl.given.len() == from;
             self.tl.given.truncate(from);
             self.tl.flush();
@@ -1642,7 +1651,7 @@ impl Fx<'_> {
         tl.args.extend_from_slice(&tl.given[from..]);
         tl.given.truncate(from);
         let args = (at, tl.args.len() as u32);
-        self.tl.calls.push(Called { f: f as u32, gv, args, to, said });
+        self.tl.calls.push(Called { f, gv, args, to, said });
         let i = self.tl.calls.len() as u32 - 1;
         self.tl.put(Call, 0, tk, i, 0);
         self.tl.made(to, tk);
@@ -1650,7 +1659,7 @@ impl Fx<'_> {
     /// The fn item `f`, given the types `a`, becomes a pointer of type `ptr`: as if it was called with values of its
     /// parameters, of types `params`, and gave one of type `ret`.
     #[cold]
-    pub(super) fn tl_reified(&mut self, f: u32, a: Ty, params: &[Ty], ret: Ty, ptr: Ty) {
+    pub(super) fn tl_reified(&mut self, f: FnId, a: Ty, params: &[Ty], ret: Ty, ptr: Ty) {
         self.tl.flush();
         self.tl.val = NONE;
         if params
@@ -1669,7 +1678,7 @@ impl Fx<'_> {
         }
         let to = self.tl.root(El::Temp, ret);
         let args = (at, self.tl.args.len() as u32);
-        self.tl.calls.push(Called { f, gv, args, to, said: 0 });
+        self.tl.calls.push(Called { f: Some(f), gv, args, to, said: 0 });
         self.tl.put(Call, 0, tk, self.tl.calls.len() as u32 - 1, 0);
         let n = self.tl.root(El::Temp, ptr);
         self.tl.put(Item, REIFIED, tk, n, to);
@@ -1698,7 +1707,7 @@ impl Fx<'_> {
         }
         let from = self.tl.at();
         let array = self.tl.root(El::Temp, t::BOOL);
-        let ty = self.g.adts[self.lang(La::ARGUMENTS) as usize].ty;
+        let ty = self.g.adts[self.lang_adt(La::ARGUMENTS)].ty;
         let to = self.tl.root(El::Temp, ty);
         let mut how = HOLDS;
         for n in args.iter().copied().chain([array]) {
@@ -1716,7 +1725,7 @@ impl Fx<'_> {
         self.tl.made(to, tk);
     }
     /// Is it one of the fns of the library that the macros give a `format_args!` to, and which keep nothing of it?
-    fn prints(&self, f: usize) -> bool {
+    fn prints(&self, f: FnId) -> bool {
         let (g, f) = (self.g, &self.g.fns[f]);
         g.in_lib(f.module) && matches!(g.name(f.name), "write_fmt" | "_print" | "_eprint" | "panic_fmt" | "format")
     }
@@ -1749,7 +1758,7 @@ impl Fx<'_> {
         for n in held {
             if *n != NONE && self.tl.carries(*n) {
                 let ty = self.tl.nodes[*n as usize].ty;
-                self.tl.put(Look, 0, tk, *n, ty);
+                self.tl.put(Look, 0, tk, *n, ty.bits());
             }
         }
     }
@@ -1784,7 +1793,7 @@ impl Fx<'_> {
         let Some(a) = self.adt_of(ty).filter(|a| self.adt_of(to) == Some(*a)) else {
             return;
         };
-        let field = El::Field(self.g.variants[self.g.adts[a as usize].variants as usize + 1].fields);
+        let field = El::Field(self.g.variants[self.g.adts[a].variants as usize + 1].fields);
         let into = {
             let gv = self.app_args(to);
             self.sh(self.ltl[gv as usize + 1])
@@ -1792,13 +1801,13 @@ impl Fx<'_> {
         self.tl.put(Match, 0, tk, 0, 0);
         let from = self.tl.step(n, field, err);
         self.tl.made(from, tk);
-        if self.same(err, into) != 2 {
+        if self.same(err, into) != Answer::Yes {
             // `From::from`, which `question0` calls without noting it.
             let gv = self.ltl.len() as u32;
             self.ltl.extend([into, err]);
             let at = self.tl.given.len();
             self.tl.given.push(from);
-            self.tl_called(self.g.traits[self.lang_tr(La::CFROM)].f0 as usize, gv, at, tk, into, 0);
+            self.tl_called(Some(self.g.traits[self.lang_tr(La::CFROM)].f0), gv, at, tk, into, 0);
         }
         let whole = self.tl.root(El::Temp, to);
         let part = self.tl.step(whole, field, into);
@@ -1818,7 +1827,7 @@ impl Fx<'_> {
         if none {
             return self.tl.given.truncate(from);
         }
-        self.tl_called(self.g.traits[tr].f0 as usize, gv, from, tk, ret, 0);
+        self.tl_called(Some(self.g.traits[tr].f0), gv, from, tk, ret, 0);
     }
     /// A fn, whose arguments are those from `from` on, uses the pointers among them only while it runs. If they were
     /// made for it, and nothing between that and the call could conflict with them, they need not be written: this
@@ -1834,7 +1843,7 @@ impl Fx<'_> {
                 continue;
             }
             let t = self.tl.nodes[*n as usize].ty;
-            if t >= t::NPRIM && !self.holds_none(t, true) {
+            if !t.is_prim() && !self.holds_none(t, true) {
                 return false;
             }
             left += (mods(self.sh(t)) != 0) as u32;
@@ -1851,7 +1860,7 @@ impl Fx<'_> {
         let mut since = [(NONE, Way::Read); 8];
         let holds = |r: u32| {
             let t = tl.nodes[r as usize].ty;
-            t >= t::NPRIM && (t == NONE || t & LOCAL != 0 || self.g.life_slots(t) != 0)
+            !t.is_prim() && (t == Ty::NONE || t.is_local() || self.g.life_slots(t) != 0)
         };
         // What is behind a pointer may be any variable that something was lent of, in a loop also later in its text.
         let behind = |r: u32| round || tl.own != 0 || tl.nodes[r as usize].lent;
@@ -1897,9 +1906,9 @@ impl Fx<'_> {
                 }
                 Use if e.ty >= t::NPRIM => {
                     // The type may be known better by now, or still be that of any number: `let i = 0`.
-                    let ty = self.sh(e.ty);
-                    let number = ty < t::NPRIM || matches!(self.lk_any(ty), Lt::IntVar | Lt::FloatVar);
-                    let pointer = mods(ty) != 0 || ty & LOCAL != 0 || ty == NONE;
+                    let ty = self.sh(Ty::of_bits(e.ty));
+                    let number = ty.is_prim() || matches!(self.lk_any(ty), Lt::IntVar | Lt::FloatVar);
+                    let pointer = mods(ty) != 0 || ty.is_local() || ty == Ty::NONE;
                     if number {
                         (tl.nodes[e.node as usize].root, Way::Read)
                     } else if !pointer {
@@ -1945,7 +1954,7 @@ impl Fx<'_> {
         let n = self.tl.root(El::Temp, ty);
         if let Some(e) = self.tl.l.get_mut(end).filter(|e| e.k == ClosureEnd) {
             self.tl.closed.push((n, e.node));
-            (e.node, e.ty) = (n, ty);
+            (e.node, e.ty) = (n, ty.bits());
         }
         self.tl.made(n, tk);
     }
@@ -1971,7 +1980,7 @@ impl Fx<'_> {
         if from == NONE {
             return;
         }
-        if ty < t::NPRIM {
+        if ty.is_prim() {
             // The number is a new value, not the one that was cast.
             self.tl.val = NONE;
             return;
@@ -2036,7 +2045,7 @@ impl Fx<'_> {
         if k == Param && self.tl.own == 0 {
             return;
         }
-        self.tl.put(k, 0, tk, node, ty);
+        self.tl.put(k, 0, tk, node, ty.bits());
         if k == Let {
             self.tl.give(node);
         }
@@ -2167,14 +2176,14 @@ impl Fx<'_> {
                 self.tl.forever.push(root as u32);
             }
         }
-        self.tl.put(Scrut, 0, tk, node, ty);
+        self.tl.put(Scrut, 0, tk, node, ty.bits());
         self.tl_back(Sc { node, tk, param });
     }
     /// The type of what the pattern at the cursor, or the one around it, is for.
     #[cold]
     pub fn taken_apart(&self) -> Option<Ty> {
         let ty = self.tl.nodes.get(self.tl.sc.node as usize)?.ty;
-        (self.tl_on && ty != NONE && !self.is_var(ty)).then_some(ty)
+        (self.tl_on && ty != Ty::NONE && !self.is_var(ty)).then_some(ty)
     }
     /// If that is a value to be dropped, or in one as `*c.borrow()` is, then with the statement.
     pub(super) fn tl_scrut_ends(&mut self, ty: Ty) {
@@ -2209,7 +2218,8 @@ impl Fx<'_> {
     pub(super) fn tl_look(&mut self) {
         let n = self.tl.pp;
         let named = !matches!(self.tl.nodes[self.tl.nodes[n as usize].root as usize].el, El::Value);
-        self.tl.put(Test, 0, if named { self.tl.sc.tk } else { self.p }, n, t::UNIT);
+        self.tl
+            .put(Test, 0, if named { self.tl.sc.tk } else { self.p }, n, t::UNIT.bits());
     }
     /// What is at the place of the pattern is taken, to be assigned to something.
     #[cold]
@@ -2220,19 +2230,19 @@ impl Fx<'_> {
     }
     /// Does a use of a value of this type move it?
     pub(super) fn moves_out(&mut self, ty: Ty) -> bool {
-        if ty < t::NPRIM || ty == NONE {
+        if ty.is_prim() || ty == Ty::NONE {
             return false;
         }
         if mods(ty) != 0 {
             return self.g.deref(ty).0 == MUTREF;
         }
-        let i = ty as usize;
+        let i = ty.bits() as usize;
         match self.tl.moves.get(i) {
             1 => return false,
             2 => return true,
             _ => {}
         }
-        let r = self.builtin(COPY, ty) == 0;
+        let r = self.builtin(COPY, ty) == Answer::No;
         // A parameter is `Copy` in one body and not in another.
         if !self.g.hasp(ty) {
             *self.tl.moves.at(i) = 1 + r as u8;
@@ -2247,7 +2257,7 @@ impl Fx<'_> {
         if mods(ty) != 0 {
             return false;
         }
-        let i = ty as usize;
+        let i = ty.bits() as usize;
         if self.tl.none.get(i) == 1 {
             return false;
         }

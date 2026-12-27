@@ -78,19 +78,19 @@ pub fn parts(s: Sig) -> (u64, Vec<u8>) {
 }
 /// Fn `f` of the program only declares `to`: a call works only with the types that it has.
 #[cold]
-pub fn same_types(g: &G, f: u32, to: u32) {
+pub fn same_types(g: &G, f: FnId, to: FnId) {
     if imported(g, f) != imported(g, to) {
         fail(
-            g.fns[f as usize].sig,
+            g.fns[f].sig,
             format!(
                 "`{}` has another signature elsewhere, or in the library: not possible on wasm",
-                g.link_name(&g.fns[to as usize])
+                g.link_name(&g.fns[to])
             ),
         );
     }
 }
 /// The signature of an imported fn.
-pub fn imported(g: &G, f: u32) -> Sig {
+pub fn imported(g: &G, f: FnId) -> Sig {
     let (ps, rt) = sig_of(g, f, &[]);
     let c = classify(g, &ps, rt);
     let of = |p: &Pass| match p.by {
@@ -117,7 +117,7 @@ pub fn imported(g: &G, f: u32) -> Sig {
                 of(a).into_iter().collect()
             }
         }))
-        .chain(g.fns[f as usize].vari.then_some(I32))
+        .chain(g.fns[f].vari.then_some(I32))
         .enumerate()
     {
         add(&mut s, i, t);
@@ -208,7 +208,7 @@ pub struct Wasm {
     relocs: Vec<Reloc>,
     stats: Stats,
     depth: u32,
-    icache: Vec<(u32, u32, CodeRef)>,
+    icache: Vec<(CallableBits, u32, CodeRef)>,
     /// See `pre::quiet`.
     quiet: bool,
     pub fns: Vec<(u32, Sig)>,
@@ -294,7 +294,7 @@ impl Gen for Wasm {
             sites: Default::default(),
             stats: Stats::default(),
             depth: 0,
-            icache: vec![(0, 0, CodeRef::NONE); 1024],
+            icache: vec![(FCLONE.into(), 0, CodeRef::NONE); 1024],
             quiet: false,
             fns: vec![],
             isigs: vec![],
@@ -395,14 +395,14 @@ impl Gen for Wasm {
         let q = crate::pre::quiet();
         if q != self.quiet {
             self.quiet = q;
-            self.icache.fill((0, 0, CodeRef::NONE));
+            self.icache.fill((FCLONE.into(), 0, CodeRef::NONE));
         }
     }
     fn link(
         g: &G,
         cgs: &[Self],
         batches: &[crate::link::Batch],
-        fnpos: &crate::util::VArr<crate::link::FnPlace>,
+        fnpos: &crate::util::VArr<crate::link::FnPlace, FnId>,
         o: crate::link::Order,
         threads: usize,
     ) -> (*mut u8, usize) {
@@ -429,7 +429,7 @@ impl Gen for Wasm {
         self.seq = seq;
         self.kinds.clear();
         self.kinds.extend(b.locals.iter().map(|l| {
-            if l.ty == NONE {
+            if l.ty == Ty::NONE {
                 0
             } else {
                 match g.layout(res(g, b.ltres, l.ty)).kind {
@@ -700,7 +700,7 @@ impl Gen for Wasm {
                 op::NOP | op::INITP | op::MOVEP | op::VARP | op::RET2 => {}
                 // Evaluated even if nobody uses it: that may fail.
                 op::ACONST | op::ACADDR if ins.uses == 0 => {
-                    let v = crate::ceval::inst(g, ConstId::at(ins.a), res(g, b.ltres, ins.b));
+                    let v = crate::ceval::inst(g, ConstId::at(ins.a), res(g, b.ltres, Ty::of_bits(ins.b)));
                     if g.kinsts[v as usize].over {
                         self.i32(1);
                         self.trap(g, b);
@@ -743,9 +743,9 @@ impl Gen for Wasm {
         let n0 = self.begin();
         let r0 = self.relocs.len();
         (self.nloc, self.frame, self.cold) = (1, 0, false);
-        if let Tk::Array(e, n) = g.tys[t as usize] {
+        if let Tk::Array(e, n) = g.tys[t] {
             let (target, o) = g.drop_target(e, self.depth + 1);
-            self.each(n, |s, _| {
+            self.each(n.known(), |s, _| {
                 s.get(0);
                 s.addi(o as i32);
                 s.bl(target);
@@ -754,7 +754,7 @@ impl Gen for Wasm {
                 s.set(0);
             });
         } else {
-            if let Some(a) = g.adt(t).filter(|a| a.drop != 0) {
+            if let Some(a) = g.adt(t).filter(|a| a.drop.is_some()) {
                 let f = g.own_drop(a, t, self.depth + 1);
                 self.get(0);
                 self.bl(f);
@@ -862,7 +862,7 @@ impl Gen for Wasm {
             }
             let one = |s: &mut Self, t: Ty, o: i32| {
                 let args = g.intern_tuple(&[t]);
-                let target = s.callee(g, FCLONE, args);
+                let target = s.callee(g, FCLONE.into(), args);
                 let r = result(g, t);
                 if r != 0 {
                     s.get(1);
@@ -913,9 +913,9 @@ impl Gen for Wasm {
                     s.mem(true, k, o);
                 }
             };
-            if let Tk::Array(e, n) = g.tys[t as usize] {
+            if let Tk::Array(e, n) = g.tys[t] {
                 let z = g.layout(e).size as i32;
-                self.each(n, |s, _| {
+                self.each(n.known(), |s, _| {
                     one(s, e, 0);
                     for r in [0, 1] {
                         s.get(r);
@@ -1521,8 +1521,9 @@ impl Wasm {
                 }
                 op::MUL..=op::SHR | op::NEG | op::CHKIDX..=op::CHKNE => self.cold = !self.says,
                 op::ACADDR if !self.cold && !self.says => {
-                    self.cold =
-                        g.kinsts[crate::ceval::inst(g, ConstId::at(ins.a), res(g, b.ltres, ins.b)) as usize].over
+                    self.cold = g.kinsts
+                        [crate::ceval::inst(g, ConstId::at(ins.a), res(g, b.ltres, Ty::of_bits(ins.b))) as usize]
+                        .over
                 }
                 _ => {}
             }
@@ -1789,12 +1790,12 @@ impl Wasm {
             }
             if l.flags & DFLAG != 0 {
                 *k = 8;
-                if l.ty != NONE && !g.needs_drop(res(g, b.ltres, l.ty)) {
+                if l.ty != Ty::NONE && !g.needs_drop(res(g, b.ltres, l.ty)) {
                     self.home[i] = i32::MAX;
                     continue;
                 }
             } else if l.flags & MEM != 0 || pair {
-                let lay = if l.ty == NONE {
+                let lay = if l.ty == Ty::NONE {
                     Layout { size: g.pw, lg: g.pk & 3, kind: g.pk }
                 } else {
                     g.layout(res(g, b.ltres, l.ty))
@@ -2445,7 +2446,7 @@ impl Wasm {
         let e = ins.a as usize;
         let l = g.layout(res(g, b.ltres, ins.ty));
         let (dp, doff, val, cnt) =
-            (b.extra[e], b.extra[e + 1] as i32, b.extra[e + 2], g.flen(b.ltres, b.extra[e + 3], l.size));
+            (b.extra[e], b.extra[e + 1] as i32, b.extra[e + 2], g.flen(b.ltres, Len::of_bits(b.extra[e + 3]), l.size));
         if l.size == 0 || cnt == 0 {
             self.drop1(b, dp);
             self.drop1(b, val);
@@ -2543,7 +2544,7 @@ impl Wasm {
                 return self.out(b, i, I32, 0);
             }
             op::ACONST | op::ACADDR => {
-                let v = crate::ceval::inst(g, ConstId::at(x), res(g, b.ltres, y));
+                let v = crate::ceval::inst(g, ConstId::at(x), res(g, b.ltres, Ty::of_bits(y)));
                 if g.kinsts[v as usize].over {
                     self.i32(1);
                     self.trap(g, b);
@@ -2562,20 +2563,22 @@ impl Wasm {
             }
             op::PICK => {
                 let k = b.insts[ri(x)];
-                let own = g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, k.b)) as usize].holds != 0;
+                let own = g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, Ty::of_bits(k.b))) as usize]
+                    .holds
+                    != 0;
                 self.take2(b, x, y, I32);
                 self.i32(own as i32 ^ 1);
                 self.op(0x1b);
                 return self.out(b, i, I32, 0);
             }
             op::FNADDR if x != 0 => {
-                let o = g.data_of(x, res(g, b.ltres, y), self.depth + 1);
+                let o = g.data_of(x, res(g, b.ltres, Ty::of_bits(y)), self.depth + 1);
                 self.op(0x41);
                 self.rel(ROBJ | o, 5);
                 return self.out(b, i, I32, 0);
             }
             op::FNADDR => {
-                let t = RelocTarget::Address(g.code_of(res(g, b.ltres, y), self.depth + 1)).bits();
+                let t = RelocTarget::Address(g.code_of(res(g, b.ltres, Ty::of_bits(y)), self.depth + 1)).bits();
                 self.op(0x41);
                 self.rel(t, 5);
                 return self.out(b, i, I32, 0);
@@ -2584,7 +2587,7 @@ impl Wasm {
         }
         let k = self.k(g, b, ins.ty);
         if k & FL != 0 && !matches!(ins.op, op::LOAD | op::EQ..=op::GE)
-            || ins.op == op::CAST && self.k(g, b, y) & FL != 0
+            || ins.op == op::CAST && self.k(g, b, Ty::of_bits(y)) & FL != 0
             || ins.op == op::BITS
         {
             return self.fvalue(g, b, i, k);
@@ -2606,9 +2609,9 @@ impl Wasm {
                 self.mem(false, k, o + y as i32);
             }
             op::CAST => {
-                let from = self.k(g, b, y);
+                let from = self.k(g, b, Ty::of_bits(y));
                 self.take1(b, x, wt(from));
-                if b.cval(x).is_some() && y == ins.ty {
+                if b.cval(x).is_some() && y == ins.ty.bits() {
                     return self.out(b, i, ty, 0);
                 }
                 match (wt(from), ty) {
@@ -2774,7 +2777,7 @@ impl Wasm {
                 self.op(0xbc + if ty < F32 { ty & 1 } else { 2 + (ty & 1) });
             }
             op::CAST => {
-                let from = self.k(g, b, y);
+                let from = self.k(g, b, Ty::of_bits(y));
                 let tf = wt(from);
                 self.take1(b, x, tf);
                 let sg = k & 4 != 0;
@@ -2991,7 +2994,7 @@ impl Wasm {
                     self.fl.push((a, 0, 0));
                     continue;
                 }
-                let t = g.inner(res(g, b.ltres, t));
+                let t = g.inner(res(g, b.ltres, Ty::of_bits(t)));
                 if mods(t) != 0 && g.is_fat(t) {
                     self.fl.push((a, 0, g.pk));
                     self.fl.push((a, g.pw as i32, g.pk));
@@ -3005,7 +3008,7 @@ impl Wasm {
                 }
             }
             let mut more = 0;
-            if ins.a & GENF != 0 && b.gcalls[(ins.a & !GENF) as usize].0.wrapping_sub(FCALL) <= FPTR - FCALL {
+            if ins.a & GENF != 0 && is_value_call(b.gcalls[(ins.a & !GENF) as usize].0) {
                 (code, ptr, more) = self.call_val(g, b, ins.a);
             } else if b.extra[x] & CCALL != 0 {
                 self.csig = Some(callee(g, b, ins.a));
@@ -3028,7 +3031,7 @@ impl Wasm {
             }
         }
         let mut target = if ins.a & GENF == 0 {
-            g.plain_fn(ins.a)
+            g.plain_fn(FnId::at(ins.a))
         } else if code != CodeRef::NONE {
             code
         } else if ptr.0 != NOREF {
@@ -3036,7 +3039,7 @@ impl Wasm {
         } else {
             let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize];
             let t = if n == TUPLE {
-                res(g, b.ltres, s)
+                res(g, b.ltres, Ty::of_bits(s))
             } else {
                 g.intern_tuple(&b.gargs[s as usize..(s + n) as usize])
             };
@@ -3174,7 +3177,7 @@ impl Wasm {
             }
         } else {
             self.bl(target);
-            if target.as_fn().is_some_and(|f| g.fns[f as usize].body == 0) {
+            if target.as_fn().is_some_and(|f| !g.fns[f].has_body()) {
                 let k = if rt == t::NEVER { 0 } else { self.kt(g, rt) };
                 if k != 0 && k & 3 < 2 {
                     self.ext(k);
@@ -3245,10 +3248,9 @@ impl Wasm {
         let Ok(a) = b.at.binary_search_by_key(&self.cur, |a| a.i) else {
             return;
         };
-        let f = target.as_fn().or_else(|| target.as_instance().map(|i| g.told_of(i)));
         match b.at[a].what() {
             pn::MAY => {
-                if f.is_some_and(|f| f & CLOF == 0 && g.fns[f as usize].track) {
+                if crate::places::is_asked(g, b, &b.insts[self.cur as usize], target) {
                     self.tell(g, b, false);
                 }
             }
@@ -3305,7 +3307,7 @@ impl Wasm {
     fn call_val(&mut self, g: &G, b: &Ir, c: u32) -> (CodeRef, (Ref, u32), u32) {
         let (f, s, n) = b.gcalls[(c & !GENF) as usize];
         let l = if n == TUPLE {
-            g.tuple_of(res(g, b.ltres, s))
+            g.tuple_of(res(g, b.ltres, Ty::of_bits(s)))
         } else {
             &b.gargs[s as usize..(s + n) as usize]
         };
@@ -3320,7 +3322,7 @@ impl Wasm {
             let m = self.fl.remove(1).0;
             self.drop1(b, m);
         }
-        match g.tys[t as usize] {
+        match g.tys[t] {
             Tk::FnPtr(l, _) if f == FPTR || !g.is_c(t) => {
                 self.csig = g.ptr_csig(l, if f == FPTR { rest } else { &[] });
                 self.fl.remove(0);
@@ -3328,60 +3330,55 @@ impl Wasm {
             }
             Tk::Dyn(..) if d == 0 => (CodeRef::slot(g.call_slot(t)), (NOREF, 0), 0),
             _ if d == 0 && matches!(rest.last(), Some(&(t::UNIT | t::U8))) && g.lends(t) => {
-                (self.callee(g, FONCE, g.intern_tuple(&[t])), (NOREF, 0), 0)
+                (self.callee(g, FONCE.into(), g.intern_tuple(&[t])), (NOREF, 0), 0)
             }
             _ if (g.is_dyn(t) || g.is_box(t) || f != FPTR && g.is_c(t)) && g.callable(me).is_some() => {
-                (self.callee(g, FSHIM, g.intern_tuple(&[me])), (NOREF, 0), 0)
+                (self.callee(g, FSHIM.into(), g.intern_tuple(&[me])), (NOREF, 0), 0)
             }
-            Tk::Closure(c, args) if g.clos[c as usize].ncaps != 0 => {
+            Tk::Closure(c, args) if g.clos[c].ncaps != 0 => {
                 if d != 0 {
                     self.fl[0].2 = g.pk;
                 }
-                (self.callee(g, CLOF | c, args), (NOREF, 0), if d > 1 { d - 1 } else { 0 })
+                (self.callee(g, CallableBits::closure(c), args), (NOREF, 0), if d > 1 { d - 1 } else { 0 })
             }
             Tk::Closure(c, args) => {
                 self.fl.remove(0);
                 self.drop1(b, a);
-                (self.callee(g, CLOF | c, args), (NOREF, 0), 0)
+                (self.callee(g, CallableBits::closure(c), args), (NOREF, 0), 0)
             }
             Tk::FnDef(f, args) => {
                 self.fl.remove(0);
                 self.drop1(b, a);
                 (
-                    if g.fns[f as usize].np == 0 {
-                        g.plain_fn(f)
+                    if g.fns[f].np == 0 {
+                        g.plain_fn(f.into())
                     } else {
-                        self.callee(g, f, args)
+                        self.callee(g, f.into(), args)
                     },
                     (NOREF, 0),
                     0,
                 )
             }
-            _ if l.len() == 3 => (self.callee(g, FSHIM, g.intern_tuple(l)), (NOREF, 0), 0),
+            _ if l.len() == 3 => (self.callee(g, FSHIM.into(), g.intern_tuple(l)), (NOREF, 0), 0),
             _ => fail(0, format!("`{}` cannot be called", g.tyname(t))),
         }
     }
     /// See `Cg::callee`.
-    fn callee(&mut self, g: &G, f: u32, t: Ty) -> CodeRef {
-        let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 1023;
+    fn callee(&mut self, g: &G, f: CallableBits, t: Ty) -> CodeRef {
+        let c = (f.bits().wrapping_mul(0x9E37_79B1) ^ t.bits().wrapping_mul(0x85EB_CA77)) as usize >> 13 & 1023;
         let e = self.icache[c];
-        if e.2 != CodeRef::NONE && (e.0, e.1) == (f, t) {
+        if e.2 != CodeRef::NONE && (e.0, e.1) == (f, t.bits()) {
             return e.2;
         }
-        let r = if f & CLOF == 0 && g.fns[f as usize].np == 0 {
-            g.plain_fn(f)
-        } else if f & CLOF == 0 && g.fns[f as usize].vari && g.own_args(f, t) != t {
-            return self.callee(g, f, g.own_args(f, t));
-        } else if f & CLOF == 0 && g.fns[f as usize].of_trait().is_some() {
-            if g.fn_virt(f, t) {
-                CodeRef::slot(g.slot_of(f, t))
-            } else {
-                g.resolve(f, t, self.depth + 1)
-            }
-        } else {
-            g.instance_code(f, t, self.depth + 1)
+        let r = match f.get() {
+            Callable::Closure(_) => g.instance_code(f, t, self.depth + 1),
+            Callable::Fn(h) if g.fns[h].np == 0 => g.plain_fn(h),
+            Callable::Fn(h) if g.fns[h].vari && g.own_args(h, t) != t => return self.callee(g, f, g.own_args(h, t)),
+            Callable::Fn(h) if g.fns[h].of_trait().is_none() => g.instance_code(f, t, self.depth + 1),
+            Callable::Fn(h) if g.fn_virt(h, t) => CodeRef::slot(g.slot_of(h, t)),
+            Callable::Fn(h) => g.resolve(h, t, self.depth + 1),
         };
-        self.icache[c] = (f, t, r);
+        self.icache[c] = (f, t.bits(), r);
         r
     }
     // ---- drop

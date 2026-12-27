@@ -416,7 +416,7 @@ pub struct Facts {
     /// Was something told that is not reached because of what ended last?
     pub told: bool,
     /// The fns called last, with the ends of the arguments; values that are not used but should be.
-    calls: Vec<(u32, u32)>,
+    calls: Vec<(FnId, u32)>,
     unused: Vec<(u32, String)>,
     /// Statements that are only a path, and whether they drop a value.
     paths: Vec<(u32, bool)>,
@@ -430,7 +430,7 @@ pub struct Facts {
     /// Where a field is named, by `.` or in `offset_of!`, with the struct it is of: by its `Adt::tok`.
     pub fields: Vec<(u32, u32)>,
     /// Where the name of a fn is that is called, and the fn; or that of a variable, and `NONE`.
-    called: Vec<(u32, u32)>,
+    called: Vec<(u32, Option<FnId>)>,
     /// Where a method is named, and the trait it was found in, or `NONE`.
     pub methods: Vec<(u32, Option<TraitId>)>,
     /// A union is made by a field of this name, and has others.
@@ -456,7 +456,7 @@ impl Facts {
         let (q, n) = std::mem::take(&mut self.last);
         self.names[i] = if n == sym { q } else { 0 };
         if self.names[i] != 0 {
-            self.called.push((q, NONE));
+            self.called.push((q, None));
             self.vars.entry(q).or_insert(0);
         }
     }
@@ -466,7 +466,7 @@ impl Facts {
         let Some(n) = self.names.get(i).filter(|n| **n != 0) else {
             return;
         };
-        self.called.push((q, NONE));
+        self.called.push((q, None));
         let prev = |mut p: u32| {
             p -= 1;
             while g.tok(p).kind() == k::NTO {
@@ -516,19 +516,19 @@ impl Facts {
         self.block != 0
     }
     /// Fn `f` is called, with arguments that end at `q`.
-    pub fn call(&mut self, g: &G, f: usize, q: u32) {
+    pub fn call(&mut self, g: &G, f: FnId, q: u32) {
         if g.tok(q).kind() == k::RP {
             let mut name = open(g, q) - 1;
             if matches!(g.tok(name), k::GT | k::SHR) {
                 name = crate::spans::open_angle(g, name) - 2;
             }
             if g.mine(name) && g.tok(name).kind() == k::IDENT && g.tok(name).payload() == g.fns[f].name {
-                self.called.push((name, f as u32));
+                self.called.push((name, Some(f)));
             }
             if g.fns[f].ret == t::NEVER {
                 self.leaves(g, q);
             }
-            self.calls.push((f as u32, q));
+            self.calls.push((f, q));
         }
     }
     /// Node `i` of a pattern is made at `q`.
@@ -596,8 +596,8 @@ impl Facts {
 impl crate::fx::Fx<'_> {
     /// Fn `f` will be read; of the program, or of a library.
     #[cold]
-    pub fn begin_facts(&mut self, f: usize) {
-        self.lnt = if f >= self.g.base.fns as usize {
+    pub fn begin_facts(&mut self, f: FnId) {
+        self.lnt = if f >= self.g.base.fns {
             Some(Default::default())
         } else {
             None
@@ -644,7 +644,7 @@ impl crate::fx::Fx<'_> {
             .map(|n| format!("unused {n} that must be used"))
             .or_else(|| {
                 f.filter(|f| *f >= NBF && crate::collect::fn_attr(g, *f, "must_use").is_some())
-                    .map(|f| format!("unused return value of `{}` that must be used", g.name(g.fns[f as usize].name)))
+                    .map(|f| format!("unused return value of `{}` that must be used", g.name(g.fns[f].name)))
             });
         // An assignment: what is called last gives the value that is assigned.
         if assigns(g, a, z) {
@@ -671,16 +671,16 @@ impl crate::fx::Fx<'_> {
         let g = self.g;
         let s = if many { "s" } else { "" };
         if let Some(a) = self.adt_of(t) {
-            let known = t & LOCAL == 0;
+            let known = !t.is_local();
             if known && g.is_box(t) {
                 return self.needs_use(g.boxed(t), many).map(|n| format!("boxed {n}"));
             }
-            let args = if let Tk::App(_, p, n) = if known { g.tys[t as usize] } else { Tk::Prim } {
+            let args = if let Tk::App(_, p, n) = if known { g.tys[t] } else { Tk::Prim } {
                 g.tylist.slice(p as usize, n as usize)
             } else {
                 &[]
             };
-            let a = &g.adts[a as usize];
+            let a = &g.adts[a];
             if g.name(a.name) == "Pin" && args.len() == 1 && !g.mine(a.tok) {
                 return self.needs_use(args[0], many).map(|n| format!("pinned {n}"));
             }
@@ -702,30 +702,30 @@ impl crate::fx::Fx<'_> {
             }
             return Some(format!("`{}`", g.name(a.name)));
         }
-        if t & LOCAL != 0 || mods(t) != 0 {
+        if t.is_local() || mods(t) != 0 {
             return None;
         }
-        match g.tys[t as usize] {
+        match g.tys[t] {
             Tk::Tuple(a, n) => (0..n).find_map(|i| {
                 self.needs_use(g.tylist[(a + i) as usize], many)
                     .map(|x| format!("{x} in tuple element {i}"))
             }),
-            Tk::Array(e, n) if n != 0 => self.needs_use(e, true).map(|n| format!("array{s} of {n}")),
+            Tk::Array(e, n) if !n.is_zero() => self.needs_use(e, true).map(|n| format!("array{s} of {n}")),
             Tk::Closure(..) if g.coro(t).is_none() => Some(format!("closure{s}")),
             Tk::Closure(c, _) => {
-                let tr = g.lang_tr(crate::glob::G::flow_tr(g.clos[c as usize].kind)).into();
+                let tr = g.lang_tr(crate::glob::G::flow_tr(g.clos[c].kind)).into();
                 self.trait_to_use(&[Bound { tr, args: t }])
                     .map(|n| format!("implementer{s} of `{n}`"))
             }
             Tk::Proj(it, _) => {
-                let x = g.atys[it as usize];
+                let x = g.atys[it];
                 let mut l = g.bounds.slice(x.b0 as usize, x.nb as usize).to_vec();
                 g.supers(&mut l);
                 // Not what holds for the associated types of its trait.
                 l.retain(|b| {
                     b.tr.is_trait() && {
                         let me = g.trargs(b.tr.expect_trait(), &b.args)[0];
-                        mods(me) == 0 && !matches!(g.tys[me as usize], Tk::Proj(other, _) if other != it)
+                        mods(me) == 0 && !matches!(g.tys[me], Tk::Proj(other, _) if other != it)
                     }
                 });
                 self.trait_to_use(&l).map(|n| format!("implementer{s} of `{n}`"))
@@ -751,9 +751,7 @@ impl crate::fx::Fx<'_> {
     }
     fn no_value(&self, t: Ty) -> bool {
         t == t::NEVER
-            || t & LOCAL == 0
-                && mods(t) == 0
-                && matches!(self.g.tys[t as usize], Tk::Enum(a) if self.g.adts[a as usize].nvariants == 0)
+            || !t.is_local() && mods(t) == 0 && matches!(self.g.tys[t], Tk::Enum(a) if self.g.adts[a].nvariants == 0)
     }
     /// `let` with the pattern `pat..eq` and without a type gets a value of type `t`.
     #[cold]
@@ -943,6 +941,7 @@ impl Lints {
 /// Looks for the levels that attributes give, before bodies are read.
 /// `lib`: the crate is a library.
 pub fn start(g: &'static G, lib: bool) {
+    crate::internal::try_out("lints");
     let said = &g.orders.lints;
     let lint = g.lint.get_mut();
     // What was found before the bodies stays.
@@ -1609,8 +1608,8 @@ fn overruled(g: &G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
     }
 }
 /// The variant of enum `a` that is more than three times as large as the next.
-fn large_variant(g: &G, a: u32) -> Option<(u32, u8, String)> {
-    let ad = &g.adts[a as usize];
+fn large_variant(g: &G, a: AdtId) -> Option<(u32, u8, String)> {
+    let ad = &g.adts[a];
     if !ad.is_enum() || ad.np != 0 || ad.nvariants < 2 {
         return None;
     }
@@ -1657,7 +1656,7 @@ fn asked(g: &'static G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
         found.extend(crate::words::read(g));
     }
     if lint.wants(l::variant_size_differences) {
-        found.extend((g.base.adts as usize..g.adts.len()).filter_map(|a| guard(|| large_variant(g, a as u32)).ok()?));
+        found.extend(g.own_adts().filter_map(|a| guard(|| large_variant(g, a)).ok()?));
     }
     if lint.wants(l::elided_lifetimes_in_paths) {
         found.extend(
@@ -1910,7 +1909,7 @@ fn with_supers(g: &G, mut names: std::collections::BTreeSet<u32>) -> std::collec
     let mut open: Vec<u32> = names.iter().copied().collect();
     while let Some(n) = open.pop() {
         for i in g.all(&g.traits).filter(|i| g.traits[*i].name == n) {
-            if g.traits[i].state == 0 {
+            if g.traits[i].state == BoundsAre::Unread {
                 crate::decls::trait_bounds(g, i);
             }
             let t = &g.traits[i];
@@ -1951,7 +1950,7 @@ impl crate::fx::Fx<'_> {
                 own.is_subset(&asked) || own.is_subset(&with_supers(g, asked))
             }
             // Another way to write an opaque type.
-            Some(_) => matches!(g.tys[(f.ret & BASE) as usize], Tk::Proj(..)),
+            Some(_) => matches!(g.tys[f.ret.base()], Tk::Proj(..)),
             None => false,
         };
         if same {
@@ -1961,7 +1960,7 @@ impl crate::fx::Fx<'_> {
         let of = &g.traits[im.tr];
         let lint = if public(of.module, of.name)
             && self.adt_of(g.trargs(im.tr, &im.args)[0]).is_none_or(|a| {
-                let a = &g.adts[a as usize];
+                let a = &g.adts[a];
                 public(a.module, a.name)
             }) {
             l::refining_impl_trait_reachable
@@ -1977,7 +1976,7 @@ impl crate::fx::Fx<'_> {
     }
 }
 /// What the bodies name, see `Facts`: fields, those that are only filled, methods with their traits, fns.
-type NamedThere = (Vec<(u32, u32)>, Vec<(u32, u32)>, Vec<(u32, Option<TraitId>)>, Vec<(u32, u32)>);
+type NamedThere = (Vec<(u32, u32)>, Vec<(u32, u32)>, Vec<(u32, Option<TraitId>)>, Vec<(u32, Option<FnId>)>);
 /// From the facts about bodies.
 fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) -> NamedThere {
     let f = std::mem::take(&mut *g.lint.facts.lock().unwrap());

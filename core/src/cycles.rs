@@ -7,23 +7,23 @@ const DEEP: usize = 24;
 
 impl G {
     /// The impls whose head fits `args: tr`, with what their parameters are, as far as that is told.
-    fn heads_for(&self, tr: TraitId, args: Ty) -> Vec<(u32, Vec<Ty>)> {
+    fn heads_for(&self, tr: TraitId, args: Ty) -> Vec<(TImplId, Vec<Ty>)> {
         let mut l = vec![];
         for h in [self.head(self.trargs(tr, &args)[0]), ANY] {
-            let mut c = self.first_impl(tr, h);
-            while c != 0 {
-                let im = self.timpls[c as usize - 1];
-                let mut b = vec![NONE; im.np as usize];
-                if !im.neg && !l.iter().any(|x: &(u32, _)| x.0 == c) && self.matr(im.args, args, &mut b, im.rlx) {
+            let mut next = self.first_impl(tr, h);
+            while let Some(c) = next {
+                let im = self.timpls[c];
+                let mut b = vec![Ty::NONE; im.np as usize];
+                if !im.neg && !l.iter().any(|x: &(TImplId, _)| x.0 == c) && self.matr(im.args, args, &mut b, im.rlx) {
                     l.push((c, b));
                 }
-                c = self.next_impl(c);
+                next = self.next_impl(c);
             }
         }
         l
     }
     /// The associated types that `t` names, each with its arguments.
-    fn projs_of(&self, t: Ty, l: &mut Vec<(u32, Ty)>) {
+    fn projs_of(&self, t: Ty, l: &mut Vec<(ATyId, Ty)>) {
         if !self.hasj(t) {
             return;
         }
@@ -35,7 +35,7 @@ impl G {
                 self.projs_of(*x, l);
             }
         };
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::Proj(it, a) => {
                 if !self.opaque(it) {
                     l.push((it, a));
@@ -49,35 +49,34 @@ impl G {
     }
     /// Does knowing what associated type `it` of `args` is take knowing it? `env`: what may be assumed. `on`: what is
     /// asked for already.
-    fn needs_itself(&self, it: u32, args: Ty, env: &[Bound], on: &mut Vec<(u32, Ty)>) -> bool {
-        if on.contains(&(it, args)) {
+    fn needs_itself(&self, it: ATyId, args: Ty, env: &[Bound], on: &mut Vec<(Asks, Ty)>) -> bool {
+        if on.contains(&(Asks::item(it), args)) {
             return true;
         }
         if on.len() > DEEP {
             return false;
         }
-        on.push((it, args));
+        on.push((Asks::item(it), args));
         let r = self.asks_back(self.trait_of(it).into(), self.own_split(it, args).0, env, on);
         on.pop();
         r
     }
     /// The same of what the only impl for `args: tr` asks.
-    fn asks_back(&self, tr: Asks, args: Ty, env: &[Bound], on: &mut Vec<(u32, Ty)>) -> bool {
-        const GOAL: u32 = 1 << 31;
+    fn asks_back(&self, tr: Asks, args: Ty, env: &[Bound], on: &mut Vec<(Asks, Ty)>) -> bool {
         if !tr.is_trait()
             || on.len() > DEEP
             || env.iter().any(|b| (b.tr, b.args) == (tr, args))
-            || on.contains(&(GOAL | tr.bits(), args))
+            || on.contains(&(tr, args))
         {
             return false;
         }
         let l = self.heads_for(tr.expect_trait(), args);
         let [(c, binds)] = &l[..] else { return false };
-        if binds.contains(&NONE) {
+        if binds.contains(&Ty::NONE) {
             return false;
         }
-        on.push((GOAL | tr.bits(), args));
-        let im = self.timpls[*c as usize - 1];
+        on.push((tr, args));
+        let im = self.timpls[*c];
         let r = self.bounds.slice(im.b0 as usize, im.nb as usize).iter().any(|b| {
             let mut l = vec![];
             self.projs_of(b.args, &mut l);
@@ -90,11 +89,11 @@ impl G {
     }
     /// Is the struct, enum or union `adt` in `t`?
     #[cold]
-    pub fn names_adt(&self, t: Ty, adt: u32) -> bool {
+    pub fn names_adt(&self, t: Ty, adt: AdtId) -> bool {
         if mods(t) != 0 {
             return self.names_adt(self.deref(t).1, adt);
         }
-        if t & LOCAL != 0 {
+        if t.is_local() {
             return false;
         }
         let any = |a: u32, n: u32| {
@@ -103,7 +102,7 @@ impl G {
                 .iter()
                 .any(|x| self.names_adt(*x, adt))
         };
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::Struct(a) | Tk::Enum(a) => a == adt,
             Tk::App(a, s, n) => a == adt || any(s, n),
             Tk::Tuple(a, n) => any(a, n),
@@ -113,8 +112,8 @@ impl G {
     }
     /// Rejects `T: Tr<A = <T as Tr>::A>`, unless lifetimes may tell the two apart.
     #[cold]
-    pub fn own_answer(&self, it: u32, args: Ty, is: Ty, tk: u32) {
-        let a = &self.atys[it as usize];
+    pub fn own_answer(&self, it: ATyId, args: Ty, is: Ty, tk: u32) {
+        let a = &self.atys[it];
         if crate::inside() || self.traits[a.of.expect_trait()].lt != 0 || self.tok(a.tok) == crate::lex::k::LT {
             return;
         }
@@ -145,9 +144,9 @@ impl G {
         let r = self
             .heads_for(tr.expect_trait(), args)
             .into_iter()
-            .filter(|x| !x.1.contains(&NONE))
+            .filter(|x| !x.1.contains(&Ty::NONE))
             .any(|(c, binds)| {
-                let im = self.timpls[c as usize - 1];
+                let im = self.timpls[c];
                 for b in self.bounds.slice(im.b0 as usize, im.nb as usize) {
                     if !b.tr.is_trait() || self.hasj(b.args) {
                         return false;
@@ -171,7 +170,7 @@ impl G {
             return false;
         }
         let me = self.trargs(tr.expect_trait(), &args)[0];
-        mods(me) == 0 && matches!(self.tys[me as usize], Tk::App(..))
+        mods(me) == 0 && matches!(self.tys[me], Tk::App(..))
     }
     /// Rejects an impl with a bound on an associated type that is known only if the bound holds, and one with a bound
     /// that asks for ever larger types.
@@ -200,8 +199,8 @@ impl G {
     }
     /// Rejects impl `b`, which `a` specializes, if that is so only if one of both is chosen for the same types.
     pub fn no_circle(&self, a: &TImpl, b: &TImpl) {
-        let mut binds = vec![NONE; b.np as usize];
-        if b.nb == 0 || !self.matr(b.args, a.args, &mut binds, b.rlx) || binds.contains(&NONE) {
+        let mut binds = vec![Ty::NONE; b.np as usize];
+        if b.nb == 0 || !self.matr(b.args, a.args, &mut binds, b.rlx) || binds.contains(&Ty::NONE) {
             return;
         }
         let env = self.bounds.slice(a.b0 as usize, a.nb as usize);
@@ -220,15 +219,15 @@ impl G {
                 continue;
             }
             let l = self.heads_for(tr, args);
-            let is = |t: &TImpl| l.iter().any(|x| self.timpls[x.0 as usize - 1].tok == t.tok);
+            let is = |t: &TImpl| l.iter().any(|x| self.timpls[x.0].tok == t.tok);
             if tr == a.tr && is(a) && is(b) {
                 fail(b.tok, "cycle detected when computing whether impls specialize one another");
             }
             let [(c, binds)] = &l[..] else { continue };
-            if binds.contains(&NONE) {
+            if binds.contains(&Ty::NONE) {
                 continue;
             }
-            let im = self.timpls[*c as usize - 1];
+            let im = self.timpls[*c];
             for x in self.bounds.slice(im.b0 as usize, im.nb as usize) {
                 let Some(tr) = x.tr.as_trait().filter(|_| !self.hasj(x.args)) else {
                     continue;

@@ -63,7 +63,7 @@ pub struct Unmet {
     /// Its name, with a path if there is another of that name.
     pub of: String,
     /// The type, if it is known.
-    pub me: Option<u32>,
+    pub me: Option<Ty>,
     pub name: String,
     pub args: Vec<String>,
     /// The trait that is asked for, if that is implemented only for what implements `tr`; else the same.
@@ -80,6 +80,8 @@ pub struct Remark {
     /// The first is where it is, or each of them if `all_primary`.
     pub places: Vec<Labelled>,
     pub all_primary: bool,
+    /// Or so many of the first, if not 0.
+    pub primaries: usize,
     /// And stretches of the text, in the file of the error.
     pub in_text: Vec<InText>,
     /// Of a help: ways to change the text, of which one is enough.
@@ -190,7 +192,7 @@ impl CompileError {
     }
     #[cold]
     /// It is the type `ty` that does not implement the trait.
-    pub fn about(mut self, ty: u32) -> CompileError {
+    pub fn about(mut self, ty: Ty) -> CompileError {
         if let Some(unmet) = self.more.as_mut().and_then(|more| more.unmet.as_mut()) {
             unmet.me = Some(ty);
         }
@@ -234,6 +236,10 @@ impl CompileError {
     pub fn raise(self) -> ! {
         std::panic::resume_unwind(Box::new(self))
     }
+    /// Is it no error of the program, but something that the compiler could not do?
+    pub fn is_internal(&self) -> bool {
+        self.msg.starts_with(INTERNAL)
+    }
     /// `E0308`
     pub fn code(&self) -> Option<String> {
         match &self.more {
@@ -270,7 +276,10 @@ pub fn too_big(msg: &str) -> bool {
     msg.starts_with("values of t") && msg.contains("too big for the target")
         || msg.starts_with("unsupported: `") && msg.ends_with("a type of 2 GiB or more")
 }
-/// Runs `f`; an error comes back as one.
+/// How the text of an error begins that is the compiler's own.
+pub const INTERNAL: &str = "internal compiler error";
+/// Runs `f`; an error comes back as one. A crash comes back only beside errors that are known, and then it has been
+/// noted before it is caught: see internal.rs.
 pub fn guard<R>(f: impl FnOnce() -> R) -> Result<R, CompileError> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|e| match e.downcast::<CompileError>() {
         Ok(c) => *c,
@@ -280,9 +289,18 @@ pub fn guard<R>(f: impl FnOnce() -> R) -> Result<R, CompileError> {
                 .cloned()
                 .or(e.downcast_ref::<&str>().map(|s| s.to_string()))
                 .unwrap_or_default();
-            CompileError::new(0, format!("internal compiler error: {m}"))
+            CompileError::new(0, format!("{INTERNAL}: {m}"))
         }
     })
+}
+/// What `f` finds out, for the words of an error that is told anyway. None if the program is wrong there, too. A crash
+/// is none of that: it goes on.
+pub fn unless_wrong<R>(f: impl FnOnce() -> R) -> Option<R> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(found) => Some(found),
+        Err(e) if e.is::<CompileError>() => None,
+        Err(crash) => std::panic::resume_unwind(crash),
+    }
 }
 
 thread_local! {

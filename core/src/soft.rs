@@ -5,7 +5,7 @@ use super::*;
 use crate::ir::fcast;
 
 pub const fn is_soft(t: Ty) -> bool {
-    t.wrapping_sub(t::F16) <= 1
+    matches!(t, t::F16 | t::F128)
 }
 /// Digits of the mantissa with the one that is not stored, and bits of the exponent.
 pub const HALF: (u32, u32) = (11, 5);
@@ -398,7 +398,7 @@ impl Fx<'_> {
                 self.push_arg(a);
             }
         }
-        self.call_end(f as usize, base, ND, 0, ret)
+        self.call_end(f, base, ND, 0, ret)
     }
     fn half_up(&mut self, a: Ref) -> Ref {
         match self.b.cval(a) {
@@ -493,7 +493,7 @@ impl Fx<'_> {
     /// A cast from or to one of them.
     #[cold]
     pub(super) fn soft_cast(&mut self, e: E, from: Ty, to: Ty) -> E {
-        let from = if from & LOCAL != 0 && matches!(self.lk_any(from), Lt::FloatVar) {
+        let from = if from.is_local() && matches!(self.lk_any(from), Lt::FloatVar) {
             self.must(if from_lit(self, e) { to } else { t::F64 }, from);
             self.sh(from)
         } else {
@@ -505,7 +505,7 @@ impl Fx<'_> {
         if self.is_var(from) && !matches!(self.lk_any(from), Lt::IntVar) {
             self.err("type annotations needed");
         }
-        let int = is_int(from) || from & LOCAL != 0;
+        let int = is_int(from) || from.is_local();
         if !(int || is_float(from)) || !(is_int(to) || is_float(to)) {
             return self.bad_cast(from, to);
         }

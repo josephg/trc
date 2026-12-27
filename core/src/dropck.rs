@@ -11,7 +11,7 @@ const ALL: u8 = 2;
 impl Fx<'_> {
     /// Per slot of type `t`: does its drop reach that? `None`: it reaches none of them.
     pub(super) fn drop_reaches(&mut self, t: Ty) -> Option<Rc<[bool]>> {
-        if t == NONE || mods(t) != 0 {
+        if t == Ty::NONE || mods(t) != 0 {
             return None;
         }
         if let Some(r) = self.tl.known.drops.get(&t) {
@@ -31,12 +31,13 @@ impl Fx<'_> {
         let g = self.g;
         adts_in(g, t, &mut |a| self.reach_of(a));
         let mut l = vec![];
-        reach(g, t, DROPPED, false, &|a| self.tl.known.reach.get(&a).cloned(), &mut l, &mut vec![]);
+        let of = |t, a| self.tl.known.reach.get(&(a, item_drops(g, t))).cloned();
+        reach(g, t, DROPPED, false, &of, &mut l, &mut vec![]);
         l.contains(&ALL).then(|| l.iter().map(|x| *x == ALL).collect())
     }
     /// Does the drop of a value of type `t` use all that a closure or an async block in it has captured?
     pub(super) fn drop_reaches_captured(&mut self, t: Ty) -> bool {
-        if t == NONE || mods(t) != 0 || !self.g.hasc(t) {
+        if t == Ty::NONE || mods(t) != 0 || !self.g.hasc(t) {
             return false;
         }
         if let Some(r) = self.tl.known.inner_drops.get(&t) {
@@ -45,7 +46,8 @@ impl Fx<'_> {
         let g = self.g;
         adts_in(g, t, &mut |a| self.reach_of(a));
         let mut open = vec![];
-        reach(g, t, DROPPED, false, &|a| self.tl.known.reach.get(&a).cloned(), &mut vec![], &mut open);
+        let of = |t, a| self.tl.known.reach.get(&(a, item_drops(g, t))).cloned();
+        reach(g, t, DROPPED, false, &of, &mut vec![], &mut open);
         let r = open.into_iter().any(|(t, how)| how != 0 && self.uses_captured(t, how == ALL));
         self.tl.known.inner_drops.insert(t, r);
         r
@@ -53,17 +55,18 @@ impl Fx<'_> {
     /// The same of a closure or an async block itself. `whole`: it is not only dropped.
     fn uses_captured(&mut self, t: Ty, whole: bool) -> bool {
         let g = self.g;
-        let Tk::Closure(c, _) = g.tys[(t & BASE) as usize] else {
+        let Tk::Closure(c, _) = g.tys[t.base()] else {
             return false;
         };
         if whole {
             return true;
         }
-        let c = *g.clos.at(c as usize);
+        let c = *g.clos.at(c);
         let list = |from: u32, n: u32| (from..from + n).map(|i| g.tylist[i as usize]);
-        let block = c.kind >= CORO;
+        let block = c.kind.is_block();
         // What a block has at some `.await` may be dropped with it, and that may refer to all.
-        if block && list(c.inner.0, c.inner.1).any(|t| t != NONE && (g.nd(t) != 0 || g.coro(t).is_some())) {
+        if block && list(c.inner.0, c.inner.1).any(|t| t != Ty::NONE && (g.nd(t) != Answer::No || g.coro(t).is_some()))
+        {
             return true;
         }
         let caps: Vec<Ty> = list(c.real, if block { c.st } else { c.ncaps })
@@ -76,61 +79,75 @@ impl Fx<'_> {
                 .all(|t| self.drop_reaches(*t).is_some() || self.drop_reaches_captured(*t))
     }
     /// Works out for an ADT, and those in it, how the drop of one reaches its lifetimes and its types.
-    fn reach_of(&mut self, a: u32) {
-        if self.tl.known.reach.contains_key(&a) {
+    fn reach_of(&mut self, a: AdtId) {
+        if self.tl.known.reach.contains_key(&(a, false)) {
             return;
         }
         let g = self.g;
         let mut all = vec![a];
-        let mut now: HashMap<u32, Rc<Vars>> = HashMap::default();
+        let mut now: HashMap<(AdtId, bool), Rc<Vars>> = HashMap::default();
         let mut i = 0;
         while let Some(&id) = all.get(i) {
             i += 1;
             crate::ceval::fields(g, id);
-            let x = &g.adts[id as usize];
+            let x = &g.adts[id];
             let (n, np) = (g.lifes_of(x.lt).len(), x.np as usize);
-            let is = |l: La| g.lang[l as usize] == id;
+            let is = |l: La| g.is_lang(id, l);
             let first = if is(La::PHANTOM) {
                 (vec![], vec![DROPPED; np])
-            } else if x.drop != 0 {
-                own_drop(g, x.drop - 1, n, np)
+            } else if let Some(im) = x.drop.get() {
+                own_drop(g, im, n, np)
             } else {
                 (vec![0; n], vec![0; np])
             };
-            now.insert(id, Rc::new(first));
+            let first = Rc::new(first);
+            now.insert((id, false), first.clone());
+            let fields = g.fields.slice(x.f0 as usize, x.nf as usize);
+            if fields.iter().any(|f| holds_item(g, f.ty)) {
+                now.insert((id, true), first);
+            }
             if is(La::PHANTOM) || is(La::MANUALLY) || x.repr & crate::attr::UNION != 0 {
                 continue;
             }
-            for f in g.fields.slice(x.f0 as usize, x.nf as usize) {
+            for f in fields {
                 adts_in(g, f.ty, &mut |b| {
-                    if !all.contains(&b) && !self.tl.known.reach.contains_key(&b) {
+                    if !all.contains(&b) && !self.tl.known.reach.contains_key(&(b, false)) {
                         all.push(b)
                     }
                 });
             }
         }
-        while all.iter().fold(false, |more, id| self.reach_more(*id, &mut now) | more) {}
+        let both: Vec<(AdtId, bool)> = all.iter().flat_map(|id| [(*id, false), (*id, true)]).collect();
+        let both: Vec<_> = both.into_iter().filter(|x| now.contains_key(x)).collect();
+        while both.iter().fold(false, |more, x| self.reach_more(*x, &mut now) | more) {}
         self.tl.known.reach.extend(now);
     }
-    /// What the fields of `id` reach comes to what is known of it. Is there more now?
-    fn reach_more(&mut self, id: u32, now: &mut HashMap<u32, Rc<Vars>>) -> bool {
+    /// What the fields of `id` reach comes to what is known of it. Is there more now? `items`: also those that have
+    /// an item of a parameter in their type.
+    fn reach_more(&mut self, (id, items): (AdtId, bool), now: &mut HashMap<(AdtId, bool), Rc<Vars>>) -> bool {
         let g = self.g;
-        let x = &g.adts[id as usize];
-        if [La::PHANTOM, La::MANUALLY].iter().any(|l| g.lang[*l as usize] == id) || x.repr & crate::attr::UNION != 0 {
+        let x = &g.adts[id];
+        if [La::PHANTOM, La::MANUALLY].iter().any(|l| g.is_lang(id, *l)) || x.repr & crate::attr::UNION != 0 {
             return false;
         }
         let Some(known) = self.known_fields(id) else {
             return false;
         };
-        let mut r = (*now[&id]).clone();
+        let mut r = (*now[&(id, items)]).clone();
         for (f, p) in g.fields.slice(x.f0 as usize, x.nf as usize).iter().zip(&known.l) {
+            if !items && holds_item(g, f.ty) {
+                continue;
+            }
             let mut l = vec![];
             reach(
                 g,
                 f.ty,
                 DROPPED,
                 true,
-                &|a| now.get(&a).or_else(|| self.tl.known.reach.get(&a)).cloned(),
+                &|t, a| {
+                    let of = (a, item_drops(g, t));
+                    now.get(&of).or_else(|| self.tl.known.reach.get(&of)).cloned()
+                },
                 &mut l,
                 &mut vec![],
             );
@@ -148,21 +165,21 @@ impl Fx<'_> {
                 }
             }
         }
-        let more = r != *now[&id];
+        let more = r != *now[&(id, items)];
         if more {
-            now.insert(id, Rc::new(r));
+            now.insert((id, items), Rc::new(r));
         }
         more
     }
 }
 /// What an own `Drop`, `G::timpls[i]`, reaches of `n` lifetimes and `np` types.
-fn own_drop(g: &G, i: u32, n: usize, np: usize) -> Vars {
-    let (lives, types) = dangling(g, i as usize);
+fn own_drop(g: &G, i: TImplId, n: usize, np: usize) -> Vars {
+    let (lives, types) = dangling(g, i);
     let of = |l: Vec<bool>, n: usize| (0..n).map(|i| if l.get(i) == Some(&true) { 0 } else { ALL }).collect();
     (of(lives, n), of(types, np))
 }
 /// Per lifetime and per type in the list of parameters of `G::timpls[i]`: is it `#[may_dangle]`?
-fn dangling(g: &G, i: usize) -> (Vec<bool>, Vec<bool>) {
+fn dangling(g: &G, i: TImplId) -> (Vec<bool>, Vec<bool>) {
     let (mut lives, mut types) = (vec![], vec![]);
     let Some(name) = g.syms.find("may_dangle") else {
         return (lives, types);
@@ -209,11 +226,10 @@ pub(super) fn unknown_in(g: &G, t: Ty) -> bool {
 }
 /// The same, but for the structs `seen`.
 fn unknown_beside(g: &G, t: Ty, seen: &mut Vec<Ty>) -> bool {
-    if t == NONE || t & LOCAL != 0 {
+    if t == Ty::NONE || t.is_local() {
         return false;
     }
-    if mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(..))
-        || g.opened(t).parts.iter().any(|t| unknown_beside(g, *t, seen))
+    if mods(t) == 0 && matches!(g.tys[t], Tk::Proj(..)) || g.opened(t).parts.iter().any(|t| unknown_beside(g, *t, seen))
     {
         return true;
     }
@@ -221,10 +237,10 @@ fn unknown_beside(g: &G, t: Ty, seen: &mut Vec<Ty>) -> bool {
     if mods(t) != 0 || !g.hasp(t) || seen.contains(&t) || seen.len() > 200 {
         return false;
     }
-    let Tk::App(a, ..) = g.tys[t as usize] else {
+    let Tk::App(a, ..) = g.tys[t] else {
         return false;
     };
-    if [La::MANUALLY, La::MAYBE_UNINIT].iter().any(|l| g.lang[*l as usize] == a) {
+    if [La::MANUALLY, La::MAYBE_UNINIT].iter().any(|l| g.is_lang(a, *l)) {
         return false;
     }
     seen.push(t);
@@ -232,11 +248,11 @@ fn unknown_beside(g: &G, t: Ty, seen: &mut Vec<Ty>) -> bool {
 }
 /// Has no value of the type anything to drop, whatever it is given for its parameters?
 fn drops_nothing(g: &G, t: Ty) -> bool {
-    t != NONE && t & LOCAL == 0 && !g.hasp(t) && g.nd(t) == 0 && !unknown_in(g, t)
+    t != Ty::NONE && !t.is_local() && !g.hasp(t) && g.nd(t) == Answer::No && !unknown_in(g, t)
 }
 /// Which of its own lifetimes can be in a value of the associated type `it`? With bounds `: 'x` on it those that are
 /// known to outlive each `'x`, so none with `'static`.
-fn held_in(g: &G, it: u32) -> Vec<bool> {
+fn held_in(g: &G, it: ATyId) -> Vec<bool> {
     let list = g.own_life_list(it);
     if list == 0 {
         return vec![];
@@ -297,18 +313,29 @@ fn held_in(g: &G, it: u32) -> Vec<bool> {
         .collect()
 }
 /// The structs and enums in a type.
-fn adts_in(g: &G, t: Ty, f: &mut impl FnMut(u32)) {
-    if t == NONE || t & LOCAL != 0 {
+fn adts_in(g: &G, t: Ty, f: &mut impl FnMut(AdtId)) {
+    if t == Ty::NONE || t.is_local() {
         return;
     }
     if mods(t) == 0 {
-        if let Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) = g.tys[t as usize] {
+        if let Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) = g.tys[t] {
             f(a);
         }
     }
     for t in g.opened(t).parts {
         adts_in(g, t, f);
     }
+}
+/// Is there a `T::Item` in the type of a field, of which only a use of the struct says what it is?
+fn holds_item(g: &G, t: Ty) -> bool {
+    mods(t) == 0 && (matches!(g.tys[t], Tk::Proj(..)) || g.opened(t).parts.iter().any(|t| holds_item(g, *t)))
+}
+/// Has such a field of a value of type `t` something to drop, as far as it is known? In `T::Fun` it has not if that is
+/// a `&'a dyn Fn()`.
+fn item_drops(g: &G, t: Ty) -> bool {
+    let drops = |x: &(u32, u32, Ty)| mods(x.2) == 0 && holds_item(g, g.fields[x.1 as usize].ty);
+    // Those of a tuple or a closure have other numbers.
+    matches!(g.tys[t], Tk::App(..)) && g.drop_fields(t).iter().any(drops)
 }
 /// How each slot of `t` is reached if the whole is by `how`, and without `params`, which are as in `variances`, how
 /// closures and the like in it are.
@@ -317,7 +344,7 @@ fn reach(
     t: Ty,
     how: u8,
     params: bool,
-    of: &dyn Fn(u32) -> Option<Rc<Vars>>,
+    of: &dyn Fn(Ty, AdtId) -> Option<Rc<Vars>>,
     out: &mut Vec<u8>,
     inner: &mut Vec<(Ty, u8)>,
 ) {
@@ -326,7 +353,7 @@ fn reach(
         return out.extend((0..g.life_slots(t)).map(|_| 0));
     }
     let o = g.opened(t);
-    if mods(t) == 0 && matches!(g.tys[t as usize], Tk::Closure(..)) {
+    if mods(t) == 0 && matches!(g.tys[t], Tk::Closure(..)) {
         inner.push((t, how));
     }
     // The drop of one that is dropped goes as far as `by` says; all of what is used is used.
@@ -336,15 +363,15 @@ fn reach(
             out.push(how);
         }
         // The lifetimes of a `T::Item<'a>`: with `type Item<'a, 'b>: 'a` only those that outlive `'a`.
-        let held = match g.tys[(t & BASE) as usize] {
+        let held = match g.tys[t.base()] {
             Tk::Proj(it, _) if o.n != 0 => held_in(g, it),
             _ => vec![],
         };
         return out.extend((0..o.n as usize).map(|i| if held.get(i) == Some(&false) { 0 } else { through(ALL) }));
     }
     if mods(t) == 0 {
-        if let Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) = g.tys[t as usize] {
-            let v = of(a);
+        if let Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) = g.tys[t] {
+            let v = of(t, a);
             let get = |l: Option<&Vec<u8>>, i: usize| through(l.and_then(|l| l.get(i)).copied().unwrap_or(0));
             for i in 0..o.n as usize {
                 out.push(get(v.as_ref().map(|v| &v.0), i));
@@ -355,10 +382,10 @@ fn reach(
             return;
         }
     }
-    let how = match g.tys[(t & BASE) as usize] {
+    let how = match g.tys[t.base()] {
         _ if mods(t) != 0 => through(0),
         Tk::Dyn(..) | Tk::Proj(..) => through(ALL),
-        Tk::FnPtr(..) | Tk::Ptr(_) | Tk::Array(_, 0) => through(0),
+        Tk::FnPtr(..) | Tk::Ptr(_) | Tk::Array(_, Len::ZERO) => through(0),
         _ => how,
     };
     out.extend((0..o.n).map(|_| how));
