@@ -12,5 +12,5 @@ tests/reject_open/valid_fn_giving_str.rs:0 valid: we say E0277, a type of a fn n
 tests/reject_open/index_by_a_bound.rs:6 bounds: E0308 mismatched types; we index the slice as if there were no bound
 tests/reject_open/valid_index_by_a_bound.rs:0 valid: we say E0308
 tests/reject_open/valid_object_of_sized.rs:0 valid: we say E0038
-Not a program for reject.sh, as it is the linker that rejects it: on macOS a fn in an `extern` block that no library has is not told by us.
 tests/reject_open/bound_held_for_static_only.rs:7 lifetimes: incompatible lifetime on type (a type that has only lifetimes, in a field)
+tests/reject_open/known_by_tuple.rs:6 this arithmetic operation will overflow
