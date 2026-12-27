@@ -355,7 +355,7 @@ class Project:
         arguments = [] if test == "(main)" else [test, "--exact"]
         code, out, err = self.run(program, *arguments, seconds=ALONE_SECONDS)
         passed = code == 0 and (test == "(main)" or re.search(r"(?m)^test .*\.\.\. ok", out))
-        return bool(passed), f"exit {code}\n{out[-1500:]}{err[-1500:]}"
+        return bool(passed), f"{how_it_ended(code)}\n{out[-1500:]}{err[-1500:]}"
 
 
 def how_it_ended(code):
