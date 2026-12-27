@@ -100,6 +100,7 @@ pub fn stretch(g: &G, q: u32, extent: Extent, msg: &str) -> (usize, usize) {
     } else {
         g.offset(end - 1) + g.text_len(end - 1)
     };
+    debug_assert!(last >= g.offset(q), "the mark at token {q} ends before it begins: {extent:?}");
     if extent == Extent::Behind {
         (last, last)
     } else {
