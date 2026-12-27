@@ -437,6 +437,7 @@ class AgainstKept(cratetests.Comparison):
 
     def __init__(self, theirs, ours, kept):
         self.theirs, self.ours, self.wanted, self.seconds, self.too_long = theirs, ours, kept["wanted"], kept["seconds"], kept["too long"]
+        self.skipped = kept["skipped"]
         self.programs, self.errors, self.failures, self.unsteady, self.slow = {}, {}, [], [], []
         self.count = self.good = sum(map(len, self.wanted.values()))
 
@@ -480,7 +481,7 @@ def keep(app, args, theirs, both):
         commands[command] = first if first == second else None
     write_json(kept_file(app, args), {
         "for": kept_for(app, args), "at": time.strftime("%Y-%m-%d %H:%M"), "manifests": read_manifests(theirs), "built": sorted(theirs.built),
-        "errors": theirs.errors, "wanted": both.wanted, "seconds": both.seconds, "too long": both.too_long, "cut": both.cut, "commands": commands, "time": theirs.time, "crates": theirs.crates})
+        "errors": theirs.errors, "wanted": both.wanted, "seconds": both.seconds, "too long": both.too_long, "skipped": both.skipped, "commands": commands, "time": theirs.time, "crates": theirs.crates})
 
 
 def is_slow(theirs, ours):
@@ -501,7 +502,7 @@ def compare_with_kept(app, theirs, ours, kept):
         raise Doubt([[target, test, said[-300:]] for target, test, said in both.failures])
     if any(wanted and list(ours.runs(command)[:2]) != wanted for command, wanted in kept["commands"].items()):
         raise Doubt
-    return {"verdict": "ok", "targets": len(kept["built"]), "missing": [], "errors": {}, "tests": both.count, "good": both.good, "failures": [], "runs": [], "slow tests": both.slow, "dropped": theirs.dropped, "too long": both.too_long,
+    return {"verdict": "ok", "targets": len(kept["built"]), "missing": [], "errors": {}, "tests": both.count, "good": both.good, "failures": [], "runs": [], "slow tests": both.slow, "skipped": both.skipped, "dropped": theirs.dropped, "too long": both.too_long,
             "not compared": [command for command, wanted in kept["commands"].items() if not wanted]}
 
 
@@ -560,6 +561,7 @@ def failing_tests(engine, target, program):
     """What the engine's program gives for the tests that pass with the program of the wrapper, each looked at again by itself: their number, failures, and those that fail only now and then."""
     ours = engine.ours
     wanted = cratetests.passed(ours.tests(ours.build()[0][target])[0])
+    engine.skips[program] = ours.skips.get(ours.build()[0][target], [])
     engine.allowed[program] = ours.allowed.get(ours.build()[0][target], cratetests.RUN_SECONDS)
     found, code, output = engine.tests(program)
     failures, unsteady = [], []
@@ -674,7 +676,7 @@ def compare_both(app, args, theirs, ours):
     result = {"targets": len(theirs.built), "missing": missing, "errors": own_errors(theirs, ours), "tests": both.count, "good": both.good,
               "failures": [[target, test, said[-2500:] or "(it says nothing)"] for target, test, said in both.failures]}
     ends, with_rustc = both.bad_ends()
-    result.update({"bad ends": ends, "bad ends with rustc too": with_rustc, "unsteady": both.unsteady, "slow tests": both.slow, "too long": both.too_long, "dropped": theirs.dropped, "rejected by both": sorted(set(ours.errors) & set(theirs.errors))})
+    result.update({"bad ends": ends, "bad ends with rustc too": with_rustc, "unsteady": both.unsteady, "slow tests": both.slow, "skipped": both.skipped, "too long": both.too_long, "dropped": theirs.dropped, "rejected by both": sorted(set(ours.errors) & set(theirs.errors))})
     result["not compared"] = [] if builds_itself(app, missing) else list(app.commands)
     result["runs"] = compare_runs(app, theirs, ours, result["not compared"]) if builds_itself(app, missing) else []
     if missing:
@@ -993,6 +995,7 @@ def summary(app, result):
     more += "".join(f", {'right, but ' if result['verdict'] == 'ok' else ''}slow: {target} {ours / max(theirs, 0.1):.1f} times rustc's {theirs:.0f} s" for target, theirs, ours in result.get("slow tests", []))
     more += "".join(f", stopped, stacks in {path}" for path in [*result.get("hangs", []), *result.get("engine", {}).get("hangs", [])])
     more += f", took too long at first: {'; '.join(result['compiled again'])}" if result.get("compiled again") else ""
+    more += "".join(f", without {len(tests)} tests that rustc's {target} dies of or hangs in" for target, tests in result.get("skipped", {}).items())
     more += f", {len(result['too long'])} test programs not run: too long with rustc, too" if result.get("too long") else ""
     more += f", {len(result['not compared'])} commands not compared" if result.get("not compared") else ""
     more += f", without {len(result['dropped'])} dependencies" if result.get("dropped") else ""
@@ -1171,7 +1174,7 @@ def show_results(args):
     unsteady = [f"{read_app(result['app']).name}{side}: {target}: {test}: {str(how).strip()[-100:]}" for result in results for side, part in (("", result), (" (engine)", result.get("engine", {}))) for target, test, how in part.get("unsteady", [])]
     count = lambda key: sum(bool(result.get(key)) for result in results)
     print(f"\nnot everything was looked at: {count('not compared')} programs with commands that say something else each time with rustc, or that need what is not built; "
-          f"{count('too long')} with test programs that take rustc's more than {cratetests.MOST} s; {count('dropped')} without a dependency that is not here; {count('bad ends with rustc too')} with test programs that end badly with rustc too; {count('rejected by both')} with targets that both reject")
+          f"{count('too long')} with test programs that take rustc's more than {cratetests.MOST} s; {sum(len(tests) for result in results for tests in result.get("skipped", {}).values())} tests that rustc\'s program dies of or hangs in; {count('dropped')} without a dependency that is not here; {count('bad ends with rustc too')} with test programs that end badly with rustc too; {count('rejected by both')} with targets that both reject")
     if unsteady:
         print(f"\n{len(unsteady)} tests failed only now and then, and are not counted above")
         for line in unsteady[: None if args.verbose else 20]:
