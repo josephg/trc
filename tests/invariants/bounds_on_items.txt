@@ -8,7 +8,7 @@ ok: #2021 fn f<'a,E:Ev>(w:&mut Wd,e:E) where <E as Ev>::Tr<'a>:Default { w.tr(e)
 ok: #2021 fn f<'a,E:Ev>(w:&mut Wd,e:E) where <E as Ev>::Tr<'a>:Default { w.ti(e); }
 ok: #2021 fn f<'a,E:Ev>() where <E as Ev>::Tr<'a>:Default { let c:fn(&mut Wd,E)=|w,e|{ w.tr(e); }; }
 E0277: #2021 fn f<E:Ev>(w:&mut Wd,e:E) { w.tr(e); }
-E0277 BUT internal-compiler-error-the-borrow-checker-is-undecided-a: #2021 fn f<'a,E:Ev>(e:E) where <E as Ev>::Tr<'a>:Default { an(e); }
+E0277 BUT internal-compiler-error-the-borrow-checker-is-undecided-a,the-compiler-could-not-decide-something-while-it-looked: #2021 fn f<'a,E:Ev>(e:E) where <E as Ev>::Tr<'a>:Default { an(e); }
 lifetime-may-not-live-long-enough BUT E0521: #2021 fn f<'a,'b,E:Ev>(e:E,x:&'b u8) where <E as Ev>::Tr<'a>:Default { wh(e,x); }
 ok: #2021 fn f<'a,E:Ev>(e:E,x:&'a u8) where <E as Ev>::Tr<'a>:Default { wh(e,x); }
 ok: #2021 fn f(w:&mut Wd) { w.tr(E1); w.ti(E1); an(E1); wh(E1,&1); wn(E1); }
