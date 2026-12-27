@@ -7,6 +7,8 @@ That is somebody else's machine: fetch once, and use compilers of our own (/scra
 """
 import json
 import math
+import os
+import re
 import subprocess
 import sys
 import urllib.request
@@ -17,6 +19,7 @@ COMPILERS = {
     "gcc16": ("cg162", "-O3"), "clang23": ("cclang2318", "-O3"), "icc": ("cicc2021100", "-O3"), "icx": ("cicxlatest", "-O3 -fp-model=precise"), "aocc": ("caocc600", "-O3"),
     "nvc": ("nvc_x86_26_9", "-O3 -Kieee"),
 }
+LIBRARIES = os.environ.get("LIBRARIES", "").split()  # such as Intel's libsvml.a
 V3 = " -march=x86-64-v3"
 
 
@@ -42,7 +45,16 @@ def time(folder):
     cycles = {}
     for path in sorted(folder.glob("*.s")):
         program = path.with_suffix("")
-        done = subprocess.run(["gcc", "-O1", "-no-pie", "-w", str(HERE / "drive.c"), str(path), "-o", str(program)], capture_output=True, text=True)
+        # New directives of LLVM that GNU's assembler does not know: alignment of fns, a list of addresses, checksums of files.
+        text = path.read_text()
+        if re.search(r"\.(prefalign|addrsig)", text):
+            text = re.sub(r"^\s*\.prefalign.*", "\t.p2align 4", text, flags=re.M)
+            text = re.sub(r"^\s*\.(addrsig|file|loc)\s.*\n", "", text, flags=re.M)
+            text = re.sub(r"^\s*\.addrsig\n", "", text, flags=re.M)
+        plain = path.with_suffix(".plain")
+        plain.write_text(text)
+        done = subprocess.run(["gcc", "-O1", "-no-pie", "-w", str(HERE / "drive.c"), "-x", "assembler", str(plain), "-x", "none", *LIBRARIES, "-o", str(program)],
+                              capture_output=True, text=True, errors="replace")
         if done.returncode:
             print(path.stem, done.stderr[:300])
             continue

@@ -26,6 +26,7 @@ import statistics
 import subprocess
 import sys
 import threading
+import time as clock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -37,6 +38,8 @@ import survey  # noqa: E402
 SURVEY = Path(os.environ.get("SURVEY", ROOT / "target/survey"))
 EVENTS = {"ins": "instructions:u", "cyc": "cycles:u", "miss": "branch-misses:u"}
 SECONDS = 60
+OTHERS = 0.5  # CPUs that others may use while a program runs that must be alone
+TRIES = 4
 # These depend on the cache that all cores share, so they run alone. With five others beside them they took 3 to 125 %
 # more cycles; the rest took the same to 1 % (Ryzen 7 5800X, 27 Dec 2026).
 ALONE = {"bedcov", "binarytrees-3", "binarytrees-5", "fasta-1", "hash", "list", "matmul-plb", "merkletrees", "nsieve",
@@ -133,6 +136,26 @@ def run(path, arguments, cpu, counts):
     return hashlib.sha256(done.stdout + b"%d" % done.returncode).hexdigest()[:16], values
 
 
+def cpu_seconds():
+    """What all processes have used so far."""
+    user, nice, system = Path("/proc/stat").read_text().split("\n")[0].split()[1:4]
+    return (int(user) + int(nice) + int(system)) / os.sysconf("SC_CLK_TCK")
+
+
+def run_undisturbed(path, arguments, cpu, counts):
+    """Again if others were at work meanwhile: `quiet` only keeps out those who ask for it."""
+    for _ in range(TRIES):
+        before, start = cpu_seconds(), clock.monotonic()
+        output, values = run(path, arguments, cpu, counts)
+        elapsed = clock.monotonic() - start
+        others = cpu_seconds() - before - elapsed
+        if others <= max(OTHERS * elapsed, 0.15):
+            return output, values
+        clock.sleep(1)
+    print(f"{path}: others were at work, {others / elapsed:.1f} CPUs; not counted")
+    return output, None
+
+
 def time(args):
     everything = pick(args)
     labels = [label.partition("=")[0] for label in args.labels]
@@ -147,11 +170,13 @@ def time(args):
     for cpu in args.cpu.split(","):
         cpus.put(cpu)
 
-    def one(job):
+    def one(job, run=run):
         name, label, seed, path, arguments = job
         cpu = cpus.get()
         output, values = run(path, arguments, cpu, str(args.out / f"perf.{os.getpid()}.{cpu}"))
         cpus.put(cpu)
+        if values is None and output is not None:
+            return
         with lock:
             log.write(json.dumps({"p": name, "c": label, "s": seed, "out": output, "v": values}) + "\n")
             log.flush()
@@ -160,7 +185,7 @@ def time(args):
         list(pool.map(one, [job for job in todo if job[0] not in ALONE]))
         for job in todo:
             if job[0] in ALONE:
-                one(job)
+                one(job, run_undisturbed)
     print(len(todo), "runs")
 
 
@@ -183,10 +208,13 @@ def report(args):
     for name, by_output in outputs.items():
         if len(by_output) > 1:
             print(f"DIFFERENT OUTPUT of {name}:", [sorted(c) for c in by_output.values()])
+            right = next((c for c in by_output.values() if args.base in c), set())
+            for label in [c for c in runs[name] if c not in right]:
+                del runs[name][label]  # what is wrong is not fast
     kinds = {name: kind for name, (_, _, kind) in programs().items()}
     ratios = {}
-    print(f"{args.measure}, times {args.base}; ~ marks what is not resolved\n{'':18}{'kind':7}{'ms':>7}" + "".join(f"{label:>18}" for label in labels))
-    for name in sorted(runs, key=lambda n: (kinds.get(n, "?"), n)):
+    print(f"{args.measure}, times {args.base}; ~ marks what is not resolved\n{'':18}{'kind':7}{'ms':>7}" + "".join(f"{label:>20}" for label in labels))
+    for name in sorted(runs, key=lambda n: (kinds.get(n, "app"), n)):
         samples = {c: [[r[args.measure] for r in seed] for seed in seeds.values()] for c, seeds in runs[name].items()}
         if args.base not in samples:
             continue
@@ -194,17 +222,17 @@ def report(args):
         cells = []
         for label in labels:
             if label not in samples:
-                cells.append(f"{'-':>18}")
+                cells.append(f"{'-':>20}")
                 continue
             ratio = stats.compare(samples[label], samples[args.base])
             ratios.setdefault(label, {})[name] = ratio
-            cells.append(f"{show(ratio):>18}")
-        print(f"{name:18}{kinds.get(name, '?'):7}{base_ms:7.0f}" + "".join(cells))
-    for kind in ["own", "tuned", "plain", None]:
+            cells.append(f"{show(ratio):>20}")
+        print(f"{name:18}{kinds.get(name, 'app'):7}{base_ms:7.0f}" + "".join(cells))
+    for kind in ["own", "tuned", "plain", "app", None]:
         cells = []
         for label in labels:
-            of_kind = [r for n, r in ratios.get(label, {}).items() if kind is None or kinds.get(n) == kind]
-            cells.append(f"{show(stats.mean_ratio(of_kind)) if of_kind else '-':>18}")
+            of_kind = [r for n, r in ratios.get(label, {}).items() if kind is None or kinds.get(n, "app") == kind]
+            cells.append(f"{show(stats.mean_ratio(of_kind)) if of_kind else '-':>20}")
         print(f"{'MEAN ' + (kind or 'all'):32}" + "".join(cells))
 
 

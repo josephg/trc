@@ -13,6 +13,7 @@ i64 k_dot(const int *, const int *, u64); i64 k_filter(const int *, u64); i64 k_
 double k_sum(const double *, u64); u64 k_fib(int); u32 k_ack(u32, u32); int k_life(const u8 *, u8 *, u64, u64); u64 k_sieve(u8 *, u64); void k_insert(int *, u64);
 u64 k_search(const u32 *, u64, u32); u32 k_hash(const u8 *, u64); u32 k_words(const u8 *, u64); void k_sha(u32 *, const u32 *, const u32 *);
 struct body { double x[3], v[3], m; }; void k_nbody(struct body *, double (*)(double), double); i64 k_vm(const u8 *, i64);
+void __c_mset1(void *p, int v, u64 n) { memset(p, v, n); } /* nvc calls its own memset */
 static int fd;
 static u64 now(void) { u64 x; if (read(fd, &x, 8) != 8) exit(3); return x; }
 static u32 rnd = 12345; static u32 r(void) { rnd ^= rnd << 13; rnd ^= rnd >> 17; rnd ^= rnd << 5; return rnd; }
