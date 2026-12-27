@@ -73,8 +73,10 @@ impl Fx<'_> {
         g.lenient.called.lock().unwrap().insert(self.p, Called::Item(f.def()));
         let fun = &g.fns[f];
         let of_params = g.tylist.slice(fun.params as usize, fun.nparams as usize);
-        let params = of_params[skip as usize..]
+        // If its signature is wrong none are known, not even `self`.
+        let params = of_params
             .iter()
+            .skip(skip as usize)
             .map(|ty| if fun.np != 0 { self.inst(*ty, gv) } else { *ty })
             .collect();
         self.taken = Some(Taken { open: self.p, params });
@@ -131,7 +133,7 @@ impl Fx<'_> {
         let fits = |pair: Pair| {
             let wanted = params[pair.taken];
             given[pair.given].ty.is_none_or(|ty| {
-                let same = self.same(wanted, ty) != 0;
+                let same = self.same(wanted, ty) != Answer::No;
                 same || ty == t::NEVER || crate::conversions::coerces(&self.tn(wanted), &self.tn(ty))
             })
         };

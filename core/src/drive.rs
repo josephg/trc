@@ -105,8 +105,7 @@ fn run(mut j: Job) -> Result<(), Stop> {
             Err(Stop::Again) => {}
             Err(Stop::Lenient) => {
                 j.lenient = true;
-                // A crash there is no fault: what the wrong declarations leave does not hold what others rely on.
-                std::panic::set_hook(Box::new(|_| {}));
+                crate::internal::errors_are_known();
             }
             _ => return r,
         }

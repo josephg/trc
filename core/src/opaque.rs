@@ -177,7 +177,7 @@ impl Fx<'_> {
     /// The result of an `async fn` that says it gives `out`: `impl Future<Output = out>`. In a trait an associated
     /// type, and if there is a body, whose result is `own`, that is what such a type stands for.
     #[cold]
-    pub(super) fn future_of(&mut self, out: Ty, tk: u32, kind: u8, tr: bool, own: Ty) -> Ty {
+    pub(super) fn future_of(&mut self, out: Ty, tk: u32, kind: CloKind, tr: bool, own: Ty) -> Ty {
         let g = self.g;
         let Some(ft) = self.lang_trait(G::flow_tr(kind)) else {
             fail(tk, "unsupported: async without the traits of core");
@@ -469,7 +469,7 @@ impl Fx<'_> {
         if let Some(t) = self
             .seenp
             .iter()
-            .find(|t| matches!(self.lk(**t), Lt::Opq(i, b) if i == it && self.same(a, b) == 2))
+            .find(|t| matches!(self.lk(**t), Lt::Opq(i, b) if i == it && self.same(a, b) == Answer::Yes))
         {
             return *t;
         }
@@ -556,8 +556,9 @@ impl Fx<'_> {
             }
         }
         self.hiding = false;
-        if f.asyn {
-            self.aout = self.pair(l.last().unwrap().1).1;
+        // What its future gives is said last, unless its signature is wrong.
+        if let Some(gives) = l.last().filter(|_| f.asyn) {
+            self.aout = self.pair(gives.1).1;
         }
         for (tr, a, tk) in l {
             self.oblige(tr, a, Written::at(tk));
@@ -630,7 +631,11 @@ impl Fx<'_> {
     pub(super) fn alias_var(&mut self, it: ATyId, a: Ty) -> Ty {
         let g = self.g;
         if !self.coh || self.hiding {
-            if let Some(h) = self.hid.iter().find(|h| h.0 == it && h.2 != NONE && self.same(h.2, a) == 2) {
+            if let Some(h) = self
+                .hid
+                .iter()
+                .find(|h| h.0 == it && h.2 != NONE && self.same(h.2, a) == Answer::Yes)
+            {
                 return h.1;
             }
         }

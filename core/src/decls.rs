@@ -87,10 +87,10 @@ fn late_signatures(g: &'static G, fx: &mut Fx, late: Vec<FnId>) {
 pub fn trait_bounds(g: &G, i: TraitId) {
     let g: &'static G = unsafe { &*(g as *const G) };
     let t = *g.traits.at(i);
-    if t.state != 0 {
+    if t.state != BoundsAre::Unread {
         return;
     }
-    g.traits.at(i).state = 1;
+    g.traits.at(i).state = BoundsAre::Reading;
     let mut fx = ceval::evaluator(g);
     (fx.rlx, fx.szd, fx.sized) = (0, 0, false);
     fx.implied.clear();
@@ -154,8 +154,9 @@ pub fn trait_bounds(g: &G, i: TraitId) {
     sup.extend(rest);
     fx.param_bounds(t.gt, &mut sup, true);
     let x = g.traits.at(i);
-    (x.b0, x.ns, x.na, x.nb, x.state, x.sized) = (g.bounds.extend(&sup), ns, na, sup.len() as u32, 2, fx.sized);
-    if let Some(m) = sup_cycle(g, i, i, i, &mut vec![]) {
+    (x.b0, x.ns, x.na, x.nb, x.state, x.sized) =
+        (g.bounds.extend(&sup), ns, na, sup.len() as u32, BoundsAre::Read, fx.sized);
+    if let Some(m) = sup_cycle(g, i, i, i, &mut Default::default()) {
         let t = g.traits[m];
         fail(t.tok, format!("cycle in the supertraits of `{}`", g.name(t.name)));
     }
@@ -211,7 +212,13 @@ pub fn trait_bounds(g: &G, i: TraitId) {
 
 /// Do the supertraits of trait `at`, as far as they are read, lead to `i`? The first trait of the cycle; `min` is that
 /// of the way so far.
-fn sup_cycle(g: &G, i: TraitId, at: TraitId, min: TraitId, seen: &mut Vec<TraitId>) -> Option<TraitId> {
+fn sup_cycle(
+    g: &G,
+    i: TraitId,
+    at: TraitId,
+    min: TraitId,
+    seen: &mut std::collections::HashSet<TraitId, Bh>,
+) -> Option<TraitId> {
     let t = g.traits[at];
     g.bounds
         .slice(t.b0 as usize, t.ns as usize)
@@ -221,10 +228,9 @@ fn sup_cycle(g: &G, i: TraitId, at: TraitId, min: TraitId, seen: &mut Vec<TraitI
             if tr == i {
                 return Some(min);
             }
-            if seen.contains(&tr) {
+            if !seen.insert(tr) {
                 return None;
             }
-            seen.push(tr);
             sup_cycle(g, i, tr, min.min(tr), seen)
         })
 }
@@ -1184,7 +1190,9 @@ fn constants(g: &'static G, fx: &mut Fx, lib: bool, needs_std: bool, traits: boo
             .unwrap()
             .push(CompileError::new(0, "using `fn main` requires the standard library"));
     }
-    for &(c, n) in g.exports.lock().unwrap().iter() {
+    // Not with the list locked: an error may be raised here.
+    let exports = g.exports.lock().unwrap().clone();
+    for (c, n) in exports {
         if n == attr::ALLOCATOR && c.expect_static() >= g.base.consts {
             let c = &g.consts[c.expect_static()];
             let tr = g.galloc_fn(0).map_or(COPY, |x| x.0);

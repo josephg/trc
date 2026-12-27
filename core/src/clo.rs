@@ -12,7 +12,7 @@ use crate::util::{retain_from, Buckets, Settled};
 /// A closure of the fn being checked. Its types may still be inferred.
 pub struct PClo {
     pub id: CloId,
-    pub kind: u8,
+    pub kind: CloKind,
     pub params: Ty,
     pub ret: Ty,
     pub caps: Vec<Ty>,
@@ -209,14 +209,14 @@ impl Fx<'_> {
         (self.plist(&l), self.inst(f.ret, gv))
     }
     /// `G::callable` with inference variables and parameters.
-    pub(super) fn callable(&mut self, t: Ty) -> Option<(u8, Ty, Ty)> {
+    pub(super) fn callable(&mut self, t: Ty) -> Option<(CallBy, Ty, Ty)> {
         let t = self.sh(t);
         if mods(t) != 0 {
             let (k, i) = self.der(t);
             let (c, p, r) = self.callable(i)?;
             return match k {
-                REF if c == 3 => Some((3, p, r)),
-                MUTREF if c >= 2 => Some((2, p, r)),
+                REF if c == CallBy::Fn => Some((c, p, r)),
+                MUTREF if c >= CallBy::FnMut => Some((CallBy::FnMut, p, r)),
                 _ => None,
             };
         }
@@ -230,13 +230,13 @@ impl Fx<'_> {
                 let Some(i) = self.env.iter().position(|b| {
                     b.tr == tr && {
                         let x = self.pair(b.args).0;
-                        x == t || (x | t) & LOCAL != 0 && self.same(x, t) == 2
+                        x == t || (x | t) & LOCAL != 0 && self.same(x, t) == Answer::Yes
                     }
                 }) else {
                     continue;
                 };
                 let a = self.env[i].args;
-                return Some(((fn_rank(tr)) as u8 + 1, self.pair(a).1, self.proj(OUTPUT, a, self.p)));
+                return Some((fn_rank(tr), self.pair(a).1, self.proj(OUTPUT, a, self.p)));
             }
             return None;
         }
@@ -247,11 +247,11 @@ impl Fx<'_> {
                 if self.unsized_(l[n]) {
                     return None;
                 }
-                Some((3, self.plist(&l[..n]), l[n]))
+                Some((CallBy::Fn, self.plist(&l[..n]), l[n]))
             }
             Lt::FnDef(f, a) => {
                 let (p, r) = self.fn_sig(f, a);
-                Some((3, p, r))
+                Some((CallBy::Fn, p, r))
             }
             // Alloc has impls for this, which need values without a known size.
             Lt::App(a, ..) if self.g.is_lang(a, La::BOX) => {
@@ -264,7 +264,7 @@ impl Fx<'_> {
                     return self.g.callable(t);
                 }
                 let c = self.clo_of(t);
-                (c.kind < CORO).then_some((c.kind, c.params, c.ret))
+                Some((c.kind.call()?, c.params, c.ret))
             }
             _ => None,
         }
@@ -286,12 +286,12 @@ impl Fx<'_> {
             return;
         }
         let c = self.clo_of(t);
-        if c.kind == CORO || c.kind as u32 > fn_rank(tr) {
+        let asked = fn_rank(tr);
+        let Some(is) = c.kind.call().filter(|is| *is < asked) else {
             return;
-        }
-        let (at, mode) = c.why[2 - fn_rank(tr) as usize];
-        let (trait_, only) =
-            (["FnOnce", "FnMut", "Fn"][(fn_rank(tr)) as usize], ["FnOnce", "FnMut"][c.kind as usize - 1]);
+        };
+        let (at, mode) = c.why[2 - asked as usize];
+        let (trait_, only) = (asked.name(), is.name());
         // One that is made before says itself what it is.
         if at == NONE || c.tok < tk && self.g.tok(c.tok - 1) != k::AND {
             fail(
@@ -360,7 +360,7 @@ impl Fx<'_> {
         }
         let want = self.pair(args).1;
         match self.callable(me) {
-            Some((k, p, _)) if k as u32 > fn_rank(tr) && self.same(p, want) != 0 => Pick::Builtin,
+            Some((k, p, _)) if k >= fn_rank(tr) && self.same(p, want) != Answer::No => Pick::Builtin,
             _ => Pick::No,
         }
     }
@@ -372,7 +372,7 @@ impl Fx<'_> {
         }
         let w = self.sh(want);
         if self.dynamic(w) {
-            return self.callable(w).map(|(kind, ..)| FN_TRAITS[kind as usize - 1]);
+            return self.callable(w).map(|(kind, ..)| kind.trait_id());
         }
         if !self.is_var(w) {
             return None;
@@ -1332,17 +1332,17 @@ impl Fx<'_> {
             }
             self.not_callable(e0.ty(), self.past_marks(crate::attr::expr_start(self.g, tk, false)), tk)
         };
-        if kind != 1 && self.is_once(ty) {
-            kind = 1;
+        if self.is_once(ty) {
+            kind = CallBy::FnOnce;
         }
-        if over && kind == 2 {
+        if over && kind == CallBy::FnMut {
             e = self.own(e);
         }
         if self.tl_on {
-            if matches!(self.lk_any(ty), Lt::FnPtr(_, _)) || kind == 1 {
+            if matches!(self.lk_any(ty), Lt::FnPtr(_, _)) || kind == CallBy::FnOnce {
                 self.tl.flush();
             } else {
-                self.tl_recv(if kind == 2 { MUTREF } else { REF }, e0, e.typed(ty));
+                self.tl_recv(if kind == CallBy::FnMut { MUTREF } else { REF }, e0, e.typed(ty));
             }
         }
         let (mut once, mut me) = (false, NOREF);
@@ -1351,7 +1351,7 @@ impl Fx<'_> {
             self.push_arg(e);
             FPTR
         } else {
-            once = self.dr && kind == 1 && self.nd(ty);
+            once = self.dr && kind == CallBy::FnOnce && self.nd(ty);
             if once {
                 if let M(..) = e.v() {
                     e = self.own_temp(e, true);
@@ -1376,9 +1376,9 @@ impl Fx<'_> {
                 p,
                 0,
                 match kind {
-                    3 => READ,
-                    2 => WRITE,
-                    _ => MOVE_,
+                    CallBy::Fn => READ,
+                    CallBy::FnMut => WRITE,
+                    CallBy::FnOnce => MOVE_,
                 },
                 ty,
                 p,
@@ -1428,10 +1428,10 @@ impl Fx<'_> {
         // Only an instance knows what is called: that may have the trait by an impl.
         if f != FPTR && self.is_param(ty) {
             let l = self.plist(&ps);
-            self.b.gargs.extend([l, FKIND[kind as usize - 1]]);
+            self.b.gargs.extend([l, kind.tag()]);
         }
         // By value: see `Cg::call_val`.
-        else if kind == 1 && f != FPTR {
+        else if kind == CallBy::FnOnce && f != FPTR {
             self.b.gargs.push(t::UNIT);
         }
         self.b.gcalls.push((f.into(), a, self.b.gargs.len() as u32 - a));
@@ -2031,7 +2031,15 @@ impl Fx<'_> {
                 yt = self.newvar(false);
             }
             return self.coroutine(
-                Flow { kind: if fixed { SCOR } else { COR }, yt, rt },
+                Flow {
+                    kind: if fixed {
+                        CloKind::StaticCoroutine
+                    } else {
+                        CloKind::Coroutine
+                    },
+                    yt,
+                    rt,
+                },
                 tk,
                 mv,
                 out,
@@ -2059,7 +2067,7 @@ impl Fx<'_> {
                 }
                 let (d, base) = (s.rdst, s.vbase);
                 let flow = if iter {
-                    Flow { kind: GENR, yt: out, rt: NONE }
+                    Flow { kind: CloKind::Gen, yt: out, rt: NONE }
                 } else {
                     WAITS
                 };
@@ -2330,15 +2338,17 @@ impl Fx<'_> {
             self.tl.flush();
             // An `async` block gives a `Poll` of that. What a `gen` block yields goes where others have their result.
             let gives = match self.coro.kind {
-                CORO if self.is_coro => self.coro.out,
-                GENR | AGEN if self.is_coro => self.coro.yt,
-                COR | SCOR if self.is_coro => self.plist(&[self.coro.yt, self.coro.out]),
+                CloKind::Async if self.is_coro => self.coro.out,
+                CloKind::Gen | CloKind::AsyncGen if self.is_coro => self.coro.yt,
+                CloKind::Coroutine | CloKind::StaticCoroutine if self.is_coro => {
+                    self.plist(&[self.coro.yt, self.coro.out])
+                }
                 _ => ret,
             };
             let to = self.tl.root(trail::El::Temp, gives);
             self.tl.clos += 1;
             self.tl.own = self.tl.clos; // That of a block before it.
-            if self.is_coro && self.coro.kind >= COR {
+            if self.is_coro && self.coro.kind.is_coroutine() {
                 self.tl.flows.push(self.tl.own);
             }
 
@@ -2498,7 +2508,7 @@ impl Fx<'_> {
             caps: 0,
             real: 0,
             ncaps: 0,
-            kind: if coro { self.coro.kind } else { 0 },
+            kind: if coro { self.coro.kind } else { CloKind::Unread },
             params: 0,
             ret: 0,
             kept: None,
@@ -2564,8 +2574,8 @@ impl Fx<'_> {
             (
                 self.states(&lent, ty, &items.iter().map(|i| if i.val { i.at.ty } else { NONE }).collect::<Vec<_>>()),
                 match self.coro.kind {
-                    CORO => self.coro.out,
-                    GENR | AGEN => self.coro.yt,
+                    CloKind::Async => self.coro.out,
+                    CloKind::Gen | CloKind::AsyncGen => self.coro.yt,
                     _ => self.plist(&[self.coro.yt, self.coro.out]),
                 },
             )
@@ -2652,7 +2662,7 @@ impl Fx<'_> {
             real.extend(&across.1);
             (flow, out)
         } else {
-            (kind, ret)
+            (kind.into(), ret)
         };
         self.pclos.push(PClo {
             id,
@@ -3024,14 +3034,14 @@ impl Fx<'_> {
     /// Works out from the finished body what it captures, makes its accesses use the captured values, and tells which
     /// `Fn` traits it has. `old`: the rules before edition 2021, all of each variable that is in it, if only in `let _
     /// = x`.
-    fn captures(&mut self, mv: bool, old: bool, clo: Ty) -> (Vec<Node>, Vec<Item>, u8) {
+    fn captures(&mut self, mv: bool, old: bool, clo: Ty) -> (Vec<Node>, Vec<Item>, CallBy) {
         (self.notes.why, self.notes.changes) = ([(NONE, 0); 2], 0);
         if self.notes.roots.is_empty() {
             self.notes.clear();
             if self.dr {
-                self.end_env(&[], vec![], clo, 3);
+                self.end_env(&[], vec![], clo, CallBy::Fn);
             }
-            return (vec![], vec![], 3);
+            return (vec![], vec![], CallBy::Fn);
         }
         let mut notes = std::mem::take(&mut self.notes);
         let mut b = std::mem::take(&mut self.b);
@@ -3056,7 +3066,7 @@ impl Fx<'_> {
         }
         let mut nodes: Vec<Node> = vec![];
         uses.clear();
-        let mut kind = 3;
+        let mut kind = CallBy::Fn;
         let mut node_at = Buckets::default();
         let mut add = |nodes: &mut Vec<Node>, x: Node| {
             let known = node_at.find(x.key(), |i| nodes[i] == x);
@@ -3074,12 +3084,13 @@ impl Fx<'_> {
             ($m:expr, $ty:expr, $mode:expr) => {{
                 let m = $m;
                 let (k, mut it) = self.use_of(mv, &nodes, m.0 - 1, m.1, self.norm($ty, false), $mode);
-                if self.dr && it.val && it.at.ty != NONE && self.builtin(COPY, it.at.ty) != 2 {
+                if self.dr && it.val && it.at.ty != NONE && self.builtin(COPY, it.at.ty) != Answer::Yes {
                     it.at = self.whole_at(&im, &lm, it.at);
                 }
                 if k < kind {
-                    for i in k..kind {
-                        notes.why[3 - 1 - i as usize] = (notes.at[m.2 as usize - 1], it.mode);
+                    // Of each trait that it loses, `Fn` first.
+                    for lost in k as usize + 1..=kind as usize {
+                        notes.why[2 - lost] = (notes.at[m.2 as usize - 1], it.mode);
                     }
                     kind = k;
                 }
@@ -3650,8 +3661,8 @@ impl Fx<'_> {
         // move of the reference.
         if self.wide {
             let nth = self.pclos.len() as u32;
-            if let Some(c) = self.cur.and_then(|f| self.g.nth_closure(f, nth)) {
-                kind = self.g.clos[c].kind;
+            if let Some(first) = self.cur.and_then(|f| self.g.nth_closure(f, nth)) {
+                kind = self.g.clos[first].kind.call().unwrap_or(kind);
             }
         }
         if self.dr {
@@ -3735,7 +3746,7 @@ impl Fx<'_> {
         paths.index.find(key, is_it).map_or(NONE, |i| paths.list[i].1)
     }
     fn is_of(&self, ty: Ty, at: Place) -> bool {
-        ty != NONE && (at.ty == NONE || self.same(ty, at.ty) != 0)
+        ty != NONE && (at.ty == NONE || self.same(ty, at.ty) != Answer::No)
     }
     /// All paths at captured places, the first one last: that is the one to be found.
     fn paths_at(&self, im: &[Addr], lm: &[Addr]) -> PathsAt {
@@ -3772,7 +3783,7 @@ impl Fx<'_> {
     }
     /// What the use `mode` of a place alone would capture, and which `Fn` trait it leaves (3 `Fn`, 2 `FnMut`, 1
     /// `FnOnce`).
-    fn use_of(&self, mv: bool, nodes: &[Node], node: u32, off: u32, ty: Ty, mode: u8) -> (u8, Item) {
+    fn use_of(&self, mv: bool, nodes: &[Node], node: u32, off: u32, ty: Ty, mode: u8) -> (CallBy, Item) {
         // The innermost and outermost dereference outside any array.
         let (mut var, mut elem, mut inner, mut outer) = (node, NONE, NONE, NONE);
         loop {
@@ -3797,15 +3808,19 @@ impl Fx<'_> {
         };
         let mode = if mode == MOVE_
             && match self.builtin(COPY, ty) {
-                0 => false,
-                1 => !self.late_move(ty),
+                Answer::No => false,
+                Answer::Maybe => !self.late_move(ty),
                 _ => true,
             } {
             READ
         } else {
             mode
         };
-        let kind = 3 - mode;
+        let kind = match mode {
+            READ => CallBy::Fn,
+            WRITE => CallBy::FnMut,
+            _ => CallBy::FnOnce,
+        };
         // The arguments of an `async` closure go into its future.
         let val = mv || mode == MOVE_ || self.coro.asy && var >= self.coro.base;
         // A slice is part of an array that is noted too, or all that a reference points to. That array may have no
@@ -4268,12 +4283,14 @@ impl Fx<'_> {
             let (params, ret) = (known(self, c.params, c.tok), known(self, c.ret, c.tok));
             let caps: Vec<Ty> = c.caps.iter().map(|t| known(self, *t, c.tok)).collect();
             let real: Vec<Ty> = c.real.iter().map(|t| known(self, *t, c.tok)).collect();
-            if (c.kind < CORO || c.kind >= COR) && [params, ret].iter().chain(&real).any(|t| g.has_closure(*t, c.id)) {
+            if (!c.kind.is_block() || c.kind.is_coroutine())
+                && [params, ret].iter().chain(&real).any(|t| g.has_closure(*t, c.id))
+            {
                 fail(c.tok, "closure/coroutine type that references itself");
             }
             let caps0 = g.tylist.extend(&caps);
             let x = g.clos.at(c.id);
-            if c.kind >= CORO {
+            if c.kind.is_block() {
                 x.inner = (g.tylist.extend(&real[x.st as usize..]), real.len() as u32 - x.st);
                 x.at = g.tylist.extend(&c.at);
             }

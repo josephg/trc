@@ -791,7 +791,7 @@ impl<'g> Fx<'g> {
         if !self.slo.binders.last().unwrap().near {
             return;
         }
-        if self.g.traits[tr].state == 0 {
+        if self.g.traits[tr].state == BoundsAre::Unread {
             crate::decls::trait_bounds(self.g, tr);
         }
         if self.trait_lives(tr, 0) != 0 {

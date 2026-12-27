@@ -135,6 +135,9 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         }
         let (formed, next_item) = (fx::formed::Items::new(), AtomicUsize::new(0));
         par(threads.min(bodies.batches.len()), |number| {
+            if number != 0 {
+                crate::internal::try_out("a thread beside the first");
+            }
             let mut w = Worker {
                 fx: Fx::new(g),
                 inl: (g.opt.has(opt::INLINE) && !only_check).then(|| Inl::new(g)),

@@ -17,8 +17,10 @@ pub fn check(g: &'static G, fx: &mut Fx, lib: bool) -> bool {
         start(g, None, true);
     } else if *g.testing {
         tests(g);
-        // Only native programs get the arguments that way.
-        start(g, None, g.pw == 8);
+        if !g.feat(mac::NOMAIN) {
+            // Only native programs get the arguments that way.
+            start(g, None, g.pw == 8);
+        }
     } else if !lib && g.start.is_none() && g.firsts.lock().unwrap().iter().any(|x| x.1 >= attr::FIRST) {
         fail(0, "unsupported: code that runs before `main`, in a program without that of Rust");
     } else if !lib && g.main.is_some() && !g.feat(mac::NOMAIN) {

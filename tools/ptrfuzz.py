@@ -111,4 +111,4 @@ with ThreadPoolExecutor(a.j) as ex: res = list(ex.map(one, range(a.s, a.s + a.n)
 count = {}
 for k, m in res: count[k] = count.get(k, 0) + 1
 for k, m in [x for x in res if x[1] and x[0] != 'rejected'][:10] + [x for x in res if x[0] == 'rejected'][:2]: print(k, m)
-print(count); sys.exit(bool(count.keys() - {'ok', 'stopped', 'rejected'}))
+print(count); sys.exit(bool(count.keys() - {'ok', 'stopped', 'rejected'}) or not count.get('ok'))

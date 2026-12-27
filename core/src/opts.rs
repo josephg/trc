@@ -137,6 +137,10 @@ pub fn end_of_report() {
         eprint!("{}", last_line(level, &text));
     }
 }
+/// An error behind what was told in numbers.
+pub fn last_error(text: &str) {
+    eprint!("{}", last_line("error", text));
+}
 /// One of the last lines, in the form that is asked for.
 fn last_line(level: &str, text: &str) -> String {
     let line = if level.is_empty() {
