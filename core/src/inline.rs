@@ -6296,7 +6296,9 @@ impl Inl {
             self.u(v);
             self.put(op::WMUL, 0, word, v, m)
         };
-        let (a, o) = self.place(d, off);
+        let at = self.place(d, off);
+        // An instruction has no room for a larger offset.
+        let (a, o) = if at.1 > 65535 { (self.solid(at), 0) } else { at };
         self.uv(a);
         self.u(w);
         self.put(op::STORE, o as u16, word, a, w);
