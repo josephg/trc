@@ -19,7 +19,9 @@ impl Fx<'_> {
         self.p += 1;
         let want = if self.unsized_(want) { NONE } else { want };
         let (longer, from) = (self.tl.longer.len(), self.tl.nodes.len());
+        self.tl.texts.push(super::trail::Text::new(self.p + 1, 0, self.x.depth));
         let e = self.apart(want, false);
+        self.tl.texts.pop();
         // What its value borrows is there for ever, as that of a constant.
         if self.tl_on {
             self.tl.lasting(longer, from);
