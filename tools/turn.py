@@ -10,7 +10,8 @@ busy CMD: each has a ticket in target/queue, TIME.PID, with a 0 in front for `ca
   CORES=N busy CMD: so many at most, by a quota. Else by CMD: `-j N` or JOBS=N, 8 for cargo, 16 for quick.py, and 4 for what is not known; never more than 16 (`cores_of`). CMD finds the number in CORES, and the name of the machine in MACHINE.
   Who will be through in 30 seconds, by its last three times or its own `timeout`, starts at once, whatever stands in line, and who will in 100 waits for one minute at most:
   behind most of these somebody waits. For them, and for tools/dev.py, 8 of 32 cores stay free of all others but the FIRST ones. (Not while the machine drains for a timing: then as below.)
-  LATER=1 busy CMD: behind all that is not `later` (fuzzers and rounds, which can wait), and only while none of these waits. Every fuzzer (*fuzz*.py) is one.
+  LATER=1 busy CMD: behind all that is not `later` (fuzzers and rounds, which can wait), and only while none of these waits. Every fuzzer (*fuzz*.py) is one, but one of them has a place at any time, with 4 cores.
+  CHECK=1 busy timeout 300 CMD: a fuzzer that decides about a hash, five minutes at most: a test like others.
   One round over real programs (TURN_YIELDS=1) has a place at any time, with 6 cores, or 4 on simbox.
   TURN_YIELDS=1 as well: no timing waits for it, it is frozen while one runs. Only for what looks into the file $TURN_PAUSED before it calls something too slow: there it finds for how many
   seconds it has stood still. A `timeout` or a fuzzer with limits of its own would count them.
@@ -80,13 +81,18 @@ def same(command):
     return " ".join(words)
 
 
+def limit_of(args):
+    """The seconds of a `timeout` that it begins with, or 0."""
+    if not args or os.path.basename(args[0]) != "timeout":
+        return 0
+    limit = next((a for a in args[1:] if a[:1].isdigit()), "")
+    seconds = limit.rstrip("smhd")
+    return int(seconds) * {"m": 60, "h": 3600, "d": 86400}.get(limit[-1], 1) if seconds.isdigit() else 0
+
+
 def expected(args):
     """So many seconds it may take: the longest of the last three times by the log, of this very command or else of its like, but no more than a `timeout` that it begins with. 0: not known."""
-    most = 0
-    if args and os.path.basename(args[0]) == "timeout":
-        limit = next((a for a in args[1:] if a[:1].isdigit()), "")
-        seconds = limit.rstrip("smhd")
-        most = int(seconds) * {"m": 60, "h": 3600, "d": 86400}.get(limit[-1], 1) if seconds.isdigit() else 0
+    most = limit_of(args)
     command, name = " ".join(args)[:2000], get("TURN_NAME")
     lines = [line.split("\t") for line in read(DIR + "/queue.log").decode(errors="replace").splitlines()]
     ended = [x for x in lines if len(x) > 8 and x[3].isdigit() and x[4] != "killed"]
@@ -131,7 +137,7 @@ waits = False  # for a timing, by `holds_back`
 def draw():
     """In the ticket is how many cores CMD uses, if it was given to this machine, and if it waits for a timing."""
     with open(TICKET, "w") as f:
-        f.write(str(CORES) + (" given" if get("ON") else "") + (" waits" if waits else "") + (" tests" if TESTS else "") + (" round" if YIELDS else ""))
+        f.write(str(CORES) + (" given" if get("ON") else "") + (" waits" if waits else "") + (" tests" if TESTS else "") + (" round" if YIELDS else "") + (" fuzz" if FUZZER else ""))
 
 
 def wants(ticket):
@@ -341,12 +347,13 @@ def take_cores(others, since, early=False, quick=False):
     return free[:CORES] if enough else None
 
 
-def place_of_a_round():
-    """For a round over real programs (TURN_YIELDS=1): one of them has a place at any time, whoever waits, for these programs are the best measure of what is right. In the order in which they came, so different rounds take turns.
+def own_place():
+    """One round over real programs (TURN_YIELDS=1) has a place at any time, whoever waits, for these programs are the best measure of what is right; and one fuzzer, for they find what no test does. In the order in which they came, so they take turns.
     The lock of that place, or None."""
-    if any(b" round" in read(f"{LINE}/{t}") for t in living(LINE, ("busy",)) if t < os.path.basename(TICKET)):
+    kind = b" round" if YIELDS else b" fuzz"
+    if any(kind in read(f"{LINE}/{t}") for t in living(LINE, ("busy",)) if t < os.path.basename(TICKET)):
         return None
-    return lock("round.lock", fcntl.LOCK_EX)
+    return lock("round.lock" if YIELDS else "fuzz.lock", fcntl.LOCK_EX)
 
 
 def tests_before():
@@ -386,7 +393,7 @@ def start_busy(held):
         if held[0] is None:
             return False
     before, since, now = ahead(), 0, time.time()
-    place = place_of_a_round() if YIELDS else None
+    place = own_place() if YIELDS or FUZZER else None
     if place is not None:
         held.append(place)
     elif LATE and any(not t.startswith("z") for t in living(LINE, ("busy",))):
@@ -867,11 +874,17 @@ CORES, MOST = (min(TOTAL, n) for n in cores_of(CMD)) if KIND == "busy" else (TOT
 EXPECTED = expected(CMD) if KIND == "busy" else 0
 SHORT = 0 < EXPECTED <= FILL
 # What can wait: fuzzers do not say so themselves.
-LATE = KIND == "busy" and not get("FIRST") and (bool(get("LATER")) or get("TURN_NAME") == "fuzzall" or any("fuzz" in os.path.basename(a) and a.endswith((".py", ".sh")) for a in CMD))
+# CHECK=1: this one decides about a hash and is a test like others, but for five minutes at most.
+FUZZER = KIND == "busy" and not get("FIRST") and not get("CHECK") and (get("TURN_NAME") == "fuzzall" or any("fuzz" in os.path.basename(a) and a.endswith((".py", ".sh")) for a in CMD))
+LATE = KIND == "busy" and not get("FIRST") and (bool(get("LATER")) or FUZZER)
+if get("CHECK") and not (os.path.basename(CMD[0]) == "timeout" and 0 < limit_of(CMD) <= 300):
+    sys.exit("busy: CHECK=1 is for what ends within five minutes: CHECK=1 busy timeout 300 CMD")
 TESTS = KIND == "busy" and bool(get("FIRST")) and not get("LANDING") and any(os.path.basename(a) == "quick.py" for a in CMD)  # see `tests_before`
 YIELDS = KIND == "busy" and get("TURN_YIELDS") == "1"  # it is frozen while a timing runs, see `make_way`
 if YIELDS:
     CORES, MOST = (2, 4) if TOTAL <= 16 else (4, 6)
+if FUZZER:
+    CORES, MOST = min(CORES, 3), min(MOST, 4)
 KEEP = 0 if get("FIRST") else TOTAL * 8 // 32
 FOLDER = folder()
 TICKET = LINE + "/" + ("z" if LATE or KIND == "quiet" and get("LATER") else "") + (("00" if get("FIRST") else "") + ("0" if is_build(CMD) or get("LANDING") else "") if KIND == "busy" else "") + f"{time.time_ns()}.{os.getpid()}"
