@@ -677,6 +677,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         patsym: fresh(job, cap),
         odds: Default::default(),
         selfj: Default::default(),
+        headers: Default::default(),
         cands: fresh(job, cap),
         inners: Column::new(LOCAL as usize),
         traits: fresh(job, cap),
