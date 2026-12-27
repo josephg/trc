@@ -5990,6 +5990,9 @@ impl<'g> Fx<'g> {
         {
             return Pick::Builtin;
         }
+        if matches!(r, Pick::No) && self.g.traits[tr].is(La::TRIVIAL) {
+            return self.trivially_cloned(tr, args, depth);
+        }
         if matches!(r, Pick::No) && self.g.traits[tr].is(La::TRANSMUTE) {
             let a = self.norm(args, false);
             return if self.conc(a) && self.g.transmutes(a) {
@@ -6004,6 +6007,39 @@ impl<'g> Fx<'g> {
             return Pick::Maybe;
         }
         r
+    }
+    /// `G::trivially_cloned` for a type in this body, for which there is no impl.
+    #[cold]
+    fn trivially_cloned(&mut self, tr: TraitId, t: Ty, depth: u32) -> Pick {
+        let g = self.g;
+        let t = self.sh(t);
+        if mods(t) != 0 {
+            return Pick::No;
+        }
+        let parts: Vec<Ty> = match self.lk_any(t) {
+            Lt::FnDef(..) | Lt::FnPtr(_, _) => vec![],
+            Lt::Tuple(s, n) => (0..n).map(|i| self.telem(t, s, i)).collect(),
+            _ if t == t::UNIT || self.adt_of(t).is_some_and(|a| g.derives_a_copy(a)) => vec![],
+            _ if t.is_local() || g.coro(t).is_some() => return Pick::No,
+            _ => match g.tys[t] {
+                Tk::Closure(..) if !self.pclos.is_empty() => self.clo_of(t).caps.clone(),
+                Tk::Closure(c, a) => {
+                    let (c, a) = (&g.clos[c], g.tuple_of(a));
+                    let captured = g.tylist.slice(c.caps as usize, c.ncaps as usize);
+                    captured.iter().map(|t| g.subst(*t, a)).collect()
+                }
+                _ => return Pick::No,
+            },
+        };
+        let mut all = Pick::Builtin;
+        for part in parts {
+            match self.select(tr, part, depth + 1) {
+                Pick::No => return Pick::No,
+                Pick::Maybe => all = Pick::Maybe,
+                Pick::Builtin | Pick::Env(_) | Pick::Impl(..) => {}
+            }
+        }
+        all
     }
     /// `S<.. T ..>: Unsize<S<.. U ..>>`, where the last field ends in that parameter, follows from `T: Unsize<U>`.
     #[cold]
