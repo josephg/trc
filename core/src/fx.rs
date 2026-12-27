@@ -2789,7 +2789,7 @@ impl<'g> Fx<'g> {
     }
     /// Is the token `n` ahead a `<`, or the first or second half of a `<<`?
     #[inline]
-    fn at_lt(&self, n: u32) -> bool {
+    pub(super) fn at_lt(&self, n: u32) -> bool {
         matches!(self.peek(n), k::LT | k::SHL)
     }
     /// Consumes one `<` at which the cursor is.
@@ -5542,7 +5542,10 @@ impl<'g> Fx<'g> {
             // An associated type that is left as it is written may be what is wanted: only that bound tells which it
             // is.
             let of_open_type = e.texts().any(|text| text.contains("associated type"));
-            if !of_bounds && !of_open_type && e.code().is_some() {
+            let of_no_code = |text: &str| {
+                text.starts_with("cannot find macro `") || text.starts_with("in expressions, `_` can only")
+            };
+            if !of_bounds && !of_open_type && (e.code().is_some() || of_no_code(&e.msg)) {
                 std::panic::resume_unwind(Box::new(e));
             }
             // It may be that this is no Rust at all.
@@ -21972,6 +21975,9 @@ impl<'g> Fx<'g> {
         };
         let n = if t == kw(s::MUT) || by != 0 {
             self.p += 1;
+        if crate::mistakes::unbound(self.g, self.p).is_some() {
+            self.not_in_all();
+        }
             self.g.tok(self.p - 1)
         } else {
             t

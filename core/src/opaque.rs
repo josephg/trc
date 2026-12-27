@@ -332,6 +332,9 @@ impl Fx<'_> {
         }
         self.impls |= USES;
         self.p += 1;
+        if !self.at_lt(0) {
+            self.err("expected `<`");
+        }
         self.open_lt();
         let (mut l, mut lts) = (vec![], true);
         let within = self.impls & ALI == 0 && self.g.fns[self.chain.0 as usize].of_trait().is_some();
