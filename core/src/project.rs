@@ -9,7 +9,7 @@ use crate::{
     drive::{self, Job, Stop},
     glob::*,
     image::{self, Free, Image},
-    load::{self, Lib, Libs, X0},
+    load::{self, Libs},
     opts, par, pm,
     shared::{self, Lists, One, Sees, Window},
     util,
@@ -571,6 +571,9 @@ pub fn run(path: &str, o: &opts::Opts, world: bool) -> i32 {
             p.start();
             par::pool(threads);
             pm::end();
+            if std::env::var_os("PROJECT_MEMORY").is_some() {
+                memory(GROUND.get().unwrap());
+            }
             let failed = p.failed.lock().unwrap().take();
             if let Some((i, e)) = failed {
                 eprintln!("project: crate `{}` ({i}) failed: {e:?}", p.all[i].o.name);
@@ -808,7 +811,68 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
 pub fn lists() -> One<Lists> {
     One::new(Lists { impls: Names::fixed(1 << 19), lock: Default::default() })
 }
-#[allow(unused)]
-fn unused(_: Lib) -> u32 {
-    X0
+/// With `PROJECT_MEMORY=1`: how much memory each table has, and what else is large.
+#[cfg(target_os = "linux")]
+fn memory(g: &G) {
+    use load::X0;
+    let text = std::fs::read_to_string("/proc/self/smaps").unwrap_or_default();
+    let (mut l, mut at): (Vec<(usize, usize, usize)>, _) = (vec![], (0, 0));
+    for x in text.lines() {
+        if let Some((a, b)) = x.split(' ').next().and_then(|r| r.split_once('-')) {
+            if let (Ok(a), Ok(b)) = (usize::from_str_radix(a, 16), usize::from_str_radix(b, 16)) {
+                at = (a, b);
+            }
+        } else if let Some(n) = x.strip_prefix("Rss:") {
+            l.push((at.0, at.1, n.trim().trim_end_matches(" kB").trim().parse().unwrap_or(0)));
+        }
+    }
+    let page = |a: usize, n: usize| -> usize {
+        // Pages of a part of a mapping: asked one by one.
+        extern "C" {
+            fn mincore(a: *mut u8, n: usize, v: *mut u8) -> i32;
+        }
+        let (s, e) = (a & !4095, (a + n).next_multiple_of(4096));
+        let mut v = vec![0u8; (e - s) / 4096];
+        unsafe { mincore(s as *mut u8, e - s, v.as_mut_ptr()) };
+        v.iter().filter(|x| **x & 1 != 0).count() * 4
+    };
+    let all: usize = l.iter().map(|x| x.2).sum();
+    let mut out: Vec<(usize, String)> = vec![];
+    macro_rules! tables { ($($f:ident)*) => { $(out.push((page(g.$f.raw() as usize, g.$f.cap() * std::mem::size_of_val(unsafe { &*g.$f.raw() })),
+        stringify!($f).into()));)* } }
+    tables! { modules globs adts variants fields fns consts aliases traits atys titems timpls iitems bounds cands lib_impls tys
+        tylist gp lay appoff offs lxi lxs clos tsym patsym insts pbatch kinsts objs gbodies kbodies type_at made calls objcode }
+    out.push((page(g.arena.raw() as usize, g.arena.len() * 8), "arena (bodies)".into()));
+    let toks = g.toks as usize;
+    let end = g.mac.xnext.0.load(Relaxed);
+    out.push((page(toks, X0 as usize * 4), "tokens of files".into()));
+    out.push((page(toks + X0 as usize * 4, (end - X0 as usize) * 4), "expansions".into()));
+    out.push((page(unsafe { g.side.add(X0 as usize) } as usize, (end - X0 as usize) * 4), "sides".into()));
+    if !g.sources.is_null() {
+        out.push((page(*g.sources as usize, (end - X0 as usize) * 4), "sources".into()));
+    }
+    if !g.syms.places.1.is_null() {
+        out.push((page(g.syms.places.1 as usize, X0 as usize * 4), "places".into()));
+    }
+    out.push((page(g.src.as_ptr() as usize, load::MADE), "text".into()));
+    out.push((page(g.syms.blocks as usize, load::MADE / 16), "blocks".into()));
+    out.sort();
+    let known: usize = out.iter().map(|x| x.0).sum();
+    eprintln!("memory: {} MB, of these known {} MB; {} mappings", all >> 10, known >> 10, l.len());
+    // The rest, by the size of the mappings: many small ones, or few large ones?
+    let mut by: std::collections::BTreeMap<usize, (usize, usize)> = Default::default();
+    for x in &l {
+        let e = by.entry(((x.1 - x.0) >> 10).next_power_of_two()).or_default();
+        *e = (e.0 + 1, e.1 + x.2);
+    }
+    for (n, (count, kb)) in by {
+        if kb > 10 << 10 {
+            eprintln!("  {count:5} mappings of up to {n} KB have {} MB", kb >> 10);
+        }
+    }
+    for (n, what) in out.iter().rev().take(16) {
+        eprintln!("  {:7} MB {what}", n >> 10);
+    }
 }
+#[cfg(not(target_os = "linux"))]
+fn memory(_: &G) {}

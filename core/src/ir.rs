@@ -361,8 +361,6 @@ pub struct Body {
     /// Temporaries with a const that is not known yet, and its ACADDR.
     pub shared: Vec<(u32, Ref)>,
     pub ndrops: u32,
-    /// What is left of this thread's part of the arena.
-    room: Option<(*mut u64, usize)>,
 }
 /// A finished body as codegen reads it. That of a generic fn is an exact copy in the shared arena, so that the buffers
 /// it was built in stay with the body pass, already grown and mapped; its instances read it in place, with their own
@@ -619,8 +617,13 @@ impl Body {
             + words(&self.open.borrow());
         // Each thread fills a part of its own, so that their page faults do not meet.
         const PART: usize = 16 << 10;
-        let (k, left) = match self.room {
-            Some(r) if r.1 >= n => r,
+        // In which arena, for which compilation: a thread may go from one to another.
+        thread_local!(static ROOM: std::cell::Cell<(usize, *mut u64, usize)> = const {
+            std::cell::Cell::new((0, std::ptr::null_mut(), 0))
+        });
+        let whose = if g.win.no == 0 { g.id } else { usize::MAX };
+        let (k, left) = match ROOM.get() {
+            r if r.0 == whose && r.2 >= n => (r.1, r.2),
             _ => {
                 let n = n.max(PART);
                 let p = g.arena.alloc(n);
@@ -628,7 +631,7 @@ impl Body {
                 (p, n)
             }
         };
-        self.room = Some((unsafe { k.add(n) }, left - n));
+        ROOM.set((whose, unsafe { k.add(n) }, left - n));
         let mut q = unsafe { k.add(head) };
         let p = &mut q;
         let r = Kept {

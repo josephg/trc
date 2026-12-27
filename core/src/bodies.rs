@@ -271,13 +271,15 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         if slot.compare_exchange(0, 1, Acquire, Relaxed).is_err_and(|old| old != 2) {
             return;
         }
+        // A program needs most of its own, but few of the bodies of libraries: who does reads them again. That gives
+        // their closures other numbers, which is why those with hidden types, that may have such a type in them, stay.
+        let keep = *g.main != NONE;
+        w.fx.passing_by = !keep;
         let read = errs.in_body(&mut w.fx, f, |fx| {
             fx.func(f as usize);
             fx.publish();
         });
-        let x = &g.fns[f as usize];
-        // A program needs most of its own.
-        let keep = x.np != 0 || x.konst || x.inner || *g.main != NONE;
+        w.fx.passing_by = false;
         let new = match read {
             None => 2,
             Some(()) if keep => w.fx.b.keep(g) as usize,

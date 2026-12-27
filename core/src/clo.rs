@@ -4253,7 +4253,9 @@ impl Fx<'_> {
                 crate::arrays::arrays(g, &mut self.b);
             }
             c.body.ltres = std::mem::take(&mut self.b.ltres);
-            g.clos.at(c.id as usize).kept = self.b.keep(g);
+            if !self.passing_by {
+                g.clos.at(c.id as usize).kept = self.b.keep(g);
+            }
             std::mem::swap(&mut self.b, &mut c.body);
         }
         self.pool.extend(l.drain(..).map(|c| c.body));

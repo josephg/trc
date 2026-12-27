@@ -244,7 +244,7 @@ fn instance_behind(g: &G, code: CodeRef) -> Option<u32> {
 /// say.
 fn calls_of<C: Gen>(g: &G, c: &C, b: &link::Batch) -> Vec<u32> {
     let mut l = vec![];
-    let mut code = |x: CodeRef, l: &mut Vec<u32>| match x.as_instance() {
+    let code = |x: CodeRef, l: &mut Vec<u32>| match x.as_instance() {
         Some(i) => l.push(i),
         // A declaration stands for itself, as an object that has its code.
         None => l.extend(x.as_fn().map(|_| OBJECT | g.fn_obj(x))),
