@@ -111,7 +111,8 @@ impl Fx<'_> {
         }
         let open = |t: Ty| self.may_lack_size(t, l);
         // What a projection stands for is looked at where a value of it is used.
-        if value && last_of(g, t).wrapping_sub(t::PARAM0) < t::NPARAM && open(t) {
+        let is_told = || g.hasj(t) && l.iter().any(|b| g.bound_without_size(t, b).is_some());
+        if value && (last_of(g, t).wrapping_sub(t::PARAM0) < t::NPARAM && open(t) || is_told()) {
             self.reject_unsized(t, l, tk);
         }
         match g.tys[t as usize] {
@@ -266,7 +267,7 @@ impl Fx<'_> {
             self.rlx = of_params | of_self;
             self.sized_bounds(of_trait, 0, t.tok - 1);
             for x in types.iter().filter(|x| x.nb != 0) {
-                let own = if x.np == 0 { 0 } else { self.own_open(x) };
+                let own = if x.gt == 0 { 0 } else { self.own_open(x) };
                 self.rlx = of_params | own.checked_shl(t.np).unwrap_or(0) | (of_self & !x.sized as u64);
                 let all = [of_trait, g.bounds.slice(x.b0 as usize, x.nb as usize)].concat();
                 self.sized_bounds(&all, of_trait.len(), x.tok - 1);
@@ -298,6 +299,26 @@ impl Fx<'_> {
             let of = &g.traits[b.tr as usize];
             of.np > 1 && !g.trargs(b.tr, &b.args)[1..].iter().all(is_plain)
         }
+    }
+    /// Which parameters of the impl around `fun` are `?Sized`.
+    pub(super) fn rlx_around(&mut self, fun: &Func) -> u64 {
+        let g = self.g;
+        if fun.igt == 0 || crate::inside() || fun.derived() {
+            return 0;
+        }
+        if fun.tr & IMPLF != 0 {
+            return g.timpls[(fun.tr & !IMPLF) as usize].rlx_said();
+        }
+        // The fns of an impl come one after the other.
+        if self.rlx_impl.0 != fun.igt {
+            let mask = if fun.tr == 0 {
+                self.open_params(&mut vec![], fun.igt, 0)
+            } else {
+                0
+            };
+            self.rlx_impl = (fun.igt, mask);
+        }
+        self.rlx_impl.1
     }
     /// Which of `l` and the parameters at `gt` are `?Sized`, by what is said there and in the `where` at `wh`.
     pub(super) fn open_params(&self, l: &mut Vec<u32>, gt: u32, wh: u32) -> u64 {

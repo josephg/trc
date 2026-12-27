@@ -76,7 +76,7 @@ impl Fx<'_> {
                 p huge module self_ty b base_of telling watching ret lt ltps tl_on nominal_ty exact slo tl safe strict lnt sures odds stars
                 refcasts nulls nolazy deferred jl wides wat wnext fast dr bdr unw pk d cinit argin cargs rdst castv
                 rems movev fatv wide cread unsz trial thunk openp relaxes mrlx opent own owna wh spec missed projs
-                projp bare known al chain implied sized rlx rlx_read own_rlx szd lf forever risk loose ufld within
+                projp bare known al chain implied sized rlx rlx_read rlx_impl own_rlx szd lf forever risk loose ufld within
                 coro aout pt given_item unheld last_text whalf asked assigned_value
                 // Of the declaration that a lenient go checks, which may begin anew for each part.
                 parts

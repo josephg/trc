@@ -832,6 +832,8 @@ pub struct Fx<'g> {
     foreign: bool,   // are there extern types?
     /// By the number of a fn modulo 256: that fn, and what `relaxed_read` says of it.
     rlx_read: std::cell::Cell<Vec<(usize, u64, u64)>>,
+    /// The `<` of the impl whose parameters were looked at last, and which of them are `?Sized`.
+    rlx_impl: (u32, u64),
     /// The fn, or with `unsatisfied::IN_CONST` the constant, of an inherent impl whose bounds are being proved for the
     /// arguments that are here in `ltl`.
     asker: Option<(u32, u32)>,
@@ -1169,6 +1171,7 @@ impl<'g> Fx<'g> {
             asker: None,
             own_rlx: (NOWN, 0),
             rlx_read: Default::default(),
+            rlx_impl: (0, 0),
             szd: 0,
             lf: 0,
             forever: false,
@@ -22981,9 +22984,12 @@ impl<'g> Fx<'g> {
         if self.lf == 2 && fun.has_self && g.tok(fun.sig + 1) == k::AND {
             self.lf = 0;
         }
-        if fun.gt != 0 || fun.anon || self.t() == kw(s::WHERE) {
+        let own = self.rlx;
+        self.rlx |= self.rlx_around(fun);
+        if fun.gt != 0 || fun.anon || self.rlx != 0 || self.t() == kw(s::WHERE) {
             self.fn_bounds(f, &out[base..]);
         }
+        self.rlx = own;
         fun.forever = self.forever;
         fun.still = self.lf == 0
             && fun.np == 0
@@ -23148,10 +23154,18 @@ impl<'g> Fx<'g> {
         l.append(&mut self.apb);
         self.rlx &= !self.szd;
         let (value, unsz) = (fun.body != 0, self.has_feat(crate::mac::UNSZ));
-        for t in sig {
-            self.sized_args(*t, &l, fun.sig, value && !unsz);
+        let mut at = 0;
+        let looked = crate::glob::guard(|| {
+            for t in sig {
+                self.sized_args(*t, &l, fun.sig, value && !unsz);
+                at += 1;
+            }
+            self.sized_args(fun.ret, &l, fun.sig, value);
+        });
+        if let Err(mut e) = looked {
+            e.tok = crate::spans::sig_type(g, fun.sig, at);
+            e.raise();
         }
-        self.sized_args(fun.ret, &l, fun.sig, value);
         if l.len() == fun.nb as usize {
             return;
         }
