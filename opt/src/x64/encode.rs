@@ -1,6 +1,6 @@
 //! From instructions with their places to bytes. Floats are done by the VEX forms, as the rest of `max` needs x86-64-v3 anyway.
 use super::*;
-use crate::func::Func;
+use crate::func::{Func, Note};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Goes {
@@ -19,6 +19,10 @@ pub struct Relocation {
 pub struct Output {
     pub bytes: Vec<u8>,
     pub relocations: Vec<Relocation>,
+    /// Where the code behind each call with a note is.
+    pub notes: Vec<(usize, Note)>,
+    /// How far above the stack pointer the return address is.
+    pub above: u32,
 }
 
 /// What the last field of an instruction names.
@@ -46,16 +50,28 @@ pub fn encode(f: &Func, code: &Code, a: &Allocation) -> Output {
     let mut parts = vec![];
     for n in 0..code.blocks.len() {
         e.block(n);
-        parts.push((std::mem::take(&mut e.out), std::mem::take(&mut e.relocations), std::mem::take(&mut e.jumps)));
+        parts.push(Part {
+            bytes: std::mem::take(&mut e.out),
+            relocations: std::mem::take(&mut e.relocations),
+            notes: std::mem::take(&mut e.notes),
+            jumps: std::mem::take(&mut e.jumps),
+        });
     }
-    join(parts)
+    let above = e.frame + 8 * e.kept.len() as u32;
+    Output { above, ..join(parts) }
 }
 /// A jump at the end of a block: with a condition, or without.
 type Jump = (Option<Condition>, Goal);
-type Part = (Vec<u8>, Vec<Relocation>, Vec<Jump>);
+/// A block, with places counted from its beginning.
+struct Part {
+    bytes: Vec<u8>,
+    relocations: Vec<Relocation>,
+    notes: Vec<(usize, Note)>,
+    jumps: Vec<Jump>,
+}
 /// Puts the blocks behind each other, each jump as short as it can be.
 fn join(parts: Vec<Part>) -> Output {
-    let mut long: Vec<Vec<bool>> = parts.iter().map(|p| vec![false; p.2.len()]).collect();
+    let mut long: Vec<Vec<bool>> = parts.iter().map(|p| vec![false; p.jumps.len()]).collect();
     let size = |j: &Jump, long: bool| match (long, j.0) {
         (false, _) => 2,
         (true, None) => 5,
@@ -66,7 +82,7 @@ fn join(parts: Vec<Part>) -> Output {
         let mut l = vec![];
         for (p, long) in parts.iter().zip(long) {
             l.push(at);
-            at += p.0.len() + p.2.iter().zip(long).map(|(j, l)| size(j, *l)).sum::<usize>();
+            at += p.bytes.len() + p.jumps.iter().zip(long).map(|(j, l)| size(j, *l)).sum::<usize>();
         }
         l
     };
@@ -75,8 +91,8 @@ fn join(parts: Vec<Part>) -> Output {
         let start = starts(&long);
         let mut changed = false;
         for (n, p) in parts.iter().enumerate() {
-            let mut at = start[n] + p.0.len();
-            for (k, j) in p.2.iter().enumerate() {
+            let mut at = start[n] + p.bytes.len();
+            for (k, j) in p.jumps.iter().enumerate() {
                 at += size(j, long[n][k]);
                 if !long[n][k] && i8::try_from(start[j.1] as i64 - at as i64).is_err() {
                     long[n][k] = true;
@@ -89,7 +105,8 @@ fn join(parts: Vec<Part>) -> Output {
         }
     };
     let mut out = Output::default();
-    for (n, (bytes, relocations, jumps)) in parts.iter().enumerate() {
+    for (n, Part { bytes, relocations, notes, jumps }) in parts.iter().enumerate() {
+        out.notes.extend(notes.iter().map(|x| (x.0 + start[n], x.1)));
         out.relocations
             .extend(relocations.iter().map(|r| Relocation { at: r.at + start[n], ..*r }));
         out.bytes.extend(bytes);
@@ -116,6 +133,7 @@ struct Encoder<'a> {
     a: &'a Allocation,
     out: Vec<u8>,
     relocations: Vec<Relocation>,
+    notes: Vec<(usize, Note)>,
     jumps: Vec<Jump>,
     slots: Table<Slot, u32>,
     spills: Table<Spill, u32>,
@@ -149,6 +167,7 @@ impl<'a> Encoder<'a> {
             a,
             out: vec![],
             relocations: vec![],
+            notes: vec![],
             jumps: vec![],
             slots,
             spills,
@@ -286,7 +305,12 @@ impl<'a> Encoder<'a> {
         self.out.extend([0; 4]);
     }
     /// A VEX instruction of the first map.
+    #[allow(clippy::too_many_arguments)]
     fn vex(&mut self, prefix: Prefix, wide: bool, opcode: u8, reg: u8, second: u8, rm: Rm, behind: usize) {
+        self.vex_map(1, prefix, wide, opcode, reg, second, rm, behind);
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn vex_map(&mut self, map: u8, prefix: Prefix, wide: bool, opcode: u8, reg: u8, second: u8, rm: Rm, behind: usize) {
         let (index, base) = match rm {
             Rm::Register(r) => (0, r),
             Rm::Memory { base, index, .. } => (index.map_or(0, |i| i.0), base),
@@ -294,14 +318,21 @@ impl<'a> Encoder<'a> {
         };
         let last = (!second & 15) << 3 | prefix as u8;
         let r = (!reg & 8) << 4;
-        if !wide && index < 8 && base < 8 {
+        if map == 1 && !wide && index < 8 && base < 8 {
             self.out.extend([0xc5, r | last]);
         } else {
             self.out
-                .extend([0xc4, r | (!index & 8) << 3 | (!base & 8) << 2 | 1, (wide as u8) << 7 | last]);
+                .extend([0xc4, r | (!index & 8) << 3 | (!base & 8) << 2 | map, (wide as u8) << 7 | last]);
         }
         self.out.push(opcode);
         self.rm(reg, rm, behind);
+    }
+    /// The same for an opcode behind 0x0f.
+    fn width_op_long(&mut self, width: Width, byte: u8, other: u8, reg: u8, rm: Rm) {
+        let prefix = (width == Width::B2).then_some(0x66);
+        let opcode = if width == Width::B1 { byte } else { other };
+        let always = width == Width::B1 && (4..8).contains(&reg);
+        self.op_rex(width == Width::B8, prefix, &[0x0f, opcode], reg, rm, 0, always);
     }
     fn width_op(&mut self, width: Width, byte: u8, other: u8, reg: u8, rm: Rm, behind: usize) {
         let prefix = (width == Width::B2).then_some(0x66);
@@ -619,16 +650,40 @@ impl<'a> Encoder<'a> {
                 self.vex(scalar(!to_double), false, 0x5a, to, from, Rm::Register(from), 0);
             }
             I::CopyMany { .. } => self.out.extend([0xf3, 0xa4]),
-            I::Call { target, .. } => match target {
-                Target::Symbol(s) => {
-                    self.out.push(0xe8);
-                    self.relocate(Goes::Symbol(*s), 0, 0);
+            I::Call { target, note, .. } => {
+                match target {
+                    Target::Symbol(s) => {
+                        self.out.push(0xe8);
+                        self.relocate(Goes::Symbol(*s), 0, 0);
+                    }
+                    Target::Value(_) => {
+                        let r = self.register(i, 0);
+                        self.op(false, None, &[0xff], 2, Rm::Register(r), 0);
+                    }
                 }
-                Target::Value(_) => {
-                    let r = self.register(i, 0);
-                    self.op(false, None, &[0xff], 2, Rm::Register(r), 0);
+                self.notes.extend(note.map(|n| (self.out.len(), n)));
+            }
+            I::Swap { add, width, at, .. } => {
+                let (to, m) = (self.register(i, 0), self.memory(i, 1, at));
+                if *add {
+                    self.out.push(0xf0);
+                    self.width_op_long(*width, 0xc0, 0xc1, to, m);
+                } else {
+                    // This one locks the memory by itself.
+                    self.width_op(*width, 0x86, 0x87, to, m, 0);
                 }
-            },
+            }
+            I::Exchange { width, at, .. } => {
+                let (new, m) = (self.register(i, 2), self.memory(i, 3, at));
+                self.out.push(0xf0);
+                self.width_op_long(*width, 0xb0, 0xb1, new, m);
+            }
+            I::Round { how, double, .. } => {
+                let (to, from) = (self.register(i, 0), self.register(i, 1));
+                // The upper half comes from there too, so that it waits for nothing else.
+                self.vex_map(3, P66, false, if *double { 0x0b } else { 0x0a }, to, from, Rm::Register(from), 1);
+                self.out.push(*how);
+            }
             I::Enter { .. } => {}
             I::Jump(to) => {
                 if *to != block + 1 {

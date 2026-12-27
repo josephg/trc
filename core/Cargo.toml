@@ -5,6 +5,9 @@ edition = "2021"
 
 [workspace]
 
+[dependencies]
+derust-opt = { path = "../opt" }
+
 [profile.release]
 opt-level = 3
 lto = "fat"

@@ -12,6 +12,8 @@ keys! {
     Symbol "sym";
     /// Where a panic is told to come from, by a number that only the caller knows.
     Trap "trap";
+    /// Something that the caller wants to know about a call: where the code behind it is.
+    Note "note";
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -113,6 +115,12 @@ pub enum Unary {
     FloatNeg,
     FloatAbs,
     Sqrt,
+    Floor,
+    Ceil,
+    /// Towards 0.
+    CutOff,
+    /// To the nearest, and if there are two to the even one.
+    Nearest,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Convert {
@@ -175,6 +183,17 @@ pub struct Place {
     pub offset: i32,
 }
 #[derive(Clone, PartialEq, Debug)]
+pub enum Atomic {
+    Load,
+    Store(Value),
+    /// Writes it, and gives what was there.
+    Swap(Value),
+    /// The same with the sum.
+    Add(Value),
+    /// Writes the second if the first is there, and gives what was there.
+    Exchange(Value, Value),
+}
+#[derive(Clone, PartialEq, Debug)]
 pub enum Callee {
     Symbol(Symbol),
     Address(Value),
@@ -191,10 +210,17 @@ pub enum Effect {
         bytes: u32,
     },
     Divide(Division, Value, Value),
+    /// Nothing moves across it. For x86-64, where the strongest order costs no more than the others.
+    Atomic(Type, Place, Atomic),
+    /// From here on nobody knows what is in memory at this address, or whether somebody has kept it. No instruction.
+    Hide(Value),
     Call {
         callee: Callee,
         arguments: Vec<Value>,
+        /// Where the callee is to write a result that is too large for registers.
+        room: Option<Value>,
         results: Vec<Type>,
+        note: Option<Note>,
     },
 }
 impl Effect {
@@ -204,12 +230,21 @@ impl Effect {
             Effect::Store(p, v) => vec![&mut p.base, v],
             Effect::Copy { to, from, .. } => vec![&mut to.base, &mut from.base],
             Effect::Divide(_, a, b) => vec![a, b],
-            Effect::Call { callee, arguments, .. } => {
+            Effect::Hide(v) => vec![v],
+            Effect::Atomic(_, p, o) => {
+                let l = match o {
+                    Atomic::Load => vec![],
+                    Atomic::Store(v) | Atomic::Swap(v) | Atomic::Add(v) => vec![v],
+                    Atomic::Exchange(old, new) => vec![old, new],
+                };
+                std::iter::once(&mut p.base).chain(l).collect()
+            }
+            Effect::Call { callee, arguments, room, .. } => {
                 let target = match callee {
                     Callee::Address(v) => Some(v),
                     Callee::Symbol(_) => None,
                 };
-                target.into_iter().chain(arguments).collect()
+                target.into_iter().chain(arguments).chain(room).collect()
             }
         }
     }
@@ -301,6 +336,8 @@ pub struct Func {
     pub blocks: Table<Block, BlockData>,
     pub values: Table<Value, ValueData>,
     pub slots: Table<Slot, SlotData>,
+    /// The last parameter is the address for a result that is too large for registers.
+    pub has_room: bool,
     known: HashMap<Pure, Value>,
 }
 impl Func {
@@ -353,7 +390,9 @@ impl Func {
             Effect::Load(t, _) => vec![*t],
             Effect::Divide(_, a, _) => vec![self.type_of(*a)],
             Effect::Call { results, .. } => results.clone(),
-            Effect::Store(..) | Effect::Copy { .. } => vec![],
+            Effect::Atomic(_, _, Atomic::Store(_)) => vec![],
+            Effect::Atomic(t, ..) => vec![*t],
+            Effect::Store(..) | Effect::Copy { .. } | Effect::Hide(_) => vec![],
         };
         let results: Vec<Value> = types
             .into_iter()

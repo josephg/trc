@@ -41,7 +41,10 @@ impl Check<'_> {
         let t = |v: Value| self.f.type_of(v);
         match *p {
             Pure::Const(t, bits) => bits & !t.mask() == 0,
-            Pure::Unary(o, a) => t(a).is_float() == matches!(o, Unary::FloatNeg | Unary::FloatAbs | Unary::Sqrt),
+            Pure::Unary(o, a) => {
+                use Unary::*;
+                t(a).is_float() == !matches!(o, LeadingZeros | TrailingZeros | CountOnes | SwapBytes)
+            }
             Pure::Binary(o, a, b) => t(a) == t(b) && t(a).is_float() == o.is_float(),
             Pure::Compare(o, a, b) => t(a) == t(b) && t(a).is_float() == o.is_float(),
             Pure::Select(c, a, b) => t(c) == Type::BOOL && t(a) == t(b),
@@ -71,6 +74,16 @@ impl Check<'_> {
             let address = |v: Value| f.type_of(v) == Type::PTR;
             let good = match &step.effect {
                 Effect::Load(_, p) | Effect::Store(p, _) => address(p.base),
+                Effect::Hide(v) => address(*v),
+                Effect::Atomic(t, p, o) => {
+                    let same = |v: &Value| f.type_of(*v) == *t;
+                    let fits = match o {
+                        Atomic::Load => true,
+                        Atomic::Store(v) | Atomic::Swap(v) | Atomic::Add(v) => same(v),
+                        Atomic::Exchange(a, b) => same(a) && same(b),
+                    };
+                    fits && !t.is_float() && address(p.base)
+                }
                 Effect::Copy { to, from, .. } => address(to.base) && address(from.base),
                 Effect::Divide(_, x, y) => f.type_of(*x) == f.type_of(*y) && !f.type_of(*x).is_float(),
                 Effect::Call { callee: Callee::Address(v), .. } => address(*v),

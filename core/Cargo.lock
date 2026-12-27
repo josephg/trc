@@ -5,3 +5,10 @@ version = 4
 [[package]]
 name = "derust"
 version = "0.1.0"
+dependencies = [
+ "derust-opt",
+]
+
+[[package]]
+name = "derust-opt"
+version = "0.1.0"

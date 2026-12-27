@@ -217,9 +217,9 @@ impl Renamed {
             *v = self.of(old, new, *v);
         }
         match &mut e {
-            Effect::Load(_, p) | Effect::Store(p, _) => *p = place(new, *p),
+            Effect::Load(_, p) | Effect::Store(p, _) | Effect::Atomic(_, p, _) => *p = place(new, *p),
             Effect::Copy { to, from, .. } => (*to, *from) = (place(new, *to), place(new, *from)),
-            Effect::Divide(..) | Effect::Call { .. } => {}
+            Effect::Divide(..) | Effect::Call { .. } | Effect::Hide(_) => {}
         }
         e
     }
@@ -320,6 +320,7 @@ pub fn simplify(old: &Func) -> Func {
     let (always, wanted) = (always(old, &g), wanted(old, &g));
     let mut new = Func::default();
     new.slots = old.slots.clone();
+    new.has_room = old.has_room;
     let mut names = Renamed::default();
     let is_kept = |p: &Value| wanted[*p] && !always.contains_key(p);
     // A block that only one jump leads to goes on where that is; so it gets none of its own.

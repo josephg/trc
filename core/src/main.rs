@@ -98,6 +98,7 @@ mod lookup;
 mod mac;
 mod macho;
 mod marks;
+mod max;
 mod mention;
 mod metavars;
 mod mistakes;
@@ -207,6 +208,7 @@ fn main() {
                 };
             }
             opts::end_of_report();
+            max::report();
             util::end(c)
         })
         .unwrap()

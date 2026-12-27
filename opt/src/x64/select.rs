@@ -224,6 +224,11 @@ impl Selector<'_> {
         self.emit(Instruction::Move { to, from });
         to
     }
+    fn symbol(&mut self, s: Symbol) -> Virtual {
+        let to = self.general();
+        self.emit(Instruction::Address { to, at: Memory { base: Base::Symbol(s), index: None, offset: 0 } });
+        to
+    }
     fn number(&mut self, bits: u64) -> Virtual {
         let to = self.general();
         self.emit(Instruction::Constant { to, bits });
@@ -278,9 +283,10 @@ impl Selector<'_> {
             Some(Pure::SlotAddress(s, n)) if n.checked_add(offset).is_some() => {
                 return Memory { base: Base::Slot(s), index: None, offset: n + offset };
             }
-            // Its place is relative to the instruction, so there is no room for an index.
+            // The linker of derust knows only the address itself, in a `lea`.
             Some(Pure::SymbolAddress(s, n)) if n.checked_add(offset).is_some() => {
-                return Memory { base: Base::Symbol(s), index: None, offset: n + offset };
+                let base = self.symbol(s);
+                return Memory { base: Base::Value(base), index: None, offset: n + offset };
             }
             Some(Pure::Binary(Binary::Add, a, b)) => {
                 if let Some(sum) = self.small(b).and_then(|n| n.checked_add(offset)) {
@@ -434,8 +440,12 @@ impl Selector<'_> {
             Pure::SlotAddress(s, offset) => {
                 self.emit(Instruction::Address { to, at: Memory { base: Base::Slot(s), index: None, offset } })
             }
+            Pure::SymbolAddress(s, 0) => {
+                self.emit(Instruction::Address { to, at: Memory { base: Base::Symbol(s), index: None, offset: 0 } })
+            }
             Pure::SymbolAddress(s, offset) => {
-                self.emit(Instruction::Address { to, at: Memory { base: Base::Symbol(s), index: None, offset } })
+                let base = Base::Value(self.symbol(s));
+                self.emit(Instruction::Address { to, at: Memory { base, index: None, offset } })
             }
             Pure::Unary(o, a) => self.unary(to, t, o, a),
             Pure::Binary(o, a, b) => self.binary(to, t, v, o, a, b),
@@ -489,6 +499,16 @@ impl Selector<'_> {
                 let from = self.get(a);
                 self.emit(Instruction::Move { to, from });
                 self.emit(Instruction::Float { op, double: wide, to, by });
+            }
+            Unary::Floor | Unary::Ceil | Unary::CutOff | Unary::Nearest => {
+                let how = match o {
+                    Unary::Floor => 9,
+                    Unary::Ceil => 10,
+                    Unary::CutOff => 11,
+                    _ => 8,
+                };
+                let from = self.get(a);
+                self.emit(Instruction::Round { how, double: wide, to, from });
             }
             Unary::Sqrt => {
                 let by = self.get(a);
@@ -775,7 +795,29 @@ impl Selector<'_> {
                 let (left, by) = (operand(*a), operand(*b));
                 self.emit(Instruction::Divide { wide: is_wide(t), signed, to, rest, left, by });
             }
-            Effect::Call { callee, arguments, .. } => self.call(callee, arguments, &s.results),
+            Effect::Hide(_) => {}
+            Effect::Atomic(t, p, o) => self.atomic(*t, *p, o, &s.results),
+            Effect::Call { callee, arguments, room, note, .. } => {
+                self.call(callee, arguments, *room, &s.results, *note)
+            }
+        }
+    }
+    fn atomic(&mut self, t: Type, p: Place, o: &Atomic, results: &[Value]) {
+        let to = results.first().and_then(|v| self.of[*v]);
+        let to = to.unwrap_or_else(|| self.general());
+        let at = self.memory(p);
+        let width = width(t);
+        match *o {
+            Atomic::Load => self.load(to, at, t),
+            Atomic::Store(v) | Atomic::Swap(v) | Atomic::Add(v) => {
+                let from = self.get(v);
+                self.emit(Instruction::Move { to, from });
+                self.emit(Instruction::Swap { add: matches!(o, Atomic::Add(_)), width, to, at });
+            }
+            Atomic::Exchange(old, new) => {
+                let (old, new) = (self.get(old), self.get(new));
+                self.emit(Instruction::Exchange { width, to, old, new, at });
+            }
         }
     }
     fn load(&mut self, to: Virtual, at: Memory, t: Type) {
@@ -812,7 +854,8 @@ impl Selector<'_> {
         }
         let mut done = 0;
         while done < bytes {
-            let n = 1 << (bytes - done).min(16).ilog2();
+            // Up to 32 bytes were most likely just written in smaller pieces: a read across two of them would wait.
+            let n = 1 << (bytes - done).min(if bytes > 32 { 16 } else { 8 }).ilog2();
             let at = |m: Memory| Memory { offset: m.offset + done as i32, ..m };
             if n == 16 {
                 let x = self.float();
@@ -861,7 +904,14 @@ impl Selector<'_> {
             .collect();
         (places, then)
     }
-    fn call(&mut self, callee: &Callee, arguments: &[Value], results: &[Value]) {
+    fn call(
+        &mut self,
+        callee: &Callee,
+        arguments: &[Value],
+        room: Option<Value>,
+        results: &[Value],
+        note: Option<Note>,
+    ) {
         let (made, then) = self.received(results);
         let mut given: Vec<Virtual> = arguments.iter().map(|v| self.passed(*v)).collect();
         for (n, from) in given.split_off(given.len().min(ARGUMENTS.len())).into_iter().enumerate() {
@@ -873,14 +923,21 @@ impl Selector<'_> {
             Callee::Symbol(s) => Target::Symbol(*s),
             Callee::Address(v) => Target::Value(self.get(*v)),
         };
-        self.emit(Instruction::Call { target, arguments: given, results: made });
+        let room = room.map(|v| self.get(v));
+        self.emit(Instruction::Call { target, arguments: given, room, results: made, note });
         self.group.extend(then);
     }
     fn enter(&mut self) {
-        let l = &self.f.blocks[self.f.entry()].parameters;
+        let mut l = &self.f.blocks[self.f.entry()].parameters[..];
+        let mut room = None;
+        if self.f.has_room {
+            let (last, rest) = l.split_last().expect("the last parameter is the room");
+            room = Some(self.home(*last));
+            l = rest;
+        }
         let (first, rest) = l.split_at(l.len().min(ARGUMENTS.len()));
         let (arguments, then) = self.received(first);
-        self.emit(Instruction::Enter { arguments });
+        self.emit(Instruction::Enter { arguments, room });
         self.group.extend(then);
         for (n, &v) in rest.iter().enumerate() {
             if let Some(to) = self.of[v] {

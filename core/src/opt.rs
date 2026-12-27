@@ -72,13 +72,15 @@ pub const VECTORS: u32 = 16384;
 /// All of that for bodies of the library that the program makes the code of, also without `-O`. Not in the table: `all`
 /// does not mean it.
 pub const LIB: u32 = 1 << 30;
+/// The way of `max`, see `max.rs`. Not in the table until it is finished.
+pub const PIPELINE: u32 = 1 << 28;
 /// `opt-level=s` or `z`, which only wasm knows: fewer bodies in place of calls. Not in the table.
 pub const SMALL: u32 = 1 << 29;
 /// Without the checks for overflow; not in the table, since it changes what a program does.
 pub const WRAP: u32 = 1 << 31;
 const _: () = assert!(crate::attr::apart(&[
     FLOATS, DIV, ARRAYS, INLINE, SPLIT, VALUES, CSE, JUMPS, LOOPS, MODES, DROPS, SELECT, FILLS, PLACE, VECTORS, LIB,
-    WRAP, SMALL
+    WRAP, SMALL, PIPELINE
 ]));
 
 #[derive(Clone, Copy)]
@@ -111,6 +113,7 @@ impl Opt {
                 Some(i) => 1 << i,
                 None if n == "all" => (1 << TABLE.len()) - 1,
                 None if n == "lib" => LIB,
+                None if n == "pipeline" => PIPELINE,
                 None => {
                     return Err(format!(
                         "unknown optimisation `{n}`; known: all, lib, {}",

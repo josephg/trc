@@ -2,7 +2,7 @@
 use crate::{
     allocate::*,
     entity::Table,
-    func::{Slot, Symbol, Trap},
+    func::{Note, Slot, Symbol, Trap},
 };
 
 pub mod encode;
@@ -290,6 +290,13 @@ pub enum Instruction {
         to: Virtual,
         by: Virtual,
     },
+    /// `how`: 8 to the nearest, 9 down, 10 up, 11 towards 0.
+    Round {
+        how: u8,
+        double: bool,
+        to: Virtual,
+        from: Virtual,
+    },
     CompareFloat {
         double: bool,
         left: Virtual,
@@ -334,11 +341,30 @@ pub enum Instruction {
     Call {
         target: Target,
         arguments: Vec<Virtual>,
+        /// The address for a large result, in rax.
+        room: Option<Virtual>,
         results: Vec<Virtual>,
+        note: Option<Note>,
     },
     /// What the fn is given.
     Enter {
         arguments: Vec<Virtual>,
+        room: Option<Virtual>,
+    },
+    /// Writes `to` to memory, or adds it there, and gives what was there before.
+    Swap {
+        add: bool,
+        width: Width,
+        to: Virtual,
+        at: Memory,
+    },
+    /// Writes `new` if `old` is there. Gives what was there.
+    Exchange {
+        width: Width,
+        to: Virtual,
+        old: Virtual,
+        new: Virtual,
+        at: Memory,
     },
     Jump(Goal),
     /// To the first if so, else to the second.
@@ -435,8 +461,9 @@ impl Machine for Code {
             | FromFloat { to, from, .. }
             | ConvertToFloat { to, from, .. }
             | ConvertFromFloat { to, from, .. }
+            | Round { to, from, .. }
             | ConvertFloat { to, from, .. } => vec![o(*to, Write, Register), o(*from, Read, Register)],
-            Call { target, arguments, results } => {
+            Call { target, arguments, room, results, .. } => {
                 let target = match target {
                     // In none of those that are written before it is read.
                     Target::Value(v) => Some(o(*v, Read, Fixed(R10))),
@@ -444,9 +471,18 @@ impl Machine for Code {
                 };
                 let given = arguments.iter().zip(ARGUMENTS).map(|(v, r)| o(*v, Read, Fixed(r)));
                 let made = results.iter().zip(RESULTS).map(|(v, r)| o(*v, Write, Fixed(r)));
-                target.into_iter().chain(given).chain(made).collect()
+                let room = room.map(|v| o(v, Read, Fixed(RAX)));
+                target.into_iter().chain(given).chain(made).chain(room).collect()
             }
-            Enter { arguments } => arguments.iter().zip(ARGUMENTS).map(|(v, r)| o(*v, Write, Fixed(r))).collect(),
+            Enter { arguments, room } => {
+                let l = arguments.iter().zip(ARGUMENTS).map(|(v, r)| o(*v, Write, Fixed(r)));
+                l.chain(room.map(|v| o(v, Write, Fixed(RAX)))).collect()
+            }
+            Swap { to, at, .. } => [o(*to, Change, Register)].into_iter().chain(at.operands()).collect(),
+            Exchange { to, old, new, at, .. } => {
+                let l = [o(*to, Write, Fixed(RAX)), o(*old, Read, Fixed(RAX)), o(*new, Read, Register)];
+                l.into_iter().chain(at.operands()).collect()
+            }
             Return { results } => results.iter().zip(RESULTS).map(|(v, r)| o(*v, Read, Fixed(r))).collect(),
             Jump(_) | Branch { .. } | Trap(_) | Unreachable => vec![],
         }

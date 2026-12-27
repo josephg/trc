@@ -18,3 +18,10 @@ pub mod show;
 pub mod values;
 pub mod verify;
 pub mod x64;
+
+/// All stages between the body as it comes and the last one, which knows the processor.
+pub fn optimise(f: &func::Func) -> func::Func {
+    let f = values::simplify(f);
+    let f = memory::promote(&f);
+    values::simplify(&f)
+}

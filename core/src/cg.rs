@@ -63,6 +63,15 @@ impl Code {
             t
         }
     }
+    /// Appends `b`.
+    pub fn put(&mut self, b: &[u8]) {
+        if self.n + b.len() + 16384 >= self.cap {
+            fail(0, "program too large");
+        }
+        // SAFETY: there is room for it, and nobody else has this memory.
+        unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), self.p.add(self.n), b.len()) };
+        self.n += b.len();
+    }
     #[inline(always)]
     pub fn w(&mut self, x: u32) {
         unsafe {
@@ -672,6 +681,11 @@ where
         }
     }
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32) {
+        if g.opt.has(crate::opt::PIPELINE) {
+            if let Some(r) = crate::max::func(self, g, b, is_main) {
+                return r;
+            }
+        }
         let (n0, r0) = (self.code.n, self.relocs.len());
         if n0 + b.insts.len() * 96 + 16384 >= self.code.cap {
             fail(0, "program too large");

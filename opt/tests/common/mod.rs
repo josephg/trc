@@ -82,7 +82,18 @@ impl Maker {
         let (x, y) = (self.any(t), self.any(t));
         let p = match self.r.below(9) {
             0..=2 => Pure::Binary(self.r.of(&[FloatAdd, FloatSub, FloatMul, FloatDiv]), x, y),
-            3 => Pure::Unary(self.r.of(&[Unary::FloatNeg, Unary::FloatAbs, Unary::Sqrt]), x),
+            3 => Pure::Unary(
+                self.r.of(&[
+                    Unary::FloatNeg,
+                    Unary::FloatAbs,
+                    Unary::Sqrt,
+                    Unary::Floor,
+                    Unary::Ceil,
+                    Unary::CutOff,
+                    Unary::Nearest,
+                ]),
+                x,
+            ),
             4 => {
                 let i = self.r.of(&INTS);
                 let v = self.any(i);
@@ -232,8 +243,19 @@ impl Maker {
                     }
                     1 => {
                         let p = self.outside();
-                        let v = self.b.f.step(self.at, Effect::Load(Type::I64, p))[0];
-                        self.set(v);
+                        let t = self.r.of(&INTS);
+                        let (x, y) = (self.any(t), self.any(t));
+                        let e = match self.r.below(8) {
+                            0 => Effect::Atomic(t, p, Atomic::Load),
+                            1 => Effect::Atomic(t, p, Atomic::Store(x)),
+                            2 => Effect::Atomic(t, p, Atomic::Swap(x)),
+                            3 => Effect::Atomic(t, p, Atomic::Add(x)),
+                            4 => Effect::Atomic(t, p, Atomic::Exchange(x, y)),
+                            _ => Effect::Load(t, p),
+                        };
+                        if let [v] = self.b.f.step(self.at, e)[..] {
+                            self.set(v);
+                        }
                     }
                     _ => {
                         let mut arguments = vec![self.any(Type::I32), self.any(Type::I64)];
@@ -252,10 +274,10 @@ impl Maker {
                         } else {
                             self.r.of(&self.symbols)
                         });
-                        let v = self
-                            .b
-                            .f
-                            .step(self.at, Effect::Call { callee, arguments, results: vec![Type::I32] })[0];
+                        let v = self.b.f.step(
+                            self.at,
+                            Effect::Call { callee, arguments, room: None, results: vec![Type::I32], note: None },
+                        )[0];
                         self.set(v);
                     }
                 },

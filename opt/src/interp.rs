@@ -133,12 +133,32 @@ impl Run<'_> {
                 let b = self.bytes(self.place(*from), *bytes)?.to_vec();
                 self.bytes(self.place(*to), *bytes)?.copy_from_slice(&b);
             }
+            Effect::Hide(_) => {}
+            Effect::Atomic(t, p, o) => {
+                let (at, n) = (self.place(*p), t.bytes() as usize);
+                let mut b = [0; 8];
+                b[..n].copy_from_slice(self.bytes(at, n as u32)?);
+                let old = u64::from_le_bytes(b);
+                let new = match o {
+                    Atomic::Load => None,
+                    Atomic::Store(v) | Atomic::Swap(v) => Some(self.value(*v)),
+                    Atomic::Add(v) => Some(old.wrapping_add(self.value(*v))),
+                    Atomic::Exchange(a, b) => (old == self.value(*a)).then(|| self.value(*b)),
+                };
+                if let Some(new) = new {
+                    self.bytes(at, n as u32)?.copy_from_slice(&new.to_le_bytes()[..n]);
+                }
+                if !matches!(o, Atomic::Store(_)) {
+                    results.push(old);
+                }
+            }
             Effect::Divide(o, a, b) => {
                 let t = self.f.type_of(*a);
                 results.push(divide(*o, t, self.value(*a), self.value(*b)).ok_or("a division that fails")?);
             }
-            Effect::Call { callee, arguments, results: types } => {
+            Effect::Call { callee, arguments, room, results: types, .. } => {
                 let mut l: Vec<u64> = arguments.iter().map(|v| self.value(*v)).collect();
+                l.extend(room.map(|v| self.value(v)));
                 if let Callee::Address(v) = callee {
                     l.insert(0, self.value(*v));
                 }
@@ -201,6 +221,20 @@ pub fn compute(p: &Pure, t: Type, l: &[u64]) -> u64 {
                 Unary::FloatAbs => a & !(1 << (t.bits() - 1)),
                 Unary::Sqrt if t == Type::F32 => f32::from_bits(a as u32).sqrt().to_bits() as u64,
                 Unary::Sqrt => f64::from_bits(a).sqrt().to_bits(),
+                Unary::Floor | Unary::Ceil | Unary::CutOff | Unary::Nearest => {
+                    let x = real(a);
+                    let x = match o {
+                        Unary::Floor => x.floor(),
+                        Unary::Ceil => x.ceil(),
+                        Unary::CutOff => x.trunc(),
+                        _ => x.round_ties_even(),
+                    };
+                    if t == Type::F32 {
+                        (x as f32).to_bits() as u64
+                    } else {
+                        x.to_bits()
+                    }
+                }
             }
         }
         Pure::Binary(o, ..) => binary(o, t, l[0], l[1]),

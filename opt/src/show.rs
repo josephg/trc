@@ -45,7 +45,11 @@ impl Display for Func {
                     Effect::Store(p, v) => writeln!(f, "store {} = {v:?}", At(*p))?,
                     Effect::Copy { to, from, bytes } => writeln!(f, "copy {} = {}, {bytes} bytes", At(*to), At(*from))?,
                     Effect::Divide(o, a, b) => writeln!(f, "{o:?} {a:?}, {b:?}")?,
-                    Effect::Call { callee, arguments, .. } => writeln!(f, "call {callee:?}({})", List(arguments))?,
+                    Effect::Atomic(t, p, o) => writeln!(f, "atomic {t:?} {}: {o:?}", At(*p))?,
+                    Effect::Hide(v) => writeln!(f, "hide [{v:?}]")?,
+                    Effect::Call { callee, arguments, room, note, .. } => {
+                        writeln!(f, "call {callee:?}({}) {room:?} {note:?}", List(arguments))?
+                    }
                 }
             }
             match &d.end {
