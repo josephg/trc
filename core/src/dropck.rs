@@ -1,6 +1,6 @@
 //! Which lifetimes the drop of a value can reach, as in dropck of rustc: an own `Drop` reaches all but what is
 //! `#[may_dangle]`, and an object all; a pointer none.
-use super::{graph::*, lifetimes::*, regions::Vars, trail::*, *};
+use super::{graph::*, lifetimes::*, regions::Vars, *};
 use std::{collections::HashMap, rc::Rc};
 
 /// Dropped is a value of the type, so that its own `Drop` runs. All: any lifetime in the type is used.
@@ -312,20 +312,12 @@ impl Maker<'_, '_> {
         if roots.is_empty() {
             return Default::default();
         }
-        let mut n = 0;
-        let of = self
-            .nodes
-            .iter()
-            .map(|x| {
-                if roots.contains(&x.root) {
-                    n += 1;
-                    n - 1
-                } else {
-                    NONE
-                }
-            })
-            .collect();
-        let bits = Bits { of, words: (n as usize).div_ceil(64) };
+        // One that is moved part by part is there until its end for rustc, even if nothing is left of it.
+        let mut of = vec![NONE; self.nodes.len()];
+        for (i, r) in roots.iter().enumerate() {
+            of[*r as usize] = i as u32;
+        }
+        let bits = Bits { of, words: roots.len().div_ceil(64) };
         // What there is before the body begins.
         let mut start = vec![0; bits.words];
         for r in &roots {
@@ -333,7 +325,7 @@ impl Maker<'_, '_> {
                 || self.fx.tl.params.iter().any(|p| self.root(p.1) == *r)
                 || !gr.sts.iter().any(|x| x.node == *r && matches!(x.what, Do::Let | Do::Live))
             {
-                self.within(*r, &mut |n| bits.put(n, true, &mut start));
+                bits.put(*r, true, &mut start);
             }
         }
         let mut f = std::mem::take(&mut self.w.flow);
@@ -345,12 +337,10 @@ impl Maker<'_, '_> {
                 Do::Move if self.owned(x.node) => false,
                 _ => return,
             };
-            self.within(x.node, &mut |n| bits.put(n, on, now));
+            bits.put(x.node, on, now);
         };
         self.flow_from(&mut f, gr, bits.words, &start, step, |i, x, now| {
-            if matches!(x.what, Do::Dead | Do::Set)
-                && self.nodes[x.node as usize].par == NONE
-                && self.valued(x.node, &bits, now)
+            if matches!(x.what, Do::Dead | Do::Set) && self.nodes[x.node as usize].par == NONE && bits.has(x.node, now)
             {
                 l.push(i);
             }
@@ -376,25 +366,5 @@ impl Maker<'_, '_> {
         self.w.flow = f;
         l.sort();
         (l, gone)
-    }
-    /// May there be something in `n` that a drop has to do with? Of what has moved in part, only the places that are
-    /// named.
-    fn valued(&self, n: u32, bits: &Bits, now: &[u64]) -> bool {
-        if !bits.has(n, now) {
-            return false;
-        }
-        let (mut i, mut any, mut gone) = (self.nodes[n as usize].child, false, false);
-        while i != NONE {
-            if matches!(self.nodes[i as usize].el, El::Field(_)) {
-                if self.valued(i, bits, now) {
-                    let t = self.ty(i);
-                    any |= t != NONE && self.g.drops_now(t);
-                } else {
-                    gone = true;
-                }
-            }
-            i = self.nodes[i as usize].next;
-        }
-        !gone || any
     }
 }
