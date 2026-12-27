@@ -829,6 +829,25 @@ fn no_holes(g: &G) {
     clear(&g.kinsts, b.kinsts);
     clear(&g.lib_impls, b.impls);
 }
+/// Where `a` differs from `b`: a few words here and there. Only what is in `places` is looked at; these are in order.
+fn changed(a: &[u8], b: &[u8], places: &[std::ops::Range<usize>]) -> Vec<std::ops::Range<usize>> {
+    const W: usize = 64;
+    let mut l: Vec<std::ops::Range<usize>> = vec![];
+    let mut next = 0;
+    for x in places {
+        for k in next.max(x.start / W)..x.end.div_ceil(W) {
+            let w = k * W..a.len().min((k + 1) * W);
+            if a[w.clone()] != b[w.clone()] {
+                match l.last_mut() {
+                    Some(last) if last.end == w.start => last.end = w.end,
+                    _ => l.push(w),
+                }
+            }
+            next = k + 1;
+        }
+    }
+    l
+}
 /// What of `l` is in no section of the images below, `old`, and what is there but differs.
 fn news<'a>(
     mut old: Vec<(Sec, &[u8])>,
@@ -857,30 +876,17 @@ fn news<'a>(
             new.push((r, s, &b[s - at..]));
         }
     }
-    // A few words here and there.
-    const W: usize = 64;
+    // Those of the library are large, and to compare all of it would touch each of its pages, here and in the file.
+    let pages = crate::util::Pagemap::open();
     let diff = par::map(
         threads,
         both.len(),
         |_| (),
         |_, i| {
             let (r, at, a, b) = both[i];
-            let mut l: Vec<(u32, usize, &[u8])> = vec![];
-            if a == b {
-                return l;
-            }
-            let mut s = NONE as usize;
-            for (k, (x, y)) in a.chunks(W).zip(b.chunks(W)).chain([(&[][..], &[][..])]).enumerate() {
-                if x != y {
-                    if s == NONE as usize {
-                        s = k * W;
-                    }
-                } else if s != NONE as usize {
-                    l.push((r, at + s, &a[s..a.len().min(k * W)]));
-                    s = NONE as usize;
-                }
-            }
-            l
+            let l = changed(a, b, &pages.may_differ(a));
+            debug_assert_eq!(l, changed(a, b, &[0..a.len()]), "a page that differs from the file is not told of");
+            l.into_iter().map(|x| (r, at + x.start, &a[x])).collect::<Vec<_>>()
         },
     );
     (new, diff.into_iter().flatten().collect())

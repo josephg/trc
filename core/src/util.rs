@@ -5,7 +5,7 @@ use std::cell::UnsafeCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::marker::PhantomData;
-use std::ops::{Deref, Index};
+use std::ops::{Deref, Index, Range};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering::*};
 
 extern "C" {
@@ -573,6 +573,49 @@ pub fn map_over(p: *mut u8, f: &std::fs::File, at: u64, n: usize) -> std::io::Re
         Err(std::io::Error::last_os_error())
     } else {
         Ok(())
+    }
+}
+
+/// What the system knows of the pages of this process: which of those that `map_over` made are still the file's.
+pub struct Pagemap(Option<std::fs::File>);
+impl Pagemap {
+    pub fn open() -> Self {
+        // Pages of other sizes than 4096 bytes are only on other processors.
+        let known = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+        Pagemap(known.then(|| std::fs::File::open("/proc/self/pagemap").ok()).flatten())
+    }
+    /// The parts of `a`, memory that `map_over` or a copy has filled, that may differ from the file: all pages but
+    /// those that are the file's, or were never touched. All of it where the system does not say.
+    pub fn may_differ(&self, a: &[u8]) -> Vec<Range<usize>> {
+        const SIZE: usize = 4096;
+        // See Documentation/admin-guide/mm/pagemap.rst of Linux: a page is there, is swapped out, is one of a file.
+        const THERE: u64 = 1 << 63;
+        const SWAPPED: u64 = 1 << 62;
+        const FILE: u64 = 1 << 61;
+        let start = a.as_ptr() as usize;
+        let first = start / SIZE;
+        let mut rows = vec![0u8; ((start + a.len()).div_ceil(SIZE) - first) * 8];
+        let read = self
+            .0
+            .as_ref()
+            .map(|f| std::os::unix::fs::FileExt::read_exact_at(f, &mut rows, first as u64 * 8));
+        if !matches!(read, Some(Ok(()))) {
+            return vec![0..a.len()];
+        }
+        let mut l: Vec<Range<usize>> = vec![];
+        for (i, row) in rows.chunks_exact(8).enumerate() {
+            let row = u64::from_ne_bytes(row.try_into().unwrap());
+            if row & SWAPPED == 0 && (row & THERE == 0 || row & FILE != 0) {
+                continue;
+            }
+            let page = (first + i) * SIZE;
+            let (x, y) = (page.max(start) - start, (page + SIZE - start).min(a.len()));
+            match l.last_mut() {
+                Some(last) if last.end == x => last.end = y,
+                _ => l.push(x..y),
+            }
+        }
+        l
     }
 }
 
