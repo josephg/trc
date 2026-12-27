@@ -307,7 +307,14 @@ impl<'a> Encoder<'a> {
         }
         // The call has pushed 8 bytes.
         let pushed = 8 + 8 * kept.len() as u32;
-        let frame = (at + pushed).next_multiple_of(16) - pushed;
+        let calls = |i: &Instruction| matches!(i, Instruction::Call { .. } | Instruction::Trap(_));
+        let is_aligned = at > 0 || code.instructions.iter().any(calls);
+        // One that calls nobody and keeps nothing needs no frame.
+        let frame = if is_aligned {
+            (at + pushed).next_multiple_of(16) - pushed
+        } else {
+            0
+        };
         Encoder {
             code,
             a,

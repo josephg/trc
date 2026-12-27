@@ -41,6 +41,14 @@ const EAGER_FRAME: u32 = 4096;
 /// No limit is above it, but for `EAGER`.
 const MOST: usize = 128;
 const LARGE: usize = 4000;
+/// What a body may grow to. `max` has registers for larger ones, and a call of one instruction costs it much.
+fn large(g: &G) -> usize {
+    if g.opt.has(crate::opt::PIPELINE) {
+        4 * LARGE
+    } else {
+        LARGE
+    }
+}
 const DEEP: u32 = 12;
 /// The `drop` of a type that is longer is called, except in loops.
 const GLUE: u32 = 12;
@@ -2130,7 +2138,7 @@ impl Inl {
                     if i.x & DF_OPEN == 0
                         && !(i.x & DF_FLAG != 0 && g.pw == 4)
                         && depth < DEEP
-                        && self.s.ins.len() <= LARGE
+                        && self.s.ins.len() <= large(self.g)
                         && self
                             .cheap(ty, if i.x & DF_PACK != 0 { 0 } else { u8::MAX }, 0)
                             .is_some_and(|n| n < 2)
@@ -2545,97 +2553,98 @@ impl Inl {
         });
         let mut meta = false; // its second argument is a vtable that is known
         let mut skip = None; // of a closure: how the environment is found
-        let to = if b.extra[x] & (CCALL | SIMDC) != 0 || depth >= DEEP || self.s.ins.len() > LARGE || self.endless {
-            None
-        } else {
-            match gc {
-                Some((f, all)) if f == FCALL => {
-                    let me = g.tuple_of(all)[0];
-                    let mut t = me;
-                    let mut d = 0;
-                    while mods(t) != 0 {
-                        t = g.deref(t).1;
-                        d += 1;
+        let to =
+            if b.extra[x] & (CCALL | SIMDC) != 0 || depth >= DEEP || self.s.ins.len() > large(self.g) || self.endless {
+                None
+            } else {
+                match gc {
+                    Some((f, all)) if f == FCALL => {
+                        let me = g.tuple_of(all)[0];
+                        let mut t = me;
+                        let mut d = 0;
+                        while mods(t) != 0 {
+                            t = g.deref(t).1;
+                            d += 1;
+                        }
+                        match g.tys[t as usize] {
+                            // its future takes it along
+                            Tk::Closure(..) if d == 0 && g.lends(t) => None,
+                            Tk::Closure(c, a) => {
+                                skip = Some(if g.clos[c].ncaps != 0 { d } else { NONE });
+                                Some((CallableBits::closure(c), a))
+                            }
+                            Tk::FnDef(f, a) => {
+                                skip = Some(NONE);
+                                self.target(f.into(), a)
+                            }
+                            // A type with an impl of its own, see `Cg::call_val`.
+                            Tk::FnPtr(_, _) | Tk::Dyn(..) => None,
+                            _ if g.tuple_of(all).len() == 3
+                                && !g.is_dyn(t)
+                                && !g.lends(t)
+                                && !(g.is_box(t) && g.callable(me).is_some()) =>
+                            {
+                                Some((FSHIM.into(), all))
+                            }
+                            _ => None,
+                        }
                     }
-                    match g.tys[t as usize] {
-                        // its future takes it along
-                        Tk::Closure(..) if d == 0 && g.lends(t) => None,
-                        Tk::Closure(c, a) => {
-                            skip = Some(if g.clos[c].ncaps != 0 { d } else { NONE });
-                            Some((CallableBits::closure(c), a))
+                    // A `dyn Fn` whose vtable is known, as for a closure that a small fn gets as `&mut dyn FnMut`.
+                    Some((f, t))
+                        if f == FCALLM
+                            && na > 1
+                            && b.extra[x + 3] != NOREF
+                            && (i.op == op::CALL || b.extra[x + 3 + na] == NONE) =>
+                    {
+                        let v = self.at(b, w, b.extra[x + 3]).0;
+                        match self.behind(v, g.tuple_of(t)[0]) {
+                            Some((c, a)) => {
+                                meta = true;
+                                skip = Some(if g.clos[c].ncaps != 0 { 0 } else { NONE });
+                                Some((CallableBits::closure(c), a))
+                            }
+                            None => None,
                         }
-                        Tk::FnDef(f, a) => {
-                            skip = Some(NONE);
-                            self.target(f.into(), a)
-                        }
-                        // A type with an impl of its own, see `Cg::call_val`.
-                        Tk::FnPtr(_, _) | Tk::Dyn(..) => None,
-                        _ if g.tuple_of(all).len() == 3
-                            && !g.is_dyn(t)
-                            && !g.lends(t)
-                            && !(g.is_box(t) && g.callable(me).is_some()) =>
-                        {
-                            Some((FSHIM.into(), all))
-                        }
-                        _ => None,
                     }
-                }
-                // A `dyn Fn` whose vtable is known, as for a closure that a small fn gets as `&mut dyn FnMut`.
-                Some((f, t))
-                    if f == FCALLM
-                        && na > 1
-                        && b.extra[x + 3] != NOREF
-                        && (i.op == op::CALL || b.extra[x + 3 + na] == NONE) =>
-                {
-                    let v = self.at(b, w, b.extra[x + 3]).0;
-                    match self.behind(v, g.tuple_of(t)[0]) {
-                        Some((c, a)) => {
-                            meta = true;
-                            skip = Some(if g.clos[c].ncaps != 0 { 0 } else { NONE });
-                            Some((CallableBits::closure(c), a))
-                        }
-                        None => None,
-                    }
-                }
-                // Nothing in it needs that.
-                Some((f, t)) if f == FDROPM && !g.needs_drop(g.tuple_of(t)[0]) => return (none, none),
-                Some((f, _)) if f < NBF.into() && f != FCLONE => None,
-                Some((f, t)) => match self.target(f, t) {
-                    None if g.fns[f.expect_fn()].home.as_trait() == Some(CLONE) => {
-                        // `clone`
-                        let ta = word(g, g.tuple_of(t)[0]);
-                        if na == 1 && !g.fn_virt(f.expect_fn(), t) && g.flat(g.tuple_of(t)[0]) && !g.is_fat(ta) {
-                            let p = if i.op == op::CALLG && b.extra[x + 3] != NONE {
-                                let a = self.at(b, w, b.extra[x + 2]);
-                                (self.load(a, 0, t::USIZE), 0)
-                            } else {
-                                self.at(b, w, b.extra[x + 2])
-                            };
-                            let sret = if b.extra[x + 1] != NOREF {
-                                self.at(b, w, b.extra[x + 1])
-                            } else {
-                                none
-                            };
-                            if g.layout(ta).kind != 0 {
-                                let v = self.load(p, 0, ta);
-                                if gret {
-                                    self.store(sret, ta, v);
-                                    return (none, none);
+                    // Nothing in it needs that.
+                    Some((f, t)) if f == FDROPM && !g.needs_drop(g.tuple_of(t)[0]) => return (none, none),
+                    Some((f, _)) if f < NBF.into() && f != FCLONE => None,
+                    Some((f, t)) => match self.target(f, t) {
+                        None if g.fns[f.expect_fn()].home.as_trait() == Some(CLONE) => {
+                            // `clone`
+                            let ta = word(g, g.tuple_of(t)[0]);
+                            if na == 1 && !g.fn_virt(f.expect_fn(), t) && g.flat(g.tuple_of(t)[0]) && !g.is_fat(ta) {
+                                let p = if i.op == op::CALLG && b.extra[x + 3] != NONE {
+                                    let a = self.at(b, w, b.extra[x + 2]);
+                                    (self.load(a, 0, t::USIZE), 0)
+                                } else {
+                                    self.at(b, w, b.extra[x + 2])
+                                };
+                                let sret = if b.extra[x + 1] != NOREF {
+                                    self.at(b, w, b.extra[x + 1])
+                                } else {
+                                    none
+                                };
+                                if g.layout(ta).kind != 0 {
+                                    let v = self.load(p, 0, ta);
+                                    if gret {
+                                        self.store(sret, ta, v);
+                                        return (none, none);
+                                    }
+                                    return ((v, 0), none);
                                 }
-                                return ((v, 0), none);
+                                if !g.is_unit(ta) {
+                                    self.copy(op::COPY, 0, ta, sret, p);
+                                }
+                                return (none, none);
                             }
-                            if !g.is_unit(ta) {
-                                self.copy(op::COPY, 0, ta, sret, p);
-                            }
-                            return (none, none);
+                            None
                         }
-                        None
-                    }
-                    x => x,
-                },
-                None => Some((FnId::at(i.a).into(), t::UNIT)),
-            }
-        };
+                        x => x,
+                    },
+                    None => Some((FnId::at(i.a).into(), t::UNIT)),
+                }
+            };
         if b.extra[x] & CCALL != 0 {
             if let Some(d) = self.few(b, w, n).or_else(|| self.set_all(b, w, n)) {
                 return (d, none);
