@@ -55,7 +55,7 @@ def send_and_run(commit, only, jobs):
     changed = git("diff", "--name-only", "--diff-filter=AM", base, commit, "--", "tests").splitlines()
     changed = [f for f in changed if CHANGED_TEST.match(f)]
     place = f"{DIRECTORY}/{commit}-{os.getpid()}"  # the same commit may be tested twice at once
-    archive = subprocess.Popen(["git", "archive", commit, ".cargo", "core", "tools", "tests", "docs/CREEP.md"], stdout=subprocess.PIPE)
+    archive = subprocess.Popen(["git", "archive", commit, ".cargo", "core", "tools", "tests", "bench/runtime", "docs/CREEP.md"], stdout=subprocess.PIPE)
     subprocess.run(["ssh", HOST, f"mkdir -p {place} && tar x -m -C {place}"], stdin=archive.stdout, check=True)
     # COMMIT may be older than these.
     subprocess.run(["scp", "-q", __file__, check.__file__, rustversion.__file__, f"{HOST}:{place}/tools/"], check=True)

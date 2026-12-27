@@ -471,8 +471,8 @@ def start_check_script(batch):
     directory = check_directory(batch)
     run("bash", "-c", ". tools/host.sh; host=$1; put_locks", "batch", HOST, cwd=tree)
     on_host('mkdir -p "$HOME/src/derust/$1"', directory)
-    sources = ["core", "tools", "tests", "docs"]
-    run("rsync", "-a", "--delete", "--exclude", "target", *sources, f"{HOST}:{REMOTE_ROOT}/{directory}/", cwd=tree)
+    sources = [".cargo", "core", "tools", "tests", "docs", "bench/runtime"]
+    run("rsync", "-aR", "--delete", "--exclude", "target", *sources, f"{HOST}:{REMOTE_ROOT}/{directory}/", cwd=tree)
     out = open(batch.file("check.txt"), "w")
     process = subprocess.Popen(["ssh", HOST, "bash", "-s", "--", directory],
                                stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT, text=True)
