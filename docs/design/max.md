@@ -79,7 +79,7 @@ On the 40 programs of the report it takes 1.51 times LLVM's cycles [simbox], so 
 | derust `quick`, today | 1.52 (1.48 to 1.55) | 1.86 |
 
 - **The list was nearly complete.** Most of the 5 % is one program, `recurse`; the other 22 lose 1.9 %. Given back one at a time, three passes explain the worst (instructions, LLVM, leaf):
-  `tailcallelim` brings `recurse` from 1.38 to 1.02, `function-attrs` brings `grid` from 1.14 to 1.02, `shrink-wrap` brings `recurse` to 1.13 and `list` from 1.17 to 1.09. They are rows 3a and 16 now.
+  `tailcallelim` brings `recurse` from 1.38 to 1.02, `function-attrs` brings `grid` from 1.14 to 1.02, `shrink-wrap` brings `recurse` to 1.13 and `list` from 1.17 to 1.09. They are rows 3a and 16 now. With all three the list needs 1.031 times the instructions of all of `-O3`, and not 1.055 (24 programs, leaf); the worst is `mandel`, 1.17, which takes no longer for it (1.00 in cycles).
 - Step 1 alone could take **a fifth** of the cycles of `quick` away, if it were as good as LLVM's. The bar of 10 % asks for half of that.
 - Vectors are worth 3 % here, what step 4 adds (loops, jumps, order of blocks) about 13 %. So loops come before vectors.
 - **All 40 programs say the same,** on **simbox**, 2 seeds: our list 1.04 (0.97 to 1.11), without vectors 1.08, step 1 1.25, `quick` 1.51. The 16 of others alone: about 1.05, 1.11, 1.30 and 1.48. (The list there is the one before rows 3a and 16 were completed.)
