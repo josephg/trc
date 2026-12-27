@@ -511,48 +511,6 @@ extern "C" fn let_go() {
     }
     crate::par::last(crate::par::size(), part);
 }
-/// For tests: with `DERUST_STRICT` set, a crash ends the compiler with code 70, also one that would be caught, as in
-/// the lints. Is it a path, the crash and the command are added to that file: a test of a wrong program is content with
-/// any code. `count:PATH` adds them, too, but goes on: tools/caught.py.
-pub fn strict() {
-    let Some(to) = std::env::var_os("DERUST_STRICT").filter(|x| !x.is_empty()) else {
-        return;
-    };
-    crate::crash::look_up(to.to_str().unwrap_or(""));
-    let tell = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |p| {
-        tell(p);
-        // Whoever read it has gone, as in `derust --map .. | grep -q ..`.
-        if p.payload()
-            .downcast_ref::<String>()
-            .is_some_and(|m| m.starts_with("failed printing to "))
-        {
-            return;
-        }
-        let counts = to.to_str().and_then(|t| t.strip_prefix("count:"));
-        if to != "1" {
-            let text = format!(
-                "CRASH {}\n    {}\n",
-                p.to_string().replace('\n', " "),
-                std::env::args().collect::<Vec<_>>().join(" ")
-            );
-            let file = std::fs::File::options()
-                .create(true)
-                .append(true)
-                .open(counts.map_or(to.as_os_str(), |f| f.as_ref()));
-            if let Err(e) = file.and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes())) {
-                eprintln!("error: cannot write {to:?}: {e}");
-            }
-        }
-        if counts.is_some() {
-            return;
-        }
-        extern "C" {
-            fn _exit(c: i32) -> !;
-        }
-        unsafe { _exit(70) }
-    }));
-}
 /// Says why the program ends if a page of a mapped file cannot be had. On tmpfs that happens also for a hole that is
 /// only read, if no memory is left for it.
 #[cfg(target_os = "linux")]
