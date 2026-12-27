@@ -1,0 +1,27 @@
+#head
+#![allow(warnings)]
+use std::{cell::{Cell, RefCell}, collections::*, fmt::Debug, marker::PhantomData, rc::Rc};
+fn use_<T>(_: T) {} fn id<T>(t: T) -> T { t } fn stat<T: 'static>(_: T) {}
+struct D<'a>(&'a u8); impl<'a> Drop for D<'a> { fn drop(&mut self) {} }
+struct S { a: String, b: String } struct P<'a>(&'a u8);
+enum T3 { A(String), B(u8, u8), C { x: Box<T3> }, Z }
+fn main() {}
+#end
+ok: fn f<'a,'b:'a>(x:&'b u8)->&'a u8 { x }
+lifetime-may-not-live-long-enough: fn f<'a,'b>(x:&'b u8)->&'a u8 { x }
+lifetime-may-not-live-long-enough: fn f<'a,'b:'a>(x:&'a mut &'b u8)->&'a mut &'a u8 { x }
+ok: fn f<'a,'b:'a>(x:&'a &'b u8)->&'a &'a u8 { x }
+lifetime-may-not-live-long-enough: fn f<'a,'b:'a>(x:Cell<&'b u8>)->Cell<&'a u8> { x }
+ok: fn f<'a,'b:'a>(x:fn(&'a u8))->fn(&'b u8) { x }
+lifetime-may-not-live-long-enough: fn f<'a,'b:'a>(x:fn(&'b u8))->fn(&'a u8) { x }
+lifetime-may-not-live-long-enough: fn f<'a,'b>(x:&'a &'b mut u8)->&'b u8 { &**x }
+ok: fn f<'a,'b>(x:&'a &'b u8)->&'b u8 { &**x }
+lifetime-may-not-live-long-enough: fn f<'a,'b>(x:&'a mut &'b mut u8)->&'b mut u8 { &mut **x }
+ok: fn f<'a,'b>(x:&'a mut &'b mut u8)->&'a mut u8 { &mut **x }
+ok: struct Q<'a,T>(PhantomData<fn(&'a T)>); fn f<'a,'b:'a>(x:Q<'a,u8>)->Q<'b,u8> { x }
+lifetime-may-not-live-long-enough: struct Q<'a>(PhantomData<*mut &'a u8>); fn f<'a,'b:'a>(x:Q<'b>)->Q<'a> { x }
+ok: fn f<'a,'b:'a>(x:Box<dyn Debug+'b>)->Box<dyn Debug+'a> { x }
+ok: fn f<'a,'b:'a>(x:&'a mut (dyn Debug+'b))->&'a mut (dyn Debug+'a) { x }
+lifetime-may-not-live-long-enough BUT ok: trait T1<'t>{} trait T2<'t>:T1<'t>{} fn f<'a,'b>(x:&'a dyn T2<'a>)->&'a dyn T1<'b> { x }
+lifetime-may-not-live-long-enough: fn f<'a>(x:*mut &'static u8)->*mut &'a u8 { x }
+ok: fn f<'a>(x:*mut &'static u8)->*mut &'a u8 { x as _ }

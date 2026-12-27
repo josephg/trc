@@ -351,7 +351,7 @@ impl Fx<'_> {
                         if t & 63 == k::LP {
                             trail::El::Field(trail::PART | i)
                         } else {
-                            trail::El::At(2 * i)
+                            trail::El::At(2 * i, 0)
                         },
                         x,
                         b,

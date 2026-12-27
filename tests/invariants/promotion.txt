@@ -1,0 +1,30 @@
+#head
+#![allow(warnings)]
+use std::{cell::{Cell, RefCell}, collections::*, fmt::Debug, marker::PhantomData, rc::Rc};
+fn use_<T>(_: T) {} fn id<T>(t: T) -> T { t } fn stat<T: 'static>(_: T) {}
+struct D<'a>(&'a u8); impl<'a> Drop for D<'a> { fn drop(&mut self) {} }
+struct S { a: String, b: String } struct P<'a>(&'a u8);
+enum T3 { A(String), B(u8, u8), C { x: Box<T3> }, Z }
+fn main() {}
+#end
+ok: fn f()->&'static u8 { &1 }
+E0515: fn f()->&'static mut u8 { &mut 1 }
+ok: fn f()->&'static mut [u8] { &mut [] }
+ok: fn f()->&'static u8 { &(1+2) }
+ok: fn f()->&'static u8 { &(1/1) }
+E0515: fn f()->&'static u8 { &(1/0u8) }
+E0515: const fn c()->u8 { 1 } fn f()->&'static u8 { &c() }
+E0515: const fn c()->u8 { 1 } fn f()->&'static u8 { &(c()+1) }
+ok: const fn c()->u8 { 1 } fn f()->&'static u8 { const { &c() } }
+ok: fn f()->&'static Option<Cell<u8>> { &None }
+E0515: fn f()->&'static Option<Cell<u8>> { &Some(Cell::new(1)) }
+ok: const K:Option<Cell<u8>>=None; fn f()->&'static Option<Cell<u8>> { &K }
+E0515 BUT ok: const K:Option<Cell<u8>>={ let mut x=None; let mut i=0; while i<2 { x=Some(Cell::new(1)); i+=1; } x }; fn f()->&'static Option<Cell<u8>> { &K }
+E0515: struct Z; impl Drop for Z { fn drop(&mut self){} } fn f()->&'static Z { &Z }
+ok: struct Z; impl Drop for Z { fn drop(&mut self){} } fn f()->&'static [Z] { &[] }
+ok: fn f()->&'static usize { &std::mem::size_of::<u8>() }
+ok: fn f()->&'static dyn Fn()->u8 { &||1 }
+ok: fn f(i:usize)->&'static u8 { &[1,2,3][1] }
+ok: fn f(i:usize)->&'static u8 { &[1,2,3][i] }
+ok BUT this-operation-will-panic-at-runtime: fn f(i:usize)->&'static u8 { &[1u8,2,3][7] }
+ok: fn f()->&'static u8 { let x:&'static _=&&1; *x }

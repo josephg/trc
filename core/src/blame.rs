@@ -550,12 +550,14 @@ impl Maker<'_, '_> {
                 }
                 // It was read before; what borrows from there needs the pointer.
                 if n != to
-                    && !matches!(e.k, K::Lend | K::Bind | K::ClosureEnd)
+                    && !matches!(e.k, K::Lend | K::Bind | K::ClosureEnd | K::Guard)
                     && self.pointed(n)
                     && self.copied(s, w, log, n, at, false)
                 {
                     continue;
                 }
+                // The pointers of a guard are new ones each time.
+                let held = e.k == K::Guard && self.fx.tl.holds[e.node as usize].iter().any(|h| h.0 == n);
                 let first = w.var[root as usize] == NONE;
                 // The parts of a value come one after the other.
                 self.mentioned(
@@ -565,7 +567,7 @@ impl Maker<'_, '_> {
                     log,
                     root,
                     at,
-                    n == to && (n == root || first && !matches!(self.nodes[root as usize].el, El::Var(_))),
+                    held || n == to && (n == root || first && !matches!(self.nodes[root as usize].el, El::Var(_))),
                 );
             }
         }
@@ -694,7 +696,7 @@ impl Maker<'_, '_> {
     fn made_in(&self, e: &Ev) -> u32 {
         match e.k {
             K::Call => self.fx.tl.calls[e.node as usize].to,
-            K::Told => NONE,
+            K::Told | K::Guard | K::GuardEnd => NONE,
             _ => e.node,
         }
     }
@@ -893,7 +895,7 @@ impl Maker<'_, '_> {
     fn ends_loan(&self, of: u32, n: u32) -> bool {
         let mut i = n;
         while self.nodes[i as usize].par != NONE {
-            if matches!(self.nodes[i as usize].el, El::Index | El::Over | El::Rest(_) | El::Tail(_) | El::At(_)) {
+            if matches!(self.nodes[i as usize].el, El::Index | El::Over | El::Rest(_) | El::Tail(_) | El::At(..)) {
                 return false;
             }
             i = self.nodes[i as usize].par;
@@ -1027,11 +1029,11 @@ impl Maker<'_, '_> {
         self.fx.tl.begun.iter().find(|x| x.0 == tk).map_or(tk, |x| x.1)
     }
     /// What is said when the place `of` is used in this way while it is borrowed, for a change?
-    fn conflict_of(&self, change: bool, of: u32, way: Way) -> String {
+    pub(super) fn conflict_of(&self, change: bool, of: u32, way: Way) -> String {
         let n = self.name_of(of);
         match way {
             Way::Dead | Way::Drop => format!("`{n}` does not live long enough"),
-            Way::Set => format!("cannot assign to `{n}` because it is borrowed"),
+            Way::Set | Way::Replace => format!("cannot assign to `{n}` because it is borrowed"),
             Way::Move => format!("cannot move out of `{n}` because it is borrowed"),
             Way::Read | Way::Peek => format!("cannot use `{n}` because it was mutably borrowed"),
             Way::Share => format!("cannot borrow `{n}` as immutable because it is also borrowed as mutable"),
