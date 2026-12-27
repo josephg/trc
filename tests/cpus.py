@@ -10,7 +10,8 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROGRAMS = ["run_opt/cpu.rs"]
-CPUS = {"x86-64": [], "x86-64-v2": ["popcnt", "ssse3", "sse4_1", "sse4_2"], "x86-64-v3": ["avx2", "bmi1", "bmi2", "fma", "abm"],
+PCLMUL = ["pclmulqdq", "aes"]
+CPUS = {"x86-64": [], "x86-64-v2+": ["popcnt", "ssse3", "sse4_1", "sse4_2", *PCLMUL], "x86-64-v3+": ["avx2", "bmi1", "bmi2", "fma", "abm", *PCLMUL], "haswell": ["avx2", "bmi1", "bmi2", "fma", "abm", "pclmulqdq"], "x86-64-v2": ["popcnt", "ssse3", "sse4_1", "sse4_2"], "x86-64-v3": ["avx2", "bmi1", "bmi2", "fma", "abm"],
         "x86-64-v4": ["avx512f", "avx512bw", "avx512dq", "avx512vl", "avx512cd"], "native": []}
 LEVELS = ["0", "quick", "max"]
 # Of `cpu.rs`: instructions that must be there with this processor and must not be with a lesser one.
@@ -62,6 +63,20 @@ def main():
                     if name not in found[cpu]:
                         print(f"{program} {cpu}: no `{name}`")
                         wrong += 1
+    # Without a word it is v2; the levels with a `+` have what that of the same name lacks.
+    def cfg(*options):
+        return subprocess.run([compiler, "--print", "cfg", *options], capture_output=True, text=True).stdout
+
+    for what, right in {
+        "the default is x86-64-v2": cfg() == cfg("-C", "target-cpu=x86-64-v2") != cfg("-C", "target-cpu=x86-64"),
+        "v3+ has pclmulqdq": "pclmulqdq" in cfg("-C", "target-cpu=x86-64-v3+") and "pclmulqdq" not in cfg("-C", "target-cpu=x86-64-v3"),
+        "v4+ has vbmi2": "avx512vbmi2" in cfg("-C", "target-cpu=x86-64-v4+") and "avx512vbmi2" not in cfg("-C", "target-cpu=x86-64-v4"),
+        "a feature can be taken away": '"sse4.2"' not in cfg("-C", "target-feature=-sse4.2") and '"popcnt"' in cfg("-C", "target-feature=-sse4.2"),
+        "tremont has no avx": '"avx"' not in cfg("-C", "target-cpu=tremont"),
+    }.items():
+        if not right:
+            print("not so:", what)
+            wrong += 1
     print("cpus.py:", f"{wrong} wrong" if wrong else "ok")
     sys.exit(wrong != 0)
 
