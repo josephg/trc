@@ -73,9 +73,9 @@ const RT: &str = include_str!("wasmrt.rs");
 pub fn library(t: &crate::target::Target) -> String {
     let l: Vec<&str> = RT.split("//---").collect();
     let parts = if t.name == "wasm32-wasip1" {
-        vec![l[0], l[1], l[2], include_str!("wasi/libc.rs")]
+        vec![l[0], l[1], l[2], l[3], include_str!("wasi/libc.rs")]
     } else {
-        vec![l[0], l[2]]
+        vec![l[0], l[1], l[3]]
     };
     let mut o = String::from("#![no_std]\n#![allow(warnings)]\n");
     for line in parts.join("//---").lines() {
@@ -604,6 +604,12 @@ pub fn link(
 
     let asked = (&declared[..], &reached[..]);
     let numbers = Numbers::new(g, cgs, &mut o, batches.len(), fnpos, &runtime, &code_objects, asked);
+    // Whoever runs the module gives it what `#[link(wasm_import_module = "..")]` says. Of others nobody knows.
+    let is_open = |x: &&(&str, FnId)| !x.0.contains('\0') && !runtime.fns.contains(&x.1.row());
+    let open: Vec<&str> = numbers.imports.iter().filter(is_open).map(|x| x.0).collect();
+    if !open.is_empty() {
+        crate::undefined::report(g, &crate::undefined::Code { cgs, order: &o, places: fnpos }, &open);
+    }
     let Order { batches: all, literals, .. } = o;
     let helps = HELP.map(|name| {
         let name = if name == "__panic" && quiet(g) { "__trap" } else { name };

@@ -1576,7 +1576,7 @@ mod tests {
             late: true,
             ..Body::default()
         };
-        b.open.get_mut().push(9);
+        b.open.get_mut().push(Ty::at(9));
         b.hops.push((1, 2));
         b
     }
@@ -1587,7 +1587,10 @@ mod tests {
         // The buffers go on to the next body.
         b.clear();
         let k = stored.ir();
-        assert_eq!((k.bigs, k.params, k.open, k.hops), (&[1 << 40, 7][..], &[3, 4][..], &[9][..], &[(1, 2)][..]));
+        assert_eq!(
+            (k.bigs, k.params, k.open, k.hops),
+            (&[1 << 40, 7][..], &[3, 4][..], &[Ty::at(9)][..], &[(1, 2)][..])
+        );
         assert_eq!((k.sret, k.stop, k.late, k.insts.len(), k.notes.lines.len()), (5, 2, true, 0, 0));
     }
     #[test]
@@ -1595,7 +1598,10 @@ mod tests {
         let (mut out, mut told) = (vec![], vec![]);
         let at = a_body().stored().ir().pack(&mut out, &mut told, 0) as usize;
         let k = Ir::unpack(&out.leak()[at..], None);
-        assert_eq!((k.bigs, k.params, k.open, k.hops), (&[1 << 40, 7][..], &[3, 4][..], &[9][..], &[(1, 2)][..]));
+        assert_eq!(
+            (k.bigs, k.params, k.open, k.hops),
+            (&[1 << 40, 7][..], &[3, 4][..], &[Ty::at(9)][..], &[(1, 2)][..])
+        );
         assert_eq!((k.sret, k.stop, k.late), (5, 2, true));
     }
 }

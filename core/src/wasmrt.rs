@@ -28,32 +28,12 @@ mod __derust_rt {
         r
     }
 }
-//--- memory
+//--- memory as compiler_builtins has it, also without WASI
 #[allow(dead_code)]
-mod __derust_m {
+mod __derust_c {
     extern "C" {
-        fn __memory_grow(pages: usize) -> usize;
-        fn __memory_size() -> usize;
-        fn __heap_base() -> usize;
         fn __memory_copy(d: *mut u8, s: *const u8, n: usize);
         fn __memory_fill(d: *mut u8, v: i32, n: usize);
-    }
-    fn abs(n: i32) -> i32 {
-        if n < 0 {
-            0i32.wrapping_sub(n)
-        } else {
-            n
-        }
-    }
-    fn labs(n: i32) -> i32 {
-        abs(n)
-    }
-    fn llabs(n: i64) -> i64 {
-        if n < 0 {
-            0i64.wrapping_sub(n)
-        } else {
-            n
-        }
     }
     fn strlen(p: *const u8) -> usize {
         let mut i = 0;
@@ -92,6 +72,37 @@ mod __derust_m {
             i += 1;
         }
         0
+    }
+    fn bcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
+        memcmp(a, b, n)
+    }
+}
+//--- memory
+#[allow(dead_code)]
+mod __derust_m {
+    extern "C" {
+        fn __memory_grow(pages: usize) -> usize;
+        fn __memory_size() -> usize;
+        fn __heap_base() -> usize;
+        fn __memory_copy(d: *mut u8, s: *const u8, n: usize);
+        fn __memory_fill(d: *mut u8, v: i32, n: usize);
+    }
+    fn abs(n: i32) -> i32 {
+        if n < 0 {
+            0i32.wrapping_sub(n)
+        } else {
+            n
+        }
+    }
+    fn labs(n: i32) -> i32 {
+        abs(n)
+    }
+    fn llabs(n: i64) -> i64 {
+        if n < 0 {
+            0i64.wrapping_sub(n)
+        } else {
+            n
+        }
     }
     // The heap: blocks without gaps up to `TOP`, where what was never used begins. In front of a block's bytes: the
     // size of the block before it, if that is free (else these 4 bytes are that one's last), and its own size, a
