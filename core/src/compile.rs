@@ -1525,12 +1525,12 @@ fn builtin(g: &G) {
         (16, 0),
     ] {
         g.lay
-            .push(Layout { size: sz, lg: sz.max(1).trailing_zeros() as u8, kind: kd }.pack());
+            .push(Told::new(Layout { size: sz, lg: sz.max(1).trailing_zeros() as u8, kind: kd }));
     }
     for i in 0..t::NPARAM {
         g.tys.push(Tk::Param(i));
         g.natures.push(Told::new(Nature::PARAM));
-        g.lay.push(Layout { size: u32::MAX, lg: 0, kind: 0 }.pack());
+        g.lay.push(Told::new(UNSET));
     }
     g.modules.push(Module::default());
     // `trait Clone { fn clone(&self) -> Self; } trait Copy: Clone {}`

@@ -412,7 +412,7 @@ impl Syms {
             if id < s::NPRE {
                 PRE[id as usize].as_bytes().get(i).copied().unwrap_or(0)
             } else {
-                at(self.names.raw_get(id), i)
+                at(*self.names.row(id as usize), i)
             }
         };
         let part = |c: u8| c.is_ascii_alphanumeric() || c == b'_';

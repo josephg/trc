@@ -1089,16 +1089,16 @@ pub struct G {
     pub timpls: VArr<TImpl, TImplId>,
     /// By impl of a trait the next one in its list, + 1. A column of its own: in a project other crates enter theirs
     /// while a row is read. Only `G::list_impl` writes it, and `G::next_impl` reads it.
-    pub impl_links: VArr<u32, TImplId>,
+    pub impl_links: VArr<Told<u32>, TImplId>,
     pub iitems: VArr<ImplItem>,
     /// Where the value of an associated type in an impl is, a token: such a `Def` has its number here, as positions
     /// have more bits than there is room for.
     pub type_at: VArr<u32>,
     /// Per symbol: list of the trait items with that name in `titems` (index + 1).
-    pub tsym: VArr<u32>,
+    pub tsym: VArr<Told<u32>>,
     pub titems: VArr<TItem>,
     /// The same for trait items of one name: `G::list_item`, `G::next_item`.
-    pub item_links: VArr<u32>,
+    pub item_links: VArr<Told<u32>>,
     pub cands: VArr<Cand>,
     pub crowds: crate::crowd::Crowds,
     /// See `Fx::at_rest`; `Order`, in bodies.rs.
@@ -1114,13 +1114,13 @@ pub struct G {
     pub tymap: crate::shared::One<Ids<16>>,
     /// Per type: what is in it.
     pub natures: VArr<Told<Nature>, Ty>,
-    pub lay: VArr<u64, Ty>, // `Layout::pack`; computed on demand by any worker: only `publish` and `read`
+    pub lay: VArr<Told<Layout>, Ty>, // computed on demand by any worker
     /// Per type, by what it is: of an `App`, a tuple or a closure with a layout where the offsets of its fields begin
     /// in `offs`, see `G::first_offset`; of a `Proj` what it was found to be, see `G::projected`.
-    pub found: VArr<u32, Ty>,
+    pub found: VArr<Told<u32>, Ty>,
     pub offs: VArr<u32>,
     /// Per type, once it has a layout, `publish`ed before that: place in `lxs`, + 1, if there is something to say.
-    pub lxi: VArr<u32, Ty>,
+    pub lxi: VArr<Told<u32>, Ty>,
     pub lxs: VArr<LxKept>,
     /// Per type: `nd` + 1, or 0 if not known yet, in the lowest two bits; above them the same for `has_glue`,
     /// `cells` and `flat`. One atomic byte; workers that race write the same.
@@ -1130,9 +1130,9 @@ pub struct G {
     /// See `G::tail`; 0: not asked yet.
     pub tails: Column<AtomicU8>,
     /// Per type, memoised (`publish`): `drop_target` + 1. The second is for `pre::quiet`.
-    pub dtarget: [VArr<u64, Ty>; 2],
+    pub dtarget: [VArr<Told<Option<(CodeRef, u32)>>, Ty>; 2],
     /// Per type, memoised: the address of the list `dyn_bounds`.
-    pub dynb: VArr<u64, Ty>,
+    pub dynb: VArr<ToldRef<Box<[Bound]>>, Ty>,
     /// The shapes of `dyn` types, see object.rs.
     pub shapes: VArr<u32>,
     pub shapemap: crate::shared::One<Mutex<HashMap<Vec<u32>, u32>>>,
@@ -1169,7 +1169,7 @@ pub struct G {
     // ---- Constants, and the objects with their bytes.
     pub kinsts: VArr<KInst>,
     pub kmap: crate::shared::One<Ids>,
-    pub kbodies: VArr<Option<&'static crate::ir::Kept>, ConstId>,
+    pub kbodies: VArr<ToldRef<crate::ir::Kept>, ConstId>,
     /// The IR of `const fn`s that constants have called.
     pub cbodies: crate::shared::One<Mutex<std::collections::HashMap<(CallableBits, bool), &'static crate::ir::Kept>>>,
     /// Instances of constants by the numbers that they depend on, see `ceval::depends`.

@@ -464,13 +464,10 @@ impl G {
         self.set_ty(t, k, Nature::HIDDEN.when(!self.open(vis)));
     }
     fn set_ty(&self, t: Ty, k: Tk, nature: Nature) {
-        self.lay.publish(
-            t,
-            match k {
-                Tk::FnPtr(_, _) => Layout { size: self.pw, lg: self.pk & 3, kind: self.pk }.pack(),
-                _ => UNSET.pack(),
-            },
-        );
+        self.lay.row(t).set(match k {
+            Tk::FnPtr(_, _) => Layout { size: self.pw, lg: self.pk & 3, kind: self.pk },
+            _ => UNSET,
+        });
         self.set_nature(t, nature);
     }
     #[inline]
@@ -849,10 +846,10 @@ impl G {
     #[inline]
     pub fn enc(&self, t: Ty) -> &Enc {
         static NO: Enc = NOENC;
-        let mut i = self.lxi.read(t);
+        let mut i = self.lxi.row(t).get();
         if i == 0 {
             self.layout(t);
-            i = self.lxi.read(t);
+            i = self.lxi.row(t).get();
         }
         if i == 0 {
             &NO

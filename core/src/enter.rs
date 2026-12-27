@@ -227,7 +227,7 @@ pub fn decls(g: &G, p: &Piece, mods: &Mods) {
             *g.mac.decls.get_mut() = true;
         }
         g.names.get_mut().reserve(1);
-        g.mac.paths.publish(m.name as usize, 1);
+        g.mac.paths.row(m.name as usize).set(1);
         if !g.names.at(at, MACSYM | m.name).define(0, mkdef(d::MACRO, g.mac.add(m)), vis) {
             fail(tok, format!("the name `{}` is defined multiple times", g.name(m.name)));
         }
@@ -352,7 +352,7 @@ fn adopt(g: &G, i0: u32, t0: u32) {
             g.traits.at(to).t0 = OUTPUT;
         }
         if to == CLONE {
-            g.tsym.set(s::FCLONE as usize, 0);
+            g.tsym.row(s::FCLONE as usize).put(0);
         }
         for k in t0..g.titems.len() as u32 {
             let x = g.titems.at(k as usize);

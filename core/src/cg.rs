@@ -2207,7 +2207,7 @@ where
         if t.is_local() {
             return g.layout(b.ltres[t.local_number() as usize]).kind;
         }
-        Layout::unpack(g.lay.read(t)).kind
+        g.lay.row(t).get().kind
     }
     /// The instruction's operands are not needed after all.
     pub fn drop_ops(&mut self, b: &Ir, i: usize) {

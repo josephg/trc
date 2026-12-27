@@ -257,7 +257,7 @@ fn make(g: &G, c: ConstId) {
             // Whether code and IR of an image are right is for each crate to say. One that has taken a body from there
             // has to get the constants within it from there, too: they are in no text that could be read alone.
             if let Some(k) = g.old_ir(crate::pre::CONSTIR, c.bits()) {
-                g.kbodies.publish(c, Some(k));
+                g.kbodies.row(c).set(k);
                 return g.consts[c].state.set(ValueIs::Known);
             }
             return as_owner(g, owner, || make(owner, c));
@@ -1728,7 +1728,7 @@ pub fn build(g: &G, c: ConstId) {
         return;
     }
     if let Some(k) = g.old_ir(crate::pre::CONSTIR, c.bits()) {
-        g.kbodies.publish(c, Some(k));
+        g.kbodies.row(c).set(k);
         g.consts[c].state.set(ValueIs::Known);
         return;
     }
@@ -1762,7 +1762,7 @@ pub fn build(g: &G, c: ConstId) {
         }
         fx.const_drops(kc.tok);
         fx.store_init(kc.ty);
-        g.kbodies.publish(c, Some(fx.b.keep(g)));
+        g.kbodies.row(c).set(fx.b.keep(g));
     } else if kc.home.as_trait().is_none() || g.tok(fx.p) != k::SEMI {
         fail(fx.p, "expected `=`");
     }
@@ -1869,7 +1869,7 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
         let Tk::Tuple(s, n) = g.tys[args] else { unreachable!() };
         let mut own = Own::default();
         let l = g.tylist.slice(s as usize, n as usize);
-        let Some(body) = g.kbodies.read(c) else {
+        let Some(body) = g.kbodies.row(c).get() else {
             // One of a trait whose impl lacks it, which has been told: this only follows from that.
             fail(k2.tok, format!("no value for a constant of `{}`", crate::lenient::WRONG));
         };
@@ -1932,7 +1932,7 @@ pub fn for_all(g: &G, c: ConstId, args: Ty) -> Option<u32> {
         return None;
     }
     let mut own = Own::default();
-    let b = g.kbodies.read(c)?.instance(g, args, &mut own);
+    let b = g.kbodies.row(c).get()?.instance(g, args, &mut own);
     let on = |t: Ty| t != Ty::NONE && t.is_local();
     (!b.insts
         .iter()

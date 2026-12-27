@@ -635,7 +635,7 @@ pub struct Shared {
     pub cut: std::sync::Mutex<Vec<(u32, syntax::Around)>>,
     /// All macros outside of fns. Any thread may add some, their numbers get nowhere.
     /// Those of an image are null until somebody asks for them: see `G::mac_of`.
-    pub list: VArr<Option<&'static Macro>>,
+    pub list: VArr<ToldRef<Macro>>,
     pub defs: VArr<MDef>,
     /// Is there a `macro` that is not built in?
     pub decls: Phase<bool>,
@@ -688,7 +688,7 @@ pub struct Shared {
     /// not what is meant.
     pub awaited: Phase<std::collections::HashSet<(u32, u32)>>,
     /// Per symbol: 1 if some macro is imported or exported under this name.
-    pub paths: VArr<u8>,
+    pub paths: VArr<Told<u8>>,
 }
 impl Shared {
     /// The derives before the attribute macro that has made the code at `q`: their helper attributes mean the same
@@ -757,7 +757,7 @@ impl Shared {
         self.items.is_empty() && !self.grown.load(Relaxed)
     }
     pub fn add(&self, m: &'static Macro) -> u32 {
-        self.list.extend(&[Some(m)])
+        self.list.add(ToldRef::new(Some(m)))
     }
 }
 /// A macro as it is in an image.
@@ -825,10 +825,7 @@ impl G {
     /// Macro `i` outside of fns.
     #[inline]
     pub fn mac_of(&self, i: usize) -> &'static Macro {
-        match self.mac.list.read(i as u32) {
-            Some(m) => m,
-            None => self.old_mac(i),
-        }
+        self.mac.list.row(i).get().unwrap_or_else(|| self.old_mac(i))
     }
     #[cold]
     fn old_mac(&self, i: usize) -> &'static Macro {
@@ -841,7 +838,7 @@ impl G {
         (m.exported, m.inner) = (x.exported, x.inner);
         // Another thread may do the same.
         let m: &'static Macro = Box::leak(Box::new(m));
-        self.mac.list.publish(i, Some(m));
+        self.mac.list.row(i).set(m);
         m
     }
 }
@@ -4878,7 +4875,7 @@ impl<'g> X<'g> {
                 k::INTBIG if var => {
                     let l = g.lit(t.payload());
                     let l = &l[..l.iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'_').count()];
-                    if int_lit(&g.src, g.syms.names.raw_get(t.payload()) as usize).is_some_and(|x| x.1 != 0) {
+                    if int_lit(&g.src, *g.syms.names.row(t.payload() as usize) as usize).is_some_and(|x| x.1 != 0) {
                         fail(q, "integer metavariables of `${concat(..)}` must not be suffixed");
                     }
                     b.extend(l);
@@ -6869,7 +6866,7 @@ impl G {
     }
     /// The text of a literal, and what follows it.
     pub fn lit(&self, sym: u32) -> &[u8] {
-        let o = self.syms.names.raw_get(sym) as usize;
+        let o = *self.syms.names.row(sym as usize) as usize;
         &self.src[o..]
     }
     /// A symbol for the text of a new literal.
@@ -7277,7 +7274,7 @@ pub const PTEXT: [&str; 47] = [
 /// Enters the macros of `core`: `n` tokens at `p`.
 pub fn prelude(g: &G, p: u32, n: u32) {
     let add = |name: u32, m: Macro| {
-        g.mac.paths.publish(name as usize, 1);
+        g.mac.paths.row(name as usize).set(1);
         g.names
             .set(CORE, MACSYM | name, 0, mkdef(d::MACRO, g.mac.add(Box::leak(Box::new(m)))));
     };
@@ -7345,7 +7342,7 @@ fn imports_of(g: &G, prel: bool) -> bool {
         let (sym, tk) = (im.sym, im.tok);
         if im.flags & GLOB != 0
             || im.name == s::UNDERSCORE
-            || im.up != 0 && macs.paths.read(sym) == 0
+            || im.up != 0 && macs.paths.row(sym as usize).get() == 0
             || prel && im.up != 0
         {
             continue;
@@ -7375,7 +7372,7 @@ fn imports_of(g: &G, prel: bool) -> bool {
             if x.is_none()
                 && prel
                 && g.root15(im.module).is_none()
-                && (*macs.uses || macs.paths.read(sym) != 0)
+                && (*macs.uses || macs.paths.row(sym as usize).get() != 0)
                 && !g.in_core(im.module)
                 && !g.bare(im.module)
             {
@@ -7439,7 +7436,7 @@ fn imports_of(g: &G, prel: bool) -> bool {
         let vis = if g.is_visible(own, im.vis) { im.vis } else { own };
         g.names.get_mut().reserve(1);
         g.names.at(im.module, MACSYM | im.name).define(0, x, vis);
-        macs.paths.publish(im.name as usize, 1);
+        macs.paths.row(im.name as usize).set(1);
         any = true;
     }
     any

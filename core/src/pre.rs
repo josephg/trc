@@ -1065,7 +1065,7 @@ pub fn make<C: crate::cg::Gen + 'static>(
         clos.extend((0..nc).map(|i| one(kept(nf + i), nf + i)));
         consts.extend((from[3] as usize..g.consts.len()).map(|c| ConstId::at(c as u32)).map(|c| {
             if g.consts[c].state.get() == ValueIs::Known && g.consts[c].np != 0 {
-                one(g.kbodies.raw_get(c), usize::MAX)
+                one(g.kbodies.row(c).get(), usize::MAX)
             } else {
                 0
             }

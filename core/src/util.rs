@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::ops::{Deref, Index};
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicUsize, Ordering::*};
 
 extern "C" {
     fn mmap(a: *mut c_void, l: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut c_void;
@@ -53,13 +53,10 @@ fn reserve_one(bytes: usize) -> *mut u8 {
     assert!(p as isize != -1, "mmap of {bytes} bytes failed");
     // A crash should not write all of this to a core file. And where all get huge pages without asking, threads that
     // write to the same new one at once would each clear one, and throw away all but one.
-    #[cfg(target_os = "linux")]
     if bytes >= 64 << 20 {
-        unsafe {
-            madvise(p, bytes, 16);
-            madvise(p, bytes, 15);
-        }
-    } // MADV_DONTDUMP, MADV_NOHUGEPAGE
+        hint(p as usize, bytes, Hint::NoDump);
+        hint(p as usize, bytes, Hint::SmallPages);
+    }
     p as *mut u8
 }
 
@@ -70,6 +67,26 @@ const SMALL: usize = 256 << 10;
 #[cfg(target_os = "linux")]
 extern "C" {
     fn madvise(a: *mut c_void, l: usize, advice: i32) -> i32;
+}
+/// What Linux may do with pages: all of these leave alone what is in memory.
+#[derive(Clone, Copy)]
+#[repr(i32)]
+enum Hint {
+    HugePages = 14,  // MADV_HUGEPAGE
+    SmallPages = 15, // MADV_NOHUGEPAGE
+    NoDump = 16,     // MADV_DONTDUMP
+    /// It will be written at once.
+    Written = 23, // MADV_POPULATE_WRITE
+}
+/// Only a hint: failure is fine, and other systems are not told.
+#[inline]
+fn hint(p: usize, n: usize, what: Hint) {
+    #[cfg(target_os = "linux")]
+    // SAFETY: whatever memory that is, no byte of it changes, and what is not mapped is an error.
+    unsafe {
+        madvise(p as *mut c_void, n, what as i32);
+    }
+    let _ = (p, n, what);
 }
 pub const HUGE: usize = 2 << 20;
 /// So much source pays for huge pages.
@@ -95,10 +112,8 @@ pub fn soon_used(p: *mut u8, bytes: usize) {
     #[cfg(target_os = "linux")]
     {
         let s = p as usize & !4095;
-        unsafe {
-            madvise(s as *mut c_void, (p as usize + bytes).next_multiple_of(4096) - s, 23);
-        }
-    } // MADV_POPULATE_WRITE; may fail
+        hint(s, (p as usize + bytes).next_multiple_of(4096) - s, Hint::Written);
+    }
     let _ = (p, bytes);
 }
 /// One thread will fill these `n` bytes, front to back. On Linux it gets the pages at once, huge ones where a whole one
@@ -106,12 +121,10 @@ pub fn soon_used(p: *mut u8, bytes: usize) {
 pub fn will_fill(p: *mut u8, n: usize) {
     #[cfg(target_os = "linux")]
     if n >= HUGE {
-        unsafe {
-            let s = p.add(p.align_offset(HUGE));
-            madvise(s as *mut c_void, (p as usize + n - s as usize) & !(HUGE - 1), 14);
-        }
+        let s = (p as usize).next_multiple_of(HUGE);
+        hint(s, (p as usize + n - s) & !(HUGE - 1), Hint::HugePages);
         return;
-    } // MADV_HUGEPAGE
+    }
     soon_used(p, n);
 }
 /// Writes `b` to a new file. On Linux in pieces that it reads before: the kernel copies a page with one instruction,
@@ -124,9 +137,7 @@ pub fn write_all(f: &mut std::fs::File, b: &[u8]) -> std::io::Result<()> {
     }
     b.chunks(128 << 10).try_for_each(|b| {
         for l in b.chunks(64) {
-            unsafe {
-                (&raw const l[0]).read_volatile();
-            }
+            std::hint::black_box(l[0]);
         }
         f.write_all(b)
     })
@@ -139,15 +150,10 @@ pub fn all_used(threads: usize, l: &[(*mut u8, usize)]) {
         let mut parts = vec![];
         for &(p, n) in l {
             let (mut s, e) = (p as usize, p as usize + n);
-            #[cfg(target_os = "linux")]
-            {
-                let (a, b) = (s.next_multiple_of(HUGE), e & !(HUGE - 1));
-                if a < b {
-                    unsafe {
-                        madvise(a as *mut c_void, b - a, 14);
-                    }
-                }
-            } // MADV_HUGEPAGE
+            let (a, b) = (s.next_multiple_of(HUGE), e & !(HUGE - 1));
+            if a < b {
+                hint(a, b - a, Hint::HugePages);
+            }
             while s < e {
                 let t = e.min((s + 1).next_multiple_of(HUGE));
                 parts.push((s, t));
@@ -171,12 +177,10 @@ pub fn reserve_more(front: usize, bytes: usize, sure: usize, more: usize) -> *mu
         let small = if sure >= 2 * SMALL { 0 } else { SMALL };
         if bytes >= HUGE + small {
             let n = if sure >= HUGE { sure } else { bytes - small } & !(HUGE - 1);
-            unsafe {
-                let p = reserve(front + bytes + more + HUGE).add(front + small);
-                let p = p.add(p.align_offset(HUGE));
-                madvise(p as *mut c_void, n, 14); // MADV_HUGEPAGE; only a hint, so failure is fine
-                return p.sub(front + small);
-            }
+            let all = reserve(front + bytes + more + HUGE);
+            let skipped = (all as usize + front + small).next_multiple_of(HUGE) - (all as usize + front + small);
+            hint(all as usize + skipped + front + small, n, Hint::HugePages);
+            return all.wrapping_add(skipped);
         }
     }
     let _ = sure;
@@ -693,7 +697,7 @@ impl<T: Zeroed, K> VArr<T, K> {
     }
     /// For arrays that are filled front to back and may get large.
     pub fn large(cap: usize) -> Self {
-        Self::at_front(unsafe { reserve_sure(cap * std::mem::size_of::<T>() + FRONT, 0) }, cap)
+        Self::at_front(reserve_sure(cap * std::mem::size_of::<T>() + FRONT, 0), cap)
     }
     pub fn new(cap: usize) -> Self {
         Self::at_front(reserve(cap * std::mem::size_of::<T>() + FRONT), cap)
@@ -800,25 +804,6 @@ impl<T, K: Key> VArr<T, K> {
             full();
         }
     }
-    /// `set` for values that other threads look for without a lock: they see (with `read`) the whole value, and all
-    /// that was written before it.
-    #[inline]
-    pub fn publish(&self, i: K, v: T)
-    where
-        T: Copy,
-    {
-        let i = i.row();
-        debug_assert!(i < self.cap);
-        const { assert!(std::mem::align_of::<T>() == std::mem::size_of::<T>()) };
-        unsafe {
-            match std::mem::size_of::<T>() {
-                1 => (*(self.ptr.add(i) as *const AtomicU8)).store(std::mem::transmute_copy(&v), Release),
-                4 => (*(self.ptr.add(i) as *const AtomicU32)).store(std::mem::transmute_copy(&v), Release),
-                8 => (*(self.ptr.add(i) as *const AtomicU64)).store(std::mem::transmute_copy(&v), Release),
-                _ => unreachable!(),
-            }
-        }
-    }
     /// `set` for a table that is filled in any order, a row for each of another one. It is as long as its last row.
     #[inline]
     pub fn put(&self, i: K, v: T) {
@@ -834,28 +819,6 @@ impl<T, K: Key> VArr<T, K> {
     }
     pub fn raw(&self) -> *mut T {
         self.ptr
-    }
-}
-impl<T: Copy, K: Key> VArr<T, K> {
-    #[inline]
-    pub fn raw_get(&self, i: K::New) -> T {
-        let i = K::row_of(i);
-        debug_assert!(i < self.cap);
-        unsafe { *self.ptr.add(i) }
-    }
-    #[inline]
-    pub fn read(&self, i: K::New) -> T {
-        let i = K::row_of(i);
-        debug_assert!(i < self.cap);
-        let p = unsafe { self.ptr.add(i) };
-        unsafe {
-            match std::mem::size_of::<T>() {
-                1 => std::mem::transmute_copy(&(*(p as *const AtomicU8)).load(Acquire)),
-                4 => std::mem::transmute_copy(&(*(p as *const AtomicU32)).load(Acquire)),
-                8 => std::mem::transmute_copy(&(*(p as *const AtomicU64)).load(Acquire)),
-                _ => unreachable!(),
-            }
-        }
     }
 }
 impl<T, K> VArr<T, K> {

@@ -57,12 +57,12 @@ impl G {
     #[inline]
     fn projected(&self, p: Ty) -> Option<Ty> {
         debug_assert!(matches!(self.tys[p], Tk::Proj(..)));
-        Maybe::of_bits(self.found.read(p)).get()
+        Maybe::of_bits(self.found.row(p).get()).get()
     }
     #[inline]
     fn keep_projected(&self, p: Ty, is: Ty) {
         debug_assert!(matches!(self.tys[p], Tk::Proj(..)));
-        self.found.publish(p, Maybe::from(Some(is)).bits());
+        self.found.row(p).set(Maybe::from(Some(is)).bits());
     }
     /// Associated type `it` of concrete trait reference `args`, if there is an impl.
     pub fn try_proj(&self, it: ATyId, args: Ty) -> Option<Ty> {

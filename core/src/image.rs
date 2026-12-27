@@ -580,7 +580,7 @@ fn forget_opaques(g: &G) {
     for t in (if below { 0 } else { b.tys }..g.tys.len() as u32).map(Ty::at) {
         if let Tk::Proj(it, _) = g.tys[t] {
             if g.opaque(it) && g.atys[it].hid.get().is_none() {
-                g.found.set(t, 0);
+                g.found.row(t).put(0);
             }
         }
     }
@@ -695,7 +695,7 @@ fn close(g: &G) {
 pub fn leave(g: &G, id: u64) {
     close(g);
     for i in g.mac.defs.len()..g.mac.list.len() {
-        let mut d = g.mac.list.read(i as u32).unwrap().def();
+        let mut d = g.mac.list.row(i).get().unwrap().def();
         d.items |= g.mac.makes(d.name);
         d.path = d.open != 0 && g.tok(d.open - 2) == crate::lex::kw(crate::lex::s::MACRO);
         g.mac.defs.push(d);
@@ -921,7 +921,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
     close(g);
     let nsym = g.syms.count();
     for i in g.mac.defs.len()..g.mac.list.len() {
-        let mut d = g.mac.list.read(i as u32).unwrap().def();
+        let mut d = g.mac.list.row(i).get().unwrap().def();
         d.items |= g.mac.makes(d.name);
         d.path = d.open != 0 && g.tok(d.open - 2) == crate::lex::kw(crate::lex::s::MACRO);
         g.mac.defs.push(d);

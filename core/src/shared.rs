@@ -223,31 +223,31 @@ impl G {
     pub fn seen_impl(&self, link: u32) -> Option<TImplId> {
         let mut c = Maybe::<TImplId>::of_bits(link).get()?;
         while !self.sees_item(c.bits()) {
-            c = Maybe::of_bits(self.impl_links.read(c)).get()?;
+            c = Maybe::of_bits(self.impl_links.row(c).get()).get()?;
         }
         Some(c)
     }
     /// The one behind impl `c` in its list that this crate sees.
     #[inline(always)]
     pub fn next_impl(&self, c: TImplId) -> Option<TImplId> {
-        self.seen_impl(self.impl_links.read(c))
+        self.seen_impl(self.impl_links.row(c).get())
     }
     /// The same for a list of trait items.
     #[inline(always)]
     fn seen_item(&self, mut i: u32) -> u32 {
         while i != 0 && !self.sees_item(i - 1) {
-            i = self.item_links.read(i - 1);
+            i = self.item_links.row((i - 1) as usize).get();
         }
         i
     }
     #[inline(always)]
     pub fn next_item(&self, i: u32) -> u32 {
-        self.seen_item(self.item_links.read(i - 1))
+        self.seen_item(self.item_links.row((i - 1) as usize).get())
     }
     /// The first item of a trait that is called `name`, + 1, or 0.
     #[inline(always)]
     pub fn first_item(&self, name: u32) -> u32 {
-        self.seen_item(self.tsym.read(name))
+        self.seen_item(self.tsym.row(name as usize).get())
     }
     /// The first impl of `tr` for kind of type `h` (without `HEAD`).
     #[inline]

@@ -1,7 +1,7 @@
 //! `Told` and `ToldRef`: a value in a table that several threads read and write.
 use crate::{glob::*, zeroed::Zeroed};
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU8, Ordering, Ordering::*};
+use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, AtomicU8, Ordering, Ordering::*};
 
 /// An atomic number.
 pub trait Atom {
@@ -27,7 +27,7 @@ macro_rules! atoms { ($($atom:ident $bits:ident)*) => { $(
         }
     }
 )* } }
-atoms! { AtomicU8 u8 AtomicU32 u32 }
+atoms! { AtomicU8 u8 AtomicU32 u32 AtomicU64 u64 }
 
 /// What fits in an atomic number. The bits 0 are what a new row of a table has.
 pub trait Word: Copy {
@@ -67,6 +67,12 @@ words! {
     Nature: AtomicU8, x => x.bits(), b => Nature::of_bits(b);
     Ty: AtomicU32, x => x.bits(), b => Ty::of_bits(b);
     CallableBits: AtomicU32, x => x.bits(), b => CallableBits::of_bits(b);
+    Layout: AtomicU64, x => x.pack(), b => Layout::unpack(b);
+    // What to call, and an offset: `None` is 0.
+    Option<(CodeRef, u32)>: AtomicU64, x => x.map_or(0, |(code, off)| (code.bits() as u64) << 32 | (off + 1) as u64),
+        b => {
+        (b != 0).then(|| (CodeRef::from_bits((b >> 32) as u32), b as u32 - 1))
+    };
     ValueIs: AtomicU8, x => x as u8, b => {
         const EVALUATING: u8 = ValueIs::Evaluating as u8;
         const KNOWN: u8 = ValueIs::Known as u8;

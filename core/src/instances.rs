@@ -140,7 +140,7 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
             let code = if o < g.base.objs {
                 g.old_code(o as usize)
             } else {
-                match g.objcode.raw_get(o) {
+                match *g.objcode.row(o as usize) {
                     0 => CodeRef::NONE,
                     b => CodeRef::from_bits(b.wrapping_sub(1)),
                 }
