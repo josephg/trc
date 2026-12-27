@@ -22106,13 +22106,13 @@ impl<'g> Fx<'g> {
             self.p = q;
             return end;
         }
-        // Before an empty statement they mean nothing. Only a macro can put them there.
+        // Before an empty statement they mean nothing, if that is all of a `$s:stmt`.
         if self.p >= crate::load::X0 {
             let mut q = self.p;
             while g.tok(q) == k::HASH && g.tok(q + 1).kind() == k::LB {
                 q += 2 + g.tok(q + 1).payload();
             }
-            if g.tok(q) == k::SEMI || g.tok(q).kind() == k::NTO && g.tok(q + 1) == k::SEMI {
+            if g.tok(q).kind() == k::NTO && g.tok(q + 1) == k::SEMI {
                 self.p = q;
                 return end;
             }
