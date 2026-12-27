@@ -192,6 +192,7 @@ class Built(cratetests.Project):
         self.time = collections.Counter()  # seconds, by what they were for
         self.crates = {}  # processor time of the compiler for each crate, of the first build
         self.calls = None  # a folder for notes of the calls of the compiler, see tools/oneprocess.py
+        self.noted = ""  # the flags of the build whose calls are noted
         self.limits = {}  # {crate: seconds of processor time that its compilation may take}
 
     @contextlib.contextmanager
@@ -221,7 +222,7 @@ class Built(cratetests.Project):
     def cargo(self, *arguments):
         """Its exit code, output and messages. `fetch` has the network, and all else the sandbox."""
         environment = self.outside()
-        if self.calls and not self.flags:
+        if self.calls and self.flags == self.noted:
             os.makedirs(self.calls, exist_ok=True)
             environment["DERUST_CALLS"] = self.calls
         with open(f"{self.target}.times.limits", "w") as f:
@@ -448,7 +449,7 @@ class Engine(Built):
 
     def build_now(self):
         old = self.ours
-        calls, self.dropped = oneprocess.make_plan(old.calls, old.outside(), old.target, self.target, f"{self.directory}/plan")
+        calls, self.dropped = oneprocess.make_plan(old.calls, old.outside(), old.target, self.target, f"{self.directory}/plan", old.flags.split())
         self.count = len(calls)
         limit = min(OUR_SECONDS, max(LEAST, round(TIMES * old.time["build"])))
         with self.timed("build"):
@@ -479,8 +480,8 @@ def failing_tests(engine, target, program):
 def try_engine(app, args, ours):
     """What the engine makes of all that the wrapper has built: right, wrong or not tried, and why."""
     result = {"compiler": args.engine_key}
-    if args.O or ours.flags:
-        return {**result, "verdict": "not tried", "why": "-O" if args.O else "--unchecked"}
+    if args.O:
+        return {**result, "verdict": "not tried", "why": "-O"}
     engine = Engine(app, args, ours)
     try:
         programs, _ = engine.build()
@@ -510,6 +511,7 @@ def compare(app, args, directory):
         return {"verdict": "out", "why": "not fetched"}
     theirs, ours = Built(app, directory, "rustc", args), Built(app, directory, args.compiler, args)
     ours.flags = UNCHECKED if args.unchecked else ""
+    ours.noted = ours.flags
     ours.calls = f"{directory}/calls" if args.engine and not args.O else None
     kept = read_kept(app, args)
     if kept:
