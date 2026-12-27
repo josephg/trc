@@ -293,9 +293,10 @@ def main():
     if not IS_ARM:
         subprocess.run(["cc", "-O1", "-w", "-D_GNU_SOURCE", "-include", "signal.h", f"{TRACE}.c", "-o", TRACE], check=True)
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
-        wrong = [w for l in pool.map(lambda s: one(compiler, s, args.keep), range(args.s, args.s + args.n)) for w in l]
+        found = list(pool.map(lambda s: one(compiler, s, args.keep), range(args.s, args.s + args.n)))
+    wrong = [w for l in found for w in l]
     print("\n".join(wrong[:20]))
-    print(f"{args.n} programs, {len(wrong)} bad")
+    print(f"{found.count([])} programs ok, {args.n - found.count([])} bad")
     sys.exit(bool(wrong))
 
 
