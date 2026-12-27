@@ -2768,6 +2768,9 @@ impl<'g> Fx<'g> {
         let fns = is_fn_trait(tr)
             || matches!(self.t().kind(), k::LP | k::LT) && self.async_fns(tr)
             || self.t().kind() == k::LP && self.has_feat(crate::mac::UNBOXED);
+        if self.trees.on && !(self.at_lt(0) && self.peek(1).kind() == k::LIFE) {
+            self.said_left_out(self.g.traits[tr].lt);
+        }
         if self.marking && !(self.at_lt(0) && self.peek(1).kind() == k::LIFE) {
             self.slots_left_out(self.g.traits[tr].lt);
         }

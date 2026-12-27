@@ -90,13 +90,25 @@ struct Laying {
     inputs: Vec<u32>,
     /// What that means, once the result is read.
     result: Option<Option<u32>>,
-    /// The type that the impl around it is for.
-    this: Option<(Tree, Vec<Region>)>,
+    /// The header of the impl around it, and what its lifetimes are.
+    this: Option<(Rc<HeaderTrees>, Vec<Region>)>,
     im: Option<usize>,
+    /// The trait that the impl is of.
+    of: Option<TraitId>,
+    /// Of a fn of a trait: that, and what its lifetimes are.
+    within: Option<(TraitId, Vec<u32>)>,
     me: Ty,
 }
 /// Why a type cannot be laid out yet.
 type Gap = &'static str;
+/// The trees of an impl's header.
+pub struct HeaderTrees {
+    this: Tree,
+    /// The lifetimes and types that the trait is given.
+    of_trait: Option<Tree>,
+    /// How many lifetimes it leaves out.
+    left_out: u32,
+}
 /// The trees of a signature.
 pub struct SigTrees {
     params: Vec<Tree>,
@@ -222,32 +234,50 @@ impl Fx<'_> {
         self.tl.known.alias_trees.insert(a, r.clone());
         r
     }
-    /// The tree of what impl `im` is for, in which each lifetime that is left out has a number.
-    fn this_tree(&mut self, im: usize) -> Option<Tree> {
+    /// The header of impl `im`: what it is for, and the trait. Each lifetime that is left out in it has a number.
+    fn header_trees(&mut self, im: usize) -> Option<Rc<HeaderTrees>> {
+        if let Some(x) = self.tl.known.header_trees.get(&im) {
+            return x.clone();
+        }
         let g = self.g;
         let x = g.impl_at(im);
-        self.read_in(x.module, |fx| {
-            fx.reset();
-            fx.module = x.module;
-            if x.gt != 0 {
-                fx.generics(x.gt, 0, false);
-            }
-            fx.p = if x.for_tok != 0 { x.for_tok + 1 } else { x.ty_tok };
-            let l = fx.trees_of(false, |fx| {
-                fx.ty_unsized();
-                Some(())
-            })?;
-            let mut nodes = l.first()?.nodes.to_vec();
-            let mut n = 0;
-            for x in &mut nodes {
-                if *x == Node::Life(Life::LeftOut) {
-                    *x = Node::Life(Life::Header(n));
-                    n += 1;
+        let r = self
+            .read_in(x.module, |fx| {
+                fx.reset();
+                fx.module = x.module;
+                if x.gt != 0 {
+                    fx.generics(x.gt, 0, false);
                 }
-            }
-            Some(Tree { nodes: nodes.into(), from: 0 })
-        })
-        .flatten()
+                fx.p = if x.for_tok != 0 { x.for_tok + 1 } else { x.ty_tok };
+                let l = fx.trees_of(false, |fx| {
+                    let me = fx.ty_unsized();
+                    if x.for_tok != 0 {
+                        fx.p = x.ty_tok;
+                        fx.self_ty = me;
+                        fx.a_node(|fx| {
+                            fx.trait_ref(me);
+                            fx.trees.is(Of::Parts);
+                            t::UNIT
+                        });
+                    }
+                    Some(())
+                })?;
+                let mut nodes = l.first()?.nodes.to_vec();
+                let mut left_out = 0;
+                for x in &mut nodes {
+                    if *x == Node::Life(Life::LeftOut) {
+                        *x = Node::Life(Life::Header(left_out));
+                        left_out += 1;
+                    }
+                }
+                let this = Tree { nodes: nodes.into(), from: 0 };
+                let of_trait = (x.for_tok != 0).then(|| this.next());
+                Some(HeaderTrees { this, of_trait, left_out })
+            })
+            .flatten()
+            .map(Rc::new);
+        self.tl.known.header_trees.insert(im, r.clone());
+        r
     }
     fn region_of(&mut self, x: Life, scope: &Scope, w: &mut Laying) -> u32 {
         let mut at = Some(scope);
@@ -351,7 +381,7 @@ impl Fx<'_> {
                 self.lay(t, &alias.0, &Scope { lifes, types, around: None, binds: false }, object, w, out)
             }
             Of::This => match w.this.clone() {
-                Some((tree, lifes)) => self.lay(t, &tree, &Scope::of(lifes), object, w, out),
+                Some((header, lifes)) => self.lay(t, &header.this, &Scope::of(lifes), object, w, out),
                 None => {
                     self.unknown(t, &mut out.l, &mut out.tys);
                     Ok(())
@@ -463,6 +493,21 @@ impl Fx<'_> {
         let own_types = trees.len().checked_sub(more.len()).ok_or("own types of an item")?;
         let mut regions: Vec<u32> = lifes.iter().map(|x| self.region_of(*x, scope, w)).collect();
         let lent = regions.split_off(own);
+        // `Self::Item` in an impl of that trait: what the header gives it.
+        let header = w.this.clone().filter(|_| own_types == 0 && w.of == Some(tr) && of[0] == w.me);
+        let given = header.and_then(|(header, lifes)| Some((header.of_trait.clone()?, lifes)));
+        if let Some((_, own)) = w.within.as_ref().filter(|x| x.0 == tr && own_types == 0 && of[0] == t::PARAM0) {
+            regions = own.clone();
+        }
+        let mut of_trait = vec![];
+        if let Some((tree, lifes)) = &given {
+            let scope = Scope::of(lifes.clone());
+            let (l, types) = tree.parts();
+            if regions.is_empty() {
+                regions = l.iter().map(|x| self.region_of(*x, &scope, w)).collect();
+            }
+            of_trait = types;
+        }
         regions.resize(g.trait_life_count(it) as usize, UNKNOWN);
         let mut pats = vec![];
         for (i, t) in of.iter().enumerate() {
@@ -471,8 +516,12 @@ impl Fx<'_> {
                 Some(tree) => self.lay(*t, tree, scope, STATIC, w, out)?,
                 // `Self::Item` in an impl.
                 None if i == 0 && w.this.is_some() && *t == w.me => {
-                    let (tree, lifes) = w.this.clone().ok_or("no impl")?;
-                    self.lay(*t, &tree, &Scope::of(lifes), STATIC, w, out)?;
+                    let (header, lifes) = w.this.clone().ok_or("no impl")?;
+                    self.lay(*t, &header.this, &Scope::of(lifes), STATIC, w, out)?;
+                }
+                None if i > 0 && of_trait.len() >= i => {
+                    let lifes = given.as_ref().ok_or("no trait")?.1.clone();
+                    self.lay(*t, &of_trait[i - 1], &Scope::of(lifes), STATIC, w, out)?;
                 }
                 None => self.unknown(*t, &mut out.l, &mut out.tys),
             }
@@ -511,7 +560,16 @@ impl Fx<'_> {
         let fun = &g.fns[f as usize];
         let trees = self.sig_trees(f).ok_or("signature not read")?;
         let im = (fun.imp as usize).checked_sub(1);
-        let mut w = Laying { n: 0, inputs: vec![], result: None, this: None, im, me: fun.self_ty };
+        let mut w = Laying {
+            n: 0,
+            inputs: vec![],
+            result: None,
+            this: None,
+            im,
+            of: None,
+            within: None,
+            me: fun.self_ty,
+        };
         let mut names = vec![];
         let own = match im {
             Some(i) => g.impl_at(i).lt,
@@ -529,16 +587,18 @@ impl Fx<'_> {
             lifes.push(Region { life: Life::Named(name), is: w.n });
         }
         if let Some(im) = im {
-            let tree = self.this_tree(im).ok_or("header not read")?;
+            let header = self.header_trees(im).ok_or("header not read")?;
             let mut own = lifes.clone();
-            for x in tree.nodes.iter() {
-                if let Node::Life(life @ Life::Header(_)) = *x {
-                    w.n += 1;
-                    own.push(Region { life, is: w.n });
-                }
+            for i in 0..header.left_out {
+                w.n += 1;
+                own.push(Region { life: Life::Header(i), is: w.n });
             }
-            w.this = Some((tree, own));
+            w.of = fun.home.as_impl().map(|im| g.timpls[im as usize].tr);
+            w.this = Some((header, own));
         }
+        w.within = fun
+            .of_trait()
+            .map(|tr| (tr, (1..=g.lifes_of(g.traits[tr].lt).len() as u32).collect()));
         let scope = Scope::of(lifes);
         let types = g.tylist.slice(fun.params as usize, fun.nparams as usize).to_vec();
         let mut params = vec![];

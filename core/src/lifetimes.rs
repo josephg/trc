@@ -322,6 +322,7 @@ pub struct Known {
     fields: HashMap<u32, Option<Rc<Fields>>>,
     aliases: HashMap<usize, Option<Rc<(Pat, Vec<(u32, u32)>)>>>,
     pub(super) alias_trees: HashMap<u32, Option<Rc<lay::AliasTree>>>,
+    pub(super) header_trees: HashMap<usize, Option<Rc<lay::HeaderTrees>>>,
     /// What stands for a parameter of an ADT that is left out.
     defaults: HashMap<(u32, u32), Option<Rc<Pat>>>,
     /// The same of a trait.
