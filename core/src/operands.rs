@@ -104,7 +104,7 @@ impl Fx<'_> {
         let sign = g.tok(at);
         let is_comparison = matches!(sign, k::EQEQ | k::NE | k::LT | k::GT | k::LE | k::GE);
         let kinds = (self.operand_of(left), self.operand_of(right));
-        let (Some(of_left), Some(_), Some(tr)) = (kinds.0, kinds.1, self.trait_of_sign(sign)) else {
+        let (Some(of_left), Some(of_right), Some(tr)) = (kinds.0, kinds.1, self.trait_of_sign(sign)) else {
             e.raise()
         };
         if is_comparison && of_left != Operand::Literal {
@@ -279,10 +279,7 @@ impl Fx<'_> {
         let mut e = CompileError::new(operand - 1, format!("cannot apply unary operator `{sign}` to type `{name}`"))
             .with_code(600);
         let of_sign = if sign == "-" { La::NEG } else { La::NOT };
-        let own = self
-            .adt_of(ty)
-            .map(|a| &self.g.adts[a as usize])
-            .filter(|a| a.tok != 0 && self.g.mine(a.tok));
+        let own = self.adt_of(ty).map(|a| &self.g.adts[a as usize]).filter(|a| self.g.own(a.tok));
         if let Some(own) = own {
             let tr = self.g.lang_tr(of_sign);
             let of = self.g.name(self.g.traits[tr].name);
