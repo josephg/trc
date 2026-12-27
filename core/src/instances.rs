@@ -433,6 +433,8 @@ impl<C: Gen> Worker<C> {
             let f = fn_around(g, ins.f);
             f != NOWN && g.in_lib(g.fns[f as usize].module)
         };
+        // What the image of the library has, or would have, is for any processor, whatever that of the program is.
+        c.for_any(!g.old.making && g.of_image(i) && in_lib());
         let mut better = all || g.libopt && g.opt.has(opt::LIB) && in_lib();
         if better {
             let x = inl.get_or_insert_with(|| inline::Inl::new(g));

@@ -63,20 +63,33 @@ def main():
                     if name not in found[cpu]:
                         print(f"{program} {cpu}: no `{name}`")
                         wrong += 1
-    # Without a word it is v2; the levels with a `+` have what that of the same name lacks.
+    # The levels with a `+` have what that of the same name lacks.
     def cfg(*options):
         return subprocess.run([compiler, "--print", "cfg", *options], capture_output=True, text=True).stdout
 
     for what, right in {
-        "the default is x86-64-v2": cfg() == cfg("-C", "target-cpu=x86-64-v2") != cfg("-C", "target-cpu=x86-64"),
+        "the default is x86-64, as in rustc": cfg() == cfg("-C", "target-cpu=x86-64") != cfg("-C", "target-cpu=x86-64-v2"),
         "v3+ has pclmulqdq": "pclmulqdq" in cfg("-C", "target-cpu=x86-64-v3+") and "pclmulqdq" not in cfg("-C", "target-cpu=x86-64-v3"),
         "v4+ has vbmi2": "avx512vbmi2" in cfg("-C", "target-cpu=x86-64-v4+") and "avx512vbmi2" not in cfg("-C", "target-cpu=x86-64-v4"),
-        "a feature can be taken away": '"sse4.2"' not in cfg("-C", "target-feature=-sse4.2") and '"popcnt"' in cfg("-C", "target-feature=-sse4.2"),
+        "a feature can be taken away": '"sse4.2"' not in cfg("-C", "target-cpu=x86-64-v2", "-C", "target-feature=-sse4.2") and '"popcnt"' in cfg("-C", "target-cpu=x86-64-v2", "-C", "target-feature=-sse4.2"),
         "tremont has no avx": '"avx"' not in cfg("-C", "target-cpu=tremont"),
     }.items():
         if not right:
             print("not so:", what)
             wrong += 1
+    # Code of the library is the same whether it comes from its image or is made with the program.
+    with tempfile.TemporaryDirectory() as folder:
+        for cpu in ["x86-64-v2", "x86-64-v3"]:
+            for program in [*PROGRAMS, "core/25_intrinsics.rs"]:
+                made = []
+                for more in [[], ["--no-precompiled"]]:
+                    subprocess.run([compiler, f"{HERE}/{program}", "-O", "-C", f"target-cpu={cpu}", *more, "-o", f"{folder}/p"], capture_output=True, env={**os.environ, "RUSTC_BOOTSTRAP": "1"})
+                    with open(f"{folder}/p", "rb") as f:
+                        made.append(f.read())
+                    os.remove(f"{folder}/p")
+                if made[0] != made[1]:
+                    print(f"{program} {cpu}: other bytes without the code of the images")
+                    wrong += 1
     print("cpus.py:", f"{wrong} wrong" if wrong else "ok")
     sys.exit(wrong != 0)
 

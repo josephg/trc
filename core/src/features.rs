@@ -107,13 +107,6 @@ pub fn chosen(a: Arch, base: &str, cpu: &str, l: &[&str]) -> Result<Vec<String>,
     r.sort();
     Ok(r)
 }
-/// The processor that a program is made for if nobody says: on x86-64 one of 2009 or later, see docs/design/targets.md.
-pub fn usual(a: Arch) -> &'static str {
-    match a {
-        Arch::X64 => "x86-64-v2",
-        _ => "",
-    }
-}
 /// Names of processors, with their features.
 fn cpus(a: Arch) -> impl Iterator<Item = (&'static str, &'static str)> {
     CPUS.lines()

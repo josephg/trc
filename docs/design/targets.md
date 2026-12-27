@@ -75,11 +75,11 @@ What a program may take for granted: `-C target-cpu`, all names of rustc. core/s
 
 - **The levels miss what the machines have** (https://lemire.me/blog/2026/12/09/the-x86-64-levels-do-not-match-the-hardware/): all with v3 have carry-less multiplication, and v4 takes in the four AVX-512 machines that are better off without it.
   Hence `x86-64-v2+` and `-v3+` (with PCLMULQDQ and AES) and `-v4+` (Ice Lake and Zen 4 on). rustc leaves AES out for `haswell` and `broadwell`, as a few mobile parts lack it.
-- **The default is `x86-64-v2`**, not the plain `x86-64` of rustc. Without it are Core 2, AMD's Phenoms and Bobcat: what came before Nehalem (2008) and, for AMD, before Bulldozer and Jaguar. Windows 11 24H2 does not start on them either.
-- **Not v3:** Intel sold processors without any AVX in 2021 still (Tremont, for example Celeron N5105), and a program for v3 dies there with an illegal instruction. Between 2 and 5 % of the PCs in Steam's survey have no AVX2.
-- **Not v2+:** the compiler itself never makes these two instructions, so only programs that ask for them gain, and those mostly look at run time. It would shut out Sandy Bridge and Silvermont for nothing.
+- **The default is `x86-64`, as in rustc.** Whether it should be v2 is a question to the user (27 Dec 2026). For it: whoever lacks v2 is Core 2, AMD's Phenoms and Bobcat. Against it: `cfg(target_feature)` would then differ from rustc's, and
+  on the 24 programs of bench/runtime v2 brings nothing (1.000 of the instructions; v3 0.969, mandel 0.74, nbody 0.83).
+- **v3 is no default:** Intel sold processors without any AVX in 2021 still (Tremont, for example Celeron N5105), and a program for v3 dies there with an illegal instruction. Between 2 and 5 % of the PCs in Steam's survey have no AVX2.
 - Who builds for one machine takes `-C target-cpu=native`.
-- The library that is made in advance is for plain `x86-64`, so `-C target-cpu=x86-64` still gives programs that run everywhere.
+- **The library that is made in advance is for plain `x86-64`**, whatever the program is for. What is in its image has the same code if the program makes it anew (`Gen::for_any`); all other instances follow the program, also those of the library's generic fns.
 
 ## 2. The IR
 It serves all three. What had to be added, and what is arm64-shaped:
