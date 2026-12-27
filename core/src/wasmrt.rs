@@ -30,7 +30,7 @@ mod __derust_rt {
 }
 //--- memory as compiler_builtins has it, also without WASI
 #[allow(dead_code)]
-mod __derust_c {
+mod __derust_b {
     extern "C" {
         fn __memory_copy(d: *mut u8, s: *const u8, n: usize);
         fn __memory_fill(d: *mut u8, v: i32, n: usize);

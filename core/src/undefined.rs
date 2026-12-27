@@ -43,7 +43,19 @@ const UNWINDER: [&str; 18] = [
 
 /// The C library, and the others that every program of rustc is linked with, but for libgcc_s.
 const OF_GLIBC: [&str; 6] = ["libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2", "librt.so.1", "libutil.so.1"];
-const OF_FREEBSD: [&str; 4] = ["libc.so.7", "libm.so.5", "libthr.so.3", "librt.so.1"];
+/// On FreeBSD also those that std and the crate libc name in any case.
+const OF_FREEBSD: [&str; 10] = [
+    "libc.so.7",
+    "libm.so.5",
+    "libthr.so.3",
+    "librt.so.1",
+    "libutil.so.9",
+    "libexecinfo.so.1",
+    "libkvm.so.7",
+    "libmemstat.so.3",
+    "libprocstat.so.1",
+    "libdevstat.so.7",
+];
 
 /// So many callers are told of each name.
 const CALLERS: usize = 3;
@@ -117,10 +129,12 @@ fn look_further<C: Gen>(g: &G, code: &Code<C>, mut missing: Vec<&str>, how: Unre
     if missing.is_empty() {
         return;
     }
-    if how == Unresolved::Error && is_here {
+    // Of FreeBSD the tables have all names, of glibc those that are older than most of its systems.
+    let is_known = is_here || g.target.os == "freebsd";
+    if how == Unresolved::Error && is_known {
         undefined(g, code, &missing);
     }
-    let known = if is_here {
+    let known = if is_known {
         ""
     } else {
         ": whether the system that the program is for has it is not known here"

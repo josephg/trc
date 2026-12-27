@@ -69,6 +69,10 @@ else
   sed 's/NSString/NSNoSuchClass/; s/fn mach_absolute_time/fn CFNoSuchThing(); fn mach_absolute_time/; s/unsafe {/unsafe { CFNoSuchThing();/' fw.rs > fw2.rs
   $D fw2.rs -o fw2 > un.said 2>&1; ok "undefined in a framework" "$? $(grep -cF -e 'symbol: `CFNoSuchThing`' -e 'symbol: `OBJC_CLASS_$_NSNoSuchClass`' un.said)" "1 2"
 fi
+# For FreeBSD the names of its libraries are known everywhere: also private ones, and those of the libraries that std names in any case.
+echo 'extern "C" { fn openpty(); fn backtrace(); fn kvm_open(); fn __sys_read(); fn __error(); } fn main() { unsafe { openpty(); backtrace(); kvm_open(); __sys_read(); __error(); } }' > bsd.rs
+$D bsd.rs --target x86_64-unknown-freebsd -o bsd > un.said 2>&1; ok "names of FreeBSD" "$? $(grep -v '^derust: ' un.said) $(for l in util.so.9 execinfo.so.1 kvm.so.7 memstat.so.3; do grep -ac "lib$l" bsd; done | tr '\n' ' ')" "0  1 1 1 0 "
+$D un.rs --target x86_64-unknown-freebsd -o bsd > un.said 2>&1; ok "undefined for FreeBSD" "$? $(grep -c 'error: undefined symbol: `nobody_has`' un.said)" "1 1"
 echo 'extern "C" { fn twice(x: i32) -> i32; fn thrice(x: i32) -> i32; } fn main() { println!("{}", unsafe { twice(1) + thrice(1) }); }' > dy2.rs
 $D dy2.rs -L $T -ldy -o dy2 > un.said 2>&1; ok "undefined in a dynamic library" "$? $(grep -c 'error: undefined symbol: `thrice`' un.said) $(grep -c 'symbol: `twice`' un.said)" "1 1 0"
 # A fn that is never to be reached has no code, and its section is empty.
