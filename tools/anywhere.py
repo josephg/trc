@@ -2,19 +2,21 @@
 """Which of the machines for tests takes a job: asked when it is started, for it cannot move later.
 
     tools/anywhere.py [--bench|--first]              prints the name of the machine
-    tools/anywhere.py [--bench|--first] CMD..        runs CMD here with DERUST_HOST=NAME, for scripts that send their work to that machine
+    tools/anywhere.py [--bench|--first] [--on NAME [--wait SECONDS]] CMD..        runs CMD here with DERUST_HOST=NAME, for scripts that send their work to that machine
 
 A benchmark (--bench) goes to simbox as long as that answers, so that leaf is there for tests. Its processor is slower and another one: only times
 from one machine can be compared, so a comparison is one job, and results name the machine. Tests go to where it is their turn sooner; not to
 simbox while a benchmark is there. What lands (--first) goes to leaf, but not into a round of benchmarks.
 simbox belongs to somebody who may need it at any time: a job that is lost with it ends with exit code 75 (`LOST`).
-DERUST_HOST=leaf or simbox decides it by hand; `auto` or nothing asks. What needs files of one machine must name that."""
+ON=NAME (or --on NAME) gives it to one machine: there and nowhere else. If that does not answer, this waits, for ever or --wait SECONDS, and says so.
+Whoever goes on with older numbers must name their machine. DERUST_HOST=NAME is the same for scripts; `auto` or nothing asks."""
 import argparse
 import concurrent.futures
 import json
 import os
 import subprocess
 import sys
+import time
 
 PORTS = {"leaf": 8123, "simbox": 8124}  # of tools/queueview.py there
 SSH = ["ssh", "-o", "ConnectTimeout=3", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"]  # one that is gone is noticed after a minute
@@ -61,8 +63,26 @@ def choose(kind="test"):
     return ("simbox" if there < here else "leaf"), f"jobs for each core: leaf {here:.1f}, simbox {there:.1f}"
 
 
-def host(kind="test"):
-    """The machine for this script: as DERUST_HOST says, or chosen; then it says which, and why."""
+def wait_for(name, seconds=None):
+    """Until that machine answers. After `seconds` this script ends, with the code of a lost job."""
+    since, told = time.time(), False
+    while subprocess.run([*SSH, name, "true"], stdin=subprocess.DEVNULL, capture_output=True).returncode != 0:
+        if seconds is not None and time.time() - since >= seconds:
+            print(f"{name} does not answer for {seconds} s, and this was given to it: not run", file=sys.stderr)
+            sys.exit(LOST)
+        if not told:
+            print(f"{name} does not answer, and this was given to it: waiting", file=sys.stderr, flush=True)
+            told = True
+        time.sleep(min(10, seconds or 10))
+
+
+def host(kind="test", on=None, wait=None):
+    """The machine for this script: as ON or DERUST_HOST say, or chosen; then it says which, and why. `on`, `wait`: what the script was told by options."""
+    given = on or os.environ.get("ON")
+    if given:
+        wait_for(given, wait if wait is not None else int(os.environ["ON_WAIT"]) if os.environ.get("ON_WAIT") else None)
+        os.environ.update(ON=given, DERUST_HOST=given)
+        return given
     named = os.environ.get("DERUST_HOST", "auto")
     if named != "auto":
         return named
@@ -85,9 +105,11 @@ def main():
     kinds = parser.add_mutually_exclusive_group()
     kinds.add_argument("--bench", dest="kind", action="store_const", const="bench", default="test")
     kinds.add_argument("--first", dest="kind", action="store_const", const="first")
+    parser.add_argument("--on", choices=sorted(PORTS))
+    parser.add_argument("--wait", type=int, metavar="SECONDS")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    name = host(args.kind)
+    name = host(args.kind, args.on, args.wait)
     if not args.command:
         print(name)
         return 0

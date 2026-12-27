@@ -57,11 +57,11 @@ def cores_for(only):
     return min(16, max(8, 4 * len(parts))) if parts else 16
 
 
-def send_and_run(commit, only, jobs):
+def send_and_run(commit, only, jobs, on=None, wait=None):
     """Copies the commit to a machine for tests and calls this script there."""
     os.chdir(git("rev-parse", "--show-toplevel"))
     commit = git("rev-parse", "--short=8", commit + "^{commit}")
-    host = anywhere.host("first" if os.environ.get("FIRST") else "test")
+    host = anywhere.host("first" if os.environ.get("FIRST") else "test", on, wait)
     base = git("merge-base", "main", commit)
     changed = git("diff", "--name-only", "--diff-filter=AM", base, commit, "--", "tests").splitlines()
     changed = [f for f in changed if CHANGED_TEST.match(f)]
@@ -349,12 +349,14 @@ def main():
     parser.add_argument("commit", nargs="?", default="HEAD")
     parser.add_argument("--only", default="", help="parts of names of steps, with commas between them")
     parser.add_argument("-j", "--at-once", dest="j", type=int, default=8, help="steps at the same time, each with 4 jobs or more")
+    parser.add_argument("--on", choices=("leaf", "simbox"), help="only there; see tools/anywhere.py")
+    parser.add_argument("--wait", type=int, metavar="SECONDS", help="so long for that machine, if it does not answer")
     parser.add_argument("--there", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--changed", nargs="*", default=[], help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.there:
         return run_there(args)
-    return send_and_run(args.commit, args.only, args.j)
+    return send_and_run(args.commit, args.only, args.j, args.on, args.wait)
 
 
 if __name__ == "__main__":

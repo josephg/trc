@@ -14,6 +14,7 @@ quiet CMD: a timing, alone on the machine; its ticket is in target/timings until
   One that comes later waits for the next round: that begins 20 minutes after the end of this one at the earliest, or when the machine is free by itself.
   After 45 minutes of that no further one begins and the others get a turn: the timings that are left wait as if they had just come.
   None of this as long as another machine takes the benchmarks (target/elsewhere, which tools/queueview.py renews): then a timing here waits until the machine is free by itself.
+  ON=NAME: it was given to that machine on purpose, as only times from one can be compared. There it has the whole of the above, elsewhere it is refused.
 Nobody has to clear any of this away: it follows from the tickets of living processes, from locks, and from times (target/timings.last: when the timings in a row began, and when the last one ended, 0 while it runs).
 busy or quiet within a job of either runs CMD at once, in the place that the job has: it would wait for others who wait for it. Only quiet within busy is an error, as it would not be alone.
 A job that uses no processor time for 5 minutes while a timing waits for it is ended.
@@ -104,9 +105,13 @@ def leave(ticket):
 
 
 def draw():
-    """In the ticket is how many cores CMD uses, for tools/queueview.py."""
+    """In the ticket is how many cores CMD uses, and if it was given to this machine."""
     with open(TICKET, "w") as f:
-        f.write(str(CORES))
+        f.write(str(CORES) + (" given" if get("ON") else ""))
+
+
+def wants(ticket):
+    return int((read(f"{LINE}/{ticket}").split() or [0])[0])
 
 
 def move_up():
@@ -217,18 +222,24 @@ def elsewhere():
         return False
 
 
+def timings():
+    """When each timing in line came, and whether it may stop the others: not those that could have gone to the other machine."""
+    away = elsewhere()
+    return [(came(t), not away or b"given" in read(f"{DIR}/timings/{t}")) for t in living(DIR + "/timings", ("quiet",))]
+
+
 def drains():
     """May no busy job start, because a timing has waited for long enough or is one of those in a row?"""
     began, ended = last()
-    tickets = [came(t) for t in living(DIR + "/timings", ("quiet",))]
-    return any(in_row(at, began) or time.time() - max(at, ended) >= DRAIN and not elsewhere() for at in tickets)
+    return any(in_row(at, began) or time.time() - max(at, ended) >= DRAIN and stops for at, stops in timings())
 
 
 def draining_since():
     """When that began, or now if it is for one of those in a row."""
     began, ended = last()
-    tickets = [came(t) for t in living(DIR + "/timings", ("quiet",))]
-    return time.time() if not tickets or any(in_row(at, began) for at in tickets) else max(min(tickets), ended) + DRAIN
+    line = timings()
+    stopping = [at for at, stops in line if stops]
+    return time.time() if not stopping or any(in_row(at, began) for at, _ in line) else max(min(stopping), ended) + DRAIN
 
 
 def rest():
@@ -295,7 +306,7 @@ def start_busy(held):
     held.append(lock("gate.lock", fcntl.LOCK_EX))
     if held[0] is None:
         return False
-    cores = take_cores([] if since else [int(read(f"{LINE}/{t}") or 0) for t in before], since)
+    cores = take_cores([] if since else [wants(t) for t in before], since)
     if cores is None:
         return False
     held += [f for _, f in cores]
@@ -699,6 +710,8 @@ def attend(child, unit):
 
 if not CMD:
     sys.exit(f"{KIND} CMD..: runs CMD when it is its turn, see tools/turn.py")
+if get("ON", MACHINE) != MACHINE:
+    sys.exit(f"{KIND}: this job was given to {get('ON')} (ON), and this is {MACHINE}")
 within()
 signal.pthread_sigmask(signal.SIG_BLOCK, [*SIGNALS, signal.SIGCHLD])
 signal.signal(signal.SIGCHLD, signal.SIG_DFL)

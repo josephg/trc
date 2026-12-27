@@ -265,21 +265,21 @@ def phase(now, running, timings, done):
         if later:
             lines.append([f"{len(later)} more came later and wait{'s' * (len(later) == 1)} for the next round, 20 minutes after this one at the earliest"])
         return "Running benchmarks", lines + ([["probably in about ", {"left": free}, " (a guess, by earlier runs and time limits)"]] if free is not None else [])
-    came = [max(t["arrived"], last) for t in timings]
     in_row = first and now - first < ROW and any(int(t["arrived"]) <= first for t in timings)
     away = os.path.exists(DIR + "/elsewhere") and now - os.path.getmtime(DIR + "/elsewhere") < 100
-    if timings and (in_row or min(came) + DRAIN <= now and not away):
+    came = [max(t["arrived"], last) for t in timings if t["given"] or not away]  # the others stop nobody: see `timings` in tools/turn.py
+    if timings and (in_row or came and min(came) + DRAIN <= now):
         lines = [[f"for {timings[0]['who']}, {timings[0]['short']}, which waits for ", {"since": timings[0]["arrived"]}]]
         if running:
             for pid, since in (x.split() for x in read(DIR + "/idle").splitlines()):
                 still = next((r for r in running if r["id"].endswith("." + pid)), None)
                 if still and now - os.path.getmtime(DIR + "/idle") < 60:
                     lines.append([{"bad": f"{still['who']}, {still['short'][:70]}, has used no processor time for "}, {"since": int(since)}, {"bad": "; after 5 minutes it is ended"}])
-            lines.append([f"{len(running)} running job{'s' * (len(running) > 1)} must end first, {'only short ones start meanwhile' if not in_row and now - min(came) - DRAIN >= FILL else 'no other starts'}; the longest is {running[0]['who']}, {running[0]['short']}, for ", {"since": running[0]["start"]}])
+            lines.append([f"{len(running)} running job{'s' * (len(running) > 1)} must end first, {'only short ones start meanwhile' if not in_row and came and now - min(came) - DRAIN >= FILL else 'no other starts'}; the longest is {running[0]['who']}, {running[0]['short']}, for ", {"since": running[0]["start"]}])
         if timings[1:]:
             lines.append([f"then {len(timings) - 1} more: " + "; ".join(f"{t['who']}, {t['short']}" for t in timings[1:])])
         return "Draining for benchmarks", lines
-    if timings and away:
+    if timings and not came:
         wait = [f"{len(timings)} benchmark{'s wait' if len(timings) > 1 else ' waits'} until this machine is free by itself: simbox takes them now, so they stop nobody here"]
         return ("Running tests" if running else "Idle"), ([[f"{len(running)} job{'s' * (len(running) > 1)}"]] if running else []) + [wait]
     wait = [f"{len(timings)} benchmark{'s wait' if len(timings) > 1 else ' waits'}: draining for them begins in ", {"left": min(came) + DRAIN}, " at the latest, sooner if the machine gets free"] if timings else ["no benchmark is waiting"]
@@ -314,8 +314,9 @@ def state():
             waiting_pids.add(pid)
             if pid in alive:
                 s = alive[pid]
-                rank = "later" if ticket.startswith("z") else "goes first" if folder == "queue" and ticket.startswith("00") else ""
-                found.append(job(s["kind"], s["folder"], s["command"], s["name"], ticket, read(f"{DIR}/{folder}/{ticket}"), id=ticket, arrived=arrival(ticket), note=rank, pid=pid, parent=s["parent"]))
+                cores, _, given = read(f"{DIR}/{folder}/{ticket}").partition(" ")
+                rank = "given to " + os.uname().nodename if given else "later" if ticket.startswith("z") else "goes first" if folder == "queue" and ticket.startswith("00") else ""
+                found.append(job(s["kind"], s["folder"], s["command"], s["name"], ticket, cores, given=given, id=ticket, arrived=arrival(ticket), note=rank, pid=pid, parent=s["parent"]))
     for pid, s in alive.items():
         if pid in waiting_pids or not holds(pid, "machine.lock"):
             continue
