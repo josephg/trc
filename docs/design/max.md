@@ -62,7 +62,7 @@ On the 40 programs of the report it takes 1.51 times LLVM's cycles, so these two
 | 15 Instructions by patterns: memory operands, index and scale, constants, `vpalignr` | some | 1.08 | trees of values, uses counted | 16 |
 | 16 Registers: lives split, moves gone, constants made again | no | 1.04 over its simple one | instructions with constraints, blocks | 2 |
 | 17 Order of blocks, cold code apart | no | 1.03 | how likely a way is | |
-| 18 What stalls: reads across writes, SSE beside AVX | some | | finished code, docs/research/cpu-costs.md | |
+| 18 What stalls: reads across writes (LLVM has a pass for it, `x86-avoid-sfb`), SSE beside AVX | some | not measured | finished code, docs/research/cpu-costs.md | |
 
 **Left out on purpose** (LLVM loses nothing without them here): a scheduler, constant propagation as a pass of its own, loop unswitching, strength reduction [M]; full equality saturation [P].
 
@@ -77,7 +77,7 @@ On the 40 programs of the report it takes 1.51 times LLVM's cycles, so these two
 **A. Go on in the walk.** Blocks and versions as tables beside the list.
 **B. Turn the old form into one with values set once, for `max`, in place.** The same `Inst`, new rules, new passes, the same generator.
 **C. A form and a crate of its own**, from the finished body to the bytes, sharing the front end, the linker, tables for unwinding and the image of the library.
-**(D) Cranelift** behind our inliner: not as the answer, but as the cheapest way to know what C may bring. See Open questions.
+Cranelift behind our inliner, as an experiment, was dropped (user, 27 December 2026): LLVM's output shows what these optimisations can reach. What it does not show, whether *our short list* gets most of it, LLVM can say too, with only the passes of that list.
 
 The same three loops through each:
 
@@ -121,6 +121,14 @@ The same three loops through each:
 - *Where a value is computed* is decided once, at the end of 4 and of 5: as far out of loops as its operands allow, constants near their use. That is row 9 without a pass.
 - *Facts* sit at values and slots: not null, a range, valid for n bytes, "nobody else writes here while this fn runs". They come from the adapter, and inlining turns a parameter's fact into one of its value.
 - *A check* is a branch to a cold block that ends in a `Trap` with its place. Order and places of panics stay as SPEC.md has them.
+
+**Where the two meet** (the user's idea, a trait that the compiler is made for twice):
+```
+trait Pipeline {
+    fn compile(&mut self, body: &Ir, out: &mut Output);
+}
+```
+`Quick` and `Max` have it; `Output` takes bytes, relocations and rows for lines and unwinding from both. `cg.rs` has such a trait for processors already, so nothing is asked while a body is made. It takes whole bodies, and no stream of commands to one back end: making the code twice takes away the price of calls, but not that of a shape that suits only one of them. `quick` picks registers while it writes instructions; `max` has to see all of the fn first.
 
 **What a stage promises.** Each has a type of its own for its result, so that a stage cannot be called too early: `Built`, `Whole` (callees in), `Values` (no slot that could be a value), `Placed`, `Machine`, `Code`. Blocks, dominators and loops are found by a fn that borrows the body: who changes the graph cannot keep them. So nobody has to remember to throw them away.
 
@@ -175,8 +183,9 @@ Step 1 is the one that matters. The last bar like it was missed (4 % and not 15)
 - **Bodies are kept twice** where both levels need them: memory, for `max` only.
 
 ## 9. Open questions
-1. **Cranelift as a yardstick:** an experiment that sends our inlined bodies to Cranelift would show what C's stages 4 and 6 are worth, before we write them. It would be thrown away. Worth it, or straight to step 1?
-2. **regalloc2** (Apache 2 with LLVM's exception) as a dependency of `opt/` for good, or only until we have our own?
-3. **Which programs count?** The 40 are small. Which real ones should `max` be judged by, besides ripgrep?
-4. **Debugging with `max`:** lines are kept. Are variables wanted, or is "optimised out" fine?
-5. **How long may `max` take?** A third of rustc's time is my guess at what you want.
+1. **regalloc2** (Apache 2 with LLVM's exception): to begin with, behind an interface of our own, until a measurement says that it holds us back. Like LLVM's it takes the hardest values first and splits lives; LLVM's also splits across larger regions, GCC colours a graph.
+   No comparison with either was found. Its author measured 10 to 20 % against Cranelift's old allocator on programs short of registers [P]. LLVM's best against LLVM's simple one is 4 % on the mean, `nbody` 1.8 times [M].
+2. **Which programs count?** The 40 are small. Which real ones should `max` be judged by, besides ripgrep?
+3. **Debugging with `max`:** lines are kept. Are variables wanted, or is "optimised out" fine?
+
+Decided by the user, 27 December 2026: `max` may take up to a third of the time of rustc `-O3`.
