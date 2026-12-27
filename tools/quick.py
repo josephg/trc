@@ -41,7 +41,7 @@ SAMPLE = 9
 OPTIONS = {"-O": "-O", "-O-asserts": "-O -C debug-assertions=on", "-noopt": "-C opt=-all"}
 STEP_SECONDS = 400
 LONGER = {"compile-cost": 1500}  # it may have to build the release version first, or wait for who does; each of its counts has a limit of its own
-ONLY_LEAF = {"compile-cost", "program-cost"}  # counts of instructions, which another processor changes by a few percent
+ONLY_LEAF = {"compile-cost", "program-cost", "real-cost"}  # counts of instructions, which another processor changes by a few percent
 CHANGED_TEST = re.compile(r"^tests/(run|core|panic|realstd|reject)[^/]*/[^/]*\.rs$")
 OTHER_SYSTEMS = re.compile(r"^tests/run_(freebsd|linux|libc)/")
 FAILURE_LINE = re.compile(r"FAIL|BAD|DIFFERENT|error")
@@ -232,10 +232,10 @@ def all_steps(setup, changed):
     steps.append(("split", f"python3 tools/split.py {compiler} -j 4 {shlex.join(all_programs)} {for_linux}", {}))
     steps.append(("lists", "python3 tools/check.py --faults", {}))
     # The compiler has to compile itself. What check.py does with the result, `selfhost`, takes minutes.
-    steps.append(("itself", "cargo build --offline --manifest-path core/Cargo.toml && target/itself/debug/derust --version",
+    steps.append(("itself", "cargo build --locked --manifest-path core/Cargo.toml && target/itself/debug/derust --version",
                   {"RUSTC": compiler, "CARGO_TARGET_DIR": os.path.abspath("target/itself")}))
     # The compiler's own. For some time they did not even compile, as nobody ran them.
-    steps.append(("unit", "cd core && cargo test --offline", {"CARGO_TARGET_DIR": os.path.abspath("core/target/unit")}))
+    steps.append(("unit", "cd core && cargo test --locked", {"CARGO_TARGET_DIR": os.path.abspath("core/target/unit")}))
     steps.append(("one-go", f"python3 tests/one_go.py {compiler}", {}))
     steps.append(("loans", f"python3 tests/loans.py {compiler}", {}))
     steps.append(("invariants", f"python3 tests/invariants.py {compiler}", {}))
@@ -386,7 +386,7 @@ def run_all_steps(args):
         left_out = [s[0] for s in steps if s[0] in ONLY_LEAF]
         steps = [s for s in steps if s[0] not in ONLY_LEAF]
         if left_out:
-            print(f"not here, as their numbers are from leaf: {', '.join(left_out)}. Run them with --on leaf --only NAME", flush=True)
+            print(f"NOT RUN: {', '.join(left_out)}: their numbers are from leaf. Run them with --on leaf --only NAME", flush=True)
     if not steps:
         sys.exit(f"no step has any of {args.only!r} in its name")
     print(f"{len(steps)} steps, as they end: ", end="", flush=True)

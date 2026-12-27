@@ -20,11 +20,11 @@ SECONDS = 60
 KNOWN = {
     # An error that a project does not tell.
     "reject_gaps/const_dangling_unit": "a dangling reference to a value without a size, in a constant",
+    # A library of a project is not read again once its declarations are known.
+    "reject_gaps/syntax_first_after_types": "as a library: the errors beside one of syntax",
     # Programs that do something else.
     "panic/16_promoted_late": "the column of a panic in a promoted constant",
     "realstd/backtrace_stripped": "a fn twice in the list",
-    # Alone it crashes.
-    "realstd/f16_f128": "as a library",
     # Other words, another order, addresses.
     "reject_gaps/opaque_alias_pair_meets": "",
     "run_freebsd/01_system": "",
@@ -35,8 +35,15 @@ KNOWN_ON_WASM = {
     "run_libc/extern_statics": "",
     "run_libc/unreached_externs": "",
     "run_libc/unused_extern": "",
+    "run_libc/variadic": "",
     "run_libc/variadic_newtypes": "",
+    "run_libc/variadic_ptr": "",
     "run_linux/01_static_part": "",
+    # An error that a project does not tell: the module is not valid.
+    "run_libc/unsafe_ctx": "a fn of C with another signature than in the library",
+    # Another error of the two comes first.
+    "run_linux/asm_align": "",
+    "run_linux/asm_many_names": "",
 }
 
 

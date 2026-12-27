@@ -107,6 +107,14 @@ def holds(pid, name):
         return False
 
 
+def has_cores(pid):
+    """Has it some of the cores? A round over real programs does not hold machine.lock, for it makes way for a timing."""
+    try:
+        return any(link(f"/proc/{pid}/fd/{f}").startswith(DIR + "/cores/") for f in os.listdir(f"/proc/{pid}/fd"))
+    except OSError:
+        return False
+
+
 def children(pid):
     """The command and the begin of each child."""
     pids = read(f"/proc/{pid}/task/{pid}/children").split()
@@ -352,11 +360,12 @@ def state():
             waiting_pids.add(pid)
             if pid in alive:
                 s = alive[pid]
-                cores, _, given = read(f"{DIR}/{folder}/{ticket}").partition(" ")
-                rank = "given to " + os.uname().nodename if given else "later" if ticket.startswith("z") else "goes first" if folder == "queue" and ticket.startswith("00") else ""
+                cores, *said = read(f"{DIR}/{folder}/{ticket}").split() or [""]
+                given = "given" in said
+                rank = "given to " + os.uname().nodename if given else "a round: one at a time has a place" if "round" in said else "later" if ticket.startswith("z") else "two of these at a time" if "waits" in said and "tests" in said else "goes first" if folder == "queue" and ticket.startswith("00") else ""
                 found.append(job(s["kind"], s["folder"], s["command"], s["name"], ticket, cores, given=given, id=ticket, arrived=arrival(ticket), note=rank, pid=pid, parent=s["parent"]))
     for pid, s in alive.items():
-        if pid in waiting_pids or not holds(pid, "machine.lock"):
+        if pid in waiting_pids or not (holds(pid, "machine.lock") or has_cores(pid)):
             continue
         log = next((started.pop(t) for t in list(started) if t.endswith("." + pid)), None)
         if log:

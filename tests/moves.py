@@ -27,8 +27,9 @@ fn main() {
 
 def disassembler():
     """LLVM's: GNU's wants sections in ELF, and our files have none."""
-    root = subprocess.run(["rustc", "--print", "sysroot"], capture_output=True, text=True).stdout.strip()
-    return shutil.which("llvm-objdump") or next(iter(glob.glob(root + "/lib/rustlib/*/bin/llvm-objdump")), "objdump")
+    # Any toolchain of rustup may have it, with its llvm-tools: on simbox it is not the one that is in use.
+    toolchains = os.environ.get("RUSTUP_HOME", os.path.expanduser("~/.rustup")) + "/toolchains"
+    return shutil.which("llvm-objdump") or next(iter(glob.glob(toolchains + "/*/lib/rustlib/*/bin/llvm-objdump")), "objdump")
 
 
 def main():

@@ -13,15 +13,37 @@ use crate::spans;
 /// What asks at `at` for trait `tr`, which the type called `name` has not.
 #[cold]
 pub fn reasons(g: &G, at: u32, tr: TraitId, name: &str) -> Reasons {
-    unless_wrong(|| required(g, at, tr, name)).unwrap_or_default()
+    unless_wrong(|| required(g, at, Asked { tr, item: None }, name)).unwrap_or_default()
 }
 
-fn required(g: &G, at: u32, tr: TraitId, name: &str) -> Reasons {
+/// What says at `at` which type the associated type `item` has to be.
+#[cold]
+pub fn reasons_of_type(g: &G, at: u32, item: ATyId) -> Reasons {
+    let name = Some(g.atys[item].name);
+    let of = |tr| unless_wrong(|| required(g, at, Asked { tr, item: name }, "")).unwrap_or_default();
+    let tr = g.trait_of(item);
+    if tr != FNONCE {
+        return of(tr);
+    }
+    // `Fn` and `FnMut` have the result of `FnOnce`.
+    let all = [FNONCE, FNMUT, FN].map(of);
+    all.into_iter().max_by_key(|reasons| reasons.remarks.len()).unwrap_or_default()
+}
+
+/// What a bound says: `tr`, or of `tr<item = ..>` what is within.
+#[derive(Clone, Copy)]
+struct Asked {
+    tr: TraitId,
+    item: Option<u32>,
+}
+
+fn required(g: &G, at: u32, asked: Asked, name: &str) -> Reasons {
+    let tr = asked.tr;
     for user in users(g, at) {
-        let mut items = items_named(g, g.tok(user.name).payload());
+        let mut items = items_named(g, g.original(user.name).payload());
         items.extend(user.item);
         let is_known = !items.is_empty();
-        let mut found = items.iter().filter_map(|item| Some((item, item.bound(g, tr, &user.which)?)));
+        let mut found = items.iter().filter_map(|item| Some((item, item.bound(g, asked, &user.which)?)));
         let first = found.next();
         let is_only = found.next().is_none();
         let call = Labelled {
@@ -77,9 +99,25 @@ pub fn bound_of(g: &G, name: u32, tr: TraitId) -> Option<Remark> {
     let find = || {
         let items = items_named(g, g.tok(name).payload());
         let [item] = &items[..] else { return None };
-        Some(item.remark(g, &item.bound(g, tr, &Which::Any)?))
+        Some(item.remark(g, &item.bound(g, Asked { tr, item: None }, &Which::Any)?))
     };
     unless_wrong(find).flatten()
+}
+
+/// The name of `tr` in the `#[derive(..)]` of the struct or enum in whose fields `at` is: what that makes asks for it.
+#[cold]
+pub fn deriving(g: &G, at: u32, tr: TraitId) -> Option<Labelled> {
+    let holds = |adt: &&Adt| {
+        let fields = crate::sizeless::written_fields(g, adt);
+        fields
+            .iter()
+            .any(|field| matches!(field.extent, Extent::UpTo(end) if (field.tok..end).contains(&at)))
+    };
+    let adt = g.own_adts().map(|i| &g.adts[i]).filter(|adt| g.own(adt.tok)).find(holds)?;
+    let name = attr::name_at(g, adt);
+    let call = attr::derive_at(g, name, g.traits[tr].name);
+    let label = "in this derive macro expansion".into();
+    (call != name).then_some(Labelled { tok: call, extent: Extent::Token, label })
 }
 
 /// Which type of an item it is that has to implement the trait.
@@ -120,7 +158,8 @@ fn users(g: &G, at: u32) -> Vec<User> {
         }
     }
     users.extend(around_generic(g, at));
-    if g.tok(at).kind() == k::IDENT {
+    // A wrong type in a declaration is replaced once it is known.
+    if g.original(at).kind() == k::IDENT {
         let mut name = at;
         while g.tok(name + 1) == k::PATH && g.tok(name + 2).kind() == k::IDENT {
             name += 2;
@@ -239,6 +278,8 @@ struct Item {
 struct Asking {
     tok: u32,
     is_implicit: bool,
+    /// `Item = Type` of the bound, if that is what is asked for, or the type behind `->`.
+    item: Option<std::ops::Range<u32>>,
 }
 
 /// All of this crate that have this name and could have bounds.
@@ -354,7 +395,8 @@ impl Item {
         Some(Item { name, path, short, owner, params: Some(f.sig) })
     }
     /// The only bound with trait `tr` that can be meant.
-    fn bound(&self, g: &G, tr: TraitId, which: &Which) -> Option<Asking> {
+    fn bound(&self, g: &G, asked: Asked, which: &Which) -> Option<Asking> {
+        let tr = asked.tr;
         let symbol = g.traits[tr].name;
         let mut bounds = bounds_of(g, self.name, symbol);
         if let Some(owner) = self.owner {
@@ -370,14 +412,21 @@ impl Item {
             bounds.retain(|q| bounded_name(g, *q).is_some_and(|name| is_meant(name)));
         }
         match bounds[..] {
-            [tok] => return Some(Asking { tok, is_implicit: false }),
+            [tok] => {
+                let item = match asked.item {
+                    None => None,
+                    Some(name) => Some(item_in_bound(g, tok, name)?),
+                };
+                return Some(Asking { tok, is_implicit: false, item });
+            }
+            _ if asked.item.is_some() => return None,
             [] if tr == g.lang_tr(La::TSIZED) => {}
             _ => return None,
         }
         let is_open = |q: &u32| g.tok(*q + 1) == k::COLON && g.tok(*q + 2) == odd::QUEST;
         let mut meant = params.iter().filter(|q| is_meant(g.tok(**q).payload()) && !is_open(q));
         let tok = *meant.next()?;
-        meant.next().is_none().then_some(Asking { tok, is_implicit: true })
+        meant.next().is_none().then_some(Asking { tok, is_implicit: true, item: None })
     }
     /// Does the type parameter `param` occur in the type of the argument with this number?
     fn is_type_of(&self, g: &G, number: usize, param: u32) -> bool {
@@ -426,15 +475,16 @@ impl Item {
         } else {
             ("a bound", "this bound")
         };
+        let tok = bound.item.as_ref().map_or(bound.tok, |item| item.start);
         let extent = match g.tok(bound.tok).kind() {
+            _ if let Some(item) = &bound.item => Extent::UpTo(item.end),
             _ if bound.is_implicit => Extent::Token,
             // `[const] Trait`
             k::LB => Extent::UpTo(g.skip_ty(g.behind_tree(bound.tok))),
             _ => Extent::Type,
         };
         let line = |tok: u32| Labelled { tok, extent: Extent::Line, label: String::new() };
-        let mut places =
-            vec![Labelled { tok: bound.tok, extent, label: format!("required by {what} in `{}`", self.short) }];
+        let mut places = vec![Labelled { tok, extent, label: format!("required by {what} in `{}`", self.short) }];
         places.extend(self.owner.map(|owner| line(attr::head_of(g, owner))));
         places.push(line(self.name));
         Remark {
@@ -543,4 +593,15 @@ pub fn bounded_name(g: &G, mut q: u32) -> Option<u32> {
         };
     }
     (g.tok(q - 1).kind() == k::IDENT).then(|| g.tok(q - 1).payload())
+}
+
+/// `name = Type` in the `Trait<name = Type>` that begins at `bound`, or `Type` of `Fn() -> Type`.
+fn item_in_bound(g: &G, bound: u32, name: u32) -> Option<std::ops::Range<u32>> {
+    let end = g.skip_ty(bound);
+    let is_named = |q: &u32| g.tok(*q).kind() == k::IDENT && g.tok(*q).payload() == name && g.tok(q + 1) == k::EQ;
+    if let Some(q) = (bound..end).find(is_named) {
+        return Some(q..g.skip_ty(q + 2));
+    }
+    let arrow = (bound..end).find(|q| g.tok(*q) == k::ARROW)?;
+    Some(arrow + 1..g.skip_ty(arrow + 1))
 }

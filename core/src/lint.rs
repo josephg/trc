@@ -1369,7 +1369,7 @@ impl G {
     fn by_program(&self, mut q: u32) -> bool {
         while q >= X0 {
             let w = self.sidew(q);
-            if w & CTX != 0 && self.sidew((w & !CTX) + 1) & !crate::mac::INNER == 0 {
+            if w & CTX != 0 && self.body_of(w).open == 0 {
                 return true;
             }
             // With the place of the call, where another token is: only of brackets the rest of the word may differ.
