@@ -75,7 +75,8 @@ pub enum K {
     Call,
     /// The type at the token `ty` was written for the place `node`.
     Told,
-    /// The value `node` is one that the iterator `ty` gives, or with `x` the future `ty`.
+    /// The value `node` is one that the iterator `ty` gives, or with `x` 1 the future `ty`. `HOLDS`: it holds the
+    /// pointer `ty`.
     Item,
     /// A block ends: the variables among the places from `node` to `ty`. `x`: a statement, and the values in
     /// `Trail::brief` from .. to.
@@ -87,6 +88,9 @@ use K::*;
 pub const OF_PARAM: u8 = 64;
 /// `x` of the `Closure` that is the body of an `async` closure.
 pub const OF_ASYNC: u8 = 2;
+/// `Ev::x` of an `Item` that is what `format_args!` gives, and of the next ones for the same value.
+pub const HOLDS: u8 = 2;
+pub const HOLDS_TOO: u8 = 3;
 /// `Ev::x` of the `Give` of a `yield`.
 pub const YIELDS: u8 = 2;
 
@@ -125,6 +129,8 @@ pub enum El {
     /// The same in a slice: from which element to which from the end, in `Trail::ranges`.
     Tail(u32),
 }
+/// `Ev::x` of `K::Item`: the place `node` is a pointer to the fn of the call before, which gives `ty`.
+pub const REIFIED: u8 = 4;
 /// So many places in another one are looked at one by one.
 const FEW: u32 = 16;
 /// A field of a tuple.
@@ -224,6 +230,8 @@ pub struct Trail {
     pub longer: Vec<(u32, (u32, u32))>,
     /// The place that the argument of a format string read last is, if it is one.
     pub shown: u32,
+    /// The value of the `format_args!` read last, and which events say what it holds: from .. to.
+    pub formatted: (u32, u32, u32),
     /// From which of `brief` on those of the last end of a block are, which live on. `NONE`: there was none.
     pub rest: u32,
     /// Where the initialiser of the `let` begins that is being read, or 0, and how many names there are before it.
@@ -272,6 +280,8 @@ pub struct Trail {
     /// with the call.
     pub begun: Vec<(u32, u32)>,
     pub calls: Vec<Called>,
+    /// Has a fn item become a pointer?
+    pub reified: bool,
     /// Uses of constants of impls and traits; what the last such constant was given for its parameters; where the path
     /// of the pattern at the cursor begins.
     pub named: Vec<super::constlife::Named>,
@@ -324,6 +334,7 @@ impl Trail {
         self.brief.clear();
         self.chained.clear();
         self.longer.clear();
+        self.formatted = (NONE, 0, 0);
         self.rest = NONE;
         self.within.clear();
         self.init = (0, 0);
@@ -332,6 +343,7 @@ impl Trail {
         self.came = (0, 0);
         self.begun.clear();
         self.calls.clear();
+        self.reified = false;
         self.named.clear();
         self.args.clear();
         self.params.clear();
@@ -442,10 +454,12 @@ impl Trail {
         }
     }
     /// The variables among the places from `n` on do not end with their block.
+    /// They end as `longer_than_block` says.
     pub fn keep(&mut self, n: u32) {
         for i in n..self.nodes.len() as u32 {
             if matches!(self.nodes[i as usize].el, El::Var(_)) {
                 self.kept.push(i);
+                self.longer.push((i, (0, 0)));
             }
         }
     }
@@ -493,17 +507,16 @@ impl Trail {
         }
     }
     /// Those that a `super let` keeps, from number `from` on: they end with the `let` around it if that keeps them
-    /// (`ext`), or with the statement. Where it is not known which, never.
-    pub fn longer_than_block(&mut self, from: usize, ext: Option<bool>) {
+    /// (`ext`), or with the statement.
+    pub fn longer_than_block(&mut self, from: usize, ext: bool) {
         for i in from..self.longer.len() {
-            let n = self.longer[i].0;
-            match ext {
-                Some(true) => self.longer[i].1 = self.init,
-                Some(false) => self.brief.push(n),
-                None => self.kept.push(n),
+            if ext {
+                self.longer[i].1 = self.init;
+            } else {
+                self.brief.push(self.longer[i].0);
             }
         }
-        if ext != Some(true) {
+        if !ext {
             self.longer.truncate(from);
         }
     }
@@ -518,6 +531,12 @@ impl Trail {
                 self.kept.push(i);
             }
         }
+    }
+    /// Is the value that was read last a fn item that has just become a pointer?
+    pub fn is_reified(&self) -> bool {
+        self.l
+            .last()
+            .is_some_and(|e| e.k == Item && e.x == REIFIED && e.node == self.val)
     }
     /// Is `n` in a value without a name of which nobody has said yet when it ends?
     pub fn passes(&self, n: u32) -> bool {
@@ -803,6 +822,21 @@ impl Fx<'_> {
         }
         self.tl.go(El::Deref, to);
     }
+    /// An own `Deref` or `Index` is called for the operand. If that is in a value without a name that has a destructor,
+    /// as `*a.borrow()`, this runs at the end of the statement, or when the variables of the `let` end that keeps it,
+    /// also where nobody lends what is behind it. `ext`: a `let` keeps it.
+    pub(super) fn tl_guard_ends(&mut self, ext: bool) {
+        let Some(root) = self.tl.pend.map(|p| self.tl.nodes[p.node as usize].root) else {
+            return;
+        };
+        if self.tl.passes(root) && self.nd(self.sh(self.tl.nodes[root as usize].ty)) {
+            if ext {
+                self.tl.lasts(root);
+            } else {
+                self.tl.passing(root);
+            }
+        }
+    }
     /// The type of the field `f` of a value of type `ty`.
     #[cold]
     pub(super) fn tl_type(&mut self, ty: Ty, f: u32) -> Ty {
@@ -850,7 +884,15 @@ impl Fx<'_> {
     /// are from `n` on.
     #[cold]
     #[inline(never)]
-    pub(super) fn tl_index(&mut self, p: Option<Pend>, val: (u32, u32), was: Ty, ty: Ty, n: usize, lb: u32) {
+    pub(super) fn tl_index(
+        &mut self,
+        (p, val): (Option<Pend>, (u32, u32)),
+        ext: bool,
+        was: Ty,
+        ty: Ty,
+        n: usize,
+        lb: u32,
+    ) {
         // Behind a `Deref` of the operand, which has no place, it was said already.
         let inside = lb + 1..=lb + (self.g.tok(lb) >> 6);
         if p.is_none() && self.tl.pend.is_some_and(|x| self.tl.is_temp(x.node) && !inside.contains(&x.tk)) {
@@ -913,6 +955,9 @@ impl Fx<'_> {
             }
             _ => false,
         };
+        if !one {
+            self.tl_guard_ends(ext);
+        }
         self.tl.go(if one { El::Index } else { El::Over }, ty);
         if let (false, Some(p)) = (one, self.tl.pend) {
             let by = std::mem::replace(&mut self.tl.by, NONE);
@@ -1563,12 +1608,18 @@ impl Fx<'_> {
     #[cold]
     #[inline(never)]
     pub(super) fn tl_called(&mut self, f: usize, gv: u32, from: usize, tk: u32, ret: Ty, said: u32) {
+        self.tl.flush();
+        if self.tl.formatted.0 != NONE && !self.g.full && f != NONE as usize && self.prints(f) {
+            self.tl_unformatted(from);
+        }
+        self.tl.formatted.0 = NONE;
         // No lifetime and no loan goes through it.
         if !self.g.full
             && f != NONE as usize
             && said == 0
             && (self.g.fns[f].still || self.holds_none(ret, false) && self.asks_little(f) && self.tl_lent_for(from, tk))
             && !self.by_named_bound(f)
+            && !self.takes_fn(f as u32, gv)
         {
             let none = self.tl.given.len() == from;
             self.tl.given.truncate(from);
@@ -1592,6 +1643,35 @@ impl Fx<'_> {
         self.tl.put(Call, 0, tk, i, 0);
         self.tl.made(to, tk);
     }
+    /// The fn item `f`, given the types `a`, becomes a pointer of type `ptr`: as if it was called with values of its
+    /// parameters, of types `params`, and gave one of type `ret`.
+    #[cold]
+    pub(super) fn tl_reified(&mut self, f: u32, a: Ty, params: &[Ty], ret: Ty, ptr: Ty) {
+        self.tl.flush();
+        self.tl.val = NONE;
+        if params
+            .iter()
+            .chain([&ret])
+            .all(|t| self.life_slots(*t) == 0 && !self.is_var(*t))
+        {
+            return;
+        }
+        let (gv, types) = (self.ltl.len() as u32, self.elems(a));
+        self.ltl.extend(types);
+        let (at, tk) = (self.tl.args.len() as u32, self.p - 1);
+        for t in params {
+            let n = self.tl.root(El::Temp, *t);
+            self.tl.args.push(n);
+        }
+        let to = self.tl.root(El::Temp, ret);
+        let args = (at, self.tl.args.len() as u32);
+        self.tl.calls.push(Called { f, gv, args, to, said: 0 });
+        self.tl.put(Call, 0, tk, self.tl.calls.len() as u32 - 1, 0);
+        let n = self.tl.root(El::Temp, ptr);
+        self.tl.put(Item, REIFIED, tk, n, to);
+        self.tl.reified = true;
+        self.tl.made(n, tk);
+    }
     /// Of an argument of a format string, which is of type `ty`: the pointer that is kept until all arguments are
     /// there. `busy`: one that follows calls something, and could conflict with a pointer to a variable.
     pub(super) fn tl_format_arg(&mut self, ty: Ty, busy: bool) -> u32 {
@@ -1605,6 +1685,60 @@ impl Fx<'_> {
             self.tl.point(n, self.p - 1, to);
         }
         std::mem::replace(&mut self.tl.val, NONE)
+    }
+    /// The value of a `format_args!` with these arguments, places and values: it points to each, and to an array
+    /// without a name that lives as they do, longer than the statement if `ext`.
+    pub(super) fn tl_formatted(&mut self, args: &[u32], ext: bool, tk: u32) {
+        if args.is_empty() {
+            return self.tl.val = NONE;
+        }
+        let from = self.tl.at();
+        let array = self.tl.root(El::Temp, t::BOOL);
+        let ty = self.g.adts[self.lang(La::ARGUMENTS) as usize].ty;
+        let to = self.tl.root(El::Temp, ty);
+        let mut how = HOLDS;
+        for n in args.iter().copied().chain([array]) {
+            let ty = self.ptr_to(self.tl.nodes[n as usize].ty, REF);
+            self.tl.point(n, tk, ty);
+            self.tl.put(Item, how, tk, to, self.tl.val);
+            how = HOLDS_TOO;
+        }
+        if ext {
+            self.tl.lasts(array);
+        } else {
+            self.tl.passing(array);
+        }
+        self.tl.formatted = (to, from, self.tl.at());
+        self.tl.made(to, tk);
+    }
+    /// Is it one of the fns of the library that the macros give a `format_args!` to, and which keep nothing of it?
+    fn prints(&self, f: usize) -> bool {
+        let (g, f) = (self.g, &self.g.fns[f]);
+        g.in_lib(f.module) && matches!(g.name(f.name), "write_fmt" | "_print" | "_eprint" | "panic_fmt" | "format")
+    }
+    /// The value of a `format_args!` goes right into a call that keeps nothing, as in `println!` and mostly in
+    /// `write!`: then it need not be written what it holds. Not if another argument may change that.
+    fn tl_unformatted(&mut self, from: usize) {
+        let (n, first, last) = self.tl.formatted;
+        let tl = &mut *self.tl;
+        let Some(i) = tl.given[from..]
+            .iter()
+            .position(|x| *x == n)
+            .filter(|_| last == tl.l.len() as u32)
+        else {
+            return;
+        };
+        let (before, of) = tl.l.split_at(first as usize);
+        let root = |n: u32| tl.nodes[n as usize].root;
+        for g in tl.given[from..].iter().filter(|x| **x != n && **x != NONE) {
+            // What it is lent of was written shortly before.
+            let lent = before.iter().rev().take(16).find(|e| e.k == Lend && e.node == *g);
+            if lent.is_none_or(|e| of.iter().any(|x| x.k == Lend && root(x.ty) == root(e.ty))) {
+                return;
+            }
+        }
+        tl.l.truncate(first as usize);
+        tl.given[from + i] = NONE;
     }
     /// All arguments are there: `held` are read.
     pub(super) fn tl_format_read(&mut self, held: &[u32], tk: u32) {

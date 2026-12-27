@@ -1,0 +1,88 @@
+#head
+#![allow(warnings)]
+use std::{cell::*, pin::*};
+fn t() -> String { String::new() } fn id<T>(t: T) -> T { t } fn use_<T>(_: T) {}
+fn main() {}
+#end
+E0597: #2021 fn f()->u8 { let a=RefCell::new(1u8); *a.borrow()+1 }
+E0597: #2021 fn f()->u8 { let a=RefCell::new(1u8); *a.borrow() }
+E0597: #2021 fn f()->u8 { let a=RefCell::new(1u8); 1+*a.borrow() }
+E0597: #2021 fn f()->bool { let a=RefCell::new(1u8); *a.borrow()==1 }
+E0597: #2021 fn f()->bool { let a=RefCell::new(1u8); !(*a.borrow()==1) }
+ok: #2021 fn f()->bool { let a=RefCell::new(1u8); true && *a.borrow()==1 }
+ok: #2021 fn f()->bool { let a=RefCell::new(1u8); *a.borrow()==1 && true }
+E0597: #2021 fn f()->usize { let a=RefCell::new(String::new()); a.borrow().len() }
+E0597: #2021 fn f()->usize { let a=RefCell::new(String::new()); a.borrow().len()+1 }
+E0597: #2021 fn f()->(u8,u8) { let a=RefCell::new(1u8); (*a.borrow(),1) }
+E0597: #2021 fn f()->Option<u8> { let a=RefCell::new(1u8); Some(*a.borrow()) }
+E0597: #2021 fn f()->u16 { let a=RefCell::new(1u8); *a.borrow() as u16 }
+E0597: #2021 fn f()->u8 { let a=RefCell::new(1u8); -(*a.borrow() as i8) as u8 }
+E0597: #2021 fn f()->u8 { let a=RefCell::new([1u8]); a.borrow()[0] }
+E0597: #2021 fn f()->u8 { let a=RefCell::new([1u8]); a.borrow()[0]+1 }
+E0597: #2021 fn f()->u8 { let a=RefCell::new((1u8,2)); a.borrow().0+1 }
+ok: #2021 fn f()->u8 { let a=RefCell::new(1u8); let x=*a.borrow()+1; x }
+ok: #2021 fn f()->u8 { let a=RefCell::new(1u8); return *a.borrow()+1; }
+E0597 BUT ok: #2021 fn f()->u8 { let a=RefCell::new(1u8); return *a.borrow()+1 }
+ok: #2021 fn f()->u8 { let a=RefCell::new(1u8); if true { *a.borrow()+1 } else { 2 } }
+ok: #2021 fn f()->u8 { let a=RefCell::new(1u8); match 1 { _=>*a.borrow()+1 } }
+E0597: #2021 fn f()->u8 { let a=RefCell::new(1u8); { *a.borrow()+1 } }
+E0597: #2021 fn f()->u8 { let a=RefCell::new(1u8); unsafe { *a.borrow()+1 } }
+E0597: #2021 fn f() { let a=RefCell::new(1u8); *a.borrow_mut()+=1 }
+E0597: #2021 fn f() { let a=RefCell::new(1u8); *a.borrow_mut()=1 }
+E0597: #2021 fn f() { let c=||{ let a=RefCell::new(1u8); *a.borrow()+1 }; c(); }
+E0597: #2021 fn f() { let x={ let a=RefCell::new(1u8); *a.borrow()+1 }; }
+E0597: #2021 fn f()->u8 { let a=RefCell::new(1u8); (*a.borrow()+1).max(2) }
+ok: #2021 fn f()->u8 { let a=RefCell::new(1u8); (|| *a.borrow()+1)() }
+E0597: #2021 fn f()->bool { let a=RefCell::new(1u8); matches!(*a.borrow(),1) }
+ok: #2021 fn f()->u8 { let a=RefCell::new(1u8); if *a.borrow()==1 { 1 } else { 2 } }
+ok: #2021 fn f()->u8 { let a=RefCell::new(1u8); while *a.borrow()==1 {} 1 }
+ok: #2021 fn f() { let r=&mut *Box::pin(1u8); use_(r); }
+E0716: #2021 fn f() { let r=&mut *Pin::new(&mut 1u8); use_(r); }
+E0716: #2021 fn f() { let r=&mut *Pin::new(&mut t()); use_(r); }
+E0716: #2021 fn f() { let r=&**Pin::new(&t()); use_(r); }
+ok: #2021 fn f() { let r=&*std::rc::Rc::new(t()); use_(r); }
+E0716: #2021 fn f() { let r=&*RefCell::new(1).borrow(); use_(r); }
+ok: #2021 fn f() { let a=RefCell::new(1); let r=&*a.borrow(); use_(r); }
+ok: #2021 fn f() { let a=RefCell::new(1); let r=&*id(a.borrow()); use_(r); }
+ok: #2021 fn f() { let r; { let a=RefCell::new(1); r=&*a.borrow(); } }
+ok: fn f()->u8 { let a=RefCell::new(1u8); *a.borrow()+1 }
+ok: fn f()->u8 { let a=RefCell::new(1u8); *a.borrow() }
+ok: fn f()->u8 { let a=RefCell::new(1u8); 1+*a.borrow() }
+ok: fn f()->bool { let a=RefCell::new(1u8); *a.borrow()==1 }
+ok: fn f()->bool { let a=RefCell::new(1u8); !(*a.borrow()==1) }
+ok: fn f()->bool { let a=RefCell::new(1u8); true && *a.borrow()==1 }
+ok: fn f()->bool { let a=RefCell::new(1u8); *a.borrow()==1 && true }
+ok: fn f()->usize { let a=RefCell::new(String::new()); a.borrow().len() }
+ok: fn f()->usize { let a=RefCell::new(String::new()); a.borrow().len()+1 }
+ok: fn f()->(u8,u8) { let a=RefCell::new(1u8); (*a.borrow(),1) }
+ok: fn f()->Option<u8> { let a=RefCell::new(1u8); Some(*a.borrow()) }
+ok: fn f()->u16 { let a=RefCell::new(1u8); *a.borrow() as u16 }
+ok: fn f()->u8 { let a=RefCell::new(1u8); -(*a.borrow() as i8) as u8 }
+ok: fn f()->u8 { let a=RefCell::new([1u8]); a.borrow()[0] }
+ok: fn f()->u8 { let a=RefCell::new([1u8]); a.borrow()[0]+1 }
+ok: fn f()->u8 { let a=RefCell::new((1u8,2)); a.borrow().0+1 }
+ok: fn f()->u8 { let a=RefCell::new(1u8); let x=*a.borrow()+1; x }
+ok: fn f()->u8 { let a=RefCell::new(1u8); return *a.borrow()+1; }
+ok: fn f()->u8 { let a=RefCell::new(1u8); return *a.borrow()+1 }
+ok: fn f()->u8 { let a=RefCell::new(1u8); if true { *a.borrow()+1 } else { 2 } }
+ok: fn f()->u8 { let a=RefCell::new(1u8); match 1 { _=>*a.borrow()+1 } }
+ok: fn f()->u8 { let a=RefCell::new(1u8); { *a.borrow()+1 } }
+ok: fn f()->u8 { let a=RefCell::new(1u8); unsafe { *a.borrow()+1 } }
+ok: fn f() { let a=RefCell::new(1u8); *a.borrow_mut()+=1 }
+ok: fn f() { let a=RefCell::new(1u8); *a.borrow_mut()=1 }
+ok: fn f() { let c=||{ let a=RefCell::new(1u8); *a.borrow()+1 }; c(); }
+ok: fn f() { let x={ let a=RefCell::new(1u8); *a.borrow()+1 }; }
+ok: fn f()->u8 { let a=RefCell::new(1u8); (*a.borrow()+1).max(2) }
+ok: fn f()->u8 { let a=RefCell::new(1u8); (|| *a.borrow()+1)() }
+ok: fn f()->bool { let a=RefCell::new(1u8); matches!(*a.borrow(),1) }
+ok: fn f()->u8 { let a=RefCell::new(1u8); if *a.borrow()==1 { 1 } else { 2 } }
+ok: fn f()->u8 { let a=RefCell::new(1u8); while *a.borrow()==1 {} 1 }
+ok: fn f() { let r=&mut *Box::pin(1u8); use_(r); }
+E0716: fn f() { let r=&mut *Pin::new(&mut 1u8); use_(r); }
+E0716: fn f() { let r=&mut *Pin::new(&mut t()); use_(r); }
+E0716: fn f() { let r=&**Pin::new(&t()); use_(r); }
+ok: fn f() { let r=&*std::rc::Rc::new(t()); use_(r); }
+E0716: fn f() { let r=&*RefCell::new(1).borrow(); use_(r); }
+ok: fn f() { let a=RefCell::new(1); let r=&*a.borrow(); use_(r); }
+ok: fn f() { let a=RefCell::new(1); let r=&*id(a.borrow()); use_(r); }
+ok: fn f() { let r; { let a=RefCell::new(1); r=&*a.borrow(); } }

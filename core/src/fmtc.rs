@@ -362,7 +362,7 @@ impl Fx<'_> {
             let given = self.p < end || old.is_some();
             let (mut out, args, mut lits) = old.unwrap_or_else(|| {
                 if self.p < end {
-                    self.format(end, false, make)
+                    self.format(end, false, make, false)
                 } else {
                     Default::default()
                 }
@@ -552,7 +552,8 @@ impl Fx<'_> {
         }
         let ns = std::mem::replace(&mut self.nostruct, false);
         let old = std::mem::replace(&mut self.fmtm, at);
-        let (out, args, lits) = self.format(end, line, true);
+        let keeps = self.tl_on;
+        let (out, args, lits) = self.format(end, line, true, keeps);
         (self.nostruct, self.fmtm) = (ns, old);
         self.p += 1;
         if self.dead {
@@ -571,7 +572,7 @@ impl Fx<'_> {
     /// The message and the arguments from the cursor to `end`. `line`: with a line feed at the end, and there may be no
     /// message. Gives what `template` wants if `make`; else it is only checked.
     #[inline(never)]
-    fn format(&mut self, end: u32, line: bool, make: bool) -> Pieces {
+    fn format(&mut self, end: u32, line: bool, make: bool, keeps: bool) -> Pieces {
         let g = self.g;
         let tk = self.p;
         let ext = std::mem::take(&mut self.d.ext);
@@ -596,7 +597,7 @@ impl Fx<'_> {
         } else {
             0
         };
-        let mut held = vec![];
+        let (mut held, mut holds) = (vec![], vec![]);
         // Where the arguments begin, for errors.
         let mut starts: Vec<u32> = vec![];
         while self.p < end {
@@ -628,6 +629,9 @@ impl Fx<'_> {
             self.last_text.0 = NOREF;
             starts.push(self.p);
             let a = self.fmt_arg(ext, make);
+            if keeps {
+                holds.extend(self.fmt_held(a.0, q, ext));
+            }
             if self.tl_on && (calls > self.p || !held.is_empty() || self.tl.here() != NONE) {
                 let n = self.tl_format_arg(a.0, calls > self.p);
                 held.push(n);
@@ -695,6 +699,9 @@ impl Fx<'_> {
             if self.p != z {
                 self.err("invalid format string");
             }
+            if keeps {
+                holds.extend(self.fmt_held(e.0, a, ext));
+            }
             args.push(e);
             lits.push(Lit::No);
         }
@@ -702,6 +709,9 @@ impl Fx<'_> {
         // One that a call has just made needs no second look.
         if held.len() > 1 || more || held.len() == 1 && !self.tl.just_made() {
             self.tl_format_read(&held, end - 1);
+        }
+        if keeps {
+            self.tl_formatted(&holds, ext, tk);
         }
         for x in &out {
             if let Piece::Arg { arg, kind, width, prec, .. } = x {
@@ -835,6 +845,26 @@ impl Fx<'_> {
         self.store(t::USIZE, d.p, 0, mk(OBJ, o));
         self.store(t::USIZE, d.p, self.g.pw, n);
         E::new(self.g.adts[self.lang(La::ARGUMENTS) as usize].ty, L(d.p, 0))
+    }
+    /// What the argument read last, which began at `q` and is of type `ty`, is for the trail: a place or a value,
+    /// unless that is there for ever.
+    fn fmt_held(&mut self, ty: Ty, q: u32, ext: bool) -> Option<u32> {
+        let place = self.tl.shown;
+        if place != NONE {
+            return Some(place);
+        }
+        if ty == t::NEVER || self.lasting(q, false) {
+            return None;
+        }
+        let n = self.tl_placed(ty);
+        if n != NONE && self.tl.passes(n) {
+            if ext {
+                self.tl.lasts(n);
+            } else {
+                self.tl.passing(n);
+            }
+        }
+        (n != NONE).then_some(n)
     }
     /// The argument at the cursor, as if behind `&`.
     fn fmt_arg(&mut self, ext: bool, make: bool) -> (Ty, Ref) {

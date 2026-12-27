@@ -1,0 +1,106 @@
+#head
+#![allow(warnings)]
+use std::pin::*;
+fn c() -> bool { true } fn s() -> String { String::new() } fn t() -> String { String::new() } fn id<T>(t: T) -> T { t } fn use_<T>(_: T) {} struct W<T>(T);
+fn main() {}
+#end
+E0505: fn f() { let s=s(); let a=format_args!("{}",s); drop(s); use_(a); }
+E0502: fn f() { let mut s=s(); let a=format_args!("{s}"); s.push('a'); use_(a); }
+E0597,E0716: fn f() { let a; { let s=s(); a=format_args!("{}",s); } use_(a); }
+ok: fn f() { let s=s(); let a=format_args!("{}",s); use_(a); drop(s); }
+E0515,E0515 BUT E0515: fn f<'a>(s:&'a str)->std::fmt::Arguments<'a> { format_args!("{}",s) }
+E0515,E0515 BUT E0515: fn f<'a>(s:&'a &'a str)->std::fmt::Arguments<'a> { format_args!("{}",s) }
+ok: fn f()->std::fmt::Arguments<'static> { format_args!("a") }
+E0716,E0716 BUT E0716: fn f() { let a=id(format_args!("{}",s())); use_(a); }
+ok: fn f() { let a=format_args!("{}",s()); use_(a); }
+ok: fn f() { let a=Some(format_args!("{}",s())); use_(a); }
+ok: fn f() { use_(format_args!("{}",s())); }
+ok: fn f() { println!("{}",format_args!("{}",s())); }
+ok: fn f() { let a=format!("{}",format_args!("{}",s())); }
+ok: fn f() { let mut s=s(); let r=id(format_args!("{}",s)).to_string(); s.push('a'); }
+ok: fn f() { let mut s=s(); s.push_str(&format!("{}",s)); }
+E0502: fn f() { use std::fmt::Write; let mut s=s(); write!(s,"{}",s); }
+ok: fn f() { use std::fmt::Write; let mut s=s(); write!(s,"{}",s.len()); }
+ok: fn f() { use std::fmt::Write; let mut s=s(); let t=s.clone(); write!(s,"{}",t); }
+E0506: fn f() { let mut x=1; let a=format_args!("{} {}",x,2); x=3; use_(a); }
+E0515: fn f() { let x=1; let c=||format_args!("{}",x); }
+E0502: fn f() { let mut s=s(); println!("{} {}",s,{ s.push('a'); 1 }); }
+ok: fn f() { let mut s=s(); println!("{s} {}",{ s.push('a'); 1 }); }
+E0502: fn f() { let mut s=s(); let a=format_args!("{}",&s); s.push('a'); use_(a); }
+ok: fn f() { let mut s=s(); let a=format_args!("{0} {0} {x}",s,x=1); s.push('a'); }
+ok: fn f() { let a=format_args!("{} {}",1,"a"); use_(a); }
+ok: fn f() { let a=format_args!("{}",1+1); use_(a); }
+ok: fn f() { let a=id(format_args!("{}",1)); use_(a); }
+E0716,E0716 BUT E0716: fn f() { let mut v=vec![]; v.push(format_args!("{}",s())); use_(v); }
+ok: fn f() { let mut v=vec![]; v.push(format_args!("{}",s())); }
+ok: fn f(x:&mut std::fmt::Formatter)->std::fmt::Result { let s=s(); x.write_fmt(format_args!("{}",s)) }
+ok: fn f(x:&mut std::fmt::Formatter,s:&String)->std::fmt::Result { write!(x,"{}",s)?; write!(x,"{s}") }
+E0502: fn f(x:&mut String)->std::fmt::Result { use std::fmt::Write; write!(x,"{}",x) }
+ok: fn f(x:&mut String)->std::fmt::Result { use std::fmt::Write; let n=x.len(); write!(x,"{n}") }
+ok: fn f(x:&mut (String,String))->std::fmt::Result { use std::fmt::Write; write!(x.0,"{}",x.1) }
+ok: fn f() { use std::fmt::Write; let mut s=s(); let r=&mut s; write!(r,"{}",1); write!(s,"{}",2); }
+ok: fn f() { let r=panic!("{}",s()); }
+ok: fn f() { match format_args!("{}",s()) { a=>use_(a) } }
+ok: fn f() { let a=match 1 { _=>format_args!("{}",s()) }; use_(a); }
+ok: fn f() { let a={ format_args!("{}",s()) }; use_(a); }
+ok: fn f() { let c=|a:std::fmt::Arguments| use_(a); c(format_args!("{}",s())); }
+ok: fn f()->String { let s=s(); format!("{}",s) }
+ok: fn f()->impl std::fmt::Display { let s=s(); format_args!("{}",s).to_string() }
+ok: fn f() { assert!(s()=="","{}",s()); }
+E0373: fn f() { let s=s(); let t=std::thread::spawn(||println!("{}",s)); }
+ok: fn f() { let x=pin!(t()); use_(x); }
+ok: fn f() { let mut x=pin!(t()); x.set(t()); use_(x); }
+ok: fn f() { let x=Some(pin!(t())); use_(x); }
+ok: fn f() { let x=(pin!(t()),1); use_(x); }
+ok: fn f() { let x={ pin!(t()) }; use_(x); }
+ok: fn f() { let x=if c() { pin!(t()) } else { pin!(t()) }; use_(x); }
+ok: fn f() { let x=match 1 { _=>pin!(t()) }; use_(x); }
+ok: fn f() { let x=id(pin!(t())); }
+ok: fn f() { id(pin!(t())); }
+ok: fn f() { use_(pin!(t())); }
+E0716: fn f() { let x; x=pin!(t()); use_(x); }
+E0716: fn f() { let x; { x=pin!(t()); } use_(x); }
+E0716: fn f() { let x={ let y=pin!(t()); y }; use_(x); }
+ok: fn f() { let x={ let y=1; pin!(t()) }; use_(x); }
+E0382: fn f() { let s=t(); let x=pin!(s); drop(s); }
+E0716: fn f() { let mut v=vec![]; for i in 0..2 { v.push(pin!(t())); } }
+ok: fn f() { for i in 0..2 { let x=pin!(t()); use_(x); } }
+E0515: fn f<'a>()->Pin<&'a mut String> { pin!(t()) }
+ok: fn f() { let n=pin!(t()).len(); }
+E0716,E0716 BUT E0716: fn f() { let n=pin!(t()).as_mut(); use_(n); }
+E0716: fn f() { let r=&mut *pin!(t()); use_(r); }
+ok: fn f() { let x=pin!(async { 1 }); let y=x; }
+ok: fn f() { let mut s=t(); { let x=pin!(&mut s); use_(x); } s.push('a'); }
+E0499: fn f() { let mut s=t(); let x=pin!(&mut s); s.push('a'); use_(x); }
+ok: fn f() { let mut s=t(); let x=pin!(&mut s); use_(x); s.push('a'); }
+ok: fn f() { let c=||{ let x=pin!(t()); use_(x); }; c(); }
+E0515: fn f() { let c=||pin!(t()); }
+ok: fn f() { if let Some(x)=Some(pin!(t())) { use_(x); } }
+ok: fn f() { match pin!(t()) { x=>use_(x) } }
+ok: fn f() { while let Some(x)=Some(pin!(t())) { use_(x); } }
+ok: async fn f() { let x=pin!(async { 1 }); x.await; }
+ok: async fn f() { pin!(async { 1 }).await; }
+E0716: #2021 fn f() { let &ref x=*&&t(); use_(x); }
+ok: #2021 fn f() { let &ref x=&t(); use_(x); }
+ok: #2021 fn f() { let (ref x,_)=(t(),1); use_(x); }
+ok: #2021 fn f() { let &(ref x,_)=&(t(),1); use_(x); }
+E0716: #2021 fn f() { let &(ref x,_)=id(&(t(),1)); use_(x); }
+ok: #2021 fn f() { let (&ref x,_)=(&t(),1); use_(x); }
+E0716: #2021 fn f() { let (&ref x,ref y)=(id(&t()),1); use_(x); }
+ok: #2021 fn f() { let (&_,ref y)=(id(&1),t()); use_(y); }
+ok: #2021 fn f() { let W(ref x)=W(t()); use_(x); }
+ok: #2021 fn f() { let &W(ref x)=&W(t()); use_(x); }
+ok: #2021 fn f() { let ref x=*&t(); use_(x); }
+E0716: #2021 fn f() { let ref x=*id(&t()); use_(x); }
+ok: #2021 fn f() { let ref x=id(t()); use_(x); }
+ok: #2021 fn f() { let ref mut x=t(); use_(x); }
+ok: #2021 fn f() { let [ref x,_]=[t(),t()]; use_(x); }
+ok: #2021 fn f() { let &[ref x,_]=&[t(),t()]; use_(x); }
+ok: #2021 fn f() { let x@W(ref y)=&W(1); }
+ok: #2021 fn f() { let Some(ref x)=Some(t()) else { return }; use_(x); }
+ok: #2021 fn f() { let Some(&ref x)=Some(&t()) else { return }; use_(x); }
+E0716: #2021 fn f() { let Some(&ref x)=Some(id(&t())) else { return }; use_(x); }
+ok: #2021 fn f() { let &Some(ref x)=&Some(t()) else { return }; use_(x); }
+ok: #2021 fn f() { let ref x=(t(),1).0; use_(x); }
+ok: #2021 fn f() { let ref x=&t(); use_(x); }
+E0716: #2021 fn f() { let ref x=id(&t()); use_(x); }
