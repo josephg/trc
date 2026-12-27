@@ -1117,7 +1117,7 @@ fn check_flat_bound(g: &'static G, fx: &mut Fx, at: u32, b: Bound) {
         let of = g.tyname(g.intern(Tk::Proj(b.tr & !BIND, x)));
         fail(at, format!("type mismatch resolving `{of} == {}`", g.tyname(t)));
     }
-    g.unmet(at, b.tr, args).raise();
+    g.unmet(Written::at(at), b.tr, args).raise();
 }
 
 /// Evaluates the constants and statics, and checks them. `needs_std`: see `entry::check`.
@@ -1144,7 +1144,7 @@ fn constants(g: &'static G, fx: &mut Fx, lib: bool, needs_std: bool, traits: boo
             let c = &g.consts[(c & !attr::OWN) as usize];
             let tr = g.galloc_fn(0).map_or(0, |x| x.0);
             if !g.holds(tr, c.ty, 0) {
-                g.unmet(c.tok + 1, tr, c.ty).raise();
+                g.unmet(Written::at(c.tok + 1), tr, c.ty).raise();
             }
         }
     }

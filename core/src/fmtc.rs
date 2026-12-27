@@ -517,7 +517,7 @@ impl Fx<'_> {
                 fail(tk, "format argument must be a string literal");
             }
             if what != 0 {
-                self.oblige(self.lang(La::DISPLAY), a.0, tk);
+                self.oblige(self.lang(La::DISPLAY), a.0, Written::at(tk));
             }
             if text.is_empty() {
                 return Some((
@@ -715,7 +715,7 @@ impl Fx<'_> {
         }
         for x in &out {
             if let Piece::Arg { arg, kind, width, prec, .. } = x {
-                self.oblige(self.lang(KINDS[*kind as usize]), args[*arg].0, starts[*arg]);
+                self.oblige(self.lang(KINDS[*kind as usize]), args[*arg].0, Written::at(starts[*arg]));
                 for c in [width, prec] {
                     if let Count::Arg(a) = c {
                         self.must(t::USIZE, args[*a].0);

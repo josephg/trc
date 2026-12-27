@@ -243,8 +243,8 @@ impl Sort {
 impl Kind {
     /// That of the type which should implement the trait. None if too little is known of it.
     fn of(g: &G, unmet: &Unmet) -> Option<Kind> {
-        if unmet.me != NONE {
-            return Some(Kind { ty: unmet.me, of: Sort::of(g, unmet.me) });
+        if let Some(ty) = unmet.me {
+            return Some(Kind { ty, of: Sort::of(g, ty) });
         }
         let of = match unmet.name.as_str() {
             "{integer}" | "{float}" => Sort::Number,

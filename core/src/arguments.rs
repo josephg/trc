@@ -18,20 +18,32 @@ struct Given {
     ty: Option<Ty>,
 }
 
+/// An argument that is given for one that is taken, by their numbers from 0.
+#[derive(Clone, Copy)]
+struct Pair {
+    given: usize,
+    taken: usize,
+}
+
 /// Pairs of what is given and what is taken that fit each other, in their order, and as many as possible.
-fn pairs(given: usize, taken: usize, fits: impl Fn(usize, usize) -> bool) -> Vec<(usize, usize)> {
+fn pairs(given: usize, taken: usize, fits: impl Fn(Pair) -> bool) -> Vec<Pair> {
     // How many there are at most from the i-th and the j-th on.
     let mut most = vec![vec![0; taken + 1]; given + 1];
     for i in (0..given).rev() {
         for j in (0..taken).rev() {
-            let with = if fits(i, j) { 1 + most[i + 1][j + 1] } else { 0 };
+            let with = if fits(Pair { given: i, taken: j }) {
+                1 + most[i + 1][j + 1]
+            } else {
+                0
+            };
             most[i][j] = with.max(most[i + 1][j]).max(most[i][j + 1]);
         }
     }
     let (mut i, mut j, mut pairs) = (0, 0, vec![]);
     while i < given && j < taken {
-        if fits(i, j) && most[i][j] == 1 + most[i + 1][j + 1] {
-            pairs.push((i, j));
+        let pair = Pair { given: i, taken: j };
+        if fits(pair) && most[i][j] == 1 + most[i + 1][j + 1] {
+            pairs.push(pair);
             (i, j) = (i + 1, j + 1);
         } else if most[i][j] == most[i][j + 1] {
             j += 1;
@@ -99,15 +111,18 @@ impl Fx<'_> {
             given.push(Given { from, to: crate::recover::part_end(g, from, close), ty });
         }
         let params: Vec<Ty> = params.iter().map(|ty| self.norm(*ty, false)).collect();
-        let fits = |i: usize, j: usize| {
-            given[i].ty.is_none_or(|ty| {
-                let same = self.same(params[j], ty) != 0;
-                same || ty == t::NEVER || crate::conversions::coerces(&self.tn(params[j]), &self.tn(ty))
+        let fits = |pair: Pair| {
+            let wanted = params[pair.taken];
+            given[pair.given].ty.is_none_or(|ty| {
+                let same = self.same(wanted, ty) != 0;
+                same || ty == t::NEVER || crate::conversions::coerces(&self.tn(wanted), &self.tn(ty))
             })
         };
         let pairs = pairs(given.len(), params.len(), fits);
-        let missing: Vec<usize> = (0..params.len()).filter(|j| pairs.iter().all(|pair| pair.1 != *j)).collect();
-        let extra: Vec<usize> = (0..given.len()).filter(|i| pairs.iter().all(|pair| pair.0 != *i)).collect();
+        let missing: Vec<usize> = (0..params.len())
+            .filter(|j| pairs.iter().all(|pair| pair.taken != *j))
+            .collect();
+        let extra: Vec<usize> = (0..given.len()).filter(|i| pairs.iter().all(|pair| pair.given != *i)).collect();
         // Neither: an argument is there that `#[cfg]` takes away.
         if missing.is_empty() == extra.is_empty() {
             return None;
@@ -117,7 +132,7 @@ impl Fx<'_> {
         let (text, way);
         if extra.is_empty() {
             // Before which one they are to stand.
-            let next = pairs.iter().find(|pair| pair.1 > missing[0]).map(|pair| &given[pair.0]);
+            let next = pairs.iter().find(|pair| pair.taken > missing[0]).map(|pair| &given[pair.given]);
             let names: Vec<String> = missing.iter().map(|j| self.tn(params[*j])).collect();
             let label = match names.len() {
                 1 => format!("argument #{} of type `{}` is missing", missing[0] + 1, names[0]),
@@ -177,17 +192,11 @@ impl Fx<'_> {
 }
 
 /// The changes that put `/* T */` where arguments are missing.
-fn missing_ones(
-    missing: &[usize],
-    names: &[String],
-    pairs: &[(usize, usize)],
-    given: &[Given],
-    open: u32,
-) -> Vec<Edit> {
+fn missing_ones(missing: &[usize], names: &[String], pairs: &[Pair], given: &[Given], open: u32) -> Vec<Edit> {
     let mut way: Vec<Edit> = vec![];
     for (j, name) in missing.iter().zip(names) {
         let written = format!("/* {name} */");
-        let next = pairs.iter().find(|pair| pair.1 > *j).map(|pair| given[pair.0].from);
+        let next = pairs.iter().find(|pair| pair.taken > *j).map(|pair| given[pair.given].from);
         let new = match (next, given.last()) {
             (Some(next), _) => Edit::before(next, format!("{written}, ")),
             (None, Some(last)) => Edit::behind(last.to - 1, format!(", {written}")),

@@ -62,8 +62,8 @@ pub struct Unmet {
     pub tr: u32,
     /// Its name, with a path if there is another of that name.
     pub of: String,
-    /// The type, or `NONE` if it is not known.
-    pub me: u32,
+    /// The type, if it is known.
+    pub me: Option<u32>,
     pub name: String,
     pub args: Vec<String>,
     /// The trait that is asked for, if that is implemented only for what implements `tr`; else the same.
@@ -133,7 +133,34 @@ impl Edit {
         Edit { from: tok + 1, to: tok + 1, is_behind: true, with: with.into() }
     }
 }
+/// Where something is asked for, and told if it does not hold: at a token of the program, or nowhere if the compiler
+/// itself asks, for code that it makes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Written(Option<std::num::NonZeroU32>);
+impl Written {
+    pub const NOWHERE: Written = Written(None);
+    pub fn at(tok: u32) -> Written {
+        Written(std::num::NonZeroU32::new(tok))
+    }
+    /// At the token before the one at `behind`.
+    pub fn before(behind: u32) -> Written {
+        behind.checked_sub(1).map_or(Written::NOWHERE, Written::at)
+    }
+    pub fn token(self) -> Option<u32> {
+        self.0.map(|tok| tok.get())
+    }
+    pub fn or(self, other: Written) -> Written {
+        Written(self.0.or(other.0))
+    }
+    /// The same for `CompileError::tok`.
+    pub fn raised_at(self) -> u32 {
+        self.token().unwrap_or_default()
+    }
+}
 impl CompileError {
+    pub fn on(site: Written, msg: impl Into<String>) -> CompileError {
+        CompileError::new(site.raised_at(), msg)
+    }
     pub fn new(tok: u32, msg: impl Into<String>) -> CompileError {
         CompileError { tok, msg: msg.into(), at: None, placed: false, spot: 0, more: None }
     }

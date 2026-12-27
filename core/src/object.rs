@@ -1238,7 +1238,7 @@ impl Fx<'_> {
         self.ltl.extend(l);
         for b in g.dyn_asks(tr, d) {
             let a = self.inst(b.args, gv);
-            self.oblige(b.tr, a, tk);
+            self.oblige(b.tr, a, Written::at(tk));
         }
         self.proofs.pop();
     }
@@ -1338,7 +1338,7 @@ impl Fx<'_> {
                 if g.is_auto(b.tr) && !a2.contains(&b.tr) && self.sup_args(me, b.tr).is_none() {
                     return None;
                 }
-                self.oblige(b.tr, b.args, tk);
+                self.oblige(b.tr, b.args, Written::at(tk));
             }
             if !up {
                 return Some(e.typed(w));
@@ -1364,7 +1364,7 @@ impl Fx<'_> {
             if mods(f) == 0 && (f == t::STR || matches!(self.lk(f), Lt::Slice(_))) {
                 let at = crate::attr::start_of(g, self.p);
                 for b in self.dyn_parts(o, f) {
-                    self.oblige(b.tr, b.args, at);
+                    self.oblige(b.tr, b.args, Written::at(at));
                 }
                 self.no_size(f, at);
             }
@@ -1374,7 +1374,7 @@ impl Fx<'_> {
             self.no_size(f, crate::attr::start_of(g, self.p));
         }
         for b in self.dyn_parts(o, f) {
-            self.oblige(b.tr, b.args, tk);
+            self.oblige(b.tr, b.args, Written::at(tk));
         }
         let p = self.s(e);
         let l = self.tuple(&[f, o]);

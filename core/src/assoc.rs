@@ -396,7 +396,7 @@ impl G {
             let itself = self.tyname(self.intern(Tk::Proj(it, args)));
             fail(0, format!("overflow evaluating the requirement `{itself} == _`"));
         }
-        self.unmet(0, tr, of).raise()
+        self.unmet(Written::NOWHERE, tr, of).raise()
     }
     /// The arguments of the trait in those of associated type `it`, and its own if it has any (else `()`), see gat.rs.
     #[inline]

@@ -2,7 +2,7 @@
 //! error that the one at hand does not become. The words are those of `FromResidual` in its library, and of
 //! `try_conversion_context` (MIT or Apache-2.0). Only for errors.
 use super::*;
-use crate::around::own_fns;
+use crate::around::{fn_around, own_adts};
 use crate::fail::{Applicability, Edit, Labelled, Remark, Unmet};
 use crate::lex::odd;
 use crate::marks::Extent;
@@ -12,18 +12,15 @@ const CONVERSION: &str =
 
 /// Is the token at `tok` such a `?`, and trait `tr` none of those that make it one?
 pub fn converts(g: &G, tok: u32, tr: u32) -> bool {
-    tok != 0
-        && g.tok(tok) == odd::QUEST
+    g.tok(tok) == odd::QUEST
         && tr != g.lang[La::TRY as usize]
         && !matches!(g.name(g.traits[tr as usize].name), "FromResidual" | "Residual")
 }
 
 /// The first line where `?` at `tok` needs `bound`, an `Error: Trait` that does not hold.
 #[cold]
-pub fn message(g: &G, tok: u32, tr: u32, me: &str, bound: &str) -> Option<String> {
-    if !converts(g, tok, tr) {
-        return None;
-    }
+pub fn message(g: &G, site: Written, tr: u32, me: &str, bound: &str) -> Option<String> {
+    site.token().filter(|tok| converts(g, *tok, tr))?;
     Some(if tr == g.lang[La::CFROM as usize] {
         format!("`?` couldn't convert the error to `{me}`")
     } else {
@@ -50,8 +47,7 @@ pub fn reasons(g: &G, tok: u32, unmet: &Unmet) -> (Vec<Labelled>, Vec<Remark>) {
     let mut remarks = vec![];
     let own = |name: &str| {
         let name = name.split('<').next().unwrap_or("");
-        let is_named = |a: &&Adt| a.tok != 0 && g.name(a.name) == name;
-        (g.base.adts as usize..g.adts.len()).map(|i| &g.adts[i]).find(is_named)
+        own_adts(g).find(|a| g.name(a.name) == name)
     };
     let from = unmet.args.first().map_or("", |x| x);
     let lacks = own(&unmet.name)
@@ -75,8 +71,7 @@ enum Around<'g> {
 }
 impl Around<'_> {
     fn of(g: &G, tok: u32) -> Around<'_> {
-        let inside = |f: &&Func| f.body != 0 && (f.body..g.behind_tree(f.body)).contains(&tok);
-        let around = own_fns(g).filter(inside).max_by_key(|f| f.body);
+        let around = fn_around(g, tok);
         let from = around.map_or(0, |f| f.body);
         let is_closure = |start: &u32| {
             matches!(g.tok(*start), k::OR | k::OROR)
@@ -130,6 +125,18 @@ fn with_result(g: &G, f: &Func) -> Remark {
     }
 }
 
+/// A `?` that cannot leave what it is in.
+pub(super) struct Wrong<'a> {
+    /// The type of what is before it, and that of what it should leave with a value.
+    pub value: Ty,
+    pub result: Ty,
+    /// Which of the types of core these are.
+    pub kind_of_value: Option<&'a str>,
+    pub kind_of_result: Option<&'a str>,
+    /// "a function"
+    pub context: &'a str,
+}
+
 impl Fx<'_> {
     /// The types that `ty` is given.
     fn arguments_of(&self, ty: Ty) -> Vec<Ty> {
@@ -142,27 +149,24 @@ impl Fx<'_> {
             _ => vec![],
         }
     }
-    /// `e`, that the `?` at `tk` on a value of type `ty` cannot leave what gives a `result`, with its reasons. `kinds`:
-    /// which of the types of core `result` and `ty` are. `context`: "a function".
+    /// `e`, that a `?` cannot leave what it is in, with its reasons.
     #[cold]
     pub(super) fn with_labels(
         &self,
         e: CompileError,
-        (ty, result): (Ty, Ty),
-        kinds: (Option<&str>, Option<&str>),
-        context: &str,
+        Wrong { value, result, kind_of_value, kind_of_result, context }: Wrong,
     ) -> CompileError {
         let (g, tk) = (self.g, e.tok);
         let own = self.tn(result);
-        let args = self.arguments_of(ty);
+        let args = self.arguments_of(value);
         // What goes on with nothing in it.
-        let left = match (kinds.1, &args[..]) {
+        let left = match (kind_of_value, &args[..]) {
             (Some("Result"), [_, error]) => format!("Result<!, {}>", self.tn(*error)),
             (Some("Option"), _) => "Option<!>".into(),
             (Some("ControlFlow"), [value, ..]) => format!("ControlFlow<{}, !>", self.tn(*value)),
-            _ => self.tn(ty),
+            _ => self.tn(value),
         };
-        let label = match kinds {
+        let label = match (kind_of_result, kind_of_value) {
             (Some("Result"), Some("Option")) => {
                 format!("use `.ok_or(...)?` to provide an error compatible with `{own}`")
             }
@@ -173,7 +177,7 @@ impl Fx<'_> {
             _ => format!("cannot use the `?` operator in {context} that returns `{own}`"),
         };
         let mut e = e.label(label);
-        let of_head = match kinds.0 {
+        let of_head = match kind_of_result {
             Some("Option") => "this function returns an `Option`",
             Some("Result") => "this function returns a `Result`",
             Some(_) => "this function returns a `ControlFlow`",
@@ -185,7 +189,7 @@ impl Fx<'_> {
         if let Some(head) = around.head(g, of_head).filter(|_| !is_block) {
             e = e.beside(head.tok, head.extent, head.label);
         }
-        if kinds == (Some("ControlFlow"), Some("ControlFlow")) {
+        if (kind_of_result, kind_of_value) == (Some("ControlFlow"), Some("ControlFlow")) {
             let text = "unlike `Result`, there's no `From`-conversion performed for `ControlFlow`";
             e = e.remark(Remark { level: "note", text: text.into(), ..Remark::default() });
         }
@@ -193,7 +197,7 @@ impl Fx<'_> {
         if let Around::Fn(f) = around {
             let is_free = f.of_trait().is_none() && f.home.as_impl().is_none();
             let has_none = g.tok(g.behind_tree(f.sig)) != k::ARROW;
-            if is_free && has_none && !f.asyn && !is_block && kinds.1 == Some("Result") {
+            if is_free && has_none && !f.asyn && !is_block && kind_of_value == Some("Result") {
                 e = e.remark(with_result(g, f));
             }
         }

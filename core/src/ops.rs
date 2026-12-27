@@ -60,9 +60,9 @@ impl<'g> Fx<'g> {
     }
     /// `f(self)`, where what is missing for a trait is told at `at`.
     pub(super) fn for_op(&mut self, at: u32, f: impl FnOnce(&mut Self) -> E) -> E {
-        self.opat = at;
+        self.opat = Written::at(at);
         let e = crate::glob::moved(self.p, || at, || f(self));
-        self.opat = 0;
+        self.opat = Written::NOWHERE;
         e
     }
     /// The same for the operator of the trait `tr` at `at`, which these types may not have at all.
@@ -71,7 +71,7 @@ impl<'g> Fx<'g> {
         let l = self.tuple(&[a, b]);
         self.fuel = FUEL;
         if !self.may(tr, l, 0) {
-            self.unproved(tr, l, at);
+            self.unproved(tr, l, Written::at(at));
         }
         self.gated("cannot call non-const operator");
     }
@@ -1063,7 +1063,7 @@ impl<'g> Fx<'g> {
                 self.tuple(&[t, i])
             };
             if !behind {
-                self.oblige(b, args, if self.st != 0 { self.st } else { self.p - 1 });
+                self.oblige(b, args, Written::at(if self.st != 0 { self.st } else { self.p - 1 }));
             } else if !self.may_implement(b, args) {
                 return NOREF;
             }
@@ -1373,7 +1373,7 @@ impl<'g> Fx<'g> {
     }
     fn question0(&mut self, e: E) -> E {
         let tk = self.p - 1;
-        if self.cur == u32::MAX && !self.incl && self.coro.out == NONE && self.cx.iter().all(|c| c.label < TRYBIKE) {
+        if self.in_constant() && self.cx.iter().all(|c| c.label < TRYBIKE) {
             let e = CompileError::new(tk, "return statement outside of function body");
             e.marking(crate::marks::Extent::Token).unlabelled().raise();
         }
@@ -1585,13 +1585,21 @@ impl<'g> Fx<'g> {
             ),
         };
         let e = CompileError::new(tk, text).with_code(277);
-        self.with_labels(e, (ty, result), (kind(result).copied(), kind(ty).copied()), context)
+        let (kind_of_value, kind_of_result) = (kind(ty).copied(), kind(result).copied());
+        self.with_labels(e, question_mark::Wrong { value: ty, result, kind_of_value, kind_of_result, context })
             .raise()
+    }
+    fn is_async(&self) -> bool {
+        self.coro.out != NONE
+    }
+    /// Is what is read the value of a constant, and no closure or `async` block in it?
+    fn in_constant(&self) -> bool {
+        self.cur == u32::MAX && !self.incl && !self.is_async()
     }
     /// What body this is, as rustc calls it.
     #[cold]
     fn where_it_is(&self) -> &'static str {
-        if self.coro.out != NONE {
+        if self.is_async() {
             return if self.cur != u32::MAX && self.g.fns[self.cur as usize].asyn && self.vbase == 0 {
                 "an async function"
             } else {
@@ -1601,7 +1609,7 @@ impl<'g> Fx<'g> {
         if self.incl {
             return "a closure";
         }
-        if self.cur == u32::MAX {
+        if self.in_constant() {
             return "a constant";
         }
         if self.self_ty != NONE {

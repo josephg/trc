@@ -512,7 +512,7 @@ impl Fx<'_> {
             self.aout = self.pair(l.last().unwrap().1).1;
         }
         for (tr, a, tk) in l {
-            self.oblige(tr, a, tk);
+            self.oblige(tr, a, Written::at(tk));
         }
         r
     }
@@ -611,7 +611,7 @@ impl Fx<'_> {
             .collect();
         self.hiding = old;
         for (tr, a) in l {
-            self.oblige(tr, a, self.p.saturating_sub(1));
+            self.oblige(tr, a, Written::before(self.p));
         }
         v
     }

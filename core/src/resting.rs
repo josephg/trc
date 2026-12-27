@@ -45,7 +45,8 @@ impl Fx<'_> {
     fn left_over(&self) -> Option<&'static str> {
         left_over!(self;
             rest {
-                ub: self.g.ub, head_rlx: 0, asker: None, st: 0, opat: 0, tail: 0, branch: (0, 0), own_adt: NONE,
+                ub: self.g.ub, head_rlx: 0, asker: None, st: 0, opat: Written::NOWHERE, tail: 0, branch: (0, 0),
+                    own_adt: NONE,
                     cut: (0, NOREF),
                 marking: false, bound_at: 0, block_start: 0, last_call: 0, last_side: 0, dead: false, div: false,
                 nostruct: false, need_safe: false, mwant: NONE, counted: (0, 0), hinted: 0, guess: false,

@@ -250,15 +250,16 @@ const DERIVABLE: [&str; 9] = ["Copy", "Clone", "PartialEq", "PartialOrd", "Eq", 
 /// `#[derive(..)]` for a type of this program all fields of which have the trait.
 pub fn derived(g: &G, unmet: &Unmet) -> Option<Remark> {
     let name = g.name(g.traits[unmet.tr as usize].name);
-    if unmet.me == NONE || !g.in_lib(g.traits[unmet.tr as usize].module) || !DERIVABLE.contains(&name) {
+    let me = unmet.me?;
+    if !g.in_lib(g.traits[unmet.tr as usize].module) || !DERIVABLE.contains(&name) {
         return None;
     }
-    let adt = g.adt(unmet.me).filter(|adt| adt.tok != 0 && mods(unmet.me) == 0)?;
+    let adt = g.adt(me).filter(|adt| adt.tok != 0 && mods(me) == 0)?;
     let is_own = (g.base.adts as usize..g.adts.len()).any(|i| g.adts[i].tok == adt.tok);
     if !is_own || g.old_spot(adt.tok).is_some() || !unmet.args.is_empty() || name == "Default" && adt.is_enum() {
         return None;
     }
-    let of_fields = g.all_fields(unmet.me);
+    let of_fields = g.all_fields(me);
     let holds = |ty: Ty| {
         let args = if g.traits[unmet.tr as usize].np == 1 {
             ty
@@ -344,7 +345,7 @@ pub fn restricted_operand(g: &G, tok: u32, tr: u32, name: &str) -> Option<Remark
         &Unmet {
             tr,
             of: g.name(g.traits[tr as usize].name).into(),
-            me: NONE,
+            me: None,
             name: name.into(),
             args,
             asked: tr,

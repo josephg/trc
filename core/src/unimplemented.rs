@@ -280,8 +280,8 @@ pub fn explained(g: &G, unmet: &Unmet, tok: u32, derives: bool) -> Derived {
 /// The type, if it is one of this program.
 fn definition(g: &G, unmet: &Unmet) -> Option<Labelled> {
     let adt = match unmet.me {
-        NONE => crate::labels::own_type(g, &unmet.name)?,
-        me => g.adt(me).filter(|_| mods(me) == 0)?,
+        None => crate::labels::own_type(g, &unmet.name)?,
+        Some(me) => g.adt(me).filter(|_| mods(me) == 0)?,
     };
     let is_own = adt.tok != 0 && (g.base.adts as usize..g.adts.len()).any(|i| g.adts[i].tok == adt.tok);
     let tok = crate::labels::head_of(g, Some(adt.tok).filter(|_| is_own)?);
