@@ -463,7 +463,7 @@ impl<C: Gen> Worker<C> {
             c.depth(ins.depth);
             depends(k.lib);
             if g.old.making {
-                let big = inline::Inl::is_big(k) && k.lib & pre::DEPENDS == 0;
+                let big = inline::Inl::is_big(g, ins.f, k) && k.lib & pre::DEPENDS == 0;
                 let is_own = inl.as_ref().is_some_and(|x| x.is_own(ins.f, k));
                 note(if big { pre::BIG } else { 0 } | if is_own { pre::OWN } else { 0 });
             }

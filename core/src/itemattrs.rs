@@ -433,7 +433,7 @@ fn inline_word(g: &G, p: u32, end: u32) -> Option<u32> {
         return None;
     }
     match g.name(g.tok(p + 2) >> 6) {
-        "always" => Some(HINT),
+        "always" => Some(HINT | crate::attr::EAGER),
         "never" => Some(NEVER),
         _ => None,
     }
