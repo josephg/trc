@@ -656,6 +656,8 @@ pub fn align(old: &Func) -> Func {
 pub fn simplify_with(old: &Func, known: &HashMap<Value, Value>, idle: &HashSet<(Block, usize)>) -> Func {
     rewrite(old, known, idle, Renamed::default())
 }
+/// So many empty blocks in a row are passed over.
+const PASSED: usize = 8;
 fn rewrite(old: &Func, known: &HashMap<Value, Value>, idle: &HashSet<(Block, usize)>, mut names: Renamed) -> Func {
     let g = Graph::of(old);
     let (always, wanted) = (always(old, &g), wanted(old, &g, known));
@@ -722,6 +724,28 @@ fn rewrite(old: &Func, known: &HashMap<Value, Value>, idle: &HashSet<(Block, usi
                 names.set(r, n);
             }
         }
+        // A block that does nothing but go back to where its loop begins is passed over, so that a loop of one block is one. What it
+        // passes was there before it. Others stay: `choice` wants both arms of a question.
+        let over = |e: &Edge| {
+            let mut e = e.clone();
+            for _ in 0..PASSED {
+                let data = &old.blocks[e.to];
+                match &data.end {
+                    End::Jump(next)
+                        if data.steps.is_empty()
+                            && data.parameters.is_empty()
+                            && next.to != e.to
+                            && g.before[e.to].len() == 1
+                            && g.dominates(next.to, b)
+                            && joins(next.to).is_none() =>
+                    {
+                        e = next.clone()
+                    }
+                    _ => break,
+                }
+            }
+            e
+        };
         let edge = |new: &mut Func, names: &mut Renamed, e: &Edge| {
             let kept: Vec<Value> = old.blocks[e.to]
                 .parameters
@@ -741,9 +765,13 @@ fn rewrite(old: &Func, known: &HashMap<Value, Value>, idle: &HashSet<(Block, usi
                 }
                 continue;
             }
-            End::Jump(e) => End::Jump(edge(&mut new, &mut names, e)),
+            End::Jump(e) => End::Jump(edge(&mut new, &mut names, &over(e))),
             End::Branch(v, yes, no) => {
                 let v = names.of(old, &mut new, *v);
+                let (far_yes, far_no) = (over(yes), over(no));
+                // Two ways to one block that pass different things nobody could tell apart.
+                let is_clear = far_yes.to != far_no.to || far_yes == far_no;
+                let (yes, no) = if is_clear { (&far_yes, &far_no) } else { (yes, no) };
                 let (yes, no) = (edge(&mut new, &mut names, yes), edge(&mut new, &mut names, no));
                 match new.constant(v) {
                     Some(0) => End::Jump(no),
