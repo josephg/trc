@@ -160,17 +160,17 @@ fn is_in_body(made: &[Expansion], mut call: u32, bodies: &[(u32, u32)]) -> bool 
 }
 
 /// By fn from `G::base.fns` to `end`: is it one that nobody calls?
-pub fn find(g: &G, end: u32) -> Vec<bool> {
+pub fn find(g: &G, end: FnId) -> Vec<bool> {
     let lo = g.base.fns;
     let body = |i: usize| {
-        let b = g.fns[lo as usize + i].body;
+        let b = g.fns[lo.nth(i as u32)].body;
         (b, b + g.tok(b).payload())
     };
     let may = |i: &usize| {
-        let f = &g.fns[lo as usize + i];
-        f.body != 0 && f.import == 0 && f.home.is_own() && !g.is_short(lo + *i as u32)
+        let f = &g.fns[lo.nth(*i as u32)];
+        f.body != 0 && f.import == 0 && f.home.is_own() && !g.is_short(lo.nth(*i as u32))
     };
-    let mut idle = vec![false; (end - lo) as usize];
+    let mut idle = vec![false; end.behind(lo) as usize];
     let list: Vec<usize> = (0..idle.len()).filter(may).collect();
     if list.is_empty() {
         return idle;
@@ -181,11 +181,11 @@ pub fn find(g: &G, end: u32) -> Vec<bool> {
         before: vec![0; idle.len()],
         idle: vec![],
         todo: vec![],
-        known: (lo as usize..g.fns.len()).map(|f| g.fns[f].sig).collect(),
+        known: lo.run((g.fns.len() - lo.row()) as u32).map(|f| g.fns[f].sig).collect(),
     };
     for &i in &list {
         idle[i] = true;
-        let name = g.fns[lo as usize + i].name as usize;
+        let name = g.fns[lo.nth(i as u32)].name as usize;
         if let Some(x) = n.of.get_mut(name) {
             n.before[i] = std::mem::replace(x, i as u32 + 1);
         } else {
@@ -205,33 +205,26 @@ pub fn find(g: &G, end: u32) -> Vec<bool> {
         vec![]
     };
     // The compiler calls these, by the `main` that it makes.
-    let macros: Vec<u32> = if *g.procmac {
+    let macros: Vec<FnId> = if *g.procmac {
         g.mac_fns().iter().map(|m| m.f).collect()
     } else {
         vec![]
     };
     // A C library may ask for what has a name for the linker.
-    let named: Vec<u32> = g
-        .exports
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|x| x.0)
-        .filter(|f| f & crate::attr::OWN == 0)
-        .collect();
+    let named: Vec<FnId> = g.exports.lock().unwrap().iter().filter_map(|x| x.0.as_fn()).collect();
     // What the system starts is a fn made around `main`, with the same signature.
-    let main: Vec<u32> = if *g.main == NONE || *g.testing {
+    let main: Vec<FnId> = if g.main.is_none() || *g.testing {
         vec![]
     } else {
-        let sig = g.fns[*g.main as usize].sig;
+        let sig = g.fns[g.main.unwrap()].sig;
         list.iter()
-            .map(|i| lo + *i as u32)
-            .filter(|f| g.fns[*f as usize].sig == sig)
+            .map(|i| lo.nth(*i as u32))
+            .filter(|f| g.fns[*f].sig == sig)
             .collect()
     };
     for f in g.roots().into_iter().chain(main).chain(named).chain(tests).chain(macros) {
         if (lo..end).contains(&f) {
-            n.call(f - lo);
+            n.call(f.behind(lo));
         }
     }
     while let Some(i) = n.todo.pop() {

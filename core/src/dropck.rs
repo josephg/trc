@@ -86,7 +86,7 @@ impl Fx<'_> {
         let mut i = 0;
         while let Some(&id) = all.get(i) {
             i += 1;
-            crate::ceval::fields(g, id);
+            crate::ceval::fields(g, id as usize);
             let x = &g.adts[id as usize];
             let (n, np) = (g.lifes_of(x.lt).len(), x.np as usize);
             let is = |l: La| g.lang[l as usize] == id;

@@ -52,7 +52,7 @@ impl Fx<'_> {
             let c = &g.consts[ConstId::at(item & !IN_CONST)];
             Asker { name: c.name, of: c.self_ty, params: c.np as usize, args }
         } else {
-            let f = &g.fns[item as usize];
+            let f = &g.fns[FnId::at(item)];
             Asker { name: f.name, of: f.self_ty, params: f.nig as usize, args }
         };
         let Some(at) = name_before(g, asker.name, tk) else {
@@ -145,7 +145,7 @@ impl Fx<'_> {
                     own.push(def);
                     own.extend((next != 0).then(|| mkdef(d::CANDS, next - 1)));
                 } else if x != 0 && dk(x) == d::FN {
-                    let f = &g.fns[di(x)];
+                    let f = &g.fns[FnId::of(x)];
                     if f.has_self && f.nib != 0 && self.may_be(f.self_ty, ty) && !self.reaches(f, ty) {
                         return true;
                     }
@@ -156,7 +156,7 @@ impl Fx<'_> {
             let is_derived = self.adt_of(ty).is_some_and(|a| g.adts[a as usize].derive & 3 != 0);
             let mut named = self.named_here(name);
             while let Some((tr, item)) = named.next(g) {
-                let is_method = dk(item) == d::FN && g.fns[di(item)].has_self;
+                let is_method = dk(item) == d::FN && g.fns[FnId::of(item)].has_self;
                 if !is_method || g.traits[tr].np != 1 || !self.is_in_scope(tr) {
                     continue;
                 }

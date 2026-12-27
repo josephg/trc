@@ -194,7 +194,7 @@ impl G {
             Tk::App(a, s, n) => (a, self.tylist.slice(s as usize, n as usize)),
             _ => return vec![],
         };
-        crate::ceval::fields(self, a);
+        crate::ceval::fields(self, a as usize);
         let ad = &self.adts[a as usize];
         let mut l = vec![];
         let mut add = |v: u32, f: u32, n: u32| {
@@ -239,14 +239,14 @@ impl G {
     }
     /// The code of the `drop` that type `t` itself implements.
     pub fn own_drop(&self, a: &Adt, t: Ty, depth: u32) -> CodeRef {
-        let f = di(self.iitems[self.timpls[a.drop as usize - 1].items as usize]) as u32;
-        if self.fns[f as usize].np == 0 {
+        let f = FnId::of(self.iitems[self.timpls[a.drop as usize - 1].items as usize]);
+        if self.fns[f].np == 0 {
             return self.plain_fn(f);
         }
         let Some(s) = self.select(DROP, t, 0) else {
             fail(a.tok, "`Drop` is not implemented for all types of this kind")
         };
-        self.instance_code(f, s.iargs, depth)
+        self.instance_code(f.into(), s.iargs, depth)
     }
     /// Where in a box of type `t` the pointer is.
     pub fn box_ptr(&self, t: Ty) -> i32 {
@@ -278,8 +278,8 @@ impl G {
     /// What to call to drop a box with what is in it. Its `drop` only frees the memory.
     pub fn box_drop(&self, t: Ty, depth: u32) -> CodeRef {
         let s = self.select(self.lang_tr(La::BOXDROP), t, 0).unwrap();
-        let f = di(self.iitems[self.timpls[s.im as usize].items as usize]) as u32;
-        self.instance_code(f, s.iargs, depth)
+        let f = FnId::of(self.iitems[self.timpls[s.im as usize].items as usize]);
+        self.instance_code(f.into(), s.iargs, depth)
     }
     /// What to call, and with what offset into the value, to drop a value of type `t`, which needs it: the one `drop`
     /// that is concerned if there is only one, else the drop glue of the type.
@@ -298,7 +298,7 @@ impl G {
                 break self.box_drop(u, depth);
             }
             if self.coro(u).is_some() {
-                break self.instance_code(FCORO, self.intern_tuple(&[u]), depth);
+                break self.instance_code(FCORO.into(), self.intern_tuple(&[u]), depth);
             }
             if let Tk::Array(e, n) = self.tys[u as usize] {
                 if n == 1 {
@@ -322,7 +322,7 @@ impl G {
             u = l[0].2;
         };
         let r = if r == CodeRef::NONE {
-            self.instance_code(FDROP, u, depth)
+            self.instance_code(FDROP.into(), u, depth)
         } else {
             r
         };
@@ -335,7 +335,7 @@ impl G {
         if self.layout(t).lg <= al {
             self.drop_target(t, depth)
         } else {
-            (self.instance_code(FMOVED, t, depth), 0)
+            (self.instance_code(FMOVED.into(), t, depth), 0)
         }
     }
 }

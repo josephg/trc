@@ -25,7 +25,7 @@ fn members(g: &G) -> &Members {
         };
         let fns = g.all(&g.fns).filter(|i| of_type(g.fns[*i].self_ty, g.fns[*i].home));
         let consts = g.all(&g.consts).filter(|i| of_type(g.consts[*i].self_ty, g.consts[*i].home));
-        let mut all: Members = fns.map(|i| (g.fns[i].name, mkdef(d::FN, i as u32))).collect();
+        let mut all: Members = fns.map(|i| (g.fns[i].name, i.def())).collect();
         all.extend(consts.map(|i| (g.consts[i].name, i.def())));
         all.sort_by_key(|x| (g.name(x.0), x.1));
         all
@@ -99,7 +99,7 @@ impl Fx<'_> {
     fn has_member(&mut self, ty: Ty, def: Def) -> bool {
         let g = self.g;
         let (home, of) = match dk(def) {
-            d::FN => (g.fns[di(def)].home, g.fns[di(def)].self_ty),
+            d::FN => (g.fns[FnId::of(def)].home, g.fns[FnId::of(def)].self_ty),
             _ => (g.consts[ConstId::of(def)].home, g.consts[ConstId::of(def)].self_ty),
         };
         // `members` has none of an impl of a trait.
@@ -160,7 +160,7 @@ impl Fx<'_> {
         let limit = name.chars().count().max(3) / 3;
         let mut found: Members = vec![];
         for &(sym, def) in members(g) {
-            let fits = !only_methods || dk(def) == d::FN && g.fns[di(def)].has_self;
+            let fits = !only_methods || dk(def) == d::FN && g.fns[FnId::of(def)].has_self;
             if !fits || g.name(sym) == name {
                 continue;
             }
@@ -171,7 +171,7 @@ impl Fx<'_> {
         }
         // What two traits have is not proposed, unless the type itself has it.
         let is_own = |def: Def| match dk(def) {
-            d::FN => g.fns[di(def)].home.is_own(),
+            d::FN => g.fns[FnId::of(def)].home.is_own(),
             _ => g.consts[ConstId::of(def)].home.is_own(),
         };
         let own: Vec<u32> = found.iter().filter(|x| is_own(x.1)).map(|x| x.0).collect();
@@ -186,8 +186,10 @@ impl Fx<'_> {
         let g = self.g;
         let arguments = arguments(g, tok);
         let (kind, takes) = match dk(def) {
-            d::FN if g.fns[di(def)].has_self => ("a method", Some(g.fns[di(def)].nparams.saturating_sub(1) as usize)),
-            d::FN => ("an associated function", Some(g.fns[di(def)].nparams as usize)),
+            d::FN if g.fns[FnId::of(def)].has_self => {
+                ("a method", Some(g.fns[FnId::of(def)].nparams.saturating_sub(1) as usize))
+            }
+            d::FN => ("an associated function", Some(g.fns[FnId::of(def)].nparams as usize)),
             _ => ("an associated constant", None),
         };
         let text = format!("there is {kind} `{}` with a similar name", g.name(sym));
@@ -405,7 +407,7 @@ impl Fx<'_> {
         let all = members(g);
         let mut methods = all
             .iter()
-            .filter(|x| x.0 == name && dk(x.1) == d::FN && g.fns[di(x.1)].has_self);
+            .filter(|x| x.0 == name && dk(x.1) == d::FN && g.fns[FnId::of(x.1)].has_self);
         let Some(&(_, def)) = methods.find(|x| types.iter().any(|ty| self.has_member(*ty, x.1))) else {
             return;
         };
@@ -415,7 +417,7 @@ impl Fx<'_> {
         if is_assigned {
             error.help("methods are immutable and cannot be assigned to").raise();
         }
-        let list = vec!["_"; g.fns[di(def)].nparams.saturating_sub(1) as usize].join(", ");
+        let list = vec!["_"; g.fns[FnId::of(def)].nparams.saturating_sub(1) as usize].join(", ");
         let edit = Edit { from: at + 1, to: at + 1, is_behind: true, with: format!("({list})") };
         let help = Remark {
             level: "help",

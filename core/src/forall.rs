@@ -33,7 +33,7 @@ impl<'g> Fx<'g> {
     /// the last is known early if the result that is expected of the call, in `hints` from `h` on, tells `U`: rustc
     /// keeps such a type as it is written until then. Without a `for` it is a variable by then.
     #[cold]
-    pub(super) fn told_by_result(&mut self, f: usize, ps: &mut [Ty], h: usize) {
+    pub(super) fn told_by_result(&mut self, f: FnId, ps: &mut [Ty], h: usize) {
         let fun = self.g.fns[f];
         if !self.g.names_any_fn(fun.sig, fun.body) {
             return;
@@ -282,7 +282,7 @@ impl<'g> Fx<'g> {
         let Some(f) = callee else {
             return false;
         };
-        let f = &g.fns[f as usize];
+        let f = &g.fns[f];
         let params = g.tylist.slice(f.params as usize, f.nparams as usize);
         let by_ref = |t: Ty| mods(t) != 0 && g.deref(t).0 <= MUTREF;
         params

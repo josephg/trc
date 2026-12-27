@@ -398,7 +398,7 @@ impl Fx<'_> {
                 self.push_arg(a);
             }
         }
-        self.call_end(f as usize, base, ND, 0, ret)
+        self.call_end(f, base, ND, 0, ret)
     }
     fn half_up(&mut self, a: Ref) -> Ref {
         match self.b.cval(a) {

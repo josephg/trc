@@ -239,7 +239,7 @@ impl Inl {
         let g = self.g;
         let i = b.insts[n];
         let x = i.b as usize;
-        if i.a & GENF != 0 || b.extra[x] & NARGS != 3 || g.pw != 8 || g.name(g.fns[i.a as usize].name) != "memset" {
+        if i.a & GENF != 0 || b.extra[x] & NARGS != 3 || g.pw != 8 || g.name(g.fns[FnId::at(i.a)].name) != "memset" {
             return None;
         }
         let c = self.at(b, w, b.extra[x + 4]).0;

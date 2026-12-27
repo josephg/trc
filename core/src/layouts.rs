@@ -178,8 +178,7 @@ pub fn endless_closure(g: &G, circle: &[Ty]) -> ! {
     if c.kind < CORO {
         fail(c.tok, "cannot resolve opaque type");
     }
-    let f = c.own;
-    let of_fn = f != NOWN && g.fns[f as usize].asyn && c.tok <= g.fns[f as usize].body;
+    let of_fn = c.own.get().is_some_and(|f| g.fns[f].asyn && c.tok <= g.fns[f].body);
     fail(
         c.tok,
         format!(
@@ -1089,7 +1088,7 @@ impl G {
                 self.lay_ok(ty, (f.size as u64).saturating_mul(self.count(n)), f.lg)
             }
             Tk::Struct(a) | Tk::Enum(a) => {
-                crate::ceval::fields(self, a);
+                crate::ceval::fields(self, a as usize);
                 let ad = self.adts[a as usize];
                 let _in = Inside::enter(self, ty, &ad);
                 if ad.np != 0 {
@@ -1112,7 +1111,7 @@ impl G {
                 l
             }
             Tk::App(a, s, n) => {
-                crate::ceval::fields(self, a);
+                crate::ceval::fields(self, a as usize);
                 let ad = self.adts[a as usize];
                 let _in = Inside::enter(self, ty, &ad);
                 let args = self.tylist.slice(s as usize, n as usize);
@@ -1200,7 +1199,7 @@ impl G {
             self.variants.slice(a.variants as usize, a.nvariants as usize).iter()
         };
         if vs().any(|v| v.kind != 2) {
-            crate::ceval::fields(self, a);
+            crate::ceval::fields(self, a as usize);
         }
         self.adts[a as usize].drop == 0
             && !crate::fx::wide::is_wide(self.adts[a as usize].repr >> attr::INT)
@@ -1212,7 +1211,7 @@ impl G {
     /// What a constructor of `a` needs, if constants are evaluated before all fields and discriminants are known.
     #[cold]
     pub fn early(&self, a: u32) {
-        crate::ceval::fields(self, a);
+        crate::ceval::fields(self, a as usize);
         let x = self.adts[a as usize];
         if x.np != 0 {
             if x.is_enum() {

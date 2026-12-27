@@ -416,7 +416,7 @@ pub struct Facts {
     /// Was something told that is not reached because of what ended last?
     pub told: bool,
     /// The fns called last, with the ends of the arguments; values that are not used but should be.
-    calls: Vec<(u32, u32)>,
+    calls: Vec<(FnId, u32)>,
     unused: Vec<(u32, String)>,
     /// Statements that are only a path, and whether they drop a value.
     paths: Vec<(u32, bool)>,
@@ -430,7 +430,7 @@ pub struct Facts {
     /// Where a field is named, by `.` or in `offset_of!`, with the struct it is of: by its `Adt::tok`.
     pub fields: Vec<(u32, u32)>,
     /// Where the name of a fn is that is called, and the fn; or that of a variable, and `NONE`.
-    called: Vec<(u32, u32)>,
+    called: Vec<(u32, Option<FnId>)>,
     /// Where a method is named, and the trait it was found in, or `NONE`.
     pub methods: Vec<(u32, Option<TraitId>)>,
     /// A union is made by a field of this name, and has others.
@@ -456,7 +456,7 @@ impl Facts {
         let (q, n) = std::mem::take(&mut self.last);
         self.names[i] = if n == sym { q } else { 0 };
         if self.names[i] != 0 {
-            self.called.push((q, NONE));
+            self.called.push((q, None));
             self.vars.entry(q).or_insert(0);
         }
     }
@@ -466,7 +466,7 @@ impl Facts {
         let Some(n) = self.names.get(i).filter(|n| **n != 0) else {
             return;
         };
-        self.called.push((q, NONE));
+        self.called.push((q, None));
         let prev = |mut p: u32| {
             p -= 1;
             while g.tok(p).kind() == k::NTO {
@@ -516,19 +516,19 @@ impl Facts {
         self.block != 0
     }
     /// Fn `f` is called, with arguments that end at `q`.
-    pub fn call(&mut self, g: &G, f: usize, q: u32) {
+    pub fn call(&mut self, g: &G, f: FnId, q: u32) {
         if g.tok(q).kind() == k::RP {
             let mut name = open(g, q) - 1;
             if matches!(g.tok(name), k::GT | k::SHR) {
                 name = crate::spans::open_angle(g, name) - 2;
             }
             if g.mine(name) && g.tok(name).kind() == k::IDENT && g.tok(name).payload() == g.fns[f].name {
-                self.called.push((name, f as u32));
+                self.called.push((name, Some(f)));
             }
             if g.fns[f].ret == t::NEVER {
                 self.leaves(g, q);
             }
-            self.calls.push((f as u32, q));
+            self.calls.push((f, q));
         }
     }
     /// Node `i` of a pattern is made at `q`.
@@ -596,8 +596,8 @@ impl Facts {
 impl crate::fx::Fx<'_> {
     /// Fn `f` will be read; of the program, or of a library.
     #[cold]
-    pub fn begin_facts(&mut self, f: usize) {
-        self.lnt = if f >= self.g.base.fns as usize {
+    pub fn begin_facts(&mut self, f: FnId) {
+        self.lnt = if f >= self.g.base.fns {
             Some(Default::default())
         } else {
             None
@@ -644,7 +644,7 @@ impl crate::fx::Fx<'_> {
             .map(|n| format!("unused {n} that must be used"))
             .or_else(|| {
                 f.filter(|f| *f >= NBF && crate::collect::fn_attr(g, *f, "must_use").is_some())
-                    .map(|f| format!("unused return value of `{}` that must be used", g.name(g.fns[f as usize].name)))
+                    .map(|f| format!("unused return value of `{}` that must be used", g.name(g.fns[f].name)))
             });
         // An assignment: what is called last gives the value that is assigned.
         if assigns(g, a, z) {
@@ -1977,7 +1977,7 @@ impl crate::fx::Fx<'_> {
     }
 }
 /// What the bodies name, see `Facts`: fields, those that are only filled, methods with their traits, fns.
-type NamedThere = (Vec<(u32, u32)>, Vec<(u32, u32)>, Vec<(u32, Option<TraitId>)>, Vec<(u32, u32)>);
+type NamedThere = (Vec<(u32, u32)>, Vec<(u32, u32)>, Vec<(u32, Option<TraitId>)>, Vec<(u32, Option<FnId>)>);
 /// From the facts about bodies.
 fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) -> NamedThere {
     let f = std::mem::take(&mut *g.lint.facts.lock().unwrap());

@@ -110,8 +110,8 @@ impl Part {
 }
 impl Old {
     /// How many fns the images have.
-    pub fn fns(&self) -> u32 {
-        self.parts.last().map_or(0, |p| p.end()[1])
+    pub fn fns(&self) -> FnId {
+        self.parts.last().map_or(FnId::at(0), |p| FnId::at(p.end()[1]))
     }
 }
 #[derive(Default)]
@@ -132,7 +132,7 @@ pub struct Old {
     /// See `G::declared`, and what of `G::exports` these declarations name; what is found of both for an image being
     /// made.
     pub decls: Vec<(u32, u32)>,
-    pub named: Vec<(u32, u32)>,
+    pub named: Vec<(LinkedBits, u32)>,
     pub found: Mutex<[Vec<(u32, u32)>; 2]>,
     /// Of the real std, in order: a name that leads to what needs drop, and one of a module that has it.
     pub leads: Vec<(u32, u32)>,
@@ -387,9 +387,9 @@ impl G {
         i
     }
     /// For the image: see `WCLO`.
-    pub fn note_wide(&self, f: u32, n: u32, c: u32) {
+    pub fn note_wide(&self, f: Option<FnId>, n: u32, c: u32) {
         if self.old.making {
-            self.old.made.lock().unwrap().insert([WCLO, f, n, 0], c);
+            self.old.made.lock().unwrap().insert([WCLO, f.unwrap().bits(), n, 0], c);
         }
     }
     pub fn new_clo(&self, c: Clo) -> u32 {
@@ -454,23 +454,14 @@ impl G {
         });
     }
     /// The fn that instance `f` is of, or that its closure is in.
-    fn fn_behind(&self, f: u32) -> Option<&Func> {
-        let f = if f & CLOF != 0 {
-            self.clos[(f & !CLOF) as usize].own
-        } else {
-            f
-        };
-        if f == NOWN || f < NBF {
-            None
-        } else {
-            Some(&self.fns[f as usize])
-        }
+    fn fn_behind(&self, f: CallableBits) -> Option<&Func> {
+        self.fn_of(f.into()).filter(|f| *f >= NBF).map(|f| &self.fns[f])
     }
     /// Is `f` of a crate that differs from the program in the checks of `ub_checks()`? As in rustc, only the plain fns
     /// of a crate have them if the program has none. Nothing for the library.
     #[cold]
     #[inline(never)]
-    pub fn is_odd(&self, f: u32) -> Option<bool> {
+    pub fn is_odd(&self, f: CallableBits) -> Option<bool> {
         let x = self.fn_behind(f)?;
         if self.in_lib(x.module) {
             return None;
@@ -531,11 +522,11 @@ impl G {
         let n = self.insts.len();
         let on = |i: usize| {
             let x = &self.insts[i];
-            x.f >= NBF
-                && if x.f & CLOF != 0 {
+            x.f >= NBF.into()
+                && if x.f.is_closure() {
                     x.args != t::UNIT && !self.tuple_of(x.args).is_empty()
                 } else {
-                    let f = &self.fns[x.f as usize];
+                    let f = &self.fns[x.f.expect_fn()];
                     f.np != 0 || f.inl & crate::inline::HINT_ != 0
                 }
         };
@@ -576,7 +567,7 @@ impl G {
             }
         }
         for i in from..n {
-            if asks[i] && !have.contains(&i) && self.pbatch[i].end_fn == 0 {
+            if asks[i] && !have.contains(&i) && !self.pbatch[i].has_failed() {
                 self.other_of(i, TWIN);
             }
         }
@@ -655,7 +646,7 @@ impl G {
     }
     /// What the image found out of an instance: `BIG`, `OWN`. With the checks of `ub_checks()` another one may be
     /// short: it has less taken in. So may one without messages.
-    pub fn noted(&self, f: u32, args: Ty) -> u32 {
+    pub fn noted(&self, f: CallableBits, args: Ty) -> u32 {
         self.peek(f, args).filter(|i| *i < self.base.insts).map_or(0, |i| {
             let d = self.insts[i as usize].depth;
             if d & (LAX | STRICT) != 0 {
@@ -697,9 +688,12 @@ impl G {
         }
     }
     /// What `Inl::flat` finds for fn or closure `f`: `None`: the image does not know that for this program.
-    pub fn old_flat(&self, f: u32, wide: bool) -> Option<Option<&'static crate::ir::Kept>> {
+    pub fn old_flat(&self, f: CallableBits, wide: bool) -> Option<Option<&'static crate::ir::Kept>> {
         let o = &*self.old;
-        let (kind, i) = if f & CLOF != 0 { (CLOIR, f & !CLOF) } else { (FNIR, f) };
+        let (kind, i) = match f.get() {
+            Callable::Closure(c) => (CLOIR, c),
+            Callable::Fn(f) => (FNIR, f.bits()),
+        };
         let p = o.parts.iter().rfind(|p| p.from[1 + kind] <= i)?;
         let at = *p.irs[if wide { WIDEIR } else { kind }].get((i - p.from[1 + kind]) as usize)? as usize;
         let mask = o.mask.load(Relaxed);
@@ -829,12 +823,12 @@ pub fn make<C: crate::cg::Gen + 'static>(
 ) -> Vec<CompileError> {
     // What is read now is read as in a program: as if this crate were done.
     let (base, direct) = (*g.base, *g.direct);
-    g.base.get_mut().fns = g.fns.len() as u32;
-    *g.direct.get_mut() = u32::MAX;
+    g.base.get_mut().fns = FnId::at(g.fns.len() as u32);
+    *g.direct.get_mut() = FnId::at(u32::MAX);
     // What could not be made before is left to the program.
     g.old.mask.store(0, Relaxed);
     let (from, i0) = (g.old.parts.last().map_or([0; 4], |p| p.end()), g.base.insts as usize);
-    let first = from[1].max(NBF);
+    let first = from[1].max(NBF.bits());
     g.pbatch.set_len(i0);
     // What every program reaches, first and with all that it uses: so the pages with it are few.
     let hot: HashMap<&str, Vec<&str>> = include_str!("lib/hot.txt")
@@ -845,7 +839,7 @@ pub fn make<C: crate::cg::Gen + 'static>(
         })
         .collect();
     let mut paths: HashMap<u32, String> = HashMap::default();
-    for f in first as usize..g.fns.len() {
+    for f in (first as usize..g.fns.len()).map(|f| FnId::at(f as u32)) {
         let x = &g.fns[f];
         if x.np == 0
             && x.body != 0
@@ -854,23 +848,24 @@ pub fn make<C: crate::cg::Gen + 'static>(
                 .get(&**paths.entry(x.module).or_insert_with(|| g.module_path(x.module)))
                 .is_some_and(|l| l.contains(&g.name(x.name)))
         {
-            g.instance(f as u32, t::UNIT, 0);
+            g.instance(f.into(), t::UNIT, 0);
         }
     }
     // Around nearly every `main`: `lang_start::<()>`.
     let start = g.syms.find("lang_start");
-    for f in first as usize..g.fns.len() {
+    for f in (first as usize..g.fns.len()).map(|f| FnId::at(f as u32)) {
         let x = &g.fns[f];
         if Some(x.name) == start && x.np == 1 && x.body != 0 && g.module_path(x.module) == "std::rt" {
-            g.instance(f as u32, g.intern_tuple(&[t::UNIT]), 0);
+            g.instance(f.into(), g.intern_tuple(&[t::UNIT]), 0);
         }
     }
     // See `NAMES`. `resolve` finds a name and `Symbol::name` makes it readable; `<SymbolName as Display>::fmt` prints
     // it. Nobody calls the last two if the first finds nothing, but they lead to rustc-demangle, a third of a small
     // program.
-    let names: Vec<u32> = (first..g.fns.len() as u32)
+    let names: Vec<FnId> = (first as usize..g.fns.len())
+        .map(|f| FnId::at(f as u32))
         .filter(|f| {
-            let x = &g.fns[*f as usize];
+            let x = &g.fns[*f];
             if x.np != 0 || x.body == 0 || !matches!(g.name(x.name), "resolve" | "name" | "fmt") {
                 return false;
             }
@@ -884,50 +879,51 @@ pub fn make<C: crate::cg::Gen + 'static>(
         })
         .collect();
     // wasm has no `resolve`, and nothing that makes names either.
-    let names = if names.iter().any(|f| g.name(g.fns[*f as usize].name) == "resolve") {
+    let names = if names.iter().any(|f| g.name(g.fns[*f].name) == "resolve") {
         names
     } else {
         vec![]
     };
     // They are not to be taken in, or the way around them is gone.
     for f in &names {
-        let x = g.fns.at(*f as usize);
+        let x = g.fns.at(*f);
         x.inl = x.inl & !crate::inline::HINT_ | crate::inline::NEVER;
     }
-    let mute = names.first().map(|_| g.instance(FDROP, t::UNIT, 0));
+    let mute = names.first().map(|_| g.instance(FDROP.into(), t::UNIT, 0));
     crate::subt("-");
     let (c, mut errs) = run(c, i0);
     crate::subt("what all use");
     let i1 = g.insts.len();
     // Now that the last one is here: what alloc declares.
-    for f in NBF..first {
-        let x = &g.fns[f as usize];
+    for f in NBF.run(first - NBF.bits()) {
+        let x = &g.fns[f];
         if x.body == x.sig && x.body != 0 && matches!(x.import, crate::attr::NOALLOC..=crate::attr::TOALLOC3) {
-            g.instance(f, t::UNIT, 0);
+            g.instance(f.into(), t::UNIT, 0);
         }
     }
-    for f in first as usize..g.fns.len() {
+    for f in (first as usize..g.fns.len()).map(|f| FnId::at(f as u32)) {
         let x = &g.fns[f];
         if x.np == 0 && x.body != 0 && x.of_trait().is_none() {
-            g.instance(f as u32, t::UNIT, 0);
+            g.instance(f.into(), t::UNIT, 0);
         }
     }
     if let Some(j) = mute {
         for f in names {
-            let i = g.instance(f, t::UNIT, 0);
+            let i = g.instance(f.into(), t::UNIT, 0);
             g.note_inst(i, NAMES);
             g.old.made.lock().unwrap().insert([MUTE, i, 0, 0], j);
         }
     }
     crate::subt("list");
     // Generic bodies, for programs to make instances of.
-    let l: Vec<u32> = (first..g.fns.len() as u32)
+    let l: Vec<FnId> = (first as usize..g.fns.len())
+        .map(|f| FnId::at(f as u32))
         .filter(|f| {
-            let x = &g.fns[*f as usize];
+            let x = &g.fns[*f];
             x.body != 0 && (x.np != 0 || x.opaques != 0)
         })
         .collect();
-    let each = |l: &[u32], f: &(dyn Fn(u32, &mut crate::fx::Fx<'static>) + Sync)| {
+    let each = |l: &[FnId], f: &(dyn Fn(FnId, &mut crate::fx::Fx<'static>) + Sync)| {
         crate::par::map(
             threads,
             l.len(),
@@ -939,7 +935,7 @@ pub fn make<C: crate::cg::Gen + 'static>(
                 }
                 r.err().map(|mut e| {
                     if e.tok == 0 {
-                        e.tok = g.fns[l[i] as usize].sig;
+                        e.tok = g.fns[l[i]].sig;
                     }
                     g.blame(&mut e);
                     e
@@ -956,8 +952,8 @@ pub fn make<C: crate::cg::Gen + 'static>(
     );
     // And for arguments without a size. What cannot be made is left to the program, if it asks.
     each(&l, &|f, fx| {
-        if g.fns[f as usize].np != 0 && fx.relaxed_of(f as usize) != 0 {
-            crate::instances::wide_ir(g, f, false, fx);
+        if g.fns[f].np != 0 && fx.relaxed_of(f) != 0 {
+            crate::instances::wide_ir(g, f.into(), false, fx);
         }
     });
     crate::subt("generic bodies");
@@ -1029,7 +1025,7 @@ pub fn make<C: crate::cg::Gen + 'static>(
         let second = |i: usize| g.wbodies.lock().unwrap().get(&(from[1] + i as u32)).and_then(|k| k.now());
         let kept = |i: usize| {
             if i < nf {
-                g.body(from[1] + i as u32)
+                g.body(FnId::at(from[1] + i as u32))
             } else if i < nf + nc {
                 g.clos[from[2] as usize + i - nf].kept
             } else {
@@ -1055,11 +1051,11 @@ pub fn make<C: crate::cg::Gen + 'static>(
                     let (i, body) = l[j];
                     let wide = i >= nf + nc;
                     let f = if i < nf {
-                        from[1] + i as u32
+                        FnId::at(from[1] + i as u32).into()
                     } else if wide {
-                        from[1] + (i - nf - nc) as u32
+                        FnId::at(from[1] + (i - nf - nc) as u32).into()
                     } else {
-                        (from[2] as usize + i - nf) as u32 | CLOF
+                        CallableBits::closure((from[2] as usize + i - nf) as u32)
                     };
                     guard(|| inl.flat(f, body, wide)).unwrap_or(None)
                 },
@@ -1109,17 +1105,17 @@ pub fn make<C: crate::cg::Gen + 'static>(
     let c: &'static C = Box::leak(Box::new(c));
     let n = g.insts.len();
     g.pbatch.set_len(n);
-    let galloc = |f: u32| {
-        f >= NBF
-            && f & CLOF == 0
-            && g.fns[f as usize].body == g.fns[f as usize].sig
-            && matches!(g.fns[f as usize].import, crate::attr::TOALLOC..=crate::attr::TOALLOC3)
+    let galloc = |f: CallableBits| {
+        f.as_fn()
+            .filter(|f| *f >= NBF)
+            .map(|f| &g.fns[f])
+            .is_some_and(|x| x.body == x.sig && matches!(x.import, crate::attr::TOALLOC..=crate::attr::TOALLOC3))
     };
     for i in i0..n {
         let x = g.insts.at(i);
-        x.depth = ALL | (g.pbatch[i].end_fn != 0) as u32 * FAILED | galloc(x.f) as u32 * GALLOC;
+        x.depth = ALL | g.pbatch[i].has_failed() as u32 * FAILED | galloc(x.f) as u32 * GALLOC;
         let b = g.pbatch.at(i);
-        (b.first_fn, b.end_fn) = (0, 0);
+        (b.first_fn, b.end_fn) = (FnId::at(0), FnId::at(0));
     }
     for (i, f) in g.old.notes.lock().unwrap().iter() {
         g.insts.at(*i as usize).depth |= f;
@@ -1139,7 +1135,12 @@ pub fn make<C: crate::cg::Gen + 'static>(
             let u = c.unw();
             [bytes(&u.frs), &u.rows, bytes(&u.rel)]
         },
-        lines: [bytes(notes.leak()), ready.leak(), bytes(g.asked(from[1]).leak()), bytes(g.starts(from[1]).leak())],
+        lines: [
+            bytes(notes.leak()),
+            ready.leak(),
+            bytes(g.asked(FnId::at(from[1])).leak()),
+            bytes(g.starts(FnId::at(from[1])).leak()),
+        ],
     });
     *g.base.get_mut() = base;
     *g.direct.get_mut() = direct;

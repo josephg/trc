@@ -431,7 +431,7 @@ impl Fx<'_> {
     }
     /// Does rustc promote the value of a call of `f`, which has no arguments?
     #[cold]
-    pub(super) fn promotable_fn(&self, f: usize) -> bool {
+    pub(super) fn promotable_fn(&self, f: FnId) -> bool {
         let x = &self.g.fns[f];
         self.g.in_core(x.module)
             && matches!(self.g.name(x.name), "size_of" | "align_of" | "min_value" | "max_value" | "null" | "null_mut")
@@ -704,7 +704,7 @@ impl Fx<'_> {
     /// How many parameters struct `a` has, and its fields.
     fn prom_fields(&self, a: u32) -> (u32, &'static [Field]) {
         let g = self.g;
-        crate::ceval::fields(g, a);
+        crate::ceval::fields(g, a as usize);
         let a = &g.adts[a as usize];
         (a.np as u32, unsafe { &*(g.fields.slice(a.fields as usize, a.nfields as usize) as *const [Field]) })
     }
@@ -997,7 +997,7 @@ impl Fx<'_> {
     }
     /// Has the fn the attribute `rustc_promotable`?
     #[cold]
-    fn marked_promotable(&self, f: usize) -> bool {
+    fn marked_promotable(&self, f: FnId) -> bool {
         let q = self.g.fns[f].sig - 1;
         crate::attr::attr_of(self.g, q, "rustc_promotable") != crate::attr::head_of(self.g, q)
     }
@@ -1203,10 +1203,10 @@ impl Fx<'_> {
                 self.pt = t::NEVER;
                 let adt = match dk(vd) {
                     // Those that rustc marks as `rustc_promotable`.
-                    d::FN if u.kind() == k::LP && g.tok(q + 1) != k::RP && g.in_core(g.fns[di(vd)].module) => {
+                    d::FN if u.kind() == k::LP && g.tok(q + 1) != k::RP && g.in_core(g.fns[FnId::of(vd)].module) => {
                         self.targs.clear();
                         self.tq.clear();
-                        let f = &g.fns[di(vd)];
+                        let f = &g.fns[FnId::of(vd)];
                         if g.name(f.name) != "new"
                             || !matches!(self.adt_of(f.ret), Some(a)
                                 if matches!(g.name(g.adts[a as usize].name), "RawWakerVTable" | "RangeInclusive"))
@@ -1215,12 +1215,12 @@ impl Fx<'_> {
                         }
                         return self.prom_list(q + 1, q + u.payload(), &mut vec![]);
                     }
-                    d::FN if u.kind() == k::LP && g.tok(q + 1) == k::RP && g.in_core(g.fns[di(vd)].module) => {
+                    d::FN if u.kind() == k::LP && g.tok(q + 1) == k::RP && g.in_core(g.fns[FnId::of(vd)].module) => {
                         self.targs.clear();
                         self.tq.clear();
-                        self.pt = match g.name(g.fns[di(vd)].name) {
+                        self.pt = match g.name(g.fns[FnId::of(vd)].name) {
                             "size_of" | "align_of" => t::USIZE,
-                            "min_value" | "max_value" => g.fns[di(vd)].ret,
+                            "min_value" | "max_value" => g.fns[FnId::of(vd)].ret,
                             "null" | "null_mut" => t::NEVER,
                             _ => return None,
                         };
@@ -1230,12 +1230,12 @@ impl Fx<'_> {
                     d::FN
                         if u.kind() == k::LP
                             && g.tok(q + 1) == k::RP
-                            && g.fns[di(vd)].sig != 0
-                            && self.marked_promotable(di(vd)) =>
+                            && g.fns[FnId::of(vd)].sig != 0
+                            && self.marked_promotable(FnId::of(vd)) =>
                     {
                         self.targs.clear();
                         self.tq.clear();
-                        self.pt = g.fns[di(vd)].ret;
+                        self.pt = g.fns[FnId::of(vd)].ret;
                         return Some(q + 2);
                     }
                     // A unit struct may have a `Fn` trait, or a `Deref` to a fn, and so may the enum of a unit variant.
@@ -1246,7 +1246,7 @@ impl Fx<'_> {
                     // What an opaque type stands for is not known to constants.
                     d::FN if u.kind() != k::LP => {
                         let _: Option<()> = self.no_path();
-                        return (g.fns[di(vd)].opaques == 0).then_some(q);
+                        return (g.fns[FnId::of(vd)].opaques == 0).then_some(q);
                     }
                     _ if td != 0 && dk(td) == d::TYPE => match g.tys[di(td)] {
                         Tk::Struct(a) | Tk::App(a, ..) => a,

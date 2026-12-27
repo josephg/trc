@@ -184,11 +184,11 @@ impl Fx<'_> {
         }
     }
     /// The signature of a fn item type.
-    fn fn_sig(&mut self, f: u32, a: Ty) -> (Ty, Ty) {
+    fn fn_sig(&mut self, f: FnId, a: Ty) -> (Ty, Ty) {
         let l = self.elems(a);
         let gv = self.ltl.len() as u32;
         self.ltl.extend(l);
-        let f = self.g.fns[f as usize];
+        let f = self.g.fns[f];
         let l: Vec<Ty> = (0..f.nparams)
             .map(|i| {
                 let t = self.g.tylist[(f.params + i) as usize];
@@ -337,7 +337,7 @@ impl Fx<'_> {
         if match self.lk_any(x) {
             Lt::FnPtr(l, _) => marks(&self.elems(l)).1 & 6 != 0,
             Lt::FnDef(f, _) => {
-                let f = &self.g.fns[f as usize];
+                let f = &self.g.fns[f];
                 f.unsaf || f.vari
             }
             _ => false,
@@ -520,7 +520,7 @@ impl Fx<'_> {
 
     // ------------------------------------------------------------ fn values
     /// Fn `f` used as a value: its type arguments are at `ltl[gv..]`.
-    pub(super) fn fn_value(&mut self, f: usize, gv: u32, tk: u32) -> E {
+    pub(super) fn fn_value(&mut self, f: FnId, gv: u32, tk: u32) -> E {
         let fun = self.g.fns[f];
         if !fun.home.is_own() || fun.nb != 0 {
             self.oblige_call(f, gv);
@@ -528,7 +528,7 @@ impl Fx<'_> {
         let l: Vec<Ty> = (gv..gv + fun.np as u32)
             .map(|i| self.norm(self.ltl[i as usize], false))
             .collect();
-        if f as u32 == self.g.traits[CLONE].f0 {
+        if f == self.g.traits[CLONE].f0 {
             // It has no code: `|x| x.clone()`.
             let (t, u) = (l[0], self.ptr_to(l[0], REF));
             return self.closure_with(tk, false, &[u], t, ND, |s, v| {
@@ -539,15 +539,15 @@ impl Fx<'_> {
             });
         }
         let a = self.tuple(&l);
-        self.sized_named(f as u32, a);
+        self.sized_named(f, a);
         if fun.np != 0 {
             self.note_unsized_values(f, &l, tk);
         }
-        E::new(self.mkfndef(f as u32, a), Unit)
+        E::new(self.mkfndef(f, a), Unit)
     }
     /// Fn `f` with type arguments `args` is named as a value: which types that may have no size does it take as values?
     /// Whether they have one is asked when they are known, unless the crate allows parameters without a size.
-    fn note_unsized_values(&mut self, f: usize, args: &[Ty], tk: u32) {
+    fn note_unsized_values(&mut self, f: FnId, args: &[Ty], tk: u32) {
         let fun = &self.g.fns[f];
         for ty in self.g.tylist.slice(fun.params as usize, fun.nparams as usize) {
             let number = ty.wrapping_sub(t::PARAM0);
@@ -651,7 +651,7 @@ impl Fx<'_> {
         }
         let gv = self.app_args(ty);
         let f = self.g.ctor_fn(x);
-        self.fn_value(f as usize, gv, tk)
+        self.fn_value(f, gv, tk)
     }
     /// The body of one: its parameters are the fields.
     pub(super) fn ctor_body(&mut self, x: Def, ty: Ty, ptys: &[Ty], pls: &[V]) {
@@ -677,14 +677,14 @@ impl Fx<'_> {
             let f = g
                 .symbol_fn(["__rdl_alloc", "__rdl_dealloc", "__rdl_realloc", "__rdl_alloc_zeroed"][k as usize])
                 .unwrap();
-            let (base, x) = (self.args.len(), g.fns[f as usize]);
+            let (base, x) = (self.args.len(), g.fns[f]);
             for (i, (_, v)) in ptys.iter().zip(pls).enumerate() {
                 let ty = g.tylist[x.params as usize + i];
                 let v = self.rv(E::new(ty, *v));
                 self.push_val(v);
             }
             self.uns = true;
-            let e = self.call_end(f as usize, base, ND, self.ltl.len() as u32, NONE);
+            let e = self.call_end(f, base, ND, self.ltl.len() as u32, NONE);
             return self.ret_(e);
         }
         let e = self.const_place(ConstId::at(own));
@@ -703,10 +703,8 @@ impl Fx<'_> {
             let ty = self.ptr_to(t::U8, MPTR);
             self.rv(E::new(ty, p.v()))
         });
-        let layout = g
-            .tylist
-            .slice(g.fns[f as usize].params as usize, g.fns[f as usize].nparams as usize)
-            [if ptr.is_some() { 2 } else { 1 }];
+        let layout =
+            g.tylist.slice(g.fns[f].params as usize, g.fns[f].nparams as usize)[if ptr.is_some() { 2 } else { 1 }];
         let base = self.args.len();
         self.push_val(l[0]);
         self.push_val(l[1]);
@@ -722,7 +720,7 @@ impl Fx<'_> {
         if k == 2 {
             self.push_val(l[2]);
         }
-        let e = self.call_end(f as usize, base, ND, gv, NONE);
+        let e = self.call_end(f, base, ND, gv, NONE);
         self.ret_(e);
     }
     /// Is a value of this type a fn item, or a closure that captures nothing?
@@ -758,7 +756,7 @@ impl Fx<'_> {
             if told {
                 mark = self.sig_mark(fi);
             }
-            let f = &self.g.fns[fi as usize];
+            let f = &self.g.fns[fi];
             if f.intr != 0
                 && self.g.in_core(f.module)
                 && !self.g.in_core(self.module)
@@ -853,7 +851,7 @@ impl Fx<'_> {
         let mut a = self.elems(a);
         let m = match self.lk_any(f) {
             Lt::FnPtr(b, _) => marks(&self.elems(b)).1,
-            Lt::FnDef(f, _) => self.g.fn_marks(&self.g.fns[f as usize]) as u8,
+            Lt::FnDef(f, _) => self.g.fn_marks(&self.g.fns[f]) as u8,
             _ => 0,
         };
         if marks(&a).1 & 2 != 0 || m != marks(&a).1 + 2 {
@@ -1198,10 +1196,10 @@ impl Fx<'_> {
     #[cold]
     fn marked_const(&self, ty: Ty) -> bool {
         let g = self.g;
-        if self.cur == u32::MAX || self.sh(ty).wrapping_sub(t::PARAM0) >= t::NPARAM {
+        if self.cur.is_none() || self.sh(ty).wrapping_sub(t::PARAM0) >= t::NPARAM {
             return true;
         }
-        let f = &g.fns[self.cur as usize];
+        let f = &g.fns[self.cur.unwrap()];
         // What a trait says of `Self` is not looked at.
         if f.of_trait().is_some() && !f.home.is_impl() {
             return true;
@@ -1238,7 +1236,7 @@ impl Fx<'_> {
         self.tl.flush();
         // An own impl of `Fn` was called as a fn.
         if self.tl.calls.len() == calls || self.tl.calls.last().is_none_or(|c| c.to != self.tl.val) {
-            self.tl_called(NONE as usize, 0, given, tk, r.ty(), 0);
+            self.tl_called(None, 0, given, tk, r.ty(), 0);
         } else {
             self.tl.given.truncate(given);
         }
@@ -1304,7 +1302,7 @@ impl Fx<'_> {
             let gv = self.ltl.len() as u32;
             let l = self.elems(a);
             self.ltl.extend(l);
-            return self.call(f as usize, base, 0, ND, gv, want);
+            return self.call(f, base, 0, ND, gv, want);
         }
         if let (true, Some((_, params, _))) = (self.telling, self.callable(ty)) {
             self.note_taken_closure(ty, params);
@@ -1427,7 +1425,7 @@ impl Fx<'_> {
         else if kind == 1 && f != FPTR {
             self.b.gargs.push(t::UNIT);
         }
-        self.b.gcalls.push((f, a, self.b.gargs.len() as u32 - a));
+        self.b.gcalls.push((f.into(), a, self.b.gargs.len() as u32 - a));
         if once {
             self.owe_callee(ty, me);
         }
@@ -1614,7 +1612,7 @@ impl Fx<'_> {
     }
     /// Arguments of a call of `f`, starting with a closure for parameter `i`.
     #[inline(never)]
-    pub(super) fn clo_args(&mut self, f: usize, i: u32, gv: u32, h: usize) {
+    pub(super) fn clo_args(&mut self, f: FnId, i: u32, gv: u32, h: usize) {
         // What is asked of the closure says what its parameters are.
         self.oblige_call(f, gv);
         let fun = self.g.fns[f];
@@ -1627,10 +1625,10 @@ impl Fx<'_> {
         if self.hints.len() > h {
             self.told_by_result(f, &mut ps, h);
         }
-        self.args_from(&ps, h, Some((f as u32, gv)));
+        self.args_from(&ps, h, Some((f, gv)));
     }
     /// Evaluates arguments up to the `)`. `callee`: the fn and where its types are, if its bounds may settle some.
-    fn args_from(&mut self, ps: &[Ty], h: usize, callee: Option<(u32, u32)>) {
+    fn args_from(&mut self, ps: &[Ty], h: usize, callee: Option<(FnId, u32)>) {
         for (i, &pt) in ps.iter().enumerate() {
             if self.t() == k::HASH {
                 self.elem();
@@ -1749,7 +1747,7 @@ impl Fx<'_> {
     }
     /// Checks closures last although they are built in the order written: each argument becomes a piece of code that
     /// jumps to the next.
-    fn defer(&mut self, ps: &[Ty], at: &[u32], h: usize, callee: Option<(u32, u32)>) {
+    fn defer(&mut self, ps: &[Ty], at: &[u32], h: usize, callee: Option<(FnId, u32)>) {
         let n = ps.len();
         let id = self.b.loops.len() as u32;
         let p = self.pos();
@@ -2493,7 +2491,7 @@ impl Fx<'_> {
             params: 0,
             ret: 0,
             kept: None,
-            own: NOWN,
+            own: Maybe::NONE,
             up: NONE,
             asy: coro && self.coro.asy,
             nth: NONE,
@@ -3640,7 +3638,7 @@ impl Fx<'_> {
         // move of the reference.
         if self.wide {
             let nth = self.pclos.len() as u32;
-            if let Some(c) = self.g.nth_closure(self.cur, nth) {
+            if let Some(c) = self.cur.and_then(|f| self.g.nth_closure(f, nth)) {
                 kind = self.g.clos[c as usize].kind;
             }
         }
@@ -4190,7 +4188,7 @@ impl Fx<'_> {
     pub(super) fn note_simd(&mut self, fun: &Func, gv: u32) {
         let g = self.g;
         // rustc looks at them when it makes code, and for a constant it makes none.
-        if self.cur == u32::MAX || !g.name(fun.name).starts_with("simd_") {
+        if self.cur.is_none() || !g.name(fun.name).starts_with("simd_") {
             return;
         }
         // Back to the parentheses, and in front of these to the name.
@@ -4234,7 +4232,7 @@ impl Fx<'_> {
         for (n, c) in l.iter().enumerate() {
             // One of an image is as it was: others may be looking at it.
             if self.wide {
-                g.wclos.lock().unwrap().insert((self.cur, n as u32), c.id);
+                g.wclos.lock().unwrap().insert((self.cur.unwrap(), n as u32), c.id);
                 if !self.thunk {
                     g.note_wide(self.cur, n as u32, c.id);
                 }
@@ -4247,8 +4245,8 @@ impl Fx<'_> {
                 let x = g.clos.at(c.id as usize);
                 x.sibling = l[..n].iter().filter(|c| g.clos[c.id as usize].up == up).count() as u32;
                 (x.own, x.nth) = (
-                    self.cur,
-                    if self.cur == NOWN {
+                    self.cur.into(),
+                    if self.cur.is_none() {
                         crate::pre::Reading::of()
                     } else {
                         n as u32
@@ -4271,8 +4269,8 @@ impl Fx<'_> {
             (x.caps, x.ncaps, x.kind, x.params, x.ret) = (caps0, caps.len() as u32, c.kind, params, ret);
             x.real = if real == caps { caps0 } else { g.tylist.extend(&real) };
         }
-        if !self.wide && self.cur != NOWN && g.fns[self.cur as usize].np != 0 && !l.is_empty() {
-            let of = l.iter().enumerate().map(|(n, c)| ((self.cur, n as u32), c.id));
+        if let Some(cur) = self.cur.filter(|f| !self.wide && g.fns[*f].np != 0 && !l.is_empty()) {
+            let of = l.iter().enumerate().map(|(n, c)| ((cur, n as u32), c.id));
             g.first_clos.lock().unwrap().extend(of);
         }
         for c in &mut l {

@@ -19,9 +19,9 @@ pub fn check(g: &'static G, fx: &mut Fx, lib: bool) -> bool {
         tests(g);
         // Only native programs get the arguments that way.
         start(g, None, g.pw == 8);
-    } else if !lib && *g.start == 0 && g.firsts.lock().unwrap().iter().any(|x| x.1 >= attr::FIRST) {
+    } else if !lib && g.start.is_none() && g.firsts.lock().unwrap().iter().any(|x| x.1 >= attr::FIRST) {
         fail(0, "unsupported: code that runs before `main`, in a program without that of Rust");
-    } else if !lib && *g.main != u32::MAX && !g.feat(mac::NOMAIN) {
+    } else if !lib && g.main.is_some() && !g.feat(mac::NOMAIN) {
         return main_fn(g);
     }
     false
@@ -30,7 +30,7 @@ pub fn check(g: &'static G, fx: &mut Fx, lib: bool) -> bool {
 /// `G::start` is `fn(isize, *const *const u8) -> isize`, or without parameters if not `args`. `at`: where its body is,
 /// if not where it is itself.
 fn start(g: &G, at: Option<u32>, args: bool) {
-    let f = g.fns.at(*g.start as usize);
+    let f = g.fns.at(g.start.unwrap());
     let l = if args {
         vec![t::ISIZE, g.ptr_to(g.ptr_to(t::U8, CPTR), CPTR)]
     } else {
@@ -40,7 +40,7 @@ fn start(g: &G, at: Option<u32>, args: bool) {
 }
 
 fn main_fn(g: &G) -> bool {
-    let f = g.fns[*g.main as usize];
+    let f = g.fns[g.main.unwrap()];
     let not_allowed = |at: u32, what: &str| fail(at, format!("`main` function is not allowed to {what}"));
     if f.asyn {
         not_allowed(f.sig, "be `async`");
@@ -87,7 +87,7 @@ fn termination(g: &G) -> Option<TraitId> {
 /// May the fns with `#[test]` and `#[bench]` be called as such?
 fn tests(g: &G) {
     for t in &g.test_fns() {
-        let f = g.fns[t.f as usize];
+        let f = g.fns[t.f];
         let head = || attr::head_of(g, f.sig - 1);
         if f.self_ty != NONE || !f.home.is_own() {
             fail(t.at, "the `#[test]` attribute may only be used on a free function");
@@ -131,11 +131,7 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
     let is_pub = |p: u32| g.tok(p) == kw(s::PUB) && g.tok(p + 1).kind() != k::LP;
     let macs = g.mac_fns();
     if !*g.testing {
-        let fns = g
-            .fns
-            .slice(g.base.fns as usize, g.fns.len() - g.base.fns as usize)
-            .iter()
-            .enumerate();
+        let fns = g.fns.slice(g.base.fns, g.own_fns().len()).iter().enumerate();
         let fns = fns
             .filter(|(i, f)| {
                 f.module == *g.root
@@ -144,7 +140,7 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
                     && f.import == 0
                     && f.body != 0
                     && quals(g, f).is_some_and(|q| is_pub(q - 1))
-                    && !macs.iter().any(|m| m.f == g.base.fns + *i as u32)
+                    && !macs.iter().any(|m| m.f == g.base.fns.nth(*i as u32))
             })
             .map(|(_, f)| f.sig - 1);
         let adts = g
@@ -173,8 +169,7 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
     }
     let ts = g.token_stream();
     for m in &macs {
-        let (mf, n) =
-            (g.fns[m.f as usize], ["", "proc_macro", "proc_macro_attribute", "proc_macro_derive"][m.kind as usize]);
+        let (mf, n) = (g.fns[m.f], ["", "proc_macro", "proc_macro_attribute", "proc_macro_derive"][m.kind as usize]);
         if mf.module != *g.root || mf.self_ty != NONE || !mf.home.is_own() {
             fail(mf.sig, format!("functions tagged with `#[{n}]` must currently reside in the root of the crate"));
         }
@@ -202,11 +197,7 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
     }
     for (i, m) in macs.iter().enumerate() {
         // Where it says its name.
-        let mine = if m.kind == 3 {
-            m.at + 2
-        } else {
-            g.fns[m.f as usize].sig - 1
-        };
+        let mine = if m.kind == 3 { m.at + 2 } else { g.fns[m.f].sig - 1 };
         let other = g.names.get(*g.root, mac::MACSYM | g.tok(mine).payload()).ty;
         let at = if macs[..i].iter().any(|x| x.name == m.name) {
             mine

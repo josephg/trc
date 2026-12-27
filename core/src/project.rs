@@ -138,9 +138,9 @@ impl G {
 /// What a crate leaves for those that need it, besides its rows in the tables.
 pub struct Left {
     krate: image::Crate,
-    exports: Vec<(u32, u32)>,
+    exports: Vec<(LinkedBits, u32)>,
     firsts: Vec<(ConstId, u32)>,
-    ctors: Vec<(Def, u32)>,
+    ctors: Vec<(Def, FnId)>,
     oimpls: Vec<u32>,
     kdefs: Vec<(ConstId, u32)>,
     binders: Vec<(Bound, u32)>,
@@ -347,7 +347,10 @@ pub fn finish(g: &'static G, id: u64) {
     image::leave(g, id);
     let no = g.win.no;
     let own = |i: u32| shared::crate_of_row(i) == no;
-    let of = |x: u32| own(x & !crate::attr::OWN);
+    let of = |x: LinkedBits| match x.get() {
+        Linked::Fn(f) => own(f.bits()),
+        Linked::Static(c) => own(c.bits()),
+    };
     let l = Left {
         krate: g.crates.last().unwrap().clone(),
         exports: g.exports.lock().unwrap().iter().filter(|x| of(x.0)).copied().collect(),
@@ -357,7 +360,7 @@ pub fn finish(g: &'static G, id: u64) {
             .lock()
             .unwrap()
             .iter()
-            .filter(|x| own(*x.1))
+            .filter(|x| own(x.1.bits()))
             .map(|(a, b)| (*a, *b))
             .collect(),
         oimpls: g.oimpls.lock().unwrap().iter().filter(|x| own(**x)).copied().collect(),
@@ -585,7 +588,7 @@ struct Project {
     /// What this build has to do for each call.
     due: Mutex<Vec<Need>>,
     /// Fns of a library whose bodies are to be checked, and how many of them were wrong the last time.
-    fns: Vec<Mutex<Vec<u32>>>,
+    fns: Vec<Mutex<Vec<FnId>>>,
     /// Who needs a crate; how many crates each still waits for; how much text there is to read from it to the end.
     users: Mutex<Vec<Vec<usize>>>,
     left: Mutex<Vec<usize>>,

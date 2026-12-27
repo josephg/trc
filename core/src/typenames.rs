@@ -484,8 +484,8 @@ fn ambiguous(g: &G) -> Ambiguous {
     for i in (*g.root as usize..g.modules.len()).filter(|i| !g.modules[*i].block) {
         add(Kind::Type, g.modules[i].name, mkdef(d::MOD, i as u32));
     }
-    for i in (g.base.fns as usize..g.fns.len()).filter(|i| g.fns[*i].self_ty == NONE && g.fns[*i].home.is_own()) {
-        add(Kind::Value, g.fns[i].name, mkdef(d::FN, i as u32));
+    for i in g.own_fns().filter(|i| g.fns[*i].self_ty == NONE && g.fns[*i].home.is_own()) {
+        add(Kind::Value, g.fns[i].name, i.def());
     }
     crate::importable::each_foreign_name(g, &mut add);
     several

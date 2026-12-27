@@ -209,11 +209,11 @@ pub fn has_avx(how: u32) -> bool {
 /// The name of the intrinsic that `ins`, a call with `SIMDC`, calls.
 pub fn callee_name<'g>(g: &'g G, b: &Ir, ins: &Inst) -> &'g str {
     let f = if ins.a & GENF == 0 {
-        ins.a
+        FnId::at(ins.a)
     } else {
-        b.gcalls[(ins.a & !GENF) as usize].0
+        b.gcalls[(ins.a & !GENF) as usize].0.expect_fn()
     };
-    g.name(g.fns[f as usize].name)
+    g.name(g.fns[f].name)
 }
 
 struct Plan<'a> {

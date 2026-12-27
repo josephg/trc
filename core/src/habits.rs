@@ -125,10 +125,9 @@ impl Fx<'_> {
         if self.lnt.as_ref().is_some_and(|l| l.folded) {
             return;
         }
-        if f == u32::MAX || f < g.base.fns || !g.lint.wants(l::unconditional_recursion) || g.fns[f as usize].body == 0 {
-            return;
-        }
-        let sig = g.fns[f as usize].sig;
+        let wanted = |f: &FnId| *f >= g.base.fns && g.lint.wants(l::unconditional_recursion) && g.fns[*f].body != 0;
+        let Some(f) = f.filter(wanted) else { return };
+        let sig = g.fns[f].sig;
         if !g.mine(sig) || !self.b.insts.iter().any(|i| self.calls_itself(i, f)) || self.may_get_by(f) {
             return;
         }
@@ -136,15 +135,12 @@ impl Fx<'_> {
             .note(g, head(g, sig), l::unconditional_recursion, "function cannot return without recursing".into());
     }
     /// Or, for a `Drop::drop`, does it drop a whole value of the type?
-    fn calls_itself(&self, i: &Inst, f: u32) -> bool {
+    fn calls_itself(&self, i: &Inst, f: FnId) -> bool {
         let g = self.g;
         if i.op == op::DROP {
             return i.x & crate::ir::DF_FLAG == 0
-                && g.fns[f as usize]
-                    .home
-                    .as_impl()
-                    .is_some_and(|im| g.timpls[im as usize].tr == DROP)
-                && self.norm(i.ty, true) == g.fns[f as usize].self_ty;
+                && g.fns[f].home.as_impl().is_some_and(|im| g.timpls[im as usize].tr == DROP)
+                && self.norm(i.ty, true) == g.fns[f].self_ty;
         }
         if !matches!(i.op, op::CALL | op::CALLG)
             || self.b.extra[i.b as usize] & (crate::ir::CCALL | crate::ir::SIMDC) != 0
@@ -152,9 +148,10 @@ impl Fx<'_> {
             return false;
         }
         if i.a & GENF == 0 {
-            return i.a == f;
+            return FnId::at(i.a) == f;
         }
         let (callee, s, n) = self.b.gcalls[(i.a & !GENF) as usize];
+        let callee = callee.expect_fn();
         let args: Vec<Ty> = self.b.gargs[s as usize..(s + n) as usize]
             .iter()
             .map(|t| self.norm(*t, true))
@@ -162,7 +159,7 @@ impl Fx<'_> {
         if args.iter().any(|t| *t == NONE || t & LOCAL != 0) {
             return false;
         }
-        let of = |f: u32| g.fns[f as usize].of_trait();
+        let of = |f: FnId| g.fns[f].of_trait();
         let Some(tr) = of(callee) else { return callee == f };
         // Within its trait: for the same types.
         if callee == f {
@@ -179,7 +176,7 @@ impl Fx<'_> {
         guard(|| g.resolved(callee, g.intern_tuple(&args)).0 == f).unwrap_or(false)
     }
     /// Is there a way through the body that calls nothing named `f`?
-    fn may_get_by(&self, f: u32) -> bool {
+    fn may_get_by(&self, f: FnId) -> bool {
         let insts = &self.b.insts;
         let mut at = vec![usize::MAX; self.b.labels.len()];
         for (i, x) in insts.iter().enumerate() {

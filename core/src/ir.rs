@@ -2,6 +2,7 @@
 //! addresses never need instructions of their own.
 use crate::{
     glob::{FL, KF16, KF32},
+    keys::CallableBits,
     lines::{Notes, NO_NOTES},
 };
 pub type Ref = u32;
@@ -360,7 +361,7 @@ pub struct Body {
     pub bigcross: Vec<(u32, u32)>,
     /// Calls of generic fns: (fn, first type argument in `gargs`, count) or, in a kept body, (fn, tuple type of the
     /// arguments, `TUPLE`).
-    pub gcalls: Vec<(u32, u32, u32)>,
+    pub gcalls: Vec<(CallableBits, u32, u32)>,
     pub gargs: Vec<u32>,
     /// Where execution continues instead of (.0): from the end of one deferred argument to the next in the order
     /// written.
@@ -400,7 +401,7 @@ pub struct Ir<'a> {
     pub params: &'a [u32],
     pub ltres: &'a [u32],
     pub bigcross: &'a [(u32, u32)],
-    pub gcalls: &'a [(u32, u32, u32)],
+    pub gcalls: &'a [(CallableBits, u32, u32)],
     pub gargs: &'a [u32],
     pub paths: &'a [Path],
     pub hops: &'a [(u32, u32)],
@@ -446,7 +447,7 @@ pub struct Stored {
     params: List<u32>,
     ltres: List<u32>,
     bigcross: List<(u32, u32)>,
-    gcalls: List<(u32, u32, u32)>,
+    gcalls: List<(CallableBits, u32, u32)>,
     paths: List<Path>,
     hops: List<(u32, u32)>,
     at: List<At>,
@@ -1217,10 +1218,10 @@ impl<'a> Ir<'a> {
                         let c = self.gcalls[(x.a & !GENF) as usize];
                         format!(
                             "{}<{}>",
-                            if c.0 >> 31 != 0 {
+                            if c.0.is_closure() {
                                 "closure".into()
                             } else {
-                                g.name(g.fns[c.0 as usize].name).to_string()
+                                g.name(g.fns[c.0.expect_fn()].name).to_string()
                             },
                             if c.2 == TUPLE {
                                 ty(c.1)
@@ -1233,7 +1234,7 @@ impl<'a> Ir<'a> {
                             }
                         )
                     } else {
-                        g.name(g.fns[x.a as usize].name).to_string()
+                        g.name(g.fns[crate::keys::FnId::at(x.a)].name).to_string()
                     };
                     format!(
                         " {f}({}) sret {}{}",

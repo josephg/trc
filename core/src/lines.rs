@@ -242,14 +242,14 @@ impl Known {
             .old
             .parts
             .iter()
-            .flat_map(|p| crate::pre::list::<u32>(p.raw.lines[2]).iter().copied())
+            .flat_map(|p| crate::pre::list::<u32>(p.raw.lines[2]).iter().map(|f| FnId::at(*f)))
             .chain(if g.old.parts.is_empty() || g.old.making {
                 g.asked(g.old.fns())
             } else {
                 vec![]
             })
         {
-            let f = &g.fns[i as usize];
+            let f = &g.fns[i];
             let (name, module) = (g.name(f.name), g.name(g.modules[f.module as usize].name));
             if let Some(j) = METHODS.iter().position(|m| *m == name) {
                 let tr = FN_TRAITS[j];
@@ -277,7 +277,7 @@ impl Known {
                     if name.starts_with("panic_") || name == "panic" || name.ends_with("_default_msg") =>
                 {
                     r.checks
-                        .insert(name.to_string(), (i, calls(f, &["panic_fmt", "panic", "panic_nounwind_fmt"])));
+                        .insert(name.to_string(), (i.bits(), calls(f, &["panic_fmt", "panic", "panic_nounwind_fmt"])));
                 }
                 _ => {}
             }
@@ -329,7 +329,7 @@ pub struct Ready {
     steps: &'static [u32],
     calls: &'static [u32],
     files: &'static [u32],
-    fns: &'static [(u32, Ty)],
+    fns: &'static [(CallableBits, Ty)],
     ends: &'static [u32],
     names: &'static [u8],
 }
@@ -361,7 +361,7 @@ impl Ready {
     fn name(&self, i: usize) -> &'static [u8] {
         &self.names[if i == 0 { 0 } else { self.ends[i - 1] as usize }..self.ends[i] as usize]
     }
-    fn find(&self, f: u32, ty: Ty) -> Option<usize> {
+    fn find(&self, f: CallableBits, ty: Ty) -> Option<usize> {
         self.fns.binary_search(&(f, ty)).ok()
     }
     /// Of the code `cg`, which has the instances from `from` on.
@@ -419,7 +419,7 @@ impl Ready {
             let c = u32::from_le_bytes((&*b).try_into().unwrap());
             b.copy_from_slice(&place[c as usize].to_le_bytes());
         }
-        let fns: Vec<(u32, Ty)> = order.iter().map(|i| share.fns.all[*i as usize]).collect();
+        let fns: Vec<(CallableBits, Ty)> = order.iter().map(|i| share.fns.all[*i as usize]).collect();
         let (mut names, mut ends) = (vec![], vec![]);
         for (text, l) in named(g, &fns, threads) {
             let n = names.len() as u32;
@@ -452,7 +452,7 @@ impl Ready {
     }
 }
 /// The names of these, a chunk at a time, and where each ends in its chunk.
-fn named(g: &G, fns: &[(u32, Ty)], threads: usize) -> Vec<(Vec<u8>, Vec<u32>)> {
+fn named(g: &G, fns: &[(CallableBits, Ty)], threads: usize) -> Vec<(Vec<u8>, Vec<u32>)> {
     const MANY: usize = 64;
     par::map(
         threads,
@@ -515,7 +515,7 @@ impl Lines {
     #[inline(never)]
     pub fn drops(&mut self, g: &G, at: u32, t: Ty) -> Option<Line> {
         let spot = g.of_core().glue?;
-        self.through(at, g.skipped(t).into_iter().map(|u| (FDROP, u, spot)))
+        self.through(at, g.skipped(t).into_iter().map(|u| (FDROP.bits(), u, spot)))
     }
     /// The value called at `at` is a fn that a generic one was given: see `G::shimmed`.
     #[cold]
@@ -551,7 +551,7 @@ impl Lines {
 impl G {
     /// The name of a fn with these arguments if an image has it.
     #[cold]
-    pub fn ready_name(&self, f: u32, ty: Ty) -> Option<&'static [u8]> {
+    pub fn ready_name(&self, f: CallableBits, ty: Ty) -> Option<&'static [u8]> {
         self.ready_lines
             .get_or_init(|| self.old.parts.iter().map(|p| Ready::of(p.raw.lines[1])).collect())
             .iter()
@@ -559,7 +559,7 @@ impl G {
     }
     /// The fns from number `from` on that `Known` looks at: few programs have more of them than an image names.
     #[cold]
-    pub fn asked(&self, from: u32) -> Vec<u32> {
+    pub fn asked(&self, from: FnId) -> Vec<FnId> {
         let kind = |m: u32| match self.name(self.modules[m as usize].name) {
             "impls" | "boxed" | "function" => 1,
             "ptr" | "panicking" | "panic_const" if self.in_core(m) => 2,
@@ -580,19 +580,15 @@ impl G {
                 n.starts_with("panic") || n.ends_with("_default_msg") || n == "drop_glue"
             }
         };
-        self.all(&self.fns)
-            .map(|f| f as u32)
-            .filter(|f| *f >= from && is(&self.fns[*f as usize]))
-            .collect()
+        self.all(&self.fns).filter(|f| *f >= from && is(&self.fns[*f])).collect()
     }
     /// Where the bodies of the fns from number `from` on begin, in order, and whose they are.
     #[cold]
-    pub fn starts(&self, from: u32) -> Vec<(u32, u32)> {
-        let mut l: Vec<(u32, u32)> = self
+    pub fn starts(&self, from: FnId) -> Vec<(u32, FnId)> {
+        let mut l: Vec<(u32, FnId)> = self
             .all(&self.fns)
-            .map(|f| f as u32)
             .filter(|f| *f >= from)
-            .map(|f| (self.fns[f as usize].body, f))
+            .map(|f| (self.fns[f].body, f))
             .filter(|x| x.0 != 0)
             .collect();
         // Most are in order already, of which only a stable sort makes use.
@@ -601,10 +597,10 @@ impl G {
     }
     /// The innermost fn whose body has the token `at`.
     #[cold]
-    pub fn fn_with(&self, at: u32) -> Option<u32> {
+    pub fn fn_with(&self, at: u32) -> Option<FnId> {
         let own = self.bodies.get_or_init(|| self.starts(self.old.fns()));
         // Fns in fns begin later; what a macro wrote is where it was called.
-        let find = |l: &[(u32, u32)]| {
+        let find = |l: &[(u32, FnId)]| {
             l[..l.partition_point(|x| x.0 <= at)]
                 .iter()
                 .rev()
@@ -616,7 +612,7 @@ impl G {
     }
     /// The fn in whose body the block `m` is, or which has it as its body.
     #[cold]
-    pub fn fn_around_block(&self, m: u32) -> Option<u32> {
+    pub fn fn_around_block(&self, m: u32) -> Option<FnId> {
         let block = &self.modules[m as usize];
         let mut at = if block.veiled { self.tok(block.tok) } else { block.tok };
         loop {
@@ -683,7 +679,7 @@ impl G {
                 return r;
             }
             if let Some(s) = if to { x.refs[is_mut as usize][k] } else { x.calls[k] } {
-                r.push((FSHIM, self.intern_tuple(&[t, args, FKIND[k]]), s));
+                r.push((FSHIM.bits(), self.intern_tuple(&[t, args, FKIND[k]]), s));
             }
             if !to {
                 return r;
@@ -742,17 +738,16 @@ impl G {
         self.cut(self.srcpos(q))
             .is_some_and(|c| c.file.rank.load(std::sync::atomic::Ordering::Relaxed) == crate::load::RUNTIME)
     }
-    /// Is `f`, with or without `CLOF`, such a fn? Then a backtrace has its code in the one that it was taken into.
+    /// Is `f`, also a closure, such a fn? Then a backtrace has its code in the one that it was taken into.
     #[cold]
-    pub fn unseen_fn(&self, f: u32, ty: Ty) -> bool {
+    pub fn unseen_fn(&self, f: CallableBits, ty: Ty) -> bool {
         // What leads to an impl of `FnOnce`, `FnMut` or `Fn` is ours.
         if f == FSHIM && self.callable(self.tuple_of(ty)[0]).is_none() {
             return true;
         }
-        if f & CLOF != 0 {
-            self.of_ours(self.clos[(f & !CLOF) as usize].tok)
-        } else {
-            f >= NBF && self.of_ours(self.fns[f as usize].sig)
+        match f.get() {
+            Callable::Closure(c) => self.of_ours(self.clos[c as usize].tok),
+            Callable::Fn(f) => f >= NBF && self.of_ours(self.fns[f].sig),
         }
     }
 }
@@ -760,9 +755,9 @@ impl Fx<'_> {
     /// The body of fn `f` begins.
     #[cold]
     #[inline(never)]
-    pub fn first_line(&mut self, f: u32) {
+    pub fn first_line(&mut self, f: FnId) {
         self.ends.clear();
-        let x = &self.g.fns[f as usize];
+        let x = &self.g.fns[f];
         if self.g.name(x.name) == "__unwind_start" && self.g.of_ours(x.sig) {
             self.all_from(self.g.of_core().start);
         }
@@ -1020,7 +1015,7 @@ struct Share {
     calls: Vec<u32>,
     steps: Vec<u32>,
     files: Numbers<u32>,
-    fns: Numbers<(u32, Ty)>,
+    fns: Numbers<(CallableBits, Ty)>,
     ready: Vec<((usize, usize), usize, usize)>,
 }
 const FILE: usize = 16;
@@ -1191,7 +1186,7 @@ impl Writer {
                 info.reserve(48);
                 info.push(INLINED);
                 share.calls.push(info.len() as u32);
-                info.extend(share.fns.of((c.f, c.ty)).to_le_bytes());
+                info.extend(share.fns.of((CallableBits::of_bits(c.f), c.ty)).to_le_bytes());
                 // In place of its length for now: where it begins.
                 info.extend((base + at as u64).to_le_bytes());
                 info.extend(at.to_le_bytes());

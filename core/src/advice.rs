@@ -159,7 +159,7 @@ impl Fx<'_> {
     /// Fn `f` is called, with the arguments of its parameters from `gv` on. The cursor is behind the call.
     #[cold]
     #[inline(never)]
-    pub(super) fn advise_call(&mut self, f: usize, fun: &Func, gv: u32) {
+    pub(super) fn advise_call(&mut self, f: FnId, fun: &Func, gv: u32) {
         let (g, end) = (self.g, self.p - 1);
         if g.tok(end).kind() != k::RP || !self.listens(end) {
             return;
@@ -178,7 +178,7 @@ impl Fx<'_> {
                 self.advise_copied(from - 1, self.der(receiver).1);
             }
         }
-        if f >= g.base.fns as usize {
+        if f >= g.base.fns {
             self.in_later_prelude(fun, from, gv);
             return self.deprecated(f, fun, from);
         }
@@ -281,7 +281,7 @@ impl Fx<'_> {
         }
         denied::found(g, a - 3, l::unused_allocation, "unnecessary allocation, use `&` instead");
     }
-    fn deprecated(&mut self, f: usize, fun: &Func, from: u32) {
+    fn deprecated(&mut self, f: FnId, fun: &Func, from: u32) {
         let g = self.g;
         // `let f = old; f()`: told where it is named.
         if g.tok(from - 1).kind() == k::IDENT
@@ -290,7 +290,7 @@ impl Fx<'_> {
         {
             return;
         }
-        let own = crate::collect::fn_attr(g, f as u32, "deprecated");
+        let own = crate::collect::fn_attr(g, f, "deprecated");
         let by_item = if g.mine(fun.sig) {
             g.deprecated_by(fun.sig)
         } else {

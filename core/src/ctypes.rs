@@ -26,7 +26,7 @@ use Bad::*;
 pub fn read(g: &G) -> Vec<(u32, u8, String)> {
     let mut found = vec![];
     // Where something has no layout, that is an error of its own.
-    for i in g.base.fns as usize..g.fns.len() {
+    for i in g.own_fns() {
         if let Ok(l) = guard(|| signature(g, &g.fns[i])) {
             found.extend(l);
         }
@@ -264,7 +264,7 @@ impl Types<'_> {
         if ad.repr & attr::FOREIGN != 0 {
             return No;
         }
-        crate::ceval::fields(g, a);
+        crate::ceval::fields(g, a as usize);
         let ad = &g.adts[a as usize];
         if ad.is_enum() {
             if ad.nvariants == 0 {
@@ -367,7 +367,7 @@ impl Types<'_> {
                 }
                 // The only field that is not empty.
                 ad.repr & attr::TRANSPARENT != 0 && g.lang[La::UNSAFE_CELL as usize] != a && {
-                    crate::ceval::fields(g, a);
+                    crate::ceval::fields(g, a as usize);
                     let ad = &g.adts[a as usize];
                     g.fields
                         .slice(ad.f0 as usize, ad.nf as usize)

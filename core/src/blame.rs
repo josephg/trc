@@ -100,9 +100,7 @@ impl Maker<'_, '_> {
     pub fn borrowed(&mut self) -> Vec<(u32, String)> {
         let mut out = vec![];
         let f = self.fx.cur;
-        if f == NONE {
-            return out;
-        }
+        let Some(f) = f else { return out };
         for i in 0..self.fx.tl.within.len() {
             out.extend(self.indexed(self.fx.tl.within[i]));
         }

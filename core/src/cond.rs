@@ -68,7 +68,7 @@ pub fn places(g: &G) {
             fail(*q, "`[const]` is not allowed here");
         }
     };
-    for i in g.base.fns as usize..g.fns.len() {
+    for i in g.own_fns() {
         let f = &g.fns[i];
         if f.derived() || f.module < *g.root {
             continue;
@@ -111,8 +111,8 @@ impl Fx<'_> {
     fn cfacts(&mut self) -> Vec<(bool, Bound)> {
         let g = self.g;
         let mut l = vec![];
-        if self.cheads.is_empty() && self.cur != u32::MAX {
-            let f = &g.fns[self.cur as usize];
+        if self.cheads.is_empty() && self.cur.is_some() {
+            let f = &g.fns[self.cur.unwrap()];
             l = self.cmarks(fn_head(g, f));
             if f.home.is_impl() {
                 l.extend(self.cmarks(impl_head(g, f.home.expect_impl())));
@@ -193,7 +193,7 @@ impl Fx<'_> {
     }
     fn cknown(&mut self, always: bool, tr: TraitId, args: Ty, depth: u32) -> bool {
         let g = self.g;
-        if self.cur != u32::MAX && g.fns[self.cur as usize].derived() {
+        if self.cur.is_some_and(|f| g.fns[f].derived()) {
             return true;
         }
         let l = self.cfacts();
@@ -267,7 +267,7 @@ impl Fx<'_> {
         if self.past() || self.of_lib() || !g.own(self.p) {
             return;
         }
-        let always = self.cur == u32::MAX;
+        let always = self.cur.is_none();
         if let Some(tr) = fun.of_trait() {
             if !fun.home.is_impl() {
                 let l = self.ltl[gv as usize..(gv + g.traits[tr].np) as usize].to_vec();

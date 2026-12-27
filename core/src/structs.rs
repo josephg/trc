@@ -372,7 +372,7 @@ pub fn finite(g: &G) {
             *self.state.at(i) = 1;
             self.around.push(d);
             if a.state != 2 {
-                ceval::fields(g, d);
+                ceval::fields(g, d as usize);
             }
             let m = g
                 .fields

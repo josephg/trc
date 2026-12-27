@@ -263,7 +263,7 @@ fn fn_without_value(g: &G, at: u32) -> Option<u32> {
 }
 
 pub fn own_fns(g: &G) -> impl Iterator<Item = &Func> {
-    (g.base.fns as usize..g.fns.len()).map(|i| &g.fns[i])
+    g.own_fns().map(|i| &g.fns[i])
 }
 
 /// The structs, enums and unions of this program that are written in it.
@@ -330,7 +330,7 @@ fn result_by_argument(g: &G, start: u32, open: u32, value: &Value, label: &str) 
     };
     let (text, what, name) = match dk(def) {
         d::FN => {
-            let f = &g.fns[di(def)];
+            let f = &g.fns[FnId::of(def)];
             // rustc looks only at paths that are known without a type.
             let is_method = g.tok(open - 1).kind() == k::IDENT && g.tok(open - 2) == k::DOT;
             if !f.has_no_type() && !is_method {
@@ -438,7 +438,7 @@ pub enum Called {
 /// The fn that is called at `open`, if the body was read again.
 pub fn called_fn(g: &G, open: u32) -> Option<&Func> {
     match *g.lenient.called.lock().unwrap().get(&open)? {
-        Called::Item(def) if dk(def) == d::FN => Some(&g.fns[di(def)]),
+        Called::Item(def) if dk(def) == d::FN => Some(&g.fns[FnId::of(def)]),
         _ => None,
     }
 }
@@ -520,7 +520,7 @@ impl Callee {
             }
         };
         match dk(def) {
-            d::FN => Callee::of_fn(g, &g.fns[di(def)]),
+            d::FN => Callee::of_fn(g, &g.fns[FnId::of(def)]),
             d::VARIANT => {
                 let variant = &g.variants[di(def)];
                 let of = &g.adts[variant.adt as usize];

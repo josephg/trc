@@ -76,7 +76,7 @@ pub fn derives(g: &'static G) {
             let id = g.timpls.len() as u32;
             let mut items = vec![0; (x.nf + x.nc + x.nt) as usize];
             // Those of the real `Eq` have bodies.
-            if x.nf != 0 && g.fns[x.f0 as usize].body == 0 {
+            if x.nf != 0 && g.fns[x.f0].body == 0 {
                 let r = ty | REF << 24;
                 let lt = |l: La| g.adts[g.lang[l as usize] as usize].ty;
                 let (ps, ret) = match lang {
@@ -101,7 +101,7 @@ pub fn derives(g: &'static G) {
                     ),
                 };
                 let f = Func {
-                    name: g.fns[x.f0 as usize].name,
+                    name: g.fns[x.f0].name,
                     module: a.module,
                     self_ty: ty,
                     sig: a.tok,
@@ -140,7 +140,7 @@ pub fn derives(g: &'static G) {
                     inl: 0,
                     vis: 0,
                 };
-                items[0] = mkdef(d::FN, g.fns.push(f));
+                items[0] = g.fns.push(f).def();
             }
             let head = HEAD | g.head(ty);
             g.timpls.push(TImpl {
@@ -269,7 +269,7 @@ pub fn derived_bounds(g: &'static G, from: usize) {
         let nb = b.len() as u32;
         // Those of the fn come after them.
         let f = (g.traits[im.tr].nf != 0 && g.iitems[im.items as usize] != 0)
-            .then(|| g.fns.at(di(g.iitems[im.items as usize]) as usize));
+            .then(|| g.fns.at(FnId::of(g.iitems[im.items as usize])));
         if let Some(f) = &f {
             b.extend(g.bounds.slice((f.b0 + im.nb) as usize, f.nb as usize - im.nb as usize));
         }

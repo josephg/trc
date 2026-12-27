@@ -1050,15 +1050,13 @@ impl Maker<'_, '_> {
         self.place_asks(&self.nodes[n as usize], self.about(t))
     }
     /// Is parameter `i` of `f` a pointer whose lifetime stands nowhere else in its signature?
-    fn apart_in(&mut self, f: u32, i: u32) -> bool {
-        if f == NONE {
-            return false;
-        }
+    fn apart_in(&mut self, f: Option<FnId>, i: u32) -> bool {
+        let Some(f) = f else { return false };
         if let Some(x) = self.fx.tl.known.apart.get(&f) {
             return *x >> i.min(63) & 1 != 0;
         }
         let g = self.g;
-        let fun = &g.fns[f as usize];
+        let fun = &g.fns[f];
         let end = fun.sig + g.tok(fun.sig).payload();
         let named = |q: u32| g.tok(q).kind() == k::LIFE && !matches!(g.tok(q).payload(), s::UNDERSCORE | s::STATIC);
         let params = g.tylist.slice(fun.params as usize, fun.nparams as usize);
@@ -1116,7 +1114,7 @@ impl Maker<'_, '_> {
                     let c = &self.fx.tl.calls[e.node as usize];
                     (c.f, c.said != 0)
                 } else {
-                    (NONE, false)
+                    (None, false)
                 };
                 let mut forever = None;
                 for i in 0..k.named.len() {
@@ -1147,11 +1145,11 @@ impl Maker<'_, '_> {
                     }
                     if e.k == K::Call
                         && *forever.get_or_insert_with(|| {
-                            f == NONE
+                            f.is_none()
                                 || said
-                                || self.asks_ever(f)
-                                || self.fx.by_named_bound(f as usize)
-                                || self.fx.takes_fn(f, self.fx.tl.calls[e.node as usize].gv)
+                                || f.is_some_and(|f| self.asks_ever(f))
+                                || f.is_some_and(|f| self.fx.by_named_bound(f))
+                                || f.is_some_and(|f| self.fx.takes_fn(f, self.fx.tl.calls[e.node as usize].gv))
                         })
                     {
                         k.out.extend([r, self.outer(n)]);

@@ -271,7 +271,7 @@ impl G {
     pub fn is_c(&self, t: Ty) -> bool {
         match self.tys[t as usize] {
             Tk::FnPtr(l, _) => self.ptr_sig(l).2 & 1 != 0,
-            Tk::FnDef(f, _) => self.fns[f as usize].cabi,
+            Tk::FnDef(f, _) => self.fns[f].cabi,
             _ => false,
         }
     }
@@ -296,7 +296,7 @@ impl G {
                 Some((3, self.plist(p), r))
             }
             Tk::FnDef(f, a) => {
-                let f = &self.fns[f as usize];
+                let f = &self.fns[f];
                 if f.unsaf || f.vari {
                     return None;
                 }

@@ -185,7 +185,7 @@ pub struct Pend {
 /// `f` it is one of the value that is the first argument.
 #[derive(Clone, Copy)]
 pub struct Called {
-    pub f: u32,
+    pub f: Option<FnId>,
     pub gv: u32,
     /// From where to where they are in `Trail::args`.
     pub args: (u32, u32),
@@ -254,7 +254,7 @@ pub struct Trail {
     /// Where it begins.
     pub from: u32,
     /// The fn that is called, if it has bounds, and where its types are: for the argument that is read next.
-    pub callee: Option<(u32, u32)>,
+    pub callee: Option<(FnId, u32)>,
     /// Within a coercion.
     pub co: bool,
     /// Nothing is written: who set it says itself what happens.
@@ -778,11 +778,11 @@ impl Trail {
 
 impl Fx<'_> {
     /// Is the body of `f` one to be checked?
-    pub(super) fn to_check(&self, f: usize) -> bool {
+    pub(super) fn to_check(&self, f: FnId) -> bool {
         let g = self.g;
         let fun = &g.fns[f];
         g.bck != 0
-            && f >= g.base.fns as usize
+            && f >= g.base.fns
             && !fun.derived()
             && fun.body != 0
             && !self.thunk
@@ -1433,9 +1433,8 @@ impl Fx<'_> {
             || self.tl_came()
             || self.tl.calls.last().is_some_and(|c| {
                 c.to == n
-                    && (c.f == NONE
-                        || !self.g.fns[c.f as usize].derived()
-                            && !(c.args.0 == c.args.1 && self.promotable_fn(c.f as usize)))
+                    && c.f
+                        .is_none_or(|f| !self.g.fns[f].derived() && !(c.args.0 == c.args.1 && self.promotable_fn(f)))
             });
         self.tl_way(was, to);
         // `[a, b].iter()` borrows the array, though the method is one of slices.
@@ -1611,20 +1610,23 @@ impl Fx<'_> {
     /// type `ret`.
     #[cold]
     #[inline(never)]
-    pub(super) fn tl_called(&mut self, f: usize, gv: u32, from: usize, tk: u32, ret: Ty, said: u32) {
+    pub(super) fn tl_called(&mut self, f: Option<FnId>, gv: u32, from: usize, tk: u32, ret: Ty, said: u32) {
         self.tl.flush();
-        if self.tl.formatted.0 != NONE && !self.g.full && f != NONE as usize && self.prints(f) {
+        if self.tl.formatted.0 != NONE && !self.g.full && f.is_some_and(|f| self.prints(f)) {
             self.tl_unformatted(from);
         }
         self.tl.formatted.0 = NONE;
         // No lifetime and no loan goes through it.
-        if !self.g.full
-            && f != NONE as usize
-            && said == 0
-            && (self.g.fns[f].still || self.holds_none(ret, false) && self.asks_little(f) && self.tl_lent_for(from, tk))
-            && !self.by_named_bound(f)
-            && !self.takes_fn(f as u32, gv)
-        {
+        let mut plain = |f: &FnId| {
+            let f = *f;
+            !self.g.full
+                && said == 0
+                && (self.g.fns[f].still
+                    || self.holds_none(ret, false) && self.asks_little(f) && self.tl_lent_for(from, tk))
+                && !self.by_named_bound(f)
+                && !self.takes_fn(f, gv)
+        };
+        if let Some(f) = f.filter(&mut plain) {
             let none = self.tl.given.len() == from;
             self.tl.given.truncate(from);
             self.tl.flush();
@@ -1642,7 +1644,7 @@ impl Fx<'_> {
         tl.args.extend_from_slice(&tl.given[from..]);
         tl.given.truncate(from);
         let args = (at, tl.args.len() as u32);
-        self.tl.calls.push(Called { f: f as u32, gv, args, to, said });
+        self.tl.calls.push(Called { f, gv, args, to, said });
         let i = self.tl.calls.len() as u32 - 1;
         self.tl.put(Call, 0, tk, i, 0);
         self.tl.made(to, tk);
@@ -1650,7 +1652,7 @@ impl Fx<'_> {
     /// The fn item `f`, given the types `a`, becomes a pointer of type `ptr`: as if it was called with values of its
     /// parameters, of types `params`, and gave one of type `ret`.
     #[cold]
-    pub(super) fn tl_reified(&mut self, f: u32, a: Ty, params: &[Ty], ret: Ty, ptr: Ty) {
+    pub(super) fn tl_reified(&mut self, f: FnId, a: Ty, params: &[Ty], ret: Ty, ptr: Ty) {
         self.tl.flush();
         self.tl.val = NONE;
         if params
@@ -1669,7 +1671,7 @@ impl Fx<'_> {
         }
         let to = self.tl.root(El::Temp, ret);
         let args = (at, self.tl.args.len() as u32);
-        self.tl.calls.push(Called { f, gv, args, to, said: 0 });
+        self.tl.calls.push(Called { f: Some(f), gv, args, to, said: 0 });
         self.tl.put(Call, 0, tk, self.tl.calls.len() as u32 - 1, 0);
         let n = self.tl.root(El::Temp, ptr);
         self.tl.put(Item, REIFIED, tk, n, to);
@@ -1716,7 +1718,7 @@ impl Fx<'_> {
         self.tl.made(to, tk);
     }
     /// Is it one of the fns of the library that the macros give a `format_args!` to, and which keep nothing of it?
-    fn prints(&self, f: usize) -> bool {
+    fn prints(&self, f: FnId) -> bool {
         let (g, f) = (self.g, &self.g.fns[f]);
         g.in_lib(f.module) && matches!(g.name(f.name), "write_fmt" | "_print" | "_eprint" | "panic_fmt" | "format")
     }
@@ -1798,7 +1800,7 @@ impl Fx<'_> {
             self.ltl.extend([into, err]);
             let at = self.tl.given.len();
             self.tl.given.push(from);
-            self.tl_called(self.g.traits[self.lang_tr(La::CFROM)].f0 as usize, gv, at, tk, into, 0);
+            self.tl_called(Some(self.g.traits[self.lang_tr(La::CFROM)].f0), gv, at, tk, into, 0);
         }
         let whole = self.tl.root(El::Temp, to);
         let part = self.tl.step(whole, field, into);
@@ -1818,7 +1820,7 @@ impl Fx<'_> {
         if none {
             return self.tl.given.truncate(from);
         }
-        self.tl_called(self.g.traits[tr].f0 as usize, gv, from, tk, ret, 0);
+        self.tl_called(Some(self.g.traits[tr].f0), gv, from, tk, ret, 0);
     }
     /// A fn, whose arguments are those from `from` on, uses the pointers among them only while it runs. If they were
     /// made for it, and nothing between that and the call could conflict with them, they need not be written: this

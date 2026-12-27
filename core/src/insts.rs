@@ -27,9 +27,9 @@ impl CodeRef {
     pub const NONE: CodeRef = CodeRef(NONE);
 
     #[inline(always)]
-    pub fn of_fn(f: u32) -> CodeRef {
-        debug_assert!(f < Self::INSTANCE);
-        CodeRef(f)
+    pub fn of_fn(f: FnId) -> CodeRef {
+        debug_assert!(f.bits() < Self::INSTANCE);
+        CodeRef(f.bits())
     }
     #[inline(always)]
     pub fn of_instance(i: u32) -> CodeRef {
@@ -45,8 +45,8 @@ impl CodeRef {
     }
 
     #[inline(always)]
-    pub fn as_fn(self) -> Option<u32> {
-        (self.0 < Self::INSTANCE).then_some(self.0)
+    pub fn as_fn(self) -> Option<FnId> {
+        (self.0 < Self::INSTANCE).then_some(FnId::at(self.0))
     }
     #[inline(always)]
     pub fn as_instance(self) -> Option<u32> {
@@ -81,9 +81,9 @@ impl CodeRef {
 
 impl G {
     /// The instance of generic fn `f` for the tuple type `args`.
-    pub fn instance(&self, f: u32, args: Ty, depth: u32) -> u32 {
+    pub fn instance(&self, f: CallableBits, args: Ty, depth: u32) -> u32 {
         let i = self.instmap.get(
-            mix((f as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15),
+            mix((f.bits() as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15),
             |i| {
                 let x = &self.insts[i as usize];
                 (x.f, x.args) == (f, args)
@@ -110,28 +110,24 @@ impl G {
     }
     /// The same, as what a call of it refers to.
     #[inline]
-    pub fn instance_code(&self, f: u32, args: Ty, depth: u32) -> CodeRef {
+    pub fn instance_code(&self, f: CallableBits, args: Ty, depth: u32) -> CodeRef {
         CodeRef::of_instance(self.instance(f, args, depth))
     }
     /// Its number, if there is one.
-    pub fn peek(&self, f: u32, args: Ty) -> Option<u32> {
+    pub fn peek(&self, f: CallableBits, args: Ty) -> Option<u32> {
         self.instmap
-            .find(mix((f as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15), |i| {
+            .find(mix((f.bits() as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15), |i| {
                 let x = &self.insts[i as usize];
                 (x.f, x.args) == (f, args)
             })
     }
     #[cold]
-    pub fn too_deep_fn(&self, at: u32, f: u32) -> ! {
+    pub fn too_deep_fn(&self, at: u32, f: CallableBits) -> ! {
         // Not with which types: that differs with the number of threads.
-        let name = if f & CLOF != 0 {
-            "{closure}"
-        } else {
-            self.name(self.fns[f as usize].name)
-        };
+        let name = f.as_fn().map_or("{closure}", |f| self.name(self.fns[f].name));
         fail(at, format!("reached the recursion limit while instantiating `{name}`"))
     }
-    pub fn push_inst(&self, f: u32, args: Ty, depth: u32) -> u32 {
+    pub fn push_inst(&self, f: CallableBits, args: Ty, depth: u32) -> u32 {
         if depth > 128 && depth > self.limits_all() {
             self.halt.store(true, Relaxed);
             self.too_deep_fn(self.ftok(f), f);
@@ -163,9 +159,9 @@ impl G {
             (at..at + n)
                 .filter(|i| self.inst_depth(*i).load(Acquire) != 0)
                 .map(|i| &self.insts[i])
-                .filter(|x| x.f >= NBF)
+                .filter(|x| x.f >= NBF.into())
         };
-        let mut by: HashMap<u32, usize, Bh> = Default::default();
+        let mut by: HashMap<CallableBits, usize, Bh> = Default::default();
         for x in all() {
             *by.entry(x.f).or_default() += 1;
         }
@@ -221,21 +217,27 @@ impl G {
         };
         Instance { depth: d, ..self.insts[i] }
     }
+    /// The fn whose body has the code of `f`: itself, or the one that the closure is in; none if that is in a constant.
+    pub fn fn_of(&self, f: CallableBits) -> Option<FnId> {
+        match f.get() {
+            Callable::Fn(f) => Some(f),
+            Callable::Closure(c) => self.clos[c as usize].own.get(),
+        }
+    }
     /// Where fn or closure `f` of an instance is defined.
-    pub fn ftok(&self, f: u32) -> u32 {
-        if f & CLOF != 0 {
-            self.clos[(f & !CLOF) as usize].tok
-        } else {
-            self.fns[f as usize].sig
+    pub fn ftok(&self, f: CallableBits) -> u32 {
+        match f.get() {
+            Callable::Fn(f) => self.fns[f].sig,
+            Callable::Closure(c) => self.clos[c as usize].tok,
         }
     }
     /// The code of a fn item or closure type without captures.
     pub fn code_of(&self, t: Ty, depth: u32) -> CodeRef {
         match self.tys[t as usize] {
-            Tk::FnDef(f, _) if self.fns[f as usize].np == 0 => self.plain_fn(f),
-            Tk::FnDef(f, a) if self.fns[f as usize].of_trait().is_some() => self.resolve(f, a, depth),
-            Tk::FnDef(f, a) => self.instance_code(f, a, depth),
-            Tk::Closure(c, a) => self.instance_code(CLOF | c, a, depth),
+            Tk::FnDef(f, _) if self.fns[f].np == 0 => self.plain_fn(f.into()),
+            Tk::FnDef(f, a) if self.fns[f].of_trait().is_some() => self.resolve(f.into(), a, depth),
+            Tk::FnDef(f, a) => self.instance_code(f.into(), a, depth),
+            Tk::Closure(c, a) => self.instance_code(CallableBits::closure(c), a, depth),
             _ => unreachable!(),
         }
     }
@@ -274,17 +276,17 @@ impl G {
         o
     }
     /// The fn of fn item type `t`, or else `FSPREAD`, which has no caller to tell of.
-    pub fn tracked(&self, t: Ty) -> u32 {
+    pub fn tracked(&self, t: Ty) -> FnId {
         match self.tys[(t & BASE) as usize] {
             Tk::FnDef(h, _) if mods(t) == 0 => h,
             _ => FSPREAD,
         }
     }
     /// The fn that instance `i` is of, or calls with a tuple.
-    pub fn told_of(&self, i: u32) -> u32 {
+    pub fn told_of(&self, i: u32) -> CallableBits {
         let x = &self.insts[i as usize];
         if x.f == FSPREAD {
-            self.tracked(self.tuple_of(x.args)[0])
+            self.tracked(self.tuple_of(x.args)[0]).into()
         } else {
             x.f
         }
@@ -292,7 +294,7 @@ impl G {
     /// The fn that a tuple struct or variant is, made when it is first used as a value. It has no text: `derived`, with
     /// `import` 2 and what it makes in `igt`.
     #[cold]
-    pub fn ctor_fn(&self, x: Def) -> u32 {
+    pub fn ctor_fn(&self, x: Def) -> FnId {
         *self
             .ctors
             .lock()
@@ -364,9 +366,9 @@ impl G {
     /// The type arguments in `t`, those of a call of `f`: with `...` the types of what is behind the parameters come
     /// after them.
     #[cold]
-    pub fn own_args(&self, f: u32, t: Ty) -> Ty {
+    pub fn own_args(&self, f: FnId, t: Ty) -> Ty {
         let l = self.tuple_of(t);
-        let n = self.fns[f as usize].np as usize;
+        let n = self.fns[f].np as usize;
         if l.len() == n {
             t
         } else {
@@ -376,7 +378,7 @@ impl G {
     /// The code of fn `f`, which has no parameters. Those of other crates and derived ones are
     /// compiled when something refers to them, like instances.
     #[inline]
-    pub fn plain_fn(&self, f: u32) -> CodeRef {
+    pub fn plain_fn(&self, f: FnId) -> CodeRef {
         if f < *self.direct || f >= *self.dfn0 || self.is_short(f) {
             self.dep_fn(f)
         } else {
@@ -386,33 +388,33 @@ impl G {
     /// The same for a call. Code of the image calls what the library only declares and the program has as something of
     /// C: through a slot, which the linker changes. What is compiled anew does so too: so it has the same bytes.
     #[inline]
-    pub fn called(&self, f: u32) -> CodeRef {
-        if f < self.base.fns && self.fns[f as usize].body == 0 && self.slotted(f) {
+    pub fn called(&self, f: FnId) -> CodeRef {
+        if f < self.base.fns.into() && self.fns[f].body == 0 && self.slotted(f) {
             CodeRef::of_fn(f)
         } else {
-            self.plain_fn(f)
+            self.plain_fn(f.into())
         }
     }
     #[cold]
-    pub fn slotted(&self, f: u32) -> bool {
-        let x = &self.fns[f as usize];
+    pub fn slotted(&self, f: FnId) -> bool {
+        let x = &self.fns[f];
         !crate::inside()
             && self.target.arch == crate::target::Arch::X64
             && x.cabi
             && x.import & attr::OWN != 0
-            && x.import & !attr::OWN >= self.base.fns
+            && FnId::at(x.import & !attr::OWN) >= self.base.fns
     }
     /// See `short`.
-    pub fn is_short(&self, f: u32) -> bool {
-        let x = &self.fns[f as usize];
+    pub fn is_short(&self, f: FnId) -> bool {
+        let x = &self.fns[f];
         self.short != 0
             && x.body != 0
             && x.np == 0
             && x.opaques == 0
             && !x.cabi
-            && f >= self.base.fns
+            && f >= self.base.fns.into()
             && f < *self.dfn0
-            && f != *self.main
+            && Some(f) != *self.main
             && x.inl & (crate::inline::NEVER | crate::inline::OUT) == 0
             && self.tok(x.body).payload()
                 <= if x.inl != 0 {
@@ -426,8 +428,8 @@ impl G {
         matches!(intr, intr::LOCATE | intr::TRY)
     }
     #[cold]
-    fn dep_fn(&self, f: u32) -> CodeRef {
-        let x = &self.fns[f as usize];
+    fn dep_fn(&self, f: FnId) -> CodeRef {
+        let x = &self.fns[f];
         // A new one has to go into `of_linker` too.
         if x.intr == intr::LOCATE {
             return CodeRef::routine(crate::cg::ROUTINE_LOCATE);
@@ -443,21 +445,21 @@ impl G {
             return if x.body == 0 {
                 CodeRef::of_fn(f)
             } else {
-                self.instance_code(f, t::UNIT, 0)
+                self.instance_code(f.into(), t::UNIT, 0)
             };
         }
         let f = if x.body == 0 && x.import & attr::OWN != 0 {
-            if x.cabi && f >= self.base.fns && self.target.arch == crate::target::Arch::Wasm32 {
-                crate::wasm::same_types(self, f, x.import & !attr::OWN);
+            if x.cabi && f >= self.base.fns.into() && self.target.arch == crate::target::Arch::Wasm32 {
+                crate::wasm::same_types(self, f, FnId::at(x.import & !attr::OWN));
             }
-            x.import & !attr::OWN
+            FnId::at(x.import & !attr::OWN)
         } else {
             f
         };
-        if f >= self.base.fns && f < *self.dfn0 && !self.is_short(f) || self.fns[f as usize].body == 0 {
+        if f >= self.base.fns && f < *self.dfn0 && !self.is_short(f) || self.fns[f].body == 0 {
             CodeRef::of_fn(f)
         } else {
-            self.instance_code(f, t::UNIT, 0)
+            self.instance_code(f.into(), t::UNIT, 0)
         }
     }
     /// Something may panic: that has to be told.
@@ -473,7 +475,7 @@ impl G {
         if self.unwinds {
             self.ask_unwind();
         }
-        let i = self.instance(FRT + crate::routines::REPORT, self.intern_tuple(&[t::UNIT]), 0);
+        let i = self.instance(FRT.nth(crate::routines::REPORT).into(), self.intern_tuple(&[t::UNIT]), 0);
         self.report.store(i, Relaxed);
     }
     /// There is something to do on the way of a panic.
@@ -485,7 +487,7 @@ impl G {
         for i in 0..self.unwind_fns.len() {
             let f = self.lang[La::UNWSTART as usize + i];
             if f != 0 {
-                self.unwind_fns[i].store(self.instance(f, t::UNIT, 0), Relaxed);
+                self.unwind_fns[i].store(self.instance(FnId::at(f).into(), t::UNIT, 0), Relaxed);
             }
         }
     }

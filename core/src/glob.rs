@@ -19,7 +19,7 @@
 //! | `timpls`, of traits                | `TImpl`    | `Impl::id`, `Chosen::im`, `Func::home`               |
 //! | `insts` fns for certain types      | `Instance` | `CodeRef`, index of `pbatch` |
 //! | `kinsts` constants likewise        | `KInst`    | `kmap` |
-//! | `clos` closures                    | `Clo`      | `Tk::Closure`, `Instance::f` with `CLOF` |
+//! | `clos` closures                    | `Clo`      | `Tk::Closure`, `Instance::f` |
 //! | `objs` bytes in the program        | `Obj`      | `obj` (0: none), `Obj::relocs`, `Reloc::target` with `ROBJ` |
 //! | `tylist` lists of types            | `Ty`       | `Tk::Tuple` and `App`: start and length |
 //!
@@ -32,7 +32,7 @@
 //! - `Def`: the kind in the upper 4 bits (`d`, `dk`), the index below (`di`);
 //! - `CodeRef`, what a call or a pointer to a fn refers to: a fn or an instance, for example. It is a type of its own.
 //!   `Reloc::target` is that or an object, and says in its upper 2 bits what is meant, see `cg::RelocTarget`;
-//! - `Instance::f`: a fn, `CLOF` and a closure (`closure_in`), or below `NBF` one that the compiler makes, as `FDROP`;
+//! - `Instance::f`: a fn or a closure, see `keys::Callable`; below `NBF` a fn that the compiler makes, as `FDROP`;
 //! - `Bound::tr`: a trait or an associated type, see `keys::Asked`;
 //! - `vis`: a module, with `LEAK` or without;
 //! - owners in `Names`: a module, `TYOWN` and a type, `TROWN` and a trait; see there for `BLOCK`, `HEAD`, `SCOPE`,
@@ -286,7 +286,7 @@ pub struct Func {
 /// A macro of this crate: its fn, where its attribute is, 1 `proc_macro`, 2 `proc_macro_attribute`, 3
 /// `proc_macro_derive`; its name and helper attributes.
 pub struct MacFn {
-    pub f: u32,
+    pub f: FnId,
     pub at: u32,
     pub kind: u32,
     pub name: String,
@@ -294,7 +294,7 @@ pub struct MacFn {
 }
 /// A `#[test]` fn; its attribute is at `at`. `flags`: 1 for `#[ignore]`, 2 for `#[should_panic]`, 4 for `#[bench]`.
 pub struct TestFn {
-    pub f: u32,
+    pub f: FnId,
     pub at: u32,
     pub name: String,
     pub flags: u32,
@@ -310,17 +310,6 @@ pub struct TestFn {
 pub const ODD: u8 = 4;
 /// In `G::patsym`: a name of our core that leads to types that need drop.
 pub const DROPS: u8 = 128;
-/// In `Instance::f`: a closure.
-pub const CLOF: u32 = 1 << 31;
-/// The number of the closure that `f` in `Instance::f` is, or `None` for a fn.
-#[inline(always)]
-pub fn closure_in(f: u32) -> Option<u32> {
-    if f & CLOF != 0 {
-        Some(f & !CLOF)
-    } else {
-        None
-    }
-}
 impl Func {
     /// Is it in no impl for a type, but free or in a trait?
     pub fn has_no_type(&self) -> bool {
@@ -347,7 +336,7 @@ pub struct Trait {
     pub lt: u32,
     pub tok: u32, // after the parameters
     pub np: u32,
-    pub f0: u32,
+    pub f0: FnId,
     pub nf: u32,
     pub c0: ConstId,
     pub nc: u32,
@@ -501,17 +490,17 @@ pub struct Clo {
     pub params: Ty,
     pub ret: Ty,
     pub kept: Option<&'static crate::ir::Kept>,
-    pub konst: bool,  // `const || ..`
-    pub up: u32,      // the closure around it, or `NONE`
-    pub asy: bool,    // the future of an `async` closure
-    pub own: u32,     // the fn it is in, `NOWN` in a second body
-    pub nth: u32,     // of the closures there; with `NOWN` the constant it is in, or `NONE`
-    pub sibling: u32, // how many of those before it are in the same closure, or in none like it: a part of its name
+    pub konst: bool,      // `const || ..`
+    pub up: u32,          // the closure around it, or `NONE`
+    pub asy: bool,        // the future of an `async` closure
+    pub own: Maybe<FnId>, // the fn it is in; none in a second body
+    pub nth: u32,         // of the closures there; without a fn the constant it is in, or `NONE`
+    pub sibling: u32,     // how many of those before it are in the same closure, or in none like it: a part of its name
+
     // of an `async` closure: does its future refer to what it holds? Of the future: that closure + 1, for which there
     // is room behind the fields (`G::room`)
     pub lends: u32,
 }
-pub const NOWN: u32 = !0;
 /// `Clo::kind` of an async block, which is no closure: `caps` has the captures, the state, and what lives across an
 /// `.await`. `ret`: the value.
 pub const CORO: u8 = 9;
@@ -524,7 +513,7 @@ pub const SCOR: u8 = 13;
 /// A monomorphic instance of a generic fn; `args` is a tuple type.
 #[derive(Clone, Copy)]
 pub struct Instance {
-    pub f: u32,
+    pub f: CallableBits,
     pub args: Ty,
     pub depth: u32,
 }
@@ -751,10 +740,10 @@ pub struct G {
     /// The imports among the statics of this program, see `G::cells`.
     pub own_cells: Mutex<Vec<(u32, ConstId)>>,
     /// By declared fn: the number of its import in this program, if that is one of a project. Else `Func::import`.
-    pub numbers: Phase<HashMap<u32, u32, Bh>>,
+    pub numbers: Phase<HashMap<FnId, u32, Bh>>,
     /// By declared fn, or static `| attr::OWN`, of any crate below: what `Func::import` would say if only this program
     /// had the row. Of a project: see `G::connect`.
-    pub connected: Phase<HashMap<u32, u32, Bh>>,
+    pub connected: Phase<HashMap<LinkedBits, u32, Bh>>,
     /// Objects of others that are something else in this program, see `G::change_object`.
     pub changed_objs: Phase<HashMap<u32, Box<Obj>, Bh>>,
     /// See `Job::drops`: found too late.
@@ -782,7 +771,7 @@ pub struct G {
     pub adts: VArr<Adt>,
     pub variants: VArr<Variant>,
     pub fields: VArr<Field>,
-    pub fns: VArr<Func>,
+    pub fns: VArr<Func, FnId>,
     pub consts: VArr<Konst, ConstId>,
     pub aliases: VArr<Alias>,
     pub traits: VArr<Trait, TraitId>,
@@ -855,19 +844,19 @@ pub struct G {
     pub pbatch: VArr<crate::link::Batch>,
     pub clos: VArr<Clo>,
     /// IR of generic fns, indexed by fn.
-    pub gbodies: VArr<usize>,
+    pub gbodies: VArr<usize, FnId>,
     /// The second bodies of generic fns, see `Fx::wide`, made by whoever needs one first.
     pub wbodies: crate::shared::One<Mutex<HashMap<u32, std::sync::Arc<crate::waits::Slot<crate::ir::Kept>>>>>,
     /// The closures of second bodies: (fn, number there).
-    pub wclos: crate::shared::One<Mutex<HashMap<(u32, u32), u32>>>,
+    pub wclos: crate::shared::One<Mutex<HashMap<(FnId, u32), u32>>>,
     /// The closures of first bodies, of those fns that may have a second one. For those of the image see `nth_closure`.
-    pub first_clos: crate::shared::One<Mutex<HashMap<(u32, u32), u32>>>,
+    pub first_clos: crate::shared::One<Mutex<HashMap<(FnId, u32), u32>>>,
     pub done: crate::shared::One<[crate::inline::Done; 4]>,
     pub arena: VArr<u64>,
     pub sels: VArr<Sel>,
     pub selmap: Ids,
     /// See `ctor_fn`.
-    pub ctors: Mutex<HashMap<Def, u32>>,
+    pub ctors: Mutex<HashMap<Def, FnId>>,
     /// Endless recursion was found: no more instances.
     pub halt: std::sync::atomic::AtomicBool,
     /// Instances that need a constant without a value, and fns that lack a feature, and the error: it is
@@ -879,7 +868,7 @@ pub struct G {
     pub kmap: crate::shared::One<Ids>,
     pub kbodies: VArr<Option<&'static crate::ir::Kept>, ConstId>,
     /// The IR of `const fn`s that constants have called.
-    pub cbodies: crate::shared::One<Mutex<std::collections::HashMap<(u32, bool), &'static crate::ir::Kept>>>,
+    pub cbodies: crate::shared::One<Mutex<std::collections::HashMap<(CallableBits, bool), &'static crate::ir::Kept>>>,
     /// Instances of constants by the numbers that they depend on, see `ceval::depends`.
     pub cnums: crate::shared::One<Mutex<std::collections::HashMap<(ConstId, Vec<i64>), u32>>>,
     /// Statics that have an object but no value yet, see `ceval::settle`.
@@ -945,11 +934,11 @@ pub struct G {
     pub seen: std::sync::atomic::AtomicBool,
     /// From here on a reference to a fn is one to its code: it is of this crate, and not declared in an `extern` block
     /// for another one of the program.
-    pub direct: Phase<u32>,
+    pub direct: Phase<FnId>,
     /// The first fn without text of this crate, see `Func::derived`.
-    pub dfn0: Phase<u32>,
+    pub dfn0: Phase<FnId>,
     /// Fns without parameters that have to do with opaque types, see `Fx::opqs`.
-    pub lates: Mutex<Vec<u32>>,
+    pub lates: Mutex<Vec<FnId>>,
     /// Types with a value of an opaque type in them that a fn defines: laid out after the bodies.
     pub later: Mutex<Vec<Ty>>,
 
@@ -983,15 +972,15 @@ pub struct G {
     /// `#[define_opaque(..)]`: where what is in the brackets begins.
     pub definers: Mutex<Vec<u32>>,
     /// Fns with an alias that they name in `#[define_opaque(..)]`, by its name.
-    pub uses: Mutex<Vec<(u32, u32)>>,
+    pub uses: Mutex<Vec<(FnId, u32)>>,
     /// Which consts and statics define which opaque types.
     pub kdefs: Mutex<Vec<(ConstId, u32)>>,
     /// The impls of other crates for opaque types of aliases.
     pub oimpls: Mutex<Vec<u32>>,
     /// The bodies that define opaque types, with the thread that reads each now (`waits::me`), or none once it is read.
-    pub reading: crate::shared::One<Mutex<HashMap<u32, Option<u32>>>>,
+    pub reading: crate::shared::One<Mutex<HashMap<FnId, Option<u32>>>>,
     /// Bodies to be read once more when all others are read, see `opaque::AGAIN`.
-    pub put_off: Mutex<Vec<u32>>,
+    pub put_off: Mutex<Vec<FnId>>,
     /// Auto traits of types in which there are opaque ones, asked for in bodies: token, trait, type, bounds in scope.
     /// See `leaked`.
     pub leaks: std::sync::Mutex<Vec<(u32, Asks, Ty, Vec<Bound>)>>,
@@ -1062,9 +1051,9 @@ pub struct G {
     pub lasts: Mutex<Vec<CompileError>>,
 
     // ---- What the program begins with, and what the linker needs.
-    pub main: Phase<u32>,
+    pub main: Phase<Option<FnId>>,
     /// Room for the fn that calls `main` if that has a result, or `NONE`.
-    pub start: Phase<u32>,
+    pub start: Phase<Option<FnId>>,
     /// Statics with fns that are called before `main`, and which come first, see `Fx::before_main`; those in other
     /// sections, and the bounds of these.
     pub firsts: Mutex<Vec<(ConstId, u32)>>,
@@ -1077,12 +1066,12 @@ pub struct G {
     /// The static that is the `#[global_allocator]`, or 0, known when code is generated.
     pub galloc: std::sync::atomic::AtomicU32,
     /// Fns with a name for the linker, see `attr::symbol`.
-    pub exports: Mutex<Vec<(u32, u32)>>,
+    pub exports: Mutex<Vec<(LinkedBits, u32)>>,
     /// `#[linkage = "extern_weak"]` of std: where it is. The value of such a static is the address of what has its
     /// name, or null.
     pub weaks: Mutex<Vec<u32>>,
     /// Declared intrinsics without a body, see `collect::intrinsics`.
-    pub bare: Mutex<Vec<u32>>,
+    pub bare: Mutex<Vec<FnId>>,
     /// Were there some?
     pub owned: AtomicBool,
     /// Libraries that `#[link]` names, see `link::LIB`, and where.
@@ -1102,7 +1091,7 @@ pub struct G {
     /// See `G::of_core`.
     pub told: std::sync::OnceLock<Box<crate::lines::Known>>,
     /// With `lines`: where the bodies of fns begin that are in no image, in order, and whose they are.
-    pub bodies: std::sync::OnceLock<Vec<(u32, u32)>>,
+    pub bodies: std::sync::OnceLock<Vec<(u32, FnId)>>,
     /// With `lines`: of the images.
     pub ready_lines: std::sync::OnceLock<Vec<crate::lines::Ready>>,
 }

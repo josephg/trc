@@ -71,10 +71,10 @@ fn intrinsics(g: &G) {
     // The fn with a body that has this name in module `m`.
     let with_body = |m: u32, name: u32| {
         let t = g.names.get(m, name).val;
-        (dk(t) == d::FN && g.fns[di(t)].body != 0).then_some(t)
+        (dk(t) == d::FN && g.fns[FnId::of(t)].body != 0).then_some(t)
     };
     for f in l {
-        let x = g.fns.at(f as usize);
+        let x = g.fns.at(f);
         let core = g.in_core(x.module);
         // A program may give a body, for a compiler that does not know the intrinsic. Ours does.
         if x.body != 0 && !core && !crate::inside() && *g.intrm != NONE {
@@ -123,7 +123,7 @@ fn intrinsics(g: &G) {
         let Some(t) = t else { continue };
         if !core && crate::inside() {
             // Its types say more here: see `intr::TWIN`.
-            x.konst |= g.fns[di(t)].konst;
+            x.konst |= g.fns[FnId::of(t)].konst;
             (x.intr, x.import) = (intr::TWIN, attr::OWN | di(t) as u32);
         } else {
             g.names.at(x.module, x.name).mean(1, t);
@@ -326,8 +326,8 @@ fn adopt(g: &G, i0: u32, t0: u32) {
         g.traits.set(to, Trait { lang: 0, ..t });
         g.traits
             .set(i, Trait { lang: 0, nf: 0, nc: 0, nt: 0, ns: 0, na: 0, nb: 0, state: 2, ..t });
-        for f in t.f0..t.f0 + t.nf {
-            g.fns.at(f as usize).home = Home::Trait(to).into();
+        for f in t.f0.run(t.nf) {
+            g.fns.at(f).home = Home::Trait(to).into();
         }
         for a in t.t0..t.t0 + t.nt {
             g.atys.at(a as usize).of = Giver::Trait(to).into();
@@ -423,7 +423,7 @@ impl Placed<'_> {
                 );
             }
             g.fns.set(
-                b.fns as usize + i,
+                FnId::at(b.fns + i as u32),
                 Func {
                     name: x.name,
                     module: self.module(x.module),
@@ -472,10 +472,11 @@ impl Placed<'_> {
         }
         let bare = |x: &Fun| x.tr & (INTRF | CDEF) == INTRF;
         if p.fns.iter().any(bare) {
-            g.bare
-                .lock()
-                .unwrap()
-                .extend((0..p.fns.len()).filter(|&i| bare(&p.fns[i])).map(|i| b.fns + i as u32));
+            g.bare.lock().unwrap().extend(
+                (0..p.fns.len())
+                    .filter(|&i| bare(&p.fns[i]))
+                    .map(|i| FnId::at(b.fns + i as u32)),
+            );
         }
     }
     /// Names for the linker, and the allocator and the like, see `attr::symbol`.
@@ -494,8 +495,8 @@ impl Placed<'_> {
         g.exports.lock().unwrap().extend(
             p.exports
                 .iter()
-                .filter(|x| !early(x) && !attr::llvm(g, **x, b.fns))
-                .map(|x| (x.0 + if x.0 & attr::OWN != 0 { b.consts } else { b.fns }, x.1)),
+                .filter(|x| !early(x) && !attr::llvm(g, (LinkedBits::of_bits(x.0), x.1), b.fns))
+                .map(|x| (LinkedBits::of_bits(x.0 + if x.0 & attr::OWN != 0 { b.consts } else { b.fns }), x.1)),
         );
     }
     fn consts(&self) {
@@ -567,7 +568,7 @@ impl Placed<'_> {
                 b.trait_at(i as u32),
                 Trait {
                     module: self.module(x.module),
-                    f0: x.f0 + b.fns,
+                    f0: x.f0.nth(b.fns),
                     c0: x.c0.nth(b.consts),
                     t0: x.t0 + b.atys,
                     ..*x
@@ -595,7 +596,7 @@ impl Placed<'_> {
             let module = self.module(x.module);
             for y in &p.assoc[x.items as usize..(x.items + x.n) as usize] {
                 if dk(y.1) == d::FN {
-                    g.fns.at(di(b.item(y.1))).imp = g.base.impls + b.impls + i as u32 + 1;
+                    g.fns.at(FnId::of(b.item(y.1))).imp = g.base.impls + b.impls + i as u32 + 1;
                 }
             }
             g.impls
@@ -790,7 +791,7 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
                 (TROWN | x.tr.bits() + b.traits, x.name, (dk(y) != d::ATYPE) as usize),
                 y,
                 match dk(y) {
-                    d::FN => g.fns[di(y)].sig,
+                    d::FN => g.fns[FnId::of(y)].sig,
                     d::CONST => g.consts[ConstId::of(y)].tok,
                     _ => g.atys[di(y)].tok,
                 } - 1,

@@ -493,7 +493,7 @@ impl Scan<'_> {
     }
     fn names_of<'b>(&'b self, t: &Trait) -> impl Iterator<Item = u32> + 'b {
         let g = self.g;
-        let fns = (t.f0..t.f0 + t.nf).map(|f| g.fns[f as usize].name);
+        let fns = (t.f0.run(t.nf)).map(|f| g.fns[f].name);
         fns.chain(t.c0.run(t.nc).map(|c| g.consts[c].name))
     }
     /// Does a name occur that the trait gives?
