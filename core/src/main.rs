@@ -90,6 +90,7 @@ mod itemattrs;
 mod jitter;
 mod jobs;
 mod json;
+mod keeps;
 mod keys;
 mod keywords;
 mod known;

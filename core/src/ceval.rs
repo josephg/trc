@@ -9,36 +9,20 @@ use crate::{
     },
     glob::*,
     ir::*,
+    keeps,
     lex::*,
     routines::UMULH,
 };
 use std::{cell::RefCell, sync::atomic::Ordering::*};
 
-// Boxed: they are large, and move for each constant.
-thread_local! { static POOL: RefCell<Vec<Box<Fx<'static>>>> = const { RefCell::new(Vec::new()) }; }
-
 /// Keeps one that is no longer needed: to make another takes as long as compiling a fn.
-pub fn done(mut fx: Box<Fx<'static>>) {
-    /// In a project a thread evaluates for one crate after the other.
-    const FEW: usize = 6;
+pub fn done(mut fx: Box<Fx>) {
     fx.tl_on = false;
-    fx.put_aside();
-    let old = POOL.with(|p| {
-        let mut l = p.borrow_mut();
-        l.push(fx);
-        (l.len() > FEW).then(|| l.remove(0))
-    });
-    drop(old);
+    keeps::put(keeps::For::Constants, *fx);
 }
-/// An evaluator; not one that belongs to an earlier compilation.
-pub fn evaluator(g: &'static G) -> Box<Fx<'static>> {
-    POOL.with(|p| {
-        let mut l = p.borrow_mut();
-        let at = l.iter().rposition(|f| std::ptr::eq(f.g, g))?;
-        Some(l.remove(at))
-    })
-    .filter(|f| f.has_all_names())
-    .unwrap_or_else(|| Box::new(Fx::new(g)))
+/// An evaluator.
+pub fn evaluator(g: &G) -> Box<Fx<'_>> {
+    Box::new(keeps::take(keeps::For::Constants, g))
 }
 
 /// What a value of an evaluator points into: nothing, as it is a number; memory of the evaluator, a place in `Mem`s; or

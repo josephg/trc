@@ -550,9 +550,9 @@ struct NamedValue {
 pub struct Fx<'g> {
     pub g: &'g G,
     /// For what the borrow checker reads elsewhere: see `Fx::read`.
-    readers: Vec<Box<Fx<'g>>>,
+    pub readers: Vec<Box<Fx<'g>>>,
     /// Expander of macros, and the symbols of variables bound by the body of one: (name, context) -> index in `scope`.
-    x: Box<X<'g>>,
+    pub x: Box<X<'g>>,
     pub room: Box<Room>,
 }
 /// All of an `Fx` that borrows nothing: a thread keeps it from one crate to the next.
@@ -1108,37 +1108,17 @@ const PREC: [u8; 64] = {
     p
 };
 
-/// Runs `f` with an `Fx` that this thread keeps for such questions, of which there are thousands: a new one means to
-/// clear 32 KB and to get memory for a table of all symbols. Those that read bodies (`body`) are kept apart. After an
-/// error it is not used again.
-pub fn with_kept<R>(g: &G, body: bool, f: impl FnOnce(&mut Fx<'static>) -> R) -> R {
-    thread_local! {
-        static KEPT: [std::cell::RefCell<Vec<Box<Fx<'static>>>>; 2] = const {
-            [const { std::cell::RefCell::new(vec![]) }; 2]
-        };
-    }
-    let g: &'static G = g.forever();
-    // In a project a thread reads for one crate after the other: it keeps those for a few.
-    const FEW: usize = 6;
-    let mut fx = KEPT
-        .with(|k| {
-            let mut l = k[body as usize].borrow_mut();
-            let at = l.iter().rposition(|f| std::ptr::eq(f.g, g))?;
-            Some(l.remove(at))
-        })
-        .filter(|f| f.has_all_names())
-        .unwrap_or_else(|| Box::new(Fx::new(g)));
+/// Runs `f` with an `Fx` that this thread keeps for such questions, see keeps.rs. Those that read bodies (`body`) are
+/// kept apart. After an error it is not used again.
+pub fn with_kept<'g, R>(g: &'g G, body: bool, f: impl FnOnce(&mut Fx<'g>) -> R) -> R {
+    use crate::keeps::{put, take, For};
+    let what = if body { For::Bodies } else { For::Questions };
+    let mut fx = take(what, g);
     if g.body_order == crate::bodies::Order::Alone {
         fx.anew();
     }
     let r = f(&mut fx);
-    fx.put_aside();
-    let old = KEPT.with(|k| {
-        let mut l = k[body as usize].borrow_mut();
-        l.push(fx);
-        (l.len() > FEW).then(|| l.remove(0))
-    });
-    drop(old);
+    put(what, fx);
     r
 }
 /// How many there were: `SUBT=1` shows it, for tests/threads.py.
@@ -1151,9 +1131,11 @@ struct Scope {
     l: std::mem::ManuallyDrop<Vec<u32>>,
     /// Bytes that are lent, if this is for a project, where names come all the time.
     lent: usize,
+    /// `G::watched`
+    watched: bool,
 }
 impl Scope {
-    fn new(n: usize) -> Scope {
+    fn new(n: usize, watched: bool) -> Scope {
         let (l, lent) = if crate::project::on() {
             let room = (n + (1 << 20)).next_power_of_two();
             let p = crate::util::lend(room * 4) as *mut u32;
@@ -1164,10 +1146,10 @@ impl Scope {
             v.truncate(n);
             (v, 0)
         };
-        Scope { l: std::mem::ManuallyDrop::new(l), lent }
+        Scope { l: std::mem::ManuallyDrop::new(l), lent, watched }
     }
 }
-impl Drop for Fx<'_> {
+impl Drop for Room {
     /// Each change of `scope` is noted in `undo`: taken back, all of it is 0.
     fn drop(&mut self) {
         if self.scope.lent != 0 {
@@ -1176,7 +1158,7 @@ impl Drop for Fx<'_> {
                     *x = old;
                 }
             }
-            if self.g.watched {
+            if self.scope.watched {
                 assert!(self.scope.iter().all(|x| *x == 0), "a name is left in `Fx::scope`");
             }
             crate::util::hand_back_clean(self.scope.l.as_mut_ptr() as *mut u8, self.scope.lent);
@@ -1259,7 +1241,7 @@ impl<'g> Fx<'g> {
                 kept: vec![],
                 ltl: vec![],
                 vars: vec![],
-                scope: Scope::new(g.nsym.peek() + 1),
+                scope: Scope::new(g.nsym.peek() + 1, g.watched),
                 undo: vec![],
                 pls: vec![],
                 loopstack: vec![],
@@ -1570,9 +1552,6 @@ impl<'g> Fx<'g> {
         t
     }
     /// It is kept for later, perhaps until the end: what macros have made for it is looked at before that, for lints.
-    pub fn put_aside(&mut self) {
-        self.x.reset();
-    }
     /// `reset` between signatures, most of which only read types.
     pub fn reset_sig(&mut self) {
         if self.b.insts.is_empty() && self.lt.is_empty() && self.vars.is_empty() && self.b.labels.len() == 1 {
