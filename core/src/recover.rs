@@ -710,7 +710,7 @@ fn known_result(fx: &mut Fx, e: &CompileError, part: Option<Part>) -> Option<Ty>
 }
 
 /// The first token of the `match` and that behind it, if the value of an arm begins at `q`.
-fn match_of_arm(g: &G, q: u32) -> Option<(u32, u32)> {
+pub fn match_of_arm(g: &G, q: u32) -> Option<(u32, u32)> {
     if g.tok(q - 1) != k::FATARROW {
         return None;
     }

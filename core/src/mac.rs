@@ -614,6 +614,8 @@ pub struct Shared {
     spare: std::sync::Mutex<(u32, u32)>,
     /// Only with `DERUST_STRICT`: the pieces that an `X` or `spare` may still write to.
     held: std::sync::Mutex<Vec<(u32, u32)>>,
+    /// Where expansions lie that nobody writes over any more, from .. to.
+    kept: std::sync::Mutex<Vec<(u32, u32)>>,
     pub xitems: AtomicU32,
     /// End of the text of literals made by macros.
     pub text: One<Alone<AtomicUsize>>,
@@ -702,6 +704,7 @@ impl Shared {
         Shared {
             spare: Default::default(),
             held: Default::default(),
+            kept: Default::default(),
             covers: Phase::new(vec![]),
             renamed: Phase::new(vec![]),
             last: false.into(),
@@ -3153,6 +3156,7 @@ impl Drop for X<'_> {
     /// one behind it: it was never written, or `reset` has said that it may be written again.
     fn drop(&mut self) {
         if self.end != 0 {
+            self.note_kept();
             self.g.mac.hands_over((self.base, self.end), None, self.g.watched);
             // In a project what a crate has are whole pieces.
             let to = match self.g.win.no {
@@ -3166,6 +3170,12 @@ impl Drop for X<'_> {
     }
 }
 impl Shared {
+    /// The expansions that stay, in the order of their places. Those of an `X` that is still in use are missing.
+    pub fn kept(&self) -> Vec<(u32, u32)> {
+        let mut all = self.kept.lock().unwrap().clone();
+        all.sort_unstable();
+        all
+    }
     /// The end of the token space that is taken. What this crate makes from now on is behind it.
     pub fn mark(&self) -> u32 {
         let end = self.xnext.0.load(Relaxed);
@@ -3236,8 +3246,15 @@ impl<'g> X<'g> {
         // not the last call, which may be in a macro of a library
 
         if self.module >= *self.g.root {
+            self.note_kept();
             self.base = self.pos;
         }
+    }
+    /// What was made since `base` stays: also what is in the pieces before this one.
+    fn note_kept(&self) {
+        let before = self.jumps[..self.jumped].iter().map(|jump| (jump.from.0, jump.at));
+        let all = before.chain([(self.base, self.pos)]).filter(|x| x.0 < x.1);
+        self.g.mac.kept.lock().unwrap().extend(all);
     }
     /// The same body is read again: what is known of it is by the places of tokens, so that its expansions must come to
     /// where they were, in all pieces. When one is full depends on what other threads make.

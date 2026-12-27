@@ -931,6 +931,7 @@ impl Fx<'_> {
         let new = Fx::new(self.g);
         let mut old = std::mem::replace(self, new);
         std::mem::swap(&mut self.x, &mut old.x);
+        self.x.again();
         (self.nolazy, self.deferred) = l;
         self.wides = w;
         // Why the body is read stays the same.

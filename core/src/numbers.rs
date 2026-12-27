@@ -55,7 +55,7 @@ pub fn converted(g: &G, from: u32, wanted: &str, found: &str) -> Option<Remark> 
     let to = if left.is_some() {
         g.skip_operand(from)
     } else {
-        g.skip_expr(from)
+        crate::marks::behind(g, from, crate::marks::Extent::Expr, "")
     };
     let help = |text: String, way: Vec<Edit>| {
         Some(Remark {
@@ -77,19 +77,7 @@ pub fn converted(g: &G, from: u32, wanted: &str, found: &str) -> Option<Remark> 
         }
     }
     let convert = format!("you can convert {} to {}", found.with_article(), wanted.with_article());
-    let as_method = |method: &str| {
-        let mut way = vec![];
-        if is_shorthand(g, from, to) {
-            way.push(Edit::before(from, format!("{}: ", g.tok_text(g.tok(from)))));
-        }
-        if needs_parens(g, from, to) {
-            way.push(Edit::before(from, "("));
-            way.push(Edit::behind(to - 1, format!("){method}")));
-        } else {
-            way.push(Edit::behind(to - 1, method));
-        }
-        way
-    };
+    let as_method = |method: &str| as_method(g, from, to, method);
     if wanted.kind == b'f' {
         let is_exact = found.bits.is_some() && found.bits < wanted.bits;
         if !is_exact {
@@ -129,6 +117,22 @@ pub fn converted(g: &G, from: u32, wanted: &str, found: &str) -> Option<Remark> 
     help(convert + " and panic if the converted value doesn't fit", as_method(".try_into().unwrap()"))
 }
 
+/// The changes that call `method` on the expression `from..to`.
+pub fn as_method(g: &G, from: u32, to: u32, method: &str) -> Vec<Edit> {
+    let mut way: Vec<Edit> = shorthand(g, from, to).into_iter().collect();
+    if needs_parens(g, from, to) {
+        way.push(Edit::before(from, "("));
+        way.push(Edit::behind(to - 1, format!("){method}")));
+    } else {
+        way.push(Edit::behind(to - 1, method));
+    }
+    way
+}
+
+pub fn is_number(name: &str) -> bool {
+    !name.is_empty() && Number::named(name).is_some()
+}
+
 fn source(g: &G, from: u32, to: u32) -> String {
     let end = g.offset(to - 1) + g.text_len(to - 1);
     String::from_utf8_lossy(&g.src[g.offset(from)..end]).to_string()
@@ -140,19 +144,31 @@ fn compared_with(g: &G, from: u32) -> Option<(u32, u32)> {
     is_operator.then(|| (spans::operand_start(g, from - 1), from - 1))
 }
 
-/// Is it `a` in `S { a }`?
-fn is_shorthand(g: &G, from: u32, to: u32) -> bool {
-    let open = crate::around::opener(g, from);
-    to == from + 1
+/// `a: ` before the `a` in `S { a }`, which has to be there if the value becomes another.
+pub fn shorthand(g: &G, from: u32, to: u32) -> Option<Edit> {
+    let is_name = to == from + 1
         && g.tok(from) & 63 == k::IDENT
         && matches!(g.tok(from - 1) & 63, k::LC | k::COMMA)
-        && matches!(g.tok(to) & 63, k::RC | k::COMMA)
-        && g.tok(open) & 63 == k::LC
-        && matches!(g.tok(open - 1) & 63, k::IDENT | k::GT)
+        && matches!(g.tok(to) & 63, k::RC | k::COMMA);
+    let open = crate::around::opener(g, from);
+    if !is_name || g.tok(open) & 63 != k::LC {
+        return None;
+    }
+    let mut name = open - 1;
+    if matches!(g.tok(name), k::GT | k::SHR) {
+        name = spans::open_angle(g, name) - 1;
+        name -= u32::from(g.tok(name) == k::PATH);
+    }
+    // Not the block of `-> S { a }` or `if a { b }`: of these only the first names a type.
+    let word = g.tok(name);
+    let is_type = word == kw(s::SELFTY) || word & 63 == k::IDENT && g.name(word >> 6).starts_with(char::is_uppercase);
+    let start = spans::path_start(g, name);
+    let is_struct = is_type && g.tok(start - 1) != k::ARROW;
+    is_struct.then(|| Edit::before(from, format!("{}: ", g.tok_text(g.tok(from)))))
 }
 
 /// Is a method called on the expression only if it stands in brackets?
-fn needs_parens(g: &G, from: u32, to: u32) -> bool {
+pub fn needs_parens(g: &G, from: u32, to: u32) -> bool {
     let is_prefixed = matches!(g.tok(from), k::MINUS | k::STAR | k::BANG | k::AND | k::ANDAND | k::OR | k::OROR);
     let is_word = g.tok(from) & 63 == k::KW && ![s::SELF, s::SUPER, s::CRATE, s::SELFTY].contains(&(g.tok(from) >> 6));
     is_prefixed || !is_word && g.skip_operand(from) < to

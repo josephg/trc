@@ -38,7 +38,8 @@ pub fn proposals(g: &G, wrong: &Wrong) -> Vec<Remark> {
             if crate::around::of_place(g, wrong.tok).is_some() {
                 return vec![];
             }
-            crate::numbers::converted(g, wrong.tok, wanted, found).into_iter().collect()
+            let number = crate::numbers::converted(g, wrong.tok, wanted, found);
+            number.map_or_else(|| crate::conversions::proposed(g, wrong.tok, wanted, wrong.label), |x| vec![x])
         }
         _ => by_text(g, wrong),
     });

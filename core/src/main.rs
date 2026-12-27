@@ -20,6 +20,7 @@ mod closures;
 mod codes;
 mod collect;
 mod compile;
+mod conversions;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod crash;
 mod decls;
