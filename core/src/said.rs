@@ -36,6 +36,8 @@ pub enum Of {
     /// A reference, tuple, slice, struct ..: in the order of the text.
     Parts,
     This,
+    /// `(T)`: the one type in the brackets.
+    Same,
     /// That number of the parameters of an alias.
     Param(u32),
     Alias(u32),
@@ -79,6 +81,10 @@ impl Writer {
                 *x = Node::Lasts(life);
             }
         }
+    }
+    /// The type is only what stands in brackets: without lifetimes that says nothing.
+    pub fn same(&mut self) {
+        self.of = Some(Of::Same);
     }
     #[inline]
     pub fn is(&mut self, of: Of) {

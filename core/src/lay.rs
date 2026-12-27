@@ -332,6 +332,10 @@ impl Fx<'_> {
         };
         let (lifes, types) = tree.parts();
         match of {
+            Of::Same => match types.first() {
+                Some(tree) => self.lay(t, tree, scope, object, w, out),
+                None => Err("nothing in brackets"),
+            },
             Of::Param(i) => match scope.types.get(i as usize) {
                 Some((tree, scope)) => self.lay(t, &tree.clone(), scope, object, w, out),
                 None => Err("parameter"),
@@ -341,8 +345,14 @@ impl Fx<'_> {
                 if o.open {
                     return Err("parts of an open type");
                 }
+                if let ([x, y], true, [tree]) = (&lifes[..], mods(t) != 0, &types[..]) {
+                    // `&&T` is one token.
+                    let (x, y) = (self.region_of(*x, scope, w), self.region_of(*y, scope, w));
+                    out.l.extend([x, y]);
+                    let to = g.deref(g.deref(t).1).1;
+                    return self.lay(to, tree, scope, y, w, out);
+                }
                 if lifes.len() != o.n as usize {
-                    // `&&T` is one node.
                     return Err("number of lifetimes");
                 }
                 let mut within = STATIC;
@@ -440,20 +450,27 @@ impl Fx<'_> {
             return Err("lifetimes of an object");
         }
         let calls = is_fn_trait(tr);
+        // What the trait is given is one type: a tuple if there are several, and of `Fn(A) -> B` that of `(A,)` and
+        // `B`.
+        let one = o.parts.first().copied().unwrap_or(t::UNIT);
         let inner = Scope { lifes: vec![], types: vec![], around: Some(scope), binds: calls };
         for x in lifes {
             let r = self.region_of(x, &inner, w);
             out.l.push(r);
         }
-        let mut parts: Vec<Ty> = o.parts.to_vec();
+        let several = one == t::UNIT || mods(one) == 0 && matches!(g.tys[one as usize], Tk::Tuple(..));
+        let mut parts = if several && (calls || types.len() != 1) {
+            g.tuple_of(one).to_vec()
+        } else {
+            vec![one]
+        };
         if calls {
             let [takes, gives] = parts[..] else {
                 return Err("object of a closure");
             };
             parts = g.tuple_of(takes).to_vec();
-            parts.push(gives);
-            if types.len() + 1 == parts.len() && gives == t::UNIT {
-                parts.pop();
+            if types.len() > parts.len() || gives != t::UNIT {
+                parts.push(gives);
             }
         }
         if parts.len() != types.len() {

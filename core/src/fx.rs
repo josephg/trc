@@ -8513,7 +8513,12 @@ impl<'g> Fx<'g> {
                 self.err("generic arguments must come before the first constraint")
             } else if self.at_carg() {
                 let before = self.recorded_so_far();
+                let saying = std::mem::take(&mut self.trees.on);
                 let t = self.carg(of, l.len());
+                self.trees.on = saying;
+                if saying {
+                    self.trees.nodes.push(said::Node::Nothing);
+                }
                 self.record_constant(before);
                 l.push(t);
             } else {
@@ -23338,6 +23343,9 @@ impl<'g> Fx<'g> {
                 }
                 self.p += 1;
                 if l.len() == 1 && !comma {
+                    if self.trees.on {
+                        self.trees.same();
+                    }
                     l[0]
                 } else {
                     self.tuple(&l)
