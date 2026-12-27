@@ -510,9 +510,6 @@ struct Turn {
 const HEAD: usize = 6;
 /// See `nowhere`: how many instructions such a fn has.
 const SHORT: usize = 12;
-/// How `Fx::popcount` counts bits.
-const COUNT: [u8; 12] =
-    [op::SHR, op::AND, op::WSUB, op::SHR, op::AND, op::AND, op::WADD, op::SHR, op::WADD, op::AND, op::WMUL, op::SHR];
 /// Where a jump leads: to `to`, or behind instruction `behind` of the old code; with a `test`: to the first if its
 /// outcome is `yes`, else to the other.
 struct Way {
@@ -667,7 +664,11 @@ pub struct Inl {
 
 impl Inl {
     pub fn new(g: &'static G) -> Self {
-        let opt = if g.libopt { crate::opt::Opt::level(true) } else { g.opt };
+        let opt = if g.libopt {
+            crate::opt::Opt::level(crate::opt::Level::Quick)
+        } else {
+            g.opt
+        };
         let ub = ["check_language_ub", "check_library_ub"].map(|n| g.syms.find(n).unwrap_or(NONE));
         Inl {
             g,
@@ -1298,18 +1299,9 @@ impl Inl {
         if !matches!(k, 10 | 11) {
             return None;
         }
-        // x86-64 adds the bits up: see `Fx::popcount`.
-        let i = if i.op == op::UN && i.b == un::CTPOP {
-            i
-        } else {
-            let sums = self.s.ins.get((at + 1).checked_sub(COUNT.len())?..=at)?;
-            if !sums.iter().zip(COUNT).all(|(i, o)| i.op == o)
-                || self.cval(sums[10].b) != Some(wrap(0x0101_0101_0101_0101, k))
-            {
-                return None;
-            }
-            sums[0]
-        };
+        if i.op != op::UN || i.b != un::CTPOP {
+            return None;
+        }
         self.u(i.a);
         let less = self.put(op::WSUB, 0, i.ty, i.a, mk(IMM, 1));
         self.u(i.a);
@@ -2446,6 +2438,19 @@ impl Inl {
         }
         Some((m, if l == NONE { g.intern_tuple(&[]) } else { l }))
     }
+    /// Is `f` a routine of the runtime that is one instruction here? What of `un` that does.
+    fn rounds(&self, f: u32) -> Option<u32> {
+        if f < FRT || f >= NBF || self.g.isa & crate::features::isa::SSE41 == 0 {
+            return None;
+        }
+        match f - FRT {
+            crate::routines::FLOOR => Some(un::FLOOR),
+            crate::routines::CEIL => Some(un::CEIL),
+            crate::routines::TRUNC => Some(un::TRUNC),
+            crate::routines::RINT => Some(un::RINT),
+            _ => None,
+        }
+    }
     /// The call at `n`; its result, which has an offset only if it is an address.
     fn call(&mut self, b: &Ir, w: &Walk, n: usize, ty: Ty, depth: u32, told: Option<At>) -> ((Ref, u32), (Ref, u32)) {
         let g = self.g;
@@ -2517,6 +2522,13 @@ impl Inl {
                         }
                         None => None,
                     }
+                }
+                // Rounding, for which the processor of the program has an instruction, though that of the library,
+                // whose body this may be, has none.
+                Some((f, _)) if self.rounds(f).is_some() => {
+                    let a = self.m(b, w, b.extra[x + 2]);
+                    self.u(a);
+                    return ((self.put(op::UN, 0, t::F64, a, self.rounds(f).unwrap()), 0), none);
                 }
                 // Nothing in it needs that.
                 Some((FDROPM, t)) if !g.needs_drop(g.tuple_of(t)[0]) => return (none, none),

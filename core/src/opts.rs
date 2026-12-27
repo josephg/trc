@@ -273,7 +273,7 @@ const CODEGEN: &str = "borrowck opt ar code-model codegen-units collapse-macro-d
     target-cpu target-feature unsafe-allow-abi-mismatch";
 const USAGE: &str = "usage: derust INPUT.rs [-o OUTPUT] [--crate-type bin|lib] [--crate-name NAME] [--extern \
     NAME=FILE] [--edition YEAR] [--target T] [--cfg X] [--emit link,metadata,dep-info] [--out-dir DIR] [-C \
-    metadata=X] [-C extra-filename=X] [-O | -C opt-level=N] [-C opt=+NAME,-NAME] [-C overflow-checks=on|off] [-C \
+    metadata=X] [-C extra-filename=X] [-O | -Oquick | -Omax | -C opt-level=N] [-C opt=+NAME,-NAME] [-C overflow-checks=on|off] [-C \
     debug-assertions=on|off] [-C panic=abort|unwind|immediate-abort] [-g | -C debuginfo=N] [-C \
     strip=none|debuginfo|symbols] [--test] [--print X] [--std real] [--rust-src DIR] [--make-std [TARGET..]] \
     [--licenses] [--image FILE] [-j N] [--dep-info FILE] [--reproducible] [--no-panic-messages] [--no-precompiled] \
@@ -517,6 +517,10 @@ pub fn parse(args: &[String]) -> Opts {
                 l.push((a, ""));
                 continue;
             }
+            "-Oquick" | "-Omax" => {
+                l.push(("-O", &a[2..]));
+                continue;
+            }
             "-vV" | "-Vv" => {
                 l.extend([("-v", ""), ("-V", "")]);
                 continue;
@@ -746,14 +750,14 @@ pub fn parse(args: &[String]) -> Opts {
         .iter()
         .rev()
         .find_map(|x| match *x {
-            ("-O", _) => Some("3"),
+            ("-O", "") => Some("3"),
+            ("-O", level) => Some(level),
             ("-C", v) => v.strip_prefix("opt-level="),
             _ => None,
         })
         .unwrap_or("0");
-    if !matches!(level, "0" | "1" | "2" | "3" | "s" | "z") {
-        bad(format!("`-C opt-level={level}`: 0, 1, 2, 3, s or z"));
-    }
+    let effort = crate::opt::Level::of(level)
+        .unwrap_or_else(|| bad(format!("`-C opt-level={level}`: 0, 1, 2, 3, s, z, quick or max")));
     let on = |n: &str| {
         all("-C").iter().rev().find_map(|x| {
             let (a, b) = x.split_once('=').unwrap_or((x, "on"));
@@ -834,7 +838,7 @@ pub fn parse(args: &[String]) -> Opts {
     }
     let lib = !test && lib.unwrap_or(false);
     let out = last("-o");
-    let mut opt = crate::opt::Opt::level(level != "0");
+    let mut opt = crate::opt::Opt::level(effort);
     if matches!(level, "s" | "z") && target.arch == crate::target::Arch::Wasm32 {
         opt.on |= crate::opt::SMALL;
     }
@@ -912,7 +916,7 @@ pub fn parse(args: &[String]) -> Opts {
         pre: !has("--no-precompiled")
             && (libopt
                 || (opt.on | crate::opt::LIB) & !(crate::opt::WRAP | crate::opt::SMALL)
-                    == crate::opt::Opt::level(true).on),
+                    == crate::opt::Opt::level(crate::opt::Level::Quick).on),
         bare: has("--no-checks"),
         libopt,
         opt,
