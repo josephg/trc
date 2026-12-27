@@ -1736,7 +1736,7 @@ impl Maker<'_, '_> {
         }
         // It is still not known what it is.
         let still = mods(whole) == 0 && matches!(self.g.tys[whole as usize], Tk::Proj(x, _) if x == it);
-        let r = if still {
+        let mut r = if still {
             // As `G::opened` counts them.
             let own = self.g.own_life_count(it) as usize;
             let around = own + self.g.trait_life_count(it) as usize;
@@ -1750,12 +1750,11 @@ impl Maker<'_, '_> {
             }
             Some(r)
         } else {
-            let mut r = self.project(s, it, &lifes, gat, &l);
-            for x in r.iter_mut().flatten() {
-                *x = any.iter().find(|y| y.1 == *x).map_or(*x, |y| y.0);
-            }
-            r
+            self.project(s, it, &lifes, gat, &l)
         };
+        for x in r.iter_mut().flatten() {
+            *x = any.iter().find(|y| y.1 == *x).map_or(*x, |y| y.0);
+        }
         match r {
             Some(r) if r.len() == n as usize => {
                 // The text of the item had a lifetime there that is not known here.
