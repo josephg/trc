@@ -157,7 +157,10 @@ impl<T: Default> Sparse<T> {
     }
     /// All places in stretches that were ever used.
     pub fn all_mut(&mut self) -> impl Iterator<Item = &mut T> {
-        self.pages.iter_mut().filter_map(OnceLock::get_mut).flat_map(|page| page.iter_mut())
+        self.pages
+            .iter_mut()
+            .filter_map(OnceLock::get_mut)
+            .flat_map(|page| page.iter_mut())
     }
     /// The place of `i`, if its stretch was ever used.
     pub fn get(&self, i: u32) -> Option<&T> {
