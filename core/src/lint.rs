@@ -65,7 +65,7 @@ rust_2021_incompatible_or_patterns ALLOW false semicolon_in_expressions_from_non
 let_underscore_drop ALLOW false unused_macro_rules ALLOW false missing_abi WARN false
 missing_unsafe_on_extern ALLOW false unsafe_attr_outside_unsafe ALLOW false
 meta_variable_misuse ALLOW false invalid_doc_attributes WARN false dangling_pointers_from_temporaries WARN false
-drop_bounds WARN false dyn_drop WARN false coherence_leak_check WARN false
+drop_bounds WARN false dyn_drop WARN false coherence_leak_check WARN false uncovered_param_in_projection WARN false
 unnecessary_transmutes WARN false suspicious_double_ref_op WARN false closure_returning_async_block ALLOW false
 ptr_to_integer_transmute_in_consts WARN false late_bound_lifetime_arguments WARN false unit_bindings ALLOW false
 variant_size_differences ALLOW false bare_trait_objects WARN false elided_lifetimes_in_paths ALLOW false
@@ -105,7 +105,7 @@ const_item_interior_mutations const_item_mutation dangling_pointers_from_locals 
     refining_impl_trait_internal refining_impl_trait_reachable repeated_reprs self_constructor_from_outer_item \
     semicolon_in_expressions_from_non_local_macros special_module_name stable_features suspicious_double_ref_op \
     tail_call_track_caller tyvar_behind_raw_pointer uncommon_codepoints unconditional_recursion \
-    uncovered_param_in_projection unfulfilled_lint_expectations unknown_diagnostic_attributes \
+    unfulfilled_lint_expectations unknown_diagnostic_attributes \
     malformed_diagnostic_attributes malformed_diagnostic_format_literals misplaced_diagnostic_attributes \
     unnecessary_transmutes unreachable_patterns unstable_name_collisions unstable_syntax_pre_expansion \
     unsupported_calling_conventions unused_associated_type_bounds unused_doc_comments unused_features \
