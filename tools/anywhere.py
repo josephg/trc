@@ -43,10 +43,15 @@ def wait(state):
     return max(middle([job["start"] - job["arrived"] for job in begun]), middle([state["now"] - job["arrived"] for job in tests(state["waiting"])]))
 
 
+def waits_anyway(job):
+    """Fuzzers and rounds: they make way for tests."""
+    return (job.get("note") or "").startswith(("later", "a round"))
+
+
 def until(state, kind):
     """Minutes until a test of nine cores begins there, a guess: at once if there is room, else as long as others wait, but for one before a landing only its own kind counts."""
     room = state["cores"] - state["used"]
-    tests = [job for job in state["waiting"] if job["kind"] in ("busy", "build") and job.get("note") != "later"]
+    tests = [job for job in state["waiting"] if job["kind"] in ("busy", "build") and not waits_anyway(job)]
     ahead = [job for job in tests if job.get("note") == "goes first"] if kind == "before" else tests
     if room >= 9 and not ahead:
         return 0
@@ -75,7 +80,7 @@ def choose(kind="test"):
     if kind == "first":
         return "leaf", "a landing goes first in the line there"
     if simbox.get("welcome") and kind == "fill":
-        line = lambda state: sum(job["kind"] in ("busy", "build") and job.get("note") != "later" for job in state["waiting"])
+        line = lambda state: sum(job["kind"] in ("busy", "build") and not waits_anyway(job) for job in state["waiting"])
         room = lambda state: state["cores"] * 3 / 4 - state["used"]
         # Where nobody waits and there is room; else where fewer wait.
         name, state = min((("simbox", simbox), ("leaf", leaf)), key=lambda x: (line(x[1]) > 0 or room(x[1]) < 4, line(x[1])))

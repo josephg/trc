@@ -1,10 +1,10 @@
 //! `macro_rules!`: definitions, matching, transcription, and where macro names are looked up. Design:
-//! docs/design/macros.md.
-//!  An expansion is a run of tokens in the same index space as the source, behind it (`G::x0`): whoever parses just
-//! moves its cursor there and back. Next to each such token, `G::side` says where it comes from: the position in the
-//! source it was copied from, or `CTX | c` if it was written in the macro's body. `c` is the context: two words in
-//! front of the expansion, `tok(c)` the position of the call, `side(c)` the same kind of word for the token in the
-//! macro's body, `tok(c + 1) >> 6` = `Macro::at`.
+//! docs/design/macros.md. An expansion is a run of tokens in the same index space as the source, behind it (`G::x0`):
+//! whoever parses just moves its cursor there and back. Next to each such token, `G::side` says where it comes from:
+//! the position in the source it was copied from, or `CTX | c` if it was written in the macro's body. `c` is the
+//! context: two words in front of the expansion, `tok(c)` the position of the call, `side(c)` the same kind of word for
+//! the token in the macro's body, `tok(c + 1) >> 6` = `Macro::at`. With `TOUCHES` the token is the second half of a
+//! sign, see `G::glued`.
 use crate::follow::Ended;
 use crate::load::{PAD, X0};
 use crate::marks::Extent;
@@ -28,6 +28,9 @@ pub mod rules;
 pub mod syntax;
 
 pub const CTX: u32 = 1 << 31;
+/// In a `side` word, which else has a place below that or a context: nothing is between this token and the one before,
+/// and they are one sign for a macro. Only `G::sidew` hides it.
+pub const TOUCHES: u32 = 1 << 30;
 /// Room for the text of literals made by macros, behind the source text.
 pub const TEXT: usize = 1 << 28;
 /// Expansions within expansions, as many as rustc allows.
@@ -129,6 +132,8 @@ struct Arm {
     nlv: usize,
     /// Fragments that it takes and does not use.
     idle: Vec<u32>,
+    /// Where in what it writes there is a sign of two tokens, see `G::glued`.
+    signs: Vec<u32>,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(u8)]
@@ -822,6 +827,25 @@ fn same_word(x: u32, t: u32) -> bool {
     x ^ t == k::IDENT ^ k::KW && (x.kind() == k::KW || t.kind() == k::KW)
 }
 impl G {
+    /// What the token `t` at `q` is for a macro, and how many tokens that is: `<-` and `...` are one, and two in our
+    /// text.
+    #[inline]
+    pub fn glued(&self, q: u32, t: u32) -> Sign {
+        match (t, self.tok(q + 1)) {
+            (k::LT, k::MINUS) if self.touches_next(q) => Sign { is: odd::LEFT_ARROW, tokens: 2 },
+            (k::DOT2, k::DOT) if self.touches_next(q) => Sign { is: odd::DOT3, tokens: 2 },
+            _ => Sign { is: t, tokens: 1 },
+        }
+    }
+    /// Is there nothing between the token at `q`, the first half of a sign, and the next one?
+    #[cold]
+    pub fn touches_next(&self, q: u32) -> bool {
+        if self.is_second_half(q + 1) {
+            return true;
+        }
+        let at = |q| self.offset(self.srcpos(q));
+        at(q) + if self.tok(q) == k::DOT2 { 2 } else { 1 } == at(q + 1)
+    }
     /// Macro `i` outside of fns.
     #[inline]
     pub fn mac_of(&self, i: usize) -> &'static Macro {
@@ -872,6 +896,11 @@ impl G {
     }
 }
 
+/// What a macro takes as one token: which, and how many of ours that is.
+pub struct Sign {
+    is: u32,
+    tokens: u32,
+}
 /// What the lexer reports as an identifier before a `!` is one.
 #[inline]
 pub fn norm(t: u32) -> u32 {
@@ -1052,7 +1081,8 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     /// Behind the token `t` at `q`; a literal has its suffix with it.
     #[inline]
     fn behind(&self, q: u32, t: u32) -> u32 {
-        q + 1 + (matches!(t.kind(), k::CHAR | k::BYTE | k::STR | k::BSTR) && self.g.tok(q + 1) == odd::SUFFIX) as u32
+        q + self.g.glued(q, t).tokens
+            + (matches!(t.kind(), k::CHAR | k::BYTE | k::STR | k::BSTR) && self.g.tok(q + 1) == odd::SUFFIX) as u32
     }
     /// Kind of the fragment whose `NTO` is at `q`.
     fn nt(&self, q: u32) -> u32 {
@@ -2235,6 +2265,7 @@ impl Def_<'_> {
             reps: vec![],
             nlv: 0,
             idle: vec![],
+            signs: vec![],
         }
     }
     /// `$( .. ) sep op` at `q`, the `$`: (position after it, separator or 0, operator).
@@ -2245,13 +2276,14 @@ impl Def_<'_> {
         if op(g.tok(a)) {
             return (a + 1, 0, g.tok(a));
         }
-        if opens(g.tok(a)) || closes(g.tok(a)) || !op(g.tok(a + 1)) {
+        let b = a + g.glued(a, g.tok(a)).tokens;
+        if opens(g.tok(a)) || closes(g.tok(a)) || !op(g.tok(b)) {
             fail(a, "expected one of: `*`, `+`, or `?`");
         }
-        if g.tok(a + 1) == odd::QUEST {
+        if g.tok(b) == odd::QUEST {
             fail(a, "the `?` macro repetition operator does not take a separator");
         }
-        (a + 2, a, g.tok(a + 1))
+        (b + 1, a, g.tok(b))
     }
     fn matcher(&mut self, mut q: u32, end: u32, reps: &mut Vec<u32>) {
         let g = self.g;
@@ -2290,7 +2322,7 @@ impl Def_<'_> {
                     fail(q + 1, "repetition matches empty token tree");
                 }
                 if sep != 0 {
-                    self.arm.ops.push(Op::Sep(norm(g.tok(sep))));
+                    self.arm.ops.push(Op::Sep(g.glued(sep, norm(g.tok(sep))).is));
                     self.arm.ops.push(Op::After { first, id });
                 } else {
                     self.arm.ops.push(Op::Again { first, id, once: op == odd::QUEST });
@@ -2355,6 +2387,7 @@ impl Def_<'_> {
             } else if t == odd::SUFFIX {
                 fail(q, "unsupported: a literal with a suffix in the pattern of a macro");
             } else {
+                let Sign { is: t, tokens: n } = g.glued(q, t);
                 self.arm
                     .ops
                     .push(if norm(t).kind() == k::IDENT && g.syms.raws.load(Relaxed) != 0 {
@@ -2362,7 +2395,7 @@ impl Def_<'_> {
                     } else {
                         Op::Tok(if t.kind() == k::NTO { u32::MAX } else { norm(t) })
                     });
-                q += 1;
+                q += n;
             }
         }
     }
@@ -3019,6 +3052,7 @@ pub fn define(g: &G, name: u32, q: u32, at: u32, depth: u32) -> Macro {
         d.open = b;
         d.body(b + 1, e, false, &mut used);
         d.modes();
+        d.arm.signs = (b + 1..e).filter(|q| g.glued(*q, g.tok(*q)).tokens == 2).collect();
         m.arms.push(d.arm);
         p = e + 1;
         if p < end {
@@ -3428,8 +3462,9 @@ impl<'g> X<'g> {
         // `sources` as it is: 0 stands for what `side` says, and that of a context is a place with flags, which
         // `source_of` must not follow.
         for i in 0..old {
-            let (q, mut w) = (self.start + i, self.g.sidew(self.start + i));
-            if w & CTX != 0 && w & !CTX >= self.start && w & !CTX < self.pos {
+            let q = self.start + i;
+            let (mut w, context) = (self.g.marked_side(q), self.g.sidew(q) & !CTX);
+            if w & CTX != 0 && context >= self.start && context < self.pos {
                 w += new - self.start;
             }
             self.set(new + i, self.g.tok(q), w);
@@ -3490,7 +3525,7 @@ impl<'g> X<'g> {
         if s < X0 || self.marks {
             s
         } else {
-            self.g.sidew(s)
+            self.g.marked_side(s)
         }
     }
     /// Writes a token that belongs to the first context of this expansion.
@@ -4400,9 +4435,13 @@ impl<'g> X<'g> {
             if self.cur.len() == 1 && !sk.half {
                 let mut th = self.cur[0];
                 loop {
-                    let t = if q == e { k::EOF } else { g.rawed(norm(g.tok(q)), q) };
+                    let Sign { is: t, tokens: n } = if q == e {
+                        Sign { is: k::EOF, tokens: 0 }
+                    } else {
+                        g.glued(q, g.rawed(norm(g.tok(q)), q))
+                    };
                     match arm.ops[th.ip as usize] {
-                        Op::Tok(x) if x == t || x & t.kind() == k::STR && g.same_doc(x, t) || same_word(x, t) => q += 1,
+                        Op::Tok(x) if x == t || x & t.kind() == k::STR && g.same_doc(x, t) || same_word(x, t) => q += n,
                         Op::Open(x) if x == t.kind() => q += 1,
                         Op::Frag(kind, v) if q != e && sk.starts(kind, q) => {
                             let a = q;
@@ -4433,7 +4472,11 @@ impl<'g> X<'g> {
                 }
                 self.cur[0] = th;
             }
-            let t = if q == e { k::EOF } else { g.rawed(norm(sk.t(q)), q) };
+            let Sign { is: t, tokens: n } = if q == e {
+                Sign { is: k::EOF, tokens: 0 }
+            } else {
+                g.glued(q, g.rawed(norm(sk.t(q)), q))
+            };
             let mut ends = 0;
             let mut end = NONE;
             self.nxt.clear();
@@ -4516,7 +4559,7 @@ impl<'g> X<'g> {
                     if sk.half {
                         (sk.half, sk.eq) = (false, false);
                     }
-                    q += 1;
+                    q += n;
                 }
                 (0, 1) => {
                     let th = self.bb[0];
@@ -4582,6 +4625,12 @@ impl<'g> X<'g> {
         let w = self.g.ctx(q);
         CTX | self.start + 2 * m.ctxs.iter().position(|c| *c == w).unwrap() as u32
     }
+    /// The token at `q` has been written behind the first half of its sign. The place that it knows is that of the
+    /// call, but another macro that gets it has to see that nothing is between them.
+    #[cold]
+    fn mark_second_half(&self, q: u32) {
+        unsafe { *self.g.side.add(q as usize) |= TOUCHES };
+    }
     fn write(&mut self, m: &Macro, arm: &Arm, mut i: usize, end: usize) {
         while i < end {
             match arm.out[i] {
@@ -4599,6 +4648,9 @@ impl<'g> X<'g> {
                             self.came(self.pos, s, n);
                         }
                         self.pos += n;
+                    }
+                    for q in arm.signs.iter().filter(|q| (s..s + n).contains(q)) {
+                        self.mark_second_half(self.pos - (s + n - q) + 1);
                     }
                 }
                 Out::Open(k, j) => {
@@ -4785,10 +4837,16 @@ impl<'g> X<'g> {
                     }
                     for j in 0..n {
                         if j != 0 && sep != 0 {
-                            self.need(1);
-                            let c = self.own(m, sep);
-                            self.meet(self.g.tok(sep));
-                            self.push(norm(self.g.tok(sep)), c);
+                            let n = self.g.glued(sep, self.g.tok(sep)).tokens;
+                            for sep in sep..sep + n {
+                                self.need(1);
+                                let c = self.own(m, sep);
+                                self.meet(self.g.tok(sep));
+                                self.push(norm(self.g.tok(sep)), c);
+                            }
+                            if n == 2 {
+                                self.mark_second_half(self.pos - 1);
+                            }
                         }
                         for &(v, (lv, _), s) in &old {
                             self.at[v as usize] = (lv + 1, s + j);
@@ -6073,7 +6131,16 @@ impl G {
     /// The `side` word of a token in an expansion.
     #[inline]
     pub fn sidew(&self, q: u32) -> u32 {
+        self.marked_side(q) & !TOUCHES
+    }
+    /// The same with `TOUCHES`, for whoever copies the token.
+    #[inline]
+    pub fn marked_side(&self, q: u32) -> u32 {
         unsafe { *self.side.add(q as usize) }
+    }
+    /// Is the token at `q` marked as the second half of a sign? In the source none is.
+    pub fn is_second_half(&self, q: u32) -> bool {
+        q >= X0 && self.marked_side(q) & TOUCHES != 0
     }
     /// The context of the token at `q`: 0 if it was written outside of macros.
     #[inline]
@@ -7105,6 +7172,9 @@ impl G {
     }
     /// Is the token at `q` followed by a space where it was written? In macros all are.
     pub fn spaced(&self, q: u32) -> bool {
+        if q >= X0 && self.is_second_half(q + 1) {
+            return false;
+        }
         let r = if q < X0 { q } else { self.sidew(q) };
         if r & CTX != 0 {
             return true;
@@ -7115,6 +7185,18 @@ impl G {
             return true;
         }
         self.src[at + self.raw_len(r)].is_ascii_whitespace()
+    }
+    /// Is there a sign directly behind the token at `q` where it was written?
+    pub fn was_before_sign(&self, q: u32) -> bool {
+        if self.spaced(q) {
+            return false;
+        }
+        let r = if q < X0 { q } else { self.sidew(q) };
+        if r & CTX != 0 {
+            return false;
+        }
+        let rest = &self.src[self.offset(r) + self.raw_len(r)..];
+        b"+-*/%^!&|=<>@.,;:#$~?".contains(&rest[0]) && !rest.starts_with(b"//") && !rest.starts_with(b"/*")
     }
     /// Length of a token in the source.
     pub fn raw_len(&self, q: u32) -> usize {
@@ -7231,7 +7313,11 @@ impl G {
                     o.push_str(&self.tok_text(t));
                 }
                 // What stands behind it may be from elsewhere: `$a == $b`.
-                joint = !self.spaced(q) && (q < X0 || q + 1 == e || self.sidew(q).wrapping_add(1) == self.sidew(q + 1));
+                joint = !self.spaced(q)
+                    && (q < X0
+                        || q + 1 == e
+                        || self.sidew(q).wrapping_add(1) == self.sidew(q + 1)
+                        || self.is_second_half(q + 1));
                 // Two parts of one `>>=`.
                 if t == k::GT && q >= X0 && q + 1 < e && r & CTX == 0 && self.sidew(q + 1) == r {
                     joint = true;

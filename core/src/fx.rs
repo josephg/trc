@@ -12130,8 +12130,7 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     fn no_arrow(&self, q: u32) {
-        let at = |q| self.g.offset(self.g.srcpos(q));
-        if at(q) + 1 == at(q + 1) {
+        if self.g.touches_next(q) {
             fail(q, "unexpected token: `<-`");
         }
     }
@@ -21833,8 +21832,12 @@ impl<'g> Fx<'g> {
         };
         match v {
             S(p) if rk(p) != OBJ && has_none => {
-                self.u(p);
-                S(self.raw(op::WADD, crate::ceval::FIXED, t::USIZE, p, mk(IMM, 0)))
+                // A value of its own, as others may write through what `p` was made of.
+                let zero = self.imm(0);
+                let own = self.e2(op::WADD, t::USIZE, p, zero);
+                self.u(own);
+                self.raw(op::NOP, UNWRITABLE, t::USIZE, own, 0);
+                S(own)
             }
             _ => v,
         }
