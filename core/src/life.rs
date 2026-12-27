@@ -192,7 +192,7 @@ impl W<'_> {
         Some(match dk(x) {
             d::TYPE => g.adt(di(x) as u32).map_or(0, |a| a.lt),
             d::ALIAS => g.aliases[di(x)].lt,
-            d::TRAIT => g.traits[di(x)].lt,
+            d::TRAIT => g.traits[TraitId::at(di(x) as u32)].lt,
             _ => return None,
         })
     }
@@ -637,7 +637,7 @@ impl W<'_> {
             e += 2;
         }
         match self.meant(e) {
-            Some(x) if dk(x) == d::TRAIT && !self.says(di(x) as u32) => {}
+            Some(x) if dk(x) == d::TRAIT && !self.says(TraitId::at(di(x) as u32).into()) => {}
             _ => return,
         }
         let Some(x) = self.meant(owner) else { return };
@@ -681,8 +681,8 @@ impl W<'_> {
         }
     }
     /// May the header of trait `tr`, or of one above it, have a lifetime as a bound?
-    fn says(&self, tr: u32) -> bool {
-        let x = &self.g.traits[tr as usize];
+    fn says(&self, tr: Asks) -> bool {
+        let x = &self.g.traits[tr.expect_trait()];
         let mut e = x.tok;
         while !matches!(self.t(e).kind(), k::LC | k::SEMI | k::EOF) {
             if self.t(e).kind() == k::LIFE {
@@ -694,7 +694,7 @@ impl W<'_> {
             .bounds
             .slice(x.b0 as usize, x.ns as usize)
             .iter()
-            .any(|b| b.tr != tr && b.tr & BIND == 0 && self.says(b.tr))
+            .any(|b| b.tr != tr && b.tr.is_trait() && self.says(b.tr))
     }
     /// Of `for<'a>` before `a..b`, whose lifetimes are `names[n..]`: does a result or an associated type name one that
     /// no input does?
@@ -1245,8 +1245,8 @@ pub fn long_names(g: &G, own: bool) -> Vec<u32> {
     let alias = part(8, g.base.aliases, g.aliases.len()).map(|i| &g.aliases[i]);
     l.extend(alias.filter(|a| a.lt != 0).map(|a| g.tok(a.lt - 1).payload()));
     l.extend(
-        part(9, g.base.traits, g.traits.len())
-            .map(|i| &g.traits[i])
+        part(9, g.base.traits.bits(), g.traits.len())
+            .map(|i| &g.traits[TraitId::new(i)])
             .filter(|a| a.lt != 0)
             .map(|a| a.name),
     );
@@ -1410,8 +1410,8 @@ pub fn check(g: &G) {
         l.sort_unstable();
         l.dedup();
     }
-    let nt = g.base.traits.max(NBT) as usize;
-    if l.iter().all(|l| l.is_empty()) && g.traits.len() == nt && g.aliases.len() == g.base.aliases as usize {
+    let nt = g.base.traits.max(NBT);
+    if l.iter().all(|l| l.is_empty()) && g.traits.len() == nt.row() && g.aliases.len() == g.base.aliases as usize {
         return;
     }
     let long = long(g);
@@ -1429,7 +1429,7 @@ pub fn check(g: &G) {
         asyn: false,
         left: vec![],
     };
-    for x in g.traits.slice(nt, g.traits.len() - nt) {
+    for x in g.traits.slice(nt, g.traits.len() - nt.row()) {
         w.names.clear();
         (w.me, w.module) = (0, x.module);
         w.tr(x);
@@ -1553,7 +1553,7 @@ pub fn bodies(g: &G) {
         }
     }
     for (i, t) in g.all(&g.traits).map(|i| (i, &g.traits[i])) {
-        if i >= g.base.traits as usize {
+        if i >= g.base.traits {
             for f in t.f0..t.f0 + t.nf {
                 of.insert(f as usize, t.lt);
             }

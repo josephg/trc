@@ -110,9 +110,9 @@ impl Fx<'_> {
         .unwrap_or(false)
     }
     /// Is there an `impl<T: ..> Trait for T` that may be for `ty`?
-    fn has_blanket(&self, tr: u32, ty: Ty) -> bool {
+    fn has_blanket(&self, tr: TraitId, ty: Ty) -> bool {
         let g = self.g;
-        let of_trait = |tr: u32| g.all(&g.timpls).map(|i| &g.timpls[i]).filter(move |im| im.tr == tr);
+        let of_trait = |tr: TraitId| g.all(&g.timpls).map(|i| &g.timpls[i]).filter(move |im| im.tr == tr);
         of_trait(tr).any(|im| {
             if im.args & LOCAL != 0 {
                 return false;
@@ -122,13 +122,13 @@ impl Fx<'_> {
             mods(of) == 0
                 && matches!(g.tys[of as usize], Tk::Param(_))
                 && bounds.all(|bound| {
-                    let is_asked = bound.tr & BIND == 0 && bound.tr < OPQ && bound.args & LOCAL == 0;
+                    let is_asked = bound.tr.is_trait() && bound.args & LOCAL == 0;
                     // Fn pointers have this trait without an impl.
-                    let of_pointers = || g.name(g.traits[bound.tr as usize].name) == "FnPtr";
+                    let of_pointers = || g.name(g.traits[bound.tr.expect_trait()].name) == "FnPtr";
                     !is_asked
-                        || g.trargs(bound.tr, &bound.args)[0] != of
-                        || of_trait(bound.tr).next().is_none() && !of_pointers()
-                        || self.implements_any(bound.tr, ty)
+                        || g.trargs(bound.tr.expect_trait(), &bound.args)[0] != of
+                        || of_trait(bound.tr.expect_trait()).next().is_none() && !of_pointers()
+                        || self.implements_any(bound.tr.expect_trait(), ty)
                 })
         })
     }

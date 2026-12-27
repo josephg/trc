@@ -224,8 +224,8 @@ impl G {
             Tk::Array(e, n) => n == 0 || self.flat(e),
             Tk::Struct(a) | Tk::Enum(a) if self.adts[a as usize].derive & 3 == 3 => true, // as rustc's `derive` does it
             Tk::App(..) if self.by_hand(CLONE, t) => false,
-            Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a as usize].derive >> CLONE & 1 == 0 => {
-                self.adts[a as usize].derive >> (HAND + CLONE) & 1 == 0
+            Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a as usize].derive >> CLONE.bits() & 1 == 0 => {
+                self.adts[a as usize].derive >> (HAND + CLONE.bits()) & 1 == 0
             }
             _ => self.once(t, 6, || self.clone_fields(t).is_empty()),
         }
@@ -277,7 +277,7 @@ impl G {
     }
     /// What to call to drop a box with what is in it. Its `drop` only frees the memory.
     pub fn box_drop(&self, t: Ty, depth: u32) -> CodeRef {
-        let s = self.select(self.lang[La::BOXDROP as usize], t, 0).unwrap();
+        let s = self.select(self.lang_tr(La::BOXDROP), t, 0).unwrap();
         let f = di(self.iitems[self.timpls[s.im as usize].items as usize]) as u32;
         self.instance_code(f, s.iargs, depth)
     }

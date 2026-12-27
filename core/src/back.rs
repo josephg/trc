@@ -25,6 +25,11 @@ impl Back<'_> {
     pub fn at(&self) -> u32 {
         self.at
     }
+    /// That token.
+    #[inline]
+    fn token(&self) -> u32 {
+        self.g.tok(self.at)
+    }
     /// The token in front of it, or `None` at the beginning.
     #[inline]
     pub fn peek(&self) -> Option<u32> {
@@ -48,20 +53,57 @@ impl Back<'_> {
     /// Goes over all that is in brackets if there are some in front of it: where they open and close.
     pub fn group(&mut self) -> Option<(u32, u32)> {
         self.peek().filter(|t| mac::closes(*t))?;
-        let (mut to, mut depth) = (*self, 0);
-        while let Some(t) = to.step() {
-            if mac::closes(t) {
-                depth += 1;
-            } else if mac::opens(t) {
-                depth -= 1;
+        // Attributes are long, as documentation is one, and each item is asked for its own: one test for a token that
+        // is none of these.
+        const CLOSE: u64 = 1 << k::RP | 1 << k::RB | 1 << k::RC | 1 << k::NTC;
+        const OPEN: u64 = 1 << k::LP | 1 << k::LB | 1 << k::LC | 1 << k::NTO;
+        const STOP: u64 = CLOSE | OPEN | 1 << k::EOF | 1 << CONTEXT;
+        let (mut q, mut depth) = (self.at, 0);
+        while q != 0 {
+            q -= 1;
+            let kind = 1 << self.g.tok(q).kind();
+            if kind & STOP == 0 {
+                continue;
             }
-            if depth == 0 {
+            if kind & CLOSE != 0 {
+                depth += 1;
+            } else if kind & OPEN != 0 {
+                depth -= 1;
+                if depth == 0 {
+                    let close = self.at - 1;
+                    self.at = q;
+                    return Some((q, close));
+                }
+            } else {
+                break;
+            }
+        }
+        None
+    }
+    /// Goes over `<..>`: where the first `<` and the last `>` or `>>` are. `None` if that is an operator: then
+    /// something is in front of it that is in no list of arguments.
+    pub fn angles(&mut self) -> Option<(u32, u32)> {
+        self.peek().filter(|t| matches!(*t, k::GT | k::SHR))?;
+        let (mut to, mut depth) = (*self, 0);
+        loop {
+            if to.group().is_some() {
+                continue;
+            }
+            match to.step()?.kind() {
+                k::GT => depth += 1,
+                k::SHR => depth += 2,
+                k::LT => depth -= 1,
+                k::SHL => depth -= 2,
+                k::SEMI | k::ANDAND | k::OROR => return None,
+                _ if mac::opens(to.token()) => return None,
+                _ => {}
+            }
+            if depth <= 0 {
                 let close = self.at - 1;
                 *self = to;
                 return Some((to.at, close));
             }
         }
-        None
     }
     /// Goes over `#[..]`: where the brackets open and close.
     pub fn attribute(&mut self) -> Option<(u32, u32)> {

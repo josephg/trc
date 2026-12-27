@@ -97,7 +97,7 @@ pub fn overlaps(g: &'static G, fx: &mut Fx) {
                             a.tok,
                             format!(
                                 "found both positive and negative implementation of trait `{}` for type `{}`",
-                                g.name(g.traits[a.tr as usize].name),
+                                g.name(g.traits[a.tr].name),
                                 g.tyname(me)
                             ),
                         );
@@ -146,7 +146,7 @@ pub fn overlaps(g: &'static G, fx: &mut Fx) {
         inherit(g, &pairs);
         if !g.feat(mac::SPECALL) {
             for i in first..end {
-                let (a, t) = (g.timpls[i], &g.traits[g.timpls[i].tr as usize]);
+                let (a, t) = (g.timpls[i], &g.traits[g.timpls[i].tr]);
                 if !a.neg && !t.may_overlap() && (a.par != 0 || t.is_always()) {
                     fx.applies_always(&a);
                 }
@@ -154,7 +154,7 @@ pub fn overlaps(g: &'static G, fx: &mut Fx) {
         }
     } else if g.mac.feats.load(Relaxed) & mac::RUSTC != 0 {
         for a in g.timpls.slice(first, end - first) {
-            if g.traits[a.tr as usize].is_always() {
+            if g.traits[a.tr].is_always() {
                 fail(a.tok, "implementing `rustc_specialization_trait` traits is unstable");
             }
         }
@@ -165,7 +165,7 @@ pub fn overlaps(g: &'static G, fx: &mut Fx) {
 fn negative(g: &'static G, fx: &mut Fx, i: usize) {
     let a = g.timpls[i];
     let conflict = |at: u32| {
-        let name = g.name(g.traits[a.tr as usize].name);
+        let name = g.name(g.traits[a.tr].name);
         fail(at, format!("conflicting implementations of trait `{name}`"))
     };
     // Core has `impl<T: ?Sized> !Clone for &mut T`.
@@ -208,14 +208,14 @@ pub fn conflict_text(g: &G, a: &TImpl, b: &TImpl) -> String {
     } else {
         format!(" for type `{}`", crate::wording::without_params(&g.tyname(types[0])))
     };
-    format!("conflicting implementations of trait `{}{args}`{of}", g.name(g.traits[a.tr as usize].name))
+    format!("conflicting implementations of trait `{}{args}`{of}", g.name(g.traits[a.tr].name))
 }
 
 /// Fails if impls `i` and `j` of one trait may be for the same type, unless one goes before the other: that is noted in
 /// `pairs`, or for lifetimes alone in `TImpl::par`. `special`: the crate has specialization.
 fn compare(g: &'static G, fx: &mut Fx, special: bool, pairs: &mut Pairs, i: usize, j: usize) {
     let (a, b) = (g.timpls[i], g.timpls[j]);
-    let t = &g.traits[a.tr as usize];
+    let t = &g.traits[a.tr];
     let later = g.timpls[i.max(j)];
     let conflict = || conflict_text(g, &a, &b);
     if !fx.conflict(&a, &b) {
@@ -290,7 +290,7 @@ fn inherit(g: &'static G, l: &[(usize, usize)]) {
         if im.neg || im.items as usize + 1 > g.iitems.len() {
             continue;
         }
-        let t = g.traits[im.tr as usize];
+        let t = g.traits[im.tr];
         if im.tr <= CLONE && !g.by_hand(im.tr, im.args) {
             continue;
         }

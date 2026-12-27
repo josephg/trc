@@ -42,7 +42,7 @@ pub fn begin(g: &G, msg: &str, q: u32) -> u32 {
         return operation_start(g, q);
     }
     if crate::codes::of(msg) == Some("E0271") || crate::codes::of(msg) == Some("E0277") {
-        return argument(g, q, NONE);
+        return argument(g, q, None);
     }
     if starts(&["cannot move out of"]) && !msg.ends_with("because it is borrowed") {
         return matched_value(g, q).unwrap_or(q);
@@ -263,22 +263,7 @@ pub fn ends_operand(t: u32) -> bool {
 
 /// The `<` for the `>` at `q`.
 pub fn open_angle(g: &G, q: u32) -> u32 {
-    let (mut p, mut depth) = (q, 0);
-    loop {
-        match g.tok(p).kind() {
-            k::GT => depth += 1,
-            k::SHR => depth += 2,
-            k::LT => depth -= 1,
-            k::SHL => depth -= 2,
-            k::RP | k::RB | k::RC => p = open_of(g, p),
-            k::SEMI | k::EOF => return q,
-            _ => {}
-        }
-        if depth <= 0 {
-            return p;
-        }
-        p -= 1;
-    }
+    g.back(q + 1).angles().map_or(q, |(open, _)| open)
 }
 /// Does the `>` or `>>` at `q` end the arguments of a path, `f::<T>`? Else it is an operator.
 fn ends_arguments(g: &G, q: u32) -> bool {
@@ -472,7 +457,7 @@ fn binary_start(g: &G, right: u32) -> u32 {
 /// What is wrong with a call whose `)` is at `q` is wrong with one argument, or with what `f::<T>()` says that a
 /// parameter is: that whose type has the bound with trait `tr`, or if that is `NONE` any bound. Else with the fn.
 #[cold]
-pub fn argument(g: &G, mut q: u32, tr: u32) -> u32 {
+pub fn argument(g: &G, mut q: u32, tr: Option<Asks>) -> u32 {
     if q > 0 && g.tok(q - 1) == kw(s::FOR) {
         // The pattern of a loop stands for what it goes over.
         let word = guard(|| g.skip_alts(q)).unwrap_or(q);
@@ -487,8 +472,8 @@ pub fn argument(g: &G, mut q: u32, tr: u32) -> u32 {
     if g.tok(q).kind() == k::LP && ends_operand(g.tok(q - 1)) {
         q += g.tok(q).payload();
     }
-    let asks_size = tr == g.lang[La::TSIZED as usize];
-    if g.tok(q + 1).kind() == k::LC && tr != NONE {
+    let asks_size = tr.is_some_and(|tr| tr == g.lang_tr(La::TSIZED));
+    if let Some(tr) = tr.filter(|_| g.tok(q + 1).kind() == k::LC) {
         // `S {`, `S::<u8> {`
         let name = if matches!(g.tok(q), k::GT | k::SHR) {
             open_angle(g, q) - 2
@@ -506,7 +491,8 @@ pub fn argument(g: &G, mut q: u32, tr: u32) -> u32 {
     if g.tok(q).kind() != k::RP {
         return q;
     }
-    if tr != NONE && g.tok(q + 1).kind() == k::LC && g.name(g.traits[tr as usize].name).ends_with("Iterator") {
+    let iterates = |tr: TraitId| g.name(g.traits[tr].name).ends_with("Iterator");
+    if g.tok(q + 1).kind() == k::LC && tr.and_then(Asks::as_trait).is_some_and(iterates) {
         // `for _ in ..`
         return crate::attr::start_of(g, q + 1);
     }
@@ -592,9 +578,9 @@ fn the_fn(g: &G, name: u32) -> Option<&Func> {
 
 /// The value of the field that says what the parameter with a bound of trait `tr` is, in the struct expression that has
 /// its name at `q` and its fields at `open`. Only if there are not several.
-fn field_value(g: &G, q: u32, open: u32, tr: u32) -> Option<u32> {
+fn field_value(g: &G, q: u32, open: u32, tr: Asks) -> Option<u32> {
     let (adt, (from, n)) = fields_named(g, g.tok(q).payload())?;
-    let param = bounded_in(g, g.bounds.slice(adt.b0 as usize, adt.nb as usize), tr)?;
+    let param = bounded_in(g, g.bounds.slice(adt.b0 as usize, adt.nb as usize), tr.into())?;
     let mut with = g
         .fields
         .slice(from as usize, n as usize)
@@ -651,25 +637,20 @@ fn value_of_field(g: &G, open: u32, field: u32) -> Option<u32> {
 
 /// The parameter of `f` that has a bound with trait `tr`, or if that is `NONE` one that says what an associated type
 /// is. Only if there are not several.
-fn bounded(g: &G, f: &Func, tr: u32) -> Option<u32> {
+fn bounded(g: &G, f: &Func, tr: Option<Asks>) -> Option<u32> {
     bounded_in(g, g.bounds.slice(f.b0 as usize, f.nb as usize), tr)
 }
 
 /// The same in a list of bounds.
-fn bounded_in(g: &G, bounds: &[Bound], tr: u32) -> Option<u32> {
+fn bounded_in(g: &G, bounds: &[Bound], tr: Option<Asks>) -> Option<u32> {
     let mut param = None;
     for b in bounds {
         // `T: Trait<Assoc = ..>` where no trait is given.
-        let (of, args) = if b.tr & BIND == 0 {
-            (b.tr, b.args)
-        } else if tr == NONE && b.tr < crate::fx::OPQ && b.args & LOCAL == 0 {
-            (g.trait_of(b.tr & !BIND), g.tuple_of(b.args)[0])
-        } else {
-            continue;
+        let (of, args) = match (tr, b.tr.get()) {
+            (Some(tr), Asked::Trait(of)) if tr == of => (of, b.args),
+            (None, Asked::Item(it)) if b.args & LOCAL == 0 => (g.trait_of(it), g.tuple_of(b.args)[0]),
+            _ => continue,
         };
-        if tr != NONE && of != tr || tr == NONE && b.tr & BIND == 0 {
-            continue;
-        }
         let me = g.trargs(of, &args)[0];
         if let Tk::Param(i) = g.tys[(me & BASE) as usize] {
             if param.is_some_and(|other| other != i) {

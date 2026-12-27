@@ -310,22 +310,22 @@ fn note_own(g: &G, p: &Piece, mods: &Mods) {
 /// Traits of core that the compiler knows by a fixed number take that, with all that belongs to them. What was entered
 /// under their own number stays unused. From trait `i0` and trait item `t0` on, whose `next` is still the name.
 fn adopt(g: &G, i0: u32, t0: u32) {
-    for i in i0..g.traits.len() as u32 {
-        let t = g.traits[i as usize];
+    for i in (i0 as usize..g.traits.len()).map(TraitId::new) {
+        let t = g.traits[i];
         // Asked about like an auto trait: see `G::auto`.
         if t.is(La::TSIZED) || g.innate(i).is_some() {
-            g.traits.at(i as usize).auto = true;
+            g.traits.at(i).auto = true;
         }
         let Some(&(_, to)) = ADOPTED.iter().find(|x| x.0 as u8 + 1 == t.lang) else {
             continue;
         };
         let e = g.names.get(t.module, t.name);
-        if e.ty == mkdef(d::TRAIT, i) {
-            g.names.set(t.module, t.name, 0, mkdef(d::TRAIT, to));
+        if e.ty == mkdef(d::TRAIT, i.bits()) {
+            g.names.set(t.module, t.name, 0, mkdef(d::TRAIT, to.bits()));
         }
-        g.traits.set(to as usize, Trait { lang: 0, ..t });
+        g.traits.set(to, Trait { lang: 0, ..t });
         g.traits
-            .set(i as usize, Trait { lang: 0, nf: 0, nc: 0, nt: 0, ns: 0, na: 0, nb: 0, state: 2, ..t });
+            .set(i, Trait { lang: 0, nf: 0, nc: 0, nt: 0, ns: 0, na: 0, nb: 0, state: 2, ..t });
         for f in t.f0..t.f0 + t.nf {
             g.fns.at(f as usize).home = Home::Trait(to).into();
         }
@@ -337,7 +337,7 @@ fn adopt(g: &G, i0: u32, t0: u32) {
         if to == FNONCE {
             let a = g.atys[t.t0 as usize];
             g.atys.set(OUTPUT as usize, a);
-            g.traits.at(to as usize).t0 = OUTPUT;
+            g.traits.at(to).t0 = OUTPUT;
         }
         if to == CLONE {
             g.tsym.set(s::FCLONE as usize, 0);
@@ -351,7 +351,7 @@ fn adopt(g: &G, i0: u32, t0: u32) {
             if to == FNONCE && dk(x.def) == d::ATYPE {
                 x.def = mkdef(d::ATYPE, OUTPUT);
             }
-            g.names.set(TROWN | to, x.name, (dk(x.def) != d::ATYPE) as usize, x.def);
+            g.names.set(TROWN | to.bits(), x.name, (dk(x.def) != d::ATYPE) as usize, x.def);
             // `drop` is only entered in programs where something has one, see `signatures`.
             if to == DROP {
                 x.name = s::DERIVE;
@@ -393,7 +393,7 @@ impl Placed<'_> {
             (HomeBits::OWN, NONE, 0, 0)
         } else {
             let t = &self.p.traits[tr as usize - 1];
-            (Home::Trait(tr - 1 + self.b.traits).into(), t::PARAM0, t.gt, t.np)
+            (Home::Trait(self.b.trait_at(tr - 1)).into(), t::PARAM0, t.gt, t.np)
         }
     }
     fn fns(&self) {
@@ -564,7 +564,7 @@ impl Placed<'_> {
         let Placed { g, p, b, .. } = *self;
         for (i, x) in p.traits.iter().enumerate() {
             g.traits.set(
-                b.traits as usize + i,
+                b.trait_at(i as u32),
                 Trait {
                     module: self.module(x.module),
                     f0: x.f0 + b.fns,
@@ -578,10 +578,14 @@ impl Placed<'_> {
             g.atys.set(b.atys as usize + i, AType { of: b.giver(x.of), ..*x });
         }
         for (i, x) in p.titems.iter().enumerate() {
-            let (def, tr) = (b.item(x.def) + if dk(x.def) == d::ATYPE { b.atys } else { 0 }, x.tr + b.traits);
+            let (def, tr) = (b.item(x.def) + if dk(x.def) == d::ATYPE { b.atys } else { 0 }, b.trait_at(x.tr.bits()));
             g.titems.set(b.titems as usize + i, TItem { def, tr, name: x.name, n: 0 });
-            if !g.names.at(TROWN | tr, x.name).define((dk(def) != d::ATYPE) as usize, def, 0) {
-                self.bad.push((TROWN | tr, x.name));
+            if !g
+                .names
+                .at(TROWN | tr.bits(), x.name)
+                .define((dk(def) != d::ATYPE) as usize, def, 0)
+            {
+                self.bad.push((TROWN | tr.bits(), x.name));
             }
         }
     }
@@ -716,11 +720,14 @@ impl Base {
         g.imports.set_len(self.imports as usize);
         g.steps.set_len(self.steps as usize);
     }
-    /// The final number of a definition in a list of associated items; those of types are tokens.
+    /// The final number of trait `i` of a piece.
     #[inline]
+    fn trait_at(&self, i: u32) -> TraitId {
+        TraitId::at(self.traits + i)
+    }
     /// Whose an associated type is: a chunk knows only those of its own traits.
     fn giver(&self, x: GiverBits) -> GiverBits {
-        x.as_trait().map_or(x, |tr| Giver::Trait(tr + self.traits).into())
+        x.as_trait().map_or(x, |tr| Giver::Trait(self.trait_at(tr.bits())).into())
     }
     fn item(&self, x: Def) -> Def {
         x + match dk(x) {
@@ -780,7 +787,7 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
         for x in &p.titems {
             let y = b.item(x.def) + if dk(x.def) == d::ATYPE { b.atys } else { 0 };
             all.push((
-                (TROWN | x.tr + b.traits, x.name, (dk(y) != d::ATYPE) as usize),
+                (TROWN | x.tr.bits() + b.traits, x.name, (dk(y) != d::ATYPE) as usize),
                 y,
                 match dk(y) {
                     d::FN => g.fns[di(y)].sig,

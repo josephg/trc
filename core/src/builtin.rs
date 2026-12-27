@@ -1,5 +1,6 @@
 //! What the compiler knows by number: builtin traits and fns, `#[lang = ".."]`, intrinsics.
 use crate::glob::*;
+use crate::keys::{Asks, TraitId};
 
 /// What the compiler knows of core by its `#[lang = ".."]`.
 macro_rules! langs {
@@ -36,7 +37,7 @@ UNWSTART "unwind_start" UNWMAIN "unwind_main" UNWPERS "unwind_personality" UNWSA
 UNWDROP "unwind_drop" GLOBAL "global_alloc_ty" COROUTINE "coroutine" COSTATE "coroutine_state"
 FUSED "fused_iterator" AITER "async_iterator" VALIST "va_list" }
 /// Traits that the text of core declares and the compiler knows by number, see `collect::adopt`.
-pub const ADOPTED: [(La, u32); 6] = [
+pub const ADOPTED: [(La, TraitId); 6] = [
     (La::TCOPY, COPY),
     (La::TCLONE, CLONE),
     (La::TDROP, DROP),
@@ -57,17 +58,35 @@ pub const DERIVES: [(&str, La); 7] = [
 /// The place of `Default` in there.
 pub const DEFAULT: u32 = 5;
 /// Traits known to the compiler, and `Clone::clone`. Whether a type has them follows from its structure.
-pub const COPY: u32 = 0;
-pub const CLONE: u32 = 1;
+pub const COPY: TraitId = TraitId::at(0);
+pub const CLONE: TraitId = TraitId::at(1);
 pub const FCLONE: u32 = 0;
 pub const HAND: u32 = 2;
 /// `FnOnce<Args>`, `FnMut<Args>` and `Fn<Args>`, with `FnOnce::Output`; the number of such traits.
-pub const FNONCE: u32 = 2;
-pub const FNMUT: u32 = 3;
-pub const FN: u32 = 4;
-pub const DROP: u32 = 5;
-pub const NBT: u32 = 6;
+pub const FNONCE: TraitId = TraitId::at(2);
+pub const FNMUT: TraitId = TraitId::at(3);
+pub const FN: TraitId = TraitId::at(4);
+pub const DROP: TraitId = TraitId::at(5);
+pub const NBT: TraitId = TraitId::at(6);
 pub const OUTPUT: u32 = 0;
+/// `FnOnce`, `FnMut` and `Fn`; a value is callable by one of them and those before it.
+pub const FN_TRAITS: [TraitId; 3] = [FNONCE, FNMUT, FN];
+/// Is it `FnOnce`, `FnMut` or `Fn`?
+#[inline(always)]
+pub fn is_fn_trait(tr: impl Into<Asks>) -> bool {
+    fn_rank_of(tr).is_some()
+}
+/// The place of such a trait among them.
+#[inline(always)]
+pub fn fn_rank_of(tr: impl Into<Asks>) -> Option<u32> {
+    let tr = tr.into().as_trait()?;
+    (FNONCE..=FN).contains(&tr).then(|| tr.bits() - FNONCE.bits())
+}
+/// The same for one that is known to be such a trait.
+#[inline(always)]
+pub fn fn_rank(tr: impl Into<Asks>) -> u32 {
+    fn_rank_of(tr).unwrap()
+}
 /// Calls of values, see `Fx::call_val`: the first argument is the address of the callee (`FCALL`), or this and its
 /// metadata (`FCALLM`), or a fn pointer (`FPTR`), and the only type argument its type.
 pub const FCALL: u32 = 1;

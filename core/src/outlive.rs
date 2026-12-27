@@ -156,14 +156,14 @@ fn asks(g: &G, list: u32, end: u32, odd: &mut bool) -> Vec<(u32, u32)> {
 }
 /// Does a trait above one of `l` say something of lifetimes, as `Any: 'static`?
 fn lasting(g: &G, l: &[Bound]) -> bool {
-    let mut todo: Vec<u32> = l.iter().filter(|b| b.tr & BIND == 0).map(|b| b.tr).collect();
+    let mut todo: Vec<TraitId> = l.iter().filter_map(|b| b.tr.as_trait()).collect();
     let mut seen = vec![];
     while let Some(tr) = todo.pop() {
         if seen.contains(&tr) {
             continue;
         }
         seen.push(tr);
-        let t = &g.traits[tr as usize];
+        let t = &g.traits[tr];
         if (t.tok..head_end(g, t.tok)).any(|q| is_life(g.tok(q)) && matches!(g.tok(q - 1), k::COLON | k::PLUS)) {
             return true;
         }
@@ -171,8 +171,7 @@ fn lasting(g: &G, l: &[Bound]) -> bool {
             g.bounds
                 .slice(t.b0 as usize, t.ns as usize)
                 .iter()
-                .filter(|b| b.tr & BIND == 0)
-                .map(|b| b.tr),
+                .filter_map(|b| b.tr.as_trait()),
         );
     }
     false
@@ -313,7 +312,7 @@ pub fn assoc(g: &G, im: &Impl, at: u32) {
     if !mine.asks_some(g) {
         return;
     }
-    let t = &g.traits[g.timpls[im.id as usize].tr as usize];
+    let t = &g.traits[g.timpls[im.id as usize].tr];
     let Some(x) = g
         .atys
         .slice(t.t0 as usize, t.nt as usize)
@@ -342,7 +341,7 @@ fn stricter(g: &G, im: &Impl, mine: Item, theirs: Item, mut types: Vec<(u32, u32
         return;
     }
     let x = &g.timpls[im.id as usize];
-    let t = &g.traits[x.tr as usize];
+    let t = &g.traits[x.tr];
     let list = |lt: u32, gt: u32| lt.max(gt & !GC);
     // The names of the trait, and those of the item there, which it has in the same order.
     let first = head(g, im.for_tok) + 1;
@@ -392,7 +391,7 @@ fn stricter(g: &G, im: &Impl, mine: Item, theirs: Item, mut types: Vec<(u32, u32
     if known.odd
         || lasting(g, bounds)
         || lasting(g, g.bounds.slice(x.b0 as usize, x.nb as usize))
-        || lasting(g, &[Bound { tr: x.tr, args: 0 }])
+        || lasting(g, &[Bound { tr: x.tr.into(), args: 0 }])
     {
         return;
     }

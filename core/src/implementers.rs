@@ -37,8 +37,8 @@ struct Implementer {
 /// Which types implement the trait instead.
 #[cold]
 pub fn remark(g: &G, unmet: &Unmet) -> Option<Remark> {
-    let of = &g.traits[unmet.tr as usize];
-    if (unmet.tr as usize) < g.base.traits as usize || of.tok == 0 || of.auto || of.spec & 3 == 3 {
+    let of = &g.traits[unmet.tr];
+    if unmet.tr < g.base.traits || of.tok == 0 || of.auto || of.spec & 3 == 3 {
         return None;
     }
     if unmet.name.contains(PARAM) || unmet.args.iter().any(|arg| arg.contains(PARAM)) {
@@ -94,7 +94,7 @@ fn of_one(one: &Implementer) -> Remark {
     }
 }
 
-fn of_several(g: &G, tr: u32, all: &[Implementer]) -> Remark {
+fn of_several(g: &G, tr: TraitId, all: &[Implementer]) -> Remark {
     let is_same = |name: fn(&Implementer) -> &str| all.iter().all(|x| name(x) == name(&all[0]));
     let (same_trait, same_type) = (is_same(|x| &x.of), is_same(|x| &x.me));
     let whole = whole_trait(g, tr);
@@ -133,8 +133,8 @@ fn of_several(g: &G, tr: u32, all: &[Implementer]) -> Remark {
 }
 
 /// The trait with the names of its own parameters.
-fn whole_trait(g: &G, tr: u32) -> String {
-    let of = &g.traits[tr as usize];
+fn whole_trait(g: &G, tr: TraitId) -> String {
+    let of = &g.traits[tr];
     let list = if of.gt != 0 { of.gt } else { of.lt } & !GC;
     let mut names = vec![];
     if list != 0 {
@@ -178,7 +178,7 @@ fn implementer(g: &G, im: &TImpl, wanted: &Kind) -> Option<Implementer> {
         Some((_, count)) => count.parse().unwrap_or(u64::MAX),
         None => 0,
     };
-    let of = format!("{}{}", g.name(g.traits[im.tr as usize].name), crate::wording::listed(&others));
+    let of = format!("{}{}", g.name(g.traits[im.tr].name), crate::wording::listed(&others));
     Some(Implementer { likeness, length, me: name, of, head })
 }
 

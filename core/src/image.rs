@@ -57,7 +57,7 @@ pub struct Base {
     pub consts: u32,
     pub adts: u32,
     pub aliases: u32,
-    pub traits: u32,
+    pub traits: TraitId,
     pub timpls: u32,
     pub impls: u32,
     pub tys: u32,
@@ -440,7 +440,7 @@ pub struct Free {
 
 /// The tables, in the order of the regions, with how much of each is stored.
 fn tables(g: &G, nsym: usize) -> Vec<(*mut u8, usize)> {
-    fn t<T: Copy>(v: &VArr<T>, n: usize) -> (*mut u8, usize) {
+    fn t<T: Copy, K: Key>(v: &VArr<T, K>, n: usize) -> (*mut u8, usize) {
         (unsafe { (v.raw() as *mut u8).sub(FRONT) }, FRONT + n * std::mem::size_of::<T>())
     }
     let nt = g.tys.len();
@@ -697,7 +697,7 @@ fn close(g: &G) {
 pub fn leave(g: &G, id: u64) {
     close(g);
     for i in g.mac.defs.len()..g.mac.list.len() {
-        let mut d = unsafe { (*g.mac.list.read(i as u32)).def() };
+        let mut d = g.mac.list.read(i as u32).unwrap().def();
         d.items |= g.mac.makes(d.name);
         d.path = d.open != 0 && g.tok(d.open - 2) == crate::lex::kw(crate::lex::s::MACRO);
         g.mac.defs.push(d);
@@ -709,7 +709,11 @@ pub fn leave(g: &G, id: u64) {
     {
         let mut l = g.binders.lock().unwrap();
         l.retain(|x| !own(x.1));
-        l.extend(binders.chunks(2).map(|x| (Bound { tr: x[0].0, args: x[0].1 }, x[1].0)));
+        l.extend(
+            binders
+                .chunks(2)
+                .map(|x| (Bound { tr: Asks::of_bits(x[0].0), args: x[0].1 }, x[1].0)),
+        );
     }
     let log: &'static [(u32, u32)] = g.mac.log.iter().filter(|x| own(x.0)).copied().collect::<Vec<_>>().leak();
     g.mac.logs.get_mut().push(log.split_at(log.partition_point(|x| x.0 < X0)));
@@ -801,7 +805,7 @@ fn no_holes(g: &G) {
         KInst { c args scalar over holds val obj }
         MDef { name open at depth exported inner items path native }
     }
-    fn clear<T: Row + Copy>(v: &VArr<T>, base: u32) {
+    fn clear<T: Row + Copy, K: Key>(v: &VArr<T, K>, base: u32) {
         let mut hole = vec![true; std::mem::size_of::<T>()];
         T::fields(&mut |at, n| hole[at..at + n].fill(false));
         let hole: Vec<usize> = (0..hole.len()).filter(|i| hole[*i]).collect();
@@ -818,7 +822,7 @@ fn no_holes(g: &G) {
     clear(&g.consts, b.consts);
     clear(&g.adts, b.adts);
     clear(&g.aliases, b.aliases);
-    clear(&g.traits, b.traits);
+    clear(&g.traits, b.traits.bits());
     clear(&g.timpls, b.timpls);
     clear(&g.atys, b.atys);
     clear(&g.modules, 0);
@@ -893,7 +897,7 @@ fn own_binders(g: &G) -> Vec<(u32, u32)> {
         .unwrap()
         .iter()
         .filter(|x| g.mine(x.1))
-        .map(|x| (x.0.tr, x.0.args, x.1))
+        .map(|x| (x.0.tr.bits(), x.0.args, x.1))
         .collect();
     if crate::inside() || found.is_empty() {
         return vec![];
@@ -903,7 +907,7 @@ fn own_binders(g: &G) -> Vec<(u32, u32)> {
         g.bounds
             .slice(from, g.bounds.len() - from)
             .iter()
-            .map(|b| (b.tr, b.args))
+            .map(|b| (b.tr.bits(), b.args))
             .collect()
     };
     found.retain(|x| written.contains(&(x.0, x.1)));
@@ -919,7 +923,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
     close(g);
     let nsym = g.syms.count();
     for i in g.mac.defs.len()..g.mac.list.len() {
-        let mut d = unsafe { (*g.mac.list.read(i as u32)).def() };
+        let mut d = g.mac.list.read(i as u32).unwrap().def();
         d.items |= g.mac.makes(d.name);
         d.path = d.open != 0 && g.tok(d.open - 2) == crate::lex::kw(crate::lex::s::MACRO);
         g.mac.defs.push(d);
@@ -2049,10 +2053,11 @@ impl Image {
                 g.aliased.store(true, Relaxed);
             }
             if !i.binders.is_empty() {
-                g.binders
-                    .lock()
-                    .unwrap()
-                    .extend(i.binders.chunks(2).map(|x| (Bound { tr: x[0].0, args: x[0].1 }, x[1].0)));
+                g.binders.lock().unwrap().extend(
+                    i.binders
+                        .chunks(2)
+                        .map(|x| (Bound { tr: Asks::of_bits(x[0].0), args: x[0].1 }, x[1].0)),
+                );
             }
             if !i.kdefs.is_empty() {
                 g.kdefs.lock().unwrap().extend(i.kdefs);

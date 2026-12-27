@@ -232,7 +232,7 @@ impl Maker<'_, '_> {
             whole: needs.whole.clone(),
             ..Default::default()
         };
-        let of_trait = own_lifes(g, g.traits[tr as usize].lt);
+        let of_trait = own_lifes(g, g.traits[tr].lt);
         let mut given: Vec<u32> = vec![];
         for x in 1..theirs.n {
             let name = theirs.names.iter().find(|n| n.1 == x).map(|n| n.0);
