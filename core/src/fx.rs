@@ -8269,7 +8269,8 @@ impl<'g> Fx<'g> {
         if self.env_asks_size(t) {
             return;
         }
-        self.no_size(t, self.p.saturating_sub(1));
+        let close = self.p.saturating_sub(1);
+        self.no_size(t, sizes::argument_with(self.g, f, i, close).unwrap_or(close));
     }
     /// Rejects `r` as argument `i` of fn `f` if that needs a size and `r` has none.
     #[inline]
@@ -8282,7 +8283,9 @@ impl<'g> Fx<'g> {
                 || self.relaxed_of(f as usize) >> i & 1 == 0
                 || !self.g.no_size(r) && f >= NBF && !self.g.any_pointee(&self.g.fns[f as usize]))
         {
-            self.no_size(r, crate::spans::argument(self.g, self.p.saturating_sub(1), self.lang(La::TSIZED)));
+            let close = self.p.saturating_sub(1);
+            let at = sizes::argument_with(self.g, f, i, close);
+            self.no_size(r, at.unwrap_or_else(|| crate::spans::argument(self.g, close, self.lang(La::TSIZED))));
         }
     }
     /// The same for all arguments `e` of a fn that is only named.

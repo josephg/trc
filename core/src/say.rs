@@ -156,6 +156,9 @@ impl Fx<'_> {
     pub(super) fn not_pat(&mut self, q: u32) -> ! {
         let end = self.p;
         if self.t() & 63 == k::LP && (q..end).all(|q| !not_path(self.g.tok(q))) {
+            if q + 1 == end && self.g.tok(q) == kw(s::SELFTY) && self.self_ty != NONE {
+                self.no_constructor_of_self(q);
+            }
             // `S(x)` for a struct with braces.
             let known = self.path_as_type(q, end);
             if known != 0 {
