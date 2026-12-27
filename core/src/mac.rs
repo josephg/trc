@@ -3158,7 +3158,9 @@ impl Drop for X<'_> {
                 0 => self.pos as usize,
                 _ => (self.pos as usize).next_multiple_of(1 << crate::shared::PIECE),
             };
-            let _ = self.g.mac.xnext.0.compare_exchange(self.end as usize, to, Relaxed, Relaxed);
+            // `Release`, and `Acquire` where it is taken: what this thread has written behind `pos` must not come after
+            // what the next one writes there.
+            let _ = self.g.mac.xnext.0.compare_exchange(self.end as usize, to, Release, Relaxed);
         }
     }
 }
@@ -3413,10 +3415,10 @@ impl<'g> X<'g> {
         } else {
             size.next_multiple_of(1 << crate::shared::PIECE)
         };
-        let mut new = self.g.mac.xnext.0.fetch_add(size, Relaxed);
+        let mut new = self.g.mac.xnext.0.fetch_add(size, Acquire);
         while new < self.g.mac.mark.load(Relaxed) {
             // It stays unused, with whoever had it.
-            new = self.g.mac.xnext.0.fetch_add(size, Relaxed);
+            new = self.g.mac.xnext.0.fetch_add(size, Acquire);
         }
         self.g.mac.taken.fetch_add(size, Relaxed);
         if no != 0 && new + size <= XMAX {
