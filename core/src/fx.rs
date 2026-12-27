@@ -22564,7 +22564,8 @@ impl<'g> Fx<'g> {
             fail(self.p, "expected `;`");
         }
         let (mut q, end) = (pat, self.p);
-        while self.g.tok(q) != k::EQ {
+        // To the `:` before a type, behind which the `=` may be a part of `>=`.
+        while !matches!(self.g.tok(q), k::EQ | k::COLON) {
             let t = self.g.tok(q);
             if t == k::OR {
                 self.err("`let` bindings require top-level or-patterns in parentheses");
