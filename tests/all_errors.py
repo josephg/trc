@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """tests/all_errors.py COMPILER [FILE ..]: of the wrong programs in tests/all_errors every error is told, as by rustc.
 
-Code, first line and place of each are compared, and that is the same text with one thread and with eight. Of those in
+Code, first line and place of each are compared, and that is the same text with one thread and with eight, and when
+nothing is made but metadata, as in `cargo check`. Of those in
 tests/all_errors/whole the whole text is that of rustc, and with --error-format=json each field.
 In first_errors.txt each line is a program that is not finished: the whole text of its first error is that of rustc.
 """
@@ -55,6 +56,9 @@ def failure(compiler, source, directory):
     one, many = (said([compiler, "-j", threads], source, directory) for threads in ("1", "8"))
     if one != many:
         return f"with -j 1:\n{one}\nwith -j 8:\n{many}"
+    check = said([compiler, "--emit=metadata"], source, directory)
+    if check != one:
+        return f"a check says something else than a build:\n{difference(one, check)}"
     of_rustc = said(["rustc", f"+{rustversion.VERSION}"], source, directory)
     if source.parent.name == "whole":
         return difference(one, of_rustc) or difference_in_json(compiler, source)
