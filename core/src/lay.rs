@@ -323,13 +323,16 @@ impl Fx<'_> {
         if my_names.len() != their_names.len() || of_trait.len() != given.len() {
             return false;
         }
+        let count = g.traits[tr].np as u32 - 1;
+        let mine_own = OwnTrait { tr, lifes: given.clone(), types: count };
+        let theirs_own = OwnTrait { tr, lifes: of_trait.iter().map(|n| Life::Named(*n)).collect(), types: count };
         let lifes = of_trait.into_iter().zip(given);
         let lifes = lifes
             .chain(their_names.into_iter().zip(my_names.into_iter().map(Life::Named)))
             .collect();
         let mut types = g.trargs(tr, &g.timpls[im].args).to_vec();
         types.extend((mine.nig..mine.np).map(|i| t::PARAM0 + i as u32));
-        let x = Renamed { lifes, types };
+        let x = Renamed { lifes, types, mine: mine_own, theirs: theirs_own };
         let list = |f: &Func| g.tylist.slice(f.params as usize, f.nparams as usize);
         // A type in which no lifetime can stand says nothing, however it is written.
         let bare = |t: Ty| self.life_slots(t) == 0 && !g.hasj(t);
@@ -1848,6 +1851,15 @@ struct Renamed {
     /// Those of the trait and of its fn, and what each is in the impl's.
     lifes: Vec<(u32, Life)>,
     types: Vec<Ty>,
+    /// The trait, as the impl's header names it, and as it names itself.
+    mine: OwnTrait,
+    theirs: OwnTrait,
+}
+struct OwnTrait {
+    tr: TraitId,
+    lifes: Vec<Life>,
+    /// How many types it is given beside `Self`.
+    types: u32,
 }
 impl Renamed {
     fn life(&self, x: Life) -> Life {
@@ -1858,22 +1870,44 @@ impl Renamed {
     }
     /// Does the tree `a` of the impl say what `b` does in the trait?
     fn tree(&self, g: &G, a: &Tree, b: &Tree) -> bool {
-        let (x, y) = (a.all(), b.all());
+        let (x, y) = match (a.node(), b.node()) {
+            (Some(Node::Type { of: x, .. }), Some(Node::Type { of: y, .. })) => (x, y),
+            (x, y) => return x == y,
+        };
         let ty = |t: Ty| if g.hasp(t) { g.subst(t, &self.types) } else { t };
-        x.len() == y.len()
-            && x.iter().zip(y).all(|(x, y)| match (*x, *y) {
-                (Node::Nothing, Node::Nothing) => true,
-                (Node::Life(x), Node::Life(y)) | (Node::Lasts(x), Node::Lasts(y)) => x == self.life(y),
-                (Node::Type { of: x, nodes: n }, Node::Type { of: y, nodes: m }) => {
-                    n == m
-                        && match (x, y) {
-                            (Of::Item { it: x, args: a }, Of::Item { it: y, args: b }) => x == y && a == ty(b),
-                            (Of::Alias { it: x, args: a }, Of::Alias { it: y, args: b }) => x == y && a == ty(b),
-                            _ => x == y,
-                        }
+        let same = match (x, y) {
+            (Of::Item { it: x, args }, Of::Item { it: y, args: theirs }) => {
+                if x != y || args != ty(theirs) {
+                    return false;
                 }
-                _ => false,
-            })
+                // `Self::Item`, or `<Self as Tr<'a, X>>::Item` with what the header gives `Tr`.
+                if self.of_self(g, a, &self.mine) && self.of_self(g, b, &self.theirs) {
+                    return true;
+                }
+                true
+            }
+            (Of::Alias { it: x, args }, Of::Alias { it: y, args: theirs }) => x == y && args == ty(theirs),
+            _ => x == y,
+        };
+        let ((lifes, types), (their_lifes, their_types)) = (a.parts(), b.parts());
+        same && lifes.len() == their_lifes.len()
+            && types.len() == their_types.len()
+            && a.lasts() == b.lasts().map(|x| self.life(x))
+            && lifes.iter().zip(their_lifes).all(|(x, y)| *x == self.life(y))
+            && types.iter().zip(&their_types).all(|(x, y)| self.tree(g, x, y))
+    }
+    /// Is it an associated type of `Self` by its trait `own`, whether that is written or not?
+    fn of_self(&self, g: &G, x: &Tree, own: &OwnTrait) -> bool {
+        let Some(Node::Type { of: Of::Item { it, .. }, .. }) = x.node() else {
+            return false;
+        };
+        let (lifes, types) = x.parts();
+        let me = |x: &Tree| matches!(x.node(), Some(Node::Type { of: Of::This, .. }));
+        g.trait_of(it) == own.tr
+            && g.own_life_count(it) == 0
+            && g.atys[it].np == 0
+            && (lifes.is_empty() && types.is_empty()
+                || lifes == own.lifes && types.len() == 1 && own.types == 0 && me(&types[0]))
     }
     fn whose(&self, g: &G, a: &Whose, b: &Whose) -> bool {
         let trees = match (&a.tree, &b.tree) {
