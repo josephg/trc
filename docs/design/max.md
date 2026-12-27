@@ -66,6 +66,21 @@ On the 40 programs of the report it takes 1.51 times LLVM's cycles, so these two
 
 **Left out on purpose** (LLVM loses nothing without them here): a scheduler, constant propagation as a pass of its own, loop unswitching, strength reduction [M]; full equality saturation [P].
 
+**Is the list right?** LLVM can say: `-O3` with every pass switched off that no row stands for, 44 of them. 23 programs of bench/runtime, 3 seeds, alone on leaf (Zen 4), all for plain x86-64, 27 Dec 2026 [M]:
+
+| LLVM with | Cycles | Instructions |
+|---|---|---|
+| all of `-O3` | 1.00 | 1.00 |
+| **only our list** | **1.05** (1.03 to 1.06) | 1.06 |
+| our list without vectors (rows 13 and 14) | 1.08 (1.07 to 1.10) | 1.11 |
+| only what step 1 has: rows 1, 4, 6, 8, 9, 15, 16 | 1.22 (1.20 to 1.24) | 1.32 |
+| derust `quick`, today | 1.52 (1.48 to 1.55) | 1.86 |
+
+- The list is nearly complete. Much of the 5 % is one program, `recurse`, which takes twice as long without something that we left out.
+- Step 1 alone could take **a fifth** of the cycles of `quick` away, if it were as good as LLVM's. The bar of 10 % asks for half of that.
+- Vectors are worth 3 % here, the loops of step 4 about 13 %. So loops come before vectors.
+- These are 23 small programs of ours. The 16 of others, and real applications, are still to come.
+
 **What the table says about the design**
 1. Rows 4, 6, 8, 9, 10 all ask "is this the same value, and does it hold here?". One form should answer that once: values set once, and blocks that know which lies before which.
 2. Inlining and splitting feed each other: a callee gets short *because* its structs vanish. So a callee has to be simplified before anyone asks how long it is.
@@ -77,7 +92,7 @@ On the 40 programs of the report it takes 1.51 times LLVM's cycles, so these two
 **A. Go on in the walk.** Blocks and versions as tables beside the list.
 **B. Turn the old form into one with values set once, for `max`, in place.** The same `Inst`, new rules, new passes, the same generator.
 **C. A form and a crate of its own**, from the finished body to the bytes, sharing the front end, the linker, tables for unwinding and the image of the library.
-**(D) Cranelift** in place of our generators, behind our inliner. An experiment is under way (branch `cranelift`, 27 December 2026) and may change this whole document: if its code is good enough, C needs only stages 1 to 5, or nothing, and more targets come with it. Beside it, LLVM with only the passes of our list tells whether the list is right.
+**(D) Cranelift** in place of our generators, behind our inliner. An experiment is under way (branch `cranelift`, 27 December 2026) and may change this whole document: if its code is good enough, C needs only stages 1 to 5, or nothing, and more targets come with it.
 
 The same three loops through each:
 
