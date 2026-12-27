@@ -23423,7 +23423,10 @@ impl<'g> Fx<'g> {
                 }
                 self.want(k::SEMI, "`;`");
                 self.marking = false;
+                // Types in the length say nothing of the array: `[u8; size_of::<&u8>()]`.
+                let saying = self.trees.hush();
                 let n = self.const_usize();
+                self.trees.go_on(saying);
                 self.want(k::RB, "`]`");
                 if e & LOCAL == 0 && !Self::ln_open(n) {
                     self.intern(Tk::Array(e, n))

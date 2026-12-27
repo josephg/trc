@@ -301,6 +301,8 @@ class Steps:
         self.add("realcrates-O", f"python3 tools/realcrates.py {self.compiler} -O -j {self.jobs}")
         # And with all that they need, as cargo builds them.
         self.add("trees", f"python3 tools/realcrates.py {self.compiler} --trees -j {self.jobs}", limit=False)
+        # No quick path of the borrow checker clears a body there: what these hide in valid code shows.
+        self.add("trees-full", f"python3 tools/realcrates.py {self.compiler} --trees --full -j {self.jobs}", limit=False)
         # Their own tests, of a few crates.
         # They set limits of their own: a crate may take longer than a test, and so may the library made by a debug compiler.
         # Foreign code only runs shut in, for which Linux needs bwrap; simbox has none. tools/maccheck.py runs them too.
