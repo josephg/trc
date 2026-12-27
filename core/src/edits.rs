@@ -105,7 +105,11 @@ pub fn plan(g: &'static G, path: &str, text: &[u8]) -> Option<Plan> {
     };
     // Where the bodies are in `old`, those outside of others.
     let mut all: Vec<(u32, u32)> = (g.base.fns..g.fns.len() as u32)
-        .filter(|f| g.fns[*f as usize].body != 0 && g.fns[*f as usize].body < load::X0)
+        .filter(|f| {
+            let x = &g.fns[*f as usize];
+            // One that is derived has the place of its type.
+            x.body != 0 && x.body < load::X0 && !x.derived()
+        })
         .map(|f| (g.newest(g.fns[f as usize].body), f))
         .filter(|x| x.0.wrapping_sub(old.base) < old.n)
         .collect();

@@ -26,7 +26,11 @@ impl Code {
     pub fn new(cap: usize, sure: usize) -> Self {
         let all = crate::macho::HEADER_ROOM + cap;
         let lent = if crate::project::on() { all } else { 0 };
-        let p = if lent != 0 { crate::util::lend(all) } else { crate::util::reserve_sure(all, sure) };
+        let p = if lent != 0 {
+            crate::util::lend(all)
+        } else {
+            crate::util::reserve_sure(all, sure)
+        };
         Code { p: unsafe { p.add(crate::macho::HEADER_ROOM) }, n: 0, cap, hi: 0, lent }
     }
     /// That of an image: nobody adds to it.
