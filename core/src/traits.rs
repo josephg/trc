@@ -689,7 +689,8 @@ impl G {
     #[cold]
     pub fn unmet(&self, site: Written, tr: TraitId, t: Ty) -> CompileError {
         let (whole, first) = (t, tr);
-        let (tr, t, inside) = self.innermost(tr, t);
+        let crate::unmet::Innermost { goal, inside, impls } = self.innermost(tr, t);
+        let (tr, t) = (goal.tr, goal.args);
         let mut l = if t & LOCAL != 0 {
             t::UNIT
         } else {
@@ -719,6 +720,13 @@ impl G {
                 }
                 if inside && self.is_auto(first) && e.msg.ends_with("is not satisfied") {
                     e.msg += &format!(" in `{}`", self.tyname(self.trargs(first, &whole)[0]));
+                }
+                let needs = impls
+                    .into_iter()
+                    .map(|goal| self.need_of_impl(goal))
+                    .collect::<Option<Vec<_>>>();
+                for need in crate::unmet::notes_of_impls(needs.unwrap_or_default()) {
+                    e = e.note(need);
                 }
                 e
             }
