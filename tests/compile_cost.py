@@ -5,7 +5,7 @@ Many small steps of half a percent each made derust slower, and none was refused
 all programs together: programs of target/bench and crates of others as cargo compiles them, with one thread. The count does not depend
 on what else the machine does, but on how the compiler was built. COMPILER is the build of tools/quick.py (profile iter), which is there
 in a minute, but does not optimise across all files: small fns in new places look dear in it. So if it needs more than the file says, the
-release build is made too, 4 minutes, and only that decides. Whoever has to cost more takes `--write` into the same commit and says why
+release build is taken from tools/built.py, or made, 4 to 9 minutes, and only that decides. Whoever has to cost more takes `--write` into the same commit and says why
 there; whoever saves writes the file too, so that it is not lost again. The columns of the beginning never change: batch 125.
 While the borrow checker is written anew the counts are without it: it has a yardstick of its own, what it needed alone in batch 125 (release
 builds: r100 157, n100 475, k100 142, tokio 272, serde_core 309, syn 232).
@@ -93,7 +93,13 @@ def is_dear(build, found):
 
 
 def release():
-    """The compiler of these sources as it is given to people."""
+    """The compiler of these sources as it is given to people. If they are those of a commit, as quick.py says, there is one for all."""
+    commit = os.environ.get("DERUST_COMMIT")
+    if commit:
+        done = subprocess.run([sys.executable, "tools/built.py", commit, "--here", "--inside", "--profile", "release", "--from", "."], stdout=subprocess.PIPE, text=True)
+        if done.returncode != 0:
+            sys.exit(f"{done.stdout[-3000:]}\ncompile_cost.py: no release build")
+        return done.stdout.split()[-1]
     subprocess.run(["cargo", "build", "--release", "--offline", "--target-dir", "target/compile_cost"], cwd="core", check=True, capture_output=True, timeout=800)
     return os.path.abspath("core/target/compile_cost/release/derust")
 
