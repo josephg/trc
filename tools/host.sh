@@ -7,4 +7,4 @@
 # One machine for tests and fuzzers, which may be loaded beyond its cores, the other for timings and profiles alone (tools/leaf.sh, tools/creep.py). DERUST_HOST=NAME: that one for either.
 case $0 in *leaf.sh) case $0 in *upstream_leaf.sh) host=leaf;; *) host=leaf;; esac;; *) host=leaf;; esac; host=${DERUST_HOST:-$host}
 put_locks() { ssh "$host" 'mkdir -p ~/src/derust/target/queue /tmp/derust /tmp/derust-wasmtime && cd ~/src/derust && { t=$(mktemp turn.XXXXXX); cat > $t; chmod 755 $t
-for k in quiet busy; do grep -qs DERUST_CACHE $k && grep -qs TURN_WEIGHT $k || { cp -p $t $k.$$ && mv $k.$$ $k; }; done; rm -f $t; }' < "$(git rev-parse --show-toplevel)/tools/turn.sh"; }
+for k in quiet busy; do grep -qs DERUST_CACHE $k && grep -qs TURN_WEIGHT $k || { cp -p $t $k.$$ && mv $k.$$ $k; }; done; rm -f $t; }' < "$(git rev-parse --show-toplevel)/tools/turn.py"; }
