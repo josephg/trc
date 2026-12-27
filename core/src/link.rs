@@ -361,9 +361,7 @@ pub fn own_address(g: &G, f: u32, fnpos: &VArr<FnPlace>, code: &dyn Fn(CodeRef) 
 /// those of other crates that `o` refers to in the order of the references.
 pub fn externs(g: &G, o: &Order, all: bool) -> Vec<u32> {
     let mut externs: Vec<u32> = (g.base.fns..g.fns.len() as u32)
-        .filter(|&f| {
-            is_extern(g, f) && g.meant(f).is_none() && (all || o.ext.used[f as usize - o.ext.first])
-        })
+        .filter(|&f| is_extern(g, f) && g.meant(f).is_none() && (all || o.ext.used[f as usize - o.ext.first]))
         .collect();
     externs.extend(&o.ext.of_others);
     externs

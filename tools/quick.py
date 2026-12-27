@@ -141,6 +141,7 @@ def all_steps(setup, changed):
     # A panic ends the program there.
     for_wasm = shlex.join(f for f in files("tests/realstd/*.rs") if not re.search("unwind|poison|weak_math", f))
 
+    plans = f"{setup.root}/target/plans"  # of real projects, made from what cargo calls
     steps = []
     for name, options in [("", ""), *OPTIONS.items()]:
         for target, short, more in [(LINUX, "linux", for_linux), (WASM, "wasm", "")]:
@@ -172,6 +173,8 @@ def all_steps(setup, changed):
     steps.append(("slow-constants", f"python3 tests/slow_constants.py {compiler}", {}))
     # What small programs do not show: a change made tokio four times as dear, and nothing before the landing said so.
     steps.append(("real-cost", f"python3 tools/realcost.py {compiler}", {}))
+    # Many crates in one process, as docs/design/engine.md says.
+    steps.append(("projects", f"python3 tests/projects.py {compiler} 10 && python3 tests/projects.py {compiler} 4 --plan {plans}/just.plan", {}))
     steps.append(("many-crates", f"python3 tests/many_crates.py {compiler}", {}))
     steps.append(("makers", f"python3 tests/makers.py {compiler}", {}))
     steps.append(("std-images", f"python3 tests/std_images.py {compiler} killed_alone damaged_below library_stands_on_gone no_room", {}))
@@ -179,7 +182,8 @@ def all_steps(setup, changed):
     # Then the changed tests with that compiler: what its assertions find shows nowhere else.
     with_asserts = shlex.join(f for f in changed if "/run_freebsd/" not in f)
     cache = os.path.abspath("target/std-asserts")
-    steps.append(("asserts", f"tests/asserts.sh --build && core/target/asserts/debug/derust --make-std {LINUX} {WASM} && BUILT=1 tests/asserts.sh {with_asserts}",
+    steps.append(("asserts", f"tests/asserts.sh --build && core/target/asserts/debug/derust --make-std {LINUX} {WASM} && BUILT=1 tests/asserts.sh {with_asserts}"
+                  f" && python3 tests/projects.py core/target/asserts/debug/derust 3 && python3 tests/projects.py core/target/asserts/debug/derust 2 --plan {plans}/ripgrep.plan",
                   {"DERUST_CACHE": cache, "ASSERTS_CACHE": cache}))
     # Tests for one system or processor have to compile for the others, too.
     if changed_to_run(changed):

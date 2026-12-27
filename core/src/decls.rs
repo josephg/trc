@@ -923,7 +923,12 @@ fn what_drops(g: &G) {
         *g.mayd.get_mut() = true;
     }
     if *g.dr && !g.base.dr {
-        let drop = TItem { def: mkdef(d::FN, g.traits[DROP as usize].f0), tr: DROP, name: lex::s::FDROP, n: 0 };
+        let drop = TItem {
+            def: mkdef(d::FN, g.traits[DROP as usize].f0),
+            tr: DROP,
+            name: lex::s::FDROP,
+            n: 0,
+        };
         g.list_item(lex::s::FDROP, g.titems.push(drop));
     }
 }

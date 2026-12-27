@@ -1208,8 +1208,8 @@ fn arrange<C: Gen>(
     }
 }
 
-/// What is declared in an `extern` block and assembly defines, see `asm::sections`, or a program for a library below it:
-/// the slot for the address of the static becomes a pointer to it, and nobody asks the loader.
+/// What is declared in an `extern` block and assembly defines, see `asm::sections`, or a program for a library below
+/// it: the slot for the address of the static becomes a pointer to it, and nobody asks the loader.
 fn connect_statics(g: &G) {
     let statics = g.asm_statics.lock().unwrap();
     if statics.is_empty() && g.connected.is_empty() {

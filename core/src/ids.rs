@@ -444,7 +444,8 @@ impl Names {
             self.older(owner, sym).unwrap_or(&NONE)
         }
     }
-    /// How many impls there are under this name, see `G::list_impl`, and the first one + 1. Others may be entering more.
+    /// How many impls there are under this name, see `G::list_impl`, and the first one + 1. Others may be entering
+    /// more.
     #[inline]
     pub fn listed(&self, owner: u32, sym: u32) -> (u32, u32) {
         let e = std::ptr::from_ref(self.get(owner, sym)) as *const [AtomicU64; 3];
