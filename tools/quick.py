@@ -227,6 +227,10 @@ def all_steps(setup, changed):
     steps.append(("asserts", f"tests/asserts.sh --build && core/target/asserts/debug/derust --make-std {LINUX} {WASM} && BUILT=1 tests/asserts.sh {with_asserts}"
                   f" && python3 tests/projects.py core/target/asserts/debug/derust 3 && python3 tests/projects.py core/target/asserts/debug/derust 2 --plan {plans}/ripgrep.plan",
                   {"DERUST_CACHE": cache, "ASSERTS_CACHE": cache}))
+    # All wrong programs with it, half a minute with 8 jobs. The compiler goes on behind an error with numbers that may mean nothing: once a table was read
+    # outside of its room in 111 wrong programs, and in no right one. Whichever of the two steps comes first builds it, the other waits for that.
+    steps.append(("rejects-asserting", f"tests/asserts.sh --build && core/target/asserts/debug/derust --make-std {LINUX} && BUILT=1 tests/asserts.sh tests/reject*/*.rs tests/spec_*_err/*",
+                  {"DERUST_CACHE": cache, "ASSERTS_CACHE": cache, "JOBS": "8"}))
     # Tests for one system or processor have to compile for the others, too.
     if changed_to_run(changed):
         steps.append(("changed-everywhere", f"python3 tools/hashes.py {compiler} -j 1,8 {shlex.join(changed_to_run(changed))}", {}))

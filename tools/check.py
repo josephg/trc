@@ -258,7 +258,7 @@ class Steps:
 
     def assertions(self):
         """The compiler with its assertions, built by Setup.build."""
-        some = shlex.join(self.tests.rejects + files("tests/spec_cfg/*.rs", "tests/spec_privacy/*.rs"))
+        some = shlex.join(self.tests.rejects + files("tests/spec_cfg/*.rs", "tests/spec_privacy/*.rs", "tests/spec_*_err/*"))
         self.add("asserts-rejects", f"tests/asserts.sh {some}", BUILT="1")
         for name, options in [("", ""), ("-O", " -O"), ("-wasm", f" --target {WASM}")]:
             self.add(f"asserts{name}", f"tests/asserts.sh {shlex.join(self.tests.here)}", BUILT="1", FLAGS=options)
