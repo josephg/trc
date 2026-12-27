@@ -6742,10 +6742,18 @@ impl Inl {
         s.readers.clear();
         s.readers.resize(locals.len(), 0);
         let readers = &mut s.readers;
+        // The second half of a pair is written as itself, but may be read behind the address of the first.
+        let whole = |locals: &[Loc], l: usize| {
+            if l > 0 && locals[l - 1].flags & PAIR != 0 {
+                l - 1
+            } else {
+                l
+            }
+        };
         // What a panic drops is read there.
         for n in &s.nodes {
             if rk(n.p) == ADDR {
-                readers[ri(n.p)] += 1;
+                readers[whole(locals, ri(n.p))] += 1;
             }
         }
         for i in ins.iter_mut() {
@@ -6760,7 +6768,7 @@ impl Inl {
                     return;
                 }
                 if rk(*r) == ADDR {
-                    readers[ri(*r)] += 1;
+                    readers[whole(locals, ri(*r))] += 1;
                 }
             });
         }
@@ -6773,7 +6781,7 @@ impl Inl {
             let gone = if d == NOREF {
                 READS[i.op as usize] & 8 != 0 && to[k] == 0
             } else {
-                rk(d) == ADDR && readers[ri(d)] == 0 && locals[ri(d)].flags & MEM != 0
+                rk(d) == ADDR && readers[whole(locals, ri(d))] == 0 && locals[ri(d)].flags & MEM != 0
             };
             if !gone {
                 continue;
@@ -6786,7 +6794,7 @@ impl Inl {
                 match rk(*r) {
                     TMP => to[ri(*r)] -= 1,
                     LOC => locals[ri(*r)].reads -= 1,
-                    ADDR => readers[ri(*r)] -= 1,
+                    ADDR => readers[whole(locals, ri(*r))] -= 1,
                     _ => {}
                 }
             });
