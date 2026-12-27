@@ -830,8 +830,8 @@ impl<T, K: Key> Index<K> for VArr<T, K> {
 }
 /// A table whose reads are not checked, but with debug assertions. By choice, and only for two: `G::tys` and
 /// `G::tylist` make half of all reads of tables, and to check them, too, costs about as much as all others together.
-/// Not yet is it the type of the index that makes sure: a `Ty` with a pointer, a local one or `Ty::NONE` reads far
-/// outside of the table.
+/// `tys` can't be read outside of its memory all the same: it has room for `LOCAL` rows, the row of a `Ty` is cut to
+/// that (see `Key for Ty`), and one that is not written is all 0, a `Tk::Prim`. For `tylist` nothing makes sure.
 #[repr(transparent)]
 pub struct Hot<T, K = usize>(pub VArr<T, K>);
 impl<T, K> Deref for Hot<T, K> {
@@ -861,7 +861,7 @@ impl<T, K: Key> Index<K> for Hot<T, K> {
     fn index(&self, i: K) -> &T {
         let i = i.row();
         debug_assert!(i < self.0.count().load(Relaxed));
-        // SAFETY: as for `slice`.
+        // SAFETY: by a `Ty` a row within the room of the table, see above; by a number none, as for `slice`.
         unsafe { &*self.0.ptr.add(i) }
     }
 }

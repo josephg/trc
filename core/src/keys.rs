@@ -16,6 +16,11 @@ pub trait Key: Copy {
     /// The key of a row that is there.
     fn of_row(row: usize) -> Self;
     fn row(self) -> usize;
+    /// What `of_row` makes the same key from: for a `Ty` that is more than its row, as it may be a pointer.
+    #[inline(always)]
+    fn word(self) -> usize {
+        self.row()
+    }
 }
 impl Key for usize {
     type New = u32;
@@ -36,7 +41,9 @@ impl Key for usize {
         self
     }
 }
-/// Of the tables that have something for each type: a row, so neither local nor a pointer.
+/// Of the tables that have something for each type: a row, so neither local nor a pointer. Each of them has room for
+/// `LOCAL` rows, and `row` is cut to that: no `Ty` reads or writes outside of them. With one that is no row it is a
+/// wrong row, though, or an empty one, and only debug assertions tell.
 impl Key for Ty {
     type New = Ty;
     #[inline(always)]
@@ -44,8 +51,9 @@ impl Key for Ty {
         Ty::at(row as u32)
     }
     #[inline(always)]
+    #[cfg_attr(debug_assertions, track_caller)]
     fn row_of(new: Ty) -> usize {
-        new.bits() as usize
+        new.row()
     }
     #[inline(always)]
     fn of_row(row: usize) -> Ty {
@@ -53,7 +61,13 @@ impl Key for Ty {
         Ty::of_bits(row as u32)
     }
     #[inline(always)]
+    #[cfg_attr(debug_assertions, track_caller)]
     fn row(self) -> usize {
+        debug_assert!(self.is_row(), "no row of a table by type: {self:?}");
+        self.local_number() as usize
+    }
+    #[inline(always)]
+    fn word(self) -> usize {
         self.bits() as usize
     }
 }
@@ -180,7 +194,7 @@ impl<K: Key> Maybe<K> {
 impl<K: Key> From<Option<K>> for Maybe<K> {
     #[inline(always)]
     fn from(x: Option<K>) -> Self {
-        Maybe(x.map_or(0, |k| k.row() as u32 + 1), std::marker::PhantomData)
+        Maybe(x.map_or(0, |k| k.word() as u32 + 1), std::marker::PhantomData)
     }
 }
 impl<K> Default for Maybe<K> {
