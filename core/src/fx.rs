@@ -23680,6 +23680,8 @@ impl<'g> Fx<'g> {
                             let r = x.1;
                             if self.trees.on && self.trees.params {
                                 self.trees.is(said::Of::Param(r.wrapping_sub(t::PARAM0)));
+                            } else if self.trees.on && sym == s::SELFTY {
+                                self.trees.is(said::Of::This);
                             }
                             return r;
                         }

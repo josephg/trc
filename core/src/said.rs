@@ -86,14 +86,16 @@ impl Tree {
         };
         Tree { nodes: self.nodes.clone(), from: self.from + n }
     }
+    pub(super) fn all(&self) -> &[Node] {
+        &self.nodes[self.from..self.next().from]
+    }
     /// Its nodes, behind those in `to`.
     fn copy(&self, to: &mut Vec<Node>) {
-        to.extend_from_slice(&self.nodes[self.from..self.next().from]);
+        to.extend_from_slice(self.all());
     }
     /// Is there a type like that in it?
     pub(super) fn names(&self, f: impl Fn(Of) -> bool) -> bool {
-        let nodes = &self.nodes[self.from..self.next().from];
-        nodes.iter().any(|x| matches!(x, Node::Type { of, .. } if f(*of)))
+        self.all().iter().any(|x| matches!(x, Node::Type { of, .. } if f(*of)))
     }
     /// The lifetime of an object that says so.
     pub(super) fn lasts(&self) -> Option<Life> {
