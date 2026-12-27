@@ -130,10 +130,40 @@ PROJECTS = {
         ("binds", "lib", ["gives"], 'use gives as _;\n#[link(name = "part", kind = "static")] extern "C" { fn four(x: u32) -> u32; }\npub fn f(x: u32) -> u32 { unsafe { four(x) } }', None),
         ("calls", "bin", ["binds"], 'fn main() { println!("{}", binds::f(3)); }', "12"),
         ("too", "bin", ["binds"], 'fn main() { println!("{}", binds::f(4)); }', "16"),
+        # At the same time, another library: each program has a list of its own of what it has read (bat).
+        ("others", "lib", ["gives"], 'use gives as _;\n#[link(name = "more", kind = "static")] extern "C" { fn nine() -> u32; }\npub fn f() -> u32 { unsafe { nine() } }', None),
+        *((f"nine{i}", "bin", ["others"], 'fn main() { println!("{}", others::f()); }', "18") for i in range(4)),
+    ],
+    # A build script finds a jobserver that is there: with the one of the cargo that made the plan `make` did one thing after the other (jemalloc in fd-find). With one
+    # thread it has nothing to give, so first something is put in.
+    "jobs": [
+        (
+            "script",
+            "bin",
+            [],
+            'use std::io::{Read, Write};\nfn main() { let l = std::env::var("CARGO_MAKEFLAGS").unwrap(); let l = l.split("--jobserver-auth=").nth(1).unwrap(); let (r, w) = l.split_once(\',\').unwrap(); '
+            'let mut b = [b\'+\']; std::fs::OpenOptions::new().write(true).open(format!("/dev/fd/{w}")).unwrap().write_all(&b).unwrap(); '
+            'std::fs::File::open(format!("/dev/fd/{r}")).unwrap().read_exact(&mut b).unwrap(); }',
+            None,
+        ),
+        ("ran", "run", ["script"], None, None),
+        ("last", "bin", ["ran"], 'fn main() { println!("done"); }', "done"),
+    ],
+    # cargo names files from the folder of the package: from there, too, a file in an attribute is looked for, not from where the compiler began (clap).
+    "doc_files": [
+        ("words", "lib", [], "#![doc = include_str!(\"words.md\")]\n#[doc = include_str!(\"words.md\")]\npub fn f() -> usize { include_str!(\"words.md\").len() }", None),
+        ("reads", "bin", ["words"], 'fn main() { println!("{}", words::f()); }', "6"),
     ],
 }
-# What a project needs of C: a static library, its name and its text.
-C = {"asked_by_c": ("part", "unsigned twice(unsigned); unsigned four(unsigned x) { return twice(twice(x)); }")}
+# Files beside the crates of a project.
+FILES = {"doc_files": {"words.md": "words\n"}}
+# What a project needs of C: static libraries, the name and the text of each.
+C = {
+    "asked_by_c": [
+        ("part", "unsigned twice(unsigned); unsigned four(unsigned x) { return twice(twice(x)); }"),
+        ("more", "unsigned twice(unsigned); unsigned v[3] = {4, 5}; static unsigned sum(void) { return v[0] + v[1]; } unsigned nine(void) { return twice(sum()); }"),
+    ]
+}
 
 
 def c_library(name, text, at):
@@ -152,12 +182,18 @@ def plan(crates, at):
     lines, number = [], {c[0]: i for i, c in enumerate(crates)}
     below = {}
     for name, kind, needs, text, _, *more in crates:
+        if kind == "run":
+            # A build script, with what cargo said when the plan was made.
+            old = "\x1eCARGO_MAKEFLAGS=-j --jobserver-fds=997,998 --jobserver-auth=997,998"
+            lines.append("\x1f".join(["R", str(number[needs[0]]), "\x1d" + str(at), old, f"{at}/{needs[0]}-{needs[0]}"]))
+            below[name] = [needs[0], *below[needs[0]]]
+            continue
         (at / f"{name}.rs").write_text(text)
         below[name] = sorted({n for d in needs for n in [d, *below[d]]}, key=number.get)
-        words = ["--crate-name", name, "--edition=2021", str(at / f"{name}.rs"), "--crate-type", kind, "--out-dir", str(at)]
+        words = ["--crate-name", name, "--edition=2021", f"{name}.rs", "--crate-type", kind, "--out-dir", str(at)]
         words += ["--emit=metadata,link" if kind == "lib" else "--emit=link", "-C", f"metadata={name}", "-C", f"extra-filename=-{name}"]
         words += [w for options in more for w in options]
-        words += ["-L", f"dependency={at}", "-L", f"native={at}", *(w for d in needs for w in ("--extern", f"{d}={at}/lib{d}-{d}.rmeta"))]
+        words += ["-L", f"dependency={at}", "-L", f"native={at}", *(w for d in needs if d != "ran" for w in ("--extern", f"{d}={at}/lib{d}-{d}.rmeta"))]
         head = ["L" if kind == "lib" else "P", " ".join(str(number[n]) for n in below[name])]
         lines.append("\x1f".join([*head, "\x1d" + str(at), *words]))
     return "\n".join(lines) + "\n"
@@ -221,9 +257,11 @@ def rounds(derust, name, at, programs, times, threads):
 def run(derust, name, crates, times, threads):
     with tempfile.TemporaryDirectory() as d:
         at = Path(d)
-        if name in C and not c_library(*C[name], at):
+        if not all(c_library(*x, at) for x in C.get(name, [])):
             print(f"projects: {name} is left out, there is no C compiler")
             return []
+        for file, text in FILES.get(name, {}).items():
+            (at / file).write_text(text)
         (at / "plan").write_text(plan(crates, at))
         programs = [(at / f"{c[0]}-{c[0]}", c[4]) for c in crates if c[1] == "bin"]
         return rounds(derust, name, at, programs, times, threads)
