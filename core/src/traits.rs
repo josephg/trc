@@ -378,7 +378,7 @@ impl G {
         }
         if self.is_auto(tr) {
             let n = LEFT.with_borrow(|l| l.len());
-            return self.auto(tr.expect_trait(), args, env, &|_| None, &mut vec![]) == 2
+            return self.auto(tr.expect_trait(), args, env, &|_| None, &mut vec![]) == Answer::Yes
                 && n == LEFT.with_borrow(|l| l.len());
         }
         self.asked_once(Goal::Holds(tr.expect_trait(), args), env, depth, || {
@@ -466,9 +466,9 @@ impl G {
     pub fn fn_ptr_trait(&self, tr: TraitId) -> bool {
         self.traits[tr].is(La::FNPTR)
     }
-    /// Does auto trait `tr` hold for `t`, given `env`? 0 no, 1 not known yet, 2 yes. An impl for the type constructor
-    /// decides; without one, it is what all that a value holds has. `caps`: captures of a closure in the body being
-    /// read. `seen`: goals around this one, or found to hold. One that comes up again holds.
+    /// Does auto trait `tr` hold for `t`, given `env`? An impl for the type constructor decides; without one, it is
+    /// what all that a value holds has. `caps`: captures of a closure in the body being read. `seen`: goals around this
+    /// one, or found to hold. One that comes up again holds.
     pub fn auto(
         &self,
         tr: TraitId,
@@ -476,17 +476,17 @@ impl G {
         env: &[Bound],
         caps: &dyn Fn(Ty) -> Option<Vec<Ty>>,
         seen: &mut Vec<(TraitId, Ty)>,
-    ) -> u8 {
+    ) -> Answer {
         // Of a `dyn` type that gives no associated type.
         if self.traits[tr].is(La::TRYDYN) {
             return if t & LOCAL != 0 {
-                1
+                Answer::Maybe
             } else if env.iter().any(|b| (b.tr, b.args) == (tr.into(), t))
                 || self.is_dyn(t) && matches!(self.tys[t as usize], Tk::Dyn(d, _, _) if self.shape(d).1.is_empty())
             {
-                2
+                Answer::Yes
             } else {
-                0
+                Answer::No
             };
         }
         if let Some(l) = self.innate(tr) {
@@ -494,20 +494,20 @@ impl G {
                 || t & LOCAL == 0 && mods(t) == 0 && (t == t::UNIT || matches!(self.tys[t as usize], Tk::Tuple(..)))
                 || env.iter().any(|b| (b.tr, b.args) == (tr.into(), t))
             {
-                2
+                Answer::Yes
             } else {
-                0
+                Answer::No
             };
         }
         if t & LOCAL != 0 {
-            return 1;
+            return Answer::Maybe;
         }
         if seen.contains(&(tr, t)) || env.iter().any(|b| (b.tr, b.args) == (tr.into(), t)) {
-            return 2;
+            return Answer::Yes;
         }
         // `Sized`, which only bounds on other types than parameters say.
         if tr == self.lang_tr(La::TSIZED) {
-            return !(self.lacking(t) || self.open_proj(t)) as u8 * 2;
+            return Answer::sure(!(self.lacking(t) || self.open_proj(t)));
         }
         let n = seen.len();
         let up = Above::new(self, tr, t, n == 0);
@@ -515,7 +515,7 @@ impl G {
         let r = self.auto1(tr, t, env, caps, seen);
         drop(up);
         // What was taken to hold on the way to a no may not.
-        if r == 0 {
+        if r == Answer::No {
             seen.truncate(n);
         }
         r
@@ -527,15 +527,15 @@ impl G {
         env: &[Bound],
         caps: &dyn Fn(Ty) -> Option<Vec<Ty>>,
         seen: &mut Vec<(TraitId, Ty)>,
-    ) -> u8 {
+    ) -> Answer {
         if self.fn_ptr_trait(tr) {
-            return matches!(self.tys[(t & BASE) as usize], Tk::FnPtr(_, _) if mods(t) == 0) as u8 * 2;
+            return Answer::sure(matches!(self.tys[(t & BASE) as usize], Tk::FnPtr(_, _) if mods(t) == 0));
         }
         let h = self.head(t);
         for h in [h, ANY] {
             let mut next = self.first_impl(tr, h);
             let any = next.is_some() && h != ANY;
-            let mut r = 0;
+            let mut r = Answer::No;
             while let Some(c) = next {
                 let im = self.timpls[c];
                 let mut b = vec![NONE; im.np as usize];
@@ -555,10 +555,10 @@ impl G {
                             l.push((tr, t));
                         }
                     });
-                    r = 2;
+                    r = Answer::Yes;
                 } else if !b.contains(&NONE) || self.bind_rest(l, &mut b, im.rlx, env, 0) {
                     let x = if im.neg {
-                        0
+                        Answer::No
                     } else {
                         l.iter()
                             .map(|x| {
@@ -566,17 +566,17 @@ impl G {
                                 if self.is_auto(x.tr) {
                                     self.auto(x.tr.expect_trait(), a, env, caps, seen)
                                 } else if a & LOCAL != 0 {
-                                    1
+                                    Answer::Maybe
                                 } else {
-                                    self.follows(x.tr, a, env, 0) as u8 * 2
+                                    Answer::sure(self.follows(x.tr, a, env, 0))
                                 }
                             })
                             .min()
-                            .unwrap_or(2)
+                            .unwrap_or(Answer::Yes)
                     };
                     // One that says no is not outdone by another.
                     if im.neg {
-                        return 0;
+                        return Answer::No;
                     }
                     r = r.max(x);
                 }
@@ -590,16 +590,16 @@ impl G {
                         Tk::App(a, ..) => self.is_lang(a, La::PATTERN),
                         _ => false,
                     })
-                || r != 0
+                || r != Answer::No
             {
                 return r;
             }
         }
         let mut all = |l: &[Ty]| {
-            let mut r = 2;
+            let mut r = Answer::Yes;
             for x in l {
                 r = r.min(self.auto(tr, *x, env, caps, seen));
-                if r == 0 {
+                if r == Answer::No {
                     break;
                 }
             }
@@ -610,20 +610,20 @@ impl G {
         }
         match self.tys[t as usize] {
             Tk::Prim if t == t::STR => all(&[self.intern(Tk::Slice(t::U8))]),
-            Tk::Prim | Tk::Val(..) | Tk::FnDef(..) | Tk::FnPtr(_, _) => 2,
+            Tk::Prim | Tk::Val(..) | Tk::FnDef(..) | Tk::FnPtr(_, _) => Answer::Yes,
             // An opaque type has those of the type it is, which is known after all bodies.
             Tk::Proj(it, a) if self.opaque(it) => {
                 if shown() {
                     self.auto(tr, self.reveal(it, a), env, caps, seen)
                 } else {
                     GRANTED.set(true);
-                    2
+                    Answer::Yes
                 }
             }
             // What its trait says of it, or else what it is by an impl.
             Tk::Proj(it, whole) => {
                 if self.item_says(it, whole, tr, t) {
-                    return 2;
+                    return Answer::Yes;
                 }
                 // What bounds say that it is, or a type in it: `S: Service<R, Future = F>` with `F: Send`.
                 let said = self.told_by_items(self.led_in(t, env, 0));
@@ -640,7 +640,7 @@ impl G {
                             l.push((tr, t));
                         }
                     });
-                    return 2;
+                    return Answer::Yes;
                 }
                 // Of one that names an opaque type, once it is known what that is.
                 let own: Vec<Ty> = (0..t::params()).map(|i| t::PARAM0 + i).collect();
@@ -648,16 +648,16 @@ impl G {
                 if real != t {
                     self.auto(tr, real, env, caps, seen)
                 } else {
-                    0
+                    Answer::No
                 }
             }
-            Tk::Ptr(_) | Tk::Param(_) => 0,
+            Tk::Ptr(_) | Tk::Param(_) => Answer::No,
             Tk::Array(e, _) | Tk::Slice(e) => all(&[e]),
-            Tk::Dyn(..) => self.dyn_bounds(t).contains(&Bound { tr: tr.into(), args: t }) as u8 * 2,
+            Tk::Dyn(..) => Answer::sure(self.dyn_bounds(t).contains(&Bound { tr: tr.into(), args: t })),
             Tk::Tuple(a, n) => all(self.tylist.slice(a as usize, n as usize)),
             Tk::App(d, a, n) if self.is_lang(d, La::PHANTOM) => all(self.tylist.slice(a as usize, n as usize)),
             Tk::Closure(c, _) if tr == self.lang_tr(La::UNPIN) && self.clos[c].kind.is_block() => {
-                matches!(self.clos[c].kind, CloKind::Gen | CloKind::Coroutine) as u8 * 2
+                Answer::sure(matches!(self.clos[c].kind, CloKind::Gen | CloKind::Coroutine))
             }
             // The captures are a tuple in rustc: one step more.
             Tk::Closure(c, a) => {
@@ -676,7 +676,7 @@ impl G {
                     }
                 }
             }
-            Tk::Struct(a) if self.adts[a].repr & crate::attr::FOREIGN != 0 => 0,
+            Tk::Struct(a) if self.adts[a].repr & crate::attr::FOREIGN != 0 => Answer::No,
             Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => match caps(t) {
                 Some(l) => all(&l),
                 None => all(&self.all_fields(t).iter().map(|x| x.2).collect::<Vec<_>>()),
@@ -737,7 +737,7 @@ impl G {
         l.sort_by_key(|x| (x.0, x.1.bits()));
         for (tk, tr, t, env) in l {
             let tr = tr.expect_trait();
-            if self.auto(tr, t, &env, &|_| None, &mut vec![]) != 2 {
+            if self.auto(tr, t, &env, &|_| None, &mut vec![]) != Answer::Yes {
                 self.unmet(Written::at(tk), tr, t).raise();
             }
         }
@@ -751,7 +751,7 @@ impl G {
         };
         let i = self.selmap.find(h, eq).unwrap_or_else(|| {
             let was = GRANTED.replace(false);
-            let held = self.auto(tr, t, &[], &|_| None, &mut vec![]) == 2;
+            let held = self.auto(tr, t, &[], &|_| None, &mut vec![]) == Answer::Yes;
             if held && GRANTED.get() {
                 self.leaks.lock().unwrap().push((0, tr.into(), t, vec![]));
             }

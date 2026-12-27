@@ -374,22 +374,24 @@ impl Fx<'_> {
         }
         if t & LOCAL == 0 && !self.g.hasc(t) {
             return match self.g.nd(t) {
-                0 => false,
-                1 => !self.env.iter().any(|b| b.tr == COPY) || self.builtin(COPY, t) != 2 && self.nd_open(t),
+                Answer::No => false,
+                Answer::Maybe => {
+                    !self.env.iter().any(|b| b.tr == COPY) || self.builtin(COPY, t) != Answer::Yes && self.nd_open(t)
+                }
                 _ => true,
             };
         }
         let any = |s: u32, n: u32| (0..n).any(|i| self.nd(self.telem(t, s, i)));
         match self.lk(t) {
             Lt::Var => true,
-            Lt::Opq(..) => self.builtin(COPY, t) != 2,
+            Lt::Opq(..) => self.builtin(COPY, t) != Answer::Yes,
             Lt::Array(e, n) => n != 0 && self.nd(e),
             Lt::Tuple(s, n) => any(s, n),
             Lt::App(d, s, n) => {
                 let t = self.intern_app(d, Few::new().fill(0, n, |i| t::PARAM0 + i));
                 match self.g.nd(t) {
-                    0 => false,
-                    1 => any(s, n) || self.g.nd_items(t, &mut vec![]),
+                    Answer::No => false,
+                    Answer::Maybe => any(s, n) || self.g.nd_items(t, &mut vec![]),
                     _ => true,
                 }
             }
@@ -487,14 +489,14 @@ impl Fx<'_> {
     fn path_of(&self, p: Ref, off: u32, ty: Ty) -> u32 {
         let is_it = |i: usize| {
             let r = &self.d.recs[i];
-            (r.0, r.1) == (p, off) && self.same(r.2, ty) != 0
+            (r.0, r.1) == (p, off) && self.same(r.2, ty) != Answer::No
         };
         if let Some(i) = self.d.rec_at.find((p, off), is_it) {
             return self.d.recs[i].3;
         }
         if off == 0 && matches!(rk(p), ADDR | LOC) {
             if let Some(&q) = self.b.lroot.get(ri(p)) {
-                if q != 0 && self.same(self.b.paths[q as usize - 1].ty, ty) != 0 {
+                if q != 0 && self.same(self.b.paths[q as usize - 1].ty, ty) != Answer::No {
                     return q - 1;
                 }
             }
@@ -596,8 +598,8 @@ impl Fx<'_> {
             return self.unowned(p, off, ty);
         }
         let copy = self.builtin(COPY, ty);
-        self.d.open |= copy == 1;
-        if copy != 2 {
+        self.d.open |= copy == Answer::Maybe;
+        if copy != Answer::Yes {
             self.movable(q);
             let tk = self.p.saturating_sub(1);
             self.ev(op::MOVEP, q, tk);
@@ -620,7 +622,7 @@ impl Fx<'_> {
         let (mut ptr, mut elem) = (
             false,
             x.0 == p
-                && (x.1 == off && self.same(x.2, ty) != 0
+                && (x.1 == off && self.same(x.2, ty) != Answer::No
                     || off >= x.1 && self.conc(ty) && self.conc(x.2) && {
                         let (a, b) = (self.g.layout(ty).size as u32, self.g.layout(x.2).size as u32);
                         a < b && off < x.1 + b
@@ -648,7 +650,7 @@ impl Fx<'_> {
             ptr = l.ty != NONE && mods(l.ty) != 0 || l.ty == t::USIZE && l.flags & OWNED == 0;
         }
         let fixed = rk(p) == OBJ && !self.g.ob(ri(p)).cst;
-        if !(ptr | elem | fixed) || self.builtin(COPY, ty) != 0 || self.sh(ty) == t::NEVER {
+        if !(ptr | elem | fixed) || self.builtin(COPY, ty) != Answer::No || self.sh(ty) == t::NEVER {
             return;
         }
         let t = self.tn(ty);
@@ -1694,9 +1696,13 @@ impl Fx<'_> {
                 continue;
             }
             self.d.pend[i].done = true;
-            let copy = if x.src == NONE { 2 } else { self.builtin(COPY, x.ty) };
-            self.d.open |= copy == 1;
-            if copy != 2 {
+            let copy = if x.src == NONE {
+                Answer::Yes
+            } else {
+                self.builtin(COPY, x.ty)
+            };
+            self.d.open |= copy == Answer::Maybe;
+            if copy != Answer::Yes {
                 let tk = self.p.saturating_sub(1);
                 if x.sel.is_empty() {
                     self.ev(op::MOVEP, x.src, tk);
@@ -1957,7 +1963,7 @@ impl Fx<'_> {
     fn only_copied(&mut self) {
         for i in 0..self.b.insts.len() {
             let x = self.b.insts[i];
-            if x.op == op::MOVEP && x.b != NONE && self.builtin(COPY, self.b.paths[x.a as usize].ty) == 2 {
+            if x.op == op::MOVEP && x.b != NONE && self.builtin(COPY, self.b.paths[x.a as usize].ty) == Answer::Yes {
                 let x = &mut self.b.insts[i];
                 (x.op, x.a, x.b) = (op::NOP, 0, 0);
             }
@@ -2569,7 +2575,7 @@ impl Fx<'_> {
         for (i, q) in late {
             if q != NONE {
                 let ty = self.b.paths[q as usize].ty;
-                if self.builtin(COPY, ty) == 0 {
+                if self.builtin(COPY, ty) == Answer::No {
                     if self.is_var(self.sh(ty)) {
                         fail(i & !(1 << 31), "type annotations needed");
                     }

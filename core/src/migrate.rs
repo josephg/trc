@@ -115,9 +115,9 @@ impl Fx<'_> {
         let g = self.g;
         let names = ["Send", "Sync", "Unpin", "UnwindSafe", "RefUnwindSafe"];
         let (mut sure, mut maybe) = (0, 0);
-        let mut add = |bit: usize, r: u8| {
-            sure |= ((r == 2) as u8) << bit;
-            maybe |= ((r != 0) as u8) << bit;
+        let mut add = |bit: usize, r: Answer| {
+            sure |= ((r == Answer::Yes) as u8) << bit;
+            maybe |= ((r != Answer::No) as u8) << bit;
         };
         add(7, self.builtin(CLONE, t));
         for tr in g.all(&g.traits) {

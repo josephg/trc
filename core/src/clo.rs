@@ -230,7 +230,7 @@ impl Fx<'_> {
                 let Some(i) = self.env.iter().position(|b| {
                     b.tr == tr && {
                         let x = self.pair(b.args).0;
-                        x == t || (x | t) & LOCAL != 0 && self.same(x, t) == 2
+                        x == t || (x | t) & LOCAL != 0 && self.same(x, t) == Answer::Yes
                     }
                 }) else {
                     continue;
@@ -360,7 +360,7 @@ impl Fx<'_> {
         }
         let want = self.pair(args).1;
         match self.callable(me) {
-            Some((k, p, _)) if k >= fn_rank(tr) && self.same(p, want) != 0 => Pick::Builtin,
+            Some((k, p, _)) if k >= fn_rank(tr) && self.same(p, want) != Answer::No => Pick::Builtin,
             _ => Pick::No,
         }
     }
@@ -3084,7 +3084,7 @@ impl Fx<'_> {
             ($m:expr, $ty:expr, $mode:expr) => {{
                 let m = $m;
                 let (k, mut it) = self.use_of(mv, &nodes, m.0 - 1, m.1, self.norm($ty, false), $mode);
-                if self.dr && it.val && it.at.ty != NONE && self.builtin(COPY, it.at.ty) != 2 {
+                if self.dr && it.val && it.at.ty != NONE && self.builtin(COPY, it.at.ty) != Answer::Yes {
                     it.at = self.whole_at(&im, &lm, it.at);
                 }
                 if k < kind {
@@ -3746,7 +3746,7 @@ impl Fx<'_> {
         paths.index.find(key, is_it).map_or(NONE, |i| paths.list[i].1)
     }
     fn is_of(&self, ty: Ty, at: Place) -> bool {
-        ty != NONE && (at.ty == NONE || self.same(ty, at.ty) != 0)
+        ty != NONE && (at.ty == NONE || self.same(ty, at.ty) != Answer::No)
     }
     /// All paths at captured places, the first one last: that is the one to be found.
     fn paths_at(&self, im: &[Addr], lm: &[Addr]) -> PathsAt {
@@ -3808,8 +3808,8 @@ impl Fx<'_> {
         };
         let mode = if mode == MOVE_
             && match self.builtin(COPY, ty) {
-                0 => false,
-                1 => !self.late_move(ty),
+                Answer::No => false,
+                Answer::Maybe => !self.late_move(ty),
                 _ => true,
             } {
             READ

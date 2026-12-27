@@ -74,7 +74,7 @@ pub fn unions(g: &'static G, fx: &mut fx::Fx) {
             Tk::Array(e, _) => fits(g, fx, e),
             Tk::App(a, ..) if g.is_lang(a, La::MANUALLY) => true,
             Tk::Struct(_) if g.lenient.on && t == g.wrong_type() => true,
-            _ => fx.builtin(COPY, t) == 2,
+            _ => fx.builtin(COPY, t) == Answer::Yes,
         }
     }
     for i in g.own_adts() {
@@ -400,7 +400,7 @@ pub fn drop_bounds(g: &'static G, fx: &mut fx::Fx) {
                     a.ty
                 } else {
                     g.intern_app(i, &params(a.np))
-                }) == 2
+                }) == Answer::Yes
             {
                 crate::derives::not_copy(g, a.tok, "a field needs drop").raise();
             }
@@ -418,7 +418,7 @@ pub fn drop_bounds(g: &'static G, fx: &mut fx::Fx) {
 #[cold]
 pub fn packed_tail(g: &G, a: &Adt) {
     let mut t = g.fields[(a.f0 + a.nf) as usize - 1].ty;
-    let mut drops = g.nd(t) != 0;
+    let mut drops = g.nd(t) != Answer::No;
     // What ends in a parameter may have to be dropped, also if this program has no `Drop`.
     while let Tk::App(d, s, n) = g.tys[t as usize] {
         if g.is_lang(d, La::MANUALLY) {

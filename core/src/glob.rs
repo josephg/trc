@@ -177,6 +177,35 @@ pub struct Field {
     pub off: u32,
     pub vis: u32, // module in which it is visible, `LEAK`
 }
+/// What can be said of types that are not known to their end. The order counts: the least of several is what is said of
+/// all together.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Answer {
+    No,
+    /// That depends on what is not known yet, or on parameters.
+    Maybe,
+    Yes,
+}
+impl Answer {
+    /// `Yes` or `No`.
+    #[inline(always)]
+    pub fn sure(yes: bool) -> Answer {
+        if yes {
+            Answer::Yes
+        } else {
+            Answer::No
+        }
+    }
+    /// `Maybe` or `No`.
+    #[inline(always)]
+    pub fn maybe(may: bool) -> Answer {
+        if may {
+            Answer::Maybe
+        } else {
+            Answer::No
+        }
+    }
+}
 /// How far the list of fields of an `Adt` is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]

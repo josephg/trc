@@ -133,7 +133,7 @@ impl Fx<'_> {
         let fits = |pair: Pair| {
             let wanted = params[pair.taken];
             given[pair.given].ty.is_none_or(|ty| {
-                let same = self.same(wanted, ty) != 0;
+                let same = self.same(wanted, ty) != Answer::No;
                 same || ty == t::NEVER || crate::conversions::coerces(&self.tn(wanted), &self.tn(ty))
             })
         };

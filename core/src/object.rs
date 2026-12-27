@@ -1196,7 +1196,7 @@ impl Fx<'_> {
     fn all_sup(&mut self, b: Bound, tr: Asks, out: &mut Vec<Ty>) {
         let g = self.g;
         if b.tr == tr {
-            if !out.iter().any(|x| self.same(*x, b.args) == 2) {
+            if !out.iter().any(|x| self.same(*x, b.args) == Answer::Yes) {
                 out.push(b.args);
             }
             return;
@@ -1323,14 +1323,14 @@ impl Fx<'_> {
                 let i = if l.len() == 1 {
                     0
                 } else {
-                    let n: Vec<usize> = (0..l.len()).filter(|i| self.same(l[*i], mine) != 0).collect();
+                    let n: Vec<usize> = (0..l.len()).filter(|i| self.same(l[*i], mine) != Answer::No).collect();
                     let [i] = n[..] else { return None };
                     i
                 };
                 if !self.unify(l[i], mine) {
                     return None;
                 }
-                me.tr != t1 || self.same(me.args, mine) != 2
+                me.tr != t1 || self.same(me.args, mine) != Answer::Yes
             } else {
                 false
             };
@@ -1623,7 +1623,7 @@ impl Fx<'_> {
         loop {
             w = self.sh(w);
             if p == f.self_ty {
-                return self.same(w, x) == 2;
+                return self.same(w, x) == Answer::Yes;
             }
             if mods(p) != 0 {
                 if mods(w) == 0 || self.g.deref(p).0 != self.der(w).0 {

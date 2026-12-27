@@ -413,7 +413,7 @@ impl Fx<'_> {
         if let Some(t) = self
             .seenp
             .iter()
-            .find(|t| matches!(self.lk(**t), Lt::Opq(i, b) if i == it && self.same(a, b) == 2))
+            .find(|t| matches!(self.lk(**t), Lt::Opq(i, b) if i == it && self.same(a, b) == Answer::Yes))
         {
             return *t;
         }
@@ -575,7 +575,11 @@ impl Fx<'_> {
     pub(super) fn alias_var(&mut self, it: ATyId, a: Ty) -> Ty {
         let g = self.g;
         if !self.coh || self.hiding {
-            if let Some(h) = self.hid.iter().find(|h| h.0 == it && h.2 != NONE && self.same(h.2, a) == 2) {
+            if let Some(h) = self
+                .hid
+                .iter()
+                .find(|h| h.0 == it && h.2 != NONE && self.same(h.2, a) == Answer::Yes)
+            {
                 return h.1;
             }
         }
