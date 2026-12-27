@@ -2,6 +2,7 @@
 use derust_opt::{
     allocate::{allocate, Machine},
     allocated::check as check_allocation,
+    checks::ahead,
     choice::choose,
     copies::forward,
     func::*,
@@ -168,8 +169,10 @@ fn stages_change_nothing() {
         check("shorten", seed, &decided, &short);
         let shaped = shape(&short);
         check("shape", seed, &short, &shaped);
-        let chosen = choose(&shaped);
-        check("choose", seed, &shaped, &chosen);
+        let moved = ahead(&reuse(&shaped));
+        check("ahead", seed, &shaped, &moved);
+        let chosen = choose(&moved);
+        check("choose", seed, &moved, &chosen);
         let once = reuse(&chosen);
         check("reuse", seed, &chosen, &once);
         let end = reuse(&once);
