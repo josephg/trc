@@ -774,8 +774,7 @@ pub struct MDef {
     pub path: bool,
     pub native: Native,
 }
-// SAFETY: `No`.
-unsafe impl crate::zeroed::Zeroed for Native {}
+crate::zeroed_by! { Native = Native::No; }
 crate::zeroed! { MDef { name open at depth exported inner items path native } }
 impl Macro {
     /// One with `#[rustc_builtin_macro]`, whatever its rules are.

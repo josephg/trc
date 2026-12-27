@@ -218,10 +218,10 @@ impl Known {
         };
         // The last token in the body of `f` that is one of these names and calls something, also a macro.
         let calls = |f: &Func, names: &[&str]| {
-            if f.body == 0 {
+            if !f.has_body() {
                 return None;
             }
-            let at = (f.body..f.body + g.tok(f.body).payload()).rev().find(|q| {
+            let at = (f.body()..f.body() + g.tok(f.body()).payload()).rev().find(|q| {
                 let t = g.tok(*q);
                 matches!(t.kind(), k::IDENT | k::MACID)
                     && g.tok(*q + 1) != k::EQ
@@ -264,9 +264,9 @@ impl Known {
                 } else if f.home.is_impl()
                     && module == "boxed"
                     && g.timpls[f.home.expect_impl()].tr == tr
-                    && f.body != 0
+                    && f.has_body()
                 {
-                    r.boxes[j] = g.spot(f.body + 1);
+                    r.boxes[j] = g.spot(f.body() + 1);
                 }
                 continue;
             }
@@ -526,7 +526,7 @@ impl Lines {
             return None;
         }
         let l: Vec<Ty> = if n == TUPLE {
-            g.tuple_of(res(g, b.ltres, s)).to_vec()
+            g.tuple_of(res(g, b.ltres, Ty::of_bits(s))).to_vec()
         } else {
             b.gargs[s as usize..(s + n) as usize]
                 .iter()
@@ -588,7 +588,7 @@ impl G {
         let mut l: Vec<(u32, FnId)> = self
             .all(&self.fns)
             .filter(|f| *f >= from)
-            .map(|f| (self.fns[f].body, f))
+            .map(|f| (self.fns[f].body(), f))
             .filter(|x| x.0 != 0)
             .collect();
         // Most are in order already, of which only a stable sort makes use.
@@ -640,8 +640,8 @@ impl G {
             if self.coro(u).is_some() {
                 return r;
             }
-            if let Tk::Array(e, n) = self.tys[u as usize] {
-                if n != 1 {
+            if let Tk::Array(e, n) = self.tys[u] {
+                if n != Len::of(1) {
                     return r;
                 }
                 r.push(u);
@@ -675,7 +675,7 @@ impl G {
         loop {
             let to = mods(t) != 0;
             let is_mut = to && self.deref(t).0 == MUTREF;
-            if !to && !matches!(self.tys[t as usize], Tk::FnDef(..) | Tk::FnPtr(_, _)) {
+            if !to && !matches!(self.tys[t], Tk::FnDef(..) | Tk::FnPtr(_, _)) {
                 return r;
             }
             if let Some(s) = if to {

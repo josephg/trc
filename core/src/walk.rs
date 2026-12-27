@@ -1028,7 +1028,10 @@ impl<'g> Collect<'g> {
             definitions::no_visibility(g, h.start, definitions::OF_FOREIGN);
         }
         if !uns && g.edition_of(h.at - 1) >= "2024" {
-            fail(h.at - 1, "extern blocks must be unsafe");
+            CompileError::new(h.at - 1, "extern blocks must be unsafe")
+                .label("help: needs `unsafe` before the extern keyword: `unsafe`")
+                .marking(crate::marks::Extent::Item)
+                .raise();
         }
         if h.first != h.start && g.target.arch == crate::target::Arch::Wasm32 {
             self.from = attr::import_module(g, h.first, h.start);
@@ -1112,6 +1115,7 @@ impl<'g> Collect<'g> {
         } else {
             Def::NONE
         };
+        // In a piece a type has the number of its struct or enum: see `enter::Base::name`.
         self.define(name, mkdef(d::TYPE, id.bits()), ctor, h.vis, h.at);
         self.o.hc |= h.flags & 3 == 1 << COPY.bits();
         self.o.adts.push(a);
@@ -1467,12 +1471,12 @@ impl<'g> Collect<'g> {
         self.o.aliases.push(Alias {
             module: self.m,
             tok: self.p,
-            ty: 0,
+            ty: t::UNIT,
             state: AliasIs::Unread,
             gt,
             lt,
             np,
-            bad: 0,
+            bad: t::UNIT,
             dy: false,
         });
         self.define(name, mkdef(d::ALIAS, id), Def::NONE, h.vis, h.at);

@@ -307,13 +307,12 @@ fn find_main(g: &G) {
         let f = g.fns.push(Func {
             name: s::MAIN,
             module: root,
-            self_ty: NONE,
+            self_ty: Ty::NONE,
             sig,
-            body: 0,
+            code: FnCode::Start(0).into(),
             params: 0,
             nparams: 0,
             ret: t::UNIT,
-            import: 3,
             nig: 0,
             nib: 0,
             np: 0,
@@ -323,12 +322,12 @@ fn find_main(g: &G) {
             ..m
         });
         (*g.main.get_mut(), *g.start.get_mut()) = (Some(f), Some(f));
-    } else if dk(f) == d::FN && g.fns[FnId::of(f)].body != 0 {
+    } else if dk(f) == d::FN && g.fns[FnId::of(f)].has_body() {
         *g.main.get_mut() = Some(FnId::of(f));
         // Room for the fn that calls it and does what comes before and after, see `Fx::start`.
         let m = g.fns[FnId::of(f)];
         if !g.feat(NOMAIN) && g.real_std("rt", "lang_start", 1).is_some() {
-            *g.start.get_mut() = Some(g.fns.push(Func { import: 3, body: 0, ..m }));
+            *g.start.get_mut() = Some(g.fns.push(Func { code: FnCode::Start(0).into(), ..m }));
         }
     }
 }
@@ -350,11 +349,11 @@ pub fn macros_of(g: &G, root: u32) -> Vec<(u32, Def, usize)> {
     }
     let mut l = vec![];
     g.names.each(|e| {
-        let sym = e.key as u32 - 1;
+        let sym = e.sym();
         if sym & (EXT | SCOPE | MACSYM) != MACSYM || e.tvis != 0 {
             return;
         }
-        if let Some(i) = mods.iter().position(|m| *m == (e.key >> 32) as u32) {
+        if let Some(i) = mods.iter().position(|m| Owner::from(*m) == e.owner()) {
             l.push((sym, e.ty, i));
         }
     });

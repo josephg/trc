@@ -19,7 +19,10 @@ import tempfile
 
 import rustversion  # noqa: F401  rustc of the version that we follow
 
-WAYS = [["-O"], ["-O", "-C", "opt=-vectors"], ["-O", "-C", "target-cpu=x86-64-v3"], ["-C", "debug-assertions=off"], ["-O", "-C", "opt=-inline"], ["-Omax"]]
+IS_ARM = os.uname().machine in ("arm64", "aarch64")
+# The default has AVX. Whether code asks before it uses that can only be seen without.
+OLD = [] if IS_ARM else ["-C", "target-cpu=x86-64"]
+WAYS = [["-O", *OLD], ["-O", "-C", "opt=-vectors", *OLD], ["-O"], ["-C", "debug-assertions=off", *OLD], ["-O", "-C", "opt=-inline"], ["-Omax", "-C", "opt=-vectors"]]
 HEAD = """#![allow(unused, unsafe_op_in_unsafe_fn, unused_unsafe)]
 use std::arch::x86_64::*;
 #[derive(Clone, Copy)] struct Pair128 { a: __m128i, n: u32, b: __m128i }
@@ -269,6 +272,7 @@ def outcome(command, source, folder, name):
 
 def one(compiler, seed, keep):
     with tempfile.TemporaryDirectory() as folder:
+        folder = os.path.realpath(folder)  # the tracer looks for the program in /proc/PID/maps
         source = f"{folder}/main.rs"
         with open(source, "w") as f:
             f.write(program(seed))

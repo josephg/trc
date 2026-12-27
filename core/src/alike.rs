@@ -3,12 +3,20 @@
 //! more for it; see recover.rs and lenient.rs.
 use super::*;
 use crate::distance::{best_match, best_match_with_parts, distance_with_parts};
-use crate::fail::{Applicability, Edit, Labelled, Remark};
+use crate::fail::{unless_wrong, Applicability, Edit, Labelled, Remark};
 use crate::marks::Extent;
 use crate::similar::{note, replaced};
+use std::collections::HashMap;
 
 /// Fns and constants of impls and traits, sorted by name.
-pub type Members = Vec<(u32, Def)>;
+pub type Members = Vec<Member>;
+
+/// A fn or constant with its name.
+#[derive(Clone, Copy)]
+pub struct Member {
+    pub name: u32,
+    pub def: Def,
+}
 
 /// So many types are looked through behind `Deref`.
 const MOST_STEPS: usize = 8;
@@ -16,24 +24,59 @@ const MOST_STEPS: usize = 8;
 /// So many fields within fields are looked at.
 const MOST_WITHIN: usize = 4;
 
-fn members(g: &G) -> &Members {
+pub(super) fn members(g: &G) -> &Members {
     g.lenient.members.get_or_init(|| {
         let of_type = |self_ty: Ty, home: HomeBits| match home.get() {
-            Home::Own => self_ty != NONE,
+            Home::Own => self_ty != Ty::NONE,
             Home::Trait(_) => true,
             Home::Impl(_) => false,
         };
         let fns = g.all(&g.fns).filter(|i| of_type(g.fns[*i].self_ty, g.fns[*i].home));
         let consts = g.all(&g.consts).filter(|i| of_type(g.consts[*i].self_ty, g.consts[*i].home));
-        let mut all: Members = fns.map(|i| (g.fns[i].name, i.def())).collect();
-        all.extend(consts.map(|i| (g.consts[i].name, i.def())));
-        all.sort_by_key(|x| (g.name(x.0), x.1));
+        let mut all: Members = fns.map(|i| Member { name: g.fns[i].name, def: i.def() }).collect();
+        all.extend(consts.map(|i| Member { name: g.consts[i].name, def: i.def() }));
+        all.sort_by_key(|x| (g.name(x.name), x.def));
+        all
+    })
+}
+
+/// A method that is often looked for under another name, as the library says.
+pub struct Other {
+    pub def: Def,
+    /// By `#[rustc_confusables(..)]`, not by `#[doc(alias = ..)]`.
+    pub is_confusable: bool,
+}
+
+/// The fns of `members` by such names.
+pub type OtherNames = HashMap<String, Vec<Other>>;
+
+pub(super) fn other_names(g: &G) -> &OtherNames {
+    g.lenient.other_names.get_or_init(|| {
+        let mut all = OtherNames::new();
+        for def in members(g).iter().map(|x| x.def).filter(|def| dk(*def) == d::FN) {
+            let Some(word) = g.fn_word(&g.fns[FnId::of(def)]) else {
+                continue;
+            };
+            let mut before = g.back(crate::attr::head_of(g, word));
+            while let Some((open, end)) = before.attribute() {
+                let is = |q: u32, name: &str| g.tok(q).kind() == k::IDENT && g.name(g.tok(q).payload()) == name;
+                let is_confusable = is(open + 1, "rustc_confusables");
+                if !is_confusable && !(is(open + 1, "doc") && (open..end).any(|q| is(q, "alias"))) {
+                    continue;
+                }
+                for q in (open..end).filter(|q| g.tok(*q).kind() == k::STR) {
+                    let name = crate::lex::str_bytes(g.lit(g.tok(q).payload()), 0);
+                    let name = String::from_utf8_lossy(&name).to_string();
+                    all.entry(name).or_default().push(Other { def, is_confusable });
+                }
+            }
+        }
         all
     })
 }
 
 /// How many arguments the call has whose callee ends with the name at `tok`. None if that is not called.
-fn arguments(g: &G, tok: u32) -> Option<usize> {
+pub(super) fn arguments(g: &G, tok: u32) -> Option<usize> {
     let mut open = tok + 1;
     if g.tok(open) == k::PATH && g.tok(open + 1) == k::LT {
         open = g.skip_angles(open + 1);
@@ -64,7 +107,7 @@ fn field_like<'a>(names: &[&'a str], name: &str) -> Option<&'a str> {
 
 impl Fx<'_> {
     /// Is an error certain, so that this go is only for what is said of it?
-    fn explains(&self) -> bool {
+    pub(super) fn explains(&self) -> bool {
         self.telling || self.g.lenient.on
     }
     /// The type of `e` and those that it leads to with `*`.
@@ -88,7 +131,7 @@ impl Fx<'_> {
                 all.push(slice);
                 break;
             }
-            let Ok(Some(next)) = guard(|| self.over_deref(e)) else {
+            let Some(Some(next)) = unless_wrong(|| self.over_deref(e)) else {
                 break;
             };
             e = next;
@@ -96,36 +139,41 @@ impl Fx<'_> {
         all
     }
     /// Has type `ty` the member `def`, by itself or by a trait?
-    fn has_member(&mut self, ty: Ty, def: Def) -> bool {
+    pub(super) fn has_member(&mut self, ty: Ty, def: Def) -> bool {
         let g = self.g;
         let (home, of) = match dk(def) {
             d::FN => (g.fns[FnId::of(def)].home, g.fns[FnId::of(def)].self_ty),
             _ => (g.consts[ConstId::of(def)].home, g.consts[ConstId::of(def)].self_ty),
         };
         // `members` has none of an impl of a trait.
-        guard(|| match home.as_trait() {
+        unless_wrong(|| match home.as_trait() {
             None => self.usable(def) && self.may_be(of, ty),
-            Some(tr) => (self.implements_any(tr, ty) || self.has_blanket(tr, ty)) && self.has_impl(tr, ty),
+            Some(tr) => self.applies_anywhere(tr, ty),
         })
         .unwrap_or(false)
     }
     /// Is there an `impl<T: ..> Trait for T` that may be for `ty`?
-    fn has_blanket(&self, tr: TraitId, ty: Ty) -> bool {
+    pub(super) fn has_blanket(&self, tr: TraitId, ty: Ty) -> bool {
         let g = self.g;
+        let known = self.norm(ty, false);
+        let is_pointer = mods(known) == 0
+            && (matches!(self.lk_any(known), Lt::FnPtr(..))
+                || !known.is_local() && matches!(g.tys[known], Tk::FnPtr(..)));
         let of_trait = |tr: TraitId| g.all(&g.timpls).map(|i| &g.timpls[i]).filter(move |im| im.tr == tr);
         of_trait(tr).any(|im| {
-            if im.args & LOCAL != 0 {
+            if im.args.is_local() {
                 return false;
             }
             let of = g.trargs(tr, &im.args)[0];
             let mut bounds = g.bounds.slice(im.b0 as usize, im.nb as usize).iter();
             mods(of) == 0
-                && matches!(g.tys[of as usize], Tk::Param(_))
+                && matches!(g.tys[of], Tk::Param(_))
                 && bounds.all(|bound| {
-                    let is_asked = bound.tr.is_trait() && bound.args & LOCAL == 0;
+                    let is_asked = bound.tr.is_trait() && !bound.args.is_local();
                     // Fn pointers have this trait without an impl.
                     let of_pointers = || g.name(g.traits[bound.tr.expect_trait()].name) == "FnPtr";
-                    !is_asked
+                    is_pointer && is_asked && of_pointers()
+                        || !is_asked
                         || g.trargs(bound.tr.expect_trait(), &bound.args)[0] != of
                         || of_trait(bound.tr.expect_trait()).next().is_none() && !of_pointers()
                         || self.implements_any(bound.tr.expect_trait(), ty)
@@ -139,10 +187,18 @@ impl Fx<'_> {
         if mods(ty) != 0 {
             return error;
         }
+        if self.is_type_param(ty) {
+            let name = crate::wording::with_names(g, &self.tn(ty), tok);
+            let label = format!("{kind} `{}` not found for this type parameter", g.tok_text(g.tok(tok)));
+            return match crate::around::declared_param(g, tok, &name) {
+                Some(place) => error.beside(place.tok, place.extent, label),
+                None => error,
+            };
+        }
         let Some(of) = self.adt_of(ty).map(|a| &g.adts[a]) else {
             return error;
         };
-        let def = mkdef(d::TYPE, of.ty);
+        let def = of.ty.def();
         let Some(place) = crate::importable::place_of(g, def, String::new()).filter(|place| g.own(place.tok)) else {
             return error;
         };
@@ -155,18 +211,30 @@ impl Fx<'_> {
         error.beside(place.tok, Extent::Definition, label)
     }
     /// The member of one of these types that is most like `name`.
-    fn similar_member(&mut self, types: &[Ty], name: &str, only_methods: bool) -> Option<(u32, Def)> {
+    pub(super) fn similar_member(&mut self, types: &[Ty], name: &str, only_methods: bool) -> Option<Member> {
         let g = self.g;
         let limit = name.chars().count().max(3) / 3;
+        let others = other_names(g).get(name).map_or(&[][..], |others| others);
+        let others: Vec<Def> = others.iter().map(|other| other.def).collect();
         let mut found: Members = vec![];
-        for &(sym, def) in members(g) {
+        for member in members(g) {
+            let Member { name: sym, def } = *member;
             let fits = !only_methods || dk(def) == d::FN && g.fns[FnId::of(def)].has_self;
             if !fits || g.name(sym) == name {
                 continue;
             }
-            let is_near = distance_with_parts(name, g.name(sym), limit).is_some();
-            if is_near && types.iter().any(|ty| self.has_member(*ty, def)) {
-                found.push((sym, def));
+            let is_near = distance_with_parts(name, g.name(sym), limit).is_some() || others.contains(&def);
+            let is_named = || {
+                let home = match dk(def) {
+                    d::FN => g.fns[FnId::of(def)].home,
+                    _ => g.consts[ConstId::of(def)].home,
+                };
+                let is_seen = |tr: TraitId| crate::importable::is_accessible(g, tr, self.module);
+                home.as_trait().is_none_or(is_seen) && crate::importable::place_of(g, def, String::new()).is_some()
+            };
+            let is_open = || !crate::stability::unstable_item(g, def, self.p);
+            if is_near && is_open() && is_named() && types.iter().any(|ty| self.has_member(*ty, def)) {
+                found.push(*member);
             }
         }
         // What two traits have is not proposed, unless the type itself has it.
@@ -174,16 +242,22 @@ impl Fx<'_> {
             d::FN => g.fns[FnId::of(def)].home.is_own(),
             _ => g.consts[ConstId::of(def)].home.is_own(),
         };
-        let own: Vec<u32> = found.iter().filter(|x| is_own(x.1)).map(|x| x.0).collect();
-        let all: Vec<u32> = found.iter().map(|x| x.0).collect();
-        found.retain(|x| is_own(x.1) || !own.contains(&x.0) && all.iter().filter(|name| **name == x.0).count() == 1);
-        let names: Vec<&str> = found.iter().map(|x| g.name(x.0)).collect();
+        let own: Vec<u32> = found.iter().filter(|x| is_own(x.def)).map(|x| x.name).collect();
+        let all: Vec<u32> = found.iter().map(|x| x.name).collect();
+        found.retain(|x| {
+            is_own(x.def) || !own.contains(&x.name) && all.iter().filter(|name| **name == x.name).count() == 1
+        });
+        if let Some(i) = found.iter().position(|x| others.contains(&x.def)) {
+            return Some(found.swap_remove(i));
+        }
+        let names: Vec<&str> = found.iter().map(|x| g.name(x.name)).collect();
         let best = best_match_with_parts(&names, name, None)?;
-        found.into_iter().find(|x| g.name(x.0) == best)
+        found.into_iter().find(|x| g.name(x.name) == best)
     }
     /// The help that names member `def` in the place of the name at `tok`.
-    fn meant_member(&self, tok: u32, (sym, def): (u32, Def), is_method_call: bool) -> Remark {
+    pub(super) fn meant_member(&self, tok: u32, member: Member, is_method_call: bool) -> Remark {
         let g = self.g;
+        let Member { name: sym, def } = member;
         let arguments = arguments(g, tok);
         let (kind, takes) = match dk(def) {
             d::FN if g.fns[FnId::of(def)].has_self => {
@@ -203,9 +277,10 @@ impl Fx<'_> {
         let place = crate::importable::place_of(g, def, String::new());
         let container = place.as_ref().filter(|_| kind != "an associated function").map(|place| {
             let mut tok = crate::around::opener(g, place.tok);
-            while !matches!(g.tok(tok - 1).kind(), k::SEMI | k::LC | k::RC | k::RB | k::EOF) {
+            while ![kw(s::IMPL), kw(s::TRAIT)].contains(&g.tok(tok)) && g.tok(tok).kind() != k::EOF {
                 tok -= 1;
             }
+            tok = crate::attr::head_of(g, tok);
             Labelled { tok, extent: Extent::Line, label: String::new() }
         });
         let other = if kind == "a method" && arguments.is_some() {
@@ -218,20 +293,7 @@ impl Fx<'_> {
             ..note(format!("{text}{other}"), place.into_iter().chain(container).collect())
         }
     }
-    /// `error`: `e` has no method with the name at `tok`. With what may have been meant.
-    #[cold]
-    pub(super) fn with_similar_method(&mut self, e: E, tok: u32, error: CompileError) -> CompileError {
-        if !self.explains() || tok >= crate::X0 {
-            return error;
-        }
-        let error = self.with_definition(e.ty(), "method", tok, error);
-        let types = guard(|| self.steps(e)).unwrap_or_default();
-        match self.similar_member(&types, self.g.tok_text(self.g.tok(tok)).as_ref(), true) {
-            Some(meant) => error.unlabelled().remark(self.meant_member(tok, meant, true)),
-            None => error,
-        }
-    }
-    /// The same for `Type::name`.
+    /// `error`: `ty` has no item with the name at `tok`. With what may have been meant.
     pub(super) fn with_similar_item(&mut self, ty: Ty, tok: u32, error: CompileError) -> CompileError {
         if !self.explains() || tok >= crate::X0 {
             return error;
@@ -245,7 +307,24 @@ impl Fx<'_> {
         } else {
             "associated function or constant"
         };
-        let error = self.with_definition(ty, kind, tok, error);
+        let mut error = self.with_definition(ty, kind, tok, error);
+        if arguments(self.g, tok).is_some() {
+            error = self.with_makers(ty, error);
+        }
+        let ty = self.sh(ty);
+        let missing = super::nomethod::Missing {
+            tok,
+            name: self.g.tok(tok).payload(),
+            ty,
+            types: vec![ty],
+            of: self.tn(ty),
+            is_method: false,
+        };
+        let error = match self.found_for(&missing, kind) {
+            Some(text) => error.note(text),
+            None => error,
+        };
+        let error = self.with_trait(&missing, false, error);
         let name = self.g.tok_text(self.g.tok(tok));
         match self.similar_member(&[ty], name.as_ref(), false) {
             Some(meant) => error.remark(self.meant_member(tok, meant, false)),
@@ -307,7 +386,7 @@ impl Fx<'_> {
     }
     /// The fields of `ty` that can be named here, with their types. None if all are private: then what it leads to is
     /// meant.
-    fn open_fields(&mut self, ty: Ty) -> Option<Vec<(String, Ty)>> {
+    pub(super) fn open_fields(&mut self, ty: Ty) -> Option<Vec<(String, Ty)>> {
         let g = self.g;
         if mods(ty) != 0 {
             return None;
@@ -353,7 +432,7 @@ impl Fx<'_> {
         if !self.explains() || tok >= crate::X0 {
             return error;
         }
-        let mut steps = guard(|| self.steps(e)).unwrap_or_default();
+        let mut steps = unless_wrong(|| self.steps(e)).unwrap_or_default();
         // Of an `Option` that of what is in it.
         let mut unwrap = "";
         let within = steps.first().and_then(|ty| self.within_option(*ty));
@@ -362,14 +441,14 @@ impl Fx<'_> {
         }
         let mut error = error;
         for ty in steps {
-            let Some(fields) = guard(|| self.open_fields(ty)).ok().flatten() else {
+            let Some(fields) = unless_wrong(|| self.open_fields(ty)).flatten() else {
                 continue;
             };
             let mut ways: Vec<String> = vec![];
             for (own, ty) in &fields {
                 if own == name {
                     ways.push(String::new());
-                } else if let Some(way) = guard(|| self.way_to_field(*ty, name, 1)).ok().flatten() {
+                } else if let Some(way) = unless_wrong(|| self.way_to_field(*ty, name, 1)).flatten() {
                     ways.push(format!("{own}.{way}"));
                 }
             }
@@ -403,12 +482,12 @@ impl Fx<'_> {
     pub(super) fn no_method_as_field(&mut self, e: E, shown: &str) {
         let (g, at) = (self.g, self.p);
         let name = g.tok(at).payload();
-        let types = guard(|| self.steps(e)).unwrap_or_default();
+        let types = unless_wrong(|| self.steps(e)).unwrap_or_default();
         let all = members(g);
         let mut methods = all
             .iter()
-            .filter(|x| x.0 == name && dk(x.1) == d::FN && g.fns[FnId::of(x.1)].has_self);
-        let Some(&(_, def)) = methods.find(|x| types.iter().any(|ty| self.has_member(*ty, x.1))) else {
+            .filter(|x| x.name == name && dk(x.def) == d::FN && g.fns[FnId::of(x.def)].has_self);
+        let Some(&Member { def, .. }) = methods.find(|x| types.iter().any(|ty| self.has_member(*ty, x.def))) else {
             return;
         };
         let msg = format!("attempted to take value of method `{}` on type `{shown}`", g.name(name));
@@ -433,7 +512,7 @@ impl Fx<'_> {
         error.remark(help).raise()
     }
     /// What is in an `Option` or a `Result` if all is well.
-    fn within_option(&mut self, ty: Ty) -> Option<Ty> {
+    pub(super) fn within_option(&mut self, ty: Ty) -> Option<Ty> {
         let of = (mods(ty) == 0).then(|| self.adt_of(ty)).flatten()?;
         let name = self.g.name(self.g.adts[of].name);
         if !["Option", "Result"].contains(&name) || self.g.own(self.g.adts[of].tok) {

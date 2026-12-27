@@ -81,7 +81,7 @@ fn upper(g: &G, sym: u32) -> bool {
     }
 }
 fn is_variant(g: &G, x: Def, name: u32) -> bool {
-    let e = g.names.get(crate::glob::TYOWN | di(x) as u32, name);
+    let e = g.names.get(Owner::of_type(x.ty()), name);
     dk(e.ty) == d::VARIANT || dk(e.val) == d::VARIANT
 }
 /// Item `x` is named at `q`.
@@ -95,10 +95,10 @@ fn tell(g: &G, x: Def, q: u32, found: &mut Vec<(u32, String)>) {
     // A constructor is named with its struct.
     let x = if dk(x) == d::CTOR {
         let a = &g.adts[AdtId::of(x)];
-        if a.ty == 0 {
+        if a.ty == t::UNIT {
             return;
         }
-        mkdef(d::TYPE, a.ty)
+        a.ty.def()
     } else {
         x
     };
@@ -120,7 +120,7 @@ fn tell(g: &G, x: Def, q: u32, found: &mut Vec<(u32, String)>) {
                 "static"
             }
         }
-        _ => match g.adt(di(x) as crate::Ty).map(|a| a.kind) {
+        _ => match g.adt(x.ty()).map(|a| a.kind) {
             Some(Form::Enum) => "enum",
             Some(Form::Unit) => "unit struct",
             Some(Form::Tuple) => "tuple struct",
@@ -179,7 +179,7 @@ fn named(g: &G, m: u32, q: u32) -> Vec<Def> {
     match dk(cur) {
         d::MOD if cur.is_some() => (0..2).map(|ns| g.lookup(di(cur) as u32, name, ns)).collect(),
         d::TYPE => {
-            let e = g.names.get(crate::glob::TYOWN | di(cur) as u32, name);
+            let e = g.names.get(Owner::of_type(cur.ty()), name);
             vec![if e.val.is_some() { e.val } else { e.ty }]
         }
         _ => vec![],

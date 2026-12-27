@@ -82,7 +82,7 @@ impl Fx<'_> {
             _ => true,
         };
         if own || old.is_some_and(|i| self.raws[i].1 != e.ty()) {
-            p = self.e1(op::PADD, 0, p, 0);
+            p = self.e1(op::PADD, t::UNIT, p, 0);
         } else if let Some(i) = old {
             self.raws[i].2 = tk;
             return e;
@@ -288,7 +288,7 @@ impl Fx<'_> {
         if runs.iter().any(|r| r.1.wrapping_sub(r.0) & all == all) {
             return e;
         }
-        let u = t::U8 + lg as u32;
+        let u = t::U8.nth(lg as u32);
         let (e, x) = match e.v() {
             V::S(v) if g.layout(to).size == 1 << lg => (e, self.retype(v, to, u)),
             V::S(_) => {

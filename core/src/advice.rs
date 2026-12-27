@@ -276,7 +276,7 @@ impl Fx<'_> {
         let (outer, inner) = self.der(me);
         // One that takes the `Box` itself needs it.
         let inner = self.sh(inner);
-        if !matches!(outer, REF | MUTREF) || inner & LOCAL == 0 && g.is_box(inner) {
+        if !matches!(outer, REF | MUTREF) || !inner.is_local() && g.is_box(inner) {
             return;
         }
         denied::found(g, a - 3, l::unused_allocation, "unnecessary allocation, use `&` instead");
@@ -301,7 +301,7 @@ impl Fx<'_> {
         };
         let what = if fun.has_self {
             "method"
-        } else if !fun.home.is_own() || fun.self_ty != NONE {
+        } else if !fun.home.is_own() || fun.self_ty != Ty::NONE {
             "associated function"
         } else {
             "function"
@@ -324,17 +324,17 @@ impl Fx<'_> {
     /// Does a value of type `ty` own the memory that its pointers go to?
     fn owns(&self, ty: Ty) -> bool {
         let g = self.g;
-        if ty & LOCAL != 0 {
+        if ty.is_local() {
             return false;
         }
         if g.is_box(ty) {
             let inner = g.boxed(ty);
-            let unsized_ = mods(inner) == 0 && (inner == t::STR || matches!(g.tys[inner as usize], Tk::Slice(_)));
+            let unsized_ = mods(inner) == 0 && (inner == t::STR || matches!(g.tys[inner], Tk::Slice(_)));
             return unsized_
                 || self.adt_of(inner).is_some_and(|a| g.name(g.adts[a].name) == "CStr")
                 || self.owns(inner);
         }
-        if mods(ty) == 0 && matches!(g.tys[ty as usize], Tk::Array(..)) {
+        if mods(ty) == 0 && matches!(g.tys[ty], Tk::Array(..)) {
             return true;
         }
         let Some(a) = self.adt_of(ty) else { return false };
@@ -372,14 +372,14 @@ impl Fx<'_> {
         if !(g.lint.wants(l::trivial_casts) || g.lint.wants(l::trivial_numeric_casts)) || g.old.making || !g.mine(at) {
             return;
         }
-        self.sures.push((at, CASTED, from, to as i64, 0));
+        self.sures.push((at, CASTED, from, to.bits() as i64, 0));
     }
     fn is_object(&self, ty: Ty) -> bool {
         mods(ty) == 0
-            && if ty & LOCAL != 0 {
+            && if ty.is_local() {
                 matches!(self.lk(ty), Lt::Dyn(..))
             } else {
-                matches!(self.g.tys[ty as usize], Tk::Dyn(..))
+                matches!(self.g.tys[ty], Tk::Dyn(..))
             }
     }
     /// Would the value at `at` become a `to` by itself, also without the cast?
@@ -402,7 +402,7 @@ impl Fx<'_> {
             }
             let unsized_ = self.is_object(new)
                 || matches!(self.lk_any(new), Lt::Slice(_))
-                || new & LOCAL == 0 && mods(new) == 0 && matches!(g.tys[new as usize], Tk::Slice(_));
+                || !new.is_local() && mods(new) == 0 && matches!(g.tys[new], Tk::Slice(_));
             from <= MUTREF && (to <= MUTREF || old == new || unsized_)
         } else if pointer(from) || pointer(to) {
             false
@@ -476,7 +476,7 @@ impl Fx<'_> {
                     (false, true) => ("forget", l::forgetting_references),
                     (false, false) => ("forget", l::forgetting_copy_types),
                 };
-                if !is_ref && (ty & LOCAL != 0 || self.builtin(COPY, ty) == Answer::No) {
+                if !is_ref && (ty.is_local() || self.builtin(COPY, ty) == Answer::No) {
                     return;
                 }
                 let what = if is_ref {
@@ -504,8 +504,8 @@ impl Fx<'_> {
                     format!("for loop over {what}. This is more readably written as an `if let` statement"),
                 );
             }
-            CASTED => self.settle_cast(q, ty, x as Ty),
-            habits::DOUBLED => self.settle_double(q, ty, x as Ty),
+            CASTED => self.settle_cast(q, ty, Ty::of_bits(x as u32)),
+            habits::DOUBLED => self.settle_double(q, ty, Ty::of_bits(x as u32)),
             _ => {
                 if ty == t::UNIT {
                     denied::found(g, q, l::map_unit_fn, "`Iterator::map` call that discard the iterator's values");

@@ -1,6 +1,6 @@
 //! What associated types and opaque types (`impl Trait`) are, by impls, by bounds in scope, or by the compiler's own
 //! rules.
-use crate::{attr, glob::*, lex::*};
+use crate::{glob::*, lex::*};
 use std::sync::atomic::{AtomicU32, Ordering::*};
 
 impl G {
@@ -20,12 +20,12 @@ impl G {
     /// not say it, if it has a default.
     pub fn default_type(&self, it: ATyId, args: Ty, np: u32) -> ImplItem {
         let x = &self.atys[it];
-        if x.hid == 0 || x.name == s::IMPL {
+        let Some(default) = x.hidden_type().filter(|_| x.name != s::IMPL) else {
             return ImplItem::NONE;
-        }
+        };
         let mut l = self.trargs(self.trait_of(it), &args).to_vec();
-        l.extend((0..x.np).map(|i| t::PARAM0 + np + i));
-        ImplItem::of_ty(self.subst(x.hid - 1, &l))
+        l.extend((0..x.np).map(|i| Ty::param(np + i)));
+        ImplItem::of_ty(self.subst(default, &l))
     }
     /// Where impl `im` gives the associated type `it` of its trait.
     #[cold]
@@ -57,9 +57,9 @@ impl G {
     /// Associated type `it` of concrete trait reference `args`, if there is an impl.
     pub fn try_proj(&self, it: ATyId, args: Ty) -> Option<Ty> {
         let p = self.intern(Tk::Proj(it, args));
-        let r = self.appoff.read(p); // memoised here, + 1
-        if r != 0 {
-            return Some(self.known(r - 1));
+        // Memoised here.
+        if let Some(r) = Maybe::of_bits(self.appoff.read(p)).get() {
+            return Some(self.known(r));
         }
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
         let (tr, whole) = (self.trait_of(it), args);
@@ -73,7 +73,7 @@ impl G {
                 if q != a {
                     return None;
                 }
-                self.appoff.publish(p as usize, r + 1);
+                self.appoff.publish(p, Maybe::from(Some(r)).bits());
                 return Some(self.known(r));
             }
         }
@@ -86,12 +86,12 @@ impl G {
                     None
                 }
             })?;
-            self.appoff.publish(p as usize, r + 1);
+            self.appoff.publish(p, Maybe::from(Some(r)).bits());
             return Some(self.known(r));
         }
         if let Some(l) = self.innate(tr) {
             let r = self.innate_type(l, args);
-            self.appoff.publish(p as usize, r + 1);
+            self.appoff.publish(p, Maybe::from(Some(r)).bits());
             return Some(self.known(r));
         }
         let level = Nest::on(&DEPTH);
@@ -99,7 +99,7 @@ impl G {
             let x = &self.clos[c];
             let r = self.subst(self.flow_ty(x.kind, x.ret, tr, it), self.tuple_of(a));
             drop(level);
-            self.appoff.publish(p as usize, r + 1);
+            self.appoff.publish(p, Maybe::from(Some(r)).bits());
             return Some(self.known(r));
         }
         let s = self.select(tr, args, 0);
@@ -114,7 +114,7 @@ impl G {
             self.no_type(it, &self.timpls[s.im])
         }
         let level = Nest::on(&DEPTH);
-        let Tk::Tuple(a, n) = self.tys[iargs as usize] else {
+        let Tk::Tuple(a, n) = self.tys[iargs] else {
             unreachable!()
         };
         let l = self.tylist.slice(a as usize, n as usize);
@@ -126,7 +126,7 @@ impl G {
         drop(level);
         // Nor is it noted if a part of it stays as it is.
         if *self.ready != 1 || !self.hasj(r) {
-            self.appoff.publish(p as usize, r + 1);
+            self.appoff.publish(p, Maybe::from(Some(r)).bits());
         }
         Some(self.known(r))
     }
@@ -143,7 +143,7 @@ impl G {
             .any(|i| self.tok(i) == kw(crate::lex::s::TYPE) && self.tok(i + 1) == tok(k::IDENT, x.name));
         // The `impl` in the result of a fn: that is missing.
         let gone = (0..t.nf)
-            .find(|k| hidden && self.iitems[(im.items + k) as usize].is_none() && self.fns[t.f0.nth(*k)].body == 0)
+            .find(|k| hidden && self.iitems[(im.items + k) as usize].is_none() && !self.fns[t.f0.nth(*k)].has_body())
             .map(|k| self.fns[t.f0.nth(k)].name);
         let gone = if hidden {
             gone
@@ -184,10 +184,10 @@ impl G {
     pub fn known(&self, t: Ty) -> Ty {
         // The parameters of the fn that is read stay.
         const OWN: [Ty; t::NPARAM as usize] = {
-            let mut l = [0; t::NPARAM as usize];
+            let mut l = [t::UNIT; t::NPARAM as usize];
             let mut i = 0;
             while i < l.len() {
-                l[i] = t::PARAM0 + i as u32;
+                l[i] = Ty::param(i as u32);
                 i += 1;
             }
             l
@@ -225,9 +225,8 @@ impl G {
     pub fn reveal(&self, it: ATyId, a: Ty) -> Ty {
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
         let p = self.intern(Tk::Proj(it, a));
-        let r = self.appoff.read(p);
-        if r != 0 {
-            return r - 1;
+        if let Some(r) = Maybe::of_bits(self.appoff.read(p)).get() {
+            return r;
         }
         let x = &self.atys[it];
         if DEPTH.get() > 100 {
@@ -245,25 +244,24 @@ impl G {
                 crate::instances::ask_own(self, it);
             }
         });
-        let hidden = self.hid_of(it);
-        if hidden == 0 {
-            fail(x.tok, "cannot resolve opaque type");
-        }
+        let Some(hidden) = Maybe::of_bits(self.hid_of(it)).get() else {
+            fail(x.tok, "cannot resolve opaque type")
+        };
         let level = Nest::on(&DEPTH);
         // It is kept for all, so with nothing opaque in it.
-        let r = crate::glob::showing(true, || self.subst(hidden - 1, self.tuple_of(self.known(a))));
+        let r = crate::glob::showing(true, || self.subst(hidden, self.tuple_of(self.known(a))));
         drop(level);
-        self.appoff.publish(p as usize, r + 1);
+        self.appoff.publish(p, Maybe::from(Some(r)).bits());
         r
     }
     /// Is a value of an opaque type of this crate in one of type `t`?
     #[cold]
     pub fn has_opaque(&self, t: Ty, depth: u32) -> bool {
-        if t == NONE || t == t::UNIT || mods(t) != 0 || depth > 60 {
+        if t == Ty::NONE || t == t::UNIT || mods(t) != 0 || depth > 60 {
             return false;
         }
         let list = |a: u32, n: u32| (a..a + n).any(|i| self.has_opaque(self.tylist[i as usize], depth + 1));
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::Proj(it, _) => self.opaque(it) && it >= self.base.atys,
             Tk::Tuple(a, n) => list(a, n),
             Tk::Array(e, _) => self.has_opaque(e, depth + 1),
@@ -279,10 +277,10 @@ impl G {
     pub fn endless(&self) {
         /// The same for what a value of type `t` consists of.
         fn inside(g: &G, t: Ty, depth: u32, on: &mut Vec<ATyId>, done: &mut Vec<bool>) {
-            if t == NONE || t == t::UNIT || mods(t) != 0 || depth > 60 {
+            if t == Ty::NONE || t == t::UNIT || mods(t) != 0 || depth > 60 {
                 return;
             }
-            match g.tys[t as usize] {
+            match g.tys[t] {
                 Tk::Tuple(a, n) => {
                     for i in a..a + n {
                         inside(g, g.tylist[i as usize], depth + 1, on, done);
@@ -311,10 +309,10 @@ impl G {
                     walk(g, g.tylist[i as usize], on, done);
                 }
             };
-            if t == NONE {
+            if t == Ty::NONE {
                 return;
             }
-            match g.tys[(t & BASE) as usize] {
+            match g.tys[t.base()] {
                 Tk::Tuple(a, n) | Tk::App(_, a, n) => list(a, n, on, done),
                 Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) | Tk::Dyn(_, e, _) => {
                     walk(g, e, on, done)
@@ -334,7 +332,7 @@ impl G {
                     if on.contains(&it) {
                         fail(
                             x.tok,
-                            if x.hid != 0 && g.coro(x.hid - 1).is_some() {
+                            if x.hidden_type().is_some_and(|t| g.coro(t).is_some()) {
                                 "recursion in an async fn requires boxing"
                             } else {
                                 "cannot resolve opaque type"
@@ -342,8 +340,8 @@ impl G {
                         );
                     }
                     on.push(it);
-                    if x.hid != 0 {
-                        walk(g, x.hid - 1, on, done);
+                    if let Some(t) = x.hidden_type() {
+                        walk(g, t, on, done);
                     }
                     on.pop();
                     done[it.behind(g.base.atys) as usize] = true;
@@ -443,11 +441,11 @@ impl G {
     }
     /// Does a closure occur in `t` whose fn is still being read?
     pub fn unread(&self, t: Ty) -> bool {
-        if t & LOCAL != 0 || !self.hasc(t) {
+        if t.is_local() || !self.hasc(t) {
             return false;
         }
         let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().any(|t| self.unread(*t));
-        match self.tys[(t & BASE) as usize] {
+        match self.tys[t.base()] {
             Tk::Closure(c, a) => self.clos[c].kind == CloKind::Unread || self.unread(a),
             Tk::App(_, a, n) | Tk::Tuple(a, n) => list(a, n),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) | Tk::Proj(_, e) => {
@@ -460,12 +458,12 @@ impl G {
     /// scope.
     #[cold]
     pub fn bind_rest(&self, l: &[Bound], b: &mut [Ty], rlx: u64, env: &[Bound], depth: u32) -> bool {
-        while b.contains(&NONE) {
-            let n = b.iter().filter(|x| **x == NONE).count();
+        while b.contains(&Ty::NONE) {
+            let n = b.iter().filter(|x| **x == Ty::NONE).count();
             for x in l {
                 if !x.tr.is_trait() {
                     let (a, t) = self.pair(x.args);
-                    if !self.mentions(a, &|i| b[i as usize] == NONE) {
+                    if !self.mentions(a, &|i| b[i as usize] == Ty::NONE) {
                         let Some(r) =
                             self.output_of(x.tr.expect_item(), self.led_in(self.subst(a, b), env, depth), env)
                         else {
@@ -482,7 +480,7 @@ impl G {
                     }
                 }
             }
-            if n == b.iter().filter(|x| **x == NONE).count() {
+            if n == b.iter().filter(|x| **x == Ty::NONE).count() {
                 return false;
             }
         }
@@ -492,7 +490,7 @@ impl G {
     /// must be known by now.
     #[cold]
     pub fn called_with(&self, f: Ty, l: Ty) -> Option<(CallBy, Ty)> {
-        if f & LOCAL != 0 || self.unread(f) {
+        if f.is_local() || self.unread(f) {
             return None;
         }
         self.callable(f).filter(|x| x.1 == l).map(|x| (x.0, x.2))
@@ -504,7 +502,7 @@ impl G {
             let (f, l) = self.pair(a);
             return self.called_with(f, l).map(|x| x.1);
         }
-        if a & LOCAL != 0 || !self.hasc(a) || self.unread(a) || self.flows(self.trait_of(it), a).is_none() {
+        if a.is_local() || !self.hasc(a) || self.unread(a) || self.flows(self.trait_of(it), a).is_none() {
             return None;
         }
         self.try_proj(it, a)
@@ -519,7 +517,7 @@ impl G {
         if let Some((_, t)) = told {
             return Some(t);
         }
-        if a & LOCAL != 0 {
+        if a.is_local() {
             return None;
         }
         if self.hasp(a) {
@@ -536,7 +534,7 @@ impl G {
     #[cold]
     fn opaque_says(&self, it: ATyId, a: Ty) -> Option<Ty> {
         let me = self.trargs(self.trait_of(it), &a)[0];
-        let Tk::Proj(o, own) = self.tys[(me & BASE) as usize] else {
+        let Tk::Proj(o, own) = self.tys[me.base()] else {
             return None;
         };
         if mods(me) != 0 || !self.opaque(o) {
@@ -566,11 +564,11 @@ impl G {
     }
     /// One of those, and what it is.
     fn item_in(&self, t: Ty, of: &dyn Fn(ATyId, Ty) -> Option<Ty>) -> Option<(Ty, Ty)> {
-        let t = t & BASE;
-        if t & LOCAL != 0 || !self.hasj(t) {
+        let t = t.base();
+        if t.is_local() || !self.hasj(t) {
             return None;
         }
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::Proj(it, a) => of(it, a).filter(|x| *x != t).map(|x| (t, x)).or_else(|| self.item_in(a, of)),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnDef(_, e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => {
                 self.item_in(e, of)
@@ -606,7 +604,7 @@ impl G {
             return None;
         }
         let me = self.trargs(self.trait_of(it), &a)[0];
-        let (0, Tk::Proj(of, whole)) = (mods(me), self.tys[(me & BASE) as usize]) else {
+        let (0, Tk::Proj(of, whole)) = (mods(me), self.tys[me.base()]) else {
             return None;
         };
         if self.opaque(of) {
@@ -633,7 +631,7 @@ impl G {
         if self.opaque(it) {
             return None;
         }
-        if a & LOCAL != 0 {
+        if a.is_local() {
             return None;
         }
         let (a, own) = self.own_split(it, a);
@@ -655,7 +653,7 @@ impl G {
         // `<M::Data as Yokeable>::Output`
         let mut within = a;
         for _ in 0..16 {
-            let Tk::Proj(i, x) = self.tys[(within & BASE) as usize] else {
+            let Tk::Proj(i, x) = self.tys[within.base()] else {
                 break;
             };
             if mods(within) != 0 {
@@ -682,7 +680,7 @@ impl G {
         for h in [self.head(self.trargs(tr, &a)[0]), ANY] {
             let mut l = self.impls_for(tr, h, || Some(self.second(tr, a)));
             while let Some((c, im)) = l.next(self) {
-                let mut b = vec![NONE; im.np as usize];
+                let mut b = vec![Ty::NONE; im.np as usize];
                 if chosen.is_some_and(|x| x.im == c) || !self.matr(im.args, a, &mut b, im.rlx) {
                     continue;
                 }
@@ -714,7 +712,7 @@ impl G {
     pub fn told(&self, mut t: Ty, env: &[Bound]) -> Ty {
         for _ in 0..8 {
             let old = t;
-            for b in env.iter().filter(|b| b.tr.as_item().is_some() && b.args & LOCAL == 0) {
+            for b in env.iter().filter(|b| b.tr.as_item().is_some() && !b.args.is_local()) {
                 let l = self.tuple_of(b.args);
                 t = self.swap(t, self.intern(Tk::Proj(b.tr.expect_item(), l[0])), l[1]);
             }
@@ -763,7 +761,7 @@ impl G {
     fn led(&self, mut t: Ty, env: &[Bound], depth: u32) -> Ty {
         for depth in depth..32 {
             t = self.told(t, env);
-            let (0, Tk::Proj(it, a)) = (mods(t), self.tys[(t & BASE) as usize]) else {
+            let (0, Tk::Proj(it, a)) = (mods(t), self.tys[t.base()]) else {
                 break;
             };
             let Some(y) = self.type_by_impl(it, a, env, depth + 1) else {
@@ -780,7 +778,7 @@ impl G {
     #[cold]
     pub fn leads_to(&self, mut x: Ty, t: Ty, env: &[Bound], depth: u32) -> bool {
         for depth in depth..32 {
-            let (0, Tk::Proj(it, a)) = (mods(x), self.tys[(x & BASE) as usize]) else {
+            let (0, Tk::Proj(it, a)) = (mods(x), self.tys[x.base()]) else {
                 return false;
             };
             let Some(y) = self.type_by_impl(it, a, env, depth + 1) else {
@@ -798,13 +796,10 @@ impl G {
     #[cold]
     pub fn innate_type(&self, la: La, t: Ty) -> Ty {
         if la == La::DISCR {
-            return self.adt(t).filter(|a| a.is_enum()).map_or(t::U8, |a| {
-                if a.repr >> attr::INT == 0 {
-                    t::ISIZE
-                } else {
-                    a.repr >> attr::INT
-                }
-            });
+            return self
+                .adt(t)
+                .filter(|a| a.is_enum())
+                .map_or(t::U8, |a| a.int_type().unwrap_or(t::ISIZE));
         }
         if !self.no_size(t) {
             return t::UNIT;
@@ -822,7 +817,7 @@ impl G {
     /// The same for the associated type `t`, also by what is above the traits in `l`, or do they say which type it is?
     #[cold]
     pub fn proj_size(&self, t: Ty, l: &[Bound]) -> bool {
-        let Tk::Proj(it, _) = self.tys[t as usize] else {
+        let Tk::Proj(it, _) = self.tys[t] else {
             return false;
         };
         let mut l = l.to_vec();
@@ -849,10 +844,10 @@ impl G {
     /// str>`.
     #[cold]
     pub fn bound_without_size(&self, t: Ty, b: &Bound) -> Option<Ty> {
-        let Tk::Proj(it, of) = self.tys[t as usize] else {
+        let Tk::Proj(it, of) = self.tys[t] else {
             return None;
         };
-        if b.tr != Asks::item(it) || b.args & LOCAL != 0 {
+        if b.tr != Asks::item(it) || b.args.is_local() {
             return None;
         }
         let args = self.tuple_of(b.args);
@@ -887,12 +882,12 @@ impl G {
         let (me, arg) = if l == La::COROUTINE as u8 + 1 {
             self.pair(args)
         } else {
-            (args, NONE)
+            (args, Ty::NONE)
         };
         let (c, a) = self.coro(me)?;
         let x = &self.clos[c];
         let of = Self::flow_tr(x.kind);
-        (of as u8 + 1 == l && (arg == NONE || self.subst(self.pair(x.params).1, self.tuple_of(a)) == arg)
+        (of as u8 + 1 == l && (arg == Ty::NONE || self.subst(self.pair(x.params).1, self.tuple_of(a)) == arg)
             || of == La::ITERATOR && l == La::FUSED as u8 + 1)
             .then_some((c, a))
     }
@@ -912,9 +907,6 @@ impl G {
     /// Is it an associated type that may have no size?
     #[inline]
     pub fn open_proj(&self, t: Ty) -> bool {
-        mods(t) == 0
-            && t & LOCAL == 0
-            && self.hasj(t)
-            && matches!(self.tys[t as usize], Tk::Proj(it, _) if self.atys[it].rlx)
+        mods(t) == 0 && !t.is_local() && self.hasj(t) && matches!(self.tys[t], Tk::Proj(it, _) if self.atys[it].rlx)
     }
 }

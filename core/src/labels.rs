@@ -1,7 +1,7 @@
 //! What stands beside the marked place of an error where core/src/marks.txt does not know it, as it needs more than the
 //! names of the first line. Only for errors.
 use crate::cases;
-use crate::fail::{Labelled, Remark};
+use crate::fail::{unless_wrong, Labelled, Remark};
 use crate::glob::*;
 use crate::lex::Token;
 use crate::lex::{k, kw, s, NKW};
@@ -38,16 +38,14 @@ pub fn derived(g: &G, msg: &str, tok: u32) -> Derived {
         return crate::similar_macros::label(g, tok).unwrap_or_default();
     }
     if msg.starts_with("cannot find ") && tok < crate::X0 {
-        let mut found = guard(|| crate::similar::proposals(g, msg, tok)).unwrap_or_default();
+        let mut found = unless_wrong(|| crate::similar::proposals(g, msg, tok)).unwrap_or_default();
         if msg.starts_with("cannot find type `") && g.tok(tok + 1) == k::PATH {
             found.label = msg.split('`').nth(1).map(|name| format!("use of undeclared type `{name}`"));
         }
         return found;
     }
     let names: Vec<&str> = msg.split('`').skip(1).step_by(2).collect();
-    let label = if msg.starts_with("no method named `") && msg.ends_with("` in the current scope") {
-        names.get(1).and_then(|of| no_method(g, names[0], of))
-    } else if crate::codes::of(msg) == Some("E0080") {
+    let label = if crate::codes::of(msg) == Some("E0080") {
         constant_around(g, tok).map(|constant| format!("evaluation of `{constant}` failed here"))
     } else if msg.starts_with("cannot borrow `") && msg.contains("` as mutable, as it is behind a `") {
         Some(behind_reference(&names, "so it cannot be borrowed as mutable", "cannot borrow as mutable"))
@@ -119,18 +117,6 @@ pub fn own_type<'a>(g: &'a G, text: &str) -> Option<&'a Adt> {
     found.next().filter(|_| found.next().is_none())
 }
 
-/// What type `of` has by the name `name` that is no method.
-fn no_method(g: &G, name: &str, of: &str) -> Option<String> {
-    let adt = own_type(g, of)?;
-    let mut fields = (adt.fields..adt.fields + adt.nfields).map(|i| &g.fields[i as usize]);
-    if !adt.is_enum() && fields.any(|field| g.name(field.name) == name) {
-        return Some("field, not a method".into());
-    }
-    let is_own = |f: &Func| !f.has_self && g.name(f.name) == name && g.adt(f.self_ty).is_some_and(|a| a.tok == adt.tok);
-    let is_function = g.own_fns().any(|i| is_own(&g.fns[i]));
-    is_function.then(|| "this is an associated function, not a method".into())
-}
-
 /// Traits that rustc proposes to derive.
 const DERIVABLE: [&str; 9] = ["Copy", "Clone", "PartialEq", "PartialOrd", "Eq", "Ord", "Hash", "Debug", "Default"];
 
@@ -196,7 +182,7 @@ fn constant_around(g: &G, tok: u32) -> Option<String> {
         .max_by_key(|c| c.tok)?;
     let within = (around.tok..tok).all(|q| g.tok(q) != k::SEMI || in_braces(g, around.tok, q));
     let in_fn = g.own_fns().any(|i| (around.tok + 1..tok).contains(&g.fns[i].sig));
-    if !within || in_fn || !around.home.is_own() || around.self_ty != NONE {
+    if !within || in_fn || !around.home.is_own() || around.self_ty != Ty::NONE {
         return None;
     }
     let path = g.module_path(around.module);

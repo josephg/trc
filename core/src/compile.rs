@@ -1301,7 +1301,7 @@ fn print_places(g: &G, batches: &[link::Batch], places: &VArr<FnPlace, FnId>) {
     let mut at = 0x1_0000_0400u64;
     for b in batches {
         for f in b.fns() {
-            if g.fns[f].body == 0 {
+            if !g.fns[f].has_body() {
                 continue;
             }
             if let Some((_, place)) = places[f].batch() {
@@ -1433,7 +1433,7 @@ fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> Result<(), Stop
 fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VArr<FnPlace, FnId>) {
     let l: Vec<FnId> = g
         .own_fns()
-        .filter(|f| g.fns[*f].body != 0 && g.name(g.fns[*f].name).starts_with("rt_"))
+        .filter(|f| g.fns[*f].has_body() && g.name(g.fns[*f].name).starts_with("rt_"))
         .collect();
     println!("{} {}", g.target.arch as u32, l.len());
     for &f in &l {
@@ -1442,7 +1442,7 @@ fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VAr
         let c = &cgs[b.worker as usize];
         let e = b
             .fns()
-            .filter(|x| g.fns[*x].body != 0)
+            .filter(|x| g.fns[*x].has_body())
             .filter_map(|x| fnpos[x].batch())
             .map(|x| x.1)
             .filter(|x| *x > s)
@@ -1561,7 +1561,7 @@ fn builtin(g: &G) {
     g.traits.push(own);
     g.traits.push(Trait { name: lex::s::CLONE, nf: 1, ns: 0, nb: 0, ..own });
     // `trait FnOnce<A> { type Output; } trait FnMut<A>: FnOnce<A> {} trait Fn<A>: FnMut<A> {}`
-    let fa = g.intern_tuple(&[t::PARAM0, t::PARAM0 + 1]);
+    let fa = g.intern_tuple(&[t::PARAM0, Ty::param(1)]);
     g.traits.push(Trait { name: lex::s::FNONCE, np: 2, nt: 1, ns: 0, nb: 0, ..own });
     for (name, up) in [(lex::s::FNMUT, FNONCE), (lex::s::TFN, FNMUT)] {
         g.traits
@@ -1589,7 +1589,7 @@ fn builtin(g: &G) {
             stands: StandsBits::RESULT,
         })
         .def();
-    g.names.set(TROWN | FNONCE.bits(), lex::s::OUTPUT, 0, x);
+    g.names.set(Owner::of_trait(FNONCE), lex::s::OUTPUT, 0, x);
     let x = g
         .fns
         .push(Func {
@@ -1597,11 +1597,10 @@ fn builtin(g: &G) {
             module: 0,
             self_ty: t::PARAM0,
             sig: 0,
-            body: 0,
-            params: g.tylist.push(t::PARAM0 | REF << 24),
+            code: FnCodeBits::NONE,
+            params: g.tylist.push(t::PARAM0.with_pointer(REF)),
             nparams: 1,
             ret: t::PARAM0,
-            import: 0,
             igt: 0,
             gt: 0,
             home: Home::Trait(CLONE).into(),
@@ -1633,7 +1632,7 @@ fn builtin(g: &G) {
             vis: 0,
         })
         .def();
-    g.names.set(TROWN | CLONE.bits(), lex::s::FCLONE, 1, x);
+    g.names.set(Owner::of_trait(CLONE), lex::s::FCLONE, 1, x);
     for _ in FCALL.bits()..FDROP.bits() {
         g.fns.push(Func {
             name: 0,
@@ -1647,11 +1646,11 @@ fn builtin(g: &G) {
     g.fns.push(Func {
         name: lex::s::FDROP,
         home: Home::Trait(DROP).into(),
-        params: g.tylist.push(t::PARAM0 | MUTREF << 24),
+        params: g.tylist.push(t::PARAM0.with_pointer(MUTREF)),
         ret: t::UNIT,
         ..g.fns[FCLONE]
     });
-    g.names.set(TROWN | DROP.bits(), lex::s::FDROP, 1, FDROP.def());
+    g.names.set(Owner::of_trait(DROP), lex::s::FDROP, 1, FDROP.def());
     for _ in FMOVED.bits()..NBF.bits() {
         g.fns.push(Func { name: 0, home: HomeBits::OWN, nparams: 0, ..g.fns[FCLONE] });
     }

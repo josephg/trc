@@ -264,6 +264,7 @@ fn known(g: &G, q: u32, n: &str) {
     };
     if no == "unknown feature"
         && (g.feature("staged_api")
+            || named_on_top(g, "staged_api")
             || g.crates.last().is_some_and(|c| {
                 c.externs
                     .iter()
@@ -273,6 +274,20 @@ fn known(g: &G, q: u32, n: &str) {
         return;
     }
     fail(q, format!("{no} `{n}`"));
+}
+/// Is `name` anywhere in the attributes `#![..]` at the start of the crate? `feature` may come later than what needs
+/// it.
+#[cold]
+fn named_on_top(g: &G, name: &str) -> bool {
+    let mut q = g.mac.top.load(Relaxed);
+    while g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG {
+        let end = q + 3 + g.tok(q + 2).payload();
+        if (q + 3..end).any(|i| g.tok(i).kind() == k::IDENT && g.name(g.tok(i).payload()) == name) {
+            return true;
+        }
+        q = end;
+    }
+    false
 }
 /// Is the attribute at `p` one of those `#![..]` at the start of the crate?
 #[cold]
@@ -1967,24 +1982,24 @@ pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
                         "u128" => t::U128,
                         "i128" => t::I128,
                         "u8" => t::U8,
-                        "u16" => t::U8 + 1,
-                        "u32" => t::U8 + 2,
-                        "u64" => t::U8 + 3,
+                        "u16" => t::U16,
+                        "u32" => t::U32,
+                        "u64" => t::U64,
                         "usize" => t::USIZE,
                         "i8" => t::I8,
-                        "i16" => t::I8 + 1,
+                        "i16" => t::I16,
                         "i32" => t::I32,
-                        "i64" => t::I8 + 3,
+                        "i64" => t::I64,
                         "isize" => t::ISIZE,
                         _ => fail(at, "unrecognized representation hint"),
                     };
                     if !en {
                         fail(at, "attribute should be applied to an enum");
                     }
-                    if r >> INT != 0 && r >> INT != x {
+                    if r >> INT != 0 && r >> INT != x.bits() {
                         fail(at, "conflicting representation hints");
                     }
-                    r |= x << INT;
+                    r |= x.bits() << INT;
                 }
             }
             if q < end - 1 {
@@ -2025,11 +2040,11 @@ pub fn llvm(g: &G, (f, n): (LinkedBits, u32), b: u32) -> bool {
         return false;
     }
     let x = g.fns.at(FnId::at(b + f.bits()));
-    if x.body != 0 {
+    if x.has_body() {
         return false;
     }
     g.needs(x.sig, crate::mac::LLVMI);
-    (x.intr, x.cabi, x.import) = (intr::OTHER, false, OWN | LINK | n);
+    (x.intr, x.cabi, x.code) = (intr::OTHER, false, FnCode::Llvm(n).into());
     true
 }
 /// Has a `transparent` type at most one field that is not empty?
@@ -2046,7 +2061,7 @@ pub fn thin(g: &G, a: &Adt) {
                 },
             );
         }
-        if !matches!(g.tys[(g.fields[a.f0 as usize].ty & BASE) as usize], Tk::Array(..)) {
+        if !matches!(g.tys[g.fields[a.f0 as usize].ty.base()], Tk::Array(..)) {
             fail(a.tok, "SIMD vector's only field must be an array");
         }
         return;
@@ -2120,15 +2135,15 @@ impl G {
         {
             return false;
         }
-        match self.tys[t as usize] {
-            Tk::Array(e, n) => n == 0 && self.plain(e) || self.empty(e),
+        match self.tys[t] {
+            Tk::Array(e, n) => n.is_zero() && self.plain(e) || self.empty(e),
             Tk::Tuple(a, n) => (a..a + n).all(|i| self.empty(self.tylist[i as usize])),
             Tk::Struct(i) | Tk::Enum(i) | Tk::App(i, ..) => {
                 if self.is_lang(i, La::PHANTOM) {
                     return true;
                 }
                 let a = &self.adts[i];
-                let l = if let Tk::App(_, s, n) = self.tys[t as usize] {
+                let l = if let Tk::App(_, s, n) = self.tys[t] {
                     self.tylist.slice(s as usize, n as usize)
                 } else {
                     &[]
@@ -2148,12 +2163,12 @@ impl G {
         if mods(t) != 0 {
             return false;
         }
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::Array(e, _) => self.inside(e, what),
             Tk::Tuple(a, n) => (a..a + n).any(|i| self.inside(self.tylist[i as usize], what)),
             Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => {
                 let a = self.adt(t).unwrap();
-                let l = if let Tk::App(_, s, n) = self.tys[t as usize] {
+                let l = if let Tk::App(_, s, n) = self.tys[t] {
                     self.tylist.slice(s as usize, n as usize)
                 } else {
                     &[]
@@ -2165,9 +2180,7 @@ impl G {
         }
     }
 }
-/// In `Func::import` of a fn without a body: it is another one of the program; or, before linking, the symbol of the
-/// literal that names it. `EXT`: none of these, for statics. `OWN` is also set in `G::exports` for statics. In
-/// `G::exports`, in place of a name: the static is the global allocator.
+/// In `G::exports`, in place of a name: the static is the global allocator.
 pub const ALLOCATOR: u32 = u32::MAX - 1;
 /// For `G::firsts`. From here on: the fns in the static are called before `main`, with its rank.
 pub const FIRST: u32 = 255 << 24;
@@ -2179,28 +2192,20 @@ pub const BOUND: u32 = 1 << 29;
 pub const AT_BOUND: i64 = 2;
 /// The same of `#[panic_handler]`.
 pub const HANDLER: u32 = u32::MAX - 2;
-/// `Func::import` of what alloc declares, which has a body then: does nothing | the four fns of the global allocator,
-/// up to `TOALLOC3`.
-pub const NOALLOC: u32 = 5;
-pub const TOALLOC: u32 = 6;
-pub const TOALLOC3: u32 = 9;
+/// In the lists of a chunk that walk.rs reads: a static, not a fn. As in `LinkedBits`.
 pub const OWN: u32 = 1 << 31;
-const LINK: u32 = 1 << 30;
-pub const EXT: u32 = 1 << 29;
 impl G {
     /// What the linker calls a fn from outside.
     pub fn link_name(&self, f: &Func) -> &str {
-        if f.import & (LINK | OWN) != LINK {
-            self.name(f.name)
-        } else {
-            self.linked(f.name, f.import & !LINK)
-        }
+        self.external_name(f.name, f.code.get().external())
     }
     pub fn link_name_of(&self, c: &Konst) -> &str {
-        if c.import & (LINK | OWN) != LINK {
-            self.name(c.name)
-        } else {
-            self.linked(c.name, c.import & !LINK)
+        self.external_name(c.name, c.import.get().unwrap_or(External::Declared))
+    }
+    fn external_name(&self, name: u32, x: External) -> &str {
+        match x {
+            External::Named(lit) => self.linked(name, lit),
+            _ => self.name(name),
         }
     }
     /// May a back end have instructions for calls of the intrinsic `f`, see `SIMDC`? All others are fns as any.
@@ -2214,8 +2219,10 @@ impl G {
     }
     /// LLVM's name of a fn that `llvm` found.
     pub fn llvm_name(&self, f: &Func) -> Option<&str> {
-        (f.intr == intr::OTHER && f.import & (LINK | OWN) == LINK | OWN)
-            .then(|| self.linked(f.name, f.import & !(LINK | OWN)))
+        match f.code.get() {
+            FnCode::Llvm(lit) if f.intr == intr::OTHER => Some(self.linked(f.name, lit)),
+            _ => None,
+        }
     }
     fn linked(&self, name: u32, lit: u32) -> &str {
         if lit == NONE {
@@ -2256,7 +2263,7 @@ impl G {
             .unwrap()
             .iter()
             .filter_map(|x| x.0.as_fn())
-            .filter(|f| self.fns[*f].body != 0 && !rt(*f))
+            .filter(|f| self.fns[*f].has_body() && !rt(*f))
             .collect()
     }
     /// Fns and statics of other crates with a name for the linker.
@@ -2268,8 +2275,8 @@ impl G {
             .filter(|x| x.1 != ALLOCATOR)
             .map(|x| x.0)
             .filter(|x| match x.get() {
-                Linked::Static(c) => c < self.base.consts && self.consts[c].import == 0,
-                Linked::Fn(f) => f < self.base.fns && self.fns[f].body != 0 && !self.in_core(self.fns[f].module),
+                Linked::Static(c) => c < self.base.consts && self.consts[c].import.is_none(),
+                Linked::Fn(f) => f < self.base.fns && self.fns[f].has_body() && !self.in_core(self.fns[f].module),
             })
             .collect()
     }
@@ -2286,7 +2293,7 @@ impl G {
             .unwrap()
             .iter()
             .filter_map(|x| Some((x.0.as_fn()?, x.1)))
-            .find(|(f, lit)| self.fns[*f].body != 0 && self.linked(self.fns[*f].name, *lit) == n)
+            .find(|(f, lit)| self.fns[*f].has_body() && self.linked(self.fns[*f].name, *lit) == n)
             .map(|x| x.0)
     }
     /// What the linker calls something in `G::exports`.
@@ -2308,18 +2315,18 @@ impl G {
         &self,
         exports: &[(LinkedBits, u32)],
         names: &std::collections::HashMap<&str, LinkedBits, Bh>,
-        lits: &std::collections::HashMap<LinkedBits, u32, Bh>,
+        lits: &std::collections::HashMap<LinkedBits, External, Bh>,
     ) -> [Vec<(u32, u32)>; 2] {
         // What std has for alloc, see `connect`.
         let mut asked = std::collections::HashSet::from(["__rdl_alloc", "__rdl_alloc_error_handler", "__rg_oom"]);
         let mut l = vec![(self.fns.len() as u32, self.consts.len() as u32)];
         for i in self.all(&self.fns) {
             let x = &self.fns[i];
-            if x.body != 0 || !x.home.is_own() {
+            if x.has_body() || !x.home.is_own() {
                 continue;
             }
-            let import = *lits.get(&i.into()).unwrap_or(&x.import);
-            let n = self.link_name(&Func { import, ..*x });
+            let import = lits.get(&i.into()).copied().unwrap_or(x.code.get().external());
+            let n = self.external_name(x.name, import);
             if names.contains_key(n)
                 || matches!(
                     n,
@@ -2331,14 +2338,14 @@ impl G {
                         | "__rust_alloc_zeroed"
                 )
             {
-                l.push((i.bits(), import));
+                l.push((i.bits(), import.bits()));
                 asked.insert(n);
             }
         }
         if !self.joined()
             && self
                 .all(&self.consts)
-                .any(|i| self.consts[i].import != 0 && names.contains_key(self.link_name_of(&self.consts[i])))
+                .any(|i| self.consts[i].import.is_some() && names.contains_key(self.link_name_of(&self.consts[i])))
         {
             return Default::default();
         }
@@ -2352,12 +2359,12 @@ impl G {
                 .collect(),
         ]
     }
-    /// `Func::import` or `Konst::import`, for this program.
+    /// What `f`, which is only declared, is for this program.
     #[inline]
-    fn import_of(&self, f: LinkedBits) -> u32 {
+    fn import_of(&self, f: LinkedBits) -> External {
         let row = match f.get() {
-            Linked::Fn(f) => self.fns[f].import,
-            Linked::Static(c) => self.consts[c].import,
+            Linked::Fn(f) => self.fns[f].code.get().external(),
+            Linked::Static(c) => self.consts[c].import.get().unwrap_or(External::Declared),
         };
         if self.win.no == 0 {
             row
@@ -2365,39 +2372,42 @@ impl G {
             self.connected.get(&f).copied().unwrap_or(row)
         }
     }
-    #[inline]
-    fn meant_row(&self, x: LinkedBits) -> Option<u32> {
-        Some(self.import_of(x)).filter(|i| i & OWN != 0).map(|i| i & !OWN)
-    }
     /// The fn of this program that fn `f` is, which is only declared.
     #[inline]
     pub fn meant(&self, f: FnId) -> Option<FnId> {
-        self.meant_row(f.into()).map(FnId::at)
+        if self.win.no == 0 {
+            return self.fns[f].code.same();
+        }
+        match self.import_of(f.into()) {
+            External::Same(x) => x.as_fn(),
+            _ => None,
+        }
     }
     /// The static of this program that static `c` is, which is only declared.
     pub fn meant_static(&self, c: ConstId) -> Option<ConstId> {
-        self.meant_row(c.into()).map(ConstId::at)
+        match self.import_of(c.into()) {
+            External::Same(x) => x.as_static(),
+            _ => None,
+        }
     }
     /// Sets what `import_of` says. The rows are for all programs of a project, which may each define something else of
     /// that name.
-    fn set_import(&self, f: LinkedBits, import: u32) {
+    fn set_import(&self, f: LinkedBits, import: External) {
         if self.win.no != 0 {
             self.connected.get_mut().insert(f, import);
         } else {
             match f.get() {
-                Linked::Fn(f) => self.fns.at(f).import = import,
-                Linked::Static(c) => self.consts.at(c).import = import,
+                Linked::Fn(f) => self.fns.at(f).code = FnCode::from(import).into(),
+                Linked::Static(c) => self.consts.at(c).import = import.into(),
             }
         }
     }
     /// A fn that alloc declares and the compiler makes.
-    fn set_galloc(&self, f: FnId, import: u32) {
-        let x = &self.fns[f];
+    fn set_galloc(&self, f: FnId, code: FnCode) {
         // In a project the library's rows say so since `project::settle`.
-        if (x.body, x.import) != (x.sig, import) {
+        if self.fns[f].code.get() != code {
             debug_assert!(self.win.no == 0 || f >= self.base.fns);
-            let x = self.fns.at(f);
-            (x.body, x.import) = (x.sig, import);
+            self.fns.at(f).code = code.into();
         }
     }
     /// Is this std for wasm, all of whose declarations are connected in the image: it has its libc, which is always the
@@ -2439,10 +2449,10 @@ impl G {
         let fns = fns.run((self.fns.len() - fns.row()) as u32);
         let consts = consts..self.consts.len() as u32;
         [
-            fns.filter(|f| self.fns[*f].body == 0 && self.fns[*f].home.is_own())
+            fns.filter(|f| !self.fns[*f].has_body() && self.fns[*f].home.is_own())
                 .map(FnId::bits)
                 .collect(),
-            consts.filter(|c| self.consts[ConstId::at(*c)].import != 0).collect(),
+            consts.filter(|c| self.consts[ConstId::at(*c)].import.is_some()).collect(),
         ]
     }
     /// Those of all crates; in a project a library connects only its own, as others are for a program to connect.
@@ -2499,7 +2509,7 @@ impl G {
                 Linked::Static(c) => c.bits() < lib.1,
             });
         // Of what is connected in an image: as which it was declared.
-        let mut lits: std::collections::HashMap<LinkedBits, u32, Bh> = Default::default();
+        let mut lits: std::collections::HashMap<LinkedBits, External, Bh> = Default::default();
         if self.short != 0 {
             for f in l.iter().filter_map(|x| x.0.as_fn()) {
                 if self.fns[f].inl & crate::inline::OUT == 0 {
@@ -2507,7 +2517,7 @@ impl G {
                 }
             }
         }
-        let is_open = |x: &Func| x.body == 0 && x.home.is_own() && x.intr != intr::OTHER && x.gt & !GC == 0;
+        let is_open = |x: &Func| !x.has_body() && x.home.is_own() && x.intr != intr::OTHER && x.gt & !GC == 0;
         let (fns, consts) = (self.declared_in(0), self.declared_in(1));
         // A program that declares nothing either: only the names that the library declares are looked up.
         let plain = known
@@ -2521,7 +2531,7 @@ impl G {
                 .iter()
                 .copied()
                 .filter(|i| *i >= lib.1 as usize)
-                .any(|i| self.consts[ConstId::new(i)].import != 0);
+                .any(|i| self.consts[ConstId::new(i)].import.is_some());
         let l = if plain { &self.old.named } else { &*l };
         let mut names = std::collections::HashMap::<&str, LinkedBits, Bh>::default();
         // While the library is made, that is the one that most programs get. The later one of them is made on the
@@ -2574,12 +2584,13 @@ impl G {
                 let Linked::Fn(f) = linked.get() else {
                     let c = linked.expect_static();
                     let x = &self.consts[c];
-                    if x.import != 0 {
+                    if let Some(import) = x.import.get() {
+                        let named = External::named(lit);
                         if known {
-                        } else if x.import & OWN != 0 {
-                            lits.insert(linked, lit | LINK);
-                        } else if x.import != lit | LINK {
-                            self.consts.at(c).import = lit | LINK;
+                        } else if matches!(import, External::Same(_)) {
+                            lits.insert(linked, named);
+                        } else if import != named {
+                            self.consts.at(c).import = named.into();
                         }
                         continue;
                     }
@@ -2596,12 +2607,15 @@ impl G {
                     continue;
                 };
                 let x = &self.fns[f];
-                if x.body == 0 {
-                    if known {
-                    } else if x.import & OWN != 0 {
-                        lits.insert(linked, lit | LINK);
-                    } else if x.import != lit | LINK {
-                        self.fns.at(f).import = lit | LINK;
+                if !x.has_body() {
+                    let named = External::named(lit);
+                    match x.code.get() {
+                        _ if known => {}
+                        FnCode::Same(_) | FnCode::Intrinsic | FnCode::Llvm(_) => {
+                            lits.insert(linked, named);
+                        }
+                        code if code != named.into() => self.fns.at(f).code = FnCode::from(named).into(),
+                        _ => {}
                     }
                     continue;
                 }
@@ -2664,15 +2678,19 @@ impl G {
             if !is_open(x) {
                 continue;
             }
-            let import = *was.or_else(|| lits.get(&id.into())).unwrap_or(&x.import);
-            let n = self.link_name(&Func { import, ..*x });
+            let own = x.code.get().external();
+            let import = was
+                .map(|x| External::of_bits(*x))
+                .or_else(|| lits.get(&id.into()).copied())
+                .unwrap_or(own);
+            let n = self.external_name(x.name, import);
             // Alloc declares these. They are calls of the global allocator, or of std's fns with the C ABI.
             if self.galloc.load(Relaxed) != 0 || names.contains_key("__rdl_alloc") {
                 if let Some(k) = ["__rust_alloc", "__rust_dealloc", "__rust_realloc", "__rust_alloc_zeroed"]
                     .iter()
                     .position(|x| *x == n)
                 {
-                    self.set_galloc(id, TOALLOC + k as u32);
+                    self.set_galloc(id, FnCode::Alloc(k as u32));
                     continue;
                 }
             }
@@ -2685,11 +2703,11 @@ impl G {
                 }
             });
             if f.is_none() && n == "__rust_no_alloc_shim_is_unstable_v2" {
-                self.set_galloc(id, NOALLOC);
+                self.set_galloc(id, FnCode::NoAlloc);
                 continue;
             }
             let Some(&f) = f else {
-                if x.import != import {
+                if own != import {
                     self.set_import(id.into(), import);
                 }
                 continue;
@@ -2700,14 +2718,14 @@ impl G {
             if self.fns[f].cabi != x.cabi {
                 fail(x.sig, "unsupported: this names a fn of the program that has another ABI");
             }
-            let old = self.import_of(id.into());
-            self.set_import(id.into(), f.bits() | OWN);
+            let (old, same) = (self.import_of(id.into()), External::Same(f.into()));
+            self.set_import(id.into(), same);
             // Its code is not there yet: `Walk::far` sees to that, but on wasm; and x86-64 calls what is C's through a
             // slot, which is another instruction, unless it was connected when the image was made. And what the image
             // has connected with something else names that.
-            if old != f.bits() | OWN
+            if old != same
                 && i < self.base.fns.row()
-                && (old & OWN != 0
+                && (matches!(old, External::Same(_))
                     || f < self.base.fns
                         && match self.target.arch {
                             crate::target::Arch::Wasm32 => true,
@@ -2721,12 +2739,12 @@ impl G {
         for i in consts.iter().copied().filter(|i| *i < nc && (!known || *i >= lib.1 as usize)) {
             let id = ConstId::new(i);
             let x = &self.consts[id];
-            if x.import == 0 {
+            if x.import.is_none() {
                 continue;
             }
             let Some(&f) = names.get(
                 lits.get(&id.into())
-                    .map_or_else(|| self.link_name_of(x), |l| self.linked(x.name, l & !LINK)),
+                    .map_or_else(|| self.link_name_of(x), |l| self.external_name(x.name, *l)),
             ) else {
                 continue;
             };
@@ -2736,9 +2754,9 @@ impl G {
             if x.val == 1 {
                 fail(x.tok - 1, "unsupported: `extern_weak` for a static of the program");
             }
-            let old = self.import_of(id.into());
-            self.set_import(id.into(), c.bits() | OWN);
-            if old != c.bits() | OWN && i < self.base.consts.row() {
+            let (old, same) = (self.import_of(id.into()), External::Same(c.into()));
+            self.set_import(id.into(), same);
+            if old != same && i < self.base.consts.row() {
                 self.old.mask.fetch_or(crate::pre::ALL, Relaxed);
             }
         }
@@ -2911,7 +2929,7 @@ impl G {
             .map(|c| c.root);
         m.and_then(|m| self.syms.find("TokenStream").map(|n| self.lookup(m, n, 0)))
             .filter(|x| dk(*x) == d::TYPE)
-            .map_or(NONE, |x| di(x) as Ty)
+            .map_or(Ty::NONE, |x| x.ty())
     }
     /// The macros that this crate of macros has, in the order of the source.
     pub fn mac_fns(&self) -> Vec<MacFn> {
@@ -2921,7 +2939,7 @@ impl G {
         at.dedup();
         let of: std::collections::HashMap<u32, FnId> = g
             .own_fns()
-            .filter(|f| g.fns[*f].import == 0)
+            .filter(|f| g.fns[*f].is_written())
             .map(|f| (g.fns[f].sig, f))
             .collect();
         let mut l: Vec<MacFn> = at
@@ -2956,7 +2974,7 @@ impl G {
         at.dedup();
         let of: std::collections::HashMap<u32, FnId> = g
             .own_fns()
-            .filter(|f| g.fns[*f].import == 0)
+            .filter(|f| g.fns[*f].is_written())
             .map(|f| (g.fns[f].sig, f))
             .collect();
         let mut l: Vec<TestFn> = vec![];
@@ -3416,6 +3434,25 @@ pub fn each_field(g: &G, a: &crate::glob::Adt, ty: bool, mut f: impl FnMut(&crat
         e.tok = if ty { x.1 } else { x.0 };
     }
     std::panic::resume_unwind(Box::new(e))
+}
+
+/// What has to be derived for trait `tr`: that and what it stands on. Nothing if it is none that can be.
+pub fn derived_with(g: &G, tr: TraitId) -> Vec<&'static str> {
+    if !g.in_lib(g.traits[tr].module) {
+        return vec![];
+    }
+    match g.name(g.traits[tr].name) {
+        "Clone" => vec!["Clone"],
+        "Copy" => vec!["Clone", "Copy"],
+        "Debug" => vec!["Debug"],
+        "Default" => vec!["Default"],
+        "Hash" => vec!["Hash"],
+        "PartialEq" => vec!["PartialEq"],
+        "Eq" => vec!["Eq", "PartialEq"],
+        "PartialOrd" => vec!["PartialEq", "PartialOrd"],
+        "Ord" => vec!["Eq", "Ord", "PartialEq", "PartialOrd"],
+        _ => vec![],
+    }
 }
 
 /// Where a `derive` of the type whose name is at `q` names trait `name`: rustc says that calls in what it wrote are

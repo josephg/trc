@@ -163,12 +163,12 @@ fn is_in_body(made: &[Expansion], mut call: u32, bodies: &[(u32, u32)]) -> bool 
 pub fn find(g: &G, end: FnId) -> Vec<bool> {
     let lo = g.base.fns;
     let body = |i: usize| {
-        let b = g.fns[lo.nth(i as u32)].body;
+        let b = g.fns[lo.nth(i as u32)].body();
         (b, b + g.tok(b).payload())
     };
     let may = |i: &usize| {
         let f = &g.fns[lo.nth(*i as u32)];
-        f.body != 0 && f.import == 0 && f.home.is_own() && !g.is_short(lo.nth(*i as u32))
+        f.code.is_text() && f.home.is_own() && !g.is_short(lo.nth(*i as u32))
     };
     let mut idle = vec![false; end.behind(lo) as usize];
     let list: Vec<usize> = (0..idle.len()).filter(may).collect();

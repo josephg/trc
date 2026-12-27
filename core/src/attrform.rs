@@ -1295,7 +1295,7 @@ pub fn later(g: &G, lib: bool) {
                 else {
                     continue;
                 };
-                if place(g, p, end) != 5 || c.import == 0 {
+                if place(g, p, end) != 5 || c.import.is_none() {
                     continue;
                 }
                 if g.tok(c.tok - 2) == kw(s::MUT) {
@@ -1305,9 +1305,9 @@ pub fn later(g: &G, lib: bool) {
                     (CPTR | MPTR, _) if mods(c.ty) != 0 => true,
                     _ => {
                         mods(c.ty) == 0
-                            && matches!(g.tys[c.ty as usize], Tk::App(a, s, 1) if g.is_lang(a, La::OPTION)
+                            && matches!(g.tys[c.ty], Tk::App(a, s, 1) if g.is_lang(a, La::OPTION)
                                 && { let t = g.tylist[s as usize]; mods(t) == 0
-                                    && matches!(g.tys[t as usize], Tk::FnPtr(_, _)) })
+                                    && matches!(g.tys[t], Tk::FnPtr(_, _)) })
                     }
                 };
                 if !fit {
@@ -1435,7 +1435,7 @@ fn one_of(g: &G, p: u32, end: u32) {
             let Some(k) = (0..t.nf).find(|k| g.fns[t.f0.nth(*k)].name == g.tok(*q).payload()) else {
                 fail(*q, "function not found in this trait")
             };
-            if g.fns[t.f0.nth(k)].body == 0 {
+            if !g.fns[t.f0.nth(k)].has_body() {
                 fail(g.fns[t.f0.nth(k)].sig, "function doesn't have a default implementation");
             }
             k

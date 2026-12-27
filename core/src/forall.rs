@@ -35,7 +35,7 @@ impl<'g> Fx<'g> {
     #[cold]
     pub(super) fn told_by_result(&mut self, f: FnId, ps: &mut [Ty], h: usize) {
         let fun = self.g.fns[f];
-        if !self.g.names_any_fn(fun.sig, fun.body) {
+        if !self.g.names_any_fn(fun.sig, fun.body()) {
             return;
         }
         for t in ps {
@@ -53,7 +53,7 @@ impl<'g> Fx<'g> {
     }
     /// The associated type that variable `t` stands for, if that has lifetimes and `hints` tell whose it is.
     fn told_item(&mut self, t: Ty, h: usize) -> Option<Ty> {
-        if t == NONE || !self.is_var(t) {
+        if t == Ty::NONE || !self.is_var(t) {
             return None;
         }
         let t = self.sh(t);
@@ -65,7 +65,7 @@ impl<'g> Fx<'g> {
             return None;
         }
         let a = self.hint(a, h);
-        if a == NONE || self.unsized_(a) {
+        if a == Ty::NONE || self.unsized_(a) {
             return None;
         }
         if self.conc(a) {
@@ -114,7 +114,7 @@ impl<'g> Fx<'g> {
         if im.dfl
             || im.par.is_some()
             || v.is_none()
-            || !matches!(g.tys[(v.ty() & BASE) as usize], Tk::Param(_))
+            || !matches!(g.tys[v.ty().base()], Tk::Param(_))
             || mods(v.ty()) != 0
         {
             return None;
@@ -172,7 +172,7 @@ impl<'g> Fx<'g> {
         let bounds = self.g.bounds.slice(im.b0 as usize, im.nb as usize);
         for b in bounds.iter().filter(|b| b.tr.is_trait()) {
             let a = self.inst(b.args, gv);
-            if self.norm(a, false) & LOCAL == 0 {
+            if !self.norm(a, false).is_local() {
                 continue;
             }
             let Some(fit) = self.fitting_deep(b.tr.expect_trait(), a, depth + 1) else {
@@ -288,7 +288,7 @@ impl<'g> Fx<'g> {
         params
             .iter()
             .zip(g.tuple_of(wanted))
-            .any(|(is, want)| by_ref(*want) && mods(*is) == 0 && matches!(g.tys[*is as usize], Tk::Param(_)))
+            .any(|(is, want)| by_ref(*want) && mods(*is) == 0 && matches!(g.tys[*is], Tk::Param(_)))
     }
     /// `b` is a bound of `im`, which is for `args`. Its trait is named at `at`, with some of the lifetimes `names`,
     /// which may be any. Does no impl prove that?
@@ -388,7 +388,7 @@ impl<'g> Fx<'g> {
         let t = self.norm(t, false);
         let other = match self.lk_any(t) {
             Lt::Opq(i, x) if i == it => Some(x),
-            _ if t & LOCAL == 0 && mods(t) == 0 => match self.g.tys[t as usize] {
+            _ if !t.is_local() && mods(t) == 0 => match self.g.tys[t] {
                 Tk::Proj(i, x) if i == it => Some(x),
                 _ => None,
             },
@@ -461,7 +461,7 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let it = match self.lk_any(f) {
             Lt::Opq(it, _) => it,
-            _ if f & LOCAL == 0 && mods(f) == 0 => match g.tys[f as usize] {
+            _ if !f.is_local() && mods(f) == 0 => match g.tys[f] {
                 Tk::Proj(it, _) => it,
                 _ => return true,
             },

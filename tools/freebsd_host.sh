@@ -12,6 +12,7 @@ set -u; cd ~/src/derust && [ -e .derust-mirror ] || { echo "no mirror of ours: p
 avail() { echo $((($(sysctl -n vm.stats.vm.v_free_count vm.stats.vm.v_inactive_count vm.stats.vm.v_laundry_count | paste -sd+ -)) * 4 / 1024)); } 2>/dev/null
 room() { local d m u; d=$(df -kP . | awk 'NR == 2 { print int($4 / 1048576) }') m=$(avail) u=$(du -sm . | cut -f1); echo "$1: $d GB of disk free, $m MB of memory to be had, $u MB here, load $(sysctl -n vm.loadavg)"; [ $d -ge 20 ] && [ $m -ge 3000 ] && [ $u -lt 2000 ] || { echo "not enough: stopped"; exit 9; }; }
 mkdir -p target/tmp; export TMPDIR=$PWD/target/tmp CARGO_HOME=$PWD/target/cargo-home CARGO_NET_OFFLINE=true CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 JOBS=2 DERUST_CACHE=$PWD/target/std D=$PWD/core/target/release/derust; ulimit -c 0
+any() { printf '#!/bin/sh\nexec %s -C target-cpu=x86-64 "$@"\n' "$D" > target/tmp/derust && chmod +x target/tmp/derust && D=$PWD/target/tmp/derust; } # the machine may be older than x86-64-v3+, the default
 current() { [ "$(cat .derust-mirror)" = "$HEAD" ] || { echo "the mirror is not HEAD: push and build first"; exit 9; }; } # tests of another commit may do what these rules do not allow
 R
 there() { ssh -o BatchMode=yes "$REMOTE" "HEAD=$(git rev-parse HEAD) nice -n 20 bash -c $(printf %q "$common"$'\n'"$1")"; }
@@ -24,14 +25,14 @@ build) there 'current; room build; (cd core && exec cargo build --release > ../t
   while kill -0 $p 2>/dev/null; do sleep 2; m=$(avail); [ "$m" -ge 1500 ] || { echo "only $m MB of memory left: stopped"; pkill -P $p; kill $p; }; done
   wait $p; r=$?; tail -1 target/build.log; [ $r = 0 ] || { grep -A9 "^error" target/build.log | head -30; exit 1; }; room built; $D -vV' || exit 1;;
 test) # Programs are made and run there; what they print is compared here with rustc's results, and what is said about rejected ones with what the compiler here says.
-  there 'current 1>&2; room test 1>&2; '"$lists"'; W=$(mktemp -d); trap "rm -rf $W" EXIT; mkdir $W/out $W/run; export D W; ulimit -t 20
+  there 'current 1>&2; room test 1>&2; any; '"$lists"'; W=$(mktemp -d); trap "rm -rf $W" EXIT; mkdir $W/out $W/run; export D W; ulimit -t 20
     one() { f=${1%/} k=${1//\//_}; [ -d "$1" ] && f=$f/main.rs; b=$W/$k.bin; if e=$("$D" "$f" -j $((RANDOM % 3 + 1)) -o $b 2>&1); then cd $W/run; ulimit -v 524288 -f 40960; { timeout -k 1 10 $b < /dev/null 2> /dev/null; echo $? > $b.code; } | head -c 1000000 > $W/out/$k; echo "exit $(cat $b.code)" >> $W/out/$k; else echo "NOT COMPILED $e" > $W/out/$k; fi; rm -f $b $b.code; }
     export -f one; printf "%s\n" "${l[@]}" | xargs -P 2 -I{} bash -c "one {}"; NO_ORACLE=1 LC_ALL=C bash tests/reject.sh $D "${bad[@]}" > $W/out/REJECTS 2>&1; tar czf - -C $W/out .' > "$T/got.tgz" || exit 1
   mkdir "$T/got"; tar xzf "$T/got.tgz" -C "$T/got"; eval "$lists"; M=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
   ORACLE=${ORACLE:-$M/target/oracle} REMOTE= WITH_GOT=$T/got tests/target.sh - x86_64-unknown-freebsd "${l[@]}" || r=1
   (ulimit -t 20; NO_ORACLE=1 LC_ALL=C tests/reject.sh core/target/release/derust "${bad[@]}") > "$T/rejects"; grep -v '^ok' "$T/got/REJECTS" | head; echo "rejected there: $(grep -c '^ok' "$T/got/REJECTS") of ${#bad[@]}"
   cmp "$T/rejects" "$T/got/REJECTS" && echo "the same messages as here" || { r=1; diff "$T/rejects" "$T/got/REJECTS" | head; }
-  there 'set -o pipefail; ulimit -t 20; r=0; for x in crates crates_err; do python3 tests/crates.py tests/$x -j 2 $D | tail -5 || r=1; done; python3 tests/damage.py $D 200 || r=1; bash tests/cargo.sh $D || r=1; for t in tests/spec_{files,privacy,cfg}{,_err}; do bash $t/check.sh -j 2 $D > target/tmp/s || r=1; tail -1 target/tmp/s; done; exit $r' || r=1;;
+  there 'set -o pipefail; any; ulimit -t 20; r=0; for x in crates crates_err; do python3 tests/crates.py tests/$x -j 2 $D | tail -5 || r=1; done; python3 tests/damage.py $D 200 || r=1; bash tests/cargo.sh $D || r=1; for t in tests/spec_{files,privacy,cfg}{,_err}; do bash $t/check.sh -j 2 $D > target/tmp/s || r=1; tail -1 target/tmp/s; done; exit $r' || r=1;;
 hashes) c='ulimit -t 20; for t in $($D --print target-list); do python3 tools/hashes.py $D -j 1,2,4 -t $t tests/{run*,panic,core}/*.rs tests/run_files/* target/bench/{k100,r100}.rs; python3 tests/crates.py tests/crates -j 2 --target $t --hash $D | grep ^hash; done'
   there "current 1>&2; room hashes 1>&2; $c" > "$T/there"; (D=$PWD/core/target/release/derust JOBS=4 bash -c "$c") > "$T/here"; cat "$T/there"
   [ $(wc -l < "$T/there") = 10 ] && cmp "$T/here" "$T/there" && echo "the same bytes as from the compiler here" || { diff "$T/here" "$T/there"; r=1; };;

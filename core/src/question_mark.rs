@@ -3,7 +3,7 @@
 //! `try_conversion_context` (MIT or Apache-2.0). Only for errors.
 use super::*;
 use crate::around::{fn_around, own_adts};
-use crate::fail::{Applicability, Edit, Labelled, Remark, Unmet};
+use crate::fail::{unless_wrong, Applicability, Edit, Labelled, Remark, Unmet};
 use crate::lex::odd;
 use crate::marks::Extent;
 
@@ -42,7 +42,7 @@ pub fn reasons(g: &G, tok: u32, unmet: &Unmet) -> (Vec<Labelled>, Vec<Remark>) {
     } else {
         format!("required `{}: {bound}` because of this", unmet.name)
     };
-    let result = guard(|| Around::of(g, tok).result(g)).ok().flatten();
+    let result = unless_wrong(|| Around::of(g, tok).result(g)).flatten();
     let beside = result.map(|tok| Labelled { tok, extent: Extent::Type, label });
     let mut remarks = vec![];
     let own = |name: &str| {
@@ -72,11 +72,11 @@ enum Around<'g> {
 impl Around<'_> {
     fn of(g: &G, tok: u32) -> Around<'_> {
         let around = fn_around(g, tok);
-        let from = around.map_or(0, |f| f.body);
+        let from = around.map_or(0, |f| f.body());
         let is_closure = |start: &u32| {
             matches!(g.tok(*start), k::OR | k::OROR)
                 && !crate::spans::ends_operand(g.tok(start - 1))
-                && guard(|| g.skip_expr(*start)).is_ok_and(|end| tok < end)
+                && unless_wrong(|| g.skip_expr(*start)).is_some_and(|end| tok < end)
         };
         let closure = (from + 1..tok).rev().find(is_closure);
         let is_moved = |start: u32| g.tok(start - 1) == kw(s::MOVE);
@@ -98,7 +98,7 @@ impl Around<'_> {
     /// All that is before its body.
     fn head(&self, g: &G, label: &str) -> Option<Labelled> {
         let (tok, extent) = match *self {
-            Around::Fn(f) if f.asyn => (f.body, Extent::Group),
+            Around::Fn(f) if f.asyn => (f.body(), Extent::Group),
             Around::Fn(f) => (crate::attr::head_of(g, f.sig - 1), Extent::Head),
             Around::Closure(start) => (start, Extent::Closure),
             Around::Nothing => return None,
@@ -111,8 +111,8 @@ impl Around<'_> {
 fn with_result(g: &G, f: &Func) -> Remark {
     let behind = g.behind_tree(f.sig);
     let mut way = vec![Edit::behind(behind - 1, " -> Result<(), Box<dyn std::error::Error>>")];
-    let end = f.body + g.tok(f.body).payload();
-    let has_value = end != f.body + 1 && g.tok(end - 1) != k::SEMI;
+    let end = f.body() + g.tok(f.body()).payload();
+    let has_value = end != f.body() + 1 && g.tok(end - 1) != k::SEMI;
     if !has_value {
         way.push(Edit::before(end, format!("    Ok(())\n{}", super::exh::uncovered::indentation(g, end))));
     }
@@ -185,7 +185,7 @@ impl Fx<'_> {
         };
         // What begins an `async` block or a `try` block is not marked.
         let is_block = context.ends_with(" block");
-        let around = guard(|| Around::of(g, tk)).unwrap_or(Around::Nothing);
+        let around = unless_wrong(|| Around::of(g, tk)).unwrap_or(Around::Nothing);
         if let Some(head) = around.head(g, of_head).filter(|_| !is_block) {
             e = e.beside(head.tok, head.extent, head.label);
         }

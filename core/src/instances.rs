@@ -274,10 +274,10 @@ fn instance_behind(g: &G, code: CodeRef) -> Option<u32> {
         return Some(i);
     }
     let mut f = code.as_fn()?;
-    if g.fns[f].body == 0 {
+    if !g.fns[f].has_body() {
         f = g.meant(f).unwrap_or(f);
     }
-    (g.fns[f].body != 0).then(|| g.instance(f.into(), t::UNIT, 0))
+    (g.fns[f].has_body()).then(|| g.instance(f.into(), t::UNIT, 0))
 }
 /// What the code of batch `b` refers to. Declared fns are kept as they are: what they lead to is for each program to
 /// say.
@@ -604,7 +604,7 @@ fn stub<C: Gen>(g: &'static G, ins: Instance, c: &mut C, r: &mut link::Batch) ->
             },
             &mut own,
         );
-        let trap = [ir::Inst { op: ir::op::TRAP, uses: 0, x: 0, ty: 0, a: 0, b: 0 }];
+        let trap = [ir::Inst { op: ir::op::TRAP, uses: 0, x: 0, ty: t::UNIT, a: 0, b: 0 }];
         c.func(
             g,
             &ir::Ir {
@@ -725,15 +725,22 @@ pub fn body_slot(g: &G, f: FnId) -> &Slot<ir::Kept> {
 /// Is `f` one of the four fns by which all memory is asked for, and has this program of a project an allocator of its
 /// own, which they call? Else the library reads them for all, as it does its other fns.
 pub fn is_of_allocator(g: &G, f: FnId) -> bool {
-    g.win.no != 0 && g.galloc.load(Relaxed) != 0 && {
-        let x = &g.fns[f];
-        x.body == x.sig && matches!(x.import, crate::attr::TOALLOC..=crate::attr::TOALLOC3)
+    which_of_allocator(g, f).is_some()
+}
+/// The same, and which of the four it is.
+fn which_of_allocator(g: &G, f: FnId) -> Option<u32> {
+    if g.win.no == 0 || g.galloc.load(Relaxed) == 0 {
+        return None;
+    }
+    match g.fns[f].code.get() {
+        FnCode::Alloc(which) => Some(which),
+        _ => None,
     }
 }
 /// The IR of generic fn `f` of another crate, which is made by whoever asks first. The others wait.
 pub fn dep_body<'g>(g: &'g G, f: FnId, fx: &mut fx::Fx<'g>) -> &'static ir::Kept {
-    if is_of_allocator(g, f) {
-        let kept = &g.own_allocs[(g.fns[f].import - crate::attr::TOALLOC) as usize];
+    if let Some(which) = which_of_allocator(g, f) {
+        let kept = &g.own_allocs[which as usize];
         return kept.get_or_init(|| unless_error(read_as_there(g, f, fx, false), fx));
     }
     let slot = body_slot(g, f.into());
