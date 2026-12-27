@@ -2249,6 +2249,11 @@ fn part_with(g: &G, open: u32, mut p: u32, amp: u32) -> Group {
                 }
                 p = end;
             }
+            // `Ok::<_, ()>(..)`
+            k::LT if g.tok(p - 1) == k::PATH => {
+                p = g.skip_angles(p);
+                continue;
+            }
             k::COMMA | k::SEMI | k::FATARROW | k::COLON => at = p + 1,
             _ => {}
         }
@@ -2256,9 +2261,10 @@ fn part_with(g: &G, open: u32, mut p: u32, amp: u32) -> Group {
     }
     let mut end = p;
     while !matches!(g.tok(end) & 63, k::RP | k::RB | k::RC | k::COMMA | k::EOF | k::SEMI) {
-        end += match g.tok(end) & 63 {
-            k::LP | k::LB | k::LC => (g.tok(end) >> 6) + 1,
-            _ => 1,
+        end = match g.tok(end) & 63 {
+            k::LP | k::LB | k::LC => end + (g.tok(end) >> 6) + 1,
+            k::LT if g.tok(end - 1) == k::PATH => g.skip_angles(end),
+            _ => end + 1,
         };
     }
     Group {
