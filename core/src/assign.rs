@@ -193,6 +193,8 @@ impl Fx<'_> {
         }
         let close = |s: &Self, q: u32| q + (s.g.tok(q) >> 6);
         match t & 63 {
+            // What `recover.rs` leaves out.
+            k::LC if self.telling && close(self, tk) + 1 == end => self.p = end,
             k::NTO if close(self, tk) + 1 == end => {
                 self.p += 1;
                 self.take_apart(e, end - 1, out);
@@ -250,13 +252,17 @@ impl Fx<'_> {
                     if self.is_var(e.ty()) {
                         self.err("type annotations needed");
                     }
-                    let m = format!("`{}` cannot be taken apart like this", self.tn(e.ty()));
-                    self.mismatched(m);
+                    if t & 63 == k::LP {
+                        self.no_tuple(tk, end, e.ty(), None);
+                    }
+                    super::pat::no_list(tk, &self.tn(e.ty()));
                 }
                 let given = l.len() as u32 - rest.is_some() as u32;
                 if given > n || given != n && rest.is_none() {
-                    let m = format!("`{}` has {n} elements, not {given}", self.tn(e.ty()));
-                    self.mismatched(m);
+                    if t & 63 == k::LP {
+                        self.no_tuple(tk, end, e.ty(), Some(n));
+                    }
+                    super::pat::other_length(tk, n, given, rest.is_some());
                 }
                 if l.is_empty() {
                     self.p = end + 1;

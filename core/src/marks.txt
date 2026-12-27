@@ -330,8 +330,8 @@ token|cannot find external crate `*` in the crate root|not found in the crate ro
 token|cannot find function `*` in crate `*`|not found in `{1}`
 token|cannot find function `*` in module `*`|not found in `{1}`
 token|cannot find function `*` in this scope|not found in this scope
-token|cannot find function, tuple struct or tuple variant `*` in this scope|not found in this scope
 token|cannot find function, tuple struct or tuple variant `*` in crate `*`|not found in `{1}`
+token|cannot find function, tuple struct or tuple variant `*` in this scope|not found in this scope
 token|cannot find macro `*` in enum `*`|a macro can't exist within an enum
 token|cannot find macro `*` in the current scope when looking from module `*`|not found from module `{1}`
 token|cannot find macro `*` in the current scope when looking from the crate root|not found from the crate root
@@ -970,6 +970,11 @@ expr|negative impls are experimental|
 token|negative integers cannot be used to index on a `*`|cannot use a negative integer for indexing on `{0}`
 thing|nested `*` is not allowed|nested `{0}` here
 thing|nested quantification of lifetimes|
+expr|never type fallback affects this `*` function|
+expr|never type fallback affects this call to an `*` function|
+expr|never type fallback affects this call to an `*` method|
+expr|never type fallback affects this raw pointer dereference|
+expr|never type fallback affects this union access|
 token|no associated function or constant named `*` found for fn pointer `*` in the current scope|associated function or constant not found in `{1}`
 token|no associated function or constant named `*` found for reference `*` in the current scope|associated function or constant not found in `{1}`
 token|no associated function or constant named `*` found for slice `*` in the current scope|associated function or constant not found in `{1}`

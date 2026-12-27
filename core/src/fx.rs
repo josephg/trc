@@ -63,6 +63,8 @@ pub mod denied;
 mod dropck;
 #[path = "exh.rs"]
 pub(crate) mod exh;
+#[path = "fallen.rs"]
+pub mod fallen;
 #[path = "forall.rs"]
 mod forall;
 #[path = "formed.rs"]
@@ -834,6 +836,8 @@ pub struct Fx<'g> {
     risk: (std::cell::Cell<u32>, std::cell::Cell<String>),
     // what a closure or an `async` block returns, where only a `?` has said it, and where that is
     tried: Vec<(Ty, u32)>,
+    /// Behind the value of the last assignment that had another type than the place: only for errors.
+    assigned_value: u32,
     never: u32,  // the last label that nothing jumps to because a condition is known
     ghost: bool, // in a branch that is not taken, whose drops are asked for all the same: see `mention`
     gener: bool, // in a fn with type parameters
@@ -848,6 +852,8 @@ pub struct Fx<'g> {
     base_of: (u32, E),
     /// This body is read again because of an error in it, see recover.rs.
     pub telling: bool,
+    /// Is the body read again for what `unsafe` code does with a type that nothing tells? See fallen.rs.
+    watching: bool,
     // behind a field of a union; calls of `deref` on such ones, or fields of them, that nobody wrote
     ufld: (u32, Vec<u32>),
     /// The next constant is all of the expression, not only its first operand.
@@ -1132,6 +1138,7 @@ impl<'g> Fx<'g> {
             behind: 0,
             base_of: (0, E::new(NONE, Unit)),
             telling: false,
+            watching: false,
             within: None,
             leaning: std::collections::HashMap::new(),
             seenp: vec![],
@@ -1178,6 +1185,7 @@ impl<'g> Fx<'g> {
             need_safe: false,
             hints: vec![],
             tried: vec![],
+            assigned_value: 0,
             never: NONE,
             risk: (std::cell::Cell::new(NONE), Default::default()),
             mwant: NONE,
@@ -2150,7 +2158,7 @@ impl<'g> Fx<'g> {
     pub(crate) fn conc(&self, t: Ty) -> bool {
         t & LOCAL == 0 && self.g.plain(t)
     }
-    fn is_var(&self, t: Ty) -> bool {
+    pub(super) fn is_var(&self, t: Ty) -> bool {
         let t = self.sh(t);
         t != NONE && t & LOCAL != 0 && mods(t) == 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::Var)
     }
@@ -2691,6 +2699,9 @@ impl<'g> Fx<'g> {
         if e & LOCAL == 0 {
             self.intern(Tk::FnDef(f, e))
         } else {
+            if self.lnt.is_some() && self.g.fns[f as usize].unsaf {
+                self.note_risk(self.p - 1, fallen::Kind::Named, e);
+            }
             self.newlt(Lt::FnDef(f, e))
         }
     }
@@ -3902,6 +3913,10 @@ impl<'g> Fx<'g> {
         if a & LOCAL == 0
             && (self.env.iter().any(|b| b.tr == tr && b.args == a) || self.granted(tr, a) || self.g.projects(a, DEEP))
         {
+            return self.g.intern(Tk::Proj(it, whole));
+        }
+        // `Self::X` in an impl whose own bounds hold only there: `impl<'a> Tr for W<'a> where &'a [u8]: Archive`.
+        if tr == self.own && a == self.owna {
             return self.g.intern(Tk::Proj(it, whole));
         }
         // What traits say of their associated types is being assumed, one after the other: the bound that gives this
@@ -6821,10 +6836,8 @@ impl<'g> Fx<'g> {
         if !self.hid.is_empty() {
             self.settle_hid();
         }
-        for t in std::mem::take(&mut self.divs) {
-            if self.is_var(t) {
-                self.unify(t, t::NEVER);
-            }
+        if !self.divs.is_empty() {
+            self.fall_to_never();
         }
         self.poll(true);
         if !self.opens.is_empty() {
@@ -8859,6 +8872,14 @@ impl<'g> Fx<'g> {
                     crate::attr::expr_start(self.g, self.p, unit)
                 }
             });
+            let mut types = types;
+            if unit && self.assigned_value != self.p {
+                let value = crate::attr::start_of(self.g, self.p);
+                if let Some(start) = crate::attr::assignment(self.g, value - 1) {
+                    at = start;
+                    types = types.marking(crate::marks::Extent::UpTo(self.p));
+                }
+            }
             // A pattern.
             if self.g.tok(at) == kw(s::LET) && self.p > at + 1 {
                 at += 1;
@@ -11311,7 +11332,10 @@ impl<'g> Fx<'g> {
         }
         r = self.rv(r);
         if t == k::EQ {
+            // Of the same type, too: a reference is lent on there.
+            self.assigned_value = if r.ty() != lty { self.p } else { 0 };
             r = self.coerce(r, lty);
+            self.assigned_value = 0;
         }
         if self.tl_on {
             self.tl.flush();
@@ -11974,6 +11998,7 @@ impl<'g> Fx<'g> {
                 if self.der(ty).0 > MUTREF && !raw {
                     if !self.uns {
                         self.risky("dereference of raw pointer", tk0);
+                        self.note_risk(tk0, fallen::Kind::Deref, self.der(ty).1);
                     }
                     self.starred(tk0, ty);
                     if let S(r) = e.v() {
@@ -13084,6 +13109,7 @@ impl<'g> Fx<'g> {
         if self.uns {
             return e;
         }
+        self.note_risk(tk, fallen::Kind::Union, ty);
         self.see_field(&self.g.fields[fi as usize], tk);
         let g = self.g;
         let raw = self.rawp < self.p
@@ -14099,7 +14125,7 @@ impl<'g> Fx<'g> {
             self.b.gargs.extend(&rest);
             self.b.gcalls.push((f as u32, a, fun.np as u32 + rest.len() as u32));
             if fun.unsaf && !self.uns {
-                self.unsafe_call(f, fun);
+                self.unsafe_call(f, fun, gv);
             }
             if self.kctx && !fun.konst && !self.past() {
                 self.non_const(fun);
@@ -14257,7 +14283,7 @@ impl<'g> Fx<'g> {
             self.oblige_call(f, gv);
         }
         if fun.unsaf && !self.uns {
-            self.unsafe_call(f, fun);
+            self.unsafe_call(f, fun, gv);
         }
         if let Some(l) = &mut self.lnt {
             l.call(self.g, f, self.p - 1);
@@ -14655,7 +14681,12 @@ impl<'g> Fx<'g> {
             .set(format!("{what} is unsafe and requires unsafe function or block"));
     }
     #[cold]
-    fn unsafe_call(&self, f: usize, fun: &Func) {
+    fn unsafe_call(&mut self, f: usize, fun: &Func, gv: u32) {
+        if self.lnt.is_some() {
+            for i in gv..gv + fun.np as u32 {
+                self.note_risk(self.p - 1, fallen::Kind::Call, self.ltl[i as usize]);
+            }
+        }
         // `std::env::set_var` became unsafe with an edition.
         if !fun.feat
             && f < self.g.base.fns as usize
@@ -17915,6 +17946,7 @@ impl<'g> Fx<'g> {
         let mut seen = 0u128;
         let mut cnt = 0;
         let mut guess = 0;
+        let mut left_out = false;
         while self.p < end {
             if self.t() == k::HASH {
                 self.elem();
@@ -17976,6 +18008,12 @@ impl<'g> Fx<'g> {
                 } else {
                     fs.iter().position(|f| f.name == t >> 6).map_or(n, |x| x as u32)
                 }
+            } else if t == crate::lex::odd::ANYTHING {
+                // A wrong field without a value of its own is left out: nobody knows which one.
+                left_out = true;
+                self.p += 1;
+                self.eat(k::COMMA);
+                continue;
             } else {
                 self.no_field(ty, fields, n)
             };
@@ -18045,7 +18083,7 @@ impl<'g> Fx<'g> {
         if uni && self.lnt.is_some() {
             self.note_filled(ty, n, seen.trailing_zeros());
         }
-        if cnt < n && !uni {
+        if cnt < n && !uni && !left_out {
             let start = crate::attr::start_of(self.g, end + 1);
             self.not_filled(start, ty, fields, n, &|i| i < 128 && seen >> i & 1 != 0);
         }
@@ -19155,6 +19193,9 @@ impl<'g> Fx<'g> {
             self.tl.fails(self.p);
         }
         self.d.temps = self.due();
+        if self.lnt.is_some() {
+            self.d.scrutinee = if matches!(e.v(), M(..)) { e.ty() } else { NONE };
+        }
         let e = self.scrut(e);
         self.d.scr = self.due();
         self.d.tail = u32::MAX;
@@ -20979,7 +21020,7 @@ impl<'g> Fx<'g> {
                     }
                     if self.t() != k::SEMI {
                         let ty = self.sh(e.ty());
-                        if ty != t::UNIT && ty != t::NEVER {
+                        if ty != t::UNIT && ty != t::NEVER && !self.unify(ty, t::UNIT) {
                             let m = format!("expected `()`, found `{}`", self.tn(ty));
                             mismatched(self.value_at(at).unwrap_or(self.p), m);
                         }
@@ -21011,7 +21052,7 @@ impl<'g> Fx<'g> {
                 {
                     let e = self.primary(NONE, ND);
                     let ty = self.sh(e.ty());
-                    if ty != t::UNIT && ty != t::NEVER {
+                    if ty != t::UNIT && ty != t::NEVER && !self.unify(ty, t::UNIT) {
                         let m = format!("expected `()`, found `{}`", self.tn(ty));
                         mismatched(at + 1, m);
                     }
@@ -21052,7 +21093,7 @@ impl<'g> Fx<'g> {
             }
             if t & 63 == k::NTO && self.t() != k::SEMI && self.is_whole_block(at) {
                 let ty = self.sh(e.ty());
-                if ty != t::UNIT && ty != t::NEVER {
+                if ty != t::UNIT && ty != t::NEVER && !self.unify(ty, t::UNIT) {
                     let m = format!("expected `()`, found `{}`", self.tn(ty));
                     mismatched(at, m);
                 }
@@ -23514,7 +23555,7 @@ impl<'g> Fx<'g> {
         }
         self.fast = crate::load::X0;
         let g = self.g;
-        if g.lint.on || g.fns[f].unsaf && g.lint.wants(crate::lint::l::unsafe_op_in_unsafe_fn) {
+        if g.lint.on || self.watching || g.fns[f].unsaf && g.lint.wants(crate::lint::l::unsafe_op_in_unsafe_fn) {
             self.begin_facts(f);
         }
         let fun = &g.fns[f];

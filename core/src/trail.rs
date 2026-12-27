@@ -392,6 +392,12 @@ impl Trail {
     pub fn here(&self) -> u32 {
         self.pend.map_or(self.val, |p| p.node)
     }
+    /// The `&mut` that was made last does not wait for the call that it is made for.
+    fn at_once(&mut self) {
+        if let Some(e) = self.l.iter_mut().rev().take(3).find(|e| e.k == Mut) {
+            e.x = 0;
+        }
+    }
     /// The value read last, which is of type `ty` and written at `tk`, is `n`.
     pub fn made(&mut self, n: u32, tk: u32) {
         (self.val, self.val_tk) = (n, tk);
@@ -969,9 +975,7 @@ impl Fx<'_> {
         }
         self.tl_relent(m, if k > MUTREF { w } else { NONE });
         if m && self.changes_kind(x, to) {
-            if let Some(e) = self.tl.l.iter_mut().rev().take(3).find(|e| e.k == Mut) {
-                e.x = 0;
-            }
+            self.tl.at_once();
         }
     }
     /// Does a pointer to an `x` become one to a `to` by a call of `deref_mut` or by losing a size? That changes what it
@@ -1373,7 +1377,7 @@ impl Fx<'_> {
             let recv = self.tl.recv;
             let (brief, came) = (recv != NONE && self.ends_soon(recv, was.ty(), by == MUTREF), self.tl_came());
             if brief || came || self.nd(was.ty()) && !self.lasts(by, was.ty()) {
-                let tk = if came {
+                let tk = if came && !(recv < self.tl.came.1 && self.g.tok(recv) & 63 == k::LP) {
                     self.tl.came.1
                 } else if recv != NONE {
                     recv
@@ -1392,8 +1396,17 @@ impl Fx<'_> {
         }
         let Some(p) = self.tl.pend else { return };
         if by != 0 {
+            let ends = matches!(by, REF | MUTREF) && self.tl_part_ends(p.node, by == MUTREF);
             let raw = if by > MUTREF { self.ptr_to(e.ty(), by) } else { NONE };
-            return self.tl_relent(by == MUTREF, raw);
+            self.tl_relent(by == MUTREF, raw);
+            if ends {
+                self.tl.passing(p.node);
+            }
+            let (from, to) = (self.sh(p.ty), self.sh(e.ty()));
+            if by == MUTREF && self.changes_kind(from, to) {
+                self.tl.at_once();
+            }
+            return;
         }
         // A pointer as it is: lent on, where it is a `&mut`. The method may have been looked for behind it.
         let w = self.sh(e.ty());
@@ -1412,6 +1425,23 @@ impl Fx<'_> {
             return;
         }
         self.tl_relent(m, NONE);
+    }
+    /// Is the place `n`, of which a method is called, a part of a value without a name that ends with the statement, as
+    /// in `[x][0].f()`? That value is written where the receiver begins.
+    fn tl_part_ends(&mut self, n: u32, m: bool) -> bool {
+        let recv = self.tl.recv;
+        if recv == NONE || !self.tl.passes(n) {
+            return false;
+        }
+        let way = self.tl.chain(n);
+        if mods(self.sh(way[0].1)) != 0 {
+            return false;
+        }
+        if let Some(p) = &mut self.tl.pend {
+            p.tk = recv;
+        }
+        let direct = way.iter().all(|x| x.0 != El::Deref);
+        direct && way.len() > 1 && !self.cmode && !self.lasting(recv, m) && !self.unsure
     }
     /// The outer `&` of the `&&` at `amp`, of type `ty`: it borrows the pointer that was read last, which has no name.
     #[cold]
@@ -1994,6 +2024,12 @@ impl Fx<'_> {
         }
         self.tl.put(Scrut, 0, tk, node, ty);
         self.tl_back(Sc { node, tk, param });
+    }
+    /// The type of what the pattern at the cursor, or the one around it, is for.
+    #[cold]
+    pub fn taken_apart(&self) -> Option<Ty> {
+        let ty = self.tl.nodes.get(self.tl.sc.node as usize)?.ty;
+        (self.tl_on && ty != NONE && !self.is_var(ty)).then_some(ty)
     }
     /// If that is a value to be dropped, or in one as `*c.borrow()` is, then with the statement.
     pub(super) fn tl_scrut_ends(&mut self, ty: Ty) {

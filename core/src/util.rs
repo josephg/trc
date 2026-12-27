@@ -730,6 +730,52 @@ impl<T> Index<usize> for VArr<T> {
     }
 }
 
+/// Finds entries of a list by a key, the last one first, where the list grows and shrinks only at its end: each entry
+/// knows the one before it in the same bucket. The list itself is the caller's.
+#[derive(Default)]
+pub struct Buckets {
+    /// Of each bucket the last entry + 1.
+    last: Vec<u32>,
+    /// Of each entry its bucket, and the entry + 1 before it there.
+    before: Vec<(u32, u32)>,
+}
+impl Buckets {
+    const N: usize = 256;
+    #[inline]
+    fn bucket(key: (u32, u32)) -> usize {
+        let mixed = key.0.wrapping_mul(0x9e37_79b1) ^ key.1.wrapping_mul(0x85eb_ca6b);
+        (mixed >> 24) as usize
+    }
+    /// The next entry of the list has this key.
+    pub fn push(&mut self, key: (u32, u32)) {
+        if self.last.is_empty() {
+            self.last.resize(Self::N, 0);
+        }
+        let of = Self::bucket(key);
+        self.before.push((of as u32, self.last[of]));
+        self.last[of] = self.before.len() as u32;
+    }
+    pub fn truncate(&mut self, n: usize) {
+        while self.before.len() > n {
+            let (of, before) = self.before.pop().unwrap();
+            self.last[of as usize] = before;
+        }
+    }
+    /// The last entry that may have this key and for which `is_it` holds.
+    #[inline]
+    pub fn find(&self, key: (u32, u32), is_it: impl Fn(usize) -> bool) -> Option<usize> {
+        let mut next = *self.last.get(Self::bucket(key))?;
+        while next != 0 {
+            let i = next as usize - 1;
+            if is_it(i) {
+                return Some(i);
+            }
+            next = self.before[i].1;
+        }
+        None
+    }
+}
+
 /// Phase-disciplined shared cell: written only in serial phases.
 #[derive(Default)]
 pub struct Phase<T>(UnsafeCell<T>);

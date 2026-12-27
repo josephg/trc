@@ -7,6 +7,7 @@ use crate::fx::Fx;
 use crate::glob::*;
 use crate::lex::{k, kw, odd, s};
 use crate::mac::opens;
+use crate::marks::Extent;
 use crate::spans::head_words;
 
 /// So many tokens of one body are read again at most: half a second. rustc knows no such limit; nobody reads as many
@@ -18,8 +19,24 @@ const MOST: usize = 30_000_000;
 struct Part {
     from: u32,
     to: u32,
-    /// It is a statement with its `;`, not an expression.
-    statement: bool,
+    kind: Kind,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Expression,
+    /// With its `;`.
+    Statement,
+    /// All alternatives of it.
+    Pattern,
+    /// One that a tuple or array on the left of a `=` gives a value.
+    Place,
+}
+
+/// The variable that token `word` names has no type between `from` and `to`.
+struct Open {
+    word: u32,
+    from: u32,
+    to: u32,
 }
 
 /// What stands for the parts that are left out so far.
@@ -30,8 +47,8 @@ struct Left<'g> {
     out: bool,
     /// The tokens there now or before, whichever are not in the program.
     tokens: Vec<(u32, u32)>,
-    /// Names of variables without a type.
-    open: Vec<u32>,
+    /// Names of variables without a type, and where they are these: from the pattern to the end of the block.
+    open: Vec<Open>,
     /// From where to where a `match` reaches of which an arm has another type than the others: it has none then.
     untyped: Vec<(u32, u32)>,
     /// Has it been said that a type is not known? What holds such a type is quiet then.
@@ -98,6 +115,16 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
             break;
         }
         let part = left.next(body, e.tok);
+        if e.has_code("E0308") {
+            let matched = || Some(fx.tn(fx.taken_apart()?));
+            if let Some((value, extent, label)) = beside_pattern(g, body, e.tok, matched) {
+                e = e.beside(value, extent, label);
+                // Nothing else tells what it had to be.
+                let more = e.more.as_mut().unwrap();
+                more.wanted = None;
+                more.extent = guard(|| g.skip_pat(e.tok)).ok().map(Extent::UpTo);
+            }
+        }
         let (at, mismatch, unknown) = (e.tok, e.has_code("E0308"), e.has_code("E0282"));
         // A bound may be asked for by the name of a struct and again by its fields.
         let same = |x: &CompileError| {
@@ -125,16 +152,16 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
     one_of_each_block(g, &mut found);
     no_field_beside_missing(g, &mut found);
     no_operand_of_wrong_operator(g, &mut found);
-    // What a later pass finds is not told where an earlier one has failed.
-    let first = found.iter().map(stage).min().unwrap_or(0);
-    found.retain(|e| stage(e) == first);
     // An open type may follow from any other error, and rustc tells of one in a body.
     let open = |e: &CompileError| e.msg.starts_with("type annotations needed");
     if found.iter().all(open) {
         found.truncate(1);
-    } else {
+    } else if found.iter().any(|e| !open(e) && stage(e) < 3) {
         found.retain(|e| !open(e));
     }
+    // What a later pass finds is not told where an earlier one has failed.
+    let first = found.iter().map(stage).min().unwrap_or(0);
+    found.retain(|e| stage(e) == first);
     // A search without an end may be one for the type of what is wrong.
     let endless = |e: &CompileError| e.has_code("E0275");
     if !found.iter().all(endless) {
@@ -369,6 +396,11 @@ fn callee(g: &G, open: u32) -> (u32, &'static str) {
     (start, what)
 }
 
+/// Is what the arguments that end at `close` are for called as a method?
+pub fn is_method(g: &G, close: u32) -> bool {
+    g.tok(close) & 63 == k::RP && callee(g, open_of(g, close)).1 == "method"
+}
+
 /// Where the block around `q` ends.
 fn block_end(g: &G, q: u32) -> u32 {
     let mut p = q;
@@ -425,7 +457,7 @@ impl Left<'_> {
         let Some((from, to)) = around else { return };
         self.untyped.push((from, to));
         self.open
-            .extend(names_without_type(self.g, Part { from, to, statement: false }));
+            .extend(names_without_type(self.g, Part { from, to, kind: Kind::Expression }));
     }
     /// Does error `e` in `part` come from what is left out?
     fn follows(&self, e: &CompileError, part: Option<Part>) -> bool {
@@ -444,7 +476,8 @@ impl Left<'_> {
         if e.msg.starts_with("right curly brace `}` before `else`") {
             return true;
         }
-        let said = |word: &str| self.open.iter().any(|name| g.name(name >> 6) == word);
+        let token = |word: &str| g.syms.find(word).map(|name| crate::lex::tok(k::IDENT, name));
+        let said = |word: &str| token(word).is_some_and(|word| self.is_open(word, e.tok));
         // What a name means depends on no type; only the variable itself may be gone.
         if crate::lenient::is_of_name(e) {
             return words(&e.msg).into_iter().any(said);
@@ -482,22 +515,68 @@ impl Left<'_> {
             return true;
         }
         let names = |from: u32, to: u32| (from..to).map(|q| g.tok(q)).filter(|word| word & 63 == k::IDENT);
-        if names(part.from, part.to).any(|name| self.open.contains(&name)) {
+        let (from, to) = self.uses_of(part, e.tok);
+        if (from..to).any(|q| g.tok(q) & 63 == k::IDENT && self.is_open(g.tok(q), q)) {
             return true;
         }
         // What would tell the type may be gone.
         (e.has_code("E0275") || e.msg.starts_with("type annotations needed"))
             && names(part.from, part.to).any(|name| self.parts.iter().any(|x| names(x.from, x.to).any(|y| y == name)))
     }
+    /// Has the variable that `word` names at `at` no type?
+    fn is_open(&self, word: u32, at: u32) -> bool {
+        let g = self.g;
+        // Another `let` between may have given it a new meaning.
+        let anew = |open: &Open| {
+            (open.from + 1..at).filter(|q| g.tok(*q) == kw(s::LET)).any(|start| {
+                let end = flat(g, start, open.to).find(|q| matches!(g.tok(*q), k::COLON | k::EQ | k::SEMI));
+                let behind = flat(g, start, open.to).find(|q| g.tok(*q) == k::SEMI);
+                let is_named = end.is_some_and(|end| (start..end).any(|q| g.tok(q) == word));
+                let is_left = self.parts.iter().any(|part| part.from == start);
+                is_named && !is_left && behind.is_some_and(|end| end < at) && block_end(g, start) > at
+            })
+        };
+        let holds = |open: &Open| open.word == word && (open.from..open.to).contains(&at) && !anew(open);
+        self.open.iter().any(holds)
+    }
+    /// The tokens from which an error at `at` in `part` may follow: of a pattern the value that it is for, as the names
+    /// in it are new.
+    fn uses_of(&self, part: Part, at: u32) -> (u32, u32) {
+        let g = self.g;
+        let is_let = part.kind == Kind::Statement && g.tok(part.from) == kw(s::LET);
+        if part.kind != Kind::Pattern && !is_let {
+            return (part.from, part.to);
+        }
+        let start = part.from + u32::from(is_let);
+        let ends = |q: &u32| matches!(g.tok(*q), k::COLON | k::EQ | k::FATARROW) || g.tok(*q) == kw(s::IN);
+        let behind = flat(g, start, block_end(g, start)).find(ends).unwrap_or(start);
+        if !(start..behind).contains(&at) {
+            return (part.from, part.to);
+        }
+        let Some(value) = crate::spans::matched_value(g, start).filter(|value| *value != start) else {
+            return (start, start);
+        };
+        let ends = |q: &u32| matches!(g.tok(*q) & 63, k::LC | k::SEMI) || g.tok(*q) == kw(s::ELSE);
+        (value, flat(g, value, block_end(g, value)).find(ends).unwrap_or(value + 1))
+    }
     fn leave_out(&mut self, part: Part) {
         let g = self.g;
-        let Part { from, to, statement } = part;
+        let Part { from, to, kind } = part;
         let mut put = |at: u32, token: u32| {
             // The tokens of the program are in place now.
             self.tokens.retain(|x| x.0 != at);
             self.tokens.push((at, token));
         };
-        if statement {
+        if matches!(kind, Kind::Pattern | Kind::Place) {
+            // Braces that nothing stands before are no pattern of a program: `Fx::pat1` takes these for a `_`.
+            if to - from == 1 {
+                put(from, kw(s::UNDERSCORE));
+            } else {
+                (from + 1..to - 1).for_each(|at| put(at, k::SEMI));
+                put(from, k::LC | (to - from - 1) << 6);
+                put(to - 1, k::RC | (g.tok(to - 1) & !63));
+            }
+        } else if kind == Kind::Statement {
             for at in from + 1..to {
                 put(at, k::SEMI);
             }
@@ -547,8 +626,20 @@ fn match_of_arm(g: &G, q: u32) -> Option<(u32, u32)> {
 }
 
 /// The names that `let` binds, if `part` is that statement or its value and it gives no type.
-fn names_without_type(g: &G, part: Part) -> Vec<u32> {
-    let start = if part.statement {
+fn names_without_type(g: &G, part: Part) -> Vec<Open> {
+    let named = |from: u32, end: u32, to: u32| {
+        let names = (from..end).map(|q| g.tok(q)).filter(|word| word & 63 == k::IDENT);
+        names.map(move |word| Open { word, from, to })
+    };
+    // Not those of types and variants.
+    let is_new = |open: &Open| !g.name(open.word >> 6).starts_with(char::is_uppercase);
+    if part.kind == Kind::Pattern {
+        return named(part.from, part.to, scope_end(g, part.to)).filter(is_new).collect();
+    }
+    if part.kind == Kind::Place {
+        return vec![];
+    }
+    let start = if part.kind == Kind::Statement {
         Some(part.from)
     } else {
         crate::spans::untyped_let(g, part.from).map(|q| q - 1)
@@ -559,7 +650,19 @@ fn names_without_type(g: &G, part: Part) -> Vec<u32> {
     let end = |q: u32| matches!(g.tok(q) & 63, k::COLON | k::EQ | k::SEMI | k::EOF);
     // Not the `:` in `S { a: b }`, nor what the type names.
     let end = flat(g, start, part.to).find(|q| end(*q)).unwrap_or(part.to);
-    (start..end).map(|q| g.tok(q)).filter(|word| word & 63 == k::IDENT).collect()
+    named(start, end, block_end(g, start)).filter(is_new).collect()
+}
+
+/// Where the names end that a pattern binds which ends at `behind`: that of an arm, or of an `if let` and the like.
+fn scope_end(g: &G, behind: u32) -> u32 {
+    let end = block_end(g, behind);
+    let find = |from: u32, kind: u32| flat(g, from, end).find(|q| g.tok(*q) & 63 == kind);
+    let is_arm = g.tok(behind) == k::FATARROW || g.tok(behind) == kw(s::IF);
+    let arrow = flat(g, behind, end).find(|q| g.tok(*q) == k::FATARROW).filter(|_| is_arm);
+    match arrow {
+        Some(arrow) if g.tok(arrow + 1) & 63 != k::LC => find(arrow, k::COMMA).unwrap_or(end),
+        arrow => find(arrow.unwrap_or(behind), k::LC).map_or(end, |open| open + (g.tok(open) >> 6)),
+    }
 }
 
 /// Puts the parts around `q` in the block at `open` into `parts`, from the outside in.
@@ -589,9 +692,9 @@ fn in_block(g: &G, open: u32, q: u32, parts: &mut Vec<Part>) {
         }
         let ended = g.tok(end - 1) == k::SEMI;
         if ended || word == kw(s::LET) {
-            parts.push(Part { from: p, to: end, statement: true });
+            parts.push(Part { from: p, to: end, kind: Kind::Statement });
         } else {
-            parts.push(Part { from: p, to: end, statement: false });
+            parts.push(Part { from: p, to: end, kind: Kind::Expression });
         }
         if word == kw(s::LET) {
             let Some(from) = let_value(g, p, end) else { return };
@@ -599,7 +702,7 @@ fn in_block(g: &G, open: u32, q: u32, parts: &mut Vec<Part>) {
             let of_let = |q: u32| g.tok(q) == kw(s::ELSE) && g.tok(q - 1) & 63 != k::RC;
             let to = flat(g, from, end).find(|q| g.tok(*q) == k::SEMI || of_let(*q)).unwrap_or(end);
             if q >= from && q < to {
-                parts.push(Part { from, to, statement: false });
+                parts.push(Part { from, to, kind: Kind::Expression });
                 in_expression(g, from, to, q, parts);
             }
         } else {
@@ -639,17 +742,81 @@ fn flat(g: &G, from: u32, to: u32) -> impl Iterator<Item = u32> + '_ {
     })
 }
 
+/// What rustc marks beside a wrong pattern at `q`, or a wrong part of one: the value that it is for, or what tells the
+/// type of that. `matched`: the name of this type.
+fn beside_pattern(g: &G, body: u32, q: u32, matched: impl FnOnce() -> Option<String>) -> Option<(u32, Extent, String)> {
+    if q <= body || q >= body + (g.tok(body) >> 6) {
+        return None;
+    }
+    let mut parts = vec![];
+    in_block(g, body, q, &mut parts);
+    let is_let = |part: &&Part| part.kind == Kind::Statement && g.tok(part.from) == kw(s::LET);
+    let pattern = parts.iter().rev().find(|part| part.kind == Kind::Pattern || is_let(part))?;
+    let ends = |p: &u32| matches!(g.tok(*p), k::COLON | k::EQ | k::FATARROW) || g.tok(*p) == kw(s::IN);
+    let start = pattern.from + u32::from(pattern.kind == Kind::Statement);
+    let end = flat(g, start, body + (g.tok(body) >> 6)).find(ends)?;
+    if q < start || q >= end {
+        return None;
+    }
+    if g.tok(end) == k::COLON {
+        return Some((end + 1, Extent::Type, "expected due to this".into()));
+    }
+    let value = match g.tok(end) {
+        k::FATARROW => match_of_arm(g, end + 1)?.0,
+        _ => end,
+    } + 1;
+    let what = if g.tok(end) == kw(s::IN) {
+        "this is an iterator with items of type"
+    } else {
+        "this expression has type"
+    };
+    Some((value, Extent::Scrutinee, format!("{what} `{}`", matched()?)))
+}
+
+/// The pattern behind a `let` in a condition, or behind `for`, that has token `q`.
+fn pattern_of(g: &G, from: u32, to: u32, q: u32) -> Option<Part> {
+    let word = flat(g, from, to)
+        .take_while(|p| *p < q)
+        .filter(|p| [kw(s::LET), kw(s::FOR)].contains(&g.tok(*p)))
+        .last()?;
+    let end = if g.tok(word) == kw(s::LET) { k::EQ } else { kw(s::IN) };
+    let end = flat(g, word, to).find(|p| g.tok(*p) == end)?;
+    (q < end).then_some(Part { from: word + 1, to: end, kind: Kind::Pattern })
+}
+
+/// The parts around `q` of the pattern `(a, b)` or `[a, b]` at `open`, which stands before the `=` of an assignment.
+fn in_places(g: &G, open: u32, q: u32, parts: &mut Vec<Part>) {
+    let close = open + (g.tok(open) >> 6);
+    let found = list(g, open + 1, close)
+        .into_iter()
+        .map(|from| (from, part_end(g, from, close)));
+    for (from, to) in found.filter(|(from, to)| (*from..*to).contains(&q)) {
+        parts.push(Part { from, to, kind: Kind::Place });
+        if matches!(g.tok(from) & 63, k::LP | k::LB) && g.behind_tree(from) == to {
+            in_places(g, from, q, parts);
+        }
+    }
+}
+
 /// The same for the expression `from..to`.
 fn in_expression(g: &G, from: u32, to: u32, q: u32, parts: &mut Vec<Part>) {
+    if matches!(g.tok(from) & 63, k::LP | k::LB) && g.tok(g.behind_tree(from)) == k::EQ && q < g.behind_tree(from) {
+        in_places(g, from, q, parts);
+        return;
+    }
+    if let Some(pattern) = pattern_of(g, from, to, q) {
+        parts.push(pattern);
+        return;
+    }
     if let Some((from, to)) = closure_body(g, from, to).or_else(|| condition(g, from, to, q)) {
         if (from..to).contains(&q) && g.tok(from) & 63 != k::LC {
-            parts.push(Part { from, to, statement: false });
+            parts.push(Part { from, to, kind: Kind::Expression });
             in_expression(g, from, to, q, parts);
             return;
         }
     }
     if let Some((from, to)) = operand(g, from, to, q) {
-        parts.push(Part { from, to, statement: false });
+        parts.push(Part { from, to, kind: Kind::Expression });
     }
     let Some(open) = flat(g, from, to).find(|p| opens(g.tok(*p)) && *p < q && q < p + (g.tok(*p) >> 6)) else {
         return;
@@ -674,7 +841,7 @@ fn in_expression(g: &G, from: u32, to: u32, q: u32, parts: &mut Vec<Part>) {
         for from in list(g, open + 1, close) {
             let to = part_end(g, from, close);
             if (from..to).contains(&q) {
-                parts.push(Part { from, to, statement: false });
+                parts.push(Part { from, to, kind: Kind::Expression });
                 in_expression(g, from, to, q, parts);
             }
         }
@@ -703,9 +870,21 @@ fn in_expression(g: &G, from: u32, to: u32, q: u32, parts: &mut Vec<Part>) {
                     let Some(from) = flat(g, p, end).find(|q| g.tok(*q) == k::FATARROW).map(|q| q + 1) else {
                         return;
                     };
+                    let end_of_guard = from - 1;
                     let to = end - (g.tok(end - 1) == k::COMMA) as u32;
+                    let guard = flat(g, p, from).find(|q| g.tok(*q) == kw(s::IF));
+                    let pattern = (p, guard.unwrap_or(from - 1));
+                    let guard = guard.map(|word| word + 1).filter(|word| (*word..from - 1).contains(&q));
+                    if let Some(from) = guard.filter(|word| g.tok(*word) != kw(s::LET)) {
+                        let to = end_of_guard;
+                        parts.push(Part { from, to, kind: Kind::Expression });
+                        in_expression(g, from, to, q, parts);
+                    }
+                    if q < pattern.1 && g.tok(p) != k::HASH {
+                        parts.push(Part { from: pattern.0, to: pattern.1, kind: Kind::Pattern });
+                    }
                     if q >= from {
-                        parts.push(Part { from, to, statement: false });
+                        parts.push(Part { from, to, kind: Kind::Expression });
                         in_expression(g, from, to, q, parts);
                     }
                     return;
@@ -716,10 +895,16 @@ fn in_expression(g: &G, from: u32, to: u32, q: u32, parts: &mut Vec<Part>) {
         None if named => {
             // The fields of a struct.
             for field in list(g, open + 1, close) {
+                // `S { a }`
+                let is_short = field == q && matches!(g.tok(field + 1), t if t == k::COMMA || field + 1 == close);
+                if is_short && g.tok(field) & 63 == k::IDENT {
+                    parts.push(Part { from: field, to: field + 1, kind: Kind::Expression });
+                    return;
+                }
                 let from = field + 2;
                 let to = part_end(g, from, close);
                 if g.tok(field + 1) == k::COLON && (from..to).contains(&q) {
-                    parts.push(Part { from, to, statement: false });
+                    parts.push(Part { from, to, kind: Kind::Expression });
                     in_expression(g, from, to, q, parts);
                 }
             }
