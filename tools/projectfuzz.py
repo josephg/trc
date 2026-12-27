@@ -709,6 +709,8 @@ def main():
     parser.add_argument("--without", type=lambda x: x.split(","), default=[], help=f"parts to leave out: {', '.join(PARTS)}, tests, texts (edits of files that a macro names late)")
     args = parser.parse_args()
     os.environ.setdefault("RUSTUP_AUTO_INSTALL", "0")
+    if shutil.disk_usage(tempfile.gettempdir()).free < 2 << 30:
+        sys.exit("projectfuzz: less than 2 GB are free: all would fail")
     subprocess.run([args.derust, "--make-std"], capture_output=True, timeout=600)
     count, crates = Counter(), 0
     with ThreadPoolExecutor(args.jobs) as pool:
