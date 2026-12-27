@@ -217,8 +217,14 @@ impl Inl {
             return;
         }
 
-        // `BRF` jumps around the first arm if the test says no.
-        let (yes, no) = if i.op == op::BRF { (IF, UNLESS) } else { (UNLESS, IF) };
+        // `BRF` jumps around the first arm if the test says no. Those for yes come first, whichever arm they are from:
+        // `expand` makes jumps of this again, and takes what follows one for no to be in the same arm. Only those of
+        // one arm happen, so it does not matter for them which are first.
+        let (yes, no) = if i.op == op::BRF {
+            (&one.sets, &late)
+        } else {
+            (&late, &one.sets)
+        };
         let mut l = Few::<{ EXTRA + 2 * PICKS + 2 }>::default();
         for x in [&one.calc[..], &two.calc, &early] {
             l.add(x, 0, |_| true);
@@ -227,8 +233,8 @@ impl Inl {
             l.push(c as u32, 0);
         }
         l.push(k as u32, 0);
-        l.add(&one.sets, yes, |_| true);
-        l.add(&late, no, |_| true);
+        l.add(yes, IF, |_| true);
+        l.add(no, UNLESS, |_| true);
         let from = if moves { c } else { k };
         let mut new = [(EMPTY, 0); EXTRA + 2 * PICKS + 2];
         for (new, &(j, x)) in new.iter_mut().zip(l.iter()) {
