@@ -510,3 +510,20 @@ struct K; fn f(r: Result<u8, K>) { r.unwrap(); }
 struct K; fn f(k: K) { for _ in k {} }
 struct K; fn f(v: &mut Vec<K>) { v.sort(); }
 struct K; fn f(v: &[K]) { let _ = v.to_vec(); }
+struct K; fn f() { let _ = String::from(K); }
+struct K; fn f(s: &str) { let _: K = s.parse().unwrap(); }
+struct K; fn f(o: Option<K>) { let _ = o.unwrap_or_default(); }
+fn f(v: Vec<f64>) { let mut v = v; v.sort(); }
+fn f(v: Vec<u8>, i: i32) { let _ = v[i]; }
+struct K; fn f(v: &[K]) { let _ = v.contains(&K); }
+struct K; fn f(a: K, b: K) { let _ = std::cmp::max(a, b); }
+struct K; fn f() { let _: K = Default::default(); }
+fn f(a: &str, b: &str) -> String { a + b }
+fn f(a: &str) -> bool { !a }
+fn f(s: &str) -> char { s[0] }
+fn f(s: String) -> char { s[0] }
+fn f(v: [u8; 3], i: u8) -> u8 { v[i] }
+fn f(x: u8) -> u8 { x[0] }
+struct K; fn f(a: K, b: K) -> bool { a == b }
+fn f(a: String, b: String) -> String { a + b }
+fn f() -> Result<u8, String> { std::fs::read("a")?; Ok(1) }

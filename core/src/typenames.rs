@@ -252,7 +252,9 @@ impl G {
         if let Some(tr) = f.home.as_trait() {
             let of = self.traits[tr as usize].name;
             let path = if self.is_ambiguous(Kind::Value, f.name) {
-                format!("{}::{name}", exact(mkdef(d::TRAIT, tr), of))
+                // Also a trait whose name is the only one has its path then.
+                let path = crate::importable::visible_path(self, mkdef(d::TRAIT, tr), of);
+                format!("{}::{name}", path.unwrap_or_else(|| self.name(of).into()))
             } else {
                 name.into()
             };

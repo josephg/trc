@@ -210,6 +210,7 @@ impl Fx<'_> {
             (_, Lt::Array(el, _)) => format!("[{}]", self.tn(el)),
             _ => whole.clone(),
         };
+        let index = self.norm(index, false);
         let name = self.tn(index);
         let is_text = slice == "str";
         let label = if is_text {
@@ -228,12 +229,27 @@ impl Fx<'_> {
                  <https://doc.rust-lang.org/book/ch08-02-strings.html#indexing-into-strings>",
             );
         }
+        let taken = slice.clone();
         // An array is taken as the slice of it.
         let indexed = if matches!(self.lk_any(container), Lt::Array(..)) {
             slice
         } else {
             whole
         };
+        let slice_index = g.all(&g.traits).find(|i| g.name(g.traits[*i].name) == "SliceIndex");
+        let of_index = |tr: usize| crate::fail::Unmet {
+            tr: tr as u32,
+            of: "SliceIndex".into(),
+            me: (index & LOCAL == 0).then_some(index),
+            name: name.clone(),
+            args: vec![taken.clone()],
+            asked: tr as u32,
+            is_formatted: false,
+        };
+        let implementers = slice_index.and_then(|tr| crate::implementers::remark(g, &of_index(tr)));
+        if let Some(implementers) = implementers {
+            e = e.remark(implementers);
+        }
         e.note(format!("required for `{indexed}` to implement `Index<{name}>`")).raise()
     }
     /// `a[-1]`: the number at `at` is the index of a value of type `container`.

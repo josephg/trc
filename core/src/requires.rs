@@ -396,7 +396,12 @@ impl Item {
         } else {
             ("a bound", "this bound")
         };
-        let extent = if bound.is_implicit { Extent::Token } else { Extent::Type };
+        let extent = match g.tok(bound.tok).kind() {
+            _ if bound.is_implicit => Extent::Token,
+            // `[const] Trait`
+            k::LB => Extent::UpTo(g.skip_ty(g.behind_tree(bound.tok))),
+            _ => Extent::Type,
+        };
         let line = |tok: u32| Labelled { tok, extent: Extent::Line, label: String::new() };
         let mut places =
             vec![Labelled { tok: bound.tok, extent, label: format!("required by {what} in `{}`", self.short) }];
@@ -454,6 +459,10 @@ pub fn bounds_of(g: &G, name: u32, symbol: u32) -> Vec<u32> {
             let mut start = spans::path_start(g, q);
             if g.tok(start - 1) == k::GT && g.tok(spans::open_angle(g, start - 1) - 1) == kw(s::FOR) {
                 start = spans::open_angle(g, start - 1) - 1;
+            }
+            if g.tok(start - 1).kind() == k::RB && g.tok(start - 2) == kw(s::CONST) {
+                // `[const] Trait`
+                start = attr::open_of(g, start - 1);
             }
             if signs.contains(&g.tok(start - 1)) {
                 bounds.push(start);
