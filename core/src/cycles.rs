@@ -10,14 +10,14 @@ impl G {
     fn heads_for(&self, tr: u32, args: Ty) -> Vec<(u32, Vec<Ty>)> {
         let mut l = vec![];
         for h in [self.head(self.trargs(tr, &args)[0]), ANY] {
-            let mut c = self.names.get(TROWN | tr, HEAD | h).val;
+            let mut c = self.first_impl(tr, h);
             while c != 0 {
                 let im = self.timpls[c as usize - 1];
                 let mut b = vec![NONE; im.np as usize];
                 if !im.neg && !l.iter().any(|x: &(u32, _)| x.0 == c) && self.matr(im.args, args, &mut b, im.rlx) {
                     l.push((c, b));
                 }
-                c = im.next;
+                c = self.next_impl(im.next);
             }
         }
         l

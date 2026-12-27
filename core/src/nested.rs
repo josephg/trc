@@ -705,7 +705,7 @@ impl Makers {
     fn outside(g: &G) -> Self {
         let mut r = Makers { names: vec![false; g.syms.count()], any: false, local: vec![] };
         // A `macro_rules!` that its crate keeps to itself is not meant here; a `macro` may be, by its path.
-        for m in (0..g.base.macs as usize).map(|i| &g.mac.defs[i]) {
+        for m in g.macs_below().map(|i| &g.mac.defs[i]) {
             if m.items && (m.exported || g.core.0 == 0 || m.path) {
                 r.add(m.name);
             }
@@ -741,7 +741,7 @@ impl Makers {
     fn guess(&mut self, g: &G, chunks: &[Chunk]) {
         let mut known = vec![false; self.names.len()];
         let mut guess = vec![false; self.names.len()];
-        let others = (0..g.base.macs as usize).map(|i| g.mac.defs[i].name);
+        let others = g.macs_below().map(|i| g.mac.defs[i].name);
         let local = self.local.iter().map(|l| l.0);
         for n in others
             .chain(local)

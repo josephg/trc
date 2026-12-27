@@ -1024,7 +1024,7 @@ impl G {
                         if self.aliased.load(Relaxed) || crate::ceval::busy() {
                             crate::instances::ask_own(self, it);
                         }
-                        self.atys[it as usize].hid != 0
+                        self.hid_of(it) != 0
                     }) =>
             {
                 let r = self.reveal(it, a);

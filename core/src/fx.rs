@@ -446,6 +446,8 @@ const NO_CORO: Coro = Coro {
 /// type: another enum may begin there too.
 const NOTAG: (Ref, u32, Ref, bool, Ty) = (NOREF, 0, NOREF, false, NONE);
 pub struct Fx<'g> {
+    /// `G::nsym` when this was made.
+    names: usize,
     pub g: &'g G,
     /// The crate it was made for: it knows no names of later ones.
     pub p: u32,
@@ -501,7 +503,7 @@ pub struct Fx<'g> {
     readers: Vec<Box<Fx<'g>>>,
     /// Where the variable stands that is bound next.
     pub bound_at: u32,
-    scope: Vec<u32>,       // symbol -> var index + 1
+    scope: Scope,          // symbol -> var index + 1
     undo: Vec<(u32, u32)>, // (symbol, previous)
     pls: Vec<V>,           // places of the parameters
     loopstack: Vec<u32>,
@@ -996,26 +998,93 @@ pub fn with_kept<R>(g: &G, body: bool, f: impl FnOnce(&mut Fx<'static>) -> R) ->
         };
     }
     let g: &'static G = unsafe { &*(g as *const G) };
+    // In a project a thread reads for one crate after the other: it keeps those for a few.
+    const FEW: usize = 6;
     let mut fx = KEPT
-        .with(|k| k[body as usize].borrow_mut().pop())
-        .filter(|f| std::ptr::eq(f.g, g))
+        .with(|k| {
+            let mut l = k[body as usize].borrow_mut();
+            let at = l.iter().rposition(|f| std::ptr::eq(f.g, g))?;
+            Some(l.remove(at))
+        })
+        .filter(|f| f.has_all_names())
         .unwrap_or_else(|| Box::new(Fx::new(g)));
     if g.body_order == crate::bodies::Order::Alone {
         fx.anew();
     }
     let r = f(&mut fx);
-    KEPT.with(|k| k[body as usize].borrow_mut().push(fx));
+    let old = KEPT.with(|k| {
+        let mut l = k[body as usize].borrow_mut();
+        l.push(fx);
+        (l.len() > FEW).then(|| l.remove(0))
+    });
+    drop(old);
     r
 }
 /// How many there were: `SUBT=1` shows it, for tests/threads.py.
 pub static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// See `Fx::other_body`.
 type About = (Vec<(Ref, Ty, u32)>, Vec<(Ref, u32, u32)>, Vec<(Ref, u32, Ty, u32)>, Vec<(u32, Ref)>, Vec<(Ref, Ty)>);
+/// A number for each symbol, with room for more. Memory of the system is 0 already, and only the pages with names that
+/// occur are touched.
+struct Scope {
+    l: std::mem::ManuallyDrop<Vec<u32>>,
+    /// Bytes that are lent, if this is for a project, where names come all the time.
+    lent: usize,
+}
+impl Scope {
+    fn new(n: usize) -> Scope {
+        let (l, lent) = if crate::project::on() {
+            let room = (n + (1 << 20)).next_power_of_two();
+            let p = crate::util::lend(room * 4) as *mut u32;
+            (unsafe { Vec::from_raw_parts(p, n, room) }, room * 4)
+        } else {
+            // Room for `own_sym`: the first push would copy all of it.
+            let mut v = vec![0; n + (1 << 13)];
+            v.truncate(n);
+            (v, 0)
+        };
+        Scope { l: std::mem::ManuallyDrop::new(l), lent }
+    }
+}
+impl Drop for Fx<'_> {
+    /// Each change of `scope` is noted in `undo`: taken back, all of it is 0.
+    fn drop(&mut self) {
+        if self.scope.lent != 0 {
+            for (sym, old) in std::mem::take(&mut self.undo).into_iter().rev() {
+                if let Some(x) = self.scope.get_mut(sym as usize) {
+                    *x = old;
+                }
+            }
+            if self.g.watched {
+                assert!(self.scope.iter().all(|x| *x == 0), "a name is left in `Fx::scope`");
+            }
+            crate::util::hand_back_clean(self.scope.l.as_mut_ptr() as *mut u8, self.scope.lent);
+        }
+    }
+}
+impl std::ops::Deref for Scope {
+    type Target = Vec<u32>;
+    #[inline(always)]
+    fn deref(&self) -> &Vec<u32> {
+        &self.l
+    }
+}
+impl std::ops::DerefMut for Scope {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut Vec<u32> {
+        &mut self.l
+    }
+}
 impl<'g> Fx<'g> {
+    /// Have no names come since it was made, with an edit?
+    pub fn has_all_names(&self) -> bool {
+        self.g.win.no == 0 || self.names == *self.g.nsym
+    }
     pub fn new(g: &'g G) -> Self {
         MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Fx {
             g,
+            names: *g.nsym,
             opat: 0,
             huge: false,
             own_adt: NONE,
@@ -1053,11 +1122,7 @@ impl<'g> Fx<'g> {
             kept: vec![],
             ltl: vec![],
             vars: vec![],
-            scope: {
-                let mut v = vec![0; *g.nsym + 1 + (1 << 13)];
-                v.truncate(*g.nsym + 1);
-                v
-            }, // Room for `own_sym`: the first push would copy all of it.
+            scope: Scope::new(*g.nsym + 1),
             undo: vec![],
             pls: vec![],
             loopstack: vec![],
@@ -1405,12 +1470,11 @@ impl<'g> Fx<'g> {
     /// which were looked at.
     #[inline]
     fn of_older(&self, x: Def) -> bool {
-        (di(x) as u32)
-            < if dk(x) == d::MOD {
-                *self.g.staged
-            } else {
-                self.g.base.tys
-            }
+        if dk(x) == d::MOD {
+            (di(x) as u32) < *self.g.staged
+        } else {
+            self.g.older_type(di(x) as u32)
+        }
     }
     /// Rejects the use at `tk` of `x` if that is an item of a library that needs a feature.
     #[cold]
@@ -1555,7 +1619,7 @@ impl<'g> Fx<'g> {
             } else {
                 g.name(f.name).to_string()
             };
-            let mut adts = (0..g.adts.len()).map(|i| &g.adts[i]);
+            let mut adts = g.all(&g.adts).map(|i| &g.adts[i]);
             let of = adts.find(|a| g.fields.slice(a.f0 as usize, a.nf as usize).iter().any(|x| std::ptr::eq(x, f)));
             let of = of.map_or("type `_`".into(), |a| format!("{} `{}`", crate::wording::adt_kind(a), g.name(a.name)));
             fail(tk, format!("field `{name}` of {of} is private"));
@@ -2553,7 +2617,7 @@ impl<'g> Fx<'g> {
     /// all begins again, see `names_that_drop`.
     fn leads(&self, f: usize) {
         if !self.bdr && self.g.fns[f].gives && !self.g.lenient.on {
-            crate::drive::DROPS.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.g.late_drops.store(true, std::sync::atomic::Ordering::Relaxed);
             fail(self.p, "drops");
         }
     }
@@ -4095,8 +4159,8 @@ impl<'g> Fx<'g> {
         let list = |t: Ty| mods(t) == 0 && t & LOCAL == 0 && matches!(g.tys[t as usize], Tk::Array(..) | Tk::Slice(_));
         number
             || self.says(tr, ty)
-            || (0..g.timpls.len()).map(|i| &g.timpls[i]).any(|im| {
-                im.tr == tr && im.args & LOCAL == 0 && {
+            || g.impls_of(tr).into_iter().map(|i| &g.timpls[i as usize]).any(|im| {
+                im.args & LOCAL == 0 && {
                     let of = g.trargs(tr, &im.args)[0];
                     let (kind, inner) = if is_ptr(of) { g.deref(of) } else { (0, of) };
                     let (own_kind, own_inner) = if mods(ty) != 0 { self.der(ty) } else { (0, own) };
@@ -4862,10 +4926,9 @@ impl<'g> Fx<'g> {
             self.cut_env(0);
             self.env.extend(env.iter().copied());
             l.iter().any(|b| {
-                (0..g.timpls.len()).any(|j| {
-                    let m = g.timpls[j];
+                g.impls_of(b.tr).into_iter().any(|j| {
+                    let m = g.timpls[j as usize];
                     m.neg
-                        && m.tr == b.tr
                         && self.is_for(&m, b.args, 0)
                         && !(g.head_lifes(m.tok) & 6 != 0 && (g.head_lifes(a_.tok) | g.head_lifes(b_.tok)) & 2 == 0)
                 })
@@ -9993,8 +10056,10 @@ impl<'g> Fx<'g> {
         if self.sh(e.ty()) == t::NEVER && self.sh(want) != t::NEVER {
             self.tl_ends(t::NEVER);
         }
+        // Both may be known better by now than when they were noted: `s.get_unchecked(i)`.
+        let same = |x: Ty| x == e.ty() || self.sh(x) == self.sh(e.ty());
         if self.tl.pend.is_some()
-            || mods(self.sh(want)) != 0 && self.tl.nodes.get(self.tl.val as usize).is_some_and(|n| n.ty == e.ty())
+            || mods(self.sh(want)) != 0 && self.tl.nodes.get(self.tl.val as usize).is_some_and(|n| same(n.ty))
         {
             // Of `let x;` the first assignment has told the type: the next ones lend a `&mut` on.
             self.tl_coerce(self.sh(want));
@@ -10396,7 +10461,7 @@ impl<'g> Fx<'g> {
     fn no_steps(&mut self, ty: Ty, pat: u32, e: CompileError) -> ! {
         let g = self.g;
         let is_step = |t: &&usize| g.name(g.traits[**t].name) == "Step" && g.in_lib(g.traits[**t].module);
-        let Some(step) = (0..g.traits.len()).collect::<Vec<_>>().iter().find(is_step).copied() else {
+        let Some(step) = g.all(&g.traits).collect::<Vec<_>>().iter().find(is_step).copied() else {
             e.raise()
         };
         let mut e = guard(|| self.unproved(step as u32, ty, pat)).err().unwrap_or(e);
@@ -13841,7 +13906,9 @@ impl<'g> Fx<'g> {
         }
         let name = g.tok(open - 1) >> 6;
         if start + 1 != open {
-            let variant = (0..g.variants.len()).any(|i| g.variants[i].name == name && g.variants[i].kind == 1);
+            let variant = g
+                .all(&g.variants)
+                .any(|i| g.variants[i].name == name && g.variants[i].kind == 1);
             return if variant && g.name(name).starts_with(char::is_uppercase) {
                 "enum variant"
             } else {
@@ -14926,7 +14993,7 @@ impl<'g> Fx<'g> {
         let nt = self.p - 1;
         let mut e = e.typed(self.sh(e.ty()));
         let (e0, plain) = (e, std::mem::take(&mut self.plain));
-        if !plain && self.g.patsym.raw_get(name) & ODD != 0 {
+        if !plain && self.g.marks_of(name) & ODD != 0 {
             return self.probe(e0, name, nt);
         }
         let mut refs = 0;
@@ -15170,11 +15237,10 @@ impl<'g> Fx<'g> {
     #[cold]
     fn derefs(&self, adt: &Adt) -> bool {
         let (g, deref) = (self.g, self.lang(La::DEREF));
-        (0..g.timpls.len()).map(|i| &g.timpls[i]).any(|im| {
-            im.tr == deref
-                && im.args & LOCAL == 0
-                && g.adt(g.trargs(im.tr, &im.args)[0]).is_some_and(|x| x.tok == adt.tok)
-        })
+        g.impls_of(deref)
+            .into_iter()
+            .map(|i| &g.timpls[i as usize])
+            .any(|im| im.args & LOCAL == 0 && g.adt(g.trargs(im.tr, &im.args)[0]).is_some_and(|x| x.tok == adt.tok))
     }
     /// If struct or enum `ty` has no `name` with any arguments, rustc writes it with its parameters: `S<T>`.
     #[cold]
@@ -15311,7 +15377,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn probe(&mut self, e0: E, name: u32, nt: u32) -> E {
         let mut e = e0;
-        let odd = self.g.patsym.raw_get(name) & ODD != 0;
+        let odd = self.g.marks_of(name) & ODD != 0;
         let mut cp = false;
         if !self.divs.is_empty() {
             let mut t = self.sh(e.ty());
@@ -15595,7 +15661,7 @@ impl<'g> Fx<'g> {
     }
     /// What inherent impls of core on type `ty`, which is not nominal, are entered under, if one has `name`.
     pub(super) fn own_prim(&self, ty: Ty, name: u32) -> Ty {
-        if self.g.patsym.raw_get(name) & 2 == 0 {
+        if self.g.marks_of(name) & 2 == 0 {
             NONE
         } else {
             match self.own_prim1(ty, name) {
@@ -20330,16 +20396,14 @@ impl<'g> Fx<'g> {
     }
     /// May the pattern at `q..end`, not of the first arm, say more than which variant it is and what the parts of that
     /// are called?
-    fn arm_tells(&self, mut q: u32, end: u32) -> bool {
+    fn arm_tells(&mut self, mut q: u32, end: u32) -> bool {
         let g = self.g;
         let mut inside = false;
         while q < end {
             let t = g.tok(q);
             let plain = match t & 63 {
                 k::IDENT => {
-                    !inside
-                        || g.patsym.raw_get(t >> 6) & 1 == 0
-                            && !matches!(g.tok(q + 1) & 63, k::PATH | k::LP | k::LC | k::BANG)
+                    !inside || self.binds(t >> 6) && !matches!(g.tok(q + 1) & 63, k::PATH | k::LP | k::LC | k::BANG)
                 }
                 k::PATH => !inside,
                 k::LP | k::LC => {
@@ -22227,7 +22291,7 @@ impl<'g> Fx<'g> {
             fail(self.p - 1, "`..` patterns are not allowed here");
         }
         if n & 63 != k::IDENT
-            || self.g.patsym.raw_get(n >> 6) & 1 != 0
+            || self.g.marks_of(n >> 6) & 1 != 0
                 && matches!(dk(self.scoped(self.module, n >> 6, 1)), d::CONST | d::CTOR | d::VARIANT)
             || !matches!(self.t() & 63, k::COMMA | k::RP | k::RC | k::RB | k::COLON | k::SEMI | k::AT | k::OR)
         {

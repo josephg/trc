@@ -8,7 +8,6 @@ use crate::{
     inside, lex, load, opts, pm, realstd, subt, target, util, wasm, x64, INSIDE,
 };
 use std::collections::{hash_map::Entry, HashMap};
-use std::sync::atomic::Ordering::*;
 use std::sync::Arc;
 
 /// What to compile. `externs`: names and ids of the crates it may use, all in `base`. `given`: the text of its files,
@@ -25,6 +24,14 @@ pub struct Job<'a> {
     pub drops: bool,
     /// See lenient.rs.
     pub lenient: bool,
+    /// In a project: the crate below all, its part of the tables, and its environment.
+    pub prev: Option<&'static G>,
+    pub win: crate::shared::Window,
+    pub env: Option<&'static crate::project::Env>,
+    /// See `G::debug`, if that is not what `o` says.
+    pub debug: Option<bool>,
+    /// Only what others need of a library: no file is written.
+    pub only_lib: bool,
 }
 
 impl Job<'_> {
@@ -54,6 +61,11 @@ pub fn drive(o: &opts::Opts) -> i32 {
                 assets: vec![],
                 drops: false,
                 lenient: false,
+                prev: None,
+                win: Default::default(),
+                env: None,
+                debug: None,
+                only_lib: false,
             })
         });
         let l = std::mem::take(&mut *realstd::WANTED.lock().unwrap());
@@ -86,7 +98,7 @@ pub fn drive(o: &opts::Opts) -> i32 {
 fn run(mut j: Job) -> Result<(), Stop> {
     loop {
         let r = once(j.clone());
-        let l = std::mem::take(&mut *load::WANTED.lock().unwrap());
+        let l = load::WANTED.with_borrow_mut(std::mem::take);
         // Each go knows more, so there is an end.
         match r {
             Err(Stop::Again) => {}
@@ -97,13 +109,15 @@ fn run(mut j: Job) -> Result<(), Stop> {
             }
             _ => return r,
         }
-        j.drops |= DROPS.swap(false, Relaxed);
+        j.drops |= DROPS.replace(false);
         j.assets.extend(l);
     }
 }
 
-/// Did a body turn out to need `Job::drops`?
-pub static DROPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+thread_local!(
+    /// Did a body turn out to need `Job::drops`?
+    pub static DROPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }
+);
 
 /// `extern crate test` needs the feature.
 #[cold]
@@ -181,7 +195,9 @@ pub fn superfluous(g: &G, o: &opts::Opts, errs: &[CompileError]) -> bool {
     for c in g.files.own().iter().filter(|c| c.base >= krate.tok) {
         look(c.base, c.base + c.n);
     }
-    look(krate.xtok, (g.mac.xnext.0.load(Relaxed) as u32).max(krate.xtok));
+    for (s, e) in g.expansions() {
+        look(s, e);
+    }
     *SPARE.lock().unwrap() = open.into_iter().map(|x| x.1.clone()).collect();
     !SPARE.lock().unwrap().is_empty()
 }
@@ -191,23 +207,45 @@ pub fn lacking() -> bool {
 }
 
 /// Why `compile` has written nothing.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Stop {
     /// There are errors, and they have been told.
     Failed,
     /// Bodies needed files that were not read before, `load::WANTED`, or `DROPS`: the next go begins with them.
     Again,
+    /// In a project: a body of another crate is wrong. That crate tells it, when it is checked.
+    Elsewhere,
     /// There is an error in a declaration, and it has not been told: the next go finds all others.
     Lenient,
     /// It needs crates of the library that are not there, `realstd::WANTED`, or is to go without some, `SPARE`.
     More,
 }
 
-fn once(j: Job) -> Result<(), Stop> {
+pub fn once(j: Job) -> Result<(), Stop> {
     show(false);
     let r = once1(j);
-    pm::end();
+    if !crate::project::on() {
+        pm::end();
+    }
     r
+}
+
+/// Checks the bodies of `g`, a library of a project that has been read, and tells what is wrong in them.
+pub fn check(g: &'static G, o: &opts::Opts, threads: usize) -> Result<(), Stop> {
+    match o.target.arch {
+        target::Arch::Arm64 => compile::check::<cg::Cg<arm64::Arm64>>(g, o, threads),
+        target::Arch::X64 => compile::check::<cg::Cg<x64::X64>>(g, o, threads),
+        target::Arch::Wasm32 => compile::check::<wasm::Wasm>(g, o, threads),
+    }
+}
+
+/// See `compile::link_again`.
+pub fn link_again(g: &'static G, o: &opts::Opts, threads: usize) -> Result<(), Stop> {
+    match o.target.arch {
+        target::Arch::Arm64 => compile::link_again::<cg::Cg<arm64::Arm64>>(g, o, threads),
+        target::Arch::X64 => compile::link_again::<cg::Cg<x64::X64>>(g, o, threads),
+        target::Arch::Wasm32 => compile::link_again::<wasm::Wasm>(g, o, threads),
+    }
 }
 
 fn once1(j: Job) -> Result<(), Stop> {
@@ -360,7 +398,7 @@ fn lower<'a>(
 /// the library of Rust is there for all projects, and one would replace what the libraries of another stand on. Crates
 /// of macros are in none, they come as they are.
 #[allow(clippy::type_complexity)]
-fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<pm::Lib>), String> {
+pub fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<pm::Lib>), String> {
     let mut l: Vec<Arc<Image>> = vec![];
     let mut open = |p: &str| -> Result<usize, String> {
         if let Some(i) = l.iter().position(|x| x.path == p) {
@@ -543,6 +581,11 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
                 assets: vec![],
                 drops: false,
                 lenient: false,
+                prev: None,
+                win: Default::default(),
+                env: None,
+                debug: None,
+                only_lib: false,
             });
             INSIDE.store(old, std::sync::atomic::Ordering::Relaxed);
             // A large program does this for a hundred crates.

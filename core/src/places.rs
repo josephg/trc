@@ -364,7 +364,7 @@ pub fn location(g: &G, q: u32) -> (Vec<u8>, u32) {
 #[cold]
 pub fn caller(g: &G, q: u32) -> u32 {
     let (bytes, file) = location(g, q);
-    g.obj(Obj {
+    let o = g.obj(Obj {
         unset: vec![],
         bytes,
         relocs: vec![(0, file, 0)],
@@ -373,7 +373,31 @@ pub fn caller(g: &G, q: u32) -> u32 {
         own: NONE,
         var: false,
         val: false,
-    })
+    });
+    if g.win.no != 0 {
+        g.located.lock().unwrap().push((o, q));
+    }
+    o
+}
+/// Files were changed, and with them the lines that some objects tell: those of tokens for which `is` holds.
+pub fn follow(g: &G, is: impl Fn(u32) -> bool) {
+    let put = |o: u32, q: u32| {
+        // Pointer and length of the name stay, as the file does.
+        let (new, _) = location(g, q);
+        let old = unsafe { &mut *(g.objs[o as usize] as *mut Obj) };
+        let (n, from) = (new.len(), 2 * g.pw as usize);
+        old.bytes[from..n].copy_from_slice(&new[from..]);
+        // Behind the text of the message, see `record`, there may be the same for another one.
+        if old.bytes.len() > 2 * n {
+            old.bytes[n + 8 + from..n + 8 + n].copy_from_slice(&new[from..]);
+        }
+    };
+    for (o, q) in g.located.lock().unwrap().iter().filter(|x| is(x.1)) {
+        put(*o, *q);
+    }
+    for (k, o) in g.recs.lock().unwrap().iter().filter(|x| is(x.0 .0)) {
+        put(*o, k.0);
+    }
 }
 /// What `__dso_handle` stands for: one for all, kept among the paths, of which none has such a number.
 #[cold]
@@ -559,7 +583,7 @@ impl Table {
                 } else {
                     let (f, q) = s.files[p.file as usize];
                     let f = (f.unwrap_or_else(|| g.cut(q).unwrap().file), q);
-                    files.iter().position(|x| std::ptr::eq(x.0, f.0)).unwrap_or_else(|| {
+                    files.iter().position(|x| x.0.path == f.0.path).unwrap_or_else(|| {
                         files.push(f);
                         files.len() - 1
                     })

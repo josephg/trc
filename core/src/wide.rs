@@ -924,13 +924,13 @@ impl Fx<'_> {
         let w = std::mem::take(&mut self.wides);
         let l = (self.nolazy, self.deferred, self.watching, self.telling);
         let new = Fx::new(self.g);
-        let old = std::mem::replace(self, new);
-        self.x = old.x;
+        let mut old = std::mem::replace(self, new);
+        std::mem::swap(&mut self.x, &mut old.x);
         (self.nolazy, self.deferred, self.watching, self.telling) = l;
         self.wides = w;
         // Why the body is read stays the same.
         (self.telling, self.watching, self.trial) = (old.telling, old.watching, old.trial);
-        self.given_types = old.given_types;
+        self.given_types = std::mem::take(&mut old.given_types);
     }
     /// Runs `f`, again and again while it finds types to be wide that it took for others. What it found is all that the
     /// next attempt gets: if that was so before, it would go on for ever.

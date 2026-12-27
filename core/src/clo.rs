@@ -3623,7 +3623,9 @@ impl Fx<'_> {
         // move of the reference.
         if self.wide {
             let nth = self.pclos.len() as u32;
-            if let Some(x) = (0..self.g.clos.len())
+            if let Some(x) = self
+                .g
+                .all(&self.g.clos)
                 .map(|i| &self.g.clos[i])
                 .find(|x| x.own == self.cur && x.nth == nth)
             {
@@ -4266,7 +4268,7 @@ impl Fx<'_> {
                 crate::arrays::arrays(g, &mut self.b);
             }
             c.body.ltres = std::mem::take(&mut self.b.ltres);
-            g.clos.at(c.id as usize).kept = self.b.keep(g);
+            g.set_clo_kept(c.id, self.b.keep(g));
             std::mem::swap(&mut self.b, &mut c.body);
         }
         self.pool.extend(l.drain(..).map(|c| c.body));

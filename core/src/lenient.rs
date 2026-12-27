@@ -416,12 +416,14 @@ impl G {
     /// The trait of the impl around `q`.
     #[cold]
     pub fn trait_of_impl(&self, q: u32) -> Option<u32> {
-        let own = self.timpls.slice(0, self.timpls.len());
+        let own = self
+            .timpls
+            .slice(self.base.timpls as usize, self.timpls.len() - self.base.timpls as usize);
         let around = |im: &&TImpl| {
             let (from, to) = self.declaration(im.tok);
             (from..to).contains(&q)
         };
-        own[self.base.timpls as usize..].iter().find(around).map(|im| im.tr)
+        own.iter().find(around).map(|im| im.tr)
     }
     #[inline(always)]
     pub fn incoherent(&self, tr: u32) -> bool {
@@ -465,8 +467,10 @@ impl G {
         self.leave_out(&mut all, |e, all| e.has_code("E0038") && in_same(e, all, &no_self));
         // Of an impl that cannot be nothing else is asked.
         let incoherent = self.lenient.incoherent.lock().unwrap();
-        let own = self.timpls.slice(0, self.timpls.len());
-        for im in own[self.base.timpls as usize..].iter().filter(|im| incoherent.contains(&im.tr)) {
+        let own = self
+            .timpls
+            .slice(self.base.timpls as usize, self.timpls.len() - self.base.timpls as usize);
+        for im in own.iter().filter(|im| incoherent.contains(&im.tr)) {
             let (from, to) = self.declaration(im.tok);
             let of_head = |e: &CompileError| OF_HEADS.iter().any(|code| e.has_code(code));
             self.leave_out(&mut all, |e, _| !of_head(e) && (from..to).contains(&e.tok));
@@ -504,8 +508,10 @@ impl G {
             bound(e) && all.iter().any(|x| (from..to).contains(&x.tok) && cause(x))
         });
         // The default of an associated type does not hold for the trait, and so for no impl.
-        let own = self.timpls.slice(0, self.timpls.len());
-        for im in &own[self.base.timpls as usize..] {
+        let own = self
+            .timpls
+            .slice(self.base.timpls as usize, self.timpls.len() - self.base.timpls as usize);
+        for im in own {
             if im.tr < self.base.traits {
                 continue;
             }

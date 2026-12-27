@@ -533,7 +533,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threa
         .iter()
         .filter(|x| **x != 0)
         .count();
-    let more_room = if more_sections != 0 && (has_c_data || g.lines) {
+    let more_room = if more_sections != 0 && (has_c_data || g.debug) {
         SECTION as usize * (more_sections + 1)
     } else {
         0
@@ -729,7 +729,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threa
     });
     let lines = symbols
         .as_ref()
-        .filter(|_| g.lines)
+        .filter(|_| g.debug)
         .map(|s| crate::lines::tables(g, cgs, batches, bases, s, BASE, false, threads));
     let lines_size = lines.as_ref().map_or(0, |l| l.size());
     let fixups_at = align_up(file_end + lines_size, PAGE);

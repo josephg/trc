@@ -425,7 +425,7 @@ impl Scan<'_> {
             return false;
         }
         let g = self.g;
-        let traits = || (0..g.traits.len()).map(|t| &g.traits[t]).filter(|t| t.name == l.old);
+        let traits = || g.all(&g.traits).map(|t| &g.traits[t]).filter(|t| t.name == l.old);
         // Without a name others can only use a trait.
         if i.public {
             return l.name != s::UNDERSCORE || traits().next().is_some();

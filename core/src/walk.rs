@@ -1970,7 +1970,7 @@ impl<'g> Collect<'g> {
                 self.want_eq(q);
                 self.skip_to_semi();
                 self.heads(q);
-                (n, mkdef(d::ATYPE, q))
+                (n, mkdef(d::ATYPE, self.g.type_at.extend(&[q])))
             } else if self.eat(kw(s::CONST)) {
                 self.assoc_const()
             } else if !matches!(self.t(), x if x == kw(s::UNSAFE) || x == kw(s::EXTERN)) && at_mac(self.g, self.p) {
@@ -1999,7 +1999,7 @@ impl<'g> Collect<'g> {
                 self.g.dflts.lock().unwrap().push(match dk(x.1) {
                     d::FN => self.o.fns[di(x.1)].sig,
                     d::CONST => self.o.consts[di(x.1)].tok,
-                    _ => di(x.1) as u32,
+                    _ => self.g.type_at[di(x.1)],
                 });
             }
             if flags & attr::SYMBOL != 0 && dk(x.1) == d::FN {
