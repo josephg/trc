@@ -1291,7 +1291,16 @@ impl Maker<'_, '_> {
         while self.nodes[n as usize].par != NONE {
             let x = self.nodes[n as usize];
             n = x.par;
-            // By an own `Deref` or `Index` the loan is one of what that is called for.
+            // By an own `Deref` or `Index` the loan is one of what that is called for: a `&'r P`, so all in `P`
+            // outlives `r`.
+            if x.el == El::Over {
+                if let Some(p) = self.held(s, n) {
+                    for x in p.l.iter() {
+                        s.edge(*x, r, tk, Why::Boring);
+                    }
+                }
+                continue;
+            }
             if x.el != El::Deref || !self.pointer(self.ty(n)) {
                 continue;
             }

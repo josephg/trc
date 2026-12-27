@@ -11504,7 +11504,11 @@ impl<'g> Fx<'g> {
         }
     }
     fn binary1<const DR: bool>(&mut self, min: u8, want: Ty, dst: Dst) -> E {
-        let m = if DR { (self.due(), self.tl.longer.len()) } else { (0, 0) };
+        let m = if DR {
+            (self.due(), self.tl.longer.len(), self.tl.brief.len())
+        } else {
+            (0, 0, self.tl.brief.len())
+        };
         let st = self.p;
         let mut l = self.unary::<DR>(want, dst);
         if let Done = l.v() {
@@ -11514,8 +11518,16 @@ impl<'g> Fx<'g> {
         }
         self.binary_since::<DR>(l, min, want, m, st)
     }
-    /// `m`, `longer`: `due` and the number of `Trail::longer` when `l` began; `st`: where.
-    fn binary_since<const DR: bool>(&mut self, mut l: E, min: u8, want: Ty, (m, longer): (usize, usize), st: u32) -> E {
+    /// `m`, `longer`, `brief`: `due` and how many there were of `Trail::longer` and `Trail::brief` when `l` began;
+    /// `st`: where.
+    fn binary_since<const DR: bool>(
+        &mut self,
+        mut l: E,
+        min: u8,
+        want: Ty,
+        (m, longer, brief): (usize, usize, usize),
+        st: u32,
+    ) -> E {
         let mut made = false;
         loop {
             if made && self.tl_on {
@@ -11624,6 +11636,10 @@ impl<'g> Fx<'g> {
                     let div = self.div;
                     let lab = if pr == 2 { self.unless(l) } else { self.when(l) };
                     if self.tl_on {
+                        // What the left side has made ends with it.
+                        if self.tl.brief.len() > brief {
+                            self.tl_past(brief as u32, true);
+                        }
                         self.tl.put(trail::K::Logic, pr as u8, self.p, 0, 0);
                     }
                     let old = if DR {
@@ -13287,8 +13303,9 @@ impl<'g> Fx<'g> {
         let lb = self.p;
         // A value without a place, which the index is read behind.
         let val = (self.tl.val, self.tl.val_tk);
+        let ext = self.d.extm;
         let r = self.index0(e, st);
-        self.tl_index(p, val, e.ty(), r.ty(), n, lb);
+        self.tl_index((p, val), ext, e.ty(), r.ty(), n, lb);
         r
     }
     fn index0(&mut self, e: E, st: u32) -> E {
@@ -21258,14 +21275,14 @@ impl<'g> Fx<'g> {
                     (want, dst)
                 };
                 let m0 = self.mark();
-                let longer = self.tl.longer.len();
+                let (longer, brief) = (self.tl.longer.len(), self.tl.brief.len());
                 let mut e = self.primary(w, d);
                 if self.t() == k::HASH && self.off_from(self.p, end) {
                     end = self.p;
                 }
                 if self.t() == k::DOT || self.t() == odd::QUEST {
                     e = self.postfix::<DR>(e, NONE, at);
-                    e = self.binary_since::<DR>(e, 1, w, (s0, longer), at);
+                    e = self.binary_since::<DR>(e, 1, w, (s0, longer, brief), at);
                     if self.t().wrapping_sub(k::EQ) <= k::OREQ - k::EQ {
                         self.rewind(&m0);
                         e = self.expr1::<DR>(w, d);

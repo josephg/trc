@@ -37,7 +37,7 @@ ok: fn f(m:&RefCell<Vec<u8>>)->usize { m.borrow().len() }
 ok: fn f()->usize { let m=RefCell::new(vec![1u8]); m.borrow().len() }
 E0597: #2021 fn f()->usize { let m=RefCell::new(vec![1u8]); m.borrow().len() }
 ok: #2021 fn f(m:&RefCell<Option<u8>>) { let c=RefCell::new(1); if let Some(_)=*m.borrow() {} else { m.replace(None); } }
-E0597 BUT ok: #2021 fn f()->u8 { let a=RefCell::new(1u8); *a.borrow()+1 }
+E0597: #2021 fn f()->u8 { let a=RefCell::new(1u8); *a.borrow()+1 }
 ok: fn f()->u8 { let a=RefCell::new(1u8); *a.borrow()+1 }
 ok: fn t()->String { String::new() } fn f() { let x={ &t().len() }; use_(x); }
 E0716: fn t()->String { String::new() } fn f(){ let x=id({ &t() }); use_(1); }

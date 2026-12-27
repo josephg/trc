@@ -811,6 +811,21 @@ impl Fx<'_> {
         }
         self.tl.go(El::Deref, to);
     }
+    /// An own `Deref` or `Index` is called for the operand. If that is in a value without a name that has a destructor,
+    /// as `*a.borrow()`, this runs at the end of the statement, or when the variables of the `let` end that keeps it,
+    /// also where nobody lends what is behind it. `ext`: a `let` keeps it.
+    pub(super) fn tl_guard_ends(&mut self, ext: bool) {
+        let Some(root) = self.tl.pend.map(|p| self.tl.nodes[p.node as usize].root) else {
+            return;
+        };
+        if self.tl.passes(root) && self.nd(self.sh(self.tl.nodes[root as usize].ty)) {
+            if ext {
+                self.tl.lasts(root);
+            } else {
+                self.tl.passing(root);
+            }
+        }
+    }
     /// The type of the field `f` of a value of type `ty`.
     #[cold]
     pub(super) fn tl_type(&mut self, ty: Ty, f: u32) -> Ty {
@@ -858,7 +873,15 @@ impl Fx<'_> {
     /// are from `n` on.
     #[cold]
     #[inline(never)]
-    pub(super) fn tl_index(&mut self, p: Option<Pend>, val: (u32, u32), was: Ty, ty: Ty, n: usize, lb: u32) {
+    pub(super) fn tl_index(
+        &mut self,
+        (p, val): (Option<Pend>, (u32, u32)),
+        ext: bool,
+        was: Ty,
+        ty: Ty,
+        n: usize,
+        lb: u32,
+    ) {
         // Behind a `Deref` of the operand, which has no place, it was said already.
         let inside = lb + 1..=lb + (self.g.tok(lb) >> 6);
         if p.is_none() && self.tl.pend.is_some_and(|x| self.tl.is_temp(x.node) && !inside.contains(&x.tk)) {
@@ -921,6 +944,9 @@ impl Fx<'_> {
             }
             _ => false,
         };
+        if !one {
+            self.tl_guard_ends(ext);
+        }
         self.tl.go(if one { El::Index } else { El::Over }, ty);
         if let (false, Some(p)) = (one, self.tl.pend) {
             let by = std::mem::replace(&mut self.tl.by, NONE);

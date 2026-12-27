@@ -68,7 +68,7 @@ ok: fn f() { for i in 0..2 { let x=pin!(t()); use_(x); } }
 E0515: fn f<'a>()->Pin<&'a mut String> { pin!(t()) }
 ok: fn f() { let n=pin!(t()).len(); }
 E0716,E0716 BUT E0716: fn f() { let n=pin!(t()).as_mut(); use_(n); }
-E0716 BUT ok: fn f() { let r=&mut *pin!(t()); use_(r); }
+E0716: fn f() { let r=&mut *pin!(t()); use_(r); }
 ok: fn f() { let x=pin!(async { 1 }); let y=x; }
 ok: fn f() { let mut s=t(); { let x=pin!(&mut s); use_(x); } s.push('a'); }
 E0499: fn f() { let mut s=t(); let x=pin!(&mut s); s.push('a'); use_(x); }
