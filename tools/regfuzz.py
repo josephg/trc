@@ -360,11 +360,15 @@ class Layers:
         k = r.random()
         if k < .3:
             return f'({self.small(r.choice(self.SMALL), d - 1, known)} as usize)'
+        if k > .93:
+            return self.told_twice(d, known)
         if k < .38 and self.arrays:
             return f'({r.choice(self.arrays)}[{x()} & 7] as usize)'
         if not self.in_loop:
             if k < .5:
                 return self.over_slice(d, known)
+            if .58 <= k < .64:
+                return self.same_slice(known)
             if k < .58 and self.generic:
                 return f'g{r.randrange(self.generic)}::<{self.pick("u8", "u16", "i32", "u64")}>(l, {x()}, {x()}).up()'
         return self.pick(
@@ -406,6 +410,33 @@ class Layers:
         self.in_loop = False
         return found
 
+    def told_twice(self, d, known):
+        """A number from the outcome of a test, maybe its opposite, that decides about something and is a number itself."""
+        b, x, y = self.name(), self.name(), self.name()
+        n = lambda: self.number(d - 2, known)
+        compared = f'(if {x} & 3 == {y} & 3 {{ {x}.cmp(&{y}) }} else {{ {self.pick(f"(({y} & 3) as f64).partial_cmp(&(({x} & 3) as f64)).unwrap()", f"({y} & 3).cmp(&({x} & 3))")} }}) {self.pick("==", "!=")} std::cmp::Ordering::{self.pick("Less", "Greater", "Equal")}'
+        asked = self.pick(compared, compared, f'{x} < {y}', f'{x} & 7 == {y} & 7 || {x} < 9')
+        used = [f'{b} as usize', f'!{b} as usize * 2', f'(if {b} {{ {x} }} else {{ {y} }})', f'(if !{b} {{ {x} }} else {{ 11 }})', f'({b} as u8 + 7) as usize']
+        self.r.shuffle(used)
+        return f'({{ let ({x}, {y}) = ({n()}, {n()}); let {b} = {self.pick("!", "")}({asked}); {" ^ ".join(used[:self.r.randint(2, 4)])} }})'
+
+    def same_slice(self, known):
+        """A number from several loops over the same slice, which is empty at first: each gives a reference to an element, or `None`."""
+        self.in_loop = True
+        s, i, sum_ = self.name(), self.name(), self.name()
+        better = lambda: self.pick('if x > y { y } else { x }', 'if x < y { y } else { x }', 'match x.cmp(y) { std::cmp::Ordering::Greater => y, _ => x }', 'match y.cmp(x) { std::cmp::Ordering::Greater => y, _ => x }')
+        one = lambda: self.pick(f'{s}.iter().min()', f'{s}.iter().max()', f'{s}.iter().reduce(|x, y| {better()})', f'{s}.iter().fold(None, |x: Option<&u8>, y| match x {{ Some(x) => Some({better()}), None => Some(y) }})',
+                                f'{s}.iter().rev().max()', f'{s}.iter().min_by_key(|x| **x ^ 5)', f'{s}.iter().max_by(|x, y| y.cmp(x))', f'{s}.iter().skip(1).min()', f'{s}.first()', f'{s}.iter().find(|x| **x as usize == {self.number(0, known)})')
+        rounds = []
+        for _ in range(self.r.randint(1, 3)):
+            x, y = one(), one()
+            rounds.append(self.pick(f'if {x} != {y} {{ {sum_} ^= {i} + 1; }}', f'if {x}.copied() == {y}.copied() {{ {sum_} += 3; }}', f'let (x, y) = ({x}, {y}); {sum_} = {sum_}.wrapping_mul(31) ^ x.map_or(5, |x| *x as usize) ^ y.map_or(9, |y| *y as usize);',
+                                    f'if let (Some(x), Some(y)) = ({x}, {y}) {{ {sum_} = {sum_} * 2 ^ (*x as usize + *y as usize); }}', f'{sum_} ^= match {x} {{ Some(x) => *x as usize, None => match {y} {{ Some(_) => 1000, None => 7 }} }};'))
+        part = self.part(known)
+        self.in_loop = False
+        body = f'let {s} = &all[..{i}]; {" ".join(rounds)}'
+        return f'({{ let all = {self.pick("", "&")}({part}){self.pick("", ".to_vec()")}; let mut {sum_} = 0usize; for {i} in 0..=all.len().min(5) {{ {body} }} {sum_} & 0xffff }})'
+
     def changes(self, sums, known, t):
         """What happens in a round of a loop: `sums` and arrays change, and it may go on at once, end, or leave the fn."""
         l = []
@@ -415,7 +446,7 @@ class Layers:
                 l.append(f'{self.r.choice(sums)} = {self.number(2, known + sums)};')
             elif k < .6 and self.arrays:
                 a = self.r.choice(self.arrays)
-                l.append(self.pick(f'{a}[{self.number(1, known + sums)} & 7] = {self.small("u16", 2, known + sums)};', f'{a}.swap({self.number(0, known)} & 7, {self.number(0, sums)} & 7);', f'stir(&mut {a}, {self.number(1, known + sums)});'))
+                l.append(self.pick(f'{a}[{self.number(1, known + sums)} & 7] = {self.small("u16", 2, known + sums)};', f'{a}.swap({self.number(0, known)} & 7, {self.number(0, sums)} & 7);', f'let n = {self.number(1, known + sums)}; stir(&mut {a}, n);'))
             elif k < .75:
                 l.append(f'if {self.test(1, known + sums)} {{ {self.r.choice(sums)} = {self.number(1, known + sums)}; {self.pick("continue", "break", "")} }}')
             elif k < .82:
