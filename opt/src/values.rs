@@ -49,17 +49,82 @@ fn simpler(f: &mut Func, p: Pure) -> Simpler {
         Pure::Select(q, a, b) => match (f.constant(q), f.constant(a), f.constant(b)) {
             (Some(q), ..) => Is(if q != 0 { a } else { b }),
             (_, Some(1), Some(0)) if f.type_of(a) == Type::BOOL && is_truth(f, q) => Is(q),
+            // Truths, perhaps made wider: `q && a`, `q || b`.
+            (_, _, Some(0)) if is_truth(f, q) && is_truth(f, a) => {
+                let (a, t) = (narrow(f, a), f.type_of(b));
+                let both = make(f, Pure::Binary(Binary::And, q, a));
+                Is(widened(f, both, t))
+            }
+            (_, Some(1), _) if is_truth(f, q) && is_truth(f, b) => {
+                let (b, t) = (narrow(f, b), f.type_of(a));
+                let one = make(f, Pure::Binary(Binary::Or, q, b));
+                Is(widened(f, one, t))
+            }
             _ => No(p),
         },
         Pure::Convert(o, to, a) => convert(f, o, to, a),
         p => No(p),
     }
 }
+/// A truth as it was before it was made wider.
+fn narrow(f: &mut Func, v: Value) -> Value {
+    match f.values[v].def {
+        _ if f.type_of(v) == Type::BOOL => v,
+        Def::Pure(Pure::Convert(Convert::ZeroExtend, _, x)) if f.type_of(x) == Type::BOOL => x,
+        _ => make(f, Pure::Convert(Convert::Truncate, Type::BOOL, v)),
+    }
+}
+fn widened(f: &mut Func, v: Value, t: Type) -> Value {
+    if t == Type::BOOL {
+        v
+    } else {
+        make(f, Pure::Convert(Convert::ZeroExtend, t, v))
+    }
+}
+/// `x` as `x >= low && x <= high`, if that is what the truths `a` and `b` say together.
+fn within(f: &Func, a: Value, b: Value) -> Option<(Value, u64, u64)> {
+    let of = |v: Value| match f.values[v].def {
+        Def::Pure(Pure::Compare(o, x, y)) => match (o, f.constant(x), f.constant(y)) {
+            (Compare::LessEqualUnsigned, Some(n), None) => Some((y, n, f.type_of(y).mask())),
+            (Compare::LessUnsigned, Some(n), None) => Some((y, n.checked_add(1)?, f.type_of(y).mask())),
+            (Compare::LessEqualUnsigned, None, Some(n)) => Some((x, 0, n)),
+            (Compare::LessUnsigned, None, Some(n)) => Some((x, 0, n.checked_sub(1)?)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let ((x, a, b), (y, c, d)) = (of(a)?, of(b)?);
+    (x == y && a.max(c) <= b.min(d)).then_some((x, a.max(c), b.min(d)))
+}
+/// `x` and `d - 1`, if `v` is the rest of a signed division of `x` by `d`, a power of two, as `division` writes it.
+fn low_bits(f: &Func, v: Value) -> Option<(Value, u64)> {
+    let of = |v: Value| match f.values[v].def {
+        Def::Pure(Pure::Binary(o, a, b)) => Some((o, a, b)),
+        _ => None,
+    };
+    let (Binary::Sub, x, whole) = of(v)? else { return None };
+    let (Binary::Shl, q, n) = of(whole)? else { return None };
+    let (Binary::ShrSigned, sum, m) = of(q)? else {
+        return None;
+    };
+    let (Binary::Add, a, b) = of(sum)? else { return None };
+    let more = if a == x { b } else { a };
+    let (Binary::ShrUnsigned, sign, by) = of(more)? else {
+        return None;
+    };
+    let bits = f.type_of(x).bits() as u64;
+    // The sign bit alone may come at once from `x`.
+    let is_sign = sign == x && f.constant(by) == Some(bits - 1) && f.constant(n) == Some(1)
+        || matches!(of(sign), Some((Binary::ShrSigned, y, all)) if y == x && f.constant(all) == Some(bits - 1));
+    let (n, by) = (f.constant(n).filter(|x| Some(*x) == f.constant(m))?, f.constant(by)?);
+    ((a == x || b == x) && is_sign && by == bits - n).then_some((x, (1 << n) - 1))
+}
 /// Is it surely 0 or 1?
 fn is_truth(f: &Func, v: Value) -> bool {
     match f.values[v].def {
         Def::Pure(Pure::Compare(..)) => true,
         Def::Pure(Pure::Const(_, n)) => n < 2,
+        Def::Pure(Pure::Convert(Convert::ZeroExtend, _, x)) => is_truth(f, x),
         Def::Pure(Pure::Binary(Binary::And, a, b)) => is_truth(f, a) || is_truth(f, b),
         Def::Pure(Pure::Binary(Binary::Or | Binary::Xor, a, b)) => is_truth(f, a) && is_truth(f, b),
         Def::Pure(Pure::Select(_, a, b)) => is_truth(f, a) && is_truth(f, b),
@@ -82,6 +147,14 @@ fn binary(f: &mut Func, o: Binary, a: Value, b: Value) -> Simpler {
     }
     let zero = Pure::Const(t, 0);
     let Some(n) = f.constant(b) else {
+        if o == And && t == Type::BOOL {
+            if let Some((x, low, high)) = within(f, a, b) {
+                let t = f.type_of(x);
+                let (less, most) = (f.number(t, low as i64), f.number(t, (high - low) as i64));
+                let from = make(f, Pure::Binary(Sub, x, less));
+                return To(Pure::Compare(Compare::LessEqualUnsigned, from, most));
+            }
+        }
         return match o {
             Sub | Xor if a == b => To(zero),
             And | Or if a == b => Is(a),
@@ -125,6 +198,21 @@ fn binary(f: &mut Func, o: Binary, a: Value, b: Value) -> Simpler {
         _ => No(same),
     }
 }
+/// What says the opposite: for `<` and `<=` with the two sides changed. Not for `<` of floats: neither may be true.
+fn negated(o: Compare) -> Option<Compare> {
+    use Compare::*;
+    Some(match o {
+        Equal => NotEqual,
+        NotEqual => Equal,
+        LessUnsigned => LessEqualUnsigned,
+        LessEqualUnsigned => LessUnsigned,
+        LessSigned => LessEqualSigned,
+        LessEqualSigned => LessSigned,
+        FloatEqual => FloatNotEqual,
+        FloatNotEqual => FloatEqual,
+        FloatLess | FloatLessEqual => return None,
+    })
+}
 fn compare(f: &mut Func, o: Compare, a: Value, b: Value) -> Simpler {
     use {Compare::*, Simpler::*};
     let truth = |yes: bool| To(Pure::Const(Type::BOOL, yes as u64));
@@ -153,18 +241,37 @@ fn compare(f: &mut Func, o: Compare, a: Value, b: Value) -> Simpler {
             To(Pure::Compare(NotEqual, b, zero))
         }
         (NotEqual, Some(0)) if f.type_of(a) == Type::BOOL && is_truth(f, a) => Is(a),
-        (Equal, Some(0)) => match f.values[a].def {
-            // Not for floats: neither may be true.
-            Def::Pure(Pure::Compare(i, x, y)) => match i {
-                Equal => To(Pure::Compare(NotEqual, x, y)),
-                NotEqual => To(Pure::Compare(Equal, x, y)),
-                LessUnsigned => To(Pure::Compare(LessEqualUnsigned, y, x)),
-                LessEqualUnsigned => To(Pure::Compare(LessUnsigned, y, x)),
-                LessSigned => To(Pure::Compare(LessEqualSigned, y, x)),
-                LessEqualSigned => To(Pure::Compare(LessSigned, y, x)),
-                FloatEqual => To(Pure::Compare(FloatNotEqual, x, y)),
-                FloatNotEqual => To(Pure::Compare(FloatEqual, x, y)),
-                FloatLess | FloatLessEqual => No(same),
+        (NotEqual | Equal, Some(0)) if f.type_of(a) != Type::BOOL && is_truth(f, a) => {
+            let (a, zero) = (narrow(f, a), f.number(Type::BOOL, 0));
+            To(Pure::Compare(o, a, zero))
+        }
+        (NotEqual | Equal, Some(0)) if low_bits(f, a).is_some() => {
+            let (x, mask) = low_bits(f, a).expect("just asked");
+            let mask = f.number(f.type_of(x), mask as i64);
+            let low = make(f, Pure::Binary(Binary::And, x, mask));
+            To(Pure::Compare(o, low, b))
+        }
+        // Of a difference: are the two the same? And with something added: is it that much less?
+        (NotEqual | Equal, Some(n)) => match f.values[a].def {
+            Def::Pure(Pure::Binary(Binary::Sub, x, y)) if n == 0 => To(Pure::Compare(o, x, y)),
+            Def::Pure(Pure::Binary(Binary::Xor, x, y)) if n == 0 => To(Pure::Compare(o, x, y)),
+            Def::Pure(Pure::Binary(Binary::Add, x, y)) if f.constant(y).is_some() => {
+                let less = make(f, Pure::Binary(Binary::Sub, b, y));
+                To(Pure::Compare(o, x, less))
+            }
+            Def::Pure(Pure::Convert(Convert::ZeroExtend, _, x)) => {
+                let t = f.type_of(x);
+                if n > t.mask() {
+                    truth(o == NotEqual)
+                } else {
+                    let n = f.number(t, n as i64);
+                    To(Pure::Compare(o, x, n))
+                }
+            }
+            Def::Pure(Pure::Compare(i, x, y)) if o == Equal && n == 0 => match negated(i) {
+                Some(i) if matches!(i, Equal | NotEqual | FloatEqual | FloatNotEqual) => To(Pure::Compare(i, x, y)),
+                Some(i) => To(Pure::Compare(i, y, x)),
+                None => No(same),
             },
             _ => No(same),
         },

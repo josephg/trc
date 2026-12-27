@@ -29,7 +29,7 @@ pub fn optimise(f: &func::Func) -> func::Func {
     let f = values::simplify(f);
     let f = memory::promote(&f);
     let f = tail::to_loops(&f).unwrap_or(f);
-    let f = known::reuse(&f);
+    let f = known::reuse(&known::reuse(&f));
     let f = ranges::decide(&f);
     let f = choice::choose(&f);
     known::reuse(&f)

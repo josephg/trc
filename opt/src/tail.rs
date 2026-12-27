@@ -1,5 +1,6 @@
 //! A body that calls itself as the last thing it does goes back to its beginning instead.
-use crate::{func::*, graph::Graph, known::shared};
+use crate::{func::*, graph::Graph, known::shared, values::make};
+use std::cmp::Ordering;
 
 /// What `b` returns if it does nothing more after its steps, but for going to a block that only returns.
 fn returned(f: &Func, b: Block) -> Option<Vec<Value>> {
@@ -40,9 +41,17 @@ pub fn to_loops(old: &Func) -> Option<Func> {
         .iter()
         .filter_map(|b| Some((*b, last_call(old, *b, own, room)?)))
         .collect();
-    let types = |l: &[Value]| l.iter().map(|v| old.type_of(*v)).collect::<Vec<_>>();
+    // Of another size it may be as passed in a register, but not a float for a number.
+    let fits = |l: &[Value]| {
+        let kinds = |v: Value| (old.type_of(v), old.type_of(v).is_general());
+        l.len() == parameters.len()
+            && l.iter().zip(&parameters).all(|(v, p)| {
+                let ((a, x), (b, y)) = (kinds(*v), kinds(*p));
+                a == b || x && y
+            })
+    };
     // Somebody may have been given an address in the frame, and one round would write over what the last one had there.
-    let is_safe = shared(old, &g).iter().all(|s| !*s.1) && calls.iter().all(|c| types(&c.1) == types(&parameters));
+    let is_safe = shared(old, &g).iter().all(|s| !*s.1) && calls.iter().all(|c| fits(&c.1));
     if calls.is_empty() || !is_safe {
         return None;
     }
@@ -51,7 +60,19 @@ pub fn to_loops(old: &Func) -> Option<Func> {
     let start = f.block();
     for (b, l) in calls {
         f.blocks[b].steps.pop();
-        f.blocks[b].end = End::Jump(Edge { to: start, arguments: l });
+        let arguments = l
+            .into_iter()
+            .zip(&parameters)
+            .map(|(v, p)| {
+                let (from, to) = (old.type_of(v), old.type_of(*p));
+                match from.bits().cmp(&to.bits()) {
+                    Ordering::Equal => v,
+                    Ordering::Greater => make(&mut f, Pure::Convert(Convert::Truncate, to, v)),
+                    Ordering::Less => make(&mut f, Pure::Convert(Convert::ZeroExtend, to, v)),
+                }
+            })
+            .collect();
+        f.blocks[b].end = End::Jump(Edge { to: start, arguments });
     }
     let data = f.blocks[entry].clone();
     for v in &data.parameters {

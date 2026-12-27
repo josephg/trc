@@ -113,8 +113,10 @@ fn stages_change_nothing() {
         check("decide", seed, &end, &decided);
         let chosen = choose(&decided);
         check("choose", seed, &decided, &chosen);
-        let end = reuse(&chosen);
-        check("reuse", seed, &chosen, &end);
+        let once = reuse(&chosen);
+        check("reuse", seed, &chosen, &once);
+        let end = reuse(&once);
+        check("reuse again", seed, &once, &end);
         for f in [&f, &end] {
             allocates(seed, f);
         }

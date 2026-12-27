@@ -1,5 +1,10 @@
 //! What a load gives, if that is known: it was stored or loaded before, and nobody can have written there since. Then the load goes.
-use crate::{entity::Table, func::*, graph::Graph, values::simplify_with};
+use crate::{
+    entity::Table,
+    func::*,
+    graph::Graph,
+    values::{simplify, simplify_with},
+};
 use std::collections::{HashMap, HashSet};
 
 /// `value` is in memory at `place`.
@@ -137,6 +142,69 @@ pub fn shared(f: &Func, g: &Graph) -> Table<Slot, bool> {
     shared
 }
 
+/// A load right at the beginning of a block whose value is known on some of the ways there: the others load it before they come, and
+/// the block is given it. In a loop that is one load before it in place of one in each round.
+fn passed_on(f: &mut Func, at_end: &Table<Block, Vec<Fact>>, g: &Graph) -> bool {
+    let mut changed = false;
+    for &b in &g.order {
+        if g.before[b].len() < 2 || b == f.entry() {
+            continue;
+        }
+        let mut n = 0;
+        while let Some(s) = f.blocks[b].steps.get(n) {
+            n += 1;
+            let (Effect::Load(t, p), [v]) = (&s.effect, &s.results[..]) else {
+                // Until something may write there, or may not go on.
+                if matches!(s.effect, Effect::Load(..)) {
+                    continue;
+                }
+                break;
+            };
+            let (t, p, v) = (*t, *p, *v);
+            if !is_before(f, g, p.base, b) {
+                continue;
+            }
+            let known = |x: Block| {
+                at_end[x]
+                    .iter()
+                    .find(|y| y.place == p && f.type_of(y.value) == t)
+                    .map(|y| y.value)
+            };
+            let ways: Vec<(Block, Option<Value>)> = g.before[b].iter().map(|x| (*x, known(*x))).collect();
+            let can_load = |x: Block| matches!(f.blocks[x].end, End::Jump(_));
+            let is_good = ways.iter().any(|w| w.1.is_some()) && ways.iter().all(|w| w.1.is_some() || can_load(w.0));
+            let mut from: Vec<Block> = ways.iter().map(|w| w.0).collect();
+            from.sort();
+            from.dedup();
+            if !is_good || from.len() != ways.len() {
+                continue;
+            }
+            for (x, known) in ways {
+                let given = known.unwrap_or_else(|| f.step(x, Effect::Load(t, p))[0]);
+                f.blocks[x]
+                    .end
+                    .edges_mut()
+                    .filter(|e| e.to == b)
+                    .for_each(|e| e.arguments.push(given));
+            }
+            // The value stays the same, and is made in another way.
+            f.blocks[b].steps.remove(n - 1);
+            n -= 1;
+            f.values[v].def = Def::Parameter(b);
+            f.blocks[b].parameters.push(v);
+            changed = true;
+        }
+    }
+    changed
+}
+/// Is all that `v` is made of there before `b` begins?
+fn is_before(f: &Func, g: &Graph, v: Value, b: Block) -> bool {
+    match f.values[v].def {
+        Def::Pure(p) => p.operands().all(|o| is_before(f, g, o, b)),
+        Def::Parameter(x) | Def::Result(x) => x != b && g.dominates(x, b),
+    }
+}
+
 /// The same body without loads of what is known.
 pub fn reuse(f: &Func) -> Func {
     let graph = Graph::of(f);
@@ -206,5 +274,13 @@ pub fn reuse(f: &Func) -> Func {
         }
         at_end[b] = facts;
     }
-    simplify_with(f, &known, &idle)
+    if !known.is_empty() || !idle.is_empty() {
+        return simplify_with(f, &known, &idle);
+    }
+    let mut new = f.clone();
+    if passed_on(&mut new, &at_end, &m.graph) {
+        simplify(&new)
+    } else {
+        new
+    }
 }
