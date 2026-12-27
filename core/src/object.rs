@@ -119,7 +119,7 @@ impl G {
             if !b.tr.is_trait() {
                 continue;
             }
-            if self.traits[b.tr.expect_trait()].state == 0 {
+            if self.traits[b.tr.expect_trait()].state == BoundsAre::Unread {
                 crate::decls::trait_bounds(self, b.tr.expect_trait());
             }
             let x = self.traits[b.tr.expect_trait()];
@@ -1176,7 +1176,7 @@ impl Fx<'_> {
         if !b.tr.is_trait() {
             return None;
         }
-        if g.traits[b.tr.expect_trait()].state == 0 {
+        if g.traits[b.tr.expect_trait()].state == BoundsAre::Unread {
             crate::decls::trait_bounds(g, b.tr.expect_trait());
         }
         let x = g.traits[b.tr.expect_trait()];
@@ -1204,7 +1204,7 @@ impl Fx<'_> {
         if !b.tr.is_trait() {
             return;
         }
-        if g.traits[b.tr.expect_trait()].state == 0 {
+        if g.traits[b.tr.expect_trait()].state == BoundsAre::Unread {
             crate::decls::trait_bounds(g, b.tr.expect_trait());
         }
         let x = g.traits[b.tr.expect_trait()];

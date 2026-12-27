@@ -527,7 +527,9 @@ impl G {
             t = match self.tys[t as usize] {
                 Tk::Proj(it, _) if self.opaque(it) => return self.may_lack_opaque(it),
                 Tk::Tuple(a, n) if n != 0 => self.tylist[(a + n - 1) as usize],
-                Tk::App(a, ..) | Tk::Struct(a) if self.adts[a].state == 2 && self.tail_type(t) != t::UNIT => {
+                Tk::App(a, ..) | Tk::Struct(a)
+                    if self.adts[a].state == FieldsAre::Read && self.tail_type(t) != t::UNIT =>
+                {
                     self.tail_type(t)
                 }
                 _ => return self.tail(t) >= LEN_TAIL,
@@ -575,7 +577,7 @@ impl G {
                 }
                 Tk::Proj(it, _) if self.opaque(it) => break SIZED,
                 // Not kept while the fields are not known.
-                Tk::App(a, ..) | Tk::Struct(a) if self.adts[a].state != 2 => return SIZED,
+                Tk::App(a, ..) | Tk::Struct(a) if self.adts[a].state != FieldsAre::Read => return SIZED,
                 Tk::Tuple(a, n)
                     if n != 0 && {
                         let x = self.tylist[(a + n - 1) as usize];
@@ -642,7 +644,7 @@ impl G {
                 Tk::Slice(_) => return self.intern(Tk::Slice(t::UNIT)),
                 Tk::Dyn(..) | Tk::Param(_) | Tk::Proj(..) => return t,
                 _ if t == t::STR => return t,
-                Tk::App(a, ..) | Tk::Struct(a) if self.adts[a].state != 2 => {
+                Tk::App(a, ..) | Tk::Struct(a) if self.adts[a].state != FieldsAre::Read => {
                     fail(self.adts[a].tok, "internal compiler error: the end of a struct is not known yet")
                 }
                 _ => t = self.tail_type(t),
@@ -773,7 +775,7 @@ impl G {
             r = x;
         }
         // Not before all fields are known.
-        if self.adt(t).is_some_and(|a| a.state == 2) && self.plain(t) {
+        if self.adt(t).is_some_and(|a| a.state == FieldsAre::Read) && self.plain(t) {
             self.inners[t].store(r + 1, Relaxed);
         }
         r
@@ -1156,7 +1158,7 @@ impl G {
     pub fn disc128(&self, v: usize) -> i128 {
         let d = self.disc(v);
         let x = &self.variants[v];
-        if x.state == 3 {
+        if x.state == DiscIs::KnownWide {
             crate::ceval::wide_of(self, x.disc as Ty) as i128
         } else {
             d as i128
@@ -1166,7 +1168,7 @@ impl G {
     #[inline]
     pub fn disc(&self, v: usize) -> i64 {
         let x = &self.variants[v];
-        if x.state == 2 {
+        if x.state == DiscIs::Known {
             x.disc
         } else {
             crate::ceval::disc(self, v)

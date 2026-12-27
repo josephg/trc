@@ -370,7 +370,7 @@ pub fn finite(g: &G) {
             }
             *self.state.at(i) = 1;
             self.around.push(d);
-            if a.state != 2 {
+            if a.state != FieldsAre::Read {
                 ceval::fields(g, d);
             }
             let m = g
@@ -458,7 +458,7 @@ pub fn discs(g: &G, a: &Adt) {
     if vs.iter().all(|v| v.tok == 0) {
         return;
     }
-    if vs[0].state == 3 {
+    if vs[0].state == DiscIs::KnownWide {
         return wide_discs(g, a);
     }
     let mut l: Vec<i64> = vs.iter().map(|v| v.disc).collect();

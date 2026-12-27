@@ -1107,7 +1107,7 @@ impl Fx<'_> {
             }
             q += 1;
         }
-        if x.state == 0 {
+        if x.state == BoundsAre::Unread {
             crate::decls::trait_bounds(g, tr);
         }
         let x = &g.traits[tr];

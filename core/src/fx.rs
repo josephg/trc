@@ -2767,7 +2767,7 @@ impl<'g> Fx<'g> {
             fail(start, format!("cannot find trait `{}` in this scope", self.g.name(self.g.tok(self.p - 1).payload())));
         }
         let tr = TraitId::at(di(cur) as u32);
-        if self.puts_off.constants() && self.g.traits[tr].state != 2 {
+        if self.puts_off.constants() && self.g.traits[tr].state != BoundsAre::Read {
             self.trait_first(tr);
         }
         let old = self.binds.len();
@@ -2823,7 +2823,7 @@ impl<'g> Fx<'g> {
     #[cold]
     fn trait_first(&mut self, tr: TraitId) {
         crate::decls::read_trait(self.g, tr);
-        self.deferred |= self.g.traits[tr].state != 2;
+        self.deferred |= self.g.traits[tr].state != BoundsAre::Read;
     }
     /// Trait `tr` is written as `Tr(A) -> B`, where its lifetimes cannot be given.
     fn no_lifetimes_here(&self, tr: TraitId, tk: u32) {
@@ -3533,7 +3533,7 @@ impl<'g> Fx<'g> {
         if e.is_some() {
             return Some((ATyId::of(e), b.args));
         }
-        if g.traits[b.tr.expect_trait()].state == 0 {
+        if g.traits[b.tr.expect_trait()].state == BoundsAre::Unread {
             crate::decls::trait_bounds(g, b.tr.expect_trait());
         }
         let t = &g.traits[b.tr.expect_trait()];
@@ -3571,7 +3571,7 @@ impl<'g> Fx<'g> {
                 i += 1;
                 continue;
             }
-            if g.traits[b.tr.expect_trait()].state == 0 {
+            if g.traits[b.tr.expect_trait()].state == BoundsAre::Unread {
                 crate::decls::trait_bounds(g, b.tr.expect_trait());
             }
             let t = &g.traits[b.tr.expect_trait()];
@@ -3681,7 +3681,7 @@ impl<'g> Fx<'g> {
             let e = g.names.get(TROWN | own.bits(), sym).ty;
             if e.is_some() {
                 l.push((ATyId::of(e), args));
-            } else if g.traits[own].state == 2 {
+            } else if g.traits[own].state == BoundsAre::Read {
                 l.extend(self.sup_type(Bound { tr: own.into(), args }, sym));
             }
         }
@@ -18616,7 +18616,7 @@ impl<'g> Fx<'g> {
                 .variants
                 .slice(a.variants as usize, a.nvariants as usize)
                 .iter()
-                .any(|v| v.state == 1)
+                .any(|v| v.state == DiscIs::Evaluating)
             {
                 fail(
                     tk,
@@ -22870,13 +22870,13 @@ impl<'g> Fx<'g> {
     // ------------------------------------------------------------ types
     pub(super) fn alias_ty(&mut self, a: AliasId) -> Ty {
         let al = self.g.aliases.at(a);
-        if al.state == 3 {
+        if al.state == AliasIs::NotWellFormed {
             let at = self.p - 1;
-            al.state = 0;
+            al.state = AliasIs::Unread;
             let e = guard(|| self.alias_ty(a));
             fail(at, e.err().map_or("a type that is not well-formed".into(), |e| e.msg));
         }
-        if al.state == 2 {
+        if al.state == AliasIs::Read {
             if al.bad != 0 {
                 self.no_size_in_alias(al.bad);
             }
@@ -22889,13 +22889,13 @@ impl<'g> Fx<'g> {
             self.deferred = true;
             return t::UNIT;
         }
-        if al.state == 1 {
+        if al.state == AliasIs::Reading {
             let g = self.g;
             let name = (0..al.tok).rev().find(|q| g.tok(*q) == kw(s::TYPE)).map_or(0, |q| q + 1);
             let name = g.name(g.tok(name).payload());
             fail(al.tok, format!("cycle detected when expanding type alias `{name}`"));
         }
-        al.state = 1;
+        al.state = AliasIs::Reading;
         // It may be inside of a `>>`.
         let half = (std::mem::take(&mut self.half), std::mem::take(&mut self.halfo), self.eqp);
         let save = (
@@ -22913,7 +22913,7 @@ impl<'g> Fx<'g> {
         let dyns = std::mem::take(&mut self.aldyn);
         let ty = if self.puts_off.constants() {
             guard(|| self.read_alias(a)).unwrap_or_else(|e| {
-                (al.state, self.deferred) = (0, true);
+                (al.state, self.deferred) = (AliasIs::Unread, true);
                 e.raise()
             })
         } else {
@@ -22937,11 +22937,11 @@ impl<'g> Fx<'g> {
         (self.half, self.halfo, self.eqp) = half;
         if self.puts_off.constants() && self.deferred {
             // As if nobody had asked: whoever needs it reads it again.
-            al.state = 0;
+            al.state = AliasIs::Unread;
             return t::UNIT;
         }
         al.ty = ty;
-        al.state = 2;
+        al.state = AliasIs::Read;
         if al.bad != 0 {
             self.no_size_in_alias(al.bad);
         }
@@ -23122,7 +23122,7 @@ impl<'g> Fx<'g> {
     pub fn resolve_aliases(&mut self) {
         let g = self.g;
         for a in g.own_aliases() {
-            if g.aliases[a].state == 2 {
+            if g.aliases[a].state == AliasIs::Read {
                 continue;
             }
             crate::ceval::ran();
@@ -23140,7 +23140,7 @@ impl<'g> Fx<'g> {
             }
             let Err(e) = guard(|| read(self)) else { continue };
             if g.old.making
-                || g.aliases[a].state != 1
+                || g.aliases[a].state != AliasIs::Reading
                 || !(crate::ceval::ran()
                     || e.msg.starts_with("constant evaluation overflows")
                     || e.msg.starts_with("attempt to ")
@@ -23154,7 +23154,7 @@ impl<'g> Fx<'g> {
             if g.tok(end) != k::SEMI && g.tok(end) != kw(s::WHERE) {
                 fail(end, "expected `;`");
             }
-            g.aliases.at(a).state = 3;
+            g.aliases.at(a).state = AliasIs::NotWellFormed;
         }
         (self.missed, self.bad) = (0, 0);
     }

@@ -1548,7 +1548,7 @@ fn builtin(g: &G) {
         ns: 1,
         na: 1,
         nb: 1,
-        state: 2,
+        state: BoundsAre::Read,
         sized: true,
         auto: false,
         uns: false,
