@@ -878,7 +878,8 @@ fn news<'a>(
         }
     }
     // Those of the library are large, and to compare all of it would touch each of its pages, here and in the file.
-    // Text and tokens are never written again, which only a build with debug assertions looks at.
+    // Text and tokens are looked at with debug assertions only: nobody can write there, but for small pieces, which
+    // `regions` copies.
     let diff = par::map(
         threads,
         both.len(),
@@ -1941,7 +1942,9 @@ impl Image {
                 std::ptr::copy_nonoverlapping(m.map.as_ptr().add(s.off as usize), p, own);
             }
             if own < n {
-                map_over(unsafe { p.add(own) }, m.file.as_ref().unwrap(), s.off + own as u64, n - own)?;
+                // Text and tokens of others never change; new ones begin at a page of their own.
+                let writable = !(TEXT..BLOCKS).contains(&(s.region as usize));
+                map_over(unsafe { p.add(own) }, m.file.as_ref().unwrap(), s.off + own as u64, n - own, writable)?;
             }
         }
         let mut l = In(cut(self.map, self.head.patches));

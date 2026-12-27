@@ -566,10 +566,11 @@ pub fn punch(_f: &std::fs::File, _l: &[(usize, usize)]) {
         }
     }
 }
-/// Puts them at `p`, over a reservation. What is written there does not get into the file.
-pub fn map_over(p: *mut u8, f: &std::fs::File, at: u64, n: usize) -> std::io::Result<()> {
+/// Puts them at `p`, over a reservation. What is written there does not get into the file; without `writable` the
+/// process ends where somebody tries.
+pub fn map_over(p: *mut u8, f: &std::fs::File, at: u64, n: usize, writable: bool) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
-    let p = unsafe { mmap(p as *mut c_void, n, 3, 2 | 0x10, f.as_raw_fd(), at as i64) };
+    let p = unsafe { mmap(p as *mut c_void, n, if writable { 3 } else { 1 }, 2 | 0x10, f.as_raw_fd(), at as i64) };
     if p as isize == -1 {
         Err(std::io::Error::last_os_error())
     } else {
