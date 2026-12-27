@@ -15,7 +15,7 @@ use crate::{
     util,
 };
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Is this process one for a project?
@@ -277,6 +277,10 @@ pub fn enter(old: &G, new: &G, base: &Image) {
     crates.extend(below().map(|x| x.krate.clone()));
 }
 
+/// `g` is a crate of a project that has been read.
+pub fn begun(g: &'static G) {
+    let _ = CRATE[g.win.no as usize].set(g);
+}
 /// The signatures of a library are known, and its macros: from now on others may use it.
 pub fn finish(g: &'static G, id: u64) {
     if g.win.no == 0 {
@@ -309,7 +313,7 @@ pub fn finish(g: &'static G, id: u64) {
         flags: flags(g),
     };
     shared::publish_names(no, g.names.memory());
-    let _ = CRATE[no as usize].set(g);
+    begun(g);
     let _ = LEFT[no as usize].set(l);
 }
 
@@ -424,42 +428,51 @@ fn text_in(dir: &std::path::Path) -> usize {
 }
 /// As often may a crate be read again, because something it needs was found too late.
 pub const GOES: usize = 3;
-/// Divides what the ground leaves of the tables among the crates, each with room for `GOES` goes. The windows of call
-/// `i` are number 1 + i * GOES and those behind it.
-fn divide(g: &G, all: &[Call]) -> Result<(Vec<Window>, Vec<usize>), String> {
-    let sizes: Vec<usize> = all
-        .iter()
-        .map(|c| {
-            if c.kind == Kind::Run {
-                0
-            } else {
-                text_of(c) + (64 << 10)
-            }
-        })
-        .collect();
+/// The windows that are given out: where the next one begins, in rows, and its number.
+static NEXT: Mutex<(usize, usize)> = Mutex::new((0, 1));
+/// Rows that a crate has at least.
+const LEAST: usize = 4096;
+/// The part of the tables that crates may fill in a first build; the rest is for what is read again.
+const FIRST_BUILD: usize = shared::ITEMS / 4 * 3;
+
+/// About how much text each call reads.
+fn sizes(all: &[Call]) -> Vec<usize> {
+    let size = |c: &Call| if c.kind == Kind::Run { 0 } else { text_of(c) + (64 << 10) };
+    all.iter().map(size).collect()
+}
+/// Gives a crate windows for `GOES` goes, each with so many rows. Crates come in the order of the plan, so that one is
+/// behind all that it needs. Returns the number of the first.
+fn take_windows(rows: usize) -> Result<u16, String> {
+    let mut next = NEXT.lock().unwrap();
+    let (mut row, first) = *next;
+    let n = shared::rows(rows.max(LEAST));
+    if first + GOES > shared::CRATES || row + GOES * n > shared::ITEMS {
+        return Err(FULL.into());
+    }
+    for k in 0..GOES {
+        shared::add_window(Window { no: (first + k) as u16, rows: (row as u32, (row + n) as u32) });
+        row += n;
+    }
+    *next = (row, first + GOES);
+    Ok(first as u16)
+}
+const FULL: &str = "the tables of the project are full";
+/// Divides what the ground leaves of the tables among the crates.
+fn divide(g: &G, sizes: &[usize]) -> Result<Vec<u16>, String> {
     let total: usize = sizes.iter().sum();
-    const LEAST: usize = 8192;
-    let mut row = shared::rows(longest(g));
-    let room = (shared::ITEMS - row) / GOES;
+    let row = shared::rows(longest(g));
+    let room = (FIRST_BUILD - row) / GOES;
     // For each 1000 bytes of text as many rows.
-    let share = ((room * 9 / 10).saturating_sub(all.len() * LEAST) * 1000 / total.max(1)).min(4000);
-    if share < 20 || all.len() * GOES + 1 >= shared::CRATES {
-        return Err(format!("the project is too big for one process: {} crates", all.len()));
+    let share = ((room * 9 / 10).saturating_sub(sizes.len() * 2 * LEAST) * 1000 / total.max(1)).min(1000);
+    if share < 20 || sizes.len() * GOES + 1 >= shared::CRATES {
+        return Err(format!("the project is too big for one process: {} crates", sizes.len()));
     }
     let free = place(g);
     let [text, toks] = shared::space();
     text.store(free.text, Relaxed);
     toks.store(free.toks.next_multiple_of(1 << shared::PIECE), Relaxed);
-    let mut l = vec![Window::default()];
-    for n in &sizes {
-        for _ in 0..GOES {
-            let end = row + shared::rows(LEAST + n * share / 1000);
-            let no = l.len() as u16;
-            l.push(Window { no, rows: (row as u32, end as u32) });
-            row = end;
-        }
-    }
-    Ok((l, sizes))
+    *NEXT.lock().unwrap() = (row, 1);
+    sizes.iter().map(|n| take_windows(LEAST + n * share / 1000)).collect()
 }
 /// Where the text and the tokens of the first crate may go, behind those of the library.
 fn place(g: &G) -> Free {
@@ -474,6 +487,9 @@ fn unended(p: &str) -> &str {
     p.strip_suffix(".rmeta").or(p.strip_suffix(".rlib")).unwrap_or(p)
 }
 
+/// The exit code that says: the tables are full, and another process has to begin from nothing.
+const AGAIN: i32 = 75;
+
 /// A project that is being compiled.
 struct Project {
     /// `--time`
@@ -486,14 +502,21 @@ struct Project {
     threads: usize,
     /// About how much text each reads.
     sizes: Vec<usize>,
-    /// The window that a call was done with.
-    done: Vec<OnceLock<u16>>,
+    /// The first of the windows that each call has now, and the one that it was done with, or 0.
+    first: Vec<AtomicU16>,
+    done: Vec<AtomicU16>,
+    /// Is all of it right and there, checks too?
+    ended: Vec<AtomicBool>,
+    /// The files that each call has read, as they were.
+    files: Vec<Mutex<Vec<Stamp>>>,
+    /// Which calls are part of this build.
+    due: Mutex<Vec<bool>>,
     /// Who needs a crate; how many crates each still waits for; how much text there is to read from it to the end.
     users: Mutex<Vec<Vec<usize>>>,
     left: Mutex<Vec<usize>>,
-    way: OnceLock<Vec<usize>>,
+    way: Mutex<Vec<usize>>,
     failed: Mutex<Option<(usize, Stop)>>,
-    began: std::time::Instant,
+    began: Mutex<std::time::Instant>,
     /// Microseconds: the start, and when the last front end, check of bodies and program were done.
     times: [AtomicUsize; 4],
 }
@@ -525,14 +548,18 @@ impl Project {
         let mut sees: Vec<u16> = vec![];
         let mut externs = vec![];
         for (n, k) in &libs {
-            let no = *self.done[*k].get().expect("a crate that is needed is not done");
+            let no = self.done[*k].load(Acquire);
+            assert!(no != 0, "a crate that is needed is not done");
             sees.extend(&SEES[no as usize].get().unwrap().list);
             externs.push((n.clone(), no as u64));
         }
         externs.extend(self.std.iter().filter(|x| !c.o.externs.iter().any(|e| e.0 == x.0)).cloned());
         let (mut assets, mut lenient) = (vec![], false);
+        let began = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |t| t.as_nanos());
         for go in 0..GOES {
-            let no = (1 + i * GOES + go) as u16;
+            let no = self.first[i].load(Relaxed) + go as u16;
             let _ = SEES[no as usize].set(Sees::new(sees.iter().copied().chain([no]).collect()));
             let r = drive::once(Job {
                 o: &own,
@@ -552,7 +579,8 @@ impl Project {
             match r {
                 Ok(()) => {
                     pm::end_of(&c.o.name, &c.o.metadata);
-                    let _ = self.done[i].set(no);
+                    self.done[i].store(no, Release);
+                    self.note_files(i, CRATE[no as usize].get().unwrap(), began);
                     return Ok(());
                 }
                 Err(Stop::Lenient) => {
@@ -595,33 +623,15 @@ pub fn run(path: &str, o: &opts::Opts, world: bool) -> i32 {
     }
     match project(all, o) {
         Ok(p) => {
-            let n = p.all.len();
-            let threads = p.threads;
             let p: &'static Project = Box::leak(Box::new(p));
-            p.start();
-            par::pool(threads);
-            pm::end();
+            let r = p.build(start);
             if std::env::var_os("PROJECT_MEMORY").is_some() {
                 memory(GROUND.get().unwrap());
             }
-            let failed = p.failed.lock().unwrap().take();
-            if let Some((i, e)) = failed {
-                eprintln!("project: crate `{}` ({i}) failed: {e:?}", p.all[i].o.name);
-                return 1;
+            if std::env::var_os("DERUST_STAY").is_some() {
+                return p.serve(r);
             }
-            if o.time {
-                let ms = |i: usize| p.times[i].load(Relaxed) as f64 / 1e3;
-                eprintln!(
-                    "project: {n} crates, {threads} threads, {:.2} ms; began at {:.2}, front ends until {:.2}, checks \
-                        until {:.2}, last crate until {:.2}",
-                    start.elapsed().as_secs_f64() * 1e3,
-                    ms(0),
-                    ms(1),
-                    ms(2),
-                    ms(3)
-                );
-            }
-            0
+            r
         }
         Err(e) => {
             opts::error(&e, "");
@@ -629,17 +639,154 @@ pub fn run(path: &str, o: &opts::Opts, world: bool) -> i32 {
         }
     }
 }
+/// A file that was read, and how it was then: when it was changed last, and its length. 0: not known, so its text
+/// has to be compared.
+struct Stamp {
+    path: std::path::PathBuf,
+    changed: u128,
+    len: u64,
+    /// Where its text is.
+    text: (usize, usize),
+}
+/// The time of the last change in nanoseconds, and the length.
+fn stamp(p: &std::path::Path) -> Option<(u128, u64)> {
+    let m = std::fs::metadata(p).ok()?;
+    let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some((t.as_nanos(), m.len()))
+}
+/// A file that was changed so shortly before it was read may be changed once more with the same time.
+const SHORTLY: u128 = 20_000_000;
+
 impl Project {
+    /// Does all that is due. The exit code.
+    fn build(&'static self, start: std::time::Instant) -> i32 {
+        self.start();
+        par::pool(self.threads);
+        pm::end();
+        if let Some((i, e)) = self.failed.lock().unwrap().take() {
+            eprintln!("project: crate `{}` ({i}) failed: {e:?}", self.all[i].o.name);
+            return 1;
+        }
+        if self.time {
+            let ms = |i: usize| self.times[i].load(Relaxed) as f64 / 1e3;
+            let n = self.due.lock().unwrap().iter().filter(|d| **d).count();
+            eprintln!(
+                "project: {n} crates, {} threads, {:.2} ms; began at {:.2}, front ends until {:.2}, checks until \
+                    {:.2}, last crate until {:.2}",
+                self.threads,
+                start.elapsed().as_secs_f64() * 1e3,
+                ms(0),
+                ms(1),
+                ms(2),
+                ms(3)
+            );
+        }
+        0
+    }
+    /// Notes which files crate `i` has read, once that is done.
+    fn note_files(&self, i: usize, g: &G, began: u128) {
+        let env = Some(self.all[i].env);
+        let l = g
+            .files
+            .list()
+            .into_iter()
+            .filter(|f| !f.path.starts_with('<') || f.path.starts_with(load::TEXT))
+            .map(|f| {
+                let path = real(env, f.path.strip_prefix(load::TEXT).unwrap_or(f.path));
+                let (changed, len) = stamp(&path).filter(|s| s.0 + SHORTLY < began).unwrap_or((0, 0));
+                Stamp { path, changed, len, text: (f.s, f.e) }
+            })
+            .collect();
+        *self.files[i].lock().unwrap() = l;
+    }
+    /// Has one of the files of call `i` another text now?
+    fn is_changed(&self, i: usize) -> bool {
+        let src = GROUND.get().unwrap().src.as_ptr();
+        let mut l = self.files[i].lock().unwrap();
+        l.iter_mut().any(|f| {
+            let now = stamp(&f.path);
+            if now == Some((f.changed, f.len)) {
+                return false;
+            }
+            let Ok(new) = std::fs::read(&f.path) else { return true };
+            let old = unsafe { std::slice::from_raw_parts(src.add(f.text.0), f.text.1 - f.text.0) };
+            // The place in the tables is without a byte order mark.
+            if new.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&new) != old {
+                return true;
+            }
+            (f.changed, f.len) = now.unwrap_or((0, 0));
+            false
+        })
+    }
+    /// Builds again whatever has changed since the last time: these crates and all that need them. What `last` said,
+    /// if nothing has.
+    fn again(&'static self, last: i32) -> i32 {
+        let start = std::time::Instant::now();
+        let n = self.all.len();
+        // What did not come to its end has to be done in any case.
+        let mut due: Vec<bool> = (0..n)
+            .map(|i| match self.all[i].kind {
+                Kind::Run => !self.ended[i].load(Relaxed),
+                _ => !self.ended[i].load(Relaxed) || self.is_changed(i),
+            })
+            .collect();
+        for i in 0..n {
+            let c = &self.all[i];
+            let libs = c.o.externs.iter().filter_map(|e| self.makers.get(unended(&e.1))).copied();
+            due[i] |= libs.chain(c.needs.iter().copied()).any(|k| due[k]);
+        }
+        if !due.contains(&true) {
+            return last;
+        }
+        for i in (0..n).filter(|i| due[*i]) {
+            self.ended[i].store(false, Relaxed);
+            let old = self.first[i].load(Relaxed);
+            let w = shared::crate_window(old);
+            match take_windows((w.rows.1 - w.rows.0) as usize) {
+                Ok(no) => self.first[i].store(no, Relaxed),
+                Err(e) => {
+                    opts::error(&e, "");
+                    return AGAIN;
+                }
+            }
+        }
+        *self.due.lock().unwrap() = due;
+        self.build(start)
+    }
+    /// Waits for lines on the standard input. `build`: see `again`; the answer is a line `built`, the exit code and
+    /// milliseconds. Ends with the input.
+    fn serve(&'static self, mut last: i32) -> i32 {
+        println!("built {last} 0");
+        for l in std::io::stdin().lines() {
+            match l.as_deref() {
+                Ok("build") => {
+                    let start = std::time::Instant::now();
+                    crate::codes::forget();
+                    last = self.again(last);
+                    opts::end_of_report();
+                    println!("built {last} {:.2}", start.elapsed().as_secs_f64() * 1e3);
+                    if last == AGAIN {
+                        return last;
+                    }
+                }
+                Ok("memory") => memory(GROUND.get().unwrap()),
+                _ => break,
+            }
+        }
+        last
+    }
     /// Asks for what can be done at once; the rest follows from that. A crate is read as soon as those that it needs
     /// have been, up to their signatures. Of what is ready the one with the longest way behind it goes first. Bodies
     /// come when there is nothing to read.
     fn start(&'static self) {
-        self.note(0);
         let n = self.all.len();
         let mut left = vec![0; n];
-        for (i, c) in self.all.iter().enumerate() {
+        *self.began.lock().unwrap() = std::time::Instant::now();
+        let due = self.due.lock().unwrap().clone();
+        *self.users.lock().unwrap() = vec![vec![]; n];
+        for (i, c) in self.all.iter().enumerate().filter(|x| due[x.0]) {
             let libs = c.o.externs.iter().filter_map(|e| self.makers.get(unended(&e.1))).copied();
-            let l: std::collections::BTreeSet<usize> = libs.chain(c.needs.iter().copied()).collect();
+            let l: std::collections::BTreeSet<usize> = libs.chain(c.needs.iter().copied()).filter(|k| due[*k]).collect();
             left[i] = l.len();
             let mut users = self.users.lock().unwrap();
             l.into_iter().for_each(|k| users[k].push(i));
@@ -649,15 +796,16 @@ impl Project {
         for i in (0..n).rev() {
             way[i] = self.sizes[i] + users[i].iter().map(|k| way[*k]).max().unwrap_or(0);
         }
-        let ready: Vec<usize> = (0..n).filter(|i| left[*i] == 0).collect();
-        let _ = self.way.set(way);
+        let ready: Vec<usize> = (0..n).filter(|i| due[*i] && left[*i] == 0).collect();
+        *self.way.lock().unwrap() = way;
         *self.left.lock().unwrap() = left;
+        self.note(0);
         for i in ready {
             self.ask(i);
         }
     }
     fn ask(&'static self, i: usize) {
-        par::task((par::FIRST, self.way.get().unwrap()[i]), move || self.front(i));
+        par::task((par::FIRST, self.way.lock().unwrap()[i]), move || self.front(i));
     }
     /// Reads crate `i`, or compiles it if it is a program.
     fn front(&'static self, i: usize) {
@@ -672,6 +820,7 @@ impl Project {
         if let Err(e) = r {
             return self.fail(i, e);
         }
+        self.ended[i].store(kind != Kind::Lib, Relaxed);
         if kind == Kind::Lib {
             self.note(1);
             par::task((par::LATER, self.sizes[i]), move || self.check(i));
@@ -719,17 +868,18 @@ impl Project {
     }
     /// Checks the bodies of crate `i`.
     fn check(&'static self, i: usize) {
-        let g = CRATE[*self.done[i].get().unwrap() as usize].get().unwrap();
+        let g = CRATE[self.done[i].load(Acquire) as usize].get().unwrap();
         let began = self.now();
-        if let Err(e) = drive::check(g, &self.all[i].o, self.threads) {
-            self.fail(i, e);
+        match drive::check(g, &self.all[i].o, self.threads) {
+            Ok(()) => self.ended[i].store(true, Relaxed),
+            Err(e) => self.fail(i, e),
         }
         self.say("check", i, began);
         show(false);
         self.note(2);
     }
     fn now(&self) -> f64 {
-        self.began.elapsed().as_secs_f64() * 1e3
+        self.began.lock().unwrap().elapsed().as_secs_f64() * 1e3
     }
     /// With `PROJECT_LOG=1`: what was done from when to when.
     fn say(&self, what: &str, i: usize, began: f64) {
@@ -741,7 +891,7 @@ impl Project {
         }
     }
     fn note(&self, what: usize) {
-        self.times[what].store(self.began.elapsed().as_micros() as usize, Relaxed);
+        self.times[what].store(self.began.lock().unwrap().elapsed().as_micros() as usize, Relaxed);
     }
     /// Of several errors the first one of the plan is told.
     fn fail(&self, i: usize, e: Stop) {
@@ -814,8 +964,8 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
         only_lib: true,
     })
     .map_err(|_| "cannot read the library")?;
-    let (windows, sizes) = divide(GROUND.get().unwrap(), &all)?;
-    shared::set_windows(windows);
+    let sizes = sizes(&all);
+    let first = divide(GROUND.get().unwrap(), &sizes)?.into_iter().map(AtomicU16::new).collect();
     let mut makers = HashMap::new();
     for (i, c) in all.iter().enumerate() {
         for f in [&c.o.rlib, &c.o.rmeta] {
@@ -824,7 +974,7 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
             }
         }
     }
-    let done = all.iter().map(|_| OnceLock::new()).collect();
+    let done = all.iter().map(|_| AtomicU16::new(0)).collect();
     Ok(Project {
         time: o.time,
         threads: if o.threads == 0 { par::cores() } else { o.threads },
@@ -832,7 +982,11 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
         left: Default::default(),
         way: Default::default(),
         failed: Default::default(),
-        began: std::time::Instant::now(),
+        files: all.iter().map(|_| Default::default()).collect(),
+        ended: all.iter().map(|_| Default::default()).collect(),
+        due: Mutex::new(vec![true; all.len()]),
+        first,
+        began: Mutex::new(std::time::Instant::now()),
         times: Default::default(),
         on,
         std,

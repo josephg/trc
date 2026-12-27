@@ -56,6 +56,10 @@ struct Told {
 }
 static TOLD: Mutex<Told> = Mutex::new(Told { errors: 0, warnings: 0, codes: BTreeSet::new() });
 
+/// Another build begins, whose errors are counted from nothing.
+pub fn forget() {
+    *TOLD.lock().unwrap() = Told { errors: 0, warnings: 0, codes: BTreeSet::new() };
+}
 /// Counts an error, with its code, or a warning.
 #[cold]
 pub fn count(level: &str, code: Option<&str>) {

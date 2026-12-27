@@ -48,7 +48,8 @@ const STEP: usize = 12;
 /// Items have at most this many numbers: modules are told from other scopes by the bits above, see `mac::HYGIENIC`.
 pub const ITEMS: usize = 1 << 25;
 /// As many crates as there may be in a project.
-pub const CRATES: usize = 4096;
+/// Each time that a crate is read again after an edit counts.
+pub const CRATES: usize = 1 << 14;
 /// Tables with windows, by `VArr::table`; 0: none.
 pub const TABLES: usize = 24;
 /// Which crate has these rows, in units of `1 << STEP`. 0: the library, or nobody.
@@ -276,14 +277,18 @@ pub fn take_text(n: usize) -> usize {
     }
     at
 }
-static WINDOWS: std::sync::OnceLock<Vec<Window>> = std::sync::OnceLock::new();
-/// The windows of all crates, by number; that of number 0 is the library.
-pub fn set_windows(l: Vec<Window>) {
-    let _ = WINDOWS.set(l);
+/// The windows of all crates, by number; that of number 0 is the library. Memory that is not written is 0.
+fn windows() -> *mut Window {
+    static LIST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *LIST.get_or_init(|| reserve(CRATES * std::mem::size_of::<Window>()) as usize) as *mut Window
+}
+/// Adds the window number `w.no`, which nobody has asked for yet.
+pub fn add_window(w: Window) {
+    unsafe { windows().add(w.no as usize).write(w) };
 }
 #[inline]
 pub fn crate_window(no: u16) -> &'static Window {
-    &WINDOWS.get().unwrap()[no as usize]
+    unsafe { &*windows().add(no as usize) }
 }
 /// How many rows the library has in a table.
 pub fn ground_len(table: u8) -> usize {

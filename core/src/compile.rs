@@ -297,6 +297,7 @@ fn program<C: Gen + 'static>(
     threads: usize,
     mut clock: Clock,
 ) -> Result<(), Stop> {
+    project::begun(g);
     let errs = Errors::default();
     let only = opts::Opts { bin: String::new(), ..o.clone() };
     let bodies = Bodies::<C>::compile(g, &only, size, threads, false, &errs);
