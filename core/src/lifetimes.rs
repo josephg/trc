@@ -137,6 +137,8 @@ pub struct Hides {
     /// Does each one say `use<..>`?
     pub uses: bool,
 }
+/// Stands for an `impl Trait` in its own bounds, see `Fx::asks_at`: a parameter that no item has.
+pub(super) const ITSELF: Ty = t::PARAM0 + 60;
 /// The bound `who: tr<lifes, args, name = item>` or `who: tr(args) -> item`, with the name `Output`. A lifetime that is
 /// any at each use is `BOUND + 1` and up.
 #[derive(Clone, Debug)]
@@ -1929,8 +1931,8 @@ impl Fx<'_> {
         let m = format!("the lifetimes of a field of type `{}` are not known", self.tn(t));
         self.tl.known.unread.push((std::panic::Location::caller(), m));
     }
-    /// The bounds of the `impl Trait` at `start`, in the result of fn `f` with this signature, that are on traits which
-    /// are given something.
+    /// The bounds of the `impl Trait` at `start`, which is `ITSELF` in them, in the result of fn `f` with this
+    /// signature, that are on traits which are given something.
     pub(super) fn asks_at(&mut self, start: u32, f: u32, sig: &Sig) -> Vec<Ask> {
         let fun = &self.g.fns[f as usize];
         self.read(|fx| {
@@ -1945,7 +1947,7 @@ impl Fx<'_> {
                 (b.elides, b.inputs, fx.marking) = (super::slots::OUT, vec![(sig.left_out - 1, 0)], true);
             }
             let mut l = vec![];
-            fx.read_bounds(&[(start, Some(NONE))], &mut vec![], &mut vec![], Some(&mut l));
+            fx.read_bounds(&[(start, Some(ITSELF))], &mut vec![], &mut vec![], Some(&mut l));
             l
         })
         .unwrap_or_default()
@@ -1958,7 +1960,8 @@ impl Fx<'_> {
         }
         let g = self.g;
         let x = &g.atys[it as usize];
-        let asks = g.fn_that_hides(it).map_or(vec![], |f| self.asks_at(x.tok, f, sig));
+        let mut asks = g.fn_that_hides(it).map_or(vec![], |f| self.asks_at(x.tok, f, sig));
+        asks.retain(|a| a.who == ITSELF);
         let r: Rc<Vec<Pat>> = Rc::new(
             g.item_types(it)
                 .map(|(item, t)| {
@@ -3052,10 +3055,6 @@ impl Fx<'_> {
     /// What the bound `a`, which was read last, says of its associated types: `S: System<In: Input<Of = &'a u8>>` is
     /// `S: System` and `S::In: Input<Of = &'a u8>`.
     fn bounds_of_items(&mut self, fors: u32, a: &Ask, asks: &mut Vec<Ask>) {
-        // The bounds of an `impl Trait` are read without a type that they are about: its items have none either.
-        if a.who == NONE {
-            return;
-        }
         let g = self.g;
         let x = &g.traits[a.tr as usize];
         let types: Vec<Ty> = std::iter::once(a.who).chain(a.types.iter().copied()).collect();
