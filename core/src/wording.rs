@@ -222,6 +222,7 @@ impl G {
             args: args.to_vec(),
             asked: tr,
             is_formatted: false,
+            cast: None,
         };
         let e = CompileError::on(site, text.unwrap_or_else(|| self.unmet_text(tr, me, args)))
             .with_code(277)

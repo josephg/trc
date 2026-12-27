@@ -609,7 +609,16 @@ fn derive(g: &G, p: u32, end: u32, r: &mut u32) {
             continue;
         }
         if *r >> bit & 1 != 0 {
-            fail(q, format!("conflicting implementations of trait `{}`", g.name(t.payload())));
+            let text = format!("conflicting implementations of trait `{}`", g.name(t.payload()));
+            let error = CompileError::new(q, text).marking(crate::marks::Extent::Token);
+            // In this list or in one before it.
+            let before = (q.saturating_sub(64)..q).rev().find(|p| g.tok(*p) == t);
+            match before {
+                Some(p) => error
+                    .beside(p, crate::marks::Extent::Token, "first implementation here")
+                    .raise(),
+                None => error.raise(),
+            }
         }
         *r |= 1 << bit;
     }

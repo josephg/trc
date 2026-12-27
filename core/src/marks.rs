@@ -46,6 +46,8 @@ pub enum Extent {
     Place,
     /// An item without what it consists of: `struct A<B>`, `fn f(a: A) -> B`, `const C: D`, but `use a::b;`.
     Definition,
+    /// The same of the item that has the token in its head.
+    DefinitionAround,
     /// `a::b as c` in a `use`.
     Import,
     /// `move |a|`
@@ -61,7 +63,7 @@ pub enum Extent {
     /// Up to this token, and not the token itself.
     UpTo(u32),
 }
-pub const EXTENTS: [(&str, Extent); 24] = [
+pub const EXTENTS: [(&str, Extent); 25] = [
     ("token", Extent::Token),
     ("path", Extent::Path),
     ("named", Extent::Named),
@@ -81,6 +83,7 @@ pub const EXTENTS: [(&str, Extent); 24] = [
     ("thing", Extent::Thing),
     ("place", Extent::Place),
     ("definition", Extent::Definition),
+    ("around", Extent::DefinitionAround),
     ("import", Extent::Import),
     ("closure", Extent::Closure),
     ("parameter", Extent::Parameter),
@@ -161,7 +164,7 @@ pub fn behind(g: &G, q: u32, extent: Extent, msg: &str) -> u32 {
         Extent::Operand => g.skip_operand(q),
         Extent::Callee => g.skip_callee(q),
         Extent::Expr => g.skip_expr(q),
-        Extent::Type => g.skip_ty(q),
+        Extent::Type => spans::end_of_type(g, q),
         Extent::Pattern => g.skip_alts(q),
         Extent::Statement => g.stmt_end(q),
         Extent::Item => g.skip_item(q),
@@ -174,7 +177,7 @@ pub fn behind(g: &G, q: u32, extent: Extent, msg: &str) -> u32 {
         }
         Extent::Thing => behind_thing(g, q),
         Extent::Place => behind_place(g, q),
-        Extent::Definition => behind_definition(g, q),
+        Extent::Definition | Extent::DefinitionAround => behind_definition(g, q),
         Extent::Import => {
             let mut p = q + 1;
             while g.tok(p) == k::PATH && matches!(g.tok(p + 1).kind(), k::IDENT | k::KW | k::STAR | k::MACID) {
@@ -197,7 +200,7 @@ pub fn behind(g: &G, q: u32, extent: Extent, msg: &str) -> u32 {
         }
         Extent::Parameter => {
             let mut p = q;
-            while !matches!(g.tok(p).kind(), k::COMMA | k::RP | k::OR) {
+            while !matches!(g.tok(p).kind(), k::COMMA | k::RP | k::OR) && !matches!(g.tok(p), k::GT | k::SHR) {
                 p = if g.tok(p) == k::LT {
                     g.skip_angles(p)
                 } else {
@@ -296,7 +299,9 @@ fn behind_definition(g: &G, q: u32) -> u32 {
         }
         return p;
     }
-    behind_head(g, p)
+    // A fn without a body has its `;`.
+    let end = behind_head(g, p);
+    end + u32::from(g.tok(end).kind() == k::SEMI)
 }
 
 fn behind_head(g: &G, mut q: u32) -> u32 {

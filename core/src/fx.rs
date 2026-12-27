@@ -23378,6 +23378,7 @@ impl<'g> Fx<'g> {
     #[cold]
     pub fn no_size(&self, mut t: Ty, tk: u32) -> ! {
         // Of a struct whose last field has no size that is the culprit.
+        let whole_type = t;
         while !t.is_local() && mods(t) == 0 && matches!(self.g.tys[t], Tk::App(..) | Tk::Struct(_)) {
             match self.g.tail_type(t) {
                 t::UNIT => break,
@@ -23390,7 +23391,25 @@ impl<'g> Fx<'g> {
             None
         };
         let tk = of_value.unwrap_or(tk);
-        fail(tk, format!("the size for values of type `{}` cannot be known at compilation time", self.tn(t)))
+        let text = format!("the size for values of type `{}` cannot be known at compilation time", self.tn(t));
+        let error = CompileError::new(tk, text);
+        if whole_type == t {
+            error.raise();
+        }
+        let (whole, part) = crate::typenames::telling(|| (self.tn(whole_type), self.tn(t)));
+        let last_field = self
+            .adt_of(whole_type)
+            .and_then(|a| crate::fail::unless_wrong(|| crate::sizeless::last_field(self.g, &self.g.adts[a])).flatten());
+        let why = Remark {
+            level: "note",
+            text: format!("required because it appears within the type `{whole}`"),
+            places: last_field.into_iter().collect(),
+            ..Remark::default()
+        };
+        error
+            .help(format!("within `{whole}`, the trait `Sized` is not implemented for `{part}`"))
+            .remark(why)
+            .raise()
     }
     /// The same for a part of a type that is read: in an alias it is an error only where that is used.
     #[cold]

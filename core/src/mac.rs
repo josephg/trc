@@ -6166,7 +6166,8 @@ impl G {
             *e = CompileError::new(self.no_semi(e.tok), "expected `;`");
         }
         if e.at.is_none() && e.tok != NONE {
-            e.tok = crate::spans::begin(self, &e.msg, e.tok);
+            let begins = e.more.as_ref().and_then(|more| more.begins);
+            e.tok = begins.unwrap_or_else(|| crate::spans::begin(self, &e.msg, e.tok));
         }
         let q = e.tok;
         e.tok = self.srcpos(q);
