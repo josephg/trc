@@ -20,6 +20,9 @@ impl Random {
     }
 }
 pub const INTS: [Type; 4] = [Type::I8, Type::I16, Type::I32, Type::I64];
+const FLOATS: [Type; 2] = [Type::F32, Type::F64];
+const ODD_FLOATS: [f64; 12] =
+    [0.0, -0.0, 1.0, -1.5, 255.0, -129.0, 2147483648.0, 9.3e18, 1.9e19, -1e30, f64::INFINITY, f64::NAN];
 pub struct Maker {
     r: Random,
     b: Builder,
@@ -36,6 +39,15 @@ impl Maker {
     fn any(&mut self, t: Type) -> Value {
         let l: Vec<Variable> = self.variables.iter().filter(|v| v.1 == t).map(|v| v.0).collect();
         match self.r.below(5) {
+            0 if t.is_float() => {
+                let x = self.r.of(&ODD_FLOATS);
+                let bits = if t == Type::F32 {
+                    (x as f32).to_bits() as u64
+                } else {
+                    x.to_bits()
+                };
+                self.b.pure(Pure::Const(t, bits))
+            }
             0 => {
                 let n = self.r.of(&[0, 1, 2, 7, 8, 255, -1, 1 << 31, 12345678912345]);
                 self.b.f.number(t, n)
@@ -52,8 +64,56 @@ impl Maker {
         let x = self.r.of(&l);
         self.b.write(self.at, x, v);
     }
+    /// Which of the many that are no number comes out is nobody's business: it becomes one of them.
+    fn known(&mut self, v: Value) -> Value {
+        let t = self.b.f.type_of(v);
+        let bits = if t == Type::F32 {
+            f32::NAN.to_bits() as u64
+        } else {
+            f64::NAN.to_bits()
+        };
+        let one = self.b.pure(Pure::Const(t, bits));
+        let is_number = self.b.pure(Pure::Compare(Compare::FloatEqual, v, v));
+        self.b.pure(Pure::Select(is_number, v, one))
+    }
+    fn float(&mut self) -> Value {
+        use Binary::*;
+        let t = self.r.of(&FLOATS);
+        let (x, y) = (self.any(t), self.any(t));
+        let p = match self.r.below(9) {
+            0..=2 => Pure::Binary(self.r.of(&[FloatAdd, FloatSub, FloatMul, FloatDiv]), x, y),
+            3 => Pure::Unary(self.r.of(&[Unary::FloatNeg, Unary::FloatAbs, Unary::Sqrt]), x),
+            4 => {
+                let i = self.r.of(&INTS);
+                let v = self.any(i);
+                Pure::Convert(self.r.of(&[Convert::SignedToFloat, Convert::UnsignedToFloat]), t, v)
+            }
+            5 | 6 => {
+                let i = self.r.of(&INTS);
+                Pure::Convert(self.r.of(&[Convert::FloatToSigned, Convert::FloatToUnsigned]), i, x)
+            }
+            7 => {
+                let (from, to) = self.r.of(&[(Type::F32, Type::F64), (Type::F64, Type::F32)]);
+                let v = self.any(from);
+                Pure::Convert(Convert::FloatToFloat, to, v)
+            }
+            _ => {
+                let q = self.truth();
+                Pure::Select(q, x, y)
+            }
+        };
+        let v = self.b.pure(p);
+        if self.b.f.type_of(v).is_float() {
+            self.known(v)
+        } else {
+            v
+        }
+    }
     fn compute(&mut self) -> Value {
         use Binary::*;
+        if self.r.below(4) == 0 {
+            return self.float();
+        }
         let t = self.r.of(&INTS);
         let (x, y) = (self.any(t), self.any(t));
         let p = match self.r.below(8) {
@@ -89,6 +149,15 @@ impl Maker {
     }
     fn truth(&mut self) -> Value {
         use Compare::*;
+        if self.r.below(6) == 0 {
+            let t = self.r.of(&FLOATS);
+            let (x, y) = (self.any(t), self.any(t));
+            return self.b.pure(Pure::Compare(
+                self.r.of(&[FloatEqual, FloatNotEqual, FloatLess, FloatLessEqual]),
+                x,
+                y,
+            ));
+        }
         let t = self.r.of(&INTS);
         let (x, y) = (self.any(t), self.any(t));
         let o = self
@@ -168,12 +237,21 @@ impl Maker {
                     }
                     _ => {
                         let mut arguments = vec![self.any(Type::I32), self.any(Type::I64)];
+                        if self.r.below(3) == 0 {
+                            // More than there are registers for.
+                            arguments.extend((0..7).map(|_| self.any(Type::I64)));
+                        }
                         // An address that somebody else gets, now and then.
-                        if self.r.below(12) == 0 {
+                        if arguments.len() == 2 && self.r.below(12) == 0 {
                             let s = self.r.of(&self.slots);
                             arguments.push(self.b.pure(Pure::SlotAddress(s, 0)));
                         }
-                        let callee = Callee::Symbol(self.r.of(&self.symbols));
+                        // The fourth takes nine.
+                        let callee = Callee::Symbol(if arguments.len() > 3 {
+                            derust_opt::entity::Key::new(3)
+                        } else {
+                            self.r.of(&self.symbols)
+                        });
                         let v = self
                             .b
                             .f
@@ -215,18 +293,24 @@ impl Maker {
                 }
                 _ => {
                     // A division behind its check, or only the check.
-                    let (x, y) = (self.any(Type::I32), self.any(Type::I32));
-                    let zero = self.b.f.number(Type::I32, 0);
+                    let t = self.r.of(&INTS);
+                    let (x, y) = (self.any(t), self.any(t));
+                    let zero = self.b.f.number(t, 0);
                     let q = self.b.pure(Pure::Compare(Compare::Equal, y, zero));
                     let (bad, good) = self.branch(q);
                     self.b.f.blocks[bad].end = End::Trap(self.r.of(&self.traps));
                     self.at = good;
                     if self.r.below(2) == 0 {
-                        let v = self
-                            .b
-                            .f
-                            .step(good, Effect::Divide(self.r.of(&[Division::Unsigned, Division::RemUnsigned]), x, y))
-                            [0];
+                        let o = self.r.of(&[
+                            Division::Unsigned,
+                            Division::RemUnsigned,
+                            Division::Signed,
+                            Division::RemSigned,
+                        ]);
+                        // The smallest number has no positive one of its size: with that bit away there is none.
+                        let most = self.b.f.number(t, (t.mask() >> 1) as i64);
+                        let x = self.b.pure(Pure::Binary(Binary::And, x, most));
+                        let v = self.b.f.step(good, Effect::Divide(o, x, y))[0];
                         self.set(v);
                     }
                 }
@@ -239,7 +323,7 @@ pub fn body(seed: u64) -> Func {
     let mut b = Builder::default();
     let entry = b.f.block();
     let mut variables = vec![];
-    for t in INTS {
+    for t in INTS.into_iter().chain(FLOATS) {
         for _ in 0..3 {
             let x = b.variable(t);
             let v = b.f.parameter(entry, t);

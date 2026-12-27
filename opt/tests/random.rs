@@ -19,7 +19,7 @@ fn result(f: &Func, seed: u64) -> (Outcome, World) {
     let mut r = Random(seed | 1);
     let mut world = World { memory: (0..128).map(|_| r.next() as u8).collect(), calls: vec![] };
     let odd = [0, 1, 2, 255, 1 << 31, u64::MAX];
-    let mut l: Vec<u64> = (0..12).map(|_| if r.below(3) == 0 { r.of(&odd) } else { r.next() }).collect();
+    let mut l: Vec<u64> = (0..18).map(|_| if r.below(3) == 0 { r.of(&odd) } else { r.next() }).collect();
     l.push(MEMORY);
     let end = run(f, &l, &mut world, 200_000);
     (end, world)
@@ -27,7 +27,9 @@ fn result(f: &Func, seed: u64) -> (Outcome, World) {
 /// Calls are given addresses in the frame, which are others after a stage has taken slots away.
 fn without_addresses((end, mut world): (Outcome, World)) -> (Outcome, World) {
     for (_, l) in &mut world.calls {
-        l.truncate(2);
+        if l.len() == 3 {
+            l.truncate(2);
+        }
     }
     (end, world)
 }
@@ -39,7 +41,7 @@ fn check(name: &str, seed: u64, before: &Func, after: &Func) {
         f.blocks.iter().any(|b| {
             b.1.steps
                 .iter()
-                .any(|s| matches!(&s.effect, Effect::Call { arguments, .. } if arguments.len() > 2))
+                .any(|s| matches!(&s.effect, Effect::Call { arguments, .. } if arguments.len() == 3))
         })
     };
     if has_address(before) {

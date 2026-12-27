@@ -43,14 +43,18 @@ global_asm!(
     // Calls leave nothing where they need not.
     ".macro callee n",
     "callee_\\n: test rsp, 8; jz 5f; mov edx, \\n; sub rsp, 8; call {called}; add rsp, 8",
-    "mov ecx, 0x7eadbeef; mov edx, ecx; mov esi, ecx; mov edi, ecx; mov r8, rcx; mov r9, rcx; mov r10, rcx; mov r11, rcx",
-    "vmovq xmm0, rcx; vmovq xmm1, rcx; vmovq xmm2, rcx; vmovq xmm3, rcx; vmovq xmm7, rcx; vmovq xmm15, rcx",
-    "ret",
+    "jmp 6f",
     "5: ud2",
     ".endm",
     "callee 0", "callee 1", "callee 2",
+    "callee_3: push [rsp + 24]; push [rsp + 24]; push [rsp + 24]; call {called_with_nine}; add rsp, 24",
+    "6: mov ecx, 0x7eadbeef; mov edx, ecx; mov esi, ecx; mov edi, ecx; mov r8, rcx; mov r9, rcx; mov r10, rcx; mov r11, rcx",
+    "vmovq xmm0, rcx; vmovq xmm1, rcx; vmovq xmm2, rcx; vmovq xmm3, rcx; vmovq xmm7, rcx; vmovq xmm15, rcx",
+    "ret",
+
     ".bss", ".balign 8", "saved_sp: .quad 0", ".text",
     called = sym called,
+    called_with_nine = sym called_with_nine,
 );
 extern "C" {
     fn run_code(code: *const c_void, registers: *const u64, stack: *const u64, words: usize, results: *mut u64) -> u64;
@@ -62,19 +66,28 @@ extern "C" {
     fn callee_0();
     fn callee_1();
     fn callee_2();
+    fn callee_3();
     fn mmap(at: *mut c_void, n: usize, protect: i32, flags: i32, file: i32, offset: i64) -> *mut c_void;
 }
 thread_local!(static CALLS: RefCell<Vec<(Callee, Vec<u64>)>> = const { RefCell::new(vec![]) });
 /// As `interp` has it.
-extern "C" fn called(a: u64, b: u64, n: u64) -> u64 {
+fn call(n: usize, l: Vec<u64>) -> u64 {
     CALLS.with_borrow_mut(|calls| {
-        let mix = [a, b]
+        let start = calls.len() as u64 + 1;
+        let mix = l
             .iter()
-            .fold(calls.len() as u64 + 1, |h, x| (h ^ x).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29));
-        calls.push((Callee::Symbol(Symbol::new(n as usize)), vec![a, b]));
+            .fold(start, |h, x| (h ^ x).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29));
+        calls.push((Callee::Symbol(Symbol::new(n)), l));
         // Above its type may be anything.
         mix & Type::I32.mask() | 0xabcd_0000_0000_0000
     })
+}
+extern "C" fn called(a: u64, b: u64, n: u64) -> u64 {
+    call(n as usize, vec![a, b])
+}
+#[allow(clippy::too_many_arguments)]
+extern "C" fn called_with_nine(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64, i: u64) -> u64 {
+    call(3, vec![a, b, c, d, e, f, g, h, i])
 }
 /// Memory for code, near to this program so that calls reach.
 struct Place(*mut u8);
@@ -93,7 +106,7 @@ impl Place {
         unsafe { std::ptr::copy_nonoverlapping(o.bytes.as_ptr(), self.0, o.bytes.len()) };
         for r in &o.relocations {
             let to = match r.to {
-                Goes::Symbol(s) => [callee_0 as *const (), callee_1 as _, callee_2 as _][s.index()],
+                Goes::Symbol(s) => [callee_0 as *const (), callee_1 as _, callee_2 as _, callee_3 as _][s.index()],
                 Goes::Trap(t) => [trap_0 as *const (), trap_1 as _, trap_2 as _, trap_3 as _, trap_4 as _][t.index()],
             };
             let at = self.0 as i64 + r.at as i64;
@@ -138,17 +151,17 @@ fn gives_an_address_away(f: &Func) -> bool {
     f.blocks.iter().any(|b| {
         b.1.steps
             .iter()
-            .any(|s| matches!(&s.effect, Effect::Call { arguments, .. } if arguments.len() > 2))
+            .any(|s| matches!(&s.effect, Effect::Call { arguments, .. } if arguments.len() == 3))
     })
 }
 fn check(p: &Place, name: &str, seed: u64, f: &Func) {
     p.put(f);
     for n in 0..4 {
         let mut r = Random((seed * 8 + n) | 1);
-        let mut world = World { memory: (0..256).map(|_| r.next() as u8).collect(), calls: vec![] };
+        let mut world = World { memory: (0..320).map(|_| r.next() as u8).collect(), calls: vec![] };
         let mut native = world.clone();
         let odd = [0, 1, 2, 255, 1 << 31, u64::MAX];
-        let mut l: Vec<u64> = (0..12).map(|_| if r.below(3) == 0 { r.of(&odd) } else { r.next() }).collect();
+        let mut l: Vec<u64> = (0..18).map(|_| if r.below(3) == 0 { r.of(&odd) } else { r.next() }).collect();
         l.push(MEMORY);
         let should = run(f, &l, &mut world, 200_000);
         let (end, results) = p.run(&l, &mut native);
@@ -170,6 +183,16 @@ fn check(p: &Place, name: &str, seed: u64, f: &Func) {
             1000 => Outcome::Wrong("a register was not kept".into()),
             n => Outcome::Trapped(Trap::new(n as usize - 1)),
         };
+        if native != world {
+            for (n, (is, should)) in native.memory.chunks(8).zip(world.memory.chunks(8)).enumerate() {
+                if is != should {
+                    println!("memory at {}: {is:x?}, but it should be {should:x?}", 8 * n);
+                }
+            }
+            for (n, (is, should)) in native.calls.iter().zip(&world.calls).enumerate().filter(|x| x.1 .0 != x.1 .1) {
+                println!("call {n}: {is:x?}, but it should be {should:x?}");
+            }
+        }
         assert!(is == should && native == world, "seed {seed}, {name}: {is:?}, but it should be {should:?}\n{f}");
     }
 }
