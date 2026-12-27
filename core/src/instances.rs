@@ -2,18 +2,19 @@
 //! read those that come out of order.
 use crate::{
     ceval,
-    cg::Gen,
+    cg::{Gen, RelocTarget},
     fx,
     fx::Fx,
-    glob::{self, *},
+    glob::{self, CodeRef, *},
     image, inline, ir, lines, link, mention, opt,
-    par::par,
+    par::{self, par},
     pre,
     report::Errors,
     util::*,
 };
-use std::sync::atomic::{AtomicUsize, Ordering::*};
-use std::sync::Mutex;
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::*};
+use std::sync::{Condvar, Mutex};
 use std::time::Instant;
 
 pub static DUMP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("DUMP").is_some());
@@ -78,6 +79,234 @@ pub fn instances<C: Gen>(
     first.store(next.load(Relaxed), Relaxed);
     cgs.lock().unwrap().extend(done.into_inner().unwrap());
     left.into_inner()
+}
+
+/// In `G::calls`: this is an object, and not an instance.
+const OBJECT: u32 = 1 << 31;
+/// A program of a project: makes the code of all that `roots` lead to, unless some program has made it. What it needs
+/// is sealed when this is done. Whoever has nothing to do helps.
+pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize, errs: &Errors) {
+    const SEEN: [usize; 2] = [1 << 26, 1 << 24];
+    let seen = SEEN.map(|n| crate::util::lend(n) as usize);
+    let is_new = |set: usize, i: u32| {
+        let at = unsafe { std::sync::atomic::AtomicU8::from_ptr((seen[set] as *mut u8).add(i as usize)) };
+        at.load(Relaxed) == 0 && at.swap(1, Relaxed) == 0
+    };
+    // Instances to look at; how many are waiting there or being looked at.
+    let (todo, open) = (Mutex::new(vec![]), AtomicUsize::new(0));
+    // Those who have nothing to do sleep here for a moment.
+    let more = Condvar::new();
+    let wanted = AtomicBool::new(false);
+    let add = |l: Vec<u32>| {
+        if !l.is_empty() {
+            open.fetch_add(l.len(), SeqCst);
+            todo.lock().unwrap().extend(l);
+            more.notify_one();
+            par::call(&wanted);
+        }
+    };
+    // Those that this program can use in place of `calls`, objects followed. New ones only.
+    let follow = |calls: &[u32], new: &mut Vec<u32>| {
+        let mut objects = vec![];
+        let instance = |i: u32, new: &mut Vec<u32>| {
+            let i = if i < g.base.insts && g.unfit(i) {
+                g.again(i, 0)
+            } else {
+                i
+            };
+            if is_new(0, i) {
+                new.push(i);
+            }
+        };
+        for x in calls {
+            if x & OBJECT == 0 {
+                instance(*x, new);
+            } else if is_new(1, x & !OBJECT) {
+                objects.push(x & !OBJECT);
+            }
+        }
+        while let Some(o) = objects.pop() {
+            let code = if o < g.base.objs {
+                g.old_code(o as usize)
+            } else {
+                match g.objcode.raw_get(o) {
+                    0 => CodeRef::NONE,
+                    b => CodeRef::from_bits(b.wrapping_sub(1)),
+                }
+            };
+            if let Some(i) = instance_behind(g, code) {
+                instance(i, new);
+            }
+            objects.extend(g.ob(o as usize).relocs.iter().map(|r| r.1).filter(|o| is_new(1, *o)));
+        }
+    };
+    let mut first = vec![];
+    let l: Vec<u32> = roots.iter().filter_map(|r| instance_behind(g, *r)).collect();
+    follow(&l, &mut first);
+    add(first);
+    let used: Mutex<Vec<usize>> = Mutex::new(vec![]);
+    let work = |me: usize| {
+        let mut tired = 0;
+        // The place of its buffer, once there is something in it.
+        let (mut w, mut place): (Option<Worker<C>>, Option<usize>) = (None, None);
+        let buffer = || C::new(64 << 20, 1 << 12);
+        let seal = |w: &mut Option<Worker<C>>, place: &mut Option<usize>| {
+            if let (Some(w), Some(p)) = (w, place.take()) {
+                g.codes.seal(p, std::mem::replace(&mut w.c, buffer()));
+            }
+        };
+        let old = show(true);
+        let (mut own, mut wait, mut places): (Vec<u32>, Vec<u32>, HashSet<usize>) = Default::default();
+        while errs.none() && !g.halt.load(Relaxed) {
+            let Some(i) = own.pop().or_else(|| {
+                let mut l = todo.lock().unwrap();
+                let n = (l.len() / (2 * threads)).clamp(1, 32).min(l.len());
+                let at = l.len() - n;
+                own.extend(l.drain(at..));
+                own.pop()
+            }) else {
+                // Others may be waiting for what is here, and this one may have to wait for them.
+                seal(&mut w, &mut place);
+                own.append(&mut wait);
+                if !own.is_empty() {
+                    // Another program makes these.
+                    par::wait(&mut tired);
+                    continue;
+                }
+                if open.load(SeqCst) == 0 {
+                    more.notify_all();
+                    break;
+                }
+                let l = todo.lock().unwrap();
+                if !l.is_empty() {
+                    continue;
+                }
+                let (l, slept) = more.wait_timeout(l, std::time::Duration::from_micros(200)).unwrap();
+                // Then it is of more use elsewhere. The one who has begun this stays.
+                if me != 0 && slept.timed_out() && l.is_empty() {
+                    break;
+                }
+                continue;
+            };
+            let m = g.made.spot(i as usize);
+            let state = unsafe { AtomicU32::from_ptr(&raw mut (*m).state) };
+            if i < g.base.insts {
+                // Of the image, whose code is there.
+                let b = g.pbatch[i as usize];
+                let calls = calls_of(g, &g.codes.all::<C>()[b.worker as usize], &b);
+                let mut new = vec![];
+                follow(&calls, &mut new);
+                add(new);
+                open.fetch_sub(1, SeqCst);
+                continue;
+            }
+            match state.compare_exchange(0, 1, SeqCst, SeqCst) {
+                Ok(_) => {
+                    let x = w.get_or_insert_with(|| Worker {
+                        g,
+                        c: buffer(),
+                        fx: None,
+                        inl: None,
+                        own: ir::Own::default(),
+                    });
+                    let p = *place.get_or_insert_with(|| g.codes.place());
+                    let b = x.batch(i as usize, p - g.old.parts.len(), errs);
+                    g.pbatch.set(i as usize, b);
+                    let calls = if b.end_fn == u32::MAX {
+                        vec![]
+                    } else {
+                        calls_of(g, &x.c, &b)
+                    };
+                    let first = g.calls.extend(&calls);
+                    unsafe {
+                        (&raw mut (*m).first).write(first);
+                        (&raw mut (*m).n).write(calls.len() as u32);
+                    }
+                    state.store(2, SeqCst);
+                    // Not too much in one piece: other programs wait for it.
+                    if x.c.code().n > 256 << 10 {
+                        seal(&mut w, &mut place);
+                    }
+                }
+                Err(1) => {
+                    wait.push(i);
+                    continue;
+                }
+                Err(_) => {}
+            }
+            places.insert(g.pbatch[i as usize].worker as usize);
+            let (first, n) = unsafe { ((*m).first, (*m).n) };
+            let mut new = vec![];
+            follow(g.calls.slice(first as usize, n as usize), &mut new);
+            // Some for others, if they have nothing.
+            if new.len() > 1 && todo.lock().unwrap().is_empty() {
+                add(new.split_off(1));
+            }
+            open.fetch_add(new.len(), SeqCst);
+            own.extend(new);
+            open.fetch_sub(1, SeqCst);
+        }
+        seal(&mut w, &mut place);
+        show(old);
+        pre::loud();
+        used.lock().unwrap().extend(places);
+    };
+    par::crowd(threads, work, &wanted);
+    for (p, n) in seen.into_iter().zip(SEEN) {
+        crate::util::hand_back(p as *mut u8, n);
+    }
+    if errs.none() {
+        for p in used.into_inner().unwrap() {
+            let mut n = 0;
+            while !g.codes.is_sealed(p) {
+                par::wait(&mut n);
+            }
+        }
+    }
+}
+/// The instance that `code` is, or the one of the plain fn that it names, if that has a body in this program.
+fn instance_behind(g: &G, code: CodeRef) -> Option<u32> {
+    if let Some(i) = code.as_instance() {
+        return Some(i);
+    }
+    let mut f = code.as_fn()?;
+    let x = &g.fns[f as usize];
+    if x.body == 0 && x.import & crate::attr::OWN != 0 {
+        f = x.import & !crate::attr::OWN;
+    }
+    (g.fns[f as usize].body != 0).then(|| g.instance(f, t::UNIT, 0))
+}
+/// What the code of batch `b` refers to. Declared fns are kept as they are: what they lead to is for each program to
+/// say.
+fn calls_of<C: Gen>(g: &G, c: &C, b: &link::Batch) -> Vec<u32> {
+    let mut l = vec![];
+    let code = |x: CodeRef, l: &mut Vec<u32>| match x.as_instance() {
+        Some(i) => l.push(i),
+        // A declaration stands for itself, as an object that has its code.
+        None => l.extend(x.as_fn().map(|_| OBJECT | g.fn_obj(x))),
+    };
+    for r in &c.relocs()[b.first_reloc as usize..b.end_reloc as usize] {
+        match r.refers_to() {
+            RelocTarget::Code(x) | RelocTarget::Address(x) => code(x, &mut l),
+            RelocTarget::Object(o) => l.push(OBJECT | o as u32),
+            RelocTarget::Routine(_) => {}
+        }
+    }
+    if g.unwind {
+        c.unw().refs(b).into_iter().for_each(|x| code(x, &mut l));
+    }
+    l.sort_unstable();
+    l.dedup();
+    l
+}
+
+/// The code of the library is the first in the list of buffers; an empty one behind it ends that, for those who go over
+/// it.
+pub fn first_codes<C: Gen>(g: &G) {
+    for p in &g.old.parts {
+        g.codes.seal(g.codes.place(), C::old(&p.raw));
+    }
+    g.codes.seal(g.codes.place(), C::new(1 << 16, 1 << 12));
 }
 
 /// What a thread needs to make the code of instances. The parts for bodies are made when the first one asks for them.
@@ -295,7 +524,7 @@ fn body_for(g: &'static G, ins: Instance, fx: &mut Option<Fx<'static>>) -> (*con
     }
     let b = if let Some(c) = closure {
         g.clo_ir(c, fx)
-    } else if ins.f >= g.base.fns && ins.f < *g.dfn0 {
+    } else if g.win.no == 0 && ins.f >= g.base.fns && ins.f < *g.dfn0 {
         g.gbodies.raw_get(ins.f)
     } else {
         // Also one without parameters: read a second time for the pass, its closures and constants would be there
@@ -457,10 +686,37 @@ pub fn wide_ir<'g>(g: &'g G, f: u32, thunk: bool, fx: &mut fx::Fx<'g>) -> *const
     }) as *const ir::Kept
 }
 
+/// The message of an error that somebody else tells.
+pub const ELSEWHERE: &str = "error in a dependency";
 /// The IR of generic fn `f` of another crate, which is made by whoever asks first. The others wait: that depends on no
 /// other body.
 pub fn dep_body<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
     let slot = unsafe { AtomicUsize::from_ptr(g.gbodies.spot(f as usize) as *mut usize) };
+    // One of another crate of a project is read as that crate does, which checks it: nobody will do that later.
+    if g.win.no != 0 && f >= g.win.first_row() {
+        let p = slot.load(Acquire);
+        if p > 2 {
+            return p as *const ir::Kept;
+        }
+        let no = crate::shared::crate_of_row(f);
+        if no != g.win.no {
+            let owner = crate::project::table_of(no);
+            // What is wrong in it is for that crate to tell.
+            let read = guard(|| image::at_home(|| fx::with_kept(owner, true, |fx| dep_body(owner, f, fx))));
+            return read.unwrap_or_else(|_| fail(0, ELSEWHERE));
+        }
+    }
+    // One of a project with hidden types is read as its own crate does, so that these are the same for all.
+    if g.win.no != 0 && f >= g.win.first_row() && g.fns[f as usize].opaques != 0 && slot.load(Acquire) <= 2 {
+        let g: &'static G = unsafe { &*(g as *const G) };
+        let fx: &mut fx::Fx<'static> = unsafe { std::mem::transmute(&mut *fx) };
+        if let Err(e) = own_body(g, f, fx) {
+            fx.anew();
+            std::panic::resume_unwind(Box::new(e));
+        }
+        return slot.load(Acquire) as *const ir::Kept;
+    }
+    let mut tired = 0;
     loop {
         match slot.load(Acquire) {
             0 => {
@@ -487,8 +743,8 @@ pub fn dep_body<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
                     }
                 }
             }
-            1 => std::thread::yield_now(),
-            2 => fail(0, "error in a dependency"),
+            1 => par::wait(&mut tired),
+            2 => fail(0, ELSEWHERE),
             p => return p as *const ir::Kept,
         }
     }
@@ -627,10 +883,18 @@ pub fn own_body(g: &'static G, f: u32, fx: &mut fx::Fx) -> Result<(), CompileErr
         std::thread::yield_now();
     }
     let r = guard(|| {
-        fx.func(f as usize);
-        fx.publish();
-        g.gbodies.set(f as usize, fx.b.keep(g));
-        if g.fns[f as usize].np == 0 {
+        let mut read = || {
+            fx.func(f as usize);
+            fx.publish();
+            fx.b.keep(g)
+        };
+        let k = if f < g.base.fns {
+            image::within(g, g.fns[f as usize].module, read)
+        } else {
+            read()
+        };
+        unsafe { AtomicUsize::from_ptr(g.gbodies.spot(f as usize) as *mut usize) }.store(k as usize, Release);
+        if g.fns[f as usize].np == 0 && f >= g.base.fns {
             g.lates.lock().unwrap().push(f);
         }
     });

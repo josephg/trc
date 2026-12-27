@@ -1,6 +1,7 @@
 //! Memory primitives. Everything large lives in reserved virtual memory: arrays never move, never
 //! copy on growth, and only pay for the pages they touch.
 use std::cell::UnsafeCell;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ops::{Deref, Index};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
@@ -16,7 +17,9 @@ pub fn reserve(bytes: usize) -> *mut u8 {
     const ALL: usize = 32 << 30;
     static ROOM: Spin<(usize, usize)> = Spin(AtomicUsize::new(0), UnsafeCell::new((0, 0)));
     // What is smaller than this is there to be used.
-    if !(64 << 20..=ALL / 8).contains(&bytes) {
+    // In a project hundreds of crates ask, and each mapping makes all faults and the end of the process slower.
+    let least = if crate::project::on() { 0 } else { 64 << 20 };
+    if !(least..=ALL / 8).contains(&bytes) {
         let p = reserve_one(bytes);
         MAPS.add(p as usize, bytes);
         return p;
@@ -26,10 +29,11 @@ pub fn reserve(bytes: usize) -> *mut u8 {
     let n = bytes.next_multiple_of(PAGE);
     if l.1 - l.0 < n {
         let p = reserve_one(ALL) as usize;
+        BLOCKS.add(p, ALL);
         *l = (p, p + ALL);
     }
     l.0 += n;
-    MAPS.add(l.0 - n, n);
+    MAPS.add((l.0 - n) | CUT, n);
     (l.0 - n) as *mut u8
 }
 fn reserve_one(bytes: usize) -> *mut u8 {
@@ -261,6 +265,33 @@ impl<const N: usize> Pieces<N> {
         self.taken.load(Acquire).min(N)
     }
 }
+/// Memory that is lent for a while in a process that stays: by size, the pieces that nobody has now. They are all 0.
+static LENT: std::sync::Mutex<std::collections::BTreeMap<usize, Vec<usize>>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// At least so many bytes, all 0, for as long as `hand_back` does not get them. Few sizes, so that pieces fit again.
+pub fn lend(bytes: usize) -> *mut u8 {
+    let n = bytes.max(1 << 20).next_power_of_two();
+    let old = LENT.lock().unwrap().get_mut(&n).and_then(|l| l.pop());
+    old.map_or_else(|| reserve(n), |p| p as *mut u8)
+}
+/// The same as `hand_back` for memory that is all 0 again: its pages stay, so that the next one has no faults.
+pub fn hand_back_clean(p: *mut u8, bytes: usize) {
+    let n = bytes.max(1 << 20).next_power_of_two();
+    LENT.lock().unwrap().entry(n).or_default().push(p as usize);
+}
+/// Returns what `lend` has given for `bytes`. Nobody may use it any more.
+pub fn hand_back(p: *mut u8, bytes: usize) {
+    let n = bytes.max(1 << 20).next_power_of_two();
+    #[cfg(target_os = "linux")]
+    let ok = unsafe { madvise(p as *mut c_void, n, 4) == 0 }; // MADV_DONTNEED: what is read next is 0
+                                                              // New pages in the same place.
+    #[cfg(not(target_os = "linux"))]
+    let ok = unsafe { mmap(p as *mut c_void, n, 3, 0x1002 | 0x40 | 0x10, -1, 0) as usize == p as usize };
+    // Else it stays as it is, and is not used again.
+    if ok {
+        LENT.lock().unwrap().entry(n).or_default().push(p as usize);
+    }
+}
 /// What was reserved, for `give_back` and `let_go`. All of it has room: Linux allows a process no more than 65530
 /// mappings. The part that is not used costs nothing.
 static MAPS: Pieces<65536> = Pieces::new();
@@ -274,6 +305,10 @@ pub fn reserve_kept(bytes: usize) -> *mut u8 {
 }
 /// In the place where memory starts: it stays.
 const KEPT: usize = 1;
+/// The same: it is a part of one of `BLOCKS`.
+const CUT: usize = 2;
+/// The mappings that `reserve` cuts tables from.
+static BLOCKS: Pieces<1024> = Pieces::new();
 /// How many pieces of `MAPS` there are.
 pub fn maps() -> usize {
     MAPS.len()
@@ -289,7 +324,7 @@ pub fn give_back(from: usize) {
         let (p, n) = (m.0.load(Relaxed), m.1.load(Relaxed));
         if p & KEPT == 0 {
             unsafe {
-                munmap(p as *mut c_void, n);
+                munmap((p & !CUT) as *mut c_void, n);
             }
             continue;
         }
@@ -380,8 +415,17 @@ extern "C" fn let_go() {
     const GIVEN_UP: usize = 2;
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     static DONE: AtomicUsize = AtomicUsize::new(0);
+    /// The blocks go in so many parts: which of their pages are there is not known, but that takes no time.
+    const PARTS: usize = 256;
+    fn blocks() -> usize {
+        if crate::project::on() {
+            BLOCKS.len() * PARTS
+        } else {
+            0
+        }
+    }
     fn all() -> usize {
-        (MAPS.len() + FILES.len()) * (FRONT + 1)
+        blocks() + (MAPS.len() + FILES.len()) * (FRONT + 1)
     }
     fn part(w: usize) {
         if w == 1 && STUCK.load(Relaxed) {
@@ -405,10 +449,26 @@ extern "C" fn let_go() {
                 if i >= all() {
                     break;
                 }
+                if i < blocks() {
+                    let b = &BLOCKS.list[i / PARTS];
+                    let n = b.1.load(Relaxed) / PARTS;
+                    unsafe {
+                        madvise((b.0.load(Relaxed) + i % PARTS * n) as *mut c_void, n, 4);
+                    }
+                    DONE.fetch_add(1, Release);
+                    continue;
+                }
+                let i = i - blocks();
+                let count = MAPS.len() + FILES.len();
                 // Not all pieces of one after another, as they share what the kernel locks.
-                let (i, k) = (i % (all() / (FRONT + 1)), i / (all() / (FRONT + 1)));
+                let (i, k) = (i % count, i / count);
                 let m = MAPS.list[..MAPS.len()].get(i).unwrap_or_else(|| &FILES.list[i - MAPS.len()]);
-                let (p, n) = (m.0.load(Relaxed) & !KEPT, m.1.load(Relaxed));
+                let (p, n) = (m.0.load(Relaxed), m.1.load(Relaxed));
+                if p & CUT != 0 && blocks() != 0 {
+                    DONE.fetch_add(1, Release);
+                    continue;
+                }
+                let p = p & !(KEPT | CUT);
                 let (at, end) = ((k * PIECE).min(n), if k == FRONT { n } else { ((k + 1) * PIECE).min(n) });
                 if at < end {
                     unsafe {
@@ -543,6 +603,10 @@ pub fn map_over(p: *mut u8, f: &std::fs::File, at: u64, n: usize) -> std::io::Re
 pub struct VArr<T> {
     ptr: *mut T,
     cap: usize,
+    /// How many there are: before the first one, or where the crate that has this part counts, see shared.rs.
+    n: *const AtomicUsize,
+    /// See `shared::TABLES`.
+    pub table: u8,
 }
 /// Keeps a value that several threads write away from its neighbours.
 #[repr(align(128))]
@@ -597,18 +661,21 @@ fn full() -> ! {
     crate::glob::fail(0, "the program is too big: a table of the compiler is full")
 }
 impl<T: Copy> VArr<T> {
-    /// For arrays that are filled front to back and may get large.
-    pub fn large(cap: usize) -> Self {
+    fn at_front(p: *mut u8, cap: usize) -> Self {
+        const { assert!(std::mem::align_of::<T>() <= FRONT) };
         VArr {
-            ptr: unsafe { reserve_sure(cap * std::mem::size_of::<T>() + FRONT, 0).add(FRONT) } as *mut T,
+            ptr: unsafe { p.add(FRONT) } as *mut T,
             cap,
+            n: p as *const AtomicUsize,
+            table: 0,
         }
     }
+    /// For arrays that are filled front to back and may get large.
+    pub fn large(cap: usize) -> Self {
+        Self::at_front(unsafe { reserve_sure(cap * std::mem::size_of::<T>() + FRONT, 0) }, cap)
+    }
     pub fn new(cap: usize) -> Self {
-        VArr {
-            ptr: unsafe { reserve(cap * std::mem::size_of::<T>() + FRONT).add(FRONT) } as *mut T,
-            cap,
-        }
+        Self::at_front(reserve(cap * std::mem::size_of::<T>() + FRONT), cap)
     }
     #[inline]
     pub fn len(&self) -> usize {
@@ -714,10 +781,22 @@ impl<T: Copy> VArr<T> {
     }
 }
 impl<T> VArr<T> {
+    pub fn cap(&self) -> usize {
+        self.cap
+    }
+    /// The same rows for somebody else, who counts with `n` and may go up to `cap`.
+    /// # Safety
+    /// No two may write the same rows.
+    pub unsafe fn part(&self, n: &'static AtomicUsize, cap: usize, table: u8) -> Self {
+        VArr { ptr: self.ptr, cap, n, table }
+    }
+    /// The same table, with all that is and will be in it.
+    pub fn shared(&self) -> Self {
+        VArr { ..*self }
+    }
     #[inline]
     fn count(&self) -> &AtomicUsize {
-        const { assert!(std::mem::align_of::<T>() <= FRONT) };
-        unsafe { &*((self.ptr as *mut u8).sub(FRONT) as *const AtomicUsize) }
+        unsafe { &*self.n }
     }
 }
 impl<T> Index<usize> for VArr<T> {
@@ -923,4 +1002,63 @@ impl Deref for Few {
 pub fn mix(a: u64, b: u64) -> u64 {
     let r = (a as u128) * (b as u128);
     (r as u64) ^ ((r >> 64) as u64)
+}
+
+/// A value for each number, of which few are asked about: numbers of items and types have wide gaps, and a list as long
+/// as the largest would have to be cleared for each reader of bodies. What was never set is the default.
+#[derive(Default)]
+pub struct Pages<T> {
+    /// Which of `pages` has the numbers that begin with this.
+    at: HashMap<u32, u32, crate::ids::Bh>,
+    pages: Vec<[T; PAGE_OF]>,
+    /// The last one that was asked for.
+    last: std::cell::Cell<(u32, u32)>,
+}
+const PAGE_OF: usize = 128;
+impl<T: Copy + Default> Pages<T> {
+    #[inline]
+    fn page(&self, k: u32) -> Option<u32> {
+        let l = self.last.get();
+        if l.0 == k + 1 {
+            return Some(l.1);
+        }
+        let p = *self.at.get(&k)?;
+        self.last.set((k + 1, p));
+        Some(p)
+    }
+    #[inline]
+    pub fn get(&self, i: usize) -> T {
+        match self.page((i / PAGE_OF) as u32) {
+            Some(p) => self.pages[p as usize][i % PAGE_OF],
+            None => T::default(),
+        }
+    }
+    #[inline]
+    pub fn at(&mut self, i: usize) -> &mut T {
+        let k = (i / PAGE_OF) as u32;
+        let p = self.page(k).unwrap_or_else(|| {
+            let p = self.pages.len() as u32;
+            self.pages.push([T::default(); PAGE_OF]);
+            self.at.insert(k, p);
+            p
+        });
+        &mut self.pages[p as usize][i % PAGE_OF]
+    }
+}
+
+/// Starts `c`, a program that this process may just have written. Another thread that starts one at the same moment has
+/// a copy of the file still open for writing in the new process, until that becomes its program: then the system says
+/// that the file is busy.
+pub fn start(c: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    const BUSY: i32 = 26;
+    let mut n = 0;
+    loop {
+        match c.spawn() {
+            Err(e) if e.raw_os_error() == Some(BUSY) && n < 200 => {
+                n += 1;
+                std::thread::sleep(std::time::Duration::from_micros(500));
+            }
+            r => return r,
+        }
+    }
 }

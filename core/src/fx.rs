@@ -446,6 +446,8 @@ const NO_CORO: Coro = Coro {
 /// type: another enum may begin there too.
 const NOTAG: (Ref, u32, Ref, bool, Ty) = (NOREF, 0, NOREF, false, NONE);
 pub struct Fx<'g> {
+    /// `G::nsym` when this was made.
+    names: usize,
     pub g: &'g G,
     /// The crate it was made for: it knows no names of later ones.
     pub p: u32,
@@ -501,7 +503,7 @@ pub struct Fx<'g> {
     readers: Vec<Box<Fx<'g>>>,
     /// Where the variable stands that is bound next.
     pub bound_at: u32,
-    scope: Vec<u32>,       // symbol -> var index + 1
+    scope: Scope,          // symbol -> var index + 1
     undo: Vec<(u32, u32)>, // (symbol, previous)
     pls: Vec<V>,           // places of the parameters
     loopstack: Vec<u32>,
@@ -996,26 +998,93 @@ pub fn with_kept<R>(g: &G, body: bool, f: impl FnOnce(&mut Fx<'static>) -> R) ->
         };
     }
     let g: &'static G = unsafe { &*(g as *const G) };
+    // In a project a thread reads for one crate after the other: it keeps those for a few.
+    const FEW: usize = 6;
     let mut fx = KEPT
-        .with(|k| k[body as usize].borrow_mut().pop())
-        .filter(|f| std::ptr::eq(f.g, g))
+        .with(|k| {
+            let mut l = k[body as usize].borrow_mut();
+            let at = l.iter().rposition(|f| std::ptr::eq(f.g, g))?;
+            Some(l.remove(at))
+        })
+        .filter(|f| f.has_all_names())
         .unwrap_or_else(|| Box::new(Fx::new(g)));
     if g.body_order == crate::bodies::Order::Alone {
         fx.anew();
     }
     let r = f(&mut fx);
-    KEPT.with(|k| k[body as usize].borrow_mut().push(fx));
+    let old = KEPT.with(|k| {
+        let mut l = k[body as usize].borrow_mut();
+        l.push(fx);
+        (l.len() > FEW).then(|| l.remove(0))
+    });
+    drop(old);
     r
 }
 /// How many there were: `SUBT=1` shows it, for tests/threads.py.
 pub static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// See `Fx::other_body`.
 type About = (Vec<(Ref, Ty, u32)>, Vec<(Ref, u32, u32)>, Vec<(Ref, u32, Ty, u32)>, Vec<(u32, Ref)>, Vec<(Ref, Ty)>);
+/// A number for each symbol, with room for more. Memory of the system is 0 already, and only the pages with names that
+/// occur are touched.
+struct Scope {
+    l: std::mem::ManuallyDrop<Vec<u32>>,
+    /// Bytes that are lent, if this is for a project, where names come all the time.
+    lent: usize,
+}
+impl Scope {
+    fn new(n: usize) -> Scope {
+        let (l, lent) = if crate::project::on() {
+            let room = (n + (1 << 20)).next_power_of_two();
+            let p = crate::util::lend(room * 4) as *mut u32;
+            (unsafe { Vec::from_raw_parts(p, n, room) }, room * 4)
+        } else {
+            // Room for `own_sym`: the first push would copy all of it.
+            let mut v = vec![0; n + (1 << 13)];
+            v.truncate(n);
+            (v, 0)
+        };
+        Scope { l: std::mem::ManuallyDrop::new(l), lent }
+    }
+}
+impl Drop for Fx<'_> {
+    /// Each change of `scope` is noted in `undo`: taken back, all of it is 0.
+    fn drop(&mut self) {
+        if self.scope.lent != 0 {
+            for (sym, old) in std::mem::take(&mut self.undo).into_iter().rev() {
+                if let Some(x) = self.scope.get_mut(sym as usize) {
+                    *x = old;
+                }
+            }
+            if self.g.watched {
+                assert!(self.scope.iter().all(|x| *x == 0), "a name is left in `Fx::scope`");
+            }
+            crate::util::hand_back_clean(self.scope.l.as_mut_ptr() as *mut u8, self.scope.lent);
+        }
+    }
+}
+impl std::ops::Deref for Scope {
+    type Target = Vec<u32>;
+    #[inline(always)]
+    fn deref(&self) -> &Vec<u32> {
+        &self.l
+    }
+}
+impl std::ops::DerefMut for Scope {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut Vec<u32> {
+        &mut self.l
+    }
+}
 impl<'g> Fx<'g> {
+    /// Have no names come since it was made, with an edit?
+    pub fn has_all_names(&self) -> bool {
+        self.g.win.no == 0 || self.names == *self.g.nsym
+    }
     pub fn new(g: &'g G) -> Self {
         MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Fx {
             g,
+            names: *g.nsym,
             opat: 0,
             huge: false,
             own_adt: NONE,
@@ -1053,11 +1122,7 @@ impl<'g> Fx<'g> {
             kept: vec![],
             ltl: vec![],
             vars: vec![],
-            scope: {
-                let mut v = vec![0; *g.nsym + 1 + (1 << 13)];
-                v.truncate(*g.nsym + 1);
-                v
-            }, // Room for `own_sym`: the first push would copy all of it.
+            scope: Scope::new(*g.nsym + 1),
             undo: vec![],
             pls: vec![],
             loopstack: vec![],
@@ -1405,12 +1470,11 @@ impl<'g> Fx<'g> {
     /// which were looked at.
     #[inline]
     fn of_older(&self, x: Def) -> bool {
-        (di(x) as u32)
-            < if dk(x) == d::MOD {
-                *self.g.staged
-            } else {
-                self.g.base.tys
-            }
+        if dk(x) == d::MOD {
+            (di(x) as u32) < *self.g.staged
+        } else {
+            self.g.older_type(di(x) as u32)
+        }
     }
     /// Rejects the use at `tk` of `x` if that is an item of a library that needs a feature.
     #[cold]
@@ -1555,7 +1619,7 @@ impl<'g> Fx<'g> {
             } else {
                 g.name(f.name).to_string()
             };
-            let mut adts = (0..g.adts.len()).map(|i| &g.adts[i]);
+            let mut adts = g.all(&g.adts).map(|i| &g.adts[i]);
             let of = adts.find(|a| g.fields.slice(a.f0 as usize, a.nf as usize).iter().any(|x| std::ptr::eq(x, f)));
             let of = of.map_or("type `_`".into(), |a| format!("{} `{}`", crate::wording::adt_kind(a), g.name(a.name)));
             fail(tk, format!("field `{name}` of {of} is private"));
@@ -2564,7 +2628,7 @@ impl<'g> Fx<'g> {
     /// all begins again, see `names_that_drop`.
     fn leads(&self, f: usize) {
         if !self.bdr && self.g.fns[f].gives && !self.g.lenient.on {
-            crate::drive::DROPS.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.g.late_drops.store(true, std::sync::atomic::Ordering::Relaxed);
             fail(self.p, "drops");
         }
     }
@@ -2773,7 +2837,7 @@ impl<'g> Fx<'g> {
                 fail(q + 1, "bounds cannot be used in this context");
             }
             if self.g.tok(q) == k::COLON {
-                return;
+                return self.g.life_bounds(q + 1);
             }
             fail(q, "expected one of `,`, `:`, or `>`");
         }
@@ -2817,7 +2881,7 @@ impl<'g> Fx<'g> {
     }
     /// Is the token `n` ahead a `<`, or the first or second half of a `<<`?
     #[inline]
-    fn at_lt(&self, n: u32) -> bool {
+    pub(super) fn at_lt(&self, n: u32) -> bool {
         matches!(self.peek(n), k::LT | k::SHL)
     }
     /// Consumes one `<` at which the cursor is.
@@ -4106,8 +4170,8 @@ impl<'g> Fx<'g> {
         let list = |t: Ty| mods(t) == 0 && t & LOCAL == 0 && matches!(g.tys[t as usize], Tk::Array(..) | Tk::Slice(_));
         number
             || self.says(tr, ty)
-            || (0..g.timpls.len()).map(|i| &g.timpls[i]).any(|im| {
-                im.tr == tr && im.args & LOCAL == 0 && {
+            || g.impls_of(tr).into_iter().map(|i| &g.timpls[i as usize]).any(|im| {
+                im.args & LOCAL == 0 && {
                     let of = g.trargs(tr, &im.args)[0];
                     let (kind, inner) = if is_ptr(of) { g.deref(of) } else { (0, of) };
                     let (own_kind, own_inner) = if mods(ty) != 0 { self.der(ty) } else { (0, own) };
@@ -4883,10 +4947,9 @@ impl<'g> Fx<'g> {
             self.cut_env(0);
             self.env.extend(env.iter().copied());
             l.iter().any(|b| {
-                (0..g.timpls.len()).any(|j| {
-                    let m = g.timpls[j];
+                g.impls_of(b.tr).into_iter().any(|j| {
+                    let m = g.timpls[j as usize];
                     m.neg
-                        && m.tr == b.tr
                         && self.is_for(&m, b.args, 0)
                         && !(g.head_lifes(m.tok) & 6 != 0 && (g.head_lifes(a_.tok) | g.head_lifes(b_.tok)) & 2 == 0)
                 })
@@ -5313,7 +5376,13 @@ impl<'g> Fx<'g> {
                     self.wf(e, tk);
                 }
             }
-            Lt::Array(e, _) | Lt::Slice(e) | Lt::FnPtr(e, _) | Lt::Dyn(_, e, _) => self.wf(e, tk),
+            Lt::Array(e, _) | Lt::Slice(e) | Lt::FnPtr(e, _) => self.wf(e, tk),
+            Lt::Dyn(_, e, _) => {
+                self.wf(e, tk);
+                if t & LOCAL == 0 {
+                    self.wf_object(t, tk);
+                }
+            }
             _ => {
                 if t & LOCAL == 0 && t >= t::NPRIM {
                     if let Tk::Proj(it, a) = self.g.tys[t as usize] {
@@ -5322,6 +5391,31 @@ impl<'g> Fx<'g> {
                             self.own_where(it, a, tk);
                         }
                     }
+                }
+            }
+        }
+    }
+    /// To an object type belongs also what the supertraits of its trait say of associated types. Where `T::V` is in
+    /// that, `T` needs its trait: in `dyn Tr<T>` with `trait Tr<T: Has>: Fn(&T::V)`, which says what `Output` is. Of
+    /// `trait Tr<T: Has>: Other<T::V>` rustc asks nothing.
+    #[cold]
+    #[inline(never)]
+    fn wf_object(&mut self, t: Ty, tk: u32) {
+        let g = self.g;
+        let mut traits = self.dyn_parts(t, t);
+        traits.retain(|b| b.tr & BIND == 0 && g.supers_name(b.tr, 0));
+        let mut i = 0;
+        while let Some(&b) = traits.get(i) {
+            i += 1;
+            let x = &g.traits[b.tr as usize];
+            for sup in g.bounds.slice(x.b0 as usize, x.ns as usize) {
+                let args = crate::glob::guard(|| g.subst(sup.args, g.trargs(b.tr, &b.args)));
+                // For a known `T` this looks for the impl.
+                let args = args.unwrap_or_else(|e| fail(tk, e.msg));
+                if sup.tr & BIND != 0 {
+                    self.wf_items(args, tk);
+                } else if g.supers_name(sup.tr, 0) && !traits.iter().any(|other| other.tr == sup.tr) {
+                    traits.push(Bound { tr: sup.tr, args });
                 }
             }
         }
@@ -5556,8 +5650,17 @@ impl<'g> Fx<'g> {
             // An associated type that is left as it is written may be what is wanted: only that bound tells which it
             // is.
             let of_open_type = e.texts().any(|text| text.contains("associated type"));
-            if !of_bounds && !of_open_type && e.code().is_some() {
+            let of_no_code = |text: &str| {
+                text.starts_with("cannot find macro `") || text.starts_with("in expressions, `_` can only")
+            };
+            if !of_bounds && !of_open_type && (e.code().is_some() || of_no_code(&e.msg)) {
                 std::panic::resume_unwind(Box::new(e));
+            }
+            // It may be that this is no Rust at all.
+            if e.code().is_none() {
+                if let Some(e) = crate::mac::syntax::first(self.g) {
+                    std::panic::resume_unwind(Box::new(e));
+                }
             }
         }
     }
@@ -10386,7 +10489,7 @@ impl<'g> Fx<'g> {
     fn no_steps(&mut self, ty: Ty, pat: u32, e: CompileError) -> ! {
         let g = self.g;
         let is_step = |t: &&usize| g.name(g.traits[**t].name) == "Step" && g.in_lib(g.traits[**t].module);
-        let Some(step) = (0..g.traits.len()).collect::<Vec<_>>().iter().find(is_step).copied() else {
+        let Some(step) = g.all(&g.traits).collect::<Vec<_>>().iter().find(is_step).copied() else {
             e.raise()
         };
         let mut e = guard(|| self.unproved(step as u32, ty, pat)).err().unwrap_or(e);
@@ -13560,7 +13663,7 @@ impl<'g> Fx<'g> {
     /// `h`: where in `hints` those for this call begin.
     fn arg(&mut self, pt: Ty, h: usize) {
         // Taken whatever the type: what stayed would be read as that of a later call, perhaps in another body.
-        let callee = if self.tl_on { self.tl.callee.take() } else { None };
+        let callee = self.tl.callee.take();
         if self.is_var(pt) {
             let w = self.hint(pt, h);
             let w = if w == NONE && self.has_clo() { pt } else { w };
@@ -13576,8 +13679,9 @@ impl<'g> Fx<'g> {
                     self.unify(t, w);
                 }
             }
-            if callee.is_some() && self.tl.pend.is_some() {
-                self.tl_known(callee, pt);
+            if let Some((f, gv)) = callee {
+                let of = self.asked_by_callee(f);
+                self.told_before_coercion(of, gv, pt, e.ty());
             }
             let e = self.coerce(e, pt);
             let e = self.rv(e);
@@ -13613,6 +13717,66 @@ impl<'g> Fx<'g> {
             let e = self.coerce(e, pt);
             let e = self.rv(e);
             self.push_arg(e);
+        }
+    }
+    /// The bounds that a call of fn `f` asks for itself: where they begin and how many. Those of a tuple struct are
+    /// asked of its constructor.
+    fn asked_by_callee(&self, f: u32) -> (u32, u32) {
+        let f = &self.g.fns[f as usize];
+        match self.adt_of(f.self_ty) {
+            Some(a) if f.derived() && f.nb == 0 => {
+                let a = &self.g.adts[a as usize];
+                (a.b0, a.nb)
+            }
+            _ => (f.b0, f.nb as u32),
+        }
+    }
+    /// A value of type `from` goes where `to` is expected, a variable. What it turns into there may be known from the
+    /// bounds `of`, whose types are at `gv`: with `I: Src<B>` and an `I` that has one impl of it, `B` is what that
+    /// says, maybe a `&T` that a `&mut T` is made. If it stays open, a `&mut` moves.
+    #[inline]
+    fn told_before_coercion(&mut self, of: (u32, u32), gv: u32, to: Ty, from: Ty) {
+        if of.1 != 0 {
+            self.told_before_coercion1(of, gv, to, from);
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn told_before_coercion1(&mut self, (b0, nb): (u32, u32), gv: u32, to: Ty, from: Ty) {
+        let (g, v, from) = (self.g, self.sh(to), self.sh(from));
+        // Nothing else is ever made something of another type.
+        let turns = match self.lk_any(from) {
+            _ if mods(from) != 0 => true,
+            Lt::FnDef(..) => true,
+            Lt::App(a, ..) => a == self.lang(La::BOX),
+            _ => false,
+        };
+        if !turns || !self.is_var(v) {
+            return;
+        }
+        for b in g.bounds.slice(b0 as usize, nb as usize) {
+            if b.tr & BIND != 0 || (FNONCE..=FN).contains(&b.tr) || g.traits[b.tr as usize].np < 2 {
+                continue;
+            }
+            let a = self.inst(b.args, gv);
+            let me = self.trself(b.tr, a);
+            if self.is_var(me) || !self.occurs(v, a) {
+                continue;
+            }
+            self.fuel = FUEL;
+            if matches!(self.select(b.tr, a, 0), Pick::Impl(..) | Pick::Env(_)) {
+                self.oblige(b.tr, a, self.p - 1);
+                if !self.is_var(v) {
+                    // Both are `&mut`: it is lent on, as where the type was known from the start.
+                    let known = self.sh(v);
+                    let is_mut = |t: Ty| mods(t) != 0 && self.der(t).0 == MUTREF;
+                    if is_mut(known) && is_mut(from) && self.tl.pend.is_some() {
+                        self.tl_deref(from);
+                        self.tl_relent(true, NONE);
+                    }
+                    return;
+                }
+            }
         }
     }
     /// `take(&mut s)` where a `u8` is expected and `s` is a `&mut u8` or `Box<u8>`: the parameter `&mut T` is a `&mut
@@ -13773,7 +13937,9 @@ impl<'g> Fx<'g> {
         }
         let name = g.tok(open - 1) >> 6;
         if start + 1 != open {
-            let variant = (0..g.variants.len()).any(|i| g.variants[i].name == name && g.variants[i].kind == 1);
+            let variant = g
+                .all(&g.variants)
+                .any(|i| g.variants[i].name == name && g.variants[i].kind == 1);
             return if variant && g.name(name).starts_with(char::is_uppercase) {
                 "enum variant"
             } else {
@@ -14210,7 +14376,7 @@ impl<'g> Fx<'g> {
                 obliged = self.arg_ref(f, gv, pt, h);
                 early |= obliged;
             } else {
-                if self.tl_on && (fun.nb != 0 || fun.derived()) {
+                if fun.nb != 0 || fun.derived() {
                     self.tl.callee = Some((f as u32, gv));
                 }
                 self.arg(pt, h);
@@ -15102,11 +15268,10 @@ impl<'g> Fx<'g> {
     #[cold]
     fn derefs(&self, adt: &Adt) -> bool {
         let (g, deref) = (self.g, self.lang(La::DEREF));
-        (0..g.timpls.len()).map(|i| &g.timpls[i]).any(|im| {
-            im.tr == deref
-                && im.args & LOCAL == 0
-                && g.adt(g.trargs(im.tr, &im.args)[0]).is_some_and(|x| x.tok == adt.tok)
-        })
+        g.impls_of(deref)
+            .into_iter()
+            .map(|i| &g.timpls[i as usize])
+            .any(|im| im.args & LOCAL == 0 && g.adt(g.trargs(im.tr, &im.args)[0]).is_some_and(|x| x.tok == adt.tok))
     }
     /// If struct or enum `ty` has no `name` with any arguments, rustc writes it with its parameters: `S<T>`.
     #[cold]
@@ -17635,9 +17800,7 @@ impl<'g> Fx<'g> {
             self.inst(f.ty, gv)
         };
         let e = self.expr(fty, ND);
-        if self.tl_on {
-            self.tl_field_known(ty, fty);
-        }
+        self.field_told(ty, fty, e.ty());
         let e = self.coerce(e, fty);
         let e = self.rv(e);
         let (_, p, off) = self.fplace(ty, ds.p, ds.off, fi);
@@ -17645,6 +17808,20 @@ impl<'g> Fx<'g> {
         if self.dr {
             self.part(fty, p, off);
         }
+    }
+    /// A value of type `from` is given for a field of type `fty` in a struct or variant of type `ty`: see
+    /// `told_before_coercion`.
+    #[inline]
+    fn field_told(&mut self, ty: Ty, fty: Ty, from: Ty) {
+        if !self.is_var(fty) {
+            return;
+        }
+        let adt = &self.g.adts[self.adt_of(ty).unwrap() as usize];
+        if adt.nb == 0 {
+            return;
+        }
+        let gv = self.app_args(ty);
+        self.told_before_coercion((adt.b0, adt.nb), gv, fty, from);
     }
     /// A value of type `ty`, which is an `a<..>`, is made: `&'a U` in `struct S<'a, U>(&'a U)` does not say that `U`
     /// needs a size. What is not behind a pointer needs one anyway.
@@ -18291,6 +18468,7 @@ impl<'g> Fx<'g> {
                 let gv = self.app_args(ty);
                 let fty = self.g.fields[(fields + i) as usize].ty;
                 let fty = self.inst(fty, gv);
+                self.field_told(ty, fty, x.ty());
                 let e = self.coerce(x, fty);
                 let (_, p, off) = self.fplace(ty, ds.p, ds.off, fields + i);
                 self.put(Dst { p, off }, e);
@@ -20253,16 +20431,14 @@ impl<'g> Fx<'g> {
     }
     /// May the pattern at `q..end`, not of the first arm, say more than which variant it is and what the parts of that
     /// are called?
-    fn arm_tells(&self, mut q: u32, end: u32) -> bool {
+    fn arm_tells(&mut self, mut q: u32, end: u32) -> bool {
         let g = self.g;
         let mut inside = false;
         while q < end {
             let t = g.tok(q);
             let plain = match t & 63 {
                 k::IDENT => {
-                    !inside
-                        || g.patsym.raw_get(t >> 6) & 1 == 0
-                            && !matches!(g.tok(q + 1) & 63, k::PATH | k::LP | k::LC | k::BANG)
+                    !inside || self.binds(t >> 6) && !matches!(g.tok(q + 1) & 63, k::PATH | k::LP | k::LC | k::BANG)
                 }
                 k::PATH => !inside,
                 k::LP | k::LC => {
@@ -22062,6 +22238,9 @@ impl<'g> Fx<'g> {
         while self.eat(k::OR) {
             let t = self.let_name(dr, true, from);
             self.must(ty, t);
+        }
+        if crate::mistakes::unbound(self.g, self.p).is_some() {
+            self.not_in_all();
         }
         ty
     }

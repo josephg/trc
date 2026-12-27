@@ -217,7 +217,7 @@ pub fn trait_bounds(g: &G, i: usize) {
             dfl: false,
             par: 0,
         });
-        g.names.set(TROWN | i as u32, HEAD | g.head(t::PARAM0), 1, id + 1);
+        g.list_impl(i as u32, HEAD | g.head(t::PARAM0), id);
         return ceval::done(fx);
     }
     let (b0, nb) = (x.b0 + na, x.nb - na);
@@ -278,6 +278,16 @@ fn traits(g: &'static G) {
             g.lose_trait(i);
         }
     }
+    // Objects of these ask for something, see `Fx::wf_object`.
+    let own = g.traits.slice(g.base.traits as usize, g.traits.len() - g.base.traits as usize);
+    let names_item = |t: &Trait| {
+        let sup = g.bounds.slice(t.b0 as usize, t.ns as usize);
+        t.np > 1 && sup.iter().any(|b| b.tr & BIND != 0 && g.hasj(b.args))
+    };
+    if own.iter().any(names_item) {
+        *g.adtb.get_mut() = true;
+        g.wfs.store(true, Relaxed);
+    }
     fn all(g: &G, i: u32, at: u32, l: &mut Vec<(u32, u32)>) {
         let t = &g.traits[at as usize];
         for b in g.bounds.slice(t.b0 as usize, t.ns as usize) {
@@ -290,7 +300,19 @@ fn traits(g: &'static G) {
             }
         }
     }
-    for i in 0..g.traits.len() as u32 {
+    let below = g
+        .sees
+        .list
+        .iter()
+        .filter_map(|c| crate::project::left(*c))
+        .flat_map(|l| &l.aliases);
+    let library = if g.win.no == 0 {
+        g.base.traits as usize
+    } else {
+        crate::shared::ground_len(9)
+    };
+    let own = g.base.traits as usize..g.traits.len();
+    for i in (0..library).chain(own).map(|i| i as u32).chain(below.copied()) {
         if g.traits[i as usize].is_alias() {
             all(g, i, i, g.stands.get_mut());
         }
@@ -415,7 +437,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
             .iter()
             .any(|b| b.tr & BIND == 0 && (ask(&g.traits[b.tr as usize]) || knot(b) || g.hasj(b.args)));
     let j = |t: &Ty| *t != NONE && g.hasj(*t);
-    let own = g.atys.slice(0, g.atys.len()).iter().any(|x| x.sized || x.nw != 0);
+    let own = g.all(&g.atys).map(|i| &g.atys[i]).any(|x| x.sized || x.nw != 0);
     for (it, a, tk) in std::mem::take(&mut *g.gats.lock().unwrap()) {
         fx.alone(|fx| {
             fx.enter_wf(0, 0, None, tk);
@@ -818,7 +840,12 @@ pub fn signatures(g: &'static G, threads: usize, lib: bool) {
     subt("consts");
     g.alone(|| life::check(g));
     subt("lifetimes");
-    *g.nstr1.get_mut() = g.objs.len() as u32;
+    // In a project objects of all crates lie side by side. A program has those that it reaches.
+    *g.nstr1.get_mut() = if g.win.no == 0 {
+        g.objs.len() as u32
+    } else {
+        g.base.objs
+    };
 }
 
 /// The structs, enums and unions of this crate.

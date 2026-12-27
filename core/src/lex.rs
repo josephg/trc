@@ -1,6 +1,6 @@
 //! Lexer. A token is one u32: 6-bit kind + 26-bit payload. No positions are stored: diagnostics
 //! re-lex. Open brackets carry the distance to their partner, so any `{...}` can be skipped in O(1).
-use crate::{glob::fail, unicode, util::*};
+use crate::{glob::fail, shared::One, unicode, util::*};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
 
 macro_rules! kinds {
@@ -124,7 +124,9 @@ pub const fn kw(sym: u32) -> u32 {
 
 /// Largest token position + 1, source and expansions together: `Def` has 28 bits for one. So far behind each token is
 /// its `side` word, see `mac`.
-pub const XMAX: usize = 1 << 28;
+pub const XMAX: usize = 1 << 30;
+/// PROTOTYPE: only what signatures need has to fit in 28 bits. The expansions of the bodies of programs are behind it.
+pub const SIGS: usize = 1 << 28;
 pub const UNMATCHED: &str = "unmatched closing bracket";
 /// Symbols that macros may add, see `Syms::fresh`.
 const FRESH: usize = 1 << 25;
@@ -135,7 +137,7 @@ const FRESH: usize = 1 << 25;
 pub struct Syms {
     tabs: [(*mut Slot, u64); LEVELS],
     /// Every new name writes this, every name read needs the fields around it.
-    next: Alone<AtomicU32>,
+    next: One<Alone<AtomicU32>>,
     pub names: VArr<u32>,
     /// The keys of the names from `first` on, those that are new here; 0 for one that is in no table. An image has
     /// them, and to look for them in the table would touch all of it.
@@ -149,7 +151,7 @@ pub struct Syms {
     /// Was there a `MACID`?
     pub macs: std::sync::atomic::AtomicBool,
     // the names that are written `r#name` somewhere, here or below: a bit for each, `raw_bit`, which others may share
-    pub raws: std::sync::atomic::AtomicU64,
+    pub raws: One<std::sync::atomic::AtomicU64>,
     // a `macro_rules` within brackets
     pub rules: std::sync::atomic::AtomicBool,
     // an `include!` within brackets
@@ -198,11 +200,11 @@ impl Syms {
     }
     /// Are there more names than was thought? The table still works, but gets slow.
     pub fn crowded(&self) -> bool {
-        self.count() as u64 * 4 > self.tabs[0].1 * 3
+        !crate::project::on() && self.count() as u64 * 4 > self.tabs[0].1 * 3
     }
     /// Is it as small as it gets? With several threads there is little time to notice that it is crowded.
     pub fn small(&self) -> bool {
-        self.tabs[0].1 < 4096
+        !crate::project::on() && self.tabs[0].1 < 4096
     }
     /// Makes it larger, while nobody else uses it. Numbers stay.
     pub fn grow(&mut self) {
@@ -240,8 +242,12 @@ impl Syms {
         // Large files have a name per 500 bytes and more, those of 1 MB one per 400, small ones written by hand one per
         // 130. Room to spare costs a few page faults, too little a second probe for some names.
         let t = Syms {
-            tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()),
-            next: Alone(AtomicU32::new(0)),
+            tabs: Self::levels(
+                (src_len / 400)
+                    .max(if crate::project::on() { 1 << 18 } else { 4096 })
+                    .next_power_of_two(),
+            ),
+            next: One::new(Alone(AtomicU32::new(0))),
             names: VArr::new(old + src_len + PRE.len() + 2 + FRESH),
             keys: VArr::new(src_len + PRE.len() + 2 + FRESH),
             first: 0,
@@ -249,7 +255,7 @@ impl Syms {
             marks: std::ptr::null(),
             drops: Default::default(),
             macs: false.into(),
-            raws: 0.into(),
+            raws: One::new(0.into()),
             rules: false.into(),
             includes: false.into(),
             spots: Default::default(),
@@ -266,6 +272,30 @@ impl Syms {
     }
     pub fn text_at(&mut self, room: *const std::sync::atomic::AtomicUsize, src: &[u8], strict: bool) {
         (self.room, self.text, self.end, self.strict) = (room, src.as_ptr() as usize, src.len(), strict);
+    }
+    /// The same symbols for another crate, with what is only of that. The table stays where it is, see `crowded`.
+    pub fn for_other(&self) -> Self {
+        Syms {
+            tabs: self.tabs,
+            next: self.next,
+            names: self.names.shared(),
+            keys: self.keys.shared(),
+            first: self.first,
+            old: self.old.clone(),
+            marks: self.marks,
+            drops: Default::default(),
+            macs: self.macs.load(Relaxed).into(),
+            raws: self.raws,
+            rules: false.into(),
+            includes: false.into(),
+            spots: Default::default(),
+            room: self.room,
+            text: self.text,
+            end: self.end,
+            blocks: self.blocks,
+            places: self.places,
+            ..*self
+        }
     }
     /// The names that the compiler knows, with their fixed numbers.
     pub fn known(&self) {

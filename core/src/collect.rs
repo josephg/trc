@@ -78,7 +78,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     let root = *g.root;
     let mut mods = number_modules(g, &chunks);
     if macros {
-        *g.mac.decls.get_mut() = (0..g.base.macs as usize).any(|i| (HYGIENIC..GLOBAL).contains(&g.mac.defs[i].at));
+        *g.mac.decls.get_mut() = g.macs_below().any(|i| (HYGIENIC..GLOBAL).contains(&g.mac.defs[i].at));
     }
     for m in chunks.iter().flat_map(|c| &c.marks) {
         if let Mark::Uses(sym, first, start) = m {
@@ -133,7 +133,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     }
     g.mac.made.get_mut().sort_unstable();
     g.check_features();
-    g.mac.xitems.store(g.mac.xnext.0.load(Relaxed) as u32, Relaxed);
+    g.mac.xitems.store(g.mac.mark(), Relaxed);
 }
 /// Enters the modules of the chunks in the order of the source. What the numbers of modules in each chunk mean.
 fn number_modules(g: &G, chunks: &[Chunk]) -> Vec<Mods> {
@@ -238,7 +238,7 @@ fn waiting_name(g: &G, p: u32) -> Option<u32> {
 }
 /// Expands the holes `late` as far as their macros are known by now, and enters the macros that this defines.
 fn expand_late(g: &G, late: &[Hole], threads: usize) -> Vec<Piece> {
-    let (new, nfiles) = (g.mac.xnext.0.load(Relaxed) as u32, g.files.late.lock().unwrap().len());
+    let (new, nfiles) = (g.mac.mark(), g.files.late.lock().unwrap().len());
     let filled = expand(g, late, threads);
     let mut files: Vec<(u32, u32)> = g.files.late.lock().unwrap()[nfiles..]
         .iter()

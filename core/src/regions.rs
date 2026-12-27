@@ -3476,10 +3476,10 @@ impl Maker<'_, '_> {
                 return true;
             }
         }
-        g.timpls
-            .slice(0, g.timpls.len())
-            .iter()
-            .any(|x| x.tr == tr && !x.neg && matches!(g.tys[(g.trargs(tr, &x.args)[0] & BASE) as usize], Tk::Param(_)))
+        g.impls_of(tr)
+            .into_iter()
+            .map(|i| &g.timpls[i as usize])
+            .any(|x| !x.neg && matches!(g.tys[(g.trargs(tr, &x.args)[0] & BASE) as usize], Tk::Param(_)))
     }
     /// What the `::<..>` of a call says of its lifetimes and types.
     fn said_args(

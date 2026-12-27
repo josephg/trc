@@ -254,9 +254,9 @@ pub struct Trail {
     pub clos: u32,
     pub own: u32,
     /// Per type what `Fx::moves_out` found.
-    pub moves: Vec<u8>,
+    pub moves: crate::util::Pages<u8>,
     /// 1 for types of which it is known that they have values.
-    pub none: Vec<u8>,
+    pub none: crate::util::Pages<u8>,
     pub spare: Option<Box<graph::Work>>,
     /// The value that was read last: what it is in, and where it is written. `NONE` if that is not known.
     pub val: u32,
@@ -952,7 +952,7 @@ impl Fx<'_> {
         }
         // Most types have values, which mostly is known already. It cannot be asked here: a closure in the type may not
         // be read yet.
-        if self.tl.none.get(ty as usize) == Some(&1)
+        if self.tl.none.get(ty as usize) == 1
             || ty >= LOCAL
                 && matches!(
                     self.lk_any(self.sh(ty)),
@@ -1211,67 +1211,6 @@ impl Fx<'_> {
             }
             behind |= el == El::Deref;
             n = par;
-        }
-    }
-    /// The operand is the argument for a parameter of type `pt`, a variable. Would the bounds of the callee, `f` with
-    /// its types at `gv`, say what that is? Then a `&mut` is lent on, else it moves.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn tl_known(&mut self, callee: Option<(u32, u32)>, pt: Ty) {
-        let (Some(p), Some((f, gv))) = (self.tl.pend, callee) else {
-            return;
-        };
-        let t = self.sh(p.ty);
-        if mods(t) == 0 || self.der(t).0 != MUTREF {
-            return;
-        }
-        let f = &self.g.fns[f as usize];
-        // The bounds of a tuple struct are asked of its constructor.
-        let of = match self.adt_of(f.self_ty) {
-            Some(a) if f.derived() && f.nb == 0 => {
-                let a = &self.g.adts[a as usize];
-                (a.b0, a.nb)
-            }
-            _ => (f.b0, f.nb as u32),
-        };
-        self.tl_bounds(of, gv, t, pt);
-    }
-    /// The same for the value of a field, in a struct or variant whose type is `ty`.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn tl_field_known(&mut self, ty: Ty, pt: Ty) {
-        let Some(p) = self.tl.pend else { return };
-        let t = self.sh(p.ty);
-        if mods(t) == 0 || self.der(t).0 != MUTREF || !self.is_var(pt) {
-            return;
-        }
-        let Some(a) = self.adt_of(ty) else { return };
-        let of = {
-            let a = &self.g.adts[a as usize];
-            (a.b0, a.nb)
-        };
-        if of.1 == 0 {
-            return;
-        }
-        let gv = self.app_args(ty);
-        self.tl_bounds(of, gv, t, pt);
-    }
-    /// `t`: the type of the operand, a `&mut`; `of`: where the bounds are, and how many.
-    fn tl_bounds(&mut self, (b0, nb): (u32, u32), gv: u32, t: Ty, pt: Ty) {
-        let (g, v) = (self.g, self.sh(pt));
-        for b in g.bounds.slice(b0 as usize, nb as usize) {
-            if b.tr & BIND != 0 || (FNONCE..=FN).contains(&b.tr) || g.traits[b.tr as usize].np < 2 {
-                continue;
-            }
-            let a = self.inst(b.args, gv);
-            if self.trself(b.tr, a) == v || !self.occurs(v, a) {
-                continue;
-            }
-            self.fuel = FUEL;
-            if matches!(self.select(b.tr, a, 0), Pick::Impl(..) | Pick::Env(_)) {
-                self.tl_deref(t);
-                return self.tl_relent(true, NONE);
-            }
         }
     }
     /// The method may have been looked for behind what it was found for: the place is that of type `to`, on the way
@@ -2150,17 +2089,14 @@ impl Fx<'_> {
         }
         let i = ty as usize;
         match self.tl.moves.get(i) {
-            Some(1) => return false,
-            Some(2) => return true,
+            1 => return false,
+            2 => return true,
             _ => {}
         }
         let r = self.builtin(COPY, ty) == 0;
         // A parameter is `Copy` in one body and not in another.
         if !self.g.hasp(ty) {
-            if self.tl.moves.len() <= i {
-                self.tl.moves.resize(i + 1024, 0);
-            }
-            self.tl.moves[i] = 1 + r as u8;
+            *self.tl.moves.at(i) = 1 + r as u8;
         }
         r
     }
@@ -2173,17 +2109,14 @@ impl Fx<'_> {
             return false;
         }
         let i = ty as usize;
-        if self.tl.none.get(i) == Some(&1) {
+        if self.tl.none.get(i) == 1 {
             return false;
         }
         // Nearly all have some whoever looks.
         if self.none_from(ty, NONE) {
             return self.has_none(ty);
         }
-        if self.tl.none.len() <= i {
-            self.tl.none.resize(i + 1024, 0);
-        }
-        self.tl.none[i] = 1;
+        *self.tl.none.at(i) = 1;
         false
     }
 }

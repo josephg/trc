@@ -143,8 +143,9 @@ pub fn vars(g: &G) -> String {
                 .iter()
                 .any(|x| n.starts_with(x))
     };
-    let mut l: Vec<String> = std::env::vars_os()
-        .filter_map(|(n, v)| Some((n.into_string().ok()?, v.into_string().ok()?)))
+    let mut l: Vec<String> = g
+        .vars()
+        .into_iter()
         .filter(|x| of_crate(&x.0))
         .map(|(n, v)| format!("{n}={v}\0"))
         .collect();
@@ -152,7 +153,7 @@ pub fn vars(g: &G) -> String {
         return String::new();
     }
     l.sort_unstable();
-    format!("{}\0{}", std::env::current_dir().map_or(String::new(), |d| d.to_string_lossy().into_owned()), l.concat())
+    format!("{}\0{}", g.dir(), l.concat())
 }
 /// Runs `c` with these variables, and none of another crate.
 #[cold]
@@ -203,6 +204,10 @@ pub fn enter(g: &G, l: &[Lib]) -> Vec<u32> {
 /// one missed, `call` would refuse it.
 #[cold]
 pub fn reached_from(g: &G, id: u64) -> bool {
+    // Each crate of a project has found that out for itself; their numbers are small.
+    if let Some(l) = u16::try_from(id).ok().filter(|_| g.win.no != 0).and_then(crate::project::left) {
+        return l.macros;
+    }
     let mut due = vec![id];
     let mut seen = std::collections::HashSet::new();
     while let Some(id) = due.pop() {
@@ -223,7 +228,9 @@ fn parts<'g>(g: &'g G, m: &Macro) -> [&'g str; 3] {
     [(); 3].map(|_| l.next().unwrap())
 }
 /// Bits of `Shared::shadow` that only the imports of the crate told.
-static HIDDEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// By crate of a project, for all goes of it.
+static HIDDEN: [std::sync::atomic::AtomicU32; crate::shared::CRATES] =
+    [const { std::sync::atomic::AtomicU32::new(0) }; crate::shared::CRATES];
 impl G {
     pub fn is_helper(&self, m: &Macro, name: &str) -> bool {
         parts(self, m)[1].split(' ').any(|h| h == name)
@@ -237,7 +244,7 @@ impl G {
             .or_else(|| crate::attr::TESTS.iter().find(|x| x.0 == self.name(name)).map(|x| x.1));
         if let Some(b) = bit {
             if *self.mac.shadow & b == 0 {
-                HIDDEN.fetch_or(b, Relaxed);
+                HIDDEN[self.win.first()].fetch_or(b, Relaxed);
                 crate::fail(0, "a renamed macro");
             }
         }
@@ -245,13 +252,13 @@ impl G {
     /// Did `renames` find one? Then all is done once more, and `note_foreign` knows.
     #[cold]
     pub fn renamed(&self) -> bool {
-        *self.mac.procs && HIDDEN.load(Relaxed) & !*self.mac.shadow != 0
+        *self.mac.procs && HIDDEN[self.win.first()].load(Relaxed) & !*self.mac.shadow != 0
     }
     /// Once all crates are known: the names that matter where attributes are read.
     #[cold]
     pub fn note_foreign(&self) {
-        *self.mac.shadow.get_mut() |= HIDDEN.load(Relaxed);
-        for i in 0..self.mac.defs.len() {
+        *self.mac.shadow.get_mut() |= HIDDEN[self.win.first()].load(Relaxed);
+        for i in self.all(&self.mac.defs) {
             let d = self.mac.defs[i];
             if !d.native.foreign() {
                 continue;
@@ -301,6 +308,9 @@ struct Text {
 }
 /// A running program. `ours`: numbers of texts by our symbols; `sent`: how many texts it knows.
 struct Kid {
+    /// Its program, and `version` of that when it was started.
+    path: String,
+    version: (u64, i64, i64, u64),
     child: Child,
     name: String,
     call: u32,
@@ -423,6 +433,36 @@ fn limit() -> u32 {
         .filter(|x| *x > 0)
         .unwrap_or(60)
 }
+/// Do the programs of macros stay for the next build? Those that the first one starts are for a hundred crates, of
+/// which few will change.
+static STAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn stay() {
+    STAY.store(true, Relaxed);
+}
+/// A build is over, and another one may come.
+pub fn rest() {
+    if !STAY.load(Relaxed) {
+        return end();
+    }
+    forget_calls();
+}
+/// The crate `name` of a project is done: its macros end.
+pub fn end_of(name: &str, metadata: &str) {
+    if STAY.load(Relaxed) {
+        return;
+    }
+    let of = format!("\0{name}\0{metadata}");
+    let done: Vec<_> = KIDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .extract_if(.., |k| k.0.ends_with(&of))
+        .collect();
+    for k in done {
+        if let Some(mut k) = held(&k.1).take() {
+            k.stop();
+        }
+    }
+}
 /// No call is under way and none comes: ends all.
 pub fn end() {
     for k in KIDS.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
@@ -430,9 +470,17 @@ pub fn end() {
             k.stop();
         }
     }
+    forget_calls();
+}
+fn forget_calls() {
     *ANSWERS.lock().unwrap_or_else(|e| e.into_inner()) = None;
     MADE.write().unwrap_or_else(|e| e.into_inner()).clear();
     EDITIONS.write().unwrap_or_else(|e| e.into_inner()).clear();
+}
+/// What tells one version of a program from the next.
+fn version(path: &str) -> (u64, i64, i64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).map_or((0, 0, 0, 0), |m| (m.ino(), m.mtime(), m.mtime_nsec(), m.len()))
 }
 struct Frame {
     kind: u32,
@@ -465,10 +513,7 @@ impl Kid {
         if !vars.is_empty() {
             with_vars(&mut c, vars);
         }
-        let child = c
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
+        let child = crate::util::start(c.stdin(Stdio::piped()).stdout(Stdio::piped()))
             .map_err(|e| format!("cannot start `{path}`: {e}"))?;
         const NOWAIT: i32 = if cfg!(target_os = "linux") { 0x800 } else { 4 };
         for f in [child.stdin.as_ref().unwrap().as_raw_fd(), child.stdout.as_ref().unwrap().as_raw_fd()] {
@@ -477,6 +522,8 @@ impl Kid {
             }
         }
         Ok(Kid {
+            version: version(path),
+            path: path.into(),
             child,
             name: name.into(),
             call: 0,
@@ -1114,7 +1161,7 @@ pub fn call(g: &G, m: &Macro, call: u32, a: &[u32], b: &[u32], place: u64, first
     let name = g.name(m.name);
     // A library that is compiled again for a row, or whose body is read here, was compiled with other variables.
     let (own, me) = (g.crates.last().unwrap(), g.crate_at(call));
-    let (vars, whose) = if g.given.is_none() && std::ptr::eq(own, me) {
+    let (vars, whose) = if g.win.no == 0 && g.given.is_none() && std::ptr::eq(own, me) {
         ("", String::new())
     } else {
         (&me.vars[..], format!("{path}\0{}\0{}", me.name, me.metadata))
@@ -1132,6 +1179,10 @@ pub fn call(g: &G, m: &Macro, call: u32, a: &[u32], b: &[u32], place: u64, first
         }
     };
     let mut held = held(&slot);
+    // It may have been built again since it was started.
+    if STAY.load(Relaxed) && held.as_ref().is_some_and(|k| k.version != version(&k.path)) {
+        held.take().unwrap().stop();
+    }
     if held.is_none() {
         *held = Some(
             locate(path)

@@ -88,9 +88,9 @@ pub fn overlaps(g: &'static G, fx: &mut Fx) {
             // The library says of `&T` that it is no `DerefMut`, also for a `T` from here.
             let me = of_self(&a);
             if !a.neg && a.tr < g.base.traits && (mods(me) != 0 || g.is_box(me)) {
-                for j in 0..first {
+                for j in g.impls_of(a.tr).into_iter().map(|j| j as usize).filter(|j| *j < first) {
                     let b = g.timpls[j];
-                    if b.neg && b.tr == a.tr && !g.is_auto(a.tr) && fx.conflict(&a, &b) {
+                    if b.neg && !g.is_auto(a.tr) && fx.conflict(&a, &b) {
                         fail(
                             a.tok,
                             format!(
@@ -113,29 +113,28 @@ pub fn overlaps(g: &'static G, fx: &mut Fx) {
             }
             // An associated type may be any type.
             if g.is_proj(head(&a)) && !a.neg {
-                for j in 0..end {
-                    let b = g.timpls[j];
-                    if j != i && b.tr == a.tr && !b.neg {
+                for j in g.impls_of(a.tr).into_iter().map(|j| j as usize) {
+                    if j != i && !g.timpls[j].neg {
                         one(j);
                     }
                 }
             }
             // Those for all types in this crate test this one; those of other crates do not.
             if first != 0 && head(&a) != ANY {
-                let mut c = g.names.get(TROWN | a.tr, HEAD | ANY).val;
+                let mut c = g.first_impl(a.tr, ANY);
                 while c != 0 {
                     if c <= g.base.timpls {
                         one(c as usize - 1);
                     }
-                    c = g.timpls[c as usize - 1].next;
+                    c = g.next_impl(g.timpls[c as usize - 1].next);
                 }
             }
         });
     }
     if special {
         // `default impl`s are in no list.
-        for i in (0..end).filter(|i| g.timpls[*i].part) {
-            for j in 0..end {
+        for i in g.all(&g.timpls).filter(|i| g.timpls[*i].part) {
+            for j in g.all(&g.timpls) {
                 let b = g.timpls[j];
                 if j != i && b.tr == g.timpls[i].tr && !b.neg && (!b.part || j < i) && i.max(j) >= first {
                     compare(g, fx, special, &mut pairs, i, j);
@@ -171,7 +170,7 @@ fn negative(g: &'static G, fx: &mut Fx, i: usize) {
     if a.tr <= CLONE && mods(a.args) != 0 && (a.tr == CLONE || g.deref(a.args).0 != MUTREF) && !g.in_core(*g.root) {
         conflict(a.tok);
     }
-    for j in 0..g.timpls.len() {
+    for j in g.all(&g.timpls) {
         let b = g.timpls[j];
         if j == i || b.tr != a.tr {
             continue;

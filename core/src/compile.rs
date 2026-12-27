@@ -15,9 +15,9 @@ use crate::{
     link::{self, FnPlace},
     lint,
     load::{self, X0},
-    mac, mention, opt, opts, par, pm, pre, prelude_of, realstd,
+    mac, mention, opt, opts, par, pm, pre, prelude_of, project, realstd,
     report::{report, tell, told, Errors},
-    routines,
+    routines, shared,
     stdnames::{flat_preludes, lang_items, names_that_drop},
     subt,
     util::{self, *},
@@ -113,8 +113,12 @@ impl Clock {
 pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     let o = job.o;
     let mut clock = Clock::new();
-    let at = job.base.as_ref().map_or(image::Free::default(), |b| b.free());
-    let (src, len) = read(&job, at)?;
+    let at = match job.prev {
+        // Among those of all, in the order in which they are read.
+        Some(_) => image::Free::default(),
+        None => job.base.as_ref().map_or(image::Free::default(), |b| b.free()),
+    };
+    let (src, len, at) = read(&job, at)?;
     if len < util::MUCH {
         util::huge_pages(false);
     }
@@ -144,14 +148,11 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
         return Err(Stop::More);
     }
     r.map_err(stopped)?;
-    let size = Size {
-        tokens: g.files.cuts.iter().map(|c| c.n as usize).sum(),
-        bytes: g.files.cuts.iter().map(|c| c.e - c.s).sum(),
-    };
+    let size = Size::of(g);
     clock.mark("collect");
 
     let r = guard(|| signatures(g, threads, o.lib));
-    all_there()?;
+    all_there(g)?;
     if r.as_ref().is_err_and(|e| superfluous(g, o, std::slice::from_ref(e))) {
         return Err(Stop::More);
     }
@@ -165,6 +166,17 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
 
     if job.lenient {
         return bodies_leniently::<C>(g, o, &size, threads);
+    }
+    if job.only_lib {
+        if job.win.no == 0 {
+            crate::instances::first_codes::<C>(g);
+        }
+        project::finish(g, job.win.no as u64);
+        return Ok(());
+    }
+
+    if job.win.no != 0 {
+        return program::<C>(g, o, &size, threads, clock);
     }
 
     let mut lib: &mut [u8] = &mut [];
@@ -198,7 +210,7 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
         threads
     };
     // The bodies say whether all begins again; the instances may be a hundred times as much as they.
-    all_there()?;
+    all_there(g)?;
     if lint::late(g) {
         subt("levels of lints in bodies: again");
         return Err(Stop::Again);
@@ -209,7 +221,7 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
         errs.list().extend(mention::walk(g, o.lib || o.cdylib));
     }
     subt("instances");
-    all_there()?;
+    all_there(g)?;
     if lint::late(g) {
         return Err(Stop::Again);
     }
@@ -276,6 +288,120 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     Ok(())
 }
 
+/// The rest of the way of a program of a project. Its fns are instances like all others, and what other programs have
+/// made of the libraries is there already.
+fn program<C: Gen + 'static>(
+    g: &'static G,
+    o: &opts::Opts,
+    size: &Size,
+    threads: usize,
+    mut clock: Clock,
+) -> Result<(), Stop> {
+    project::begun(g);
+    let errs = Errors::default();
+    let only = opts::Opts { bin: String::new(), ..o.clone() };
+    let bodies = Bodies::<C>::compile(g, &only, size, threads, false, &errs);
+    bodies.check_rest(o);
+    all_there(g)?;
+    let warnings = lints(g, &errs);
+    let r = errs.tell(g);
+    for e in &warnings {
+        tell(g, "warning", e);
+    }
+    r?;
+    clock.mark("bodies");
+    put_together::<C>(g, o, threads, clock)
+}
+
+/// Some bodies of libraries have changed: puts program `g` together again, which has been compiled before.
+pub fn link_again<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize) -> Result<(), Stop> {
+    g.numbers.get_mut().clear();
+    put_together::<C>(g, o, threads, Clock::new())
+}
+
+/// Checks the bodies of `fns` in library `g` again, which other steps know to be all that has changed.
+pub fn check_some(g: &'static G, fns: &[u32]) -> Result<(), Stop> {
+    let errs = Errors::default();
+    let mut fx = fx::Fx::new(g);
+    for f in fns {
+        let read = errs.in_body(&mut fx, *f, |fx| {
+            fx.func(*f as usize);
+            fx.publish();
+        });
+        // For the code that is made of it next.
+        if read.is_some() {
+            g.gbodies.set(*f as usize, fx.b.keep(g));
+        }
+    }
+    errs.check(g, || crate::life::bodies(g));
+    show(true);
+    if errs.none() {
+        errs.check(g, || g.leaked());
+    }
+    show(false);
+    all_there(g)?;
+    errs.tell(g)
+}
+
+/// The code of program `g` of a project, whose bodies are right, and the program.
+fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize, mut clock: Clock) -> Result<(), Stop> {
+    let errs = Errors::default();
+    let places: VArr<FnPlace> = VArr::new(g.fns.len() + 1);
+    places.set_len(g.fns.len());
+    // What any program has, and what is called from outside.
+    if g.unwind {
+        g.ask_unwind();
+    }
+    g.ask_report();
+    let mut roots = vec![];
+    if *g.main != NONE {
+        roots.push(CodeRef::of_fn(*g.main));
+    }
+    let parts = g.unwind_fns.iter().chain([&g.report]).map(|x| x.load(Relaxed));
+    roots.extend(parts.filter(|x| *x != NONE).map(CodeRef::of_instance));
+    let own = |f: &u32| *f & crate::attr::OWN == 0 && *f >= g.base.fns && g.fns[*f as usize].np == 0;
+    roots.extend(g.exports.lock().unwrap().iter().map(|x| x.0).filter(own).map(CodeRef::of_fn));
+    let first = roots.clone();
+    let order = loop {
+        crate::instances::reach::<C>(g, &roots, threads, &errs);
+        errs.tell(g)?;
+        clock.mark("code");
+        *g.own_cells.lock().unwrap() = g.cells.lock().unwrap().clone();
+        connect_asm_statics(g);
+        let mut missing = vec![];
+        let order =
+            told(g, guard(|| link::order(g, g.codes.all::<C>(), &[], &places, g.pbatch.raw(), &mut missing, &first)))?;
+        clock.mark("order");
+        if missing.is_empty() {
+            break order;
+        }
+        roots = missing.into_iter().map(CodeRef::of_instance).collect();
+    };
+    let cgs = g.codes.all::<C>();
+    reached_errors(g, cgs, &order, &places)?;
+    let (p, n) = told(g, guard(|| C::link(g, cgs, &[], &places, order, threads)))?;
+    clock.mark("link");
+    // SAFETY: the file as `C::link` has written it, in memory that is given back after this.
+    let r = outputs(g, o, &mut [], unsafe { std::slice::from_raw_parts(p, n) });
+    link::image_is_written();
+    r?;
+    clock.mark("write");
+    if o.time {
+        eprintln!("program {}: {}", o.name, clock.text());
+    }
+    Ok(())
+}
+
+/// Checks the bodies of a library of a project, whose signatures are known.
+pub fn check<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize) -> Result<(), Stop> {
+    let errs = Errors::default();
+    let only = opts::Opts { bin: String::new(), ..o.clone() };
+    let bodies = Bodies::<C>::compile(g, &only, &Size::of(g), threads, false, &errs);
+    bodies.check_rest(&only);
+    all_there(g)?;
+    errs.tell(g)
+}
+
 /// `e` ends the reading of the declarations. A lenient go is the last one; before it this error is not told yet.
 #[cold]
 fn stopped(g: &G, e: CompileError) -> Stop {
@@ -307,6 +433,12 @@ pub struct Size {
 }
 
 impl Size {
+    fn of(g: &G) -> Size {
+        Size {
+            tokens: g.files.cuts.iter().map(|c| c.n as usize).sum(),
+            bytes: g.files.cuts.iter().map(|c| c.e - c.s).sum(),
+        }
+    }
     /// Room for the code of one worker. It is only reserved, so it may be far too much.
     pub fn code(&self) -> usize {
         self.tokens * 64 + (1 << 28)
@@ -319,12 +451,15 @@ fn makes_image(job: &Job) -> bool {
 
 /// Is all there that was asked for so far? Else this go is in vain, also if it has found errors: they may be for want
 /// of that.
-fn all_there() -> Result<(), Stop> {
+fn all_there(g: &G) -> Result<(), Stop> {
     if lacking() {
         subt("lacks a crate: again");
         return Err(Stop::More);
     }
-    if DROPS.load(Relaxed) || !load::WANTED.lock().unwrap().is_empty() {
+    let (drops, wanted) = (g.late_drops.load(Relaxed), std::mem::take(&mut *g.files.wanted.lock().unwrap()));
+    if drops || !wanted.is_empty() {
+        DROPS.set(drops);
+        load::WANTED.set(wanted);
         subt("lacks a file or drops: again");
         return Err(Stop::Again);
     }
@@ -332,8 +467,27 @@ fn all_there() -> Result<(), Stop> {
 }
 
 /// The text of the first file, in its place among the tables, and its length.
-fn read(job: &Job, at: image::Free) -> Result<(&'static [u8], usize), Stop> {
+fn read(job: &Job, at: image::Free) -> Result<(&'static [u8], usize, image::Free), Stop> {
     let (input, room) = (&job.o.input[..], load::MADE + mac::TEXT);
+    if let Some(old) = job.prev {
+        // Among the text of all, straight from the file.
+        let fails = |e: String| {
+            opts::error(&format!("{input}: {e}"), "");
+            Stop::Failed
+        };
+        let path = project::real(job.env, input);
+        let mut f = std::fs::File::open(&path).map_err(|e| fails(e.to_string()))?;
+        let len = f.metadata().map_err(|e| fails(e.to_string()))?.len() as usize;
+        let at = guard(|| image::Free {
+            text: shared::take_text(len + load::PAD),
+            toks: shared::take_tokens(job.win.no, len + load::PAD + load::GAPS),
+        })
+        .map_err(|e| fails(e.msg))?;
+        let to = unsafe { std::slice::from_raw_parts_mut(old.src.as_ptr().add(at.text) as *mut u8, len) };
+        // One that gets shorter meanwhile is like one that is changed: the next build sees that.
+        std::io::Read::read_exact(&mut f, to).map_err(|e| fails(e.to_string()))?;
+        return Ok((old.src, len, at));
+    }
     let r = match &job.given {
         Some(l) => Ok(util::copied(l[input], at.text, room)),
         None => match realstd::patched(input) {
@@ -341,10 +495,15 @@ fn read(job: &Job, at: image::Free) -> Result<(&'static [u8], usize), Stop> {
             Some(t) => t.map(|t| util::copied(t, at.text, room)),
         },
     };
-    r.map_err(|e| {
+    r.map(|(src, len)| (src, len, at)).map_err(|e| {
         opts::error(&format!("{input}: {e}"), "");
         Stop::Failed
     })
+}
+
+/// A table with room for `cap` rows. In a project only the first crate has it: `project::tables` gives others that one.
+fn fresh<T: Copy>(job: &Job, cap: usize) -> VArr<T> {
+    VArr::new(if job.prev.is_some() { 1 } else { cap })
 }
 
 /// The tables of the crate, all of them empty. `threads`: that will read it.
@@ -353,20 +512,41 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
     // Typically 0.53 bytes of tokens per byte of source. Several threads leave gaps, and would wait for each other on
     // one huge page. Behind those of the root file is room for other files, the macros of `core` and expansions.
     let (own, room) = (len * 4, (2 * lex::XMAX - len + (load::MADE + mac::TEXT >> 6)) * 4);
-    let toks = if threads > 1 {
+    let toks = if let Some(old) = job.prev {
+        old.toks as *mut u8
+    } else if threads > 1 {
         reserve(own + room)
     } else {
         reserve_more(at.toks * 4, own, len / 2, room)
     } as *mut u32;
     let nsym = job.base.as_ref().map_or(0, |b| b.nsym());
     // a token has at least a byte; macros make more than there is in the source
-    let cap = at.text + len + nsym + (1 << 24);
+    let cap = (at.text + len + nsym + (1 << 24)).max(if project::on() { shared::ITEMS } else { 0 });
     let (pw, pk) = (1u32 << target.lg, 8 | target.lg);
     static GS: AtomicUsize = AtomicUsize::new(1);
-    let g = G {
+    let mut g = G {
         id: GS.fetch_add(1, Relaxed),
+        win: job.win,
+        sees: Phase::new(if job.win.no == 0 {
+            Default::default()
+        } else {
+            project::sees(job.win.no)
+        }),
+        lists: (project::on() && job.prev.is_none()).then(project::lists),
+        env: job.env,
+        only_lib: job.only_lib,
+        codes: Default::default(),
+        made: fresh(job, if project::on() { 1 << 26 } else { 1 }),
+        calls: fresh(job, if project::on() { 1 << 30 } else { 1 }),
+        objcode: fresh(job, if project::on() { 1 << 24 } else { 1 }),
+        numbers: Default::default(),
+        taken: Default::default(),
+        lined: Default::default(),
+        located: Default::default(),
+        own_cells: Default::default(),
+        late_drops: false.into(),
         allocs: Default::default(),
-        pbatch: VArr::new(1 << 26),
+        pbatch: fresh(job, 1 << 26),
         firsts: Default::default(),
         old: Phase::new(pre::Old::default()),
         libopt: o.libopt,
@@ -429,7 +609,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         bare: Default::default(),
         owned: Default::default(),
         ctors: Default::default(),
-        tys: VArr::new(LOCAL as usize),
+        tys: fresh(job, LOCAL as usize),
         strict: Phase::new(false),
         said: Default::default(),
         unsure: Default::default(),
@@ -437,31 +617,33 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         stabs: Default::default(),
         lintat: Default::default(),
         docmacs: Default::default(),
-        lint: Default::default(),
-        lay: VArr::new(LOCAL as usize),
-        tylist: VArr::new(cap * 2),
+        lint: Phase::new(lint::Lints::of(job.win.no)),
+        lay: fresh(job, LOCAL as usize),
+        tylist: fresh(job, cap * 2),
         tymap: Default::default(),
-        gp: VArr::new(LOCAL as usize),
-        appoff: VArr::new(LOCAL as usize),
-        offs: VArr::new(1 << 26),
-        shapes: VArr::new(1 << 24),
+        gp: fresh(job, LOCAL as usize),
+        appoff: fresh(job, LOCAL as usize),
+        offs: fresh(job, 1 << 26),
+        shapes: fresh(job, 1 << 24),
         dynuse: Default::default(),
         dynb: VArr::new(LOCAL as usize),
         shapemap: Default::default(),
         vtabs: Default::default(),
-        lxi: VArr::new(LOCAL as usize),
-        lxs: VArr::new(LOCAL as usize),
-        insts: VArr::new(1 << 26),
+        lxi: fresh(job, LOCAL as usize),
+        lxs: fresh(job, LOCAL as usize),
+        insts: fresh(job, 1 << 26),
         instmap: Default::default(),
-        gbodies: VArr::new(cap),
+        gbodies: fresh(job, cap),
         wclos: Default::default(),
         wbodies: Default::default(),
-        arena: if threads > 2 {
+        arena: if job.prev.is_some() {
+            VArr::new(1)
+        } else if threads > 2 {
             VArr::new(1 << 31)
         } else {
             VArr::large(1 << 31)
         },
-        clos: VArr::new(cap),
+        clos: fresh(job, cap),
         leaks: Default::default(),
         wheres: Default::default(),
         binders: Default::default(),
@@ -474,36 +656,37 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         put_off: Mutex::new(vec![]),
         seen: Default::default(),
         fnobjs: Default::default(),
-        modules: VArr::new(cap),
-        globs: VArr::new(cap),
-        fields: VArr::new(cap),
-        adts: VArr::new(cap),
-        variants: VArr::new(cap),
-        fns: VArr::new(cap),
-        consts: VArr::new(cap),
-        aliases: VArr::new(cap),
+        modules: fresh(job, cap),
+        globs: fresh(job, cap),
+        fields: fresh(job, cap),
+        adts: fresh(job, cap),
+        variants: fresh(job, cap),
+        fns: fresh(job, cap),
+        consts: fresh(job, cap),
+        aliases: fresh(job, cap),
         imports: VArr::new(cap),
         steps: VArr::new(cap),
         impls: VArr::new(cap),
-        lib_impls: VArr::new(cap),
+        lib_impls: fresh(job, cap),
         assoc: VArr::new(cap),
         names: Phase::new(Names::new()),
-        patsym: VArr::new(cap),
+        patsym: fresh(job, cap),
         odds: Default::default(),
         selfj: Default::default(),
-        cands: VArr::new(cap),
+        cands: fresh(job, cap),
         inners: VArr::new(cap),
-        traits: VArr::new(cap),
-        bounds: VArr::new(cap * 4),
-        timpls: VArr::new(cap),
-        iitems: VArr::new(cap * 4),
-        tsym: VArr::new(cap),
-        titems: VArr::new(cap),
+        traits: fresh(job, cap),
+        bounds: fresh(job, cap * 4),
+        timpls: fresh(job, cap),
+        iitems: fresh(job, cap * 4),
+        type_at: fresh(job, cap),
+        tsym: fresh(job, cap),
+        titems: fresh(job, cap),
         crowds: crowd::Crowds::new(o.crowds),
         watched: std::env::var_os("DERUST_STRICT").is_some_and(|x| !x.is_empty()),
         body_order: o.body_order,
         layout: o.layout,
-        atys: VArr::new(cap),
+        atys: fresh(job, cap),
         ready: Phase::new(0),
         sigs: Phase::new(false),
         core: Default::default(),
@@ -515,7 +698,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         dfn0: Phase::new(u32::MAX),
         adtb: Phase::new(false),
         wfs: false.into(),
-        kinsts: VArr::new(1 << 24),
+        kinsts: fresh(job, 1 << 24),
         kmap: Default::default(),
         declared: Default::default(),
         cells: Default::default(),
@@ -523,7 +706,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         halt: false.into(),
         cbodies: Default::default(),
         cnums: Default::default(),
-        kbodies: VArr::new(cap),
+        kbodies: fresh(job, cap),
         sels: VArr::new(1 << 26),
         selmap: Default::default(),
         dr: Phase::new(false),
@@ -537,7 +720,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         stands: Phase::new(vec![]),
         nds: VArr::new(LOCAL as usize),
         dtarget: [VArr::new(LOCAL as usize), VArr::new(LOCAL as usize)],
-        objs: VArr::new(1 << 24),
+        objs: fresh(job, 1 << 24),
         objlock: Default::default(),
         strs: Default::default(),
         main: Phase::new(u32::MAX),
@@ -551,7 +734,10 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         told: Default::default(),
         bodies: Default::default(),
         ready_lines: Default::default(),
-        mac: Box::new(mac::Shared::new(load::MADE + mac::PRELUDE.len() + 128, cap)),
+        mac: Box::new(mac::Shared::new(
+            load::MADE + mac::PRELUDE.len() + 128,
+            if job.prev.is_some() { 1 } else { cap },
+        )),
         cfg: Default::default(),
         root: Phase::new(0),
         base: Default::default(),
@@ -560,6 +746,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         codeless: o.bin.is_empty() && o.rlib.is_empty() && o.ll.is_empty(),
         symbols: o.symbols,
         lines: o.lines || plan.making && target.unwinds(),
+        debug: job.debug.unwrap_or(o.lines || plan.making && target.unwinds()),
         unwind: o.unwind || plan.making && target.unwinds(),
         unwinds: o.target.unwinds(),
         aborts: o.aborts,
@@ -575,6 +762,9 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         given: job.given.clone(),
         lenient: Lenient::new(job.lenient),
     };
+    if let Some(old) = job.prev {
+        project::tables(old, &mut g);
+    }
     Box::leak(Box::new(g))
 }
 
@@ -585,8 +775,13 @@ fn symbols(g: &G, job: &Job) {
     g.syms.get_mut().e15 = o.edition == "2015";
     g.syms.get_mut().e24 = o.edition == "2024";
     g.syms.get_mut().blocks = unsafe { g.toks.add(2 * lex::XMAX) } as *mut u32;
-    if g.lines {
+    if g.lines && job.prev.is_none() {
         g.syms.get_mut().places = (g.toks as *mut u32, util::reserve(X0 as usize * 4) as *mut u32);
+    }
+    if let Some(old) = job.prev {
+        // All write where the tokens of their own text and expansions are.
+        *g.sources.get_mut() = *old.sources;
+        return project::symbols(old, g);
     }
     // Before any name is seen: these have fixed numbers.
     match &job.base {
@@ -603,6 +798,7 @@ fn enter(g: &'static G, job: &Job, plan: &Plan, at: image::Free) {
     let o = job.o;
     match &job.base {
         None => builtin(g),
+        Some(b) if job.prev.is_some() => project::enter(job.prev.unwrap(), g, b),
         Some(b) => b.load(g).unwrap_or_else(|e| fail(0, format!("cannot read `{}`: {e}", b.path))),
     }
     let foreign = pm::enter(g, &job.procs);
@@ -758,7 +954,7 @@ fn enter(g: &'static G, job: &Job, plan: &Plan, at: image::Free) {
 /// Where what this crate declares begins in each table: behind what is there now.
 fn first_own(g: &G, job: &Job, at: image::Free) -> image::Base {
     let n = |l: usize| l as u32;
-    image::Base {
+    let base = image::Base {
         fns: n(g.fns.len()),
         consts: n(g.consts.len()),
         adts: n(g.adts.len()),
@@ -775,8 +971,27 @@ fn first_own(g: &G, job: &Job, at: image::Free) -> image::Base {
         clos: n(g.clos.len()),
         kinsts: n(g.kinsts.len()),
         tok: at.toks as u32,
-        xtok: g.mac.xnext.0.load(Relaxed) as u32,
-        dr: job.base.as_ref().is_some_and(|b| b.drops()),
+        // In a project the pieces of a crate lie between those of others: `G::mine` knows which are its own.
+        xtok: g.mac.mark(),
+        dr: match job.prev {
+            Some(_) => *g.mayd,
+            None => job.base.as_ref().is_some_and(|b| b.drops()),
+        },
+    };
+    match job.prev {
+        None => base,
+        // All crates of a project add to these tables at once: what is of the library is below its own numbers.
+        Some(old) => {
+            let old = &*old.base;
+            image::Base {
+                insts: old.insts,
+                objs: old.objs,
+                clos: old.clos,
+                kinsts: old.kinsts,
+                tys: old.tys,
+                ..base
+            }
+        }
     }
 }
 
@@ -819,9 +1034,9 @@ const RUNTIME: &str = concat!(
 fn declare(g: &'static G, job: &Job, chunks: Vec<collect::Chunk>, threads: usize) {
     let o = job.o;
     subt("-");
-    if g.syms.macs.load(Relaxed) {
+    if g.syms.macs.load(Relaxed) || project::on() {
         *g.side.get_mut() = unsafe { g.toks.add(lex::XMAX) as *mut u32 };
-        if g.lines {
+        if g.lines && g.sources.is_null() {
             *g.sources.get_mut() = util::reserve((lex::XMAX - X0 as usize) * 4) as *mut u32;
         }
         if !*g.mac.core {
@@ -968,7 +1183,7 @@ fn arrange<C: Gen>(
 ) -> Result<link::Order, Stop> {
     loop {
         let mut missing = vec![];
-        let order = told(g, guard(|| link::order(g, cgs, batches, places, g.pbatch.raw(), &mut missing)))?;
+        let order = told(g, guard(|| link::order(g, cgs, batches, places, g.pbatch.raw(), &mut missing, &[])))?;
         subt("order");
         if missing.is_empty() {
             return Ok(order);
@@ -996,7 +1211,7 @@ fn connect_asm_statics(g: &G) {
     if statics.is_empty() {
         return;
     }
-    g.cells.lock().unwrap().retain(|&(cell, c)| {
+    g.cells_here().lock().unwrap().retain(|&(cell, c)| {
         let name = g.link_name_of(&g.consts[c as usize]);
         let Some(&object) = statics.get(name) else { return true };
         let pointer = Obj {
@@ -1016,7 +1231,8 @@ fn connect_asm_statics(g: &G) {
 
 /// Errors in instances that the program only has if it reaches them.
 fn reached_errors<C: Gen>(g: &'static G, cgs: &[C], order: &link::Order, places: &VArr<FnPlace>) -> Result<(), Stop> {
-    let unsure = std::mem::take(&mut *g.unsure.lock().unwrap());
+    // Those of other programs of a project are among them.
+    let unsure = g.unsure.lock().unwrap().clone();
     if unsure.is_empty() {
         return Ok(());
     }

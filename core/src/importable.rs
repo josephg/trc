@@ -132,7 +132,7 @@ pub fn module_around(g: &G, tok: u32, block: bool) -> u32 {
             found = (*g.root as usize..g.modules.len()).find(is_it).map(|m| m as u32);
         }
         if found.is_none() && g.tok(open) & 63 == k::LC && g.tok(open - 2) == kw(s::MOD) {
-            found = (0..g.modules.len()).find(|m| g.modules[*m].tok == open - 1).map(|m| m as u32);
+            found = g.all(&g.modules).find(|m| g.modules[*m].tok == open - 1).map(|m| m as u32);
         }
         open = crate::around::opener(g, open);
     }

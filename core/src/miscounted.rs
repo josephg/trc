@@ -40,8 +40,9 @@ impl Fx<'_> {
         let mut given = crate::spans::list(g, open + 1, end);
         given.retain(|part| g.tok(*part) != k::DOT2);
         let start = crate::spans::path_start(g, open - 1);
-        let is_variant =
-            n != 0 && (0..g.variants.len()).any(|v| g.variants[v].fields == fields && g.variants[v].nfields != 0);
+        let is_variant = n != 0
+            && g.all(&g.variants)
+                .any(|v| g.variants[v].fields == fields && g.variants[v].nfields != 0);
         let kind = if is_variant { "variant" } else { "struct" };
         let kind = format!("tuple {kind}");
         let msg = format!("this pattern has {}, but the corresponding {kind} has {}", counted(given.len()), counted(n));
