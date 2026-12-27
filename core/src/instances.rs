@@ -314,10 +314,12 @@ fn calls_of<C: Gen>(g: &G, c: &C, b: &link::Batch) -> Vec<u32> {
 /// The code of the library is the first in the list of buffers; an empty one behind it ends that, for those who go over
 /// it.
 pub fn first_codes<C: Gen>(g: &G) {
-    for p in &g.old.parts {
-        g.codes.seal(g.codes.place(), C::old(&p.raw));
-    }
-    g.codes.seal(g.codes.place(), C::new(1 << 16, 1 << 12));
+    g.codes.begin(|| {
+        for p in &g.old.parts {
+            g.codes.seal(g.codes.place(), C::old(&p.raw));
+        }
+        g.codes.seal(g.codes.place(), C::new(1 << 16, 1 << 12));
+    });
 }
 
 /// What a thread needs to make the code of instances. The parts for bodies are made when the first one asks for them.

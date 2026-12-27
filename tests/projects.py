@@ -123,6 +123,35 @@ PROJECTS = {
         ("words", "lib", [], "pub fn both() -> Vec<String> { vec![String::from(\"a\"), String::from(\"b\")] }", None),
         ("aborts", "bin", ["words"], 'fn main() { println!("{}", words::both().join(", ")); }', "a, b", ["-C", "panic=abort"]),
     ],
+    # Machine code is for programs that make it in the same way. That of one with `panic=abort` cleans nothing up, and `sorts` was missing in the output of the other.
+    "ways": [
+        (
+            "b",
+            "lib",
+            [],
+            'pub struct Told(pub &\'static str);\nimpl Drop for Told { fn drop(&mut self) { print!("{} ", self.0); } }\n'
+            'pub fn sorts(n: u32) -> u32 { let _t = Told("sorts"); let mut v: Vec<(u32, String)> = (0..n).map(|x| (n - x, x.to_string())).collect(); '
+            'v.sort_by(|a, b| if a.0 == 3 { panic!() } else { a.0.cmp(&b.0) }); v[0].0 }\n'
+            'pub fn each<T>(v: Vec<T>, f: impl Fn(T)) { v.into_iter().for_each(|x| { let _t = Told("item"); f(x) }) }',
+            None,
+        ),
+        *(
+            (
+                f"u{i}",
+                "bin",
+                ["b"],
+                'fn main() { println!("{}", std::panic::catch_unwind(|| b::sorts(30)).is_err()); '
+                'println!("{}", std::panic::catch_unwind(|| b::each(vec![1, 2], |x| if x == 2 { panic!() })).is_err()); }',
+                "sorts true\nitem item true",
+                ["-C", f"opt-level={i % 2 * 3}"],
+            )
+            for i in range(4)
+        ),
+        *(
+            (f"a{i}", "bin", ["b"], "fn main() { b::each(vec![1], |_| ()); if std::env::args().count() > 5 { b::sorts(30); } }", "item", ["-C", "panic=abort"])
+            for i in range(4)
+        ),
+    ],
 }
 
 

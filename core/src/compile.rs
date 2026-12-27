@@ -352,6 +352,8 @@ fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize,
     let errs = Errors::default();
     let places: VArr<FnPlace> = VArr::new(g.fns.len() + 1);
     places.set_len(g.fns.len());
+    // This may be the first program that makes code in its way.
+    crate::instances::first_codes::<C>(g);
     // What any program has, and what is called from outside.
     if g.unwind {
         g.ask_unwind();
