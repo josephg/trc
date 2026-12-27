@@ -5697,6 +5697,11 @@ impl<'g> Fx<'g> {
             let a = self.nz(b.args);
             self.wf(a, tk);
             self.wf_items(a, tk);
+            // `Item<u8> = X`: what the associated type asks of its own arguments.
+            if let Some(it) = b.tr.as_item().filter(|it| g.atys[*it].asks_of_own()) {
+                let of = self.pair(a).0;
+                self.own_where(it, of, tk);
+            }
             if !b.tr.is_trait() || a.is_local() {
                 continue;
             }

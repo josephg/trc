@@ -172,7 +172,7 @@ impl Fx<'_> {
             Tk::Proj(it, a) => {
                 self.wf_own(a, tk);
                 let x = &g.atys[it];
-                if x.np != 0 && x.nw != 0 && !g.opaque(it) {
+                if x.asks_of_own() && !g.opaque(it) {
                     let a = self.nz(a);
                     self.own_where(it, a, tk);
                 }
