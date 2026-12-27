@@ -179,15 +179,13 @@ pub fn has_avx(how: u32) -> bool {
     how & SIMDC != 0 && (how >> LEVEL & 7 >= 4 || how >> LEVEL & 8 != 0)
 }
 
+/// The name of the intrinsic that `ins`, a call with `SIMDC`, calls.
 pub fn callee_name<'g>(g: &'g G, b: &Ir, ins: &Inst) -> &'g str {
     let f = if ins.a & GENF == 0 {
         ins.a
     } else {
         b.gcalls[(ins.a & !GENF) as usize].0
     };
-    if f as usize >= g.fns.len() {
-        return "";
-    }
     g.name(g.fns[f as usize].name)
 }
 
