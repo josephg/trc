@@ -16,7 +16,7 @@ struct Number<'a> {
 }
 
 impl Number<'_> {
-    fn named(name: &str) -> Option<Number> {
+    fn named(name: &str) -> Option<Number<'_>> {
         let kind = *name.as_bytes().first()?;
         let bits = match &name[1..] {
             "size" if kind != b'f' => None,

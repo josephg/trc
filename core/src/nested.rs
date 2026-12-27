@@ -744,7 +744,7 @@ impl Makers {
             }
         };
         let callers = self.callers_of_given(g, chunks);
-        for q in chunks.iter().filter_map(|c| Some((c.from.0..c.args?.0))).flatten() {
+        for q in chunks.iter().filter_map(|c| Some(c.from.0..c.args?.0)).flatten() {
             let t = g.tok(q);
             if t & 63 != k::MACID {
                 continue;
@@ -817,7 +817,7 @@ impl Makers {
         if made.is_empty() {
             return;
         }
-        for q in chunks.iter().filter_map(|c| Some((c.from.0..c.args?.0))).flatten() {
+        for q in chunks.iter().filter_map(|c| Some(c.from.0..c.args?.0)).flatten() {
             let t = g.tok(q);
             if t & 63 != k::MACID || !made.contains(&(t >> 6)) || !self.names[(t >> 6) as usize] {
                 continue;
