@@ -683,7 +683,7 @@ impl G {
     }
     /// The error where `t: tr` does not hold.
     #[cold]
-    pub fn unmet(&self, tok: u32, tr: u32, t: Ty) -> CompileError {
+    pub fn unmet(&self, site: Written, tr: u32, t: Ty) -> CompileError {
         let (whole, first) = (t, tr);
         let (tr, t, inside) = self.innermost(tr, t);
         let mut l = if t & LOCAL != 0 {
@@ -704,14 +704,14 @@ impl G {
             }
         });
         match (self.name(self.traits[tr as usize].name), co) {
-            ("Send", Some(n)) => CompileError::new(tok, format!("{n} cannot be sent between threads safely")),
-            ("Sync", Some(n)) => CompileError::new(tok, format!("{n} cannot be shared between threads safely")),
+            ("Send", Some(n)) => CompileError::on(site, format!("{n} cannot be sent between threads safely")),
+            ("Sync", Some(n)) => CompileError::on(site, format!("{n} cannot be shared between threads safely")),
             _ => {
                 let args = if t & LOCAL != 0 { &[] } else { &self.trargs(tr, &t)[1..] };
                 let args: Vec<String> = self.written_args(tr, l, args).iter().map(|x| self.tyname(*x)).collect();
-                let mut e = self.unmet_error(tok, tr, &self.tyname(l), &args);
+                let mut e = self.unmet_error(site, tr, &self.tyname(l), &args);
                 if let Some(unmet) = e.more.as_mut().and_then(|more| more.unmet.as_mut()) {
-                    (unmet.me, unmet.asked) = (l, first);
+                    (unmet.me, unmet.asked) = (Some(l), first);
                 }
                 if inside && self.is_auto(first) && e.msg.ends_with("is not satisfied") {
                     e.msg += &format!(" in `{}`", self.tyname(self.trargs(first, &whole)[0]));
@@ -727,7 +727,7 @@ impl G {
         l.sort_by_key(|x| (x.0, x.1));
         for (tk, tr, t, env) in l {
             if self.auto(tr, t, &env, &|_| None, &mut vec![]) != 2 {
-                self.unmet(tk, tr, t).raise();
+                self.unmet(Written::at(tk), tr, t).raise();
             }
         }
     }
@@ -1142,7 +1142,7 @@ impl G {
             if self.virt(tr, ta) || t.is(La::TRANSMUTE) {
                 return (f, args);
             }
-            self.unmet(0, tr, ta).raise()
+            self.unmet(Written::NOWHERE, tr, ta).raise()
         };
         let (m, iargs) = self.slot(&s, f - t.f0);
         if m == 0 {
@@ -1182,7 +1182,7 @@ impl G {
         };
         let ta = if k.np == 1 { self.tylist[a as usize] } else { args };
         let Some(s) = self.select(tr, ta, 0) else {
-            self.unmet(0, tr, ta).raise()
+            self.unmet(Written::NOWHERE, tr, ta).raise()
         };
         let (m, iargs) = self.slot(&s, self.iitem(mkdef(d::CONST, c), tr));
         if m == 0 {

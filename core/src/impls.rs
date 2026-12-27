@@ -435,7 +435,21 @@ fn nothing_missing(g: &G, im: &Impl, tr: u32, t: &Trait, items: &[Def]) {
         // As they follow each other in the trait.
         missing.sort();
         let names: Vec<String> = missing.iter().map(|x| format!("`{}`", g.name(x.1))).collect();
-        fail(im.ty_tok, format!("not all trait items implemented, missing: {}", names.join(", ")));
+        let msg = format!("not all trait items implemented, missing: {}", names.join(", "));
+        let mut e = CompileError::new(im.ty_tok, msg).marking(crate::marks::Extent::Head);
+        if missing.len() < 4 && g.mine(t.tok) {
+            for (tok, name) in &missing {
+                // From its keyword on, with the `;` only of a fn.
+                let head = crate::attr::head_of(g, tok - 1);
+                let is_fn = g.tok(*tok).kind() == lex::k::LP || g.tok(*tok) == lex::k::LT;
+                let end = (*tok..)
+                    .find(|q| matches!(g.tok(*q).kind(), lex::k::SEMI | lex::k::EOF))
+                    .unwrap_or(*tok);
+                let extent = crate::marks::Extent::UpTo(end + is_fn as u32);
+                e = e.beside(head, extent, format!("`{}` from trait", g.name(*name)));
+            }
+        }
+        e.raise();
     }
 }
 

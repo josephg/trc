@@ -136,7 +136,7 @@ impl Fx<'_> {
         let gv = self.gat_args(it, a);
         for b in g.bounds.slice(x.w0 as usize, x.nw as usize) {
             let args = self.inst(b.args, gv);
-            self.oblige(b.tr, args, tk);
+            self.oblige(b.tr, args, Written::at(tk));
         }
         if x.sized {
             let t = self.inst(t::PARAM0, gv);
@@ -524,7 +524,7 @@ impl Fx<'_> {
         let (e, s) = (self.env.len(), self.seenp.len());
         self.assume_all(&own);
         for b in &w {
-            self.oblige(b.tr, b.args, im.tok);
+            self.oblige(b.tr, b.args, Written::at(im.tok));
         }
         if x.gt != 0 {
             let (theirs, mine) = (
@@ -569,7 +569,7 @@ impl Fx<'_> {
         self.assume_all(&w);
         for b in own {
             if b.tr != sized {
-                self.prove(b.tr, b.args, im.tok);
+                self.prove(b.tr, b.args, Written::at(im.tok));
             } else if !(x.sized && b.args == l[0]) && open(tail(b.args)) && !g.asks_size(b.args, &w) {
                 fail(
                     im.tok,

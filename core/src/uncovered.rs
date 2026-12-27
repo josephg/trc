@@ -25,7 +25,7 @@ fn joined(witnesses: &[Witness]) -> String {
 }
 
 /// White space at the start of the line with token `q`.
-fn indentation(g: &G, q: u32) -> String {
+pub fn indentation(g: &G, q: u32) -> String {
     let at = g.offset(g.srcpos(q));
     let start = g.src[..at]
         .iter()

@@ -45,7 +45,8 @@ impl Fx<'_> {
     fn left_over(&self) -> Option<&'static str> {
         left_over!(self;
             rest {
-                ub: self.g.ub, head_rlx: 0, asker: None, st: 0, opat: 0, tail: 0, branch: (0, 0), own_adt: NONE,
+                ub: self.g.ub, head_rlx: 0, asker: None, st: 0, opat: Written::NOWHERE, tail: 0, branch: (0, 0),
+                    own_adt: NONE,
                     cut: (0, NOREF),
                 marking: false, bound_at: 0, block_start: 0, last_call: 0, last_side: 0, dead: false, div: false,
                 nostruct: false, need_safe: false, mwant: NONE, counted: (0, 0), hinted: 0, guess: false,
@@ -75,7 +76,7 @@ impl Fx<'_> {
                 g macs theirs sited home up readers scope pls tycache ncache notes scratch npool pool reached low leaning
                 foreign fuel sigb sigf x hy
                 // Given before `reset` or set at the start of each body, or read only after something else says so.
-                pointed_at p huge module self_ty b base_of telling results given_types let_types given_up origins watching ret lt ltps tl_on nominal_ty exact slo tl safe strict lnt sures odds stars
+                pointed_at p huge module self_ty b base_of telling results given_types let_types given_up taken origins watching ret lt ltps tl_on nominal_ty exact slo tl safe strict lnt sures odds stars
                 refcasts nulls nolazy deferred jl wides wat wnext fast dr bdr unw pk d cinit argin cargs rdst castv
                 rems movev fatv wide cread unsz trial thunk openp relaxes mrlx opent own owna wh spec missed projs
                 projp bare known al chain implied sized rlx rlx_read rlx_impl own_rlx szd lf forever risk loose ufld within

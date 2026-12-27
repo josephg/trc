@@ -974,7 +974,7 @@ impl Fx<'_> {
         if self.on() {
             self.binops.push((self.p - 1, self.binat));
         }
-        self.oblige(OPQ + o as u32, args, self.p - 1);
+        self.oblige(OPQ + o as u32, args, Written::before(self.p));
         if o == op::REM {
             if let Some(x) = self.rems.0.iter().find(|x| x.0 == self.p - 1) {
                 return E::new(ty, S(self.frem(x.1, a, b)));
@@ -1511,7 +1511,7 @@ impl Fx<'_> {
                     if !is {
                         continue;
                     }
-                    self.oblige(tr, a, tk);
+                    self.oblige(tr, a, Written::at(tk));
                     self.poll(false);
                     let base = self.args.len();
                     if self.tl_on && tr != FNONCE {

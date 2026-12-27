@@ -166,6 +166,9 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
             }
         }
         let (at, mismatch, unknown) = (e.tok, e.has_code("E0308"), e.has_code("E0282"));
+        if e.has_code("E0277") {
+            e = guard(|| crate::typenames::telling(|| fx.with_origins(e.clone()))).unwrap_or(e);
+        }
         // A bound may be asked for by the name of a struct and again by its fields.
         let same = |x: &CompileError| {
             x.msg == e.msg && x.has_code("E0277") && part.is_some_and(|part| (part.from..part.to).contains(&x.tok))
@@ -341,6 +344,8 @@ fn one_of_each_call(g: &G, found: &mut Vec<CompileError>) {
     let miscounted = |open: u32| counts.iter().any(|tok| (callee(g, open).0..=open).contains(tok));
     found.retain(|e| !call(e).is_some_and(miscounted));
     let calls: Vec<u32> = found.iter().filter_map(call).collect();
+    let label = |e: &CompileError| e.more.as_ref().map_or(String::new(), |more| more.label.clone());
+    let labels: Vec<(u32, u32, String)> = found.iter().filter_map(|e| Some((call(e)?, e.tok, label(e)))).collect();
     let mut told: Vec<u32> = vec![];
     let of_calls = std::mem::take(found).into_iter().filter_map(|e| {
         let Some(open) = call(&e).filter(|open| calls.iter().filter(|x| *x == open).count() > 1) else {
@@ -350,11 +355,14 @@ fn one_of_each_call(g: &G, found: &mut Vec<CompileError>) {
         told.push(open);
         let (at, what) = callee(g, open);
         first.then(|| {
-            CompileError {
+            let e = CompileError {
                 placed: true,
                 ..CompileError::new(at, format!("arguments to this {what} are incorrect"))
             }
-            .with_code(308)
+            .with_code(308);
+            let of_call: Vec<(u32, String)> =
+                labels.iter().filter(|x| x.0 == open).map(|x| (x.1, x.2.clone())).collect();
+            guard(|| crate::fx::arguments::unlike(g, e.clone(), open, &of_call)).unwrap_or(e)
         })
     });
     *found = of_calls.collect();
