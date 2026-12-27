@@ -16,7 +16,7 @@ use std::sync::{Mutex, MutexGuard};
 pub struct Errors {
     all: Mutex<Vec<CompileError>>,
     /// The fns in whose bodies an error is, with that: there may be more, see recover.rs.
-    bodies: Mutex<Vec<(u32, CompileError)>>,
+    bodies: Mutex<Vec<(FnId, CompileError)>>,
 }
 
 impl Errors {
@@ -28,6 +28,9 @@ impl Errors {
     }
     pub fn add(&self, g: &G, mut e: CompileError) {
         g.blame(&mut e);
+        if !e.is_internal() {
+            crate::internal::errors_are_known();
+        }
         self.list().push(e);
     }
     /// The same for one that `fx` has found, whose state is not to be trusted then.
@@ -42,7 +45,7 @@ impl Errors {
         }
     }
     /// What `read` makes of the body of `f`, if there is no error in it.
-    pub fn in_body<'g, R>(&self, fx: &mut Fx<'g>, f: u32, read: impl FnOnce(&mut Fx<'g>) -> R) -> Option<R> {
+    pub fn in_body<'g, R>(&self, fx: &mut Fx<'g>, f: FnId, read: impl FnOnce(&mut Fx<'g>) -> R) -> Option<R> {
         match guard(|| read(fx)) {
             Ok(r) => Some(r),
             Err(mut e) => {
@@ -231,6 +234,9 @@ fn leave_out_ours(all: &mut Vec<Told>) {
     if all.iter().all(is_ours) {
         all.sort_by_key(|e| e.order);
         all.truncate(1);
+    } else {
+        let internal = all.iter().filter(|e| e.msg.starts_with(crate::fail::INTERNAL));
+        internal.for_each(|e| crate::internal::remember(e.msg.clone()));
     }
     leave_out(all, is_ours);
 }
@@ -500,7 +506,7 @@ pub fn no_main(g: &G) -> &'static str {
         .lock()
         .unwrap()
         .iter()
-        .any(|e| e.1 == attr::HANDLER && e.0 >= g.base.fns)
+        .any(|e| e.1 == attr::HANDLER && e.0 >= g.base.fns.into())
     {
         return "`#[panic_handler]` function required, but not found";
     }
@@ -513,7 +519,7 @@ pub fn no_main(g: &G) -> &'static str {
 
 #[cold]
 pub fn foreign_main(g: &G) {
-    for f in g.base.fns as usize..g.fns.len() {
+    for f in g.own_fns() {
         let f = &g.fns[f];
         if f.name == lex::s::MAIN && f.body == 0 && f.home.is_own() && f.self_ty == NONE && g.own(f.sig) {
             fail(attr::head_of(g, f.sig - 1), "the `main` function cannot be declared in an `extern` block");
@@ -546,7 +552,8 @@ pub fn without_main(g: &G) -> CompileError {
     let place = behind_root(g);
     let mut error = CompileError::new(0, msg).with_code(601);
     error.at = place;
-    let mut elsewhere: Vec<u32> = (g.base.fns as usize..g.fns.len())
+    let mut elsewhere: Vec<u32> = g
+        .own_fns()
         .map(|f| &g.fns[f])
         .filter(|f| f.name == lex::s::MAIN && f.home.is_own() && f.self_ty == NONE && f.sig < crate::X0 && g.own(f.sig))
         .map(|f| attr::head_of(g, f.sig - 1))
@@ -747,7 +754,10 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     };
     let label = crate::closures::shortened(&derived.label.take().or(given).unwrap_or(usual));
     let in_text = e.more.as_ref().map_or(&[][..], |more| &more.in_text);
-    let mut extent = e.more.as_ref().and_then(|more| more.extent).unwrap_or(extent);
+    // What ends in the text that a macro made says nothing of the call, which is shown instead.
+    let is_of_macro = |extent: &Extent| matches!(extent, Extent::UpTo(end) if *end >= crate::X0 && start < crate::X0);
+    let given_extent = e.more.as_ref().and_then(|more| more.extent);
+    let mut extent = given_extent.filter(|extent| !is_of_macro(extent)).unwrap_or(extent);
     let (beside, remarks) = e.more.as_ref().map_or((&[][..], &[][..]), |more| (&more.beside, &more.remarks));
     let (mut beside, mut remarks) = (beside.to_vec(), remarks.to_vec());
     // The same text is said of an operator and of an argument, which is marked as a whole.
@@ -805,7 +815,10 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     let is_new = |note: &Remark| remarks.iter().all(|remark| remark.text != note.text);
     let notes: Vec<Remark> = marks::notes(msg).into_iter().filter(is_new).collect();
     remarks.splice(at..at, notes);
-    let proposals = {
+    let proposals = if given_extent.is_some_and(|extent| is_of_macro(&extent)) {
+        // What a macro has made cannot be changed.
+        vec![]
+    } else {
         let wanted = e.more.as_ref().and_then(|more| more.wanted.as_deref());
         crate::helps::proposals(g, &Wrong { msg, tok: start, label: &label, code: e.code(), wanted, unmet })
     };

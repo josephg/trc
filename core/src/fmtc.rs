@@ -293,6 +293,15 @@ impl Parse<'_> {
     }
 }
 
+/// The fn `name` in module `m` of a crate that comes with the compiler.
+fn fn_named(g: &G, m: u32, name: &str) -> FnId {
+    let def = g.syms.find(name).map_or(Def::NONE, |n| g.lookup(m, n, 1));
+    if dk(def) != d::FN {
+        fail(0, format!("internal compiler error: the compiler's own crate for this has no fn `{name}`"));
+    }
+    FnId::of(def)
+}
+
 impl Fx<'_> {
     /// `~n (message, arguments)`: evaluates the arguments and stops. `n` is a place in `WHAT`, or 4 for `assert!`,
     /// whose condition is in the brackets. `~[message, arguments]` is `format_args!`, with another `~` in front of the
@@ -458,7 +467,7 @@ impl Fx<'_> {
         let Some(f) = g
             .real_std("rt", "begin_panic", 1)
             .filter(|_| !g.feat(crate::mac::NOSTD))
-            .map(di)
+            .map(FnId::of)
         else {
             return false;
         };
@@ -557,14 +566,14 @@ impl Fx<'_> {
         (self.nostruct, self.fmtm) = (ns, old);
         self.p += 1;
         if self.dead {
-            let ty = self.g.adts[self.lang(La::ARGUMENTS) as usize].ty;
+            let ty = self.g.adts[self.lang_adt(La::ARGUMENTS)].ty;
             let v = self.poison(ty);
             return E::new(ty, v);
         }
         match self.template(&out, &args, &lits) {
             Ok(e) => e,
             Err(text) => {
-                let d = self.memlocal(self.g.adts[self.lang(La::ARGUMENTS) as usize].ty);
+                let d = self.memlocal(self.g.adts[self.lang_adt(La::ARGUMENTS)].ty);
                 self.fmt_text(d, text)
             }
         }
@@ -803,7 +812,7 @@ impl Fx<'_> {
                 }
             }
         }
-        let ty = g.adts[self.lang(La::ARGUMENTS) as usize].ty;
+        let ty = g.adts[self.lang_adt(La::ARGUMENTS)].ty;
         if code.is_empty() {
             return Err(text);
         }
@@ -844,7 +853,7 @@ impl Fx<'_> {
         self.last_text = (d.p, o);
         self.store(t::USIZE, d.p, 0, mk(OBJ, o));
         self.store(t::USIZE, d.p, self.g.pw, n);
-        E::new(self.g.adts[self.lang(La::ARGUMENTS) as usize].ty, L(d.p, 0))
+        E::new(self.g.adts[self.lang_adt(La::ARGUMENTS)].ty, L(d.p, 0))
     }
     /// What the argument read last, which began at `q` and is of type `ty`, is for the trail: a place or a value,
     /// unless that is there for ever.
@@ -918,7 +927,7 @@ impl Fx<'_> {
     /// The array of `rt::Argument`.
     fn fmt_slots(&mut self, slots: &[(usize, u8)], args: &[(Ty, Ref)]) -> Ref {
         let g = self.g;
-        let ty = g.adts[self.lang(La::ARGUMENT) as usize].ty;
+        let ty = g.adts[self.lang_adt(La::ARGUMENT)].ty;
         let d = self.memlocal(self.g.intern(Tk::Array(ty, slots.len() as u32)));
         for (i, &(a, kind)) in slots.iter().enumerate() {
             let off = d.off + i as u32 * 2 * g.pw;
@@ -948,7 +957,7 @@ impl Fx<'_> {
     pub(super) fn debug(&mut self, ad: &Adt, ty: Ty, a: (Ref, u32), am: Ref, f: E) {
         let g = self.g;
         let f = self.rv(f);
-        let ft = g.adts[self.lang(La::FORMATTER) as usize].ty;
+        let ft = g.adts[self.lang_adt(La::FORMATTER)].ty;
         let list = if ad.is_enum() {
             (ad.variants..ad.variants + ad.nvariants)
                 .map(|v| {
@@ -974,7 +983,7 @@ impl Fx<'_> {
             }
             // `Name` or `Name field1 field2`.
             let mut text = g.name(name).as_bytes().to_vec();
-            if kind == 0 {
+            if kind == Form::Named {
                 for x in g.fields.slice(f0 as usize, nf as usize) {
                     text.push(b' ');
                     text.extend(g.name(x.name).as_bytes());
@@ -1106,7 +1115,7 @@ impl Fx<'_> {
                 }
                 let a = self.b.gargs.len() as u32;
                 self.b.gargs.push(ty);
-                self.b.gcalls.push((FPTR, a, 1));
+                self.b.gcalls.push((FPTR.into(), a, 1));
                 self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), t::UNIT, base, ND, 1);
             }
         }
@@ -1118,12 +1127,11 @@ impl Fx<'_> {
             self.before_main(args);
         }
         // `main` may be one of another crate.
-        let f = (0..*g.start as usize)
-            .rev()
-            .find(|f| g.fns[*f].sig == g.fns[*g.start as usize].sig)
-            .unwrap();
+        let start = g.start.unwrap();
+        let sig = g.fns[start].sig;
+        let f = FnId::at(0).run(start.bits()).rev().find(|f| g.fns[*f].sig == sig).unwrap();
         let base = self.args.len();
-        let ty = self.mkfndef(f as u32, g.intern_tuple(&[]));
+        let ty = self.mkfndef(f, g.intern_tuple(&[]));
         let e = self.reify(E::new(ty, V::Unit));
         self.push_arg(e);
         for a in args {
@@ -1140,7 +1148,7 @@ impl Fx<'_> {
         let z = self.imm(0);
         self.push_arg(E::new(t::U8, S(z)));
         let gv = self.fresh_on(g.fns[f].ret, 1);
-        let e = self.call_end(di(g.real_std("rt", "lang_start", 1).unwrap()), base, ND, gv, NONE);
+        let e = self.call_end(FnId::of(g.real_std("rt", "lang_start", 1).unwrap()), base, ND, gv, NONE);
         self.ret_(e)
     }
     /// The program of `--test`, with the crate `test` of the library: what is called here is in `lib/test_main.rs`.
@@ -1149,15 +1157,15 @@ impl Fx<'_> {
         if !g.firsts.lock().unwrap().is_empty() {
             self.before_main(args);
         }
-        let (l, start) = (g.test_fns(), di(g.real_std("rt", "lang_start", 1).unwrap()));
+        let (l, start) = (g.test_fns(), FnId::of(g.real_std("rt", "lang_start", 1).unwrap()));
         let m = g
             .crates
             .iter()
             .find(|c| c.name == "derust_tests" && c.metadata == "std")
             .map_or(0, |c| c.root);
-        let of = |n: &str| di(g.syms.find(n).map_or(0, |n| g.lookup(m, n, 1)));
+        let of = |n: &str| fn_named(g, m, n);
         for t in &l {
-            let f = &g.fns[t.f as usize];
+            let f = &g.fns[t.f];
             let ty = self.mkfndef(t.f, g.intern_tuple(&[]));
             let e = self.reify(E::new(ty, V::Unit));
             self.push_arg(e);
@@ -1201,7 +1209,7 @@ impl Fx<'_> {
             .iter()
             .find(|c| c.name == "derust_macros" && c.metadata == "std")
             .map_or(0, |c| c.root);
-        let of = |n: &str| di(g.syms.find(n).map_or(0, |n| g.lookup(m, n, 1)));
+        let of = |n: &str| fn_named(g, m, n);
         let l = g.mac_fns();
         let mut t = format!("derust proc-macro 1\nedition {}\n", g.crates.last().unwrap().edition);
         for x in &l {
@@ -1229,7 +1237,7 @@ impl Fx<'_> {
         self.call_end(of("table"), base, ND, 0, NONE);
         for x in &l {
             // Its own type parameters, if there are any, are `TokenStream`.
-            let ty = self.mkfndef(x.f, g.intern_tuple(&vec![g.token_stream(); g.fns[x.f as usize].np as usize]));
+            let ty = self.mkfndef(x.f, g.intern_tuple(&vec![g.token_stream(); g.fns[x.f].np as usize]));
             // For a generic parameter: by address, though there is nothing.
             let l = self.newlocal(ty, MEM);
             self.push_mem(mk(ADDR, l), ty);
@@ -1240,12 +1248,12 @@ impl Fx<'_> {
         let Some(start) = g.real_std("rt", "lang_start", 1) else {
             self.err("unsupported: a crate of macros without the real std")
         };
-        self.start_with(of("serve"), args, di(start));
+        self.start_with(of("serve"), args, FnId::of(start));
     }
     /// `lang_start(run, argc, argv, 0)`.
-    fn start_with(&mut self, run: usize, args: &[E], start: usize) {
+    fn start_with(&mut self, run: FnId, args: &[E], start: FnId) {
         let (g, base) = (self.g, self.args.len());
-        let ty = self.mkfndef(run as u32, g.intern_tuple(&[]));
+        let ty = self.mkfndef(run, g.intern_tuple(&[]));
         let e = self.reify(E::new(ty, V::Unit));
         self.push_arg(e);
         for a in args {
@@ -1265,7 +1273,7 @@ impl Fx<'_> {
         self.ret_(e)
     }
     /// The fn `name` of core's type `ty`.
-    pub(super) fn core_def(&mut self, ty: Ty, name: &str) -> usize {
+    pub(super) fn core_def(&mut self, ty: Ty, name: &str) -> FnId {
         let mut f = self.assoc(ty, self.g.syms.find(name).unwrap());
         if dk(f) == d::CANDS {
             f = self.pick(f, ty, self.p);
@@ -1273,17 +1281,17 @@ impl Fx<'_> {
         if dk(f) != d::FN {
             self.err(format!("the library has no `{name}`"));
         }
-        di(f)
+        FnId::of(f)
     }
     /// The fn `core::panicking::panic_fmt`.
-    fn panic_fn(&self) -> Option<usize> {
+    fn panic_fn(&self) -> Option<FnId> {
         let g = self.g;
         let m = g.lookup(g.core.0, g.syms.find("panicking")?, 0);
         if dk(m) != d::MOD {
             return None;
         }
         let f = g.lookup(di(m) as u32, g.syms.find("panic_fmt")?, 1);
-        (dk(f) == d::FN).then(|| di(f))
+        (dk(f) == d::FN).then(|| FnId::of(f))
     }
     /// Does the target have an instruction for this one of LLVM's?
     #[cold]
@@ -1308,8 +1316,7 @@ impl Fx<'_> {
     pub(super) fn no_body(&mut self, fun: &Func, ret: Ty, base: usize) -> E {
         let text = format!("unsupported: intrinsic `{}`", self.g.llvm_name(fun).unwrap_or(self.g.name(fun.name)));
         // As if from the image also where such a fn is compiled anew, as with `-C opt=-all`.
-        let made =
-            crate::inside() || (self.cur as usize) < self.g.fns.len() && self.g.fns.at(self.cur as usize).np == 0;
+        let made = crate::inside() || self.cur.is_some_and(|f| self.g.fns[f].np == 0);
         if !made || !self.g.in_core(self.module) {
             self.err(text);
         }

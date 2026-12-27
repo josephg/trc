@@ -159,7 +159,7 @@ impl Fx<'_> {
     /// Fn `f` is called, with the arguments of its parameters from `gv` on. The cursor is behind the call.
     #[cold]
     #[inline(never)]
-    pub(super) fn advise_call(&mut self, f: usize, fun: &Func, gv: u32) {
+    pub(super) fn advise_call(&mut self, f: FnId, fun: &Func, gv: u32) {
         let (g, end) = (self.g, self.p - 1);
         if g.tok(end).kind() != k::RP || !self.listens(end) {
             return;
@@ -178,7 +178,7 @@ impl Fx<'_> {
                 self.advise_copied(from - 1, self.der(receiver).1);
             }
         }
-        if f >= g.base.fns as usize {
+        if f >= g.base.fns {
             self.in_later_prelude(fun, from, gv);
             return self.deprecated(f, fun, from);
         }
@@ -228,7 +228,7 @@ impl Fx<'_> {
             return false;
         };
         match self.lk_any(t) {
-            Lt::App(d, a, _) if d == self.lang(La::PIN) => {
+            Lt::App(d, a, _) if self.g.is_lang(d, La::PIN) => {
                 let x = self.telem(t, a, 0);
                 mods(self.sh(x)) == MUTREF
             }
@@ -281,7 +281,7 @@ impl Fx<'_> {
         }
         denied::found(g, a - 3, l::unused_allocation, "unnecessary allocation, use `&` instead");
     }
-    fn deprecated(&mut self, f: usize, fun: &Func, from: u32) {
+    fn deprecated(&mut self, f: FnId, fun: &Func, from: u32) {
         let g = self.g;
         // `let f = old; f()`: told where it is named.
         if g.tok(from - 1).kind() == k::IDENT
@@ -290,7 +290,7 @@ impl Fx<'_> {
         {
             return;
         }
-        let own = crate::collect::fn_attr(g, f as u32, "deprecated");
+        let own = crate::collect::fn_attr(g, f, "deprecated");
         let by_item = if g.mine(fun.sig) {
             g.deprecated_by(fun.sig)
         } else {
@@ -331,14 +331,14 @@ impl Fx<'_> {
             let inner = g.boxed(ty);
             let unsized_ = mods(inner) == 0 && (inner == t::STR || matches!(g.tys[inner as usize], Tk::Slice(_)));
             return unsized_
-                || self.adt_of(inner).is_some_and(|a| g.name(g.adts[a as usize].name) == "CStr")
+                || self.adt_of(inner).is_some_and(|a| g.name(g.adts[a].name) == "CStr")
                 || self.owns(inner);
         }
         if mods(ty) == 0 && matches!(g.tys[ty as usize], Tk::Array(..)) {
             return true;
         }
         let Some(a) = self.adt_of(ty) else { return false };
-        let a = &g.adts[a as usize];
+        let a = &g.adts[a];
         !g.mine(a.tok)
             && matches!(
                 g.name(a.name),
@@ -476,7 +476,7 @@ impl Fx<'_> {
                     (false, true) => ("forget", l::forgetting_references),
                     (false, false) => ("forget", l::forgetting_copy_types),
                 };
-                if !is_ref && (ty & LOCAL != 0 || self.builtin(COPY, ty) == 0) {
+                if !is_ref && (ty & LOCAL != 0 || self.builtin(COPY, ty) == Answer::No) {
                     return;
                 }
                 let what = if is_ref {
@@ -490,9 +490,9 @@ impl Fx<'_> {
                 let Some(a) = self.adt_of(if is_ref { inner } else { ty }) else {
                     return;
                 };
-                let what = if a == g.lang[La::OPTION as usize] {
+                let what = if g.is_lang(a, La::OPTION) {
                     "an `Option`"
-                } else if a == g.lang[La::RESULT as usize] {
+                } else if g.is_lang(a, La::RESULT) {
                     "a `Result`"
                 } else {
                     return;

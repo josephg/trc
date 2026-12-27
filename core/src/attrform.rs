@@ -412,8 +412,8 @@ fn params(g: &G, q: u32) -> usize {
     n
 }
 /// The lang item `start` of this crate: `fn<T>(fn() -> T, isize, *const *const u8, u8) -> isize`.
-fn start(g: &G, p: u32, f: u32) {
-    let x = &g.fns[f as usize];
+fn start(g: &G, p: u32, f: FnId) {
+    let x = &g.fns[f];
     if x.feat {
         fail(
             crate::attr::attr_of(g, x.sig - 1, "target_feature"),
@@ -806,7 +806,8 @@ pub fn staged(g: &G) {
     if g.core.1 == u32::MAX {
         return;
     }
-    let m = g.stabs.lock().unwrap();
+    // Not with the list locked: an error may be raised here, and who asks for it next would crash.
+    let m = g.stabs.lock().unwrap().clone();
     for x in m.iter().filter(|x| x.1 == 2) {
         if !m.iter().any(|y| y.1 != 2 && y.0 == x.0) {
             fail(x.3, format!("feature `{}` implying `{}` does not exist", x.0, String::from_utf8_lossy(&x.2)));
@@ -1208,8 +1209,8 @@ pub fn forbids(g: &G) {
 }
 
 /// The fn whose signature is at `sig`.
-fn fn_at(g: &G, sig: u32) -> Option<u32> {
-    (g.base.fns..g.fns.len() as u32).find(|f| g.fns[*f as usize].sig == sig)
+fn fn_at(g: &G, sig: u32) -> Option<FnId> {
+    g.own_fns().find(|f| g.fns[*f].sig == sig)
 }
 /// The fn with `#[rustc_main]`.
 #[cold]
@@ -1223,7 +1224,7 @@ pub fn marked_main(g: &G) -> Option<Def> {
     if let Some(x) = l.next() {
         fail(x.0, "multiple functions with a `#[rustc_main]` attribute");
     }
-    Some(mkdef(d::FN, f.1))
+    Some(f.1.def())
 }
 /// Is `#[thread_local]` among the attributes from `a` to `b`? `later` comes too soon for items that macros in bodies
 /// make.
@@ -1270,7 +1271,7 @@ pub fn later(g: &G, lib: bool) {
                     .lock()
                     .unwrap()
                     .iter()
-                    .any(|x| x.0 == c.bits() | OWN && x.1 == ALLOCATOR)
+                    .any(|x| x.0 == LinkedBits::from(c) && x.1 == ALLOCATOR)
                 {
                     fail(crate::attr::head_of(g, g.consts[c].tok - 1), "allocators cannot be `#[thread_local]`");
                 }
@@ -1307,7 +1308,7 @@ pub fn later(g: &G, lib: bool) {
                     (CPTR | MPTR, _) if mods(c.ty) != 0 => true,
                     _ => {
                         mods(c.ty) == 0
-                            && matches!(g.tys[c.ty as usize], Tk::App(a, s, 1) if a == g.lang[La::OPTION as usize]
+                            && matches!(g.tys[c.ty as usize], Tk::App(a, s, 1) if g.is_lang(a, La::OPTION)
                                 && { let t = g.tylist[s as usize]; mods(t) == 0
                                     && matches!(g.tys[t as usize], Tk::FnPtr(_, _)) })
                     }
@@ -1320,8 +1321,8 @@ pub fn later(g: &G, lib: bool) {
         }
     }
 }
-fn handler(g: &G, p: u32, end: u32, f: u32) {
-    let x = &g.fns[f as usize];
+fn handler(g: &G, p: u32, end: u32, f: FnId) {
+    let x = &g.fns[f];
     if x.np != 0 {
         fail(x.sig - 1, "`#[panic_handler]` function should have no type parameters");
     }
@@ -1368,10 +1369,11 @@ fn handler(g: &G, p: u32, end: u32, f: u32) {
     if !g.feat(crate::mac::NOSTD)
         || g.feat(crate::mac::WITHSTD)
         || g.exports.lock().unwrap().iter().any(|e| {
-            e.0 != f
-                && e.0 & OWN == 0
+            e.0 != f.into()
                 && e.1 == HANDLER
-                && (g.unseen.std == NONE || g.crate_of(g.fns[e.0 as usize].module) != g.unseen.std)
+                && e.0
+                    .as_fn()
+                    .is_some_and(|f| g.unseen.std == NONE || g.crate_of(g.fns[f].module) != g.unseen.std)
         })
     {
         fail(p, "found duplicate lang item `panic_impl`");
@@ -1433,18 +1435,18 @@ fn one_of(g: &G, p: u32, end: u32) {
     let own: Vec<u32> = l
         .iter()
         .map(|q| {
-            let Some(k) = (0..t.nf).find(|k| g.fns[(t.f0 + k) as usize].name == g.tok(*q).payload()) else {
+            let Some(k) = (0..t.nf).find(|k| g.fns[t.f0.nth(*k)].name == g.tok(*q).payload()) else {
                 fail(*q, "function not found in this trait")
             };
-            if g.fns[(t.f0 + k) as usize].body == 0 {
-                fail(g.fns[(t.f0 + k) as usize].sig, "function doesn't have a default implementation");
+            if g.fns[t.f0.nth(k)].body == 0 {
+                fail(g.fns[t.f0.nth(k)].sig, "function doesn't have a default implementation");
             }
             k
         })
         .collect();
-    for i in g.base.timpls as usize..g.timpls.len() {
+    for i in g.own_timpls() {
         let im = &g.timpls[i];
-        if im.tr != tr || im.neg || own.iter().any(|k| g.iitems[(im.items + k) as usize] != 0) {
+        if im.tr != tr || im.neg || own.iter().any(|k| g.iitems[(im.items + k) as usize].is_some()) {
             continue;
         }
         fail(

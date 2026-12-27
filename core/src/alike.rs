@@ -25,7 +25,7 @@ fn members(g: &G) -> &Members {
         };
         let fns = g.all(&g.fns).filter(|i| of_type(g.fns[*i].self_ty, g.fns[*i].home));
         let consts = g.all(&g.consts).filter(|i| of_type(g.consts[*i].self_ty, g.consts[*i].home));
-        let mut all: Members = fns.map(|i| (g.fns[i].name, mkdef(d::FN, i as u32))).collect();
+        let mut all: Members = fns.map(|i| (g.fns[i].name, i.def())).collect();
         all.extend(consts.map(|i| (g.consts[i].name, i.def())));
         all.sort_by_key(|x| (g.name(x.0), x.1));
         all
@@ -99,7 +99,7 @@ impl Fx<'_> {
     fn has_member(&mut self, ty: Ty, def: Def) -> bool {
         let g = self.g;
         let (home, of) = match dk(def) {
-            d::FN => (g.fns[di(def)].home, g.fns[di(def)].self_ty),
+            d::FN => (g.fns[FnId::of(def)].home, g.fns[FnId::of(def)].self_ty),
             _ => (g.consts[ConstId::of(def)].home, g.consts[ConstId::of(def)].self_ty),
         };
         // `members` has none of an impl of a trait.
@@ -139,7 +139,7 @@ impl Fx<'_> {
         if mods(ty) != 0 {
             return error;
         }
-        let Some(of) = self.adt_of(ty).map(|a| &g.adts[a as usize]) else {
+        let Some(of) = self.adt_of(ty).map(|a| &g.adts[a]) else {
             return error;
         };
         let def = mkdef(d::TYPE, of.ty);
@@ -160,7 +160,7 @@ impl Fx<'_> {
         let limit = name.chars().count().max(3) / 3;
         let mut found: Members = vec![];
         for &(sym, def) in members(g) {
-            let fits = !only_methods || dk(def) == d::FN && g.fns[di(def)].has_self;
+            let fits = !only_methods || dk(def) == d::FN && g.fns[FnId::of(def)].has_self;
             if !fits || g.name(sym) == name {
                 continue;
             }
@@ -171,7 +171,7 @@ impl Fx<'_> {
         }
         // What two traits have is not proposed, unless the type itself has it.
         let is_own = |def: Def| match dk(def) {
-            d::FN => g.fns[di(def)].home.is_own(),
+            d::FN => g.fns[FnId::of(def)].home.is_own(),
             _ => g.consts[ConstId::of(def)].home.is_own(),
         };
         let own: Vec<u32> = found.iter().filter(|x| is_own(x.1)).map(|x| x.0).collect();
@@ -186,8 +186,10 @@ impl Fx<'_> {
         let g = self.g;
         let arguments = arguments(g, tok);
         let (kind, takes) = match dk(def) {
-            d::FN if g.fns[di(def)].has_self => ("a method", Some(g.fns[di(def)].nparams.saturating_sub(1) as usize)),
-            d::FN => ("an associated function", Some(g.fns[di(def)].nparams as usize)),
+            d::FN if g.fns[FnId::of(def)].has_self => {
+                ("a method", Some(g.fns[FnId::of(def)].nparams.saturating_sub(1) as usize))
+            }
+            d::FN => ("an associated function", Some(g.fns[FnId::of(def)].nparams as usize)),
             _ => ("an associated constant", None),
         };
         let text = format!("there is {kind} `{}` with a similar name", g.name(sym));
@@ -234,7 +236,7 @@ impl Fx<'_> {
         if !self.explains() || tok >= crate::X0 {
             return error;
         }
-        let is_enum = self.adt_of(ty).is_some_and(|a| self.g.adts[a as usize].is_enum());
+        let is_enum = self.adt_of(ty).is_some_and(|a| self.g.adts[a].is_enum());
         if error.msg.starts_with("no variant named") {
             return self.with_definition(ty, "variant", tok, error);
         }
@@ -253,7 +255,7 @@ impl Fx<'_> {
     /// `error`: enum `ty` has no variant with the name at `tok`. `in_pattern`: is that in a pattern?
     pub(super) fn with_similar_variant(&self, ty: Ty, tok: u32, in_pattern: bool, error: CompileError) -> CompileError {
         let g = self.g;
-        let Some(of) = self.adt_of(ty).map(|a| &g.adts[a as usize]).filter(|of| of.is_enum()) else {
+        let Some(of) = self.adt_of(ty).map(|a| &g.adts[a]).filter(|of| of.is_enum()) else {
             return error;
         };
         if !self.explains() || tok >= crate::X0 {
@@ -277,7 +279,7 @@ impl Fx<'_> {
         };
         let given = arguments(g, tok);
         let (end, behind) = match variant.kind {
-            0 if is_value => {
+            Form::Named if is_value => {
                 let fields: Vec<String> = fields.map(|field| format!("{}: /* value */", g.name(field.name))).collect();
                 let list = if fields.is_empty() {
                     "{}".into()
@@ -286,11 +288,11 @@ impl Fx<'_> {
                 };
                 (end, format!(" {list}"))
             }
-            1 if is_value && given != Some(variant.nfields as usize) => {
+            Form::Tuple if is_value && given != Some(variant.nfields as usize) => {
                 let fields: Vec<String> = fields.map(|field| format!("/* {} */", self.tn(field.ty))).collect();
                 (end, format!("({})", fields.join(", ")))
             }
-            0 | 1 => (tok + 1, String::new()),
+            Form::Named | Form::Tuple => (tok + 1, String::new()),
             _ if is_value => (end, String::new()),
             _ => (tok + 1, String::new()),
         };
@@ -313,14 +315,14 @@ impl Fx<'_> {
         if let Lt::Tuple(s, n) = self.lk(ty) {
             return Some((0..n).map(|i| (i.to_string(), self.telem(ty, s, i))).collect());
         }
-        let of = self.adt_of(ty).map(|a| &g.adts[a as usize]).filter(|of| !of.is_enum())?;
+        let of = self.adt_of(ty).map(|a| &g.adts[a]).filter(|of| !of.is_enum())?;
         let is_open = |i: &u32| g.sees(g.fields[(of.fields + i) as usize].vis & !LEAK, self.module);
         let open: Vec<u32> = (0..of.nfields).filter(is_open).collect();
-        if open.is_empty() && of.nfields != 0 || of.nfields == 0 && of.kind != 0 {
+        if open.is_empty() && of.nfields != 0 || of.nfields == 0 && of.kind != Form::Named {
             return None;
         }
         let name = |i: u32| {
-            if of.kind == 1 {
+            if of.kind == Form::Tuple {
                 i.to_string()
             } else {
                 g.name(g.fields[(of.fields + i) as usize].name).to_string()
@@ -405,7 +407,7 @@ impl Fx<'_> {
         let all = members(g);
         let mut methods = all
             .iter()
-            .filter(|x| x.0 == name && dk(x.1) == d::FN && g.fns[di(x.1)].has_self);
+            .filter(|x| x.0 == name && dk(x.1) == d::FN && g.fns[FnId::of(x.1)].has_self);
         let Some(&(_, def)) = methods.find(|x| types.iter().any(|ty| self.has_member(*ty, x.1))) else {
             return;
         };
@@ -415,7 +417,7 @@ impl Fx<'_> {
         if is_assigned {
             error.help("methods are immutable and cannot be assigned to").raise();
         }
-        let list = vec!["_"; g.fns[di(def)].nparams.saturating_sub(1) as usize].join(", ");
+        let list = vec!["_"; g.fns[FnId::of(def)].nparams.saturating_sub(1) as usize].join(", ");
         let edit = Edit { from: at + 1, to: at + 1, is_behind: true, with: format!("({list})") };
         let help = Remark {
             level: "help",
@@ -433,8 +435,8 @@ impl Fx<'_> {
     /// What is in an `Option` or a `Result` if all is well.
     fn within_option(&mut self, ty: Ty) -> Option<Ty> {
         let of = (mods(ty) == 0).then(|| self.adt_of(ty)).flatten()?;
-        let name = self.g.name(self.g.adts[of as usize].name);
-        if !["Option", "Result"].contains(&name) || self.g.own(self.g.adts[of as usize].tok) {
+        let name = self.g.name(self.g.adts[of].name);
+        if !["Option", "Result"].contains(&name) || self.g.own(self.g.adts[of].tok) {
             return None;
         }
         let Lt::App(_, arguments, _) = self.lk(ty) else {

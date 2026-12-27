@@ -492,7 +492,7 @@ fn sign(img: &Img, at: usize, text_size: usize, uuid: usize, threads: usize) {
 /// Lays out, relocates, hashes and returns the finished image as (pointer, length). First it is found out what the
 /// program needs from elsewhere, for the number of imports decides where everything is. Then the tables are made that
 /// say where things are, and at last all is written into the image, the code by several threads.
-pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threads: usize) -> (*mut u8, usize) {
+pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order, threads: usize) -> (*mut u8, usize) {
     let code_objects = std::mem::take(&mut o.code_objects);
     let (tries, core_panics, unwinds) = (o.tries, o.core_panics, o.unwinds);
 
@@ -513,7 +513,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threa
     });
     let mut panics = Panics::new(g, cgs, &o, &mut names);
     let (libs, archives) = native_libs(g, &install_name);
-    let mut c_objects = Objects::load(g, &archives, &mut names, largest_align(g, &copied), &|_| true);
+    let mut c_objects =
+        Objects::load(g, &archives, std::mem::take(&mut o.c_files), &mut names, largest_align(g, &copied), &|_| true);
     let imports = names.len();
 
     // ---- Where everything is.
@@ -651,7 +652,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threa
         })
         .collect();
 
-    let ours = |f: u32| own_address(g, f, fnpos, &code, &object_at);
+    let ours = |f: LinkedBits| own_address(g, f, fnpos, &code, &object_at);
     let address_of = |x: &Spot| match x {
         Spot::Sec(s, o) => c_objects.at(*s, *o),
         Spot::Own(f) => ours(*f),
@@ -823,7 +824,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threa
     main.u64(if unwinds {
         routines.wrappers
     } else {
-        code(CodeRef::of_fn(*g.main))
+        code(CodeRef::of_fn(g.main.unwrap()))
     } as u64);
     main.u64(g.orders.link.stack.unwrap_or(0).next_multiple_of(PAGE as u64));
     commands.load_library("/usr/lib/libSystem.B.dylib");
@@ -887,7 +888,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threa
         put_code(attempt(routines.wrappers + TRY));
     }
     if unwinds {
-        put_code(around_main(routines.wrappers, code(CodeRef::of_fn(*g.main)), unwinding(part::MAIN)));
+        put_code(around_main(routines.wrappers, code(CodeRef::of_fn(g.main.unwrap())), unwinding(part::MAIN)));
     }
     if let Some(tables) = unwind_tables {
         let catch = |pad| if unwinds { vec![kind::TRY, pad] } else { vec![] };

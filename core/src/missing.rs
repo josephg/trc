@@ -44,16 +44,16 @@ impl Fx<'_> {
             fail(start, format!("cannot find {what} `{}` in this scope", g.name(self.last_name(start))));
         }
         let mut found = self.first_of_path(q);
-        let mut parent = 0;
+        let mut parent = Def::NONE;
         loop {
             let last = !(g.tok(q + 1) == k::PATH && word(q + 2));
             let name = g.name(g.tok(q).payload());
-            if last || found == 0 {
+            if last || found.is_none() {
                 // `name::<T>::other`
                 let has_more =
                     || g.tok(q + 1) == k::PATH && g.tok(q + 2) == k::LT && g.tok(g.skip_angles(q + 2)) == k::PATH;
                 let last = last && !has_more();
-                if parent == 0 {
+                if parent.is_none() {
                     self.nowhere(q, name, if last { Some(what) } else { None });
                 }
                 if last {
@@ -81,7 +81,7 @@ impl Fx<'_> {
     /// type.
     #[cold]
     pub(super) fn no_type_for_arguments(&mut self, start: u32, found: Def) -> ! {
-        if found == 0 {
+        if found.is_none() {
             self.not_found(start, "type");
         }
         fail(start, "generic arguments on something that is not a type")
@@ -89,7 +89,7 @@ impl Fx<'_> {
     /// Fails: `name` at `q` leads nowhere from the type `ty`, and which trait is meant is not said.
     fn no_type_in(&self, ty: Ty, q: u32, name: &str) -> ! {
         let g = self.g;
-        let Some(of) = self.adt_of(ty).map(|a| &g.adts[a as usize]).filter(|of| of.is_enum()) else {
+        let Some(of) = self.adt_of(ty).map(|a| &g.adts[a]).filter(|of| of.is_enum()) else {
             let error = CompileError::new(self.path_begin(q), "ambiguous associated type");
             error.with_code(223).marking(crate::marks::Extent::UpTo(q + 1)).raise()
         };
@@ -129,16 +129,16 @@ impl Fx<'_> {
             s::SELF => module(self.outer_module(self.module)),
             s::SUPER => module(g.modules[self.outer_module(self.module) as usize].parent),
             s::SELFTY if self.self_ty != NONE => {
-                self.adt_of(self.self_ty).map_or(0, |a| mkdef(d::TYPE, g.adts[a as usize].ty))
+                self.adt_of(self.self_ty).map_or(Def::NONE, |a| mkdef(d::TYPE, g.adts[a].ty))
             }
             sym => match self.scoped(self.module, sym, 0) {
-                0 if prim(sym) != 0 => prim(sym),
-                0 => g.outside(self.module, sym),
+                Def::NONE if prim(sym).is_some() => prim(sym),
+                Def::NONE => g.outside(self.module, sym),
                 found => found,
             },
         }
     }
-    /// What the path `start..end` names among the types and modules, or 0.
+    /// What the path `start..end` names among the types and modules, or `Def::NONE`.
     pub(super) fn path_as_type(&self, start: u32, end: u32) -> Def {
         let first = start + (self.g.tok(start) == k::PATH) as u32;
         let rest = (first + 2..end).step_by(2);
@@ -160,7 +160,7 @@ impl Fx<'_> {
         let end = if is_called { g.behind_tree(q + 1) } else { q + 1 };
         let msg = "the `Self` constructor can only be used with tuple or unit structs";
         let e = CompileError::new(q, msg).unlabelled().marking(crate::marks::Extent::UpTo(end));
-        let is_struct = self.adt_of(self.self_ty).is_some_and(|a| !g.adts[a as usize].is_enum());
+        let is_struct = self.adt_of(self.self_ty).is_some_and(|a| !g.adts[a].is_enum());
         if !is_struct || q >= crate::X0 {
             e.raise();
         }
@@ -186,7 +186,7 @@ impl Fx<'_> {
         match dk(parent) {
             d::MOD if name == s::SUPER => mkdef(d::MOD, g.modules[di(parent)].parent),
             d::MOD => g.lookup(di(parent) as u32, name, 0),
-            _ => 0,
+            _ => Def::NONE,
         }
     }
     /// `name` at `q`, the first of a path, is in no scope. `what`: the kind of thing needed, if it is the only one.
@@ -219,12 +219,12 @@ impl Fx<'_> {
                 let of_types =
                     if dk(of_types) == d::MOD && of_types != self.scoped(self.module, self.g.tok(q).payload(), 0) {
                         // A crate that nothing has brought into scope.
-                        0
+                        Def::NONE
                     } else {
                         of_types
                     };
                 let is_called = self.g.tok(q + 1).kind() == k::LP && q < crate::X0;
-                if of_types == 0 && is_called && crate::similar_macros::is_macro(self.g, q, name) {
+                if of_types.is_none() && is_called && crate::similar_macros::is_macro(self.g, q, name) {
                     let e = CompileError::new(q, msg).with_code(423);
                     let way = vec![crate::fail::Edit::behind(q, "!")];
                     e.note(format!("a macro named `{name}` exists in another namespace"))
@@ -237,7 +237,7 @@ impl Fx<'_> {
                         })
                         .raise()
                 }
-                let code = code_of(what, of_types != 0);
+                let code = code_of(what, of_types.is_some());
                 let e = CompileError::new(q, msg).with_code(code);
                 if code == 423 {
                     self.among_types(e, of_types, q, q + 1).raise()
@@ -255,7 +255,7 @@ impl Fx<'_> {
                 let m = di(parent);
                 let hidden = (0..2)
                     .map(|ns| g.lookup_vis(m as u32, g.tok(q).payload(), ns, self.module))
-                    .find(|x| x.0 != 0 && !g.is_visible(x.1, self.module))
+                    .find(|x| x.0.is_some() && !g.is_visible(x.1, self.module))
                     .map(|x| x.0);
                 if let Some(hidden) = hidden {
                     crate::wording::private(g, m as u32, g.tok(q).payload(), hidden, q).raise();
@@ -267,7 +267,7 @@ impl Fx<'_> {
                     _ => format!("module `{path}`"),
                 };
                 let of_types = g.lookup(m as u32, g.tok(q).payload(), 0);
-                let code = code_of(what, of_types != 0);
+                let code = code_of(what, of_types.is_some());
                 let e = CompileError::new(q, format!("cannot find {what} `{name}` in {place}")).with_code(code);
                 if code == 423 {
                     self.among_types(e, of_types, self.path_begin(q), q + 1).raise()
@@ -308,10 +308,10 @@ impl Fx<'_> {
     fn none_in_type(&mut self, ty: Ty, kind: &str, q: u32, name: &str, what: &str) -> ! {
         let g = self.g;
         let text = match self.adt_of(ty) {
-            Some(a) if g.adts[a as usize].is_enum() && g.tok(q + 1).kind() == k::LC && what.ends_with("type") => {
+            Some(a) if g.adts[a].is_enum() && g.tok(q + 1).kind() == k::LC && what.ends_with("type") => {
                 format!("no variant named `{name}` found for enum `{}`", self.open_name(ty))
             }
-            Some(a) if g.adts[a as usize].is_enum() => format!(
+            Some(a) if g.adts[a].is_enum() => format!(
                 "no variant, associated function, or constant named `{name}` found for enum `{}` in the current scope",
                 self.open_name(ty)
             ),
@@ -328,7 +328,7 @@ impl Fx<'_> {
     fn open_name(&self, ty: Ty) -> String {
         let g = self.g;
         let Some(a) = self.adt_of(ty) else { return self.tn(ty) };
-        let adt = &g.adts[a as usize];
+        let adt = &g.adts[a];
         let name = g.name(adt.name);
         if adt.np == 0 {
             name.into()
@@ -426,7 +426,11 @@ impl Fx<'_> {
         if g.tok(q).kind() == k::RP && g.tok(crate::attr::open_of(g, q) - 1).kind() == k::IDENT {
             let name = crate::attr::open_of(g, q) - 1;
             let start = crate::spans::path_start(g, name);
-            let mut owner = if start < name { self.first_of_path(start) } else { 0 };
+            let mut owner = if start < name {
+                self.first_of_path(start)
+            } else {
+                Def::NONE
+            };
             for p in (start + 2..name).step_by(2) {
                 owner = self.step_into(owner, g.tok(p).payload());
             }

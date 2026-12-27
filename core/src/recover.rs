@@ -60,8 +60,8 @@ struct Left<'g> {
 
 /// All errors of fn `f`, in which `first` was found, in the order of the text.
 #[cold]
-pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
-    let body = g.fns[f as usize].body;
+pub fn all_errors(g: &G, f: FnId, first: CompileError) -> Vec<CompileError> {
+    let body = g.fns[f].body;
     let mut found: Vec<CompileError> = vec![];
     if body == 0 || body >= crate::X0 || g.tok(body).kind() != k::LC {
         return vec![first];
@@ -90,15 +90,16 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
         let read = guard(|| {
             crate::typenames::telling(|| {
                 if left.parts.is_empty() {
-                    fx.func(f as usize)
+                    fx.func(f)
                 } else {
-                    fx.read_body(f as usize)
+                    fx.read_body(f)
                 }
             })
         });
         left.put_back();
         let Err(mut e) = read else { break };
-        if e.msg.starts_with("internal compiler error") {
+        if e.is_internal() {
+            crate::internal::remember(e.msg);
             break;
         }
         if e.tok == 0 {

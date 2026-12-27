@@ -35,9 +35,9 @@ pub(super) fn is_own(x: u32) -> bool {
 
 impl Fx<'_> {
     /// Does some bound of the fn `f` bind lifetimes, or does a trait in it?
-    pub(super) fn asks_any(&mut self, f: u32) -> bool {
+    pub(super) fn asks_any(&mut self, f: FnId) -> bool {
         let g = self.g;
-        let fun = &g.fns[f as usize];
+        let fun = &g.fns[f];
         if fun.nb == 0 {
             return false;
         }
@@ -87,14 +87,14 @@ impl Maker<'_, '_> {
         &mut self,
         s: &mut Lives,
         here: &Sig,
-        f: u32,
+        f: FnId,
         sig: &Sig,
         own: &[u32],
         parts: &[&[u32]],
         args: &[Ty],
         tk: u32,
     ) {
-        let fun = &self.g.fns[f as usize];
+        let fun = &self.g.fns[f];
         let bounds = self.g.bounds.slice(fun.b0 as usize, fun.nb as usize);
         let asks = all_asks(&sig.asks, &sig.whole);
         if self.asks_any(f) || !s.clos.is_empty() && s.alone {
@@ -163,6 +163,14 @@ impl Maker<'_, '_> {
         } else {
             g.intern_tuple(&types)
         };
+        // `where &'a T: Tr` goes before an impl, also for lifetimes that this does not fit.
+        let told = |x: &Ask| {
+            x.who == types[0] && x.tr == tr && x.own.len() == a.of[0].l.len() && given_these(g, x, &types[1..])
+        };
+        if here.whole.iter().any(told) {
+            self.by_ask(s, here, tr, &a.lifes, &a.of, tk);
+            return;
+        }
         let found = guard(|| g.select(tr, args, 0));
         // Where only the bounds here decide, more than one impl may do.
         let found = match found {
@@ -225,9 +233,7 @@ impl Maker<'_, '_> {
             }
         }
         let parts: Vec<&[u32]> = parts.iter().map(|x| &x[..]).collect();
-        let bounds = g
-            .bounds
-            .slice(g.timpls[im as usize].b0 as usize, g.timpls[im as usize].nb as usize);
+        let bounds = g.bounds.slice(g.timpls[im].b0 as usize, g.timpls[im].nb as usize);
         self.fulfilled(s, here, bounds, &all_asks(&head.asks, &head.whole), &own, &parts, &params, tk, depth + 1);
     }
     /// The same for bounds of a fn or an impl, where `asks` is what the text says of the lifetimes in them. Those that
@@ -333,7 +339,7 @@ impl Maker<'_, '_> {
             s.narrow.push((Some(FNONCE), tk));
         }
     }
-    pub(super) fn asks_any(&mut self, f: u32) -> bool {
+    pub(super) fn asks_any(&mut self, f: FnId) -> bool {
         self.fx.asks_any(f)
     }
     /// Is such a fn called in this body, or one made a pointer?
@@ -341,7 +347,7 @@ impl Maker<'_, '_> {
         !self.fx.tl.pointed.is_empty()
             || (0..self.fx.tl.calls.len()).any(|i| {
                 let (f, gv) = (self.fx.tl.calls[i].f, self.fx.tl.calls[i].gv);
-                f != NONE && (self.asks_any(f) || self.fx.takes_fn(f, gv))
+                f.is_some_and(|f| self.asks_any(f) || self.fx.takes_fn(f, gv))
             })
     }
     /// The errors.

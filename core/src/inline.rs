@@ -57,8 +57,8 @@ pub const LOOK: u8 = 8;
 /// With `HINT_`: `#[inline(always)]`. (16 is `collect::NEWFN`.)
 pub const ALWAYS: u8 = 32;
 /// Has `f` limits of its own for `#[inline(always)]`? Not on wasm, where programs are to be small.
-fn has_always(g: &G, f: u32) -> bool {
-    g.pw == 8 && f != NONE && f & CLOF == 0 && f >= NBF && g.fns[f as usize].inl & ALWAYS != 0
+fn has_always(g: &G, f: CallableBits) -> bool {
+    g.pw == 8 && f.as_fn().is_some_and(|f| f >= NBF && g.fns[f].inl & ALWAYS != 0)
 }
 /// `Ir::info`: its only `RET` is at its end.
 pub const SINGLE: u32 = 1;
@@ -70,18 +70,19 @@ const PUTS: u32 = 4;
 const READ: u8 = 32;
 /// The finished bodies, by fn and arguments.
 pub struct Done {
-    maps: [std::sync::Mutex<std::collections::HashMap<(u32, Ty), &'static Place, std::hash::BuildHasherDefault<Mix>>>;
-        64],
+    maps: [std::sync::Mutex<
+        std::collections::HashMap<(CallableBits, Ty), &'static Place, std::hash::BuildHasherDefault<Mix>>,
+    >; 64],
 }
 impl Done {
     /// What was made of these is not right any more.
-    pub fn forget(&self, stale: &std::collections::HashSet<u32>) {
+    pub fn forget(&self, stale: &std::collections::HashSet<CallableBits>) {
         self.maps
             .iter()
             .for_each(|m| m.lock().unwrap().retain(|k, _| !stale.contains(&k.0)));
     }
-    pub fn slot(&self, f: u32, t: Ty) -> &'static Place {
-        self.maps[(f ^ t.wrapping_mul(7)) as usize & 63]
+    pub fn slot(&self, f: CallableBits, t: Ty) -> &'static Place {
+        self.maps[(f.bits() ^ t.wrapping_mul(7)) as usize & 63]
             .lock()
             .unwrap()
             .entry((f, t))
@@ -343,6 +344,8 @@ struct State {
     nots: bool,
     /// The branches that `values` made, in order.
     brs: Vec<u32>,
+    /// The last branch that `values` made.
+    behind: Behind,
     /// See `select.rs`: arithmetic has no checks.
     wraps: bool,
     snaps: Vec<(u32, Ref)>,
@@ -360,7 +363,7 @@ struct State {
     extra: Vec<u32>,
     locals: Vec<Loc>,
     bigs: Vec<i64>,
-    gcalls: Vec<(u32, u32, u32)>,
+    gcalls: Vec<(CallableBits, u32, u32)>,
     refs: Vec<u32>,
     map: Vec<(Ref, u32)>,
     subs: Vec<Sub>,
@@ -598,6 +601,12 @@ struct Fact {
     not: bool,
     at: u32,
 }
+/// `facts` of them were there before the branch at `branch`, and hold on both of its ways.
+#[derive(Clone, Copy, Default)]
+struct Behind {
+    branch: u32,
+    facts: usize,
+}
 impl Default for Fact {
     fn default() -> Self {
         Fact { r: NOREF, v: 0, not: false, at: 0 }
@@ -643,7 +652,7 @@ pub fn kept_from_registers(g: &G, extra: &[u32], ty: Ty) -> bool {
 pub struct Inl {
     pub g: &'static G,
     /// What `gains` found.
-    gain: std::collections::HashMap<(u32, Ty), bool, std::hash::BuildHasherDefault<Mix>>,
+    gain: std::collections::HashMap<(CallableBits, Ty), bool, std::hash::BuildHasherDefault<Mix>>,
     /// See `flat.rs`.
     pub flats: bool,
     pub flatter: Option<crate::flat::Flat>,
@@ -659,17 +668,17 @@ pub struct Inl {
     own: Vec<Own>,
     /// What `callee` found last, by fn and arguments: 0: nothing, 1: a body that comes later than this one in the
     /// order, 2: none, else a body.
-    seen: [Vec<(u32, Ty, Packed)>; 4],
+    seen: [Vec<(CallableBits, Ty, Packed)>; 4],
     /// Which of these: 1 for `pre::quiet`, 2 with `few`.
     sort: usize,
     /// The limit is `FEW`.
     pub few: bool,
     /// What is made for itself: see `pre::BIG`.
-    alone: (u32, Ty),
+    alone: Option<(CallableBits, Ty)>,
     /// The fn that is made.
-    root: u32,
-    path: Vec<(u32, Ty, u32, bool)>,
-    ring: Vec<(u32, Ty, u32)>,
+    root: Option<CallableBits>,
+    path: Vec<(CallableBits, Ty, u32, bool)>,
+    ring: Vec<(CallableBits, Ty, u32)>,
     /// A fn calls itself with other types each time. Until `path` is empty nothing more is taken in, and nobody takes
     /// in what is on it.
     endless: bool,
@@ -683,7 +692,7 @@ pub struct Inl {
     limit: usize,
     empty: Ty,
     /// See `takes`.
-    said: Box<[(u32, u32); 1024]>,
+    said: Box<[Option<(CallableBits, CallableBits)>; 1024]>,
     /// Makes the IR of a fn of another crate.
     first: Option<crate::fx::Fx<'static>>,
 }
@@ -702,14 +711,14 @@ impl Inl {
             flats: g.libopt,
             flatter: None,
             opt,
-            root: NONE,
+            root: None,
             s: Default::default(),
             pool: vec![],
             leaf: Default::default(),
             leafs: vec![],
             own: vec![],
             seen: [const { vec![] }; 4],
-            alone: (NONE, 0),
+            alone: None,
             sort: 0,
             few: false,
             ub,
@@ -722,20 +731,22 @@ impl Inl {
             inst: NONE,
             limit: opt.limit as usize,
             empty: g.intern_tuple(&[]),
-            said: Box::new([(NONE, NONE); 1024]),
+            said: Box::new([None; 1024]),
             first: None,
         }
     }
 
     // ------------------------------------------------------------ the callee
     /// The first body of fn or closure `f`, if it has one and may be taken in at all.
-    pub fn first(&mut self, f: u32) -> Option<&'static Kept> {
+    pub fn first(&mut self, f: CallableBits) -> Option<&'static Kept> {
         let g = self.g;
         self.takes(f);
-        let p = if f & CLOF != 0 {
-            g.clo_ir(f & !CLOF, &mut self.first)?
+        let p = if let Some(c) = f.as_closure() {
+            g.clo_ir(c, &mut self.first)?
         } else {
-            let x = &g.fns[f as usize];
+            let of = f;
+            let f = f.expect_fn();
+            let x = &g.fns[f];
             // With a global allocator these have another body, also in the code of the image, which knows nothing of
             // it.
             if matches!(x.import, 5..=9) {
@@ -750,20 +761,20 @@ impl Inl {
                 || x.body == 0
                 || x.cabi
                 || x.vari
-                || x.opaques != 0 && !self.known(f)
+                || x.opaques.is_some() && !self.known(of)
                 || x.inl & NEVER != 0 && g.tok(x.body) >> 6 > 1
                 || self.volatile.contains(&x.name)
             {
                 return None;
             }
-            if !x.derived() && g.tok(x.body) >> 6 > 8 * self.limit(f).max(HINTED) as u32 {
+            if !x.derived() && g.tok(x.body) >> 6 > 8 * self.limit(of).max(HINTED) as u32 {
                 return None;
             }
-            if let Some(k) = g.body(f) {
+            if let Some(k) = g.body(f.into()) {
                 k
             } else {
-                if let Some(k) = g.old_ir(crate::pre::FNIR, f) {
-                    crate::instances::body_slot(g, f).put(k);
+                if let Some(k) = g.old_ir(crate::pre::FNIR, f.bits()) {
+                    crate::instances::body_slot(g, f.into()).put(k);
                     return Some(k);
                 }
                 // Code of a project is the same whichever program is the first to need it.
@@ -791,9 +802,9 @@ impl Inl {
             let c = l[ri(i.a)];
             if !(c.op == op::SIZEOF && c.a == intr::UB as u32
                 || c.op == op::CALL
-                    && c.a >= NBF
-                    && c.a & (CLOF | GENF) == 0
-                    && self.ub.contains(&self.g.fns[c.a as usize].name))
+                    && c.a & GENF == 0
+                    && FnId::at(c.a) >= NBF
+                    && self.ub.contains(&self.g.fns[FnId::at(c.a)].name))
             {
                 continue;
             }
@@ -805,9 +816,10 @@ impl Inl {
     }
     /// Is it known what is behind an `impl Trait` in `f`? For a library it is, and the code that is made for its image
     /// has to be that which a program would make.
-    fn known(&self, f: u32) -> bool {
+    fn known(&self, f: CallableBits) -> bool {
         let g = self.g;
-        f & CLOF == 0 && (g.old.making || g.win.no != 0 || f < g.base.fns && g.seen.load(Relaxed))
+        f.as_fn()
+            .is_some_and(|f| g.old.making || g.win.no != 0 || f < g.base.fns && g.seen.load(Relaxed))
     }
     /// What `f` makes; nothing if it cannot, which who asks for code of it will tell.
     pub fn with(
@@ -825,24 +837,27 @@ impl Inl {
         }
     }
     /// See `Fx::relaxed_of`.
-    pub fn relaxed(&mut self, f: u32) -> u64 {
+    pub fn relaxed(&mut self, f: FnId) -> u64 {
         let g = self.g;
-        self.first.get_or_insert_with(|| crate::fx::Fx::new(g)).relaxed_of(f as usize)
+        self.first.get_or_insert_with(|| crate::fx::Fx::new(g)).relaxed_of(f)
     }
     /// Has `f` `#[inline(always)]`, and is it to be done here?
-    fn eager(&self, f: u32) -> bool {
+    fn eager(&self, f: CallableBits) -> bool {
         !self.few && has_always(self.g, f)
     }
-    fn limit(&self, f: u32) -> usize {
+    fn limit(&self, f: CallableBits) -> usize {
         let g = self.g;
         if self.eager(f) {
             return EAGER.max(self.limit);
         }
-        if f & CLOF != 0 || g.win.no != 0 || f < g.base.fns || f >= *g.dfn0 || g.fns[f as usize].inl & HINT_ != 0 {
+        let hinted = |f: FnId| g.fns[f].inl & HINT_ != 0;
+        if f.as_fn()
+            .is_none_or(|f| g.win.no != 0 || f < g.base.fns || f >= *g.dfn0 || hinted(f.into()))
+        {
             let h = if g.pw != 4 {
                 HINTED
             } else if g.opt.has(crate::opt::SMALL) {
-                if f & CLOF != 0 || g.fns[f as usize].inl & HINT_ != 0 {
+                if f.as_fn().is_none_or(hinted) {
                     FEW
                 } else {
                     self.limit
@@ -857,7 +872,7 @@ impl Inl {
     }
     /// The finished body of `f` for arguments `t` (a tuple type), if it is small enough to be made and calls itself
     /// nowhere, not through others either.
-    pub fn callee(&mut self, f: u32, t: Ty) -> Option<&'static Kept> {
+    pub fn callee(&mut self, f: CallableBits, t: Ty) -> Option<&'static Kept> {
         let k = self.callee0(f, t);
         // Also who does not take it in depends on what it depends on: with other checks it might be small enough.
         if self.g.old.making {
@@ -873,29 +888,29 @@ impl Inl {
     }
     /// Notes that the body being made depends on that of `f`.
     #[inline]
-    fn takes(&mut self, f: u32) {
+    fn takes(&mut self, f: CallableBits) {
         if self.g.win.no == 0 {
             return;
         }
-        let by = self.path.last().map_or(self.root, |x| x.0);
-        if by == NONE || by == f {
+        let Some(by) = self.path.last().map(|x| x.0).or(self.root).filter(|by| *by != f) else {
             return;
-        }
+        };
         // Mostly it has said so before.
-        let at = &mut self.said[(f.wrapping_mul(0x9E37_79B1) ^ by.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 1023];
-        if *at != (f, by) {
-            *at = (f, by);
+        let at = &mut self.said
+            [(f.bits().wrapping_mul(0x9E37_79B1) ^ by.bits().wrapping_mul(0x85EB_CA77)) as usize >> 13 & 1023];
+        if *at != Some((f, by)) {
+            *at = Some((f, by));
             self.g.taken.note(f, by);
         }
     }
-    fn callee0(&mut self, f: u32, t: Ty) -> Option<&'static Kept> {
+    fn callee0(&mut self, f: CallableBits, t: Ty) -> Option<&'static Kept> {
         self.takes(f);
         let t = if t == self.empty { t::UNIT } else { t };
         // What it calls of the library has the checks of `ub_checks()` or not, as its own crate wants.
         if !self.g.old.odd.is_empty() && self.g.is_odd(f).is_some_and(|l| l != crate::pre::quiet()) {
             return None;
         }
-        let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 4095;
+        let c = (f.bits().wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 4095;
         let e = self.seen[self.sort][c];
         if e.2 == Packed::default() || (e.0, e.1) != (f, t) {
             // One that is being made, or was found to be in a circle with one that is.
@@ -911,7 +926,7 @@ impl Inl {
                 self.path[n as usize].3 = true;
                 return None;
             }
-            if self.alone != (f, t) {
+            if self.alone != Some((f, t)) {
                 let n = self.g.noted(f, t);
                 if n & crate::pre::BIG != 0 || n & crate::pre::OWN != 0 && !self.at_home() {
                     return None;
@@ -925,9 +940,9 @@ impl Inl {
             return if let Finished::There(k) = r { Some(k) } else { None };
         }
         let Finished::There(k) = e.2.into() else { return None };
-        if f < self.g.base.fns
+        if f < self.g.base.fns.into()
             && self.own_fn(f)
-            && self.alone != (f, t)
+            && self.alone != Some((f, t))
             && !self.at_home()
             && self.g.noted(f, t) & crate::pre::OWN != 0
         {
@@ -939,14 +954,14 @@ impl Inl {
     /// by Tarjan's algorithm: `path` has the fns being made here, each with the first of them that it reaches. Another
     /// thread may be at the same fn. It would have to wait for one that this thread is at, so waits only if there is
     /// none; otherwise both make it.
-    fn callee1(&mut self, f: u32, t: Ty) -> Finished {
+    fn callee1(&mut self, f: CallableBits, t: Ty) -> Finished {
         let g = self.g;
         // Many are there already, made by who may.
         let slot = g.done[self.sort].slot(f, t);
         if let p @ (Finished::Circle | Finished::There(_)) = slot.now() {
             return p;
         }
-        let made = matches!(f, FSPREAD | FSHIM);
+        let made = f.as_fn().is_some_and(|f| matches!(f, FSPREAD | FSHIM));
         let Some(mut k) = (if made {
             self.with(|_, fx| {
                 let l = g.tuple_of(t);
@@ -1013,10 +1028,10 @@ impl Inl {
         let mut ok = true;
         if !made && t != t::UNIT && (g.tuple_of(t).iter().any(|t| g.no_size(*t)) || crate::instances::is_open(g, k, t))
         {
-            match if f & CLOF != 0 {
+            match if f.is_closure() {
                 None
             } else {
-                self.with(|_, fx| crate::instances::wide_body(g, f, Some(t), fx))
+                self.with(|_, fx| crate::instances::wide_body(g, f.expect_fn(), Some(t), fx))
             } {
                 Some(w)
                     if w.open.iter().all(|x| g.no_size(g.subst(*x, g.tuple_of(t))))
@@ -1101,7 +1116,7 @@ impl Inl {
         Finished::Circle
     }
     /// See `pre::BIG`.
-    pub fn is_big(g: &G, f: u32, k: &Kept) -> bool {
+    pub fn is_big(g: &G, f: CallableBits, k: &Kept) -> bool {
         let (most, frame) = if has_always(g, f) {
             (EAGER.max(MOST), EAGER_FRAME)
         } else {
@@ -1110,34 +1125,36 @@ impl Inl {
         k.least() as usize > most || k.frame > frame
     }
     /// See `pre::OWN`.
-    pub fn is_own(&self, f: u32, k: &Kept) -> bool {
+    pub fn is_own(&self, f: CallableBits, k: &Kept) -> bool {
         k.ncalls > 0 && self.own_fn(f)
     }
-    fn own_fn(&self, f: u32) -> bool {
-        f & CLOF == 0 && {
-            let x = &self.g.fns[f as usize];
+    fn own_fn(&self, f: CallableBits) -> bool {
+        f.as_fn().is_some_and(|f| {
+            let x = &self.g.fns[f];
             x.np == 0 && x.inl & HINT_ == 0
-        }
+        })
     }
     /// Is what asks for a body itself written in the library?
     fn at_home(&self) -> bool {
-        let f = self.path.last().map_or(self.root, |x| x.0);
+        let Some(f) = self.path.last().map(|x| x.0).or(self.root) else {
+            return false;
+        };
         // In a project all crates are away from home.
         let end = if self.g.win.no == 0 {
             self.g.base.fns
         } else {
-            self.g.win.first_row()
+            FnId::at(self.g.win.first_row())
         };
-        if f & CLOF != 0 {
-            let c = f & !CLOF;
-            c < self.g.base.clos || f != NONE && self.g.clos[c as usize].own < end
+        if f.is_closure() {
+            let c = f.expect_closure();
+            c < self.g.base.clos || self.g.fn_of(f).is_some_and(|f| f < end)
         } else {
-            f < end
+            f < end.into()
         }
     }
     /// May the pass gain more by body `f` of the library, an instance of which the program needs, than it takes? With a
     /// loop, or with a call of something that may be small.
-    pub fn gains(&mut self, f: u32) -> bool {
+    pub fn gains(&mut self, f: CallableBits) -> bool {
         if let Some(r) = self.gain.get(&(f, 0)) {
             return *r;
         }
@@ -1149,13 +1166,16 @@ impl Inl {
                         let c = if i.a & GENF != 0 {
                             k.gcalls[(i.a & !GENF) as usize].0
                         } else {
-                            i.a
+                            FnId::at(i.a).into()
                         };
-                        matches!(c, FCALL | FCLONE | FSPREAD)
-                            || c >= NBF
-                                && (c & CLOF != 0
-                                    || g.fns[c as usize].of_trait().is_some()
-                                    || self.first(c).is_some_and(|x| x.insts.len() <= 4 * self.limit(c)))
+                        match c.get() {
+                            Callable::Closure(_) | Callable::Fn(FCALL | FCLONE | FSPREAD) => true,
+                            Callable::Fn(f) => {
+                                f >= NBF
+                                    && (g.fns[f].of_trait().is_some()
+                                        || self.first(c).is_some_and(|x| x.insts.len() <= 4 * self.limit(c)))
+                            }
+                        }
                     }
                 })
         });
@@ -1163,20 +1183,25 @@ impl Inl {
         r
     }
     /// The body for code of its own, where a call of it is left.
-    pub fn alone(&mut self, f: u32, t: Ty) -> Option<&'static Kept> {
+    pub fn alone(&mut self, f: CallableBits, t: Ty) -> Option<&'static Kept> {
         self.start(f);
-        self.alone = (f, if t == self.empty { t::UNIT } else { t });
+        self.alone = Some((f, if t == self.empty { t::UNIT } else { t }));
         self.callee(f, t)
     }
-    fn start(&mut self, root: u32) {
-        self.root = root;
-        self.alone = (NONE, 0);
+    fn start(&mut self, root: CallableBits) {
+        self.begin_other();
+        self.root = Some(root);
+    }
+    /// For what is no body of one fn.
+    fn begin_other(&mut self) {
+        self.root = None;
+        self.alone = None;
         self.path.clear();
         self.ring.clear();
         self.endless = false;
         self.sort = crate::pre::quiet() as usize | (self.few as usize) << 1;
         if self.seen[self.sort].is_empty() {
-            self.seen[self.sort] = vec![(0, 0, Packed::default()); 4096];
+            self.seen[self.sort] = vec![(FCLONE.into(), 0, Packed::default()); 4096];
         }
     }
 
@@ -2472,12 +2497,13 @@ impl Inl {
     // ------------------------------------------------------------ calls
     /// The callee of `gcalls` entry `(f, t)`, as `Cg::callee` finds it but without asking for an instance; `None`:
     /// `clone` of the bits, or through a vtable.
-    fn target(&self, f: u32, t: Ty) -> Option<(u32, Ty)> {
+    fn target(&self, f: CallableBits, t: Ty) -> Option<(CallableBits, Ty)> {
         let g = self.g;
-        if f & CLOF != 0 || g.fns[f as usize].of_trait().is_none() {
-            return Some((f, t));
-        }
-        if g.fn_virt(f, t) {
+        let of = f;
+        let Some(f) = f.as_fn().filter(|f| g.fns[*f].of_trait().is_some()) else {
+            return Some((of, t));
+        };
+        if g.fn_virt(f.into(), t) {
             return None;
         }
         let (m, l) = g.resolved(f, t);
@@ -2485,13 +2511,13 @@ impl Inl {
         if m == FSPREAD {
             let t = g.tuple_of(l)[0];
             return (match g.tys[(t & BASE) as usize] {
-                Tk::FnDef(h, _) => !g.fns[h as usize].track,
+                Tk::FnDef(h, _) => !g.fns[h].track,
                 Tk::Closure(..) => !g.lends(t),
                 _ => false,
             } && mods(t) == 0)
                 .then_some((m, l));
         }
-        if m < NBF {
+        if m.as_fn().is_some_and(|m| m < NBF) {
             return None;
         }
         Some((m, if l == NONE { g.intern_tuple(&[]) } else { l }))
@@ -2535,12 +2561,12 @@ impl Inl {
                         // its future takes it along
                         Tk::Closure(..) if d == 0 && g.lends(t) => None,
                         Tk::Closure(c, a) => {
-                            skip = Some(if g.clos[c as usize].ncaps != 0 { d } else { NONE });
-                            Some((CLOF | c, a))
+                            skip = Some(if g.clos[c].ncaps != 0 { d } else { NONE });
+                            Some((CallableBits::closure(c), a))
                         }
                         Tk::FnDef(f, a) => {
                             skip = Some(NONE);
-                            self.target(f, a)
+                            self.target(f.into(), a)
                         }
                         // A type with an impl of its own, see `Cg::call_val`.
                         Tk::FnPtr(_, _) | Tk::Dyn(..) => None,
@@ -2549,33 +2575,36 @@ impl Inl {
                             && !g.lends(t)
                             && !(g.is_box(t) && g.callable(me).is_some()) =>
                         {
-                            Some((FSHIM, all))
+                            Some((FSHIM.into(), all))
                         }
                         _ => None,
                     }
                 }
                 // A `dyn Fn` whose vtable is known, as for a closure that a small fn gets as `&mut dyn FnMut`.
-                Some((FCALLM, t))
-                    if na > 1 && b.extra[x + 3] != NOREF && (i.op == op::CALL || b.extra[x + 3 + na] == NONE) =>
+                Some((f, t))
+                    if f == FCALLM
+                        && na > 1
+                        && b.extra[x + 3] != NOREF
+                        && (i.op == op::CALL || b.extra[x + 3 + na] == NONE) =>
                 {
                     let v = self.at(b, w, b.extra[x + 3]).0;
                     match self.behind(v, g.tuple_of(t)[0]) {
                         Some((c, a)) => {
                             meta = true;
-                            skip = Some(if g.clos[c as usize].ncaps != 0 { 0 } else { NONE });
-                            Some((CLOF | c, a))
+                            skip = Some(if g.clos[c].ncaps != 0 { 0 } else { NONE });
+                            Some((CallableBits::closure(c), a))
                         }
                         None => None,
                     }
                 }
                 // Nothing in it needs that.
-                Some((FDROPM, t)) if !g.needs_drop(g.tuple_of(t)[0]) => return (none, none),
-                Some((f, _)) if f < NBF && f != FCLONE => None,
+                Some((f, t)) if f == FDROPM && !g.needs_drop(g.tuple_of(t)[0]) => return (none, none),
+                Some((f, _)) if f < NBF.into() && f != FCLONE => None,
                 Some((f, t)) => match self.target(f, t) {
-                    None if g.fns[f as usize].home.as_trait() == Some(CLONE) => {
+                    None if g.fns[f.expect_fn()].home.as_trait() == Some(CLONE) => {
                         // `clone`
                         let ta = word(g, g.tuple_of(t)[0]);
-                        if na == 1 && !g.fn_virt(f, t) && g.flat(g.tuple_of(t)[0]) && !g.is_fat(ta) {
+                        if na == 1 && !g.fn_virt(f.expect_fn(), t) && g.flat(g.tuple_of(t)[0]) && !g.is_fat(ta) {
                             let p = if i.op == op::CALLG && b.extra[x + 3] != NONE {
                                 let a = self.at(b, w, b.extra[x + 2]);
                                 (self.load(a, 0, t::USIZE), 0)
@@ -2604,7 +2633,7 @@ impl Inl {
                     }
                     x => x,
                 },
-                None => Some((i.a, t::UNIT)),
+                None => Some((FnId::at(i.a).into(), t::UNIT)),
             }
         };
         if b.extra[x] & CCALL != 0 {
@@ -2613,7 +2642,7 @@ impl Inl {
             }
         }
         if let Some((f, t)) = to {
-            if !self.s.stack.contains(&(f, t)) {
+            if !self.s.stack.contains(&(f.bits(), t)) {
                 if let Some(k) = self.callee(f, t) {
                     if self.fits(
                         f,
@@ -2622,7 +2651,7 @@ impl Inl {
                         told.is_some() && !gc.is_some_and(|c| c.0 == FCALL || c.0 == FCALLM),
                     ) {
                         self.s.frame += k.frame;
-                        if g.old.making && t != t::UNIT && f >= NBF && f & CLOF == 0 {
+                        if g.old.making && t != t::UNIT && f >= NBF.into() && !f.is_closure() {
                             self.keep_code(f, t);
                         }
                         let was = if g.lines { self.s.shim(g, gc) } else { None };
@@ -2639,7 +2668,7 @@ impl Inl {
     }
     /// The image has code of its own of what is taken in, too: a program without `-O` calls the same.
     #[cold]
-    fn keep_code(&self, f: u32, t: Ty) {
+    fn keep_code(&self, f: CallableBits, t: Ty) {
         self.g.instance(f, t, 1);
     }
     /// Are the parameters of `k` that decide something constants in the call at `n`?
@@ -2667,7 +2696,7 @@ impl Inl {
             })
     }
     /// May `k` be taken in here? `least`: see `picked`. `told`: this place can be told in its panics.
-    fn fits(&self, f: u32, k: &Kept, least: bool, told: bool) -> bool {
+    fn fits(&self, f: CallableBits, k: &Kept, least: bool, told: bool) -> bool {
         (if least { k.least() } else { k.cost }) as usize <= self.limit(f)
             && (k.at.is_empty() || !k.track || told)
             && (k.frame == 0 || {
@@ -2682,7 +2711,7 @@ impl Inl {
     /// The closure that is behind a `dyn` type, if `v` is the vtable of one.
     #[cold]
     #[inline(never)]
-    fn behind(&self, v: Ref, d: Ty) -> Option<(u32, Ty)> {
+    fn behind(&self, v: Ref, d: Ty) -> Option<(CloId, Ty)> {
         let g = self.g;
         if v == NOREF || rk(v) != TMP || !g.is_dyn(d) {
             return None;
@@ -2706,7 +2735,7 @@ impl Inl {
         let x = i.b as usize;
         if i.a & GENF != 0
             || b.extra[x] & NARGS != 3
-            || !matches!(g.name(g.fns[i.a as usize].name), "memmove" | "memcpy" | "__memory_copy")
+            || !matches!(g.name(g.fns[FnId::at(i.a)].name), "memmove" | "memcpy" | "__memory_copy")
         {
             return None;
         }
@@ -2751,7 +2780,7 @@ impl Inl {
         b: &Ir,
         w: &Walk,
         n: usize,
-        f: u32,
+        f: CallableBits,
         t: Ty,
         k: &'static Kept,
         skip: Option<u32>,
@@ -2836,7 +2865,7 @@ impl Inl {
     #[allow(clippy::too_many_arguments)]
     fn enter(
         &mut self,
-        f: u32,
+        f: CallableBits,
         t: Ty,
         k: &'static Kept,
         a0: usize,
@@ -2895,7 +2924,7 @@ impl Inl {
             }
         }
         self.s.args.truncate(a0);
-        self.s.stack.push((f, t));
+        self.s.stack.push((f.bits(), t));
         self.s.took += 1;
         // Its panics tell the place of the call, if it is such a fn.
         self.s.lib |= k.lib;
@@ -2928,15 +2957,15 @@ impl Inl {
     }
     // ---- drops
     /// The `drop` that type `t` has itself, and its arguments.
-    fn own_drop(&self, t: Ty) -> Option<(u32, Ty)> {
+    fn own_drop(&self, t: Ty) -> Option<(FnId, Ty)> {
         let g = self.g;
         if g.is_box(t) {
             let s = g.select(g.lang_tr(La::BOXDROP), t, 0)?;
-            return Some((di(g.iitems[g.timpls[s.im as usize].items as usize]) as u32, s.iargs));
+            return Some((FnId::of(g.iitems[g.timpls[s.im].items as usize].def()), s.iargs));
         }
         let a = g.adt(t)?;
-        let f = di(g.iitems[g.timpls[a.drop as usize - 1].items as usize]) as u32;
-        if g.fns[f as usize].np == 0 {
+        let f = FnId::of(g.iitems[g.timpls[a.drop.get()?].items as usize].def());
+        if g.fns[f].np == 0 {
             return Some((f, t::UNIT));
         }
         Some((f, g.select(DROP, t, 0)?.iargs))
@@ -2951,11 +2980,11 @@ impl Inl {
         if let Tk::Array(e, _) = g.tys[t as usize] {
             return self.idle(e, deep + 1);
         }
-        if g.adt(t).is_some_and(|a| a.drop != 0) {
+        if g.adt(t).is_some_and(|a| a.drop.is_some()) {
             let Some((f, a)) = self.own_drop(t) else { return false };
-            if self.s.stack.contains(&(f, a))
+            if self.s.stack.contains(&(f.bits(), a))
                 || !self
-                    .callee(f, a)
+                    .callee(f.into(), a)
                     .is_some_and(|k| k.insts.iter().all(|i| matches!(i.op, op::NOP | op::RET)))
             {
                 return false;
@@ -2973,14 +3002,14 @@ impl Inl {
         if let Tk::Array(e, n) = g.tys[t as usize] {
             return if n == 1 { self.cheap(e, al, deep + 1) } else { None };
         }
-        let own = g.is_box(t) || g.adt(t).is_some_and(|a| a.drop != 0);
+        let own = g.is_box(t) || g.adt(t).is_some_and(|a| a.drop.is_some());
         if own {
             let (f, a) = self.own_drop(t)?;
-            if self.s.stack.contains(&(f, a)) {
+            if self.s.stack.contains(&(f.bits(), a)) {
                 return None;
             }
-            let k = self.callee(f, a)?;
-            if !self.fits(f, k, false, false) {
+            let k = self.callee(f.into(), a)?;
+            if !self.fits(f.into(), k, false, false) {
                 return None;
             }
             if self.s.open.is_empty() && k.cost > GLUE {
@@ -3015,7 +3044,7 @@ impl Inl {
             return self.dropping(a, e, depth);
         }
         let l = if g.is_box(t) { vec![] } else { g.drop_fields(t) };
-        let own = g.is_box(t) || g.adt(t).is_some_and(|a| a.drop != 0);
+        let own = g.is_box(t) || g.adt(t).is_some_and(|a| a.drop.is_some());
         let up = self.s.up;
         // Of an enum only this variant has something.
         let is = if l.is_empty() || l[0].0 == NONE {
@@ -3050,11 +3079,11 @@ impl Inl {
                 self.owe(*n);
             }
             let (f, i) = self.own_drop(t).unwrap();
-            let k = self.callee(f, i).unwrap();
+            let k = self.callee(f.into(), i).unwrap();
             self.s.frame += k.frame;
             let a0 = self.s.args.len();
             self.s.args.push(Arg::Val(a.0, a.1));
-            self.enter(f, i, k, a0, (NOREF, 0), false, depth, None);
+            self.enter(f.into(), i, k, a0, (NOREF, 0), false, depth, None);
             if self.s.up != up {
                 self.owe(up);
             }
@@ -3127,7 +3156,7 @@ impl Inl {
         w: &Walk,
         n: usize,
         ty: Ty,
-        gc: Option<(u32, Ty)>,
+        gc: Option<(CallableBits, Ty)>,
         told: Option<At>,
     ) -> ((Ref, u32), (Ref, u32)) {
         let g = self.g;
@@ -3261,7 +3290,7 @@ impl Inl {
             return (0..l.size / size).all(|i| self.leaves1(e, off + i * size, out));
         }
         // One that a future keeps is in no list of parts.
-        if matches!(g.tys[t as usize], Tk::Closure(c, _) if g.clos[c as usize].lends != 0) {
+        if matches!(g.tys[t as usize], Tk::Closure(c, _) if g.clos[c].is_lending()) {
             return false;
         }
         let e = g.enc(t);
@@ -3928,8 +3957,8 @@ impl Inl {
             if i.op == op::CALL
                 && i.a & GENF == 0
                 && self.s.to[k] == 0
-                && g.fns[i.a as usize].cabi
-                && g.name(g.fns[i.a as usize].name) == "memset"
+                && g.fns[FnId::at(i.a)].cabi
+                && g.name(g.fns[FnId::at(i.a)].name) == "memset"
             {
                 let e = &self.s.extra[i.b as usize..];
                 if e[0] & NARGS == 3
@@ -4922,7 +4951,14 @@ impl Inl {
                 return None;
             }
             let i = self.s.old[k];
-            macro_rules! val {
+            // Is it the opposite of what `tv` has for it?
+            macro_rules! turned {
+                ($r:expr) => {
+                    rk($r) == TMP && tv[..nt].iter().position(|x| x.0 == ri($r)).is_some_and(|x| not >> x & 1 != 0)
+                };
+            }
+            // For those that ask `turned` themselves.
+            macro_rules! val_or_not {
                 ($r:expr) => {{
                     let r = $r;
                     match rk(r) {
@@ -4942,6 +4978,17 @@ impl Inl {
                         },
                         LOC => self.held(ri(r) as u32, sets),
                         _ => r,
+                    }
+                }};
+            }
+            macro_rules! val {
+                ($r:expr) => {{
+                    let r = $r;
+                    let v = val_or_not!(r);
+                    if turned!(r) {
+                        NOREF
+                    } else {
+                        v
                     }
                 }};
             }
@@ -5008,7 +5055,7 @@ impl Inl {
                     continue;
                 }
                 op::BRT | op::BRF => {
-                    let c = val!(i.a);
+                    let c = val_or_not!(i.a);
                     if c == NOREF {
                         return None;
                     }
@@ -5023,9 +5070,8 @@ impl Inl {
                             if tv[..nt].iter().any(|x| self.s.left[x.0] != x.2) {
                                 return None;
                             }
-                            let turned = rk(i.a) == TMP
-                                && tv[..nt].iter().position(|x| x.0 == ri(i.a)).is_some_and(|x| not >> x & 1 != 0);
-                            return Some(Way { to: i.b, behind: k as u32, test: c, yes: (i.op == op::BRT) != turned });
+                            let yes = (i.op == op::BRT) != turned!(i.a);
+                            return Some(Way { to: i.b, behind: k as u32, test: c, yes });
                         }
                         _ => return None,
                     };
@@ -5052,15 +5098,13 @@ impl Inl {
                     }
                 }
                 op::NOT if i.ty == t::BOOL => {
-                    let v = val!(i.a);
+                    let v = val_or_not!(i.a);
                     if v == NOREF {
                         v
                     } else {
                         match self.cval(v) {
                             Some(c) => mk(IMM, c as u32 ^ 1),
-                            _ if !(rk(i.a) == TMP
-                                && tv[..nt].iter().position(|x| x.0 == ri(i.a)).is_some_and(|x| not >> x & 1 != 0)) =>
-                            {
+                            _ if !turned!(i.a) => {
                                 not |= 1 << nt;
                                 v
                             }
@@ -5187,6 +5231,7 @@ impl Inl {
     fn branch(&mut self, c: Ref, yes: bool, l: u32) {
         self.jump_to(l);
         self.u(c);
+        self.s.behind = Behind { branch: self.s.ins.len() as u32, facts: self.s.facts.len() };
         self.s.brs.push(self.s.ins.len() as u32);
         self.put(if yes { op::BRT } else { op::BRF }, 0, 0, c, l);
         // Nobody else gets here, so memory is as it was.
@@ -5241,10 +5286,14 @@ impl Inl {
         self.s.jumps[l as usize].n -= 1;
         self.s.dead = false;
         let (t, f) = (self.fact(x.a, x.op == op::BRT), self.fact(x.a, x.op == op::BRF));
-        // What was known behind the branch is so at the other label now.
-        if self.s.facts.last().is_some_and(|q| q.r == f.r && q.not == f.not && q.v == f.v) {
-            self.s.facts.pop();
-        }
+        // What was known behind the branch, from its test or of what came there, is so at the other label now.
+        let before = if self.s.behind.branch == at[1] as u32 {
+            self.s.behind.facts
+        } else {
+            0
+        };
+        self.s.facts.truncate(before);
+        self.s.behind = Behind { branch: at[0] as u32, facts: before };
         if t.r != NOREF {
             self.s.facts.push(t);
             let j = &mut self.s.jumps[y.a as usize];
@@ -5804,7 +5853,7 @@ impl Inl {
         let (a, b, n) = (self.s.extra[e], self.s.extra[e + 1], self.peek(self.s.extra[e + 2]));
         let Some(n @ 1..=16) = self.cval(n) else { return false };
         let Some(&t) = self.s.old.get(k + 1) else { return false };
-        if g.fns[i.a as usize].name != self.memcmp
+        if g.fns[FnId::at(i.a)].name != self.memcmp
             || !matches!(t.op, op::EQ | op::NE)
             || t.a != mk(TMP, k as u32)
             || self.s.left[k] != 1
@@ -5940,6 +5989,7 @@ impl Inl {
         s.after.clear();
         s.aft = NONE;
         s.facts.clear();
+        s.behind = Behind::default();
         s.snaps.clear();
         s.jumps.clear();
         s.jumps.resize(s.refs.len(), Jump::default());
@@ -6513,19 +6563,19 @@ impl Inl {
             return true;
         }
         b.insts.iter().any(|i| match i.op {
-            op::CALL if i.a & GENF == 0 && b.extra[i.b as usize] & (CCALL | SIMDC) == 0 => {
-                self.callee(i.a, t::UNIT).is_some_and(|k| k.cost as usize <= self.limit(i.a))
-            }
+            op::CALL if i.a & GENF == 0 && b.extra[i.b as usize] & (CCALL | SIMDC) == 0 => self
+                .callee(FnId::at(i.a).into(), t::UNIT)
+                .is_some_and(|k| k.cost as usize <= self.limit(FnId::at(i.a).into())),
             op::CALL | op::CALLG if i.a & GENF != 0 => {
                 let f = b.gcalls[(i.a & !GENF) as usize].0;
-                f == FCALL || f == FCLONE || f >= NBF
+                f == FCALL || f == FCLONE || f >= NBF.into()
             }
             _ => false,
         })
     }
     /// What `b` will ask `callee` for, once each. For a body that is most of the program: several threads can make
     /// these before it is looked at.
-    pub fn wishes(&self, b: &Ir) -> Vec<(u32, Ty)> {
+    pub fn wishes(&self, b: &Ir) -> Vec<(CallableBits, Ty)> {
         let g = self.g;
         let mut l = vec![];
         if b.cabi || b.stop != 0 || !b.hops.is_empty() || self.skips(b) {
@@ -6551,21 +6601,21 @@ impl Inl {
                             t = g.deref(t).1;
                         }
                         match g.tys[t as usize] {
-                            Tk::Closure(c, a) if !g.lends(t) => Some((CLOF | c, a)),
-                            Tk::FnDef(f, a) => self.target(f, a),
+                            Tk::Closure(c, a) if !g.lends(t) => Some((CallableBits::closure(c), a)),
+                            Tk::FnDef(f, a) => self.target(f.into(), a),
                             _ => None,
                         }
-                    } else if f < NBF {
+                    } else if f < NBF.into() {
                         None
                     } else {
                         self.target(f, t)
                     }
                 }
-                op::CALL => Some((i.a, t::UNIT)),
+                op::CALL => Some((FnId::at(i.a).into(), t::UNIT)),
                 op::DROP => {
                     let t = res(g, b.ltres, i.ty);
-                    if mods(t) == 0 && g.needs_drop(t) && (g.is_box(t) || g.adt(t).is_some_and(|a| a.drop != 0)) {
-                        self.own_drop(t)
+                    if mods(t) == 0 && g.needs_drop(t) && (g.is_box(t) || g.adt(t).is_some_and(|a| a.drop.is_some())) {
+                        self.own_drop(t).map(|(f, l)| (f.into(), l))
                     } else {
                         None
                     }
@@ -6581,12 +6631,12 @@ impl Inl {
         l
     }
     /// The body of `f` for `t` is made, for others to find.
-    pub fn ahead_of(&mut self, f: u32, t: Ty) {
-        self.start(NONE);
+    pub fn ahead_of(&mut self, f: CallableBits, t: Ty) {
+        self.begin_other();
         self.callee(f, t);
     }
     /// Makes code of `b`, the body of `f`, better, if there is anything to do: then `out` has the result.
-    pub fn top(&mut self, f: u32, b: &Ir) -> Option<Ir<'_>> {
+    pub fn top(&mut self, f: CallableBits, b: &Ir) -> Option<Ir<'_>> {
         if b.cabi || b.stop != 0 || !b.hops.is_empty() || self.skips(b) {
             return None;
         }
@@ -6606,19 +6656,15 @@ impl Inl {
     /// or `memmove` that a program brings along.
     #[cold]
     #[inline(never)]
-    fn at_once(&self) -> Option<(u32, [u32; 3])> {
+    fn at_once(&self) -> Option<(FnId, [u32; 3])> {
         use crate::glob::{d, di, dk};
         let g = self.g;
-        let own = |f: u32| {
-            f != NONE
-                && f >= NBF
-                && f & (CLOF | GENF) == 0
-                && matches!(
-                    g.name(g.fns[f as usize].name),
-                    "memset" | "memmove" | "memcpy" | "copy_up" | "copy_up2" | "fill_up"
-                )
+        let own = |f: CallableBits| {
+            f.as_fn().filter(|f| *f >= NBF).is_some_and(|f| {
+                matches!(g.name(g.fns[f].name), "memset" | "memmove" | "memcpy" | "copy_up" | "copy_up2" | "fill_up")
+            })
         };
-        if own(self.root) || self.path.iter().any(|x| own(x.0)) {
+        if self.root.is_some_and(own) || self.path.iter().any(|x| own(x.0)) {
             return None;
         }
         let module = |m: u32, n: &str| {
@@ -6631,7 +6677,10 @@ impl Inl {
         };
         let m = module(g.core.0, "intrinsics_")?;
         let l = module(m, "loops")?;
-        Some((func(module(m, "bytes")?, "memset")?, [func(l, "copy_up")?, func(l, "copy_up2")?, func(l, "fill_up")?]))
+        Some((
+            FnId::at(func(module(m, "bytes")?, "memset")?),
+            [func(l, "copy_up")?, func(l, "copy_up2")?, func(l, "fill_up")?],
+        ))
     }
     /// `simd_shuffle` gets the constant that says which lanes, and not a copy of it in memory: it is never read while
     /// the program runs. The copy is the last thing that was written there, in the same block.
@@ -6647,13 +6696,13 @@ impl Inl {
                 continue;
             }
             let f = if i.a & GENF == 0 {
-                i.a
+                FnId::at(i.a).into()
             } else {
                 s.gcalls[(i.a & !GENF) as usize].0
             };
             let at = i.b as usize + 4;
             let from = s.extra[at];
-            if f & CLOF != 0 || g.name(g.fns[f as usize].name) != "simd_shuffle" || rk(from) != ADDR {
+            if f.as_fn().is_none_or(|f| g.name(g.fns[f].name) != "simd_shuffle") || rk(from) != ADDR {
                 continue;
             }
             let Some(&c) = writer_before(&s.ins[..k], &s.extra, from).filter(|c| c.op == op::COPY) else {
@@ -7446,9 +7495,9 @@ impl State {
     /// `f` is taken in here; `exit` gets what this gives.
     #[cold]
     #[inline(never)]
-    fn enter(&mut self, f: u32, ty: Ty) -> Option<(Spot, u32, u32)> {
+    fn enter(&mut self, f: CallableBits, ty: Ty) -> Option<(Spot, u32, u32)> {
         let (spot, into) = self.line.unwrap_or((Spot::default(), self.within));
-        self.into.push(Into { up: into, spot, f, ty });
+        self.into.push(Into { up: into, spot, f: f.bits(), ty });
         let old = std::mem::replace(&mut self.within, self.into.len() as u32);
         // What it does before its first line belongs to it all the same.
         self.line(spot, self.within);
@@ -7459,17 +7508,17 @@ impl State {
     #[inline(never)]
     fn glue(&mut self, g: &G, t: Ty) -> Option<(Spot, u32, u32)> {
         let spot = g.of_core().glue?;
-        let r = self.enter(FDROP, t)?;
+        let r = self.enter(FDROP.into(), t)?;
         self.line(spot, self.within);
         Some(r)
     }
     /// The same for the method that rustc has in between if this calls a fn that generic code was given.
     #[cold]
     #[inline(never)]
-    fn shim(&mut self, g: &G, c: Option<(u32, Ty)>) -> Option<(Spot, u32, u32)> {
+    fn shim(&mut self, g: &G, c: Option<(CallableBits, Ty)>) -> Option<(Spot, u32, u32)> {
         let mut first = None;
         for (_, ty, spot) in c.filter(|c| c.0 == FCALL).map_or(vec![], |c| g.shimmed(g.tuple_of(c.1))) {
-            let r = self.enter(FSHIM, ty)?;
+            let r = self.enter(FSHIM.into(), ty)?;
             self.line(spot, self.within);
             first = first.or(Some(r));
         }
@@ -7500,7 +7549,7 @@ impl State {
     /// everywhere, as `fill` and `iter_mut` make them, calls `memset`, which is `f`. `p` is a pointer that counts on in
     /// `l: if p == end { goto out } q = p + size; p = q; *p_before = v; goto l`, and `out` is right behind it.
     #[inline(never)]
-    fn fill_loop(&mut self, g: &G, f: u32, from: usize) -> bool {
+    fn fill_loop(&mut self, g: &G, f: FnId, from: usize) -> bool {
         let to = self.tops.last().map_or(0, |t| t.0 as usize);
         // Label, comparison, branch, addition, assignment, store, jump.
         let (mut at, mut n) = ([0; 7], 0);
@@ -7580,7 +7629,7 @@ impl State {
         // `add` read `p`, as the call does; `test` was read by the branch, as the length is by the call; `end` is read
         // once more.
         s.ins[at[1]] = Inst { op: op::WSUB, ty: t::USIZE, a: end, b: p, ..none };
-        s.ins[at[2]] = Inst { op: op::CALL, ty: g.fns[f as usize].ret, a: f, b: e, ..none };
+        s.ins[at[2]] = Inst { op: op::CALL, ty: g.fns[f].ret, a: f.bits(), b: e, ..none };
         s.ins[at[4]] = Inst { b: end, ..set };
         for k in [from, at[0], at[3], at[5], at[6], to] {
             s.ins[k] = none;

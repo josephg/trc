@@ -1121,6 +1121,8 @@ tests/reject_bugs/temporaries_of_operators.rs
 tests/reject_bugs/temporary_lent_to_method.rs
 tests/reject_bugs/temporary_under_star.rs
 tests/reject_bugs/value_matched_ends.rs
+tests/reject_gaps/impl_lifetime_hidden.rs
+tests/reject_gaps/impl_lifetime_more.rs
 tests/reject_surface/fnonce_called_twice.rs
 tests/all_errors/borrows.rs
 tests/all_errors/whole/mutable.rs

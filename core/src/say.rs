@@ -144,7 +144,7 @@ impl Fx<'_> {
             .all(&g.variants)
             .map(|i| &g.variants[i])
             .find(|v| inside(v.fields, v.nfields) && v.nfields != 0)
-            .map(|v| format!("variant `{}::{}`", g.name(g.adts[v.adt as usize].name), g.name(v.name)))
+            .map(|v| format!("variant `{}::{}`", g.name(g.adts[v.adt].name), g.name(v.name)))
             .or_else(|| {
                 let adt = g
                     .all(&g.adts)
@@ -168,7 +168,7 @@ impl Fx<'_> {
             }
             // `S(x)` for a struct with braces.
             let known = self.path_as_type(q, end);
-            if known != 0 {
+            if known.is_some() {
                 let name = self.g.name(self.g.tok(end - 1).payload());
                 let msg = format!("cannot find tuple struct or tuple variant `{name}` in this scope");
                 let e = CompileError::new(q, msg).with_code(532);
@@ -444,7 +444,7 @@ impl Fx<'_> {
         let first = if q >= crate::X0 {
             q - (q - crate::X0).min(4096)
         } else {
-            self.g.fns[self.cur as usize].body
+            self.g.fns[self.cur.unwrap()].body
         };
         let binds = |p: &u32| {
             self.g.tok(*p) == name

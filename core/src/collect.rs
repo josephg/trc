@@ -36,7 +36,7 @@ use std::sync::atomic::Ordering::*;
 fn old_root(g: &G, root: u32) {
     let sym = if g.feat(NOSTD) { s::CORE } else { s::STD };
     let x = g.outside(root, sym);
-    if x == 0 || dk(x) != d::MOD || g.names.get(root, sym).ty != 0 {
+    if x.is_none() || dk(x) != d::MOD || g.names.get(root, sym).ty.is_some() {
         return;
     }
     g.names.get_mut().reserve(1);
@@ -285,10 +285,10 @@ fn not_found(g: &G, h: &Hole) {
 fn find_main(g: &G) {
     let root = *g.root;
     let mut f = g.names.get(root, s::MAIN).val;
-    if f == 0 && g.modules[root as usize].globs != 0 {
+    if f.is_none() && g.modules[root as usize].globs != 0 {
         f = g.lookup(root, s::MAIN, 1);
-        if f != 0 && g.clash(root, s::MAIN, 1) {
-            f = 0;
+        if f.is_some() && g.clash(root, s::MAIN, 1) {
+            f = Def::NONE;
         }
     }
     if let (false, Some(x)) = (*g.testing, crate::attrform::marked_main(g)) {
@@ -296,11 +296,13 @@ fn find_main(g: &G) {
     }
     // The program has one for the linker.
     if g.feat(NOMAIN) {
-        f = g.symbol_fn("main").map_or(0, |f| mkdef(d::FN, f));
+        f = g.symbol_fn("main").map_or(Def::NONE, FnId::def);
     }
-    if *g.testing || *g.procmac {
+    // With `#![no_main]` the program starts as it says itself, with `--test` too: nobody calls the tests then.
+    let makes_main = if *g.testing { !g.feat(NOMAIN) } else { *g.procmac };
+    if makes_main {
         // It calls the tests, see `Fx::tests`; a `main` is one fn of many.
-        let m = g.fns[FCLONE as usize];
+        let m = g.fns[FCLONE];
         let sig = g.crates.last().unwrap().tok;
         let f = g.fns.push(Func {
             name: s::MAIN,
@@ -320,13 +322,13 @@ fn find_main(g: &G) {
             sized: false,
             ..m
         });
-        (*g.main.get_mut(), *g.start.get_mut()) = (f, f);
-    } else if dk(f) == d::FN && g.fns[di(f)].body != 0 {
-        *g.main.get_mut() = di(f) as u32;
+        (*g.main.get_mut(), *g.start.get_mut()) = (Some(f), Some(f));
+    } else if dk(f) == d::FN && g.fns[FnId::of(f)].body != 0 {
+        *g.main.get_mut() = Some(FnId::of(f));
         // Room for the fn that calls it and does what comes before and after, see `Fx::start`.
-        let m = g.fns[di(f)];
+        let m = g.fns[FnId::of(f)];
         if !g.feat(NOMAIN) && g.real_std("rt", "lang_start", 1).is_some() {
-            *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m });
+            *g.start.get_mut() = Some(g.fns.push(Func { import: 3, body: 0, ..m }));
         }
     }
 }
@@ -363,7 +365,7 @@ pub fn macros_of(g: &G, root: u32) -> Vec<(u32, Def, usize)> {
 /// Enters the macros of a `#[macro_use] extern crate`, see `Mark::Uses`.
 pub fn macro_uses(g: &G, (sym, first, start): (u32, u32, u32)) {
     let x = g.krate(*g.root, sym);
-    if x == 0 {
+    if x.is_none() {
         return;
     }
     let mut l = macros_of(g, di(x) as u32);

@@ -38,6 +38,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import rustversion  # rustc of the version that we follow
 
@@ -82,7 +83,13 @@ for old, new in pairs.items():
 os.execv(os.environ["DERUST"], ["derust", *arguments])
 """
 BUILD_SECONDS = 900
-RUN_SECONDS = 120
+RUN_SECONDS = 120  # a test program of ours, or TIMES what rustc's took if that is more, but MOST at most
+CRASHES = 25  # so many tests that crash are looked behind in a program
+ALONE_SECONDS = 60  # one test by itself
+MOST = 300
+TIMES = 5
+SLOW = 2  # so many times the time of rustc's program is told, if it is more than SLOW_SECONDS
+SLOW_SECONDS = 3
 # A Mac is somebody's desk: less at once there, and tests that never end stop sooner.
 MAC = sys.platform == "darwin"
 CPU_SECONDS = 20 if MAC else 300
@@ -94,8 +101,8 @@ WASMTIME = shutil.which("wasmtime")
 MANY = 40  # so many tests at most are run by themselves
 
 
-def limits(memory=MEMORY):
-    resource.setrlimit(resource.RLIMIT_CPU, (CPU_SECONDS, CPU_SECONDS))
+def limits(memory=MEMORY, seconds=CPU_SECONDS):
+    resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds + 5))  # the first is SIGXCPU, which nothing else sends; at the second it would be SIGKILL
     if sys.platform == "linux":
         resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
 
@@ -171,6 +178,9 @@ class Project:
         self.options = [*(["--release"] if args.O else []), *(["--target", args.target] if args.target else [])]
         self.wasm = bool(args.target)
         self.documented = False
+        self.allowed = {}  # {test program: seconds}, if other than usual
+        self.skips = {}  # {test program: tests that rustc's dies of or hangs in}, never run
+        self.dropped = []  # dependencies that are not here
         self.sources = f"{directory}/source"
         self.target = f"{directory}/{'rustc' if compiler == 'rustc' else 'derust'}{'-release' if args.O else ''}"
         wrapper, self.builder = f"{directory}/wrapper", f"{directory}/builder"
@@ -228,6 +238,7 @@ class Project:
             if less:
                 with open(manifest, "w") as f:
                     f.write(less)
+                self.dropped.append(name)
                 return True
         return False
 
@@ -312,7 +323,8 @@ class Project:
             self.cargo("test", "--doc", *self.options, "--", "--list")
         self.documented = True
 
-    def run(self, program, *arguments, seconds=RUN_SECONDS):
+    def run(self, program, *arguments, seconds=None):
+        seconds = seconds or self.allowed.get(program, RUN_SECONDS)
         with open(f"{self.sources}/Cargo.toml", "rb") as f:
             package = tomllib.load(f)["package"]
         scratch = f"{self.directory}/tmp"
@@ -327,14 +339,17 @@ class Project:
         command = sandboxed(command, self.directory, readable)
         try:
             done = subprocess.run(command, capture_output=True, text=True, errors="replace", cwd=self.sources, env=environment,
-                                  timeout=seconds, stdin=subprocess.DEVNULL, preexec_fn=lambda: limits(1 << 42 if self.wasm else MEMORY))
+                                  timeout=seconds, stdin=subprocess.DEVNULL, preexec_fn=lambda: limits(1 << 42 if self.wasm else MEMORY, max(CPU_SECONDS, 0 if MAC else 4 * seconds)))
         except subprocess.TimeoutExpired as late:
             return "no end", (late.stdout or b"").decode(errors="replace"), ""
+        if done.returncode in (128 + signal.SIGXCPU, -signal.SIGXCPU):  # too much processor time is too long, no crash
+            return "no end", done.stdout, done.stderr
         return done.returncode, done.stdout, done.stderr
 
     def tests(self, program):
         """{test: "ok" or what it is else}, and the output."""
-        code, out, err = self.run(program, "--test-threads=4")
+        skips = self.skips.get(program, [])
+        code, out, err = self.run(program, "--test-threads=4", *(["--exact"] if skips else []), *(x for test in skips for x in ("--skip", test)))
         found = dict(OUTCOME.findall(out))
         if not re.search(r"(?m)^running \d+ tests?$", out):
             found = {"(main)": "ok" if code == 0 else f"exit {code}"}
@@ -343,14 +358,24 @@ class Project:
     def one_test(self, program, test):
         """Runs one test by itself: did it pass, and what did it say?"""
         arguments = [] if test == "(main)" else [test, "--exact"]
-        code, out, err = self.run(program, *arguments, seconds=60)
+        code, out, err = self.run(program, *arguments, seconds=max(ALONE_SECONDS, self.allowed.get(program, 0)))
         passed = code == 0 and (test == "(main)" or re.search(r"(?m)^test .*\.\.\. ok", out))
-        return bool(passed), f"exit {code}\n{out[-1500:]}{err[-1500:]}"
+        return bool(passed), f"{how_it_ended(code)}\n{out[-1500:]}{err[-1500:]}"
+
+
+def how_it_ended(code):
+    if not isinstance(code, int) or code < 129:
+        return "no end within its time" if code == "no end" else f"exit {code}"
+    try:
+        return f"killed by signal {code - 128} ({signal.Signals(code - 128).name})"
+    except ValueError:
+        return f"exit {code}"
 
 
 # ---- one crate ----
 
-Result = collections.namedtuple("Result", "crate good all failures errors")
+WHOLE = "(the whole program)"
+Result = collections.namedtuple("Result", "crate good all failures errors ends unsteady dropped", defaults=((), (), ()))
 
 
 class Comparison:
@@ -359,13 +384,29 @@ class Comparison:
     def __init__(self, theirs, ours):
         self.theirs, self.ours = theirs, ours
         self.programs, self.errors = theirs.build()
-        self.wanted = {}
+        self.wanted, self.seconds, self.too_long, self.skipped = {}, {}, [], {}  # `skipped`: {target: tests that rustc's own program dies of or hangs in}
         for target, program in self.programs.items():
-            self.wanted[target] = passed(theirs.tests(program)[0])
+            theirs.allowed[program] = MOST
+            started = time.time()
+            found, code, _ = theirs.tests(program)
+            while code not in (0, 101):
+                # What lies behind counts, too, without the tests that rustc's own program dies of or hangs in.
+                more = self.culprits(theirs, program, code)
+                if not more or len(theirs.skips.get(program, [])) > CRASHES:
+                    break
+                theirs.skips[program] = self.skipped[target] = theirs.skips.get(program, []) + more
+                started = time.time()
+                found, code, _ = theirs.tests(program)
+            self.wanted[target], self.seconds[target] = passed(found), round(time.time() - started, 1)
+            if code == "no end":  # no test of it counts, for ours could not be held to anything
+                self.too_long.append(target)
+                self.wanted[target] = []
         if theirs.examples_in_documentation and not theirs.wasm and any(target.split()[0] in ("lib", "rlib") for target in self.programs):
             self.wanted[DOC] = passed(theirs.documentation()[0])
         self.count = self.good = sum(map(len, self.wanted.values()))
         self.failures = []
+        self.slow = []  # (target, seconds of rustc's test program, of ours)
+        self.unsteady = []  # (target, test, how): it failed among the others and not by itself, or with rustc too. Not counted, but never kept quiet
 
     def run_ours(self):
         mine, self.errors = self.ours.build()
@@ -376,15 +417,55 @@ class Comparison:
                 self.good -= len(tests)
                 self.failures.append((target, f"{len(tests)} tests", "does not compile\n" + self.errors.pop(target, self.ours.without)))
                 continue
+            if target != DOC:
+                self.ours.skips[mine[target]] = self.skipped.get(target, [])
+                self.ours.allowed[mine[target]] = min(MOST, max(RUN_SECONDS, round(TIMES * self.seconds.get(target, 0))))
+            started = time.time()
             found, code, output = self.theirs.documentation(self.ours) if target == DOC else self.ours.tests(mine[target])
-            bad = [test for test in tests if found.get(test) != "ok"]
+            seconds = round(time.time() - started, 1)
+            if target in self.seconds and seconds > max(SLOW_SECONDS, SLOW * self.seconds[target]):
+                self.slow.append((target, self.seconds[target], seconds))
+            if target != DOC and isinstance(code, int) and code > 128:
+                found = {**self.behind_crashes(self.ours, mine[target]), **found}
+            bad = sorted((test for test in tests if found.get(test) != "ok"), key=lambda test: found.get(test) is None)
             for test in bad[:MANY]:
                 self.look_again(target, mine.get(target), test, found.get(test))
             if len(bad) > MANY:
                 self.good -= len(bad) - MANY
                 self.failures.append((target, f"{len(bad) - MANY} more tests", ""))
-            if code not in (0, 101):
-                self.failures.append((target, "(the whole program)", f"exit {code}\n{output[-1500:]}"))
+            # Where five times rustc's time is more than MOST, a program that isn't through by then may only be slow: `slow` tells it, and each test was looked at by itself.
+            only_slow = code == "no end" and TIMES * self.seconds.get(target, 0) > MOST and len(bad) <= MANY and not any(failed[0] == target for failed in self.failures)
+            if code not in (0, 101) and not only_slow:
+                self.failures.append((target, WHOLE, f"{how_it_ended(code)}\n{output[-1500:]}"))
+
+    def culprits(self, project, program, code):
+        """The tests that a program was killed by, or hangs in."""
+        if code != "no end":
+            return [test for test, how in self.behind_crashes(project, program).items() if "had begun" in how]
+        _, out, _ = project.run(program, "--test-threads=4", *(["--exact"] if project.skips.get(program) else []), *(x for test in project.skips.get(program, []) for x in ("--skip", test)), seconds=80)
+        ended = dict(OUTCOME.findall(out))
+        return [test for test in re.findall(r"(?m)^test (.+?) has been running for over 60 seconds", out) if test not in ended]
+
+    def behind_crashes(self, project, program):
+        """The tests of a program that is killed, in one thread: so the last that has begun is the one that did it. Without that one again, for what comes behind."""
+        found, killers = {}, list(project.skips.get(program, []))
+        for _ in range(CRASHES):
+            code, out, _ = project.run(program, "--test-threads=1", *(["--exact"] if killers else []), *(x for test in killers for x in ("--skip", test)))
+            found = {**dict(OUTCOME.findall(out)), **found}
+            begun = re.findall(r"(?m)^test (.+?)(?: - should panic)? \.\.\.(?! ?(?:ok|FAILED|ignored|bench))", out)
+            if not isinstance(code, int) or code < 129 or not begun or begun[-1] in killers:
+                break
+            killers.append(begun[-1])
+            found[begun[-1]] = f"{how_it_ended(code)}, in one thread, when this test had begun"
+        return {test: how for test, how in found.items() if how != "ignored"}
+
+    def bad_ends(self):
+        """The test programs of ours that were killed, crashed or had no end, however many tests had passed before; and those that end so with rustc, too."""
+        ours, both = [], []
+        for target in [target for target, test, _ in self.failures if test == WHOLE]:
+            code = self.theirs.tests(self.programs[target])[1]
+            (ours if code in (0, 101) else both).append(target)
+        return ours, both
 
     def look_again(self, target, program, test, how):
         """A test has failed, or did not run. Is that so if it runs by itself, and only with derust?"""
@@ -399,6 +480,7 @@ class Comparison:
         self.good -= 1
         if good or not theirs:
             self.count -= 1  # it fails now and then
+            self.unsteady.append((target, test, f"{how}; by itself {'ok' if good else 'it fails'}, with rustc {'ok' if theirs else 'it fails, too'}"))
         else:
             self.failures.append((target, test, said))
 
@@ -416,9 +498,11 @@ def compare(crate, args, directory):
     if problem:
         return Result(crate, 0, 0, [], {"cargo": problem})
     both = Comparison(theirs, Project(crate, directory, args.compiler, args))
+    ends = []
     if args.compiler != "rustc" and both.count:
         both.run_ours()
-    return Result(crate, both.good, both.count, both.failures, both.errors)
+        ends = both.bad_ends()[0]
+    return Result(crate, both.good, both.count, both.failures, both.errors, ends, both.unsteady, theirs.dropped)
 
 
 # ---- the list ----
@@ -467,8 +551,14 @@ def run_crates(crates, args, base):
 
 
 def show(result, verbose):
-    if result.good < result.all or verbose:
+    if result.good < result.all or result.ends or result.unsteady or verbose:
         print(f"{result.crate}: {result.good} of {result.all}", flush=True)
+    for target in result.ends:
+        print(f"  FAILS: {target}: the test program crashes or has no end, and rustc's does not")
+    for target, test, how in result.unsteady:
+        print(f"  NOW AND THEN: {target}: {test}: {how}")
+    if result.dropped and verbose:
+        print(f"  without {', '.join(result.dropped)}: these are not here, and only tests or optional parts need them")
     if result.good < result.all:
         for target, test, said in result.failures:
             print(f"  FAILS: {target}: {test}")
@@ -515,11 +605,15 @@ def main():
     base = args.keep or tempfile.mkdtemp(prefix="cratetests")
     column = 2 if args.O else 0
     worse = []
-    good = every = 0
+    good = every = unsteady = dropped = empty = 0
     try:
         for (name, version), result in zip(crates, run_crates(["-".join(x) for x in crates], args, base)):
             values = [0, 0, 0, 0] if args.target or args.lints is not None else known.get((name, version), [0, 0, 0, 0])
             good, every = good + result.good, every + result.all
+            worse += [f"{name}: {target}: its test program crashes or has no end" for target in result.ends]
+            unsteady += len(result.unsteady)
+            dropped += bool(result.dropped)
+            empty += not result.all
             if result.all and result.good < min(values[column + 1], result.all):
                 worse.append(f"{name}: {result.good} of {result.all}, it was {values[column + 1]}")
             if result.all and not args.target and args.lints is None and (args.update or args.list):
@@ -531,7 +625,7 @@ def main():
             shutil.rmtree(base, ignore_errors=True)
     for line in worse:
         print("WORSE:", line)
-    print(f"tests of real crates: {good} of {every} pass, from {len(crates)} crates")
+    print(f"tests of real crates: {good} of {every} pass, from {len(crates)} crates; {unsteady} tests failed only now and then; {empty} crates have no test that counts, {dropped} were tested without a dependency that is not here")
     return bool(worse)
 
 

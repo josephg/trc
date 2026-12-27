@@ -137,6 +137,10 @@ pub fn end_of_report() {
         eprint!("{}", last_line(level, &text));
     }
 }
+/// An error behind what was told in numbers.
+pub fn last_error(text: &str) {
+    eprint!("{}", last_line("error", text));
+}
 /// One of the last lines, in the form that is asked for.
 fn last_line(level: &str, text: &str) -> String {
     let line = if level.is_empty() {
@@ -929,16 +933,26 @@ pub fn parse(args: &[String]) -> Opts {
         given: Default::default(),
         features,
         nll: borrowck == "nll",
-        full: borrowck == "full",
+        full: matches!(borrowck.as_str(), "full" | "full-text"),
         bck: if has("--library") {
             0
         } else {
             match borrowck.as_str() {
                 "" | "yes" | "on" | "nll" | "full" => crate::fx::borrowck::CHECK,
                 "no" | "off" => 0,
+                "both" | "text" | "full-text" => {
+                    use crate::fx::said::Reading;
+                    if borrowck == "both" {
+                        Reading::Both
+                    } else {
+                        Reading::Text
+                    }
+                    .set();
+                    crate::fx::borrowck::CHECK
+                }
                 "show" => crate::fx::borrowck::SHOW,
                 "trail" => crate::fx::borrowck::TRAIL,
-                v => bad(format!("`-C borrowck={v}`: yes, no, nll, full, show or trail")),
+                v => bad(format!("`-C borrowck={v}`: yes, no, nll, full, both, text, show or trail")),
             }
         },
         pre: !has("--no-precompiled")

@@ -292,9 +292,9 @@ impl Fx<'_> {
     /// `async [move] { .. }`; the cursor is after `async`.
     #[cold]
     #[inline(never)]
-    pub(super) fn async_block(&mut self, kind: u8, dst: Dst) -> E {
+    pub(super) fn async_block(&mut self, kind: CloKind, dst: Dst) -> E {
         let tk = self.p - 1;
-        if kind != CORO {
+        if kind != CloKind::Async {
             self.g.needs(tk, crate::mac::GENB);
         }
         let mv = self.eat(kw(s::MOVE));
@@ -309,7 +309,7 @@ impl Fx<'_> {
             Flow { kind, yt: out, rt: NONE },
             tk,
             mv,
-            if kind == CORO { out } else { t::UNIT },
+            if kind == CloKind::Async { out } else { t::UNIT },
             dst,
             None,
             |_| (),
@@ -333,25 +333,25 @@ impl Fx<'_> {
         if self.lang(G::flow_tr(kind)) == 0 {
             fail(
                 tk,
-                if kind == CORO {
+                if kind == CloKind::Async {
                     "unsupported: async without the traits of core"
                 } else {
                     "unsupported: coroutines without the core of Rust"
                 },
             );
         }
-        let pin = self.g.adts[self.lang(La::PIN) as usize].ty;
+        let pin = self.g.adts[self.lang_adt(La::PIN)].ty;
         let me = {
             let t = self.ptr_to(t::UNIT, MUTREF);
-            if kind == GENR {
+            if kind == CloKind::Gen {
                 t
             } else {
                 self.apply(tk, pin, &[t])
             }
         };
         let mut tys = vec![me];
-        if kind != GENR {
-            tys.push(if kind < COR { self.context(tk) } else { rt });
+        if kind != CloKind::Gen {
+            tys.push(if !kind.is_coroutine() { self.context(tk) } else { rt });
         }
         let ret = self.flow_ret(kind, yt, out);
         let old = std::mem::replace(
@@ -380,23 +380,23 @@ impl Fx<'_> {
         self.is_coro = true;
         let e = self.closure_with(tk, mv, &tys, ret, dst, |s, vals| {
             // The first parameter, `Pin<&mut Self>`, says where the captures are.
-            let (p, o) = if kind == GENR {
+            let (p, o) = if kind == CloKind::Gen {
                 (NOREF, 0)
             } else {
                 s.place(E::new(me, vals[0]))
             };
-            let r = if kind == GENR {
+            let r = if kind == CloKind::Gen {
                 let V::Var(l) = vals[0] else { unreachable!() };
                 mk(LOC, l)
             } else {
-                let (_, p, o) = s.fplace(me, p, o, s.g.adts[s.lang(La::PIN) as usize].fields);
+                let (_, p, o) = s.fplace(me, p, o, s.g.adts[s.lang_adt(La::PIN)].fields);
                 s.load(t::USIZE, p, o)
             };
             s.u(r);
             s.raw(op::SET, 0, 0, 0, r);
             s.use_local(0);
             // Who drops it gives no context; the others look at a bit of the state, see `states`.
-            let c = if kind == CORO || kind == AGEN {
+            let c = if kind == CloKind::Async || kind == CloKind::AsyncGen {
                 let Var(c) = vals[1] else { unreachable!() };
                 c
             } else {
@@ -417,12 +417,12 @@ impl Fx<'_> {
             }
             f(s, x);
             s.coro.end = s.p + s.t().payload();
-            let ends = kind == GENR || kind == AGEN;
+            let ends = kind == CloKind::Gen || kind == CloKind::AsyncGen;
             if ends {
                 s.coro.none = s.label();
                 s.b.labels[s.coro.none as usize].refs = 1;
             }
-            let simple = asy.is_none() && kind < COR;
+            let simple = asy.is_none() && !kind.is_coroutine();
             let e = if simple {
                 s.block(out, ND)
             } else {
@@ -467,19 +467,19 @@ impl Fx<'_> {
     }
     /// `&mut Context<'_>`.
     fn context(&mut self, tk: u32) -> Ty {
-        let t = self.g.adts[self.lang(La::CONTEXT) as usize].ty;
+        let t = self.g.adts[self.lang_adt(La::CONTEXT)].ty;
         let t = self.apply(tk, t, &[]);
         self.ptr_to(t, MUTREF)
     }
     /// What a call that lets it go on returns.
-    fn flow_ret(&mut self, kind: u8, yt: Ty, out: Ty) -> Ty {
+    fn flow_ret(&mut self, kind: CloKind, yt: Ty, out: Ty) -> Ty {
         let (la, l) = match kind {
-            CORO => (La::POLL, vec![out]),
-            GENR => (La::OPTION, vec![yt]),
-            AGEN => (La::POLL, vec![self.flow_ret(GENR, yt, out)]),
+            CloKind::Async => (La::POLL, vec![out]),
+            CloKind::Gen => (La::OPTION, vec![yt]),
+            CloKind::AsyncGen => (La::POLL, vec![self.flow_ret(CloKind::Gen, yt, out)]),
             _ => (La::COSTATE, vec![yt, out]),
         };
-        let t = self.g.adts[self.lang(la) as usize].ty;
+        let t = self.g.adts[self.lang_adt(la)].ty;
         self.apply(self.p, t, &l)
     }
     /// Where `return e` or a `?` may make its value: where the body returns it, if nothing there waits to be dropped.
@@ -487,10 +487,10 @@ impl Fx<'_> {
     pub(super) fn return_dst(&mut self) -> Dst {
         let d = if self.coro.out == NONE {
             self.rdst
-        } else if self.coro.kind == CORO {
-            let whole = self.flow_ret(CORO, NONE, self.coro.out);
+        } else if self.coro.kind == CloKind::Async {
+            let whole = self.flow_ret(CloKind::Async, NONE, self.coro.out);
             let room = self.return_room(whole);
-            let ready = self.g.adts[self.lang(La::POLL) as usize].variants;
+            let ready = self.g.adts[self.lang_adt(La::POLL)].variants;
             let (_, p, off) = self.fplace(whole, room.p, room.off, self.g.variants[ready as usize].fields);
             Dst { p, off }
         } else {
@@ -535,7 +535,7 @@ impl Fx<'_> {
     }
     /// Variant `k` of `la`, an enum of type `ty`, with `e` in it, at `dst`.
     fn made(&mut self, la: La, k: u32, ty: Ty, e: Option<E>, dst: Dst) -> E {
-        let v0 = self.g.adts[self.lang(la) as usize].variants + k;
+        let v0 = self.g.adts[self.lang_adt(la)].variants + k;
         let (d, v) = self.aggdst(ty, dst);
         if let Some(e) = e {
             let (_, p, o) = self.fplace(ty, d.p, d.off, self.g.variants[v0 as usize].fields);
@@ -556,11 +556,11 @@ impl Fx<'_> {
         let room = self.return_room(pt);
         let dst = if self.dr && self.clash(room, 0) { ND } else { room };
         let r = match kind {
-            CORO => self.made(La::POLL, (how != DONE) as u32, pt, e, dst),
-            GENR => self.made(La::OPTION, (how == GIVE) as u32, pt, e.filter(|_| how == GIVE), dst),
-            AGEN if how == WAIT => self.made(La::POLL, 1, pt, None, dst),
-            AGEN => {
-                let t = self.flow_ret(GENR, yt, out);
+            CloKind::Async => self.made(La::POLL, (how != DONE) as u32, pt, e, dst),
+            CloKind::Gen => self.made(La::OPTION, (how == GIVE) as u32, pt, e.filter(|_| how == GIVE), dst),
+            CloKind::AsyncGen if how == WAIT => self.made(La::POLL, 1, pt, None, dst),
+            CloKind::AsyncGen => {
+                let t = self.flow_ret(CloKind::Gen, yt, out);
                 let e = self.made(La::OPTION, (how == GIVE) as u32, t, e.filter(|_| how == GIVE), ND);
                 self.made(La::POLL, 0, pt, Some(e), dst)
             }
@@ -580,7 +580,7 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn suspend(&mut self, e: E) -> E {
         let tk = self.p - 1;
-        if self.coro.out == NONE || !matches!(self.coro.kind, CORO | AGEN) {
+        if self.coro.out == NONE || !matches!(self.coro.kind, CloKind::Async | CloKind::AsyncGen) {
             fail(tk, "`await` is only allowed inside `async` functions and blocks");
         }
         // The arguments of the calls here are no operands of the expression around.
@@ -631,7 +631,7 @@ impl Fx<'_> {
             self.bind(again);
         }
         // `poll(Pin { pointer: &mut it }, cx)`
-        let pin = self.g.adts[self.lang(La::PIN) as usize];
+        let pin = self.g.adts[self.lang_adt(La::PIN)];
         let to = self.ptr_to(ty, MUTREF);
         let pt = self.apply(tk, pin.ty, &[to]);
         let (d, v) = self.aggdst(pt, ND);
@@ -647,7 +647,7 @@ impl Fx<'_> {
         self.learn(r.ty());
         let r = r.typed(self.norm(r.ty(), false));
         let (p, o) = self.place(r);
-        let a = self.g.adts[self.lang(La::POLL) as usize];
+        let a = self.g.adts[self.lang_adt(La::POLL)];
         let c = self.has(r.ty(), p, o, a.variants);
         self.br(true, c, done);
         let div = self.div;
@@ -691,7 +691,7 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn yield_(&mut self, e: Option<E>) -> E {
         let tk = if e.is_some() { self.p - 1 } else { self.p };
-        if self.coro.out == NONE || self.coro.kind == CORO {
+        if self.coro.out == NONE || self.coro.kind == CloKind::Async {
             fail(tk, "`yield` can only be used in `#[coroutine]` closures, or `gen` blocks");
         }
         let yt = self.coro.yt;
@@ -728,7 +728,7 @@ impl Fx<'_> {
             }
         }
         self.div = div;
-        let r = if self.coro.kind < COR {
+        let r = if !self.coro.kind.is_coroutine() {
             Self::unit()
         } else {
             let rt = self.coro.rt;
@@ -888,7 +888,7 @@ impl Fx<'_> {
         own[0] = true;
         let flow = self.coro.kind;
         // What drops the others says it with the highest bit of the state.
-        let bit = flow == GENR || flow >= COR;
+        let bit = flow == CloKind::Gen || flow.is_coroutine();
         if bit {
             own[ri(self.coro.cx)] = true;
         }
@@ -1567,7 +1567,7 @@ impl Fx<'_> {
             let c = out.len() as u32 - 1;
             out.push(ins(op::BRT, 0, 0, 0, c, l));
         }
-        if flow == GENR || flow == AGEN {
+        if flow == CloKind::Gen || flow == CloKind::AsyncGen {
             out.push(ins(op::EQ, 1, FUSED, sty, mk(LOC, sl), num(1)));
             let c = out.len() as u32 - 1;
             let l = label(&b, self.coro.none);
@@ -1589,12 +1589,12 @@ impl Fx<'_> {
                 let text = self.g.obj(Obj {
                     unset: vec![],
                     bytes: match (flow, panicked) {
-                        (GENR, true) => "`gen fn` should just keep returning `None` after panicking".into(),
+                        (CloKind::Gen, true) => "`gen fn` should just keep returning `None` after panicking".into(),
                         (_, p) => format!(
                             "{} resumed after {}",
                             match flow {
-                                CORO => "`async fn`",
-                                AGEN => "`async gen fn`",
+                                CloKind::Async => "`async fn`",
+                                CloKind::AsyncGen => "`async gen fn`",
                                 _ => "coroutine",
                             },
                             if p { "panicking" } else { "completion" }
@@ -1932,7 +1932,7 @@ impl Fx<'_> {
         self.b.params.push(l);
         let p = mk(LOC, l);
         let (c, args) = g.coro(t).unwrap();
-        let c = g.clos[c as usize];
+        let c = g.clos[c];
         let n = c.st;
         let sty = g.tylist.slice(c.caps as usize, c.ncaps as usize)[n as usize];
         let f = self.e1(op::FIELD, t, p, n);
@@ -1971,15 +1971,15 @@ impl Fx<'_> {
         let last = self.imm(PANICKED as i64);
         let e = self.e2(op::LE, sty, mk(LOC, r), last);
         self.br(true, e, end);
-        if c.kind == GENR || c.kind >= COR {
+        if c.kind == CloKind::Gen || c.kind.is_coroutine() {
             let high = self.imm(if sty == t::U16 { 1 << 15 } else { 1 << 7 });
             let v = self.e2(op::OR, sty, mk(LOC, r), high);
             let f = self.e1(op::FIELD, t, p, n);
             self.store(sty, f, 0, v);
         }
-        let pin = g.adts[self.lang(La::PIN) as usize];
+        let pin = g.adts[self.lang_adt(La::PIN)];
         let to = self.ptr_to(t, MUTREF);
-        if c.kind == GENR {
+        if c.kind == CloKind::Gen {
             let base = self.args.len();
             self.push_val(E::new(to, S(p)));
             self.call_tr(self.lang_tr(La::ITERATOR), 0, &[t], base, ND, NONE);
@@ -1993,7 +1993,7 @@ impl Fx<'_> {
         self.put(Dst { p: q, off: o }, E::new(to, S(p)));
         let base = self.args.len();
         self.push_val(E::new(pt, v));
-        if c.kind >= COR {
+        if c.kind.is_coroutine() {
             // It does not look at what it is given.
             let r = g.subst(g.pair(c.params).1, g.tuple_of(args));
             let d = self.memlocal(r);
@@ -2049,7 +2049,7 @@ impl Fx<'_> {
     }
     /// Calls `f` for the future that this body is.
     #[cold]
-    pub(super) fn lent_call(&mut self, f: u32) {
+    pub(super) fn lent_call(&mut self, f: FnId) {
         self.coro.own.push(self.b.gargs.len() as u32);
         self.meta_call(f, t::UNIT, &[mk(LOC, 0)], t::UNIT);
     }
@@ -2057,7 +2057,7 @@ impl Fx<'_> {
     /// closure, and the closure's address.
     fn lent_room(&mut self, t: Ty, p: Ref) -> Option<(Ref, Ty, Ref)> {
         let (c, o) = self.g.room(t)?;
-        let n = self.g.clos[self.g.coro(t).unwrap().0 as usize].ncaps;
+        let n = self.g.clos[self.g.coro(t).unwrap().0].ncaps;
         let r = self.e1(op::FIELD, t, p, n);
         Some((r, c, self.e1(op::PADD, t::USIZE, r, o)))
     }
@@ -2087,10 +2087,10 @@ impl Fx<'_> {
     }
     /// The body of `FBEGIN` and `FEND` for a future of type `t`.
     #[cold]
-    pub fn lent_shim(&mut self, f: u32, t: Ty) {
+    pub fn lent_shim(&mut self, f: FnId, t: Ty) {
         self.retry(|s| s.lent_body(f, t))
     }
-    fn lent_body(&mut self, f: u32, t: Ty) {
+    fn lent_body(&mut self, f: FnId, t: Ty) {
         let g = self.g;
         self.reset();
         self.fast = crate::load::X0;
@@ -2103,7 +2103,7 @@ impl Fx<'_> {
             self.lent_end(t, p);
         } else if let Some((r, _, to)) = self.lent_room(t, p) {
             let (c, a) = g.coro(t).unwrap();
-            let c = &g.clos[c as usize];
+            let c = &g.clos[c];
             let no = self.label();
             let (b, z) = (self.load(t::USIZE, r, 0), self.imm(0));
             let x = self.e2(op::NE, t::USIZE, b, z);

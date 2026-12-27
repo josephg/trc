@@ -10,4 +10,5 @@ one() { f=$1; new=$f; [ -d $f ] && { f=${f%/}/main.rs; new=$(ls -t $(find $1 -ty
   perl -e 'alarm 10; exec @ARGV' $S/$k.out >$S/$k.got 2>/dev/null; echo "exit $?" >>$S/$k.got
   cmp -s $S/$k.exp $S/$k.got && echo "ok $f" || { echo "FAIL $f"; diff -a $S/$k.exp $S/$k.got | head -${LINES_:-6}; }; }
 export -f one
-printf '%s\n' "$@" | xargs -P ${JOBS:-4} -I{} bash -c 'one {}' 2>/dev/null | sort
+said=$(printf '%s\n' "$@" | xargs -P ${JOBS:-4} -I{} bash -c 'one {}' 2>/dev/null | sort); echo "$said"
+n=$(grep -c '^ok ' <<< "$said"); echo "$n of $# ok" >&2; [ $n = $# ]

@@ -431,7 +431,7 @@ impl Fx<'_> {
     }
     /// Does rustc promote the value of a call of `f`, which has no arguments?
     #[cold]
-    pub(super) fn promotable_fn(&self, f: usize) -> bool {
+    pub(super) fn promotable_fn(&self, f: FnId) -> bool {
         let x = &self.g.fns[f];
         self.g.in_core(x.module)
             && matches!(self.g.name(x.name), "size_of" | "align_of" | "min_value" | "max_value" | "null" | "null_mut")
@@ -702,10 +702,10 @@ impl Fx<'_> {
         self.sh(r)
     }
     /// How many parameters struct `a` has, and its fields.
-    fn prom_fields(&self, a: u32) -> (u32, &'static [Field]) {
+    fn prom_fields(&self, a: AdtId) -> (u32, &'static [Field]) {
         let g = self.g;
         crate::ceval::fields(g, a);
-        let a = &g.adts[a as usize];
+        let a = &g.adts[a];
         (a.np as u32, unsafe { &*(g.fields.slice(a.fields as usize, a.nfields as usize) as *const [Field]) })
     }
     /// How many elements the constant operand `p..q` has, if it is an array that shows it.
@@ -825,7 +825,7 @@ impl Fx<'_> {
             // The address of something is not known.
             if to < t::NPRIM
                 && !self.number()
-                && !(mods(from) == 0 && self.adt_of(from).is_some_and(|a| self.g.adts[a as usize].is_enum()))
+                && !(mods(from) == 0 && self.adt_of(from).is_some_and(|a| self.g.adts[a].is_enum()))
             {
                 return None;
             }
@@ -880,7 +880,7 @@ impl Fx<'_> {
                 },
                 ty,
             ),
-            P::Def(_, v) if dk(v) == d::CONST && g.consts[ConstId::of(v)].kind == 0 => {
+            P::Def(_, v) if dk(v) == d::CONST && !g.consts[ConstId::of(v)].kind.is_static() => {
                 let c = &g.consts[ConstId::of(v)];
                 if c.np == 0 {
                     if self.kclo && crate::ceval::active(g, ConstId::of(v)) {
@@ -997,7 +997,7 @@ impl Fx<'_> {
     }
     /// Has the fn the attribute `rustc_promotable`?
     #[cold]
-    fn marked_promotable(&self, f: usize) -> bool {
+    fn marked_promotable(&self, f: FnId) -> bool {
         let q = self.g.fns[f].sig - 1;
         crate::attr::attr_of(self.g, q, "rustc_promotable") != crate::attr::head_of(self.g, q)
     }
@@ -1168,14 +1168,14 @@ impl Fx<'_> {
                     && matches!(dk(vd), d::FN | d::CONST)
                     && matches!(dk(td), d::TYPE | d::ALIAS)
                 {
-                    0
+                    Def::NONE
                 } else {
                     vd
                 };
                 if dk(vd) == d::CONST {
                     let c = &g.consts[ConstId::of(vd)];
                     let own = self.pty;
-                    if c.kind != 0 || self.kclo && c.np == 0 && crate::ceval::active(g, ConstId::of(vd)) {
+                    if c.kind.is_static() || self.kclo && c.np == 0 && crate::ceval::active(g, ConstId::of(vd)) {
                         self.targs.clear();
                         self.tq.clear();
                         return None;
@@ -1197,30 +1197,30 @@ impl Fx<'_> {
                 let (td, vd) = if u.kind() == k::LC && !self.nostruct {
                     (self.unalias(td), braced(td, vd))
                 } else {
-                    (0, vd)
+                    (Def::NONE, vd)
                 };
                 let own = self.pty;
                 self.pt = t::NEVER;
                 let adt = match dk(vd) {
                     // Those that rustc marks as `rustc_promotable`.
-                    d::FN if u.kind() == k::LP && g.tok(q + 1) != k::RP && g.in_core(g.fns[di(vd)].module) => {
+                    d::FN if u.kind() == k::LP && g.tok(q + 1) != k::RP && g.in_core(g.fns[FnId::of(vd)].module) => {
                         self.targs.clear();
                         self.tq.clear();
-                        let f = &g.fns[di(vd)];
+                        let f = &g.fns[FnId::of(vd)];
                         if g.name(f.name) != "new"
                             || !matches!(self.adt_of(f.ret), Some(a)
-                                if matches!(g.name(g.adts[a as usize].name), "RawWakerVTable" | "RangeInclusive"))
+                                if matches!(g.name(g.adts[a].name), "RawWakerVTable" | "RangeInclusive"))
                         {
                             return None;
                         }
                         return self.prom_list(q + 1, q + u.payload(), &mut vec![]);
                     }
-                    d::FN if u.kind() == k::LP && g.tok(q + 1) == k::RP && g.in_core(g.fns[di(vd)].module) => {
+                    d::FN if u.kind() == k::LP && g.tok(q + 1) == k::RP && g.in_core(g.fns[FnId::of(vd)].module) => {
                         self.targs.clear();
                         self.tq.clear();
-                        self.pt = match g.name(g.fns[di(vd)].name) {
+                        self.pt = match g.name(g.fns[FnId::of(vd)].name) {
                             "size_of" | "align_of" => t::USIZE,
-                            "min_value" | "max_value" => g.fns[di(vd)].ret,
+                            "min_value" | "max_value" => g.fns[FnId::of(vd)].ret,
                             "null" | "null_mut" => t::NEVER,
                             _ => return None,
                         };
@@ -1230,31 +1230,31 @@ impl Fx<'_> {
                     d::FN
                         if u.kind() == k::LP
                             && g.tok(q + 1) == k::RP
-                            && g.fns[di(vd)].sig != 0
-                            && self.marked_promotable(di(vd)) =>
+                            && g.fns[FnId::of(vd)].sig != 0
+                            && self.marked_promotable(FnId::of(vd)) =>
                     {
                         self.targs.clear();
                         self.tq.clear();
-                        self.pt = g.fns[di(vd)].ret;
+                        self.pt = g.fns[FnId::of(vd)].ret;
                         return Some(q + 2);
                     }
                     // A unit struct may have a `Fn` trait, or a `Deref` to a fn, and so may the enum of a unit variant.
-                    d::CTOR if u.kind() == k::LP && g.adts[di(vd)].kind == 2 => return self.no_path(),
-                    d::VARIANT if u.kind() == k::LP && g.variants[di(vd)].kind == 2 => return self.no_path(),
+                    d::CTOR if u.kind() == k::LP && g.adts[AdtId::of(vd)].kind == Form::Unit => return self.no_path(),
+                    d::VARIANT if u.kind() == k::LP && g.variants[di(vd)].kind == Form::Unit => return self.no_path(),
                     d::VARIANT => g.variants[di(vd)].adt,
-                    d::CTOR => di(vd) as u32,
+                    d::CTOR => AdtId::of(vd),
                     // What an opaque type stands for is not known to constants.
                     d::FN if u.kind() != k::LP => {
                         let _: Option<()> = self.no_path();
-                        return (g.fns[di(vd)].opaques == 0).then_some(q);
+                        return (g.fns[FnId::of(vd)].opaques.is_none()).then_some(q);
                     }
-                    _ if td != 0 && dk(td) == d::TYPE => match g.tys[di(td)] {
+                    _ if td.is_some() && dk(td) == d::TYPE => match g.tys[di(td)] {
                         Tk::Struct(a) | Tk::App(a, ..) => a,
                         _ => return self.no_path(),
                     },
                     _ => return self.no_path(),
                 };
-                if g.adts[adt as usize].drop != 0 {
+                if g.adts[adt].drop.is_some() {
                     self.targs.clear();
                     self.tq.clear();
                     return None;
@@ -1263,10 +1263,10 @@ impl Fx<'_> {
                 let mut l = vec![];
                 let kind = dk(vd) == d::CTOR || u.kind() == k::LC;
                 // Its own arguments are found from what is in it.
-                let me = if g.adts[adt as usize].np == 0 {
-                    g.adts[adt as usize].ty
+                let me = if g.adts[adt].np == 0 {
+                    g.adts[adt].ty
                 } else if kind {
-                    self.ctor(mkdef(d::CTOR, adt), own).0
+                    self.ctor(adt.def(), own).0
                 } else {
                     t::NEVER
                 };
@@ -1282,7 +1282,7 @@ impl Fx<'_> {
                         }
                         r
                     }
-                    k::LC if td != 0 || dk(vd) == d::VARIANT && !self.nostruct => {
+                    k::LC if td.is_some() || dk(vd) == d::VARIANT && !self.nostruct => {
                         let mut q = q + 1;
                         while q < end {
                             if g.tok(q) == k::HASH {
@@ -1444,8 +1444,8 @@ impl Fx<'_> {
             self_ty: NONE,
             tok: tk,
             ty: NONE,
-            state: 1,
-            kind: 0,
+            state: ValueIs::Evaluating,
+            kind: ConstKind::Const,
             unsaf: false,
             val: 0,
             obj: 0,
@@ -1506,7 +1506,7 @@ impl Fx<'_> {
                 c.body.ltres.clone_from(&self.b.ltres);
                 crate::ceval::settle_value(g, c.c, &mut c.body, c.cmut, self.opqs);
             }
-            k.state = 2;
+            k.state = ValueIs::Known;
             self.pool.push(c.body);
         }
         crate::ceval::later(g);

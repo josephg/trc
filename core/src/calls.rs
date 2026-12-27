@@ -271,19 +271,19 @@ impl G {
     pub fn is_c(&self, t: Ty) -> bool {
         match self.tys[t as usize] {
             Tk::FnPtr(l, _) => self.ptr_sig(l).2 & 1 != 0,
-            Tk::FnDef(f, _) => self.fns[f as usize].cabi,
+            Tk::FnDef(f, _) => self.fns[f].cabi,
             _ => false,
         }
     }
-    /// How a value of concrete type `t` can be called through the `Fn` traits, which safe fns without `...` have: (kind
-    /// as in `Clo`, parameters, result).
-    pub fn callable(&self, t: Ty) -> Option<(u8, Ty, Ty)> {
+    /// How a value of concrete type `t` can be called through the `Fn` traits, which safe fns without `...` have: (by
+    /// which of them, parameters, result).
+    pub fn callable(&self, t: Ty) -> Option<(CallBy, Ty, Ty)> {
         if mods(t) != 0 {
             let (k, i) = self.deref(t);
             let (c, p, r) = self.callable(i)?;
             return match k {
-                REF if c == 3 => Some((3, p, r)),
-                MUTREF if c >= 2 => Some((2, p, r)),
+                REF if c == CallBy::Fn => Some((c, p, r)),
+                MUTREF if c >= CallBy::FnMut => Some((CallBy::FnMut, p, r)),
                 _ => None,
             };
         }
@@ -293,10 +293,10 @@ impl G {
                 if m & 6 != 0 || self.no_size(r) {
                     return None;
                 }
-                Some((3, self.plist(p), r))
+                Some((CallBy::Fn, self.plist(p), r))
             }
             Tk::FnDef(f, a) => {
-                let f = &self.fns[f as usize];
+                let f = &self.fns[f];
                 if f.unsaf || f.vari {
                     return None;
                 }
@@ -307,13 +307,13 @@ impl G {
                     .iter()
                     .map(|t| self.subst(*t, a))
                     .collect();
-                Some((3, self.plist(&l), self.subst(f.ret, a)))
+                Some((CallBy::Fn, self.plist(&l), self.subst(f.ret, a)))
             }
-            Tk::Closure(c, _) if self.clos[c as usize].kind >= CORO => None,
+            Tk::Closure(c, _) if self.clos[c].kind.is_block() => None,
             Tk::Closure(c, a) => {
-                let c = &self.clos[c as usize];
+                let c = &self.clos[c];
                 let a = self.tuple_of(a);
-                Some((c.kind, self.subst(c.params, a), self.subst(c.ret, a)))
+                Some((c.kind.call()?, self.subst(c.params, a), self.subst(c.ret, a)))
             }
             Tk::Dyn(..) => self.dyn_call(t),
             Tk::App(..) if self.is_box(t) => self.callable(self.boxed(t)),
@@ -328,8 +328,8 @@ impl G {
     pub fn eaten(&self, t: Ty) -> bool {
         mods(t) == 0
             && match self.tys[t as usize] {
-                Tk::Closure(c, _) => self.clos[c as usize].kind == 1,
-                Tk::App(..) if self.is_box(t) => self.callable(t).is_none_or(|x| x.0 == 1),
+                Tk::Closure(c, _) => self.clos[c].kind == CloKind::FnOnce,
+                Tk::App(..) if self.is_box(t) => self.callable(t).is_none_or(|x| x.0 == CallBy::FnOnce),
                 Tk::App(..) | Tk::Struct(_) | Tk::Enum(_) => true,
                 _ => false,
             }
@@ -338,7 +338,7 @@ impl G {
     pub fn lends(&self, t: Ty) -> bool {
         mods(t) == 0
             && match self.tys[t as usize] {
-                Tk::Closure(c, _) => self.clos[c as usize].lends != 0,
+                Tk::Closure(c, _) => self.clos[c].is_lending(),
                 Tk::App(..) => self.is_box(t) && self.lends(self.boxed(t)),
                 _ => false,
             }
@@ -348,11 +348,7 @@ impl G {
         let (c, Tk::Closure(_, a)) = (self.coro(t)?.0, self.tys[t as usize]) else {
             unreachable!()
         };
-        let c = self.clos[c as usize].lends;
-        if c == 0 {
-            return None;
-        }
-        let t = self.intern(Tk::Closure(c - 1, a));
+        let t = self.intern(Tk::Closure(self.clos[c].lent.get()?, a));
         Some((t, up(self.pw as u64, self.layout(t).lg) as u32))
     }
     /// How the inherent method `f` takes `self`: 0 by value, else the kind of reference.
@@ -375,12 +371,12 @@ impl G {
             })
     }
     /// Is `t` the type of an async block? Its number and arguments.
-    pub fn coro(&self, t: Ty) -> Option<(u32, Ty)> {
+    pub fn coro(&self, t: Ty) -> Option<(CloId, Ty)> {
         if mods(t) != 0 {
             return None;
         }
         match self.tys[t as usize] {
-            Tk::Closure(c, a) if self.clos[c as usize].kind >= CORO => Some((c, a)),
+            Tk::Closure(c, a) if self.clos[c].kind.is_block() => Some((c, a)),
             _ => None,
         }
     }

@@ -27,7 +27,7 @@ impl Items {
     }
     /// Looks at items until there are none left. `fx` knows the fields that its bodies have asked for.
     pub fn check(&self, g: &G, fx: &mut Fx) {
-        let (adts, impls) = (g.adts.len() - g.base.adts as usize, g.timpls.len() - g.base.timpls as usize);
+        let (adts, impls) = (g.own_adts().len(), g.own_timpls().len());
         loop {
             let from = self.next.fetch_add(FEW, Relaxed);
             if from >= adts + impls {
@@ -37,9 +37,9 @@ impl Items {
                 let l = fx.read(|fx| {
                     fx.reset();
                     if i < adts {
-                        fx.formed_adt(g.base.adts + i as u32)
+                        fx.formed_adt(g.base.adts.nth(i as u32))
                     } else {
-                        fx.formed_impl(g.base.timpls as usize + i - adts)
+                        fx.formed_impl(g.base.timpls.nth((i - adts) as u32))
                     }
                 });
                 let l = l.unwrap_or_default();
@@ -60,9 +60,9 @@ impl Items {
 const FEW: usize = 16;
 
 impl Fx<'_> {
-    fn formed_adt(&mut self, id: u32) -> Vec<(u32, String)> {
+    fn formed_adt(&mut self, id: AdtId) -> Vec<(u32, String)> {
         let g = self.g;
-        let a = &g.adts[id as usize];
+        let a = &g.adts[id];
         if a.nf == 0 || a.tok == 0 {
             return vec![];
         }
@@ -80,20 +80,20 @@ impl Fx<'_> {
         }
         l
     }
-    fn formed_impl(&mut self, im: usize) -> Vec<(u32, String)> {
+    fn formed_impl(&mut self, im: TImplId) -> Vec<(u32, String)> {
         let g = self.g;
         let t = &g.timpls[im];
         // One whose header has an error has no items: those that it seems to have are of others.
         if t.neg || t.tok == 0 || g.traits[t.tr].nt == 0 {
             return vec![];
         }
-        let Some(i) = self.impl_of_trait(im as u32) else {
+        let Some(i) = self.impl_of_trait(im) else {
             return vec![];
         };
         self.read(|fx| fx.read_items(i, im)).unwrap_or_default()
     }
     /// Impl `i` of `G::impl_at`, which is `im` of `G::timpls`: its associated types.
-    fn read_items(&mut self, i: usize, im: usize) -> Vec<(u32, String)> {
+    fn read_items(&mut self, i: usize, im: TImplId) -> Vec<(u32, String)> {
         let g = self.g;
         let (x, t) = (g.impl_at(i), &g.timpls[im]);
         if x.for_tok == 0 {
@@ -143,7 +143,7 @@ impl Fx<'_> {
             }
         }
         let mut l = vec![];
-        for a in g.atys.slice(tr.t0 as usize, tr.nt as usize) {
+        for a in g.atys.slice(tr.t0, tr.nt as usize) {
             let Some(mut q) = self.item_type(i, a.name) else {
                 continue;
             };

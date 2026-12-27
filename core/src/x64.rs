@@ -1079,7 +1079,7 @@ impl Emit for Cg<X64> {
         g: &G,
         cgs: &[Self],
         _: &[crate::link::Batch],
-        fnpos: &crate::util::VArr<crate::link::FnPlace>,
+        fnpos: &crate::util::VArr<crate::link::FnPlace, FnId>,
         o: crate::link::Order,
         threads: usize,
     ) -> (*mut u8, usize) {
@@ -2105,7 +2105,7 @@ impl Emit for Cg<X64> {
     }
     fn call_to(&mut self, g: &G, target: CodeRef) {
         let f = if let Some(f) = target.as_fn() {
-            Some(&g.fns[f as usize]).filter(|f| f.body == 0)
+            Some(&g.fns[f]).filter(|f| f.body == 0)
         } else {
             None
         };

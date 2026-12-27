@@ -28,12 +28,12 @@ impl Fx<'_> {
     pub(super) fn tl_constant(&mut self, c: ConstId, from: u32, args: Ty, ty: Ty, at: u32) {
         let g = self.g;
         let k = &g.consts[c];
-        if k.kind != 0 || k.home.is_own() && k.self_ty == NONE {
+        if k.kind.is_static() || k.home.is_own() && k.self_ty == NONE {
             return;
         }
         let of = match k.home.get() {
             Home::Own => None,
-            Home::Impl(im) => Some(g.timpls[im as usize].tr),
+            Home::Impl(im) => Some(g.timpls[im].tr),
             Home::Trait(tr) => Some(tr),
         };
         let lives = of.is_some_and(|t| g.traits[t].lt != 0) || k.self_ty != NONE && self.life_slots(k.self_ty) != 0;
@@ -52,7 +52,7 @@ impl Fx<'_> {
         }
     }
     /// The lifetimes of constant `c`: `Self` is the parameter if it is of an impl.
-    fn known_const(&mut self, c: ConstId) -> Option<Rc<Sig>> {
+    pub(super) fn known_const(&mut self, c: ConstId) -> Option<Rc<Sig>> {
         if let Some(x) = self.tl.known.consts.get(&c) {
             return x.clone();
         }
@@ -92,12 +92,21 @@ impl Fx<'_> {
         if let Some(i) = im {
             let p = self.own_header(i)?;
             self.implied(k.self_ty, &p.l, &p.tys, &mut r.outlives, &mut r.types);
+            r.me = Some(p.clone());
             r.params.push(p);
+            let x = g.impl_at(i);
+            if x.for_tok != 0 {
+                r.of_impl = self.trait_of_header(x, k.self_ty);
+            }
         }
         self.p = k.tok + 1;
         self.marking = true;
+        // What is left out in the type of a constant is `'static`.
+        let b = &mut self.slo.binders[0];
+        (b.elides, b.inputs) = (slots::OUT, vec![slots::Input::Static]);
         self.ty_unsized();
         r.ret = self.recorded();
+        self.slo.binders[0].elides = 0;
         self.read_bounds(&[(list, None), (wheres, None)], &mut r.outlives, &mut r.types, None);
         r.n = self.number_names();
         r.names = self.names_read();
@@ -262,7 +271,7 @@ impl Maker<'_, '_> {
         &mut self,
         s: &mut Lives,
         here: &Sig,
-        f: u32,
+        f: FnId,
         sig: &Sig,
         own: &[u32],
         parts: &[&[u32]],
@@ -271,7 +280,7 @@ impl Maker<'_, '_> {
     ) {
         let g = self.g;
         let Some(me) = &sig.me else { return };
-        let fun = &g.fns[f as usize];
+        let fun = &g.fns[f];
         if g.tok(tk) == kw(s::SELFTY) {
             if g.tok(tk + 1) != k::PATH || g.tok(tk + 2) != fun.name << 6 | k::IDENT || fun.of_trait().is_some() {
                 return;
@@ -326,7 +335,7 @@ impl Maker<'_, '_> {
         let g = self.g;
         let o = g.opened(ty);
         // Not that of an alias.
-        let (a, name) = (&g.adts[self.kind_of(ty)? as usize], g.tok(list - 2).payload());
+        let (a, name) = (&g.adts[self.kind_of(ty)?], g.tok(list - 2).payload());
         if a.name != name
             && !g
                 .variants

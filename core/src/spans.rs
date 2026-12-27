@@ -627,9 +627,7 @@ pub fn list(g: &G, start: u32, end: u32) -> Vec<u32> {
 
 /// The only fn of this crate with that name.
 fn the_fn(g: &G, name: u32) -> Option<&Func> {
-    let mut found = (g.base.fns as usize..g.fns.len())
-        .map(|i| g.fns.at(i))
-        .filter(|f| f.name == name);
+    let mut found = g.own_fns().map(|i| g.fns.at(i)).filter(|f| f.name == name);
     let first = found.next()?;
     found.next().is_none().then_some(first)
 }
@@ -669,7 +667,7 @@ pub fn value_behind_pointer(g: &G, q: u32) -> Option<u32> {
 /// The only struct or enum of this program with a struct or variant `name`, and its fields: from which one on, and how
 /// many.
 fn fields_named(g: &G, name: u32) -> Option<(&Adt, (u32, u32))> {
-    let own = g.base.adts as usize..g.adts.len();
+    let own = g.own_adts();
     let fields_of = |a: &Adt| {
         let variants = g.variants.slice(a.variants as usize, a.nvariants as usize);
         let variant = variants.iter().find(|v| v.name == name);
@@ -873,7 +871,7 @@ fn is_untyped(g: &G, start: u32) -> bool {
     let words = head_words(g, start);
     let is_statement = || {
         let open = start - 1;
-        let mut own = (g.base.fns as usize..g.fns.len()).map(|i| &g.fns[i]);
+        let mut own = g.own_fns().map(|i| &g.fns[i]);
         let gives_nothing = own.any(|f| f.body == open && g.tok(f.sig + g.tok(f.sig).payload() + 1) != k::ARROW);
         gives_nothing || guard(|| g.skip_expr(start)).is_ok_and(|end| g.tok(end) == k::SEMI)
     };

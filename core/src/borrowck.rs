@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 /// Nothing passes that the checker cannot decide, and it is no error of the program: the compiler stops as with any
 /// other bug of its own.
-const UNDECIDED: &str = "internal compiler error: the borrow checker is undecided";
+pub(super) const UNDECIDED: &str = "internal compiler error: the borrow checker is undecided";
 
 /// How `G::bck` says what to do.
 pub const CHECK: u8 = 1;
@@ -154,7 +154,7 @@ impl Maker<'_, '_> {
         let g = self.g;
         eprintln!("trail of {}", g.name(name));
         let f = self.fx.cur;
-        if f != NONE {
+        if let Some(f) = f {
             let s = self.fx.known_sig(f);
             eprintln!("lifetimes: {s:?}");
         }
@@ -641,7 +641,7 @@ impl Maker<'_, '_> {
                         format!("cannot move out of {kind}")
                     });
                 }
-                El::Field(_) if mods(up) == 0 && g.adt(up).is_some_and(|a| a.drop != 0) && !g.is_box(up) => {
+                El::Field(_) if mods(up) == 0 && g.adt(up).is_some_and(|a| a.drop.is_some()) && !g.is_box(up) => {
                     why = Some(format!("cannot move out of type `{}`, which implements the `Drop` trait", g.tyname(up)))
                 }
                 El::Index | El::At(..) | El::Rest(_) | El::Tail(_) if mods(up) == 0 => match g.tys[up as usize] {

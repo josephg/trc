@@ -53,24 +53,27 @@ impl G {
 #[cold]
 fn denied_for_all(g: &'static G, fx: &mut Fx, a: &TImpl, b: &TImpl) -> bool {
     fx.denied(a, b)
-        && !(g.base.timpls as usize..g.timpls.len()).any(|i| g.timpls[i].neg && g.head_lifes(g.timpls[i].tok) & 4 != 0)
+        && !g
+            .own_timpls()
+            .any(|i| g.timpls[i].neg && g.head_lifes(g.timpls[i].tok) & 4 != 0)
 }
 /// Pairs of impls, by their numbers in `G::timpls`: one that specializes, and the other.
-type Pairs = Vec<(usize, usize)>;
+type Pairs = Vec<(TImplId, TImplId)>;
 
 /// Rejects impls of one trait that could apply to the same type. With specialization it finds instead which impl goes
 /// before which.
 pub fn overlaps(g: &'static G, fx: &mut Fx) {
     let special = g.feat(mac::SPECIAL);
-    let (first, end) = (g.base.timpls as usize, g.timpls.len());
+    let first = g.base.timpls;
     let of_self = |x: &TImpl| g.trargs(x.tr, &x.args)[0];
     let head = |x: &TImpl| g.head(of_self(x));
     let mut pairs = vec![];
-    let many = (first..end)
+    let many = g
+        .own_timpls()
         .filter(|i| head(&g.timpls[*i]) == ANY)
         .nth(g.crowds.limits.1 as usize)
         .is_some();
-    for i in first..end {
+    for i in g.own_timpls() {
         fx.alone(|fx| {
             let a = g.timpls[i];
             if a.part {
@@ -84,13 +87,13 @@ pub fn overlaps(g: &'static G, fx: &mut Fx) {
                 if let (0, Tk::Struct(d) | Tk::Enum(d) | Tk::App(d, ..)) =
                     (mods(a.args), g.tys[(a.args & BASE) as usize])
                 {
-                    same_bounds(g, fx, &g.adts[d as usize], &a);
+                    same_bounds(g, fx, &g.adts[d], &a);
                 }
             }
             // The library says of `&T` that it is no `DerefMut`, also for a `T` from here.
             let me = of_self(&a);
             if !a.neg && a.tr < g.base.traits && (mods(me) != 0 || g.is_box(me)) {
-                for j in g.impls_of(a.tr).into_iter().map(|j| j as usize).filter(|j| *j < first) {
+                for j in g.impls_of(a.tr).into_iter().filter(|j| *j < first) {
                     let b = g.timpls[j];
                     if b.neg && !g.is_auto(a.tr) && fx.conflict(&a, &b) {
                         fail(
@@ -104,31 +107,31 @@ pub fn overlaps(g: &'static G, fx: &mut Fx) {
                     }
                 }
             }
-            let mut one = |j: usize| {
+            let mut one = |j: TImplId| {
                 if !g.timpls[j].part {
                     compare(g, fx, special, &mut pairs, i, j);
                 }
             };
             let mut l = g.rivals(i, many);
             while let Some((c, _)) = l.next(g) {
-                one(c as usize - 1);
+                one(c);
             }
             // An associated type may be any type.
             if g.is_proj(head(&a)) && !a.neg {
-                for j in g.impls_of(a.tr).into_iter().map(|j| j as usize) {
+                for j in g.impls_of(a.tr).into_iter() {
                     if j != i && !g.timpls[j].neg {
                         one(j);
                     }
                 }
             }
             // Those for all types in this crate test this one; those of other crates do not.
-            if first != 0 && head(&a) != ANY {
-                let mut c = g.first_impl(a.tr, ANY);
-                while c != 0 {
-                    if c <= g.base.timpls {
-                        one(c as usize - 1);
+            if first.row() != 0 && head(&a) != ANY {
+                let mut next = g.first_impl(a.tr, ANY);
+                while let Some(c) = next {
+                    if c < first {
+                        one(c);
                     }
-                    c = g.next_impl(c);
+                    next = g.next_impl(c);
                 }
             }
         });
@@ -145,15 +148,15 @@ pub fn overlaps(g: &'static G, fx: &mut Fx) {
         }
         inherit(g, &pairs);
         if !g.feat(mac::SPECALL) {
-            for i in first..end {
+            for i in g.own_timpls() {
                 let (a, t) = (g.timpls[i], &g.traits[g.timpls[i].tr]);
-                if !a.neg && !t.may_overlap() && (a.par != 0 || t.is_always()) {
+                if !a.neg && !t.may_overlap() && (a.par.is_some() || t.is_always()) {
                     fx.applies_always(&a);
                 }
             }
         }
     } else if g.mac.feats.load(Relaxed) & mac::RUSTC != 0 {
-        for a in g.timpls.slice(first, end - first) {
+        for a in g.timpls.slice(first, g.own_timpls().len()) {
             if g.traits[a.tr].is_always() {
                 fail(a.tok, "implementing `rustc_specialization_trait` traits is unstable");
             }
@@ -162,7 +165,7 @@ pub fn overlaps(g: &'static G, fx: &mut Fx) {
 }
 
 /// Is negative impl `i` for a type that another impl is for? It is in no list, so this looks at all.
-fn negative(g: &'static G, fx: &mut Fx, i: usize) {
+fn negative(g: &'static G, fx: &mut Fx, i: TImplId) {
     let a = g.timpls[i];
     let conflict = |at: u32| {
         let name = g.name(g.traits[a.tr].name);
@@ -213,7 +216,7 @@ pub fn conflict_text(g: &G, a: &TImpl, b: &TImpl) -> String {
 
 /// Fails if impls `i` and `j` of one trait may be for the same type, unless one goes before the other: that is noted in
 /// `pairs`, or for lifetimes alone in `TImpl::par`. `special`: the crate has specialization.
-fn compare(g: &'static G, fx: &mut Fx, special: bool, pairs: &mut Pairs, i: usize, j: usize) {
+fn compare(g: &'static G, fx: &mut Fx, special: bool, pairs: &mut Pairs, i: TImplId, j: TImplId) {
     let (a, b) = (g.timpls[i], g.timpls[j]);
     let t = &g.traits[a.tr];
     let later = g.timpls[i.max(j)];
@@ -240,7 +243,7 @@ fn compare(g: &'static G, fx: &mut Fx, special: bool, pairs: &mut Pairs, i: usiz
             let (c, p) = (&g.timpls[child], &g.timpls[parent]);
             g.no_circle(c, p);
             // All of core's are taken for const.
-            if c.konst || !p.konst || parent < g.base.timpls as usize {
+            if c.konst || !p.konst || parent < g.base.timpls {
                 pairs.push((child, parent));
                 return;
             }
@@ -255,8 +258,8 @@ fn compare(g: &'static G, fx: &mut Fx, special: bool, pairs: &mut Pairs, i: usiz
     if a_any != b_any && !a.neg && !b.neg {
         let (child, parent) = if a_any { (i, j) } else { (j, i) };
         if fx.holds_all_of(&g.timpls[parent], &g.timpls[child]) {
-            if g.timpls[child].par == 0 {
-                g.timpls.at(child).par = parent as u32 + 1;
+            if g.timpls[child].par.is_none() {
+                g.timpls.at(child).par = Some(parent).into();
             }
             // Who asks for it is looked at later.
             g.lint.note(g, later.tok, lint::l::coherence_leak_check, conflict());
@@ -270,22 +273,22 @@ fn compare(g: &'static G, fx: &mut Fx, special: bool, pairs: &mut Pairs, i: usiz
 /// as they overlap there. Then checks what the impls of this crate lack or replace, now that it is known what they
 /// inherit.
 #[cold]
-fn inherit(g: &'static G, l: &[(usize, usize)]) {
-    let above = |c: usize| {
-        let (mut n, mut p) = (l.iter().filter(|x| x.0 == c).count(), g.timpls[c].par);
-        while p != 0 {
+fn inherit(g: &'static G, l: &[(TImplId, TImplId)]) {
+    let above = |c: TImplId| {
+        let (mut n, mut up) = (l.iter().filter(|x| x.0 == c).count(), g.timpls[c].par.get());
+        while let Some(p) = up {
             n += 1;
-            p = g.timpls[p as usize - 1].par;
+            up = g.timpls[p].par.get();
         }
         n
     };
     let near: Vec<_> = l.iter().map(|&(c, p)| (c, above(p), p)).collect();
     for &(c, n, p) in &near {
         if near.iter().all(|x| x.0 != c || x.1 <= n) {
-            g.timpls.at(c).par = p as u32 + 1;
+            g.timpls.at(c).par = Some(p).into();
         }
     }
-    for i in g.base.timpls as usize..g.timpls.len() {
+    for i in g.own_timpls() {
         let im = g.timpls[i];
         if im.neg || im.items as usize + 1 > g.iitems.len() {
             continue;
@@ -295,31 +298,31 @@ fn inherit(g: &'static G, l: &[(usize, usize)]) {
             continue;
         }
         for k in 0..t.nf + t.nc + t.nt {
-            let up = if im.par != 0 { g.climb(im.par, k) } else { (0, 0) };
+            let above = im.par.get().map_or(ImplItem::NONE, |p| g.climb(p, k).1);
             let (name, given) = if k < t.nf {
-                let f = &g.fns[(t.f0 + k) as usize];
+                let f = &g.fns[t.f0.nth(k)];
                 (f.name, f.body != 0)
             } else if k < t.nf + t.nc {
                 let c = &g.consts[t.c0.nth(k - t.nf)];
                 (c.name, has_init(g, c.tok))
             } else {
-                let n = g.atys[(t.t0 + k - t.nf - t.nc) as usize].name;
+                let n = g.atys[t.t0.nth(k - t.nf - t.nc)].name;
                 (n, n == lex::s::IMPL)
             };
             // What the impl right above leaves out is final as well.
-            if g.iitems[(im.items + k) as usize] == 0 && up.1 == 0 && k >= t.nf + t.nc && !im.part {
+            if g.iitems[(im.items + k) as usize].is_none() && above.is_none() && k >= t.nf + t.nc && !im.part {
                 g.iitems
-                    .set((im.items + k) as usize, g.default_type(t.t0 + k - t.nf - t.nc, im.args, im.np));
+                    .set((im.items + k) as usize, g.default_type(t.t0.nth(k - t.nf - t.nc), im.args, im.np));
             }
-            if g.iitems[(im.items + k) as usize] == 0 {
-                if !given && up.1 == 0 && !im.part && !g.skips(&im, k) {
+            if g.iitems[(im.items + k) as usize].is_none() {
+                if !given && above.is_none() && !im.part && !g.skips(&im, k) {
                     fail(im.tok, format!("not all trait items implemented, missing: `{}`", g.name(name)));
                 }
-            } else if im.par != 0 && !g.is_default(&g.timpls[im.par as usize - 1], k) {
-                let v = g.iitems[(im.items + k) as usize];
+            } else if im.par.get().is_some_and(|p| !g.is_default(&g.timpls[p], k)) {
+                let v = g.iitems[(im.items + k) as usize].def();
                 fail(
                     if k < t.nf {
-                        g.fns[di(v)].sig
+                        g.fns[FnId::of(v)].sig
                     } else if k < t.nf + t.nc {
                         g.consts[ConstId::of(v)].tok
                     } else {
@@ -356,7 +359,7 @@ pub fn cands(g: &'static G, fx: &mut Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, 
         };
         let of = |x: Def| match dk(x) {
             d::FN => {
-                let f = &g.fns[di(x)];
+                let f = &g.fns[FnId::of(x)];
                 ((f.self_ty, f.igt), f.sig)
             }
             d::CONST => {
@@ -371,7 +374,8 @@ pub fn cands(g: &'static G, fx: &mut Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, 
             let o = of(def);
             if fx.overlap_sized(o.0, ty) {
                 if [def, x].iter().any(|x| {
-                    dk(*x) == d::FN && g.fns[di(*x)].nib != 0 || dk(*x) == d::CONST && g.consts[ConstId::of(*x)].nb != 0
+                    dk(*x) == d::FN && g.fns[FnId::of(*x)].nib != 0
+                        || dk(*x) == d::CONST && g.consts[ConstId::of(*x)].nb != 0
                 }) {
                     twins.push((def, x, n));
                     if next == 0 {
@@ -485,7 +489,7 @@ pub fn twins(g: &'static G, fx: &mut Fx, l: &[(Def, Def, u32)]) {
     // What each stands for, as an impl of a trait that has the type as its argument.
     let of = |x: Def| {
         let (args, np, b0, nb, tok) = if dk(x) == d::FN {
-            let f = &g.fns[di(x)];
+            let f = &g.fns[FnId::of(x)];
             (f.self_ty, f.np as u32, f.b0, f.nib as u32, f.sig)
         } else {
             let c = &g.consts[ConstId::of(x)];

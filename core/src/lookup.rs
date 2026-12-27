@@ -4,6 +4,8 @@ use std::sync::atomic::{AtomicU8, Ordering::*};
 
 /// In `vis` of a fn, const or field: its type names one that is visible in fewer modules, see `G::hidden`.
 pub const LEAK: u32 = 1 << 31;
+/// In place of a definition: an import that is not resolved yet could change the answer.
+pub const UNSURE: Def = Def::of_bits(NONE);
 pub fn edition_ix(e: &str) -> usize {
     match e {
         "2015" => 0,
@@ -25,7 +27,7 @@ pub fn prim(sym: u32) -> Def {
         s::FNMUT => mkdef(d::TRAIT, FNMUT.bits()),
         s::TFN => mkdef(d::TRAIT, FN.bits()),
         s::TDROP => mkdef(d::TRAIT, DROP.bits()),
-        _ => 0,
+        _ => Def::NONE,
     }
 }
 
@@ -57,7 +59,7 @@ impl G {
             };
         }
         match self.tys[t as usize] {
-            Tk::App(a, ..) => self.adts[a as usize].ty,
+            Tk::App(a, ..) => self.adts[a].ty,
             Tk::Dyn(d, _, _) => self.dyn_owner(d),
             Tk::Slice(_) => t::NEVER,
             Tk::Array(..) => t::UNIT,
@@ -83,14 +85,14 @@ impl G {
                 && l.iter().any(|x| self.syms.occurs(self.name(x.1)))
     }
     /// The fn `core::m::name`.
-    pub fn core_fn_at(&self, m: &str, name: &str) -> Option<u32> {
+    pub fn core_fn_at(&self, m: &str, name: &str) -> Option<FnId> {
         let m = self.names.get(self.core.0, self.syms.find(m)?).ty;
         let f = if dk(m) == d::MOD {
             self.names.get(di(m) as u32, self.syms.find(name)?).val
         } else {
-            0
+            Def::NONE
         };
-        (dk(f) == d::FN).then(|| di(f) as u32)
+        (dk(f) == d::FN).then(|| FnId::of(f))
     }
     pub fn is_visible(&self, vis: u32, mut from: u32) -> bool {
         while from != vis {
@@ -130,7 +132,7 @@ impl G {
                 .iter()
                 .find_map(|t| self.hidden(*t, from))
         };
-        let adt = |a: u32| Some(&self.adts[a as usize]).filter(|a| !self.open(a.vis) && !self.is_visible(a.vis, from));
+        let adt = |a: AdtId| Some(&self.adts[a]).filter(|a| !self.open(a.vis) && !self.is_visible(a.vis, from));
         match self.tys[(t & BASE) as usize] {
             Tk::Struct(a) | Tk::Enum(a) => adt(a),
             Tk::App(a, s, n) => adt(a).or_else(|| list(s, n)),
@@ -159,7 +161,7 @@ impl G {
             return None;
         }
         let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().find_map(|t| self.not_pub(*t));
-        let adt = |a: u32| Some(&self.adts[a as usize]).filter(|x| a >= self.base.adts && x.vis != 0);
+        let adt = |a: AdtId| Some(&self.adts[a]).filter(|x| a >= self.base.adts && x.vis != 0);
         match self.tys[(t & BASE) as usize] {
             Tk::Struct(a) | Tk::Enum(a) => adt(a),
             Tk::App(a, s, n) => adt(a).or_else(|| list(s, n)),
@@ -182,7 +184,7 @@ impl G {
         };
         match self.tys[(t & BASE) as usize] {
             Tk::Proj(i, e) => {
-                let own = self.atys[i as usize].of.as_trait().filter(|tr| *tr >= self.base.traits);
+                let own = self.atys[i].of.as_trait().filter(|tr| *tr >= self.base.traits);
                 let private = own.map(|tr| &self.traits[tr]);
                 let private = private.filter(|t| self.names.get(t.module, t.name).tvis != 0);
                 if private.is_some() {
@@ -266,20 +268,20 @@ impl G {
     pub fn lookup(&self, m: u32, sym: u32, ns: usize) -> Def {
         let e = self.names.get(m, sym);
         let r = if ns == 0 { e.ty } else { e.val };
-        if r != 0 && dk(r) != d::IMPORT {
+        if r.is_some() && dk(r) != d::IMPORT {
             return r;
         }
         if self.modules[m as usize].globs != 0 {
             return self.lookup_globs::<false, false>(m, sym, ns, m).0;
         }
-        0
+        Def::NONE
     }
     /// Do the globs of module `m` give different things for `sym`, which it does not define itself?
     // Not within `ty_unsized`, which each type goes through: few names come from globs.
     #[inline(never)]
     pub fn clash(&self, m: u32, sym: u32, ns: usize) -> bool {
         let e = self.names.get(m, sym);
-        (if ns == 0 { e.ty } else { e.val }) == 0 && self.clash_of(m, sym, ns) && !self.lets_clash(m)
+        (if ns == 0 { e.ty } else { e.val }).is_none() && self.clash_of(m, sym, ns) && !self.lets_clash(m)
     }
     /// Does a supertrait of `tr` name an associated type? `S: Send2<B>, B: Body` with `trait Send2<B: Body>:
     /// Up<B::Data>`.
@@ -317,10 +319,10 @@ impl G {
         };
         // Mostly there is one: `use super::*`.
         let one = self.globs[self.modules[m as usize].globs as usize - 1];
-        if one.next == 0 && dk(one.target) == d::MOD && own(di(one.target) as u32).0 != 0 {
+        if one.next == 0 && dk(one.target) == d::MOD && own(di(one.target) as u32).0.is_some() {
             return false;
         }
-        let (mut seen, mut i, mut found) = (vec![m], 0, 0);
+        let (mut seen, mut i, mut found) = (vec![m], 0, Def::NONE);
         while i < seen.len() {
             let cur = seen[i];
             i += 1;
@@ -334,20 +336,20 @@ impl G {
                 let is_mod = dk(gb.target) == d::MOD;
                 let t = di(gb.target) as u32;
                 let (r, v) = own(if is_mod { t } else { TYOWN | t });
-                if r != 0
+                if r.is_some()
                     && if is_mod {
                         self.through_glob(v, cur, m)
                     } else {
                         dk(r) == d::VARIANT
                     }
                 {
-                    if found != 0 && found != r {
+                    if found.is_some() && found != r {
                         return true;
                     }
                     found = r;
                 }
                 // A name of its own hides what comes from globs there, seen or not.
-                else if is_mod && r == 0 && self.modules[t as usize].globs != 0 && !seen.contains(&t) {
+                else if is_mod && r.is_none() && self.modules[t as usize].globs != 0 && !seen.contains(&t) {
                     seen.push(t);
                 }
             }
@@ -360,7 +362,9 @@ impl G {
     pub fn outrun(&self, m: u32, tr: TraitId) -> bool {
         let one = self.globs[self.modules[m as usize].globs as usize - 1];
         // Mostly there is one: `use super::*`.
-        if one.next == 0 && dk(one.target) == d::MOD && self.names.get(di(one.target) as u32, SCOPE | tr.bits()).ty != 0
+        if one.next == 0
+            && dk(one.target) == d::MOD
+            && self.names.get(di(one.target) as u32, SCOPE | tr.bits()).ty.is_some()
         {
             return false;
         }
@@ -379,26 +383,26 @@ impl G {
         l
     }
     /// The trait `sym` of those that module `m` has only from globs: the first of them counts, if all are defined where
-    /// the globs point, or if there is but one. 0 if that is not known: names that such a module imports itself arrive
-    /// before these, in the order of the steps in which rustc resolves imports.
+    /// the globs point, or if there is but one. Nothing if that is not known: names that such a module imports itself
+    /// arrive before these, in the order of the steps in which rustc resolves imports.
     fn first_glob(&self, m: u32, sym: u32) -> Def {
-        let (mut first, mut late, mut from) = (0, true, vec![]);
+        let (mut first, mut late, mut from) = (Def::NONE, true, vec![]);
         for x in self.globs_of(m) {
             let t = di(x) as u32;
             if dk(x) != d::MOD {
-                if self.names.get(TYOWN | t, sym).val != 0 {
-                    return 0;
+                if self.names.get(TYOWN | t, sym).val.is_some() {
+                    return Def::NONE;
                 }
                 continue;
             }
             let (r, v) = self.lookup_vis(t, sym, 0, m);
-            if r == 0 || !self.is_visible(v, m) {
+            if r.is_none() || !self.is_visible(v, m) {
                 continue;
             }
             if dk(r) != d::TRAIT {
-                return 0;
+                return Def::NONE;
             }
-            if first == 0 {
+            if first.is_none() {
                 first = r;
             }
             // All names of another crate are known from the start.
@@ -406,9 +410,9 @@ impl G {
             from.push(t);
         }
         if from.len() > 1 && !late {
-            return 0;
+            return Def::NONE;
         }
-        if from.len() == 1 && from[0] >= *self.root && self.names.get(from[0], sym).ty == 0 {
+        if from.len() == 1 && from[0] >= *self.root && self.names.get(from[0], sym).ty.is_none() {
             return self.first_glob(from[0], sym);
         }
         first
@@ -421,7 +425,7 @@ impl G {
         seen.push(m);
         self.globs_of(m).into_iter().any(|x| {
             dk(x) == d::MOD
-                && (self.names.get(di(x) as u32, SCOPE | tr.bits()).val != 0
+                && (self.names.get(di(x) as u32, SCOPE | tr.bits()).val.is_some()
                     || self.renamed_glob(di(x) as u32, tr, seen))
         })
     }
@@ -430,15 +434,15 @@ impl G {
     pub fn lookup_vis(&self, m: u32, sym: u32, ns: usize, from: u32) -> (Def, u32) {
         let e = self.names.get(m, sym);
         let r = if ns == 0 { (e.ty, e.tvis) } else { (e.val, e.vvis) };
-        if r.0 != 0 && dk(r.0) != d::IMPORT {
+        if r.0.is_some() && dk(r.0) != d::IMPORT {
             return r;
         }
         if self.modules[m as usize].globs != 0 {
             return self.lookup_globs::<false, true>(m, sym, ns, from);
         }
-        (0, 0)
+        (Def::NONE, 0)
     }
-    /// `STRICT`: `NONE` if an import that is not resolved yet could change the answer.
+    /// `STRICT`: `UNSURE` if an import that is not resolved yet could change the answer.
     /// `VIS`: also says where the name is visible, for `from`.
     #[inline(never)]
     pub fn lookup_globs<const STRICT: bool, const VIS: bool>(
@@ -454,7 +458,7 @@ impl G {
         // Per module in `seen`: where names that came through it so far are visible.
         area.fill(0, VIS as u32, |_| 0);
         let mut i = 0;
-        let (mut found, mut fvis) = (0, 0);
+        let (mut found, mut fvis) = (Def::NONE, 0);
         // Breadth-first over the glob graph; every hop must be visible from the module that globs.
         while i < seen.len() {
             let cur = seen[i];
@@ -480,7 +484,7 @@ impl G {
                 } else {
                     (e.val, e.vvis)
                 };
-                if r != 0
+                if r.is_some()
                     && dk(r) != d::IMPORT
                     && (tm == NONE && dk(r) == d::VARIANT && !(ns == 1 && self.no_value(r, m))
                         || tm != NONE && self.through_glob(v, cur, m))
@@ -498,16 +502,16 @@ impl G {
                             v
                         },
                     );
-                    if found == 0 {
+                    if found.is_none() {
                         (found, fvis) = (r, v);
                     } else if self.is_visible(v, fvis) {
                         (found, fvis) = (r, v);
                     }
                 }
                 // A name of its own hides what comes from globs there, seen or not.
-                else if tm != NONE && (r == 0 || dk(r) == d::IMPORT) {
+                else if tm != NONE && (r.is_none() || dk(r) == d::IMPORT) {
                     if STRICT {
-                        open |= r != 0 && dk(r) == d::IMPORT || self.modules[tm as usize].open != 0;
+                        open |= r.is_some() && dk(r) == d::IMPORT || self.modules[tm as usize].open != 0;
                     }
                     // Nothing arrives through a module without globs but its own names.
                     if self.modules[tm as usize].globs == 0 {
@@ -523,11 +527,11 @@ impl G {
                     }
                 }
             }
-            if found != 0 && (!VIS || self.sees(fvis, from)) {
+            if found.is_some() && (!VIS || self.sees(fvis, from)) {
                 return (found, fvis);
             }
             if STRICT && open {
-                return (NONE, 0);
+                return (UNSURE, 0);
             }
         }
         (found, fvis)
@@ -537,12 +541,12 @@ impl G {
     pub fn no_value(&self, x: Def, from: u32) -> bool {
         let (a, kind, open) = if dk(x) == d::VARIANT {
             let v = &self.variants[di(x)];
-            (v.adt as usize, v.kind, v.open)
+            (v.adt, v.kind, v.open)
         } else {
-            let a = &self.adts[di(x)];
-            (di(x), a.kind, a.der & crate::attr::OPEN != 0)
+            let a = &self.adts[AdtId::of(x)];
+            (AdtId::of(x), a.kind, a.der & crate::attr::OPEN != 0)
         };
-        kind == 0 || open && self.crate_of(self.adts[a].module) != self.crate_of(from)
+        kind == Form::Named || open && self.crate_of(self.adts[a].module) != self.crate_of(from)
     }
     /// Next path segment inside `d`, for module `from`: nothing if it is not visible there.
     pub fn member(&self, x: Def, sym: u32, ns: usize, from: u32) -> Def {
@@ -552,11 +556,11 @@ impl G {
                 if self.sees(v, from) {
                     r
                 } else {
-                    0
+                    Def::NONE
                 }
             }
             d::TYPE => self.names.get(TYOWN | di(x) as u32, sym).val,
-            _ => 0,
+            _ => Def::NONE,
         }
     }
     /// `lookup` in module `m`, and if that is a block, then in what is around it.
@@ -564,7 +568,7 @@ impl G {
     pub fn lexical(&self, mut m: u32, sym: u32, ns: usize) -> Def {
         loop {
             let r = self.lookup(m, sym, ns);
-            if r != 0 || !self.modules[m as usize].block {
+            if r.is_some() || !self.modules[m as usize].block {
                 return r;
             }
             m = self.modules[m as usize].parent;
@@ -582,10 +586,10 @@ impl G {
     #[inline]
     pub fn scoped(&self, m: u32, sym: u32, ns: usize) -> Def {
         let mut r = self.lexical(m, sym, ns);
-        if r == 0 && ns == 0 && *self.others {
+        if r.is_none() && ns == 0 && *self.others {
             r = self.other_crate(m, sym);
         }
-        if r == 0 {
+        if r.is_none() {
             self.in_prel(m, sym, ns)
         } else {
             r
@@ -600,11 +604,11 @@ impl G {
     #[inline]
     pub fn in_prel(&self, m: u32, sym: u32, ns: usize) -> Def {
         if *self.prel == 0 {
-            return 0;
+            return Def::NONE;
         }
         let p = self.prel_in(m);
         if p == NONE {
-            0
+            Def::NONE
         } else {
             self.lookup(p, sym, ns)
         }
@@ -722,7 +726,7 @@ impl G {
     /// The module around module `x`; 0 for a root.
     pub fn up(&self, x: Def) -> Def {
         match self.modules[self.real(di(x) as u32) as usize].parent {
-            0 => 0,
+            0 => Def::NONE,
             p => mkdef(d::MOD, self.real(p)),
         }
     }
@@ -735,7 +739,7 @@ impl G {
             s::SUPER => self.up(mkdef(d::MOD, m)),
             _ => {
                 let r = self.scoped(m, sym, ns);
-                if r == 0 && ns == 0 {
+                if r.is_none() && ns == 0 {
                     self.global(m, sym)
                 } else {
                     r
@@ -746,7 +750,7 @@ impl G {
     /// A name that every module of the crate of `m` has: a primitive type or trait, or another crate.
     pub fn global(&self, m: u32, sym: u32) -> Def {
         match prim(sym) {
-            r if r != 0 && !(dk(r) == d::TRAIT && self.traits[TraitId::at(di(r) as u32)].module != 0) => r,
+            r if r.is_some() && !(dk(r) == d::TRAIT && self.traits[TraitId::at(di(r) as u32)].module != 0) => r,
             _ => self.outside(m, sym),
         }
     }
@@ -767,7 +771,7 @@ impl G {
     pub fn krate(&self, m: u32, sym: u32) -> Def {
         let root = self.crate_of(m);
         match self.names.get(root, EXT | sym).ty {
-            0 => self.no_prelude(root, sym).unwrap_or_else(|| self.names.get(0, sym).ty),
+            Def::NONE => self.no_prelude(root, sym).unwrap_or_else(|| self.names.get(0, sym).ty),
             r => r,
         }
     }
@@ -782,15 +786,18 @@ impl G {
     #[inline(never)]
     pub fn outside(&self, m: u32, sym: u32) -> Def {
         match self.names.get(self.crate_of(m), EXT | sym).ty {
-            0 if sym == crate::lex::s::STD
-                && self.unseen.name
-                && !self.std.load(Relaxed)
-                && self.crate_of(m) == *self.root =>
+            Def::NONE
+                if sym == crate::lex::s::STD
+                    && self.unseen.name
+                    && !self.std.load(Relaxed)
+                    && self.crate_of(m) == *self.root =>
             {
-                0
+                Def::NONE
             }
-            0 if sym == crate::lex::s::ALLOC && !self.alloc.load(Relaxed) && self.crate_of(m) == *self.root => 0,
-            0 => self.names.get(0, sym).ty,
+            Def::NONE if sym == crate::lex::s::ALLOC && !self.alloc.load(Relaxed) && self.crate_of(m) == *self.root => {
+                Def::NONE
+            }
+            Def::NONE => self.names.get(0, sym).ty,
             r => r,
         }
     }
@@ -830,9 +837,9 @@ impl G {
         match self
             .root15(m)
             .or_else(|| self.virt15(m, q))
-            .map_or(0, |r| self.lookup(r, sym, ns))
+            .map_or(Def::NONE, |r| self.lookup(r, sym, ns))
         {
-            0 if ns == 0 => self.outside(m, sym),
+            Def::NONE if ns == 0 => self.outside(m, sym),
             x => x,
         }
     }
@@ -877,22 +884,22 @@ impl G {
             return None;
         }
         let x = self.lookup(di(m) as u32, self.syms.find(name)?, ns as _);
-        (x != 0).then_some(x)
+        (x.is_some()).then_some(x)
     }
     /// The real core's trait `GlobalAlloc`, and its fn for the `k`th of those that alloc declares, see `attr::connect`.
     #[cold]
-    pub fn galloc_fn(&self, k: u32) -> Option<(TraitId, u32)> {
+    pub fn galloc_fn(&self, k: u32) -> Option<(TraitId, FnId)> {
         let m = self.lookup(self.core.0, self.syms.find("alloc")?, 0);
         let t = if dk(m) == d::MOD {
             self.lookup(di(m) as u32, self.syms.find("GlobalAlloc")?, 0)
         } else {
-            0
+            Def::NONE
         };
         if dk(t) != d::TRAIT {
             return None;
         }
         let id = TraitId::at(di(t) as u32);
         let (n, tr) = (self.syms.find(["alloc", "dealloc", "realloc", "alloc_zeroed"][k as usize])?, &self.traits[id]);
-        Some((id, (tr.f0..tr.f0 + tr.nf).find(|&f| self.fns[f as usize].name == n)?))
+        Some((id, (tr.f0.run(tr.nf)).find(|&f| self.fns[f].name == n)?))
     }
 }

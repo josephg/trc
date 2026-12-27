@@ -26,14 +26,17 @@ use std::sync::Mutex;
 /// The name of the type that stands for a wrong one. No error that names it is told.
 pub const WRONG: &str = "__type_error__";
 
-/// The error that ended the first go.
-static FIRST: Mutex<Option<Told>> = Mutex::new(None);
+thread_local!(
+    /// The error that ended the first go of the crate that this thread compiles.
+    static FIRST: std::cell::RefCell<Option<Told>> = const { std::cell::RefCell::new(None) }
+);
 
 /// What this go knows beside the tables of the crate.
 #[derive(Default)]
 pub struct Lenient {
     /// See importable.rs: each go has numbers of its own for what there is.
     pub importable: std::sync::OnceLock<Vec<Vec<crate::importable::Place>>>,
+    pub showing: std::sync::OnceLock<crate::importable::Showing>,
     /// The tokens that were in the place of replaced ones.
     gone: Mutex<std::collections::HashMap<u32, u32>>,
     /// See similar.rs.
@@ -144,7 +147,7 @@ pub fn worthwhile(g: &G, e: &CompileError) -> bool {
         return false;
     }
     let syntax = e.code().is_none() && (e.msg.starts_with("expected ") || e.msg.starts_with("unexpected "));
-    if syntax || e.msg.starts_with("internal compiler error") {
+    if syntax || e.is_internal() {
         return false;
     }
     let first = told_as(g, e);
@@ -154,14 +157,14 @@ pub fn worthwhile(g: &G, e: &CompileError) -> bool {
         &first.below(),
         &first.parts,
     ));
-    *FIRST.lock().unwrap() = Some(first);
+    FIRST.set(Some(first));
     true
 }
 
 /// The error that ended the first go.
 #[cold]
 pub fn take_first() -> Option<Told> {
-    FIRST.lock().unwrap().take()
+    FIRST.take()
 }
 
 impl Fx<'_> {
@@ -253,10 +256,10 @@ impl G {
     /// Makes the type that stands for wrong ones, before anything of the crate is there.
     #[cold]
     pub fn make_wrong_type(&self) {
-        let id = self.adts.len() as u32;
+        let id = AdtId::new(self.adts.len());
         let ty = self.new_ty(Tk::Struct(id), 0);
         let name = self.new_text(WRONG.as_bytes());
-        self.adts.push(Adt { ty, state: 2, ..Adt::unit(name) });
+        self.adts.push(Adt { ty, state: FieldsAre::Read, ..Adt::unit(name) });
         *self.lenient.wrong.get_mut() = ty;
     }
     pub fn wrong_type(&self) -> Ty {
@@ -286,24 +289,29 @@ impl G {
     fn unfinished(&self) {
         for i in self.own_traits() {
             let x = self.traits.at(i);
-            x.state = if x.state == 1 { 0 } else { x.state };
-        }
-        for i in self.base.adts as usize..self.adts.len() {
-            let x = self.adts.at(i);
-            x.state = if x.state == 1 { 0 } else { x.state };
-        }
-        for a in self
-            .adts
-            .slice(self.base.adts as usize, self.adts.len() - self.base.adts as usize)
-        {
-            for i in a.variants..a.variants + a.nvariants {
-                let x = self.variants.at(i as usize);
-                (x.disc, x.state) = if x.state == 1 { (0, 2) } else { (x.disc, x.state) };
+            if x.state == BoundsAre::Reading {
+                x.state = BoundsAre::Unread;
             }
         }
-        for i in self.base.aliases as usize..self.aliases.len() {
+        for i in self.own_adts() {
+            let x = self.adts.at(i);
+            if x.state == FieldsAre::Reading {
+                x.state = FieldsAre::Unread;
+            }
+        }
+        for a in self.adts.slice(self.base.adts, self.own_adts().len()) {
+            for i in a.variants..a.variants + a.nvariants {
+                let x = self.variants.at(i as usize);
+                if x.state == DiscIs::Evaluating {
+                    (x.disc, x.state) = (0, DiscIs::Known);
+                }
+            }
+        }
+        for i in self.own_aliases() {
             let x = self.aliases.at(i);
-            x.state = if x.state == 1 { 0 } else { x.state };
+            if x.state == AliasIs::Reading {
+                x.state = AliasIs::Unread;
+            }
         }
     }
 
@@ -348,7 +356,10 @@ impl G {
     }
     #[cold]
     pub fn keep(&self, mut e: CompileError) {
-        if e.msg.starts_with("internal compiler error") || self.is_consequence(&e) {
+        if e.is_internal() {
+            return crate::internal::remember(e.msg);
+        }
+        if self.is_consequence(&e) {
             return;
         }
         let raised_at = e.tok;
@@ -419,9 +430,7 @@ impl G {
     /// The trait of the impl around `q`.
     #[cold]
     pub fn trait_of_impl(&self, q: u32) -> Option<TraitId> {
-        let own = self
-            .timpls
-            .slice(self.base.timpls as usize, self.timpls.len() - self.base.timpls as usize);
+        let own = self.timpls.slice(self.base.timpls, self.own_timpls().len());
         let around = |im: &&TImpl| {
             let (from, to) = self.declaration(im.tok);
             (from..to).contains(&q)
@@ -470,9 +479,7 @@ impl G {
         self.leave_out(&mut all, |e, all| e.has_code("E0038") && in_same(e, all, &no_self));
         // Of an impl that cannot be nothing else is asked.
         let incoherent = self.lenient.incoherent.lock().unwrap();
-        let own = self
-            .timpls
-            .slice(self.base.timpls as usize, self.timpls.len() - self.base.timpls as usize);
+        let own = self.timpls.slice(self.base.timpls, self.own_timpls().len());
         for im in own.iter().filter(|im| incoherent.contains(&im.tr)) {
             let (from, to) = self.declaration(im.tok);
             let of_head = |e: &CompileError| OF_HEADS.iter().any(|code| e.has_code(code));
@@ -511,9 +518,7 @@ impl G {
             bound(e) && all.iter().any(|x| (from..to).contains(&x.tok) && cause(x))
         });
         // The default of an associated type does not hold for the trait, and so for no impl.
-        let own = self
-            .timpls
-            .slice(self.base.timpls as usize, self.timpls.len() - self.base.timpls as usize);
+        let own = self.timpls.slice(self.base.timpls, self.own_timpls().len());
         for im in own {
             if im.tr < self.base.traits {
                 continue;
@@ -545,7 +550,7 @@ impl G {
     }
     /// Is what the borrow checker says of the body of fn `f` in doubt, as its head is wrong?
     #[cold]
-    pub fn doubts_loans(&self, f: u32, e: &CompileError, kept: &[CompileError]) -> bool {
+    pub fn doubts_loans(&self, f: FnId, e: &CompileError, kept: &[CompileError]) -> bool {
         let of_loans = [
             "E0381", "E0382", "E0499", "E0502", "E0503", "E0505", "E0506", "E0507", "E0515", "E0521", "E0594", "E0596",
             "E0597", "E0716",
@@ -553,7 +558,7 @@ impl G {
         if !of_loans.iter().any(|code| e.has_code(code)) && !e.msg.starts_with("lifetime may not") {
             return false;
         }
-        let (from, to) = self.declaration(self.fns[f as usize].sig);
+        let (from, to) = self.declaration(self.fns[f].sig);
         kept.iter().any(|x| (from..to).contains(&x.tok))
     }
 
@@ -588,7 +593,7 @@ impl G {
         for &(name, def, _) in self.items(im) {
             self.lose(name);
             if dk(def) == d::FN {
-                self.lose_fn(di(def));
+                self.lose_fn(FnId::of(def));
             }
         }
     }
@@ -600,25 +605,25 @@ impl G {
     #[cold]
     pub fn lose_trait(&self, i: TraitId) {
         let x = self.traits.at(i);
-        (x.state, x.b0, x.ns, x.na, x.nb) = (2, 0, 0, 0, 0);
+        (x.state, x.b0, x.ns, x.na, x.nb) = (BoundsAre::Read, 0, 0, 0, 0);
         self.lose(x.name);
     }
     /// Nothing is known of the associated types of `im`.
     #[cold]
     pub fn lose_types(&self, im: &Impl) {
-        let ti = &self.timpls[im.id as usize];
+        let ti = &self.timpls[im.id];
         for &(name, def, _) in self.items(im) {
             if dk(def) == d::ATYPE {
                 let item = self.iitem(self.names.get(TROWN | ti.tr.bits(), name).ty, ti.tr);
-                self.iitems.set((ti.items + item) as usize, self.wrong_type() + 1);
+                self.iitems.set((ti.items + item) as usize, ImplItem::of_ty(self.wrong_type()));
             }
         }
     }
     /// The fields of struct or enum `i` could not be read.
     #[cold]
-    pub fn lose_adt(&self, i: usize) {
+    pub fn lose_adt(&self, i: AdtId) {
         let a = self.adts.at(i);
-        (a.state, a.nf, a.nvariants) = (2, 0, 0);
+        (a.state, a.nf, a.nvariants) = (FieldsAre::Read, 0, 0);
         self.lose(a.name);
         self.lenient.vague.lock().unwrap().push(self.declaration(a.tok));
     }
@@ -633,16 +638,16 @@ impl G {
     }
     /// Alias `i` names no type.
     #[cold]
-    pub fn lose_alias(&self, i: usize) {
+    pub fn lose_alias(&self, i: AliasId) {
         let x = self.aliases.at(i);
-        (x.ty, x.state) = (self.wrong_type(), 2);
+        (x.ty, x.state) = (self.wrong_type(), AliasIs::Read);
         if let Some(keyword) = (0..x.tok).rev().find(|q| self.tok(*q) == kw(s::TYPE)) {
             self.lose(self.tok(keyword + 1).payload());
         }
     }
     /// Nor can fn `f`: it has no parameters then, and its body is not looked at.
     #[cold]
-    pub fn lose_fn(&self, f: usize) {
+    pub fn lose_fn(&self, f: FnId) {
         let x = self.fns.at(f);
         (x.params, x.nparams, x.ret, x.body) = (0, 0, t::UNIT, 0);
         // It still has those of its impl.
@@ -683,7 +688,7 @@ impl G {
         if !items[..3].contains(&self.tok(q)) {
             return true;
         }
-        let own = self.fns.slice(self.base.fns as usize, self.fns.len() - self.base.fns as usize);
+        let own = self.fns.slice(self.base.fns, self.own_fns().len());
         let around = own.iter().any(|f| f.nig != 0 && (q..to).contains(&f.sig));
         around || self.tok(q + 2) == k::LT || (q..to).any(|q| self.tok(q) == kw(s::IMPL))
     }

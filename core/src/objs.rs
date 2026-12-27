@@ -9,7 +9,7 @@ type Name = &'static str;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Spot {
     Sec(usize, i64),
-    Own(u32),
+    Own(LinkedBits),
     Zero,
 }
 #[derive(Clone, Copy, Debug)]
@@ -101,7 +101,7 @@ enum Raw {
     Sec(usize, i64),
 }
 /// An object file. Sections that are left out have `None`.
-struct File {
+pub struct File {
     path: String,
     secs: Vec<Option<Sec>>,
     syms: Vec<Sym>,
@@ -399,8 +399,6 @@ fn members(path: &str) -> Vec<(String, &'static [u8])> {
     }
     l
 }
-/// The object files that `Asked` has read, for `Objects::load`.
-static READ: std::sync::Mutex<Vec<File>> = std::sync::Mutex::new(vec![]);
 fn read(g: &G, l: &[String]) -> Vec<File> {
     let mac = g.target.os == "macos";
     l.iter()
@@ -419,6 +417,8 @@ fn read(g: &G, l: &[String]) -> Vec<File> {
 }
 /// What the static libraries ask for of what is in the program: only that has to be there of other crates.
 pub struct Asked {
+    /// All that is in these libraries, for `Objects::load` as well.
+    pub files: Vec<File>,
     has: HashMap<Name, usize>,
     taken: Vec<bool>,
     pub names: std::collections::HashSet<Name>,
@@ -435,21 +435,19 @@ impl Asked {
             }
         }
         let taken = vec![false; files.len()];
-        *READ.lock().unwrap() = files;
-        Asked { has, taken, names: Default::default() }
+        Asked { files, has, taken, names: Default::default() }
     }
     /// The program imports `n`.
     pub fn add(&mut self, g: &G, n: &str) {
         if crate::elf::of_system(g, n) {
             return;
         }
-        let files = READ.lock().unwrap();
         let mut todo: Vec<usize> = self.has.get(n).copied().into_iter().collect();
         while let Some(i) = todo.pop() {
             if std::mem::replace(&mut self.taken[i], true) {
                 continue;
             }
-            for s in &files[i].syms {
+            for s in &self.files[i].syms {
                 if let (true, Def::None { weak }) = (s.global, &s.def) {
                     self.names.insert(s.name);
                     if !weak {
@@ -464,16 +462,22 @@ impl Objects {
     /// Takes from the static libraries `l` what `names`, the imports, ask for, and what that asks for; more imports go
     /// to the end of `names`. `known`: is it certain that the system has this name? `most`: what the statics of the
     /// program are aligned to of which each thread has a copy. Those of the libraries come last, and
-    /// `link::place_thread_statics` goes on behind them.
-    pub fn load(g: &G, l: &[String], names: &mut Vec<&str>, most: usize, known: &dyn Fn(&str) -> bool) -> Objects {
+    /// `link::place_thread_statics` goes on behind them. `files`: what is in `l`, if somebody has read it.
+    pub fn load(
+        g: &G,
+        l: &[String],
+        files: Vec<File>,
+        names: &mut Vec<&str>,
+        most: usize,
+        known: &dyn Fn(&str) -> bool,
+    ) -> Objects {
         let mut o = Objects { align: 1, ..Default::default() };
         if l.is_empty() {
             return o;
         }
-        let files = std::mem::take(&mut *READ.lock().unwrap());
         let files = if files.is_empty() { read(g, l) } else { files };
-        let own: HashMap<String, u32> = {
-            let l: Vec<u32> = g
+        let own: HashMap<String, LinkedBits> = {
+            let l: Vec<LinkedBits> = g
                 .exports
                 .lock()
                 .unwrap()
@@ -485,10 +489,10 @@ impl Objects {
         }
         .into_iter()
         .filter(|f| {
-            if f & crate::attr::OWN != 0 {
-                g.consts[ConstId::at(f & !crate::attr::OWN)].import == 0
+            if f.as_static().is_some() {
+                g.consts[f.expect_static()].import == 0
             } else {
-                g.fns[*f as usize].body != 0
+                g.fns[f.as_fn().unwrap()].body != 0
             }
         })
         .map(|f| (g.exported_name(f).to_string(), f))
@@ -713,7 +717,13 @@ impl Objects {
     }
     /// Copies the sections into the image and applies all relocations but `Abs`, which are for the loader. `sym`:
     /// address of a symbol, `got`: of the pointer to it.
-    pub fn put(&self, img: *mut u8, own: &dyn Fn(u32) -> i64, stub: &dyn Fn(usize) -> i64, got: &dyn Fn(usize) -> i64) {
+    pub fn put(
+        &self,
+        img: *mut u8,
+        own: &dyn Fn(LinkedBits) -> i64,
+        stub: &dyn Fn(usize) -> i64,
+        got: &dyn Fn(usize) -> i64,
+    ) {
         for (i, s) in self.secs.iter().enumerate() {
             if s.size != 0 {
                 unsafe {

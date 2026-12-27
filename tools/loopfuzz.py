@@ -157,4 +157,4 @@ if __name__ == '__main__':
     bad = [x for l in L for x in l[0]]
     for x in bad[:40]: print(x)
     n = sum(not x.startswith('note') for x in bad)
-    print(f'{sum(l[1] for l in L)} runs of {a.n} programs compared, {sum(l[2] for l in L)} of them panic, {n} differences'); sys.exit(n > 0)
+    print(f'{sum(l[1] for l in L)} runs of {a.n} programs compared, {sum(l[2] for l in L)} of them panic, {n} differences'); sys.exit(n > 0 or not sum(l[1] for l in L))

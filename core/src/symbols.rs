@@ -48,7 +48,7 @@ pub fn symbols(
     batches: &[Batch],
     bases: &[usize],
     batch_of: &[u32],
-    fnpos: &VArr<FnPlace>,
+    fnpos: &VArr<FnPlace, FnId>,
     more: &[(usize, &str)],
     threads: usize,
 ) -> Symbols {
@@ -81,13 +81,13 @@ pub fn symbols(
                     w.out.push(0);
                     continue;
                 }
-                let own = |f: u32| {
-                    let x = &g.fns[f as usize];
-                    let (batch, at) = fnpos[f as usize].batch()?;
+                let own = |f: FnId| {
+                    let x = &g.fns[f];
+                    let (batch, at) = fnpos[f].batch()?;
                     (x.body != 0 && x.np == 0 && batch as usize == k).then(|| (base + at - b.start, f))
                 };
                 fns.clear();
-                fns.extend((b.first_fn..b.end_fn).filter_map(own));
+                fns.extend(b.fns().filter_map(own));
                 if !fns.is_sorted() {
                     fns.sort_unstable();
                 }
@@ -178,7 +178,7 @@ pub struct Writer<'a> {
     /// Parameters are written `_`.
     blank: bool,
     /// Of types: how many of their parameters have a default.
-    defaults: HashMap<u32, usize, Bh>,
+    defaults: HashMap<AdtId, usize, Bh>,
 }
 impl<'a> Writer<'a> {
     pub fn new(g: &'a G) -> Self {
@@ -226,7 +226,7 @@ impl<'a> Writer<'a> {
         let Some(f) = g.fn_around_block(m) else {
             return self.module(m);
         };
-        let x = &g.fns[f as usize];
+        let x = &g.fns[f];
         if x.home.is_own() && x.self_ty == NONE {
             self.item(x.module, x.name);
         } else if let Some(tr) = x.of_trait() {
@@ -239,7 +239,7 @@ impl<'a> Writer<'a> {
             self.put("<");
             self.ty(x.self_ty, &NOTHING);
             if !x.home.is_own() {
-                let im = &g.timpls[x.home.expect_impl() as usize];
+                let im = &g.timpls[x.home.expect_impl()];
                 let t = &g.traits[im.tr];
                 self.put(" as ");
                 self.item(t.module, t.name);
@@ -260,11 +260,11 @@ impl<'a> Writer<'a> {
     fn code(&mut self, t: CodeRef) {
         self.end = self.out.len() + LONG[self.g.lines as usize];
         // What the system calls, if the program's `main` is not that itself.
-        if t.as_fn() == Some(*self.g.start) {
+        if self.g.start.is_some() && t.as_fn() == *self.g.start {
             return self.put("main");
         }
         if let Some(f) = t.as_fn() {
-            return self.of(f, t::UNIT);
+            return self.of(f.into(), t::UNIT);
         }
         let i = t.as_instance().unwrap() as usize;
         let x = self.g.insts[i];
@@ -276,30 +276,30 @@ impl<'a> Writer<'a> {
         self.of(x.f, x.args);
     }
     /// Fn `f` with these arguments.
-    pub fn of(&mut self, f: u32, args: Ty) {
+    pub fn of(&mut self, f: CallableBits, args: Ty) {
         self.end = self.out.len() + LONG[self.g.lines as usize];
-        let x = Instance { f, args, depth: 0 };
-        if x.f & CLOF != 0 {
-            return self.closure(x.f & !CLOF, self.g.tuple_of(x.args), &NOTHING);
-        }
+        let f = match f.get() {
+            Callable::Fn(f) => f,
+            Callable::Closure(c) => return self.closure(c, self.g.tuple_of(args), &NOTHING),
+        };
         // What rustc has under other names.
-        if x.f >= NBF && self.g.fns[f as usize].np == 0 {
-            match self.g.name(self.g.fns[f as usize].name) {
+        if f >= NBF && self.g.fns[f].np == 0 {
+            match self.g.name(self.g.fns[f].name) {
                 "panic_handler" => return self.put("__rustc::rust_begin_unwind"),
                 "__unwind_start" => return self.put("core::panicking::panic_fmt"),
                 _ => {}
             }
         }
-        if x.f >= NBF {
-            return self.func(x.f, self.g.tuple_of(x.args), &NOTHING);
+        if f >= NBF {
+            return self.func(f, self.g.tuple_of(args), &NOTHING);
         }
         // Some have a type in place of the arguments.
-        let l = match x.f {
-            FCLONE | FDROP | FMOVED | FADDR => &[x.args][..],
-            f if f < FRT => self.g.tuple_of(x.args),
+        let l = match f {
+            FCLONE | FDROP | FMOVED | FADDR => &[args][..],
+            f if f < FRT => self.g.tuple_of(args),
             _ => &[],
         };
-        match x.f {
+        match f {
             FCLONE => {
                 self.put("<");
                 self.ty(l[0], &NOTHING);
@@ -311,19 +311,19 @@ impl<'a> Writer<'a> {
                 self.put(">");
             }
             FCALL | FCALLM | FPTR | FSHIM | FONCE | FSPREAD => {
-                let k = l.get(2).and_then(|k| FKIND.iter().position(|x| x == k)).unwrap_or(0);
+                let by = l.get(2).and_then(|k| CallBy::of_tag(*k)).unwrap_or(CallBy::FnOnce);
                 self.put("<");
                 self.ty(l[0], &NOTHING);
                 self.put(" as core::ops::function::");
-                self.put(["FnOnce", "FnMut", "Fn"][k]);
+                self.put(by.name());
                 if let Some(a) = l.get(1).copied().or_else(|| self.g.callable(l[0]).map(|c| c.1)) {
                     self.put("<");
                     self.ty(a, &NOTHING);
                     self.put(">");
                 }
                 self.put(">::");
-                self.put(crate::lines::METHODS[k]);
-                if x.f == FONCE {
+                self.put(crate::lines::METHODS[by as usize]);
+                if f == FONCE {
                     self.put("::{shim:vtable#0}");
                 }
             }
@@ -350,9 +350,9 @@ impl<'a> Writer<'a> {
         }
     }
     /// `l`: arguments of the impl or trait, then those of the fn; `env`: of what they name in turn.
-    fn func(&mut self, f: u32, l: &[Ty], env: &Env) {
+    fn func(&mut self, f: FnId, l: &[Ty], env: &Env) {
         let g = self.g;
-        let x = &g.fns[f as usize];
+        let x = &g.fns[f];
         let (a, b) = l.split_at((x.nig as usize).min(l.len()));
         let own_env = Env { args: a, up: Some(env) };
         if !x.home.is_own() {
@@ -360,7 +360,7 @@ impl<'a> Writer<'a> {
             let tr = if own {
                 x.home.expect_trait()
             } else {
-                g.timpls[x.home.expect_impl() as usize].tr
+                g.timpls[x.home.expect_impl()].tr
             };
             let t = &g.traits[tr];
             self.put("<");
@@ -376,7 +376,7 @@ impl<'a> Writer<'a> {
             let (l, env) = if own {
                 (a, env)
             } else {
-                (g.trargs(tr, &g.timpls[x.home.expect_impl() as usize].args), &own_env)
+                (g.trargs(tr, &g.timpls[x.home.expect_impl()].args), &own_env)
             };
             if l.len() > 1 && !(l[l.len() - 1] == l[0] && self.by_self(t.gt)) {
                 self.put("<");
@@ -399,17 +399,16 @@ impl<'a> Writer<'a> {
             self.put(">");
         }
     }
-    fn closure(&mut self, c: u32, l: &[Ty], env: &Env) {
+    fn closure(&mut self, c: CloId, l: &[Ty], env: &Env) {
         let g = self.g;
-        let own = g.clos[c as usize].own;
-        if own != NOWN {
-            self.func(own & !CLOF, l, env);
+        if let Some(own) = g.clos[c].own.get() {
+            self.func(own, l, env);
         }
-        let mut c = c;
+        let mut around = Some(c);
         let mut way = vec![];
-        while c != NONE {
+        while let Some(c) = around {
             way.push(c);
-            c = g.clos[c as usize].up;
+            around = g.clos[c].up.get();
         }
         for c in way.into_iter().rev() {
             let n = self.number(c);
@@ -419,9 +418,9 @@ impl<'a> Writer<'a> {
         }
     }
     /// How many closures come before closure `c` in what is around it.
-    fn number(&self, c: u32) -> u32 {
-        let x = &self.g.clos[c as usize];
-        if x.own == NOWN {
+    fn number(&self, c: CloId) -> u32 {
+        let x = &self.g.clos[c];
+        if x.own.get().is_none() {
             0
         } else {
             x.sibling
@@ -457,10 +456,10 @@ impl<'a> Writer<'a> {
     }
     /// How many of the last arguments of this type are what they are if nobody says so. `global`: the last is, as the
     /// allocator that all have.
-    fn usual(&mut self, d: u32, l: &[Ty], env: &Env, global: bool) -> usize {
+    fn usual(&mut self, d: AdtId, l: &[Ty], env: &Env, global: bool) -> usize {
         let g = self.g;
         let n = *self.defaults.entry(d).or_insert_with(|| {
-            let gt = g.adts[d as usize].gt & !GC;
+            let gt = g.adts[d].gt & !GC;
             if gt == 0 {
                 0
             } else {
@@ -493,12 +492,12 @@ impl<'a> Writer<'a> {
         match g.tys[t as usize] {
             Tk::Param(i) if (i as usize) < env.args.len() => self.ty(env.args[i as usize], env.up.unwrap_or(&NOTHING)),
             Tk::Struct(a) | Tk::Enum(a) => {
-                let a = &g.adts[a as usize];
+                let a = &g.adts[a];
                 self.item(a.module, a.name);
             }
             Tk::App(d, l, n) => {
                 let l = g.tylist.slice(l as usize, n as usize);
-                let a = &g.adts[d as usize];
+                let a = &g.adts[d];
                 self.item(a.module, a.name);
                 self.put("<");
                 // The allocator that all have says nothing.
@@ -508,7 +507,7 @@ impl<'a> Writer<'a> {
                 };
                 let usual = l.len() > 1
                     && matches!(g.tys[(last(l[l.len() - 1]) & BASE) as usize], Tk::Struct(x)
-                        if x == g.lang[La::GLOBAL as usize]);
+                        if g.is_lang(x, La::GLOBAL));
                 let usual = if self.blank { 0 } else { self.usual(d, l, env, usual) };
                 self.args(&l[..l.len() - usual], env);
                 self.put(">");
@@ -563,7 +562,7 @@ impl<'a> Writer<'a> {
                         if i + a.len() != 0 {
                             self.put(", ");
                         }
-                        self.put(g.name(g.atys[*n as usize].name));
+                        self.put(g.name(g.atys[*n].name));
                         self.put(" = ");
                         self.ty(*t, env);
                     }

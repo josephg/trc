@@ -263,12 +263,12 @@ fn fn_without_value(g: &G, at: u32) -> Option<u32> {
 }
 
 pub fn own_fns(g: &G) -> impl Iterator<Item = &Func> {
-    (g.base.fns as usize..g.fns.len()).map(|i| &g.fns[i])
+    g.own_fns().map(|i| &g.fns[i])
 }
 
 /// The structs, enums and unions of this program that are written in it.
 pub fn own_adts(g: &G) -> impl Iterator<Item = &Adt> {
-    (g.base.adts as usize..g.adts.len()).map(|i| &g.adts[i]).filter(|a| a.tok != 0)
+    g.own_adts().map(|i| &g.adts[i]).filter(|a| a.tok != 0)
 }
 
 /// Those of the fns with a body, and the tokens of that.
@@ -330,7 +330,7 @@ fn result_by_argument(g: &G, start: u32, open: u32, value: &Value, label: &str) 
     };
     let (text, what, name) = match dk(def) {
         d::FN => {
-            let f = &g.fns[di(def)];
+            let f = &g.fns[FnId::of(def)];
             // rustc looks only at paths that are known without a type.
             let is_method = g.tok(open - 1).kind() == k::IDENT && g.tok(open - 2) == k::DOT;
             if !f.has_no_type() && !is_method {
@@ -349,7 +349,7 @@ fn result_by_argument(g: &G, start: u32, open: u32, value: &Value, label: &str) 
             ("type constructed contains", "type", variant.name)
         }
         _ => {
-            let adt = &g.adts[di(def)];
+            let adt = &g.adts[AdtId::of(def)];
             generic(g.fields[adt.fields as usize + position].ty)?;
             ("type constructed contains", "type", adt.name)
         }
@@ -438,7 +438,7 @@ pub enum Called {
 /// The fn that is called at `open`, if the body was read again.
 pub fn called_fn(g: &G, open: u32) -> Option<&Func> {
     match *g.lenient.called.lock().unwrap().get(&open)? {
-        Called::Item(def) if dk(def) == d::FN => Some(&g.fns[di(def)]),
+        Called::Item(def) if dk(def) == d::FN => Some(&g.fns[FnId::of(def)]),
         _ => None,
     }
 }
@@ -520,14 +520,14 @@ impl Callee {
             }
         };
         match dk(def) {
-            d::FN => Callee::of_fn(g, &g.fns[di(def)]),
+            d::FN => Callee::of_fn(g, &g.fns[FnId::of(def)]),
             d::VARIANT => {
                 let variant = &g.variants[di(def)];
-                let of = &g.adts[variant.adt as usize];
+                let of = &g.adts[variant.adt];
                 let name = attr::variant_at(g, of, di(def) as u32 - of.variants);
                 Some(Callee { kind: "enum variant", kind_defined: "tuple variant", name, params: None })
             }
-            _ => Callee::of_struct(g, &g.adts[di(def)]),
+            _ => Callee::of_struct(g, &g.adts[AdtId::of(def)]),
         }
     }
     fn of_fn(g: &G, f: &Func) -> Option<Callee> {

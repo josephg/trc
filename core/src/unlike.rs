@@ -29,7 +29,7 @@ fn both_types(want: (&str, &str), is: (&str, &str)) -> String {
 /// A type as far as two of them are compared.
 enum Shape {
     Ref(u32, Ty),
-    Adt(u32, Vec<Ty>),
+    Adt(AdtId, Vec<Ty>),
     Tuple(Vec<Ty>),
     /// An array or slice.
     List(Ty),
@@ -40,8 +40,8 @@ enum Shape {
 impl G {
     /// The type of fn `f` with the arguments that have these names: `fn(u8) -> T {path::<T>}`.
     #[cold]
-    pub fn name_of_fn(&self, f: u32, args: &[String]) -> String {
-        let f = &self.fns[f as usize];
+    pub fn name_of_fn(&self, f: FnId, args: &[String]) -> String {
+        let f = &self.fns[f];
         let named = |ty: Ty| {
             let given = |i: usize| args.get(i).cloned().unwrap_or("_".into());
             crate::wording::replace_params(&self.tyname(ty), given)
@@ -60,10 +60,12 @@ impl G {
         format!("{lifetimes}{unsafety}{abi}{signature} {{{path}}}")
     }
     /// What the type of the fn `f` itself is.
-    fn kind_of_item(&self, f: u32) -> &'static str {
-        let f = &self.fns[f as usize];
-        match dk(f.igt) {
-            _ if !f.derived() || f.import != 2 => "fn item",
+    fn kind_of_item(&self, f: FnId) -> &'static str {
+        let f = &self.fns[f];
+        if !f.derived() || f.import != 2 {
+            return "fn item";
+        }
+        match dk(f.constructs()) {
             d::VARIANT => "enum constructor",
             _ => "struct constructor",
         }
@@ -86,17 +88,17 @@ impl G {
         };
         match self.tys[ty as usize] {
             Tk::Proj(item, _) if self.opaque(item) => {
-                let tok = self.atys[item as usize].tok;
+                let tok = self.atys[item].tok;
                 // An `async fn` has none in its text.
                 if self.tok(tok) == kw(s::IMPL) {
                     add(tok, "opaque type", Extent::Type);
                 }
             }
             Tk::Closure(c, _) => {
-                let of = &self.clos[c as usize];
+                let of = &self.clos[c];
                 match of.kind {
-                    0 => add(of.tok, "closure", Extent::Closure),
-                    CORO if !of.asy => add(of.tok, "`async` block", Extent::Scrutinee),
+                    CloKind::Unread => add(of.tok, "closure", Extent::Closure),
+                    CloKind::Async if !of.asy => add(of.tok, "`async` block", Extent::Scrutinee),
                     _ => {}
                 }
             }
@@ -143,18 +145,18 @@ impl G {
             Tk::Tuple(..) => "tuple",
             Tk::Array(..) => "array",
             Tk::Slice(..) => "slice",
-            Tk::Struct(adt) | Tk::Enum(adt) | Tk::App(adt, ..) => crate::wording::adt_kind(&self.adts[adt as usize]),
+            Tk::Struct(adt) | Tk::Enum(adt) | Tk::App(adt, ..) => crate::wording::adt_kind(&self.adts[adt]),
             Tk::Param(_) => "type parameter",
             Tk::Proj(item, _) if self.opaque(item) => "opaque type",
             Tk::Proj(..) => "associated type",
             Tk::FnDef(f, _) => self.kind_of_item(f),
             Tk::FnPtr(..) => "fn pointer",
             Tk::Dyn(..) => "trait object",
-            Tk::Closure(c, _) => match self.clos[c as usize].kind {
-                CORO => "`async` block",
-                GENR => "`gen` block",
-                AGEN => "`async gen` block",
-                COR | SCOR => "coroutine",
+            Tk::Closure(c, _) => match self.clos[c].kind {
+                CloKind::Async => "`async` block",
+                CloKind::Gen => "`gen` block",
+                CloKind::AsyncGen => "`async gen` block",
+                CloKind::Coroutine | CloKind::StaticCoroutine => "coroutine",
                 _ => "closure",
             },
             _ => "type",
@@ -170,18 +172,18 @@ impl G {
         match self.tys[ty as usize] {
             Tk::FnDef(f, _) => self.kind_of_item(f).into(),
             Tk::FnPtr(..) => "fn pointer".into(),
-            Tk::Closure(c, _) => match self.clos[c as usize].kind {
-                CORO => "`async` block",
-                GENR => "`gen` block",
-                AGEN => "`async gen` block",
-                COR | SCOR => "coroutine",
+            Tk::Closure(c, _) => match self.clos[c].kind {
+                CloKind::Async => "`async` block",
+                CloKind::Gen => "`gen` block",
+                CloKind::AsyncGen => "`async gen` block",
+                CloKind::Coroutine | CloKind::StaticCoroutine => "coroutine",
                 _ => "closure",
             }
             .into(),
             Tk::Param(_) => format!("type parameter {}", quoted()),
             Tk::Proj(item, _) if !self.opaque(item) => "associated type".into(),
             Tk::Proj(item, _) => {
-                let item = &self.atys[item as usize];
+                let item = &self.atys[item];
                 let bounds = self.bounds.slice(item.b0 as usize, item.nb as usize);
                 let is_future = bounds.iter().any(|b| b.tr == self.lang_tr(La::FUTURE));
                 if is_future { "future" } else { "opaque type" }.into()
@@ -434,7 +436,7 @@ impl Fx<'_> {
             Lt::Tuple(..) => "tuple",
             Lt::Array(..) => "array",
             Lt::Slice(..) => "slice",
-            Lt::App(adt, ..) => crate::wording::adt_kind(&self.g.adts[adt as usize]),
+            Lt::App(adt, ..) => crate::wording::adt_kind(&self.g.adts[adt]),
             Lt::FnDef(f, _) => self.g.kind_of_item(f),
             Lt::FnPtr(..) => "fn pointer",
             Lt::Opq(..) => "opaque type",
@@ -495,7 +497,7 @@ impl Fx<'_> {
         }
     }
     /// How many of the last arguments of `adt` are the same in both and what its parameters have by default.
-    fn same_defaults(&self, adt: u32, args: &[Ty], others: &[Ty]) -> usize {
+    fn same_defaults(&self, adt: AdtId, args: &[Ty], others: &[Ty]) -> usize {
         let args: Vec<Ty> = args.iter().map(|x| self.norm(*x, false)).collect();
         let others: Vec<Ty> = others.iter().map(|x| self.norm(*x, false)).collect();
         let defaults = self.g.by_default(adt, &args).min(self.g.by_default(adt, &others));

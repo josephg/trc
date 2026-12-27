@@ -105,8 +105,7 @@ fn run(mut j: Job) -> Result<(), Stop> {
             Err(Stop::Again) => {}
             Err(Stop::Lenient) => {
                 j.lenient = true;
-                // A crash there is no fault: what the wrong declarations leave does not hold what others rely on.
-                std::panic::set_hook(Box::new(|_| {}));
+                crate::internal::errors_are_known();
             }
             _ => return r,
         }
@@ -149,7 +148,7 @@ pub fn named(g: &G) -> bool {
             if w[0] == kw(s::EXTERN)
                 && w[1] == kw(s::CRATE)
                 && w[2].kind() == k::IDENT
-                && g.krate(*g.root, w[2].payload()) == 0
+                && g.krate(*g.root, w[2].payload()).is_none()
             {
                 realstd::want(g.name(w[2].payload()));
             }
@@ -222,6 +221,8 @@ pub enum Stop {
     Elsewhere,
     /// There is an error in a declaration, and it has not been told: the next go finds all others.
     Lenient,
+    /// In a project: it has more rows than it was given. The next go has more.
+    Room,
     /// It needs crates of the library that are not there, `realstd::WANTED`, or is to go without some, `SPARE`.
     More,
 }

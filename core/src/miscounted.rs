@@ -9,10 +9,7 @@ fn counted(n: usize) -> String {
 
 /// The `(` of the struct or variant of this program whose fields begin at `fields`, and the name before it.
 fn definition(g: &G, fields: u32) -> Option<(u32, u32)> {
-    for a in (g.base.adts as usize..g.adts.len())
-        .map(|i| &g.adts[i])
-        .filter(|a| a.tok != 0 && g.mine(a.tok))
-    {
+    for a in g.own_adts().map(|i| &g.adts[i]).filter(|a| a.tok != 0 && g.mine(a.tok)) {
         if !a.is_enum() {
             if a.fields == fields && a.nfields != 0 {
                 return Some((a.tok, a.tok - 1)).filter(|x| g.tok(x.0).kind() == k::LP);

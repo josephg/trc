@@ -26,12 +26,12 @@ use Bad::*;
 pub fn read(g: &G) -> Vec<(u32, u8, String)> {
     let mut found = vec![];
     // Where something has no layout, that is an error of its own.
-    for i in g.base.fns as usize..g.fns.len() {
+    for i in g.own_fns() {
         if let Ok(l) = guard(|| signature(g, &g.fns[i])) {
             found.extend(l);
         }
     }
-    for i in g.base.aliases as usize..g.aliases.len() {
+    for i in g.own_aliases() {
         if let Ok(Some(x)) = guard(|| alias(g, &g.aliases[i])) {
             found.push(x);
         }
@@ -58,7 +58,7 @@ fn maybe_wide(g: &G, f: &Func, t: Ty) -> Option<String> {
         return None;
     };
     let to = g.tylist[s as usize];
-    if mods(t) != 0 || !g.adts[a as usize].is_enum() || !is_ptr(to) || f.gt & !GC == 0 {
+    if mods(t) != 0 || !g.adts[a].is_enum() || !is_ptr(to) || f.gt & !GC == 0 {
         return None;
     }
     let to = g.deref(to).1;
@@ -246,10 +246,10 @@ impl Types<'_> {
             _ => No,
         }
     }
-    fn adt(&mut self, t: Ty, a: u32, args: &[Ty]) -> Bad {
+    fn adt(&mut self, t: Ty, a: AdtId, args: &[Ty]) -> Bad {
         let g = self.g;
-        let lang = |x: La| g.lang[x as usize] != 0 && a == g.lang[x as usize];
-        let ad = &g.adts[a as usize];
+        let lang = |x: La| g.lang[x as usize] != 0 && g.is_lang(a, x);
+        let ad = &g.adts[a];
         let bad = || Type(g.tyname(t));
         if g.is_box(t) {
             let x = g.boxed(t);
@@ -265,7 +265,7 @@ impl Types<'_> {
             return No;
         }
         crate::ceval::fields(g, a);
-        let ad = &g.adts[a as usize];
+        let ad = &g.adts[a];
         if ad.is_enum() {
             if ad.nvariants == 0 {
                 return No;
@@ -361,14 +361,14 @@ impl Types<'_> {
                 } else {
                     &[]
                 };
-                let ad = &g.adts[a as usize];
-                if g.is_box(x) || g.lang[La::NON_NULL as usize] == a || non_zero(g, a) || promised(g, ad) {
+                let ad = &g.adts[a];
+                if g.is_box(x) || g.is_lang(a, La::NON_NULL) || non_zero(g, a) || promised(g, ad) {
                     return true;
                 }
                 // The only field that is not empty.
-                ad.repr & attr::TRANSPARENT != 0 && g.lang[La::UNSAFE_CELL as usize] != a && {
+                ad.repr & attr::TRANSPARENT != 0 && !g.is_lang(a, La::UNSAFE_CELL) && {
                     crate::ceval::fields(g, a);
-                    let ad = &g.adts[a as usize];
+                    let ad = &g.adts[a];
                     g.fields
                         .slice(ad.f0 as usize, ad.nf as usize)
                         .iter()
@@ -379,8 +379,8 @@ impl Types<'_> {
         }
     }
 }
-fn non_zero(g: &G, a: u32) -> bool {
-    g.lang[La::NON_ZERO as usize] == a
+fn non_zero(g: &G, a: AdtId) -> bool {
+    g.is_lang(a, La::NON_ZERO)
 }
 /// `#[rustc_nonnull_optimization_guaranteed]`.
 fn promised(g: &G, a: &Adt) -> bool {

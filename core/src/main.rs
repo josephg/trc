@@ -36,6 +36,7 @@ mod implementers;
 mod impls;
 mod importable;
 mod instances;
+mod internal;
 mod invocation;
 mod numbers;
 mod overlaps;
@@ -49,6 +50,12 @@ mod structs;
 mod crash {
     pub fn explain(_: &[String]) {}
     pub fn look_up(_: &str) {}
+    pub fn tell_known() -> bool {
+        false
+    }
+    pub fn leave(code: i32) -> ! {
+        std::process::exit(code)
+    }
 }
 mod around;
 mod assoc;
@@ -80,6 +87,7 @@ mod insts;
 mod ir;
 mod itemattrs;
 mod jitter;
+mod jobs;
 mod json;
 mod keys;
 mod known;
@@ -180,7 +188,7 @@ static HEAP: heap::Global = heap::Global;
 fn main() {
     #[cfg(target_os = "linux")]
     util::no_page();
-    util::strict();
+    internal::listen();
     // See project.rs. Not for the compilers that make the images of the library.
     let tree = std::env::var("DERUST_TREE").ok();
     std::env::remove_var("DERUST_TREE");
@@ -207,7 +215,7 @@ fn main() {
                 };
             }
             opts::end_of_report();
-            util::end(c)
+            util::end(internal::tell(c))
         })
         .unwrap()
         .join()
@@ -215,8 +223,10 @@ fn main() {
             // An error that nobody waited for: it is told, without its place.
             if let Some(error) = payload.downcast_ref::<fail::CompileError>() {
                 eprintln!("error: {}", error.msg);
+                return 101;
             }
-            101
+            // A crash beside errors that are known, which nobody caught either.
+            internal::tell(crash::tell_known() as i32)
         });
     std::process::exit(code);
 }
@@ -233,7 +243,7 @@ pub fn prelude_of(g: &G, edition: &str) {
     }
     // The real std is a crate of its own.
     let std = g.names.get(0, lex::s::STD).ty;
-    if std != 0 && di(std) as u32 != g.core.0 {
+    if std.is_some() && di(std) as u32 != g.core.0 {
         if let Some(l) = list(di(std) as u32) {
             *g.prels.get_mut() = l;
         }
