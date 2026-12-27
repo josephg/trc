@@ -87,10 +87,10 @@ fn late_signatures(g: &'static G, fx: &mut Fx, late: Vec<FnId>) {
 pub fn trait_bounds(g: &G, i: TraitId) {
     let g: &'static G = unsafe { &*(g as *const G) };
     let t = *g.traits.at(i);
-    if t.state != 0 {
+    if t.state != BoundsAre::Unread {
         return;
     }
-    g.traits.at(i).state = 1;
+    g.traits.at(i).state = BoundsAre::Reading;
     let mut fx = ceval::evaluator(g);
     (fx.rlx, fx.szd, fx.sized) = (0, 0, false);
     fx.implied.clear();
@@ -154,7 +154,8 @@ pub fn trait_bounds(g: &G, i: TraitId) {
     sup.extend(rest);
     fx.param_bounds(t.gt, &mut sup, true);
     let x = g.traits.at(i);
-    (x.b0, x.ns, x.na, x.nb, x.state, x.sized) = (g.bounds.extend(&sup), ns, na, sup.len() as u32, 2, fx.sized);
+    (x.b0, x.ns, x.na, x.nb, x.state, x.sized) =
+        (g.bounds.extend(&sup), ns, na, sup.len() as u32, BoundsAre::Read, fx.sized);
     if let Some(m) = sup_cycle(g, i, i, i, &mut Default::default()) {
         let t = g.traits[m];
         fail(t.tok, format!("cycle in the supertraits of `{}`", g.name(t.name)));
@@ -1007,12 +1008,10 @@ fn adt_bounds(g: &'static G, fx: &mut Fx) {
         }
         let x = g.adts.at(i);
         (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
-        // One without parameters that names a lifetime counts within the type, also if it never holds; any other is
-        // looked at by itself.
-        if a.np != 0 {
-            *g.adtb.get_mut() = true;
-            g.wfs.store(true, Relaxed);
-        }
+        // One without parameters that names a lifetime counts within the type, also if it never holds, and is asked
+        // where the type is used.
+        *g.adtb.get_mut() = true;
+        g.wfs.store(true, Relaxed);
     }
 }
 

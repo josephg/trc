@@ -631,8 +631,8 @@ fn close(g: &G) {
         if c.np == 0 && (g.old.making || i < b.consts && old(c.obj)) {
             continue;
         }
-        if (c.state != 0 || c.obj != 0) && (c.np != 0 || !c.scalar || c.kind.is_static()) {
-            (c.state, c.obj) = (0, 0);
+        if (c.state != ValueIs::Unknown || c.obj != 0) && (c.np != 0 || !c.scalar || c.kind.is_static()) {
+            (c.state, c.obj) = (ValueIs::Unknown, 0);
         }
     }
     // `const { .. }` and promoted operands come back only when the body around them is read again.

@@ -187,11 +187,10 @@ impl G {
     pub fn fn_marks(&self, f: &Func) -> usize {
         f.cabi as usize + 2 * f.unsaf as usize + 4 * f.vari as usize + if f.cabi { 8 * f.abi as usize } else { 0 }
     }
-    /// The number in `ABIS` of the C fn with signature `sig`, for `Func::abi`. `last`: `sig` and the result for one
-    /// that was declared before it. If nothing opens or closes a block between them, they are in the same one: so a
-    /// block with thousands of fns is read once, and not from its start for each of them.
+    /// The number in `ABIS` of the C fn with signature `sig`, for `Func::abi`. `block`: that of the `extern` block it
+    /// is in, if it is in one.
     #[cold]
-    pub fn fn_abi(&self, sig: u32, body: u32, last: (u32, u8)) -> u8 {
+    pub fn fn_abi(&self, sig: u32, block: u8) -> u8 {
         let q = self.word_before(sig);
         if q == 0 {
             return 0;
@@ -200,44 +199,11 @@ impl G {
         if self.tok(p).kind() == k::NTC {
             p -= 1;
         }
-        if self.tok(p) == kw(s::EXTERN) || body != 0 && self.tok(p).kind() != k::STR {
-            return 0;
+        if self.tok(p).kind() == k::STR {
+            (self.abi_no(p) / 8) as u8
+        } else {
+            block
         }
-        // In a block: that has it.
-        if self.tok(p).kind() != k::STR {
-            let mut n = 0;
-            loop {
-                match self.tok(p).kind() {
-                    k::RC => n += 1,
-                    k::LC if n == 0 => break,
-                    k::LC => n -= 1,
-                    _ => {}
-                }
-                if p == 0 {
-                    return 0;
-                }
-                if p == last.0 && n == 0 {
-                    return last.1;
-                }
-                p -= 1;
-                // Before an expansion lies that of another crate. The block is where the macro was called.
-                if p % (1 << crate::shared::PIECE) == (1 << crate::shared::PIECE) - 1
-                    && self.in_project()
-                    && !self.mine(p)
-                {
-                    if sig < crate::load::X0 {
-                        return 0;
-                    }
-                    p = self.root(sig, crate::load::X0);
-                    n = 0;
-                }
-            }
-            p -= 1;
-            if self.tok(p).kind() == k::NTC {
-                p -= 1;
-            }
-        }
-        (self.abi_no(p) / 8) as u8
     }
     /// Is `f` an `extern "rust-call"`?
     #[cold]
@@ -275,15 +241,15 @@ impl G {
             _ => false,
         }
     }
-    /// How a value of concrete type `t` can be called through the `Fn` traits, which safe fns without `...` have: (kind
-    /// as in `Clo`, parameters, result).
-    pub fn callable(&self, t: Ty) -> Option<(u8, Ty, Ty)> {
+    /// How a value of concrete type `t` can be called through the `Fn` traits, which safe fns without `...` have: (by
+    /// which of them, parameters, result).
+    pub fn callable(&self, t: Ty) -> Option<(CallBy, Ty, Ty)> {
         if mods(t) != 0 {
             let (k, i) = self.deref(t);
             let (c, p, r) = self.callable(i)?;
             return match k {
-                REF if c == 3 => Some((3, p, r)),
-                MUTREF if c >= 2 => Some((2, p, r)),
+                REF if c == CallBy::Fn => Some((c, p, r)),
+                MUTREF if c >= CallBy::FnMut => Some((CallBy::FnMut, p, r)),
                 _ => None,
             };
         }
@@ -293,7 +259,7 @@ impl G {
                 if m & 6 != 0 || self.no_size(r) {
                     return None;
                 }
-                Some((3, self.plist(p), r))
+                Some((CallBy::Fn, self.plist(p), r))
             }
             Tk::FnDef(f, a) => {
                 let f = &self.fns[f];
@@ -307,13 +273,13 @@ impl G {
                     .iter()
                     .map(|t| self.subst(*t, a))
                     .collect();
-                Some((3, self.plist(&l), self.subst(f.ret, a)))
+                Some((CallBy::Fn, self.plist(&l), self.subst(f.ret, a)))
             }
-            Tk::Closure(c, _) if self.clos[c].kind >= CORO => None,
+            Tk::Closure(c, _) if self.clos[c].kind.is_block() => None,
             Tk::Closure(c, a) => {
                 let c = &self.clos[c];
                 let a = self.tuple_of(a);
-                Some((c.kind, self.subst(c.params, a), self.subst(c.ret, a)))
+                Some((c.kind.call()?, self.subst(c.params, a), self.subst(c.ret, a)))
             }
             Tk::Dyn(..) => self.dyn_call(t),
             Tk::App(..) if self.is_box(t) => self.callable(self.boxed(t)),
@@ -328,8 +294,8 @@ impl G {
     pub fn eaten(&self, t: Ty) -> bool {
         mods(t) == 0
             && match self.tys[t as usize] {
-                Tk::Closure(c, _) => self.clos[c].kind == 1,
-                Tk::App(..) if self.is_box(t) => self.callable(t).is_none_or(|x| x.0 == 1),
+                Tk::Closure(c, _) => self.clos[c].kind == CloKind::FnOnce,
+                Tk::App(..) if self.is_box(t) => self.callable(t).is_none_or(|x| x.0 == CallBy::FnOnce),
                 Tk::App(..) | Tk::Struct(_) | Tk::Enum(_) => true,
                 _ => false,
             }
@@ -376,7 +342,7 @@ impl G {
             return None;
         }
         match self.tys[t as usize] {
-            Tk::Closure(c, a) if self.clos[c].kind >= CORO => Some((c, a)),
+            Tk::Closure(c, a) if self.clos[c].kind.is_block() => Some((c, a)),
             _ => None,
         }
     }

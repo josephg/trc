@@ -1911,7 +1911,7 @@ fn with_supers(g: &G, mut names: std::collections::BTreeSet<u32>) -> std::collec
     let mut open: Vec<u32> = names.iter().copied().collect();
     while let Some(n) = open.pop() {
         for i in g.all(&g.traits).filter(|i| g.traits[*i].name == n) {
-            if g.traits[i].state == 0 {
+            if g.traits[i].state == BoundsAre::Unread {
                 crate::decls::trait_bounds(g, i);
             }
             let t = &g.traits[i];

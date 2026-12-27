@@ -61,9 +61,9 @@ impl Fx<'_> {
         }
         let c = *g.clos.at(c);
         let list = |from: u32, n: u32| (from..from + n).map(|i| g.tylist[i as usize]);
-        let block = c.kind >= CORO;
+        let block = c.kind.is_block();
         // What a block has at some `.await` may be dropped with it, and that may refer to all.
-        if block && list(c.inner.0, c.inner.1).any(|t| t != NONE && (g.nd(t) != 0 || g.coro(t).is_some())) {
+        if block && list(c.inner.0, c.inner.1).any(|t| t != NONE && (g.nd(t) != Answer::No || g.coro(t).is_some())) {
             return true;
         }
         let caps: Vec<Ty> = list(c.real, if block { c.st } else { c.ncaps })
@@ -232,7 +232,7 @@ fn unknown_beside(g: &G, t: Ty, seen: &mut Vec<Ty>) -> bool {
 }
 /// Has no value of the type anything to drop, whatever it is given for its parameters?
 fn drops_nothing(g: &G, t: Ty) -> bool {
-    t != NONE && t & LOCAL == 0 && !g.hasp(t) && g.nd(t) == 0 && !unknown_in(g, t)
+    t != NONE && t & LOCAL == 0 && !g.hasp(t) && g.nd(t) == Answer::No && !unknown_in(g, t)
 }
 /// Which of its own lifetimes can be in a value of the associated type `it`? With bounds `: 'x` on it those that are
 /// known to outlive each `'x`, so none with `'static`.

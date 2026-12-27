@@ -8,6 +8,7 @@ busy CMD: each has a ticket in target/queue, TIME.PID, with a 0 in front for `ca
   CORES=N busy CMD: so many at most, by a quota. Else by CMD: `-j N` or JOBS=N, 8 for cargo, 16 for quick.py, and 4 for what is not known; never more than 16 (`cores_of`). CMD finds the number in CORES, and the name of the machine in MACHINE.
   LATER=1 busy CMD: behind all that is not `later` (fuzzers for long runs). FIRST=1 busy CMD: in front of all others, for what lands on main.
   Who has waited for 10 minutes, LATER or not, stands among the builds, by the time it came: before those that came after it.
+  Who has waited for 30 minutes stands among the FIRST ones, so before all of them that came later: with a landing after the other, nobody else had a turn (28 December 2026).
 quiet CMD: a timing, alone on the machine; its ticket is in target/timings until it has the machine, and only the first there tries for it. (LATER=1: behind the other timings.)
   It takes the machine when it is free, and holds nobody back for the first 20 minutes.
   When one has waited for 20 minutes, no busy job starts any more, of whatever kind; those that run go on to their end. Then all timings that are in line when the first of them begins run one after the other.
@@ -25,7 +26,7 @@ import _thread, fcntl, glob, os, resource, select, signal, stat as modes, sys, t
 
 ENV = dict(v.split(b"=", 1) for v in open("/proc/self/environ", "rb").read().split(b"\0") if b"=" in v)  # os.environ may have been changed by Python itself
 get = lambda name, default="": os.fsdecode(ENV.get(name.encode(), b"")) or default
-DRAIN, BACK, ROW, AGED, FILL, IDLE = (int(get("QUIET_" + n, d)) for n, d in (("DRAINS", "1200"), ("BACK", "120"), ("ROW", "2700"), ("AGED", "600"), ("FILL", "300"), ("IDLE", "300")))  # the 20 minutes, two for others after 45, the 45, and for busy jobs the 10, the 5 and the 5 without work; tools/queueview.py has them too
+DRAIN, BACK, ROW, AGED, FILL, IDLE, OLD = (int(get("QUIET_" + n, d)) for n, d in (("DRAINS", "1200"), ("BACK", "120"), ("ROW", "2700"), ("AGED", "600"), ("FILL", "300"), ("IDLE", "300"), ("OLD", "1800")))  # the 20 minutes, two for others after 45, the 45, and for busy jobs the 10, the 5, the 5 without work and the 30; tools/queueview.py has them too
 HOME = get("HOME") + "/src/derust"
 DIR = get("DERUST_LOCKS", HOME + "/target")
 MACHINE = os.uname().nodename
@@ -115,11 +116,12 @@ def wants(ticket):
 
 
 def move_up():
-    """After ten minutes it changes its ticket, so that the names alone say who is before whom."""
+    """After ten minutes it changes its ticket, and after thirty again, so that the names alone say who is before whom."""
     global TICKET
     name = os.path.basename(TICKET)
-    if time.time() - came(name) >= AGED and not name.startswith("0"):
-        new = f"{LINE}/{'0' if KIND == 'busy' else ''}{name.lstrip('z0')}"
+    waited = time.time() - came(name)
+    if waited >= AGED and not name.startswith("0") or waited >= OLD and KIND == "busy" and not name.startswith("00"):
+        new = f"{LINE}/{('000' if waited >= OLD else '0') if KIND == 'busy' else ''}{name.lstrip('z0')}"
         if new != TICKET:
             try:
                 os.rename(TICKET, new)

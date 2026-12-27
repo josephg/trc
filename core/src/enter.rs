@@ -325,7 +325,7 @@ fn adopt(g: &G, i0: u32, t0: u32) {
         }
         g.traits.set(to, Trait { lang: 0, ..t });
         g.traits
-            .set(i, Trait { lang: 0, nf: 0, nc: 0, nt: 0, ns: 0, na: 0, nb: 0, state: 2, ..t });
+            .set(i, Trait { lang: 0, nf: 0, nc: 0, nt: 0, ns: 0, na: 0, nb: 0, state: BoundsAre::Read, ..t });
         for f in t.f0.run(t.nf) {
             g.fns.at(f).home = Home::Trait(to).into();
         }
@@ -400,16 +400,12 @@ impl Placed<'_> {
     fn fns(&self) {
         let Placed { g, p, b, .. } = *self;
         let staged = g.feat(STAGED);
-        let mut declared = (0, 0);
         for (i, x) in p.fns.iter().enumerate() {
             let c = x.tr & CDEF != 0;
             let (home, self_ty, igt, _) =
                 self.of_trait(x.tr & !(CDEF | INNER | KONST | INTRF | UNSAFE | RUST | ASYNC | TRACKED | FEATF | WIN));
             let cabi = c || home.is_own() && x.body == 0 && x.tr & RUST == 0;
-            let abi = if cabi { g.fn_abi(x.sig, x.body, declared) } else { 0 };
-            if cabi && x.body == 0 {
-                declared = (x.sig, abi);
-            }
+            let abi = if cabi { g.fn_abi(x.sig, x.abi) } else { 0 };
             let feat = x.tr & (FEATF | UNSAFE) == FEATF && x.body != 0;
             // Has it this attribute?
             let has = |n| {
@@ -513,7 +509,7 @@ impl Placed<'_> {
                     tok: x.tok,
                     import: if x.kind & 4 != 0 { attr::EXT } else { 0 },
                     ty: NONE,
-                    state: 0,
+                    state: ValueIs::Unknown,
                     kind: match x.kind & 3 {
                         0 => ConstKind::Const,
                         1 => ConstKind::Static,

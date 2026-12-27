@@ -3,7 +3,7 @@
 use crate::around::opener;
 use crate::attr::open_of;
 use crate::distance::best_match;
-use crate::fail::{Applicability, Edit, Labelled, Remark};
+use crate::fail::{unless_wrong, Applicability, Edit, Labelled, Remark};
 use crate::glob::*;
 use crate::importable;
 use crate::labels::Derived;
@@ -94,7 +94,7 @@ fn is_within(g: &G, tok: u32, def: Def) -> bool {
     let Some(place) = (def.is_some()).then(|| importable::place_of(g, def, String::new())).flatten() else {
         return false;
     };
-    place.tok <= tok && guard(|| g.skip_item(place.tok)).is_ok_and(|end| tok < end)
+    place.tok <= tok && unless_wrong(|| g.skip_item(place.tok)).is_some_and(|end| tok < end)
 }
 
 pub fn note(text: String, places: Vec<Labelled>) -> Remark {
@@ -109,6 +109,11 @@ fn help(text: &str, edit: Edit, applicability: Applicability) -> Remark {
         applicability,
         ..Remark::default()
     }
+}
+
+/// The same where it is certain.
+pub fn replaced_for_sure(text: &str, tok: u32, with: &str) -> Remark {
+    Remark { applicability: Applicability::MachineApplicable, ..replaced(text, tok, with) }
 }
 
 /// `with` in the place of the token `tok`.
@@ -179,7 +184,7 @@ fn alike(g: &G, msg: &str, what: &str, name: &str, tok: u32) -> Option<(String, 
     let found = found.remove(best)?;
     // `const Y: X = X("ö")` does not mean itself.
     let place = (found.def.is_some()).then(|| crate::stability::def_at(g, found.def)).flatten();
-    if place.is_some_and(|at| at < tok && guard(|| g.skip_item(at)).is_ok_and(|end| tok < end) && is_value) {
+    if place.is_some_and(|at| at < tok && unless_wrong(|| g.skip_item(at)).is_some_and(|end| tok < end) && is_value) {
         return None;
     }
     Some((best.to_string(), found))

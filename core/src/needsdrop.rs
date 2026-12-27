@@ -3,33 +3,35 @@ use crate::glob::*;
 use std::sync::atomic::Ordering::*;
 
 impl G {
-    /// Does dropping a value of type `t` do anything? 0 no, 1 that depends on parameters, 2 yes. Closures in it must be
+    /// Does dropping a value of type `t` do anything? Closures in it must be
     /// finished.
     #[inline]
-    pub fn nd(&self, t: Ty) -> u8 {
+    pub fn nd(&self, t: Ty) -> Answer {
         if mods(t) != 0 || t < t::NPRIM {
-            return 0;
+            return Answer::No;
         }
         match self.nds[t].load(Relaxed) & 3 {
             0 => self.find_nd(t),
-            x => x - 1,
+            1 => Answer::No,
+            2 => Answer::Maybe,
+            _ => Answer::Yes,
         }
     }
     #[inline]
     pub fn needs_drop(&self, t: Ty) -> bool {
-        self.nd(t) == 2
+        self.nd(t) == Answer::Yes
     }
     /// The same while bodies are read: what a closure in `t` returns or holds may be an `impl Trait`, which counts as
     /// if it did something, as in rustc.
     pub fn drops_now(&self, t: Ty) -> bool {
         match self.nd(t) {
-            0 => false,
-            1 => !self.hasp(t),
+            Answer::No => false,
+            Answer::Maybe => !self.hasp(t),
             _ => true,
         }
     }
     #[inline(never)]
-    fn find_nd(&self, t: Ty) -> u8 {
+    fn find_nd(&self, t: Ty) -> Answer {
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
         if DEPTH.get() > 200 {
             if let Tk::Closure(..) = self.tys[t as usize] {
@@ -42,29 +44,29 @@ impl G {
         }
         let level = Nest::on(&DEPTH);
         let r = if !*self.dr {
-            0
+            Answer::No
         } else {
             match self.tys[t as usize] {
-                Tk::Param(_) | Tk::Proj(..) => 1,
-                Tk::Dyn(..) => 2,
+                Tk::Param(_) | Tk::Proj(..) => Answer::Maybe,
+                Tk::Dyn(..) => Answer::Yes,
                 Tk::Array(e, n) => {
                     if n.is_zero() {
-                        0
+                        Answer::No
                     } else {
                         self.nd(e)
                     }
                 }
                 Tk::Slice(e) => self.nd(e),
-                Tk::App(a, ..) if self.is_lang(a, La::MANUALLY) => 0,
-                Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a].drop.is_some() => 2,
-                Tk::App(a, ..) if self.is_lang(a, La::MAYBE_UNINIT) => 0,
-                _ => self.drop_fields(t).iter().map(|x| self.nd(x.2)).max().unwrap_or(0),
+                Tk::App(a, ..) if self.is_lang(a, La::MANUALLY) => Answer::No,
+                Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a].drop.is_some() => Answer::Yes,
+                Tk::App(a, ..) if self.is_lang(a, La::MAYBE_UNINIT) => Answer::No,
+                _ => self.drop_fields(t).iter().map(|x| self.nd(x.2)).max().unwrap_or(Answer::No),
             }
         };
         drop(level);
         // A closure may hold an opaque type, which is known only later.
-        if r != 1 || self.hasp(t) {
-            self.nds[t].fetch_or(r + 1, Relaxed);
+        if r != Answer::Maybe || self.hasp(t) {
+            self.nds[t].fetch_or(r as u8 + 1, Relaxed);
         }
         r
     }
@@ -72,7 +74,7 @@ impl G {
     /// `Peekable<I>` with an `I::Item`? What the arguments need does not tell then.
     #[cold]
     pub fn nd_items(&self, t: Ty, seen: &mut Vec<Ty>) -> bool {
-        if self.nd(t) != 1 || seen.contains(&t) {
+        if self.nd(t) != Answer::Maybe || seen.contains(&t) {
             return false;
         }
         seen.push(t);
@@ -133,7 +135,7 @@ impl G {
         if self.is_union(t) {
             return vec![];
         }
-        self.parts(t, |t| self.nd(t) != 0)
+        self.parts(t, |t| self.nd(t) != Answer::No)
     }
     /// The same for a value of which the parts that are `kid`s are taken care of one by one: of an array these and the
     /// runs between them, last first.

@@ -425,7 +425,7 @@ impl G {
             let x = self.consts.at(i);
             // Each of the ways to read a body has numbers of its own, and nobody reads one twice the same way, but
             // where the first time did not end.
-            debug_assert!(x.state != 2, "a constant that others may use is written again");
+            debug_assert!(x.state != ValueIs::Known, "a constant that others may use is written again");
             *x = c;
             return i;
         }
@@ -1081,7 +1081,7 @@ pub fn make<C: crate::cg::Gen + 'static>(
         fns.extend((0..nf).map(|i| one(kept(i), i)));
         clos.extend((0..nc).map(|i| one(kept(nf + i), nf + i)));
         consts.extend((from[3] as usize..g.consts.len()).map(|c| ConstId::at(c as u32)).map(|c| {
-            if g.consts[c].state == 2 && g.consts[c].np != 0 {
+            if g.consts[c].state == ValueIs::Known && g.consts[c].np != 0 {
                 one(g.kbodies.raw_get(c), usize::MAX)
             } else {
                 0

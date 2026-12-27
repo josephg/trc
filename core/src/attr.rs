@@ -3416,6 +3416,25 @@ pub fn each_field(g: &G, a: &crate::glob::Adt, ty: bool, mut f: impl FnMut(&crat
     std::panic::resume_unwind(Box::new(e))
 }
 
+/// What has to be derived for trait `tr`: that and what it stands on. Nothing if it is none that can be.
+pub fn derived_with(g: &G, tr: TraitId) -> Vec<&'static str> {
+    if !g.in_lib(g.traits[tr].module) {
+        return vec![];
+    }
+    match g.name(g.traits[tr].name) {
+        "Clone" => vec!["Clone"],
+        "Copy" => vec!["Clone", "Copy"],
+        "Debug" => vec!["Debug"],
+        "Default" => vec!["Default"],
+        "Hash" => vec!["Hash"],
+        "PartialEq" => vec!["PartialEq"],
+        "Eq" => vec!["Eq", "PartialEq"],
+        "PartialOrd" => vec!["PartialEq", "PartialOrd"],
+        "Ord" => vec!["Eq", "Ord", "PartialEq", "PartialOrd"],
+        _ => vec![],
+    }
+}
+
 /// Where a `derive` of the type whose name is at `q` names trait `name`: rustc says that calls in what it wrote are
 /// there. `q` if that is not found.
 pub fn derive_at(g: &G, q: u32, name: u32) -> u32 {

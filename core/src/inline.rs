@@ -770,9 +770,13 @@ impl Inl {
             if !x.derived() && g.tok(x.body) >> 6 > 8 * self.limit(of).max(HINTED) as u32 {
                 return None;
             }
-            if let Some(k) = g.body(f.into()) {
+            if let Some(k) = g.body(f.into()).filter(|_| !crate::instances::is_of_allocator(g, f)) {
                 k
             } else {
+                if crate::instances::is_of_allocator(g, f) {
+                    let fx = self.first.get_or_insert_with(|| crate::fx::Fx::new(g));
+                    return Some(crate::instances::dep_body(g, f, fx));
+                }
                 if let Some(k) = g.old_ir(crate::pre::FNIR, f.bits()) {
                     crate::instances::body_slot(g, f.into()).put(k);
                     return Some(k);

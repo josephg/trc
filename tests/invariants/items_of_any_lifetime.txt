@@ -26,7 +26,7 @@ ok: #2021 fn m<Y>(f:&dyn for<'d> Fn(&'d [u8])-> <Y as Yk<'d>>::Out) where for<'a
 ok: #2021 fn g<'d>(x:&'d [u8])->Sc<'d>{Sc(x)} fn m() { ap::<Sc<'static>,_>(g) }
 E0308 BUT implementation-of-Fn-is-not-general-enough: #2021 fn g<'d>(x:&'d [u8])->Sc<'static>{Sc(&[])} fn m() { ap::<Sc<'static>,_>(g) }
 ok: #2021 fn m<Y>(f:for<'d> fn(&'d [u8])-> <Y as Yk<'d>>::Out) where for<'a> Y:Yk<'a> { let g:for<'e> fn(&'e [u8])-> <Y as Yk<'e>>::Out=f; }
-ok BUT internal-compiler-error-the-borrow-checker-is-undecided-a: #2021 fn m<Y>(f:for<'d> fn(&'d [u8])-> <Y as Yk<'d>>::Out)->for<'d> fn(&'d [u8])-> <Y as Yk<'d>>::Out where for<'a> Y:Yk<'a> { f }
+ok BUT internal-compiler-error-the-borrow-checker-is-undecided-a,the-compiler-could-not-decide-something-while-it-looked: #2021 fn m<Y>(f:for<'d> fn(&'d [u8])-> <Y as Yk<'d>>::Out)->for<'d> fn(&'d [u8])-> <Y as Yk<'d>>::Out where for<'a> Y:Yk<'a> { f }
 ok: #2021 struct H<Y:for<'a> Yk<'a>>{f:for<'d> fn(&'d [u8])-> <Y as Yk<'d>>::Out} fn m<Y:for<'a> Yk<'a>>(f:for<'d> fn(&'d [u8])-> <Y as Yk<'d>>::Out)->H<Y>{ H{f} } fn n<Y:for<'a> Yk<'a>>(h:H<Y>){ ap::<Y,_>(h.f) }
 ok: #2021 fn m(f:for<'d> fn(&'d [u8])->&'d u8)->for<'d> fn(&'d [u8])->&'d u8 { f } fn n(f:fn(&[u8])->&u8)->fn(&'static [u8])->&'static u8 { m(f) }
 E0308: #2021 fn m<'q>(f:fn(&'q [u8])->&'q u8)->fn(&[u8])->&u8 { f }

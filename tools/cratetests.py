@@ -102,7 +102,7 @@ MANY = 40  # so many tests at most are run by themselves
 
 
 def limits(memory=MEMORY, seconds=CPU_SECONDS):
-    resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds))
+    resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds + 5))  # the first is SIGXCPU, which nothing else sends; at the second it would be SIGKILL
     if sys.platform == "linux":
         resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
 
@@ -342,6 +342,8 @@ class Project:
                                   timeout=seconds, stdin=subprocess.DEVNULL, preexec_fn=lambda: limits(1 << 42 if self.wasm else MEMORY, max(CPU_SECONDS, 0 if MAC else 4 * seconds)))
         except subprocess.TimeoutExpired as late:
             return "no end", (late.stdout or b"").decode(errors="replace"), ""
+        if done.returncode in (128 + signal.SIGXCPU, -signal.SIGXCPU):  # too much processor time is too long, no crash
+            return "no end", done.stdout, done.stderr
         return done.returncode, done.stdout, done.stderr
 
     def tests(self, program):
@@ -431,7 +433,9 @@ class Comparison:
             if len(bad) > MANY:
                 self.good -= len(bad) - MANY
                 self.failures.append((target, f"{len(bad) - MANY} more tests", ""))
-            if code not in (0, 101):
+            # Where five times rustc's time is more than MOST, a program that isn't through by then may only be slow: `slow` tells it, and each test was looked at by itself.
+            only_slow = code == "no end" and TIMES * self.seconds.get(target, 0) > MOST and len(bad) <= MANY and not any(failed[0] == target for failed in self.failures)
+            if code not in (0, 101) and not only_slow:
                 self.failures.append((target, WHOLE, f"{how_it_ended(code)}\n{output[-1500:]}"))
 
     def culprits(self, project, program, code):

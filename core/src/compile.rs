@@ -356,6 +356,7 @@ fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize,
     let errs = Errors::default();
     let places: VArr<FnPlace, FnId> = VArr::new(g.fns.len() + 1);
     places.set_len(g.fns.len());
+    project::Code::choose(g);
     // This may be the first program that makes code in its way.
     crate::instances::first_codes::<C>(g);
     // What any program has, and what is called from outside.
@@ -568,8 +569,8 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         orders: o.given.clone(),
         only_lib: job.only_lib,
         codes: Default::default(),
-        made: shared::Stages::over(fresh(job, if project::on() { 1 << 26 } else { 1 })),
-        calls: fresh(job, if project::on() { 1 << 30 } else { 1 }),
+        made: Phase::new(shared::Stages::over(fresh(job, if project::on() { 1 << 26 } else { 1 }))),
+        calls: Phase::new(fresh(job, if project::on() { 1 << 30 } else { 1 })),
         objcode: fresh(job, if project::on() { 1 << 24 } else { 1 }),
         numbers: Default::default(),
         connected: Default::default(),
@@ -580,7 +581,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         own_cells: Default::default(),
         late_drops: false.into(),
         allocs: Default::default(),
-        pbatch: fresh(job, 1 << 26),
+        pbatch: Phase::new(fresh(job, 1 << 26)),
         firsts: Default::default(),
         old: Phase::new(pre::Old::default()),
         libopt: o.libopt,
@@ -625,6 +626,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         lasts: Default::default(),
         bigs: Default::default(),
         galloc: Default::default(),
+        own_allocs: Default::default(),
         customs: Default::default(),
         std: Default::default(),
         unseen: Phase::new(Unseen { name: false, alloc: NONE, std: NONE }),
@@ -1098,7 +1100,8 @@ fn declare(g: &'static G, job: &Job, chunks: Vec<collect::Chunk>) {
     // Files that macros name may have added some.
     *g.nsym.get_mut() = g.syms.count();
     *g.files.known.get_mut() = job.assets.clone();
-    *g.files.kept.get_mut() = makes_image(job);
+    // In a project there is none: who needs a file in a body reads it then, also when a library is long done.
+    *g.files.kept.get_mut() = makes_image(job) && job.win.no == 0;
     g.assets();
     if !o.rlib.is_empty() {
         link::check_static_libs(g);
@@ -1548,7 +1551,7 @@ fn builtin(g: &G) {
         ns: 1,
         na: 1,
         nb: 1,
-        state: 2,
+        state: BoundsAre::Read,
         sized: true,
         auto: false,
         uns: false,

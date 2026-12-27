@@ -2,7 +2,7 @@
 //! `let` or the result of the fn. That stands in the tokens around the value, so nothing is noted while a body is read.
 //! Only for errors.
 use crate::attr;
-use crate::fail::{Labelled, Remark};
+use crate::fail::{unless_wrong, Labelled, Remark};
 use crate::glob::*;
 use crate::lex::Token;
 use crate::lex::{k, kw, s};
@@ -21,8 +21,8 @@ pub struct Reasons {
 /// What asks for the type `wanted` of the value at `from`. `label`: what stands beside that.
 #[cold]
 pub fn reasons(g: &G, from: u32, wanted: &str, label: &str) -> Reasons {
-    let mut found = guard(|| reason(g, from, wanted, label)).unwrap_or_default();
-    let parameter = |role: &str| guard(|| type_parameter(g, from, role, label)).ok().flatten();
+    let mut found = unless_wrong(|| reason(g, from, wanted, label)).unwrap_or_default();
+    let parameter = |role: &str| unless_wrong(|| type_parameter(g, from, role, label)).flatten();
     let (expected, other) = (parameter("expected"), parameter("found"));
     if expected.is_some() && other.is_some() {
         found.remarks.extend(of_two_parameters());
@@ -147,7 +147,7 @@ fn result_of_closure(g: &G, open: u32) -> Option<u32> {
     let start = opener(g, open);
     let arrow = (start + 1..open).rev().find(|q| g.tok(*q) == k::ARROW)?;
     let is_closure = matches!(g.tok(arrow - 1), k::OR | k::OROR);
-    (is_closure && guard(|| g.skip_ty(arrow + 1)).ok()? == open).then_some(arrow + 1)
+    (is_closure && unless_wrong(|| g.skip_ty(arrow + 1))? == open).then_some(arrow + 1)
 }
 
 /// What is said of the place whose `=` is at `sign`. A variable has its type from where it is declared.
@@ -276,6 +276,12 @@ fn own_bodies(g: &G) -> impl Iterator<Item = (&Func, std::ops::Range<u32>)> {
     own_fns(g).filter(|f| f.body != 0).map(|f| (f, f.body..g.behind_tree(f.body)))
 }
 
+/// The innermost fn in whose body `tok` is, by its number.
+pub fn fn_id_around(g: &G, tok: u32) -> Option<FnId> {
+    let around = fn_around(g, tok)?;
+    g.own_fns().find(|f| std::ptr::eq(&g.fns[*f], around))
+}
+
 /// The innermost fn in whose body `tok` is.
 pub fn fn_around(g: &G, tok: u32) -> Option<&Func> {
     let around = own_bodies(g).filter(|(_, body)| body.contains(&tok));
@@ -285,6 +291,23 @@ pub fn fn_around(g: &G, tok: u32) -> Option<&Func> {
 /// The token with the name of a fn, if that is written.
 pub fn name_of(g: &G, f: &Func) -> Option<u32> {
     Some(g.fn_word(f)? + 1)
+}
+
+/// Where the type parameter `name` or the argument `impl Trait` of that name is declared that is in scope at `tok`.
+pub fn declared_param(g: &G, tok: u32, name: &str) -> Option<Labelled> {
+    if tok >= crate::X0 {
+        return None;
+    }
+    if !name.starts_with("impl ") {
+        let tok = crate::helps::declaration_of(g, tok, name)?;
+        return Some(Labelled { tok, extent: Extent::Token, label: String::new() });
+    }
+    let f = fn_around(g, tok)?;
+    let types = (0..f.nparams).map(|i| spans::sig_type(g, f.sig, i));
+    let mut own = types.filter(|q| g.tok(*q) == kw(s::IMPL));
+    let is_it = |q: &u32| crate::requires::as_written(g, *q, g.skip_ty(*q)).replace('+', " + ") == name;
+    let found = own.clone().find(is_it).or_else(|| own.next())?;
+    Some(Labelled { tok: found, extent: Extent::Type, label: String::new() })
 }
 
 /// Where the type parameter is declared that the label says was expected, or found.
@@ -391,7 +414,7 @@ fn argument_of_call(g: &G, value: &Value, label: &str) -> Option<Reasons> {
     let whole = spans::primary_start(g, name + 1);
     reasons
         .remarks
-        .extend(guard(|| result_by_argument(g, whole, open, value, label)).unwrap_or_default());
+        .extend(unless_wrong(|| result_by_argument(g, whole, open, value, label)).unwrap_or_default());
     // What a macro of the library has made has no place that could be shown.
     let is_made = !g.own(callee.name) && g.srcpos(callee.name) != callee.name;
     if callee.name != 0 && !is_made {

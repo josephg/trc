@@ -476,7 +476,7 @@ impl Fx<'_> {
                     (false, true) => ("forget", l::forgetting_references),
                     (false, false) => ("forget", l::forgetting_copy_types),
                 };
-                if !is_ref && (ty & LOCAL != 0 || self.builtin(COPY, ty) == 0) {
+                if !is_ref && (ty & LOCAL != 0 || self.builtin(COPY, ty) == Answer::No) {
                     return;
                 }
                 let what = if is_ref {

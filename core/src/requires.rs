@@ -3,7 +3,7 @@
 //! found again by the names around the place. Only for errors, and in doubt nothing is said.
 use crate::around::{around_argument, own_fns, Reasons, Value};
 use crate::attr;
-use crate::fail::{Labelled, Remark};
+use crate::fail::{unless_wrong, Labelled, Remark};
 use crate::glob::*;
 use crate::lex::Token;
 use crate::lex::{k, kw, odd, s};
@@ -13,7 +13,7 @@ use crate::spans;
 /// What asks at `at` for trait `tr`, which the type called `name` has not.
 #[cold]
 pub fn reasons(g: &G, at: u32, tr: TraitId, name: &str) -> Reasons {
-    guard(|| required(g, at, tr, name)).unwrap_or_default()
+    unless_wrong(|| required(g, at, tr, name)).unwrap_or_default()
 }
 
 fn required(g: &G, at: u32, tr: TraitId, name: &str) -> Reasons {
@@ -70,7 +70,7 @@ pub fn bound_of(g: &G, name: u32, tr: TraitId) -> Option<Remark> {
         let [item] = &items[..] else { return None };
         Some(item.remark(g, &item.bound(g, tr, &Which::Any)?))
     };
-    guard(find).ok().flatten()
+    unless_wrong(find).flatten()
 }
 
 /// Which type of an item it is that has to implement the trait.
@@ -98,7 +98,7 @@ struct User {
 /// What the type or value at `at` is used for, the most likely first.
 fn users(g: &G, at: u32) -> Vec<User> {
     let mut users = vec![];
-    if let Some(open) = guard(|| around_argument(g, &Value::around(g, at))).ok().flatten() {
+    if let Some(open) = unless_wrong(|| around_argument(g, &Value::around(g, at))).flatten() {
         let mut name = open - 1;
         if matches!(g.tok(name), k::GT | k::SHR) {
             name = spans::open_angle(g, name) - 2;

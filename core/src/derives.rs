@@ -401,7 +401,7 @@ pub fn copies(g: &'static G, fx: &mut fx::Fx) {
             fx.enter_wf(im.b0, im.nb, None, im.tok);
             for f in g.fields.slice(a.f0 as usize, a.nf as usize) {
                 let t = fx.nz(g.subst(f.ty, l));
-                if fx.builtin(COPY, t) != 2 {
+                if fx.builtin(COPY, t) != Answer::Yes {
                     not_copy(g, im.tok, &format!("a field is `{}`, which is not `Copy`", g.tyname(t))).raise();
                 }
             }
@@ -453,7 +453,7 @@ pub fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
                         return;
                     }
                     let t = fx.nz(f.ty);
-                    if fx.builtin(tr, t) != 2 {
+                    if fx.builtin(tr, t) != Answer::Yes {
                         if tr == CLONE {
                             fail(a.tok - 1, format!("the trait bound `{}: Clone` is not satisfied", g.tyname(t)));
                         }
