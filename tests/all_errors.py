@@ -33,6 +33,10 @@ import messages  # noqa: E402
 import rustversion  # noqa: E402
 
 
+# DERUST_BORROWCK=no tests all else: what tests/needs_borrowck.txt names has errors that only the borrow checker tells.
+WITHOUT = set((HERE / "needs_borrowck.txt").read_text().splitlines()) if os.environ.get("DERUST_BORROWCK") == "no" else set()
+
+
 def said(command, source, directory):
     """What a compiler says about `source`, which it must reject."""
     command = [*command, "--edition", "2021", str(source), "-o", f"{directory}/out"]
@@ -94,11 +98,15 @@ def main():
     failed = 0
     with tempfile.TemporaryDirectory() as directory:
         for source in sources:
+            if f"tests/{source.relative_to(HERE)}" in WITHOUT if source.is_relative_to(HERE) else False:
+                continue
             why = failure(compiler, source, directory)
             print(f"FAIL {source.name}:\n{why}" if why else f"ok {source.name}")
             failed += bool(why)
         lines = [] if files else (HERE / "all_errors" / "first_errors.txt").read_text().splitlines()
         for line in lines:
+            if f"first_errors.txt: {line}" in WITHOUT:
+                continue
             why = failure_of_line(compiler, line, directory)
             print(f"FAIL {line}:\n{why}" if why else f"ok {line}")
             failed += bool(why)

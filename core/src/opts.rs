@@ -7,15 +7,29 @@ use crate::target::{self, Target};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// Lints that the options turn off or make a warning, `*` for all.
-static OFF: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-pub fn lint_off(name: &str) -> bool {
-    OFF.get().is_some_and(|l| l.iter().any(|x| x == "*" || x == name))
+/// What the options say of lints, of names in `cfg` and to the linker. Each crate of a project has its own.
+#[derive(Default)]
+pub struct Given {
+    /// Lints that they turn off or make a warning, `*` for all.
+    off: Vec<String>,
+    /// What `-F` says.
+    pub forbid: Vec<String>,
+    pub lints: crate::lint::Said,
+    /// Crates given with `--extern nounused:NAME=FILE`: that nothing names them is no lint.
+    pub silent: Vec<String>,
+    /// If there is something to check.
+    pub cfgs: Option<crate::checkcfg::Expected>,
+    pub link: crate::linkargs::Args,
+}
+impl Given {
+    pub fn lint_off(&self, name: &str) -> bool {
+        self.off.iter().any(|x| x == "*" || x == name)
+    }
 }
 /// Is a lint that is an error if nothing is said switched off, or does the program say something of it?
 #[cold]
 pub fn lint_named(g: &crate::glob::G, name: &str) -> bool {
-    lint_off(name)
+    g.orders.lint_off(name)
         || g.syms.find(name).is_some_and(|n| {
             g.files.own().iter().any(|c| {
                 g.toks_at(c.base, c.base + c.n)
@@ -25,6 +39,7 @@ pub fn lint_named(g: &crate::glob::G, name: &str) -> bool {
 }
 #[derive(Clone)]
 pub struct Opts {
+    pub given: std::sync::Arc<Given>,
     pub input: String,
     pub target: &'static Target,
     pub threads: usize,
@@ -637,23 +652,25 @@ pub fn parse(args: &[String]) -> Opts {
             );
         }
     }
-    let _ = crate::attrform::FORBID.set(
-        l.iter()
+    let mut orders = Given {
+        forbid: l
+            .iter()
             .filter(|x| matches!(x.0, "-F" | "--forbid"))
             .flat_map(|x| x.1.split(','))
             .map(|x| x.replace('-', "_"))
             .collect(),
-    );
-    let _ = crate::lint::SAID.set(crate::lint::Said::new(&l));
+        lints: crate::lint::Said::new(&l),
+        ..Default::default()
+    };
     if has("--check-cfg") && !has("--library") {
         let x = crate::checkcfg::Expected::new(&all("--check-cfg")).unwrap_or_else(|e| bad(e));
         if last("--cap-lints") != Some("allow") {
-            let _ = crate::checkcfg::EXPECTED.set(x);
+            orders.cfgs = Some(x);
         }
     }
     if !has("--library") {
         for c in all("--cfg") {
-            if let Some(m) = crate::lint::own_cfg(c) {
+            if let Some(m) = crate::lint::own_cfg(c, &orders.lints) {
                 bad(m);
             }
         }
@@ -679,6 +696,11 @@ pub fn parse(args: &[String]) -> Opts {
             .find_map(|x| x.split_once('=').filter(|x| x.0 == n).map(|x| x.1.to_string()))
             .unwrap_or_default()
     };
+    // For tests of all else, while the borrow checker is written anew: DERUST_BORROWCK says it where the call does not.
+    let borrowck = Some(codegen("borrowck"))
+        .filter(|x| !x.is_empty())
+        .or_else(|| std::env::var("DERUST_BORROWCK").ok())
+        .unwrap_or_default();
     let wish: Vec<&str> = all("-C").iter().filter_map(|x| x.strip_prefix("target-feature=")).collect();
     let features =
         crate::features::chosen(target.arch, target.base, &codegen("target-cpu"), &wish).unwrap_or_else(|e| bad(e));
@@ -883,14 +905,14 @@ pub fn parse(args: &[String]) -> Opts {
         bad("`-Z layout-seed` does nothing for wasm: the engine decides where code goes".into())
     }
     crate::INSIDE.store(has("--library"), std::sync::atomic::Ordering::Relaxed);
-    let _ = OFF.set(if last("--cap-lints").is_some_and(|x| matches!(x, "allow" | "warn")) {
+    orders.off = if last("--cap-lints").is_some_and(|x| matches!(x, "allow" | "warn")) {
         vec!["*".into()]
     } else {
         l.iter()
             .filter(|x| matches!(x.0, "-A" | "-W" | "--allow" | "--warn" | "--force-warn"))
             .map(|x| x.1.replace('-', "_"))
             .collect()
-    });
+    };
     if let (true, Some(d)) = (has("--library"), last("--rust-src")) {
         crate::realstd::overlay(d, target, &name);
     }
@@ -900,13 +922,14 @@ pub fn parse(args: &[String]) -> Opts {
         bad("remapping `documentation` path scope requested but `-Zunstable-options` not specified".into());
     }
     let mut o = Opts {
+        given: Default::default(),
         features,
-        nll: codegen("borrowck") == "nll",
-        full: codegen("borrowck") == "full",
+        nll: borrowck == "nll",
+        full: borrowck == "full",
         bck: if has("--library") {
             0
         } else {
-            match codegen("borrowck").as_str() {
+            match borrowck.as_str() {
                 "" | "yes" | "on" | "nll" | "full" => crate::fx::borrowck::CHECK,
                 "no" | "off" => 0,
                 "show" => crate::fx::borrowck::SHOW,
@@ -1021,7 +1044,7 @@ pub fn parse(args: &[String]) -> Opts {
         };
         o.externs.push((n.into(), f));
     }
-    let _ = crate::lint::SILENT.set(silent);
+    orders.silent = silent;
     // Of a crate that is given twice, once without `noprelude`, the name is known.
     o.no_prelude.retain(|n| !in_prelude.contains(&n.as_str()));
     // `[KIND[:MODIFIERS]=]NAME[:RENAME]`
@@ -1106,12 +1129,13 @@ pub fn parse(args: &[String]) -> Opts {
             .map(|x| (x.0.ends_with('s'), x.1))
             .collect();
         if !given.is_empty() {
-            crate::linkargs::set(&given);
-            let a = crate::linkargs::args();
+            orders.link = crate::linkargs::of(&given);
+            let a = &orders.link;
             o.libs.extend(a.libs.iter().cloned());
             crate::image::DIRS.lock().unwrap().extend(a.dirs.iter().cloned());
         }
     }
+    o.given = std::sync::Arc::new(orders);
     // `--image`: on that instead, or on `none`.
     if !alone && last("--image").is_none() {
         let failed = |e: String| -> ! {

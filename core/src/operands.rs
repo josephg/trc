@@ -104,7 +104,7 @@ impl Fx<'_> {
         let sign = g.tok(at);
         let is_comparison = matches!(sign, k::EQEQ | k::NE | k::LT | k::GT | k::LE | k::GE);
         let kinds = (self.operand_of(left), self.operand_of(right));
-        let (Some(of_left), Some(of_right), Some(tr)) = (kinds.0, kinds.1, self.trait_of_sign(sign)) else {
+        let (Some(of_left), Some(_), Some(tr)) = (kinds.0, kinds.1, self.trait_of_sign(sign)) else {
             e.raise()
         };
         if is_comparison && of_left != Operand::Literal {
