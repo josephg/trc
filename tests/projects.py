@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""tests/projects.py DERUST [TIMES] [-jN]: small projects, each compiled in one process (docs/design/engine.md) TIMES times (5) by N threads (8).
+"""tests/projects.py DERUST [TIMES] [-j N] [--plan FILE]: small projects, each compiled in one process (docs/design/engine.md) TIMES times (5), first by one thread, then by N (8).
 Each of its programs has to say what it should, and to be the same file every time. Needs nothing but the compiler: a build with debug assertions checks itself by this too."""
+import argparse
 import os
 import subprocess
 import sys
@@ -105,41 +106,88 @@ def plan(crates, at):
     return "\n".join(lines) + "\n"
 
 
-def run(derust, name, crates, times, threads):
-    bad, first = [], {}
-    with tempfile.TemporaryDirectory() as d:
-        at = Path(d)
-        (at / "plan").write_text(plan(crates, at))
-        for n in range(times):
-            programs = {c[0]: (at / f"{c[0]}-{c[0]}", c[4]) for c in crates if c[1] == "bin"}
-            for file, _ in programs.values():
-                file.unlink(missing_ok=True)
-            env = {**os.environ, "DERUST_WORLD": str(at / "plan")}
-            try:
-                r = subprocess.run([derust, "x.rs", threads], env=env, capture_output=True, text=True, timeout=60)
-            except subprocess.TimeoutExpired:
-                bad.append(f"{name}: hangs")
-                continue
-            if r.returncode != 0:
-                bad.append(f"{name}: exit {r.returncode}\n{(r.stderr + r.stdout)[-500:]}")
-                continue
-            for p, (file, says) in programs.items():
-                out = subprocess.run([file], capture_output=True, text=True, timeout=10).stdout.strip()
-                if out != says:
-                    bad.append(f"{name}: {p} says {out!r}, not {says!r}")
-                if first.setdefault(p, file.read_bytes()) != file.read_bytes():
-                    bad.append(f"{name}: {p} is another file than the first time")
+def build(derust, file, threads):
+    """Compiles all of a plan. What went wrong, or nothing."""
+    env = {**os.environ, "DERUST_WORLD": str(file)}
+    try:
+        r = subprocess.run([derust, "x.rs", threads], env=env, capture_output=True, text=True, errors="replace", timeout=120)
+    except subprocess.TimeoutExpired:
+        return "hangs"
+    said = r.stderr + r.stdout
+    if r.returncode != 0 or "panicked at" in said:
+        at = max(said.find("panicked at") - 80, 0)
+        return f"exit {r.returncode}\n{said[at:at + 600]}"
+
+
+def compare(name, programs, first):
+    """`programs`: (file, what it has to print or None). `first` keeps the files of the first time."""
+    bad = []
+    for file, says in programs:
+        if not file.exists():
+            bad.append(f"{name}: {file.name} is not there")
+            continue
+        if says is not None:
+            out = subprocess.run([file], capture_output=True, text=True, timeout=10).stdout.strip()
+            if out != says:
+                bad.append(f"{name}: {file.name} says {out!r}, not {says!r}")
+        if first.setdefault(file, file.read_bytes()) != file.read_bytes():
+            bad.append(f"{name}: {file.name} is another file than the first time")
     return bad
 
 
+def rounds(derust, name, at, programs, times, threads):
+    """The first time with one thread, all others with `threads`: always the same files."""
+    bad, first = [], {}
+    for n in range(times):
+        for file, _ in programs:
+            file.unlink(missing_ok=True)
+        wrong = build(derust, at / "plan", threads if n else "-j1")
+        bad += [f"{name}: {wrong}"] if wrong else compare(name, programs, first)
+    return bad
+
+
+def run(derust, name, crates, times, threads):
+    with tempfile.TemporaryDirectory() as d:
+        at = Path(d)
+        (at / "plan").write_text(plan(crates, at))
+        programs = [(at / f"{c[0]}-{c[0]}", c[4]) for c in crates if c[1] == "bin"]
+        return rounds(derust, name, at, programs, times, threads)
+
+
+def run_plan(derust, file, times, threads):
+    """A plan that was made from a build by cargo. In it `@OUT@` stands for the directory for all that is made."""
+    with tempfile.TemporaryDirectory() as d:
+        at = Path(d)
+        text = Path(file).read_text().replace("@OUT@", d)
+        (at / "plan").write_text(text)
+        programs = []
+        for line in text.splitlines():
+            words = line.split("\x1f")
+            for w in [*words, *(w.partition("=")[2] for w in words if w.startswith("\x1eOUT_DIR="))]:
+                if w.startswith(d) and not w.endswith(".rs"):
+                    (Path(w) if words[0] != "R" or w != words[2] else Path(w).parent).mkdir(parents=True, exist_ok=True)
+            if words[0] == "P":
+                option = {words[i]: words[i + 1] for i in range(len(words) - 1)}
+                extra = next((w.partition("=")[2] for w in words if w.startswith("extra-filename=")), "")
+                programs.append((Path(option["--out-dir"]) / (option["--crate-name"] + extra), None))
+        return rounds(derust, Path(file).stem, at, programs, times, threads)
+
+
 def main():
-    threads = next((a for a in sys.argv[1:] if a.startswith("-j")), "-j8")
-    args = [a for a in sys.argv[1:] if not a.startswith("-j")]
-    derust, times = os.path.abspath(args[0]), int(args[1]) if len(args) > 1 else 5
-    bad = [b for name, crates in PROJECTS.items() for b in run(derust, name, crates, times, threads)]
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("derust", type=os.path.abspath)
+    parser.add_argument("times", type=int, nargs="?", default=5)
+    parser.add_argument("-j", default="8", help="threads")
+    parser.add_argument("--plan", action="append", default=[], help="a plan to be compiled in place of the small projects")
+    args = parser.parse_args()
+    threads = f"-j{args.j}"
+    if args.plan:
+        bad = [b for p in args.plan for b in run_plan(args.derust, p, args.times, threads)]
+    else:
+        bad = [b for name, crates in PROJECTS.items() for b in run(args.derust, name, crates, args.times, threads)]
     for b in bad[:12]:
         print("BAD", b)
-    print(f"projects: {len(PROJECTS)} projects {times} times, {len(bad)} bad")
+    print(f"projects: {len(args.plan or PROJECTS)} projects {args.times} times, {len(bad)} bad")
     sys.exit(bool(bad))
 
 

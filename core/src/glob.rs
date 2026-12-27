@@ -747,6 +747,8 @@ pub struct G {
     /// By declared fn, or static `| attr::OWN`, of any crate below: what `Func::import` would say if only this program
     /// had the row. Of a project: see `G::connect`.
     pub connected: Phase<HashMap<u32, u32, Bh>>,
+    /// Objects of others that are something else in this program, see `G::change_object`.
+    pub changed_objs: Phase<HashMap<u32, Box<Obj>, Bh>>,
     /// See `Job::drops`: found too late.
     pub late_drops: AtomicBool,
     pub files: crate::load::Files,

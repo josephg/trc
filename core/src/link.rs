@@ -1202,7 +1202,7 @@ fn replace(g: &G, o: usize, bytes: Vec<u8>, relocs: Vec<(u32, u32, u32)>) {
         own: old.own,
         val: old.val,
     };
-    g.objs.set(o, Box::into_raw(Box::new(new)));
+    g.change_object(o, new);
 }
 
 /// A section whose bounds the program asks for: objects that stand for them, `true` for the end, and the statics in it.

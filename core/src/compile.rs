@@ -216,7 +216,7 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
         return Err(Stop::Again);
     }
     bodies.instances(&first, most, &size);
-    connect_asm_statics(g);
+    connect_statics(g);
     if *g.strict && !bodies.only_check && errs.none() {
         errs.list().extend(mention::walk(g, o.lib || o.cdylib));
     }
@@ -367,7 +367,7 @@ fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize,
         errs.tell(g)?;
         clock.mark("code");
         *g.own_cells.lock().unwrap() = g.cells.lock().unwrap().clone();
-        connect_asm_statics(g);
+        connect_statics(g);
         let mut missing = vec![];
         let order =
             told(g, guard(|| link::order(g, g.codes.all::<C>(), &[], &places, g.pbatch.raw(), &mut missing, &first)))?;
@@ -541,6 +541,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         objcode: fresh(job, if project::on() { 1 << 24 } else { 1 }),
         numbers: Default::default(),
         connected: Default::default(),
+        changed_objs: Default::default(),
         taken: Default::default(),
         lined: Default::default(),
         located: Default::default(),
@@ -1207,16 +1208,17 @@ fn arrange<C: Gen>(
     }
 }
 
-/// What is declared in an `extern` block and assembly defines, see `asm::sections`: the slot for the address of the
-/// static becomes a pointer to it, and nobody asks the loader.
-fn connect_asm_statics(g: &G) {
+/// What is declared in an `extern` block and assembly defines, see `asm::sections`, or a program for a library below it:
+/// the slot for the address of the static becomes a pointer to it, and nobody asks the loader.
+fn connect_statics(g: &G) {
     let statics = g.asm_statics.lock().unwrap();
-    if statics.is_empty() {
+    if statics.is_empty() && g.connected.is_empty() {
         return;
     }
     g.cells_here().lock().unwrap().retain(|&(cell, c)| {
-        let name = g.link_name_of(&g.consts[c as usize]);
-        let Some(&object) = statics.get(name) else { return true };
+        let own = g.meant(c | crate::attr::OWN).map(|own| g.consts[own as usize].obj);
+        let in_asm = || statics.get(g.link_name_of(&g.consts[c as usize])).copied();
+        let Some(object) = own.or_else(in_asm) else { return true };
         let pointer = Obj {
             unset: vec![],
             bytes: vec![0; g.pw as usize],
@@ -1227,7 +1229,7 @@ fn connect_asm_statics(g: &G) {
             var: true,
             val: false,
         };
-        g.objs.set(cell as usize, Box::into_raw(Box::new(pointer)));
+        g.change_object(cell as usize, pointer);
         false
     });
 }
