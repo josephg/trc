@@ -633,6 +633,9 @@ def compare(app, args, directory):
     problem = theirs.resolve()
     if problem:
         return {"verdict": "out", "why": problem}
+    # Our default says that the processor has more, and some crates need others for that: smol came to `aesni` in this way, 28 December 2026.
+    # If this fails, the build does and says why.
+    ours.cargo("fetch", "--target", cratetests.HOST)
     # What the crates took last time; a compilation that was stopped says nothing about that.
     known = {**(kept["crates"] if kept else {}), **(read_result(app, args) or {}).get("crates", {})}
     ours.limits = {crate: limit_of(seconds) for crate, seconds in known.items()}
