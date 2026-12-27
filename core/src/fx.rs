@@ -268,8 +268,7 @@ struct Ob {
     tr: u32,
     args: Ty,
     watch: u32,
-    /// `Written::raised_at`
-    tk: u32,
+    tk: Written,
     tried: u64,
 }
 /// Outcome of `select`: nothing, where-clause `env[i]`, impl with its arguments at `ltl[gv..]`, or not known yet.
@@ -3860,7 +3859,8 @@ impl<'g> Fx<'g> {
             self.used = true;
             let args = self.tuple(&[a, v]);
             let watch = self.open_var(a);
-            self.pending.push(Ob { tr: BIND | it, args, watch, tk, tried: 0 });
+            self.pending
+                .push(Ob { tr: BIND | it, args, watch, tk: Written::at(tk), tried: 0 });
         }
         v
     }
@@ -5101,7 +5101,7 @@ impl<'g> Fx<'g> {
             if self.is_var(me) || self.open_number(me) {
                 continue;
             }
-            let fit = self.fitting(tr, args, tk);
+            let fit = self.fitting(tr, args, Some(tk));
             if let [im] = fit[..] {
                 if self.told_by_only(&im, args) {
                     return true;
@@ -6671,7 +6671,7 @@ impl<'g> Fx<'g> {
                         }
                         let watch = self.open_var(a);
                         self.used = true;
-                        self.pending.push(Ob { tr: b.tr, args: a, watch, tk, tried: 0 });
+                        self.pending.push(Ob { tr: b.tr, args: a, watch, tk: site, tried: 0 });
                     } else {
                         self.oblige(b.tr, a, site);
                     }
@@ -6750,7 +6750,7 @@ impl<'g> Fx<'g> {
         if !self.plainly(tr, args) && !self.prove(tr, args, site) {
             self.used = true;
             let watch = self.open_var(args);
-            self.pending.push(Ob { tr, args, watch, tk: site.raised_at(), tried: 0 });
+            self.pending.push(Ob { tr, args, watch, tk: site, tried: 0 });
         }
     }
     /// The first unsolved variable in a type.
@@ -6894,11 +6894,7 @@ impl<'g> Fx<'g> {
         let call = self.pending[i].tk;
         let mut unmet = vec![(self.pending[i].tr, first)];
         for ob in self.pending.split_off(i + 1).into_iter().filter(|ob| ob.tk == call) {
-            unmet.extend(
-                guard(|| self.prove(ob.tr, ob.args, Written::at(ob.tk)))
-                    .err()
-                    .map(|e| (ob.tr, e)),
-            );
+            unmet.extend(guard(|| self.prove(ob.tr, ob.args, ob.tk)).err().map(|e| (ob.tr, e)));
         }
         self.tell_all_unmet(unmet)
     }
@@ -6909,12 +6905,12 @@ impl<'g> Fx<'g> {
         let open = self.openness(o.args);
         if open != 0 && open == o.tried {
             // With DERUST_STRICT, of a sample that is the same in each run: a long fn skips millions.
-            if self.g.watched && crate::util::mix(open, o.tk as u64) & 255 == 0 {
+            if self.g.watched && crate::util::mix(open, o.tk.raised_at() as u64) & 255 == 0 {
                 self.check_vain(o);
             }
             return false;
         }
-        if self.prove(o.tr, o.args, Written::at(o.tk)) {
+        if self.prove(o.tr, o.args, o.tk) {
             return true;
         }
         // The attempt may have told something of its own types.
@@ -6927,7 +6923,7 @@ impl<'g> Fx<'g> {
     fn check_vain(&mut self, o: Ob) {
         let waiting = self.pending.len();
         let note = self.note_links();
-        let proved = self.prove(o.tr, o.args, Written::at(o.tk));
+        let proved = self.prove(o.tr, o.args, o.tk);
         let told = self.end_note(&note);
         assert!(
             !proved && !told && self.pending.len() == waiting,
@@ -7060,9 +7056,9 @@ impl<'g> Fx<'g> {
         if let Some(&Ob { tr, args, tk, .. }) = self.pending.first() {
             if self.about_object(tr, args) {
                 let a = self.norm(args, false);
-                self.unproved(tr, a, Written::at(tk));
+                self.unproved(tr, a, tk);
             }
-            fail(tk, "type annotations needed");
+            CompileError::on(tk, "type annotations needed").raise();
         }
         if let Some(o) = self.opens.first() {
             fail(o.2, "type annotations needed");
@@ -11472,7 +11468,7 @@ impl<'g> Fx<'g> {
         }
         // What this text asks for it will ask for again, of new variables: nothing would tell the old ones any more.
         let again = m.p..self.p;
-        self.pending.retain(|o| !again.contains(&o.tk));
+        self.pending.retain(|o| !o.tk.token().is_some_and(|tok| again.contains(&tok)));
         self.p = m.p;
     }
     /// Do the tokens from `p0` to the cursor name a variable or a field, and not a fn?

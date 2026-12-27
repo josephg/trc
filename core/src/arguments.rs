@@ -129,7 +129,7 @@ impl Fx<'_> {
         }
         let mut e = e.clone().unlabelled();
         let plural = if missing.len().max(extra.len()) > 1 { "s" } else { "" };
-        let (text, way);
+        let (text, mut way);
         if extra.is_empty() {
             // Before which one they are to stand.
             let next = pairs.iter().find(|pair| pair.taken > missing[0]).map(|pair| &given[pair.given]);
@@ -150,6 +150,7 @@ impl Fx<'_> {
             for i in &extra {
                 let ty = given[*i]
                     .ty
+                    .filter(|ty| *ty != t::NEVER)
                     .map_or(String::new(), |ty| format!(" of type `{}`", self.found_name(given[*i].from, ty)));
                 let nth = if given.len() == 1 {
                     String::new()
@@ -160,15 +161,18 @@ impl Fx<'_> {
                 e = e.beside(given[*i].from, Extent::UpTo(given[*i].to), label);
             }
             text = format!("remove the extra argument{plural}");
-            let without = |i: &usize| {
-                let (from, to) = match (i.checked_sub(1), given.get(i + 1)) {
-                    (Some(before), _) => (given[before].to, given[*i].to),
-                    (None, Some(next)) => (given[*i].from, next.from),
-                    (None, None) => (given[*i].from, close),
-                };
-                Edit { from, to, is_behind: false, with: String::new() }
-            };
-            way = extra.iter().map(without).collect();
+            let without = |from: u32, to: u32| Edit { from, to, is_behind: false, with: String::new() };
+            // The first ones go with the comma behind them, others with the one before them.
+            let first_kept = (0..).zip(&extra).take_while(|(i, extra)| i == *extra).count();
+            way = vec![];
+            if first_kept != 0 {
+                // The next token is written again, so that the space before it goes too.
+                let kept = given.get(first_kept).map_or(close, |kept| kept.from);
+                let (start, end) = crate::marks::stretch(g, kept, Extent::Token, "");
+                let with = String::from_utf8_lossy(&g.src[start..end]).to_string();
+                way.push(Edit { from: given[0].from, to: kept + 1, is_behind: false, with });
+            }
+            way.extend(extra[first_kept..].iter().map(|i| without(given[i - 1].to, given[*i].to)));
         }
         if let Some(definition) = Callee::of_call(g, open) {
             e = e.remark(definition.defined_here(g, &missing));

@@ -228,7 +228,7 @@ impl Fx<'_> {
                 let ob = self
                     .pending
                     .iter()
-                    .find(|ob| ob.tk == e.tok && ob.tr & BIND != 0 && ob.tr >= OPQ)?;
+                    .find(|ob| ob.tk == Written::at(e.tok) && ob.tr & BIND != 0 && ob.tr >= OPQ)?;
                 // None is noted for `x += y`.
                 let sign = self.binops.iter().rev().find(|x| x.0 == e.tok)?.1;
                 let assigns = sign == 0;
@@ -289,7 +289,7 @@ impl Fx<'_> {
         if let Some(told) = self.of_operator(&e) {
             return told;
         }
-        let mut asked = self.pending.iter().find(|ob| ob.tk == e.tok).copied();
+        let mut asked = self.pending.iter().find(|ob| ob.tk == Written::at(e.tok)).copied();
         let of_bound = asked.and_then(|ob| {
             let args = self.norm(ob.args, false);
             // Not each question is one about a trait.

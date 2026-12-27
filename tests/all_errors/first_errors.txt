@@ -484,3 +484,5 @@ async fn f() { std::fs::read("a")?; }
 fn f(x: Result<u8, u8>) -> Option<u8> { let y = x.map(|v| v + 1)?; Some(y) }
 trait T { fn f(&self); } struct S; impl T for S { fn f(&self) { std::fs::read("a")?; } }
 const C: u8 = { let x: Option<u8> = Some(1); x? };
+fn none() {} fn f() { none(1, 2); }
+fn one(_: &str) {} fn f() { one(1, 2, "a", 3, 4); }
