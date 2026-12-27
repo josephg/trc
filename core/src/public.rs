@@ -46,7 +46,7 @@ struct Reach {
 impl Reach {
     fn new(s: &Scan) -> Reach {
         let g = s.g;
-        let root = *g.root;
+        let root = g.root.peek();
         let mut names: HashMap<u32, Vec<u32>> = HashMap::default();
         for e in g.names.new_ones() {
             if let Some(m) = e.owner().as_module() {
@@ -105,7 +105,7 @@ fn given_names(g: &G, m: u32, names: &HashMap<u32, Vec<u32>>) -> HashSet<u32> {
             let glob = g.globs[next as usize - 1];
             next = glob.next;
             let of = di(glob.target) as u32;
-            if dk(glob.target) == d::MOD && of >= *g.root && !from.contains(&of) {
+            if dk(glob.target) == d::MOD && of >= g.root.peek() && !from.contains(&of) {
                 from.push(of);
             }
         }

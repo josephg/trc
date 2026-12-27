@@ -558,7 +558,7 @@ fn derive(g: &G, p: u32, end: u32, r: &mut u32) {
         if g.tok(q).kind() == k::IDENT && g.tok(q - 1).kind() == k::IDENT {
             fail(q, format!("expected one of `(`, `,`, `::`, or `=`, found `{}`", g.name(g.tok(q).payload())));
         }
-        if *g.mac.procs && matches!(g.tok(q).kind(), k::IDENT | k::MACID) && g.tok(q + 1) == k::BANG {
+        if g.mac.procs.peek() && matches!(g.tok(q).kind(), k::IDENT | k::MACID) && g.tok(q + 1) == k::BANG {
             *r |= PROC;
             q += 1;
             continue;
@@ -573,7 +573,7 @@ fn derive(g: &G, p: u32, end: u32, r: &mut u32) {
                 {
                     (q, lib) = (e, true)
                 }
-                _ if *g.mac.procs => {
+                _ if g.mac.procs.peek() => {
                     *r |= PROC;
                     while g.tok(q + 1).kind() != k::COMMA && q + 2 < end {
                         q += 1;
@@ -597,14 +597,14 @@ fn derive(g: &G, p: u32, end: u32, r: &mut u32) {
                 }
                 continue;
             }
-            None if *g.mac.procs && t.kind() == k::IDENT => {
+            None if g.mac.procs.peek() && t.kind() == k::IDENT => {
                 *r |= PROC;
                 continue;
             }
             _ => renamed_derive(g, q).unwrap_or_else(|| no_derive(g, q)),
         };
         // It may be a foreign one with the same name.
-        if !lib && *g.mac.shadow >> bit & 1 != 0 {
+        if !lib && g.mac.shadow.peek() >> bit & 1 != 0 {
             *r |= PROC;
             continue;
         }

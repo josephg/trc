@@ -1070,7 +1070,7 @@ pub fn with_kept<R>(g: &G, body: bool, f: impl FnOnce(&mut Fx<'static>) -> R) ->
             [const { std::cell::RefCell::new(vec![]) }; 2]
         };
     }
-    let g: &'static G = unsafe { &*(g as *const G) };
+    let g: &'static G = g.forever();
     // In a project a thread reads for one crate after the other: it keeps those for a few.
     const FEW: usize = 6;
     let mut fx = KEPT
@@ -1152,14 +1152,14 @@ impl std::ops::DerefMut for Scope {
 impl<'g> Fx<'g> {
     /// Have no names come since it was made, with an edit?
     pub fn has_all_names(&self) -> bool {
-        self.g.win.no == 0 || self.names == *self.g.nsym
+        self.g.win.no == 0 || self.names == self.g.nsym.peek()
     }
     pub fn new(g: &'g G) -> Self {
         MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Fx {
             g,
             one_way: None,
-            names: *g.nsym,
+            names: g.nsym.peek(),
             opat: Written::NOWHERE,
             huge: false,
             own_adt: None,
@@ -1184,7 +1184,7 @@ impl<'g> Fx<'g> {
             st: 0,
             last_text: (NOREF, 0),
             macs: !g.side.is_null(),
-            sited: if *g.mac.decls { crate::load::X0 } else { NONE },
+            sited: if g.mac.decls.peek() { crate::load::X0 } else { NONE },
             home: NONE,
             up: Default::default(),
             x: Box::new(X::new(g)),
@@ -1198,7 +1198,7 @@ impl<'g> Fx<'g> {
             kept: vec![],
             ltl: vec![],
             vars: vec![],
-            scope: Scope::new(*g.nsym + 1),
+            scope: Scope::new(g.nsym.peek() + 1),
             undo: vec![],
             pls: vec![],
             loopstack: vec![],
@@ -1505,13 +1505,13 @@ impl<'g> Fx<'g> {
                 return r;
             }
         }
-        if ns == 0 && *self.g.others {
+        if ns == 0 && self.g.others.peek() {
             let r = self.g.other_crate(m, sym);
             if r.is_some() {
                 return r;
             }
         }
-        if *self.g.prel == 0 {
+        if self.g.prel.peek() == 0 {
             return Def::NONE;
         }
         // The one of std is globs of globs.
@@ -1551,11 +1551,11 @@ impl<'g> Fx<'g> {
     /// which were looked at.
     #[inline]
     fn of_older(&self, x: Def) -> bool {
-        if dk(x) == d::MOD {
-            (di(x) as u32) < *self.g.staged
-        } else {
-            // Whatever it is: of a trait, for example, its number says nothing here, but then nothing is found either.
-            self.g.older_type(Ty::of_bits(di(x) as u32))
+        match dk(x) {
+            d::MOD => (di(x) as u32) < self.g.staged.peek(),
+            d::TYPE => self.g.older_type(x.ty()),
+            // A trait, for example: `using` asks whether the item itself is.
+            _ => true,
         }
     }
     /// Rejects the use at `tk` of `x` if that is an item of a library that needs a feature.
@@ -1593,10 +1593,10 @@ impl<'g> Fx<'g> {
             return Ok(self.lookup(m, sym, ns));
         }
         // Not in what is cached: core's own fns may be read here before.
-        if m == *self.g.intrm && !self.of_lib() {
+        if m == self.g.intrm.peek() && !self.of_lib() {
             self.g.by_accident(m, sym, self.p.max(1) - 1);
         }
-        if m == *self.g.intrm
+        if m == self.g.intrm.peek()
             && !self.of_lib()
             && self.g.gated(m, sym)
             && self.g.lookup_vis(m, sym, ns, self.module).0.is_some()
@@ -1877,7 +1877,7 @@ impl<'g> Fx<'g> {
     }
     pub fn reset(&mut self) {
         // Bodies of core may have used `d` before one of a crate that does not.
-        let used = std::mem::replace(&mut self.bdr, *self.g.mayd);
+        let used = std::mem::replace(&mut self.bdr, self.g.mayd.peek());
         self.dr = self.bdr;
         self.unw = self.bdr && self.g.unwinds;
         self.derefs = (0, 0); // by places, which expansions in another body have as well
@@ -3973,13 +3973,13 @@ impl<'g> Fx<'g> {
         if !self.inbody {
             return if a.is_local() {
                 self.newvar(false)
-            } else if g.hasp(a) || *g.ready < 2 {
+            } else if g.hasp(a) || g.ready.peek() < 2 {
                 g.intern(Tk::Proj(it, a))
             } else {
                 self.proj_conc(it, a, tk)
             };
         }
-        if self.conc(a) && *g.ready >= 2 {
+        if self.conc(a) && g.ready.peek() >= 2 {
             return self.proj_conc(it, a, tk);
         }
         if let Some(t) = self.try_proj(it, a, tk) {
@@ -4955,7 +4955,7 @@ impl<'g> Fx<'g> {
         if tr.is_trait() {
             // Deep down the same questions come again and again, as with the numbers of typenum: what is known is
             // remembered.
-            if depth > 2 && !self.coh && *self.g.ready >= 2 {
+            if depth > 2 && !self.coh && self.g.ready.peek() >= 2 {
                 let a = self.norm(args, false);
                 if self.conc(a) {
                     return self.g.holds(tr, a, 0)
@@ -6210,7 +6210,7 @@ impl<'g> Fx<'g> {
                 };
             }
         }
-        if tr <= FN && !(tr <= CLONE && *g.hc && self.by_hand(tr, me)) {
+        if tr <= FN && !(tr <= CLONE && g.hc.peek() && self.by_hand(tr, me)) {
             return if tr <= CLONE {
                 match self.builtin(tr, me) {
                     Answer::No => Pick::No,
@@ -6242,7 +6242,7 @@ impl<'g> Fx<'g> {
         // asked is not ruled out.
         if self.fuel == 0 && self.spec && depth > 0 && depth <= g.deep() {
             let a = self.norm(args, false);
-            return if self.conc(a) && *g.ready >= 2 && !self.coh && !g.holds(tr.into(), a, 0) {
+            return if self.conc(a) && g.ready.peek() >= 2 && !self.coh && !g.holds(tr.into(), a, 0) {
                 Pick::No
             } else {
                 Pick::Maybe
@@ -6363,7 +6363,7 @@ impl<'g> Fx<'g> {
         };
         // Variables and opaque types may have more than is known here, and before all impls are read one might be
         // missed.
-        if *g.ready < 3
+        if g.ready.peek() < 3
             || self.coh
             || mods(x) == 0
                 && matches!(self.lk(x), Lt::Var | Lt::IntVar | Lt::FloatVar | Lt::Opq(..) | Lt::Dyn(..))
@@ -6641,7 +6641,7 @@ impl<'g> Fx<'g> {
         if mods(t) != 0 {
             return Answer::sure(self.der(t).0 != MUTREF);
         }
-        let by_hand = *self.g.hc && self.by_hand(tr, t);
+        let by_hand = self.g.hc.peek() && self.by_hand(tr, t);
         if by_hand || self.asks_items(tr, t) {
             let t = self.norm(t, false);
             if t.is_local() {
@@ -7558,7 +7558,7 @@ impl<'g> Fx<'g> {
         if im.neg {
             return;
         }
-        if *g.ready >= 3 {
+        if g.ready.peek() >= 3 {
             self.sized_head(im);
         }
         if !g.feat(crate::mac::SPECIAL) {
@@ -9177,7 +9177,7 @@ impl<'g> Fx<'g> {
             crate::wording::wrong_count(tk, kind, name, "generic", takes, l.len() as u32).raise();
         }
         if np == 0 {
-            if self.inbody && *self.g.adtb {
+            if self.inbody && self.g.adtb.peek() {
                 self.wf(ty, tk);
             }
             return ty;
@@ -9214,7 +9214,7 @@ impl<'g> Fx<'g> {
             self.ltl.extend(l);
             self.newlt(Lt::App(a, Elems::own(s, np)))
         };
-        if *self.g.adtb {
+        if self.g.adtb.peek() {
             if self.inbody {
                 self.wf_app(a, r, tk);
             } else if self.g.adts[a].nb != 0 {
@@ -9953,7 +9953,7 @@ impl<'g> Fx<'g> {
     fn dead_branch(&mut self) {
         self.cold = self.pos();
         // A body of the library is the same for all programs: its code may be there already.
-        let strict = *self.g.strict && !self.g.in_lib(self.module);
+        let strict = self.g.strict.peek() && !self.g.in_lib(self.module);
         if self.gener || strict {
             self.raw(op::NOP, DEADB, t::UNIT, 0, 0);
             self.b.deadb = true;
@@ -13752,7 +13752,7 @@ impl<'g> Fx<'g> {
         let ty = e.ty();
         if mods(ty) == 0 {
             if let Some(a) = self.adt_of(ty) {
-                if *self.g.ready < 3 {
+                if self.g.ready.peek() < 3 {
                     self.g.early(a);
                 }
                 let a = self.g.adts[a];
@@ -15388,7 +15388,7 @@ impl<'g> Fx<'g> {
     /// Calls `clone`, or copies the bits where that is all it does.
     #[inline(never)]
     fn clone_(&mut self, base: usize, ty: Ty, dst: Dst) -> E {
-        if *self.g.hc && !self.flat(ty) {
+        if self.g.hc.peek() && !self.flat(ty) {
             self.b.gcalls.push((FCLONE.into(), self.b.gargs.len() as u32, 1));
             self.b.gargs.push(ty);
             return self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ty, base, dst, 0);
@@ -15418,7 +15418,7 @@ impl<'g> Fx<'g> {
     /// Is this body one of the library, or of another crate, which has been checked? Where the library does in
     /// constants what others may not, it says `rustc_do_not_const_check`.
     fn of_lib(&self) -> bool {
-        self.module < *self.g.root || self.g.in_core(self.module) || crate::inside()
+        self.module < self.g.root.peek() || self.g.in_core(self.module) || crate::inside()
     }
     /// May a constant call `fun`? One of a trait if the impl is `const`, which may show only when it runs. It may call
     /// anything behind a `return`.
@@ -15634,7 +15634,7 @@ impl<'g> Fx<'g> {
                         }
                     }
                     if dk(x) == d::FN {
-                        if !*self.g.sigs {
+                        if !self.g.sigs.peek() {
                             crate::ceval::early_sig(self.g, FnId::of(x));
                         }
                         if !plain && self.in_traits(name) && self.unstable(FnId::of(x)) {
@@ -15872,13 +15872,13 @@ impl<'g> Fx<'g> {
     /// core of which the program knows nothing.
     fn at_once(&mut self, x: Def, t: Ty, ty: Ty, name: u32, nt: u32) -> Def {
         let g = self.g;
-        if dk(x) == d::CANDS && g.cands[di(x)].next != 0 || *g.ready < 3 || self.dynamic(ty) {
+        if dk(x) == d::CANDS && g.cands[di(x)].next != 0 || g.ready.peek() < 3 || self.dynamic(ty) {
             return Def::NONE;
         }
         let x = if dk(x) == d::CANDS {
             self.pick(x, ty, nt)
         } else {
-            if !*g.sigs && dk(x) == d::FN {
+            if !g.sigs.peek() && dk(x) == d::FN {
                 crate::ceval::early_sig(g, FnId::of(x));
             }
             x
@@ -16034,7 +16034,7 @@ impl<'g> Fx<'g> {
                             if dk(m) != d::FN || is_fn_trait(tr) && !self.fn_methods() {
                                 continue;
                             }
-                            if !*self.g.sigs {
+                            if !self.g.sigs.peek() {
                                 crate::ceval::early_sig(self.g, FnId::of(m));
                             }
                             let f = &self.g.fns[FnId::of(m)];
@@ -16220,7 +16220,7 @@ impl<'g> Fx<'g> {
             || fun.nb != 0
             || fun.home.as_trait().is_none_or(|tr| tr < NBT)
             || !self.conc(x)
-            || *g.ready < 2
+            || g.ready.peek() < 2
             || !self.targs.is_empty()
             || !self.tq.is_empty()
         {
@@ -16365,7 +16365,7 @@ impl<'g> Fx<'g> {
             if of != x && !self.g.canon(of) && !self.may_be(of, x) {
                 return false;
             }
-            if !*self.g.sigs {
+            if !self.g.sigs.peek() {
                 crate::ceval::early_sig(self.g, FnId::of(f));
             }
             let i = FnId::of(f);
@@ -16388,7 +16388,7 @@ impl<'g> Fx<'g> {
                     f = self.pick(f, x, self.p);
                 }
                 if dk(f) == d::FN {
-                    if !*self.g.sigs {
+                    if !self.g.sigs.peek() {
                         crate::ceval::early_sig(self.g, FnId::of(f));
                     }
                     let i = FnId::of(f);
@@ -16431,7 +16431,7 @@ impl<'g> Fx<'g> {
     /// May `x` implement trait `tr`, by a bound on it (`env`) or else by an impl of a trait in scope?
     /// Is trait `tr` in scope here, so that its methods can be called?
     pub(super) fn is_in_scope(&mut self, tr: TraitId) -> bool {
-        !((tr > CLONE || *self.g.prel != 0 && self.g.prel_in(self.module) == NONE)
+        !((tr > CLONE || self.g.prel.peek() != 0 && self.g.prel_in(self.module) == NONE)
             && Some(tr) != self.own
             && (self.scoped(self.module, SCOPE | tr.bits(), 0).is_none()
                 || self.g.modules[self.module as usize].globs != 0 && self.hidden(tr))
@@ -16454,7 +16454,7 @@ impl<'g> Fx<'g> {
         if env {
             return !self.dynamic(x) || self.of_its_trait(tr, x);
         }
-        if self.g.traits[tr].np == 1 && *self.g.ready >= 2 && !self.coh {
+        if self.g.traits[tr].np == 1 && self.g.ready.peek() >= 2 && !self.coh {
             let x = self.sh(x);
             if self.conc(x) {
                 return self.g.holds(tr.into(), x, 0);
@@ -17606,13 +17606,13 @@ impl<'g> Fx<'g> {
             if g.in_core(self.module) {
                 g.old.making || g.old.nsym == 0 || n < g.old.nsym
             } else {
-                g.old.making || self.module < *g.root || !g.own(tk) || *g.lax.get_or_init(|| g.allows(n))
+                g.old.making || self.module < g.root.peek() || !g.own(tk) || *g.lax.get_or_init(|| g.allows(n))
             }
         })
     }
     /// Is the lint to be told at `tk`? In the program its level there decides, see lint.rs.
     fn judged(&self, tk: u32) -> bool {
-        !self.g.old.making && self.module >= *self.g.root && self.g.mine(tk) || !self.lax(tk)
+        !self.g.old.making && self.module >= self.g.root.peek() && self.g.mine(tk) || !self.lax(tk)
     }
     fn fits(&self, t: Ty, v: u128, tk: u32) -> bool {
         let l = self.g.layout(t);
@@ -18105,7 +18105,7 @@ impl<'g> Fx<'g> {
         }
         match dk(vd) {
             d::FN => {
-                if !*self.g.sigs {
+                if !self.g.sigs.peek() {
                     crate::ceval::early_sig(self.g, FnId::of(vd));
                 }
                 let b = self.args.len();
@@ -18461,7 +18461,7 @@ impl<'g> Fx<'g> {
         } else {
             AdtId::of(x)
         };
-        if *self.g.ready < 3 {
+        if self.g.ready.peek() < 3 {
             self.g.early(ai);
         }
         let a = self.g.adts[ai];
@@ -18755,7 +18755,7 @@ impl<'g> Fx<'g> {
                 let found = if mods(ty) != 0 {
                     false
                 } else if let Some(a) = self.adt_of(ty) {
-                    if *self.g.ready < 3 {
+                    if self.g.ready.peek() < 3 {
                         self.g.early(a);
                     }
                     let a = self.g.adts[a];
@@ -21813,7 +21813,7 @@ impl<'g> Fx<'g> {
         self.named.iter().rev().find(|n| n.0 as usize == i).map(|n| n.1)
     }
     fn push_var(&mut self, sym: u32, ty: Ty, v: V) {
-        if self.cmode | self.kctx || *self.g.growing {
+        if self.cmode | self.kctx || self.g.growing.peek() {
             self.name_local(v);
         }
         if let Some(l) = &mut self.lnt {
@@ -23351,7 +23351,7 @@ impl<'g> Fx<'g> {
         self.d.rel = true;
         let t = self.applied_alias1(a, l, tk, open);
         // The bounds of an alias are not checked, but those of the type it stands for are.
-        if self.inbody && *self.g.adtb {
+        if self.inbody && self.g.adtb.peek() {
             self.wf(t, tk);
         }
         t
@@ -23385,12 +23385,12 @@ impl<'g> Fx<'g> {
             x.np
         };
         if np == 0 && l.is_empty() {
-            let ty = if !ty.is_local() && self.g.hasj(ty) && *self.g.ready >= 2 {
+            let ty = if !ty.is_local() && self.g.hasj(ty) && self.g.ready.peek() >= 2 {
                 self.nz(ty)
             } else {
                 ty
             };
-            if self.inbody && *self.g.adtb {
+            if self.inbody && self.g.adtb.peek() {
                 self.wf(ty, tk);
             }
             return ty;
@@ -23422,7 +23422,7 @@ impl<'g> Fx<'g> {
             let t = self.g.subst(ty, &l);
             return if self.inbody {
                 let t = self.nz(t);
-                if *self.g.adtb {
+                if self.g.adtb.peek() {
                     self.wf(t, tk);
                 }
                 t
@@ -24843,7 +24843,7 @@ impl<'g> Fx<'g> {
         if core {
             use crate::pre::*;
             self.b.lib = g.libopt as u8 * OPT | if self.unmarked(fun.sig) { NOCHK } else { DEPENDS };
-        } else if fun.module < *g.root {
+        } else if fun.module < g.root.peek() {
             self.b.lib = self.checks(fun);
         }
         if fun.track && self.g.loud && !self.g.rt {
@@ -24885,9 +24885,9 @@ impl<'g> Fx<'g> {
                 FnCode::Constructor(x) => self.ctor_body(x, fret, &l, &pls),
                 FnCode::Start(_) => {
                     let l: Vec<E> = l.iter().zip(&pls).map(|(t, v)| E::new(*t, *v)).collect();
-                    if *g.testing {
+                    if g.testing.peek() {
                         self.tests(&l);
-                    } else if *g.procmac {
+                    } else if g.procmac.peek() {
                         self.macros(&l);
                     } else {
                         self.start(&l);
@@ -24965,7 +24965,7 @@ impl<'g> Fx<'g> {
         if self.kctx {
             self.const_drops(fun.body());
         }
-        if *self.g.growing && !self.of_lib() {
+        if self.g.growing.peek() && !self.of_lib() {
             self.endless_drops(fun.body());
         }
     }

@@ -43,7 +43,7 @@ impl G {
             );
         }
         let level = Nest::on(&DEPTH);
-        let r = if !*self.dr {
+        let r = if !self.dr.peek() {
             Answer::No
         } else {
             match self.tys[t] {
@@ -94,7 +94,7 @@ impl G {
             n => return n == 2,
         }
         let r = f();
-        if *self.ready >= 3 && !self.hasp(t) && !self.hasc(t) {
+        if self.ready.peek() >= 3 && !self.hasp(t) && !self.hasc(t) {
             x.fetch_or((1 + r as u8) << at, Relaxed);
         }
         r

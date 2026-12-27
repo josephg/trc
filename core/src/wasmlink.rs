@@ -382,7 +382,7 @@ impl<'g> Numbers<'g> {
                 of_fn[f.row()] = of_fn[same.row()];
             }
         }
-        if g.direct.bits() == u32::MAX && g.win.no == 0 {
+        if g.direct.peek().bits() == u32::MAX && g.win.no == 0 {
             for f in (NBF.row()..g.fns.len()).map(FnId::new) {
                 let x = &g.fns[f];
                 if let Some(same) = x.code.same().filter(|_| x.intr == 0) {
@@ -515,7 +515,7 @@ impl Memory {
     /// Places all that has no address yet: the statics and constants of the source, and `literals`. `ends` are the
     /// objects with an address in them that is known only at the end, and have no bytes.
     fn place(g: &G, mut object_at: Vec<u32>, stack: usize, ends: &[(usize, End)], literals: &[usize]) -> Memory {
-        let (start, made) = (g.base.objs as usize, *g.nstr1 as usize);
+        let (start, made) = (g.base.objs as usize, g.nstr1.peek() as usize);
         let all = || (start..made).chain(literals.iter().copied());
         let mut at = stack;
         for x in ends {
@@ -693,7 +693,7 @@ pub fn link(
     let exported = global_section(g, &mut o, &memory, told);
 
     let out = g.exported();
-    let main = g.main.is_some();
+    let main = g.main.peek().is_some();
     let wasi = g.target.name == "wasm32-wasip1";
     let start = Start {
         wasi,
@@ -940,7 +940,7 @@ fn export_section(
             _ => "main",
         };
         let number = if start.real && !start.wasi {
-            numbers.of_fn[g.main.unwrap().row()]
+            numbers.of_fn[g.main.peek().unwrap().row()]
         } else {
             numbers.own(own::START)
         };
@@ -960,7 +960,7 @@ fn own_body(g: &G, i: usize, numbers: &Numbers, runtime: &Runtime, start: &Start
             leb(f, n as usize);
         }
     };
-    let main = *g.main;
+    let main = g.main.peek();
     // No variables.
     let mut f = vec![0];
     match i {
@@ -1085,9 +1085,7 @@ fn merge(g: &G, cgs: &[Wasm], fnpos: &VArr<FnPlace, FnId>, ours: usize, o: &mut 
         }
     };
     let relocs = |b: &Batch| b.relocs(cgs);
-    let code = |b: &Batch| unsafe {
-        std::slice::from_raw_parts(cgs[b.worker as usize].code().p.add(b.start as usize), b.size())
-    };
+    let code = |b: &Batch| cgs[b.worker as usize].code().part(b.start as usize, b.end as usize);
     let sigs = |b: &Batch| fns_in(cgs, b).iter().map(|f| f.1);
     let alike = |is: &[u32], a: &Batch, b: &Batch| {
         let (x, y) = (&cgs[a.worker as usize], &cgs[b.worker as usize]);
@@ -1195,7 +1193,7 @@ fn merge(g: &G, cgs: &[Wasm], fnpos: &VArr<FnPlace, FnId>, ours: usize, o: &mut 
 /// Writes the fns of `b` to `to`, if there is one, with the numbers that `value` tells in as few bytes as they need,
 /// and says how many bytes that is.
 fn shrink(c: &Wasm, b: &Batch, to: Option<*mut u8>, value: impl Fn(u32) -> (u32, u32)) -> usize {
-    let old = |at: u32| unsafe { *c.code().p.add(at as usize) };
+    let old = |at: u32| c.code().byte(at as usize);
     let unsigned = |v: u32| (32 - (v | 1).leading_zeros()).div_ceil(7);
     // What an address needs, as a signed number.
     let short = |v: u32, n: u32| {
@@ -1233,14 +1231,22 @@ fn shrink(c: &Wasm, b: &Batch, to: Option<*mut u8>, value: impl Fn(u32) -> (u32,
             for r in &relocs[first..r] {
                 let (v, z) = value(r.target);
                 unsafe {
-                    std::ptr::copy_nonoverlapping(c.code().p.add(from as usize), to.add(at), (r.at - from) as usize);
+                    std::ptr::copy_nonoverlapping(
+                        c.code().part(from as usize, r.at as usize).as_ptr(),
+                        to.add(at),
+                        (r.at - from) as usize,
+                    );
                 }
                 at += (r.at - from) as usize;
                 number(to, &mut at, v, short(v, z));
                 from = r.at + z;
             }
             unsafe {
-                std::ptr::copy_nonoverlapping(c.code().p.add(from as usize), to.add(at), (end - from) as usize);
+                std::ptr::copy_nonoverlapping(
+                    c.code().part(from as usize, end as usize).as_ptr(),
+                    to.add(at),
+                    (end - from) as usize,
+                );
             }
         }
         n += (unsigned(size) + size) as usize;

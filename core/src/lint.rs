@@ -1159,7 +1159,7 @@ fn is_test(g: &G, mut q: u32) -> bool {
 /// If the attributes at `q` cut out what is behind them: where that ends. Not only in bodies.
 pub fn cut_out(g: &G, q: u32, end: u32) -> Option<u32> {
     let cut = guard(|| crate::collect::cut_from(g, q)).ok()?.is_some();
-    if !cut && (*g.testing || !is_test(g, q)) {
+    if !cut && (g.testing.peek() || !is_test(g, q)) {
         return None;
     }
     // This may read all that is left of a file, so it is not asked for an item.
@@ -1693,7 +1693,7 @@ fn asked(g: &'static G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
     .any(|x| lint.wants(*x));
     let (old, dead) = (
         lint.wants(l::deprecated),
-        (lint.wants(l::dead_code) || lint.wants(l::dead_code_pub_in_binary)) && !*g.mac.procs,
+        (lint.wants(l::dead_code) || lint.wants(l::dead_code_pub_in_binary)) && !g.mac.procs.peek(),
     );
     let mut items = (public || old || dead).then(|| crate::dead::items(g, &fields, &called, old));
     if let Some(items) = items.as_mut().filter(|_| public) {

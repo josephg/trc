@@ -797,7 +797,7 @@ impl Fx<'_> {
                 }
             },
             Of::Pointer => {
-                let Tk::FnPtr(e, _) = (if mods(t) == 0 { g.tys[t] } else { Tk::Prim }) else {
+                let Some(Tk::FnPtr(e, _)) = g.itself(t) else {
                     return Err("no pointer");
                 };
                 // `f: for<'a> fn(&'a u8) -> <T as Tr<'a>>::Out`: the type does not say which one it binds is in `Out`,

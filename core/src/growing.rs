@@ -60,7 +60,7 @@ fn is_endless(g: &G, t: Ty, depth: u32, seen: &mut HashSet<Ty>) -> bool {
         Tk::Array(of, _) | Tk::Slice(of) => goes_on(of),
         Tk::App(a, ..) if g.is_lang(a, La::MANUALLY) => false,
         // Behind the pointer of a box or a vector.
-        Tk::App(a, args) if g.is_lang(a, La::PHANTOM) => goes_on(g.list(args)[0]),
+        Tk::App(a, of) if g.is_lang(a, La::PHANTOM) => goes_on(g.list(of)[0]),
         _ => g.parts(t, |_| true).into_iter().any(|x| goes_on(x.2)),
     }
 }

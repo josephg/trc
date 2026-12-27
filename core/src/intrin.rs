@@ -194,9 +194,9 @@ impl Fx<'_> {
             return None;
         }
         if fun.intr > intr::TRANSMUTE
-            && fun.module == *self.g.intrm
+            && fun.module == self.g.intrm.peek()
             && !self.g.in_lib(self.module)
-            && self.module >= *self.g.root
+            && self.module >= self.g.root.peek()
             && !matches!(self.g.name(fun.name), "copy" | "copy_nonoverlapping" | "write_bytes")
             && !self.g.feature("core_intrinsics")
             && self.g.wrote(fun.name)

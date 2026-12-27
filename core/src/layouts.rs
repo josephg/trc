@@ -262,7 +262,7 @@ impl G {
                 let l = self.tuple_of(t);
                 if let (Tk::Array(_, n), true) = {
                     let (t, u) = self.unsized_end(l[0], l[1]);
-                    (if mods(t) == 0 { self.tys[t] } else { Tk::Prim }, !self.is_dyn(u))
+                    (self.itself(t).unwrap_or(Tk::Prim), !self.is_dyn(u))
                 } {
                     n.bits() as i64
                 } else {
@@ -281,7 +281,13 @@ impl G {
             intr::LANES => self.lanes(t),
             intr::THIN => self.thin_end(t).is_some() as i64,
             intr::ISDYN => (mods(t) == 0 && self.tail(t) == DYN_TAIL) as i64,
-            intr::NEEDS_DROP => (if *self.dr { self.needs_drop(t) } else { self.has_glue(t) }) as i64,
+            intr::NEEDS_DROP => {
+                (if self.dr.peek() {
+                    self.needs_drop(t)
+                } else {
+                    self.has_glue(t)
+                }) as i64
+            }
             _ => {
                 if mods(t) == 0 && matches!(self.itself(t), Some(Tk::Array(..))) {
                     self.big_size(t) as i64
@@ -506,7 +512,7 @@ impl G {
     pub fn lacking(&self, t: Ty) -> bool {
         t >= t::STR
             && mods(t) == 0
-            && if !*self.sigs && self.hasj(t) {
+            && if !self.sigs.peek() && self.hasj(t) {
                 self.may_lack_size(t)
             } else {
                 self.tail(t) >= LEN_TAIL
@@ -607,7 +613,7 @@ impl G {
         if let Some(end) = told() {
             return Some(end);
         }
-        if it >= self.base.atys && *self.sigs {
+        if it >= self.base.atys && self.sigs.peek() {
             let asked = ASKED_IN_VAIN.take();
             let found = guard(|| hiding(|| crate::instances::ask_own(self, it)));
             ASKED_IN_VAIN.set(asked);
@@ -1162,7 +1168,7 @@ impl G {
             return false;
         };
         // The body that is read may be the one that tells what is in the opaque type of a field.
-        if *self.ready == 3 && !self.aliased.load(Relaxed) {
+        if self.ready.peek() == 3 && !self.aliased.load(Relaxed) {
             self.layout(t).kind != 0
         } else {
             self.unit_only(a)

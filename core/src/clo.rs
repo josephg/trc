@@ -770,7 +770,7 @@ impl Fx<'_> {
             if f.intr != 0
                 && self.g.in_core(f.module)
                 && !self.g.in_core(self.module)
-                && (f.module == *self.g.intrm || f.intr == intr::TRANSMUTE)
+                && (f.module == self.g.intrm.peek() || f.intr == intr::TRANSMUTE)
             {
                 self.err(format!("cannot make a fn pointer of the intrinsic `{}`", self.g.name(f.name)));
             }
@@ -1988,7 +1988,7 @@ impl Fx<'_> {
                     match e {
                         Some(e) => {
                             let e = self.sh(e);
-                            if self.inbody && *g.adtb {
+                            if self.inbody && g.adtb.peek() {
                                 self.wf(e, tk);
                             }
                             e

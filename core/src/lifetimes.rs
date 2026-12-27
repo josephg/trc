@@ -820,7 +820,7 @@ impl Fx<'_> {
     /// else unknown?
     fn fill_around(&mut self, t: Ty, start: u32, l: &mut [u32]) -> bool {
         let g = self.g;
-        let Tk::Proj(it, _) = (if t.is_row() && mods(t) == 0 { g.tys[t] } else { Tk::Prim }) else {
+        let Some(Tk::Proj(it, _)) = g.itself(t) else {
             return false;
         };
         let (at, n) = (1 + g.own_life_count(it) as usize, g.trait_life_count(it) as usize);
@@ -3091,7 +3091,7 @@ impl Fx<'_> {
         if t.is_local() || !g.hasj(t) {
             return;
         }
-        let Tk::Proj(it, a) = (if mods(t) == 0 { g.tys[t] } else { Tk::Prim }) else {
+        let Some(Tk::Proj(it, a)) = g.itself(t) else {
             for t in g.opened(t).parts {
                 self.asked_by_item(t, asks, types);
             }
@@ -3135,7 +3135,7 @@ impl Fx<'_> {
         for (i, x) in p.l.iter().enumerate() {
             let Slot::Proj(j) = slot(*x) else { continue };
             let t = p.tys[j as usize];
-            let Tk::Proj(it, a) = (if t.is_row() && mods(t) == 0 { g.tys[t] } else { Tk::Prim }) else {
+            let Some(Tk::Proj(it, a)) = g.itself(t) else {
                 continue;
             };
             let list = g.own_life_list(it);
@@ -3163,7 +3163,7 @@ impl Fx<'_> {
     /// or `type Of<'a> where Self: 'a` for a `Self` that has some, too?
     fn bounds_own(&self, t: Ty) -> bool {
         let g = self.g;
-        let Tk::Proj(it, a) = (if t.is_row() && mods(t) == 0 { g.tys[t] } else { Tk::Prim }) else {
+        let Some(Tk::Proj(it, a)) = g.itself(t) else {
             return false;
         };
         if g.own_life_count(it) == 0 {
@@ -4070,7 +4070,7 @@ impl Fx<'_> {
             parts.push(part);
         }
         // An object of a `trait Tr: 'static` lives for ever, whatever its type says.
-        if let ([x, ..], Tk::Dyn(d, ..)) = (own, if mods(t) == 0 { self.g.tys[t] } else { Tk::Prim }) {
+        if let ([x, ..], Tk::Dyn(d, ..)) = (own, self.g.itself(t).unwrap_or(Tk::Prim)) {
             let tr = self.g.shape(d).0;
             if *x != STATIC && *x < BOUND && tr.is_some_and(|tr| self.trait_lives(tr, 0) == 1) {
                 out.push((*x, STATIC | PERHAPS));

@@ -339,7 +339,7 @@ impl Fx<'_> {
                         || matches!(t.payload(), s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::NPRE..) =>
                 {
                     let p = std::mem::replace(&mut self.p, q);
-                    let i = Some(t.payload() as usize).filter(|i| i < &*self.g.nsym);
+                    let i = Some(t.payload() as usize).filter(|i| i < &self.g.nsym.peek());
                     let v = i.map_or(0, |i| std::mem::replace(&mut self.scope[i], 0));
                     let r = self.path();
                     if let Some(i) = i {

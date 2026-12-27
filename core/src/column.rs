@@ -51,3 +51,11 @@ impl<T> std::ops::Deref for ByType<T> {
         &self.0
     }
 }
+impl<T: Zeroed> Index<Ty> for ByType<T> {
+    type Output = T;
+    #[inline(always)]
+    #[cfg_attr(debug_assertions, track_caller)]
+    fn index(&self, t: Ty) -> &T {
+        self.row(t)
+    }
+}

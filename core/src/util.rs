@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::ops::{Deref, Index};
-use std::sync::atomic::{AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
 
 extern "C" {
     fn mmap(a: *mut c_void, l: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut c_void;
@@ -17,7 +17,9 @@ extern "C" {
 /// would clear one.
 pub fn reserve(bytes: usize) -> *mut u8 {
     const ALL: usize = 32 << 30;
-    static ROOM: Spin<(usize, usize)> = Spin(AtomicUsize::new(0), UnsafeCell::new((0, 0)));
+    static LOCK: Spin = Spin::new();
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    static END: AtomicUsize = AtomicUsize::new(0);
     // What is smaller than this is there to be used.
     // In a project hundreds of crates ask, and each mapping makes all faults and the end of the process slower.
     let least = if crate::project::on() { 0 } else { 64 << 20 };
@@ -26,17 +28,17 @@ pub fn reserve(bytes: usize) -> *mut u8 {
         MAPS.add(p as usize, bytes);
         return p;
     }
-    let mut l = ROOM.lock();
-    let l = &mut *l;
+    let _held = LOCK.lock();
     let n = bytes.next_multiple_of(PAGE);
-    if l.1 - l.0 < n {
+    if END.load(Relaxed) - NEXT.load(Relaxed) < n {
         let p = reserve_one(ALL) as usize;
         BLOCKS.add(p, ALL);
-        *l = (p, p + ALL);
+        NEXT.store(p, Relaxed);
+        END.store(p + ALL, Relaxed);
     }
-    l.0 += n;
-    MAPS.add((l.0 - n) | CUT, n);
-    (l.0 - n) as *mut u8
+    let p = NEXT.fetch_add(n, Relaxed);
+    MAPS.add(p | CUT, n);
+    p as *mut u8
 }
 /// PRIVATE|ANON|NORESERVE; FreeBSD reserves nothing and has NOCORE.
 fn flags_of_reservation() -> i32 {
@@ -630,17 +632,20 @@ pub struct VArr<T, K = usize> {
 #[derive(Default)]
 pub struct Alone<T>(pub T);
 pub const FRONT: usize = 128;
-/// A lock for sections of a few dozen instructions: waiting for one must not put the thread to sleep.
+/// A lock for sections of a few dozen instructions: waiting for one must not put the thread to sleep. What it is for
+/// are atomics beside it.
 #[derive(Default)]
-pub struct Spin<T>(AtomicUsize, UnsafeCell<T>);
-unsafe impl<T: Send> Sync for Spin<T> {}
-pub struct Held<'a, T>(&'a Spin<T>);
-impl<T> Spin<T> {
+pub struct Spin(AtomicBool);
+pub struct Held<'a>(&'a Spin);
+impl Spin {
+    pub const fn new() -> Self {
+        Spin(AtomicBool::new(false))
+    }
     #[inline]
-    pub fn lock(&self) -> Held<'_, T> {
+    pub fn lock(&self) -> Held<'_> {
         let mut n = 0u32;
-        while self.0.compare_exchange_weak(0, 1, Acquire, Relaxed).is_err() {
-            while self.0.load(Relaxed) != 0 {
+        while self.0.compare_exchange_weak(false, true, Acquire, Relaxed).is_err() {
+            while self.0.load(Relaxed) {
                 n += 1;
                 if n % 256 == 0 {
                     std::thread::yield_now();
@@ -652,21 +657,10 @@ impl<T> Spin<T> {
         Held(self)
     }
 }
-impl<T> Drop for Held<'_, T> {
+impl Drop for Held<'_> {
     #[inline]
     fn drop(&mut self) {
-        self.0 .0.store(0, Release);
-    }
-}
-impl<T> Deref for Held<'_, T> {
-    type Target = T;
-    fn deref(&self) -> &T {
-        unsafe { &*self.0 .1.get() }
-    }
-}
-impl<T> std::ops::DerefMut for Held<'_, T> {
-    fn deref_mut(&mut self) -> &mut T {
-        unsafe { &mut *self.0 .1.get() }
+        self.0 .0.store(false, Release);
     }
 }
 unsafe impl<T, K> Sync for VArr<T, K> {}
@@ -714,6 +708,14 @@ impl<T: Zeroed, K: Key> VArr<T, K> {
         }
         // SAFETY: there is room for it, and what is not written is all 0, a value of `T`.
         unsafe { &*self.ptr.add(i) }
+    }
+}
+impl<T: Zeroed> VArr<T, usize> {
+    /// The first `n` rows, written or not.
+    pub fn first(&self, n: usize) -> &[T] {
+        assert!(n <= self.cap);
+        // SAFETY: as in `row`.
+        unsafe { std::slice::from_raw_parts(self.ptr, n) }
     }
 }
 impl<T, K: Key> VArr<T, K> {
@@ -863,44 +865,6 @@ impl<T, K: Key> Index<K> for VArr<T, K> {
         unsafe { &*self.ptr.add(i) }
     }
 }
-/// A table whose reads are not checked, but with debug assertions. By choice, and only for two: `G::tys` and
-/// `G::tylist` make half of all reads of tables, and to check them, too, costs about as much as all others together.
-/// `tys` can't be read outside of its memory all the same: it has room for `LOCAL` rows, the row of a `Ty` is cut to
-/// that (see `Key for Ty`), and one that is not written is all 0, a `Tk::Prim`. For `tylist` nothing makes sure.
-#[repr(transparent)]
-pub struct Hot<T, K = usize>(pub VArr<T, K>);
-impl<T, K> Deref for Hot<T, K> {
-    type Target = VArr<T, K>;
-    #[inline(always)]
-    fn deref(&self) -> &VArr<T, K> {
-        &self.0
-    }
-}
-impl<T: Copy, K: Key> Hot<T, K> {
-    pub fn shared(&self) -> Self {
-        Hot(self.0.shared())
-    }
-    #[inline]
-    #[cfg_attr(debug_assertions, track_caller)]
-    pub fn slice(&self, s: K, n: usize) -> &[T] {
-        let s = s.row();
-        debug_assert!(s + n <= self.len());
-        // SAFETY: none in a build without debug assertions, see above: whoever asks must have it from a type.
-        unsafe { std::slice::from_raw_parts(self.0.ptr.add(s), n) }
-    }
-}
-impl<T, K: Key> Index<K> for Hot<T, K> {
-    type Output = T;
-    #[inline]
-    #[cfg_attr(debug_assertions, track_caller)]
-    fn index(&self, i: K) -> &T {
-        let i = i.row();
-        debug_assert!(i < self.0.count().load(Relaxed));
-        // SAFETY: by a `Ty` a row within the room of the table, see above; by a number none, as for `slice`.
-        unsafe { &*self.0.ptr.add(i) }
-    }
-}
-
 /// Finds entries of a list by a key, the last one first, where the list grows and shrinks only at its end: each entry
 /// knows the one before it in the same bucket. The list itself is the caller's.
 #[derive(Default)]
@@ -1017,16 +981,22 @@ pub fn retain_from<T: Copy>(l: &mut Vec<T>, from: u32, mut keep: impl FnMut(&T) 
     l.truncate(to);
 }
 
-/// Phase-disciplined shared cell: written only in serial phases.
+/// Something that is written only in serial phases, when no other thread looks at it. Whoever asks to write it within
+/// `par`, `map` or `crowd` stops the compiler, however many threads there are.
 #[derive(Default)]
 pub struct Phase<T>(UnsafeCell<T>);
+// SAFETY: `get_mut` is refused where other threads may be reading.
 unsafe impl<T> Sync for Phase<T> {}
 impl<T> Phase<T> {
     pub const fn new(v: T) -> Self {
         Phase(UnsafeCell::new(v))
     }
     #[allow(clippy::mut_from_ref)]
+    #[track_caller]
     pub fn get_mut(&self) -> &mut T {
+        assert!(!crate::par::is_among(), "something for serial phases is written while others may read it");
+        // SAFETY: no other thread is at work, as the line above makes sure. That this thread has no other reference to
+        // it is up to the caller.
         unsafe { &mut *self.0.get() }
     }
 }
@@ -1044,18 +1014,12 @@ pub fn same<T: PartialEq>(a: &[T], b: &[T]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y)
 }
 /// A list, mostly of types, that is rarely long: up to 8 without an allocation.
-pub struct Few<T> {
-    n: usize,
-    /// The first `n` are set, if there are not more than fit.
-    a: [std::mem::MaybeUninit<T>; 8],
-    v: Vec<T>,
-}
-impl<T: Copy> Few<T> {
-    /// An empty list, to be filled where it is: types are made of others all the time, and to clear and move this for
-    /// each took 2 % of a compilation.
+pub struct Few<T: Default>(tinyvec::TinyVec<[T; 8]>);
+impl<T: Copy + Default> Few<T> {
+    /// An empty list, to be filled where it is.
     #[inline(always)]
-    pub const fn new() -> Self {
-        Few { n: 0, a: [std::mem::MaybeUninit::uninit(); 8], v: vec![] }
+    pub fn new() -> Self {
+        Few(tinyvec::TinyVec::Inline(tinyvec::ArrayVec::from_array_empty([T::default(); 8])))
     }
     /// Adds all of these.
     #[inline]
@@ -1067,26 +1031,14 @@ impl<T: Copy> Few<T> {
     }
     #[inline]
     pub fn push(&mut self, x: T) {
-        if self.n < 8 {
-            self.a[self.n].write(x);
-        } else {
-            if self.n == 8 {
-                self.v.extend(self.a.map(|x| unsafe { x.assume_init() }));
-            }
-            self.v.push(x);
-        }
-        self.n += 1;
+        self.0.push(x);
     }
 }
-impl<T> Deref for Few<T> {
+impl<T: Default> Deref for Few<T> {
     type Target = [T];
     #[inline]
     fn deref(&self) -> &[T] {
-        if self.n <= 8 {
-            unsafe { std::slice::from_raw_parts(self.a.as_ptr() as *const T, self.n) }
-        } else {
-            &self.v
-        }
+        &self.0
     }
 }
 

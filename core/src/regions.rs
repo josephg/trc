@@ -1648,7 +1648,7 @@ impl Maker<'_, '_> {
         }
         let at = s.lost.len();
         s.lose([t, whole]);
-        let Tk::Proj(it, a) = (if mods(t) == 0 { self.g.tys[t] } else { Tk::Prim }) else {
+        let Some(Tk::Proj(it, a)) = self.g.itself(t) else {
             return none;
         };
         if self.deep > ITEMS_DEEP || self.g.is_hidden(it) {
@@ -2217,7 +2217,7 @@ impl Maker<'_, '_> {
     }
     /// If it is an object: the associated types that are written in its type, and their slots.
     fn object_items(&self, x: &Full) -> Vec<(ATyId, Vec<u32>)> {
-        let Tk::Dyn(d, l, _) = (if mods(x.ty) == 0 { self.g.tys[x.ty] } else { Tk::Prim }) else {
+        let Some(Tk::Dyn(d, l, _)) = self.g.itself(x.ty) else {
             return vec![];
         };
         let (items, types) = (self.g.shape(d).1, self.g.tuple_of(l));
@@ -2245,7 +2245,7 @@ impl Maker<'_, '_> {
         // `impl Iterator<Item: Iterator<Item: Tr<'a>>>`
         let (mut of, mut items) = (x.ty, vec![]);
         while !self.is_opaque(of) {
-            let Tk::Proj(it, a) = (if mods(of) == 0 { g.tys[of] } else { Tk::Prim }) else {
+            let Some(Tk::Proj(it, a)) = g.itself(of) else {
                 return None;
             };
             if g.atys[it].np != 0 || g.traits[g.trait_of(it)].np != 1 {
@@ -3108,7 +3108,7 @@ impl Maker<'_, '_> {
     }
     /// `fn(&u8)` as `unsafe fn(&u8)`: what these take and give is the same.
     fn same_pointer(&self, a: &Full, b: &Full) -> bool {
-        let of = |t: Ty| if mods(t) == 0 { self.g.tys[t] } else { Tk::Prim };
+        let of = |t: Ty| self.g.itself(t).unwrap_or(Tk::Prim);
         match (of(a.ty), of(b.ty)) {
             (Tk::FnPtr(x, _), Tk::FnPtr(y, _)) => {
                 let ((p, r, _), (q, t, _)) = (self.g.ptr_sig(x), self.g.ptr_sig(y));
@@ -3386,7 +3386,7 @@ impl Maker<'_, '_> {
     /// the pointer, held by value as in a `Cell`, and false if it is what they point to, as in an `Rc`.
     fn coerces_by_first(&self, t: Ty) -> Option<bool> {
         let g = self.g;
-        let coerces = |t: Ty| match if mods(t) == 0 { g.tys[t] } else { Tk::Prim } {
+        let coerces = |t: Ty| match g.itself(t).unwrap_or(Tk::Prim) {
             Tk::App(d, ..) if g.adts[d].repr & crate::attr::COERCE != 0 => Some(&g.adts[d]),
             _ => None,
         };
@@ -4571,7 +4571,7 @@ impl Maker<'_, '_> {
         };
         let l = list(b.args);
         let (who, what) = if out { (list(l[0])[0], l[1]) } else { (l[0], l[1]) };
-        let Tk::Param(i) = (if mods(who) == 0 { g.tys[who] } else { Tk::Prim }) else {
+        let Some(Tk::Param(i)) = g.itself(who) else {
             return;
         };
         let Some(&is) = args.get(i as usize) else { return };
@@ -5097,7 +5097,7 @@ impl Maker<'_, '_> {
     /// The same of an `impl Fn(..)` in the result of a fn, by the text of that.
     fn opaque_fn(&mut self, s: &mut Lives, f: &Full) -> Option<(Vec<Option<Full>>, Option<Full>)> {
         let g = self.g;
-        let Tk::Proj(it, args) = (if mods(f.ty) == 0 { g.tys[f.ty] } else { Tk::Prim }) else {
+        let Some(Tk::Proj(it, args)) = g.itself(f.ty) else {
             return None;
         };
         let x = &g.atys[it];

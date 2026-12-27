@@ -70,7 +70,7 @@ pub fn sig_batch(g: &'static G, fx: &mut Fx, fs: impl Iterator<Item = FnId>, laz
 /// Reads the signatures of all fns. Aliases come first; whatever needs a constant evaluated comes last, as that may ask
 /// for signatures.
 fn fn_signatures(g: &'static G, fx: &mut Fx) {
-    let own = g.own_fns().filter(|f| *f < *g.dfn0);
+    let own = g.own_fns().filter(|f| *f < g.dfn0.peek());
     fx.resolve_aliases();
     subt(" aliases");
     let late = sig_batch(g, fx, own, true);
@@ -87,7 +87,7 @@ fn late_signatures(g: &'static G, fx: &mut Fx, late: Vec<FnId>) {
 
 /// Resolves supertraits and other bounds of trait `i`, and those on its associated types.
 pub fn trait_bounds(g: &G, i: TraitId) {
-    let g: &'static G = unsafe { &*(g as *const G) };
+    let g: &'static G = g.forever();
     let t = *g.traits.at(i);
     if t.state != BoundsAre::Unread {
         return;
@@ -245,7 +245,7 @@ pub fn read_trait(g: &G, i: TraitId) {
 }
 
 fn traits(g: &'static G) {
-    if g.core.0 == *g.root {
+    if g.core.0 == g.root.peek() {
         for i in 0..NBT.bits() {
             trait_bounds(g, TraitId::at(i));
         }
@@ -260,7 +260,7 @@ fn traits(g: &'static G) {
         t.np > 1 && sup.iter().any(|b| !b.tr.is_trait() && g.hasj(b.args))
     };
     if own.iter().any(names_item) {
-        *g.adtb.get_mut() = true;
+        g.adtb.put(true);
         g.wfs.store(true, Relaxed);
     }
     fn all(g: &G, i: TraitId, at: TraitId, l: &mut Vec<(TraitId, TraitId)>) {
@@ -703,13 +703,13 @@ pub fn signatures(g: &'static G, lib: bool) {
     }
     what_drops(g);
     // Without any of these nothing depends on an impl, and most of what follows has nothing to do.
-    let traits = own_traits || *g.mayd || *g.hc;
+    let traits = own_traits || g.mayd.peek() || g.hc.peek();
 
-    *g.ready.get_mut() = 1;
+    g.ready.put(1);
     if traits {
         associated_types(g, &mut fx, impls);
     }
-    *g.ready.get_mut() = 2;
+    g.ready.put(2);
     if traits {
         fx.alone(|fx| plain_heads(g, fx, impls));
     }
@@ -724,7 +724,7 @@ pub fn signatures(g: &'static G, lib: bool) {
 
     fields(g, first_derived);
     layouts(g);
-    *g.ready.get_mut() = 3;
+    g.ready.put(3);
     for a in own_adts(g) {
         g.alone(|| {
             if a.repr & attr::TRANSPARENT != 0 || a.repr & attr::SIMD != 0 && !a.is_enum() {
@@ -742,7 +742,7 @@ pub fn signatures(g: &'static G, lib: bool) {
     if g.bigs.load(Relaxed) {
         g.alone(|| big_signatures(g, lib));
     }
-    *g.sigs.get_mut() = true;
+    g.sigs.put(true);
     if traits {
         for i in g.own_timpls().take_while(|i| *i < first_derived) {
             fx.alone(|fx| fx.opaque_rets(&g.timpls[i]));
@@ -769,22 +769,22 @@ pub fn signatures(g: &'static G, lib: bool) {
     check_impls(g, &mut fx, first_derived, traits);
     check_types(g, &mut fx, traits);
     fx.alone(|fx| check_flat_bounds(g, fx));
-    if !inside() && g.main.is_some() && g.mac.limit.load(Relaxed) == 0 {
+    if !inside() && g.main.peek().is_some() && g.mac.limit.load(Relaxed) == 0 {
         fail(0, "queries overflow the depth limit!");
     }
 
     let needs_std = fx.alone(|fx| entry::check(g, fx, lib)).unwrap_or(false);
-    *g.nstr0.get_mut() = g.objs.len() as u32;
+    g.nstr0.put(g.objs.len() as u32);
     constants(g, &mut fx, lib, needs_std, traits);
     subt("consts");
     g.alone(|| life::check(g));
     subt("lifetimes");
     // In a project objects of all crates lie side by side. A program has those that it reaches.
-    *g.nstr1.get_mut() = if g.win.no == 0 {
+    g.nstr1.put(if g.win.no == 0 {
         g.objs.len() as u32
     } else {
         g.base.objs
-    };
+    });
 }
 
 /// The structs, enums and unions of this crate.
@@ -931,10 +931,10 @@ fn what_drops(g: &G) {
     // What core has to drop only matters to those who use it. What macros that are programs will write is not known.
     // The future of an `async fn` counts as one that has something to drop, which tells if it is kept until its scope
     // ends.
-    if *g.mac.procs || g.syms.drops.lock().unwrap().iter().any(|s| g.leads(*s)) || g.syms.occurs("await") {
-        *g.mayd.get_mut() = true;
+    if g.mac.procs.peek() || g.syms.drops.lock().unwrap().iter().any(|s| g.leads(*s)) || g.syms.occurs("await") {
+        g.mayd.put(true);
     }
-    if *g.dr && !g.base.dr {
+    if g.dr.peek() && !g.base.dr {
         let drop = TItem { def: g.traits[DROP].f0.def(), tr: DROP, name: lex::s::FDROP, n: 0 };
         g.list_item(lex::s::FDROP, g.titems.push(drop));
     }
@@ -1005,7 +1005,7 @@ fn adt_bounds(g: &'static G, fx: &mut Fx) {
         (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
         // One without parameters that names a lifetime counts within the type, also if it never holds, and is asked
         // where the type is used.
-        *g.adtb.get_mut() = true;
+        g.adtb.put(true);
         g.wfs.store(true, Relaxed);
     }
 }
@@ -1116,9 +1116,9 @@ fn check_types(g: &'static G, fx: &mut Fx, traits: bool) {
         fx.alone(|fx| fx.open_decls());
     }
     if traits {
-        well_formed(g, fx, *g.adtb && (g.wfs.load(Relaxed) || !g.only_std()));
+        well_formed(g, fx, g.adtb.peek() && (g.wfs.load(Relaxed) || !g.only_std()));
     }
-    if *g.mayd {
+    if g.mayd.peek() {
         drop_bounds(g, fx);
     }
     if traits && !inside() {
@@ -1136,7 +1136,7 @@ fn check_types(g: &'static G, fx: &mut Fx, traits: bool) {
     if g.unions.load(Relaxed) {
         unions(g, fx);
     }
-    if *g.hc || g.packed.load(Relaxed) {
+    if g.hc.peek() || g.packed.load(Relaxed) {
         copies(g, fx);
     }
 }

@@ -221,10 +221,7 @@ impl Cg<X64> {
     /// Appends the low `n` bytes of `x`.
     #[inline(always)]
     pub fn e(&mut self, x: u64, n: usize) {
-        unsafe {
-            (self.code.p.add(self.code.n) as *mut u64).write_unaligned(x);
-        }
-        self.code.n += n;
+        self.code.put(x.to_le_bytes(), n);
     }
     /// Prefixes, opcode and ModRM byte `m`, whose register fields are `r`, `x` (index) and `b` (rm or base).
     #[inline(always)]
@@ -537,9 +534,7 @@ impl Cg<X64> {
     fn land(&mut self, at: usize) {
         let l = self.code.n - at;
         debug_assert!(l < 128);
-        unsafe {
-            *self.code.p.add(at - 1) = l as u8;
-        }
+        self.code.put_at(at - 1, [l as u8]);
     }
     /// Steps whose operands or result are floats of kind `k`.
     #[inline(never)]
@@ -1022,9 +1017,7 @@ impl Cg<X64> {
                 self.trap_if(EQ);
             }
             let l = (self.code.n - at) as u8;
-            unsafe {
-                *self.code.p.add(at - 1) = l;
-            }
+            self.code.put_at(at - 1, [l]);
         }
         let save = self.used(RDX);
         if m == RDX {
@@ -1431,9 +1424,7 @@ impl Emit for Cg<X64> {
         at
     }
     fn patch(&mut self, at: usize, to: u32) {
-        unsafe {
-            (self.code.p.add(at) as *mut i32).write_unaligned(to as i32 - at as i32 - 4);
-        }
+        self.code.put_at(at, (to as i32 - at as i32 - 4).to_le_bytes());
     }
     fn fence(&mut self, _: bool) {
         self.e(0xf0ae0f, 3);
