@@ -18,32 +18,15 @@ NOISE = re.compile(r"(?m)^(derust: (compiling the library|waiting for another co
 SECONDS = 60
 # Differences that are known and wait to be mended: they are shown and counted, and only others are bad. One that is gone is told, so that it goes from here.
 KNOWN = {
-    # Errors that a project does not tell, or a crash.
-    "reject_bugs/variant_binding_let": "a `let` that is named as a variant",
-    "reject_bugs/variant_closure_param": "the same",
-    "reject_bugs/variant_param_name": "the same",
-    "reject_gaps/const_dangling_unit": "a constant that nobody uses",
-    "reject_gaps/proc_macro_bridge": "ends without a word, as it lacks the crate proc_macro",
-    "reject_core/fmt_missing_var": "crashes: a name that came after the table of variables",
+    # An error that a project does not tell.
+    "reject_gaps/const_dangling_unit": "a dangling reference to a value without a size, in a constant",
     # Programs that do something else.
     "panic/16_promoted_late": "the column of a panic in a promoted constant",
     "realstd/backtrace_stripped": "a fn twice in the list",
-    "run_opt/library_wraps": "128 bits: what is made for checks of overflow",
-    "run_opt/unchecked": "the same",
-    # Alone it says too much or crashes.
-    "realstd/f16_f128": "crashes alone, as a library",
-    "reject_async/await_no_future": "",
-    "reject_borrowck/hidden_result_of_fn_item_07": "",
-    "reject_borrowck/life_205": "",
-    # Other words for opaque types, or another order.
-    "reject_bugs/bounds_hide_from_own_opaque": "",
-    "reject_core/opaque_in_type": "",
-    "reject_gaps/impl_in_dyn_for": "",
-    "reject_gaps/opaque_alias_not_named": "",
+    # Alone it crashes.
+    "realstd/f16_f128": "as a library",
+    # Other words, another order, addresses.
     "reject_gaps/opaque_alias_pair_meets": "",
-    "reject_surface/opaque_part": "",
-    "reject_surface/opaque_unknown": "",
-    "reject_surface/own_opaque_bounds": "",
     "run_c/01_forms": "addresses in a backtrace",
     "run_freebsd/01_system": "",
 }

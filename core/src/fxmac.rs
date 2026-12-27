@@ -55,7 +55,8 @@ impl<'g> Fx<'g> {
         let mut at = self.undo.len();
         loop {
             let id = if w == 0 {
-                Some(sym)
+                // One that only a format string names is new here, and there is no variable of that name.
+                Some(sym).filter(|sym| (*sym as usize) < *g.nsym)
             } else {
                 self.hy.get(&(sym, w)).copied()
             };

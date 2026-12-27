@@ -383,7 +383,7 @@ fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize,
         errs.tell(g)?;
         clock.mark("code");
         // Those of crates that this program does not stand on are for others.
-        let cells = g
+        let mut cells: Vec<(u32, ConstId)> = g
             .cells
             .lock()
             .unwrap()
@@ -391,6 +391,8 @@ fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize,
             .copied()
             .filter(|x| g.sees_item(x.1.bits()))
             .collect();
+        // They were entered as threads came to them.
+        cells.sort_by_cached_key(|x| shared::steady(x.1.bits()));
         *g.own_cells.lock().unwrap() = cells;
         connect_statics(g);
         let mut missing = vec![];

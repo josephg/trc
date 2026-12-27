@@ -545,7 +545,7 @@ impl Fx<'_> {
     }
     /// A deny-by-default lint of rustc: the new variable `n` has the name of a variant of its type.
     #[cold]
-    fn like_variant(&mut self, t: Ty, n: u32) {
+    fn like_variant(&mut self, t: Ty, n: u32, tk: u32) {
         let mut t = self.sh(t);
         while mods(t) != 0 {
             t = self.der(t).1;
@@ -559,7 +559,15 @@ impl Fx<'_> {
                 self.g.name(n),
                 self.tn(t)
             );
-            denied::found(self.g, self.p, crate::lint::l::bindings_with_variant_name, m);
+            denied::found(self.g, tk, crate::lint::l::bindings_with_variant_name, m);
+        }
+    }
+    /// The name `n` at `tk`, without `mut`, has become a variable of type `t` because `binds` said so. Where that has
+    /// looked at this place alone, the name may still be that of a variant.
+    #[inline]
+    pub(super) fn bound_alone(&mut self, tk: u32, n: u32, t: Ty) {
+        if self.g.marks_of(n) & 1 != 0 {
+            self.like_variant(t, n, tk);
         }
     }
     /// `ref`, `mut` or `@` make the name at `q` a new variable, which must not hide a constant or constructor. Is there
@@ -674,7 +682,7 @@ impl Fx<'_> {
                     self.err("const parameters cannot be referenced in patterns");
                 }
                 if self.g.marks_of(t.payload()) & 1 != 0 && mode == 0 && self.peek(1) != k::AT {
-                    self.like_variant(e.ty(), t.payload());
+                    self.like_variant(e.ty(), t.payload(), self.p);
                 }
                 let n = self.bsym(self.p, t.payload());
                 self.p += 1;
@@ -1009,6 +1017,9 @@ impl Fx<'_> {
                             } else {
                                 mode
                             };
+                            if q == self.p && mode == 0 {
+                                self.bound_alone(q, nt.payload(), fe.ty());
+                            }
                             let n = self.bsym(self.p, nt.payload());
                             self.p += 1;
                             self.bindname(n, fe, m);
