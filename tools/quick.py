@@ -246,9 +246,9 @@ def all_steps(setup, changed):
     # Then the changed tests with that compiler: what its assertions find shows nowhere else.
     with_asserts = shlex.join(f for f in changed if "/run_freebsd/" not in f)
     cache = os.path.abspath("target/std-asserts")
-    # From the store, where the next one who tests this commit finds it. Two steps want it, so by `mv`: the other may be running it.
+    # From the store, where the next one who tests this commit finds it. Two steps want it: who comes second leaves it as it is, for a compiler that runs starts itself again by its path.
     asserting = "core/target/asserts/debug/derust"
-    take = f"A=$({setup.built('asserts')}) && A=$(tail -1 <<< \"$A\") && mkdir -p {os.path.dirname(asserting)} && cp $A {asserting}.$$ && touch {asserting}.$$ && mv {asserting}.$$ {asserting}"
+    take = f"{{ [ -x {asserting} ] || {{ A=$({setup.built('asserts')}) && mkdir -p {os.path.dirname(asserting)} && cp $(tail -1 <<< \"$A\") {asserting}.$$ && touch {asserting}.$$ && {{ ln {asserting}.$$ {asserting} 2>> /dev/null || [ -x {asserting} ]; }} && rm {asserting}.$$; }}; }}"
     steps.append(("asserts", f"{take} && core/target/asserts/debug/derust --make-std {LINUX} {WASM} && BUILT=1 tests/asserts.sh {with_asserts}"
                   f" && python3 tests/projects.py core/target/asserts/debug/derust 3 && python3 tests/projects.py core/target/asserts/debug/derust 2 --plan {plans}/ripgrep.plan",
                   {"DERUST_CACHE": cache, "ASSERTS_CACHE": cache}))
