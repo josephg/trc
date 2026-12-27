@@ -220,11 +220,11 @@ pub struct Resources {
 
 impl Resources {
     pub fn new(model: &Model) -> Resources {
-        let masks = masks(model);
+        let masks = model.masks();
         let mut all: Vec<(usize, Resource)> = vec![];
         let mut groups_of = vec![Mask::NONE; masks.len()];
         let mut units = Mask::NONE;
-        for (n, (resource, &mask)) in model.resources.iter().zip(&masks).enumerate() {
+        for (n, (resource, &mask)) in model.resources.iter().zip(masks).enumerate() {
             let is_group = mask.is_group();
             let ready = if is_group { mask.members() } else { Mask((1 << resource.units) - 1) };
             let count = if is_group { 1 } else { resource.units };

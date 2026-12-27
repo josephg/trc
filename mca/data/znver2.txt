@@ -217,6 +217,12 @@ costs 53 3 - 0*1,4*2 6@- -
 costs 39,41 1 - 0*1,11*1,16*1,22*1 11@- -
 costs 31 1 - - 1@- -
 costs 19 1 - 11*1,15*1,18*1,20*1,21*1,22*1 2@- -
+named MOV64rm 72
+named VMOVUPSrm 14
+named VMOVUPSYrm 16
+named ADD64rm 1450
+named VPADDDrm 1216
+named VPADDDYrm 1219
 idiom zero same(1,2) - MMX_PXORrr MMX_PANDNrr MMX_PSUBBrr MMX_PSUBDrr MMX_PSUBQrr MMX_PSUBWrr MMX_PSUBSBrr MMX_PSUBSWrr MMX_PSUBUSBrr MMX_PSUBUSWrr MMX_PCMPGTBrr MMX_PCMPGTDrr MMX_PCMPGTWrr
 idiom zero same(1,2) - VPANDNYrr
 idiom zero same(1,2) - ANDNPSrr ANDNPDrr PANDNrr VANDNPSrr VANDNPDrr VPANDNrr VANDNPSYrr VANDNPDYrr

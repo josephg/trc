@@ -1,5 +1,5 @@
 # Loops to compare with llvm-mca and with measurements: see tools/compare.py and tools/measure.py. Without a jump back, for
-# which the tools add `dec %r15` and `jne`; so r15 is not used here. Each integer register points at memory of its own.
+# which the tools add `dec %r15` and `jne`; so r15 is not used here. Jumps within a loop are not taken. Each integer register points at memory of its own.
 # Those whose number in the file divides by 3 are held back: tools/measure.py counts them apart, and nothing was fitted to them.
 
 ## halves
@@ -443,9 +443,9 @@ vpminub %ymm1, %ymm0, %ymm0
 vphaddd %ymm1, %ymm0, %ymm0
 ## fuse-cmp-jne
 cmp %rax, %rbx
-jne .+2
+je .+2
 test %rcx, %rcx
-jne .+2
+je .+2
 add $1, %rdx
 ## fuse-cmp-memory
 cmp %rax, (%rsi)
@@ -574,7 +574,7 @@ cmovb %rdi, %rsi
 sub %rdx, %rcx
 ## bounds-check-sum
 cmp %rcx, %rdx
-jae .+2
+jb .+2
 mov (%rsi,%rdx,8), %rax
 add %rax, %rbx
 add $1, %rdx

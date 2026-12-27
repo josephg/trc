@@ -4,7 +4,7 @@
 //!
 //! Renames registers: who made the value that a register has now, and are there enough physical registers.
 
-use crate::model::{Model, WriteKind};
+use crate::model::{Model, RegisterKind, WriteKind};
 use crate::registers::Reg;
 use crate::sim::instruction::{ReadId, Seq, Window, WriteId};
 
@@ -91,7 +91,8 @@ impl RegisterFile {
                     entry.cost = class.cost;
                     entry.rename_as = Some(reg);
                     entry.can_eliminate_moves = class.can_eliminate_moves;
-                    for part in reg.parts() {
+                    // The flags are kept apart, so that a write to some does not wait for the others.
+                    for part in reg.parts().filter(|_| class.kind != RegisterKind::Flags) {
                         let entry = &mut renaming[part.index()];
                         if entry.file.is_none() && entry.rename_as.is_none_or(|x| part.parts().any(|part| part == x)) {
                             entry.file = Some(id);

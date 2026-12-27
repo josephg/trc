@@ -46,15 +46,17 @@ impl Body {
 
     /// Loops that are one piece: a jump back to a place with no other jump or call in between, and none into it.
     pub fn loops(&self) -> Vec<Range<usize>> {
-        let targets: Vec<usize> =
+        let mut targets: Vec<usize> =
             self.insts.iter().filter_map(|x| x.target()).filter_map(|x| self.position(x)).collect();
+        targets.sort();
         let mut loops = vec![];
         for (end, inst) in self.insts.iter().enumerate().filter(|x| x.1.form.is_branch) {
             let Some(start) = inst.target().and_then(|x| self.position(x)).filter(|x| *x <= end) else { continue };
             let range = start..end + 1;
             let leaves = |x: &Inst| x.form.is_branch || x.form.is_call || x.form.is_return;
             let is_plain = !self.insts[start..end].iter().any(leaves) && !self.has_gap(&range);
-            if is_plain && !targets.iter().any(|x| (start + 1..end + 1).contains(x)) {
+            let next_target = targets.partition_point(|x| *x <= start);
+            if is_plain && targets.get(next_target).is_none_or(|x| *x > end) {
                 loops.push(range);
             }
         }

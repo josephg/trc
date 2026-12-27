@@ -10,7 +10,7 @@
 use crate::model::{Model, ResourceId};
 use crate::program::Program;
 use crate::registers::Reg;
-use crate::sim::resources::{masks, Mask};
+use crate::sim::resources::Mask;
 use std::collections::HashMap;
 
 /// Which cycles per round are needed at least, and by what.
@@ -76,7 +76,7 @@ const MOST_SETS: usize = 1 << 13;
 
 fn throughput(program: &Program, model: &Model) -> Throughput {
     let uops: u32 = program.items.iter().map(|x| x.what.uops).sum();
-    let masks = masks(model);
+    let masks = model.masks();
     let units_in = |mask: Mask| -> f64 {
         let is_in = |x: &&(Mask, u32)| !x.0.is_group() && !(x.0 & mask).is_empty();
         let all: Vec<(Mask, u32)> = masks.iter().copied().zip(model.resources.iter().map(|x| x.units)).collect();

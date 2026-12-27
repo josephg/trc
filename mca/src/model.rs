@@ -2,8 +2,11 @@
 //! data/ (see NOTICE); extra.rs has what LLVM leaves out.
 
 use crate::decode::{Inst, Slot};
+use crate::extra::Data;
 use crate::registers::{Part, Reg, Width};
 use crate::sim::describe::{Idiom, Independent};
+use crate::sim::resources::{masks, Mask};
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -121,6 +124,14 @@ pub struct Costs {
     pub advances: Rc<Vec<Advance>>,
 }
 
+/// What we know better than LLVM about an instruction. Of one with a load, about what it does after that.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Fix {
+    pub uops: Option<u32>,
+    pub needs: Option<Vec<Need>>,
+    pub latency: Option<u32>,
+}
+
 /// What has to hold for an instruction to be in a class that depends on its operands. Operands have LLVM's numbers.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Condition {
@@ -181,6 +192,12 @@ pub struct Model {
     pub classes: HashMap<ClassId, Class>,
     /// By the name of the instruction, in the order of LLVM's rules.
     pub idioms: HashMap<String, Vec<IdiomRule>>,
+    /// The classes of some instructions by name, to learn from them what a load costs.
+    pub named: HashMap<String, ClassId>,
+    /// By the name of the instruction. Empty in LLVM's models.
+    pub fixes: HashMap<String, Fix>,
+    /// Of `resources`, once they are asked for: from then on these do not change.
+    pub masks: OnceCell<Vec<Mask>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -202,6 +219,10 @@ pub struct IdiomRule {
 }
 
 impl Model {
+    pub fn masks(&self) -> &[Mask] {
+        self.masks.get_or_init(|| masks(self))
+    }
+
     /// None: this processor does not have the instruction.
     pub fn costs(&self, inst: &Inst) -> Option<&Rc<Costs>> {
         let mut class = self.classes.get(&inst.form.class)?;
@@ -214,6 +235,32 @@ impl Model {
                 }
             }
         }
+    }
+
+    fn named_costs(&self, name: &str) -> &Costs {
+        match &self.classes[&self.named[name]] {
+            Class::Plain(costs) => costs,
+            Class::Depends(_) => unreachable!("data/ names none that depend on operands"),
+        }
+    }
+
+    /// How much later LLVM needs the other operand of an addition with memory: the load alone takes so long.
+    pub fn load_latency(&self, data: Data) -> u32 {
+        let name = match data {
+            Data::Integer => "ADD64rm",
+            Data::Vector => "VPADDDrm",
+            Data::Wide => "VPADDDYrm",
+        };
+        self.named_costs(name).advances.iter().map(|x| x.cycles.max(0) as u32).max().unwrap_or(0)
+    }
+
+    pub fn load_needs(&self, data: Data) -> &[Need] {
+        let name = match data {
+            Data::Integer => "MOV64rm",
+            Data::Vector => "VMOVUPSrm",
+            Data::Wide => "VMOVUPSYrm",
+        };
+        &self.named_costs(name).needs
     }
 
     pub fn idiom(&self, inst: &Inst) -> Idiom {

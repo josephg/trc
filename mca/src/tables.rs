@@ -1,10 +1,12 @@
 //! Reads the models in data/, which tools/tables.py makes of LLVM's (see NOTICE).
 
 use crate::model::{
-    Advance, Choice, Class, ClassId, Condition, Costs, File, FileClass, IdiomKind, IdiomRule, Latency, Model, Need,
+    Advance, Choice, Class, ClassId, Condition, Costs, File, FileClass, Fix, IdiomKind, IdiomRule, Latency, Model, Need,
     RegisterKind, Resource, ResourceId, WriteKind,
 };
 use crate::registers::Reg;
+use crate::sim::resources::masks;
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -34,6 +36,9 @@ pub fn llvm_model(name: &str) -> Option<Model> {
         register_files: vec![],
         classes: HashMap::new(),
         idioms: HashMap::new(),
+        named: HashMap::new(),
+        fixes: HashMap::new(),
+        masks: OnceCell::new(),
     };
     for line in source.text.lines().filter(|x| !x.starts_with('#')) {
         read_line(&mut model, line).unwrap_or_else(|| panic!("data/{name}.txt: {line}"));
@@ -127,6 +132,9 @@ fn read_line(model: &mut Model, line: &str) -> Option<()> {
             });
             model.classes.insert(ClassId(class.parse().ok()?), Class::Depends(choices.collect::<Option<_>>()?));
         }
+        ["named", name, class] => {
+            model.named.insert(name.to_string(), ClassId(class.parse().ok()?));
+        }
         ["idiom", what, when, operands, ref names @ ..] => {
             let kind = match what {
                 "zero" => IdiomKind::Zero,
@@ -142,6 +150,58 @@ fn read_line(model: &mut Model, line: &str) -> Option<()> {
         _ => return None,
     }
     Some(())
+}
+
+/// Of data/corrections.txt what is for this processor.
+pub fn add_fixes(model: &mut Model, name: &str) {
+    for line in include_str!("../data/corrections.txt").lines().filter(|x| !x.starts_with('#') && !x.is_empty()) {
+        read_fix(model, name, line).unwrap_or_else(|| panic!("data/corrections.txt: {line}"));
+    }
+}
+
+/// `znver4,znver5 uops=1 latency=2 units=Zn4FPVShuf01*1 VPSHUFBYrr VPSHUFBYrm`
+fn read_fix(model: &mut Model, processor: &str, line: &str) -> Option<()> {
+    let (code, _source) = line.split_once(" #")?;
+    let mut words = code.split_whitespace();
+    if !words.next()?.split(',').any(|x| x == processor) {
+        return Some(());
+    }
+    let mut fix = Fix::default();
+    for word in words {
+        match word.split_once('=') {
+            None => {
+                model.fixes.insert(word.to_string(), fix.clone());
+            }
+            Some(("uops", n)) => fix.uops = Some(n.parse().ok()?),
+            Some(("latency", n)) => fix.latency = Some(n.parse().ok()?),
+            Some(("units", some)) => {
+                let mut needs = vec![];
+                for unit in listed(some) {
+                    let (name, cycles) = unit.split_once('*')?;
+                    let id = ResourceId(model.resources.iter().position(|x| x.name == name)?);
+                    needs.push(Need { resource: id, cycles: cycles.parse().ok()? });
+                }
+                fix.needs = Some(with_schedulers(model, needs));
+            }
+            Some(_) => return None,
+        }
+    }
+    Some(())
+}
+
+/// The groups that have a scheduler count too, for each unit that is in them.
+fn with_schedulers(model: &Model, mut needs: Vec<Need>) -> Vec<Need> {
+    for (n, group) in masks(model).iter().enumerate().filter(|x| x.1.is_group() && model.resources[x.0].buffer.is_some()) {
+        let is_in = |x: &&Need| {
+            let units = masks(model)[x.resource.0].members();
+            !units.is_empty() && group.members() & units == units
+        };
+        let cycles = needs.iter().filter(is_in).map(|x| x.cycles).sum();
+        if cycles > 0 {
+            needs.push(Need { resource: ResourceId(n), cycles });
+        }
+    }
+    needs
 }
 
 /// `all(same(1,2),not(noreg(3)))`

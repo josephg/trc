@@ -1,0 +1,3 @@
+# Where LLVM's numbers are wrong. Made by hand, of our own measurements and Agner Fog's tables; the source stands behind the #.
+# Processors, then what counts for all names behind it: uops=N, latency=N, units=NAME*CYCLES,.. For an instruction with a load
+# latency and units are those of what it does after that.

@@ -121,7 +121,7 @@ impl<'a> Pipeline<'a> {
 
     /// How much it takes of the reorder buffer: at least one entry, and never more than there are.
     fn entries(&self, what: &Description) -> u32 {
-        what.uops.min(self.model.reorder_buffer).max(1)
+        what.uops.min(self.model.reorder_buffer).max(!what.is_rest as u32)
     }
 
     fn start_cycle(&mut self) {
@@ -197,7 +197,7 @@ impl<'a> Pipeline<'a> {
     fn dispatch(&mut self, arrival: Arrival) -> Result<(), Arrival> {
         let what = &arrival.what;
         let width = self.model.dispatch;
-        let is_open = self.slots > 0
+        let is_open = (self.slots > 0 || what.is_rest)
             && self.slots >= what.uops.min(width)
             && (!what.begins_group || self.slots == width)
             && self.blocked_until <= self.trace.cycles;

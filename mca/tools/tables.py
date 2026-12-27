@@ -19,6 +19,8 @@ import sys
 DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
 CPUS = {"haswell": "Haswell", "skylake": "SkylakeClient", "icelake-client": "IceLake", "alderlake": "AlderlakeP",
         "znver2": "Znver2", "znver3": "Znver3", "znver4": "Znver4"}
+# From these src/model.rs learns what loads cost.
+NAMED = ["MOV64rm", "VMOVUPSrm", "VMOVUPSYrm", "ADD64rm", "VPADDDrm", "VPADDDYrm"]
 HEAD = """# Made by tools/tables.py of LLVM 20.1.2, llvm/lib/Target/X86. Do not edit.
 # Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions, see LICENSE-LLVM.txt and NOTICE.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
@@ -160,7 +162,7 @@ def operands(record, records):
 
 
 def write_instructions(records, info):
-    lines, classes, left_out = [], set(), {}
+    lines, classes, left_out = [], {}, {}
     for name in sorted(records["!instanceof"]["X86Inst"], key=lambda x: info[x][2] if x in info else 0):
         record = records[name]
         encoding = number(record["OpEncBits"])
@@ -192,7 +194,7 @@ def write_instructions(records, info):
             name, mnemonic(record["AsmString"]), ("legacy", "vex", "", "evex")[encoding], MAPS[number(record["OpMapBits"])],
             f"{number(record['Opcode']):02x}", PREFIXES[number(record["OpPrefixBits"])], modrm, ",".join(attributes) or "-",
             str(defs), ",".join(parts) or "-", registers("Defs"), registers("Uses"), what or "-", str(of)]))
-        classes.add(of)
+        classes[name] = of
     with open(f"{DATA}/instructions.txt", "w") as f:
         f.write(HEAD + "# Name, mnemonic, encoding, map, opcode, prefix, modrm, attributes, results, operands, writes, reads, flags, class: see src/forms.rs.\n")
         f.write("\n".join(lines) + "\n")
@@ -212,7 +214,7 @@ def table(text, name, fields):
     return [[x.strip() for x in row.split(",")][:fields] for row in re.findall(r"^ *\{ *(.*?) *\},? *(?://.*)?$", body, re.M)]
 
 
-def write_models(text, used):
+def write_models(text, classes):
     writes, latencies, advances = table(text, "X86WriteProcResTable", 3), table(text, "X86WriteLatencyTable", 2), table(text, "X86ReadAdvanceTable", 3)
     models = {}
     for model in CPUS.values():
@@ -235,7 +237,7 @@ def write_models(text, used):
             lines.append(f"resource {name} {units} {buffer if int(buffer) >= 0 else '-'} {int(parent) - 1 if int(parent) else '-'} " + (",".join(str(x - 1) for x in inner) or "-"))
         lines += files
         rows = table(text, f"{model}ModelSchedClasses", 11)
-        same, seen, waiting = {}, set(), sorted(used)
+        same, seen, waiting = {}, set(), sorted(set(classes.values()))
         while waiting:
             of = waiting.pop()
             if of in seen:
@@ -260,6 +262,7 @@ def write_models(text, used):
                               ",".join(f"{x[0]}:{write(x[1])}:{x[2]}" for x in pick(advances, adv, adv_count)) or "-"])
             same.setdefault(costs, []).append(of)
         lines += [f"costs {','.join(map(str, sorted(some)))} {costs}" for costs, some in same.items()]
+        lines += [f"named {name} {classes[name]}" for name in NAMED]
         lines += [f"idiom {kind} {when} {which} " + " ".join(names) for kind, processors, when, which, names in idioms if processor in processors]
         with open(f"{DATA}/{cpu}.txt", "w") as f:
             f.write(HEAD + "# What each kind of line has: see src/tables.rs.\n" + "\n".join(lines) + "\n")

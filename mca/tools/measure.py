@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Measures loops on this machine, and compares that with our estimates and those of llvm-mca-20 (Linux, x86-64, LLVM 20).
 
-    tools/measure.py run MEASURE FILE.. > TIMES      MEASURE: measure.c, built. Alone on the machine, or it is worth nothing
-    tools/measure.py judge MCA CPU TIMES FILE..      MCA is the built command, CPU as it calls this machine
+    tools/measure.py run MEASURE FILE.. > TIMES        MEASURE: measure.c, built. Alone on the machine, or it is worth nothing
+    tools/measure.py table CPU TIMES FILE.. > TABLE    what was measured, what llvm-mca says for CPU, and the code
+    tools/measure.py judge MCA CPU TABLE..             MCA is the built command; this one works on any machine
 
 FILE as `read_loops` in llvm.py reads it, or from `mca loops`; then the jump at the end is taken off, and any in between leave a
 loop out. All get `dec` and `jne` with a register that is free. Every third loop by its number is held back: nothing was fitted to these."""
@@ -59,44 +60,60 @@ def run(command, files):
     sys.exit(done.returncode)
 
 
-def judge(command, cpu, times, files):
+def table(cpu, times, files):
     loops, measured = read(files), {}
     for line in open(times):
         name, *rest = line.split()
-        if len(rest) == 1 and float(rest[0]) > 0.4 and name in loops:
-            measured[name] = float(rest[0])
-    lines = "".join(f"{name} {'.'.join(loops[name][1])}\n" for name in measured)
+        if len(rest) == 1:
+            measured[name] = rest[0]
+    codes = sorted({code for name in measured for code in loops[name][1]})
+    text = dict(zip(codes, llvm.disassemble(codes)))
+    texts = {name: [text[x] for x in loops[name][1]] for name in measured if all(text[x] for x in loops[name][1])}
+    # The difference of many rounds and half as many, so that the start and the end do not count.
+    full, half = llvm.mca(texts, cpu, 200), llvm.mca(texts, cpu, 100)
+    print(f"# Cycles per round, measured on {cpu} by tools/measure.py: loop, measured, llvm-mca-20, code")
+    for name, (_, codes) in loops.items():
+        theirs = f"{(full[name] - half[name]) / 100:.2f}" if name in full and name in half else "-"
+        print(name, measured.get(name, "-"), theirs, ".".join(codes))
+
+
+def judge(command, cpu, tables):
+    rows, codes, number = [], [], 0
+    for path in tables:
+        for line in open(path):
+            if line.startswith("#"):
+                continue
+            number += 1
+            name, real, theirs, code = line.split()
+            if "-" not in (real, theirs) and float(real) > 0.4:
+                rows.append([name, float(real), None, float(theirs), number % 3 == 0])
+                codes.append(f"{name} {code}\n")
     ours = {}
-    for line in llvm.run([command, "batch", "--cpu", cpu], lines).splitlines():
+    for line in subprocess.run([command, "batch", "--cpu", cpu], input="".join(codes), capture_output=True, text=True).stdout.splitlines():
         name, _, *rest = line.split()
         if len(rest) == 2:
             ours[name] = float(rest[0])
-    codes = sorted({code for name in ours for code in loops[name][1]})
-    text = dict(zip(codes, llvm.disassemble(codes)))
-    texts = {name: [text[x] for x in loops[name][1]] for name in ours if all(text[x] for x in loops[name][1])}
-    # The difference of many rounds and half as many, so that the start and the end do not count.
-    full, half = llvm.mca(texts, cpu, 200), llvm.mca(texts, cpu, 100)
-    theirs = {name: (full[name] - half[name]) / 100 for name in full if name in half}
-    rows = [(name, measured[name], ours[name], theirs[name]) for name in measured if name in theirs]
+    rows = [(name, real, ours[name], theirs, held) for name, real, _, theirs, held in rows if name in ours]
     error = lambda real, guess: abs(guess - real) / real
-    numbers = {name: n for n, name in enumerate(loops, 1)}
     print(f"{'':42}{'measured':>9}{'ours':>9}{'llvm-mca':>9}")
-    for name, real, own, other in sorted(rows, key=lambda x: -error(x[1], x[2])):
-        held = "held back" if numbers[name] % 3 == 0 else ""
-        print(f"{name[:41]:42}{real:9.2f}{own:9.2f}{other:9.2f}{100 * error(real, own):6.0f} %{100 * error(real, other):6.0f} %  {held}")
-    for title, some in (("all", rows), ("held back", [x for x in rows if numbers[x[0]] % 3 == 0]), ("others", [x for x in rows if numbers[x[0]] % 3])):
+    for name, real, own, other, held in sorted(rows, key=lambda x: -error(x[1], x[2])):
+        print(f"{name[:41]:42}{real:9.2f}{own:9.2f}{other:9.2f}{100 * error(real, own):6.0f} %{100 * error(real, other):6.0f} %  {'held back' if held else ''}")
+    for title, some in (("all", rows), ("held back", [x for x in rows if x[4]]), ("others", [x for x in rows if not x[4]])):
         if some:
             mean = lambda column: 100 * sum(error(x[1], x[column]) for x in some) / len(some)
             near = lambda column: 100 * sum(error(x[1], x[column]) <= 0.1 for x in some) / len(some)
             print(f"{title}, {len(some)} loops: mean error {mean(2):.1f} %, llvm-mca {mean(3):.1f} %; within 10 %: {near(2):.0f} %, llvm-mca {near(3):.0f} %")
-    print(f"{len(loops) - len(rows)} loops could not be measured or estimated")
+    print(f"{number - len(rows)} of {number} loops could not be measured or estimated")
 
 
 def main():
-    if len(sys.argv) > 3 and sys.argv[1] == "run":
-        run(sys.argv[2], sys.argv[3:])
-    elif len(sys.argv) > 5 and sys.argv[1] == "judge":
-        judge(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:])
+    command, *rest = sys.argv[1:] or [""]
+    if command == "run" and len(rest) > 1:
+        run(rest[0], rest[1:])
+    elif command == "table" and len(rest) > 2:
+        table(rest[0], rest[1], rest[2:])
+    elif command == "judge" and len(rest) > 2:
+        judge(rest[0], rest[1], rest[2:])
     else:
         sys.exit(__doc__)
 

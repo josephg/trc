@@ -30,7 +30,10 @@ pub enum Reg {
     Segment(u8),
     Control(u8),
     Debug(u8),
+    /// All that `eflags` has of results. The carry and the others are parts of it.
     Flags,
+    Carry,
+    OtherFlags,
     Direction,
     X87Status,
     X87Control,
@@ -42,7 +45,9 @@ pub enum Reg {
 const INT: [&str; 16] =
     ["ax", "cx", "dx", "bx", "sp", "bp", "si", "di", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"];
 const SEGMENTS: [&str; 6] = ["es", "cs", "ss", "ds", "fs", "gs"];
-const SINGLE: [(Reg, &str, &str); 7] = [
+const SINGLE: [(Reg, &str, &str); 9] = [
+    (Reg::Carry, "CF", "cf"),
+    (Reg::OtherFlags, "OF_SF_ZF", "of, sf, zf"),
     (Reg::Flags, "EFLAGS", "eflags"),
     (Reg::Direction, "DF", "df"),
     (Reg::X87Status, "FPSW", "fpsw"),
@@ -77,6 +82,8 @@ impl Reg {
             Reg::Mxcsr => 244,
             Reg::Rip => 245,
             Reg::ShadowStack => 246,
+            Reg::Carry => 247,
+            Reg::OtherFlags => 248,
         }
     }
 
@@ -109,8 +116,9 @@ impl Reg {
             Reg::Int(n, _) | Reg::Vec(n, _) => n,
             _ => 0,
         };
+        let flags: &[Reg] = if self == Reg::Flags { &[Reg::Carry, Reg::OtherFlags] } else { &[] };
         let ints = ints.iter().map(move |&part| Reg::Int(number, part));
-        ints.chain(vectors.iter().map(move |&width| Reg::Vec(number, width)))
+        ints.chain(vectors.iter().map(move |&width| Reg::Vec(number, width))).chain(flags.iter().copied())
     }
 
     /// The registers that it is a part of, without itself.

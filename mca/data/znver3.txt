@@ -309,6 +309,12 @@ costs 56 6 - 5*3,9*3,10*3,35*3 3@- -
 costs 55 8 - 3*1,5*3,9*3,10*3,35*4,36*1,37*1 7@- -
 costs 54 2 - 10*2,35*2 2@- -
 costs 53 3 - 3*1,10*2,35*3,36*1,37*1 6@- -
+named MOV64rm 72
+named VMOVUPSrm 14
+named VMOVUPSYrm 16
+named ADD64rm 1450
+named VPADDDrm 1216
+named VPADDDYrm 1219
 idiom zero same(1,2) - XOR32rr_REV XOR64rr_REV SUB32rr_REV SUB64rr_REV VPSUBSBYrr VPSUBSWYrr VPSUBUSBYrr VPSUBUSWYrr
 idiom zero same(1,2) - VPANDNYrr
 idiom zero same(1,2) - PSUBSBrr PSUBSWrr PSUBUSBrr PSUBUSWrr VPSUBSBrr VPSUBSWrr VPSUBUSBrr VPSUBUSWrr

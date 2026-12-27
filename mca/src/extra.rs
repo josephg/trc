@@ -8,41 +8,74 @@ use crate::decode::{Inst, Operand};
 use crate::forms::OperandForm;
 use crate::model::{Class, File, FileClass, Model, RegisterKind, Resource, ResourceId};
 use crate::registers::{Part, Reg, Width};
-use crate::tables::llvm_model;
+use crate::tables::{add_fixes, llvm_model};
 use std::rc::Rc;
 
-/// How many cycles it takes from the start of a write until a read has its data.
-#[derive(Clone, Copy, Debug)]
-pub struct Forwarding {
-    pub integer: u32,
-    pub vector: u32,
-    /// Of 32 bytes and more.
-    pub wide: u32,
-    /// More, if the read begins elsewhere than the write.
-    pub offset: u32,
-    /// From the start of the last write until the read has its data, if the bytes are not all in one write.
-    pub blocked: u32,
-    /// An integer of 4 or 8 bytes that is read by the same registers and offset as it was written: the renamer sees it.
-    pub mirrored: Option<u32>,
+/// What a load or store moves.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Data {
+    Integer,
+    Vector,
+    /// 32 bytes and more.
+    Wide,
 }
 
-/// What an instruction in the old form of SSE costs while high halves are in use.
+impl Data {
+    pub fn of(inst: &Inst) -> Data {
+        let is_vector = inst.operands.iter().any(|x| matches!(x, Operand::Reg(Reg::Vec(..) | Reg::Mmx(_))));
+        match inst.place().and_then(|x| x.bytes) {
+            Some(32..) if is_vector => Data::Wide,
+            _ if is_vector => Data::Vector,
+            _ => Data::Integer,
+        }
+    }
+}
+
+/// Cycles by what is moved.
+#[derive(Clone, Copy, Debug)]
+pub struct Cycles {
+    pub integer: u32,
+    pub vector: u32,
+    pub wide: u32,
+}
+
+impl Cycles {
+    fn of(self, data: Data) -> u32 {
+        match data {
+            Data::Integer => self.integer,
+            Data::Vector => self.vector,
+            Data::Wide => self.wide,
+        }
+    }
+}
+
+/// Reading what is not in the cache yet.
+#[derive(Clone, Copy, Debug)]
+pub struct Forwarding {
+    /// From the start of the write until the read has it is a part by the write and one by the read.
+    pub write: Cycles,
+    pub read: Cycles,
+    /// More, if the bytes are not all in one write.
+    pub blocked: u32,
+    /// An integer of 4 or 8 bytes that is read as it was written takes no time: the renamer sees it.
+    pub mirrors: bool,
+}
+
+impl Forwarding {
+    pub fn latency(&self, from: Data, to: Data) -> u32 {
+        self.write.of(from) + self.read.of(to)
+    }
+}
+
+/// What an instruction in the old form of SSE costs while the high half of any register is in use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dirty {
     /// Nothing.
     Free,
     /// It keeps the high half, so it waits for what was in the register.
-    Merge { whose: Whose },
+    Merge,
     /// The high halves are saved, and restored before the next instruction with VEX.
     Transition { cycles: u32 },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Whose {
-    /// If any register has something in its high half.
-    Any,
-    /// If the register itself has.
-    Own,
 }
 
 /// Which pairs of an instruction and a conditional jump are one operation.
@@ -54,12 +87,6 @@ pub enum Fusion {
     CompareOnly,
     /// [Zen 4] 2.9.3: also `add`, `sub`, `inc`, `dec`, `and`, `or`, `xor`.
     Zen,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Load {
-    pub integer: u32,
-    pub vector: u32,
 }
 
 /// Which moves between registers take no time.
@@ -74,8 +101,6 @@ pub struct Extra {
     pub name: &'static str,
     /// LLVM's model that is the base.
     pub model: &'static str,
-    /// How long a load takes in LLVM's model, for integers and vectors.
-    pub load: Load,
     pub forwarding: Forwarding,
     pub dirty: Dirty,
     pub fusion: Fusion,
@@ -99,9 +124,13 @@ pub static PROCESSORS: [Extra; 8] = [
     Extra {
         name: "haswell",
         model: "haswell",
-        load: Load { integer: 5, vector: 6 },
         // [Tables] mov m,r 3 and r,m 2; movdqa 3 and 3; ymm 4 and 3. [Agner] 10.12: 10 more if it fails.
-        forwarding: Forwarding { integer: 5, vector: 6, wide: 7, offset: 0, blocked: 16, mirrored: None },
+        forwarding: Forwarding {
+            write: Cycles { integer: 3, vector: 3, wide: 4 },
+            read: Cycles { integer: 2, vector: 3, wide: 3 },
+            blocked: 10,
+            mirrors: false,
+        },
         // [Agner] 10 and 9.12, [Intel] table 15-3.
         dirty: Dirty::Transition { cycles: 70 },
         fusion: Fusion::Intel { with_memory: true },
@@ -113,10 +142,14 @@ pub static PROCESSORS: [Extra; 8] = [
     Extra {
         name: "skylake",
         model: "skylake",
-        load: Load { integer: 5, vector: 6 },
         // [Agner] 11.13: 4 for 32 and 64 bits, 5 for others, 11 more if it fails.
-        forwarding: Forwarding { integer: 4, vector: 5, wide: 6, offset: 1, blocked: 16, mirrored: None },
-        dirty: Dirty::Merge { whose: Whose::Any }, // [Agner] 11.10, [Intel] 15.3
+        forwarding: Forwarding {
+            write: Cycles { integer: 2, vector: 3, wide: 3 },
+            read: Cycles { integer: 2, vector: 2, wide: 3 },
+            blocked: 11,
+            mirrors: false,
+        },
+        dirty: Dirty::Merge, // [Agner] 11.10, [Intel] 15.3
         fusion: Fusion::Intel { with_memory: true },
         moves: Moves { integer: true, vector: true }, // [Agner] 11.8
         complex_address: 0,
@@ -126,10 +159,14 @@ pub static PROCESSORS: [Extra; 8] = [
     Extra {
         name: "icelake-client",
         model: "icelake-client",
-        load: Load { integer: 5, vector: 6 },
         // [Agner] 12.13: 5 up to 128 bits, 7 above; 19 to 20 if it fails.
-        forwarding: Forwarding { integer: 5, vector: 5, wide: 7, offset: 0, blocked: 20, mirrored: Some(0) },
-        dirty: Dirty::Merge { whose: Whose::Any }, // [Agner] 12.10; [Intel] table 15-3 says as Haswell.
+        forwarding: Forwarding {
+            write: Cycles { integer: 2, vector: 2, wide: 3 },
+            read: Cycles { integer: 3, vector: 3, wide: 4 },
+            blocked: 14,
+            mirrors: true,
+        },
+        dirty: Dirty::Merge, // [Agner] 12.10; [Intel] table 15-3 says as Haswell.
         fusion: Fusion::Intel { with_memory: false }, // [Agner] 12.6
         moves: Moves { integer: false, vector: true }, // [Agner] 12.8
         complex_address: 0,
@@ -139,10 +176,14 @@ pub static PROCESSORS: [Extra; 8] = [
     Extra {
         name: "alderlake",
         model: "alderlake",
-        load: Load { integer: 5, vector: 7 },
         // [Agner] 13: "mostly the same as for Ice Lake".
-        forwarding: Forwarding { integer: 5, vector: 5, wide: 7, offset: 0, blocked: 20, mirrored: Some(0) },
-        dirty: Dirty::Merge { whose: Whose::Any },
+        forwarding: Forwarding {
+            write: Cycles { integer: 2, vector: 2, wide: 3 },
+            read: Cycles { integer: 3, vector: 3, wide: 4 },
+            blocked: 14,
+            mirrors: true,
+        },
+        dirty: Dirty::Merge,
         fusion: Fusion::Intel { with_memory: false },
         moves: Moves { integer: true, vector: true },
         complex_address: 0,
@@ -152,9 +193,13 @@ pub static PROCESSORS: [Extra; 8] = [
     Extra {
         name: "znver2",
         model: "znver2",
-        load: Load { integer: 4, vector: 8 },
         // [Tables] mov 3 and 4; vectors 4 and 4. [Agner] 22.17: 6 to 7 more on a partial overlap; 22.18.
-        forwarding: Forwarding { integer: 7, vector: 8, wide: 8, offset: 0, blocked: 15, mirrored: Some(0) },
+        forwarding: Forwarding {
+            write: Cycles { integer: 3, vector: 4, wide: 4 },
+            read: Cycles { integer: 4, vector: 4, wide: 4 },
+            blocked: 7,
+            mirrors: true,
+        },
         dirty: Dirty::Free, // [Agner] 22.11
         fusion: Fusion::CompareOnly,
         moves: Moves { integer: true, vector: true }, // [Agner] 22.13
@@ -165,9 +210,13 @@ pub static PROCESSORS: [Extra; 8] = [
     Extra {
         name: "znver3",
         model: "znver3",
-        load: Load { integer: 4, vector: 8 },
         // [Tables] mov 3 and 3 to 4; xmm 5 and 4; ymm 5 and 5. [Agner] 23.17: 10 more; 23.18 mirrors nothing.
-        forwarding: Forwarding { integer: 7, vector: 9, wide: 10, offset: 0, blocked: 19, mirrored: None },
+        forwarding: Forwarding {
+            write: Cycles { integer: 3, vector: 5, wide: 5 },
+            read: Cycles { integer: 4, vector: 4, wide: 5 },
+            blocked: 10,
+            mirrors: false,
+        },
         dirty: Dirty::Transition { cycles: 130 }, // [Agner] 23.11
         fusion: Fusion::Zen,
         moves: Moves { integer: true, vector: true },
@@ -178,10 +227,14 @@ pub static PROCESSORS: [Extra; 8] = [
     Extra {
         name: "znver4",
         model: "znver4",
-        load: Load { integer: 4, vector: 8 },
         // [Agner] 24.17: 8 and 9, 11 more if it fails; 24.18.
-        forwarding: Forwarding { integer: 8, vector: 9, wide: 11, offset: 0, blocked: 21, mirrored: Some(0) },
-        dirty: Dirty::Merge { whose: Whose::Own }, // [Zen 4] 2.11.6, [Agner] 24.11
+        forwarding: Forwarding {
+            write: Cycles { integer: 3, vector: 4, wide: 5 },
+            read: Cycles { integer: 4, vector: 5, wide: 5 },
+            blocked: 12,
+            mirrors: true,
+        },
+        dirty: Dirty::Merge, // [Zen 4] 2.11.6, [Agner] 24.11
         fusion: Fusion::Zen,
         moves: Moves { integer: true, vector: true },
         complex_address: 1, // [Zen 4] 2.12
@@ -191,10 +244,14 @@ pub static PROCESSORS: [Extra; 8] = [
     Extra {
         name: "znver5",
         model: "znver4",
-        load: Load { integer: 4, vector: 8 },
         // [Agner] 25.17: 9 for vectors, 11 for 512 bits, 12 more if it fails; 25.18.
-        forwarding: Forwarding { integer: 8, vector: 9, wide: 9, offset: 1, blocked: 21, mirrored: Some(0) },
-        dirty: Dirty::Merge { whose: Whose::Own }, // [Zen 5] 2.11.6, [Agner] 25.11
+        forwarding: Forwarding {
+            write: Cycles { integer: 4, vector: 4, wide: 4 },
+            read: Cycles { integer: 4, vector: 5, wide: 5 },
+            blocked: 12,
+            mirrors: true,
+        },
+        dirty: Dirty::Merge, // [Zen 5] 2.11.6, [Agner] 25.11
         fusion: Fusion::Zen,
         moves: Moves { integer: true, vector: true },
         complex_address: 1,
@@ -204,13 +261,8 @@ pub static PROCESSORS: [Extra; 8] = [
 ];
 
 impl Extra {
-    pub fn load_latency(&self, is_vector: bool) -> u32 {
-        if is_vector {
-            self.load.vector
-        } else {
-            self.load.integer
-        }
-    }
+    /// The unit that jumps need if they are taken.
+    pub const TAKEN_JUMPS: &'static str = "taken jumps";
 
     /// A copy of a whole register, which the renamer can do.
     pub fn is_free_move(&self, inst: &Inst) -> bool {
@@ -232,6 +284,7 @@ impl Extra {
     pub fn model(&self) -> Model {
         let mut model = llvm_model(self.model).expect("all of them are in data/");
         model.name = self.name.to_string();
+        model.dispatch = self.front_end.unwrap_or(model.dispatch);
         if let Some(files) = &self.files {
             let class = |kind, moves| FileClass { kind, cost: 1, can_eliminate_moves: moves };
             let file = |size, classes| File { size, moves_per_cycle: None, only_zeros_moved: false, classes };
@@ -243,6 +296,11 @@ impl Extra {
         if self.name == "znver5" {
             become_zen5(&mut model);
         }
+        // [Agner] 11.12, 12.9, 24.15 and 25.15: one per cycle, and two on Zen 5.
+        let units = if self.name == "znver5" { 2 } else { 1 };
+        let name = Extra::TAKEN_JUMPS.to_string();
+        model.resources.push(Resource { name, units, parent: None, buffer: None, members: vec![] });
+        add_fixes(&mut model, self.name);
         model
     }
 }

@@ -372,6 +372,12 @@ costs 42 11 - 2*2,7*7,10*2,11*2,12*9,13*2,14*7,17*7,18*11,19*9,21*11,22*11 29@- 
 costs 41 11 - 2*2,7*7,10*2,11*2,12*9,13*2,14*7,16*1,17*7,18*10,19*9,20*1,21*10,22*11 34@- -
 costs 40 2 - 7*2,12*2,14*2,17*2,18*2,19*2,21*2,22*2 14@- -
 costs 39 3 - 7*2,12*2,14*2,16*1,17*2,18*2,19*2,20*1,21*2,22*3 20@- -
+named MOV64rm 72
+named VMOVUPSrm 14
+named VMOVUPSYrm 16
+named ADD64rm 1450
+named VPADDDrm 1216
+named VPADDDYrm 1219
 idiom zero same(1,2) - VPXORYrr VPSUBBYrr VPSUBWYrr VPSUBDYrr VPSUBQYrr VPCMPGTBYrr VPCMPGTWYrr VPCMPGTDYrr
 idiom zero same(1,2) - PCMPGTQrr
 idiom zero same(1,2) - VXORPSYrr VXORPDYrr

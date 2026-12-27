@@ -5,7 +5,8 @@
 
    As BHive does (Chen et al., "BHive: A Benchmark Suite and Measurement Framework for Validating x86-64 Basic Block
    Performance Models", IISWC 2019; only the idea is from there), any address that a loop uses is mapped when it is first
-   touched, and all of them to the same few pages: so everything is in the first cache.
+   touched. But not all to one page of memory: the first cache of AMD's processors guesses by the address in the program where
+   data is, and one place with many addresses is slow for them. So there are few rounds, for all of it to stay in the first cache.
 
    Build: cc -O2 -march=native -o measure measure.c */
 #define _GNU_SOURCE
@@ -23,9 +24,8 @@
 #include <sys/ucontext.h>
 #include <unistd.h>
 
-enum { PAGES = 4 * 4096, ROUNDS = 1000, REPEATS = 60, MAPS = 30000, CODE = 1 << 16 };
+enum { PAGE = 4096, ROUNDS = 100, REPEATS = 400, MAPS = 30000, CODE = 1 << 16 };
 
-static int memory;
 static void *mapped[MAPS];
 static int maps;
 static sigjmp_buf failed;
@@ -36,9 +36,10 @@ static struct perf_event_mmap_page *counter;
 static uint64_t start_of(int reg) { return 0x100000000ull + reg * 0x10000000ull + (reg % 4) * 4096 + reg * 256; }
 
 static int map_at(uint64_t address) {
-    void *at = (void *)(address & ~(uint64_t)(PAGES - 1));
+    uint64_t *at = (uint64_t *)(address & ~(uint64_t)(PAGE - 1));
     if (maps == MAPS || address < 65536 || address >> 47) return 0;
-    if (mmap(at, PAGES, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED_NOREPLACE, memory, 0) != at) return 0;
+    if (mmap(at, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) != at) return 0;
+    for (int n = 0; n < PAGE / 8; n++) at[n] = 0x112345600; /* so that what is loaded can be an address */
     mapped[maps++] = at;
     return 1;
 }
@@ -102,9 +103,6 @@ static uint64_t *assemble(const uint8_t *loop, size_t size, int count_in) {
 }
 
 static uint64_t once(uint64_t *place, uint64_t rounds) {
-    static uint64_t *fill;
-    if (!fill) fill = mmap(NULL, PAGES, PROT_READ | PROT_WRITE, MAP_SHARED, memory, 0);
-    for (int n = 0; n < PAGES / 8; n++) fill[n] = 0x112345600; /* so that what is loaded can be an address */
     memcpy(place, &rounds, 8);
     uint64_t before = cycles();
     ((void (*)(void))code)();
@@ -112,8 +110,6 @@ static uint64_t once(uint64_t *place, uint64_t rounds) {
 }
 
 int main(void) {
-    memory = memfd_create("page", 0);
-    if (memory < 0 || ftruncate(memory, PAGES)) return perror("memfd"), 1;
     code = mmap(NULL, CODE, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     struct perf_event_attr what = {.type = PERF_TYPE_HARDWARE, .size = sizeof what, .config = PERF_COUNT_HW_CPU_CYCLES, .exclude_kernel = 1, .exclude_hv = 1};
     int event = (int)syscall(SYS_perf_event_open, &what, 0, -1, -1, 0);
@@ -150,7 +146,7 @@ int main(void) {
         }
         struct itimerval none = {0};
         setitimer(ITIMER_REAL, &none, NULL);
-        while (maps) munmap(mapped[--maps], PAGES);
+        while (maps) munmap(mapped[--maps], PAGE);
         fflush(stdout);
     }
     return 0;

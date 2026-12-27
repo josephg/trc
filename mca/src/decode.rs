@@ -36,6 +36,11 @@ impl Place {
         all.into_iter().filter_map(|(at, reg)| Some((at, reg?))).collect()
     }
 
+    /// Not several, by a vector of addresses, and not one of a string.
+    pub fn is_one_place(&self) -> bool {
+        self.layout != Layout::Text && !matches!(self.index, Some(Reg::Vec(..)))
+    }
+
     /// Base, index and offset, or a scaled index: 1 cycle more on Zen ([Zen 4] 2.12).
     pub fn is_complex(&self) -> bool {
         self.index.is_some() && (self.scale > 1 || self.base.is_some() && self.offset != 0)

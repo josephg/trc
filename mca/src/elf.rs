@@ -78,8 +78,27 @@ const NO_BITS: u64 = 8;
 const SYMBOLS: [u64; 2] = [2, 11];
 const EXECUTABLE: u64 = 4;
 const MACHINE: u64 = 62;
+const LOAD: u64 = 1;
+const RUN: u64 = 1;
 const FUNCTION: u8 = 2;
 const NO_TYPE: u8 = 0;
+
+/// What is loaded to be run, for programs without a table of sections.
+fn code_segments(reader: &Reader) -> Result<Vec<Section>, Error> {
+    let start = reader.number(32, 8)? as usize;
+    let (size, count) = (reader.number(54, 2)? as usize, reader.number(56, 2)? as usize);
+    let mut found = vec![];
+    for at in (0..count).map(|n| start + n * size) {
+        let (kind, flags) = (reader.number(at, 4)?, reader.number(at + 4, 4)?);
+        let (offset, address) = (reader.number(at + 8, 8)? as usize, reader.number(at + 16, 8)?);
+        let length = reader.number(at + 32, 8)? as usize;
+        if kind == LOAD && flags & RUN != 0 {
+            let file = offset..offset.saturating_add(length).min(reader.0.len());
+            found.push(Section { name: "code".to_string(), address, file, is_code: true });
+        }
+    }
+    Ok(found)
+}
 
 impl Elf {
     pub fn read(bytes: Vec<u8>) -> Result<Elf, Error> {
@@ -107,7 +126,7 @@ impl Elf {
             });
         }
         let names = headers.get(names).map_or(0, |x| x.offset);
-        let sections: Vec<Section> = headers
+        let mut sections: Vec<Section> = headers
             .iter()
             .map(|x| Section {
                 name: reader.text(names + x.name),
@@ -116,6 +135,9 @@ impl Elf {
                 is_code: x.flags & EXECUTABLE != 0,
             })
             .collect();
+        if sections.is_empty() {
+            sections = code_segments(&reader)?;
+        }
         let (mut functions, mut labels) = (vec![], vec![]);
         for table in headers.iter().filter(|x| SYMBOLS.contains(&x.kind)) {
             let names = headers.get(table.link).ok_or(Error::CutOff)?.offset;
@@ -135,6 +157,14 @@ impl Elf {
                     }
                 }
             }
+        }
+        if functions.is_empty() {
+            // Nobody left the names in it: each piece of code as a whole.
+            functions.extend(sections.iter().filter(|x| x.is_code && !x.file.is_empty()).map(|x| Function {
+                name: x.name.clone(),
+                address: x.address,
+                size: x.file.len() as u64,
+            }));
         }
         functions.sort_by_key(|x| x.address);
         functions.dedup_by_key(|x| x.address);

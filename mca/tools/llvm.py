@@ -27,7 +27,7 @@ def disassemble(codes):
     out = run(["llvm-mc-20", "-triple=x86_64", FEATURES, "-disassemble"], lines)
     groups = [x.strip("\n").split("\n") for x in out.split("\t.text\n")[-1].split(MARK + "\n")][:-1]
     if len(groups) == len(codes):
-        return [x[0].strip() if len(x) == 1 else None for x in groups]
+        return [x[0].partition("#")[0].strip() if len(x) == 1 else None for x in groups]  # Behind `#` it explains shuffles.
     if len(codes) == 1:
         return [None]
     half = len(codes) // 2

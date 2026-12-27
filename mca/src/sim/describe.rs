@@ -6,10 +6,11 @@
 
 use crate::decode::{Inst, Operand};
 use crate::forms::Encoding;
-use crate::model::{Advance, Costs, Model, WriteKind};
+use crate::model::{Advance, Costs, Fix, Model, Need, WriteKind};
 use crate::registers::{Part, Reg, Width};
 use crate::sim::loadstore::Access;
-use crate::sim::resources::{masks, Mask};
+use crate::sim::resources::Mask;
+use std::ops::Range;
 use std::rc::Rc;
 
 #[derive(Clone, Debug)]
@@ -57,6 +58,8 @@ pub struct Description {
     pub ends_group: bool,
     pub access: Access,
     pub is_move: bool,
+    /// A part of an instruction whose operations are counted for another part.
+    pub is_rest: bool,
     advances: Rc<Vec<Advance>>,
 }
 
@@ -106,16 +109,75 @@ impl Description {
         self.latency == 0 && self.resources.is_empty()
     }
 
-    /// Its result comes later.
-    pub fn delay(&mut self, cycles: u32) {
-        self.latency += cycles;
-        self.writes.iter_mut().for_each(|x| x.latency += cycles);
-    }
-
     /// Its result comes earlier.
     pub fn hasten(&mut self, cycles: u32) {
-        self.writes.iter_mut().filter(|x| x.register.is_some()).for_each(|x| x.latency = x.latency.saturating_sub(cycles));
+        self.writes.iter_mut().for_each(|x| x.latency = x.latency.saturating_sub(cycles));
         self.latency = self.writes.iter().map(|x| x.latency).max().unwrap_or(0).max(1);
+    }
+
+    /// All results come after so many cycles.
+    pub fn set_latency(&mut self, cycles: u32) {
+        self.writes.iter_mut().for_each(|x| x.latency = cycles);
+        self.latency = cycles;
+    }
+
+    /// Numbers of ours in place of LLVM's. Its number of operations is not touched.
+    pub fn apply(&mut self, fix: &Fix, model: &Model) {
+        if let Some(latency) = fix.latency {
+            self.set_latency(latency);
+        }
+        if let Some(needs) = &fix.needs {
+            self.add_resources(&Costs { needs: needs.clone(), ..Costs::default() }, model);
+        }
+    }
+
+    /// It has this unit besides.
+    pub fn need(&mut self, model: &Model, name: &str, cycles: u32) {
+        if let Some(n) = model.resources.iter().position(|x| x.name == name) {
+            self.resources.push((model.masks()[n], Usage { cycles, units: 1, reserved: false }));
+        }
+    }
+
+    /// One more result, not in a register. Returns its number.
+    pub fn add_value(&mut self, latency: u32) -> usize {
+        self.writes.push(WriteDescription { register: None, latency, kind: None, clears_wholes: false, is_zero: false });
+        self.writes.len() - 1
+    }
+
+    /// One more operand, not in a register. Returns its number.
+    pub fn await_value(&mut self) -> usize {
+        self.reads.push(ReadDescription { register: None, use_index: usize::MAX, is_independent: false, late: 0 });
+        self.reads.len() - 1
+    }
+
+    /// Takes out the load: the registers of the address, the units, the place in the queue. The rest has all other
+    /// operands, and needs them when it starts.
+    pub fn split_load(&mut self, address: &Range<usize>, needs: &[Need], model: &Model) -> Description {
+        let mut load = Description {
+            uops: self.uops,
+            begins_group: self.begins_group,
+            access: Access { loads: true, ..Access::default() },
+            ..Description::default()
+        };
+        let costs = Costs { needs: needs.to_vec(), ..Costs::default() };
+        load.add_resources(&costs, model);
+        for (mask, usage) in &load.resources {
+            for (other, rest) in &mut self.resources {
+                if other == mask {
+                    rest.cycles = rest.cycles.saturating_sub(usage.cycles);
+                }
+            }
+        }
+        self.resources.retain(|x| x.1.cycles > 0);
+        let is_address = |x: &ReadDescription| address.contains(&x.use_index);
+        load.reads = self.reads.iter().filter(|x| is_address(x)).cloned().collect();
+        self.reads.retain(|x| !is_address(x));
+        self.advances = Rc::default();
+        self.uops = 0;
+        self.is_rest = true;
+        self.begins_group = false;
+        self.access.loads = false;
+        load
     }
 
     /// It keeps a part of the register that it writes, so it waits for it.
@@ -191,7 +253,7 @@ impl Description {
             mask: Mask,
             cycles: u32,
         }
-        let masks = masks(model);
+        let masks = model.masks();
         let mut parents: Vec<Parent> = vec![];
         let mut work: Vec<(Mask, Usage)> = vec![];
         let (mut all_in_order, mut any_hazard) = (true, false);
@@ -239,7 +301,8 @@ impl Description {
             let of_parent = parents.iter().find(|x| x.mask == mask).map_or(0, |x| x.cycles);
             for (other, usage_of_other) in &mut work[n + 1..] {
                 if members & *other == members {
-                    usage_of_other.cycles -= usage.cycles.saturating_sub(of_parent);
+                    let counted = usage.cycles.saturating_sub(of_parent);
+                    usage_of_other.cycles = usage_of_other.cycles.saturating_sub(counted);
                     if other.is_group() {
                         usage_of_other.units += 1;
                     }
