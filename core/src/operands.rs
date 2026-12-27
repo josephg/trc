@@ -323,35 +323,15 @@ impl Fx<'_> {
         let g = self.g;
         let name = self.name_with_static(ty, start);
         let close = tk + (g.tok(tk) >> 6);
-        // `S()` for `struct S;`
-        let unit = self
-            .adt_of(self.sh(ty))
-            .map(|a| &g.adts[a as usize])
-            .filter(|a| a.kind == 2 && start + 1 == tk && g.tok(start) & 63 == k::IDENT && g.tok(start) >> 6 == a.name);
-        let Some(a) = unit else {
-            let mut e = CompileError::new(start, format!("expected function, found `{name}`"));
-            if start + 1 == tk && g.tok(start) & 63 == k::IDENT && start < crate::X0 {
-                let variable = g.name(g.tok(start) >> 6);
-                if let Some(at) = guard(|| crate::helps::variable(g, start, variable)).ok().flatten() {
-                    e = e.beside(at, Extent::Token, format!("`{variable}` has type `{name}`"));
-                }
+        self.unit_called(ty, start, tk);
+        let mut e = CompileError::new(start, format!("expected function, found `{name}`"));
+        if start + 1 == tk && g.tok(start) & 63 == k::IDENT && start < crate::X0 {
+            let variable = g.name(g.tok(start) >> 6);
+            if let Some(at) = guard(|| crate::helps::variable(g, start, variable)).ok().flatten() {
+                e = e.beside(at, Extent::Token, format!("`{variable}` has type `{name}`"));
             }
-            e.beside(start, Extent::UpTo(close + 1), "").raise()
-        };
-        let mut e = CompileError::new(start, format!("expected function, found struct `{name}`"));
-        if g.mine(a.tok) {
-            let head = crate::attr::head_of(g, a.tok - 1);
-            e = e.beside(head, Extent::NameOfItem, format!("struct `{name}` defined here"));
         }
-        e.beside(start, Extent::UpTo(close + 1), "")
-            .remark(Remark {
-                level: "help",
-                text: format!("`{name}` is a unit struct, and does not take parentheses to be constructed"),
-                ways: vec![vec![Edit { from: tk, to: close + 1, is_behind: false, with: String::new() }]],
-                applicability: Applicability::MachineApplicable,
-                ..Remark::default()
-            })
-            .raise()
+        e.beside(start, Extent::UpTo(close + 1), "").raise()
     }
 }
 

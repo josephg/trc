@@ -844,24 +844,43 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
             .map(|x| Marked { of_call: true, ..x }),
     );
     let error = Part { sections: sections(g, marked, &made), ..Part::default() };
-    let own = derived.remark.into_iter().chain(derived.notes);
-    let remarks = own.chain(remarks).chain(proposals).map(within_text).map(|remark| Part {
-        level: remark.level,
-        text: remark.text,
-        once: remark.once,
-        sections: {
-            let of_place = |(i, label)| Marked::of(g, label, i == 0 || remark.all_primary);
-            let of_text = |x: &InText| Marked {
-                primary: x.primary,
-                label: x.label.clone(),
-                ..Marked::at(Stretch { file, start: x.start, end: x.end })
-            };
-            let places = remark.places.iter().enumerate().filter_map(of_place);
-            sections(g, places.chain(remark.in_text.iter().map(of_text)).collect(), &made)
-        },
-        changes: remark.ways.iter().filter_map(|way| change(g, way)).collect(),
-        applicability: remark.applicability,
-    });
+    // What is said of a struct that is used as a value comes first, and if that is called it is all.
+    let of_types = remarks
+        .iter()
+        .any(|remark| remark.text.ends_with(" exists in another namespace"));
+    let calls_struct = of_types
+        && remarks.iter().any(|remark| !remark.ways.is_empty())
+        && matches!(extent, Extent::UpTo(end) if end > start + 1);
+    let (behind, before) = if calls_struct {
+        (vec![], vec![])
+    } else if of_types {
+        (derived.notes, vec![])
+    } else {
+        (vec![], derived.notes)
+    };
+    let own = derived.remark.into_iter().chain(before);
+    let remarks = own
+        .chain(remarks)
+        .chain(behind)
+        .chain(proposals)
+        .map(within_text)
+        .map(|remark| Part {
+            level: remark.level,
+            text: remark.text,
+            once: remark.once,
+            sections: {
+                let of_place = |(i, label)| Marked::of(g, label, i == 0 || remark.all_primary);
+                let of_text = |x: &InText| Marked {
+                    primary: x.primary,
+                    label: x.label.clone(),
+                    ..Marked::at(Stretch { file, start: x.start, end: x.end })
+                };
+                let places = remark.places.iter().enumerate().filter_map(of_place);
+                sections(g, places.chain(remark.in_text.iter().map(of_text)).collect(), &made)
+            },
+            changes: remark.ways.iter().filter_map(|way| change(g, way)).collect(),
+            applicability: remark.applicability,
+        });
     std::iter::once(error).chain(remarks).collect()
 }
 

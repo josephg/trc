@@ -760,6 +760,9 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         self.macro_rules_without_bang(q);
         if matches!(self.t(q) & 63, k::IDENT | k::MACID | k::PATH) || path_kw(self.t(q)) {
             let p = self.path(q, false);
+            if self.g.tok(p - 1) & 63 == k::IDENT && self.t(p) == k::BANG && self.t(p + 1) & 63 == k::IDENT {
+                self.wrong(p + 1, "one of `(`, `[`, or `{`");
+            }
             if self.g.tok(p - 1) & 63 == k::MACID && self.t(p) == k::BANG && self.t(p + 1) & 63 == k::LC {
                 let e = self.group(p + 1);
                 if self.t(e) != k::DOT && self.t(e) != odd::QUEST {

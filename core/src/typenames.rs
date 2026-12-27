@@ -281,7 +281,11 @@ impl G {
         (format!("for<{}> ", all.join(", ")), signature)
     }
     /// Is there a `?Sized` among the bounds of the `impl` at `at`?
-    fn is_relaxed_opaque(&self, at: u32) -> bool {
+    pub fn is_relaxed_opaque(&self, at: u32) -> bool {
+        // An `async fn` has no `impl`.
+        if self.tok(at) != crate::lex::kw(crate::lex::s::IMPL) {
+            return false;
+        }
         let Ok(end) = guard(|| self.skip_ty(at)) else {
             return false;
         };

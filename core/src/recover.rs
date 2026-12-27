@@ -213,8 +213,12 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
     no_operand_of_wrong_operator(g, &mut found);
     // An open type may follow from any other error, and rustc tells of one in a body.
     let open = |e: &CompileError| e.msg.starts_with("type annotations needed") || e.has_code("E0790");
+    let of_places = found.iter().any(|e| stage(e) == 3);
     if found.iter().all(open) {
         found.truncate(1);
+    } else if of_places && found.iter().all(|e| open(e) || stage(e) == 3) {
+        // What was left out may have told that type.
+        found.retain(|e| !open(e));
     } else if found.iter().any(|e| !open(e) && stage(e) < 3) {
         found.retain(|e| !open(e));
     }

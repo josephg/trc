@@ -27,13 +27,33 @@ fn last_of(g: &G, mut t: Ty) -> Ty {
 /// Where struct `adt` is applied to the parameter `arg` in the head of the item whose name, or `(`, is at `tk`.
 #[cold]
 fn application(g: &G, tk: u32, adt: u32, arg: Ty) -> Option<u32> {
-    let name = crate::wording::with_names(g, &g.tyname(arg), tk);
+    let name = name_of(g, arg, tk);
+    in_head(g, tk, |q| is_application(g, q, adt, &name))
+}
+
+fn name_of(g: &G, ty: Ty, tk: u32) -> String {
+    crate::wording::with_names(g, &g.tyname(ty), tk)
+}
+
+/// The first token of the head of the item with `tk` in it that `is_it`.
+#[cold]
+fn in_head(g: &G, tk: u32, is_it: impl Fn(u32) -> bool) -> Option<u32> {
     let is_item = |q: &u32| {
         let items = [s::FN, s::STRUCT, s::ENUM, s::TRAIT, s::IMPL, s::TYPE, s::CONST];
         items.iter().any(|word| g.tok(*q) == kw(*word))
     };
     let from = (tk.saturating_sub(1000)..tk).rev().find(is_item)?;
-    (from..cond::end(g, tk)).find(|q| is_application(g, *q, adt, &name))
+    (from..cond::end(g, tk)).find(|q| is_it(*q))
+}
+
+/// Is `(.., name, ..)` at `q`, a tuple of which `name` is not the last part?
+#[cold]
+fn is_tuple(g: &G, q: u32, name: &str) -> bool {
+    let end = q + (g.tok(q) >> 6);
+    g.tok(q) & 63 == k::LP
+        && crate::spans::list(g, q + 1, end)
+            .iter()
+            .any(|p| g.tok(*p + 1) == k::COMMA && *p + 2 < end && g.tok_text(g.tok(*p)) == name)
 }
 
 /// Is `S<.., name, ..>` of struct `adt` at `q`?
@@ -189,7 +209,8 @@ impl Fx<'_> {
                 for i in 0..n {
                     let x = g.tylist[(s + i) as usize];
                     if i + 1 != n && open(x) {
-                        self.reject_unsized(x, l, tk);
+                        let at = guard(|| in_head(g, tk, |q| is_tuple(g, q, &name_of(g, x, tk)))).ok().flatten();
+                        self.reject_unsized(x, l, at.unwrap_or(tk));
                     }
                     self.sized_args(x, l, tk, false);
                 }

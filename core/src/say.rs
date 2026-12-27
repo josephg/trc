@@ -3,7 +3,7 @@
 use super::*;
 
 /// Is it no part of a path without arguments?
-fn not_path(t: u32) -> bool {
+pub(super) fn not_path(t: u32) -> bool {
     t != k::PATH && !matches!(t & 63, k::IDENT | k::KW)
 }
 impl Fx<'_> {
@@ -153,7 +153,18 @@ impl Fx<'_> {
     }
     /// The path from `q` to the cursor names something else than a pattern needs.
     #[cold]
-    pub(super) fn not_pat(&self, q: u32) -> ! {
+    pub(super) fn not_pat(&mut self, q: u32) -> ! {
+        let end = self.p;
+        if self.t() & 63 == k::LP && (q..end).all(|q| !not_path(self.g.tok(q))) {
+            // `S(x)` for a struct with braces.
+            let known = self.path_as_type(q, end);
+            if known != 0 {
+                let name = self.g.name(self.g.tok(end - 1) >> 6);
+                let msg = format!("cannot find tuple struct or tuple variant `{name}` in this scope");
+                let e = CompileError::new(q, msg).with_code(532);
+                self.among_types(e, known, q, end).raise();
+            }
+        }
         fail(
             q,
             format!(

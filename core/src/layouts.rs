@@ -532,6 +532,14 @@ impl G {
                 Tk::Slice(_) => break LEN_TAIL,
                 Tk::Dyn(..) => break DYN_TAIL,
                 Tk::Struct(a) if self.adts[a as usize].repr & crate::attr::FOREIGN != 0 => break THIN_TAIL,
+                // A pointer to an `impl Trait + ?Sized` has what that needs, though nobody may know what it is.
+                Tk::Proj(it, args) if self.opaque(it) && self.is_relaxed_opaque(self.atys[it as usize].tok) => {
+                    match guard(|| self.reveal(it, args)) {
+                        Ok(x) if mods(x) == 0 => u = x,
+                        Ok(_) => break SIZED,
+                        Err(_) => return SIZED,
+                    }
+                }
                 // Not kept while the fields are not known.
                 Tk::App(a, ..) | Tk::Struct(a) if self.adts[a as usize].state != 2 => return SIZED,
                 Tk::Tuple(a, n)

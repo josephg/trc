@@ -38,6 +38,17 @@ fn before(place: &Place, with: &str) -> Edit {
 impl Fx<'_> {
     /// The cast of the expression at `start`; of `a as b as c` that whose type ends last before the cursor.
     fn place_of_cast(&self, start: u32) -> Option<Place> {
+        let place = self.cast_at(start)?;
+        // The arguments of a macro are copies of what is written.
+        let source = |q: u32| self.g.srcpos(q);
+        let (from, last) = (source(start), source(place.end - 1));
+        if start < crate::X0 || last.wrapping_sub(from) != place.end - 1 - start {
+            return Some(place);
+        }
+        Some(Place { start: from, word: source(place.word), end: last + 1 })
+    }
+
+    fn cast_at(&self, start: u32) -> Option<Place> {
         let g = self.g;
         guard(|| {
             let mut word = g.skip_operand(start);
@@ -95,6 +106,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn wrong_cast(&self, from: Ty, to: Ty, start: u32) -> ! {
         let place = self.place_of_cast(start);
+        let start = place.as_ref().map_or(start, |place| place.start);
         let e = self.error_of_cast(self.sh(from), self.sh(to), start, place.as_ref());
         match place {
             // Else it is told of the type.
@@ -283,11 +295,13 @@ impl Fx<'_> {
             end = self.g.tail_type(end);
         }
         let has_tail = |tail: u8| end & LOCAL == 0 && mods(end) == 0 && end >= t::STR && self.g.tail(end) == tail;
-        if self.dynamic(end) || has_tail(DYN_TAIL) {
+        if !self.opaque_sized(end) {
+            Some(("may be", OF_TYPE))
+        } else if self.dynamic(end) || has_tail(DYN_TAIL) {
             Some(("is", "a vtable"))
         } else if end == t::STR || matches!(self.lk_any(end), Lt::Slice(_)) || has_tail(LEN_TAIL) {
             Some(("is", "a length"))
-        } else if self.may_open(end) || !self.opaque_sized(end) {
+        } else if self.may_open(end) {
             Some(("may be", OF_TYPE))
         } else {
             None

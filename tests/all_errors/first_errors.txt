@@ -274,3 +274,44 @@ struct S(u8, u16); fn f(s: S) { let S(a, .., b, c) = s; }
 struct S(\n    u8,\n    u16,\n); fn f(s: S) { let S(a) = s; }
 fn cmp<T>(a: T, b: T) -> bool { a == b }
 fn add<T>(a: T, b: T) -> T { a + b }
+enum E { A(u8), B { x: u8 }, C } fn f(e: E) { let y = E::A { x: 1 }; }
+enum E { A(u8), B { x: u8 }, C } fn f(e: E) { let y = E::B { y: 1 }; }
+enum E { A(u8), B { x: u8 }, C } fn f(e: E) { let y = E::B; }
+enum E { A(u8), B { x: u8 }, C } fn f(e: E) { let y = E::B(1); }
+enum E { A(u8), B { x: u8 }, C } fn f(e: E) { let y = E::C { x: 1 }; }
+enum E { A(u8), B { x: u8 }, C } fn f(e: E) { let y = E::C(1); }
+enum E { A(u8), B { x: u8 }, C } fn f(e: E) { match e { E::A { x } => {} _ => {} } }
+enum E { A(u8), B { x: u8 }, C } fn f(e: E) { match e { E::A => {} _ => {} } }
+enum E { A(u8), B { x: u8 }, C } fn f(e: E) { match e { E::B => {} _ => {} } }
+enum E { A(u8), B { x: u8 }, C } fn f(e: E) { match e { E::B(x) => {} _ => {} } }
+enum E { A(u8), B { x: u8 }, C } fn f(e: E) { match e { E::C(x) => {} _ => {} } }
+enum E { C } fn f() { E::C(); }
+enum E { C } fn f() { E::C(1, 2); }
+enum E { C } use E::C; fn f() { C(); }
+fn f() { let y = u8; }
+mod m { pub struct S; } fn f() { m::S(); m::S(2); }
+mod m {} fn f() { let y = m; m(); }
+struct S { x: u8 } fn f(s: S) { let S = s; }
+struct S { x: u8 } fn f(s: S) { let S(x) = s; }
+struct S { x: u8 } fn f(s: S) { let y = S; }
+struct S { x: u8 } fn f(s: S) { let y = S(1); }
+struct S { x: u8, y: u8 } fn f() { let y = S; }
+struct S { x: u8, y: u8 } fn f() { let y = S(); }
+struct S { x: u8, y: u8 } fn f() { let y = S(1, 2); }
+struct S { x: u8, y: u8 } fn f() { let y = S(1); }
+struct S { x: u8, y: u8 } fn f(a: u8) { let y = S(a, 2); }
+struct S { x: u8, y: u8 } fn f(s: S) { let S() = s; }
+struct S { x: u8, y: u8 } fn f(s: S) { let S(a, b) = s; }
+struct S { x: u8, y: u8 } fn f(s: S) { let S(a) = s; }
+struct S { x: u8, y: u8 } impl S { fn new() -> S { todo!() } } fn f() { let y = S(1, 2); }
+struct S {} fn f() { let y = S; let z = S(); }
+struct S; fn f() { S(); }
+struct S; fn f() { S(1); }
+struct S; fn f(s: S) { let S(x) = s; }
+struct S; fn f(s: S) { let y = S { x: 1 }; }
+struct S; fn f(s: S) { let y = S(1); }
+struct S(u8); fn f(s: S) { let S { x } = s; }
+struct S(u8); fn f(s: S) { let S = s; }
+struct S(u8); fn f(s: S) { let y = S { x: 1 }; }
+trait T {} fn f() { let y = T; }
+type A = u8; fn f() { let y = A; A(1); }

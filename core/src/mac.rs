@@ -1747,6 +1747,8 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 let q = self.path(q, false);
                 self.call(q)
             }
+            // Any other could be meant as a name.
+            k::KW if t != kw(s::IN) => fail(q, "expected identifier"),
             _ => fail(q, "expected pattern"),
         }
     }
@@ -1756,6 +1758,9 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 self.attribute(q + 1);
             }
             q = self.group(q + 1);
+        }
+        if DEEP && self.t(q) == k::HASH && self.t(q + 1) & 63 != k::BANG {
+            fail(q + 1, "expected `[`");
         }
         q
     }

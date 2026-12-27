@@ -574,10 +574,11 @@ impl Fx<'_> {
         self.g.in_lib(self.module) && !matches!(dk(self.scoped(self.module, n, 1)), d::CONST | d::CTOR | d::VARIANT)
     }
     fn no_shadow(&mut self, q: u32, n: u32) {
-        if self.g.patsym.raw_get(n) & 1 != 0
-            && matches!(dk(self.scoped(self.module, n, 1)), d::CONST | d::CTOR | d::VARIANT)
-        {
-            fail(q, "match bindings cannot shadow constants, statics, unit structs or variants");
+        if self.g.patsym.raw_get(n) & 1 != 0 {
+            let def = self.scoped(self.module, n, 1);
+            if matches!(dk(def), d::CONST | d::CTOR | d::VARIANT) {
+                self.cannot_shadow(q, def);
+            }
         }
     }
     /// `&pat` or `&mut pat` for a value of unknown type.
@@ -876,10 +877,7 @@ impl Fx<'_> {
                 }
                 if nx != k::LP && nx != k::LC {
                     if kind != 2 {
-                        fail(
-                            start,
-                            format!("`{}` has fields, which its pattern must have too", self.path_text(start, self.p)),
-                        );
+                        self.bare_pattern(start, self.p, x);
                     }
                     return;
                 }
@@ -1649,7 +1647,7 @@ impl Fx<'_> {
         }
         let (own, tk) = (self.pty, self.p - 1);
         if self.g.consts[c].kind != 0 {
-            fail(tk, "match bindings cannot shadow statics");
+            self.cannot_shadow(tk, mkdef(d::CONST, c as u32));
         }
         if self.lnt.is_some() {
             self.constant_as_pattern(tk);

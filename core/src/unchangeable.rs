@@ -50,6 +50,8 @@ fn sign_before(g: &G, at: u32) -> Option<u32> {
 
 /// What is changed at `at`: that is within the place, or behind it.
 fn change(g: &G, at: u32, is_index: bool) -> Change {
+    // The value of a block may be told of where that begins.
+    let at = at + matches!(g.tok(at) & 63, k::LC | k::SEMI) as u32;
     let is_index_there = g.tok(at) & 63 == k::LB;
     let sign = if is_index_there { None } else { sign_before(g, at) };
     let start = crate::attr::start_of(g, sign.unwrap_or(at));

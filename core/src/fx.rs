@@ -46,6 +46,8 @@ use operands::{ASSIGNS, SIGNS};
 mod resting;
 #[path = "say.rs"]
 pub mod say;
+#[path = "shapes.rs"]
+mod shapes;
 #[path = "sizes.rs"]
 pub mod sizes;
 #[path = "soft.rs"]
@@ -10667,6 +10669,7 @@ impl<'g> Fx<'g> {
     }
     /// Is `ptr` a raw pointer that is an address and nothing else, in each instance?
     pub(super) fn is_thin_raw(&mut self, ptr: Ty) -> bool {
+        let ptr = self.sh(ptr);
         let (kind, inner) = self.der(ptr);
         kind >= CPTR
             && self.cls(ptr) != Cls::Fat
@@ -10755,13 +10758,15 @@ impl<'g> Fx<'g> {
             _ => {}
         }
     }
-    /// Is `pointee` the `_` of a cast to `*const _`, for which `settle_anys` finds a type in the end?
+    /// Is `pointee` the `_` of a cast to `*const _`, for which `settle_anys` or another reading finds a type?
     #[cold]
     fn is_told_by_cast(&self, pointee: Ty) -> bool {
         let pointee = self.sh(pointee);
-        self.anys
-            .iter()
-            .any(|(_, to, _)| mods(self.sh(*to)) != 0 && self.sh(self.der(*to).1) == pointee)
+        let leads_there = |ptr: Ty| {
+            let ptr = self.sh(ptr);
+            mods(ptr) != 0 && self.sh(self.der(ptr).1) == pointee
+        };
+        self.anys.iter().any(|(_, to, _)| leads_there(*to)) || self.casts.iter().any(|(to, ..)| leads_there(*to))
     }
     /// The raw pointer `e` as `*mut _`: what comes later may say what `_` is, and else it is what `e` points to.
     #[cold]
@@ -17361,7 +17366,7 @@ impl<'g> Fx<'g> {
                 }
                 if kind != 2 {
                     if kind != 1 {
-                        fail(tk, "constructor used without arguments");
+                        self.bare_value(vd, tk);
                     }
                     return self.ctor_value(vd, ty, fields, n, tk);
                 }
