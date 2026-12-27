@@ -522,7 +522,7 @@ impl Scan<'_> {
     }
     fn without_impl(&self, reach: &Reach, found: &mut Vec<(u32, u8, String)>) {
         let g = self.g;
-        let ours = &g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize);
+        let ours = &g.adts.slice(g.base.adts, g.own_adts().len());
         let by_name: HashMap<u32, &Adt> = ours
             .iter()
             .filter(|a| g.mine(a.tok) && a.tok < X0 && a.repr & attr::FOREIGN == 0)
@@ -608,7 +608,7 @@ fn derives_debug(a: &Adt) -> bool {
 /// Is there an impl of trait `tr`, also one that says it is not implemented, for the type `a` with any arguments?
 fn has_impl(g: &G, a: &Adt, tr: Option<TraitId>) -> bool {
     let Some(tr) = tr else { return false };
-    let list = g.timpls.slice(g.base.timpls as usize, g.timpls.len() - g.base.timpls as usize);
+    let list = g.timpls.slice(g.base.timpls, g.own_timpls().len());
     list.iter().filter(|im| im.tr == tr).any(|im| {
         let of = g.trargs(im.tr, &im.args)[0];
         mods(of) == 0 && g.adt(of).is_some_and(|x| std::ptr::eq(x, a))
@@ -629,7 +629,7 @@ fn refused(g: &G, a: &Adt, tr: TraitId) -> bool {
 /// something, or if it is large.
 fn could_be_copy(g: &G, a: &Adt, q: u32) -> bool {
     if g.tok(q + 1) == k::LT
-        || a.drop != 0
+        || a.drop.is_some()
         || refused(g, a, COPY)
         || g.builtin(COPY, a.ty)
         || has_impl(g, a, g.lang_trait(La::ITERATOR))

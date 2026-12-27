@@ -92,8 +92,8 @@ impl Fx<'_> {
             }
         }
     }
-    fn adt_forever(&self, a: u32) -> bool {
-        let x = &self.g.adts[a as usize];
+    fn adt_forever(&self, a: AdtId) -> bool {
+        let x = &self.g.adts[a];
         [x.lt, x.gt & !GC, x.wh].into_iter().any(|q| q != 0 && self.head_forever(q))
     }
     fn impl_forever(&mut self, i: u32) -> bool {
@@ -169,7 +169,9 @@ impl Fx<'_> {
                 }
                 t = if mods(t) != 0 {
                     self.sh(self.der(t).1)
-                } else if let (Lt::App(_, s, _), true) = (self.lk_any(t), self.adt_of(t) == Some(self.lang(La::BOX))) {
+                } else if let (Lt::App(_, s, _), true) =
+                    (self.lk_any(t), self.adt_of(t) == Some(self.g.lang_adt(La::BOX)))
+                {
                     self.sh(self.telem(t, s, 0))
                 } else {
                     break;
@@ -220,7 +222,7 @@ impl Fx<'_> {
             _ => {}
         }
         let (g, fun) = (self.g, &self.g.fns[f]);
-        let r = fun.opaques == 0
+        let r = fun.opaques.is_none()
             && !fun.vari
             && !fun.asyn
             && fun.of_trait().is_none_or(|t| g.traits[t].lt == 0)
@@ -322,7 +324,7 @@ impl Maker<'_, '_> {
             return false;
         }
         let fun = &g.fns[self.fx.cur.unwrap()];
-        if self.fx.tl.clos != 0 || fun.opaques != 0 || self.binds {
+        if self.fx.tl.clos != 0 || fun.opaques.is_some() || self.binds {
             return false;
         }
         let params = g.tylist.slice(fun.params as usize, fun.nparams as usize);

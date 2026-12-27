@@ -95,8 +95,8 @@ impl G {
         }
     }
     /// The name of a struct, enum or union with these arguments.
-    pub fn name_of_adt(&self, adt: u32, args: &[String]) -> String {
-        let adt = &self.adts[adt as usize];
+    pub fn name_of_adt(&self, adt: AdtId, args: &[String]) -> String {
+        let adt = &self.adts[adt];
         let style = self.style();
         let name = if style == Style::Exact {
             self.trimmed_path(mkdef(d::TYPE, adt.ty))
@@ -187,9 +187,9 @@ impl G {
         if f.derived() && f.import == 2 {
             let adt = match dk(f.constructs()) {
                 d::VARIANT => self.variants[di(f.constructs())].adt,
-                _ => di(f.constructs()) as u32,
+                _ => AdtId::of(f.constructs()),
             };
-            let owner = turbofish(&self.trimmed_path(mkdef(d::TYPE, self.adts[adt as usize].ty)), args);
+            let owner = turbofish(&self.trimmed_path(mkdef(d::TYPE, self.adts[adt].ty)), args);
             return if dk(f.constructs()) == d::VARIANT {
                 format!("{owner}::{name}")
             } else {
@@ -199,7 +199,7 @@ impl G {
         let tr = match f.home.get() {
             Home::Own => None,
             Home::Impl(im) => {
-                let of = &self.timpls[im as usize];
+                let of = &self.timpls[im];
                 Some((of.tr, self.trargs(of.tr, &of.args).iter().map(|arg| named(*arg)).collect::<Vec<_>>()))
             }
             Home::Trait(tr) => {
@@ -334,8 +334,8 @@ impl G {
     }
     /// May the opaque type `it` have no size? It is an `impl Trait + ?Sized`, and nothing else in there asks for one:
     /// not `Sized`, nor a trait like `Clone`.
-    pub fn may_lack_opaque(&self, it: u32) -> bool {
-        let item = &self.atys[it as usize];
+    pub fn may_lack_opaque(&self, it: ATyId) -> bool {
+        let item = &self.atys[it];
         self.is_relaxed_opaque(item.tok) && {
             let bounds = self.bounds.slice(item.b0 as usize, item.nb as usize);
             let asks = |bound: &Bound| bound.tr.is_trait() && self.self_sized(bound.tr.expect_trait());
@@ -360,11 +360,11 @@ impl G {
         false
     }
     /// `impl Iterator<Item = u8> + Clone`: the opaque type `item` with the arguments `args` of its fn.
-    pub fn name_of_opaque(&self, item: u32, args: Ty) -> String {
+    pub fn name_of_opaque(&self, item: ATyId, args: Ty) -> String {
         if self.style() == Style::Plain {
             return "impl Trait".into();
         }
-        let item = &self.atys[item as usize];
+        let item = &self.atys[item];
         let args = self.tuple_of(args).to_vec();
         let mut names: Vec<(TraitId, String, Vec<String>)> = vec![];
         let bounds = self.bounds.slice(item.b0 as usize, item.nb as usize);
@@ -375,7 +375,7 @@ impl G {
             names.push((bound.tr.expect_trait(), self.trimmed_path(mkdef(d::TRAIT, bound.tr.bits())), written));
         }
         for bound in bounds.iter().filter(|bound| bound.tr.as_item().is_some()) {
-            let of = &self.atys[bound.tr.expect_item() as usize];
+            let of = &self.atys[bound.tr.expect_item()];
             let value = self.tyname(self.subst(self.pair(bound.args).1, &args));
             if let Some(name) = names.iter_mut().find(|name| of.of.is_trait(name.0)) {
                 name.2.push(format!("{} = {value}", self.name(of.name)));
@@ -466,16 +466,13 @@ fn ambiguous(g: &G) -> Ambiguous {
             several.insert((kind, name));
         }
     };
-    for adt in (g.base.adts as usize..g.adts.len())
-        .map(|i| &g.adts[i])
-        .filter(|adt| adt.tok != 0)
-    {
+    for adt in g.own_adts().map(|i| &g.adts[i]).filter(|adt| adt.tok != 0) {
         add(Kind::Type, adt.name, mkdef(d::TYPE, adt.ty));
     }
-    for i in g.base.aliases as usize..g.aliases.len() {
+    for i in g.own_aliases() {
         let alias = &g.aliases[i];
         if g.tok(alias.tok - 1).kind() == k::IDENT {
-            add(Kind::Type, g.tok(alias.tok - 1).payload(), mkdef(d::ALIAS, i as u32));
+            add(Kind::Type, g.tok(alias.tok - 1).payload(), i.def());
         }
     }
     for i in g.own_traits() {

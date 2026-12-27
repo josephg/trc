@@ -14,7 +14,7 @@ impl Fx<'_> {
         format!("{}: {}<{}>", self.tn(a.who), g.name(g.traits[a.tr].name), types.join(", "))
     }
     #[cold]
-    pub(super) fn compare_head(&mut self, im: u32, i: usize, old: &Head) {
+    pub(super) fn compare_head(&mut self, im: TImplId, i: usize, old: &Head) {
         let name = self.name_of_impl(im);
         match self.laid_needs_there(im, i) {
             Err(gap) => eprintln!("BOTH head gap {gap}: {name}"),
@@ -24,7 +24,7 @@ impl Fx<'_> {
         }
     }
     #[cold]
-    pub(super) fn compare_needs(&mut self, im: u32, i: usize, old: &Needs) {
+    pub(super) fn compare_needs(&mut self, im: TImplId, i: usize, old: &Needs) {
         let name = self.name_of_impl(im);
         let new = match self.laid_needs_there(im, i) {
             Ok(new) => new,

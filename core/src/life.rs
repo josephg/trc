@@ -191,7 +191,7 @@ impl W<'_> {
         let g = self.g;
         Some(match dk(x) {
             d::TYPE => g.adt(di(x) as u32).map_or(0, |a| a.lt),
-            d::ALIAS => g.aliases[di(x)].lt,
+            d::ALIAS => g.aliases[AliasId::of(x)].lt,
             d::TRAIT => g.traits[TraitId::at(di(x) as u32)].lt,
             _ => return None,
         })
@@ -896,7 +896,7 @@ impl W<'_> {
             self.unclear(
                 lt,
                 a.wh,
-                if a.kind == 0 || a.is_enum() {
+                if a.kind == Form::Named || a.is_enum() {
                     a.tok
                 } else {
                     self.semi(a.wh)
@@ -907,7 +907,7 @@ impl W<'_> {
             self.scan(g.skip_angles(lt), a.tok, M::Bound);
         }
         if !a.is_enum() {
-            if a.kind != 2 {
+            if a.kind != Form::Unit {
                 self.fields(a.tok);
                 let q = a.tok + self.t(a.tok).payload() + 1;
                 if self.t(q) == kw(s::WHERE) {
@@ -984,7 +984,7 @@ impl W<'_> {
         let e = self.ext(im.ty_tok, u32::MAX, true);
         self.scan(im.ty_tok, e, M::Head);
         if im.for_tok != 0 {
-            let t = &g.timpls[im.id as usize];
+            let t = &g.timpls[im.id];
             if t.nb > 1 && self.repeats(t.b0, t.nb) {
                 self.unclear(im.lt.max(im.gt & !GC), e, u32::MAX);
             }
@@ -1082,7 +1082,7 @@ impl W<'_> {
         for c in g.consts.slice(x.c0, x.nc as usize) {
             self.konst(c.tok, M::Head);
         }
-        for a in g.atys.slice(x.t0 as usize, x.nt as usize) {
+        for a in g.atys.slice(x.t0, x.nt as usize) {
             if a.name != s::IMPL {
                 let q = self.back(a.tok);
                 self.assoc(q);
@@ -1237,12 +1237,12 @@ pub fn long_names(g: &G, own: bool) -> Vec<u32> {
     };
     let mut l = vec![];
     l.extend(
-        part(3, g.base.adts, g.adts.len())
-            .map(|i| &g.adts[i])
+        part(3, g.base.adts.bits(), g.adts.len())
+            .map(|i| &g.adts[AdtId::new(i)])
             .filter(|a| a.lt != 0)
             .map(|a| a.name),
     );
-    let alias = part(8, g.base.aliases, g.aliases.len()).map(|i| &g.aliases[i]);
+    let alias = part(8, g.base.aliases.bits(), g.aliases.len()).map(|i| &g.aliases[AliasId::new(i)]);
     l.extend(alias.filter(|a| a.lt != 0).map(|a| g.tok(a.lt - 1).payload()));
     l.extend(
         part(9, g.base.traits.bits(), g.traits.len())
@@ -1280,7 +1280,7 @@ pub fn of_type(g: &G, x: Def, i: u32) {
             Some(a) => a.lt,
             _ => return,
         },
-        d::ALIAS => g.aliases[di(x)].lt,
+        d::ALIAS => g.aliases[AliasId::of(x)].lt,
         _ => return,
     };
     let w = W {
@@ -1411,7 +1411,7 @@ pub fn check(g: &G) {
         l.dedup();
     }
     let nt = g.base.traits.max(NBT);
-    if l.iter().all(|l| l.is_empty()) && g.traits.len() == nt.row() && g.aliases.len() == g.base.aliases as usize {
+    if l.iter().all(|l| l.is_empty()) && g.traits.len() == nt.row() && g.own_aliases().len() == 0 {
         return;
     }
     let long = long(g);
@@ -1434,10 +1434,7 @@ pub fn check(g: &G) {
         (w.me, w.module) = (0, x.module);
         w.tr(x);
     }
-    for x in g
-        .aliases
-        .slice(g.base.aliases as usize, g.aliases.len() - g.base.aliases as usize)
-    {
+    for x in g.aliases.slice(g.base.aliases, g.own_aliases().len()) {
         w.names.clear();
         w.module = x.module;
         let l = x.lt.max(x.gt & !GC);
@@ -1454,14 +1451,14 @@ pub fn check(g: &G) {
     let [im, adts, fns, consts] = &l;
     for i in im {
         let x = &g.impls[*i as usize];
-        if x.for_tok != 0 && !x.neg && g.timpls[x.id as usize].tr == DROP {
-            if let Some(a) = g.adt(g.timpls[x.id as usize].args) {
+        if x.for_tok != 0 && !x.neg && g.timpls[x.id].tr == DROP {
+            if let Some(a) = g.adt(g.timpls[x.id].args) {
                 crate::outlive::dropped(g, x, a);
             }
         }
     }
     for i in adts {
-        let x = &g.adts[*i as usize];
+        let x = &g.adts[AdtId::at(*i)];
         w.names.clear();
         w.module = x.module;
         w.adt(x);

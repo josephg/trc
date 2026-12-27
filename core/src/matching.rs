@@ -210,7 +210,7 @@ impl Maker<'_, '_> {
     /// `named`: the lifetimes of the two that are the same; `nig..np`: the types that the item declares itself.
     fn frame(
         &mut self,
-        im: u32,
+        im: TImplId,
         mine: &Sig,
         theirs: &Sig,
         named: Vec<(u32, u32)>,
@@ -218,7 +218,7 @@ impl Maker<'_, '_> {
         tk: u32,
     ) -> Option<Frame> {
         let g = self.g;
-        let tr = g.timpls[im as usize].tr;
+        let tr = g.timpls[im].tr;
         let needs = self
             .fx
             .known_needs(im)
@@ -281,7 +281,7 @@ impl Maker<'_, '_> {
         }
 
         // `Self` and what else the trait is given, and the parameters of the item.
-        let mut args = g.trargs(tr, &g.timpls[im as usize].args).to_vec();
+        let mut args = g.trargs(tr, &g.timpls[im].args).to_vec();
         let mut parts = vec![];
         // What an associated type in the header is, only the signature knows.
         let of_impl = mine.of_impl.iter().flat_map(|a| &a.args);

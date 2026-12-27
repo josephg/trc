@@ -93,7 +93,7 @@ pub fn symbols(
                 }
                 for (j, (at, f)) in fns.iter().enumerate() {
                     all.push(Symbol { at: *at, end: fns.get(j + 1).map_or(end, |x| x.0), name: w.out.len() as u32 });
-                    w.code(CodeRef::of_fn((*f)));
+                    w.code(CodeRef::of_fn(*f));
                     w.out.push(0);
                 }
             }
@@ -178,7 +178,7 @@ pub struct Writer<'a> {
     /// Parameters are written `_`.
     blank: bool,
     /// Of types: how many of their parameters have a default.
-    defaults: HashMap<u32, usize, Bh>,
+    defaults: HashMap<AdtId, usize, Bh>,
 }
 impl<'a> Writer<'a> {
     pub fn new(g: &'a G) -> Self {
@@ -239,7 +239,7 @@ impl<'a> Writer<'a> {
             self.put("<");
             self.ty(x.self_ty, &NOTHING);
             if !x.home.is_own() {
-                let im = &g.timpls[x.home.expect_impl() as usize];
+                let im = &g.timpls[x.home.expect_impl()];
                 let t = &g.traits[im.tr];
                 self.put(" as ");
                 self.item(t.module, t.name);
@@ -360,7 +360,7 @@ impl<'a> Writer<'a> {
             let tr = if own {
                 x.home.expect_trait()
             } else {
-                g.timpls[x.home.expect_impl() as usize].tr
+                g.timpls[x.home.expect_impl()].tr
             };
             let t = &g.traits[tr];
             self.put("<");
@@ -376,7 +376,7 @@ impl<'a> Writer<'a> {
             let (l, env) = if own {
                 (a, env)
             } else {
-                (g.trargs(tr, &g.timpls[x.home.expect_impl() as usize].args), &own_env)
+                (g.trargs(tr, &g.timpls[x.home.expect_impl()].args), &own_env)
             };
             if l.len() > 1 && !(l[l.len() - 1] == l[0] && self.by_self(t.gt)) {
                 self.put("<");
@@ -399,16 +399,16 @@ impl<'a> Writer<'a> {
             self.put(">");
         }
     }
-    fn closure(&mut self, c: u32, l: &[Ty], env: &Env) {
+    fn closure(&mut self, c: CloId, l: &[Ty], env: &Env) {
         let g = self.g;
-        if let Some(own) = g.clos[c as usize].own.get() {
+        if let Some(own) = g.clos[c].own.get() {
             self.func(own, l, env);
         }
-        let mut c = c;
+        let mut around = Some(c);
         let mut way = vec![];
-        while c != NONE {
+        while let Some(c) = around {
             way.push(c);
-            c = g.clos[c as usize].up;
+            around = g.clos[c].up.get();
         }
         for c in way.into_iter().rev() {
             let n = self.number(c);
@@ -418,8 +418,8 @@ impl<'a> Writer<'a> {
         }
     }
     /// How many closures come before closure `c` in what is around it.
-    fn number(&self, c: u32) -> u32 {
-        let x = &self.g.clos[c as usize];
+    fn number(&self, c: CloId) -> u32 {
+        let x = &self.g.clos[c];
         if x.own.get().is_none() {
             0
         } else {
@@ -456,10 +456,10 @@ impl<'a> Writer<'a> {
     }
     /// How many of the last arguments of this type are what they are if nobody says so. `global`: the last is, as the
     /// allocator that all have.
-    fn usual(&mut self, d: u32, l: &[Ty], env: &Env, global: bool) -> usize {
+    fn usual(&mut self, d: AdtId, l: &[Ty], env: &Env, global: bool) -> usize {
         let g = self.g;
         let n = *self.defaults.entry(d).or_insert_with(|| {
-            let gt = g.adts[d as usize].gt & !GC;
+            let gt = g.adts[d].gt & !GC;
             if gt == 0 {
                 0
             } else {
@@ -492,12 +492,12 @@ impl<'a> Writer<'a> {
         match g.tys[t as usize] {
             Tk::Param(i) if (i as usize) < env.args.len() => self.ty(env.args[i as usize], env.up.unwrap_or(&NOTHING)),
             Tk::Struct(a) | Tk::Enum(a) => {
-                let a = &g.adts[a as usize];
+                let a = &g.adts[a];
                 self.item(a.module, a.name);
             }
             Tk::App(d, l, n) => {
                 let l = g.tylist.slice(l as usize, n as usize);
-                let a = &g.adts[d as usize];
+                let a = &g.adts[d];
                 self.item(a.module, a.name);
                 self.put("<");
                 // The allocator that all have says nothing.
@@ -507,7 +507,7 @@ impl<'a> Writer<'a> {
                 };
                 let usual = l.len() > 1
                     && matches!(g.tys[(last(l[l.len() - 1]) & BASE) as usize], Tk::Struct(x)
-                        if x == g.lang[La::GLOBAL as usize]);
+                        if g.is_lang(x, La::GLOBAL));
                 let usual = if self.blank { 0 } else { self.usual(d, l, env, usual) };
                 self.args(&l[..l.len() - usual], env);
                 self.put(">");
@@ -562,7 +562,7 @@ impl<'a> Writer<'a> {
                         if i + a.len() != 0 {
                             self.put(", ");
                         }
-                        self.put(g.name(g.atys[*n as usize].name));
+                        self.put(g.name(g.atys[*n].name));
                         self.put(" = ");
                         self.ty(*t, env);
                     }

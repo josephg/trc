@@ -283,7 +283,7 @@ fn definition(g: &G, unmet: &Unmet) -> Option<Labelled> {
         None => crate::labels::own_type(g, &unmet.name)?,
         Some(me) => g.adt(me).filter(|_| mods(me) == 0)?,
     };
-    let is_own = adt.tok != 0 && (g.base.adts as usize..g.adts.len()).any(|i| g.adts[i].tok == adt.tok);
+    let is_own = adt.tok != 0 && g.own_adts().any(|i| g.adts[i].tok == adt.tok);
     let tok = crate::labels::head_of(g, Some(adt.tok).filter(|_| is_own)?);
     Some(Labelled { tok, extent: Extent::Definition, label: String::new() })
 }

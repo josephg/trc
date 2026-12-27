@@ -184,7 +184,7 @@ impl Fx<'_> {
             let me = self.trself(tr, args);
             let of = &g.traits[tr];
             // Where an impl of this program is rustc shows that, too.
-            if g.own(of.tok) || self.adt_of(self.sh(me)).is_some_and(|a| g.own(g.adts[a as usize].tok)) {
+            if g.own(of.tok) || self.adt_of(self.sh(me)).is_some_and(|a| g.own(g.adts[a].tok)) {
                 return None;
             }
             let given = match self.lk_any(self.sh(args)) {
@@ -286,7 +286,7 @@ impl Fx<'_> {
         let mut e = CompileError::new(operand - 1, format!("cannot apply unary operator `{sign}` to type `{name}`"))
             .with_code(600);
         let of_sign = if sign == "-" { La::NEG } else { La::NOT };
-        let own = self.adt_of(ty).map(|a| &self.g.adts[a as usize]).filter(|a| self.g.own(a.tok));
+        let own = self.adt_of(ty).map(|a| &self.g.adts[a]).filter(|a| self.g.own(a.tok));
         if let Some(own) = own {
             let tr = self.g.lang_tr(of_sign);
             let of = self.g.name(self.g.traits[tr].name);
@@ -368,10 +368,7 @@ impl Fx<'_> {
         let g = self.g;
         let container = self.sh(container);
         let whole = self.tn(container);
-        let adt = self
-            .adt_of(container)
-            .map(|a| &g.adts[a as usize])
-            .filter(|a| g.in_lib(a.module));
+        let adt = self.adt_of(container).map(|a| &g.adts[a]).filter(|a| g.in_lib(a.module));
         let slice = match (adt.map(|a| g.name(a.name)), self.lk_any(container)) {
             (Some("String"), _) => "str".to_string(),
             (Some("Vec"), Lt::App(_, from, _)) => format!("[{}]", self.tn(self.telem(container, from, 0))),
@@ -570,7 +567,7 @@ fn with_operands(g: &G, mut e: CompileError, sign: u32, tr: TraitId, left: &str,
     }
     // A type of this program could have the trait.
     let is_own = |a: &&Adt| g.name(a.name) == left && g.mine(a.tok);
-    let Some(a) = (g.base.adts as usize..g.adts.len()).map(|i| &g.adts[i]).find(is_own) else {
+    let Some(a) = g.own_adts().map(|i| &g.adts[i]).find(is_own) else {
         return e;
     };
     let name = g.name(g.traits[tr].name);

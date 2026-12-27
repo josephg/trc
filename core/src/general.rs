@@ -233,9 +233,7 @@ impl Maker<'_, '_> {
             }
         }
         let parts: Vec<&[u32]> = parts.iter().map(|x| &x[..]).collect();
-        let bounds = g
-            .bounds
-            .slice(g.timpls[im as usize].b0 as usize, g.timpls[im as usize].nb as usize);
+        let bounds = g.bounds.slice(g.timpls[im].b0 as usize, g.timpls[im].nb as usize);
         self.fulfilled(s, here, bounds, &all_asks(&head.asks, &head.whole), &own, &parts, &params, tk, depth + 1);
     }
     /// The same for bounds of a fn or an impl, where `asks` is what the text says of the lifetimes in them. Those that

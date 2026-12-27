@@ -50,12 +50,12 @@ pub enum Of {
     Param(u32),
     /// An alias, and the types that it is given.
     Alias {
-        it: u32,
+        it: AliasId,
         args: Ty,
     },
     /// An associated type, and what its trait is given, as in `Tk::Proj`.
     Item {
-        it: u32,
+        it: ATyId,
         args: Ty,
     },
     Object,
@@ -158,7 +158,7 @@ pub(super) struct Is {
     /// Is that `(A, B) -> C`?
     pub calls: bool,
     /// The associated types that it names with an `=`, and what they are.
-    pub items: Vec<(u32, Ty)>,
+    pub items: Vec<(ATyId, Ty)>,
 }
 /// An `impl Trait` in a result: where it is, its bounds, and the lifetimes of its `use<..>`.
 pub(super) struct Hidden {
@@ -359,7 +359,7 @@ impl Fx<'_> {
     }
     /// The bounds that are read next are those of the associated type `it` with the arguments `args`, which is `ty`:
     /// bind number `i` in the list of the trait of `is`.
-    pub(super) fn whose_item(&mut self, is: &Is, i: usize, it: u32, args: Ty, ty: Ty) {
+    pub(super) fn whose_item(&mut self, is: &Is, i: usize, it: ATyId, args: Ty, ty: Ty) {
         let mut nodes = vec![Node::Nothing];
         match &is.whose.tree {
             Some(tree) => tree.copy(&mut nodes),

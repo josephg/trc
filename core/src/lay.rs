@@ -345,11 +345,11 @@ impl Fx<'_> {
             });
         }
     }
-    fn alias_tree(&mut self, a: u32) -> Option<Rc<AliasTree>> {
+    fn alias_tree(&mut self, a: AliasId) -> Option<Rc<AliasTree>> {
         if let Some(x) = self.tl.known.alias_trees.get(&a) {
             return x.clone();
         }
-        let x = self.g.aliases[a as usize];
+        let x = self.g.aliases[a];
         let l = self
             .read_in(x.module, |fx| {
                 fx.reset();
@@ -411,7 +411,7 @@ impl Fx<'_> {
         let x = g.impl_at(im);
         self.reset();
         self.module = x.module;
-        let ti = (x.for_tok != 0).then(|| &g.timpls[x.id as usize]);
+        let ti = (x.for_tok != 0).then(|| &g.timpls[x.id]);
         self.enter_impl(x, ti.map(|t| t.tr), ti.map_or(0, |t| t.args));
         if let Some(t) = ti {
             self.kb = (t.b0, t.nb);
@@ -453,7 +453,7 @@ impl Fx<'_> {
         let names = if x.lt == 0 { vec![] } else { own_lifes(g, x.lt) };
         let items = ti.map_or(vec![], |t| {
             let t = &g.traits[t.tr];
-            let items = g.atys.slice(t.t0 as usize, t.nt as usize);
+            let items = g.atys.slice(t.t0, t.nt as usize);
             items.iter().filter_map(|a| self.read_item_tree(im, a.name)).collect()
         });
         Some(HeaderTrees { this, of_trait, left_out, names, demands, items })
@@ -510,9 +510,9 @@ impl Fx<'_> {
         self.psc.truncate(around);
         // An `impl Trait` in it is none of this reader's.
         let x = g.impl_at(im);
-        let ti = &g.timpls[x.id as usize];
-        let it = di(g.names.get(TROWN | ti.tr.bits(), name).ty) as u32;
-        let known = g.iitems[(ti.items + g.iitem(mkdef(d::ATYPE, it), ti.tr)) as usize];
+        let ti = &g.timpls[x.id];
+        let it = ATyId::of(g.names.get(TROWN | ti.tr.bits(), name).ty);
+        let known = g.iitems[(ti.items + g.iitem(it.def(), ti.tr)) as usize];
         Some(ItemTree {
             name,
             ty: if known.is_none() { ty } else { known.ty() },
@@ -771,7 +771,7 @@ impl Fx<'_> {
                 self.lay(*part, &Tree::nothing(), scope, STATIC, w, out)?;
                 continue;
             };
-            let x = &g.adts[adt as usize];
+            let x = &g.adts[adt];
             let defaults = self.defaults_of(x.gt, x.module);
             let names = if x.lt == 0 { vec![] } else { own_lifes(g, x.lt) };
             let lifes = names.into_iter().zip(own);
@@ -803,7 +803,7 @@ impl Fx<'_> {
         let Tk::Proj(it, _) = g.tys[(t & BASE) as usize] else {
             return UNKNOWN;
         };
-        let start = g.atys[it as usize].tok;
+        let start = g.atys[it].tok;
         let said: Vec<Life> = (start + 1..impl_end(g, start).0)
             .filter(|q| g.tok(*q).kind() == k::LIFE && (*q == start + 1 || g.tok(*q - 1) == k::PLUS))
             .map(|q| Life::called(g.tok(q).payload()))
@@ -887,7 +887,7 @@ impl Fx<'_> {
             }
         }
         for (it, t) in items.iter().zip(gives) {
-            let named = types.iter().find(|x| bind(x) == Some(g.atys[*it as usize].name));
+            let named = types.iter().find(|x| bind(x) == Some(g.atys[*it].name));
             match if calls { given.next() } else { named } {
                 Some(tree) if calls => {
                     let gives = inner.gives(&w.takes);
@@ -908,7 +908,7 @@ impl Fx<'_> {
     fn lay_item(
         &mut self,
         t: Ty,
-        (it, args): (u32, Ty),
+        (it, args): (ATyId, Ty),
         tree: &Tree,
         scope: &Scope,
         w: &mut Laying,
@@ -924,7 +924,7 @@ impl Fx<'_> {
             _ => t,
         };
         self.is_item(written, t);
-        let x = &g.atys[it as usize];
+        let x = &g.atys[it];
         let tr = g.trait_of(it);
         let (args, more) = if x.np == 0 {
             (args, vec![])
@@ -1038,17 +1038,17 @@ impl Fx<'_> {
     }
     /// Which item of the impl `im` around it, with this header, says what `it` is for these types, if that impl does:
     /// for its own parameters.
-    fn item_of_own(&mut self, header: &HeaderTrees, im: Option<usize>, it: u32, of: &[Ty]) -> Option<usize> {
+    fn item_of_own(&mut self, header: &HeaderTrees, im: Option<usize>, it: ATyId, of: &[Ty]) -> Option<usize> {
         let g = self.g;
         let (tr, x) = (g.trait_of(it), g.impl_at(im?));
-        if x.for_tok == 0 || g.timpls[x.id as usize].tr != tr {
+        if x.for_tok == 0 || g.timpls[x.id].tr != tr {
             return None;
         }
         // Often its bounds alone say what some of its parameters are, so nothing is chosen here.
-        if *g.trargs(tr, &g.timpls[x.id as usize].args) != *of {
+        if *g.trargs(tr, &g.timpls[x.id].args) != *of {
             return None;
         }
-        header.items.iter().position(|y| y.name == g.atys[it as usize].name)
+        header.items.iter().position(|y| y.name == g.atys[it].name)
     }
     /// The lifetimes in the parameters and the result of fn `f`, from their trees.
     fn laid_sig(&mut self, f: FnId) -> Result<Laid, Gap> {
@@ -1314,7 +1314,7 @@ impl Fx<'_> {
         let Some(tree) = &header.of_trait else {
             return Ok(());
         };
-        let ti = &g.timpls[x.id as usize];
+        let ti = &g.timpls[x.id];
         let types = g.trargs(ti.tr, &ti.args).to_vec();
         let scope = Scope::of(lifes);
         let mut a = Ask::plain(types[0], ti.tr);
@@ -1341,8 +1341,8 @@ impl Fx<'_> {
         w.inputs.clear();
         // What it says of its own types holds from the beginning.
         for item in &header.items {
-            let it = di(g.names.get(TROWN | ti.tr.bits(), item.name).ty) as u32;
-            if g.atys[it as usize].np == 0 && g.own_life_count(it) == 0 {
+            let it = ATyId::of(g.names.get(TROWN | ti.tr.bits(), item.name).ty);
+            if g.atys[it].np == 0 && g.own_life_count(it) == 0 {
                 let (of, is) = (g.intern(Tk::Proj(it, ti.args)), self.nz_or(item.ty));
                 self.is_item(of, is);
             }
@@ -1372,10 +1372,10 @@ impl Fx<'_> {
         self.with_types(out, f)
     }
     /// The header of trait impl `im` and what it asks for.
-    fn laid_needs(&mut self, im: u32, i: usize) -> Result<Needs, Gap> {
+    fn laid_needs(&mut self, im: TImplId, i: usize) -> Result<Needs, Gap> {
         let g = self.g;
         let header = self.header_trees(i).ok_or("header not read")?;
-        let ti = &g.timpls[im as usize];
+        let ti = &g.timpls[im];
         self.start_record(&[], Some(i));
         let mut w = Laying::new(Some(i), g.trargs(ti.tr, &ti.args)[0]);
         let mut lifes = vec![];
@@ -1553,7 +1553,7 @@ impl Fx<'_> {
                 continue;
             };
             // `Item: Tr` is a demand of its own.
-            let Some((_, t)) = items.as_slice().first().filter(|x| g.atys[x.0 as usize].name == name) else {
+            let Some((_, t)) = items.as_slice().first().filter(|x| g.atys[x.0].name == name) else {
                 continue;
             };
             items.next();
@@ -1605,7 +1605,7 @@ impl Fx<'_> {
         r
     }
     /// `known_needs` from trees.
-    pub(super) fn needs_by_trees(&mut self, im: u32) -> Option<Rc<Needs>> {
+    pub(super) fn needs_by_trees(&mut self, im: TImplId) -> Option<Rc<Needs>> {
         if let Some(x) = self.tl.known.laid.get(&im) {
             return x.clone();
         }
@@ -1626,11 +1626,11 @@ impl Fx<'_> {
         r
     }
     /// `laid_needs` where impl number `i` is.
-    pub(super) fn laid_needs_there(&mut self, im: u32, i: usize) -> Result<Needs, String> {
+    pub(super) fn laid_needs_there(&mut self, im: TImplId, i: usize) -> Result<Needs, String> {
         let g = self.g;
         let x = g.impl_at(i);
         let laid = self.by_trees(x.module, |fx| {
-            let ti = &g.timpls[im as usize];
+            let ti = &g.timpls[im];
             fx.reset();
             (fx.module, fx.self_ty) = (x.module, g.trargs(ti.tr, &ti.args)[0]);
             fx.enter_impl(x, Some(ti.tr), ti.args);
@@ -1642,8 +1642,8 @@ impl Fx<'_> {
         });
         laid.unwrap_or(Err("not laid out")).map_err(str::to_string)
     }
-    pub(super) fn name_of_impl(&self, im: u32) -> String {
-        let (g, ti) = (self.g, &self.g.timpls[im as usize]);
+    pub(super) fn name_of_impl(&self, im: TImplId) -> String {
+        let (g, ti) = (self.g, &self.g.timpls[im]);
         format!("{} for {}", g.name(g.traits[ti.tr].name), self.tn(g.trargs(ti.tr, &ti.args)[0]))
     }
 }
