@@ -14,7 +14,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROGRAMS = ["../bench/runtime/find.rs", "run_linux/vector_same.rs", "run_linux/vector_signs.rs", "run_opt/vectors.rs"]
-PROCESSORS = ["x86-64", "x86-64-v3"]
+PROCESSORS = ["x86-64", "x86-64-v3", "x86-64-v3+"]
 LINE = re.compile(r"^\s*([0-9a-f]+):\t(\S+)\s*(.*)$")
 
 

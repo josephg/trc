@@ -152,7 +152,7 @@ TREES = os.path.join(ROOT, 'tests/realtrees.txt')
 # rustc does not build these on our Linux machine either: the first needs libclang, the other macOS.
 ONLY_ON_MAC = {'clang-sys', 'system-configuration'}
 WRAP = '''#!/bin/bash
-case " $* " in *" --print"*|*" -vV "*|*"--crate-name ___"*) exec rustc "$@";; esac
+case " $* " in *" -vV "*) exec rustc "$@";; esac
 exec "$DERUST" $REAL "$@"
 '''
 def trees(cc, tmp, jobs, verbose, new, update, names, most):
