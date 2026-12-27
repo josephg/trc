@@ -159,7 +159,7 @@ fn alike(g: &G, msg: &str, what: &str, name: &str, tok: u32) -> Option<(String, 
         for (sym, found_at, kind) in locals(g, tok).into_iter().rev() {
             let is_type = kind == "type parameter";
             let fits = if is_value {
-                !is_type && !what.contains("constant")
+                !is_type && !what.contains("constant") && what != "tuple struct or tuple variant"
             } else {
                 is_type && what == "type"
             };

@@ -164,6 +164,7 @@ def all_steps(setup, changed):
                   {"RUSTC": compiler, "CARGO_TARGET_DIR": os.path.abspath("target/itself")}))
     steps.append(("one-go", f"python3 tests/one_go.py {compiler}", {}))
     steps.append(("loans", f"python3 tests/loans.py {compiler}", {}))
+    steps.append(("invariants", f"python3 tests/invariants.py {compiler}", {}))
     steps.append(("polonius", f"python3 tests/polonius.py {compiler}", {}))
     steps.append(("all-errors", f"python3 tests/all_errors.py {compiler}", {}))
     steps.append(("slow-constants", f"python3 tests/slow_constants.py {compiler}", {}))

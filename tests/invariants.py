@@ -51,20 +51,25 @@ def main():
     ask_rustc, write = "--rustc" in sys.argv, "--write" in sys.argv
     names = args or sorted(f[:-4] for f in os.listdir(os.path.join(HERE, "invariants")) if f.endswith(".txt"))
     wrong = total = differ = 0
+    if ask_rustc:
+        os.environ["RUSTUP_TOOLCHAIN"] = VERSION
+        version = subprocess.run(["rustc", "--version"], capture_output=True, text=True).stdout
+        if f" {VERSION} " not in version:
+            sys.exit(f"needs rustc {VERSION}, not {version.strip()}")
     with tempfile.TemporaryDirectory() as tmp, concurrent.futures.ThreadPoolExecutor(int(os.environ.get("JOBS", 4))) as pool:
         def look(job):
             name, (i, edition, head, *_, text) = job
             path = os.path.join(tmp, f"{name}{i}.rs")
             open(path, "w").write(f"{head}\n{text}\n")
             if ask_rustc:
-                return answer(["rustc", "+" + VERSION, "--edition=" + edition, "--emit=metadata", "-o", path + ".m", path])
+                return answer(["rustc", "--edition=" + edition, "--emit=metadata", "-o", path + ".m", path])
             return answer([os.path.abspath(sys.argv[1]), "--edition=" + edition, path, "-o", path + ".o"])
 
         for name in names:
             lines, found = programs(name)
             for (i, edition, _, theirs, ours, text), said in zip(found, pool.map(look, [(name, p) for p in found])):
                 total += 1
-                differ += theirs != ours
+                differ += said != (ours if ask_rustc else theirs)
                 if said == (theirs if ask_rustc else ours):
                     continue
                 wrong += 1

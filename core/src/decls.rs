@@ -337,7 +337,15 @@ fn self_by_value(g: &G) {
                 let as_values = f.body != 0 && !g.feat(mac::UNSZ);
                 for (i, ty) in params.iter().chain([&f.ret]).enumerate() {
                     if g.holds_self(*ty, as_values) {
-                        g.alone(|| no(crate::spans::sig_type(g, f.sig, i as u32)));
+                        g.alone(|| {
+                            let start = crate::spans::sig_type(g, f.sig, i as u32);
+                            // The part of the type that asks for it.
+                            let part = guard(|| {
+                                let adt = fx::sizes::needs_self(g, *ty)?;
+                                (start..g.skip_ty(start)).find(|q| fx::sizes::is_application(g, *q, adt, "Self"))
+                            });
+                            no(part.ok().flatten().unwrap_or(start))
+                        });
                     }
                 }
             }

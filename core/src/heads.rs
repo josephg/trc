@@ -210,7 +210,7 @@ impl G {
                         fail(q, "lifetime parameters must be declared prior to type and const parameters");
                     }
                     self.lifetime(q0, q);
-                    if matches!(self.tok(q + 1) & 63, k::IDENT | k::LIFE) {
+                    if matches!(self.tok(q + 1) & 63, k::IDENT | k::LIFE | k::HASH) {
                         fail(q + 1, "expected one of `,`, `:`, or `>`");
                     }
                 }

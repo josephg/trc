@@ -1448,7 +1448,6 @@ impl Fx<'_> {
     #[cold]
     #[inline(never)]
     pub(super) fn cast_wide(&mut self, e: E, from: Ty, to: Ty) -> E {
-        let g = self.g;
         if let Some(r) = self.coerce_refs(e, to, from) {
             return r;
         }
@@ -1475,12 +1474,26 @@ impl Fx<'_> {
             };
             (x, y) = (p, q);
         }
+        // By a bound that never holds it may count as thin.
+        if self.same_metadata(a, b) || {
+            let end = self.end_ty(b);
+            let end = self.norm(end, false);
+            self.env_asks_size(end)
+        } {
+            e.typed(to)
+        } else {
+            self.bad_cast(from, to)
+        }
+    }
+    /// Do pointers to `a` and to `b`, which are not thin, have the same metadata as far as is known here?
+    pub(super) fn same_metadata(&mut self, a: Ty, b: Ty) -> bool {
+        let g = self.g;
         let (a, b) = (self.end_ty(a), self.end_ty(b));
         if self.is_var(a) || self.is_var(b) {
-            return e.typed(to);
+            return true;
         }
         let len = |s: &Self, t: Ty| t == t::STR || mods(t) == 0 && matches!(s.lk(t), Lt::Slice(_));
-        let ok = if self.dynamic(a) && self.dynamic(b) {
+        if self.dynamic(a) && self.dynamic(b) {
             let (Lt::Dyn(d1, l1, _), Lt::Dyn(d2, l2, _)) = (self.lk(a), self.lk(b)) else {
                 unreachable!()
             };
@@ -1494,15 +1507,6 @@ impl Fx<'_> {
         } else {
             len(self, a) && len(self, b)
                 || !self.dynamic(a) && !self.dynamic(b) && !len(self, a) && !len(self, b) && self.unify(a, b)
-        };
-        // By a bound that never holds it may count as thin.
-        if ok || {
-            let b = self.norm(b, false);
-            self.env_asks_size(b)
-        } {
-            e.typed(to)
-        } else {
-            self.bad_cast(from, to)
         }
     }
     /// What a value of type `t` ends in: of a struct, the last field of the last field and so on.

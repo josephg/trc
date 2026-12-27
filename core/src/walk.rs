@@ -1,5 +1,6 @@
 //! The walk over the tokens of items, which lists what they define: `Collect`. Bodies are skipped. What it finds counts
 //! from the start of a chunk or of an expansion; `enter` gives it numbers.
+use crate::definitions;
 use crate::{
     attr,
     attr::{BARE, DERIVED, HINT, NEVER, OFF, PROC},
@@ -375,7 +376,6 @@ pub fn outer(g: &G, mods: &[Module], m: u32) -> u32 {
     }
 }
 
-const NOVIS: &str = "visibility qualifiers are not permitted here";
 impl<'g> Collect<'g> {
     /// Skips the item at `q` that a `cfg` cuts out. Its syntax is looked at later, when all is collected: a chunk may
     /// have to be read again.
@@ -893,7 +893,7 @@ impl<'g> Collect<'g> {
             crate::fx::say::no_item(g, start);
         }
         if g.tok(start) == kw(s::PUB) && t == kw(s::IMPL) {
-            fail(start, NOVIS);
+            definitions::no_visibility(g, start, definitions::OF_ITEMS);
         }
         if flags & DERIVED != 0 && t != kw(s::STRUCT) && t != kw(s::ENUM) {
             fail(start, NODERIVE);
@@ -1012,7 +1012,7 @@ impl<'g> Collect<'g> {
             return self.fn_item(h, 0, if c { CDEF | win } else { 0 } | if uns { UNSAFE } else { 0 });
         }
         if g.tok(h.start) == kw(s::PUB) {
-            fail(h.start, NOVIS);
+            definitions::no_visibility(g, h.start, definitions::OF_FOREIGN);
         }
         if !uns && g.edition_of(h.at - 1) >= "2024" {
             fail(h.at - 1, "extern blocks must be unsafe");
@@ -1138,6 +1138,9 @@ impl<'g> Collect<'g> {
             }
             if self.p == end {
                 break;
+            }
+            if self.t() == kw(s::PUB) {
+                definitions::no_visibility(g, self.p, definitions::OF_ENUM);
             }
             let name = self.ident();
             let kind = match self.t() & 63 {
@@ -1931,7 +1934,7 @@ impl<'g> Collect<'g> {
                 continue;
             }
             if tr && self.t() == kw(s::PUB) {
-                fail(self.p, NOVIS);
+                definitions::no_visibility(self.g, self.p, definitions::OF_TRAIT);
             }
             let vis = self.vis();
             let dflt = self.t() & 63 == k::IDENT && crate::cfg::default_item(self.g, self.p);
@@ -2110,7 +2113,7 @@ impl<'g> Collect<'g> {
     /// `unsafe extern "C" fn ..`, see `func`.
     fn qualified(&mut self, kind: u32) -> (u32, Def) {
         if kind == 2 && self.t() == kw(s::PUB) {
-            fail(self.p, NOVIS);
+            definitions::no_visibility(self.g, self.p, definitions::OF_TRAIT);
         }
         self.no_item();
         let u = self.eat(kw(s::UNSAFE));

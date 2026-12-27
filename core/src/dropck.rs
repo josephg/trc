@@ -1,6 +1,6 @@
 //! Which lifetimes the drop of a value can reach, as in dropck of rustc: an own `Drop` reaches all but what is
 //! `#[may_dangle]`, and an object all; a pointer none.
-use super::{graph::*, lifetimes::*, regions::Vars, trail::*, *};
+use super::{graph::*, lifetimes::*, regions::Vars, *};
 use std::{collections::HashMap, rc::Rc};
 
 /// Dropped is a value of the type, so that its own `Drop` runs. All: any lifetime in the type is used.
@@ -16,7 +16,8 @@ impl Fx<'_> {
         if let Some(r) = self.tl.known.drops.get(&t) {
             return r.clone();
         }
-        let r = if self.g.life_slots(t) != 0 && (self.g.drops_now(t) || opaque_in(self.g, t)) {
+        // What is `Copy` by a bound has no destructor.
+        let r = if self.g.life_slots(t) != 0 && (self.g.drops_now(t) || unknown_in(self.g, t) && self.moves_out(t)) {
             self.find_reach(t)
         } else {
             None
@@ -201,13 +202,74 @@ fn dangling(g: &G, i: usize) -> (Vec<bool>, Vec<bool>) {
     }
     (lives, types)
 }
-/// Is there an `impl Trait` in the type? What the drop of that does is not known.
-pub(super) fn opaque_in(g: &G, t: Ty) -> bool {
+/// Is there an `impl Trait` or a `T::Item<'a>` in the type? What the drop of that does is not known.
+pub(super) fn unknown_in(g: &G, t: Ty) -> bool {
     if t == NONE || t & LOCAL != 0 {
         return false;
     }
-    mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(it, _) if g.is_hidden(it))
-        || g.opened(t).parts.iter().any(|t| opaque_in(g, *t))
+    mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(..)) || g.opened(t).parts.iter().any(|t| unknown_in(g, *t))
+}
+/// Which of its own lifetimes can be in a value of the associated type `it`? With bounds `: 'x` on it those that are
+/// known to outlive each `'x`, so none with `'static`.
+fn held_in(g: &G, it: u32) -> Vec<bool> {
+    let list = g.own_life_list(it);
+    if list == 0 {
+        return vec![];
+    }
+    let past = g.skip_angles(list);
+    // The lifetimes that stand behind the `:` at `q`, and where that ends.
+    let bounds = |mut q: u32| {
+        let mut l = vec![];
+        while matches!(g.tok(q), k::COLON | k::PLUS) {
+            q += 1;
+            if g.tok(q) & 63 == k::LIFE {
+                l.push(g.tok(q) >> 6);
+                q += 1;
+                continue;
+            }
+            while !matches!(g.tok(q) & 63, k::PLUS | k::COMMA | k::EQ | k::SEMI | k::LC | k::EOF | k::GT)
+                && g.tok(q) != kw(s::WHERE)
+            {
+                q = if g.tok(q) == k::LT { g.skip_angles(q) } else { q + 1 };
+            }
+        }
+        (l, q)
+    };
+    let (of_item, mut q) = bounds(past);
+    // `long: short`, from the list and from behind `where`.
+    let (mut names, mut pairs) = (vec![], vec![]);
+    let mut p = list + 1;
+    while p < past && g.tok(p) & 63 == k::LIFE {
+        names.push(g.tok(p) >> 6);
+        let (l, end) = bounds(p + 1);
+        pairs.extend(l.into_iter().map(|x| (g.tok(p) >> 6, x)));
+        p = end + 1;
+    }
+    if g.tok(q) == kw(s::WHERE) {
+        while !matches!(g.tok(q) & 63, k::SEMI | k::EQ | k::EOF | k::LC) {
+            q += 1;
+            if g.tok(q) & 63 == k::LIFE && g.tok(q + 1) == k::COLON {
+                let long = g.tok(q) >> 6;
+                let (l, end) = bounds(q + 1);
+                pairs.extend(l.into_iter().map(|x| (long, x)));
+                q = end - 1;
+            }
+        }
+    }
+    let outlives = |long: u32, short: u32| {
+        let mut l = vec![long];
+        let mut i = 0;
+        while i < l.len() {
+            let more: Vec<u32> = pairs.iter().filter(|x| x.0 == l[i] && !l.contains(&x.1)).map(|x| x.1).collect();
+            l.extend(more);
+            i += 1;
+        }
+        l.contains(&short)
+    };
+    names
+        .iter()
+        .map(|n| of_item.iter().all(|x| *x != s::STATIC && outlives(*n, *x)))
+        .collect()
 }
 /// The structs and enums in a type.
 fn adts_in(g: &G, t: Ty, f: &mut impl FnMut(u32)) {
@@ -235,17 +297,22 @@ fn reach(
     inner: &mut Vec<(Ty, u8)>,
 ) {
     let o = g.opened(t);
-    if o.open {
-        if params {
-            out.push(how);
-        }
-        return;
-    }
     if mods(t) == 0 && matches!(g.tys[t as usize], Tk::Closure(..)) {
         inner.push((t, how));
     }
     // The drop of one that is dropped goes as far as `by` says; all of what is used is used.
     let through = |by: u8| if how == DROPPED { by } else { how };
+    if o.open {
+        if params {
+            out.push(how);
+        }
+        // The lifetimes of a `T::Item<'a>`: with `type Item<'a, 'b>: 'a` only those that outlive `'a`.
+        let held = match g.tys[(t & BASE) as usize] {
+            Tk::Proj(it, _) if o.n != 0 => held_in(g, it),
+            _ => vec![],
+        };
+        return out.extend((0..o.n as usize).map(|i| if held.get(i) == Some(&false) { 0 } else { through(ALL) }));
+    }
     if mods(t) == 0 {
         if let Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) = g.tys[t as usize] {
             let v = of(a);
@@ -312,20 +379,12 @@ impl Maker<'_, '_> {
         if roots.is_empty() {
             return Default::default();
         }
-        let mut n = 0;
-        let of = self
-            .nodes
-            .iter()
-            .map(|x| {
-                if roots.contains(&x.root) {
-                    n += 1;
-                    n - 1
-                } else {
-                    NONE
-                }
-            })
-            .collect();
-        let bits = Bits { of, words: (n as usize).div_ceil(64) };
+        // One that is moved part by part is there until its end for rustc, even if nothing is left of it.
+        let mut of = vec![NONE; self.nodes.len()];
+        for (i, r) in roots.iter().enumerate() {
+            of[*r as usize] = i as u32;
+        }
+        let bits = Bits { of, words: roots.len().div_ceil(64) };
         // What there is before the body begins.
         let mut start = vec![0; bits.words];
         for r in &roots {
@@ -333,7 +392,7 @@ impl Maker<'_, '_> {
                 || self.fx.tl.params.iter().any(|p| self.root(p.1) == *r)
                 || !gr.sts.iter().any(|x| x.node == *r && matches!(x.what, Do::Let | Do::Live))
             {
-                self.within(*r, &mut |n| bits.put(n, true, &mut start));
+                bits.put(*r, true, &mut start);
             }
         }
         let mut f = std::mem::take(&mut self.w.flow);
@@ -345,12 +404,10 @@ impl Maker<'_, '_> {
                 Do::Move if self.owned(x.node) => false,
                 _ => return,
             };
-            self.within(x.node, &mut |n| bits.put(n, on, now));
+            bits.put(x.node, on, now);
         };
         self.flow_from(&mut f, gr, bits.words, &start, step, |i, x, now| {
-            if matches!(x.what, Do::Dead | Do::Set)
-                && self.nodes[x.node as usize].par == NONE
-                && self.valued(x.node, &bits, now)
+            if matches!(x.what, Do::Dead | Do::Set) && self.nodes[x.node as usize].par == NONE && bits.has(x.node, now)
             {
                 l.push(i);
             }
@@ -376,25 +433,5 @@ impl Maker<'_, '_> {
         self.w.flow = f;
         l.sort();
         (l, gone)
-    }
-    /// May there be something in `n` that a drop has to do with? Of what has moved in part, only the places that are
-    /// named.
-    fn valued(&self, n: u32, bits: &Bits, now: &[u64]) -> bool {
-        if !bits.has(n, now) {
-            return false;
-        }
-        let (mut i, mut any, mut gone) = (self.nodes[n as usize].child, false, false);
-        while i != NONE {
-            if matches!(self.nodes[i as usize].el, El::Field(_)) {
-                if self.valued(i, bits, now) {
-                    let t = self.ty(i);
-                    any |= t != NONE && self.g.drops_now(t);
-                } else {
-                    gone = true;
-                }
-            }
-            i = self.nodes[i as usize].next;
-        }
-        !gone || any
     }
 }
