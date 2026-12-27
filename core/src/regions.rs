@@ -1926,7 +1926,15 @@ impl Maker<'_, '_> {
         self.deep += 1;
         self.by_bounds(s, im, &params, &mut own, &mut parts);
         self.deep -= 1;
-        let p = &head.items.iter().find(|x| x.0 == g.atys[it].name)?.1;
+        let Some((_, p)) = head.items.iter().find(|x| x.0 == g.atys[it].name) else {
+            // The impl leaves it to the trait, which says it in its own terms.
+            let p = self.fx.known_default_of_item(it).filter(|_| more.is_empty())?;
+            let parts: Vec<&[u32]> = of.iter().map(|x| &x.l[..]).collect();
+            self.deep += 1;
+            let r = self.put_in(s, &p, lifes, &parts, &types);
+            self.deep -= 1;
+            return r;
+        };
         let parts: Vec<&[u32]> = parts.iter().map(|x| &x[..]).chain(more.iter().map(|x| &x.l[..])).collect();
         let params: Vec<Ty> = params.into_iter().chain(more.iter().map(|x| x.ty)).collect();
         // `T::Inner` of `impl<'b, T: Follow<'b>> Follow<'b> for Skip<T>` has the lifetimes of that bound.
@@ -2565,11 +2573,20 @@ impl Maker<'_, '_> {
                     self.result_of(s, &c, &l, own, parts, params)
                 } else {
                     let now: Vec<&[u32]> = parts.iter().map(|x| &x[..]).collect();
+                    // `F: FnOnce(&'a A) -> B` with an `'a` of the impl; those of a `for<'a>` are not known.
+                    let needs = l.iter().any(|t| self.slots(*t) != 0).then(|| self.fx.known_needs(im)).flatten();
+                    let mut told = needs.iter().flat_map(|n| &n.asks);
+                    let told = told.find(|a| a.who == of[0] && is_fn_trait(a.tr) && a.args.len() == l.len());
                     let given: Vec<_> = l
                         .iter()
-                        .map(|t| {
+                        .enumerate()
+                        .map(|(i, t)| {
                             let mut p = Pat::default();
                             self.fx.unknown(*t, &mut p.l, &mut p.tys);
+                            if let Some(q) = told.map(|a| &a.args[i]).filter(|q| q.l.len() == p.l.len()) {
+                                p = q.clone();
+                                p.l.iter_mut().filter(|x| lay::is_bound(**x)).for_each(|x| *x = UNKNOWN);
+                            }
                             self.asked(s, &p, *t, own, &now, params)
                         })
                         .collect();
@@ -3518,6 +3535,10 @@ impl Maker<'_, '_> {
                 return lifes.extend(l.first());
             }
             if self.g.is_hidden(it) && self.fx.opaque_for_ever(it) {
+                return;
+            }
+            // `type Item: 'static` in a trait.
+            if !self.g.is_hidden(it) && self.fx.item_lives_for_ever(it) {
                 return;
             }
         }

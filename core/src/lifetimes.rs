@@ -993,7 +993,7 @@ impl Fx<'_> {
         r
     }
     /// The same for `type Item = &'a Self::Of;` in a trait.
-    fn known_default_of_item(&mut self, it: ATyId) -> Option<Rc<Pat>> {
+    pub(super) fn known_default_of_item(&mut self, it: ATyId) -> Option<Rc<Pat>> {
         let g = self.g;
         let tr = g.trait_of(it);
         let (mut q, mut deep) = (g.atys[it].tok, 0);
@@ -1062,6 +1062,28 @@ impl Fx<'_> {
             d
         };
         self.g.shape(d).0
+    }
+    /// Does the trait of `it` say that this is `'static`, itself or by a trait that asks for it?
+    pub(super) fn item_lives_for_ever(&mut self, it: ATyId) -> bool {
+        let g = self.g;
+        let x = &g.atys[it];
+        let (mut q, mut deep) = (x.tok, 0);
+        while !matches!(g.tok(q).kind(), k::SEMI | k::EOF | k::RC | k::EQ) && g.tok(q) != kw(s::WHERE) {
+            match g.tok(q) {
+                k::LT => deep += 1,
+                k::SHL => deep += 2,
+                k::GT => deep -= 1,
+                k::SHR => deep -= 2,
+                t if matches!(t.kind(), k::LP | k::LB) => q += t.payload(),
+                t if deep == 0 && t.kind() == k::LIFE && t.payload() == s::STATIC => return true,
+                _ => {}
+            }
+            q += 1;
+        }
+        g.bounds
+            .slice(x.b0 as usize, x.nb as usize)
+            .iter()
+            .any(|b| b.tr.is_trait() && self.trait_lives(b.tr.expect_trait(), 0) == 1)
     }
     /// Does the trait say of its associated type `it` how long that lives? Then no more is asked.
     pub(super) fn item_lives(&mut self, it: ATyId) -> bool {

@@ -273,7 +273,7 @@ impl Fx<'_> {
                     Slot::Proj(j) => {
                         let t = p.tys[j as usize];
                         if let Tk::Proj(it, _) = self.g.tys[(t & BASE) as usize] {
-                            if self.item_lives(it) {
+                            if self.item_lives_for_ever(it) {
                                 past = i + 1 + self.g.opened(t).n as usize;
                             }
                         }
