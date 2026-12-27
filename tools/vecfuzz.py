@@ -20,8 +20,10 @@ import tempfile
 import rustversion  # noqa: F401  rustc of the version that we follow
 
 IS_ARM = os.uname().machine in ("arm64", "aarch64")
-# The default has AVX. Whether code asks before it uses that can only be seen without.
-OLD = [] if IS_ARM else ["-C", "target-cpu=x86-64"]
+IS_WASM = "--wasm" in sys.argv
+IS_SMALL = IS_ARM or IS_WASM  # vectors of 16 bytes only
+# The default has AVX. Whether code asks before it uses that can only be seen without. Only x86-64 has such a processor.
+OLD = [] if IS_SMALL else ["-C", "target-cpu=x86-64"]
 WAYS = [["-O", *OLD], ["-O", "-C", "opt=-vectors", *OLD], ["-O"], ["-C", "debug-assertions=off", *OLD], ["-O", "-C", "opt=-inline"], ["-Omax", "-C", "opt=-vectors"]]
 HEAD = """#![allow(unused, unsafe_op_in_unsafe_fn, unused_unsafe)]
 use std::arch::x86_64::*;
@@ -80,9 +82,6 @@ two!(_mm_add_epi8 u8x16_add  _mm_sub_epi16 u16x8_sub  _mm_add_epi32 u32x4_add  _
 #[inline] unsafe fn _mm_storeu_si128(p: *mut v128, a: v128) { v128_store(p, a) }
 #[inline] unsafe fn _mm_movemask_epi8(a: v128) -> i32 { u8x16_bitmask(a) as i32 }
 """ + ARM[ARM.index("#[derive(Clone, Copy)] struct Pair128"):]
-IS_ARM = os.uname().machine in ("arm64", "aarch64")
-IS_WASM = "--wasm" in sys.argv
-IS_SMALL = IS_ARM or IS_WASM  # vectors of 16 bytes only
 TARGET = ["--target", "wasm32-wasip1"] if IS_WASM else []
 OPS = ["add_epi8", "sub_epi16", "add_epi32", "sub_epi64", "cmpeq_epi8", "cmpgt_epi16", "max_epu8", "min_epi16", "unpacklo_epi8", "unpackhi_epi16", "madd_epi16", "mullo_epi16",
        "packus_epi16", "adds_epu8", "avg_epu8", "sad_epu8"]
