@@ -931,6 +931,9 @@ pub fn order<C: Gen>(
                     w.follow_objects();
                 } else if let Where::Instance(i) = fnpos[f as usize].get() {
                     w.add(CodeRef::of_instance(i));
+                } else if g.win.no != 0 {
+                    // Of another crate of the project, and nothing else in this program names it.
+                    w.add(CodeRef::of_fn(f));
                 }
             }
             if next == w.o.batches.len() {

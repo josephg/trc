@@ -4,6 +4,7 @@ Each of its programs has to say what it should, and to be the same file every ti
 import argparse
 import os
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -123,7 +124,27 @@ PROJECTS = {
         ("words", "lib", [], "pub fn both() -> Vec<String> { vec![String::from(\"a\"), String::from(\"b\")] }", None),
         ("aborts", "bin", ["words"], 'fn main() { println!("{}", words::both().join(", ")); }', "a, b", ["-C", "panic=abort"]),
     ],
+    # `twice` is asked for by the C library alone, and is of a crate that the program does not call (mlua, rustls).
+    "asked_by_c": [
+        ("gives", "lib", [], "#[no_mangle] pub extern \"C\" fn twice(x: u32) -> u32 { x * 2 }", None),
+        ("binds", "lib", ["gives"], 'use gives as _;\n#[link(name = "part", kind = "static")] extern "C" { fn four(x: u32) -> u32; }\npub fn f(x: u32) -> u32 { unsafe { four(x) } }', None),
+        ("calls", "bin", ["binds"], 'fn main() { println!("{}", binds::f(3)); }', "12"),
+        ("too", "bin", ["binds"], 'fn main() { println!("{}", binds::f(4)); }', "16"),
+    ],
 }
+# What a project needs of C: a static library, its name and its text.
+C = {"asked_by_c": ("part", "unsigned twice(unsigned); unsigned four(unsigned x) { return twice(twice(x)); }")}
+
+
+def c_library(name, text, at):
+    """Makes `lib{name}.a` in `at`. Is there a compiler for that?"""
+    cc = shutil.which("cc") or shutil.which("clang")
+    if not cc or not shutil.which("ar"):
+        return False
+    (at / f"{name}.c").write_text(text)
+    subprocess.run([cc, "-c", "-O1", f"{name}.c", "-o", f"{name}.o"], cwd=at, check=True)
+    subprocess.run(["ar", "rcs", f"lib{name}.a", f"{name}.o"], cwd=at, check=True)
+    return True
 
 
 def plan(crates, at):
@@ -136,7 +157,7 @@ def plan(crates, at):
         words = ["--crate-name", name, "--edition=2021", str(at / f"{name}.rs"), "--crate-type", kind, "--out-dir", str(at)]
         words += ["--emit=metadata,link" if kind == "lib" else "--emit=link", "-C", f"metadata={name}", "-C", f"extra-filename=-{name}"]
         words += [w for options in more for w in options]
-        words += ["-L", f"dependency={at}", *(w for d in needs for w in ("--extern", f"{d}={at}/lib{d}-{d}.rmeta"))]
+        words += ["-L", f"dependency={at}", "-L", f"native={at}", *(w for d in needs for w in ("--extern", f"{d}={at}/lib{d}-{d}.rmeta"))]
         head = ["L" if kind == "lib" else "P", " ".join(str(number[n]) for n in below[name])]
         lines.append("\x1f".join([*head, "\x1d" + str(at), *words]))
     return "\n".join(lines) + "\n"
@@ -200,6 +221,9 @@ def rounds(derust, name, at, programs, times, threads):
 def run(derust, name, crates, times, threads):
     with tempfile.TemporaryDirectory() as d:
         at = Path(d)
+        if name in C and not c_library(*C[name], at):
+            print(f"projects: {name} is left out, there is no C compiler")
+            return []
         (at / "plan").write_text(plan(crates, at))
         programs = [(at / f"{c[0]}-{c[0]}", c[4]) for c in crates if c[1] == "bin"]
         return rounds(derust, name, at, programs, times, threads)
