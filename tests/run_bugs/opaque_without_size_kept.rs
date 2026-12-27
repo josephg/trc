@@ -53,8 +53,8 @@ fn main() {
     drop(b);
     println!("{:?}", weak.upgrade().is_some());
     let s = shared();
-    let t = { let s = s.clone(); std::thread::spawn(move || { show("thread", &*s); }) };
-    t.join().unwrap();
+    let t = { let s = s.clone(); move || { show("thread", &*s); } };
+    if cfg!(target_family = "wasm") { t() } else { std::thread::spawn(t).join().unwrap() } // wasm has no threads
     show("arc", &*s);
     { let o = object(); show("object", &*o); let raw = Rc::into_raw(o); let back = unsafe { Rc::from_raw(raw) }; println!("{:?}", back); }
     let c = cell();
