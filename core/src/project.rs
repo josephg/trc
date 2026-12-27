@@ -1509,7 +1509,7 @@ pub fn lists() -> One<Lists> {
 /// With `PROJECT_MEMORY=1`: how much memory each table has, and what else is large.
 #[cfg(target_os = "linux")]
 fn memory(g: &G) {
-    use crate::{memory::Stretch, plain::bytes, system};
+    use crate::{memory::Stretch, system};
     use load::X0;
     let text = std::fs::read_to_string("/proc/self/smaps").unwrap_or_default();
     let (mut l, mut at): (Vec<(usize, usize, usize)>, _) = (vec![], (0, 0));
@@ -1538,10 +1538,10 @@ fn memory(g: &G) {
         out.push((kb(g.sources.memory().cut(0, own)), "sources".into()));
     }
     if !g.syms.places.1.is_empty() {
-        out.push((kb(Stretch::over(bytes(g.syms.places.1))), "places".into()));
+        out.push((kb(Stretch::of_atoms(g.syms.places.1)), "places".into()));
     }
     out.push((kb(g.src.memory().cut(0, load::MADE)), "text".into()));
-    out.push((kb(Stretch::over(bytes(g.syms.blocks)).cut(0, load::MADE / 16)), "blocks".into()));
+    out.push((kb(Stretch::of_atoms(g.syms.blocks).cut(0, load::MADE / 16)), "blocks".into()));
     out.sort();
     let known: usize = out.iter().map(|x| x.0).sum();
     eprintln!("memory: {} MB, of these known {} MB; {} mappings", all >> 10, known >> 10, l.len());

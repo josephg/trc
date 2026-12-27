@@ -596,6 +596,7 @@ fn classify(b: &[u8; 64]) -> (u64, u64, u64) {
     // 1: digits 30-39, 2: 41-4F/61-6F, 4: 50-5A/70-7A, 8: 5F; and for whitespace 16: 09-0D, 32: 20
     const LO: [u8; 16] = [37, 7, 7, 7, 7, 7, 7, 7, 7, 23, 22, 18, 18, 18, 2, 10];
     const HI: [u8; 16] = [16, 0, 32, 1, 2, 12, 2, 4, 0, 0, 0, 0, 0, 0, 0, 0];
+    // SAFETY: the instructions are there, by the `cfg` above; what they read is within `b` and the tables.
     unsafe {
         let v = vld1q_u8_x4(b.as_ptr());
         let (lo, hi, m) = (vld1q_u8(LO.as_ptr()), vld1q_u8(HI.as_ptr()), vdupq_n_u8(15));
@@ -633,6 +634,7 @@ fn classify(b: &[u8; 64]) -> (u64, u64, u64) {
         }
         t
     };
+    // SAFETY: the instructions are there, by the `cfg` above; what they read is within `b` and the tables.
     unsafe {
         let v = _mm512_loadu_si512(b.as_ptr().cast());
         let id = _mm512_permutex2var_epi8(
@@ -653,6 +655,7 @@ fn classify(b: &[u8; 64]) -> (u64, u64, u64) {
     use std::arch::x86_64::*;
     let mut r = (0, 0, 0);
     for i in 0..4 {
+        // SAFETY: the instructions are there, by the `cfg` above; what they read is within `b` and the tables.
         unsafe {
             let v = _mm_loadu_si128(b[i * 16..].as_ptr().cast());
             let c = |x| _mm_set1_epi8(x);

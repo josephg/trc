@@ -9,9 +9,9 @@ use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, AtomicUsize};
 pub unsafe trait Zeroed {}
 macro_rules! numbers { ($($t:ty)*) => { $(unsafe impl Zeroed for $t {})* } }
 numbers! { u8 u16 u32 u64 usize i32 i64 AtomicU8 AtomicU32 AtomicU64 AtomicUsize }
-// `false`.
+// SAFETY: `false`.
 unsafe impl Zeroed for bool {}
-// Null: whoever reads one asks.
+// SAFETY: null, and whoever reads one asks.
 unsafe impl<T> Zeroed for *const T {}
 // SAFETY: Rust promises that `None` of a reference is null.
 unsafe impl<T> Zeroed for Option<&'static T> {}
@@ -55,6 +55,7 @@ macro_rules! zeroed { ($($t:ident { $($field:ident)* })*) => { $(
             let $t { $($field),* } = row;
             $(is($field);)*
         }
+        // SAFETY: as said above.
         unsafe impl $crate::zeroed::Zeroed for $t {}
     };
 )* } }

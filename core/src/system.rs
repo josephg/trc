@@ -1,6 +1,7 @@
 //! What the compiler asks of the system and the standard library has no fn for, but for memory (memory.rs) and crashes
 //! (crash.rs). Each call is within a safe fn.
 use std::os::fd::AsRawFd;
+#[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicUsize, Ordering::*};
 
 /// Writes `b` to a new file. On Linux in pieces that it reads before: the kernel copies a page with one instruction,

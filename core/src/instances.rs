@@ -757,7 +757,6 @@ pub fn dep_body<'g>(g: &'g G, f: FnId, fx: &mut fx::Fx<'g>) -> &'static ir::Kept
         // One with hidden types is read as its own crate does, so that these are the same for all.
         if g.fns[f].opaques.is_some() {
             let g: &'static G = g.forever();
-            let fx: &mut fx::Fx<'static> = unsafe { std::mem::transmute(&mut *fx) };
             if let Err(e) = own_body(g, f, fx) {
                 fx.anew();
                 std::panic::resume_unwind(Box::new(e));

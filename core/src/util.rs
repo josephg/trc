@@ -60,6 +60,7 @@ impl Drop for Held<'_> {
         self.0 .0.store(false, Release);
     }
 }
+// SAFETY: rows that threads may share and send. Only `at` gives a row to be changed, and only between the phases.
 unsafe impl<T: Send + Sync, K> Sync for VArr<T, K> {}
 unsafe impl<T: Send + Sync, K> Send for VArr<T, K> {}
 /// Macros can make any amount of code of a few lines.
@@ -127,12 +128,9 @@ impl<T, K: Key> VArr<T, K> {
         if n >= self.cap {
             full();
         }
+        // SAFETY: there is room, and nobody looks at the row before the number below says that it is there.
         unsafe { self.ptr.add(n).write(v) };
-        if cfg!(debug_assertions) {
-            assert_eq!(self.count().swap(n + 1, AcqRel), n, "two threads push to one table");
-        } else {
-            self.count().store(n + 1, Release);
-        }
+        assert_eq!(self.count().swap(n + 1, AcqRel), n, "two threads push to one table");
         K::new(n)
     }
     /// Appends a row. Several threads may do so, or `extend`, as long as nobody uses `push`.
@@ -216,6 +214,7 @@ impl<T, K: Key> VArr<T, K> {
         if s > self.cap || n > self.cap - s {
             behind(s.saturating_add(n), self.cap);
         }
+        // SAFETY: there is room for so many, and what is not written is all 0, a value of `T`.
         unsafe { std::slice::from_raw_parts(self.ptr.add(s), n) }
     }
     pub fn set_len(&self, n: usize) {
@@ -270,6 +269,7 @@ impl<T, K: Key> Index<K> for VArr<T, K> {
     fn index(&self, i: K) -> &T {
         let i = i.row();
         self.has(i);
+        // SAFETY: there is room for it, see `has`.
         unsafe { &*self.ptr.add(i) }
     }
 }
@@ -412,6 +412,7 @@ impl<T> Deref for Phase<T> {
     type Target = T;
     #[inline]
     fn deref(&self) -> &T {
+        // SAFETY: `get_mut` gives the only other reference, and not while several threads are at work.
         unsafe { &*self.0.get() }
     }
 }

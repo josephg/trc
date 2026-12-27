@@ -1111,7 +1111,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
     };
     // Regions: what, where in it, content.
     let tables = tables(g, nsym);
-    let sources = [g.src.memory(), g.toks.memory(), g.side.memory(), Stretch::over(bytes(g.syms.blocks))];
+    let sources = [g.src.memory(), g.toks.memory(), g.side.memory(), Stretch::of_atoms(g.syms.blocks)];
     let mut l: Vec<(u32, usize, &[u8])> = tables
         .iter()
         .enumerate()
@@ -1911,7 +1911,7 @@ impl Image {
             g.src.memory(),
             g.toks.memory(),
             g.toks.behind(crate::lex::XMAX).memory(),
-            Stretch::over(bytes(g.syms.blocks)),
+            Stretch::of_atoms(g.syms.blocks),
         ]);
         for (m, s) in self.laid().into_iter().filter(|x| which(x.1.region as usize)) {
             let (to, at, n) = (to[s.region as usize], s.at as usize, s.len as usize);

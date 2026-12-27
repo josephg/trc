@@ -4,7 +4,7 @@ use crate::{util::Spin, zeroed::Zeroed};
 use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::ops::Deref;
-use std::sync::atomic::{AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
 
 extern "C" {
     fn mmap(a: *mut c_void, l: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut c_void;
@@ -27,9 +27,13 @@ impl Default for Stretch {
 }
 impl Stretch {
     pub const NOTHING: Stretch = Stretch { p: std::ptr::null_mut(), n: 0 };
-    /// Memory that somebody has set up already: what is written there nobody writes again.
+    /// What is there already, only to be read: behind a reference nothing may change, and the compiler counts on it.
     pub fn over(b: &'static [u8]) -> Stretch {
         Stretch { p: b.as_ptr().cast_mut(), n: b.len() }
+    }
+    /// Memory of others that may be written, as each of its words may.
+    pub fn of_atoms(l: &'static [AtomicU32]) -> Stretch {
+        Stretch { p: l.as_ptr() as *mut u8, n: std::mem::size_of_val(l) }
     }
     #[inline(always)]
     pub fn len(self) -> usize {
@@ -281,7 +285,7 @@ pub fn reserve_more(front: usize, bytes: usize, sure: usize, more: usize) -> Str
 /// can be written to from the next multiple of `PAGE` on. Pages are faulted in by whoever touches them first, which
 /// moves the cost of reading into the parallel lexer. The file must not be truncated while the compiler runs. Returns
 /// all of it and the length of the file.
-pub fn map_file(path: &str, at: usize, size: usize) -> std::io::Result<(&'static [u8], usize)> {
+pub fn map_file(path: &str, at: usize, size: usize) -> std::io::Result<(Stretch, usize)> {
     use std::os::fd::AsRawFd;
     let f = std::fs::File::open(path)?;
     let md = f.metadata()?;
@@ -301,7 +305,7 @@ pub fn map_file(path: &str, at: usize, size: usize) -> std::io::Result<(&'static
             return Err(std::io::Error::last_os_error());
         }
     }
-    Ok((all.own(), len))
+    Ok((all, len))
 }
 
 /// A reservation that begins where a huge page can.
@@ -310,10 +314,10 @@ fn at_huge(size: usize) -> Stretch {
     all.cut((all.p as usize).next_multiple_of(HUGE) - all.p as usize, size)
 }
 /// The same for text that is in memory.
-pub fn copied(t: &[u8], at: usize, size: usize) -> (&'static [u8], usize) {
+pub fn copied(t: &[u8], at: usize, size: usize) -> (Stretch, usize) {
     let all = at_huge(size);
     all.put(at, t);
-    (all.own(), t.len())
+    (all, t.len())
 }
 /// `n` bytes of a file from `at` on, to read.
 pub fn map_shared(f: &std::fs::File, at: u64, n: usize) -> std::io::Result<&'static [u8]> {

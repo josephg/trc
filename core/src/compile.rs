@@ -522,7 +522,7 @@ fn all_there(g: &G) -> Result<(), Stop> {
 }
 
 /// The text of the first file, in its place among the tables, and its length.
-fn read(job: &Job, at: image::Free) -> Result<(&'static [u8], usize, image::Free), Stop> {
+fn read(job: &Job, at: image::Free) -> Result<(memory::Stretch, usize, image::Free), Stop> {
     let (input, room) = (&job.o.input[..], load::MADE + mac::TEXT);
     if let Some(old) = job.prev {
         // Among the text of all, straight from the file.
@@ -541,7 +541,7 @@ fn read(job: &Job, at: image::Free) -> Result<(&'static [u8], usize, image::Free
         let to = old.src.room(at.text, len);
         // One that gets shorter meanwhile is like one that is changed: the next build sees that.
         std::io::Read::read_exact(&mut f, to).map_err(|e| fails(e.to_string()))?;
-        return Ok((old.src.whole(), len, at));
+        return Ok((old.src.memory(), len, at));
     }
     let r = match &job.given {
         Some(l) => Ok(memory::copied(l[input], at.text, room)),
@@ -562,7 +562,7 @@ fn fresh<T: crate::zeroed::Zeroed, K>(job: &Job, cap: usize) -> VArr<T, K> {
 }
 
 /// The tables of the crate, all of them empty.
-fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Free) -> &'static G {
+fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::Free) -> &'static G {
     let (o, target) = (job.o, job.o.target);
     // Typically 0.53 bytes of tokens per byte of source. Behind those of the root file is room for other files, the
     // macros of `core` and expansions.

@@ -52,40 +52,33 @@ impl Words {
     }
     /// For what goes by bytes: images, and the hints for the memory.
     pub fn memory(self) -> Stretch {
-        Stretch::over(crate::plain::bytes(self.0))
+        Stretch::of_atoms(self.0)
     }
 }
 /// All source text: that of files, and behind it what macros make. Whoever has taken a place in it writes that once,
 /// before anybody is told of it, while others read what is elsewhere.
 #[derive(Clone, Copy)]
-pub struct Text(&'static [u8]);
+pub struct Text(Stretch);
 impl std::ops::Deref for Text {
     type Target = [u8];
     #[inline(always)]
     fn deref(&self) -> &[u8] {
-        self.0
+        self.0.part(0, self.0.len())
     }
 }
 impl Text {
-    /// Memory that may be written, but for what is there already.
-    pub fn over(all: &'static [u8]) -> Text {
+    pub fn over(all: Stretch) -> Text {
         Text(all)
     }
-    pub fn whole(self) -> &'static [u8] {
+    pub fn memory(self) -> Stretch {
         self.0
     }
-    pub fn memory(self) -> Stretch {
-        Stretch::over(self.0)
-    }
     /// Room for `n` bytes that this thread has just taken for itself.
-    #[allow(clippy::mut_from_ref)]
     pub fn room(self, at: usize, n: usize) -> &'static mut [u8] {
-        let l = &self.0[at..at + n];
-        // SAFETY: nobody else has been told of it, and the memory may be written, see `over`.
-        unsafe { std::slice::from_raw_parts_mut(l.as_ptr().cast_mut(), n) }
+        self.0.cut(at, n).own()
     }
     pub fn put(self, at: usize, text: &[u8]) {
-        self.room(at, text.len()).copy_from_slice(text);
+        self.0.put(at, text);
     }
 }
 #[test]
