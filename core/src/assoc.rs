@@ -574,7 +574,11 @@ impl G {
     /// `t` with those replaced that `env` and the impls that fit tell, as in the bound `G: FnOnce(F::Output) -> U`.
     #[cold]
     pub fn led_in(&self, t: Ty, env: &[Bound], depth: u32) -> Ty {
-        if !self.hasj(t) || depth > 16 {
+        if !self.hasj(t) {
+            return t;
+        }
+        if depth > 16 {
+            self.cut_short();
             return t;
         }
         self.with_items(self.told(t, env), &|it, a| self.type_by_impl(it, a, env, depth + 1).map(|t| self.told(t, env)))
@@ -612,7 +616,6 @@ impl G {
         if self.opaque(it) {
             return None;
         }
-        let tr = self.atys[it as usize].tr;
         if a & LOCAL != 0 {
             return None;
         }
@@ -627,6 +630,11 @@ impl G {
                 return Some(t);
             }
         }
+        self.asked_once(Goal::Is(it, a, own), env, depth, || self.type_by_impl_of(it, a, own, env, depth))
+    }
+    /// The last part of `type_by_impl`: `it` of `a` with the arguments `own`, by the impls.
+    fn type_by_impl_of(&self, it: u32, a: Ty, own: Ty, env: &[Bound], depth: u32) -> Option<Ty> {
+        let tr = self.atys[it as usize].tr;
         // `<M::Data as Yokeable>::Output`
         let mut within = a;
         for _ in 0..16 {
@@ -750,6 +758,9 @@ impl G {
                 break;
             };
             t = y;
+            if depth == 31 {
+                self.cut_short();
+            }
         }
         t
     }
