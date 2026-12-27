@@ -12557,6 +12557,32 @@ impl<'g> Fx<'g> {
         self.d.wraps = call;
         true
     }
+    /// Is there a `ref` in the pattern from `q` to `end` that is for a part of the value itself? One behind an `&` is
+    /// for what that leads to.
+    pub(super) fn binds_by_ref(&self, mut q: u32, end: u32) -> bool {
+        let g = self.g;
+        while q < end {
+            let t = g.tok(q);
+            q += 1;
+            if t == kw(s::REF) {
+                return true;
+            }
+            if !matches!(t, k::AND | k::ANDAND) {
+                continue;
+            }
+            while matches!(g.tok(q), k::AND | k::ANDAND) || g.tok(q) == kw(s::MUT) {
+                q += 1;
+            }
+            // A name, a path, and what is in brackets behind it.
+            while q < end && matches!(g.tok(q) & 63, k::IDENT | k::KW | k::PATH) {
+                q += 1;
+            }
+            if q < end && matches!(g.tok(q) & 63, k::LP | k::LB | k::LC | k::NTO) {
+                q += (g.tok(q) >> 6) + 1;
+            }
+        }
+        false
+    }
     /// Is there an `&` or a macro in the statement at `q`?
     fn may_borrow(&self, mut q: u32) -> bool {
         // Where the groups end that are open.
@@ -21773,7 +21799,7 @@ impl<'g> Fx<'g> {
         let m = if DR { self.due() } else { 0 };
         let old = if DR { self.begin_let() } else { (0, 0) };
         if DR && !simple {
-            self.d.under = (pat..pe).any(|q| self.g.tok(q) == kw(s::REF));
+            self.d.under = self.binds_by_ref(pat, pe);
         }
         let l = self.newlocal(ty, 0);
         self.newlocal(t::USIZE, 0);
@@ -21783,7 +21809,7 @@ impl<'g> Fx<'g> {
         let asks = !DR && self.tl_on && self.may_borrow(self.p);
         if asks {
             (self.dr, self.d.ext) = (true, true);
-            self.d.under = !simple && (pat..pe).any(|q| self.g.tok(q) == kw(s::REF));
+            self.d.under = !simple && self.binds_by_ref(pat, pe);
         }
         let from = self.p;
         let e = match if !simple && self.refs(pat, pe) {
@@ -21816,7 +21842,7 @@ impl<'g> Fx<'g> {
             } else {
                 self.tl_val(e);
                 self.tl_scrut(e.ty(), from, false);
-                if (pat..pe).any(|q| self.g.tok(q) == kw(s::REF)) {
+                if self.binds_by_ref(pat, pe) {
                     self.tl.lasts(self.tl.sc.node);
                 } else {
                     self.tl_scrut_ends(e.ty());
@@ -21865,7 +21891,7 @@ impl<'g> Fx<'g> {
             }
         } else {
             let e = if DR && self.nd(e.ty()) {
-                let by_ref = (pat..pe).any(|q| self.g.tok(q) == kw(s::REF));
+                let by_ref = self.binds_by_ref(pat, pe);
                 match e.v() {
                     Done => self.let_scrut(E::new(e.ty(), M(d.p, 0)), by_ref),
                     M(..) => self.let_scrut(e, by_ref),

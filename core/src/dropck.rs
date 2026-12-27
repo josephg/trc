@@ -207,7 +207,7 @@ pub(super) fn unknown_in(g: &G, t: Ty) -> bool {
     unknown_beside(g, t, &mut vec![])
 }
 /// The same, but for the structs `seen`.
-fn unknown_beside(g: &G, t: Ty, seen: &mut Vec<u32>) -> bool {
+fn unknown_beside(g: &G, t: Ty, seen: &mut Vec<Ty>) -> bool {
     if t == NONE || t & LOCAL != 0 {
         return false;
     }
@@ -216,23 +216,22 @@ fn unknown_beside(g: &G, t: Ty, seen: &mut Vec<u32>) -> bool {
     {
         return true;
     }
-    // Or in what a value of it holds: `struct W<'a, T: Tr>(T::Item<'a>)`.
-    if mods(t) != 0 {
+    // Or in what a value of it holds: `struct W<'a, T: Tr>(T::Item<'a>)`, if it is not known what `T` is.
+    if mods(t) != 0 || !g.hasp(t) || seen.contains(&t) || seen.len() > 200 {
         return false;
     }
     let Tk::App(a, ..) = g.tys[t as usize] else {
         return false;
     };
-    if seen.contains(&a) {
+    if [La::MANUALLY, La::MAYBE_UNINIT].iter().any(|l| g.lang[*l as usize] == a) {
         return false;
     }
-    seen.push(a);
-    crate::ceval::fields(g, a);
-    let x = &g.adts[a as usize];
-    g.fields
-        .slice(x.f0 as usize, x.nf as usize)
-        .iter()
-        .any(|f| mods(f.ty) == 0 && unknown_beside(g, f.ty, seen))
+    seen.push(t);
+    g.drop_fields(t).iter().any(|x| mods(x.2) == 0 && unknown_beside(g, x.2, seen))
+}
+/// Has no value of the type anything to drop, whatever it is given for its parameters?
+fn drops_nothing(g: &G, t: Ty) -> bool {
+    t != NONE && t & LOCAL == 0 && !g.hasp(t) && g.nd(t) == 0 && !unknown_in(g, t)
 }
 /// Which of its own lifetimes can be in a value of the associated type `it`? With bounds `: 'x` on it those that are
 /// known to outlive each `'x`, so none with `'static`.
@@ -321,6 +320,10 @@ fn reach(
     out: &mut Vec<u8>,
     inner: &mut Vec<(Ty, u8)>,
 ) {
+    // `Split<'a, char>` has no destructor, though a `Split<'a, P>` may have one.
+    if how == DROPPED && mods(t) == 0 && drops_nothing(g, t) && !g.hasc(t) {
+        return out.extend((0..g.life_slots(t)).map(|_| 0));
+    }
     let o = g.opened(t);
     if mods(t) == 0 && matches!(g.tys[t as usize], Tk::Closure(..)) {
         inner.push((t, how));

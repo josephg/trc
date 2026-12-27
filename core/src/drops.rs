@@ -1521,14 +1521,14 @@ impl Fx<'_> {
         if !self.dr {
             self.let_::<false>();
             self.tl.keep(node);
-            self.tl.longer_than_block(more, None);
+            self.tl.longer_than_block(more, false);
             return self.outlives(first);
         }
         let (labs, lab) = (if ext { self.d.labs } else { labs }, under == LABT);
         self.d.sup = true;
         self.let_::<true>();
         self.tl.keep(node);
-        self.tl.longer_than_block(more, Some(ext));
+        self.tl.longer_than_block(more, ext);
         self.outlives(first);
         for i in a..self.due() {
             let mut s = self.d.sch[i];

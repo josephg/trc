@@ -2655,6 +2655,12 @@ impl Maker<'_, '_> {
         let (Some(a), Some(b)) = (self.held(s, e.ty), self.held(s, e.node)) else {
             return;
         };
+        if e.x >= HOLDS {
+            for x in a.l.iter() {
+                s.edge(*x, b.l[0], e.tk, Why::Boring);
+            }
+            return;
+        }
         let (gives, into) = if e.x == 0 {
             (La::ITERATOR, La::INTO_ITER)
         } else {

@@ -582,7 +582,9 @@ impl Maker<'_, '_> {
                     log,
                     root,
                     at,
-                    held || n == to && (n == root || first && !matches!(self.nodes[root as usize].el, El::Var(_))),
+                    held || n == to
+                        && !(e.k == K::Item && e.x == HOLDS_TOO)
+                        && (n == root || first && !matches!(self.nodes[root as usize].el, El::Var(_))),
                 );
             }
         }
