@@ -183,6 +183,7 @@ pub fn promote(old: &Func) -> Func {
     let mut names = Renamed::default();
     b.f.slots = old.slots.clone();
     b.f.has_room = old.has_room;
+    b.f.promises = old.promises.clone();
     b.f.own = old.own;
     b.f.data = old.data.clone();
     for (s, _) in parts.iter() {

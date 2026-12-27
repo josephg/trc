@@ -419,6 +419,17 @@ impl Data {
         Some(bytes.iter().rev().fold(0, |n, b| n << 8 | *b as u64))
     }
 }
+/// What holds of the memory that a parameter leads to, as long as the fn runs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Promise {
+    #[default]
+    None,
+    /// `&mut`: nobody gets there but by an address that is made of this one.
+    Alone,
+    /// `&` to something without a cell: nobody writes to its first so many bytes, or `ALL` of it.
+    Fixed(u32),
+}
+pub const ALL: u32 = u32::MAX;
 /// The first block is the entry; its parameters are those of the fn, and nobody jumps there.
 #[derive(Clone, Debug, Default)]
 pub struct Func {
@@ -430,6 +441,8 @@ pub struct Func {
     pub data: HashMap<Symbol, Arc<Data>>,
     /// How it is called itself.
     pub own: Option<Symbol>,
+    /// What is known of the memory that each parameter of the fn leads to. May be shorter than those.
+    pub promises: Vec<Promise>,
     known: HashMap<Pure, Value>,
 }
 impl Func {

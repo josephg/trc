@@ -114,7 +114,9 @@ pub struct Measure(Cg<crate::x64::X64>);
 impl Measure {
     pub fn new() -> Self {
         // No code comes into it: only the lists are used.
-        Measure(Gen::new(1 << 16, 0))
+        let mut cg: Cg<crate::x64::X64> = Gen::new(1 << 16, 0);
+        cg.measures = true;
+        Measure(cg)
     }
     /// `None`: it is too long, or the pipeline cannot do it.
     pub fn of(&mut self, g: &G, b: &Ir, depth: u32) -> Option<Left> {

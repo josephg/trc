@@ -229,6 +229,8 @@ pub const ROUTINE_LOCATE: u32 = 1;
 pub const ROUTINE_TRY: u32 = 2;
 pub const ROBJ: u32 = 1 << 30;
 pub const RPANIC: u32 = 2 << 30;
+/// See `Cg::measures`.
+pub const SOME_CODE: CodeRef = CodeRef::routine(0);
 pub const RADDR: u32 = 3 << 30;
 
 /// Among the relocations of a routine: the signature of an indirect call on wasm. There is no form for it in the table,
@@ -521,6 +523,9 @@ pub struct Cg<I> {
     pub any: bool,
     /// See `Gen::named`.
     pub me: Option<CodeRef>,
+    /// Only its size is asked for, see `max::Measure`: whatever it calls is `SOME_CODE`, and nothing is made for it.
+    /// Who measures what depends on the threads, and the program may not.
+    pub measures: bool,
     /// Of a body that `max` has made: locals in memory that are not in the frame, but at the address that is in their
     /// place there.
     elsewhere: Vec<usize>,
@@ -608,6 +613,7 @@ where
             isa_bits: 0,
             any: false,
             me: None,
+            measures: false,
             elsewhere: vec![],
             quiet: false,
             busy: 0,
@@ -2604,6 +2610,7 @@ where
                 self.fl.remove(0);
                 (CodeRef::NONE, (a, d + (f != FPTR) as u32), 0)
             }
+            Tk::Dyn(..) if d == 0 && self.measures => (CodeRef::slot(0), (NOREF, 0), 0),
             Tk::Dyn(..) if d == 0 => (CodeRef::slot(g.call_slot(t)), (NOREF, 0), 0),
             _ if d == 0 && matches!(rest.last(), Some(&(t::UNIT | t::U8))) && g.lends(t) => {
                 (self.callee(g, FONCE.into(), g.intern_tuple(&[t])), (NOREF, 0), 0)
@@ -2626,7 +2633,9 @@ where
                 self.fl.remove(0);
                 self.drop1(b, a);
                 (
-                    if g.fns[f].np == 0 {
+                    if self.measures {
+                        SOME_CODE
+                    } else if g.fns[f].np == 0 {
                         g.called(f)
                     } else {
                         self.callee(g, f.into(), args)
@@ -2657,6 +2666,13 @@ where
             return e.2;
         }
         let r = match f.get() {
+            _ if self.measures => match f
+                .as_fn()
+                .filter(|h| g.fns[*h].np != 0 && g.fns[*h].of_trait().is_some() && g.fn_virt((*h).into(), t))
+            {
+                Some(_) => CodeRef::slot(0),
+                None => SOME_CODE,
+            },
             Callable::Closure(_) => g.instance_code(f, t, self.depth + 1),
             Callable::Fn(h) if g.fns[h].np == 0 => g.called(h),
             Callable::Fn(h) if g.fns[h].vari && g.own_args(h, t) != t => return self.callee(g, f, g.own_args(h, t)),

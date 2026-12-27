@@ -664,6 +664,7 @@ fn rewrite(old: &Func, known: &HashMap<Value, Value>, idle: &HashSet<(Block, usi
     let mut new = Func::default();
     new.slots = old.slots.clone();
     new.has_room = old.has_room;
+    new.promises = old.promises.clone();
     new.own = old.own;
     new.data = old.data.clone();
     let is_kept = |p: &Value| wanted[*p] && !always.contains_key(p);

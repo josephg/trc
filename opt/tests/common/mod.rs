@@ -403,5 +403,10 @@ pub fn body(seed: u64) -> Func {
     m.statements(n, 3);
     let l = m.variables.clone().into_iter().map(|(x, _)| m.b.read(m.at, x)).collect();
     m.b.f.blocks[m.at].end = End::Return(l);
+    if seed % 3 == 0 {
+        // All that is outside is found by the last parameter.
+        m.b.f.promises = vec![Promise::None; 18];
+        m.b.f.promises.push(Promise::Alone);
+    }
     m.b.finish()
 }

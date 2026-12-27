@@ -943,7 +943,9 @@ impl Inl {
             }
             if self.alone != Some((f, t)) {
                 let n = self.g.noted(f, t);
-                if n & crate::pre::BIG != 0 || n & crate::pre::OWN != 0 && !self.at_home() {
+                // `max` measures it itself: once simplified it may fit.
+                let is_big = n & crate::pre::BIG != 0 && !self.g.opt.has(crate::opt::PIPELINE);
+                if is_big || n & crate::pre::OWN != 0 && !self.at_home() {
                     return None;
                 }
             }

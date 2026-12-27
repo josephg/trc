@@ -61,6 +61,48 @@ where
     Ok((t.to.finish(), t.named))
 }
 
+/// What the type of a parameter promises of the memory that it leads to.
+fn promise(g: &G, t: Ty) -> o::Promise {
+    if mods(t) == 0 {
+        return o::Promise::None;
+    }
+    let (how, to) = g.deref(t);
+    let is_dyn = mods(to) == 0 && g.is_dyn(to);
+    match how {
+        REF if !is_dyn && !g.cells(to) => match g.tys[to.base()] {
+            _ if mods(to) != 0 => o::Promise::Fixed(g.pw as u32),
+            _ if to == t::STR => o::Promise::Fixed(o::ALL),
+            Tk::Slice(e) if !g.cells(e) => o::Promise::Fixed(o::ALL),
+            Tk::Slice(_) => o::Promise::None,
+            Tk::Array(..) => o::Promise::Fixed(o::ALL),
+            _ if g.no_size(to) => o::Promise::None,
+            _ => o::Promise::Fixed(g.layout(to).size),
+        },
+        MUTREF if !is_dyn && !stays(g, to, 0) => o::Promise::Alone,
+        _ => o::Promise::None,
+    }
+}
+/// May something in a value of type `t` know its address, as in the future of an `async` block? For such a one `&mut`
+/// promises nothing.
+fn stays(g: &G, t: Ty, depth: u32) -> bool {
+    if mods(t) != 0 || t.is_prim() {
+        return false;
+    }
+    if depth > 40 {
+        return true;
+    }
+    match g.tys[t] {
+        Tk::Array(e, _) | Tk::Slice(e) => stays(g, e, depth + 1),
+        Tk::Closure(c, _) if g.clos[c].kind.is_block() => true,
+        Tk::Dyn(..) => true,
+        Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if g.name(g.adts[a].name) == "PhantomPinned" => true,
+        Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) | Tk::Tuple(..) | Tk::Closure(..) => {
+            !g.parts(t, |t| stays(g, t, depth + 1)).is_empty()
+        }
+        _ => false,
+    }
+}
+
 /// What an instruction has given: not computed yet, if the one that reads it may take it as it is.
 #[derive(Clone, Copy)]
 pub enum Held {
@@ -1201,6 +1243,11 @@ where
                 }
             };
             let v = self.to.f.parameter(self.at, if k == 0 { Type::I64 } else { holds(k) });
+            let promise = match p >> 30 {
+                PM_REG | PM_LO if l.ty != Ty::NONE => promise(g, res(g, b.ltres, l.ty)),
+                _ => o::Promise::None,
+            };
+            self.to.f.promises.push(promise);
             incoming.push((*p, k, v));
         }
         if b.sret != NOREF {
@@ -1442,7 +1489,10 @@ where
             }
             op::FNADDR => {
                 let t = res(g, b.ltres, Ty::of_bits(ins.b));
-                let v = if ins.a != 0 {
+                let v = if self.cg.measures {
+                    let s = self.symbol(SOME_CODE.bits());
+                    self.pure(Pure::SymbolAddress(s, 0))
+                } else if ins.a != 0 {
                     self.object(g.data_of(ins.a, t, self.cg.depth + 1))
                 } else {
                     let code = g.code_of(t, self.cg.depth + 1);
@@ -1453,9 +1503,10 @@ where
             }
             op::PICK => {
                 let k = b.insts[ri(ins.a)];
-                let own = g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, Ty::of_bits(k.b))) as usize]
-                    .holds
-                    != 0;
+                let own = !self.cg.measures
+                    && g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, Ty::of_bits(k.b))) as usize]
+                        .holds
+                        != 0;
                 let v = self.value(if own { ins.b } else { ins.a }, Type::I64);
                 self.set(i, Held::Value(v));
             }

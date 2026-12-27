@@ -27,7 +27,11 @@ where
         }
     }
     fn call_drop(&mut self, t: Ty, p: Place, align: u8, piece: Option<Piece>) {
-        let (target, at) = self.g.drop_at(t, align, self.cg.depth + 1);
+        let (target, at) = if self.cg.measures {
+            (SOME_CODE, 0)
+        } else {
+            self.g.drop_at(t, align, self.cg.depth + 1)
+        };
         self.call_glue(target, behind(p, at as i32), piece);
     }
     pub fn drop_value(&mut self, ins: Inst) -> Res<()> {
@@ -99,7 +103,11 @@ where
             let allocator = g.box_alloc(t).map(|a| (a, self.next_piece()));
             return self.perhaps(c, |s| {
                 let depth = s.cg.depth + 1;
-                let target = g.own_drop(g.adt(t).expect("a box is a struct"), t, depth);
+                let target = if s.cg.measures {
+                    SOME_CODE
+                } else {
+                    g.own_drop(g.adt(t).expect("a box is a struct"), t, depth)
+                };
                 s.call_glue(target, p, piece);
                 if let Some(((at, allocator), piece)) = allocator {
                     s.call_drop(allocator, behind(p, at), u8::MAX, piece);

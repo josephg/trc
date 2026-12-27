@@ -25,7 +25,7 @@ impl<'a> Copier<'a> {
     pub fn new(old: &'a Func, graph: &'a Graph, is_copied: Table<Block, bool>) -> Self {
         let mut b = Builder::default();
         b.f.slots = old.slots.clone();
-        (b.f.has_room, b.f.own) = (old.has_room, old.own);
+        (b.f.has_room, b.f.own, b.f.promises) = (old.has_room, old.own, old.promises.clone());
         b.f.data = old.data.clone();
         let mut c = Copier {
             old,

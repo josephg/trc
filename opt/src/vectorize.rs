@@ -275,7 +275,7 @@ impl Plan {
         for (n, s) in stores.iter().enumerate() {
             for o in loads.iter().chain(&stores[n + 1..]) {
                 let is_same = s.0 == o.0 && s.1 == o.1;
-                let known_apart = match (m.root(s.0.base), m.root(o.0.base)) {
+                let known_apart = match (m.root_of(s.0, s.1), m.root_of(o.0, o.1)) {
                     (Root::Unknown, r) | (r, Root::Unknown) => m.is_own(r),
                     (a, b) => a != b,
                 };

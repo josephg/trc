@@ -22,6 +22,8 @@ const FACTS: usize = 128;
 pub enum Root {
     Slot(Slot),
     Symbol(Symbol),
+    /// A parameter of the fn with a promise.
+    Parameter(Value),
     Unknown,
 }
 /// What a step may write.
@@ -36,14 +38,21 @@ pub struct Memory<'a> {
     pub graph: Graph,
     /// Slots whose addresses somebody else may know.
     pub shared: Table<Slot, bool>,
+    /// The parameters with a promise.
+    promises: HashMap<Value, Promise>,
+    /// Those of them whose addresses are also somewhere else.
+    given_away: HashSet<Value>,
     /// What each block may write.
     pub writes: Table<Block, Vec<Writes>>,
 }
 impl<'a> Memory<'a> {
     pub fn of(f: &'a Func) -> Self {
         let graph = Graph::of(f);
+        let (shared, given_away) = known_elsewhere(f, &graph);
         let mut m = Memory {
-            shared: shared(f, &graph),
+            shared,
+            given_away,
+            promises: promises(f).collect(),
             graph,
             f,
             writes: Table::filled(f.blocks.len(), vec![]),
@@ -63,11 +72,34 @@ impl<'a> Memory<'a> {
                 Root::Unknown => self.root(b),
                 r => r,
             },
+            Def::Parameter(_) if self.promises.contains_key(&v) => Root::Parameter(v),
             _ => Root::Unknown,
         }
     }
+    /// The same for `bytes` at `p`: what is promised holds of a part only.
+    pub fn root_of(&self, p: Place, bytes: u32) -> Root {
+        match self.root(p.base) {
+            Root::Parameter(v) => match self.promises[&v] {
+                Promise::Fixed(n) => {
+                    let is_inside = p.base == v && p.offset >= 0 && p.offset as i64 + bytes as i64 <= n as i64;
+                    if n == ALL || is_inside {
+                        Root::Parameter(v)
+                    } else {
+                        Root::Unknown
+                    }
+                }
+                _ => Root::Parameter(v),
+            },
+            r => r,
+        }
+    }
+    /// Can nobody else write there?
     pub fn is_own(&self, r: Root) -> bool {
-        matches!(r, Root::Slot(s) if !self.shared[s])
+        match r {
+            Root::Slot(s) => !self.shared[s],
+            Root::Parameter(v) => matches!(self.promises[&v], Promise::Fixed(_)) || !self.given_away.contains(&v),
+            _ => false,
+        }
     }
     /// Can these two have a byte in common?
     pub fn meet(&self, a: Place, a_bytes: u32, b: Place, b_bytes: u32) -> bool {
@@ -75,10 +107,9 @@ impl<'a> Memory<'a> {
             let (x, y) = (a.offset as i64, b.offset as i64);
             return x < y + b_bytes as i64 && y < x + a_bytes as i64;
         }
-        let (a, b) = (self.root(a.base), self.root(b.base));
-        match (a, b) {
+        match (self.root_of(a, a_bytes), self.root_of(b, b_bytes)) {
             (Root::Unknown, r) | (r, Root::Unknown) => !self.is_own(r),
-            _ => a == b,
+            (a, b) => a == b,
         }
     }
     fn spoils(&self, w: &Writes, fact: &Fact) -> bool {
@@ -88,7 +119,7 @@ impl<'a> Memory<'a> {
     pub fn touches(&self, w: &Writes, p: Place, bytes: u32) -> bool {
         match w {
             Writes::At(to, n) => self.meet(*to, *n, p, bytes),
-            Writes::Shared => !self.is_own(self.root(p.base)),
+            Writes::Shared => !self.is_own(self.root_of(p, bytes)),
         }
     }
     pub fn written(&self, e: &Effect) -> Option<Writes> {
@@ -116,6 +147,16 @@ impl<'a> Memory<'a> {
 }
 /// Slots of which an address goes anywhere but into a load, a store or a copy as the place.
 pub fn shared(f: &Func, g: &Graph) -> Table<Slot, bool> {
+    known_elsewhere(f, g).0
+}
+fn promises(f: &Func) -> impl Iterator<Item = (Value, Promise)> + '_ {
+    let l = f.blocks[f.entry()].parameters.iter().copied().zip(f.promises.iter().copied());
+    l.filter(|x| x.1 != Promise::None)
+}
+/// The slots, and the parameters with a promise, whose addresses go somewhere where one cannot follow them.
+fn known_elsewhere(f: &Func, g: &Graph) -> (Table<Slot, bool>, HashSet<Value>) {
+    let promised: HashSet<Value> = promises(f).map(|x| x.0).collect();
+    let mut given_away = HashSet::default();
     let mut shared = Table::filled(f.slots.len(), false);
     let mut todo: Vec<Value> = vec![];
     // An index that is computed from an address is no place, but whoever does that keeps the address.
@@ -125,6 +166,7 @@ pub fn shared(f: &Func, g: &Graph) -> Table<Slot, bool> {
             match f.values[v].def {
                 Def::Pure(Pure::Binary(Binary::Add, a, b)) => l.extend([a, b]),
                 Def::Pure(Pure::SlotAddress(..)) => {}
+                Def::Parameter(_) if promised.contains(&v) => {}
                 _ => todo.push(v),
             }
         }
@@ -151,14 +193,21 @@ pub fn shared(f: &Func, g: &Graph) -> Table<Slot, bool> {
         if std::mem::replace(&mut seen[v], true) {
             continue;
         }
+        if promised.contains(&v) {
+            given_away.insert(v);
+        }
         if let Def::Pure(p) = f.values[v].def {
+            // Whoever knows that two addresses are the same, or that one is not 0, has none by that.
+            if matches!(p, Pure::Compare(..)) {
+                continue;
+            }
             todo.extend(p.operands());
             if let Pure::SlotAddress(s, _) = p {
                 shared[s] = true;
             }
         }
     }
-    shared
+    (shared, given_away)
 }
 
 /// If the `bytes` at `p` were put there in several pieces, which all lie side by side somewhere else, too: that place. Read in one go
