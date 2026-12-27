@@ -75,9 +75,11 @@ impl<'a> Scope<'a> {
         }
     }
     /// For the result of a type with arguments that has named `takes` in these.
-    fn gives(&self, takes: &[u32]) -> Scope<'_> {
-        let one = takes.first().filter(|x| **x != NONE && takes.iter().all(|y| y == *x));
-        let binds = one.map_or(Binds::Type, |x| Binds::Around(*x));
+    fn gives(&self, takes: &[Option<u32>]) -> Scope<'_> {
+        let binds = match takes {
+            [Some(x), more @ ..] if more.iter().all(|y| *y == Some(*x)) => Binds::Around(*x),
+            _ => Binds::Type,
+        };
         Scope {
             lifes: self.lifes.clone(),
             given: None,
@@ -109,8 +111,8 @@ struct Laying {
     /// What the header says: `Self: Tr<'a, X>`; of a fn of a trait that trait.
     of: Option<Ask>,
     me: Ty,
-    /// What the type with arguments that is laid out has named so far in these: `NONE` for one that it binds.
-    takes: Vec<u32>,
+    /// What the type with arguments that is laid out has named so far in these: None for one that it binds.
+    takes: Vec<Option<u32>>,
     /// Of the demand that is laid out: how many lifetimes it binds, those of `Fn(..)`, and what its result leaves out.
     bound: u32,
     /// As in `Record`.
@@ -519,7 +521,7 @@ impl Fx<'_> {
         let mut counts = true;
         let r = match x {
             Life::Static => {
-                w.takes.push(STATIC);
+                w.takes.push(Some(STATIC));
                 let mut around = scope.around;
                 counts = !scope.binds.in_call();
                 while let Some(s) = around {
@@ -529,7 +531,7 @@ impl Fx<'_> {
                 STATIC
             }
             Life::LeftOut if scope.binds.by_type() => {
-                w.takes.push(NONE);
+                w.takes.push(None);
                 return if let Binds::Around(x) = scope.binds { x } else { BOUND };
             }
             Life::Header(_) if scope.binds.by_type() => return BOUND,
@@ -553,7 +555,7 @@ impl Fx<'_> {
             Life::Named(_) | Life::Header(_) => loop {
                 // One that nothing around declares is that of a `for<..>` which the type begins with.
                 let Some(s) = at else {
-                    w.takes.push(NONE);
+                    w.takes.push(None);
                     if scope.binds != Binds::Demand {
                         return BOUND;
                     }
@@ -565,7 +567,7 @@ impl Fx<'_> {
                     });
                 };
                 if let Some(r) = s.lifes.iter().find(|r| r.life == x) {
-                    w.takes.push(if r.is < BOUND { r.is } else { NONE });
+                    w.takes.push((r.is < BOUND).then_some(r.is));
                     break r.is;
                 }
                 counts &= !s.binds.in_call();

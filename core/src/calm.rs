@@ -139,6 +139,7 @@ impl Fx<'_> {
                     || g.traits[b.tr.expect_trait()].np < 2
                         && g.traits[b.tr.expect_trait()].lt == 0
                         && self.trait_lives(b.tr.expect_trait(), 0) != 1
+                        && g.life_slots(b.args) == 0
             }
         })
     }
@@ -616,7 +617,9 @@ impl Maker<'_, '_> {
                     };
                     s.params.iter().any(|p| p.l.contains(&STATIC))
                         || s.outlives.iter().chain(&s.types).any(|x| x.1 == STATIC)
-                        || s.asks.iter().chain(&s.whole).any(for_all)
+                        // `where &'a T: Tr` may hold only for one that lives for ever.
+                        || !s.whole.is_empty()
+                        || s.asks.iter().any(for_all)
                 })
             || self.calls_with_named(f);
         self.fx.tl.known.ever.insert(f, r);

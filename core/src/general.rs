@@ -163,6 +163,14 @@ impl Maker<'_, '_> {
         } else {
             g.intern_tuple(&types)
         };
+        // `where &'a T: Tr` goes before an impl, also for lifetimes that this does not fit.
+        let told = |x: &Ask| {
+            x.who == types[0] && x.tr == tr && x.own.len() == a.of[0].l.len() && given_these(g, x, &types[1..])
+        };
+        if here.whole.iter().any(told) {
+            self.by_ask(s, here, tr, &a.lifes, &a.of, tk);
+            return;
+        }
         let found = guard(|| g.select(tr, args, 0));
         // Where only the bounds here decide, more than one impl may do.
         let found = match found {
