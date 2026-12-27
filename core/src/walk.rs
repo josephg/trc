@@ -521,7 +521,7 @@ impl<'g> Collect<'g> {
     /// The `=` of a `type` whose name ends at `name`. In `type A<T>= ..` the lexer has read `>=`.
     fn want_eq(&mut self, name: u32) {
         self.to_eq();
-        if self.p != name && matches!(self.t(), k::GE | k::SHREQ) {
+        if matches!(self.t(), k::GE | k::SHREQ) && self.g.ends_in_eq(name, self.p) {
             self.p += 1;
         } else {
             self.want(k::EQ, "`=`");
@@ -2057,7 +2057,7 @@ impl<'g> Collect<'g> {
                 let (gt, np) = self.skip_generics();
                 x = mkdef(d::ATYPE, self.o.atys.len() as u32);
                 self.o.atys.push(AType { name: nm, gt, np, ..bare_aty(id, self.p) });
-                let glued = self.p != end && matches!(self.t(), k::GE | k::SHREQ);
+                let glued = matches!(self.t(), k::GE | k::SHREQ) && self.g.ends_in_eq(end, self.p);
                 if !glued && !matches!(self.t(), k::COLON | k::SEMI | k::EQ) && self.t() != kw(s::WHERE) {
                     fail(self.p, "expected `:` or `;`");
                 }

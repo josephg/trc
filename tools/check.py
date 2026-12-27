@@ -38,7 +38,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 4530, 'tests': 1753, 'wasm': 1734, 'cuts': 729}
+COUNTS = {'rejects': 4551, 'tests': 1755, 'wasm': 1736, 'cuts': 729}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"
@@ -301,6 +301,7 @@ class Steps:
         self.add("procmac-fuzz", f"python3 tools/pmfuzz.py {self.compiler} -n 150 -j {self.jobs}")
         # Those whose sources are in the registry of cargo.
         self.add("realcrates", f"python3 tools/realcrates.py {self.compiler} -j {self.jobs}")
+        self.add("realcrates-O", f"python3 tools/realcrates.py {self.compiler} -O -j {self.jobs}")
         # And with all that they need, as cargo builds them.
         self.add("trees", f"python3 tools/realcrates.py {self.compiler} --trees -j {self.jobs}", limit=False)
         # Their own tests, of a few crates.
