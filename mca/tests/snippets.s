@@ -795,3 +795,35 @@ add $4, %rsi
 cmp %rax, %rbx
 cmovb (%rsi), %rcx
 add $8, %rsi
+## sliding-window
+mov 48(%rsp,%rcx,4), %eax
+rol $15, %eax
+xor %ebx, %eax
+mov %eax, 56(%rsp,%rcx,4)
+add $1, %rcx
+## sliding-window-pointer
+mov (%rsi), %eax
+rol $15, %eax
+mov %eax, 4(%rsi)
+add $4, %rsi
+## forward-two-stores-back
+mov (%rsi), %rax
+add $1, %rax
+mov %rbx, 8(%rsi)
+mov %rbx, 16(%rsi)
+mov %rbx, 24(%rsi)
+mov %rax, (%rsi)
+## movsxd-loads
+movslq (%rsi), %rax
+movslq 4(%rsi), %rbx
+movslq 8(%rsi), %rcx
+movslq 12(%rsi), %rdx
+## movsxd-imul
+movslq (%rsi,%rcx,4), %rax
+movslq (%rdi,%rcx,4), %rbx
+imul %rax, %rbx
+add %rbx, %rdx
+inc %rcx
+## comisd-sbb
+ucomisd (%rsi), %xmm0
+sbb $-1, %rdi

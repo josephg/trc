@@ -1,6 +1,6 @@
 //! Turns decoded instructions into what enters the pipeline, round after round, and notes what costs more than it looks.
 
-use crate::decode::{Inst, Operand};
+use crate::decode::{Inst, Operand, Place};
 use crate::extra::{CacheWrites, Data, Dirty, Extra};
 use crate::forms::Encoding;
 use crate::memory::{Found, Span, Touched, Values, Writes};
@@ -340,6 +340,14 @@ struct Dirtier {
     inst: usize,
 }
 
+/// Whether the renamer sees that a read is from where a write was. With an index only if both are written in the same way;
+/// without one it has more ways to know ([measured], tests/snippets.s: forward-other-base, sliding-window).
+fn look_the_same(write: Option<&Place>, read: Option<&Place>) -> bool {
+    let has_index = |x: Option<&Place>| x.is_some_and(|x| x.index.is_some());
+    let form = |x: &Place| (x.base, x.index, x.scale, x.offset);
+    !has_index(write) && !has_index(read) || write.map(form) == read.map(form)
+}
+
 /// How far a write is from the last one for both to go into the cache in one cycle.
 const SIDE_BY_SIDE: i64 = 32;
 
@@ -366,6 +374,7 @@ struct Writer {
     inst: usize,
     id: WriteId,
     data: Data,
+    place: Option<Place>,
 }
 
 impl Iterator for Arrivals<'_> {
@@ -435,7 +444,7 @@ impl Arrivals<'_> {
                 }
             }
             self.writes
-                .add(span, Writer { inst: item.insts.start, id: WriteId { seq, index }, data });
+                .add(span, Writer { inst: item.insts.start, id: WriteId { seq, index }, data, place: inst.place().copied() });
         }
     }
 
@@ -450,6 +459,7 @@ impl Arrivals<'_> {
                 let is_mirrored = same_start
                     && (by.data, to) == (Data::Integer, Data::Integer)
                     && matches!(span.bytes(), 4 | 8)
+                    && look_the_same(by.place.as_ref(), inst.place())
                     && forwarding.mirrors;
                 if is_mirrored {
                     arrival
