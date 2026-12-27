@@ -94,3 +94,7 @@ znver3 latency=8 VPERMDYrr VPERMPSYrr # Tables, simbox
 znver3 units=Zn3FPVMisc0123*1 MOVSDrr VMOVSDrr MOVSSrr VMOVSSrr # Tables
 znver2 units=Zn2ALU*1 ADC64rr ADC32rr ADC64ri8 ADC32ri8 SBB64rr SBB32rr SBB64ri8 SBB32ri8 BSWAP32r BSWAP64r # Tables
 znver2 uops=3 latency=4 units=Zn2FPU12*2 VPERMQYri VPERMPDYri VPERMQYmi VPERMPDYmi # Tables
+
+# It waits on purpose.
+znver4 units=Zn4ALU0*65 PAUSE # measured
+znver3 units=Zn3ALU0*65 PAUSE # simbox
