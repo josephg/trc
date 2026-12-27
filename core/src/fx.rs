@@ -12864,6 +12864,11 @@ impl<'g> Fx<'g> {
                 if DR && self.cmode && !raw && !ext && (m || self.d.unit != self.p) {
                     self.brief(e, v, m);
                 }
+                let v = if self.cmode && !m && !raw {
+                    self.not_written(v, e.ty())
+                } else {
+                    v
+                };
                 if DR {
                     self.d.extm = false;
                 }
@@ -21747,6 +21752,23 @@ impl<'g> Fx<'g> {
             let start = crate::attr::start_of(self.g, self.p);
             let is_base = self.g.tok(start) == k::DOT2;
             self.temps.push((ri(p) as u32, start + is_base as u32));
+        }
+    }
+    /// The address `v` that a `&` to a value of type `t` gives in a constant: nobody may write through that, unless
+    /// there is a cell in it.
+    fn not_written(&mut self, v: V, t: Ty) -> V {
+        let (g, t) = (self.g, self.sh(t));
+        let has_none = if t.is_local() {
+            mods(t) != 0 || matches!(self.lk(t), Lt::IntVar | Lt::FloatVar)
+        } else {
+            !g.hasp(t) && !g.hasj(t) && !g.cells(t)
+        };
+        match v {
+            S(p) if rk(p) != OBJ && has_none => {
+                self.u(p);
+                S(self.raw(op::WADD, crate::ceval::FIXED, t::USIZE, p, mk(IMM, 0)))
+            }
+            _ => v,
         }
     }
     /// A temporary that nothing extends is borrowed at `at` in a constant, by `&mut` if `m`: it is gone in the end,
