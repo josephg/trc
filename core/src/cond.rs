@@ -43,7 +43,7 @@ fn impl_head(g: &G, im: TImplId) -> (u32, u32) {
 }
 fn fn_head(g: &G, f: &Func) -> (u32, u32) {
     // The `main` that calls the tests has no header: it is said to be where the crate begins.
-    let is_made = f.import == 3 && f.body == 0;
+    let is_made = f.import == 3 && !f.derived();
     if f.sig == 0 || is_made || f.module < *g.root {
         return (0, 0);
     }
