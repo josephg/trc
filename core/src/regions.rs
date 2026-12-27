@@ -138,6 +138,9 @@ pub struct Lives {
     vague: Vec<u32>,
     /// The call that is read is in code that cannot be reached.
     dead: bool,
+    /// Lifetimes in the type of a pointer to a fn that this binds itself, though the type cannot say so: that of
+    /// `<Y as Tr<'a>>::Out` in its result. Which one it is there.
+    stands_for: HashMap<u32, u32>,
     /// The lifetimes of calls of closures that change what they capture.
     during: Vec<u32>,
     /// The closures around the event, and those that are done, by their types.
@@ -2991,6 +2994,7 @@ impl Maker<'_, '_> {
         let one = a.l.iter().zip(b.l.iter()).filter(|x| taken(*x)).count() == 1;
         for ((x, y), v) in a.l.iter().zip(b.l.iter()).zip(l) {
             if one && taken((x, y)) {
+                s.stands_for.insert(*y, *x);
                 continue;
             }
             if v & CO != 0 {
@@ -4685,6 +4689,7 @@ impl Maker<'_, '_> {
     /// What is called if one calls a value of the type `ty` with the lifetimes `l`, behind references and a `Box`: a
     /// closure, a fn or a pointer to one.
     pub(super) fn callee(&self, s: &Lives, ty: Ty, l: Vec<u32>) -> Option<Full> {
+        let l: Vec<u32> = l.iter().map(|x| s.stands_for.get(x).copied().unwrap_or(*x)).collect();
         let mut to = Full { ty, l: l.into() };
         while mods(to.ty) != 0 && self.g.deref(to.ty).0 <= MUTREF || mods(to.ty) == 0 && self.g.is_box(to.ty) {
             let l = self.segments(&to).1[0].into();
