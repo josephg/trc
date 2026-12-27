@@ -132,7 +132,7 @@ impl Cg<X64> {
             5,
         );
     }
-    fn can(&self, isa: u32) -> bool {
+    pub fn can(&self, isa: u32) -> bool {
         self.isa_bits & isa != 0
     }
     /// `d` = `n` op `m` for floats, where `op` has two bytes. `d` may be either of them only if `commutes`, or with

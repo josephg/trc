@@ -202,7 +202,12 @@ impl Cg<X64> {
         if ps.len() != n {
             return false;
         }
-        let level = b.extra[x] >> LEVEL & 15;
+        let mut level = b.extra[x] >> LEVEL & 15;
+        // A small fn between, as `Simd::splat`, need not say what its caller has. Without this 32 bytes are written in
+        // two halves, and the processor waits long for both if they are then read as one.
+        if level & 7 < 4 && (self.vecs.safe(i) || self.can(crate::features::isa::AVX)) {
+            level = level & 8 | 4;
+        }
         // Reference, and the kind of a number that is in memory there.
         let mut args: Vec<(Ref, u8)> = (0..n)
             .map(|j| {
@@ -236,6 +241,10 @@ impl Cg<X64> {
         let operands = |c: &Self| args.iter().fold(0, |s, a| s | c.vec_set(a.0));
         if matches!(name, "simd_shuffle" | "simd_extract" | "simd_extract_dyn" | "simd_insert" | "simd_insert_dyn") {
             self.vec_sync(true, operands(self));
+        }
+        if name == "simd_splat" && self.same(g, b, i, &ps, ret, args[0], sret, level & 7) {
+            self.simd_end(g, b, i, ret, sret);
+            return true;
         }
         let special = match name {
             "simd_shuffle" => Some(self.shuffle(g, b, i, &ps, ret, &args, sret, level & 7)),
@@ -623,6 +632,75 @@ impl Cg<X64> {
         if k != 0 && ins.uses != 0 {
             self.result(b, i);
         }
+    }
+    /// The first vector register goes to `sret`, which is 32 bytes, and AVX is there.
+    fn vec_out(&mut self, g: &G, b: &Ir, ret: Ty, sret: Ref) {
+        if let Some(r) = self.vecs.at(sret).filter(|r| r.1 == g.layout(ret).size) {
+            self.vec_mov(r.0, 0, r.1);
+        } else {
+            let (r, o) = self.base(b, sret, CX);
+            self.vmem(true, 32, 0, r, o);
+            self.vec_sync(false, self.vec_set(sret));
+        }
+        if !self.vecs.avx {
+            self.vec_end();
+        }
+    }
+    /// A vector of 16 or 32 bytes whose lanes are all the same constant is read from memory.
+    fn same(&mut self, g: &G, b: &Ir, i: usize, ps: &[Ty], ret: Ty, arg: (Ref, u8), sret: Ref, level: u32) -> bool {
+        let size = g.layout(ret).size;
+        let lane = g.layout(g.inner(ps[0]));
+        if !matches!(size, 16 | 32) || size == 32 && level < 4 || lane.kind == 0 || lane.size > 8 || rk(sret) != ADDR {
+            return false;
+        }
+        let value = if arg.1 == 0 {
+            constant(g, b, arg.0).filter(|_| lane.kind & FL == 0)
+        } else if rk(arg.0) == ADDR {
+            // It was written to memory just before, for the call.
+            let write = (i.saturating_sub(8)..i).rev().map(|j| b.insts[j]).find_map(|x| match x.op {
+                op::NOP | op::ACADDR => None,
+                op::STORE
+                    if x.a == arg.0
+                        && x.x == 0
+                        && g.layout(g.inner(res(g, b.ltres, x.ty))).kind & 3 == lane.kind & 3 =>
+                {
+                    Some(b.cval(x.b))
+                }
+                op::STORE if rk(x.a) == ADDR && ri(x.a) != ri(arg.0) => None,
+                _ => Some(None),
+            });
+            write.flatten()
+        } else {
+            None
+        };
+        let Some(v) = value else { return false };
+        self.drop1(b, arg.0);
+        let bytes = v.to_le_bytes()[..lane.size as usize].repeat((size / lane.size) as usize);
+        let o = g.obj(Obj {
+            unset: vec![],
+            bytes,
+            relocs: vec![],
+            align: 16,
+            cst: true,
+            own: NONE,
+            var: false,
+            val: false,
+        });
+        self.objaddr(Self::A, o);
+        if size == 32 {
+            self.vmem(false, 32, 0, Self::A, 0);
+            self.vec_out(g, b, ret, sret);
+        } else {
+            self.vmem(false, 16, 0, Self::A, 0);
+            if let Some(r) = self.vecs.at(sret).filter(|r| r.1 == 16) {
+                self.vec_mov(r.0, 0, 16);
+            } else {
+                let (r, o) = self.base(b, sret, CX);
+                self.vmem(true, 16, 0, r, o);
+                self.vec_sync(false, self.vec_set(sret));
+            }
+        }
+        true
     }
     fn extract(&mut self, g: &G, b: &Ir, ps: &[Ty], ret: Ty, args: &[(Ref, u8)]) -> bool {
         let k = g.layout(g.inner(ret)).kind;
