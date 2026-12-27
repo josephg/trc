@@ -1,0 +1,115 @@
+warning: missing documentation for the crate
+ --> in_dead_items.rs:4:1
+  |
+4 | fn dead_with_item() {
+  | ^^^^^^^^^^^^^^^^^^^
+  |
+  = note: requested on the command line with `-W missing_docs`
+
+warning: function `dead_with_item` is never used
+ --> in_dead_items.rs:4:4
+  |
+4 | fn dead_with_item() {
+  |    ^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `dead_with_types` is never used
+ --> in_dead_items.rs:8:4
+  |
+8 | fn dead_with_types() {
+  |    ^^^^^^^^^^^^^^^
+
+warning: method `m` is never used
+  --> in_dead_items.rs:17:12
+   |
+17 |         fn m(&self) {}
+   |            ^
+
+warning: function `dead_with_module` is never used
+  --> in_dead_items.rs:21:4
+   |
+21 | fn dead_with_module() {
+   |    ^^^^^^^^^^^^^^^^
+
+warning: function `a` is never used
+  --> in_dead_items.rs:23:16
+   |
+23 |         pub fn a() {}
+   |                ^
+
+warning: function `b` is never used
+  --> in_dead_items.rs:24:12
+   |
+24 |         fn b() {}
+   |            ^
+
+warning: constant `DEAD` is never used
+  --> in_dead_items.rs:27:7
+   |
+27 | const DEAD: u8 = {
+   |       ^^^^
+
+warning: struct `T` is never constructed
+  --> in_dead_items.rs:33:8
+   |
+33 | struct T;
+   |        ^
+
+warning: method `m` is never used
+  --> in_dead_items.rs:35:8
+   |
+35 |     fn m(&self) {
+   |        ^
+
+warning: missing documentation for a function
+  --> in_dead_items.rs:40:8
+   |
+40 | pub fn live() {
+   |        ^^^^
+
+warning: function `never` is never used
+  --> in_dead_items.rs:41:8
+   |
+41 |     fn never() {}
+   |        ^^^^^
+
+warning: function `deeper` is never used
+  --> in_dead_items.rs:43:12
+   |
+43 |         fn deeper() {}
+   |            ^^^^^^
+
+warning: missing documentation for a trait
+  --> in_dead_items.rs:47:11
+   |
+47 | pub trait Told {
+   |           ^^^^
+
+warning: missing documentation for a method
+  --> in_dead_items.rs:48:8
+   |
+48 |     fn method(&self);
+   |        ^^^^^^
+
+warning: missing documentation for an associated function
+  --> in_dead_items.rs:49:8
+   |
+49 |     fn function() {}
+   |        ^^^^^^^^
+
+warning: missing documentation for an associated constant
+  --> in_dead_items.rs:50:11
+   |
+50 |     const K: u8;
+   |           ^
+
+warning: missing documentation for an associated type
+  --> in_dead_items.rs:51:10
+   |
+51 |     type Of;
+   |          ^^
+
+warning: 18 warnings emitted
+
+exit 0

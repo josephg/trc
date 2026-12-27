@@ -1433,6 +1433,11 @@ impl Scan<'_> {
             {
                 continue;
             }
+            // Nor is an item in the body of something dead.
+            let is_item = !matches!(x.kind, Kind::Field | Kind::Place | Kind::Variant | Kind::Impl);
+            if x.up != 0 && is_item && !up.live && matches!(up.kind, Kind::Fn | Kind::Const | Kind::Static) {
+                continue;
+            }
             // Of a variant that is never made, only that is told.
             if matches!(x.kind, Kind::Field | Kind::Place)
                 && up.kind == Kind::Variant
