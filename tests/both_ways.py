@@ -18,18 +18,11 @@ NOISE = re.compile(r"(?m)^(derust: (compiling the library|waiting for another co
 SECONDS = 60
 # Differences that are known and wait to be mended: they are shown and counted, and only others are bad. One that is gone is told, so that it goes from here.
 KNOWN = {
-    # Errors that a project does not tell, or a crash.
-    "reject_bugs/variant_binding_let": "a `let` that is named as a variant",
-    "reject_bugs/variant_closure_param": "the same",
-    "reject_bugs/variant_param_name": "the same",
+    # Errors that a project does not tell.
     "reject_gaps/const_dangling_unit": "a constant that nobody uses",
-    "reject_gaps/proc_macro_bridge": "ends without a word, as it lacks the crate proc_macro",
-    "reject_core/fmt_missing_var": "crashes: a name that came after the table of variables",
     # Programs that do something else.
     "panic/16_promoted_late": "the column of a panic in a promoted constant",
     "realstd/backtrace_stripped": "a fn twice in the list",
-    "run_opt/library_wraps": "128 bits: what is made for checks of overflow",
-    "run_opt/unchecked": "the same",
     # Alone it says too much or crashes.
     "realstd/f16_f128": "crashes alone, as a library",
     "reject_async/await_no_future": "",

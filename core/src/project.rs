@@ -949,8 +949,27 @@ impl Project {
             .collect();
         *self.files[i].lock().unwrap() = l;
     }
+    /// Adds the files that bodies of crate `i` have asked for since `note_files`: whoever needs one reads it then. How
+    /// they were at that time is not known, so their text is compared.
+    fn note_late_files(&self, i: usize) {
+        if self.done[i].load(Acquire) == 0 {
+            return;
+        }
+        let mut known = self.files[i].lock().unwrap();
+        for f in self.table(i).files.list() {
+            if f.path.starts_with('<') && !f.path.starts_with(load::TEXT) {
+                continue;
+            }
+            // By its path: of one that was edited the older texts are in the list, too.
+            let path = real(Some(self.all[i].env), f.path.strip_prefix(load::TEXT).unwrap_or(f.path));
+            if !known.iter().any(|k| k.path == path) {
+                known.push(Stamp { path, changed: 0, len: 0, text: (f.s, f.e) });
+            }
+        }
+    }
     /// The files of call `i` that have another text now, with that; nothing for one that cannot be read.
     fn changed(&self, i: usize) -> Vec<(usize, Option<Vec<u8>>)> {
+        self.note_late_files(i);
         let src = GROUND.get().unwrap().src.as_ptr();
         let mut out = vec![];
         for (k, f) in self.files[i].lock().unwrap().iter_mut().enumerate() {
