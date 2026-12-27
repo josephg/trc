@@ -294,7 +294,7 @@ impl Fx<'_> {
     }
     fn settled(&self, t: Ty) -> bool {
         let t = self.sh(t);
-        if t & LOCAL == 0 {
+        if !t.is_local() {
             return !self.nd(t) && !self.g.cells(t);
         }
         if mods(t) != 0 {
@@ -310,7 +310,7 @@ impl Fx<'_> {
                     let l: Vec<Ty> = (a..a + n)
                         .map(|i| {
                             let x = self.sh(self.telem(t, i, 0));
-                            if x & LOCAL != 0 {
+                            if x.is_local() {
                                 t::I32
                             } else {
                                 x
@@ -537,7 +537,7 @@ impl Fx<'_> {
             while let Lt::Array(el, _) = me.lk_any(ty) {
                 ty = me.sh(el);
             }
-            matches!(me.lk_any(ty), Lt::IntVar | Lt::FloatVar) || ty & LOCAL == 0 && !me.nd(ty) && !me.g.cells(ty)
+            matches!(me.lk_any(ty), Lt::IntVar | Lt::FloatVar) || !ty.is_local() && !me.nd(ty) && !me.g.cells(ty)
         };
         let Some(mut e) = end.filter(|_| !self.unsure || plain(self)) else {
             return false;
@@ -803,7 +803,7 @@ impl Fx<'_> {
     }
     fn number_or_open(&self, t: Ty) -> bool {
         let t = self.sh(t);
-        is_int(t) || t & LOCAL != 0 && matches!(self.lk_any(t), Lt::IntVar)
+        is_int(t) || t.is_local() && matches!(self.lk_any(t), Lt::IntVar)
     }
     /// Does a closure stand here, maybe in parentheses?
     fn closure_at(&self, mut q: u32) -> bool {
@@ -831,7 +831,7 @@ impl Fx<'_> {
             }
             // What `_` stands for is not known yet; for an integer it does not matter, and from a closure it is a
             // pointer to a fn.
-            if !self.closure_at(q) && to & LOCAL != 0 && !self.number_or_open(from) && self.is_var(self.sh(to)) {
+            if !self.closure_at(q) && to.is_local() && !self.number_or_open(from) && self.is_var(self.sh(to)) {
                 return None;
             }
             (self.pt, e) = (self.sh(to), self.p);
@@ -1275,7 +1275,7 @@ impl Fx<'_> {
                 let r = match u.kind() {
                     k::LP => {
                         let r = self.prom_list(q + 1, end, &mut l);
-                        if me & LOCAL != 0 {
+                        if me.is_local() {
                             for (i, x) in l.iter().enumerate() {
                                 self.prom_arg(me, tok(k::INT, i as u32), *x);
                             }
@@ -1298,7 +1298,7 @@ impl Fx<'_> {
                                 return None;
                             }
                             q = self.prom_expr(q + 2)?;
-                            if me & LOCAL != 0 {
+                            if me.is_local() {
                                 let x = self.pt;
                                 self.prom_arg(me, f, x);
                             }
@@ -1484,7 +1484,7 @@ impl Fx<'_> {
         let g = self.g;
         for mut c in std::mem::take(&mut self.iconsts) {
             let ty = self.norm(c.ty, true);
-            if ty & LOCAL != 0 {
+            if ty.is_local() {
                 fail(c.tok, "type annotations needed");
             }
             std::mem::swap(&mut self.b, &mut c.body);

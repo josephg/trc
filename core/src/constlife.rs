@@ -194,7 +194,7 @@ impl Maker<'_, '_> {
             s.edge(at(*a), at(*b), tk, Why::Predicate);
         }
         for (t, b) in sig.types.iter().filter(|x| x.1 & PERHAPS == 0) {
-            let i = t.wrapping_sub(t::PARAM0) as usize;
+            let i = t.param_number() as usize;
             if let Some(a) = of.get(i) {
                 self.all_outlive(s, a.ty, &a.l, at(*b), tk, Why::Predicate);
             }

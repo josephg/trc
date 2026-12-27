@@ -688,7 +688,7 @@ fn legit(g: &G, kind: ConstKind, ty: Ty, o: u32, tk: u32) {
                 );
             }
             if seen.insert((r.1, r.2, to)) {
-                if let (Tk::Slice(el), z) = (g.tys[to & BASE], g.pw as usize) {
+                if let (Tk::Slice(el), z) = (g.tys[to.base()], g.pw as usize) {
                     if mods(to) == 0 && g.layout(el).size != 0 {
                         let mut n = [0; 8];
                         n[..z].copy_from_slice(&ob.bytes[off as usize + z..off as usize + 2 * z]);
@@ -1270,7 +1270,7 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
         let to = g.deref(ty).1;
         let el = if to == t::STR {
             t::U8
-        } else if let (0, Tk::Slice(e)) = (mods(to), g.tys[to & BASE]) {
+        } else if let (0, Tk::Slice(e)) = (mods(to), g.tys[to.base()]) {
             e
         } else {
             NONE
@@ -1518,9 +1518,9 @@ fn read_fields(g: &G, adt: AdtId) {
             // What a struct of another type ends in is known with its fields.
             let last = !a.is_enum() && a.repr & crate::attr::UNION == 0 && (fx.p >= end || fx.p + 1 >= end);
             if let (true, 0, Tk::App(d, ..) | Tk::Struct(d)) = (
-                ty >= t::NPRIM && ty & LOCAL == 0,
+                ty >= t::NPRIM && !ty.is_local(),
                 mods(ty),
-                if mods(ty) == 0 && ty & LOCAL == 0 {
+                if mods(ty) == 0 && !ty.is_local() {
                     g.tys[ty]
                 } else {
                     Tk::Prim
@@ -1533,12 +1533,12 @@ fn read_fields(g: &G, adt: AdtId) {
             if !last && fx.lacking(ty) {
                 fx.no_size(ty, p);
             }
-            let e = if !last && ty >= t::NPRIM && mods(ty) == 0 && ty & LOCAL == 0 && g.tail(ty) == OPEN_TAIL {
+            let e = if !last && ty >= t::NPRIM && mods(ty) == 0 && !ty.is_local() && g.tail(ty) == OPEN_TAIL {
                 g.tail_type(ty)
             } else {
                 ty
             };
-            if e.wrapping_sub(t::PARAM0) < t::NPARAM
+            if e.is_param()
                 && !last
                 && fx.relaxed(adt, e - t::PARAM0)
                 && !g.asks_size(e, g.bounds.slice(a.b0 as usize, a.nb as usize))
@@ -1681,7 +1681,7 @@ pub fn scalars(g: &G, a: &Adt) -> Vec<bool> {
 /// What a struct ends in whose last field has type `t`: see `Adt::tail`.
 fn tail(g: &G, a: &Adt, adt: AdtId, mut t: Ty, fx: &Fx) -> Ty {
     loop {
-        if mods(t) != 0 || t < t::STR || t & LOCAL != 0 {
+        if mods(t) != 0 || t < t::STR || t.is_local() {
             return t::UNIT;
         }
         match g.tys[t] {
@@ -1929,7 +1929,7 @@ pub fn for_all(g: &G, c: ConstId, args: Ty) -> Option<u32> {
     }
     let mut own = Own::default();
     let b = g.kbodies.read(c)?.instance(g, args, &mut own);
-    let on = |t: Ty| t != NONE && t & LOCAL != 0;
+    let on = |t: Ty| t != NONE && t.is_local();
     (!b.insts
         .iter()
         .any(|i| on(i.ty) || matches!(i.op, op::SIZEOF | op::ACONST) && on(i.b))
@@ -1940,7 +1940,7 @@ pub fn for_all(g: &G, c: ConstId, args: Ty) -> Option<u32> {
 /// and the like of types, other constants. The library has a `Layout` for each type: it is evaluated once for each size
 /// and alignment.
 fn depends(g: &G, b: &Ir) -> Option<Vec<i64>> {
-    let on = |t: Ty| t != NONE && t & LOCAL != 0;
+    let on = |t: Ty| t != NONE && t.is_local();
     if on(b.ret)
         || b.locals.iter().any(|l| on(l.ty))
         || b.gcalls.iter().any(|c| on(c.1))
@@ -2517,7 +2517,7 @@ impl Vm<'_> {
         let Some(i) = b.insts[pc + 1..].iter().find(|i| i.op == op::ELEM && i.b == of) else {
             return;
         };
-        let t = if i.ty & LOCAL != 0 {
+        let t = if i.ty.is_local() {
             res(self.g, b.ltres, i.ty)
         } else {
             i.ty
@@ -2656,7 +2656,7 @@ impl Vm<'_> {
             && fun.nparams == 1
             && fun.home.is_own()
             && (fun.self_ty == t::STR
-                || mods(fun.self_ty) == 0 && fun.self_ty & LOCAL == 0 && matches!(g.tys[fun.self_ty], Tk::Slice(_)));
+                || mods(fun.self_ty) == 0 && !fun.self_ty.is_local() && matches!(g.tys[fun.self_ty], Tk::Slice(_)));
         let c = std::rc::Rc::new((code, own));
         self.codes.insert((f.into(), args), c.clone());
         c
@@ -2668,7 +2668,7 @@ impl Vm<'_> {
         let b = &c.ir;
         let base = self.mem.len();
         let rt = |t: Ty| {
-            if t != NONE && t & LOCAL != 0 {
+            if t != NONE && t.is_local() {
                 res(g, b.ltres, t)
             } else {
                 t

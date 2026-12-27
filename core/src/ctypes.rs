@@ -54,7 +54,7 @@ fn alias(g: &G, a: &Alias) -> Option<(u32, u8, String)> {
 /// `t`, if it is an `Option` or the like of a pointer to a parameter of `f` that may have no size: it may be a wide
 /// one.
 fn maybe_wide(g: &G, f: &Func, t: Ty) -> Option<String> {
-    let Tk::App(a, s, 1) = g.tys[t & BASE] else {
+    let Tk::App(a, s, 1) = g.tys[t.base()] else {
         return None;
     };
     let to = g.tylist[s as usize];
@@ -62,7 +62,7 @@ fn maybe_wide(g: &G, f: &Func, t: Ty) -> Option<String> {
         return None;
     }
     let to = g.deref(to).1;
-    let (0, Tk::Param(i)) = (mods(to), g.tys[to & BASE]) else {
+    let (0, Tk::Param(i)) = (mods(to), g.tys[to.base()]) else {
         return None;
     };
     let mut names = vec![];
@@ -128,7 +128,7 @@ fn signature(g: &G, f: &Func) -> Vec<(u32, u8, String)> {
     }
     for (n, t) in params.iter().enumerate() {
         let mut c = Types { g, own, seen: vec![] };
-        let r = if let (0, Tk::Array(..)) = (mods(*t), g.tys[*t & BASE]) {
+        let r = if let (0, Tk::Array(..)) = (mods(*t), g.tys[t.base()]) {
             Type(g.tyname(*t))
         } else if let Some(x) = maybe_wide(g, f, *t) {
             Type(x)
@@ -167,8 +167,8 @@ fn place(g: &G, f: &Func, n: usize) -> u32 {
 }
 /// What is wrong in the first pointer to a C fn in `t`.
 fn pointers(g: &G, t: Ty) -> Option<String> {
-    let b = t & BASE;
-    if b & LOCAL != 0 {
+    let b = t.base();
+    if b.is_local() {
         return None;
     }
     let any = |a: u32, n: u32| g.tylist.slice(a as usize, n as usize).iter().find_map(|x| pointers(g, *x));
@@ -194,7 +194,7 @@ impl Types<'_> {
     }
     fn of(&mut self, t: Ty) -> Bad {
         let g = self.g;
-        if t & BASE & LOCAL != 0 {
+        if t.is_local() {
             return No;
         }
         if is_ptr(t) {
@@ -346,7 +346,7 @@ impl Types<'_> {
     }
     fn never_null(&self, x: Ty) -> bool {
         let g = self.g;
-        if x & BASE & LOCAL != 0 {
+        if x.is_local() {
             return true;
         }
         if is_ptr(x) {

@@ -55,7 +55,7 @@ impl G {
         let (mut tr, mut args) = (first, all);
         let mut inside = false;
         for _ in 0..32 {
-            if args & LOCAL != 0 || self.hasp(args) || self.hasj(args) {
+            if args.is_local() || self.hasp(args) || self.hasj(args) {
                 break;
             }
             let me = self.trargs(tr, &args)[0];
@@ -80,7 +80,7 @@ impl G {
         }
         // Of the same type rustc says what was asked for in the first place: `String: Pattern`, not `String: FnMut`.
         let me = |tr: TraitId, args: Ty| self.trargs(tr, &args)[0];
-        if tr != first && args & LOCAL == 0 {
+        if tr != first && !args.is_local() {
             let (mut asked, found) = (me(first, all), me(tr, args));
             let same = asked == found;
             while is_ptr(asked) && self.deref(asked).0 <= MUTREF {

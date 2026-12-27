@@ -353,7 +353,7 @@ impl G {
                     return self.follows(tr, l, env, depth + 1);
                 }
             }
-            return t & LOCAL == 0
+            return !t.is_local()
                 && (self
                     .output_of(it, a, env)
                     .is_some_and(|x| x == t || self.leads_to(x, t, env, depth))
@@ -387,7 +387,7 @@ impl G {
     }
     /// The last part of `follows`: what associated types say, `derive`, and the impls.
     fn follows_by_impl(&self, tr: TraitId, args: Ty, env: &[Bound], depth: u32) -> bool {
-        if let (0, Tk::Proj(it, whole)) = (mods(args), self.tys[args & BASE]) {
+        if let (0, Tk::Proj(it, whole)) = (mods(args), self.tys[args.base()]) {
             if self.item_says(it, whole, tr, args) {
                 return true;
             }
@@ -478,7 +478,7 @@ impl G {
     ) -> u8 {
         // Of a `dyn` type that gives no associated type.
         if self.traits[tr].is(La::TRYDYN) {
-            return if t & LOCAL != 0 {
+            return if t.is_local() {
                 1
             } else if env.iter().any(|b| (b.tr, b.args) == (tr.into(), t))
                 || self.is_dyn(t) && matches!(self.tys[t], Tk::Dyn(d, _, _) if self.shape(d).1.is_empty())
@@ -490,7 +490,7 @@ impl G {
         }
         if let Some(l) = self.innate(tr) {
             return if l != La::TUPLE
-                || t & LOCAL == 0 && mods(t) == 0 && (t == t::UNIT || matches!(self.tys[t], Tk::Tuple(..)))
+                || !t.is_local() && mods(t) == 0 && (t == t::UNIT || matches!(self.tys[t], Tk::Tuple(..)))
                 || env.iter().any(|b| (b.tr, b.args) == (tr.into(), t))
             {
                 2
@@ -498,7 +498,7 @@ impl G {
                 0
             };
         }
-        if t & LOCAL != 0 {
+        if t.is_local() {
             return 1;
         }
         if seen.contains(&(tr, t)) || env.iter().any(|b| (b.tr, b.args) == (tr.into(), t)) {
@@ -528,7 +528,7 @@ impl G {
         seen: &mut Vec<(TraitId, Ty)>,
     ) -> u8 {
         if self.fn_ptr_trait(tr) {
-            return matches!(self.tys[t & BASE], Tk::FnPtr(_, _) if mods(t) == 0) as u8 * 2;
+            return matches!(self.tys[t.base()], Tk::FnPtr(_, _) if mods(t) == 0) as u8 * 2;
         }
         let h = self.head(t);
         for h in [h, ANY] {
@@ -564,7 +564,7 @@ impl G {
                                 let a = self.subst(x.args, &b);
                                 if self.is_auto(x.tr) {
                                     self.auto(x.tr.expect_trait(), a, env, caps, seen)
-                                } else if a & LOCAL != 0 {
+                                } else if a.is_local() {
                                     1
                                 } else {
                                     self.follows(x.tr, a, env, 0) as u8 * 2
@@ -688,12 +688,8 @@ impl G {
         let (whole, first) = (t, tr);
         let crate::unmet::Innermost { goal, inside, impls } = self.innermost(tr, t);
         let (tr, t) = (goal.tr, goal.args);
-        let mut l = if t & LOCAL != 0 {
-            t::UNIT
-        } else {
-            self.trargs(tr, &t)[0]
-        };
-        if let (0, Tk::Proj(it, a)) = (mods(l), self.tys[l & BASE]) {
+        let mut l = if t.is_local() { t::UNIT } else { self.trargs(tr, &t)[0] };
+        if let (0, Tk::Proj(it, a)) = (mods(l), self.tys[l.base()]) {
             if self.opaque(it) && shown() && !self.hasp(a) && self.hid_of(it) != 0 {
                 l = self.reveal(it, a);
             }
@@ -709,7 +705,7 @@ impl G {
             ("Send", Some(n)) => CompileError::on(site, format!("{n} cannot be sent between threads safely")),
             ("Sync", Some(n)) => CompileError::on(site, format!("{n} cannot be shared between threads safely")),
             _ => {
-                let args = if t & LOCAL != 0 { &[] } else { &self.trargs(tr, &t)[1..] };
+                let args = if t.is_local() { &[] } else { &self.trargs(tr, &t)[1..] };
                 let args: Vec<String> = self.written_args(tr, l, args).iter().map(|x| self.tyname(*x)).collect();
                 let mut e = self.unmet_error(site, tr, &self.tyname(l), &args);
                 if let Some(unmet) = e.more.as_mut().and_then(|more| more.unmet.as_mut()) {
@@ -789,7 +785,7 @@ impl G {
     #[inline(never)]
     fn by_opaque(&self, tr: Asks, args: Ty) -> bool {
         let l = self.trargs(tr.expect_trait(), &args)[0];
-        let Tk::Proj(it, a) = self.tys[l & BASE] else {
+        let Tk::Proj(it, a) = self.tys[l.base()] else {
             return false;
         };
         if mods(l) != 0 || !self.opaque(it) {
@@ -1078,7 +1074,7 @@ impl G {
             let (a, t) = self.pair(args);
             return format!("{} == {}", self.tyname(self.intern(Tk::Proj(tr.expect_item(), a))), self.tyname(t));
         }
-        let l = if args & LOCAL != 0 {
+        let l = if args.is_local() {
             &[]
         } else {
             self.trargs(tr.expect_trait(), &args)
@@ -1099,7 +1095,7 @@ impl G {
     pub fn ends_in(&self, mut s: Ty, t: Ty) -> bool {
         // A struct has a size only if its last field has one.
         while s != t {
-            if s & LOCAL != 0 || s < t::NPRIM || mods(s) != 0 {
+            if s.is_local() || s < t::NPRIM || mods(s) != 0 {
                 return false;
             }
             s = self.tail_type(s);
@@ -1149,13 +1145,13 @@ impl G {
     }
     /// Does type `t`, in a trait, hold `Self` by value, or is it `Self` if `top`?
     pub fn holds_self(&self, t: Ty, top: bool) -> bool {
-        if t == NONE || t & LOCAL != 0 || !self.hasp(t) {
+        if t == NONE || t.is_local() || !self.hasp(t) {
             return false;
         }
-        if t & BASE == t::PARAM0 {
+        if t.base() == t::PARAM0 {
             return top && mods(t) == 0;
         }
-        match self.tys[t & BASE] {
+        match self.tys[t.base()] {
             Tk::Array(e, _) | Tk::Slice(e) => self.holds_self(e, true),
             Tk::Ptr(e) => self.holds_self(e, false),
             Tk::App(d, a, n) => (0..n).any(|i| {

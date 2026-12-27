@@ -35,7 +35,7 @@ impl Fx<'_> {
         }
         let t = self.nz(t);
         let t = self.norm(t, true);
-        if t & LOCAL != 0 {
+        if t.is_local() {
             return Err(No::Unsure);
         }
         if mods(t) != 0 {
@@ -82,7 +82,7 @@ impl Fx<'_> {
         let g = self.g;
         let to = self.nz(to);
         let to = self.norm(to, true);
-        if to & LOCAL != 0 {
+        if to.is_local() {
             return Err(No::Unsure);
         }
         let known = |n: u32| Ok(Known { size: (n * g.pw) as u64, align: g.pw });
@@ -94,7 +94,7 @@ impl Fx<'_> {
         }
         let tail = self.end_ty(to);
         // A bound may say what the metadata are.
-        if let Some(pointee) = g.lang_trait(La::POINTEE).filter(|_| tail & LOCAL == 0) {
+        if let Some(pointee) = g.lang_trait(La::POINTEE).filter(|_| !tail.is_local()) {
             let metadata = self.intern(Tk::Proj(g.traits[pointee].t0, tail));
             let metadata = self.nz(metadata);
             match self.norm(metadata, true) {

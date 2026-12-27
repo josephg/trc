@@ -169,7 +169,7 @@ impl G {
         if matches!(args, [one] if *one == me) {
             return &[];
         }
-        if of.tok == 0 || (me | args.iter().fold(0, |all, ty| all | ty)) & LOCAL != 0 {
+        if of.tok == 0 || (me | args.iter().fold(0, |all, ty| all | ty)).is_local() {
             return args;
         }
         let is_default = |count: usize| {
@@ -232,7 +232,7 @@ impl G {
 /// What a type is, as in "no method named `f` found for struct `S`".
 #[cold]
 pub fn kind_of(g: &G, ty: Ty) -> &'static str {
-    if ty & LOCAL != 0 && !is_ptr(ty) {
+    if ty.is_local() && !is_ptr(ty) {
         return "type";
     }
     if is_ptr(ty) {

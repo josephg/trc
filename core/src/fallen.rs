@@ -24,7 +24,7 @@ impl Fx<'_> {
     /// Notes an operation, if somebody asks for them.
     #[cold]
     pub(super) fn note_risk(&mut self, tok: u32, kind: Kind, ty: Ty) {
-        if let Some(facts) = self.lnt.as_mut().filter(|_| ty & LOCAL != 0) {
+        if let Some(facts) = self.lnt.as_mut().filter(|_| ty.is_local()) {
             facts.risks.push(Risk { tok, kind, ty });
         }
     }

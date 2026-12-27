@@ -164,10 +164,10 @@ pub fn derives(g: &'static G) {
 
 /// Calls `f` for the projections of parameters in `t`.
 fn projs(g: &G, t: Ty, f: &mut dyn FnMut(Ty)) {
-    match g.tys[t & BASE] {
+    match g.tys[t.base()] {
         Tk::Proj(_, e) => {
             if g.hasp(t) {
-                f(t & BASE);
+                f(t.base());
             }
             projs(g, e, f)
         }

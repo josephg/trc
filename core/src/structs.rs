@@ -25,7 +25,7 @@ pub fn same_bounds(g: &'static G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
         let n = to.iter().filter(|t| **t == NONE).count();
         for b in l.iter().filter(|b| b.tr.as_item().is_some()) {
             let (x, t) = g.pair(b.args);
-            let t = t.wrapping_sub(t::PARAM0) as usize;
+            let t = t.param_number() as usize;
             if t < to.len() && to[t] == NONE && !g.mentions(x, &|i| to[i as usize] == NONE) {
                 to[t] = g.intern(Tk::Proj(b.tr.expect_item(), g.subst(x, &to)));
             }
@@ -44,14 +44,14 @@ pub fn same_bounds(g: &'static G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
 
 /// A parameter that needs no size in type `a` needs none in the impl of `Drop` either.
 fn same_sizes(g: &G, a: AdtId, im: &TImpl) {
-    let Tk::App(_, s, n) = g.tys[im.args & BASE] else {
+    let Tk::App(_, s, n) = g.tys[im.args.base()] else {
         return;
     };
     if im.rlx == !0 || g.in_core(g.adts[a].module) {
         return;
     }
     for (i, t) in g.tylist.slice(s as usize, n as usize).iter().enumerate() {
-        let j = t.wrapping_sub(t::PARAM0);
+        let j = t.param_number();
         if j < 64 && im.rlx >> j & 1 == 0 && fx::relaxed(g, a, i as u32) {
             fail(
                 im.tok,
@@ -227,7 +227,7 @@ pub fn occur(g: &G) {
     }
     // What is behind something invariant, a projection or an object counts as used, whatever becomes of it there.
     fn of(g: &G, seen: &[u64], t: Ty, inv: bool) -> u64 {
-        if t & BASE < t::NPRIM || !g.hasv(t) {
+        if t.base() < t::NPRIM || !g.hasv(t) {
             return 0;
         }
         let inv = inv || {
@@ -243,7 +243,7 @@ pub fn occur(g: &G) {
                 .iter()
                 .fold(0, |m, t| m | of(g, seen, *t, inv))
         };
-        match g.tys[t & BASE] {
+        match g.tys[t.base()] {
             Tk::Param(i) => 1 << i,
             Tk::App(d, a, n) if d >= g.base.adts && !inv => (0..n)
                 .filter(|i| seen[d.behind(g.base.adts) as usize] >> i & 1 != 0)

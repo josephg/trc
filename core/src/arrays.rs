@@ -60,7 +60,7 @@ fn data(g: &G, b: &Body, x: &Arr, size: usize) -> Option<Mem> {
     let mut at: Vec<(usize, u32)> = vec![(usize::MAX, 0); (x.b - x.a) as usize];
     let known = |t: Ty| {
         let t = res(g, lt, t);
-        (t & LOCAL == 0 && !g.hasp(t) && sure(g, t)).then_some(t)
+        (!t.is_local() && !g.hasp(t) && sure(g, t)).then_some(t)
     };
     for n in x.a..x.b {
         let i = b.insts[n as usize];
@@ -180,7 +180,7 @@ pub fn arrays(g: &G, b: &mut Body) {
             continue;
         }
         let t = res(g, &b.ltres, x.ty);
-        if t & LOCAL != 0 || g.hasp(t) || !sure(g, t) {
+        if t.is_local() || g.hasp(t) || !sure(g, t) {
             continue;
         }
         let lay = g.layout(t);

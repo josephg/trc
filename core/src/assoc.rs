@@ -314,7 +314,7 @@ impl G {
             if t == NONE {
                 return;
             }
-            match g.tys[t & BASE] {
+            match g.tys[t.base()] {
                 Tk::Tuple(a, n) | Tk::App(_, a, n) => list(a, n, on, done),
                 Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) | Tk::Dyn(_, e, _) => {
                     walk(g, e, on, done)
@@ -443,11 +443,11 @@ impl G {
     }
     /// Does a closure occur in `t` whose fn is still being read?
     pub fn unread(&self, t: Ty) -> bool {
-        if t & LOCAL != 0 || !self.hasc(t) {
+        if t.is_local() || !self.hasc(t) {
             return false;
         }
         let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().any(|t| self.unread(*t));
-        match self.tys[t & BASE] {
+        match self.tys[t.base()] {
             Tk::Closure(c, a) => self.clos[c].kind == 0 || self.unread(a),
             Tk::App(_, a, n) | Tk::Tuple(a, n) => list(a, n),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) | Tk::Proj(_, e) => {
@@ -492,7 +492,7 @@ impl G {
     /// must be known by now.
     #[cold]
     pub fn called_with(&self, f: Ty, l: Ty) -> Option<(u8, Ty)> {
-        if f & LOCAL != 0 || self.unread(f) {
+        if f.is_local() || self.unread(f) {
             return None;
         }
         self.callable(f).filter(|x| x.1 == l).map(|x| (x.0, x.2))
@@ -504,7 +504,7 @@ impl G {
             let (f, l) = self.pair(a);
             return self.called_with(f, l).map(|x| x.1);
         }
-        if a & LOCAL != 0 || !self.hasc(a) || self.unread(a) || self.flows(self.trait_of(it), a).is_none() {
+        if a.is_local() || !self.hasc(a) || self.unread(a) || self.flows(self.trait_of(it), a).is_none() {
             return None;
         }
         self.try_proj(it, a)
@@ -519,7 +519,7 @@ impl G {
         if let Some((_, t)) = told {
             return Some(t);
         }
-        if a & LOCAL != 0 {
+        if a.is_local() {
             return None;
         }
         if self.hasp(a) {
@@ -536,7 +536,7 @@ impl G {
     #[cold]
     fn opaque_says(&self, it: ATyId, a: Ty) -> Option<Ty> {
         let me = self.trargs(self.trait_of(it), &a)[0];
-        let Tk::Proj(o, own) = self.tys[me & BASE] else {
+        let Tk::Proj(o, own) = self.tys[me.base()] else {
             return None;
         };
         if mods(me) != 0 || !self.opaque(o) {
@@ -566,8 +566,8 @@ impl G {
     }
     /// One of those, and what it is.
     fn item_in(&self, t: Ty, of: &dyn Fn(ATyId, Ty) -> Option<Ty>) -> Option<(Ty, Ty)> {
-        let t = t & BASE;
-        if t & LOCAL != 0 || !self.hasj(t) {
+        let t = t.base();
+        if t.is_local() || !self.hasj(t) {
             return None;
         }
         match self.tys[t] {
@@ -606,7 +606,7 @@ impl G {
             return None;
         }
         let me = self.trargs(self.trait_of(it), &a)[0];
-        let (0, Tk::Proj(of, whole)) = (mods(me), self.tys[me & BASE]) else {
+        let (0, Tk::Proj(of, whole)) = (mods(me), self.tys[me.base()]) else {
             return None;
         };
         if self.opaque(of) {
@@ -633,7 +633,7 @@ impl G {
         if self.opaque(it) {
             return None;
         }
-        if a & LOCAL != 0 {
+        if a.is_local() {
             return None;
         }
         let (a, own) = self.own_split(it, a);
@@ -655,7 +655,7 @@ impl G {
         // `<M::Data as Yokeable>::Output`
         let mut within = a;
         for _ in 0..16 {
-            let Tk::Proj(i, x) = self.tys[within & BASE] else {
+            let Tk::Proj(i, x) = self.tys[within.base()] else {
                 break;
             };
             if mods(within) != 0 {
@@ -714,7 +714,7 @@ impl G {
     pub fn told(&self, mut t: Ty, env: &[Bound]) -> Ty {
         for _ in 0..8 {
             let old = t;
-            for b in env.iter().filter(|b| b.tr.as_item().is_some() && b.args & LOCAL == 0) {
+            for b in env.iter().filter(|b| b.tr.as_item().is_some() && !b.args.is_local()) {
                 let l = self.tuple_of(b.args);
                 t = self.swap(t, self.intern(Tk::Proj(b.tr.expect_item(), l[0])), l[1]);
             }
@@ -763,7 +763,7 @@ impl G {
     fn led(&self, mut t: Ty, env: &[Bound], depth: u32) -> Ty {
         for depth in depth..32 {
             t = self.told(t, env);
-            let (0, Tk::Proj(it, a)) = (mods(t), self.tys[t & BASE]) else {
+            let (0, Tk::Proj(it, a)) = (mods(t), self.tys[t.base()]) else {
                 break;
             };
             let Some(y) = self.type_by_impl(it, a, env, depth + 1) else {
@@ -780,7 +780,7 @@ impl G {
     #[cold]
     pub fn leads_to(&self, mut x: Ty, t: Ty, env: &[Bound], depth: u32) -> bool {
         for depth in depth..32 {
-            let (0, Tk::Proj(it, a)) = (mods(x), self.tys[x & BASE]) else {
+            let (0, Tk::Proj(it, a)) = (mods(x), self.tys[x.base()]) else {
                 return false;
             };
             let Some(y) = self.type_by_impl(it, a, env, depth + 1) else {
@@ -852,7 +852,7 @@ impl G {
         let Tk::Proj(it, of) = self.tys[t] else {
             return None;
         };
-        if b.tr != Asks::item(it) || b.args & LOCAL != 0 {
+        if b.tr != Asks::item(it) || b.args.is_local() {
             return None;
         }
         let args = self.tuple_of(b.args);
@@ -912,6 +912,6 @@ impl G {
     /// Is it an associated type that may have no size?
     #[inline]
     pub fn open_proj(&self, t: Ty) -> bool {
-        mods(t) == 0 && t & LOCAL == 0 && self.hasj(t) && matches!(self.tys[t], Tk::Proj(it, _) if self.atys[it].rlx)
+        mods(t) == 0 && !t.is_local() && self.hasj(t) && matches!(self.tys[t], Tk::Proj(it, _) if self.atys[it].rlx)
     }
 }

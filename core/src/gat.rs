@@ -69,7 +69,7 @@ impl Fx<'_> {
         let r = self.tuple(&[a, own]);
         if self.inbody {
             self.own_where(it, r, tk);
-        } else if x.nw != 0 && r & LOCAL == 0 && !g.hasp(r) && g.own(tk) && !self.binds_life(at) {
+        } else if x.nw != 0 && !r.is_local() && !g.hasp(r) && g.own(tk) && !self.binds_life(at) {
             g.gats.lock().unwrap().push((it, r, tk));
         }
         r
@@ -78,7 +78,7 @@ impl Fx<'_> {
     fn own_sized(&mut self, x: &AType, l: &[Ty], tk: u32, at: u32) {
         let bad = |t: &Ty| {
             let t = self.sh(*t);
-            t & LOCAL == 0 && self.g.no_size(t) || self.inbody && self.may_open(t) && !self.env_asks_size(t)
+            !t.is_local() && self.g.no_size(t) || self.inbody && self.may_open(t) && !self.env_asks_size(t)
         };
         if let Some(i) = l.iter().position(bad) {
             if self.own_open(x) >> i & 1 == 0 && !self.binds_life(at) {
@@ -155,7 +155,7 @@ impl Fx<'_> {
     /// them any more. What is behind a `for<..>` is not looked at.
     pub fn wf_own(&mut self, t: Ty, tk: u32) {
         let g = self.g;
-        if t == NONE || t & LOCAL != 0 || !g.hasj(t) {
+        if t == NONE || t.is_local() || !g.hasj(t) {
             return;
         }
         let mut t = t;
@@ -564,7 +564,7 @@ impl Fx<'_> {
         };
         let me = tail(l[0]);
         let open = |t: Ty| {
-            t.wrapping_sub(t::PARAM0) < 64
+            t.param_number() < 64
                 && im.rlx >> (t - t::PARAM0) & 1 != 0
                 && !g.asks_size(t, g.bounds.slice(im.b0 as usize, im.nb as usize))
         };

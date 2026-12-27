@@ -72,12 +72,12 @@ impl Fx<'_> {
 
     fn is_unsolved(&self, ty: Ty) -> bool {
         let ty = self.sh(ty);
-        ty & LOCAL != 0 && self.is_var(ty) && matches!(self.lk(ty), Lt::Var)
+        ty.is_local() && self.is_var(ty) && matches!(self.lk(ty), Lt::Var)
     }
     /// The first variable in `ty` that nothing has told.
     fn unsolved_in(&self, ty: Ty) -> Option<Ty> {
         let ty = self.sh(ty);
-        if ty & LOCAL == 0 {
+        if !ty.is_local() {
             return None;
         }
         if mods(ty) != 0 {
@@ -592,7 +592,7 @@ impl Fx<'_> {
     }
     fn each_unsolved(&self, ty: Ty, f: &mut dyn FnMut(Ty)) {
         let ty = self.sh(ty);
-        if ty & LOCAL == 0 {
+        if !ty.is_local() {
             return;
         }
         if mods(ty) != 0 {

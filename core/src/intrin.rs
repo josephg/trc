@@ -63,13 +63,13 @@ impl Fx<'_> {
     fn choice(&mut self, ret: Ty, base: usize, gv: u32) -> Option<E> {
         let g = self.g;
         let [a, f, h] = [0, 1, 2].map(|i| self.sh(self.ltl[(gv + i) as usize]));
-        if self.dead || (a | f | h) & LOCAL != 0 || g.hasp(a) || g.hasc(a) || self.nd(a) {
+        if self.dead || Ty::any_local([a, f, h]) || g.hasp(a) || g.hasc(a) || self.nd(a) {
             return None;
         }
-        let (Tk::FnDef(f, fa), Tk::FnDef(h, ha)) = (g.tys[f & BASE], g.tys[h & BASE]) else {
+        let (Tk::FnDef(f, fa), Tk::FnDef(h, ha)) = (g.tys[f.base()], g.tys[h.base()]) else {
             return None;
         };
-        let (s, n) = match g.tys[a & BASE] {
+        let (s, n) = match g.tys[a.base()] {
             Tk::Tuple(s, n) => (s, n),
             _ if g.is_unit(a) => (0, 0),
             _ => return None,
@@ -483,7 +483,7 @@ impl Fx<'_> {
     /// mostly in fns that others call for one access.
     fn transmute(&mut self, ty: Ty, to: Ty, base: usize) -> Option<E> {
         if self.dead
-            || (ty | to) & LOCAL != 0
+            || Ty::any_local([ty, to])
             || self.args.len() == base
             || self.args.len() > base + 2
             || matches!(self.cls(to), Cls::Unit)
@@ -726,7 +726,7 @@ impl Fx<'_> {
     /// not known here.
     fn order(&self, gv: u32) -> u32 {
         let t = self.sh(self.ltl[gv as usize]);
-        match if t & LOCAL == 0 && mods(t) == 0 {
+        match if !t.is_local() && mods(t) == 0 {
             self.g.tys[t]
         } else {
             Tk::Prim
@@ -752,7 +752,7 @@ impl Fx<'_> {
                 || ty == t::CHAR
                 || mods(ty) != 0 && self.is_fat(ty)
                 || mods(ty) == 0
-                    && ty & LOCAL == 0
+                    && !ty.is_local()
                     && !self.is_param(ty)
                     && matches!(
                         self.g.tys[ty],

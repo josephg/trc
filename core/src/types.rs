@@ -167,6 +167,59 @@ unsafe impl crate::zeroed::Zeroed for Tk {}
 /// What is written before the type below a pointer of each kind.
 pub const POINTERS: [&str; 5] = ["", "&", "&mut ", "*const ", "*mut "];
 
+/// What a type can tell of itself, without the tables. A trait only as long as a `Ty` is a u32.
+pub trait TyAsks: Copy {
+    /// Variable `i` of the body that is being checked, or what it has found for one: see `Fx::lt` and `Ir::ltres`.
+    fn local(i: u32) -> Self;
+    /// Is it one of the body, perhaps behind pointers? `NONE` is, too.
+    fn is_local(self) -> bool;
+    /// Is one of them? Asked with one comparison.
+    fn any_local<const N: usize>(l: [Self; N]) -> bool;
+    /// The `i` of `local`, whatever pointers there are.
+    fn local_number(self) -> u32;
+    /// Without its pointers. If it is not local, the row of `G::tys`.
+    fn base(self) -> Self;
+    /// Is it a row of `G::tys`, neither local nor a pointer?
+    fn is_row(self) -> bool;
+    /// Is it a generic parameter, not behind a pointer?
+    fn is_param(self) -> bool;
+    /// Which parameter it is; `t::NPARAM` or more if it is none.
+    fn param_number(self) -> u32;
+}
+impl TyAsks for Ty {
+    #[inline(always)]
+    fn local(i: u32) -> Ty {
+        LOCAL | i
+    }
+    #[inline(always)]
+    fn is_local(self) -> bool {
+        self & LOCAL != 0
+    }
+    #[inline(always)]
+    fn any_local<const N: usize>(l: [Ty; N]) -> bool {
+        l.iter().fold(0, |x, t| x | t) & LOCAL != 0
+    }
+    #[inline(always)]
+    fn local_number(self) -> u32 {
+        self & (LOCAL - 1)
+    }
+    #[inline(always)]
+    fn base(self) -> Ty {
+        self & BASE
+    }
+    #[inline(always)]
+    fn is_row(self) -> bool {
+        self < LOCAL
+    }
+    #[inline(always)]
+    fn is_param(self) -> bool {
+        self.param_number() < t::NPARAM
+    }
+    #[inline(always)]
+    fn param_number(self) -> u32 {
+        self.wrapping_sub(t::PARAM0)
+    }
+}
 #[inline]
 pub fn mods(t: Ty) -> u32 {
     t >> 24
@@ -201,10 +254,10 @@ impl std::ops::Index<std::ops::RangeFull> for VArr<u32> {
 /// Resolves inferred types and those that depend on generic parameters (see `Body::keep`).
 #[inline]
 pub fn res(g: &G, lt: &[Ty], t: Ty) -> Ty {
-    if t & LOCAL == 0 {
+    if !t.is_local() {
         return t;
     }
-    let r = lt[(t & (LOCAL - 1)) as usize];
+    let r = lt[t.local_number() as usize];
     let m = mods(t);
     if m == 0 {
         r
@@ -225,12 +278,12 @@ impl G {
             |t| self.tys[t] == k,
             || {
                 let gp = match k {
-                    Tk::Array(e, n) => (self.gp(e & BASE) | n.ty().map_or(0, |n| self.gp(n & BASE))) & 225,
-                    Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.gp(e & BASE) & 225,
+                    Tk::Array(e, n) => (self.gp(e.base()) | n.ty().map_or(0, |n| self.gp(n.base()))) & 225,
+                    Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.gp(e.base()) & 225,
                     // What `impl Trait` in the result of a fn is, is known late, as what a closure is.
-                    Tk::FnDef(f, e) => self.gp(e & BASE) & 225 | ((self.fns[f].opaques.is_some()) as u8) << 6,
-                    Tk::Proj(i, e) => self.gp(e & BASE) & 193 | if self.opaque(i) { 33 } else { 32 },
-                    Tk::Closure(_, e) => self.gp(e & BASE) & 161 | 64,
+                    Tk::FnDef(f, e) => self.gp(e.base()) & 225 | ((self.fns[f].opaques.is_some()) as u8) << 6,
+                    Tk::Proj(i, e) => self.gp(e.base()) & 193 | if self.opaque(i) { 33 } else { 32 },
+                    Tk::Closure(_, e) => self.gp(e.base()) & 161 | 64,
                     _ => 0,
                 };
                 self.new_ty(k, gp)
@@ -325,22 +378,22 @@ impl G {
     /// Does a generic parameter occur in this (global) type?
     #[inline]
     pub fn hasp(&self, t: Ty) -> bool {
-        self.gp(t & BASE) & 1 != 0
+        self.gp(t.base()) & 1 != 0
     }
     /// Neither a parameter nor a closure occurs in it: the layout can be computed while bodies are checked.
     #[inline]
     pub fn plain(&self, t: Ty) -> bool {
-        self.gp(t & BASE) & 65 == 0
+        self.gp(t.base()) & 65 == 0
     }
     /// Does an associated type occur in this (global) type?
     #[inline]
     pub fn hasj(&self, t: Ty) -> bool {
-        self.gp(t & BASE) & 32 != 0
+        self.gp(t.base()) & 32 != 0
     }
     /// May `subst` change this (global) type?
     #[inline]
     pub fn hasv(&self, t: Ty) -> bool {
-        self.gp(t & BASE) & 33 != 0
+        self.gp(t.base()) & 33 != 0
     }
     /// Is this (global, pointer-free) type a tuple of, or a generic type applied to exactly the parameters `0..n`, as
     /// `Self` is in most impls? Substituting its arguments then changes nothing.
@@ -371,7 +424,7 @@ impl G {
             || {
                 let a = self.tylist.extend(l);
                 let canon = !l.is_empty() && l.iter().enumerate().all(|(i, t)| *t == t::PARAM0 + i as u32);
-                let gp = l.iter().fold(0, |a, t| a | self.gp(t & BASE) & 225)
+                let gp = l.iter().fold(0, |a, t| a | self.gp(t.base()) & 225)
                     | (canon as u8) << 1
                     | adt.map_or(0, |a| self.gp(self.adts[a].ty) & 192);
                 self.new_ty(
@@ -399,7 +452,7 @@ impl G {
     #[cold]
     fn of_base(&self, t: Ty) -> bool {
         let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().all(|t| self.of_base(*t));
-        match self.tys[t & BASE] {
+        match self.tys[t.base()] {
             Tk::Prim => true,
             Tk::Struct(a) | Tk::Enum(a) => a < self.base.adts,
             Tk::App(a, s, n) => a < self.base.adts && list(s, n),
@@ -413,7 +466,7 @@ impl G {
         if !self.hasv(t) {
             return t;
         }
-        let r = match self.tys[t & BASE] {
+        let r = match self.tys[t.base()] {
             Tk::Param(i) => args[i as usize],
             Tk::Array(e, n) => {
                 let e = self.subst(e, args);
@@ -455,7 +508,7 @@ impl G {
                     self.proj(it, a)
                 }
             }
-            _ => t & BASE,
+            _ => t.base(),
         };
         self.remod(r, mods(t))
     }
@@ -463,10 +516,10 @@ impl G {
     #[cold]
     pub fn swap(&self, t: Ty, from: Ty, to: Ty) -> Ty {
         let on = |t: Ty| self.swap(t, from, to);
-        if t & BASE == from {
+        if t.base() == from {
             return self.remod(to, mods(t));
         }
-        let r = match self.tys[t & BASE] {
+        let r = match self.tys[t.base()] {
             Tk::Array(e, n) => self.intern(Tk::Array(on(e), n)),
             Tk::Slice(e) => self.intern(Tk::Slice(on(e))),
             Tk::Ptr(e) => self.intern(Tk::Ptr(on(e))),
@@ -497,7 +550,7 @@ impl G {
     }
     /// Is there a type with bounds in the (global) type `t`?
     pub fn asks(&self, t: Ty) -> bool {
-        let t = if t == NONE { return false } else { t & BASE };
+        let t = if t == NONE { return false } else { t.base() };
         let any = |s: u32, n: u32| self.tylist.slice(s as usize, n as usize).iter().any(|t| self.asks(*t));
         match self.tys[t] {
             Tk::App(d, s, n) => self.adts[d].nb != 0 || any(s, n),
@@ -510,7 +563,7 @@ impl G {
     /// Does a closure occur in this (global) type?
     #[inline]
     pub fn hasc(&self, t: Ty) -> bool {
-        self.gp(t & BASE) & 64 != 0
+        self.gp(t.base()) & 64 != 0
     }
     pub fn proj(&self, it: ATyId, args: Ty) -> Ty {
         self.try_proj(it, args).unwrap_or_else(|| self.no_proj(it, args))
@@ -566,7 +619,7 @@ impl G {
     /// Does parameter `i` occur in `t`?
     pub fn occurs(&self, t: Ty, i: u32) -> bool {
         self.hasp(t)
-            && match self.tys[t & BASE] {
+            && match self.tys[t.base()] {
                 Tk::Param(j) => i == j,
                 Tk::Array(e, n) => self.occurs(e, i) || n.ty().is_some_and(|n| self.occurs(n, i)),
                 Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.occurs(e, i),
@@ -580,7 +633,7 @@ impl G {
     /// Does a parameter for which `f` holds occur in `t`, also in associated types?
     pub fn mentions(&self, t: Ty, f: &dyn Fn(u32) -> bool) -> bool {
         self.hasp(t)
-            && match self.tys[t & BASE] {
+            && match self.tys[t.base()] {
                 Tk::Param(j) => f(j),
                 Tk::Array(e, n) => self.mentions(e, f) || n.ty().is_some_and(|n| self.mentions(n, f)),
                 Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) | Tk::Proj(_, e) => self.mentions(e, f),
@@ -597,8 +650,8 @@ impl G {
     /// Does an associated type for which `f` holds occur in `t`?
     pub fn names_proj(&self, t: Ty, f: &dyn Fn(Ty) -> bool) -> bool {
         self.hasj(t)
-            && match self.tys[t & BASE] {
-                Tk::Proj(_, e) => f(t & BASE) || self.names_proj(e, f),
+            && match self.tys[t.base()] {
+                Tk::Proj(_, e) => f(t.base()) || self.names_proj(e, f),
                 Tk::Array(e, n) => self.names_proj(e, f) || n.ty().is_some_and(|n| self.names_proj(n, f)),
                 Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.names_proj(e, f),
                 Tk::FnDef(_, e) | Tk::Closure(_, e) => self.names_proj(e, f),
@@ -611,7 +664,7 @@ impl G {
     /// Is there an associated type of an associated type in `t`, and so on, more than `n` times?
     pub fn projects(&self, t: Ty, n: u32) -> bool {
         self.hasj(t)
-            && match self.tys[t & BASE] {
+            && match self.tys[t.base()] {
                 Tk::Proj(_, e) => n == 0 || self.projects(e, n - 1),
                 Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.projects(e, n),
                 Tk::Tuple(a, l) | Tk::App(_, a, l) => {
@@ -622,7 +675,7 @@ impl G {
     }
     /// Does closure `c` occur in `t`?
     pub fn has_closure(&self, t: Ty, c: CloId) -> bool {
-        if t & LOCAL != 0 || !self.hasc(t) {
+        if t.is_local() || !self.hasc(t) {
             return false;
         }
         let list = |a: u32, n: u32| {
@@ -631,7 +684,7 @@ impl G {
                 .iter()
                 .any(|t| self.has_closure(*t, c))
         };
-        match self.tys[t & BASE] {
+        match self.tys[t.base()] {
             Tk::Closure(x, _) => x == c,
             Tk::App(_, a, n) | Tk::Tuple(a, n) => list(a, n),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.has_closure(e, c),
@@ -645,7 +698,7 @@ impl G {
         if ms >> 3 == 0 {
             return if ms == 0 { t | m << 24 } else { t | m << 27 };
         }
-        if t & LOCAL != 0 {
+        if t.is_local() {
             fail(0, "pointer to inferred type nested too deeply");
         }
         self.intern(Tk::Ptr(t)) | m << 24
@@ -657,8 +710,8 @@ impl G {
         if ms >> 3 != 0 {
             return (ms >> 3, t & (BASE | 7 << 24));
         }
-        let b = t & BASE;
-        if b & LOCAL == 0 {
+        let b = t.base();
+        if !b.is_local() {
             if let Tk::Ptr(i) = self.tys[b] {
                 return (ms, i);
             }
@@ -687,7 +740,7 @@ impl G {
             let (k, i) = self.deref(t);
             return format!("{}{}", POINTERS[k as usize], self.tyname(i));
         }
-        if t & LOCAL != 0 {
+        if t.is_local() {
             return "_".into();
         }
         if !crate::typenames::has_room() {

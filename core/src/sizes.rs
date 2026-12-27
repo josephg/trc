@@ -86,7 +86,7 @@ pub fn argument_with(g: &G, f: FnId, param: u32, close: u32) -> Option<u32> {
 /// Of which struct in `ty` is `Self` an argument that needs a size?
 #[cold]
 pub fn needs_self(g: &G, ty: Ty) -> Option<AdtId> {
-    match g.tys[ty & BASE] {
+    match g.tys[ty.base()] {
         Tk::App(adt, first, n) => {
             let args = g.tylist.slice(first as usize, n as usize);
             let is_own = |(i, arg): (usize, &Ty)| *arg == t::PARAM0 && !relaxed(g, adt, i as u32);
@@ -96,7 +96,7 @@ pub fn needs_self(g: &G, ty: Ty) -> Option<AdtId> {
             args.iter().find_map(|arg| needs_self(g, *arg))
         }
         Tk::Dyn(_, args, _) | Tk::FnPtr(args, _) => g.tuple_of(args).iter().find_map(|arg| needs_self(g, *arg)),
-        Tk::Tuple(..) => g.tuple_of(ty & BASE).iter().find_map(|arg| needs_self(g, *arg)),
+        Tk::Tuple(..) => g.tuple_of(ty.base()).iter().find_map(|arg| needs_self(g, *arg)),
         Tk::Array(inner, _) | Tk::Slice(inner) | Tk::Ptr(inner) => needs_self(g, inner),
         _ => None,
     }
@@ -107,7 +107,7 @@ impl Fx<'_> {
     fn may_lack_size(&self, t: Ty, l: &[Bound]) -> bool {
         let g = self.g;
         let is_open = |t: Ty| {
-            if t.wrapping_sub(t::PARAM0) < t::NPARAM {
+            if t.is_param() {
                 t - t::PARAM0 < 64 && self.rlx >> (t - t::PARAM0) & 1 != 0 && !g.asks_size(t, l)
             } else {
                 g.open_proj(t) && !g.proj_size(t, l)
@@ -173,7 +173,7 @@ impl Fx<'_> {
     /// Is `arg` in the bound `b` something that a lifetime of its `for<'a>` may be in? Of that rustc asks nothing.
     #[cold]
     fn has_bound_lifetime(&self, b: &Bound, arg: Ty) -> bool {
-        let is_plain = arg == t::STR || arg.wrapping_sub(t::PARAM0) < t::NPARAM;
+        let is_plain = arg == t::STR || arg.is_param();
         !is_plain && self.g.binders.lock().unwrap().iter().any(|x| x.0 == *b)
     }
     fn has_no_size(&self, t: Ty, l: &[Bound]) -> bool {
@@ -206,7 +206,7 @@ impl Fx<'_> {
         let open = |t: Ty| self.may_lack_size(t, l);
         // What a projection stands for is looked at where a value of it is used.
         let is_told = || g.hasj(t) && l.iter().any(|b| g.bound_without_size(t, b).is_some());
-        if value && (last_of(g, t).wrapping_sub(t::PARAM0) < t::NPARAM && open(t) || is_told()) {
+        if value && (last_of(g, t).is_param() && open(t) || is_told()) {
             self.reject_unsized(t, l, tk);
         }
         match g.tys[t] {
@@ -259,8 +259,7 @@ impl Fx<'_> {
     pub fn open_head(&self, tr: TraitId, args: &[Ty], l: &[Bound], tk: u32) {
         let g = self.g;
         let t = &g.traits[tr];
-        let is =
-            |t: &Ty| t.wrapping_sub(t::PARAM0) < 64 && self.rlx >> (*t - t::PARAM0) & 1 != 0 && !g.asks_size(*t, l);
+        let is = |t: &Ty| t.param_number() < 64 && self.rlx >> (*t - t::PARAM0) & 1 != 0 && !g.asks_size(*t, l);
         if t.tok == 0 || !args.iter().any(is) {
             return;
         }
@@ -286,10 +285,7 @@ impl Fx<'_> {
         while mods(end) == 0 && g.tail_type(end) != t::UNIT {
             end = g.tail_type(end);
         }
-        if !g.atys[it].rlx
-            && end.wrapping_sub(t::PARAM0) < 64
-            && self.rlx >> (end - t::PARAM0) & 1 != 0
-            && !g.asks_size(end, l)
+        if !g.atys[it].rlx && end.param_number() < 64 && self.rlx >> (end - t::PARAM0) & 1 != 0 && !g.asks_size(end, l)
         {
             self.no_size(ty, self.p - 1);
         }
@@ -392,7 +388,7 @@ impl Fx<'_> {
     /// The type with parts that bound `b` is about: `S<T>` of `S<T>: Clone` and of `I: Iterator<Item = S<T>>`.
     fn of_bound(&self, b: &Bound) -> Option<Ty> {
         let g = self.g;
-        if b.args & LOCAL != 0 {
+        if b.args.is_local() {
             return None;
         }
         let ty = if !b.tr.is_trait() { g.pair(b.args).1 } else { g.bself(b) };
@@ -406,7 +402,7 @@ impl Fx<'_> {
     fn has_args(&self, b: &Bound) -> bool {
         let g = self.g;
         let is_plain = |ty: &Ty| mods(*ty) != 0 || *ty < t::STR;
-        b.tr.is_trait() && b.args & LOCAL == 0 && {
+        b.tr.is_trait() && !b.args.is_local() && {
             let of = &g.traits[b.tr.expect_trait()];
             of.np > 1 && !g.trargs(b.tr.expect_trait(), &b.args)[1..].iter().all(is_plain)
         }

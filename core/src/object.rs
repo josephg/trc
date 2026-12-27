@@ -24,7 +24,7 @@ impl G {
     }
     #[inline]
     pub fn is_dyn(&self, t: Ty) -> bool {
-        mods(t) == 0 && t & LOCAL == 0 && matches!(self.tys[t], Tk::Dyn(..))
+        mods(t) == 0 && !t.is_local() && matches!(self.tys[t], Tk::Dyn(..))
     }
     /// The trait, the associated types given, the auto traits; these two in the order of their numbers.
     pub fn shape(&self, d: u32) -> (Option<TraitId>, &[ATyId], &[TraitId]) {
@@ -449,7 +449,7 @@ impl G {
     /// Does `t` have `Self` in it, other than as `Self::Type` of `tr` or a supertrait, if that is allowed?
     fn names_self(&self, tr: TraitId, t: Ty, projs: bool) -> bool {
         if mods(t) != 0 {
-            return self.names_self(tr, t & BASE, projs);
+            return self.names_self(tr, t.base(), projs);
         }
         if t == t::PARAM0 {
             return true;
@@ -479,13 +479,13 @@ impl G {
         self.parts_of(t).iter().any(|t| self.names_self(tr, *t, projs))
     }
     fn walk(&self, t: Ty, f: &mut impl FnMut(Ty) -> bool) -> bool {
-        let t = t & BASE;
+        let t = t.base();
         f(t) || self.parts_of(t).iter().any(|t| self.walk(*t, f))
     }
     /// The numbers of the parameters in `t`, each as often as it is there.
     pub fn params_in(&self, t: Ty, out: &mut Vec<u32>) {
-        let t = t & BASE;
-        if t.wrapping_sub(t::PARAM0) < t::NPARAM {
+        let t = t.base();
+        if t.is_param() {
             out.push(t - t::PARAM0);
             return;
         }
@@ -579,12 +579,12 @@ impl G {
     /// Does parameter `i` of struct `d` tell what that ends in?
     pub fn in_tail(&self, d: AdtId, i: u32) -> bool {
         let x = self.adts[d].tail;
-        x == t::PARAM0 + i || x.wrapping_sub(t::PARAM0) >= t::NPARAM && self.mentions(x, &|j| i == j)
+        x == t::PARAM0 + i || !x.is_param() && self.mentions(x, &|j| i == j)
     }
     /// Does struct `d` end in a parameter, or in an associated type of some?
     pub fn ends_open(&self, d: AdtId) -> bool {
         let x = self.adts[d].tail;
-        x.wrapping_sub(t::PARAM0) < t::NPARAM || matches!(self.tys[x], Tk::Proj(..))
+        x.is_param() || matches!(self.tys[x], Tk::Proj(..))
     }
     /// Is a call of a fn of trait `tr` with these arguments one through a vtable?
     #[inline]
@@ -1130,7 +1130,7 @@ impl Fx<'_> {
     }
     pub(super) fn mkdyn(&mut self, d: u32, l: Ty, m: Ty) -> Ty {
         let l = self.norm(l, false);
-        if l & LOCAL == 0 {
+        if !l.is_local() {
             self.intern(Tk::Dyn(d, l, m))
         } else {
             self.newlt(Lt::Dyn(d, l, m))
@@ -1394,7 +1394,7 @@ impl Fx<'_> {
         match (self.lk(f), self.lk(w)) {
             (Lt::Array(x, _), Lt::Slice(y)) => self.unify(x, y),
             (Lt::App(d, s, n), Lt::App(e, z, _)) if d == e => {
-                let i = self.g.adts[d].tail.wrapping_sub(t::PARAM0);
+                let i = self.g.adts[d].tail.param_number();
                 if i >= n || self.g.adts[d].is_enum() {
                     return false;
                 }
@@ -2107,7 +2107,7 @@ impl Fx<'_> {
         if self.dynamic(t) {
             return Some(true);
         }
-        let e = if t & LOCAL != 0 {
+        let e = if t.is_local() {
             let e = self.end_var(t);
             if e == t::UNIT && self.unsized_(t) {
                 return Some(false);
@@ -2116,7 +2116,7 @@ impl Fx<'_> {
         } else {
             t
         };
-        if mods(e) != 0 || e & LOCAL != 0 || self.g.tail(e) == OPEN_TAIL || self.is_param(e) || self.g.open_proj(e) {
+        if mods(e) != 0 || e.is_local() || self.g.tail(e) == OPEN_TAIL || self.is_param(e) || self.g.open_proj(e) {
             None
         } else {
             Some(self.g.tail(e) == DYN_TAIL)

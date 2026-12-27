@@ -90,7 +90,7 @@ impl Fx<'_> {
     /// come out, or a `T`.
     pub(super) fn settle_double(&self, q: u32, ty: Ty, ret: Ty) {
         let (ty, ret) = (self.norm(ty, true), self.norm(ret, true));
-        if mods(ty) == 0 || ty & LOCAL != 0 {
+        if mods(ty) == 0 || ty.is_local() {
             return;
         }
         let (outer, inner) = self.der(ty);
@@ -156,7 +156,7 @@ impl Fx<'_> {
             .iter()
             .map(|t| self.norm(*t, true))
             .collect();
-        if args.iter().any(|t| *t == NONE || t & LOCAL != 0) {
+        if args.iter().any(|t| *t == NONE || t.is_local()) {
             return false;
         }
         let of = |f: FnId| g.fns[f].of_trait();

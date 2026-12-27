@@ -485,7 +485,7 @@ impl Cx<'_> {
         if ty == t::NEVER {
             return true;
         }
-        if ty == NONE || mods(ty) != 0 || ty < t::NPRIM || ty & LOCAL != 0 || depth > 40 {
+        if ty == NONE || mods(ty) != 0 || ty < t::NPRIM || ty.is_local() || depth > 40 {
             return false;
         }
         let g = self.g;

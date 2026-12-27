@@ -845,7 +845,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn tl_type(&mut self, ty: Ty, f: u32) -> Ty {
         let (ty, t) = (self.sh(ty), self.g.fields[f as usize].ty);
-        if ty & LOCAL == 0 {
+        if !ty.is_local() {
             if !matches!(self.g.tys[ty], Tk::App(..)) {
                 return self.plain_ty(t);
             }
@@ -1009,7 +1009,7 @@ impl Fx<'_> {
         // Most types have values, which mostly is known already. It cannot be asked here: a closure in the type may not
         // be read yet.
         if self.tl.none.get(ty as usize) == 1
-            || ty >= LOCAL
+            || !ty.is_row()
                 && matches!(
                     self.lk_any(self.sh(ty)),
                     Lt::IntVar | Lt::FloatVar | Lt::Ptr(_) | Lt::FnPtr(_, _) | Lt::FnDef(..)
@@ -1018,7 +1018,7 @@ impl Fx<'_> {
             return;
         }
         // But no closure is in a struct or an enum without parameters.
-        if ty < LOCAL && matches!(self.g.tys[ty], Tk::Struct(_) | Tk::Enum(_)) && !self.valueless(ty) {
+        if ty.is_row() && matches!(self.g.tys[ty], Tk::Struct(_) | Tk::Enum(_)) && !self.valueless(ty) {
             return;
         }
         let at = self.last_token();
@@ -1147,7 +1147,7 @@ impl Fx<'_> {
         let from = std::mem::replace(&mut self.tl.val, NONE);
         let (to, w) = (self.sh(self.der(ty).1), self.sh(w));
         // `w` may be a `*const T` of a call that does not know its `T` yet.
-        if to & LOCAL != 0 || self.g.life_slots(to) == 0 {
+        if to.is_local() || self.g.life_slots(to) == 0 {
             return;
         }
         let (n, tk) = (self.tl.root(El::Temp, w), self.tl.val_tk);
@@ -1158,7 +1158,7 @@ impl Fx<'_> {
     pub(super) fn tl_raw_lent(&mut self, place: u32, amp: u32, w: Ty) {
         let ty = self.sh(self.der(w).1);
         self.tl.val = NONE;
-        if ty < t::NPRIM || ty == NONE || ty & LOCAL != 0 || self.g.life_slots(ty) == 0 {
+        if ty < t::NPRIM || ty == NONE || ty.is_local() || self.g.life_slots(ty) == 0 {
             return;
         }
         let r = self.ptr_to(ty, if self.der(w).0 == MPTR { MUTREF } else { REF });
@@ -1173,7 +1173,7 @@ impl Fx<'_> {
         }
         let t = self.sh(self.tl.nodes[v as usize].ty);
         if t == NONE
-            || t & LOCAL != 0
+            || t.is_local()
             || mods(t) != 0
             || self.g.adt(t).is_none_or(|a| a.lt == 0)
             || self.g.life_slots(t) < 2
@@ -1198,8 +1198,8 @@ impl Fx<'_> {
     /// here if they were not yet.
     pub(super) fn tl_made(&mut self, ty: Ty) {
         self.tl.flush();
-        let ty = if ty & LOCAL != 0 { self.sh(ty) } else { ty };
-        if ty < t::NPRIM || ty & LOCAL != 0 && matches!(self.lk_any(ty), Lt::IntVar | Lt::FloatVar) {
+        let ty = if ty.is_local() { self.sh(ty) } else { ty };
+        if ty < t::NPRIM || ty.is_local() && matches!(self.lk_any(ty), Lt::IntVar | Lt::FloatVar) {
             self.tl.val = NONE;
         }
     }
@@ -1222,7 +1222,7 @@ impl Fx<'_> {
             self.tl.passing(p.node);
         }
         let t = self.sh(p.ty);
-        if raw != NONE && (t == NONE || t & LOCAL != 0 || self.g.life_slots(t) == 0) {
+        if raw != NONE && (t == NONE || t.is_local() || self.g.life_slots(t) == 0) {
             self.tl.val = NONE;
             return;
         }
@@ -1508,7 +1508,7 @@ impl Fx<'_> {
             return false;
         }
         let t = self.sh(self.tl.nodes[n as usize].ty);
-        t >= t::NPRIM && (t & LOCAL == 0 || !matches!(self.lk_any(t), Lt::IntVar | Lt::FloatVar))
+        t >= t::NPRIM && (!t.is_local() || !matches!(self.lk_any(t), Lt::IntVar | Lt::FloatVar))
     }
     /// An operator follows, and this is its left operand. `compares`: that is only looked at, as by `eq(&l, &r)`.
     pub(super) fn tl_left(&mut self, compares: bool) -> Left {
@@ -1860,7 +1860,7 @@ impl Fx<'_> {
         let mut since = [(NONE, Way::Read); 8];
         let holds = |r: u32| {
             let t = tl.nodes[r as usize].ty;
-            t >= t::NPRIM && (t == NONE || t & LOCAL != 0 || self.g.life_slots(t) != 0)
+            t >= t::NPRIM && (t == NONE || t.is_local() || self.g.life_slots(t) != 0)
         };
         // What is behind a pointer may be any variable that something was lent of, in a loop also later in its text.
         let behind = |r: u32| round || tl.own != 0 || tl.nodes[r as usize].lent;
@@ -1908,7 +1908,7 @@ impl Fx<'_> {
                     // The type may be known better by now, or still be that of any number: `let i = 0`.
                     let ty = self.sh(e.ty);
                     let number = ty < t::NPRIM || matches!(self.lk_any(ty), Lt::IntVar | Lt::FloatVar);
-                    let pointer = mods(ty) != 0 || ty & LOCAL != 0 || ty == NONE;
+                    let pointer = mods(ty) != 0 || ty.is_local() || ty == NONE;
                     if number {
                         (tl.nodes[e.node as usize].root, Way::Read)
                     } else if !pointer {

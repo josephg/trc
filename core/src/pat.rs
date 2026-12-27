@@ -731,7 +731,7 @@ impl Fx<'_> {
                         self.p += 1;
                         return;
                     }
-                    let e = if e.ty() & LOCAL != 0 && matches!(self.lk(e.ty()), Lt::Var) {
+                    let e = if e.ty().is_local() && matches!(self.lk(e.ty()), Lt::Var) {
                         self.tuple_shape(e.ty(), end);
                         e.typed(self.sh(e.ty()))
                     } else {
@@ -1194,7 +1194,7 @@ impl Fx<'_> {
             fail(self.p - 1, "inclusive range with no end");
         }
         let hi = ends.then(|| self.patval(e.ty()));
-        if !(is_int(ty) || ty == t::CHAR || is_float(ty) || ty & LOCAL != 0) {
+        if !(is_int(ty) || ty == t::CHAR || is_float(ty) || ty.is_local()) {
             fail(start, "only `char` and numeric types are allowed in range patterns");
         }
         // As numbers in the order of the type; one whose size is still open is read as if signed.
@@ -1557,7 +1557,7 @@ impl Fx<'_> {
     pub(super) fn array_of(&mut self, el: Ty, n: u32) -> Ty {
         let n = Len::of(n);
         let e = self.norm(el, false);
-        if e & LOCAL == 0 {
+        if !e.is_local() {
             self.intern(Tk::Array(e, n))
         } else {
             self.newlt(Lt::Array(e, n))
@@ -1677,7 +1677,7 @@ impl Fx<'_> {
             let (from, args, at) = (self.tl.path, self.tl.of_const, self.tl.pp);
             self.tl_constant(c, from, args, ty, at);
         }
-        if self.g.hasj(ty) && ty & LOCAL == 0 && matches!(self.g.tys[ty & BASE], Tk::Proj(it, _) if self.g.opaque(it)) {
+        if self.g.hasj(ty) && !ty.is_local() && matches!(self.g.tys[ty.base()], Tk::Proj(it, _) if self.g.opaque(it)) {
             fail(tk, format!("opaque type `{}` cannot be used in patterns", self.g.tyname(ty)));
         }
         if !self.matchable(ty) {
@@ -1701,12 +1701,12 @@ impl Fx<'_> {
             );
         }
         let (a, ty) = self.const_args(c, own, tk);
-        if self.norm(a, false) & LOCAL != 0 {
+        if self.norm(a, false).is_local() {
             self.must(want, ty);
             self.poll(true);
         }
         let a = self.norm(a, false);
-        if a & LOCAL != 0 {
+        if a.is_local() {
             fail(tk, "unsupported: a constant of a type that is not known yet in a pattern");
         }
         if !self.conc(a) {
@@ -1877,7 +1877,7 @@ impl Fx<'_> {
                 let a = g.adts[ai];
                 // A `==` by hand may do anything.
                 if (a.der & 1 == 0 && !g.holds(self.lang_tr(La::STRUCTEQ).into(), ty, 0)
-                    || a.der & 1 != 0 && a.np != 0 && ty & LOCAL == 0 && self.other_eq(ty, a.tok))
+                    || a.der & 1 != 0 && a.np != 0 && !ty.is_local() && self.other_eq(ty, a.tok))
                     && (ai.row() == 0 || !g.is_lang(ai, La::PATTERN))
                 {
                     fail(tk, format!("constant of non-structural type `{}` in a pattern", g.tyname(ty)));

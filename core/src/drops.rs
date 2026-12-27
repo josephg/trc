@@ -372,7 +372,7 @@ impl Fx<'_> {
         if mods(t) != 0 || t < t::NPRIM {
             return false;
         }
-        if t & LOCAL == 0 && !self.g.hasc(t) {
+        if !t.is_local() && !self.g.hasc(t) {
             return match self.g.nd(t) {
                 0 => false,
                 1 => !self.env.iter().any(|b| b.tr == COPY) || self.builtin(COPY, t) != 2 && self.nd_open(t),
@@ -393,7 +393,7 @@ impl Fx<'_> {
                     _ => true,
                 }
             }
-            Lt::Link(_) if t & LOCAL == 0 && matches!(self.g.tys[t], Tk::Closure(..)) => {
+            Lt::Link(_) if !t.is_local() && matches!(self.g.tys[t], Tk::Closure(..)) => {
                 if self.pclos.is_empty() {
                     self.g.needs_drop(t)
                 } else {
@@ -582,7 +582,7 @@ impl Fx<'_> {
     /// The value at this place is used up by whoever reads it now.
     #[inline]
     pub(super) fn moved(&mut self, p: Ref, off: u32, ty: Ty) {
-        if !self.b.paths.is_empty() || matches!(rk(p), OBJ | TMP) && ty & BASE >= t::NPRIM {
+        if !self.b.paths.is_empty() || matches!(rk(p), OBJ | TMP) && ty.base() >= t::NPRIM {
             self.moved1(p, off, ty);
         }
     }
@@ -608,7 +608,7 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn unowned(&self, p: Ref, off: u32, ty: Ty) {
         if (rk(p) != ADDR || p == self.d.el.0)
-            && !(ty & LOCAL == 0 && self.g.gp(ty) & (4 | 8 << COPY.bits()) == 4 | 8 << COPY.bits())
+            && !(!ty.is_local() && self.g.gp(ty) & (4 | 8 << COPY.bits()) == 4 | 8 << COPY.bits())
         {
             self.unowned1(p, off, ty);
         }

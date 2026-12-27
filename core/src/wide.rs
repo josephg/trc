@@ -622,7 +622,7 @@ impl Fx<'_> {
                 return self.wjoin(to, a, b);
             }
             if self.is_flo(to) {
-                if to & LOCAL != 0 {
+                if to.is_local() {
                     self.must(to, t::F64);
                 }
                 let single = self.sh(to) == t::F32;
@@ -733,8 +733,8 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn narrow_(&mut self, t: Ty) {
         let t = self.sh(t);
-        if t & LOCAL != 0 && mods(t) == 0 {
-            self.narrow.push(t & (LOCAL - 1));
+        if t.is_local() && mods(t) == 0 {
+            self.narrow.push(t.local_number());
         }
     }
     /// Variable `a` gets linked to `b`. `var`: 1: it is an integer, 2: anything, 3: a float. Starts again if the values
@@ -745,8 +745,8 @@ impl Fx<'_> {
         if self.trying {
             return;
         }
-        let i = a & (LOCAL - 1);
-        let b = if b & LOCAL != 0 && !self.is_var(b) {
+        let i = a.local_number();
+        let b = if b.is_local() && !self.is_var(b) {
             self.norm(b, false)
         } else {
             b
@@ -759,11 +759,11 @@ impl Fx<'_> {
             return;
         }
         if !is_odd(b) {
-            if b & LOCAL != 0 && mods(b) == 0 {
-                self.narrow.push(b & (LOCAL - 1));
+            if b.is_local() && mods(b) == 0 {
+                self.narrow.push(b.local_number());
             }
             // A type with operators of its own, or a parameter, was read like a number, too.
-            if b & LOCAL != 0 || mods(b) != 0 || !matches!(self.cls(b), Cls::Agg) {
+            if b.is_local() || mods(b) != 0 || !matches!(self.cls(b), Cls::Agg) {
                 return;
             }
         }
@@ -772,7 +772,7 @@ impl Fx<'_> {
     }
     /// The first variable of the class of `a`: up to there nothing changes.
     fn first_of(&self, a: Ty) -> u32 {
-        (0..=a & (LOCAL - 1)).find(|j| self.sh(LOCAL | j) == a).unwrap()
+        (0..=a.local_number()).find(|j| self.sh(Ty::local(*j)) == a).unwrap()
     }
     /// Which reading of the body this is, for `wides`: one that expects nothing of operands (`strict`) has other
     /// variables, and so has one that knows from an earlier one what casts and operators are about.
@@ -795,7 +795,7 @@ impl Fx<'_> {
         let t = self.sh(t);
         if self.is_var(t) {
             let i = self.first_of(t);
-            self.dyns.push((t & (LOCAL - 1), i));
+            self.dyns.push((t.local_number(), i));
         }
     }
     /// The second type in `args` should be `b`. Starts again if it was taken for an object: `Box::new(e)` where only
@@ -803,7 +803,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn guessed(&mut self, args: Ty, b: Ty) {
         let (t, b) = (self.pair(args).1, self.norm(b, false));
-        if b & LOCAL == 0 {
+        if !b.is_local() {
             if let Some(first) = self.for_object(t) {
                 self.again_with(first, b);
             }
@@ -815,13 +815,13 @@ impl Fx<'_> {
         if mods(a) != mods(b) {
             return;
         }
-        for (t, b) in [(a & BASE, b & BASE), (b & BASE, a & BASE)] {
+        for (t, b) in [(a.base(), b.base()), (b.base(), a.base())] {
             let b = self.norm(b, false);
-            if b & LOCAL != 0 || self.dynamic(b) {
+            if b.is_local() || self.dynamic(b) {
                 continue;
             }
             // Where a name is used its type may be resolved already.
-            let mut same = self.dyns.iter().filter(|x| self.sh(LOCAL | x.0) == self.sh(t));
+            let mut same = self.dyns.iter().filter(|x| self.sh(Ty::local(x.0)) == self.sh(t));
             let only = same.next().map(|x| x.1).filter(|_| same.next().is_none());
             if let Some(first) = self.for_object(t).or(only) {
                 self.again_with(first, b);
@@ -832,7 +832,7 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn about_object(&self, tr: TraitId, args: Ty) -> bool {
         !self.dyns.is_empty()
-            && args & LOCAL != 0
+            && args.is_local()
             && self
                 .for_object(if self.g.traits[tr].np == 1 {
                     args
@@ -880,7 +880,7 @@ impl Fx<'_> {
                 }
                 for (p, w) in params.iter().zip(self.elems(wanted)) {
                     let w = self.norm(w, false);
-                    if w & LOCAL == 0 && !self.dynamic(w) {
+                    if !w.is_local() && !self.dynamic(w) {
                         if let Some(first) = self.for_object(*p) {
                             self.again_with(first, w);
                         }
@@ -892,8 +892,8 @@ impl Fx<'_> {
     /// The first variable of `t` if that was taken for an object.
     #[cold]
     pub(super) fn for_object(&self, mut t: Ty) -> Option<u32> {
-        while t & LOCAL != 0 && mods(t) == 0 {
-            let i = t & (LOCAL - 1);
+        while t.is_local() && mods(t) == 0 {
+            let i = t.local_number();
             if let Some(x) = self.dyns.iter().find(|x| x.0 == i) {
                 return Some(x.1);
             }

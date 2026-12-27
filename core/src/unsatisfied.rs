@@ -89,8 +89,8 @@ impl Fx<'_> {
     /// Is `ty` a variable that was made one with another, from either side, when both were open?
     fn was_open(&self, ty: Ty) -> bool {
         let of_var = |ty: Ty| {
-            let is_var = ty != NONE && ty & LOCAL != 0 && mods(ty) == 0;
-            is_var.then(|| self.lt[(ty & (LOCAL - 1)) as usize])
+            let is_var = ty != NONE && ty.is_local() && mods(ty) == 0;
+            is_var.then(|| self.lt[ty.local_number() as usize])
         };
         let is_var = |ty: Ty| matches!(of_var(ty), Some(Lt::Link(_) | Lt::Var));
         let to_other = matches!(of_var(ty), Some(Lt::Link(to)) if is_var(to));
@@ -99,13 +99,13 @@ impl Fx<'_> {
     /// The type of the impl, for the arguments that are known by now.
     fn type_of(&self, asker: &Asker) -> String {
         let g = self.g;
-        let Tk::App(adt, first, count) = g.tys[asker.of & BASE] else {
+        let Tk::App(adt, first, count) = g.tys[asker.of.base()] else {
             return crate::wording::replace_params(&g.tyname(asker.of), |i| self.tn(self.arg_of(asker, i)));
         };
         let of_impl = g.tylist.slice(first as usize, count as usize);
         let args: Vec<Ty> = of_impl
             .iter()
-            .map(|ty| match ty.wrapping_sub(t::PARAM0) {
+            .map(|ty| match ty.param_number() {
                 i if i < t::NPARAM => self.norm(self.arg_of(asker, i as usize), false),
                 _ => *ty,
             })

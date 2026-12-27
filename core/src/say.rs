@@ -331,11 +331,11 @@ impl Fx<'_> {
         }
         let open = |x: &Self, t: Ty| {
             let t = x.sh(t);
-            (mods(t) == 0 && t & LOCAL != 0 && matches!(x.lk(t), Lt::IntVar | Lt::FloatVar)).then_some(t)
+            (mods(t) == 0 && t.is_local() && matches!(x.lk(t), Lt::IntVar | Lt::FloatVar)).then_some(t)
         };
         let known = |x: &Self, t: Ty| {
             let t = x.sh(t);
-            (mods(t) == 0 && t & LOCAL == 0 && (is_int(t) || is_float(t))).then_some(t)
+            (mods(t) == 0 && !t.is_local() && (is_int(t) || is_float(t))).then_some(t)
         };
         let list = if let Lt::Array(el, n) = self.lk_any(a) {
             Some((el, n))
@@ -413,7 +413,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn address(&mut self, at: u32, ty: Ty) {
         let ty = self.sh(ty);
-        if ty & LOCAL == 0 || mods(ty) != 0 || !matches!(self.lk(ty), Lt::IntVar) {
+        if !ty.is_local() || mods(ty) != 0 || !matches!(self.lk(ty), Lt::IntVar) {
             return;
         }
         let mut q = at - 1;

@@ -1219,7 +1219,7 @@ impl Maker<'_, '_> {
     /// Does nothing get into what is of the type of the place, as all its lifetimes are covariant?
     pub(super) fn one_way(&mut self, n: u32) -> bool {
         let t = self.ty(n);
-        t != NONE && t & LOCAL == 0 && self.nodes[n as usize].way & OPENS == 0 && self.shrinks(t)
+        t != NONE && !t.is_local() && self.nodes[n as usize].way & OPENS == 0 && self.shrinks(t)
     }
     /// The ends of blocks where a drop uses what is in a tree.
     fn dropped(&mut self, k: &mut Look) {

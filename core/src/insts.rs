@@ -166,8 +166,8 @@ impl G {
             *by.entry(x.f).or_default() += 1;
         }
         fn levels(g: &G, t: Ty, on: &HashSet<Ty>, memo: &mut HashMap<Ty, u32>) -> u32 {
-            let t = t & BASE;
-            if t < t::NPRIM || t & LOCAL != 0 {
+            let t = t.base();
+            if t < t::NPRIM || t.is_local() {
                 return 0;
             }
             if let Some(n) = memo.get(&t) {
@@ -192,7 +192,7 @@ impl G {
             let l: Vec<Ty> = all().filter(|x| x.f == f).map(|x| x.args).collect();
             let on: HashSet<Ty> = l
                 .iter()
-                .flat_map(|a| self.tuple_of(*a).iter().map(|t| t & BASE))
+                .flat_map(|a| self.tuple_of(*a).iter().map(|t| t.base()))
                 .filter(|t| *t >= t::NPRIM)
                 .collect();
             let mut memo = HashMap::new();
@@ -277,7 +277,7 @@ impl G {
     }
     /// The fn of fn item type `t`, or else `FSPREAD`, which has no caller to tell of.
     pub fn tracked(&self, t: Ty) -> FnId {
-        match self.tys[t & BASE] {
+        match self.tys[t.base()] {
             Tk::FnDef(h, _) if mods(t) == 0 => h,
             _ => FSPREAD,
         }

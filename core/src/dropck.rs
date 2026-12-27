@@ -53,7 +53,7 @@ impl Fx<'_> {
     /// The same of a closure or an async block itself. `whole`: it is not only dropped.
     fn uses_captured(&mut self, t: Ty, whole: bool) -> bool {
         let g = self.g;
-        let Tk::Closure(c, _) = g.tys[t & BASE] else {
+        let Tk::Closure(c, _) = g.tys[t.base()] else {
             return false;
         };
         if whole {
@@ -209,7 +209,7 @@ pub(super) fn unknown_in(g: &G, t: Ty) -> bool {
 }
 /// The same, but for the structs `seen`.
 fn unknown_beside(g: &G, t: Ty, seen: &mut Vec<Ty>) -> bool {
-    if t == NONE || t & LOCAL != 0 {
+    if t == NONE || t.is_local() {
         return false;
     }
     if mods(t) == 0 && matches!(g.tys[t], Tk::Proj(..)) || g.opened(t).parts.iter().any(|t| unknown_beside(g, *t, seen))
@@ -231,7 +231,7 @@ fn unknown_beside(g: &G, t: Ty, seen: &mut Vec<Ty>) -> bool {
 }
 /// Has no value of the type anything to drop, whatever it is given for its parameters?
 fn drops_nothing(g: &G, t: Ty) -> bool {
-    t != NONE && t & LOCAL == 0 && !g.hasp(t) && g.nd(t) == 0 && !unknown_in(g, t)
+    t != NONE && !t.is_local() && !g.hasp(t) && g.nd(t) == 0 && !unknown_in(g, t)
 }
 /// Which of its own lifetimes can be in a value of the associated type `it`? With bounds `: 'x` on it those that are
 /// known to outlive each `'x`, so none with `'static`.
@@ -297,7 +297,7 @@ fn held_in(g: &G, it: ATyId) -> Vec<bool> {
 }
 /// The structs and enums in a type.
 fn adts_in(g: &G, t: Ty, f: &mut impl FnMut(AdtId)) {
-    if t == NONE || t & LOCAL != 0 {
+    if t == NONE || t.is_local() {
         return;
     }
     if mods(t) == 0 {
@@ -335,7 +335,7 @@ fn reach(
             out.push(how);
         }
         // The lifetimes of a `T::Item<'a>`: with `type Item<'a, 'b>: 'a` only those that outlive `'a`.
-        let held = match g.tys[t & BASE] {
+        let held = match g.tys[t.base()] {
             Tk::Proj(it, _) if o.n != 0 => held_in(g, it),
             _ => vec![],
         };
@@ -354,7 +354,7 @@ fn reach(
             return;
         }
     }
-    let how = match g.tys[t & BASE] {
+    let how = match g.tys[t.base()] {
         _ if mods(t) != 0 => through(0),
         Tk::Dyn(..) | Tk::Proj(..) => through(ALL),
         Tk::FnPtr(..) | Tk::Ptr(_) | Tk::Array(_, Len::ZERO) => through(0),

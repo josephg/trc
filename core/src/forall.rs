@@ -114,7 +114,7 @@ impl<'g> Fx<'g> {
         if im.dfl
             || im.par.is_some()
             || v.is_none()
-            || !matches!(g.tys[v.ty() & BASE], Tk::Param(_))
+            || !matches!(g.tys[v.ty().base()], Tk::Param(_))
             || mods(v.ty()) != 0
         {
             return None;
@@ -172,7 +172,7 @@ impl<'g> Fx<'g> {
         let bounds = self.g.bounds.slice(im.b0 as usize, im.nb as usize);
         for b in bounds.iter().filter(|b| b.tr.is_trait()) {
             let a = self.inst(b.args, gv);
-            if self.norm(a, false) & LOCAL == 0 {
+            if !self.norm(a, false).is_local() {
                 continue;
             }
             let Some(fit) = self.fitting_deep(b.tr.expect_trait(), a, depth + 1) else {
@@ -388,7 +388,7 @@ impl<'g> Fx<'g> {
         let t = self.norm(t, false);
         let other = match self.lk_any(t) {
             Lt::Opq(i, x) if i == it => Some(x),
-            _ if t & LOCAL == 0 && mods(t) == 0 => match self.g.tys[t] {
+            _ if !t.is_local() && mods(t) == 0 => match self.g.tys[t] {
                 Tk::Proj(i, x) if i == it => Some(x),
                 _ => None,
             },
@@ -461,7 +461,7 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let it = match self.lk_any(f) {
             Lt::Opq(it, _) => it,
-            _ if f & LOCAL == 0 && mods(f) == 0 => match g.tys[f] {
+            _ if !f.is_local() && mods(f) == 0 => match g.tys[f] {
                 Tk::Proj(it, _) => it,
                 _ => return true,
             },

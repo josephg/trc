@@ -1660,8 +1660,7 @@ impl Emit for Cg<X64> {
                 let n = self.reg(b, x, A);
                 let d = self.dst(b, i);
                 self.mov(d, n);
-                if ins.op == op::NOT && (ins.ty == t::BOOL || ins.ty & LOCAL != 0 && res(g, b.ltres, ins.ty) == t::BOOL)
-                {
+                if ins.op == op::NOT && (ins.ty == t::BOOL || ins.ty.is_local() && res(g, b.ltres, ins.ty) == t::BOOL) {
                     self.alu(6, 10, false, d, Src::I(1));
                 } else if ins.op == op::NOT {
                     self.rr(wd(k), 0xf7, 2, d);

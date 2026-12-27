@@ -507,7 +507,7 @@ impl Fx<'_> {
     fn return_room(&mut self, ty: Ty) -> Dst {
         if self.coro.room.p == NOREF {
             let ty = self.sh(ty);
-            self.coro.room = if ty & LOCAL == 0 && self.cls(ty) == Cls::Agg && !self.regs(ty) {
+            self.coro.room = if !ty.is_local() && self.cls(ty) == Cls::Agg && !self.regs(ty) {
                 Dst { p: self.b.sret, off: 0 }
             } else {
                 self.memlocal(ty)
@@ -861,7 +861,7 @@ impl Fx<'_> {
         let mut b = std::mem::take(&mut self.b);
         // Of `let x;` the type may be known by now.
         for l in &mut b.locals {
-            if l.ty != NONE && l.ty & LOCAL != 0 {
+            if l.ty != NONE && l.ty.is_local() {
                 l.ty = self.sh(l.ty);
             }
         }
@@ -2112,7 +2112,7 @@ impl Fx<'_> {
             // may lie outside.
             for i in 0..c.st {
                 let y = g.subst(g.tylist[(c.caps + i) as usize], g.tuple_of(a));
-                if y & BASE != t::NEVER || mods(y) == 0 {
+                if y.base() != t::NEVER || mods(y) == 0 {
                     continue;
                 }
                 let f = self.e1(op::FIELD, t, p, i);

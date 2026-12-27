@@ -276,7 +276,7 @@ impl Fx<'_> {
         let (outer, inner) = self.der(me);
         // One that takes the `Box` itself needs it.
         let inner = self.sh(inner);
-        if !matches!(outer, REF | MUTREF) || inner & LOCAL == 0 && g.is_box(inner) {
+        if !matches!(outer, REF | MUTREF) || !inner.is_local() && g.is_box(inner) {
             return;
         }
         denied::found(g, a - 3, l::unused_allocation, "unnecessary allocation, use `&` instead");
@@ -324,7 +324,7 @@ impl Fx<'_> {
     /// Does a value of type `ty` own the memory that its pointers go to?
     fn owns(&self, ty: Ty) -> bool {
         let g = self.g;
-        if ty & LOCAL != 0 {
+        if ty.is_local() {
             return false;
         }
         if g.is_box(ty) {
@@ -376,7 +376,7 @@ impl Fx<'_> {
     }
     fn is_object(&self, ty: Ty) -> bool {
         mods(ty) == 0
-            && if ty & LOCAL != 0 {
+            && if ty.is_local() {
                 matches!(self.lk(ty), Lt::Dyn(..))
             } else {
                 matches!(self.g.tys[ty], Tk::Dyn(..))
@@ -402,7 +402,7 @@ impl Fx<'_> {
             }
             let unsized_ = self.is_object(new)
                 || matches!(self.lk_any(new), Lt::Slice(_))
-                || new & LOCAL == 0 && mods(new) == 0 && matches!(g.tys[new], Tk::Slice(_));
+                || !new.is_local() && mods(new) == 0 && matches!(g.tys[new], Tk::Slice(_));
             from <= MUTREF && (to <= MUTREF || old == new || unsized_)
         } else if pointer(from) || pointer(to) {
             false
@@ -476,7 +476,7 @@ impl Fx<'_> {
                     (false, true) => ("forget", l::forgetting_references),
                     (false, false) => ("forget", l::forgetting_copy_types),
                 };
-                if !is_ref && (ty & LOCAL != 0 || self.builtin(COPY, ty) == 0) {
+                if !is_ref && (ty.is_local() || self.builtin(COPY, ty) == 0) {
                     return;
                 }
                 let what = if is_ref {

@@ -1803,7 +1803,7 @@ impl Inl {
         self.s.map.resize(w.m0 + b.insts.len(), (mk(IMM, 0), 0));
         self.s.refs.resize(w.l0 as usize + b.labels.len(), 0);
         let lt = b.ltres;
-        let rt = |t: Ty| if t & LOCAL == 0 || t == NONE { t } else { res(g, lt, t) };
+        let rt = |t: Ty| if !t.is_local() || t == NONE { t } else { res(g, lt, t) };
         let lab = |l: u32| {
             let mut l = l;
             while b.labels[l as usize].alias != 0 {
@@ -2510,7 +2510,7 @@ impl Inl {
         // A fn or a closure that gets its arguments in a tuple.
         if m == FSPREAD {
             let t = g.tuple_of(l)[0];
-            return (match g.tys[t & BASE] {
+            return (match g.tys[t.base()] {
                 Tk::FnDef(h, _) => !g.fns[h].track,
                 Tk::Closure(..) => !g.lends(t),
                 _ => false,
@@ -2721,7 +2721,7 @@ impl Inl {
             return None;
         }
         let (t, o) = g.pair(i.b);
-        match g.tys[t & BASE] {
+        match g.tys[t.base()] {
             Tk::Closure(c, a) if mods(t) == 0 && o == d && !g.lends(t) => Some((c, a)),
             _ => None,
         }

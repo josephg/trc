@@ -13,7 +13,7 @@ impl Fx<'_> {
     pub(super) fn ln(&self, n: Len) -> Len {
         let Some(t) = n.ty() else { return n };
         let t = self.sh(t);
-        if t & LOCAL != 0 {
+        if t.is_local() {
             Len::of_ty(t)
         } else {
             self.g.len_of(t)
@@ -33,7 +33,7 @@ impl Fx<'_> {
             Length::Number(n) => n,
             Length::Type(t) => fail(
                 tk,
-                if t & LOCAL != 0 {
+                if t.is_local() {
                     "type annotations needed"
                 } else if matches!(self.g.tys[t], Tk::Val(..)) {
                     "unsupported: a pattern for an array of 2^31 or more elements"
@@ -45,11 +45,11 @@ impl Fx<'_> {
     }
     #[inline]
     pub(super) fn ln_open(n: Len) -> bool {
-        n.ty().is_some_and(|t| t & LOCAL != 0)
+        n.ty().is_some_and(|t| t.is_local())
     }
     pub(super) fn mkarr(&mut self, e: Ty, n: Len) -> Ty {
         let (e, n) = (self.norm(e, false), self.ln(n));
-        if e & LOCAL == 0 && !Self::ln_open(n) {
+        if !e.is_local() && !Self::ln_open(n) {
             self.intern(Tk::Array(e, n))
         } else {
             self.newlt(Lt::Array(e, n))
@@ -181,7 +181,7 @@ impl Fx<'_> {
     fn adt_const(&self, ty: Ty) -> bool {
         let g = self.g;
         let lib = g.in_core(self.module) || !g.own(self.p);
-        ty & LOCAL == 0
+        !ty.is_local()
             && (lib || g.feat(crate::mac::ADTC))
             && (mods(ty) == 0 && g.is_cenum(ty)
                 || self.conc(ty) && self.in_tree(ty, lib || g.feat(crate::mac::UCP), &mut vec![]))
@@ -199,7 +199,7 @@ impl Fx<'_> {
                 && refs
                 && (to == t::STR
                     || self.in_tree(
-                        match g.tys[to & BASE] {
+                        match g.tys[to.base()] {
                             Tk::Slice(e) if mods(to) == 0 => e,
                             _ => to,
                         },
@@ -258,7 +258,7 @@ impl Fx<'_> {
             let to = g.deref(ty).1;
             let el = if to == t::STR {
                 t::U8
-            } else if let (0, Tk::Slice(e)) = (mods(to), g.tys[to & BASE]) {
+            } else if let (0, Tk::Slice(e)) = (mods(to), g.tys[to.base()]) {
                 e
             } else {
                 let o = crate::ceval::obj(g, crate::ceval::inst(g, crate::ceval::CPAR, l[0]));
@@ -455,7 +455,7 @@ impl Fx<'_> {
         let bounds: Vec<_> = if params.is_empty() {
             vec![]
         } else {
-            self.env.iter().copied().filter(|b| b.args & LOCAL == 0).collect()
+            self.env.iter().copied().filter(|b| !b.args.is_local()).collect()
         };
         self.name_types(&params);
         // What a path around it has so far.
@@ -479,12 +479,12 @@ impl Fx<'_> {
         if !repeats && (p..self.p).any(names_generic) {
             self.no_generics(p);
         }
-        let int = ty & LOCAL != 0 && mods(ty) == 0 && matches!(self.lk(ty), Lt::IntVar);
+        let int = ty.is_local() && mods(ty) == 0 && matches!(self.lk(ty), Lt::IntVar);
         // In the head of an impl nothing else looks at it.
-        if (one || p + 2 == self.p) && self.g.tok(p) == k::MINUS && ty & LOCAL == 0 && is_int(ty) && !is_signed(ty) {
+        if (one || p + 2 == self.p) && self.g.tok(p) == k::MINUS && !ty.is_local() && is_int(ty) && !is_signed(ty) {
             fail(p, format!("cannot apply unary operator `-` to type `{}`", self.tn(ty)));
         }
-        if ty & LOCAL != 0 && !int {
+        if ty.is_local() && !int {
             fail(p, "type annotations needed");
         }
         let around = Around {
@@ -576,7 +576,7 @@ impl Fx<'_> {
             fail(i, "generic parameters may not be used in const operations");
         }
         // What is only computed has a value whoever uses it.
-        if of & LOCAL == 0 && !self.psc.iter().any(|x| tok(k::IDENT, x.0) == self.g.tok(q + 1)) {
+        if !of.is_local() && !self.psc.iter().any(|x| tok(k::IDENT, x.0) == self.g.tok(q + 1)) {
             let end = std::mem::replace(&mut self.p, q);
             self.const_num(of, true);
             self.p = end;
@@ -609,10 +609,7 @@ impl Fx<'_> {
             fail(q, format!("cannot apply unary operator `-` to type `{}`", self.tn(of)));
         }
         // What it is, and whether it fits, is seen by reading it.
-        if matches!(self.t().kind(), k::INT | k::INTBIG | k::IDENT)
-            && of & LOCAL == 0
-            && !self.of_lib()
-            && self.g.own(q)
+        if matches!(self.t().kind(), k::INT | k::INTBIG | k::IDENT) && !of.is_local() && !self.of_lib() && self.g.own(q)
         {
             let end = std::mem::replace(&mut self.p, q);
             self.const_num(of, true);
@@ -782,7 +779,7 @@ impl Fx<'_> {
         let due = self.cpars(gt, module);
         for (x, due) in l.iter_mut().zip(due) {
             let y = self.sh(*x);
-            if y & LOCAL != 0 {
+            if y.is_local() {
                 if due != 0 && !self.is_var(y) {
                     fail(tk, "type provided when a constant was expected");
                 }

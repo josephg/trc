@@ -433,7 +433,7 @@ impl Fx<'_> {
     /// `?Sized` was read, of `me`.
     #[cold]
     pub(super) fn relaxed_opaque(&mut self, me: Ty) {
-        if me < LOCAL
+        if me.is_row()
             && mods(me) == 0
             && matches!(self.g.tys[me], Tk::Proj(it, _) if self.g.opaque(it)
                 || self.g.atys[it].name == s::IMPL)
@@ -454,7 +454,7 @@ impl Fx<'_> {
                 return self.own_type(it, v);
             }
         }
-        if a & LOCAL == 0 {
+        if !a.is_local() {
             let t = self.intern(Tk::Proj(it, a));
             if self.inbody || self.cmode {
                 self.know(t);
@@ -610,8 +610,8 @@ impl Fx<'_> {
                 let (it, v, a) = self.hid[i];
                 let (v, a) = (self.norm(v, r.is_ok()), if a == NONE { a } else { self.norm(a, true) });
                 // Its closures are others when it is read again.
-                if v & LOCAL == 0
-                    && (a == NONE || a & LOCAL == 0)
+                if !v.is_local()
+                    && (a == NONE || !a.is_local())
                     && !self.g.clo_in(v, nc)
                     && !self.known.iter().any(|k| k.0 == it && k.1 == a)
                 {
@@ -667,7 +667,7 @@ impl Fx<'_> {
     /// `t`, the type of an impl, with variables for the opaque types that this body defines.
     #[cold]
     pub(super) fn with_vars(&mut self, t: Ty) -> Ty {
-        if t & LOCAL != 0 || self.defs.is_empty() || self.g.hasp(t) {
+        if t.is_local() || self.defs.is_empty() || self.g.hasp(t) {
             return t;
         }
         let old = std::mem::replace(&mut self.hiding, true);
@@ -787,12 +787,12 @@ impl Fx<'_> {
                 self.names_opaque(e, it)
             }
             // The `impl` in the result of a trait's fn, before an impl is known.
-            _ => t & LOCAL == 0 && matches!(self.g.tys[t], Tk::Proj(i, _) if self.g.defined(i) == it),
+            _ => !t.is_local() && matches!(self.g.tys[t], Tk::Proj(i, _) if self.g.defined(i) == it),
         }
     }
     /// Are the arguments `a` the parameters of the fn itself?
     fn itself(&self, a: Ty) -> bool {
-        if a & LOCAL != 0 {
+        if a.is_local() {
             return self
                 .elems(a)
                 .iter()
@@ -815,7 +815,7 @@ impl Fx<'_> {
         };
         if self.bare && !self.defs.is_empty() {
             for (x, y) in [(a, b), (b, a)] {
-                if x & LOCAL == 0 && x != NONE && self.g.hasj(x) {
+                if !x.is_local() && x != NONE && self.g.hasj(x) {
                     let z = self.nz(x);
                     if self.sh(z) != x {
                         return Some(self.unify(z, y));
@@ -843,7 +843,7 @@ impl Fx<'_> {
         // Only the arguments of a call told that it is one of this fn itself. Its value was made as one of a type that
         // is not known yet.
         let me = if x == a { b } else { a };
-        if self.bare && me & LOCAL != 0 {
+        if self.bare && me.is_local() {
             self.link(me, self.hid[i].1);
             return Some(self.unify(a, b));
         }
@@ -911,7 +911,7 @@ impl Fx<'_> {
             self.own_type(it, t);
             if a != NONE {
                 let a = self.norm(a, true);
-                if t & LOCAL != 0 {
+                if t.is_local() {
                     fail(self.g.atys[it].tok, "type annotations needed");
                 }
                 t = self.as_alias(it, a, t);
@@ -945,16 +945,16 @@ impl Fx<'_> {
     fn as_alias(&self, it: ATyId, a: Ty, t: Ty) -> Ty {
         let g = self.g;
         let tk = self.def_tok();
-        if a & LOCAL != 0 {
+        if a.is_local() {
             fail(tk, "type annotations needed");
         }
         let l = g.tuple_of(a);
         let (mut to, id) =
             (vec![NONE; t::params() as usize], (0..t::params()).map(|i| t::PARAM0 + i).collect::<Vec<Ty>>());
         for (i, x) in l.iter().enumerate() {
-            let p = x.wrapping_sub(t::PARAM0);
+            let p = x.param_number();
             if p >= to.len() as u32 {
-                let kind = if matches!(g.tys[x & BASE], Tk::Val(..)) {
+                let kind = if matches!(g.tys[x.base()], Tk::Val(..)) {
                     "constant"
                 } else {
                     "type"
@@ -1411,7 +1411,7 @@ pub fn link(g: &G, fx: &mut Fx) {
             {
                 let t = fx.nz(t);
                 let t = fx.norm(t, false);
-                if t & LOCAL == 0 {
+                if !t.is_local() {
                     g.opaques_in(t, 0, &mut |o| o == it, &mut l);
                 }
             }
@@ -1436,7 +1436,7 @@ pub fn link(g: &G, fx: &mut Fx) {
                 .iter()
                 .chain([&x.ret])
                 .any(|t| {
-                    *t != NONE && t & LOCAL == 0 && g.hasj(*t) && {
+                    *t != NONE && !t.is_local() && g.hasj(*t) && {
                         let mut l = vec![];
                         g.opaques_in(*t, 0, &mut |o| g.atys[o].stands != StandsBits::RESULT, &mut l);
                         !l.is_empty()
@@ -1470,10 +1470,10 @@ pub fn link(g: &G, fx: &mut Fx) {
 impl G {
     /// The opaque types in `t`, also in the bounds of these, that `yes` takes.
     fn opaques_in(&self, t: Ty, depth: u32, yes: &mut impl FnMut(ATyId) -> bool, out: &mut Vec<ATyId>) {
-        if t == NONE || t & LOCAL != 0 || depth > 40 || !self.hasp(t) {
+        if t == NONE || t.is_local() || depth > 40 || !self.hasp(t) {
             return;
         }
-        let l: Vec<Ty> = match self.tys[t & BASE] {
+        let l: Vec<Ty> = match self.tys[t.base()] {
             Tk::Proj(it, a) => {
                 if self.opaque(it) && !out.contains(&it) && yes(it) {
                     out.push(it);
@@ -1499,7 +1499,7 @@ impl G {
         if t == NONE || !self.hasc(t) {
             return;
         }
-        let l: Vec<Ty> = match self.tys[t & BASE] {
+        let l: Vec<Ty> = match self.tys[t.base()] {
             Tk::Closure(c, a) => {
                 out.push((c, a));
                 return;
@@ -1518,7 +1518,7 @@ impl G {
             return false;
         }
         let list = |a: u32, n: u32| (a..a + n).any(|i| self.clo_in(self.tylist[i as usize], from));
-        match self.tys[t & BASE] {
+        match self.tys[t.base()] {
             Tk::Closure(c, a) => c >= from || self.clo_in(a, from),
             Tk::Tuple(a, n) | Tk::App(_, a, n) => list(a, n),
             Tk::Array(e, _)

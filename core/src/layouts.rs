@@ -95,7 +95,7 @@ fn endless(g: &G, a: &Adt, circle: &[Ty]) -> ! {
             fail(0, format!("reached the recursion limit finding the struct tail for `{}`", g.name(a.name)));
         }
     }
-    let id = |t: &Ty| match g.tys[*t & BASE] {
+    let id = |t: &Ty| match g.tys[t.base()] {
         Tk::Struct(i) | Tk::Enum(i) | Tk::App(i, ..) => Some(i),
         _ => None,
     };
@@ -158,7 +158,7 @@ impl Inside {
 pub fn endless_closure(g: &G, circle: &[Ty]) -> ! {
     let all: Vec<(CloId, Ty)> = circle
         .iter()
-        .filter_map(|t| match g.tys[*t & BASE] {
+        .filter_map(|t| match g.tys[t.base()] {
             Tk::Closure(c, a) => Some((c, a)),
             _ => None,
         })
@@ -252,7 +252,7 @@ impl G {
                 }
             }
             intr::FIXED => {
-                if t == t::STR || matches!(self.tys[t & BASE], Tk::Slice(_)) && mods(t) == 0 {
+                if t == t::STR || matches!(self.tys[t.base()], Tk::Slice(_)) && mods(t) == 0 {
                     0
                 } else {
                     self.layout(t).size as i64
@@ -303,7 +303,7 @@ impl G {
             &[]
         };
         let f = self.subst(self.fields[a.f0 as usize].ty, l);
-        if let Tk::Array(e, n) = self.tys[f & BASE] {
+        if let Tk::Array(e, n) = self.tys[f.base()] {
             Some((e, self.count(n) as u32))
         } else {
             None
@@ -330,7 +330,7 @@ impl G {
     /// The size of array `t`, which may be too big for `Layout`: then only its size may be asked for.
     #[cold]
     pub fn big_size(&self, t: Ty) -> u64 {
-        match self.tys[t & BASE] {
+        match self.tys[t.base()] {
             Tk::Array(e, n) if mods(t) == 0 => {
                 let z = self.big_size(e).saturating_mul(self.count(n));
                 if z >= (if self.pw == 8 { 1 << 61 } else { 1 << 31 }) {
@@ -349,7 +349,7 @@ impl G {
             if let Some(n) = known.get(&t) {
                 return *n;
             }
-            let n = match g.tys[t & BASE] {
+            let n = match g.tys[t.base()] {
                 _ if mods(t) != 0 => 8,
                 Tk::Array(e, n) => size(g, e, known).saturating_mul(g.count(n)),
                 Tk::App(..) | Tk::Struct(_) | Tk::Enum(_) | Tk::Tuple(..) | Tk::Closure(..) => g
@@ -443,7 +443,7 @@ impl G {
     /// log2 of the alignment of type `t`, if that is the same whatever its parameters are.
     #[cold]
     pub fn needs_lg(&self, t: Ty, depth: u32) -> Option<u32> {
-        if t & LOCAL != 0 || depth > 30 {
+        if t.is_local() || depth > 30 {
             return None;
         }
         if mods(t) != 0 {
@@ -482,7 +482,7 @@ impl G {
                 self.tylist
                     .slice(a as usize, n as usize)
                     .iter()
-                    .fold(0, |x, t| x | self.gp(*t & BASE))
+                    .fold(0, |x, t| x | self.gp(t.base()))
             };
             let x = match self.tys[t] {
                 Tk::Array(e, _)
@@ -491,9 +491,9 @@ impl G {
                 | Tk::FnPtr(e, _)
                 | Tk::Dyn(_, e, _)
                 | Tk::FnDef(_, e)
-                | Tk::Proj(_, e) => self.gp(e & BASE),
+                | Tk::Proj(_, e) => self.gp(e.base()),
                 Tk::Tuple(a, n) => list(a, n),
-                Tk::App(d, a, n) => list(a, n) | self.gp(self.adts[d].ty & BASE),
+                Tk::App(d, a, n) => list(a, n) | self.gp(self.adts[d].ty.base()),
                 _ => 0,
             };
             if x & 64 != 0 {
@@ -667,7 +667,7 @@ impl G {
     /// `t`, or what is behind it if it is an opaque type that may have no size: code is made for that.
     #[inline]
     fn unveiled(&self, mut t: Ty) -> Ty {
-        while mods(t) == 0 && t >= t::NPRIM && t & LOCAL == 0 && self.hasj(t) {
+        while mods(t) == 0 && t >= t::NPRIM && !t.is_local() && self.hasj(t) {
             match self.tys[t] {
                 Tk::Proj(it, args) if self.opaque(it) => t = self.reveal(it, args),
                 _ => break,
@@ -718,8 +718,8 @@ impl G {
     pub fn is_fat(&self, t: Ty) -> bool {
         // Exactly one pointer level over something without a size.
         mods(t) != 0 && mods(t) >> 3 == 0 && {
-            let b = t & BASE;
-            b >= t::STR && b & LOCAL == 0 && self.tail(b).wrapping_sub(LEN_TAIL) < 2
+            let b = t.base();
+            b >= t::STR && !b.is_local() && self.tail(b).wrapping_sub(LEN_TAIL) < 2
         }
     }
     #[inline]
@@ -881,7 +881,7 @@ impl G {
                 return Lx { niche: self.nonnull(0), ..PLAIN };
             }
             // Also of a raw pointer the vtable is always there.
-            return if self.is_fat(t) && self.tail(t & BASE) == DYN_TAIL {
+            return if self.is_fat(t) && self.tail(t.base()) == DYN_TAIL {
                 Lx { niche: self.nonnull(self.pw), ..PLAIN }
             } else {
                 PLAIN

@@ -291,7 +291,7 @@ impl G {
     }
     pub fn opened(&self, t: Ty) -> Open<'_> {
         let open = |open| Open { n: 0, parts: Parts::NONE, open };
-        if t == NONE || t & BASE >= LOCAL {
+        if t == NONE || !t.base().is_row() {
             return open(true);
         }
         if mods(t) != 0 {
@@ -377,8 +377,8 @@ impl G {
             return 0;
         }
         let l = self.trargs(self.trait_of(it), &a);
-        let holds = l[0] & BASE < LOCAL
-            && match (self.deref(l[0]), self.tys[l[0] & BASE]) {
+        let holds = l[0].base().is_row()
+            && match (self.deref(l[0]), self.tys[l[0].base()]) {
                 (_, Tk::Proj(it, a)) if mods(l[0]) == 0 => {
                     self.is_hidden(it) || self.captured_in(it, a) != 0 || self.own_life_count(it) != 0
                 }
@@ -540,14 +540,14 @@ impl<'g> Fx<'g> {
     /// `G::life_slots`, also of what is not known yet.
     pub(super) fn life_slots(&self, t: Ty) -> u32 {
         let t = self.sh(t);
-        if t & LOCAL == 0 || t == NONE {
+        if !t.is_local() || t == NONE {
             return self.tl_slots(t);
         }
         count(t, &|t| self.opened(t))
     }
     pub(super) fn opened(&self, t: Ty) -> Open<'g> {
         let t = self.sh(t);
-        if t & LOCAL == 0 || t == NONE {
+        if !t.is_local() || t == NONE {
             return self.g.opened(t);
         }
         if mods(t) != 0 {
@@ -574,7 +574,7 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(super) fn marks_later(&mut self, t: Ty, m: Ty, of: Ty) -> Ty {
-        if t & LOCAL != 0 {
+        if t.is_local() {
             self.moving.push((t, m, of));
         }
         t
@@ -607,7 +607,7 @@ impl<'g> Fx<'g> {
             l.len() == r.len() && l.iter().zip(r).all(|(a, b)| (a.0, a.2) == (b.0, b.2) && a.1 <= b.1)
         };
         let (l, r) = (self.g.mark_of(m), self.g.mark_of(n));
-        x & LOCAL != 0 && moved(&l, &r) || y & LOCAL != 0 && moved(&r, &l)
+        x.is_local() && moved(&l, &r) || y.is_local() && moved(&r, &l)
     }
     /// A fn pointer or, at the cursor, a `dyn` begins.
     #[cold]
@@ -809,7 +809,7 @@ impl<'g> Fx<'g> {
     }
     /// The associated type that `t` is, if it has lifetimes of its own and is not known here.
     pub(super) fn gat(&self, t: Ty) -> Option<ATyId> {
-        if t >= LOCAL || mods(t) != 0 {
+        if !t.is_row() || mods(t) != 0 {
             return None;
         }
         let Tk::Proj(it, _) = self.g.tys[t] else {

@@ -164,7 +164,7 @@ impl Fx<'_> {
     fn of_array(&self, fun: &Func, base: usize) -> bool {
         let p = self.g.tylist[fun.params as usize];
         mods(p) != 0
-            && matches!(self.g.tys[p & BASE], Tk::Slice(_))
+            && matches!(self.g.tys[p.base()], Tk::Slice(_))
             && self
                 .args
                 .get(base + 1)
@@ -346,7 +346,7 @@ impl Fx<'_> {
                 }
             }
             ZERO => {
-                if self.conc(ty) && matches!(g.tys[ty & BASE], Tk::Val(t::USIZE, 0, 0)) {
+                if self.conc(ty) && matches!(g.tys[ty.base()], Tk::Val(t::USIZE, 0, 0)) {
                     says(l::unconditional_panic, "this operation will panic at runtime")
                 }
             }
@@ -394,7 +394,7 @@ impl Fx<'_> {
                 }
             }
             _ => {
-                if ty & LOCAL != 0 {
+                if ty.is_local() {
                     fail(q, "type annotations needed");
                 }
                 if g.lint.wants(l::let_underscore_drop) && self.nd(ty) {

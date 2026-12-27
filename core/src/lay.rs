@@ -804,7 +804,7 @@ impl Fx<'_> {
     /// that the alias has. Of several it is a new one, which each of these outlives.
     fn captured(&mut self, t: Ty, alias: &Scope, w: &mut Laying) -> u32 {
         let g = self.g;
-        let Tk::Proj(it, _) = g.tys[t & BASE] else {
+        let Tk::Proj(it, _) = g.tys[t.base()] else {
             return UNKNOWN;
         };
         let start = g.atys[it].tok;
@@ -861,7 +861,7 @@ impl Fx<'_> {
         // What the trait is given, and then its associated types by their numbers.
         let one = o.parts.first().copied().unwrap_or(t::UNIT);
         let mut parts = g.tuple_of(one).to_vec();
-        let items = match g.tys[t & BASE] {
+        let items = match g.tys[t.base()] {
             Tk::Dyn(d, ..) => g.shape(d).1.to_vec(),
             _ => return Err("object without a shape"),
         };
@@ -924,7 +924,7 @@ impl Fx<'_> {
         let t = match self.item_of_impl(it, args) {
             // One with lifetimes of its own stays what it is in the type, too.
             Some(is) if g.own_life_count(it) == 0 => is,
-            _ if t & LOCAL == 0 && g.hasj(t) => self.nz(t),
+            _ if !t.is_local() && g.hasj(t) => self.nz(t),
             _ => t,
         };
         self.is_item(written, t);
@@ -993,7 +993,7 @@ impl Fx<'_> {
             lists.push((*t, out.l.split_off(from)));
         }
         let o = self.opened(t);
-        if o.open && matches!(g.tys[t & BASE], Tk::Proj(x, _) if x == it && mods(t) == 0) {
+        if o.open && matches!(g.tys[t.base()], Tk::Proj(x, _) if x == it && mods(t) == 0) {
             // It stays what it is: first its own lifetimes, then those of the trait, then those in the types.
             out.l.push(PROJ | out.tys.len() as u32);
             out.tys.push(t);
@@ -1030,13 +1030,13 @@ impl Fx<'_> {
     }
     /// The type `t` of the signature is `is` here, though it is still written as a projection.
     fn is_item(&mut self, t: Ty, is: Ty) {
-        let t = if t & LOCAL == 0 && self.g.hasj(t) {
+        let t = if !t.is_local() && self.g.hasj(t) {
             self.nz_or(t)
         } else {
             t
         };
         let c = self.slo.rec.as_mut().unwrap();
-        if t != is && t & LOCAL == 0 && item_of(self.g, t) && c.items.iter().all(|x| x.0 != t) {
+        if t != is && !t.is_local() && item_of(self.g, t) && c.items.iter().all(|x| x.0 != t) {
             c.items.push((t, is));
         }
     }
@@ -1146,7 +1146,7 @@ impl Fx<'_> {
         }
         if fun.asyn {
             let mut p = Pat::default();
-            let future = g.tys[fun.ret & BASE];
+            let future = g.tys[fun.ret.base()];
             let gives = match future {
                 Tk::Proj(it, a) => {
                     let args = g.hidden_args(it, a);
@@ -1660,7 +1660,7 @@ impl Fx<'_> {
 impl G {
     /// Is the result `t` of a fn an `impl Trait` as a whole?
     fn opaque_result(&self, t: Ty) -> bool {
-        mods(t) == 0 && t < LOCAL && matches!(self.tys[t], Tk::Proj(it, _) if self.is_hidden(it))
+        mods(t) == 0 && t.is_row() && matches!(self.tys[t], Tk::Proj(it, _) if self.is_hidden(it))
     }
 }
 fn is_region(x: &u32) -> bool {
@@ -1675,7 +1675,7 @@ pub(super) fn regions_in(p: &Pat) -> Vec<u32> {
 }
 /// Is it an associated type, as it is written?
 fn item_of(g: &G, t: Ty) -> bool {
-    mods(t) == 0 && matches!(g.tys[t & BASE], Tk::Proj(..))
+    mods(t) == 0 && matches!(g.tys[t.base()], Tk::Proj(..))
 }
 /// The lists of parameters and the `where`s that say what fn `fun`, whose parameters end at `end`, asks for.
 fn heads(g: &G, fun: &Func, end: u32) -> Vec<u32> {

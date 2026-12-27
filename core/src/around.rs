@@ -324,7 +324,7 @@ fn result_by_argument(g: &G, start: u32, open: u32, value: &Value, label: &str) 
         return None;
     };
     let position = spans::list(g, open + 1, value.to).len() - 1;
-    let generic = |ty: Ty| match g.tys[ty & BASE] {
+    let generic = |ty: Ty| match g.tys[ty.base()] {
         Tk::Param(i) if mods(ty) == 0 => Some(i),
         _ => None,
     };

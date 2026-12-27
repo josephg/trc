@@ -102,7 +102,7 @@ impl Maker<'_, '_> {
         }
         // `F: Handler` with an `impl<F: Fn(&u8)> Handler for F` asks something of what can be called.
         for b in bounds.iter().filter(|b| b.tr.is_trait() && !is_fn_trait(b.tr)) {
-            let who = self.g.trargs(b.tr.expect_trait(), &b.args)[0].wrapping_sub(t::PARAM0) as usize;
+            let who = self.g.trargs(b.tr.expect_trait(), &b.args)[0].param_number() as usize;
             if !self.g.is_auto(b.tr) && args.get(who).is_some_and(|t| self.holds_code(s, *t)) {
                 self.fulfilled(s, here, std::slice::from_ref(b), &asks, own, parts, args, tk, 0);
             }
@@ -321,7 +321,7 @@ impl Maker<'_, '_> {
         args: &[Ty],
     ) -> Option<Full> {
         let own_lives =
-            mods(me) == 0 && matches!(self.g.tys[me & BASE], Tk::Proj(it, _) if self.g.own_life_count(it) != 0);
+            mods(me) == 0 && matches!(self.g.tys[me.base()], Tk::Proj(it, _) if self.g.own_life_count(it) != 0);
         let any = |a: &Ask| a.own.iter().any(|x| *x > BOUND && *x != UNKNOWN);
         let ask = asks.iter().find(|a| a.who == me && a.tr == tr && (own_lives || any(a)))?;
         let p = self.bound_whole(ask)?;

@@ -12,7 +12,7 @@ use crate::{
 
 /// The struct or enum that type `t` is, not a pointer to one.
 pub fn adt_no(g: &G, t: Ty) -> Option<AdtId> {
-    match g.tys[t & BASE] {
+    match g.tys[t.base()] {
         Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if mods(t) == 0 => Some(a),
         _ => None,
     }
@@ -27,14 +27,14 @@ fn orphan(g: &G, tr: TraitId, args: Ty, im: &Impl) {
         return;
     }
     let l = g.trargs(tr, &args);
-    let adt = |t: Ty| match g.tys[t & BASE] {
+    let adt = |t: Ty| match g.tys[t.base()] {
         Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => Some(a),
         _ => None,
     };
     if tr < NBT && !(neg && !g.in_core(*g.root)) && !adt(l[0]).is_some_and(|a| a < g.base.adts) {
         return;
     }
-    if g.is_auto(tr) && adt(l[0]).is_none() | (mods(l[0]) != 0) && !matches!(g.tys[l[0] & BASE], Tk::Param(_)) {
+    if g.is_auto(tr) && adt(l[0]).is_none() | (mods(l[0]) != 0) && !matches!(g.tys[l[0].base()], Tk::Param(_)) {
         fail(
             tk,
             format!(
@@ -93,7 +93,7 @@ fn orphan(g: &G, tr: TraitId, args: Ty, im: &Impl) {
             _ => {}
         }
     }
-    let of = match g.tys[l[0] & BASE] {
+    let of = match g.tys[l[0].base()] {
         Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) if mods(l[0]) == 0 => "types defined outside of the crate",
         Tk::Prim if mods(l[0]) == 0 && l[0] != t::UNIT && l[0] != t::NEVER => "primitive types",
         _ => "arbitrary types",
@@ -526,7 +526,7 @@ fn plain_head(g: &'static G, fx: &mut Fx, im: &Impl, args: Ty) {
     if g.hasj(x.args) && g.hasp(x.args) {
         // One of a type with parameters, as far as the bounds of the impl tell.
         let t = fx.head_as_bound(x);
-        if t & LOCAL == 0 {
+        if !t.is_local() {
             x.args = t;
         }
     }
@@ -600,13 +600,9 @@ pub fn link_impl(g: &G, im: &Impl) {
 /// Fails if an impl of `tr` is for `ty` but not for all types of its kind. It may have more parameters, which its
 /// bounds settle: `T: Trait<Assoc = U>`.
 fn whole(g: &G, ty: Ty, np: u32, tk: u32, tr: &str) {
-    if let (0, Tk::App(_, s, n)) = (mods(ty), g.tys[ty & BASE]) {
+    if let (0, Tk::App(_, s, n)) = (mods(ty), g.tys[ty.base()]) {
         let l = g.tylist.slice(s as usize, n as usize);
-        if n > np
-            || l.iter()
-                .enumerate()
-                .any(|(i, t)| t.wrapping_sub(t::PARAM0) >= t::NPARAM || l[..i].contains(t))
-        {
+        if n > np || l.iter().enumerate().any(|(i, t)| !t.is_param() || l[..i].contains(t)) {
             fail(tk, format!("`{tr}` impls cannot be specialized"));
         }
     }
@@ -638,7 +634,7 @@ fn hand_impl(g: &G, tr: TraitId, ty: Ty, im: &Impl) {
         return;
     }
     let name = g.name(g.traits[tr].name);
-    let (Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..), 0) = (g.tys[ty & BASE], mods(ty)) else {
+    let (Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..), 0) = (g.tys[ty.base()], mods(ty)) else {
         let msg = format!("the trait `{name}` cannot be implemented for this type");
         CompileError::new(im.ty_tok, msg)
             .with_code(206)
@@ -692,7 +688,7 @@ pub fn coercions(g: &'static G, fx: &mut Fx) {
             }
             if x != y {
                 new.push((x, y));
-            } else if disp && (x & LOCAL != 0 || g.layout(x).size != 0 || g.layout(x).lg != 0) {
+            } else if disp && (x.is_local() || g.layout(x).size != 0 || g.layout(x).lg != 0) {
                 fail(
                     im.tok,
                     "the trait `DispatchFromDyn` may only be implemented for structs containing the field being \
@@ -763,7 +759,7 @@ pub fn impl_types(g: &'static G, fx: &mut Fx, im: &Impl, id: TImplId) {
         if g.mine(at) && (at..fx.p).any(|q| g.tok(q) == lex::kw(lex::s::AS)) {
             check_projected(g, fx, &ti, at);
         }
-        if ty & LOCAL == 0 && g.lacking(ty) && !g.atys[it].rlx && !fx.granted(g.lang_tr(glob::La::TSIZED), ty) {
+        if !ty.is_local() && g.lacking(ty) && !g.atys[it].rlx && !fx.granted(g.lang_tr(glob::La::TSIZED), ty) {
             let msg = format!("the size for values of type `{}` cannot be known at compilation time", g.tyname(ty));
             fail(at, msg);
         }
@@ -933,7 +929,7 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
     if object && matches!(g.tys[ty], Tk::Dyn(d, _, _) if g.shape(d).0.is_none()) {
         fail(im.ty_tok, "cannot define inherent `impl` for a dyn auto trait");
     }
-    if let Tk::Dyn(d, _, _) = g.tys[ty & glob::BASE] {
+    if let Tk::Dyn(d, _, _) = g.tys[ty.base()] {
         if object && !own && g.shape(d).0.is_some_and(|tr| tr < g.base.traits) {
             fail(im.ty_tok, "cannot define inherent `impl` for a type outside of the crate where the type is defined");
         }
@@ -962,7 +958,7 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
             && !(own && matches!(g.tys[ty], Tk::Prim | Tk::Slice(_) | Tk::Array(..) | Tk::Tuple(..) | Tk::FnPtr(..)))
             && !object
     {
-        let named = matches!(g.tys[ty & glob::BASE], Tk::Param(_) | Tk::Proj(..));
+        let named = matches!(g.tys[ty.base()], Tk::Param(_) | Tk::Proj(..));
         let what = if mods(ty) == 0 && named {
             "no nominal type found for inherent implementation"
         } else if g.writes("rustc_attrs") {
@@ -983,7 +979,7 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
     if fx.rlx != 0 {
         fx.sized_args(ty, &l, im.ty_tok, false);
     }
-    let has_args = matches!(g.tys[ty & BASE], Tk::App(..));
+    let has_args = matches!(g.tys[ty.base()], Tk::App(..));
     if (nb != 0 || has_args) && !g.items(im).iter().any(|x| dk(x.1) == d::FN) {
         g.no_fns.lock().unwrap().push((b0, nb as u32, ty, im.ty_tok));
     }

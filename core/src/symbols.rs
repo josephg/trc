@@ -471,7 +471,7 @@ impl<'a> Writer<'a> {
         }
         let l: Vec<Ty> = l
             .iter()
-            .map(|t| match g.tys[t & BASE] {
+            .map(|t| match g.tys[t.base()] {
                 Tk::Param(i) if mods(*t) == 0 => env.args.get(i as usize).copied().unwrap_or(*t),
                 _ => *t,
             })
@@ -501,12 +501,12 @@ impl<'a> Writer<'a> {
                 self.item(a.module, a.name);
                 self.put("<");
                 // The allocator that all have says nothing.
-                let last = |t: Ty| match g.tys[t & BASE] {
+                let last = |t: Ty| match g.tys[t.base()] {
                     Tk::Param(i) => env.args.get(i as usize).copied().unwrap_or(t),
                     _ => t,
                 };
                 let usual = l.len() > 1
-                    && matches!(g.tys[last(l[l.len() - 1]) & BASE], Tk::Struct(x)
+                    && matches!(g.tys[last(l[l.len() - 1]).base()], Tk::Struct(x)
                         if g.is_lang(x, La::GLOBAL));
                 let usual = if self.blank { 0 } else { self.usual(d, l, env, usual) };
                 self.args(&l[..l.len() - usual], env);

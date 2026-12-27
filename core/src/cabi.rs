@@ -166,7 +166,7 @@ pub fn lacking(g: &G, l: &[Ty], ret: Ty, f: FnId) -> Option<(Ty, &'static str)> 
     l.iter()
         .copied()
         .chain([ret])
-        .filter(|t| t & LOCAL == 0 && !g.hasp(*t) && !g.no_size(*t))
+        .filter(|t| !t.is_local() && !g.hasp(*t) && !g.no_size(*t))
         .find_map(|t| {
             let l = g.layout(t);
             if l.size <= 16 || !vectors(g, t, l) || sysv_vectors(g, t, l).0 != By::Wide {

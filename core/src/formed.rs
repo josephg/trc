@@ -302,7 +302,7 @@ impl Fx<'_> {
             if u == NONE
                 || b >= BOUND
                 || field && b != STATIC
-                || !matches!(self.g.tys[u & BASE], Tk::Param(_))
+                || !matches!(self.g.tys[u.base()], Tk::Param(_))
                 || self.param_lives(env, u, b, &known)
             {
                 continue;

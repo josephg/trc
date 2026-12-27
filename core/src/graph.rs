@@ -418,11 +418,11 @@ impl<'a, 'g> Maker<'a, 'g> {
         (if owned { was } else { was & !MINE }) & if x.el == El::Deref { !UNION } else { !0 }
     }
     pub fn full(&self, t: Ty) -> Ty {
-        if t < LOCAL || t == NONE {
+        if t.is_row() || t == NONE {
             return t;
         }
         let t = self.fx.norm(t, true);
-        if t & LOCAL != 0 {
+        if t.is_local() {
             NONE
         } else {
             t

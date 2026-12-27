@@ -1539,7 +1539,7 @@ impl Emit for Cg<Arm64> {
                 self.w(rrr(0x0a000000 | o | s, d, n, m));
                 self.fin(b, i, d);
             }
-            op::NOT if ins.ty & LOCAL != 0 && res(g, b.ltres, ins.ty) == t::BOOL || ins.ty == t::BOOL => {
+            op::NOT if ins.ty.is_local() && res(g, b.ltres, ins.ty) == t::BOOL || ins.ty == t::BOOL => {
                 let m = self.reg(b, x, A);
                 let d = self.dst(b, i);
                 self.w(0x52000000 | d | m << 5);

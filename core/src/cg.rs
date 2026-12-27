@@ -2199,8 +2199,8 @@ where
         if mods(t) != 0 {
             return KPTR;
         }
-        if t & LOCAL != 0 {
-            return g.layout(b.ltres[(t & (LOCAL - 1)) as usize]).kind;
+        if t.is_local() {
+            return g.layout(b.ltres[t.local_number() as usize]).kind;
         }
         Layout::unpack(g.lay.read(t)).kind
     }

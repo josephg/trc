@@ -1,7 +1,7 @@
 //! Per-function linear IR. 16-byte instructions; operands are tagged refs so locals, constants and
 //! addresses never need instructions of their own.
 use crate::{
-    glob::{FL, KF16, KF32},
+    glob::{TyAsks, FL, KF16, KF32},
     keys::CallableBits,
     lines::{Notes, NO_NOTES},
 };
@@ -639,7 +639,7 @@ impl Body {
     /// Replaces inferred types by what they are, and moves every type that depends on generic parameters to a new
     /// `ltres`, one entry per distinct type without its outer pointers. So an instance substitutes only what it needs.
     fn slot_types(&mut self, g: &crate::glob::G) {
-        use crate::glob::{mods, res, Len, Ty, BASE, LOCAL, NONE};
+        use crate::glob::{mods, res, Len, Ty, LOCAL, NONE};
         let old = std::mem::take(&mut self.ltres);
         let mut new = std::mem::take(&mut self.slots);
         new.clear();
@@ -648,14 +648,14 @@ impl Body {
             if *t == NONE {
                 return;
             }
-            if *t & LOCAL != 0 {
+            if t.is_local() {
                 *t = res(g, &old, *t);
             }
             // Unresolved is fine where it does not matter.
-            if *t & LOCAL == 0 && !g.hasp(*t) {
+            if !t.is_local() && !g.hasp(*t) {
                 return;
             }
-            let b = *t & BASE;
+            let b = t.base();
             let m = &mut memo[(b & 31) as usize];
             if m.0 != b {
                 *m = (
@@ -710,10 +710,10 @@ impl Body {
     }
     /// For the body of a closure, whose inferred types are in the table of the fn it is in: makes all types global.
     pub fn settle(&mut self, g: &crate::glob::G) {
-        use crate::glob::{res, Len, LOCAL, NONE};
+        use crate::glob::{res, Len, NONE};
         let lt = std::mem::take(&mut self.ltres);
         let f = |t: &mut u32| {
-            if *t & LOCAL != 0 && *t != NONE {
+            if t.is_local() && *t != NONE {
                 *t = res(g, &lt, *t);
             }
         };
@@ -1194,7 +1194,7 @@ impl<'a> Ir<'a> {
                 "?".into()
             } else {
                 let t = res(g, self.ltres, t);
-                if t & crate::glob::LOCAL != 0 {
+                if t.is_local() {
                     format!("?{t:x}")
                 } else {
                     g.tyname(t)
@@ -1317,7 +1317,7 @@ impl<'a> Ir<'a> {
     /// The instance of this generic body for `args`. All types that depend on parameters sit in `ltres` (see `keep`),
     /// so nothing else needs a look: codegen resolves them as it does inferred types.
     pub fn instance(&self, g: &crate::glob::G, targs: crate::glob::Ty, own: &'a mut Own) -> Ir<'a> {
-        use crate::glob::{mods, res, Tk, LOCAL};
+        use crate::glob::{mods, res, Tk};
         let Tk::Tuple(a, n) = g.tys[targs] else { unreachable!() };
         let args = g.tylist.slice(a as usize, n as usize);
         // Passing on all of one's own arguments is common: the other methods of an impl.
@@ -1325,7 +1325,7 @@ impl<'a> Ir<'a> {
         own.ltres.clear();
         own.params.clear();
         for &t in self.ltres {
-            own.ltres.push(if t & LOCAL != 0 {
+            own.ltres.push(if t.is_local() {
                 t
             } else if own_args(t) {
                 targs

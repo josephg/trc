@@ -78,7 +78,7 @@ impl G {
         if is_ptr(ty) {
             return self.unnamed_types(self.deref(ty).1, found);
         }
-        if ty & LOCAL != 0 {
+        if ty.is_local() {
             return;
         }
         let mut add = |tok: u32, kind, extent| {
@@ -113,7 +113,7 @@ impl G {
     }
     /// Is it the type of what an `async fn` gives?
     fn is_future(&self, ty: Ty) -> bool {
-        !is_ptr(ty) && ty & LOCAL == 0 && ty != NONE && {
+        !is_ptr(ty) && !ty.is_local() && ty != NONE && {
             let Tk::Proj(item, _) = self.tys[ty] else {
                 return false;
             };
@@ -166,7 +166,7 @@ impl G {
     #[cold]
     pub fn kind_of_type(&self, ty: Ty) -> String {
         let quoted = || format!("`{}`", self.tyname(ty));
-        if is_ptr(ty) || ty & LOCAL != 0 {
+        if is_ptr(ty) || ty.is_local() {
             return quoted();
         }
         match self.tys[ty] {
@@ -218,7 +218,7 @@ impl G {
                 None
             };
         }
-        if is_ptr(want) || is_ptr(is) || (want | is) & LOCAL != 0 {
+        if is_ptr(want) || is_ptr(is) || Ty::any_local([want, is]) {
             return None;
         }
         match (self.tys[want], self.tys[is]) {
@@ -269,7 +269,7 @@ impl Fx<'_> {
     #[cold]
     pub fn tn(&self, ty: Ty) -> String {
         let ty = self.norm(ty, false);
-        if ty & LOCAL == 0 || ty == NONE {
+        if !ty.is_local() || ty == NONE {
             return self.g.tyname(ty);
         }
         if is_ptr(ty) {
@@ -283,7 +283,7 @@ impl Fx<'_> {
         if !crate::typenames::has_room() {
             return "_".into();
         }
-        match self.lt[(ty & (LOCAL - 1)) as usize] {
+        match self.lt[ty.local_number() as usize] {
             Lt::IntVar => "{integer}".into(),
             Lt::FloatVar => "{float}".into(),
             Lt::Tuple(first, 1) => format!("({},)", names(first, 1)),
@@ -407,11 +407,11 @@ impl Fx<'_> {
                 Shape::Other
             };
         }
-        if ty & LOCAL == 0 || ty == NONE {
+        if !ty.is_local() || ty == NONE {
             return self.g.outline(ty);
         }
         let types = |first: u32, count: u32| (first..first + count).map(|i| self.ltl[i as usize]).collect();
-        match self.lt[(ty & (LOCAL - 1)) as usize] {
+        match self.lt[ty.local_number() as usize] {
             Lt::IntVar | Lt::FloatVar => Shape::Prim,
             Lt::Tuple(first, count) => Shape::Tuple(types(first, count)),
             Lt::App(adt, first, count) => Shape::Adt(adt, types(first, count)),
@@ -424,10 +424,10 @@ impl Fx<'_> {
         if is_ptr(ty) {
             return ["reference", "mutable reference", "raw pointer", "raw pointer"][self.der(ty).0 as usize - 1];
         }
-        if ty & LOCAL == 0 || ty == NONE {
+        if !ty.is_local() || ty == NONE {
             return self.g.prefix(ty);
         }
-        match self.lt[(ty & (LOCAL - 1)) as usize] {
+        match self.lt[ty.local_number() as usize] {
             Lt::Tuple(_, 0) => "unit type",
             Lt::Tuple(..) => "tuple",
             Lt::Array(..) => "array",
@@ -522,11 +522,11 @@ impl Fx<'_> {
         inner.unwrap_or_else(|| expected_found(&self.kind_of_type(want), &self.kind_of_type(is)))
     }
     fn kind_of_type(&self, ty: Ty) -> String {
-        if ty & LOCAL == 0 || ty == NONE {
+        if !ty.is_local() || ty == NONE {
             return self.g.kind_of_type(ty);
         }
         if !is_ptr(ty) {
-            match self.lt[(ty & (LOCAL - 1)) as usize] {
+            match self.lt[ty.local_number() as usize] {
                 Lt::IntVar => return "integer".into(),
                 Lt::FloatVar => return "floating-point number".into(),
                 Lt::FnDef(f, _) => return self.g.kind_of_item(f).into(),

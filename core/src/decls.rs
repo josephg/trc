@@ -107,8 +107,8 @@ pub fn trait_bounds(g: &G, i: TraitId) {
     // So is what is said of an associated type of one of its own: `<Self::A as B>::C: D`.
     let inner = |b: &Bound| {
         let (mut t, mut n) = (g.bself(b), 0);
-        while let Tk::Proj(a, x) = g.tys[t & BASE] {
-            if mods(t) != 0 || t & LOCAL != 0 {
+        while let Tk::Proj(a, x) = g.tys[t.base()] {
+            if mods(t) != 0 || t.is_local() {
                 return false;
             }
             let (of, x) = (g.atys[a].of, g.own_split(a, x).0);
@@ -141,7 +141,7 @@ pub fn trait_bounds(g: &G, i: TraitId) {
     // And those on the associated types are as good as written there.
     let own = |b: &Bound| {
         let t = g.bself(b);
-        if mods(t) != 0 || t & LOCAL != 0 {
+        if mods(t) != 0 || t.is_local() {
             return None;
         }
         match g.tys[t] {
@@ -344,7 +344,7 @@ fn default_types(g: &'static G, fx: &mut Fx, tr: TraitId) {
         if t == old {
             return new;
         }
-        match g.tys[t & BASE] {
+        match g.tys[t.base()] {
             Tk::Tuple(a, n) if mods(t) == 0 => g.intern_tuple(
                 &g.tylist
                     .slice(a as usize, n as usize)
@@ -429,9 +429,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
             let l = g.tylist.slice(f.params as usize, f.nparams as usize);
             // A body looks at the types itself, but not at what associated types ask for.
             let a = if full {
-                l.iter()
-                    .chain([&f.ret, &f.self_ty])
-                    .any(|t| *t != NONE && *t & BASE >= t::NPRIM)
+                l.iter().chain([&f.ret, &f.self_ty]).any(|t| *t != NONE && t.base() >= t::NPRIM)
             } else {
                 (f.body == 0 || own) && l.iter().chain([&f.ret]).any(j)
             };

@@ -93,7 +93,7 @@ impl G {
         if mods(t) != 0 {
             return self.names_adt(self.deref(t).1, adt);
         }
-        if t & LOCAL != 0 {
+        if t.is_local() {
             return false;
         }
         let any = |a: u32, n: u32| {

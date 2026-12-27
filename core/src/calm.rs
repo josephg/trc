@@ -39,7 +39,7 @@ impl Fx<'_> {
         if t < t::NPRIM {
             return SEEN;
         }
-        if t == NONE || t & LOCAL != 0 {
+        if t == NONE || t.is_local() {
             return SEEN | LIVES | OBJECT | OPEN | HIDDEN | MARKED;
         }
         if mods(t) != 0 {
@@ -51,7 +51,7 @@ impl Fx<'_> {
     }
     /// The same, at once if `t` has no pointer in front and was asked for before.
     fn tl_about_known(&self, t: Ty) -> u32 {
-        if t < t::NPRIM || t & LOCAL != 0 || mods(t) != 0 {
+        if t < t::NPRIM || t.is_local() || mods(t) != 0 {
             return self.tl_about(t);
         }
         let old = self.tl.known.about.borrow().get(t as usize);
@@ -177,7 +177,7 @@ impl Fx<'_> {
                     break;
                 };
             }
-            if t & LOCAL != 0 && self.is_var(t) {
+            if t.is_local() && self.is_var(t) {
                 return false;
             }
             match self.lk_any(t) {
@@ -188,7 +188,7 @@ impl Fx<'_> {
                     self.is_param(t)
                         && self.env.iter().any(|b| {
                             b.tr.is_trait()
-                                && b.args & LOCAL == 0
+                                && !b.args.is_local()
                                 && asks(b)
                                 && g.trargs(b.tr.expect_trait(), &b.args)[0] == t
                         })
@@ -283,7 +283,7 @@ impl Fx<'_> {
             return true;
         }
         let t = self.sh(t);
-        if t == NONE || t & LOCAL != 0 {
+        if t == NONE || t.is_local() {
             return matches!(self.lk_any(t), Lt::IntVar | Lt::FloatVar);
         }
         let of = self.tl_about(t);
@@ -305,7 +305,7 @@ impl Maker<'_, '_> {
     }
     /// `G::life_slots`, which is asked for often.
     pub(super) fn slots(&self, t: Ty) -> u32 {
-        if t == NONE || t & LOCAL != 0 {
+        if t == NONE || t.is_local() {
             return self.g.life_slots(t);
         }
         self.about(t) >> COUNT
@@ -404,7 +404,7 @@ impl Maker<'_, '_> {
         if old & VARIES != 0 {
             return old & SHRINKS != 0;
         }
-        if mods(t) != 0 && t != NONE && t & LOCAL == 0 {
+        if mods(t) != 0 && t != NONE && !t.is_local() {
             let (k, to) = self.g.deref(t);
             if k != MUTREF {
                 return self.shrinks(to);

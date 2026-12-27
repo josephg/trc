@@ -123,7 +123,7 @@ impl G {
     }
     /// A struct or enum in the (global) type `t` that is not visible in all of the area `from`.
     pub fn hidden(&self, t: Ty, from: u32) -> Option<&Adt> {
-        if t == NONE || t & LOCAL != 0 || self.gp(t & BASE) & 128 == 0 {
+        if t == NONE || t.is_local() || self.gp(t.base()) & 128 == 0 {
             return None;
         }
         let list = |a: u32, n: u32| {
@@ -133,7 +133,7 @@ impl G {
                 .find_map(|t| self.hidden(*t, from))
         };
         let adt = |a: AdtId| Some(&self.adts[a]).filter(|a| !self.open(a.vis) && !self.is_visible(a.vis, from));
-        match self.tys[t & BASE] {
+        match self.tys[t.base()] {
             Tk::Struct(a) | Tk::Enum(a) => adt(a),
             Tk::App(a, s, n) => adt(a).or_else(|| list(s, n)),
             Tk::Tuple(s, n) => list(s, n),
@@ -157,12 +157,12 @@ impl G {
     }
     /// A struct or enum of this crate in the (global) type `t` that is not `pub`.
     fn not_pub(&self, t: Ty) -> Option<&Adt> {
-        if t == NONE || t & LOCAL != 0 || t & BASE < t::NPRIM {
+        if t == NONE || t.is_local() || t.base() < t::NPRIM {
             return None;
         }
         let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().find_map(|t| self.not_pub(*t));
         let adt = |a: AdtId| Some(&self.adts[a]).filter(|x| a >= self.base.adts && x.vis != 0);
-        match self.tys[t & BASE] {
+        match self.tys[t.base()] {
             Tk::Struct(a) | Tk::Enum(a) => adt(a),
             Tk::App(a, s, n) => adt(a).or_else(|| list(s, n)),
             Tk::Tuple(s, n) => list(s, n),
@@ -173,7 +173,7 @@ impl G {
     /// A trait of this crate that is not public and of which `t` names an associated type.
     #[cold]
     fn private_proj(&self, t: Ty) -> Option<&Trait> {
-        if t == NONE || t & LOCAL != 0 || !self.hasj(t) {
+        if t == NONE || t.is_local() || !self.hasj(t) {
             return None;
         }
         let list = |a: u32, n: u32| {
@@ -182,7 +182,7 @@ impl G {
                 .iter()
                 .find_map(|t| self.private_proj(*t))
         };
-        match self.tys[t & BASE] {
+        match self.tys[t.base()] {
             Tk::Proj(i, e) => {
                 let own = self.atys[i].of.as_trait().filter(|tr| *tr >= self.base.traits);
                 let private = own.map(|tr| &self.traits[tr]);
@@ -201,7 +201,7 @@ impl G {
     /// `v`, or the smallest area of a trait that an object in `t` is of.
     #[cold]
     fn dyn_area(&self, t: Ty, v: u32) -> u32 {
-        if t == NONE || t & LOCAL != 0 || t & BASE < t::NPRIM {
+        if t == NONE || t.is_local() || t.base() < t::NPRIM {
             return v;
         }
         let list = |a: u32, n: u32| {
@@ -210,10 +210,10 @@ impl G {
                 .iter()
                 .fold(v, |v, t| self.dyn_area(*t, v))
         };
-        match self.tys[t & BASE] {
+        match self.tys[t.base()] {
             Tk::App(_, s, n) | Tk::Tuple(s, n) => list(s, n),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.dyn_area(e, v),
-            Tk::Dyn(..) => self.dyn_bounds(t & BASE).iter().filter(|b| b.tr.is_trait()).fold(v, |v, b| {
+            Tk::Dyn(..) => self.dyn_bounds(t.base()).iter().filter(|b| b.tr.is_trait()).fold(v, |v, b| {
                 let t = &self.traits[b.tr.expect_trait()];
                 self.narrower(v, self.names.get(t.module, t.name).tvis)
             }),
@@ -245,7 +245,7 @@ impl G {
                 }
             }
         }
-        if self.gp(ty & BASE) & 128 == 0 {
+        if self.gp(ty.base()) & 128 == 0 {
             return;
         }
         let v = self.trargs(tr, &args).iter().fold(

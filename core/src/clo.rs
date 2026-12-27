@@ -230,7 +230,7 @@ impl Fx<'_> {
                 let Some(i) = self.env.iter().position(|b| {
                     b.tr == tr && {
                         let x = self.pair(b.args).0;
-                        x == t || (x | t) & LOCAL != 0 && self.same(x, t) == 2
+                        x == t || Ty::any_local([x, t]) && self.same(x, t) == 2
                     }
                 }) else {
                     continue;
@@ -259,7 +259,7 @@ impl Fx<'_> {
                 let i = self.telem(t, s, 0);
                 self.callable(i)
             }
-            Lt::Link(_) if t & LOCAL == 0 && matches!(self.g.tys[t], Tk::Closure(..)) => {
+            Lt::Link(_) if !t.is_local() && matches!(self.g.tys[t], Tk::Closure(..)) => {
                 if self.pclos.is_empty() {
                     return self.g.callable(t);
                 }
@@ -282,7 +282,7 @@ impl Fx<'_> {
             }
             t = self.sh(inner);
         }
-        if t & LOCAL != 0 || self.pclos.is_empty() || !matches!(self.g.tys[t], Tk::Closure(..)) {
+        if t.is_local() || self.pclos.is_empty() || !matches!(self.g.tys[t], Tk::Closure(..)) {
             return;
         }
         let c = self.clo_of(t);
@@ -330,7 +330,7 @@ impl Fx<'_> {
     pub(super) fn lending(&self, t: Ty) -> bool {
         let t = self.sh(t);
         !self.pclos.is_empty()
-            && t & LOCAL == 0
+            && !t.is_local()
             && mods(t) == 0
             && matches!(self.g.tys[t], Tk::Closure(..))
             && self.clo_of(t).lends != Lends::No
@@ -491,11 +491,11 @@ impl Fx<'_> {
                 let (a, r) = self.pair(b.args);
                 let (f, p) = self.pair(a);
                 if self.sh(f) == w {
-                    if ps.is_none_or(|q| q == p || self.norm(p, false) & LOCAL == 0) {
+                    if ps.is_none_or(|q| q == p || !self.norm(p, false).is_local()) {
                         ps = Some(p);
                     }
                     ret = Some(r);
-                    if self.norm(p, false) & LOCAL == 0 {
+                    if !self.norm(p, false).is_local() {
                         break;
                     }
                 }
@@ -506,7 +506,7 @@ impl Fx<'_> {
             }
             if is_fn_trait(b.tr) {
                 let p = self.pair(b.args).1;
-                if ps.is_none_or(|q| self.norm(q, false) & LOCAL != 0 && self.norm(p, false) & LOCAL == 0) {
+                if ps.is_none_or(|q| self.norm(q, false).is_local() && !self.norm(p, false).is_local()) {
                     ps = Some(p);
                 }
                 continue;
@@ -561,7 +561,7 @@ impl Fx<'_> {
     fn note_unsized_values(&mut self, f: FnId, args: &[Ty], tk: u32) {
         let fun = &self.g.fns[f];
         for ty in self.g.tylist.slice(fun.params as usize, fun.nparams as usize) {
-            let number = ty.wrapping_sub(t::PARAM0);
+            let number = ty.param_number();
             let Some(arg) = args.get(number as usize) else { continue };
             if number < 64 && self.relaxed_of(f) >> number & 1 != 0 && !self.has_feat(crate::mac::UNSZ) {
                 self.unsized_values.push((*arg, tk));
@@ -740,7 +740,7 @@ impl Fx<'_> {
         match self.lk_any(t) {
             Lt::FnDef(..) => true,
             Lt::Link(_) => {
-                t & LOCAL == 0
+                !t.is_local()
                     && mods(t) == 0
                     && matches!(self.g.tys[t], Tk::Closure(..))
                     && self.clo_of(t).caps.is_empty()
@@ -937,10 +937,10 @@ impl Fx<'_> {
     /// Backend<Layout = T>`. Only a field is asked
     /// that: its type was read where nobody knew of the bound.
     fn said_same(&self, w: Ty, f: Ty) -> bool {
-        self.env.iter().filter(|b| !b.tr.is_trait() && b.args & LOCAL == 0).any(|b| {
+        self.env.iter().filter(|b| !b.tr.is_trait() && !b.args.is_local()).any(|b| {
             let (a, t) = self.g.pair(b.args);
             t == w
-                && (a | f) & LOCAL == 0
+                && !Ty::any_local([a, f])
                 && !self.g.hasp(a)
                 && self.g.type_by_impl(b.tr.expect_item(), a, &[], 0) == Some(f)
         })
@@ -1054,7 +1054,7 @@ impl Fx<'_> {
                 .filter(move |im| g.trargs(tr, &im.args)[1] != t)
         };
         let t = self.sh(t);
-        let impls: Vec<TImpl> = if t & LOCAL == 0 {
+        let impls: Vec<TImpl> = if !t.is_local() {
             of_others(t).collect()
         } else {
             (0..t::NPRIM)
@@ -1085,7 +1085,7 @@ impl Fx<'_> {
                 }
             }
         }
-        if x & LOCAL != 0
+        if x.is_local()
             && (matches!(self.lk_any(x), Lt::IntVar) && (shift || !is_int(y))
                 || matches!(self.lk_any(x), Lt::FloatVar) && !is_float(y))
         {
@@ -1141,7 +1141,7 @@ impl Fx<'_> {
             return self.coerce_struct(e, to, from);
         }
         // An enum without fields that is not held in a register, because of its alignment.
-        if let (Some(a), true) = (self.adt_of(from), is_int(to) && from & LOCAL == 0) {
+        if let (Some(a), true) = (self.adt_of(from), is_int(to) && !from.is_local()) {
             let x = self.g.adts[a];
             if x.is_enum()
                 && x.drop.is_none()
@@ -1207,7 +1207,7 @@ impl Fx<'_> {
     #[cold]
     fn marked_const(&self, ty: Ty) -> bool {
         let g = self.g;
-        if self.cur.is_none() || self.sh(ty).wrapping_sub(t::PARAM0) >= t::NPARAM {
+        if self.cur.is_none() || !self.sh(ty).is_param() {
             return true;
         }
         let f = &g.fns[self.cur.unwrap()];
@@ -1231,7 +1231,7 @@ impl Fx<'_> {
     /// Is it a closure that says `const`?
     #[cold]
     fn const_closure(&self, t: Ty) -> bool {
-        t & LOCAL == 0 && mods(t) == 0 && matches!(self.g.tys[t], Tk::Closure(c, _) if self.g.clos[c].konst)
+        !t.is_local() && mods(t) == 0 && matches!(self.g.tys[t], Tk::Closure(c, _) if self.g.clos[c].konst)
     }
     /// Calls the value `e`; the cursor is at `(`.
     #[inline(never)]
@@ -1460,7 +1460,7 @@ impl Fx<'_> {
     pub(super) fn may_impl_fn(&self, t: Ty) -> bool {
         mods(t) != 0
             || matches!(self.lk_any(t), Lt::App(..))
-            || t & LOCAL == 0 && matches!(self.g.tys[t], Tk::Struct(_) | Tk::Enum(_))
+            || !t.is_local() && matches!(self.g.tys[t], Tk::Struct(_) | Tk::Enum(_))
     }
     /// Are the methods of the `Fn` traits there for this text?
     #[cold]
@@ -1482,7 +1482,7 @@ impl Fx<'_> {
     pub(super) fn fn_tuple(&self, gv: u32, tk: u32) {
         let t = self.sh(self.ltl[gv as usize + 1]);
         let ok = |t: Ty| {
-            t & LOCAL == 0 && matches!(self.g.tys[t], Tk::Param(_) | Tk::Proj(..))
+            !t.is_local() && matches!(self.g.tys[t], Tk::Param(_) | Tk::Proj(..))
                 || matches!(self.lk(t), Lt::Var | Lt::Tuple(..) | Lt::Opq(..))
         };
         if mods(t) != 0 || t != t::UNIT && !ok(t) {
@@ -1664,7 +1664,7 @@ impl Fx<'_> {
     }
     fn sig_open(&mut self, pt: Ty) -> bool {
         let (p, r) = self.expected_sig(pt);
-        let open = |s: &Self, t: Option<Ty>| t.is_some_and(|t| s.norm(t, false) & LOCAL != 0);
+        let open = |s: &Self, t: Option<Ty>| t.is_some_and(|t| s.norm(t, false).is_local());
         open(self, p) || open(self, r)
     }
     /// Where each of the arguments from the cursor on starts, and the `)`. Commas between the bars of a closure or in
@@ -1971,7 +1971,7 @@ impl Fx<'_> {
                 let t = if self.eat(k::COLON) {
                     let t = self.ty();
                     if let Some(e) = e {
-                        if (t | self.norm(e, false)) & LOCAL != 0 {
+                        if (t | self.norm(e, false)).is_local() {
                             self.unify(t, e);
                         }
                     }
@@ -2009,7 +2009,7 @@ impl Fx<'_> {
                 self.err("expected `{`");
             }
             if let Some(e) = eret {
-                if (t | self.norm(e, false)) & LOCAL != 0 {
+                if (t | self.norm(e, false)).is_local() {
                     self.unify(t, e);
                 }
             }
@@ -2143,7 +2143,7 @@ impl Fx<'_> {
     fn is_once(&self, t: Ty) -> bool {
         let t = self.sh(t);
         !self.pclos.is_empty()
-            && t & LOCAL == 0
+            && !t.is_local()
             && mods(t) == 0
             && matches!(self.g.tys[t], Tk::Closure(..))
             && self.clo_of(t).once
@@ -2757,12 +2757,12 @@ impl Fx<'_> {
         }
         if let Var(l) = x.v() {
             let t = self.norm(x.ty(), false);
-            if t & LOCAL == 0 && self.cls(t) == Cls::Agg {
+            if !t.is_local() && self.cls(t) == Cls::Agg {
                 let y = &mut self.b.locals[l as usize];
                 y.ty = t;
                 y.flags |= MEM;
                 x.set_v(L(mk(ADDR, l), 0));
-            } else if t & LOCAL != 0 && self.b.locals[l as usize].flags & (MEM | PAIR) == MEM {
+            } else if t.is_local() && self.b.locals[l as usize].flags & (MEM | PAIR) == MEM {
                 x.set_v(L(mk(ADDR, l), 0)); // `[(D, {integer}); 2]`
             }
         }
@@ -2777,7 +2777,7 @@ impl Fx<'_> {
     }
     /// Is it a pointer that has a length or a vtable in some instances of this body?
     pub(super) fn may_fat(&self, t: Ty) -> bool {
-        t != NONE && mods(t) != 0 && mods(t) >> 3 == 0 && t & BASE >= t::PARAM0 && self.may_open(t & BASE)
+        t != NONE && mods(t) != 0 && mods(t) >> 3 == 0 && t.base() >= t::PARAM0 && self.may_open(t.base())
     }
     fn is_raw(&self, t: Ty) -> bool {
         let t = self.sh(t);
@@ -3277,7 +3277,7 @@ impl Fx<'_> {
                             } else {
                                 let e = self.norm(ins.ty, true);
                                 let n = self.ln(Len::of_bits(x[3]));
-                                if e & LOCAL != 0 || Self::ln_open(n) {
+                                if e.is_local() || Self::ln_open(n) {
                                     NONE
                                 } else {
                                     self.g.intern(Tk::Array(e, n))
@@ -4098,7 +4098,7 @@ impl Fx<'_> {
         if !it.reborrow && mods(ty) != 0 && self.der(ty).0 == REF {
             let from = match nodes[it.at.node as usize].step {
                 Step::Var(_) => e.ty(),
-                Step::Field(i, t) if t & LOCAL == 0 => {
+                Step::Field(i, t) if !t.is_local() => {
                     self.g.all_fields(t).iter().find(|x| x.1 == i).map_or(ty, |x| x.2)
                 }
                 _ => ty,
@@ -4152,7 +4152,7 @@ impl Fx<'_> {
                 }
                 fail(tk, format!("type annotations needed for a cast to `{}`", self.tn(t)));
             }
-            let en = mods(t) == 0 && t & LOCAL == 0 && self.adt_of(t).is_some() && self.cls(t) == Cls::Scalar;
+            let en = mods(t) == 0 && !t.is_local() && self.adt_of(t).is_some() && self.cls(t) == Cls::Scalar;
             let thin = mods(t) != 0 && self.der(t).0 > MUTREF && self.cls(t) == Cls::Scalar;
             let ptr = thin || matches!(self.lk_any(t), Lt::FnPtr(_, _));
             let ok = is_int(t) || is_float(t) || !fl && (t == t::BOOL || t == t::CHAR || ptr || en);
@@ -4169,21 +4169,21 @@ impl Fx<'_> {
             let (a, b) = (self.norm(a, true), self.norm(b, true));
             // An opaque type of this fn is what the body gives it.
             let own = |t: Ty| {
-                if t & LOCAL != 0 || mods(t) != 0 || self.hid.is_empty() {
+                if t.is_local() || mods(t) != 0 || self.hid.is_empty() {
                     t
                 } else if let Tk::Proj(it, _) = g.tys[t] {
                     self.hid
                         .iter()
                         .find(|h| h.0 == it && h.2 == NONE)
                         .map(|h| self.norm(h.1, true))
-                        .filter(|t| t & LOCAL == 0)
+                        .filter(|t| !t.is_local())
                         .unwrap_or(t)
                 } else {
                     t
                 }
             };
             let (a, b) = (own(a), own(b));
-            if a == b || (a | b) & LOCAL != 0 {
+            if a == b || Ty::any_local([a, b]) {
                 continue;
             }
             self.made_mutable(a, b, tk);
@@ -4237,7 +4237,7 @@ impl Fx<'_> {
         let mut l = std::mem::take(&mut self.pclos);
         let known = |s: &Self, t: Ty, tk: u32| {
             let t = s.norm(t, true);
-            if t & LOCAL != 0 {
+            if t.is_local() {
                 fail(tk, "type annotations needed");
             }
             t

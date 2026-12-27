@@ -671,7 +671,7 @@ impl crate::fx::Fx<'_> {
         let g = self.g;
         let s = if many { "s" } else { "" };
         if let Some(a) = self.adt_of(t) {
-            let known = t & LOCAL == 0;
+            let known = !t.is_local();
             if known && g.is_box(t) {
                 return self.needs_use(g.boxed(t), many).map(|n| format!("boxed {n}"));
             }
@@ -702,7 +702,7 @@ impl crate::fx::Fx<'_> {
             }
             return Some(format!("`{}`", g.name(a.name)));
         }
-        if t & LOCAL != 0 || mods(t) != 0 {
+        if t.is_local() || mods(t) != 0 {
             return None;
         }
         match g.tys[t] {
@@ -751,7 +751,7 @@ impl crate::fx::Fx<'_> {
     }
     fn no_value(&self, t: Ty) -> bool {
         t == t::NEVER
-            || t & LOCAL == 0 && mods(t) == 0 && matches!(self.g.tys[t], Tk::Enum(a) if self.g.adts[a].nvariants == 0)
+            || !t.is_local() && mods(t) == 0 && matches!(self.g.tys[t], Tk::Enum(a) if self.g.adts[a].nvariants == 0)
     }
     /// `let` with the pattern `pat..eq` and without a type gets a value of type `t`.
     #[cold]
@@ -1950,7 +1950,7 @@ impl crate::fx::Fx<'_> {
                 own.is_subset(&asked) || own.is_subset(&with_supers(g, asked))
             }
             // Another way to write an opaque type.
-            Some(_) => matches!(g.tys[f.ret & BASE], Tk::Proj(..)),
+            Some(_) => matches!(g.tys[f.ret.base()], Tk::Proj(..)),
             None => false,
         };
         if same {

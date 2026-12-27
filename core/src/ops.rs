@@ -42,8 +42,8 @@ impl<'g> Fx<'g> {
             let t = self.sh(t);
             mods(t) == 0
                 && (t < t::NPRIM && t != t::STR && t != t::UNIT
-                    || t & LOCAL != 0
-                        && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::Var | Lt::IntVar | Lt::FloatVar))
+                    || t.is_local()
+                        && matches!(self.lt[t.local_number() as usize], Lt::Var | Lt::IntVar | Lt::FloatVar))
                 || mods(t) == 0 && matches!(self.lk(t), Lt::FnPtr(_, _))
                 || mods(t) != 0 && self.der(t).0 > MUTREF
         }
@@ -168,7 +168,7 @@ impl<'g> Fx<'g> {
             && !self.is_var(a)
             && self.g.tok(self.p - 1).kind() == k::INT
             && matches!(r.v(), S(_))
-            && b & LOCAL != 0
+            && b.is_local()
             && matches!(self.lk_any(b), Lt::IntVar)
         {
             let l = self.tuple(&[a, t::I32]);
@@ -186,7 +186,7 @@ impl<'g> Fx<'g> {
         let b = self.sh(r.ty());
         if mods(b) == 0
             && !matches!(self.lk_any(b), Lt::FnDef(..))
-            && !(b & LOCAL == 0 && matches!(self.g.tys[b], Tk::Closure(..)))
+            && !(!b.is_local() && matches!(self.g.tys[b], Tk::Closure(..)))
             || self.is_var(l)
         {
             return r;
@@ -261,12 +261,12 @@ impl<'g> Fx<'g> {
             let t = s.sh(e.ty());
             let (k, i) = if mods(t) == 0 { (0, t) } else { s.der(t) };
             let i = s.sh(i);
-            let n = is_int(i) || i & LOCAL != 0 && mods(i) == 0 && matches!(s.lk(i), Lt::IntVar);
+            let n = is_int(i) || i.is_local() && mods(i) == 0 && matches!(s.lk(i), Lt::IntVar);
             (k <= REF && (n || s.is_flo(i))).then_some((k, i, n))
         };
         let ((a, x, n), (b, y, m)) = (at(self, l)?, at(self, r)?);
         let shift = tk == k::SHL || tk == k::SHR;
-        if n != m || !n && tk > k::MINUS || x & LOCAL == 0 && y & LOCAL == 0 && !shift && x != y {
+        if n != m || !n && tk > k::MINUS || !x.is_local() && !y.is_local() && !shift && x != y {
             return None;
         }
         let (l, r) = (self.rv(l), self.rv(r));
@@ -308,8 +308,8 @@ impl<'g> Fx<'g> {
             let tb = tk - k::MULEQ + k::STAR;
             if tb == k::SHL
                 || tb == k::SHR
-                || self.sh(r.ty()) & LOCAL != 0
-                || mods(self.sh(r.ty())) != 0 && self.sh(self.der(self.sh(r.ty())).1) & LOCAL != 0
+                || self.sh(r.ty()).is_local()
+                || mods(self.sh(r.ty())) != 0 && self.sh(self.der(self.sh(r.ty())).1).is_local()
             {
                 if let Some((l, r)) = self.lit_refs(tb, at, r) {
                     self.tl.given.truncate(given);
@@ -353,7 +353,7 @@ impl<'g> Fx<'g> {
     }
     /// Enums without fields that derive the comparison: registers are compared.
     fn cmp_tag(&self, o: u8, t: Ty) -> bool {
-        t & LOCAL == 0
+        !t.is_local()
             && mods(t) == 0
             && t >= t::NPRIM
             && self
@@ -562,7 +562,7 @@ impl<'g> Fx<'g> {
             l = self.deref(l);
             r = self.deref(r);
         }
-        if r.ty() & LOCAL != 0 {
+        if r.ty().is_local() {
             if !self.castv.is_empty() {
                 self.told_op(self.binat | RIGHT, r.ty());
             }
@@ -578,7 +578,7 @@ impl<'g> Fx<'g> {
         }
         if self.prim(a) && self.prim(b) || a == b && self.cmp_tag(o, a) {
             self.must(a, b);
-            if a >= t::NPRIM && a & LOCAL == 0 {
+            if a >= t::NPRIM && !a.is_local() {
                 (l, r) = (self.glance(l), self.glance(r));
             }
             if self.wide(a) {
@@ -694,7 +694,7 @@ impl<'g> Fx<'g> {
             // All objects have one head.
             let (g, mut l) = (self.g, self.g.impls_for(tr, self.head(t), || None));
             while let Some((_, im)) = l.next(g) {
-                if matches!(g.tys[g.trargs(tr, &im.args)[0] & BASE], Tk::Dyn(e, ..) if e == d) {
+                if matches!(g.tys[g.trargs(tr, &im.args)[0].base()], Tk::Dyn(e, ..) if e == d) {
                     return true;
                 }
             }
@@ -1282,7 +1282,7 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     fn for_later(&mut self, label: u32, pat: u32, t: Ty, tk: u32, div: bool) -> E {
-        if t & LOCAL == 0 {
+        if !t.is_local() {
             fail(tk, "type annotations needed");
         }
         self.casts.push((t, tk, NONE));

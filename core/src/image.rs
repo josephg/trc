@@ -571,7 +571,7 @@ fn forget_opaques(g: &G) {
             continue;
         }
         let own = i >= b.atys;
-        if own && g.told_by_const(i) || !own && (hidden - 1) & BASE < b.tys {
+        if own && g.told_by_const(i) || !own && (hidden - 1).base() < b.tys {
             continue;
         }
         g.atys.at(i).hid = 0;
@@ -593,7 +593,7 @@ fn opaque_impls(g: &G) -> Vec<(u32, u32)> {
     }
     let is_opaque = |i: &TImplId| {
         let x = &g.timpls[*i];
-        g.hasj(x.args) && matches!(g.tys[g.trargs(x.tr, &x.args)[0] & BASE], Tk::Proj(it, _) if g.opaque(it))
+        g.hasj(x.args) && matches!(g.tys[g.trargs(x.tr, &x.args)[0].base()], Tk::Proj(it, _) if g.opaque(it))
     };
     g.own_timpls().filter(is_opaque).map(|i| (i.bits(), 0)).collect()
 }
@@ -643,10 +643,10 @@ fn close(g: &G) {
     };
     g.cbodies.lock().unwrap().retain(|_, k| !k.insts.iter().any(forgotten));
     let gp = |t: Ty| {
-        if t == NONE || t & BASE >= LOCAL {
+        if t == NONE || !t.base().is_row() {
             0
         } else {
-            g.gp.raw_get(t & BASE) & 128
+            g.gp.raw_get(t.base()) & 128
         }
     };
     for t in b.tys..g.tys.len() as Ty {

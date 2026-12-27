@@ -493,7 +493,7 @@ impl Fx<'_> {
     /// A cast from or to one of them.
     #[cold]
     pub(super) fn soft_cast(&mut self, e: E, from: Ty, to: Ty) -> E {
-        let from = if from & LOCAL != 0 && matches!(self.lk_any(from), Lt::FloatVar) {
+        let from = if from.is_local() && matches!(self.lk_any(from), Lt::FloatVar) {
             self.must(if from_lit(self, e) { to } else { t::F64 }, from);
             self.sh(from)
         } else {
@@ -505,7 +505,7 @@ impl Fx<'_> {
         if self.is_var(from) && !matches!(self.lk_any(from), Lt::IntVar) {
             self.err("type annotations needed");
         }
-        let int = is_int(from) || from & LOCAL != 0;
+        let int = is_int(from) || from.is_local();
         if !(int || is_float(from)) || !(is_int(to) || is_float(to)) {
             return self.bad_cast(from, to);
         }

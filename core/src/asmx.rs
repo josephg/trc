@@ -767,7 +767,7 @@ impl Fx<'_> {
     /// which for an `asm!` of two instructions in a loop took most of the time. All of it too if `t` is not known yet.
     fn narrow(&self, t: Ty) -> u32 {
         let t = self.norm(t, false);
-        if t & LOCAL != 0 {
+        if t.is_local() {
             return 0;
         }
         match self.g.layout(t).size {
@@ -856,7 +856,7 @@ impl Fx<'_> {
                 .insts
                 .get(ri(r))
                 .filter(|k| rk(r) == TMP && k.op == op::FNADDR)
-                .and_then(|k| match g.tys[k.b & BASE] {
+                .and_then(|k| match g.tys[k.b.base()] {
                     Tk::FnDef(f, _) => Some(f),
                     _ => None,
                 })
@@ -959,7 +959,7 @@ impl Fx<'_> {
                 t
             }
         };
-        (a | b) & LOCAL != 0 || a == b || f(a) == f(b) || {
+        Ty::any_local([a, b]) || a == b || f(a) == f(b) || {
             let n = |t: Ty| self.g.layout(t);
             f(a) == t::USIZE && f(b) == t::USIZE || is_int(a) && is_int(b) && n(a).size == n(b).size
         }
@@ -967,7 +967,7 @@ impl Fx<'_> {
     /// The type of an operand, if it may be one. It may be known only at the end of the body.
     fn asm_type(&mut self, t: Ty, c: Class, q: u32, input: bool) -> Ty {
         let ty = self.norm(t, false);
-        if ty & LOCAL != 0 {
+        if ty.is_local() {
             self.asms.push((ty, c, q, input));
             return ty;
         }
@@ -978,7 +978,7 @@ impl Fx<'_> {
     pub(super) fn asm_settle(&mut self) {
         for (t, c, q, input) in std::mem::take(&mut self.asms) {
             let ty = self.norm(t, true);
-            if ty & LOCAL != 0 {
+            if ty.is_local() {
                 fail(q, "type annotations needed");
             }
             self.asm_known(ty, c, q, input);
@@ -990,7 +990,7 @@ impl Fx<'_> {
             return;
         }
         let mut x = ty;
-        if let Tk::App(a, l, _) = g.tys[x & BASE] {
+        if let Tk::App(a, l, _) = g.tys[x.base()] {
             if mods(x) == 0 && g.is_lang(a, La::MAYBE_UNINIT) {
                 x = g.tylist[l as usize];
             }

@@ -32,7 +32,7 @@ fn open_base(g: &G, rlx: Option<u64>, t: Ty) -> bool {
     let Some(mask) = rlx.filter(|_| mods(t) == 0) else {
         return false;
     };
-    if t.wrapping_sub(t::PARAM0) < t::NPARAM {
+    if t.is_param() {
         return t - t::PARAM0 < 64 && mask >> (t - t::PARAM0) & 1 != 0;
     }
     if t >= t::NPRIM && g.tail(t) == OPEN_TAIL {
@@ -508,11 +508,7 @@ impl Flat {
         let x = i.b as usize;
         let e = &f.k.extra[x..];
         let na = (e[0] & NARGS) as usize;
-        let lt: Vec<Ty> = k
-            .ltres
-            .iter()
-            .map(|t| if t & LOCAL != 0 { *t } else { g.subst(*t, l) })
-            .collect();
+        let lt: Vec<Ty> = k.ltres.iter().map(|t| if t.is_local() { *t } else { g.subst(*t, l) }).collect();
         // What is passed, one per register, but where that depends on the types.
         let mut args = vec![];
         for j in 0..na {

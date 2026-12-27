@@ -201,7 +201,7 @@ impl Fx<'_> {
     }
     fn span(&self, x: &Pn) -> Option<Span> {
         let ty = self.norm(x.ty, true);
-        if ty & LOCAL != 0 {
+        if ty.is_local() {
             return None;
         }
         let (lo, hi) = self.limits_of(ty)?;
