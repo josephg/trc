@@ -6,8 +6,8 @@
 
 Builds COMMIT on the test machine and runs a sample of the tests there for every kind of target and
 optimisation. The whole tools/check.sh has failed for branches that were tested in only one of these ways.
-The sample is every ninth program, all tests that COMMIT added or changed since main, all wrong programs, the tests of the real
-library, and the scripts of tests/scripts.txt.
+All our programs run plain and with -O on Linux, and all wrong programs are rejected. For the other ways it is every ninth program and
+all tests that COMMIT added or changed since main. Then the tests of the real library, and the scripts of tests/scripts.txt.
 Eight steps run at the same time, or as many as -j says. For each one that fails, its first lines are shown and how to run it alone.
 
 The copy of the sources there, ~/src/derust/target/check/quick/COMMIT-PROCESS, is removed at the end.
@@ -144,7 +144,9 @@ def all_steps(setup, changed):
     steps = []
     for name, options in [("", ""), *OPTIONS.items()]:
         for target, short, more in [(LINUX, "linux", for_linux), (WASM, "wasm", "")]:
-            steps.append((f"{short}{name}", f"tests/target.sh {compiler} {target} {programs} {more}", {"FLAGS": options}))
+            # All of our programs here, plain and with -O, as each mended bug has one: a quarter of a minute. Else a sample.
+            which = shlex.join(all_programs) if target == LINUX and name in ("", "-O") else programs
+            steps.append((f"{short}{name}", f"tests/target.sh {compiler} {target} {which} {more}", {"FLAGS": options, "JOBS": "16" if which != programs else "4"}))
     # Without the places of panics, which on wasm are in globals. One reads them.
     quiet = shlex.join(f for f in shlex.split(programs) if f != "tests/run_bugs/derive_track.rs")
     steps.append(("wasm-quiet", f"tests/target.sh {compiler} {WASM} {quiet}", {"FLAGS": "--no-panic-messages"}))
