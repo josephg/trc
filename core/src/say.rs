@@ -369,12 +369,7 @@ impl Fx<'_> {
             if self.norm(is, true) == wants {
                 continue;
             }
-            let g = self.g;
-            let at = (0..tk)
-                .rev()
-                .find(|q| g.tok(*q) == kw(s::AS))
-                .map_or(tk, |q| crate::attr::expr_start(g, q, false));
-            fail(at, format!("casting `{}` as `{}` is invalid", self.tn(from), self.tn(to)));
+            self.wrong_cast(from, to, self.start_of_cast(tk));
         }
     }
     /// Does the operand at `q` of a unary operator begin with a name or a string, so that what is wanted of the result

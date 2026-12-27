@@ -14,7 +14,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 # A panic is in a macro of the library, whose text we do not have; two places of the error stand in another order; rustc
 # has a label without text, which only JSON shows; changes within a text are told as of the whole text.
-OTHER_JSON = {"constants.rs", "brackets_mixed.rs", "left_out.rs", "placeholders.rs", "format_texts.rs"}
+OTHER_JSON = {"constants.rs", "brackets_mixed.rs", "left_out.rs", "placeholders.rs", "format_texts.rs", "operands.rs"}
 sys.path.insert(0, str(HERE.parent / "tools"))
 import json_messages  # noqa: E402
 import messages  # noqa: E402

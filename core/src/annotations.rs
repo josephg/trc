@@ -35,6 +35,10 @@ impl Fx<'_> {
     pub(super) fn note_origins(&mut self, f: usize, gv: u32) {
         let g = self.g;
         let fun = &g.fns[f];
+        // Of a fn that was found for a type that is known there are no variables.
+        if (gv + fun.np as u32) as usize > self.ltl.len() {
+            return;
+        }
         for i in 0..fun.np as u32 {
             let var = self.ltl[(gv + i) as usize];
             // A parameter of the impl is one of the type that it is of.
@@ -205,7 +209,27 @@ impl Fx<'_> {
         let mut open: Vec<Origin> = self.origins.iter().filter(is_open).copied().collect();
         // First what a trait could tell, as the result of `parse`.
         open.sort_by_key(|x| (self.bound_of(x).is_none(), x.tok));
-        let var = match of_bound {
+        // `x.f()`, where the type of `x` has to be known before all is read.
+        let receiver = (e.tok < crate::X0 && g.tok(e.tok.max(1) - 1) == k::DOT)
+            .then(|| self.declared(e.tok - 2))
+            .flatten()
+            .and_then(|at| self.let_types.iter().rev().find(|x| x.0 == at))
+            .and_then(|(_, ty)| self.unsolved_in(*ty));
+        let is_loop = e.tok != 0 && g.tok(e.tok - 1) == kw(s::FOR);
+        if !self.is_at_end() && receiver.is_none() && !is_loop && !self.is_of_closure(e.tok) {
+            // `None.unwrap()`, or the result of something like `parse`.
+            let is_direct = |x: &&Origin| self.is_unsolved(x.var) && self.spot(x.tok).end + 1 == e.tok;
+            let has_bound = |x: &&Origin| self.is_unsolved(x.var) && self.bound_of(x).is_some();
+            let mut in_text = self.origins.iter().filter(|x| x.tok < crate::X0);
+            if e.tok < crate::X0 && !in_text.any(|x| is_direct(&x) || has_bound(&x)) {
+                return if e.more.is_some() {
+                    e
+                } else {
+                    e.label("cannot infer type")
+                };
+            }
+        }
+        let var = match of_bound.or(receiver) {
             Some(var) => var,
             None => match open.first() {
                 Some(first) => self.sh(first.var),
@@ -223,7 +247,8 @@ impl Fx<'_> {
         };
         asked = asked.or_else(|| self.pending.iter().find(asks_for).copied());
         let origin = self.origin_of(var);
-        if let Some(e) = origin.and_then(|origin| self.of_trait_alone(&origin)) {
+        let is_early = !self.is_at_end();
+        if let Some(e) = origin.filter(|_| !is_early).and_then(|origin| self.of_trait_alone(&origin)) {
             return e;
         }
         // An argument of a macro is no part of the value of a `let`, as rustc sees it.
@@ -242,7 +267,10 @@ impl Fx<'_> {
         // The bound of the parameter itself, if no question about it is left.
         let of_param = origin.and_then(|x| self.bound_of(&x));
         let is_given = origin.is_some_and(|x| self.spot(x.tok).is_generic);
-        let tr = asked.map(|ob| ob.tr).filter(|tr| tr & BIND == 0).or(of_param);
+        let tr = asked
+            .map(|ob| ob.tr)
+            .filter(|tr| tr & BIND == 0 && self.tells_types(*tr))
+            .or(of_param);
         let mut notes: Vec<Remark> = vec![];
         let mut code = 282;
         if let Some(tr) = tr {
@@ -322,7 +350,32 @@ impl Fx<'_> {
                 return e;
             };
             let (kind, owner) = self.described(origin.owner, spot.is_method);
-            let label = format!("cannot infer type of the type parameter `{name}` declared on the {kind} `{owner}`");
+            let constant = self.const_param(origin.owner, name);
+            let what = if constant.is_some() {
+                "the value of the const"
+            } else {
+                "type of the type"
+            };
+            let label = format!("cannot infer {what} parameter `{name}` declared on the {kind} `{owner}`");
+            if let Some(at) = constant {
+                code = 284;
+                if g.mine(at) {
+                    let place = crate::fail::Labelled {
+                        tok: at,
+                        extent: Extent::UpTo(g.skip_ty(at + 3)),
+                        label: format!("required by this const generic parameter in `{owner}`"),
+                    };
+                    notes.insert(
+                        0,
+                        Remark {
+                            level: "note",
+                            text: format!("required by a const generic parameter in `{owner}`"),
+                            places: vec![place],
+                            ..Remark::default()
+                        },
+                    );
+                }
+            }
             if !spot.is_generic {
                 // The type stands before the name of its fn, but a variant has the arguments itself.
                 let is_fn_of_type = dk(origin.owner) != d::FN && g.tok(spot.name) >> 6 != g.adts[di(origin.owner)].name;
@@ -333,10 +386,26 @@ impl Fx<'_> {
                     spot.name
                 };
                 let first = names.iter().take_while(|name| *name == "Self").count();
-                let args = names.iter().enumerate().skip(first);
-                let args: Vec<&str> = args.map(|(i, _)| if i == origin.param as usize { TYPE } else { "_" }).collect();
-                let way = vec![Edit::behind(at, format!("::<{}>", args.join(", ")))];
-                notes.push(help(format!("consider specifying a concrete type for the type parameter `{name}`"), way));
+                // Of several the known ones are written as they are, and the others by their names.
+                let given = |i: usize| {
+                    let is_same = |x: &&Origin| x.param as usize == i && x.owner == origin.owner;
+                    let same = self
+                        .origins
+                        .iter()
+                        .filter(|x| self.in_source(x) == Some(origin.tok))
+                        .find(is_same);
+                    let ty = same.map(|x| x.var).filter(|ty| self.unsolved_in(*ty).is_none());
+                    ty.map_or(names[i].clone(), |ty| self.tn(ty))
+                };
+                let (args, text) = if names.len() > first + 1 {
+                    let all: Vec<String> = (first..names.len()).map(given).collect();
+                    (all.join(", "), "consider specifying the generic arguments".to_string())
+                } else if constant.is_some() {
+                    (format!("/* {name} */"), format!("consider specifying a const for the const parameter `{name}`"))
+                } else {
+                    (TYPE.to_string(), format!("consider specifying a concrete type for the type parameter `{name}`"))
+                };
+                notes.push(help(text, vec![Edit::behind(at, format!("::<{args}>"))]));
             }
             CompileError::new(spot.start, "type annotations needed")
                 .marking(Extent::UpTo(spot.name + 1))
@@ -350,6 +419,30 @@ impl Fx<'_> {
         e.with_code(code)
     }
 
+    /// Was all of the body read when nothing told the type?
+    fn is_at_end(&self) -> bool {
+        let g = self.g;
+        let body = if self.cur == NOWN {
+            0
+        } else {
+            g.fns[self.cur as usize].body
+        };
+        body == 0 || self.p >= body + (g.tok(body) >> 6)
+    }
+    /// The word `const` of parameter `param`, if that is one of a constant.
+    fn const_param(&self, owner: Def, name: &str) -> Option<u32> {
+        let g = self.g;
+        let gt = if dk(owner) == d::FN {
+            g.fns[di(owner)].gt
+        } else {
+            g.adts[di(owner)].gt
+        } & !GC;
+        if gt == 0 {
+            return None;
+        }
+        let is_name = |q: &u32| g.tok(q + 1) & 63 == k::IDENT && g.name(g.tok(q + 1) >> 6) == name;
+        (gt..g.skip_angles(gt)).find(|q| g.tok(*q) == kw(s::CONST) && is_name(q))
+    }
     /// The token of an origin in the source, if it is written there and not in the text of a macro.
     fn in_source(&self, origin: &Origin) -> Option<u32> {
         let g = self.g;
@@ -392,12 +485,17 @@ impl Fx<'_> {
         q < crate::X0 && (g.tok(q) == k::OR || matches!(g.tok(q - 1), k::OR | k::COMMA) && g.tok(q) & 63 == k::IDENT)
     }
 
+    /// Does rustc ask for an impl of trait `tr` before it says that a type is not known?
+    fn tells_types(&self, tr: u32) -> bool {
+        let name = self.g.name(self.g.traits[tr as usize].name);
+        !matches!(name, "Sized" | "Fn" | "FnMut" | "FnOnce" | "Send" | "Sync" | "Future" | "IntoFuture")
+    }
     /// The trait that a parameter has to implement.
     fn bound_of(&self, x: &Origin) -> Option<u32> {
         let g = self.g;
         let f = (dk(x.owner) == d::FN).then(|| &g.fns[di(x.owner)])?;
         let is_of_param = |b: &&Bound| b.tr & BIND == 0 && b.args == t::PARAM0 + x.param;
-        let is_told = |b: &&Bound| g.name(g.traits[b.tr as usize].name) != "Sized";
+        let is_told = |b: &&Bound| self.tells_types(b.tr);
         g.bounds
             .slice(f.b0 as usize, f.nb as usize)
             .iter()

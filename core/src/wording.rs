@@ -186,7 +186,8 @@ pub fn no_operator(g: &G, tok: u32, tr: u32, sign: &str, me: &str, others: &[Str
     } else {
         g.unmet_text(tr, me, others)
     };
-    CompileError::new(tok, msg).with_code(369)
+    let other = others.first().map_or(me, |other| other);
+    crate::fx::operands::beside_operator(g, CompileError::new(tok, msg).with_code(369), tok, tr, me, other)
 }
 
 impl G {

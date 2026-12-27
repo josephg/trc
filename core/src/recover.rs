@@ -192,7 +192,7 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
     no_field_beside_missing(g, &mut found);
     no_operand_of_wrong_operator(g, &mut found);
     // An open type may follow from any other error, and rustc tells of one in a body.
-    let open = |e: &CompileError| e.msg.starts_with("type annotations needed");
+    let open = |e: &CompileError| e.msg.starts_with("type annotations needed") || e.has_code("E0790");
     if found.iter().all(open) {
         found.truncate(1);
     } else if found.iter().any(|e| !open(e) && stage(e) < 3) {
@@ -543,7 +543,9 @@ impl Left<'_> {
         if unknown(&e.msg) || unknown(label) || is_signature || told {
             return true;
         }
-        if syntax || names_never(&e.msg) || names_never(label) || e.msg.contains("`~`") {
+        // "cannot apply unary operator `!`" names no type.
+        let is_of_sign = e.has_code("E0600") && !e.msg.ends_with("type `!`");
+        if syntax || !is_of_sign && names_never(&e.msg) || names_never(label) || e.msg.contains("`~`") {
             return true;
         }
         if words(&e.msg).into_iter().any(said) {

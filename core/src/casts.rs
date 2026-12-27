@@ -81,6 +81,14 @@ impl Fx<'_> {
         start
     }
 
+    /// Where the cast begins whose type ends at `end`.
+    #[cold]
+    pub(super) fn start_of_cast(&self, end: u32) -> u32 {
+        let g = self.g;
+        let word = (1..end).rev().find(|q| g.tok(*q) == kw(s::AS));
+        word.map_or(end, |q| self.cast_operand(crate::attr::expr_start(g, q, false), q))
+    }
+
     #[cold]
     pub(super) fn wrong_cast(&self, from: Ty, to: Ty, start: u32) -> ! {
         let place = self.place_of_cast(start);
@@ -199,7 +207,12 @@ impl Fx<'_> {
             return invalid();
         }
 
-        let e = CompileError::new(start, format!("non-primitive cast: `{a}` as `{b}`"));
+        let mut e = CompileError::new(start, format!("non-primitive cast: `{a}` as `{b}`"));
+        if let (true, Some(place)) = (matches!(g.tok(start), k::AND | k::ANDAND), place) {
+            let mut text = String::new();
+            g.write_text(start, place.word, &mut text);
+            e = e.note(format!("casting reference expression `{text}` because `&` binds tighter than `as`"));
+        }
         let (to_kind, to_inner) = self.der(to);
         if to_kind != 0 && !is_reference(from) && self.sh(to_inner) == from {
             let sign = if matches!(to_kind, MUTREF) || b.starts_with("*mut") {

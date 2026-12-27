@@ -324,6 +324,28 @@ pub fn operand_start(g: &G, end: u32) -> u32 {
     }
 }
 
+/// Where the left operand of the operator at `sign` begins.
+#[cold]
+pub fn left_operand(g: &G, sign: u32) -> u32 {
+    let level = crate::fx::prec(g.tok(sign) & 63);
+    let mut start = operand_start(g, sign);
+    loop {
+        let before = g.tok(start - 1);
+        let binds_more = before & 63 == before && crate::fx::prec(before) >= level && crate::fx::prec(before) != 0;
+        if !binds_more || !ends_operand(g.tok(start - 2)) {
+            return start;
+        }
+        start = operand_start(g, start - 1);
+    }
+}
+
+/// The operand of a `-` or `!` that ends at `last`: `a.b()` of `!a.b()`.
+#[cold]
+pub fn sign_before(g: &G, last: u32) -> Option<u32> {
+    let start = operand_start(g, last + 1);
+    matches!(g.tok(start), k::BANG | k::MINUS).then_some(start + 1)
+}
+
 /// Where the right operand of an operator like `sign` begins that ends before `end`.
 #[cold]
 pub fn right_operand(g: &G, end: u32, sign: u32) -> u32 {

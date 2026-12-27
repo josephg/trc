@@ -1,0 +1,361 @@
+//! What is said of values that an operator, an index or a call cannot take.
+use super::*;
+use crate::fail::{Applicability, Edit, Remark};
+use crate::marks::Extent;
+
+/// The traits of the operators from `*` on, and of `*=` and those behind it.
+pub(super) const SIGNS: [La; 10] =
+    [La::MUL, La::DIV, La::REM, La::ADD, La::SUB, La::SHL, La::SHR, La::BITAND, La::BITXOR, La::BITOR];
+pub(super) const ASSIGNS: [La; 10] = [
+    La::MUL_A,
+    La::DIV_A,
+    La::REM_A,
+    La::ADD_A,
+    La::SUB_A,
+    La::SHL_A,
+    La::SHR_A,
+    La::BITAND_A,
+    La::BITXOR_A,
+    La::BITOR_A,
+];
+
+/// What a value of a builtin type is, as an operand.
+#[derive(Clone, Copy, PartialEq)]
+enum Operand {
+    Number,
+    /// A literal whose type is still open.
+    Literal,
+    /// `char` or `bool`.
+    Other,
+}
+
+impl Fx<'_> {
+    /// The trait of the operator `sign`.
+    fn trait_of_sign(&self, sign: u32) -> Option<u32> {
+        let at = |from: u32, list: &[La]| list.get(sign.checked_sub(from)? as usize).map(|la| self.lang(*la));
+        match sign {
+            k::EQEQ | k::NE => Some(self.lang(La::EQ)),
+            k::LT | k::GT | k::LE | k::GE => Some(self.lang(La::PARTIAL_ORD)),
+            _ if (k::MULEQ..=k::OREQ).contains(&sign) => at(k::MULEQ, &ASSIGNS),
+            _ => at(k::STAR, &SIGNS),
+        }
+    }
+    fn operand_of(&self, ty: Ty) -> Option<Operand> {
+        let ty = self.sh(ty);
+        if ty & LOCAL != 0 {
+            let is_literal = mods(ty) == 0 && matches!(self.lk(ty), Lt::IntVar | Lt::FloatVar);
+            return is_literal.then_some(Operand::Literal);
+        }
+        if is_int(ty) || is_float(ty) {
+            Some(Operand::Number)
+        } else {
+            (ty == t::CHAR || ty == t::BOOL).then_some(Operand::Other)
+        }
+    }
+    /// `left` and `right` are the operands of the operator at `sign`, whose right side ends at the cursor, but are not
+    /// of one type.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn unlike_left(&mut self, left: Ty, right: Ty, sign: u32) {
+        let g = self.g;
+        let place = crate::spans::right_operand(g, self.p, sign);
+        let Err(mut e) = guard(|| self.must(left, right)) else {
+            return;
+        };
+        if e.msg != "mismatched types" {
+            e.raise();
+        }
+        e.tok = place;
+        let at = place - 1;
+        let sign = g.tok(at);
+        let is_comparison = matches!(sign, k::EQEQ | k::NE | k::LT | k::GT | k::LE | k::GE);
+        let kinds = (self.operand_of(left), self.operand_of(right));
+        let (Some(of_left), Some(of_right), Some(tr)) = (kinds.0, kinds.1, self.trait_of_sign(sign)) else {
+            e.raise()
+        };
+        let are_known = of_left != Operand::Literal && of_right != Operand::Literal;
+        if is_comparison && are_known {
+            e.raise();
+        }
+        let (me, other) = (self.tn(left), self.tn(right));
+        if of_left == Operand::Other && !is_comparison {
+            let sign = g.tok_text(sign);
+            crate::wording::no_operator(g, at, tr, &sign, &me, &[other]).raise();
+        }
+        let mut no_impl = g.unmet_error(at, tr, &me, &[other.clone()]);
+        if sign == k::PLUS {
+            match (&me[..], &other[..]) {
+                ("{integer}", "{float}") => no_impl.msg = "cannot add a float to an integer".into(),
+                ("{float}", "{integer}") => no_impl.msg = "cannot add an integer to a float".into(),
+                _ => {}
+            }
+        }
+        if is_comparison {
+            self.others.push(e);
+        } else if are_known && of_right == Operand::Number {
+            self.others.push(no_impl);
+            e.raise();
+        }
+        no_impl.raise()
+    }
+    /// The operator before the right side that ends at the cursor has two operands of type `ty`, which it does not
+    /// take.
+    #[cold]
+    pub(super) fn no_operator_for(&mut self, ty: Ty, sign: u32) -> ! {
+        let g = self.g;
+        let at = crate::spans::right_operand(g, self.p, sign) - 1;
+        let me = self.tn(ty);
+        match self.trait_of_sign(g.tok(at)) {
+            Some(tr) => crate::wording::no_operator(g, at, tr, &g.tok_text(g.tok(at)), &me, &[me.clone()]).raise(),
+            None => self.err(format!("this operator takes numbers, and has no implementation for `{me}`")),
+        }
+    }
+    /// The operator `-` or `!` before the operand at `operand` does not take type `ty`.
+    #[cold]
+    pub(super) fn no_unary(&self, ty: Ty, operand: u32) -> ! {
+        let sign = self.g.tok_text(self.g.tok(operand - 1));
+        let name = self.name_with_static(ty, operand);
+        let mut e = CompileError::new(operand - 1, format!("cannot apply unary operator `{sign}` to type `{name}`"))
+            .with_code(600);
+        if sign == "-" && is_int(self.sh(ty)) {
+            e = e.note("unsigned values cannot be negated");
+            // `1`, `1u8`
+            let text = &self.g.src[self.g.offset(self.g.srcpos(operand))..];
+            if text[0] == b'1' && !text[1].is_ascii_digit() {
+                let way = Edit {
+                    from: operand - 1,
+                    to: operand + 1,
+                    is_behind: false,
+                    with: format!("{name}::MAX"),
+                };
+                e = e.remark(Remark {
+                    level: "help",
+                    text: format!("you may have meant the maximum value of `{name}`"),
+                    ways: vec![vec![way]],
+                    applicability: Applicability::MaybeIncorrect,
+                    ..Remark::default()
+                });
+            }
+        }
+        e.raise()
+    }
+    /// A string that is written there lives as long as the program, and rustc says so.
+    pub(super) fn name_with_static(&self, ty: Ty, at: u32) -> String {
+        let name = self.tn(ty);
+        let is_literal = matches!(self.g.tok(at) & 63, k::STR | k::BSTR);
+        match name.strip_prefix('&') {
+            Some(rest) if is_literal && !rest.starts_with('\'') => format!("&'static {rest}"),
+            None if is_literal && name == "str" => "&'static str".into(),
+            _ => name,
+        }
+    }
+    /// `String + right`, where only a `&str` can be added: the error at that. The operator is at `at`.
+    #[cold]
+    pub(super) fn not_added(&self, right: Ty, at: u32) -> ! {
+        let found = match &self.tn(right)[..] {
+            "{integer}" => "integer".to_string(),
+            "{float}" => "floating-point number".into(),
+            name => format!("`{name}`"),
+        };
+        let e = CompileError::new(at + 1, "mismatched types").label(format!("expected `&str`, found {found}"));
+        let g = self.g;
+        let (text, with, to) = if found == "`String`" {
+            ("consider borrowing here", "&".to_string(), at + 1)
+        } else if found == "`char`" && g.tok(at + 1) & 63 == k::CHAR {
+            let start = g.offset(g.srcpos(at + 1));
+            let source = String::from_utf8_lossy(&g.src[start..start + g.text_len(at + 1)]).to_string();
+            let inner = source.trim_matches('\'').to_string();
+            ("if you meant to write a string literal, use double quotes", format!("\"{inner}\""), at + 2)
+        } else {
+            e.raise()
+        };
+        e.remark(Remark {
+            level: "help",
+            text: text.into(),
+            ways: vec![vec![Edit { from: at + 1, to, is_behind: false, with }]],
+            applicability: Applicability::MachineApplicable,
+            ..Remark::default()
+        })
+        .raise()
+    }
+    /// Values of type `container` cannot be indexed by the one of type `index`, which is at `at`.
+    #[cold]
+    pub(super) fn wrong_index(&self, container: Ty, index: Ty, at: u32) -> ! {
+        let g = self.g;
+        let container = self.sh(container);
+        let whole = self.tn(container);
+        let adt = self
+            .adt_of(container)
+            .map(|a| &g.adts[a as usize])
+            .filter(|a| g.in_lib(a.module));
+        let slice = match (adt.map(|a| g.name(a.name)), self.lk_any(container)) {
+            (Some("String"), _) => "str".to_string(),
+            (Some("Vec"), Lt::App(_, from, _)) => format!("[{}]", self.tn(self.ltl[from as usize])),
+            (Some("Vec"), _) => whole.replacen("Vec<", "[", 1).trim_end_matches('>').to_string() + "]",
+            (_, Lt::Array(el, _)) => format!("[{}]", self.tn(el)),
+            _ => whole.clone(),
+        };
+        let name = self.tn(index);
+        let is_text = slice == "str";
+        let label = if is_text {
+            "string indices are ranges of `usize`"
+        } else {
+            "slice indices are of type `usize` or ranges of `usize`"
+        };
+        let mut e = CompileError::new(at, format!("the type `{slice}` cannot be indexed by `{name}`"))
+            .with_code(277)
+            .marking(Extent::Expr)
+            .label(label)
+            .help(format!("the trait `SliceIndex<{slice}>` is not implemented for `{name}`"));
+        if is_text && name == "{integer}" {
+            e = e.note(
+                "you can use `.chars().nth()` or `.bytes().nth()`\nfor more information, see chapter 8 in The Book: \
+                 <https://doc.rust-lang.org/book/ch08-02-strings.html#indexing-into-strings>",
+            );
+        }
+        // An array is taken as the slice of it.
+        let indexed = if matches!(self.lk_any(container), Lt::Array(..)) {
+            slice
+        } else {
+            whole
+        };
+        e.note(format!("required for `{indexed}` to implement `Index<{name}>`")).raise()
+    }
+    /// `a[-1]`: the number at `at` is the index of a value of type `container`.
+    #[cold]
+    pub(super) fn negative_index(&self, container: Ty, at: u32) -> ! {
+        let g = self.g;
+        let name = match self.lk_any(container) {
+            Lt::Array(el, _) => format!("[{}]", self.tn(el)),
+            _ => self.tn(container),
+        };
+        let start = crate::attr::start_of(g, at - 2);
+        let value: String = {
+            let mut text = String::new();
+            g.write_text(start, at - 2, &mut text);
+            text
+        };
+        CompileError::new(at - 1, format!("negative integers cannot be used to index on a `{name}`"))
+            .marking(Extent::UpTo(at + 1))
+            .label(format!("cannot use a negative integer for indexing on `{name}`"))
+            .remark(Remark {
+                level: "help",
+                text: format!("to access an element starting from the end of the `{name}`, compute the index"),
+                ways: vec![vec![Edit { from: at - 1, to: at - 1, is_behind: false, with: format!("{value}.len() ") }]],
+                applicability: Applicability::MachineApplicable,
+                ..Remark::default()
+            })
+            .raise()
+    }
+    /// The value of type `ty`, whose expression begins at `start`, is called at `tk`, but is no fn.
+    #[cold]
+    pub(super) fn not_callable(&self, ty: Ty, start: u32, tk: u32) -> ! {
+        let g = self.g;
+        let name = self.name_with_static(ty, start);
+        let close = tk + (g.tok(tk) >> 6);
+        // `S()` for `struct S;`
+        let unit = self
+            .adt_of(self.sh(ty))
+            .map(|a| &g.adts[a as usize])
+            .filter(|a| a.kind == 2 && start + 1 == tk && g.tok(start) & 63 == k::IDENT && g.tok(start) >> 6 == a.name);
+        let Some(a) = unit else {
+            let mut e = CompileError::new(start, format!("expected function, found `{name}`"));
+            if start + 1 == tk && g.tok(start) & 63 == k::IDENT && start < crate::X0 {
+                let variable = g.name(g.tok(start) >> 6);
+                if let Some(at) = guard(|| crate::helps::variable(g, start, variable)).ok().flatten() {
+                    e = e.beside(at, Extent::Token, format!("`{variable}` has type `{name}`"));
+                }
+            }
+            e.beside(start, Extent::UpTo(close + 1), "").raise()
+        };
+        let mut e = CompileError::new(start, format!("expected function, found struct `{name}`"));
+        if g.mine(a.tok) {
+            let head = crate::attr::head_of(g, a.tok - 1);
+            e = e.beside(head, Extent::NameOfItem, format!("struct `{name}` defined here"));
+        }
+        e.beside(start, Extent::UpTo(close + 1), "")
+            .remark(Remark {
+                level: "help",
+                text: format!("`{name}` is a unit struct, and does not take parentheses to be constructed"),
+                ways: vec![vec![Edit { from: tk, to: close + 1, is_behind: false, with: String::new() }]],
+                applicability: Applicability::MachineApplicable,
+                ..Remark::default()
+            })
+            .raise()
+    }
+}
+
+/// `e`, which says that the operator at `sign` does not take values of the types `left` and `right`: with those
+/// beside them, and what could be done.
+#[cold]
+pub fn beside_operator(g: &G, e: CompileError, sign: u32, tr: u32, left: &str, right: &str) -> CompileError {
+    guard(|| with_operands(g, e.clone(), sign, tr, left, right)).unwrap_or(e)
+}
+
+fn with_operands(g: &G, mut e: CompileError, sign: u32, tr: u32, left: &str, right: &str) -> CompileError {
+    if sign >= crate::X0 || !crate::spans::ends_operand(g.tok(sign - 1)) {
+        return e;
+    }
+    let start = crate::spans::left_operand(g, sign);
+    let level = prec(g.tok(sign) & 63);
+    let mut end = g.skip_operand(sign + 1);
+    while prec(g.tok(end) & 63) > level && g.tok(end) & 63 == g.tok(end) {
+        end = g.skip_operand(end + 1);
+    }
+    e = e
+        .beside(start, Extent::UpTo(sign), left)
+        .beside(sign + 1, Extent::UpTo(end), right);
+    let help = |text: &str, way: Vec<Edit>| Remark {
+        level: "help",
+        text: text.into(),
+        ways: vec![way],
+        applicability: Applicability::MachineApplicable,
+        ..Remark::default()
+    };
+    let owned = Edit::behind(sign - 1, ".to_owned()");
+    if g.tok(sign) == k::PLUS && left == "&str" && right == "&str" {
+        return e
+            .label("`+` cannot be used to concatenate two `&str` strings")
+            .note("string concatenation requires an owned `String` on the left")
+            .remark(help("create an owned `String` from a string reference", vec![owned]));
+    }
+    if g.tok(sign) == k::PLUS && left == "&str" && right == "String" {
+        let lent = Edit { from: sign + 1, to: sign + 1, is_behind: false, with: "&".into() };
+        return e
+            .label("`+` cannot be used to concatenate a `&str` with a `String`")
+            .remark(help("create an owned `String` on the left and add a borrow on the right", vec![owned, lent]));
+    }
+    // A type of this program could have the trait.
+    let is_own = |a: &&Adt| g.name(a.name) == left && g.mine(a.tok);
+    let Some(a) = (g.base.adts as usize..g.adts.len()).map(|i| &g.adts[i]).find(is_own) else {
+        return e;
+    };
+    let name = g.name(g.traits[tr as usize].name);
+    let of_other = if left == right {
+        String::new()
+    } else {
+        format!("<{right}>")
+    };
+    let derived = match name {
+        "PartialEq" => Some("PartialEq"),
+        "PartialOrd" => Some("PartialEq, PartialOrd"),
+        _ => None,
+    };
+    let head = crate::attr::head_of(g, a.tok - 1);
+    e = e.remark(Remark {
+        level: "note",
+        text: format!("an implementation of `{name}{of_other}` might be missing for `{left}`"),
+        places: vec![crate::fail::Labelled {
+            tok: head,
+            extent: Extent::NameOfItem,
+            label: format!("must implement `{name}{of_other}`"),
+        }],
+        ..Remark::default()
+    });
+    if let Some(derived) = derived {
+        let attribute = Edit { from: head, to: head, is_behind: false, with: format!("#[derive({derived})]\n") };
+        let text = format!("consider annotating `{left}` with `#[derive({derived})]`");
+        e = e.remark(Remark { applicability: Applicability::MaybeIncorrect, ..help(&text, vec![attribute]) });
+    }
+    e
+}

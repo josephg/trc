@@ -1312,10 +1312,7 @@ impl Fx<'_> {
             if ty == t::NEVER {
                 fail(tk, "type annotations needed");
             }
-            fail(
-                self.past_marks(crate::attr::expr_start(self.g, tk, false)),
-                format!("expected function, found `{}`", self.tn(ty)),
-            )
+            self.not_callable(e0.ty(), self.past_marks(crate::attr::expr_start(self.g, tk, false)), tk)
         };
         if kind != 1 && self.is_once(ty) {
             kind = 1;

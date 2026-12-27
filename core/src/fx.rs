@@ -37,6 +37,9 @@ pub mod missing;
 mod names;
 #[path = "object.rs"]
 pub mod object;
+#[path = "operands.rs"]
+pub mod operands;
+use operands::{ASSIGNS, SIGNS};
 #[path = "resting.rs"]
 mod resting;
 #[path = "say.rs"]
@@ -570,7 +573,7 @@ pub struct Fx<'g> {
     reps: Vec<(u32, Ty, u32)>,
     anys: Vec<(Ty, Ty, u32)>,
     // see `cast_any`
-    numeq: Vec<(Ty, Ty, u32)>,
+    numeq: Vec<(Ty, Ty, u32, (Ty, Ty))>,
     // see `cast_open`
     /// Blocks in what is read may have items in them.
     pub inner: bool,
@@ -3844,20 +3847,6 @@ impl<'g> Fx<'g> {
     /// The operators that trait `tr` stands for, if it does so for what is at `tk`.
     #[cold]
     fn signs_of(&self, tr: u32, tk: u32) -> Option<std::ops::Range<u32>> {
-        const SIGNS: [La; 10] =
-            [La::MUL, La::DIV, La::REM, La::ADD, La::SUB, La::SHL, La::SHR, La::BITAND, La::BITXOR, La::BITOR];
-        const ASSIGNS: [La; 10] = [
-            La::MUL_A,
-            La::DIV_A,
-            La::REM_A,
-            La::ADD_A,
-            La::SUB_A,
-            La::SHL_A,
-            La::SHR_A,
-            La::BITAND_A,
-            La::BITXOR_A,
-            La::BITOR_A,
-        ];
         let g = self.g;
         let nth = |l: &[La]| l.iter().position(|x| tr != 0 && g.lang[*x as usize] == tr).map(|i| i as u32);
         if let Some(i) = nth(&SIGNS) {
@@ -3910,6 +3899,7 @@ impl<'g> Fx<'g> {
             let signs = self.signs_of(tr, tk);
             signs.is_some_and(|signs| signs.contains(&g.tok(tk)))
         });
+        let of_operand = tk;
         let tk = crate::spans::argument(g, tk, tr);
         if tr == FN || tr == FNMUT {
             self.wrong_kind(tr, self.trself(tr, a), tk);
@@ -3919,13 +3909,42 @@ impl<'g> Fx<'g> {
             let msg = format!("binary operation `==` cannot be applied to type `{}`", self.tn(me));
             CompileError::new(tk, msg).with_code(369).raise();
         }
+        let index = |i: usize| match self.lk_any(self.sh(a)) {
+            Lt::Tuple(from, n) if n == 2 => Some(self.telem(self.sh(a), from, i as u32)),
+            _ => None,
+        };
+        let bracket = [tk, tk + 1, tk.max(1) - 1].into_iter().find(|q| g.tok(*q) & 63 == k::LB);
+        let is_text = |ty: Ty| {
+            self.adt_of(ty).is_some_and(|x| {
+                let x = &g.adts[x as usize];
+                g.in_lib(x.module) && matches!(g.name(x.name), "String" | "Vec")
+            })
+        };
+        if let (Some(open), Some(by)) = (bracket, index(1)) {
+            if tr == self.lang(La::INDEX) && is_text(me) {
+                self.wrong_index(me, by, open + 1);
+            }
+            if g.name(g.traits[tr as usize].name) == "SliceIndex" && g.in_lib(g.traits[tr as usize].module) {
+                self.wrong_index(by, me, open + 1);
+            }
+        }
         self.stricter(tr, me, tk);
         self.not_changeable(tr, me, tk);
         self.wrong_arguments(tr, a, tk);
         let operator = g.tok(tk - 1);
         if tr == self.lang(La::NOT) && operator == k::BANG || tr == self.lang(La::NEG) && operator == k::MINUS {
-            let msg = format!("cannot apply unary operator `{}` to type `{}`", g.tok_text(operator), self.tn(me));
-            CompileError::new(tk - 1, msg).with_code(600).raise();
+            self.no_unary(me, tk);
+        }
+        let operand = crate::spans::sign_before(g, of_operand);
+        if tr == self.lang(La::NOT) || tr == self.lang(La::NEG) {
+            if let Some(operand) = operand {
+                self.no_unary(me, operand);
+            }
+        }
+        if let (true, Some(added)) = (tr == self.lang(La::ADD) || tr == self.lang(La::ADD_A), index(1)) {
+            if is_text(me) && self.tn(me) == "String" && g.tok(tk) & 63 != k::IDENT {
+                self.not_added(added, tk);
+            }
         }
         if a & LOCAL == 0 && sign.is_none() {
             g.unmet(tk, tr, a).raise();
@@ -3943,6 +3962,24 @@ impl<'g> Fx<'g> {
         };
         // What is compared with a number must be the same, and with a `T: PartialEq`.
         let compares = tr == self.lang(La::EQ) || tr == self.lang(La::PARTIAL_ORD);
+        // A type that can be compared with itself alone tells what the other one has to be.
+        let compares_with_itself = || {
+            let head = self.adt_of(self.sh(me)).map(|a| g.adts[a as usize].ty)?;
+            let mut impls = g.impls_for(tr, self.head(head), || None);
+            impls.next(g)?;
+            impls.next(g).is_none().then_some(())
+        };
+        if let (true, Some(_), [_]) = (compares, &sign, &others[..]) {
+            if compares_with_itself().is_some() {
+                let right = match self.lk_any(self.sh(a)) {
+                    Lt::Tuple(from, _) => self.telem(self.sh(a), from, 1),
+                    _ => me,
+                };
+                let mut e = self.unlike(0, me, right);
+                e.tok = tk + 1;
+                e.raise();
+            }
+        }
         if let (true, Some(_), [other]) =
             (compares && me & LOCAL == 0 && (self.prim(me) || self.says(tr, me)), &sign, &others[..])
         {
@@ -8842,17 +8879,6 @@ impl<'g> Fx<'g> {
             self.unlike_left(left, right, sign);
         }
     }
-    #[cold]
-    #[inline(never)]
-    fn unlike_left(&mut self, left: Ty, right: Ty, sign: u32) {
-        let place = crate::spans::right_operand(self.g, self.p, sign);
-        if let Err(mut e) = guard(|| self.must(left, right)) {
-            if e.msg == "mismatched types" {
-                e.tok = place;
-            }
-            e.raise();
-        }
-    }
     /// What is said at `at` of a value of another type than wanted.
     #[cold]
     fn mismatch_at(&self, at: u32) -> &'static str {
@@ -10236,6 +10262,9 @@ impl<'g> Fx<'g> {
                 return E::new(l.ty(), v);
             }
             self.must_as_left(l.ty(), r.ty(), tk);
+            if self.operand_is_no_number(l.ty(), o) {
+                self.no_operator_for(l.ty(), tk);
+            }
             if !((o == op::AND || o == op::OR || o == op::XOR) && self.sh(l.ty()) == t::BOOL)
                 && self.need_num(l.ty(), o <= op::SUB)
             {
@@ -10307,6 +10336,12 @@ impl<'g> Fx<'g> {
         }
         e.raise()
     }
+    /// Does the operator `o` take no value of type `ty`, as a `char`?
+    #[inline]
+    fn operand_is_no_number(&self, ty: Ty, o: u8) -> bool {
+        let ty = self.sh(ty);
+        ty == t::CHAR || ty == t::BOOL && !matches!(o, op::AND | op::OR | op::XOR)
+    }
     /// `fl`: a float will do too. Is it `f16`?
     fn need_num(&mut self, t: Ty, fl: bool) -> bool {
         let t = self.sh(t);
@@ -10315,6 +10350,10 @@ impl<'g> Fx<'g> {
         }
         if fl && self.is_flo(t) {
             return t == t::F16;
+        }
+        let before = self.g.tok(self.p.max(2) - 2);
+        if matches!(before, k::BANG | k::MINUS) {
+            self.no_unary(t, self.p - 1);
         }
         let m = format!(
             "this operator takes {}, and has no implementation for `{}`",
@@ -10668,7 +10707,7 @@ impl<'g> Fx<'g> {
             let n = self.newvar(true);
             self.lt[at(n)] = *o;
             self.lt[at(*v)] = Lt::Link(n);
-            self.numeq.push((*v, n, self.p - 1));
+            self.numeq.push((*v, n, self.p - 1, (e.ty(), to)));
         }
         let r = self.cast(e, to);
         for (v, o) in l.iter().zip(&old) {
@@ -10679,14 +10718,14 @@ impl<'g> Fx<'g> {
     /// What `cast_open` has set apart: if `end`, all that is known without the casts is known.
     #[cold]
     fn settle_numeq(&mut self, end: bool) {
-        for (v, n, tk) in std::mem::take(&mut self.numeq) {
+        for (v, n, tk, cast) in std::mem::take(&mut self.numeq) {
             let t = self.sh(v);
             if t & LOCAL == 0 && t < t::NPRIM || end {
                 if !self.unify(t, n) {
-                    fail(tk, format!("invalid cast: a number in it is of type `{}`, not `{}`", self.tn(t), self.tn(n)));
+                    self.wrong_cast(cast.0, cast.1, self.start_of_cast(tk));
                 }
             } else {
-                self.numeq.push((v, n, tk));
+                self.numeq.push((v, n, tk, cast));
             }
         }
     }
@@ -13149,6 +13188,9 @@ impl<'g> Fx<'g> {
                 e.set_v(L(a, 0));
             }
         }
+        if self.telling {
+            self.results.push((lb, ty));
+        }
         let (t0, cut) = (self.pos(), self.cut);
         self.d.extm = false;
         let parts = |s: &mut Self, v: V| match (v, len) {
@@ -13189,6 +13231,10 @@ impl<'g> Fx<'g> {
                 let e = self.index_by(E::new(st, F(p, ln)), i);
                 self.begin(e);
                 return e;
+            }
+            let given = self.sh(i.ty());
+            if given & LOCAL == 0 && given != t::USIZE && self.prim(given) && given != t::NEVER {
+                self.wrong_index(ty, given, lb + 1);
             }
             let i = self.coerce(i, t::USIZE);
             lo = Some(self.s(i));
@@ -24053,7 +24099,11 @@ impl<'g> Fx<'g> {
         for &(ty, tk) in &self.negs {
             let t = self.norm(ty, true);
             if !is_signed(t) && !is_float(t) && t != t::NEVER {
-                fail(tk, format!("cannot apply unary operator `-` to type `{}`", self.g.tyname(t)));
+                let of_index = self.results.iter().find(|x| x.0 + 2 == tk && self.g.tok(x.0) & 63 == k::LB);
+                if let Some(&(_, container)) = of_index {
+                    self.negative_index(container, tk);
+                }
+                self.no_unary(t, tk);
             }
         }
         if !self.ptr_casts.is_empty() {
