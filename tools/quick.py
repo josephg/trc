@@ -8,12 +8,14 @@ Builds COMMIT on the test machine and runs a sample of the tests there for every
 optimisation. The whole tools/check.sh has failed for branches that were tested in only one of these ways.
 All our programs run plain and with -O on Linux, and all wrong programs are rejected. For the other ways it is every ninth program and
 all tests that COMMIT added or changed since main. Then the tests of the real library, and the scripts of tests/scripts.txt.
-Eight steps run at the same time, or as many as -j says. For each one that fails, its first lines are shown and how to run it alone.
+Eight steps run at the same time, or as many as -j says, as long as their jobs together are no more than the cores that `busy` has given to this script.
+For each one that fails, its first lines are shown and how to run it alone.
 
 The copy of the sources there, ~/src/derust/target/check/quick/COMMIT-PROCESS, is removed at the end.
 """
 import argparse
 import concurrent.futures
+import contextlib
 import glob
 import os
 import re
@@ -22,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import check
@@ -48,6 +51,12 @@ def git(*arguments):
     return subprocess.run(["git", *arguments], capture_output=True, text=True, check=True).stdout.strip()
 
 
+def cores_for(only):
+    """How many cores to ask for: 4 for each step, 16 at most, or all 32 for what lands. All steps with 32 use 12 of them on average, and take 200 s."""
+    parts = [p for p in only.split(",") if p]
+    return 32 if os.environ.get("FIRST") else min(16, max(8, 4 * len(parts))) if parts else 16
+
+
 def send_and_run(commit, only, jobs):
     """Copies the commit to HOST and calls this script there."""
     os.chdir(git("rev-parse", "--show-toplevel"))
@@ -60,7 +69,7 @@ def send_and_run(commit, only, jobs):
     subprocess.run(["ssh", HOST, f"mkdir -p {place} && tar x -m -C {place}"], stdin=archive.stdout, check=True)
     # COMMIT may be older than these.
     subprocess.run(["scp", "-q", __file__, check.__file__, rustversion.__file__, f"{HOST}:{place}/tools/"], check=True)
-    call = [*(["env", "FIRST=1"] if os.environ.get("FIRST") else []), f"{ROOT_THERE}/busy", "timeout", str(max(900, 7200 // jobs)), "python3", "tools/quick.py", "--there", commit, "--only", only, "-j", str(jobs)]
+    call = ["env", f"CORES={cores_for(only)}", *(["FIRST=1"] if os.environ.get("FIRST") else []), f"{ROOT_THERE}/busy", "timeout", str(max(900, 7200 // jobs)), "python3", "tools/quick.py", "--there", commit, "--only", only, "-j", str(jobs)]
     call += ["--changed", *changed]
     print(f"{commit} on {HOST}, {len(changed)} changed tests", flush=True)
     return subprocess.run(["ssh", HOST, f"cd {place} && {shlex.join(call)}"]).returncode
@@ -76,12 +85,34 @@ def room_for_files(root):
     return ROOM
 
 
+class Cores:
+    """Those that `busy` has given to this script, shared out among its steps. In turn, so that small steps don't keep out a big one."""
+
+    def __init__(self):
+        self.all = self.free = int(os.environ.get("CORES") or os.cpu_count())
+        self.turn, self.changed = threading.Lock(), threading.Condition()
+
+    @contextlib.contextmanager
+    def some(self, wanted):
+        count = min(wanted, self.all)
+        with self.turn, self.changed:
+            self.changed.wait_for(lambda: self.free >= count)
+            self.free -= count
+        try:
+            yield count
+        finally:
+            with self.changed:
+                self.free += count
+                self.changed.notify_all()
+
+
 class Setup:
     """The compiler that is tested, and what the test scripts want to have in their environment."""
 
     def __init__(self, commit):
         self.root = os.path.expanduser("~/src/derust")
         self.compiler = os.path.abspath("core/target/release/derust")
+        self.cores = Cores()
         self.environment = dict(
             os.environ,
             RUSTUP_AUTO_INSTALL="0",
@@ -110,7 +141,7 @@ class Setup:
             os.symlink(f"{self.root}/target/bench", "target/bench")
         # Not the build that is shipped, which takes minutes: `landing.py full` tests that one.
         done = self.shell("cd core && cargo build --profile iter --offline && mkdir -p target/release && ln -f target/iter/derust target/release/",
-                          CARGO_BUILD_JOBS="16", CARGO_PROFILE_ITER_CODEGEN_UNITS="64", CARGO_PROFILE_ITER_INCREMENTAL="false")
+                          CARGO_BUILD_JOBS=str(min(16, self.cores.all)), CARGO_PROFILE_ITER_CODEGEN_UNITS="64", CARGO_PROFILE_ITER_INCREMENTAL="false")
         if done.returncode != 0 or "warning: unused" in done.stdout:
             why = "does not compile" if done.returncode else "something is unused, which is not allowed"
             sys.exit(f"{check.first_errors(done.stdout)}\nBUILD FAILED: {why}")
@@ -207,7 +238,7 @@ def all_steps(setup, changed):
     # Those of the list whose sources are in target/cargo-home/registry/src.
     steps.append(("realcrates", f"python3 tools/realcrates.py {compiler} -j 4", {}))
     # And with all that they need, as cargo builds them: some faults show only in what stands on other crates.
-    steps.append(("trees", f"python3 tools/realcrates.py {compiler} --trees -j 6", {}))
+    steps.append(("trees", f"python3 tools/realcrates.py {compiler} --trees -j 6", {"JOBS": "6"}))
     steps.append(("cargo", f"tests/cargo.sh {compiler}", {}))
     for directory in files("tests/spec_*_err"):
         steps.append((os.path.basename(directory), f"bash {directory}/check.sh {compiler}", {}))
@@ -231,6 +262,11 @@ def only_ok(command):
 def run_step(setup, step):
     """(name, passed, seconds, output)"""
     name, command, environment = step
+    with setup.cores.some(int(environment.get("JOBS", "4"))) as jobs:
+        return run_with(setup, name, command, {**environment, "JOBS": str(jobs)})
+
+
+def run_with(setup, name, command, environment):
     started = time.time()
     file = os.path.abspath(f"target/crashes-{name}")
     try:
@@ -301,7 +337,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("commit", nargs="?", default="HEAD")
     parser.add_argument("--only", default="", help="parts of names of steps, with commas between them")
-    parser.add_argument("-j", "--at-once", dest="j", type=int, default=8, help="steps at the same time, each of which may have 4 jobs")
+    parser.add_argument("-j", "--at-once", dest="j", type=int, default=8, help="steps at the same time, each with 4 jobs or more")
     parser.add_argument("--there", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--changed", nargs="*", default=[], help=argparse.SUPPRESS)
     args = parser.parse_args()
