@@ -970,7 +970,7 @@ fn first_own(g: &G, job: &Job, at: image::Free) -> image::Base {
         kinsts: n(g.kinsts.len()),
         tok: at.toks as u32,
         // In a project the pieces of a crate lie between those of others: `G::mine` knows which are its own.
-        xtok: g.mac.xnext.0.load(Relaxed) as u32,
+        xtok: g.mac.mark(),
         dr: match job.prev {
             Some(_) => *g.mayd,
             None => job.base.as_ref().is_some_and(|b| b.drops()),
