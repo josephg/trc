@@ -288,6 +288,10 @@ impl Fx<'_> {
                                 fx.skip_to(k::COLON);
                                 fx.p += 1;
                             }
+                            // `args: ...`
+                            if fx.t() == k::DOT2 {
+                                break;
+                            }
                             fx.ty_unsized();
                         }
                         if !fx.eat(k::COMMA) && fx.p != end {
@@ -1106,8 +1110,14 @@ impl Fx<'_> {
                 of_receiver = w.inputs.len();
             }
         }
-        if params.len() != types.len() {
+        // The rest that a C-variadic fn takes has no text: `args: ...`, or only `...` where it is no parameter.
+        if !(params.len()..=params.len() + fun.vari as usize).contains(&types.len()) {
             return Err("number of parameters");
+        }
+        for t in &types[params.len()..] {
+            let mut p = Pat::default();
+            self.unknown(*t, &mut p.l, &mut p.tys);
+            params.push(p);
         }
         // Of `&self` the result has its lifetime, of a `self` with a type that of the only reference to `Self` in it;
         // else the only one there is.
