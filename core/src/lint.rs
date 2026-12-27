@@ -2216,22 +2216,8 @@ pub fn assigns(g: &G, a: u32, z: u32) -> bool {
     false
 }
 /// The bracket that the one at `q` closes.
-pub fn open(g: &G, mut q: u32) -> u32 {
-    let mut d = 0;
-    loop {
-        match g.tok(q).kind() {
-            k::RP | k::RB | k::RC => d += 1,
-            k::LP | k::LB | k::LC => {
-                d -= 1;
-                if d == 0 {
-                    return q;
-                }
-            }
-            k::EOF => return q,
-            _ => {}
-        }
-        q -= 1;
-    }
+pub fn open(g: &G, q: u32) -> u32 {
+    crate::attr::open_of(g, q)
 }
 /// The expression at `a..=z` only computes something.
 fn operation(g: &G, mut a: u32, z: u32) -> Option<&'static str> {
