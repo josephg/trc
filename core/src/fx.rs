@@ -635,8 +635,8 @@ pub struct Fx<'g> {
     /// See `cast_later`.
     ptr_casts: Vec<(Ty, Ty, Ty, Ty, u32)>,
     /// See `wide`: type variables that are, and are next, known to be wide; the halves of the last value; variables
-    /// that must not be.
-    wides: Vec<(bool, u32, Ty)>,
+    /// that must not be. Before each `Fx::pass`: the numbers of variables are those of that reading.
+    wides: Vec<(u32, u32, Ty)>,
     wat: usize,
     wnext: u32,
     whalf: (Ref, Ref, Ref, u32),
