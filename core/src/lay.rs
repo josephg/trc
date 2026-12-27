@@ -1523,11 +1523,20 @@ impl Fx<'_> {
                 let object = self.object_of_part(mkdef(d::TRAIT, ti.tr.bits()), i as u32, &a.lifes);
                 self.lay(*t, tree, &scope, object, w, &mut p)?;
             } else {
-                let lists: Vec<Vec<u32>> = [&me].into_iter().chain(&a.args).map(|p| p.l.clone()).collect();
-                let given = (&types[..=i], &a.lifes[..], &lists[..]);
-                if !self.lay_default(ti.tr, i, given, &mut p) {
-                    self.unknown(*t, &mut p.l, &mut p.tys);
+                // The default may repeat what is in them, so their open types have numbers in one list.
+                let mut before = Pat::default();
+                let mut lists = vec![];
+                for q in [&me].into_iter().chain(&a.args) {
+                    before.add(q);
+                    lists.push(std::mem::take(&mut before.l));
                 }
+                let given = (&types[..=i], &a.lifes[..], &lists[..]);
+                p = if self.lay_default(ti.tr, i, given, &mut before) {
+                    alone(before.l, &before.tys, &before.of)
+                } else {
+                    self.unknown(*t, &mut p.l, &mut p.tys);
+                    p
+                };
             }
             a.args.push(p);
         }
