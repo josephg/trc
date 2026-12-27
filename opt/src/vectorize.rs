@@ -497,7 +497,7 @@ fn depends(f: &Func, v: Value, block: Block) -> bool {
     }
 }
 /// What so many bytes are held in.
-fn container(bytes: u32) -> Option<Type> {
+pub fn container(bytes: u32) -> Option<Type> {
     Some(match bytes {
         4 => Type::F32,
         8 => Type::F64,
@@ -506,7 +506,7 @@ fn container(bytes: u32) -> Option<Type> {
         _ => return None,
     })
 }
-fn plain(map: u8, prefix: u8, op: u8, gives: Type) -> VectorOp {
+pub fn plain(map: u8, prefix: u8, op: u8, gives: Type) -> VectorOp {
     VectorOp {
         map,
         prefix,
@@ -527,18 +527,18 @@ fn all_ones(f: &mut Func, t: Type) -> Value {
 }
 /// A value in lanes, each so many bytes wide. A truth is all ones or 0.
 #[derive(Clone, Copy)]
-struct Lanes {
-    v: Value,
-    bytes: u32,
+pub struct Lanes {
+    pub v: Value,
+    pub bytes: u32,
 }
-struct Writer<'a> {
-    f: &'a mut Func,
+pub struct Writer<'a> {
+    pub f: &'a mut Func,
     /// The old loop.
-    block: Block,
-    lanes: u32,
+    pub block: Block,
+    pub lanes: u32,
     /// Its variables, as numbers.
-    names: HashMap<Value, Value>,
-    made: HashMap<Value, Lanes>,
+    pub names: HashMap<Value, Value>,
+    pub made: HashMap<Value, Lanes>,
 }
 impl Writer<'_> {
     fn scalar(&mut self, v: Value) -> Value {
@@ -557,12 +557,12 @@ impl Writer<'_> {
         n
     }
     /// An instruction with the prefix 66 on two vectors, as wide as they are.
-    fn op(&mut self, map: u8, op: u8, a: Value, b: Value) -> Value {
+    pub fn op(&mut self, map: u8, op: u8, a: Value, b: Value) -> Value {
         let long = [a, b].iter().any(|v| self.f.type_of(*v) == Type::V256);
         let t = if long { Type::V256 } else { Type::V128 };
         self.f.pure(Pure::Vector(plain(map, 1, op, t), [Some(a), Some(b), None]))
     }
-    fn one(&mut self, o: VectorOp, a: Value) -> Value {
+    pub fn one(&mut self, o: VectorOp, a: Value) -> Value {
         self.f.pure(Pure::Vector(o, [None, Some(a), None]))
     }
     /// Shifts all lanes by a number; `digit` says how.
@@ -583,7 +583,7 @@ impl Writer<'_> {
         }
     }
     /// The same number in all lanes.
-    fn everywhere(&mut self, v: Value) -> Option<Lanes> {
+    pub fn everywhere(&mut self, v: Value) -> Option<Lanes> {
         let t = self.f.type_of(v);
         let bytes = t.bytes();
         let to = if bytes * self.lanes == 32 {
@@ -678,6 +678,60 @@ impl Writer<'_> {
         let ones = all_ones(self.f, t);
         self.op(1, 0xef, v, ones)
     }
+    /// `o` on each lane of `x` with a number.
+    pub fn shifted(&mut self, o: Binary, bytes: u32, by: u32, x: Value) -> Option<Value> {
+        Some(match o {
+            Binary::Shl => self.shift(bytes, 6, by, x),
+            Binary::ShrUnsigned => self.shift(bytes, 2, by, x),
+            Binary::ShrSigned => self.shift(bytes, 4, by, x),
+            Binary::RotateRight if by == 0 => x,
+            // Halves change places.
+            Binary::RotateRight if bytes == 8 && by == 32 => {
+                let t = self.vector_type(x);
+                self.one(VectorOp { number: Some(0xb1), ..plain(1, 1, 0x70, t) }, x)
+            }
+            Binary::RotateRight => {
+                let (low, high) = (self.shift(bytes, 2, by, x), self.shift(bytes, 6, 8 * bytes - by, x));
+                self.op(1, 0xeb, low, high)
+            }
+            _ => return None,
+        })
+    }
+    /// `o` on each lane of `x` and `y`.
+    pub fn both(&mut self, o: Binary, bytes: u32, x: Value, y: Value) -> Option<Value> {
+        use Binary::*;
+        // The one for lanes of 1, 2, 4, 8 bytes.
+        let by_width = |l: [u8; 4], bytes: u32| l[bytes.trailing_zeros() as usize];
+        let float = |s: &mut Self, op: u8| {
+            let (t, prefix) = (s.vector_type(x), (bytes == 8) as u8);
+            let long = s.f.type_of(x) == Type::V256 || s.f.type_of(y) == Type::V256;
+            let t = if long { Type::V256 } else { t };
+            s.f.pure(Pure::Vector(plain(1, prefix, op, t), [Some(x), Some(y), None]))
+        };
+        Some(match o {
+            Add => self.op(1, by_width([0xfc, 0xfd, 0xfe, 0xd4], bytes), x, y),
+            Sub => self.op(1, by_width([0xf8, 0xf9, 0xfa, 0xfb], bytes), x, y),
+            And => self.op(1, 0xdb, x, y),
+            Or => self.op(1, 0xeb, x, y),
+            Xor => self.op(1, 0xef, x, y),
+            Mul if bytes == 2 => self.op(1, 0xd5, x, y),
+            Mul if bytes == 4 => self.op(2, 0x40, x, y),
+            Mul if bytes == 8 => {
+                // The low halves, and what each low half makes with the other's high one.
+                let (xh, yh) = (self.shift(8, 2, 32, x), self.shift(8, 2, 32, y));
+                let (a, b) = (self.op(1, 0xf4, xh, y), self.op(1, 0xf4, x, yh));
+                let high = self.op(1, 0xd4, a, b);
+                let high = self.shift(8, 6, 32, high);
+                let low = self.op(1, 0xf4, x, y);
+                self.op(1, 0xd4, low, high)
+            }
+            FloatAdd => float(self, 0x58),
+            FloatSub => float(self, 0x5c),
+            FloatMul => float(self, 0x59),
+            FloatDiv => float(self, 0x5e),
+            _ => return None,
+        })
+    }
     fn compute(&mut self, p: &Pure, t: Type) -> Option<Lanes> {
         use Binary::*;
         let bytes = t.bytes();
@@ -691,16 +745,7 @@ impl Writer<'_> {
                 let x = self.lanes_of(a)?;
                 if matches!(o, Shl | ShrUnsigned | ShrSigned | RotateRight) {
                     let by = (self.f.constant(b)? % t.bits() as u64) as u32;
-                    let v = match o {
-                        Shl => self.shift(bytes, 6, by, x.v),
-                        ShrUnsigned => self.shift(bytes, 2, by, x.v),
-                        ShrSigned => self.shift(bytes, 4, by, x.v),
-                        _ if by == 0 => x.v,
-                        _ => {
-                            let (low, high) = (self.shift(bytes, 2, by, x.v), self.shift(bytes, 6, t.bits() - by, x.v));
-                            self.op(1, 0xeb, low, high)
-                        }
-                    };
+                    let v = self.shifted(o, bytes, by, x.v)?;
                     return Some(Lanes { v, bytes });
                 }
                 let y = self.lanes_of(b)?;
@@ -716,35 +761,7 @@ impl Writer<'_> {
                     };
                     return Some(Lanes { v: self.op(1, op, x, y), bytes: most });
                 }
-                let float = |s: &mut Self, op: u8| {
-                    let (t, prefix) = (s.vector_type(x.v), (bytes == 8) as u8);
-                    let long = s.f.type_of(x.v) == Type::V256 || s.f.type_of(y.v) == Type::V256;
-                    let t = if long { Type::V256 } else { t };
-                    s.f.pure(Pure::Vector(plain(1, prefix, op, t), [Some(x.v), Some(y.v), None]))
-                };
-                let v = match o {
-                    Add => self.op(1, by_width([0xfc, 0xfd, 0xfe, 0xd4], bytes), x.v, y.v),
-                    Sub => self.op(1, by_width([0xf8, 0xf9, 0xfa, 0xfb], bytes), x.v, y.v),
-                    And => self.op(1, 0xdb, x.v, y.v),
-                    Or => self.op(1, 0xeb, x.v, y.v),
-                    Xor => self.op(1, 0xef, x.v, y.v),
-                    Mul if bytes == 2 => self.op(1, 0xd5, x.v, y.v),
-                    Mul if bytes == 4 => self.op(2, 0x40, x.v, y.v),
-                    Mul if bytes == 8 => {
-                        // The low halves, and what each low half makes with the other's high one.
-                        let (xh, yh) = (self.shift(8, 2, 32, x.v), self.shift(8, 2, 32, y.v));
-                        let (a, b) = (self.op(1, 0xf4, xh, y.v), self.op(1, 0xf4, x.v, yh));
-                        let high = self.op(1, 0xd4, a, b);
-                        let high = self.shift(8, 6, 32, high);
-                        let low = self.op(1, 0xf4, x.v, y.v);
-                        self.op(1, 0xd4, low, high)
-                    }
-                    FloatAdd => float(self, 0x58),
-                    FloatSub => float(self, 0x5c),
-                    FloatMul => float(self, 0x59),
-                    FloatDiv => float(self, 0x5e),
-                    _ => return None,
-                };
+                let v = self.both(o, bytes, x.v, y.v)?;
                 return Some(Lanes { v, bytes: if t == Type::BOOL { x.bytes } else { bytes } });
             }
             Pure::Compare(o, a, b) => {

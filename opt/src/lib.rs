@@ -17,6 +17,7 @@ pub mod func;
 pub mod graph;
 pub mod interp;
 pub mod known;
+pub mod lanes;
 pub mod loops;
 pub mod map;
 pub mod memory;
@@ -46,6 +47,6 @@ pub fn optimise(f: &func::Func) -> func::Func {
     let f = ranges::decide(&known::reuse(&values::simplify(&f)));
     let f = choice::choose(&ways::shorten(&f));
     let f = copies::forward(&known::reuse(&f));
-    let f = vectorize::vectorize(&f);
+    let f = lanes::unite(&vectorize::vectorize(&f));
     switch::tables(slots::unite(values::align(&f)))
 }

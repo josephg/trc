@@ -173,6 +173,25 @@ fn gives_an_address_away(f: &Func) -> bool {
 }
 /// `f` has to do what the interpreter says of `like`.
 fn check(p: &Place, name: &str, seed: u64, f: &Func, like: &Func) {
+    check_with(p, name, seed, f, like, &|_| {});
+}
+/// All NaNs in memory that is full of floats become the same one: which bits they have, Rust does not say.
+fn one_nan(t: Type) -> impl Fn(&mut Vec<u8>) {
+    move |memory| {
+        for x in memory.chunks_exact_mut(t.bytes() as usize) {
+            let is_nan = match t {
+                Type::F32 => f32::from_le_bytes(x.try_into().expect("4 bytes")).is_nan(),
+                Type::F64 => f64::from_le_bytes(x.try_into().expect("8 bytes")).is_nan(),
+                _ => false,
+            };
+            if is_nan {
+                x.fill(0xff);
+            }
+        }
+    }
+}
+/// The same, with what is to be done to the memory before it is compared.
+fn check_with(p: &Place, name: &str, seed: u64, f: &Func, like: &Func, plain: &dyn Fn(&mut Vec<u8>)) {
     p.put(f);
     for n in 0..4 {
         let mut r = Random((seed * 8 + n) | 1);
@@ -202,6 +221,8 @@ fn check(p: &Place, name: &str, seed: u64, f: &Func, like: &Func) {
             1000 => Outcome::Wrong("a register was not kept".into()),
             n => Outcome::Trapped(Trap::new(n as usize - 1)),
         };
+        plain(&mut native.memory);
+        plain(&mut world.memory);
         if native != world {
             for (n, (is, should)) in native.memory.chunks(8).zip(world.memory.chunks(8)).enumerate() {
                 if is != should {
@@ -392,4 +413,128 @@ fn loops_in_vectors_do_the_same() {
         check(&p, "in vectors", seed, &g, &f);
     }
     println!("{n} loops, {in_vectors} of them in vectors");
+}
+
+/// Rows of numbers, side by side in memory, on which the same is done column by column, mostly.
+fn rows(r: &mut Random) -> (Func, Type) {
+    use Type::*;
+    let mut f = Func::default();
+    let entry = f.block();
+    for t in [I8, I16, I32, I64, F32, F64] {
+        (0..3).for_each(|_| {
+            f.parameter(entry, t);
+        });
+    }
+    let given = f.blocks[entry].parameters.clone();
+    let memory = f.parameter(entry, I64);
+    let t = r.of(&[I64, I64, I64, I32, I32, F64, F32]);
+    let bytes = t.bytes() as i32;
+    let odd = given.iter().copied().find(|v| f.type_of(*v) == t).expect("three of each");
+    // Rows may lie in each other, or a pointer from outside may lead into them.
+    let some = f.number(I64, 0x78);
+    let any = f.pure(Pure::Binary(Binary::And, given[9], some));
+    let any = f.pure(Pure::Binary(Binary::Add, memory, any));
+    let lies_apart = r.below(3) > 0;
+    let starts: Vec<i32> = (0..4)
+        .map(|n| if lies_apart { 64 * n } else { bytes * r.below(12) as i32 })
+        .map(|n| 1024 + n)
+        .collect();
+    let in_pairs = r.below(4) == 0;
+    let at = |row: usize, lane: usize| {
+        let far = if in_pairs && lane >= 2 { 512 } else { 0 };
+        derust_opt::func::Place { base: memory, offset: starts[row] + far + bytes * lane as i32 }
+    };
+    let other = |r: &mut Random| derust_opt::func::Place { base: any, offset: 1024 + bytes * r.below(24) as i32 };
+    let few = f.number(I64, u32::MAX as i64);
+    let mut now: Vec<Vec<Value>> = vec![vec![]; 4];
+    if r.below(2) == 0 {
+        for lane in 0..4 {
+            (0..4).for_each(|row| now[row].push(f.step(entry, Effect::Load(t, at(row, lane)))[0]));
+        }
+    } else {
+        for (row, l) in now.iter_mut().enumerate() {
+            l.extend((0..4).map(|lane| f.step(entry, Effect::Load(t, at(row, lane)))[0]));
+            if r.below(8) == 0 {
+                f.step(entry, Effect::Store(other(r), odd));
+            }
+        }
+    }
+    let ints = [Binary::Add, Binary::Sub, Binary::Xor, Binary::And, Binary::Or, Binary::Mul];
+    let floats = [Binary::FloatAdd, Binary::FloatSub, Binary::FloatMul];
+    for _ in 0..1 + r.below(12) {
+        let o = if t.is_float() { r.of(&floats) } else { r.of(&ints) };
+        let (to, from, third) = (r.below(4), r.below(4), r.below(4));
+        // As in the second half of a round of BLAKE2: one row is moved on against the other.
+        let moved = if r.below(3) == 0 { r.below(4) } else { 0 };
+        let by = r.of(&[1i64, 7, 16, 24, 31, 32, 63]) % t.bits() as i64;
+        let turn = r.of(&[
+            None,
+            Some(Binary::RotateRight),
+            Some(Binary::Shl),
+            Some(Binary::ShrUnsigned),
+            Some(Binary::ShrSigned),
+        ]);
+        let is_mixed = r.below(10) == 0;
+        for lane in 0..4 {
+            let (mut a, mut b) = (now[to][lane], now[from][(lane + moved) % 4]);
+            if r.below(3) == 0 && o.commutes() && !o.is_float() {
+                std::mem::swap(&mut a, &mut b);
+            }
+            let v = match (o, t) {
+                (Binary::Mul, I64) => {
+                    let (a, b) = (f.pure(Pure::Binary(Binary::And, a, few)), f.pure(Pure::Binary(Binary::And, b, few)));
+                    let v = f.pure(Pure::Binary(Binary::Mul, a, b));
+                    f.pure(Pure::Binary(Binary::Add, v, now[third][lane]))
+                }
+                _ if is_mixed && lane == 2 => {
+                    f.pure(Pure::Binary(if t.is_float() { Binary::FloatMul } else { Binary::Xor }, a, odd))
+                }
+                _ => f.pure(Pure::Binary(o, a, b)),
+            };
+            now[to][lane] = match turn {
+                Some(o) if !t.is_float() => {
+                    let by = f.number(t, by);
+                    f.pure(Pure::Binary(o, v, by))
+                }
+                _ => v,
+            };
+        }
+        if r.below(12) == 0 {
+            // Seen from outside in the middle of it all.
+            f.step(entry, Effect::Store(other(r), now[to][1]));
+            now[from][3] = f.step(entry, Effect::Load(t, other(r)))[0];
+        }
+    }
+    let mut stores: Vec<(usize, usize)> = (0..4).flat_map(|row| (0..4).map(move |lane| (row, lane))).collect();
+    if r.below(2) == 0 {
+        (1..stores.len()).for_each(|n| stores.swap(n, r.below(n + 1)));
+    }
+    let turned = if r.below(3) == 0 { r.below(4) } else { 0 };
+    for (row, lane) in stores {
+        f.step(entry, Effect::Store(at(row, lane), now[row][(lane + turned * row) % 4]));
+        if r.below(40) == 0 {
+            let v = f.step(entry, Effect::Load(t, other(r)))[0];
+            f.step(entry, Effect::Store(derust_opt::func::Place { base: memory, offset: 4000 }, v));
+        }
+    }
+    let zero = f.number(I64, 0);
+    f.blocks[entry].end = End::Return(vec![zero, zero]);
+    (f, t)
+}
+#[test]
+fn rows_in_vectors_do_the_same() {
+    let number = |name: &str, or: u64| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(or);
+    let (start, n) = (number("START", 1), number("SEEDS", 3000));
+    let _one = ONE.lock();
+    let p = Place::new();
+    let mut in_vectors = 0;
+    for seed in start..start + n {
+        let mut r = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let (f, t) = rows(&mut r);
+        assert!(derust_opt::verify::verify(&f).is_empty(), "seed {seed}: {:?}\n{f}", derust_opt::verify::verify(&f));
+        let g = optimise(&f);
+        in_vectors += g.values.iter().any(|v| matches!(v.1.def, Def::Pure(Pure::Vector(..)))) as usize;
+        check_with(&p, "rows", seed, &g, &f, &one_nan(t));
+    }
+    println!("{n} bodies with rows, {in_vectors} with vectors");
 }

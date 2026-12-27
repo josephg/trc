@@ -199,6 +199,11 @@ fn binary(f: &mut Func, o: Binary, a: Value, b: Value) -> Simpler {
             let bits = f.number(t, bits as i64);
             To(Pure::Binary(And, x, bits))
         }
+        // The constant comes last, so that `a[i]` and `a[i + 1]` have the same beginning.
+        Some(Pure::Binary(Add, x, y)) if matches!(o, Shl | Mul) && f.constant(y).is_some() => {
+            let (all, more) = (make(f, Pure::Binary(o, x, b)), make(f, Pure::Binary(o, y, b)));
+            To(Pure::Binary(Add, all, more))
+        }
         // Two constants become one.
         Some(Pure::Binary(i, x, y)) if i == o && matches!(o, Add | Mul | And | Or | Xor) && f.constant(y).is_some() => {
             let both = make(f, Pure::Binary(o, y, b));
@@ -409,6 +414,15 @@ pub fn place(f: &mut Func, mut p: Place) -> Place {
             break;
         };
         p = Place { base, offset };
+    }
+    // Also in one of the things that it is the sum of.
+    if let Def::Pure(Pure::Binary(Binary::Add, a, b)) = f.values[p.base].def {
+        let ((x, m), (y, n)) = (with_constant(f, a), with_constant(f, b));
+        let more = (p.offset as i64).wrapping_add(m as i64);
+        if let (true, Ok(offset)) = (x != a || y != b, i32::try_from(more.wrapping_add(n as i64))) {
+            let base = make(f, Pure::Binary(Binary::Add, x, y));
+            return place(f, Place { base, offset });
+        }
     }
     if let Def::Pure(Pure::SlotAddress(s, at)) = f.values[p.base].def {
         if let Some(offset) = p.offset.checked_add(at) {
