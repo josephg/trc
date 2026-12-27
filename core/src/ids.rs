@@ -251,9 +251,10 @@ impl Table {
         Table(slots)
     }
     /// The entry of the name with `key`, or the free one where the search for it ends, and whether that is its own.
+    /// `home`: `Names::home` of it.
     #[inline]
-    fn find(self, key: u64, sym: u32) -> (&'static Entry, bool) {
-        let mut i = Names::home(key, sym);
+    fn find(self, key: u64, home: usize) -> (&'static Entry, bool) {
+        let mut i = home;
         loop {
             let e = &self.0[i & (self.0.len() - 1)];
             match e.words[0].load(Relaxed) {
@@ -264,12 +265,12 @@ impl Table {
         }
     }
     #[inline]
-    fn seek(self, owner: Owner, sym: u32) -> Option<&'static Entry> {
-        let (e, is_there) = self.find(owner.key(sym), sym);
+    fn seek(self, key: u64, home: usize) -> Option<&'static Entry> {
+        let (e, is_there) = self.find(key, home);
         is_there.then_some(e)
     }
     fn all(self) -> impl Iterator<Item = NameSlot> {
-        self.0.iter().map(|e| e.read()).filter(|e| e.key != 0)
+        self.0.iter().filter(|e| e.words[0].load(Relaxed) != 0).map(|e| e.read())
     }
 }
 /// Open-addressed (owner, symbol) -> definitions table. Several threads may
@@ -298,7 +299,13 @@ impl Route {
     #[inline]
     fn find(&self, of: Owner, sym: u32) -> Result<Option<NameSlot>, ()> {
         let owner = of.0;
-        let in_crate = |c: u16| Some(crate::shared::names_of(c)?.seek(of, sym)?.read());
+        let in_crate = |c: u16| {
+            Some(
+                crate::shared::names_of(c)?
+                    .seek(of.key(sym), Names::home(of.key(sym), sym))?
+                    .read(),
+            )
+        };
         let row = match owner >> 30 {
             // A block with items: whose it is says its token.
             0 if owner == 0 && sym & BLOCK != 0 => {
@@ -367,7 +374,8 @@ impl Names {
     /// Only in this table.
     #[inline]
     pub fn here(&self, owner: Owner, sym: u32) -> Option<NameSlot> {
-        self.table.seek(owner, sym).map(|e| e.read())
+        let key = owner.key(sym);
+        self.table.seek(key, Self::home(key, sym)).map(|e| e.read())
     }
     pub fn stand_on(&mut self, l: Vec<OldNames>) {
         self.old = l;
@@ -399,10 +407,12 @@ impl Names {
                 return e;
             }
         }
+        let key = owner.key(sym);
+        let home = Self::home(key, sym);
         self.old
             .iter()
             .take_while(|(_, bound)| owner.0 & 0xfff_ffff < bound[(owner.0 >> 30) as usize])
-            .find_map(|(t, _)| t.seek(owner, sym))
+            .find_map(|(t, _)| t.seek(key, home))
             .map(|e| e.read())
     }
     /// Makes room for `more` names. A new table is at most half full: bodies look up names all the time, and at 70%
@@ -416,7 +426,7 @@ impl Names {
         }
         self.table = Table::over(rows((self.n * 2).next_power_of_two()));
         for e in old.all() {
-            let (new, _) = self.table.find(e.key, e.sym());
+            let (new, _) = self.table.find(e.key, Self::home(e.key, e.sym()));
             new.write(e);
         }
     }
@@ -428,7 +438,8 @@ impl Names {
     #[inline]
     pub fn get(&self, owner: impl Into<Owner>, sym: u32) -> NameSlot {
         let owner = owner.into();
-        match self.table.seek(owner, sym) {
+        let key = owner.key(sym);
+        match self.table.seek(key, Self::home(key, sym)) {
             Some(e) => e.read(),
             None if self.old.is_empty() && self.route.is_none() => NameSlot::NONE,
             None => self.older(owner, sym).unwrap_or(NameSlot::NONE),
@@ -445,8 +456,9 @@ impl Names {
     #[inline]
     pub fn at(&self, owner: impl Into<Owner>, sym: u32) -> &'static Entry {
         let key = owner.into().key(sym);
+        let home = Self::home(key, sym);
         loop {
-            let (e, is_there) = self.table.find(key, sym);
+            let (e, is_there) = self.table.find(key, home);
             if is_there || e.words[0].compare_exchange(0, key, Relaxed, Relaxed).is_ok() {
                 return e;
             }
