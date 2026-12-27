@@ -165,13 +165,17 @@ pub fn overlaps(g: &'static G, fx: &mut Fx) {
 /// Is negative impl `i` for a type that another impl is for? It is in no list, so this looks at all.
 fn negative(g: &'static G, fx: &mut Fx, i: TImplId) {
     let a = g.timpls[i];
-    let conflict = |at: u32| {
+    let conflict = |later: &TImpl, first: Option<&TImpl>| {
         let name = g.name(g.traits[a.tr].name);
-        fail(at, format!("conflicting implementations of trait `{name}`"))
+        let text = format!("conflicting implementations of trait `{name}`");
+        match first {
+            Some(first) => conflicting(g, first, later.tok, text).raise(),
+            None => fail(later.tok, text),
+        }
     };
     // Core has `impl<T: ?Sized> !Clone for &mut T`.
     if a.tr <= CLONE && mods(a.args) != 0 && (a.tr == CLONE || g.deref(a.args).0 != MUTREF) && !g.in_core(*g.root) {
-        conflict(a.tok);
+        conflict(&a, None);
     }
     for j in g.all(&g.timpls) {
         let b = g.timpls[j];
@@ -180,12 +184,23 @@ fn negative(g: &'static G, fx: &mut Fx, i: TImplId) {
         }
         if b.neg {
             if j < i && a.args == b.args {
-                conflict(a.tok);
+                conflict(&a, Some(&b));
             }
         } else if fx.conflict(&a, &b) && !fx.denied(&a, &b) {
-            conflict(g.timpls[i.max(j)].tok);
+            conflict(&g.timpls[i.max(j)], Some(&g.timpls[i.min(j)]));
         }
     }
+}
+
+/// The error `text` about the impl at `tok`, with the place of the impl `first` before it.
+#[cold]
+pub fn conflicting(g: &G, first: &TImpl, tok: u32, text: String) -> CompileError {
+    let error = CompileError::new(tok, text);
+    if !g.own(first.tok) {
+        return error;
+    }
+    let start = crate::spans::impl_start(g, first.tok);
+    error.beside(start, crate::marks::Extent::Definition, "first implementation here")
 }
 
 /// What is said of impls `a` and `b` for the same type, with `_` for what both leave open.
@@ -264,7 +279,8 @@ fn compare(g: &'static G, fx: &mut Fx, special: bool, pairs: &mut Pairs, i: TImp
             return;
         }
     }
-    fail(later.tok, conflict());
+    let earlier = &g.timpls[i.min(j)];
+    conflicting(g, earlier, later.tok, conflict()).raise();
 }
 
 /// Notes which impl each specializes: `l` has all pairs. Of the impls that one specializes each specializes the next,

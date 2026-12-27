@@ -108,7 +108,8 @@ impl Errors {
 #[cold]
 fn leave_out_doubted(g: &G, errs: &mut Vec<CompileError>, declared: &[CompileError]) {
     let about_types = ["E0277", "E0282", "E0283", "E0308", "E0369", "E0599"];
-    let of_types = declared.iter().filter(|e| !e.has_code("E0277"));
+    // That there are two impls of a trait changes nothing in what a type has.
+    let of_types = declared.iter().filter(|e| !e.has_code("E0277") && !e.has_code("E0119"));
     let heads = |e: &CompileError| {
         g.heads_of(e.tok)
             .into_iter()
@@ -804,6 +805,7 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     let is_of_macro = |extent: &Extent| matches!(extent, Extent::UpTo(end) if *end >= crate::X0 && start < crate::X0);
     let given_extent = e.more.as_ref().and_then(|more| more.extent);
     let mut extent = given_extent.filter(|extent| !is_of_macro(extent)).unwrap_or(extent);
+    extent = crate::sizeless::extent(g, msg, start).unwrap_or(extent);
     let (beside, remarks) = e.more.as_ref().map_or((&[][..], &[][..]), |more| (&more.beside, &more.remarks));
     let (mut beside, mut remarks) = (beside.to_vec(), remarks.to_vec());
     // The same text is said of an operator and of an argument, which is marked as a whole.
@@ -841,7 +843,12 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
         beside.extend(reasons.beside);
         let at = remarks.iter().position(|remark| remark.once).unwrap_or(remarks.len());
         let origin = implementers.as_ref().and_then(|remark| crate::implementers::origin(g, remark));
-        remarks.splice(at..at, implementers.into_iter().chain(reasons.remarks));
+        let cast = unmet.and_then(|unmet| unmet.cast.as_ref()).map(|(from, to)| Remark {
+            level: "note",
+            text: format!("required for the cast from `{from}` to `{to}`"),
+            ..Remark::default()
+        });
+        remarks.splice(at..at, implementers.into_iter().chain(reasons.remarks).chain(cast));
         remarks.extend(origin);
     }
     let place = match e.at {
@@ -856,6 +863,9 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
             None => return vec![],
         },
     };
+    let is_within = |remark: &Remark| remark.text.starts_with("within `");
+    let within = remarks.iter().rposition(is_within).map_or(0, |at| at + 2);
+    remarks.splice(within..within, crate::sizeless::remarks(g, msg, start, within != 0));
     // Why a lint is on comes last.
     let at = remarks.iter().position(|remark| remark.once).unwrap_or(remarks.len());
     let is_new = |note: &Remark| remarks.iter().all(|remark| remark.text != note.text);

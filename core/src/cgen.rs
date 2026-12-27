@@ -17,6 +17,33 @@ pub(super) fn said_const(is_const: bool) -> Ty {
     }
 }
 
+/// The generic parameters of an item: the `<` before them, with `GC`, and the module in which they are read.
+struct ParamList {
+    gt: u32,
+    module: u32,
+}
+
+/// `error` is about generic argument `index`: with a note about the parameter in the list at `gt` that it is for.
+#[cold]
+fn asked_by_param(g: &G, gt: u32, index: usize, mut error: CompileError) -> CompileError {
+    if let Some(more) = &mut error.more {
+        // Nothing beside it says why it should be of that type: the `<` before it compares nothing.
+        more.wanted = None;
+    }
+    let list = gt & !GC;
+    if list == 0 || !g.own(list) {
+        return error;
+    }
+    let params = crate::spans::list(g, list + 1, g.skip_angles(list) - 1);
+    let mut params = params.iter().filter(|q| g.tok(**q).kind() != k::LIFE);
+    let Some(param) = params.nth(index) else {
+        return error;
+    };
+    let place = Labelled { tok: *param, extent: crate::marks::Extent::Parameter, label: String::new() };
+    let text = "expected because of the type of the const parameter".into();
+    error.remark(Remark { level: "note", text, places: vec![place], ..Remark::default() })
+}
+
 impl Fx<'_> {
     /// A length as it is now: a number if that is known.
     #[inline]
@@ -340,38 +367,56 @@ impl Fx<'_> {
             || t == kw(s::FALSE)
             || t.kind() == k::NTO && matches!(self.nt_kind(), fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::BLOCK)
     }
-    /// The type that is argument `i` of `of`, as far as that is known: an item whose parameters have types.
-    fn carg_ty(&mut self, of: Def, i: usize) -> Ty {
+    /// The list of parameters of the item `of`, and its module.
+    fn params_of(&self, of: Def) -> Option<ParamList> {
         let g = self.g;
-        let (gt, m) = match dk(of) {
-            d::TYPE if di(of) >= t::NPRIM as usize => match self.adt_of(of.ty()) {
-                Some(a) => {
-                    let a = &g.adts[a];
-                    (a.gt, a.module)
-                }
-                _ => return Ty::NONE,
-            },
+        Some(match dk(of) {
+            d::TYPE if di(of) >= t::NPRIM as usize => {
+                let a = &g.adts[self.adt_of(of.ty())?];
+                ParamList { gt: a.gt, module: a.module }
+            }
             d::TRAIT => {
                 let x = &g.traits[TraitId::at(di(of) as u32)];
-                (x.gt, x.module)
+                ParamList { gt: x.gt, module: x.module }
             }
             d::ALIAS => {
                 let x = &g.aliases[AliasId::of(of)];
-                (x.gt, x.module)
+                ParamList { gt: x.gt, module: x.module }
             }
             d::FN => {
                 let x = &g.fns[FnId::of(of)];
-                (x.gt, x.module)
+                ParamList { gt: x.gt, module: x.module }
             }
-            _ => return Ty::NONE,
+            _ => return None,
+        })
+    }
+    /// The type that is argument `i` of `of`, as far as that is known: an item whose parameters have types.
+    fn carg_ty(&mut self, of: Def, i: usize) -> Ty {
+        let Some(list) = self.params_of(of) else {
+            return Ty::NONE;
         };
-        self.cpars(gt, m).get(i).copied().filter(|t| *t != NO_CONST).unwrap_or(Ty::NONE)
+        self.cpars(list.gt, list.module)
+            .get(i)
+            .copied()
+            .filter(|t| *t != NO_CONST)
+            .unwrap_or(Ty::NONE)
     }
     /// The constant argument at the cursor, number `i` of `of`.
     #[cold]
     #[inline(never)]
     pub(super) fn carg(&mut self, of: Def, i: usize) -> Ty {
-        self.carg_as(|f| f.carg_ty(of, i))
+        let start = self.p;
+        let list = self.params_of(of).map_or(0, |list| list.gt);
+        let g = self.g;
+        let explain = |error: CompileError| {
+            // What is wrong within the constant has its place.
+            if error.has_code("E0308") && start < crate::X0 && error.tok < start {
+                asked_by_param(g, list, i, CompileError { tok: start, ..error })
+            } else {
+                error
+            }
+        };
+        crate::fail::explained(|| self.carg_as(|f| f.carg_ty(of, i)), explain)
     }
     /// The same where `want` gives its type, which is asked for only if it is no parameter.
     pub(super) fn carg_as(&mut self, want: impl FnOnce(&mut Self) -> Ty) -> Ty {
@@ -781,6 +826,21 @@ impl Fx<'_> {
             self.fit1(gt, module, l, tk);
         }
     }
+    /// Argument `index` for the parameters in the list at `gt` is a constant of type `is`, and not one of type `due`.
+    /// `tk`: where the path begins that has the arguments.
+    #[cold]
+    fn wrong_constant(&self, gt: u32, index: usize, tk: u32, due: Ty, is: Ty) -> ! {
+        let g = self.g;
+        let found = if is == t::NEVER {
+            "integer".into()
+        } else {
+            format!("`{}`", g.tyname(is))
+        };
+        let given = crate::spans::generic_argument(g, tk, index);
+        let label = format!("expected `{}`, found {found}", g.tyname(due));
+        let error = CompileError::new(given.unwrap_or(tk), "mismatched types").label(label);
+        asked_by_param(g, gt, index, error).raise()
+    }
     #[cold]
     #[inline(never)]
     fn fit1(&mut self, gt: u32, module: u32, l: &mut [Ty], tk: u32) {
@@ -788,7 +848,7 @@ impl Fx<'_> {
             return;
         }
         let due = self.cpars(gt, module);
-        for (x, due) in l.iter_mut().zip(due) {
+        for (i, (x, due)) in l.iter_mut().zip(due).enumerate() {
             let y = self.sh(*x);
             if y.is_local() {
                 if due != NO_CONST && !self.is_var(y) {
@@ -829,18 +889,7 @@ impl Fx<'_> {
             if matches!(self.g.tys[y], Tk::Param(_)) {
                 self.param_of_other_type(tk, y, due);
             }
-            mismatched(
-                tk,
-                format!(
-                    "expected `{}`, found {}",
-                    self.g.tyname(due),
-                    if is == t::NEVER {
-                        "integer".into()
-                    } else {
-                        format!("`{}`", self.g.tyname(is))
-                    }
-                ),
-            );
+            self.wrong_constant(gt, i, tk, due, is);
         }
     }
 }
