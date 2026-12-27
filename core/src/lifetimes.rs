@@ -1921,6 +1921,17 @@ impl Fx<'_> {
         if own.contains(&UNKNOWN) {
             self.own_by_bounds(im, &mut own, &parts, &params, depth);
         }
+        // `impl<A, F: Fn() -> A> Tr for W<F>`: only the bound says what `A` is, and one here says that of `F`.
+        for (part, t) in parts.iter_mut().zip(&params).filter(|x| x.0.is_none()) {
+            let is = self.known_here(*t);
+            *part = if self.life_slots(is) == 0 {
+                let mut p = Pat::default();
+                self.unknown(is, &mut p.l, &mut p.tys);
+                Some(p.l).filter(|_| p.tys.is_empty())
+            } else {
+                self.given_by_own(*t).filter(|l| l.len() == self.entries(is))
+            };
+        }
         for (t, l) in more {
             params.push(t);
             parts.push(Some(l));
@@ -1938,6 +1949,26 @@ impl Fx<'_> {
             }
         }
         self.put_types(&p, &own, &parts, &params, depth)
+    }
+    /// What `F` gives by the bound `F: Fn(A) -> B` of the impl that is read, if `t` is that.
+    fn given_by_own(&mut self, t: Ty) -> Option<Vec<u32>> {
+        let g = self.g;
+        let Tk::Proj(it, args) = g.tys[(t & BASE) as usize] else {
+            return None;
+        };
+        let tr = g.trait_of(it);
+        let im = self.slo.rec.as_ref()?.item.filter(|_| mods(t) == 0 && is_fn_trait(tr))?;
+        let who = g.trargs(tr, &args)[0];
+        let needs = self.known_needs(g.impl_at(im).id)?;
+        let mut asks = needs.asks.iter().filter(|a| a.who == who && is_fn_trait(a.tr));
+        let (Some(ask), None) = (asks.next(), asks.next()) else {
+            return None;
+        };
+        let (_, gives) = ask.items.first()?;
+        // One of a `for<'a>` depends on what is taken.
+        let known = gives.tys.is_empty() && !gives.l.contains(&UNKNOWN);
+        let bound = |x: &u32| matches!(slot(*x), Slot::Region(BOUND..)) && *x != STATIC;
+        Some(gives.l.clone()).filter(|l| known && !l.iter().any(bound))
     }
     /// The lifetimes of impl `im` that only its bounds tell: `'x` in `impl<'a, 'x, T: Tr<'a, Item = &'x u8>> Tr<'a> for
     /// W<T>` is that of `T::Item`.
