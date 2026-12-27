@@ -11,7 +11,7 @@
 //!   data of C libraries; what each thread gets a copy of; all other data. Behind that, only in memory, large zeros.
 //! - Can be read: tables for the loader and for the unwinder.
 //! - Not loaded, and only with a table of symbols: that, the names of the sections, what `-g` adds, section headers.
-use crate::{cg::*, glob::*, link::*, objs::*, unwind::*, util::*};
+use crate::{cg::*, glob::*, link::*, objs::*, undefined, unwind::*, util::*};
 use std::sync::atomic::Ordering::*;
 
 const PAGE: usize = 0x1000;
@@ -756,14 +756,18 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
     let statics = extern_statics(g, cgs, &o, &mut names);
     let mut weak = weak_imports(g, &statics, strong);
 
-    let (mut libs, archives) = native_libs(g, &soname);
+    let mut native = native_libs(g, &soname);
     let (tries, core_panics, unwinds) = (o.tries, o.core_panics, o.unwinds);
     let has_frames = o.unwinds || o.walks;
     let copied = thread_statics(g, &o);
-    let mut c_objects =
-        Objects::load(g, &archives, std::mem::take(&mut o.c_files), &mut names, largest_align(g, &copied), &|n| {
-            version(os.libs, n).is_some()
-        });
+    let mut c_objects = Objects::load(
+        g,
+        &native.archives,
+        std::mem::take(&mut o.c_files),
+        &mut names,
+        largest_align(g, &copied),
+        &|n| version(os.libs, n).is_some(),
+    );
 
     let vars: Vec<usize> = os.vars.iter().map(|n| number_in(&mut names, n)).collect();
     let start_import = number_in(&mut names, os.start);
@@ -778,14 +782,29 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
     }
 
     // Where the unwinder is, for a program that names it itself. Else it is opened when something panics.
-    if names.iter().any(|n| n.starts_with("_Unwind_")) && !libs.iter().any(|l| l == "libgcc_s.so.1") {
-        libs.push("libgcc_s.so.1".into());
+    if names.iter().any(|n| n.starts_with("_Unwind_")) && !native.dynamic.iter().any(|l| l == "libgcc_s.so.1") {
+        native.dynamic.push("libgcc_s.so.1".into());
     }
     if is_freebsd {
-        libraries_for_freebsd(os, &names, &mut libs);
+        libraries_for_freebsd(os, &names, &mut native.dynamic);
     }
     weak.extend((0..names.len()).filter(|i| names[*i].ends_with('@')));
     let versions = Versions::new(os, &mut names, &weak);
+    // A name without a version that nobody else has, either.
+    let is_there = |n: &str| {
+        os.vars.contains(&n)
+            || os.parts.iter().any(|p| p.0 == n)
+            || is_freebsd && BSD.iter().any(|x| !x.2.is_empty() && n.starts_with(x.2))
+    };
+    let is_open = |i: &usize| {
+        versions.of[*i].is_none() && !weak.contains(i) && !c_objects.local.contains_key(i) && !is_there(names[*i])
+    };
+    let open: Vec<&str> = (0..names.len()).filter(is_open).map(|i| names[i]).collect();
+    if !open.is_empty() {
+        let whole = undefined::Code { cgs, order: &o, places: fnpos };
+        undefined::check(g, &whole, open, &mut native);
+    }
+    let libs = native.dynamic;
     let imports = names.len();
 
     // ---- Where everything is.

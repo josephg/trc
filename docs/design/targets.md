@@ -150,7 +150,7 @@ loader (`call [rip+..]`). A panic aligns the stack and calls `exit(101)`.
   moved into libc.
 - glibc has `stat`, `lstat`, `fstat`, `fstatat`, their `64` forms, `atexit`, `at_quick_exit` and `pthread_atfork` in a static part (`stat` only since 2.33 in the library too). `PARTS` in `elf.rs` has code for them that calls the exported `__xstat`,
   `__cxa_atexit` etc., which all versions have. Missing: `mknod`, `mknodat`.
-- A name that is not in the table is newer or not glibc's (`getrandom`, `gettid`, a preloaded library): a reference without version. It works where some library has it, else the program fails at start ("undefined symbol"), as on macOS. There is no
+- A name that is not in the table is newer or not glibc's (`getrandom`, `gettid`, a preloaded library): a reference without version. For one that is not weak, `undefined.rs` looks into the libraries of `-l` and of this machine, if it is one like the target: if none has it, that is an error as from a linker, unless linker arguments allow it; without such libraries here it is a warning. On macOS nobody looks: there the program fails at start. There is no
   weak linkage in Mini yet; std's weak names will be references without version and with weak binding.
 
 ### Other libraries
