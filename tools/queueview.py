@@ -150,8 +150,19 @@ def note_runs():
 noting = threading.Lock()
 
 
-def many():
-    """Those runs that are at work, and those that have ended, as finished jobs."""
+def begun_by(run, jobs):
+    """Those jobs in line or at work that this run has started: what the page says of them."""
+    found = []
+    for j in jobs:
+        if "run" + j.get("parent", "") == run["id"]:
+            single = re.search(r"apps\.py one \S+ (\S+)", j["command"])
+            said = re.findall(r"^== (?!done)(\S+)", read(f"{SAID}/{j['id']}.log")[-200000:], re.M)
+            found.append(dict(id=j["id"], short=j["short"], arrived=j["arrived"], start=j.get("start", 0), on=single[1] if single else said[-1] if said else ""))
+    return found
+
+
+def many(jobs):
+    """Those runs that are at work, and those that have ended, as finished jobs. `jobs`: all that wait or run."""
     now, alive, ended = time.time(), [], []
     runs = sorted(note_runs().values(), key=lambda run: run["start"])
     for i, run in enumerate(runs):
@@ -166,7 +177,7 @@ def many():
         done, of = len(lines), int(total[1]) if total else 0
         shown = dict(run, total=of, done=done, counts=counts, short=shorten(run["command"]), who=whose(run["name"], run["folder"], run["command"], ""), kind="many programs", cores=0, arrived=run["start"], cpu=0)
         if now - run["seen"] < 5:
-            alive.append(shown)
+            alive.append(dict(shown, jobs=begun_by(run, jobs)))
             continue
         later = next((other for other in runs[i + 1 :] if other["work"] == run["work"]), None)
         whole = total and done >= of
@@ -267,23 +278,23 @@ def state():
             if pid in alive:
                 s = alive[pid]
                 rank = "later" if ticket.startswith("z") else "first: lands on main" if folder == "queue" and ticket.startswith("00") else ""
-                found.append(job(s["kind"], s["folder"], s["command"], s["name"], ticket, read(f"{DIR}/{folder}/{ticket}"), id=ticket, arrived=arrival(ticket), note=rank, pid=pid))
+                found.append(job(s["kind"], s["folder"], s["command"], s["name"], ticket, read(f"{DIR}/{folder}/{ticket}"), id=ticket, arrived=arrival(ticket), note=rank, pid=pid, parent=s["parent"]))
     for pid, s in alive.items():
         if pid in waiting_pids or not holds(pid, "machine.lock"):
             continue
         log = next((started.pop(t) for t in list(started) if t.endswith("." + pid)), None)
         if log:
-            running.append(log)
+            running.append(dict(log, parent=s["parent"]))
         elif s["kind"] == "quiet" and any(re.match(r"sleep \d+$", c) for c, _ in children(pid)):  # only the turn.sh from before 27 December 2026
             pausing.append(job(s["kind"], s["folder"], s["command"], s["name"], arrived=s["born"], note="lets others through, back within 2 minutes"))
         else:  # not in the log (begun before there was one): it runs since its child does
             start = min((b for _, b in children(pid)), default=s["born"])
-            running.append(job(s["kind"], s["folder"], s["command"], s["name"], arrived=s["born"], start=start))
+            running.append(job(s["kind"], s["folder"], s["command"], s["name"], arrived=s["born"], start=start, parent=s["parent"]))
     running.sort(key=lambda r: r["start"])
     done += [dict(record, end=0, code="killed") for record in started.values()]  # kill -9 leaves no second line
     done.sort(key=lambda r: r["end"] or r["start"], reverse=True)
     title, lines = phase(now, running, timings, done)
-    runs, ended = many()
+    runs, ended = many(running + timings + waiting)
     done = sorted(done[:40] + ended, key=lambda r: r["end"] or r["start"], reverse=True)
     old = pausing + [w for w in waiting if w["kind"] == "timing alone"]
     if old:  # begun with the turn.sh from before 27 December 2026
@@ -294,9 +305,7 @@ def state():
     first = next((w for w in waiting if w["cores"]), None)
     why = ""
     if title in ("Running tests", "Idle") and waiting + timings:
-        if running and timings and holds(timings[0]["pid"], "gate.lock"):
-            why = "A benchmark holds new jobs back for a minute, in case the machine gets free."
-        elif first and first["cores"] > cores - used:
+        if first and first["cores"] > cores - used:
             why = f"Jobs have asked for {used} cores, the first in line for {first['cores']} more. Up to {cores * 3 // 2} are given out while no more than {cores * 26 // 32} are at work, one job after the other. "
             why += "Others that fit go ahead until it has waited for 5 minutes." if now - first["arrived"] < FILL else f"All wait for that; the longest running is {running[0]['who']}, {running[0]['short'][:60]}." if running else ""
         elif running and memory["MemAvailable"] < 12:
@@ -310,17 +319,18 @@ PAGE = """<!DOCTYPE html><html lang="en"><meta charset="utf-8"><meta name="viewp
 :root { color-scheme: light dark; --dim: light-dark(#666, #999); --line: light-dark(#ddd, #333); --bad: light-dark(#b3261e, #ff8a80); --good: light-dark(#2e7d32, #81c784) }
 body { font: 15px/1.45 system-ui, sans-serif; max-width: 1000px; margin: 1.2em auto; padding: 0 1em } h1 { font-size: 2em; line-height: 1.2; margin: .2em 0 } #lines { font-size: 1.15em; margin-bottom: 1em; overflow-wrap: anywhere } #lines b { font-variant-numeric: tabular-nums } h2 { font-size: 1em; margin: 1.6em 0 .3em }
 .dim, .job small { color: var(--dim) } .bad { color: var(--bad) } #why { font-weight: 600; margin: .3em 0 }
-.job { display: grid; grid-template-columns: 11em 1fr 15em; gap: 0 1em; padding: .4em 0; border-top: 1px solid var(--line); cursor: pointer }
+.job { display: grid; grid-template-columns: 11em 1fr 18em; gap: 0 1em; padding: .4em 0; border-top: 1px solid var(--line); cursor: pointer }
 .job small { display: block } .job code { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap } .job.open code { white-space: pre-wrap; overflow-wrap: anywhere }
 #many .bar { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; margin: .3em 0; grid-column: 1 / 4 } .bar i { display: block; height: 100%; background: var(--good) }
 dialog { width: min(1100px, 96vw); height: 92vh; max-width: none; max-height: none; box-sizing: border-box; border: 1px solid var(--line); border-radius: 8px; padding: 0 } dialog[open] { display: flex; flex-direction: column } dialog::backdrop { background: #0008 }
 #top { padding: .7em 1em; border-bottom: 1px solid var(--line); overflow-wrap: anywhere } #top button { float: right; font: inherit; margin-left: 1em } #what { max-height: 6em; overflow: auto; font: 12px/1.4 ui-monospace, monospace; color: var(--dim) }
+#info { padding: .5em 1em; border-bottom: 1px solid var(--line); font-size: 14px; max-height: 40%; overflow: auto } #info:empty { display: none } #info a { text-decoration: underline; cursor: pointer }
 #text { outline: none; flex: 1; overflow: auto; margin: 0; padding: .7em 1em; font: 12px/1.45 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere }
 .time a { font-size: 13px; text-decoration: underline }
 .time { text-align: right; font-variant-numeric: tabular-nums } @media (max-width: 700px) { .job { grid-template-columns: 1fr auto } .job code { grid-column: 1 / 3; grid-row: 2 } }
 </style><div id="host" class="dim">Queue</div><h1 id="title"></h1><div id="lines"></div><div id="machine" class="dim"></div><h2 id="m"></h2><div id="many"></div><h2 id="r"></h2><div id="running"></div><h2 id="w"></h2><div id="why"></div><div id="waiting"></div>
 <h2>Last finished</h2><div id="done"></div>
-<dialog id="one"><div id="top"><button onclick="$('one').close()">Close</button><b id="name"></b> <span id="how" class="dim"></span><div id="what"></div></div><pre id="text" tabindex="0"></pre></dialog><script>
+<dialog id="one"><div id="top"><button onclick="$('one').close()">Close</button><b id="name"></b> <span id="how" class="dim"></span><div id="what"></div></div><div id="info"></div><pre id="text" tabindex="0"></pre></dialog><script>
 const $ = id => document.getElementById(id)
 const span = s => (s = Math.max(0, Math.round(s)), s < 60 ? s + " s" : s < 3600 ? Math.floor(s / 60) + " min " + s % 60 + " s" : Math.floor(s / 3600) + " h " + Math.floor(s % 3600 / 60) + " min")
 function add(to, tag, text, cls) { const e = to.appendChild(document.createElement(tag)); e.textContent = text; if (cls) e.className = cls; return e }
@@ -359,7 +369,7 @@ function draw() {
   $("machine").textContent = `${s.busy.toFixed(0)} of ${s.cores} cores at work, jobs have asked for ${s.used}, load ${s.load.toFixed(1)}, ${s.free.toFixed(0)} of ${s.memory.toFixed(0)} GB memory free, ` + Object.entries(s.disks).map(([d, g]) => `${d} ${g.toFixed(0)} GB free`).join(", ")
   $("r").textContent = `Running (${s.running.length})`; $("w").textContent = `Waiting (${s.waiting.length})`; $("why").textContent = s.why
   $("m").textContent = s.many.length ? "Runs over many programs" : ""
-  show("many", s.many, j => [`${j.done} of ${j.total || "?"}`, "for " + span(s.now - j.start) + (left(j) && ", " + left(j)) + ", " + Object.entries(j.counts).map(([k, n]) => n + " " + k).join(", ")])
+  show("many", s.many, j => [doing(j), `${j.done} of ${j.total || "?"} done` + (j.done ? ": " + Object.entries(j.counts).map(([k, n]) => n + " " + k).join(", ") : "") + (left(j) && ", " + left(j)) + ", begun at " + at(j.start)])
   if (!s.many.length) $("many").textContent = ""
   show("running", s.running, j => ["runs " + span(s.now - j.start), waited(j)])
   show("waiting", s.waiting, j => ["waits " + span(s.now - j.arrived), ""])
@@ -370,31 +380,54 @@ let seen, next, inode, failed
 function look(j) {
   seen = j; next = inode = -1; $("text").textContent = ""; $("how").textContent = ""
   $("name").textContent = j.who + ": " + j.short; $("what").textContent = j.command + "\\n" + j.folder; $("what").style.whiteSpace = "pre-wrap"
-  history.replaceState(null, "", "#" + (j.id || "")); $("one").showModal(); $("text").focus(); follow()
+  history.replaceState(null, "", "#" + (j.id || "")); delete $("text").dataset.empty; $("info").textContent = ""
+  if (!$("one").open) $("one").showModal()
+  $("text").focus(); follow()
 }
 async function follow() {
   const j = seen
   if (!$("one").open || !j) return
+  if (s) inform(s.many.find(x => x.id == j.id))
   const now_ = s && [...s.many, ...s.running, ...s.waiting, ...s.done].find(x => x.id == j.id), ended = now_ && now_.code
   try {
     const o = j.id ? await (await fetch(`output?id=${j.id}&since=${next}&inode=${inode}`, { signal: AbortSignal.timeout(8000) })).json() : { missing: true }
     if (j != seen) return
-    if (o.missing) $("how").textContent = now_ && now_.start ? "no output is kept: a benchmark, begun before there was this, or it goes to no file or pipe" : "waits in line, and has said nothing yet"
+    if (o.missing) $("text").textContent = "nothing written so far"
+    if (o.missing) $("how").textContent = now_ && now_.start ? "no output is kept: a benchmark, begun before there was this, or it goes to no file or pipe" : "waits in line"
     else {
       const t = $("text"), end = t.scrollHeight - t.scrollTop - t.clientHeight < 30, plain = o.text.replace(/\\x1b\\[[0-9;?]*[A-Za-z]|\\x1b\\][^\\x07]*\\x07/g, "").replace(/[^\\n]*\\r(?!\\n)/g, "")
+      if (t.dataset.empty && plain) { t.textContent = ""; delete t.dataset.empty }
       if (o.first) t.textContent = (o.cut ? "...\\n" : "") + plain
       else if (plain) t.append(plain)
+      if (!t.textContent) { t.textContent = "nothing written so far"; t.dataset.empty = 1 }
       if (t.textContent.length > 2e6) t.textContent = t.textContent.slice(-1e6)
       if (end || o.first) t.scrollTop = t.scrollHeight
       next = o.next; inode = o.inode
-      $("how").textContent = (ended ? "has ended" + (now_.how ? ": " + now_.how : now_.code != "0" ? ", exit code " + now_.code : "") : "runs") + (t.textContent ? "" : ", has said nothing yet")
+      $("how").textContent = (ended ? "has ended" + (now_.how ? ": " + now_.how : now_.code != "0" ? ", exit code " + now_.code : "") : now_ && now_.jobs ? doing(now_) : "runs")
     }
   } catch (e) { $("how").textContent = "no answer" }
   clearTimeout(failed); failed = setTimeout(follow, ended ? 5000 : 1000)
 }
 $("one").onclose = () => history.replaceState(null, "", " ")
 $("one").onclick = e => { if (e.target == $("one")) $("one").close() }
-const left = j => j.done && j.done < j.total ? "about " + span((s.now - j.start) / j.done * (j.total - j.done)) + " more (a guess)" : ""
+const at = t => new Date(t * 1000).toTimeString().slice(0, 5)
+// What a run over many programs does now: its time is mostly spent in line.
+function doing(j) {
+  const work = j.jobs.filter(x => x.start), wait = j.jobs.filter(x => !x.start)
+  if (work.length) return "at work on " + (work.map(x => x.on).filter(x => x).join(", ") || "its next program")
+  return wait.length ? "waiting for the machine for " + span(s.now - Math.min(...wait.map(x => x.arrived))) : "getting ready"
+}
+function inform(j) {
+  const box = $("info"); box.textContent = ""
+  if (!j || !j.jobs) return
+  add(box, "div", `Runs programs of crates.io one after the other, in jobs of the queue: ${j.done} of ${j.total || "?"} done, ${doing(j)}. A line below for each program that is done.`)
+  for (const x of j.jobs) {
+    const row = add(box, "div", "")
+    add(row, "a", "job " + x.id.split(".").pop()).onclick = () => { const to = [...s.running, ...s.waiting].find(y => y.id == x.id); if (to) look(to) }
+    row.append(x.start ? ` runs since ${at(x.start)} (${span(s.now - x.start)})${x.on ? ", at " + x.on : ""}` : ` waits in line since ${at(x.arrived)} (${span(s.now - x.arrived)})`)
+  }
+}
+const left = j => j.done >= 5 && j.done < j.total ? "about " + span((s.now - j.start) / j.done * (j.total - j.done)) + " more (a guess)" : ""
 async function tick() {
   try { s = await (await fetch("state", { signal: AbortSignal.timeout(8000) })).json(); got = performance.now(); if (location.hash && !$("one").open) { const j = [...s.many, ...s.running, ...s.waiting, ...s.done].find(x => x.id && "#" + x.id == location.hash); if (j) look(j) } if (!String(getSelection())) draw() }
   catch (e) { s = null; $("title").textContent = "No connection"; $("lines").textContent = ""; $("machine").textContent = "No answer. Is the tunnel open? tools/queueview.sh opens it again." }

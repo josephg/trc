@@ -9,7 +9,7 @@ busy CMD: each has a ticket in target/queue, TIME.PID, with a 0 in front for `ca
   LATER=1 busy CMD: behind all that is not `later` (fuzzers for long runs). FIRST=1 busy CMD: in front of all others, for what lands on main.
   Who has waited for 10 minutes, LATER or not, stands among the builds, by the time it came: before those that came after it.
 quiet CMD: a timing, alone on the machine; its ticket is in target/timings until it has the machine, and only the first there tries for it. (LATER=1: behind the other timings.)
-  It takes the machine when it is free. If not, it holds the others up for a minute, as a longer wait would leave the machine idle; all timings together do so once in two minutes at most.
+  It takes the machine when it is free, and holds nobody back for the first 20 minutes.
   When one has waited for 20 minutes, no busy job starts any more, of whatever kind; those that run go on to their end. Then all timings in line run one after the other, also those that come before the last has ended.
   After 45 minutes of that no further one begins and the others get a turn: the timings that are left wait as if they had just come.
 Nobody has to clear any of this away: it follows from the tickets of living processes, from locks, and from times (target/timings.last: when the timings in a row began, and when the last one ended, 0 while it runs).
@@ -20,7 +20,7 @@ import _thread, fcntl, os, resource, select, signal, stat as modes, sys, time
 
 ENV = dict(v.split(b"=", 1) for v in open("/proc/self/environ", "rb").read().split(b"\0") if b"=" in v)  # os.environ may have been changed by Python itself
 get = lambda name, default="": os.fsdecode(ENV.get(name.encode(), b"")) or default
-DRAIN, WAIT, BACK, ROW, AGED, FILL = (int(get("QUIET_" + n, d)) for n, d in (("DRAINS", "1200"), ("WAITS", "60"), ("BACK", "120"), ("ROW", "2700"), ("AGED", "600"), ("FILL", "300")))  # the 20 minutes, the one, the two, the 45, and for busy jobs the 10 and the 5; tools/queueview.py has them too
+DRAIN, BACK, ROW, AGED, FILL = (int(get("QUIET_" + n, d)) for n, d in (("DRAINS", "1200"), ("BACK", "120"), ("ROW", "2700"), ("AGED", "600"), ("FILL", "300")))  # the 20 minutes, two for others after 45, the 45, and for busy jobs the 10 and the 5; tools/queueview.py has them too
 HOME = get("HOME") + "/src/derust"
 DIR = get("DERUST_LOCKS", HOME + "/target")
 KIND, CMD = os.path.basename(sys.argv[0]), sys.argv[1:]
@@ -116,6 +116,27 @@ def move_up():
             except FileNotFoundError:  # thrown away by mistake: `first` draws it again
                 pass
             TICKET = new
+
+
+def version():
+    """Which file this program is, as it lies there now."""
+    try:
+        now = os.stat(sys.argv[0])
+        return now.st_ino, now.st_mtime_ns
+    except OSError:
+        return VERSION
+
+
+def renew():
+    """If there is a newer version of this program, one that waits goes on as that: the same process with the same ticket. Else old rules would hold up the line for as long as somebody waits by them."""
+    global VERSION
+    if version() != VERSION:
+        VERSION = version()
+        try:
+            compile(read(sys.argv[0]), "turn.py", "exec")
+        except (SyntaxError, ValueError):
+            return
+        os.execve(sys.executable, sys.orig_argv, {**ENV, b"TURN_TICKET": os.fsencode(os.path.basename(TICKET))})
 
 
 def came(ticket):
@@ -277,18 +298,11 @@ def start_quiet(held):
     if held[0] is None:
         return False
     machine = lock("machine.lock", fcntl.LOCK_EX)
-    if machine is None:
+    if machine is None and drains():
         until = time.time() + 2  # then others have the gate for a moment, as a short job may start
-        if not drains():
-            if time.time() - int(read(DIR + "/timings.try") or 0) < BACK or rest():
-                return False
-            until = time.time() + WAIT
         while machine is None and time.time() < until:
             pause(0.1)
             machine = lock("machine.lock", fcntl.LOCK_EX)
-        if not drains():
-            with open(DIR + "/timings.try", "w") as f:
-                f.write(str(int(time.time())))
     held.append(machine)
     if machine is None:
         return False
@@ -618,6 +632,10 @@ CORES, MOST = (min(TOTAL, n) for n in cores_of(CMD)) if KIND == "busy" else (TOT
 SHORT = KIND == "busy" and is_short(CMD)
 FOLDER = folder()
 TICKET = LINE + "/" + ("z" if get("LATER") else "") + (("00" if get("FIRST") else "") + ("0" if is_build(CMD) else "") if KIND == "busy" else "") + f"{time.time_ns()}.{os.getpid()}"
+VERSION = (0, 0)
+VERSION = version()
+if (old := ENV.pop(b"TURN_TICKET", b"").decode()).endswith(f".{os.getpid()}"):  # see `renew`
+    TICKET = f"{LINE}/{old}"
 draw()
 while not (start_busy if KIND == "busy" else start_quiet)(held := []):
     for f in held:
@@ -625,6 +643,7 @@ while not (start_busy if KIND == "busy" else start_quiet)(held := []):
             os.close(f)
     pause(0.5)
     move_up()
+    renew()
 START = int(time.time())
 leave(TICKET)
 os.close(held[0])  # the gate; its cores and the machine stay taken until this program ends
