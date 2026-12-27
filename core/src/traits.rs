@@ -1296,3 +1296,14 @@ impl G {
         self.assoc.slice(im.items as usize, im.n as usize)
     }
 }
+
+impl G {
+    /// Has struct, enum or union `adt` an impl of `tr` of its own, for whatever arguments?
+    pub fn is_implemented(&self, tr: TraitId, adt: &Adt) -> bool {
+        let is_for = |i: TImplId| {
+            self.adt(self.trargs(tr, &self.timpls[i].args)[0])
+                .is_some_and(|of| of.ty == adt.ty)
+        };
+        tr <= CLONE && adt.derive >> tr.bits() & 1 != 0 || self.impls_of(tr).into_iter().any(is_for)
+    }
+}

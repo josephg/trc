@@ -127,7 +127,9 @@ impl Fx<'_> {
             let outer = (f.np as usize).saturating_sub(own.len());
             (0..outer).map(|_| "Self".to_string()).chain(own).collect()
         } else {
-            list(g.adts[AdtId::of(owner)].gt).collect()
+            // Those with a default need not be given.
+            let gt = g.adts[AdtId::of(owner)].gt;
+            list(gt).take(crate::wording::takes(g, gt).0 as usize).collect()
         }
     }
 

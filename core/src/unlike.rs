@@ -350,6 +350,7 @@ impl Fx<'_> {
             Some(semicolon) => e.beside(semicolon, Extent::Token, "help: remove this semicolon to return this value"),
             None => e,
         };
+        let e = self.with_cloned_reference(want, is, e);
         let below_same =
             matches!((self.outline(want), self.outline(is)), (Shape::Ref(a, _), Shape::Ref(b, _)) if a == b);
         if self.is_simple(want) && self.is_simple(is) && !below_same {
@@ -424,7 +425,7 @@ impl Fx<'_> {
         }
     }
     /// What rustc puts before the name of a type.
-    fn prefix(&self, ty: Ty) -> &'static str {
+    pub(super) fn prefix(&self, ty: Ty) -> &'static str {
         if is_ptr(ty) {
             return ["reference", "mutable reference", "raw pointer", "raw pointer"][self.der(ty).0 as usize - 1];
         }

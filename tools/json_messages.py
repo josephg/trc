@@ -69,7 +69,20 @@ def messages(command, path, options):
     except json.JSONDecodeError as error:
         print(f"no JSON for {path}: {error}")
         return None
+    for message in told:
+        in_one_library(message)
     return [x for x in told if x.get("$message_type") == "diagnostic" and x["level"] != "failure-note"]
+
+
+def in_one_library(message):
+    """rustc looks for the source of its library among what rustup has installed; ours is in the compiler."""
+    for span in message.get("spans", []):
+        if "/library/" in span["file_name"]:
+            # Its files are not the same to the byte: ours has what stands for the parts that we do not need.
+            span["file_name"] = re.sub(r"^\S*/library/", "/library/", span["file_name"])
+            span["byte_start"] = span["byte_end"] = 0
+    for child in message.get("children", []):
+        in_one_library(child)
 
 
 def place(span):

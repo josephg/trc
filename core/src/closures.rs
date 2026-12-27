@@ -1,5 +1,6 @@
 //! The names of the types of closures and of blocks like `async {}`: they are told by where they are written, as
 //! `{closure@src/main.rs:2:13: 2:16}`.
+use crate::fail::unless_wrong;
 use crate::glob::*;
 use crate::lex::Token;
 use crate::lex::{k, kw, s};
@@ -46,7 +47,7 @@ fn written(g: &G, of: &Clo) -> Option<String> {
     } else {
         return None;
     };
-    let place = guard(|| Stretch::of(g, of.tok, extent, "")).ok()??;
+    let place = unless_wrong(|| Stretch::of(g, of.tok, extent, ""))??;
     let (from, to) = (g.line(place.file, place.start), g.line(place.file, place.end));
     Some(format!("{}:{}:{}: {}:{}", place.file.path, from.0, from.1, to.0, to.1))
 }

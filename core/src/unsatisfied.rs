@@ -1,5 +1,6 @@
 //! Methods and other items of a type that are there, but not for its arguments, as these do not have what the impl asks
 //! for.
+use super::nomethod::Way;
 use super::*;
 
 /// Of the item in `Fx::asker`: it is a constant.
@@ -16,6 +17,69 @@ pub(super) fn exists_but(tok: u32, what: &str, item: &str, kind_of: &str, of: &s
         .with_code(599)
         .label(format!("{what} cannot be called on `{of}` due to unsatisfied trait bounds"))
 }
+
+/// A bound that does not hold.
+#[derive(Clone)]
+pub(super) struct Need {
+    /// `K: Trait`, and `_: Trait` where that is too long.
+    pub text: String,
+    pub quiet: String,
+    /// None if it is about an associated type.
+    pub tr: Option<TraitId>,
+    /// The name of the type, and that without references.
+    pub me: String,
+    pub below: String,
+    /// The struct, enum or union that it is about, or the trait of an object.
+    pub adt: Option<AdtId>,
+    pub object: Option<TraitId>,
+    pub is_ref: bool,
+    pub is_param: bool,
+}
+
+/// What asks for a bound, if it is of this program.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum AskedBy {
+    /// The `impl` at this token.
+    Impl(u32),
+    /// What `#[derive(..)]` made for the word at `call`.
+    Derived { call: u32, tr: TraitId },
+}
+impl AskedBy {
+    pub fn place(self) -> u32 {
+        match self {
+            AskedBy::Impl(head) => head,
+            AskedBy::Derived { call, .. } => call,
+        }
+    }
+}
+
+/// An impl that is tried for a type.
+struct Tried {
+    /// Where its arguments are in `ltl`.
+    gv: u32,
+    /// What it would prove.
+    wanted: Option<Need>,
+    /// Its `impl`, if it is one of this program, and the `<` of its parameters, or 0.
+    head: Option<u32>,
+    list: u32,
+}
+
+/// Why a type does not have a method.
+pub(super) struct Lack {
+    pub need: Need,
+    /// What would hold then: `K<T>: Clone` for `T: Clone`.
+    pub wanted: Option<Need>,
+    pub asker: Option<AskedBy>,
+    /// Where the bound is written, or the parameter that has none.
+    pub bound: Option<u32>,
+    /// The parameter that needs a size, unless it says otherwise.
+    pub unsized_param: Option<u32>,
+    /// The impl says `#[diagnostic::do_not_recommend]`: it is not told.
+    pub is_quiet: bool,
+}
+
+/// The bound that each parameter has.
+const SIZED_TEXT: &str = "Sized";
 
 /// Of an inherent impl: the name of the item, the type of the impl and how many parameters that has.
 struct Asker {
@@ -115,6 +179,10 @@ impl Fx<'_> {
     }
     /// `Type: Trait<..>`
     fn bound_text(&self, tr: TraitId, a: Ty) -> String {
+        format!("{}: {}", self.tn(self.trself(tr, a)), self.arguments_text(tr, a))
+    }
+    /// `Trait<..>`
+    fn arguments_text(&self, tr: TraitId, a: Ty) -> String {
         let (g, me) = (self.g, self.trself(tr, a));
         let others: Vec<Ty> = match self.lk_any(self.sh(a)) {
             Lt::Tuple(first, n) if g.traits[tr].np > 1 => {
@@ -127,50 +195,305 @@ impl Fx<'_> {
             .iter()
             .map(|ty| self.tn(*ty))
             .collect();
-        format!("{}: {}{}", self.tn(me), g.name(g.traits[tr].name), crate::wording::listed(&others))
+        format!("{}{}", g.trimmed_path(mkdef(d::TRAIT, tr.bits())), crate::wording::listed(&others))
     }
-    /// Has the type of `e`, or what it derefs to, a method `name` but for the bounds of its impl?
+    /// Why no method `name` of one of these types is there: bounds of impls that do not hold.
     #[cold]
-    pub(super) fn bounds_hide(&mut self, e: E, name: u32) -> bool {
+    pub(super) fn lacks(&mut self, types: &[Ty], name: u32) -> Vec<Lack> {
         let g = self.g;
-        let types = guard(|| self.steps(e)).unwrap_or_default();
-        types.into_iter().any(|ty| {
-            let mut own = vec![];
-            if let Some(a) = self.adt_of(ty) {
-                own.push(g.names.get(TYOWN | g.adts[a].ty, name).val as Def);
-            }
-            while let Some(x) = own.pop() {
-                if x.is_some() && dk(x) == d::CANDS {
-                    let Cand { def, next } = g.cands[di(x)];
-                    own.push(def);
-                    own.extend((next != 0).then(|| mkdef(d::CANDS, next - 1)));
-                } else if x.is_some() && dk(x) == d::FN {
-                    let f = &g.fns[FnId::of(x)];
-                    if f.has_self && f.nib != 0 && self.may_be(f.self_ty, ty) && !self.reaches(f, ty) {
-                        return true;
+        let mut lacks = vec![];
+        for ty in types {
+            for by in [0, REF, MUTREF] {
+                let ways = self.ways(*ty, by).1;
+                for &Way { me, by } in &ways {
+                    for def in self.inherent_all(me, name) {
+                        let f = &g.fns[FnId::of(def)];
+                        if self.is_ordinary_method(def, by) && self.usable(def) && self.may_be(f.self_ty, me) {
+                            self.lacks_of_type(f, me, &mut lacks);
+                        }
+                    }
+                }
+                for &Way { me, by } in &ways {
+                    let mut named = self.named_here(name);
+                    while let Some((tr, def)) = named.next(g) {
+                        if self.is_ordinary_method(def, by)
+                            && self.is_in_scope(tr)
+                            && !self.applies(tr, me, false)
+                            && !self.applies(tr, me, true)
+                        {
+                            self.lacks_of_trait(tr, me, &mut lacks);
+                        }
                     }
                 }
             }
-            let head = self.head(ty);
-            // What is derived of these two is in no list.
-            let is_derived = self.adt_of(ty).is_some_and(|a| g.adts[a].derive & 3 != 0);
-            let mut named = self.named_here(name);
-            while let Some((tr, item)) = named.next(g) {
-                let is_method = dk(item) == d::FN && g.fns[FnId::of(item)].has_self;
-                if !is_method || g.traits[tr].np != 1 || !self.is_in_scope(tr) {
+        }
+        lacks.retain(|lack| !lack.is_quiet);
+        lacks
+    }
+    /// What the impl of `f` asks for and does not hold for the type `me`.
+    fn lacks_of_type(&mut self, f: &Func, me: Ty, lacks: &mut Vec<Lack>) {
+        let g = self.g;
+        let list = f.igt & !GC;
+        let head = Some(list.saturating_sub(1)).filter(|head| list != 0 && g.own(*head));
+        let first = self.ltl.len();
+        self.tried(|fx| {
+            let gv = fx.arguments_for(f, me);
+            let relaxed = fx.relaxed_by(f.igt);
+            let of = Tried { gv, wanted: None, head, list };
+            fx.lacks_size_among(f.nig as usize, relaxed, &of, lacks);
+            let bounds = g.bounds.slice(f.b0 as usize, f.nib as usize);
+            fx.lacks_among(bounds, &of, lacks);
+            true
+        });
+        self.ltl.truncate(first);
+        if !self.returns(f, me) {
+            self.lacks_of_result(f, me, lacks);
+        }
+    }
+    /// Where in `ltl` the arguments of `f` begin if it is called on a `me`. What is not known of them is open.
+    fn arguments_for(&mut self, f: &Func, me: Ty) -> u32 {
+        let gv = self.fresh(f.np as u32);
+        let of = self.inst(f.self_ty, gv);
+        self.unify(of, me);
+        gv
+    }
+    /// The type that `f` returns needs a trait that does not hold.
+    fn lacks_of_result(&mut self, f: &Func, me: Ty, lacks: &mut Vec<Lack>) {
+        let g = self.g;
+        let first = self.ltl.len();
+        self.tried(|fx| {
+            let gv = fx.arguments_for(f, me);
+            let mut parts = vec![f.ret];
+            while let Some(part) = parts.pop().filter(|_| lacks.is_empty()) {
+                if let Tk::Proj(item, args) = g.tys[(part & BASE) as usize] {
+                    let (tr, args) = (g.trait_of(item), fx.own_split(item, args).0);
+                    let args = fx.inst(args, gv);
+                    if !fx.may(tr.into(), args, 0) {
+                        let need = fx.need_of(tr.into(), args);
+                        lacks.push(Lack {
+                            need,
+                            wanted: None,
+                            asker: None,
+                            bound: None,
+                            unsized_param: None,
+                            is_quiet: false,
+                        });
+                    }
+                }
+                parts.extend(g.parts_of(part & BASE));
+            }
+            true
+        });
+        self.ltl.truncate(first);
+    }
+    /// Does no bound keep the only impl of `tr` that could be for `me` from being one?
+    pub(super) fn keeps_bounds(&mut self, tr: TraitId, me: Ty) -> bool {
+        let mut lacks = vec![];
+        self.lacks_of_trait(tr, me, &mut lacks);
+        lacks.is_empty()
+    }
+    /// The same for the only impl of `tr` that could be for `me`.
+    fn lacks_of_trait(&mut self, tr: TraitId, me: Ty, lacks: &mut Vec<Lack>) {
+        let g = self.g;
+        let first = self.ltl.len();
+        // What is derived of these two is in no list.
+        let adt = self.adt_of(me).filter(|_| mods(me) == 0).map(|a| &g.adts[a]);
+        if let Some(adt) = adt.filter(|adt| tr <= CLONE && adt.derive >> tr.bits() & 1 != 0) {
+            let Lt::App(_, arguments, count) = self.lk(me) else {
+                return;
+            };
+            let place = derived_at(g, adt, tr);
+            let params = type_params(g, adt.gt & !GC);
+            for i in 0..count {
+                let argument = self.telem(me, arguments, i);
+                if self.applies(tr, argument, false) || self.applies(tr, argument, true) {
                     continue;
                 }
+                lacks.push(Lack {
+                    need: self.need_of(tr.into(), argument),
+                    wanted: Some(self.need_of(tr.into(), me)),
+                    asker: place,
+                    bound: params.get(i as usize).copied().filter(|_| place.is_some()),
+                    unsized_param: None,
+                    is_quiet: false,
+                });
+            }
+            return;
+        }
+        self.tried(|fx| {
+            let own = fx.fresh_on(me, g.traits[tr].np);
+            let args = fx.trref(tr, own);
+            let head = fx.head(me);
+            let mut fitting = vec![];
+            for head in std::iter::once(head).chain((head != ANY).then_some(ANY)) {
                 let mut impls = g.impls_for(tr, head, || None);
-                if is_derived && tr == CLONE {
-                    return true;
-                }
                 while let Some((_, im)) = impls.next(g) {
-                    if im.nb != 0 && self.may_be(im.args, ty) {
-                        return true;
+                    // Impls for all fn pointers count for nothing else.
+                    let bounds = g.bounds.slice(im.b0 as usize, im.nb as usize);
+                    let of_pointers = bounds.iter().filter_map(|b| b.tr.as_trait()).any(|tr| g.fn_ptr_trait(tr));
+                    if !im.neg && !of_pointers && fx.tried(|fx| fx.told_by_head(&im, args).is_some()) {
+                        fitting.push(im);
                     }
                 }
             }
-            false
-        })
+            let [im] = &fitting[..] else {
+                return false;
+            };
+            let Some(gv) = fx.told_by_head(im, args) else {
+                return false;
+            };
+            let wanted = fx.need_of(tr.into(), args);
+            let bounds = g.bounds.slice(im.b0 as usize, im.nb as usize);
+            if im.is_derived() {
+                let of = g.adt(g.trargs(tr, &im.args)[0]);
+                let place = of.and_then(|adt| derived_at(g, adt, tr));
+                let from = lacks.len();
+                let derived = Tried { gv, wanted: Some(wanted), head: None, list: 0 };
+                fx.lacks_among(bounds, &derived, lacks);
+                let params = of.map_or(vec![], |adt| type_params(g, adt.gt & !GC));
+                for (lack, i) in lacks[from..].iter_mut().zip(0..) {
+                    (lack.asker, lack.bound) = (place, params.get(i).copied().filter(|_| place.is_some()));
+                }
+                return true;
+            }
+            let word = (1..=im.tok)
+                .rev()
+                .find(|q| g.tok(*q) == kw(s::IMPL))
+                .filter(|word| g.own(*word));
+            let list = word.filter(|word| g.tok(*word + 1) == k::LT).map_or(0, |word| word + 1);
+            let relaxed = im.rlx_said();
+            let of = Tried { gv, wanted: Some(wanted), head: word, list };
+            fx.lacks_size_among(im.np as usize, relaxed, &of, lacks);
+            let from = lacks.len();
+            fx.lacks_among(bounds, &of, lacks);
+            let is_quiet = g.not_recommended(im);
+            lacks[from..].iter_mut().for_each(|lack| lack.is_quiet = is_quiet);
+            true
+        });
+        self.ltl.truncate(first);
     }
+    /// Which of the first `count` parameters of an impl have no size, but for those that are `relaxed`. The others are
+    /// as for `lacks_among`.
+    fn lacks_size_among(&mut self, count: usize, relaxed: u64, of: &Tried, lacks: &mut Vec<Lack>) {
+        for i in 0..count {
+            let ty = self.ltl[of.gv as usize + i];
+            let ty = self.sh(ty);
+            let is_unsized = self.unsized_(ty) || self.may_open(ty) && !self.env_asks_size(ty);
+            if !is_unsized || i < 64 && relaxed >> i & 1 != 0 {
+                continue;
+            }
+            let param = of.head.and_then(|_| type_params(self.g, of.list).get(i).copied());
+            lacks.push(Lack {
+                need: self.need(SIZED_TEXT, None, ty),
+                wanted: of.wanted.clone(),
+                asker: of.head.map(AskedBy::Impl),
+                bound: param,
+                unsized_param: param,
+                is_quiet: false,
+            });
+        }
+    }
+    /// Which of the `bounds` of an impl do not hold.
+    fn lacks_among(&mut self, bounds: &[Bound], of: &Tried, lacks: &mut Vec<Lack>) {
+        let Tried { gv, head, list, .. } = *of;
+        let g = self.g;
+        let variables = self.lt.len();
+        for bound in bounds {
+            let args = self.inst(bound.args, gv);
+            if !bound.tr.is_trait() {
+                self.learn_own(bound.tr.expect_item(), args, variables);
+            }
+            self.fuel = FUEL;
+            if self.may(bound.tr, args, 0) {
+                continue;
+            }
+            let of_item = bound.tr.as_item().zip(head).and_then(|(item, head)| {
+                let tr = g.trait_of(item);
+                let bounds = crate::requires::bounds_of(g, head, g.traits[tr].name);
+                let name = g.atys[item].name;
+                let is_it = |q: &u32| g.tok(*q) == crate::lex::tok(k::IDENT, name) && g.tok(*q + 1) == k::EQ;
+                bounds.into_iter().find_map(|start| (start..g.skip_ty(start)).find(is_it))
+            });
+            let written = head.and_then(|head| {
+                let tr = bound.tr.as_trait()?;
+                let me = g.trargs(tr, &bound.args)[0];
+                let params = type_params(g, list);
+                let param = params.get(me.wrapping_sub(t::PARAM0) as usize).map(|q| g.tok(*q).payload());
+                let all = crate::requires::bounds_of(g, head, g.traits[tr].name);
+                let of_param = all.iter().find(|q| crate::requires::bounded_name(g, **q) == param);
+                of_param.or(all.first()).copied()
+            });
+            lacks.push(Lack {
+                need: self.need_of(bound.tr, args),
+                wanted: of.wanted.clone(),
+                asker: head.map(AskedBy::Impl),
+                bound: written.or(of_item),
+                unsized_param: None,
+                is_quiet: false,
+            });
+        }
+    }
+    fn need_of(&self, tr: Asks, args: Ty) -> Need {
+        match tr.as_trait() {
+            Some(tr) => {
+                let me = self.trself(tr, args);
+                let of = self.arguments_text(tr, args);
+                self.need(&of, Some(tr), me)
+            }
+            None => {
+                let g = self.g;
+                let (own, is) = self.pair(args);
+                let item = tr.expect_item();
+                let trait_name = g.trimmed_path(mkdef(d::TRAIT, g.trait_of(item).bits()));
+                let (name, is) = (g.name(g.atys[item].name), self.tn(is));
+                let mut need = self.need("", None, self.trself(g.trait_of(item), own));
+                need.text = format!("<{} as {trait_name}>::{name} = {is}", need.me);
+                need.quiet = format!("<_ as {trait_name}>::{name} = {is}");
+                need
+            }
+        }
+    }
+    /// `me: of`
+    fn need(&self, of: &str, tr: Option<TraitId>, me: Ty) -> Need {
+        let g = self.g;
+        let me = self.norm(me, false);
+        let is_ref = mods(me) != 0 && self.der(me).0 <= MUTREF;
+        let below = self.without_references(me);
+        let object = match below & LOCAL == 0 && mods(below) == 0 {
+            true => match g.tys[below as usize] {
+                Tk::Dyn(shape, ..) => g.shape(shape).0,
+                _ => None,
+            },
+            false => None,
+        };
+        let name = self.tn(me);
+        Need {
+            text: format!("{name}: {of}"),
+            quiet: format!("_: {of}"),
+            tr,
+            me: name,
+            below: self.tn(below),
+            adt: self.adt_of(below).filter(|_| mods(below) == 0),
+            object,
+            is_ref,
+            is_param: self.is_type_param(me),
+        }
+    }
+}
+
+/// The parameters of a list that are types or constants.
+fn type_params(g: &G, list: u32) -> Vec<u32> {
+    if list == 0 || g.tok(list) != k::LT {
+        return vec![];
+    }
+    let mut params = crate::spans::list(g, list + 1, g.skip_angles(list) - 1);
+    params.retain(|q| g.tok(*q).kind() != k::LIFE);
+    params
+}
+
+/// Where a type of this program says that it derives `tr`.
+fn derived_at(g: &G, adt: &Adt, tr: TraitId) -> Option<AskedBy> {
+    let name = crate::attr::name_at(g, adt);
+    let call = crate::attr::derive_at(g, name, g.traits[tr].name);
+    (g.own(adt.tok) && call != name).then_some(AskedBy::Derived { call, tr })
 }
