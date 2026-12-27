@@ -1561,7 +1561,7 @@ impl Fx<'_> {
             let open = around::opener(g, *q);
             open + g.tok(open).payload() > missing.tok
         };
-        let earlier: Vec<u32> = (around.body..binding).filter(is_let).filter(is_around).collect();
+        let earlier: Vec<u32> = (around.body()..binding).filter(is_let).filter(is_around).collect();
         // The variables that this one hides, in the order in which they were bound.
         let hidden = self.undo.iter().filter(|known| known.0 == word.payload());
         let mut hidden: Vec<usize> = hidden.filter_map(|known| (known.1 as usize).checked_sub(1)).collect();

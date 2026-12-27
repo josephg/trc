@@ -318,7 +318,7 @@ fn self_by_value(g: &G) {
             let no = |tk| fail(tk, "the size for values of type `Self` cannot be known at compilation time");
             for f in g.fns.slice(t.f0, t.nf as usize).iter().filter(|f| !f.sized) {
                 let params = g.tylist.slice(f.params as usize, f.nparams as usize);
-                let as_values = f.body != 0 && !g.feat(mac::UNSZ);
+                let as_values = f.has_body() && !g.feat(mac::UNSZ);
                 for (i, ty) in params.iter().chain([&f.ret]).enumerate() {
                     if g.holds_self(*ty, as_values) {
                         g.alone(|| {
@@ -434,7 +434,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
                     .chain([&f.ret, &f.self_ty])
                     .any(|t| *t != NONE && *t & BASE >= t::NPRIM)
             } else {
-                (f.body == 0 || own) && l.iter().chain([&f.ret]).any(j)
+                (!f.has_body() || own) && l.iter().chain([&f.ret]).any(j)
             };
             let b = more && f.nb != 0;
             if !(a || b) {
@@ -648,7 +648,7 @@ fn big_signatures(g: &G, lib: bool) {
     let last = g.crates.last().map_or(0, |c| c.tok);
     for i in g.own_fns() {
         let f = &g.fns[i];
-        if f.body == 0 || f.np != 0 || !f.home.is_own() || f.self_ty != NONE || f.derived() || f.sig < last {
+        if !f.has_body() || f.np != 0 || !f.home.is_own() || f.self_ty != NONE || f.derived() || f.sig < last {
             continue;
         }
         let named = || {

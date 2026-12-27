@@ -5297,7 +5297,7 @@ impl Maker<'_, '_> {
     /// A call of a closure, of a pointer to a fn, or of an object.
     /// A fn that `derive` makes has no text. It is that of the trait, whose types are then these.
     fn of_derived(&mut self, fun: &Func, args: &[Ty]) -> Option<(FnId, Vec<Ty>)> {
-        if !fun.derived() || fun.import == 2 || args.contains(&NONE) {
+        if fun.code.get() != FnCode::Derived || args.contains(&NONE) {
             return None;
         }
         let im = &self.g.timpls[fun.home.expect_impl()];

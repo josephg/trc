@@ -199,14 +199,14 @@ impl Wasm {
         let (ps, ret, ..) = crate::cabi::callee(g, b, ins.a);
         let fun = &g.fns[f];
         let name = g.name(fun.name);
-        let fits = ps.len() == n && (fun.body == 0 || name.starts_with("simd_"));
+        let fits = ps.len() == n && (!fun.has_body() || name.starts_with("simd_"));
         if fits && self.simd1(g, b, i, name, g.llvm_name(fun), &ps, ret).is_some() {
             return true;
         }
         if *crate::instances::DUMP && name.starts_with("simd_") {
             eprintln!("in Rust: {} {:?}", name, ps.iter().map(|t| g.tyname(*t)).collect::<Vec<_>>());
         }
-        if fun.body == 0 {
+        if !fun.has_body() {
             fail(fun.sig, format!("unsupported: intrinsic `{}` with these operands", g.llvm_name(fun).unwrap_or(name)));
         }
         false

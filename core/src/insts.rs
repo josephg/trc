@@ -1,5 +1,5 @@
 //! Instances: fns for certain types, by number, and the objects that stand for code.
-use crate::{attr, glob::*, lex::*, util::*};
+use crate::{glob::*, lex::*, util::*};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering::*};
 
@@ -326,12 +326,11 @@ impl G {
                     module: a.module,
                     self_ty: ret,
                     sig: a.tok,
-                    body: a.tok,
+                    code: FnCode::Constructor(x).into(),
                     params: self.tylist.extend(&ps),
                     nparams: n,
                     ret,
-                    import: 2,
-                    igt: x.bits(),
+                    igt: 0,
                     gt: 0,
                     home: HomeBits::OWN,
                     b0: a.b0,
@@ -389,7 +388,7 @@ impl G {
     /// C: through a slot, which the linker changes. What is compiled anew does so too: so it has the same bytes.
     #[inline]
     pub fn called(&self, f: FnId) -> CodeRef {
-        if f < self.base.fns.into() && self.fns[f].body == 0 && self.slotted(f) {
+        if f < self.base.fns.into() && !self.fns[f].has_body() && self.slotted(f) {
             CodeRef::of_fn(f)
         } else {
             self.plain_fn(f.into())
@@ -401,14 +400,13 @@ impl G {
         !crate::inside()
             && self.target.arch == crate::target::Arch::X64
             && x.cabi
-            && x.import & attr::OWN != 0
-            && FnId::at(x.import & !attr::OWN) >= self.base.fns
+            && x.code.same().is_some_and(|f| f >= self.base.fns)
     }
     /// See `short`.
     pub fn is_short(&self, f: FnId) -> bool {
         let x = &self.fns[f];
         self.short != 0
-            && x.body != 0
+            && x.has_body()
             && x.np == 0
             && x.opaques.is_none()
             && !x.cabi
@@ -416,7 +414,7 @@ impl G {
             && f < *self.dfn0
             && Some(f) != *self.main
             && x.inl & (crate::inline::NEVER | crate::inline::OUT) == 0
-            && self.tok(x.body).payload()
+            && self.tok(x.body()).payload()
                 <= if x.inl != 0 {
                     8 * crate::inline::HINTED as u32
                 } else {
@@ -442,21 +440,21 @@ impl G {
         }
         // Which definition a declaration leads to is for each program of a project to say, when it is linked.
         if self.in_project() {
-            return if x.body == 0 {
+            return if !x.has_body() {
                 CodeRef::of_fn(f)
             } else {
                 self.instance_code(f.into(), t::UNIT, 0)
             };
         }
-        let f = if x.body == 0 && x.import & attr::OWN != 0 {
+        let f = if let Some(same) = x.code.same() {
             if x.cabi && f >= self.base.fns.into() && self.target.arch == crate::target::Arch::Wasm32 {
-                crate::wasm::same_types(self, f, FnId::at(x.import & !attr::OWN));
+                crate::wasm::same_types(self, f, same);
             }
-            FnId::at(x.import & !attr::OWN)
+            same
         } else {
             f
         };
-        if f >= self.base.fns && f < *self.dfn0 && !self.is_short(f) || self.fns[f].body == 0 {
+        if f >= self.base.fns && f < *self.dfn0 && !self.is_short(f) || !self.fns[f].has_body() {
             CodeRef::of_fn(f)
         } else {
             self.instance_code(f.into(), t::UNIT, 0)

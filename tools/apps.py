@@ -71,7 +71,8 @@ FREE = 30 << 30  # so many bytes stay free on the disk: with less a run waits
 BUILD_SECONDS = 1800
 OUR_SECONDS = 300  # a build of ours: the longest takes a minute, and one that hangs must not hold up the machine
 ONE_SECONDS = 3600
-SHARE_SECONDS = 240  # so long a job of the queue begins further programs: with one for each they waited ten times as long as they took
+FILLER = os.environ.get("FILLER")  # a file. With it a run only fills an idle machine: one program for each job, and none begins while a benchmark waits there or while the file exists
+SHARE_SECONDS = 1 if FILLER else 240  # so long a job of the queue begins further programs: with one for each they waited ten times as long as they took
 # A crate may take our compiler so many times the processor time of the last run, or of rustc if there was none, but always these seconds.
 TIMES, LEAST = 3, 10
 JOBS = "8"
@@ -842,6 +843,9 @@ def wait_for_room():
         while not has_room():
             time.sleep(60)
         print("-- goes on", flush=True)
+    timings = f"{os.path.dirname(BUSY)}/target/timings"
+    while FILLER and not stopping.is_set() and (os.path.exists(FILLER) or os.path.isdir(timings) and any("." in name for name in os.listdir(timings))):
+        time.sleep(5)
 
 
 def some(args):
@@ -885,6 +889,9 @@ def compare_apart(app, args):
 jobs = set()  # those that this run has in the queue
 
 
+stopping = threading.Event()
+
+
 def end_with_parent():
     """In a job before it begins: if the run is gone, it is told to end."""
     PR_SET_PDEATHSIG = 1
@@ -893,6 +900,7 @@ def end_with_parent():
 
 def stop(sig, _):
     """The run is told to end: so are its jobs, and it waits for them."""
+    stopping.set()  # else a thread whose job has ended begins the next one
     print(f"-- stopped by signal {signal.Signals(sig).name}, with {len(jobs)} jobs", flush=True)
     for one_job in list(jobs):
         one_job.terminate()
@@ -909,6 +917,8 @@ def job(args, todo, tell):
     at_work = subprocess.Popen([*([BUSY] if os.path.exists(BUSY) else []), *command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", stdin=subprocess.DEVNULL, env=environment,
                                preexec_fn=end_with_parent if sys.platform == "linux" else None)
     jobs.add(at_work)
+    if stopping.is_set():
+        at_work.terminate()
     count, last = 0, collections.deque(maxlen=12)
     for text in at_work.stdout:
         if text.startswith(REPORT):
@@ -936,7 +946,7 @@ def compare_all(wanted, args):
 
     def work(number):
         in_vain = 0
-        while os.path.getsize(todo) and in_vain < 3:
+        while os.path.getsize(todo) and in_vain < 3 and not stopping.is_set():
             wait_for_room()
             in_vain = 0 if job(args, todo, tell) else in_vain + 1
 

@@ -789,7 +789,7 @@ fn no_holes(g: &G) {
         Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants
         nvariants gt lt np f0 nf wh b0 nb forever drop vis asks nasks }
         Variant { name adt disc fields nfields tok kind state dflt open }
-        Func { name module self_ty sig body params nparams ret import igt gt home b0 nb nig nib np has_self
+        Func { name module self_ty sig code params nparams ret igt gt home b0 nb nig nib np has_self
         sized cabi win vari unsaf asyn inner konst track anon opaques intr inl imp forever still gives
         abi vis feat }
         Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
@@ -2081,7 +2081,7 @@ impl G {
         *self.has_externs
             || self.own_fns().any(|f| {
                 let x = &self.fns[f];
-                x.body == 0 && x.home.is_own() && self.meant(f).is_none()
+                !x.has_body() && x.home.is_own() && self.meant(f).is_none()
             })
     }
     /// The crate that has the token at `q`, or whose macros made it.

@@ -7461,7 +7461,7 @@ impl<'g> Fx<'g> {
                 if g.iitems[(im.items + k) as usize].is_none()
                     && (k < t.nf && {
                         let f = &g.fns[t.f0.nth(k)];
-                        f.body == 0 && f.sized
+                        !f.has_body() && f.sized
                     } || k >= t.nf + t.nc && g.atys[t.t0.nth(k - t.nf - t.nc)].sized)
                     && !g.skips(im, k)
                 {
@@ -14797,7 +14797,7 @@ impl<'g> Fx<'g> {
             self.arity(fun.params_behind(skip));
         }
         // Where such a fn is declared nobody asks for it.
-        if fun.cabi && fun.body == 0 && self.unsized_(ret) {
+        if fun.cabi && !fun.has_body() && self.unsized_(ret) {
             self.no_size(ret, st);
         }
         self.nostruct = ns;
@@ -15016,7 +15016,7 @@ impl<'g> Fx<'g> {
                     e
                 };
             }
-            if fun.body == 0 && !self.has_simd(fun) {
+            if !fun.has_body() && !self.has_simd(fun) {
                 return self.no_body(fun, ret, base);
             }
         }
@@ -17241,7 +17241,7 @@ impl<'g> Fx<'g> {
                 self.of_static_mut();
             }
         }
-        if self.g.consts[c].import != 0 {
+        if self.g.consts[c].import.is_some() {
             return self.outer_static(c);
         }
         if self.g.consts[c].tls {
@@ -20197,7 +20197,7 @@ impl<'g> Fx<'g> {
             return self.p;
         }
         // What was read last is before the cursor.
-        if x.body != 0 && self.p > x.body + 1 && self.p < x.body + self.g.tok(x.body).payload() {
+        if x.has_body() && self.p > x.body() + 1 && self.p < x.body() + self.g.tok(x.body()).payload() {
             self.p - 1
         } else {
             x.sig
@@ -23924,7 +23924,7 @@ impl<'g> Fx<'g> {
     pub fn signature(&mut self, f: FnId, out: &mut Vec<Ty>) {
         let g = self.g;
         let fun = g.fns.at(f);
-        if fun.import == 3 {
+        if matches!(fun.code.get(), FnCode::Start(_) | FnCode::Lost) {
             (fun.params, fun.nparams) = (0, 0);
             return;
         }
@@ -23945,7 +23945,7 @@ impl<'g> Fx<'g> {
         let base = out.len();
         (self.rlx, self.szd, self.lf, self.forever) = (0, 0, 0, false);
         let mut n = 0;
-        self.impls = if fun.body == 0 && fun.home.is_own() {
+        self.impls = if !fun.has_body() && fun.home.is_own() {
             0
         } else {
             opaque::ARG
@@ -23969,12 +23969,12 @@ impl<'g> Fx<'g> {
                     if self.eat(kw(s::MUT)) {
                         m = MUTREF;
                     }
-                } else if self.eat(kw(s::MUT)) && fun.body == 0 && self.t() == kw(s::SELF) {
+                } else if self.eat(kw(s::MUT)) && !fun.has_body() && self.t() == kw(s::SELF) {
                     fail(self.p - 1, "patterns aren't allowed in functions without bodies");
                 }
                 if self.eat(kw(s::SELF)) {
                     if m == 0
-                        && fun.body != 0
+                        && fun.has_body()
                         && self.t() != k::COLON
                         && self.unsized_(fun.self_ty)
                         && !self.has_feat(crate::mac::UNSZ)
@@ -24005,9 +24005,9 @@ impl<'g> Fx<'g> {
                 continue;
             }
             // `fn f(u8);` in a trait, before 2018.
-            let anon = (fun.body == 0 || tr) && self.peek(1) != k::COLON && self.t().kind() != k::NTO && {
+            let anon = (!fun.has_body() || tr) && self.peek(1) != k::COLON && self.t().kind() != k::NTO && {
                 let a = tr && self.unnamed();
-                if !a && fun.body == 0 {
+                if !a && !fun.has_body() {
                     self.err("patterns aren't allowed in methods without bodies");
                 }
                 a
@@ -24021,7 +24021,7 @@ impl<'g> Fx<'g> {
                 }
             }
             // Without a body nothing is passed.
-            let t = if fun.body == 0 || self.has_feat(crate::mac::UNSZ) && !fun.asyn {
+            let t = if !fun.has_body() || self.has_feat(crate::mac::UNSZ) && !fun.asyn {
                 self.ty_unsized()
             } else {
                 self.ty()
@@ -24061,7 +24061,7 @@ impl<'g> Fx<'g> {
             }
         }
         self.p += 1;
-        (self.impls, self.chain) = (if fun.body == 0 { 0 } else { opaque::RET }, (f, Maybe::NONE));
+        (self.impls, self.chain) = (if !fun.has_body() { 0 } else { opaque::RET }, (f, Maybe::NONE));
         // What is left out in the result needs a look at the parameters, but mostly `&self` says what it is.
         self.lf &= 1;
         let mut own = t::UNIT;
@@ -24070,9 +24070,9 @@ impl<'g> Fx<'g> {
             if tr {
                 self.impls = opaque::TRET;
             }
-            let t = if fun.body == 0 { self.ty_unsized() } else { self.ty() };
+            let t = if !fun.has_body() { self.ty_unsized() } else { self.ty() };
             // The body defines an opaque type as that of any fn does.
-            if tr && fun.body != 0 && self.impls & opaque::MET != 0 {
+            if tr && fun.has_body() && self.impls & opaque::MET != 0 {
                 (self.p, self.impls) = (at, opaque::RET);
                 own = self.ty();
             } else {
@@ -24083,7 +24083,7 @@ impl<'g> Fx<'g> {
             t::UNIT
         };
         if fun.asyn {
-            fun.ret = self.future_of(fun.ret, fun.sig, g.flow_of(fun), tr, if fun.body == 0 { NONE } else { own });
+            fun.ret = self.future_of(fun.ret, fun.sig, g.flow_of(fun), tr, if !fun.has_body() { NONE } else { own });
         }
         (self.impls, fun.opaques) = (0, self.chain.1);
         if fun.opaques.is_some() && fun.cabi {
@@ -24095,7 +24095,7 @@ impl<'g> Fx<'g> {
         if hid(&fun.ret) || out[base..].iter().any(hid) {
             self.leak(fun, &out[base..]);
         }
-        if fun.body != 0 && self.t().kind() != k::LC && self.t() != kw(s::WHERE) {
+        if fun.has_body() && self.t().kind() != k::LC && self.t() != kw(s::WHERE) {
             if self.t() == k::LT {
                 self.no_constraint_of_self();
             }
@@ -24113,7 +24113,7 @@ impl<'g> Fx<'g> {
             };
             self.err(format!("expected one of {arrow}, found {found}"));
         }
-        if fun.body == 0 && fun.import == 0 && self.t() != k::SEMI && self.t() != kw(s::WHERE) {
+        if fun.code == FnCodeBits::NONE && self.t() != k::SEMI && self.t() != kw(s::WHERE) {
             self.err("expected one of `;`, `where`, or `{`");
         }
         if self.lf == 2 && fun.has_self && g.tok(fun.sig + 1) == k::AND {
@@ -24152,7 +24152,7 @@ impl<'g> Fx<'g> {
     /// `...` at the cursor, which must be the last parameter.
     #[cold]
     fn variadic(&mut self, fun: &mut Func, end: u32) {
-        if fun.body != 0 && fun.cabi {
+        if fun.has_body() && fun.cabi {
             self.varargs(fun);
         } else if !fun.cabi {
             self.err(
@@ -24184,7 +24184,7 @@ impl<'g> Fx<'g> {
             self.err("c-variadic const function definitions are unstable");
         }
         let abi = ABIS[self.g.fn_marks(fun) >> 3];
-        if !matches!(abi, "C" | "C-unwind") && !self.g.nakeds.lock().unwrap().contains(&fun.body) {
+        if !matches!(abi, "C" | "C-unwind") && !self.g.nakeds.lock().unwrap().contains(&fun.body()) {
             self.err(format!("`...` is not supported for `extern \"{abi}\"` functions"));
         }
         if self.g.lang[La::VALIST as usize] == 0 {
@@ -24239,7 +24239,7 @@ impl<'g> Fx<'g> {
     #[cold]
     fn self_type(&mut self, fun: &Func) -> Ty {
         let q = self.p;
-        let t = if fun.body == 0 { self.ty_unsized() } else { self.ty() };
+        let t = if !fun.has_body() { self.ty_unsized() } else { self.ty() };
         if t == fun.self_ty || mods(t) != 0 && self.der(t).1 == fun.self_ty && self.der(t).0 <= MUTREF {
             return t;
         }
@@ -24278,7 +24278,7 @@ impl<'g> Fx<'g> {
         // `where Self: Copy` asks for a size too.
         fun.sized = self.sized || fun.of_trait().is_some() && g.asks_size(t::PARAM0, &l[fun.nb as usize..]);
         // `<I: Iterator<Item = impl A>>`: one more parameter, as for an argument.
-        if fun.gt != 0 && (fun.body != 0 || !fun.home.is_own()) {
+        if fun.gt != 0 && (fun.has_body() || !fun.home.is_own()) {
             self.impls = opaque::ARG;
         }
         self.param_bounds(fun.gt, &mut l, false);
@@ -24288,7 +24288,7 @@ impl<'g> Fx<'g> {
         }
         l.append(&mut self.apb);
         self.rlx &= !self.szd;
-        let (value, unsz) = (fun.body != 0, self.has_feat(crate::mac::UNSZ));
+        let (value, unsz) = (fun.has_body(), self.has_feat(crate::mac::UNSZ));
         let mut at = 0;
         let looked = crate::glob::guard(|| {
             for t in sig {
@@ -24665,7 +24665,7 @@ impl<'g> Fx<'g> {
                 self.misfit(f);
             }
             self.b.ret = t::UNIT;
-            self.p = fun.body;
+            self.p = fun.body();
             self.raw(op::TRAP, 0, 0, 0, 0);
             self.dead = true;
             return self.finish();
@@ -24679,23 +24679,21 @@ impl<'g> Fx<'g> {
         }
         if fun.derived() {
             let l: Vec<Ty> = ptys.to_vec();
-            if fun.import == 2 {
-                self.ctor_body(fun.constructs(), fret, &l, &pls);
-            } else if fun.import == 3 {
-                let l: Vec<E> = l.iter().zip(&pls).map(|(t, v)| E::new(*t, *v)).collect();
-                if *g.testing {
-                    self.tests(&l);
-                } else if *g.procmac {
-                    self.macros(&l);
-                } else {
-                    self.start(&l);
+            match fun.code.get() {
+                FnCode::Constructor(x) => self.ctor_body(x, fret, &l, &pls),
+                FnCode::Start(_) => {
+                    let l: Vec<E> = l.iter().zip(&pls).map(|(t, v)| E::new(*t, *v)).collect();
+                    if *g.testing {
+                        self.tests(&l);
+                    } else if *g.procmac {
+                        self.macros(&l);
+                    } else {
+                        self.start(&l);
+                    }
                 }
-            } else if fun.import == 5 {
-                self.ret_(Self::unit());
-            } else if fun.import >= 6 && fun.sig == fun.body {
-                self.galloc_body(fun.import - 6, &l, &pls);
-            } else {
-                self.derived(f, &l, &pls);
+                FnCode::NoAlloc => self.ret_(Self::unit()),
+                FnCode::Alloc(which) => self.galloc_body(which, &l, &pls),
+                _ => self.derived(f, &l, &pls),
             }
             self.pls = pls;
             return self.finish();
@@ -24718,7 +24716,7 @@ impl<'g> Fx<'g> {
                 d,
                 None,
                 |s| {
-                    s.coro.tk = fun.body;
+                    s.coro.tk = fun.body();
                     (0..ptys.len()).map(|i| s.argument((v0 + i) as u32)).collect::<Vec<V>>()
                 },
                 |s, pls| {
@@ -24727,7 +24725,7 @@ impl<'g> Fx<'g> {
                     if (u..s.undo.len()).any(|i| s.undo[u..i].iter().any(|x| x.0 == s.undo[i].0)) {
                         s.err("two parameters have the same name");
                     }
-                    s.p = fun.body;
+                    s.p = fun.body();
                 },
             );
             self.pls = pls;
@@ -24742,7 +24740,7 @@ impl<'g> Fx<'g> {
         if self.undo.iter().any(|x| x.1 != 0) {
             self.err("two parameters have the same name");
         }
-        self.p = fun.body;
+        self.p = fun.body();
         let byval = !fun.home.is_own() && fun.of_trait().is_some_and(|t| !fun.sized && !g.self_sized(t));
         let rt = self.ret;
         let d = self.rdst;
@@ -24758,12 +24756,12 @@ impl<'g> Fx<'g> {
         }
         self.finish();
         if byval && !self.unsz {
-            self.check_unsized(fun.body);
+            self.check_unsized(fun.body());
         } else if self.gener && !self.wide && fun.np != 0 && !g.in_core(self.module) {
-            self.check_values(fun.body);
+            self.check_values(fun.body());
         }
         if self.kctx {
-            self.const_drops(fun.body);
+            self.const_drops(fun.body());
         }
     }
     /// May what the `let` at `at` declares, an array of very many elements, be as big as it is?

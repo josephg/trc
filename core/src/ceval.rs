@@ -386,7 +386,7 @@ fn initial(g: &'static G, c: ConstId, fx: &mut Fx<'static>) -> Option<i64> {
         if fx.lf & 1 != 0 {
             g.note_life(LifeIn::Const, c.row());
         }
-        if kc.import != 0 {
+        if kc.import.is_some() {
             return None;
         }
         if kc.kind.is_static() {
@@ -477,7 +477,7 @@ pub fn eval(g: &G, c: ConstId) {
     let mut fx = evaluator(g);
     let v = initial(g, c, &mut fx);
     let ty = kc.ty;
-    if kc.import != 0 {
+    if kc.import.is_some() {
         if g.tok(fx.p) == k::EQ {
             fail(kc.tok - 1, "incorrect `static` inside `extern` block");
         }
@@ -533,7 +533,7 @@ pub fn eval(g: &G, c: ConstId) {
     }
     fx.const_drops(kc.tok);
     fx.publish();
-    if kc.import != 0 {
+    if kc.import.is_some() {
         state(g, c).set(ValueIs::Known);
         done(fx);
         return;
@@ -856,7 +856,7 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
             if let Some(own) = to_ob.own {
                 let c = &g.consts[own];
                 if !loose
-                    && c.import == 0
+                    && c.import.is_none()
                     && c.np == 0
                     && c.ty != NONE
                     && at as u128 + size > g.layout(c.ty).size as u128
@@ -865,7 +865,7 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
                 }
                 if !loose
                     && size != 0
-                    && c.import == 0
+                    && c.import.is_none()
                     && c.kind != ConstKind::StaticMut
                     && c.ty != NONE
                     && g.cells(to)
@@ -1728,7 +1728,7 @@ fn head(g: &G, fx: &mut Fx, kc: &Konst) -> Ty {
         fail(fx.p, "expected `:`");
     }
     fx.p += 1;
-    let ty = if kc.import != 0 { fx.ty_unsized() } else { fx.ty() };
+    let ty = if kc.import.is_some() { fx.ty_unsized() } else { fx.ty() };
     fx.no_code();
     ty
 }
@@ -2065,7 +2065,7 @@ pub fn obj(g: &G, i: u32) -> u32 {
 /// The global object `o`, to be read, by the value of a static if `stat`. A static gets its value now.
 fn object(g: &G, o: u32, tk: impl Fn() -> u32, stat: bool) -> &Obj {
     if let Some(c) = g.ob(o as usize).own {
-        if g.consts[c].import != 0 {
+        if g.consts[c].import.is_some() {
             fail(tk(), format!("cannot access extern static `{}`", g.name(g.consts[c].name)));
         }
         if g.consts[c].kind == ConstKind::StaticMut && !stat {
@@ -2491,7 +2491,7 @@ impl Vm<'_> {
             return Some(ob.bytes.len() as u64);
         };
         let c = &self.g.consts[own];
-        (c.import == 0).then(|| self.g.layout(c.ty).size as u64)
+        (c.import.is_none()).then(|| self.g.layout(c.ty).size as u64)
     }
     /// `p` is compared with the number `n`: fails unless it is certain that they differ, whatever the address of the
     /// object is.
@@ -2625,12 +2625,12 @@ impl Vm<'_> {
         let f = f.expect_fn();
         let fun = &g.fns[f];
         // The routines for `f16` and `f128`, which core only declares.
-        if fun.body == 0 && fun.cabi && g.in_core(fun.module) {
+        if !fun.has_body() && fun.cabi && g.in_core(fun.module) {
             if let Some(k) = g.symbol_fn(g.link_name(fun)) {
                 return self.code(k.into(), args);
             }
         }
-        if fun.body == 0 || !fun.konst && !g.in_core(fun.module) && !routine(g, fun.sig) {
+        if !fun.has_body() || !fun.konst && !g.in_core(fun.module) && !routine(g, fun.sig) {
             self.bad(format!("cannot call non-const function `{}` in constants", g.name(fun.name)));
         }
         let known = |wide: bool| g.cbodies.lock().unwrap().get(&(f.into(), wide)).copied();
@@ -3408,7 +3408,7 @@ impl Vm<'_> {
                             continue;
                         }
                     }
-                    if fun.is_some_and(|x| x.cabi && x.body == 0) {
+                    if fun.is_some_and(|x| x.cabi && !x.has_body()) {
                         if let Some(v) = self.soft(f.expect_fn(), &l) {
                             if to.is_pointer() {
                                 for (o, v) in [(0, v), (8, v >> 64)] {

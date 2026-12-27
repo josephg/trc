@@ -35,7 +35,7 @@ impl<'g> Fx<'g> {
     #[cold]
     pub(super) fn told_by_result(&mut self, f: FnId, ps: &mut [Ty], h: usize) {
         let fun = self.g.fns[f];
-        if !self.g.names_any_fn(fun.sig, fun.body) {
+        if !self.g.names_any_fn(fun.sig, fun.body()) {
             return;
         }
         for t in ps {

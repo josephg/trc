@@ -396,7 +396,7 @@ pub fn externs(g: &G, o: &Order, all: bool) -> Vec<FnId> {
 #[inline]
 fn is_extern(g: &G, f: FnId) -> bool {
     let f = &g.fns[f];
-    f.body == 0 && f.home.is_own()
+    !f.has_body() && f.home.is_own()
 }
 
 impl G {
@@ -410,17 +410,10 @@ impl G {
     }
     /// Declared fn `f` is import `n` of this program.
     fn set_number(&self, f: FnId, n: u32) {
-        if self.win.no == 0 {
-            self.fns.at(f).import = n;
-        } else {
-            self.numbers.get_mut().insert(f, n);
-        }
+        self.numbers.get_mut().insert(f, n);
     }
     pub fn number_of(&self, f: FnId) -> usize {
-        match self.win.no {
-            0 => self.fns[f].import as usize,
-            _ => self.numbers.get(&f).copied().unwrap_or(0) as usize,
-        }
+        self.numbers.get(&f).copied().unwrap_or(0) as usize
     }
 }
 
@@ -441,7 +434,7 @@ pub fn image_is_written() {
     }
 }
 
-/// The names of the imported fns, and the number of `exit`. `Func::import` becomes the number of the name.
+/// The names of the imported fns, and the number of `exit`. `number_of` gives the number of the name then.
 pub fn imports<'g>(g: &'g G, externs: &[FnId]) -> (Vec<&'g str>, usize) {
     let mut names = vec![];
     for &f in externs {
@@ -712,7 +705,7 @@ fn visit<C: Gen>(
             if !is_new(&mut seen_fns[number.row()]) {
                 continue;
             }
-            if let Some(own) = g.meant(number).filter(|_| g.fns[number].body == 0) {
+            if let Some(own) = g.meant(number).filter(|_| !g.fns[number].has_body()) {
                 // Declared here, and in the program under its own name.
                 todo.push(RelocTarget::Code(CodeRef::of_fn(own)));
                 continue;
@@ -720,7 +713,7 @@ fn visit<C: Gen>(
             if matches!(see(RelocTarget::Code(code)), Seen::Stop) {
                 return;
             }
-            if g.fns[number].body == 0 {
+            if !g.fns[number].has_body() {
                 continue;
             }
             match fnpos[number].get() {
@@ -737,7 +730,7 @@ fn visit<C: Gen>(
                     let end = number
                         .nth(1)
                         .run(b.end_fn.behind(number) - 1)
-                        .filter(|&f| g.fns[f].body != 0 && g.fns[f].np == 0)
+                        .filter(|&f| g.fns[f].has_body() && g.fns[f].np == 0)
                         .find_map(|f| fnpos[f].batch())
                         .map_or(u32::MAX, |x| x.1);
                     (b, at, end)
@@ -1084,10 +1077,10 @@ impl Walk<'_> {
     /// In a project: something names fn `f`, which is only declared, or one that the linker calls.
     fn add_named(&mut self, mut f: FnId) {
         let g = self.g;
-        if g.fns[f].body == 0 {
+        if !g.fns[f].has_body() {
             f = g.meant(f).unwrap_or(f);
         }
-        if g.fns[f].body == 0 {
+        if !g.fns[f].has_body() {
             return self.o.ext.note(g, f);
         }
         let i = g.instance(f.into(), t::UNIT, 0);
@@ -1133,8 +1126,8 @@ impl Walk<'_> {
     fn add_fn_of_image(&mut self, f: FnId) {
         let g = self.g;
         // What the image declares may be in this program, or in another image.
-        let f = g.meant(f).filter(|_| g.fns[f].body == 0).unwrap_or(f);
-        if f < g.base.fns && g.fns[f].body != 0 {
+        let f = g.meant(f).filter(|_| !g.fns[f].has_body()).unwrap_or(f);
+        if f < g.base.fns && g.fns[f].has_body() {
             self.add_of_image(f)
         } else {
             self.o.ext.note(g, f);
@@ -1216,7 +1209,7 @@ impl Walk<'_> {
                 continue;
             }
             // Else it may be a static of a C library.
-            let declared = |c: &ConstId| g.consts[*c].import != 0 && g.consts[*c].val != crate::attr::AT_BOUND;
+            let declared = |c: &ConstId| g.consts[*c].import.is_some() && g.consts[*c].val != crate::attr::AT_BOUND;
             if let Some(c) = g.ob(o).own.filter(|c| declared(c) && g.ob(o).relocs.is_empty()) {
                 g.cells_here().lock().unwrap().push((o as u32, c));
             }
@@ -1329,7 +1322,7 @@ pub fn show_all<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<FnPlace, FnId>
             return instance(i);
         }
         let mut f = FnId::at(code.bits());
-        if g.fns[f].body == 0 {
+        if !g.fns[f].has_body() {
             let Some(own) = g.meant(f) else { return String::new() };
             f = own;
         }
@@ -1399,7 +1392,7 @@ fn show_addresses(g: &G, batches: &[Batch], bases: &[usize], batch_of: &[u32], f
     let no_args = g.intern_tuple(&[]);
     for f in g.all(&g.fns) {
         // All 0 is also what fns of other crates have. The first fn of the program is lost with them.
-        let is_known = g.fns[f].body != 0 && fnpos[f] != FnPlace::in_batch(0, 0);
+        let is_known = g.fns[f].has_body() && fnpos[f] != FnPlace::in_batch(0, 0);
         let Some((batch, at)) = fnpos[f].batch().filter(|_| is_known) else {
             continue;
         };
@@ -1616,7 +1609,7 @@ impl CodeAddresses<'_> {
         if let Some(own) = self.g.meant(number) {
             return self.of(CodeRef::of_fn(own));
         }
-        if f.body == 0 {
+        if !f.has_body() {
             return self.stubs + self.g.number_of(number) * self.stub;
         }
         match self.fnpos[number].get() {

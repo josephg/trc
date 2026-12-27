@@ -218,10 +218,10 @@ impl Known {
         };
         // The last token in the body of `f` that is one of these names and calls something, also a macro.
         let calls = |f: &Func, names: &[&str]| {
-            if f.body == 0 {
+            if !f.has_body() {
                 return None;
             }
-            let at = (f.body..f.body + g.tok(f.body).payload()).rev().find(|q| {
+            let at = (f.body()..f.body() + g.tok(f.body()).payload()).rev().find(|q| {
                 let t = g.tok(*q);
                 matches!(t.kind(), k::IDENT | k::MACID)
                     && g.tok(*q + 1) != k::EQ
@@ -264,9 +264,9 @@ impl Known {
                 } else if f.home.is_impl()
                     && module == "boxed"
                     && g.timpls[f.home.expect_impl()].tr == tr
-                    && f.body != 0
+                    && f.has_body()
                 {
-                    r.boxes[j] = g.spot(f.body + 1);
+                    r.boxes[j] = g.spot(f.body() + 1);
                 }
                 continue;
             }
@@ -588,7 +588,7 @@ impl G {
         let mut l: Vec<(u32, FnId)> = self
             .all(&self.fns)
             .filter(|f| *f >= from)
-            .map(|f| (self.fns[f].body, f))
+            .map(|f| (self.fns[f].body(), f))
             .filter(|x| x.0 != 0)
             .collect();
         // Most are in order already, of which only a stable sort makes use.
