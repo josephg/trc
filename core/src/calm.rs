@@ -607,8 +607,9 @@ impl Maker<'_, '_> {
             .any(|b| b.tr.is_trait() && self.fx.trait_lives(b.tr.expect_trait(), 0) == 1)
             || !self.fx.says_little(f)
                 && self.fx.known_sig(f).is_none_or(|s| {
-                    // `for<'a> T: Tr<'a>` may have an impl only for what lives longer than any `'a`.
-                    let any = |x: &u32| *x > BOUND && *x != UNKNOWN && *x & PARAM == 0;
+                    // `for<'a> T: Tr<'a>` may have an impl only for what lives longer than any `'a`; and `T:
+                    // Tr<'static>` one that says it of `T`.
+                    let any = |x: &u32| *x == STATIC || *x > BOUND && *x != UNKNOWN && *x & PARAM == 0;
                     let for_all = |a: &Ask| {
                         let args = a.args.iter().flat_map(|p| &p.l);
                         !is_fn_trait(a.tr) && a.lifes.iter().chain(&a.own).chain(args).any(any)

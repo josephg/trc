@@ -1741,7 +1741,7 @@ impl Maker<'_, '_> {
         // It is still not known what it is. An impl may say that `<&&T as Tr>::Of` is `<&T as Tr>::Of`.
         let still = mods(whole) == 0
             && matches!(self.g.tys[whole as usize], Tk::Proj(x, a) if x == it
-                && self.given_to(it, a).eq(l.iter().map(|x| x.ty)));
+                && self.types_given(it, a).eq(l.iter().map(|x| x.ty)));
         let mut r = if still {
             // As `G::opened` counts them.
             let own = self.g.own_life_count(it) as usize;
@@ -1773,7 +1773,7 @@ impl Maker<'_, '_> {
         }
     }
     /// The types in the arguments `a` of the associated type `it`: those of its trait, then its own.
-    fn given_to(&self, it: u32, a: Ty) -> impl Iterator<Item = Ty> {
+    fn types_given(&self, it: u32, a: Ty) -> impl Iterator<Item = Ty> {
         let g = self.g;
         let (a, more) = match g.atys[it as usize].np {
             0 => (a, vec![]),

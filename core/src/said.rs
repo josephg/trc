@@ -409,14 +409,14 @@ impl Fx<'_> {
 #[derive(Clone, Copy, PartialEq)]
 #[repr(u8)]
 pub enum Reading {
-    /// From the text, read again.
-    Text,
-    /// `-C borrowck=both`: so, and it is told where the trees differ.
-    Both,
-    /// `-C borrowck=trees`: from the trees.
+    /// From the trees.
     Trees,
+    /// `-C borrowck=text`, for tests: from the text, read again.
+    Text,
+    /// `-C borrowck=both`, for tests: so, and it is told where the trees differ.
+    Both,
 }
-static READING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(Reading::Text as u8);
+static READING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(Reading::Trees as u8);
 impl Reading {
     pub fn set(self) {
         READING.store(self as u8, std::sync::atomic::Ordering::Relaxed);
@@ -424,9 +424,9 @@ impl Reading {
     #[inline]
     pub fn now() -> Self {
         match READING.load(std::sync::atomic::Ordering::Relaxed) {
-            0 => Reading::Text,
-            1 => Reading::Both,
-            _ => Reading::Trees,
+            0 => Reading::Trees,
+            1 => Reading::Text,
+            _ => Reading::Both,
         }
     }
 }

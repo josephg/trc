@@ -46,6 +46,8 @@ pub mod operands;
 #[path = "question_mark.rs"]
 pub mod question_mark;
 use operands::{ASSIGNS, SIGNS};
+#[path = "both.rs"]
+mod both;
 #[path = "lay.rs"]
 mod lay;
 #[path = "resting.rs"]

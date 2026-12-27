@@ -3,8 +3,8 @@
 //! again.
 use super::{
     lifetimes::{
-        alone, impl_end, own_lifes, own_list, say_of, slot, Ask, Head, Hides, Needs, Pat, Sig, Slot, BOUND, PERHAPS,
-        PROJ, STATIC, UNKNOWN,
+        alone, impl_end, own_lifes, own_list, say_of, slot, Ask, Hides, Needs, Pat, Sig, Slot, BOUND, PROJ, STATIC,
+        UNKNOWN,
     },
     said::{Demand, Hidden, Is, Life, Node, Of, Tree, Whose, Writer},
     slots::Input,
@@ -245,10 +245,8 @@ impl Fx<'_> {
     /// Reads what `f` reads with its trees: each type is one.
     fn trees_of(&mut self, params: bool, f: impl FnOnce(&mut Self) -> Option<()>) -> Option<Vec<Tree>> {
         self.trees = Writer::writing(params);
-        let r = guard(|| f(self)).unwrap_or_else(|e| {
-            eprintln!("BOTH while reading: {} at {}", e.msg, self.g.tok_text(self.t()));
-            None
-        });
+        let r = guard(|| f(self));
+        let r = self.heard(r).flatten();
         let nodes: Rc<[Node]> = std::mem::take(&mut self.trees).nodes.into();
         r?;
         let mut l = vec![];
@@ -291,8 +289,7 @@ impl Fx<'_> {
                             fx.ty_unsized();
                         }
                         if !fx.eat(k::COMMA) && fx.p != end {
-                            eprintln!("BOTH stops at {}", fx.g.tok_text(fx.t()));
-                            return None;
+                            fx.err("expected `,` or `)`");
                         }
                     }
                     fx.p = end + 1;
@@ -600,7 +597,7 @@ impl Fx<'_> {
             } else if mods(t) == 0 && !self.opened(t).open && self.opened(t).n == 0 {
                 self.lay_parts(t, &[], &[], scope, STATIC, w, out)
             } else {
-                eprintln!("BOTH while laying: nothing is written of `{}`", self.tn(t));
+                self.not_laid(format!("nothing is written of `{}`", self.tn(t)));
                 Err("places without a word")
             };
         };
@@ -624,7 +621,7 @@ impl Fx<'_> {
             Of::Parts => {
                 let o = self.opened(t);
                 if o.open {
-                    eprintln!("BOTH while reading: `{}` is open: {:?}", self.tn(t), &tree.nodes[tree.from..]);
+                    self.not_laid(format!("`{}` is given something, but is no type of its own", self.tn(t)));
                     return Err("parts of an open type");
                 }
                 if let ([x, y], true, [tree]) = (&lifes[..], mods(t) != 0, &types[..]) {
@@ -635,7 +632,7 @@ impl Fx<'_> {
                     return self.lay(to, tree, scope, y, w, out);
                 }
                 if lifes.len() != o.n as usize {
-                    eprintln!("BOTH while reading: `{}` has {} of {} lifetimes", self.tn(t), lifes.len(), o.n);
+                    self.not_laid(format!("`{}` is written with {} of {} lifetimes", self.tn(t), lifes.len(), o.n));
                     return Err("number of lifetimes");
                 }
                 let (mut within, own_type) = (STATIC, t);
@@ -648,13 +645,8 @@ impl Fx<'_> {
                     }
                 }
                 if types.len() > o.parts.len() {
-                    eprintln!(
-                        "BOTH while reading: `{}` has {} of {} parts: {:?}",
-                        self.tn(t),
-                        types.len(),
-                        o.parts.len(),
-                        &tree.nodes[tree.from..]
-                    );
+                    let n = o.parts.len();
+                    self.not_laid(format!("`{}` is written with {} of {n} types", self.tn(t), types.len()));
                     return Err("number of types");
                 }
                 let own: Vec<u32> = out.l[out.l.len() - o.n as usize..].to_vec();
@@ -1019,7 +1011,7 @@ impl Fx<'_> {
             }
             let types: Vec<String> = of.iter().map(|t| self.tn(*t)).collect();
             let (item, types, t) = (g.name(x.name), types.join(", "), self.tn(t));
-            eprintln!("BOTH while laying: no impl gives {item} of {types} for `{t}`");
+            self.not_laid(format!("no impl gives {item} of {types} for `{t}`"));
             return Err("item that no impl gives");
         };
         out.l.extend(l);
@@ -1204,7 +1196,7 @@ impl Fx<'_> {
         })
     }
     /// `known_sig` from trees.
-    fn sig_by_trees(&mut self, f: FnId) -> Result<Sig, Gap> {
+    pub(super) fn sig_by_trees(&mut self, f: FnId) -> Result<Sig, Gap> {
         let g = self.g;
         let fun = &g.fns[f];
         self.enter_fn(fun);
@@ -1580,14 +1572,16 @@ impl Fx<'_> {
     /// `known_sig` for the checker, from trees.
     pub(super) fn known_by_trees(&mut self, f: FnId) -> Option<Rc<Sig>> {
         let r = self.read_in(self.g.fns[f].module, |fx| fx.sig_by_trees(f))?;
-        r.map_err(|gap| self.not_laid(gap)).ok().map(Rc::new)
+        r.map_err(|gap| self.not_laid(gap.to_string())).ok().map(Rc::new)
     }
-    /// What could not be laid out is told if the checker cannot decide without it.
-    fn not_laid(&mut self, gap: Gap) {
-        self.tl.known.unread.push((std::panic::Location::caller(), gap.to_string()));
+    /// What could not be laid out: a body that needs it is undecided, and says why.
+    #[cold]
+    #[track_caller]
+    pub(super) fn not_laid(&mut self, what: String) {
+        self.tl.known.unread.push((std::panic::Location::caller(), what));
     }
     /// `read_in`, where what is known of impls comes from trees.
-    fn by_trees<R>(&mut self, m: u32, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+    pub(super) fn by_trees<R>(&mut self, m: u32, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
         if self.reads_trees() {
             return self.read_in(m, f);
         }
@@ -1596,7 +1590,10 @@ impl Fx<'_> {
         own.by_trees = true;
         let olds = std::mem::replace(&mut self.tl.known, *own);
         let r = self.read_in(m, f);
-        let own = std::mem::replace(&mut self.tl.known, olds);
+        let mut own = std::mem::replace(&mut self.tl.known, olds);
+        for (_, what) in std::mem::take(&mut own.unread) {
+            eprintln!("BOTH while: {what}");
+        }
         self.tl.known.others = Some(Box::new(own));
         r
     }
@@ -1611,7 +1608,7 @@ impl Fx<'_> {
             Some(i) => match self.laid_needs_there(im, i) {
                 Ok(x) => Some(x),
                 Err(gap) => {
-                    eprintln!("BOTH head gap {gap}: {}", self.name_of_impl(im));
+                    self.not_laid(format!("the header of `{}`: {gap}", self.name_of_impl(im)));
                     None
                 }
             },
@@ -1622,7 +1619,7 @@ impl Fx<'_> {
         r
     }
     /// `laid_needs` where impl number `i` is.
-    fn laid_needs_there(&mut self, im: u32, i: usize) -> Result<Needs, String> {
+    pub(super) fn laid_needs_there(&mut self, im: u32, i: usize) -> Result<Needs, String> {
         let g = self.g;
         let x = g.impl_at(i);
         let laid = self.by_trees(x.module, |fx| {
@@ -1638,328 +1635,9 @@ impl Fx<'_> {
         });
         laid.unwrap_or(Err("not laid out")).map_err(str::to_string)
     }
-    fn ask_in_words(&self, a: &Ask) -> String {
-        let g = self.g;
-        let types: Vec<String> = a.types.iter().chain(&a.sugar).map(|t| self.tn(*t)).collect();
-        format!("{}: {}<{}>", self.tn(a.who), g.name(g.traits[a.tr].name), types.join(", "))
-    }
-    fn name_of_impl(&self, im: u32) -> String {
+    pub(super) fn name_of_impl(&self, im: u32) -> String {
         let (g, ti) = (self.g, &self.g.timpls[im as usize]);
         format!("{} for {}", g.name(g.traits[ti.tr].name), self.tn(g.trargs(ti.tr, &ti.args)[0]))
-    }
-    #[cold]
-    pub(super) fn compare_head(&mut self, im: u32, i: usize, old: &Head) {
-        let name = self.name_of_impl(im);
-        match self.laid_needs_there(im, i) {
-            Err(gap) => eprintln!("BOTH head gap {gap}: {name}"),
-            Ok(new) => {
-                Same::default().head(&name, &new.head, old);
-            }
-        }
-    }
-    #[cold]
-    pub(super) fn compare_needs(&mut self, im: u32, i: usize, old: &Needs) {
-        let name = self.name_of_impl(im);
-        let new = match self.laid_needs_there(im, i) {
-            Ok(new) => new,
-            Err(gap) => return eprintln!("BOTH head gap {gap}: {name}"),
-        };
-        // Where the heads differ the bounds are still compared, with the numbers that are the same.
-        let mut same = Same::default();
-        same.head(&name, &new.head, &old.head);
-        let olds: Vec<&Ask> = old.asks.iter().chain(&old.whole).collect();
-        same.asks(&name, new.asks.iter().chain(&new.whole).collect(), &olds, |a| self.ask_in_words(a));
-        let all: Vec<u32> = (0..old.head.n).collect();
-        self.compare_lives(&name, &same, (&new.outlives, &old.outlives), (&new.types, &old.types), &all);
-    }
-    fn compare_lives(
-        &self,
-        name: &str,
-        same: &Same,
-        (new, old): (&[(u32, u32)], &[(u32, u32)]),
-        (new_types, old_types): (&[(Ty, u32)], &[(Ty, u32)]),
-        there_is: &[u32],
-    ) {
-        for (a, b) in new {
-            let (x, y) = (same.old(*a), same.old(*b));
-            if *a != STATIC && x != y && !old.contains(&(x, y)) {
-                eprintln!("BOTH outlives more: {name}: {x}: {y}");
-            }
-        }
-        for (x, y) in old {
-            let there = |p: &(u32, u32)| (same.old(p.0), same.old(p.1)) == (*x, *y);
-            let known = |x: u32| x == STATIC || x >= BOUND || there_is.contains(&x);
-            if *x != STATIC && x != y && known(*x) && known(*y & !PERHAPS) && !new.iter().any(there) {
-                eprintln!("BOTH outlives less: {name}: {x}: {y}");
-            }
-        }
-        for (t, b) in new_types {
-            let y = same.old(*b);
-            if !old_types.contains(&(*t, y)) {
-                eprintln!("BOTH lasts more: {name}: {}: {y}", self.tn(*t));
-            }
-        }
-        // The old reading numbers what the header leaves out twice: the second one is nowhere else.
-        for (t, y) in old_types
-            .iter()
-            .filter(|x| x.0 != NONE && (x.1 & !PERHAPS == 0 || x.1 >= BOUND || there_is.contains(&(x.1 & !PERHAPS))))
-        {
-            if !new_types.iter().any(|p| (p.0, same.old(p.1)) == (*t, *y)) {
-                eprintln!("BOTH lasts less: {name}: {}: {y}", self.tn(*t));
-            }
-        }
-    }
-    /// Is the signature of fn `f` that was read by its text, `old`, the same as the one from its trees?
-    #[cold]
-    pub(super) fn compare_sig(&mut self, f: FnId, old: &Sig) {
-        let fun = &self.g.fns[f];
-        if fun.derived() {
-            // That of a tuple struct comes from its fields.
-            return;
-        }
-        let name = self.g.name(fun.name).to_string();
-        let new = guard(|| {
-            let laid = self.by_trees(fun.module, |fx| fx.sig_by_trees(f));
-            laid.unwrap_or(Err("not laid out"))
-        });
-        let new = match new {
-            Ok(Ok(x)) => x,
-            Ok(Err(gap)) => return eprintln!("BOTH gap {gap}: {name}"),
-            Err(e) => return eprintln!("BOTH error {}: {name}", e.msg),
-        };
-        let mut same = Same::default();
-        for (name, x) in &new.names {
-            same.to.extend(old.names.iter().find(|y| y.0 == *name).map(|y| (*x, y.1)));
-        }
-        let pats = |x: &Sig| {
-            let more = [&x.ret].into_iter().chain(&x.out).chain(&x.me);
-            x.params.iter().chain(more).cloned().collect::<Vec<Pat>>()
-        };
-        let (news, olds) = (pats(&new), pats(old));
-        let mut alike = |(a, b): (&Pat, &Pat)| {
-            same.bound.clear();
-            same.pat(a, b)
-        };
-        if news.len() == olds.len() && news.iter().zip(&olds).all(&mut alike) {
-            eprintln!("BOTH same: {name}");
-        } else {
-            let l = |p: &[Pat]| p.iter().map(|p| p.l.clone()).collect::<Vec<_>>();
-            let tys = |p: &[Pat]| {
-                p.iter()
-                    .flat_map(|p| &p.tys)
-                    .map(|t| self.tn(*t))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            let (a, b) = (tys(&olds), tys(&news));
-            eprintln!("BOTH differs: {name}: old {:?} new {:?} with {a} new {b}", l(&olds), l(&news));
-        }
-        let ofs = |l: &[Pat]| l.iter().flat_map(|p| p.of.clone()).collect::<Vec<_>>();
-        same.ofs(&name, "of", &ofs(&news), &ofs(&olds));
-        same.ofs(&name, "whose", &new.of, &old.of);
-        let asks = |x: &Sig| x.asks.iter().chain(&x.whole).cloned().collect::<Vec<Ask>>();
-        same.asks(&name, asks(&new).iter().collect(), &asks(old).iter().collect::<Vec<_>>(), |a| self.ask_in_words(a));
-        let mut there = regions_of_sig(old);
-        there.extend(old.names.iter().map(|x| x.1));
-        self.compare_lives(&name, &same, (&new.outlives, &old.outlives), (&new.types, &old.types), &there);
-        let one = |x: &Option<Ask>| x.iter().cloned().collect::<Vec<Ask>>();
-        let header = match (&one(&new.of_impl)[..], &one(&old.of_impl)[..]) {
-            ([], []) => true,
-            ([a], [b]) => same.ask(a, b),
-            _ => false,
-        };
-        // As sets, in the old numbers.
-        let set = |l: &[u32], same: &Same| {
-            let mut l: Vec<u32> = l.iter().map(|x| same.old(*x)).collect();
-            l.sort();
-            l.dedup();
-            l
-        };
-        let nobody = Same::default();
-        let hides = |x: &Option<Hides>, same: &Same| {
-            x.as_ref().map(|h| (h.all, h.uses, set(&h.may, same), set(&h.outlives, same)))
-        };
-        let late = |x: &Sig, same: &Same| {
-            let there = regions_of_sig(x);
-            let l: Vec<u32> = there.into_iter().filter(|i| x.late.get(*i as usize) == Some(&true)).collect();
-            set(&l, same)
-        };
-        let left_out = |x: &Option<Input>, same: &Same| match x {
-            Some(Input::Own(x)) => Some(same.old(x + 1)),
-            Some(Input::Static) => Some(STATIC),
-            _ => None,
-        };
-        let tell = |what: &str, a: String, b: String| {
-            if a == b {
-                eprintln!("BOTH {what} same: {name}");
-            } else {
-                eprintln!("BOTH {what} differs: {name}: old {a} new {b}");
-            }
-        };
-        let says = |a: &Option<Ask>| {
-            a.as_ref()
-                .is_some_and(|a| !a.lifes.is_empty() || a.args.iter().any(|p| !p.l.is_empty()))
-        };
-        // `impl Iter for X<'a>`: the old reading goes on behind the `for` and takes what `X` is given for what `Iter`
-        // is.
-        let odd = |a: &Ask| a.types.len() as u32 + 1 != self.g.traits[a.tr].np;
-        if old.of_impl.as_ref().is_some_and(odd) {
-            eprintln!("BOTH header odd: {name}");
-        } else if !header && (says(&new.of_impl) || says(&old.of_impl)) {
-            eprintln!("BOTH header differs: {name}: old {:?} new {:?}", old.of_impl, new.of_impl);
-        }
-        tell("hides", format!("{:?}", hides(&old.hides, &nobody)), format!("{:?}", hides(&new.hides, &same)));
-        tell("late", format!("{:?}", late(old, &nobody)), format!("{:?}", late(&new, &same)));
-        tell(
-            "left out",
-            format!("{:?}", left_out(&old.left_out, &nobody)),
-            format!("{:?}", left_out(&new.left_out, &same)),
-        );
-        let lasting = |x: &Sig, same: &Same| {
-            let l = x.lasting.iter();
-            let mut l: Vec<_> = l.map(|x| (x.0, set(&x.1, same), same.old(x.2))).collect();
-            l.sort();
-            l
-        };
-        tell("lasting", format!("{:?}", lasting(old, &nobody)), format!("{:?}", lasting(&new, &same)));
-    }
-}
-/// The lifetimes in the types of a signature.
-fn regions_of_sig(x: &Sig) -> Vec<u32> {
-    let mut l: Vec<u32> = x
-        .params
-        .iter()
-        .chain([&x.ret])
-        .flat_map(regions_in)
-        .filter(|x| *x < BOUND)
-        .collect();
-    l.sort();
-    l.dedup();
-    l
-}
-/// The numbers of one reading may be others than those of the other one, but one for one.
-#[derive(Default)]
-struct Same {
-    to: Vec<(u32, u32)>,
-    /// Of what is compared now.
-    bound: Vec<(u32, u32)>,
-}
-impl Same {
-    /// Says it, if it has a name.
-    fn head(&mut self, name: &str, new: &Head, old: &Head) -> bool {
-        let tell = |what: String| {
-            if !name.is_empty() {
-                eprintln!("BOTH head {what}");
-            }
-        };
-        let lists = |l: &[Pat]| l.iter().map(|p| p.l.clone()).collect::<Vec<_>>();
-        let args = new.args.len() == old.args.len() && new.args.iter().zip(&old.args).all(|(a, b)| self.pat(a, b));
-        if !args || !self.regions(&new.lifes, &old.lifes) {
-            let (a, b) = (lists(&old.args), lists(&new.args));
-            tell(format!("differs: {name}: old {:?} {a:?} new {:?} {b:?}", old.lifes, new.lifes));
-            return false;
-        }
-        tell(format!("same: {name}"));
-        for (item, b) in &old.items {
-            match new.items.iter().find(|x| x.0 == *item) {
-                Some((_, a)) if self.pat(a, b) => tell(format!("item same: {name}")),
-                x => tell(format!("item differs: {name}: old {:?} new {:?}", b.l, x.map(|x| &x.1.l))),
-            }
-        }
-        true
-    }
-    /// What both say of projections.
-    fn ofs(&mut self, name: &str, what: &str, new: &[lifetimes::Of], old: &[lifetimes::Of]) {
-        for a in old {
-            let is = new.iter().find(|b| b.ty == a.ty);
-            let same = is.is_some_and(|b| {
-                self.regions(&b.lifes, &a.lifes)
-                    && b.args.len() == a.args.len()
-                    && b.args.iter().zip(&a.args).all(|(x, y)| self.pat(x, y))
-            });
-            if same {
-                eprintln!("BOTH {what} same: {name}");
-            } else {
-                eprintln!("BOTH {what} differs: {name}: old {a:?} new {is:?}");
-            }
-        }
-        for b in new.iter().filter(|b| !old.iter().any(|a| a.ty == b.ty)) {
-            eprintln!("BOTH {what} more: {name}: {b:?}");
-        }
-    }
-    /// `tell`: the demand in words.
-    fn asks(&mut self, name: &str, mut left: Vec<&Ask>, olds: &[&Ask], tell: impl Fn(&Ask) -> String) {
-        for a in olds {
-            let found = left.iter().position(|b| self.ask(b, a));
-            let near = || left.iter().find(|b| b.who == a.who && b.tr == a.tr);
-            match found {
-                Some(i) => {
-                    left.remove(i);
-                    eprintln!("BOTH same ask: {name}");
-                }
-                None => eprintln!("BOTH ask differs: {name}: {}: old {a:?} new {:?}", tell(a), near()),
-            }
-        }
-        for a in left {
-            eprintln!("BOTH ask more: {name}: {}: {a:?}", tell(a));
-        }
-    }
-    fn old(&self, x: u32) -> u32 {
-        // `PERHAPS` stays beside the number.
-        let (x, perhaps) = if x < BOUND { (x & !PERHAPS, x & PERHAPS) } else { (x, 0) };
-        self.to.iter().find(|p| p.0 == x).map_or(x, |p| p.1) | perhaps
-    }
-    fn regions(&mut self, a: &[u32], b: &[u32]) -> bool {
-        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| self.region(*x, *y))
-    }
-    fn region(&mut self, x: u32, y: u32) -> bool {
-        if x == STATIC || y == STATIC || x >= BOUND || y >= BOUND {
-            // Those that a demand or a parameter binds have numbers.
-            let known = self.bound.iter().find(|p| p.0 == x || p.1 == y).copied();
-            return x == y && known.is_none()
-                || is_bound(x)
-                    && is_bound(y)
-                    && (x == BOUND) == (y == BOUND)
-                    && known.unwrap_or_else(|| {
-                        self.bound.push((x, y));
-                        (x, y)
-                    }) == (x, y);
-        }
-        let known = self.to.iter().find(|p| p.0 == x || p.1 == y).copied();
-        known.unwrap_or_else(|| {
-            self.to.push((x, y));
-            (x, y)
-        }) == (x, y)
-    }
-    fn pat(&mut self, a: &Pat, b: &Pat) -> bool {
-        a.l.len() == b.l.len()
-            && a.l.iter().zip(&b.l).all(|(x, y)| match (slot(*x), slot(*y)) {
-                (Slot::Region(x), Slot::Region(y)) => self.region(x, y),
-                (Slot::Param(x), Slot::Param(y)) => x == y,
-                (Slot::Proj(x), Slot::Proj(y)) => a.tys.get(x as usize) == b.tys.get(y as usize),
-                _ => false,
-            })
-    }
-    /// What did not fit leaves no trace.
-    fn ask(&mut self, a: &Ask, b: &Ask) -> bool {
-        let before = self.to.len();
-        self.bound.clear();
-        let r = a.who == b.who
-            && a.tr == b.tr
-            // The old reading leaves out what a constant is.
-            && a.types.len() == b.types.len()
-            && a.types.iter().zip(&b.types).all(|(x, y)| x == y || *y == t::UNIT)
-            && a.sugar == b.sugar
-            && self.regions(&a.lifes, &b.lifes)
-            && self.regions(&a.own, &b.own)
-            && a.args.len() == b.args.len()
-            && a.args.iter().zip(&b.args).all(|(a, b)| self.pat(a, b))
-            && a.items.len() == b.items.len()
-            && a.items.iter().zip(&b.items).all(|(a, b)| a.0 == b.0 && self.pat(&a.1, &b.1));
-        if !r {
-            self.to.truncate(before);
-        }
-        r
     }
 }
 impl G {
@@ -1972,10 +1650,10 @@ fn is_region(x: &u32) -> bool {
     matches!(slot(*x), Slot::Region(_))
 }
 /// A region that some `for<..>` binds.
-fn is_bound(x: u32) -> bool {
+pub(super) fn is_bound(x: u32) -> bool {
     matches!(slot(x), Slot::Region(x) if x >= BOUND && x != UNKNOWN)
 }
-fn regions_in(p: &Pat) -> Vec<u32> {
+pub(super) fn regions_in(p: &Pat) -> Vec<u32> {
     p.l.iter().copied().filter(|x| matches!(slot(*x), Slot::Region(_))).collect()
 }
 /// Is it an associated type, as it is written?
