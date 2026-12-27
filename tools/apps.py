@@ -939,6 +939,23 @@ def key_of(compiler):
         return hashlib.sha256(f.read()).hexdigest()[:12]
 
 
+def held(compiler, key):
+    """A second name for a compiler, which lasts as long as a run may: from the store of tools/built.py the oldest ones are cleared away, and one was during a run (28 December 2026)."""
+    path = f"{APPS}/compilers/{key}/derust"
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if not os.path.exists(path):
+        try:
+            os.link(compiler, path)
+        except OSError:
+            shutil.copy2(compiler, f"{path}.new")
+            os.replace(f"{path}.new", path)
+    os.utime(os.path.dirname(path))
+    for folder in os.scandir(f"{APPS}/compilers"):
+        if time.time() - folder.stat().st_mtime > 2 * 86400:
+            shutil.rmtree(folder.path)
+    return path
+
+
 def set_engine(args):
     if args.engine:
         args.engine = os.path.abspath(args.engine)
@@ -961,6 +978,9 @@ def run(args):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         sys.exit(f"apps.py: another run is at work in {APPS}")
+    args.compiler = held(args.compiler, args.key)
+    if args.engine:
+        args.engine = held(args.engine, args.engine_key)
     for compiler in dict.fromkeys([args.compiler, args.engine or args.compiler]):
         make_images(compiler)
     if args.engine:
