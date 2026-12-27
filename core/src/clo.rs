@@ -11,7 +11,7 @@ use crate::util::{retain_from, Buckets, Settled};
 
 /// A closure of the fn being checked. Its types may still be inferred.
 pub struct PClo {
-    pub id: u32,
+    pub id: CloId,
     pub kind: u8,
     pub params: Ty,
     pub ret: Ty,
@@ -19,10 +19,21 @@ pub struct PClo {
     pub real: Vec<Ty>, // see `Clo::real`; of `CORO` these and then `Clo::inner`
     pub tok: u32,
     pub at: Vec<u32>, // see `Clo::at`
-    pub lends: u32,
+    pub lends: Lends,
     pub body: Body,
     pub why: [(u32, u8); 2], // why it is not `Fn`, and not `FnMut`: the first use, and how
     pub once: bool,          // it was made where only `FnOnce` is asked for: so it is no more, whatever its body does
+}
+/// Does the future of an `async` closure refer to what the closure holds?
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Lends {
+    No,
+    /// By a `&mut`: the closure is no `FnMut`, but a call leaves it where it is.
+    Reborrowed,
+    /// The future has to keep a closure that is called by value.
+    Kept,
+    /// Of the future: it keeps this closure.
+    Keeps(CloId),
 }
 /// How a place is used, strongest last.
 pub(super) const READ: u8 = 0;
@@ -243,7 +254,7 @@ impl Fx<'_> {
                 Some((3, p, r))
             }
             // Alloc has impls for this, which need values without a known size.
-            Lt::App(a, ..) if a == self.g.lang[La::BOX as usize] => {
+            Lt::App(a, ..) if self.g.is_lang(a, La::BOX) => {
                 let Lt::App(_, s, _) = self.lk(t) else { unreachable!() };
                 let i = self.telem(t, s, 0);
                 self.callable(i)
@@ -322,7 +333,7 @@ impl Fx<'_> {
             && t & LOCAL == 0
             && mods(t) == 0
             && matches!(self.g.tys[t as usize], Tk::Closure(..))
-            && self.clo_of(t).lends != 0
+            && self.clo_of(t).lends != Lends::No
     }
     #[inline(never)]
     pub(super) fn fn_sel(&mut self, tr: TraitId, me: Ty, args: Ty) -> Pick {
@@ -658,7 +669,7 @@ impl Fx<'_> {
         let fields = if dk(x) == d::VARIANT {
             self.g.variants[di(x)].fields
         } else {
-            self.g.adts[di(x)].fields
+            self.g.adts[AdtId::of(x)].fields
         };
         let (ds, r) = self.aggdst(ty, self.rdst);
         self.tag(x, ds, ty);
@@ -1131,9 +1142,9 @@ impl Fx<'_> {
         }
         // An enum without fields that is not held in a register, because of its alignment.
         if let (Some(a), true) = (self.adt_of(from), is_int(to) && from & LOCAL == 0) {
-            let x = self.g.adts[a as usize];
+            let x = self.g.adts[a];
             if x.is_enum()
-                && x.drop == 0
+                && x.drop.is_none()
                 && self
                     .g
                     .variants
@@ -1220,9 +1231,7 @@ impl Fx<'_> {
     /// Is it a closure that says `const`?
     #[cold]
     fn const_closure(&self, t: Ty) -> bool {
-        t & LOCAL == 0
-            && mods(t) == 0
-            && matches!(self.g.tys[t as usize], Tk::Closure(c, _) if self.g.clos[c as usize].konst)
+        t & LOCAL == 0 && mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Closure(c, _) if self.g.clos[c].konst)
     }
     /// Calls the value `e`; the cursor is at `(`.
     #[inline(never)]
@@ -2094,12 +2103,14 @@ impl Fx<'_> {
         let (Tk::Closure(c, _), Tk::Closure(f, _)) = (self.g.tys[c as usize], self.g.tys[self.sh(f) as usize]) else {
             unreachable!()
         };
-        let at = |s: &Self, c: u32| s.pclos.partition_point(|x| x.id < c);
+        let at = |s: &Self, c: CloId| s.pclos.partition_point(|x| x.id < c);
         let (i, j) = (at(self, c), at(self, f));
-        if self.pclos[j].lends == NONE {
-            (self.pclos[i].lends, self.pclos[j].lends) = (NONE, 0);
-        } else if self.pclos[j].lends != 0 {
-            (self.pclos[i].lends, self.pclos[j].lends) = (1, c + 1);
+        match self.pclos[j].lends {
+            Lends::No => {}
+            Lends::Reborrowed => (self.pclos[i].lends, self.pclos[j].lends) = (Lends::Reborrowed, Lends::No),
+            Lends::Kept | Lends::Keeps(_) => {
+                (self.pclos[i].lends, self.pclos[j].lends) = (Lends::Kept, Lends::Keeps(c))
+            }
         }
     }
     /// Is of what will be `want` only asked that it can be called once?
@@ -2207,7 +2218,7 @@ impl Fx<'_> {
             let (it, a) = match b.tr {
                 x if x == tr => (0, b.args),
                 x if x == Asks::item(t0) => (1, self.pair(b.args).0),
-                x if x == Asks::item(t0 + 1) => (2, self.pair(b.args).0),
+                x if x == Asks::item(t0.nth(1)) => (2, self.pair(b.args).0),
                 _ => continue,
             };
             let (me, arg) = self.pair(a);
@@ -2492,16 +2503,17 @@ impl Fx<'_> {
             ret: 0,
             kept: None,
             own: Maybe::NONE,
-            up: NONE,
+            up: Maybe::NONE,
             asy: coro && self.coro.asy,
             nth: NONE,
             sibling: 0,
-            lends: 0,
+            lends: false,
+            lent: Maybe::NONE,
         });
         for p in &self.pclos[n0..] {
-            let c = g.clos.at(p.id as usize);
-            if c.up == NONE {
-                c.up = id;
+            let c = g.clos.at(p.id);
+            if c.up.is_none() {
+                c.up = Some(id).into();
             }
         }
         let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();
@@ -2525,11 +2537,11 @@ impl Fx<'_> {
         // It may also have a `&mut` of the closure's to itself: that is all the same to a call by value.
         // The copy of a pointer in a box refers to what is the closure's, too.
         let lends = if asy && mv && items.iter().any(|i| !i.val || i.bx != NONE) {
-            1
+            Lends::Kept
         } else if asy && items.iter().any(|i| i.mode == WRITE && (!i.val || i.reborrow)) {
-            NONE
+            Lends::Reborrowed
         } else {
-            0
+            Lends::No
         };
         if self.odds.len() > n1 {
             self.settle_odds(n1);
@@ -2623,12 +2635,12 @@ impl Fx<'_> {
             self.p = end;
             self.land(s0);
             if coro {
-                g.clos.at(id as usize).st = items.len() as u32;
+                g.clos.at(id).st = items.len() as u32;
                 let q = self.addr(ds.p, ds.off);
                 let f = self.e1(op::FIELD, ty, q, items.len() as u32);
                 let z = self.imm(0);
                 self.store(state, f, 0, z);
-                if lends == 1 {
+                if lends == Lends::Kept {
                     let f = self.e1(op::FIELD, ty, q, (items.len() + 1 + across.0.len()) as u32);
                     self.store(t::USIZE, f, 0, z);
                 }
@@ -3639,7 +3651,7 @@ impl Fx<'_> {
         if self.wide {
             let nth = self.pclos.len() as u32;
             if let Some(c) = self.cur.and_then(|f| self.g.nth_closure(f, nth)) {
-                kind = self.g.clos[c as usize].kind;
+                kind = self.g.clos[c].kind;
             }
         }
         if self.dr {
@@ -4075,7 +4087,7 @@ impl Fx<'_> {
             self.store(t::USIZE, f, 0, r);
             let t = self.sh(if it.at.ty == NONE { e.ty() } else { it.at.ty });
             // Those of an `async` closure's future into the closure, for `lent_body`: `&!`, which nobody else has.
-            let own = matches!(self.g.tys[clo as usize], Tk::Closure(c, _) if self.g.clos[c as usize].asy)
+            let own = matches!(self.g.tys[clo as usize], Tk::Closure(c, _) if self.g.clos[c].asy)
                 && path.iter().all(|n| !matches!(nodes[*n as usize].step, Step::Deref(..)));
             return (m << 24 | if own { t::NEVER } else { 0 }, self.ptr_to(t, m));
         }
@@ -4241,9 +4253,9 @@ impl Fx<'_> {
                 continue;
             }
             if !self.wide {
-                let up = g.clos[c.id as usize].up;
-                let x = g.clos.at(c.id as usize);
-                x.sibling = l[..n].iter().filter(|c| g.clos[c.id as usize].up == up).count() as u32;
+                let up = g.clos[c.id].up;
+                let x = g.clos.at(c.id);
+                x.sibling = l[..n].iter().filter(|c| g.clos[c.id].up == up).count() as u32;
                 (x.own, x.nth) = (
                     self.cur.into(),
                     if self.cur.is_none() {
@@ -4260,12 +4272,15 @@ impl Fx<'_> {
                 fail(c.tok, "closure/coroutine type that references itself");
             }
             let caps0 = g.tylist.extend(&caps);
-            let x = g.clos.at(c.id as usize);
+            let x = g.clos.at(c.id);
             if c.kind >= CORO {
                 x.inner = (g.tylist.extend(&real[x.st as usize..]), real.len() as u32 - x.st);
                 x.at = g.tylist.extend(&c.at);
             }
-            x.lends = if c.lends == NONE { 0 } else { c.lends };
+            x.lends = c.lends == Lends::Kept;
+            if let Lends::Keeps(closure) = c.lends {
+                x.lent = Some(closure).into();
+            }
             (x.caps, x.ncaps, x.kind, x.params, x.ret) = (caps0, caps.len() as u32, c.kind, params, ret);
             x.real = if real == caps { caps0 } else { g.tylist.extend(&real) };
         }

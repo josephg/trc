@@ -55,7 +55,7 @@ impl Fx<'_> {
                         .iter()
                         .position(|t| *t == t::PARAM0 + i)?;
                     let _ = a;
-                    Some((mkdef(d::CTOR, adt), at as u32))
+                    Some((adt.def(), at as u32))
                 });
             let (owner, param) = of_type.unwrap_or((mkdef(d::FN, f.bits()), i));
             self.origins.push(Origin { var, owner, param, tok: self.p });
@@ -63,11 +63,10 @@ impl Fx<'_> {
     }
     /// The same for a struct or variant of type `adt`, whose name is before the cursor.
     #[cold]
-    pub(super) fn note_origins_of_type(&mut self, adt: u32, from: u32, n: u32) {
+    pub(super) fn note_origins_of_type(&mut self, adt: AdtId, from: u32, n: u32) {
         for i in 0..n {
             let var = self.ltl[(from + i) as usize];
-            self.origins
-                .push(Origin { var, owner: mkdef(d::CTOR, adt), param: i, tok: self.p - 1 });
+            self.origins.push(Origin { var, owner: adt.def(), param: i, tok: self.p - 1 });
         }
     }
 
@@ -128,7 +127,7 @@ impl Fx<'_> {
             let outer = (f.np as usize).saturating_sub(own.len());
             (0..outer).map(|_| "Self".to_string()).chain(own).collect()
         } else {
-            list(g.adts[di(owner)].gt).collect()
+            list(g.adts[AdtId::of(owner)].gt).collect()
         }
     }
 
@@ -470,7 +469,7 @@ impl Fx<'_> {
             if !spot.is_generic {
                 // The type stands before the name of its fn, but a variant has the arguments itself.
                 let is_fn_of_type =
-                    dk(origin.owner) != d::FN && g.tok(spot.name).payload() != g.adts[di(origin.owner)].name;
+                    dk(origin.owner) != d::FN && g.tok(spot.name).payload() != g.adts[AdtId::of(origin.owner)].name;
                 let is_variant = is_fn_of_type && !self.is_fn_name(spot.name);
                 let at = if is_fn_of_type && !is_variant {
                     spot.name - 2
@@ -523,7 +522,7 @@ impl Fx<'_> {
         let gt = if dk(owner) == d::FN {
             g.fns[FnId::of(owner)].gt
         } else {
-            g.adts[di(owner)].gt
+            g.adts[AdtId::of(owner)].gt
         } & !GC;
         if gt == 0 {
             return None;
@@ -638,7 +637,7 @@ impl Fx<'_> {
             };
             return (kind, g.name(f.name).into());
         }
-        let a = &g.adts[di(owner)];
+        let a = &g.adts[AdtId::of(owner)];
         (if a.is_enum() { "enum" } else { "struct" }, g.name(a.name).into())
     }
     /// `e`, told of a variable: how to give it a type.

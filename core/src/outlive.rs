@@ -277,7 +277,7 @@ pub fn method(g: &G, f: &Func) {
     let Some(im) = g.impls.slice(0, g.impls.len()).iter().find(|x| x.for_tok != 0 && x.id == id) else {
         return;
     };
-    let tf = g.names.get(TROWN | g.timpls[id as usize].tr.bits(), f.name).val;
+    let tf = g.names.get(TROWN | g.timpls[id].tr.bits(), f.name).val;
     if dk(tf) != d::FN {
         return;
     }
@@ -301,10 +301,10 @@ pub fn assoc(g: &G, im: &Impl, at: u32) {
     if !mine.asks_some(g) {
         return;
     }
-    let t = &g.traits[g.timpls[im.id as usize].tr];
+    let t = &g.traits[g.timpls[im.id].tr];
     let Some(x) = g
         .atys
-        .slice(t.t0 as usize, t.nt as usize)
+        .slice(t.t0, t.nt as usize)
         .iter()
         .find(|x| crate::lex::tok(k::IDENT, x.name) == g.tok(at - 1))
     else {
@@ -329,7 +329,7 @@ fn stricter(g: &G, im: &Impl, mine: Item, theirs: Item, mut types: Vec<(u32, u32
     if wants.is_empty() || known.odd {
         return;
     }
-    let x = &g.timpls[im.id as usize];
+    let x = &g.timpls[im.id];
     let t = &g.traits[x.tr];
     let list = |lt: u32, gt: u32| lt.max(gt & !GC);
     // The names of the trait, and those of the item there, which it has in the same order.

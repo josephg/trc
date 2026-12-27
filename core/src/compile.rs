@@ -995,18 +995,18 @@ fn first_own(g: &G, job: &Job, at: image::Free) -> image::Base {
     let base = image::Base {
         fns: FnId::at(n(g.fns.len())),
         consts: ConstId::at(n(g.consts.len())),
-        adts: n(g.adts.len()),
-        aliases: n(g.aliases.len()),
+        adts: AdtId::at(n(g.adts.len())),
+        aliases: AliasId::at(n(g.aliases.len())),
         traits: TraitId::at(n(g.traits.len())),
-        timpls: n(g.timpls.len()),
+        timpls: TImplId::at(n(g.timpls.len())),
         impls: n(g.lib_impls.len()),
         tys: n(g.tys.len()),
-        atys: n(g.atys.len()),
+        atys: ATyId::at(n(g.atys.len())),
         bounds: n(g.bounds.len()),
         macs: n(g.mac.list.len()),
         objs: n(g.objs.len()).max(1),
         insts: n(g.insts.len()),
-        clos: n(g.clos.len()),
+        clos: CloId::at(n(g.clos.len())),
         kinsts: n(g.kinsts.len()),
         tok: at.toks as u32,
         // In a project the pieces of a crate lie between those of others: `G::mine` knows which are its own.
@@ -1117,8 +1117,8 @@ fn declare(g: &'static G, job: &Job, chunks: Vec<collect::Chunk>) {
 /// Outside of core, `#[lang = ".."]` needs a feature, with which a crate may be what core is for others.
 fn own_lang_items(g: &G) {
     let traits = g.own_traits().map(|i| (i.bits(), g.traits[i].lang, g.traits[i].tok));
-    let adts = g.base.adts as usize..g.adts.len();
-    let adts = adts.map(|i| (i as u32, g.adts[i].lang, g.adts[i].tok));
+    let adts = g.own_adts();
+    let adts = adts.map(|i| (i.bits(), g.adts[i].lang, g.adts[i].tok));
     for (i, lang, tok) in traits.chain(adts).filter(|x| x.1 != 0) {
         if !g.feat(mac::LANGI) {
             fail(tok, "the attribute `lang` is for the library only");
@@ -1541,7 +1541,7 @@ fn builtin(g: &G) {
         nf: 0,
         c0: ConstId::at(0),
         nc: 0,
-        t0: 0,
+        t0: ATyId::at(0),
         nt: 0,
         b0: g.bounds.push(Bound { tr: CLONE.into(), args: t::PARAM0 }),
         ns: 1,
@@ -1566,9 +1566,9 @@ fn builtin(g: &G) {
     // `trait Drop { fn drop(&mut self); }`
     g.traits
         .push(Trait { name: lex::s::TDROP, f0: FDROP, nf: 1, ns: 0, nb: 0, ..own });
-    let x = mkdef(
-        d::ATYPE,
-        g.atys.push(AType {
+    let x = g
+        .atys
+        .push(AType {
             name: lex::s::OUTPUT,
             of: Giver::Trait(FNONCE).into(),
             tok: 0,
@@ -1582,9 +1582,9 @@ fn builtin(g: &G) {
             nw: 0,
             rlx: false,
             sized: false,
-            al: 0,
-        }),
-    );
+            stands: StandsBits::RESULT,
+        })
+        .def();
     g.names.set(TROWN | FNONCE.bits(), lex::s::OUTPUT, 0, x);
     let x = g
         .fns
@@ -1618,7 +1618,7 @@ fn builtin(g: &G) {
             konst: false,
             track: false,
             anon: false,
-            opaques: 0,
+            opaques: Maybe::NONE,
             imp: 0,
             forever: false,
             still: false,

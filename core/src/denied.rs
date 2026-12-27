@@ -325,7 +325,7 @@ impl Fx<'_> {
         let says = |lint, m: &str| found(g, q, lint, m);
         match o {
             UNDROPPED => {
-                if self.adt_of(ty) == Some(g.lang[La::MANUALLY as usize]) && self.builtin(COPY, ty) == 0 {
+                if self.adt_of(ty).is_some_and(|a| g.is_lang(a, La::MANUALLY)) && self.builtin(COPY, ty) == 0 {
                     says(l::undropped_manually_drops, "the inner value of a `ManuallyDrop` is not dropped by this call")
                 }
             }
@@ -333,7 +333,7 @@ impl Fx<'_> {
                 if self.conc(ty)
                     && !g.hasj(ty)
                     && !g.has_opaque(ty, 0)
-                    && self.adt_of(ty).is_none_or(|a| !g.adts[a as usize].is_enum())
+                    && self.adt_of(ty).is_none_or(|a| !g.adts[a].is_enum())
                 {
                     says(
                         l::enum_intrinsics_non_enums,
@@ -401,7 +401,7 @@ impl Fx<'_> {
                     says(l::let_underscore_drop, "non-binding let on a type that has a destructor");
                 }
                 let Some(mut a) = self.adt_of(ty) else { return };
-                let whole = a != g.lang[La::RESULT as usize];
+                let whole = !g.is_lang(a, La::RESULT);
                 if !whole {
                     let Lt::App(_, s, _) = self.lk_any(ty) else { return };
                     let Some(x) = self.adt_of(self.telem(ty, s, 0)) else {
@@ -409,7 +409,7 @@ impl Fx<'_> {
                     };
                     a = x;
                 }
-                let a = &g.adts[a as usize];
+                let a = &g.adts[a];
                 let of_std = || {
                     g.crate_at(a.tok).name == "std" && {
                         let m = &g.modules[a.module as usize];

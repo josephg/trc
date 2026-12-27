@@ -340,7 +340,7 @@ impl Fx<'_> {
                 },
             );
         }
-        let pin = self.g.adts[self.lang(La::PIN) as usize].ty;
+        let pin = self.g.adts[self.lang_adt(La::PIN)].ty;
         let me = {
             let t = self.ptr_to(t::UNIT, MUTREF);
             if kind == GENR {
@@ -389,7 +389,7 @@ impl Fx<'_> {
                 let V::Var(l) = vals[0] else { unreachable!() };
                 mk(LOC, l)
             } else {
-                let (_, p, o) = s.fplace(me, p, o, s.g.adts[s.lang(La::PIN) as usize].fields);
+                let (_, p, o) = s.fplace(me, p, o, s.g.adts[s.lang_adt(La::PIN)].fields);
                 s.load(t::USIZE, p, o)
             };
             s.u(r);
@@ -467,7 +467,7 @@ impl Fx<'_> {
     }
     /// `&mut Context<'_>`.
     fn context(&mut self, tk: u32) -> Ty {
-        let t = self.g.adts[self.lang(La::CONTEXT) as usize].ty;
+        let t = self.g.adts[self.lang_adt(La::CONTEXT)].ty;
         let t = self.apply(tk, t, &[]);
         self.ptr_to(t, MUTREF)
     }
@@ -479,7 +479,7 @@ impl Fx<'_> {
             AGEN => (La::POLL, vec![self.flow_ret(GENR, yt, out)]),
             _ => (La::COSTATE, vec![yt, out]),
         };
-        let t = self.g.adts[self.lang(la) as usize].ty;
+        let t = self.g.adts[self.lang_adt(la)].ty;
         self.apply(self.p, t, &l)
     }
     /// Where `return e` or a `?` may make its value: where the body returns it, if nothing there waits to be dropped.
@@ -490,7 +490,7 @@ impl Fx<'_> {
         } else if self.coro.kind == CORO {
             let whole = self.flow_ret(CORO, NONE, self.coro.out);
             let room = self.return_room(whole);
-            let ready = self.g.adts[self.lang(La::POLL) as usize].variants;
+            let ready = self.g.adts[self.lang_adt(La::POLL)].variants;
             let (_, p, off) = self.fplace(whole, room.p, room.off, self.g.variants[ready as usize].fields);
             Dst { p, off }
         } else {
@@ -535,7 +535,7 @@ impl Fx<'_> {
     }
     /// Variant `k` of `la`, an enum of type `ty`, with `e` in it, at `dst`.
     fn made(&mut self, la: La, k: u32, ty: Ty, e: Option<E>, dst: Dst) -> E {
-        let v0 = self.g.adts[self.lang(la) as usize].variants + k;
+        let v0 = self.g.adts[self.lang_adt(la)].variants + k;
         let (d, v) = self.aggdst(ty, dst);
         if let Some(e) = e {
             let (_, p, o) = self.fplace(ty, d.p, d.off, self.g.variants[v0 as usize].fields);
@@ -631,7 +631,7 @@ impl Fx<'_> {
             self.bind(again);
         }
         // `poll(Pin { pointer: &mut it }, cx)`
-        let pin = self.g.adts[self.lang(La::PIN) as usize];
+        let pin = self.g.adts[self.lang_adt(La::PIN)];
         let to = self.ptr_to(ty, MUTREF);
         let pt = self.apply(tk, pin.ty, &[to]);
         let (d, v) = self.aggdst(pt, ND);
@@ -647,7 +647,7 @@ impl Fx<'_> {
         self.learn(r.ty());
         let r = r.typed(self.norm(r.ty(), false));
         let (p, o) = self.place(r);
-        let a = self.g.adts[self.lang(La::POLL) as usize];
+        let a = self.g.adts[self.lang_adt(La::POLL)];
         let c = self.has(r.ty(), p, o, a.variants);
         self.br(true, c, done);
         let div = self.div;
@@ -1932,7 +1932,7 @@ impl Fx<'_> {
         self.b.params.push(l);
         let p = mk(LOC, l);
         let (c, args) = g.coro(t).unwrap();
-        let c = g.clos[c as usize];
+        let c = g.clos[c];
         let n = c.st;
         let sty = g.tylist.slice(c.caps as usize, c.ncaps as usize)[n as usize];
         let f = self.e1(op::FIELD, t, p, n);
@@ -1977,7 +1977,7 @@ impl Fx<'_> {
             let f = self.e1(op::FIELD, t, p, n);
             self.store(sty, f, 0, v);
         }
-        let pin = g.adts[self.lang(La::PIN) as usize];
+        let pin = g.adts[self.lang_adt(La::PIN)];
         let to = self.ptr_to(t, MUTREF);
         if c.kind == GENR {
             let base = self.args.len();
@@ -2057,7 +2057,7 @@ impl Fx<'_> {
     /// closure, and the closure's address.
     fn lent_room(&mut self, t: Ty, p: Ref) -> Option<(Ref, Ty, Ref)> {
         let (c, o) = self.g.room(t)?;
-        let n = self.g.clos[self.g.coro(t).unwrap().0 as usize].ncaps;
+        let n = self.g.clos[self.g.coro(t).unwrap().0].ncaps;
         let r = self.e1(op::FIELD, t, p, n);
         Some((r, c, self.e1(op::PADD, t::USIZE, r, o)))
     }
@@ -2103,7 +2103,7 @@ impl Fx<'_> {
             self.lent_end(t, p);
         } else if let Some((r, _, to)) = self.lent_room(t, p) {
             let (c, a) = g.coro(t).unwrap();
-            let c = &g.clos[c as usize];
+            let c = &g.clos[c];
             let no = self.label();
             let (b, z) = (self.load(t::USIZE, r, 0), self.imm(0));
             let x = self.e2(op::NE, t::USIZE, b, z);

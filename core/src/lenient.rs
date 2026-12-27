@@ -256,7 +256,7 @@ impl G {
     /// Makes the type that stands for wrong ones, before anything of the crate is there.
     #[cold]
     pub fn make_wrong_type(&self) {
-        let id = self.adts.len() as u32;
+        let id = AdtId::new(self.adts.len());
         let ty = self.new_ty(Tk::Struct(id), 0);
         let name = self.new_text(WRONG.as_bytes());
         self.adts.push(Adt { ty, state: 2, ..Adt::unit(name) });
@@ -291,20 +291,17 @@ impl G {
             let x = self.traits.at(i);
             x.state = if x.state == 1 { 0 } else { x.state };
         }
-        for i in self.base.adts as usize..self.adts.len() {
+        for i in self.own_adts() {
             let x = self.adts.at(i);
             x.state = if x.state == 1 { 0 } else { x.state };
         }
-        for a in self
-            .adts
-            .slice(self.base.adts as usize, self.adts.len() - self.base.adts as usize)
-        {
+        for a in self.adts.slice(self.base.adts, self.own_adts().len()) {
             for i in a.variants..a.variants + a.nvariants {
                 let x = self.variants.at(i as usize);
                 (x.disc, x.state) = if x.state == 1 { (0, 2) } else { (x.disc, x.state) };
             }
         }
-        for i in self.base.aliases as usize..self.aliases.len() {
+        for i in self.own_aliases() {
             let x = self.aliases.at(i);
             x.state = if x.state == 1 { 0 } else { x.state };
         }
@@ -422,9 +419,7 @@ impl G {
     /// The trait of the impl around `q`.
     #[cold]
     pub fn trait_of_impl(&self, q: u32) -> Option<TraitId> {
-        let own = self
-            .timpls
-            .slice(self.base.timpls as usize, self.timpls.len() - self.base.timpls as usize);
+        let own = self.timpls.slice(self.base.timpls, self.own_timpls().len());
         let around = |im: &&TImpl| {
             let (from, to) = self.declaration(im.tok);
             (from..to).contains(&q)
@@ -473,9 +468,7 @@ impl G {
         self.leave_out(&mut all, |e, all| e.has_code("E0038") && in_same(e, all, &no_self));
         // Of an impl that cannot be nothing else is asked.
         let incoherent = self.lenient.incoherent.lock().unwrap();
-        let own = self
-            .timpls
-            .slice(self.base.timpls as usize, self.timpls.len() - self.base.timpls as usize);
+        let own = self.timpls.slice(self.base.timpls, self.own_timpls().len());
         for im in own.iter().filter(|im| incoherent.contains(&im.tr)) {
             let (from, to) = self.declaration(im.tok);
             let of_head = |e: &CompileError| OF_HEADS.iter().any(|code| e.has_code(code));
@@ -514,9 +507,7 @@ impl G {
             bound(e) && all.iter().any(|x| (from..to).contains(&x.tok) && cause(x))
         });
         // The default of an associated type does not hold for the trait, and so for no impl.
-        let own = self
-            .timpls
-            .slice(self.base.timpls as usize, self.timpls.len() - self.base.timpls as usize);
+        let own = self.timpls.slice(self.base.timpls, self.own_timpls().len());
         for im in own {
             if im.tr < self.base.traits {
                 continue;
@@ -609,7 +600,7 @@ impl G {
     /// Nothing is known of the associated types of `im`.
     #[cold]
     pub fn lose_types(&self, im: &Impl) {
-        let ti = &self.timpls[im.id as usize];
+        let ti = &self.timpls[im.id];
         for &(name, def, _) in self.items(im) {
             if dk(def) == d::ATYPE {
                 let item = self.iitem(self.names.get(TROWN | ti.tr.bits(), name).ty, ti.tr);
@@ -619,7 +610,7 @@ impl G {
     }
     /// The fields of struct or enum `i` could not be read.
     #[cold]
-    pub fn lose_adt(&self, i: usize) {
+    pub fn lose_adt(&self, i: AdtId) {
         let a = self.adts.at(i);
         (a.state, a.nf, a.nvariants) = (2, 0, 0);
         self.lose(a.name);
@@ -636,7 +627,7 @@ impl G {
     }
     /// Alias `i` names no type.
     #[cold]
-    pub fn lose_alias(&self, i: usize) {
+    pub fn lose_alias(&self, i: AliasId) {
         let x = self.aliases.at(i);
         (x.ty, x.state) = (self.wrong_type(), 2);
         if let Some(keyword) = (0..x.tok).rev().find(|q| self.tok(*q) == kw(s::TYPE)) {

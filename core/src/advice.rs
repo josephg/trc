@@ -228,7 +228,7 @@ impl Fx<'_> {
             return false;
         };
         match self.lk_any(t) {
-            Lt::App(d, a, _) if d == self.lang(La::PIN) => {
+            Lt::App(d, a, _) if self.g.is_lang(d, La::PIN) => {
                 let x = self.telem(t, a, 0);
                 mods(self.sh(x)) == MUTREF
             }
@@ -331,14 +331,14 @@ impl Fx<'_> {
             let inner = g.boxed(ty);
             let unsized_ = mods(inner) == 0 && (inner == t::STR || matches!(g.tys[inner as usize], Tk::Slice(_)));
             return unsized_
-                || self.adt_of(inner).is_some_and(|a| g.name(g.adts[a as usize].name) == "CStr")
+                || self.adt_of(inner).is_some_and(|a| g.name(g.adts[a].name) == "CStr")
                 || self.owns(inner);
         }
         if mods(ty) == 0 && matches!(g.tys[ty as usize], Tk::Array(..)) {
             return true;
         }
         let Some(a) = self.adt_of(ty) else { return false };
-        let a = &g.adts[a as usize];
+        let a = &g.adts[a];
         !g.mine(a.tok)
             && matches!(
                 g.name(a.name),
@@ -490,9 +490,9 @@ impl Fx<'_> {
                 let Some(a) = self.adt_of(if is_ref { inner } else { ty }) else {
                     return;
                 };
-                let what = if a == g.lang[La::OPTION as usize] {
+                let what = if g.is_lang(a, La::OPTION) {
                     "an `Option`"
-                } else if a == g.lang[La::RESULT as usize] {
+                } else if g.is_lang(a, La::RESULT) {
                     "a `Result`"
                 } else {
                     return;

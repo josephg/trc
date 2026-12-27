@@ -761,7 +761,7 @@ impl Inl {
                 || x.body == 0
                 || x.cabi
                 || x.vari
-                || x.opaques != 0 && !self.known(of)
+                || x.opaques.is_some() && !self.known(of)
                 || x.inl & NEVER != 0 && g.tok(x.body) >> 6 > 1
                 || self.volatile.contains(&x.name)
             {
@@ -2561,7 +2561,7 @@ impl Inl {
                         // its future takes it along
                         Tk::Closure(..) if d == 0 && g.lends(t) => None,
                         Tk::Closure(c, a) => {
-                            skip = Some(if g.clos[c as usize].ncaps != 0 { d } else { NONE });
+                            skip = Some(if g.clos[c].ncaps != 0 { d } else { NONE });
                             Some((CallableBits::closure(c), a))
                         }
                         Tk::FnDef(f, a) => {
@@ -2591,7 +2591,7 @@ impl Inl {
                     match self.behind(v, g.tuple_of(t)[0]) {
                         Some((c, a)) => {
                             meta = true;
-                            skip = Some(if g.clos[c as usize].ncaps != 0 { 0 } else { NONE });
+                            skip = Some(if g.clos[c].ncaps != 0 { 0 } else { NONE });
                             Some((CallableBits::closure(c), a))
                         }
                         None => None,
@@ -2711,7 +2711,7 @@ impl Inl {
     /// The closure that is behind a `dyn` type, if `v` is the vtable of one.
     #[cold]
     #[inline(never)]
-    fn behind(&self, v: Ref, d: Ty) -> Option<(u32, Ty)> {
+    fn behind(&self, v: Ref, d: Ty) -> Option<(CloId, Ty)> {
         let g = self.g;
         if v == NOREF || rk(v) != TMP || !g.is_dyn(d) {
             return None;
@@ -2961,10 +2961,10 @@ impl Inl {
         let g = self.g;
         if g.is_box(t) {
             let s = g.select(g.lang_tr(La::BOXDROP), t, 0)?;
-            return Some((FnId::of(g.iitems[g.timpls[s.im as usize].items as usize].def()), s.iargs));
+            return Some((FnId::of(g.iitems[g.timpls[s.im].items as usize].def()), s.iargs));
         }
         let a = g.adt(t)?;
-        let f = FnId::of(g.iitems[g.timpls[a.drop as usize - 1].items as usize].def());
+        let f = FnId::of(g.iitems[g.timpls[a.drop.get()?].items as usize].def());
         if g.fns[f].np == 0 {
             return Some((f, t::UNIT));
         }
@@ -2980,7 +2980,7 @@ impl Inl {
         if let Tk::Array(e, _) = g.tys[t as usize] {
             return self.idle(e, deep + 1);
         }
-        if g.adt(t).is_some_and(|a| a.drop != 0) {
+        if g.adt(t).is_some_and(|a| a.drop.is_some()) {
             let Some((f, a)) = self.own_drop(t) else { return false };
             if self.s.stack.contains(&(f.bits(), a))
                 || !self
@@ -3002,7 +3002,7 @@ impl Inl {
         if let Tk::Array(e, n) = g.tys[t as usize] {
             return if n == 1 { self.cheap(e, al, deep + 1) } else { None };
         }
-        let own = g.is_box(t) || g.adt(t).is_some_and(|a| a.drop != 0);
+        let own = g.is_box(t) || g.adt(t).is_some_and(|a| a.drop.is_some());
         if own {
             let (f, a) = self.own_drop(t)?;
             if self.s.stack.contains(&(f.bits(), a)) {
@@ -3044,7 +3044,7 @@ impl Inl {
             return self.dropping(a, e, depth);
         }
         let l = if g.is_box(t) { vec![] } else { g.drop_fields(t) };
-        let own = g.is_box(t) || g.adt(t).is_some_and(|a| a.drop != 0);
+        let own = g.is_box(t) || g.adt(t).is_some_and(|a| a.drop.is_some());
         let up = self.s.up;
         // Of an enum only this variant has something.
         let is = if l.is_empty() || l[0].0 == NONE {
@@ -3290,7 +3290,7 @@ impl Inl {
             return (0..l.size / size).all(|i| self.leaves1(e, off + i * size, out));
         }
         // One that a future keeps is in no list of parts.
-        if matches!(g.tys[t as usize], Tk::Closure(c, _) if g.clos[c as usize].lends != 0) {
+        if matches!(g.tys[t as usize], Tk::Closure(c, _) if g.clos[c].is_lending()) {
             return false;
         }
         let e = g.enc(t);
@@ -6614,7 +6614,7 @@ impl Inl {
                 op::CALL => Some((FnId::at(i.a).into(), t::UNIT)),
                 op::DROP => {
                     let t = res(g, b.ltres, i.ty);
-                    if mods(t) == 0 && g.needs_drop(t) && (g.is_box(t) || g.adt(t).is_some_and(|a| a.drop != 0)) {
+                    if mods(t) == 0 && g.needs_drop(t) && (g.is_box(t) || g.adt(t).is_some_and(|a| a.drop.is_some())) {
                         self.own_drop(t).map(|(f, l)| (f.into(), l))
                     } else {
                         None

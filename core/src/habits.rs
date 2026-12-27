@@ -25,7 +25,7 @@ impl Fx<'_> {
         let Some(a) = self.adt_of(self.sh(ty)).filter(|_| n > 1) else {
             return;
         };
-        let a = &self.g.adts[a as usize];
+        let a = &self.g.adts[a];
         let name = self.g.fields[(a.fields + i) as usize].name;
         if let Some(l) = &mut self.lnt {
             l.filled.push((name, a.tok));
@@ -139,7 +139,7 @@ impl Fx<'_> {
         let g = self.g;
         if i.op == op::DROP {
             return i.x & crate::ir::DF_FLAG == 0
-                && g.fns[f].home.as_impl().is_some_and(|im| g.timpls[im as usize].tr == DROP)
+                && g.fns[f].home.as_impl().is_some_and(|im| g.timpls[im].tr == DROP)
                 && self.norm(i.ty, true) == g.fns[f].self_ty;
         }
         if !matches!(i.op, op::CALL | op::CALLG)
