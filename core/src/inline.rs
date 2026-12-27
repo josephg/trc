@@ -714,7 +714,8 @@ impl Inl {
                     g.gbodies.set(f as usize, k);
                     return Some(unsafe { &*k });
                 }
-                if f >= g.base.fns && f < *g.dfn0 {
+                // Code of a project is the same whichever program is the first to need it.
+                if g.win.no == 0 && f >= g.base.fns && f < *g.dfn0 {
                     return None;
                 }
                 let fx = self.first.get_or_insert_with(|| crate::fx::Fx::new(g));
@@ -760,7 +761,7 @@ impl Inl {
     /// has to be that which a program would make.
     fn known(&self, f: u32) -> bool {
         let g = self.g;
-        f & CLOF == 0 && (g.old.making || f < g.base.fns && g.seen.load(Relaxed))
+        f & CLOF == 0 && (g.old.making || g.win.no != 0 || f < g.base.fns && g.seen.load(Relaxed))
     }
     /// What `f` makes; nothing if it cannot, which who asks for code of it will tell.
     pub fn with(
@@ -784,7 +785,7 @@ impl Inl {
     }
     fn limit(&self, f: u32) -> usize {
         let g = self.g;
-        if f & CLOF != 0 || f < g.base.fns || f >= *g.dfn0 || g.fns[f as usize].inl & HINT_ != 0 {
+        if f & CLOF != 0 || g.win.no != 0 || f < g.base.fns || f >= *g.dfn0 || g.fns[f as usize].inl & HINT_ != 0 {
             let h = if g.pw != 4 {
                 HINTED
             } else if g.opt.has(crate::opt::SMALL) {
@@ -1057,11 +1058,13 @@ impl Inl {
     /// Is what asks for a body itself written in the library?
     fn at_home(&self) -> bool {
         let f = self.path.last().map_or(self.root, |x| x.0);
+        // In a project all crates are away from home.
+        let end = if self.g.win.no == 0 { self.g.base.fns } else { self.g.win.first_row() };
         if f & CLOF != 0 {
             let c = f & !CLOF;
-            c < self.g.base.clos || f != NONE && self.g.clos[c as usize].own < self.g.base.fns
+            c < self.g.base.clos || f != NONE && self.g.clos[c as usize].own < end
         } else {
-            f < self.g.base.fns
+            f < end
         }
     }
     /// May the pass gain more by body `f` of the library, an instance of which the program needs, than it takes? With a

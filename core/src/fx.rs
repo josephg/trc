@@ -20005,7 +20005,7 @@ impl<'g> Fx<'g> {
     }
     /// May the pattern at `q..end`, not of the first arm, say more than which variant it is and what the parts of that
     /// are called?
-    fn arm_tells(&self, mut q: u32, end: u32) -> bool {
+    fn arm_tells(&mut self, mut q: u32, end: u32) -> bool {
         let g = self.g;
         let mut inside = false;
         while q < end {
@@ -20013,7 +20013,7 @@ impl<'g> Fx<'g> {
             let plain = match t & 63 {
                 k::IDENT => {
                     !inside
-                        || g.patsym.raw_get(t >> 6) & 1 == 0
+                        || self.binds(t >> 6)
                             && !matches!(g.tok(q + 1) & 63, k::PATH | k::LP | k::LC | k::BANG)
                 }
                 k::PATH => !inside,

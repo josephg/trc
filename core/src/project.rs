@@ -476,6 +476,8 @@ fn unended(p: &str) -> &str {
 
 /// A project that is being compiled.
 struct Project {
+    /// `--time`
+    time: bool,
     on: Arc<Image>,
     std: Vec<(String, u64)>,
     all: Vec<Call>,
@@ -513,7 +515,7 @@ impl Project {
     fn compile(&self, i: usize, lib: bool) -> Result<(), Stop> {
         let c = &self.all[i];
         // Libraries come side by side, each on one thread; the program has all.
-        let own = opts::Opts { threads: if lib { 1 } else { self.threads }, ..c.o.clone() };
+        let own = opts::Opts { threads: if lib { 1 } else { self.threads }, time: self.time, ..c.o.clone() };
         let fails = |e: String| {
             opts::error(&e, "");
             Stop::Failed
@@ -824,6 +826,7 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
     }
     let done = all.iter().map(|_| OnceLock::new()).collect();
     Ok(Project {
+        time: o.time,
         threads: if o.threads == 0 { par::cores() } else { o.threads },
         users: Mutex::new(vec![vec![]; all.len()]),
         left: Default::default(),

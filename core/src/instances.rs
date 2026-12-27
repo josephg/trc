@@ -496,7 +496,7 @@ fn body_for(g: &'static G, ins: Instance, fx: &mut Option<Fx<'static>>) -> (*con
     }
     let b = if let Some(c) = closure {
         g.clo_ir(c, fx)
-    } else if ins.f >= g.base.fns && ins.f < *g.dfn0 {
+    } else if g.win.no == 0 && ins.f >= g.base.fns && ins.f < *g.dfn0 {
         g.gbodies.raw_get(ins.f)
     } else {
         // Also one without parameters: read a second time for the pass, its closures and constants would be there

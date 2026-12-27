@@ -809,7 +809,8 @@ pub fn order<C: Gen>(
         code_of: code_objects.iter().copied().collect(),
         seen: vec![false; g.objs.len()],
         o: Order {
-            code_objects,
+            // The list of a project has those of all programs: here come the ones that this one reaches.
+            code_objects: if g.win.no == 0 { code_objects } else { vec![] },
             batches: batches.to_vec(),
             batch_of: vec![u32::MAX; g.insts.len()],
             literals: vec![],
@@ -842,7 +843,7 @@ pub fn order<C: Gen>(
         }
     }
     // Code that the values of constants point to.
-    for i in 0..own_code_objects {
+    for i in 0..if g.win.no == 0 { own_code_objects } else { 0 } {
         let (object, code) = w.o.code_objects[i];
         if (object as usize) < first_made {
             w.add(code);
@@ -1117,8 +1118,11 @@ impl Walk<'_> {
             self.followed += 1;
             if o >= self.first_own {
                 if !self.code_of.is_empty() {
-                    if let Some(code) = self.code_of.get(&(o as u32)) {
-                        self.add(*code);
+                    if let Some(&code) = self.code_of.get(&(o as u32)) {
+                        if g.win.no != 0 {
+                            self.o.code_objects.push((o as u32, code));
+                        }
+                        self.add(code);
                     }
                 }
                 continue;
