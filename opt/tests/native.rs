@@ -1,12 +1,14 @@
 //! The random bodies again, as machine code: it has to do what the interpreter says. Only where the code can run.
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 use derust_opt::{
+    allocate::allocate,
+    allocated::check as check_allocation,
     entity::Key,
     func::*,
     interp::{run, Outcome, World, MEMORY},
-    memory::promote,
-    values::simplify,
-    x64::{compile, encode::Goes},
+    optimise,
+    place::place,
+    x64::{compile, encode::Goes, select::select},
 };
 use std::{arch::global_asm, cell::RefCell, ffi::c_void};
 
@@ -101,6 +103,9 @@ impl Place {
         Place(p)
     }
     fn put(&self, f: &Func) {
+        let code = select(f, &place(f));
+        let wrong = check_allocation(&code, &allocate(&code));
+        assert!(wrong.is_empty(), "{wrong:#?}\n{f}");
         let o = compile(f);
         assert!(o.bytes.len() < ROOM);
         unsafe { std::ptr::copy_nonoverlapping(o.bytes.as_ptr(), self.0, o.bytes.len()) };
@@ -211,7 +216,7 @@ fn machine_code_does_the_same() {
             eprintln!("seed {seed}\n{f}");
         }
         check(&p, "as it came", seed, &f);
-        check(&p, "simplified", seed, &simplify(&promote(&simplify(&f))));
+        check(&p, "simplified", seed, &optimise(&f));
         done += 1;
     }
     println!("{done} bodies ran as machine code");

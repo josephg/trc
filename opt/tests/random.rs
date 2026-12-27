@@ -2,9 +2,11 @@
 use derust_opt::{
     allocate::{allocate, Machine},
     allocated::check as check_allocation,
+    choice::choose,
     func::*,
     graph::Graph,
     interp::{run, Outcome, World, MEMORY},
+    known::reuse,
     memory::promote,
     place::place,
     values::simplify,
@@ -106,6 +108,10 @@ fn stages_change_nothing() {
         check("promote", seed, &simple, &values);
         let end = simplify(&values);
         check("simplify again", seed, &values, &end);
+        let chosen = choose(&end);
+        check("choose", seed, &end, &chosen);
+        let end = reuse(&chosen);
+        check("reuse", seed, &chosen, &end);
         for f in [&f, &end] {
             allocates(seed, f);
         }

@@ -1,0 +1,202 @@
+//! What a load gives, if that is known: it was stored or loaded before, and nobody can have written there since. Then the load goes.
+use crate::{entity::Table, func::*, graph::Graph, values::simplify_with};
+use std::collections::HashMap;
+
+/// `value` is in memory at `place`.
+#[derive(Clone, Copy, Debug)]
+struct Fact {
+    place: Place,
+    value: Value,
+}
+/// More than these are not kept: the oldest go.
+const FACTS: usize = 128;
+
+/// What an address leads to.
+#[derive(Clone, Copy, PartialEq)]
+enum Root {
+    Slot(Slot),
+    Symbol(Symbol),
+    Unknown,
+}
+/// What a step may write.
+#[derive(Clone, Copy)]
+enum Writes {
+    At(Place, u32),
+    /// Whatever others know the address of.
+    Shared,
+}
+struct Memory<'a> {
+    f: &'a Func,
+    graph: Graph,
+    /// Slots whose addresses somebody else may know.
+    shared: Table<Slot, bool>,
+    /// What each block may write.
+    writes: Table<Block, Vec<Writes>>,
+}
+impl Memory<'_> {
+    fn root(&self, v: Value) -> Root {
+        match self.f.values[v].def {
+            Def::Pure(Pure::SlotAddress(s, _)) => Root::Slot(s),
+            Def::Pure(Pure::SymbolAddress(s, _)) => Root::Symbol(s),
+            // An address with something added; which of the two is the address nobody says.
+            Def::Pure(Pure::Binary(Binary::Add, a, b)) => match self.root(a) {
+                Root::Unknown => self.root(b),
+                r => r,
+            },
+            _ => Root::Unknown,
+        }
+    }
+    fn is_own(&self, r: Root) -> bool {
+        matches!(r, Root::Slot(s) if !self.shared[s])
+    }
+    /// Can these two have a byte in common?
+    fn meet(&self, a: Place, a_bytes: u32, b: Place, b_bytes: u32) -> bool {
+        if a.base == b.base {
+            let (x, y) = (a.offset as i64, b.offset as i64);
+            return x < y + b_bytes as i64 && y < x + a_bytes as i64;
+        }
+        let (a, b) = (self.root(a.base), self.root(b.base));
+        match (a, b) {
+            (Root::Unknown, r) | (r, Root::Unknown) => !self.is_own(r),
+            _ => a == b,
+        }
+    }
+    fn spoils(&self, w: &Writes, fact: &Fact) -> bool {
+        match w {
+            Writes::At(p, bytes) => self.meet(*p, *bytes, fact.place, self.f.type_of(fact.value).bytes()),
+            Writes::Shared => !self.is_own(self.root(fact.place.base)),
+        }
+    }
+    fn written(&self, e: &Effect) -> Option<Writes> {
+        match e {
+            Effect::Store(p, v) => Some(Writes::At(*p, self.f.type_of(*v).bytes())),
+            Effect::Copy { to, bytes, .. } => Some(Writes::At(*to, *bytes)),
+            Effect::Load(..) | Effect::Divide(..) => None,
+            Effect::Atomic(..) | Effect::Hide(_) | Effect::Call { .. } => Some(Writes::Shared),
+        }
+    }
+    /// What may be written on any way from the end of `above` to the beginning of `b`, by blocks between them. That is `b` itself,
+    /// too, if it is in a loop below `above`.
+    fn between(&self, above: Block, b: Block) -> Vec<Block> {
+        let mut seen = Table::filled(self.f.blocks.len(), false);
+        let mut todo = self.graph.before[b].clone();
+        let mut l = vec![];
+        while let Some(x) = todo.pop() {
+            if x != above && !std::mem::replace(&mut seen[x], true) {
+                l.push(x);
+                todo.extend(&self.graph.before[x]);
+            }
+        }
+        l
+    }
+}
+/// Slots of which an address goes anywhere but into a load, a store or a copy as the place.
+fn shared(f: &Func, g: &Graph) -> Table<Slot, bool> {
+    let mut shared = Table::filled(f.slots.len(), false);
+    let mut todo: Vec<Value> = vec![];
+    // An index that is computed from an address is no place, but whoever does that keeps the address.
+    let place = |p: &Place, todo: &mut Vec<Value>| {
+        let mut l = vec![p.base];
+        while let Some(v) = l.pop() {
+            match f.values[v].def {
+                Def::Pure(Pure::Binary(Binary::Add, a, b)) => l.extend([a, b]),
+                Def::Pure(Pure::SlotAddress(..)) => {}
+                _ => todo.push(v),
+            }
+        }
+    };
+    for &b in &g.order {
+        for s in &f.blocks[b].steps {
+            match &s.effect {
+                Effect::Load(_, p) => place(p, &mut todo),
+                Effect::Store(p, v) => {
+                    place(p, &mut todo);
+                    todo.push(*v);
+                }
+                Effect::Copy { to, from, .. } => {
+                    place(to, &mut todo);
+                    place(from, &mut todo);
+                }
+                e => todo.extend(e.operands()),
+            }
+        }
+        todo.extend(f.blocks[b].end.operands());
+    }
+    let mut seen = Table::filled(f.values.len(), false);
+    while let Some(v) = todo.pop() {
+        if std::mem::replace(&mut seen[v], true) {
+            continue;
+        }
+        if let Def::Pure(p) = f.values[v].def {
+            todo.extend(p.operands());
+            if let Pure::SlotAddress(s, _) = p {
+                shared[s] = true;
+            }
+        }
+    }
+    shared
+}
+
+/// The same body without loads of what is known.
+pub fn reuse(f: &Func) -> Func {
+    let graph = Graph::of(f);
+    let mut m = Memory {
+        shared: shared(f, &graph),
+        graph,
+        f,
+        writes: Table::filled(f.blocks.len(), vec![]),
+    };
+    for &b in &m.graph.order {
+        let l = f.blocks[b].steps.iter().filter_map(|s| m.written(&s.effect)).collect();
+        m.writes[b] = l;
+    }
+    let mut at_end: Table<Block, Vec<Fact>> = Table::filled(f.blocks.len(), vec![]);
+    let mut known: HashMap<Value, Value> = HashMap::new();
+    for &b in &m.graph.order {
+        let mut facts = match m.graph.above(b) {
+            None => vec![],
+            Some(above) => {
+                let mut l = at_end[above].clone();
+                if m.graph.before[b][..] != [above] {
+                    let between = m.between(above, b);
+                    l.retain(|x| !between.iter().any(|y| m.writes[*y].iter().any(|w| m.spoils(w, x))));
+                }
+                l
+            }
+        };
+        for s in &f.blocks[b].steps {
+            // What is copied is known in the new place, too.
+            let mut copied = vec![];
+            if let Effect::Copy { to, from, bytes } = &s.effect {
+                for x in facts.iter().filter(|x| x.place.base == from.base) {
+                    let at = x.place.offset as i64 - from.offset as i64;
+                    if at >= 0 && at + f.type_of(x.value).bytes() as i64 <= *bytes as i64 {
+                        let place = Place { base: to.base, offset: to.offset + at as i32 };
+                        copied.push(Fact { place, value: x.value });
+                    }
+                }
+            }
+            if let Some(w) = m.written(&s.effect) {
+                facts.retain(|x| !m.spoils(&w, x));
+            }
+            facts.extend(copied);
+            match &s.effect {
+                Effect::Store(p, v) => facts.push(Fact { place: *p, value: *v }),
+                Effect::Load(t, p) => {
+                    let v = s.results[0];
+                    match facts.iter().find(|x| x.place == *p && f.type_of(x.value) == *t) {
+                        Some(x) => {
+                            known.insert(v, x.value);
+                        }
+                        None => facts.push(Fact { place: *p, value: v }),
+                    }
+                }
+                _ => {}
+            }
+            let more = facts.len().saturating_sub(FACTS);
+            facts.drain(..more);
+        }
+        at_end[b] = facts;
+    }
+    simplify_with(f, &known)
+}

@@ -490,12 +490,41 @@ impl<'a, M: Machine> Scan<'a, M> {
             _ => {
                 assert!(!is_urgent, "an instruction needs more registers than there are");
                 if let Some(p) = needed {
-                    let rest = self.lives[n].split(Point::read(p.instruction()));
+                    let back = self.best_split(self.lives[n].from(), p, n);
+                    let rest = self.lives[n].split(back);
                     self.later(rest);
                 }
                 self.to_frame(n);
             }
         }
+    }
+    /// If life `h` has to leave its register at `p`, better before the loops in which nobody has used it until there: the last such
+    /// point in the fewest loops.
+    fn before_loops(&self, h: usize, p: Point) -> Point {
+        let life = &self.lives[h];
+        let used = life
+            .uses
+            .iter()
+            .rev()
+            .find(|u| u.at < p)
+            .map_or(life.from(), |u| u.at.max(life.from()));
+        let blocks = self.m.blocks();
+        let of = |p: Point| blocks.partition_point(|b| b.to <= p.instruction()).min(blocks.len() - 1);
+        let mut best = (p, blocks[of(p)].loops);
+        for b in blocks[of(used) + 1..=of(p)].iter().rev() {
+            let at = Point::read(b.from);
+            if b.loops < best.1 && at > used && at <= p {
+                best = (at, b.loops);
+            }
+        }
+        // Where a loop begins is in it: the end of what comes before it is the place, which is the same point for the moves.
+        for w in blocks[of(used)..=of(p)].windows(2).rev() {
+            let at = Point::read(w[1].from);
+            if w[0].loops < best.1 && at > used && at <= p {
+                best = (at, w[0].loops);
+            }
+        }
+        best.0
     }
     /// `h` leaves its register to `n`, which begins now.
     fn make_way(&mut self, h: usize, n: usize, now: Point) {
@@ -505,7 +534,7 @@ impl<'a, M: Machine> Scan<'a, M> {
             let ranges = self.lives[n].ranges.clone();
             self.lives[h].meets(&ranges).expect("it is in the way")
         };
-        let at = Point::read(start.instruction());
+        let at = self.before_loops(h, Point::read(start.instruction()));
         self.held.retain(|x| *x != h);
         // What it leaves the register before, it saves before the whole instruction. If it begins only there, nobody has used it
         // yet, and it is in the frame from its beginning.
@@ -520,7 +549,9 @@ impl<'a, M: Machine> Scan<'a, M> {
         let from = self.lives[rest].from();
         match self.lives[rest].needed(from) {
             Some(p) if Point::read(p.instruction()) > from => {
-                let later = self.lives[rest].split(Point::read(p.instruction()));
+                // Not before where the walk is: who had registers there is forgotten.
+                let back = self.best_split(from.max(now), p, rest);
+                let later = self.lives[rest].split(back);
                 self.later(later);
                 self.to_frame(rest);
             }

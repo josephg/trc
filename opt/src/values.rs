@@ -133,6 +133,17 @@ fn compare(f: &mut Func, o: Compare, a: Value, b: Value) -> Simpler {
     match (o, f.constant(b)) {
         // Nothing is below 0, and all is at least that.
         (LessUnsigned, Some(0)) => truth(false),
+        (LessEqualUnsigned, Some(0)) => To(Pure::Compare(Equal, a, b)),
+        (LessUnsigned, Some(1)) => {
+            let zero = f.number(f.type_of(a), 0);
+            To(Pure::Compare(Equal, a, zero))
+        }
+        (LessUnsigned, _) if f.constant(a) == Some(0) => To(Pure::Compare(NotEqual, b, a)),
+        (LessEqualUnsigned, _) if f.constant(a) == Some(0) => truth(true),
+        (LessEqualUnsigned, _) if f.constant(a) == Some(1) => {
+            let zero = f.number(f.type_of(a), 0);
+            To(Pure::Compare(NotEqual, b, zero))
+        }
         (NotEqual, Some(0)) if f.type_of(a) == Type::BOOL && is_truth(f, a) => Is(a),
         (Equal, Some(0)) => match f.values[a].def {
             // Not for floats: neither may be true.
@@ -271,7 +282,7 @@ fn always(f: &Func, g: &Graph) -> HashMap<Value, Value> {
     }
 }
 /// Which values somebody reads in the end.
-fn wanted(f: &Func, g: &Graph) -> Table<Value, bool> {
+fn wanted(f: &Func, g: &Graph, known: &HashMap<Value, Value>) -> Table<Value, bool> {
     let mut wanted = Table::filled(f.values.len(), false);
     let mut makers: HashMap<Value, (Block, usize)> = HashMap::new();
     let mut todo: Vec<Value> = vec![];
@@ -290,6 +301,10 @@ fn wanted(f: &Func, g: &Graph) -> Table<Value, bool> {
     }
     while let Some(v) = todo.pop() {
         if std::mem::replace(&mut wanted[v], true) {
+            continue;
+        }
+        if let Some(&is) = known.get(&v) {
+            todo.push(is);
             continue;
         }
         match f.values[v].def {
@@ -316,8 +331,12 @@ fn wanted(f: &Func, g: &Graph) -> Table<Value, bool> {
 
 /// The same body, simpler.
 pub fn simplify(old: &Func) -> Func {
+    simplify_with(old, &HashMap::new())
+}
+/// `known`: what results of steps are, values that are there before them.
+pub fn simplify_with(old: &Func, known: &HashMap<Value, Value>) -> Func {
     let g = Graph::of(old);
-    let (always, wanted) = (always(old, &g), wanted(old, &g));
+    let (always, wanted) = (always(old, &g), wanted(old, &g, known));
     let mut new = Func::default();
     new.slots = old.slots.clone();
     new.has_room = old.has_room;
@@ -354,6 +373,13 @@ pub fn simplify(old: &Func) -> Func {
         for s in &old.blocks[b].steps {
             if s.effect.is_idle() && !s.results.iter().any(|r| wanted[*r]) {
                 continue;
+            }
+            if let [r] = s.results[..] {
+                if let Some(&v) = known.get(&r) {
+                    let n = names.of(old, &mut new, v);
+                    names.set(r, n);
+                    continue;
+                }
             }
             let e = names.effect(old, &mut new, &s.effect);
             if let Effect::Divide(o, a, b) = e {

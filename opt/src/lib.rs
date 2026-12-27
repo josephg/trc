@@ -8,11 +8,13 @@
 pub mod allocate;
 pub mod allocated;
 pub mod build;
+pub mod choice;
 pub mod division;
 pub mod entity;
 pub mod func;
 pub mod graph;
 pub mod interp;
+pub mod known;
 pub mod memory;
 pub mod place;
 pub mod show;
@@ -24,5 +26,7 @@ pub mod x64;
 pub fn optimise(f: &func::Func) -> func::Func {
     let f = values::simplify(f);
     let f = memory::promote(&f);
-    values::simplify(&f)
+    let f = values::simplify(&f);
+    let f = choice::choose(&f);
+    known::reuse(&f)
 }
