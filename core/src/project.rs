@@ -675,6 +675,8 @@ struct Project {
     order: Order,
     /// About how much text each reads.
     sizes: Vec<usize>,
+    /// The place of each among all, whatever order the plan has them in: see `shared::steady`.
+    ranks: Vec<u32>,
     /// How many rows each call gets when it is read the next time, and the window that it was done with, or 0.
     rows: Vec<AtomicUsize>,
     done: Vec<AtomicU16>,
@@ -743,7 +745,8 @@ impl Project {
             let rows = self.rows[i].load(Relaxed);
             let no = take_window(rows, first).map_err(fails)?;
             first = first.or(Some(no));
-            let _ = SEES[no as usize].set(Sees::new(sees.iter().copied().chain([no]).collect()));
+            shared::set_rank(no, self.ranks[i]);
+            let _ = SEES[no as usize].set(Sees::new(sees.clone(), no));
             let r = drive::once(Job {
                 o: &own,
                 base: Some(self.on.clone()),
@@ -1277,6 +1280,19 @@ impl Project {
     }
 }
 
+/// The place of each call among all by its names, from 1 on.
+fn ranks(all: &[Call]) -> Vec<u32> {
+    let mut order: Vec<usize> = (0..all.len()).collect();
+    order.sort_by_key(|i| {
+        let o = &all[*i].o;
+        (&o.name, &o.metadata, &o.rmeta, &o.rlib, &o.bin, *i)
+    });
+    let mut ranks = vec![0; all.len()];
+    for (rank, i) in (1..).zip(order) {
+        ranks[i] = rank;
+    }
+    ranks
+}
 /// Does a program of the project have other checks for overflow and the like than the image of the library? All
 /// programs share what is read of its bodies, so none may be one that the image has for its own checks.
 static OTHER_CHECKS: AtomicBool = AtomicBool::new(false);
@@ -1361,6 +1377,7 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
     }
     let done = all.iter().map(|_| AtomicU16::new(0)).collect();
     Ok(Project {
+        ranks: ranks(&all),
         order: o.body_order,
         time: o.time,
         threads: if o.threads == 0 { par::cores() } else { o.threads },

@@ -12,7 +12,7 @@
 //! A compilation alone is number 0, which owns all, and pays a comparison here and there.
 use crate::{glob::*, util::*};
 use std::ops::Deref;
-use std::sync::atomic::{AtomicPtr, AtomicU16, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicPtr, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::Mutex;
 
 /// One value for all crates of a process that need it.
@@ -128,24 +128,47 @@ pub fn names_of(no: u16) -> (*const NameSlot, usize) {
     (NAMES[no as usize].0.load(Acquire), NAMES[no as usize].1.load(Relaxed))
 }
 
+/// The place of the crate with each window among all of the project, by their names. Windows are given out as crates
+/// begin, which is another order each time: nothing that others can see may follow it.
+static RANKS: [AtomicU32; CRATES] = [const { AtomicU32::new(0) }; CRATES];
+pub fn set_rank(no: u16, rank: u32) {
+    RANKS[no as usize].store(rank, Release);
+}
+/// For sorting rows of a table of items: a crate has its own always in the same order.
+pub fn steady(row: u32) -> (u32, u32) {
+    let no = crate_of_row(row);
+    (RANKS[no as usize].load(Acquire), row - if no == 0 { 0 } else { crate_window(no).rows.0 })
+}
+
 /// Which crates one can see, itself among them.
 #[derive(Default, Clone)]
 pub struct Sees {
     bits: Vec<u64>,
-    /// In the order of their windows.
+    /// In the order of `RANKS`, itself last.
     pub list: Vec<u16>,
+    /// Where each is in `list`, by its window.
+    place: Vec<u16>,
 }
 impl Sees {
-    pub fn new(mut list: Vec<u16>) -> Self {
-        list.sort_unstable();
+    /// Those that crate `own` sees.
+    pub fn new(mut list: Vec<u16>, own: u16) -> Self {
+        list.retain(|no| *no != own);
+        list.sort_unstable_by_key(|no| (RANKS[*no as usize].load(Acquire), *no));
         list.dedup();
-        let mut bits = vec![1u64; 1];
-        for i in &list {
-            let k = *i as usize;
-            bits.resize(bits.len().max(k / 64 + 1), 0);
+        list.push(own);
+        let most = *list.iter().max().unwrap() as usize;
+        let (mut bits, mut place) = (vec![0u64; most / 64 + 1], vec![u16::MAX; most + 1]);
+        bits[0] = 1;
+        for (i, no) in list.iter().enumerate() {
+            let k = *no as usize;
             bits[k / 64] |= 1 << (k % 64);
+            place[k] = i as u16;
         }
-        Sees { bits, list }
+        Sees { bits, list, place }
+    }
+    /// Where crate `no` is in `list`.
+    fn place(&self, no: u16) -> Option<usize> {
+        self.place.get(no as usize).filter(|i| **i != u16::MAX).map(|i| *i as usize)
     }
     #[inline]
     pub fn has(&self, no: u16) -> bool {
@@ -175,11 +198,10 @@ impl G {
             },
         }
     }
-    /// The crate with window `no`, itself or one below: these are at the end of the list, in the order of the numbers.
+    /// The crate with window `no`, itself or one below: these are at the end of the list, in the order of `sees`.
     pub fn crate_number(&self, no: u16) -> Option<&crate::Crate> {
-        let l = &self.sees.list;
-        let i = l.binary_search(&no).ok()?;
-        self.crates.get((self.crates.len() + i).checked_sub(l.len())?)
+        let i = self.sees.place(no)?;
+        self.crates.get((self.crates.len() + i).checked_sub(self.sees.list.len())?)
     }
     /// Is type `t` a struct or enum of another crate, or one that is built in? In a project types have no order.
     pub fn older_type(&self, t: Ty) -> bool {
