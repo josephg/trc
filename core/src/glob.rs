@@ -442,7 +442,7 @@ pub struct TImpl {
     pub b0: u32,
     pub nb: u32,
     pub items: u32,
-    pub next: u32,
+    pub head: u32, // `HEAD | G::head` of the type that it is for
     pub tok: u32,
     pub neg: bool,  // `impl !Trait`, of an auto trait: others are not listed
     pub part: bool, // `default impl`: implements nothing and is not listed; those that specialize it have its items
@@ -466,7 +466,7 @@ impl TImpl {
 pub struct TItem {
     pub def: Def,
     pub tr: u32,
-    pub next: u32,
+    pub name: u32,
     pub n: u32, // how many there are from here on
 }
 /// `Sel::im`: it holds for a `dyn` type because that is what it is.
@@ -784,6 +784,9 @@ pub struct G {
     /// Items of impls: name and definition, of a type the token of its value; and where it is visible.
     pub assoc: VArr<(u32, Def, u32)>,
     pub timpls: VArr<TImpl>,
+    /// By impl of a trait the next one in its list, + 1. A column of its own: in a project other crates enter theirs
+    /// while a row is read. Only `G::list_impl` writes it, and `G::next_impl` reads it.
+    pub impl_links: VArr<u32>,
     pub iitems: VArr<Def>,
     /// Where the value of an associated type in an impl is, a token: such a `Def` has its number here, as positions
     /// have more bits than there is room for.
@@ -791,6 +794,8 @@ pub struct G {
     /// Per symbol: list of the trait items with that name in `titems` (index + 1).
     pub tsym: VArr<u32>,
     pub titems: VArr<TItem>,
+    /// The same for trait items of one name: `G::list_item`, `G::next_item`.
+    pub item_links: VArr<u32>,
     pub cands: VArr<Cand>,
     pub crowds: crate::crowd::Crowds,
     /// See `Fx::at_rest`; `Order`, in bodies.rs.

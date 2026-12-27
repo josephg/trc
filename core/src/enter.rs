@@ -290,7 +290,7 @@ pub fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods], threads: usize) -> V
     intrinsics(g);
     // The lists of trait items by name.
     for i in t0..b.titems {
-        g.list_item(g.titems[i as usize].next, i);
+        g.list_item(g.titems[i as usize].name, i);
     }
     list.iter()
         .filter_map(|p| p.1.hole.filter(|_| p.0 == expansions).map(|h| Hole { order: NONE, ..h }))
@@ -354,10 +354,10 @@ fn adopt(g: &G, i0: u32, t0: u32) {
             if to == FNONCE && dk(x.def) == d::ATYPE {
                 x.def = mkdef(d::ATYPE, OUTPUT);
             }
-            g.names.set(TROWN | to, x.next, (dk(x.def) != d::ATYPE) as usize, x.def);
+            g.names.set(TROWN | to, x.name, (dk(x.def) != d::ATYPE) as usize, x.def);
             // `drop` is only entered in programs where something has one, see `signatures`.
             if to == DROP {
-                x.next = s::DERIVE;
+                x.name = s::DERIVE;
             }
         }
     }
@@ -582,9 +582,9 @@ impl Placed<'_> {
         }
         for (i, x) in p.titems.iter().enumerate() {
             let (def, tr) = (b.item(x.def) + if dk(x.def) == d::ATYPE { b.atys } else { 0 }, x.tr + b.traits);
-            g.titems.set(b.titems as usize + i, TItem { def, tr, next: x.next, n: 0 });
-            if !g.names.at(TROWN | tr, x.next).define((dk(def) != d::ATYPE) as usize, def, 0) {
-                self.bad.push((TROWN | tr, x.next));
+            g.titems.set(b.titems as usize + i, TItem { def, tr, name: x.name, n: 0 });
+            if !g.names.at(TROWN | tr, x.name).define((dk(def) != d::ATYPE) as usize, def, 0) {
+                self.bad.push((TROWN | tr, x.name));
             }
         }
     }
@@ -783,7 +783,7 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
         for x in &p.titems {
             let y = b.item(x.def) + if dk(x.def) == d::ATYPE { b.atys } else { 0 };
             all.push((
-                (TROWN | x.tr + b.traits, x.next, (dk(y) != d::ATYPE) as usize),
+                (TROWN | x.tr + b.traits, x.name, (dk(y) != d::ATYPE) as usize),
                 y,
                 match dk(y) {
                     d::FN => g.fns[di(y)].sig,

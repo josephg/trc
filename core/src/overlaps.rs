@@ -126,7 +126,7 @@ pub fn overlaps(g: &'static G, fx: &mut Fx) {
                     if c <= g.base.timpls {
                         one(c as usize - 1);
                     }
-                    c = g.next_impl(g.timpls[c as usize - 1].next);
+                    c = g.next_impl(c);
                 }
             }
         });

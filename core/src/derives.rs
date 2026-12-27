@@ -149,7 +149,7 @@ pub fn derives(g: &'static G) {
                 b0,
                 nb: nb as u32,
                 items: g.iitems.extend(&items),
-                next: 0,
+                head,
                 tok: a.tok,
                 neg: false,
                 part: false,

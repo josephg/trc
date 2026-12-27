@@ -226,7 +226,7 @@ pub fn tables(old: &G, new: &mut G) {
     new.mac.paths = old.mac.paths.shared();
     (new.mac.xnext, new.mac.text) = (old.mac.xnext, old.mac.text);
     macro_rules! same { ($($f:ident)*) => { $(new.$f = old.$f.shared();)* } }
-    same! { tys tylist gp lay appoff offs lxi lxs shapes clos tsym patsym insts pbatch kinsts objs gbodies kbodies type_at
+    same! { impl_links item_links tys tylist gp lay appoff offs lxi lxs shapes clos tsym patsym insts pbatch kinsts objs gbodies kbodies type_at
     arena made calls objcode }
     macro_rules! one { ($($f:ident)*) => { $(new.$f = old.$f;)* } }
     one! { tymap shapemap instmap reading wbodies wclos kmap cbodies cnums objlock strs vtabs fnobjs lists codes cells unsure paths recs
@@ -1220,7 +1220,7 @@ fn memory(g: &G) {
         g.$f.cap() * std::mem::size_of_val(unsafe { &*g.$f.raw() })),
         stringify!($f).into()));)* } }
     tables! { modules globs adts variants fields fns consts aliases traits atys titems timpls iitems bounds cands lib_impls tys
-    tylist gp lay appoff offs lxi lxs clos tsym patsym insts pbatch kinsts objs gbodies kbodies type_at made calls objcode }
+    impl_links item_links    tylist gp lay appoff offs lxi lxs clos tsym patsym insts pbatch kinsts objs gbodies kbodies type_at made calls objcode }
     out.push((page(g.arena.raw() as usize, g.arena.len() * 8), "arena (bodies)".into()));
     let toks = g.toks as usize;
     let end = g.mac.xnext.0.load(Relaxed);

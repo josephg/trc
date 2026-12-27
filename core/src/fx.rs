@@ -15458,7 +15458,7 @@ impl<'g> Fx<'g> {
     /// Has a trait that this code could name an item `name`?
     #[inline]
     fn in_traits(&self, name: u32) -> bool {
-        self.g.in_traits(name) || self.g.tsym.raw_get(name) != 0 && self.of_lib()
+        self.g.in_traits(name) || self.g.tsym.read(name) != 0 && self.of_lib()
     }
     /// Method lookup when a trait has a method of this name: SPEC 6.6 with 11.3.
     #[inline(never)]

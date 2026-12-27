@@ -205,7 +205,7 @@ pub fn trait_impl(g: &'static G, fx: &mut Fx, im: &Impl) {
             b0,
             nb,
             items: g.iitems.extend(&items),
-            next: head,
+            head,
             tok: im.ty_tok,
             neg: im.neg,
             part: im.part,
@@ -527,7 +527,7 @@ fn plain_head(g: &'static G, fx: &mut Fx, im: &Impl, args: Ty) {
         }
     }
     if new {
-        x.next = HEAD | g.head(ty);
+        x.head = HEAD | g.head(ty);
         link_impl(g, im);
     }
 }
@@ -564,7 +564,6 @@ pub fn link_impl(g: &'static G, im: &Impl) {
     let x = g.timpls.at(im.id as usize);
     // Nothing implements a trait unless something says so, but for auto traits.
     if im.neg && !g.is_auto(x.tr) || im.part {
-        x.next = 0;
         return;
     }
     if im.neg {
@@ -586,7 +585,7 @@ pub fn link_impl(g: &'static G, im: &Impl) {
             g.adts.at(d as usize).repr |= attr::COERCE;
         }
     }
-    g.list_impl(x.tr, x.next, im.id);
+    g.list_impl(x.tr, x.head, im.id);
 }
 
 /// Fails if an impl of `tr` is for `ty` but not for all types of its kind. It may have more parameters, which its

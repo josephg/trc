@@ -680,10 +680,12 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         traits: fresh(job, cap),
         bounds: fresh(job, cap * 4),
         timpls: fresh(job, cap),
+        impl_links: fresh(job, cap),
         iitems: fresh(job, cap * 4),
         type_at: fresh(job, cap),
         tsym: fresh(job, cap),
         titems: fresh(job, cap),
+        item_links: fresh(job, cap),
         crowds: crowd::Crowds::new(o.crowds),
         watched: std::env::var_os("DERUST_STRICT").is_some_and(|x| !x.is_empty()),
         body_order: o.body_order,
@@ -1600,7 +1602,7 @@ fn builtin(g: &G) {
     for _ in FMOVED..NBF {
         g.fns.push(Func { name: 0, tr: 0, nparams: 0, ..g.fns[FCLONE as usize] });
     }
-    g.list_item(lex::s::FCLONE, g.titems.push(TItem { def: x, tr: CLONE, next: 0, n: 0 }));
+    g.list_item(lex::s::FCLONE, g.titems.push(TItem { def: x, tr: CLONE, name: lex::s::FCLONE, n: 0 }));
 }
 
 /// What tells a crate from others: all that it is made from. Not in which image, or by how many threads.

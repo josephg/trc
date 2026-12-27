@@ -70,7 +70,7 @@ pub struct Con {
     pub kind: u8,
 }
 /// The items in a stretch of tokens, in the order of the source. All numbers in it count from its start, those of
-/// modules from that of the chunk. `titems`: `next` is the name. `inh`: number of items in inherent impls. `hc`: see
+/// modules from that of the chunk. `inh`: number of items in inherent impls. `hc`: see
 /// `G::hc`.
 #[derive(Default)]
 pub struct Piece {
@@ -2083,7 +2083,7 @@ impl<'g> Collect<'g> {
                     self.rets(q, id);
                 }
             }
-            self.o.titems.push(TItem { def: x, tr: id, next: nm, n: 0 });
+            self.o.titems.push(TItem { def: x, tr: id, name: nm, n: 0 });
         }
         true
     }
