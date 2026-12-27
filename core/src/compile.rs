@@ -295,7 +295,7 @@ fn stopped(g: &G, e: CompileError) -> Stop {
 #[cold]
 fn bodies_leniently<C: Gen + 'static>(g: &'static G, o: &opts::Opts, size: &Size, threads: usize) -> Result<(), Stop> {
     let errs = Errors::default();
-    Bodies::<C>::compile(g, o, size, threads, false, &errs);
+    Bodies::<C>::compile(g, o, size, threads, false, &errs).check_main(o);
     let _ = errs.tell(g);
     Err(Stop::Failed)
 }

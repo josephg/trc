@@ -29,6 +29,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 
 import apps  # first: it says where cargo and the images of the library are
 import cratetests
@@ -336,13 +337,19 @@ def choose(args):
 
 
 def watch(args):
-    built = f"{WATCH}/built"
     kept = kept_folder(args)
     if not os.path.exists(f"{kept}/calls.jsonl"):
         print(f"FAILED: nothing was compared, as {kept} has no calls: make them with `run` and `choose`, see --help")
         sys.exit(1)
-    shutil.rmtree(built, ignore_errors=True)
-    shutil.copytree(f"{kept}/made", built, symlinks=True)
+    # Two batches may be looked at at the same time.
+    with tempfile.TemporaryDirectory(prefix="built", dir=WATCH) as built:
+        shutil.copytree(f"{kept}/made", built, symlinks=True, dirs_exist_ok=True)
+        problems = watch_in(built, kept, args)
+    sys.exit(bool(problems))
+
+
+def watch_in(built, kept, args):
+    """Repeats the kept calls, which write to `built`. Gives what there is to look at."""
     subprocess.run([args.compiler, "--make-std", cratetests.HOST], check=True, stdin=subprocess.DEVNULL)
     counts = {}
     failed = []
@@ -356,8 +363,7 @@ def watch(args):
     problems = failed + compared(counts, f"{kept}/counts.json")
     print("\n".join(problems))
     print(f"{len(calls)} crates, {sum(counts.values()) / 1000:.1f} G instructions, {len(problems)} to look at")
-    shutil.rmtree(built)
-    sys.exit(bool(problems))
+    return problems
 
 
 def compared(counts, path):

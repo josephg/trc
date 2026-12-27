@@ -17,7 +17,7 @@ use crate::{
     link::{self, Batch, FnPlace},
     mac, mention, opt, opts,
     par::par,
-    report::{at_end_of_root, end_of_root, foreign_main, no_main, Errors},
+    report::{end_of_root, foreign_main, no_main, without_main, Errors},
     subt, target, uncalled,
     util::*,
 };
@@ -350,6 +350,22 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         }
     }
 
+    /// Adds the error for a program without a `main`.
+    pub fn check_main(&self, o: &opts::Opts) {
+        let (g, errs) = (self.g, self.errs);
+        let needs_none = o.lib || o.cdylib || g.feat(mac::NOMAIN) && g.target.arch == target::Arch::Wasm32;
+        if *g.main != u32::MAX || needs_none {
+            return;
+        }
+        if errs.none() && !g.lenient.on {
+            errs.list().push(main_missing(g));
+        } else if !g.feat(mac::NOMAIN) && (g.lenient.on || mac::syntax::first(g).is_none()) {
+            // Behind an error of syntax rustc does not come to look for it. There is none if this go is lenient, but
+            // what was put in the place of wrong types would look like one.
+            errs.list().push(without_main(g));
+        }
+    }
+
     /// Checks that rustc makes last, each only if there are no errors yet. After this opaque types are what is behind
     /// them.
     pub fn check_rest(&self, o: &opts::Opts) {
@@ -357,10 +373,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         if errs.none() {
             errs.list().append(&mut g.lasts.lock().unwrap());
         }
-        let needs_main = !o.lib && !o.cdylib && !(g.feat(mac::NOMAIN) && g.target.arch == target::Arch::Wasm32);
-        if *g.main == u32::MAX && needs_main && errs.none() {
-            errs.list().push(main_missing(g));
-        }
+        self.check_main(o);
         if g.atys.len() > g.base.atys as usize && errs.none() {
             errs.check(g, || g.endless());
         }
@@ -458,16 +471,10 @@ fn main_missing(g: &G) -> CompileError {
             } else if g.feat(mac::NOMAIN) {
                 no_main(g)
             } else {
-                fail(
-                    end_of_root(g),
-                    format!("`main` function not found in crate `{}`", g.name(g.modules[*g.root as usize].name)),
-                )
+                without_main(g).raise()
             },
         )
     });
-    let Err(mut e) = r;
-    if e.msg.contains("not found") {
-        at_end_of_root(g, &mut e);
-    }
+    let Err(e) = r;
     e
 }

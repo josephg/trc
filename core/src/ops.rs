@@ -247,7 +247,7 @@ impl<'g> Fx<'g> {
     pub(super) fn over_assign(&mut self, tk: u32, pl: E) -> E {
         let given = self.tl.given.len();
         if self.tl_on {
-            self.tl_relent(true, false);
+            self.tl_relent(true, NONE);
             self.tl.arg();
         }
         self.gated("cannot call non-const operator");

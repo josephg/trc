@@ -41,6 +41,7 @@ undropped_manually_drops DENY false enum_intrinsics_non_enums DENY false let_und
 let_underscore_drop_guard DENY false invalid_reference_casting DENY false invalid_null_arguments DENY false
 dangerous_implicit_autorefs DENY false static_mut_refs DENY false
 no_mangle_const_items DENY false ill_formed_attribute_input DENY false aligned_fields_in_packed DENY false
+never_type_fallback_flowing_into_unsafe DENY false
 ambiguous_associated_items DENY false bindings_with_variant_name DENY false invalid_atomic_ordering DENY false
 unstable_imports DENY false ambiguous_panic_imports WARN false macro_expanded_macro_exports_accessed_by_absolute_paths DENY false
 text_direction_codepoint_in_literal DENY false text_direction_codepoint_in_comment DENY false
@@ -81,7 +82,7 @@ const OTHERS: &str = " aarch64_softfloat_neon ambiguous_glob_imports binary_asm_
     incomplete_include ineffective_unstable_reexports ineffective_unstable_trait_impl \
     invalid_from_utf8_unchecked invalid_macro_export_arguments invalid_runtime_symbol_definitions \
     invalid_type_param_default legacy_derive_helpers long_running_const_eval  named_asm_labels \
-    never_type_fallback_flowing_into_unsafe no_link_attributes out_of_scope_macro_calls \
+    no_link_attributes out_of_scope_macro_calls \
     patterns_in_fns_without_body proc_macro_derive_resolution_fallback pub_use_of_private_extern_crate \
     semicolon_in_expressions_from_macros uninhabited_static unknown_crate_types unstable_imports \
     useless_deprecated varargs_without_pattern x86_softfloat_sse \
@@ -242,6 +243,7 @@ pub fn members(n: &str) -> Vec<u8> {
                     | "ambiguous_panic_imports"
                     | "ambiguous_associated_items"
                     | "aligned_fields_in_packed"
+                    | "never_type_fallback_flowing_into_unsafe"
                     | "macro_expanded_macro_exports_accessed_by_absolute_paths"
             )
         }),
@@ -427,6 +429,8 @@ pub struct Facts {
     pub arms: Vec<crate::fx::exh::Arm>,
     pub matches: Vec<crate::fx::exh::Arms>,
     idle: Vec<u32>,
+    /// What is only allowed in `unsafe`, with the types that decide what it does.
+    pub risks: Vec<crate::fx::fallen::Risk>,
 }
 const READ: u8 = 1;
 const CHANGED: u8 = 2;

@@ -44,6 +44,9 @@ fn reason(g: &G, from: u32, wanted: &str) -> Reasons {
     if let Some(reasons) = of_pattern(g, from, wanted) {
         return reasons;
     }
+    if let Some(reasons) = of_places(g, from, wanted).or_else(|| of_place(g, from)) {
+        return reasons;
+    }
     let value = Value::around(g, from);
     if let Some(result) = value.result_of_fn(g) {
         return marked(result, Extent::Type, format!("expected `{wanted}` because of return type"));
@@ -53,7 +56,7 @@ fn reason(g: &G, from: u32, wanted: &str) -> Reasons {
         k::EQ => match type_given(g, before) {
             Some((ty, None)) => marked(ty, Extent::Type, "expected due to this"),
             Some((ty, Some(kind))) => marked(ty, Extent::Type, format!("expected because of the type of the {kind}")),
-            None => Reasons::default(),
+            None => of_assignment(g, before),
         },
         // Of `+` rustc looks for an impl for these operands.
         k::EQEQ..=k::GE | k::ANDAND | k::OROR if spans::ends_operand(g.tok(before - 1)) => {
@@ -62,6 +65,69 @@ fn reason(g: &G, from: u32, wanted: &str) -> Reasons {
         }
         _ => argument_of_call(g, &value).unwrap_or_default(),
     }
+}
+
+/// What is said of the place whose `=` is at `sign`. A variable has its type from where it is declared.
+fn of_assignment(g: &G, sign: u32) -> Reasons {
+    let Some(start) = attr::assignment(g, sign) else {
+        return Reasons::default();
+    };
+    if start + 1 != sign || g.tok(start) & 63 != k::IDENT {
+        return marked(start, Extent::UpTo(sign), OF_BINDING);
+    }
+    let name = g.name(g.tok(start) >> 6);
+    crate::helps::variable(g, start, name).map_or(Reasons::default(), |variable| of_variable(g, variable))
+}
+
+const OF_BINDING: &str = "expected due to the type of this binding";
+
+/// What tells the type of the variable that is declared at `variable`.
+fn of_variable(g: &G, variable: u32) -> Reasons {
+    let pattern = variable - u32::from(g.tok(variable - 1) == kw(s::MUT));
+    let behind = variable + 1;
+    let is_parameter = matches!(g.tok(pattern - 1) & 63, k::LP | k::COMMA) && g.tok(behind) == k::COLON;
+    let (at, extent, what) = match g.tok(behind) {
+        k::COLON if is_parameter => (behind + 1, Extent::Type, "parameter type"),
+        k::COLON if g.tok(pattern - 1) == kw(s::LET) => (behind + 1, Extent::Type, "type"),
+        k::EQ if g.tok(pattern - 1) == kw(s::LET) => (behind + 1, Extent::Expr, "value"),
+        _ => return marked(pattern, Extent::UpTo(behind), OF_BINDING),
+    };
+    let mut reasons = marked(at, extent, format!("expected due to this {what}"));
+    let is_apart = g.place(pattern).0 != g.place(at).0 || g.tok(at) & 63 == k::MACID;
+    if is_apart {
+        reasons
+            .beside
+            .push(Labelled { tok: pattern, extent: Extent::UpTo(behind), label: OF_BINDING.into() });
+    }
+    reasons
+}
+
+/// What is said of the tuple or array at `open`, whose parts the assignment gives values.
+fn of_places(g: &G, open: u32, wanted: &str) -> Option<Reasons> {
+    let behind = g.behind_tree(open);
+    if !matches!(g.tok(open) & 63, k::LP | k::LB) || attr::assignment(g, behind) != Some(open) {
+        return None;
+    }
+    let mut reasons = marked(behind + 1, Extent::Scrutinee, format!("this expression has type `{wanted}`"));
+    reasons.extent = Some(Extent::Group);
+    Some(reasons)
+}
+
+/// The same for `from`, a variable in `(a, b) = ..`.
+pub fn of_place(g: &G, from: u32) -> Option<Reasons> {
+    if g.tok(from) & 63 != k::IDENT || !matches!(g.tok(from + 1) & 63, k::COMMA | k::RP | k::RB) {
+        return None;
+    }
+    let mut open = from;
+    while matches!(g.tok(open - 1) & 63, k::LP | k::LB | k::COMMA) {
+        open = opener(g, open);
+        if g.tok(g.behind_tree(open)) == k::EQ {
+            let variable = crate::helps::variable(g, open, g.name(g.tok(from) >> 6))?;
+            let pattern = variable - u32::from(g.tok(variable - 1) == kw(s::MUT));
+            return Some(marked(pattern, Extent::UpTo(variable + 1), OF_BINDING));
+        }
+    }
+    None
 }
 
 /// Does all of a pattern begin at `from`, behind a `let`, `for` or `|`, or as that of an arm?

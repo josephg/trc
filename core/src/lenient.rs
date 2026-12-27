@@ -377,6 +377,10 @@ impl G {
             let name = (1..e.tok).rev().find(|q| self.tok(*q) == kw(s::TRAIT)).map_or(0, |q| q + 1);
             self.lose(self.tok(name) >> 6);
         }
+        // The trait is there for rustc, which goes on with it.
+        if e.msg.starts_with("auto traits cannot ") {
+            self.lose(self.tok(e.tok) >> 6);
+        }
         // Which one of two with the same name is meant is not known.
         if e.has_code("E0201") {
             let name = words(&e.msg).first().and_then(|name| self.syms.find(name));

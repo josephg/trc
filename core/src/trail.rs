@@ -397,7 +397,7 @@ impl Trail {
     }
     /// The `&mut` that was made last does not wait for the call that it is made for.
     fn at_once(&mut self) {
-        if let Some(e) = self.l.iter_mut().rev().take(2).find(|e| e.k == Mut) {
+        if let Some(e) = self.l.iter_mut().rev().take(3).find(|e| e.k == Mut) {
             e.x = 0;
         }
     }
@@ -976,7 +976,7 @@ impl Fx<'_> {
             x = self.deref_ty(x).1;
             x = self.sh(x);
         }
-        self.tl_relent(m, k > MUTREF);
+        self.tl_relent(m, if k > MUTREF { w } else { NONE });
         if m && self.changes_kind(x, to) {
             self.tl.at_once();
         }
@@ -1114,7 +1114,7 @@ impl Fx<'_> {
             return;
         }
         self.tl_way(v, to);
-        self.tl_relent(m, false);
+        self.tl_relent(m, NONE);
     }
     /// The value read last gets a place, one of type `t`: it is that or a pointer to that.
     #[cold]
@@ -1136,12 +1136,24 @@ impl Fx<'_> {
         }
         let from = std::mem::replace(&mut self.tl.val, NONE);
         let (to, w) = (self.sh(self.der(ty).1), self.sh(w));
-        if to & LOCAL != 0 || w & LOCAL != 0 || self.g.life_slots(to) == 0 {
+        // `w` may be a `*const T` of a call that does not know its `T` yet.
+        if to & LOCAL != 0 || self.g.life_slots(to) == 0 {
             return;
         }
         let (n, tk) = (self.tl.root(El::Temp, w), self.tl.val_tk);
         self.tl.put(Give, 1, tk, n, from);
         self.tl.made(n, tk);
+    }
+    /// `&raw const place` and `&raw mut place`, which are of type `w`: the pointer keeps the lifetimes in the place.
+    pub(super) fn tl_raw_lent(&mut self, place: u32, amp: u32, w: Ty) {
+        let ty = self.sh(self.der(w).1);
+        self.tl.val = NONE;
+        if ty < t::NPRIM || ty == NONE || ty & LOCAL != 0 || self.g.life_slots(ty) == 0 {
+            return;
+        }
+        let r = self.ptr_to(ty, if self.der(w).0 == MPTR { MUTREF } else { REF });
+        self.tl.point(place, amp, r);
+        self.tl_raw(w);
     }
     /// Nobody uses the value read last. If it is a struct, the bounds of that must hold all the same.
     pub(super) fn tl_unused(&mut self) {
@@ -1181,8 +1193,9 @@ impl Fx<'_> {
             self.tl.val = NONE;
         }
     }
-    /// A pointer to the operand is made without a `&` that says so. `raw`: one without a lifetime.
-    pub(super) fn tl_relent(&mut self, m: bool, raw: bool) {
+    /// A pointer to the operand is made without a `&` that says so. `raw`: the type of one without a lifetime, else
+    /// `NONE`.
+    pub(super) fn tl_relent(&mut self, m: bool, raw: Ty) {
         let Some(p) = self.tl.pend else { return };
         self.tl.take_as(if m { Mut } else { Ref });
         // A call of `deref_mut` or `index_mut` comes first: that change begins at once.
@@ -1192,15 +1205,21 @@ impl Fx<'_> {
             }
         }
         // What is dropped with the statement holds its borrows until then.
-        if !raw && self.tl.passes(p.node) && self.nd(self.tl.nodes[self.tl.nodes[p.node as usize].root as usize].ty) {
+        if raw == NONE
+            && self.tl.passes(p.node)
+            && self.nd(self.tl.nodes[self.tl.nodes[p.node as usize].root as usize].ty)
+        {
             self.tl.passing(p.node);
         }
         let t = self.sh(p.ty);
-        if raw {
+        if raw != NONE && (t == NONE || t & LOCAL != 0 || self.g.life_slots(t) == 0) {
             self.tl.val = NONE;
-        } else {
-            let ty = self.ptr_to(t, if m { MUTREF } else { REF });
-            self.tl.point(p.node, p.tk, ty);
+            return;
+        }
+        let ty = self.ptr_to(t, if m { MUTREF } else { REF });
+        self.tl.point(p.node, p.tk, ty);
+        if raw != NONE {
+            self.tl_raw(raw);
         }
     }
     /// The place that is changed now lies behind a pointer, and that in what a value of type `of` led to by `Deref` or
@@ -1297,7 +1316,7 @@ impl Fx<'_> {
             self.fuel = FUEL;
             if matches!(self.select(b.tr, a, 0), Pick::Impl(..) | Pick::Env(_)) {
                 self.tl_deref(t);
-                return self.tl_relent(true, false);
+                return self.tl_relent(true, NONE);
             }
         }
     }
@@ -1366,7 +1385,7 @@ impl Fx<'_> {
             let brief = recv != NONE && self.ends_soon(recv, was.ty(), by == MUTREF);
             // In `(&f()).g()` the call gave what the pointer read last leads to, not the receiver.
             let came = self.tl_came() && (self.tl.val == NONE || mods(self.sh(was.ty())) == 0);
-            if brief || came || self.nd(was.ty()) && !self.lasts(by) {
+            if brief || came || self.nd(was.ty()) && !self.lasts(by, was.ty()) {
                 let tk = if came && !(recv < self.tl.came.1 && self.g.tok(recv) & 63 == k::LP) {
                     self.tl.came.1
                 } else if recv != NONE {
@@ -1387,7 +1406,8 @@ impl Fx<'_> {
         let Some(p) = self.tl.pend else { return };
         if by != 0 {
             let ends = matches!(by, REF | MUTREF) && self.tl_part_ends(p.node, by == MUTREF);
-            self.tl_relent(by == MUTREF, by > MUTREF);
+            let raw = if by > MUTREF { self.ptr_to(e.ty(), by) } else { NONE };
+            self.tl_relent(by == MUTREF, raw);
             if ends {
                 self.tl.passing(p.node);
             }
@@ -1413,7 +1433,7 @@ impl Fx<'_> {
         } else if mods(t) != 0 {
             return;
         }
-        self.tl_relent(m, false);
+        self.tl_relent(m, NONE);
     }
     /// Is the place `n`, of which a method is called, a part of a value without a name that ends with the statement, as
     /// in `[x][0].f()`? That value is written where the receiver begins.
@@ -1454,8 +1474,8 @@ impl Fx<'_> {
     /// Is the receiver a constant that is there for ever? Its type may need drop where this value does not, as `None`
     /// of an `Option<String>`.
     #[cold]
-    fn lasts(&mut self, by: u32) -> bool {
-        by == REF && self.tl.recv != NONE && self.lasting_recv(self.tl.recv)
+    fn lasts(&mut self, by: u32, ty: Ty) -> bool {
+        by == REF && self.tl.recv != NONE && self.lasting_recv(self.tl.recv, ty)
     }
     /// Is what the method whose name was read last is called of the result of a call of which nothing was noted?
     fn tl_came(&self) -> bool {
@@ -1467,7 +1487,7 @@ impl Fx<'_> {
         let n = self.tl.val;
         // Constants and what is made of them are there for ever.
         let made = by == MUTREF
-            || self.nd(was) && !self.lasts(by)
+            || self.nd(was) && !self.lasts(by, was)
             || self.tl_came()
             || self.tl.calls.last().is_some_and(|c| {
                 c.to == n
@@ -1479,7 +1499,7 @@ impl Fx<'_> {
         // `[a, b].iter()` borrows the array, though the method is one of slices.
         let mut array = false;
         if self.tl.pend.is_some() {
-            self.tl_relent(by == MUTREF, false);
+            self.tl_relent(by == MUTREF, NONE);
         } else {
             let (is, t) = (self.sh(self.tl.nodes[n as usize].ty), self.sh(to));
             array = is != t && matches!(self.lk_any(is), Lt::Array(..)) && matches!(self.lk_any(t), Lt::Slice(_));
@@ -1491,7 +1511,7 @@ impl Fx<'_> {
         }
         // Nothing is in a `[]`, which is there for ever.
         let empty = matches!(self.lk_any(self.tl.nodes[n as usize].ty), Lt::Array(_, 0));
-        if !empty && (made || array && !self.lasts(by) || self.tl.holds_local(n)) {
+        if !empty && (made || array && !self.lasts(by, was) || self.tl.holds_local(n)) {
             if let Some(e) = self.tl.l.last().filter(|e| e.k == Lend) {
                 let of = e.ty;
                 self.tl.passing(of);
@@ -1819,14 +1839,19 @@ impl Fx<'_> {
         }
     }
     /// The value read last becomes one of type `ty`, which is written at `q` if that names lifetimes.
-    pub(super) fn tl_cast(&mut self, ty: Ty, q: u32) {
+    pub(super) fn tl_cast(&mut self, ty: Ty, q: u32, lent: bool) {
         self.tl.flush();
         let (from, tk) = (self.tl.val, self.tl.val_tk);
-        if from == NONE || ty < t::NPRIM {
+        if from == NONE {
+            return;
+        }
+        if ty < t::NPRIM {
+            // The number is a new value, not the one that was cast.
+            self.tl.val = NONE;
             return;
         }
         let n = self.tl.root(El::Temp, ty);
-        self.tl.put(Give, 1, tk, n, from);
+        self.tl.put(Give, 1 + lent as u8, tk, n, from);
         self.tl.told(n, q);
         self.tl.made(n, tk);
     }
@@ -2018,6 +2043,12 @@ impl Fx<'_> {
         }
         self.tl.put(Scrut, 0, tk, node, ty);
         self.tl_back(Sc { node, tk, param });
+    }
+    /// The type of what the pattern at the cursor, or the one around it, is for.
+    #[cold]
+    pub fn taken_apart(&self) -> Option<Ty> {
+        let ty = self.tl.nodes.get(self.tl.sc.node as usize)?.ty;
+        (self.tl_on && ty != NONE && !self.is_var(ty)).then_some(ty)
     }
     /// If that is a value to be dropped, or in one as `*c.borrow()` is, then with the statement.
     pub(super) fn tl_scrut_ends(&mut self, ty: Ty) {

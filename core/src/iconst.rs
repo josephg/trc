@@ -19,11 +19,13 @@ impl Fx<'_> {
         self.p += 1;
         let want = if self.unsized_(want) { NONE } else { want };
         let (longer, from) = (self.tl.longer.len(), self.tl.nodes.len());
-        self.tl.texts.push(super::trail::Text::new(self.p + 1, 0, self.x.depth));
-        let e = self.apart(want, false);
-        self.tl.texts.pop();
-        // What its value borrows is there for ever, as that of a constant.
+        // What its value borrows is there for ever, as that of a constant: its end is an initialiser.
         if self.tl_on {
+            self.tl.texts.push(trail::Text::new(self.p, 0, self.x.depth));
+        }
+        let e = self.apart(want, false);
+        if self.tl_on {
+            self.tl.texts.pop();
             self.tl.lasting(longer, from);
         }
         if let L(..) = e.v() {
@@ -518,17 +520,25 @@ impl Fx<'_> {
         }
         self.lasts_or_not(q, m) == Some(false)
     }
-    /// Is the operand that begins at `q` a constant that is promoted, and the method that is called at the cursor the
-    /// first of it?
+    /// Is the operand that begins at `q`, of type `ty`, a constant that is promoted, and the method that is called at
+    /// the cursor the first of it?
     #[cold]
     #[inline(never)]
-    pub(super) fn lasting_recv(&mut self, q: u32) -> bool {
+    pub(super) fn lasting_recv(&mut self, q: u32, ty: Ty) -> bool {
         let g = self.g;
         let p = self.p;
         self.unsure = false;
         let end = self.ahead(|s| s.prom_primary(q));
         self.p = p;
-        let Some(mut e) = end.filter(|_| !self.unsure) else {
+        // Whatever is in a `const { .. }`: only its type could be against it.
+        let plain = |me: &mut Self| {
+            let mut ty = me.sh(ty);
+            while let Lt::Array(el, _) = me.lk_any(ty) {
+                ty = me.sh(el);
+            }
+            matches!(me.lk_any(ty), Lt::IntVar | Lt::FloatVar) || ty & LOCAL == 0 && !me.nd(ty) && !me.g.cells(ty)
+        };
+        let Some(mut e) = end.filter(|_| !self.unsure || plain(self)) else {
             return false;
         };
         while g.tok(e) == k::DOT && !matches!(g.tok(e + 2) & 63, k::LP | k::PATH) {
