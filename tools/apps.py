@@ -39,6 +39,7 @@ import argparse
 import collections
 import concurrent.futures
 import contextlib
+import ctypes
 import fcntl
 import hashlib
 import json
@@ -101,6 +102,7 @@ again="$(dirname "$0")/failed/$2-$$.sh"
 exit $code''')
 
 KEPT = 2  # another number if what is kept, or how rustc is called, changes: then nothing old counts
+LIBC = ctypes.CDLL(None)
 ASKED = "APPS_ASKED"  # when `run` asked `busy` for a job
 REPORT = "== done: "  # begins the lines that `some` writes for `run`
 
@@ -722,28 +724,57 @@ def compare_apart(app, args):
     command = [sys.executable, os.path.abspath(__file__), "one", args.compiler, line_of(app), args.key, *options(args)]
     one_app = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", stdin=subprocess.DEVNULL)
     late = threading.Timer(ONE_SECONDS, one_app.terminate)
+    late.daemon = True  # else this process would live on for as long, when nobody reads what it prints any more
     late.start()
     last = collections.deque(maxlen=12)
-    for text in one_app.stdout:
-        last.append(text)
-        print(text, end="", flush=True)
+    try:
+        for text in one_app.stdout:
+            last.append(text)
+            print(text, end="", flush=True)
+    except OSError:
+        one_app.terminate()
+        raise
     late.cancel()
     code = one_app.wait()
     return "" if code == 0 else f"apps.py ends with {code}: {''.join(last)[-600:]}"
+
+
+jobs = set()  # those that this run has in the queue
+
+
+def end_with_parent():
+    """In a job before it begins: if the run is gone, it is told to end."""
+    PR_SET_PDEATHSIG = 1
+    LIBC.prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
+
+
+def stop(sig, _):
+    """The run is told to end: so are its jobs, and it waits for them."""
+    print(f"-- stopped by signal {signal.Signals(sig).name}, with {len(jobs)} jobs", flush=True)
+    for one_job in list(jobs):
+        one_job.terminate()
+    for one_job in list(jobs):
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            one_job.wait(30)
+    os._exit(128 + sig)
 
 
 def job(args, todo, tell, first):
     """One job of the queue. One of them at a time is `first`: else a run of all programs would stand still for as long as the line is long. Calls `tell` for each program that is done, and returns their number."""
     command = [sys.executable, os.path.abspath(__file__), "some", args.compiler, todo, args.key, *options(args)]
     environment = {**os.environ, "CORES": JOBS, **({"FIRST": "1"} if first else {}), ASKED: str(time.time())}
-    at_work = subprocess.Popen([*([BUSY] if os.path.exists(BUSY) else []), *command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", stdin=subprocess.DEVNULL, env=environment)
+    at_work = subprocess.Popen([*([BUSY] if os.path.exists(BUSY) else []), *command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", stdin=subprocess.DEVNULL, env=environment,
+                               preexec_fn=end_with_parent if sys.platform == "linux" else None)
+    jobs.add(at_work)
     count, last = 0, collections.deque(maxlen=12)
     for text in at_work.stdout:
         if text.startswith(REPORT):
             tell(*json.loads(text[len(REPORT) :]))
             count += 1
         last.append(text)
-    if at_work.wait() != 0:
+    at_work.wait()
+    jobs.discard(at_work)
+    if at_work.returncode != 0:
         print(f"a job ended with {at_work.returncode}: {''.join(last)[-600:]}", flush=True)
     return count
 
@@ -803,6 +834,8 @@ def run(args):
     apps = [app for app in read_list() if not args.names or app.name in args.names]
     wanted = [app for app in apps if args.again or not is_done(app, args)]
     print(f"{len(wanted)} of {len(apps)} to do", flush=True)
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, stop)
     told = compare_all(wanted, args)
     problems = [f"{app.name}: {told.get(app.name, 'its job ended before it')}" for app in wanted if told.get(app.name, "lost")]
     show_results(args)
