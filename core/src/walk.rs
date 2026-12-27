@@ -343,6 +343,7 @@ fn bare_aty(tr: TraitId, tok: u32) -> AType {
         rlx: false,
         sized: false,
         stands: StandsBits::RESULT,
+        alias: Maybe::NONE,
     }
 }
 /// Lists the items in the chunk at `p..end`.

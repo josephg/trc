@@ -130,9 +130,10 @@ impl Fx<'_> {
                 rlx: false,
                 sized: false,
                 stands: if ali { self.stands.into() } else { StandsBits::RESULT },
+                alias: Maybe::NONE,
             }]);
             if ali {
-                g.atys.at(it).w0 = Maybe::from(self.alw).bits();
+                g.atys.at(it).alias = self.alw.into();
             }
             if ali {
                 g.aliased.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -215,6 +216,7 @@ impl Fx<'_> {
             rlx: false,
             sized: false,
             stands: StandsBits::RESULT,
+            alias: Maybe::NONE,
         }]);
         self.chain.1 = Some(it).into();
         let me = g.intern(Tk::Proj(it, g.intern_tuple(&l)));
@@ -1046,7 +1048,7 @@ pub fn check(g: &G, fx: &mut Fx) {
     }
     for it in g.own_atys() {
         let x = g.atys[it];
-        if !x.of.is_opaque() || x.hid == 0 || x.stands == StandsBits::ALIAS && x.w0 == 0 && !g.hasp(x.hid - 1) {
+        if !x.of.is_opaque() || x.hid == 0 || x.stands == StandsBits::ALIAS && x.alias.is_none() && !g.hasp(x.hid - 1) {
             continue;
         }
         let (b0, nb) = match x.stands.get() {
@@ -1229,6 +1231,7 @@ pub fn link(g: &G, fx: &mut Fx) {
             rlx: false,
             sized: false,
             stands: Stands::Defines(it).into(),
+            alias: Maybe::NONE,
         }]);
         g.fns.at(f).opaques = Some(i).into();
         let x = g.atys.at(it);
@@ -1326,11 +1329,11 @@ pub fn link(g: &G, fx: &mut Fx) {
         }
     }
     for it in types {
-        let mut x = g.atys[it];
+        let x = g.atys[it];
         if !x.of.is_opaque() || !x.stands.is_open() {
             continue;
         }
-        if let Some(alias) = Maybe::<AliasId>::of_bits(x.w0).get() {
+        if let Some(alias) = x.alias.get() {
             // What the alias asks of its arguments.
             let al = g.aliases[alias];
             fx.reset();
@@ -1345,9 +1348,8 @@ pub fn link(g: &G, fx: &mut Fx) {
             fx.where_bounds(&mut l);
             // What stands for a constant is `Copy`: nothing to ask.
             l.retain(|b| b.tr != COPY && b.tr != CLONE || !fx.psc.iter().any(|x| x.1 == b.args && x.2 != 0));
-            (x.w0, x.nw) = (g.bounds.extend(&l), l.len() as u32);
             let y = g.atys.at(it);
-            (y.w0, y.nw) = (x.w0, x.nw);
+            (y.w0, y.nw) = (g.bounds.extend(&l), l.len() as u32);
         }
         if x.stands == StandsBits::ALIAS {
             let len = |q: u32| g.tok(q).payload();
@@ -1466,6 +1468,7 @@ pub fn link(g: &G, fx: &mut Fx) {
                 rlx: false,
                 sized: false,
                 stands: StandsBits::DEFINES_NONE,
+                alias: Maybe::NONE,
             }]))
             .into();
         }

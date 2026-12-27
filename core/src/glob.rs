@@ -614,6 +614,9 @@ pub struct AType {
     pub rlx: bool,   // `?Sized`
     pub sized: bool, // `where Self: Sized`
     pub stands: StandsBits,
+    /// With `Stands::Alias`: that alias, if it has parameters. `w0` and `nw` are what it asks of these, see
+    /// `opaque::link`.
+    pub alias: Maybe<AliasId>,
 }
 impl AType {
     /// Of an opaque type: the one before it in the result of the same fn.
@@ -1407,7 +1410,7 @@ crate::zeroed! {
     Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt home np b0 nb vis import tls }
     Alias { module tok ty state gt lt np bad dy }
     Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
-    AType { name of tok b0 nb hid end gt np w0 nw rlx sized stands }
+    AType { name of tok b0 nb hid end gt np w0 nw rlx sized stands alias }
     TImpl { tr args np b0 nb items head tok neg part konst rlx dfl par }
     KInst { c args scalar over holds val obj }
     TItem { def tr name n }
