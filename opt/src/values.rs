@@ -155,6 +155,11 @@ fn binary(f: &mut Func, o: Binary, a: Value, b: Value) -> Simpler {
                 return To(Pure::Compare(Compare::LessEqualUnsigned, from, most));
             }
         }
+        if o == Sub && a != b {
+            if let Some(p) = difference(f, a, b) {
+                return p;
+            }
+        }
         return match o {
             Sub | Xor if a == b => To(zero),
             And | Or if a == b => Is(a),
@@ -182,6 +187,18 @@ fn binary(f: &mut Func, o: Binary, a: Value, b: Value) -> Simpler {
         _ => {}
     }
     match inner {
+        // Away and back: the bits that were lost are 0.
+        Some(Pure::Binary(i, x, y))
+            if matches!((o, i), (ShrUnsigned, Shl) | (Shl, ShrUnsigned)) && f.constant(y) == Some(n) =>
+        {
+            let bits = if o == Shl {
+                t.mask() << n & t.mask()
+            } else {
+                t.mask() >> n
+            };
+            let bits = f.number(t, bits as i64);
+            To(Pure::Binary(And, x, bits))
+        }
         // Two constants become one.
         Some(Pure::Binary(i, x, y)) if i == o && matches!(o, Add | Mul | And | Or | Xor) && f.constant(y).is_some() => {
             let both = make(f, Pure::Binary(o, y, b));
@@ -197,6 +214,77 @@ fn binary(f: &mut Func, o: Binary, a: Value, b: Value) -> Simpler {
         },
         _ => No(same),
     }
+}
+/// `v` as something with a constant added.
+fn with_constant(f: &Func, v: Value) -> (Value, u64) {
+    match f.values[v].def {
+        Def::Pure(Pure::Binary(Binary::Add, x, n)) => f.constant(n).map_or((v, 0), |n| (x, n)),
+        _ => (v, 0),
+    }
+}
+/// `a - b`, if both have something in common.
+fn difference(f: &mut Func, a: Value, b: Value) -> Option<Simpler> {
+    let t = f.type_of(a);
+    let number = |n: u64| Simpler::To(Pure::Const(t, n & t.mask()));
+    if let (Def::Pure(p), Def::Pure(q)) = (f.values[a].def, f.values[b].def) {
+        let apart = |x: i32, y: i32| number((x as i64 - y as i64) as u64);
+        match (p, q) {
+            (Pure::SlotAddress(s, x), Pure::SlotAddress(z, y)) if s == z => return Some(apart(x, y)),
+            (Pure::SymbolAddress(s, x), Pure::SymbolAddress(z, y)) if s == z => return Some(apart(x, y)),
+            _ => {}
+        }
+    }
+    let sum = |v: Value| match f.values[v].def {
+        Def::Pure(Pure::Binary(Binary::Add, x, y)) => Some((x, y)),
+        _ => None,
+    };
+    match sum(a) {
+        Some((x, y)) if x == b => return Some(Simpler::Is(y)),
+        Some((x, y)) if y == b => return Some(Simpler::Is(x)),
+        _ => {}
+    }
+    let ((x, m), (y, n)) = (with_constant(f, a), with_constant(f, b));
+    if x == y {
+        return Some(number(m.wrapping_sub(n)));
+    }
+    if n == 0 {
+        return None;
+    }
+    // One addition in place of two.
+    let less = make(f, Pure::Binary(Binary::Sub, x, y));
+    let by = f.number(t, m.wrapping_sub(n) as i64);
+    Some(Simpler::To(Pure::Binary(Binary::Add, less, by)))
+}
+/// What `v` is the sum of.
+fn sum(f: &Func, v: Value) -> Option<[Value; 2]> {
+    match f.values[v].def {
+        Def::Pure(Pure::Binary(Binary::Add, x, y)) => Some([x, y]),
+        _ => None,
+    }
+}
+/// `a == b` as another two that are the same just then: without what is added to both.
+fn without_common(f: &mut Func, a: Value, b: Value) -> Option<(Value, Value)> {
+    let (one, other) = (sum(f, a), sum(f, b));
+    match (one, other) {
+        (Some([x, y]), Some([z, w])) => {
+            if x == z {
+                return Some((y, w));
+            } else if x == w {
+                return Some((y, z));
+            } else if y == z {
+                return Some((x, w));
+            } else if y == w {
+                return Some((x, z));
+            }
+        }
+        _ => {}
+    }
+    let zero = f.number(f.type_of(a), 0);
+    let rest = |l: Option<[Value; 2]>, v: Value| {
+        let [x, y] = l?;
+        (x == v).then_some(y).or((y == v).then_some(x))
+    };
+    rest(one, b).or(rest(other, a)).map(|v| (v, zero))
 }
 /// What says the opposite: for `<` and `<=` with the two sides changed. Not for `<` of floats: neither may be true.
 fn negated(o: Compare) -> Option<Compare> {
@@ -225,6 +313,11 @@ fn compare(f: &mut Func, o: Compare, a: Value, b: Value) -> Simpler {
             || f.constant(a).is_some() == f.constant(b).is_some() && a > b)
     {
         return To(Pure::Compare(o, b, a));
+    }
+    if matches!(o, Equal | NotEqual) && f.constant(b).is_none() {
+        if let Some((x, y)) = without_common(f, a, b) {
+            return To(Pure::Compare(o, x, y));
+        }
     }
     match (o, f.constant(b)) {
         // Nothing is below 0, and all is at least that.
