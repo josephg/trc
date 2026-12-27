@@ -461,7 +461,7 @@ impl Fx<'_> {
         self.szd = 0;
         self.where_bounds(&mut l);
         // `type A<T>= ..`: the lexer has read `>=`.
-        if self.p != at && matches!(self.t(), k::GE | k::SHREQ) {
+        if matches!(self.t(), k::GE | k::SHREQ) && g.ends_in_eq(at, self.p) {
             self.p += 1;
         } else {
             self.want(k::EQ, "`=`");

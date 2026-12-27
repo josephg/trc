@@ -2745,7 +2745,7 @@ impl<'g> Fx<'g> {
                 fail(q + 1, "bounds cannot be used in this context");
             }
             if self.g.tok(q) == k::COLON {
-                return;
+                return self.g.life_bounds(q + 1);
             }
             fail(q, "expected one of `,`, `:`, or `>`");
         }
