@@ -37,7 +37,7 @@ znver4,znver5 units=Zn4ALU0123*1 ADC64rr ADC32rr ADC64ri8 ADC32ri8 ADC64ri32 ADC
 znver4,znver5 units=Zn4ALU03*1 SETCCr # measured, Tables
 znver4,znver5 uops=1 latency=1 units=Zn4ALU0123*1 TZCNT64rr TZCNT32rr TZCNT64rm TZCNT32rm BSF64rr BSF32rr BSR64rr BSR32rr # measured, Tables
 znver4,znver5 uops=1 latency=1 units=Zn4ALU0123*1 LEA64r LEA64_32r # measured, Tables; not with base, index and offset
-znver4,znver5 latency=3,4 units=Zn4ALU1*1 MUL64r MUL64m # measured, Tables: the high half is one later; one per cycle
+znver4,znver5 latency=3,4 units=Zn4ALU1*1 MUL64r MUL64m MUL32r MUL32m # measured, Tables: the high half is one later; one per cycle
 znver4,znver5 units=Zn4Store*1,Zn4AGU012*1 MOV64mr MOV32mr MOV16mr MOV8mr MOV64mi32 MOV32mi MOV16mi MOV8mi # measured, [Zen 4] 2.12: two per cycle, if they are side by side
 znver2,znver3,znver4,znver5 latency=0 units=- NOOP NOOPL NOOPW NOOPQ NOOPLr NOOPQr NOOPWr # Tables: no unit
 # These depend on the numbers that are divided; here for small ones.

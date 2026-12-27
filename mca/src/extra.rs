@@ -118,6 +118,8 @@ pub struct Extra {
     pub writes: CacheWrites,
     /// [Zen 4] 2.9.5: a nop and what follows it are one operation.
     pub joins_nops: bool,
+    /// The units for a joined jump whose first instruction also writes a register, if these are others than for jumps.
+    pub jumps_with_result: Option<&'static str>,
     /// Physical registers, where LLVM's model has none.
     pub files: Option<Files>,
 }
@@ -157,6 +159,7 @@ pub static PROCESSORS: [Extra; 8] = [
         loads: None,
         writes: CacheWrites::AsInLlvm,
         joins_nops: false,
+        jumps_with_result: None,
         files: Some(Files { integer: 168, vector: 168 }),
     },
     Extra {
@@ -177,6 +180,7 @@ pub static PROCESSORS: [Extra; 8] = [
         loads: None,
         writes: CacheWrites::AsInLlvm,
         joins_nops: false,
+        jumps_with_result: None,
         files: Some(Files { integer: 180, vector: 168 }),
     },
     Extra {
@@ -197,6 +201,7 @@ pub static PROCESSORS: [Extra; 8] = [
         loads: None,
         writes: CacheWrites::AsInLlvm,
         joins_nops: false,
+        jumps_with_result: None,
         files: Some(Files { integer: 280, vector: 224 }),
     },
     Extra {
@@ -217,6 +222,7 @@ pub static PROCESSORS: [Extra; 8] = [
         loads: None,
         writes: CacheWrites::AsInLlvm,
         joins_nops: false,
+        jumps_with_result: None,
         files: Some(Files { integer: 280, vector: 332 }),
     },
     Extra {
@@ -237,6 +243,7 @@ pub static PROCESSORS: [Extra; 8] = [
         loads: Some(2), // [Agner] 22.9
         writes: CacheWrites::One,
         joins_nops: false,
+        jumps_with_result: None,
         files: None,
     },
     Extra {
@@ -257,6 +264,7 @@ pub static PROCESSORS: [Extra; 8] = [
         loads: None,
         writes: CacheWrites::AsInLlvm,
         joins_nops: false,
+        jumps_with_result: Some("Zn3ALU03"),
         files: None,
     },
     Extra {
@@ -266,7 +274,7 @@ pub static PROCESSORS: [Extra; 8] = [
         forwarding: Forwarding {
             write: Cycles { integer: 3, vector: 4, wide: 5 },
             read: Cycles { integer: 4, vector: 5, wide: 5 },
-            blocked: 12,
+            blocked: 13,
             mirrors: true,
         },
         dirty: Dirty::Merge, // [Zen 4] 2.11.6, [Agner] 24.11
@@ -277,6 +285,7 @@ pub static PROCESSORS: [Extra; 8] = [
         loads: None,
         writes: CacheWrites::Pairs, // [measured], tests/snippets.s: store-wide and others
         joins_nops: true,
+        jumps_with_result: Some("Zn4ALU03"), // [measured], tests/snippets.s: fuse-add-jump, wide-alu
         files: None,
     },
     Extra {
@@ -297,6 +306,7 @@ pub static PROCESSORS: [Extra; 8] = [
         loads: None,
         writes: CacheWrites::AsInLlvm,
         joins_nops: false,
+        jumps_with_result: Some("Zn4ALU03"),
         files: None,
     },
 ];

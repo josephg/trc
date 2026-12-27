@@ -24,7 +24,10 @@
 #include <sys/ucontext.h>
 #include <unistd.h>
 
-enum { PAGE = 4096, ROUNDS = 100, REPEATS = 400, MAPS = 24, CODE = 1 << 16 };
+#ifndef ROUNDS
+#define ROUNDS 100
+#endif
+enum { PAGE = 4096, REPEATS = 400, MAPS = 24, CODE = 1 << 16 };
 
 static void *mapped[MAPS];
 static int maps; /* A loop that touches more pages than MAPS does not stay in the first cache, and fails. */
@@ -32,8 +35,9 @@ static sigjmp_buf failed;
 static uint8_t *code;
 static struct perf_event_mmap_page *counter;
 
-/* Where the registers point at first: far apart, and at different places of a page. */
-static uint64_t start_of(int reg) { return 0x100000000ull + reg * 0x10000000ull + (reg % 4) * 4096 + reg * 256; }
+/* Where the registers point at first: far apart, and at different places of a page, no two of them a multiple of 1,024 bytes
+   apart: then a read seems to depend on a write (Agner Fog, microarchitecture.pdf, 24.16). */
+static uint64_t start_of(int reg) { return 0x100000000ull + reg * 0x10000000ull + (reg % 4) * 4096 + reg * 320; }
 
 /* What is in memory: each number points at one of 16 places on pages of their own. So a loop that follows pointers has few of them. */
 static uint64_t pointer_at(uint64_t *place) { return 0x300000000ull + ((uint64_t)place >> 3) % 16 * (4096 + 64); }

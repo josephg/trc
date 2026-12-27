@@ -104,7 +104,7 @@ impl<'a> Program<'a> {
             }
             let jump = insts.get(at + 1).filter(|x| extra.fusion.joins(inst, x));
             let mut what = match jump {
-                Some(jump) => join(inst, jump, model),
+                Some(jump) => join(inst, jump, model, extra),
                 None => corrected(inst, model),
             };
             if let Ok(what) = &mut what {
@@ -164,7 +164,7 @@ fn corrected(inst: &Inst, model: &Model) -> Result<Description, Unsupported> {
 }
 
 /// A comparison and the jump behind it, as one operation of a unit for jumps, with the load of the comparison.
-fn join(first: &Inst, jump: &Inst, model: &Model) -> Result<Description, Unsupported> {
+fn join(first: &Inst, jump: &Inst, model: &Model, extra: &Extra) -> Result<Description, Unsupported> {
     let mut what = corrected(first, model)?;
     let mut costs = (**model.costs(first).ok_or(Unsupported::Processor)?).clone();
     let of_jump = model.costs(jump).ok_or(Unsupported::Processor)?;
@@ -190,12 +190,11 @@ fn join(first: &Inst, jump: &Inst, model: &Model) -> Result<Description, Unsuppo
             None => costs.needs.push(*need),
         }
     }
-    if let (Some(jumps), Some(compares), 1..) = (jumps, compares, first.form.defs) {
-        // What also writes a register needs a unit that does both. Zen has one for jumps alone.
-        let both = jumps & compares;
-        if let Some(n) = model.masks().iter().position(|x| x.members() == both) {
-            costs.needs.push(Need { resource: ResourceId(n), cycles: 1 });
-        }
+    if let (Some(name), 1..) = (extra.jumps_with_result, first.form.defs) {
+        // What also writes a register needs a unit that does both, and not the one for jumps alone.
+        let resource = ResourceId(model.resources.iter().position(|x| x.name == name).expect("it is in data/"));
+        costs.needs.retain(|x| Some(units(x)) != jumps);
+        costs.needs.push(Need { resource, cycles: 1 });
     }
     what.add_resources(&costs, model);
     Ok(what)

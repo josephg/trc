@@ -55,8 +55,8 @@ pub struct WriteState {
     /// It changes a part of a register, whose last write has not started.
     waits_for_whole: bool,
     whole_cycles_left: u32,
-    /// A later write to a part of the register.
-    partial: Option<WriteId>,
+    /// Later writes to a part of the register. After a move that is not executed there may be several.
+    partials: Vec<WriteId>,
     /// Who reads it, and how many cycles before the end they need it.
     users: Vec<(ReadId, i32)>,
     /// Who reads it from the cache, and so waits until it is retired, and how many cycles more.
@@ -90,7 +90,7 @@ impl WriteState {
     }
 
     fn number_of_users(&self) -> usize {
-        self.users.len() + self.partial.is_some() as usize
+        self.users.len() + self.partials.len()
     }
 }
 
@@ -293,7 +293,7 @@ impl Window {
         match state.cycles_left {
             Some(left) => self.write_mut(partial).whole_started(left.max(0) as u32),
             None => {
-                state.partial = Some(partial);
+                state.partials.push(partial);
                 self.write_mut(partial).waits_for_whole = true;
             }
         }
@@ -312,11 +312,11 @@ impl Window {
             let latency = instruction.what.writes[index].latency as i32;
             let state = &mut instruction.writes[index];
             state.cycles_left = Some(latency);
-            let partial = state.partial;
+            let partials = std::mem::take(&mut state.partials);
             for (read, advance) in std::mem::take(&mut state.users) {
                 self.reader_started(read, (latency - advance).max(0) as u32);
             }
-            if let Some(partial) = partial {
+            for partial in partials {
                 self.write_mut(partial).whole_started(latency as u32);
             }
         }

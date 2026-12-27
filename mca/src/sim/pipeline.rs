@@ -88,6 +88,9 @@ struct Rest {
     uops: u32,
 }
 
+/// No instruction takes so long.
+const STUCK: u32 = 100_000;
+
 pub struct Pipeline<'a> {
     model: &'a Model,
     window: Window,
@@ -96,6 +99,7 @@ pub struct Pipeline<'a> {
     reorder_free: u32,
     slots: u32,
     rest: Option<Rest>,
+    last_retired: u32,
     blocked_until: u32,
     dispatched_uops: u32,
     issued_uops: u32,
@@ -120,6 +124,7 @@ impl<'a> Pipeline<'a> {
             reorder_free: model.reorder_buffer,
             slots: 0,
             rest: None,
+            last_retired: 0,
             blocked_until: 0,
             dispatched_uops: 0,
             issued_uops: 0,
@@ -140,6 +145,8 @@ impl<'a> Pipeline<'a> {
                 next = program.next();
             }
             self.end_cycle();
+            let idle = self.trace.cycles - self.last_retired;
+            assert!(idle < STUCK, "nothing retired for {idle} cycles: a mistake in the simulation");
         }
         self.trace
     }
@@ -203,6 +210,7 @@ impl<'a> Pipeline<'a> {
             self.reorder_free += self.entries(&what);
             self.window.retire();
             self.trace.times_of(seq).retired = self.trace.cycles;
+            self.last_retired = self.trace.cycles;
             retired += 1;
         }
     }
