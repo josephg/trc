@@ -26,8 +26,15 @@ enum Binds {
     No,
     /// Bound by the type itself, a pointer or an object, which says which one.
     Type,
+    /// In the result of such a type: the only one that its arguments name, which the type does not bind.
+    Around(u32),
     /// Bound by the demand: each has a number.
     Demand,
+}
+impl Binds {
+    fn by_type(self) -> bool {
+        matches!(self, Binds::Type | Binds::Around(_))
+    }
 }
 /// What an alias, struct .. is given for its parameters.
 struct Given<'a> {
@@ -63,6 +70,18 @@ impl<'a> Scope<'a> {
             at = at.around?;
         }
     }
+    /// For the result of a type with arguments that has named `takes` in these.
+    fn gives(&self, takes: &[u32]) -> Scope<'_> {
+        let one = takes.first().filter(|x| **x != NONE && takes.iter().all(|y| y == *x));
+        let binds = one.map_or(Binds::Type, |x| Binds::Around(*x));
+        Scope {
+            lifes: self.lifes.clone(),
+            given: None,
+            around: self.around,
+            binds,
+            here: self.here,
+        }
+    }
     fn within(around: &'a Scope<'a>, lifes: Vec<Region>, binds: Binds) -> Self {
         Scope { lifes, given: None, around: Some(around), binds, here: around.here }
     }
@@ -86,6 +105,8 @@ struct Laying {
     /// What the header says: `Self: Tr<'a, X>`; of a fn of a trait that trait.
     of: Option<Ask>,
     me: Ty,
+    /// What the type with arguments that is laid out has named so far in these: `NONE` for one that it binds.
+    takes: Vec<u32>,
     /// Of the demand that is laid out: how many lifetimes it binds, those of `Fn(..)`, and what its result leaves out.
     bound: u32,
     /// As in `Record`.
@@ -104,6 +125,7 @@ impl Laying {
             late: vec![],
             of: None,
             me,
+            takes: vec![],
             bound: 0,
             among: vec![],
             bound_in: vec![],
@@ -474,16 +496,20 @@ impl Fx<'_> {
         let mut counts = true;
         let r = match x {
             Life::Static => {
+                w.takes.push(STATIC);
                 let mut around = scope.around;
-                counts = scope.binds != Binds::Type;
+                counts = !scope.binds.by_type();
                 while let Some(s) = around {
-                    counts &= s.binds != Binds::Type;
+                    counts &= !s.binds.by_type();
                     around = s.around;
                 }
                 STATIC
             }
-            Life::LeftOut if scope.binds == Binds::Type => return BOUND,
-            Life::Header(_) if scope.binds == Binds::Type => return BOUND,
+            Life::LeftOut if scope.binds.by_type() => {
+                w.takes.push(NONE);
+                return if let Binds::Around(x) = scope.binds { x } else { BOUND };
+            }
+            Life::Header(_) if scope.binds.by_type() => return BOUND,
             Life::LeftOut if scope.binds == Binds::Demand => {
                 if let Some(only) = w.bound_out {
                     return only.unwrap_or(UNKNOWN);
@@ -503,11 +529,15 @@ impl Fx<'_> {
             Life::Object => return UNKNOWN,
             Life::Named(_) | Life::Header(_) => loop {
                 // One that nothing around declares is that of a `for<..>` which the type begins with.
-                let Some(s) = at else { return BOUND };
+                let Some(s) = at else {
+                    w.takes.push(NONE);
+                    return BOUND;
+                };
                 if let Some(r) = s.lifes.iter().find(|r| r.life == x) {
+                    w.takes.push(if r.is < BOUND { r.is } else { NONE });
                     break r.is;
                 }
-                counts &= s.binds != Binds::Type;
+                counts &= !s.binds.by_type();
                 at = s.around;
             },
         };
@@ -630,10 +660,18 @@ impl Fx<'_> {
                 };
                 let bound = |x: &Life| Region { life: *x, is: BOUND };
                 let inner = Scope::within(scope, lifes.iter().map(bound).collect(), Binds::Type);
-                let l = g.tuple_of(e).to_vec();
-                for (t, tree) in l.iter().zip(&types) {
-                    self.lay(*t, tree, &inner, STATIC, w, out)?;
+                // Behind the result stand marks for the ABI.
+                let l: Vec<Ty> = g.tuple_of(e).iter().copied().filter(|t| *t != t::CABI).collect();
+                let takes = std::mem::take(&mut w.takes);
+                for (i, (t, tree)) in l.iter().zip(&types).enumerate() {
+                    if i + 1 == l.len() {
+                        let gives = inner.gives(&w.takes);
+                        self.lay(*t, tree, &gives, STATIC, w, out)?;
+                    } else {
+                        self.lay(*t, tree, &inner, STATIC, w, out)?;
+                    }
                 }
+                w.takes = takes;
                 Ok(())
             }
             Of::Item { it, args } => self.lay_item(t, (it, self.type_in(args, scope)), tree, scope, w, out),
@@ -683,7 +721,11 @@ impl Fx<'_> {
                 self.unknown(*part, &mut out.l, &mut out.tys);
                 continue;
             }
-            let x = &g.adts[adt.ok_or("default of no struct")? as usize];
+            let Some(adt) = adt else {
+                self.lay(*part, &Tree::nothing(), scope, STATIC, w, out)?;
+                continue;
+            };
+            let x = &g.adts[adt as usize];
             let defaults = self.defaults_of(x.gt, x.module);
             let names = if x.lt == 0 { vec![] } else { own_lifes(g, x.lt) };
             let lifes = names.into_iter().zip(own);
@@ -787,6 +829,7 @@ impl Fx<'_> {
         }
         let from = out.l.len();
         let mut given = types.iter().filter(|x| bind(x).is_none());
+        let around = std::mem::take(&mut w.takes);
         if calls {
             let takes = parts.first().ok_or("object of a closure")?;
             parts = g.tuple_of(*takes).to_vec();
@@ -800,10 +843,15 @@ impl Fx<'_> {
         for (it, t) in items.iter().zip(gives) {
             let named = types.iter().find(|x| bind(x) == Some(g.atys[*it as usize].name));
             match if calls { given.next() } else { named } {
+                Some(tree) if calls => {
+                    let gives = inner.gives(&w.takes);
+                    self.lay(t, tree, &gives, STATIC, w, out)?
+                }
                 Some(tree) => self.lay(t, tree, &inner, STATIC, w, out)?,
                 None => self.unknown(t, &mut out.l, &mut out.tys),
             }
         }
+        w.takes = around;
         if calls && types.is_empty() {
             // `dyn Call` of `trait Call = Fn(&u8) -> u8`
             out.l[from..].iter_mut().filter(|x| **x == UNKNOWN).for_each(|x| *x = BOUND);
@@ -904,7 +952,10 @@ impl Fx<'_> {
             let mut l: Vec<u32> = lent.iter().chain(&regions).chain(within).copied().collect();
             l.resize(o.n as usize, UNKNOWN);
             out.l.extend(l);
-            if !regions.is_empty() || pats.iter().chain(lists.iter().map(|x| &x.1)).flatten().any(is_region) {
+            let within: Vec<u32> = pats.iter().chain(lists.iter().map(|x| &x.1)).flatten().copied().collect();
+            // Where a bound has to say it, see `fill_by_bounds`, nothing is said.
+            let known = !regions.contains(&UNKNOWN) && !within.contains(&UNKNOWN);
+            if known && (!regions.is_empty() || within.iter().any(is_region)) {
                 let args = pats.into_iter().chain(lists.into_iter().map(|x| x.1));
                 let args = args.map(|l| alone(l, &out.tys, &out.of)).collect();
                 say_of(&mut out.of, lifetimes::Of { ty: t, lifes: regions, args });
@@ -1140,9 +1191,10 @@ impl Fx<'_> {
             let own = |x: &u32| *x != STATIC && *x < BOUND;
             for demand in &x.demands {
                 match demand {
-                    Demand::Lasts { life, .. } => {
+                    Demand::Lasts { whose, life } => {
                         let r = self.region_of(*life, scope, w);
-                        h.outlives.push(r);
+                        // Not that of one within its bounds.
+                        h.outlives.extend((whose.ty != NONE).then_some(r));
                         h.may.extend(Some(r).filter(own));
                     }
                     Demand::Is(is) => {
@@ -1357,11 +1409,13 @@ impl Fx<'_> {
         let of = who.of.clone();
         let (lifes, trees) = x.tree.parts();
         let mut r = Ask::plain(x.whose.ty, x.tr);
-        if self.life_slots(x.whose.ty) != 0 {
+        // `<Ph<&'a T> as Tr>::Item` may be read as what it is; else what is said of it is kept.
+        if self.life_slots(x.whose.ty) == 0 {
+            r.who = self.nz_or(x.whose.ty);
+        }
+        if self.life_slots(r.who) != 0 {
             r.own = own;
         } else {
-            // `<Ph<&'a T> as Tr>::Item` may be read as what it is.
-            r.who = self.nz_or(x.whose.ty);
             r.said = Some(who).filter(|_| !own.is_empty());
         }
         let inner = |binds| Scope::within(scope, names.clone(), binds);
