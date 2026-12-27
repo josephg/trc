@@ -92,6 +92,7 @@ mod jitter;
 mod jobs;
 mod json;
 mod keys;
+mod keywords;
 mod known;
 mod labels;
 mod layout;
@@ -120,6 +121,7 @@ mod objs;
 mod opt;
 mod opts;
 mod order;
+mod other_type;
 mod outlive;
 mod par;
 mod placeholders;
@@ -230,7 +232,7 @@ fn main() {
                 };
             }
             opts::end_of_report();
-            memory::end(internal::tell(c))
+            std::process::exit(internal::tell(c))
         })
         .unwrap()
         .join()

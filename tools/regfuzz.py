@@ -646,6 +646,14 @@ def join(ps): return PRE + ''.join(f'mod p{s} {{ use super::*;\n{x}}}\n' for s, 
 def sh(*c, t=20): 
     try: return subprocess.run(['bash', '-c', f'ulimit -t {t}; exec "$@"', 'sh', *c], capture_output=True, text=True, timeout=t * 6)
     except subprocess.TimeoutExpired: return subprocess.CompletedProcess(c, 99, '', 'timeout')
+def ended(p):
+    """How a process has ended, and what it said."""
+    how = 'timeout' if p.returncode == 99 else f'signal {-p.returncode}' if p.returncode < 0 else f'signal {p.returncode - 128}' if p.returncode > 128 else f'exit {p.returncode}'
+    return f'{how}: {p.stderr[:600]}'
+def has_room(folder):
+    """A full disk looks like a compiler that fails."""
+    free = shutil.disk_usage(folder).free
+    if free < 1 << 30: sys.exit(f'regfuzz: only {free >> 20} MB are free in {folder}')
 RUSTC = ['rustc', '--crate-name', 'x', '--edition', '2021', '-A', 'warnings', '-A', 'arithmetic_overflow', '-A', 'unconditional_panic', '-A', 'dangerous_implicit_autorefs', '-C', 'panic=abort']
 MODES = [('debug', ['-C', 'debug-assertions=on']), ('release', ['-C', 'opt-level=2'])]
 def fresh(f):
@@ -667,7 +675,7 @@ def oracle(f, ps):
             if len(keep) == len(ps): return None, ps, bad, f'rustc {name}: {p.stderr[:600]}'
             bad += len(ps) - len(keep); ps = keep
         res.append(sh(f + '.' + name) if ps else subprocess.CompletedProcess([], 0, '', ''))
-    if any(r.returncode for r in res): return None, ps, bad, f'exit {[r.returncode for r in res]} of the programs of rustc'
+    if any(r.returncode for r in res): return None, ps, bad, 'the programs of rustc: ' + ', '.join(ended(r) for r in res)
     for i, (x, y) in enumerate(zip(res[0].stdout.split('\n'), res[-1].stdout.split('\n'))):
         if x != y: print(f'note: rustc does not agree with itself about seed {ps[i // LINES][0]}:{i % LINES // 3}; debug counts') # `-(-(1e9 * (0.0 / x)) + 2.5)` for 0: LLVM drops the NaN
     return res[0].stdout, ps, bad, None
@@ -675,7 +683,7 @@ PASSES = 'floats div arrays inline split values cse jumps loops modes drops sele
 def ours(f, src, t, off=''):
     """What the program prints as we compile it; `off`: without this optimisation."""
     o = f'{f}_{t or "host"}{off}'; open(o + '.rs', 'w').write(src); p = sh(*([a.cc, *a.flags.split(), *(['-C', f'opt=-{off}'] if off else [])] if a.cc != 'rustc' else RUSTC + MODES[1][1]), o + '.rs', '-o', fresh(o), *(['--target', t] if t else []))
-    if p.returncode: return None, f'compiler: {p.returncode} {p.stderr[:300]}'
+    if p.returncode: return None, f'compiler: {ended(p)}'
     q = sh(*(['wasmtime', 'run'] if 'wasm' in t else []), o); return q.stdout, f'exit {q.returncode}' if q.returncode else ''
 def one(first):
     f = f'{D}/{first}'; ps = [(s, KIND(s).text()) for s in range(first, min(first + a.b, a.s + a.n))]; n = len(ps); sha = hashlib.sha1(join(ps).encode()).hexdigest(); found = []; bad = 0
@@ -685,7 +693,8 @@ def one(first):
         ok = set(map(int, x[1].split())); ps = [p for p in ps if p[0] in ok]; want = x[2]; bad = n - len(ps)
     else:
         want, ps, bad, err = oracle(f, ps)
-        if err: return [f'{first}: {err}'], 0, bad
+        # Nothing to compare with: ours was not even asked. A program of the generator that overflows, mostly.
+        if err: print(f'INVALID {first}: {err}'); return [], 0, bad + len(ps)
     if a.save: open(f'{a.save}/{first}', 'w').write(f'{sha}\n{" ".join(str(s) for s, _ in ps)}\n{want}')
     for t, off in [(t, off) for t in a.t.split(',') for off in ([''] + PASSES if a.passes else [''])]:
         w = want.split('\n'); where = f'{t} -{off}' if off else t
@@ -748,7 +757,7 @@ if __name__ == '__main__':
     ap.add_argument('--save'); ap.add_argument('--expect'); ap.add_argument('--reduce'); ap.add_argument('--show', type=int); ap.add_argument('--layers', action='store_true'); ap.add_argument('--passes', action='store_true'); a = ap.parse_args(); KIND = Layers if a.layers else Gen
     if a.show is not None: print(join([(a.show, KIND(a.show).text())])); sys.exit()
     if a.save: os.makedirs(a.save, exist_ok=True)
-    D = tempfile.mkdtemp()
+    D = tempfile.mkdtemp(); has_room(D)
     if a.reduce: s, _, i = a.reduce.partition(':'); reduce(int(s), int(i) if i else None); sys.exit()
     with ThreadPoolExecutor(a.j) as ex: res = list(ex.map(one, range(a.s, a.s + a.n, a.b)))
     bad = [x for r in res for x in r[0]]

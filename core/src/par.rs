@@ -166,17 +166,6 @@ pub fn par(n: usize, f: impl Fn(usize) + Sync) {
         std::panic::resume_unwind(e);
     }
 }
-/// `f(worker)` on `n` threads, of which only the caller's has to come back. Then this is over, and there are no workers
-/// any more.
-#[cfg(target_os = "linux")]
-pub fn last(n: usize, f: fn(usize)) {
-    let work = Work { run: Box::leak(Box::new(f)), wanted: None };
-    let job = Arc::new(Job { work, left: AtomicUsize::new(n), main: current(), panic: Mutex::new(None) });
-    for s in &SEATS[1..n] {
-        s.give(&job);
-    }
-    f(0)
-}
 /// `f(state, i)` for all `i < n`, on several threads that each have a state; the results in order.
 pub fn map<S, R: Send>(
     threads: usize,

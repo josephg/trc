@@ -33,6 +33,10 @@ pub mod odd {
     pub const SUFFIX: u32 = tok(k::ODD, 4);
     /// A value that fits everywhere, in the place of a wrong part, see recover.rs.
     pub const ANYTHING: u32 = tok(k::ODD, 5);
+    /// `<-` and `...`, which are two tokens in the text: what `G::glued` tells the macros. The parser has no use for
+    /// them.
+    pub const LEFT_ARROW: u32 = tok(k::ODD, (1 << 26) - 1);
+    pub const DOT3: u32 = tok(k::ODD, (1 << 26) - 2);
     /// The first of `n` tokens that stand for a type or bound of which nothing is known, see lenient.rs.
     pub const fn wrong(n: u32) -> u32 {
         tok(k::ODD, 5 + n)
@@ -735,6 +739,11 @@ pub fn lex(
 /// numbers and strings in between: what `lex` says, only sooner. `line`: the number of the line and where it begins.
 pub fn nth(src: &[u8], p: usize, mut n: u32, line: &mut (u32, usize)) -> Option<usize> {
     let at = |i: usize| src[i]; // behind the last token are 128 NUL bytes, and those end it
+                                // It may be the second half of a `<-` or `...` itself, and what follows does not begin
+                                // with that.
+    if n != 0 && p != 0 && matches!(&src[p - 1..p + 2], [b'<', b'-', b'>' | b'='] | b"...") {
+        return None;
+    }
     let (mut base, mut prev, mut skip) = (p, 0, 0);
     loop {
         let (id, ws, nl) = classify(block(src, base));
@@ -795,6 +804,10 @@ pub fn nth(src: &[u8], p: usize, mut n: u32, line: &mut (u32, usize)) -> Option<
                 continue;
             }
             let t = if c < 128 { PUNCT[c as usize] } else { return None };
+            // `lex` has read `<-` and `...` whole when it comes to what is behind them.
+            if matches!(&src[p..p + 4], [b'<', b'-', b'>' | b'=', _] | b"....") {
+                return None;
+            }
             let e = p + if t[0] == 0 {
                 match c {
                     b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'#' | b'$' | b'?' | b'~' => 1,
@@ -1467,11 +1480,23 @@ fn lex1<const POS: bool, const AT: bool>(
                         );
                         tail = st + 3;
                         seek!(st + 3);
+                    } else if e == b'.' && c == b'.' {
+                        // `...`, see `G::glued`: what comes behind it does not begin with its last `.`.
+                        push!(k::DOT2, st);
+                        push!(k::DOT, st + 2);
+                        tail = st + 3;
+                        seek!(st + 3);
                     } else {
                         two!(t[2])
                     }
                 } else if d == b'>' && (c == b'-' || c == b'=') {
                     two!(if c == b'-' { k::ARROW } else { k::FATARROW })
+                } else if c == b'<' && d == b'-' {
+                    // `<-`, the same: in `<->` there is no `->`.
+                    push!(k::LT, st);
+                    push!(k::MINUS, st + 1);
+                    tail = st + 2;
+                    seek!(st + 2);
                 } else {
                     push!(t[0] as u32, st)
                 }
@@ -2292,6 +2317,37 @@ fn classify_matches_the_class_table() {
                     classify(&b),
                     (bits(|x| CLASS[x as usize] & 1 != 0), bits(|x| CLASS[x as usize] & 8 != 0), bits(|x| x == b'\n')),
                     "byte {c} at {at}"
+                );
+            }
+        }
+    }
+}
+
+/// `nth` counts signs by rules of its own: if it finds a token, it is where `lex` says.
+#[test]
+fn nth_finds_what_lex_does() {
+    let signs = b"<>=-.&|:+*!, ";
+    let syms = Syms::new(1 << 12, 0);
+    for i in 0..signs.len().pow(4) {
+        let mut text = b"a".to_vec();
+        text.extend((0..4).map(|k| signs[i / signs.len().pow(k) % signs.len()]));
+        text.extend(b"b c");
+        let end = text.len();
+        text.resize(end + 256, 0);
+        let (mut tokens, mut places) = (vec![0; 64], vec![]);
+        let count = match lex(&text, 0, end, &mut tokens, &syms, Some(&mut places), None) {
+            Ok(count) => count,
+            Err(e) => panic!("`{}`: {}", String::from_utf8_lossy(&text[..end]), e.1),
+        };
+        assert!(count >= 3);
+        for from in 0..count {
+            for to in from..count {
+                let found = nth(&text, places[from] as usize, (to - from) as u32, &mut (1, 0));
+                assert!(
+                    found.is_none_or(|at| at == places[to] as usize),
+                    "from token {from} to {to} of `{}`: {found:?}, not {}",
+                    String::from_utf8_lossy(&text[..end]),
+                    places[to]
                 );
             }
         }

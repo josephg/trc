@@ -4,7 +4,7 @@ use crate::codes::ByText;
 use crate::fail::{unless_wrong, Remark};
 use crate::glob::*;
 use crate::lex::Token;
-use crate::lex::{k, kw, s};
+use crate::lex::{k, kw, odd, s};
 use crate::spans;
 
 /// A line for each text: what is marked, the text as in `codes.txt`, and what stands beside the mark, where `{0}` is
@@ -97,7 +97,11 @@ pub fn stretch(g: &G, q: u32, extent: Extent, msg: &str) -> (usize, usize) {
     if extent == Extent::Meta {
         return (g.offset(q), behind_meta(&g.src, g.offset(q)));
     }
-    let end = unless_wrong(|| behind(g, q, extent, msg)).unwrap_or(q + 1).max(q + 1);
+    let mut end = unless_wrong(|| behind(g, q, extent, msg)).unwrap_or(q + 1).max(q + 1);
+    // `$name` in a macro is one thing.
+    if end > q + 1 && g.tok(end - 1) == odd::DOLLAR && g.tok(end).kind() == k::IDENT {
+        end += 1;
+    }
     let last = if matches!(g.tok(end), k::SHR | k::SHREQ) && is_half_open(g, q, end) {
         g.offset(end) + 1
     } else {

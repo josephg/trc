@@ -61,3 +61,32 @@ Cycles, times those of `rustc -O2`; before and with the branch `faster2`. The ge
 | vec_tree | 1.52 | 1.51 |
 | vm | 1.31 | 1.30 |
 | **all** | 1.61 | 1.59 |
+
+## What the passes keep and assume (notes, begun 28 December 2026, not finished)
+
+Read so far: `split`, `merge`, `chain`, `one_place`, and of `values` the part up to `ver`. Not read: the rest of `values` (what is computed again, memory, loops), `expand`, `constants`, `selects`,
+`unread`, `finish`. No fault was found in what was read; that is no proof.
+
+**The verifier.** `verify::verify` runs once, on the result of `finish`, in builds with debug assertions and with `VERIFY=1`: each value is made before its use and on every way there, locals reach
+their uses and the ends of loops, copies fit their places, results of calls go to locals, uses and jumps are counted right. What it does not see:
+- which pass was at fault: all is told as "after inlining". The order is `expand`, `merge`, `constants`, `chain`, `split`, `values`, `one_place`, `selects`, `lanes_named`, `unread`, `finish`;
+- types of operands: only that a float and an integer do not meet in a `SET`, not that `ADD` of 64 bits gets a value of 32, or a `STORE` a float for an integer;
+- whether both halves of a pair are written;
+- what a pass knows of memory: a value that is taken for one read earlier leaves nothing to check.
+
+**split.** A local in memory becomes one local per part if its address goes nowhere and each access fits a part. Two parts that overlap, more than 16, or a copy that cuts one in two: the local stays
+whole. `leaves` says which parts a type has; it assumes that bytes outside of them mean nothing, and refuses unions with gaps and enums whose variants overlap with different sizes. The first
+type seen at a place is that of the part; `conv` has to turn the others into it.
+
+**merge** (only bodies with vectors). Local `d`, written once by a copy of `f`, becomes `f`, if `f` is written once, before it in the same block, and `d` is not read before that. Assumes that all
+accesses other than by name count as `leak`, and that what a panic drops is in `nodes`. The larger alignment of the two is kept. If a constant takes the place of a local, nothing compares the
+alignments: that is right only as long as the generator loads vectors unaligned (`vmem`: `vmovups`).
+
+**chain.** `f` becomes `d` if it lives in one block, from its first naming to a copy of all of it to `d`, and `d` is not named in between. If the address of `d` goes somewhere, nothing in between
+may get at memory by an address, call or panic (`wild`).
+
+**one_place.** The same across blocks: `f` is named for the last time where `d` is named first. Both have to be made anew in each round of the loop around them (`depth`), which assumes that nothing
+but a loop jumps back. To the place of the result only if the fn ends right behind the copy; with several such copies `clash` looks at all ways.
+
+**values**, first part. What is known of a local (`kn`) goes back by `log` where a label is reached by a single jump, and is forgotten at a label with several if it changed since the first of them. That
+relies on every change going through `note`. How loops are treated, at whose start later changes count too, was not read.

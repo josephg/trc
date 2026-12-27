@@ -369,6 +369,10 @@ pub struct Adt {
     pub asks: List,
 }
 impl Adt {
+    /// Not one of those that only the compiler knows, which have no text.
+    pub fn is_written(&self) -> bool {
+        self.tok != 0
+    }
     /// The type of the discriminant, if `#[repr(..)]` says one.
     #[inline]
     pub fn int_type(&self) -> Option<Ty> {

@@ -147,7 +147,6 @@ pub fn reserve(bytes: usize) -> Stretch {
     let n = bytes.next_multiple_of(PAGE);
     if END.load(Relaxed) - NEXT.load(Relaxed) < n {
         let p = reserve_one(ALL).p as usize;
-        BLOCKS.add(p, ALL);
         NEXT.store(p, Relaxed);
         END.store(p + ALL, Relaxed);
     }
@@ -327,10 +326,6 @@ pub fn map_shared(f: &std::fs::File, at: u64, n: usize) -> std::io::Result<&'sta
     if p as isize == -1 {
         return Err(std::io::Error::last_os_error());
     }
-    // Of a file any part may have been read.
-    for at in (0..n).step_by(64 << 20) {
-        FILES.add(p as usize + at, (n - at).min(64 << 20));
-    }
     Ok(Stretch { p: p as *mut u8, n }.own())
 }
 /// Mapped memory, the start and length of each piece. What finds no room is not in it.
@@ -414,11 +409,9 @@ fn empty(p: *mut u8, n: usize) -> bool {
     #[cfg(not(target_os = "linux"))]
     return unsafe { mmap(p as *mut c_void, n, 3, 0x1002 | 0x40 | 0x10, -1, 0) as usize == p as usize };
 }
-/// What was reserved, for `give_back` and `let_go`. All of it has room: Linux allows a process no more than 65530
+/// What was reserved, for `give_back`. All of it has room: Linux allows a process no more than 65530
 /// mappings. The part that is not used costs nothing.
 static MAPS: Pieces<65536> = Pieces::new();
-/// Files, only for `let_go`: each image that is opened stays for good, and a large program makes hundreds.
-static FILES: Pieces<1024> = Pieces::new();
 /// Memory that does not belong to one compilation, see `give_back`.
 pub fn reserve_kept(bytes: usize) -> Stretch {
     let p = reserve_one(bytes);
@@ -427,10 +420,8 @@ pub fn reserve_kept(bytes: usize) -> Stretch {
 }
 /// In the place where memory starts: it stays.
 const KEPT: usize = 1;
-/// The same: it is a part of one of `BLOCKS`.
+/// The same: it is a part of one of the mappings that `reserve` cuts tables from.
 const CUT: usize = 2;
-/// The mappings that `reserve` cuts tables from.
-static BLOCKS: Pieces<1024> = Pieces::new();
 /// How many pieces of `MAPS` there are.
 pub fn maps() -> usize {
     MAPS.len()
@@ -451,8 +442,7 @@ pub fn give_back(from: usize) {
                 .values_mut()
                 .for_each(|l| l.retain(|x| !(start..start + n).contains(x)));
             if p & CUT != 0 {
-                // Its addresses stay ours: in a hole the system would put the stack of a new thread, and `let_go`,
-                // which goes over the whole block, would clear that. Who still reads or writes there crashes.
+                // Its addresses stay ours, so nothing else gets there: who still reads or writes there crashes.
                 let flags = flags_of_reservation() | 0x10; // MAP_FIXED
                                                            // SAFETY: nobody uses it any more, as the caller says.
                 let p = unsafe { mmap(start as *mut c_void, n, 0, flags, -1, 0) };
@@ -470,161 +460,7 @@ pub fn give_back(from: usize) {
     }
     MAPS.taken.store(to, Release);
 }
-/// How many threads that are no workers still need the heap, see `aside`.
-static ASIDE: AtomicUsize = AtomicUsize::new(0);
-/// Does something small on a thread of its own, which does not come back.
+/// Does something small on a thread of its own, which nobody waits for.
 pub fn aside(f: impl FnOnce() + Send + 'static) {
-    ASIDE.fetch_add(1, AcqRel);
-    let r = std::thread::Builder::new().stack_size(64 << 10).spawn(move || {
-        f();
-        ASIDE.fetch_sub(1, AcqRel);
-        rest()
-    });
-    if r.is_err() {
-        ASIDE.fetch_sub(1, AcqRel);
-    }
-}
-/// For a thread that nobody needs any more: it touches nothing until the process ends.
-fn rest() -> ! {
-    loop {
-        std::thread::sleep(std::time::Duration::from_secs(1));
-    }
-}
-/// Waits until `f` is true, but not for long: a thread that is stopped from outside, or is gone, must not keep a
-/// process whose work is done. Was it?
-#[cfg(target_os = "linux")]
-fn soon(f: impl Fn() -> bool) -> bool {
-    let start = std::time::Instant::now();
-    while !f() {
-        if start.elapsed().as_millis() >= 50 {
-            return f();
-        }
-        std::thread::yield_now();
-    }
-    true
-}
-/// Ends the process. Linux gives the memory back on one thread, which takes 1 ms for 12 MB: if there is much, the
-/// workers that there are do most of it before. `STUCK=1` is for tests/threads.py: one of them does not come then,
-/// however much memory there is.
-pub fn end(code: i32) -> ! {
-    #[cfg(target_os = "linux")]
-    {
-        let much = || {
-            std::fs::read_to_string("/proc/self/statm").is_ok_and(|t| {
-                t.split(' ')
-                    .nth(1)
-                    .is_some_and(|n| n.parse().is_ok_and(|n: usize| n >= MUCH_LEFT >> 12))
-            })
-        };
-        STUCK.store(std::env::var_os("STUCK").is_some(), Relaxed);
-        if (2..=32).contains(&crate::par::size())
-            && (STUCK.load(Relaxed) || much())
-            && soon(|| ASIDE.load(Acquire) == 0)
-        {
-            extern "C" {
-                fn atexit(f: extern "C" fn()) -> i32;
-            }
-            // Runs when Rust has flushed its output, and before what was registered earlier: the profile of an
-            // instrumented build.
-            // SAFETY: it takes a fn.
-            unsafe { atexit(let_go) };
-        }
-    }
-    std::process::exit(code)
-}
-#[cfg(target_os = "linux")]
-const MUCH_LEFT: usize = 64 << 20;
-#[cfg(target_os = "linux")]
-static STUCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The workers do not come back: what they would wait with is gone too. So nothing here may use the heap or the stack
-/// of the caller.
-#[cfg(target_os = "linux")]
-extern "C" fn let_go() {
-    const PIECE: usize = 8 << 20;
-    /// Tables fill from the front: so many pieces of one, and then the rest, which is mostly empty, as the last.
-    const FRONT: usize = 8;
-    static HERE: AtomicUsize = AtomicUsize::new(0);
-    /// 0 while some are still to come, then for good either `ALL_HERE` or `GIVEN_UP`: who comes later touches nothing,
-    /// and the process ends the ordinary way.
-    static STATE: AtomicUsize = AtomicUsize::new(0);
-    const ALL_HERE: usize = 1;
-    const GIVEN_UP: usize = 2;
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    static DONE: AtomicUsize = AtomicUsize::new(0);
-    /// The blocks go in so many parts: which of their pages are there is not known, but that takes no time.
-    const PARTS: usize = 256;
-    fn blocks() -> usize {
-        if crate::project::on() {
-            BLOCKS.len() * PARTS
-        } else {
-            0
-        }
-    }
-    fn all() -> usize {
-        blocks() + (MAPS.len() + FILES.len()) * (FRONT + 1)
-    }
-    fn part(w: usize) {
-        if w == 1 && STUCK.load(Relaxed) {
-            rest();
-        }
-        // All of them: one that is not here may be starting, or ending its last piece of work, and needs the heap for
-        // that.
-        if HERE.fetch_add(1, AcqRel) + 1 == crate::par::size() {
-            let _ = STATE.compare_exchange(0, ALL_HERE, AcqRel, Acquire);
-        }
-        if w != 0 {
-            while STATE.load(Acquire) == 0 {
-                std::thread::yield_now();
-            }
-        } else if !soon(|| STATE.load(Acquire) != 0) {
-            let _ = STATE.compare_exchange(0, GIVEN_UP, AcqRel, Acquire);
-        }
-        if STATE.load(Acquire) == ALL_HERE {
-            loop {
-                let i = NEXT.fetch_add(1, Relaxed);
-                if i >= all() {
-                    break;
-                }
-                if i < blocks() {
-                    let b = &BLOCKS.list[i / PARTS];
-                    let n = b.1.load(Relaxed) / PARTS;
-                    // SAFETY: the process ends, and no worker touches any of it: see above.
-                    unsafe {
-                        madvise((b.0.load(Relaxed) + i % PARTS * n) as *mut c_void, n, 4);
-                    }
-                    DONE.fetch_add(1, Release);
-                    continue;
-                }
-                let i = i - blocks();
-                let count = MAPS.len() + FILES.len();
-                // Not all pieces of one after another, as they share what the kernel locks.
-                let (i, k) = (i % count, i / count);
-                let m = MAPS.list[..MAPS.len()].get(i).unwrap_or_else(|| &FILES.list[i - MAPS.len()]);
-                let (p, n) = (m.0.load(Relaxed), m.1.load(Relaxed));
-                if p & CUT != 0 && blocks() != 0 {
-                    DONE.fetch_add(1, Release);
-                    continue;
-                }
-                let p = p & !(KEPT | CUT);
-                let (at, end) = ((k * PIECE).min(n), if k == FRONT { n } else { ((k + 1) * PIECE).min(n) });
-                if at < end {
-                    // SAFETY: as above.
-                    unsafe {
-                        madvise((p + at) as *mut c_void, end - at, 4);
-                    }
-                } // MADV_DONTNEED
-                DONE.fetch_add(1, Release);
-            }
-        }
-        if w != 0 {
-            rest();
-        }
-        // What is not done by then, the system does.
-        if STATE.load(Acquire) == ALL_HERE {
-            soon(|| DONE.load(Acquire) >= all());
-        } else if STUCK.load(Relaxed) {
-            eprintln!("a worker did not come");
-        }
-    }
-    crate::par::last(crate::par::size(), part);
+    let _ = std::thread::Builder::new().stack_size(64 << 10).spawn(f);
 }

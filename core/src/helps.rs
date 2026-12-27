@@ -26,7 +26,20 @@ pub struct Wrong<'a> {
 /// What helps against it.
 #[cold]
 pub fn proposals(g: &G, wrong: &Wrong) -> Vec<Remark> {
+    if wrong.code.is_none() {
+        let keyword = unless_wrong(|| crate::keywords::misspelled(g, wrong.msg, wrong.tok)).flatten();
+        if keyword.is_some() {
+            return keyword.into_iter().collect();
+        }
+    }
     let found = unless_wrong(|| match (wrong.unmet, wrong.wanted) {
+        (Some(Unmet { borrowed: Some(sign), .. }), _) => vec![Remark {
+            applicability: Applicability::MaybeIncorrect,
+            ..help(
+                format!("consider {}borrowing here", if *sign == "&" { "" } else { "mutably " }),
+                Edit::before(wrong.tok, *sign),
+            )
+        }],
         (Some(unmet), _) => derived(g, unmet)
             .or_else(|| restricted(g, wrong.tok, unmet))
             .into_iter()
@@ -254,7 +267,7 @@ pub fn derived(g: &G, unmet: &Unmet) -> Option<Remark> {
     if !g.in_lib(g.traits[unmet.tr].module) || !DERIVABLE.contains(&name) {
         return None;
     }
-    let adt = g.adt(me).filter(|adt| adt.tok != 0 && mods(me) == 0)?;
+    let adt = g.adt(me).filter(|adt| adt.is_written() && mods(me) == 0)?;
     let is_own = g.own_adts().any(|i| g.adts[i].tok == adt.tok);
     if !is_own || g.old_spot(adt.tok).is_some() || !unmet.args.is_empty() || name == "Default" && adt.is_enum() {
         return None;
@@ -347,7 +360,11 @@ pub fn restricted_operand(g: &G, tok: u32, tr: TraitId, name: &str) -> Option<Re
             args,
             asked: tr,
             is_formatted: false,
-            cast: None,
+            within: None,
+            borrowed: None,
+            chain: vec![],
+            told: None,
+            argument: None,
         },
     )
 }

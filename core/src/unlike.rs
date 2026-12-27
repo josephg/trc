@@ -365,7 +365,32 @@ impl Fx<'_> {
             return e;
         }
         let (wanted, found) = self.names_of_unlike(want, is);
-        e.note(both_types((self.prefix(want), &wanted), (self.prefix(is), &found)))
+        let e = e.note(both_types((self.prefix(want), &wanted), (self.prefix(is), &found)));
+        let help = self.constraining(want, is).or_else(|| self.constraining(is, want));
+        match help {
+            Some(help) => e.remark(help),
+            None => e,
+        }
+    }
+    /// How `of`, if it is an associated type of a type parameter, would be the same as `to`.
+    fn constraining(&self, of: Ty, to: Ty) -> Option<Remark> {
+        if of.is_local() || mods(of) != 0 {
+            return None;
+        }
+        let Tk::Proj(item, args) = self.g.tys[of.base()] else {
+            return None;
+        };
+        if self.g.opaque(item) {
+            return None;
+        }
+        let me = self.g.trargs(self.g.trait_of(item), &args)[0];
+        let (param, name, to) = (self.tn(me), self.tn(of), self.tn(to));
+        // It would be a type within itself.
+        if !self.is_type_param(me) || to.contains(&name) {
+            return None;
+        }
+        let constrained = crate::other_type::Constrained { item, param: &param, name: &name, to: &to };
+        unless_wrong(|| constrained.help(self.g, self.p)).flatten()
     }
     /// The error of a pattern at `at` for a value of type `want`. It is of a type like `(_, _)`, which rustc calls a
     /// `kind`.

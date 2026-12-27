@@ -349,7 +349,7 @@ def move_patch(version, source):
 # ---- tables, library, program ----
 
 def build():
-    done = subprocess.run(["cargo", "build", "--release", "--offline"], cwd=ROOT / "core", stderr=subprocess.PIPE, text=True)
+    done = subprocess.run(["cargo", "build", "--release", "--locked"], cwd=ROOT / "core", stderr=subprocess.PIPE, text=True)
     if done.returncode:
         print(done.stderr[-3000:])
         stop("the compiler does not compile")

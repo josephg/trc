@@ -343,10 +343,12 @@ pub fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: TImplId) {
                         ),
                     );
                 }
-                fx.demand(im.tr.into(), if np == 1 { t } else { g.intern_tuple(&[t, t]) }, a.tok - 1);
-                if a.repr & attr::PACKED != 0 && im.tr != g.lang_tr(La::DEFAULT) {
-                    fx.demand(COPY.into(), t, a.tok - 1);
-                }
+                fx.piece(|fx| {
+                    fx.demand(im.tr.into(), if np == 1 { t } else { g.intern_tuple(&[t, t]) }, a.tok - 1);
+                    if a.repr & attr::PACKED != 0 && im.tr != g.lang_tr(La::DEFAULT) {
+                        fx.demand(COPY.into(), t, a.tok - 1);
+                    }
+                });
             });
         });
     }
@@ -446,18 +448,27 @@ pub fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
                     });
                 }
                 fx.assume_all(&l);
+                let mut lacks_copy = None;
                 attr::each_field(g, a, false, |f| {
                     if easy(f.ty, d) {
                         return;
                     }
                     let t = fx.nz(f.ty);
+                    if tr == CLONE {
+                        return fx.piece(|fx| {
+                            if fx.builtin(CLONE, t) != Answer::Yes {
+                                g.unmet(crate::fail::Written::at(a.tok - 1), CLONE, t).raise();
+                            }
+                        });
+                    }
                     if fx.builtin(tr, t) != Answer::Yes {
-                        if tr == CLONE {
-                            fail(a.tok - 1, format!("the trait bound `{}: Clone` is not satisfied", g.tyname(t)));
-                        }
-                        not_copy(g, a.tok - 1, &format!("a field is `{}`, which is not `Copy`", g.tyname(t))).raise();
+                        lacks_copy.get_or_insert(t);
                     }
                 });
+                // That is said once, of the type.
+                if let Some(t) = lacks_copy {
+                    not_copy(g, a.tok - 1, &format!("a field is `{}`, which is not `Copy`", g.tyname(t))).raise();
+                }
             }
         });
     }
