@@ -5,6 +5,7 @@
 //! argument that begins with 0x1e is a variable of the environment, one with 0x1d the directory. All are libraries;
 //! the program is the call itself. `DERUST_WORLD` names a file with a whole build: each line begins with `L` for a
 //! library, `P` for a program or `R` for one to run (a build script), and which lines have to be done before it.
+use crate::util::VArr;
 use crate::{
     bodies::Order,
     drive::{self, Job, Stop},
@@ -205,6 +206,81 @@ fn flags(g: &G) -> [bool; 8] {
         g.aliased.load(Relaxed),
     ]
 }
+/// What decides how code is made of a body. Only programs that agree in all of it use the same machine code: with
+/// `-C panic=abort`, for example, there is nothing in it for a panic that goes through.
+#[derive(Clone, PartialEq)]
+struct Way {
+    opt: crate::opt::Opt,
+    features: Vec<String>,
+    unwind: bool,
+    aborts: bool,
+    loud: bool,
+    ub: bool,
+}
+impl Way {
+    fn of(g: &G) -> Way {
+        Way {
+            opt: g.opt,
+            features: g.features.clone(),
+            unwind: g.unwind,
+            aborts: g.aborts,
+            loud: g.loud,
+            ub: g.ub,
+        }
+    }
+}
+/// The code that was made in one way, by instance, and what is known on the way there. All else that refers to code,
+/// such as a vtable, does it by the number of an instance, which is the same for all: each program finds its own.
+pub struct Code {
+    way: Way,
+    codes: shared::One<shared::Codes>,
+    pub made: VArr<shared::Made>,
+    calls: VArr<u32>,
+    batches: VArr<crate::link::Batch>,
+    pub taken: shared::One<shared::Taken>,
+    pub done: shared::One<[crate::inline::Done; 4]>,
+}
+static CODE: Mutex<Vec<&'static Code>> = Mutex::new(vec![]);
+impl Code {
+    /// That of the way in which `new` makes code. The first is in the tables of `old`, the library.
+    fn of(old: &G, new: &G) -> &'static Code {
+        let mut all = CODE.lock().unwrap();
+        if all.is_empty() {
+            // No program has made code yet: these are the rows of the image, which are there without being counted.
+            old.pbatch.set_len(old.pbatch.len().max(old.base.insts as usize));
+            all.push(Box::leak(Box::new(Code {
+                way: Way::of(old),
+                codes: old.codes,
+                made: old.made.shared(),
+                calls: old.calls.shared(),
+                batches: old.pbatch.shared(),
+                taken: old.taken,
+                done: old.done,
+            })));
+        }
+        let way = Way::of(new);
+        if let Some(code) = all.iter().find(|c| c.way == way) {
+            return code;
+        }
+        let code: &Code = Box::leak(Box::new(Code {
+            way,
+            codes: shared::One::new(Default::default()),
+            made: VArr::new(old.made.cap()),
+            calls: VArr::new(old.calls.cap()),
+            batches: VArr::new(old.pbatch.cap()),
+            taken: shared::One::new(Default::default()),
+            done: shared::One::new(Default::default()),
+        }));
+        // What the image has is there in each way; whether a program can use it is asked apart, see `G::unfit`.
+        code.batches.extend(old.pbatch.slice(0, old.base.insts as usize));
+        all.push(code);
+        code
+    }
+    /// All that there is.
+    pub fn all() -> Vec<&'static Code> {
+        CODE.lock().unwrap().clone()
+    }
+}
 /// The tables with windows, each with its number.
 macro_rules! windowed {
     ($m:ident) => {
@@ -251,11 +327,14 @@ pub fn tables(old: &G, new: &mut G) {
     new.mac.paths = old.mac.paths.shared();
     (new.mac.xnext, new.mac.text) = (old.mac.xnext, old.mac.text);
     macro_rules! same { ($($f:ident)*) => { $(new.$f = old.$f.shared();)* } }
-    same! { impl_links item_links tys tylist gp lay appoff offs lxi lxs shapes clos tsym patsym insts pbatch kinsts objs gbodies kbodies type_at
-    arena made calls objcode }
+    same! { impl_links item_links tys tylist gp lay appoff offs lxi lxs shapes clos tsym patsym insts kinsts objs gbodies kbodies type_at
+    arena objcode }
     macro_rules! one { ($($f:ident)*) => { $(new.$f = old.$f;)* } }
-    one! { tymap shapemap instmap reading wbodies wclos first_clos kmap cbodies cnums objlock strs vtabs fnobjs lists codes cells unsure paths recs
-    asm_statics taken located done }
+    one! { tymap shapemap instmap reading wbodies wclos first_clos kmap cbodies cnums objlock strs vtabs fnobjs lists cells unsure paths recs
+    asm_statics located }
+    let code = Code::of(old, new);
+    (new.codes, new.taken, new.done) = (code.codes, code.taken, code.done);
+    (new.made, new.calls, new.pbatch) = (code.made.shared(), code.calls.shared(), code.batches.shared());
     // Lists by kinds of types are not kept yet when crates come side by side: long lists are read from end to end.
     new.crowds.limits = (u32::MAX, u32::MAX);
 }
@@ -402,8 +481,8 @@ struct Call {
     words: Vec<String>,
 }
 
-fn calls(path: &str, world: bool) -> Vec<Call> {
-    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+fn calls(path: &str, world: bool) -> Result<Vec<Call>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("couldn't read the plan `{path}`: {e}"))?;
     // What one call says of directories holds for all: the paths in them are unlike anyway.
     let mut dirs = std::mem::take(&mut *image::DIRS.lock().unwrap());
     let l = text
@@ -419,7 +498,7 @@ fn calls(path: &str, world: bool) -> Vec<Call> {
         })
         .collect();
     *image::DIRS.lock().unwrap() = dirs;
-    l
+    Ok(l)
 }
 fn call<'a>(mut parts: impl Iterator<Item = &'a str>, world: bool) -> Call {
     let (mut kind, mut needs) = (Kind::Lib, vec![]);
@@ -695,7 +774,13 @@ pub fn sees(no: u16) -> Sees {
 
 /// Reads all libraries of the file, and compiles the program `o` with them.
 pub fn run(path: &str, o: &opts::Opts, world: bool) -> i32 {
-    let mut all = calls(path, world);
+    let mut all = match calls(path, world) {
+        Ok(all) => all,
+        Err(e) => {
+            opts::error(&e, "");
+            return 1;
+        }
+    };
     let start = std::time::Instant::now();
     let own = Call {
         o: o.clone(),
@@ -1063,6 +1148,12 @@ impl Project {
         let c = &self.all[i];
         let mut p = std::process::Command::new(&c.words[0]);
         p.args(&c.words[1..]).envs(&c.env.vars).current_dir(&c.env.dir);
+        for (name, _) in c.env.vars.iter().filter(|x| x.1.contains("--jobserver-")) {
+            match crate::jobs::flags(self.threads) {
+                Some(flags) => p.env(name, flags),
+                None => p.env_remove(name),
+            };
+        }
         if let Some(dir) = c.env.vars.get("OUT_DIR") {
             let _ = std::fs::create_dir_all(dir);
             if let Ok(f) = std::fs::File::create(format!("{dir}/../output")) {

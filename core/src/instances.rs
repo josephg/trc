@@ -307,13 +307,27 @@ fn calls_of<C: Gen>(g: &G, c: &C, b: &link::Batch) -> Vec<u32> {
     l
 }
 
+/// In a project: where the code of instance `i` is, if it is there for everybody to read. Programs number instances
+/// together, so one may have a number long before it has code.
+pub fn finished(g: &G, i: u32) -> Option<link::Batch> {
+    // SAFETY: there is a row for each instance.
+    let state = unsafe { AtomicU32::from_ptr(&raw mut (*g.made.spot(i as usize)).state) };
+    if i >= g.base.insts && state.load(SeqCst) != 2 {
+        return None;
+    }
+    let batch = g.pbatch[i as usize];
+    g.codes.is_sealed(batch.worker as usize).then_some(batch)
+}
+
 /// The code of the library is the first in the list of buffers; an empty one behind it ends that, for those who go over
 /// it.
 pub fn first_codes<C: Gen>(g: &G) {
-    for p in &g.old.parts {
-        g.codes.seal(g.codes.place(), C::old(&p.raw));
-    }
-    g.codes.seal(g.codes.place(), C::new(1 << 16, 1 << 12));
+    g.codes.begin(|| {
+        for p in &g.old.parts {
+            g.codes.seal(g.codes.place(), C::old(&p.raw));
+        }
+        g.codes.seal(g.codes.place(), C::new(1 << 16, 1 << 12));
+    });
 }
 
 /// What a thread needs to make the code of instances. The parts for bodies are made when the first one asks for them.
