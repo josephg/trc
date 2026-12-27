@@ -377,6 +377,14 @@ fn is_extern(g: &G, f: u32) -> bool {
 }
 
 impl G {
+    /// The cells of this program: linking drops those that it does not need, which others may.
+    pub fn cells_here(&self) -> &std::sync::Mutex<Vec<(u32, u32)>> {
+        if self.win.no == 0 {
+            &self.cells
+        } else {
+            &self.own_cells
+        }
+    }
     /// Declared fn `f` is import `n` of this program.
     fn set_number(&self, f: u32, n: u32) {
         if self.win.no == 0 {
@@ -452,7 +460,7 @@ impl Panics {
 /// the imports.
 #[inline]
 pub fn extern_statics<'g, C: Gen>(g: &'g G, cgs: &[C], o: &Order, names: &mut Vec<&'g str>) -> Vec<(usize, usize)> {
-    let cells = g.cells.lock().unwrap();
+    let cells = g.cells_here().lock().unwrap();
     if cells.is_empty() {
         return vec![];
     }
@@ -483,7 +491,7 @@ pub fn extern_statics<'g, C: Gen>(g: &'g G, cgs: &[C], o: &Order, names: &mut Ve
 
 /// The imports that a program can do without: all but the first `strong` that only statics of `G::weaks` are for.
 pub fn weak_imports(g: &G, statics: &[(usize, usize)], strong: usize) -> Vec<usize> {
-    let cells = g.cells.lock().unwrap();
+    let cells = g.cells_here().lock().unwrap();
     let is_weak = |object: usize| cells.iter().any(|x| x.0 as usize == object && g.consts[x.1 as usize].val != 0);
     statics
         .iter()
@@ -533,11 +541,11 @@ pub fn drop_dead_imports<C: Gen>(
         let f = &g.fns[*f as usize];
         exists(f.module, g.link_name(f))
     };
-    if g.cells.lock().unwrap().iter().all(cell_exists) && externs.iter().all(fn_exists) {
+    if g.cells_here().lock().unwrap().iter().all(cell_exists) && externs.iter().all(fn_exists) {
         return;
     }
 
-    let cells: HashMap<u32, u32, Bh> = g.cells.lock().unwrap().iter().copied().collect();
+    let cells: HashMap<u32, u32, Bh> = g.cells_here().lock().unwrap().iter().copied().collect();
     let to_extern = |f: u32| RelocTarget::Code(CodeRef::of_fn(f));
     let to_cell = |c: u32| RelocTarget::Object(c as usize);
     let mut left: HashSet<RelocTarget, Bh> = externs
@@ -573,7 +581,7 @@ pub fn drop_dead_imports<C: Gen>(
         }
         !dead
     });
-    g.cells.lock().unwrap().retain(|c| !left.contains(&to_cell(c.0)));
+    g.cells_here().lock().unwrap().retain(|c| !left.contains(&to_cell(c.0)));
 }
 
 /// The first of the instances and fns in `want` that `main`, a static or an exported fn gets to.
@@ -894,7 +902,7 @@ pub fn order<C: Gen>(
             for f in externs(g, &w.o, false) {
                 asked.add(g, g.link_name(&g.fns[f as usize]));
             }
-            for (_, c) in g.cells.lock().unwrap().iter() {
+            for (_, c) in g.cells_here().lock().unwrap().iter() {
                 asked.add(g, g.link_name_of(&g.consts[*c as usize]));
             }
             let (now, later) = exports.into_iter().partition(|f| asked.names.contains(g.exported_name(*f)));
@@ -1151,7 +1159,7 @@ impl Walk<'_> {
                 && g.consts[c as usize].val != crate::attr::AT_BOUND
                 && g.ob(o).relocs.is_empty()
             {
-                g.cells.lock().unwrap().push((o as u32, c));
+                g.cells_here().lock().unwrap().push((o as u32, c));
             }
         }
     }

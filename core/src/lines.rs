@@ -826,6 +826,7 @@ impl G {
                 None => self.seen_at(q),
             }
         };
+        let q = self.newest(q);
         if q >= X0 - PTOKS as u32 {
             return None;
         }

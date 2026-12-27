@@ -290,6 +290,16 @@ pub fn add_window(w: Window) {
 pub fn crate_window(no: u16) -> &'static Window {
     unsafe { &*windows().add(no as usize) }
 }
+/// How many rows the longest part of a table has that crate `no` has filled; 0 for none.
+pub fn rows_used(no: u16) -> usize {
+    let first = crate_window(no).rows.0 as usize;
+    let of = |t: usize| ends()[no as usize * TABLES + t].load(Relaxed).saturating_sub(first);
+    if no == 0 {
+        0
+    } else {
+        (0..TABLES).map(of).max().unwrap()
+    }
+}
 /// How many rows the library has in a table.
 pub fn ground_len(table: u8) -> usize {
     ends()[table as usize].load(Relaxed)
@@ -355,4 +365,37 @@ pub struct Made {
     pub state: u32,
     pub first: u32,
     pub n: u32,
+}
+
+/// Which fns and closures have taken in the body of which others, or have looked at it to say that they do not.
+pub struct Taken {
+    by: [Mutex<std::collections::HashMap<u32, Vec<u32>, Bh>>; 64],
+}
+impl Default for Taken {
+    fn default() -> Self {
+        Taken { by: std::array::from_fn(|_| Default::default()) }
+    }
+}
+impl Taken {
+    /// `by` has read the body of `f`.
+    pub fn note(&self, f: u32, by: u32) {
+        let mut l = self.by[f as usize & 63].lock().unwrap();
+        let l = l.entry(f).or_default();
+        if !l.contains(&by) {
+            l.push(by);
+        }
+    }
+    /// Those in `l`, and all whose code depends on them.
+    pub fn with(&self, l: impl Iterator<Item = u32>) -> std::collections::HashSet<u32> {
+        let mut all: std::collections::HashSet<u32> = l.collect();
+        let mut todo: Vec<u32> = all.iter().copied().collect();
+        while let Some(f) = todo.pop() {
+            for by in self.by[f as usize & 63].lock().unwrap().get(&f).into_iter().flatten() {
+                if all.insert(*by) {
+                    todo.push(*by);
+                }
+            }
+        }
+        all
+    }
 }

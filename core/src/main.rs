@@ -57,6 +57,7 @@ mod cycles;
 mod dead;
 mod distance;
 mod dump;
+mod edits;
 mod elf;
 mod enter;
 mod fail;

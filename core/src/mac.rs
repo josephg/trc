@@ -5154,10 +5154,12 @@ impl X<'_> {
             }
             Native::Line => {
                 none();
+                self.g.note_lined(call);
                 number(g.place(g.callpos(call)).0)
             }
             Native::Column => {
                 none();
+                self.g.note_lined(call);
                 number(g.place(g.callpos(call)).1)
             }
             Native::File => {
@@ -6407,6 +6409,12 @@ impl G {
             l.get((q - *first) as usize).map_or(c.e, |p| *p as usize)
         })
     }
+    /// The value of the call at `call` depends on where it is.
+    fn note_lined(&self, call: u32) {
+        if self.win.no != 0 {
+            self.lined.lock().unwrap().push(self.srcpos(call));
+        }
+    }
     /// Is `offset` right for all tokens? For those of the library in the image only with `DERUST_PLACES`: they are the
     /// same for every program, and there are thousands of times as many.
     #[cfg(debug_assertions)]
@@ -6506,6 +6514,14 @@ impl G {
             .find(|x| !bad(x.2))
             .map_or((0, c.s, end.0, end.1), |x| (x.1, x.2, end.0, end.1))
     }
+    /// Where all tokens of `c` begin, which need not be known to anybody else yet.
+    pub fn offsets_in(&self, c: &'static crate::load::Cut) -> &'static [u32] {
+        c.offs.get_or_init(|| {
+            let mut pos = vec![];
+            self.positions(c, c.s, c.e, &mut pos);
+            pos
+        })
+    }
     /// Finds those of all tokens of the file that `q` is in: for whoever asks for many.
     #[cold]
     pub fn offsets(&self, q: u32) {
@@ -6541,6 +6557,7 @@ impl G {
     }
     /// Line and column of the token at `q`.
     pub fn place(&self, q: u32) -> (usize, usize) {
+        let q = self.newest(q);
         if let Some(x) = self.old_spot(q) {
             return x;
         }

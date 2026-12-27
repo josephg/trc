@@ -68,7 +68,25 @@ pub fn real(env: Option<&Env>, p: &str) -> std::path::PathBuf {
     }
 }
 
+impl Left {
+    /// There are more places at which a scope of macros begins, in the text of a file. While this and the next one run
+    /// nothing else may.
+    pub fn more_scopes(&'static self, l: &[(u32, u32)]) {
+        let at = &raw const self.log.0 as *mut &'static [(u32, u32)];
+        unsafe { at.write([self.log.0, l].concat().leak()) };
+    }
+    /// Another stretch of source.
+    pub fn more_files(&'static self, c: &'static load::Cut) {
+        if let Some(l) = &self.files {
+            unsafe { (&raw const **l as *mut Libs).write(l.and(c)) };
+        }
+    }
+}
 impl G {
+    /// Does machine code know on which line it was? For what a panic says, or with `-g`.
+    pub fn lines_wanted(&self) -> bool {
+        self.lines || self.loud
+    }
     /// What the crate has left that has the token at `q`, if it is another one of this project.
     #[inline]
     pub fn left_by(&self, q: u32) -> Option<&'static Left> {
@@ -198,7 +216,7 @@ pub fn tables(old: &G, new: &mut G) {
     arena made calls objcode }
     macro_rules! one { ($($f:ident)*) => { $(new.$f = old.$f;)* } }
     one! { tymap shapemap instmap reading wbodies wclos kmap klock cbodies cnums objlock strs vtabs fnobjs lists codes cells unsure paths recs
-    asm_statics }
+    asm_statics taken located }
     // Lists by kinds of types are not kept yet when crates come side by side: long lists are read from end to end.
     new.crowds.limits = (u32::MAX, u32::MAX);
 }
@@ -437,7 +455,13 @@ const FIRST_BUILD: usize = shared::ITEMS / 4 * 3;
 
 /// About how much text each call reads.
 fn sizes(all: &[Call]) -> Vec<usize> {
-    let size = |c: &Call| if c.kind == Kind::Run { 0 } else { text_of(c) + (64 << 10) };
+    let size = |c: &Call| {
+        if c.kind == Kind::Run {
+            0
+        } else {
+            text_of(c) + (64 << 10)
+        }
+    };
     all.iter().map(size).collect()
 }
 /// Gives a crate windows for `GOES` goes, each with so many rows. Crates come in the order of the plan, so that one is
@@ -487,6 +511,8 @@ fn unended(p: &str) -> &str {
     p.strip_suffix(".rmeta").or(p.strip_suffix(".rlib")).unwrap_or(p)
 }
 
+/// With `DERUST_BY_CRATE=1` no crate is ever done in part.
+static BY_CRATE: OnceLock<bool> = OnceLock::new();
 /// The exit code that says: the tables are full, and another process has to begin from nothing.
 const AGAIN: i32 = 75;
 
@@ -509,8 +535,10 @@ struct Project {
     ended: Vec<AtomicBool>,
     /// The files that each call has read, as they were.
     files: Vec<Mutex<Vec<Stamp>>>,
-    /// Which calls are part of this build.
-    due: Mutex<Vec<bool>>,
+    /// What this build has to do for each call.
+    due: Mutex<Vec<Need>>,
+    /// Fns of a library whose bodies are to be checked, and how many of them were wrong the last time.
+    fns: Vec<Mutex<Vec<u32>>>,
     /// Who needs a crate; how many crates each still waits for; how much text there is to read from it to the end.
     users: Mutex<Vec<Vec<usize>>>,
     left: Mutex<Vec<usize>>,
@@ -639,6 +667,16 @@ pub fn run(path: &str, o: &opts::Opts, world: bool) -> i32 {
         }
     }
 }
+/// What a build has to do for a call.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Need {
+    Nothing,
+    /// A program: some bodies of its libraries have changed.
+    Link,
+    /// A library: some bodies are to be checked again.
+    Bodies,
+    All,
+}
 /// A file that was read, and how it was then: when it was changed last, and its length. 0: not known, so its text
 /// has to be compared.
 struct Stamp {
@@ -669,7 +707,7 @@ impl Project {
         }
         if self.time {
             let ms = |i: usize| self.times[i].load(Relaxed) as f64 / 1e3;
-            let n = self.due.lock().unwrap().iter().filter(|d| **d).count();
+            let n = self.due.lock().unwrap().iter().filter(|d| **d != Need::Nothing).count();
             eprintln!(
                 "project: {n} crates, {} threads, {:.2} ms; began at {:.2}, front ends until {:.2}, checks until \
                     {:.2}, last crate until {:.2}",
@@ -699,50 +737,147 @@ impl Project {
             .collect();
         *self.files[i].lock().unwrap() = l;
     }
-    /// Has one of the files of call `i` another text now?
-    fn is_changed(&self, i: usize) -> bool {
+    /// The files of call `i` that have another text now, with that; nothing for one that cannot be read.
+    fn changed(&self, i: usize) -> Vec<(usize, Option<Vec<u8>>)> {
         let src = GROUND.get().unwrap().src.as_ptr();
-        let mut l = self.files[i].lock().unwrap();
-        l.iter_mut().any(|f| {
+        let mut out = vec![];
+        for (k, f) in self.files[i].lock().unwrap().iter_mut().enumerate() {
             let now = stamp(&f.path);
             if now == Some((f.changed, f.len)) {
-                return false;
+                continue;
             }
-            let Ok(new) = std::fs::read(&f.path) else { return true };
+            let Ok(new) = std::fs::read(&f.path) else {
+                out.push((k, None));
+                continue;
+            };
             let old = unsafe { std::slice::from_raw_parts(src.add(f.text.0), f.text.1 - f.text.0) };
             // The place in the tables is without a byte order mark.
             if new.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&new) != old {
-                return true;
+                out.push((k, Some(new)));
+                continue;
             }
             (f.changed, f.len) = now.unwrap_or((0, 0));
-            false
-        })
+        }
+        out
+    }
+    /// If the files `l` of library `i` have changed only within bodies of fns, puts these in place: see edits.rs. Not
+    /// if a macro or a build script has it: what these do may be different now. `programs`: all that use it.
+    fn new_bodies(&self, i: usize, l: Vec<(usize, Option<Vec<u8>>)>, programs: &[usize]) -> bool {
+        let g = self.table(i);
+        if g.lenient.on {
+            return false;
+        }
+        let mut files = self.files[i].lock().unwrap();
+        // The names in them need their numbers before anybody reads.
+        let plans: Option<Vec<_>> = l
+            .iter()
+            .map(|(k, text)| {
+                let name = g
+                    .files
+                    .list()
+                    .into_iter()
+                    .map(|f| f.path)
+                    .find(|p| real(Some(self.all[i].env), p) == files[*k].path)?;
+                crate::edits::plan(g, name, text.as_ref()?)
+            })
+            .collect();
+        let Some(plans) = plans else { return false };
+        let mut edit = crate::edits::Edit::default();
+        for ((k, _), p) in l.iter().zip(plans) {
+            files[*k] = Stamp { path: std::mem::take(&mut files[*k].path), changed: 0, len: 0, text: p.text() };
+            crate::edits::carry_out(g, left(g.win.no).unwrap(), p, &mut edit);
+        }
+        let programs: Vec<&'static G> = programs.iter().map(|p| self.table(*p)).collect();
+        let names = g.syms.count();
+        programs.iter().chain([&g]).for_each(|g| *g.nsym.get_mut() = names);
+        crate::edits::forget(g, &edit, &programs);
+        self.fns[i].lock().unwrap().extend(edit.fns);
+        true
+    }
+    /// The calls that need each call, also through others.
+    fn all_users(&self) -> Vec<std::collections::BTreeSet<usize>> {
+        let n = self.all.len();
+        let mut l = vec![std::collections::BTreeSet::new(); n];
+        for i in (0..n).rev() {
+            let c = &self.all[i];
+            let libs = c.o.externs.iter().filter_map(|e| self.makers.get(unended(&e.1))).copied();
+            let mine = l[i].clone();
+            for k in libs.chain(c.needs.iter().copied()) {
+                l[k].insert(i);
+                l[k].extend(&mine);
+            }
+        }
+        l
     }
     /// Builds again whatever has changed since the last time: these crates and all that need them. What `last` said,
     /// if nothing has.
     fn again(&'static self, last: i32) -> i32 {
         let start = std::time::Instant::now();
         let n = self.all.len();
-        // What did not come to its end has to be done in any case.
-        let mut due: Vec<bool> = (0..n)
-            .map(|i| match self.all[i].kind {
-                Kind::Run => !self.ended[i].load(Relaxed),
-                _ => !self.ended[i].load(Relaxed) || self.is_changed(i),
-            })
-            .collect();
+        let users = self.all_users();
+        let mut due = vec![Need::Nothing; n];
         for i in 0..n {
-            let c = &self.all[i];
-            let libs = c.o.externs.iter().filter_map(|e| self.makers.get(unended(&e.1))).copied();
-            due[i] |= libs.chain(c.needs.iter().copied()).any(|k| due[k]);
+            let ended = self.ended[i].load(Relaxed);
+            // What did not come to its end has to be done in any case.
+            let was = self.due.lock().unwrap()[i];
+            due[i] = due[i].max(if ended { Need::Nothing } else { was });
+            if self.all[i].kind == Kind::Run {
+                continue;
+            }
+            // One that was never read has no files, and is due.
+            let l = self.changed(i);
+            if l.is_empty() || due[i] == Need::All {
+                if !l.is_empty() {
+                    due[i] = Need::All;
+                }
+            } else {
+                let last = |p: &usize| self.all[*p].kind == Kind::Program && users[*p].is_empty();
+                let programs: Vec<usize> =
+                    users[i].iter().copied().filter(|p| self.all[*p].kind != Kind::Lib).collect();
+                if std::env::var_os("PROJECT_LOG").is_some() {
+                    let l: Vec<_> = programs.iter().filter(|p| !last(p)).map(|p| &self.all[*p].o.name).collect();
+                    eprintln!(
+                        "log {}: {} files; programs {}, not last {l:?}",
+                        self.all[i].o.name,
+                        l.len(),
+                        programs.len()
+                    );
+                }
+                let can = self.all[i].kind == Kind::Lib
+                    && !*BY_CRATE.get_or_init(|| std::env::var_os("DERUST_BY_CRATE").is_some())
+                    && programs.iter().all(|p| last(p) && self.done[*p].load(Relaxed) != 0);
+                due[i] = if can && self.new_bodies(i, l, &programs) {
+                    Need::Bodies
+                } else {
+                    Need::All
+                };
+            }
+            for k in &users[i] {
+                due[*k] = match due[i] {
+                    Need::All => Need::All,
+                    Need::Bodies if self.all[*k].kind == Kind::Program => due[*k].max(Need::Link),
+                    _ => due[*k],
+                };
+            }
         }
-        if !due.contains(&true) {
+        if due.iter().all(|d| *d == Need::Nothing) {
             return last;
         }
-        for i in (0..n).filter(|i| due[*i]) {
+        for i in (0..n).filter(|i| due[*i] != Need::Nothing) {
             self.ended[i].store(false, Relaxed);
-            let old = self.first[i].load(Relaxed);
-            let w = shared::crate_window(old);
-            match take_windows((w.rows.1 - w.rows.0) as usize) {
+            if due[i] != Need::All {
+                continue;
+            }
+            self.fns[i].lock().unwrap().clear();
+            // What it had, if it ever was read, and room for more.
+            let rows = match shared::rows_used(self.done[i].load(Relaxed)) {
+                0 => {
+                    let w = shared::crate_window(self.first[i].load(Relaxed));
+                    (w.rows.1 - w.rows.0) as usize
+                }
+                n => n + n / 4 + 1024,
+            };
+            match take_windows(rows) {
                 Ok(no) => self.first[i].store(no, Relaxed),
                 Err(e) => {
                     opts::error(&e, "");
@@ -784,9 +919,16 @@ impl Project {
         *self.began.lock().unwrap() = std::time::Instant::now();
         let due = self.due.lock().unwrap().clone();
         *self.users.lock().unwrap() = vec![vec![]; n];
-        for (i, c) in self.all.iter().enumerate().filter(|x| due[x.0]) {
+        for (i, c) in self.all.iter().enumerate().filter(|x| due[x.0] != Need::Nothing) {
             let libs = c.o.externs.iter().filter_map(|e| self.makers.get(unended(&e.1))).copied();
-            let l: std::collections::BTreeSet<usize> = libs.chain(c.needs.iter().copied()).filter(|k| due[*k]).collect();
+            let mut l: std::collections::BTreeSet<usize> = libs
+                .chain(c.needs.iter().copied())
+                .filter(|k| due[*k] != Need::Nothing)
+                .collect();
+            // No program is made while a body in it may be wrong.
+            if c.kind == Kind::Program {
+                l.extend((0..i).filter(|k| due[*k] == Need::Bodies));
+            }
             left[i] = l.len();
             let mut users = self.users.lock().unwrap();
             l.into_iter().for_each(|k| users[k].push(i));
@@ -796,7 +938,7 @@ impl Project {
         for i in (0..n).rev() {
             way[i] = self.sizes[i] + users[i].iter().map(|k| way[*k]).max().unwrap_or(0);
         }
-        let ready: Vec<usize> = (0..n).filter(|i| due[*i] && left[*i] == 0).collect();
+        let ready: Vec<usize> = (0..n).filter(|i| due[*i] != Need::Nothing && left[*i] == 0).collect();
         *self.way.lock().unwrap() = way;
         *self.left.lock().unwrap() = left;
         self.note(0);
@@ -811,7 +953,10 @@ impl Project {
     fn front(&'static self, i: usize) {
         let kind = self.all[i].kind;
         let began = self.now();
+        let need = self.due.lock().unwrap()[i];
         let (what, r) = match kind {
+            _ if need == Need::Bodies => ("bodies", self.check_some(i)),
+            _ if need == Need::Link => ("link", self.link_again(i)),
             Kind::Lib => ("front", self.compile(i, true)),
             Kind::Program => ("program", self.compile(i, false)),
             Kind::Run => ("run", self.execute(i)),
@@ -820,8 +965,8 @@ impl Project {
         if let Err(e) = r {
             return self.fail(i, e);
         }
-        self.ended[i].store(kind != Kind::Lib, Relaxed);
-        if kind == Kind::Lib {
+        self.ended[i].store(kind != Kind::Lib || need == Need::Bodies, Relaxed);
+        if kind == Kind::Lib && need == Need::All {
             self.note(1);
             par::task((par::LATER, self.sizes[i]), move || self.check(i));
         } else {
@@ -865,6 +1010,20 @@ impl Project {
             return Err(fails(format!("{}\n{}", r.status, String::from_utf8_lossy(&r.stderr))));
         }
         Ok(())
+    }
+    fn table(&self, i: usize) -> &'static G {
+        CRATE[self.done[i].load(Acquire) as usize].get().unwrap()
+    }
+    /// Checks those bodies of library `i` that have changed.
+    fn check_some(&self, i: usize) -> Result<(), Stop> {
+        let l = self.fns[i].lock().unwrap().clone();
+        crate::compile::check_some(self.table(i), &l)?;
+        // Else they are checked again the next time, whatever has changed then.
+        self.fns[i].lock().unwrap().clear();
+        Ok(())
+    }
+    fn link_again(&self, i: usize) -> Result<(), Stop> {
+        drive::link_again(self.table(i), &self.all[i].o, self.threads)
     }
     /// Checks the bodies of crate `i`.
     fn check(&'static self, i: usize) {
@@ -984,7 +1143,8 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
         failed: Default::default(),
         files: all.iter().map(|_| Default::default()).collect(),
         ended: all.iter().map(|_| Default::default()).collect(),
-        due: Mutex::new(vec![true; all.len()]),
+        due: Mutex::new(vec![Need::All; all.len()]),
+        fns: all.iter().map(|_| Default::default()).collect(),
         first,
         began: Mutex::new(std::time::Instant::now()),
         times: Default::default(),

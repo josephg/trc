@@ -68,6 +68,12 @@ pub struct Done {
     >; 64],
 }
 impl Done {
+    /// What was made of these is not right any more.
+    pub fn forget(&self, stale: &std::collections::HashSet<u32>) {
+        self.maps
+            .iter()
+            .for_each(|m| m.lock().unwrap().retain(|k, _| !stale.contains(&k.0)));
+    }
     pub fn slot(&self, f: u32, t: Ty) -> &'static AtomicUsize {
         self.maps[(f ^ t.wrapping_mul(7)) as usize & 63]
             .lock()
@@ -639,6 +645,8 @@ pub struct Inl {
     pub inst: u32,
     limit: usize,
     empty: Ty,
+    /// See `takes`.
+    said: Box<[(u32, u32); 1024]>,
     /// Makes the IR of a fn of another crate.
     first: Option<crate::fx::Fx<'static>>,
 }
@@ -673,6 +681,7 @@ impl Inl {
             inst: NONE,
             limit: opt.limit as usize,
             empty: g.intern_tuple(&[]),
+            said: Box::new([(NONE, NONE); 1024]),
             first: None,
         }
     }
@@ -681,6 +690,7 @@ impl Inl {
     /// The first body of fn or closure `f`, if it has one and may be taken in at all.
     pub fn first(&mut self, f: u32) -> Option<&'static Kept> {
         let g = self.g;
+        self.takes(f);
         let p = if f & CLOF != 0 {
             g.clo_ir(f & !CLOF, &mut self.first)
         } else {
@@ -818,7 +828,25 @@ impl Inl {
         // Only a body with checks of its own can take in others that have them.
         k.filter(|k| k.lib & crate::pre::CHECKED & !self.s.lib == 0)
     }
+    /// Notes that the body being made depends on that of `f`.
+    #[inline]
+    fn takes(&mut self, f: u32) {
+        if self.g.win.no == 0 {
+            return;
+        }
+        let by = self.path.last().map_or(self.root, |x| x.0);
+        if by == NONE || by == f {
+            return;
+        }
+        // Mostly it has said so before.
+        let at = &mut self.said[(f.wrapping_mul(0x9E37_79B1) ^ by.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 1023];
+        if *at != (f, by) {
+            *at = (f, by);
+            self.g.taken.note(f, by);
+        }
+    }
     fn callee0(&mut self, f: u32, t: Ty) -> Option<&'static Kept> {
+        self.takes(f);
         let t = if t == self.empty { t::UNIT } else { t };
         // What it calls of the library has the checks of `ub_checks()` or not, as its own crate wants.
         if !self.g.old.odd.is_empty() && self.g.is_odd(f).is_some_and(|l| l != crate::pre::quiet()) {
@@ -1059,7 +1087,11 @@ impl Inl {
     fn at_home(&self) -> bool {
         let f = self.path.last().map_or(self.root, |x| x.0);
         // In a project all crates are away from home.
-        let end = if self.g.win.no == 0 { self.g.base.fns } else { self.g.win.first_row() };
+        let end = if self.g.win.no == 0 {
+            self.g.base.fns
+        } else {
+            self.g.win.first_row()
+        };
         if f & CLOF != 0 {
             let c = f & !CLOF;
             c < self.g.base.clos || f != NONE && self.g.clos[c as usize].own < end

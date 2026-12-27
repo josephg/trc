@@ -25,7 +25,7 @@ pub fn done(mut fx: Box<Fx<'static>>) {
 /// An evaluator; not one that belongs to an earlier compilation.
 pub fn evaluator(g: &'static G) -> Box<Fx<'static>> {
     POOL.with(|p| p.borrow_mut().pop())
-        .filter(|f| std::ptr::eq(f.g, g))
+        .filter(|f| std::ptr::eq(f.g, g) && f.has_all_names())
         .unwrap_or_else(|| Box::new(Fx::new(g)))
 }
 

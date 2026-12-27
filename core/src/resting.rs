@@ -69,7 +69,7 @@ impl Fx<'_> {
             }
             other {
                 // Set around the reading of one body, see `Bodies::for_all`.
-                passing_by // Tables, room that is used again, and what is the same for the whole crate.
+                passing_by names // Tables, room that is used again, and what is the same for the whole crate.
                 g macs theirs sited home up readers scope pls tycache ncache notes scratch npool pool reached low leaning
                 foreign fuel sigb sigf x hy
                 // Given before `reset` or set at the start of each body, or read only after something else says so.

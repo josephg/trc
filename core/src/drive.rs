@@ -237,6 +237,15 @@ pub fn check(g: &'static G, o: &opts::Opts, threads: usize) -> Result<(), Stop> 
     }
 }
 
+/// See `compile::link_again`.
+pub fn link_again(g: &'static G, o: &opts::Opts, threads: usize) -> Result<(), Stop> {
+    match o.target.arch {
+        target::Arch::Arm64 => compile::link_again::<cg::Cg<arm64::Arm64>>(g, o, threads),
+        target::Arch::X64 => compile::link_again::<cg::Cg<x64::X64>>(g, o, threads),
+        target::Arch::Wasm32 => compile::link_again::<wasm::Wasm>(g, o, threads),
+    }
+}
+
 fn once1(j: Job) -> Result<(), Stop> {
     match j.o.target.arch {
         target::Arch::Arm64 => compile::<cg::Cg<arm64::Arm64>>(j),

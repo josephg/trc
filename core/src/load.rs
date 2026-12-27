@@ -110,6 +110,16 @@ pub struct Libs {
     cuts: Vec<AtomicUsize>,
 }
 impl Libs {
+    /// With one more stretch, behind all others.
+    pub fn and(&self, c: &'static Cut) -> Libs {
+        let (f, mut files, mut cuts) = (c.file, self.l.files.to_vec(), self.l.cuts.to_vec());
+        let mut paths = self.l.paths.to_vec();
+        let path = (paths.len() as u64) << 32 | f.path.len() as u64;
+        paths.extend(f.path.as_bytes());
+        files.push([path, f.s as u64, f.e as u64, f.rank.load(Relaxed) as u64]);
+        cuts.push([c.s as u64, c.e as u64, c.base as u64, c.n as u64, files.len() as u64 - 1]);
+        Libs::new(Lib { paths: paths.leak(), files: files.leak(), cuts: cuts.leak() })
+    }
     pub fn new(l: Lib) -> Libs {
         // Memory that is 0 already is not written.
         let none = |n: usize| {
@@ -979,8 +989,71 @@ impl Cut {
             line: OnceLock::new(),
         }
     }
+    /// Its file has been changed, see edits.rs: which of its tokens are where now, in the order of the old ones: (from
+    /// here on, there, how many).
+    pub fn is_now(&self, same: Vec<(u32, u32, u32)>) {
+        NOW.write().unwrap().insert(self.base, Box::leak(Box::new(same)));
+        EDITED.store(true, Relaxed);
+    }
+}
+/// By the first token of a stretch: see `Cut::is_now`. There may be several `Cut`s for one.
+static NOW: std::sync::RwLock<std::collections::BTreeMap<u32, &'static Vec<(u32, u32, u32)>>> =
+    std::sync::RwLock::new(std::collections::BTreeMap::new());
+/// Has any file been changed since it was read?
+static EDITED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Reads the file of `old` once more, which has `text` now.
+pub fn again(g: &'static G, old: &'static Cut, text: &[u8]) -> Result<&'static Cut, CompileError> {
+    let s = crate::shared::take_text(text.len() + PAD);
+    unsafe {
+        std::ptr::copy_nonoverlapping(text.as_ptr(), (g.src.as_ptr() as *mut u8).add(s), text.len());
+    }
+    let (s, p) = head(g, s, s + text.len());
+    let f = old.file;
+    let e = s + text.len() - (text.len() - text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(text).len());
+    let file: &'static File = Box::leak(Box::new(File {
+        path: f.path,
+        s,
+        e,
+        dir: f.dir.clone(),
+        rel: f.rel,
+        up: f.up,
+        deep: f.deep,
+        at: f.at,
+        rank: f.rank.load(Relaxed).into(),
+        lines: OnceLock::new(),
+        inc: f.inc,
+        by: f.by,
+    }));
+    lex_whole(g, file, p, &mut Room::default())
+}
+impl G {
+    /// Where the token at `q` is now, if its file was changed since: the same place if not, or if it is gone.
+    #[inline]
+    pub fn newest(&self, q: u32) -> u32 {
+        if EDITED.load(Relaxed) && q < X0 {
+            self.newest1(q)
+        } else {
+            q
+        }
+    }
+    #[cold]
+    fn newest1(&self, mut q: u32) -> u32 {
+        let now = NOW.read().unwrap();
+        while let Some(same) = self.cut(q).and_then(|c| now.get(&c.base)) {
+            let i = same.partition_point(|x| x.0 <= q);
+            match i.checked_sub(1).map(|i| same[i]).filter(|x| q - x.0 < x.2) {
+                Some(x) => q = x.1 + (q - x.0),
+                None => break,
+            }
+        }
+        q
+    }
 }
 impl File {
+    /// Is it the root of a crate, or that of a module, and nothing that a macro asked for?
+    pub fn is_module(&self) -> bool {
+        self.inc == NONE && self.by == 0 && !self.path.starts_with('<')
+    }
     /// One of an image.
     pub fn old(path: &'static str, s: usize, e: usize, rank: u32) -> File {
         File {

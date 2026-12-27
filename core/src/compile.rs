@@ -310,7 +310,40 @@ fn program<C: Gen + 'static>(
     }
     r?;
     clock.mark("bodies");
+    put_together::<C>(g, o, threads, clock)
+}
 
+/// Some bodies of libraries have changed: puts program `g` together again, which has been compiled before.
+pub fn link_again<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize) -> Result<(), Stop> {
+    g.numbers.get_mut().clear();
+    put_together::<C>(g, o, threads, Clock::new())
+}
+
+/// Checks the bodies of `fns` in library `g` again, which other steps know to be all that has changed.
+pub fn check_some(g: &'static G, fns: &[u32]) -> Result<(), Stop> {
+    let errs = Errors::default();
+    let mut fx = fx::Fx::new(g);
+    for f in fns {
+        fx.passing_by = true;
+        errs.in_body(&mut fx, *f, |fx| {
+            fx.func(*f as usize);
+            fx.publish();
+        });
+        fx.passing_by = false;
+    }
+    errs.check(g, || crate::life::bodies(g));
+    show(true);
+    if errs.none() {
+        errs.check(g, || g.leaked());
+    }
+    show(false);
+    all_there(g)?;
+    errs.tell(g)
+}
+
+/// The code of program `g` of a project, whose bodies are right, and the program.
+fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize, mut clock: Clock) -> Result<(), Stop> {
+    let errs = Errors::default();
     let places: VArr<FnPlace> = VArr::new(g.fns.len() + 1);
     places.set_len(g.fns.len());
     // What any program has, and what is called from outside.
@@ -331,6 +364,7 @@ fn program<C: Gen + 'static>(
         crate::instances::reach::<C>(g, &roots, threads, &errs);
         errs.tell(g)?;
         clock.mark("code");
+        *g.own_cells.lock().unwrap() = g.cells.lock().unwrap().clone();
         connect_asm_statics(g);
         let mut missing = vec![];
         let order =
@@ -494,6 +528,10 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         calls: VArr::new(if project::on() { 1 << 30 } else { 1 }),
         objcode: VArr::new(if project::on() { 1 << 24 } else { 1 }),
         numbers: Default::default(),
+        taken: Default::default(),
+        lined: Default::default(),
+        located: Default::default(),
+        own_cells: Default::default(),
         late_drops: false.into(),
         allocs: Default::default(),
         pbatch: VArr::new(1 << 26),
@@ -1153,7 +1191,7 @@ fn connect_asm_statics(g: &G) {
     if statics.is_empty() {
         return;
     }
-    g.cells.lock().unwrap().retain(|&(cell, c)| {
+    g.cells_here().lock().unwrap().retain(|&(cell, c)| {
         let name = g.link_name_of(&g.consts[c as usize]);
         let Some(&object) = statics.get(name) else { return true };
         let pointer = Obj {

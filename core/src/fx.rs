@@ -430,6 +430,8 @@ const NOTAG: (Ref, u32, Ref, bool, Ty) = (NOREF, 0, NOREF, false, NONE);
 pub struct Fx<'g> {
     /// The body is only checked: nobody gets its IR, nor that of its closures.
     pub passing_by: bool,
+    /// `G::nsym` when this was made.
+    names: usize,
     pub g: &'g G,
     /// The crate it was made for: it knows no names of later ones.
     pub p: u32,
@@ -962,7 +964,7 @@ pub fn with_kept<R>(g: &G, body: bool, f: impl FnOnce(&mut Fx<'static>) -> R) ->
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = KEPT
         .with(|k| k[body as usize].borrow_mut().pop())
-        .filter(|f| std::ptr::eq(f.g, g))
+        .filter(|f| std::ptr::eq(f.g, g) && f.has_all_names())
         .unwrap_or_else(|| Box::new(Fx::new(g)));
     if g.body_order == crate::bodies::Order::Alone {
         fx.anew();
@@ -976,11 +978,16 @@ pub static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize
 /// See `Fx::other_body`.
 type About = (Vec<(Ref, Ty, u32)>, Vec<(Ref, u32, u32)>, Vec<(Ref, u32, Ty, u32)>, Vec<(u32, Ref)>, Vec<(Ref, Ty)>);
 impl<'g> Fx<'g> {
+    /// Have no names come since it was made, with an edit?
+    pub fn has_all_names(&self) -> bool {
+        self.g.win.no == 0 || self.names == *self.g.nsym
+    }
     pub fn new(g: &'g G) -> Self {
         MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Fx {
             g,
             passing_by: false,
+            names: *g.nsym,
             opat: 0,
             huge: false,
             own_adt: NONE,
@@ -20012,9 +20019,7 @@ impl<'g> Fx<'g> {
             let t = g.tok(q);
             let plain = match t & 63 {
                 k::IDENT => {
-                    !inside
-                        || self.binds(t >> 6)
-                            && !matches!(g.tok(q + 1) & 63, k::PATH | k::LP | k::LC | k::BANG)
+                    !inside || self.binds(t >> 6) && !matches!(g.tok(q + 1) & 63, k::PATH | k::LP | k::LC | k::BANG)
                 }
                 k::PATH => !inside,
                 k::LP | k::LC => {

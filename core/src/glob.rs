@@ -709,6 +709,13 @@ pub struct G {
     pub made: VArr<crate::shared::Made>,
     pub calls: VArr<u32>,
     pub objcode: VArr<u32>,
+    /// Who has read whose body to make code, see `shared::Taken`; calls of `line!()` and `column!()`.
+    pub taken: crate::shared::One<crate::shared::Taken>,
+    pub lined: Mutex<Vec<u32>>,
+    /// Objects that are a `Location`, with the token that it is of.
+    pub located: crate::shared::One<Mutex<Vec<(u32, u32)>>>,
+    /// The imports among the statics of this program, see `G::cells`.
+    pub own_cells: Mutex<Vec<(u32, u32)>>,
     /// By declared fn: the number of its import in this program, if that is one of a project. Else `Func::import`.
     pub numbers: Phase<HashMap<u32, u32, Bh>>,
     /// See `Job::drops`: found too late.
