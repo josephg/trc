@@ -516,8 +516,7 @@ const K1: u64 = 0xa076_1d64_78bd_642f;
 const K2: u64 = 0xe703_7ed1_a0b4_28db;
 #[inline]
 fn rd8(b: &[u8], p: usize) -> u64 {
-    debug_assert!(p + 8 <= b.len());
-    unsafe { (b.as_ptr().add(p) as *const u64).read_unaligned() }
+    u64::from_le_bytes(*b[p..].first_chunk().expect("behind a text are zeros"))
 }
 #[inline]
 pub fn key_of(b: &[u8], p: usize, n: usize) -> u64 {
@@ -576,16 +575,21 @@ struct Bits {
     start: u64,
     nl: u64,
 }
+/// The 64 bytes from `p` on. Behind the text that is read there are at least 128 zeros.
+#[inline(always)]
+fn block(src: &[u8], p: usize) -> &[u8; 64] {
+    src[p..].first_chunk().expect("behind a text are zeros")
+}
 #[cfg(target_arch = "aarch64")]
 #[inline(always)]
-fn classify(p: *const u8) -> (u64, u64, u64) {
+fn classify(b: &[u8; 64]) -> (u64, u64, u64) {
     use std::arch::aarch64::*;
     // Nibble-table classification: bit set in LO[c & 15] & HI[c >> 4] when c is an identifier byte.
     // 1: digits 30-39, 2: 41-4F/61-6F, 4: 50-5A/70-7A, 8: 5F; and for whitespace 16: 09-0D, 32: 20
     const LO: [u8; 16] = [37, 7, 7, 7, 7, 7, 7, 7, 7, 23, 22, 18, 18, 18, 2, 10];
     const HI: [u8; 16] = [16, 0, 32, 1, 2, 12, 2, 4, 0, 0, 0, 0, 0, 0, 0, 0];
     unsafe {
-        let v = vld1q_u8_x4(p);
+        let v = vld1q_u8_x4(b.as_ptr());
         let (lo, hi, m) = (vld1q_u8(LO.as_ptr()), vld1q_u8(HI.as_ptr()), vdupq_n_u8(15));
         let bit = vreinterpretq_u8_u64(vdupq_n_u64(0x8040_2010_0804_0201));
         let class = |x| vandq_u8(vqtbl1q_u8(lo, vandq_u8(x, m)), vqtbl1q_u8(hi, vshrq_n_u8::<4>(x)));
@@ -609,7 +613,7 @@ fn classify(p: *const u8) -> (u64, u64, u64) {
 // x86-64 picks its version at compile time, so that it inlines: see .cargo/config.toml.
 #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw", target_feature = "avx512vbmi"))]
 #[inline(always)]
-fn classify(p: *const u8) -> (u64, u64, u64) {
+fn classify(b: &[u8; 64]) -> (u64, u64, u64) {
     use std::arch::x86_64::*;
     // Bit 7 set for identifier bytes; VPERMI2B looks up all of ASCII at once.
     static ID: [u8; 128] = {
@@ -622,7 +626,7 @@ fn classify(p: *const u8) -> (u64, u64, u64) {
         t
     };
     unsafe {
-        let v = _mm512_loadu_si512(p.cast());
+        let v = _mm512_loadu_si512(b.as_ptr().cast());
         let id = _mm512_permutex2var_epi8(
             _mm512_loadu_si512(ID.as_ptr().cast()),
             v,
@@ -637,12 +641,12 @@ fn classify(p: *const u8) -> (u64, u64, u64) {
     not(all(target_feature = "avx512bw", target_feature = "avx512vbmi"))
 ))]
 #[inline(always)]
-fn classify(p: *const u8) -> (u64, u64, u64) {
+fn classify(b: &[u8; 64]) -> (u64, u64, u64) {
     use std::arch::x86_64::*;
     let mut r = (0, 0, 0);
     for i in 0..4 {
         unsafe {
-            let v = _mm_loadu_si128(p.add(i * 16).cast());
+            let v = _mm_loadu_si128(b[i * 16..].as_ptr().cast());
             let c = |x| _mm_set1_epi8(x);
             let within = |x, lo, n| {
                 let d = _mm_sub_epi8(x, c(lo));
@@ -664,15 +668,9 @@ fn classify(p: *const u8) -> (u64, u64, u64) {
 }
 #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 #[inline(always)]
-fn classify(p: *const u8) -> (u64, u64, u64) {
-    let (mut a, mut b, mut c) = (0, 0, 0);
-    for i in 0..64 {
-        let x = unsafe { *p.add(i) };
-        a |= ((CLASS[x as usize] & 1) as u64) << i;
-        b |= ((CLASS[x as usize] >> 3 & 1) as u64) << i;
-        c |= ((x == 10) as u64) << i;
-    }
-    (a, b, c)
+fn classify(b: &[u8; 64]) -> (u64, u64, u64) {
+    let bits = |f: fn(u8) -> bool| (0..64).fold(0, |m, i| m | (f(b[i]) as u64) << i);
+    (bits(|c| CLASS[c as usize] & 1 != 0), bits(|c| CLASS[c as usize] & 8 != 0), bits(|c| c == b'\n'))
 }
 /// Punctuation by first byte: token kind, and kind when followed by `=` / by the same byte.
 #[rustfmt::skip]
@@ -725,10 +723,10 @@ pub fn lex(
 /// Where the token is that comes `n` after the one at `p`, if there is nothing but names, punctuation, and simple
 /// numbers and strings in between: what `lex` says, only sooner. `line`: the number of the line and where it begins.
 pub fn nth(src: &[u8], p: usize, mut n: u32, line: &mut (u32, usize)) -> Option<usize> {
-    let at = |i: usize| unsafe { *src.get_unchecked(i) }; // behind the last token are 128 NUL bytes, and those end it
+    let at = |i: usize| src[i]; // behind the last token are 128 NUL bytes, and those end it
     let (mut base, mut prev, mut skip) = (p, 0, 0);
     loop {
-        let (id, ws, nl) = classify(unsafe { src.as_ptr().add(base) });
+        let (id, ws, nl) = classify(block(src, base));
         let mut start = !ws & !(id & (id << 1 | prev)) & !0 << skip;
         prev = id >> 63;
         skip = 0;
@@ -834,7 +832,7 @@ pub fn nth(src: &[u8], p: usize, mut n: u32, line: &mut (u32, usize)) -> Option<
 /// Where the last line up to `p` begins, but not before `s`; and how many end in the at most 128 bytes from `from` on
 /// to `p`.
 pub fn line_at(src: &[u8], s: usize, from: usize, p: usize) -> (usize, u32) {
-    let nl = |i: usize| classify(unsafe { src.as_ptr().add(i) }).2;
+    let nl = |i: usize| classify(block(src, i)).2;
     let up_to = |i: usize, n: usize| {
         let m = nl(i);
         if n > 63 {
@@ -863,12 +861,12 @@ pub fn line_at(src: &[u8], s: usize, from: usize, p: usize) -> (usize, u32) {
 #[inline]
 pub fn newlines(src: &[u8], p: usize) -> u64 {
     debug_assert!(p + 64 <= src.len());
-    classify(unsafe { src.as_ptr().add(p) }).2
+    classify(block(src, p)).2
 }
 /// How many lines end before each 128 bytes of `src[s..e]`, and in all of it.
 pub fn ends(src: &[u8], s: usize, e: usize) -> Vec<u32> {
     let mut o = Vec::with_capacity((e - s) / 128 + 2);
-    let nl = |i: usize| classify(unsafe { src.as_ptr().add(i) }).2;
+    let nl = |i: usize| classify(block(src, i)).2;
     let (mut n, mut p) = (0, s);
     while p + 128 <= e {
         o.push(n);
@@ -945,7 +943,7 @@ fn lex1<const POS: bool, const AT: bool>(
     let mut open: Vec<u32> = Vec::with_capacity(64);
     macro_rules! at {
         ($i:expr) => {
-            unsafe { *src.get_unchecked($i) }
+            src[$i]
         };
     }
     macro_rules! push {
@@ -1062,7 +1060,7 @@ fn lex1<const POS: bool, const AT: bool>(
             block!($from, 0)
         };
         ($from:expr, $more:expr) => {{
-            let (id, ws, nl) = classify(unsafe { src.as_ptr().add(base) });
+            let (id, ws, nl) = classify(block(src, base));
             let prev = base > begin && CLASS[at!(base - 1) as usize] & 1 != 0;
             b = Bits { id, start: !ws & !(id & (id << 1 | prev as u64)), nl };
             mark!($from, $more);
@@ -1251,7 +1249,7 @@ fn lex1<const POS: bool, const AT: bool>(
                             b.start = 0;
                             break;
                         }
-                        let (_, _, nl) = classify(unsafe { src.as_ptr().add(base) });
+                        let (_, _, nl) = classify(block(src, base));
                         if nl != 0 {
                             tail = base + nl.trailing_zeros() as usize;
                             block!(tail);
@@ -2297,7 +2295,7 @@ fn classify_matches_the_class_table() {
                 b[at] = c;
                 let bits = |f: fn(u8) -> bool| (0..64).fold(0u64, |m, i| m | (f(b[i]) as u64) << i);
                 assert_eq!(
-                    classify(b.as_ptr()),
+                    classify(&b),
                     (bits(|x| CLASS[x as usize] & 1 != 0), bits(|x| CLASS[x as usize] & 8 != 0), bits(|x| x == b'\n')),
                     "byte {c} at {at}"
                 );
