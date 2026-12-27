@@ -902,10 +902,10 @@ def stop(sig, _):
     os._exit(128 + sig)
 
 
-def job(args, todo, tell, first):
-    """One job of the queue. One of them at a time is `first`: else a run of all programs would stand still for as long as the line is long. Calls `tell` for each program that is done, and returns their number."""
+def job(args, todo, tell):
+    """One job of the queue, in the line like all others: who jumps it again and again keeps out those that cannot (28 December 2026). Calls `tell` for each program that is done, and returns their number."""
     command = [sys.executable, os.path.abspath(__file__), "some", args.compiler, todo, args.key, *options(args)]
-    environment = {**os.environ, "CORES": JOBS, **({"FIRST": "1"} if first else {}), ASKED: str(time.time())}
+    environment = {**os.environ, "CORES": JOBS, ASKED: str(time.time())}
     at_work = subprocess.Popen([*([BUSY] if os.path.exists(BUSY) else []), *command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", stdin=subprocess.DEVNULL, env=environment,
                                preexec_fn=end_with_parent if sys.platform == "linux" else None)
     jobs.add(at_work)
@@ -938,7 +938,7 @@ def compare_all(wanted, args):
         in_vain = 0
         while os.path.getsize(todo) and in_vain < 3:
             wait_for_room()
-            in_vain = 0 if job(args, todo, tell, number == 0) else in_vain + 1
+            in_vain = 0 if job(args, todo, tell) else in_vain + 1
 
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
         list(pool.map(work, range(args.j)))
