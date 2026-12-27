@@ -53,7 +53,7 @@ impl Fx<'_> {
                         .tylist
                         .slice(from as usize, n as usize)
                         .iter()
-                        .position(|t| *t == t::PARAM0 + i)?;
+                        .position(|t| *t == Ty::param(i))?;
                     let _ = a;
                     Some((adt.def(), at as u32))
                 });
@@ -581,7 +581,7 @@ impl Fx<'_> {
     fn bound_of(&self, x: &Origin) -> Option<TraitId> {
         let g = self.g;
         let f = (dk(x.owner) == d::FN).then(|| &g.fns[FnId::of(x.owner)])?;
-        let is_of_param = |b: &&Bound| b.tr.is_trait() && b.args == t::PARAM0 + x.param;
+        let is_of_param = |b: &&Bound| b.tr.is_trait() && b.args == Ty::param(x.param);
         let is_told = |b: &&Bound| self.tells_types(b.tr.expect_trait());
         g.bounds
             .slice(f.b0 as usize, f.nb as usize)
@@ -630,7 +630,7 @@ impl Fx<'_> {
             let f = &g.fns[FnId::of(owner)];
             let kind = if is_method {
                 "method"
-            } else if !f.home.is_own() || f.self_ty != Ty::NONE && f.self_ty != 0 {
+            } else if !f.home.is_own() || f.self_ty != Ty::NONE && f.self_ty != t::UNIT {
                 "associated function"
             } else {
                 "function"

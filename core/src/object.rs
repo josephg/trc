@@ -139,7 +139,7 @@ impl G {
     #[cold]
     pub fn dyn_owner(&self, d: u32) -> Ty {
         let d = self.mkshape(self.shape(d).0, &[], &[]);
-        self.intern(Tk::Dyn(d, t::UNIT, 0))
+        self.intern(Tk::Dyn(d, t::UNIT, t::UNMARKED))
     }
     /// `tok`: where the text has a type of shape `d`; with `IN_ALIAS` only what an alias has to say as well is checked.
     pub fn see_shape(&self, d: u32, tok: u32) {
@@ -248,7 +248,7 @@ impl G {
         let me = if np == 1 {
             t::PARAM0
         } else {
-            self.intern_tuple(&(0..np).map(|i| t::PARAM0 + i).collect::<Vec<_>>())
+            self.intern_tuple(&(0..np).map(|i| Ty::param(i)).collect::<Vec<_>>())
         };
         let mut l = vec![Bound { tr: tr.into(), args: me }];
         self.supers(&mut l);
@@ -466,7 +466,7 @@ impl G {
                     args: if np == 1 {
                         t::PARAM0
                     } else {
-                        self.intern_tuple(&(0..np).map(|i| t::PARAM0 + i).collect::<Vec<_>>())
+                        self.intern_tuple(&(0..np).map(|i| Ty::param(i)).collect::<Vec<_>>())
                     },
                 }];
                 self.supers(&mut l);
@@ -486,7 +486,7 @@ impl G {
     pub fn params_in(&self, t: Ty, out: &mut Vec<u32>) {
         let t = t.base();
         if t.is_param() {
-            out.push(t - t::PARAM0);
+            out.push(t.param_number());
             return;
         }
         if let Tk::Array(_, n) = self.tys[t] {
@@ -579,7 +579,7 @@ impl G {
     /// Does parameter `i` of struct `d` tell what that ends in?
     pub fn in_tail(&self, d: AdtId, i: u32) -> bool {
         let x = self.adts[d].tail;
-        x == t::PARAM0 + i || !x.is_param() && self.mentions(x, &|j| i == j)
+        x == Ty::param(i) || !x.is_param() && self.mentions(x, &|j| i == j)
     }
     /// Does struct `d` end in a parameter, or in an associated type of some?
     pub fn ends_open(&self, d: AdtId) -> bool {
@@ -806,7 +806,7 @@ impl G {
     #[cold]
     fn old_vtable(&self, o: u32) -> Option<Ty> {
         if o < self.base.objs {
-            self.keys_of(crate::pre::VTABLE).find(|x| x[4] == o).map(|x| x[1])
+            self.keys_of(crate::pre::VTABLE).find(|x| x[4] == o).map(|x| Ty::of_bits(x[1]))
         } else {
             None
         }
@@ -868,11 +868,11 @@ impl G {
             let l = self.trargs(b.tr.expect_trait(), &b.args);
             self.on_self(t, &l[1..])
         };
-        let key = (t, b.map(|b| b.tr), b.map_or(NONE, |b| own(&b)));
+        let key = (t, b.map(|b| b.tr), b.map_or(Ty::NONE, |b| own(&b)));
         if let Some(o) = self.vtabs.lock().unwrap().get(&key) {
             return *o;
         }
-        if let Some(o) = self.made([crate::pre::VTABLE, key.0, key.1.map_or(NONE, Asks::bits), key.2]) {
+        if let Some(o) = self.made([crate::pre::VTABLE, key.0.bits(), key.1.map_or(NONE, Asks::bits), key.2.bits()]) {
             return o;
         }
         self.for_data(|| self.new_vtable(t, b, key, depth))
@@ -1015,7 +1015,7 @@ impl Fx<'_> {
         }
         let l = std::mem::take(&mut self.tq);
         let l = self.tuple(&l);
-        Some(self.mkdyn(g.mkshape(Some(tr), &[], &[]), l, 0))
+        Some(self.mkdyn(g.mkshape(Some(tr), &[], &[]), l, t::UNMARKED))
     }
     /// `dyn A + B`. `near`: right behind `&` or `*`, where rustc does not take a `+`.
     #[cold]
@@ -1378,7 +1378,7 @@ impl Fx<'_> {
         }
         let p = self.s(e);
         let l = self.tuple(&[f, o]);
-        let v = self.raw(op::FNADDR, 0, t::USIZE, 1, l);
+        let v = self.raw(op::FNADDR, 0, t::USIZE, 1, l.bits());
         Some(E::new(w, F(p, v)))
     }
     /// What `a: Unsize` says of its types where not all are known: an array becomes a slice of the same elements, and
@@ -1438,7 +1438,7 @@ impl Fx<'_> {
         let z = self.imm(-1);
         let c = self.bin(op::EQ, t::USIZE, k, z);
         self.br(false, c, end);
-        let v = self.raw(op::FNADDR, 0, t::USIZE, 1, l);
+        let v = self.raw(op::FNADDR, 0, t::USIZE, 1, l.bits());
         self.set(r, v);
         self.bind(end);
         Some(self.pack(E::new(w, F(p, mk(LOC, r)))))
@@ -1557,7 +1557,7 @@ impl Fx<'_> {
             let mut hit = None;
             if own {
                 let o = if mods(x) != 0 {
-                    NONE
+                    Ty::NONE
                 } else if let Some(a) = self.adt_of(x) {
                     g.adts[a].ty
                 } else if self.on() {
@@ -1565,7 +1565,7 @@ impl Fx<'_> {
                 } else {
                     Ty::NONE
                 };
-                if o == NONE {
+                if o == Ty::NONE {
                     continue;
                 }
                 let mut f = self.assoc(o, name);
@@ -1774,7 +1774,7 @@ impl Fx<'_> {
         let base = self.args.len();
         self.pass_args(ptys, &pls);
         let gv = self.ltl.len() as u32;
-        self.ltl.extend((0..self.g.fns[f].np as u32).map(|i| t::PARAM0 + i));
+        self.ltl.extend((0..self.g.fns[f].np as u32).map(|i| Ty::param(i)));
         let d = self.rdst;
         let e = self.call_end(f, base, d, gv, Ty::NONE);
         if !self.dead {
@@ -2313,7 +2313,7 @@ impl Fx<'_> {
             let c = self.bin(op::NE, t::USIZE, f, z);
             self.br(false, c, end);
             let l = self.tuple(&[t::USIZE, t::UNIT]);
-            let ty = self.mkfnptr(l, 0);
+            let ty = self.mkfnptr(l, t::UNMARKED);
             let base = self.args.len();
             self.push_arg(E::new(ty, S(f)));
             self.push_arg(E::new(t::USIZE, S(p)));

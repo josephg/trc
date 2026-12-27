@@ -754,7 +754,7 @@ impl Fx<'_> {
     }
     /// `want`: the type that the pointer is to have. If nothing says that, it matters which lifetimes it binds.
     fn reify_as(&mut self, e: E, want: Ty) -> E {
-        let (mut mark, told) = (0, want == Ty::NONE);
+        let (mut mark, told) = (t::UNMARKED, want == Ty::NONE);
         let (_, p, r) = self.callable(e.ty()).unwrap();
         let types = if self.tl_on { self.elems(p) } else { vec![] };
         // What a struct of one field makes may have no size.
@@ -796,7 +796,7 @@ impl Fx<'_> {
         if let (true, Lt::FnDef(f, a)) = (self.tl_on, self.lk_any(e.ty())) {
             self.tl_reified(f, a, &types, r, if told { ptr } else { want });
         }
-        E::new(ptr, S(self.raw(op::FNADDR, 0, t::USIZE, 0, self.sh(e.ty()))))
+        E::new(ptr, S(self.raw(op::FNADDR, 0, t::USIZE, 0, self.sh(e.ty()).bits())))
     }
     /// The mark of a pointer to a closure, as `sig_mark` for a fn: the lifetimes that are left out in the types it
     /// gives its parameters, as in `|x: &u8|`.
@@ -808,7 +808,7 @@ impl Fx<'_> {
             p += 1;
         }
         if g.tok(p) != k::OR {
-            return 0;
+            return t::UNMARKED;
         }
         p += 1;
         let (nothing, mut marks, mut n) = (Sig { n: 1, ..Default::default() }, vec![], 0);
@@ -1048,7 +1048,7 @@ impl Fx<'_> {
         let g = self.g;
         let tr = self.lang_tr(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD });
         let of_others = |t: Ty| {
-            let mut l = g.impls_for(tr, t, || None);
+            let mut l = g.impls_for(tr, g.head(t), || None);
             std::iter::from_fn(move || l.next(g))
                 .map(|x| x.1)
                 .filter(move |im| g.trargs(tr, &im.args)[1] != t)
@@ -1058,6 +1058,7 @@ impl Fx<'_> {
             of_others(t).collect()
         } else {
             (0..t::NPRIM)
+                .map(Ty::at)
                 .filter(|t| is_int(*t) || is_float(*t))
                 .flat_map(of_others)
                 .collect()
@@ -1132,7 +1133,7 @@ impl Fx<'_> {
             self.narrow_(from);
             self.later.push((from, self.p - 1, 0));
             let a = self.s(e);
-            return E::new(to, S(self.e1(op::CAST, to, a, from)));
+            return E::new(to, S(self.e1(op::CAST, to, a, from.bits())));
         }
         if let Lt::FnPtr(_, _) = self.lk_any(to) {
             return self.coerce(e, to);
@@ -1169,7 +1170,7 @@ impl Fx<'_> {
                 if self.kctx {
                     self.err("pointers cannot be cast to integers during const eval");
                 }
-                return E::new(to, S(self.e1(op::CAST, to, r, t::USIZE)));
+                return E::new(to, S(self.e1(op::CAST, to, r, t::USIZE.bits())));
             }
             if mods(to) != 0 && self.is_thin_raw(to) {
                 return E::new(to, S(r));
@@ -1321,7 +1322,7 @@ impl Fx<'_> {
             let l = self.elems(l);
             l[marks(&l).0]
         } else {
-            self.callable(ty).map_or(NONE, |c| c.2)
+            self.callable(ty).map_or(Ty::NONE, |c| c.2)
         };
         if self.unsized_(gives) {
             self.no_size(gives, self.g.callee_start(tk));
@@ -1908,7 +1909,7 @@ impl Fx<'_> {
         let iter = of_iter(g, tk);
         let asy = self.eat(kw(s::ASYNC)) || iter;
         let mv = self.eat(kw(s::MOVE));
-        let mut yt = NONE;
+        let mut yt = Ty::NONE;
         let want = if want == Ty::NONE && !flow {
             self.cast_to_fn(tk)
         } else {
@@ -1971,7 +1972,7 @@ impl Fx<'_> {
                 let t = if self.eat(k::COLON) {
                     let t = self.ty();
                     if let Some(e) = e {
-                        if (t | self.norm(e, false)).is_local() {
+                        if Ty::any_local([t, self.norm(e, false)]) {
                             self.unify(t, e);
                         }
                     }
@@ -2009,7 +2010,7 @@ impl Fx<'_> {
                 self.err("expected `{`");
             }
             if let Some(e) = eret {
-                if (t | self.norm(e, false)).is_local() {
+                if Ty::any_local([t, self.norm(e, false)]) {
                     self.unify(t, e);
                 }
             }
@@ -2027,7 +2028,7 @@ impl Fx<'_> {
                 fail(tk, "too many parameters for a coroutine (expected 0 or 1 parameters)");
             }
             let rt = tys.first().copied().unwrap_or(t::UNIT);
-            if yt == NONE {
+            if yt == Ty::NONE {
                 yt = self.newvar(false);
             }
             return self.coroutine(
@@ -2202,7 +2203,7 @@ impl Fx<'_> {
     /// What bounds on `want` say that a coroutine is given, yields and returns, or `NONE`.
     #[cold]
     fn expected_flow(&mut self, want: Ty) -> [Ty; 3] {
-        let mut r = [NONE; 3];
+        let mut r = [Ty::NONE; 3];
         let Some(tr) = self.lang_trait(La::COROUTINE).filter(|_| want != Ty::NONE) else {
             return r;
         };
@@ -2499,8 +2500,8 @@ impl Fx<'_> {
             real: 0,
             ncaps: 0,
             kind: if coro { self.coro.kind } else { 0 },
-            params: 0,
-            ret: 0,
+            params: t::UNIT,
+            ret: t::UNIT,
             kept: None,
             own: Maybe::NONE,
             up: Maybe::NONE,
@@ -2516,7 +2517,7 @@ impl Fx<'_> {
                 c.up = Some(id).into();
             }
         }
-        let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();
+        let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| Ty::param(i)).collect();
         let ty = g.intern(Tk::Closure(id, self.intern_tuple(&l)));
         if self.tl_on {
             self.tl_closure(ends, tk, ty);
@@ -2574,7 +2575,7 @@ impl Fx<'_> {
                 },
             )
         } else {
-            ((vec![], vec![], vec![]), NONE)
+            ((vec![], vec![], vec![]), Ty::NONE)
         };
         let (state, flow) = (if self.coro.wide { t::U16 } else { t::U8 }, self.coro.kind);
         if let Some(c) = old_coro {
@@ -2698,7 +2699,7 @@ impl Fx<'_> {
             Cls::Agg => {
                 let d = Dst { p: self.b.sret, off: 0 };
                 self.put(d, e);
-                if self.far() && self.to_far(Inst { op: op::RET, uses: 0, x: 0, ty: 0, a: NOREF, b: NOREF }) {
+                if self.far() && self.to_far(Inst { op: op::RET, uses: 0, x: 0, ty: t::UNIT, a: NOREF, b: NOREF }) {
                     self.ghost = false;
                     return;
                 }
@@ -3591,7 +3592,7 @@ impl Fx<'_> {
             let r = r as usize;
             let Some(it) = items.get(of[a] as usize) else {
                 for i in [r - 1, r] {
-                    (b.insts[i].op, b.insts[i].ty, b.insts[i].b) = (op::PADD, 0, 0);
+                    (b.insts[i].op, b.insts[i].ty, b.insts[i].b) = (op::PADD, t::UNIT, 0);
                 }
                 continue;
             };
@@ -3599,7 +3600,7 @@ impl Fx<'_> {
             if it.val {
                 (b.insts[r].op, b.insts[r].ty, b.insts[r].b) = (
                     op::PADD,
-                    0,
+                    t::UNIT,
                     if nodes[it.at.node as usize].par == NONE {
                         0u32.wrapping_sub(it.at.off)
                     } else {
@@ -3617,7 +3618,7 @@ impl Fx<'_> {
             // Not really used?
             let Some(it) = items.get(of[a as usize - 1] as usize) else {
                 if x.op == op::LOAD {
-                    (x.op, x.ty, x.b) = (op::PADD, 0, 0);
+                    (x.op, x.ty, x.b) = (op::PADD, t::UNIT, 0);
                 }
                 continue;
             };
@@ -3637,7 +3638,7 @@ impl Fx<'_> {
             }
             (x.op, x.ty, x.b) = (
                 op::PADD,
-                0,
+                t::UNIT,
                 if last && it.val {
                     0u32.wrapping_sub(it.at.off)
                 } else {
@@ -4094,7 +4095,7 @@ impl Fx<'_> {
             // Those of an `async` closure's future into the closure, for `lent_body`: `&!`, which nobody else has.
             let own = matches!(self.g.tys[clo], Tk::Closure(c, _) if self.g.clos[c].asy)
                 && path.iter().all(|n| !matches!(nodes[*n as usize].step, Step::Deref(..)));
-            return (m << 24 | if own { t::NEVER } else { 0 }, self.ptr_to(t, m));
+            return (if own { t::NEVER } else { t::UNIT }.with_pointer(m), self.ptr_to(t, m));
         }
         let mut ty = self.sh(if it.at.ty == Ty::NONE { e.ty() } else { it.at.ty });
         // A body that only reads through a `&mut` has it as a `&`. What moves in is the `&mut`: the closure is no
@@ -4280,7 +4281,9 @@ impl Fx<'_> {
             let x = g.clos.at(c.id);
             if c.kind >= CORO {
                 x.inner = (g.tylist.extend(&real[x.st as usize..]), real.len() as u32 - x.st);
-                x.at = g.tylist.extend(&c.at);
+                // These are numbers, but the list of types is where they fit.
+                let at: Vec<Ty> = c.at.iter().map(|x| Ty::of_bits(*x)).collect();
+                x.at = g.tylist.extend(&at);
             }
             x.lends = c.lends == Lends::Kept;
             if let Lends::Keeps(closure) = c.lends {

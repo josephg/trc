@@ -27,13 +27,15 @@ enum Class {
     Mem,
     Open,
 }
+/// In place of a type, for the slot of a fn that is made flat with pointers that may be wide.
+const FLAT_WIDE: Ty = Ty::of_bits(NONE - 1);
 /// May `t` have no size, where the parameters in `rlx` may have none?
 fn open_base(g: &G, rlx: Option<u64>, t: Ty) -> bool {
     let Some(mask) = rlx.filter(|_| mods(t) == 0) else {
         return false;
     };
     if t.is_param() {
-        return t - t::PARAM0 < 64 && mask >> (t - t::PARAM0) & 1 != 0;
+        return t.param_number() < 64 && mask >> t.param_number() & 1 != 0;
     }
     if !t.is_prim() && g.tail(t) == OPEN_TAIL {
         return open_base(g, rlx, g.tail_type(t));
@@ -160,7 +162,7 @@ impl Flat {
             return Some(v);
         }
         let t = self.b.locals[l].ty;
-        let t = if t == NONE { t::USIZE } else { t };
+        let t = if t == Ty::NONE { t::USIZE } else { t };
         if class(g, self.rlx, t) == Class::Open {
             return None;
         }
@@ -280,7 +282,7 @@ impl Flat {
                     let na = (k.extra[x] & NARGS) as usize;
                     let gc = (i.a & GENF != 0).then(|| {
                         let c = k.gcalls[(i.a & !GENF) as usize];
-                        (c.0, f.ty(g, c.1))
+                        (c.0, f.ty(g, Ty::of_bits(c.1)))
                     });
                     if k.extra[x] & (CCALL | SIMDC) == 0 && !unread && self.b.insts.len() < FULL {
                         let (c, t) = gc.unwrap_or((FnId::at(i.a).into(), t::UNIT));
@@ -306,7 +308,7 @@ impl Flat {
                     self.b.extra[e] &= !CHOICE;
                     if i.op == op::CALLG {
                         for t in &mut self.b.extra[e + 2 + na..] {
-                            *t = f.ty(g, *t);
+                            *t = f.ty(g, Ty::of_bits(*t)).bits();
                         }
                     }
                     j.b = e as u32;
@@ -333,7 +335,7 @@ impl Flat {
                     j.b = self.b.extra.len() as u32;
                     self.b.extra.extend(&k.extra[e..e + 2]);
                 }
-                op::CAST | op::ACONST | op::ACADDR | op::FNADDR => j.b = f.ty(g, i.b),
+                op::CAST | op::ACONST | op::ACADDR | op::FNADDR => j.b = f.ty(g, Ty::of_bits(i.b)).bits(),
                 op::FCONST => (j.a, j.b) = (f.r(&self.map, i.a), f.r(&self.map, i.b)),
                 _ => {}
             }
@@ -519,7 +521,7 @@ impl Flat {
                 args.push(Arg::Val(r));
                 continue;
             }
-            match class(g, self.rlx, f.ty(g, t)) {
+            match class(g, self.rlx, f.ty(g, Ty::of_bits(t))) {
                 Class::Fat => args.extend([Arg::At(r, 0, t::USIZE), Arg::At(r, g.pw, t::USIZE)]),
                 Class::One(t) => args.push(Arg::At(r, 0, t)),
                 Class::Unit => {}
@@ -534,7 +536,7 @@ impl Flat {
         let l0 = self.b.locals.len() as u32;
         let b0 = self.b.bigs.len() as u32;
         for y in k.locals {
-            let ty = if y.ty == NONE { NONE } else { res(g, &lt, y.ty) };
+            let ty = if y.ty == Ty::NONE { y.ty } else { res(g, &lt, y.ty) };
             self.b.locals.push(Local { ty, depth: depth + y.depth, ..*y });
         }
         self.b.bigs.extend(k.bigs);
@@ -631,7 +633,7 @@ impl Flat {
         )?;
         // One that is given back: a variable of the caller may change before the result is used, and a constant has no
         // type.
-        let ty = if k.ret == Ty::NONE { NONE } else { res(g, &lt, k.ret) };
+        let ty = if k.ret == Ty::NONE { k.ret } else { res(g, &lt, k.ret) };
         let mut keep = |v: Ref| {
             if v == NOREF {
                 v
@@ -639,7 +641,7 @@ impl Flat {
                 let t = self.b.locals[ri(v)].ty;
                 self.fresh(t, v, depth)
             } else if g.pw == 4 && matches!(rk(v), IMM | BIG) {
-                let t = if ty == NONE {
+                let t = if ty == Ty::NONE {
                     t::USIZE
                 } else {
                     match class(g, self.rlx, ty) {
@@ -666,7 +668,7 @@ impl Inl {
         if !g.fn_of(f.into()).is_some_and(|f| g.in_lib(g.fns[f].module)) {
             return None;
         }
-        let slot = g.done[0].slot(f.into(), if wide { NONE - 1 } else { Ty::NONE });
+        let slot = g.done[0].slot(f.into(), if wide { FLAT_WIDE } else { Ty::NONE });
         match slot.now() {
             Finished::NotYet => {
                 let p = g.old_flat(f.into(), wide).unwrap_or_else(|| self.flatten(f.into(), k, wide));
@@ -699,7 +701,7 @@ impl Inl {
         s.b.locals.extend(
             k.locals
                 .iter()
-                .map(|y| Local { ty: if y.ty == NONE { NONE } else { res(g, k.ltres, y.ty) }, ..*y }),
+                .map(|y| Local { ty: if y.ty == Ty::NONE { y.ty } else { res(g, k.ltres, y.ty) }, ..*y }),
         );
         s.b.bigs.extend(k.bigs);
         s.b.open.get_mut().extend(k.open);
@@ -726,16 +728,19 @@ impl Inl {
             b.labels.clear();
             b.labels.extend(k.labels);
             b.params.extend(k.params);
-            b.nodes.extend(
-                k.nodes
-                    .iter()
-                    .map(|n| Node { ty: if n.ty == NONE { NONE } else { res(g, k.ltres, n.ty) }, ..*n }),
-            );
+            b.nodes.extend(k.nodes.iter().map(|n| Node {
+                ty: if n.ty == Ty::NONE {
+                    Ty::NONE
+                } else {
+                    res(g, k.ltres, n.ty)
+                },
+                ..*n
+            }));
             b.ltres.clear();
             (b.sret, b.ret, b.ncalls, b.ndrops, b.unsorted, b.deadb, b.track, b.def, b.lib) = (
                 k.sret,
                 if k.ret == Ty::NONE {
-                    NONE
+                    k.ret
                 } else {
                     res(g, k.ltres, k.ret)
                 },

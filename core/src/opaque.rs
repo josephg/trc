@@ -32,8 +32,8 @@ pub const ALI: u8 = 64;
 impl Fx<'_> {
     /// The parameter that an `impl A + B` at `start` is, whose bounds are only read for their trees.
     fn impl_asked(&mut self, start: u32) -> Ty {
-        let me = t::PARAM0 + self.psc.len() as u32;
-        self.psc.push((NONAME, me, 0));
+        let me = Ty::param(self.psc.len() as u32);
+        self.psc.push((NONAME, me, cgen::NO_CONST));
         self.p = start + 1;
         self.whose_param(me);
         let binds = std::mem::take(&mut self.binds);
@@ -113,7 +113,7 @@ impl Fx<'_> {
         }
         let g = self.g;
         let (me, it) = if ret {
-            let l: Vec<Ty> = (0..n).map(|i| t::PARAM0 + i).collect();
+            let l: Vec<Ty> = (0..n).map(|i| Ty::param(i)).collect();
             let ali = at & ALI != 0;
             let it = g.atys.extend(&[AType {
                 name: if ali { 0 } else { self.chain.1.bits() },
@@ -141,8 +141,8 @@ impl Fx<'_> {
             }
             (g.intern(Tk::Proj(it, g.intern_tuple(&l))), Some(it))
         } else {
-            self.psc.push((NONAME, t::PARAM0 + n, 0));
-            (t::PARAM0 + n, None)
+            self.psc.push((NONAME, Ty::param(n), cgen::NO_CONST));
+            (Ty::param(n), None)
         };
         self.p = start + 1;
         if !matches!(self.t().kind(), k::IDENT | k::KW | k::PATH | k::LP | k::LB | k::ODD | k::LIFE | k::NTO) {
@@ -199,7 +199,7 @@ impl Fx<'_> {
                 return me;
             }
         }
-        let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();
+        let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| Ty::param(i)).collect();
         let it = g.atys.extend(&[AType {
             name: self.chain.1.bits(),
             of: Giver::Fn(self.chain.0).into(),
@@ -244,7 +244,7 @@ impl Fx<'_> {
         let f = g.fns[self.chain.0];
         let t = f.of_trait().unwrap();
         let it = self.rets(t, start);
-        let own: Vec<Ty> = (f.nig as u32..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();
+        let own: Vec<Ty> = (f.nig as u32..self.psc.len() as u32).map(|i| Ty::param(i)).collect();
         let mut args = self.identity(t);
         if !own.is_empty() {
             let own = g.intern_tuple(&own);
@@ -290,7 +290,7 @@ impl Fx<'_> {
             let tf = g.fns[t.f0.nth(k)];
             let own = tf.np - tf.nig;
             let mut l = g.trargs(im.tr, &im.args).to_vec();
-            l.extend((0..own as u32).map(|i| t::PARAM0 + im.np + i));
+            l.extend((0..own as u32).map(|i| Ty::param(im.np + i)));
             let x = g.iitems[(im.items + k) as usize];
             if x.is_none() {
                 let l = g.intern_tuple(&l);
@@ -542,7 +542,7 @@ impl Fx<'_> {
         self.hides = true;
         self.hid.reverse();
         let gv = self.ltl.len() as u32;
-        self.ltl.extend((0..f.np as u32).map(|i| t::PARAM0 + i));
+        self.ltl.extend((0..f.np as u32).map(|i| Ty::param(i)));
         self.hiding = true;
         let r = self.inst(f.ret, gv);
         let mut l = vec![];
@@ -800,9 +800,9 @@ impl Fx<'_> {
                 .elems(a)
                 .iter()
                 .enumerate()
-                .all(|(i, t)| self.sh(*t) == t::PARAM0 + i as u32);
+                .all(|(i, t)| self.sh(*t) == Ty::param(i as u32));
         }
-        self.g.tuple_of(a).iter().enumerate().all(|(i, t)| *t == t::PARAM0 + i as u32)
+        self.g.tuple_of(a).iter().enumerate().all(|(i, t)| *t == Ty::param(i as u32))
     }
     /// `unify` where one side may be an opaque type of the fn whose body this is, as after a call of itself.
     #[cold]
@@ -957,7 +957,7 @@ impl Fx<'_> {
         }
         let l = g.tuple_of(a);
         let (mut to, id) =
-            (vec![NONE; t::params() as usize], (0..t::params()).map(|i| t::PARAM0 + i).collect::<Vec<Ty>>());
+            (vec![Ty::NONE; t::params() as usize], (0..t::params()).map(|i| Ty::param(i)).collect::<Vec<Ty>>());
         for (i, x) in l.iter().enumerate() {
             let p = x.param_number();
             if p >= to.len() as u32 {
@@ -969,10 +969,10 @@ impl Fx<'_> {
                 let msg = format!("expected generic {kind} parameter, found `{}`", g.tyname(*x));
                 CompileError::new(tk, msg).with_code(792).raise();
             }
-            if to[p as usize] != NONE {
+            if to[p as usize] != Ty::NONE {
                 fail(tk, "non-defining opaque type use in defining scope");
             }
-            to[p as usize] = t::PARAM0 + i as u32;
+            to[p as usize] = Ty::param(i as u32);
         }
         if self
             .defs
@@ -985,7 +985,7 @@ impl Fx<'_> {
             return t;
         }
         for p in 0..self.psc.len().min(id.len()) {
-            if to[p] != NONE {
+            if to[p] != Ty::NONE {
                 continue;
             }
             let mut o = id.clone();
@@ -1003,7 +1003,7 @@ impl Fx<'_> {
             to[p] = t::UNIT;
         }
         for (i, x) in to.iter_mut().enumerate() {
-            if *x == NONE {
+            if *x == Ty::NONE {
                 *x = id[i];
             }
         }
@@ -1018,7 +1018,7 @@ impl Fx<'_> {
                 self.unlike_before();
             }
             // The same body, read again, has closures with other numbers.
-            if x.stands != StandsBits::RESULT && x.hid != 0 && x.hid != t + 1 && x.of.as_fn() != self.cur {
+            if x.stands != StandsBits::RESULT && x.hid != 0 && x.hidden_type() != Some(t) && x.of.as_fn() != self.cur {
                 self.unlike_before();
             }
             if let Some(cur) = self
@@ -1029,9 +1029,9 @@ impl Fx<'_> {
             }
             // Before the type itself: who finds that finds this, too.
             if self.g.may_lack_opaque(it) {
-                self.g.set_end(it, self.g.size_end(t) + 1);
+                self.g.set_end(it, Maybe::from(Some(self.g.size_end(t))).bits());
             }
-            self.g.set_hid(it, t + 1);
+            self.g.set_hid(it, Maybe::from(Some(t)).bits());
         }
     }
     /// Only `Sized` and lifetimes, of which nothing is kept?
@@ -1048,7 +1048,7 @@ pub fn check(g: &G, fx: &mut Fx) {
     }
     for it in g.own_atys() {
         let x = g.atys[it];
-        if !x.of.is_opaque() || x.hid == 0 || x.stands == StandsBits::ALIAS && x.w0 == 0 && !g.hasp(x.hid - 1) {
+        if !x.of.is_opaque() || x.hid == 0 || x.stands == StandsBits::ALIAS && x.w0 == 0 && !g.hasp(Ty::at(x.hid - 1)) {
             continue;
         }
         let (b0, nb) = match x.stands.get() {
@@ -1062,10 +1062,10 @@ pub fn check(g: &G, fx: &mut Fx) {
             Some(body) if body != 0 => last_value(g, body),
             _ => x.tok,
         };
-        let id: Vec<Ty> = (0..t::params()).map(|i| t::PARAM0 + i).collect();
+        let id: Vec<Ty> = (0..t::params()).map(|i| Ty::param(i)).collect();
         // Of a closure: what the fn that it is in asks for. It is checked there that it meets the bounds.
         let mut l = vec![];
-        g.closures_in(x.hid - 1, &mut l);
+        g.closures_in(Ty::at(x.hid - 1), &mut l);
         for (c, a) in &l {
             let Some(f) = g.clos[*c].own.get() else {
                 continue;
@@ -1298,9 +1298,9 @@ pub fn link(g: &G, fx: &mut Fx) {
                 d::TYPE
                     if di(cur) as u32 >= t::NPRIM
                         && di(cur) < g.tys.len()
-                        && matches!(g.tys[di(cur) as Ty], Tk::Struct(_) | Tk::Enum(_)) =>
+                        && matches!(g.tys[cur.ty()], Tk::Struct(_) | Tk::Enum(_)) =>
                 {
-                    g.all_fields(di(cur) as Ty).iter().map(|x| x.2).collect()
+                    g.all_fields(cur.ty()).iter().map(|x| x.2).collect()
                 }
                 _ => fail(start, "expected type alias or associated type with opaque types"),
             };
@@ -1346,7 +1346,9 @@ pub fn link(g: &G, fx: &mut Fx) {
             fx.p = g.skip_angles(fx.p);
             fx.where_bounds(&mut l);
             // What stands for a constant is `Copy`: nothing to ask.
-            l.retain(|b| b.tr != COPY && b.tr != CLONE || !fx.psc.iter().any(|x| x.1 == b.args && x.2 != 0));
+            l.retain(|b| {
+                b.tr != COPY && b.tr != CLONE || !fx.psc.iter().any(|x| x.1 == b.args && x.2 != cgen::NO_CONST)
+            });
             (x.w0, x.nw) = (g.bounds.extend(&l), l.len() as u32);
             let y = g.atys.at(it);
             (y.w0, y.nw) = (x.w0, x.nw);
@@ -1546,8 +1548,8 @@ impl G {
     /// Is what opaque type `it` is told by a constant, and stays when a library is written? A number is not evaluated
     /// again, others are. Closures get other numbers then.
     pub fn told_by_const(&self, it: ATyId) -> bool {
-        let hidden = self.hid_of(it);
-        hidden != 0 && !self.clo_in(hidden - 1, CloId::at(0)) && self.kdefs.lock().unwrap().iter().any(|x| x.1 == it)
+        let hidden = Maybe::of_bits(self.hid_of(it)).get();
+        hidden.is_some_and(|t| !self.clo_in(t, CloId::at(0))) && self.kdefs.lock().unwrap().iter().any(|x| x.1 == it)
     }
     /// Fails for an opaque type of an alias that nothing defines.
     #[cold]

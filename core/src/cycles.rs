@@ -13,7 +13,7 @@ impl G {
             let mut next = self.first_impl(tr, h);
             while let Some(c) = next {
                 let im = self.timpls[c];
-                let mut b = vec![NONE; im.np as usize];
+                let mut b = vec![Ty::NONE; im.np as usize];
                 if !im.neg && !l.iter().any(|x: &(TImplId, _)| x.0 == c) && self.matr(im.args, args, &mut b, im.rlx) {
                     l.push((c, b));
                 }
@@ -199,8 +199,8 @@ impl G {
     }
     /// Rejects impl `b`, which `a` specializes, if that is so only if one of both is chosen for the same types.
     pub fn no_circle(&self, a: &TImpl, b: &TImpl) {
-        let mut binds = vec![NONE; b.np as usize];
-        if b.nb == 0 || !self.matr(b.args, a.args, &mut binds, b.rlx) || binds.contains(&NONE) {
+        let mut binds = vec![Ty::NONE; b.np as usize];
+        if b.nb == 0 || !self.matr(b.args, a.args, &mut binds, b.rlx) || binds.contains(&Ty::NONE) {
             return;
         }
         let env = self.bounds.slice(a.b0 as usize, a.nb as usize);

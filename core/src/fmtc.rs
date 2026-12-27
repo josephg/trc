@@ -506,10 +506,10 @@ impl Fx<'_> {
                 let e = self.expr(Ty::NONE, ND);
                 let e = self.rv(e);
                 let ty = self.sh(e.ty());
-                if (self.cmode || self.kctx && !self.of_lib()) && ty != t::STR | REF << 24 {
+                if (self.cmode || self.kctx && !self.of_lib()) && ty != t::STR.with_pointer(REF) {
                     fail(tk, "argument to `panic!()` in a const context must have type `&str`");
                 }
-                if ty != t::STR | REF << 24 {
+                if ty != t::STR.with_pointer(REF) {
                     text.extend(b"Box<dyn Any>");
                     (ty, NOREF)
                 } else if !make || self.dead {
@@ -934,7 +934,7 @@ impl Fx<'_> {
             let (at, r) = args[a];
             if kind == COUNT {
                 let base = self.args.len();
-                self.push_arg(E::new(t::USIZE | REF << 24, S(r)));
+                self.push_arg(E::new(t::USIZE.with_pointer(REF), S(r)));
                 let e = self.core_fn(ty, "from_usize", base, Dst { p: d.p, off });
                 self.put(Dst { p: d.p, off }, e);
                 continue;
@@ -946,7 +946,7 @@ impl Fx<'_> {
             let l = self.tuple(&[self.ltl[gv as usize]]);
             let f = self.mkfndef(f, l);
             self.store(t::USIZE, d.p, off, r);
-            let f = self.raw(op::FNADDR, 0, t::USIZE, 0, f);
+            let f = self.raw(op::FNADDR, 0, t::USIZE, 0, f.bits());
             self.store(t::USIZE, d.p, off + g.pw, f);
         }
         d.p
@@ -1026,7 +1026,7 @@ impl Fx<'_> {
             }
             let base = self.args.len();
             self.push_arg(f);
-            self.push_arg(E::new(t::STR | REF << 24, F(o, len)));
+            self.push_arg(E::new(t::STR.with_pointer(REF), F(o, len)));
             let name = if nf == 0 {
                 "write_str".to_string()
             } else {
@@ -1045,7 +1045,7 @@ impl Fx<'_> {
             };
             for (i, &(r, t)) in vals.iter().enumerate() {
                 let l = self.tuple(&[t, dynt]);
-                let m = self.raw(op::FNADDR, 0, t::USIZE, 1, l);
+                let m = self.raw(op::FNADDR, 0, t::USIZE, 1, l.bits());
                 if nf > 5 {
                     let off = arr.off + i as u32 * 2 * g.pw;
                     self.store(t::USIZE, arr.p, off, r);
@@ -1066,7 +1066,7 @@ impl Fx<'_> {
         if plain && !self.dead {
             let base = self.args.len();
             self.push_arg(f);
-            self.push_arg(E::new(t::STR | REF << 24, F(mk(LOC, p), mk(LOC, n))));
+            self.push_arg(E::new(t::STR.with_pointer(REF), F(mk(LOC, p), mk(LOC, n))));
             let e = self.core_fn(ft, "write_str", base, self.rdst);
             self.ret_(E::new(self.ret, e.v()));
         }
@@ -1104,7 +1104,7 @@ impl Fx<'_> {
             // One fn pointer, or an array of them.
             let mut sig: Vec<Ty> = args.iter().map(|a| a.ty()).collect();
             sig.extend([t::UNIT, t::CABI]);
-            let ty = g.intern(Tk::FnPtr(g.intern_tuple(&sig), 0));
+            let ty = g.intern(Tk::FnPtr(g.intern_tuple(&sig), t::UNMARKED));
             for i in 0..g.layout(k.ty).size / 8 {
                 let base = self.args.len();
                 let f = self.load(ty, p, o + 8 * i as u32);
@@ -1196,7 +1196,7 @@ impl Fx<'_> {
             var: false,
             val: false,
         });
-        self.push_arg(E::new(t::STR | REF << 24, F(mk(OBJ, o), n)));
+        self.push_arg(E::new(t::STR.with_pointer(REF), F(mk(OBJ, o), n)));
     }
     /// The program of a crate of macros: see `lib/pm_main.rs`.
     pub(super) fn macros(&mut self, args: &[E]) {
@@ -1233,7 +1233,7 @@ impl Fx<'_> {
             var: false,
             val: false,
         });
-        self.push_arg(E::new(t::STR | REF << 24, F(mk(OBJ, o), n)));
+        self.push_arg(E::new(t::STR.with_pointer(REF), F(mk(OBJ, o), n)));
         self.call_end(of("table"), base, ND, 0, Ty::NONE);
         for x in &l {
             // Its own type parameters, if there are any, are `TokenStream`.

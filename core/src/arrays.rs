@@ -80,7 +80,7 @@ fn data(g: &G, b: &Body, x: &Arr, size: usize) -> Option<Mem> {
                 return Some((m, o));
             }
             let l = b.locals[ri(r)];
-            if l.ty == NONE || l.flags & (PAIR | DFLAG) != 0 || mems.len() > 8 {
+            if l.ty == Ty::NONE || l.flags & (PAIR | DFLAG) != 0 || mems.len() > 8 {
                 return None;
             }
             let n = g.layout(known(l.ty)?).size;
@@ -200,13 +200,13 @@ pub fn arrays(g: &G, b: &mut Body) {
         let e = b.extra.len() as u32;
         b.extra.extend([x.to, x.off, mk(OBJ, o), 0]);
         for i in &mut b.insts[x.a as usize..x.b as usize] {
-            *i = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 };
+            *i = Inst { op: op::NOP, uses: 0, x: 0, ty: t::UNIT, a: 0, b: 0 };
         }
         b.insts[x.a as usize] = Inst { op: op::COPY, uses: 0, x: 0, ty: t, a: e, b: 0 };
         // `read_there` does nothing for so many, and then each one need not be looked for among all of them.
         if rk(x.to) == ADDR && x.off == 0 && whole.len() <= MOST && !whole.iter().any(|w| w.0 == ri(x.to) as u32) {
             let y = b.locals[ri(x.to)];
-            if y.ty != NONE
+            if y.ty != Ty::NONE
                 && y.flags & (PAIR | DFLAG) == 0
                 && res(g, &b.ltres, y.ty) == t
                 && !b.params.iter().any(|p| p & 0x1fff_ffff == ri(x.to) as u32)
@@ -336,7 +336,7 @@ fn read_there(b: &mut Body, whole: &[(u32, u32)]) {
         if bad[k] {
             continue;
         }
-        b.insts[w.1 as usize] = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 };
+        b.insts[w.1 as usize] = Inst { op: op::NOP, uses: 0, x: 0, ty: t::UNIT, a: 0, b: 0 };
     }
     for n in first..b.insts.len() {
         let i = b.insts[n];

@@ -17,7 +17,7 @@ impl Fx<'_> {
     /// The cursor is at `const`.
     pub(super) fn inline_const(&mut self, want: Ty) -> E {
         self.p += 1;
-        let want = if self.unsized_(want) { NONE } else { want };
+        let want = if self.unsized_(want) { Ty::NONE } else { want };
         let (longer, from) = (self.tl.longer.len(), self.tl.nodes.len());
         // What its value borrows is there for ever, as that of a constant: its end is an initialiser.
         let e = self.apart(want, false);
@@ -1191,7 +1191,8 @@ impl Fx<'_> {
                     };
                     self.targs.clear();
                     self.tq.clear();
-                    return (c.ty != 0 && (!self.nd(c.ty) && !g.cells(c.ty) || c.np == 0 && !c.scalar && c.holds == 0))
+                    return (c.ty != t::UNIT
+                        && (!self.nd(c.ty) && !g.cells(c.ty) || c.np == 0 && !c.scalar && c.holds == 0))
                         .then_some(q);
                 }
                 let (td, vd) = if u.kind() == k::LC && !self.nostruct {
@@ -1248,7 +1249,7 @@ impl Fx<'_> {
                         let _: Option<()> = self.no_path();
                         return (g.fns[FnId::of(vd)].opaques.is_none()).then_some(q);
                     }
-                    _ if td.is_some() && dk(td) == d::TYPE => match g.tys[di(td) as Ty] {
+                    _ if td.is_some() && dk(td) == d::TYPE => match g.tys[td.ty()] {
                         Tk::Struct(a) | Tk::App(a, ..) => a,
                         _ => return self.no_path(),
                     },
@@ -1372,7 +1373,7 @@ impl Fx<'_> {
             (self.cmode, self.kctx),
         ) = (0, 0, 0, false, false, one && flow.5, (true, true));
         (self.ret, self.rdst, self.gret, self.tagc, self.incl, self.fast, self.dr) =
-            (NONE, ND, NOREF, NOTAG, false, 0, self.bdr || self.tl_on && !one);
+            (Ty::NONE, ND, NOREF, NOTAG, false, 0, self.bdr || self.tl_on && !one);
         self.whalf.0 = NOREF;
         self.d.el.0 = NOREF;
         if self.dr {
@@ -1465,9 +1466,9 @@ impl Fx<'_> {
             tls: false,
         });
         self.iconsts.push(IConst { c, ty, tok: tk, body, off, cmut });
-        let l: Vec<Ty> = (0..np).map(|i| t::PARAM0 + i).collect();
+        let l: Vec<Ty> = (0..np).map(|i| Ty::param(i)).collect();
         let a = self.intern_tuple(&l);
-        let r = self.raw(op::ACADDR, 0, t::USIZE, c.bits(), a);
+        let r = self.raw(op::ACADDR, 0, t::USIZE, c.bits(), a.bits());
         self.roots.push((r, ty));
         E::new(ty, L(r, 0))
     }

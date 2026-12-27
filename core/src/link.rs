@@ -1384,7 +1384,7 @@ pub fn show_all<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<FnPlace, FnId>
 /// it.
 #[cold]
 fn show_addresses(g: &G, batches: &[Batch], bases: &[usize], batch_of: &[u32], fnpos: &VArr<FnPlace, FnId>) {
-    let name = |f: CallableBits, args: u32| match f.get() {
+    let name = |f: CallableBits, args: Ty| match f.get() {
         Callable::Closure(_) => "closure".to_string(),
         Callable::Fn(f) if f < NBF => format!("made here {}", f.bits()),
         Callable::Fn(f) => g.fn_path(f, &g.tuple_of(args)),

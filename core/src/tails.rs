@@ -211,14 +211,14 @@ impl Fx<'_> {
             } else {
                 let l = b.labels.len() as u32;
                 b.labels.push(Lab { refs: 0, alias: 0 });
-                b.insts[to as usize] = Inst { op: op::LABEL, uses: 0, x: 0, ty: 0, a: l, b: 0 };
+                b.insts[to as usize] = Inst { op: op::LABEL, uses: 0, x: 0, ty: t::UNIT, a: l, b: 0 };
                 l
             };
             b.labels[l as usize].refs += 1;
             for i in c.from..=o.end {
                 leave_out(b, i as usize);
             }
-            b.insts[c.from as usize] = Inst { op: op::JMP, uses: 0, x: 0, ty: 0, a: l, b: 0 };
+            b.insts[c.from as usize] = Inst { op: op::JMP, uses: 0, x: 0, ty: t::UNIT, a: l, b: 0 };
         }
     }
 }
@@ -249,7 +249,7 @@ fn leave_out(b: &mut Body, i: usize) {
     if x.op == op::JMP {
         b.labels[x.a as usize].refs -= 1;
     }
-    b.insts[i] = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 };
+    b.insts[i] = Inst { op: op::NOP, uses: 0, x: 0, ty: t::UNIT, a: 0, b: 0 };
 }
 /// For each node the first one that says the same, with all that is due after it.
 fn alike(nodes: &[Node]) -> Vec<u32> {
@@ -257,7 +257,7 @@ fn alike(nodes: &[Node]) -> Vec<u32> {
     let mut l: Vec<u32> = Vec::with_capacity(nodes.len());
     for (i, n) in nodes.iter().enumerate() {
         let up = if n.up == NONE { NONE } else { l[n.up as usize] };
-        l.push(*first.entry((n.ty, n.p, n.off, n.x, n.b, up)).or_insert(i as u32));
+        l.push(*first.entry((n.ty.bits(), n.p, n.off, n.x, n.b, up)).or_insert(i as u32));
     }
     l
 }

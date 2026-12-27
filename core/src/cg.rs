@@ -1387,7 +1387,7 @@ where
             if l.end == 0 && l.weight == 0 && !pair {
                 continue;
             }
-            let lay = if l.ty == NONE {
+            let lay = if l.ty == Ty::NONE {
                 Layout { size: 8, lg: 3, kind: KPTR }
             } else {
                 g.layout(res(g, b.ltres, l.ty))
@@ -1397,7 +1397,7 @@ where
             }
             if l.flags & MEM != 0 || pair {
                 let (mut sz, mut al) = if lay.kind == 0 { (lay.size, lay.align()) } else { (8, 8) };
-                if l.flags & DFLAG != 0 && l.ty != NONE {
+                if l.flags & DFLAG != 0 && l.ty != Ty::NONE {
                     if !g.needs_drop(res(g, b.ltres, l.ty)) {
                         continue;
                     }
@@ -1732,7 +1732,7 @@ where
                 }
                 // Evaluated even if nobody uses it: that may fail.
                 op::ACONST | op::ACADDR => {
-                    let v = crate::ceval::inst(g, ConstId::at(ins.a), res(g, b.ltres, ins.b));
+                    let v = crate::ceval::inst(g, ConstId::at(ins.a), res(g, b.ltres, Ty::of_bits(ins.b)));
                     if g.kinsts[v as usize].over {
                         self.jump_cold();
                     }
@@ -1749,8 +1749,10 @@ where
                 }
                 op::PICK => {
                     let k = b.insts[ri(ins.a)];
-                    let own =
-                        g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, k.b)) as usize].holds != 0;
+                    let own = g.kinsts
+                        [crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, Ty::of_bits(k.b))) as usize]
+                        .holds
+                        != 0;
                     let (x, y) = (self.reg(b, ins.a, Self::A), self.reg(b, ins.b, Self::B));
                     let d = self.dst(b, i);
                     self.mov(d, if own { y } else { x });
@@ -1758,7 +1760,7 @@ where
                 }
                 op::FNADDR => {
                     if ins.uses != 0 {
-                        let t = res(g, b.ltres, ins.b);
+                        let t = res(g, b.ltres, Ty::of_bits(ins.b));
                         let vt = if ins.a != 0 {
                             Some(g.data_of(ins.a, t, self.depth + 1))
                         } else {
@@ -1951,7 +1953,10 @@ where
                     let v = b.extra[ins.a as usize + 2];
                     if rk(v) == TMP && b.insts[ri(v)].op == op::ACADDR && {
                         let k = b.insts[ri(v)];
-                        let o = crate::ceval::obj(g, crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, k.b)));
+                        let o = crate::ceval::obj(
+                            g,
+                            crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, Ty::of_bits(k.b))),
+                        );
                         let o = g.ob(o as usize);
                         o.unset.first().is_some_and(|r| *r == (0, o.bytes.len() as u32))
                     } {
@@ -2333,7 +2338,11 @@ where
         let typed = ins.op == op::CALLG;
         let (mut code, mut ptr, mut more, mut cres, mut c, mut virt) =
             (CodeRef::NONE, (NOREF, 0), 0, None, false, (NOREF, 0, 0));
-        let rt = if typed { g.inner(res(g, b.ltres, ins.ty)) } else { 0 };
+        let rt = if typed {
+            g.inner(res(g, b.ltres, ins.ty))
+        } else {
+            t::UNIT
+        };
         if typed {
             self.fl.clear();
             for j in 0..n {
@@ -2342,7 +2351,7 @@ where
                     self.fl.push((a, 0, 0));
                     continue;
                 }
-                let t = g.inner(res(g, b.ltres, t));
+                let t = g.inner(res(g, b.ltres, Ty::of_bits(t)));
                 if mods(t) != 0 && g.is_fat(t) {
                     self.fl.push((a, 0, KPTR));
                     self.fl.push((a, 8, KPTR));
@@ -2548,7 +2557,7 @@ where
     pub fn call_val(&mut self, g: &G, b: &Ir, c: u32) -> (CodeRef, (Ref, u32), u32) {
         let (f, s, n) = b.gcalls[(c & !GENF) as usize];
         let l = if n == TUPLE {
-            g.tuple_of(res(g, b.ltres, s))
+            g.tuple_of(res(g, b.ltres, Ty::of_bits(s)))
         } else {
             &b.gargs[s as usize..(s + n) as usize]
         };
@@ -2608,7 +2617,7 @@ where
     pub fn gcallee(&mut self, g: &G, b: &Ir, c: u32) -> CodeRef {
         let (f, s, n) = b.gcalls[(c & !GENF) as usize];
         let t = if n == TUPLE {
-            res(g, b.ltres, s)
+            res(g, b.ltres, Ty::of_bits(s))
         } else {
             g.intern_tuple(&b.gargs[s as usize..(s + n) as usize])
         };
@@ -2616,9 +2625,9 @@ where
     }
     /// What a call of generic fn `f` applied to the tuple `t` refers to.
     pub fn callee(&mut self, g: &G, f: CallableBits, t: Ty) -> CodeRef {
-        let c = (f.bits().wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 1023;
+        let c = (f.bits().wrapping_mul(0x9E37_79B1) ^ t.bits().wrapping_mul(0x85EB_CA77)) as usize >> 13 & 1023;
         let e = self.icache[c];
-        if e.2 != CodeRef::NONE && (e.0, e.1) == (f, t) {
+        if e.2 != CodeRef::NONE && (e.0, e.1) == (f, t.bits()) {
             return e.2;
         }
         let r = match f.get() {
@@ -2629,7 +2638,7 @@ where
             Callable::Fn(h) if g.fn_virt(h.into(), t) => CodeRef::slot(g.slot_of(h, t)),
             Callable::Fn(h) => g.resolve(h.into(), t, self.depth + 1),
         };
-        self.icache[c] = (f, t, r);
+        self.icache[c] = (f, t.bits(), r);
         r
     }
     // ---- what a panic drops

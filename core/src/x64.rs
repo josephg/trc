@@ -1593,9 +1593,9 @@ impl Emit for Cg<X64> {
             }
             _ => self.k(g, b, ins.ty),
         };
-        if k & FL != 0 || ins.op == op::CAST && self.k(g, b, y) & FL != 0 {
+        if k & FL != 0 || ins.op == op::CAST && self.k(g, b, Ty::of_bits(y)) & FL != 0 {
             if ins.op == op::CAST {
-                let from = self.k(g, b, y);
+                let from = self.k(g, b, Ty::of_bits(y));
                 return self.fcast(b, i, from, k);
             }
             if ins.op == op::LOAD {
@@ -1622,7 +1622,7 @@ impl Emit for Cg<X64> {
                 self.fin(b, i, d);
             }
             op::CAST => {
-                let from = self.k(g, b, y);
+                let from = self.k(g, b, Ty::of_bits(y));
                 let n = self.reg(b, x, A);
                 let d = self.dst(b, i);
                 let (sf, st) = (from & 3, k & 3);

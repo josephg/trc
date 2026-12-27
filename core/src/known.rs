@@ -3,7 +3,7 @@
 //! operation asks, when it is written, what its operands were last set to. Only if that would fail is the body looked
 //! at: was it surely that value? In doubt nothing is said.
 use crate::fx::Fx;
-use crate::glob::{t, Ty, TyAsks, G};
+use crate::glob::{t, Ty, G};
 use crate::ir::{fold, op, ri, rk, Ref, ADDR, BIG, IMM, LOC, MEM, NOREF, TMP};
 use crate::lex::Token;
 use crate::lex::{k, kw, s};

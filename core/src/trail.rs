@@ -381,7 +381,7 @@ impl Trail {
         let Some(p) = self.pend.take() else { return };
         (self.val, self.val_tk) = (p.node, p.tk);
         if self.quiet == 0 {
-            self.l.push(Ev { k: Use, x: 0, tk: p.tk, node: p.node, ty: p.ty });
+            self.l.push(Ev { k: Use, x: 0, tk: p.tk, node: p.node, ty: p.ty.bits() });
         }
     }
     /// Where the next event will be.
@@ -399,7 +399,7 @@ impl Trail {
     pub fn take_as(&mut self, k: K) {
         let Some(p) = self.pend.take() else { return };
         let was = std::mem::replace(&mut self.val, NONE);
-        self.put(k, 0, p.tk, p.node, p.ty);
+        self.put(k, 0, p.tk, p.node, p.ty.bits());
         if k == Set && was != NONE && self.carries(was) {
             self.put(Give, 0, p.tk, p.node, was);
         }
@@ -1008,7 +1008,7 @@ impl Fx<'_> {
         }
         // Most types have values, which mostly is known already. It cannot be asked here: a closure in the type may not
         // be read yet.
-        if self.tl.none.get(ty as usize) == 1
+        if self.tl.none.get(ty.bits() as usize) == 1
             || !ty.is_row()
                 && matches!(
                     self.lk_any(self.sh(ty)),
@@ -1022,7 +1022,7 @@ impl Fx<'_> {
             return;
         }
         let at = self.last_token();
-        self.tl.put(Ends, 0, at, 0, ty);
+        self.tl.put(Ends, 0, at, 0, ty.bits());
     }
     /// The operand becomes a value of type `w`: a `&mut` is lent on, in a closure a `&` as well.
     #[cold]
@@ -1129,8 +1129,8 @@ impl Fx<'_> {
     /// The value read last gets a place, one of type `t`: it is that or a pointer to that.
     #[cold]
     pub(super) fn tl_held(&mut self, t: Ty) {
-        let v = self.tl.nodes.get(self.tl.val as usize).map_or(NONE, |n| self.sh(n.ty));
-        if v == NONE || v == t || mods(v) == 0 || self.derefs_to(v, t).is_none() {
+        let v = self.tl.nodes.get(self.tl.val as usize).map_or(Ty::NONE, |n| self.sh(n.ty));
+        if v == Ty::NONE || v == t || mods(v) == 0 || self.derefs_to(v, t).is_none() {
             return self.tl.temp(self.p, t);
         }
         self.tl_way(v, t);
@@ -1262,7 +1262,7 @@ impl Fx<'_> {
             let Place { par, el, ty, .. } = self.tl.nodes[n as usize];
             let up = self.sh(self.tl.nodes[par as usize].ty);
             if behind && matches!(el, El::Over | El::Index) && up == of {
-                self.tl.l.insert(at, Ev { k: Mut, x: 0, tk, node: n, ty });
+                self.tl.l.insert(at, Ev { k: Mut, x: 0, tk, node: n, ty: ty.bits() });
                 return;
             }
             behind |= el == El::Deref;
@@ -1575,7 +1575,7 @@ impl Fx<'_> {
             let t = self.tl_type(ty, i);
             let n = self.tl.step(from, El::Field(i), t);
             if place.is_some() {
-                self.tl.put(Use, 0, tk, n, t);
+                self.tl.put(Use, 0, tk, n, t.bits());
             }
             if whole != NONE && self.tl.carries(n) {
                 let to = self.tl.step(whole, El::Field(i), t);
@@ -1758,7 +1758,7 @@ impl Fx<'_> {
         for n in held {
             if *n != NONE && self.tl.carries(*n) {
                 let ty = self.tl.nodes[*n as usize].ty;
-                self.tl.put(Look, 0, tk, *n, ty);
+                self.tl.put(Look, 0, tk, *n, ty.bits());
             }
         }
     }
@@ -1906,7 +1906,7 @@ impl Fx<'_> {
                 }
                 Use if e.ty >= t::NPRIM => {
                     // The type may be known better by now, or still be that of any number: `let i = 0`.
-                    let ty = self.sh(e.ty);
+                    let ty = self.sh(Ty::of_bits(e.ty));
                     let number = ty.is_prim() || matches!(self.lk_any(ty), Lt::IntVar | Lt::FloatVar);
                     let pointer = mods(ty) != 0 || ty.is_local() || ty == Ty::NONE;
                     if number {
@@ -1954,7 +1954,7 @@ impl Fx<'_> {
         let n = self.tl.root(El::Temp, ty);
         if let Some(e) = self.tl.l.get_mut(end).filter(|e| e.k == ClosureEnd) {
             self.tl.closed.push((n, e.node));
-            (e.node, e.ty) = (n, ty);
+            (e.node, e.ty) = (n, ty.bits());
         }
         self.tl.made(n, tk);
     }
@@ -2045,7 +2045,7 @@ impl Fx<'_> {
         if k == Param && self.tl.own == 0 {
             return;
         }
-        self.tl.put(k, 0, tk, node, ty);
+        self.tl.put(k, 0, tk, node, ty.bits());
         if k == Let {
             self.tl.give(node);
         }
@@ -2176,7 +2176,7 @@ impl Fx<'_> {
                 self.tl.forever.push(root as u32);
             }
         }
-        self.tl.put(Scrut, 0, tk, node, ty);
+        self.tl.put(Scrut, 0, tk, node, ty.bits());
         self.tl_back(Sc { node, tk, param });
     }
     /// The type of what the pattern at the cursor, or the one around it, is for.
@@ -2218,7 +2218,8 @@ impl Fx<'_> {
     pub(super) fn tl_look(&mut self) {
         let n = self.tl.pp;
         let named = !matches!(self.tl.nodes[self.tl.nodes[n as usize].root as usize].el, El::Value);
-        self.tl.put(Test, 0, if named { self.tl.sc.tk } else { self.p }, n, t::UNIT);
+        self.tl
+            .put(Test, 0, if named { self.tl.sc.tk } else { self.p }, n, t::UNIT.bits());
     }
     /// What is at the place of the pattern is taken, to be assigned to something.
     #[cold]
@@ -2235,7 +2236,7 @@ impl Fx<'_> {
         if mods(ty) != 0 {
             return self.g.deref(ty).0 == MUTREF;
         }
-        let i = ty as usize;
+        let i = ty.bits() as usize;
         match self.tl.moves.get(i) {
             1 => return false,
             2 => return true,
@@ -2256,7 +2257,7 @@ impl Fx<'_> {
         if mods(ty) != 0 {
             return false;
         }
-        let i = ty as usize;
+        let i = ty.bits() as usize;
         if self.tl.none.get(i) == 1 {
             return false;
         }

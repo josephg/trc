@@ -16,11 +16,11 @@ pub fn edition_ix(e: &str) -> usize {
 }
 pub fn prim(sym: u32) -> Def {
     match sym {
-        s::BOOL => mkdef(d::TYPE, t::BOOL),
-        s::TCHAR => mkdef(d::TYPE, t::CHAR),
-        s::TSTR => mkdef(d::TYPE, t::STR),
-        s::F32..=s::F128 => mkdef(d::TYPE, sym - s::F32 + t::F32),
-        s::I128..=s::U128 => mkdef(d::TYPE, sym - s::I128 + t::I128),
+        s::BOOL => t::BOOL.def(),
+        s::TCHAR => t::CHAR.def(),
+        s::TSTR => t::STR.def(),
+        s::F32..=s::F128 => t::F32.nth(sym - s::F32).def(),
+        s::I128..=s::U128 => t::I128.nth(sym - s::I128).def(),
         s::COPY => mkdef(d::TRAIT, COPY.bits()),
         s::CLONE => mkdef(d::TRAIT, CLONE.bits()),
         s::FNONCE => mkdef(d::TRAIT, FNONCE.bits()),
@@ -55,7 +55,7 @@ impl G {
             return if self.deref(t).0 == CPTR {
                 t::PARAM0
             } else {
-                t::PARAM0 + 1
+                Ty::param(1)
             };
         }
         match self.tys[t] {
@@ -335,7 +335,7 @@ impl G {
                 }
                 let is_mod = dk(gb.target) == d::MOD;
                 let t = di(gb.target) as u32;
-                let (r, v) = own(if is_mod { t.into() } else { Owner::of_type(t) });
+                let (r, v) = own(if is_mod { t.into() } else { Owner::of_type(Ty::at(t)) });
                 if r.is_some()
                     && if is_mod {
                         self.through_glob(v, cur, m)
@@ -390,7 +390,7 @@ impl G {
         for x in self.globs_of(m) {
             let t = di(x) as u32;
             if dk(x) != d::MOD {
-                if self.names.get(Owner::of_type(t), sym).val.is_some() {
+                if self.names.get(Owner::of_type(Ty::at(t)), sym).val.is_some() {
                     return Def::NONE;
                 }
                 continue;
@@ -475,7 +475,7 @@ impl G {
                 let (own, tm) = if dk(gb.target) == d::MOD {
                     ((di(gb.target) as u32).into(), di(gb.target) as u32)
                 } else {
-                    (Owner::of_type(di(gb.target) as Ty), NONE)
+                    (Owner::of_type(gb.target.ty()), NONE)
                 };
                 let e = self.names.get(own, sym);
                 // Variants are also types.
@@ -497,7 +497,7 @@ impl G {
                     let v = self.narrower(
                         gv,
                         if tm == NONE {
-                            self.adt(di(gb.target) as u32).unwrap().vis
+                            self.adt(gb.target.ty()).unwrap().vis
                         } else {
                             v
                         },
@@ -559,7 +559,7 @@ impl G {
                     Def::NONE
                 }
             }
-            d::TYPE => self.names.get(Owner::of_type(di(x) as Ty), sym).val,
+            d::TYPE => self.names.get(Owner::of_type(x.ty()), sym).val,
             _ => Def::NONE,
         }
     }

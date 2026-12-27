@@ -87,7 +87,7 @@ fn orphan(g: &G, tr: TraitId, args: Ty, im: &Impl) {
                 param_at(g, im.gt, i),
                 format!(
                     "type parameter `{0}` must be used as an argument to some local type (e.g., `MyStruct<{0}>`)",
-                    g.tyname(t::PARAM0 + i)
+                    g.tyname(Ty::param(i))
                 ),
             ),
             _ => {}
@@ -109,9 +109,9 @@ pub fn trait_impl(g: &G, fx: &mut Fx, im: &Impl) {
     use lex::{k, kw, s};
     fx.reset();
     // First the type, as `Self` may be in the arguments of the trait, which stand in front of it.
-    (fx.p, fx.module, fx.self_ty) = (im.for_tok + 1, im.module, NONE);
+    (fx.p, fx.module, fx.self_ty) = (im.for_tok + 1, im.module, Ty::NONE);
     let np = if im.gt != 0 { fx.generics(im.gt, 0, false).1 } else { 0 };
-    fx.enter_impl(im, None, 0);
+    fx.enter_impl(im, None, t::UNIT);
     let ty = fx.ty_unsized();
     fx.self_ty = ty;
     let behind = fx.p;
@@ -516,7 +516,7 @@ fn plain_head(g: &'static G, fx: &mut Fx, im: &Impl, args: Ty) {
     if im.gt != 0 {
         fx.generics(im.gt, 0, false);
     }
-    fx.enter_impl(im, None, 0);
+    fx.enter_impl(im, None, t::UNIT);
     fx.p = im.for_tok + 1;
     let new = for_proj(g, im);
     if new && x.tr == DROP {
@@ -894,10 +894,10 @@ fn allowed(g: &G, im: &Impl) -> bool {
 /// item.
 pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, Def)>) {
     fx.reset();
-    (fx.p, fx.module, fx.self_ty) = (im.ty_tok, im.module, NONE);
+    (fx.p, fx.module, fx.self_ty) = (im.ty_tok, im.module, Ty::NONE);
     (fx.rlx, fx.szd) = (0, 0);
     let np = if im.gt != 0 {
-        fx.enter_impl(im, None, 0);
+        fx.enter_impl(im, None, t::UNIT);
         fx.generics(im.gt, 0, false).1
     } else {
         0

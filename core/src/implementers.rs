@@ -243,7 +243,7 @@ fn implementer(g: &G, im: &TImpl, wanted: &Kind) -> Option<Implementer> {
     if likeness == Likeness::Other {
         let behind = kind.behind_pointers(g).0;
         if let Some(adt) = g.adt(behind).filter(|adt| !g.own(adt.tok)) {
-            crate::importable::visible_path(g, mkdef(d::TYPE, adt.ty), adt.name)?;
+            crate::importable::visible_path(g, adt.ty.def(), adt.name)?;
         }
     }
     // One that a `derive` has made has none.

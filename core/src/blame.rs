@@ -406,12 +406,12 @@ impl Maker<'_, '_> {
                 true
             };
             if e.k == K::ClosureEnd {
-                let all = s.clos.get(&e.ty).map_or(NONE, |c| c.all);
+                let all = s.clos.get(&Ty::of_bits(e.ty)).map_or(NONE, |c| c.all);
                 for (of, change) in caught.drain(..) {
                     add(self, all, of, change, false);
                     // And what the closure makes of it, which it may give back: the others that it captures have
                     // nothing to do with that.
-                    let lent = s.clos.get(&e.ty).map_or(&[][..], |c| &c.lent);
+                    let lent = s.clos.get(&Ty::of_bits(e.ty)).map_or(&[][..], |c| &c.lent);
                     for x in lent.iter().filter(|x| self.is_in(x.0, of) || self.is_in(of, x.0)) {
                         add(self, x.1, of, change, false);
                     }
@@ -743,8 +743,8 @@ impl Maker<'_, '_> {
     fn closures_given(&self, s: &Lives, l: &mut Vec<std::rc::Rc<Inner>>) {
         let mut i = 0;
         while let Some(ret) = l.get(i).map(|c| c.ret) {
-            let (mut more, ty) = (vec![], if ret == NONE { NONE } else { self.ty(ret) });
-            if ty != NONE {
+            let (mut more, ty) = (vec![], if ret == NONE { Ty::NONE } else { self.ty(ret) });
+            if ty != Ty::NONE {
                 self.closures_in(s, ty, &mut more);
             }
             l.extend(more);

@@ -365,7 +365,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             let ty = if x.ty != Ty::NONE {
                 self.full(x.ty)
             } else if x.par == NONE {
-                NONE
+                Ty::NONE
             } else {
                 self.type_in(x)
             };
@@ -1061,7 +1061,7 @@ impl<'a, 'g> Maker<'a, 'g> {
                 self.w.tested.extend(looked);
             }
             K::Ends => {
-                let t = self.full(e.ty);
+                let t = self.full(Ty::of_bits(e.ty));
                 if t != Ty::NONE && self.fx.valueless(t) {
                     if !self.w.dead {
                         self.w.gr.lost.push(self.w.cur);

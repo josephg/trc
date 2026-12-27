@@ -45,7 +45,7 @@ pub fn read(g: &G) -> Vec<(u32, u8, String)> {
 }
 /// A pointer to a C fn that has a name.
 fn alias(g: &G, a: &Alias) -> Option<(u32, u8, String)> {
-    if a.ty == Ty::NONE || a.ty == 0 || !g.mine(a.tok) || !g.lint.wants(l::improper_ctypes_definitions) {
+    if a.ty == Ty::NONE || a.ty == t::UNIT || !g.mine(a.tok) || !g.lint.wants(l::improper_ctypes_definitions) {
         return None;
     }
     pointers(g, a.ty)

@@ -6,7 +6,7 @@
 //!
 //! | Table in `G`                       | Row        | Its number is in |
 //! |------------------------------------|------------|------------------|
-//! | `tys`                              | `Tk`       | a `Ty`, `& BASE` |
+//! | `tys`                              | `Tk`       | `Ty::base`       |
 //! | `modules`                          | `Module`   | `Def`, `module`, `vis` (0: visible everywhere), `parent` |
 //! | `adts` structs, enums, unions      | `Adt`      | `Def`, `Tk::Struct`, `Enum`, `App`, `Variant::adt` |
 //! | `variants`, `fields`               |            | `Def`; `Adt::variants` and `fields` are where a run begins |
@@ -28,7 +28,8 @@
 //!
 //! Many numbers have something in their upper bits:
 //! - `Ty`: the lower 23 bits are the index, `LOCAL` marks one of the body that is being checked, and above are two
-//!   levels of pointers, see types.rs. `G::tys[t]` is only right without these: `mods(t) == 0`, or `t & BASE`;
+//!   levels of pointers, see types.rs. It is a type of its own, which is asked by methods. `G::tys[t]` is only right
+//!   without these: `mods(t) == 0`, or `t.base()`;
 //! - `Len`: the length of an array type, a number or the type that stands for it, see types.rs;
 //! - `Def`: the kind in the upper 4 bits (`d`, `dk`), the index below (`di`). It is a type of its own;
 //! - `CodeRef`, what a call or a pointer to a fn refers to: a fn or an instance, for example. It is a type of its own.
@@ -85,6 +86,12 @@ impl Def {
     #[inline(always)]
     pub const fn is_some(self) -> bool {
         self.0 != 0
+    }
+    /// The struct, enum or primitive type that it is: for `d::TYPE` only. Of `NONE` it is `()`, which has no items.
+    #[inline(always)]
+    pub fn ty(self) -> Ty {
+        debug_assert!(self.kind() == d::TYPE || self.is_none(), "a definition is taken for a type: {self:?}");
+        Ty::at(self.number())
     }
     /// The definition that lies `n` rows behind this one in its table.
     #[inline(always)]
@@ -243,6 +250,11 @@ pub struct Adt {
     pub nasks: u32,
 }
 impl Adt {
+    /// The type of the discriminant, if `#[repr(..)]` says one.
+    #[inline]
+    pub fn int_type(&self) -> Option<Ty> {
+        Some(Ty::of_bits(self.repr >> crate::attr::INT)).filter(|t| *t != t::UNIT)
+    }
     /// `struct name;`, in the crate that is first of all.
     pub fn unit(name: u32) -> Adt {
         Adt {
@@ -250,7 +262,7 @@ impl Adt {
             name,
             module: 0,
             tok: 0,
-            ty: 0,
+            ty: t::UNIT,
             fields: 0,
             nfields: 0,
             kind: Form::Unit,
@@ -501,6 +513,12 @@ pub struct AType {
     pub stands: StandsBits,
 }
 impl AType {
+    /// What `hid` says, but for the `impl Trait` of a trait's fn: see `G::defined`. The default of an associated type,
+    /// or the type behind an opaque one.
+    #[inline]
+    pub fn hidden_type(&self) -> Option<Ty> {
+        Maybe::of_bits(self.hid).get()
+    }
     /// Of an opaque type: the one before it in the result of the same fn.
     #[inline]
     pub fn before(&self) -> Option<ATyId> {

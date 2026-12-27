@@ -278,7 +278,7 @@ impl Fx<'_> {
                 self.args.truncate(base);
                 if t0 >= ARGT && t0 != NONE {
                     if self.dr {
-                        let F(p, m) = self.unpack(E::new(t0 & !ARGT, L(p, 0))).v() else {
+                        let F(p, m) = self.unpack(E::new(Ty::of_bits(t0 & !ARGT), L(p, 0))).v() else {
                             unreachable!()
                         };
                         self.drop_with(ty, p, m);
@@ -314,7 +314,7 @@ impl Fx<'_> {
                 }
                 // By instance: so much per element, or of a fixed size.
                 if a.1 >= ARGT && a.1 != NONE {
-                    let F(_, m) = self.unpack(E::new(a.1 & !ARGT, L(a.0, 0))).v() else {
+                    let F(_, m) = self.unpack(E::new(Ty::of_bits(a.1 & !ARGT), L(a.0, 0))).v() else {
                         unreachable!()
                     };
                     if fun.intr != intr::SIZE_VAL {
@@ -340,7 +340,7 @@ impl Fx<'_> {
                     intr::ALIGN
                 } as u32;
                 let el = if mods(ty) != 0 {
-                    NONE
+                    Ty::NONE
                 } else {
                     match self.lk(ty) {
                         Lt::Slice(e) => self.sh(e),
@@ -348,18 +348,18 @@ impl Fx<'_> {
                         _ => Ty::NONE,
                     }
                 };
-                let size = self.raw(op::SIZEOF, 0, if el != NONE { el } else { ty }, what, 0);
+                let size = self.raw(op::SIZEOF, 0, if el != Ty::NONE { el } else { ty }, what, 0);
                 match n {
                     Some((n, t1)) if what == intr::SIZE as u32 => {
                         self.hz(n, t1);
                         // Its pointer is fat, but what it is may only be known later.
-                        if el != NONE {
+                        if el != Ty::NONE {
                             self.e2(op::WMUL, t::USIZE, n, size)
                         } else {
                             self.size_with(ty, n)
                         }
                     }
-                    Some((n, t1)) if el == NONE => {
+                    Some((n, t1)) if el == Ty::NONE => {
                         self.hz(n, t1);
                         self.align_with(ty, n)
                     }
@@ -368,7 +368,7 @@ impl Fx<'_> {
             }
             // What it is may not be known yet.
             intr::TYPE_NAME => {
-                let p = self.raw(op::FNADDR, 0, t::USIZE, 2, ty);
+                let p = self.raw(op::FNADDR, 0, t::USIZE, 2, ty.bits());
                 let n = self.raw(op::SIZEOF, 0, ty, intr::NAME as u32, 0);
                 return Some(E::new(ret, F(p, n)));
             }
@@ -396,7 +396,7 @@ impl Fx<'_> {
                     self.bind(few);
                     let r = self.e1(op::DISC, ty, p, 0);
                     let r = if self.g.pw == 4 {
-                        self.e1(op::CAST, ret, r, t::I8 + 3)
+                        self.e1(op::CAST, ret, r, t::I64.bits())
                     } else {
                         r
                     };
@@ -407,7 +407,7 @@ impl Fx<'_> {
                 let r = self.e1(op::DISC, ty, p, 0);
                 // That has 64 bits, which only matters where registers are typed.
                 if self.g.pw == 4 {
-                    self.e1(op::CAST, ret, r, t::I8 + 3)
+                    self.e1(op::CAST, ret, r, t::I64.bits())
                 } else {
                     r
                 }
@@ -834,7 +834,7 @@ impl Fx<'_> {
         }
         match self.b.cval(a) {
             Some(v) => self.imm(wrap(v, t)),
-            _ => self.e1(op::CAST, to, a, from),
+            _ => self.e1(op::CAST, to, a, from.bits()),
         }
     }
     pub(super) fn k1(&mut self, o: u8, ty: Ty, a: Ref, v: i64) -> Ref {
@@ -850,7 +850,7 @@ impl Fx<'_> {
                 let k = self.kind(to);
                 self.imm(wrap(v, k))
             }
-            _ => self.e1(op::CAST, to, a, from),
+            _ => self.e1(op::CAST, to, a, from.bits()),
         }
     }
     fn un(&mut self, w: u32, ty: Ty, a: Ref) -> Ref {
@@ -988,14 +988,14 @@ impl Fx<'_> {
         let x = if ty == t::F64 {
             a
         } else {
-            self.e1(op::CAST, t::F64, a, ty)
+            self.e1(op::CAST, t::F64, a, ty.bits())
         };
         let r = self.rt(rt, &[E::new(t::F64, S(x))], t::F64);
         let r = self.s(r);
         if ty == t::F64 {
             r
         } else {
-            self.e1(op::CAST, ty, r, t::F64)
+            self.e1(op::CAST, ty, r, t::F64.bits())
         }
     }
     /// `(T, bool)`: the wrapped result, and whether it is wrong.

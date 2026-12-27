@@ -292,7 +292,7 @@ impl Cg<X64> {
                     if t == NONE {
                         0
                     } else {
-                        let t = g.inner(res(g, b.ltres, t));
+                        let t = g.inner(res(g, b.ltres, Ty::of_bits(t)));
                         g.layout(t).kind
                     },
                 )

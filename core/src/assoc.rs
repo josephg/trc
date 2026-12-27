@@ -1,6 +1,6 @@
 //! What associated types and opaque types (`impl Trait`) are, by impls, by bounds in scope, or by the compiler's own
 //! rules.
-use crate::{attr, glob::*, lex::*};
+use crate::{glob::*, lex::*};
 use std::sync::atomic::{AtomicU32, Ordering::*};
 
 impl G {
@@ -20,12 +20,12 @@ impl G {
     /// not say it, if it has a default.
     pub fn default_type(&self, it: ATyId, args: Ty, np: u32) -> ImplItem {
         let x = &self.atys[it];
-        if x.hid == 0 || x.name == s::IMPL {
+        let Some(default) = x.hidden_type().filter(|_| x.name != s::IMPL) else {
             return ImplItem::NONE;
-        }
+        };
         let mut l = self.trargs(self.trait_of(it), &args).to_vec();
-        l.extend((0..x.np).map(|i| t::PARAM0 + np + i));
-        ImplItem::of_ty(self.subst(x.hid - 1, &l))
+        l.extend((0..x.np).map(|i| Ty::param(np + i)));
+        ImplItem::of_ty(self.subst(default, &l))
     }
     /// Where impl `im` gives the associated type `it` of its trait.
     #[cold]
@@ -59,7 +59,7 @@ impl G {
         let p = self.intern(Tk::Proj(it, args));
         let r = self.appoff.read(p); // memoised here, + 1
         if r != 0 {
-            return Some(self.known(r - 1));
+            return Some(self.known(Ty::at(r - 1)));
         }
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
         let (tr, whole) = (self.trait_of(it), args);
@@ -73,7 +73,7 @@ impl G {
                 if q != a {
                     return None;
                 }
-                self.appoff.publish(p, r + 1);
+                self.appoff.publish(p, Maybe::from(Some(r)).bits());
                 return Some(self.known(r));
             }
         }
@@ -86,12 +86,12 @@ impl G {
                     None
                 }
             })?;
-            self.appoff.publish(p, r + 1);
+            self.appoff.publish(p, Maybe::from(Some(r)).bits());
             return Some(self.known(r));
         }
         if let Some(l) = self.innate(tr) {
             let r = self.innate_type(l, args);
-            self.appoff.publish(p, r + 1);
+            self.appoff.publish(p, Maybe::from(Some(r)).bits());
             return Some(self.known(r));
         }
         let level = Nest::on(&DEPTH);
@@ -99,7 +99,7 @@ impl G {
             let x = &self.clos[c];
             let r = self.subst(self.flow_ty(x.kind, x.ret, tr, it), self.tuple_of(a));
             drop(level);
-            self.appoff.publish(p, r + 1);
+            self.appoff.publish(p, Maybe::from(Some(r)).bits());
             return Some(self.known(r));
         }
         let s = self.select(tr, args, 0);
@@ -126,7 +126,7 @@ impl G {
         drop(level);
         // Nor is it noted if a part of it stays as it is.
         if *self.ready != 1 || !self.hasj(r) {
-            self.appoff.publish(p, r + 1);
+            self.appoff.publish(p, Maybe::from(Some(r)).bits());
         }
         Some(self.known(r))
     }
@@ -184,10 +184,10 @@ impl G {
     pub fn known(&self, t: Ty) -> Ty {
         // The parameters of the fn that is read stay.
         const OWN: [Ty; t::NPARAM as usize] = {
-            let mut l = [0; t::NPARAM as usize];
+            let mut l = [t::UNIT; t::NPARAM as usize];
             let mut i = 0;
             while i < l.len() {
-                l[i] = t::PARAM0 + i as u32;
+                l[i] = Ty::param(i as u32);
                 i += 1;
             }
             l
@@ -225,9 +225,8 @@ impl G {
     pub fn reveal(&self, it: ATyId, a: Ty) -> Ty {
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
         let p = self.intern(Tk::Proj(it, a));
-        let r = self.appoff.read(p);
-        if r != 0 {
-            return r - 1;
+        if let Some(r) = Maybe::of_bits(self.appoff.read(p)).get() {
+            return r;
         }
         let x = &self.atys[it];
         if DEPTH.get() > 100 {
@@ -245,15 +244,14 @@ impl G {
                 crate::instances::ask_own(self, it);
             }
         });
-        let hidden = self.hid_of(it);
-        if hidden == 0 {
-            fail(x.tok, "cannot resolve opaque type");
-        }
+        let Some(hidden) = Maybe::of_bits(self.hid_of(it)).get() else {
+            fail(x.tok, "cannot resolve opaque type")
+        };
         let level = Nest::on(&DEPTH);
         // It is kept for all, so with nothing opaque in it.
-        let r = crate::glob::showing(true, || self.subst(hidden - 1, self.tuple_of(self.known(a))));
+        let r = crate::glob::showing(true, || self.subst(hidden, self.tuple_of(self.known(a))));
         drop(level);
-        self.appoff.publish(p, r + 1);
+        self.appoff.publish(p, Maybe::from(Some(r)).bits());
         r
     }
     /// Is a value of an opaque type of this crate in one of type `t`?
@@ -334,7 +332,7 @@ impl G {
                     if on.contains(&it) {
                         fail(
                             x.tok,
-                            if x.hid != 0 && g.coro(x.hid - 1).is_some() {
+                            if x.hidden_type().is_some_and(|t| g.coro(t).is_some()) {
                                 "recursion in an async fn requires boxing"
                             } else {
                                 "cannot resolve opaque type"
@@ -342,8 +340,8 @@ impl G {
                         );
                     }
                     on.push(it);
-                    if x.hid != 0 {
-                        walk(g, x.hid - 1, on, done);
+                    if let Some(t) = x.hidden_type() {
+                        walk(g, t, on, done);
                     }
                     on.pop();
                     done[it.behind(g.base.atys) as usize] = true;
@@ -682,7 +680,7 @@ impl G {
         for h in [self.head(self.trargs(tr, &a)[0]), ANY] {
             let mut l = self.impls_for(tr, h, || Some(self.second(tr, a)));
             while let Some((c, im)) = l.next(self) {
-                let mut b = vec![NONE; im.np as usize];
+                let mut b = vec![Ty::NONE; im.np as usize];
                 if chosen.is_some_and(|x| x.im == c) || !self.matr(im.args, a, &mut b, im.rlx) {
                     continue;
                 }
@@ -798,13 +796,10 @@ impl G {
     #[cold]
     pub fn innate_type(&self, la: La, t: Ty) -> Ty {
         if la == La::DISCR {
-            return self.adt(t).filter(|a| a.is_enum()).map_or(t::U8, |a| {
-                if a.repr >> attr::INT == 0 {
-                    t::ISIZE
-                } else {
-                    a.repr >> attr::INT
-                }
-            });
+            return self
+                .adt(t)
+                .filter(|a| a.is_enum())
+                .map_or(t::U8, |a| a.int_type().unwrap_or(t::ISIZE));
         }
         if !self.no_size(t) {
             return t::UNIT;
@@ -887,12 +882,12 @@ impl G {
         let (me, arg) = if l == La::COROUTINE as u8 + 1 {
             self.pair(args)
         } else {
-            (args, NONE)
+            (args, Ty::NONE)
         };
         let (c, a) = self.coro(me)?;
         let x = &self.clos[c];
         let of = Self::flow_tr(x.kind);
-        (of as u8 + 1 == l && (arg == NONE || self.subst(self.pair(x.params).1, self.tuple_of(a)) == arg)
+        (of as u8 + 1 == l && (arg == Ty::NONE || self.subst(self.pair(x.params).1, self.tuple_of(a)) == arg)
             || of == La::ITERATOR && l == La::FUSED as u8 + 1)
             .then_some((c, a))
     }

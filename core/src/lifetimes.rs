@@ -174,9 +174,9 @@ pub struct Hides {
     pub uses: bool,
 }
 /// Stands for an `impl Trait` in its own bounds, see `Fx::asks_at`: a parameter that no item has.
-pub(super) const ITSELF: Ty = t::PARAM0 + 60;
+pub(super) const ITSELF: Ty = Ty::param(60);
 /// The same for one within the bounds of another.
-pub(super) const WITHIN: Ty = t::PARAM0 + 61;
+pub(super) const WITHIN: Ty = Ty::param(61);
 /// The bound `who: tr<lifes, args, name = item>` or `who: tr(args) -> item`, with the name `Output`. A lifetime that is
 /// any at each use is `BOUND + 1` and up.
 #[derive(Clone, Debug)]
@@ -513,7 +513,7 @@ impl Fx<'_> {
         let g = self.g;
         let lt = match dk(of) {
             d::TRAIT => g.traits[TraitId::at(di(of) as u32)].lt,
-            d::TYPE => self.adt_of(di(of) as u32).map_or(0, |a| g.adts[a].lt),
+            d::TYPE => self.adt_of(of.ty()).map_or(0, |a| g.adts[a].lt),
             _ => return,
         };
         let lifes = if lt == 0 { 0 } else { own_lifes(g, lt).len() };
@@ -557,7 +557,7 @@ impl Fx<'_> {
             let x = &g.traits[TraitId::at(di(of) as u32)];
             (x.lt, x.gt, g.find_where(x.tok))
         } else {
-            let x = &g.adts[self.adt_of(di(of) as u32)?];
+            let x = &g.adts[self.adt_of(of.ty())?];
             (x.lt, x.gt, x.wh)
         };
         let mut names = vec![];
@@ -2127,11 +2127,11 @@ impl Fx<'_> {
         }
         let around = self.psc.len();
         g.generics(list, |name, at| {
-            let t = t::PARAM0 + self.psc.len() as u32;
+            let t = Ty::param(self.psc.len() as u32);
             let c = if g.tok(at - 1) == kw(s::CONST) {
                 self.cpar_ty(at)
             } else {
-                0
+                cgen::NO_CONST
             };
             self.psc.push((name, t, c));
         });
@@ -2897,10 +2897,10 @@ impl Fx<'_> {
                 r.outlives.extend((1..r.n).filter(|b| *b != a).map(|b| (a, b | PERHAPS)));
             }
         }
-        for l in [&mut r.outlives, &mut r.types] {
-            l.sort();
-            l.dedup();
-        }
+        r.outlives.sort();
+        r.outlives.dedup();
+        r.types.sort();
+        r.types.dedup();
         r
     }
     /// What the traits of the associated types in `t` ask of their parameters, as `trait Tr<'a, A> where A: 'a` does:
@@ -3111,7 +3111,7 @@ impl Fx<'_> {
         let of = guard(|| self.tpath(g.tok(q))).map_or(0, |x| match dk(x) {
             d::TRAIT => g.traits[TraitId::at(di(x) as u32)].lt,
             d::ALIAS => g.aliases[AliasId::of(x)].lt,
-            d::TYPE => self.adt_of(di(x) as u32).map_or(0, |a| g.adts[a].lt),
+            d::TYPE => self.adt_of(x.ty()).map_or(0, |a| g.adts[a].lt),
             _ => 0,
         });
         let end = std::mem::replace(&mut self.p, at);
@@ -3134,20 +3134,20 @@ impl Fx<'_> {
         }
         let n = self.psc.len() as u32;
         if !ret {
-            let t = t::PARAM0 + n;
-            self.psc.push((opaque::NONAME, t, 0));
+            let t = Ty::param(n);
+            self.psc.push((opaque::NONAME, t, cgen::NO_CONST));
             self.slo.rec.as_mut().unwrap().impls.push((start, t));
             // Those in its bounds are read later, but have the next numbers, as `impl_ty` gave them.
             for q in (start + 1..self.p).filter(|q| g.tok(*q) == kw(s::IMPL)) {
-                let t = t::PARAM0 + self.psc.len() as u32;
-                self.psc.push((opaque::NONAME, t, 0));
+                let t = Ty::param(self.psc.len() as u32);
+                self.psc.push((opaque::NONAME, t, cgen::NO_CONST));
                 self.slo.rec.as_mut().unwrap().impls.push((q, t));
             }
             return t;
         }
         if let Some(tr) = tr {
             // As `ret_ty` made it.
-            let own: Vec<Ty> = (g.traits[tr].np as u32..n).map(|i| t::PARAM0 + i).collect();
+            let own: Vec<Ty> = (g.traits[tr].np as u32..n).map(|i| Ty::param(i)).collect();
             let mut args = self.identity(tr);
             if !own.is_empty() {
                 let own = g.intern_tuple(&own);
@@ -3169,7 +3169,7 @@ impl Fx<'_> {
         let Some(it) = found else {
             fail(start, "an opaque type that is not known");
         };
-        let own: Vec<Ty> = (0..n).map(|i| t::PARAM0 + i).collect();
+        let own: Vec<Ty> = (0..n).map(|i| Ty::param(i)).collect();
         g.intern(Tk::Proj(it, g.intern_tuple(&own)))
     }
     /// In a trait `Self` is known to be of just that trait.
@@ -3185,7 +3185,7 @@ impl Fx<'_> {
         };
         let own = |i| {
             let mut p = Pat::default();
-            self.unknown(t::PARAM0 + i, &mut p.l, &mut p.tys);
+            self.unknown(Ty::param(i), &mut p.l, &mut p.tys);
             p
         };
         Ask {
@@ -3437,7 +3437,11 @@ impl Fx<'_> {
                         }
                     }
                     k::IDENT | k::KW if deep == 0 && head && g.tok(p + 1) == k::COLON => {
-                        who = self.psc.iter().find(|x| x.0 == t.payload() && x.2 == 0).map(|x| Ok(x.1));
+                        who = self
+                            .psc
+                            .iter()
+                            .find(|x| x.0 == t.payload() && x.2 == cgen::NO_CONST)
+                            .map(|x| Ok(x.1));
                         own = who.is_none() && t == kw(s::SELFTY);
                     }
                     _ => {}
@@ -3541,7 +3545,7 @@ impl Fx<'_> {
             match slot(*x) {
                 Slot::Region(x) if x >= BOUND => {}
                 Slot::Region(x) => out.push((x, to)),
-                Slot::Param(i) => types.push((t::PARAM0 + i, to)),
+                Slot::Param(i) => types.push((Ty::param(i), to)),
                 Slot::Proj(_) => types.push((Ty::NONE, to)),
             }
         }
@@ -3898,7 +3902,7 @@ impl Fx<'_> {
                 match slot(*x) {
                     Slot::Region(x) if x >= BOUND || x == STATIC => {}
                     Slot::Region(x) => out.push((x, y)),
-                    Slot::Param(i) => types.push((t::PARAM0 + i, y)),
+                    Slot::Param(i) => types.push((Ty::param(i), y)),
                     Slot::Proj(i) => types.push((tys.get(i as usize).copied().unwrap_or(Ty::NONE), y)),
                 }
             }
@@ -4679,10 +4683,10 @@ impl Fx<'_> {
             for (f, p) in g.fields.slice(a.f0 as usize, a.nf as usize).iter().zip(&r.l) {
                 self.implied(f.ty, &p.l, &p.tys, &mut r.outlives, &mut r.types);
             }
-            for l in [&mut r.outlives, &mut r.types] {
-                l.sort();
-                l.dedup();
-            }
+            r.outlives.sort();
+            r.outlives.dedup();
+            r.types.sort();
+            r.types.dedup();
             // What one asks that contains itself, `struct N<'a, 'b>(&'b N<'b, 'a>)`, holds for that too.
             if !own || r.outlives.len() + r.types.len() == old {
                 break;
@@ -4712,7 +4716,7 @@ impl Fx<'_> {
                 };
                 for x in &p.l {
                     match slot(*x) {
-                        Slot::Param(i) => types.push((t::PARAM0 + i, to)),
+                        Slot::Param(i) => types.push((Ty::param(i), to)),
                         Slot::Region(x) if x != STATIC && x < BOUND => outlives.push((x, to)),
                         _ => {}
                     }

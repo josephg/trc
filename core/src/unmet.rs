@@ -102,7 +102,7 @@ impl G {
             if im.tr != tr.expect_trait() || im.part {
                 continue;
             }
-            let mut with = vec![NONE; im.np as usize];
+            let mut with = vec![Ty::NONE; im.np as usize];
             if !self.matr(im.args, args, &mut with, im.rlx) {
                 continue;
             }
@@ -114,7 +114,7 @@ impl G {
             if bounds.iter().any(|b| b.tr.is_trait() && self.fn_ptr_trait(b.tr.expect_trait())) {
                 continue;
             }
-            if found.is_some() || im.neg || with.contains(&NONE) {
+            if found.is_some() || im.neg || with.contains(&Ty::NONE) {
                 return Some(None);
             }
             let fails = |b: &Bound| b.tr.is_trait() && !self.hasj(b.args) && !self.holds(b.tr, b.args, 0);

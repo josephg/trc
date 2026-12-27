@@ -70,7 +70,7 @@ impl Fx<'_> {
         {
             return;
         }
-        self.sures.push((q, DOUBLED, ty, ret as i64, 0));
+        self.sures.push((q, DOUBLED, ty, ret.bits() as i64, 0));
         let (from, to) = (self.norm(ty, true), self.norm(ret, true));
         if from == to && mods(from) != 0 && self.der(from).0 == REF {
             self.lnt.as_mut().unwrap().same = (self.p - 1, q);
@@ -163,7 +163,7 @@ impl Fx<'_> {
         let Some(tr) = of(callee) else { return callee == f };
         // Within its trait: for the same types.
         if callee == f {
-            return (0..g.traits[tr].np).all(|i| args[i as usize] == t::PARAM0 + i as u32);
+            return (0..g.traits[tr].np).all(|i| args[i as usize] == Ty::param(i as u32));
         }
         // A call of a closure has fewer.
         if args.len() < g.traits[tr].np as usize

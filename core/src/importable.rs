@@ -156,7 +156,7 @@ pub fn fits(g: &G, what: &str, def: Def) -> bool {
         "trait" => dk(def) == d::TRAIT,
         "type" => matches!(dk(def), d::TYPE | d::ALIAS | d::TRAIT),
         "struct, variant or union type" => match dk(def) {
-            d::TYPE => g.adt(di(def) as Ty).is_some_and(|adt| !adt.is_enum()),
+            d::TYPE => g.adt(def.ty()).is_some_and(|adt| !adt.is_enum()),
             other => matches!(other, d::VARIANT | d::ALIAS),
         },
         "function, tuple struct or tuple variant" => dk(def) == d::FN || has_list(def),
@@ -240,7 +240,7 @@ fn keyword(g: &G, item: u32) -> u32 {
 /// Where `def` is defined. None if its text is not known.
 pub fn place_of(g: &G, def: Def, label: String) -> Option<Labelled> {
     let def = if dk(def) == d::CTOR {
-        mkdef(d::TYPE, g.adts[AdtId::of(def)].ty)
+        mkdef(d::TYPE, g.adts[AdtId::of(def)].ty.bits())
     } else {
         def
     };
@@ -350,7 +350,7 @@ fn joined(path: &str, name: &str) -> String {
 
 /// The variant `name` of an enum.
 fn variant_of(g: &G, of: Def, name: u32) -> Def {
-    let e = g.names.get(Owner::of_type(di(of) as Ty), name);
+    let e = g.names.get(Owner::of_type(of.ty()), name);
     if dk(e.val) == d::VARIANT {
         e.val
     } else {
@@ -363,7 +363,7 @@ fn of_module(g: &G, def: Def) -> Option<u32> {
     let i = di(def);
     Some(match dk(def) {
         d::MOD => g.modules[i].parent,
-        d::TYPE => g.adt(i as Ty)?.module,
+        d::TYPE => g.adt(Ty::at(i as u32))?.module,
         d::CTOR => g.adts[AdtId::of(def)].module,
         d::ALIAS => g.aliases[AliasId::of(def)].module,
         d::TRAIT => g.traits[TraitId::new(i)].module,
@@ -420,7 +420,7 @@ fn children(g: &G) -> HashMap<u32, Vec<Child>> {
         let (Some(owner), name) = (e.owner().as_module(), e.sym()) else {
             return;
         };
-        let is_enum = || dk(e.ty) == d::TYPE && g.adt(di(e.ty) as Ty).is_some_and(|adt| adt.is_enum());
+        let is_enum = || dk(e.ty) == d::TYPE && g.adt(e.ty.ty()).is_some_and(|adt| adt.is_enum());
         // Those for a crate itself are written otherwise.
         if owner != 0 && name < SCOPE && e.ty.is_some() && (dk(e.ty) == d::MOD || is_enum()) {
             all.entry(owner).or_default().push((e.ty, name, e.tvis));
@@ -555,7 +555,11 @@ fn each_name_in(g: &G, of: Def, add: &mut dyn FnMut(Kind, u32, Def)) {
         for i in of.t0.run(of.nt) {
             add(Kind::Type, g.atys[i].name, i.def());
         }
-    } else if let Some(adt) = g.adt(di(of) as Ty).filter(|adt| dk(of) == d::TYPE && adt.is_enum()) {
+    } else if let Some(adt) = Some(of)
+        .filter(|of| dk(*of) == d::TYPE)
+        .and_then(|of| g.adt(of.ty()))
+        .filter(|adt| adt.is_enum())
+    {
         for i in adt.variants..adt.variants + adt.nvariants {
             let name = g.variants[i as usize].name;
             add(Kind::Type, name, mkdef(d::VARIANT, i));

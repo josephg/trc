@@ -6,6 +6,16 @@ use crate::ceval::{Around, TypeParam};
 
 /// In place of the type of a const parameter: not known here.
 const ANYT: Ty = t::NEVER;
+/// In place of the type of a const parameter, in `Fx::psc` and `cpars`: this one stands for a type.
+pub(super) const NO_CONST: Ty = t::UNIT;
+/// The same where it is only known whether it is one.
+pub(super) fn said_const(is_const: bool) -> Ty {
+    if is_const {
+        ANYT
+    } else {
+        NO_CONST
+    }
+}
 
 impl Fx<'_> {
     /// A length as it is now: a number if that is known.
@@ -68,7 +78,7 @@ impl Fx<'_> {
     pub(super) fn len_val(&mut self, n: Len) -> Ref {
         match self.ln(n).get() {
             Length::Number(n) => self.imm(n as i64),
-            Length::Type(t) => self.raw(op::ACONST, 0, t::USIZE, crate::ceval::CPAR.bits(), t),
+            Length::Type(t) => self.raw(op::ACONST, 0, t::USIZE, crate::ceval::CPAR.bits(), t.bits()),
         }
     }
     /// What const parameter `sym` stands for, and its type.
@@ -81,7 +91,7 @@ impl Fx<'_> {
                 .iter()
                 .rev()
                 .find(|x| x.0 == sym)
-                .filter(|x| x.2 != 0)
+                .filter(|x| x.2 != NO_CONST)
                 .map(|x| (x.1, x.2))
         }
     }
@@ -253,7 +263,7 @@ impl Fx<'_> {
             let c = self.imm(g.num(v));
             return self.put(d, E::new(ty, S(c)));
         }
-        let l = g.tuple_of(lo);
+        let l = g.tuple_of(Ty::of_bits(lo));
         if mods(ty) != 0 {
             let to = g.deref(ty).1;
             let el = if to == t::STR {
@@ -295,7 +305,13 @@ impl Fx<'_> {
         if gt == 0 {
             return l;
         }
-        g.generics(gt, |_, q| l.push(if g.tok(q - 1) == kw(s::CONST) { q } else { 0 }));
+        g.generics(gt, |_, q| {
+            l.push(if g.tok(q - 1) == kw(s::CONST) {
+                Ty::of_bits(q)
+            } else {
+                NO_CONST
+            })
+        });
         if gt & GC != 0 {
             let save = (
                 std::mem::replace(&mut self.module, module),
@@ -303,8 +319,8 @@ impl Fx<'_> {
                 std::mem::replace(&mut self.self_ty, Ty::NONE),
             );
             for q in &mut l {
-                if *q != 0 {
-                    *q = self.cpar_ty(*q);
+                if *q != NO_CONST {
+                    *q = self.cpar_ty(q.bits()); // it was a token
                 }
             }
             (self.module, self.psc, self.self_ty) = save;
@@ -333,7 +349,7 @@ impl Fx<'_> {
     fn carg_ty(&mut self, of: Def, i: usize) -> Ty {
         let g = self.g;
         let (gt, m) = match dk(of) {
-            d::TYPE if di(of) >= t::NPRIM as usize => match self.adt_of(di(of) as u32) {
+            d::TYPE if di(of) >= t::NPRIM as usize => match self.adt_of(of.ty()) {
                 Some(a) => {
                     let a = &g.adts[a];
                     (a.gt, a.module)
@@ -354,7 +370,7 @@ impl Fx<'_> {
             }
             _ => return Ty::NONE,
         };
-        self.cpars(gt, m).get(i).copied().filter(|t| *t != 0).unwrap_or(Ty::NONE)
+        self.cpars(gt, m).get(i).copied().filter(|t| *t != NO_CONST).unwrap_or(Ty::NONE)
     }
     /// The constant argument at the cursor, number `i` of `of`.
     #[cold]
@@ -416,7 +432,7 @@ impl Fx<'_> {
             );
         }
         if !self.plain(ty) {
-            return v as Ty;
+            return Ty::of_bits(v as u32);
         }
         if is_wide(ty) {
             self.g.val128(ty, v as u128)
@@ -447,7 +463,7 @@ impl Fx<'_> {
         // them there, if the value does not depend on them. A pointer to one that is `?Sized` has no size known here.
         let psc = std::mem::take(&mut self.psc);
         let params: Vec<_> = if repeats {
-            let types = psc.iter().filter(|x| x.2 == 0 && !self.may_open(x.1));
+            let types = psc.iter().filter(|x| x.2 == NO_CONST && !self.may_open(x.1));
             types.map(|&(name, ty, _)| TypeParam { name, ty }).collect()
         } else {
             vec![]
@@ -501,7 +517,7 @@ impl Fx<'_> {
         if !int && !self.plain(ty) {
             return if (ty == want || want == Ty::NONE && ty != t::UNIT) && self.as_tree(ty) {
                 self.chk.truncate(checks);
-                (ty, crate::ceval::anon_tree(self.g, p, self.module, around, ty, one) as i128)
+                (ty, crate::ceval::anon_tree(self.g, p, self.module, around, ty, one).bits() as i128)
             } else {
                 (t::UNIT, 0)
             };
@@ -512,7 +528,7 @@ impl Fx<'_> {
         let known = self.b.cval(r).filter(|_| self.chk.len() == checks && self.pos() == n0);
         self.chk.truncate(checks);
         let v = known.unwrap_or_else(|| {
-            crate::ceval::anon(self.g, p, self.module, around, if int { t::I8 + 3 } else { ty }, one).0
+            crate::ceval::anon(self.g, p, self.module, around, if int { t::I64 } else { ty }, one).0
         });
         (if int { t::NEVER } else { ty }, v as i128)
     }
@@ -524,7 +540,7 @@ impl Fx<'_> {
         self.used |= !around.bounds.is_empty();
     }
     fn name_types(&mut self, params: &[TypeParam]) {
-        self.psc.extend(params.iter().map(|x| (x.name, x.ty, 0)));
+        self.psc.extend(params.iter().map(|x| (x.name, x.ty, NO_CONST)));
     }
     /// The default `{ .. }` of a constant parameter from `q` on: it may be another parameter, but not depend on one.
     #[cold]
@@ -780,24 +796,24 @@ impl Fx<'_> {
         for (x, due) in l.iter_mut().zip(due) {
             let y = self.sh(*x);
             if y.is_local() {
-                if due != 0 && !self.is_var(y) {
+                if due != NO_CONST && !self.is_var(y) {
                     fail(tk, "type provided when a constant was expected");
                 }
                 continue;
             }
             let is = if mods(y) != 0 {
-                0
+                NO_CONST
             } else {
                 match self.g.tys[y] {
                     Tk::Val(ty, ..) => ty,
-                    Tk::Param(_) => self.psc.iter().find(|p| p.1 == y).map_or(0, |p| p.2),
-                    _ => 0,
+                    Tk::Param(_) => self.psc.iter().find(|p| p.1 == y).map_or(NO_CONST, |p| p.2),
+                    _ => NO_CONST,
                 }
             };
-            if is == 0 && due != 0 {
+            if is == NO_CONST && due != NO_CONST {
                 fail(tk, "type provided when a constant was expected");
             }
-            if is != 0 && due == 0 {
+            if is != NO_CONST && due == NO_CONST {
                 fail(tk, "constant provided when a type was expected");
             }
             if is == due || due == ANYT {

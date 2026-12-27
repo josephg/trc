@@ -391,7 +391,7 @@ impl Fx<'_> {
             Lt::Array(e, n) => !n.is_zero() && self.nd(e),
             Lt::Tuple(s, n) => any(s, n),
             Lt::App(d, s, n) => {
-                let t = self.intern_app(d, Few::new().fill(0, n, |i| t::PARAM0 + i));
+                let t = self.intern_app(d, Few::new().fill(0, n, |i| Ty::param(i)));
                 match self.g.nd(t) {
                     0 => false,
                     1 => any(s, n) || self.g.nd_items(t, &mut vec![]),
@@ -639,7 +639,7 @@ impl Fx<'_> {
             match i.op {
                 op::ELEM | op::FIELD | op::PADD => {}
                 op::LOAD | op::CALL | op::CALLG => {
-                    ptr = i.ty != NONE && mods(i.ty) != 0;
+                    ptr = i.ty != Ty::NONE && mods(i.ty) != 0;
                     break;
                 }
                 _ => break,
@@ -650,7 +650,7 @@ impl Fx<'_> {
         // A pointer of two words is two numbers.
         if rk(p) == LOC && !self.d.boxes.contains(&p) {
             let l = &self.b.locals[ri(p)];
-            ptr = l.ty != NONE && mods(l.ty) != 0 || l.ty == t::USIZE && l.flags & OWNED == 0;
+            ptr = l.ty != Ty::NONE && mods(l.ty) != 0 || l.ty == t::USIZE && l.flags & OWNED == 0;
         }
         let fixed = rk(p) == OBJ && !self.g.ob(ri(p)).cst;
         if !(ptr | elem | fixed) || self.builtin(COPY, ty) != 0 || self.sh(ty) == t::NEVER {
@@ -1844,17 +1844,17 @@ impl Fx<'_> {
         }
         self.b.paths[0].ty = clo;
         for n in &mut self.b.nodes {
-            if n.ty == NONE {
+            if n.ty == Ty::NONE {
                 n.ty = if kind == 1 { clo } else { t::UNIT };
             }
         }
         for i in 0..self.b.insts.len() {
             let x = &mut self.b.insts[i];
-            if x.op == op::DROP && x.ty == NONE {
+            if x.op == op::DROP && x.ty == Ty::NONE {
                 if kind == 1 {
                     x.ty = clo;
                 } else {
-                    *x = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 };
+                    *x = Inst { op: op::NOP, uses: 0, x: 0, ty: t::UNIT, a: 0, b: 0 };
                     self.b.ncalls -= 1;
                     self.b.ndrops -= 1;
                 }
@@ -1929,7 +1929,7 @@ impl Fx<'_> {
             match i.op {
                 op::FIELD | op::PADD | op::ELEM => of[n] = root(&of, i.a),
                 // What a box in it points to is a part of it.
-                op::LOAD if i.ty == NONE || i.ty == t::USIZE || mods(i.ty) != 0 => of[n] = root(&of, i.a),
+                op::LOAD if i.ty == Ty::NONE || i.ty == t::USIZE || mods(i.ty) != 0 => of[n] = root(&of, i.a),
                 op::LOAD
                 | op::COPY
                 | op::ISVAR
@@ -1986,7 +1986,12 @@ impl Fx<'_> {
         let np = self.b.paths.len();
         // A value with a `drop` of its own is there as a whole or not at all: its fields may have paths too, but they
         // are no parts. Whoever assigns to one finds it there.
-        let solid: Vec<bool> = self.b.paths.iter().map(|x| x.ty != NONE && self.solid(self.sh(x.ty))).collect();
+        let solid: Vec<bool> = self
+            .b
+            .paths
+            .iter()
+            .map(|x| x.ty != Ty::NONE && self.solid(self.sh(x.ty)))
+            .collect();
         let elem: Vec<bool> = self
             .b
             .paths
@@ -2587,7 +2592,7 @@ impl Fx<'_> {
             *x = if ghosts.contains(&i) {
                 Inst { op: op::NOP, uses: 0, x: DEADD, ty: x.ty, a: 0, b: 0 }
             } else {
-                Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 }
+                Inst { op: op::NOP, uses: 0, x: 0, ty: t::UNIT, a: 0, b: 0 }
             };
             if rk(a) == TMP {
                 let y = &mut self.b.insts[ri(a)];

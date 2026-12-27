@@ -11,12 +11,13 @@ use soft::is_soft;
 pub const W: Ty = t::U64;
 #[inline(always)]
 pub const fn is_wide(t: Ty) -> bool {
-    t < 32 && (1 << t::I128 | 1 << t::U128 | 1 << t::F128) >> t & 1 != 0
+    t.bits() < 32 && (1 << t::I128.bits() | 1 << t::U128.bits() | 1 << t::F128.bits()) >> t.bits() & 1 != 0
 }
 /// These, or `f16`: a variable that turns out to stand for one starts the fn again.
 #[inline(always)]
 pub const fn is_odd(t: Ty) -> bool {
-    t < 32 && (1 << t::I128 | 1 << t::U128 | 1 << t::F128 | 1 << t::F16) >> t & 1 != 0
+    t.bits() < 32
+        && (1 << t::I128.bits() | 1 << t::U128.bits() | 1 << t::F128.bits() | 1 << t::F16.bits()) >> t.bits() & 1 != 0
 }
 /// Folds an operation; `None` if it would panic. `sg`: signed.
 pub fn fold128(o: u8, a: u128, b: u128, sg: bool) -> Option<u128> {
@@ -217,7 +218,7 @@ impl Fx<'_> {
     fn flag(&mut self, c: Ref) -> Ref {
         match self.b.cval(c) {
             Some(_) => c,
-            _ => self.e1(op::CAST, W, c, t::BOOL),
+            _ => self.e1(op::CAST, W, c, t::BOOL.bits()),
         }
     }
     /// Panics if `c`.
@@ -526,7 +527,7 @@ impl Fx<'_> {
         if self.b.cval(v).is_some() {
             v
         } else {
-            self.e1(op::CAST, W, v, ty)
+            self.e1(op::CAST, W, v, ty.bits())
         }
     }
     fn wshift(&mut self, o: u8, ty: Ty, (l, h): (Ref, Ref), n: Ref) -> E {
@@ -646,11 +647,18 @@ impl Fx<'_> {
             if let Some(v) = self.b.cval(a) {
                 return E::new(to, S(self.imm(wrap(v, kt))));
             }
-            return E::new(to, S(if kt & 3 == 3 { a } else { self.e1(op::CAST, to, a, W) }));
+            return E::new(
+                to,
+                S(if kt & 3 == 3 {
+                    a
+                } else {
+                    self.e1(op::CAST, to, a, W.bits())
+                }),
+            );
         }
         if self.is_flo(from) {
             let r = self.s(e);
-            let v = self.e1(op::CAST, t::F64, r, from);
+            let v = self.e1(op::CAST, t::F64, r, from.bits());
             if self.is_var(from) {
                 self.later.push((from, self.p - 1, 1));
             }
@@ -686,7 +694,7 @@ impl Fx<'_> {
             };
             return self.wlit(to, v);
         }
-        let (lo, z) = (self.e1(op::CAST, W, r, if ptr { t::USIZE } else { from }), self.imm(0));
+        let (lo, z) = (self.e1(op::CAST, W, r, if ptr { t::USIZE.bits() } else { from.bits() }), self.imm(0));
         if ptr || from == t::BOOL || from == t::CHAR || is_int(from) && !is_signed(from) {
             return self.wjoin(to, lo, z);
         }

@@ -142,7 +142,7 @@ impl Fx<'_> {
         let Some(of) = self.adt_of(ty).map(|a| &g.adts[a]) else {
             return error;
         };
-        let def = mkdef(d::TYPE, of.ty);
+        let def = of.ty.def();
         let Some(place) = crate::importable::place_of(g, def, String::new()).filter(|place| g.own(place.tok)) else {
             return error;
         };

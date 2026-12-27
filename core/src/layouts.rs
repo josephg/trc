@@ -477,7 +477,7 @@ impl G {
             self.set_gp(t, self.gp(t) | 64);
         }
         // And of all that was made of them.
-        for t in self.base.tys..self.tys.len() as Ty {
+        for t in (self.base.tys..self.tys.len() as u32).map(Ty::at) {
             let list = |a: u32, n: u32| {
                 self.tylist
                     .slice(a as usize, n as usize)
@@ -601,8 +601,8 @@ impl G {
             return Some(own);
         }
         let told = || {
-            let end = self.end_of_opaque(it);
-            (end != 0).then(|| self.subst(end - 1, self.tuple_of(args)))
+            let end = Maybe::of_bits(self.end_of_opaque(it)).get();
+            end.map(|end| self.subst(end, self.tuple_of(args)))
         };
         if let Some(end) = told() {
             return Some(end);
@@ -754,15 +754,15 @@ impl G {
     }
     #[inline]
     fn inner_of(&self, t: Ty) -> Ty {
-        match self.inners[t].load(Relaxed) {
-            0 => self.find_inner(t),
-            x => x - 1,
+        match Maybe::of_bits(self.inners[t].load(Relaxed)).get() {
+            None => self.find_inner(t),
+            Some(x) => x,
         }
     }
     /// Is it known that `inner` gives type `t` itself?
     #[inline]
     pub fn own_inner(&self, t: Ty) -> bool {
-        self.inners[t].load(Relaxed) == t + 1
+        self.inners[t].load(Relaxed) == Maybe::from(Some(t)).bits()
     }
     #[inline(never)]
     fn find_inner(&self, t: Ty) -> Ty {
@@ -772,7 +772,7 @@ impl G {
         }
         // Not before all fields are known.
         if self.adt(t).is_some_and(|a| a.state == 2) && self.plain(t) {
-            self.inners[t].store(r + 1, Relaxed);
+            self.inners[t].store(Maybe::from(Some(r)).bits(), Relaxed);
         }
         r
     }
@@ -1020,7 +1020,7 @@ impl G {
                     if i <= c.st as usize {
                         NONE
                     } else {
-                        at[i - c.st as usize - 1]
+                        at[i - c.st as usize - 1].bits() // a number among types, see `Clo::at`
                     }
                 };
                 let mut l: Vec<usize> = (0..p.len()).collect();
@@ -1154,7 +1154,7 @@ impl G {
         let d = self.disc(v);
         let x = &self.variants[v];
         if x.state == 3 {
-            crate::ceval::wide_of(self, x.disc as Ty) as i128
+            crate::ceval::wide_of(self, Ty::of_bits(x.disc as u32)) as i128
         } else {
             d as i128
         }
@@ -1192,7 +1192,7 @@ impl G {
             crate::ceval::fields(self, a);
         }
         self.adts[a].drop.is_none()
-            && !crate::fx::wide::is_wide(self.adts[a].repr >> attr::INT)
+            && !self.adts[a].int_type().is_some_and(crate::fx::wide::is_wide)
             && self.adts[a].repr & attr::ALIGNED == 0
             && self.adts[a].np == 0
             && vs().all(|v| v.nfields == 0)
@@ -1376,11 +1376,10 @@ impl G {
                 .map(|v| self.disc(v as usize))
                 .collect()
         };
-        let int = ad.repr >> attr::INT;
-        let int = if int == 0 {
-            0
-        } else if !crate::fx::wide::is_wide(int) {
+        let int = if let Some(int) = ad.int_type().filter(|int| !crate::fx::wide::is_wide(*int)) {
             self.layout(int).kind
+        } else if ad.int_type().is_none() {
+            0
         } else {
             let small = |v| self.disc128(v as usize).unsigned_abs() < 1 << 62;
             MIXW | ((ad.variants..ad.variants + ad.nvariants).all(small) as u8) << 3

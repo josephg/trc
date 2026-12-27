@@ -601,12 +601,12 @@ fn holds_cell(g: &G, x: Def) -> bool {
     if dk(x) != d::TYPE || di(x) < t::NPRIM as usize {
         return false;
     }
-    let (Tk::Struct(a) | Tk::Enum(a)) = g.tys[di(x) as Ty] else {
+    let (Tk::Struct(a) | Tk::Enum(a)) = g.tys[x.ty()] else {
         return false;
     };
     let np = g.adts[a].np as usize;
     g.cells(if np == 0 {
-        di(x) as Ty
+        x.ty()
     } else {
         g.intern_app(a, &vec![t::U8; np])
     })
@@ -1253,7 +1253,7 @@ pub fn anon_tree(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool) 
 /// The value of an `i128` or `u128` that is a constant argument.
 pub fn wide_of(g: &G, v: Ty) -> u128 {
     let Tk::Val(_, a, b) = g.tys[v] else { unreachable!() };
-    g.num(a) as u64 as u128 | (g.num(b) as u64 as u128) << 64
+    g.num(Ty::of_bits(a)) as u64 as u128 | (g.num(Ty::of_bits(b)) as u64 as u128) << 64
 }
 /// The value of type `ty` at `off` as a constant argument.
 fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
@@ -1265,7 +1265,7 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
         x[..n].copy_from_slice(&ob.bytes[off as usize..off as usize + n]);
         i64::from_le_bytes(x)
     };
-    let list = |l: Vec<Ty>| g.intern(Tk::Val(ty, g.intern_tuple(&l), 0));
+    let list = |l: Vec<Ty>| g.intern(Tk::Val(ty, g.intern_tuple(&l).bits(), 0));
     if mods(ty) != 0 {
         let to = g.deref(ty).1;
         let el = if to == t::STR {
@@ -1334,7 +1334,7 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
 #[cold]
 pub fn disc(g: &G, v: usize) -> i64 {
     if g.variants[v].state == 3 {
-        return mixed(wide_of(g, g.variants[v].disc as Ty) as i128);
+        return mixed(wide_of(g, Ty::of_bits(g.variants[v].disc as u32)) as i128);
     }
     let a = g.adts[g.variants[v].adt];
     let cycle = |v: usize| {
@@ -1347,18 +1347,14 @@ pub fn disc(g: &G, v: usize) -> i64 {
             ),
         )
     };
-    let ty = if a.repr >> crate::attr::INT != 0 {
-        a.repr >> crate::attr::INT
-    } else {
-        t::ISIZE
-    };
+    let ty = a.int_type().unwrap_or(t::ISIZE);
     // The last one at or before `v` that is known or written.
     let mut i = v;
     let wide = wide::is_wide(ty);
     let give = |v: usize, d: i128| {
         let x = g.variants.at(v);
         (x.disc, x.state) = if wide {
-            (g.val128(ty, d as u128) as i64, 3)
+            (g.val128(ty, d as u128).bits() as i64, 3)
         } else {
             (d as i64, 2)
         };
@@ -1540,7 +1536,7 @@ fn read_fields(g: &G, adt: AdtId) {
             };
             if e.is_param()
                 && !last
-                && fx.relaxed(adt, e - t::PARAM0)
+                && fx.relaxed(adt, e.param_number())
                 && !g.asks_size(e, g.bounds.slice(a.b0 as usize, a.nb as usize))
             {
                 fx.no_size(ty, p);
@@ -1789,7 +1785,7 @@ thread_local! { static DUE: std::cell::Cell<bool> = const { std::cell::Cell::new
 /// The value of const `c` for concrete arguments, as an index in `kinsts`. Any thread may ask, and evaluates it without
 /// waiting for others that do the same: the first value is taken.
 pub fn inst(g: &G, c: ConstId, args: Ty) -> u32 {
-    let h = crate::util::mix((c.bits() as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15);
+    let h = crate::util::mix((c.bits() as u64) << 32 | args.bits() as u64, 0x9E37_79B9_7F4A_7C15);
     let eq = |i: u32| {
         let x = &g.kinsts[i as usize];
         (x.c, x.args) == (c, args)
@@ -1844,9 +1840,9 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
         let half = match g.tys[args] {
             Tk::Val(_, lo, _) if c == CPAR_LO => lo,
             Tk::Val(_, _, hi) if c == CPAR_HI => hi,
-            _ => args,
+            _ => args.bits(),
         };
-        (r.scalar, r.val) = (true, g.num(half));
+        (r.scalar, r.val) = (true, g.num(Ty::of_bits(half)));
         return add(r);
     }
     let (c2, a2) = g.resolve_const(c, args);
@@ -1932,7 +1928,7 @@ pub fn for_all(g: &G, c: ConstId, args: Ty) -> Option<u32> {
     let on = |t: Ty| t != Ty::NONE && t.is_local();
     (!b.insts
         .iter()
-        .any(|i| on(i.ty) || matches!(i.op, op::SIZEOF | op::ACONST) && on(i.b))
+        .any(|i| on(i.ty) || matches!(i.op, op::SIZEOF | op::ACONST) && on(Ty::of_bits(i.b)))
         && depends(g, &b).is_some())
     .then(|| inst(g, c, args))
 }
@@ -1943,7 +1939,7 @@ fn depends(g: &G, b: &Ir) -> Option<Vec<i64>> {
     let on = |t: Ty| t != Ty::NONE && t.is_local();
     if on(b.ret)
         || b.locals.iter().any(|l| on(l.ty))
-        || b.gcalls.iter().any(|c| on(c.1))
+        || b.gcalls.iter().any(|c| on(Ty::of_bits(c.1)))
         || b.paths.iter().any(|p| on(p.ty))
         || b.nodes.iter().any(|n| on(n.ty))
     {
@@ -1954,8 +1950,8 @@ fn depends(g: &G, b: &Ir) -> Option<Vec<i64>> {
         match i.op {
             // What is perhaps never reached is not asked for.
             op::SIZEOF if on(i.ty) && !jumps => r.push(g.about(i.a, res(g, b.ltres, i.ty))),
-            op::ACONST if on(i.b) && !on(i.ty) && !jumps => {
-                let k = &g.kinsts[inst(g, ConstId::at(i.a), res(g, b.ltres, i.b)) as usize];
+            op::ACONST if on(Ty::of_bits(i.b)) && !on(i.ty) && !jumps => {
+                let k = &g.kinsts[inst(g, ConstId::at(i.a), res(g, b.ltres, Ty::of_bits(i.b))) as usize];
                 if !k.scalar {
                     return None;
                 }
@@ -1964,14 +1960,14 @@ fn depends(g: &G, b: &Ir) -> Option<Vec<i64>> {
             op::CALLG => {
                 let x = i.b as usize;
                 let n = (b.extra[x] & NARGS) as usize;
-                if on(i.ty) || b.extra[x + 2 + n..x + 2 + 2 * n].iter().any(|t| on(*t)) {
+                if on(i.ty) || b.extra[x + 2 + n..x + 2 + 2 * n].iter().any(|t| on(Ty::of_bits(*t))) {
                     return None;
                 }
             }
             op::FILL => return None,
             op::BRF | op::BRT | op::JMP | op::RET => jumps = true,
             _ => {
-                if on(i.ty) || matches!(i.op, op::CAST | op::ACONST | op::ACADDR | op::FNADDR) && on(i.b) {
+                if on(i.ty) || matches!(i.op, op::CAST | op::ACONST | op::ACADDR | op::FNADDR) && on(Ty::of_bits(i.b)) {
                     return None;
                 }
             }
@@ -2152,7 +2148,7 @@ impl<'a> Code<'a> {
                 if i != 0 && b.locals[i - 1].flags & PAIR != 0 {
                     return (i as u32, g.pw, g.pw, false);
                 }
-                match if l.ty == NONE {
+                match if l.ty == Ty::NONE {
                     0
                 } else {
                     g.layout(res(g, b.ltres, l.ty)).kind
@@ -2923,12 +2919,12 @@ impl Vm<'_> {
                 }
                 op::WNEG => tmp[pc] = Cv::number(wrap(num!(i.a).v.wrapping_neg(), kd(ty))),
                 op::NOT => tmp[pc] = Cv::number(wrap(!num!(i.a).v, kd(ty))),
-                op::CAST if i.b == t::BOOL => tmp[pc] = Cv::number(cond!(i.a)),
+                op::CAST if i.b == t::BOOL.bits() => tmp[pc] = Cv::number(cond!(i.a)),
                 op::CAST => {
                     tmp[pc] = if num!(i.a).is_pointer() {
                         self.bad("pointers cannot be cast to integers during const eval")
                     } else {
-                        Cv::number(fcast(num!(i.a).v, kd(rt(i.b)), kd(ty)))
+                        Cv::number(fcast(num!(i.a).v, kd(rt(Ty::of_bits(i.b))), kd(ty)))
                     }
                 }
                 op::SET => {
@@ -2990,27 +2986,29 @@ impl Vm<'_> {
                     })
                 }
                 op::ACONST => {
-                    let v = inst(g, ConstId::at(i.a), rt(i.b));
+                    let v = inst(g, ConstId::at(i.a), rt(Ty::of_bits(i.b)));
                     tmp[pc] = Cv::number(g.kinsts[v as usize].val);
                 }
                 op::PICK => {
                     let k = b.insts[ri(i.a)];
-                    tmp[pc] = if g.kinsts[inst(g, ConstId::at(k.a), rt(k.b)) as usize].holds == 0 {
+                    tmp[pc] = if g.kinsts[inst(g, ConstId::at(k.a), rt(Ty::of_bits(k.b))) as usize].holds == 0 {
                         val!(i.a)
                     } else {
                         val!(i.b)
                     };
                 }
                 op::ACADDR => {
-                    let k = inst(g, ConstId::at(i.a), rt(i.b));
+                    let k = inst(g, ConstId::at(i.a), rt(Ty::of_bits(i.b)));
                     if g.kinsts[k as usize].over {
                         self.bad(OVER);
                     }
                     tmp[pc] = Cv::start_of(Within::object(obj(g, k)));
                 }
-                op::FNADDR if i.a != 0 => tmp[pc] = Cv::start_of(Within::object(g.data_of(i.a, rt(i.b), 0))),
+                op::FNADDR if i.a != 0 => {
+                    tmp[pc] = Cv::start_of(Within::object(g.data_of(i.a, rt(Ty::of_bits(i.b)), 0)))
+                }
                 op::FNADDR => {
-                    let o = g.for_data(|| g.fn_obj(g.code_of(rt(i.b), 0)));
+                    let o = g.for_data(|| g.fn_obj(g.code_of(rt(Ty::of_bits(i.b)), 0)));
                     tmp[pc] = Cv::start_of(Within::object(o));
                 }
                 op::ELEM => {
@@ -3158,7 +3156,7 @@ impl Vm<'_> {
                             }
                             let f = FnId::of(g.iitems[im.items as usize].def());
                             let l = if g.fns[f].np == 0 {
-                                NONE
+                                Ty::NONE
                             } else {
                                 let Some(s) = g.select(DROP, t, 0) else {
                                     fail(a.tok, "`Drop` is not implemented for all types of this kind")
@@ -3267,15 +3265,15 @@ impl Vm<'_> {
                     let x = i.b as usize;
                     let n = (b.extra[x] & NARGS) as usize;
                     let (f, targs) = if i.a & GENF == 0 {
-                        (FnId::at(i.a).into(), NONE)
+                        (FnId::at(i.a).into(), Ty::NONE)
                     } else {
                         let (f, s, n) = b.gcalls[(i.a & !GENF) as usize + (b.extra[x] & CHOICE != 0) as usize];
                         (
                             f,
                             if b.extra[x] & CHOICE != 0 && f.as_fn().is_some_and(|f| g.fns[f].np == 0) {
-                                NONE
+                                Ty::NONE
                             } else if n == TUPLE {
-                                rt(s)
+                                rt(Ty::of_bits(s))
                             } else {
                                 let l: Vec<Ty> = b.gargs[s as usize..(s + n) as usize].iter().map(|t| rt(*t)).collect();
                                 g.intern_tuple(&l)
@@ -3310,7 +3308,7 @@ impl Vm<'_> {
                                 (f, targs, skip) = (CallableBits::closure(c), a, 1);
                             }
                             Tk::FnDef(h, a) if mods(t) == 0 => {
-                                (f, targs, skip) = (h.into(), if g.fns[h].np == 0 { NONE } else { a }, 1);
+                                (f, targs, skip) = (h.into(), if g.fns[h].np == 0 { Ty::NONE } else { a }, 1);
                                 if g.fns[h].of_trait().is_some() {
                                     (f, targs) = g.resolved(h, a);
                                 }
@@ -3349,7 +3347,7 @@ impl Vm<'_> {
                             continue;
                         }
                         // The address of a value whose class this body does not know.
-                        let t = rt(t);
+                        let t = rt(Ty::of_bits(t));
                         if mods(t) != 0 && g.is_fat(t) {
                             for o in [0, g.pw] {
                                 l.push(self.get(a, o as usize, g.pw as usize, false));

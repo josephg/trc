@@ -1558,7 +1558,7 @@ fn builtin(g: &G) {
     g.traits.push(own);
     g.traits.push(Trait { name: lex::s::CLONE, nf: 1, ns: 0, nb: 0, ..own });
     // `trait FnOnce<A> { type Output; } trait FnMut<A>: FnOnce<A> {} trait Fn<A>: FnMut<A> {}`
-    let fa = g.intern_tuple(&[t::PARAM0, t::PARAM0 + 1]);
+    let fa = g.intern_tuple(&[t::PARAM0, Ty::param(1)]);
     g.traits.push(Trait { name: lex::s::FNONCE, np: 2, nt: 1, ns: 0, nb: 0, ..own });
     for (name, up) in [(lex::s::FNMUT, FNONCE), (lex::s::TFN, FNMUT)] {
         g.traits
@@ -1595,7 +1595,7 @@ fn builtin(g: &G) {
             self_ty: t::PARAM0,
             sig: 0,
             body: 0,
-            params: g.tylist.push(t::PARAM0 | REF << 24),
+            params: g.tylist.push(t::PARAM0.with_pointer(REF)),
             nparams: 1,
             ret: t::PARAM0,
             import: 0,
@@ -1644,7 +1644,7 @@ fn builtin(g: &G) {
     g.fns.push(Func {
         name: lex::s::FDROP,
         home: Home::Trait(DROP).into(),
-        params: g.tylist.push(t::PARAM0 | MUTREF << 24),
+        params: g.tylist.push(t::PARAM0.with_pointer(MUTREF)),
         ret: t::UNIT,
         ..g.fns[FCLONE]
     });

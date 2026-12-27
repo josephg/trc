@@ -114,7 +114,7 @@ pub const FONCE: FnId = FnId::at(11);
 pub const FSPREAD: FnId = FnId::at(12);
 /// Stands for `FnOnce`, `FnMut` and `Fn` among type arguments: with the arguments' tuple it goes along with calls of a
 /// value whose type only an instance knows.
-pub const FKIND: [u32; 3] = [t::U8, t::U16, t::U32];
+pub const FKIND: [Ty; 3] = [t::U8, t::U16, t::U32];
 /// Drops a future made of an async block, given its address. See `Fx::drop_coro`.
 pub const FCORO: FnId = FnId::at(13);
 /// Of the future of an `async move` closure, given its address: when it begins, and when it ends. See `Fx::lent_shim`.

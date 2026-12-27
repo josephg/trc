@@ -12,11 +12,11 @@ impl G {
             .unwrap()
             .iter()
             .find(|(k, x)| **x == o && *k >> 40 == 1)
-            .map(|(k, _)| *k as u32);
+            .map(|(k, _)| Ty::of_bits(*k as u32));
         here.or_else(|| {
             self.keys_of(crate::pre::PATH)
                 .find(|k| k[4] == o && k[1] == 1 << 8)
-                .map(|k| k[2])
+                .map(|k| Ty::of_bits(k[2]))
         })
     }
     /// Of type `t`: 0 its size, -1 if it has none. 1 its `TypeKind`, by the order in there. 2 how many traits a `dyn`
@@ -88,7 +88,7 @@ impl G {
             .chain(
                 autos
                     .iter()
-                    .map(|a| (self.intern(Tk::Dyn(self.mkshape(None, &[], &[*a]), t::UNIT, 0)), true)),
+                    .map(|a| (self.intern(Tk::Dyn(self.mkshape(None, &[], &[*a]), t::UNIT, t::UNMARKED)), true)),
             )
             .collect()
     }

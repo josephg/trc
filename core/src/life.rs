@@ -190,7 +190,7 @@ impl W<'_> {
     fn list_of(&self, x: Def) -> Option<u32> {
         let g = self.g;
         Some(match dk(x) {
-            d::TYPE => g.adt(di(x) as u32).map_or(0, |a| a.lt),
+            d::TYPE => g.adt(x.ty()).map_or(0, |a| a.lt),
             d::ALIAS => g.aliases[AliasId::of(x)].lt,
             d::TRAIT => g.traits[TraitId::at(di(x) as u32)].lt,
             _ => return None,
@@ -1276,7 +1276,7 @@ fn long(g: &G) -> Vec<u64> {
 #[cold]
 pub fn of_type(g: &G, x: Def, i: u32) {
     let lt = match dk(x) {
-        d::TYPE => match g.adt(di(x) as u32) {
+        d::TYPE => match g.adt(x.ty()) {
             Some(a) => a.lt,
             _ => return,
         },

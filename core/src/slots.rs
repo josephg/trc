@@ -252,11 +252,11 @@ impl G {
             let (d, e, m) = match self.tys[t] {
                 Tk::FnPtr(e, m) => (NONE, e, m),
                 Tk::Dyn(d, e, m) => (d, e, m),
-                _ => (NONE, NONE, 0),
+                _ => (NONE, Ty::NONE, t::UNMARKED),
             };
             let of = *types;
-            *types += (e != NONE) as u32;
-            if m != 0 {
+            *types += (e != Ty::NONE) as u32;
+            if m != t::UNMARKED {
                 let (tr, lifes) = if d == NONE {
                     (None, 0)
                 } else {
@@ -474,7 +474,7 @@ impl G {
     /// Is the slot of a mark's list bound? For the names of types: the entries of `m`.
     #[cold]
     pub fn mark_of(&self, m: Ty) -> Vec<(u32, u32, u32)> {
-        if m == 0 {
+        if m == t::UNMARKED {
             return vec![];
         }
         self.tuple_of(m)
@@ -489,7 +489,7 @@ impl G {
     }
     pub(super) fn mkmark(&self, l: &mut Vec<(u32, u32, u32)>) -> Ty {
         if l.is_empty() {
-            return 0;
+            return t::UNMARKED;
         }
         l.sort_unstable();
         let l: Vec<Ty> = l.iter().map(|x| self.intern(Tk::Val(t::U32, x.0 << 24 | x.1, x.2))).collect();
@@ -501,7 +501,7 @@ impl G {
         if mods(t) != 0 {
             return self.marked(self.deref(t).1);
         }
-        matches!(self.tys[t], Tk::FnPtr(_, m) | Tk::Dyn(_, _, m) if m != 0)
+        matches!(self.tys[t], Tk::FnPtr(_, m) | Tk::Dyn(_, _, m) if m != t::UNMARKED)
             || self.opened(t).parts.iter().any(|t| self.marked(*t))
     }
     /// Are two known types that are not the same equal but for their marks?
@@ -582,8 +582,8 @@ impl<'g> Fx<'g> {
     /// The mark of `t`, which had `m` when it was made and has the content `e` now. `d`: the shape of an object.
     #[inline]
     pub(super) fn mark_now(&self, t: Ty, e: Ty, m: Ty, d: u32) -> Ty {
-        if m == 0 {
-            0
+        if m == t::UNMARKED {
+            m
         } else {
             self.mark_again(t, e, m, d)
         }
@@ -921,9 +921,9 @@ impl<'g> Fx<'g> {
                     .intern_tuple(self.g.tylist.slice(fun.params as usize, fun.nparams as usize)),
             ) == 0
         {
-            return 0;
+            return t::UNMARKED;
         }
-        guard(|| Fx::new(self.g).read_sig(fun)).ok().flatten().unwrap_or(0)
+        guard(|| Fx::new(self.g).read_sig(fun)).ok().flatten().unwrap_or(t::UNMARKED)
     }
     fn read_sig(&mut self, fun: &Func) -> Option<Ty> {
         let g = self.g;
