@@ -2183,6 +2183,8 @@ fn works_behind(g: &G, q: u32) -> bool {
         k::BANG => before & 63 != k::MACID,
         k::MINUS => true,
         k::AND | k::ANDAND | k::STAR => crate::spans::ends_operand(before) && before & 63 != k::RC,
+        // The end of `Some::<&u8>`.
+        k::GT | k::SHR => crate::attr::start_of_arguments(g, q - 1, g.tok(q)).is_none(),
         _ => works_on(sign) && sign != odd::QUEST,
     }
 }
