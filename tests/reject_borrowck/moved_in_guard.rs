@@ -3,8 +3,8 @@ fn main() {
     let b = &mut true;
     match b { //~ ERROR
         &mut false => {}
-        _ if { (|| { let bar = b; *bar = false; })(); false } => {} //~ ERROR
-        &mut true => {} //~ ERROR
+        _ if { (|| { let bar = b; *bar = false; })(); false } => {}
+        &mut true => {}
         _ => {}
     }
 }

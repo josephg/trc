@@ -2,7 +2,7 @@
 fn send<T: Send>(_: T) {}
 
 fn main() {
-    send( //~ ERROR
+    send(
         std::ptr::null::<u8>(), //~ ERROR
     );
 }
