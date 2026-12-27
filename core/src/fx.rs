@@ -21674,8 +21674,12 @@ impl<'g> Fx<'g> {
             or
         }
     }
+    /// Where the name of local `i` is.
+    pub(crate) fn name_of_local(&self, i: usize) -> Option<u32> {
+        self.named.iter().rev().find(|n| n.0 as usize == i).map(|n| n.1)
+    }
     fn push_var(&mut self, sym: u32, ty: Ty, v: V) {
-        if self.cmode | self.kctx {
+        if self.cmode | self.kctx || *self.g.growing {
             self.name_local(v);
         }
         if let Some(l) = &mut self.lnt {
@@ -24800,6 +24804,9 @@ impl<'g> Fx<'g> {
         }
         if self.kctx {
             self.const_drops(fun.body());
+        }
+        if *self.g.growing && !self.of_lib() {
+            self.endless_drops(fun.body());
         }
     }
     /// May what the `let` at `at` declares, an array of very many elements, be as big as it is?

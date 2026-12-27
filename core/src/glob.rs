@@ -1237,6 +1237,8 @@ pub struct G {
     pub later: Mutex<Vec<Ty>>,
 
     // ---- What there is none of in most programs, so that these do not pay for it.
+    /// Must bodies look for values whose drop has no end, see growing.rs?
+    pub growing: Phase<bool>,
     /// Is there any impl of `Drop`? If not, no table or list about drops is ever touched.
     pub dr: Phase<bool>,
     /// May a value that needs drop occur in the bodies of this crate? Our core has such types; whoever names nothing

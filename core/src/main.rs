@@ -30,6 +30,7 @@ mod derives;
 mod drive;
 mod entry;
 mod excerpt;
+mod growing;
 mod expansions;
 mod helps;
 mod implementers;
