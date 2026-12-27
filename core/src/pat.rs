@@ -1791,10 +1791,10 @@ impl Fx<'_> {
             if self.holds_fn(ty) {
                 self.not_structural(c, ty, tk);
             }
-            if !g.in_lib(self.module) {
-                self.depends_on_parameter(c, a, tk);
-            }
-            if let (true, Some(i)) = (open, crate::ceval::for_all(g, c, a)) {
+            // rustc evaluates it, and gives up where that needs a parameter, or if its type has one.
+            let of_all = Some(a).filter(|_| open).and_then(|a| crate::ceval::for_all(g, c, a));
+            let is_typed = ty & LOCAL != 0 || !g.hasp(ty) || g.in_lib(self.module);
+            if let Some(i) = of_all.filter(|_| is_typed) {
                 let x = &g.kinsts[i as usize];
                 return (
                     ty,
@@ -1805,14 +1805,13 @@ impl Fx<'_> {
                     },
                 );
             }
-            fail(
-                tk,
-                if open {
-                    "unsupported: a constant from an impl for all types in a pattern"
-                } else {
-                    "constant pattern cannot depend on generic parameters"
-                },
-            );
+            // Which impl it is from is known if its type is more than a parameter. Of these `for_all` finds not all.
+            let has_impl = g.consts[c].home.as_trait().is_some()
+                && !matches!(g.tys[(g.tuple_of(a)[0] & BASE) as usize], Tk::Param(_));
+            if open && has_impl && is_typed {
+                fail(tk, "unsupported: a constant from an impl for all types in a pattern");
+            }
+            self.depends_on_parameter(c, a, tk);
         }
         let x = &g.kinsts[crate::ceval::inst(g, c, a) as usize];
         (

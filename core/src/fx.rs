@@ -15492,6 +15492,8 @@ impl<'g> Fx<'g> {
                             if let Some(x) = self.over_deref(e) {
                                 return self.method_behind(x, name, e0, nt);
                             }
+                            // Perhaps it is one for what an `impl Trait` of this fn is.
+                            self.uncover_for(f.self_ty, ty);
                             self.no_method(e0, name, nt);
                         }
                         // Nor is it there if the impl's bounds do not hold.
