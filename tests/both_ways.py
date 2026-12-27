@@ -33,13 +33,8 @@ KNOWN = {
     # Alone it says too much or crashes.
     "realstd/f16_f128": "crashes alone, as a library",
     "reject_async/await_no_future": "",
-    "reject_borrowck/await_of_objects_02": "",
     "reject_borrowck/hidden_result_of_fn_item_07": "",
-    "reject_borrowck/hidden_type_says_how_long_01": "",
-    "reject_borrowck/life_190": "",
-    "reject_borrowck/life_194": "",
     "reject_borrowck/life_205": "",
-    "reject_borrowck/life_208": "",
     # Other words for opaque types, or another order.
     "reject_bugs/bounds_hide_from_own_opaque": "",
     "reject_core/opaque_in_type": "",
@@ -118,6 +113,9 @@ def tried(compiler, file, library):
 def differs(compiler, file, library):
     alone, project = tried(compiler, file, library)
     what = [name for name, a, b in zip(("exit", "messages", "program"), alone, project) if a != b]
+    # Also if both do: the code of a crash of the compiler, see core/src/internal.rs.
+    if 70 in (alone[0], project[0]):
+        what.append("a crash of the compiler")
     return what and (file, library, what, alone, project)
 
 
