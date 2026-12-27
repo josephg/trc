@@ -9948,8 +9948,10 @@ impl<'g> Fx<'g> {
         if self.sh(e.ty()) == t::NEVER && self.sh(want) != t::NEVER {
             self.tl_ends(t::NEVER);
         }
+        // Both may be known better by now than when they were noted: `s.get_unchecked(i)`.
+        let same = |x: Ty| x == e.ty() || self.sh(x) == self.sh(e.ty());
         if self.tl.pend.is_some()
-            || mods(self.sh(want)) != 0 && self.tl.nodes.get(self.tl.val as usize).is_some_and(|n| n.ty == e.ty())
+            || mods(self.sh(want)) != 0 && self.tl.nodes.get(self.tl.val as usize).is_some_and(|n| same(n.ty))
         {
             // Of `let x;` the first assignment has told the type: the next ones lend a `&mut` on.
             self.tl_coerce(self.sh(want));
