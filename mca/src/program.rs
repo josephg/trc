@@ -8,7 +8,7 @@ use crate::model::{Model, Need, ResourceId};
 use crate::registers::{Part, Reg, Width};
 use crate::sim::describe::{Description, Unsupported};
 use crate::sim::instruction::{Seq, WriteId};
-use crate::sim::pipeline::{Arrival, FromMemory};
+use crate::sim::pipeline::{Arrival, FromMemory, Way};
 use crate::sim::resources::Mask;
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -34,6 +34,8 @@ pub enum Piece {
     Load,
     /// It uses the value.
     Operation,
+    /// A nop that goes with the next instruction.
+    Absorbed,
 }
 
 /// Something in the code that costs more than llvm-mca would say. The numbers are those of instructions.
@@ -89,6 +91,11 @@ impl<'a> Program<'a> {
                 at += 1;
                 continue;
             };
+            if let Some(what) = insts.get(at + 1).and_then(|next| absorbed(inst, next, &items, model, extra)) {
+                items.push(Item { insts: at..at + 1, part: Piece::Absorbed, what: Rc::new(what), from_memory: None, to_memory: None });
+                at += 1;
+                continue;
+            }
             let jump = insts.get(at + 1).filter(|x| extra.fusion.joins(inst, x));
             let mut what = match jump {
                 Some(jump) => join(inst, jump, model),
@@ -125,6 +132,20 @@ impl<'a> Program<'a> {
             findings: BTreeSet::new(),
         }
     }
+}
+
+/// [Zen 4] 2.9.5: a nop is one with the next instruction for integers, if that is no jump, or with another nop.
+fn absorbed(inst: &Inst, next: &Inst, before: &[Item], model: &Model, extra: &Extra) -> Option<Description> {
+    let is_nop = |x: &Inst| x.form.name.starts_with("NOOP");
+    let is_for_vectors = |x: &Inst| x.registers().iter().any(|x| matches!(x, Reg::Vec(..)));
+    let is_taken = before.last().is_some_and(|x| x.part == Piece::Absorbed);
+    if !extra.joins_nops || !is_nop(inst) || is_taken || next.form.is_branch || is_for_vectors(next) {
+        return None;
+    }
+    Description::new(inst, model).ok()?;
+    let mut what = Description::default();
+    what.is_rest = true;
+    Some(what)
 }
 
 /// With LLVM's numbers, but where tools/micro.py has found others.
@@ -327,7 +348,7 @@ pub struct Arrivals<'a> {
     touched: Touched,
     writes: Writes<Writer>,
     /// The last write, if another one can go into the cache together with it.
-    open: Option<Span>,
+    open: Option<(Span, Data)>,
     vectors: Vectors,
     /// Of the second round and later, and of the first if there is only one.
     pub findings: BTreeSet<Finding>,
@@ -384,7 +405,7 @@ impl Arrivals<'_> {
             (Some(read), Piece::Operation) => {
                 // The load is the entry before this one, and has nothing but this result.
                 let write = WriteId { seq: Seq(seq.0 - 1), index: 0 };
-                arrival.from_memory.push(FromMemory { write, read, late: 0 });
+                arrival.from_memory.push(FromMemory { write, read, way: Way::Forwarded { late: 0 } });
             }
             (Some(read), _) => self.read(extra, item, read, inst, arrival),
         }
@@ -394,13 +415,12 @@ impl Arrivals<'_> {
         if let Some(span) = self.touched.written.take() {
             let data = Data::of(inst);
             if extra.pairs_writes {
-                let is_second = self
-                    .open
-                    .take()
-                    .is_some_and(|x| data == Data::Integer && x.is_near(&span, SIDE_BY_SIDE));
+                let is_second = self.open.take().is_some_and(|(near, other)| {
+                    (data == Data::Integer || other == Data::Integer) && near.is_near(&span, SIDE_BY_SIDE)
+                });
                 if !is_second {
                     arrival.what = Rc::new((*arrival.what).clone().with_unit(self.program.cache_write));
-                    self.open = Some(span.clone()).filter(|_| data == Data::Integer);
+                    self.open = Some((span.clone(), data));
                 }
             }
             self.writes
@@ -413,12 +433,6 @@ impl Arrivals<'_> {
         let to = Data::of(inst);
         let own = item.what.latency;
         let forwarding = &extra.forwarding;
-        let mut add = |by: &Writer, more: u32| {
-            let total = forwarding.latency(by.data, to) + more;
-            arrival
-                .from_memory
-                .push(FromMemory { write: by.id, read, late: total.saturating_sub(own) });
-        };
         match self.writes.find(&span) {
             Found::Nothing => {}
             Found::Forwarded { by, same_start } => {
@@ -427,16 +441,18 @@ impl Arrivals<'_> {
                     && matches!(span.bytes(), 4 | 8)
                     && forwarding.mirrors;
                 if is_mirrored {
-                    arrival.from_memory.push(FromMemory { write: by.id, read, late: 0 });
+                    arrival.from_memory.push(FromMemory { write: by.id, read, way: Way::Forwarded { late: 0 } });
                     let mut what = (*arrival.what).clone();
                     what.hasten(own);
                     arrival.what = Rc::new(what);
                 } else {
-                    add(&by, 0);
+                    let late = forwarding.latency(by.data, to).saturating_sub(own);
+                    arrival.from_memory.push(FromMemory { write: by.id, read, way: Way::Forwarded { late } });
                 }
             }
             Found::Blocked { by } => {
-                by.iter().for_each(|x| add(x, forwarding.blocked));
+                let way = Way::Cache { late: forwarding.blocked };
+                arrival.from_memory.extend(by.iter().map(|x| FromMemory { write: x.id, read, way }));
                 let writes = by.iter().map(|x| x.inst).collect();
                 self.note(Finding::BlockedRead { read: item.insts.start, bytes: span.bytes(), writes });
             }

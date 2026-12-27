@@ -28,17 +28,18 @@ znver4,znver5 latency=2 units=Zn4FPVMisc0123*3 PHADDDrr PHADDWrr VPHADDDrr VPHAD
 znver4 latency=3 MOVDI2PDIrr VMOVDI2PDIrr MOV64toPQIrr VMOV64toPQIrr MOVPDI2DIrr VMOVPDI2DIrr MOVPQIto64rr VMOVPQIto64rr # measured
 znver4,znver5 latency=5 VPMOVMSKBYrr VPMOVMSKBrr PMOVMSKBrr # measured with the way back; Tables has 3
 znver4,znver5 latency=7 VPTESTrr VPTESTYrr PTESTrr # measured with setcc and the way back
-znver4 latency=6 CVTSI2SDrr CVTSI642SDrr VCVTSI2SDrr VCVTSI642SDrr CVTSI2SDrr_Int CVTSI642SDrr_Int VCVTSI2SDrr_Int VCVTSI642SDrr_Int # Tables, measured with the way back
-znver4 latency=6 CVTTSD2SI64rr VCVTTSD2SI64rr CVTTSD2SIrr VCVTTSD2SIrr CVTTSD2SI64rr_Int VCVTTSD2SI64rr_Int CVTTSD2SIrr_Int VCVTTSD2SIrr_Int # measured with the way back
+znver4 latency=6 CVTSI2SDrr_Int CVTSI642SDrr_Int VCVTSI2SDrr_Int VCVTSI642SDrr_Int # Tables, measured with the way back
+znver4 latency=6 CVTTSD2SI64rr_Int VCVTTSD2SI64rr_Int CVTTSD2SIrr_Int VCVTTSD2SIrr_Int # measured with the way back
 
 # Integers.
 znver4,znver5 units=Zn4ALU0123*1 ADD64ri32 ADD32ri ADD64i32 ADD32i32 ADD8ri ADD8i8 SUB64ri32 SUB32ri SUB64i32 SUB32i32 SUB8ri SUB8i8 AND64ri32 AND32ri AND64i32 AND32i32 AND8ri AND8i8 OR64ri32 OR32ri OR64i32 OR32i32 OR8ri OR8i8 XOR64ri32 XOR32ri XOR64i32 XOR32i32 XOR8ri XOR8i8 CMP64ri32 CMP32ri CMP64i32 CMP32i32 CMP8ri CMP8i8 MOV32ri MOV64ri32 MOV64ri MOV8ri MOV16ri # measured
 znver4,znver5 units=Zn4ALU0123*1 ADC64rr ADC32rr ADC64ri8 ADC32ri8 ADC64ri32 ADC32ri SBB64rr SBB32rr SBB64ri8 SBB32ri8 SBB64ri32 SBB32ri # measured, Tables
 znver4,znver5 units=Zn4ALU03*1 SETCCr # measured, Tables
 znver4,znver5 uops=1 latency=1 units=Zn4ALU0123*1 TZCNT64rr TZCNT32rr TZCNT64rm TZCNT32rm BSF64rr BSF32rr BSR64rr BSR32rr # measured, Tables
-znver4,znver5 uops=1 latency=1 units=Zn4ALU0123*1 LEA64r LEA64_32r LEA32r # measured, Tables; not with base, index and offset
-znver4,znver5 latency=3,4 MUL64r # measured, Tables: the high half is one later
+znver4,znver5 uops=1 latency=1 units=Zn4ALU0123*1 LEA64r LEA64_32r # measured, Tables; not with base, index and offset
+znver4,znver5 latency=3,4 units=Zn4ALU1*1 MUL64r MUL64m # measured, Tables: the high half is one later; one per cycle
 znver4,znver5 units=Zn4Store*1,Zn4AGU012*1 MOV64mr MOV32mr MOV16mr MOV8mr MOV64mi32 MOV32mi MOV16mi MOV8mi # measured, [Zen 4] 2.12: two per cycle, if they are side by side
+znver2,znver3,znver4,znver5 latency=0 units=- NOOP NOOPL NOOPW NOOPQ NOOPLr NOOPQr NOOPWr # Tables: no unit
 # These depend on the numbers that are divided; here for small ones.
 znver4,znver5 latency=10 units=Zn4ALU0*6 DIV32r IDIV32r # Tables, measured
 znver4,znver5 latency=11 units=Zn4ALU0*7 DIV64r IDIV64r # Tables, measured
@@ -49,3 +50,26 @@ znver3 latency=11 units=Zn3ALU0*7 DIV64r IDIV64r # Tables
 znver4 units=Zn4FPVShift01*2 VPSLLQZri VPSRLQZri VPSLLDZri VPSRLDZri # measured
 znver4 latency=5 units=Zn4FPVShuf01*2 VPERMQZrr VPERMDZrr VPERMWZrr VPERMQZrm VPERMDZrm VPERMWZrm VPERMT2DZrm VPERMT2QZrm VPERMT2BZrm VPERMPDZrm VALIGNDZrri # measured, Tables
 znver4 latency=4 VEXTRACTI32X4Zrri VEXTRACTI64X4Zrri VSHUFI64X2Zrri VPERMT2DZ256rm VPERMBZ256rm # measured, Tables
+
+# Many loads or stores in one.
+znver4,znver5 uops=24 units=Zn4FP0*5 VPGATHERDDrm VGATHERDPSrm # Tables
+znver4,znver5 uops=42 units=Zn4FP0*8 VPGATHERDDYrm VGATHERDPSYrm # Tables
+znver4,znver5 uops=24 units=Zn4FP0*5 VPGATHERDDZ128rm VGATHERDPSZ128rm # Tables
+znver4,znver5 uops=41 units=Zn4FP0*9 VPGATHERDDZ256rm VGATHERDPSZ256rm # Tables
+znver4,znver5 uops=81 units=Zn4FP0*17 VPGATHERDDZrm VGATHERDPSZrm # Tables
+znver4,znver5 uops=18 units=Zn4FP0*4 VPGATHERDQrm VPGATHERQQrm VGATHERDPDrm VGATHERQPDrm # Tables
+znver4,znver5 uops=24 units=Zn4FP0*5 VPGATHERDQYrm VPGATHERQQYrm VGATHERDPDYrm VGATHERQPDYrm # Tables
+znver4,znver5 uops=17 units=Zn4FP0*4 VPGATHERDQZ128rm VPGATHERQQZ128rm VGATHERDPDZ128rm VGATHERQPDZ128rm # Tables
+znver4,znver5 uops=24 units=Zn4FP0*5 VPGATHERDQZ256rm VPGATHERQQZ256rm VGATHERDPDZ256rm VGATHERQPDZ256rm # Tables
+znver4,znver5 uops=47 units=Zn4FP0*10 VPGATHERDQZrm VPGATHERQQZrm VGATHERDPDZrm VGATHERQPDZrm # Tables
+znver4,znver5 uops=18 units=Zn4FP0*4 VPGATHERQDrm VGATHERQPSrm # Tables
+znver4,znver5 uops=24 units=Zn4FP0*5 VPGATHERQDYrm VGATHERQPSYrm # Tables
+znver4,znver5 uops=18 units=Zn4FP0*4 VPGATHERQDZ128rm VGATHERQPSZ128rm # Tables
+znver4,znver5 uops=24 units=Zn4FP0*5 VPGATHERQDZ256rm VGATHERQPSZ256rm # Tables
+znver4,znver5 uops=46 units=Zn4FP0*9 VPGATHERQDZrm VGATHERQPSZrm # Tables
+znver4,znver5 uops=27 units=Zn4FP0*6 VPSCATTERDDZ128mr VSCATTERDPSZ128mr # Tables
+znver4,znver5 uops=48 units=Zn4FP0*13 VPSCATTERDDZ256mr VSCATTERDPSZ256mr # Tables
+znver4,znver5 uops=89 units=Zn4FP0*24 VPSCATTERDDZmr VSCATTERDPSZmr # Tables
+znver4,znver5 uops=17 units=Zn4FP0*4 VPSCATTERDQZ128mr VPSCATTERQDZ128mr VPSCATTERQQZ128mr VSCATTERDPDZ128mr VSCATTERQPDZ128mr VSCATTERQPSZ128mr # Tables
+znver4,znver5 uops=27 units=Zn4FP0*7 VPSCATTERDQZ256mr VPSCATTERQDZ256mr VPSCATTERQQZ256mr VSCATTERDPDZ256mr VSCATTERQPDZ256mr VSCATTERQPSZ256mr # Tables
+znver4,znver5 uops=48 units=Zn4FP0*12 VPSCATTERDQZmr VPSCATTERQDZmr VPSCATTERQQZmr VSCATTERDPDZmr VSCATTERQPDZmr VSCATTERQPSZmr # Tables

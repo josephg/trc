@@ -59,6 +59,8 @@ pub struct WriteState {
     partial: Option<WriteId>,
     /// Who reads it, and how many cycles before the end they need it.
     users: Vec<(ReadId, i32)>,
+    /// Who reads it from the cache, and so waits until it is retired, and how many cycles more.
+    users_of_cache: Vec<(ReadId, u32)>,
 }
 
 impl WriteState {
@@ -236,8 +238,11 @@ impl Window {
     }
 
     pub fn retire(&mut self) {
-        self.all.pop_front();
+        let Some(retired) = self.all.pop_front() else { return };
         self.first += 1;
+        for (read, late) in retired.writes.into_iter().flat_map(|x| x.users_of_cache) {
+            self.reader_started(read, late);
+        }
     }
 
     pub fn oldest(&self) -> Option<(Seq, &Instruction)> {
@@ -271,6 +276,11 @@ impl Window {
             Some(left) => self.reader_started(read, (left - advance).max(0) as u32),
             None => state.users.push((read, advance)),
         }
+    }
+
+    /// `read` gets what `write` makes from the cache.
+    pub fn add_cache_reader(&mut self, write: WriteId, read: ReadId, late: u32) {
+        self.write_mut(write).users_of_cache.push((read, late));
     }
 
     pub fn reader_started(&mut self, read: ReadId, cycles: u32) {

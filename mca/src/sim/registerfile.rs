@@ -68,10 +68,19 @@ pub struct RegisterFile {
     renaming: Vec<Renaming>,
     zero: Vec<bool>,
     cycle: u32,
+    /// How a move that is not executed is kept. In llvm-mca the target is another name of the source, and stays so when the
+    /// source is written again: then who reads the target waits for that write. The processors have no such thing.
+    moves: Moves,
+}
+
+pub enum Moves {
+    AsInLlvm,
+    /// The registers that got the value of another one.
+    Copied(Vec<Reg>),
 }
 
 impl RegisterFile {
-    pub fn new(model: &Model) -> RegisterFile {
+    pub fn new(model: &Model, moves: Moves) -> RegisterFile {
         let mut files = vec![];
         let unknown = Renaming { file: None, cost: 1, rename_as: None, alias: None, can_eliminate_moves: false };
         let mut renaming = vec![unknown; Reg::COUNT];
@@ -109,6 +118,7 @@ impl RegisterFile {
             renaming,
             zero: vec![false; Reg::COUNT],
             cycle: 0,
+            moves,
         }
     }
 
@@ -132,6 +142,9 @@ impl RegisterFile {
         kept.parts().for_each(|part| act(&mut self.writes[part.index()]));
         if clears_wholes {
             kept.wholes().for_each(|whole| act(&mut self.writes[whole.index()]));
+        }
+        if let Moves::Copied(copies) = &self.moves {
+            copies.iter().for_each(|copy| act(&mut self.writes[copy.index()]));
         }
     }
 
@@ -256,12 +269,22 @@ impl RegisterFile {
         if !has_room || !moves.iter().all(|x| self.can_eliminate(x, id)) {
             return false;
         }
-        for Move { from, to, index, .. } in moves {
+        for Move { from, to, index, clears_wholes } in moves {
             let (from_kept, _) = self.kept_in(from);
             let (to_kept, _) = self.kept_in(to);
             let source = self.renaming[from_kept.index()].alias.unwrap_or(from_kept);
-            for place in std::iter::once(to_kept).chain(to_kept.parts()) {
-                self.renaming[place.index()].alias = Some(source);
+            let places = || std::iter::once(to_kept).chain(to_kept.parts());
+            match &mut self.moves {
+                Moves::AsInLlvm => places().for_each(|x| self.renaming[x.index()].alias = Some(source)),
+                Moves::Copied(copies) => {
+                    let wholes = to_kept.wholes().filter(|_| clears_wholes);
+                    for place in places().chain(wholes) {
+                        self.writes[place.index()] = self.writes[from.index()];
+                        if !copies.contains(&place) {
+                            copies.push(place);
+                        }
+                    }
+                }
             }
             let state = window.write_mut(WriteId { seq, index });
             if self.zero[from.index()] {

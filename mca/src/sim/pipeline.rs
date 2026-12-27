@@ -7,7 +7,7 @@
 use crate::model::{Model, ResourceId};
 use crate::sim::describe::Description;
 use crate::sim::instruction::{Instruction, ReadId, Seq, Stage, Window, WriteId};
-use crate::sim::registerfile::RegisterFile;
+use crate::sim::registerfile::{Moves, RegisterFile};
 use crate::sim::resources::Mask;
 use crate::sim::scheduler::{Scheduler, Stall};
 use std::collections::BTreeMap;
@@ -19,8 +19,16 @@ pub struct FromMemory {
     pub write: WriteId,
     /// Which of the reads of the instruction it is.
     pub read: usize,
-    /// How much longer it takes than the read itself, once the write has started.
-    pub late: u32,
+    pub way: Way,
+}
+
+/// How a value gets from a write to a read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    /// So much later than the read itself, once the write has started.
+    Forwarded { late: u32 },
+    /// The read has to wait until the write is retired and in the cache, and then so long.
+    Cache { late: u32 },
 }
 
 /// One instruction as it enters the pipeline.
@@ -96,12 +104,12 @@ pub struct Pipeline<'a> {
 }
 
 impl<'a> Pipeline<'a> {
-    pub fn new(model: &'a Model, stores_in_order: bool) -> Pipeline<'a> {
+    pub fn new(model: &'a Model, as_llvm: bool) -> Pipeline<'a> {
         Pipeline {
             model,
             window: Window::default(),
-            registers: RegisterFile::new(model),
-            scheduler: Scheduler::new(model, stores_in_order),
+            registers: RegisterFile::new(model, if as_llvm { Moves::AsInLlvm } else { Moves::Copied(vec![]) }),
+            scheduler: Scheduler::new(model, as_llvm),
             reorder_free: model.reorder_buffer,
             slots: 0,
             rest: None,
@@ -282,8 +290,11 @@ impl<'a> Pipeline<'a> {
             self.window.get_mut(seq).reads[from.read].depends_on(writes);
         }
         for from in in_flight() {
-            self.window
-                .add_reader(from.write, ReadId { seq, index: from.read }, -(from.late as i32));
+            let read = ReadId { seq, index: from.read };
+            match from.way {
+                Way::Forwarded { late } => self.window.add_reader(from.write, read, -(late as i32)),
+                Way::Cache { late } => self.window.add_cache_reader(from.write, read, late),
+            }
         }
     }
 

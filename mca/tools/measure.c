@@ -24,10 +24,10 @@
 #include <sys/ucontext.h>
 #include <unistd.h>
 
-enum { PAGE = 4096, ROUNDS = 100, REPEATS = 400, MAPS = 30000, CODE = 1 << 16 };
+enum { PAGE = 4096, ROUNDS = 100, REPEATS = 400, MAPS = 24, CODE = 1 << 16 };
 
 static void *mapped[MAPS];
-static int maps;
+static int maps; /* A loop that touches more pages than MAPS does not stay in the first cache, and fails. */
 static sigjmp_buf failed;
 static uint8_t *code;
 static struct perf_event_mmap_page *counter;
@@ -35,11 +35,14 @@ static struct perf_event_mmap_page *counter;
 /* Where the registers point at first: far apart, and at different places of a page. */
 static uint64_t start_of(int reg) { return 0x100000000ull + reg * 0x10000000ull + (reg % 4) * 4096 + reg * 256; }
 
+/* What is in memory: each number points at one of 16 places on pages of their own. So a loop that follows pointers has few of them. */
+static uint64_t pointer_at(uint64_t *place) { return 0x300000000ull + ((uint64_t)place >> 3) % 16 * (4096 + 64); }
+
 static int map_at(uint64_t address) {
     uint64_t *at = (uint64_t *)(address & ~(uint64_t)(PAGE - 1));
     if (maps == MAPS || address < 65536 || address >> 47) return 0;
     if (mmap(at, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) != at) return 0;
-    for (int n = 0; n < PAGE / 8; n++) at[n] = 0x112345600; /* so that what is loaded can be an address */
+    for (int n = 0; n < PAGE / 8; n++) at[n] = pointer_at(at + n);
     mapped[maps++] = at;
     return 1;
 }

@@ -10,6 +10,7 @@
 use crate::model::{Model, ResourceId};
 use crate::program::Program;
 use crate::registers::Reg;
+use crate::sim::pipeline::Way;
 use crate::sim::resources::Mask;
 use std::collections::HashMap;
 
@@ -158,7 +159,13 @@ fn edges(program: &Program) -> Vec<Edge> {
         }
         for from in &arrival.from_memory {
             let maker = Maker { seq: from.write.seq.0 as usize, write: from.write.index };
-            add(maker, arrivals[maker.seq].what.writes[maker.write].latency as i64 + from.late as i64);
+            let latency = arrivals[maker.seq].what.writes[maker.write].latency as i64;
+            // Two cycles from the end of a write until it is retired, at least.
+            let more = match from.way {
+                Way::Forwarded { late } => late as i64,
+                Way::Cache { late } => late as i64 + 2,
+            };
+            add(maker, latency + more);
         }
         for (n, write) in what.writes.iter().enumerate() {
             let Some(reg) = write.register else { continue };

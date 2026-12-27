@@ -69,11 +69,15 @@ impl Span {
     }
 }
 
-/// What each integer register has.
+/// What each integer register has, and some places in memory: what is kept in the frame comes back as it was.
 pub struct Values {
     registers: [Value; 16],
+    memory: VecDeque<(Span, Value)>,
     next: u32,
 }
+
+/// So many places in memory are remembered.
+const PLACES: usize = 64;
 
 const RSP: u8 = 4;
 
@@ -81,7 +85,7 @@ impl Default for Values {
     fn default() -> Values {
         let mut next = 0;
         let registers = std::array::from_fn(|_| fresh(&mut next));
-        Values { registers, next }
+        Values { registers, memory: VecDeque::new(), next }
     }
 }
 
@@ -164,7 +168,13 @@ impl Values {
             let moved = self.register(RSP).plus(if is_push { -8 } else { 8 });
             self.set(RSP, moved);
         }
-        let new = self.result(inst);
+        let new = self.result(inst).or_else(|| self.loaded(inst, touched.read.as_ref()?));
+        if let Some(written) = &touched.written {
+            self.memory.retain(|x| !x.0.overlaps(written));
+            if let ("MOV64mr", Some(Operand::Reg(Reg::Int(n, Part::Quad)))) = (&form.name[..], inst.operands.last()) {
+                self.remember(written.clone(), self.register(*n));
+            }
+        }
         let implicit = form
             .implicit_defs
             .iter()
@@ -177,6 +187,26 @@ impl Values {
             }
         }
         touched
+    }
+
+    fn remember(&mut self, place: Span, value: Value) {
+        if self.memory.len() == PLACES {
+            self.memory.pop_front();
+        }
+        self.memory.push_back((place, value));
+    }
+
+    /// What a load gets: always the same from the same place, until something is written there.
+    fn loaded(&mut self, inst: &Inst, place: &Span) -> Option<Value> {
+        if inst.form.name != "MOV64rm" {
+            return None;
+        }
+        if let Some((_, value)) = self.memory.iter().find(|x| x.0 == *place) {
+            return Some(*value);
+        }
+        let value = fresh(&mut self.next);
+        self.remember(place.clone(), value);
+        Some(value)
     }
 
     /// The new value of the register that the instruction writes, if it can be told.

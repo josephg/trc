@@ -6,7 +6,7 @@
 
 use crate::decode::{Inst, Operand};
 use crate::forms::OperandForm;
-use crate::model::{Class, File, FileClass, Model, RegisterKind, Resource, ResourceId};
+use crate::model::{Class, Costs, File, FileClass, Model, Need, RegisterKind, Resource, ResourceId};
 use crate::registers::{Part, Reg, Width};
 use crate::tables::{add_fixes, llvm_model};
 use std::rc::Rc;
@@ -58,7 +58,7 @@ pub struct Forwarding {
     /// From the start of the write until the read has it is a part by the write and one by the read.
     pub write: Cycles,
     pub read: Cycles,
-    /// More, if the bytes are not all in one write.
+    /// If the bytes are not all in one write: from when the last of them is retired until the read starts.
     pub blocked: u32,
     /// An integer of 4 or 8 bytes that is read as it was written takes no time: the renamer sees it.
     pub mirrors: bool,
@@ -114,6 +114,8 @@ pub struct Extra {
     pub front_end: Option<u32>,
     /// One write goes into the cache per cycle, or two of integers that are side by side.
     pub pairs_writes: bool,
+    /// [Zen 4] 2.9.5: a nop and what follows it are one operation.
+    pub joins_nops: bool,
     /// Physical registers, where LLVM's model has none.
     pub files: Option<Files>,
 }
@@ -133,7 +135,7 @@ pub static PROCESSORS: [Extra; 8] = [
         forwarding: Forwarding {
             write: Cycles { integer: 3, vector: 3, wide: 4 },
             read: Cycles { integer: 2, vector: 3, wide: 3 },
-            blocked: 10,
+            blocked: 9,
             mirrors: false,
         },
         // [Agner] 10 and 9.12, [Intel] table 15-3.
@@ -143,6 +145,7 @@ pub static PROCESSORS: [Extra; 8] = [
         complex_address: 0,
         front_end: Some(4), // [Agner] 10.7
         pairs_writes: false,
+        joins_nops: false,
         files: Some(Files { integer: 168, vector: 168 }),
     },
     Extra {
@@ -152,7 +155,7 @@ pub static PROCESSORS: [Extra; 8] = [
         forwarding: Forwarding {
             write: Cycles { integer: 2, vector: 3, wide: 3 },
             read: Cycles { integer: 2, vector: 2, wide: 3 },
-            blocked: 11,
+            blocked: 9,
             mirrors: false,
         },
         dirty: Dirty::Merge, // [Agner] 11.10, [Intel] 15.3
@@ -161,6 +164,7 @@ pub static PROCESSORS: [Extra; 8] = [
         complex_address: 0,
         front_end: Some(4),
         pairs_writes: false,
+        joins_nops: false,
         files: Some(Files { integer: 180, vector: 168 }),
     },
     Extra {
@@ -170,7 +174,7 @@ pub static PROCESSORS: [Extra; 8] = [
         forwarding: Forwarding {
             write: Cycles { integer: 2, vector: 2, wide: 3 },
             read: Cycles { integer: 3, vector: 3, wide: 4 },
-            blocked: 14,
+            blocked: 12,
             mirrors: true,
         },
         dirty: Dirty::Merge, // [Agner] 12.10; [Intel] table 15-3 says as Haswell.
@@ -179,6 +183,7 @@ pub static PROCESSORS: [Extra; 8] = [
         complex_address: 0,
         front_end: Some(5),
         pairs_writes: false,
+        joins_nops: false,
         files: Some(Files { integer: 280, vector: 224 }),
     },
     Extra {
@@ -188,7 +193,7 @@ pub static PROCESSORS: [Extra; 8] = [
         forwarding: Forwarding {
             write: Cycles { integer: 2, vector: 2, wide: 3 },
             read: Cycles { integer: 3, vector: 3, wide: 4 },
-            blocked: 14,
+            blocked: 12,
             mirrors: true,
         },
         dirty: Dirty::Merge,
@@ -197,6 +202,7 @@ pub static PROCESSORS: [Extra; 8] = [
         complex_address: 0,
         front_end: Some(6),
         pairs_writes: false,
+        joins_nops: false,
         files: Some(Files { integer: 280, vector: 332 }),
     },
     Extra {
@@ -206,7 +212,7 @@ pub static PROCESSORS: [Extra; 8] = [
         forwarding: Forwarding {
             write: Cycles { integer: 3, vector: 4, wide: 4 },
             read: Cycles { integer: 4, vector: 4, wide: 4 },
-            blocked: 7,
+            blocked: 5,
             mirrors: true,
         },
         dirty: Dirty::Free, // [Agner] 22.11
@@ -215,6 +221,7 @@ pub static PROCESSORS: [Extra; 8] = [
         complex_address: 1,
         front_end: None,
         pairs_writes: false,
+        joins_nops: false,
         files: None,
     },
     Extra {
@@ -233,6 +240,7 @@ pub static PROCESSORS: [Extra; 8] = [
         complex_address: 1,
         front_end: None,
         pairs_writes: false,
+        joins_nops: false,
         files: None,
     },
     Extra {
@@ -251,6 +259,7 @@ pub static PROCESSORS: [Extra; 8] = [
         complex_address: 1, // [Zen 4] 2.12
         front_end: None,
         pairs_writes: true, // [measured], tests/snippets.s: store-wide and others
+        joins_nops: true,
         files: None,
     },
     Extra {
@@ -269,6 +278,7 @@ pub static PROCESSORS: [Extra; 8] = [
         complex_address: 1,
         front_end: None,
         pairs_writes: false,
+        joins_nops: false,
         files: None,
     },
 ];
@@ -276,6 +286,7 @@ pub static PROCESSORS: [Extra; 8] = [
 impl Extra {
     /// The unit that jumps need if they are taken.
     pub const TAKEN_JUMPS: &'static str = "taken jumps";
+    pub const VECTOR_LOADS: &'static str = "vector-loads";
     pub const CACHE_WRITE: &'static str = "writes to the cache";
 
     /// A copy of a whole register, which the renamer can do.
@@ -312,6 +323,9 @@ impl Extra {
         if self.name == "znver5" {
             become_zen5(&mut model);
         }
+        if self.name.starts_with("znver") && self.name != "znver2" {
+            load_beside_stores(&mut model);
+        }
         // [Agner] 11.12, 12.9, 24.15 and 25.15: one per cycle, and two on Zen 5.
         let units = if self.name == "znver5" { 2 } else { 1 };
         for (name, units) in [(Extra::TAKEN_JUMPS, units), (Extra::CACHE_WRITE, 1)] {
@@ -322,6 +336,31 @@ impl Extra {
         }
         add_fixes(&mut model, self.name);
         model
+    }
+}
+
+/// LLVM has loads of vectors in the units that vectors are stored with, so that both together are slow. They have ways of their
+/// own, two of them ([Zen 4] 2.12, [Zen 5] 2.12; measured: tests/snippets.s, two loads and a store per cycle).
+fn load_beside_stores(model: &mut Model) {
+    let id = ResourceId(model.resources.len());
+    let name = Extra::VECTOR_LOADS.to_string();
+    model.resources.push(Resource { name, units: 2, parent: None, buffer: None, members: vec![] });
+    let is_shared = |x: &Need| ["FP45", "FPLd", "FPOpMask4"].iter().any(|y| model.resources[x.resource.0].name.ends_with(y));
+    let shared: Vec<ResourceId> = model
+        .classes
+        .values()
+        .filter_map(|x| if let Class::Plain(costs) = x { Some(costs) } else { None })
+        .flat_map(|x| x.needs.iter().filter(|x| is_shared(x)).map(|x| x.resource))
+        .collect();
+    let has_load = |costs: &Costs| costs.needs.iter().any(|x| model.resources[x.resource.0].name.ends_with("Load"));
+    for class in model.classes.values_mut() {
+        let Class::Plain(costs) = class else { continue };
+        if !has_load(costs) || !costs.needs.iter().any(|x| shared.contains(&x.resource)) {
+            continue;
+        }
+        let costs = Rc::make_mut(costs);
+        costs.needs.retain(|x| !shared.contains(&x.resource));
+        costs.needs.push(Need { resource: id, cycles: 1 });
     }
 }
 

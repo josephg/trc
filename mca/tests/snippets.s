@@ -656,3 +656,142 @@ sub %rax, %rdx
 cmovb %rcx, %rdx
 cmovb %rbx, %rax
 mov %rdx, %rbx
+## store-xmm-side-by-side
+movups %xmm0, (%rdi)
+movups %xmm0, 16(%rdi)
+movups %xmm1, 32(%rdi)
+movups %xmm1, 48(%rdi)
+## store-xmm-apart
+movups %xmm0, (%rdi)
+movups %xmm0, 64(%rdi)
+movups %xmm1, 128(%rdi)
+## store-int-apart
+mov %rax, (%rdi)
+mov %rax, 64(%rdi)
+mov %rax, 128(%rdi)
+## store-int-same-line
+mov %rax, (%rdi)
+mov %rax, 40(%rdi)
+mov %rax, 16(%rdi)
+mov %rax, 56(%rdi)
+## copy-xmm-two
+movups (%rsi), %xmm0
+movups 16(%rsi), %xmm1
+movups %xmm0, (%rdi)
+movups %xmm1, 16(%rdi)
+## copy-ymm-two
+vmovups (%rsi), %ymm0
+vmovups 32(%rsi), %ymm1
+vmovups %ymm0, (%rdi)
+vmovups %ymm1, 32(%rdi)
+## movemask-test
+vpmovmskb %ymm0, %eax
+test %eax, %eax
+## movemask-xmm-two
+pmovmskb %xmm0, %eax
+pmovmskb %xmm1, %ebx
+xor $-1, %eax
+## find-byte-16
+movdqu (%rsi), %xmm1
+pcmpeqb %xmm0, %xmm1
+pmovmskb %xmm1, %eax
+add $16, %rsi
+test %eax, %eax
+## load-add-store
+mov (%rsi), %rax
+add $1, %rax
+mov %rax, (%rsi)
+## load-add-store-moving
+mov (%rsi), %rax
+add $1, %rax
+mov %rax, (%rsi)
+add $8, %rsi
+## load-backwards
+mov (%rsi), %rax
+add %rax, %rbx
+sub $8, %rsi
+## reversed-copy
+mov (%rsi), %eax
+mov %eax, (%rdi)
+add $4, %rdi
+sub $4, %rsi
+## spilled-pointer
+mov 8(%rsp), %rax
+movsd (%rax), %xmm0
+addsd %xmm1, %xmm0
+movsd %xmm0, (%rax)
+## spilled-through-other
+mov %rax, 8(%rsp)
+mov 8(%rsp), %rcx
+mov %rcx, 16(%rsp)
+mov 16(%rsp), %rax
+add $1, %rax
+## blocked-once
+mov %eax, (%rsi)
+mov %eax, 4(%rsi)
+mov (%rsi), %rcx
+## blocked-by-old
+mov %eax, (%rsi)
+add $3, %rbx
+imul %rbx, %rdx
+imul %rdx, %rdx
+mov (%rsi), %rcx
+## blocked-vector-then-forward
+movups %xmm0, (%rsp)
+movups %xmm0, 16(%rsp)
+vmovups (%rsp), %ymm1
+vmovups %ymm1, 64(%rsp)
+vmovups 64(%rsp), %ymm2
+vpaddb %ymm2, %ymm1, %ymm3
+## nops-with-adds
+nop
+add $1, %rax
+nop
+add $1, %rbx
+nop
+add $1, %rcx
+nop
+add $1, %rdx
+## fuse-add-jump
+add $1, %rax
+jb .+2
+sub $1, %rbx
+jo .+2
+and %rcx, %rdx
+js .+2
+## unfused-test
+test %rcx, %rcx
+lea 1(%rax), %rax
+je .+2
+## inc-dec-carry
+add %rcx, %rax
+inc %rbx
+adc $0, %rdx
+## matmul-inner
+movsd (%rsi,%rcx,8), %xmm1
+mulsd %xmm0, %xmm1
+addsd (%rdi,%rcx,8), %xmm1
+movsd %xmm1, (%rdi,%rcx,8)
+add $1, %rcx
+## insertion-shift
+mov -8(%rdi,%rcx,8), %rax
+mov %rax, (%rdi,%rcx,8)
+sub $1, %rcx
+cmp %rdx, %rax
+## swap-bytes-16
+movdqu (%rsi), %xmm0
+pshufb %xmm7, %xmm0
+movdqu %xmm0, (%rsi)
+add $16, %rsi
+## imul-memory
+imul (%rsi), %rax
+add $8, %rsi
+## mul-32
+mov (%rsi), %eax
+mul %ebx
+add %rdx, %rcx
+add $4, %rsi
+## cmov-memory
+cmp %rax, %rbx
+cmovb (%rsi), %rcx
+add $8, %rsi
