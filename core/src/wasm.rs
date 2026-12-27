@@ -3174,7 +3174,7 @@ impl Wasm {
             }
         } else {
             self.bl(target);
-            if target.as_fn().is_some_and(|f| g.fns[f].body == 0) {
+            if target.as_fn().is_some_and(|f| !g.fns[f].has_body()) {
                 let k = if rt == t::NEVER { 0 } else { self.kt(g, rt) };
                 if k != 0 && k & 3 < 2 {
                     self.ext(k);

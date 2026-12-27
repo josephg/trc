@@ -259,7 +259,7 @@ fn fn_without_value(g: &G, at: u32) -> Option<u32> {
         return None;
     }
     let sig = attr::open_of(g, at - 2);
-    own_fns(g).find(|f| f.sig == sig && f.body != 0).and_then(|f| name_of(g, f))
+    own_fns(g).find(|f| f.sig == sig && f.has_body()).and_then(|f| name_of(g, f))
 }
 
 pub fn own_fns(g: &G) -> impl Iterator<Item = &Func> {
@@ -273,7 +273,9 @@ pub fn own_adts(g: &G) -> impl Iterator<Item = &Adt> {
 
 /// Those of the fns with a body, and the tokens of that.
 fn own_bodies(g: &G) -> impl Iterator<Item = (&Func, std::ops::Range<u32>)> {
-    own_fns(g).filter(|f| f.body != 0).map(|f| (f, f.body..g.behind_tree(f.body)))
+    own_fns(g)
+        .filter(|f| f.has_body())
+        .map(|f| (f, f.body()..g.behind_tree(f.body())))
 }
 
 /// The innermost fn in whose body `tok` is, by its number.
@@ -315,8 +317,8 @@ fn type_parameter(g: &G, at: u32, role: &str, label: &str) -> Option<Labelled> {
     let (_, name) = label.split_once(&format!("{role} type parameter `"))?;
     let name = name.split('`').next()?;
     let around = own_fns(g)
-        .filter(|f| f.body != 0 && (f.sig..f.body + g.tok(f.body).payload()).contains(&at))
-        .max_by_key(|f| f.body)?;
+        .filter(|f| f.has_body() && (f.sig..f.body() + g.tok(f.body()).payload()).contains(&at))
+        .max_by_key(|f| f.body())?;
     let lists = [around.gt, around.igt].map(|list| list & !GC);
     let declared = lists.into_iter().filter(|list| *list != 0).find_map(|list| {
         let params = spans::list(g, list + 1, g.skip_angles(list) - 1);
@@ -643,7 +645,7 @@ fn type_of_result(g: &G, from: u32) -> Option<u32> {
             return None;
         }
         let open = attr::open_of(g, to);
-        if let Some(f) = own_fns(g).find(|f| f.body == open) {
+        if let Some(f) = own_fns(g).find(|f| f.body() == open) {
             return result_of(f);
         }
         if let Some(result) = result_of_closure(g, open) {

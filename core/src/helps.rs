@@ -149,7 +149,7 @@ pub fn variable(g: &G, at: u32, name: &str) -> Option<u32> {
             }
             t if t.kind() == k::RP && g.tok(q + 1).kind() != k::RP => {
                 let open = attr::open_of(g, q);
-                if own_fns(g).any(|f| f.sig == open && f.body > q && f.body < at) {
+                if own_fns(g).any(|f| f.sig == open && f.body() > q && f.body() < at) {
                     return in_pattern(g, open + 1, name);
                 }
                 q = open;

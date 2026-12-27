@@ -241,7 +241,7 @@ impl Cg<X64> {
                 crate::cabi::callee(g, b, c).0.iter().map(|t| g.tyname(*t)).collect::<Vec<_>>()
             );
         }
-        if fun.body == 0 {
+        if !fun.has_body() {
             fail(
                 fun.sig,
                 format!(
@@ -266,7 +266,7 @@ impl Cg<X64> {
         if name == "asm_" {
             return self.asm(g, b, i);
         }
-        if fun.body != 0 && !name.starts_with("simd_") {
+        if fun.has_body() && !name.starts_with("simd_") {
             return false;
         }
         let (ps, ret, ..) = crate::cabi::callee(g, b, ins.a);

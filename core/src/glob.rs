@@ -419,11 +419,10 @@ pub struct Func {
     pub module: u32,
     pub self_ty: Ty,
     pub sig: u32,
-    pub body: u32, // 0 = extern
+    pub code: FnCodeBits,
     pub params: u32,
     pub nparams: u32,
     pub ret: Ty,
-    pub import: u32,
     pub igt: u32,
     pub gt: u32, // generics of the impl and of the fn: token of `<`, or 0
 
@@ -494,16 +493,36 @@ impl Func {
     pub fn has_no_type(&self) -> bool {
         self.self_ty == NONE
     }
-    /// Made by a `derive`: it has no text, its struct or enum is that of `self_ty`, which one it is says `name`.
-    pub fn derived(&self) -> bool {
-        self.body != 0 && self.import != 0
-    }
-    /// The struct or variant whose constructor this is, for one with `import == 2`: it has no generics of its own, and
-    /// `igt` says that.
+    /// The token of its `{`, or the place of the head of one that the compiler makes; 0 if it has no body.
     #[inline]
-    pub fn constructs(&self) -> Def {
-        debug_assert!(self.import == 2);
-        Def::of_bits(self.igt)
+    pub fn body(&self) -> u32 {
+        match (self.code.text(), self.code.get()) {
+            (Some(at), _) | (_, FnCode::Start(at)) => at,
+            _ if self.code.is_made() => self.sig,
+            _ => 0,
+        }
+    }
+    #[inline(always)]
+    pub fn has_body(&self) -> bool {
+        self.code.has_body()
+    }
+    /// Is it the compiler that makes its body?
+    #[inline(always)]
+    pub fn derived(&self) -> bool {
+        self.code.is_made()
+    }
+    /// Is all there is to know of it in its text, as far as that goes?
+    #[inline]
+    pub fn is_written(&self) -> bool {
+        self.code.is_written()
+    }
+    /// The struct or variant whose constructor this is.
+    #[inline]
+    pub fn constructs(&self) -> Option<Def> {
+        match self.code.get() {
+            FnCode::Constructor(x) => Some(x),
+            _ => None,
+        }
     }
     /// The trait that declares this fn.
     #[inline]
@@ -781,7 +800,7 @@ pub struct Konst {
     pub nb: u32,  // as in `Func`; with parameters, only instances have a value
     pub vis: u32, // likewise
 
-    pub import: u32, // 0, or it is declared in an `extern` block: as in `Func`, or `attr::EXT`; `val` 1: see `G::weaks`
+    pub import: ExternalBits, // `val` 1: see `G::weaks`
 
     /// `#[thread_local]`: `obj` has the value that the copy of each thread begins with.
     pub tls: bool,
@@ -981,11 +1000,11 @@ pub struct G {
     pub located: crate::shared::One<Mutex<Vec<(u32, u32)>>>,
     /// The imports among the statics of this program, see `G::cells`.
     pub own_cells: Mutex<Vec<(u32, ConstId)>>,
-    /// By declared fn: the number of its import in this program, if that is one of a project. Else `Func::import`.
+    /// By declared fn: the number of its import in this program.
     pub numbers: Phase<HashMap<FnId, u32, Bh>>,
-    /// By declared fn, or static `| attr::OWN`, of any crate below: what `Func::import` would say if only this program
+    /// By declared fn, or static `| attr::OWN`, of any crate below: what `Func::code` would say if only this program
     /// had the row. Of a project: see `G::connect`.
-    pub connected: Phase<HashMap<LinkedBits, u32, Bh>>,
+    pub connected: Phase<HashMap<LinkedBits, External, Bh>>,
     /// Objects of others that are something else in this program, see `G::change_object`.
     pub changed_objs: Phase<HashMap<u32, Box<Obj>, Bh>>,
     /// See `Job::drops`: found too late.
@@ -1382,7 +1401,7 @@ crate::zeroed! {
     Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants nvariants gt lt np f0 nf wh
         b0 nb forever drop vis asks nasks }
     Variant { name adt disc fields nfields tok kind state dflt open }
-    Func { name module self_ty sig body params nparams ret import igt gt home b0 nb nig nib np has_self sized cabi win vari
+    Func { name module self_ty sig code params nparams ret igt gt home b0 nb nig nib np has_self sized cabi win vari
         unsaf asyn inner konst track anon opaques intr inl imp forever still gives abi vis feat }
     Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
     Clo { tok st caps inner at real ncaps kind params ret kept konst up asy own nth sibling lends lent }
