@@ -537,6 +537,7 @@ class Engine(Built):
         use_images_of(args.engine_key)
         super().__init__(app, ours.directory, args.engine, args)
         self.ours, self.target = ours, f"{ours.directory}/engine"
+        self.allocators = []
 
     def build_now(self):
         old = self.ours
@@ -547,6 +548,7 @@ class Engine(Built):
             code, out, said = self.ends(self.sandboxed([self.compiler, "x.rs", f"-j{JOBS}"]), {**self.outside(), "DERUST_WORLD": f"{self.directory}/plan"}, limit)
         self.said = said + out
         self.why = None if code == 0 and "panicked at" not in self.said else self.said if code != 0 and self.said.startswith("error: more than") else oneprocess.cause(self.said)
+        self.allocators = oneprocess.with_own_allocator(calls)
         oneprocess.link_programs(calls, old.target, self.target)
         moved = {target: program.replace(f"{old.target}/", f"{self.target}/") for target, program in old.build()[0].items()}
         planned = {call.file().replace(f"{old.target}/", f"{self.target}/") for call in calls if not call.runs}
@@ -611,6 +613,8 @@ def try_engine(app, args, ours):
     result.update({"tests": tests or 0, "failures": failures, "runs": runs, "unsteady": unsteady, "not compared": idle, "said": engine.said[-3000:] if wrong else "", "hangs": [path for engine, _ in tried for path in engine.hangs]})
     why = "a test fails" if failures else "a command says something else" if runs else wrong
     verdict = "wrong" if failures or runs or not good else "now and then" if wrong else "right"
+    if verdict == "right" and engine.allocators:
+        verdict, why = "may be wrong", "own allocator: " + " ".join(sorted(set(engine.allocators)))[:300]
     return {**result, "verdict": verdict, "why": why}
 
 
