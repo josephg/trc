@@ -10,6 +10,7 @@
 //!
 //! Only who has to wait looks at the list, and that is rare.
 use std::cell::Cell;
+use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
 use std::sync::{Condvar, Mutex, MutexGuard};
 
@@ -133,52 +134,57 @@ impl Drop for Constants {
     }
 }
 
-/// A pointer that one thread makes, or 0. `FAILED`: that did not work, and will not. While somebody makes it: its
-/// number, with a mark in the lowest bits that no pointer has.
-#[derive(Default)]
+/// A value that stays for good and one thread makes, or 0. `FAILED`: that did not work, and will not. While somebody
+/// makes it: its number, with a mark in the lowest bits that no address has. Only what is here writes the word.
 #[repr(transparent)]
-pub struct Slot(AtomicUsize);
+pub struct Slot<T: 'static>(AtomicUsize, PhantomData<&'static T>);
+impl<T> Default for Slot<T> {
+    fn default() -> Self {
+        Slot(AtomicUsize::new(0), PhantomData)
+    }
+}
 const MAKER: usize = 1;
 const FAILED: usize = 2;
-/// Is there a pointer in a slot with this in it?
-pub fn is_there(word: usize) -> bool {
-    word != 0 && word & 3 == 0
+/// What is in a slot with this in it.
+fn value<T>(word: usize) -> Option<&'static T> {
+    const { assert!(std::mem::align_of::<T>() >= 4) };
+    // SAFETY: a word without a mark is 0 or was a `&'static T`, see `Slot`.
+    (word & 3 == 0).then(|| unsafe { (word as *const T).as_ref() }).flatten()
 }
-pub enum Filled {
-    There(usize),
+pub enum Filled<T: 'static> {
+    There(&'static T),
     /// Whoever made it has told the error.
     Failed,
     Circle,
 }
 /// The slot is for this thread to fill. If it does not, or unwinds, that is noted when this is dropped, so nobody waits
 /// for ever.
-pub struct Claim<'a>(&'a Slot, usize);
-impl Claim<'_> {
-    pub fn fill(mut self, word: usize) {
-        debug_assert!(is_there(word));
-        self.1 = word;
+pub struct Claim<'a, T: 'static>(&'a Slot<T>, usize);
+impl<T> Claim<'_, T> {
+    pub fn fill(mut self, value: &'static T) {
+        self.1 = std::ptr::from_ref(value).expose_provenance();
     }
 }
-impl Drop for Claim<'_> {
+impl<T> Drop for Claim<'_, T> {
     fn drop(&mut self) {
         self.0 .0.store(self.1, Release);
         made(self.0.what());
     }
 }
-impl Slot {
+impl<T> Slot<T> {
     /// The slot at `p`.
     ///
     /// # Safety
     /// `p` stays valid, and while threads share it, it is read and written only as a `Slot` or by atomic operations.
-    pub unsafe fn at<'a>(p: *mut usize) -> &'a Slot {
-        unsafe { &*(p as *const Slot) }
+    pub unsafe fn at<'a>(p: *mut usize) -> &'a Slot<T> {
+        unsafe { &*(p as *const Slot<T>) }
     }
     /// What is in it; if nothing is, `make` fills it. If that unwinds it is empty again, or `FAILED` if `once`.
-    pub fn get(&self, once: bool, make: impl FnOnce() -> usize) -> Filled {
+    pub fn get(&self, once: bool, make: impl FnOnce() -> &'static T) -> Filled<T> {
         loop {
             let word = self.0.load(Acquire);
-            if is_there(word) {
-                return Filled::There(word);
+            if let Some(x) = value(word) {
+                return Filled::There(x);
             }
             if word == FAILED {
                 return Filled::Failed;
@@ -194,10 +200,10 @@ impl Slot {
         }
     }
     /// For who has to fill it now if nobody does or did: also if that has failed.
-    pub fn claim_again(&self) -> Option<Claim<'_>> {
+    pub fn claim_again(&self) -> Option<Claim<'_, T>> {
         self.claim(0, FAILED).or_else(|| self.claim(FAILED, FAILED))
     }
-    fn claim(&self, from: usize, otherwise: usize) -> Option<Claim<'_>> {
+    fn claim(&self, from: usize, otherwise: usize) -> Option<Claim<'_, T>> {
         let mine = (me() as usize) << 2 | MAKER;
         self.0.compare_exchange(from, mine, Acquire, Relaxed).ok()?;
         let claim = Claim(self, otherwise);
@@ -205,11 +211,19 @@ impl Slot {
         Some(claim)
     }
     /// What is in it now.
-    pub fn now(&self) -> Option<usize> {
-        Some(self.0.load(Acquire)).filter(|word| is_there(*word))
+    pub fn now(&self) -> Option<&'static T> {
+        value(self.0.load(Acquire))
+    }
+    /// Puts `value` in it, where one thread makes it alone, or in place of the same.
+    pub fn put(&self, value: &'static T) {
+        self.0.store(std::ptr::from_ref(value).expose_provenance(), Release);
+    }
+    /// Empties it, between builds.
+    pub fn clear(&self) {
+        self.0.store(0, Release);
     }
     fn what(&self) -> usize {
-        self as *const Slot as usize
+        std::ptr::from_ref(self).addr()
     }
     fn maker(&self) -> Option<u32> {
         let word = self.0.load(Acquire);

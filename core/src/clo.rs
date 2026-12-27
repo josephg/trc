@@ -2491,7 +2491,7 @@ impl Fx<'_> {
             kind: if coro { self.coro.kind } else { 0 },
             params: 0,
             ret: 0,
-            kept: std::ptr::null(),
+            kept: None,
             own: NOWN,
             up: NONE,
             asy: coro && self.coro.asy,

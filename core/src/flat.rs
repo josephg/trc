@@ -758,7 +758,7 @@ impl Inl {
                 k.def,
                 s.lib,
             );
-            r = b.keep(g) as usize;
+            r = std::ptr::from_ref(b.keep(g)) as usize;
         }
         self.flatter = Some(s);
         r

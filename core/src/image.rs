@@ -8,7 +8,7 @@
 //! dependencies are in several rows, `stand` makes one that has them all, from the text that is in the others.
 use crate::{
     glob::*,
-    ir::{op, Inst, Kept},
+    ir::{op, Inst},
     lex::{s, Syms},
     load::{File, Libs, PAD, X0},
     mac::{self, MDef},
@@ -611,8 +611,8 @@ fn close(g: &G) {
     // For consts with closures: numbers of these are not used again.
     for i in 0..g.clos.len() {
         let c = g.clos.at(i);
-        if !c.kept.is_null() {
-            c.kept = std::ptr::null();
+        if c.kept.is_some() {
+            c.kept = None;
         }
     }
     if !g.old.making {
@@ -644,10 +644,7 @@ fn close(g: &G) {
             && (b.consts as usize..g.consts.len()).contains(&(i.a as usize))
             && matches!(g.consts[i.a as usize].name, s::UNDERSCORE | s::REF)
     };
-    g.cbodies
-        .lock()
-        .unwrap()
-        .retain(|_, k| !unsafe { &*(*k as *const Kept) }.insts.iter().any(forgotten));
+    g.cbodies.lock().unwrap().retain(|_, k| !k.insts.iter().any(forgotten));
     let gp = |t: Ty| {
         if t == NONE || t & BASE >= LOCAL {
             0

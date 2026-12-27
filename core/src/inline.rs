@@ -739,7 +739,7 @@ impl Inl {
         let g = self.g;
         self.takes(f);
         let p = if f & CLOF != 0 {
-            g.clo_ir(f & !CLOF, &mut self.first)
+            g.clo_ir(f & !CLOF, &mut self.first)?
         } else {
             let x = &g.fns[f as usize];
             // With a global allocator these have another body, also in the code of the image, which knows nothing of
@@ -765,11 +765,12 @@ impl Inl {
             if !x.derived() && g.tok(x.body) >> 6 > 8 * self.limit(f).max(HINTED) as u32 {
                 return None;
             }
-            let p = g.gbodies.read(f);
-            if !crate::waits::is_there(p as usize) {
+            if let Some(k) = g.body(f) {
+                k
+            } else {
                 if let Some(k) = g.old_ir(crate::pre::FNIR, f) {
-                    g.gbodies.publish(f as usize, k);
-                    return Some(unsafe { &*k });
+                    crate::instances::body_slot(g, f).put(k);
+                    return Some(k);
                 }
                 // Code of a project is the same whichever program is the first to need it.
                 if g.win.no == 0 && f >= g.base.fns && f < *g.dfn0 {
@@ -777,16 +778,10 @@ impl Inl {
                 }
                 let fx = self.first.get_or_insert_with(|| crate::fx::Fx::new(g));
                 crate::instances::dep_body(g, f, fx)
-            } else {
-                p
             }
         };
         // The text of a naked fn is all of its code.
-        if p.is_null() || unsafe { &*p }.lib & crate::pre::NAKED != 0 {
-            None
-        } else {
-            Some(unsafe { &*p })
-        }
+        Some(p).filter(|p| p.lib & crate::pre::NAKED == 0)
     }
     /// Without what is only done if `ub_checks()`: else what checks its arguments, such as `ptr::copy_nonoverlapping`,
     /// would be too long.
@@ -823,12 +818,12 @@ impl Inl {
     /// What `f` makes; nothing if it cannot, which who asks for code of it will tell.
     pub fn with(
         &mut self,
-        f: impl FnOnce(&'static G, &mut crate::fx::Fx<'static>) -> *const Kept,
+        f: impl FnOnce(&'static G, &mut crate::fx::Fx<'static>) -> &'static Kept,
     ) -> Option<&'static Kept> {
         let g = self.g;
         let fx = self.first.get_or_insert_with(|| crate::fx::Fx::new(g));
         match crate::guard(|| f(g, fx)) {
-            Ok(k) => Some(unsafe { &*k }),
+            Ok(k) => Some(k),
             Err(_) => {
                 self.first = None;
                 None
@@ -1099,7 +1094,7 @@ impl Inl {
                 }
                 others.extend(self.ring.extract_if(.., |x| x.2 >= me));
                 if ok && r != RING && !self.endless {
-                    r = self.s.out.store(g) as usize;
+                    r = std::ptr::from_ref(self.s.out.store(g)) as usize;
                 }
                 self.endless &= !self.path.is_empty();
             }

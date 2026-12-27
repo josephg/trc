@@ -236,7 +236,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
             and(fx);
         });
         if read.is_some() {
-            g.gbodies.publish(f as usize, w.fx.b.keep(g));
+            body_slot(g, f).put(w.fx.b.keep(g));
         }
     }
 
@@ -323,7 +323,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
             fx.publish();
         });
         if read.is_some() {
-            claim.fill(w.fx.b.keep(g) as usize);
+            claim.fill(w.fx.b.keep(g));
         }
     }
 
@@ -347,7 +347,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         // With opaque types it is compiled after all bodies are checked, as an instance.
         if fx.opqs {
             fx.publish();
-            g.gbodies.publish(f as usize, fx.b.keep(g));
+            body_slot(g, f).put(fx.b.keep(g));
             g.lates.lock().unwrap().push(f);
             return self.instance_of(f);
         }
