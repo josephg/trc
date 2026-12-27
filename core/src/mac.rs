@@ -6913,10 +6913,11 @@ impl G {
         .unwrap_or(0)
     }
     pub fn mine(&self, q: u32) -> bool {
-        if self.win.no != 0 {
-            return crate::shared::crate_of_piece(q) == self.win.no;
+        // What the library has in its image is of window 0, too.
+        if self.in_project() && crate::shared::crate_of_piece(q) != self.win.no {
+            return false;
         }
-        q >= if q >= X0 { self.base.xtok } else { self.base.tok }
+        self.win.no != 0 || q >= if q >= X0 { self.base.xtok } else { self.base.tok }
     }
     /// The recursion limit of the crate whose code this thread compiles.
     pub fn limit(&self) -> u32 {
