@@ -534,51 +534,7 @@ fn body_for(g: &'static G, ins: Instance, fx: &mut Option<Fx<'static>>) -> (&'st
         return (wide_body(g, ins.f, None, fx.get_or_insert_with(|| Fx::new(g))), false);
     }
     let b = if let Some(c) = closure {
-        g.clo_ir(c, fx).unwrap_or_else(|| {
-            let x = &g.clos[c as usize];
-            let who = crate::project::other_owner(g, x.own).unwrap_or(g);
-            let name = |f: u32| {
-                if f == NOWN {
-                    "-".to_string()
-                } else {
-                    g.name(g.fns[f as usize].name).to_string()
-                }
-            };
-            eprintln!(
-                "DIAG closure {c} (image has {}) of fn {} {} nth {} sibling {} konst {} up {}; g win {} mask \
-                {:#x} base.clos {}; owner win {} mask {:#x} loud {}/{}; the body is there: {}, opaques {}, np {}, \
-                body {} derived {}; owner old_ir fn {} clo {}; g old_ir fn {} clo {}",
-                c < g.base.clos,
-                x.own,
-                name(x.own),
-                x.nth,
-                x.sibling,
-                x.konst,
-                x.up,
-                g.win.no,
-                g.old.mask.load(std::sync::atomic::Ordering::Relaxed),
-                g.base.clos,
-                who.win.no,
-                who.old.mask.load(std::sync::atomic::Ordering::Relaxed),
-                g.loud,
-                who.loud,
-                g.body(x.own).is_some(),
-                g.fns[x.own as usize].opaques,
-                g.fns[x.own as usize].np,
-                g.fns[x.own as usize].body,
-                g.fns[x.own as usize].derived(),
-                who.old_ir(pre::FNIR, x.own).is_some(),
-                who.old_ir(pre::CLOIR, c).is_some(),
-                g.old_ir(pre::FNIR, x.own).is_some(),
-                g.old_ir(pre::CLOIR, c).is_some()
-            );
-            let l: Vec<_> = (0..g.clos.len() as u32)
-                .filter(|i| g.clos[*i as usize].own == x.own)
-                .map(|i| (i, g.clos[i as usize].nth, g.clos[i as usize].tok, g.clo_kept(i).is_some()))
-                .collect();
-            eprintln!("DIAG its tok {}; all closures of that fn (number, nth, tok, has IR): {l:?}", x.tok);
-            panic!("a closure that is called has IR")
-        })
+        g.clo_ir(c, fx).expect("a closure that is called has IR")
     } else if g.win.no == 0 && ins.f >= g.base.fns && ins.f < *g.dfn0 {
         g.body(ins.f).expect("the bodies of this crate have been read")
     } else {
