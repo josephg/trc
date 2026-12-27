@@ -529,7 +529,7 @@ impl<'g> Fx<'g> {
     /// `include!` only makes items and expressions.
     fn no_include(&self, what: &str) {
         if self.t() == tok(k::MACID, s::INCLUDE)
-            && unsafe { (*self.x.find(self.p).0).native } == crate::mac::Native::Include
+            && self.x.find(self.p).0.is_some_and(|m| m.native == crate::mac::Native::Include)
         {
             self.err(&format!("non-{what} macro in {what} position: include"));
         }
