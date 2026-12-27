@@ -2664,7 +2664,7 @@ where
         at: u32,
         word: u32,
         homes: impl Iterator<Item = (usize, u32)>,
-        calls: impl Iterator<Item = (u32, &'a crate::max::Noted)>,
+        calls: impl Iterator<Item = (u32, &'a crate::max::Noted, Option<i32>)>,
     ) {
         self.unw.note(at, word);
         if !g.unwind || b.nodes.is_empty() && !b.insts.iter().any(|i| i.op == op::DROP) {
@@ -2678,7 +2678,7 @@ where
         (self.rows, self.steps) = (vec![], vec![]);
         self.nodes.clear();
         self.nodes.resize(b.nodes.len(), NONE - 1);
-        for (end, call) in calls {
+        for (end, call, saved) in calls {
             let mut due = self.node(g, b, call.due);
             if let Some(p) = call.piece {
                 self.now = due;
@@ -2687,7 +2687,10 @@ where
                 let l = &b.extra[x + 1..x + 1 + 2 * b.extra[x] as usize];
                 let states: Vec<(u32, u32)> = l.chunks(2).map(|c| (c[0], c[1])).collect();
                 let align = if ins.x & DF_PACK != 0 { 0 } else { u8::MAX };
-                let place = self.held(b, ins.a, 0);
+                let place = match saved {
+                    Some(at) => Seat { r: NONE, off: vec![at, 0] },
+                    None => self.held(b, ins.a, 0),
+                };
                 let slot = (place.off.len() > 1).then(|| place.off[0]);
                 let off = *place.off.last().expect("a place has an offset");
                 self.apart(g, b, &states, res(g, b.ltres, ins.ty), slot, off, align);

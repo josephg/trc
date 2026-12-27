@@ -102,7 +102,7 @@ pub struct Translator<'a, I> {
     /// How many of `Ir::due` are for it or those before.
     due: usize,
     /// The locals that a panic may want to have, with their places in the frame.
-    pub seen: Vec<(usize, o::Slot)>,
+    pub seen: Vec<(usize, o::Slot, u32)>,
 }
 
 /// The type that holds a value of kind `k`.
@@ -385,7 +385,11 @@ where
             n.due != NONE || n.piece.is_some()
         };
         if self.g.unwind && note.is_some_and(is_due) {
-            self.seen.iter().map(|x| x.1).collect()
+            {
+                let mut l: Vec<o::Slot> = self.seen.iter().map(|x| x.1).collect();
+                l.dedup();
+                l
+            }
         } else {
             vec![]
         }
@@ -1059,9 +1063,9 @@ where
         self.cg.kinds.resize(b.locals.len(), KPTR);
         let kept = self.untyped();
         // The second of a pair lies behind the first.
-        let mut pair: Option<(o::Place, u32)> = None;
+        let mut pair: Option<(o::Place, o::Slot, u32)> = None;
         for (i, l) in b.locals.iter().enumerate() {
-            if l.end == 0 && l.weight == 0 && pair.is_none() {
+            if l.end == 0 && l.weight == 0 && pair.is_none() && !asked[i] {
                 continue;
             }
             let t = if l.ty == NONE {
@@ -1079,7 +1083,7 @@ where
             if l.flags & DFLAG != 0 {
                 self.cg.kinds[i] = 8;
                 if asked[i] && t.is_none_or(|t| g.needs_drop(t)) {
-                    self.homes[i] = Home::Memory(self.frame(1, 1, Some(i)));
+                    self.homes[i] = Home::Memory(self.frame(1, 1, Some(i)).0);
                 } else if t.is_none_or(|t| g.needs_drop(t)) {
                     self.homes[i] = Home::Variable(self.to.variable(Type::I32), Type::I32);
                 }
@@ -1096,29 +1100,30 @@ where
             }
             let (bytes, align) = if lay.kind == 0 { (lay.size, lay.align()) } else { (8, 8) };
             let is_pair = l.flags & PAIR != 0;
-            if let Some((p, first)) = pair.take() {
+            if let Some((p, slot, first)) = pair.take() {
                 if first != 8 || bytes != 8 || is_pair {
                     return Err(NotYet("a pair of locals that are no words"));
                 }
                 self.homes[i] = Home::Memory(behind(p, 8));
+                self.seen.extend(asked[i].then_some((i, slot, 8)));
                 continue;
             }
             let room = bytes + if is_pair { 8 } else { 0 };
             if asked[i] && align > 16 {
                 return Err(NotYet("something to drop that is aligned to more than 16"));
             }
-            let p = self.frame(room, align, asked[i].then_some(i));
+            let (p, slot) = self.frame(room, align, asked[i].then_some(i));
             self.homes[i] = Home::Memory(p);
-            pair = is_pair.then_some((p, bytes));
+            pair = is_pair.then_some((p, slot, bytes));
         }
         Ok(())
     }
     /// A new place in the frame, for local `of` if a panic asks for that.
-    fn frame(&mut self, bytes: u32, align: u32, of: Option<usize>) -> o::Place {
+    pub fn frame(&mut self, bytes: u32, align: u32, of: Option<usize>) -> (o::Place, o::Slot) {
         let slot = self.to.f.slots.push(o::SlotData { bytes, align });
-        self.seen.extend(of.map(|l| (l, slot)));
+        self.seen.extend(of.map(|l| (l, slot, 0)));
         let base = self.pure(Pure::SlotAddress(slot, 0));
-        there(base)
+        (there(base), slot)
     }
     /// How each parameter reaches its local.
     fn begin(&mut self) -> Res<()> {

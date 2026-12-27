@@ -43,7 +43,17 @@ where
             let l = &b.extra[x + 1..x + 1 + 2 * b.extra[x] as usize];
             let states: Vec<(u32, u32)> = l.chunks(2).map(|c| (c[0], c[1])).collect();
             // For an unwinder the pieces are counted: when one panics, those behind it are due.
-            self.piece = self.g.unwind.then_some(Piece { drop: self.now, number: 0 });
+            if g.unwind {
+                let is_found = rk(ins.a) != TMP || b.insts[ri(ins.a)].x & CROSS != 0;
+                let at = (!is_found).then(|| {
+                    let (place, slot) = self.frame(8, 8, None);
+                    self.seen.push((usize::MAX, slot, 0));
+                    let v = self.address(p);
+                    self.store(KPTR, v, place);
+                    slot
+                });
+                self.piece = Some(Piece { drop: self.now, number: 0, at });
+            }
             self.open(&states, 0, t, p, align)?;
             self.piece = None;
             return Ok(());

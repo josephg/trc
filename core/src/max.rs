@@ -102,7 +102,7 @@ pub struct Named {
     pub symbols: Vec<u32>,
     pub notes: Vec<Noted>,
     /// Locals that a panic may ask for, with their places.
-    pub seen: Vec<(usize, Slot)>,
+    pub seen: Vec<(usize, Slot, u32)>,
 }
 /// What there is to say about a call.
 pub struct Noted {
@@ -117,6 +117,8 @@ pub struct Noted {
 pub struct Piece {
     pub drop: usize,
     pub number: usize,
+    /// Where the address of that value was saved, if the unwinder would not find it.
+    pub at: Option<Slot>,
 }
 fn put<I: Send + Sync>(cg: &mut Cg<I>, g: &G, b: &Ir, o: Output, named: &Named) -> (u32, u32)
 where
@@ -148,11 +150,16 @@ where
     } else {
         cg.sites.none(at);
     }
-    let calls = o
-        .notes
+    let calls = o.notes.iter().map(|(place, n)| {
+        let n = &named.notes[Note::index(*n)];
+        let saved = n.piece.and_then(|p| p.at).map(|s| o.slots[s] as i32);
+        (at + *place as u32, n, saved)
+    });
+    let homes = named
+        .seen
         .iter()
-        .map(|(place, n)| (at + *place as u32, &named.notes[Note::index(*n)]));
-    let homes = named.seen.iter().map(|(l, s)| (*l, o.slots[*s]));
+        .filter(|x| x.0 != usize::MAX)
+        .map(|(l, s, at)| (*l, o.slots[*s] + at));
     // Which of rbx, rbp, r12 to r15 it has pushed, in that order, and how much lies below them.
     let pushed = o.kept.iter().map(|r| match r.0 {
         3 => 1,
