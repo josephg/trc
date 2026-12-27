@@ -278,6 +278,16 @@ fn traits(g: &'static G) {
             g.lose_trait(i);
         }
     }
+    // Objects of these ask for something, see `Fx::wf_object`.
+    let own = g.traits.slice(g.base.traits as usize, g.traits.len() - g.base.traits as usize);
+    let names_item = |t: &Trait| {
+        let sup = g.bounds.slice(t.b0 as usize, t.ns as usize);
+        t.np > 1 && sup.iter().any(|b| b.tr & BIND != 0 && g.hasj(b.args))
+    };
+    if own.iter().any(names_item) {
+        *g.adtb.get_mut() = true;
+        g.wfs.store(true, Relaxed);
+    }
     fn all(g: &G, i: u32, at: u32, l: &mut Vec<(u32, u32)>) {
         let t = &g.traits[at as usize];
         for b in g.bounds.slice(t.b0 as usize, t.ns as usize) {

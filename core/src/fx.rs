@@ -5268,7 +5268,13 @@ impl<'g> Fx<'g> {
                     self.wf(e, tk);
                 }
             }
-            Lt::Array(e, _) | Lt::Slice(e) | Lt::FnPtr(e, _) | Lt::Dyn(_, e, _) => self.wf(e, tk),
+            Lt::Array(e, _) | Lt::Slice(e) | Lt::FnPtr(e, _) => self.wf(e, tk),
+            Lt::Dyn(_, e, _) => {
+                self.wf(e, tk);
+                if t & LOCAL == 0 {
+                    self.wf_object(t, tk);
+                }
+            }
             _ => {
                 if t & LOCAL == 0 && t >= t::NPRIM {
                     if let Tk::Proj(it, a) = self.g.tys[t as usize] {
@@ -5277,6 +5283,31 @@ impl<'g> Fx<'g> {
                             self.own_where(it, a, tk);
                         }
                     }
+                }
+            }
+        }
+    }
+    /// To an object type belongs also what the supertraits of its trait say of associated types. Where `T::V` is in
+    /// that, `T` needs its trait: in `dyn Tr<T>` with `trait Tr<T: Has>: Fn(&T::V)`, which says what `Output` is. Of
+    /// `trait Tr<T: Has>: Other<T::V>` rustc asks nothing.
+    #[cold]
+    #[inline(never)]
+    fn wf_object(&mut self, t: Ty, tk: u32) {
+        let g = self.g;
+        let mut traits = self.dyn_parts(t, t);
+        traits.retain(|b| b.tr & BIND == 0 && g.supers_name(b.tr, 0));
+        let mut i = 0;
+        while let Some(&b) = traits.get(i) {
+            i += 1;
+            let x = &g.traits[b.tr as usize];
+            for sup in g.bounds.slice(x.b0 as usize, x.ns as usize) {
+                let args = crate::glob::guard(|| g.subst(sup.args, g.trargs(b.tr, &b.args)));
+                // For a known `T` this looks for the impl.
+                let args = args.unwrap_or_else(|e| fail(tk, e.msg));
+                if sup.tr & BIND != 0 {
+                    self.wf_items(args, tk);
+                } else if g.supers_name(sup.tr, 0) && !traits.iter().any(|other| other.tr == sup.tr) {
+                    traits.push(Bound { tr: sup.tr, args });
                 }
             }
         }
