@@ -16,7 +16,6 @@ What follows a landing does not stop at a failure, it is in the report. Outputs:
 target/batch/local.json has what does not belong into the repository: "trailer" of commit messages, "slot" (a command
 that limits what runs on the Mac at once), "freebsd" (the machine for those tests).
 """
-import concurrent.futures
 import argparse
 import os
 import shlex
@@ -66,7 +65,7 @@ def check_everywhere(target, on_mac):
         return together.run([linux], on_end=show_end) is None
     mac = together.Command("Mac", ["python3", "-u", "tools/maccheck.py"], target.file("mac.txt"), target.tree)
     if batch.is_landed(target.number):
-        with concurrent.futures.ThreadPoolExecutor(2) as both:
+        with ThreadPoolExecutor(2) as both:
             return not any(list(both.map(lambda command: together.run([command], on_end=show_end), [linux, mac])))
     failed = together.run([linux, mac], on_end=show_end)
     if failed is mac and linux.process.returncode < 0:
