@@ -16,6 +16,8 @@ pub const PERHAPS: u32 = 1 << 29;
 /// Behind `T::Item<'a>` stand its own lifetimes.
 pub const PARAM: u32 = 1 << 31;
 pub const PROJ: u32 = 3 << 30;
+/// In an alias with an `impl Trait` that may have any of its lifetimes: one that all of them outlive.
+const AMONG: u32 = BOUND - 1;
 /// An associated type of the parameters of an alias, while the alias is read.
 const LATER: u32 = PROJ | 0xffff;
 
@@ -251,6 +253,8 @@ pub struct Record {
     whose: Vec<Of>,
     /// See `Sig::lasting`.
     lasting: Vec<(Ty, Vec<u32>, u32)>,
+    /// `'a: 'm` for each lifetime `'a` that an alias with `AMONG` is given.
+    among: Vec<(u32, u32)>,
     starts: Vec<(usize, u32)>,
     segs: Vec<(usize, usize, usize)>,
     pub(super) me: Option<Pat>,
@@ -731,6 +735,8 @@ impl Fx<'_> {
             return regions(said);
         };
         match self.split_said(tr, g.trargs(tr, &a), around) {
+            // What the types of the trait have counts only if the slots do.
+            Some((lifes, _)) if g.captured_in(it, a) == 0 => [own, &lifes].concat(),
             Some((lifes, args)) => [own, &lifes, &regions(&args.concat())].concat(),
             None => regions(said),
         }
@@ -997,6 +1003,7 @@ impl Fx<'_> {
             ([name], _) => region(*name),
             ([], []) => Some(STATIC),
             ([], [one]) => region(*one),
+            ([], _) => Some(AMONG),
             _ => None,
         };
         if let Some(life) = life {
@@ -1246,9 +1253,19 @@ impl Fx<'_> {
         let a = self.known_alias(alias?)?;
         // Its lifetimes come first, all or none.
         let own = said.len().checked_sub(parts.iter().map(|p| p.len()).sum())?;
+        let mut among = UNKNOWN;
+        if a.0.l.contains(&AMONG) && own != 0 && !self.slo.rec.as_ref().unwrap().body {
+            self.slo.binders[0].n += 1;
+            among = self.slo.binders[0].n;
+            let given = said[..own].iter().map(|x| (*x, among));
+            self.slo.rec.as_mut().unwrap().among.extend(given);
+        }
         let life = |x: u32| {
             if x == STATIC {
                 return STATIC;
+            }
+            if x == AMONG {
+                return among;
             }
             let i = a.1.iter().position(|n| n.1 + 1 == x);
             i.filter(|i| *i < own)
@@ -2726,6 +2743,7 @@ impl Fx<'_> {
         }
         r.of = std::mem::take(&mut self.slo.rec.as_mut().unwrap().whose);
         r.lasting = std::mem::take(&mut self.slo.rec.as_mut().unwrap().lasting);
+        r.outlives.append(&mut self.slo.rec.as_mut().unwrap().among);
         r.names = self.names_read();
         r.hides = self.slo.rec.as_mut().unwrap().hides.take();
         if let Some(h) = &mut r.hides {
@@ -4376,9 +4394,28 @@ impl Fx<'_> {
                 below.find_map(|x| self.above_with(x, tr, Some(&of[1..]), 0))
             });
             let ask = ask.or_else(|| self.declared_among(asks, of[0]).iter().find(same).cloned());
-            let Some(ask) = ask else { continue };
-            let args = ask.args.iter().flat_map(super::regions::regions_of);
-            for (x, y) in p.l[from..to].iter_mut().zip(ask.lifes.iter().copied().chain(args)) {
+            // Those of the trait, then those in its types: `<<T as Tr<'a>>::Of as Up>::Item` has an `'a` in the first
+            // one.
+            let mut said = match &ask {
+                Some(ask) if ask.lifes.len() == g.trait_life_count(it) as usize => ask.lifes.clone(),
+                _ => vec![UNKNOWN; g.trait_life_count(it) as usize],
+            };
+            let captured = g.captured_in(it, a) != 0;
+            for (i, t) in of.iter().enumerate().filter(|_| captured) {
+                match ask.as_ref().filter(|_| i != 0).and_then(|a| a.args.get(i - 1)) {
+                    Some(q) => said.extend(super::regions::regions_of(q)),
+                    None => {
+                        let mut q = Pat::default();
+                        self.unknown(*t, &mut q.l, &mut q.tys);
+                        self.fill_by_bounds(&mut q, asks);
+                        said.extend(super::regions::regions_of(&q));
+                    }
+                }
+            }
+            if said.len() != to - from {
+                continue;
+            }
+            for (x, y) in p.l[from..to].iter_mut().zip(said) {
                 if *x == UNKNOWN && (y < BOUND || y == STATIC) {
                     *x = y;
                 }

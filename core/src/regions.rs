@@ -2299,11 +2299,42 @@ impl Maker<'_, '_> {
         if (FNONCE..=FN).contains(&tr.tr) || tr.args != b.ty || self.deep > 4 {
             return;
         }
-        for (it, to) in self.object_items(b) {
-            if to.is_empty() || self.g.atys[it as usize].tr != tr.tr {
+        // `dyn for<'a> Tr<'a, Item = &'a u8>`: that is asked of `a` for any `'a`.
+        let b = self.numbered(b);
+        let items: Vec<(u32, Vec<u32>)> = self.object_items(&b);
+        let lifes = self.object_ask(&b).map_or(vec![], |x| x.lifes);
+        let of = items.iter().map(|x| Full { ty: NONE, l: x.1[..].into() }).collect();
+        let mut asked = general::Asked { tr: tr.tr, lifes, of };
+        let (start, first) = (s.edges.len(), s.placed.len());
+        general::place(s, &mut asked, tk);
+        let placed = first..s.placed.len();
+        if !placed.is_empty() {
+            if let Some(here) = s.sig.clone() {
+                let lifes = asked.lifes.clone();
+                self.by_impl(s, &here, &general::Asked { tr: tr.tr, lifes, of: vec![a.clone()] }, tk, 0);
+            }
+        }
+        self.items_are(s, a, tr.tr, &items, &asked, tk);
+        for i in placed {
+            general::reach_back(s, i, start, &[]);
+        }
+    }
+    /// The associated types `items` of `a` have the lifetimes in `asked`.
+    fn items_are(
+        &mut self,
+        s: &mut Lives,
+        a: &Full,
+        tr: u32,
+        items: &[(u32, Vec<u32>)],
+        asked: &general::Asked,
+        tk: u32,
+    ) {
+        for ((it, _), to) in items.iter().zip(&asked.of) {
+            let (it, to) = (*it, &to.l);
+            if to.is_empty() || self.g.atys[it as usize].tr != tr {
                 continue;
             }
-            let Some(from) = self.project(s, it, &[], &[], std::slice::from_ref(a)) else {
+            let Some(from) = self.project(s, it, &asked.lifes, &[], std::slice::from_ref(a)) else {
                 s.lose([NONE; 2]);
                 continue;
             };
@@ -2315,9 +2346,9 @@ impl Maker<'_, '_> {
                 s.lose([NONE; 2]);
                 continue;
             }
-            for (x, y) in from.into_iter().zip(to) {
-                s.edge(x, y, tk, Why::Cast);
-                s.edge(y, x, tk, Why::Cast);
+            for (x, y) in from.iter().zip(to.iter()) {
+                s.edge(*x, *y, tk, Why::Cast);
+                s.edge(*y, *x, tk, Why::Cast);
             }
         }
     }
@@ -3982,13 +4013,8 @@ impl Maker<'_, '_> {
                 p
             })
             .collect();
-        // Only `<T as Tr<'a>>::Item`, `<T as Tr<&'a u8>>::Item` and `T::Of<'a>` cannot do without their text.
-        let g = self.g;
-        let given = |t: &Ty| {
-            matches!(g.tys[(t & BASE) as usize], Tk::Proj(it, of)
-            if g.traits[g.atys[it as usize].tr as usize].lt != 0 || g.own_life_count(it) != 0 || g.life_slots(of) != 0)
-        };
-        if !pats.iter().any(|p| p.tys.iter().any(given)) {
+        // Without lifetimes the types say it all.
+        if self.g.traits[tr as usize].lt == 0 && !pats.iter().any(|p| p.l.contains(&UNKNOWN)) {
             return (vec![], pats);
         }
         let needs = self.fx.known_needs(im);
@@ -4827,6 +4853,18 @@ impl Maker<'_, '_> {
                 .collect();
         s.cur = was;
         a
+    }
+    /// The same type, where each lifetime that it binds itself has a number above `BOUND`.
+    fn numbered(&self, x: &Full) -> Full {
+        let mut bound = vec![];
+        self.g.bound_slots(x.ty, &mut 0, &mut bound);
+        let mut l = x.l.to_vec();
+        for (i, _, n) in bound.into_iter().filter(|b| b.1 == 0) {
+            if let Some(y) = l.get_mut(i as usize) {
+                *y = BOUND + 1 + n;
+            }
+        }
+        Full { ty: x.ty, l: l.into() }
     }
     /// The parameters and the result of a pointer to a fn or an object of `Fn(..)`, where each lifetime that is any at
     /// each call has a number above `BOUND`.

@@ -149,7 +149,7 @@ impl Maker<'_, '_> {
         }
     }
     /// What the impl for these types asks of their lifetimes, and what it needs itself.
-    fn by_impl(&mut self, s: &mut Lives, here: &Sig, a: &Asked, tk: u32, depth: u32) {
+    pub(super) fn by_impl(&mut self, s: &mut Lives, here: &Sig, a: &Asked, tk: u32, depth: u32) {
         let g = self.g;
         if depth > DEEP || g.is_auto(a.tr) {
             return;
@@ -364,7 +364,7 @@ impl Maker<'_, '_> {
     }
 }
 /// A placeholder for each lifetime that is bound in `a`.
-fn place(s: &mut Lives, a: &mut Asked, tk: u32) {
+pub(super) fn place(s: &mut Lives, a: &mut Asked, tk: u32) {
     let mut to: HashMap<u32, u32> = HashMap::new();
     let mut now = |x: u32| {
         if !bound(x) {
@@ -388,7 +388,7 @@ fn place(s: &mut Lives, a: &mut Asked, tk: u32) {
 }
 /// What was there before the placeholder `i`, and by the relations from `start` on has to outlive it, has to live for
 /// ever. `late`: those are others at each call.
-fn reach_back(s: &mut Lives, i: usize, start: usize, late: &[u32]) {
+pub(super) fn reach_back(s: &mut Lives, i: usize, start: usize, late: &[u32]) {
     let (p, tk) = (s.placed[i].p, s.placed[i].tk);
     let mut l = vec![p];
     loop {

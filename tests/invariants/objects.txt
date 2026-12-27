@@ -1,0 +1,22 @@
+#head
+#![allow(warnings)] use std::{borrow::Borrow,fmt::{self,Display},io::Write,ops::Range};
+#[derive(Clone)] enum It<'a>{S(&'a str),N} struct Df<I>{i:I} impl<'a,I:Iterator<Item=B>+Clone,B:Borrow<It<'a>>> Df<I>{fn new(i:I)->Df<I>{Df{i}} fn wr(&self){}}
+impl<'a,I:Iterator<Item=B>+Clone,B:Borrow<It<'a>>> Display for Df<I>{fn fmt(&self,f:&mut fmt::Formatter)->fmt::Result{Ok(())}}
+trait So{type Sl<'a>:PartialEq where Self:'a; fn su<'a>(&'a self,r:Range<usize>)->Self::Sl<'a>;} trait Lg<'s>:Sized{type So:So+?Sized+'s; type Ex;} struct Lx<'s,T:Lg<'s>>{so:&'s T::So,e:T::Ex}
+trait Mw<'a>{type W:Write; fn mw(&'a self)->Self::W;} struct Bd<M>(M); impl<'a,M> Mw<'a> for Bd<M> where M:Mw<'a>,M::W:'a{type W=Box<dyn Write+'a>; fn mw(&'a self)->Self::W{Box::new(self.0.mw())}}
+struct Bm{i:Box<dyn for<'a> Mw<'a,W=Box<dyn Write+'a>>+Send+Sync>}
+fn main() {}
+#end
+ok: #2021 fn f(w:&mut fmt::Formatter,i:&It<'_>)->fmt::Result { Df{i:[i].into_iter()}.fmt(w) }
+ok: #2021 fn f(w:&mut fmt::Formatter,i:&It<'_>)->fmt::Result { let d=Df{i:std::iter::once(i)}; d.wr(); d.fmt(w) }
+ok: #2021 fn f<'a,I,B>(w:&mut fmt::Formatter,i:I)->fmt::Result where I:Iterator<Item=B>+Clone,B:Borrow<It<'a>> { Df{i}.fmt(w) }
+ok: #2021 fn f(i:&It<'_>)->String { Df{i:[i].into_iter()}.to_string() }
+E0597: #2021 fn f() { let d={let s=String::new(); let i=It::S(&s); Df{i:[i].into_iter()}}; d.wr(); }
+ok: #2021 impl<'s,T:Lg<'s>> Lx<'s,T>{fn sl(&self)-><T::So as So>::Sl<'s>{self.so.su(0..1)}}
+ok: #2021 impl<'s,T:Lg<'s>> Lx<'s,T>{fn sl(&self)-><T::So as So>::Sl<'s>{unsafe{self.so.su(0..1)}} fn eq(&self)->bool{self.sl()==self.sl()}}
+lifetime-may-not-live-long-enough: #2021 impl<'s,T:Lg<'s>> Lx<'s,T>{fn sl<'x>(&'x self,o:&'x T::So)-><T::So as So>::Sl<'s>{o.su(0..1)}}
+ok: #2021 impl Bm{fn new<M>(m:M)->Self where M:for<'a> Mw<'a>+Send+Sync+'static{Bm{i:Box::new(Bd(m))}}}
+implementation-of-Mw-is-not-general-enough,implementation-of-Mw-is-not-general-enough BUT ok: #2021 impl Bm{fn new<M>(m:M)->Self where M:Mw<'static>+Send+Sync+'static{Bm{i:Box::new(Bd(m))}}}
+ok: #2021 struct Zw; impl<'a> Mw<'a> for Zw{type W=std::io::Sink; fn mw(&'a self)->Self::W{std::io::sink()}} fn f() { let b:Box<dyn for<'a> Mw<'a,W=std::io::Sink>>=Box::new(Zw); }
+implementation-of-Mw-is-not-general-enough: #2021 struct Zw; impl Mw<'static> for Zw{type W=Box<dyn Write+'static>; fn mw(&'static self)->Self::W{Box::new(std::io::sink())}} fn f() { let b:Box<dyn for<'a> Mw<'a,W=Box<dyn Write+'a>>>=Box::new(Zw); }
+E0308 BUT implementation-of-Mw-is-not-general-enough: #2021 struct Zw; impl<'a> Mw<'a> for Zw{type W=Box<dyn Write+'static>; fn mw(&'a self)->Self::W{Box::new(std::io::sink())}} fn f() { let b:Box<dyn for<'a> Mw<'a,W=Box<dyn Write+'a>>>=Box::new(Zw); }
