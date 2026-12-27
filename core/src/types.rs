@@ -403,7 +403,7 @@ impl G {
     }
     #[inline]
     pub fn gp(&self, t: Ty) -> u8 {
-        unsafe { AtomicU8::from_ptr(self.gp.spot(t)).load(Relaxed) }
+        self.gp.read(t)
     }
     pub fn set_gp(&self, t: Ty, b: u8) {
         unsafe { AtomicU8::from_ptr(self.gp.spot(t)).store(b, Relaxed) }
