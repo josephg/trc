@@ -421,7 +421,11 @@ impl G {
         }
         let k = next(CON);
         if let Some(i) = self.made(k).or_else(|| self.made_now(k)) {
-            *self.consts.at(i as usize) = c;
+            let x = self.consts.at(i as usize);
+            // Each of the ways to read a body has numbers of its own, and nobody reads one twice the same way, but
+            // where the first time did not end.
+            debug_assert!(x.state != 2, "a constant that others may use is written again");
+            *x = c;
             return i;
         }
         let i = self.consts.extend(&[c]);

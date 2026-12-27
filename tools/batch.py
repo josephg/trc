@@ -39,7 +39,7 @@ import triage
 
 HOST = os.environ.get("DERUST_HOST", "leaf")
 REMOTE_ROOT = "src/derust"
-SOURCE_DIRS = ["core", "tests", "tools", "docs", "bench"]
+SOURCE_DIRS = ["core", "tests", "tools", "docs", "experiments", "bench"]
 MAX_NEW_FILES = 400
 COUNTS_LINE = re.compile(r"^COUNTS = .*$", re.M)
 CONFLICT_MARK = re.compile(r"^(<<<<<<<|>>>>>>>) ", re.M)
@@ -290,7 +290,7 @@ def finish_merge(batch, commit, text, most_new_files=MAX_NEW_FILES):
     settle_test_counts(tree)
     show_conflicts(tree)
     set_test_counts(tree)
-    git("add", "core", "tests", "tools", "docs", cwd=tree)
+    git("add", "core", "tests", "tools", "docs", "experiments", cwd=tree)
     warn_without_tests(tree)
     git("commit", "-m", with_trailer(text), cwd=tree)
     note(f"batch {batch.number}: + {commit} {text} = {batch.commit}")

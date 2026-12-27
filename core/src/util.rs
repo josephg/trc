@@ -37,15 +37,18 @@ pub fn reserve(bytes: usize) -> *mut u8 {
     MAPS.add((l.0 - n) | CUT, n);
     (l.0 - n) as *mut u8
 }
-fn reserve_one(bytes: usize) -> *mut u8 {
-    let flags = if cfg!(target_os = "macos") {
+/// PRIVATE|ANON|NORESERVE; FreeBSD reserves nothing and has NOCORE.
+fn flags_of_reservation() -> i32 {
+    if cfg!(target_os = "macos") {
         0x1002 | 0x40
     } else if cfg!(target_os = "freebsd") {
         0x1002 | 0x20000
     } else {
         0x22 | 0x4000
-    }; // PRIVATE|ANON|NORESERVE; FreeBSD reserves nothing and has NOCORE
-    let p = unsafe { mmap(std::ptr::null_mut(), bytes.max(1), 3, flags, -1, 0) };
+    }
+}
+fn reserve_one(bytes: usize) -> *mut u8 {
+    let p = unsafe { mmap(std::ptr::null_mut(), bytes.max(1), 3, flags_of_reservation(), -1, 0) };
     assert!(p as isize != -1, "mmap of {bytes} bytes failed");
     // A crash should not write all of this to a core file. And where all get huge pages without asking, threads that
     // write to the same new one at once would each clear one, and throw away all but one.
@@ -283,15 +286,18 @@ pub fn hand_back_clean(p: *mut u8, bytes: usize) {
 /// Returns what `lend` has given for `bytes`. Nobody may use it any more.
 pub fn hand_back(p: *mut u8, bytes: usize) {
     let n = bytes.max(1 << 20).next_power_of_two();
-    #[cfg(target_os = "linux")]
-    let ok = unsafe { madvise(p as *mut c_void, n, 4) == 0 }; // MADV_DONTNEED: what is read next is 0
-                                                              // New pages in the same place.
-    #[cfg(not(target_os = "linux"))]
-    let ok = unsafe { mmap(p as *mut c_void, n, 3, 0x1002 | 0x40 | 0x10, -1, 0) as usize == p as usize };
     // Else it stays as it is, and is not used again.
-    if ok {
+    if empty(p, n) {
         LENT.lock().unwrap().entry(n).or_default().push(p as usize);
     }
+}
+/// Gives back the memory of a reservation, but not its addresses. What is read there next is 0, if this worked.
+fn empty(p: *mut u8, n: usize) -> bool {
+    #[cfg(target_os = "linux")]
+    return unsafe { madvise(p as *mut c_void, n, 4) == 0 }; // MADV_DONTNEED
+                                                            // New pages in the same place.
+    #[cfg(not(target_os = "linux"))]
+    return unsafe { mmap(p as *mut c_void, n, 3, 0x1002 | 0x40 | 0x10, -1, 0) as usize == p as usize };
 }
 /// What was reserved, for `give_back` and `let_go`. All of it has room: Linux allows a process no more than 65530
 /// mappings. The part that is not used costs nothing.
@@ -324,8 +330,21 @@ pub fn give_back(from: usize) {
     for m in &MAPS.list[from..maps()] {
         let (p, n) = (m.0.load(Relaxed), m.1.load(Relaxed));
         if p & KEPT == 0 {
-            unsafe {
-                munmap((p & !CUT) as *mut c_void, n);
+            let start = p & !CUT;
+            LENT.lock()
+                .unwrap()
+                .values_mut()
+                .for_each(|l| l.retain(|x| !(start..start + n).contains(x)));
+            if p & CUT != 0 {
+                // Its addresses stay ours: in a hole the system would put the stack of a new thread, and `let_go`,
+                // which goes over the whole block, would clear that. Who still reads or writes there crashes.
+                let flags = flags_of_reservation() | 0x10; // MAP_FIXED
+                let p = unsafe { mmap(start as *mut c_void, n, 0, flags, -1, 0) };
+                assert!(p as usize == start, "cannot give back {n} bytes");
+            } else {
+                unsafe {
+                    munmap(start as *mut c_void, n);
+                }
             }
             continue;
         }
