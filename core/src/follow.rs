@@ -1,8 +1,9 @@
 //! What may go on with a type, a value or a pattern that has just ended: `rustc` lists all that it has looked for in
 //! "expected one of ..", and that depends on how the thing before it ends.
-use crate::fail::{CompileError, Edit, Labelled, Remark};
+use crate::fail::{Applicability, CompileError, Edit, InText, Labelled, Remark};
 use crate::glob::G;
 use crate::lex::{k, kw, s};
+use crate::marks::Extent;
 
 /// What ends before the token where something is missing.
 #[derive(Clone, Copy, PartialEq)]
@@ -180,8 +181,7 @@ pub fn missing(g: &G, q: u32, ended: Ended, ends: &[&'static str]) -> CompileErr
     };
     let e = CompileError::new(q, format!("expected {}{found}", listed(&may)));
     if g.place(q - 1).0 != g.place(q).0 {
-        e.label("unexpected token")
-            .beside(q - 1, crate::marks::Extent::Behind, label(&may))
+        e.label("unexpected token").beside(q - 1, Extent::Behind, label(&may))
     } else {
         e.label(label(&may))
     }
@@ -195,7 +195,7 @@ pub fn call_without_semicolon(g: &G, open: u32) -> CompileError {
     let change = |at: u32, with: &str| Edit { from: at, to: at + 1, is_behind: false, with: with.into() };
     let msg = "macros that expand to items must be delimited with braces or followed by a semicolon";
     CompileError::new(open, msg)
-        .marking(crate::marks::Extent::Group)
+        .marking(Extent::Group)
         .unlabelled()
         .remark(way("change the delimiters to curly braces", vec![change(open, "{"), change(close, "}")]))
         .remark(way("add a semicolon", vec![Edit::behind(close, ";")]))
@@ -248,5 +248,37 @@ pub fn after_closure_parameter(g: &G, q: u32, has_type: bool) -> CompileError {
     } else {
         missing(g, q, Ended::Whole, &["`,`", "`:`", "`|`"])
     };
-    e.beside(q - 1, crate::marks::Extent::Behind, "help: missing `,`")
+    e.beside(q - 1, Extent::Behind, "help: missing `,`")
+}
+
+/// The closure at `start`, whose body begins at `body` and has no braces, ends before the `;` at `semi`; its statements
+/// go on up to `after`.
+#[cold]
+pub fn open_body(g: &G, start: u32, body: u32, semi: u32, after: u32) -> CompileError {
+    let place = |tok, extent, label: &str| Labelled { tok, extent, label: label.into() };
+    let note = |text: &str, places| Remark { level: "note", text: text.into(), places, ..Remark::default() };
+    let pipe = body - 1;
+    let statement = vec![
+        place(semi, Extent::Token, "this `;` turns the preceding closure into a statement"),
+        place(body, Extent::UpTo(semi), "this expression is a statement because of the trailing semicolon"),
+    ];
+    let closure = vec![
+        place(start, Extent::UpTo(semi), "this is the parsed closure..."),
+        place(after, Extent::Token, "...but likely you meant the closure to end here"),
+    ];
+    let mut e = CompileError::new(pipe, "closure bodies that contain statements must be surrounded by braces")
+        .unlabelled()
+        .remark(note("statement found outside of a block", statement))
+        .remark(note("the closure body may be incorrectly delimited", closure))
+        .remark(Remark {
+            level: "help",
+            text: "try adding braces".into(),
+            ways: vec![vec![Edit::behind(pipe, " {"), Edit::before(after, "}")]],
+            applicability: Applicability::MaybeIncorrect,
+            ..Remark::default()
+        });
+    let end = g.offset(after);
+    let marked = InText { start: end, end: end + 1, primary: true, label: String::new() };
+    e.more.get_or_insert_default().in_text.push(marked);
+    e
 }

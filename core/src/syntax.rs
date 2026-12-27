@@ -2,6 +2,7 @@
 //! before it looks at names and types, so an error of syntax anywhere comes first. Programs without errors never come
 //! here. Built upon `Skim`, which then also looks into brackets.
 use super::*;
+use crate::definitions;
 use crate::fail::{Edit, More, Remark};
 use crate::follow::{self, Ended};
 use crate::load::RUNTIME;
@@ -274,9 +275,8 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             if q == end {
                 break;
             }
-            // A closure whose body has no braces.
-            if self.t(q) == k::SEMI && (kind != Ended::Value || close != "`]`") {
-                give_up();
+            if self.t(q) == k::SEMI && kind == Ended::Value {
+                self.open_body(self.attrs(start), q, end);
             }
             if self.t(q) != k::COMMA {
                 // A first value in `[` may also have a `;` behind it.
@@ -303,6 +303,40 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             self.missing(e, Ended::Value, &["`]`"]);
         }
     }
+    /// If a closure begins at `start`, the `;` at `semi` is meant to be in its body, which has no braces.
+    #[cold]
+    fn open_body(&mut self, start: u32, semi: u32, end: u32) {
+        let body = crate::recover::behind_parameters(self.g, start, semi);
+        if body == start {
+            return;
+        }
+        // `|..| -> T {..}`
+        let body = if self.t(body) == k::ARROW {
+            self.ty(body + 1, false)
+        } else {
+            body
+        };
+        let mut after = semi;
+        while after < end && self.t(after) == k::SEMI {
+            let Ok(behind) = guard(|| {
+                if after + 1 == end {
+                    end
+                } else {
+                    self.statement(after + 1, end).0
+                }
+            }) else {
+                after += 1;
+                break;
+            };
+            // The statement has eaten its `;`, if any.
+            after = if behind > after + 1 && self.t(behind - 1) == k::SEMI {
+                behind - 1
+            } else {
+                behind
+            };
+        }
+        follow::open_body(self.g, start, body, semi, after).raise();
+    }
     /// What ends before `q` in a list, whose bracket is at `open`, has no `,` behind it.
     #[cold]
     fn no_comma(&mut self, open: u32, q: u32, kind: Ended, close: &'static str, is_array: bool) -> ! {
@@ -326,9 +360,12 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             ends.push("`;`");
             self.missing(q, kind, &ends);
         }
-        follow::missing(self.g, q, kind, &ends)
-            .beside(q - 1, Extent::Behind, "help: missing `,`")
-            .raise()
+        let e = follow::missing(self.g, q, kind, &ends);
+        // Only if more follows is it that.
+        if self.t(q) == k::SEMI && q + 1 == self.close(open) {
+            e.raise();
+        }
+        e.beside(q - 1, Extent::Behind, "help: missing `,`").raise()
     }
     fn fn_type_param(&mut self, q: u32) -> u32 {
         let mut q = self.attrs(q);
@@ -1453,8 +1490,40 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             x.ty(q, true)
         });
     }
+    /// `a: T` at `start` in the braces of a struct.
+    fn field_type(&mut self, kind: &str, start: u32) -> u32 {
+        let q = self.vis(start);
+        self.no_nested_item(kind, start, q);
+        if self.is(q, s::UNSAFE) {
+            self.unstable(q, "an `unsafe` field");
+        }
+        if self.is(q, s::MUT) {
+            give_up();
+        }
+        let q = self.want_colon(self.name(q));
+        let q = self.ty(q, true);
+        if self.t(q) == k::EQ {
+            self.expr(q + 1, false)
+        } else {
+            q
+        }
+    }
+    /// What is at `q`, behind the visibility at `start`, is not an item, where a field or a variant should be.
+    fn no_nested_item(&mut self, kind: &str, start: u32, q: u32) {
+        if self.t(q) & 63 != k::KW {
+            return;
+        }
+        let g = self.g;
+        let end = |q: u32| guard(|| self.one_item(q, Around::Module)).ok();
+        if let Some(e) = definitions::item(g, kind, start, q, end) {
+            e.raise();
+        }
+    }
     /// The fields at `q` of the struct or variant `name`.
     fn field_types(&mut self, name: u32, q: u32) {
+        // That is no keyword.
+        let is_union = self.t(name - 1) & 63 == k::IDENT;
+        let kind = if is_union { "union" } else { "struct" };
         let end = self.close(q);
         let mut q = q + 1;
         while q < end {
@@ -1463,25 +1532,17 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             if q == end {
                 fail(q - 1, "expected identifier, found `}`");
             }
-            q = self.vis(q);
-            if self.is(q, s::UNSAFE) {
-                self.unstable(q, "an `unsafe` field");
-            }
-            if self.is(q, s::MUT) {
-                give_up();
-            }
-            q = self.want_colon(self.name(q));
-            q = self.ty(q, true);
-            if self.t(q) == k::EQ {
-                q = self.expr(q + 1, false);
-            }
+            q = match guard(|| self.field_type(kind, q)) {
+                Ok(q) => q,
+                Err(e) => definitions::within(e, kind, name).raise(),
+            };
             if q == end {
                 return;
             }
             if self.t(q) == k::SEMI {
-                CompileError::new(q, "struct fields are separated by `,`")
+                CompileError::new(q, format!("{kind} fields are separated by `,`"))
                     .label("help: replace `;` with `,`")
-                    .beside(name, Extent::Token, "while parsing this struct")
+                    .beside(name, Extent::Token, format!("while parsing this {kind}"))
                     .raise();
             }
             if self.t(q) != k::COMMA {
@@ -1500,17 +1561,23 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         q + 1
     }
     fn enumeration(&mut self, q: u32) -> u32 {
+        let name = q;
         let q = self.generics(self.name(q));
         let q = self.wheres(q, false);
         if self.t(q) & 63 != k::LC {
             self.wrong(q, "one of `<`, `where`, or `{`");
         }
-        self.list(q + 1, self.close(q), Ended::Variant, "`}`", |x, q| x.variant(q));
+        let variants = guard(|| self.list(q + 1, self.close(q), Ended::Variant, "`}`", |x, q| x.variant(q)));
+        if let Err(e) = variants {
+            let g = self.g;
+            definitions::within_enum(g, e, name, |q| guard(|| self.variant(q)).is_ok()).raise();
+        }
         self.group(q)
     }
     fn variant(&mut self, q: u32) -> u32 {
-        let q = self.attrs(q);
-        let q = self.vis(q);
+        let start = self.attrs(q);
+        let q = self.vis(start);
+        self.no_nested_item("enum", start, q);
         if self.t(q) & 63 == k::MACID {
             give_up();
         }

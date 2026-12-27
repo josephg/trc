@@ -179,3 +179,65 @@ fn f() {\n    if let Some(more) = value\n        other();\n}
 fn f() {\n    if value then { }\n}
 fn f() {\n    let Some(more) = value else return;\n}
 macro_rules! d { ($x:pat | $y:ty) => {} }
+fn f() { g(1; 2); }
+fn f() { g(1;); }
+fn f() { g(1; 2; 3); }
+fn f() { g(a; b); }
+fn f() { let x = (1; 2); }
+fn f() { let x = [1, 2; 3]; }
+fn f(a: u8; b: u8) {}
+fn f(x: (u8; u8)) {}
+struct S(u8; u8);
+struct S { a: u8; b: u8 }
+struct S { a: u8, b: u8; }
+enum E { A; B }
+enum E { A(u8); B }
+enum E { A, B; }
+use std::{fmt; io};
+fn f() { let (a; b) = (1, 2); }
+fn f() { let [a; b] = [1, 2]; }
+fn f() { let S { a; b } = x; }
+fn f() { let x = S { a: 1; b: 2 }; }
+fn f() { match x { A(a; b) => {} } }
+fn f() { x.map(|a| a; b); }
+fn f() { x.map(|a| a.b();); }
+fn f() { x.map(|a| -> u8 { a }; b); }
+fn f() { x.map(move || a; b; c); }
+fn f() { x.map(1, |a, b| a + b; let c = 5; c * 2); }
+trait T { fn f(a: u8; b: u8); }
+fn f<A; B>() {}
+struct S<A; B>(A, B);
+enum E { ; }
+enum E { "a" }
+enum E { 1 }
+enum E { A { 1 } }
+enum E { A { a: 1 } }
+enum E { A = }
+enum E { A = 1 B }
+enum E { A = 1; }
+enum E { A 1 }
+enum E { A B }
+enum E { A, , B }
+enum E { A, 1 }
+enum E { A, enum B { C } }
+enum E { A, fn f() {} }
+enum E { A, struct B { a: u8 } }
+enum E { A: u8 }
+enum E { a: u8, b: u8 }
+enum E { A.b }
+enum E { A(1) }
+enum E { A(u8 1) }
+enum E { A(u8) B }
+enum E { fn f() {} }
+enum E { pub A }
+enum F { A, pub B }
+enum F { A(pub u8), B { pub a: u8 } }
+enum G { struct A; }
+struct S { a: u8, enum B { C } }
+struct S { a: u8, struct B { a: u8 } }
+struct S; pub impl S {}
+struct U { a: u8, type X = u8; }
+struct U { const X: u8 = 1; }
+trait T { fn f(); } impl T for u8 { pub fn f() {} }
+trait T { pub fn f(); }
+union U { a: u8, pub unsafe fn f(a: u8) -> u8 { a } }

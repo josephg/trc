@@ -1019,7 +1019,7 @@ fn value_of_closure(g: &G, e: &CompileError) -> Option<u32> {
 }
 
 /// Behind the parameters of a closure that begins at `from`; `from` itself if there is none.
-fn behind_parameters(g: &G, from: u32, to: u32) -> u32 {
+pub fn behind_parameters(g: &G, from: u32, to: u32) -> u32 {
     let before = |q: &u32| [s::MOVE, s::STATIC, s::ASYNC].iter().any(|word| g.tok(*q) == kw(*word));
     let start = (from..to).find(|q| !before(q)).unwrap_or(to);
     match g.tok(start) {
