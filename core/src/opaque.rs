@@ -121,7 +121,7 @@ impl Fx<'_> {
     /// The result of an `async fn` that says it gives `out`: `impl Future<Output = out>`. In a trait an associated
     /// type, and if there is a body, whose result is `own`, that is what such a type stands for.
     #[cold]
-    pub(super) fn future_of(&mut self, out: Ty, tk: u32, kind: u8, tr: bool, own: Ty) -> Ty {
+    pub(super) fn future_of(&mut self, out: Ty, tk: u32, kind: CloKind, tr: bool, own: Ty) -> Ty {
         let g = self.g;
         let Some(ft) = self.lang_trait(G::flow_tr(kind)) else {
             fail(tk, "unsupported: async without the traits of core");

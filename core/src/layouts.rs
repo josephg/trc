@@ -163,7 +163,7 @@ pub fn endless_closure(g: &G, circle: &[Ty]) -> ! {
             _ => None,
         })
         .collect();
-    let is_coro = |c: CloId| g.clos[c].kind >= CORO;
+    let is_coro = |c: CloId| g.clos[c].kind.is_block();
     let plain = |x: &&(CloId, Ty)| is_coro(x.0) && g.tuple_of(x.1).is_empty();
     let c = all
         .iter()
@@ -172,7 +172,7 @@ pub fn endless_closure(g: &G, circle: &[Ty]) -> ! {
         .unwrap_or(&all[0])
         .0;
     let c = &g.clos[c];
-    if c.kind < CORO {
+    if !c.kind.is_block() {
         fail(c.tok, "cannot resolve opaque type");
     }
     let of_fn = c.own.get().is_some_and(|f| g.fns[f].asyn && c.tok <= g.fns[f].body);
@@ -181,10 +181,10 @@ pub fn endless_closure(g: &G, circle: &[Ty]) -> ! {
         format!(
             "recursion in {} requires boxing",
             match c.kind {
-                CORO if of_fn => "an async fn",
-                CORO => "an async block",
-                GENR if of_fn => "a gen fn",
-                GENR => "a gen block",
+                CloKind::Async if of_fn => "an async fn",
+                CloKind::Async => "an async block",
+                CloKind::Gen if of_fn => "a gen fn",
+                CloKind::Gen => "a gen block",
                 _ => "a coroutine",
             }
         ),
@@ -1008,7 +1008,7 @@ impl G {
             }
             Tk::FnDef(..) => Layout { size: 0, lg: 0, kind: 0 },
             // What only one state needs is behind the rest and shares its room with that of others.
-            Tk::Closure(c, a) if self.clos[c].kind >= CORO => {
+            Tk::Closure(c, a) if self.clos[c].kind.is_block() => {
                 let _in = Inside::closure(self, ty);
                 let c = &self.clos[c];
                 let a = self.tuple_of(a);

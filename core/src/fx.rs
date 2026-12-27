@@ -406,7 +406,7 @@ struct Coro {
     own: Vec<u32>, // in `gargs`: where its own type belongs, if it is that of an `async move` closure
     asy: bool,     // of an `async` closure
     base: u32,     // the first variable of that
-    kind: u8,
+    kind: CloKind,
     yt: Ty,
     rt: Ty,
     /// Where the body makes what a call returns. It has no place in the frame: nothing in it outlives an `.await`.
@@ -421,11 +421,11 @@ struct Coro {
 /// `Clo::kind`, what it yields and what it is given.
 #[derive(Clone, Copy)]
 struct Flow {
-    kind: u8,
+    kind: CloKind,
     yt: Ty,
     rt: Ty,
 }
-const WAITS: Flow = Flow { kind: CORO, yt: NONE, rt: NONE };
+const WAITS: Flow = Flow { kind: CloKind::Async, yt: NONE, rt: NONE };
 const NO_CORO: Coro = Coro {
     tk: 0,
     out: NONE,
@@ -438,7 +438,7 @@ const NO_CORO: Coro = Coro {
     own: vec![],
     asy: false,
     base: 0,
-    kind: CORO,
+    kind: CloKind::Async,
     yt: NONE,
     rt: NONE,
     room: ND,
@@ -3937,7 +3937,7 @@ impl<'g> Fx<'g> {
     /// before the type of that is.
     #[cold]
     #[inline(never)]
-    fn flows(&mut self, tr: TraitId, args: Ty) -> Option<(u8, Ty, Ty)> {
+    fn flows(&mut self, tr: TraitId, args: Ty) -> Option<(CloKind, Ty, Ty)> {
         let l = self.g.traits[tr].lang;
         if ![La::FUTURE, La::ITERATOR, La::FUSED, La::COROUTINE, La::AITER]
             .iter()
@@ -3959,10 +3959,18 @@ impl<'g> Fx<'g> {
             (x.kind, x.params, x.ret)
         };
         let of = G::flow_tr(kind) as u8 + 1;
-        if of != l && !(kind == GENR && l == La::FUSED as u8 + 1) {
+        if of != l && !(kind == CloKind::Gen && l == La::FUSED as u8 + 1) {
             return None;
         }
-        Some((kind, if kind < COR { NONE } else { self.pair(params).1 }, ret))
+        Some((
+            kind,
+            if !kind.is_coroutine() {
+                NONE
+            } else {
+                self.pair(params).1
+            },
+            ret,
+        ))
     }
     fn agreed(&mut self, it: ATyId, tr: Asks, a: Ty) -> Option<Ty> {
         if ![La::SHL, La::SHR, La::ADD, La::SUB, La::MUL, La::DIV, La::REM, La::BITAND, La::BITOR, La::BITXOR]
@@ -4356,13 +4364,13 @@ impl<'g> Fx<'g> {
             }
             Pick::Builtin if let Some(l) = g.innate(tr) => self.innate_type(l, it, ta),
             Pick::Builtin if let Some((kind, r, ret)) = self.flows(tr, a) => {
-                if kind >= COR {
+                if kind.is_coroutine() {
                     let l = self.pair(a).1;
                     if !self.spec {
                         self.unify(r, l);
                     }
                 }
-                Some(if kind < COR {
+                Some(if !kind.is_coroutine() {
                     ret
                 } else {
                     let (y, r) = self.pair(ret);
@@ -6007,7 +6015,7 @@ impl<'g> Fx<'g> {
         }
         if g.traits[tr].lang != 0 && mods(me) == 0 && me & LOCAL == 0 {
             if let Some((kind, r, _)) = self.flows(tr, args) {
-                return if kind >= COR && {
+                return if kind.is_coroutine() && {
                     let l = self.pair(args).1;
                     self.same(r, l) == 0
                 } {
@@ -9260,7 +9268,10 @@ impl<'g> Fx<'g> {
             return false;
         };
         let of = &self.g.clos[c];
-        matches!(of.kind, CORO | GENR | AGEN) && !of.asy && of.tok != 0 && self.g.own(of.tok)
+        matches!(of.kind, CloKind::Async | CloKind::Gen | CloKind::AsyncGen)
+            && !of.asy
+            && of.tok != 0
+            && self.g.own(of.tok)
     }
     #[cold]
     fn is_closure(&self, t: Ty) -> bool {
@@ -17405,7 +17416,7 @@ impl<'g> Fx<'g> {
             }
             k::IDENT if t == GENI && self.g.gen_at(tk) => {
                 self.p += 1;
-                self.async_block(GENR, dst)
+                self.async_block(CloKind::Gen, dst)
             }
             k::IDENT | k::LT | k::SHL => self.path_expr(want, dst),
             k::PATH if !self.at_mac_path() => self.path_expr(want, dst),
@@ -17448,11 +17459,11 @@ impl<'g> Fx<'g> {
                 }
                 s::ASYNC if matches!(self.g.tok(self.p + 1), t if t.kind() == k::LC || t == kw(s::MOVE)) => {
                     self.p += 1;
-                    self.async_block(CORO, dst)
+                    self.async_block(CloKind::Async, dst)
                 }
                 s::ASYNC if self.peek(1) == GENI && self.g.gen_at(self.p + 1) => {
                     self.p += 2;
-                    self.async_block(AGEN, dst)
+                    self.async_block(CloKind::AsyncGen, dst)
                 }
                 s::STATIC if matches!(self.peek(1), x if x == k::OR || x == k::OROR || x == kw(s::MOVE)) => {
                     self.closure(want, dst)
@@ -17526,8 +17537,8 @@ impl<'g> Fx<'g> {
                             if self.coro.out != NONE {
                                 let word = self.g.name(t.payload());
                                 match self.coro.kind {
-                                    CORO => format!("`{word}` inside `async` block"),
-                                    GENR | AGEN => format!("`{word}` inside `gen` block"),
+                                    CloKind::Async => format!("`{word}` inside `async` block"),
+                                    CloKind::Gen | CloKind::AsyncGen => format!("`{word}` inside `gen` block"),
                                     _ => format!("`{word}` inside `coroutine` closure"),
                                 }
                             } else {
@@ -24504,7 +24515,7 @@ impl<'g> Fx<'g> {
                 self.vars.push(E::new(*ty, *v));
             }
             let kind = g.flow_of(fun);
-            let (out, d) = (if kind == CORO { self.aout } else { t::UNIT }, self.rdst);
+            let (out, d) = (if kind == CloKind::Async { self.aout } else { t::UNIT }, self.rdst);
             let e = self.coroutine(
                 Flow { kind, yt: self.aout, rt: NONE },
                 fun.sig,

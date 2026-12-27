@@ -1827,9 +1827,9 @@ impl Fx<'_> {
         l
     }
     /// Path `own[k]` is what capture `k` holds by value: a part of the closure, whose type is `clo`.
-    pub(super) fn end_env(&mut self, own: &[u32], ways: Vec<Vec<(u32, Ty)>>, clo: Ty, kind: u8) {
+    pub(super) fn end_env(&mut self, own: &[u32], ways: Vec<Vec<(u32, Ty)>>, clo: Ty, kind: CallBy) {
         // A future owns what it holds.
-        let kind = if self.coro.out != NONE { 1 } else { kind };
+        let kind = if self.coro.out != NONE { CallBy::FnOnce } else { kind };
         self.d.chains = ways;
         for (k, &q) in own.iter().enumerate() {
             if q != NONE {
@@ -1840,13 +1840,13 @@ impl Fx<'_> {
         self.b.paths[0].ty = clo;
         for n in &mut self.b.nodes {
             if n.ty == NONE {
-                n.ty = if kind == 1 { clo } else { t::UNIT };
+                n.ty = if kind == CallBy::FnOnce { clo } else { t::UNIT };
             }
         }
         for i in 0..self.b.insts.len() {
             let x = &mut self.b.insts[i];
             if x.op == op::DROP && x.ty == NONE {
-                if kind == 1 {
+                if kind == CallBy::FnOnce {
                     x.ty = clo;
                 } else {
                     *x = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 };

@@ -749,7 +749,7 @@ impl G {
     }
     /// How `dyn` type `t` can be called: as `callable`.
     #[cold]
-    pub fn dyn_call(&self, t: Ty) -> Option<(u8, Ty, Ty)> {
+    pub fn dyn_call(&self, t: Ty) -> Option<(CallBy, Ty, Ty)> {
         let l = self.dyn_bounds(t);
         for tr in [FN, FNMUT, FNONCE] {
             let Some(b) = l.iter().find(|b| b.tr == tr) else {
@@ -763,7 +763,7 @@ impl G {
                     None
                 }
             })?;
-            return Some(((fn_rank(tr)) as u8 + 1, self.pair(b.args).1, r));
+            return Some((fn_rank(tr), self.pair(b.args).1, r));
         }
         None
     }
@@ -778,13 +778,13 @@ impl G {
     fn shared(&self, t: Ty, tr: TraitId, args: Ty, depth: u32) -> CodeRef {
         let once = tr == FNONCE;
         if self.callable(t).is_none() {
-            let args = self.intern_tuple(&[t, self.pair(args).1, FKIND[(fn_rank(tr)) as usize]]);
+            let args = self.intern_tuple(&[t, self.pair(args).1, fn_rank(tr).tag()]);
             return self.instance_code(if once { FONCE.into() } else { FSHIM.into() }, args, depth);
         }
         let direct = mods(t) == 0
             && matches!(self.tys[t as usize], Tk::Closure(c, _)
                 if { let c = &self.clos[c]; c.ncaps != 0
-                    && (!once || c.kind == 1 || !self.needs_drop(t) && !c.is_lending()) });
+                    && (!once || c.kind == CloKind::FnOnce || !self.needs_drop(t) && !c.is_lending()) });
         if direct {
             return self.code_of(t, depth);
         }
@@ -1813,7 +1813,7 @@ impl Fx<'_> {
         (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
         // By an impl of the program: `FKIND` says which of the traits is meant. What is in a box has it.
         let own = if let [_, a, k] = *x {
-            Some((FN_TRAITS[FKIND.iter().position(|x| *x == k).unwrap()], a))
+            Some((CallBy::of_tag(k).unwrap(), a))
         } else {
             None
         };
@@ -1835,23 +1835,14 @@ impl Fx<'_> {
         if g.lines && g.callable(t).is_some() {
             self.shim_line(
                 t,
-                own.map_or_else(
-                    || {
-                        if once {
-                            0
-                        } else {
-                            g.callable(t).map_or(0, |c| c.0 as usize - 1)
-                        }
-                    },
-                    |x| (fn_rank(x.0)) as usize,
-                ),
+                own.map_or_else(|| g.callable(t).map(|c| c.0).filter(|_| !once).unwrap_or(CallBy::FnOnce), |x| x.0),
             );
         }
         // Through references as far as they go; the last step finds the object, if it is one.
         let (mut at, mut u) = (E::new(t, L(me, 0)), t);
         // A box whose call drops what is in it is left with memory to free.
         let lends = once && own.is_none() && g.lends(t);
-        let eaten = g.is_box(t) && (lends || g.eaten(t)) && own.is_none_or(|x| x.0 == FNONCE);
+        let eaten = g.is_box(t) && (lends || g.eaten(t)) && own.is_none_or(|x| x.0 == CallBy::FnOnce);
         loop {
             if mods(u) != 0 && own.is_none() {
                 at = self.deref(at);
@@ -1866,11 +1857,11 @@ impl Fx<'_> {
                 break;
             }
         }
-        if let Some((tr, a)) = own {
-            let k = match tr {
-                FNONCE => 0,
-                FNMUT => MUTREF,
-                _ => REF,
+        if let Some((by, a)) = own {
+            let k = match by {
+                CallBy::FnOnce => 0,
+                CallBy::FnMut => MUTREF,
+                CallBy::Fn => REF,
             };
             if k == 0 {
                 let v = self.pre0::<false>(at);
@@ -1884,7 +1875,7 @@ impl Fx<'_> {
             let v = self.tuple_from(a, &args);
             self.push_val(v);
             let d = self.rdst;
-            let e = self.call_tr(tr, 0, &[u, a], base, d, NONE);
+            let e = self.call_tr(by.trait_id(), 0, &[u, a], base, d, NONE);
             if eaten {
                 self.drop_eaten(t, u, me);
             }
@@ -2000,7 +1991,7 @@ impl Fx<'_> {
     }
     fn spread_body(&mut self, x: &[Ty]) {
         let g = self.g;
-        let (t, a, once) = (x[0], x[1], x[2] == FKIND[0]);
+        let (t, a, once) = (x[0], x[1], x[2] == CallBy::FnOnce.tag());
         self.reset();
         self.fast = crate::load::X0;
         (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
@@ -2008,7 +1999,7 @@ impl Fx<'_> {
             fail(0, format!("`{}` cannot be called", g.tyname(t)))
         };
         if g.lines {
-            self.shim_line(t, FKIND.iter().position(|k| *k == x[2]).unwrap_or(0));
+            self.shim_line(t, CallBy::of_tag(x[2]).unwrap_or(CallBy::FnOnce));
         }
         // What `const_eval_select` calls tells of the caller of that.
         let f = &g.fns[g.tracked(t)];
@@ -2020,7 +2011,7 @@ impl Fx<'_> {
         let me = if once {
             t
         } else {
-            g.ptr_to(t, if x[2] == FKIND[1] { MUTREF } else { REF })
+            g.ptr_to(t, if x[2] == CallBy::FnMut.tag() { MUTREF } else { REF })
         };
         (self.ret, self.b.ret, self.b.cabi) = (ret, ret, false);
         self.unsz = once && g.no_size(t);

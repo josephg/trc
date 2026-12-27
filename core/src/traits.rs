@@ -364,7 +364,7 @@ impl G {
         }
         if is_fn_trait(tr) {
             let (f, l) = self.pair(self.led_in(args, env, depth));
-            return self.called_with(f, l).is_some_and(|x| x.0 as u32 > fn_rank(tr));
+            return self.called_with(f, l).is_some_and(|x| x.0 >= fn_rank(tr));
         }
         if self.hasc(args) && !self.unread(args) && self.flows(tr.expect_trait(), args).is_some() {
             return true;
@@ -656,8 +656,8 @@ impl G {
             Tk::Dyn(..) => self.dyn_bounds(t).contains(&Bound { tr: tr.into(), args: t }) as u8 * 2,
             Tk::Tuple(a, n) => all(self.tylist.slice(a as usize, n as usize)),
             Tk::App(d, a, n) if self.is_lang(d, La::PHANTOM) => all(self.tylist.slice(a as usize, n as usize)),
-            Tk::Closure(c, _) if tr == self.lang_tr(La::UNPIN) && self.clos[c].kind >= CORO => {
-                matches!(self.clos[c].kind, GENR | COR) as u8 * 2
+            Tk::Closure(c, _) if tr == self.lang_tr(La::UNPIN) && self.clos[c].kind.is_block() => {
+                matches!(self.clos[c].kind, CloKind::Gen | CloKind::Coroutine) as u8 * 2
             }
             // The captures are a tuple in rustc: one step more.
             Tk::Closure(c, a) => {
@@ -668,7 +668,7 @@ impl G {
                         let c = &self.clos[c];
                         let a = self.tuple_of(a);
                         let l = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize);
-                        all(&l(c.real, if c.kind >= CORO { c.st } else { c.ncaps })
+                        all(&l(c.real, if c.kind.is_block() { c.st } else { c.ncaps })
                             .iter()
                             .chain(l(c.inner.0, c.inner.1))
                             .map(|t| self.subst(*t, a))
@@ -700,7 +700,7 @@ impl G {
             }
         }
         let co = self.coro(l).map(|c| {
-            if self.clos[c.0].kind == CORO {
+            if self.clos[c.0].kind == CloKind::Async {
                 "future"
             } else {
                 "coroutine"
@@ -778,7 +778,7 @@ impl G {
         } else if is_fn_trait(tr) {
             let (f, a) = self.pair(args);
             match self.callable(f) {
-                Some((k, p, _)) => k as u32 > fn_rank(tr) && p == a,
+                Some((k, p, _)) => k >= fn_rank(tr) && p == a,
                 None => self.sel(tr.expect_trait(), args, depth).im.is_some() || self.by_opaque(tr, args),
             }
         } else {
@@ -1215,7 +1215,7 @@ impl G {
             };
         }
         if is_fn_trait(tr) && self.callable(l[0]).is_some() {
-            return (FSPREAD.into(), self.intern_tuple(&[l[0], l[1], FKIND[(fn_rank(tr)) as usize]]));
+            return (FSPREAD.into(), self.intern_tuple(&[l[0], l[1], fn_rank(tr).tag()]));
         }
         let Some(s) = self.select(tr, ta, 0) else {
             if self.virt(tr, ta) || t.is(La::TRANSMUTE) {

@@ -569,7 +569,7 @@ pub struct Sel {
     pub iargs: Ty,
 }
 /// A closure expression. Types are in terms of the parameters of the fn it is in. `caps`: `ncaps` types in `tylist`.
-/// `params` is a tuple. `kind`: 1 `FnOnce` only, 2 `FnMut` too, 3 `Fn` too. Complete once that fn has been checked.
+/// `params` is a tuple. Complete once that fn has been checked.
 #[derive(Clone, Copy)]
 pub struct Clo {
     /// In the source: the memory of what macros make is used again for the next body.
@@ -580,7 +580,7 @@ pub struct Clo {
     pub at: u32,           // and for each field behind the state the only state that needs it, or `NONE`
     pub real: u32,         // the same with what a captured reference points to: `caps` has `&()` for it
     pub ncaps: u32,
-    pub kind: u8,
+    pub kind: CloKind,
     pub params: Ty,
     pub ret: Ty,
     pub kept: Option<&'static crate::ir::Kept>,
@@ -602,15 +602,58 @@ impl Clo {
         self.lends || self.lent.is_some()
     }
 }
-/// `Clo::kind` of an async block, which is no closure: `caps` has the captures, the state, and what lives across an
-/// `.await`. `ret`: the value.
-pub const CORO: u8 = 9;
-/// Others of the kind: a `gen` block, `async gen`, a `#[coroutine]` closure, for which `Clo::ret` has what it yields
-/// and returns, and one that is `static`.
-pub const GENR: u8 = 10;
-pub const AGEN: u8 = 11;
-pub const COR: u8 = 12;
-pub const SCOR: u8 = 13;
+/// What a row of `G::clos` is. The order counts: closures, blocks, coroutines.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[repr(u8)]
+pub enum CloKind {
+    /// A closure of a body that has not been checked to its end.
+    Unread,
+    FnOnce,
+    FnMut,
+    Fn,
+    /// An async block, which is no closure: `Clo::caps` has the captures, the state, and what lives across an `.await`.
+    /// `Clo::ret`: the value.
+    Async,
+    /// A `gen` block.
+    Gen,
+    AsyncGen,
+    /// A `#[coroutine]` closure, for which `Clo::ret` has what it yields and returns.
+    Coroutine,
+    /// One that is `static`.
+    StaticCoroutine,
+}
+impl CloKind {
+    /// Is it no closure, but something that is resumed?
+    #[inline(always)]
+    pub fn is_block(self) -> bool {
+        self >= CloKind::Async
+    }
+    #[inline(always)]
+    pub fn is_coroutine(self) -> bool {
+        self >= CloKind::Coroutine
+    }
+    /// How it is called, if it is a closure of which that is known.
+    #[inline(always)]
+    pub fn call(self) -> Option<CallBy> {
+        match self {
+            CloKind::FnOnce => Some(CallBy::FnOnce),
+            CloKind::FnMut => Some(CallBy::FnMut),
+            CloKind::Fn => Some(CallBy::Fn),
+            _ => None,
+        }
+    }
+}
+impl From<CallBy> for CloKind {
+    fn from(x: CallBy) -> Self {
+        match x {
+            CallBy::FnOnce => CloKind::FnOnce,
+            CallBy::FnMut => CloKind::FnMut,
+            CallBy::Fn => CloKind::Fn,
+        }
+    }
+}
+// SAFETY: `Unread`.
+unsafe impl crate::zeroed::Zeroed for CloKind {}
 /// A monomorphic instance of a generic fn; `args` is a tuple type.
 #[derive(Clone, Copy)]
 pub struct Instance {
