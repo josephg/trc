@@ -638,11 +638,15 @@ fn hand_impl(g: &'static G, tr: u32, ty: Ty, im: &Impl) {
             .label("type is not a structure or enumeration")
             .raise()
     };
-    let a = g.adts.at(a as usize);
+    let (row, a) = (a as usize, &g.adts[a as usize]);
     if a.derive >> tr & 1 != 0 && !g.odd_arg(ty) {
         fail(im.ty_tok, format!("conflicting implementations of trait `{name}` for type `{}`", g.tyname(ty)));
     }
-    a.derive |= 1 << (HAND + tr);
+    // Mostly it is known of one of another crate, as with `impl Clone for Box<dyn Own>`, which others may be reading.
+    let by_hand = 1 << (HAND + tr);
+    if a.derive & by_hand == 0 {
+        g.adts.at(row).derive |= by_hand;
+    }
     *g.hc.get_mut() = true;
 }
 
