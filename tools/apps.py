@@ -885,6 +885,9 @@ def compare_apart(app, args):
 jobs = set()  # those that this run has in the queue
 
 
+stopping = threading.Event()
+
+
 def end_with_parent():
     """In a job before it begins: if the run is gone, it is told to end."""
     PR_SET_PDEATHSIG = 1
@@ -893,6 +896,7 @@ def end_with_parent():
 
 def stop(sig, _):
     """The run is told to end: so are its jobs, and it waits for them."""
+    stopping.set()  # else a thread whose job has ended begins the next one
     print(f"-- stopped by signal {signal.Signals(sig).name}, with {len(jobs)} jobs", flush=True)
     for one_job in list(jobs):
         one_job.terminate()
@@ -909,6 +913,8 @@ def job(args, todo, tell):
     at_work = subprocess.Popen([*([BUSY] if os.path.exists(BUSY) else []), *command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", stdin=subprocess.DEVNULL, env=environment,
                                preexec_fn=end_with_parent if sys.platform == "linux" else None)
     jobs.add(at_work)
+    if stopping.is_set():
+        at_work.terminate()
     count, last = 0, collections.deque(maxlen=12)
     for text in at_work.stdout:
         if text.startswith(REPORT):
@@ -936,7 +942,7 @@ def compare_all(wanted, args):
 
     def work(number):
         in_vain = 0
-        while os.path.getsize(todo) and in_vain < 3:
+        while os.path.getsize(todo) and in_vain < 3 and not stopping.is_set():
             wait_for_room()
             in_vain = 0 if job(args, todo, tell) else in_vain + 1
 
