@@ -197,9 +197,10 @@ impl G {
         if mods(t) != 0 {
             return self.deref(t).0 != MUTREF;
         }
-        let b = self.gp(t);
-        if b & 4 != 0 {
-            return b >> (3 + tr.bits()) & 1 != 0;
+        debug_assert!(tr == COPY || tr == CLONE);
+        let nature = self.nature(t);
+        if let Some(has) = nature.has_builtin(tr) {
+            return has;
         }
         let list = |a: u32, n: u32| {
             let (mut c, mut l) = (true, true);
@@ -254,7 +255,7 @@ impl G {
                 }
             }
         };
-        self.set_gp(t, b | 4 | r << 3); // racing workers write the same
+        self.set_nature(t, nature.and(Nature::asked(r))); // racing workers write the same
         r >> tr.bits() & 1 != 0
     }
     /// Does an impl say if `t` has `Copy` or `Clone`?
@@ -467,7 +468,7 @@ impl G {
         let l = self.traits[tr].lang;
         [La::POINTEE, La::DISCR, La::TUPLE, La::DESTRUCT, La::TRYDYN]
             .into_iter()
-            .find(|x| *x as u8 + 1 == l)
+            .find(|x| l.is(*x))
     }
     /// Is this `FnPtr`, which exactly the fn pointers implement?
     pub fn fn_ptr_trait(&self, tr: TraitId) -> bool {
@@ -698,7 +699,7 @@ impl G {
         let (tr, t) = (goal.tr, goal.args);
         let mut l = if t.is_local() { t::UNIT } else { self.trargs(tr, &t)[0] };
         if let (0, Tk::Proj(it, a)) = (mods(l), self.tys[l.base()]) {
-            if self.opaque(it) && shown() && !self.hasp(a) && self.hid_of(it) != 0 {
+            if self.opaque(it) && shown() && !self.hasp(a) && self.hid_of(it).is_some() {
                 l = self.reveal(it, a);
             }
         }

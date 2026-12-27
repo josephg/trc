@@ -2513,10 +2513,9 @@ impl Fx<'_> {
             params: t::UNIT,
             ret: t::UNIT,
             kept: None,
-            own: Maybe::NONE,
+            within: CloInBits::OTHER,
             up: Maybe::NONE,
             asy: coro && self.coro.asy,
-            nth: NONE,
             sibling: 0,
             lends: false,
             lent: Maybe::NONE,
@@ -4277,14 +4276,12 @@ impl Fx<'_> {
                 let up = g.clos[c.id].up;
                 let x = g.clos.at(c.id);
                 x.sibling = l[..n].iter().filter(|c| g.clos[c.id].up == up).count() as u32;
-                (x.own, x.nth) = (
-                    self.cur.into(),
-                    if self.cur.is_none() {
-                        crate::pre::Reading::of()
-                    } else {
-                        n as u32
-                    },
-                );
+                x.within = match (self.cur, crate::pre::Reading::of()) {
+                    (Some(f), _) => CloIn::Fn(f, n as u32),
+                    (None, Some(c)) => CloIn::Const(c),
+                    (None, None) => CloIn::Other,
+                }
+                .into();
             }
             let (params, ret) = (known(self, c.params, c.tok), known(self, c.ret, c.tok));
             let caps: Vec<Ty> = c.caps.iter().map(|t| known(self, *t, c.tok)).collect();

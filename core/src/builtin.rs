@@ -10,7 +10,40 @@ macro_rules! langs {
             PartialEq)] #[repr(u8)] pub enum La {
             $($n),*
         }
+        impl La {
+            const ALL: [La; LANGS.len()] = [$(La::$n),*];
+        }
     }
+}
+/// Which of these a trait, a struct or an enum is, if any, in a byte.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[repr(transparent)]
+pub struct LangBits(u8);
+impl LangBits {
+    pub const NONE: LangBits = LangBits(0);
+    /// From the upper half of the flags of its attributes, see `itemattrs::lang`.
+    pub fn of_bits(bits: u8) -> LangBits {
+        LangBits(bits)
+    }
+    #[inline]
+    pub fn get(self) -> Option<La> {
+        La::ALL.get((self.0 as usize).wrapping_sub(1)).copied()
+    }
+    #[inline(always)]
+    pub fn is(self, lang: La) -> bool {
+        self.0 == lang as u8 + 1
+    }
+    #[inline(always)]
+    pub fn is_some(self) -> bool {
+        self.0 != 0
+    }
+    #[inline(always)]
+    pub fn is_none(self) -> bool {
+        self.0 == 0
+    }
+}
+crate::zeroed_by! {
+    LangBits = LangBits::NONE;
 }
 langs! { SYNC "sync" MAYBE_UNINIT "maybe_uninit" UNSAFE_CELL "unsafe_cell"
   CO_CELL "covariant_unsafe_cell" NON_NULL "non_null" PATTERN "pattern_type" NON_ZERO "non_zero"

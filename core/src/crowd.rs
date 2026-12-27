@@ -241,7 +241,7 @@ impl G {
                 // The items of a trait lie together, but what counts is that they are few.
                 for (i, it) in new.iter().enumerate() {
                     let t = &self.traits[it.tr];
-                    if (it.tr < NBT || t.auto || t.lang != 0) && names.contains(&name_of(it)) {
+                    if (it.tr < NBT || t.auto || t.lang.is_some()) && names.contains(&name_of(it)) {
                         out.push(((name_of(it), ANY), (*n + i) as u32));
                     }
                 }
@@ -301,7 +301,7 @@ impl G {
                 own.push((it.tr, (name, i - 1)));
                 // What the compiler knows may hold without an impl.
                 let t = &self.traits[it.tr];
-                if it.tr < NBT || t.auto || t.lang != 0 {
+                if it.tr < NBT || t.auto || t.lang.is_some() {
                     out.push(((name, ANY), i - 1));
                 }
                 i = self.item_links.read(i - 1);

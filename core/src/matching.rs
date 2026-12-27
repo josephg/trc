@@ -308,10 +308,24 @@ impl Maker<'_, '_> {
                 here.types.push((*t, b));
                 continue;
             };
-            here.outlives.extend(parts[i].l.iter().filter(|x| **x < BOUND).map(|x| (*x, b)));
-            self.all_params(args[i], &mut |i| here.types.push((Ty::param(i), b)));
+            self.lasts(args[i], &parts[i].l, b, &mut here);
         }
         Some(Frame { here: Rc::new(here), s, params, own, given, args, parts })
+    }
+    /// What `t: 'b` with the lifetimes `l` in it tells. Of `U::Item: 'b` that is nothing about `U`.
+    fn lasts(&self, t: Ty, l: &[u32], b: u32, here: &mut Sig) {
+        let g = self.g;
+        if mods(t) == 0 && matches!(g.tys[t.base()], Tk::Param(_) | Tk::Proj(..)) {
+            return here.types.push((t, b));
+        }
+        let o = g.opened(t);
+        let mut at = if o.parts.is_empty() { l.len() } else { o.n as usize };
+        here.outlives.extend(l.iter().take(at).filter(|x| **x < BOUND).map(|x| (*x, b)));
+        for t in o.parts {
+            let n = self.slots(t) as usize;
+            self.lasts(t, l.get(at..at + n).unwrap_or(&[]), b, here);
+            at += n;
+        }
     }
     /// The types of two signatures, of which the first `takes` are parameters and the last is the result: what is known
     /// of the lifetimes that are given then, or that something does not fit, and whether only by way of a lifetime to

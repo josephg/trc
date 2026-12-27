@@ -258,7 +258,7 @@ impl G {
     #[cold]
     pub fn make_wrong_type(&self) {
         let id = AdtId::new(self.adts.len());
-        let ty = self.new_ty(Tk::Struct(id), 0);
+        let ty = self.new_ty(Tk::Struct(id), Nature::NONE);
         let name = self.new_text(WRONG.as_bytes());
         self.adts.push(Adt { ty, state: FieldsAre::Read, ..Adt::unit(name) });
         *self.lenient.wrong.get_mut() = ty;

@@ -316,16 +316,28 @@ fn adopt(g: &G, i0: u32, t0: u32) {
         if t.is(La::TSIZED) || g.innate(i).is_some() {
             g.traits.at(i).auto = true;
         }
-        let Some(&(_, to)) = ADOPTED.iter().find(|x| x.0 as u8 + 1 == t.lang) else {
+        let Some(&(_, to)) = ADOPTED.iter().find(|x| t.lang.is(x.0)) else {
             continue;
         };
         let e = g.names.get(t.module, t.name);
         if e.ty == mkdef(d::TRAIT, i.bits()) {
             g.names.set(t.module, t.name, 0, mkdef(d::TRAIT, to.bits()));
         }
-        g.traits.set(to, Trait { lang: 0, ..t });
-        g.traits
-            .set(i, Trait { lang: 0, nf: 0, nc: 0, nt: 0, ns: 0, na: 0, nb: 0, state: BoundsAre::Read, ..t });
+        g.traits.set(to, Trait { lang: LangBits::NONE, ..t });
+        g.traits.set(
+            i,
+            Trait {
+                lang: LangBits::NONE,
+                nf: 0,
+                nc: 0,
+                nt: 0,
+                ns: 0,
+                na: 0,
+                nb: 0,
+                state: BoundsAre::Read,
+                ..t
+            },
+        );
         for f in t.f0.run(t.nf) {
             g.fns.at(f).home = Home::Trait(to).into();
         }

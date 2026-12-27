@@ -449,9 +449,9 @@ class Layers:
         k, r = len(self.steps), self.r
         part = lambda: self.pick('b"other one"', '&v[v.len() / 2..]', '&v[..v.len().min(y & 7)]', 'w', '&v[(x & 3).min(v.len())..]')
         test = lambda: self.pick('x > y', 'x & 1 == 0', 'v.len() > 3', 'y & 3 != 1')
-        does = [f'if {test()} {{ v = {part()}; }}', f'v = {part()};', 'cut(&mut v);', 'held(&v);', 'n = n * 31 ^ v.len();', 'n = n * 31 ^ length(&v);', f'let a = S1({self.pick("x", "y", "n")}); let b = a; held(&a); held(&b); n ^= b.0;',
-                f'let a = (x as u32, {self.pick("y", "n")} as u8); let b = a; held(&a); held(&b); n ^= b.0 as usize ^ (b.1 as usize) << 9;', 'n = n.wrapping_mul(7) ^ v.first().map_or(300, |x| *x as usize);', f'if {test()} {{ let to = {part()}; let o = std::mem::replace(&mut v, to); n += o.len(); held(&o); }}',
-                'let f = |i: usize| v.get(i).map_or(77, |x| *x as usize); n ^= f(x & 7); held(&f);', 'for i in 0..y & 3 { if v.len() > i { cut(&mut v); } n = n * 3 + v.len(); }']
+        does = [f'if {test()} {{ v = {part()}; }}', f'v = {part()};', 'cut(&mut v);', 'held(&v);', 'n = n.wrapping_mul(31) ^ v.len();', 'n = n.wrapping_mul(31) ^ length(&v);', f'let a = S1({self.pick("x", "y", "n")}); let b = a; held(&a); held(&b); n ^= b.0;',
+                f'let a = (x as u32, {self.pick("y", "n")} as u8); let b = a; held(&a); held(&b); n ^= b.0 as usize ^ (b.1 as usize) << 9;', 'n = n.wrapping_mul(7) ^ v.first().map_or(300, |x| *x as usize);', f'if {test()} {{ let to = {part()}; let o = std::mem::replace(&mut v, to); n ^= o.len(); held(&o); }}',
+                'let f = |i: usize| v.get(i).map_or(77, |x| *x as usize); n ^= f(x & 7); held(&f);', 'for i in 0..y & 3 { if v.len() > i { cut(&mut v); } n = n.wrapping_mul(3) ^ v.len(); }']
         body = [r.choice(does) for _ in range(r.randint(2, 5))]
         # Mostly a small copy, a new value, and both as a parameter: these are what other passes look at.
         body += [x for x in (does[6], does[r.randrange(2)]) if r.random() < .75]

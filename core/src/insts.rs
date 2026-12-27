@@ -221,7 +221,7 @@ impl G {
     pub fn fn_of(&self, f: CallableBits) -> Option<FnId> {
         match f.get() {
             Callable::Fn(f) => Some(f),
-            Callable::Closure(c) => self.clos[c].own.get(),
+            Callable::Closure(c) => self.clos[c].within.as_fn(),
         }
     }
     /// Where fn or closure `f` of an instance is defined.
