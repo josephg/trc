@@ -1008,12 +1008,10 @@ fn adt_bounds(g: &'static G, fx: &mut Fx) {
         }
         let x = g.adts.at(i);
         (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
-        // One without parameters that names a lifetime counts within the type, also if it never holds; any other is
-        // looked at by itself.
-        if a.np != 0 {
-            *g.adtb.get_mut() = true;
-            g.wfs.store(true, Relaxed);
-        }
+        // One without parameters that names a lifetime counts within the type, also if it never holds, and is asked
+        // where the type is used.
+        *g.adtb.get_mut() = true;
+        g.wfs.store(true, Relaxed);
     }
 }
 

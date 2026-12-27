@@ -5569,11 +5569,15 @@ impl<'g> Fx<'g> {
             }
             _ => {
                 if t & LOCAL == 0 && t >= t::NPRIM {
-                    if let Tk::Proj(it, a) = self.g.tys[t as usize] {
-                        let x = &self.g.atys[it];
-                        if x.sized || x.nw != 0 {
-                            self.own_where(it, a, tk);
+                    match self.g.tys[t as usize] {
+                        Tk::Proj(it, a) => {
+                            let x = &self.g.atys[it];
+                            if x.sized || x.nw != 0 {
+                                self.own_where(it, a, tk);
+                            }
                         }
+                        Tk::Struct(a) | Tk::Enum(a) => self.wf_plain(a, tk),
+                        _ => {}
                     }
                 }
             }
@@ -5614,6 +5618,14 @@ impl<'g> Fx<'g> {
         for b in self.g.bounds.slice(x.b0 as usize, x.nb as usize) {
             let a = self.inst(b.args, gv);
             self.oblige(b.tr, a, Written::at(tk));
+        }
+    }
+    /// The same for struct or enum `a`, which has no parameters but maybe lifetimes: `where &'a u8: Tr`.
+    #[inline]
+    fn wf_plain(&mut self, a: AdtId, tk: u32) {
+        let x = &self.g.adts[a];
+        for b in self.g.bounds.slice(x.b0 as usize, x.nb as usize) {
+            self.oblige(b.tr, b.args, Written::at(tk));
         }
     }
     /// Requires what the traits in bounds require besides their supertraits, which the bounds imply, and that all their
@@ -9053,6 +9065,9 @@ impl<'g> Fx<'g> {
             crate::wording::wrong_count(tk, kind, name, "generic", takes, l.len() as u32).raise();
         }
         if np == 0 {
+            if self.inbody && *self.g.adtb {
+                self.wf(ty, tk);
+            }
             return ty;
         }
         let a = self.adt_of(ty).unwrap();
@@ -18301,6 +18316,9 @@ impl<'g> Fx<'g> {
             self.ctor_targs(a.ty, own)
         };
         let ty = if a.np == 0 {
+            if a.nb != 0 {
+                self.wf_plain(ai, self.p - 1);
+            }
             a.ty
         } else if own != NONE && self.adt_of(self.sh(own)) == Some(ai) {
             own
@@ -23091,8 +23109,23 @@ impl<'g> Fx<'g> {
         (self.rlx, self.szd, self.sized, self.relaxes) = around;
         (self.p, self.half, self.halfo) = (al.tok, false, false);
     }
+    /// The same for one that has only lifetimes.
+    #[cold]
+    fn alias_where(&mut self, al: &Alias) {
+        let g = self.g;
+        let mut head = (0..al.tok).rev().take_while(|q| g.tok(*q) != kw(s::TYPE));
+        if let Some(q) = head.find(|q| g.tok(*q) == kw(s::WHERE)) {
+            self.p = q;
+            self.where_bounds(&mut vec![]);
+            (self.p, self.half, self.halfo) = (al.tok, false, false);
+        }
+    }
     fn read_alias1(&mut self, al: Alias) -> Ty {
         if al.gt == 0 {
+            // `type A<'a> where &'a u8: Tr = ..`
+            if self.g.mine(al.tok) && self.g.tok(al.tok - 3) != kw(s::TYPE) {
+                self.alias_where(&al);
+            }
             let ty = self.ty_unsized();
             if self.t() != k::SEMI {
                 fail(self.p, "expected `;`");
@@ -25064,9 +25097,6 @@ impl<'g> Fx<'g> {
         if !self.later.is_empty() {
             self.check_later();
         }
-        if !self.trans.is_empty() {
-            self.check_trans();
-        }
         if !self.unsized_values.is_empty() {
             self.check_unsized_values();
         }
@@ -25078,6 +25108,10 @@ impl<'g> Fx<'g> {
         }
         if !self.pclos.is_empty() {
             self.finish_closures();
+        }
+        // What closures take along is known only now.
+        if !self.trans.is_empty() {
+            self.check_trans();
         }
         if !self.iconsts.is_empty() {
             self.finish_consts();
