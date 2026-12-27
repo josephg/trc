@@ -143,7 +143,7 @@ def move_up():
     name = os.path.basename(TICKET)
     waited = time.time() - came(name)
     if LATE:
-        rank = None  # it takes what is left
+        rank = None if name.startswith("z") else "z"  # it takes what is left; the other one came when this file did not know that
     elif waited >= AGED and not name.startswith("0") or waited >= OLD and KIND == "busy" and not name.startswith("00"):
         rank = ("000" if waited >= OLD else "0") if KIND == "busy" else ""
     else:
