@@ -444,7 +444,7 @@ impl Record {
         }
     }
 }
-fn regions(l: &[u32]) -> u32 {
+pub(super) fn regions(l: &[u32]) -> u32 {
     l.iter().filter(|x| matches!(slot(**x), Slot::Region(_))).count() as u32
 }
 
@@ -531,7 +531,7 @@ impl Fx<'_> {
         }
     }
     /// The lifetimes `'a` that `name: 'a + ..` says in the list or `where` at `q`.
-    fn lives_said(&self, q: u32, name: u32) -> Vec<u32> {
+    pub(super) fn lives_said(&self, q: u32, name: u32) -> Vec<u32> {
         let g = self.g;
         let (mut q, mut deep, mut mine, mut lives) = (q + 1, 0, false, vec![]);
         if q == 1 {
@@ -901,7 +901,7 @@ impl Fx<'_> {
         r
     }
     /// The same of the list of trait `tr`, in which `Self` is not counted.
-    fn known_default_of_trait(&mut self, tr: TraitId, i: u32) -> Option<Rc<Pat>> {
+    pub(super) fn known_default_of_trait(&mut self, tr: TraitId, i: u32) -> Option<Rc<Pat>> {
         if let Some(x) = self.tl.known.defaults_of_traits.get(&(tr, i)) {
             return x.clone();
         }
@@ -3423,7 +3423,7 @@ impl Fx<'_> {
         self.trait_at(q).is_some_and(|tr| self.trait_lives(tr, 0) == 1)
     }
     /// The parameters and unknown types within the type `t`.
-    fn held_by(&self, t: Ty, f: &mut impl FnMut(Ty)) {
+    pub(super) fn held_by(&self, t: Ty, f: &mut impl FnMut(Ty)) {
         for x in self.opened(t).parts {
             if self.opened(x).open {
                 f(x);
@@ -3967,7 +3967,7 @@ impl Fx<'_> {
         u
     }
     /// `t` lives for `y`, and so do the parameters it is made of.
-    fn params_live(&mut self, t: Ty, y: u32, types: &mut Vec<(Ty, u32)>) {
+    pub(super) fn params_live(&mut self, t: Ty, y: u32, types: &mut Vec<(Ty, u32)>) {
         if t == NONE || t & LOCAL != 0 {
             return;
         }
@@ -4433,7 +4433,7 @@ impl Fx<'_> {
         Some(r)
     }
     /// The same for `T::Item` in `T::Item: Other`.
-    fn fill_whole(&mut self, whole: &mut [Ask], asks: &[Ask]) {
+    pub(super) fn fill_whole(&mut self, whole: &mut [Ask], asks: &[Ask]) {
         for a in whole.iter_mut().filter(|a| a.own.contains(&UNKNOWN)) {
             let mut p = Pat::default();
             self.unknown(a.who, &mut p.l, &mut p.tys);
@@ -4446,7 +4446,7 @@ impl Fx<'_> {
         }
     }
     /// What `T::Item` in `p` does not name, see `fill_around`, is what the bound `T: Tr<'a, X>` among `asks` says.
-    fn fill_by_bounds(&mut self, p: &mut Pat, asks: &[Ask]) {
+    pub(super) fn fill_by_bounds(&mut self, p: &mut Pat, asks: &[Ask]) {
         let g = self.g;
         for i in 0..p.l.len() {
             let Slot::Proj(j) = slot(p.l[i]) else { continue };

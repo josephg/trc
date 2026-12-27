@@ -2803,6 +2803,7 @@ impl<'g> Fx<'g> {
             self.impls = im;
             self.used = true;
             self.binds.push((s::OUTPUT, r, t::UNIT, 0));
+            self.trees.calls = true;
             vec![self.plist(&a)]
         } else {
             vec![]
@@ -3010,6 +3011,7 @@ impl<'g> Fx<'g> {
     }
     /// Reads `A + B<C>`.
     fn bound_list(&mut self, me: Ty, out: &mut Vec<Bound>) {
+        let whose = self.trees.whose.take();
         loop {
             // `Sized` holds for everything a bound can be about; what is not sized is rejected where it matters.
             let (from, mut hr, n) = (self.p, self.for_lifetimes(), out.len());
@@ -3020,7 +3022,9 @@ impl<'g> Fx<'g> {
                         self.err("`for<...>` may only modify trait bounds, not lifetime bounds");
                     }
                     self.life();
-                    if self.trees.on {
+                    if let Some(whose) = &whose {
+                        self.demand_lasts(whose);
+                    } else if self.trees.on {
                         self.trees.lasts();
                     }
                     if self.marking {
@@ -3061,6 +3065,7 @@ impl<'g> Fx<'g> {
                         }
                         q += 1;
                     }
+                    self.trees.whose = whose.clone();
                     self.bound_list(me, out);
                     if self.p != end || matches!(self.g.tok(end - 1).kind(), k::LP | k::PLUS | k::LIFE) {
                         self.err("expected a bound and `)`");
@@ -3074,7 +3079,13 @@ impl<'g> Fx<'g> {
                     if part {
                         self.p += 1;
                     }
-                    let b = self.trait_ref(me);
+                    let (b, mut is) = match &whose {
+                        Some(whose) => {
+                            let (b, is) = self.demand_trait(whose, from);
+                            (b, Some(is))
+                        }
+                        None => (self.trait_ref(me), None),
+                    };
                     if cst {
                         self.g.cmarks.lock().unwrap().push((tk, self.g.tok(tk - 1) == kw(s::CONST), b));
                     }
@@ -3116,7 +3127,7 @@ impl<'g> Fx<'g> {
                     } else {
                         out.push(b);
                     }
-                    for (sym, ty, own, at) in std::mem::take(&mut self.binds) {
+                    for (i, (sym, ty, own, at)) in std::mem::take(&mut self.binds).into_iter().enumerate() {
                         let Some((it, a)) = self.sup_type(b, sym) else {
                             fail(
                                 tk,
@@ -3130,6 +3141,10 @@ impl<'g> Fx<'g> {
                         let a = self.bind_own(it, a, own, tk);
                         if at != 0 {
                             let n = out.len();
+                            if let Some(is) = &is {
+                                let of = self.proj(it, a, at);
+                                self.whose_item(is, i, it, a, of);
+                            }
                             self.item_bounds(it, a, at, out);
                             if me == t::PARAM0 {
                                 self.implied.extend_from_slice(&out[n..]);
@@ -3141,6 +3156,12 @@ impl<'g> Fx<'g> {
                         }
                         let args = self.tuple(&[a, ty]);
                         out.push(Bound { tr: Asks::item(it), args });
+                        if let Some(is) = &mut is {
+                            is.items.push((it, ty));
+                        }
+                    }
+                    if let (Some(is), Some(l)) = (is, &mut self.trees.demands) {
+                        l.push(said::Demand::Is(is));
                     }
                 }
                 _ => return,
@@ -3177,6 +3198,7 @@ impl<'g> Fx<'g> {
                     self.err("expected identifier")
                 };
                 out.extend([Bound { tr: COPY.into(), args: me }, Bound { tr: CLONE.into(), args: me }]);
+                self.demand_of_constant(me);
                 self.p += 2;
                 let of = self.ty();
                 if self.eat(k::EQ) {
@@ -3202,13 +3224,16 @@ impl<'g> Fx<'g> {
             }
             if self.eat(k::COLON) {
                 if t.kind() == k::LIFE {
+                    let from = self.p - 2;
                     while self.t().kind() == k::LIFE || self.t() == k::PLUS {
                         self.lf |= 1;
                         self.forever |= self.t() == tok(k::LIFE, s::STATIC);
                         self.p += 1;
                     }
+                    self.demands_of_life(from);
                 } else {
                     let me = self.psc.iter().rev().find(|x| x.0 == t.payload()).unwrap().1;
+                    self.whose_param(me);
                     self.bound_list(me, out);
                 }
             }
@@ -3295,14 +3320,16 @@ impl<'g> Fx<'g> {
                 if self.peek(1) != k::COLON {
                     fail(self.p + 1, "expected `:`");
                 }
+                let from = self.p;
                 while matches!(self.t().kind(), k::LIFE | k::COLON | k::PLUS) {
                     self.lf |= 1;
                     self.forever |= self.t() == tok(k::LIFE, s::STATIC);
                     self.p += 1;
                 }
+                self.demands_of_life(from);
             } else {
                 let (q, hr, n) = (self.p, self.for_lifetimes(), out.len());
-                let me = self.ty_unsized();
+                let me = self.whose_bounds(q);
                 self.want(k::COLON, "`:`");
                 if self.own_adt != NONE
                     && matches!(self.t().kind(), k::COMMA | k::LC | k::SEMI)
@@ -8493,10 +8520,15 @@ impl<'g> Fx<'g> {
             {
                 let n = self.ident();
                 self.eat(k::PATH);
+                let node = self.trees.on.then(|| self.trees.begin());
                 let own = if self.at_lt(0) { self.bind_args() } else { t::UNIT };
                 self.p += 1;
                 self.used = true;
                 if self.g.tok(self.p - 1) == k::COLON {
+                    if let Some(node) = node {
+                        self.trees.is(said::Of::Bind(n));
+                        self.trees.end(node);
+                    }
                     self.binds.push((n, NONE, own, self.p));
                     self.skip_bounds();
                     if !self.eat(k::COMMA) {
@@ -8508,6 +8540,10 @@ impl<'g> Fx<'g> {
                 self.impls &= 3 | opaque::ALI;
                 let t = self.ty_unsized();
                 self.impls = im | self.impls & opaque::MET;
+                if let Some(node) = node {
+                    self.trees.is(said::Of::Bind(n));
+                    self.trees.end(node);
+                }
                 self.binds.push((n, t, own, 0));
             } else if self.binds.len() != nb {
                 self.err("generic arguments must come before the first constraint")

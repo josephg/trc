@@ -3,6 +3,7 @@
 //! form of the text: an alias, `Self` and an associated type stay what is written there, and what they are is put in
 //! later.
 use super::*;
+use std::rc::Rc;
 
 /// A lifetime as it is written.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -16,6 +17,15 @@ pub enum Life {
     Object,
     /// The one of this number that the header of an impl leaves out.
     Header(u32),
+}
+impl Life {
+    fn called(name: u32) -> Self {
+        match name {
+            s::STATIC => Life::Static,
+            s::UNDERSCORE => Life::LeftOut,
+            _ => Life::Named(name),
+        }
+    }
 }
 /// One node of a tree; a type is followed by what is in it.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -48,7 +58,96 @@ pub enum Of {
     },
     Object,
     Pointer,
+    /// `Name<'a> = T` in the list of a trait: its own, and the type.
+    Bind(u32),
     Hidden,
+}
+/// The tree of one type among the nodes of an item.
+#[derive(Clone)]
+pub(super) struct Tree {
+    pub(super) nodes: Rc<[Node]>,
+    pub(super) from: usize,
+}
+impl Tree {
+    pub(super) fn node(&self) -> Option<Node> {
+        self.nodes.get(self.from).copied()
+    }
+    /// What stands behind it.
+    pub(super) fn next(&self) -> Tree {
+        let n = match self.node() {
+            Some(Node::Type { nodes, .. }) => nodes as usize,
+            _ => 1,
+        };
+        Tree { nodes: self.nodes.clone(), from: self.from + n }
+    }
+    /// Its nodes, behind those in `to`.
+    fn copy(&self, to: &mut Vec<Node>) {
+        to.extend_from_slice(&self.nodes[self.from..self.next().from]);
+    }
+    /// The lifetime of an object that says so.
+    pub(super) fn lasts(&self) -> Option<Life> {
+        let Some(Node::Type { nodes, .. }) = self.node() else {
+            return None;
+        };
+        let end = self.from + nodes as usize;
+        let mut at = Tree { nodes: self.nodes.clone(), from: self.from + 1 };
+        while at.from < end {
+            if let Some(Node::Lasts(x)) = at.node() {
+                return Some(x);
+            }
+            at = at.next();
+        }
+        None
+    }
+    /// What is in it: lifetimes and types, in the order of the text.
+    pub(super) fn parts(&self) -> (Vec<Life>, Vec<Tree>) {
+        let Some(Node::Type { nodes, .. }) = self.node() else {
+            return (vec![], vec![]);
+        };
+        let end = self.from + nodes as usize;
+        let mut at = Tree { nodes: self.nodes.clone(), from: self.from + 1 };
+        let (mut lifes, mut types) = (vec![], vec![]);
+        while at.from < end {
+            match at.node() {
+                Some(Node::Life(x)) => lifes.push(x),
+                Some(Node::Lasts(_)) => {}
+                _ => types.push(at.clone()),
+            }
+            at = at.next();
+        }
+        (lifes, types)
+    }
+}
+/// What is bound by a demand.
+#[derive(Clone)]
+pub(super) struct Whose {
+    pub ty: Ty,
+    /// None for a parameter that is only named.
+    pub tree: Option<Tree>,
+    /// The names of the `for<..>` before it.
+    pub names: Vec<u32>,
+}
+/// A bound in a list or behind a `where`.
+pub(super) enum Demand {
+    /// `'a: 'b`
+    Outlives { long: Life, short: Life },
+    /// `T: 'a`
+    Lasts { whose: Whose, life: Life },
+    /// `T: Tr<'a, X, Item = Y>`
+    Is(Is),
+}
+pub(super) struct Is {
+    /// Its names are those of the `for<..>` before the trait, too.
+    pub whose: Whose,
+    pub tr: TraitId,
+    /// As in `Bound`.
+    pub args: Ty,
+    /// What the trait is given.
+    pub tree: Tree,
+    /// Is that `(A, B) -> C`?
+    pub calls: bool,
+    /// The associated types that it names with an `=`, and what they are.
+    pub items: Vec<(u32, Ty)>,
 }
 /// The trees that are being read.
 #[derive(Default)]
@@ -63,11 +162,46 @@ pub struct Writer {
     /// What was read is a constant, which has no node.
     pub constant: bool,
     pub nodes: Vec<Node>,
+    /// The bounds, if these are wanted.
+    pub(super) demands: Option<Vec<Demand>>,
+    /// The result of a fn is read, where `impl Trait` is no parameter.
+    pub(super) gives: bool,
+    /// Whose bounds are read next.
+    pub(super) whose: Option<Whose>,
+    /// The trait that was read last is given `(A, B) -> C`.
+    pub(super) calls: bool,
     /// Does the type that is read have a node that says something? And what it is.
     lively: bool,
     of: Option<Of>,
 }
+/// Where a node began, and what is known of the one around it.
+pub struct Begun {
+    at: usize,
+    lively: bool,
+    of: Option<Of>,
+}
 impl Writer {
+    pub fn begin(&mut self) -> Begun {
+        self.nodes.push(Node::Nothing);
+        Begun {
+            at: self.nodes.len() - 1,
+            lively: std::mem::take(&mut self.lively),
+            of: self.of.take(),
+        }
+    }
+    pub fn end(&mut self, b: Begun) {
+        if std::mem::take(&mut self.constant) {
+            self.nodes.truncate(b.at);
+            self.lively = b.lively;
+        } else if self.lively {
+            let nodes = (self.nodes.len() - b.at) as u32;
+            self.nodes[b.at] = Node::Type { of: self.of.take().unwrap_or(Of::Parts), nodes };
+        } else {
+            self.nodes.truncate(b.at + 1);
+            self.lively = b.lively;
+        }
+        self.of = b.of;
+    }
     pub fn writing(params: bool) -> Self {
         Writer { on: true, wanted: true, params, alone: true, ..Default::default() }
     }
@@ -102,34 +236,110 @@ impl Fx<'_> {
     }
     /// What `f` reads is one type.
     pub(super) fn a_node(&mut self, f: impl FnOnce(&mut Self) -> Ty) -> Ty {
-        let at = self.trees.nodes.len();
-        self.trees.nodes.push(Node::Nothing);
-        let (was, of) = (std::mem::take(&mut self.trees.lively), self.trees.of.take());
+        let begun = self.trees.begin();
         let r = f(self);
-        let w = &mut self.trees;
-        if std::mem::take(&mut w.constant) {
-            w.nodes.truncate(at);
-            (w.lively, w.of) = (was, of);
-            return r;
-        }
-        if w.lively {
-            let nodes = (w.nodes.len() - at) as u32;
-            w.nodes[at] = Node::Type { of: w.of.take().unwrap_or(Of::Parts), nodes };
-        } else {
-            w.nodes.truncate(at + 1);
-            w.lively = was;
-        }
-        w.of = of;
+        self.trees.end(begun);
         r
+    }
+    /// The same with a tree of its own.
+    fn a_tree(&mut self, f: impl FnOnce(&mut Self) -> Ty) -> Tree {
+        let around = std::mem::take(&mut self.trees.nodes);
+        self.a_node(f);
+        Tree { nodes: std::mem::replace(&mut self.trees.nodes, around).into(), from: 0 }
+    }
+    /// The names of the `for<..>` that may be at `q`.
+    fn for_names(&self, q: u32) -> Vec<u32> {
+        if self.g.tok(q) == kw(s::FOR) {
+            lifetimes::own_lifes(self.g, q + 1)
+        } else {
+            vec![]
+        }
+    }
+    /// `'a: 'b + 'c` from `q` to the cursor.
+    pub(super) fn demands_of_life(&mut self, q: u32) {
+        let g = self.g;
+        let Some(l) = &mut self.trees.demands else { return };
+        let mut lifes = (q..self.p)
+            .map(|q| g.tok(q))
+            .filter(|t| t.kind() == k::LIFE)
+            .map(|t| Life::called(t.payload()));
+        let Some(long) = lifes.next() else { return };
+        l.extend(lifes.map(|short| Demand::Outlives { long, short }));
+    }
+    /// The type before the `:` of a `where`, `for<..>` included. The bounds behind it are told of it.
+    pub(super) fn whose_bounds(&mut self, q: u32) -> Ty {
+        if self.trees.demands.is_none() {
+            return self.ty_unsized();
+        }
+        let mut ty = t::UNIT;
+        let around = std::mem::take(&mut self.trees.nodes);
+        self.a_node(|fx| {
+            ty = fx.ty_unsized();
+            fx.trees.is(Of::Same);
+            ty
+        });
+        let nodes = std::mem::replace(&mut self.trees.nodes, around);
+        let tree = Some(Tree { nodes: nodes.into(), from: 0 });
+        self.trees.whose = Some(Whose { ty, tree, names: self.for_names(q) });
+        ty
+    }
+    /// The bounds behind the cursor are those of parameter `ty`.
+    pub(super) fn whose_param(&mut self, ty: Ty) {
+        if self.trees.demands.is_some() {
+            self.trees.whose = Some(Whose { ty, tree: None, names: vec![] });
+        }
+    }
+    /// `ty: 'static` of a constant.
+    pub(super) fn demand_of_constant(&mut self, ty: Ty) {
+        if let Some(l) = &mut self.trees.demands {
+            l.push(Demand::Lasts { whose: Whose { ty, tree: None, names: vec![] }, life: Life::Static });
+        }
+    }
+    /// `whose: 'a`, where the lifetime was read last.
+    pub(super) fn demand_lasts(&mut self, whose: &Whose) {
+        if let (Some(Node::Life(life)), Some(l)) = (self.trees.nodes.pop(), &mut self.trees.demands) {
+            l.push(Demand::Lasts { whose: whose.clone(), life });
+        }
+    }
+    /// The trait at the cursor, asked of `whose`; the `for<..>` before it is at `q`.
+    pub(super) fn demand_trait(&mut self, whose: &Whose, q: u32) -> (Bound, Is) {
+        let mut b = None;
+        let tree = self.a_tree(|fx| {
+            b = Some(fx.trait_ref(whose.ty));
+            fx.trees.is(Of::Parts);
+            t::UNIT
+        });
+        let b = b.unwrap();
+        let mut whose = whose.clone();
+        whose.names.extend(self.for_names(q));
+        let calls = std::mem::take(&mut self.trees.calls);
+        (b, Is { whose, tr: b.tr.expect_trait(), args: b.args, tree, calls, items: vec![] })
+    }
+    /// The bounds that are read next are those of the associated type `it` with the arguments `args`, which is `ty`:
+    /// bind number `i` in the list of the trait of `is`.
+    pub(super) fn whose_item(&mut self, is: &Is, i: usize, it: u32, args: Ty, ty: Ty) {
+        let mut nodes = vec![Node::Nothing];
+        match &is.whose.tree {
+            Some(tree) => tree.copy(&mut nodes),
+            None => nodes.push(Node::Nothing),
+        }
+        let binds = |x: &Tree| matches!(x.node(), Some(Node::Type { of: Of::Bind(_), .. }));
+        let (lifes, types) = is.tree.parts();
+        nodes.extend(lifes.into_iter().map(Node::Life));
+        types.iter().filter(|x| !binds(x)).for_each(|x| x.copy(&mut nodes));
+        if let Some(bind) = types.iter().filter(|x| binds(x)).nth(i) {
+            let (lifes, types) = bind.parts();
+            nodes.extend(lifes.into_iter().map(Node::Life));
+            types.iter().for_each(|x| x.copy(&mut nodes));
+        }
+        nodes[0] = Node::Type { of: Of::Item { it, args }, nodes: nodes.len() as u32 };
+        let tree = Some(Tree { nodes: nodes.into(), from: 0 });
+        self.trees.whose = Some(Whose { ty, tree, names: is.whose.names.clone() });
     }
     /// The lifetime at the cursor is read.
     pub(super) fn said_life(&mut self) {
         let name = self.t().payload();
-        self.trees.life(match name {
-            s::STATIC => Life::Static,
-            s::UNDERSCORE => Life::LeftOut,
-            _ => Life::Named(name),
-        });
+        self.trees.life(Life::called(name));
     }
     /// A path without lifetimes names something with the list `lt`.
     pub(super) fn said_left_out(&mut self, lt: u32) {

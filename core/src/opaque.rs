@@ -38,6 +38,17 @@ const DEF: u32 = 1 << 31;
 pub const NOFN: u32 = (1 << 31) - 1;
 
 impl Fx<'_> {
+    /// The parameter that an `impl A + B` at `start` is, whose bounds are only read for their trees.
+    fn impl_asked(&mut self, start: u32) -> Ty {
+        let me = t::PARAM0 + self.psc.len() as u32;
+        self.psc.push((NONAME, me, 0));
+        self.p = start + 1;
+        self.whose_param(me);
+        let binds = std::mem::take(&mut self.binds);
+        self.bound_list(me, &mut vec![]);
+        self.binds = binds;
+        me
+    }
     /// `impl A + B` at `start`.
     #[cold]
     #[inline(never)]
@@ -45,6 +56,9 @@ impl Fx<'_> {
         if self.trees.on {
             self.trees.is(said::Of::Hidden);
             if self.trees.alone {
+                if self.trees.demands.is_some() && !self.trees.gives {
+                    return self.impl_asked(start);
+                }
                 self.p = self.g.skip_ty(start);
                 // `impl A + use<'a, T> + B`
                 while self.t() == kw(s::USE) {
