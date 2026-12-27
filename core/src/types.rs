@@ -488,9 +488,9 @@ impl G {
         }
     }
     /// The arguments of trait reference `args`, `Self` first.
-    pub fn trargs(&self, tr: u32, args: &Ty) -> &[Ty] {
+    pub fn trargs<'a>(&'a self, tr: u32, args: &'a Ty) -> &'a [Ty] {
         if self.traits[tr as usize].np == 1 {
-            return unsafe { std::slice::from_raw_parts(args, 1) };
+            return std::slice::from_ref(args);
         }
         let Tk::Tuple(a, n) = self.tys[*args as usize] else {
             unreachable!()

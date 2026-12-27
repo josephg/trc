@@ -20,6 +20,7 @@ mod checkcfg;
 mod closures;
 mod codes;
 mod collect;
+mod column;
 mod compile;
 mod conversions;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

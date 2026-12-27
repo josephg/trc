@@ -47,9 +47,9 @@
 pub use crate::{
     builtin::*, calls::*, fail::*, ids::*, insts::CodeRef, keys::*, layouts::*, lookup::*, traits::*, types::*,
 };
-use crate::{layout::*, lex::*, mac::*, util::*};
+use crate::{column::Column, layout::*, lex::*, mac::*, util::*};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8};
 use std::sync::Mutex;
 
 /// In the token of a generic parameter list: there is a `const` in it.
@@ -825,11 +825,11 @@ pub struct G {
     pub lxs: VArr<LxKept>,
     /// Per type: `nd` + 1, or 0 if not known yet, in the lowest two bits; above them the same for `has_glue`,
     /// `cells` and `flat`. One atomic byte; workers that race write the same.
-    pub nds: VArr<u8>,
+    pub nds: Column<AtomicU8>,
     /// The same for `inner`.
-    pub inners: VArr<u32>,
+    pub inners: Column<AtomicU32>,
     /// See `G::tail`; 0: not asked yet.
-    pub tails: VArr<u8>,
+    pub tails: Column<AtomicU8>,
     /// Per type, memoised (`publish`): `drop_target` + 1. The second is for `pre::quiet`.
     pub dtarget: [VArr<u64>; 2],
     /// Per type, memoised: the address of the list `dyn_bounds`.
