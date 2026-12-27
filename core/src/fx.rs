@@ -7494,12 +7494,18 @@ impl<'g> Fx<'g> {
             }
         }
         // `T: Tr` is known by a trait below, so that `T::X` is not taken for what this impl gives. But that is meant.
-        if g.atys[it].np == 0 && self.env.contains(&Bound { tr: im.tr.into(), args: im.args }) {
+        if self.env.contains(&Bound { tr: im.tr.into(), args: im.args }) {
             let t = &g.traits[im.tr];
+            let own: Vec<Ty> = (0..g.atys[it].np).map(|i| Ty::param(im.np + i)).collect();
+            let all = if own.is_empty() {
+                im.args
+            } else {
+                g.intern_tuple(&[im.args, g.intern_tuple(&own)])
+            };
             let v = g.iitems[(im.items + t.nf + t.nc + it.behind(t.t0)) as usize];
             if v.is_some() {
                 let v = self.nz(v.ty());
-                self.prove(tr, g.swap(args, g.intern(Tk::Proj(it, im.args)), v), Written::at(at));
+                self.prove(tr, g.swap(args, g.intern(Tk::Proj(it, all)), v), Written::at(at));
                 return;
             }
         }
