@@ -2,12 +2,15 @@
 """tests/saidwarn.py DERUST: are the warnings for tests/said_warnings/NAME.rs those in NAME.txt, and is nothing else said?
 
 A first line `// options: ..` of a source gives more options. --update writes what is said now; compare that with what rustc says."""
+import os
 import pathlib
 import shlex
 import subprocess
 import sys
 import tempfile
 
+# With it the compiler checks itself, too.
+os.environ.setdefault("DERUST_STRICT", "1")
 HERE = pathlib.Path(__file__).resolve().parent / "said_warnings"
 
 

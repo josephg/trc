@@ -22,6 +22,7 @@ pub fn done(mut fx: Box<Fx<'static>>) {
     /// In a project a thread evaluates for one crate after the other.
     const FEW: usize = 6;
     fx.tl_on = false;
+    fx.put_aside();
     let old = POOL.with(|p| {
         let mut l = p.borrow_mut();
         l.push(fx);
