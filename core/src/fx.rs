@@ -22248,7 +22248,9 @@ impl<'g> Fx<'g> {
                 } else {
                     self.tl_scrut_ends(e.ty());
                 }
-                self.tl.told_scrut(told);
+                // No variable has the type then, so it is told also if it names no lifetime: `let _: fn(&u8) = f;`.
+                let tells = self.g.tok(pe) == k::COLON && self.life_slots(ty) != 0;
+                self.tl.told_scrut(if tells { pe + 1 } else { told });
             }
         }
         if e.v() == Done || matches!(e.v(), M(p, 0) | L(p, 0) if p == d.p) {

@@ -138,6 +138,9 @@ pub struct Lives {
     vague: Vec<u32>,
     /// The call that is read is in code that cannot be reached.
     dead: bool,
+    /// Lifetimes in the type of a pointer to a fn that this binds itself, though the type cannot say so: that of
+    /// `<Y as Tr<'a>>::Out` in its result. Which one it is there.
+    stands_for: HashMap<u32, u32>,
     /// The lifetimes of calls of closures that change what they capture.
     during: Vec<u32>,
     /// The closures around the event, and those that are done, by their types.
@@ -1445,9 +1448,17 @@ impl Maker<'_, '_> {
     /// A type was written for a place.
     fn told(&mut self, s: &mut Lives, sig: &Sig, e: &Ev) {
         let Some(a) = self.held(s, e.node) else { return };
-        let Some(p) = self.fx.known_at(e.ty, sig, false) else {
+        let Some((ty, p)) = self.fx.known_type_at(e.ty, sig, false) else {
             return s.lose([a.ty, NONE]);
         };
+        // `let _: fn(&'static u8) = f;` with an `f` that takes any: the value goes where the type is asked for.
+        if ty & LOCAL == 0 && ty != a.ty && self.g.but_marks(ty, a.ty) {
+            if let Some(b) = self.said(&p, ty) {
+                let b = s.written(b);
+                self.relate(s, &a, &b, CO, e.tk, Why::Told);
+                return self.ask_form(s, ty, &p, e.tk);
+            }
+        }
         let Some(b) = self.said_beside(&p, &a) else {
             // `let f: for<'a> fn(<_ as Tr<'a>>::Of)` names no lifetime but its own, so it asks nothing.
             if regions_of(&p).iter().any(|x| *x < BOUND) {
@@ -1728,7 +1739,7 @@ impl Maker<'_, '_> {
         }
         // It is still not known what it is.
         let still = mods(whole) == 0 && matches!(self.g.tys[whole as usize], Tk::Proj(x, _) if x == it);
-        let r = if still {
+        let mut r = if still {
             // As `G::opened` counts them.
             let own = self.g.own_life_count(it) as usize;
             let around = own + self.g.trait_life_count(it) as usize;
@@ -1742,12 +1753,11 @@ impl Maker<'_, '_> {
             }
             Some(r)
         } else {
-            let mut r = self.project(s, it, &lifes, gat, &l);
-            for x in r.iter_mut().flatten() {
-                *x = any.iter().find(|y| y.1 == *x).map_or(*x, |y| y.0);
-            }
-            r
+            self.project(s, it, &lifes, gat, &l)
         };
+        for x in r.iter_mut().flatten() {
+            *x = any.iter().find(|y| y.1 == *x).map_or(*x, |y| y.0);
+        }
         match r {
             Some(r) if r.len() == n as usize => {
                 // The text of the item had a lifetime there that is not known here.
@@ -2984,6 +2994,7 @@ impl Maker<'_, '_> {
         let one = a.l.iter().zip(b.l.iter()).filter(|x| taken(*x)).count() == 1;
         for ((x, y), v) in a.l.iter().zip(b.l.iter()).zip(l) {
             if one && taken((x, y)) {
+                s.stands_for.insert(*y, *x);
                 continue;
             }
             if v & CO != 0 {
@@ -4637,7 +4648,7 @@ impl Maker<'_, '_> {
             None
         };
         self.given = around;
-        self.takes_these(s, &to, params, ret, asy, false, tk);
+        self.takes_these(s, &to, params, ret, asy, tk);
         true
     }
     /// `F: Handler` with `trait Handler: Fn(&u8)`: what is given for `F` is asked for by that trait.
@@ -4685,7 +4696,7 @@ impl Maker<'_, '_> {
         let params: Vec<_> = up.args.iter().enumerate().map(|(i, p)| part(self, p, i)).collect();
         let ret = up.items.first().and_then(|x| part(self, &x.1, up.args.len()));
         self.given = around;
-        self.takes_these(s, &to, params, ret, false, false, tk);
+        self.takes_these(s, &to, params, ret, false, tk);
     }
     /// Is there something in the type that can be called and says which lifetimes it takes?
     pub(super) fn holds_code(&self, s: &Lives, t: Ty) -> bool {
@@ -4696,6 +4707,7 @@ impl Maker<'_, '_> {
     /// What is called if one calls a value of the type `ty` with the lifetimes `l`, behind references and a `Box`: a
     /// closure, a fn or a pointer to one.
     pub(super) fn callee(&self, s: &Lives, ty: Ty, l: Vec<u32>) -> Option<Full> {
+        let l: Vec<u32> = l.iter().map(|x| s.stands_for.get(x).copied().unwrap_or(*x)).collect();
         let mut to = Full { ty, l: l.into() };
         while mods(to.ty) != 0 && self.g.deref(to.ty).0 <= MUTREF || mods(to.ty) == 0 && self.g.is_box(to.ty) {
             let l = self.segments(&to).1[0].into();
@@ -4709,8 +4721,7 @@ impl Maker<'_, '_> {
         let item = mods(to.ty) == 0 && matches!(self.g.tys[(to.ty & BASE) as usize], Tk::FnDef(..));
         (item || s.clos.contains_key(&to.ty) || self.fn_type(&to).is_some()).then_some(to)
     }
-    /// `to` is called with values of the types `params`, and what it gives is taken for a `ret`. `by_impl`: an impl
-    /// asks for it, so a closure did not know when it was read.
+    /// `to` is called with values of the types `params`, and what it gives is taken for a `ret`.
     pub(super) fn takes_these(
         &mut self,
         s: &mut Lives,
@@ -4718,7 +4729,6 @@ impl Maker<'_, '_> {
         params: Vec<Option<Full>>,
         ret: Option<Full>,
         asy: bool,
-        by_impl: bool,
         tk: u32,
     ) {
         match s.clos.get(&to.ty).cloned() {
@@ -4728,15 +4738,14 @@ impl Maker<'_, '_> {
                     s,
                     &Inner { own: if f.asy { f.own } else { c.own }, ret: f.ret, ..(*c).clone() },
                     (params, ret),
-                    by_impl,
                     tk,
                 ),
                 None => {
-                    self.closure_as(s, &c, (params, None), by_impl, tk);
+                    self.closure_as(s, &c, (params, None), tk);
                     self.future_gives(s, &c, ret, tk);
                 }
             },
-            Some(c) => self.closure_as(s, &c, (params, ret), by_impl, tk),
+            Some(c) => self.closure_as(s, &c, (params, ret), tk),
             None if self.fn_type(to).is_some() => self.pointer_as(s, to, params, ret, Some(FN), tk),
             None => {
                 if let Some(b) = &ret {
@@ -4827,14 +4836,7 @@ impl Maker<'_, '_> {
     }
     /// Closure `c` is given for a fn with these parameters and this result, in which each lifetime above `BOUND` is
     /// any.
-    fn closure_as(
-        &mut self,
-        s: &mut Lives,
-        c: &Inner,
-        (params, ret): (Vec<Option<Full>>, Option<Full>),
-        by_impl: bool,
-        tk: u32,
-    ) {
+    fn closure_as(&mut self, s: &mut Lives, c: &Inner, (params, ret): (Vec<Option<Full>>, Option<Full>), tk: u32) {
         let mut any = s.asked.remove(&c.own).unwrap_or_default();
         let to: Vec<(u32, u32)> = self.fx.tl.asked_of(c.own).iter().map(|x| (x.1, x.2)).collect();
         // Its own text says what it takes: for any lifetime, of which one from outside is one.
@@ -4845,7 +4847,7 @@ impl Maker<'_, '_> {
             }
         }
         let has: Vec<Option<Full>> = to.iter().map(|x| self.held(s, x.0)).collect();
-        if by_impl && several_for_one(&params, &has) {
+        if free && several_for_one(&params, &has) {
             // `|x: &W| ..` takes a `&'x W<'y>` for any two, so also where one is both: called with these.
             let gives = ret.as_ref().and_then(|_| self.held(s, c.ret));
             let first = s.n as usize;
@@ -5110,7 +5112,7 @@ impl Maker<'_, '_> {
         let c = s.clos.get(&a).cloned();
         let item = mods(a) == 0 && matches!(self.g.tys[(a & BASE) as usize], Tk::FnDef(..));
         match (self.fn_type(b), c) {
-            (Some((l, ret)), Some(c)) => self.closure_as(s, &c, (l, ret), false, tk),
+            (Some((l, ret)), Some(c)) => self.closure_as(s, &c, (l, ret), tk),
             (Some((l, ret)), None) if item => self.item_as(s, a, l, ret, tk),
             _ => {}
         }
@@ -5457,6 +5459,8 @@ impl Maker<'_, '_> {
                 s.make_any(*r, e.node);
             }
             a.l = l;
+            // That of an `&Arc<dyn Tr>` is one to be found.
+            let a = s.written(a);
             self.given_by(s, &a);
             s.of[n as usize] = Some(Some(a));
         }
@@ -5629,7 +5633,8 @@ impl Maker<'_, '_> {
             if !hidden.is_empty() {
                 let from: Vec<u32> = own.iter().chain(parts.iter().copied().flatten()).copied().collect();
                 let r = self.new_lives(s, ty);
-                for to in r.l.iter() {
+                // Not those that the type binds itself.
+                for to in r.l.iter().filter(|x| **x < BOUND) {
                     for x in from.iter().filter(|x| **x < BOUND) {
                         s.edge(*x, *to, s.here, Why::Boring);
                     }

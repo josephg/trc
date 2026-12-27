@@ -1,0 +1,21 @@
+# The lifetime of an object in the type that a closure writes is to be found, as in a `let` (sapling-streampager).
+#head
+#![allow(warnings)] use std::{sync::Arc,rc::Rc}; trait Bi{fn w(&self)->usize; fn r(&self)->&u8{&1}} struct B{l:Vec<Arc<dyn Bi>>,r:Vec<Arc<dyn Bi>>} struct Bl<'a>{l:Vec<Arc<dyn Bi+'a>>}
+fn main() {}
+#end
+E0283 BUT E0282: #2021 fn f(b:&B)->usize { let p=|i:&Arc<dyn Bi>|match i.w(){0=>0,w=>w+2}; let mut l=b.l.iter().map(p).sum(); let mut r=b.r.iter().map(p).sum(); if r+2>9 {l=1;} l+r }
+ok: #2021 fn f(b:&B)->usize { let p=|i:&Arc<dyn Bi>|i.w(); b.l.iter().map(p).sum() }
+ok: #2021 fn f() { let p=|i:&Arc<dyn Bi>|i.w(); }
+ok: #2021 fn f() { let p=|i:&Box<dyn Bi>|i.w(); }
+ok: #2021 fn f() { let p=|i:&Arc<dyn Bi>|{ let x:&dyn Bi=&**i; }; }
+ok: #2021 fn f() { let p=|i:&dyn Bi|i.w(); }
+ok: #2021 fn f<'a>(b:&Bl<'a>)->usize { let p=|i:&Arc<dyn Bi+'a>|i.w(); b.l.iter().map(p).sum() }
+ok: #2021 fn f<'a>(b:&Bl<'a>)->usize { let p=|i:&Arc<dyn Bi>|i.w(); b.l.iter().map(p).sum() }
+ok: #2021 fn f<'a>(b:&Bl<'a>)->usize { let p=|i:&Arc<dyn Bi+'_>|i.w(); b.l.iter().map(p).sum() }
+lifetime-may-not-live-long-enough,lifetime-may-not-live-long-enough BUT lifetime-may-not-live-long-enough: #2021 fn f<'a>(b:&'a Bl<'a>) { let p=|i:&Arc<dyn Bi+'a>|->&'static u8{ i.r() }; }
+ok: #2021 fn f(b:&B)->usize { b.l.iter().map(|i:&Arc<dyn Bi>|i.w()).sum() }
+ok: #2021 fn f(b:&B)->usize { b.l.iter().map(|i|i.w()).sum() }
+lifetime-may-not-live-long-enough: #2021 fn f<'a>(b:&Bl<'a>)->Vec<Arc<dyn Bi>> { let p=|i:&Arc<dyn Bi>|i.clone(); b.l.iter().map(p).collect() }
+ok: #2021 fn f<'a>(b:&Bl<'a>)->Vec<Arc<dyn Bi+'a>> { let p=|i:&Arc<dyn Bi>|i.clone(); b.l.iter().map(p).collect() }
+ok: #2021 fn f<'a>(b:&Bl<'a>) { let mut v:Vec<Arc<dyn Bi>>=vec![]; let mut p=|i:&Arc<dyn Bi>|v.push(i.clone()); for x in &b.l { p(x) } }
+lifetime-may-not-live-long-enough: #2021 fn f<'a>(b:Arc<dyn Bi+'a>)->Arc<dyn Bi+'static> { let p=|i:Arc<dyn Bi>|i; p(b) }
