@@ -147,8 +147,10 @@ fn elf(path: String, b: &'static [u8], bsd: bool) -> File {
     for i in 0..n {
         let (nm, ty, fl, off, size, _, _, al) = sec(i);
         let nm = text(b, names + nm);
-        let keep = fl & 2 != 0 && size != 0 && nm != ".eh_frame" && !nm.starts_with(".note");
         let local = fl & 0x400 != 0;
+        // A fn without any code, as clang makes one that is never to be reached, may still be referred to.
+        let plain = matches!(ty, 1 | 8) && !local;
+        let keep = fl & 2 != 0 && (size != 0 || plain) && nm != ".eh_frame" && !nm.starts_with(".note");
         let calls = if local {
             Some((3, (ty == 8) as u32))
         } else {

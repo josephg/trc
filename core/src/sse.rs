@@ -6,7 +6,7 @@ use crate::{
     inline::each_ref,
     ir::*,
     neon::{by_name, bytes, constant, lanes, splat, types},
-    x64::X64,
+    x64::{Map, Opcode, Operands, Prefix, X64},
 };
 use std::sync::LazyLock;
 
@@ -149,6 +149,77 @@ fn only_signs(g: &G, b: &Ir, i: usize, args: &[(Ref, u8)], ps: &[Ty], sret: Ref,
         });
     }
     (places == 2).then_some(next)
+}
+
+/// That of the byte `p`, which is 0 for none.
+fn prefix(p: u32) -> Prefix {
+    match p {
+        0x66 => Prefix::P66,
+        0xf3 => Prefix::F3,
+        0xf2 => Prefix::F2,
+        _ => Prefix::No,
+    }
+}
+
+/// The number behind the registers of an instruction in a table.
+enum Number {
+    None,
+    /// `ii`: that of the call.
+    Given,
+    Is(u8),
+}
+/// An instruction of SSE between registers, as a table has it.
+struct OldForm {
+    opcode: Opcode,
+    operands: Operands,
+    number: Number,
+}
+impl OldForm {
+    /// The one that `code` begins with, and what is behind it.
+    fn first(code: &str) -> Option<(OldForm, &str)> {
+        let mut rest = code;
+        let mut next = || {
+            let (byte, behind) = rest.split_at_checked(2)?;
+            rest = behind;
+            Some(byte)
+        };
+        let number = |byte: &str| u8::from_str_radix(byte, 16).ok();
+        let mut byte = number(next()?)?;
+        let first = prefix(byte as u32);
+        if first != Prefix::No {
+            byte = number(next()?)?;
+        }
+        let mut rex = 0;
+        if (0x40..0x50).contains(&byte) {
+            rex = byte as u32;
+            byte = number(next()?)?;
+        }
+        if byte != 0x0f {
+            return None;
+        }
+        let mut op = number(next()?)?;
+        let map = match op {
+            0x38 => Map::M38,
+            0x3a => Map::M3a,
+            _ => Map::Plain,
+        };
+        if map != Map::Plain {
+            op = number(next()?)?;
+        }
+        let registers = number(next()?).filter(|m| *m >= 0xc0)? as u32;
+        let has_number = map == Map::M3a || map == Map::Plain && matches!(op, 0x70..=0x73 | 0xc2 | 0xc4..=0xc6);
+        let number = if !has_number {
+            Number::None
+        } else {
+            match next()? {
+                "ii" => Number::Given,
+                n => Number::Is(number(n)?),
+            }
+        };
+        let opcode = Opcode { prefix: first, map, op, wide: rex & 8 != 0 };
+        let operands = Operands::registers(registers >> 3 & 7 | (rex & 4) << 1, registers & 7 | (rex & 1) << 3);
+        Some((OldForm { opcode, operands, number }, rest))
+    }
 }
 
 impl Cg<X64> {
@@ -522,6 +593,22 @@ impl Cg<X64> {
         self.simd_end(g, b, i, ret, sret);
         true
     }
+    /// Of the instructions in `code`, from the start on, those of SSE in the form of AVX. Returns what is left: from
+    /// the first one on that is something else.
+    fn old_forms<'a>(&mut self, mut code: &'a str, num: Option<i64>) -> &'a str {
+        while let Some((old, rest)) = OldForm::first(code) {
+            if !self.as_vex(old.opcode, old.operands) {
+                break;
+            }
+            match old.number {
+                Number::None => {}
+                Number::Given => self.e(num.unwrap_or(0) as u8 as u64, 1),
+                Number::Is(n) => self.e(n as u64, 1),
+            }
+            code = rest;
+        }
+        code
+    }
     /// `x` with the result in `d` and its operands in `at`.
     fn avx(&mut self, x: &Avx, d: u32, at: [u32; 2]) {
         let two = x.n != x.m;
@@ -537,6 +624,7 @@ impl Cg<X64> {
         }
     }
     fn bytes_of(&mut self, code: &str, num: Option<i64>) {
+        let code = if self.vex { self.old_forms(code, num) } else { code };
         for c in code.as_bytes().chunks(2) {
             let c = if c == b"ii" {
                 num.unwrap_or(0) as u8
@@ -600,6 +688,16 @@ impl Cg<X64> {
     }
     /// An instruction with the prefix `p`, 0x0f `op`, and two registers.
     fn vv0(&mut self, p: u32, op: u32, r: u32, m: u32) {
+        if self.vex {
+            let map = match op >> 8 & 0xff {
+                0 => Map::Plain,
+                0x3a => Map::M3a,
+                _ => Map::M38,
+            };
+            if self.as_vex(Opcode { prefix: prefix(p), map, op: op as u8, wide: false }, Operands::registers(r, m)) {
+                return;
+            }
+        }
         if p != 0 {
             self.e(p as u64, 1);
         }
