@@ -220,6 +220,8 @@ def all_steps(setup, changed):
     # The compiler has to compile itself. What check.py does with the result, `selfhost`, takes minutes.
     steps.append(("itself", "cargo build --offline --manifest-path core/Cargo.toml && target/itself/debug/derust --version",
                   {"RUSTC": compiler, "CARGO_TARGET_DIR": os.path.abspath("target/itself")}))
+    # The compiler's own. For some time they did not even compile, as nobody ran them.
+    steps.append(("unit", "cd core && cargo test --offline", {"CARGO_TARGET_DIR": os.path.abspath("core/target/unit")}))
     steps.append(("one-go", f"python3 tests/one_go.py {compiler}", {}))
     steps.append(("loans", f"python3 tests/loans.py {compiler}", {}))
     steps.append(("invariants", f"python3 tests/invariants.py {compiler}", {}))
