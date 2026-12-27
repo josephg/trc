@@ -784,7 +784,7 @@ pub struct G {
     /// In a project: see `shared::Codes`. By instance, what is known of its code; what all of that refers to:
     /// instances, and objects with `OBJECT`; by object, the bits of the code that it stands for, + 1.
     pub codes: crate::shared::One<crate::shared::Codes>,
-    pub made: VArr<crate::shared::Made>,
+    pub made: crate::shared::Stages,
     pub calls: VArr<u32>,
     pub objcode: VArr<u32>,
     /// Who has read whose body to make code, see `shared::Taken`; calls of `line!()` and `column!()`.
