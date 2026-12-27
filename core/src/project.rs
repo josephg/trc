@@ -594,7 +594,10 @@ impl Project {
     /// Reads crate `i`, or compiles it if it is a program.
     fn front(&'static self, i: usize) {
         let lib = self.all[i].o.lib;
-        if let Err(e) = self.compile(i, lib) {
+        let began = self.now();
+        let r = self.compile(i, lib);
+        self.say(if lib { "front" } else { "program" }, i, began);
+        if let Err(e) = r {
             return self.fail(i, e);
         }
         if !lib {
@@ -620,12 +623,23 @@ impl Project {
     /// Checks the bodies of crate `i`.
     fn check(&'static self, i: usize) {
         let g = CRATE[*self.done[i].get().unwrap() as usize].get().unwrap();
-        show(false);
+        let began = self.now();
         if let Err(e) = drive::check(g, &self.all[i].o, self.threads) {
             self.fail(i, e);
         }
+        self.say("check", i, began);
         show(false);
         self.note(2);
+    }
+    fn now(&self) -> f64 {
+        self.began.elapsed().as_secs_f64() * 1e3
+    }
+    /// With `PROJECT_LOG=1`: what was done from when to when.
+    fn say(&self, what: &str, i: usize, began: f64) {
+        static ON: OnceLock<bool> = OnceLock::new();
+        if *ON.get_or_init(|| std::env::var_os("PROJECT_LOG").is_some()) {
+            eprintln!("log {began:9.2} {:9.2} {what:8} {}", self.now(), self.all[i].o.name);
+        }
     }
     fn note(&self, what: usize) {
         self.times[what].store(self.began.elapsed().as_micros() as usize, Relaxed);

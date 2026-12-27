@@ -226,6 +226,14 @@ impl G {
                     return last.1;
                 }
                 p -= 1;
+                // Before an expansion lies that of another crate. The block is where the macro was called.
+                if p % (1 << crate::shared::PIECE) == (1 << crate::shared::PIECE) - 1 && self.win.no != 0 && !self.mine(p) {
+                    if sig < crate::load::X0 {
+                        return 0;
+                    }
+                    p = self.root(sig, crate::load::X0);
+                    n = 0;
+                }
             }
             p -= 1;
             if self.tok(p) & 63 == k::NTC {
