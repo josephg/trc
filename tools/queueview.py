@@ -316,10 +316,9 @@ def state():
                 given = "given" in said
                 rank = "given to " + os.uname().nodename if given else "a round: one at a time has a place" if "round" in said else "later" if ticket.startswith("z") else "a landing: goes first" if folder == "queue" and ticket.startswith("0") else ""
                 found.append(job(s["kind"], s["folder"], s["command"], s["name"], ticket, cores, given=given, id=ticket, arrived=arrival(ticket), note=rank, pid=pid, parent=s["parent"]))
-    at_work_now = os.listdir(DIR + "/running") if os.path.isdir(DIR + "/running") else []
-    at_work = {name.rpartition(".")[2] for name in at_work_now}
+    begun = {name.rpartition(".")[2] for name in (os.listdir(DIR + "/running") if os.path.isdir(DIR + "/running") else [])}
     for pid, s in alive.items():
-        if pid in waiting_pids or not (holds(pid, "machine.lock") or pid in at_work):
+        if pid in waiting_pids or not (holds(pid, "machine.lock") or pid in begun):
             continue
         log = next((started.pop(t) for t in list(started) if t.endswith("." + pid)), None)
         if log:
