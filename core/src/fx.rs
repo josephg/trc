@@ -7458,7 +7458,8 @@ impl<'g> Fx<'g> {
             let v = g.iitems[(im.items + t.nf + t.nc + it.behind(t.t0)) as usize];
             if v.is_some() {
                 let v = self.nz(v.ty());
-                return self.prove(tr, g.swap(args, g.intern(Tk::Proj(it, im.args)), v), Written::at(at));
+                self.prove(tr, g.swap(args, g.intern(Tk::Proj(it, im.args)), v), Written::at(at));
+                return;
             }
         }
         self.prove(tr, args, Written::at(at));
