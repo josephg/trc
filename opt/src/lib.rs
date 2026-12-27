@@ -19,6 +19,7 @@ pub mod memory;
 pub mod place;
 pub mod ranges;
 pub mod show;
+pub mod switch;
 pub mod tail;
 pub mod values;
 pub mod verify;
@@ -32,5 +33,5 @@ pub fn optimise(f: &func::Func) -> func::Func {
     let f = known::reuse(&known::reuse(&f));
     let f = ranges::decide(&f);
     let f = choice::choose(&f);
-    known::reuse(&f)
+    switch::tables(known::reuse(&f))
 }

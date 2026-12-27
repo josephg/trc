@@ -181,8 +181,14 @@ impl Selector<'_> {
         let mut follows: Vec<Vec<usize>> = vec![vec![]; pieces.len()];
         let blocks = self.p.graph.order.len();
         // A way between two blocks lies behind the one that it comes from.
-        for (n, p) in pieces.iter().enumerate().take(blocks) {
-            follows[n].extend(p.next.iter().filter(|x| **x >= blocks));
+        for (n, follows) in follows.iter_mut().enumerate().take(blocks) {
+            let mut todo = vec![n];
+            while let Some(x) = todo.pop() {
+                let more = pieces[x].next.iter().copied();
+                let more: Vec<usize> = more.filter(|x| *x >= blocks && !follows.contains(x)).collect();
+                follows.extend(&more);
+                todo.extend(more);
+            }
         }
         let blocks = self.order(blocks);
         let all = || {
@@ -204,6 +210,9 @@ impl Selector<'_> {
             let from = self.code.instructions.len();
             self.code.instructions.extend(p.instructions.into_iter().map(|i| match i {
                 Instruction::Jump(g) => Instruction::Jump(place[g]),
+                Instruction::JumpTo { number, goals } => {
+                    Instruction::JumpTo { number, goals: goals.into_iter().map(|g| place[g]).collect() }
+                }
                 Instruction::Branch { when, yes, no } => Instruction::Branch { when, yes: place[yes], no: place[no] },
                 i => i,
             }));
@@ -650,6 +659,16 @@ impl Selector<'_> {
                 self.emit(Instruction::Negate { wide, to });
             }
             Binary::Sub => two(self, Alu::Sub),
+            // What cuts off all above some width.
+            Binary::And if t.bytes() >= 4 && matches!(self.f.constant(b), Some(0xff | 0xffff | 0xffff_ffff)) => {
+                let from = self.get(a);
+                let width = match self.f.constant(b) {
+                    Some(0xff) => Width::B1,
+                    Some(0xffff) => Width::B2,
+                    _ => Width::B4,
+                };
+                self.emit(Instruction::Extend { to, from, width, signed: None });
+            }
             Binary::And => two(self, Alu::And),
             Binary::Or => two(self, Alu::Or),
             Binary::Xor => two(self, Alu::Xor),
@@ -1067,24 +1086,39 @@ impl Selector<'_> {
                 vec![number[e.to]]
             }
             End::Branch(v, yes, no) => {
-                let goals: Vec<Goal> = [yes, no]
-                    .into_iter()
-                    .map(|e| {
-                        if e.arguments.is_empty() && self.p.graph.before[e.to].len() == 1 {
-                            return number[e.to];
-                        }
-                        let group = std::mem::take(&mut self.group);
-                        self.pass(e);
-                        self.emit(Instruction::Jump(number[e.to]));
-                        let instructions = std::mem::replace(&mut self.group, group);
-                        let loops = self.p.depth[b].min(self.p.depth[e.to]);
-                        pieces.push(Some(Piece { instructions, loops, next: vec![number[e.to]], is_cold: false }));
-                        pieces.len() - 1
-                    })
-                    .collect();
+                let goals = [yes, no].map(|e| self.way(b, e, number, pieces));
                 let when = self.flags(*v);
                 self.emit(Instruction::Branch { when, yes: goals[0], no: goals[1] });
-                goals
+                goals.to_vec()
+            }
+            End::Switch(v, l, rest) => {
+                // The same way for all numbers that go the same.
+                let mut ways: Vec<(&Edge, Goal)> = vec![];
+                let mut goal_of = |s: &mut Self, e| match ways.iter().find(|w| w.0 == e) {
+                    Some(w) => w.1,
+                    None => {
+                        let goal = s.way(b, e, number, pieces);
+                        ways.push((e, goal));
+                        goal
+                    }
+                };
+                let goals: Vec<Goal> = l.iter().map(|e| goal_of(self, e)).collect();
+                let rest = goal_of(self, rest);
+                let from = self.get(*v);
+                let group = std::mem::take(&mut self.group);
+                let to = self.general();
+                self.emit(Instruction::Move { to, from });
+                self.emit(Instruction::JumpTo { number: to, goals: goals.clone() });
+                let instructions = std::mem::replace(&mut self.group, group);
+                let mut next = goals;
+                next.sort();
+                next.dedup();
+                pieces.push(Some(Piece { instructions, loops: self.p.depth[b], next, is_cold: false }));
+                let table = pieces.len() - 1;
+                let right = Source::Constant(l.len() as i32);
+                self.emit(Instruction::Compare { width: Width::B8, left: from, right });
+                self.emit(Instruction::Branch { when: AboveEqual, yes: rest, no: table });
+                vec![rest, table]
             }
             End::Return(l) => {
                 let results = l.iter().map(|v| self.passed(*v)).collect();
@@ -1100,6 +1134,19 @@ impl Selector<'_> {
                 vec![]
             }
         }
+    }
+    /// Where the way `e` from `b` begins: at its goal, or at a piece of its own, if something is to be done on it.
+    fn way(&mut self, b: Block, e: &Edge, number: &Table<Block, usize>, pieces: &mut Vec<Option<Piece>>) -> Goal {
+        if e.arguments.is_empty() && self.p.graph.before[e.to].len() == 1 {
+            return number[e.to];
+        }
+        let group = std::mem::take(&mut self.group);
+        self.pass(e);
+        self.emit(Instruction::Jump(number[e.to]));
+        let instructions = std::mem::replace(&mut self.group, group);
+        let loops = self.p.depth[b].min(self.p.depth[e.to]);
+        pieces.push(Some(Piece { instructions, loops, next: vec![number[e.to]], is_cold: false }));
+        pieces.len() - 1
     }
     /// Gives the parameters of a block their values, all at once.
     fn pass(&mut self, e: &Edge) {

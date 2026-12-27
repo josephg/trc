@@ -331,6 +331,8 @@ pub enum End {
     Jump(Edge),
     /// The first if the value is not 0.
     Branch(Value, Edge, Edge),
+    /// To the one with this number, or if there are not so many, to the last.
+    Switch(Value, Vec<Edge>, Edge),
     Return(Vec<Value>),
     Trap(Trap),
     /// Nobody gets here.
@@ -338,25 +340,27 @@ pub enum End {
 }
 impl End {
     pub fn edges(&self) -> impl Iterator<Item = &Edge> {
-        let l = match self {
-            End::Jump(a) => [Some(a), None],
-            End::Branch(_, a, b) => [Some(a), Some(b)],
-            End::Return(_) | End::Trap(_) | End::Unreachable => [None, None],
+        let (l, a, b): (&[Edge], _, _) = match self {
+            End::Jump(a) => (&[], Some(a), None),
+            End::Branch(_, a, b) => (&[], Some(a), Some(b)),
+            End::Switch(_, l, b) => (l, None, Some(b)),
+            End::Return(_) | End::Trap(_) | End::Unreachable => (&[], None, None),
         };
-        l.into_iter().flatten()
+        l.iter().chain(a).chain(b)
     }
     pub fn edges_mut(&mut self) -> impl Iterator<Item = &mut Edge> {
-        let l = match self {
-            End::Jump(a) => [Some(a), None],
-            End::Branch(_, a, b) => [Some(a), Some(b)],
-            End::Return(_) | End::Trap(_) | End::Unreachable => [None, None],
+        let (l, a, b): (&mut [Edge], _, _) = match self {
+            End::Jump(a) => (&mut [], Some(a), None),
+            End::Branch(_, a, b) => (&mut [], Some(a), Some(b)),
+            End::Switch(_, l, b) => (l, None, Some(b)),
+            End::Return(_) | End::Trap(_) | End::Unreachable => (&mut [], None, None),
         };
-        l.into_iter().flatten()
+        l.iter_mut().chain(a).chain(b)
     }
     /// All that it reads, what it passes on included.
     pub fn operands(&self) -> Vec<Value> {
         let own = match self {
-            End::Branch(v, ..) => std::slice::from_ref(v),
+            End::Branch(v, ..) | End::Switch(v, ..) => std::slice::from_ref(v),
             End::Return(l) => &l[..],
             End::Jump(_) | End::Trap(_) | End::Unreachable => &[],
         };

@@ -55,6 +55,13 @@ impl Display for Func {
             match &d.end {
                 End::Jump(e) => writeln!(f, "  jump {}", To(e))?,
                 End::Branch(v, a, b) => writeln!(f, "  if {v:?} {} else {}", To(a), To(b))?,
+                End::Switch(v, l, rest) => {
+                    write!(f, "  switch {v:?}")?;
+                    for (n, e) in l.iter().enumerate() {
+                        write!(f, " {n}: {}", To(e))?;
+                    }
+                    writeln!(f, " else {}", To(rest))?
+                }
                 End::Return(l) => writeln!(f, "  return {}", List(l))?,
                 End::Trap(t) => writeln!(f, "  {t:?}")?,
                 End::Unreachable => writeln!(f, "  unreachable")?,

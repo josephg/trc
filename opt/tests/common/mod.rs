@@ -300,6 +300,31 @@ impl Maker {
                     }
                     self.at = end;
                 }
+                11 if self.r.below(3) == 0 => {
+                    // Which of some numbers is it?
+                    let t = self.r.of(&INTS);
+                    let x = self.any(t);
+                    let few = self.b.f.number(t, 15);
+                    let x = if self.r.below(3) == 0 {
+                        x
+                    } else {
+                        self.b.pure(Pure::Binary(Binary::And, x, few))
+                    };
+                    let end = self.b.f.block();
+                    for _ in 0..4 + self.r.below(6) {
+                        let n = self.r.below(12) as i64 - 1;
+                        let n = self.b.f.number(t, n);
+                        let q = self.b.pure(Pure::Compare(Compare::Equal, x, n));
+                        let (yes, no) = self.branch(q);
+                        self.at = yes;
+                        let n = self.r.below(3);
+                        self.statements(n, 0);
+                        self.goes_on(end);
+                        self.at = no;
+                    }
+                    self.goes_on(end);
+                    self.at = end;
+                }
                 11 => {
                     let i = self.b.variable(Type::I32);
                     let start = self.b.f.number(Type::I32, 0);

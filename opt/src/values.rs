@@ -414,7 +414,7 @@ fn wanted(f: &Func, g: &Graph, known: &HashMap<Value, Value>) -> Table<Value, bo
             makers.extend(s.results.iter().map(|r| (*r, (b, n))));
         }
         match &f.blocks[b].end {
-            End::Branch(v, ..) => todo.push(*v),
+            End::Branch(v, ..) | End::Switch(v, ..) => todo.push(*v),
             End::Return(l) => todo.extend(l),
             End::Jump(_) | End::Trap(_) | End::Unreachable => {}
         }
@@ -543,6 +543,11 @@ pub fn simplify_with(old: &Func, known: &HashMap<Value, Value>, idle: &HashSet<(
                     None if yes == no => End::Jump(yes),
                     None => End::Branch(v, yes, no),
                 }
+            }
+            End::Switch(v, l, rest) => {
+                let v = names.of(old, &mut new, *v);
+                let l: Vec<Edge> = l.iter().map(|e| edge(&mut new, &mut names, e)).collect();
+                End::Switch(v, l, edge(&mut new, &mut names, rest))
             }
             End::Return(l) => End::Return(names.all(old, &mut new, l)),
             End::Trap(t) => End::Trap(*t),

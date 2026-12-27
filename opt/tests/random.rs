@@ -10,6 +10,7 @@ use derust_opt::{
     memory::promote,
     place::place,
     ranges::decide,
+    switch::tables,
     values::simplify,
     verify::verify,
     x64::select::select,
@@ -117,6 +118,8 @@ fn stages_change_nothing() {
         check("reuse", seed, &chosen, &once);
         let end = reuse(&once);
         check("reuse again", seed, &once, &end);
+        let end = tables(end);
+        check("tables", seed, &once, &end);
         for f in [&f, &end] {
             allocates(seed, f);
         }

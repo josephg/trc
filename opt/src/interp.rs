@@ -76,6 +76,7 @@ pub fn run(f: &Func, arguments: &[u64], world: &mut World, mut steps: usize) -> 
                     no
                 }
             }
+            End::Switch(v, l, rest) => usize::try_from(r.value(*v)).ok().and_then(|n| l.get(n)).unwrap_or(rest),
             End::Return(l) => return Outcome::Returned(l.iter().map(|v| r.value(*v)).collect()),
             End::Trap(t) => return Outcome::Trapped(*t),
             End::Unreachable => return Outcome::Wrong("came where nobody gets".into()),

@@ -267,7 +267,7 @@ pub fn promote(old: &Func) -> Func {
         }
         let mut end = old.blocks[o].end.clone();
         match &mut end {
-            End::Branch(v, ..) => *v = names.of(old, &mut b.f, *v),
+            End::Branch(v, ..) | End::Switch(v, ..) => *v = names.of(old, &mut b.f, *v),
             End::Return(l) => *l = names.all(old, &mut b.f, l),
             End::Jump(_) | End::Trap(_) | End::Unreachable => {}
         }

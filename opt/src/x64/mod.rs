@@ -408,6 +408,11 @@ pub enum Instruction {
         yes: Goal,
         no: Goal,
     },
+    /// To the goal with the number in this register, which it destroys.
+    JumpTo {
+        number: Virtual,
+        goals: Vec<Goal>,
+    },
     Return {
         results: Vec<Virtual>,
     },
@@ -543,6 +548,7 @@ impl Machine for Code {
                 l.into_iter().chain(at.operands()).collect()
             }
             Return { results } => results.iter().zip(RESULTS).map(|(v, r)| o(*v, Read, Fixed(r))).collect(),
+            JumpTo { number, .. } => vec![o(*number, Change, Register)],
             Jump(_) | Branch { .. } | Trap(_) | Unreachable => vec![],
         }
     }

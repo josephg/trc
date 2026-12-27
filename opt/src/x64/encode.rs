@@ -60,6 +60,7 @@ pub fn encode(f: &Func, code: &Code, a: &Allocation) -> Output {
             relocations: std::mem::take(&mut e.relocations),
             notes: std::mem::take(&mut e.notes),
             jumps: std::mem::take(&mut e.jumps),
+            table: e.table.take(),
         });
     }
     let above = e.frame + 8 * e.kept.len() as u32;
@@ -73,6 +74,8 @@ struct Part {
     relocations: Vec<Relocation>,
     notes: Vec<(usize, Note)>,
     jumps: Vec<Jump>,
+    /// It ends with a jump by a table of these, whose distance belongs at that place.
+    table: Option<(usize, Vec<Goal>)>,
 }
 /// Jumps go at once where they end up, and none goes to what comes next anyway.
 fn straighten(parts: &mut [Part]) {
@@ -97,6 +100,9 @@ fn straighten(parts: &mut [Part]) {
             continue;
         }
         let next = (n + 1..parts.len()).find(|x| is_left[*x]);
+        for g in parts[n].table.iter_mut().flat_map(|t| &mut t.1) {
+            *g = to[*g];
+        }
         let l = &mut parts[n].jumps;
         l.iter_mut().for_each(|j| j.1 = to[j.1]);
         if let [(Some(when), yes), (None, no)] = l[..] {
@@ -151,7 +157,7 @@ fn join(mut parts: Vec<Part>) -> Output {
         }
     };
     let mut out = Output::default();
-    for (n, Part { bytes, relocations, notes, jumps }) in parts.iter().enumerate() {
+    for (n, Part { bytes, relocations, notes, jumps, .. }) in parts.iter().enumerate() {
         out.notes.extend(notes.iter().map(|x| (x.0 + start[n], x.1)));
         out.relocations
             .extend(relocations.iter().map(|r| Relocation { at: r.at + start[n], ..*r }));
@@ -171,6 +177,18 @@ fn join(mut parts: Vec<Part>) -> Output {
             }
         }
     }
+    // The tables lie behind all code: each entry says how far its goal is from the table.
+    for (n, p) in parts.iter().enumerate() {
+        let Some((at, goals)) = &p.table else { continue };
+        while out.bytes.len() % 4 != 0 {
+            out.bytes.push(0xcc);
+        }
+        let (field, table) = (start[n] + at, out.bytes.len());
+        out.bytes[field..field + 4].copy_from_slice(&((table - field - 4) as i32).to_le_bytes());
+        for g in goals {
+            out.bytes.extend((start[*g] as i64 - table as i64).to_le_bytes()[..4].iter());
+        }
+    }
     out
 }
 
@@ -181,6 +199,7 @@ struct Encoder<'a> {
     relocations: Vec<Relocation>,
     notes: Vec<(usize, Note)>,
     jumps: Vec<Jump>,
+    table: Option<(usize, Vec<Goal>)>,
     slots: Table<Slot, u32>,
     spills: Table<Spill, u32>,
     kept: Vec<Register>,
@@ -219,6 +238,7 @@ impl<'a> Encoder<'a> {
             relocations: vec![],
             notes: vec![],
             jumps: vec![],
+            table: None,
             slots,
             spills,
             kept,
@@ -859,6 +879,17 @@ impl<'a> Encoder<'a> {
             I::Enter { .. } => {}
             I::Jump(to) => self.jumps.push((None, *to)),
             I::Branch { when, yes, no } => self.jumps.extend([(Some(*when), *yes), (None, *no)]),
+            I::JumpTo { goals, .. } => {
+                let r = self.register(i, 0);
+                // lea r11, [rip + table]; movsxd r, [r11 + r * 4]; add r, r11; jmp r
+                self.out.extend([0x4c, 0x8d, 0x1d]);
+                self.table = Some((self.out.len(), goals.clone()));
+                self.out.extend([0; 4]);
+                let entry = Rm::Memory { base: R11.0, index: Some((r, 2)), offset: 0 };
+                self.op(true, None, &[0x63], r, entry, 0);
+                self.op(true, None, &[0x03], r, Rm::Register(R11.0), 0);
+                self.op(false, None, &[0xff], 4, Rm::Register(r), 0);
+            }
             I::Return { .. } => self.epilogue(),
             I::Trap(t) => {
                 self.out.push(0xe8);
