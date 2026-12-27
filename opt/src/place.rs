@@ -59,7 +59,15 @@ pub fn place(f: &Func) -> Placed {
     }
     let mut items = Table::filled(f.blocks.len(), vec![]);
     for &b in &p.graph.order {
-        items[b] = Order { f, home: &home, b, done: Table::filled(f.values.len(), false), items: vec![] }.all();
+        items[b] = Order {
+            f,
+            graph: &p.graph,
+            home: &home,
+            b,
+            done: Table::filled(f.values.len(), false),
+            items: vec![],
+        }
+        .all();
     }
     Placed { graph: p.graph, depth: p.depth, items, uses: p.uses }
 }
@@ -109,6 +117,7 @@ impl Placer<'_> {
 /// Puts one block in order: each value before the first who reads it there, and what others read at the end.
 struct Order<'a> {
     f: &'a Func,
+    graph: &'a Graph,
     home: &'a Table<Value, Option<Block>>,
     b: Block,
     done: Table<Value, bool>,
@@ -121,13 +130,26 @@ impl Order<'_> {
             self.items.push(Item::Step(n));
         }
         // What others read comes before what the end reads: a comparison should be the last before its branch.
+        let next = self.next_round();
         for (v, home) in self.home.iter() {
-            if *home == Some(self.b) && !self.is_for_the_end(v) {
+            if *home == Some(self.b) && !self.is_for_the_end(v) && !next.contains(&v) {
+                self.compute(v);
+            }
+        }
+        // What a variable of a loop is in the next round comes last: by then nobody reads the old one, and both can be in one
+        // register.
+        for v in next {
+            if self.home[v] == Some(self.b) {
                 self.compute(v);
             }
         }
         self.f.blocks[self.b].end.operands().into_iter().for_each(|v| self.compute(v));
         self.items
+    }
+    /// What is passed on the way back to where a loop begins.
+    fn next_round(&self) -> Vec<Value> {
+        let edges = self.f.blocks[self.b].end.edges().filter(|e| self.graph.dominates(e.to, self.b));
+        edges.flat_map(|e| e.arguments.iter().copied()).collect()
     }
     fn is_for_the_end(&self, v: Value) -> bool {
         matches!(self.f.blocks[self.b].end, End::Branch(c, ..) if c == v)

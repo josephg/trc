@@ -453,11 +453,9 @@ impl Selector<'_> {
                 self.emit(Instruction::Test { width, left, right });
                 return when;
             }
-            if self.load_at[a].is_none() {
-                let left = self.get(a);
-                self.emit(Instruction::Test { width, left, right: Source::Value(left) });
-                return when;
-            }
+            let left = self.get(a);
+            self.emit(Instruction::Test { width, left, right: Source::Value(left) });
+            return when;
         }
         let left = self.get(a);
         let right = self.source(b);
@@ -548,9 +546,8 @@ impl Selector<'_> {
                 let from = self.number(bits);
                 let by = self.float();
                 self.emit(Instruction::ToFloat { wide, to: by, from });
-                let from = self.get(a);
-                self.emit(Instruction::Move { to, from });
-                self.emit(Instruction::Float { op, double: wide, to, by });
+                let a = self.get(a);
+                self.emit(Instruction::Float { op, double: wide, to, a, b: Source::Value(by) });
             }
             Unary::Floor | Unary::Ceil | Unary::CutOff | Unary::Nearest => {
                 let how = match o {
@@ -564,7 +561,7 @@ impl Selector<'_> {
             }
             Unary::Sqrt => {
                 let by = self.get(a);
-                self.emit(Instruction::Float { op: FloatAlu::Sqrt, double: wide, to, by });
+                self.emit(Instruction::Float { op: FloatAlu::Sqrt, double: wide, to, a: by, b: Source::Value(by) });
             }
             Unary::CountOnes => {
                 let from = self.extended(a, None);
@@ -676,9 +673,19 @@ impl Selector<'_> {
                     Binary::FloatMul => FloatAlu::Mul,
                     _ => FloatAlu::Div,
                 };
-                let (from, by) = (self.get(a), self.get(b));
-                self.emit(Instruction::Move { to, from });
-                self.emit(Instruction::Float { op, double: wide, to, by });
+                let commutes = matches!(op, FloatAlu::Add | FloatAlu::Mul);
+                let is_loaded = |s: &Self, v| s.load_at[v].is_some();
+                let (a, b) = if commutes && is_loaded(self, a) && !is_loaded(self, b) {
+                    (b, a)
+                } else {
+                    (a, b)
+                };
+                let a = self.get(a);
+                let b = match self.loaded(b) {
+                    Some(m) => Source::Memory(m),
+                    None => Source::Value(self.get(b)),
+                };
+                self.emit(Instruction::Float { op, double: wide, to, a, b });
             }
         }
     }
@@ -763,10 +770,12 @@ impl Selector<'_> {
         self.alu(Alu::Or, true, half, Source::Value(last));
         let (large, small) = (self.float(), self.float());
         self.emit(Instruction::ConvertToFloat { double, wide: true, to: large, from: half });
-        self.emit(Instruction::Float { op: FloatAlu::Add, double, to: large, by: large });
+        let b = Source::Value(large);
+        let twice = self.float();
+        self.emit(Instruction::Float { op: FloatAlu::Add, double, to: twice, a: large, b });
         self.emit(Instruction::ConvertToFloat { double, wide: true, to: small, from });
         let (yes, bits) = (self.general(), self.general());
-        self.emit(Instruction::FromFloat { wide: double, to: yes, from: large });
+        self.emit(Instruction::FromFloat { wide: double, to: yes, from: twice });
         self.emit(Instruction::FromFloat { wide: double, to: bits, from: small });
         self.emit(Instruction::Test { width: Width::B8, left: from, right: Source::Value(from) });
         self.emit(Instruction::MoveIf { to: bits, from: yes, when: Less });
@@ -787,8 +796,7 @@ impl Selector<'_> {
             // As a signed number, or if it is too large for that, what it has more than 2^63.
             let (limit, end) = (self.power(double, 63), self.power(double, 64));
             let (less, high, sign) = (self.float(), self.general(), self.general());
-            self.emit(Instruction::Move { to: less, from: x });
-            self.emit(Instruction::Float { op: FloatAlu::Sub, double, to: less, by: limit });
+            self.emit(Instruction::Float { op: FloatAlu::Sub, double, to: less, a: x, b: Source::Value(limit) });
             self.emit(Instruction::ConvertFromFloat { double, wide: true, to: high, from: less });
             self.emit(Instruction::ConvertFromFloat { double, wide: true, to, from: x });
             self.emit(Instruction::Move { to: sign, from: to });

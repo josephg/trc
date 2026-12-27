@@ -279,11 +279,13 @@ pub enum Instruction {
         from: Virtual,
         when: Condition,
     },
+    /// `to` = `a` op `b`; of a root there is only `b`.
     Float {
         op: FloatAlu,
         double: bool,
         to: Virtual,
-        by: Virtual,
+        a: Virtual,
+        b: Source,
     },
     /// All ones in `to` if it is equal to `by`, or if it is not; else 0.
     MaskFloat {
@@ -477,9 +479,10 @@ impl Machine for Code {
             ShiftVariable { to, by, .. } => vec![o(*to, Change, Register), o(*by, Read, Fixed(RCX))],
             Extend { to, from, .. } | Count { to, from, .. } => vec![o(*to, Write, Register), o(*from, Read, Register)],
             MoveIf { to, from, .. } => vec![o(*to, Change, Register), o(*from, Read, Any)],
-            Float { op, to, by, .. } => {
-                let role = if *op == FloatAlu::Sqrt { Write } else { Change };
-                vec![o(*to, role, Register), o(*by, Read, Register)]
+            Float { op, to, a, b, .. } => {
+                let a = (*op != FloatAlu::Sqrt).then(|| o(*a, Read, Register));
+                let b = b.operands().into_iter().map(|b| o(b.value, Read, Register));
+                [o(*to, Write, Register)].into_iter().chain(a).chain(b).collect()
             }
             MaskFloat { to, by, .. } => vec![o(*to, Change, Register), o(*by, Read, Register)],
             CopyMany { to, from, count } => {

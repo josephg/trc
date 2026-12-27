@@ -238,7 +238,11 @@ impl<'a> Encoder<'a> {
             .copied()
             .collect();
         self.moves(&arriving);
+        let mut skip = false;
         for i in b.from..b.to {
+            if std::mem::take(&mut skip) {
+                continue;
+            }
             let a = self.a;
             if i + 1 == b.to {
                 self.moves(a.before.get(&i).map_or(&[], |l| l));
@@ -247,9 +251,41 @@ impl<'a> Encoder<'a> {
                 self.moves(a.before.get(&i).map_or(&[], |l| l));
             }
             self.moves(a.into.get(&i).map_or(&[], |l| l));
+            let is_done = i + 1 < b.to && self.sum(i);
+            if is_done {
+                skip = true;
+                continue;
+            }
             self.instruction(i);
             self.moves(a.out_of.get(&i).map_or(&[], |l| l));
         }
+    }
+    /// If `i` is a copy to which the next one adds something, both in one.
+    fn sum(&mut self, i: usize) -> bool {
+        use Instruction as I;
+        let code = self.code;
+        let (I::Move { to, .. }, I::Alu { op: Alu::Add, wide, to: sum, by }) =
+            (&code.instructions[i], &code.instructions[i + 1])
+        else {
+            return false;
+        };
+        let (Where::Register(d), Where::Register(a)) = (self.place(i, 0), self.place(i, 1)) else {
+            return false;
+        };
+        let is_between = self.a.before.contains_key(&(i + 1)) || self.a.into.contains_key(&(i + 1));
+        if to != sum || d == a || is_float(d) || is_between || self.place(i + 1, 0) != Where::Register(d) {
+            return false;
+        }
+        let at = match by {
+            Source::Constant(n) => Rm::Memory { base: a.0, index: None, offset: *n },
+            Source::Value(_) => match self.place(i + 1, 1) {
+                Where::Register(b) => Rm::Memory { base: a.0, index: Some((b.0, 0)), offset: 0 },
+                Where::Spill(_) => return false,
+            },
+            Source::Memory(_) => return false,
+        };
+        self.op(*wide, None, &[0x8d], d.0, at, 0);
+        true
     }
     fn prologue(&mut self) {
         for r in self.kept.clone() {
@@ -682,13 +718,15 @@ impl<'a> Encoder<'a> {
                 let (to, from) = (self.register(i, 0), self.any(i, 1));
                 self.op(true, None, &[0x0f, 0x40 | *when as u8], to, from, 0);
             }
-            I::Float { op, double, .. } => {
-                let (to, by) = (self.register(i, 0), self.register(i, 1));
+            I::Float { op, double, b, .. } => {
+                let to = self.register(i, 0);
+                let is_root = *op == FloatAlu::Sqrt;
+                let from = self.source(i, if is_root { 1 } else { 2 }, b).expect("no float is a number");
                 // A root has only one operand; the upper half comes from there too, so that it waits for nothing else.
-                let second = if *op == FloatAlu::Sqrt { by } else { to };
+                let second = self.register(i, 1);
                 let is_bits = matches!(op, FloatAlu::And | FloatAlu::Xor);
                 let prefix = if is_bits { packed(*double) } else { scalar(*double) };
-                self.vex(prefix, false, *op as u8, to, second, Rm::Register(by), 0);
+                self.vex(prefix, false, *op as u8, to, second, from, 0);
             }
             I::MaskFloat { equal, double, .. } => {
                 let (to, by) = (self.register(i, 0), self.register(i, 1));
