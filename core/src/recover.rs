@@ -187,7 +187,10 @@ pub fn all_errors(g: &G, f: FnId, first: CompileError) -> Vec<CompileError> {
         }
         // A bound may be asked for by the name of a struct and again by its fields.
         let same = |x: &CompileError| {
-            x.msg == e.msg && x.has_code("E0277") && part.is_some_and(|part| (part.from..part.to).contains(&x.tok))
+            let is_of_type = |e: &CompileError| g.tok(e.tok - 1) == k::COLON;
+            let is_around = || part.is_some_and(|part| (part.from..part.to).contains(&x.tok));
+            // What the types of variables ask for is looked at once.
+            x.msg == e.msg && x.has_code("E0277") && (is_around() || is_of_type(x) && is_of_type(&e))
         };
         let others: Vec<CompileError> = fx
             .others

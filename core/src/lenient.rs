@@ -553,19 +553,25 @@ impl G {
     fn leave_out_bounds(&self, all: &mut Vec<CompileError>) {
         let bound = |e: &CompileError| e.has_code("E0277");
         // Of the fields of a type, or the head of a fn, each condition is looked at once; an impl has several parts.
-        let is_impl = |e: &CompileError| {
+        let is_of = |e: &CompileError, word: u32| {
             let (from, to) = self.declaration(e.tok);
-            (from..to)
-                .find(|q| self.item_kw(*q))
-                .is_some_and(|q| self.tok(q) == kw(s::IMPL))
+            let first = (from..to).find(|q| self.item_kw(*q));
+            first.is_some_and(|q| self.tok(q) == kw(word))
         };
+        let is_impl = |e: &CompileError| is_of(e, s::IMPL);
+        // Each parameter needs a size.
+        let is_parameter = |e: &CompileError| e.msg.starts_with("the size for values of type ") && is_of(e, s::FN);
         // What a `derive` makes calls something for each field.
         let is_derived = |e: &CompileError| {
             let asked = e.more.as_ref().and_then(|more| more.unmet.as_ref()).map(|unmet| unmet.asked);
             asked.is_some_and(|tr| unless_wrong(|| crate::requires::deriving(self, e.tok, tr)).flatten().is_some())
         };
         self.leave_out(all, |e, all| {
-            bound(e) && !is_impl(e) && !is_derived(e) && self.is_behind(e, all, &|x| x.msg == e.msg && !is_impl(x))
+            bound(e)
+                && !is_impl(e)
+                && !is_parameter(e)
+                && !is_derived(e)
+                && self.is_behind(e, all, &|x| x.msg == e.msg && !is_impl(x))
         });
         let causes = ["E0072", "E0119", "E0184", "E0204", "E0275", "E0391"];
         self.leave_out(all, |e, all| {
