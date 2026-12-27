@@ -835,10 +835,16 @@ impl G {
             ceval::closure(self, ConstId::at(x.nth), c as usize);
             return self.clo_kept(c);
         }
-        if x.own == NOWN {
-            fail(x.tok, "internal compiler error: a closure of a constant of the library is not in its image");
-        }
-        if let Some(owner) = crate::project::other_owner(g, x.own as usize) {
+        // Whoever owns the fn has given its body, so also what is in it: that one may take from the image what a
+        // program with other options may not. Of second bodies only those of the library have closures in an image.
+        let owner = if x.own != NOWN {
+            crate::project::other_owner(g, x.own as usize)
+        } else if g.in_project() && g.win.no != 0 {
+            Some(crate::project::owner(0))
+        } else {
+            fail(x.tok, "internal compiler error: a closure of the library is neither in its image nor read again");
+        };
+        if let Some(owner) = owner {
             return image::at_home(|| owner.clo_ir(c, &mut None));
         }
         let fx = fx.get_or_insert_with(|| fx::Fx::new(g));
