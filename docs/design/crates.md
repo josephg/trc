@@ -15,7 +15,7 @@ Design for step 2 of the order of work, and what became of it. Numbers of the de
 
 ## Files
 - Workers share a queue. Whoever has lexed a file walks it and queues what its `mod x;` name. `join` then goes through the files in the order in which the source names them, so numbers and messages
-  do not depend on the schedule. Large files are cut into chunks as now.
+  do not depend on the schedule.
 - A token's position is no longer its byte offset plus the chunk's number: a chunk records where its source and its tokens start. `srcpos` and `place` change, nothing else reads it.
 - `x.rs` or `x/mod.rs`, `#[path]`, `cfg_attr(.., path = ..)`, directories of inline modules: done in the lab; the files found are those rustc lists for core, alloc and std, but for three that hold only docs [M].
 - `mod x;` out of a macro of the user (tokio's `cfg_rt! { mod x; }`) becomes known during expansion: the file is loaded then, as a late hole. `cfg_select!` and `cfg_if!` are decided in the walk.
@@ -27,7 +27,6 @@ Design for step 2 of the order of work, and what became of it. Numbers of the de
 - `mod x;` is `mod x {`, the file, `}`. The walk ends its chunk there and goes on in a new one; `in_order` puts the chunks of all files in the order of the source. From then on nothing knows of files: numbers and output are exactly those of the same program in one file.
 - Positions: the text of all files lies in one region below 2^27, tokens have positions of their own, `Cut` maps a token to its text. 128 MB of text is the limit, as before.
 - Large files (over 256 KB) are read one after the other by all threads together, small ones by one thread each. With many small files the table of symbols has to grow, because their number is not known before they are read.
-- A chunk that ends within a module that is off makes the file be read again in one piece.
 - Files that macros name are loaded one after the other. Rare enough.
 - The runtime of wasm is a file more, `<runtime>`, in a module without a name, which no path can reach.
 - Every file is checked to be UTF-8, in the thread that lexes it.
