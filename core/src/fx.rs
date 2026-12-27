@@ -3106,7 +3106,14 @@ impl<'g> Fx<'g> {
                             let (b, is) = self.demand_trait(whose, from);
                             (b, Some(is))
                         }
-                        None => (self.trait_ref(me), None),
+                        None => {
+                            let nodes = self.trees.nodes.len();
+                            let b = self.trait_ref(me);
+                            if self.trees.on {
+                                self.trees.bound_by_object(self.g, from, nodes);
+                            }
+                            (b, None)
+                        }
                     };
                     if cst {
                         self.g.cmarks.lock().unwrap().push((tk, self.g.tok(tk - 1) == kw(s::CONST), b));

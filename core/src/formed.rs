@@ -266,9 +266,19 @@ impl Fx<'_> {
         let known =
             |a: u32, b: u32| a == b || env.known.get(a as usize).and_then(|l| l.get(b as usize)).is_none_or(|x| *x);
         for b in to {
-            for x in &p.l {
+            let mut past = 0;
+            for (i, x) in p.l.iter().enumerate() {
                 match slot(*x) {
-                    Slot::Region(x) if x != STATIC && x < BOUND && !known(x, *b) => {
+                    // `type Error: 'static` of a trait holds, whatever the trait is given.
+                    Slot::Proj(j) => {
+                        let t = p.tys[j as usize];
+                        if let Tk::Proj(it, _) = self.g.tys[t.base()] {
+                            if self.item_lives_for_ever(it) {
+                                past = i + 1 + self.g.opened(t).n as usize;
+                            }
+                        }
+                    }
+                    Slot::Region(x) if i >= past && x != STATIC && x < BOUND && !known(x, *b) => {
                         return Some(format!("the type `{}` does not fulfill the required lifetime", self.tn(t)))
                     }
                     Slot::Param(i) if !self.param_lives(env, Ty::param(i), *b, &known) => {

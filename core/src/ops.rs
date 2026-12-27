@@ -1000,13 +1000,19 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(super) fn over_index(&mut self, mut e: E, st: u32) -> E {
+        // A `let` that keeps the value keeps it for each step; the first one, which makes it a temporary, takes the
+        // mark.
+        let kept = self.d.extm;
         while !self.indexes(self.sh(e.ty())) {
+            self.d.extm = kept;
             match self.over_deref(e) {
                 Some(x) => {
                     e = self.autoderef(x);
                     if mods(e.ty()) == 0 && matches!(self.lk(e.ty()), Lt::Array(..) | Lt::Slice(_)) {
+                        self.d.extm = kept;
                         return self.index(e, st);
                     }
+                    self.d.extm = false;
                 }
                 _ => {
                     if self.is_var(self.deref_ty(e.ty()).1) {
