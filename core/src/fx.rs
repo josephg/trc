@@ -1037,8 +1037,7 @@ pub fn with_kept<R>(g: &G, body: bool, f: impl FnOnce(&mut Fx<'static>) -> R) ->
         fx.anew();
     }
     let r = f(&mut fx);
-    // It may lie here until the end, and what macros have made for it is looked at before that.
-    fx.x.reset();
+    fx.put_aside();
     let old = KEPT.with(|k| {
         let mut l = k[body as usize].borrow_mut();
         l.push(fx);
@@ -1766,6 +1765,10 @@ impl<'g> Fx<'g> {
         let t = self.g.intern_app(d, l);
         c.set((self.g.tys[t as usize], t));
         t
+    }
+    /// It is kept for later, perhaps until the end: what macros have made for it is looked at before that, for lints.
+    pub fn put_aside(&mut self) {
+        self.x.reset();
     }
     /// `reset` between signatures, most of which only read types.
     pub fn reset_sig(&mut self) {
