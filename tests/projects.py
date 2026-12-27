@@ -169,7 +169,10 @@ def run_plan(derust, file, times, threads):
             if words[0] == "P":
                 option = {words[i]: words[i + 1] for i in range(len(words) - 1)}
                 extra = next((w.partition("=")[2] for w in words if w.startswith("extra-filename=")), "")
-                programs.append((Path(option["--out-dir"]) / (option["--crate-name"] + extra), None))
+                name = option["--crate-name"] + extra
+                if option.get("--crate-type") == "proc-macro":
+                    name = f"lib{name}.{'dylib' if sys.platform == 'darwin' else 'so'}"
+                programs.append((Path(option["--out-dir"]) / name, None))
         return rounds(derust, Path(file).stem, at, programs, times, threads)
 
 
