@@ -38,9 +38,10 @@ impl Fx<'_> {
         }
         let mut l = if self.at_lt(0) {
             self.argof = 0;
-            let saying = std::mem::replace(&mut self.trees.on, self.trees.wanted);
+            let saying = self.trees.hush();
+            self.trees.on = saying.on || saying.wanted;
             let l = self.targ_list();
-            self.trees.on = saying;
+            self.trees.go_on(saying);
             l
         } else {
             vec![]

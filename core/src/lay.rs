@@ -730,7 +730,12 @@ impl Fx<'_> {
             out.l.push(own.unwrap_or(object));
             return Ok(());
         };
-        let own = own.unwrap_or(match self.trait_lives(tr, 0) {
+        let lives = self.trait_lives(tr, 0);
+        if let (Some(x), 1) = (own, lives) {
+            // `dyn Any + 'a` is a type only where `'a` is for ever.
+            w.among.extend((x != STATIC && x < BOUND).then_some((x, STATIC)));
+        }
+        let own = own.unwrap_or(match lives {
             0 => object,
             1 => STATIC,
             _ => match self.trait_region(tr, 0).and_then(|i| lifes.get(i as usize)) {
@@ -945,20 +950,29 @@ impl Fx<'_> {
             said.asks.extend(w.of.clone());
         }
         let types = g.tylist.slice(fun.params as usize, fun.nparams as usize).to_vec();
-        let mut params = vec![];
+        let (mut params, mut of_receiver) = (vec![], 0);
         for (t, tree) in types.iter().zip(&trees.params) {
             let mut p = Pat::default();
             self.lay(*t, tree, &scope, STATIC, &mut w, &mut p)?;
             params.push(p);
+            if params.len() == 1 {
+                of_receiver = w.inputs.len();
+            }
         }
         if params.len() != types.len() {
             return Err("number of parameters");
         }
         // Of `&self` the result has its lifetime, of a `self` with a type that of the only reference to `Self` in it;
         // else the only one there is.
+        // Under the name of an alias it does not count as `Self`, and where none leads to it only the others count.
         let mut of_self = vec![];
-        if let (true, Some(p)) = (fun.has_self, params.first()) {
-            self.refs_to_self(types[0], &p.l, fun.self_ty, &mut of_self);
+        if let (true, Some(p), Some(tree)) = (fun.has_self, params.first(), trees.params.first()) {
+            if tree.names(|of| of == Of::This) || !tree.names(|of| matches!(of, Of::Alias { .. })) {
+                self.refs_to_self(types[0], &p.l, fun.self_ty, &mut of_self);
+            }
+            if of_self.is_empty() {
+                w.inputs.drain(..of_receiver);
+            }
         }
         w.result = Some(if let [x] = of_self[..] {
             Some(x)
@@ -1258,7 +1272,13 @@ impl Fx<'_> {
         // One that is being laid out needs nothing of itself.
         self.tl.known.laid.insert(im, None);
         let r = match self.impl_of_trait(im) {
-            Some(i) => self.laid_needs_there(im, i).ok(),
+            Some(i) => match self.laid_needs_there(im, i) {
+                Ok(x) => Some(x),
+                Err(gap) => {
+                    eprintln!("BOTH head gap {gap}: {}", self.name_of_impl(im));
+                    None
+                }
+            },
             None => Some(Needs { head: self.head_of(im), ..Default::default() }),
         };
         let r = r.map(Rc::new);
@@ -1299,14 +1319,16 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn compare_needs(&mut self, im: u32, i: usize, old: &Needs) {
         let name = self.name_of_impl(im);
-        if let Ok(new) = self.laid_needs_there(im, i) {
-            let mut same = Same::default();
-            if same.head("", &new.head, &old.head) {
-                let olds: Vec<&Ask> = old.asks.iter().chain(&old.whole).collect();
-                same.asks(&name, new.asks.iter().chain(&new.whole).collect(), &olds);
-                self.compare_lives(&name, &same, (&new.outlives, &old.outlives), (&new.types, &old.types));
-            }
-        }
+        let new = match self.laid_needs_there(im, i) {
+            Ok(new) => new,
+            Err(gap) => return eprintln!("BOTH head gap {gap}: {name}"),
+        };
+        // Where the heads differ the bounds are still compared, with the numbers that are the same.
+        let mut same = Same::default();
+        same.head(&name, &new.head, &old.head);
+        let olds: Vec<&Ask> = old.asks.iter().chain(&old.whole).collect();
+        same.asks(&name, new.asks.iter().chain(&new.whole).collect(), &olds);
+        self.compare_lives(&name, &same, (&new.outlives, &old.outlives), (&new.types, &old.types));
     }
     fn compare_lives(
         &self,
@@ -1361,11 +1383,7 @@ impl Fx<'_> {
             eprintln!("BOTH same: {name}");
         } else {
             let l = |p: &[Pat], r: &Pat| p.iter().chain([r]).map(|p| p.l.clone()).collect::<Vec<_>>();
-            return eprintln!(
-                "BOTH differs: {name}: old {:?} new {:?}",
-                l(&old.params, &old.ret),
-                l(&new.params, &new.ret)
-            );
+            eprintln!("BOTH differs: {name}: old {:?} new {:?}", l(&old.params, &old.ret), l(&new.params, &new.ret));
         }
         let olds: Vec<&Ask> = old.asks.iter().chain(&old.whole).collect();
         same.asks(&name, new.said.asks.iter().collect(), &olds);

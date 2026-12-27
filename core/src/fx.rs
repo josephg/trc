@@ -2815,9 +2815,9 @@ impl<'g> Fx<'g> {
         };
         self.trees.calls = calls;
         let mk = std::mem::take(&mut self.marking);
-        let saying = std::mem::take(&mut self.trees.on);
+        let saying = self.trees.hush();
         let b = self.applied(start, tr, me, l);
-        self.trees.on = saying;
+        self.trees.go_on(saying);
         self.marking = mk;
         if self.binds.len() != old && old != 0 {
             fail(start, "unsupported: nested associated type constraints");
@@ -3638,9 +3638,10 @@ impl<'g> Fx<'g> {
     fn assoc_ty(&mut self, ty: Ty, sym: u32, kwself: bool, tk: u32) -> Ty {
         let ty = self.sh(ty);
         // Bounds are read to find it, which are not of this type.
-        let saying = std::mem::take(&mut self.trees.on);
+        let saying = self.trees.hush();
+        self.trees.wanted = saying.on;
         let r = self.assoc_ty1(ty, sym, kwself, tk);
-        self.trees.on = saying;
+        self.trees.go_on(saying);
         r
     }
     fn assoc_ty1(&mut self, ty: Ty, sym: u32, kwself: bool, tk: u32) -> Ty {
@@ -8557,9 +8558,9 @@ impl<'g> Fx<'g> {
                 self.err("generic arguments must come before the first constraint")
             } else if self.at_carg() {
                 let before = self.recorded_so_far();
-                let saying = std::mem::take(&mut self.trees.on);
+                let saying = self.trees.hush();
                 let t = self.carg(of, l.len());
-                self.trees.on = saying;
+                self.trees.go_on(saying);
                 self.trees.constant();
                 self.record_constant(before);
                 l.push(t);
@@ -9078,7 +9079,7 @@ impl<'g> Fx<'g> {
             .chain(names.iter().zip(l.iter()).map(|(n, t)| (n.0, *t, n.1 as Ty)))
             .collect();
         let psc = std::mem::replace(&mut self.psc, psc);
-        let saying = std::mem::take(&mut self.trees.on);
+        let saying = self.trees.hush();
         let save = (self.p, self.module, self.self_ty, self.half, self.halfo);
         (self.module, self.self_ty, self.half, self.halfo) = (module, NONE, false, false);
         let dfl = std::mem::replace(&mut self.dfl, (gt, 0));
@@ -9097,7 +9098,7 @@ impl<'g> Fx<'g> {
             l.push(t);
         }
         (self.marking, self.slo.rec) = marks;
-        self.trees.on = saying;
+        self.trees.go_on(saying);
         self.dfl = dfl;
         (self.p, self.module, self.self_ty, self.half, self.halfo) = save;
         self.psc = psc;
@@ -16970,10 +16971,10 @@ impl<'g> Fx<'g> {
             );
         }
         let a = self.own_args(di(e) as u32, b.args, tk);
-        let saying = std::mem::take(&mut self.trees.on);
+        let saying = self.trees.hush();
         let r = self.proj(di(e) as u32, a, tk);
-        self.trees.on = saying;
-        if saying {
+        self.trees.go_on(saying);
+        if saying.on {
             self.trees.is(said::Of::Item { it: di(e) as u32, args: a });
         }
         self.slo.projected = Some((di(e) as u32, a));
@@ -23643,9 +23644,9 @@ impl<'g> Fx<'g> {
                             di(cur) as u32
                         } else {
                             // The defaults that it reads say nothing here.
-                            let saying = std::mem::take(&mut self.trees.on);
+                            let saying = self.trees.hush();
                             let r = self.apply(start, di(cur) as u32, &l);
-                            self.trees.on = saying;
+                            self.trees.go_on(saying);
                             // The type of a const parameter may have been read on the way.
                             self.nominal_ty = true;
                             r
@@ -23656,11 +23657,11 @@ impl<'g> Fx<'g> {
                             rec.alias_args = l.clone();
                         }
                         let types = if marking { l.clone() } else { vec![] };
-                        let saying = std::mem::take(&mut self.trees.on);
-                        let args = if saying { self.tuple(&l) } else { t::UNIT };
+                        let saying = self.trees.hush();
+                        let args = if saying.on { self.tuple(&l) } else { t::UNIT };
                         let r = self.applied_alias(di(cur), l, start, false);
-                        self.trees.on = saying;
-                        if saying {
+                        self.trees.go_on(saying);
+                        if saying.on {
                             self.trees.is(said::Of::Alias { it: di(cur) as u32, args });
                         }
                         self.nominal_ty = false;

@@ -88,6 +88,11 @@ impl Tree {
     fn copy(&self, to: &mut Vec<Node>) {
         to.extend_from_slice(&self.nodes[self.from..self.next().from]);
     }
+    /// Is there a type like that in it?
+    pub(super) fn names(&self, f: impl Fn(Of) -> bool) -> bool {
+        let nodes = &self.nodes[self.from..self.next().from];
+        nodes.iter().any(|x| matches!(x, Node::Type { of, .. } if f(*of)))
+    }
     /// The lifetime of an object that says so.
     pub(super) fn lasts(&self) -> Option<Life> {
         let Some(Node::Type { nodes, .. }) = self.node() else {
@@ -157,7 +162,7 @@ pub(super) struct Is {
 #[derive(Default)]
 pub struct Writer {
     pub on: bool,
-    /// Are trees written at all? `on` is off while something else is read.
+    /// `on` is off as what an associated type is gets looked up, but its own arguments are written.
     pub wanted: bool,
     /// Does a parameter have a node, as in an alias?
     pub params: bool,
@@ -176,6 +181,12 @@ pub struct Writer {
     lively: bool,
     of: Option<Of>,
 }
+/// Whether trees were written before something else is read.
+#[derive(Clone, Copy)]
+pub struct Hushed {
+    pub on: bool,
+    pub wanted: bool,
+}
 /// Where a node began, and what is known of the one around it.
 pub struct Begun {
     at: usize,
@@ -183,6 +194,13 @@ pub struct Begun {
     of: Option<Of>,
 }
 impl Writer {
+    /// What is read next says nothing: a default, or a bound that is looked up.
+    pub fn hush(&mut self) -> Hushed {
+        Hushed { on: std::mem::take(&mut self.on), wanted: std::mem::take(&mut self.wanted) }
+    }
+    pub fn go_on(&mut self, was: Hushed) {
+        (self.on, self.wanted) = (was.on, was.wanted);
+    }
     pub fn begin(&mut self) -> Begun {
         self.nodes.push(Node::Nothing);
         Begun {
@@ -208,7 +226,7 @@ impl Writer {
         self.of = b.of;
     }
     pub fn writing(params: bool) -> Self {
-        Writer { on: true, wanted: true, params, alone: true, ..Default::default() }
+        Writer { on: true, params, alone: true, ..Default::default() }
     }
     #[inline]
     pub fn life(&mut self, x: Life) {
@@ -363,12 +381,12 @@ impl Fx<'_> {
     /// Begins to write trees, of which the first `from` nodes are of others.
     pub fn write_said(&mut self) -> usize {
         let on = self.g.bck != 0;
-        (self.trees.on, self.trees.wanted, self.trees.lively, self.trees.of) = (on, on, false, None);
+        (self.trees.on, self.trees.lively, self.trees.of) = (on, false, None);
         self.trees.nodes.len()
     }
     /// They end: without a lifetime nothing of them stays.
     pub fn end_said(&mut self, from: usize) {
-        (self.trees.on, self.trees.wanted) = (false, false);
+        self.trees.on = false;
         if self.trees.nodes[from..].iter().all(|x| *x == Node::Nothing) {
             self.trees.nodes.truncate(from);
         }
