@@ -5040,7 +5040,7 @@ impl Maker<'_, '_> {
             let e = s.blame(by, a, b);
             let what = if e.why == Why::Return && s.during.contains(&a) {
                 "captured variable cannot escape `FnMut` closure body"
-            } else if matches!(e.why, Why::Argument | Why::Assign) {
+            } else if matches!(e.why, Why::Argument | Why::Assign) && !s.is_any(b, c) {
                 "borrowed data escapes outside of closure"
             } else {
                 "lifetime may not live long enough"

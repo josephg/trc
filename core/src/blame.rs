@@ -38,6 +38,8 @@ struct Hit {
 struct Writer {
     /// Per event its place, or `NONE`.
     of_event: Vec<u32>,
+    /// Where all variables are gone that nothing before that ends, see `Graph::lost`, or 0.
+    exit: u32,
     /// Per root its number as a variable, or `NONE`.
     var: Vec<u32>,
     /// And one that is used where its drop uses lifetimes.
@@ -292,6 +294,11 @@ impl Maker<'_, '_> {
             .map(|e| (number[e.0 as usize], number[e.1 as usize]))
             .filter(|e| e.0 != NONE && e.1 != NONE)
             .collect();
+        // Nothing is used in this block: what is still lent there is so for ever. In rustc a panic goes there.
+        let exit = used.len() as u32;
+        let lost = gr.lost.iter().map(|b| number[*b as usize]).filter(|b| *b != NONE);
+        edges.extend(lost.map(|b| (b, exit)));
+        let has_exit = edges.last().is_some_and(|e| e.1 == exit);
         edges.sort();
         edges.dedup();
         let (mut at, mut e) = (0, 0);
@@ -309,6 +316,11 @@ impl Maker<'_, '_> {
                 }
             }
             at += (b.end - b.start).max(1);
+        }
+        if has_exit {
+            w.exit = at;
+            log.blocks.push(Start { at, succ: log.succ.len() as u32 });
+            at += 1;
         }
         log.blocks.push(Start { at, succ: log.succ.len() as u32 });
         for x in &edges {
@@ -515,6 +527,12 @@ impl Maker<'_, '_> {
                 continue;
             }
             let e = &l[x.node as usize];
+            if e.k == K::Use {
+                if self.pointed(e.node) {
+                    self.copied(s, w, log, e.node, at, true);
+                }
+                continue;
+            }
             if e.k == K::Set {
                 if w.holds[e.node as usize] {
                     self.mentioned(s, gr, w, log, e.node, at, true);
@@ -696,7 +714,7 @@ impl Maker<'_, '_> {
     fn made_in(&self, e: &Ev) -> u32 {
         match e.k {
             K::Call => self.fx.tl.calls[e.node as usize].to,
-            K::Told | K::Guard | K::GuardEnd => NONE,
+            K::Told | K::Use | K::Guard | K::GuardEnd => NONE,
             _ => e.node,
         }
     }
@@ -868,6 +886,16 @@ impl Maker<'_, '_> {
                 }
             }
         }
+        if w.exit != 0 {
+            for (i, l) in w.loans.iter().enumerate() {
+                let root = self.root(l.of);
+                let mine = self.nodes[root as usize].own == gr.id && !self.fx.tl.kept.contains(&root);
+                if mine && self.on_stack(l.of) {
+                    hits.push(Hit { st: 0, at: w.exit, of: root, way: Way::Dead, by: NONE });
+                    log.conflict(i as u32, w.exit);
+                }
+            }
+        }
         w.hits = hits;
         for (st, at) in Self::places(gr) {
             let x = &gr.sts[st as usize];
@@ -956,6 +984,9 @@ impl Maker<'_, '_> {
         } else {
             "local variable"
         };
+        if !self.on_stack(l.of) {
+            return (at.tk, "borrow may still be in use when destructor runs".into());
+        }
         let name = self.name_of(root);
         let whose = if brief {
             "temporary value".to_string()
