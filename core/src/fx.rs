@@ -4455,6 +4455,16 @@ impl<'g> Fx<'g> {
         if !self.wides.is_empty() {
             self.first_wide();
         }
+        if !self.origins.is_empty() || !self.let_types.is_empty() {
+            self.cut_told(n as u32);
+        }
+    }
+    /// What is noted to explain an error is not about variables that are gone: others may get their numbers.
+    #[cold]
+    fn cut_told(&mut self, n: u32) {
+        let is_there = |ty: Ty| ty & LOCAL == 0 || ty & (LOCAL - 1) < n;
+        self.origins.retain(|x| is_there(x.var));
+        self.let_types.retain(|x| is_there(x.1 & BASE));
     }
     #[cold]
     #[inline(never)]
