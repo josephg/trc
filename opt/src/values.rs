@@ -23,9 +23,12 @@ fn simpler(f: &mut Func, p: Pure) -> Simpler {
     let c = |v: Value| f.constant(v);
     // Of numbers alone. Not a NaN: its bits differ between machines.
     let known: Option<Vec<u64>> = p.operands().map(c).collect();
-    if let (Some(l), false) =
-        (known, matches!(p, Pure::Const(..) | Pure::Select(..) | Pure::SlotAddress(..) | Pure::SymbolAddress(..)))
-    {
+    let is_apart = match p {
+        Pure::Const(..) | Pure::Select(..) | Pure::SlotAddress(..) | Pure::SymbolAddress(..) | Pure::Vector(..) => true,
+        Pure::Convert(o, ..) => matches!(o, Convert::Low | Convert::Widen),
+        _ => false,
+    };
+    if let (Some(l), false) = (known, is_apart) {
         let (from, to) = (p.operands().next().map_or(Type::I64, |v| f.type_of(v)), f.result_of(&p));
         let bits = interp::compute(&p, from, &l);
         let is_nan =
@@ -171,7 +174,8 @@ fn convert(f: &mut Func, o: Convert, to: Type, a: Value) -> Simpler {
     };
     let from = f.type_of(x);
     match (o, i) {
-        (Bits, Bits) if from == to => Is(x),
+        (Bits, Bits) | (Low, Widen) if from == to => Is(x),
+        (Low, Low) | (Widen, Widen) => To(Pure::Convert(o, to, x)),
         (Truncate, Truncate) | (ZeroExtend, ZeroExtend) | (SignExtend, SignExtend) => To(Pure::Convert(o, to, x)),
         // What was added in front goes again.
         (Truncate, ZeroExtend | SignExtend) if from == to => Is(x),

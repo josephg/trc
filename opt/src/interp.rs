@@ -119,6 +119,7 @@ impl Run<'_> {
     fn step(&mut self, step: &Step) -> Result<(), String> {
         let mut results = vec![];
         match &step.effect {
+            Effect::Load(t, _) if t.is_vector() => return Err("vectors are not run here".into()),
             Effect::Load(t, p) => {
                 let mut b = [0; 8];
                 let n = t.bytes();
@@ -273,10 +274,13 @@ pub fn compute(p: &Pure, t: Type, l: &[u64]) -> u64 {
                     let most = (1i128 << (to.bits() - 1)) - 1;
                     (real(a) as i128).clamp(-most - 1, most) as u64
                 }
+                Convert::Low | Convert::Widen => unreachable!("vectors are not run here"),
                 Convert::FloatToUnsigned => (real(a) as u128).min(to.mask() as u128) as u64,
             }) & to.mask()
         }
-        Pure::Select(..) | Pure::SlotAddress(..) | Pure::SymbolAddress(..) => unreachable!("not made of numbers alone"),
+        Pure::Select(..) | Pure::SlotAddress(..) | Pure::SymbolAddress(..) | Pure::Vector(..) => {
+            unreachable!("not made of numbers alone")
+        }
     }
 }
 fn binary(o: Binary, t: Type, a: u64, b: u64) -> u64 {

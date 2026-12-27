@@ -49,6 +49,10 @@ impl Check<'_> {
             Pure::Compare(o, a, b) => t(a) == t(b) && t(a).is_float() == o.is_float(),
             Pure::Select(c, a, b) => t(c) == Type::BOOL && t(a) == t(b),
             Pure::SlotAddress(..) | Pure::SymbolAddress(..) => true,
+            Pure::Vector(o, [_, b, c]) => {
+                let has_place = (o.digit.is_some() as u8 + o.reversed as u8 + o.keeps as u8) < 2;
+                b.is_some() && has_place && (c.is_none() || o.keeps || o.number.is_none())
+            }
             Pure::Convert(o, to, a) => {
                 let from = t(a);
                 match o {
@@ -59,6 +63,8 @@ impl Check<'_> {
                     Convert::Bits => from.bits() == to.bits() && from.is_float() != to.is_float(),
                     Convert::SignedToFloat | Convert::UnsignedToFloat => !from.is_float() && to.is_float(),
                     Convert::FloatToSigned | Convert::FloatToUnsigned => from.is_float() && !to.is_float(),
+                    Convert::Low => from.is_vector() && to.bytes() < from.bytes() && (to.is_float() || to.is_vector()),
+                    Convert::Widen => to.is_vector() && from.bytes() < to.bytes() && !from.is_general(),
                     Convert::FloatToFloat => from.is_float() && to.is_float() && from != to,
                 }
             }

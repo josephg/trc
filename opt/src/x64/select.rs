@@ -20,6 +20,10 @@ pub fn select(f: &Func, p: &Placed) -> Code {
         at: (f.entry(), 0),
         group: vec![],
     };
+    s.code.is_long = f
+        .values
+        .values()
+        .any(|v| v.ty == Type::V256 || matches!(v.def, Def::Pure(Pure::Vector(o, _)) if o.long));
     for (b, items) in p.items.iter() {
         for (n, item) in items.iter().enumerate() {
             if let Item::Step(k) = item {
@@ -61,7 +65,7 @@ fn width(t: Type) -> Width {
     }
 }
 fn class(t: Type) -> Class {
-    if t.is_float() {
+    if !t.is_general() {
         Class::Float
     } else {
         Class::General
@@ -274,7 +278,7 @@ impl Selector<'_> {
     /// A constant that fits into an instruction on that many bits, which extends it by its sign.
     fn small(&self, v: Value) -> Option<i32> {
         let t = self.f.type_of(v);
-        let bits = self.f.constant(v).filter(|_| !t.is_float())?;
+        let bits = self.f.constant(v).filter(|_| t.is_general())?;
         let shift = 64 - t.bits();
         i32::try_from(((bits << shift) as i64) >> shift).ok()
     }
@@ -466,6 +470,7 @@ impl Selector<'_> {
     fn compute(&mut self, to: Virtual, v: Value, p: &Pure) {
         let t = self.f.type_of(v);
         match *p {
+            Pure::Const(t, 0) if !t.is_general() => self.emit(Instruction::Zero { to }),
             Pure::Const(t, bits) if t.is_float() => {
                 let from = self.number(bits);
                 self.emit(Instruction::ToFloat { wide: is_wide(t), to, from });
@@ -498,7 +503,22 @@ impl Selector<'_> {
             }
             Pure::Select(c, a, b) => self.choose(to, t, c, a, b),
             Pure::Convert(o, t, a) => self.convert(to, t, o, a),
+            Pure::Vector(op, [a, b, c]) => self.vector(to, op, a, b.expect("each has one at the end"), c),
         }
+    }
+    fn vector(&mut self, to: Virtual, op: VectorOp, a: Option<Value>, b: Value, c: Option<Value>) {
+        let a = a.map(|v| self.get(v));
+        let c = c.map(|v| self.get(v));
+        let all = if op.long { Type::V256 } else { Type::V128 };
+        let from_memory = !op.reversed && op.digit.is_none() && op.reads_all() && self.f.type_of(b) == all;
+        let b = match from_memory.then(|| self.loaded(b)).flatten() {
+            Some(m) => Source::Memory(m),
+            None => Source::Value(self.get(b)),
+        };
+        if op.keeps {
+            self.emit(Instruction::Move { to, from: c.expect("it is changed") });
+        }
+        self.emit(Instruction::Vector { op, to, a, b, c });
     }
     fn choose(&mut self, to: Virtual, t: Type, c: Value, a: Value, b: Value) {
         // Both first: making a constant may change the flags.
@@ -697,6 +717,10 @@ impl Selector<'_> {
                 let from = self.get(a);
                 self.emit(Instruction::Move { to, from });
             }
+            Convert::Low | Convert::Widen => {
+                let from = self.get(a);
+                self.emit(Instruction::Move { to, from });
+            }
             Convert::ZeroExtend => self.extend_to(to, a, None),
             Convert::SignExtend => self.extend_to(to, a, Some(if t == Type::I64 { Width::B8 } else { Width::B4 })),
             Convert::Bits => {
@@ -866,12 +890,14 @@ impl Selector<'_> {
         self.emit(match t {
             Type::F32 => Instruction::LoadFloat { to, at, real: Real::Single },
             Type::F64 => Instruction::LoadFloat { to, at, real: Real::Double },
+            Type::V128 => Instruction::LoadFloat { to, at, real: Real::Whole },
+            Type::V256 => Instruction::LoadFloat { to, at, real: Real::Long },
             _ => Instruction::Load { to, at, width: width(t), signed: None },
         });
     }
     fn store(&mut self, at: Memory, v: Value) {
         let t = self.f.type_of(v);
-        let bits = self.f.constant(v).and_then(|bits| {
+        let bits = self.f.constant(v).filter(|_| !t.is_vector()).and_then(|bits| {
             let shift = 64 - t.bits();
             i32::try_from(((bits << shift) as i64) >> shift).ok()
         });
@@ -882,6 +908,8 @@ impl Selector<'_> {
         self.emit(match t {
             Type::F32 => Instruction::StoreFloat { at, from, real: Real::Single },
             Type::F64 => Instruction::StoreFloat { at, from, real: Real::Double },
+            Type::V128 => Instruction::StoreFloat { at, from, real: Real::Whole },
+            Type::V256 => Instruction::StoreFloat { at, from, real: Real::Long },
             _ => Instruction::Store { at, from, width: width(t) },
         });
     }

@@ -194,8 +194,12 @@ impl<'a> Encoder<'a> {
         }
         let mut spills = Table::default();
         for (_, c) in a.spills.iter() {
-            let bytes = if *c == Class::Float { 16 } else { 8 };
-            spills.push(take(bytes, bytes));
+            let bytes = match c {
+                Class::General => 8,
+                Class::Float if code.is_long => 32,
+                Class::Float => 16,
+            };
+            spills.push(take(bytes, bytes.min(16)));
         }
         // The call has pushed 8 bytes.
         let pushed = 8 + 8 * kept.len() as u32;
@@ -270,7 +274,14 @@ impl<'a> Encoder<'a> {
             self.immediate(Alu::Sub, Width::B8, sp, (self.frame & 4095) as i32);
         }
     }
+    /// Whoever comes next may use the old instructions, for which the high halves have to be empty.
+    fn tidy(&mut self) {
+        if self.code.is_long {
+            self.out.extend([0xc5, 0xf8, 0x77]);
+        }
+    }
     fn epilogue(&mut self) {
+        self.tidy();
         if self.frame != 0 {
             self.immediate(Alu::Add, Width::B8, Rm::Register(RSP.0), self.frame as i32);
         }
@@ -349,12 +360,27 @@ impl<'a> Encoder<'a> {
     }
     #[allow(clippy::too_many_arguments)]
     fn vex_map(&mut self, map: u8, prefix: Prefix, wide: bool, opcode: u8, reg: u8, second: u8, rm: Rm, behind: usize) {
+        self.vector_op(map, prefix as u8, wide, false, opcode, reg, second, rm, behind);
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn vector_op(
+        &mut self,
+        map: u8,
+        prefix: u8,
+        wide: bool,
+        long: bool,
+        opcode: u8,
+        reg: u8,
+        second: u8,
+        rm: Rm,
+        behind: usize,
+    ) {
         let (index, base) = match rm {
             Rm::Register(r) => (0, r),
             Rm::Memory { base, index, .. } => (index.map_or(0, |i| i.0), base),
             Rm::Symbol(..) => (0, 0),
         };
-        let last = (!second & 15) << 3 | prefix as u8;
+        let last = (!second & 15) << 3 | (long as u8) << 2 | prefix;
         let r = (!reg & 8) << 4;
         if map == 1 && !wide && index < 8 && base < 8 {
             self.out.extend([0xc5, r | last]);
@@ -465,6 +491,10 @@ impl<'a> Encoder<'a> {
             self.one_move(m);
         }
     }
+    /// Moves all of a vector register that this body uses.
+    fn whole(&mut self, op: u8, reg: u8, rm: Rm) {
+        self.vector_op(1, 0, false, self.code.is_long, op, reg, 0, rm, 0);
+    }
     fn one_move(&mut self, m: Move) {
         use Where::{Register as R, Spill as S};
         match (m.from, m.to) {
@@ -472,13 +502,13 @@ impl<'a> Encoder<'a> {
                 (false, false) => self.op(true, None, &[0x8b], b.0, Rm::Register(a.0), 0),
                 (false, true) => self.vex(P66, true, 0x6e, number(b), 0, Rm::Register(a.0), 0),
                 (true, false) => self.vex(P66, true, 0x7e, number(a), 0, Rm::Register(b.0), 0),
-                (true, true) => self.vex(No, false, 0x28, number(b), 0, Rm::Register(number(a)), 0),
+                (true, true) => self.whole(0x28, number(b), Rm::Register(number(a))),
             },
             (R(a), S(s)) => {
                 let to = self.spill(s);
                 match (is_float(a), m.class) {
                     (false, _) => self.op(true, None, &[0x89], a.0, to, 0),
-                    (true, Class::Float) => self.vex(No, false, 0x29, number(a), 0, to, 0),
+                    (true, Class::Float) => self.whole(0x11, number(a), to),
                     (true, Class::General) => self.vex(P66, false, 0xd6, number(a), 0, to, 0),
                 }
             }
@@ -486,12 +516,16 @@ impl<'a> Encoder<'a> {
                 let from = self.spill(s);
                 match (is_float(b), m.class) {
                     (false, _) => self.op(true, None, &[0x8b], b.0, from, 0),
-                    (true, Class::Float) => self.vex(No, false, 0x28, number(b), 0, from, 0),
+                    (true, Class::Float) => self.whole(0x10, number(b), from),
                     (true, Class::General) => self.vex(F3, false, 0x7e, number(b), 0, from, 0),
                 }
             }
             (S(a), S(b)) => {
-                let words = if m.class == Class::Float { 2 } else { 1 };
+                let words = match m.class {
+                    Class::General => 1,
+                    Class::Float if self.code.is_long => 4,
+                    Class::Float => 2,
+                };
                 for n in 0..words {
                     let (from, to) = (self.in_frame(self.spills[a] + 8 * n), self.in_frame(self.spills[b] + 8 * n));
                     self.op(true, None, &[0x8b], R11.0, from, 0);
@@ -549,11 +583,11 @@ impl<'a> Encoder<'a> {
             }
             I::LoadFloat { at, real, .. } => {
                 let (to, m) = (self.register(i, 0), self.memory(i, 1, at));
-                self.vex(prefix(*real), false, 0x10, to, 0, m, 0);
+                self.vector_op(1, prefix(*real) as u8, false, *real == Real::Long, 0x10, to, 0, m, 0);
             }
             I::StoreFloat { at, real, .. } => {
                 let (from, m) = (self.register(i, 0), self.memory(i, 1, at));
-                self.vex(prefix(*real), false, 0x11, from, 0, m, 0);
+                self.vector_op(1, prefix(*real) as u8, false, *real == Real::Long, 0x11, from, 0, m, 0);
             }
             I::Alu { op, wide, by, .. } => {
                 let to = self.register(i, 0);
@@ -687,8 +721,35 @@ impl<'a> Encoder<'a> {
                 let (to, from) = (self.register(i, 0), self.register(i, 1));
                 self.vex(scalar(!to_double), false, 0x5a, to, from, Rm::Register(from), 0);
             }
+            I::Zero { .. } => {
+                let to = self.register(i, 0);
+                self.vex(No, false, 0x57, to, to, Rm::Register(to), 0);
+            }
+            I::Vector { op, a, b, c, .. } => {
+                let to = self.register(i, 0);
+                let mut next = 1;
+                let a = a.map(|_| {
+                    next += 1;
+                    self.register(i, next - 1)
+                });
+                let from = self.source(i, next, b).expect("no vector is a number");
+                next += code.operands_of(b);
+                let number = match c {
+                    Some(_) if !op.keeps => Some(self.register(i, next) << 4),
+                    _ => op.number,
+                };
+                let (reg, second, rm) = match (op.digit, op.reversed, from) {
+                    (Some(d), ..) => (d, to, from),
+                    (None, true, Rm::Register(from)) => (from, a.unwrap_or(0), Rm::Register(to)),
+                    _ => (to, a.unwrap_or(0), from),
+                };
+                let behind = number.is_some() as usize;
+                self.vector_op(op.map, op.prefix, op.wide, op.long, op.op, reg, second, rm, behind);
+                self.out.extend(number);
+            }
             I::CopyMany { .. } => self.out.extend([0xf3, 0xa4]),
             I::Call { target, note, .. } => {
+                self.tidy();
                 match target {
                     Target::Symbol(s) => {
                         self.out.push(0xe8);
@@ -759,7 +820,7 @@ fn prefix(r: Real) -> Prefix {
     match r {
         Real::Single => F3,
         Real::Double => F2,
-        Real::Whole => No,
+        Real::Whole | Real::Long => No,
     }
 }
 fn shift_number(s: Shift) -> u8 {

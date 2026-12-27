@@ -57,7 +57,7 @@ fn one(f: &mut Func, g: &Graph, b: Block) -> bool {
     }
     let (to, pairs) = (x.to, x.arguments.iter().copied().zip(y.arguments.iter().copied()).collect::<Vec<_>>());
     let differ = pairs.iter().filter(|(x, y)| x != y);
-    if differ.clone().count() > PICKS || differ.clone().any(|(x, _)| f.type_of(*x).is_float()) {
+    if differ.clone().count() > PICKS || differ.clone().any(|(x, _)| !f.type_of(*x).is_general()) {
         return false;
     }
     let made = differ.flat_map(|(x, y)| [*x, *y]).map(|v| cost(f, v)).sum::<usize>();

@@ -2,7 +2,7 @@
 use crate::{
     allocate::*,
     entity::Table,
-    func::{Note, Slot, Symbol, Trap},
+    func::{Note, Slot, Symbol, Trap, VectorOp},
 };
 
 pub mod encode;
@@ -125,6 +125,8 @@ pub enum Real {
     Double,
     /// 16 bytes.
     Whole,
+    /// 32 bytes.
+    Long,
 }
 /// By the numbers in the instructions; an odd one is the opposite of the even one before.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -331,6 +333,16 @@ pub enum Instruction {
         to: Virtual,
         from: Virtual,
     },
+    Zero {
+        to: Virtual,
+    },
+    Vector {
+        op: VectorOp,
+        to: Virtual,
+        a: Option<Virtual>,
+        b: Source,
+        c: Option<Virtual>,
+    },
     /// `count` bytes, by `rep movsb`.
     CopyMany {
         to: Virtual,
@@ -387,6 +399,8 @@ pub struct Code {
     pub classes: Table<Virtual, Class>,
     /// Bytes for what is passed to others on the stack.
     pub outgoing: u32,
+    /// Registers of 32 bytes are used.
+    pub is_long: bool,
 }
 
 fn read(value: Virtual, needs: Needs) -> Operand {
@@ -413,6 +427,12 @@ impl Source {
         }
     }
 }
+impl Code {
+    /// How many operands `s` is.
+    pub fn operands_of(&self, s: &Source) -> usize {
+        s.operands().len()
+    }
+}
 impl Machine for Code {
     fn blocks(&self) -> &[Span] {
         &self.blocks
@@ -422,7 +442,16 @@ impl Machine for Code {
         let o = |value: Virtual, role, needs| Operand { value, role, needs };
         match &self.instructions[i] {
             Move { to, from } => vec![o(*to, Write, Register), o(*from, Read, Any)],
-            Constant { to, .. } | SetIf { to, .. } => vec![o(*to, Write, Register)],
+            Vector { op, to, a, b, c } => {
+                let role = if op.keeps { Change } else { Write };
+                let first = [o(*to, role, Register)].into_iter().chain(a.map(|v| o(v, Read, Register)));
+                let b = b.operands().into_iter().map(|b| o(b.value, Read, Register));
+                first
+                    .chain(b)
+                    .chain(c.filter(|_| !op.keeps).map(|v| o(v, Read, Register)))
+                    .collect()
+            }
+            Zero { to } | Constant { to, .. } | SetIf { to, .. } => vec![o(*to, Write, Register)],
             Address { to, at } | Load { to, at, .. } | LoadFloat { to, at, .. } => {
                 [o(*to, Write, Register)].into_iter().chain(at.operands()).collect()
             }

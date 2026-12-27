@@ -24,6 +24,9 @@ pub enum Type {
     I64,
     F32,
     F64,
+    /// 16 and 32 bytes, whatever is in them. The only constant is 0.
+    V128,
+    V256,
 }
 impl Type {
     /// Addresses are numbers.
@@ -36,6 +39,8 @@ impl Type {
             Type::I16 => 2,
             Type::I32 | Type::F32 => 4,
             Type::I64 | Type::F64 => 8,
+            Type::V128 => 16,
+            Type::V256 => 32,
         }
     }
     pub fn bits(self) -> u32 {
@@ -44,8 +49,18 @@ impl Type {
     pub fn is_float(self) -> bool {
         matches!(self, Type::F32 | Type::F64)
     }
-    /// The bits that a value of this type may have.
+    pub fn is_vector(self) -> bool {
+        matches!(self, Type::V128 | Type::V256)
+    }
+    /// Floats and vectors have registers of their own.
+    pub fn is_general(self) -> bool {
+        !self.is_float() && !self.is_vector()
+    }
+    /// The bits that a value of this type may have as a constant.
     pub fn mask(self) -> u64 {
+        if self.is_vector() {
+            return 0;
+        }
         u64::MAX >> (64 - self.bits())
     }
 }
@@ -136,8 +151,44 @@ pub enum Convert {
     FloatToSigned,
     FloatToUnsigned,
     FloatToFloat,
+    /// The first bytes of a vector as something shorter: a float, or a vector.
+    Low,
+    /// The other way round. What is in the rest, nobody may ask.
+    Widen,
+}
+/// An instruction of the processor for vectors that only computes, by the fields of its VEX form.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct VectorOp {
+    /// 1, 2, 3: behind 0f, 0f38, 0f3a.
+    pub map: u8,
+    /// 0 to 3: none, 66, f3, f2.
+    pub prefix: u8,
+    pub op: u8,
+    pub wide: bool,
+    /// Works on 32 bytes.
+    pub long: bool,
+    pub number: Option<u8>,
+    /// What stands in the place of the first register: then the result is where the second operand would be.
+    pub digit: Option<u8>,
+    /// The result is where the last operand would be, and that in the place of the result.
+    pub reversed: bool,
+    /// The third operand is where the result will be, as for `a * b + c`; else it is named by the number.
+    pub keeps: bool,
+    pub gives: Type,
 }
 
+impl VectorOp {
+    /// Is its last operand all of a register? Then it may be in memory; others read less there.
+    pub fn reads_all(&self) -> bool {
+        match (self.map, self.prefix, self.op) {
+            (1, 0 | 1, 0x54..=0x59 | 0x5c..=0x5f | 0x51 | 0x14 | 0x15 | 0xc6) => true,
+            (1, 1, 0x60..=0x6d | 0x74..=0x76 | 0xd4 | 0xd5 | 0xd8..=0xdf | 0xe0 | 0xe3..=0xe5 | 0xe8..=0xef) => true,
+            (1, 1, 0xf4..=0xf6 | 0xf8..=0xfe | 0x70) | (1, 2 | 3, 0x70) | (1, 0 | 1, 0xc2) => true,
+            (2, 1, 0x00..=0x0b | 0x1c..=0x1e | 0x28 | 0x29 | 0x37..=0x40) => true,
+            _ => false,
+        }
+    }
+}
 /// What only computes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Pure {
@@ -152,6 +203,8 @@ pub enum Pure {
     Convert(Convert, Type, Value),
     SlotAddress(Slot, i32),
     SymbolAddress(Symbol, i32),
+    /// Its operands: the one that is named in the prefix, the one at the end, and a third one.
+    Vector(VectorOp, [Option<Value>; 3]),
 }
 impl Pure {
     pub fn operands(&self) -> impl Iterator<Item = Value> {
@@ -160,6 +213,7 @@ impl Pure {
             Pure::Unary(_, a) | Pure::Convert(_, _, a) => [Some(a), None, None],
             Pure::Binary(_, a, b) | Pure::Compare(_, a, b) => [Some(a), Some(b), None],
             Pure::Select(a, b, c) => [Some(a), Some(b), Some(c)],
+            Pure::Vector(_, l) => l,
         };
         l.into_iter().flatten()
     }
@@ -172,6 +226,7 @@ impl Pure {
             Pure::Binary(o, a, b) => Pure::Binary(o, f(a), f(b)),
             Pure::Compare(o, a, b) => Pure::Compare(o, f(a), f(b)),
             Pure::Select(a, b, c) => Pure::Select(f(a), f(b), f(c)),
+            Pure::Vector(o, l) => Pure::Vector(o, l.map(|v| v.map(&mut f))),
         }
     }
 }
@@ -369,6 +424,7 @@ impl Func {
             Pure::Const(t, _) | Pure::Convert(_, t, _) => t,
             Pure::Unary(_, a) | Pure::Binary(_, a, _) | Pure::Select(_, a, _) => self.type_of(a),
             Pure::Compare(..) => Type::BOOL,
+            Pure::Vector(o, _) => o.gives,
             Pure::SlotAddress(..) | Pure::SymbolAddress(..) => Type::PTR,
         }
     }
