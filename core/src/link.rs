@@ -334,11 +334,7 @@ pub fn native_libs(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> Native {
         // The libraries of a Mac are in a cache and not in files: only the loader knows whether there is such a one.
         #[cfg(target_os = "macos")]
         if mac && its_name.starts_with('/') {
-            extern "C" {
-                fn dlopen_preflight(p: *const std::ffi::c_char) -> bool;
-            }
-            let c = std::ffi::CString::new(&its_name[..]).unwrap_or_default();
-            if !unsafe { dlopen_preflight(c.as_ptr()) } {
+            if !crate::system::is_library(&its_name) {
                 fail(
                     0,
                     format!(

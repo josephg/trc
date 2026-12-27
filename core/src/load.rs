@@ -495,7 +495,10 @@ fn fill(g: &G, f: &mut From, room: &mut Room) -> std::io::Result<(usize, usize)>
         let size = f.len().max(2 * n);
         let old = room.s;
         room.text(g, size + PAD + 1);
-        g.put_text(room.s, &g.src[old..old + n]);
+        // It may have grown where it is.
+        if room.s != old {
+            g.put_text(room.s, &g.src[old..old + n].to_vec());
+        }
     }
     let (at, e) = (room.s, room.s + n);
     room.s = (e + PAD).min(room.e);

@@ -172,3 +172,32 @@ pub fn pages_there(l: crate::memory::Stretch) -> usize {
     unsafe { mincore(s as *mut u8, e - s, v.as_mut_ptr()) };
     v.iter().filter(|x| **x & 1 != 0).count()
 }
+/// Is there a library with this name for the loader? Those of a Mac are in a cache, and not in files.
+#[cfg(target_os = "macos")]
+pub fn is_library(name: &str) -> bool {
+    extern "C" {
+        fn dlopen_preflight(p: *const std::ffi::c_char) -> bool;
+    }
+    let name = std::ffi::CString::new(name).unwrap_or_default();
+    // SAFETY: the text ends with a zero, as each `CString`.
+    unsafe { dlopen_preflight(name.as_ptr()) }
+}
+/// Has libSystem something with this name?
+#[cfg(target_os = "macos")]
+pub fn in_libsystem(name: &str) -> bool {
+    use std::ffi::{c_char, c_int, c_void};
+    extern "C" {
+        fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+    const RTLD_LAZY: c_int = 1;
+    const RTLD_NOLOAD: c_int = 0x10;
+    let Ok(name) = std::ffi::CString::new(name) else {
+        return false;
+    };
+    // SAFETY: both get strings that end; this program has libSystem itself, so nothing is loaded.
+    unsafe {
+        let library = dlopen(c"/usr/lib/libSystem.B.dylib".as_ptr(), RTLD_LAZY | RTLD_NOLOAD);
+        library.is_null() || !dlsym(library, name.as_ptr()).is_null()
+    }
+}

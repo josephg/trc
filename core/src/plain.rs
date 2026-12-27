@@ -64,7 +64,7 @@ pub fn bytes_of<T: Plain>(x: &T) -> &[u8] {
     bytes(std::slice::from_ref(x))
 }
 /// The rows that lie there, one behind the other.
-pub fn list<T: Plain>(b: &'static [u8]) -> &'static [T] {
+pub fn list<T: Plain>(b: &[u8]) -> &[T] {
     const { assert!(T::WHOLE) };
     assert!(b.as_ptr().cast::<T>().is_aligned() || b.is_empty(), "a list lies at an odd place");
     if b.is_empty() {

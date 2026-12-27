@@ -2,6 +2,7 @@
 //! types, _)`. The shape says which trait, which of its associated types are given and which auto traits are there;
 //! `types` is a tuple of the trait's arguments behind `Self` and then the associated types.
 use super::*;
+use crate::plain::{bytes, list};
 /// With a shape: it is named in an alias, see `see_shape`.
 const IN_ALIAS: u32 = 1 << 31;
 
@@ -32,7 +33,7 @@ impl G {
         let n = self.shapes[d + 1] as usize;
         let tr = self.shapes[d];
         let autos = self.shapes.slice(d + 3 + n, self.shapes[d + 2 + n] as usize);
-        ((tr != NONE).then(|| TraitId::at(tr)), ATyId::slice(self.shapes.slice(d + 2, n)), TraitId::slice(autos))
+        ((tr != NONE).then(|| TraitId::at(tr)), list(bytes(self.shapes.slice(d + 2, n))), list(bytes(autos)))
     }
     pub fn mkshape(&self, tr: Option<TraitId>, items: &[ATyId], autos: &[TraitId]) -> u32 {
         let mut l = vec![tr.map_or(NONE, TraitId::bits), items.len() as u32];

@@ -199,6 +199,22 @@ pub fn od(r: Ref, ty: u8) -> Opd {
 /// An address: wasm local plus offset.
 type At = (u32, i32);
 
+/// Where the code of a fn begins, and its signature.
+#[derive(Clone, Copy)]
+pub struct FnStart {
+    pub at: u32,
+    /// It lies in images: all of it is written.
+    gap: u32,
+    pub sig: Sig,
+}
+crate::plain! {
+    FnStart { at gap sig }
+}
+impl FnStart {
+    fn new(at: u32, sig: Sig) -> FnStart {
+        FnStart { at, gap: 0, sig }
+    }
+}
 pub struct Wasm {
     /// Do panics say what and where? The instruction being compiled; the wasm local with the place of the caller, or
     /// `NONE`.
@@ -213,7 +229,7 @@ pub struct Wasm {
     icache: Vec<(CallableBits, u32, CodeRef)>,
     /// See `pre::quiet`.
     quiet: bool,
-    pub fns: Written<(u32, Sig)>,
+    pub fns: Written<FnStart>,
     pub isigs: Written<Sig>,
     tmp: Vec<Tmp>,
     pub st: Vec<u32>,
@@ -394,7 +410,7 @@ impl Gen for Wasm {
             }
         }
         let l = crate::cg::absorb(&mut self.code, &mut self.relocs, &mut self.sites, (&o.code, &o.relocs, &o.sites));
-        self.fns.to_mut().extend(o.fns.iter().map(|(at, s)| (at + l[0], *s)));
+        self.fns.to_mut().extend(o.fns.iter().map(|f| FnStart::new(f.at + l[0], f.sig)));
         l
     }
     fn depth(&mut self, d: u32) {
@@ -830,10 +846,10 @@ impl Gen for Wasm {
                 }
             }
         }
-        self.fns.to_mut().push((n0, sig));
+        self.fns.to_mut().push(FnStart::new(n0, sig));
     }
     fn sig_at(&self, at: u32) -> u64 {
-        self.fns[self.fns.partition_point(|f| f.0 < at)].1
+        self.fns[self.fns.partition_point(|f| f.at < at)].sig
     }
     fn clone_glue(&mut self, g: &G, t: Ty) {
         let n0 = self.begin();
@@ -1352,7 +1368,7 @@ impl Wasm {
             r.at = r.at + h as u32 - GAP as u32;
         }
         self.code.n = n0 + h + body;
-        self.fns.to_mut().push((n0 as u32, sig));
+        self.fns.to_mut().push(FnStart::new(n0 as u32, sig));
         self.stats.insts += insts;
         self.stats.bytes += self.code.n - n0;
     }

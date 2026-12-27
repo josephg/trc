@@ -83,12 +83,6 @@ macro_rules! keys { ($($(#[$about:meta])* $key:ident $(= $kind:ident)?)*) => { $
         pub const fn at(row: u32) -> Self {
             $key(row)
         }
-        /// Numbers that lie in a table of numbers.
-        #[inline(always)]
-        pub fn slice(l: &[u32]) -> &[Self] {
-            // SAFETY: `repr(transparent)`.
-            unsafe { std::slice::from_raw_parts(l.as_ptr().cast(), l.len()) }
-        }
         /// For images, hashes and bit sets.
         #[inline(always)]
         pub const fn bits(self) -> u32 {
@@ -1030,6 +1024,8 @@ impl From<ConstId> for LinkedBits {
 crate::plain_keys! {
     Def: u32;
     FnId: u32;
+    ATyId: u32;
+    TraitId: u32;
     crate::insts::CodeRef: u32;
     Ty: u32;
     CallableBits: u32;

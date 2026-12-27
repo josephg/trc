@@ -357,7 +357,7 @@ impl<'g> Numbers<'g> {
                     of_fn[f.row()] = first + n as u32;
                 }
             }
-            sigs.extend(fns_in(cgs, b).iter().map(|f| f.1));
+            sigs.extend(fns_in(cgs, b).iter().map(|f| f.sig));
         }
         for &f in &missing {
             of_fn[f.row()] = first_own + (OWN.len() + sigs.len()) as u32;
@@ -441,9 +441,9 @@ fn used_fns(g: &G, cgs: &[Wasm], o: &Order, code_objects: &[(u32, CodeRef)]) -> 
 }
 
 /// The fns in the code of `b`: where each begins, and its signature.
-fn fns_in<'a>(cgs: &'a [Wasm], b: &Batch) -> &'a [(u32, Sig)] {
+fn fns_in<'a>(cgs: &'a [Wasm], b: &Batch) -> &'a [FnStart] {
     let l = &cgs[b.worker as usize].fns;
-    &l[l.partition_point(|f| f.0 < b.start)..l.partition_point(|f| f.0 < b.end)]
+    &l[l.partition_point(|f| f.at < b.start)..l.partition_point(|f| f.at < b.end)]
 }
 
 /// The types of fns that the module names, each once.
@@ -1018,7 +1018,7 @@ fn name_section(
     let bases = long_bases(all);
     let mut number_at = vec![];
     for (i, b) in all.iter().enumerate() {
-        let place = |(k, f): (usize, &(u32, Sig))| (bases[i] as u32 + f.0 - b.start, numbers.of_batch[i] + k as u32);
+        let place = |(k, f): (usize, &FnStart)| (bases[i] as u32 + f.at - b.start, numbers.of_batch[i] + k as u32);
         number_at.extend(fns_in(cgs, b).iter().enumerate().map(place));
     }
     let imports = numbers.imports.iter().map(|i| i.0.split_once('\0').map_or(i.0, |x| x.1));
@@ -1078,7 +1078,7 @@ fn merge(g: &G, cgs: &[Wasm], fnpos: &VArr<FnPlace, FnId>, ours: usize, o: &mut 
     };
     let relocs = |b: &Batch| b.relocs(cgs);
     let code = |b: &Batch| cgs[b.worker as usize].code().part(b.start as usize, b.end as usize);
-    let sigs = |b: &Batch| fns_in(cgs, b).iter().map(|f| f.1);
+    let sigs = |b: &Batch| fns_in(cgs, b).iter().map(|f| f.sig);
     let alike = |is: &[u32], a: &Batch, b: &Batch| {
         let (x, y) = (&cgs[a.worker as usize], &cgs[b.worker as usize]);
         code(a) == code(b)
@@ -1196,12 +1196,12 @@ fn shrink(c: &Wasm, b: &Batch, to: Option<(Stretch, usize)>, value: impl Fn(u32)
         }
     };
     let relocs = &c.relocs()[b.first_reloc as usize..b.end_reloc as usize];
-    let x = c.fns.partition_point(|f| f.0 < b.start);
-    let y = x + c.fns[x..].iter().take_while(|f| f.0 < b.end).count();
+    let x = c.fns.partition_point(|f| f.at < b.start);
+    let y = x + c.fns[x..].iter().take_while(|f| f.at < b.end).count();
     // How much is written, and the next relocation.
     let (mut n, mut r) = (0, 0);
     for i in x..y {
-        let (start, end) = (c.fns[i].0, if i + 1 < y { c.fns[i + 1].0 } else { b.end });
+        let (start, end) = (c.fns[i].at, if i + 1 < y { c.fns[i + 1].at } else { b.end });
         let first = r;
         let mut less = 0;
         while r < relocs.len() && relocs[r].at < end {

@@ -70,8 +70,9 @@ impl G {
 #[derive(Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 #[repr(transparent)]
 pub struct Ty(u32);
-// SAFETY: `t::UNIT`.
-unsafe impl crate::zeroed::Zeroed for Ty {}
+crate::zeroed_by! {
+    Ty = t::UNIT;
+}
 pub const LOCAL: u32 = 1 << 23;
 const BASE: u32 = (1 << 24) - 1;
 /// The length of an array type: a number below 2^31, or a type that stands for it. That is a parameter, in `Fx` also a
