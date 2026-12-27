@@ -482,6 +482,7 @@ pub fn argument(g: &G, mut q: u32, tr: u32) -> u32 {
     if g.tok(q) & 63 == k::LP && ends_operand(g.tok(q - 1)) {
         q += g.tok(q) >> 6;
     }
+    let asks_size = tr == g.lang[La::TSIZED as usize];
     if g.tok(q + 1) & 63 == k::LC && tr != NONE {
         // `S {`, `S::<u8> {`
         let name = if matches!(g.tok(q), k::GT | k::SHR) {
@@ -490,8 +491,12 @@ pub fn argument(g: &G, mut q: u32, tr: u32) -> u32 {
             q
         };
         if g.tok(name) & 63 == k::IDENT {
-            return field_value(g, name, q + 1, tr).unwrap_or(q);
+            let of_size = asks_size.then(|| value_behind_pointer(g, name)).flatten();
+            return of_size.or_else(|| field_value(g, name, q + 1, tr)).unwrap_or(q);
         }
+    }
+    if asks_size && g.tok(q) & 63 == k::IDENT {
+        return value_behind_pointer(g, q).unwrap_or(q);
     }
     if g.tok(q) & 63 != k::RP {
         return q;
@@ -508,6 +513,9 @@ pub fn argument(g: &G, mut q: u32, tr: u32) -> u32 {
     let name = if turbofish { angle - 2 } else { open - 1 };
     if g.tok(name) & 63 != k::IDENT {
         return if args.len() == 1 { args[0] } else { named_type(g, open) };
+    }
+    if let Some(value) = asks_size.then(|| value_behind_pointer(g, name)).flatten() {
+        return value;
     }
     let method = g.tok(name - 1) == k::DOT;
     if let Some(f) = the_fn(g, g.tok(name) >> 6) {

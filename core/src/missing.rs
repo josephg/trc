@@ -148,6 +148,14 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn no_constructor_of_self(&self, q: u32) -> ! {
         let g = self.g;
+        if g.tok(q + 1) == k::PATH && g.tok(q + 2) & 63 == k::LT {
+            // `Self::<u8>(1)`: this name has its arguments.
+            CompileError::new(q + 3, "type arguments are not allowed on self constructor")
+                .with_code(109)
+                .label("type argument not allowed")
+                .beside(q, crate::marks::Extent::Token, "not allowed on self constructor")
+                .raise();
+        }
         let is_called = g.tok(q + 1) & 63 == k::LP;
         let end = if is_called { g.behind_tree(q + 1) } else { q + 1 };
         let msg = "the `Self` constructor can only be used with tuple or unit structs";

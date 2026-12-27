@@ -12,7 +12,7 @@ struct Relaxed<U: ?Sized>(Box<U>);
 
 fn lent() {
     let _ = Lent("x");
-    let _ = Lent(&[1, 2][..]);
+    let _ = Lent(&[1u8, 2][..]);
     let _ = Named { a: "x" };
 }
 

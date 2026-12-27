@@ -17434,12 +17434,14 @@ impl<'g> Fx<'g> {
                 self.call(di(vd), b, 0, dst, gv, want)
             }
             d::CTOR | d::VARIANT => {
+                let asked = self.pending.len();
                 let (ty, fields, n, kind) = self.ctor(vd, own);
                 self.open_ctor(vd);
                 if self.ltat != 0 {
                     self.variant_lifes(vd, ty);
                 }
                 if kind == 2 && nx == k::EQ {
+                    self.pending.truncate(asked);
                     return self.destructure(tk, self.p);
                 }
                 if self.g.adts[self.adt_of(ty).unwrap() as usize].np != 0 && want != NONE && nx != k::DOT {
@@ -17452,6 +17454,8 @@ impl<'g> Fx<'g> {
                     let end = self.p + (self.t() >> 6) + 1;
                     // `*Wrapper(1) = 2` writes to what `deref_mut` gives.
                     if self.g.tok(end) == k::EQ && self.g.tok(tk - 1) != k::STAR {
+                        // No value is made, and nobody would tell what its type is.
+                        self.pending.truncate(asked);
                         return self.destructure(tk, end);
                     }
                     if n == 0 && self.t() >> 6 == 1 && self.is_cenum(ty) {
