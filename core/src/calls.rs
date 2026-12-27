@@ -165,14 +165,11 @@ impl G {
     }
     /// Is it an `extern "C-unwind"`?
     #[cold]
-    pub fn lets_out(&self, mut q: u32) -> bool {
-        while q != 0 && self.tok(q) != kw(s::FN) {
-            q -= 1;
-        }
-        q != 0 && {
-            let t = self.tok(q - 1);
+    pub fn lets_out(&self, f: &Func) -> bool {
+        self.fn_word(f).is_some_and(|word| {
+            let t = self.tok(word - 1);
             t & 63 == k::STR && str_bytes(self.lit(t >> 6), 0).ends_with(b"-unwind")
-        }
+        })
     }
     /// 8 times the number in `ABIS` of the one at `p`, behind `extern`.
     #[cold]
@@ -195,10 +192,7 @@ impl G {
     /// block with thousands of fns is read once, and not from its start for each of them.
     #[cold]
     pub fn fn_abi(&self, sig: u32, body: u32, last: (u32, u8)) -> u8 {
-        let mut q = sig;
-        while q != 0 && self.tok(q) != kw(s::FN) {
-            q -= 1;
-        }
+        let q = self.word_before(sig);
         if q == 0 {
             return 0;
         }
@@ -245,17 +239,14 @@ impl G {
         }
         (self.abi_no(p) / 8) as u8
     }
-    /// Is the fn whose name or parameters are at `q` an `extern "rust-call"`?
+    /// Is `f` an `extern "rust-call"`?
     #[cold]
     #[inline(never)]
-    pub fn rust_call(&self, mut q: u32) -> bool {
-        while q != 0 && self.tok(q) != kw(s::FN) {
-            q -= 1;
-        }
-        q != 0 && {
-            let t = self.tok(q - 1);
+    pub fn rust_call(&self, f: &Func) -> bool {
+        self.fn_word(f).is_some_and(|word| {
+            let t = self.tok(word - 1);
             t & 63 == k::STR && str_bytes(self.lit(t >> 6), 0) == b"rust-call"[..]
-        }
+        })
     }
     /// `#[rustc_legacy_const_generics(..)]` of the fn with signature `q`: which arguments of a call are its constants.
     #[cold]

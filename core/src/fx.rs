@@ -7039,7 +7039,7 @@ impl<'g> Fx<'g> {
             let first = format!("method `{}` has an incompatible type for trait", g.name(f.name));
             CompileError::new(f.sig - 1, first).label(label).raise()
         };
-        if g.feat(crate::mac::UNBOXED) && !f.derived() && g.rust_call(tf.sig) != g.rust_call(f.sig) {
+        if g.feat(crate::mac::UNBOXED) && !f.derived() && g.rust_call(tf) != g.rust_call(f) {
             incompatible("only one of them is `extern \"rust-call\"`");
         }
         if tf.np - tf.nig != f.np - f.nig {
@@ -23605,7 +23605,7 @@ impl<'g> Fx<'g> {
         }
         self.impls = 0;
         if g.feat(crate::mac::UNBOXED)
-            && g.rust_call(fun.sig)
+            && g.rust_call(fun)
             && !(n == 1 + fun.has_self as u32 && {
                 let t = out[out.len() - 1];
                 t == t::UNIT
@@ -23654,7 +23654,7 @@ impl<'g> Fx<'g> {
             t::UNIT
         };
         if fun.asyn {
-            fun.ret = self.future_of(fun.ret, fun.sig, g.flow_of(fun.sig), tr, if fun.body == 0 { NONE } else { own });
+            fun.ret = self.future_of(fun.ret, fun.sig, g.flow_of(fun), tr, if fun.body == 0 { NONE } else { own });
         }
         (self.impls, fun.opaques) = (0, self.chain.1);
         if fun.opaques != 0 && fun.cabi {
@@ -24209,13 +24209,13 @@ impl<'g> Fx<'g> {
             self.b.lib = self.checks(fun);
         }
         if fun.track && self.g.loud && !self.g.rt {
-            self.b.def = self.g.srcpos(self.g.fn_start(fun.sig));
+            self.b.def = self.g.srcpos(self.g.fn_start(fun));
         }
         self.unw = self.bdr && (g.unwind || g.unwinds && g.in_lib(fun.module));
         if g.unwinds && fun.cabi && !fun.derived() {
             self.b.stop = if f as u32 == g.lang[La::UNWDROP as usize] {
                 crate::unwind::kind::DROP
-            } else if !g.lets_out(fun.sig)
+            } else if !g.lets_out(fun)
                 && (!g.in_core(fun.module) || fun.module == g.fns[g.lang[La::UNWPERS as usize] as usize].module)
             {
                 crate::unwind::kind::ABORT
@@ -24272,7 +24272,7 @@ impl<'g> Fx<'g> {
                 }
                 self.vars.push(E::new(*ty, *v));
             }
-            let kind = g.flow_of(fun.sig);
+            let kind = g.flow_of(fun);
             let (out, d) = (if kind == CORO { self.aout } else { t::UNIT }, self.rdst);
             let e = self.coroutine(
                 Flow { kind, yt: self.aout, rt: NONE },

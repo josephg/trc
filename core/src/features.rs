@@ -223,7 +223,7 @@ impl G {
     pub fn level(&self, f: u32) -> u32 {
         let mut l: Vec<String> = self.features.clone();
         if f != u32::MAX {
-            self.features_of(self.fns[f as usize].sig, &mut l);
+            self.features_of(&self.fns[f as usize], &mut l);
         }
         let has = |n: &str| l.iter().any(|x| x == n);
         ["avx512bw", "avx512f", "avx2", "avx", "sse4.2", "sse4.1", "ssse3"]
@@ -236,14 +236,14 @@ impl G {
     pub fn has_feature(&self, f: u32, n: &str) -> bool {
         let mut l: Vec<String> = self.features.clone();
         if f != u32::MAX {
-            self.features_of(self.fns[f as usize].sig, &mut l);
+            self.features_of(&self.fns[f as usize], &mut l);
         }
         l.iter().any(|x| x == n)
     }
-    /// The features that the fn with parameters at `sig` says it has.
-    fn features_of(&self, sig: u32, l: &mut Vec<String>) {
+    /// The features that fn `f` says it has.
+    fn features_of(&self, f: &Func, l: &mut Vec<String>) {
         // Back over the attributes, to where the item before ends.
-        let mut p = self.fn_start(sig);
+        let mut p = self.fn_start(f);
         while p > 1 && self.tok(p - 1) & 63 == k::RB {
             let (mut q, mut d) = (p - 1, 1);
             while d != 0 && q > 0 {
@@ -259,7 +259,7 @@ impl G {
             }
             p = q - 1;
         }
-        crate::attr::each(self, p, sig, &mut |p, end| {
+        crate::attr::each(self, p, f.sig, &mut |p, end| {
             if self.name(self.tok(p) >> 6) == "target_feature" {
                 names(self, p, end, &mut |_, n| add(self.target.arch, n, l));
             }
@@ -274,9 +274,9 @@ impl G {
             return true;
         }
         let (mut l, mut have) = (vec![], vec![]);
-        self.features_of(self.fns[to as usize].sig, &mut l);
+        self.features_of(&self.fns[to as usize], &mut l);
         if from != u32::MAX {
-            self.features_of(self.fns[from as usize].sig, &mut have);
+            self.features_of(&self.fns[from as usize], &mut have);
         }
         l.iter().all(|x| have.contains(x))
     }

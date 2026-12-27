@@ -6242,17 +6242,28 @@ impl G {
         }
         q
     }
-    /// Where the fn whose name or parameters are at `sig` begins: at its first qualifier.
-    #[cold]
-    pub fn fn_start(&self, sig: u32) -> u32 {
-        // The compiler's own have no text.
-        if sig == 0 {
-            return 0;
-        }
-        let mut q = sig;
-        while self.tok(q) != kw(s::FN) {
+    /// The last `fn` at or before `q`, or 0. If a fn that is written has its name or its parameters there it is its
+    /// own; who has a `Func` asks `fn_word`.
+    pub fn word_before(&self, mut q: u32) -> u32 {
+        while q != 0 && self.tok(q) != kw(s::FN) {
             q -= 1;
         }
+        q
+    }
+    /// The `fn` of `f`. The compiler's own have none, and those that are derived: these have the place of their type,
+    /// and what is written before that belongs to others.
+    pub fn fn_word(&self, f: &Func) -> Option<u32> {
+        if f.derived() {
+            return None;
+        }
+        Some(self.word_before(f.sig)).filter(|word| *word != 0)
+    }
+    /// Where `f` begins, at its first qualifier, or 0 if it has no text.
+    #[cold]
+    pub fn fn_start(&self, f: &Func) -> u32 {
+        let Some(mut q) = self.fn_word(f) else {
+            return 0;
+        };
         loop {
             let t = self.tok(q - 1);
             if t & 63 == k::KW && matches!(t >> 6, s::UNSAFE | s::CONST | s::ASYNC | s::EXTERN | s::PUB)

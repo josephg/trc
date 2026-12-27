@@ -96,16 +96,11 @@ pub fn may_impl(g: &G, t: &Trait, m: u32) -> bool {
     };
     g.sees(of, g.real(m))
 }
-/// Is the fn of a trait whose parameters are at `sig` a `final fn`?
-pub fn is_final(g: &G, sig: u32) -> bool {
-    // The compiler's own have no text.
-    if sig == 0 {
+/// Is `f`, a fn of a trait, a `final fn`?
+pub fn is_final(g: &G, f: &Func) -> bool {
+    let Some(mut q) = g.fn_word(f) else {
         return false;
-    }
-    let mut q = sig;
-    while g.tok(q) != kw(s::FN) {
-        q -= 1;
-    }
+    };
     while matches!(g.tok(q - 1) & 63, k::STR) || matches!(g.tok(q - 1), x if x == kw(s::EXTERN) || x == kw(s::UNSAFE)) {
         q -= 1;
     }
