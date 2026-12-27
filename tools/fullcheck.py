@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """fullcheck.py COMPILER FILES.. [-j JOBS] : do the quick paths of the borrow checker change any answer?
 
-The checker clears most bodies by a short look (calls that lend for their own time only, `straight`, `calm`, `risky`). Each program is compiled as usual
+The checker clears most bodies by a short look (calls that lend for their own time only, `straight`, `short`, `calm`). Each program is compiled as usual
 and with -C borrowck=full, which takes none of them, and the errors are compared.
   MISSED     only the full check finds an error: a quick path has cleared what it must not
   HIDDEN     only the full check is undecided: there is something that it cannot answer, and nobody sees it

@@ -6488,7 +6488,8 @@ impl Inl {
         }
         self.finish(b);
         if *crate::verify::ON {
-            crate::verify::verify(g, &self.s.out.ir(), "after inlining");
+            let sized = self.opt.has(crate::opt::VALUES) && self.opt.has(crate::opt::JUMPS);
+            crate::verify::verify(g, &self.s.out.ir(), sized, "after inlining");
         }
     }
     /// Is there something in `b` that is dropped in a way this cannot deal with?

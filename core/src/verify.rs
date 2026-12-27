@@ -1,7 +1,8 @@
 //! Checks the result of `inline.rs`, in debug builds and with `VERIFY` in the environment (the fuzzers set it; 2:
 //! prints the body): every value is made before it is used and on every way there, uses, ranges and labels are right,
-//! and types are known. Locals that are read and never set are no fault: the payload of a value that is always `None`
-//! is one.
+//! and types are known; and all that the passes and codegen take for granted: a pass that breaks such a rule makes
+//! wrong code without a word, and mostly somewhere else. Who writes one that relies on a new rule adds it here. Locals
+//! that are read and never set are no fault: the payload of a value that is always `None` is one.
 use crate::inline::{
     each_ref, kept_from_registers,
     select::{IF, UNLESS},
@@ -11,7 +12,7 @@ use crate::{glob::*, ir::*};
 pub static ON: std::sync::LazyLock<bool> =
     std::sync::LazyLock::new(|| cfg!(debug_assertions) || std::env::var_os("VERIFY").is_some());
 
-pub fn verify(g: &G, b: &Ir, what: &str) {
+pub fn verify(g: &G, b: &Ir, sized: bool, what: &str) {
     let mut wrong: Vec<String> = vec![];
     let n = b.insts.len();
     let (mut uses, mut refs, mut made) = (vec![0u32; n], vec![0u32; b.labels.len()], vec![0u32; n]);
@@ -215,6 +216,7 @@ pub fn verify(g: &G, b: &Ir, what: &str) {
             _ => {}
         }
     }
+    taken_for_granted(g, b, sized, &mut wrong);
     if b.at.windows(2).any(|w| w[0].i >= w[1].i) || b.at.last().is_some_and(|a| a.i as usize >= n) {
         wrong.push("the places of panics are not in order".into());
     }
@@ -258,5 +260,124 @@ pub fn verify(g: &G, b: &Ir, what: &str) {
         }
         wrong.truncate(12);
         fail(0, format!("internal: {what}: {}", wrong.join("; ")));
+    }
+}
+
+/// What codegen and the passes rely on, each at one place, and never look at.
+/// `sized`: nothing is left of branches for values of other sizes, as `transmute` has them.
+fn taken_for_granted(g: &G, b: &Ir, sized: bool, wrong: &mut Vec<String>) {
+    let known = |t: Ty| t != NONE && mods(t) & LOCAL == 0 && t & LOCAL == 0;
+    let size = |t: Ty| g.layout(res(g, b.ltres, t)).size as u64;
+    // How long local `l` is, if it is in memory and has a size of its own.
+    let room = |l: usize| {
+        let x = b.locals.get(l)?;
+        if l > 0 && b.locals[l - 1].flags & PAIR != 0 {
+            return Some(g.pw as u64);
+        }
+        if x.flags & PAIR != 0 {
+            return Some(2 * g.pw as u64);
+        }
+        if x.ty == NONE {
+            return None;
+        }
+        (known(x.ty) && !g.no_size(res(g, b.ltres, x.ty))).then(|| size(x.ty))
+    };
+    let mut place = vec![0; b.labels.len()];
+    for (p, i) in b.insts.iter().enumerate() {
+        if i.op == op::LABEL {
+            place[i.a as usize] = p as u32;
+        }
+    }
+    for (p, i) in b.insts.iter().enumerate() {
+        // `n` bytes at `r` + `off` are copied or filled. Of single loads and stores nothing can be said: `transmute`
+        // and the like have branches for values of other sizes, which are never taken.
+        let within = |wrong: &mut Vec<String>, r: Ref, off: u32, n: u64| {
+            if sized && r != NOREF && rk(r) == ADDR && room(ri(r)).is_some_and(|m| off as u64 + n > m) {
+                wrong.push(format!("%{p}: {n} bytes at l{} + {off}, which is not as long", ri(r)));
+            }
+        };
+        match i.op {
+            // Codegen looks for it behind the call, in the second register.
+            op::RET2 if p == 0 || !matches!(b.insts[p - 1].op, op::CALL | op::CALLG) => {
+                wrong.push(format!("%{p}: a second result that is not behind its call"));
+            }
+            op::COPY if known(i.ty) => {
+                let e = &b.extra[i.a as usize..];
+                let n = size(i.ty);
+                within(wrong, e[0], e[1], n);
+                within(wrong, e[2], e[3], n);
+                // It goes in any order, but for one that is read before anything is written.
+                if i.x & WHOLE == 0 && e[0] == e[2] && e[1] != e[3] && (e[1].abs_diff(e[3]) as u64) < n {
+                    wrong.push(format!("%{p}: copies a part over itself"));
+                }
+            }
+            op::FILL if known(i.ty) => {
+                let e = &b.extra[i.a as usize..];
+                within(wrong, e[0], e[1], size(i.ty) * e[3] as u64);
+            }
+            op::CALL | op::CALLG => {
+                let e = &b.extra[i.b as usize..];
+                let n = (e[0] & NARGS) as usize;
+                // The callee writes its result while it may still read what it got.
+                if e[1] != NOREF
+                    && rk(e[1]) == ADDR
+                    && known(i.ty)
+                    && !kept_from_registers(g, e, res(g, b.ltres, i.ty))
+                    && e[2..2 + n].contains(&e[1])
+                {
+                    wrong.push(format!("%{p}: its result goes to the place of an argument"));
+                }
+            }
+            op::SET if rk(i.b) == TMP && i.b != NOREF => {
+                let value = b.insts[ri(i.b)];
+                // A comparison has the type of what it compares, an address that of what is there.
+                let from = match value.op {
+                    op::EQ..=op::GE | op::ISVAR => t::BOOL,
+                    op::ELEM | op::FIELD | op::PADD => t::USIZE,
+                    _ => value.ty,
+                };
+                let to = b.locals[i.a as usize].ty;
+                let is_float = |t: Ty| known(t) && g.layout(res(g, b.ltres, t)).kind & FL != 0;
+                if known(to) && known(from) && is_float(to) != is_float(from) {
+                    wrong.push(format!("%{p}: a float and an integer in one local"));
+                }
+            }
+            _ => {}
+        }
+        // The flags that it sets have to get to the branch.
+        let is_test = (op::EQ..=op::GE).contains(&i.op) || i.op == op::ISVAR;
+        if is_test && i.x == FUSED {
+            let next = b.insts.get(p + 1);
+            let is_read =
+                next.is_some_and(|n| matches!(n.op, op::BRT | op::BRF | op::WHEN) && n.a == mk(TMP, p as u32));
+            if !is_read || i.uses != 1 {
+                wrong.push(format!("%{p}: a test that is not before the only branch on it"));
+            }
+        }
+        // Values from before a loop are there in all of it: nothing gets in but at its start.
+        if matches!(i.op, op::JMP | op::BRT | op::BRF) {
+            let to = place[if i.op == op::JMP { i.a } else { i.b } as usize];
+            let is_start = |l: &LoopRange| b.insts[l.start as usize..to as usize].iter().all(|i| i.op == op::NOP);
+            let enters =
+                |l: &LoopRange| l.start < to && to < l.end && !(l.start..l.end).contains(&(p as u32)) && !is_start(l);
+            if b.loops.iter().skip(1).any(enters) {
+                wrong.push(format!("%{p}: jumps into a loop"));
+            }
+        }
+    }
+    for (k, l) in b.loops.iter().enumerate().skip(1) {
+        let apart = |o: &LoopRange| o.end <= l.start || l.end <= o.start;
+        let nested = |o: &LoopRange| o.start <= l.start && l.end <= o.end;
+        if l.start > l.end || !b.loops[1..k].iter().all(|o| apart(o) || nested(o)) {
+            wrong.push(format!("the loop from %{} is neither within another one nor apart", l.start));
+        }
+    }
+    if b.due.windows(2).any(|w| w[0].0 > w[1].0) {
+        wrong.push("what is due in a panic is not in order".into());
+    }
+    let is_node = |k: u32, below: usize| k == NONE || (k as usize) < below;
+    if b.due.iter().any(|d| !is_node(d.1, b.nodes.len())) || b.nodes.iter().enumerate().any(|(k, n)| !is_node(n.up, k))
+    {
+        wrong.push("what is due in a panic leads nowhere".into());
     }
 }
