@@ -172,6 +172,17 @@ def clone_of_pairs(folder, compiler):
     return compare("clone of 26 levels of pairs, and of a string", seconds(folder, compiler, "pairs", text), seconds(folder, compiler, "string", other), 3)
 
 
+def captured_variables(folder, compiler):
+    """Each use of a captured variable was looked for among all those before it, and what was noted of each was looked through
+    after each statement."""
+    count = 16000
+    made = "".join(f"let v{i} = Box::new({i}u64);\n" for i in range(count)) + "let mut sum = 0u64;\n"
+    used = "".join(f"sum += *v{i};\n" for i in range(count))
+    closure = seconds(folder, compiler, "closure", f"fn main() {{ {made} let mut f = || {{ {used} }}; f(); assert!(sum > 0); }}")
+    plain = seconds(folder, compiler, "body", f"fn main() {{ {made} {used} assert!(sum > 0); }}")
+    return compare("a closure that uses 16000 variables, and the same without one", closure, plain, 3)
+
+
 def read_once(folder, compiler):
     """A program with an `env!` or `include_str!` that a macro makes was compiled twice, with all that it needs of other crates."""
     source = os.path.join(folder, "once.rs")
@@ -188,7 +199,7 @@ def read_once(folder, compiler):
 def main():
     compiler = [os.path.abspath(sys.argv[1]), *sys.argv[2:]]
     with tempfile.TemporaryDirectory() as folder:
-        tests = [included_files, loops, calls_in_an_expansion, file_in_an_expansion, bounds_that_name_bounds, endless_recursion, circle_of_calls, calls_of_c, borrows_in_a_let, macros_in_a_let, clone_of_pairs, read_once]
+        tests = [included_files, loops, calls_in_an_expansion, file_in_an_expansion, bounds_that_name_bounds, endless_recursion, circle_of_calls, calls_of_c, borrows_in_a_let, macros_in_a_let, clone_of_pairs, captured_variables, read_once]
         results = [test(folder, compiler) for test in tests]
     sys.exit(not all(results))
 

@@ -400,6 +400,7 @@ impl Fx<'_> {
                 self.unsure = false;
                 let r = self.ahead(|s| s.prom_primary(q));
                 self.p = p;
+                self.unsure = false;
                 let Some(end) = r else { return false };
                 end
             }
@@ -435,9 +436,13 @@ impl Fx<'_> {
     }
     /// Is what the operand of `&` at `q` begins with there for ever, as in `&[][..]`, `&CONST[i]` and `&mut []`?
     pub(super) fn lasting(&mut self, q: u32, m: bool) -> bool {
+        self.lasts_or_not(q, m) == Some(true)
+    }
+    /// The same; `None` if it is not known.
+    pub(super) fn lasts_or_not(&mut self, q: u32, m: bool) -> Option<bool> {
         let t = self.g.tok(q);
         if t & 63 == k::LB && self.g.tok(q + 1) & 63 == k::RB || !m && self.in_const(q) {
-            return true;
+            return Some(true);
         }
         let p = self.p;
         self.unsure = false;
@@ -449,7 +454,9 @@ impl Fx<'_> {
                 .is_some()
             || t & 63 == k::LB && self.prom_len(q, q + (t >> 6) + 1) == Some(0);
         self.p = p;
-        r
+        // The next `&` would take it for its own.
+        let unsure = std::mem::take(&mut self.unsure);
+        (r || !unsure).then_some(r)
     }
     /// Does the value of the operand that begins at `q`, of type `ty` and without lifetimes, end with its statement
     /// when a method borrows it? A constant does not.
@@ -465,7 +472,7 @@ impl Fx<'_> {
         {
             return false;
         }
-        !self.lasting(q, m) && !self.unsure
+        self.lasts_or_not(q, m) == Some(false)
     }
     /// Is the operand that begins at `q`, of type `ty`, a constant that is promoted, and the method that is called at
     /// the cursor the first of it?
@@ -550,7 +557,14 @@ impl Fx<'_> {
                     let i = if lit {
                         (g.tok(q + 1) >> 6) as i128
                     } else {
-                        self.prom_val(q + 1).filter(|e| e.0 == end)?.1
+                        let known = self.prom_val(q + 1).filter(|e| e.0 == end);
+                        if known.is_none() {
+                            // For rustc this may be a constant: it works out `[1, 2][0 + 1]`, and `CONST[i]` always is
+                            // one.
+                            let of_const = first && crate::mac::path_start(g.tok(p));
+                            self.unsure |= of_const || self.prom_expr(q + 1) == Some(end);
+                        }
+                        known?.1
                     };
                     if n.map_or(!lit, |n| i as u128 >= n as u128) {
                         return None;

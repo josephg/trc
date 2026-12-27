@@ -10,13 +10,12 @@ use crate::{
     mac::CTX,
     why::{explained, Cause},
 };
-use std::{
-    collections::HashMap,
-    sync::{
-        atomic::{AtomicBool, AtomicU8, Ordering::Relaxed},
-        Mutex,
-    },
+use std::sync::{
+    atomic::{AtomicBool, AtomicU8, Ordering::Relaxed},
+    Mutex,
 };
+
+type HashMap<K, V> = std::collections::HashMap<K, V, crate::glob::Bh>;
 
 pub const ALLOW: u8 = 1;
 pub const WARN: u8 = 2;
@@ -817,7 +816,9 @@ impl Lints {
     #[cold]
     pub fn may_want(&self, l: u8) -> bool {
         self.wants(l)
-            || !self.looked && (SEEN.load(Relaxed) != 0 || SAID.get().is_some_and(|s| s.all || !s.levels.is_empty()))
+            || !self.looked
+                && self.cap != ALLOW
+                && (SEEN.load(Relaxed) != 0 || SAID.get().is_some_and(|s| s.all || !s.levels.is_empty()))
     }
     fn wanted(&mut self, l: u8, lvl: u8) {
         if lvl < WARN {
