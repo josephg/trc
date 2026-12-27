@@ -2424,7 +2424,7 @@ impl Maker<'_, '_> {
     fn required(&mut self, s: &mut Lives, tr: TraitId, lifes: &[u32], of: &[Full], tk: u32) {
         // Those that a closure takes and gives are not in its type.
         let hold = |x: &Full| x.l.len() + s.clos.contains_key(&x.ty) as usize;
-        if lifes.len() + of.iter().map(hold).sum::<usize>() > 1 {
+        if lifes.len() + of.iter().map(hold).sum::<usize>() > 0 {
             self.impl_asks(s, tr, lifes, of, tk);
         }
     }
@@ -4376,21 +4376,21 @@ impl Maker<'_, '_> {
             }
             let l = g.trargs(b.tr.expect_trait(), &b.args).to_vec();
             if x.np < 2 && x.lt == 0 {
+                let around = self.given.replace(sig.clone());
+                // `where Access<'a>: Any` says which lifetimes it means.
+                let said = sig.whole.iter().find(|a| a.who == l[0] && b.tr == a.tr);
+                let who = match said.and_then(|a| self.bound_whole(a)) {
+                    Some(p) => self.asked(s, &p, l[0], own, parts, args),
+                    None => whole(self, s, l[0]),
+                };
+                self.given = around;
+                let Some(who) = who else { return };
+                let who = [who];
                 // `where &'a T: Tr` may be why the bound holds.
                 if here.whole.iter().any(|a| b.tr == a.tr) {
-                    let around = self.given.replace(sig.clone());
-                    // `where Access<'a>: Any` says which lifetimes it means.
-                    let said = sig.whole.iter().find(|a| a.who == l[0] && b.tr == a.tr);
-                    let who = match said.and_then(|a| self.bound_whole(a)) {
-                        Some(p) => self.asked(s, &p, l[0], own, parts, args),
-                        None => whole(self, s, l[0]),
-                    };
-                    self.given = around;
-                    if let Some(who) = who {
-                        self.by_ask(s, here, b.tr.expect_trait(), &[], &[who], tk);
-                    }
+                    self.by_ask(s, here, b.tr.expect_trait(), &[], &who, tk);
                 }
-                return;
+                return self.required(s, b.tr.expect_trait(), &[], &who, tk);
             }
             // `I: Compare<char> + Compare<&'a str>`: the one for these types.
             let ask = sig
