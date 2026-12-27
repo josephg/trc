@@ -10554,6 +10554,12 @@ impl<'g> Fx<'g> {
             }
         }
         if self.dynamic(iw) {
+            if kf >= CPTR && self.is_var(i_f) {
+                if let Some(of) = self.pointee_before_cast(i_f) {
+                    self.unify(i_f, of);
+                    return self.to_dyn(e, w, iw, of);
+                }
+            }
             self.guess_dyn(i_f);
         }
         if self.unify(iw, i_f) {
@@ -11327,6 +11333,15 @@ impl<'g> Fx<'g> {
             mods(ptr) != 0 && self.sh(self.der(ptr).1) == pointee
         };
         self.anys.iter().any(|(_, to, _)| leads_there(*to)) || self.casts.iter().any(|(to, ..)| leads_there(*to))
+    }
+    /// What `p` of a cast `p as *mut _` points to, if `pointee` is this `_` and `p` is thin: where a `*mut dyn Trait`
+    /// is wanted, the first may already be one or not, the value is the same.
+    #[cold]
+    fn pointee_before_cast(&self, pointee: Ty) -> Option<Ty> {
+        let leads_there = |ptr: Ty| mods(ptr) != 0 && self.sh(self.der(ptr).1) == pointee;
+        let from = self.anys.iter().find(|x| leads_there(self.sh(x.1))).map(|x| self.sh(x.0))?;
+        let of = self.sh(self.der(from).1);
+        (!self.is_var(of) && !self.is_open_ptr(from) && self.cls(from) == Cls::Scalar).then_some(of)
     }
     /// The raw pointer `e` as `*mut _`: what comes later may say what `_` is, and else it is what `e` points to.
     #[cold]
