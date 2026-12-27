@@ -40,6 +40,14 @@ pub struct Fun {
     pub gt: u32,
     pub tr: u32,
     pub inl: u8,
+    /// In an `extern` block: what that says, by its number in `calls::ABIS`.
+    pub abi: u8,
+}
+/// What an `extern` block says of all fns in it: bits for `Fun::tr`, and `Fun::abi`.
+#[derive(Clone, Copy)]
+struct Extern {
+    tr: u32,
+    abi: u8,
 }
 const NOCONST: [&str; 2] =
     ["functions in traits cannot be declared const", "functions in trait impls cannot be declared const"];
@@ -1007,8 +1015,9 @@ impl<'g> Collect<'g> {
         self.eat(kw(s::EXTERN));
         let win = if g.is_win(self.p) { WIN } else { 0 };
         // Is it an ABI of C?
-        let c;
-        (self.p, c) = g.abi(self.p);
+        let (word, c);
+        word = self.p;
+        (self.p, c) = g.abi(word);
         if h.konst && self.t() != kw(s::FN) {
             fail(self.p, "expected `fn`");
         }
@@ -1024,7 +1033,8 @@ impl<'g> Collect<'g> {
         if h.first != h.start && g.target.arch == crate::target::Arch::Wasm32 {
             self.from = attr::import_module(g, h.first, h.start);
         }
-        self.block(h.first, |x, e| x.extern_items(e, uns, if c { win } else { RUST }));
+        let of = Extern { tr: if c { win } else { RUST }, abi: (g.abi_no(word) / 8) as u8 };
+        self.block(h.first, |x, e| x.extern_items(e, uns, of));
         self.from = None;
     }
     /// One that is not `extern`. An intrinsic may be without a body.
@@ -1825,7 +1835,7 @@ impl<'g> Collect<'g> {
         }
     }
     /// `un`: of an `unsafe extern` block, whose items may say `safe` or `unsafe`.
-    fn extern_items(&mut self, end: u32, un: bool, abi: u32) -> bool {
+    fn extern_items(&mut self, end: u32, un: bool, of: Extern) -> bool {
         while self.p < end {
             let first = self.p;
             let flags = self.attrs();
@@ -1837,7 +1847,7 @@ impl<'g> Collect<'g> {
                 return false;
             }
             if flags & PROC != 0 {
-                if !self.foreign_in(first, &mut |c, e| c.extern_items(e, un, abi)) {
+                if !self.foreign_in(first, &mut |c, e| c.extern_items(e, un, of)) {
                     return false;
                 }
                 continue;
@@ -1846,7 +1856,7 @@ impl<'g> Collect<'g> {
                 && !self.safety()
                 && at_mac(self.g, self.p)
             {
-                if !self.mac_in(flags, &mut |c, e| c.extern_items(e, un, abi)) {
+                if !self.mac_in(flags, &mut |c, e| c.extern_items(e, un, of)) {
                     return false;
                 }
                 continue;
@@ -1895,8 +1905,9 @@ impl<'g> Collect<'g> {
             if self.g.name(n).starts_with("__enzyme_") {
                 self.g.gate(at, "link_enzyme_intrinsics");
             }
+            self.o.fns[di(f)].abi = of.abi;
             self.o.fns[di(f)].tr |=
-                if safe { 0 } else { UNSAFE } | abi | if flags & attr::TRACK != 0 { TRACKED } else { 0 };
+                if safe { 0 } else { UNSAFE } | of.tr | if flags & attr::TRACK != 0 { TRACKED } else { 0 };
             if flags & attr::SYMBOL != 0 {
                 self.symbol(first, start, f, true);
             }
@@ -2262,6 +2273,7 @@ impl<'g> Collect<'g> {
             gt,
             tr: if self.g.is_async(at) { ASYNC } else { 0 },
             inl,
+            abi: 0,
         });
         (name, mkdef(d::FN, self.o.fns.len() as u32 - 1))
     }
