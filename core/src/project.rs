@@ -170,6 +170,13 @@ static CRATE: [OnceLock<&'static G>; shared::CRATES] = [const { OnceLock::new() 
 pub fn table_of(no: u16) -> &'static G {
     CRATE[no as usize].get().expect("a crate that is not there yet")
 }
+/// Who reads the bodies of the crate with window `no`: that crate, or for 0, the library, the empty one that stands on it.
+pub fn owner(no: u16) -> &'static G {
+    match no {
+        0 => GROUND.get().expect("the library comes first"),
+        no => table_of(no),
+    }
+}
 /// An empty crate that stands on the library: all others begin with what it has.
 static GROUND: OnceLock<&'static G> = OnceLock::new();
 unsafe impl Sync for Left {}

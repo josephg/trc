@@ -727,13 +727,14 @@ pub fn body_slot(g: &G, f: u32) -> &Slot {
 pub fn dep_body<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
     let slot = body_slot(g, f);
     // One of another crate of a project is read as that crate does, which checks it: nobody will do that later.
-    if g.win.no != 0 && f >= g.win.first_row() {
+    // The same for the library: what is made for a body, such as the constants in it, belongs to the crate that reads it.
+    if g.win.no != 0 {
         if let Some(k) = slot.now() {
             return k as *const ir::Kept;
         }
         let no = crate::shared::crate_of_row(f);
         if no != g.win.no {
-            let owner = crate::project::table_of(no);
+            let owner = crate::project::owner(no);
             // What is wrong in it is for that crate to tell.
             let read = guard(|| image::at_home(|| fx::with_kept(owner, true, |fx| dep_body(owner, f, fx))));
             return read.unwrap_or_else(|_| fail(0, ELSEWHERE));
