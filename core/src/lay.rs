@@ -2206,6 +2206,10 @@ impl Fx<'_> {
     pub(super) fn asks_at(&mut self, it: ATyId, f: FnId, sig: &Sig) -> Vec<Ask> {
         let (g, fun) = (self.g, &self.g.fns[f]);
         let start = g.atys[it].tok;
+        // The future of an `async fn` has no text that says anything of it: see `Sig::out`.
+        if g.tok(start) != kw(s::IMPL) {
+            return vec![];
+        }
         let laid = self.read_in(fun.module, |fx| {
             fx.enter_fn(fun);
             let mut hidden = vec![];
