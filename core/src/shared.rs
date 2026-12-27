@@ -273,7 +273,7 @@ impl G {
                 x[s..].iter().take_while(|y| y.0 == tr).map(|y| y.1).collect::<Vec<_>>()
             };
             l.extend(of(LIBRARY.get_or_init(|| by_trait(self, 0, ground_len(12)))));
-            for c in self.sees.list.iter().filter_map(|c| crate::project::left(*c)) {
+            for c in self.left_below() {
                 l.extend(of(&c.by_trait));
             }
         }

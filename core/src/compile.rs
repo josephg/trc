@@ -311,12 +311,7 @@ fn program<C: Gen + 'static>(
         return Err(Stop::More);
     }
     all_there(g)?;
-    let warnings = lints(g, &errs);
-    let r = errs.tell(g);
-    for e in &warnings {
-        tell(g, "warning", e);
-    }
-    r?;
+    tell_all(g, &errs)?;
     clock.mark("bodies");
     put_together::<C>(g, o, threads, clock)
 }
@@ -405,6 +400,11 @@ fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize,
         }
         roots = missing.into_iter().map(CodeRef::of_instance).collect();
     };
+    // Constants without a value count also where only code names them that is never made.
+    if *g.strict {
+        errs.list().extend(mention::walk(g, false));
+        errs.tell(g)?;
+    }
     let cgs = g.codes.all::<C>();
     reached_errors(g, cgs, &order, &places)?;
     let (p, n) = told(g, guard(|| C::link(g, cgs, &[], &places, order, threads)))?;
@@ -420,6 +420,11 @@ fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize,
     Ok(())
 }
 
+/// Has a program with these options other checks than an image that is `bare`, for overflow or of `ub_checks()`?
+pub fn has_other_checks(o: &opts::Opts, bare: bool) -> bool {
+    o.opt.has(opt::WRAP) != bare || (o.asserts && !o.routines) == bare
+}
+
 /// Checks the bodies of a library of a project, whose signatures are known.
 pub fn check<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize) -> Result<(), Stop> {
     let errs = Errors::default();
@@ -427,7 +432,17 @@ pub fn check<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize) ->
     let bodies = Bodies::<C>::compile(g, &only, &Size::of(g), threads, false, &errs);
     bodies.check_rest(&only);
     all_there(g)?;
-    errs.tell(g)
+    tell_all(g, &errs)
+}
+
+/// The errors and what the lints have found, once all bodies of the crate are checked.
+fn tell_all(g: &'static G, errs: &Errors) -> Result<(), Stop> {
+    let warnings = lints(g, errs);
+    let r = errs.tell(g);
+    for e in &warnings {
+        tell(g, "warning", e);
+    }
+    r
 }
 
 /// `e` ends the reading of the declarations. A lenient go is the last one; before it this error is not told yet.
@@ -873,7 +888,11 @@ fn enter(g: &'static G, job: &Job, plan: &Plan, at: image::Free) {
     }
     // No code of an image fits if the program is made otherwise.
     let bare = job.base.as_ref().is_some_and(|b| b.bare());
-    if g.opt.has(opt::WRAP) != bare || g.ub == bare {
+    if if plan.making {
+        g.opt.has(opt::WRAP) != bare || g.ub == bare
+    } else {
+        has_other_checks(o, bare)
+    } {
         g.old.mask.fetch_or(pre::CHECKS, Relaxed);
     }
     if !o.pre || !o.loud {

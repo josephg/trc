@@ -89,6 +89,11 @@ impl G {
     pub fn lines_wanted(&self) -> bool {
         self.lines || self.loud
     }
+    /// What the crates have left that this one stands on. It is not among them itself, although `sees` has it: after
+    /// its signatures it has left something, too, and its bodies are checked later.
+    pub fn left_below(&self) -> impl Iterator<Item = &'static Left> + '_ {
+        self.sees.list.iter().filter(|c| **c != self.win.no).filter_map(|c| left(*c))
+    }
     /// What the crate has left that has the token at `q`, if it is another one of this project.
     #[inline]
     pub fn left_by(&self, q: u32) -> Option<&'static Left> {
@@ -1272,6 +1277,12 @@ impl Project {
     }
 }
 
+/// Does a program of the project have other checks for overflow and the like than the image of the library? All
+/// programs share what is read of its bodies, so none may be one that the image has for its own checks.
+static OTHER_CHECKS: AtomicBool = AtomicBool::new(false);
+pub fn other_checks() -> bool {
+    OTHER_CHECKS.load(Relaxed)
+}
 /// Reads the library and divides the tables.
 fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
     // What parts of the library anybody names is below all crates.
@@ -1305,6 +1316,8 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
     let (on, std, _) = drive::stand(&blank)?;
     let on = on.ok_or("a project needs the library")?;
     ON.store(true, Relaxed);
+    let other = |c: &Call| c.kind == Kind::Program && crate::compile::has_other_checks(&c.o, on.bare());
+    OTHER_CHECKS.store(all.iter().any(other), Relaxed);
     let ground = opts::Opts {
         input: "<ground>".into(),
         name: "<ground>".into(),
