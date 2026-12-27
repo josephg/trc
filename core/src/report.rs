@@ -920,7 +920,16 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
         Some((file, start)) if e.spot == 0 => {
             let is_end = start >= file.e || g.src[start] == b'\n';
             let whole = in_text.iter().find(|x| x.primary && x.start == start);
-            let end = whole.map_or(start + usize::from(!is_end), |x| x.end);
+            let end = whole.map_or_else(
+                || {
+                    if is_end {
+                        start
+                    } else {
+                        crate::mistakes::behind_character(g.src, start)
+                    }
+                },
+                |x| x.end,
+            );
             Stretch { file, start, end }
         }
         _ => match Stretch::of(g, start, extent, msg) {

@@ -453,6 +453,10 @@ impl G {
                     continue;
                 }
                 let gv = if VIS { self.narrower(cv, gb.vis) } else { 0 };
+                // `use Trait::*` would bring its fns, with a feature that is missing here.
+                if dk(gb.target) == d::TRAIT {
+                    continue;
+                }
                 let (own, tm) = if dk(gb.target) == d::MOD {
                     ((di(gb.target) as u32).into(), di(gb.target) as u32)
                 } else {

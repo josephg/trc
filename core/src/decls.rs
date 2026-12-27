@@ -963,14 +963,19 @@ fn plain_owners(g: &'static G, fx: &mut Fx) {
     for x in std::mem::take(&mut *g.selfj.lock().unwrap()) {
         fx.alone(|fx| {
             fx.reset();
-            if dk(x) == d::FN {
-                let f = g.fns.at(FnId::of(x));
-                (fx.p, fx.module) = (f.sig, f.module);
-                f.self_ty = fx.nz(f.self_ty);
-            } else {
-                let c = g.consts.at(ConstId::of(x));
-                (fx.p, fx.module) = (c.tok, c.module);
-                c.self_ty = fx.nz(c.self_ty);
+            match dk(x) {
+                d::FN => {
+                    let f = g.fns.at(FnId::of(x));
+                    (fx.p, fx.module) = (f.sig, f.module);
+                    f.self_ty = fx.nz(f.self_ty);
+                }
+                d::CONST => {
+                    let c = g.consts.at(ConstId::of(x));
+                    (fx.p, fx.module) = (c.tok, c.module);
+                    c.self_ty = fx.nz(c.self_ty);
+                }
+                // A type: only an impl of a trait has some, so that is an error, which is told already.
+                kind => assert_eq!(kind, d::ATYPE),
             }
         });
     }
