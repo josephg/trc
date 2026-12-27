@@ -58,7 +58,7 @@ pub struct Walk<'g> {
 }
 /// The name that `e` gives to a macro that is a program of its own.
 pub fn foreign(g: &G, e: &NameSlot) -> Option<u32> {
-    let sym = e.key as u32 - 1;
+    let sym = e.sym();
     let is = sym & (EXT | SCOPE | MACSYM) == MACSYM
         && dk(e.ty) == d::MACRO
         && di(e.ty) < g.mac.defs.len()

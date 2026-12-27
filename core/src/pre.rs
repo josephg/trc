@@ -729,7 +729,7 @@ impl G {
                 .lock()
                 .unwrap()
                 .iter()
-                .map(|(k, o)| ([VTABLE, k.0, k.1.map_or(NONE, crate::keys::Asks::bits), k.2], *o)),
+                .map(|(k, o)| ([VTABLE, k.0.bits(), k.1.map_or(NONE, crate::keys::Asks::bits), k.2.bits()], *o)),
         );
         l.extend(
             self.paths
@@ -842,7 +842,7 @@ pub fn make<C: crate::cg::Gen + 'static>(
     for f in (first as usize..g.fns.len()).map(|f| FnId::at(f as u32)) {
         let x = &g.fns[f];
         if x.np == 0
-            && x.body != 0
+            && x.has_body()
             && x.of_trait().is_none()
             && hot
                 .get(&**paths.entry(x.module).or_insert_with(|| g.module_path(x.module)))
@@ -855,7 +855,7 @@ pub fn make<C: crate::cg::Gen + 'static>(
     let start = g.syms.find("lang_start");
     for f in (first as usize..g.fns.len()).map(|f| FnId::at(f as u32)) {
         let x = &g.fns[f];
-        if Some(x.name) == start && x.np == 1 && x.body != 0 && g.module_path(x.module) == "std::rt" {
+        if Some(x.name) == start && x.np == 1 && x.has_body() && g.module_path(x.module) == "std::rt" {
             g.instance(f.into(), g.intern_tuple(&[t::UNIT]), 0);
         }
     }
@@ -866,7 +866,7 @@ pub fn make<C: crate::cg::Gen + 'static>(
         .map(|f| FnId::at(f as u32))
         .filter(|f| {
             let x = &g.fns[*f];
-            if x.np != 0 || x.body == 0 || !matches!(g.name(x.name), "resolve" | "name" | "fmt") {
+            if x.np != 0 || !x.has_body() || !matches!(g.name(x.name), "resolve" | "name" | "fmt") {
                 return false;
             }
             match &*g.module_path(x.module) {
@@ -897,13 +897,13 @@ pub fn make<C: crate::cg::Gen + 'static>(
     // Now that the last one is here: what alloc declares.
     for f in NBF.run(first - NBF.bits()) {
         let x = &g.fns[f];
-        if x.body == x.sig && x.body != 0 && matches!(x.import, crate::attr::NOALLOC..=crate::attr::TOALLOC3) {
+        if x.code.is_of_alloc() {
             g.instance(f.into(), t::UNIT, 0);
         }
     }
     for f in (first as usize..g.fns.len()).map(|f| FnId::at(f as u32)) {
         let x = &g.fns[f];
-        if x.np == 0 && x.body != 0 && x.of_trait().is_none() {
+        if x.np == 0 && x.has_body() && x.of_trait().is_none() {
             g.instance(f.into(), t::UNIT, 0);
         }
     }
@@ -920,7 +920,7 @@ pub fn make<C: crate::cg::Gen + 'static>(
         .map(|f| FnId::at(f as u32))
         .filter(|f| {
             let x = &g.fns[*f];
-            x.body != 0 && (x.np != 0 || x.opaques.is_some())
+            x.has_body() && (x.np != 0 || x.opaques.is_some())
         })
         .collect();
     let each = |l: &[FnId], f: &(dyn Fn(FnId, &mut crate::fx::Fx<'static>) + Sync)| {
@@ -1109,7 +1109,7 @@ pub fn make<C: crate::cg::Gen + 'static>(
         f.as_fn()
             .filter(|f| *f >= NBF)
             .map(|f| &g.fns[f])
-            .is_some_and(|x| x.body == x.sig && matches!(x.import, crate::attr::TOALLOC..=crate::attr::TOALLOC3))
+            .is_some_and(|x| matches!(x.code.get(), FnCode::Alloc(_)))
     };
     for i in i0..n {
         let x = g.insts.at(i);

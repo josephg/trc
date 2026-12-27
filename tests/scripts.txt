@@ -40,6 +40,8 @@ quick steps-of-check python3 tools/check.py --list
 quick format python3 tools/format.py --check
 quick foreign-reach python3 tests/foreign_reach.py {cc}
 quick cpus python3 tests/cpus.py {cc}
+quick regfuzz-old python3 tools/regfuzz.py --cc {cc} "--flags=-O -C target-cpu=x86-64" -n 60 -s 1 -j 4
+quick regfuzz-old-layers python3 tools/regfuzz.py --cc {cc} "--flags=-O -C target-cpu=x86-64" --layers -n 60 -s 2 -j 4
 quick arms python3 tests/arms.py {cc}
 quick program-cost python3 tests/program_cost.py {cc}
 full searches python3 tests/searches.py {cc}

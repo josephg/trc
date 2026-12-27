@@ -102,7 +102,7 @@ impl Maker<'_, '_> {
         }
         // `F: Handler` with an `impl<F: Fn(&u8)> Handler for F` asks something of what can be called.
         for b in bounds.iter().filter(|b| b.tr.is_trait() && !is_fn_trait(b.tr)) {
-            let who = self.g.trargs(b.tr.expect_trait(), &b.args)[0].wrapping_sub(t::PARAM0) as usize;
+            let who = self.g.trargs(b.tr.expect_trait(), &b.args)[0].param_number() as usize;
             if !self.g.is_auto(b.tr) && args.get(who).is_some_and(|t| self.holds_code(s, *t)) {
                 self.fulfilled(s, here, std::slice::from_ref(b), &asks, own, parts, args, tk, 0);
             }
@@ -191,12 +191,12 @@ impl Maker<'_, '_> {
             };
         };
         let Some(head) = self.fx.known_needs(im) else {
-            return s.lose([args, NONE]);
+            return s.lose([args, Ty::NONE]);
         };
         let params = g.tuple_of(iargs).to_vec();
         let mut same = vec![];
         let Some((mut own, mut parts)) = self.matched(&head.head, &params, &a.of, &mut same) else {
-            return s.lose([args, NONE]);
+            return s.lose([args, Ty::NONE]);
         };
         for (x, y) in head.head.lifes.iter().zip(&a.lifes) {
             match own.get_mut((*x as usize).wrapping_sub(1)) {
@@ -229,10 +229,7 @@ impl Maker<'_, '_> {
             s.edge(at(*x), at(*y), tk, Why::Predicate);
         }
         for (t, y) in head.types.iter().filter(|x| x.1 & PERHAPS == 0) {
-            if let Some((t, l)) = t
-                .checked_sub(t::PARAM0)
-                .and_then(|i| params.get(i as usize).zip(parts.get(i as usize)))
-            {
+            if let Some((t, l)) = t.param_row().and_then(|i| params.get(i as usize).zip(parts.get(i as usize))) {
                 self.all_outlive(s, *t, l, at(*y), tk, Why::Predicate);
             }
         }
@@ -259,7 +256,7 @@ impl Maker<'_, '_> {
             let mut types = g.trargs(b.tr.expect_trait(), &b.args).to_vec();
             let me = types.remove(0);
             let who = me
-                .checked_sub(t::PARAM0)
+                .param_row()
                 .map(|i| i as usize)
                 .and_then(|i| Some(Full { ty: *args.get(i)?, l: (*parts.get(i)?).into() }))
                 .or_else(|| self.item_bound(s, b.tr.expect_trait(), me, asks, own, parts, args));
@@ -269,7 +266,7 @@ impl Maker<'_, '_> {
                 continue;
             }
             if calls {
-                if mods(types[0]) != 0 || !matches!(g.tys[types[0] as usize], Tk::Tuple(..)) {
+                if mods(types[0]) != 0 || !matches!(g.tys[types[0]], Tk::Tuple(..)) {
                     continue;
                 }
                 types = g.tuple_of(types[0]).to_vec();
@@ -324,8 +321,8 @@ impl Maker<'_, '_> {
         parts: &[&[u32]],
         args: &[Ty],
     ) -> Option<Full> {
-        let own_lives = mods(me) == 0
-            && matches!(self.g.tys[(me & BASE) as usize], Tk::Proj(it, _) if self.g.own_life_count(it) != 0);
+        let own_lives =
+            mods(me) == 0 && matches!(self.g.tys[me.base()], Tk::Proj(it, _) if self.g.own_life_count(it) != 0);
         let any = |a: &Ask| a.own.iter().any(|x| *x > BOUND && *x != UNKNOWN);
         let ask = asks.iter().find(|a| a.who == me && a.tr == tr && (own_lives || any(a)))?;
         let p = self.bound_whole(ask)?;

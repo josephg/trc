@@ -4,6 +4,7 @@ Nothing is run, only compiled. A crate with a find is compiled again without the
 
     borrows.py COMPILER [NAME..] [-j N] [--keep]    all of the list, or some; each in a job of the queue
     borrows.py COMPILER --show             the finds so far, by cause
+    --plain                                without the borrow checker: what else the compiler refuses, for example for a new error of the linker
 
 The finds lie in $APPS/borrows/KEY/NAME.json."""
 
@@ -33,18 +34,17 @@ mkdir -p "$DERUST_TIMES.finds"
 kind=""; case " $* " in *" --test "*) kind=" (tests)";; esac
 said="$DERUST_TIMES.finds/$$"
 echo "$CARGO_PKG_NAME-$CARGO_PKG_VERSION $CARGO_CRATE_NAME$kind" >> "$DERUST_TIMES.all"
-(ulimit -S -t {SECONDS}; exec "$DERUST" "$@") 2> "$said"
+(ulimit -S -t {SECONDS}; exec "$DERUST" $FIRST_WITH "$@") 2> "$said"
 code=$?
 if [ $code = 0 ]; then cat "$said" >&2; rm "$said"; exit 0; fi
-"$DERUST" {apps.UNCHECKED} "$@"
-again=$?
+if [ -n "$FIRST_WITH" ]; then cat "$said" >&2; again=$code; else "$DERUST" {apps.UNCHECKED} "$@"; again=$?; fi
 {{ echo; printf '%q ' "$DERUST" "$@"; echo; echo "$code $again $CARGO_PKG_NAME-$CARGO_PKG_VERSION $CARGO_CRATE_NAME$kind"; }} >> "$said"
 exit $again
 """
 
 
-def folder(key):
-    return f"{apps.APPS}/borrows/{key}"
+def folder(key, plain=False):
+    return f"{apps.APPS}/borrows/{key}{'-plain' if plain else ''}"
 
 
 def read_find(path):
@@ -66,7 +66,7 @@ def read_find(path):
         first = [cratetests.how_it_ended(int(code)) if int(code) != 152 else f"more than {SECONDS} s of processor time", "", "\n".join(said[-12:])]
     kind = "undecided" if re.search("undecided|could not decide", first[0] + first[2]) else "crash" if int(code) > 128 or re.search("internal compiler error|the compiler crashed", first[0]) else "borrow error"
     # What fails without the checker as well is no matter of it.
-    return {"crate": crate, "kind": kind if again == "0" else "not the checker", "error": first[0][:500], "place": re.sub(r".*/registry/src/[^/]*/", "", first[1]), "said": re.sub(r"\x1b\[[0-9;]*m", "", first[2])[:3000], "errors": count, "command": command[:6000]}
+    return {"crate": crate, "kind": kind if again == "0" else "refused", "error": first[0][:500], "place": re.sub(r".*/registry/src/[^/]*/", "", first[1]), "said": re.sub(r"\x1b\[[0-9;]*m", "", first[2])[:3000], "errors": count, "command": command[:6000]}
 
 
 def one(args):
@@ -81,13 +81,13 @@ def one(args):
     problem = ours.resolve()
     if not problem:
         with open(f"{directory}/wrapper", "w") as f:
-            f.write(WRAPPER)
+            f.write(WRAPPER.replace("$FIRST_WITH", apps.UNCHECKED if args.plain else ""))
         started = time.time()
         ours.build()
         finds = [read_find(path) for path in sorted(glob.glob(f"{ours.target}.times.finds/*"))]
         with open(f"{ours.target}.times.all") as f:
             crates = sorted(set(f.read().splitlines()))
-        apps.write_json(f"{folder(key)}/{app.name}.json", {"crates": crates, "finds": finds, "seconds": round(time.time() - started), "missing": [f"{target}: {error[:300]}" for target, error in ours.errors.items()]})
+        apps.write_json(f"{folder(key, args.plain)}/{app.name}.json", {"crates": crates, "finds": finds, "seconds": round(time.time() - started), "missing": [f"{target}: {error[:300]}" for target, error in ours.errors.items()]})
         print(f"{app.name}: {len(crates)} crates, {len(finds)} with a find, {len(ours.errors)} not compiled", flush=True)
     else:
         print(f"{app.name}: not compiled: {problem}", flush=True)
@@ -98,18 +98,19 @@ def one(args):
 def run(args):
     args.compiler = apps.held(args.compiler, apps.key_of(args.compiler))
     apps.make_images(args.compiler)
-    os.makedirs(folder(apps.key_of(args.compiler)), exist_ok=True)
+    os.makedirs(folder(apps.key_of(args.compiler), args.plain), exist_ok=True)
     names = [app.name for app in apps.read_list()]
     if set(args.names) - set(names):
         sys.exit(f"borrows.py: not in tests/apps.txt: {' '.join(set(args.names) - set(names))}")
     names = args.names or names
-    wanted = [name for name in names if args.names or not os.path.exists(f"{folder(apps.key_of(args.compiler))}/{name}.json")]
+    wanted = [name for name in names if args.names or not os.path.exists(f"{folder(apps.key_of(args.compiler), args.plain)}/{name}.json")]
     print(f"{len(wanted)} of {len(names)} to do", flush=True)
     failed = []
 
     def job(name):
-        command = [*([apps.BUSY] if os.path.exists(apps.BUSY) else []), sys.executable, os.path.abspath(__file__), args.compiler, "--one", name, *(["--keep"] if args.keep else [])]
-        done = subprocess.run(command, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, env={**os.environ, "CORES": apps.JOBS})
+        apps.wait_for_room()
+        command = [*([apps.BUSY] if os.path.exists(apps.BUSY) else []), sys.executable, os.path.abspath(__file__), args.compiler, "--one", name, *(["--plain"] if args.plain else []), *(["--keep"] if args.keep else [])]
+        done = subprocess.run(command, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, env={**{name: value for name, value in os.environ.items() if name != "FIRST"}, "CORES": apps.JOBS})
         lines = [line for line in done.stdout.splitlines() if line.startswith(f"{name}: ")]
         print(lines[-1] if lines else f"{name}: NOT LOOKED AT: {(done.stdout + done.stderr)[-600:]}", flush=True)
         if done.returncode or not lines or "not compiled: " in lines[-1]:
@@ -125,7 +126,7 @@ def run(args):
 def show(args):
     """Each crate once, with one of the programs that need it."""
     finds, crates, missing = {}, set(), []
-    for path in sorted(glob.glob(f"{folder(apps.key_of(args.compiler))}/*.json")):
+    for path in sorted(glob.glob(f"{folder(apps.key_of(args.compiler), args.plain)}/*.json")):
         name = os.path.basename(path)[:-5]
         with open(path) as f:
             result = json.load(f)
@@ -137,7 +138,7 @@ def show(args):
     for find in finds.values():
         groups[find["kind"], apps.cause(find["error"])].append(find)
     kinds = collections.Counter(find["kind"] for find in finds.values())
-    print(f"\n{len(crates)} crates compiled with the borrow checker, {len(finds)} with a find: " + ", ".join(f"{count} {kind}" for kind, count in kinds.most_common()))
+    print(f"\n{len(crates)} crates compiled {'without' if args.plain else 'with'} the borrow checker, {len(finds)} with a find: " + ", ".join(f"{count} {kind}" for kind, count in kinds.most_common()))
     for (kind, what), found in sorted(groups.items(), key=lambda x: -len(x[1])):
         print(f"\n{len(found)}: {kind}: {what}")
         for find in found[: None if args.verbose else 8]:
@@ -156,6 +157,7 @@ def main():
     parser.add_argument("-v", dest="verbose", action="store_true")
     parser.add_argument("--show", action="store_true")
     parser.add_argument("--keep", action="store_true", help="leave what is built in $APPS/work/borrows-NAME, to compile a find again")
+    parser.add_argument("--plain", action="store_true")
     parser.add_argument("--one", help=argparse.SUPPRESS)
     args = parser.parse_args()
     args.compiler = os.path.abspath(args.compiler)

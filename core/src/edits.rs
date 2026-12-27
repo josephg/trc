@@ -44,15 +44,15 @@ fn was_run(g: &G, f: FnId) -> bool {
 /// May the body of fn `n` be replaced? Not if others know more of it than its signature.
 fn is_plain(g: &G, n: FnId) -> bool {
     let f = &g.fns[n];
-    f.body != 0
+    f.has_body()
         && !(f.konst && was_run(g, n))
         && !f.inner
         && f.opaques.is_none()
         && !f.asyn
         && f.intr == 0
         && !f.derived()
-        && f.import == 0
-        && g.tok(f.body).kind() == k::LC
+        && f.code.is_text()
+        && g.tok(f.body()).kind() == k::LC
 }
 /// Are there items at the tokens `a..b`, a body, or may there be?
 fn has_items(g: &G, a: u32, b: u32) -> bool {
@@ -115,9 +115,9 @@ pub fn plan(g: &'static G, path: &str, text: &[u8]) -> Option<Plan> {
         .filter(|f| {
             let x = &g.fns[*f];
             // One that is derived has the place of its type.
-            x.body != 0 && x.body < load::X0 && !x.derived()
+            x.has_body() && x.body() < load::X0 && !x.derived()
         })
-        .map(|f| (g.newest(g.fns[f].body), f))
+        .map(|f| (g.newest(g.fns[f].body()), f))
         .filter(|x| x.0.wrapping_sub(old.base) < old.n)
         .collect();
     all.sort_unstable();
@@ -246,9 +246,9 @@ pub fn carry_out(g: &'static G, left: &'static Left, plan: Plan, edit: &mut Edit
         // Its head is outside of bodies, so it has a place.
         let place = |q: u32| if q == 0 { Some(0) } else { to(g.newest(q)) };
         let gt = place(x.gt & !GC).map(|q| q | x.gt & GC);
-        let body = to(g.newest(x.body) - 1).map(|q| q + 1);
+        let body = to(g.newest(x.body()) - 1).map(|q| q + 1);
         match (place(x.sig), gt, body) {
-            (Some(sig), Some(gt), Some(body)) => (x.sig, x.gt, x.body) = (sig, gt, body),
+            (Some(sig), Some(gt), Some(body)) => (x.sig, x.gt, x.code) = (sig, gt, FnCode::Text(body).into()),
             _ => panic!("a fn without a head"),
         }
     }
@@ -258,13 +258,13 @@ pub fn carry_out(g: &'static G, left: &'static Left, plan: Plan, edit: &mut Edit
     // Those that a macro has made are on the line of its call.
     let made: Vec<(FnId, u32, usize)> = g
         .own_fns()
-        .filter(|f| g.fns[*f].body >= load::X0)
-        .map(|f| (f, g.newest(g.srcpos(g.fns[f].body))))
+        .filter(|f| g.fns[*f].body() >= load::X0)
+        .map(|f| (f, g.newest(g.srcpos(g.fns[f].body()))))
         .filter(|x| x.1.wrapping_sub(old.base) < old.n)
         .map(|x| (x.0, x.1, line(x.1)))
         .collect();
     old.is_now(same.clone());
-    let changed: HashSet<FnId> = before.iter().filter(|x| line(g.fns[x.0].body) != x.1).map(|x| x.0).collect();
+    let changed: HashSet<FnId> = before.iter().filter(|x| line(g.fns[x.0].body()) != x.1).map(|x| x.0).collect();
     if g.lines_wanted() {
         edit.moved.extend(made.iter().filter(|x| line(x.1) != x.2).map(|x| x.0));
     }
@@ -278,7 +278,7 @@ pub fn carry_out(g: &'static G, left: &'static Left, plan: Plan, edit: &mut Edit
     // What knows its line has to be read again.
     let lined: Vec<u32> = g.lined.lock().unwrap().iter().map(|q| g.newest(*q)).collect();
     for f in changed {
-        let b = g.newest(g.fns[f].body);
+        let b = g.newest(g.fns[f].body());
         if lined.iter().any(|q| (b..b + g.tok(b).payload()).contains(q)) {
             edit.fns.push(f);
         }

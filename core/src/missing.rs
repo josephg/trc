@@ -34,8 +34,8 @@ impl Fx<'_> {
             // `<T>::name`
             let q = g.skip_angles(start) + 1;
             let ty = self.sh(self.pty);
-            if g.tok(q).kind() == k::IDENT && ty != NONE {
-                self.none_in_type(ty, crate::wording::kind_of(g, ty), q, g.name(g.tok(q).payload()), what);
+            if g.tok(q).kind() == k::IDENT && ty != Ty::NONE {
+                self.none_in_type(ty, self.tn(ty), q, what);
             }
         }
         let mut q = start + (g.tok(start) == k::PATH) as u32;
@@ -52,15 +52,29 @@ impl Fx<'_> {
                 // `name::<T>::other`
                 let has_more =
                     || g.tok(q + 1) == k::PATH && g.tok(q + 2) == k::LT && g.tok(g.skip_angles(q + 2)) == k::PATH;
+                if last && found.is_some() && has_more() {
+                    // `name::<T>::other`
+                    let ty = crate::wording::if_any(self.sh(self.pty)).filter(|ty| self.adt_of(*ty).is_some());
+                    let next = g.skip_angles(q + 2) + 1;
+                    let is_next = g.tok(next).kind() == k::IDENT && g.tok(next + 1) != k::PATH;
+                    if let Some(ty) = ty.filter(|_| dk(found) == d::TYPE && is_next && what != "type") {
+                        self.none_in_type(ty, self.tn(ty), next, what);
+                    }
+                }
                 let last = last && !has_more();
                 if parent.is_none() {
+                    let is_next = !last && word(q + 2) && !(g.tok(q + 3) == k::PATH && word(q + 4));
+                    if let Some(ty) = self.named_type(q).filter(|_| is_next && what != "type") {
+                        // `T::name`
+                        self.none_in_type(ty, self.tn(ty), q + 2, what);
+                    }
                     self.nowhere(q, name, if last { Some(what) } else { None });
                 }
                 if last {
                     self.no_member_of(parent, q, name, what);
                 }
                 if dk(parent) == d::TYPE {
-                    self.no_type_in(di(parent) as Ty, q, name);
+                    self.no_type_in(parent.ty(), q, name);
                 }
                 let place = match dk(parent) {
                     d::MOD if g.modules[di(parent)].parent == 0 && self.starts_with_crate(start) => {
@@ -128,8 +142,8 @@ impl Fx<'_> {
             s::CRATE => module(*g.root),
             s::SELF => module(self.outer_module(self.module)),
             s::SUPER => module(g.modules[self.outer_module(self.module) as usize].parent),
-            s::SELFTY if self.self_ty != NONE => {
-                self.adt_of(self.self_ty).map_or(Def::NONE, |a| mkdef(d::TYPE, g.adts[a].ty))
+            s::SELFTY if self.self_ty != Ty::NONE => {
+                self.adt_of(self.self_ty).map_or(Def::NONE, |a| g.adts[a].ty.def())
             }
             sym => match self.scoped(self.module, sym, 0) {
                 Def::NONE if prim(sym).is_some() => prim(sym),
@@ -137,6 +151,15 @@ impl Fx<'_> {
                 found => found,
             },
         }
+    }
+    /// The type that `Self` is, or the parameter with the name at `q`.
+    fn named_type(&self, q: u32) -> Option<Ty> {
+        if self.g.tok(q) == kw(s::SELFTY) {
+            return crate::wording::if_any(self.self_ty);
+        }
+        let name = self.g.tok(q).payload();
+        let param = self.psc.iter().rev().find(|param| param.0 == name)?;
+        Some(param.1).filter(|ty| self.is_type_param(*ty))
     }
     /// What the path `start..end` names among the types and modules, or `Def::NONE`.
     pub(super) fn path_as_type(&self, start: u32, end: u32) -> Def {
@@ -209,7 +232,7 @@ impl Fx<'_> {
             Some((Outside::Variable, true)) => ("can't capture dynamic environment in a fn item", 434),
             None if self.g.tok(q) == kw(s::SELFTY)
                 && matches!(code_of(what, true), 423 | 531)
-                && self.self_ty != NONE =>
+                && self.self_ty != Ty::NONE =>
             {
                 self.no_constructor_of_self(q)
             }
@@ -297,31 +320,40 @@ impl Fx<'_> {
                 .with_code(223)
                 .raise();
         }
-        let ty = di(owner) as Ty;
-        let kind = match crate::wording::kind_of_def(g, owner) {
-            "builtin type" => "type",
-            kind => kind,
-        };
-        self.none_in_type(ty, kind, q, name, what)
+        let ty = owner.ty();
+        if g.tok(q - 1) == k::PATH && g.tok(q - 2) == kw(s::SELFTY) {
+            let ty = self.self_ty;
+            self.none_in_type(ty, self.tn(ty), q, what);
+        }
+        self.none_in_type(ty, self.open_name(ty), q, what)
     }
-    /// The type `ty`, a `kind`, has no `name`, which is at `q`.
-    fn none_in_type(&mut self, ty: Ty, kind: &str, q: u32, name: &str, what: &str) -> ! {
+    /// The type `ty`, called `of`, has nothing with the name at `q`.
+    fn none_in_type(&mut self, ty: Ty, of: String, q: u32, what: &str) -> ! {
         let g = self.g;
-        let text = match self.adt_of(ty) {
-            Some(a) if g.adts[a].is_enum() && g.tok(q + 1).kind() == k::LC && what.ends_with("type") => {
-                format!("no variant named `{name}` found for enum `{}`", self.open_name(ty))
-            }
-            Some(a) if g.adts[a].is_enum() => format!(
-                "no variant, associated function, or constant named `{name}` found for enum `{}` in the current scope",
-                self.open_name(ty)
-            ),
-            _ => format!(
-                "no associated function or constant named `{name}` found for {kind} `{}` in the current scope",
-                self.open_name(ty)
-            ),
+        let ty = self.sh(ty);
+        let kind = self.kind_in_message(ty);
+        let symbol = g.tok(q).payload();
+        let (name, shown) = (g.name(symbol), self.unapplied(ty, symbol).unwrap_or(of.clone()));
+        let in_pattern = what.ends_with("type") || what.ends_with("constant");
+        let is_enum = kind == "enum";
+        let sort = if is_enum {
+            "variant, associated function, or constant"
+        } else {
+            "associated function or constant"
         };
-        let error = CompileError::new(q, text).with_code(599);
-        let error = self.with_similar_variant(ty, q, what.contains("pattern") || what.contains("tuple variant"), error);
+        let error = if is_enum && g.tok(q + 1).kind() == k::LC && in_pattern {
+            CompileError::new(q, format!("no variant named `{name}` found for enum `{shown}`"))
+        } else {
+            let text = format!("no {sort} named `{name}` found for {kind} `{shown}` in the current scope");
+            CompileError::new(q, text).label(format!("{sort} not found in `{of}`"))
+        };
+        let error = error.with_code(599);
+        let is_arm = g.tok(q + 1).kind() == k::LC && {
+            let behind = g.tok(q + 2 + g.tok(q + 1).payload());
+            matches!(behind, k::FATARROW | k::EQ | k::OR) || behind == kw(s::IF)
+        };
+        let in_pattern = is_arm || what.contains("pattern") || what.contains("tuple variant");
+        let error = self.with_similar_variant(ty, q, in_pattern, error);
         self.with_similar_item(ty, q, error).raise()
     }
     /// The name of a type without arguments, as `Vec<_>`.
@@ -329,12 +361,7 @@ impl Fx<'_> {
         let g = self.g;
         let Some(a) = self.adt_of(ty) else { return self.tn(ty) };
         let adt = &g.adts[a];
-        let name = g.name(adt.name);
-        if adt.np == 0 {
-            name.into()
-        } else {
-            format!("{name}<{}>", vec!["_"; adt.np as usize].join(", "))
-        }
+        g.name_of_adt(a, &vec!["_".to_string(); adt.np as usize])
     }
     /// Fails: the path from `start` goes through a trait as if that were a type.
     fn trait_as_type(&self, tr: TraitId, start: u32, what: &str) {

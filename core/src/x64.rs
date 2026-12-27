@@ -1593,9 +1593,9 @@ impl Emit for Cg<X64> {
             }
             _ => self.k(g, b, ins.ty),
         };
-        if k & FL != 0 || ins.op == op::CAST && self.k(g, b, y) & FL != 0 {
+        if k & FL != 0 || ins.op == op::CAST && self.k(g, b, Ty::of_bits(y)) & FL != 0 {
             if ins.op == op::CAST {
-                let from = self.k(g, b, y);
+                let from = self.k(g, b, Ty::of_bits(y));
                 return self.fcast(b, i, from, k);
             }
             if ins.op == op::LOAD {
@@ -1622,7 +1622,7 @@ impl Emit for Cg<X64> {
                 self.fin(b, i, d);
             }
             op::CAST => {
-                let from = self.k(g, b, y);
+                let from = self.k(g, b, Ty::of_bits(y));
                 let n = self.reg(b, x, A);
                 let d = self.dst(b, i);
                 let (sf, st) = (from & 3, k & 3);
@@ -1660,8 +1660,7 @@ impl Emit for Cg<X64> {
                 let n = self.reg(b, x, A);
                 let d = self.dst(b, i);
                 self.mov(d, n);
-                if ins.op == op::NOT && (ins.ty == t::BOOL || ins.ty & LOCAL != 0 && res(g, b.ltres, ins.ty) == t::BOOL)
-                {
+                if ins.op == op::NOT && (ins.ty == t::BOOL || ins.ty.is_local() && res(g, b.ltres, ins.ty) == t::BOOL) {
                     self.alu(6, 10, false, d, Src::I(1));
                 } else if ins.op == op::NOT {
                     self.rr(wd(k), 0xf7, 2, d);
@@ -2105,7 +2104,7 @@ impl Emit for Cg<X64> {
     }
     fn call_to(&mut self, g: &G, target: CodeRef) {
         let f = if let Some(f) = target.as_fn() {
-            Some(&g.fns[f]).filter(|f| f.body == 0)
+            Some(&g.fns[f]).filter(|f| !f.has_body())
         } else {
             None
         };
@@ -2118,7 +2117,7 @@ impl Emit for Cg<X64> {
                 && matches!(g.name(g.modules[f.module as usize].name), "soft_" | "cmp_"))
         });
         if f.is_some_and(|f| {
-            if f.import & crate::attr::OWN == 0 || g.win.no != 0 {
+            if !f.code.is_ours() || g.win.no != 0 {
                 f.cabi || !crate::inside()
             } else {
                 target.as_fn().is_some_and(|f| f < g.base.fns && g.slotted(f))
@@ -2293,7 +2292,7 @@ impl Emit for Cg<X64> {
         let e = ins.a as usize;
         let l = g.layout(res(g, b.ltres, ins.ty));
         let (dp, doff, val, cnt) =
-            (b.extra[e], b.extra[e + 1] as i32, b.extra[e + 2], g.flen(b.ltres, b.extra[e + 3], l.size));
+            (b.extra[e], b.extra[e + 1] as i32, b.extra[e + 2], g.flen(b.ltres, Len::of_bits(b.extra[e + 3]), l.size));
         if l.size == 0 || cnt == 0 {
             self.drop1(b, dp);
             self.drop1(b, val);

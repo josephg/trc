@@ -47,6 +47,7 @@ pub struct Lenient {
     pub called: Mutex<std::collections::HashMap<u32, crate::around::Called>>,
     /// See alike.rs.
     pub members: std::sync::OnceLock<crate::fx::alike::Members>,
+    pub other_names: std::sync::OnceLock<crate::fx::alike::OtherNames>,
     /// Is this such a go at all?
     pub on: bool,
     /// The type that stands for wrong ones, which only such a go has: to any other it would hide an error.
@@ -614,7 +615,7 @@ impl G {
         let ti = &self.timpls[im.id];
         for &(name, def, _) in self.items(im) {
             if dk(def) == d::ATYPE {
-                let item = self.iitem(self.names.get(TROWN | ti.tr.bits(), name).ty, ti.tr);
+                let item = self.iitem(self.names.get(Owner::of_trait(ti.tr), name).ty, ti.tr);
                 self.iitems.set((ti.items + item) as usize, ImplItem::of_ty(self.wrong_type()));
             }
         }
@@ -631,7 +632,7 @@ impl G {
     #[cold]
     pub fn lose_const(&self, i: ConstId) {
         let c = self.consts.at(i);
-        if c.ty == NONE {
+        if c.ty == Ty::NONE {
             c.ty = self.wrong_type();
             self.lose(c.name);
         }
@@ -649,10 +650,9 @@ impl G {
     #[cold]
     pub fn lose_fn(&self, f: FnId) {
         let x = self.fns.at(f);
-        (x.params, x.nparams, x.ret, x.body) = (0, 0, t::UNIT, 0);
+        (x.params, x.nparams, x.ret, x.code) = (0, 0, t::UNIT, FnCode::Lost.into());
         // It still has those of its impl.
         (x.np, x.nb, x.gt) = (x.nig, x.nib, 0);
-        x.import = 3; // As one of the compiler's own: its text is not looked at again.
         self.lose(x.name);
         self.lenient.vague.lock().unwrap().push(self.declaration(x.sig));
     }

@@ -2,7 +2,7 @@
 //! `report_arg_errors` of rustc (MIT or Apache-2.0), for calls where the others fit in their order. Only for errors.
 use super::*;
 use crate::around::{Called, Callee};
-use crate::fail::{Applicability, Edit, Remark};
+use crate::fail::{unless_wrong, Applicability, Edit, Remark};
 use crate::marks::Extent;
 
 /// What the call at `open` takes, as far as it is known while its arguments are read.
@@ -85,10 +85,10 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn note_taken_closure(&mut self, ty: Ty, params: Ty) {
         let g = self.g;
-        if ty & LOCAL != 0 || mods(ty) != 0 {
+        if ty.is_local() || mods(ty) != 0 {
             return;
         }
-        let Tk::Closure(closure, _) = g.tys[ty as usize] else {
+        let Tk::Closure(closure, _) = g.tys[ty] else {
             return;
         };
         let start = g.clos[closure].tok;
@@ -101,7 +101,7 @@ impl Fx<'_> {
         let g = self.g;
         g.lenient.called.lock().unwrap().insert(self.p, Called::Item(def));
         // A type of the body is not in the table of `g`.
-        let is_generic = self.sh(ty) & LOCAL != 0 || g.adt(self.sh(ty) & BASE).is_some_and(|a| a.np != 0);
+        let is_generic = self.sh(ty).is_local() || g.adt(self.sh(ty).base()).is_some_and(|a| a.np != 0);
         let gv = if is_generic { self.app_args(self.sh(ty)) } else { 0 };
         let fields = g.fields.slice(fields as usize, n);
         let params = fields
@@ -126,7 +126,7 @@ impl Fx<'_> {
         let mut given = vec![];
         for from in crate::spans::list(g, open + 1, close) {
             self.p = from;
-            let ty = guard(|| self.expr(NONE, ND)).ok().map(|value| self.norm(value.ty(), false));
+            let ty = unless_wrong(|| self.expr(Ty::NONE, ND)).map(|value| self.norm(value.ty(), false));
             given.push(Given { from, to: crate::recover::part_end(g, from, close), ty });
         }
         let params: Vec<Ty> = params.iter().map(|ty| self.norm(*ty, false)).collect();

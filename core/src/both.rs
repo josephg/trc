@@ -98,10 +98,9 @@ impl Fx<'_> {
             }
         }
         // The old reading numbers what the header leaves out twice: the second one is nowhere else.
-        for (t, y) in old_types
-            .iter()
-            .filter(|x| x.0 != NONE && (x.1 & !PERHAPS == 0 || x.1 >= BOUND || there_is.contains(&(x.1 & !PERHAPS))))
-        {
+        for (t, y) in old_types.iter().filter(|x| {
+            x.0 != Ty::NONE && (x.1 & !PERHAPS == 0 || x.1 >= BOUND || there_is.contains(&(x.1 & !PERHAPS)))
+        }) {
             if !new_types.iter().any(|p| (p.0, same.old(p.1)) == (*t, *y)) {
                 eprintln!("BOTH lasts less: {name}: {}: {y}", self.tn(*t));
             }

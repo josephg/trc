@@ -433,12 +433,12 @@ class Layers:
     def merged(self, known):
         """A number from steps through two halves, as a sort merges them: pointers move on by the outcome of a comparison, and a fn hands them back."""
         k = len(self.steps)
-        uses = [f'l = l.wrapping_add({self.pick("first", "!first")} as usize & 1);', f'r = r.wrapping_add({self.pick("first", "!first")} as usize);', f'n = n.wrapping_mul(31) ^ (*{self.pick("from", "l", "r")}).1;', 'if first { n ^= 5; } else { n += 3; }', 'n += first as usize;']
+        uses = [f'l = l.wrapping_add({self.pick("first", "!first")} as usize & 1);', f'r = r.wrapping_add({self.pick("first", "!first")} as usize);', 'if first { n ^= 5; } else { n += 3; }', 'n += first as usize;']
         self.r.shuffle(uses)
         uses = ' '.join(uses[:self.r.randint(2, 5)])
         said = self.pick('==', '==', '!=')
         self.steps.append(f'#[inline(always)] unsafe fn s{k}<L: FnMut(&E, &E) -> bool>(mut l: *const E, mut r: *const E, mut n: usize, f: &mut L) -> (*const E, *const E, usize) {{ unsafe {{ let first = {self.pick("!", "!", "")}f(&*r, &*l); '
-                          f'let from = if {self.pick("", "!")}first {{ l }} else {{ r }}; n = n.wrapping_add((*from).1); {uses} (l, r, n) }} }}\n'
+                          f'let from = if {self.pick("", "!")}first {{ l }} else {{ r }}; n = n.wrapping_add((*from).1){self.pick("", " ^ (*l).1", ".wrapping_mul(31) ^ (*r).1")}; {uses} (l, r, n) }} }}\n'
                           f'#[inline(never)] unsafe fn m{k}<L: FnMut(&E, &E) -> bool>(v: &[E], f: &mut L) -> usize {{ unsafe {{ let half = v.len() / 2; let (mut l, mut r, mut n) = (v.as_ptr(), v.as_ptr().add(half), 0); for _ in 0..half {{ (l, r, n) = s{k}(l, r, n, f); }} n }} }}\n'
                           f'{self.pick("#[inline(always)] ", "")}fn b{k}(x: &E, y: &E) -> bool {{ use std::cmp::Ordering::*; ({self.r.choice(self.ORDERS)}) {said} {self.pick("Less", "Greater")} }}')
         call = f'&mut {self.pick("|x: &E, y: &E| ", "|x, y| ")}b{k}(x, y)'

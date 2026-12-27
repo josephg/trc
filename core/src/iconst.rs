@@ -17,7 +17,7 @@ impl Fx<'_> {
     /// The cursor is at `const`.
     pub(super) fn inline_const(&mut self, want: Ty) -> E {
         self.p += 1;
-        let want = if self.unsized_(want) { NONE } else { want };
+        let want = if self.unsized_(want) { Ty::NONE } else { want };
         let (longer, from) = (self.tl.longer.len(), self.tl.nodes.len());
         // What its value borrows is there for ever, as that of a constant: its end is an initialiser.
         let e = self.apart(want, false);
@@ -89,10 +89,10 @@ impl Fx<'_> {
     }
     /// The same for `&&expr`, the cursor at the `&&`.
     pub(super) fn promoted2(&mut self, want: Ty) -> E {
-        let want = if want != NONE && !self.is_var(want) && mods(self.sh(want)) != 0 {
+        let want = if want != Ty::NONE && !self.is_var(want) && mods(self.sh(want)) != 0 {
             want
         } else {
-            NONE
+            Ty::NONE
         };
         let (at, longer, from) = (self.p, self.tl.longer.len(), self.tl.nodes.len());
         self.tl.flush();
@@ -287,14 +287,14 @@ impl Fx<'_> {
     }
     fn hold(&mut self, end: u32) -> Option<E> {
         let old = std::mem::replace(&mut self.stop, end);
-        let e = self.promoted(NONE);
+        let e = self.promoted(Ty::NONE);
         self.stop = old;
         self.bhd = 0;
         Some(e)
     }
     fn settled(&self, t: Ty) -> bool {
         let t = self.sh(t);
-        if t & LOCAL == 0 {
+        if !t.is_local() {
             return !self.nd(t) && !self.g.cells(t);
         }
         if mods(t) != 0 {
@@ -310,7 +310,7 @@ impl Fx<'_> {
                     let l: Vec<Ty> = (a..a + n)
                         .map(|i| {
                             let x = self.sh(self.telem(t, i, 0));
-                            if x & LOCAL != 0 {
+                            if x.is_local() {
                                 t::I32
                             } else {
                                 x
@@ -537,7 +537,7 @@ impl Fx<'_> {
             while let Lt::Array(el, _) = me.lk_any(ty) {
                 ty = me.sh(el);
             }
-            matches!(me.lk_any(ty), Lt::IntVar | Lt::FloatVar) || ty & LOCAL == 0 && !me.nd(ty) && !me.g.cells(ty)
+            matches!(me.lk_any(ty), Lt::IntVar | Lt::FloatVar) || !ty.is_local() && !me.nd(ty) && !me.g.cells(ty)
         };
         let Some(mut e) = end.filter(|_| !self.unsure || plain(self)) else {
             return false;
@@ -594,7 +594,7 @@ impl Fx<'_> {
                         (t::NEVER, None)
                     } else {
                         match self.lk_any(self.pt) {
-                            Lt::Array(e, n) => (e, (n < LEN).then_some(n)),
+                            Lt::Array(e, n) => (e, n.number()),
                             _ => (t::NEVER, None),
                         }
                     };
@@ -803,7 +803,7 @@ impl Fx<'_> {
     }
     fn number_or_open(&self, t: Ty) -> bool {
         let t = self.sh(t);
-        is_int(t) || t & LOCAL != 0 && matches!(self.lk_any(t), Lt::IntVar)
+        is_int(t) || t.is_local() && matches!(self.lk_any(t), Lt::IntVar)
     }
     /// Does a closure stand here, maybe in parentheses?
     fn closure_at(&self, mut q: u32) -> bool {
@@ -823,7 +823,7 @@ impl Fx<'_> {
             self.p = e + 1;
             let to = self.ty();
             // The address of something is not known.
-            if to < t::NPRIM
+            if to.is_prim()
                 && !self.number()
                 && !(mods(from) == 0 && self.adt_of(from).is_some_and(|a| self.g.adts[a].is_enum()))
             {
@@ -831,7 +831,7 @@ impl Fx<'_> {
             }
             // What `_` stands for is not known yet; for an integer it does not matter, and from a closure it is a
             // pointer to a fn.
-            if !self.closure_at(q) && to & LOCAL != 0 && !self.number_or_open(from) && self.is_var(self.sh(to)) {
+            if !self.closure_at(q) && to.is_local() && !self.number_or_open(from) && self.is_var(self.sh(to)) {
                 return None;
             }
             (self.pt, e) = (self.sh(to), self.p);
@@ -1130,9 +1130,9 @@ impl Fx<'_> {
                 }
                 // One that is not known must not be asked for anyway.
                 if el != t::NEVER {
-                    let n = self.prom_len(q, end + 1).filter(|n| *n < LEN);
+                    let n = self.prom_len(q, end + 1).filter(|n| *n < Len::END);
                     self.pt = if let Some(n) = n {
-                        self.newlt(Lt::Array(el, n))
+                        self.newlt(Lt::Array(el, Len::of(n)))
                     } else {
                         t::NEVER
                     };
@@ -1182,7 +1182,7 @@ impl Fx<'_> {
                     }
                     // Until then its type may just be written, by a thread for another crate.
                     crate::ceval::need(g, ConstId::of(vd));
-                    self.pt = if c.np == 0 || c.ty < t::NPRIM {
+                    self.pt = if c.np == 0 || c.ty.is_prim() {
                         c.ty
                     } else {
                         let ty = self.const_args(ConstId::of(vd), own, q).1;
@@ -1191,7 +1191,8 @@ impl Fx<'_> {
                     };
                     self.targs.clear();
                     self.tq.clear();
-                    return (c.ty != 0 && (!self.nd(c.ty) && !g.cells(c.ty) || c.np == 0 && !c.scalar && c.holds == 0))
+                    return (c.ty != t::UNIT
+                        && (!self.nd(c.ty) && !g.cells(c.ty) || c.np == 0 && !c.scalar && c.holds == 0))
                         .then_some(q);
                 }
                 let (td, vd) = if u.kind() == k::LC && !self.nostruct {
@@ -1248,7 +1249,7 @@ impl Fx<'_> {
                         let _: Option<()> = self.no_path();
                         return (g.fns[FnId::of(vd)].opaques.is_none()).then_some(q);
                     }
-                    _ if td.is_some() && dk(td) == d::TYPE => match g.tys[di(td)] {
+                    _ if td.is_some() && dk(td) == d::TYPE => match g.tys[td.ty()] {
                         Tk::Struct(a) | Tk::App(a, ..) => a,
                         _ => return self.no_path(),
                     },
@@ -1275,7 +1276,7 @@ impl Fx<'_> {
                 let r = match u.kind() {
                     k::LP => {
                         let r = self.prom_list(q + 1, end, &mut l);
-                        if me & LOCAL != 0 {
+                        if me.is_local() {
                             for (i, x) in l.iter().enumerate() {
                                 self.prom_arg(me, tok(k::INT, i as u32), *x);
                             }
@@ -1298,7 +1299,7 @@ impl Fx<'_> {
                                 return None;
                             }
                             q = self.prom_expr(q + 2)?;
-                            if me & LOCAL != 0 {
+                            if me.is_local() {
                                 let x = self.pt;
                                 self.prom_arg(me, f, x);
                             }
@@ -1333,7 +1334,11 @@ impl Fx<'_> {
         use std::mem::{replace, take};
         let g = self.g;
         let tk = self.p;
-        let want = if want == NONE && !one { self.newvar(false) } else { want };
+        let want = if want == Ty::NONE && !one {
+            self.newvar(false)
+        } else {
+            want
+        };
         // In a branch that is not taken it must have one.
         let off = self.dead
             && (self.cold == NONE
@@ -1368,7 +1373,7 @@ impl Fx<'_> {
             (self.cmode, self.kctx),
         ) = (0, 0, 0, false, false, one && flow.5, (true, true));
         (self.ret, self.rdst, self.gret, self.tagc, self.incl, self.fast, self.dr) =
-            (NONE, ND, NOREF, NOTAG, false, 0, self.bdr || self.tl_on && !one);
+            (Ty::NONE, ND, NOREF, NOTAG, false, 0, self.bdr || self.tl_on && !one);
         self.whalf.0 = NOREF;
         self.d.el.0 = NOREF;
         if self.dr {
@@ -1422,7 +1427,7 @@ impl Fx<'_> {
         self.this_body(up.5);
         (self.incl, self.fast, self.vbase, self.dr, self.d) = (up.0, up.1, up.2, up.3, up.4);
         if over && !self.dead {
-            self.raw(op::TRAP, 0, 0, 0, 0);
+            self.raw(op::TRAP, 0, t::UNIT, 0, 0);
             self.tell(pn::EXPLICIT);
             self.dead = true;
         }
@@ -1441,9 +1446,9 @@ impl Fx<'_> {
         let c = g.new_const(Konst {
             name: if one { s::REF } else { s::UNDERSCORE },
             module: self.module,
-            self_ty: NONE,
+            self_ty: Ty::NONE,
             tok: tk,
-            ty: NONE,
+            ty: Ty::NONE,
             state: ValueIs::Evaluating,
             kind: ConstKind::Const,
             unsaf: false,
@@ -1451,7 +1456,7 @@ impl Fx<'_> {
             obj: 0,
             scalar: false,
             holds: 0,
-            import: 0,
+            import: ExternalBits::NONE,
             igt: 0,
             home: HomeBits::OWN,
             np,
@@ -1461,9 +1466,9 @@ impl Fx<'_> {
             tls: false,
         });
         self.iconsts.push(IConst { c, ty, tok: tk, body, off, cmut });
-        let l: Vec<Ty> = (0..np).map(|i| t::PARAM0 + i).collect();
+        let l: Vec<Ty> = (0..np).map(|i| Ty::param(i)).collect();
         let a = self.intern_tuple(&l);
-        let r = self.raw(op::ACADDR, 0, t::USIZE, c.bits(), a);
+        let r = self.raw(op::ACADDR, 0, t::USIZE, c.bits(), a.bits());
         self.roots.push((r, ty));
         E::new(ty, L(r, 0))
     }
@@ -1484,7 +1489,7 @@ impl Fx<'_> {
         let g = self.g;
         for mut c in std::mem::take(&mut self.iconsts) {
             let ty = self.norm(c.ty, true);
-            if ty & LOCAL != 0 {
+            if ty.is_local() {
                 fail(c.tok, "type annotations needed");
             }
             std::mem::swap(&mut self.b, &mut c.body);

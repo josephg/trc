@@ -63,13 +63,13 @@ impl Fx<'_> {
     fn choice(&mut self, ret: Ty, base: usize, gv: u32) -> Option<E> {
         let g = self.g;
         let [a, f, h] = [0, 1, 2].map(|i| self.sh(self.ltl[(gv + i) as usize]));
-        if self.dead || (a | f | h) & LOCAL != 0 || g.hasp(a) || g.hasc(a) || self.nd(a) {
+        if self.dead || Ty::any_local([a, f, h]) || g.hasp(a) || g.hasc(a) || self.nd(a) {
             return None;
         }
-        let (Tk::FnDef(f, fa), Tk::FnDef(h, ha)) = (g.tys[(f & BASE) as usize], g.tys[(h & BASE) as usize]) else {
+        let (Tk::FnDef(f, fa), Tk::FnDef(h, ha)) = (g.tys[f.base()], g.tys[h.base()]) else {
             return None;
         };
-        let (s, n) = match g.tys[(a & BASE) as usize] {
+        let (s, n) = match g.tys[a.base()] {
             Tk::Tuple(s, n) => (s, n),
             _ if g.is_unit(a) => (0, 0),
             _ => return None,
@@ -135,7 +135,7 @@ impl Fx<'_> {
             }
             // 1: no panic, the end at once.
             intr::HALT | intr::NOWHERE => {
-                self.raw(op::TRAP, (fun.intr == intr::NOWHERE) as u16, 0, 0, 1);
+                self.raw(op::TRAP, (fun.intr == intr::NOWHERE) as u16, t::UNIT, 0, 1);
                 (self.dead, self.div) = (true, true);
                 return Some(Self::never());
             }
@@ -145,7 +145,7 @@ impl Fx<'_> {
                 let v = self.ltl[gv as usize];
                 let gv = self.ltl.len() as u32;
                 self.ltl.extend([ret, v]);
-                return Some(self.call_end(FnId::at(fun.import & !crate::attr::OWN), base, ND, gv, NONE));
+                return Some(self.call_end(fun.code.same().expect("a twin is connected"), base, ND, gv, Ty::NONE));
             }
             intr::CONSTS => {
                 let r = self.raw(op::SIZEOF, 0, t::U8, intr::CONSTS as u32, 0);
@@ -168,7 +168,7 @@ impl Fx<'_> {
                 let (p, t0) = self.args[base];
                 self.hz(p, t0);
                 self.args.truncate(base);
-                self.raw(op::HIDE, 0, 0, p, 0);
+                self.raw(op::HIDE, 0, t::UNIT, p, 0);
                 self.last_side = self.pos();
                 return Some(Self::unit());
             }
@@ -278,7 +278,7 @@ impl Fx<'_> {
                 self.args.truncate(base);
                 if t0 >= ARGT && t0 != NONE {
                     if self.dr {
-                        let F(p, m) = self.unpack(E::new(t0 & !ARGT, L(p, 0))).v() else {
+                        let F(p, m) = self.unpack(E::new(Ty::of_bits(t0 & !ARGT), L(p, 0))).v() else {
                             unreachable!()
                         };
                         self.drop_with(ty, p, m);
@@ -314,7 +314,7 @@ impl Fx<'_> {
                 }
                 // By instance: so much per element, or of a fixed size.
                 if a.1 >= ARGT && a.1 != NONE {
-                    let F(_, m) = self.unpack(E::new(a.1 & !ARGT, L(a.0, 0))).v() else {
+                    let F(_, m) = self.unpack(E::new(Ty::of_bits(a.1 & !ARGT), L(a.0, 0))).v() else {
                         unreachable!()
                     };
                     if fun.intr != intr::SIZE_VAL {
@@ -340,26 +340,26 @@ impl Fx<'_> {
                     intr::ALIGN
                 } as u32;
                 let el = if mods(ty) != 0 {
-                    NONE
+                    Ty::NONE
                 } else {
                     match self.lk(ty) {
                         Lt::Slice(e) => self.sh(e),
                         Lt::Link(t::STR) => t::U8,
-                        _ => NONE,
+                        _ => Ty::NONE,
                     }
                 };
-                let size = self.raw(op::SIZEOF, 0, if el != NONE { el } else { ty }, what, 0);
+                let size = self.raw(op::SIZEOF, 0, if el != Ty::NONE { el } else { ty }, what, 0);
                 match n {
                     Some((n, t1)) if what == intr::SIZE as u32 => {
                         self.hz(n, t1);
                         // Its pointer is fat, but what it is may only be known later.
-                        if el != NONE {
+                        if el != Ty::NONE {
                             self.e2(op::WMUL, t::USIZE, n, size)
                         } else {
                             self.size_with(ty, n)
                         }
                     }
-                    Some((n, t1)) if el == NONE => {
+                    Some((n, t1)) if el == Ty::NONE => {
                         self.hz(n, t1);
                         self.align_with(ty, n)
                     }
@@ -368,7 +368,7 @@ impl Fx<'_> {
             }
             // What it is may not be known yet.
             intr::TYPE_NAME => {
-                let p = self.raw(op::FNADDR, 0, t::USIZE, 2, ty);
+                let p = self.raw(op::FNADDR, 0, t::USIZE, 2, ty.bits());
                 let n = self.raw(op::SIZEOF, 0, ty, intr::NAME as u32, 0);
                 return Some(E::new(ret, F(p, n)));
             }
@@ -396,7 +396,7 @@ impl Fx<'_> {
                     self.bind(few);
                     let r = self.e1(op::DISC, ty, p, 0);
                     let r = if self.g.pw == 4 {
-                        self.e1(op::CAST, ret, r, t::I8 + 3)
+                        self.e1(op::CAST, ret, r, t::I64.bits())
                     } else {
                         r
                     };
@@ -407,7 +407,7 @@ impl Fx<'_> {
                 let r = self.e1(op::DISC, ty, p, 0);
                 // That has 64 bits, which only matters where registers are typed.
                 if self.g.pw == 4 {
-                    self.e1(op::CAST, ret, r, t::I8 + 3)
+                    self.e1(op::CAST, ret, r, t::I64.bits())
                 } else {
                     r
                 }
@@ -425,7 +425,7 @@ impl Fx<'_> {
                 let o = self.order(gv);
                 let arch = self.g.target.arch;
                 if fun.intr == intr::FENCE && (arch == Arch::Arm64 || arch == Arch::X64 && o == SEQ_CST) {
-                    self.raw(op::FENCE, 0, 0, (o == ACQUIRE) as u32, 0);
+                    self.raw(op::FENCE, 0, t::UNIT, (o == ACQUIRE) as u32, 0);
                     self.last_side = self.pos();
                 }
                 return Some(Self::unit());
@@ -483,7 +483,7 @@ impl Fx<'_> {
     /// mostly in fns that others call for one access.
     fn transmute(&mut self, ty: Ty, to: Ty, base: usize) -> Option<E> {
         if self.dead
-            || (ty | to) & LOCAL != 0
+            || Ty::any_local([ty, to])
             || self.args.len() == base
             || self.args.len() > base + 2
             || matches!(self.cls(to), Cls::Unit)
@@ -542,7 +542,8 @@ impl Fx<'_> {
     /// they are called.
     fn word(&mut self, fun: &Func, ret: Ty, base: usize, gv: u32) -> Option<E> {
         let what = fun.intr;
-        if fun.np == 0 || fun.self_ty == NONE || self.args.len() != base + if what >= intr::WORDADD { 2 } else { 1 } {
+        if fun.np == 0 || fun.self_ty == Ty::NONE || self.args.len() != base + if what >= intr::WORDADD { 2 } else { 1 }
+        {
             return None;
         }
         let t = self.sh(self.ltl[gv as usize]);
@@ -726,8 +727,8 @@ impl Fx<'_> {
     /// not known here.
     fn order(&self, gv: u32) -> u32 {
         let t = self.sh(self.ltl[gv as usize]);
-        match if t & LOCAL == 0 && mods(t) == 0 {
-            self.g.tys[t as usize]
+        match if !t.is_local() && mods(t) == 0 {
+            self.g.tys[t]
         } else {
             Tk::Prim
         } {
@@ -752,10 +753,10 @@ impl Fx<'_> {
                 || ty == t::CHAR
                 || mods(ty) != 0 && self.is_fat(ty)
                 || mods(ty) == 0
-                    && ty & LOCAL == 0
+                    && !ty.is_local()
                     && !self.is_param(ty)
                     && matches!(
-                        self.g.tys[ty as usize],
+                        self.g.tys[ty],
                         Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) | Tk::Array(..) | Tk::Tuple(..) | Tk::Closure(..)
                     ))
         {
@@ -833,7 +834,7 @@ impl Fx<'_> {
         }
         match self.b.cval(a) {
             Some(v) => self.imm(wrap(v, t)),
-            _ => self.e1(op::CAST, to, a, from),
+            _ => self.e1(op::CAST, to, a, from.bits()),
         }
     }
     pub(super) fn k1(&mut self, o: u8, ty: Ty, a: Ref, v: i64) -> Ref {
@@ -849,7 +850,7 @@ impl Fx<'_> {
                 let k = self.kind(to);
                 self.imm(wrap(v, k))
             }
-            _ => self.e1(op::CAST, to, a, from),
+            _ => self.e1(op::CAST, to, a, from.bits()),
         }
     }
     fn un(&mut self, w: u32, ty: Ty, a: Ref) -> Ref {
@@ -987,14 +988,14 @@ impl Fx<'_> {
         let x = if ty == t::F64 {
             a
         } else {
-            self.e1(op::CAST, t::F64, a, ty)
+            self.e1(op::CAST, t::F64, a, ty.bits())
         };
         let r = self.rt(rt, &[E::new(t::F64, S(x))], t::F64);
         let r = self.s(r);
         if ty == t::F64 {
             r
         } else {
-            self.e1(op::CAST, ty, r, t::F64)
+            self.e1(op::CAST, ty, r, t::F64.bits())
         }
     }
     /// `(T, bool)`: the wrapped result, and whether it is wrong.

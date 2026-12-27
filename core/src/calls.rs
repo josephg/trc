@@ -187,11 +187,10 @@ impl G {
     pub fn fn_marks(&self, f: &Func) -> usize {
         f.cabi as usize + 2 * f.unsaf as usize + 4 * f.vari as usize + if f.cabi { 8 * f.abi as usize } else { 0 }
     }
-    /// The number in `ABIS` of the C fn with signature `sig`, for `Func::abi`. `last`: `sig` and the result for one
-    /// that was declared before it. If nothing opens or closes a block between them, they are in the same one: so a
-    /// block with thousands of fns is read once, and not from its start for each of them.
+    /// The number in `ABIS` of the C fn with signature `sig`, for `Func::abi`. `block`: that of the `extern` block it
+    /// is in, if it is in one.
     #[cold]
-    pub fn fn_abi(&self, sig: u32, body: u32, last: (u32, u8)) -> u8 {
+    pub fn fn_abi(&self, sig: u32, block: u8) -> u8 {
         let q = self.word_before(sig);
         if q == 0 {
             return 0;
@@ -200,44 +199,11 @@ impl G {
         if self.tok(p).kind() == k::NTC {
             p -= 1;
         }
-        if self.tok(p) == kw(s::EXTERN) || body != 0 && self.tok(p).kind() != k::STR {
-            return 0;
+        if self.tok(p).kind() == k::STR {
+            (self.abi_no(p) / 8) as u8
+        } else {
+            block
         }
-        // In a block: that has it.
-        if self.tok(p).kind() != k::STR {
-            let mut n = 0;
-            loop {
-                match self.tok(p).kind() {
-                    k::RC => n += 1,
-                    k::LC if n == 0 => break,
-                    k::LC => n -= 1,
-                    _ => {}
-                }
-                if p == 0 {
-                    return 0;
-                }
-                if p == last.0 && n == 0 {
-                    return last.1;
-                }
-                p -= 1;
-                // Before an expansion lies that of another crate. The block is where the macro was called.
-                if p % (1 << crate::shared::PIECE) == (1 << crate::shared::PIECE) - 1
-                    && self.in_project()
-                    && !self.mine(p)
-                {
-                    if sig < crate::load::X0 {
-                        return 0;
-                    }
-                    p = self.root(sig, crate::load::X0);
-                    n = 0;
-                }
-            }
-            p -= 1;
-            if self.tok(p).kind() == k::NTC {
-                p -= 1;
-            }
-        }
-        (self.abi_no(p) / 8) as u8
     }
     /// Is `f` an `extern "rust-call"`?
     #[cold]
@@ -269,7 +235,7 @@ impl G {
     /// Is `t`, or what it refers to, a fn or a pointer to one by the convention of C, which has the `Fn` traits all the
     /// same?
     pub fn is_c(&self, t: Ty) -> bool {
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::FnPtr(l, _) => self.ptr_sig(l).2 & 1 != 0,
             Tk::FnDef(f, _) => self.fns[f].cabi,
             _ => false,
@@ -287,7 +253,7 @@ impl G {
                 _ => None,
             };
         }
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::FnPtr(l, _) => {
                 let (p, r, m) = self.ptr_sig(l);
                 if m & 6 != 0 || self.no_size(r) {
@@ -327,7 +293,7 @@ impl G {
     /// Is that so because it can only be called once?
     pub fn eaten(&self, t: Ty) -> bool {
         mods(t) == 0
-            && match self.tys[t as usize] {
+            && match self.tys[t] {
                 Tk::Closure(c, _) => self.clos[c].kind == CloKind::FnOnce,
                 Tk::App(..) if self.is_box(t) => self.callable(t).is_none_or(|x| x.0 == CallBy::FnOnce),
                 Tk::App(..) | Tk::Struct(_) | Tk::Enum(_) => true,
@@ -337,7 +303,7 @@ impl G {
     /// Or because its future takes it along?
     pub fn lends(&self, t: Ty) -> bool {
         mods(t) == 0
-            && match self.tys[t as usize] {
+            && match self.tys[t] {
                 Tk::Closure(c, _) => self.clos[c].is_lending(),
                 Tk::App(..) => self.is_box(t) && self.lends(self.boxed(t)),
                 _ => false,
@@ -345,7 +311,7 @@ impl G {
     }
     /// The closure that future `t` may have to keep, and where: behind the address where it was when it was called.
     pub fn room(&self, t: Ty) -> Option<(Ty, u32)> {
-        let (c, Tk::Closure(_, a)) = (self.coro(t)?.0, self.tys[t as usize]) else {
+        let (c, Tk::Closure(_, a)) = (self.coro(t)?.0, self.tys[t]) else {
             unreachable!()
         };
         let t = self.intern(Tk::Closure(self.clos[c].lent.get()?, a));
@@ -375,7 +341,7 @@ impl G {
         if mods(t) != 0 {
             return None;
         }
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::Closure(c, a) if self.clos[c].kind.is_block() => Some((c, a)),
             _ => None,
         }
