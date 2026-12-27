@@ -830,11 +830,11 @@ impl Fx<'_> {
     }
     /// Is that bound for a type that was taken for an object?
     #[inline]
-    pub(super) fn about_object(&self, tr: u32, args: Ty) -> bool {
+    pub(super) fn about_object(&self, tr: TraitId, args: Ty) -> bool {
         !self.dyns.is_empty()
             && args & LOCAL != 0
             && self
-                .for_object(if self.g.traits[tr as usize].np == 1 {
+                .for_object(if self.g.traits[tr].np == 1 {
                     args
                 } else {
                     self.pair(args).0
@@ -844,7 +844,7 @@ impl Fx<'_> {
     /// `args: tr` does not hold, and is about a closure with a parameter that was taken for an object: `|mut c|
     /// read(&mut c)`. Starts again if an impl for all that is `FnOnce(A)` tells what it is.
     #[cold]
-    pub(super) fn closure_of_object(&mut self, tr: u32, args: Ty) {
+    pub(super) fn closure_of_object(&mut self, tr: TraitId, args: Ty) {
         let g = self.g;
         let me = self.trself(tr, args);
         let Some((_, params, _)) = self.callable(me) else {
@@ -865,7 +865,7 @@ impl Fx<'_> {
                 .bounds
                 .slice(im.b0 as usize, im.nb as usize)
                 .iter()
-                .filter(|b| (FNONCE..=FN).contains(&b.tr))
+                .filter(|b| is_fn_trait(b.tr))
             {
                 for i in gv..gv + im.np {
                     if self.ltl[i as usize] == NONE {

@@ -607,7 +607,8 @@ impl Fx<'_> {
     /// flow.
     #[inline]
     pub(super) fn unowned(&self, p: Ref, off: u32, ty: Ty) {
-        if (rk(p) != ADDR || p == self.d.el.0) && !(ty & LOCAL == 0 && self.g.gp(ty) & (4 | 8 << COPY) == 4 | 8 << COPY)
+        if (rk(p) != ADDR || p == self.d.el.0)
+            && !(ty & LOCAL == 0 && self.g.gp(ty) & (4 | 8 << COPY.bits()) == 4 | 8 << COPY.bits())
         {
             self.unowned1(p, off, ty);
         }

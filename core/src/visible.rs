@@ -63,7 +63,7 @@ pub fn within_check(g: &G) {
     }
     // Where the traits may be implemented is also a path.
     if g.feat(IMPLR) {
-        for t in g.base.traits as usize..g.traits.len() {
+        for t in g.own_traits() {
             may_impl(g, &g.traits[t], *g.root);
         }
     }

@@ -20,7 +20,7 @@ pub fn adt_no(g: &G, t: Ty) -> Option<u32> {
 
 /// An impl of a trait of another crate must be for a type of this one: some type in the trait reference, with no type
 /// parameter before it that is not within another type.
-fn orphan(g: &G, tr: u32, args: Ty, im: &Impl) {
+fn orphan(g: &G, tr: TraitId, args: Ty, im: &Impl) {
     let (tk, neg) = (im.ty_tok, im.neg);
     // What the compiler implements itself is dealt with where that is known.
     if tr >= g.base.traits {
@@ -42,7 +42,7 @@ fn orphan(g: &G, tr: u32, args: Ty, im: &Impl) {
             tk,
             format!(
                 "cross-crate traits with a default impl, like `{}`, can only be implemented for a struct/enum type",
-                g.name(g.traits[tr as usize].name)
+                g.name(g.traits[tr].name)
             ),
         );
     }
@@ -77,7 +77,7 @@ fn orphan(g: &G, tr: u32, args: Ty, im: &Impl) {
         }
         match g.tys[t as usize] {
             _ if adt(t).is_some_and(|a| a >= g.base.adts) => return,
-            Tk::Dyn(d, _, _) if g.shape(d).0 != NONE && g.shape(d).0 >= g.base.traits => return,
+            Tk::Dyn(d, _, _) if g.shape(d).0.is_some_and(|tr| tr >= g.base.traits) => return,
             // What it is may be the parameter itself.
             Tk::Proj(it, a) if g.opaque(it) && g.hasp(a) => fail(
                 tk,
@@ -114,7 +114,7 @@ pub fn trait_impl(g: &G, fx: &mut Fx, im: &Impl) {
     // First the type, as `Self` may be in the arguments of the trait, which stand in front of it.
     (fx.p, fx.module, fx.self_ty) = (im.for_tok + 1, im.module, NONE);
     let np = if im.gt != 0 { fx.generics(im.gt, 0, false).1 } else { 0 };
-    fx.enter_impl(im, NONE, 0);
+    fx.enter_impl(im, None, 0);
     let ty = fx.ty_unsized();
     fx.self_ty = ty;
     let behind = fx.p;
@@ -122,7 +122,7 @@ pub fn trait_impl(g: &G, fx: &mut Fx, im: &Impl) {
         fail(behind, "expected `{`");
     }
     fx.p = im.ty_tok;
-    let Bound { tr, args } = fx.trait_ref(ty);
+    let (tr, args) = fx.trait_of_ref(ty);
     if fx.constrained() {
         fail(im.ty_tok, "associated item constraints are not allowed here");
     }
@@ -133,7 +133,7 @@ pub fn trait_impl(g: &G, fx: &mut Fx, im: &Impl) {
     if !fx.deferred && !g.hasj(args) {
         orphan(g, tr, args, im);
     }
-    fx.enter_impl(im, tr, args);
+    fx.enter_impl(im, Some(tr), args);
     fx.p = behind;
     let mut bounds = vec![];
     (fx.rlx, fx.szd) = (0, 0);
@@ -144,14 +144,14 @@ pub fn trait_impl(g: &G, fx: &mut Fx, im: &Impl) {
     if let Some(i) = g.unsettled(args, np, &bounds) {
         unconstrained(g, im.gt, i);
     }
-    let t = g.traits[tr as usize];
+    let t = g.traits[tr];
     qualifiers(g, im, tr, &t);
     if im.part {
         if g.is_auto(tr) {
             fail(im.ty_tok, "impls of auto traits cannot be default");
         }
         // In it the type has the trait, whoever implements it.
-        bounds.push(Bound { tr, args });
+        bounds.push(Bound { tr: tr.into(), args });
     }
 
     let (b0, nb) = (g.bounds.extend(&bounds), bounds.len() as u32);
@@ -200,7 +200,7 @@ pub fn trait_impl(g: &G, fx: &mut Fx, im: &Impl) {
     g.timpls.set(
         im.id as usize,
         TImpl {
-            tr,
+            tr: tr,
             args,
             np,
             b0,
@@ -221,7 +221,7 @@ pub fn trait_impl(g: &G, fx: &mut Fx, im: &Impl) {
 /// What the items of an impl take over from its header.
 struct Header<'a> {
     im: &'a Impl,
-    tr: u32,
+    tr: TraitId,
     ty: Ty,
     np: u32,
     b0: u32,
@@ -229,8 +229,8 @@ struct Header<'a> {
 }
 
 /// Fails if only the compiler implements trait `tr`, or if doing so is not stable.
-fn only_by_compiler(g: &G, im: &Impl, tr: u32) {
-    let t = &g.traits[tr as usize];
+fn only_by_compiler(g: &G, im: &Impl, tr: TraitId) {
+    let t = &g.traits[tr];
     let refuse = |name: &str| fail(im.ty_tok, format!("explicit impls for the `{name}` trait are not permitted"));
     if t.is_alias() {
         fail(im.ty_tok, format!("expected trait, found trait alias `{}`", g.name(t.name)));
@@ -260,7 +260,7 @@ fn only_by_compiler(g: &G, im: &Impl, tr: u32) {
 }
 
 /// Do `unsafe`, `!` and `const` of impl `im` go with its trait, and may it be here?
-fn qualifiers(g: &G, im: &Impl, tr: u32, t: &Trait) {
+fn qualifiers(g: &G, im: &Impl, tr: TraitId, t: &Trait) {
     let name = || g.name(t.name);
     if im.uns && im.neg {
         fail(im.ty_tok, "negative impls cannot be unsafe");
@@ -332,7 +332,7 @@ fn match_items(g: &G, own: &Header, t: &Trait) -> Vec<Def> {
     let mut items = vec![0; (t.nf + t.nc + t.nt) as usize];
     for &(name, x, _) in g.items(im) {
         g.alone(|| {
-            let e = g.names.get(TROWN | tr, name);
+            let e = g.names.get(TROWN | tr.bits(), name);
             let of_trait = if dk(x) == d::ATYPE { e.ty } else { e.val };
             let at = || item_at(g, x);
             if of_trait == 0 || dk(of_trait) != dk(x) {
@@ -391,7 +391,7 @@ fn match_items(g: &G, own: &Header, t: &Trait) -> Vec<Def> {
 }
 
 /// Fails if an item of trait `t` has no default and is not in `items` either.
-fn nothing_missing(g: &G, im: &Impl, tr: u32, t: &Trait, items: &[Def]) {
+fn nothing_missing(g: &G, im: &Impl, tr: TraitId, t: &Trait, items: &[Def]) {
     let mut missing = vec![];
     // Not what is `where Self: Sized`, perhaps: see `Fx::check_impl`.
     let may_lack = |mut q: u32| {
@@ -518,7 +518,7 @@ fn plain_head(g: &'static G, fx: &mut Fx, im: &Impl, args: Ty) {
     if im.gt != 0 {
         fx.generics(im.gt, 0, false);
     }
-    fx.enter_impl(im, NONE, 0);
+    fx.enter_impl(im, None, 0);
     fx.p = im.for_tok + 1;
     let new = for_proj(g, im);
     if new && x.tr == DROP {
@@ -582,7 +582,7 @@ pub fn link_impl(g: &G, im: &Impl) {
         return;
     }
     if im.neg {
-        whole(g, x.args, x.np, im.ty_tok, &format!("!{}", g.name(g.traits[x.tr as usize].name)));
+        whole(g, x.args, x.np, im.ty_tok, &format!("!{}", g.name(g.traits[x.tr].name)));
     }
     if x.tr == DROP {
         drop_impl(g, x.args, im.id, x.np, im);
@@ -590,12 +590,12 @@ pub fn link_impl(g: &G, im: &Impl) {
     if x.tr <= CLONE {
         hand_impl(g, x.tr, x.args, im);
     }
-    if g.traits[x.tr as usize].is(La::LEGACY) {
+    if g.traits[x.tr].is(La::LEGACY) {
         if let Some(d) = adt_no(g, x.args) {
             g.adts.at(d as usize).repr |= attr::RECV;
         }
     }
-    if g.traits[x.tr as usize].is(La::COERCE) {
+    if g.traits[x.tr].is(La::COERCE) {
         if let Some(d) = adt_no(g, g.trargs(x.tr, &x.args)[0]) {
             g.adts.at(d as usize).repr |= attr::COERCE;
         }
@@ -626,7 +626,7 @@ fn drop_impl(g: &G, ty: Ty, id: u32, np: u32, im: &Impl) {
     };
     let x = g.adts.at(a as usize);
     whole(g, ty, np, im.ty_tok, "Drop");
-    if x.derive >> COPY & 1 != 0 {
+    if x.derive >> COPY.bits() & 1 != 0 {
         fail(attr::name_at(g, x), "the trait `Copy` cannot be implemented for this type; the type has a destructor");
     }
     x.drop = id + 1;
@@ -638,14 +638,14 @@ fn drop_impl(g: &G, ty: Ty, id: u32, np: u32, im: &Impl) {
 }
 
 /// Notes in the definition of `ty` that impl `im` is that of `tr`, `Copy` or `Clone`.
-fn hand_impl(g: &G, tr: u32, ty: Ty, im: &Impl) {
+fn hand_impl(g: &G, tr: TraitId, ty: Ty, im: &Impl) {
     // Core has impls for what is `Copy` by itself; they say the same.
     if g.in_core(im.module)
         && (mods(ty) != 0 || !matches!(g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)))
     {
         return;
     }
-    let name = g.name(g.traits[tr as usize].name);
+    let name = g.name(g.traits[tr].name);
     let (Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..), 0) = (g.tys[(ty & BASE) as usize], mods(ty)) else {
         let msg = format!("the trait `{name}` cannot be implemented for this type");
         CompileError::new(im.ty_tok, msg)
@@ -654,11 +654,11 @@ fn hand_impl(g: &G, tr: u32, ty: Ty, im: &Impl) {
             .raise()
     };
     let (row, a) = (a as usize, &g.adts[a as usize]);
-    if a.derive >> tr & 1 != 0 && !g.odd_arg(ty) {
+    if a.derive >> tr.bits() & 1 != 0 && !g.odd_arg(ty) {
         fail(im.ty_tok, format!("conflicting implementations of trait `{name}` for type `{}`", g.tyname(ty)));
     }
     // Mostly it is known of one of another crate, as with `impl Clone for Box<dyn Own>`, which others may be reading.
-    let by_hand = 1 << (HAND + tr);
+    let by_hand = 1 << (HAND + tr.bits());
     if a.derive & by_hand == 0 {
         g.adts.at(row).derive |= by_hand;
     }
@@ -670,7 +670,7 @@ fn hand_impl(g: &G, tr: u32, ty: Ty, im: &Impl) {
 pub fn coercions(g: &'static G, fx: &mut Fx) {
     for i in g.base.timpls as usize..g.timpls.len() {
         let im = &g.timpls[i];
-        let l = g.traits[im.tr as usize].lang;
+        let l = g.traits[im.tr].lang;
         let disp = l == La::DISPATCH as u8 + 1;
         if !disp && l != La::COERCE as u8 + 1 || im.neg {
             continue;
@@ -722,7 +722,7 @@ pub fn coercions(g: &'static G, fx: &mut Fx) {
             )
         };
         fx.enter_wf(im.b0, im.nb, None, im.tok - 1);
-        fx.demand(im.tr, g.intern_tuple(&[x, y]), im.tok);
+        fx.demand(im.tr.into(), g.intern_tuple(&[x, y]), im.tok);
     }
 }
 
@@ -737,14 +737,14 @@ pub fn impl_types(g: &'static G, fx: &mut Fx, im: &Impl, id: usize) {
     if im.gt != 0 {
         fx.generics(im.gt, 0, false);
     }
-    fx.enter_impl(im, ti.tr, ti.args);
+    fx.enter_impl(im, Some(ti.tr), ti.args);
     for &(n, x, _) in g.items(im) {
         if dk(x) != d::ATYPE {
             continue;
         }
         fx.p = g.type_at[di(x)];
         // One that the trait does not have was told: as number 0 it would get the place of an item of another impl.
-        let of_trait = g.names.get(TROWN | ti.tr, n).ty;
+        let of_trait = g.names.get(TROWN | ti.tr.bits(), n).ty;
         if dk(of_trait) != d::ATYPE {
             continue;
         }
@@ -771,10 +771,7 @@ pub fn impl_types(g: &'static G, fx: &mut Fx, im: &Impl, id: usize) {
         if g.mine(at) && (at..fx.p).any(|q| g.tok(q) == lex::kw(lex::s::AS)) {
             check_projected(g, fx, &ti, at);
         }
-        if ty & LOCAL == 0
-            && g.lacking(ty)
-            && !g.atys[it as usize].rlx
-            && !fx.granted(g.lang[glob::La::TSIZED as usize], ty)
+        if ty & LOCAL == 0 && g.lacking(ty) && !g.atys[it as usize].rlx && !fx.granted(g.lang_tr(glob::La::TSIZED), ty)
         {
             let msg = format!("the size for values of type `{}` cannot be known at compilation time", g.tyname(ty));
             fail(at, msg);
@@ -805,7 +802,7 @@ pub fn impl_types(g: &'static G, fx: &mut Fx, im: &Impl, id: usize) {
             fx.gat = 0;
         }
         g.iitems
-            .set((ti.items + g.iitem(g.names.get(TROWN | ti.tr, n).ty, ti.tr)) as usize, ty + 1);
+            .set((ti.items + g.iitem(g.names.get(TROWN | ti.tr.bits(), n).ty, ti.tr)) as usize, ty + 1);
     }
 }
 
@@ -913,7 +910,7 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
     (fx.p, fx.module, fx.self_ty) = (im.ty_tok, im.module, NONE);
     (fx.rlx, fx.szd) = (0, 0);
     let np = if im.gt != 0 {
-        fx.enter_impl(im, NONE, 0);
+        fx.enter_impl(im, None, 0);
         fx.generics(im.gt, 0, false).1
     } else {
         0
@@ -933,8 +930,8 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
     let object = mods(ty) == 0 && matches!(g.tys[ty as usize], Tk::Dyn(..));
     if own && g.core.0 != *g.root && mods(ty) == 0 {
         if let Some((n, q)) = match g.tys[ty as usize] {
-            Tk::Dyn(d, _, _) => (g.shape(d).0 != NONE).then(|| {
-                let t = &g.traits[g.shape(d).0 as usize];
+            Tk::Dyn(d, _, _) => g.shape(d).0.map(|tr| {
+                let t = &g.traits[tr];
                 (t.name, t.tok)
             }),
             _ => g.adt(ty).map(|a| (a.name, a.tok)),
@@ -942,11 +939,11 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
             own = open_to(g, n, q);
         }
     }
-    if object && matches!(g.tys[ty as usize], Tk::Dyn(d, _, _) if g.shape(d).0 == NONE) {
+    if object && matches!(g.tys[ty as usize], Tk::Dyn(d, _, _) if g.shape(d).0.is_none()) {
         fail(im.ty_tok, "cannot define inherent `impl` for a dyn auto trait");
     }
     if let Tk::Dyn(d, _, _) = g.tys[(ty & glob::BASE) as usize] {
-        if object && !own && g.shape(d).0 != NONE && g.shape(d).0 < g.base.traits {
+        if object && !own && g.shape(d).0.is_some_and(|tr| tr < g.base.traits) {
             fail(im.ty_tok, "cannot define inherent `impl` for a type outside of the crate where the type is defined");
         }
     }
