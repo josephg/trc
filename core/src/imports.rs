@@ -2,7 +2,7 @@
 //! are entered, both in parallel. What an import finds in a round does not depend on the others in it, so the order of
 //! work does not matter.
 use crate::marks::Extent;
-use crate::{glob::*, lex::*, mac::MACSYM, par};
+use crate::{glob::*, lex::*, mac::MACSYM};
 
 /// Not known yet: something that is not resolved could still turn up under the name, or hide what is there.
 const WAIT: Def = NONE;
@@ -431,7 +431,7 @@ impl Open {
 }
 impl Imports {
     /// Resolves as many as possible. `fin`: all other names are known.
-    pub fn resolve(&mut self, g: &G, fin: bool, threads: usize) {
+    pub fn resolve(&mut self, g: &G, fin: bool) {
         for i in self.n..g.imports.len() {
             let im = &g.imports[i];
             if im.flags & GLOB == 0 {
@@ -443,68 +443,31 @@ impl Imports {
         }
         self.n = g.imports.len();
         let mut strict = true;
-        const N: usize = 256;
         while !self.more.is_empty() || !self.globs.is_empty() {
-            let more = &self.more;
-            let w = threads.min(more.len() / N + 1);
-            let fine = &self.fine;
-            let part = |i: usize| &more[i * N..more.len().min((i + 1) * N)];
-            let found = par::map(
-                w,
-                more.len().div_ceil(N),
-                |_| ((NONE, 0), 0),
-                |last, i| {
-                    part(i)
-                        .iter()
-                        .map(|o| find(g, &g.imports[o.i as usize], strict, last))
-                        .collect::<Vec<_>>()
-                },
-            );
-            // Globs go in one after the other, for the order of their lists.
+            // All are looked up before any name is entered: what one finds must not depend on those before it.
             let mut last = ((NONE, 0), 0);
-            let targets: Vec<Def> = self
-                .globs
-                .iter()
-                .map(|i| find(g, &g.imports[*i as usize], strict, &mut last)[0].0)
-                .collect();
-            let traits = found.iter().flatten().filter(|x| dk(x[0].0) == d::TRAIT).count();
+            let mut look = |i: u32| find(g, &g.imports[i as usize], strict, &mut last);
+            let found: Vec<_> = self.more.iter().map(|o| look(o.i)).collect();
+            let targets: Vec<Def> = self.globs.iter().map(|i| look(*i)[0].0).collect();
+            let traits = found.iter().filter(|x| dk(x[0].0) == d::TRAIT).count();
             g.names.get_mut().reserve(traits);
-            let r = par::map(
-                w,
-                found.len(),
-                |_| (),
-                |_, i| {
-                    let (mut left, mut none, mut wide, mut bad, mut any) = (vec![], vec![], vec![], vec![], false);
-                    for (o, new) in part(i).iter().zip(&found[i]) {
-                        let mut o = *o;
-                        if !o.settle(g, *new, fin && strict, &mut any, fine) {
-                            bad.push(o.i);
-                        }
-                        if !o.done(g) {
-                            left.push(o);
-                        } else if o.nothing() {
-                            none.push(o.i);
-                        } else if !o.ok {
-                            wide.push(o.i);
-                        }
-                    }
-                    (left, none, wide, bad, any)
-                },
-            );
             let mut any = false;
-            let mut left = vec![];
             let mut twice = vec![];
-            for (l, n, w, b, a) in r {
-                left.extend(l);
-                self.none.extend(n);
-                self.wide.extend(w);
-                twice.extend(b);
-                any |= a;
+            for (mut o, new) in std::mem::take(&mut self.more).into_iter().zip(found) {
+                if !o.settle(g, new, fin && strict, &mut any, &self.fine) {
+                    twice.push(o.i);
+                }
+                if !o.done(g) {
+                    self.more.push(o);
+                } else if o.nothing() {
+                    self.none.push(o.i);
+                } else if !o.ok {
+                    self.wide.push(o.i);
+                }
             }
             if !twice.is_empty() {
                 self.twice(g, &twice);
             }
-            self.more = left;
             let mut targets = targets.into_iter();
             self.globs.retain(|i| {
                 let x = targets.next().unwrap();

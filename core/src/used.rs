@@ -216,10 +216,6 @@ impl Scan<'_> {
             }
             let t = g.tok(q);
             match t & 63 {
-                k::GAP => {
-                    q += t >> 6;
-                    continue;
-                }
                 k::HASH if g.tok(q + 1) & 63 == k::LB => {
                     if let Some(e) = crate::lint::cut_out(g, q, around.last().unwrap().1) {
                         q = e.max(q + 1);

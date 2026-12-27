@@ -29,6 +29,7 @@ import rustversion  # rustc of the version that we follow
 
 HOST = os.environ.get("DERUST_HOST", "leaf")
 DIRECTORY = "src/derust/target/check/quick"
+ROOT_THERE = "/home/seph/src/derust"  # not relative to DIRECTORY, which is behind a link
 LINUX = "x86_64-unknown-linux-gnu"
 WASM = "wasm32-wasip1"
 SAMPLE = 9
@@ -58,7 +59,7 @@ def send_and_run(commit, only, jobs):
     subprocess.run(["ssh", HOST, f"mkdir -p {place} && tar x -m -C {place}"], stdin=archive.stdout, check=True)
     # COMMIT may be older than these.
     subprocess.run(["scp", "-q", __file__, check.__file__, rustversion.__file__, f"{HOST}:{place}/tools/"], check=True)
-    call = [*(["env", "FIRST=1"] if os.environ.get("FIRST") else []), "../../../../busy", "timeout", str(max(900, 7200 // jobs)), "python3", "tools/quick.py", "--there", commit, "--only", only, "-j", str(jobs)]
+    call = [*(["env", "FIRST=1"] if os.environ.get("FIRST") else []), f"{ROOT_THERE}/busy", "timeout", str(max(900, 7200 // jobs)), "python3", "tools/quick.py", "--there", commit, "--only", only, "-j", str(jobs)]
     call += ["--changed", *changed]
     print(f"{commit} on {HOST}, {len(changed)} changed tests", flush=True)
     return subprocess.run(["ssh", HOST, f"cd {place} && {shlex.join(call)}"]).returncode
@@ -136,7 +137,6 @@ def all_steps(setup, changed):
     for_linux = shlex.join(files("tests/run_linux/*.rs"))
     # All of them: what makes one wrong program pass seldom shows in a sample.
     rejected = shlex.join(files("tests/reject*/*.rs"))
-    cut = shlex.join(files("tests/*_chunks/*.rs", "tests/*_privacy/*.rs", "tests/*_lex/*.rs")[::SAMPLE])
     real_programs = shlex.join(files("tests/realstd/*.rs"))
     # A panic ends the program there.
     for_wasm = shlex.join(f for f in files("tests/realstd/*.rs") if not re.search("unwind|poison|weak_math", f))
@@ -197,7 +197,6 @@ def all_steps(setup, changed):
     for directory in files("tests/spec_*_err"):
         steps.append((os.path.basename(directory), f"bash {directory}/check.sh {compiler}", {}))
     steps.append(("rejected", only_ok(f"tests/reject.sh {compiler} {rejected}"), {}))
-    steps.append(("cut", only_ok(f"tests/chunks.sh {compiler} {cut}"), {}))
     # Pointers that are thin or fat by instance: no test had what these saw within a few programs. Others for each day.
     seed = int(time.time()) // 86400 * 1000
     for mode in ("-g", "-d"):

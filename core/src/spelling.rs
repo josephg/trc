@@ -50,7 +50,7 @@ impl Reader<'_> {
             return;
         }
         let mut e = q + 1;
-        while !matches!(g.tok(e) & 63, k::LC | k::SEMI | k::RC | k::EOF | k::GAP) {
+        while !matches!(g.tok(e) & 63, k::LC | k::SEMI | k::RC | k::EOF) {
             e = if matches!(g.tok(e) & 63, k::LP | k::LB) {
                 close(g, e)
             } else {

@@ -729,12 +729,6 @@ impl<T: Copy> VArr<T> {
         debug_assert!(s + n <= self.len());
         unsafe { std::slice::from_raw_parts(self.ptr.add(s), n) }
     }
-    /// Makes the array longer, up to `n` elements. Returns the memory of the new ones, for the caller to write.
-    pub fn lengthen(&self, n: usize) -> (*mut u8, usize) {
-        let old = self.len();
-        self.set_len(n);
-        (unsafe { self.ptr.add(old) } as *mut u8, (n - old) * std::mem::size_of::<T>())
-    }
     pub fn set_len(&self, n: usize) {
         assert!(n <= self.cap);
         self.count().store(n, Release)

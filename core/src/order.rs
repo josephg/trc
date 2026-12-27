@@ -365,11 +365,6 @@ impl<'g> Walk<'g> {
     fn items(&mut self, c: &mut Collect<'g>, mut q: u32, end: u32) {
         let g = self.g;
         while q < end {
-            // The file goes on in another chunk.
-            if g.tok(q) & 63 == k::GAP {
-                q += g.tok(q) >> 6;
-                continue;
-            }
             let mut flags = 0;
             if g.tok(q) == k::HASH {
                 let (start, r) = item_attrs(g, q);

@@ -1,6 +1,6 @@
 //! Enters what the walks have found in the tables of `G`: each list gets a stretch of its table, each name an entry in
-//! `Names`. In parallel.
-use crate::{attr, collect::*, glob::*, lex::*, mac::*, par, util::all_used, walk::INNER};
+//! `Names`.
+use crate::{attr, collect::*, glob::*, lex::*, mac::*, walk::INNER};
 use std::sync::atomic::Ordering::*;
 
 /// Where the numbers in a piece start, by table.
@@ -235,7 +235,7 @@ pub fn decls(g: &G, p: &Piece, mods: &Mods) {
 }
 /// Gives the items of `list`, pairs of a chunk and a piece, their numbers and enters them in the tables. Returns the
 /// holes left.
-pub fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods], threads: usize) -> Vec<Hole> {
+pub fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods]) -> Vec<Hole> {
     if list.iter().any(|p| !p.1.cuts.is_empty()) {
         g.mac.cut.lock().unwrap().extend(list.iter().flat_map(|p| &p.1.cuts));
     }
@@ -246,7 +246,6 @@ pub fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods], threads: usize) -> V
     // Other crates may be making types: those of this list lie together all the same.
     let types: usize = list.iter().map(|x| x.1.adts.len()).sum();
     b.ty = unsafe { g.tys.alloc(types).offset_from(g.tys.raw()) } as u32;
-    let first_type = b.ty as usize;
     let mut names = 0;
     let bases: Vec<Base> = list
         .iter()
@@ -269,17 +268,15 @@ pub fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods], threads: usize) -> V
             note_own(g, p, &mods[expansions]);
         }
     }
-    let slots = g.names.get_mut().reserve(names);
-    let mem = b.lengthen(g, slots, first_type);
+    g.names.get_mut().reserve(names);
+    b.lengthen(g);
     if b.ty >= LOCAL - 1 {
         fail(0, "too many types");
     }
-    let threads = threads.min(names / 256 + 1);
-    all_used(threads, &mem);
-    let r = par::map(threads, list.len(), |_| (), |_, i| guard(|| put(g, &list[i].1, &bases[i], &mods[list[i].0])));
-    let bad: Vec<(u32, u32)> = r
-        .into_iter()
-        .flat_map(|r| r.unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e))))
+    let bad: Vec<(u32, u32)> = list
+        .iter()
+        .zip(&bases)
+        .flat_map(|((i, piece), base)| put(g, piece, base, &mods[*i]))
         .collect();
     if !bad.is_empty() {
         twice(g, list, &bases, mods, &bad);
@@ -703,25 +700,21 @@ impl Base {
         self.imports += p.imports.len() as u32;
         self.steps += p.steps.len() as u32;
     }
-    /// Makes the tables as long as this, and lists the new memory, with `slots`.
-    fn lengthen(&self, g: &G, slots: (*mut u8, usize), first_type: usize) -> [(*mut u8, usize); 15] {
-        [
-            g.fns.lengthen(self.fns as usize),
-            g.consts.lengthen(self.consts as usize),
-            g.adts.lengthen(self.adts as usize),
-            (g.tys.spot(first_type) as *mut u8, (self.ty as usize - first_type) * std::mem::size_of::<Tk>()),
-            g.variants.lengthen(self.variants as usize),
-            g.aliases.lengthen(self.aliases as usize),
-            g.traits.lengthen(self.traits as usize),
-            g.atys.lengthen(self.atys as usize),
-            g.titems.lengthen(self.titems as usize),
-            g.impls.lengthen(self.impls as usize),
-            g.timpls.lengthen(self.timpls as usize),
-            g.assoc.lengthen(self.assoc as usize),
-            g.imports.lengthen(self.imports as usize),
-            g.steps.lengthen(self.steps as usize),
-            slots,
-        ]
+    /// Makes the tables as long as this.
+    fn lengthen(&self, g: &G) {
+        g.fns.set_len(self.fns as usize);
+        g.consts.set_len(self.consts as usize);
+        g.adts.set_len(self.adts as usize);
+        g.variants.set_len(self.variants as usize);
+        g.aliases.set_len(self.aliases as usize);
+        g.traits.set_len(self.traits as usize);
+        g.atys.set_len(self.atys as usize);
+        g.titems.set_len(self.titems as usize);
+        g.impls.set_len(self.impls as usize);
+        g.timpls.set_len(self.timpls as usize);
+        g.assoc.set_len(self.assoc as usize);
+        g.imports.set_len(self.imports as usize);
+        g.steps.set_len(self.steps as usize);
     }
     /// The final number of a definition in a list of associated items; those of types are tokens.
     #[inline]

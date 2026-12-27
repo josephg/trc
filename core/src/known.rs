@@ -299,7 +299,7 @@ fn declared(g: &G, mut q: u32, n: u32) -> Option<u32> {
     loop {
         q -= 1;
         let t = g.tok(q);
-        if t == kw(s::FN) || matches!(t & 63, k::EOF | k::GAP) {
+        if t == kw(s::FN) || matches!(t & 63, k::EOF) {
             return None;
         }
         if t == n && (g.tok(q - 1) == kw(s::LET) || g.tok(q - 1) == kw(s::MUT) && g.tok(q - 2) == kw(s::LET)) {
@@ -329,7 +329,7 @@ fn calls(g: &G, mut q: u32) -> bool {
                 depth -= 1;
             }
             k::SEMI if depth == 0 => return false,
-            k::EOF | k::GAP => return true,
+            k::EOF => return true,
             _ => {}
         }
         q += 1;

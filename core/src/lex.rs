@@ -17,8 +17,6 @@ kinds! { EOF IDENT KW INT INTBIG FLOAT CHAR BYTE STR BSTR LIFE
  MULEQ DIVEQ REMEQ ADDEQ SUBEQ SHLEQ SHREQ ANDEQ XOREQ OREQ
  STAR SLASH PCT PLUS MINUS SHL SHR AND XOR OR
  EQEQ NE LT GT LE GE ANDAND OROR BANG
- GAP // end of a lexer chunk; payload = distance to the next chunk's first token
-
  MACID /* identifier directly before a `!`: only macros have that */ ODD // see `odd`
 
  NTO NTC // invisible brackets around a macro fragment; `NTO` like the others, payload of `NTC`: its kind, see `mac::fr`

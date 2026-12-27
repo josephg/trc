@@ -39,10 +39,6 @@ pub fn read(g: &G) -> Vec<(u32, String)> {
         let mut q = a;
         while q < b {
             let t = g.tok(q);
-            if t & 63 == k::GAP {
-                q += t >> 6;
-                continue;
-            }
             q += 1;
             if t != tok(k::MACID, s::MACRO_RULES) || g.tok(q) != k::BANG {
                 continue;

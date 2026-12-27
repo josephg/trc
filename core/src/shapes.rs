@@ -128,7 +128,7 @@ fn bindings(g: &G, at: u32) -> &'static str {
         match word & 63 {
             k::RP | k::RB | k::RC => q = crate::attr::open_of(g, q),
             k::LP if crate::around::own_fns(g).any(|f| f.sig == q) => return "function parameters",
-            k::LC | k::SEMI | k::EOF | k::GAP | k::FATARROW => return "match bindings",
+            k::LC | k::SEMI | k::EOF | k::FATARROW => return "match bindings",
             _ if word == kw(s::LET) => return "let bindings",
             _ if word == kw(s::FOR) => return "for bindings",
             _ => {}

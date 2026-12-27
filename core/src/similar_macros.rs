@@ -105,7 +105,7 @@ fn definition(g: &G, i: usize) -> u32 {
 fn written_before(g: &G, tok: u32) -> BTreeMap<&str, u32> {
     let mut all = BTreeMap::new();
     let mut p = tok;
-    while tok < crate::X0 && !matches!(g.tok(p) & 63, k::EOF | k::GAP) {
+    while tok < crate::X0 && !matches!(g.tok(p) & 63, k::EOF) {
         if g.tok(p + 1) == k::BANG && g.tok_text(g.tok(p)) == "macro_rules" && g.tok(p + 2) & 63 == k::IDENT {
             all.entry(g.name(g.tok(p + 2) >> 6)).or_insert(p);
         }
@@ -124,7 +124,7 @@ pub fn label(g: &G, tok: u32) -> Option<Derived> {
     let (mut open, mut is_reachable) = (tok, true);
     let (at, label) = loop {
         open = opener(g, open);
-        if tok >= crate::X0 || matches!(g.tok(open) & 63, k::EOF | k::GAP) {
+        if tok >= crate::X0 || matches!(g.tok(open) & 63, k::EOF) {
             return None;
         }
         if g.tok(open) & 63 != k::LC {
@@ -132,7 +132,7 @@ pub fn label(g: &G, tok: u32) -> Option<Derived> {
         }
         // Up to the start of the statement: `'a: while b(|| c) {`, or `|a| {`.
         let mut q = open;
-        while !matches!(g.tok(q - 1) & 63, k::SEMI | k::LC | k::RC | k::LP | k::COMMA | k::EQ | k::EOF | k::GAP) {
+        while !matches!(g.tok(q - 1) & 63, k::SEMI | k::LC | k::RC | k::LP | k::COMMA | k::EQ | k::EOF) {
             q = if g.tok(q - 1) & 63 == k::RP {
                 open_of(g, q - 1)
             } else {

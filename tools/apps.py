@@ -555,7 +555,7 @@ def start(app, args):
     command = [sys.executable, os.path.abspath(__file__), "one", args.compiler, line_of(app), args.key, *(["-O"] if args.O else []), *(["--keep"] if args.keep else []), *(["--fresh"] if args.fresh else []), *(["--unchecked"] if args.unchecked else [])]
     if os.path.exists(BUSY):
         command = [BUSY, "timeout", str(ONE_SECONDS), *command]
-    done = subprocess.run(command, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, env={**os.environ, "LATER": "1", ASKED: str(time.time())})
+    done = subprocess.run(command, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, env={**os.environ, "LATER": os.environ.get("LATER", "1"), ASKED: str(time.time())})
     return "" if done.returncode == 0 else f"apps.py ends with {done.returncode}: {(done.stdout + done.stderr)[-600:]}"
 
 
