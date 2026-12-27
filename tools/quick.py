@@ -63,7 +63,8 @@ def send_and_run(commit, only, jobs, on=None, wait=None):
     """Copies the commit to a machine for tests and calls this script there."""
     os.chdir(git("rev-parse", "--show-toplevel"))
     commit = git("rev-parse", "--short=8", commit + "^{commit}")
-    host = anywhere.host("first" if os.environ.get("FIRST") else "test", on, wait)
+    chosen_here = not (on or os.environ.get("ON") or os.environ.get("DERUST_HOST", "auto") != "auto")
+    host = anywhere.host("first" if os.environ.get("LANDING") else "before" if os.environ.get("FIRST") else "test", on, wait)
     base = git("merge-base", "main", commit)
     changed = git("diff", "--name-only", "--diff-filter=AM", base, commit, "--", "tests").splitlines()
     changed = [f for f in changed if CHANGED_TEST.match(f)]
@@ -76,7 +77,11 @@ def send_and_run(commit, only, jobs, on=None, wait=None):
     call = ["env", f"CORES={cores_for(only)}", f"BUILT_TREE={tree}", *(f"{x}={os.environ[x]}" for x in ("FIRST", "LANDING", "DERUST_BORROWCK") if os.environ.get(x)), f"{ROOT_THERE}/busy", "timeout", str(max(900, 7200 // jobs)), "python3", "tools/quick.py", "--there", commit, "--only", only, "-j", str(jobs)]
     call += ["--changed", *changed]
     print(f"{commit} on {host}, {len(changed)} changed tests", flush=True)
-    return anywhere.ended(subprocess.run([*anywhere.SSH, host, f"cd {place} && {shlex.join(call)}"]).returncode, host)
+    code = anywhere.ended(subprocess.run([*anywhere.SSH, host, f"cd {place} && {shlex.join(call)}"]).returncode, host)
+    if code == anywhere.LOST and chosen_here and host != "leaf":  # that machine belongs to somebody who may need it at any time
+        print("again on leaf", flush=True)
+        return send_and_run(commit, only, jobs, "leaf")
+    return code
 
 
 # ---- on the machine for tests ----
