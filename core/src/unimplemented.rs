@@ -201,6 +201,17 @@ pub fn explained(g: &G, unmet: &Unmet, tok: u32, derives: bool) -> Derived {
     let name = with_names(g, &unmet.name, tok);
     let args: Vec<String> = unmet.args.iter().map(|arg| with_names(g, arg, tok)).collect();
     let label = match g.words_of(of) {
+        _ if unmet.is_formatted && g.name(of.name) == "Display" => {
+            let hint = if is_path(&name) {
+                "; call `.display()` on it"
+            } else {
+                ""
+            };
+            format!("`{name}` cannot be formatted with the default formatter{hint}")
+        }
+        _ if unmet.is_formatted && g.name(of.name) == "Debug" => {
+            format!("`{name}` cannot be formatted using `{{:?}}` because it doesn't implement `Debug`")
+        }
         _ if matches!(unmet.tr, FN | FNMUT | FNONCE) => g.unmet_text(unmet.tr, &name, &args),
         Some(words) => words.label.replace("{0}", &name).replace("{1}", args.first().unwrap_or(&name)),
         None => {
@@ -263,6 +274,10 @@ fn definition(g: &G, unmet: &Unmet) -> Option<Labelled> {
 }
 
 /// The notes that belong to the trait.
+fn is_path(name: &str) -> bool {
+    matches!(name, "Path" | "PathBuf")
+}
+
 fn notes(g: &G, unmet: &Unmet, derives: bool) -> Vec<Remark> {
     let of = &g.traits[unmet.tr as usize];
     let name = &unmet.name;
@@ -278,7 +293,18 @@ fn notes(g: &G, unmet: &Unmet, derives: bool) -> Vec<Remark> {
         _ => None,
     };
     let note = |text| Remark { level: "note", text, ..Remark::default() };
-    text.map(note).into_iter().collect()
+    let mut all: Vec<Remark> = text.map(note).into_iter().collect();
+    if unmet.is_formatted && g.name(of.name) == "Display" {
+        if is_path(name) {
+            all.push(note(
+                "call `.display()` or `.to_string_lossy()` to safely print paths, as they may contain non-Unicode data"
+                    .into(),
+            ));
+        }
+        let other = "in format strings you may be able to use `{:?}` (or `{:#?}` for pretty-print) instead";
+        all.push(note(other.into()));
+    }
+    all
 }
 
 /// What several threads can use instead of a `Cell`.

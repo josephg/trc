@@ -26,7 +26,7 @@ mod coro;
 #[path = "drops.rs"]
 pub mod drops;
 #[path = "fmtc.rs"]
-mod fmtc;
+pub mod fmtc;
 #[path = "fxmac.rs"]
 mod fxmac;
 #[path = "missing.rs"]

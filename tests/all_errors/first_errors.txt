@@ -178,3 +178,4 @@ fn f() {\n    match value 1 => 2,\n}
 fn f() {\n    if let Some(more) = value\n        other();\n}
 fn f() {\n    if value then { }\n}
 fn f() {\n    let Some(more) = value else return;\n}
+macro_rules! d { ($x:pat | $y:ty) => {} }

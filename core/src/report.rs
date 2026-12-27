@@ -2,7 +2,7 @@
 use crate::change::{Change, Patch};
 use crate::excerpt::{self, Expansion, Mark, Part, Section};
 use crate::expansions::Made;
-use crate::fail::{Edit, Labelled, Remark};
+use crate::fail::{Edit, InText, Labelled, Remark};
 use crate::helps::Wrong;
 use crate::marks::{self, Extent};
 use crate::{attr, drive::Stop, fx::Fx, glob::*, labels, lex, mac, opts};
@@ -425,6 +425,18 @@ fn tell_all(g: &G, errs: &[CompileError], declared: &[CompileError]) -> Result<(
     if all.iter().any(ends_early) {
         all.retain(|e| !e.has("E0601"));
     }
+    // Of what is found in a declaration and in a body, too, the first stays.
+    let declared: Vec<_> = all
+        .iter()
+        .filter(|e| !e.of_body)
+        .map(|e| (e.order, e.call, e.msg.clone(), e.place.clone()))
+        .collect();
+    let is_told = |e: &Told| {
+        declared
+            .iter()
+            .any(|x| (x.0, x.1) == (e.order, e.call) && x.2 == e.msg && x.3 == e.place)
+    };
+    all.retain(|e| !e.of_body || !is_told(e));
     let no_bodies = all.iter().any(|e| ENDS_TYPES.iter().chain(&ENDS_ALL).any(|code| e.has(code)));
     all.sort_by(|a, b| {
         let by_text =
@@ -744,7 +756,9 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     let place = match e.at {
         Some((file, start)) if e.spot == 0 => {
             let is_end = start >= file.e || g.src[start] == b'\n';
-            Stretch { file, start, end: start + usize::from(!is_end) }
+            let whole = in_text.iter().find(|x| x.primary && x.start == start && x.label.is_empty());
+            let end = whole.map_or(start + usize::from(!is_end), |x| x.end);
+            Stretch { file, start, end }
         }
         _ => match Stretch::of(g, start, extent, msg) {
             Some(place) => place,
@@ -763,13 +777,15 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     // What proposes no change is a note as the others.
     let (own_notes, proposals): (Vec<_>, Vec<_>) = proposals.into_iter().partition(|remark| remark.ways.is_empty());
     remarks.splice(0..0, own_notes);
+    let of_place = (place.start, place.end);
+    let is_place = |x: &InText| x.primary && x.label.is_empty() && (x.start, x.end) == of_place;
     let first = Marked { primary: true, label, ..Marked::at(place) };
     let file = first.place.file;
     let mut marked = vec![first];
     for label in &derived.beside {
         marked.push(Marked { label: label.clone(), ..marked[0].clone() });
     }
-    marked.extend(in_text.iter().map(|x| Marked {
+    marked.extend(in_text.iter().filter(|x| !is_place(x)).map(|x| Marked {
         primary: x.primary,
         label: x.label.clone(),
         ..Marked::at(Stretch { file, start: x.start, end: x.end })

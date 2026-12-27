@@ -390,7 +390,9 @@ pub fn cands(g: &'static G, fx: &mut Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, 
         g.cands.at(c as usize).next = g.cands.push(Cand { def: x, next: 0 }) + 1;
     }
     bad.sort_unstable();
-    for (_, name, at, other) in bad {
+    // Two expansions of a `macro m() {}` do not mean the same by a name.
+    let is_other = |at: u32, other: u32| g.feat(mac::DECL) && g.ctx(at) != g.ctx(other);
+    for (_, name, at, other) in bad.into_iter().filter(|x| !is_other(x.2, x.3)) {
         g.fault(duplicate(g, name, at, other));
     }
     twins

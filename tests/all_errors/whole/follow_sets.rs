@@ -1,7 +1,7 @@
+#![allow(unused_macros)]
 macro_rules! a { ($x:expr $y:expr) => {} }
 macro_rules! b { ($x:expr + $y:ty) => {} }
 macro_rules! c { ($($x:expr)*) => {} }
-macro_rules! d { ($x:pat | $y:ty) => {} }
 macro_rules! e { ($x:ty + 1) => {} }
 macro_rules! f { ($x:expr $(, $y:expr)* ; $z:stmt + 1) => {} }
 macro_rules! g { ($x:path [1]) => {} }

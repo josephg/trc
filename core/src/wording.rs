@@ -123,7 +123,11 @@ fn params_around(g: &G, at: u32) -> Vec<String> {
             head: 0,
         });
     }
-    let Some(scope) = inner else { return vec![] };
+    let Some(scope) = inner else {
+        // What a macro wrote is in the fn that calls it.
+        let source = if at == NONE { at } else { g.srcpos(at) };
+        return if source == at { vec![] } else { params_around(g, source) };
+    };
     let mut names = vec![];
     if scope.is_trait {
         names.push("Self".to_string());
@@ -189,10 +193,18 @@ impl G {
     /// The error where type `me` does not implement trait `tr`, see `unmet_text`.
     #[cold]
     pub fn unmet_error(&self, tok: u32, tr: u32, me: &str, args: &[String]) -> CompileError {
-        let unmet = Unmet { tr, me: NONE, name: me.into(), args: args.to_vec(), asked: tr };
-        CompileError::new(tok, self.unmet_text(tr, me, args))
+        let unmet = Unmet {
+            tr,
+            me: NONE,
+            name: me.into(),
+            args: args.to_vec(),
+            asked: tr,
+            is_formatted: false,
+        };
+        let e = CompileError::new(tok, self.unmet_text(tr, me, args))
             .with_code(277)
-            .unmet(unmet)
+            .unmet(unmet);
+        crate::placeholders::explain(self, tok, tr, e)
     }
 }
 

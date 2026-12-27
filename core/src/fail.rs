@@ -66,6 +66,8 @@ pub struct Unmet {
     pub args: Vec<String>,
     /// The trait that is asked for, if that is implemented only for what implements `tr`; else the same.
     pub asked: u32,
+    /// The value is an argument of a macro like `println`, for a placeholder in its text.
+    pub is_formatted: bool,
 }
 /// `note: the lint level is defined here`
 #[derive(Clone, Default)]

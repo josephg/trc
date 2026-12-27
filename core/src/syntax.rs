@@ -1401,7 +1401,12 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 p += 1;
             }
             if !(matches!(self.t(p) & 63, k::IDENT) || self.is(p, s::UNDERSCORE)) || self.t(p + 1) != k::COLON {
-                return self.ty(q, true);
+                // Another pattern is an error too, but not one of syntax.
+                let end = guard(|| self.pat(q, false)).ok().filter(|end| self.t(*end) == k::COLON);
+                return match end {
+                    Some(colon) => self.ty(colon + 1, true),
+                    None => self.ty(q, true),
+                };
             }
         }
         let e = if self.t(q) == k::OR { q } else { self.pat(q, false) };

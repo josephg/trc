@@ -5,7 +5,7 @@ use super::*;
 use crate::load::X0;
 
 /// The traits, by their place in `KINDS`; then what is not a value to print but a width or a precision.
-const KINDS: [La; 9] = [
+pub const KINDS: [La; 9] = [
     La::DISPLAY,
     La::DEBUG,
     La::LOWER_HEX,
@@ -582,6 +582,8 @@ impl Fx<'_> {
             0
         };
         let mut held = vec![];
+        // Where the arguments begin, for errors.
+        let mut starts: Vec<u32> = vec![];
         while self.p < end {
             self.want(k::COMMA, "`,`");
             if self.p == end {
@@ -609,6 +611,7 @@ impl Fx<'_> {
                 .map_or(Lit::No, Lit::Tok),
             );
             self.last_text.0 = NOREF;
+            starts.push(self.p);
             let a = self.fmt_arg(ext, make);
             if self.tl_on && (calls > self.p || !held.is_empty() || self.tl.here() != NONE) {
                 let n = self.tl_format_arg(a.0, calls > self.p);
@@ -667,6 +670,7 @@ impl Fx<'_> {
         for s in all {
             let (a, z) = self.x.word(tk, &s);
             self.p = a;
+            starts.push(a);
             let e = self.fmt_arg(ext, make);
             if self.p != z {
                 self.err("invalid format string");
@@ -680,7 +684,7 @@ impl Fx<'_> {
         }
         for x in &out {
             if let Piece::Arg { arg, kind, width, prec, .. } = x {
-                self.oblige(self.lang(KINDS[*kind as usize]), args[*arg].0, tk);
+                self.oblige(self.lang(KINDS[*kind as usize]), args[*arg].0, starts[*arg]);
                 for c in [width, prec] {
                     if let Count::Arg(a) = c {
                         self.must(t::USIZE, args[*a].0);
