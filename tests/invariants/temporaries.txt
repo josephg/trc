@@ -1,0 +1,46 @@
+#head
+#![allow(warnings)]
+use std::{cell::{Cell, RefCell}, collections::*, fmt::Debug, marker::PhantomData, rc::Rc};
+fn use_<T>(_: T) {} fn id<T>(t: T) -> T { t } fn stat<T: 'static>(_: T) {}
+struct D<'a>(&'a u8); impl<'a> Drop for D<'a> { fn drop(&mut self) {} }
+struct S { a: String, b: String } struct P<'a>(&'a u8);
+enum T3 { A(String), B(u8, u8), C { x: Box<T3> }, Z }
+fn main() {}
+#end
+ok: fn t()->String { String::new() } fn f() { let x=&t(); use_(x); }
+E0716: fn t()->String { String::new() } fn f() { let x=id(&t()); use_(x); }
+ok: fn t()->String { String::new() } fn f() { let x=Some(&t()); use_(x); }
+ok: fn t()->String { String::new() } fn f() { let x=(&t(),1); use_(x); }
+E0716: fn t()->String { String::new() } fn f() { let x=(&t(),1).0; use_(x); }
+E0716: fn t()->String { String::new() } fn f() { let x=[&t()][0]; use_(x); }
+E0716: fn t()->String { String::new() } fn f() { let x=[&t();1]; use_(x); }
+ok: fn t()->String { String::new() } fn f() { let x={ &t() }; use_(x); }
+ok: fn t()->String { String::new() } fn f() { let x={ let y=1; &t() }; use_(x); }
+ok: fn t()->String { String::new() } fn f(c:bool) { let x=if c { &t() } else { &t() }; use_(x); }
+ok: fn t()->String { String::new() } fn f(c:u8) { let x=match c { 0=>&t(), _=>&t() }; use_(x); }
+E0716: fn t()->String { String::new() } fn f() { let x=match &t() { y=>y }; use_(x); }
+E0716: fn t()->String { String::new() } fn f() { let x=loop { break &t() }; use_(x); }
+E0716: fn t()->String { String::new() } fn f() { let x='a:{ break 'a &t() }; use_(x); }
+ok: fn t()->String { String::new() } fn f() { let x=&t() as &dyn Debug; use_(x); }
+ok: fn t()->String { String::new() } fn f() { let x=&*t(); use_(x); }
+ok: fn t()->String { String::new() } fn f() { let x=&t()[..]; use_(x); }
+E0716: fn t()->String { String::new() } fn f() { let x=t().as_str(); use_(x); }
+E0716: fn t()->String { String::new() } fn f() { let x; x=&t(); use_(x); }
+ok: fn t()->(u8,String) { (1,String::new()) } fn f() { let ref x=t().1; use_(x); }
+ok: fn t()->(u8,String) { (1,String::new()) } fn f() { let (_,ref x)=t(); use_(x); }
+ok: fn t()->String { String::new() } fn f() { let &ref x=&t(); use_(x); }
+E0716 BUT ok: fn t()->String { String::new() } fn f() { let &ref x=*&&t(); use_(x); }
+ok: fn f() { let x=std::pin::pin!(String::new()); use_(x); }
+E0716 BUT ok: fn f() { let x=id(std::pin::pin!(String::new())); use_(x); }
+ok: fn t()->String { String::new() } fn f() { let x=std::pin::pin!({ &t() }); use_(x); }
+ok: fn f(m:&RefCell<Vec<u8>>)->usize { m.borrow().len() }
+ok: fn f()->usize { let m=RefCell::new(vec![1u8]); m.borrow().len() }
+E0597: #2021 fn f()->usize { let m=RefCell::new(vec![1u8]); m.borrow().len() }
+ok: #2021 fn f(m:&RefCell<Option<u8>>) { let c=RefCell::new(1); if let Some(_)=*m.borrow() {} else { m.replace(None); } }
+E0597 BUT ok: #2021 fn f()->u8 { let a=RefCell::new(1u8); *a.borrow()+1 }
+ok: fn f()->u8 { let a=RefCell::new(1u8); *a.borrow()+1 }
+ok: fn t()->String { String::new() } fn f() { let x={ &t().len() }; use_(x); }
+E0716: fn t()->String { String::new() } fn f(){ let x=id({ &t() }); use_(1); }
+E0716: fn t()->String { String::new() } fn f(){ use_(id({ &t() })); }
+ok: fn t()->String { String::new() } fn f(){ let a=format_args!("{}",t()); use_(a); }
+E0716,E0716 BUT ok: fn t()->String { String::new() } fn f(){ let a=id(format_args!("{}",t())); use_(a); }

@@ -48,7 +48,7 @@ pub enum K {
     Alts,
     Alt,
     AltEnd,
-    /// A guard begins, and ends as `If` says.
+    /// A guard begins, of the `match` that is event `ty`, and ends as `If` says. `node`: its `Trail::holds`.
     Guard,
     GuardEnd,
     /// The places from `node` on begin in it.
@@ -116,8 +116,9 @@ pub enum El {
     /// A field by its global index, or `PART | i` of a tuple.
     Field(u32),
     Index,
-    /// An element that a slice pattern names: `2 * i` from the start, or `2 * i + 1` from the end.
-    At(u32),
+    /// An element that a slice pattern names: `2 * i` from the start, or `2 * i + 1` from the end. Of a slice there are
+    /// at least so many elements where the pattern matches.
+    At(u32, u32),
     /// Those that `x @ ..` stands for in an array of known length: number of a range in `Trail::ranges`. It has
     /// elements in common with others.
     Rest(u32),
@@ -233,6 +234,12 @@ pub struct Trail {
     vars: Vec<u32>,
     pub pend: Option<Pend>,
     pub sc: Sc,
+    /// The patterns of arms: the event of their `match`, and from which event to which they are.
+    pub heads: Vec<(u32, u32, u32)>,
+    /// The event of the `match` whose guard is read next. Per guard the pointers that it has, and to which places: see
+    /// `Maker::fill_holds`.
+    pub guard_of: u32,
+    pub holds: Vec<Vec<(u32, u32)>>,
     /// The part of it that the pattern at the cursor is for.
     pub pp: u32,
     /// Where the condition read last may fail, or `NONE` if it only gives a bool.
@@ -313,6 +320,8 @@ impl Trail {
         self.ranges.clear();
         self.rests.clear();
         self.kept.clear();
+        self.heads.clear();
+        self.holds.clear();
         self.forever.clear();
         self.brief.clear();
         self.chained.clear();
@@ -512,6 +521,13 @@ impl Trail {
             self.over(*from, self.brief.len() as u32, tk, true);
         }
         *from = self.brief.len() as u32;
+    }
+    /// The pattern of an arm of the `match` that is event `of` was read, since event `from`.
+    pub fn head(&mut self, of: u32, from: u32) {
+        let to = self.at();
+        if self.quiet == 0 {
+            self.heads.push((of, from, to));
+        }
     }
     /// Those from number `from` to `to` end at `tk`, but for what has ended. `all`: on all ways.
     fn over(&mut self, mut from: u32, mut to: u32, tk: u32, all: bool) {

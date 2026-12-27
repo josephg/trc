@@ -19740,6 +19740,7 @@ impl<'g> Fx<'g> {
         } else {
             trail::Sc::default()
         };
+        let of = self.tl.at().max(1) - 1;
         self.nostruct = ns;
         // Is it a place that surely holds a value of its type? What is behind a pointer, or a static, may not.
         let valid =
@@ -19797,12 +19798,17 @@ impl<'g> Fx<'g> {
                 again = Some(Box::new(Again { guard, nested, at: self.p, choice: vec![], names: None }));
             }
             if let Some(mut a) = again.take() {
+                let from = self.tl.at();
                 let more = self.next_alt(&mut a, e, f, mark);
+                if self.tl_on {
+                    self.tl.head(of, from);
+                }
                 if more {
                     again = Some(a);
                 }
                 self.pn.truncate(k1);
                 let (g0, b1) = (self.due(), self.pends());
+                self.tl.guard_of = of;
                 let g = self.guard();
                 self.alias(g, f);
                 if self.due() > g0 && b1 > b0 {
@@ -19829,7 +19835,11 @@ impl<'g> Fx<'g> {
                         self.bind_base = mark;
                     }
                     (self.choosing, self.choice, self.chosen) = (nested, choice, 0);
+                    let from = self.tl.at();
                     self.pat1(e, 0, next);
+                    if self.tl_on {
+                        self.tl.head(of, from);
+                    }
                     self.choosing = false;
                     choice = std::mem::take(&mut self.choice);
                     self.alt_lo = usize::MAX;
@@ -19853,6 +19863,7 @@ impl<'g> Fx<'g> {
                         r
                     };
                     let q = std::mem::replace(&mut self.p, guard + 1);
+                    self.tl.guard_of = of;
                     let g = self.guard();
                     self.alias(g, next);
                     if self.pends() > b0 {
@@ -19896,7 +19907,11 @@ impl<'g> Fx<'g> {
                 self.p += 1;
             } else {
                 self.d.top = true;
+                let from = self.tl.at();
                 self.pattern(e, 0, f);
+                if self.tl_on {
+                    self.tl.head(of, from);
+                }
                 self.tagc = NOTAG;
                 if self.pn.len() == k1 {
                     self.pnote(pat::pn::WILD, NONE, 0, 0);
@@ -19908,6 +19923,7 @@ impl<'g> Fx<'g> {
                 if self.eat(kw(s::IF)) {
                     self.pn.truncate(k1);
                     let (g0, b1) = (self.due(), self.pends());
+                    self.tl.guard_of = of;
                     let g = self.guard();
                     self.alias(g, f);
                     // What a `let` in it binds goes before what the arm binds.
@@ -20197,11 +20213,13 @@ impl<'g> Fx<'g> {
     fn guard1(&mut self) -> u32 {
         if self.tl_on {
             let from = self.tl.at();
-            self.tl.put(trail::K::Guard, 0, self.p, 0, 0);
+            let hold = self.tl.holds.len() as u32;
+            self.tl.holds.push(vec![]);
+            self.tl.put(trail::K::Guard, 0, self.p, hold, self.tl.guard_of);
             self.tl.fork = NONE;
             let f = self.guard0();
             let x = std::mem::replace(&mut self.tl.fork, NONE) != NONE;
-            self.tl.put(trail::K::GuardEnd, x as u8, self.p, 0, from);
+            self.tl.put(trail::K::GuardEnd, x as u8, self.p, hold, from);
             return f;
         }
         self.guard0()

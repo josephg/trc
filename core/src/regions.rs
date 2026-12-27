@@ -642,6 +642,12 @@ impl Maker<'_, '_> {
                     self.give(s, sig, e.node, e.ty, e.tk);
                 }
                 K::Lend => self.lend(s, e.node, e.ty, e.tk),
+                K::Guard => {
+                    for i in 0..self.fx.tl.holds[e.node as usize].len() {
+                        let (to, of) = self.fx.tl.holds[e.node as usize][i];
+                        self.lend(s, to, of, e.tk);
+                    }
+                }
                 K::Call => self.called(s, sig, e.node as usize, e.tk),
                 K::Bind => self.bound(s, e),
                 K::Told if e.x == constlife::CONSTANT => self.constant(s, sig, e.ty, e.tk),
@@ -1418,7 +1424,7 @@ impl Maker<'_, '_> {
     fn part(&mut self, s: &mut Lives, up: &Full, el: El, ty: Ty) -> Option<Full> {
         let (own, parts) = self.segments(up);
         let l: Rc<[u32]> = match el {
-            El::Deref | El::Index | El::At(_) | El::Rest(_) | El::Tail(_) => (*parts.first()?).into(),
+            El::Deref | El::Index | El::At(..) | El::Rest(_) | El::Tail(_) => (*parts.first()?).into(),
             El::Field(f) if f & PART != 0 => (*parts.get((f & !PART) as usize)?).into(),
             El::Field(f) => {
                 let a = self.g.adt(up.ty)?;
@@ -4991,7 +4997,7 @@ impl Maker<'_, '_> {
             let e = s.blame(by, a, b);
             let what = if e.why == Why::Return && s.during.contains(&a) {
                 "captured variable cannot escape `FnMut` closure body"
-            } else if matches!(e.why, Why::Argument | Why::Assign) {
+            } else if matches!(e.why, Why::Argument | Why::Assign) && !s.is_any(b, c) {
                 "borrowed data escapes outside of closure"
             } else {
                 "lifetime may not live long enough"
