@@ -729,6 +729,7 @@ pub struct G {
     pub sees: Phase<crate::shared::Sees>,
     pub lists: Option<crate::shared::One<crate::shared::Lists>>,
     pub env: Option<&'static crate::project::Env>,
+    pub orders: std::sync::Arc<crate::opts::Given>,
     /// See `Job::only_lib`.
     pub only_lib: bool,
     /// In a project: see `shared::Codes`. By instance, what is known of its code; what all of that refers to:

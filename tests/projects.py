@@ -9,7 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-# Per project its crates: name, "lib" or "bin", what it needs, its text, and what the program has to print.
+# Per project its crates: name, "lib" or "bin", what it needs, its text, what the program has to print, and maybe more options.
 PROJECTS = {
     # A declaration of a library is another fn or static in each program that has one of that name.
     "links": [
@@ -89,6 +89,23 @@ PROJECTS = {
             str(sum(k + i + (1 + i - 1 if i % 6 else 1) for i in range(24) for k in range(30))),
         ),
     ],
+    # What the options say of lints and names in `cfg` is for one crate, whoever comes first: `;` behind an expression in a macro is an error, but not in what cargo
+    # takes from a registry, and only one crate knows the name `there`.
+    "options": [
+        (
+            f"o{i}",
+            "lib",
+            [],
+            "macro_rules! last { ($x:expr) => { $x }; ($x:expr, $($y:expr),+) => { u32::max($x, last!($($y),*)); }; }\n"
+            "pub fn f() -> u32 { let _ = cfg!(there); last!(1, 2, 3) }"
+            if i % 2
+            else "#![deny(warnings)]\npub fn f() -> u32 { let _ = cfg!(there); 4 }",
+            None,
+            ["--cap-lints", "allow"] if i % 2 else ["--check-cfg", "cfg(there)"],
+        )
+        for i in range(8)
+    ]
+    + [("all", "bin", [f"o{i}" for i in range(8)], "fn main() { println!(\"{}\", " + " + ".join(f"o{i}::f()" for i in range(8)) + "); }", "28")],
 }
 
 
@@ -96,11 +113,12 @@ def plan(crates, at):
     """The text of the plan for `DERUST_WORLD`, the crates written to `at`."""
     lines, number = [], {c[0]: i for i, c in enumerate(crates)}
     below = {}
-    for name, kind, needs, text, _ in crates:
+    for name, kind, needs, text, _, *more in crates:
         (at / f"{name}.rs").write_text(text)
         below[name] = sorted({n for d in needs for n in [d, *below[d]]}, key=number.get)
         words = ["--crate-name", name, "--edition=2021", str(at / f"{name}.rs"), "--crate-type", kind, "--out-dir", str(at)]
         words += ["--emit=metadata,link" if kind == "lib" else "--emit=link", "-C", f"metadata={name}", "-C", f"extra-filename=-{name}"]
+        words += [w for options in more for w in options]
         words += ["-L", f"dependency={at}", *(w for d in needs for w in ("--extern", f"{d}={at}/lib{d}-{d}.rmeta"))]
         head = ["L" if kind == "lib" else "P", " ".join(str(number[n]) for n in below[name])]
         lines.append("\x1f".join([*head, "\x1d" + str(at), *words]))

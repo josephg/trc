@@ -1087,8 +1087,6 @@ pub fn doc_macros(g: &G) {
         fail(q, format!("cannot find macro `{}` in this scope", g.name(n)));
     }
 }
-/// What `-F` says.
-pub static FORBID: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 /// Lint groups that are named in `allow` after a `forbid` of one of theirs.
 const GROUPS: [(&str, &[&str]); 3] = [
     (
@@ -1128,7 +1126,7 @@ pub fn forbids(g: &G) {
         return;
     }
     let mut l = std::mem::take(&mut *g.lintat.lock().unwrap());
-    let given = FORBID.get().map_or(&[][..], |x| &x[..]);
+    let given = &g.orders.forbid[..];
     if l.is_empty() {
         return;
     }
