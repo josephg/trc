@@ -80,7 +80,7 @@ impl Graph {
         self.place[b].expect("a block that is reached").at
     }
     /// The last block that lies on every way to both.
-    fn meet(&self, mut x: Block, mut y: Block) -> Block {
+    pub fn meet(&self, mut x: Block, mut y: Block) -> Block {
         while x != y {
             let later = if self.at(x) > self.at(y) { &mut x } else { &mut y };
             *later = self.above[*later].expect("all lie below the entry");

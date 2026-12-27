@@ -1,0 +1,687 @@
+//! From instructions with their places to bytes. Floats are done by the VEX forms, as the rest of `max` needs x86-64-v3 anyway.
+use super::*;
+use crate::func::Func;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Goes {
+    Symbol(Symbol),
+    /// A call of whatever tells about the panic: it knows the place by where it was called from.
+    Trap(Trap),
+}
+/// Four bytes at `at` that are to become the distance from `at` to the goal, with `add`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Relocation {
+    pub at: usize,
+    pub to: Goes,
+    pub add: i64,
+}
+#[derive(Clone, Debug, Default)]
+pub struct Output {
+    pub bytes: Vec<u8>,
+    pub relocations: Vec<Relocation>,
+}
+
+/// What the last field of an instruction names.
+#[derive(Clone, Copy, Debug)]
+enum Rm {
+    Register(u8),
+    Memory {
+        base: u8,
+        index: Option<(u8, u8)>,
+        offset: i32,
+    },
+    Symbol(Symbol, i32),
+}
+#[derive(Clone, Copy)]
+enum Prefix {
+    No = 0,
+    P66 = 1,
+    F3 = 2,
+    F2 = 3,
+}
+use Prefix::*;
+
+pub fn encode(f: &Func, code: &Code, a: &Allocation) -> Output {
+    let mut e = Encoder::new(f, code, a);
+    let mut parts = vec![];
+    for n in 0..code.blocks.len() {
+        e.block(n);
+        parts.push((std::mem::take(&mut e.out), std::mem::take(&mut e.relocations), std::mem::take(&mut e.jumps)));
+    }
+    join(parts)
+}
+/// A jump at the end of a block: with a condition, or without.
+type Jump = (Option<Condition>, Goal);
+type Part = (Vec<u8>, Vec<Relocation>, Vec<Jump>);
+/// Puts the blocks behind each other, each jump as short as it can be.
+fn join(parts: Vec<Part>) -> Output {
+    let mut long: Vec<Vec<bool>> = parts.iter().map(|p| vec![false; p.2.len()]).collect();
+    let size = |j: &Jump, long: bool| match (long, j.0) {
+        (false, _) => 2,
+        (true, None) => 5,
+        (true, Some(_)) => 6,
+    };
+    let starts = |long: &[Vec<bool>]| {
+        let mut at = 0;
+        let mut l = vec![];
+        for (p, long) in parts.iter().zip(long) {
+            l.push(at);
+            at += p.0.len() + p.2.iter().zip(long).map(|(j, l)| size(j, *l)).sum::<usize>();
+        }
+        l
+    };
+    // Those that do not reach become long, until all do.
+    let start = loop {
+        let start = starts(&long);
+        let mut changed = false;
+        for (n, p) in parts.iter().enumerate() {
+            let mut at = start[n] + p.0.len();
+            for (k, j) in p.2.iter().enumerate() {
+                at += size(j, long[n][k]);
+                if !long[n][k] && i8::try_from(start[j.1] as i64 - at as i64).is_err() {
+                    long[n][k] = true;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break start;
+        }
+    };
+    let mut out = Output::default();
+    for (n, (bytes, relocations, jumps)) in parts.iter().enumerate() {
+        out.relocations
+            .extend(relocations.iter().map(|r| Relocation { at: r.at + start[n], ..*r }));
+        out.bytes.extend(bytes);
+        for (j, &long) in jumps.iter().zip(&long[n]) {
+            let by = start[j.1] as i64 - (out.bytes.len() + size(j, long)) as i64;
+            match (long, j.0) {
+                (false, None) => out.bytes.push(0xeb),
+                (false, Some(c)) => out.bytes.push(0x70 | c as u8),
+                (true, None) => out.bytes.push(0xe9),
+                (true, Some(c)) => out.bytes.extend([0x0f, 0x80 | c as u8]),
+            }
+            if long {
+                out.bytes.extend((by as i32).to_le_bytes());
+            } else {
+                out.bytes.push(by as i8 as u8);
+            }
+        }
+    }
+    out
+}
+
+struct Encoder<'a> {
+    code: &'a Code,
+    a: &'a Allocation,
+    out: Vec<u8>,
+    relocations: Vec<Relocation>,
+    jumps: Vec<Jump>,
+    slots: Table<Slot, u32>,
+    spills: Table<Spill, u32>,
+    kept: Vec<Register>,
+    frame: u32,
+}
+impl<'a> Encoder<'a> {
+    fn new(f: &Func, code: &'a Code, a: &'a Allocation) -> Self {
+        let kept: Vec<Register> = KEPT.into_iter().filter(|r| a.used.contains(r)).collect();
+        let mut at = code.outgoing;
+        let mut take = |bytes: u32, align: u32| {
+            assert!(align <= 16, "the frame is aligned to 16");
+            at = at.next_multiple_of(align.max(1));
+            at += bytes;
+            at - bytes
+        };
+        let mut slots = Table::default();
+        for (_, s) in f.slots.iter() {
+            slots.push(take(s.bytes, s.align));
+        }
+        let mut spills = Table::default();
+        for (_, c) in a.spills.iter() {
+            let bytes = if *c == Class::Float { 16 } else { 8 };
+            spills.push(take(bytes, bytes));
+        }
+        // The call has pushed 8 bytes.
+        let pushed = 8 + 8 * kept.len() as u32;
+        let frame = (at + pushed).next_multiple_of(16) - pushed;
+        Encoder {
+            code,
+            a,
+            out: vec![],
+            relocations: vec![],
+            jumps: vec![],
+            slots,
+            spills,
+            kept,
+            frame,
+        }
+    }
+
+    fn block(&mut self, n: usize) {
+        let code = self.code;
+        let b = &code.blocks[n];
+        if n == 0 {
+            self.prologue();
+        }
+        let edge = |from: usize, to: usize| self.a.between.get(&(from, to));
+        // Of two ways out each has a block of its own to go to, and the moves for it are there.
+        let single = |x: usize| code.blocks[x].next.len() == 1;
+        let before = (0..code.blocks.len()).filter(|x| code.blocks[*x].next.contains(&n) && !single(*x));
+        let arriving: Vec<Move> = before.filter_map(|x| edge(x, n)).flatten().copied().collect();
+        let leaving: Vec<Move> = b
+            .next
+            .iter()
+            .filter(|_| single(n))
+            .filter_map(|x| edge(n, *x))
+            .flatten()
+            .copied()
+            .collect();
+        self.moves(&arriving);
+        for i in b.from..b.to {
+            let a = self.a;
+            if i + 1 == b.to {
+                self.moves(a.before.get(&i).map_or(&[], |l| l));
+                self.moves(&leaving);
+            } else {
+                self.moves(a.before.get(&i).map_or(&[], |l| l));
+            }
+            self.moves(a.into.get(&i).map_or(&[], |l| l));
+            self.instruction(n, i);
+            self.moves(a.out_of.get(&i).map_or(&[], |l| l));
+        }
+    }
+    fn prologue(&mut self) {
+        for r in self.kept.clone() {
+            self.rex(false, 0, 0, r.0, false);
+            self.out.push(0x50 | r.0 & 7);
+        }
+        let sp = Rm::Register(RSP.0);
+        if self.frame < 4096 {
+            if self.frame != 0 {
+                self.immediate(Alu::Sub, Width::B8, sp, self.frame as i32);
+            }
+            return;
+        }
+        // Every page is touched on the way down, so that a large frame does not jump over the one that guards the end of the
+        // stack.
+        self.op(true, None, &[0x8b], R11.0, sp, 0);
+        self.immediate(Alu::Sub, Width::B8, Rm::Register(R11.0), (self.frame & !4095) as i32);
+        // sub rsp, 4096; or qword [rsp], 0; cmp rsp, r11; jne back
+        self.out
+            .extend([0x48, 0x81, 0xec, 0, 0x10, 0, 0, 0x48, 0x83, 0x0c, 0x24, 0, 0x4c, 0x39, 0xdc, 0x75, 0xef]);
+        if self.frame & 4095 != 0 {
+            self.immediate(Alu::Sub, Width::B8, sp, (self.frame & 4095) as i32);
+        }
+    }
+    fn epilogue(&mut self) {
+        if self.frame != 0 {
+            self.immediate(Alu::Add, Width::B8, Rm::Register(RSP.0), self.frame as i32);
+        }
+        for r in self.kept.clone().into_iter().rev() {
+            self.rex(false, 0, 0, r.0, false);
+            self.out.push(0x58 | r.0 & 7);
+        }
+        self.out.push(0xc3);
+    }
+
+    // Bytes.
+    fn rex(&mut self, wide: bool, reg: u8, index: u8, base: u8, always: bool) {
+        let b = 0x40 | (wide as u8) << 3 | (reg >> 3 & 1) << 2 | (index >> 3 & 1) << 1 | base >> 3 & 1;
+        if b != 0x40 || always {
+            self.out.push(b);
+        }
+    }
+    /// An instruction with `reg` and `rm`; `behind` is how many bytes come after it.
+    fn op(&mut self, wide: bool, prefix: Option<u8>, opcode: &[u8], reg: u8, rm: Rm, behind: usize) {
+        self.op_rex(wide, prefix, opcode, reg, rm, behind, false);
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn op_rex(&mut self, wide: bool, prefix: Option<u8>, opcode: &[u8], reg: u8, rm: Rm, behind: usize, always: bool) {
+        self.out.extend(prefix);
+        let (index, base) = match rm {
+            Rm::Register(r) => (0, r),
+            Rm::Memory { base, index, .. } => (index.map_or(0, |i| i.0), base),
+            Rm::Symbol(..) => (0, 0),
+        };
+        self.rex(wide, reg, index, base, always);
+        self.out.extend(opcode);
+        self.rm(reg, rm, behind);
+    }
+    fn rm(&mut self, reg: u8, rm: Rm, behind: usize) {
+        let reg = (reg & 7) << 3;
+        match rm {
+            Rm::Register(r) => self.out.push(0xc0 | reg | r & 7),
+            Rm::Symbol(s, offset) => {
+                self.out.push(reg | 5);
+                self.relocate(Goes::Symbol(s), offset as i64, behind);
+            }
+            Rm::Memory { base, index, offset } => {
+                // rbp and r13 without an offset mean something else.
+                let size = if offset == 0 && base & 7 != 5 {
+                    0
+                } else if i8::try_from(offset).is_ok() {
+                    0x40
+                } else {
+                    0x80
+                };
+                match index {
+                    Some((i, scale)) => {
+                        assert!(i != RSP.0, "rsp is no index");
+                        self.out.extend([size | reg | 4, scale << 6 | (i & 7) << 3 | base & 7]);
+                    }
+                    None if base & 7 == 4 => self.out.extend([size | reg | 4, 0x24]),
+                    None => self.out.push(size | reg | base & 7),
+                }
+                match size {
+                    0 => {}
+                    0x40 => self.out.push(offset as i8 as u8),
+                    _ => self.out.extend(offset.to_le_bytes()),
+                }
+            }
+        }
+    }
+    fn relocate(&mut self, to: Goes, offset: i64, behind: usize) {
+        self.relocations
+            .push(Relocation { at: self.out.len(), to, add: offset - 4 - behind as i64 });
+        self.out.extend([0; 4]);
+    }
+    /// A VEX instruction of the first map.
+    fn vex(&mut self, prefix: Prefix, wide: bool, opcode: u8, reg: u8, second: u8, rm: Rm, behind: usize) {
+        let (index, base) = match rm {
+            Rm::Register(r) => (0, r),
+            Rm::Memory { base, index, .. } => (index.map_or(0, |i| i.0), base),
+            Rm::Symbol(..) => (0, 0),
+        };
+        let last = (!second & 15) << 3 | prefix as u8;
+        let r = (!reg & 8) << 4;
+        if !wide && index < 8 && base < 8 {
+            self.out.extend([0xc5, r | last]);
+        } else {
+            self.out
+                .extend([0xc4, r | (!index & 8) << 3 | (!base & 8) << 2 | 1, (wide as u8) << 7 | last]);
+        }
+        self.out.push(opcode);
+        self.rm(reg, rm, behind);
+    }
+    fn width_op(&mut self, width: Width, byte: u8, other: u8, reg: u8, rm: Rm, behind: usize) {
+        let prefix = (width == Width::B2).then_some(0x66);
+        let opcode = if width == Width::B1 { byte } else { other };
+        let odd = |r: u8| (4..8).contains(&r);
+        let always = width == Width::B1 && (odd(reg) || matches!(rm, Rm::Register(r) if odd(r)));
+        self.op_rex(width == Width::B8, prefix, &[opcode], reg, rm, behind, always);
+    }
+    /// How many bytes a constant takes with this width.
+    fn write_constant(&mut self, width: Width, n: i32) {
+        let bytes = match width {
+            Width::B1 => 1,
+            Width::B2 => 2,
+            Width::B4 | Width::B8 => 4,
+        };
+        self.out.extend(&n.to_le_bytes()[..bytes]);
+    }
+    fn constant_bytes(width: Width) -> usize {
+        match width {
+            Width::B1 => 1,
+            Width::B2 => 2,
+            Width::B4 | Width::B8 => 4,
+        }
+    }
+    fn immediate(&mut self, op: Alu, width: Width, rm: Rm, n: i32) {
+        // As it is on that many bits.
+        let n = match width {
+            Width::B1 => n as i8 as i32,
+            Width::B2 => n as i16 as i32,
+            Width::B4 | Width::B8 => n,
+        };
+        if width == Width::B1 || i8::try_from(n).is_ok() {
+            self.width_op(width, 0x80, 0x83, op as u8, rm, 1);
+            self.out.push(n as u8);
+        } else {
+            self.width_op(width, 0x80, 0x81, op as u8, rm, Self::constant_bytes(width));
+            self.write_constant(width, n);
+        }
+    }
+
+    // Places.
+    fn in_frame(&self, offset: u32) -> Rm {
+        Rm::Memory { base: RSP.0, index: None, offset: offset as i32 }
+    }
+    fn spill(&self, s: Spill) -> Rm {
+        self.in_frame(self.spills[s])
+    }
+    fn place(&self, i: usize, operand: usize) -> Where {
+        self.a.places[&(i, operand)]
+    }
+    fn register(&self, i: usize, operand: usize) -> u8 {
+        match self.place(i, operand) {
+            Where::Register(r) => number(r),
+            Where::Spill(_) => panic!("operand {operand} of {:?} has to be in a register", self.code.instructions[i]),
+        }
+    }
+    fn any(&self, i: usize, operand: usize) -> Rm {
+        match self.place(i, operand) {
+            Where::Register(r) => Rm::Register(number(r)),
+            Where::Spill(s) => self.spill(s),
+        }
+    }
+    /// `first` is the number of its first operand.
+    fn memory(&self, i: usize, first: usize, m: &Memory) -> Rm {
+        let (base, offset, more) = match m.base {
+            Base::Value(_) => (self.register(i, first), m.offset, 1),
+            Base::Symbol(s) => {
+                assert!(m.index.is_none(), "there is no room for an index");
+                return Rm::Symbol(s, m.offset);
+            }
+            Base::Slot(s) => (RSP.0, m.offset + self.slots[s] as i32, 0),
+            Base::Outgoing(n) => (RSP.0, m.offset + 8 * n as i32, 0),
+            Base::Incoming(n) => {
+                let above = self.frame as usize + 8 * self.kept.len() + 8 + 8 * n as usize;
+                (RSP.0, m.offset + above as i32, 0)
+            }
+        };
+        let index = m.index.map(|(_, scale)| (self.register(i, first + more), scale));
+        Rm::Memory { base, index, offset }
+    }
+    fn source(&self, i: usize, first: usize, s: &Source) -> Result<Rm, i32> {
+        match s {
+            Source::Value(_) => Ok(self.any(i, first)),
+            Source::Memory(m) => Ok(self.memory(i, first, m)),
+            Source::Constant(n) => Err(*n),
+        }
+    }
+
+    fn moves(&mut self, l: &[Move]) {
+        // Only one circle is open at a time, and moves from memory to memory do not touch this register.
+        for m in in_order(l, |_| Where::Register(FLOAT_SPARE)) {
+            self.one_move(m);
+        }
+    }
+    fn one_move(&mut self, m: Move) {
+        use Where::{Register as R, Spill as S};
+        match (m.from, m.to) {
+            (R(a), R(b)) => match (is_float(a), is_float(b)) {
+                (false, false) => self.op(true, None, &[0x8b], b.0, Rm::Register(a.0), 0),
+                (false, true) => self.vex(P66, true, 0x6e, number(b), 0, Rm::Register(a.0), 0),
+                (true, false) => self.vex(P66, true, 0x7e, number(a), 0, Rm::Register(b.0), 0),
+                (true, true) => self.vex(No, false, 0x28, number(b), 0, Rm::Register(number(a)), 0),
+            },
+            (R(a), S(s)) => {
+                let to = self.spill(s);
+                match (is_float(a), m.class) {
+                    (false, _) => self.op(true, None, &[0x89], a.0, to, 0),
+                    (true, Class::Float) => self.vex(No, false, 0x29, number(a), 0, to, 0),
+                    (true, Class::General) => self.vex(P66, false, 0xd6, number(a), 0, to, 0),
+                }
+            }
+            (S(s), R(b)) => {
+                let from = self.spill(s);
+                match (is_float(b), m.class) {
+                    (false, _) => self.op(true, None, &[0x8b], b.0, from, 0),
+                    (true, Class::Float) => self.vex(No, false, 0x28, number(b), 0, from, 0),
+                    (true, Class::General) => self.vex(F3, false, 0x7e, number(b), 0, from, 0),
+                }
+            }
+            (S(a), S(b)) => {
+                let words = if m.class == Class::Float { 2 } else { 1 };
+                for n in 0..words {
+                    let (from, to) = (self.in_frame(self.spills[a] + 8 * n), self.in_frame(self.spills[b] + 8 * n));
+                    self.op(true, None, &[0x8b], R11.0, from, 0);
+                    self.op(true, None, &[0x89], R11.0, to, 0);
+                }
+            }
+        }
+    }
+
+    fn instruction(&mut self, block: usize, i: usize) {
+        use Instruction as I;
+        let code = self.code;
+        let scalar = |double: bool| if double { F2 } else { F3 };
+        let packed = |double: bool| if double { P66 } else { No };
+        match &code.instructions[i] {
+            I::Move { to, .. } => {
+                let (to_place, from) = (self.place(i, 0), self.place(i, 1));
+                if to_place != from {
+                    self.one_move(Move { from, to: to_place, class: code.classes[*to] });
+                }
+            }
+            I::Constant { bits, .. } => {
+                let to = self.register(i, 0);
+                if *bits == 0 {
+                    self.op(false, None, &[0x33], to, Rm::Register(to), 0);
+                } else if let Ok(n) = u32::try_from(*bits) {
+                    self.rex(false, 0, 0, to, false);
+                    self.out.push(0xb8 | to & 7);
+                    self.out.extend(n.to_le_bytes());
+                } else if let Ok(n) = i32::try_from(*bits as i64) {
+                    self.op(true, None, &[0xc7], 0, Rm::Register(to), 4);
+                    self.out.extend(n.to_le_bytes());
+                } else {
+                    self.rex(true, 0, 0, to, false);
+                    self.out.push(0xb8 | to & 7);
+                    self.out.extend(bits.to_le_bytes());
+                }
+            }
+            I::Address { at, .. } => {
+                let (to, m) = (self.register(i, 0), self.memory(i, 1, at));
+                self.op(true, None, &[0x8d], to, m, 0);
+            }
+            I::Load { at, width, signed, .. } => {
+                let (to, m) = (self.register(i, 0), self.memory(i, 1, at));
+                self.extend(to, m, *width, *signed);
+            }
+            I::Store { at, width, .. } => {
+                let (from, m) = (self.register(i, 0), self.memory(i, 1, at));
+                self.width_op(*width, 0x88, 0x89, from, m, 0);
+            }
+            I::StoreConstant { at, value, width } => {
+                let m = self.memory(i, 0, at);
+                self.width_op(*width, 0xc6, 0xc7, 0, m, Self::constant_bytes(*width));
+                self.write_constant(*width, *value);
+            }
+            I::LoadFloat { at, real, .. } => {
+                let (to, m) = (self.register(i, 0), self.memory(i, 1, at));
+                self.vex(prefix(*real), false, 0x10, to, 0, m, 0);
+            }
+            I::StoreFloat { at, real, .. } => {
+                let (from, m) = (self.register(i, 0), self.memory(i, 1, at));
+                self.vex(prefix(*real), false, 0x11, from, 0, m, 0);
+            }
+            I::Alu { op, wide, by, .. } => {
+                let to = self.register(i, 0);
+                match self.source(i, 1, by) {
+                    Ok(rm) => self.op(*wide, None, &[(*op as u8) << 3 | 3], to, rm, 0),
+                    Err(n) => self.immediate(*op, if *wide { Width::B8 } else { Width::B4 }, Rm::Register(to), n),
+                }
+            }
+            I::Compare { width, right, .. } => {
+                let left = self.register(i, 0);
+                match self.source(i, 1, right) {
+                    Ok(rm) => self.width_op(*width, 0x3a, 0x3b, left, rm, 0),
+                    Err(n) => self.immediate(Alu::Compare, *width, Rm::Register(left), n),
+                }
+            }
+            I::Test { width, right, .. } => {
+                let left = self.register(i, 0);
+                match self.source(i, 1, right) {
+                    Ok(rm) => self.width_op(*width, 0x84, 0x85, left, rm, 0),
+                    Err(n) => {
+                        self.width_op(*width, 0xf6, 0xf7, 0, Rm::Register(left), Self::constant_bytes(*width));
+                        self.write_constant(*width, n);
+                    }
+                }
+            }
+            I::Multiply { wide, by, .. } => {
+                let to = self.register(i, 0);
+                match self.source(i, 1, by) {
+                    Ok(rm) => self.op(*wide, None, &[0x0f, 0xaf], to, rm, 0),
+                    Err(n) => match i8::try_from(n) {
+                        Ok(n) => {
+                            self.op(*wide, None, &[0x6b], to, Rm::Register(to), 1);
+                            self.out.push(n as u8);
+                        }
+                        Err(_) => {
+                            self.op(*wide, None, &[0x69], to, Rm::Register(to), 4);
+                            self.out.extend(n.to_le_bytes());
+                        }
+                    },
+                }
+            }
+            I::MultiplyHigh { wide, .. } => {
+                let by = self.any(i, 2);
+                self.op(*wide, None, &[0xf7], 4, by, 0);
+            }
+            I::Divide { wide, signed, .. } => {
+                let by = self.any(i, 2);
+                if *signed {
+                    self.rex(*wide, 0, 0, 0, false);
+                    self.out.push(0x99);
+                } else {
+                    self.op(false, None, &[0x33], RDX.0, Rm::Register(RDX.0), 0);
+                }
+                self.op(*wide, None, &[0xf7], if *signed { 7 } else { 6 }, by, 0);
+            }
+            I::ShiftBy { op, width, by, .. } => {
+                let to = Rm::Register(self.register(i, 0));
+                self.width_op(*width, 0xc0, 0xc1, shift_number(*op), to, 1);
+                self.out.push(*by);
+            }
+            I::ShiftVariable { op, width, .. } => {
+                let to = Rm::Register(self.register(i, 0));
+                self.width_op(*width, 0xd2, 0xd3, shift_number(*op), to, 0);
+            }
+            I::Negate { wide, .. } => {
+                let to = Rm::Register(self.register(i, 0));
+                self.op(*wide, None, &[0xf7], 3, to, 0);
+            }
+            I::Extend { width, signed, .. } => {
+                let (to, from) = (self.register(i, 0), self.register(i, 1));
+                self.extend(to, Rm::Register(from), *width, *signed);
+            }
+            I::Count { op, wide, .. } => {
+                let (to, from) = (self.register(i, 0), self.register(i, 1));
+                let opcode = match op {
+                    Count::Leading => 0xbd,
+                    Count::Trailing => 0xbc,
+                    Count::Ones => 0xb8,
+                };
+                self.op(*wide, Some(0xf3), &[0x0f, opcode], to, Rm::Register(from), 0);
+            }
+            I::SwapBytes { wide, .. } => {
+                let to = self.register(i, 0);
+                self.rex(*wide, 0, 0, to, false);
+                self.out.extend([0x0f, 0xc8 | to & 7]);
+            }
+            I::SetIf { when, .. } => {
+                let to = self.register(i, 0);
+                self.op_rex(false, None, &[0x0f, 0x90 | *when as u8], 0, Rm::Register(to), 0, (4..8).contains(&to));
+            }
+            I::MoveIf { when, .. } => {
+                let (to, from) = (self.register(i, 0), self.any(i, 1));
+                self.op(true, None, &[0x0f, 0x40 | *when as u8], to, from, 0);
+            }
+            I::Float { op, double, .. } => {
+                let (to, by) = (self.register(i, 0), self.register(i, 1));
+                // A root has only one operand; the upper half comes from there too, so that it waits for nothing else.
+                let second = if *op == FloatAlu::Sqrt { by } else { to };
+                let is_bits = matches!(op, FloatAlu::And | FloatAlu::Xor);
+                let prefix = if is_bits { packed(*double) } else { scalar(*double) };
+                self.vex(prefix, false, *op as u8, to, second, Rm::Register(by), 0);
+            }
+            I::MaskFloat { equal, double, .. } => {
+                let (to, by) = (self.register(i, 0), self.register(i, 1));
+                self.vex(scalar(*double), false, 0xc2, to, to, Rm::Register(by), 1);
+                self.out.push(if *equal { 0 } else { 4 });
+            }
+            I::CompareFloat { double, .. } => {
+                let (left, right) = (self.register(i, 0), self.register(i, 1));
+                self.vex(packed(*double), false, 0x2e, left, 0, Rm::Register(right), 0);
+            }
+            I::ToFloat { wide, .. } => {
+                let (to, from) = (self.register(i, 0), self.register(i, 1));
+                self.vex(P66, *wide, 0x6e, to, 0, Rm::Register(from), 0);
+            }
+            I::FromFloat { wide, .. } => {
+                let (to, from) = (self.register(i, 0), self.register(i, 1));
+                self.vex(P66, *wide, 0x7e, from, 0, Rm::Register(to), 0);
+            }
+            I::ConvertToFloat { double, wide, .. } => {
+                let (to, from) = (self.register(i, 0), self.register(i, 1));
+                // It leaves the upper half as it was, and would wait for that.
+                self.vex(No, false, 0x57, to, to, Rm::Register(to), 0);
+                self.vex(scalar(*double), *wide, 0x2a, to, to, Rm::Register(from), 0);
+            }
+            I::ConvertFromFloat { double, wide, .. } => {
+                let (to, from) = (self.register(i, 0), self.register(i, 1));
+                self.vex(scalar(*double), *wide, 0x2c, to, 0, Rm::Register(from), 0);
+            }
+            I::ConvertFloat { to_double, .. } => {
+                let (to, from) = (self.register(i, 0), self.register(i, 1));
+                self.vex(scalar(!to_double), false, 0x5a, to, from, Rm::Register(from), 0);
+            }
+            I::CopyMany { .. } => self.out.extend([0xf3, 0xa4]),
+            I::Call { target, .. } => match target {
+                Target::Symbol(s) => {
+                    self.out.push(0xe8);
+                    self.relocate(Goes::Symbol(*s), 0, 0);
+                }
+                Target::Value(_) => {
+                    let r = self.register(i, 0);
+                    self.op(false, None, &[0xff], 2, Rm::Register(r), 0);
+                }
+            },
+            I::Enter { .. } => {}
+            I::Jump(to) => {
+                if *to != block + 1 {
+                    self.jumps.push((None, *to));
+                }
+            }
+            I::Branch { when, yes, no } => {
+                if *yes == block + 1 {
+                    self.jumps.push((Some(select::opposite(*when)), *no));
+                } else {
+                    self.jumps.push((Some(*when), *yes));
+                    if *no != block + 1 {
+                        self.jumps.push((None, *no));
+                    }
+                }
+            }
+            I::Return { .. } => self.epilogue(),
+            I::Trap(t) => {
+                self.out.push(0xe8);
+                self.relocate(Goes::Trap(*t), 0, 0);
+            }
+            I::Unreachable => self.out.extend([0x0f, 0x0b]),
+        }
+    }
+    fn extend(&mut self, to: u8, from: Rm, width: Width, signed: Option<Width>) {
+        let wide = signed == Some(Width::B8);
+        let odd = |r: u8| (4..8).contains(&r);
+        let always = width == Width::B1 && matches!(from, Rm::Register(r) if odd(r));
+        match (width, signed) {
+            (Width::B1, None) => self.op_rex(false, None, &[0x0f, 0xb6], to, from, 0, always),
+            (Width::B2, None) => self.op(false, None, &[0x0f, 0xb7], to, from, 0),
+            (Width::B1, Some(_)) => self.op_rex(wide, None, &[0x0f, 0xbe], to, from, 0, always),
+            (Width::B2, Some(_)) => self.op(wide, None, &[0x0f, 0xbf], to, from, 0),
+            (Width::B4, Some(Width::B8)) => self.op(true, None, &[0x63], to, from, 0),
+            (Width::B4, _) => self.op(false, None, &[0x8b], to, from, 0),
+            (Width::B8, _) => self.op(true, None, &[0x8b], to, from, 0),
+        }
+    }
+}
+/// Its number among those of its kind.
+fn number(r: Register) -> u8 {
+    r.0 & 15
+}
+fn is_float(r: Register) -> bool {
+    r.0 >= 16
+}
+fn prefix(r: Real) -> Prefix {
+    match r {
+        Real::Single => F3,
+        Real::Double => F2,
+        Real::Whole => No,
+    }
+}
+fn shift_number(s: Shift) -> u8 {
+    s as u8
+}
