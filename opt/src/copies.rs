@@ -81,8 +81,52 @@ pub fn forward(old: &Func) -> Func {
         }
         at_end[b] = known;
     }
+    overwritten(&f, &m, &mut idle);
     unread(&f, &m, &mut idle);
     simplify_with(&f, &HashMap::new(), &idle)
+}
+/// Adds to `idle` what writes to a place that is written again in the same block before anybody can read it. A call may read
+/// anything, and may panic; accesses that have to stay as they are (`write_volatile`) are calls.
+fn overwritten(f: &Func, m: &Memory, idle: &mut HashSet<(Block, usize)>) {
+    for &b in &m.graph.order {
+        // What is written further down with nobody reading it before.
+        let mut later: Vec<(Place, u32)> = vec![];
+        for (n, s) in f.blocks[b].steps.iter().enumerate().rev() {
+            if idle.contains(&(b, n)) {
+                continue;
+            }
+            let written = match &s.effect {
+                Effect::Store(p, v) => Some((*p, f.type_of(*v).bytes())),
+                Effect::Copy { to, bytes, .. } => Some((*to, *bytes)),
+                Effect::Load(..) | Effect::Divide(..) => None,
+                Effect::Atomic(..) | Effect::Hide(_) | Effect::Call { .. } => {
+                    later.clear();
+                    None
+                }
+            };
+            if let Some((p, bytes)) = written {
+                let (from, to) = (p.offset as i64, p.offset as i64 + bytes as i64);
+                let covers = |q: &(Place, u32)| {
+                    q.0.base == p.base && q.0.offset as i64 <= from && to <= q.0.offset as i64 + q.1 as i64
+                };
+                if later.iter().any(covers) {
+                    idle.insert((b, n));
+                    continue;
+                }
+                later.push((p, bytes));
+                let more = later.len().saturating_sub(KEPT);
+                later.drain(..more);
+            }
+            let read = match &s.effect {
+                Effect::Load(t, p) => Some((*p, t.bytes())),
+                Effect::Copy { from, bytes, .. } => Some((*from, *bytes)),
+                _ => None,
+            };
+            if let Some((p, bytes)) = read {
+                later.retain(|q| !m.meet(p, bytes, q.0, q.1));
+            }
+        }
+    }
 }
 /// Adds to `idle` what only writes to places in the frame that nobody reads.
 fn unread(f: &Func, m: &Memory, idle: &mut HashSet<(Block, usize)>) {

@@ -194,6 +194,8 @@ impl Run<'_> {
                     let b = self.bytes(self.slots[*s], self.f.slots[*s].bytes)?.to_vec();
                     self.world.seen.push(b);
                 }
+                // Whoever is called may read all that is outside.
+                self.world.seen.push(self.world.memory.clone());
                 l.extend(room.map(|v| self.value(v)));
                 if let Callee::Address(v) = callee {
                     l.insert(0, self.value(*v));

@@ -2659,7 +2659,9 @@ impl Inl {
                         k.picks != 0 && !self.few && self.picked(b, w, n, k),
                         told.is_some() && !gc.is_some_and(|c| c.0 == FCALL || c.0 == FCALLM),
                     ) {
-                        self.s.frame += k.frame;
+                        if k.frame > SMALL || !g.opt.has(crate::opt::PIPELINE) {
+                            self.s.frame += k.frame;
+                        }
                         if g.old.making && t != t::UNIT && f >= NBF.into() && !f.is_closure() {
                             self.keep_code(f, t);
                         }
@@ -2714,7 +2716,9 @@ impl Inl {
                 } else {
                     (FRAME, 4 * FRAME)
                 };
-                k.frame <= one && self.s.frame + k.frame <= all
+                // What is as small as this becomes values in `max`, and leaves the frame.
+                let is_free = k.frame <= SMALL && self.g.opt.has(crate::opt::PIPELINE);
+                k.frame <= one && (is_free || self.s.frame + k.frame <= all)
             })
     }
     /// The closure that is behind a `dyn` type, if `v` is the vtable of one.
