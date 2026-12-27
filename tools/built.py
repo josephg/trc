@@ -71,7 +71,7 @@ def keep(compiler, folder, said, put=shutil.copy2):
 
 def build(source, profile, folder, inside):
     of_cargo, place = {"asserts": ("dev", "debug")}.get(profile, (profile, profile))
-    command = ["cargo", "build", "--profile", of_cargo, "--offline"] if profile != "release" else ["cargo", "build", "--release", "--offline"]
+    command = ["cargo", "build", "--profile", of_cargo, "--locked"] if profile != "release" else ["cargo", "build", "--release", "--locked"]
     target = os.path.abspath(f"{source}/core/target")
     environment = {**os.environ, "RUSTUP_AUTO_INSTALL": "0", "CARGO_TARGET_DIR": target, **(MANY_UNITS if profile == "iter" else {"CARGO_INCREMENTAL": "0"})}
     if not inside and os.path.exists(BUSY):
@@ -135,7 +135,8 @@ def from_repository(commit, profile):
         finally:
             subprocess.run(["ssh", HOST, f"rm -r {source}"])
     if found.returncode != 0:
-        sys.exit(found.stdout or f"built.py: {HOST} does not answer")
+        why = "does not answer" if found.returncode == 255 else f"could not build it, exit {found.returncode}"
+        sys.exit(found.stdout or f"built.py: {HOST} {why}")
     return found.stdout.strip()
 
 

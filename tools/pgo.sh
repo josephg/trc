@@ -93,11 +93,11 @@ t0=$(now) laps=; lap() { local t; t=$(now); laps="$laps  $1 $(((t - t0) / 1000))
 limited() { perl -e 'alarm 10; exec @ARGV or exit 127' "$@"; } # macOS has no timeout(1)
 flags() { local s= f; for f in "$@"; do s="$s${s:+,}\"$f\""; done; echo "target.$host.rustflags=[$s]"; }
 # The configuration cargo really passes, as rustc sees it, must not differ from a plain build's.
-cfg() { (cd "$src/$crate" && cargo rustc --release --offline -q --target-dir "$out/cfg" "$@" -- --print cfg) | sort; }
+cfg() { (cd "$src/$crate" && cargo rustc --release --locked -q --target-dir "$out/cfg" "$@" -- --print cfg) | sort; }
 stage() { # DIR FLAG.. : builds the crate with extra flags
   local d=$1 log=$out/$1.log; shift
   [ "$(cfg)" = "$(cfg --config "$(flags "$@")")" ] || die "$d: the extra flags change the target configuration"
-  (cd "$src/$crate" && cargo build --release --offline -v --config "$(flags "$@")" --target-dir "$out/$d") > "$log" 2>&1 || { grep -E '^error' -A9 "$log" >&2 || tail -20 "$log" >&2; die "$d build failed"; }
+  (cd "$src/$crate" && cargo build --release --locked -v --config "$(flags "$@")" --target-dir "$out/$d") > "$log" 2>&1 || { grep -E '^error' -A9 "$log" >&2 || tail -20 "$log" >&2; die "$d build failed"; }
   grep -qF -- "$1" "$log" || grep -qE "Fresh $name " "$log" || die "$d: cargo did not pass $1"
 }
 

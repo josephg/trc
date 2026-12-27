@@ -10,6 +10,10 @@ pub fn within(g: &G, m: u32, mut q: u32) -> u32 {
     while *up.last().unwrap() != g.root.peek() {
         up.push(g.real(g.modules[*up.last().unwrap() as usize].parent));
     }
+    // `pub(in ::a)`: until 2018 that begins at the root, too.
+    if g.e15.0 && g.tok(q) == k::PATH {
+        q += 1;
+    }
     let mut i = match g.tok(q).payload() {
         s::CRATE => up.len() - 1,
         s::SELF => 0,

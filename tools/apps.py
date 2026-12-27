@@ -67,6 +67,9 @@ HEAD = "# Programs and libraries that tools/apps.py builds: see there.\n"
 BUSY = os.path.expanduser("~/src/derust/busy")
 SEPARATOR = " $ "
 UNCHECKED = "-C borrowck=no"
+# Our default processor since 27 December 2026, x86-64-v3+, in the words of rustc. Its own default is the oldest one: then `cfg(target_feature)` and build scripts choose other code, and two different programs
+# are compared (httparse had two tests less, smol needed another crate).
+SAME_PROCESSOR = "-C target-cpu=x86-64-v3 -C target-feature=+aes,+pclmulqdq" if cratetests.HOST.startswith("x86_64") else ""
 FREE = 30 << 30  # so many bytes stay free on the disk: with less a run waits
 BUILD_SECONDS = 1800
 OUR_SECONDS = 300  # a build of ours: the longest takes a minute, and one that hangs must not hold up the machine
@@ -262,7 +265,9 @@ class Built(cratetests.Project):
         self.time = collections.Counter()  # seconds, by what they were for
         self.crates = {}  # processor time of the compiler for each crate, of the first build
         self.calls = None  # a folder for notes of the calls of the compiler, see tools/oneprocess.py
-        self.noted = ""  # the flags of the build whose calls are noted
+        if compiler == "rustc":
+            self.flags = SAME_PROCESSOR
+        self.noted = self.flags  # the flags of the build whose calls are noted
         self.limits = {}  # {crate: seconds of processor time that its compilation may take}
 
     @contextlib.contextmanager
@@ -458,7 +463,7 @@ def kept_for(app, args):
 
 
 def read_kept(app, args):
-    """What rustc gave for this very line, or None."""
+    """What rustc gave for this very line, or None. What has no `processor` was compiled for the oldest one: it counts as long as ours agrees with it. If not, rustc's side is built anew, as for any other difference."""
     if args.fresh or not os.path.exists(kept_file(app, args)):
         return None
     with open(kept_file(app, args)) as f:
@@ -482,7 +487,7 @@ def keep(app, args, theirs, both):
         first, second = theirs.runs(command)[:2], theirs.runs(command)[:2]
         commands[command] = first if first == second else None
     write_json(kept_file(app, args), {
-        "for": kept_for(app, args), "at": time.strftime("%Y-%m-%d %H:%M"), "manifests": read_manifests(theirs), "built": sorted(theirs.built),
+        "for": kept_for(app, args), "processor": SAME_PROCESSOR, "at": time.strftime("%Y-%m-%d %H:%M"), "manifests": read_manifests(theirs), "built": sorted(theirs.built),
         "errors": theirs.errors, "wanted": both.wanted, "seconds": both.seconds, "too long": both.too_long, "skipped": both.skipped, "commands": commands, "time": theirs.time, "crates": theirs.crates})
 
 
@@ -657,6 +662,7 @@ def compare(app, args, directory):
     result["crashes"] = ours.crashes
     result["other crates"] = [sorted((set(kept["built"]) if before else theirs.built) - ours.built), sorted(ours.built - (set(kept["built"]) if before else theirs.built))] if ours.finished else []
     result["hangs"] = ours.hangs
+    result["same processor"] = not before or "processor" in kept
     result["compiled again"] = ours.again
     result["time"] = {f"{name}, {what}": round(seconds, 1) for name, project in (("rustc", theirs), ("derust", ours)) for what, seconds in project.time.items()}
     if args.engine:
