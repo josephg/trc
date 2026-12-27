@@ -170,8 +170,6 @@ pub struct Hides {
     pub all: bool,
     pub may: Vec<u32>,
     pub outlives: Vec<u32>,
-    /// Those in its associated types.
-    pub items: Vec<u32>,
     /// Does each one say `use<..>`?
     pub uses: bool,
 }
@@ -2056,6 +2054,19 @@ impl Fx<'_> {
                         }
                         continue;
                     }
+                    // `<T::S as Us<T>>::Am<'n>`: its own lifetimes, those of the trait, and those in the types.
+                    let o = self.g.opened(now);
+                    let same = matches!(g.tys[(now & BASE) as usize], Tk::Proj(x, _) if mods(now) == 0 && x == it);
+                    if o.open && same {
+                        let c = self.slo.rec.as_mut().unwrap();
+                        r.push(PROJ | c.tys.len() as u32);
+                        c.tys.push(now);
+                        let within = pats.iter().flatten().filter(|x| matches!(slot(**x), Slot::Region(_)));
+                        let mut l: Vec<u32> = lent.iter().chain(&lifes).chain(within).copied().collect();
+                        l.resize(o.n as usize, UNKNOWN);
+                        r.extend(l);
+                        continue;
+                    }
                     let more = types.split_off(n).into_iter().zip(pats.split_off(n)).collect();
                     r.extend(self.by_impl(it, &types, &lifes, pats, lent, more, depth + 1)?);
                 }
@@ -3029,21 +3040,15 @@ impl Fx<'_> {
                 k::AND if g.tok(q + 1).kind() != k::LIFE => {
                     if let Some((0, i)) = self.bound_by(s::UNDERSCORE) {
                         h.may.push(i + 1);
-                        if deep > 0 {
-                            h.items.push(i + 1);
-                        }
                     }
                 }
                 t if t.kind() == k::LIFE => {
                     let Some((0, i)) = self.bound_by(t.payload()) else {
-                        if t.payload() == s::STATIC {
-                            if deep == 0 { &mut h.outlives } else { &mut h.items }.push(STATIC);
+                        if t.payload() == s::STATIC && deep == 0 {
+                            h.outlives.push(STATIC);
                         }
                         continue;
                     };
-                    if deep > 0 && uses.is_none_or(|u| q < u) {
-                        h.items.push(i + 1);
-                    }
                     if uses.is_none_or(|u| q > u) {
                         h.may.push(i + 1);
                     }
@@ -3060,9 +3065,6 @@ impl Fx<'_> {
                 {
                     if let Some((0, i)) = self.bound_by(s::UNDERSCORE) {
                         h.may.push(i + 1);
-                        if deep > 0 {
-                            h.items.push(i + 1);
-                        }
                     }
                 }
                 // `impl Into<Self>` names all that the type of the impl has.
@@ -3072,9 +3074,6 @@ impl Fx<'_> {
                     for x in me.iter().flat_map(|p| &p.l) {
                         if matches!(slot(*x), Slot::Region(x) if x != STATIC && x < BOUND) {
                             h.may.push(*x);
-                            if deep > 0 {
-                                h.items.push(*x);
-                            }
                         }
                     }
                 }
@@ -3090,7 +3089,6 @@ impl Fx<'_> {
             h.all |= l.all;
             h.uses &= l.uses;
             h.may.extend(&l.may);
-            h.items.extend(&l.items);
             h.outlives.clear();
         }
         c.hides = Some(h);

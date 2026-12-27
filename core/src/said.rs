@@ -184,6 +184,8 @@ pub struct Writer {
     /// The result of a fn is read, where `impl Trait` is no parameter.
     pub(super) gives: bool,
     pub(super) hidden: Vec<Hidden>,
+    /// The bounds of one of these are read.
+    pub(super) hiding: bool,
     /// Whose bounds are read next.
     pub(super) whose: Option<Whose>,
     /// The trait that was read last is given `(A, B) -> C`.

@@ -60,14 +60,23 @@ impl Fx<'_> {
                 .collect()
         });
         self.p = start + 1;
-        let around = self.trees.demands.replace(vec![]);
+        // One within another says something of that one.
+        let within = std::mem::replace(&mut self.trees.hiding, true);
+        let around = if within {
+            None
+        } else {
+            self.trees.demands.replace(vec![])
+        };
         let impls = std::mem::replace(&mut self.impls, RET | NEST);
         self.whose_param(lifetimes::ITSELF);
         let binds = std::mem::take(&mut self.binds);
         self.bound_list(lifetimes::ITSELF, &mut vec![]);
         (self.binds, self.impls) = (binds, impls);
-        let demands = std::mem::replace(&mut self.trees.demands, around).unwrap_or_default();
-        self.trees.hidden.push(said::Hidden { start, demands, uses });
+        if !within {
+            self.trees.hiding = false;
+            let demands = std::mem::replace(&mut self.trees.demands, around).unwrap_or_default();
+            self.trees.hidden.push(said::Hidden { start, demands, uses });
+        }
         (self.p, self.half) = (end, half);
         t::UNIT
     }
