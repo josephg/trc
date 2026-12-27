@@ -418,7 +418,11 @@ extern "C" fn let_go() {
     /// The blocks go in so many parts: which of their pages are there is not known, but that takes no time.
     const PARTS: usize = 256;
     fn blocks() -> usize {
-        if crate::project::on() { BLOCKS.len() * PARTS } else { 0 }
+        if crate::project::on() {
+            BLOCKS.len() * PARTS
+        } else {
+            0
+        }
     }
     fn all() -> usize {
         blocks() + (MAPS.len() + FILES.len()) * (FRONT + 1)

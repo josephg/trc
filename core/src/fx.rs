@@ -433,8 +433,6 @@ const NO_CORO: Coro = Coro {
 /// type: another enum may begin there too.
 const NOTAG: (Ref, u32, Ref, bool, Ty) = (NOREF, 0, NOREF, false, NONE);
 pub struct Fx<'g> {
-    /// The body is only checked: nobody gets its IR, nor that of its closures.
-    pub passing_by: bool,
     /// `G::nsym` when this was made.
     names: usize,
     pub g: &'g G,
@@ -1062,7 +1060,6 @@ impl<'g> Fx<'g> {
         MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Fx {
             g,
-            passing_by: false,
             names: *g.nsym,
             opat: 0,
             huge: false,

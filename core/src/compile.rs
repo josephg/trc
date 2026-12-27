@@ -324,12 +324,14 @@ pub fn check_some(g: &'static G, fns: &[u32]) -> Result<(), Stop> {
     let errs = Errors::default();
     let mut fx = fx::Fx::new(g);
     for f in fns {
-        fx.passing_by = true;
-        errs.in_body(&mut fx, *f, |fx| {
+        let read = errs.in_body(&mut fx, *f, |fx| {
             fx.func(*f as usize);
             fx.publish();
         });
-        fx.passing_by = false;
+        // For the code that is made of it next.
+        if read.is_some() {
+            g.gbodies.set(*f as usize, fx.b.keep(g));
+        }
     }
     errs.check(g, || crate::life::bodies(g));
     show(true);

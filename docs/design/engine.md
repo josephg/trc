@@ -40,7 +40,9 @@ A thread begins each piece of work with `par::fresh`: what it notes for itself (
 
 ## Bodies
 
-Each body is read once for the check. Its IR is dropped, unless its crate is a program. Who needs one for code reads it (`dep_body`), and then it stays. Fns with hidden types (`impl Trait`) are read exactly once and stay, as such a type may have a closure in it whose number must be the same for all.
+Each body is read once, *as its own crate*, with the borrow check: by the check of that crate, or before it by a program that needs its code (`dep_body`). It must never be read on behalf of another crate: then nobody checks it, and whether a wrong program is accepted depends on which thread was first. Its IR stays for whoever makes code of it.
+
+An error in a body is told by the check of its crate alone. Who else needs that body fails with `Stop::Elsewhere`, which says nothing and does not stop that check.
 
 ## Machine code
 
@@ -75,6 +77,20 @@ Not plain are: `const fn`, `async fn`, those with `impl Trait` in the result, wi
 ## When something is found too late
 
 A file that a body names, or an error in a declaration, makes a crate be read again. Each crate has windows for `GOES` goes. The rows of an earlier go stay as garbage that nobody sees.
+
+## What the infrastructure costs
+
+The same generated code compiled three ways, 8 threads [M], `tests/engine/ovh.py`. "Plain" is one crate without a project: no windows, no read log, no pool, nothing kept.
+
+| Lines | Plain, one crate | Engine, one crate | Engine, cut into crates |
+|---|---|---|---|
+| 524,000 | 121 ms | 149 ms | 152 ms, 60 crates |
+| 175,000 | 45 ms | 57 ms | 79 ms, 100 crates |
+| 244,000 | 59 ms | 72 ms | 142 ms, 300 crates |
+
+- The tables, windows and logs cost about 25% of the time at most: engine with one crate.
+- **A crate costs 1 to 2 ms of processor time**, whatever is in it: its own small tables, the names of all others, its own readers of bodies. That is some 4% of bigtree.
+- Never go over what all crates below have, once for each crate. Six places did that. Each crate notes the few things that others look for (`Left`).
 
 ## What is missing
 

@@ -1224,8 +1224,8 @@ fn wrong(g: &G, q: u32, msg: impl Into<String>) {
     g.fault(CompileError::new(q, msg.into()))
 }
 
-/// The names of all types, aliases and traits that have lifetimes; `own`: of this crate alone. In a project only those of
-/// this crate and of the library, as the others have noted theirs.
+/// The names of all types, aliases and traits that have lifetimes; `own`: of this crate alone. In a project only those
+/// of this crate and of the library, as the others have noted theirs.
 pub fn long_names(g: &G, own: bool) -> Vec<u32> {
     let part = |table: u8, base: u32, len: usize| {
         let library = match g.win.no {
@@ -1236,16 +1236,31 @@ pub fn long_names(g: &G, own: bool) -> Vec<u32> {
         (0..library).chain(base as usize..len)
     };
     let mut l = vec![];
-    l.extend(part(3, g.base.adts, g.adts.len()).map(|i| &g.adts[i]).filter(|a| a.lt != 0).map(|a| a.name));
+    l.extend(
+        part(3, g.base.adts, g.adts.len())
+            .map(|i| &g.adts[i])
+            .filter(|a| a.lt != 0)
+            .map(|a| a.name),
+    );
     let alias = part(8, g.base.aliases, g.aliases.len()).map(|i| &g.aliases[i]);
     l.extend(alias.filter(|a| a.lt != 0).map(|a| g.tok(a.lt - 1) >> 6));
-    l.extend(part(9, g.base.traits, g.traits.len()).map(|i| &g.traits[i]).filter(|a| a.lt != 0).map(|a| a.name));
+    l.extend(
+        part(9, g.base.traits, g.traits.len())
+            .map(|i| &g.traits[i])
+            .filter(|a| a.lt != 0)
+            .map(|a| a.name),
+    );
     l
 }
 /// The names of what has lifetimes.
 fn long(g: &G) -> Vec<u64> {
     let mut long = vec![0u64; g.syms.count() as usize / 64 + 1];
-    let below = g.sees.list.iter().filter_map(|c| crate::project::left(*c)).flat_map(|l| &l.long);
+    let below = g
+        .sees
+        .list
+        .iter()
+        .filter_map(|c| crate::project::left(*c))
+        .flat_map(|l| &l.long);
     for n in long_names(g, false).iter().chain(below) {
         long[*n as usize / 64] |= 1 << (n % 64);
     }

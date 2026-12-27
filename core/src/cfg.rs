@@ -22,14 +22,10 @@ impl G {
     /// Is the crate whose code this thread reads of edition 2024 or later?
     pub fn since2024(&self) -> bool {
         let m = crate::image::away();
-        if m == 0 {
-            self.crates.last()
-        } else {
-            self.crate_with(m)
-        }
-        .unwrap()
-        .edition
-        .as_str()
+        if m == 0 { self.crates.last() } else { self.crate_with(m) }
+            .unwrap()
+            .edition
+            .as_str()
             >= "2024"
     }
     /// Any thread may be the first to ask, also while others are lexing: adding symbols is safe at any time.

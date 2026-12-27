@@ -10,5 +10,9 @@ They run on simbox, with the plans of real builds that lie there, in `/scratch/d
 | `rnd.py KIND THREADS NAME SEED COUNT` | the same with random edits in random crates |
 | `live.py KIND THREADS NAME EDIT TIMES [perf]` | one edit again and again: time and memory |
 | `bd.py A B` | where two programs differ |
+| `units.py MINIGEN DIR N LINES [tree]` | the same generated code as one crate and as many, for `ovh.py` |
+| `ovh.py KIND THREADS DIRS RUNS` | what the infrastructure costs: plain, engine with one crate, engine with many |
+| `cyc.py KIND PLAN THREADS` | a profile by cycles, with the kernel's part |
+| `mini_all.sh` | planted errors in small projects: each is told once, with any number of threads |
 
 `ed.py` and `rnd.py` edit copies of the sources, never the registry.

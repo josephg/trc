@@ -343,7 +343,9 @@ pub fn finish(g: &'static G, id: u64) {
         files: g.files.old.last().copied().filter(|l| g.mine(l.first())),
         macros: *g.mac.procs,
         declared: g.own_declared(),
-        aliases: (g.base.traits..g.traits.len() as u32).filter(|t| g.traits[*t as usize].is_alias()).collect(),
+        aliases: (g.base.traits..g.traits.len() as u32)
+            .filter(|t| g.traits[*t as usize].is_alias())
+            .collect(),
         long: crate::life::long_names(g, true),
         foreign: g.names.new_ones().filter_map(|e| crate::order::foreign(g, e)).collect(),
         by_trait: shared::by_trait(g, g.base.timpls as usize, g.timpls.len()),

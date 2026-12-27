@@ -2396,14 +2396,19 @@ impl G {
         let fns = self.base.fns..self.fns.len() as u32;
         let consts = self.base.consts..self.consts.len() as u32;
         [
-            fns.filter(|f| self.fns[*f as usize].body == 0 && self.fns[*f as usize].tr == 0).collect(),
+            fns.filter(|f| self.fns[*f as usize].body == 0 && self.fns[*f as usize].tr == 0)
+                .collect(),
             consts.filter(|c| self.consts[*c as usize].import != 0).collect(),
         ]
     }
     /// Those of all crates; in a project a library connects only its own, as others are for a program to connect.
     fn declared_in(&self, which: usize) -> Vec<usize> {
         if self.win.no == 0 {
-            return if which == 0 { (0..self.fns.len()).collect() } else { (0..self.consts.len()).collect() };
+            return if which == 0 {
+                (0..self.fns.len()).collect()
+            } else {
+                (0..self.consts.len()).collect()
+            };
         }
         let mut l = vec![];
         if !self.only_lib {
