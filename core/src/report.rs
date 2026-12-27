@@ -693,6 +693,8 @@ pub fn told_as(g: &G, e: &CompileError) -> Told {
         Some((f, o)) => (f.rank.load(Relaxed), o - f.s),
         None => (g.order(tok).0, g.cut(tok).map_or(0, |c| g.offset(tok) - c.file.s)),
     };
+    let behind = guard(|| crate::fx::operands::told_behind(g, &e)).ok().flatten();
+    let order = behind.map_or(order, |behind| (order.0, order.1 + (g.offset(behind) - g.offset(behind - 1)) + 1));
     Told {
         order,
         of_body: false,

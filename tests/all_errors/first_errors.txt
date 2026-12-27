@@ -527,3 +527,7 @@ fn f(x: u8) -> u8 { x[0] }
 struct K; fn f(a: K, b: K) -> bool { a == b }
 fn f(a: String, b: String) -> String { a + b }
 fn f() -> Result<u8, String> { std::fs::read("a")?; Ok(1) }
+fn f(a: u32, b: u64) { let _c = a + b > 1; }
+fn f(a: f64) -> bool { a == 1 }
+fn f(a: u8, b: f32) -> bool { a < b }
+fn f() { let _ = 1 + 1.0; }

@@ -51,6 +51,16 @@ fn reason(g: &G, from: u32, wanted: &str, label: &str) -> Reasons {
     if let Some(reasons) = of_places(g, from, wanted).or_else(|| of_place(g, from)) {
         return reasons;
     }
+    let of_operator = |sign: u32| {
+        let left = spans::operand_start(g, sign);
+        marked(left, Extent::Operand, format!("expected because this is `{wanted}`"))
+    };
+    let compares = |sign: u32| {
+        matches!(g.tok(sign), k::EQEQ..=k::GE | k::ANDAND | k::OROR) && spans::ends_operand(g.tok(sign - 1))
+    };
+    if compares(from - 1) {
+        return of_operator(from - 1);
+    }
     if let Some(result) = type_of_result(g, from) {
         return marked(result, Extent::Type, format!("expected `{wanted}` because of return type"));
     }
@@ -63,10 +73,7 @@ fn reason(g: &G, from: u32, wanted: &str, label: &str) -> Reasons {
             None => of_assignment(g, before),
         },
         // Of `+` rustc looks for an impl for these operands.
-        k::EQEQ..=k::GE | k::ANDAND | k::OROR if spans::ends_operand(g.tok(before - 1)) => {
-            let left = spans::operand_start(g, before);
-            marked(left, Extent::Operand, format!("expected because this is `{wanted}`"))
-        }
+        _ if compares(before) => of_operator(before),
         _ => argument_of_call(g, &value, label).unwrap_or_default(),
     }
 }
