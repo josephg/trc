@@ -154,7 +154,7 @@ impl Maker<'_, '_> {
         let g = self.g;
         eprintln!("trail of {}", g.name(name));
         let f = self.fx.cur;
-        if f != NONE {
+        if let Some(f) = f {
             let s = self.fx.known_sig(f);
             eprintln!("lifetimes: {s:?}");
         }

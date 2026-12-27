@@ -96,17 +96,15 @@ impl G {
                     }
                 )
             }
-            Tk::FnDef(f, l) => self.fn_path(f, &self.tuple_of(l)),
+            Tk::FnDef(f, l) => self.fn_path(f.into(), &self.tuple_of(l)),
             Tk::Closure(c, l) => {
                 let x = &self.clos[c as usize];
                 // That of the future of an `async` closure ends in `{{call_once}}` in rustc if the closure was used up
                 // by the call: it is the same type here.
                 let (mut p, mut u) = (
-                    if x.own == NOWN {
-                        String::new()
-                    } else {
-                        self.fn_path(x.own & !CLOF, &self.tuple_of(l))
-                    },
+                    x.own
+                        .get()
+                        .map_or(String::new(), |own| self.fn_path(own.into(), &self.tuple_of(l))),
                     c,
                 );
                 while u != NONE {
@@ -248,10 +246,9 @@ impl G {
         let mut p = self.path_of(r);
         if m != r {
             for f in self.around_item(m, tok) {
-                if f == NONE {
-                    p.push_str("::{{closure}}");
-                } else {
-                    p = self.fn_path_in(f, &[], Some(p));
+                match f {
+                    None => p.push_str("::{{closure}}"),
+                    Some(f) => p = self.fn_path_in(f, &[], Some(p)),
                 }
             }
         }
@@ -270,7 +267,7 @@ impl G {
     }
     /// The fns that have the token, of an item in block `m`, in their bodies, from the outside in, and `NONE` for
     /// closures and async blocks.
-    fn around_item(&self, mut m: u32, tok: u32) -> Vec<u32> {
+    fn around_item(&self, mut m: u32, tok: u32) -> Vec<Option<FnId>> {
         let r = self.real(m);
         // Where the item is, or the blocks around it, and what made them: a macro writes its tokens elsewhere.
         let mut at = vec![tok];
@@ -280,13 +277,13 @@ impl G {
         }
         at.push(self.srcpos(tok));
         at.reverse();
-        let bodies: std::collections::HashMap<u32, u32> = self
+        let bodies: std::collections::HashMap<u32, FnId> = self
             .all(&self.fns)
-            .map(|i| (&self.fns[i], i as u32))
+            .map(|i| (&self.fns[i], i))
             .filter(|(f, _)| f.body != 0 && !f.derived() && self.real(f.module) == r)
             .map(|(f, i)| (f.body, i))
             .collect();
-        let (mut l, mut seen): (Vec<u32>, Vec<u32>) = (vec![], vec![]);
+        let (mut l, mut seen): (Vec<Option<FnId>>, Vec<u32>) = (vec![], vec![]);
         for p in at {
             let Some(b) = bodies
                 .keys()
@@ -310,13 +307,13 @@ impl G {
                 if t.kind() == k::LC && !seen.contains(&q) {
                     if let Some(f) = bodies.get(&q) {
                         seen.push(q);
-                        l.push(*f);
-                        if self.fns[*f as usize].asyn {
-                            l.push(NONE);
+                        l.push(Some(*f));
+                        if self.fns[*f].asyn {
+                            l.push(None);
                         }
                     } else if self.of_closure(q, b) {
                         seen.push(q);
-                        l.push(NONE);
+                        l.push(None);
                     }
                 }
                 q += 1;
@@ -337,12 +334,12 @@ impl G {
         }
         self.tok(p) == k::ARROW && matches!(self.tok(p - 1), k::OR | k::OROR)
     }
-    pub fn fn_path(&self, f: u32, l: &[Ty]) -> String {
+    pub fn fn_path(&self, f: FnId, l: &[Ty]) -> String {
         self.fn_path_in(f, l, None)
     }
     /// `l`: arguments of the impl or trait, then those of the fn.
-    fn fn_path_in(&self, f: u32, l: &[Ty], at: Option<String>) -> String {
-        let x = &self.fns[f as usize];
+    fn fn_path_in(&self, f: FnId, l: &[Ty], at: Option<String>) -> String {
+        let x = &self.fns[f];
         let n = self.name(x.name);
         let show = |l: &[Ty]| {
             if l.is_empty() {

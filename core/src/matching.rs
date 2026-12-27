@@ -50,8 +50,8 @@ fn at(own: &[u32], x: u32) -> u32 {
 
 impl Fx<'_> {
     /// Fn `f` of an impl of a trait, where the trait has `tf`.
-    pub(super) fn check_fits(&mut self, f: u32, tf: u32) {
-        let fun = &self.g.fns[f as usize];
+    pub(super) fn check_fits(&mut self, f: FnId, tf: FnId) {
+        let fun = &self.g.fns[f];
         if self.g.bck == 0 || !self.has_text(f) || !self.has_text(tf) {
             return;
         }
@@ -62,7 +62,7 @@ impl Fx<'_> {
         match self.held_against(|m| m.fits(fun, f, tf)) {
             None => {}
             // That there are others in number has been said.
-            Some(_) if crate::life::early_differs(g, &g.fns[tf as usize], fun) => {}
+            Some(_) if crate::life::early_differs(g, &g.fns[tf], fun) => {}
             Some(Misfit::Stricter(tk)) => fail(tk, "impl has stricter requirements than trait"),
             Some(Misfit::Other(true)) => {
                 fail(g.fn_start(fun), "`impl` item signature doesn't match `trait` item signature")
@@ -71,9 +71,9 @@ impl Fx<'_> {
         }
     }
     /// Most methods have only lifetimes that a `&` leaves out, in the same places as the trait's: these mean the same.
-    fn fits_plainly(&mut self, f: u32, tf: u32) -> bool {
+    fn fits_plainly(&mut self, f: FnId, tf: FnId) -> bool {
         let g = self.g;
-        let (mine, theirs) = (&g.fns[f as usize], &g.fns[tf as usize]);
+        let (mine, theirs) = (&g.fns[f], &g.fns[tf]);
         let Some(kind) = self.plain_kind(mine) else {
             return false;
         };
@@ -144,9 +144,9 @@ fn incompatible(what: &str, tk: u32) -> ! {
 }
 
 impl Maker<'_, '_> {
-    fn fits(&mut self, fun: &Func, f: u32, tf: u32) -> Option<Misfit> {
+    fn fits(&mut self, fun: &Func, f: FnId, tf: FnId) -> Option<Misfit> {
         let (g, tk, im) = (self.g, fun.sig - 1, fun.home.expect_impl());
-        let their_fn = &g.fns[tf as usize];
+        let their_fn = &g.fns[tf];
         let mine = self.fx.known_sig(f).unwrap_or_else(|| unknown(tk, "this signature"));
         let theirs = self
             .fx

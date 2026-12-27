@@ -116,6 +116,8 @@ struct Laying {
     /// As in `Record`.
     among: Vec<(u32, u32)>,
     bound_in: Vec<u32>,
+    /// Those of a `for<..>` that has no node.
+    bound_names: Vec<Region>,
     /// What is laid out next is the whole type of a parameter.
     whole_param: bool,
     bound_out: Option<Option<u32>>,
@@ -135,6 +137,7 @@ impl Laying {
             bound: 0,
             among: vec![],
             bound_in: vec![],
+            bound_names: vec![],
             whole_param: false,
             bound_out: None,
         }
@@ -257,10 +260,10 @@ impl Fx<'_> {
         Some(l)
     }
     /// The parameters and the result of fn `f`.
-    fn sig_trees(&mut self, f: u32) -> Option<SigTrees> {
+    fn sig_trees(&mut self, f: FnId) -> Option<SigTrees> {
         let g = self.g;
         let (mut demands, mut hidden) = (vec![], vec![]);
-        let fun = &g.fns[f as usize];
+        let fun = &g.fns[f];
         let mut with_result = false;
         let mut l = self
             .read_in(fun.module, |fx| {
@@ -554,7 +557,15 @@ impl Fx<'_> {
                 // One that nothing around declares is that of a `for<..>` which the type begins with.
                 let Some(s) = at else {
                     w.takes.push(NONE);
-                    return BOUND;
+                    if scope.binds != Binds::Demand {
+                        return BOUND;
+                    }
+                    let known = w.bound_names.iter().find(|r| r.life == x).map(|r| r.is);
+                    return known.unwrap_or_else(|| {
+                        w.bound += 1;
+                        w.bound_names.push(Region { life: x, is: BOUND + w.bound });
+                        BOUND + w.bound
+                    });
                 };
                 if let Some(r) = s.lifes.iter().find(|r| r.life == x) {
                     w.takes.push(if r.is < BOUND { r.is } else { NONE });
@@ -688,6 +699,7 @@ impl Fx<'_> {
                 let names = lifes.iter().enumerate().map(|(i, x)| Region { life: *x, is: is(i) }).collect();
                 let inner = Scope::within(scope, names, if numbered { Binds::Demand } else { Binds::Type });
                 (w.bound, w.bound_in, w.bound_out) = (lifes.len() as u32, vec![], None);
+                w.bound_names.clear();
                 // Behind the result stand marks for the ABI.
                 let l: Vec<Ty> = g.tuple_of(e).iter().copied().filter(|t| *t != t::CABI).collect();
                 let takes = std::mem::take(&mut w.takes);
@@ -1037,9 +1049,9 @@ impl Fx<'_> {
         header.items.iter().position(|y| y.name == g.atys[it as usize].name)
     }
     /// The lifetimes in the parameters and the result of fn `f`, from their trees.
-    fn laid_sig(&mut self, f: u32) -> Result<Laid, Gap> {
+    fn laid_sig(&mut self, f: FnId) -> Result<Laid, Gap> {
         let g = self.g;
-        let fun = &g.fns[f as usize];
+        let fun = &g.fns[f];
         let trees = self.sig_trees(f).ok_or("signature not read")?;
         let im = (fun.imp as usize).checked_sub(1);
         let mut w = Laying::new(im, fun.self_ty);
@@ -1184,9 +1196,9 @@ impl Fx<'_> {
         })
     }
     /// `known_sig` from trees.
-    fn sig_by_trees(&mut self, f: u32) -> Result<Sig, Gap> {
+    fn sig_by_trees(&mut self, f: FnId) -> Result<Sig, Gap> {
         let g = self.g;
-        let fun = &g.fns[f as usize];
+        let fun = &g.fns[f];
         self.enter_fn(fun);
         self.assume_fn(fun);
         let im = (fun.imp as usize).checked_sub(1);
@@ -1436,6 +1448,7 @@ impl Fx<'_> {
     /// The lifetimes of the type that a demand is about, and those that the names of its `for<..>` stand for.
     fn lay_whose(&mut self, x: &Whose, scope: &Scope, w: &mut Laying) -> Result<(Pat, Vec<Region>), Gap> {
         (w.bound, w.bound_in, w.bound_out) = (x.names.len() as u32, vec![], None);
+        w.bound_names.clear();
         let names = x.names.iter().zip(1..);
         let lifes: Vec<Region> = names.map(|(n, i)| Region { life: Life::Named(*n), is: BOUND + i }).collect();
         let mut p = Pat::default();
@@ -1555,8 +1568,8 @@ impl Fx<'_> {
         self.tl.known.by_trees || said::Reading::now() == said::Reading::Trees
     }
     /// `known_sig` for the checker, from trees.
-    pub(super) fn known_by_trees(&mut self, f: u32) -> Option<Rc<Sig>> {
-        let r = self.read_in(self.g.fns[f as usize].module, |fx| fx.sig_by_trees(f))?;
+    pub(super) fn known_by_trees(&mut self, f: FnId) -> Option<Rc<Sig>> {
+        let r = self.read_in(self.g.fns[f].module, |fx| fx.sig_by_trees(f))?;
         r.map_err(|gap| self.not_laid(gap)).ok().map(Rc::new)
     }
     /// What could not be laid out is told if the checker cannot decide without it.
@@ -1688,8 +1701,8 @@ impl Fx<'_> {
     }
     /// Is the signature of fn `f` that was read by its text, `old`, the same as the one from its trees?
     #[cold]
-    pub(super) fn compare_sig(&mut self, f: u32, old: &Sig) {
-        let fun = &self.g.fns[f as usize];
+    pub(super) fn compare_sig(&mut self, f: FnId, old: &Sig) {
+        let fun = &self.g.fns[f];
         if fun.derived() {
             // That of a tuple struct comes from its fields.
             return;

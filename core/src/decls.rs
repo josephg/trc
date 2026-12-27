@@ -16,7 +16,7 @@ use crate::{
 use std::sync::atomic::Ordering::*;
 
 /// Resolves some signatures and publishes their parameter lists. Returns the deferred ones.
-pub fn sig_batch(g: &'static G, fx: &mut Fx, fs: impl Iterator<Item = usize> + Clone, lazy: bool) -> Vec<usize> {
+pub fn sig_batch(g: &'static G, fx: &mut Fx, fs: impl Iterator<Item = FnId> + Clone, lazy: bool) -> Vec<FnId> {
     let mut out = Vec::with_capacity(1024);
     let mut late = vec![];
     for f in fs.clone() {
@@ -42,7 +42,7 @@ pub fn sig_batch(g: &'static G, fx: &mut Fx, fs: impl Iterator<Item = usize> + C
         if fx.deferred {
             late.push(f);
             g.fns.at(f).vis &= !glob::LEAK;
-            if fx.sigf.last().is_some_and(|x| x.0 == f as u32) {
+            if fx.sigf.last().is_some_and(|x| x.0 == f) {
                 fx.sigf.pop();
             }
         }
@@ -56,7 +56,7 @@ pub fn sig_batch(g: &'static G, fx: &mut Fx, fs: impl Iterator<Item = usize> + C
     if !fx.sigf.is_empty() {
         let base = g.bounds.extend(&fx.sigb);
         for &(f, b, n) in &fx.sigf {
-            let f = g.fns.at(f as usize);
+            let f = g.fns.at(f);
             (f.b0, f.nb) = (base + b, n as u16);
         }
         fx.sigb.clear();
@@ -68,7 +68,7 @@ pub fn sig_batch(g: &'static G, fx: &mut Fx, fs: impl Iterator<Item = usize> + C
 /// Reads the signatures of all fns. Aliases come first; whatever needs a constant evaluated comes last, as that may ask
 /// for signatures.
 fn fn_signatures(g: &'static G, fx: &mut Fx) {
-    let own = g.base.fns as usize..g.fns.len().min(*g.dfn0 as usize);
+    let own = g.own_fns().filter(|f| *f < *g.dfn0);
     fx.resolve_aliases();
     subt(" aliases");
     let late = sig_batch(g, fx, own, true);
@@ -77,9 +77,9 @@ fn fn_signatures(g: &'static G, fx: &mut Fx) {
 
 /// Those with constants. Each is finished before the next begins, as such a constant may read signatures too, also one
 /// that has been read.
-fn late_signatures(g: &'static G, fx: &mut Fx, late: Vec<usize>) {
+fn late_signatures(g: &'static G, fx: &mut Fx, late: Vec<FnId>) {
     for f in late {
-        sig_batch(g, fx, f..f + 1, false);
+        sig_batch(g, fx, f.run(1), false);
     }
 }
 
@@ -183,8 +183,8 @@ pub fn trait_bounds(g: &G, i: TraitId) {
         return ceval::done(fx);
     }
     let (b0, nb) = (x.b0 + na, x.nb - na);
-    for f in t.f0..t.f0 + t.nf {
-        let f = g.fns.at(f as usize);
+    for f in t.f0.run(t.nf) {
+        let f = g.fns.at(f);
         (f.b0, f.nb) = (b0, nb as u16);
     }
     for c in t.c0.run(t.nc) {
@@ -310,7 +310,7 @@ fn self_by_value(g: &G) {
                 return;
             }
             let no = |tk| fail(tk, "the size for values of type `Self` cannot be known at compilation time");
-            for f in g.fns.slice(t.f0 as usize, t.nf as usize).iter().filter(|f| !f.sized) {
+            for f in g.fns.slice(t.f0, t.nf as usize).iter().filter(|f| !f.sized) {
                 let params = g.tylist.slice(f.params as usize, f.nparams as usize);
                 let as_values = f.body != 0 && !g.feat(mac::UNSZ);
                 for (i, ty) in params.iter().chain([&f.ret]).enumerate() {
@@ -418,7 +418,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
             }
         });
     }
-    for i in g.base.fns as usize..g.fns.len() {
+    for i in g.own_fns() {
         fx.alone(|fx| {
             let f = &g.fns[i];
             let l = g.tylist.slice(f.params as usize, f.nparams as usize);
@@ -435,7 +435,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
                 return;
             }
             fx.enter_wf(0, 0, Some(f), f.sig);
-            fx.cur = i as u32;
+            fx.cur = Some(i);
             if a {
                 for (i, t) in l.iter().chain([&f.ret]).enumerate() {
                     if *t != NONE {
@@ -452,7 +452,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
                 g.impls
                     .slice(0, g.impls.len())
                     .iter()
-                    .find(|m| g.items(m).iter().any(|x| x.1 == mkdef(d::FN, i as u32)))
+                    .find(|m| g.items(m).iter().any(|x| x.1 == i.def()))
                     .map_or(f.sig, |m| m.ty_tok)
             };
             if a && f.self_ty != NONE {
@@ -521,7 +521,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
                 for x in g.atys.slice(t.t0 as usize, t.nt as usize) {
                     // One that stands for `impl Trait` in a fn names the parameters of that.
                     if let Some(f) = Some(x.name).filter(|n| *n == lex::s::IMPL).and_then(|_| g.fn_around(t, x)) {
-                        let f = &g.fns[f as usize];
+                        let f = &g.fns[f];
                         fx.assume_all(g.bounds.slice(f.b0 as usize, f.nb as usize));
                     }
                     fx.assume_all(g.bounds.slice(x.w0 as usize, x.nw as usize));
@@ -575,12 +575,12 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
                         } // inherited, or not needed
                         let x = &g.atys[it as usize];
                         let own = if x.name == lex::s::IMPL {
-                            g.fn_around(&t, x).map_or(0, |f| g.iitems[(m.items + f - t.f0) as usize])
+                            g.fn_around(&t, x).map_or(0, |f| g.iitems[(m.items + f.behind(t.f0)) as usize])
                         } else {
                             0
                         };
                         if own != 0 {
-                            let f = &g.fns[di(own)];
+                            let f = &g.fns[FnId::of(own)];
                             fx.assume_all(g.bounds.slice(f.b0 as usize, f.nb as usize));
                         }
                         let t = fx.nz(*v - 1);
@@ -635,11 +635,11 @@ fn each<R>(
 #[cold]
 fn big_signatures(g: &G, lib: bool) {
     use lex::{k, kw, s};
-    let exports: Vec<u32> = g.exports.lock().unwrap().iter().map(|e| e.0).collect();
+    let exports: Vec<LinkedBits> = g.exports.lock().unwrap().iter().map(|e| e.0).collect();
     let public =
         |sig: u32| (sig.saturating_sub(7)..sig).any(|q| g.tok(q) == kw(s::PUB) && g.tok(q + 1).kind() != k::LP);
     let last = g.crates.last().map_or(0, |c| c.tok);
-    for i in g.base.fns as usize..g.fns.len() {
+    for i in g.own_fns() {
         let f = &g.fns[i];
         if f.body == 0 || f.np != 0 || !f.home.is_own() || f.self_ty != NONE || f.derived() || f.sig < last {
             continue;
@@ -651,7 +651,7 @@ fn big_signatures(g: &G, lib: bool) {
                 .filter(|c| c.base >= last)
                 .any(|c| (c.base..c.base + c.n).any(|q| q != f.sig - 1 && g.tok(q) == g.tok(f.sig - 1)))
         };
-        if !(exports.contains(&(i as u32)) || if lib { public(f.sig) } else { named() }) {
+        if !(exports.contains(&i.into()) || if lib { public(f.sig) } else { named() }) {
             continue;
         }
         for t in g.tylist.slice(f.params as usize, f.nparams as usize).iter().chain([&f.ret]) {
@@ -767,7 +767,7 @@ pub fn signatures(g: &'static G, lib: bool) {
     check_impls(g, &mut fx, first_derived, traits);
     check_types(g, &mut fx, traits);
     fx.alone(|fx| check_flat_bounds(g, fx));
-    if !inside() && *g.main != NONE && g.mac.limit.load(Relaxed) == 0 {
+    if !inside() && g.main.is_some() && g.mac.limit.load(Relaxed) == 0 {
         fail(0, "queries overflow the depth limit!");
     }
 
@@ -935,7 +935,7 @@ fn what_drops(g: &G) {
         *g.mayd.get_mut() = true;
     }
     if *g.dr && !g.base.dr {
-        let drop = TItem { def: mkdef(d::FN, g.traits[DROP].f0), tr: DROP, name: lex::s::FDROP, n: 0 };
+        let drop = TItem { def: g.traits[DROP].f0.def(), tr: DROP, name: lex::s::FDROP, n: 0 };
         g.list_item(lex::s::FDROP, g.titems.push(drop));
     }
 }
@@ -964,7 +964,7 @@ fn plain_owners(g: &'static G, fx: &mut Fx) {
         fx.alone(|fx| {
             fx.reset();
             if dk(x) == d::FN {
-                let f = g.fns.at(di(x));
+                let f = g.fns.at(FnId::of(x));
                 (fx.p, fx.module) = (f.sig, f.module);
                 f.self_ty = fx.nz(f.self_ty);
             } else {
@@ -1017,7 +1017,7 @@ fn adt_bounds(g: &'static G, fx: &mut Fx) {
 fn fields(g: &'static G, first_derived: usize) {
     // A constant that one of these needs may need others.
     for i in g.base.adts as usize..g.adts.len() {
-        if g.reading(|| placed(g.adts[i].tok, || ceval::fields(g, i as u32))).is_none() {
+        if g.reading(|| placed(g.adts[i].tok, || ceval::fields(g, i))).is_none() {
             g.lose_adt(i);
         }
     }
@@ -1186,8 +1186,8 @@ fn constants(g: &'static G, fx: &mut Fx, lib: bool, needs_std: bool, traits: boo
             .push(CompileError::new(0, "using `fn main` requires the standard library"));
     }
     for &(c, n) in g.exports.lock().unwrap().iter() {
-        if n == attr::ALLOCATOR && ConstId::at(c & !attr::OWN) >= g.base.consts {
-            let c = &g.consts[ConstId::at(c & !attr::OWN)];
+        if n == attr::ALLOCATOR && c.expect_static() >= g.base.consts {
+            let c = &g.consts[c.expect_static()];
             let tr = g.galloc_fn(0).map_or(COPY, |x| x.0);
             if !g.holds(tr.into(), c.ty, 0) {
                 g.unmet(Written::at(c.tok + 1), tr, c.ty).raise();

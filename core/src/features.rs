@@ -256,16 +256,16 @@ pub fn check(g: &G, p: u32, end: u32) {
 impl G {
     /// See `Fx::level`.
     #[cold]
-    pub fn level(&self, f: u32) -> u32 {
+    pub fn level(&self, f: Option<FnId>) -> u32 {
         // A body of the library is the same from its image and read anew, whatever the processor of the program.
-        let of_library = f != u32::MAX && self.in_lib(self.fns[f as usize].module);
+        let of_library = f.is_some_and(|f| self.in_lib(self.fns[f].module));
         let mut l: Vec<String> = if of_library {
             self.target.base.split_whitespace().map(String::from).collect()
         } else {
             self.features.clone()
         };
-        if f != u32::MAX {
-            self.features_of(&self.fns[f as usize], &mut l);
+        if let Some(f) = f {
+            self.features_of(&self.fns[f], &mut l);
         }
         let has = |n: &str| l.iter().any(|x| x == n);
         ["avx512bw", "avx512f", "avx2", "avx", "sse4.2", "sse4.1", "ssse3"]
@@ -275,10 +275,10 @@ impl G {
             | (has("fma") as u32) << 3
     }
     #[cold]
-    pub fn has_feature(&self, f: u32, n: &str) -> bool {
+    pub fn has_feature(&self, f: Option<FnId>, n: &str) -> bool {
         let mut l: Vec<String> = self.features.clone();
-        if f != u32::MAX {
-            self.features_of(&self.fns[f as usize], &mut l);
+        if let Some(f) = f {
+            self.features_of(&self.fns[f], &mut l);
         }
         l.iter().any(|x| x == n)
     }
@@ -311,14 +311,14 @@ impl G {
     /// what the target has does not count. On wasm always.
     #[cold]
     #[inline(never)]
-    pub fn has_features(&self, to: u32, from: u32) -> bool {
+    pub fn has_features(&self, to: FnId, from: Option<FnId>) -> bool {
         if self.target.arch == Arch::Wasm32 {
             return true;
         }
         let (mut l, mut have) = (vec![], vec![]);
-        self.features_of(&self.fns[to as usize], &mut l);
-        if from != u32::MAX {
-            self.features_of(&self.fns[from as usize], &mut have);
+        self.features_of(&self.fns[to], &mut l);
+        if let Some(from) = from {
+            self.features_of(&self.fns[from], &mut have);
         }
         l.iter().all(|x| have.contains(x))
     }

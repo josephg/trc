@@ -11,10 +11,10 @@ impl G {
     }
     #[inline]
     /// The fn of trait `t` that has the `impl Trait` for which `x` stands; a type may also be called `r#impl`.
-    pub fn fn_around(&self, t: &Trait, x: &AType) -> Option<u32> {
-        (t.f0..t.f0 + t.nf)
-            .filter(|f| self.fns[*f as usize].sig <= x.tok)
-            .max_by_key(|f| self.fns[*f as usize].sig)
+    pub fn fn_around(&self, t: &Trait, x: &AType) -> Option<FnId> {
+        (t.f0.run(t.nf))
+            .filter(|f| self.fns[*f].sig <= x.tok)
+            .max_by_key(|f| self.fns[*f].sig)
     }
     /// What associated type `it` of a trait is (+ 1) in an impl with the arguments `args` and `np` parameters that does
     /// not say it, or 0.
@@ -32,8 +32,10 @@ impl G {
     pub fn given_at(&self, im: &TImpl, it: u32) -> u32 {
         let (x, t) = (&self.atys[it as usize], &self.traits[im.tr]);
         if x.name == s::IMPL {
-            let f = self.fn_around(t, x).map_or(0, |f| self.iitems[(im.items + f - t.f0) as usize]);
-            return if f != 0 { self.fns[di(f)].sig } else { im.tok };
+            let f = self
+                .fn_around(t, x)
+                .map_or(0, |f| self.iitems[(im.items + f.behind(t.f0)) as usize]);
+            return if f != 0 { self.fns[FnId::of(f)].sig } else { im.tok };
         }
         let mut q = im.tok;
         while self.tok(q).kind() != k::LC {
@@ -141,8 +143,8 @@ impl G {
             .any(|i| self.tok(i) == kw(crate::lex::s::TYPE) && self.tok(i + 1) == tok(k::IDENT, x.name));
         // The `impl` in the result of a fn: that is missing.
         let gone = (0..t.nf)
-            .find(|k| hidden && self.iitems[(im.items + k) as usize] == 0 && self.fns[(t.f0 + k) as usize].body == 0)
-            .map(|k| self.fns[(t.f0 + k) as usize].name);
+            .find(|k| hidden && self.iitems[(im.items + k) as usize] == 0 && self.fns[t.f0.nth(*k)].body == 0)
+            .map(|k| self.fns[t.f0.nth(k)].name);
         let gone = if hidden {
             gone
         } else {
@@ -231,12 +233,12 @@ impl G {
         if DEPTH.get() > 100 {
             fail(x.tok, "cannot resolve opaque type");
         }
-        let f = x.of.as_fn().unwrap_or(NONE);
+        let f = x.of.as_fn();
         // That of another crate is found when it is needed. Of this one all bodies have been checked, unless
         // `find_tail` asks while one is read: a body is always read as by one who does not know what is behind opaque
         // types.
         crate::glob::hiding(|| {
-            if f < self.base.fns {
+            if let Some(f) = f.filter(|f| *f < self.base.fns) {
                 crate::instances::ask_body(self, f);
             }
             if self.hid_of(it) == 0 {
@@ -413,7 +415,7 @@ impl G {
         let i = di(x) as u32;
         // The fns are first, then the constants, then the types.
         match dk(x) {
-            d::FN => i - t.f0,
+            d::FN => i - t.f0.bits(),
             d::CONST => i - t.c0.bits() + t.nf,
             _ => i - t.t0 + t.nf + t.nc,
         }

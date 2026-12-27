@@ -70,11 +70,11 @@ pub fn is_application(g: &G, q: u32, adt: u32, name: &str) -> bool {
 
 /// The first argument of the call of `f` that ends with the `)` at `close` whose type has the parameter `param`.
 #[cold]
-pub fn argument_with(g: &G, f: u32, param: u32, close: u32) -> Option<u32> {
-    if g.tok(close).kind() != k::RP || f >= g.fns.len() as u32 {
+pub fn argument_with(g: &G, f: FnId, param: u32, close: u32) -> Option<u32> {
+    if g.tok(close).kind() != k::RP || f.row() >= g.fns.len() {
         return None;
     }
-    let fun = &g.fns[f as usize];
+    let fun = &g.fns[f];
     let params = g.tylist.slice(fun.params as usize, fun.nparams as usize);
     let index = params.iter().position(|ty| g.occurs(*ty, param))?;
     let open = crate::attr::open_of(g, close);
@@ -326,13 +326,13 @@ impl Fx<'_> {
         for t in g.traits.slice(g.base.traits, g.own_traits().len()) {
             // `Self` is looked at by `self_by_value`, and those of the fn itself were by `fn_bounds`.
             let params = t.gt != 0 && self.open_params(&mut vec![s::SELFTY], t.gt, t.tok) != 0;
-            for i in t.f0..t.f0 + t.nf {
-                let f = &g.fns[i as usize];
+            for i in t.f0.run(t.nf) {
+                let f = &g.fns[i];
                 let sig = || g.tylist.slice(f.params as usize, f.nparams as usize).iter().chain([&f.ret]);
                 if !params && !sig().any(|t| g.hasj(*t)) {
                     continue;
                 }
-                self.rlx = if params { self.relaxed_of(i as usize) & !1 } else { 0 };
+                self.rlx = if params { self.relaxed_of(i) & !1 } else { 0 };
                 let l = [g.bounds.slice(f.b0 as usize, f.nb as usize), g.bounds.slice(t.b0 as usize, t.nb as usize)]
                     .concat();
                 for t in sig() {
@@ -366,7 +366,8 @@ impl Fx<'_> {
                 self.sized_bounds(&all, of_trait.len(), x.tok - 1);
             }
         }
-        for (i, f) in g.fns.slice(0, g.fns.len()).iter().enumerate().skip(g.base.fns as usize) {
+        for i in g.own_fns() {
+            let f = &g.fns[i];
             let l = g.bounds.slice(f.b0 as usize, f.nb as usize);
             // Those of the impl or trait are looked at there.
             let own = if f.home.is_own() { f.nib as usize } else { 0 };

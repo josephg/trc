@@ -1076,7 +1076,7 @@ impl W<'_> {
             e = self.ext(e + 1, u32::MAX, true);
         }
         self.scan(x.tok, e, M::Bound);
-        for f in g.fns.slice(x.f0 as usize, x.nf as usize) {
+        for f in g.fns.slice(x.f0, x.nf as usize) {
             self.func(f);
         }
         for c in g.consts.slice(x.c0, x.nc as usize) {
@@ -1471,7 +1471,7 @@ pub fn check(g: &G) {
     let mut owned = false;
     w.names.clear();
     for i in fns {
-        let x = &g.fns[*i as usize];
+        let x = &g.fns[FnId::at(*i)];
         if x.of_trait().is_some() || x.derived() {
             continue;
         }
@@ -1529,7 +1529,7 @@ pub fn check(g: &G) {
                 named = true;
             }
             if dk(*y) == d::FN {
-                w.func(&g.fns[di(*y)]);
+                w.func(&g.fns[FnId::of(*y)]);
             } else {
                 w.konst(g.consts[ConstId::of(*y)].tok, M::Head);
             }
@@ -1554,8 +1554,8 @@ pub fn bodies(g: &G) {
     }
     for (i, t) in g.all(&g.traits).map(|i| (i, &g.traits[i])) {
         if i >= g.base.traits {
-            for f in t.f0..t.f0 + t.nf {
-                of.insert(f as usize, t.lt);
+            for f in t.f0.run(t.nf) {
+                of.insert(f.row(), t.lt);
             }
         }
     }
@@ -1574,7 +1574,8 @@ pub fn bodies(g: &G) {
         asyn: false,
         left: vec![],
     };
-    let mut fns: Vec<(u32, usize)> = (g.base.fns as usize..g.fns.len())
+    let mut fns: Vec<(u32, FnId)> = g
+        .own_fns()
         .filter(|i| g.fns[*i].body != 0 && !g.fns[*i].derived())
         .map(|i| (g.fns[i].body, i))
         .collect();
@@ -1600,7 +1601,7 @@ pub fn bodies(g: &G) {
         let named = |a: u32, b: u32| {
             (a..b).any(|p| g.tok(p) == n && (matches!(g.tok(p - 1), k::LT | k::COMMA) || g.tok(p - 1).kind() == k::RB))
         };
-        let im = of.get(&f).copied().unwrap_or(0);
+        let im = of.get(&f.row()).copied().unwrap_or(0);
         let sig = g.fns[f].sig;
         if let Some(p) = (b..q)
             .rev()
@@ -1793,7 +1794,7 @@ pub fn hidden(g: &G) -> Vec<u32> {
         left: vec![],
     };
     let mut l = vec![];
-    for i in g.base.fns as usize..g.fns.len() {
+    for i in g.own_fns() {
         let f = &g.fns[i];
         if f.import != 0 || f.derived() || f.sig == 0 || g.tok(f.sig).kind() != k::LP {
             continue;
@@ -1820,7 +1821,7 @@ pub fn mismatched(g: &G) -> Vec<(u32, String)> {
         left: vec![],
     };
     let mut l = vec![];
-    for i in g.base.fns as usize..g.fns.len() {
+    for i in g.own_fns() {
         let f = &g.fns[i];
         if f.import != 0 || f.derived() || f.sig == 0 || g.tok(f.sig).kind() != k::LP {
             continue;
