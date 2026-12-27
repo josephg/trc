@@ -870,23 +870,24 @@ impl G {
 }
 
 impl G {
-    /// Where among the tokens `l`, which a macro made of the item at `p`, the item of the same kind and name begins.
+    /// Where among the tokens `l`, which a macro made of the item at `p`, items of the same kind and name begin: of
+    /// several a `cfg` leaves out all but one.
     #[cold]
-    fn same_item(&self, mut p: u32, l: &[u32]) -> Option<usize> {
+    fn same_items(&self, mut p: u32, l: &[u32]) -> Vec<usize> {
         let kind = |t: u32| {
             matches!(t.kind(), k::KW | k::IDENT) && matches!(t.payload(), s::STRUCT | s::ENUM | s::UNION | s::FN)
         };
         while !kind(self.tok(p)) {
             if self.tok(p).kind() == k::EOF {
-                return None;
+                return vec![];
             }
             p += if opens(self.tok(p)) { self.tok(p).payload() } else { 0 } + 1;
         }
         let what = [self.tok(p), self.tok(p + 1)];
-        let (mut i, mut begin) = (0, 0);
+        let (mut i, mut begin, mut found) = (0, 0, vec![]);
         while i + 1 < l.len() {
             if l[i..i + 2] == what {
-                return Some(begin);
+                found.push(begin);
             }
             let t = l[i];
             i += if opens(t) { t.payload() } else { 0 } as usize + 1;
@@ -894,7 +895,7 @@ impl G {
                 begin = i;
             }
         }
-        None
+        found
     }
 }
 
@@ -5582,12 +5583,10 @@ impl X<'_> {
         }
         let r = crate::pm::call(self.g, m, call, a, b, self.place(call), self.first);
         self.begin(call, GLOBAL, 0, &[0]);
-        let (front, before) = front
-            .and_then(|(p, l)| Some((l, self.g.same_item(p, &r.t)?)))
-            .unwrap_or((&[], usize::MAX));
-        self.need((r.t.len() + front.len()) as u32);
+        let (front, before) = front.map_or((&[][..], vec![]), |(p, l)| (l, self.g.same_items(p, &r.t)));
+        self.need((r.t.len() + front.len() * before.len()) as u32);
         for (i, (t, s)) in r.t.iter().zip(&r.s).enumerate() {
-            if i == before {
+            if before.contains(&i) {
                 for (j, q) in front.iter().enumerate() {
                     let mut t = self.g.tok(*q);
                     // In a `cfg_attr` there is more between the brackets.
