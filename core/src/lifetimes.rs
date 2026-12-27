@@ -243,7 +243,7 @@ pub struct Head {
 /// An impl of a trait: also its bounds and `where`s, as in `Sig`.
 #[derive(Default, Debug)]
 pub struct Needs {
-    pub head: Head,
+    pub head: Rc<Head>,
     pub asks: Vec<Ask>,
     /// As in `Sig`.
     pub whole: Vec<Ask>,
@@ -373,6 +373,7 @@ pub struct Known {
     /// What the other reading knows, while both run: see `Fx::by_trees`.
     pub(super) others: Option<Box<Known>>,
     pub(super) laid: HashMap<TImplId, Option<Rc<Needs>>>,
+    pub(super) laid_headers: HashMap<usize, Option<Rc<lay::HeaderLaid>>>,
     pub(super) header_trees: HashMap<usize, Option<Rc<lay::HeaderTrees>>>,
     /// What stands for a parameter of an ADT that is left out.
     defaults: HashMap<(AdtId, u32), Option<Rc<Pat>>>,
@@ -4087,7 +4088,7 @@ impl Fx<'_> {
     /// The lifetimes in the impl number `im` of `G::timpls`.
     pub(super) fn known_head(&mut self, im: TImplId) -> Option<Rc<Head>> {
         if self.reads_trees() {
-            return Some(Rc::new(self.needs_by_trees(im)?.head.clone()));
+            return Some(self.needs_by_trees(im)?.head.clone());
         }
         if let Some(x) = self.tl.known.heads.get(&im) {
             return x.clone();
@@ -4116,7 +4117,7 @@ impl Fx<'_> {
             return x.clone();
         }
         let r = if self.impl_of_trait(im).is_none() {
-            Some(Rc::new(Needs { head: self.head_of(im), ..Default::default() }))
+            Some(Rc::new(Needs { head: Rc::new(self.head_of(im)), ..Default::default() }))
         } else {
             None
         };
@@ -4124,7 +4125,7 @@ impl Fx<'_> {
             self.impl_of_trait(im).and_then(|i| {
                 self.read_in(self.g.impl_at(i).module, |fx| {
                     let mut r = Needs::default();
-                    r.head = fx.read_head(i, im, Some(&mut r.asks), &mut r.outlives, &mut r.types)?;
+                    r.head = fx.read_head(i, im, Some(&mut r.asks), &mut r.outlives, &mut r.types)?.into();
                     (r.asks, r.whole) = std::mem::take(&mut r.asks).into_iter().partition(|a| a.own.is_empty());
                     Some(r)
                 })

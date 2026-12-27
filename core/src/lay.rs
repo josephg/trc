@@ -3,8 +3,8 @@
 //! again.
 use super::{
     lifetimes::{
-        alone, impl_end, own_lifes, own_list, say_of, slot, Ask, Hides, Needs, Pat, Sig, Slot, BOUND, PROJ, STATIC,
-        UNKNOWN,
+        alone, impl_end, own_lifes, own_list, say_of, slot, Ask, Head, Hides, Needs, Pat, Sig, Slot, BOUND, PROJ,
+        STATIC, UNKNOWN,
     },
     said::{Demand, Hidden, Is, Life, Node, Of, Tree, Whose, Writer},
     slots::Input,
@@ -172,6 +172,8 @@ impl Laying {
 type Gap = &'static str;
 /// The trees of an impl's header.
 pub struct HeaderTrees {
+    /// The type that it is for.
+    me: Ty,
     this: Tree,
     /// The lifetimes and types that the trait is given.
     of_trait: Option<Tree>,
@@ -193,6 +195,21 @@ struct ItemTree {
     /// Each `impl Trait` in it.
     hidden: Vec<Hidden>,
 }
+/// The header of an impl, laid out: the same for each fn in it. Its lifetimes have the first numbers.
+pub(super) struct HeaderLaid {
+    header: Rc<HeaderTrees>,
+    lifes: Vec<Region>,
+    /// How many lifetimes have a number.
+    n: u32,
+    me: Pat,
+    /// What the trait is given, as a demand of what the impl is for.
+    of: Option<Ask>,
+    said: Said,
+    /// What follows from its types: `'a: 'b`, and `T: 'a`.
+    implied: Said,
+    /// See `Record::items`.
+    items: Vec<(Ty, Ty)>,
+}
 /// The trees of a signature.
 pub(super) struct SigTrees {
     params: Vec<Tree>,
@@ -202,7 +219,7 @@ pub(super) struct SigTrees {
     hidden: Vec<Hidden>,
 }
 /// What the demands of an item say, in its numbers.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Said {
     /// As in `Sig`, each with its own lifetimes.
     asks: Vec<Ask>,
@@ -225,8 +242,8 @@ struct Laid {
     /// How many lifetimes it has, and what the result leaves out.
     n: u32,
     left_out: Option<Input>,
-    me: Option<Pat>,
-    of_impl: Option<Ask>,
+    /// The impl around it.
+    around: Option<Rc<HeaderLaid>>,
     /// Of an `async fn`: what it says it gives.
     out: Option<Pat>,
     hides: Option<Hides>,
@@ -425,8 +442,9 @@ impl Fx<'_> {
         }
         self.p = if x.for_tok != 0 { x.for_tok + 1 } else { x.ty_tok };
         let mut demands = vec![];
+        let mut me = t::UNIT;
         let l = self.trees_of(false, |fx| {
-            let me = fx.ty_unsized();
+            me = fx.ty_unsized();
             fx.self_ty = me;
             if x.for_tok != 0 {
                 (fx.p, fx.half, fx.halfo) = (x.ty_tok, false, false);
@@ -460,7 +478,7 @@ impl Fx<'_> {
             let items = g.atys.slice(t.t0, t.nt as usize);
             items.iter().filter_map(|a| self.read_item_tree(im, a.name)).collect()
         });
-        Some(HeaderTrees { this, of_trait, left_out, names, demands, items })
+        Some(HeaderTrees { me, this, of_trait, left_out, names, demands, items })
     }
     /// The bounds in the lists and behind the `where`s at `heads`.
     fn read_demands(&mut self, heads: &[u32]) {
@@ -1061,30 +1079,26 @@ impl Fx<'_> {
         let trees = self.sig_trees(f).ok_or("signature not read")?;
         let im = (fun.imp as usize).checked_sub(1);
         let mut w = Laying::new(im, fun.self_ty);
-        let mut names = vec![];
-        let own = match im {
-            Some(i) => g.impl_at(i).lt,
-            None => fun.of_trait().map_or(0, |tr| g.traits[tr].lt),
+        let around = match im {
+            Some(im) => Some(self.header_laid(im).ok_or("header not laid out")?),
+            None => None,
         };
         let mine = if fun.gt != 0 { fun.gt } else { own_list(g, fun.sig) };
-        for list in [own, mine & !GC] {
-            if list != 0 {
-                names.extend(own_lifes(g, list));
-            }
+        let mut lifes = vec![];
+        if let Some(x) = &around {
+            w.n = x.n;
+            lifes.clone_from(&x.lifes);
+            (w.this, w.of) = (Some((x.header.clone(), x.lifes.clone())), x.of.clone());
+            self.slo.rec.as_mut().unwrap().items.clone_from(&x.items);
+        } else if let Some(tr) = fun.of_trait().filter(|tr| g.traits[*tr].lt != 0) {
+            w.number(own_lifes(g, g.traits[tr].lt).into_iter().map(Life::Named), &mut lifes);
         }
-        let mut lifes: Vec<Region> = vec![];
-        w.number(names.into_iter().map(Life::Named), &mut lifes);
+        if mine & !GC != 0 {
+            w.number(own_lifes(g, mine & !GC).into_iter().map(Life::Named), &mut lifes);
+        }
         // Of them those that nothing is asked of.
         w.late = self.late_names(mine & !GC, g.find_where(fun.sig + g.tok(fun.sig).payload() + 1));
-        let mut said = Said::default();
-        if let Some(im) = im {
-            let header = self.header_trees(im).ok_or("header not read")?;
-            let mut own = lifes.clone();
-            w.number((0..header.left_out).map(Life::Header), &mut own);
-            w.this = Some((header.clone(), own.clone()));
-            self.lay_header(im, &mut w)?;
-            said = self.lay_demands(&header.demands, &Scope::of(own), &mut w)?;
-        } else if let Some(tr) = fun.of_trait() {
+        if let Some(tr) = fun.of_trait() {
             let names = lifes.iter().filter_map(|r| match r.life {
                 Life::Named(name) => Some((name, r.is)),
                 _ => None,
@@ -1094,7 +1108,7 @@ impl Fx<'_> {
         }
         let scope = Scope { here: true, ..Scope::of(lifes) };
         // What a `T::Item` leaves out other bounds say.
-        said.add(self.lay_demands(&trees.demands, &scope, &mut w)?);
+        let mut said = self.lay_demands(&trees.demands, &scope, &mut w)?;
         w.inputs.clear();
         if fun.of_trait().is_some() {
             said.asks.extend(w.of.clone());
@@ -1172,7 +1186,12 @@ impl Fx<'_> {
         if let Some(h) = &mut hides {
             h.all |= !fun.home.is_own() && !h.uses;
         }
-        let known = self.fill_said(&mut said);
+        let known = self.fill_said(&mut said, around.as_ref().map_or(&[], |x| &x.said.asks));
+        if let Some(x) = &around {
+            let mut all = x.said.clone();
+            all.add(std::mem::take(&mut said));
+            said = all;
+        }
         for p in params.iter_mut().chain([&mut ret]) {
             self.fill_by_bounds(p, &known);
         }
@@ -1188,22 +1207,10 @@ impl Fx<'_> {
                 Input::Own(x - 1)
             }
         });
-        let mut me = None;
-        if let Some((header, lifes)) = w.this.clone() {
-            let mut p = Pat::default();
-            self.lay(fun.self_ty, &header.this, &Scope::of(lifes), STATIC, &mut w, &mut p)?;
-            self.fill_by_bounds(&mut p, &known);
-            me = Some(p);
-        }
-        let mut of_impl = w.of.filter(|_| im.is_some());
-        for p in of_impl.iter_mut().flat_map(|a| &mut a.args) {
-            self.fill_by_bounds(p, &known);
-        }
         Ok(Laid {
             n: w.n + 1,
             left_out,
-            me,
-            of_impl,
+            around,
             out,
             hides,
             names: names.collect(),
@@ -1229,8 +1236,8 @@ impl Fx<'_> {
             left_out: x.left_out,
             params: x.params,
             ret: x.ret,
-            me: x.me,
-            of_impl: x.of_impl,
+            me: x.around.as_ref().map(|x| x.me.clone()),
+            of_impl: x.around.as_ref().and_then(|x| x.of.clone()),
             n: x.n,
             names: x.names,
             late: vec![],
@@ -1244,12 +1251,9 @@ impl Fx<'_> {
             lasting: x.said.lasting,
         };
         self.by_traits(fun, &mut r.types);
-        // Of what the impl is for holds what its type asks, and of what its trait is given.
-        if let Some(p) = &r.me {
-            self.implied(fun.self_ty, &p.l, &p.tys, &mut r.outlives, &mut r.types);
-        }
-        for (t, p) in r.of_impl.iter().flat_map(|a| a.types.iter().zip(&a.args)) {
-            self.implied(*t, &p.l, &p.tys, &mut r.outlives, &mut r.types);
+        if let Some(x) = &x.around {
+            r.outlives.extend_from_slice(&x.implied.outlives);
+            r.types.extend_from_slice(&x.implied.types);
         }
         let mine = if fun.gt != 0 { fun.gt } else { own_list(g, fun.sig) };
         let wh = g.find_where(fun.sig + g.tok(fun.sig).payload() + 1);
@@ -1300,10 +1304,12 @@ impl Fx<'_> {
         Ok(r)
     }
     /// What the demands leave out of a `T::Item` others among them say. Gives those about parameters.
-    fn fill_said(&mut self, said: &mut Said) -> Vec<Ask> {
+    /// `around`: those of the impl around it, which are filled.
+    fn fill_said(&mut self, said: &mut Said, around: &[Ask]) -> Vec<Ask> {
         let asks = std::mem::take(&mut said.asks);
         let (mut whole, mut asks): (Vec<Ask>, Vec<Ask>) = asks.into_iter().partition(|a| !a.own.is_empty());
-        let known = asks.clone();
+        let mut known = asks.clone();
+        known.extend(around.iter().filter(|a| a.own.is_empty()).cloned());
         self.fill_whole(&mut whole, &known);
         for a in asks.iter_mut().chain(&mut whole) {
             for p in a.args.iter_mut().chain(a.items.iter_mut().map(|x| &mut x.1)) {
@@ -1381,28 +1387,85 @@ impl Fx<'_> {
     fn with_lists<R>(&mut self, out: &mut Pat, f: impl FnOnce(&mut Self) -> R) -> R {
         self.with_types(out, f)
     }
-    /// The header of trait impl `im` and what it asks for.
-    fn laid_needs(&mut self, im: TImplId, i: usize) -> Result<Needs, Gap> {
+    /// The header of impl `i`, laid out where that is.
+    fn header_laid(&mut self, i: usize) -> Option<Rc<HeaderLaid>> {
+        if let Some(x) = self.tl.known.laid_headers.get(&i) {
+            return x.clone();
+        }
+        // One that is being laid out needs nothing of itself.
+        self.tl.known.laid_headers.insert(i, None);
+        let laid = self.in_impl(i, |fx| fx.lay_out_header(i));
+        let r = match laid.unwrap_or(Err("an error in it")) {
+            Ok(x) => Some(Rc::new(x)),
+            Err(gap) => {
+                self.not_laid(format!("the header of an impl: {gap}"));
+                None
+            }
+        };
+        self.tl.known.laid_headers.insert(i, r.clone());
+        r
+    }
+    /// What `f` finds out with the names and bounds of impl `i`.
+    fn in_impl<R>(&mut self, i: usize, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
         let g = self.g;
+        let x = g.impl_at(i);
+        self.by_trees(x.module, |fx| {
+            fx.reset();
+            fx.module = x.module;
+            let ti = (x.for_tok != 0).then(|| &g.timpls[x.id]);
+            fx.enter_impl(x, ti.map(|t| t.tr), ti.map_or(0, |t| t.args));
+            if let Some(t) = ti {
+                (fx.self_ty, fx.kb) = (g.trargs(t.tr, &t.args)[0], (t.b0, t.nb));
+            }
+            if x.gt != 0 {
+                fx.generics(x.gt, 0, false);
+            }
+            f(fx)
+        })
+    }
+    fn lay_out_header(&mut self, i: usize) -> Result<HeaderLaid, Gap> {
         let header = self.header_trees(i).ok_or("header not read")?;
-        let ti = &g.timpls[im];
         self.start_record(&[], Some(i));
-        let mut w = Laying::new(Some(i), g.trargs(ti.tr, &ti.args)[0]);
+        let mut w = Laying::new(Some(i), header.me);
         let mut lifes = vec![];
         w.number(header.names.iter().map(|n| Life::Named(*n)), &mut lifes);
         w.number((0..header.left_out).map(Life::Header), &mut lifes);
         w.this = Some((header.clone(), lifes.clone()));
         self.lay_header(i, &mut w)?;
-        let mut said = self.lay_demands(&header.demands, &Scope::of(lifes.clone()), &mut w)?;
-        let known = self.fill_said(&mut said);
-        let of = w.of.clone().ok_or("no trait")?;
-        let mut r = Needs::default();
+        let scope = Scope::of(lifes.clone());
+        let mut said = self.lay_demands(&header.demands, &scope, &mut w)?;
+        let known = self.fill_said(&mut said, &[]);
         let mut me = Pat::default();
-        self.lay(of.who, &header.this, &Scope::of(lifes.clone()), STATIC, &mut w, &mut me)?;
-        (r.head.lifes, r.head.args) = (of.lifes, of.args);
-        r.head.args.insert(0, me);
+        self.lay(header.me, &header.this, &scope, STATIC, &mut w, &mut me)?;
         // `impl<'a, T: Tr<'a>> From<X<'a, T>> for [T::Item; 4]`
-        r.head.args.iter_mut().for_each(|p| self.fill_by_bounds(p, &known));
+        self.fill_by_bounds(&mut me, &known);
+        let mut of = w.of.take();
+        for p in of.iter_mut().flat_map(|a| &mut a.args) {
+            self.fill_by_bounds(p, &known);
+        }
+        // Of what the impl is for holds what its type asks, and of what its trait is given.
+        let mut implied = Said::default();
+        self.implied(header.me, &me.l, &me.tys, &mut implied.outlives, &mut implied.types);
+        for (t, p) in of.iter().flat_map(|a| a.types.iter().zip(&a.args)) {
+            self.implied(*t, &p.l, &p.tys, &mut implied.outlives, &mut implied.types);
+        }
+        said.outlives.append(&mut w.among);
+        let items = std::mem::take(&mut self.slo.rec.as_mut().unwrap().items);
+        Ok(HeaderLaid { header, lifes, n: w.n, me, of, said, implied, items })
+    }
+    /// The header of trait impl number `i` and what it asks for.
+    fn laid_needs(&mut self, i: usize) -> Result<Needs, Gap> {
+        let x = self.header_laid(i).ok_or("header not laid out")?;
+        let of = x.of.clone().ok_or("no trait")?;
+        self.start_record(&[], Some(i));
+        self.slo.rec.as_mut().unwrap().items.clone_from(&x.items);
+        let mut w = Laying::new(Some(i), of.who);
+        w.n = x.n;
+        let (header, lifes) = (&x.header, &x.lifes);
+        (w.this, w.of) = (Some((header.clone(), lifes.clone())), Some(of.clone()));
+        let known: Vec<Ask> = x.said.asks.iter().filter(|a| a.own.is_empty()).cloned().collect();
+        let mut head = Head { lifes: of.lifes, args: vec![x.me.clone()], ..Default::default() };
+        head.args.extend(of.args);
         for item in &header.items {
             let mut scope = Scope::of(lifes.clone());
             let own = item.names.iter().zip(1..);
@@ -1412,12 +1475,17 @@ impl Fx<'_> {
             let mut p = Pat::default();
             self.lay(item.ty, &item.tree, &scope, STATIC, &mut w, &mut p)?;
             self.fill_by_bounds(&mut p, &known);
-            r.head.items.push((item.name, p));
+            head.items.push((item.name, p));
         }
-        r.head.n = w.n + 1;
-        (r.asks, r.whole) = said.asks.into_iter().partition(|a| a.own.is_empty());
-        (r.outlives, r.types) = (said.outlives, said.types);
-        Ok(r)
+        head.n = w.n + 1;
+        let (asks, whole) = x.said.asks.iter().cloned().partition(|a| a.own.is_empty());
+        Ok(Needs {
+            head: Rc::new(head),
+            asks,
+            whole,
+            outlives: x.said.outlives.clone(),
+            types: x.said.types.clone(),
+        })
     }
     /// What the demands `l` say.
     fn lay_demands(&mut self, l: &[Demand], scope: &Scope, w: &mut Laying) -> Result<Said, Gap> {
@@ -1622,34 +1690,22 @@ impl Fx<'_> {
         // One that is being laid out needs nothing of itself.
         self.tl.known.laid.insert(im, None);
         let r = match self.impl_of_trait(im) {
-            Some(i) => match self.laid_needs_there(im, i) {
+            Some(i) => match self.laid_needs_there(i) {
                 Ok(x) => Some(x),
                 Err(gap) => {
                     self.not_laid(format!("the header of `{}`: {gap}", self.name_of_impl(im)));
                     None
                 }
             },
-            None => Some(Needs { head: self.head_of(im), ..Default::default() }),
+            None => Some(Needs { head: Rc::new(self.head_of(im)), ..Default::default() }),
         };
         let r = r.map(Rc::new);
         self.tl.known.laid.insert(im, r.clone());
         r
     }
     /// `laid_needs` where impl number `i` is.
-    pub(super) fn laid_needs_there(&mut self, im: TImplId, i: usize) -> Result<Needs, String> {
-        let g = self.g;
-        let x = g.impl_at(i);
-        let laid = self.by_trees(x.module, |fx| {
-            let ti = &g.timpls[im];
-            fx.reset();
-            (fx.module, fx.self_ty) = (x.module, g.trargs(ti.tr, &ti.args)[0]);
-            fx.enter_impl(x, Some(ti.tr), ti.args);
-            fx.kb = (ti.b0, ti.nb);
-            if x.gt != 0 {
-                fx.generics(x.gt, 0, false);
-            }
-            fx.laid_needs(im, i)
-        });
+    pub(super) fn laid_needs_there(&mut self, i: usize) -> Result<Needs, String> {
+        let laid = self.in_impl(i, |fx| fx.laid_needs(i));
         laid.unwrap_or(Err("not laid out")).map_err(str::to_string)
     }
     pub(super) fn name_of_impl(&self, im: TImplId) -> String {

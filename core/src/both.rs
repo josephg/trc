@@ -16,7 +16,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn compare_head(&mut self, im: TImplId, i: usize, old: &Head) {
         let name = self.name_of_impl(im);
-        match self.laid_needs_there(im, i) {
+        match self.laid_needs_there(i) {
             Err(gap) => eprintln!("BOTH head gap {gap}: {name}"),
             Ok(new) => {
                 Same::default().head(&name, &new.head, old);
@@ -26,7 +26,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn compare_needs(&mut self, im: TImplId, i: usize, old: &Needs) {
         let name = self.name_of_impl(im);
-        let new = match self.laid_needs_there(im, i) {
+        let new = match self.laid_needs_there(i) {
             Ok(new) => new,
             Err(gap) => return eprintln!("BOTH head gap {gap}: {name}"),
         };
