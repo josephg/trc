@@ -299,6 +299,33 @@ impl G {
         }
         q < end
     }
+    /// May the opaque type `it` have no size? It is an `impl Trait + ?Sized`, and nothing else in there asks for one:
+    /// not `Sized`, nor a trait like `Clone`.
+    pub fn may_lack_opaque(&self, it: u32) -> bool {
+        let item = &self.atys[it as usize];
+        self.is_relaxed_opaque(item.tok) && {
+            let bounds = self.bounds.slice(item.b0 as usize, item.nb as usize);
+            let asks = |bound: &Bound| bound.tr & BIND == 0 && self.self_sized(bound.tr);
+            !bounds.iter().any(asks) && !self.says_sized(item.tok)
+        }
+    }
+    /// Is there a `Sized` without a `?` among the bounds of the `impl` at `at`? It is not kept as one.
+    fn says_sized(&self, at: u32) -> bool {
+        let sized = crate::lex::tok(k::IDENT, crate::lex::s::SIZED);
+        let end = guard(|| self.skip_ty(at)).unwrap_or(at);
+        let mut q = at + 1;
+        while q < end {
+            if self.tok(q) == sized && !self.relaxing(crate::spans::path_start(self, q) - 1) {
+                return true;
+            }
+            q = match self.tok(q) & 63 {
+                k::LT => self.skip_angles(q),
+                k::LP | k::LB => q + (self.tok(q) >> 6) + 1,
+                _ => q + 1,
+            };
+        }
+        false
+    }
     /// `impl Iterator<Item = u8> + Clone`: the opaque type `item` with the arguments `args` of its fn.
     pub fn name_of_opaque(&self, item: u32, args: Ty) -> String {
         if self.style() == Style::Plain {

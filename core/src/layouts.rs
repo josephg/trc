@@ -529,7 +529,7 @@ impl G {
                 return false;
             }
             t = match self.tys[t as usize] {
-                Tk::Proj(it, _) if self.opaque(it) => return self.is_relaxed_opaque(self.atys[it as usize].tok),
+                Tk::Proj(it, _) if self.opaque(it) => return self.may_lack_opaque(it),
                 Tk::Tuple(a, n) if n != 0 => self.tylist[(a + n - 1) as usize],
                 Tk::App(a, ..) | Tk::Struct(a) if self.adts[a as usize].state == 2 && self.tail_type(t) != t::UNIT => {
                     self.tail_type(t)
@@ -567,7 +567,7 @@ impl G {
                 Tk::Dyn(..) => break DYN_TAIL,
                 Tk::Struct(a) if self.adts[a as usize].repr & crate::attr::FOREIGN != 0 => break THIN_TAIL,
                 // A pointer to an `impl Trait + ?Sized` has what that needs, though nobody may know what it is.
-                Tk::Proj(it, args) if self.opaque(it) && self.is_relaxed_opaque(self.atys[it as usize].tok) => {
+                Tk::Proj(it, args) if self.opaque(it) && self.may_lack_opaque(it) => {
                     match self.behind_opaque(it, args) {
                         Some(x) if mods(x) != 0 => break SIZED,
                         Some(x) if matches!(self.tys[x as usize], Tk::Param(_)) || self.open_proj(x) => {
