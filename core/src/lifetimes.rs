@@ -205,6 +205,23 @@ pub(super) fn all_asks<'a>(asks: &'a [Ask], whole: &'a [Ask]) -> std::borrow::Co
     }
 }
 
+/// What an impl says to the signature of each fn in it: see `Fx::impl_part`. The numbers of the lifetimes are those in
+/// the first of these signatures that was read. `names`: the names of the impl among these.
+#[derive(Default)]
+struct ImplPart {
+    names: Vec<(u32, u32)>,
+    me: Pat,
+    outlives: Vec<(u32, u32)>,
+    types: Vec<(Ty, u32)>,
+    asks: Vec<Ask>,
+    whose: Vec<Of>,
+    lasting: Vec<(Ty, Vec<u32>, u32)>,
+    items: Vec<(Ty, Ty)>,
+    /// What follows from its header.
+    implied: (Vec<(u32, u32)>, Vec<(Ty, u32)>),
+    of_impl: Option<Ask>,
+}
+
 /// What the reader has seen. `starts`: of the types around the cursor, where they began in `l` and in the text. `segs`:
 /// types that are done, how deep they were, and where they are in `l`.
 #[derive(Default)]
@@ -220,6 +237,8 @@ pub struct Record {
     starts: Vec<(usize, u32)>,
     segs: Vec<(usize, usize, usize)>,
     pub(super) me: Option<Pat>,
+    /// What is known of the impl that the fn is in, and which numbers its lifetimes have here.
+    part: Option<(Rc<ImplPart>, HashMap<u32, u32>)>,
     item: Option<usize>,
     /// In a body, where more is left to be found out.
     body: bool,
@@ -284,10 +303,80 @@ pub struct Known {
     traits: HashMap<u32, u8>,
     heads: HashMap<u32, Option<Rc<Head>>>,
     needs: HashMap<u32, Option<Rc<Needs>>>,
+    /// Per impl, by its number in the text.
+    parts: HashMap<usize, Rc<ImplPart>>,
     /// Per fn: `Fx::asks_any`; 0: not looked at, 1: no, 2: yes.
     pub ranks: Vec<u8>,
 }
 
+/// Gives the lifetimes of an `ImplPart` the numbers that they have in the signature that is read.
+struct Renumber<'a> {
+    to: HashMap<u32, u32>,
+    from: &'a [(u32, u32)],
+    binder: &'a mut super::slots::Binder,
+}
+impl Renumber<'_> {
+    fn region(&mut self, x: u32) -> u32 {
+        let (x, flag) = if x < BOUND { (x & !PERHAPS, x & PERHAPS) } else { (x, 0) };
+        if x == STATIC || x >= BOUND {
+            return x | flag;
+        }
+        if let Some(y) = self.to.get(&x) {
+            return y | flag;
+        }
+        let b = &mut *self.binder;
+        let name = self.from.iter().find(|n| n.1 == x).map(|n| n.0);
+        let there = name.and_then(|name| b.names.iter_mut().find(|n| n.0 == name));
+        let y = match there {
+            Some(n) if n.1 != NONE => n.1 + 1,
+            there => {
+                if let Some(n) = there {
+                    n.1 = b.n;
+                }
+                b.n += 1;
+                b.n
+            }
+        };
+        self.to.insert(x, y);
+        y | flag
+    }
+    fn list(&mut self, l: &[u32]) -> Vec<u32> {
+        l.iter().map(|x| self.region(*x)).collect()
+    }
+    fn of(&mut self, x: &Of) -> Of {
+        Of {
+            ty: x.ty,
+            lifes: self.list(&x.lifes),
+            args: x.args.iter().map(|p| self.pat(p)).collect(),
+        }
+    }
+    fn pat(&mut self, p: &Pat) -> Pat {
+        Pat {
+            l: self.list(&p.l),
+            tys: p.tys.clone(),
+            of: p.of.iter().map(|x| self.of(x)).collect(),
+        }
+    }
+    fn ask(&mut self, a: &Ask) -> Ask {
+        Ask {
+            lifes: self.list(&a.lifes),
+            args: a.args.iter().map(|p| self.pat(p)).collect(),
+            items: a.items.iter().map(|x| (x.0, self.pat(&x.1))).collect(),
+            own: self.list(&a.own),
+            said: a.said.as_ref().map(|p| self.pat(p)),
+            of_items: a.of_items.iter().map(|x| (x.0, self.list(&x.1))).collect(),
+            types: a.types.clone(),
+            sugar: a.sugar.clone(),
+            ..*a
+        }
+    }
+    fn pairs(&mut self, l: &[(u32, u32)]) -> Vec<(u32, u32)> {
+        l.iter().map(|x| (self.region(x.0), self.region(x.1))).collect()
+    }
+    fn types(&mut self, l: &[(Ty, u32)]) -> Vec<(Ty, u32)> {
+        l.iter().map(|x| (x.0, self.region(x.1))).collect()
+    }
+}
 impl Record {
     fn put(&mut self, x: u32) {
         self.l.push(x);
@@ -1048,7 +1137,7 @@ impl Fx<'_> {
         }
         let mut stay = None;
         if l.contains(&LATER) && !self.slo.rec.as_ref().unwrap().items.is_empty() {
-            stay = self.put_items(&mut l, &a.0, &life, parts)?;
+            stay = self.put_items(alias?, &mut l, &a.0, &life, parts)?;
         }
         // `<A as Tr>::Item` of arguments without lifetimes can have none but `'static` in it.
         let any = |x: &u32| matches!(slot(*x), Slot::Region(x) if x >= BOUND);
@@ -1163,6 +1252,7 @@ impl Fx<'_> {
     /// `p`, which are `LATER` in `l`. If there are any: the others, as the alias names them and for its arguments.
     fn put_items(
         &mut self,
+        alias: usize,
         l: &mut Vec<u32>,
         p: &Pat,
         life: &impl Fn(u32) -> u32,
@@ -1172,6 +1262,7 @@ impl Fx<'_> {
         if given.len() != parts.len() {
             return Some(None);
         }
+        let (given, parts) = self.with_default_parts(alias, given, parts.to_vec(), life)?;
         let (mut at, mut stay, mut any) = (0, vec![], false);
         for x in &p.l {
             let Slot::Proj(i) = slot(*x) else { continue };
@@ -1187,7 +1278,7 @@ impl Fx<'_> {
                     vec![]
                 } else {
                     let one = Pat { l: vec![PROJ], tys: vec![ty], of: p.of.clone() };
-                    self.said_in_alias(&one, life, parts, &given)?
+                    self.said_in_alias(&one, life, &parts, &given)?
                 };
                 let n = is.len();
                 l.splice(at..at + 1, is);
@@ -1228,16 +1319,27 @@ impl Fx<'_> {
         parts: &[Vec<u32>],
     ) -> Option<Vec<u32>> {
         let given = std::mem::take(&mut self.slo.rec.as_mut().unwrap().alias_args);
-        let mut parts = parts.to_vec();
         if parts.len() > given.len() {
             return None;
         }
+        let (given, parts) = self.with_default_parts(alias, given, parts.to_vec(), life)?;
+        self.said_in_alias(p, life, &parts, &given)
+    }
+    /// The types `given` to an alias and their lists `parts`, and behind them what the alias has by itself for the
+    /// rest.
+    fn with_default_parts(
+        &mut self,
+        alias: usize,
+        given: Vec<Ty>,
+        mut parts: Vec<Vec<u32>>,
+        life: &impl Fn(u32) -> u32,
+    ) -> Option<(Vec<Ty>, Vec<Vec<u32>>)> {
         let given = self.with_default_types(alias, given)?;
         while let Some(x) = self.alias_default(alias, parts.len() as u32) {
             let l = self.said_in_alias(&x, life, &parts, &given)?;
             parts.push(l);
         }
-        self.said_in_alias(p, life, &parts, &given)
+        Some((given, parts))
     }
     /// The list of `p`, a type in the text of an alias, for the arguments `given`, which have the lists `parts`.
     fn said_in_alias(
@@ -1695,8 +1797,35 @@ impl Fx<'_> {
         }
         Some(r)
     }
+    /// What `f` takes of the part of the impl, with the numbers that the lifetimes have here.
+    fn with_part<R>(&mut self, f: impl FnOnce(&ImplPart, &mut Renumber) -> R) -> R {
+        let c = self.slo.rec.as_mut().unwrap();
+        let (part, to) = c.part.take().unwrap();
+        let mut own = Renumber { to, from: &part.names, binder: &mut self.slo.binders[0] };
+        let r = f(&part, &mut own);
+        let to = own.to;
+        self.slo.rec.as_mut().unwrap().part = Some((part, to));
+        r
+    }
+    /// The names in the list at `q` get their numbers in the order in which they are declared there.
+    fn number_list(&mut self, q: u32) {
+        if q & !GC == 0 {
+            return;
+        }
+        let b = &mut self.slo.binders[0];
+        for name in own_lifes(self.g, q & !GC) {
+            if let Some(n) = b.names.iter_mut().find(|n| n.0 == name && n.1 == NONE) {
+                n.1 = b.n;
+                b.n += 1;
+            }
+        }
+    }
     /// The lifetimes of the type in the header of impl `im`.
     pub(super) fn own_header(&mut self, im: usize) -> Option<Pat> {
+        if self.slo.rec.as_ref().unwrap().me.is_none() && self.slo.rec.as_ref().unwrap().part.is_some() {
+            let p = self.with_part(|p, own| own.pat(&p.me));
+            self.slo.rec.as_mut().unwrap().me = Some(p);
+        }
         if self.slo.rec.as_ref().unwrap().me.is_none() {
             let x = self.g.impl_at(im);
             // The fn may have a parameter with the name of the type: `impl Hash for H<'_> { fn hash<H: Hasher>(..) }`.
@@ -1917,6 +2046,10 @@ impl Fx<'_> {
     pub(super) fn heard<R>(&mut self, r: Result<R, CompileError>) -> Option<R> {
         let by = std::panic::Location::caller();
         r.map_err(|e| {
+            // A panic of the compiler itself is no error in what was read.
+            if e.msg.starts_with("internal compiler error") {
+                e.raise();
+            }
             let at = self.g.srcpos(e.tok);
             self.tl.known.unread.push((
                 by,
@@ -2163,6 +2296,51 @@ impl Fx<'_> {
         self.tl.known.sigs.insert(f, r.clone());
         r
     }
+    /// What the bounds of the impl say, for the signature `r` of a fn in it. It was read for another one.
+    fn bounds_of_part(&mut self, r: &mut Sig) {
+        let (whose, lasting, items) = self.with_part(|p, own| {
+            r.outlives.extend(own.pairs(&p.outlives));
+            r.types.extend(own.types(&p.types));
+            r.asks.extend(p.asks.iter().map(|a| own.ask(a)));
+            let whose: Vec<Of> = p.whose.iter().map(|x| own.of(x)).collect();
+            let lasting: Vec<_> = p.lasting.iter().map(|x| (x.0, own.list(&x.1), own.region(x.2))).collect();
+            (whose, lasting, p.items.clone())
+        });
+        let c = self.slo.rec.as_mut().unwrap();
+        c.whose.extend(whose);
+        c.lasting.extend(lasting);
+        for x in items {
+            if c.items.iter().all(|y| y.0 != x.0) {
+                c.items.push(x);
+            }
+        }
+    }
+    /// Keeps what impl `im` with the list at `list` says for the other fns in it: `r` is the signature of the first.
+    fn keep_part(&mut self, im: usize, list: u32, mut part: ImplPart, r: &Sig) {
+        let g = self.g;
+        let Some(me) = r.me.clone() else { return };
+        let mine = if list & !GC == 0 {
+            vec![]
+        } else {
+            own_lifes(g, list & !GC)
+        };
+        let names = self.names_read();
+        part.names = names.into_iter().filter(|n| mine.contains(&n.0)).collect();
+        (part.me, part.of_impl) = (me, r.of_impl.clone());
+        // Those that are about a parameter of the fn itself are not of the impl.
+        let (mut np, gt) = (0, g.impl_at(im).gt);
+        if gt & !GC != 0 {
+            g.generics(gt, |_, _| np += 1);
+        }
+        let about_impl = |t: Ty| {
+            let mut l = vec![];
+            g.params_in(t, &mut l);
+            l.iter().all(|i| *i < np)
+        };
+        let items = &self.slo.rec.as_ref().unwrap().items;
+        part.items = items.iter().filter(|x| about_impl(x.0) && about_impl(x.1)).copied().collect();
+        self.tl.known.parts.insert(im, Rc::new(part));
+    }
     fn read_lifetimes(&mut self, fun: &Func, im: Option<usize>) -> Option<Sig> {
         let g = self.g;
         self.enter_fn(fun);
@@ -2178,6 +2356,10 @@ impl Fx<'_> {
         let c = self.slo.rec.as_mut().unwrap();
         c.opaques = (fun.opaques, fun.of_trait(), false);
         c.fn_lists = (mine & !GC, g.find_where(end + 1));
+        c.part = im
+            .and_then(|i| self.tl.known.parts.get(&i))
+            .map(|p| (p.clone(), HashMap::default()));
+        let part_known = c.part.is_some();
         self.slot_args();
         let (mut r, mut me) = (Sig::default(), None);
         while self.p < end {
@@ -2285,7 +2467,8 @@ impl Fx<'_> {
             },
             g.find_where(end + 1),
         ];
-        let heads: Vec<(u32, Option<Ty>)> = heads
+        let own_where = heads[3];
+        let mut heads: Vec<(u32, Option<Ty>)> = heads
             .into_iter()
             .map(|q| (q, None))
             .chain(self.slo.rec.as_ref().unwrap().impls.iter().map(|x| (x.0, Some(x.1))))
@@ -2293,6 +2476,22 @@ impl Fx<'_> {
         // One in a bound of a parameter is one more parameter, as those of the arguments are.
         self.slo.rec.as_mut().unwrap().opaques.2 = false;
         let before = self.slo.rec.as_ref().unwrap().impls.len();
+        let mut part = ImplPart::default();
+        if im.is_some() {
+            self.number_list(own);
+            if !part_known {
+                self.read_bounds(&[heads[0], heads[2]], &mut part.outlives, &mut part.types, Some(&mut part.asks));
+                let c = self.slo.rec.as_ref().unwrap();
+                (part.whose, part.lasting) = (c.whose.clone(), c.lasting.clone());
+                r.outlives.extend_from_slice(&part.outlives);
+                r.types.extend_from_slice(&part.types);
+                r.asks.extend_from_slice(&part.asks);
+            } else {
+                self.bounds_of_part(&mut r);
+            }
+            heads.remove(2);
+            heads.remove(0);
+        }
         self.read_bounds(&heads, &mut r.outlives, &mut r.types, Some(&mut r.asks));
         let more: Vec<_> = self.slo.rec.as_ref().unwrap().impls[before..]
             .iter()
@@ -2303,16 +2502,31 @@ impl Fx<'_> {
         self.by_traits(fun, &mut r.types);
         // Of what the impl is for holds what its type asks, even if no parameter has it.
         if let Some(p) = im.and_then(|i| self.own_header(i)) {
-            self.implied(fun.self_ty, &p.l, &p.tys, &mut r.outlives, &mut r.types);
+            if !part_known {
+                self.implied(fun.self_ty, &p.l, &p.tys, &mut part.implied.0, &mut part.implied.1);
+            }
             r.me = Some(p);
         }
         r.n = self.number_names();
         // Also what the arguments of the trait in the header ask.
-        if let Some(x) = im.map(|i| g.impl_at(i)).filter(|x| x.for_tok != 0) {
+        if let Some(x) = im.map(|i| g.impl_at(i)).filter(|x| x.for_tok != 0 && !part_known) {
             r.of_impl = self.read_ask(x.ty_tok, fun.self_ty);
             for (t, p) in r.of_impl.iter().flat_map(|a| a.types.iter().zip(&a.args)) {
-                self.implied(*t, &p.l, &p.tys, &mut r.outlives, &mut r.types);
+                self.implied(*t, &p.l, &p.tys, &mut part.implied.0, &mut part.implied.1);
             }
+        }
+        if part_known {
+            let (of_impl, outlives, types) = self.with_part(|p, own| {
+                let of_impl = p.of_impl.as_ref().map(|a| own.ask(a));
+                (of_impl, own.pairs(&p.implied.0), own.types(&p.implied.1))
+            });
+            r.of_impl = of_impl;
+            r.outlives.extend(outlives);
+            r.types.extend(types);
+        } else if let Some(i) = im {
+            r.outlives.extend_from_slice(&part.implied.0);
+            r.types.extend_from_slice(&part.implied.1);
+            self.keep_part(i, own, part, &r);
         }
         r.of = std::mem::take(&mut self.slo.rec.as_mut().unwrap().whose);
         r.lasting = std::mem::take(&mut self.slo.rec.as_mut().unwrap().lasting);
@@ -2325,7 +2539,7 @@ impl Fx<'_> {
             let a = self.own_trait(tr, &r);
             r.asks.push(a);
         }
-        r.late = self.late(&r, mine & !GC, heads[3].0);
+        r.late = self.late(&r, mine & !GC, own_where);
         let types: Vec<Ty> = g
             .tylist
             .slice(fun.params as usize, fun.nparams as usize)
@@ -2971,7 +3185,10 @@ impl Fx<'_> {
         let t = t.filter(|t| g.tok(end) == k::COLON && *t & LOCAL == 0)?;
         if self.life_slots(t) == 0 {
             let is = guard(|| self.nz(t)).unwrap_or(t);
-            return Some((is, end, vec![], Some(pat).filter(|p| is == t && !p.of.is_empty())));
+            // `<Ph<&'a T> as Tr>::Item` may be read as what it is.
+            let region = |x: &u32| matches!(slot(*x), Slot::Region(x) if x != UNKNOWN);
+            let told = |p: &Pat| !p.of.is_empty() || p.l.iter().any(region);
+            return Some((is, end, vec![], Some(pat).filter(|p| is == t && told(p))));
         }
         // Only if all of them are known, and it is not itself an associated type.
         let own: Vec<u32> = said.iter().copied().filter(|x| matches!(slot(*x), Slot::Region(_))).collect();

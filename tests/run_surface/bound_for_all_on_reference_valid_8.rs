@@ -1,0 +1,3 @@
+pub trait Ou<'t> {} impl<'t, T> Ou<'t> for T where T: 't {} pub trait Rf { type As; } impl<'a, T: 'a> Rf for &'a T { type As = &'a (); } pub trait Rg { type As; } impl<'a> Rg for &'a u8 { type As = &'static (); } pub trait Rh { type As; } impl<'a, 'b> Rh for (&'a u8, &'b u8) { type As = &'b (); } fn h1<G>(_: G) where for<'a> G: Ou<'a> {} fn h2<T>(_: &'_ T) where for<'a> &'a T: Rf<As = &'a ()> {} fn h3<T>(_: &'_ T) where for<'a> &'a T: Rg<As = &'a ()> {} fn h4<'b, T>(_: &'b T) where for<'a> (&'a T, &'b T): Rh<As = &'b ()> {} fn h5<'b, T>(_: &'b T) where for<'a> (&'b T, &'a T): Rh<As = &'b ()> {}
+fn it<'x, C>(c: &'x C) -> usize where for<'a> &'a C: IntoIterator<Item = &'a &'x u8> { c.into_iter().count() } fn a() { let y = 1u8; let l = vec![&y]; it(&l); }
+fn main() {}
