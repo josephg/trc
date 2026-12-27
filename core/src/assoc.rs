@@ -20,7 +20,7 @@ impl G {
     /// not say it, if it has a default.
     pub fn default_type(&self, it: ATyId, args: Ty, np: u32) -> ImplItem {
         let x = &self.atys[it];
-        let Some(default) = x.hidden_type().filter(|_| x.name != s::IMPL) else {
+        let Some(default) = x.hid.get() else {
             return ImplItem::NONE;
         };
         let mut l = self.trargs(self.trait_of(it), &args).to_vec();
@@ -162,12 +162,7 @@ impl G {
     /// The opaque type that the body of a trait's fn defines, for the associated type `it` that an `impl` in its result
     /// stands for.
     pub fn defined(&self, it: ATyId) -> ATyId {
-        let x = &self.atys[it];
-        if x.name == crate::lex::s::IMPL && !x.of.is_opaque() {
-            Maybe::of_bits(x.hid).get().unwrap_or(it)
-        } else {
-            it
-        }
+        self.atys[it].defines.get().unwrap_or(it)
     }
     /// The trait of associated type `it`. Who may have an opaque type asks `AType::of`.
     #[inline]
@@ -199,26 +194,26 @@ impl G {
         }
     }
     /// `AType::hid` of an opaque type, while bodies are read: another thread may just be telling it.
-    pub fn hid_of(&self, it: ATyId) -> u32 {
-        self.hidden_in(it).load(Acquire)
+    pub fn hid_of(&self, it: ATyId) -> Maybe<Ty> {
+        Maybe::of_bits(self.hidden_in(it).load(Acquire))
     }
-    pub fn set_hid(&self, it: ATyId, hid: u32) {
-        self.hidden_in(it).store(hid, Release);
+    pub fn set_hid(&self, it: ATyId, hid: Maybe<Ty>) {
+        self.hidden_in(it).store(hid.bits(), Release);
     }
     /// The same for `AType::end`.
-    pub fn end_of_opaque(&self, it: ATyId) -> u32 {
-        self.end_in(it).load(Acquire)
+    pub fn end_of_opaque(&self, it: ATyId) -> Maybe<Ty> {
+        Maybe::of_bits(self.end_in(it).load(Acquire))
     }
-    pub fn set_end(&self, it: ATyId, end: u32) {
-        self.end_in(it).store(end, Release);
+    pub fn set_end(&self, it: ATyId, end: Maybe<Ty>) {
+        self.end_in(it).store(end.bits(), Release);
     }
     fn end_in(&self, it: ATyId) -> &AtomicU32 {
         // SAFETY: the row stays where it is.
-        unsafe { AtomicU32::from_ptr(&raw mut (*self.atys.spot(it)).end) }
+        unsafe { AtomicU32::from_ptr(&raw mut (*self.atys.spot(it)).end as *mut u32) }
     }
     fn hidden_in(&self, it: ATyId) -> &AtomicU32 {
         // SAFETY: the row stays where it is.
-        unsafe { AtomicU32::from_ptr(&raw mut (*self.atys.spot(it)).hid) }
+        unsafe { AtomicU32::from_ptr(&raw mut (*self.atys.spot(it)).hid as *mut u32) }
     }
     /// The type behind an opaque type with known arguments.
     #[cold]
@@ -240,11 +235,11 @@ impl G {
             if let Some(f) = f.filter(|f| *f < self.base.fns) {
                 crate::instances::ask_body(self, f);
             }
-            if self.hid_of(it) == 0 {
+            if self.hid_of(it).is_none() {
                 crate::instances::ask_own(self, it);
             }
         });
-        let Some(hidden) = Maybe::of_bits(self.hid_of(it)).get() else {
+        let Some(hidden) = self.hid_of(it).get() else {
             fail(x.tok, "cannot resolve opaque type")
         };
         let level = Nest::on(&DEPTH);
@@ -332,7 +327,7 @@ impl G {
                     if on.contains(&it) {
                         fail(
                             x.tok,
-                            if x.hidden_type().is_some_and(|t| g.coro(t).is_some()) {
+                            if x.hid.get().is_some_and(|t| g.coro(t).is_some()) {
                                 "recursion in an async fn requires boxing"
                             } else {
                                 "cannot resolve opaque type"
@@ -340,7 +335,7 @@ impl G {
                         );
                     }
                     on.push(it);
-                    if let Some(t) = x.hidden_type() {
+                    if let Some(t) = x.hid.get() {
                         walk(g, t, on, done);
                     }
                     on.pop();

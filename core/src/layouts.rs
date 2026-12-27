@@ -603,7 +603,7 @@ impl G {
             return Some(own);
         }
         let told = || {
-            let end = Maybe::of_bits(self.end_of_opaque(it)).get();
+            let end = self.end_of_opaque(it).get();
             end.map(|end| self.subst(end, self.tuple_of(args)))
         };
         if let Some(end) = told() {
@@ -1131,7 +1131,7 @@ impl G {
                         if self.aliased.load(Relaxed) || crate::ceval::busy() {
                             crate::instances::ask_own(self, it);
                         }
-                        self.hid_of(it) != 0
+                        self.hid_of(it).is_some()
                     }) =>
             {
                 let r = self.reveal(it, a);

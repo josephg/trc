@@ -567,20 +567,20 @@ fn forget_opaques(g: &G) {
     let mut below = false;
     for i in ATyId::at(0).run(g.atys.len() as u32) {
         let hidden = g.atys[i].hid;
-        if hidden == 0 || !g.opaque(i) {
+        let Some(hidden) = hidden.get().filter(|_| g.opaque(i)) else {
             continue;
-        }
+        };
         let own = i >= b.atys;
-        if own && g.told_by_const(i) || !own && Ty::at(hidden - 1).base().bits() < b.tys {
+        if own && g.told_by_const(i) || !own && hidden.base().bits() < b.tys {
             continue;
         }
-        g.atys.at(i).hid = 0;
+        g.atys.at(i).hid = Maybe::NONE;
         below |= !own;
     }
     // Where `reveal` keeps what it found.
     for t in (if below { 0 } else { b.tys }..g.tys.len() as u32).map(Ty::at) {
         if let Tk::Proj(it, _) = g.tys[t] {
-            if g.opaque(it) && g.atys[it].hid == 0 {
+            if g.opaque(it) && g.atys[it].hid.is_none() {
                 g.appoff.set(t, 0);
             }
         }
@@ -797,7 +797,7 @@ fn no_holes(g: &G) {
         Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt home np b0 nb vis import tls }
         Alias { module tok ty state gt lt np bad dy }
         Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
-        AType { name of tok b0 nb hid end gt np w0 nw rlx sized stands alias }
+        AType { name of tok b0 nb hid defines end gt np w0 nw rlx sized stands alias }
         TImpl { tr args np b0 nb items head tok neg part konst rlx dfl par }
         KInst { c args scalar over holds val obj }
         MDef { name open at depth exported inner items path native }

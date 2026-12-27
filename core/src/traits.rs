@@ -698,7 +698,7 @@ impl G {
         let (tr, t) = (goal.tr, goal.args);
         let mut l = if t.is_local() { t::UNIT } else { self.trargs(tr, &t)[0] };
         if let (0, Tk::Proj(it, a)) = (mods(l), self.tys[l.base()]) {
-            if self.opaque(it) && shown() && !self.hasp(a) && self.hid_of(it) != 0 {
+            if self.opaque(it) && shown() && !self.hasp(a) && self.hid_of(it).is_some() {
                 l = self.reveal(it, a);
             }
         }

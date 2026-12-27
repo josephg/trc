@@ -411,7 +411,7 @@ fn nothing_missing(g: &G, im: &Impl, tr: TraitId, t: &Trait, items: &[Def]) {
     }
     for i in (0..t.nt).filter(|i| types[*i as usize].is_none()) {
         let a = &g.atys[t.t0.nth(i)];
-        if a.name != lex::s::IMPL && a.hid == 0 && !may_lack(a.tok) {
+        if a.name != lex::s::IMPL && a.hid.is_none() && !may_lack(a.tok) {
             missing.push((a.tok, a.name));
         }
     }

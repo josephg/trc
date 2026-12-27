@@ -946,7 +946,7 @@ pub fn ask_own(g: &G, it: ATyId) {
     let g: &'static G = unsafe { &*(g as *const G) };
     let x = g.atys[it];
     // Of another crate: only what a constant defines, the fns are asked in `reveal`.
-    if g.hid_of(it) != 0 || it < g.base.atys && x.of.get() != Giver::Alias {
+    if g.hid_of(it).is_some() || it < g.base.atys && x.of.get() != Giver::Alias {
         return;
     }
     if !*g.sigs && x.of.get() == Giver::Alias {
@@ -980,7 +980,7 @@ pub fn ask_own(g: &G, it: ATyId) {
     if let Err(e) = r {
         std::panic::resume_unwind(Box::new(e));
     }
-    if f.is_some() && g.hid_of(it) == 0 {
+    if f.is_some() && g.hid_of(it).is_none() {
         same_opaque(g, it);
     }
 }
@@ -993,7 +993,7 @@ fn same_opaque(g: &G, it: ATyId) {
     let known = g
         .own_atys()
         .map(|i| &g.atys[i])
-        .find(|x| x.tok == tok && x.of.is_opaque() && x.hid != 0)
+        .find(|x| x.tok == tok && x.of.is_opaque() && x.hid.is_some())
         .map(|x| (x.hid, x.end));
     if let Some((hid, end)) = known {
         g.set_end(it, end);

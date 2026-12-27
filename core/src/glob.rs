@@ -617,10 +617,9 @@ impl Trait {
         self.spec & 8 != 0
     }
 }
-/// Associated type of a trait, with the bounds on it.
-/// Also an opaque type, the `impl Trait` in the result of a fn: `of` says of which, `tok` where it is, `name` the one
-/// before it in the same result, + 1, and `hid` the type that the body returns, + 1, once that is checked, or of an
-/// item of a trait its default, see `Fx::default_type`. Its arguments are the tuple of all parameters of the fn.
+/// Associated type of a trait, with the bounds on it. Also an opaque type, the `impl Trait` in the result of a fn: `of`
+/// says of which, `tok` where it is and `name` the one before it in the same result, + 1. Its arguments are the tuple
+/// of all parameters of the fn.
 #[derive(Clone, Copy)]
 pub struct AType {
     pub name: u32, // or, of an opaque type, a link: `before`
@@ -628,10 +627,15 @@ pub struct AType {
     pub tok: u32, // after the name
     pub b0: u32,
     pub nb: u32,
-    pub hid: u32, // see `hidden`, `defined`
-    /// Of an `impl Trait + ?Sized`: what values of it end in, + 1, as `G::size_end` says it. Unlike `hid` it is kept
+    /// Of an opaque type the one that the body returns, once that is checked; while bodies are read see `G::hid_of`. Of
+    /// an item of a trait its default, see `Fx::default_type`.
+    pub hid: Maybe<Ty>,
+    /// Of the item that an `impl Trait` in the result of a trait's fn stands for: the opaque type that the body of that
+    /// fn defines, see `G::defined`.
+    pub defines: Maybe<ATyId>,
+    /// Of an `impl Trait + ?Sized`: what values of it end in, as `G::size_end` says it. Unlike `hid` it is kept
     /// for other crates, so that nobody has to read the body to know what a pointer to it has.
-    pub end: u32,
+    pub end: Maybe<Ty>,
 
     /// `<` of its own parameters, or 0, how many of these are types or constants, and the bounds on them, see gat.rs
     pub gt: u32,
@@ -646,12 +650,6 @@ pub struct AType {
     pub alias: Maybe<AliasId>,
 }
 impl AType {
-    /// What `hid` says, but for the `impl Trait` of a trait's fn: see `G::defined`. The default of an associated type,
-    /// or the type behind an opaque one.
-    #[inline]
-    pub fn hidden_type(&self) -> Option<Ty> {
-        Maybe::of_bits(self.hid).get()
-    }
     /// Of an opaque type: the one before it in the result of the same fn.
     #[inline]
     pub fn before(&self) -> Option<ATyId> {
@@ -1443,7 +1441,7 @@ crate::zeroed! {
     Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt home np b0 nb vis import tls }
     Alias { module tok ty state gt lt np bad dy }
     Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
-    AType { name of tok b0 nb hid end gt np w0 nw rlx sized stands alias }
+    AType { name of tok b0 nb hid defines end gt np w0 nw rlx sized stands alias }
     TImpl { tr args np b0 nb items head tok neg part konst rlx dfl par }
     KInst { c args scalar over holds val obj }
     TItem { def tr name n }

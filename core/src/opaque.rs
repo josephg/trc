@@ -121,8 +121,9 @@ impl Fx<'_> {
                 tok: start,
                 b0: 0,
                 nb: 0,
-                hid: 0,
-                end: 0,
+                hid: Maybe::NONE,
+                defines: Maybe::NONE,
+                end: Maybe::NONE,
                 gt: 0,
                 np: 0,
                 w0: 0,
@@ -167,7 +168,7 @@ impl Fx<'_> {
             (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
             if at & ALI == 0 {
                 if let Some(t) = g.fns[self.chain.0].of_trait() {
-                    g.atys.at(self.rets(t, start)).hid = Maybe::from(Some(it)).bits();
+                    g.atys.at(self.rets(t, start)).defines = Some(it).into();
                 }
             }
         } else {
@@ -207,8 +208,9 @@ impl Fx<'_> {
             tok: tk,
             b0: 0,
             nb: 0,
-            hid: 0,
-            end: 0,
+            hid: Maybe::NONE,
+            defines: Maybe::NONE,
+            end: Maybe::NONE,
             gt: 0,
             np: 0,
             w0: 0,
@@ -222,7 +224,7 @@ impl Fx<'_> {
         let me = g.intern(Tk::Proj(it, g.intern_tuple(&l)));
         fill(it, me, own);
         if let Some((t, me)) = of {
-            g.atys.at(t).hid = Maybe::from(Some(it)).bits();
+            g.atys.at(t).defines = Some(it).into();
             return me;
         }
         me
@@ -1024,20 +1026,23 @@ impl Fx<'_> {
                 self.unlike_before();
             }
             // The same body, read again, has closures with other numbers.
-            if x.stands != StandsBits::RESULT && x.hid != 0 && x.hidden_type() != Some(t) && x.of.as_fn() != self.cur {
+            if x.stands != StandsBits::RESULT
+                && x.hid.get().is_some_and(|before| before != t)
+                && x.of.as_fn() != self.cur
+            {
                 self.unlike_before();
             }
             if let Some(cur) = self
                 .cur
-                .filter(|_| x.stands != StandsBits::RESULT && (x.hid == 0 || x.of.get() == Giver::Alias))
+                .filter(|_| x.stands != StandsBits::RESULT && (x.hid.is_none() || x.of.get() == Giver::Alias))
             {
                 x.of = Giver::Fn(cur).into();
             }
             // Before the type itself: who finds that finds this, too.
             if self.g.may_lack_opaque(it) {
-                self.g.set_end(it, Maybe::from(Some(self.g.size_end(t))).bits());
+                self.g.set_end(it, Some(self.g.size_end(t)).into());
             }
-            self.g.set_hid(it, Maybe::from(Some(t)).bits());
+            self.g.set_hid(it, Some(t).into());
         }
     }
     /// Only `Sized` and lifetimes, of which nothing is kept?
@@ -1054,10 +1059,10 @@ pub fn check(g: &G, fx: &mut Fx) {
     }
     for it in g.own_atys() {
         let x = g.atys[it];
-        if !x.of.is_opaque()
-            || x.hid == 0
-            || x.stands == StandsBits::ALIAS && x.alias.is_none() && !g.hasp(Ty::at(x.hid - 1))
-        {
+        let Some(hidden) = x.hid.get().filter(|_| x.of.is_opaque()) else {
+            continue;
+        };
+        if x.stands == StandsBits::ALIAS && x.alias.is_none() && !g.hasp(hidden) {
             continue;
         }
         let (b0, nb) = match x.stands.get() {
@@ -1074,7 +1079,7 @@ pub fn check(g: &G, fx: &mut Fx) {
         let id: Vec<Ty> = (0..t::params()).map(|i| Ty::param(i)).collect();
         // Of a closure: what the fn that it is in asks for. It is checked there that it meets the bounds.
         let mut l = vec![];
-        g.closures_in(Ty::at(x.hid - 1), &mut l);
+        g.closures_in(hidden, &mut l);
         for (c, a) in &l {
             let Some(f) = g.clos[*c].within.as_fn() else {
                 continue;
@@ -1231,8 +1236,9 @@ pub fn link(g: &G, fx: &mut Fx) {
             tok: g.atys[it].tok,
             b0: 0,
             nb: 0,
-            hid: 0,
-            end: 0,
+            hid: Maybe::NONE,
+            defines: Maybe::NONE,
+            end: Maybe::NONE,
             gt: 0,
             np: 0,
             w0: 0,
@@ -1470,8 +1476,9 @@ pub fn link(g: &G, fx: &mut Fx) {
                 tok: 0,
                 b0: 0,
                 nb: 0,
-                hid: 0,
-                end: 0,
+                hid: Maybe::NONE,
+                defines: Maybe::NONE,
+                end: Maybe::NONE,
                 gt: 0,
                 np: 0,
                 w0: 0,
@@ -1558,7 +1565,7 @@ impl G {
     /// Is what opaque type `it` is told by a constant, and stays when a library is written? A number is not evaluated
     /// again, others are. Closures get other numbers then.
     pub fn told_by_const(&self, it: ATyId) -> bool {
-        let hidden = Maybe::of_bits(self.hid_of(it)).get();
+        let hidden = self.hid_of(it).get();
         hidden.is_some_and(|t| !self.clo_in(t, CloId::at(0))) && self.kdefs.lock().unwrap().iter().any(|x| x.1 == it)
     }
     /// Fails for an opaque type of an alias that nothing defines.
@@ -1578,7 +1585,7 @@ impl G {
         }
         for it in self.own_atys() {
             let x = &self.atys[it];
-            if x.of.is_opaque() && x.stands.is_open() && x.hid == 0 {
+            if x.of.is_opaque() && x.stands.is_open() && x.hid.is_none() {
                 fail(x.tok, "unconstrained opaque type");
             }
         }
@@ -1646,7 +1653,7 @@ pub fn ends(g: &G) {
     // Of fns that call each other the first may have to wait for the others.
     for _ in 0..2 {
         for &it in &lacking {
-            if g.end_of_opaque(it) == 0 {
+            if g.end_of_opaque(it).is_none() {
                 let _ = guard(|| crate::instances::ask_own(g, it));
             }
         }
