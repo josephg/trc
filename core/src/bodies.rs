@@ -33,6 +33,19 @@ pub enum Order {
     Back,
     /// Nothing is left of any other body when one is read.
     Alone,
+    /// Shuffled, by this seed: bodies, the instances that a program needs, and the crates of a project.
+    Mixed(u32),
+}
+impl Order {
+    /// Shuffles `l`, if that is asked for.
+    pub fn mix<T>(self, l: &mut [T]) {
+        let Order::Mixed(seed) = self else { return };
+        for i in (1..l.len()).rev() {
+            let chance =
+                crate::util::mix(((seed as u64) << 32 | i as u64) ^ 0x9E37_79B9_7F4A_7C15, 0xD6E8_FEB8_6659_FD93);
+            l.swap(i, (chance >> 8) as usize % (i + 1));
+        }
+    }
 }
 
 /// The bodies of a crate on their way to code. Fns that lie next to each other form a batch, which one thread does.
@@ -115,6 +128,11 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
             workers: Mutex::new(vec![]),
         };
 
+        let mut order: Vec<usize> = (0..bodies.batches.len()).collect();
+        match g.body_order {
+            Order::Back => order.reverse(),
+            other => other.mix(&mut order),
+        }
         let (formed, next_item) = (fx::formed::Items::new(), AtomicUsize::new(0));
         par(threads.min(bodies.batches.len()), |number| {
             let mut w = Worker {
@@ -131,16 +149,10 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
                 bodies.read_short(&mut w);
             }
             loop {
-                let i = bodies.next.fetch_add(1, Relaxed);
-                if i >= bodies.batches.len() {
+                let Some(i) = order.get(bodies.next.fetch_add(1, Relaxed)) else {
                     break;
-                }
-                let i = if g.body_order == Order::Back {
-                    bodies.batches.len() - 1 - i
-                } else {
-                    i
                 };
-                bodies.batch(&mut w, number, i);
+                bodies.batch(&mut w, number, *i);
             }
             // Who has no more bodies looks at the items.
             while let Some(x) = items.get(next_item.fetch_add(1, Relaxed)) {
@@ -224,7 +236,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
             and(fx);
         });
         if read.is_some() {
-            g.gbodies.publish(f as usize, w.fx.b.keep(g));
+            body_slot(g, f).put(w.fx.b.keep(g));
         }
     }
 
@@ -311,7 +323,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
             fx.publish();
         });
         if read.is_some() {
-            claim.fill(w.fx.b.keep(g) as usize);
+            claim.fill(w.fx.b.keep(g));
         }
     }
 
@@ -335,7 +347,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         // With opaque types it is compiled after all bodies are checked, as an instance.
         if fx.opqs {
             fx.publish();
-            g.gbodies.publish(f as usize, fx.b.keep(g));
+            body_slot(g, f).put(fx.b.keep(g));
             g.lates.lock().unwrap().push(f);
             return self.instance_of(f);
         }
@@ -543,4 +555,25 @@ fn main_missing(g: &G) -> CompileError {
     });
     let Err(e) = r;
     e
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Order;
+
+    #[test]
+    fn each_seed_has_its_own_order() {
+        let mixed = |order: Order| {
+            let mut l: Vec<usize> = (0..50).collect();
+            order.mix(&mut l);
+            l
+        };
+        let (a, b) = (mixed(Order::Mixed(1)), mixed(Order::Mixed(2)));
+        assert!(a != b && a != mixed(Order::Usual) && a == mixed(Order::Mixed(1)));
+        let mut all = a.clone();
+        all.sort();
+        assert_eq!(all, mixed(Order::Usual));
+        // Not only a few have moved.
+        assert!(a.iter().enumerate().filter(|(i, x)| i == *x).count() < 10);
+    }
 }

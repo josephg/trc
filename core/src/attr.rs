@@ -2436,8 +2436,15 @@ impl G {
     }
     /// The fns and statics of this crate that are only declared: only such may be connected.
     pub fn own_declared(&self) -> [Vec<u32>; 2] {
-        let fns = self.base.fns..self.fns.len() as u32;
-        let consts = self.base.consts..self.consts.len() as u32;
+        self.declared_from(self.base.fns, self.base.consts)
+    }
+    /// Those of all crates of the library, for `project::settle`.
+    pub fn all_declared(&self) -> [Vec<u32>; 2] {
+        self.declared_from(0, 0)
+    }
+    fn declared_from(&self, fns: u32, consts: u32) -> [Vec<u32>; 2] {
+        let fns = fns..self.fns.len() as u32;
+        let consts = consts..self.consts.len() as u32;
         [
             fns.filter(|f| self.fns[*f as usize].body == 0 && self.fns[*f as usize].home.is_own())
                 .collect(),
@@ -2455,8 +2462,7 @@ impl G {
         }
         let mut l = vec![];
         if !self.only_lib {
-            let n = crate::shared::ground_len(if which == 0 { 6 } else { 7 });
-            l.extend(0..n);
+            l.extend(crate::project::ground_declared()[which].iter().map(|i| *i as usize));
             let below = self.sees.list.iter().filter_map(|c| crate::project::left(*c));
             l.extend(below.flat_map(|x| &x.declared[which]).map(|i| *i as usize));
         }

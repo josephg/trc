@@ -21,6 +21,9 @@ WAYS = [
     ["-j1", "-Z", "body-order=alone"],
     ["-j1"],
     ["-j1", "-Z", "body-order=back"],
+    ["-j1", "-Z", "body-order=1"],
+    ["-j1", "-Z", "body-order=2"],
+    ["-j8", "-Z", "body-order=3"],
     ["-j3"],
     ["-j8"],
 ]

@@ -871,8 +871,9 @@ pub fn parse(args: &[String]) -> Opts {
     let body_order = match all("-Z").iter().rev().find_map(|x| x.strip_prefix("body-order=")) {
         None | Some("usual") => crate::bodies::Order::Usual,
         Some("back") => crate::bodies::Order::Back,
+        Some(v) if v.parse::<u32>().is_ok() => crate::bodies::Order::Mixed(v.parse().unwrap()),
         Some("alone") => crate::bodies::Order::Alone,
-        Some(v) => bad(format!("`-Z body-order={v}`: usual, back or alone")),
+        Some(v) => bad(format!("`-Z body-order={v}`: usual, back, alone or a number to shuffle by")),
     };
     let layout = all("-Z").iter().rev().find_map(|x| x.strip_prefix("layout-seed=")).map(|v| {
         v.parse()

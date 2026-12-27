@@ -45,7 +45,7 @@ def cores_of(args):
     if "quick.py" in names:  # as `cores_for` there
         only = (after("--only") or [""])[0]
         parts = [] if only.startswith("-") else [p for p in only.split(",") if p]
-        return 32 if get("FIRST") else max(8, min(16, 4 * len(parts))) if parts else 16
+        return max(8, min(16, 4 * len(parts))) if parts else 16
     said = [number(n) for n in after("-j", "--jobs", "JOBS", "CARGO_BUILD_JOBS")] + [number(w[2:]) for w in words if w.startswith("-j")]
     if any(said):
         return max(said)

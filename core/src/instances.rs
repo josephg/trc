@@ -56,10 +56,19 @@ pub fn instances<C: Gen>(
             }
             if i < len {
                 // Several at a time while there are plenty: most instances are tiny.
-                let k = ((len - i) / (2 * n)).clamp(1, MOST);
+                let mixed = matches!(g.body_order, crate::bodies::Order::Mixed(_));
+                let k = if mixed {
+                    len - i
+                } else {
+                    ((len - i) / (2 * n)).clamp(1, MOST)
+                };
                 if next.compare_exchange(i, i + k, SeqCst, SeqCst).is_ok() {
-                    for i in i..i + k {
-                        out.set(i, w.batch(i, number, errs));
+                    if mixed {
+                        let mut l: Vec<usize> = (i..i + k).collect();
+                        g.body_order.mix(&mut l);
+                        l.into_iter().for_each(|i| out.set(i, w.batch(i, number, errs)));
+                    } else {
+                        (i..i + k).for_each(|i| out.set(i, w.batch(i, number, errs)));
                     }
                 }
                 busy.fetch_sub(1, SeqCst);
@@ -144,6 +153,7 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
     let mut first = vec![];
     let l: Vec<u32> = roots.iter().filter_map(|r| instance_behind(g, *r)).collect();
     follow(&l, &mut first);
+    g.body_order.mix(&mut first);
     add(first);
     let used: Mutex<Vec<usize>> = Mutex::new(vec![]);
     let work = |me: usize| {
@@ -239,6 +249,7 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
             let (first, n) = unsafe { ((*m).first, (*m).n) };
             let mut new = vec![];
             follow(g.calls.slice(first as usize, n as usize), &mut new);
+            g.body_order.mix(&mut new);
             // Some for others, if they have nothing.
             if new.len() > 1 && todo.lock().unwrap().is_empty() {
                 add(new.split_off(1));
@@ -475,13 +486,11 @@ impl<C: Gen> Worker<C> {
 
         let (kept, wide) = body_for(g, ins, fx);
         let args = args_of(g, &ins);
-        // SAFETY: bodies stay where they are as long as `g`.
-        let raw = unsafe { &*kept };
-        let b = raw.instance(g, args, own);
+        let b = kept.instance(g, args, own);
         if b.deadb {
             b.required(g);
             if closure_in(ins.f).is_none() && args != t::UNIT {
-                mention::endless(g, raw, &b, ins.f);
+                mention::endless(g, kept, &b, ins.f);
             }
         }
         depends(b.lib);
@@ -492,7 +501,7 @@ impl<C: Gen> Worker<C> {
         let mut tried = false;
         if let Some(x) = inl.as_mut().filter(|_| !wide && !inline::busy(g, &b)) {
             // The same body with its small callees in it. It is for the pass only.
-            if let Some(k) = x.flat(ins.f, raw, false).filter(|k| !is_open(g, k, args)) {
+            if let Some(k) = x.flat(ins.f, kept, false).filter(|k| !is_open(g, k, args)) {
                 let mut own = ir::Own::default();
                 tried = true;
                 if let Some(b) = x.top(ins.f, &k.instance(g, args, &mut own)) {
@@ -518,16 +527,16 @@ impl<C: Gen> Worker<C> {
 
 /// The body that instance `ins` has the code of, and whether it is another than the usual one: arguments that have no
 /// size need one in which pointers to them have two words.
-fn body_for(g: &'static G, ins: Instance, fx: &mut Option<Fx<'static>>) -> (*const ir::Kept, bool) {
+fn body_for(g: &'static G, ins: Instance, fx: &mut Option<Fx<'static>>) -> (&'static ir::Kept, bool) {
     let closure = closure_in(ins.f);
     // A fn pointer to a method of an object: it may have no body.
     if closure.is_none() && g.fns[ins.f as usize].of_trait().is_some() && g.fn_virt(ins.f, ins.args) {
         return (wide_body(g, ins.f, None, fx.get_or_insert_with(|| Fx::new(g))), false);
     }
     let b = if let Some(c) = closure {
-        g.clo_ir(c, fx)
+        g.clo_ir(c, fx).expect("a closure that is called has IR")
     } else if g.win.no == 0 && ins.f >= g.base.fns && ins.f < *g.dfn0 {
-        g.gbodies.read(ins.f)
+        g.body(ins.f).expect("the bodies of this crate have been read")
     } else {
         // Also one without parameters: read a second time for the pass, its closures and constants would be there
         // twice.
@@ -538,14 +547,11 @@ fn body_for(g: &'static G, ins: Instance, fx: &mut Option<Fx<'static>>) -> (*con
         return (b, false);
     }
     let l = g.tuple_of(ins.args);
-    // SAFETY: as in `Worker::body`.
-    if !l.iter().any(|t| g.no_size(*t)) && !is_open(g, unsafe { &*b }, ins.args) {
+    if !l.iter().any(|t| g.no_size(*t)) && !is_open(g, b, ins.args) {
         return (b, false);
     }
     let w = wide_body(g, f, Some(ins.args), fx.get_or_insert_with(|| Fx::new(g)));
-    // SAFETY: the same.
-    let open = unsafe { (*w).open };
-    if open.iter().any(|t| !g.no_size(g.subst(*t, l))) {
+    if w.open.iter().any(|t| !g.no_size(g.subst(*t, l))) {
         fail(0, "unsupported: a value that has a size, passed on where another has none");
     }
     let wide = match closure {
@@ -557,7 +563,7 @@ fn body_for(g: &'static G, ins: Instance, fx: &mut Option<Fx<'static>>) -> (*con
 
 /// The body of closure `c` in the wide body of `f`. Callers know the first closure: this one must have the same
 /// captures.
-fn wide_closure(g: &'static G, c: u32, f: u32, args: Ty, fx: &mut Option<Fx<'static>>) -> *const ir::Kept {
+fn wide_closure(g: &'static G, c: u32, f: u32, args: Ty, fx: &mut Option<Fx<'static>>) -> &'static ir::Kept {
     let x = g.clos[c as usize];
     let (wide, kept) = g.wide_clo(f, x.nth, fx);
     let y = g.clos[wide as usize];
@@ -590,15 +596,16 @@ fn stub<C: Gen>(g: &'static G, ins: Instance, c: &mut C, r: &mut link::Batch) ->
     let b = if ins.f & CLOF != 0 {
         g.clo_kept(ins.f & !CLOF)
     } else {
-        g.gbodies.read(ins.f)
+        g.body(ins.f)
     };
-    if !waits::is_there(b as usize) || ins.args != t::UNIT && g.tuple_of(ins.args).iter().any(|t| g.no_size(*t)) {
+    let Some(b) = b else { return false };
+    if ins.args != t::UNIT && g.tuple_of(ins.args).iter().any(|t| g.no_size(*t)) {
         return false;
     }
     guard(|| {
         r.begin(c);
         let mut own = ir::Own::default();
-        let b = unsafe { &*b }.instance(
+        let b = b.instance(
             g,
             if ins.args == t::UNIT {
                 g.intern_tuple(&[])
@@ -643,7 +650,7 @@ pub fn is_open(g: &G, b: &ir::Kept, args: Ty) -> bool {
 /// trait's fn, called through a vtable.
 #[cold]
 #[inline(never)]
-pub fn wide_body<'g>(g: &'g G, f: u32, args: Option<Ty>, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
+pub fn wide_body<'g>(g: &'g G, f: u32, args: Option<Ty>, fx: &mut fx::Fx<'g>) -> &'static ir::Kept {
     // Where a generic body passes on an associated type, the argument is only known now.
     if let Some(args) = args {
         for (i, t) in g.tuple_of(args).iter().enumerate() {
@@ -656,7 +663,7 @@ pub fn wide_body<'g>(g: &'g G, f: u32, args: Option<Ty>, fx: &mut fx::Fx<'g>) ->
 }
 
 /// The same, when the arguments need no look.
-pub fn wide_ir<'g>(g: &'g G, f: u32, thunk: bool, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
+pub fn wide_ir<'g>(g: &'g G, f: u32, thunk: bool, fx: &mut fx::Fx<'g>) -> &'static ir::Kept {
     let slot = g
         .wbodies
         .lock()
@@ -664,13 +671,16 @@ pub fn wide_ir<'g>(g: &'g G, f: u32, thunk: bool, fx: &mut fx::Fx<'g>) -> *const
         .entry(if thunk { f | 1 << 31 } else { f })
         .or_default()
         .clone();
+    if let (None, Some(owner)) = (slot.now(), crate::project::other_owner(g, f)) {
+        return image::at_home(|| fx::with_kept(owner, true, |fx| wide_ir(owner, f, thunk, fx)));
+    }
     filled(
         g,
         f,
         slot.get(false, || {
             if !thunk {
                 if let Some(k) = g.old_ir(pre::WIDEIR, f) {
-                    return k as usize;
+                    return k;
                 }
             }
             (fx.wide, fx.thunk) = (true, thunk);
@@ -684,9 +694,9 @@ pub fn wide_ir<'g>(g: &'g G, f: u32, thunk: bool, fx: &mut fx::Fx<'g>) -> *const
 /// The message of an error that somebody else tells.
 pub const ELSEWHERE: &str = "error in a dependency";
 /// What a slot for the body of fn `f` has.
-fn filled(g: &G, f: u32, r: Filled) -> *const ir::Kept {
+fn filled(g: &G, f: u32, r: Filled<ir::Kept>) -> &'static ir::Kept {
     match r {
-        Filled::There(k) => k as *const ir::Kept,
+        Filled::There(k) => k,
         Filled::Failed => fail(0, ELSEWHERE),
         // Its constants or opaque types are made of themselves.
         Filled::Circle => fail(g.fns[f as usize].sig, fx::opaque::LATER),
@@ -694,7 +704,7 @@ fn filled(g: &G, f: u32, r: Filled) -> *const ir::Kept {
 }
 
 /// Reads the body of fn `f` as one of the crate that it is of.
-fn read_as_there<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>, publish: bool) -> Result<*const ir::Kept, CompileError> {
+fn read_as_there<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>, publish: bool) -> Result<&'static ir::Kept, CompileError> {
     guard(|| {
         image::within(g, g.fns[f as usize].module, || {
             fx.func(f as usize);
@@ -706,9 +716,9 @@ fn read_as_there<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>, publish: bool) -> Re
     })
 }
 
-fn unless_error(r: Result<*const ir::Kept, CompileError>, fx: &mut fx::Fx) -> usize {
+fn unless_error(r: Result<&'static ir::Kept, CompileError>, fx: &mut fx::Fx) -> &'static ir::Kept {
     match r {
-        Ok(k) => k as usize,
+        Ok(k) => k,
         Err(e) => {
             fx.anew();
             std::panic::resume_unwind(Box::new(e))
@@ -717,23 +727,21 @@ fn unless_error(r: Result<*const ir::Kept, CompileError>, fx: &mut fx::Fx) -> us
 }
 
 /// Where the IR of fn `f` goes, if whoever asks first makes it.
-pub fn body_slot(g: &G, f: u32) -> &Slot {
-    // SAFETY: `g` stays, and the word is there as long as it. While several threads work, all read and write it as a
-    // `Slot` or, where the IR is made by one thread alone, by `publish` and `read`.
-    unsafe { Slot::at(g.gbodies.spot(f as usize) as *mut usize) }
+pub fn body_slot(g: &G, f: u32) -> &Slot<ir::Kept> {
+    // SAFETY: `g` stays, and the word is there as long as it, 0 at first. Nobody else reads or writes `gbodies`.
+    unsafe { Slot::at(g.gbodies.spot(f as usize)) }
 }
 
 /// The IR of generic fn `f` of another crate, which is made by whoever asks first. The others wait.
-pub fn dep_body<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
+pub fn dep_body<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>) -> &'static ir::Kept {
     let slot = body_slot(g, f);
-    // One of another crate of a project is read as that crate does, which checks it: nobody will do that later.
-    if g.win.no != 0 && f >= g.win.first_row() {
+    // One of another crate of a project is read as that crate does, which checks it: nobody will do that later. The
+    // same for the library: what is made for a body, such as the constants in it, belongs to the crate that reads it.
+    if g.win.no != 0 {
         if let Some(k) = slot.now() {
-            return k as *const ir::Kept;
+            return k;
         }
-        let no = crate::shared::crate_of_row(f);
-        if no != g.win.no {
-            let owner = crate::project::table_of(no);
+        if let Some(owner) = crate::project::other_owner(g, f) {
             // What is wrong in it is for that crate to tell.
             let read = guard(|| image::at_home(|| fx::with_kept(owner, true, |fx| dep_body(owner, f, fx))));
             return read.unwrap_or_else(|_| fail(0, ELSEWHERE));
@@ -746,11 +754,11 @@ pub fn dep_body<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
                 fx.anew();
                 std::panic::resume_unwind(Box::new(e));
             }
-            return g.gbodies.read(f);
+            return g.body(f).expect("it was just read");
         }
     }
     let make = || match g.old_ir(pre::FNIR, f) {
-        Some(k) => k as usize,
+        Some(k) => k,
         None => unless_error(read_as_there(g, f, fx, true), fx),
     };
     filled(g, f, slot.get(true, make))
@@ -761,17 +769,16 @@ impl G {
     /// before, and its IR. Both may be of an image.
     #[cold]
     #[inline(never)]
-    fn wide_clo(&self, f: u32, n: u32, fx: &mut Option<fx::Fx<'static>>) -> (u32, *const ir::Kept) {
+    fn wide_clo(&self, f: u32, n: u32, fx: &mut Option<fx::Fx<'static>>) -> (u32, &'static ir::Kept) {
         let g: &'static G = unsafe { &*(self as *const G) };
         let now = || g.wclos.lock().unwrap().get(&(f, n)).copied();
         if let Some(c) = now().or_else(|| g.made([pre::WCLO, f, n, 0])) {
-            let k = g.clo_kept(c);
-            if !k.is_null() {
+            if let Some(k) = g.clo_kept(c).or_else(|| g.old_ir(pre::CLOIR, c)) {
                 return (c, k);
             }
-            if let Some(k) = g.old_ir(pre::CLOIR, c) {
-                return (c, k);
-            }
+        }
+        if let Some(owner) = crate::project::other_owner(g, f) {
+            return image::at_home(|| owner.wide_clo(f, n, &mut None));
         }
         // That of the image is not right for this program.
         let slot = g.wbodies.lock().unwrap().entry(f | 3 << 30).or_default().clone();
@@ -787,28 +794,41 @@ impl G {
             }),
         );
         let c = now().unwrap();
-        (c, g.clo_kept(c))
+        (c, g.clo_kept(c).expect("the body that it is in was just read"))
     }
-    /// The IR of closure `c`, or null. Another thread may just be telling it: `set_clo_kept`.
-    pub fn clo_kept(&self, c: u32) -> *const ir::Kept {
-        self.kept_of(c).load(Acquire)
+    /// The IR of fn `f`, if it is there.
+    pub fn body(&self, f: u32) -> Option<&'static ir::Kept> {
+        body_slot(self, f).now()
     }
-    pub fn set_clo_kept(&self, c: u32, k: *const ir::Kept) {
-        self.kept_of(c).store(k as *mut ir::Kept, Release);
+    /// The `n`-th closure of fn `f` as its first body has it, if that has been read.
+    pub fn nth_closure(&self, f: u32, n: u32) -> Option<u32> {
+        // What an image has does not change. Those that are made now are not looked through: others fill them in.
+        let of_image =
+            || (0..self.base.clos).find(|c| (self.clos[*c as usize].own, self.clos[*c as usize].nth) == (f, n));
+        let now = self.first_clos.lock().unwrap().get(&(f, n)).copied();
+        now.or_else(of_image)
+    }
+    /// The IR of closure `c`, if it is there. Another thread may just be telling it: `set_clo_kept`.
+    pub fn clo_kept(&self, c: u32) -> Option<&'static ir::Kept> {
+        // SAFETY: it has nothing but what `set_clo_kept` was given.
+        unsafe { self.kept_of(c).load(Acquire).as_ref() }
+    }
+    pub fn set_clo_kept(&self, c: u32, k: &'static ir::Kept) {
+        self.kept_of(c).store(std::ptr::from_ref(k).cast_mut(), Release);
     }
     fn kept_of(&self, c: u32) -> &AtomicPtr<ir::Kept> {
         // SAFETY: the row stays where it is, and its field is only written here once there are several threads.
         unsafe { AtomicPtr::from_ptr(&raw mut (*self.clos.spot(c as usize)).kept as *mut *mut ir::Kept) }
     }
     /// The IR of closure `c`. If it is from an image, the body it is in has to be read here first.
-    pub fn clo_ir(&self, c: u32, fx: &mut Option<fx::Fx<'static>>) -> *const ir::Kept {
+    pub fn clo_ir(&self, c: u32, fx: &mut Option<fx::Fx<'static>>) -> Option<&'static ir::Kept> {
         let x = &self.clos[c as usize];
         let kept = self.clo_kept(c);
-        if c >= self.base.clos || !kept.is_null() {
+        if c >= self.base.clos || kept.is_some() {
             return kept;
         }
         if let Some(k) = self.old_ir(pre::CLOIR, c) {
-            return k;
+            return Some(k);
         }
         let g: &'static G = unsafe { &*(self as *const G) };
         if x.own == NOWN && x.nth != NONE {
@@ -818,10 +838,13 @@ impl G {
         if x.own == NOWN {
             fail(x.tok, "internal compiler error: a closure of a constant of the library is not in its image");
         }
+        if let Some(owner) = crate::project::other_owner(g, x.own) {
+            return image::at_home(|| owner.clo_ir(c, &mut None));
+        }
         let fx = fx.get_or_insert_with(|| fx::Fx::new(g));
         dep_body(g, x.own, fx);
         // The body may have been there without being read.
-        if self.clo_kept(c).is_null() {
+        if self.clo_kept(c).is_none() {
             let slot = g.wbodies.lock().unwrap().entry(x.own | 1 << 30).or_default().clone();
             filled(g, x.own, slot.get(false, || unless_error(read_as_there(g, x.own, fx, false), fx)));
         }
@@ -877,7 +900,7 @@ pub fn own_body(g: &'static G, f: u32, fx: &mut fx::Fx) -> Result<(), CompileErr
         } else {
             read()
         };
-        g.gbodies.publish(f as usize, k);
+        body_slot(g, f).put(k);
         if g.fns[f as usize].np == 0 && f >= g.base.fns {
             g.lates.lock().unwrap().push(f);
         }

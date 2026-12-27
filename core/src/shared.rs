@@ -189,14 +189,20 @@ impl G {
     /// Is type `t` a struct or enum of another crate, or one that is built in? In a project types have no order.
     pub fn older_type(&self, t: Ty) -> bool {
         match self.tys[(t & BASE) as usize] {
-            Tk::Struct(a) | Tk::Enum(a) if self.win.no != 0 => a < self.base.adts,
+            Tk::Struct(a) | Tk::Enum(a) if self.in_project() => a < self.base.adts,
             _ => t < self.base.tys,
         }
+    }
+    /// Are there other crates in the same tables? Not the same as `win.no != 0`: window 0 is a crate that is compiled
+    /// alone, or the library in a project, as which its bodies are read. That one sees nothing but itself.
+    #[inline(always)]
+    pub fn in_project(&self) -> bool {
+        self.lists.is_some()
     }
     /// Is the row `i` of a table of items of a crate that this one may know?
     #[inline(always)]
     pub fn sees_item(&self, i: u32) -> bool {
-        self.win.no == 0 || {
+        !self.in_project() || {
             let c = crate_of_row(i);
             c == 0 || self.sees.has(c)
         }

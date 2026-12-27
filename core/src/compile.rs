@@ -331,7 +331,7 @@ pub fn check_some(g: &'static G, fns: &[u32]) -> Result<(), Stop> {
         });
         // For the code that is made of it next.
         if read.is_some() {
-            g.gbodies.publish(*f as usize, fx.b.keep(g));
+            crate::instances::body_slot(g, *f).put(fx.b.keep(g));
         }
     }
     errs.check(g, || crate::life::bodies(g));
@@ -639,6 +639,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         instmap: Default::default(),
         gbodies: fresh(job, cap),
         wclos: Default::default(),
+        first_clos: Default::default(),
         wbodies: Default::default(),
         arena: if job.prev.is_some() {
             VArr::new(1)
