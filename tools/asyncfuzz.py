@@ -414,4 +414,4 @@ if __name__ == '__main__':
         for seed, (k, msg) in ex.map(lambda s: dropfuzz.one(a, s), range(a.s, a.s + a.n)):
             count[k] = count.get(k, 0) + 1
             if k not in ('ok', 'rejected') or k == 'rejected' and a.v: print(seed, k, '\n'.join(msg.split('\n')[:4]), flush=True)
-    print(count); sys.exit(any(k in count for k in ('DIFF', 'COMPILE')))
+    print(count); sys.exit(any(k in count for k in ('DIFF', 'COMPILE', 'HANG')) or not count.get('ok'))

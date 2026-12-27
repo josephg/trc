@@ -28,6 +28,9 @@ impl Errors {
     }
     pub fn add(&self, g: &G, mut e: CompileError) {
         g.blame(&mut e);
+        if !e.is_internal() {
+            crate::internal::errors_are_known();
+        }
         self.list().push(e);
     }
     /// The same for one that `fx` has found, whose state is not to be trusted then.
@@ -231,6 +234,9 @@ fn leave_out_ours(all: &mut Vec<Told>) {
     if all.iter().all(is_ours) {
         all.sort_by_key(|e| e.order);
         all.truncate(1);
+    } else {
+        let internal = all.iter().filter(|e| e.msg.starts_with(crate::fail::INTERNAL));
+        internal.for_each(|e| crate::internal::remember(e.msg.clone()));
     }
     leave_out(all, is_ours);
 }

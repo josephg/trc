@@ -1859,6 +1859,7 @@ impl<'g> Fx<'g> {
         self.asked.get_mut().clear();
         self.casts.clear();
         self.unlike.clear();
+        self.trans.clear();
         self.binops.clear();
         self.pn.clear();
         self.chk.clear();
@@ -7475,8 +7476,10 @@ impl<'g> Fx<'g> {
                     fx.demand_supers(b.tr, args, im.tok);
                 });
             }
-            if x.np != 0 {
-                self.nz(g.iitems[(im.items + t.nf + t.nc + it.behind(t.t0)) as usize].ty());
+            // None: the impl does not give it, or it is wrong there, which is told.
+            let given = g.iitems[(im.items + t.nf + t.nc + it.behind(t.t0)) as usize];
+            if x.np != 0 && given.is_some() {
+                self.nz(given.ty());
             }
             self.cut_env(e);
             self.seenp.truncate(s);
@@ -9077,6 +9080,9 @@ impl<'g> Fx<'g> {
         let save = (self.p, self.module, self.self_ty, self.half, self.halfo);
         (self.module, self.self_ty, self.half, self.halfo) = (module, NONE, false, false);
         let dfl = std::mem::replace(&mut self.dfl, (gt, 0));
+        // An `impl Trait` is not allowed there, whoever leaves the argument out.
+        let impls = self.impls;
+        self.impls = 0;
         // The lifetimes in them are read by `record_defaults`, where `T` stands for itself.
         let marks = (std::mem::take(&mut self.marking), std::mem::take(&mut self.slo.rec));
         while l.len() < names.len() && vals[l.len()] != 0 {
@@ -9092,7 +9098,7 @@ impl<'g> Fx<'g> {
             l.push(t);
         }
         (self.marking, self.slo.rec) = marks;
-        self.dfl = dfl;
+        (self.dfl, self.impls) = (dfl, impls);
         (self.p, self.module, self.self_ty, self.half, self.halfo) = save;
         self.psc = psc;
     }
@@ -14253,7 +14259,7 @@ impl<'g> Fx<'g> {
                 self.elem();
             }
             if self.t() == k::RP {
-                self.arity(fun.nparams - skip);
+                self.arity(fun.params_behind(skip));
             }
             let pt = self.g.tylist[(fun.params + i) as usize];
             let pt = if fun.np != 0 { self.inst(pt, gv) } else { pt };
@@ -14555,7 +14561,7 @@ impl<'g> Fx<'g> {
             self.note_taken(f, skip, gv);
         }
         let ns = std::mem::replace(&mut self.nostruct, false);
-        self.counted = (self.p, fun.nparams - skip | (fun.vari as u32) << 31);
+        self.counted = (self.p, fun.params_behind(skip) | (fun.vari as u32) << 31);
         let gt = |t: u32| matches!(t, k::GT | k::SHR);
         let said = if self.tl_on
             && (gt(g.tok(self.p - 1))
@@ -14617,7 +14623,7 @@ impl<'g> Fx<'g> {
                 break;
             }
             if self.t() == k::RP {
-                self.arity(fun.nparams - skip);
+                self.arity(fun.params_behind(skip));
             }
             let mut pt = self.g.tylist[(fun.params + i) as usize];
             if fun.np != 0 {
@@ -14649,7 +14655,7 @@ impl<'g> Fx<'g> {
         }
         let rest = if fun.vari { self.c_rest() } else { vec![] };
         if !self.eat(k::RP) {
-            self.arity(fun.nparams - skip);
+            self.arity(fun.params_behind(skip));
         }
         // Where such a fn is declared nobody asks for it.
         if fun.cabi && fun.body == 0 && self.unsized_(ret) {
@@ -14901,7 +14907,8 @@ impl<'g> Fx<'g> {
             let i = self.last_call;
             self.tell_at(i, if fun.track { pn::CALL } else { pn::MAY });
         }
-        if fun.intr == intr::TRANSMUTE && (self.ub || self.cmode) {
+        // A program can declare one without its two types.
+        if fun.intr == intr::TRANSMUTE && fun.np > 1 && (self.ub || self.cmode) {
             return self.enum_ok(e, dst, gv);
         }
         e

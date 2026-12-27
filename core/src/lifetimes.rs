@@ -2264,7 +2264,7 @@ impl Fx<'_> {
         let by = std::panic::Location::caller();
         r.map_err(|e| {
             // A panic of the compiler itself is no error in what was read.
-            if e.msg.starts_with("internal compiler error") {
+            if e.is_internal() {
                 e.raise();
             }
             let at = self.g.srcpos(e.tok);

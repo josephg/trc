@@ -500,8 +500,9 @@ impl Fx<'_> {
             }
         }
         self.hiding = false;
-        if f.asyn {
-            self.aout = self.pair(l.last().unwrap().1).1;
+        // What its future gives is said last, unless its signature is wrong.
+        if let Some(gives) = l.last().filter(|_| f.asyn) {
+            self.aout = self.pair(gives.1).1;
         }
         for (tr, a, tk) in l {
             self.oblige(tr, a, Written::at(tk));

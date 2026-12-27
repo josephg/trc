@@ -234,6 +234,10 @@ impl CompileError {
     pub fn raise(self) -> ! {
         std::panic::resume_unwind(Box::new(self))
     }
+    /// Is it no error of the program, but something that the compiler could not do?
+    pub fn is_internal(&self) -> bool {
+        self.msg.starts_with(INTERNAL)
+    }
     /// `E0308`
     pub fn code(&self) -> Option<String> {
         match &self.more {
@@ -270,7 +274,10 @@ pub fn too_big(msg: &str) -> bool {
     msg.starts_with("values of t") && msg.contains("too big for the target")
         || msg.starts_with("unsupported: `") && msg.ends_with("a type of 2 GiB or more")
 }
-/// Runs `f`; an error comes back as one.
+/// How the text of an error begins that is the compiler's own.
+pub const INTERNAL: &str = "internal compiler error";
+/// Runs `f`; an error comes back as one. A crash comes back only beside errors that are known, and then it has been
+/// noted before it is caught: see internal.rs.
 pub fn guard<R>(f: impl FnOnce() -> R) -> Result<R, CompileError> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|e| match e.downcast::<CompileError>() {
         Ok(c) => *c,
@@ -280,7 +287,7 @@ pub fn guard<R>(f: impl FnOnce() -> R) -> Result<R, CompileError> {
                 .cloned()
                 .or(e.downcast_ref::<&str>().map(|s| s.to_string()))
                 .unwrap_or_default();
-            CompileError::new(0, format!("internal compiler error: {m}"))
+            CompileError::new(0, format!("{INTERNAL}: {m}"))
         }
     })
 }
