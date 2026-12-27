@@ -243,7 +243,7 @@ fn implementer(g: &G, im: &TImpl, wanted: &Kind) -> Option<Implementer> {
     if likeness == Likeness::Other {
         let behind = kind.behind_pointers(g).0;
         if let Some(adt) = g.adt(behind).filter(|adt| !g.own(adt.tok)) {
-            crate::importable::visible_path(g, mkdef(d::TYPE, adt.ty), adt.name)?;
+            crate::importable::visible_path(g, adt.ty.def(), adt.name)?;
         }
     }
     // One that a `derive` has made has none.
@@ -317,7 +317,7 @@ impl Sort {
         if mods(ty) != 0 {
             return Sort::Pointer;
         }
-        match g.tys[ty as usize] {
+        match g.tys[ty] {
             Tk::Prim => match ty {
                 t::BOOL => Sort::Bool,
                 t::CHAR => Sort::Char,
@@ -355,13 +355,13 @@ impl Kind {
             "{integer}" | "{float}" => Sort::Number,
             _ => return None,
         };
-        Some(Kind { ty: NONE, of })
+        Some(Kind { ty: Ty::NONE, of })
     }
     fn likeness(&self, g: &G, other: &Kind) -> Likeness {
         let ((a, sort), (b, other_sort)) = (self.behind_pointers(g), other.behind_pointers(g));
         if sort == Sort::Param || other_sort == Sort::Param {
             Likeness::Other
-        } else if a != NONE && a == b {
+        } else if a != Ty::NONE && a == b {
             Likeness::Same
         } else if sort == other_sort {
             Likeness::SameSort
@@ -371,13 +371,13 @@ impl Kind {
     }
     fn behind_pointers(&self, g: &G) -> (Ty, Sort) {
         let mut ty = self.ty;
-        while ty != NONE {
-            ty = match g.tys[(ty & BASE) as usize] {
+        while ty != Ty::NONE {
+            ty = match g.tys[ty.base()] {
                 Tk::Ptr(of) => of,
-                _ if mods(ty) != 0 => ty & BASE,
+                _ if mods(ty) != 0 => ty.base(),
                 _ => return (ty, Sort::of(g, ty)),
             }
         }
-        (NONE, self.of)
+        (Ty::NONE, self.of)
     }
 }

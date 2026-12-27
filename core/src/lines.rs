@@ -526,7 +526,7 @@ impl Lines {
             return None;
         }
         let l: Vec<Ty> = if n == TUPLE {
-            g.tuple_of(res(g, b.ltres, s)).to_vec()
+            g.tuple_of(res(g, b.ltres, Ty::of_bits(s))).to_vec()
         } else {
             b.gargs[s as usize..(s + n) as usize]
                 .iter()
@@ -640,7 +640,7 @@ impl G {
             if self.coro(u).is_some() {
                 return r;
             }
-            if let Tk::Array(e, n) = self.tys[u as usize] {
+            if let Tk::Array(e, n) = self.tys[u] {
                 if n != Len::of(1) {
                     return r;
                 }
@@ -675,7 +675,7 @@ impl G {
         loop {
             let to = mods(t) != 0;
             let is_mut = to && self.deref(t).0 == MUTREF;
-            if !to && !matches!(self.tys[t as usize], Tk::FnDef(..) | Tk::FnPtr(_, _)) {
+            if !to && !matches!(self.tys[t], Tk::FnDef(..) | Tk::FnPtr(_, _)) {
                 return r;
             }
             if let Some(s) = if to {

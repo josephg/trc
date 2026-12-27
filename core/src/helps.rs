@@ -266,7 +266,7 @@ pub fn derived(g: &G, unmet: &Unmet) -> Option<Remark> {
         } else {
             g.intern_tuple(&[ty, ty])
         };
-        ty & LOCAL == 0 && !g.hasp(ty) && g.holds(unmet.tr.into(), args, 0)
+        !ty.is_local() && !g.hasp(ty) && g.holds(unmet.tr.into(), args, 0)
     };
     if !of_fields.iter().all(|field| holds(field.2)) {
         return None;

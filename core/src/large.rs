@@ -30,7 +30,7 @@ impl Inl {
     fn large(&mut self, r: Ref) -> bool {
         rk(r) == ADDR && r != NOREF && {
             let x = self.s.locals[ri(r)];
-            x.ty != NONE
+            x.ty != Ty::NONE
                 && x.flags & (PAIR | DFLAG) == 0
                 && mods(x.ty) == 0
                 && !self.g.no_size(x.ty)
@@ -101,7 +101,7 @@ impl Inl {
             if rk(d) == ADDR
                 && (d == f || {
                     let t = self.s.locals[ri(d)].ty;
-                    t == NONE || self.s.locals[ri(d)].flags & PAIR != 0 || self.leaves(t).is_some()
+                    t == Ty::NONE || self.s.locals[ri(d)].flags & PAIR != 0 || self.leaves(t).is_some()
                 })
             {
                 continue;

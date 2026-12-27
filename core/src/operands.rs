@@ -65,7 +65,7 @@ impl Fx<'_> {
         if self.der(ty).0 > MUTREF {
             return Some(Operand::Other);
         }
-        if ty & LOCAL != 0 {
+        if ty.is_local() {
             let is_literal = mods(ty) == 0 && matches!(self.lk(ty), Lt::IntVar | Lt::FloatVar);
             return is_literal.then_some(Operand::Literal);
         }
@@ -78,7 +78,7 @@ impl Fx<'_> {
     /// An operator of the language takes two numbers of one kind.
     fn kind_of_number(&self, ty: Ty) -> Option<Operator> {
         let ty = self.sh(ty);
-        let is_open = |kind: Lt| ty & LOCAL != 0 && mods(ty) == 0 && self.lk(ty) == kind;
+        let is_open = |kind: Lt| ty.is_local() && mods(ty) == 0 && self.lk(ty) == kind;
         if is_int(ty) || is_open(Lt::IntVar) {
             Some(Operator::OfIntegers)
         } else {
@@ -124,7 +124,7 @@ impl Fx<'_> {
         }
         let mut no_impl = g.unmet_error(Written::at(at), tr, &me, &[other.clone()]);
         let known = self.norm(left, false);
-        if known & LOCAL == 0 {
+        if !known.is_local() {
             no_impl = no_impl.about(known);
         }
         if is_float(self.sh(left)) && of_right == Operand::Literal && g.tok(place).kind() == k::INT {
@@ -406,7 +406,7 @@ impl Fx<'_> {
         let of_index = |tr: TraitId| crate::fail::Unmet {
             tr,
             of: "SliceIndex".into(),
-            me: (index & LOCAL == 0).then_some(index),
+            me: (!index.is_local()).then_some(index),
             name: name.clone(),
             args: vec![taken.clone()],
             asked: tr,

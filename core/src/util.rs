@@ -830,33 +830,36 @@ impl<T, K: Key> Index<K> for VArr<T, K> {
 }
 /// A table whose reads are not checked, but with debug assertions. By choice, and only for two: `G::tys` and
 /// `G::tylist` make half of all reads of tables, and to check them, too, costs about as much as all others together.
-/// They are to be checked by what a `Ty` is, once it is a type of its own.
+/// Not yet is it the type of the index that makes sure: a `Ty` with a pointer, a local one or `Ty::NONE` reads far
+/// outside of the table.
 #[repr(transparent)]
-pub struct Hot<T>(pub VArr<T>);
-impl<T> Deref for Hot<T> {
-    type Target = VArr<T>;
+pub struct Hot<T, K = usize>(pub VArr<T, K>);
+impl<T, K> Deref for Hot<T, K> {
+    type Target = VArr<T, K>;
     #[inline(always)]
-    fn deref(&self) -> &VArr<T> {
+    fn deref(&self) -> &VArr<T, K> {
         &self.0
     }
 }
-impl<T: Copy> Hot<T> {
+impl<T: Copy, K: Key> Hot<T, K> {
     pub fn shared(&self) -> Self {
         Hot(self.0.shared())
     }
     #[inline]
     #[cfg_attr(debug_assertions, track_caller)]
-    pub fn slice(&self, s: usize, n: usize) -> &[T] {
+    pub fn slice(&self, s: K, n: usize) -> &[T] {
+        let s = s.row();
         debug_assert!(s + n <= self.len());
         // SAFETY: none in a build without debug assertions, see above: whoever asks must have it from a type.
         unsafe { std::slice::from_raw_parts(self.0.ptr.add(s), n) }
     }
 }
-impl<T> Index<usize> for Hot<T> {
+impl<T, K: Key> Index<K> for Hot<T, K> {
     type Output = T;
     #[inline]
     #[cfg_attr(debug_assertions, track_caller)]
-    fn index(&self, i: usize) -> &T {
+    fn index(&self, i: K) -> &T {
+        let i = i.row();
         debug_assert!(i < self.0.count().load(Relaxed));
         // SAFETY: as for `slice`.
         unsafe { &*self.0.ptr.add(i) }
@@ -1002,17 +1005,17 @@ impl<T> Deref for Phase<T> {
 
 /// Equality of short lists, without a call of `memcmp`.
 #[inline]
-pub fn same(a: &[u32], b: &[u32]) -> bool {
+pub fn same<T: PartialEq>(a: &[T], b: &[T]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y)
 }
-/// A list of types that is rarely long: up to 8 without an allocation.
-pub struct Few {
+/// A list, mostly of types, that is rarely long: up to 8 without an allocation.
+pub struct Few<T> {
     n: usize,
     /// The first `n` are set, if there are not more than fit.
-    a: [std::mem::MaybeUninit<u32>; 8],
-    v: Vec<u32>,
+    a: [std::mem::MaybeUninit<T>; 8],
+    v: Vec<T>,
 }
-impl Few {
+impl<T: Copy> Few<T> {
     /// An empty list, to be filled where it is: types are made of others all the time, and to clear and move this for
     /// each took 2 % of a compilation.
     #[inline(always)]
@@ -1021,14 +1024,14 @@ impl Few {
     }
     /// Adds `f(i)` for each `i` in `s..s + n`.
     #[inline]
-    pub fn fill(&mut self, s: u32, n: u32, mut f: impl FnMut(u32) -> u32) -> &[u32] {
+    pub fn fill(&mut self, s: u32, n: u32, mut f: impl FnMut(u32) -> T) -> &[T] {
         for i in s..s + n {
             self.push(f(i));
         }
         self
     }
     #[inline]
-    pub fn push(&mut self, x: u32) {
+    pub fn push(&mut self, x: T) {
         if self.n < 8 {
             self.a[self.n].write(x);
         } else {
@@ -1040,12 +1043,12 @@ impl Few {
         self.n += 1;
     }
 }
-impl Deref for Few {
-    type Target = [u32];
+impl<T> Deref for Few<T> {
+    type Target = [T];
     #[inline]
-    fn deref(&self) -> &[u32] {
+    fn deref(&self) -> &[T] {
         if self.n <= 8 {
-            unsafe { std::slice::from_raw_parts(self.a.as_ptr() as *const u32, self.n) }
+            unsafe { std::slice::from_raw_parts(self.a.as_ptr() as *const T, self.n) }
         } else {
             &self.v
         }

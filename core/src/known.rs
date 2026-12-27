@@ -3,7 +3,7 @@
 //! operation asks, when it is written, what its operands were last set to. Only if that would fail is the body looked
 //! at: was it surely that value? In doubt nothing is said.
 use crate::fx::Fx;
-use crate::glob::{t, Ty, G, LOCAL};
+use crate::glob::{t, Ty, G};
 use crate::ir::{fold, op, ri, rk, Ref, ADDR, BIG, IMM, LOC, MEM, NOREF, TMP};
 use crate::lex::Token;
 use crate::lex::{k, kw, s};
@@ -61,7 +61,7 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn may_fail(&mut self, o: u8, ty: Ty, a: Ref, b: Ref) {
         let alone = matches!(o, op::DIV | op::REM | op::SHL | op::SHR);
-        if rk(b) != LOC && rk(a) != LOC && !alone && ty & LOCAL == 0 {
+        if rk(b) != LOC && rk(a) != LOC && !alone && !ty.is_local() {
             return;
         }
         let Some(y) = self.last_set(b) else { return };
@@ -200,7 +200,7 @@ impl Fx<'_> {
                         let (x, y) = (self.value(i.a, ri(r), left - 1)?, self.value(i.b, ri(r), left - 1)?);
                         let ty = self.sh(i.ty);
                         // A number that nothing says the type of is an `i32`.
-                        fold(i.op, x, y, self.kind(if ty & LOCAL != 0 { t::I32 } else { ty }))
+                        fold(i.op, x, y, self.kind(if ty.is_local() { t::I32 } else { ty }))
                     }
                     op::NOT if i.ty == t::BOOL => Some((self.value(i.a, ri(r), left - 1)? == 0) as i64),
                     _ => None,

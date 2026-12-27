@@ -406,12 +406,12 @@ impl Maker<'_, '_> {
                 true
             };
             if e.k == K::ClosureEnd {
-                let all = s.clos.get(&e.ty).map_or(NONE, |c| c.all);
+                let all = s.clos.get(&Ty::of_bits(e.ty)).map_or(NONE, |c| c.all);
                 for (of, change) in caught.drain(..) {
                     add(self, all, of, change, false);
                     // And what the closure makes of it, which it may give back: the others that it captures have
                     // nothing to do with that.
-                    let lent = s.clos.get(&e.ty).map_or(&[][..], |c| &c.lent);
+                    let lent = s.clos.get(&Ty::of_bits(e.ty)).map_or(&[][..], |c| &c.lent);
                     for x in lent.iter().filter(|x| self.is_in(x.0, of) || self.is_in(of, x.0)) {
                         add(self, x.1, of, change, false);
                     }
@@ -665,14 +665,14 @@ impl Maker<'_, '_> {
         !l.is_empty() || self.has_opaque(t)
     }
     fn has_opaque(&self, t: Ty) -> bool {
-        matches!(self.g.tys[(t & BASE) as usize], Tk::Proj(it, _) if self.g.is_hidden(it))
+        matches!(self.g.tys[t.base()], Tk::Proj(it, _) if self.g.is_hidden(it))
             || self.g.opened(t).parts.into_iter().any(|t| self.has_opaque(t))
     }
     /// The value at `n`, behind a pointer, is copied, or that copy is used: only the lifetimes in it matter from then
     /// on, not that of the pointer. They have a variable of their own for it. False if that is not possible.
     fn copied(&mut self, s: &Lives, w: &mut Writer, log: &mut Log, n: u32, at: u32, new: bool) -> bool {
         let t = self.ty(n);
-        if t == NONE || self.nodes[n as usize].way & OPENS != 0 && self.holds_more(s, t) || self.moves(n) {
+        if t == Ty::NONE || self.nodes[n as usize].way & OPENS != 0 && self.holds_more(s, t) || self.moves(n) {
             return false;
         }
         let Some(Some(x)) = &s.of[n as usize] else { return true };
@@ -743,8 +743,8 @@ impl Maker<'_, '_> {
     fn closures_given(&self, s: &Lives, l: &mut Vec<std::rc::Rc<Inner>>) {
         let mut i = 0;
         while let Some(ret) = l.get(i).map(|c| c.ret) {
-            let (mut more, ty) = (vec![], if ret == NONE { NONE } else { self.ty(ret) });
-            if ty != NONE {
+            let (mut more, ty) = (vec![], if ret == NONE { Ty::NONE } else { self.ty(ret) });
+            if ty != Ty::NONE {
                 self.closures_in(s, ty, &mut more);
             }
             l.extend(more);
@@ -758,7 +758,7 @@ impl Maker<'_, '_> {
         let outer = self.nodes[root as usize].own != gr.id
             || gr.id != 0 && self.fx.tl.asked_of(gr.id).iter().any(|a| self.root(a.1) == root);
         let dropped = !outer && w.dropped[root as usize];
-        if !s.clos.is_empty() && ty != NONE {
+        if !s.clos.is_empty() && ty != Ty::NONE {
             let uses = dropped && self.fx.drop_reaches_captured(ty);
             let mut l = vec![];
             self.closures_in(s, ty, &mut l);

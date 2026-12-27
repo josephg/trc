@@ -95,7 +95,7 @@ fn endless(g: &G, a: &Adt, circle: &[Ty]) -> ! {
             fail(0, format!("reached the recursion limit finding the struct tail for `{}`", g.name(a.name)));
         }
     }
-    let id = |t: &Ty| match g.tys[(*t & BASE) as usize] {
+    let id = |t: &Ty| match g.tys[t.base()] {
         Tk::Struct(i) | Tk::Enum(i) | Tk::App(i, ..) => Some(i),
         _ => None,
     };
@@ -158,7 +158,7 @@ impl Inside {
 pub fn endless_closure(g: &G, circle: &[Ty]) -> ! {
     let all: Vec<(CloId, Ty)> = circle
         .iter()
-        .filter_map(|t| match g.tys[(*t & BASE) as usize] {
+        .filter_map(|t| match g.tys[t.base()] {
             Tk::Closure(c, a) => Some((c, a)),
             _ => None,
         })
@@ -211,7 +211,7 @@ impl G {
     /// not the first.
     #[cold]
     pub fn thin_end(&self, t: Ty) -> Option<Ty> {
-        if mods(t) != 0 || t < t::NPRIM || self.tail(t) != THIN_TAIL {
+        if mods(t) != 0 || t.is_prim() || self.tail(t) != THIN_TAIL {
             return None;
         }
         let (i, mut e) = self.all_fields(t).last().map(|x| (x.1, x.2))?;
@@ -232,7 +232,7 @@ impl G {
                     t
                 } else if t == t::STR {
                     t::U8
-                } else if let Tk::Slice(e) = self.tys[t as usize] {
+                } else if let Tk::Slice(e) = self.tys[t] {
                     e
                 } else {
                     t
@@ -252,7 +252,7 @@ impl G {
                 }
             }
             intr::FIXED => {
-                if t == t::STR || matches!(self.tys[(t & BASE) as usize], Tk::Slice(_)) && mods(t) == 0 {
+                if t == t::STR || matches!(self.tys[t.base()], Tk::Slice(_)) && mods(t) == 0 {
                     0
                 } else {
                     self.layout(t).size as i64
@@ -262,7 +262,7 @@ impl G {
                 let l = self.tuple_of(t);
                 if let (Tk::Array(_, n), true) = {
                     let (t, u) = self.unsized_end(l[0], l[1]);
-                    (if mods(t) == 0 { self.tys[t as usize] } else { Tk::Prim }, !self.is_dyn(u))
+                    (if mods(t) == 0 { self.tys[t] } else { Tk::Prim }, !self.is_dyn(u))
                 } {
                     n.bits() as i64
                 } else {
@@ -283,7 +283,7 @@ impl G {
             intr::ISDYN => (mods(t) == 0 && self.tail(t) == DYN_TAIL) as i64,
             intr::NEEDS_DROP => (if *self.dr { self.needs_drop(t) } else { self.has_glue(t) }) as i64,
             _ => {
-                if mods(t) == 0 && matches!(self.tys[t as usize], Tk::Array(..)) {
+                if mods(t) == 0 && matches!(self.tys[t], Tk::Array(..)) {
                     self.big_size(t) as i64
                 } else {
                     self.layout(t).size as i64
@@ -297,13 +297,13 @@ impl G {
         let a = self
             .adt(t)
             .filter(|a| a.repr & attr::SIMD != 0 && !a.is_enum() && a.nfields != 0)?;
-        let l = if let Tk::App(_, s, n) = self.tys[t as usize] {
+        let l = if let Tk::App(_, s, n) = self.tys[t] {
             self.tylist.slice(s as usize, n as usize)
         } else {
             &[]
         };
         let f = self.subst(self.fields[a.f0 as usize].ty, l);
-        if let Tk::Array(e, n) = self.tys[(f & BASE) as usize] {
+        if let Tk::Array(e, n) = self.tys[f.base()] {
             Some((e, self.count(n) as u32))
         } else {
             None
@@ -330,7 +330,7 @@ impl G {
     /// The size of array `t`, which may be too big for `Layout`: then only its size may be asked for.
     #[cold]
     pub fn big_size(&self, t: Ty) -> u64 {
-        match self.tys[(t & BASE) as usize] {
+        match self.tys[t.base()] {
             Tk::Array(e, n) if mods(t) == 0 => {
                 let z = self.big_size(e).saturating_mul(self.count(n));
                 if z >= (if self.pw == 8 { 1 << 61 } else { 1 << 31 }) {
@@ -349,7 +349,7 @@ impl G {
             if let Some(n) = known.get(&t) {
                 return *n;
             }
-            let n = match g.tys[(t & BASE) as usize] {
+            let n = match g.tys[t.base()] {
                 _ if mods(t) != 0 => 8,
                 Tk::Array(e, n) => size(g, e, known).saturating_mul(g.count(n)),
                 Tk::App(..) | Tk::Struct(_) | Tk::Enum(_) | Tk::Tuple(..) | Tk::Closure(..) => g
@@ -397,11 +397,11 @@ impl G {
         }
     }
     fn is_open(&self, ty: Ty) -> bool {
-        !is_ptr(ty) && matches!(self.tys[ty as usize], Tk::Param(_) | Tk::Proj(..))
+        !is_ptr(ty) && matches!(self.tys[ty], Tk::Param(_) | Tk::Proj(..))
     }
     /// The type that `ty` ends in, through structs.
     fn tail_end(&self, mut ty: Ty) -> Ty {
-        while !is_ptr(ty) && matches!(self.tys[ty as usize], Tk::App(..) | Tk::Struct(_)) {
+        while !is_ptr(ty) && matches!(self.tys[ty], Tk::App(..) | Tk::Struct(_)) {
             match self.tail_type(ty) {
                 t::UNIT => break,
                 end => ty = end,
@@ -417,7 +417,7 @@ impl G {
         if is_ptr(ty) || !self.hasj(ty) {
             return None;
         }
-        match self.tys[ty as usize] {
+        match self.tys[ty] {
             Tk::Array(of, _) => self.open_part(of),
             Tk::Tuple(..) => self.tuple_of(ty).iter().find_map(|x| self.open_part(*x)),
             Tk::App(..) => self.parts(ty, |_| true).iter().find_map(|x| self.open_part(x.2)),
@@ -443,7 +443,7 @@ impl G {
     /// log2 of the alignment of type `t`, if that is the same whatever its parameters are.
     #[cold]
     pub fn needs_lg(&self, t: Ty, depth: u32) -> Option<u32> {
-        if t & LOCAL != 0 || depth > 30 {
+        if t.is_local() || depth > 30 {
             return None;
         }
         if mods(t) != 0 {
@@ -452,7 +452,7 @@ impl G {
         if !self.hasp(t) {
             return Some(self.layout(t).lg as u32);
         }
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::Array(e, _) => self.needs_lg(e, depth + 1),
             Tk::Tuple(a, n) => {
                 (a..a + n).try_fold(0, |l, i| Some(l.max(self.needs_lg(self.tylist[i as usize], depth + 1)?)))
@@ -477,23 +477,23 @@ impl G {
             self.set_gp(t, self.gp(t) | 64);
         }
         // And of all that was made of them.
-        for t in self.base.tys..self.tys.len() as u32 {
+        for t in (self.base.tys..self.tys.len() as u32).map(Ty::at) {
             let list = |a: u32, n: u32| {
                 self.tylist
                     .slice(a as usize, n as usize)
                     .iter()
-                    .fold(0, |x, t| x | self.gp(*t & BASE))
+                    .fold(0, |x, t| x | self.gp(t.base()))
             };
-            let x = match self.tys[t as usize] {
+            let x = match self.tys[t] {
                 Tk::Array(e, _)
                 | Tk::Slice(e)
                 | Tk::Ptr(e)
                 | Tk::FnPtr(e, _)
                 | Tk::Dyn(_, e, _)
                 | Tk::FnDef(_, e)
-                | Tk::Proj(_, e) => self.gp(e & BASE),
+                | Tk::Proj(_, e) => self.gp(e.base()),
                 Tk::Tuple(a, n) => list(a, n),
-                Tk::App(d, a, n) => list(a, n) | self.gp(self.adts[d].ty & BASE),
+                Tk::App(d, a, n) => list(a, n) | self.gp(self.adts[d].ty.base()),
                 _ => 0,
             };
             if x & 64 != 0 {
@@ -524,7 +524,7 @@ impl G {
             if mods(t) != 0 || t < t::STR {
                 return false;
             }
-            t = match self.tys[t as usize] {
+            t = match self.tys[t] {
                 Tk::Proj(it, _) if self.opaque(it) => return self.may_lack_opaque(it),
                 Tk::Tuple(a, n) if n != 0 => self.tylist[(a + n - 1) as usize],
                 Tk::App(a, ..) | Tk::Struct(a)
@@ -559,7 +559,7 @@ impl G {
             if n > 200 {
                 return SIZED;
             }
-            match self.tys[u as usize] {
+            match self.tys[u] {
                 _ if u == t::STR => break LEN_TAIL,
                 Tk::Slice(_) => break LEN_TAIL,
                 Tk::Dyn(..) => break DYN_TAIL,
@@ -568,9 +568,7 @@ impl G {
                 Tk::Proj(it, args) if self.opaque(it) && self.may_lack_opaque(it) => {
                     match self.behind_opaque(it, args) {
                         Some(x) if mods(x) != 0 => break SIZED,
-                        Some(x) if matches!(self.tys[x as usize], Tk::Param(_)) || self.open_proj(x) => {
-                            break OPEN_TAIL
-                        }
+                        Some(x) if matches!(self.tys[x], Tk::Param(_)) || self.open_proj(x) => break OPEN_TAIL,
                         Some(x) => u = x,
                         None => return SIZED,
                     }
@@ -589,7 +587,7 @@ impl G {
                 _ => match self.tail_type(u) {
                     t::UNIT => break SIZED,
                     x if mods(x) != 0 => break SIZED,
-                    x if matches!(self.tys[x as usize], Tk::Param(_)) || self.open_proj(x) => break OPEN_TAIL,
+                    x if matches!(self.tys[x], Tk::Param(_)) || self.open_proj(x) => break OPEN_TAIL,
                     x => u = x,
                 },
             }
@@ -605,8 +603,8 @@ impl G {
             return Some(own);
         }
         let told = || {
-            let end = self.end_of_opaque(it);
-            (end != 0).then(|| self.subst(end - 1, self.tuple_of(args)))
+            let end = Maybe::of_bits(self.end_of_opaque(it)).get();
+            end.map(|end| self.subst(end, self.tuple_of(args)))
         };
         if let Some(end) = told() {
             return Some(end);
@@ -640,7 +638,7 @@ impl G {
             if mods(t) != 0 || t < t::STR {
                 return t::UNIT;
             }
-            match self.tys[t as usize] {
+            match self.tys[t] {
                 Tk::Slice(_) => return self.intern(Tk::Slice(t::UNIT)),
                 Tk::Dyn(..) | Tk::Param(_) | Tk::Proj(..) => return t,
                 _ if t == t::STR => return t,
@@ -662,7 +660,7 @@ impl G {
     pub fn endless_tail(&self, mut t: Ty) -> bool {
         for _ in 0..200 {
             t = self.tail_type(t);
-            if t == t::UNIT || mods(t) != 0 || t < t::NPRIM {
+            if t == t::UNIT || mods(t) != 0 || t.is_prim() {
                 return false;
             }
         }
@@ -671,8 +669,8 @@ impl G {
     /// `t`, or what is behind it if it is an opaque type that may have no size: code is made for that.
     #[inline]
     fn unveiled(&self, mut t: Ty) -> Ty {
-        while mods(t) == 0 && t >= t::NPRIM && t & LOCAL == 0 && self.hasj(t) {
-            match self.tys[t as usize] {
+        while mods(t) == 0 && !t.is_prim() && !t.is_local() && self.hasj(t) {
+            match self.tys[t] {
                 Tk::Proj(it, args) if self.opaque(it) => t = self.reveal(it, args),
                 _ => break,
             }
@@ -681,7 +679,7 @@ impl G {
     }
     /// What the last field of the struct `t` ends in, if that may have no size, or `()`.
     pub fn tail_type(&self, t: Ty) -> Ty {
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::App(a, s, n) => {
                 let x = self.adts[a].tail;
                 if x == t::UNIT {
@@ -709,7 +707,7 @@ impl G {
     /// The str or slice that `t`, which has no size, ends in.
     pub fn end_of(&self, mut t: Ty) -> Ty {
         t = self.unveiled(t);
-        while !(t == t::STR || matches!(self.tys[t as usize], Tk::Slice(_) | Tk::Dyn(..))) {
+        while !(t == t::STR || matches!(self.tys[t], Tk::Slice(_) | Tk::Dyn(..))) {
             t = self.unveiled(self.tail_type(t));
         }
         t
@@ -722,8 +720,8 @@ impl G {
     pub fn is_fat(&self, t: Ty) -> bool {
         // Exactly one pointer level over something without a size.
         mods(t) != 0 && mods(t) >> 3 == 0 && {
-            let b = t & BASE;
-            b >= t::STR && b & LOCAL == 0 && self.tail(b).wrapping_sub(LEN_TAIL) < 2
+            let b = t.base();
+            b >= t::STR && !b.is_local() && self.tail(b).wrapping_sub(LEN_TAIL) < 2
         }
     }
     #[inline]
@@ -746,9 +744,9 @@ impl G {
     /// that is promised to be the other variant ("ABI compatibility" in the docs of fn pointers).
     #[inline]
     pub fn inner(&self, t: Ty) -> Ty {
-        if t < t::NPRIM
+        if t.is_prim()
             || mods(t) != 0
-            || !matches!(self.tys[t as usize], Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..)
+            || !matches!(self.tys[t], Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..)
                 if self.adts[a].thin != 0)
         {
             t
@@ -758,15 +756,15 @@ impl G {
     }
     #[inline]
     fn inner_of(&self, t: Ty) -> Ty {
-        match self.inners[t].load(Relaxed) {
-            0 => self.find_inner(t),
-            x => x - 1,
+        match Maybe::of_bits(self.inners[t].load(Relaxed)).get() {
+            None => self.find_inner(t),
+            Some(x) => x,
         }
     }
     /// Is it known that `inner` gives type `t` itself?
     #[inline]
     pub fn own_inner(&self, t: Ty) -> bool {
-        self.inners[t].load(Relaxed) == t + 1
+        self.inners[t].load(Relaxed) == Maybe::from(Some(t)).bits()
     }
     #[inline(never)]
     fn find_inner(&self, t: Ty) -> Ty {
@@ -776,16 +774,16 @@ impl G {
         }
         // Not before all fields are known.
         if self.adt(t).is_some_and(|a| a.state == FieldsAre::Read) && self.plain(t) {
-            self.inners[t].store(r + 1, Relaxed);
+            self.inners[t].store(Maybe::from(Some(r)).bits(), Relaxed);
         }
         r
     }
     /// One step of `inner`.
     fn thin_field(&self, t: Ty) -> Option<Ty> {
-        if mods(t) != 0 || t < t::NPRIM {
+        if mods(t) != 0 || t.is_prim() {
             return None;
         }
-        let (i, l) = match self.tys[t as usize] {
+        let (i, l) = match self.tys[t] {
             Tk::Struct(i) | Tk::Enum(i) => (i, &[][..]),
             Tk::App(i, s, n) => (i, self.tylist.slice(s as usize, n as usize)),
             _ => return None,
@@ -803,7 +801,7 @@ impl G {
                         || if self.plain(f) {
                             self.layout(f).size != 0
                         } else {
-                            !matches!(self.tys[f as usize], Tk::App(i, ..) if self.is_lang(i, La::PHANTOM))
+                            !matches!(self.tys[f], Tk::App(i, ..) if self.is_lang(i, La::PHANTOM))
                         }
                 };
                 Some((a.f0..a.f0 + a.nf).map(f).find(|x| sized(*x)).unwrap_or_else(|| {
@@ -849,7 +847,7 @@ impl G {
         if mods(t) != 0 {
             return self.deref(t).0 <= MUTREF;
         }
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::FnPtr(_, _) => true,
             Tk::Struct(a) | Tk::App(a, ..) => {
                 self.is_lang(a, La::NON_NULL)
@@ -885,7 +883,7 @@ impl G {
                 return Lx { niche: self.nonnull(0), ..PLAIN };
             }
             // Also of a raw pointer the vtable is always there.
-            return if self.is_fat(t) && self.tail(t & BASE) == DYN_TAIL {
+            return if self.is_fat(t) && self.tail(t.base()) == DYN_TAIL {
                 Lx { niche: self.nonnull(self.pw), ..PLAIN }
             } else {
                 PLAIN
@@ -897,10 +895,10 @@ impl G {
             t::NEVER => return Lx { un: true, ..PLAIN },
             _ => {}
         }
-        if t < t::NPRIM {
+        if t.is_prim() {
             return PLAIN;
         }
-        if let Tk::FnPtr(_, _) = self.tys[t as usize] {
+        if let Tk::FnPtr(_, _) = self.tys[t] {
             return Lx { niche: self.nonnull(0), ..PLAIN };
         }
         self.layout(t);
@@ -987,10 +985,9 @@ impl G {
     #[cold]
     #[inline(never)]
     fn compute_layout(&self, ty: Ty) -> Layout {
-        let i = ty as usize;
         let mut of = vec![];
         let mut x = PLAIN;
-        let l = match self.tys[i] {
+        let l = match self.tys[ty] {
             Tk::Tuple(a, n) => {
                 let p: Vec<Part> = self
                     .tylist
@@ -999,7 +996,7 @@ impl G {
                     .map(|t| self.part(*t))
                     .collect();
                 let l = layout::fields(&p, 0, Shape::Tail, &mut of);
-                self.appoff.publish(i, self.offs.extend(&of));
+                self.appoff.publish(ty, self.offs.extend(&of));
                 (x.niche, x.un) = (l.niche, p.iter().any(|f| f.un));
                 let size = if self.no_size(ty) {
                     of[of.len() - 1] as u64 + p[p.len() - 1].size
@@ -1025,7 +1022,7 @@ impl G {
                     if i <= c.st as usize {
                         NONE
                     } else {
-                        at[i - c.st as usize - 1]
+                        at[i - c.st as usize - 1].bits() // a number among types, see `Clo::at`
                     }
                 };
                 let mut l: Vec<usize> = (0..p.len()).collect();
@@ -1056,7 +1053,7 @@ impl G {
                     size += o as u64 + r.size as u64;
                     align = align.max(al);
                 }
-                self.appoff.publish(i, self.offs.extend(&of));
+                self.appoff.publish(ty, self.offs.extend(&of));
                 self.lay_ok(ty, up(size, align), align)
             }
             Tk::Closure(c, a) => {
@@ -1070,7 +1067,7 @@ impl G {
                     .map(|t| self.part(self.subst(*t, a)))
                     .collect();
                 let l = layout::fields(&p, 0, Shape::Sized, &mut of);
-                self.appoff.publish(i, self.offs.extend(&of));
+                self.appoff.publish(ty, self.offs.extend(&of));
                 (x.niche, x.un) = (l.niche, p.iter().any(|f| f.un));
                 self.lay_ok(ty, l.size, l.lg)
             }
@@ -1118,7 +1115,7 @@ impl G {
                     .collect();
                 let l;
                 (l, x) = self.lay_adt(a, &p, &mut of, ty);
-                self.appoff.publish(i, self.offs.extend(&of));
+                self.appoff.publish(ty, self.offs.extend(&of));
                 l
             }
             // Only as the last field of a struct is this asked: nothing, and then the elements.
@@ -1144,12 +1141,12 @@ impl G {
             _ => fail(0, "type has no size"),
         };
         if x.niche.is_some() || x.un || x.enc.kind != 0 || x.enc.one != NONE {
-            self.lxi.publish(i, self.lxs.extend(&[x.keep()]) + 1);
+            self.lxi.publish(ty, self.lxs.extend(&[x.keep()]) + 1);
         }
         // `align > 1 || size != MAX` marks completion. One that is too large is never complete: it is an error for the
         // instance.
         if l.size as u64 != TOO_LARGE {
-            self.lay.publish(i, l.pack());
+            self.lay.publish(ty, l.pack());
         }
         l
     }
@@ -1159,7 +1156,7 @@ impl G {
         let d = self.disc(v);
         let x = &self.variants[v];
         if x.state == DiscIs::KnownWide {
-            crate::ceval::wide_of(self, x.disc as Ty) as i128
+            crate::ceval::wide_of(self, Ty::of_bits(x.disc as u32)) as i128
         } else {
             d as i128
         }
@@ -1177,7 +1174,7 @@ impl G {
     /// Is `t` an enum without fields, held in a register? May be asked before its layout can be computed.
     #[inline]
     pub fn is_cenum(&self, t: Ty) -> bool {
-        let Tk::Enum(a) = self.tys[t as usize] else {
+        let Tk::Enum(a) = self.tys[t] else {
             return false;
         };
         // The body that is read may be the one that tells what is in the opaque type of a field.
@@ -1197,7 +1194,7 @@ impl G {
             crate::ceval::fields(self, a);
         }
         self.adts[a].drop.is_none()
-            && !crate::fx::wide::is_wide(self.adts[a].repr >> attr::INT)
+            && !self.adts[a].int_type().is_some_and(crate::fx::wide::is_wide)
             && self.adts[a].repr & attr::ALIGNED == 0
             && self.adts[a].np == 0
             && vs().all(|v| v.nfields == 0)
@@ -1225,7 +1222,7 @@ impl G {
     }
     /// Byte offset of a tuple element, or of a field (global index) of an applied generic type.
     pub fn field_off(&self, t: Ty, i: u32) -> u64 {
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::App(a, ..) => {
                 self.layout(t);
                 self.offs[(self.appoff.read(t) + i - self.adts[a].f0) as usize] as u64
@@ -1340,9 +1337,7 @@ impl G {
             // `pattern_type!`: the arguments behind the type say from where to where, both as numbers without a sign. A
             // fat pointer has it in its address.
             else if a.row() != 0 && self.is_lang(a, La::PATTERN) {
-                let Tk::App(_, s, _) = self.tys[ty as usize] else {
-                    unreachable!()
-                };
+                let Tk::App(_, s, _) = self.tys[ty] else { unreachable!() };
                 let at = |i| crate::ceval::wide_of(self, self.tylist[(s + i) as usize]);
                 x.niche = Niche::within(
                     if mods(self.tylist[s as usize]) != 0 {
@@ -1383,11 +1378,10 @@ impl G {
                 .map(|v| self.disc(v as usize))
                 .collect()
         };
-        let int = ad.repr >> attr::INT;
-        let int = if int == 0 {
-            0
-        } else if !crate::fx::wide::is_wide(int) {
+        let int = if let Some(int) = ad.int_type().filter(|int| !crate::fx::wide::is_wide(*int)) {
             self.layout(int).kind
+        } else if ad.int_type().is_none() {
+            0
         } else {
             let small = |v| self.disc128(v as usize).unsigned_abs() < 1 << 62;
             MIXW | ((ad.variants..ad.variants + ad.nvariants).all(small) as u8) << 3

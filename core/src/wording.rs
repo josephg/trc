@@ -170,7 +170,7 @@ impl G {
         if matches!(args, [one] if *one == me) {
             return &[];
         }
-        if of.tok == 0 || (me | args.iter().fold(0, |all, ty| all | ty)) & LOCAL != 0 {
+        if of.tok == 0 || me.is_local() || args.iter().any(|ty| ty.is_local()) {
             return args;
         }
         let is_default = |count: usize| {
@@ -233,7 +233,7 @@ impl G {
 /// What a type is, as in "no method named `f` found for struct `S`".
 #[cold]
 pub fn kind_of(g: &G, ty: Ty) -> &'static str {
-    if ty & LOCAL != 0 && !is_ptr(ty) {
+    if ty.is_local() && !is_ptr(ty) {
         return "type";
     }
     if is_ptr(ty) {
@@ -246,7 +246,7 @@ pub fn kind_of(g: &G, ty: Ty) -> &'static str {
     if ty == t::UNIT {
         return "unit type";
     }
-    match g.tys[ty as usize] {
+    match g.tys[ty] {
         Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => adt_kind(&g.adts[a]),
         Tk::Param(_) => "type parameter",
         Tk::Proj(it, _) if g.opaque(it) => "opaque type",
@@ -276,7 +276,7 @@ pub fn adt_kind(a: &Adt) -> &'static str {
 pub fn kind_of_def(g: &G, x: Def) -> &'static str {
     match dk(x) {
         d::MOD => "module",
-        d::TYPE => g.adt(di(x) as Ty).map_or("builtin type", adt_kind),
+        d::TYPE => g.adt(x.ty()).map_or("builtin type", adt_kind),
         d::VARIANT => match g.variants[di(x)].kind {
             Form::Named => "variant",
             Form::Tuple => "tuple variant",
@@ -301,7 +301,7 @@ pub fn kind_of_def(g: &G, x: Def) -> &'static str {
 pub fn kind_of_fn(f: &Func) -> &'static str {
     if f.has_self {
         "method"
-    } else if f.self_ty != NONE || !f.home.is_own() {
+    } else if f.self_ty != Ty::NONE || !f.home.is_own() {
         "associated function"
     } else {
         "function"
@@ -310,7 +310,7 @@ pub fn kind_of_fn(f: &Func) -> &'static str {
 
 /// The type, if it is one: a field of a table or of `Fx` may say that there is none.
 pub fn if_any(ty: Ty) -> Option<Ty> {
-    (ty != NONE).then_some(ty)
+    (ty != Ty::NONE).then_some(ty)
 }
 
 /// The error where the item `x` of a type, called `sym`, is named from where it cannot be seen.

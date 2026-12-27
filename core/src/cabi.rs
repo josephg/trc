@@ -70,7 +70,7 @@ fn leaves(g: &G, t: Ty, off: u32, f: &mut dyn FnMut(u32, u8)) {
         f(off, HALF);
         return f(off + 8, HALF);
     }
-    match g.tys[t as usize] {
+    match g.tys[t] {
         Tk::Array(e, n) => {
             let z = g.layout(e).size;
             for i in 0..if z == 0 { n.or_many().min(1) } else { n.known() } {
@@ -91,7 +91,7 @@ fn leaves(g: &G, t: Ty, off: u32, f: &mut dyn FnMut(u32, u8)) {
         _ => {
             let (a, args) = (
                 g.adt(t).unwrap(),
-                if let Tk::App(_, s, n) = g.tys[t as usize] {
+                if let Tk::App(_, s, n) = g.tys[t] {
                     g.tylist.slice(s as usize, n as usize)
                 } else {
                     &[]
@@ -118,7 +118,7 @@ fn leaves(g: &G, t: Ty, off: u32, f: &mut dyn FnMut(u32, u8)) {
 }
 /// Is there a vector in it that may travel in a register of vectors?
 fn vectors(g: &G, t: Ty, l: Layout) -> bool {
-    l.size.wrapping_sub(1) < 64 && mods(t) == 0 && t >= t::NPRIM && g.inside(t, attr::SIMD)
+    l.size.wrapping_sub(1) < 64 && mods(t) == 0 && !t.is_prim() && g.inside(t, attr::SIMD)
 }
 #[cold]
 fn no_vectors(g: &G, t: Ty) -> ! {
@@ -166,7 +166,7 @@ pub fn lacking(g: &G, l: &[Ty], ret: Ty, f: FnId) -> Option<(Ty, &'static str)> 
     l.iter()
         .copied()
         .chain([ret])
-        .filter(|t| t & LOCAL == 0 && !g.hasp(*t) && !g.no_size(*t))
+        .filter(|t| !t.is_local() && !g.hasp(*t) && !g.no_size(*t))
         .find_map(|t| {
             let l = g.layout(t);
             if l.size <= 16 || !vectors(g, t, l) || sysv_vectors(g, t, l).0 != By::Wide {
@@ -444,7 +444,7 @@ pub fn callee(g: &G, b: &Ir, c: u32) -> CFn {
     let (f, s, n) = b.gcalls[(c & !GENF) as usize];
     let f = f.expect_fn();
     let l = if n == TUPLE {
-        g.tuple_of(res(g, b.ltres, s))
+        g.tuple_of(res(g, b.ltres, Ty::of_bits(s)))
     } else {
         &b.gargs[s as usize..(s + n) as usize]
     };
@@ -465,16 +465,16 @@ fn no_soft(g: &G, at: u32, l: &[Ty], ret: Ty) {
     fn soft(g: &G, t: Ty, n: u32) -> bool {
         crate::fx::soft::is_soft(t)
             || mods(t) == 0
-                && t >= t::NPRIM
+                && !t.is_prim()
                 && n < 60
                 && !g.hasp(t)
-                && match g.tys[t as usize] {
+                && match g.tys[t] {
                     Tk::Array(e, _) => soft(g, e, n + 1),
                     Tk::Struct(_) | Tk::App(..) => g.all_fields(t).iter().any(|x| soft(g, x.2, n + 1)),
                     _ => false,
                 }
     }
-    if let Some(t) = l.iter().chain([&ret]).find(|t| **t != NONE && soft(g, **t, 0)) {
+    if let Some(t) = l.iter().chain([&ret]).find(|t| **t != Ty::NONE && soft(g, **t, 0)) {
         fail(at, format!("unsupported: `{}` in the signature of an extern fn", g.tyname(*t)));
     }
 }

@@ -117,7 +117,7 @@ impl Fx<'_> {
             .iter()
             .map(|x| {
                 let mut x = *x;
-                if x.ty != NONE {
+                if x.ty != Ty::NONE {
                     x.ty = self.norm(x.ty, true);
                 }
                 x
@@ -201,7 +201,7 @@ impl Fx<'_> {
     }
     fn span(&self, x: &Pn) -> Option<Span> {
         let ty = self.norm(x.ty, true);
-        if ty & LOCAL != 0 {
+        if ty.is_local() {
             return None;
         }
         let (lo, hi) = self.limits_of(ty)?;

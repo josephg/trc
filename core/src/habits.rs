@@ -38,7 +38,7 @@ impl Fx<'_> {
         if g.old.making || !g.mine(end) || !g.lint.may_want(l::unnecessary_transmutes) {
             return;
         }
-        let bytes = |ty: Ty| mods(ty) == 0 && matches!(g.tys[ty as usize], Tk::Array(t::U8, _));
+        let bytes = |ty: Ty| mods(ty) == 0 && matches!(g.tys[ty], Tk::Array(t::U8, _));
         let number = |ty: Ty| is_int(ty) || is_float(ty);
         let vain = bytes(a) && number(b)
             || number(a) && bytes(b)
@@ -70,7 +70,7 @@ impl Fx<'_> {
         {
             return;
         }
-        self.sures.push((q, DOUBLED, ty, ret as i64, 0));
+        self.sures.push((q, DOUBLED, ty, ret.bits() as i64, 0));
         let (from, to) = (self.norm(ty, true), self.norm(ret, true));
         if from == to && mods(from) != 0 && self.der(from).0 == REF {
             self.lnt.as_mut().unwrap().same = (self.p - 1, q);
@@ -90,7 +90,7 @@ impl Fx<'_> {
     /// come out, or a `T`.
     pub(super) fn settle_double(&self, q: u32, ty: Ty, ret: Ty) {
         let (ty, ret) = (self.norm(ty, true), self.norm(ret, true));
-        if mods(ty) == 0 || ty & LOCAL != 0 {
+        if mods(ty) == 0 || ty.is_local() {
             return;
         }
         let (outer, inner) = self.der(ty);
@@ -156,14 +156,14 @@ impl Fx<'_> {
             .iter()
             .map(|t| self.norm(*t, true))
             .collect();
-        if args.iter().any(|t| *t == NONE || t & LOCAL != 0) {
+        if args.iter().any(|t| *t == Ty::NONE || t.is_local()) {
             return false;
         }
         let of = |f: FnId| g.fns[f].of_trait();
         let Some(tr) = of(callee) else { return callee == f };
         // Within its trait: for the same types.
         if callee == f {
-            return (0..g.traits[tr].np).all(|i| args[i as usize] == t::PARAM0 + i as u32);
+            return (0..g.traits[tr].np).all(|i| args[i as usize] == Ty::param(i as u32));
         }
         // A call of a closure has fewer.
         if args.len() < g.traits[tr].np as usize

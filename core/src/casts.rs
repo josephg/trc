@@ -144,7 +144,7 @@ impl Fx<'_> {
         let invalid = || CompileError::new(start, format!("casting `{a}` as `{b}` is invalid")).with_code(606);
 
         // A number whose type is still open is none of the types that `G` knows.
-        let adt = if from & LOCAL == 0 { g.adt(from) } else { None };
+        let adt = if !from.is_local() { g.adt(from) } else { None };
         let drops = |a: &Adt| {
             let is_impl = |i: TImplId| (g.timpls[i].tr, g.timpls[i].args) == (DROP, a.ty);
             a.is_enum() && g.all(&g.timpls).any(is_impl)
@@ -228,7 +228,7 @@ impl Fx<'_> {
                 .marking(Extent::Type)
                 .label(format!("creating a `{b}` requires both an address and {what}"));
             let inner = self.sh(self.der(to).1);
-            let is_param = inner.wrapping_sub(t::PARAM0) < t::NPARAM;
+            let is_param = inner.is_param();
             return if is_param {
                 let param = self.tn(inner);
                 e.note(format!("the type parameter `{param}` is not known to be `Sized`, so this pointer may be wide"))
@@ -291,10 +291,10 @@ impl Fx<'_> {
             return None;
         }
         let mut end = self.sh(inner);
-        while end & LOCAL == 0 && mods(end) == 0 && end >= t::NPRIM && self.g.tail(end) == OPEN_TAIL {
+        while !end.is_local() && mods(end) == 0 && !end.is_prim() && self.g.tail(end) == OPEN_TAIL {
             end = self.g.tail_type(end);
         }
-        let has_tail = |tail: u8| end & LOCAL == 0 && mods(end) == 0 && end >= t::STR && self.g.tail(end) == tail;
+        let has_tail = |tail: u8| !end.is_local() && mods(end) == 0 && end >= t::STR && self.g.tail(end) == tail;
         if !self.opaque_sized(end) {
             Some(("may be", OF_TYPE))
         } else if self.dynamic(end) || has_tail(DYN_TAIL) {

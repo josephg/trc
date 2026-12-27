@@ -13,7 +13,7 @@ impl G {
             let mut next = self.first_impl(tr, h);
             while let Some(c) = next {
                 let im = self.timpls[c];
-                let mut b = vec![NONE; im.np as usize];
+                let mut b = vec![Ty::NONE; im.np as usize];
                 if !im.neg && !l.iter().any(|x: &(TImplId, _)| x.0 == c) && self.matr(im.args, args, &mut b, im.rlx) {
                     l.push((c, b));
                 }
@@ -35,7 +35,7 @@ impl G {
                 self.projs_of(*x, l);
             }
         };
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::Proj(it, a) => {
                 if !self.opaque(it) {
                     l.push((it, a));
@@ -72,7 +72,7 @@ impl G {
         }
         let l = self.heads_for(tr.expect_trait(), args);
         let [(c, binds)] = &l[..] else { return false };
-        if binds.contains(&NONE) {
+        if binds.contains(&Ty::NONE) {
             return false;
         }
         on.push((tr, args));
@@ -93,7 +93,7 @@ impl G {
         if mods(t) != 0 {
             return self.names_adt(self.deref(t).1, adt);
         }
-        if t & LOCAL != 0 {
+        if t.is_local() {
             return false;
         }
         let any = |a: u32, n: u32| {
@@ -102,7 +102,7 @@ impl G {
                 .iter()
                 .any(|x| self.names_adt(*x, adt))
         };
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::Struct(a) | Tk::Enum(a) => a == adt,
             Tk::App(a, s, n) => a == adt || any(s, n),
             Tk::Tuple(a, n) => any(a, n),
@@ -144,7 +144,7 @@ impl G {
         let r = self
             .heads_for(tr.expect_trait(), args)
             .into_iter()
-            .filter(|x| !x.1.contains(&NONE))
+            .filter(|x| !x.1.contains(&Ty::NONE))
             .any(|(c, binds)| {
                 let im = self.timpls[c];
                 for b in self.bounds.slice(im.b0 as usize, im.nb as usize) {
@@ -170,7 +170,7 @@ impl G {
             return false;
         }
         let me = self.trargs(tr.expect_trait(), &args)[0];
-        mods(me) == 0 && matches!(self.tys[me as usize], Tk::App(..))
+        mods(me) == 0 && matches!(self.tys[me], Tk::App(..))
     }
     /// Rejects an impl with a bound on an associated type that is known only if the bound holds, and one with a bound
     /// that asks for ever larger types.
@@ -199,8 +199,8 @@ impl G {
     }
     /// Rejects impl `b`, which `a` specializes, if that is so only if one of both is chosen for the same types.
     pub fn no_circle(&self, a: &TImpl, b: &TImpl) {
-        let mut binds = vec![NONE; b.np as usize];
-        if b.nb == 0 || !self.matr(b.args, a.args, &mut binds, b.rlx) || binds.contains(&NONE) {
+        let mut binds = vec![Ty::NONE; b.np as usize];
+        if b.nb == 0 || !self.matr(b.args, a.args, &mut binds, b.rlx) || binds.contains(&Ty::NONE) {
             return;
         }
         let env = self.bounds.slice(a.b0 as usize, a.nb as usize);
@@ -224,7 +224,7 @@ impl G {
                 fail(b.tok, "cycle detected when computing whether impls specialize one another");
             }
             let [(c, binds)] = &l[..] else { continue };
-            if binds.contains(&NONE) {
+            if binds.contains(&Ty::NONE) {
                 continue;
             }
             let im = self.timpls[*c];

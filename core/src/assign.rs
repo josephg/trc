@@ -79,7 +79,7 @@ impl Fx<'_> {
         self.p = eq + 1;
         let dr = self.dr;
         if self.g.tok(tk) == kw(s::UNDERSCORE) {
-            let e = self.expr(NONE, ND);
+            let e = self.expr(Ty::NONE, ND);
             if self.tl_on && matches!(e.v(), L(..) | Var(_)) {
                 self.tl.pend = None;
             }
@@ -98,7 +98,7 @@ impl Fx<'_> {
         // As the `let` that it stands for keeps what it borrows; all of that ends with the statement.
         let old = if dr { self.begin_let() } else { (0, 0) };
         let longer = self.tl.longer.len();
-        let e = self.expr(NONE, ND);
+        let e = self.expr(Ty::NONE, ND);
         self.tl.not_longer(longer);
         let e = self.given(e);
         if self.tl_on {
@@ -125,7 +125,7 @@ impl Fx<'_> {
         }
         for x in out.l {
             self.p = x.tk;
-            let pl = self.binary(1, NONE, ND);
+            let pl = self.binary(1, Ty::NONE, ND);
             if self.tl_on {
                 self.tl.val = x.node;
                 self.tl.take_as(trail::K::Set);
@@ -384,7 +384,7 @@ impl Fx<'_> {
                 let x = match dk(vd) {
                     d::VARIANT => vd,
                     d::CTOR if !named => vd,
-                    _ if named && dk(td) == d::TYPE && di(td) >= t::NPRIM as usize => match self.g.tys[di(td)] {
+                    _ if named && dk(td) == d::TYPE && di(td) >= t::NPRIM as usize => match self.g.tys[td.ty()] {
                         Tk::Struct(a) => a.def(),
                         _ => Def::NONE,
                     },

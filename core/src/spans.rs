@@ -598,7 +598,7 @@ pub fn arguments_with_bound(g: &G, open: u32, tr: TraitId) -> Vec<u32> {
     let is_method = f.has_self && g.tok(open - 1).kind() == k::IDENT && g.tok(open - 2) == k::DOT;
     let params = g.tylist.slice(f.params as usize, f.nparams as usize);
     let args = list(g, open + 1, open + g.tok(open).payload());
-    let is_it = |ty: Ty| bounded(g, f, Some(tr.into())).is_some_and(|param| ty == t::PARAM0 + param);
+    let is_it = |ty: Ty| bounded(g, f, Some(tr.into())).is_some_and(|param| ty == Ty::param(param));
     let taken = params.iter().skip(is_method as usize).zip(args);
     taken.filter(|(ty, _)| is_it(**ty)).map(|(_, arg)| arg).collect()
 }
@@ -657,7 +657,7 @@ pub fn value_behind_pointer(g: &G, q: u32) -> Option<u32> {
     }
     let (_, (from, n)) = fields_named(g, g.tok(q).payload())?;
     let fields = g.fields.slice(from as usize, n as usize);
-    let is_behind = |field: &Field| g.hasp(field.ty) && field.ty.wrapping_sub(t::PARAM0) >= t::NPARAM;
+    let is_behind = |field: &Field| g.hasp(field.ty) && !field.ty.is_param();
     let index = fields.iter().position(is_behind)?;
     if g.tok(open).kind() == k::LC {
         return value_of_field(g, open, fields[index].name);
@@ -705,11 +705,11 @@ fn bounded_in(g: &G, bounds: &[Bound], tr: Option<Asks>) -> Option<u32> {
         // `T: Trait<Assoc = ..>` where no trait is given.
         let (of, args) = match (tr, b.tr.get()) {
             (Some(tr), Asked::Trait(of)) if tr == of => (of, b.args),
-            (None, Asked::Item(it)) if b.args & LOCAL == 0 => (g.trait_of(it), g.tuple_of(b.args)[0]),
+            (None, Asked::Item(it)) if !b.args.is_local() => (g.trait_of(it), g.tuple_of(b.args)[0]),
             _ => continue,
         };
         let me = g.trargs(of, &args)[0];
-        if let Tk::Param(i) = g.tys[(me & BASE) as usize] {
+        if let Tk::Param(i) = g.tys[me.base()] {
             if param.is_some_and(|other| other != i) {
                 return None;
             }
