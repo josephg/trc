@@ -14254,7 +14254,7 @@ impl<'g> Fx<'g> {
                 self.elem();
             }
             if self.t() == k::RP {
-                self.arity(fun.nparams - skip);
+                self.arity(fun.params_behind(skip));
             }
             let pt = self.g.tylist[(fun.params + i) as usize];
             let pt = if fun.np != 0 { self.inst(pt, gv) } else { pt };
@@ -14552,8 +14552,7 @@ impl<'g> Fx<'g> {
             self.note_taken(f, skip, gv);
         }
         let ns = std::mem::replace(&mut self.nostruct, false);
-        // One whose signature is wrong has no parameters, not even the `self` that is left out here.
-        self.counted = (self.p, fun.nparams.saturating_sub(skip) | (fun.vari as u32) << 31);
+        self.counted = (self.p, fun.params_behind(skip) | (fun.vari as u32) << 31);
         let gt = |t: u32| matches!(t, k::GT | k::SHR);
         let said = if self.tl_on
             && (gt(g.tok(self.p - 1))
@@ -14615,7 +14614,7 @@ impl<'g> Fx<'g> {
                 break;
             }
             if self.t() == k::RP {
-                self.arity(fun.nparams - skip);
+                self.arity(fun.params_behind(skip));
             }
             let mut pt = self.g.tylist[(fun.params + i) as usize];
             if fun.np != 0 {
@@ -14647,7 +14646,7 @@ impl<'g> Fx<'g> {
         }
         let rest = if fun.vari { self.c_rest() } else { vec![] };
         if !self.eat(k::RP) {
-            self.arity(fun.nparams - skip);
+            self.arity(fun.params_behind(skip));
         }
         // Where such a fn is declared nobody asks for it.
         if fun.cabi && fun.body == 0 && self.unsized_(ret) {

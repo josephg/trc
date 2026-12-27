@@ -34,8 +34,10 @@ def one(f):
     for r, how in zip(res, map(' '.join, ways)):
         if r[0] not in (0, 1): return 'CRASH', f, f'{how}: exit {r[0]}: ' + r[1].decode(errors='replace')[:300]
     if re.search(r'^// other bytes without images: ', text, re.M) and res[0][0] == res[1][0] == 0: res[1] = res[0]
-    # Ours are right but for those in folders for wrong ones: the same error both ways would say nothing of the code.
-    if res[0][0] and re.search(r'(^|/)tests/(run|core|realstd|panic)', f): return 'REJECTED', f, res[0][1].decode(errors='replace')[:300]
+    # Ours are right but for those in folders for wrong ones: the same error both ways would say nothing of the code. Some are for one system only,
+    # and as tests some have others in them that do not compile.
+    elsewhere = target and re.search(r'/run_(linux|freebsd|libc)/|/08_mul_usize', f) or '--test' in extra
+    if res[0][0] and not elsewhere and re.search(r'(^|/)tests/(run|core|realstd|panic)', f): return 'REJECTED', f, res[0][1].decode(errors='replace')[:300]
     if res[0] == res[1] and res[-2 if len(res) == 4 else 0] == res[-1]: return 'same' if res[0][0] == 0 else 'same error', f, ''
     if res[1] != res[0]:
         what = [r[1].decode(errors='replace')[:300] if r[0] else f'{len(r[1])} bytes' for r in res[:2]]

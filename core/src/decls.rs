@@ -155,7 +155,7 @@ pub fn trait_bounds(g: &G, i: TraitId) {
     fx.param_bounds(t.gt, &mut sup, true);
     let x = g.traits.at(i);
     (x.b0, x.ns, x.na, x.nb, x.state, x.sized) = (g.bounds.extend(&sup), ns, na, sup.len() as u32, 2, fx.sized);
-    if let Some(m) = sup_cycle(g, i, i, i, &mut vec![]) {
+    if let Some(m) = sup_cycle(g, i, i, i, &mut Default::default()) {
         let t = g.traits[m];
         fail(t.tok, format!("cycle in the supertraits of `{}`", g.name(t.name)));
     }
@@ -211,7 +211,13 @@ pub fn trait_bounds(g: &G, i: TraitId) {
 
 /// Do the supertraits of trait `at`, as far as they are read, lead to `i`? The first trait of the cycle; `min` is that
 /// of the way so far.
-fn sup_cycle(g: &G, i: TraitId, at: TraitId, min: TraitId, seen: &mut Vec<TraitId>) -> Option<TraitId> {
+fn sup_cycle(
+    g: &G,
+    i: TraitId,
+    at: TraitId,
+    min: TraitId,
+    seen: &mut std::collections::HashSet<TraitId, Bh>,
+) -> Option<TraitId> {
     let t = g.traits[at];
     g.bounds
         .slice(t.b0 as usize, t.ns as usize)
@@ -221,10 +227,9 @@ fn sup_cycle(g: &G, i: TraitId, at: TraitId, min: TraitId, seen: &mut Vec<TraitI
             if tr == i {
                 return Some(min);
             }
-            if seen.contains(&tr) {
+            if !seen.insert(tr) {
                 return None;
             }
-            seen.push(tr);
             sup_cycle(g, i, tr, min.min(tr), seen)
         })
 }

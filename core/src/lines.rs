@@ -787,6 +787,8 @@ impl Fx<'_> {
     pub fn drop_line(&mut self, i: usize) {
         let q = match self.ends.iter().rev().find(|x| x.0 as usize <= i).or(self.ends.first()) {
             Some(&(m, s0, close)) if i < s0 as usize || i < m as usize => close,
+            // A body that nobody wrote has no lines.
+            _ if self.p == 0 => return,
             _ => self.p - 1,
         };
         let at = self.pos();
