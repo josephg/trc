@@ -71,7 +71,7 @@ fn calls(g: &G, all: &mut [Defined]) {
         // `given`: the end of what the last macro is given, where attributes may belong to anything.
         let (mut q, mut given) = (a, a);
         while q < b {
-            if context(g, q) {
+            if context(g, q, b) {
                 q += 2;
                 continue;
             }

@@ -1029,9 +1029,10 @@ pub fn regions(g: &G, made: bool) -> Vec<(u32, u32)> {
 pub fn angles(g: &G, q: u32) -> u32 {
     guard(|| g.skip_angles(q)).unwrap_or(q + 1)
 }
-/// Is there one of the pairs at `q` that an expansion begins with, see `X::begin`? They are no tokens.
-pub fn context(g: &G, q: u32) -> bool {
-    if q < X0 || g.tok(q + 1) & 63 != 63 {
+/// Is there one of the pairs at `q` that an expansion begins with, see `X::begin`? They are no tokens. The tokens that
+/// are read end before `end`, and there is one behind each pair: what follows may be of another crate, still at work.
+pub fn context(g: &G, q: u32, end: u32) -> bool {
+    if q < X0 || q + 2 >= end || g.tok(q + 1) & 63 != 63 {
         return false;
     }
     // The first of a pair is where the call is, a number that may end in 63 too: then the pair begins there. Pairs of
@@ -1162,7 +1163,7 @@ fn levels(g: &'static G, made: bool) -> Vec<Rule> {
         // Groups that are open, with their ends.
         let (mut up, mut q) = (vec![(a, b)], a);
         while q < b {
-            if context(g, q) {
+            if context(g, q, b) {
                 q += 2;
                 continue;
             }
@@ -2425,7 +2426,7 @@ impl Text {
         // The body of a fn is to come; where the last item with braces ends.
         let (mut body, mut item) = (false, 0);
         while q < b {
-            if context(g, q) {
+            if context(g, q, b) {
                 q += 2;
                 continue;
             }

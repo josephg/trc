@@ -127,16 +127,16 @@ fn expansions(g: &G) -> Vec<Expansion> {
 }
 fn expansions_in(g: &G, mut p: u32, end: u32, l: &mut Vec<Expansion>) {
     while p < end {
-        if !context(g, p) {
+        if !context(g, p, end) {
             p += 1;
             continue;
         }
         let call = g.tok(p);
-        while p < end && context(g, p) {
+        while p < end && context(g, p, end) {
             p += 2;
         }
         let start = p;
-        while p < end && g.tok(p) & 63 != k::EOF && !context(g, p) {
+        while p < end && g.tok(p) & 63 != k::EOF && !context(g, p, end) {
             p += 1;
         }
         l.push(Expansion { start, end: p, call });
