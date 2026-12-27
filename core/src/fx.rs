@@ -14973,6 +14973,9 @@ impl<'g> Fx<'g> {
         {
             self.const_stable(f);
         }
+        if self.kctx && fun.konst && f >= self.g.base.fns && self.g.feat(crate::mac::STAGED) && !self.of_lib() {
+            self.const_exposed(f);
+        }
         // The expected type is only a hint, so it comes last, for results nothing else determines.
         if fun.np != 0 {
             let mut obliged = obliged;
@@ -15332,6 +15335,23 @@ impl<'g> Fx<'g> {
             return;
         }
         fail(self.p - 1, format!("`{}` is not yet stable as a const fn", self.g.name(self.g.fns[f].name)));
+    }
+    /// In a crate that has `staged_api`: rejects a call of fn `f`, which is `const` only with a feature, in one that
+    /// says of itself that it is so without. That this crate has the feature does not help those who call that one.
+    #[cold]
+    #[inline(never)]
+    fn const_exposed(&self, f: FnId) {
+        let Some(caller) = self.cur.filter(|_| !self.past()) else {
+            return;
+        };
+        if let Some(feature) = crate::collect::exposes(self.g, caller, f) {
+            fail(
+                self.p - 1,
+                format!(
+                    "const function that might be (indirectly) exposed to stable cannot use `#[feature({feature})]`"
+                ),
+            );
+        }
     }
     /// Is the impl of `tr` for `args` not `const`?
     fn plain_impl(&mut self, tr: TraitId, args: Ty) -> bool {
