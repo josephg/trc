@@ -20,8 +20,6 @@ const USES: u8 = 32;
 /// See `Fx::uncover`.
 /// It is not known yet what an opaque type is.
 pub const LATER: &str = "cannot resolve opaque type";
-/// A body has told what its opaque types are, but has to be read again when that is known of the fns that it calls.
-pub const AGAIN: &str = "unsupported: fns whose results are opaque types without a size that call each other";
 const OWN: &str = "unsupported: the value of an opaque type where the fn that defines it knows what it is";
 /// In `Fx::impls`: this one has `?Sized`.
 const UNSIZED: u8 = 8;
@@ -1495,54 +1493,5 @@ impl G {
                 fail(x.tok, "unconstrained opaque type");
             }
         }
-    }
-}
-
-use crate::layouts::{ASKED_IN_VAIN, LEN_TAIL, OWN_OPAQUE};
-
-/// While a body is read: what others have asked in vain comes back when it ends.
-pub struct Asked(Vec<u32>, Vec<(u32, Ty)>);
-
-impl Asked {
-    #[inline]
-    pub fn none() -> Asked {
-        Asked(ASKED_IN_VAIN.take(), OWN_OPAQUE.take())
-    }
-}
-
-impl Drop for Asked {
-    fn drop(&mut self) {
-        ASKED_IN_VAIN.set(std::mem::take(&mut self.0));
-        OWN_OPAQUE.set(std::mem::take(&mut self.1));
-    }
-}
-
-impl Fx<'_> {
-    /// Body `f` was read. Was a pointer in it taken for thin that leads to an opaque type of `f` itself, and that has
-    /// no size? Now this is known, and it has to be read once more.
-    #[inline]
-    pub(super) fn asked_in_vain(&mut self, f: usize) -> bool {
-        !ASKED_IN_VAIN.with_borrow(|all| all.is_empty()) && self.asked_in_vain1(f)
-    }
-    #[cold]
-    fn asked_in_vain1(&mut self, f: usize) -> bool {
-        let g = self.g;
-        let mut is_new = false;
-        for it in ASKED_IN_VAIN.take() {
-            let Some(found) = self.hidt.iter().find(|x| x.0 == it).map(|x| x.1) else {
-                self.publish();
-                fail(g.fns[f].sig, AGAIN);
-            };
-            let lacks_size = mods(found) == 0 && g.tail(found) >= LEN_TAIL;
-            let is_told = OWN_OPAQUE.with_borrow(|own| own.contains(&(it, found)));
-            if lacks_size && !is_told {
-                OWN_OPAQUE.with_borrow_mut(|own| {
-                    own.retain(|x| x.0 != it);
-                    own.push((it, found));
-                });
-                is_new = true;
-            }
-        }
-        is_new
     }
 }

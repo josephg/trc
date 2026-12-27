@@ -61,12 +61,6 @@ pub const UNSET: Layout = Layout { size: u32::MAX, lg: 0, kind: 0 };
 /// arrays of all lengths are never used.
 pub const TOO_LARGE: u64 = (1 << 31) - (1 << 16);
 thread_local!(pub static GENERIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
-thread_local! {
-    /// Opaque types that may have no size, of which this thread has asked in vain what they are: `find_tail`.
-    pub static ASKED_IN_VAIN: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(vec![]) };
-    /// What the opaque types are that the body defines which this thread reads again for that.
-    pub static OWN_OPAQUE: std::cell::RefCell<Vec<(u32, Ty)>> = const { std::cell::RefCell::new(vec![]) };
-}
 thread_local!(static LAYING: std::cell::RefCell<Vec<Ty>> = const { std::cell::RefCell::new(vec![]) });
 /// Runs `f`, which reads the body of a fn. That may need the layout of a type that waits here for what the body tells:
 /// it is no part of itself.
@@ -538,34 +532,6 @@ impl G {
                 Tk::Slice(_) => break LEN_TAIL,
                 Tk::Dyn(..) => break DYN_TAIL,
                 Tk::Struct(a) if self.adts[a as usize].repr & crate::attr::FOREIGN != 0 => break THIN_TAIL,
-                // A pointer to an `impl Trait + ?Sized` has what that needs, though nobody may know what it is.
-                Tk::Proj(it, args) if self.opaque(it) && self.is_relaxed_opaque(self.atys[it as usize].tok) => {
-                    let known = OWN_OPAQUE.with_borrow(|own| own.iter().find(|x| x.0 == it).map(|x| x.1));
-                    let asked = ASKED_IN_VAIN.take();
-                    let found = known.map_or_else(|| guard(|| self.reveal(it, args)), Ok);
-                    ASKED_IN_VAIN.set(asked);
-                    match found {
-                        Ok(x) if mods(x) == 0 => u = x,
-                        Ok(_) => break SIZED,
-                        Err(e) => {
-                            let is_later = [crate::fx::opaque::LATER, crate::fx::opaque::AGAIN].contains(&&e.msg[..]);
-                            // The body that waits for this one may have told it all the same.
-                            let hidden = self.atys[it as usize].hid;
-                            if is_later && hidden != 0 {
-                                let x = self.subst(hidden - 1, self.tuple_of(args));
-                                if mods(x) != 0 {
-                                    break SIZED;
-                                }
-                                u = x;
-                                continue;
-                            }
-                            if is_later {
-                                ASKED_IN_VAIN.with_borrow_mut(|all| all.push(it));
-                            }
-                            return SIZED;
-                        }
-                    }
-                }
                 // Not kept while the fields are not known.
                 Tk::App(a, ..) | Tk::Struct(a) if self.adts[a as usize].state != 2 => return SIZED,
                 Tk::Tuple(a, n)

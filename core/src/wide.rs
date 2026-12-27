@@ -922,11 +922,11 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn fresh_start(&mut self) {
         let w = std::mem::take(&mut self.wides);
-        let l = (self.nolazy, self.deferred);
+        let l = (self.nolazy, self.deferred, self.watching, self.telling);
         let new = Fx::new(self.g);
         let old = std::mem::replace(self, new);
         self.x = old.x;
-        (self.nolazy, self.deferred) = l;
+        (self.nolazy, self.deferred, self.watching, self.telling) = l;
         self.wides = w;
         // Why the body is read stays the same.
         (self.telling, self.watching, self.trial) = (old.telling, old.watching, old.trial);
