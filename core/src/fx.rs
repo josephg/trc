@@ -2366,7 +2366,7 @@ impl<'g> Fx<'g> {
             };
             a
         };
-        if self.g.adts[a].thin == 0 || t & LOCAL == 0 && self.g.own_inner(t) {
+        if self.g.adts[a].thin == Thin::No || t & LOCAL == 0 && self.g.own_inner(t) {
             return t;
         }
         // It may be known by now.
@@ -3122,8 +3122,6 @@ impl<'g> Fx<'g> {
                         hr |= (tk..self.p).any(|q| matches!(self.g.tok(q).kind(), k::AND | k::ANDAND | k::LIFE));
                     }
                     let sized = self.g.traits[b.tr.expect_trait()].is(La::TSIZED);
-                    const PSZ: u8 = La::PSIZED as u8;
-                    const MSZ: u8 = La::MSIZED as u8;
                     if part {
                         self.want(tok(k::NTC, fr::PATH), "the end of a macro fragment");
                     }
@@ -3133,7 +3131,7 @@ impl<'g> Fx<'g> {
                         if me == t::NEVER || me.wrapping_sub(t::PARAM0) >= t::NPARAM {
                             out.push(b);
                         }
-                    } else if matches!(self.g.traits[b.tr.expect_trait()].lang.wrapping_sub(1), PSZ | MSZ) {
+                    } else if matches!(self.g.traits[b.tr.expect_trait()].lang.get(), Some(La::PSIZED | La::MSIZED)) {
                         let i = me.wrapping_sub(t::PARAM0);
                         if i < t::NPARAM {
                             self.rlx |= 1u64.checked_shl(i).unwrap_or(0);
@@ -3998,11 +3996,8 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     fn flows(&mut self, tr: TraitId, args: Ty) -> Option<(CloKind, Ty, Ty)> {
-        let l = self.g.traits[tr].lang;
-        if ![La::FUTURE, La::ITERATOR, La::FUSED, La::COROUTINE, La::AITER]
-            .iter()
-            .any(|x| *x as u8 + 1 == l)
-        {
+        let l = self.g.traits[tr].lang.get()?;
+        if !matches!(l, La::FUTURE | La::ITERATOR | La::FUSED | La::COROUTINE | La::AITER) {
             return None;
         }
         let me = self.trself(tr, args);
@@ -4018,8 +4013,8 @@ impl<'g> Fx<'g> {
             let x = self.clo_of(me);
             (x.kind, x.params, x.ret)
         };
-        let of = G::flow_tr(kind) as u8 + 1;
-        if of != l && !(kind == CloKind::Gen && l == La::FUSED as u8 + 1) {
+        let of = G::flow_tr(kind);
+        if of != l && !(kind == CloKind::Gen && l == La::FUSED) {
             return None;
         }
         Some((
@@ -6096,7 +6091,7 @@ impl<'g> Fx<'g> {
         if n != 0 {
             return if n == 1 { hit } else { Pick::Maybe };
         }
-        if g.traits[tr].lang != 0 && mods(me) == 0 && me & LOCAL == 0 {
+        if g.traits[tr].lang.is_some() && mods(me) == 0 && me & LOCAL == 0 {
             if let Some((kind, r, _)) = self.flows(tr, args) {
                 return if kind.is_coroutine() && {
                     let l = self.pair(args).1;

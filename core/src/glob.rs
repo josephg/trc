@@ -272,6 +272,20 @@ pub enum AliasIs {
 crate::zeroed_by! {
     AliasIs = AliasIs::Unread;
 }
+/// May values of a struct or enum travel as one of its fields, and why? See `G::inner`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Thin {
+    No,
+    /// `repr(transparent)`
+    Transparent,
+    /// An enum like `Option`: one variant may have a value that is never null, the other nothing.
+    LikeOption,
+    Box,
+}
+crate::zeroed_by! {
+    Thin = Thin::No;
+}
 /// How the fields of a struct, a union or a variant are written.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
@@ -314,9 +328,9 @@ pub struct Adt {
     pub fields: u32,
     pub nfields: u32,
     pub kind: Form,
-    pub thin: u8, // may travel as a field of it: 1 `repr(transparent)`, 2 like `Option`, 3 `Box`, see `G::inner`
+    pub thin: Thin,
     pub state: FieldsAre,
-    pub lang: u8,   // index in `LANGS` + 1
+    pub lang: LangBits,
     pub der: u8,    // per `DERIVES`
     pub derive: u8, // bit per builtin trait: derived; from `HAND` on: implemented by hand
     pub repr: u32,  // see `attr::repr`
@@ -350,9 +364,9 @@ impl Adt {
             fields: 0,
             nfields: 0,
             kind: Form::Unit,
-            thin: 0,
+            thin: Thin::No,
             state: FieldsAre::Unread,
-            lang: 0,
+            lang: LangBits::NONE,
             der: 0,
             derive: 0,
             repr: 0,
@@ -379,7 +393,7 @@ impl Adt {
     }
     #[inline(always)]
     pub fn is(&self, lang: La) -> bool {
-        self.lang == lang as u8 + 1
+        self.lang.is(lang)
     }
 }
 /// What `G::note_life` is told about, each with the table that the number is of.
@@ -534,7 +548,7 @@ impl Func {
 /// supertraits, then others.
 #[derive(Clone, Copy)]
 pub struct Trait {
-    pub lang: u8,
+    pub lang: LangBits,
     pub name: u32,
     pub module: u32,
     pub gt: u32,
@@ -562,7 +576,7 @@ pub struct Trait {
 impl Trait {
     #[inline(always)]
     pub fn is(&self, lang: La) -> bool {
-        self.lang == lang as u8 + 1
+        self.lang.is(lang)
     }
     /// `trait A = B;`
     #[inline(always)]

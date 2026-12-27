@@ -749,7 +749,7 @@ impl G {
         if t < t::NPRIM
             || mods(t) != 0
             || !matches!(self.tys[t as usize], Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..)
-                if self.adts[a].thin != 0)
+                if self.adts[a].thin != Thin::No)
         {
             t
         } else {
@@ -791,12 +791,12 @@ impl G {
             _ => return None,
         };
         let a = &self.adts[i];
-        if a.thin == 0 || a.nf == 0 {
+        if a.thin == Thin::No || a.nf == 0 {
             return None;
         }
         let f = |k: u32| self.subst(self.fields[k as usize].ty, l);
         match a.thin {
-            1 => {
+            Thin::Transparent => {
                 // With parameters only a marker is known to be empty.
                 let sized = |f: Ty| {
                     mods(f) != 0
@@ -814,7 +814,7 @@ impl G {
                     }
                 }))
             }
-            2 => {
+            Thin::LikeOption => {
                 let (v, w) = (&self.variants[a.variants as usize], &self.variants[a.variants as usize + 1]);
                 if v.nfields > 1 && w.nfields > 1 {
                     return None;
@@ -837,7 +837,8 @@ impl G {
                 };
                 of(v, w).or_else(|| of(w, v))
             }
-            _ => {
+            // The allocator behind the pointer.
+            Thin::Box | Thin::No => {
                 let y = f(a.f0 + 1);
                 (self.plain(y) && mods(y) == 0 && self.layout(y).size == 0).then(|| f(a.f0))
             }
@@ -854,7 +855,7 @@ impl G {
             Tk::Struct(a) | Tk::App(a, ..) => {
                 self.is_lang(a, La::NON_NULL)
                     || self.is_lang(a, La::NON_ZERO) && self.layout(t).size != 16
-                    || matches!(self.adts[a].thin, 1 | 3)
+                    || matches!(self.adts[a].thin, Thin::Transparent | Thin::Box)
                         && !self.hides(a)
                         && self.thin_field(t).is_some_and(|x| self.never_null(x))
             }

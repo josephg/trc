@@ -1123,12 +1123,11 @@ fn own_lang_items(g: &G) {
     let traits = g.own_traits().map(|i| (i.bits(), g.traits[i].lang, g.traits[i].tok));
     let adts = g.own_adts();
     let adts = adts.map(|i| (i.bits(), g.adts[i].lang, g.adts[i].tok));
-    for (i, lang, tok) in traits.chain(adts).filter(|x| x.1 != 0) {
+    for (i, lang, tok) in traits.chain(adts).filter_map(|x| Some((x.0, x.1.get()?, x.2))) {
         if !g.feat(mac::LANGI) {
             fail(tok, "the attribute `lang` is for the library only");
         }
-        // `lang` is the number in `LANGS` plus 1.
-        let item = &mut g.lang.get_mut()[lang as usize - 1];
+        let item = &mut g.lang.get_mut()[lang as usize];
         if *item != 0 {
             fail(tok, "found duplicate lang item");
         }
@@ -1534,7 +1533,7 @@ fn builtin(g: &G) {
     g.modules.push(Module::default());
     // `trait Clone { fn clone(&self) -> Self; } trait Copy: Clone {}`
     let own = Trait {
-        lang: 0,
+        lang: LangBits::NONE,
         name: lex::s::COPY,
         module: 0,
         gt: 0,

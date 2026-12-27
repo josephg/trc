@@ -460,7 +460,7 @@ impl G {
         let l = self.traits[tr].lang;
         [La::POINTEE, La::DISCR, La::TUPLE, La::DESTRUCT, La::TRYDYN]
             .into_iter()
-            .find(|x| *x as u8 + 1 == l)
+            .find(|x| l.is(*x))
     }
     /// Is this `FnPtr`, which exactly the fn pointers implement?
     pub fn fn_ptr_trait(&self, tr: TraitId) -> bool {

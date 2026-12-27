@@ -106,7 +106,18 @@ struct Mem {
     pieces: Vec<(u32, Cv)>, // the bytes of pointers that are no longer whole, in that order too
     align: u32,
     id: u32,
-    heap: u8, // made by `const_allocate`: 1, `const_make_global` too: 2; 3 of what is gone
+    heap: Heap,
+}
+/// Is an object one that `const_allocate` has made?
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Heap {
+    #[default]
+    No,
+    Allocated,
+    /// And `const_make_global` was called for it.
+    Global,
+    /// It was, but is given back.
+    Gone,
 }
 impl Mem {
     fn reloc(&self, at: usize) -> Result<usize, usize> {
@@ -2483,7 +2494,7 @@ impl Vm<'_> {
     fn extent(&self, within: Within) -> Option<u64> {
         let Some(o) = within.as_object() else {
             let m = self.mem.get(within.as_own()?)?;
-            return (m.heap != 3).then_some(m.bytes.len() as u64);
+            return (m.heap != Heap::Gone).then_some(m.bytes.len() as u64);
         };
         let ob = self.g.ob(o as usize);
         // A static may not have its value yet.
@@ -3459,10 +3470,14 @@ impl Vm<'_> {
             pc += 1;
         };
         if base != 0 {
-            if self.heaps != 0 && self.mem[base..].iter().any(|m| m.heap.wrapping_sub(1) < 2) {
+            if self.heaps != 0
+                && self.mem[base..]
+                    .iter()
+                    .any(|m| matches!(m.heap, Heap::Allocated | Heap::Global))
+            {
                 for m in &mut self.mem[base..] {
-                    if m.heap == 0 {
-                        *m = Mem { heap: 3, ..Mem::default() };
+                    if m.heap == Heap::No {
+                        *m = Mem { heap: Heap::Gone, ..Mem::default() };
                     }
                 }
             } else {
@@ -3537,7 +3552,7 @@ impl Vm<'_> {
                 bytes: vec![0; n],
                 unset: vec![true; n],
                 align: align as u32,
-                heap: 1,
+                heap: Heap::Allocated,
                 ..Mem::default()
             });
             self.heaps += 1;
@@ -3567,32 +3582,32 @@ impl Vm<'_> {
             return Some(p);
         }
         let m = p.within.as_own().and_then(|i| self.mem.get_mut(i));
-        let Some(m) = m.filter(|m| p.v == 0 && m.heap == 1 || m.heap == 2 && free) else {
+        let Some(m) = m.filter(|m| p.v == 0 && m.heap == Heap::Allocated || m.heap == Heap::Global && free) else {
             self.bad(format!("the pointer passed to `{name}` does not point to a heap allocation"))
         };
         if !free {
-            m.heap = 2;
+            m.heap = Heap::Global;
             return Some(p);
         }
-        if m.heap == 2 {
+        if m.heap == Heap::Global {
             self.bad("a global allocation is deallocated in a constant");
         }
         if m.bytes.len() as i64 != l[1].v || m.align as i64 != l[2].v.max((l[2].v == 0) as i64) {
             self.bad("an allocation is freed with another size or alignment in a constant");
         }
-        *m = Mem { heap: 3, ..Mem::default() };
+        *m = Mem { heap: Heap::Gone, ..Mem::default() };
         self.heaps -= 1;
         Some(p)
     }
     /// Moves object `i`, and everything it points to, into the global object list.
     fn publish(&mut self, i: usize, cst: bool, into: u32) -> u32 {
         // The names of the initialiser itself are gone too, unless the value was built in place.
-        let heap = self.mem.get(i).map_or(0, |m| m.heap);
-        if heap == 1 {
+        let heap = self.mem.get(i).map_or(Heap::No, |m| m.heap);
+        if heap == Heap::Allocated {
             self.bad("encountered `const_allocate` pointer in the final value that was not made global");
         }
-        let cst = cst || heap == 2;
-        if i >= self.mem.len() || heap == 3 || heap == 0 && i != 0 && self.gone[i] {
+        let cst = cst || heap == Heap::Global;
+        if i >= self.mem.len() || heap == Heap::Gone || heap == Heap::No && i != 0 && self.gone[i] {
             // `&x` as the value of a block: rustc's borrow checker names that reference, not of a raw pointer.
             let (g, q) = (self.g, self.tok());
             let raw = (self.tk..self.tk + 2).any(|q| g.tok(q) == k::COLON && g.tok(q + 1) == k::STAR);

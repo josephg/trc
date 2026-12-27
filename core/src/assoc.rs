@@ -870,21 +870,18 @@ impl G {
     /// `args` of trait `tr`, if its type is a coroutine that has the trait of itself.
     #[inline]
     pub fn flows(&self, tr: TraitId, args: Ty) -> Option<(CloId, Ty)> {
-        if self.traits[tr].lang == 0 {
+        if self.traits[tr].lang.is_none() {
             None
         } else {
             self.flows1(tr, args)
         }
     }
     fn flows1(&self, tr: TraitId, args: Ty) -> Option<(CloId, Ty)> {
-        let l = self.traits[tr].lang;
-        if ![La::FUTURE, La::ITERATOR, La::FUSED, La::COROUTINE, La::AITER]
-            .iter()
-            .any(|x| *x as u8 + 1 == l)
-        {
+        let l = self.traits[tr].lang.get()?;
+        if !matches!(l, La::FUTURE | La::ITERATOR | La::FUSED | La::COROUTINE | La::AITER) {
             return None;
         }
-        let (me, arg) = if l == La::COROUTINE as u8 + 1 {
+        let (me, arg) = if l == La::COROUTINE {
             self.pair(args)
         } else {
             (args, NONE)
@@ -892,8 +889,8 @@ impl G {
         let (c, a) = self.coro(me)?;
         let x = &self.clos[c];
         let of = Self::flow_tr(x.kind);
-        (of as u8 + 1 == l && (arg == NONE || self.subst(self.pair(x.params).1, self.tuple_of(a)) == arg)
-            || of == La::ITERATOR && l == La::FUSED as u8 + 1)
+        (of == l && (arg == NONE || self.subst(self.pair(x.params).1, self.tuple_of(a)) == arg)
+            || of == La::ITERATOR && l == La::FUSED)
             .then_some((c, a))
     }
     /// The associated type `it` of trait `tr` for one of `kind` with `Clo::ret`.
