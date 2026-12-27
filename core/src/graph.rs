@@ -183,8 +183,8 @@ pub struct Work {
     bound: Vec<u32>,
     /// The places that it has looked at last.
     tested: Vec<u32>,
-    /// What the first arm of the `match` that begins now tests, and where.
-    opening: Option<(u32, u32)>,
+    /// What the pattern tests that begins behind this event, and where.
+    opening: Vec<(u32, u32)>,
     /// What the pattern of an arm has bound while its guard is read.
     pub guard: Vec<u32>,
     /// Around the event: per guard how many closures it is in and what it must leave alone, from where in `held` on.
@@ -297,12 +297,12 @@ impl<'a, 'g> Maker<'a, 'g> {
             }
         }
         for (i, e) in l.iter().enumerate() {
-            if e.k == K::Match && self.notes {
-                self.w.opening = l[i + 1..]
-                    .iter()
-                    .find(|e| !matches!(e.k, K::Alts | K::Alt))
-                    .filter(|e| e.k == K::Test)
-                    .map(|e| (e.tk, e.node));
+            if self.notes && matches!(e.k, K::Match | K::Arm | K::Fails | K::Scrut) {
+                let pattern =
+                    |e: &&Ev| matches!(e.k, K::Test | K::Bind | K::Alts | K::Alt | K::AltEnd | K::Told | K::Nothing);
+                self.w.opening.clear();
+                let tests = l[i + 1..].iter().take_while(pattern).filter(|e| e.k == K::Test);
+                self.w.opening.extend(tests.map(|e| (e.tk, e.node)));
             }
             self.event(i as u32, *e);
             if e.k == K::Guard {
@@ -827,9 +827,6 @@ impl<'a, 'g> Maker<'a, 'g> {
         }
         self.w.gr.sts[from..].rotate_right(1);
         self.w.arm += 1;
-        if self.w.tested.len() == 8 {
-            self.w.tested.remove(0);
-        }
         self.w.tested.push(n);
         // The blocks since then begin one later.
         let (first, cur) = (self.w.first as usize, self.w.cur as usize);
@@ -844,6 +841,23 @@ impl<'a, 'g> Maker<'a, 'g> {
                 b.end += 1;
             }
         }
+    }
+
+    /// All that the next pattern tests is read before the ways part where it matches and where not: a borrow that is in
+    /// use on either conflicts with that. `known` was read already. Gives the places.
+    fn look_ahead(&mut self, known: Option<u32>) -> Vec<u32> {
+        let mut looked = vec![];
+        if self.w.dead {
+            return looked;
+        }
+        for (tk, n) in std::mem::take(&mut self.w.opening) {
+            // What an own `Deref` leads to is asked for once, by the pattern.
+            if !self.nodes[n as usize].over && Some(n) != known && !looked.contains(&n) {
+                self.act(tk, Do::Look, n);
+                looked.push(n);
+            }
+        }
+        looked
     }
 
     // ------------------------------------------------------------ ways
@@ -985,9 +999,11 @@ impl<'a, 'g> Maker<'a, 'g> {
                         self.begins(n);
                     }
                 }
+                let looked = self.look_ahead(None);
                 self.w.before = self.w.cur;
                 self.next();
                 self.pattern();
+                self.w.tested.extend(looked);
             }
             K::Ends => {
                 let t = self.full(e.ty);
@@ -1034,10 +1050,12 @@ impl<'a, 'g> Maker<'a, 'g> {
                 }
             }
             K::Fails => {
+                let looked = self.look_ahead(None);
                 let c = self.ways(i);
                 self.w.fails.push((i, c.no));
                 self.next_from(&c.yes);
                 self.pattern();
+                self.w.tested.extend(looked);
             }
             K::Logic => self.logic(i, e.x == 2),
             K::LogicEnd => self.logic_end(i),
@@ -1053,13 +1071,9 @@ impl<'a, 'g> Maker<'a, 'g> {
             }
             K::Match => {
                 let l = if self.w.dead { vec![] } else { vec![self.w.cur] };
-                let first = self.w.opening.take().filter(|x| !self.w.dead && !self.nodes[x.1 as usize].over);
-                if let Some((tk, n)) = first {
-                    self.act(tk, Do::Look, n);
-                }
-                let looked = first.map(|x| x.1);
+                let looked = self.look_ahead(None);
                 self.enter(l.clone(), l);
-                self.w.frames.last_mut().unwrap().looked = looked;
+                self.w.frames.last_mut().unwrap().looked = looked.first().copied();
                 self.w.tested.extend(looked);
             }
             K::While => {
@@ -1089,8 +1103,15 @@ impl<'a, 'g> Maker<'a, 'g> {
                 self.gather(&mut from);
                 self.jump(end);
                 self.next_from(&from);
+                let known = self.w.frames.last().and_then(|f| f.looked);
+                let looked = self.look_ahead(known);
+                if !looked.is_empty() {
+                    from = vec![self.w.cur];
+                    self.next();
+                }
                 self.w.frames.last_mut().unwrap().from = from;
                 self.pattern();
+                self.w.tested.extend(looked);
             }
             K::Join => self.leave(tk),
             K::Exit => {

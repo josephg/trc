@@ -1,0 +1,56 @@
+#head
+#![allow(warnings)]
+use std::{cell::{Cell, RefCell}, collections::*, fmt::Debug, rc::Rc};
+fn use_<T>(_: T) {} fn c() -> bool { true }
+struct D<'a>(&'a u8); impl<'a> Drop for D<'a> { fn drop(&mut self) {} }
+#[derive(Clone, Copy)] enum E { A(u8, u8), B(u8), C }
+enum L { Cons(u8, Box<L>), Nil }
+fn main() {}
+#end
+ok: fn f(x:&mut E) { let mut v=None; if let E::A(ref mut a,_)=*x { v=Some(a); } drop(v); if let E::B(ref mut a)=*x { *a=1; } }
+ok: fn f(x:&mut E) { let mut v=None; if let E::A(ref mut a,_)=*x { v=Some(a); } else if let E::B(ref mut b)=*x { v=Some(b); } drop(v); }
+ok: fn f(x:&mut E) { let v=match *x { E::A(ref mut a,_) => a, E::B(ref mut b) => b, E::C => return }; *v=1; }
+ok: fn f(x:&mut E) { let v=match x { E::A(a,b) => { if c() { a } else { b } }, E::B(b) => b, E::C => return }; *v=1; }
+ok: fn f(x:&mut E) { let E::A(a,_)=x else { *x=E::C; return }; *a=1; }
+E0503: fn f(x:&mut E) { let mut v=&mut 0; let E::A(ref mut a,_)=*x else { return }; v=a; let E::B(_)=*x else { *v=1; return }; }
+E0503: fn f(x:&mut E) { let mut v=&mut 0; let E::A(ref mut a,_)=*x else { return }; v=a; let E::B(_)=*x else { return }; *v=1; }
+ok: fn f(x:&mut E) { let mut v=&mut 0; let E::A(ref mut a,_)=*x else { return }; *a=1; let E::B(_)=*x else { *v=1; return }; }
+E0503,E0503: fn f(x:&mut E) { let r=&mut *x; match *x { E::A(1,_) => {}, _ => use_(r) } }
+ok: fn f(x:&mut (E,E)) { let r=&mut x.1; match *x { (E::A(..),_) => use_(r), (E::B(_),_) => {}, _ => {} } }
+ok: fn f(x:&mut (E,E)) { let r=&mut x.1; match *x { (E::A(..),_) => use_(r), (E::B(_),E::C) => {}, _ => {} } }
+E0503: fn f(x:&mut (E,E)) { let r=&mut x.1; match *x { (E::B(_),E::C) => {}, (E::A(..),_) => use_(r), _ => {} } }
+E0503: fn f(x:&mut (E,E)) { let r=&mut x.1; if let (E::B(_),E::C)=*x { return } use_(r); }
+ok: fn f(x:&mut (E,E)) { let r=&mut x.1; if let (E::B(_),E::C)=*x { return } }
+ok: fn f(mut x:(E,E)) { let r=&mut x.0; while let (_,E::C)=x { *r=E::C; } }
+E0503: fn f(mut x:(E,E)) { let r=&mut x.0; while let (E::C,_)=x { *r=E::C; } }
+ok: fn f(mut l:&mut L) { while let L::Cons(_,n)=l { l=n; } *l=L::Nil; }
+ok: fn f(mut l:&mut L) { loop { match l { L::Cons(1,n) => l=n, L::Cons(_,n) => { l=&mut **n }, L::Nil => { *l=L::Nil; break } } } }
+E0506 BUT ok: fn f(l:&mut L)->&mut u8 { match l { L::Cons(a,n) if *a==1 => a, L::Cons(_,n) => f(n), L::Nil => { *l=L::Cons(1,Box::new(L::Nil)); f(l) } } }
+ok: fn f(x:Option<String>,y:Option<String>) { match (x,y) { (Some(a),Some(b)) => use_((a,b)), (Some(a),None)|(None,Some(a)) => use_(a), _ => {} } }
+ok: fn f(x:(Option<String>,u8)) { if let (Some(a),1)=x { use_(a); } else { use_(x.0); } }
+ok: fn f(x:(Option<String>,u8)) { if let Some(a)=x.0 { use_(a); } if let 1=x.1 { } }
+E0382: fn f(x:(Option<String>,u8)) { if let Some(a)=x.0 { use_(a); } if let None=x.0 { } }
+E0382: fn f(x:Result<String,u8>) { match x { Ok(s) => drop(s), Err(1) => {}, Err(n) => use_(n) } match x { Err(1) => {}, _ => {} } }
+ok: fn f(mut v:Vec<E>) { for x in &mut v { if let E::A(a,b)=x { std::mem::swap(a,b) } else if let E::B(n)=x { *n+=1 } } }
+ok: fn f(mut v:Vec<E>) { let mut last=None; for x in &mut v { if let E::B(n)=x { last=Some(n) } } if let Some(n)=last { *n=1 } }
+ok: fn f(x:&mut Option<Box<u8>>) { if let Some(b)=x.as_mut() { **b=1 } else { *x=Some(Box::new(1)) } if let Some(b)=x { **b=1 } }
+ok: fn f(x:&RefCell<E>) { match *x.borrow_mut() { E::A(ref mut a,_) if *a>1 => *a=1, E::B(ref mut b) => *b=2, _ => {} } }
+ok: fn f(x:E) { let r; match x { E::A(1,ref a) => r=a, E::A(ref a,_) => r=a, _ => return } use_(r); }
+ok: fn f(m:&mut HashMap<u8,E>) { match m.get_mut(&1) { Some(E::A(a,_)) => *a=1, Some(e @ E::C) => *e=E::B(1), Some(_) => {}, None => { m.insert(1,E::C); } } }
+ok: fn f(s:&mut [u8]) { match s { [a] => *a=1, [a,b] => std::mem::swap(a,b), [a,..,b] => *a=*b, [] => {} } }
+E0503,E0503 BUT E0503: fn f(s:&mut [Option<u8>]) { let r=&mut s[0]; match s { [Some(1),..] => {}, [..,None] => {}, _ => {} } *r=None; }
+ok: fn f(x:&mut E) { let v=&mut 1; if let E::A(1,2)|E::B(3)=*x { *v=2 } else { *v=3 } }
+ok: fn f(x:&mut E,y:&mut E) { let r=&mut *y; if let E::C=*x && let E::A(..)=*r { *r=E::C } else { *r=E::C } }
+E0503: fn f(x:&mut E,y:&mut E) { let r=&mut *y; if let E::C=*x && let E::A(..)=*y { } else { *r=E::C } }
+E0503: fn f(x:&mut E,y:&mut E) { let r=&mut *y; if c() && let E::A(..)=*y { *r=E::C } }
+ok: fn f(x:&mut E,y:&mut E) { let r=&mut *y; if c() && let E::A(..)=*x { *r=E::C } }
+ok: fn f(){ let x=1; let mut t=(D(&x),D(&x)); drop(t.0); drop(t.1); }
+E0506: fn f(){ let mut x=1; let t=(D(&x),D(&x)); drop(t.0); drop(t.1); x=2; }
+ok: fn f(){ let mut x=1; let t=(D(&x),D(&x)); drop(t); x=2; }
+E0506: fn f(){ let mut x=1; let t=(D(&x),D(&x)); let (a,b)=t; drop(a); drop(b); x=2; }
+E0506: fn f(){ let mut x=1; let t=(D(&x),1); let (a,_)=t; drop(a); x=2; }
+E0506: fn f(){ let mut x=1; let mut t=(D(&x),1); drop(t.0); t.0=D(&1); x=2; }
+ok: fn f(){ let mut x=1; { let t=(D(&x),1); drop(t.0); } x=2; }
+ok: fn f(){ let mut x=1; let t=(&x,String::new()); drop(t.1); x=2; }
+E0506: fn f(){ let mut x=1; let t=Some(D(&x)); if let Some(d)=t { drop(d) } x=2; }
+E0506: fn f(){ let mut x=1; let t=Box::new((D(&x),1)); drop(t.0); x=2; }

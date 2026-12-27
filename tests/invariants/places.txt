@@ -19,7 +19,7 @@ ok: fn f(mut x:Box<(u8,u8)>) { let a=&mut x.0; let b=&mut x.1; *a=1; *b=1; }
 lifetime-may-not-live-long-enough: fn f(mut x:&mut u8, y:&mut u8) { let r=&mut *x; x=y; *r=1; }
 E0506: fn f(mut x:Box<u8>) { let r=&mut *x; x=Box::new(1); *r=1; }
 lifetime-may-not-live-long-enough: fn f(mut x:&u8, y:&u8) { let r=&*x; x=y; use_(r); }
-E0503 BUT ok: fn f(x:&mut Result<u8,u8>) { let mut v=None; if let Ok(ref mut a)=*x { v=Some(a); } if let Err(ref mut a)=*x { v=Some(a); } drop(v); }
+E0503: fn f(x:&mut Result<u8,u8>) { let mut v=None; if let Ok(ref mut a)=*x { v=Some(a); } if let Err(ref mut a)=*x { v=Some(a); } drop(v); }
 E0503: fn f(x:&mut u8) { let r=&mut *x; let c=*x; *r=c; }
 ok: fn f(mut a:S) { let r=&a.a; a.b=String::new(); use_(r); }
 E0506: fn f(mut a:S) { let r=&a.a; a=S{a:String::new(),b:String::new()}; use_(r); }
