@@ -191,10 +191,8 @@ pub fn map<S, R: Send>(
             (0..n).map(|i| f(&mut s, i)).collect()
         });
     }
-    struct Out<R>(*mut R);
-    unsafe impl<R: Send> Sync for Out<R> {}
-    let mut v: Vec<R> = Vec::with_capacity(n);
-    let (out, next) = (&Out(v.as_mut_ptr()), AtomicUsize::new(0));
+    let out: Vec<Mutex<Option<R>>> = (0..n).map(|_| Mutex::new(None)).collect();
+    let next = AtomicUsize::new(0);
     par(threads.min(n), |w| {
         let mut s = new(w);
         loop {
@@ -202,15 +200,13 @@ pub fn map<S, R: Send>(
             if i >= n {
                 break;
             }
-            unsafe {
-                out.0.add(i).write(f(&mut s, i));
-            }
+            let r = f(&mut s, i);
+            *out[i].lock().unwrap() = Some(r);
         }
     });
-    unsafe {
-        v.set_len(n);
-    }
-    v
+    out.into_iter()
+        .map(|r| r.into_inner().unwrap().expect("each has been done"))
+        .collect()
 }
 
 // ---- In a project: one pool of threads for all crates, see project.rs.

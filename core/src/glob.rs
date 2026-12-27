@@ -1453,8 +1453,7 @@ impl G {
             e = crate::unicode::more(l);
             return std::str::from_utf8(&l[..e]).unwrap();
         }
-        // Letters, digits and `_`.
-        unsafe { std::str::from_utf8_unchecked(&l[..e]) }
+        std::str::from_utf8(&l[..e]).expect("letters, digits and `_`")
     }
     /// The nominal type definition behind `t`, if any.
     pub fn adt(&self, t: Ty) -> Option<&Adt> {

@@ -285,11 +285,6 @@ pub fn lend(bytes: usize) -> *mut u8 {
     let old = LENT.lock().unwrap().get_mut(&n).and_then(|l| l.pop());
     old.map_or_else(|| reserve(n), |p| p as *mut u8)
 }
-/// The same as `hand_back` for memory that is all 0 again: its pages stay, so that the next one has no faults.
-pub fn hand_back_clean(p: *mut u8, bytes: usize) {
-    let n = bytes.max(1 << 20).next_power_of_two();
-    LENT.lock().unwrap().entry(n).or_default().push(p as usize);
-}
 /// Returns what `lend` has given for `bytes`. Nobody may use it any more.
 pub fn hand_back(p: *mut u8, bytes: usize) {
     let n = bytes.max(1 << 20).next_power_of_two();

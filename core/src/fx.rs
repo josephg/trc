@@ -1101,29 +1101,27 @@ type About = (Vec<(Ref, Ty, u32)>, Vec<(Ref, u32, u32)>, Vec<(Ref, u32, Ty, u32)
 /// A number for each symbol, with room for more. Memory of the system is 0 already, and only the pages with names that
 /// occur are touched.
 struct Scope {
-    l: std::mem::ManuallyDrop<Vec<u32>>,
-    /// Bytes that are lent, if this is for a project, where names come all the time.
-    lent: usize,
+    l: Vec<u32>,
+    /// Does it go to `CLEAN` when it is done? So in a project, where names come all the time.
+    lent: bool,
 }
+/// Lists of zeros that nobody has now.
+static CLEAN: std::sync::Mutex<Vec<Vec<u32>>> = std::sync::Mutex::new(vec![]);
 impl Scope {
     fn new(n: usize) -> Scope {
-        let (l, lent) = if crate::project::on() {
-            let room = (n + (1 << 20)).next_power_of_two();
-            let p = crate::util::lend(room * 4) as *mut u32;
-            (unsafe { Vec::from_raw_parts(p, n, room) }, room * 4)
-        } else {
-            // Room for `own_sym`: the first push would copy all of it.
-            let mut v = vec![0; n + (1 << 13)];
-            v.truncate(n);
-            (v, 0)
-        };
-        Scope { l: std::mem::ManuallyDrop::new(l), lent }
+        let lent = crate::project::on();
+        let old = if lent { CLEAN.lock().unwrap().pop() } else { None };
+        // Room for `own_sym`: the first push would copy all of it.
+        let more = if lent { 1 << 20 } else { 1 << 13 };
+        let mut l = old.unwrap_or_else(|| vec![0; n + more]);
+        l.resize(n, 0);
+        Scope { l, lent }
     }
 }
 impl Drop for Fx<'_> {
     /// Each change of `scope` is noted in `undo`: taken back, all of it is 0.
     fn drop(&mut self) {
-        if self.scope.lent != 0 {
+        if self.scope.lent {
             for (sym, old) in std::mem::take(&mut self.undo).into_iter().rev() {
                 if let Some(x) = self.scope.get_mut(sym as usize) {
                     *x = old;
@@ -1132,7 +1130,7 @@ impl Drop for Fx<'_> {
             if self.g.watched {
                 assert!(self.scope.iter().all(|x| *x == 0), "a name is left in `Fx::scope`");
             }
-            crate::util::hand_back_clean(self.scope.l.as_mut_ptr() as *mut u8, self.scope.lent);
+            CLEAN.lock().unwrap().push(std::mem::take(&mut self.scope.l));
         }
     }
 }

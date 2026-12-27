@@ -274,10 +274,6 @@ pub fn places(dir: &str, name: &str) -> impl Iterator<Item = std::path::PathBuf>
         .filter(|p| std::fs::symlink_metadata(p).map_or(true, |m| m.is_file() && m.uid() == unsafe { geteuid() }))
 }
 
-extern "C" {
-    fn flock(f: i32, how: i32) -> i32;
-}
-
 /// The right to make the image `p`. cargo starts the tests of a crate all at once, and each would make the same images:
 /// so one does, and the others wait for it. The system lets the next one in if a compiler dies.
 struct Maker {
@@ -288,14 +284,11 @@ struct Maker {
 impl Maker {
     /// Waits until nobody else makes `p`, who then may have made it. Where a file cannot be locked it goes without.
     fn of(p: &std::path::Path) -> Maker {
-        use std::os::fd::AsRawFd;
         let mut path = p.as_os_str().to_owned();
         path.push(".lock");
         let lock = std::fs::File::options().create(true).append(true).open(&path).ok();
         if let Some(f) = &lock {
-            while unsafe { flock(f.as_raw_fd(), 2) } != 0
-                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
-            {}
+            while f.lock().is_err_and(|e| e.kind() == std::io::ErrorKind::Interrupted) {}
         }
         Maker { lock, path: path.into() }
     }
@@ -317,7 +310,6 @@ fn settled(
     p: &std::path::Path,
     good: impl Fn(&std::path::Path) -> Option<Arc<Image>>,
 ) -> Option<Arc<Image>> {
-    use std::os::fd::AsRawFd;
     // One at a time in this directory, for as long as it takes to look; where that does not work it goes without.
     let dir = p.parent().and_then(|d| {
         std::fs::File::open(if d.as_os_str().is_empty() {
@@ -328,7 +320,7 @@ fn settled(
         .ok()
     });
     if let Some(d) = &dir {
-        unsafe { flock(d.as_raw_fd(), 2) };
+        let _ = d.lock();
     }
     if let Some(x) = good(p) {
         let _ = std::fs::remove_file(new);
