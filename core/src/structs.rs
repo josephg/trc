@@ -14,7 +14,7 @@ pub fn same_bounds(g: &'static G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
     }
     // From the parameters of the impl to those of the type.
     let mut to = vec![NONE; im.np as usize];
-    if let Tk::App(_, s, n) = g.tys[im.args as usize] {
+    if let Tk::App(_, s, n) = g.tys[im.args] {
         for (i, t) in g.tylist.slice(s as usize, n as usize).iter().enumerate() {
             to[(t - t::PARAM0) as usize] = t::PARAM0 + i as u32;
         }
@@ -44,7 +44,7 @@ pub fn same_bounds(g: &'static G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
 
 /// A parameter that needs no size in type `a` needs none in the impl of `Drop` either.
 fn same_sizes(g: &G, a: AdtId, im: &TImpl) {
-    let Tk::App(_, s, n) = g.tys[(im.args & BASE) as usize] else {
+    let Tk::App(_, s, n) = g.tys[im.args & BASE] else {
         return;
     };
     if im.rlx == !0 || g.in_core(g.adts[a].module) {
@@ -69,7 +69,7 @@ pub fn unions(g: &'static G, fx: &mut fx::Fx) {
         if mods(t) != 0 {
             return true;
         }
-        match g.tys[t as usize] {
+        match g.tys[t] {
             Tk::Tuple(a, n) => (a..a + n).all(|i| fits(g, fx, g.tylist[i as usize])),
             Tk::Array(e, _) => fits(g, fx, e),
             Tk::App(a, ..) if g.is_lang(a, La::MANUALLY) => true,
@@ -243,7 +243,7 @@ pub fn occur(g: &G) {
                 .iter()
                 .fold(0, |m, t| m | of(g, seen, *t, inv))
         };
-        match g.tys[(t & BASE) as usize] {
+        match g.tys[t & BASE] {
             Tk::Param(i) => 1 << i,
             Tk::App(d, a, n) if d >= g.base.adts && !inv => (0..n)
                 .filter(|i| seen[d.behind(g.base.adts) as usize] >> i & 1 != 0)
@@ -318,7 +318,7 @@ pub fn finite(g: &G) {
                 return 0;
             }
             let g = self.g;
-            match g.tys[t as usize] {
+            match g.tys[t] {
                 Tk::Param(i) => 1 << i,
                 Tk::Array(e, _) => self.ty(e),
                 Tk::Tuple(a, n) => g.tylist.slice(a as usize, n as usize).iter().fold(0, |m, t| m | self.ty(*t)),
@@ -351,7 +351,7 @@ pub fn finite(g: &G) {
             if mods(t) != 0 || t < t::NPRIM {
                 return false;
             }
-            match self.g.tys[t as usize] {
+            match self.g.tys[t] {
                 Tk::App(d, a, n) => self.state.get(d.row()) == 1 || any(a, n),
                 Tk::Tuple(a, n) => any(a, n),
                 Tk::Array(e, _) | Tk::Proj(_, e) => self.around(e),
@@ -420,14 +420,14 @@ pub fn packed_tail(g: &G, a: &Adt) {
     let mut t = g.fields[(a.f0 + a.nf) as usize - 1].ty;
     let mut drops = g.nd(t) != 0;
     // What ends in a parameter may have to be dropped, also if this program has no `Drop`.
-    while let Tk::App(d, s, n) = g.tys[t as usize] {
+    while let Tk::App(d, s, n) = g.tys[t] {
         if g.is_lang(d, La::MANUALLY) {
             return;
         }
         let d = &g.adts[d];
         t = g.subst(g.fields[(d.f0 + d.nf) as usize - 1].ty, g.tylist.slice(s as usize, n as usize));
     }
-    drops |= matches!(g.tys[t as usize], Tk::Param(_) | Tk::Proj(..));
+    drops |= matches!(g.tys[t], Tk::Param(_) | Tk::Proj(..));
     if drops {
         fail(
             attr::field_at(g, a, a.nf - 1).0,

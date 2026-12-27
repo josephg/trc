@@ -58,7 +58,7 @@ impl G {
                 t::PARAM0 + 1
             };
         }
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::App(a, ..) => self.adts[a].ty,
             Tk::Dyn(d, _, _) => self.dyn_owner(d),
             Tk::Slice(_) => t::NEVER,
@@ -133,7 +133,7 @@ impl G {
                 .find_map(|t| self.hidden(*t, from))
         };
         let adt = |a: AdtId| Some(&self.adts[a]).filter(|a| !self.open(a.vis) && !self.is_visible(a.vis, from));
-        match self.tys[(t & BASE) as usize] {
+        match self.tys[t & BASE] {
             Tk::Struct(a) | Tk::Enum(a) => adt(a),
             Tk::App(a, s, n) => adt(a).or_else(|| list(s, n)),
             Tk::Tuple(s, n) => list(s, n),
@@ -162,7 +162,7 @@ impl G {
         }
         let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().find_map(|t| self.not_pub(*t));
         let adt = |a: AdtId| Some(&self.adts[a]).filter(|x| a >= self.base.adts && x.vis != 0);
-        match self.tys[(t & BASE) as usize] {
+        match self.tys[t & BASE] {
             Tk::Struct(a) | Tk::Enum(a) => adt(a),
             Tk::App(a, s, n) => adt(a).or_else(|| list(s, n)),
             Tk::Tuple(s, n) => list(s, n),
@@ -182,7 +182,7 @@ impl G {
                 .iter()
                 .find_map(|t| self.private_proj(*t))
         };
-        match self.tys[(t & BASE) as usize] {
+        match self.tys[t & BASE] {
             Tk::Proj(i, e) => {
                 let own = self.atys[i].of.as_trait().filter(|tr| *tr >= self.base.traits);
                 let private = own.map(|tr| &self.traits[tr]);
@@ -210,7 +210,7 @@ impl G {
                 .iter()
                 .fold(v, |v, t| self.dyn_area(*t, v))
         };
-        match self.tys[(t & BASE) as usize] {
+        match self.tys[t & BASE] {
             Tk::App(_, s, n) | Tk::Tuple(s, n) => list(s, n),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.dyn_area(e, v),
             Tk::Dyn(..) => self.dyn_bounds(t & BASE).iter().filter(|b| b.tr.is_trait()).fold(v, |v, b| {

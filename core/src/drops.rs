@@ -362,7 +362,7 @@ impl Fx<'_> {
     /// The closure that future `t` may have to keep, see `G::room`.
     #[cold]
     fn lender(&self, t: Ty, closure: CloId) -> Ty {
-        let Tk::Closure(_, a) = self.g.tys[t as usize] else {
+        let Tk::Closure(_, a) = self.g.tys[t] else {
             unreachable!()
         };
         self.g.intern(Tk::Closure(closure, a))
@@ -393,7 +393,7 @@ impl Fx<'_> {
                     _ => true,
                 }
             }
-            Lt::Link(_) if t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) => {
+            Lt::Link(_) if t & LOCAL == 0 && matches!(self.g.tys[t], Tk::Closure(..)) => {
                 if self.pclos.is_empty() {
                     self.g.needs_drop(t)
                 } else {
@@ -409,7 +409,7 @@ impl Fx<'_> {
     /// Does a type that is not `Copy`, and needs drop only if a parameter does, have a part of which the bounds here do
     /// not say that it is `Copy`?
     fn nd_open(&self, t: Ty) -> bool {
-        match self.g.tys[t as usize] {
+        match self.g.tys[t] {
             Tk::Array(e, _) => self.nd(e),
             Tk::Tuple(..) | Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => {
                 self.g.drop_fields(t).iter().any(|x| self.nd(x.2))

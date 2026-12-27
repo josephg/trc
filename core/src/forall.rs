@@ -114,7 +114,7 @@ impl<'g> Fx<'g> {
         if im.dfl
             || im.par.is_some()
             || v.is_none()
-            || !matches!(g.tys[(v.ty() & BASE) as usize], Tk::Param(_))
+            || !matches!(g.tys[v.ty() & BASE], Tk::Param(_))
             || mods(v.ty()) != 0
         {
             return None;
@@ -288,7 +288,7 @@ impl<'g> Fx<'g> {
         params
             .iter()
             .zip(g.tuple_of(wanted))
-            .any(|(is, want)| by_ref(*want) && mods(*is) == 0 && matches!(g.tys[*is as usize], Tk::Param(_)))
+            .any(|(is, want)| by_ref(*want) && mods(*is) == 0 && matches!(g.tys[*is], Tk::Param(_)))
     }
     /// `b` is a bound of `im`, which is for `args`. Its trait is named at `at`, with some of the lifetimes `names`,
     /// which may be any. Does no impl prove that?
@@ -388,7 +388,7 @@ impl<'g> Fx<'g> {
         let t = self.norm(t, false);
         let other = match self.lk_any(t) {
             Lt::Opq(i, x) if i == it => Some(x),
-            _ if t & LOCAL == 0 && mods(t) == 0 => match self.g.tys[t as usize] {
+            _ if t & LOCAL == 0 && mods(t) == 0 => match self.g.tys[t] {
                 Tk::Proj(i, x) if i == it => Some(x),
                 _ => None,
             },
@@ -461,7 +461,7 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let it = match self.lk_any(f) {
             Lt::Opq(it, _) => it,
-            _ if f & LOCAL == 0 && mods(f) == 0 => match g.tys[f as usize] {
+            _ if f & LOCAL == 0 && mods(f) == 0 => match g.tys[f] {
                 Tk::Proj(it, _) => it,
                 _ => return true,
             },

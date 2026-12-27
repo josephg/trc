@@ -150,7 +150,7 @@ impl Cx<'_> {
             Ctor::Only => self.fields(col, NONE),
             Ctor::Variant(v) => self.fields(col, *v),
             Ctor::Seq(a, b, _) => {
-                let (Tk::Array(el, _) | Tk::Slice(el)) = self.g.tys[col.ty as usize] else {
+                let (Tk::Array(el, _) | Tk::Slice(el)) = self.g.tys[col.ty] else {
                     return vec![];
                 };
                 vec![behind(el, col.valid); (a + b) as usize]
@@ -210,7 +210,7 @@ impl Cx<'_> {
             }
             return (present, missing, empty);
         }
-        match g.tys[ty as usize] {
+        match g.tys[ty] {
             _ if g.adt(ty).is_some_and(|a| a.is_enum()) => {
                 let a = *g.adt(ty).unwrap();
                 let is_open = a.der & crate::attr::OPEN != 0 && self.open_enum(ty);
@@ -359,7 +359,7 @@ impl Cx<'_> {
             Ctor::Seq(a, _, true) => {
                 let (mut start, mut end) = parts.split_at(a as usize);
                 // The length of an array is known: `[x, _, ..]` is `[x, ..]`.
-                if matches!(g.tys[col.ty as usize], Tk::Array(..)) {
+                if matches!(g.tys[col.ty], Tk::Array(..)) {
                     while let [others @ .., last] = start {
                         if !last.is_wild {
                             break;

@@ -289,7 +289,7 @@ impl Cx<'_> {
             _ => {}
         }
         let g = self.g;
-        match g.tys[c.ty as usize] {
+        match g.tys[c.ty] {
             _ if c.ty == t::NEVER => {
                 if c.valid || c.top {
                     None
@@ -434,7 +434,7 @@ impl Cx<'_> {
         let g = self.g;
         // What is in a union need not be a value of its type.
         let col = |ty: Ty| Col { ty, valid: c.valid && !g.is_union(c.ty), top: false };
-        let (a, args): (AdtId, &[Ty]) = match g.tys[c.ty as usize] {
+        let (a, args): (AdtId, &[Ty]) = match g.tys[c.ty] {
             Tk::Tuple(a, n) => return g.tylist.slice(a as usize, n as usize).iter().map(|t| col(*t)).collect(),
             Tk::App(a, s, n) => (a, g.tylist.slice(s as usize, n as usize)),
             Tk::Struct(a) | Tk::Enum(a) => (a, &[]),
@@ -474,7 +474,7 @@ impl Cx<'_> {
     /// Is the enum `ty` one of another crate with `#[non_exhaustive]`?
     fn open_enum(&self, ty: Ty) -> bool {
         let g = self.g;
-        let i = match g.tys[ty as usize] {
+        let i = match g.tys[ty] {
             Tk::App(a, ..) | Tk::Enum(a) => a,
             _ => return false,
         };
@@ -490,7 +490,7 @@ impl Cx<'_> {
         }
         let g = self.g;
         let c = Col { ty, valid: true, top: false };
-        match g.tys[ty as usize] {
+        match g.tys[ty] {
             Tk::Array(e, n) => !n.is_zero() && self.empty(e, depth + 1),
             Tk::Tuple(..) | Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => {
                 if let Some(a) = g.adt(ty).filter(|a| a.is_enum()) {
@@ -504,7 +504,7 @@ impl Cx<'_> {
     }
     fn fields_of(&self, c: Col, v: u32, depth: u32) -> bool {
         let g = self.g;
-        let (a, args): (AdtId, &[Ty]) = match g.tys[c.ty as usize] {
+        let (a, args): (AdtId, &[Ty]) = match g.tys[c.ty] {
             Tk::Tuple(a, n) => return g.tylist.slice(a as usize, n as usize).iter().any(|t| self.empty(*t, depth + 1)),
             Tk::App(a, s, n) => (a, g.tylist.slice(s as usize, n as usize)),
             Tk::Struct(a) | Tk::Enum(a) => (a, &[]),

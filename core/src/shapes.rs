@@ -49,7 +49,7 @@ impl Shape {
         }
         let adt = match dk(def) {
             d::CTOR => AdtId::of(def),
-            d::TYPE => match g.tys[di(def)] {
+            d::TYPE => match g.tys[di(def) as Ty] {
                 Tk::Struct(a) | Tk::App(a, ..) => a,
                 _ => return None,
             },

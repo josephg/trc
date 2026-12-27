@@ -820,7 +820,7 @@ impl Fx<'_> {
                 let vd = if nx == k::LC { braced(td, vd) } else { vd };
                 let td = self.unalias(td);
                 let x = if nx == k::LC && dk(vd) != d::VARIANT {
-                    match (dk(td) == d::TYPE && di(td) >= t::NPRIM as usize).then(|| self.g.tys[di(td)]) {
+                    match (dk(td) == d::TYPE && di(td) >= t::NPRIM as usize).then(|| self.g.tys[di(td) as Ty]) {
                         Some(Tk::Struct(a)) => a.def(),
                         _ => fail(start, "expected struct pattern"),
                     }
@@ -1677,10 +1677,7 @@ impl Fx<'_> {
             let (from, args, at) = (self.tl.path, self.tl.of_const, self.tl.pp);
             self.tl_constant(c, from, args, ty, at);
         }
-        if self.g.hasj(ty)
-            && ty & LOCAL == 0
-            && matches!(self.g.tys[(ty & BASE) as usize], Tk::Proj(it, _) if self.g.opaque(it))
-        {
+        if self.g.hasj(ty) && ty & LOCAL == 0 && matches!(self.g.tys[ty & BASE], Tk::Proj(it, _) if self.g.opaque(it)) {
             fail(tk, format!("opaque type `{}` cannot be used in patterns", self.g.tyname(ty)));
         }
         if !self.matchable(ty) {
@@ -1850,7 +1847,7 @@ impl Fx<'_> {
             return self.is_num(r, ty, v, fl);
         }
         let part = |c: Cv, o: u32| if let Cv::At(q, off) = c { Cv::At(q, off + o) } else { c };
-        match g.tys[ty as usize] {
+        match g.tys[ty] {
             Tk::Tuple(a, n) => {
                 let (p, o) = self.place(e);
                 let nd = self.pnote(pn::REC, ty, n as i128, 0);
@@ -1946,7 +1943,7 @@ impl Fx<'_> {
         if to == t::STR {
             return self.bytes_pat(e, &obj(r.0).bytes[r.1 as usize..(r.1 + n) as usize], true, fl);
         }
-        let Tk::Slice(el) = g.tys[to as usize] else {
+        let Tk::Slice(el) = g.tys[to] else {
             fail(tk, format!("cannot use unsized non-slice type `{}` in constant patterns", g.tyname(to)))
         };
         let F(p, len) = self.deref(e).v() else { unreachable!() };
@@ -1977,7 +1974,7 @@ impl Fx<'_> {
         if ty < t::NPRIM {
             return true;
         }
-        match g.tys[ty as usize] {
+        match g.tys[ty] {
             Tk::Array(e, _) | Tk::Slice(e) => self.matchable(e),
             Tk::Tuple(a, n) => g.tylist.slice(a as usize, n as usize).iter().all(|t| self.matchable(*t)),
             Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => self

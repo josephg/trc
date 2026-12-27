@@ -79,7 +79,7 @@ impl Fx<'_> {
         if !(g.in_lib(a.module) && FREES.contains(&g.name(a.name)) || g.own(a.tok) && marked()) {
             return None;
         }
-        match g.tys[t as usize] {
+        match g.tys[t] {
             Tk::App(_, s, n) => Some(g.tylist.slice(s as usize, n as usize)),
             _ => Some(&[]),
         }

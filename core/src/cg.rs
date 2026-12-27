@@ -736,7 +736,7 @@ where
         self.rows.clear();
         self.steps.clear();
         let (rows, own) = (g.unwind, Seat { r: me, off: vec![0] });
-        if let Tk::Array(e, n) = g.tys[t as usize] {
+        if let Tk::Array(e, n) = g.tys[t] {
             let (target, o) = g.drop_target(e, self.depth + 1);
             self.movi(x, g.count(n) as i64);
             if rows {
@@ -897,7 +897,7 @@ where
         };
         let room = if al == u8::MAX {
             0
-        } else if let Tk::Array(e, _) = g.tys[t as usize] {
+        } else if let Tk::Array(e, _) = g.tys[t] {
             copy(e)
         } else {
             g.clone_fields(t).iter().map(|f| copy(f.2)).max().unwrap_or(0)
@@ -941,7 +941,7 @@ where
                 s.mem(true, KPTR, Self::R1, Self::B, 8);
             }
         };
-        if let Tk::Array(e, n) = g.tys[t as usize] {
+        if let Tk::Array(e, n) = g.tys[t] {
             self.movi(x, g.count(n) as i64);
             if g.unwind && g.needs_drop(e) {
                 let (f, o) = g.drop_target(e, self.depth + 1);
@@ -2563,7 +2563,7 @@ where
             let m = self.fl.remove(1).0;
             self.drop1(b, m);
         }
-        match g.tys[t as usize] {
+        match g.tys[t] {
             Tk::FnPtr(l, _) if f == FPTR || !g.is_c(t) => {
                 self.csig = g.ptr_csig(l, if f == FPTR { rest } else { &[] });
                 self.fl.remove(0);

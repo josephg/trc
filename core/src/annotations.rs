@@ -46,7 +46,7 @@ impl Fx<'_> {
                 .adt(fun.self_ty)
                 .filter(|_| fun.home.is_own() && fun.self_ty != NONE)
                 .and_then(|a| {
-                    let Tk::App(adt, from, n) = g.tys[fun.self_ty as usize] else {
+                    let Tk::App(adt, from, n) = g.tys[fun.self_ty] else {
                         return None;
                     };
                     let at = g

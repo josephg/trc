@@ -10,7 +10,7 @@ fn last_of(g: &G, mut t: Ty) -> Ty {
         if t < t::NPRIM {
             return t;
         }
-        if let Tk::Tuple(first, n) = g.tys[t as usize] {
+        if let Tk::Tuple(first, n) = g.tys[t] {
             if n == 0 {
                 return t::UNIT;
             }
@@ -86,7 +86,7 @@ pub fn argument_with(g: &G, f: FnId, param: u32, close: u32) -> Option<u32> {
 /// Of which struct in `ty` is `Self` an argument that needs a size?
 #[cold]
 pub fn needs_self(g: &G, ty: Ty) -> Option<AdtId> {
-    match g.tys[(ty & BASE) as usize] {
+    match g.tys[ty & BASE] {
         Tk::App(adt, first, n) => {
             let args = g.tylist.slice(first as usize, n as usize);
             let is_own = |(i, arg): (usize, &Ty)| *arg == t::PARAM0 && !relaxed(g, adt, i as u32);
@@ -116,7 +116,7 @@ impl Fx<'_> {
         let mut t = last_of(g, t);
         // An impl may say what a projection is, for all parameters (zerocopy names the fields of a struct so).
         while is_open(t) {
-            let Tk::Proj(it, args) = g.tys[t as usize] else {
+            let Tk::Proj(it, args) = g.tys[t] else {
                 return true;
             };
             match g.type_by_impl(it, args, l, 0) {
@@ -209,7 +209,7 @@ impl Fx<'_> {
         if value && (last_of(g, t).wrapping_sub(t::PARAM0) < t::NPARAM && open(t) || is_told()) {
             self.reject_unsized(t, l, tk);
         }
-        match g.tys[t as usize] {
+        match g.tys[t] {
             Tk::App(a, s, n) => {
                 for i in 0..n {
                     let x = g.tylist[(s + i) as usize];

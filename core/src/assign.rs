@@ -384,7 +384,7 @@ impl Fx<'_> {
                 let x = match dk(vd) {
                     d::VARIANT => vd,
                     d::CTOR if !named => vd,
-                    _ if named && dk(td) == d::TYPE && di(td) >= t::NPRIM as usize => match self.g.tys[di(td)] {
+                    _ if named && dk(td) == d::TYPE && di(td) >= t::NPRIM as usize => match self.g.tys[di(td) as Ty] {
                         Tk::Struct(a) => a.def(),
                         _ => Def::NONE,
                     },

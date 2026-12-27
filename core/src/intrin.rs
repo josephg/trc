@@ -66,10 +66,10 @@ impl Fx<'_> {
         if self.dead || (a | f | h) & LOCAL != 0 || g.hasp(a) || g.hasc(a) || self.nd(a) {
             return None;
         }
-        let (Tk::FnDef(f, fa), Tk::FnDef(h, ha)) = (g.tys[(f & BASE) as usize], g.tys[(h & BASE) as usize]) else {
+        let (Tk::FnDef(f, fa), Tk::FnDef(h, ha)) = (g.tys[f & BASE], g.tys[h & BASE]) else {
             return None;
         };
-        let (s, n) = match g.tys[(a & BASE) as usize] {
+        let (s, n) = match g.tys[a & BASE] {
             Tk::Tuple(s, n) => (s, n),
             _ if g.is_unit(a) => (0, 0),
             _ => return None,
@@ -727,7 +727,7 @@ impl Fx<'_> {
     fn order(&self, gv: u32) -> u32 {
         let t = self.sh(self.ltl[gv as usize]);
         match if t & LOCAL == 0 && mods(t) == 0 {
-            self.g.tys[t as usize]
+            self.g.tys[t]
         } else {
             Tk::Prim
         } {
@@ -755,7 +755,7 @@ impl Fx<'_> {
                     && ty & LOCAL == 0
                     && !self.is_param(ty)
                     && matches!(
-                        self.g.tys[ty as usize],
+                        self.g.tys[ty],
                         Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) | Tk::Array(..) | Tk::Tuple(..) | Tk::Closure(..)
                     ))
         {

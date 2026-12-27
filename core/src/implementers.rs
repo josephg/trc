@@ -317,7 +317,7 @@ impl Sort {
         if mods(ty) != 0 {
             return Sort::Pointer;
         }
-        match g.tys[ty as usize] {
+        match g.tys[ty] {
             Tk::Prim => match ty {
                 t::BOOL => Sort::Bool,
                 t::CHAR => Sort::Char,
@@ -372,7 +372,7 @@ impl Kind {
     fn behind_pointers(&self, g: &G) -> (Ty, Sort) {
         let mut ty = self.ty;
         while ty != NONE {
-            ty = match g.tys[(ty & BASE) as usize] {
+            ty = match g.tys[ty & BASE] {
                 Tk::Ptr(of) => of,
                 _ if mods(ty) != 0 => ty & BASE,
                 _ => return (ty, Sort::of(g, ty)),

@@ -708,7 +708,7 @@ fn bounded_in(g: &G, bounds: &[Bound], tr: Option<Asks>) -> Option<u32> {
             _ => continue,
         };
         let me = g.trargs(of, &args)[0];
-        if let Tk::Param(i) = g.tys[(me & BASE) as usize] {
+        if let Tk::Param(i) = g.tys[me & BASE] {
             if param.is_some_and(|other| other != i) {
                 return None;
             }

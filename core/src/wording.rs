@@ -245,7 +245,7 @@ pub fn kind_of(g: &G, ty: Ty) -> &'static str {
     if ty == t::UNIT {
         return "unit type";
     }
-    match g.tys[ty as usize] {
+    match g.tys[ty] {
         Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => adt_kind(&g.adts[a]),
         Tk::Param(_) => "type parameter",
         Tk::Proj(it, _) if g.opaque(it) => "opaque type",

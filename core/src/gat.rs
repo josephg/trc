@@ -162,7 +162,7 @@ impl Fx<'_> {
         while mods(t) != 0 {
             t = g.deref(t).1;
         }
-        match g.tys[t as usize] {
+        match g.tys[t] {
             Tk::App(_, s, n) | Tk::Tuple(s, n) => {
                 for i in s..s + n {
                     self.wf_own(g.tylist[i as usize], tk);

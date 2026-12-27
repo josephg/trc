@@ -152,7 +152,7 @@ impl G {
             return vec![];
         }
         let list = |from: u32, n: u32| self.tylist.slice(from as usize, n as usize).to_vec();
-        match self.tys[ty as usize] {
+        match self.tys[ty] {
             Tk::Tuple(from, n) => list(from, n),
             Tk::Array(part, _) | Tk::Slice(part) => vec![part],
             // What is derived asks it of the arguments.
@@ -172,7 +172,7 @@ impl G {
                 }
             }
             Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if tr > CLONE => {
-                let args = if let Tk::App(_, from, n) = self.tys[ty as usize] {
+                let args = if let Tk::App(_, from, n) = self.tys[ty] {
                     list(from, n)
                 } else {
                     vec![]

@@ -52,7 +52,7 @@ pub fn items(g: &G, b: &Ir, dead: bool, out: &mut Vec<Item>) {
             op::JMP | op::RET | op::RETG | op::TRAP => on = false,
             _ if !on => {}
             op::ACONST | op::ACADDR => out.push(Item::Const(ConstId::at(i.a), ty(i.b))),
-            op::FNADDR if i.a == 0 => match g.tys[ty(i.b) as usize] {
+            op::FNADDR if i.a == 0 => match g.tys[ty(i.b)] {
                 Tk::FnDef(f, a) => out.push(Item::Fn(f.into(), a)),
                 Tk::Closure(c, a) => out.push(Item::Fn(CallableBits::closure(c), a)),
                 _ => {}
@@ -220,7 +220,7 @@ impl Walk {
                         self.todo.push(Item::Fn(f.into(), s.iargs));
                     }
                 }
-                if let Tk::Array(e, _) | Tk::Slice(e) = g.tys[t as usize] {
+                if let Tk::Array(e, _) | Tk::Slice(e) = g.tys[t] {
                     self.todo.push(Item::Drop(e));
                 }
                 if g.is_box(t) {
@@ -233,7 +233,7 @@ impl Walk {
             Item::Table(t, o) => {
                 let (t, o) = g.unsized_end(t, o);
                 self.todo.push(Item::Drop(t));
-                match g.tys[t as usize] {
+                match g.tys[t] {
                     Tk::Closure(c, a) => return self.todo.push(Item::Fn(CallableBits::closure(c), a)),
                     Tk::FnDef(f, a) => return self.todo.push(Item::Fn(f.into(), a)),
                     _ => {}
@@ -290,7 +290,7 @@ impl Walk {
     /// Is something of the program in this type, so that a fn of a library with it may name constants of the program?
     fn own(&self, t: Ty) -> bool {
         let g = self.g;
-        match g.tys[(t & BASE) as usize] {
+        match g.tys[t & BASE] {
             Tk::Struct(a) | Tk::Enum(a) => a >= g.base.adts,
             Tk::App(a, s, n) => a >= g.base.adts || g.tylist.slice(s as usize, n as usize).iter().any(|t| self.own(*t)),
             Tk::Tuple(s, n) => g.tylist.slice(s as usize, n as usize).iter().any(|t| self.own(*t)),
@@ -311,7 +311,7 @@ impl Walk {
                 while mods(t) != 0 {
                     t = g.deref(t).1;
                 }
-                match g.tys[t as usize] {
+                match g.tys[t] {
                     Tk::Closure(c, a) => self.todo.push(Item::Fn(CallableBits::closure(c), a)),
                     Tk::FnDef(h, a) => self.todo.push(Item::Fn(h.into(), a)),
                     _ => {}
@@ -326,7 +326,7 @@ impl Walk {
         if g.flat(t) {
             return;
         }
-        let parts = match g.tys[t as usize] {
+        let parts = match g.tys[t] {
             Tk::Array(e, _) => vec![e],
             _ => g.clone_fields(t).iter().map(|field| field.2).collect(),
         };

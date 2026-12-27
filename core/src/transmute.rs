@@ -41,7 +41,7 @@ impl G {
     pub fn transmutes(&self, args: Ty) -> bool {
         let l = self.tuple_of(args);
         let [dst, src, how] = l[..] else { return false };
-        let Tk::Val(_, l, _) = self.tys[how as usize] else {
+        let Tk::Val(_, l, _) = self.tys[how] else {
             return false;
         };
         let l = self.tuple_of(l);
@@ -139,7 +139,7 @@ impl G {
         if mods(t) != 0 {
             return false;
         }
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::Array(e, _) => self.invariants(e),
             Tk::Tuple(..) => self.all_fields(t).iter().any(|f| self.invariants(f.2)),
             _ => self.adt(t).is_some(),
@@ -194,7 +194,7 @@ impl G {
         if size > 1 << 16 {
             return None;
         }
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::Array(e, n) => {
                 let z = self.layout(e).size as usize;
                 let mut l = blank(size);

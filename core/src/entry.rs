@@ -185,7 +185,7 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
         let l = g.tylist.slice(mf.params as usize, mf.nparams as usize);
         let fits = l.iter().chain([&mf.ret]).all(|t| {
             let t = fx.nz(*t);
-            t == ts || matches!(g.tys[t as usize], Tk::Param(..))
+            t == ts || matches!(g.tys[t], Tk::Param(..))
         });
         if mf.unsaf || mf.cabi || mf.asyn || l.len() != 1 + (m.kind == 2) as usize || !fits {
             fail(

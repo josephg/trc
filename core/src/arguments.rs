@@ -88,7 +88,7 @@ impl Fx<'_> {
         if ty & LOCAL != 0 || mods(ty) != 0 {
             return;
         }
-        let Tk::Closure(closure, _) = g.tys[ty as usize] else {
+        let Tk::Closure(closure, _) = g.tys[ty] else {
             return;
         };
         let start = g.clos[closure].tok;

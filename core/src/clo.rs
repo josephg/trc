@@ -170,7 +170,7 @@ pub(super) fn of_iter(g: &G, tk: u32) -> bool {
 impl Fx<'_> {
     // ------------------------------------------------------------ callable types
     pub(super) fn clo_of(&self, t: Ty) -> &PClo {
-        let Tk::Closure(c, _) = self.g.tys[t as usize] else {
+        let Tk::Closure(c, _) = self.g.tys[t] else {
             unreachable!()
         };
         let i = self.pclos.partition_point(|x| x.id < c);
@@ -259,7 +259,7 @@ impl Fx<'_> {
                 let i = self.telem(t, s, 0);
                 self.callable(i)
             }
-            Lt::Link(_) if t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) => {
+            Lt::Link(_) if t & LOCAL == 0 && matches!(self.g.tys[t], Tk::Closure(..)) => {
                 if self.pclos.is_empty() {
                     return self.g.callable(t);
                 }
@@ -282,7 +282,7 @@ impl Fx<'_> {
             }
             t = self.sh(inner);
         }
-        if t & LOCAL != 0 || self.pclos.is_empty() || !matches!(self.g.tys[t as usize], Tk::Closure(..)) {
+        if t & LOCAL != 0 || self.pclos.is_empty() || !matches!(self.g.tys[t], Tk::Closure(..)) {
             return;
         }
         let c = self.clo_of(t);
@@ -332,7 +332,7 @@ impl Fx<'_> {
         !self.pclos.is_empty()
             && t & LOCAL == 0
             && mods(t) == 0
-            && matches!(self.g.tys[t as usize], Tk::Closure(..))
+            && matches!(self.g.tys[t], Tk::Closure(..))
             && self.clo_of(t).lends != Lends::No
     }
     #[inline(never)]
@@ -742,7 +742,7 @@ impl Fx<'_> {
             Lt::Link(_) => {
                 t & LOCAL == 0
                     && mods(t) == 0
-                    && matches!(self.g.tys[t as usize], Tk::Closure(..))
+                    && matches!(self.g.tys[t], Tk::Closure(..))
                     && self.clo_of(t).caps.is_empty()
             }
             _ => false,
@@ -1231,7 +1231,7 @@ impl Fx<'_> {
     /// Is it a closure that says `const`?
     #[cold]
     fn const_closure(&self, t: Ty) -> bool {
-        t & LOCAL == 0 && mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Closure(c, _) if self.g.clos[c].konst)
+        t & LOCAL == 0 && mods(t) == 0 && matches!(self.g.tys[t], Tk::Closure(c, _) if self.g.clos[c].konst)
     }
     /// Calls the value `e`; the cursor is at `(`.
     #[inline(never)]
@@ -1460,7 +1460,7 @@ impl Fx<'_> {
     pub(super) fn may_impl_fn(&self, t: Ty) -> bool {
         mods(t) != 0
             || matches!(self.lk_any(t), Lt::App(..))
-            || t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Struct(_) | Tk::Enum(_))
+            || t & LOCAL == 0 && matches!(self.g.tys[t], Tk::Struct(_) | Tk::Enum(_))
     }
     /// Are the methods of the `Fn` traits there for this text?
     #[cold]
@@ -1482,7 +1482,7 @@ impl Fx<'_> {
     pub(super) fn fn_tuple(&self, gv: u32, tk: u32) {
         let t = self.sh(self.ltl[gv as usize + 1]);
         let ok = |t: Ty| {
-            t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Param(_) | Tk::Proj(..))
+            t & LOCAL == 0 && matches!(self.g.tys[t], Tk::Param(_) | Tk::Proj(..))
                 || matches!(self.lk(t), Lt::Var | Lt::Tuple(..) | Lt::Opq(..))
         };
         if mods(t) != 0 || t != t::UNIT && !ok(t) {
@@ -2091,7 +2091,7 @@ impl Fx<'_> {
         }
         if want != NONE && self.told_once(want) {
             let t = self.sh(e.ty());
-            if let Tk::Closure(c, _) = self.g.tys[t as usize] {
+            if let Tk::Closure(c, _) = self.g.tys[t] {
                 self.pclos.iter_mut().rev().find(|x| x.id == c).unwrap().once = true;
             }
         }
@@ -2100,7 +2100,7 @@ impl Fx<'_> {
     /// The closure `c` makes futures of type `f`: do these refer to it?
     #[cold]
     fn paired(&mut self, c: Ty, f: Ty) {
-        let (Tk::Closure(c, _), Tk::Closure(f, _)) = (self.g.tys[c as usize], self.g.tys[self.sh(f) as usize]) else {
+        let (Tk::Closure(c, _), Tk::Closure(f, _)) = (self.g.tys[c], self.g.tys[self.sh(f)]) else {
             unreachable!()
         };
         let at = |s: &Self, c: CloId| s.pclos.partition_point(|x| x.id < c);
@@ -2145,7 +2145,7 @@ impl Fx<'_> {
         !self.pclos.is_empty()
             && t & LOCAL == 0
             && mods(t) == 0
-            && matches!(self.g.tys[t as usize], Tk::Closure(..))
+            && matches!(self.g.tys[t], Tk::Closure(..))
             && self.clo_of(t).once
     }
     /// What the future of an `async` closure is expected to give, if `want` is expected and that says it returns `ret`.
@@ -3945,7 +3945,7 @@ impl Fx<'_> {
         }
         mods(t) == 0
             && t >= t::NPRIM
-            && match self.g.tys[t as usize] {
+            && match self.g.tys[t] {
                 Tk::Array(e, n) => {
                     matches!(self.lk(self.norm(x, true)), Lt::Array(f, m) if e == f && m.or_many() <= n.or_many())
                         || self.has_part(e, x)
@@ -4088,7 +4088,7 @@ impl Fx<'_> {
             self.store(t::USIZE, f, 0, r);
             let t = self.sh(if it.at.ty == NONE { e.ty() } else { it.at.ty });
             // Those of an `async` closure's future into the closure, for `lent_body`: `&!`, which nobody else has.
-            let own = matches!(self.g.tys[clo as usize], Tk::Closure(c, _) if self.g.clos[c].asy)
+            let own = matches!(self.g.tys[clo], Tk::Closure(c, _) if self.g.clos[c].asy)
                 && path.iter().all(|n| !matches!(nodes[*n as usize].step, Step::Deref(..)));
             return (m << 24 | if own { t::NEVER } else { 0 }, self.ptr_to(t, m));
         }
@@ -4171,7 +4171,7 @@ impl Fx<'_> {
             let own = |t: Ty| {
                 if t & LOCAL != 0 || mods(t) != 0 || self.hid.is_empty() {
                     t
-                } else if let Tk::Proj(it, _) = g.tys[t as usize] {
+                } else if let Tk::Proj(it, _) = g.tys[t] {
                     self.hid
                         .iter()
                         .find(|h| h.0 == it && h.2 == NONE)

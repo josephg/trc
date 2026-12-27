@@ -49,7 +49,7 @@ impl Fx<'_> {
                 Ok(of_layout(g, t))
             };
         }
-        let args: &[Ty] = match g.tys[t as usize] {
+        let args: &[Ty] = match g.tys[t] {
             Tk::Param(_) | Tk::Slice(_) | Tk::Dyn(..) => return Err(No::Generic),
             Tk::Proj(it, _) => return Err(if g.opaque(it) { No::Unsure } else { No::Generic }),
             Tk::FnPtr(_, _) => return Ok(Known { size: g.pw as u64, align: g.pw }),
@@ -113,7 +113,7 @@ impl Fx<'_> {
             No::Generic
         };
         if let Some(n) = n.ty() {
-            return Err(if matches!(g.tys[n as usize], Tk::Param(_)) {
+            return Err(if matches!(g.tys[n], Tk::Param(_)) {
                 generic
             } else {
                 No::Unsure

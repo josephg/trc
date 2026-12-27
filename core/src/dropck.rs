@@ -53,7 +53,7 @@ impl Fx<'_> {
     /// The same of a closure or an async block itself. `whole`: it is not only dropped.
     fn uses_captured(&mut self, t: Ty, whole: bool) -> bool {
         let g = self.g;
-        let Tk::Closure(c, _) = g.tys[(t & BASE) as usize] else {
+        let Tk::Closure(c, _) = g.tys[t & BASE] else {
             return false;
         };
         if whole {
@@ -212,8 +212,7 @@ fn unknown_beside(g: &G, t: Ty, seen: &mut Vec<Ty>) -> bool {
     if t == NONE || t & LOCAL != 0 {
         return false;
     }
-    if mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(..))
-        || g.opened(t).parts.iter().any(|t| unknown_beside(g, *t, seen))
+    if mods(t) == 0 && matches!(g.tys[t], Tk::Proj(..)) || g.opened(t).parts.iter().any(|t| unknown_beside(g, *t, seen))
     {
         return true;
     }
@@ -221,7 +220,7 @@ fn unknown_beside(g: &G, t: Ty, seen: &mut Vec<Ty>) -> bool {
     if mods(t) != 0 || !g.hasp(t) || seen.contains(&t) || seen.len() > 200 {
         return false;
     }
-    let Tk::App(a, ..) = g.tys[t as usize] else {
+    let Tk::App(a, ..) = g.tys[t] else {
         return false;
     };
     if [La::MANUALLY, La::MAYBE_UNINIT].iter().any(|l| g.is_lang(a, *l)) {
@@ -302,7 +301,7 @@ fn adts_in(g: &G, t: Ty, f: &mut impl FnMut(AdtId)) {
         return;
     }
     if mods(t) == 0 {
-        if let Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) = g.tys[t as usize] {
+        if let Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) = g.tys[t] {
             f(a);
         }
     }
@@ -326,7 +325,7 @@ fn reach(
         return out.extend((0..g.life_slots(t)).map(|_| 0));
     }
     let o = g.opened(t);
-    if mods(t) == 0 && matches!(g.tys[t as usize], Tk::Closure(..)) {
+    if mods(t) == 0 && matches!(g.tys[t], Tk::Closure(..)) {
         inner.push((t, how));
     }
     // The drop of one that is dropped goes as far as `by` says; all of what is used is used.
@@ -336,14 +335,14 @@ fn reach(
             out.push(how);
         }
         // The lifetimes of a `T::Item<'a>`: with `type Item<'a, 'b>: 'a` only those that outlive `'a`.
-        let held = match g.tys[(t & BASE) as usize] {
+        let held = match g.tys[t & BASE] {
             Tk::Proj(it, _) if o.n != 0 => held_in(g, it),
             _ => vec![],
         };
         return out.extend((0..o.n as usize).map(|i| if held.get(i) == Some(&false) { 0 } else { through(ALL) }));
     }
     if mods(t) == 0 {
-        if let Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) = g.tys[t as usize] {
+        if let Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) = g.tys[t] {
             let v = of(a);
             let get = |l: Option<&Vec<u8>>, i: usize| through(l.and_then(|l| l.get(i)).copied().unwrap_or(0));
             for i in 0..o.n as usize {
@@ -355,7 +354,7 @@ fn reach(
             return;
         }
     }
-    let how = match g.tys[(t & BASE) as usize] {
+    let how = match g.tys[t & BASE] {
         _ if mods(t) != 0 => through(0),
         Tk::Dyn(..) | Tk::Proj(..) => through(ALL),
         Tk::FnPtr(..) | Tk::Ptr(_) | Tk::Array(_, Len::ZERO) => through(0),

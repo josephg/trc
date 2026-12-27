@@ -249,7 +249,7 @@ impl G {
     fn bound_slots_in(&self, t: Ty, at: &mut u32, types: &mut u32, out: &mut Vec<(u32, u32, u32)>) {
         let o = self.opened(t);
         if mods(t) == 0 {
-            let (d, e, m) = match self.tys[t as usize] {
+            let (d, e, m) = match self.tys[t] {
                 Tk::FnPtr(e, m) => (NONE, e, m),
                 Tk::Dyn(d, e, m) => (d, e, m),
                 _ => (NONE, NONE, 0),
@@ -299,7 +299,7 @@ impl G {
             return Open { n: (k <= MUTREF) as u32, parts: Parts::One([i]), open: false };
         }
         let list = |a: u32, n: u32| Parts::Listed(self.tylist.slice(a as usize, n as usize));
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::Struct(a) | Tk::Enum(a) => Open { n: self.adt_lifes(a), parts: Parts::NONE, open: false },
             Tk::App(a, s, n) => Open { n: self.adt_lifes(a), parts: list(s, n), open: false },
             Tk::Tuple(s, n) => Open { n: 0, parts: list(s, n), open: false },
@@ -378,7 +378,7 @@ impl G {
         }
         let l = self.trargs(self.trait_of(it), &a);
         let holds = l[0] & BASE < LOCAL
-            && match (self.deref(l[0]), self.tys[(l[0] & BASE) as usize]) {
+            && match (self.deref(l[0]), self.tys[l[0] & BASE]) {
                 (_, Tk::Proj(it, a)) if mods(l[0]) == 0 => {
                     self.is_hidden(it) || self.captured_in(it, a) != 0 || self.own_life_count(it) != 0
                 }
@@ -480,7 +480,7 @@ impl G {
         self.tuple_of(m)
             .iter()
             .map(|x| {
-                let Tk::Val(_, at, by) = self.tys[*x as usize] else {
+                let Tk::Val(_, at, by) = self.tys[*x] else {
                     unreachable!()
                 };
                 (at >> 24, at & 0xff_ffff, by)
@@ -501,7 +501,7 @@ impl G {
         if mods(t) != 0 {
             return self.marked(self.deref(t).1);
         }
-        matches!(self.tys[t as usize], Tk::FnPtr(_, m) | Tk::Dyn(_, _, m) if m != 0)
+        matches!(self.tys[t], Tk::FnPtr(_, m) | Tk::Dyn(_, _, m) if m != 0)
             || self.opened(t).parts.iter().any(|t| self.marked(*t))
     }
     /// Are two known types that are not the same equal but for their marks?
@@ -520,7 +520,7 @@ impl G {
         let list = |a: u32, b: u32, n: u32| {
             (0..n).all(|i| self.but_marks(self.tylist[(a + i) as usize], self.tylist[(b + i) as usize]))
         };
-        match (self.tys[a as usize], self.tys[b as usize]) {
+        match (self.tys[a], self.tys[b]) {
             (Tk::FnPtr(a, _), Tk::FnPtr(b, _)) | (Tk::Slice(a), Tk::Slice(b)) | (Tk::Ptr(a), Tk::Ptr(b)) => {
                 self.but_marks(a, b)
             }
@@ -812,7 +812,7 @@ impl<'g> Fx<'g> {
         if t >= LOCAL || mods(t) != 0 {
             return None;
         }
-        let Tk::Proj(it, _) = self.g.tys[t as usize] else {
+        let Tk::Proj(it, _) = self.g.tys[t] else {
             return None;
         };
         (self.g.own_life_count(it) != 0).then_some(it)

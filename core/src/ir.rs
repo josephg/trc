@@ -1318,12 +1318,10 @@ impl<'a> Ir<'a> {
     /// so nothing else needs a look: codegen resolves them as it does inferred types.
     pub fn instance(&self, g: &crate::glob::G, targs: crate::glob::Ty, own: &'a mut Own) -> Ir<'a> {
         use crate::glob::{mods, res, Tk, LOCAL};
-        let Tk::Tuple(a, n) = g.tys[targs as usize] else {
-            unreachable!()
-        };
+        let Tk::Tuple(a, n) = g.tys[targs] else { unreachable!() };
         let args = g.tylist.slice(a as usize, n as usize);
         // Passing on all of one's own arguments is common: the other methods of an impl.
-        let own_args = |t| g.canon(t) && matches!(g.tys[t as usize], Tk::Tuple(_, k) if k == n);
+        let own_args = |t| g.canon(t) && matches!(g.tys[t], Tk::Tuple(_, k) if k == n);
         own.ltres.clear();
         own.params.clear();
         for &t in self.ltres {

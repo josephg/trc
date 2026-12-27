@@ -644,7 +644,7 @@ impl Maker<'_, '_> {
                 El::Field(_) if mods(up) == 0 && g.adt(up).is_some_and(|a| a.drop.is_some()) && !g.is_box(up) => {
                     why = Some(format!("cannot move out of type `{}`, which implements the `Drop` trait", g.tyname(up)))
                 }
-                El::Index | El::At(..) | El::Rest(_) | El::Tail(_) if mods(up) == 0 => match g.tys[up as usize] {
+                El::Index | El::At(..) | El::Rest(_) | El::Tail(_) if mods(up) == 0 => match g.tys[up] {
                     Tk::Slice(_) => why = Some(format!("cannot move out of type `{}`, a non-copy slice", g.tyname(up))),
                     Tk::Array(..) if x.el == El::Index => {
                         why = Some(format!("cannot move out of type `{}`, a non-copy array", g.tyname(up)))

@@ -70,7 +70,7 @@ fn leaves(g: &G, t: Ty, off: u32, f: &mut dyn FnMut(u32, u8)) {
         f(off, HALF);
         return f(off + 8, HALF);
     }
-    match g.tys[t as usize] {
+    match g.tys[t] {
         Tk::Array(e, n) => {
             let z = g.layout(e).size;
             for i in 0..if z == 0 { n.or_many().min(1) } else { n.known() } {
@@ -91,7 +91,7 @@ fn leaves(g: &G, t: Ty, off: u32, f: &mut dyn FnMut(u32, u8)) {
         _ => {
             let (a, args) = (
                 g.adt(t).unwrap(),
-                if let Tk::App(_, s, n) = g.tys[t as usize] {
+                if let Tk::App(_, s, n) = g.tys[t] {
                     g.tylist.slice(s as usize, n as usize)
                 } else {
                     &[]
@@ -468,7 +468,7 @@ fn no_soft(g: &G, at: u32, l: &[Ty], ret: Ty) {
                 && t >= t::NPRIM
                 && n < 60
                 && !g.hasp(t)
-                && match g.tys[t as usize] {
+                && match g.tys[t] {
                     Tk::Array(e, _) => soft(g, e, n + 1),
                     Tk::Struct(_) | Tk::App(..) => g.all_fields(t).iter().any(|x| soft(g, x.2, n + 1)),
                     _ => false,

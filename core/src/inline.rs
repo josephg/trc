@@ -2510,7 +2510,7 @@ impl Inl {
         // A fn or a closure that gets its arguments in a tuple.
         if m == FSPREAD {
             let t = g.tuple_of(l)[0];
-            return (match g.tys[(t & BASE) as usize] {
+            return (match g.tys[t & BASE] {
                 Tk::FnDef(h, _) => !g.fns[h].track,
                 Tk::Closure(..) => !g.lends(t),
                 _ => false,
@@ -2557,7 +2557,7 @@ impl Inl {
                         t = g.deref(t).1;
                         d += 1;
                     }
-                    match g.tys[t as usize] {
+                    match g.tys[t] {
                         // its future takes it along
                         Tk::Closure(..) if d == 0 && g.lends(t) => None,
                         Tk::Closure(c, a) => {
@@ -2721,7 +2721,7 @@ impl Inl {
             return None;
         }
         let (t, o) = g.pair(i.b);
-        match g.tys[(t & BASE) as usize] {
+        match g.tys[t & BASE] {
             Tk::Closure(c, a) if mods(t) == 0 && o == d && !g.lends(t) => Some((c, a)),
             _ => None,
         }
@@ -2977,7 +2977,7 @@ impl Inl {
         if deep > 6 || mods(t) != 0 || g.no_size(t) || g.is_box(t) || g.coro(t).is_some() {
             return false;
         }
-        if let Tk::Array(e, _) = g.tys[t as usize] {
+        if let Tk::Array(e, _) = g.tys[t] {
             return self.idle(e, deep + 1);
         }
         if g.adt(t).is_some_and(|a| a.drop.is_some()) {
@@ -2999,7 +2999,7 @@ impl Inl {
         if deep > 6 || g.layout(t).lg > al || mods(t) != 0 || g.no_size(t) || g.coro(t).is_some() {
             return None;
         }
-        if let Tk::Array(e, n) = g.tys[t as usize] {
+        if let Tk::Array(e, n) = g.tys[t] {
             return if n == Len::of(1) {
                 self.cheap(e, al, deep + 1)
             } else {
@@ -3044,7 +3044,7 @@ impl Inl {
     }
     fn dropping1(&mut self, a: (Ref, u32), t: Ty, depth: u32) {
         let g = self.g;
-        if let Tk::Array(e, _) = g.tys[t as usize] {
+        if let Tk::Array(e, _) = g.tys[t] {
             return self.dropping(a, e, depth);
         }
         let l = if g.is_box(t) { vec![] } else { g.drop_fields(t) };
@@ -3283,10 +3283,10 @@ impl Inl {
             }
             return out[n..].iter().map(|x| x.1).sum::<u32>() == l.size;
         }
-        if mods(t) != 0 || g.is_union(t) || matches!(g.tys[t as usize], Tk::Prim) || g.vector(t).is_some() {
+        if mods(t) != 0 || g.is_union(t) || matches!(g.tys[t], Tk::Prim) || g.vector(t).is_some() {
             return false;
         }
-        if let Tk::Array(e, _) = g.tys[t as usize] {
+        if let Tk::Array(e, _) = g.tys[t] {
             let size = g.layout(e).size;
             if size == 0 || l.size / size > 8 {
                 return false;
@@ -3294,7 +3294,7 @@ impl Inl {
             return (0..l.size / size).all(|i| self.leaves1(e, off + i * size, out));
         }
         // One that a future keeps is in no list of parts.
-        if matches!(g.tys[t as usize], Tk::Closure(c, _) if g.clos[c].is_lending()) {
+        if matches!(g.tys[t], Tk::Closure(c, _) if g.clos[c].is_lending()) {
             return false;
         }
         let e = g.enc(t);
@@ -6604,7 +6604,7 @@ impl Inl {
                         while mods(t) != 0 {
                             t = g.deref(t).1;
                         }
-                        match g.tys[t as usize] {
+                        match g.tys[t] {
                             Tk::Closure(c, a) if !g.lends(t) => Some((CallableBits::closure(c), a)),
                             Tk::FnDef(f, a) => self.target(f.into(), a),
                             _ => None,

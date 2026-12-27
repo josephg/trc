@@ -44,7 +44,7 @@ fn sure(g: &G, t: Ty) -> bool {
     if mods(t) != 0 {
         return true;
     }
-    match g.tys[t as usize] {
+    match g.tys[t] {
         Tk::Prim | Tk::FnDef(..) | Tk::FnPtr(..) => true,
         Tk::Array(e, _) => sure(g, e),
         Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) | Tk::Tuple(..) => g.parts(t, |t| !sure(g, t)).is_empty(),

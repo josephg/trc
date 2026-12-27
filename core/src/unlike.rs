@@ -86,7 +86,7 @@ impl G {
                 found.push((tok, kind, extent));
             }
         };
-        match self.tys[ty as usize] {
+        match self.tys[ty] {
             Tk::Proj(item, _) if self.opaque(item) => {
                 let tok = self.atys[item].tok;
                 // An `async fn` has none in its text.
@@ -114,7 +114,7 @@ impl G {
     /// Is it the type of what an `async fn` gives?
     fn is_future(&self, ty: Ty) -> bool {
         !is_ptr(ty) && ty & LOCAL == 0 && ty != NONE && {
-            let Tk::Proj(item, _) = self.tys[ty as usize] else {
+            let Tk::Proj(item, _) = self.tys[ty] else {
                 return false;
             };
             self.opaque(item) && self.kind_of_type(ty) == "future"
@@ -126,7 +126,7 @@ impl G {
             return Shape::Other;
         }
         let types = |first: u32, count: u32| self.tylist.slice(first as usize, count as usize).to_vec();
-        match self.tys[ty as usize] {
+        match self.tys[ty] {
             Tk::Prim if ty == t::UNIT => Shape::Tuple(vec![]),
             Tk::Prim => Shape::Prim,
             Tk::Tuple(first, count) => Shape::Tuple(types(first, count)),
@@ -140,7 +140,7 @@ impl G {
         if ty == NONE {
             return "type";
         }
-        match self.tys[ty as usize] {
+        match self.tys[ty] {
             Tk::Prim if ty == t::UNIT => "unit type",
             Tk::Tuple(..) => "tuple",
             Tk::Array(..) => "array",
@@ -169,7 +169,7 @@ impl G {
         if is_ptr(ty) || ty & LOCAL != 0 {
             return quoted();
         }
-        match self.tys[ty as usize] {
+        match self.tys[ty] {
             Tk::FnDef(f, _) => self.kind_of_item(f).into(),
             Tk::FnPtr(..) => "fn pointer".into(),
             Tk::Closure(c, _) => match self.clos[c].kind {
@@ -221,7 +221,7 @@ impl G {
         if is_ptr(want) || is_ptr(is) || (want | is) & LOCAL != 0 {
             return None;
         }
-        match (self.tys[want as usize], self.tys[is as usize]) {
+        match (self.tys[want], self.tys[is]) {
             (Tk::Array(a, n), Tk::Array(b, m)) if a == b => {
                 let size = |n: Len| n.said(|n| self.tyname(n));
                 Some(format!("{ARRAY_SIZES} {}, found one with a size of {}", size(n), size(m)))

@@ -120,7 +120,7 @@ impl Fx<'_> {
             let of = g.trargs(tr, &im.args)[0];
             let mut bounds = g.bounds.slice(im.b0 as usize, im.nb as usize).iter();
             mods(of) == 0
-                && matches!(g.tys[of as usize], Tk::Param(_))
+                && matches!(g.tys[of], Tk::Param(_))
                 && bounds.all(|bound| {
                     let is_asked = bound.tr.is_trait() && bound.args & LOCAL == 0;
                     // Fn pointers have this trait without an impl.

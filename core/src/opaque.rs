@@ -323,7 +323,7 @@ impl Fx<'_> {
                     continue;
                 }
                 let list = |s: u32, n: u32| g.tylist.slice(s as usize, n as usize);
-                match (g.tys[p as usize], if mods(v) == 0 { g.tys[v as usize] } else { Tk::Prim }) {
+                match (g.tys[p], if mods(v) == 0 { g.tys[v] } else { Tk::Prim }) {
                     (Tk::Proj(it, _), _) if g.atys[it].name == s::IMPL && !g.opaque(it) => {
                         g.iitems.set(slot(it), ImplItem::of_ty(v));
                         let y = g.atys[it];
@@ -435,7 +435,7 @@ impl Fx<'_> {
     pub(super) fn relaxed_opaque(&mut self, me: Ty) {
         if me < LOCAL
             && mods(me) == 0
-            && matches!(self.g.tys[me as usize], Tk::Proj(it, _) if self.g.opaque(it)
+            && matches!(self.g.tys[me], Tk::Proj(it, _) if self.g.opaque(it)
                 || self.g.atys[it].name == s::IMPL)
         {
             self.impls |= UNSIZED;
@@ -787,7 +787,7 @@ impl Fx<'_> {
                 self.names_opaque(e, it)
             }
             // The `impl` in the result of a trait's fn, before an impl is known.
-            _ => t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Proj(i, _) if self.g.defined(i) == it),
+            _ => t & LOCAL == 0 && matches!(self.g.tys[t], Tk::Proj(i, _) if self.g.defined(i) == it),
         }
     }
     /// Are the arguments `a` the parameters of the fn itself?
@@ -872,8 +872,7 @@ impl Fx<'_> {
                 if !self.divs.iter().any(|d| self.sh(*d) == me)
                     && (me != v || self.lt.iter().any(|x| matches!(x, Lt::Link(t) if *t == me)) || {
                         let r = self.g.fns[self.cur.unwrap()].ret;
-                        mods(r) != 0
-                            || !matches!(self.g.tys[r as usize], Tk::Proj(it, _) if self.g.defined(it) == self.hid[i].0)
+                        mods(r) != 0 || !matches!(self.g.tys[r], Tk::Proj(it, _) if self.g.defined(it) == self.hid[i].0)
                     })
                 {
                     fail(self.g.atys[self.hid[i].0].tok, "type annotations needed");
@@ -955,7 +954,7 @@ impl Fx<'_> {
         for (i, x) in l.iter().enumerate() {
             let p = x.wrapping_sub(t::PARAM0);
             if p >= to.len() as u32 {
-                let kind = if matches!(g.tys[(x & BASE) as usize], Tk::Val(..)) {
+                let kind = if matches!(g.tys[x & BASE], Tk::Val(..)) {
                     "constant"
                 } else {
                     "type"
@@ -971,7 +970,7 @@ impl Fx<'_> {
         if self
             .defs
             .iter()
-            .any(|d| *d != it && mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(o, _) if o == *d))
+            .any(|d| *d != it && mods(t) == 0 && matches!(g.tys[t], Tk::Proj(o, _) if o == *d))
         {
             fail(tk, "opaque type's hidden type cannot be another opaque type from the same scope");
         }
@@ -1292,7 +1291,7 @@ pub fn link(g: &G, fx: &mut Fx) {
                 d::TYPE
                     if di(cur) as u32 >= t::NPRIM
                         && di(cur) < g.tys.len()
-                        && matches!(g.tys[di(cur)], Tk::Struct(_) | Tk::Enum(_)) =>
+                        && matches!(g.tys[di(cur) as Ty], Tk::Struct(_) | Tk::Enum(_)) =>
                 {
                     g.all_fields(di(cur) as Ty).iter().map(|x| x.2).collect()
                 }
@@ -1474,7 +1473,7 @@ impl G {
         if t == NONE || t & LOCAL != 0 || depth > 40 || !self.hasp(t) {
             return;
         }
-        let l: Vec<Ty> = match self.tys[(t & BASE) as usize] {
+        let l: Vec<Ty> = match self.tys[t & BASE] {
             Tk::Proj(it, a) => {
                 if self.opaque(it) && !out.contains(&it) && yes(it) {
                     out.push(it);
@@ -1500,7 +1499,7 @@ impl G {
         if t == NONE || !self.hasc(t) {
             return;
         }
-        let l: Vec<Ty> = match self.tys[(t & BASE) as usize] {
+        let l: Vec<Ty> = match self.tys[t & BASE] {
             Tk::Closure(c, a) => {
                 out.push((c, a));
                 return;
@@ -1519,7 +1518,7 @@ impl G {
             return false;
         }
         let list = |a: u32, n: u32| (a..a + n).any(|i| self.clo_in(self.tylist[i as usize], from));
-        match self.tys[(t & BASE) as usize] {
+        match self.tys[t & BASE] {
             Tk::Closure(c, a) => c >= from || self.clo_in(a, from),
             Tk::Tuple(a, n) | Tk::App(_, a, n) => list(a, n),
             Tk::Array(e, _)
@@ -1603,7 +1602,7 @@ impl Fx<'_> {
                 self.publish();
                 fail(g.fns[f].sig, AGAIN);
             };
-            let is_open = || matches!(g.tys[found as usize], Tk::Param(_)) || g.open_proj(found);
+            let is_open = || matches!(g.tys[found], Tk::Param(_)) || g.open_proj(found);
             let lacks_size = mods(found) == 0 && (g.tail(found) != SIZED || is_open());
             let is_told = OWN_OPAQUE.with_borrow(|own| own.contains(&(it, found)));
             if lacks_size && !is_told {

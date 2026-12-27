@@ -329,12 +329,12 @@ impl Fx<'_> {
         }
         if g.is_box(ty) {
             let inner = g.boxed(ty);
-            let unsized_ = mods(inner) == 0 && (inner == t::STR || matches!(g.tys[inner as usize], Tk::Slice(_)));
+            let unsized_ = mods(inner) == 0 && (inner == t::STR || matches!(g.tys[inner], Tk::Slice(_)));
             return unsized_
                 || self.adt_of(inner).is_some_and(|a| g.name(g.adts[a].name) == "CStr")
                 || self.owns(inner);
         }
-        if mods(ty) == 0 && matches!(g.tys[ty as usize], Tk::Array(..)) {
+        if mods(ty) == 0 && matches!(g.tys[ty], Tk::Array(..)) {
             return true;
         }
         let Some(a) = self.adt_of(ty) else { return false };
@@ -379,7 +379,7 @@ impl Fx<'_> {
             && if ty & LOCAL != 0 {
                 matches!(self.lk(ty), Lt::Dyn(..))
             } else {
-                matches!(self.g.tys[ty as usize], Tk::Dyn(..))
+                matches!(self.g.tys[ty], Tk::Dyn(..))
             }
     }
     /// Would the value at `at` become a `to` by itself, also without the cast?
@@ -402,7 +402,7 @@ impl Fx<'_> {
             }
             let unsized_ = self.is_object(new)
                 || matches!(self.lk_any(new), Lt::Slice(_))
-                || new & LOCAL == 0 && mods(new) == 0 && matches!(g.tys[new as usize], Tk::Slice(_));
+                || new & LOCAL == 0 && mods(new) == 0 && matches!(g.tys[new], Tk::Slice(_));
             from <= MUTREF && (to <= MUTREF || old == new || unsized_)
         } else if pointer(from) || pointer(to) {
             false

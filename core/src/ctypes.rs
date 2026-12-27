@@ -54,7 +54,7 @@ fn alias(g: &G, a: &Alias) -> Option<(u32, u8, String)> {
 /// `t`, if it is an `Option` or the like of a pointer to a parameter of `f` that may have no size: it may be a wide
 /// one.
 fn maybe_wide(g: &G, f: &Func, t: Ty) -> Option<String> {
-    let Tk::App(a, s, 1) = g.tys[(t & BASE) as usize] else {
+    let Tk::App(a, s, 1) = g.tys[t & BASE] else {
         return None;
     };
     let to = g.tylist[s as usize];
@@ -62,7 +62,7 @@ fn maybe_wide(g: &G, f: &Func, t: Ty) -> Option<String> {
         return None;
     }
     let to = g.deref(to).1;
-    let (0, Tk::Param(i)) = (mods(to), g.tys[(to & BASE) as usize]) else {
+    let (0, Tk::Param(i)) = (mods(to), g.tys[to & BASE]) else {
         return None;
     };
     let mut names = vec![];
@@ -128,7 +128,7 @@ fn signature(g: &G, f: &Func) -> Vec<(u32, u8, String)> {
     }
     for (n, t) in params.iter().enumerate() {
         let mut c = Types { g, own, seen: vec![] };
-        let r = if let (0, Tk::Array(..)) = (mods(*t), g.tys[(*t & BASE) as usize]) {
+        let r = if let (0, Tk::Array(..)) = (mods(*t), g.tys[*t & BASE]) {
             Type(g.tyname(*t))
         } else if let Some(x) = maybe_wide(g, f, *t) {
             Type(x)
@@ -172,7 +172,7 @@ fn pointers(g: &G, t: Ty) -> Option<String> {
         return None;
     }
     let any = |a: u32, n: u32| g.tylist.slice(a as usize, n as usize).iter().find_map(|x| pointers(g, *x));
-    match g.tys[b as usize] {
+    match g.tys[b] {
         Tk::Ptr(e) | Tk::Slice(e) | Tk::Array(e, _) => pointers(g, e),
         Tk::Tuple(a, n) | Tk::App(_, a, n) => any(a, n),
         Tk::FnPtr(l, _) if g.ptr_sig(l).2 & 1 != 0 => {
@@ -214,7 +214,7 @@ impl Types<'_> {
         }
         self.seen.push(t);
         let bad = || Type(g.tyname(t));
-        match g.tys[t as usize] {
+        match g.tys[t] {
             Tk::Prim => {
                 if t == t::CHAR || t == t::STR || t == t::UNIT {
                     bad()
@@ -352,11 +352,11 @@ impl Types<'_> {
         if is_ptr(x) {
             return g.deref(x).0 < 3;
         }
-        match g.tys[x as usize] {
+        match g.tys[x] {
             Tk::FnPtr(_, _) | Tk::Param(_) => true,
             Tk::Proj(it, _) => !g.opaque(it),
             Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => {
-                let args = if let Tk::App(_, s, n) = g.tys[x as usize] {
+                let args = if let Tk::App(_, s, n) = g.tys[x] {
                     g.tylist.slice(s as usize, n as usize)
                 } else {
                     &[]

@@ -471,7 +471,7 @@ impl<'a> Writer<'a> {
         }
         let l: Vec<Ty> = l
             .iter()
-            .map(|t| match g.tys[(t & BASE) as usize] {
+            .map(|t| match g.tys[t & BASE] {
                 Tk::Param(i) if mods(*t) == 0 => env.args.get(i as usize).copied().unwrap_or(*t),
                 _ => *t,
             })
@@ -489,7 +489,7 @@ impl<'a> Writer<'a> {
     }
     fn ty2(&mut self, t: Ty, env: &Env) {
         let g = self.g;
-        match g.tys[t as usize] {
+        match g.tys[t] {
             Tk::Param(i) if (i as usize) < env.args.len() => self.ty(env.args[i as usize], env.up.unwrap_or(&NOTHING)),
             Tk::Struct(a) | Tk::Enum(a) => {
                 let a = &g.adts[a];
@@ -501,12 +501,12 @@ impl<'a> Writer<'a> {
                 self.item(a.module, a.name);
                 self.put("<");
                 // The allocator that all have says nothing.
-                let last = |t: Ty| match g.tys[(t & BASE) as usize] {
+                let last = |t: Ty| match g.tys[t & BASE] {
                     Tk::Param(i) => env.args.get(i as usize).copied().unwrap_or(t),
                     _ => t,
                 };
                 let usual = l.len() > 1
-                    && matches!(g.tys[(last(l[l.len() - 1]) & BASE) as usize], Tk::Struct(x)
+                    && matches!(g.tys[last(l[l.len() - 1]) & BASE], Tk::Struct(x)
                         if g.is_lang(x, La::GLOBAL));
                 let usual = if self.blank { 0 } else { self.usual(d, l, env, usual) };
                 self.args(&l[..l.len() - usual], env);

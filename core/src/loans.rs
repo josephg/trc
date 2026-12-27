@@ -269,7 +269,7 @@ impl Maker<'_, '_> {
         let t = self.ty(n);
         t != NONE
             && mods(t) == 0
-            && (matches!(self.g.tys[t as usize], Tk::Slice(_) | Tk::Array(..))
+            && (matches!(self.g.tys[t], Tk::Slice(_) | Tk::Array(..))
                 || self
                     .g
                     .adt(t)

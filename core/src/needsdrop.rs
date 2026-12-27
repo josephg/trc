@@ -32,7 +32,7 @@ impl G {
     fn find_nd(&self, t: Ty) -> u8 {
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
         if DEPTH.get() > 200 {
-            if let Tk::Closure(..) = self.tys[t as usize] {
+            if let Tk::Closure(..) = self.tys[t] {
                 endless_closure(self, &[t]);
             }
             fail(
@@ -44,7 +44,7 @@ impl G {
         let r = if !*self.dr {
             0
         } else {
-            match self.tys[t as usize] {
+            match self.tys[t] {
                 Tk::Param(_) | Tk::Proj(..) => 1,
                 Tk::Dyn(..) => 2,
                 Tk::Array(e, n) => {
@@ -76,7 +76,7 @@ impl G {
             return false;
         }
         seen.push(t);
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::Proj(..) => true,
             Tk::Param(_) => false,
             Tk::Array(e, _) | Tk::Slice(e) => self.nd_items(e, seen),
@@ -102,7 +102,7 @@ impl G {
     pub fn has_glue(&self, t: Ty) -> bool {
         mods(t) == 0
             && t >= t::NPRIM
-            && match self.tys[t as usize] {
+            && match self.tys[t] {
                 Tk::Array(e, n) => !n.is_zero() && self.has_glue(e),
                 Tk::App(a, ..) if self.is_lang(a, La::MANUALLY) || self.is_lang(a, La::MAYBE_UNINIT) => false,
                 _ => {
@@ -117,7 +117,7 @@ impl G {
         if mods(t) != 0 || t < t::NPRIM {
             return false;
         }
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::Param(_) | Tk::Proj(..) => true,
             Tk::Array(e, n) => !n.is_zero() && self.cells(e),
             Tk::App(a, ..) if self.is_lang(a, La::UNSAFE_CELL) => true,
@@ -138,7 +138,7 @@ impl G {
     /// The same for a value of which the parts that are `kid`s are taken care of one by one: of an array these and the
     /// runs between them, last first.
     pub fn open_fields(&self, t: Ty, kid: impl Fn(u32) -> bool) -> Vec<(u32, u32, Ty)> {
-        let Tk::Array(e, n) = self.tys[t as usize] else {
+        let Tk::Array(e, n) = self.tys[t] else {
             return self.drop_fields(t);
         };
         let (n, mut l, mut a) = (n.or_many(), vec![], 0);
@@ -157,7 +157,7 @@ impl G {
         l
     }
     pub fn parts(&self, t: Ty, which: impl Fn(Ty) -> bool) -> Vec<(u32, u32, Ty)> {
-        let (a, args): (AdtId, &[Ty]) = match self.tys[t as usize] {
+        let (a, args): (AdtId, &[Ty]) = match self.tys[t] {
             Tk::Tuple(a, n) => {
                 return self
                     .tylist
@@ -216,7 +216,7 @@ impl G {
         if mods(t) != 0 || t < t::NPRIM {
             return true;
         }
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::Array(e, n) => n.is_zero() || self.flat(e),
             Tk::Struct(a) | Tk::Enum(a) if self.adts[a].derive & 3 == 3 => true, // as rustc's `derive` does it
             Tk::App(..) if self.by_hand(CLONE, t) => false,
@@ -259,13 +259,11 @@ impl G {
     pub fn is_box(&self, t: Ty) -> bool {
         mods(t) == 0
             && self.lang[La::BOX as usize] != 0
-            && matches!(self.tys[t as usize], Tk::App(a, ..) if self.is_lang(a, La::BOX))
+            && matches!(self.tys[t], Tk::App(a, ..) if self.is_lang(a, La::BOX))
     }
     /// What is in a box of type `t`.
     pub fn boxed(&self, t: Ty) -> Ty {
-        let Tk::App(_, s, _) = self.tys[t as usize] else {
-            unreachable!()
-        };
+        let Tk::App(_, s, _) = self.tys[t] else { unreachable!() };
         self.tylist[s as usize]
     }
     /// The allocator of a box of type `t`, if it must be dropped once the memory is freed: where it is and its type.
@@ -297,7 +295,7 @@ impl G {
             if self.coro(u).is_some() {
                 break self.instance_code(FCORO.into(), self.intern_tuple(&[u]), depth);
             }
-            if let Tk::Array(e, n) = self.tys[u as usize] {
+            if let Tk::Array(e, n) = self.tys[u] {
                 if n == Len::of(1) {
                     u = e;
                     continue;
@@ -323,7 +321,7 @@ impl G {
         } else {
             r
         };
-        known.publish(t as usize, (r.bits() as u64) << 32 | (off + 1) as u64);
+        known.publish(t, (r.bits() as u64) << 32 | (off + 1) as u64);
         (r, off)
     }
     /// `drop_target` for a value of which it is only known that it is aligned to `1 << al`.

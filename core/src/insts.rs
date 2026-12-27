@@ -173,7 +173,7 @@ impl G {
             if let Some(n) = memo.get(&t) {
                 return *n;
             }
-            let below = match g.tys[t as usize] {
+            let below = match g.tys[t] {
                 Tk::Tuple(a, n) | Tk::App(_, a, n) => {
                     (a..a + n).map(|i| levels(g, g.tylist[i as usize], on, memo)).max().unwrap_or(0)
                 }
@@ -233,7 +233,7 @@ impl G {
     }
     /// The code of a fn item or closure type without captures.
     pub fn code_of(&self, t: Ty, depth: u32) -> CodeRef {
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::FnDef(f, _) if self.fns[f].np == 0 => self.plain_fn(f.into()),
             Tk::FnDef(f, a) if self.fns[f].of_trait().is_some() => self.resolve(f.into(), a, depth),
             Tk::FnDef(f, a) => self.instance_code(f.into(), a, depth),
@@ -277,7 +277,7 @@ impl G {
     }
     /// The fn of fn item type `t`, or else `FSPREAD`, which has no caller to tell of.
     pub fn tracked(&self, t: Ty) -> FnId {
-        match self.tys[(t & BASE) as usize] {
+        match self.tys[t & BASE] {
             Tk::FnDef(h, _) if mods(t) == 0 => h,
             _ => FSPREAD,
         }

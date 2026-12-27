@@ -65,7 +65,7 @@ impl Fx<'_> {
     #[inline(never)]
     fn tl_about_new(&self, t: Ty) -> u32 {
         let o = self.g.opened(t);
-        let own = match self.g.tys[t as usize] {
+        let own = match self.g.tys[t] {
             Tk::Dyn(_, _, m) => OBJECT | if m != 0 { MARKED } else { 0 },
             Tk::FnPtr(_, m) if m != 0 => MARKED,
             Tk::Proj(it, _) if self.g.is_hidden(it) => HIDDEN,

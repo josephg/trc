@@ -906,7 +906,7 @@ pub struct G {
     /// = an inherent impl of core on a type that is not a struct or enum has it.
     pub patsym: VArr<u8>,
 
-    // ---- Types, and what is known of each: these have the index of its base in `tys`.
+    // ---- Types, and what is known of each: these are indexed by its base, as `tys`.
     pub tys: Hot<Tk, Ty>,
     pub tylist: Hot<Ty>,
     pub tymap: crate::shared::One<Ids<16>>,
@@ -916,10 +916,10 @@ pub struct G {
     pub gp: VArr<u8, Ty>,
     pub lay: VArr<u64, Ty>, // `Layout::pack`; computed on demand by any worker: only `publish` and `read`
     /// Per `App` type with a layout: start of its field offsets in `offs`.
-    pub appoff: VArr<u32>,
+    pub appoff: VArr<u32, Ty>,
     pub offs: VArr<u32>,
     /// Per type, once it has a layout, `publish`ed before that: place in `lxs`, + 1, if there is something to say.
-    pub lxi: VArr<u32>,
+    pub lxi: VArr<u32, Ty>,
     pub lxs: VArr<LxKept>,
     /// Per type: `nd` + 1, or 0 if not known yet, in the lowest two bits; above them the same for `has_glue`,
     /// `cells` and `flat`. One atomic byte; workers that race write the same.
@@ -929,9 +929,9 @@ pub struct G {
     /// See `G::tail`; 0: not asked yet.
     pub tails: Column<AtomicU8>,
     /// Per type, memoised (`publish`): `drop_target` + 1. The second is for `pre::quiet`.
-    pub dtarget: [VArr<u64>; 2],
+    pub dtarget: [VArr<u64, Ty>; 2],
     /// Per type, memoised: the address of the list `dyn_bounds`.
-    pub dynb: VArr<u64>,
+    pub dynb: VArr<u64, Ty>,
     /// The shapes of `dyn` types, see object.rs.
     pub shapes: VArr<u32>,
     pub shapemap: crate::shared::One<Mutex<HashMap<Vec<u32>, u32>>>,
@@ -1227,7 +1227,7 @@ impl G {
         if mods(t) != 0 {
             return None;
         }
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => Some(&self.adts[a]),
             _ => None,
         }

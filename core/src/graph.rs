@@ -412,7 +412,7 @@ impl<'a, 'g> Maker<'a, 'g> {
                     })
                     & if a.drop.is_some() { !MINE } else { !0 };
             }
-            El::At(..) | El::Rest(_) | El::Tail(_) => !inside && matches!(self.g.tys[up as usize], Tk::Array(..)),
+            El::At(..) | El::Rest(_) | El::Tail(_) => !inside && matches!(self.g.tys[up], Tk::Array(..)),
             _ => false,
         };
         (if owned { was } else { was & !MINE }) & if x.el == El::Deref { !UNION } else { !0 }
@@ -440,7 +440,7 @@ impl<'a, 'g> Maker<'a, 'g> {
         if mods(up) != 0 {
             return NONE;
         }
-        match (x.el, self.g.tys[up as usize]) {
+        match (x.el, self.g.tys[up]) {
             (El::Index | El::At(..), Tk::Array(t, _) | Tk::Slice(t)) => t,
             (El::Tail(_), _) => up,
             (El::Rest(i), Tk::Array(t, _)) => {
@@ -454,7 +454,7 @@ impl<'a, 'g> Maker<'a, 'g> {
     }
     fn field_ty(&mut self, ty: Ty, f: u32) -> Ty {
         let t = self.g.fields[f as usize].ty;
-        let app = matches!(self.g.tys[ty as usize], Tk::App(..));
+        let app = matches!(self.g.tys[ty], Tk::App(..));
         let r = if !app {
             self.fx.plain_ty(t)
         } else if self.g.canon(ty) && !self.g.plain(ty) {

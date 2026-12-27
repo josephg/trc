@@ -1248,7 +1248,7 @@ impl Fx<'_> {
                         let _: Option<()> = self.no_path();
                         return (g.fns[FnId::of(vd)].opaques.is_none()).then_some(q);
                     }
-                    _ if td.is_some() && dk(td) == d::TYPE => match g.tys[di(td)] {
+                    _ if td.is_some() && dk(td) == d::TYPE => match g.tys[di(td) as Ty] {
                         Tk::Struct(a) | Tk::App(a, ..) => a,
                         _ => return self.no_path(),
                     },

@@ -246,7 +246,7 @@ impl Drops {
                 // One that gives such values, as an iterator of them, is as if it had them: else each `next` would be a
                 // fn that does.
                 let me = g.trargs(im.tr, &im.args)[0];
-                match g.tys[(me & glob::BASE) as usize] {
+                match g.tys[me & glob::BASE] {
                     Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if std && mods(me) == 0 => {
                         more |= !self.own[a.row()];
                         self.own[a.row()] = true;
@@ -271,7 +271,7 @@ impl Drops {
             return false;
         }
         let any = |s: u32, n: u32| self.g.tylist.slice(s as usize, n as usize).iter().any(|t| self.within(*t));
-        match self.g.tys[t as usize] {
+        match self.g.tys[t] {
             Tk::Struct(a) | Tk::Enum(a) => self.own[a.row()],
             Tk::App(a, s, n) => self.own[a.row()] || any(s, n),
             Tk::Tuple(s, n) => any(s, n),
@@ -287,7 +287,7 @@ impl Drops {
             return false;
         }
         let any = |s: u32, n: u32| self.g.tylist.slice(s as usize, n as usize).iter().any(|t| self.carries(*t));
-        match self.g.tys[t as usize] {
+        match self.g.tys[t] {
             Tk::App(a, s, n) => self.carry[a.row()] && any(s, n),
             Tk::Tuple(s, n) => any(s, n),
             Tk::Array(e, _) | Tk::Slice(e) => self.carries(e),
@@ -302,7 +302,7 @@ impl Drops {
             return false;
         }
         let any = |s: u32, n: u32| self.g.tylist.slice(s as usize, n as usize).iter().any(|t| self.keeps(*t));
-        match self.g.tys[t as usize] {
+        match self.g.tys[t] {
             Tk::Struct(a) | Tk::Enum(a) => self.own[a.row()],
             Tk::App(a, s, n) => self.own[a.row()] || self.carry[a.row()] && any(s, n),
             Tk::Tuple(s, n) => any(s, n),

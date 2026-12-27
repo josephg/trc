@@ -1308,9 +1308,9 @@ pub fn later(g: &G, lib: bool) {
                     (CPTR | MPTR, _) if mods(c.ty) != 0 => true,
                     _ => {
                         mods(c.ty) == 0
-                            && matches!(g.tys[c.ty as usize], Tk::App(a, s, 1) if g.is_lang(a, La::OPTION)
+                            && matches!(g.tys[c.ty], Tk::App(a, s, 1) if g.is_lang(a, La::OPTION)
                                 && { let t = g.tylist[s as usize]; mods(t) == 0
-                                    && matches!(g.tys[t as usize], Tk::FnPtr(_, _)) })
+                                    && matches!(g.tys[t], Tk::FnPtr(_, _)) })
                     }
                 };
                 if !fit {

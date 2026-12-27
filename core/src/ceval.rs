@@ -601,7 +601,7 @@ fn holds_cell(g: &G, x: Def) -> bool {
     if dk(x) != d::TYPE || di(x) < t::NPRIM as usize {
         return false;
     }
-    let (Tk::Struct(a) | Tk::Enum(a)) = g.tys[di(x)] else {
+    let (Tk::Struct(a) | Tk::Enum(a)) = g.tys[di(x) as Ty] else {
         return false;
     };
     let np = g.adts[a].np as usize;
@@ -679,7 +679,7 @@ fn legit(g: &G, kind: ConstKind, ty: Ty, o: u32, tk: u32) {
                 && !empty
                 && mods(to) == 0
                 && to != t::UNIT
-                && !matches!(g.tys[to as usize], Tk::Struct(_) | Tk::Tuple(..));
+                && !matches!(g.tys[to], Tk::Struct(_) | Tk::Tuple(..));
             if kind != ConstKind::StaticMut && (k == MUTREF || k == MPTR) && !none {
                 fail(
                     tk,
@@ -688,7 +688,7 @@ fn legit(g: &G, kind: ConstKind, ty: Ty, o: u32, tk: u32) {
                 );
             }
             if seen.insert((r.1, r.2, to)) {
-                if let (Tk::Slice(el), z) = (g.tys[(to & BASE) as usize], g.pw as usize) {
+                if let (Tk::Slice(el), z) = (g.tys[to & BASE], g.pw as usize) {
                     if mods(to) == 0 && g.layout(el).size != 0 {
                         let mut n = [0; 8];
                         n[..z].copy_from_slice(&ob.bytes[off as usize + z..off as usize + 2 * z]);
@@ -707,7 +707,7 @@ fn legit(g: &G, kind: ConstKind, ty: Ty, o: u32, tk: u32) {
         if t < t::NPRIM || ob.relocs.is_empty() || g.is_union(t) {
             continue;
         }
-        if let Tk::Array(el, n) = g.tys[t as usize] {
+        if let Tk::Array(el, n) = g.tys[t] {
             for i in 0..if g.layout(el).size == 0 {
                 n.or_many().min(1)
             } else {
@@ -920,7 +920,7 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
             }
             _ => {}
         }
-        match g.tys[t as usize] {
+        match g.tys[t] {
             Tk::Array(el, n) => {
                 let z = g.layout(el).size;
                 if !n.is_zero() && !numbers(g, el, ob) {
@@ -979,7 +979,7 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
                         }
                     }
                 }
-                let loose = loose || matches!(g.tys[t as usize], Tk::App(a, ..) if g.is_lang(a, La::MANUALLY));
+                let loose = loose || matches!(g.tys[t], Tk::App(a, ..) if g.is_lang(a, La::MANUALLY));
                 for (ft, mut at) in live(g, t, ob, off) {
                     // The place of an object depends on its alignment.
                     if n != 0 && mods(ft) == 0 && g.tail(ft) == DYN_TAIL {
@@ -1019,7 +1019,7 @@ fn numbers(g: &G, t: Ty, ob: &Obj) -> bool {
         && mods(t) == 0
         && match t {
             t::NEVER | t::BOOL | t::CHAR | t::STR => false,
-            _ => t < t::NPRIM || matches!(g.tys[t as usize], Tk::Array(e, _) if numbers(g, e, ob)),
+            _ => t < t::NPRIM || matches!(g.tys[t], Tk::Array(e, _) if numbers(g, e, ob)),
         }
 }
 /// Which variant is at `off`.
@@ -1061,7 +1061,7 @@ fn seek(g: &G, t: Ty, ob: &Obj, off: u32, r: &mut u8) {
     if m & !*r == 0 {
         return;
     }
-    match g.tys[t as usize] {
+    match g.tys[t] {
         // What an element holds is decided by its bytes and addresses (a niche may be in one), so one like that before
         // it, without any, is not looked at.
         Tk::Array(el, n) => {
@@ -1252,9 +1252,7 @@ pub fn anon_tree(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool) 
 }
 /// The value of an `i128` or `u128` that is a constant argument.
 pub fn wide_of(g: &G, v: Ty) -> u128 {
-    let Tk::Val(_, a, b) = g.tys[v as usize] else {
-        unreachable!()
-    };
+    let Tk::Val(_, a, b) = g.tys[v] else { unreachable!() };
     g.num(a) as u64 as u128 | (g.num(b) as u64 as u128) << 64
 }
 /// The value of type `ty` at `off` as a constant argument.
@@ -1272,7 +1270,7 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
         let to = g.deref(ty).1;
         let el = if to == t::STR {
             t::U8
-        } else if let (0, Tk::Slice(e)) = (mods(to), g.tys[(to & BASE) as usize]) {
+        } else if let (0, Tk::Slice(e)) = (mods(to), g.tys[to & BASE]) {
             e
         } else {
             NONE
@@ -1308,7 +1306,7 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
     if (t::BOOL..t::STR).contains(&ty) || kd != 0 && mods(ty) == 0 && g.is_cenum(ty) {
         return g.val(ty, wrap(word(off, 1 << (kd & 3)), kd));
     }
-    if let Tk::Array(e, n) = g.tys[ty as usize] {
+    if let Tk::Array(e, n) = g.tys[ty] {
         let z = g.layout(e).size;
         return list((0..n.or_many()).map(|i| tree(g, e, ob, off + i * z, tk, deep + 1)).collect());
     }
@@ -1523,7 +1521,7 @@ fn read_fields(g: &G, adt: AdtId) {
                 ty >= t::NPRIM && ty & LOCAL == 0,
                 mods(ty),
                 if mods(ty) == 0 && ty & LOCAL == 0 {
-                    g.tys[ty as usize]
+                    g.tys[ty]
                 } else {
                     Tk::Prim
                 },
@@ -1686,7 +1684,7 @@ fn tail(g: &G, a: &Adt, adt: AdtId, mut t: Ty, fx: &Fx) -> Ty {
         if mods(t) != 0 || t < t::STR || t & LOCAL != 0 {
             return t::UNIT;
         }
-        match g.tys[t as usize] {
+        match g.tys[t] {
             _ if t == t::STR => return t,
             Tk::Slice(_) | Tk::Dyn(..) => return t,
             Tk::Struct(d) if g.adts[d].repr & crate::attr::FOREIGN != 0 => return t,
@@ -1825,7 +1823,7 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
     ACTIVE.with(|a| a.borrow_mut().push((c, args)));
     let _pop = Pop;
     let mut r = KInst { c, args, scalar: false, over: false, holds: 0, val: 0, obj: 0 };
-    if let (true, Tk::Val(ty, _, _)) = (c == CPAR, g.tys[args as usize]) {
+    if let (true, Tk::Val(ty, _, _)) = (c == CPAR, g.tys[args]) {
         if !(t::BOOL..t::STR).contains(&ty) && !(mods(ty) == 0 && g.is_cenum(ty) && g.layout(ty).kind != 0) {
             return outer(g, || {
                 if let Some(i) = g.kmap.find(h, eq) {
@@ -1843,7 +1841,7 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
         }
     }
     if c >= CPAR_HI {
-        let half = match g.tys[args as usize] {
+        let half = match g.tys[args] {
             Tk::Val(_, lo, _) if c == CPAR_LO => lo,
             Tk::Val(_, _, hi) if c == CPAR_HI => hi,
             _ => args,
@@ -1866,9 +1864,7 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
         if state(g, c).load(Acquire) != 2 {
             cycle(g, c);
         }
-        let Tk::Tuple(s, n) = g.tys[args as usize] else {
-            unreachable!()
-        };
+        let Tk::Tuple(s, n) = g.tys[args] else { unreachable!() };
         let mut own = Own::default();
         let l = g.tylist.slice(s as usize, n as usize);
         let Some(body) = g.kbodies.read(c) else {
@@ -2660,9 +2656,7 @@ impl Vm<'_> {
             && fun.nparams == 1
             && fun.home.is_own()
             && (fun.self_ty == t::STR
-                || mods(fun.self_ty) == 0
-                    && fun.self_ty & LOCAL == 0
-                    && matches!(g.tys[fun.self_ty as usize], Tk::Slice(_)));
+                || mods(fun.self_ty) == 0 && fun.self_ty & LOCAL == 0 && matches!(g.tys[fun.self_ty], Tk::Slice(_)));
         let c = std::rc::Rc::new((code, own));
         self.codes.insert((f.into(), args), c.clone());
         c
@@ -3143,12 +3137,12 @@ impl Vm<'_> {
                         if !g.needs_drop(t) {
                             continue;
                         }
-                        if crate::inside() && !matches!(g.tys[t as usize], Tk::Array(..)) {
+                        if crate::inside() && !matches!(g.tys[t], Tk::Array(..)) {
                             continue;
                         }
                         let bad =
                             || self.bad(format!("destructor of `{}` cannot be evaluated at compile-time", g.tyname(t)));
-                        if let Tk::Array(e, n) = g.tys[t as usize] {
+                        if let Tk::Array(e, n) = g.tys[t] {
                             for k in (0..n.number().unwrap_or(0)).rev() {
                                 let mut p = p;
                                 p.v += k as i64 * g.layout(e).size as i64;
@@ -3311,7 +3305,7 @@ impl Vm<'_> {
                             }
                             own = self.get(own, 0, g.pw as usize, false);
                         }
-                        match g.tys[t as usize] {
+                        match g.tys[t] {
                             Tk::Closure(c, a) if mods(t) == 0 => {
                                 (f, targs, skip) = (CallableBits::closure(c), a, 1);
                             }

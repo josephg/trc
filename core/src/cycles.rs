@@ -35,7 +35,7 @@ impl G {
                 self.projs_of(*x, l);
             }
         };
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::Proj(it, a) => {
                 if !self.opaque(it) {
                     l.push((it, a));
@@ -102,7 +102,7 @@ impl G {
                 .iter()
                 .any(|x| self.names_adt(*x, adt))
         };
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::Struct(a) | Tk::Enum(a) => a == adt,
             Tk::App(a, s, n) => a == adt || any(s, n),
             Tk::Tuple(a, n) => any(a, n),
@@ -170,7 +170,7 @@ impl G {
             return false;
         }
         let me = self.trargs(tr.expect_trait(), &args)[0];
-        mods(me) == 0 && matches!(self.tys[me as usize], Tk::App(..))
+        mods(me) == 0 && matches!(self.tys[me], Tk::App(..))
     }
     /// Rejects an impl with a bound on an associated type that is known only if the bound holds, and one with a bound
     /// that asks for ever larger types.

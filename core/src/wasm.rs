@@ -743,7 +743,7 @@ impl Gen for Wasm {
         let n0 = self.begin();
         let r0 = self.relocs.len();
         (self.nloc, self.frame, self.cold) = (1, 0, false);
-        if let Tk::Array(e, n) = g.tys[t as usize] {
+        if let Tk::Array(e, n) = g.tys[t] {
             let (target, o) = g.drop_target(e, self.depth + 1);
             self.each(n.known(), |s, _| {
                 s.get(0);
@@ -913,7 +913,7 @@ impl Gen for Wasm {
                     s.mem(true, k, o);
                 }
             };
-            if let Tk::Array(e, n) = g.tys[t as usize] {
+            if let Tk::Array(e, n) = g.tys[t] {
                 let z = g.layout(e).size as i32;
                 self.each(n.known(), |s, _| {
                     one(s, e, 0);
@@ -3322,7 +3322,7 @@ impl Wasm {
             let m = self.fl.remove(1).0;
             self.drop1(b, m);
         }
-        match g.tys[t as usize] {
+        match g.tys[t] {
             Tk::FnPtr(l, _) if f == FPTR || !g.is_c(t) => {
                 self.csig = g.ptr_csig(l, if f == FPTR { rest } else { &[] });
                 self.fl.remove(0);

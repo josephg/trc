@@ -164,7 +164,7 @@ pub fn derives(g: &'static G) {
 
 /// Calls `f` for the projections of parameters in `t`.
 fn projs(g: &G, t: Ty, f: &mut dyn FnMut(Ty)) {
-    match g.tys[(t & BASE) as usize] {
+    match g.tys[t & BASE] {
         Tk::Proj(_, e) => {
             if g.hasp(t) {
                 f(t & BASE);
@@ -211,7 +211,7 @@ impl G {
     /// Has all that a derived impl of `tr` for `t` asks for beside the type parameters? See `Adt::asks`.
     #[cold]
     pub fn asked_held(&self, tr: TraitId, t: Ty, env: &[Bound], depth: u32) -> bool {
-        let Tk::App(d, a, n) = self.tys[t as usize] else {
+        let Tk::App(d, a, n) = self.tys[t] else {
             return true;
         };
         let (x, args) = (&self.adts[d], self.tylist.slice(a as usize, n as usize));
@@ -305,7 +305,7 @@ pub fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: TImplId) {
             if a.is_enum() && im.tr == g.lang_tr(La::DEFAULT) {
                 return;
             }
-            let l = if let Tk::App(_, s, n) = g.tys[ty as usize] {
+            let l = if let Tk::App(_, s, n) = g.tys[ty] {
                 g.tylist.slice(s as usize, n as usize)
             } else {
                 &[]
@@ -393,7 +393,7 @@ pub fn copies(g: &'static G, fx: &mut fx::Fx) {
             if a.drop.is_some() {
                 fail(im.tok, "the trait `Copy` cannot be implemented for this type; the type has a destructor");
             }
-            let l = if let Tk::App(_, s, n) = g.tys[im.args as usize] {
+            let l = if let Tk::App(_, s, n) = g.tys[im.args] {
                 g.tylist.slice(s as usize, n as usize)
             } else {
                 &[]
@@ -417,7 +417,7 @@ pub fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
             g.deref(t).0 != MUTREF
         } else {
             t < t::NPRIM
-                || matches!(g.tys[t as usize], Tk::Struct(a) | Tk::Enum(a)
+                || matches!(g.tys[t], Tk::Struct(a) | Tk::Enum(a)
                     if g.adts[a].derive & (d | 3 << HAND) == d)
         }
     };

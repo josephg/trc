@@ -107,7 +107,7 @@ pub fn trait_bounds(g: &G, i: TraitId) {
     // So is what is said of an associated type of one of its own: `<Self::A as B>::C: D`.
     let inner = |b: &Bound| {
         let (mut t, mut n) = (g.bself(b), 0);
-        while let Tk::Proj(a, x) = g.tys[(t & BASE) as usize] {
+        while let Tk::Proj(a, x) = g.tys[t & BASE] {
             if mods(t) != 0 || t & LOCAL != 0 {
                 return false;
             }
@@ -144,7 +144,7 @@ pub fn trait_bounds(g: &G, i: TraitId) {
         if mods(t) != 0 || t & LOCAL != 0 {
             return None;
         }
-        match g.tys[t as usize] {
+        match g.tys[t] {
             Tk::Proj(a, x) if t0.t0.run(t0.nt).any(|i| i == a) && x == me => Some(a),
             _ => None,
         }
@@ -344,7 +344,7 @@ fn default_types(g: &'static G, fx: &mut Fx, tr: TraitId) {
         if t == old {
             return new;
         }
-        match g.tys[(t & BASE) as usize] {
+        match g.tys[t & BASE] {
             Tk::Tuple(a, n) if mods(t) == 0 => g.intern_tuple(
                 &g.tylist
                     .slice(a as usize, n as usize)
@@ -396,7 +396,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
     // What is asked of an associated type of a trait of its own may lead back to where it is asked.
     let knot = |b: &Bound| {
         let t = g.bself(b);
-        mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(i, _) if i >= g.base.atys)
+        mods(t) == 0 && matches!(g.tys[t], Tk::Proj(i, _) if i >= g.base.atys)
     };
     let more = full
         || g.traits.slice(g.base.traits, g.own_traits().len()).iter().any(ask)

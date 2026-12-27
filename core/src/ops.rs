@@ -186,7 +186,7 @@ impl<'g> Fx<'g> {
         let b = self.sh(r.ty());
         if mods(b) == 0
             && !matches!(self.lk_any(b), Lt::FnDef(..))
-            && !(b & LOCAL == 0 && matches!(self.g.tys[b as usize], Tk::Closure(..)))
+            && !(b & LOCAL == 0 && matches!(self.g.tys[b], Tk::Closure(..)))
             || self.is_var(l)
         {
             return r;
@@ -694,7 +694,7 @@ impl<'g> Fx<'g> {
             // All objects have one head.
             let (g, mut l) = (self.g, self.g.impls_for(tr, self.head(t), || None));
             while let Some((_, im)) = l.next(g) {
-                if matches!(g.tys[(g.trargs(tr, &im.args)[0] & BASE) as usize], Tk::Dyn(e, ..) if e == d) {
+                if matches!(g.tys[g.trargs(tr, &im.args)[0] & BASE], Tk::Dyn(e, ..) if e == d) {
                     return true;
                 }
             }

@@ -675,7 +675,7 @@ impl crate::fx::Fx<'_> {
             if known && g.is_box(t) {
                 return self.needs_use(g.boxed(t), many).map(|n| format!("boxed {n}"));
             }
-            let args = if let Tk::App(_, p, n) = if known { g.tys[t as usize] } else { Tk::Prim } {
+            let args = if let Tk::App(_, p, n) = if known { g.tys[t] } else { Tk::Prim } {
                 g.tylist.slice(p as usize, n as usize)
             } else {
                 &[]
@@ -705,7 +705,7 @@ impl crate::fx::Fx<'_> {
         if t & LOCAL != 0 || mods(t) != 0 {
             return None;
         }
-        match g.tys[t as usize] {
+        match g.tys[t] {
             Tk::Tuple(a, n) => (0..n).find_map(|i| {
                 self.needs_use(g.tylist[(a + i) as usize], many)
                     .map(|x| format!("{x} in tuple element {i}"))
@@ -725,7 +725,7 @@ impl crate::fx::Fx<'_> {
                 l.retain(|b| {
                     b.tr.is_trait() && {
                         let me = g.trargs(b.tr.expect_trait(), &b.args)[0];
-                        mods(me) == 0 && !matches!(g.tys[me as usize], Tk::Proj(other, _) if other != it)
+                        mods(me) == 0 && !matches!(g.tys[me], Tk::Proj(other, _) if other != it)
                     }
                 });
                 self.trait_to_use(&l).map(|n| format!("implementer{s} of `{n}`"))
@@ -751,9 +751,7 @@ impl crate::fx::Fx<'_> {
     }
     fn no_value(&self, t: Ty) -> bool {
         t == t::NEVER
-            || t & LOCAL == 0
-                && mods(t) == 0
-                && matches!(self.g.tys[t as usize], Tk::Enum(a) if self.g.adts[a].nvariants == 0)
+            || t & LOCAL == 0 && mods(t) == 0 && matches!(self.g.tys[t], Tk::Enum(a) if self.g.adts[a].nvariants == 0)
     }
     /// `let` with the pattern `pat..eq` and without a type gets a value of type `t`.
     #[cold]
@@ -1952,7 +1950,7 @@ impl crate::fx::Fx<'_> {
                 own.is_subset(&asked) || own.is_subset(&with_supers(g, asked))
             }
             // Another way to write an opaque type.
-            Some(_) => matches!(g.tys[(f.ret & BASE) as usize], Tk::Proj(..)),
+            Some(_) => matches!(g.tys[f.ret & BASE], Tk::Proj(..)),
             None => false,
         };
         if same {
