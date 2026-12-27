@@ -18,53 +18,41 @@ fn within(f: &Func, p: Place) -> Option<(Slot, i32)> {
         _ => None,
     }
 }
-/// The slots whose parts are known, with these.
-fn apart(f: &Func, g: &Graph) -> HashMap<Slot, Parts> {
-    let mut found: Table<Slot, Option<BTreeSet<(i32, Type)>>> = Table::filled(f.slots.len(), Some(BTreeSet::new()));
-    let mut copies = vec![];
-    let mut seen = Table::filled(f.values.len(), false);
-    // Whoever reads an address in another way than to load and store there may do anything with it.
-    let mut open: Vec<Value> = vec![];
-    for &b in &g.order {
-        for s in &f.blocks[b].steps {
-            let mut touch = |p: Place, t: Type, open: &mut Vec<Value>| match within(f, p) {
-                Some((slot, at)) => {
-                    if let Some(l) = &mut found[slot] {
-                        l.insert((at, t));
-                    }
-                }
-                None => open.push(p.base),
-            };
-            match &s.effect {
-                Effect::Load(t, p) => touch(*p, *t, &mut open),
-                Effect::Store(p, v) => {
-                    touch(*p, f.type_of(*v), &mut open);
-                    open.push(*v);
-                }
-                Effect::Copy { to, from, bytes } => match (within(f, *to), within(f, *from)) {
-                    (Some(to), Some(from)) => copies.push((to, from, *bytes)),
-                    _ => open.extend([to.base, from.base]),
-                },
-                e => open.extend(e.operands()),
-            }
+type Seen = BTreeSet<(i32, Type)>;
+/// More parts than these are better copied as a whole.
+const PARTS: usize = 8;
+/// `l` with more parts, so that each byte of these is in one. `None`: that cannot be, or there would be too many.
+fn fill(l: &Seen, at: i32, bytes: u32) -> Option<Seen> {
+    let (mut next, end) = (at, at.checked_add_unsigned(bytes)?);
+    let mut all = l.clone();
+    let inside: Vec<(i32, i32)> = l
+        .iter()
+        .map(|(a, t)| (*a, *a + t.bytes() as i32))
+        .filter(|x| x.1 > at && x.0 < end)
+        .collect();
+    for (from, to) in inside.into_iter().chain([(end, end)]) {
+        if from < next && from < end || to > end {
+            return None;
         }
-        open.extend(f.blocks[b].end.operands());
-    }
-    while let Some(v) = open.pop() {
-        if std::mem::replace(&mut seen[v], true) {
-            continue;
+        while next < from {
+            let types = [Type::I64, Type::I32, Type::I16, Type::I8];
+            let fits = |t: &Type| next % t.bytes() as i32 == 0 && next + t.bytes() as i32 <= from;
+            let t = types.into_iter().find(fits)?;
+            all.insert((next, t));
+            next += t.bytes() as i32;
         }
-        if let Def::Pure(p) = f.values[v].def {
-            open.extend(p.operands());
-            if let Pure::SlotAddress(s, _) = p {
-                found[s] = None;
-            }
+        next = next.max(to);
+        if all.len() > PARTS {
+            return None;
         }
     }
-    // What is copied has the same parts on both sides; and if one side has to stay in memory, so has the other.
+    Some(all)
+}
+/// What is copied has the same parts on both sides; and if one side has to stay in memory, so has the other.
+fn same_on_both(found: &mut Table<Slot, Option<Seen>>, copies: &[((Slot, i32), (Slot, i32), u32)]) {
     loop {
         let mut changed = false;
-        for &((to, a), (from, b), bytes) in &copies {
+        for &((to, a), (from, b), bytes) in copies {
             for ((x, ax), (y, by)) in [((to, a), (from, b)), ((from, b), (to, a))] {
                 let Some(mine) = found[x].clone() else {
                     changed |= found[y].take().is_some();
@@ -91,6 +79,74 @@ fn apart(f: &Func, g: &Graph) -> HashMap<Slot, Parts> {
             break;
         }
     }
+}
+/// The slots whose parts are known, with these.
+fn apart(f: &Func, g: &Graph) -> HashMap<Slot, Parts> {
+    let mut found: Table<Slot, Option<BTreeSet<(i32, Type)>>> = Table::filled(f.slots.len(), Some(BTreeSet::new()));
+    let mut copies = vec![];
+    // Those from or to somewhere else.
+    let mut outside = vec![];
+    let mut seen = Table::filled(f.values.len(), false);
+    // Whoever reads an address in another way than to load and store there may do anything with it.
+    let mut open: Vec<Value> = vec![];
+    for &b in &g.order {
+        for s in &f.blocks[b].steps {
+            let mut touch = |p: Place, t: Type, open: &mut Vec<Value>| match within(f, p) {
+                Some((slot, at)) => {
+                    if let Some(l) = &mut found[slot] {
+                        l.insert((at, t));
+                    }
+                }
+                None => open.push(p.base),
+            };
+            match &s.effect {
+                Effect::Load(t, p) => touch(*p, *t, &mut open),
+                Effect::Store(p, v) => {
+                    touch(*p, f.type_of(*v), &mut open);
+                    open.push(*v);
+                }
+                Effect::Copy { to, from, bytes } => match (within(f, *to), within(f, *from)) {
+                    (Some(to), Some(from)) => copies.push((to, from, *bytes)),
+                    (Some(slot), None) => {
+                        outside.push((slot, *bytes));
+                        open.push(from.base);
+                    }
+                    (None, Some(slot)) => {
+                        outside.push((slot, *bytes));
+                        open.push(to.base);
+                    }
+                    (None, None) => open.extend([to.base, from.base]),
+                },
+                e => open.extend(e.operands()),
+            }
+        }
+        open.extend(f.blocks[b].end.operands());
+    }
+    while let Some(v) = open.pop() {
+        if std::mem::replace(&mut seen[v], true) {
+            continue;
+        }
+        if let Def::Pure(p) = f.values[v].def {
+            open.extend(p.operands());
+            if let Pure::SlotAddress(s, _) = p {
+                found[s] = None;
+            }
+        }
+    }
+    same_on_both(&mut found, &copies);
+    // What goes elsewhere goes with every byte, also with those that nobody here looks at.
+    for &((s, at), bytes) in &outside {
+        let filled = found[s].as_ref().and_then(|l| fill(l, at, bytes));
+        found[s] = filled;
+    }
+    same_on_both(&mut found, &copies);
+    // By that, others may have got parts now, and between them something may be missing again.
+    for &((s, at), bytes) in &outside {
+        if found[s].as_ref().is_some_and(|l| fill(l, at, bytes).as_ref() != Some(l)) {
+            found[s] = None;
+        }
+    }
+    same_on_both(&mut found, &copies);
     let mut parts = HashMap::new();
     for (s, l) in found.iter() {
         let Some(l) = l else { continue };
@@ -158,6 +214,15 @@ pub fn promote(old: &Func) -> Func {
                     let v = names.of(old, &mut b.f, *v);
                     b.write(to_block, variables[&known(p).expect("just seen")], v);
                 }
+                Effect::Copy { to, from, bytes } if known(to).is_some() && known(from).is_none() => {
+                    let (x, ax) = known(to).expect("just seen");
+                    let from = names.place(old, &mut b.f, *from);
+                    for (at, t) in parts[&x].range(ax..ax.saturating_add_unsigned(*bytes)) {
+                        let v =
+                            b.f.step(to_block, Effect::Load(*t, Place { offset: from.offset + at - ax, ..from }))[0];
+                        b.write(to_block, variables[&(x, *at)], v);
+                    }
+                }
                 Effect::Copy { to, from, bytes } if known(to).is_some() => {
                     let ((x, ax), (y, ay)) = (known(to).expect("just seen"), known(from).expect("both or none"));
                     let l: Vec<i32> = parts[&x].range(ax..ax.saturating_add_unsigned(*bytes)).map(|p| *p.0).collect();
@@ -165,6 +230,15 @@ pub fn promote(old: &Func) -> Func {
                     let read: Vec<Value> = l.iter().map(|at| b.read(to_block, variables[&(y, at - ax + ay)])).collect();
                     for (at, v) in l.iter().zip(read) {
                         b.write(to_block, variables[&(x, *at)], v);
+                    }
+                }
+                // From elsewhere, or to it: part by part.
+                Effect::Copy { to, from, bytes } if known(from).is_some() => {
+                    let (y, ay) = known(from).expect("just seen");
+                    let to = names.place(old, &mut b.f, *to);
+                    for (at, _) in parts[&y].range(ay..ay.saturating_add_unsigned(*bytes)) {
+                        let v = b.read(to_block, variables[&(y, *at)]);
+                        b.f.step(to_block, Effect::Store(Place { offset: to.offset + at - ay, ..to }, v));
                     }
                 }
                 e => {

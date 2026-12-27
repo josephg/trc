@@ -238,6 +238,10 @@ impl Renamed {
         }
         e
     }
+    pub fn place(&mut self, old: &Func, new: &mut Func, p: Place) -> Place {
+        let base = self.of(old, new, p.base);
+        place(new, Place { base, ..p })
+    }
     pub fn all(&mut self, old: &Func, new: &mut Func, l: &[Value]) -> Vec<Value> {
         l.iter().map(|v| self.of(old, new, *v)).collect()
     }
