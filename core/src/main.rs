@@ -147,6 +147,7 @@ mod util;
 mod v128;
 mod verify;
 mod visible;
+mod slot;
 mod waits;
 mod walk;
 mod wasm;
