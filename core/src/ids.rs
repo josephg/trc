@@ -390,12 +390,12 @@ impl Names {
         None
     }
     /// Makes room for `more` names. A new table is at most half full: bodies look up names all the time, and at 70%
-    /// that takes four probes more. Returns its memory if it is new.
-    pub fn reserve(&mut self, more: usize) -> (*mut u8, usize) {
+    /// that takes four probes more.
+    pub fn reserve(&mut self, more: usize) {
         self.n += more;
         let old = (self.slots, self.mask);
         if self.n * 3 <= (self.mask + 1) * 2 {
-            return (std::ptr::null_mut(), 0);
+            return;
         }
         let c = (self.n * 2).next_power_of_two();
         (self.slots, self.mask) = (reserve(c * std::mem::size_of::<NameSlot>()) as *mut NameSlot, c - 1);
@@ -407,7 +407,6 @@ impl Names {
                 }
             }
         }
-        (self.slots as *mut u8, c * std::mem::size_of::<NameSlot>())
     }
     #[inline]
     pub fn home(key: u64, sym: u32) -> usize {

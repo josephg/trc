@@ -9,12 +9,10 @@ use crate::{
     impls::{coercions, for_proj, impl_types, inherent_impl, link_impl, plain_heads, trait_impl},
     inside, lex, life, mac,
     overlaps::{cands, overlaps, twins},
-    par::{self, par},
     structs::{discs, drop_bounds, finite, laid, occur, occur_lifetimes, packed_tail, unions},
     subt,
 };
-use std::sync::atomic::{AtomicUsize, Ordering::*};
-use std::sync::Mutex;
+use std::sync::atomic::Ordering::*;
 
 /// Resolves some signatures and publishes their parameter lists. Returns the deferred ones.
 pub fn sig_batch(g: &'static G, fx: &mut Fx, fs: impl Iterator<Item = usize> + Clone, lazy: bool) -> Vec<usize> {
@@ -62,53 +60,14 @@ pub fn sig_batch(g: &'static G, fx: &mut Fx, fs: impl Iterator<Item = usize> + C
     late
 }
 
-/// Resolves function signatures in parallel. Aliases are resolved up front, one after the other; whatever needs a
-/// constant evaluated is put aside and done serially, because evaluation memoises into shared tables.
-fn fn_signatures(g: &'static G, fx: &mut Fx, threads: usize) {
-    let n = g.fns.len().min(*g.dfn0 as usize);
-    let first = g.base.fns as usize;
-    let threads = threads.min((n - first) / 512 + 1);
+/// Reads the signatures of all fns. Aliases come first; whatever needs a constant evaluated comes last, as that may ask
+/// for signatures.
+fn fn_signatures(g: &'static G, fx: &mut Fx) {
+    let own = g.base.fns as usize..g.fns.len().min(*g.dfn0 as usize);
     fx.resolve_aliases();
     subt(" aliases");
-    if threads == 1 {
-        let l = sig_batch(g, fx, first..n, true);
-        return late_signatures(g, fx, l);
-    }
-    let next = AtomicUsize::new(first);
-    let late: Mutex<Vec<usize>> = Mutex::new(vec![]);
-    let errs: Mutex<Vec<CompileError>> = Mutex::new(vec![]);
-    par(threads, |_| {
-        let mut fx = Fx::new(g);
-        let mut mine = vec![];
-        loop {
-            let s = next.fetch_add(256, Relaxed);
-            if s >= n {
-                break;
-            }
-            match guard(|| sig_batch(g, &mut fx, s..(s + 256).min(n), true)) {
-                Ok(l) => mine.extend(l),
-                Err(mut e) => {
-                    g.blame(&mut e);
-                    errs.lock().unwrap().push(e);
-                }
-            }
-        }
-        late.lock().unwrap().extend(mine);
-    });
-    subt(" par");
-    if let Some(e) = errs
-        .into_inner()
-        .unwrap()
-        .into_iter()
-        .min_by_key(|e| (g.order(e.tok), e.msg.clone()))
-    {
-        std::panic::resume_unwind(Box::new(e));
-    }
-    let mut late = late.into_inner().unwrap();
-    late.sort_unstable();
-    let nlate = late.len();
+    let late = sig_batch(g, fx, own, true);
     late_signatures(g, fx, late);
-    subt(&format!(" late({nlate})"));
 }
 
 /// Those with constants. Each is finished before the next begins, as such a constant may read signatures too, also one
@@ -632,58 +591,31 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
     }
 }
 
-/// `f(fx, i, out)` for all `i < n`, by several threads in batches of `N`, each with a list `out`; these in order. What
-/// needs a constant evaluated or an alias resolved (`Fx::deferred`: `f` must then write nothing) is done afterwards by
-/// one thread, because that memoises into shared tables; `before` gets the numbers of these first.
-fn each<R: Send>(
+/// `f(fx, i, out)` for all `i < n`. What needs a constant evaluated or an alias resolved (`Fx::deferred`: `f` must then
+/// write nothing) comes after the others; `before` gets the numbers of these first.
+fn each<R>(
     g: &'static G,
     fx: &mut Fx,
-    threads: usize,
     n: usize,
-    f: impl Fn(&mut fx::Fx, usize, &mut Vec<R>) + Sync,
+    f: impl Fn(&mut fx::Fx, usize, &mut Vec<R>),
     before: impl FnOnce(&[usize]),
 ) -> Vec<R> {
-    const N: usize = 128;
-    let l = par::map(
-        threads.min(n / (4 * N) + 1),
-        n.div_ceil(N),
-        |_| Fx::new(g),
-        |fx, b| {
-            let (mut out, mut late) = (vec![], vec![]);
-            let (mut i, end) = (b * N, n.min((b + 1) * N));
-            while i < end {
-                let r = guard(|| {
-                    while i < end {
-                        (fx.nolazy, fx.deferred) = (true, false);
-                        f(fx, i, &mut out);
-                        if fx.deferred {
-                            late.push(i);
-                        }
-                        i += 1;
-                    }
-                });
-                // What went wrong after a wrong guess does not count.
-                if let Err(e) = r {
-                    let d = fx.deferred;
-                    *fx = Fx::new(g);
-                    if !d {
-                        return Err(e);
-                    }
-                    late.push(i);
-                    i += 1;
-                }
-            }
-            Ok((out, late))
-        },
-    );
     let (mut out, mut late) = (vec![], vec![]);
-    for r in l {
-        match r {
-            Ok((o, l)) => {
-                out.extend(o);
-                late.extend(l);
+    let mut own = Fx::new(g);
+    for i in 0..n {
+        let r = guard(|| {
+            (own.nolazy, own.deferred) = (true, false);
+            f(&mut own, i, &mut out);
+        });
+        if own.deferred {
+            late.push(i);
+        }
+        if let Err(e) = r {
+            // What went wrong after a wrong guess does not count.
+            if !own.deferred {
+                e.raise();
             }
-            Err(e) => std::panic::resume_unwind(Box::new(e)),
+            own = Fx::new(g);
         }
     }
     fx.nolazy = false;
@@ -746,14 +678,14 @@ fn placed<R>(tok: u32, f: impl FnOnce() -> R) -> R {
 /// 7. constants and statics, lifetimes.
 ///
 /// `G::ready` says how far this is, for those who ask from within a constant. `lib`: there is no `main`.
-pub fn signatures(g: &'static G, threads: usize, lib: bool) {
+pub fn signatures(g: &'static G, lib: bool) {
     let mut fx = Fx::new(g);
     let own_traits = g.traits.len() as u32 > NBT;
     if own_traits {
         traits(g);
     }
     let impls = g.impls.slice(0, g.impls.len());
-    let same_names = impl_headers(g, &mut fx, impls, threads);
+    let same_names = impl_headers(g, &mut fx, impls);
     let first_derived = g.timpls.len();
     if g.core.0 != 0 {
         subt(" headers");
@@ -784,7 +716,7 @@ pub fn signatures(g: &'static G, threads: usize, lib: bool) {
     subt("impls");
 
     fields(g, first_derived);
-    layouts(g, threads, lib);
+    layouts(g);
     *g.ready.get_mut() = 3;
     for a in own_adts(g) {
         g.alone(|| {
@@ -799,7 +731,7 @@ pub fn signatures(g: &'static G, threads: usize, lib: bool) {
 
     let mut fx = Fx::new(g);
     g.alone(|| collect::within_check(g));
-    fn_signatures(g, &mut fx, threads);
+    fn_signatures(g, &mut fx);
     if g.bigs.load(Relaxed) {
         g.alone(|| big_signatures(g, lib));
     }
@@ -859,7 +791,7 @@ fn own_consts(g: &G) -> &[Konst] {
 }
 
 /// Reads the headers of all impls. Returns the items of one name in inherent impls that may be for the same type.
-fn impl_headers(g: &'static G, fx: &mut Fx, impls: &[Impl], threads: usize) -> Vec<(Def, Def, u32)> {
+fn impl_headers(g: &'static G, fx: &mut Fx, impls: &[Impl]) -> Vec<(Def, Def, u32)> {
     let link = |i: usize| {
         let im = &impls[i];
         if im.for_tok != 0 && !g.lost_impl(i) && !for_proj(g, im) {
@@ -870,7 +802,6 @@ fn impl_headers(g: &'static G, fx: &mut Fx, impls: &[Impl], threads: usize) -> V
     let clash = each(
         g,
         fx,
-        threads,
         impls.len(),
         |fx, i, clash| {
             let im = &impls[i];
@@ -1029,9 +960,7 @@ fn fields(g: &'static G, first_derived: usize) {
 }
 
 /// Lays all structs and enums out.
-fn layouts(g: &'static G, threads: usize, lib: bool) {
-    /// So many a thread takes at once.
-    const FEW: usize = 32;
+fn layouts(g: &'static G) {
     let (first, n) = (g.base.adts as usize, own_adts(g).len());
     // One with an opaque type in it that a fn defines is laid out when that is known.
     let waits = |i: usize, a: &Adt| {
@@ -1052,33 +981,19 @@ fn layouts(g: &'static G, threads: usize, lib: bool) {
     // The bounds of such a type without parameters never hold.
     let vain =
         |a: &Adt| a.wh != 0 && a.np == 0 && g.fields.slice(a.f0 as usize, a.nf as usize).iter().any(|f| g.hasj(f.ty));
-    // Those of a library go to its file, so their order matters.
-    let threads = if lib { 1 } else { threads.min(n / 64 + 1) };
-    let results = par::map(
-        threads,
-        n.div_ceil(FEW),
-        |_| (),
-        |_, k| {
-            guard(|| {
-                for i in first + k * FEW..first + n.min((k + 1) * FEW) {
-                    let a = &g.adts[i];
-                    let lay = || {
-                        if waits(i, a) || vain(a) {
-                            return;
-                        }
-                        if a.np == 0 {
-                            laid(g, a.ty);
-                        } else if a.is_enum() {
-                            g.discs(i as u32);
-                        }
-                    };
-                    g.alone(|| placed(a.tok, lay));
-                }
-            })
-        },
-    );
-    for r in results {
-        r.unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e)));
+    for i in first..first + n {
+        let a = &g.adts[i];
+        let lay = || {
+            if waits(i, a) || vain(a) {
+                return;
+            }
+            if a.np == 0 {
+                laid(g, a.ty);
+            } else if a.is_enum() {
+                g.discs(i as u32);
+            }
+        };
+        g.alone(|| placed(a.tok, lay));
     }
     if g.aliased.load(Relaxed) {
         g.unlaid(&g.later.lock().unwrap());

@@ -24,7 +24,7 @@ os.environ['RUSTC_BOOTSTRAP'] = '1'  # some of the programs need a feature
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LET = re.compile(r"(?<!if )(?<!while )(?<!&& )\blet (mut )?([a-z_][a-z0-9_]*) = ")
-OTHER_SYSTEMS = re.compile(r"/run_(freebsd|linux|libc|chunks|lex)/")
+OTHER_SYSTEMS = re.compile(r"/run_(freebsd|linux|libc|lex)/")
 # Prints whether two equal fns have one address, which rustc answers in another way with -O.
 LEFT_OUT = {"tests/core/40_fn_ptr.rs"}
 # How rustc's program ends when the test itself does what is undefined, which only shows with -O. A panic is SIGABRT.

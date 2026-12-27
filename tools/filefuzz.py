@@ -369,7 +369,7 @@ if __name__ == '__main__':
     A('--cc', required=True); A('-n', type=int, default=1000); A('-s', type=int, default=1); A('-j', type=int, default=4); A('-t', type=float, default=50); A('--rustc', type=int, default=20)
     A('--flat', action='store_true'); A('--vis', action='store_true'); A('--gen'); A('--tmp'); A('--keep', action='store_true'); A('-v', action='store_true'); A('files', nargs='*')
     a = ap.parse_args(); own = not a.tmp; a.tmp = a.tmp or tempfile.mkdtemp(prefix='filefuzz-'); os.makedirs(a.tmp, exist_ok=True); a.stop = time.time() + a.t
-    files = a.files or sorted(f for d in ('run', 'run_tier1', 'run_generics', 'run_traits', 'run_closures', 'run_drop', 'run_macros', 'spec_traits', 'spec_closures', 'spec_drop', 'spec_macros', 'spec_privacy', 'run_privacy', 'run_chunks') for f in glob.glob(f'{ROOT}/tests/{d}/*.rs'))
+    files = a.files or sorted(f for d in ('run', 'run_tier1', 'run_generics', 'run_traits', 'run_closures', 'run_drop', 'run_macros', 'spec_traits', 'spec_closures', 'spec_drop', 'spec_macros', 'spec_privacy', 'run_privacy') for f in glob.glob(f'{ROOT}/tests/{d}/*.rs'))
     if a.gen:
         for i, p in enumerate(['', '--profile generics', '--profile traits', '--profile real --closures --drop', '--profile real']):
             f = f'{a.tmp}/gen{i}.rs'; r = run([a.gen, '--lines', '300', '--seed', str(i + 1), *p.split()] , 20)

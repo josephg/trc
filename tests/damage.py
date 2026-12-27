@@ -62,20 +62,15 @@ with tempfile.TemporaryDirectory() as T:
     w('high.rs', 'fn main() { row11::f(); }'); os.remove(f'{T}/librow0')
     rejected('the lowest of a high row is gone', 'high.rs', '--extern', 'row11=librow11', '-L', 'd', '-L', 'e', say='librow0`, which has changed or is missing')
     # By how many threads a library was made shows in it, unless it shall not, and never in a program. Made anew in another way it is not what `b` stands on.
-    ps, ls, many = set(), set(), dict(CHUNK='300')
+    ps, ls = set(), set()
     for i, j in enumerate('18285'):
-        assert lib('a', '-j', j, **many)[0] == 0 and lib('b', '--extern', 'a=liba', '-j', j, **many)[0] == 0
+        assert lib('a', '-j', j)[0] == 0 and lib('b', '--extern', 'a=liba', '-j', j)[0] == 0
         if run(*both, '-o', f'i{i}', '-j', j)[0] != 0: bad.append('images, -j ' + j); continue
-        ps.add(open(f'{T}/i{i}', 'rb').read()); assert lib('a', '-j', j, '--reproducible', **many)[0] == 0; ls.add(open(f'{T}/liba', 'rb').read())
+        ps.add(open(f'{T}/i{i}', 'rb').read()); assert lib('a', '-j', j, '--reproducible')[0] == 0; ls.add(open(f'{T}/liba', 'rb').read())
     if len(ps) != 1: bad.append(f'{len(ps)} programs from different images')
     if len(ls) != 1: bad.append(f'{len(ls)} reproducible libraries')
-    # Threads may come to the same by chance.
-    rest = lambda: open(f'{T}/liba', 'rb').read()[16384:]
-    assert lib('a', '-j', '1')[0] == 0 and lib('b', '--extern', 'a=liba')[0] == 0; old = rest()
-    for i in range(12):
-        lib('a', '-j', '8', **many)
-        if rest() != old: rejected('made in another way', *both, say='compile it again'); break
-    else: print('damage.py: 40 times the same library, not tested what happens with another')
+    assert lib('a')[0] == 0 and lib('b', '--extern', 'a=liba')[0] == 0 and lib('a', '--cfg', 'other')[0] == 0
+    rejected('made in another way', *both, say='compile it again')
     lib('a'); lib('b', '--extern', 'a=liba')
     # Sets of libraries: a damaged one is made again; one that cannot be written next to them goes elsewhere.
     three = ('main.rs', '--extern', 'a=liba', '--extern', 'c=libc')
@@ -92,7 +87,7 @@ with tempfile.TemporaryDirectory() as T:
         for x in 'ac': w(f'lib{x}.rmeta', open(f'{T}/lib{x}', 'rb').read())
         for f in os.listdir(T):
             if f.startswith('derust-set-'): os.remove(f'{T}/{f}')
-        make = lambda i: run('user.rs', '--crate-type', 'lib', '-j', '8', *[y for x in 'ac' for y in ('--extern', f'{x}=lib{x}' + '.rmeta' * (i % 2))], '-o', f'libuser{i}', **many)
+        make = lambda i: run('user.rs', '--crate-type', 'lib', '-j', '8', *[y for x in 'ac' for y in ('--extern', f'{x}=lib{x}' + '.rmeta' * (i % 2))], '-o', f'libuser{i}')
         with ThreadPoolExecutor(8) as ex: made = list(ex.map(make, range(8)))
         lost = [i for i in range(8) if made[i][0] != 0 or run('uses.rs', '--extern', f'user=libuser{i}', '-o', 'uses')[0] != 0]
         if lost: bad.append(f'{len(lost)} of 8 libraries have lost the set they stand on'); break

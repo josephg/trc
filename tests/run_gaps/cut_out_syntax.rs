@@ -36,7 +36,7 @@ mod gone {
     }
 }
 
-// Long files are read in pieces that end behind a `}` like these: tests/chunks.sh.
+// Long files are read in pieces that end behind a `}` like these.
 #[cfg(any())]
 mod pieces {
 fn f() {
