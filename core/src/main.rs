@@ -122,6 +122,7 @@ mod outlive;
 mod par;
 mod placeholders;
 mod places;
+mod plain;
 mod pm;
 mod pre;
 mod realstd;
@@ -198,7 +199,14 @@ fn main() {
     std::env::remove_var("DERUST_TREE");
     let world = std::env::var("DERUST_WORLD").ok();
     std::env::remove_var("DERUST_WORLD");
-    let args: &'static [String] = std::env::args().skip(1).collect::<Vec<_>>().leak();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // The library is that for the crates of the project, which say what they are made for.
+    if let Some(target) = world.as_ref().and_then(|plan| project::target_of(plan)) {
+        if !args.iter().any(|a| a.starts_with("--target")) {
+            args.extend(["--target".into(), target]);
+        }
+    }
+    let args: &'static [String] = args.leak();
     crash::explain(args);
     #[cfg(target_os = "linux")]
     if args.len() > 16 {
@@ -253,12 +261,13 @@ pub fn prelude_of(g: &G, edition: &str) {
         }
     }
     // It says `no_std` and brings in its own.
-    if std == mkdef(d::MOD, *g.root) {
+    if std == mkdef(d::MOD, g.root.peek()) {
         g.mac.feats.fetch_and(!mac::NOSTD, Relaxed);
     }
-    *g.prel.get_mut() = if g.feat(mac::NOSTD) { &g.prelc } else { &g.prels }[edition_ix(edition)];
+    g.prel
+        .put(if g.feat(mac::NOSTD) { &g.prelc } else { &g.prels }[edition_ix(edition)]);
     let p = g.prelc[3];
-    *g.intrm.get_mut() = if p == 0 { NONE } else { m(g.core.0, "intrinsics") };
+    g.intrm.put(if p == 0 { NONE } else { m(g.core.0, "intrinsics") });
 }
 
 /// `--library`: this crate is a part of the real library (alloc, std, or what they stand on), which may do what others

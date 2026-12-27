@@ -221,7 +221,7 @@ impl Fx<'_> {
                     // `type Error: 'static` of a trait holds, whatever the trait is given.
                     Slot::Proj(j) => {
                         let t = p.tys[j as usize];
-                        if let Tk::Proj(it, _) = self.g.tys[t.base()] {
+                        if let Tk::Proj(it, _) = self.g.kind(t) {
                             if self.item_lives_for_ever(it) {
                                 past = i + 1 + self.g.opened(t).n as usize;
                             }
@@ -258,7 +258,7 @@ impl Fx<'_> {
             if u == Ty::NONE
                 || b >= BOUND
                 || field && b != STATIC
-                || !matches!(self.g.tys[u.base()], Tk::Param(_))
+                || !matches!(self.g.kind(u), Tk::Param(_))
                 || self.param_lives(env, u, b, &known)
             {
                 continue;

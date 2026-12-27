@@ -10,20 +10,20 @@ use crate::{
 /// Checks what the crate has to start with, and gives the fn that the program calls first, `G::start`, its signature.
 /// Is there a `main` in a program that has the real library, but not std, which would call it?
 pub fn check(g: &'static G, fx: &mut Fx, lib: bool) -> bool {
-    if *g.procmac {
+    if g.procmac.peek() {
         macro_crate(g, fx);
     }
-    if *g.procmac && !*g.testing {
+    if g.procmac.peek() && !g.testing.peek() {
         start(g, None, true);
-    } else if *g.testing {
+    } else if g.testing.peek() {
         tests(g);
         if !g.feat(mac::NOMAIN) {
             // Only native programs get the arguments that way.
             start(g, None, g.pw == 8);
         }
-    } else if !lib && g.start.is_none() && g.firsts.lock().unwrap().iter().any(|x| x.1 >= attr::FIRST) {
+    } else if !lib && g.start.peek().is_none() && g.firsts.lock().unwrap().iter().any(|x| x.1 >= attr::FIRST) {
         fail(0, "unsupported: code that runs before `main`, in a program without that of Rust");
-    } else if !lib && g.main.is_some() && !g.feat(mac::NOMAIN) {
+    } else if !lib && g.main.peek().is_some() && !g.feat(mac::NOMAIN) {
         return main_fn(g);
     }
     false
@@ -32,18 +32,18 @@ pub fn check(g: &'static G, fx: &mut Fx, lib: bool) -> bool {
 /// `G::start` is `fn(isize, *const *const u8) -> isize`, or without parameters if not `args`. `at`: where its body is,
 /// if not where it is itself.
 fn start(g: &G, at: Option<u32>, args: bool) {
-    let f = g.fns.at(g.start.unwrap());
+    let f = g.fns.at(g.start.peek().unwrap());
     let l = if args {
         vec![t::ISIZE, g.ptr_to(g.ptr_to(t::U8, CPTR), CPTR)]
     } else {
         vec![]
     };
     f.code = FnCode::Start(at.unwrap_or(f.sig)).into();
-    (f.params, f.nparams, f.ret) = (g.tylist.extend(&l), l.len() as u32, t::ISIZE);
+    (f.params, f.ret) = (g.add_list(&l), t::ISIZE);
 }
 
 fn main_fn(g: &G) -> bool {
-    let f = g.fns[g.main.unwrap()];
+    let f = g.fns[g.main.peek().unwrap()];
     let not_allowed = |at: u32, what: &str| fail(at, format!("`main` function is not allowed to {what}"));
     if f.asyn {
         not_allowed(f.sig, "be `async`");
@@ -60,7 +60,7 @@ fn main_fn(g: &G) -> bool {
     if g.find_where(f.sig) != 0 {
         not_allowed(f.sig, "have a `where` clause");
     }
-    if f.nparams != 0 {
+    if f.params.len() != 0 {
         fail(f.sig, "`main` function must take no arguments");
     }
     if f.cabi || f.unsaf {
@@ -77,7 +77,7 @@ fn main_fn(g: &G) -> bool {
     let needs_std = (!real || !matches!(g.unseen.std, 0 | NONE)) && g.lang[La::VALIST as usize] != 0;
     if real {
         start(g, Some(f.sig), g.target.os != "wasi");
-        *g.main.get_mut() = *g.start;
+        g.main.put(g.start.peek());
     }
     needs_std
 }
@@ -99,15 +99,15 @@ fn tests(g: &G) {
             fail(t.at, "async functions cannot be used for tests");
         }
         if t.flags & BENCH != 0 {
-            if f.nparams != 1 {
+            if f.params.len() != 1 {
                 fail(head(), "functions used as benches must have signature `fn(&mut Bencher) -> impl Termination`");
             }
-            let x = g.tylist[f.params as usize];
+            let x = g.list(f.params)[0];
             let (by, of) = if mods(x) == 0 { (0, x) } else { g.deref(x) };
             if by != MUTREF || g.adt(of).is_none_or(|a| g.name(a.name) != "Bencher") {
                 mismatched(f.sig, format!("expected `&mut Bencher`, found `{}`", g.tyname(x)));
             }
-        } else if f.nparams != 0 {
+        } else if f.params.len() != 0 {
             fail(head(), "functions used as tests can not have any arguments");
         }
         if f.np != 0 {
@@ -133,11 +133,11 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
     use lex::{k, kw, s};
     let is_pub = |p: u32| g.tok(p) == kw(s::PUB) && g.tok(p + 1).kind() != k::LP;
     let macs = g.mac_fns();
-    if !*g.testing {
+    if !g.testing.peek() {
         let fns = g.fns.slice(g.base.fns, g.own_fns().len()).iter().enumerate();
         let fns = fns
             .filter(|(i, f)| {
-                f.module == *g.root
+                f.module == g.root.peek()
                     && f.self_ty == Ty::NONE
                     && f.home.is_own()
                     && f.is_written()
@@ -150,11 +150,11 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
             .adts
             .slice(g.base.adts, g.own_adts().len())
             .iter()
-            .filter(|a| a.module == *g.root && a.vis == 0)
+            .filter(|a| a.module == g.root.peek() && a.vis == 0)
             .map(|a| a.tok);
         let uses = (0..g.imports.len())
             .map(|i| &g.imports[i])
-            .filter(|i| i.module == *g.root && i.vis == 0 && i.flags & glob::XCRATE == 0)
+            .filter(|i| i.module == g.root.peek() && i.vis == 0 && i.flags & glob::XCRATE == 0)
             .map(|i| i.tok);
         if let Some(p) = fns.chain(adts).chain(uses).min() {
             fail(
@@ -173,7 +173,7 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
     let ts = g.token_stream();
     for m in &macs {
         let (mf, n) = (g.fns[m.f], ["", "proc_macro", "proc_macro_attribute", "proc_macro_derive"][m.kind as usize]);
-        if mf.module != *g.root || mf.self_ty != Ty::NONE || !mf.home.is_own() {
+        if mf.module != g.root.peek() || mf.self_ty != Ty::NONE || !mf.home.is_own() {
             fail(mf.sig, format!("functions tagged with `#[{n}]` must currently reside in the root of the crate"));
         }
         if !quals(g, &mf).is_some_and(|q| is_pub(q - 1)) {
@@ -183,10 +183,10 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
             fail(mf.sig, format!("name `{}` is reserved in attribute namespace", m.name));
         }
         // Its own parameters may stand for a `TokenStream`.
-        let l = g.tylist.slice(mf.params as usize, mf.nparams as usize);
+        let l = g.list(mf.params);
         let fits = l.iter().chain([&mf.ret]).all(|t| {
             let t = fx.nz(*t);
-            t == ts || matches!(g.tys[t], Tk::Param(..))
+            t == ts || matches!(g.itself(t), Some(Tk::Param(..)))
         });
         if mf.unsaf || mf.cabi || mf.asyn || l.len() != 1 + (m.kind == 2) as usize || !fits {
             fail(
@@ -201,7 +201,7 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
     for (i, m) in macs.iter().enumerate() {
         // Where it says its name.
         let mine = if m.kind == 3 { m.at + 2 } else { g.fns[m.f].sig - 1 };
-        let other = g.names.get(*g.root, mac::MACSYM | g.tok(mine).payload()).ty;
+        let other = g.names.get(g.root.peek(), mac::MACSYM | g.tok(mine).payload()).ty;
         let at = if macs[..i].iter().any(|x| x.name == m.name) {
             mine
         } else if dk(other) == d::MACRO && g.own(g.mac_of(di(other)).open) {

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Which of the machines for tests takes a job: asked when it is started, for it cannot move later.
 
-    tools/anywhere.py [--bench|--first]              prints the name of the machine
+    tools/anywhere.py [--bench|--first|--before|--fill]   prints the name of the machine
     tools/anywhere.py [--bench|--first] [--on NAME [--wait SECONDS]] CMD..        runs CMD here with DERUST_HOST=NAME, for scripts that send their work to that machine
 
 A benchmark (--bench) goes to simbox as long as that answers, so that leaf is there for tests. Its processor is slower and another one: only times
 from one machine can be compared, so a comparison is one job, and results name the machine. Tests, builds and landings go to leaf: it is faster, and has
 more cores and memory. Only if jobs wait longer than 15 minutes there, and simbox has no benchmark, one goes to simbox.
+That is so while there is no file ~/src/derust/target/tests-welcome on simbox. With it, tests, also those before a landing, go to where they begin sooner, and to
+simbox if both are alike; only the landing itself (--first) stays on leaf, and what can wait (--fill: fuzzers, rounds) is always for simbox. What is lost with simbox then begins again on leaf, if the script can do that.
 simbox belongs to somebody who may need it at any time: a job that is lost with it ends with exit code 75 (`LOST`).
 ON=NAME (or --on NAME) gives it to one machine: there and nowhere else. If that does not answer, this waits, for ever or --wait SECONDS, and says so.
 Whoever goes on with older numbers must name their machine. DERUST_HOST=NAME is the same for scripts; `auto` or nothing asks."""
@@ -41,12 +43,25 @@ def wait(state):
     return max(middle([job["start"] - job["arrived"] for job in begun]), middle([state["now"] - job["arrived"] for job in tests(state["waiting"])]))
 
 
+def until(state, kind):
+    """Minutes until a test of nine cores begins there, a guess: at once if there is room, else as long as others wait, but for one before a landing only its own kind counts."""
+    room = state["cores"] - state["used"]
+    tests = [job for job in state["waiting"] if job["kind"] in ("busy", "build") and job.get("note") != "later"]
+    ahead = [job for job in tests if job.get("note") == "goes first"] if kind == "before" else tests
+    if room >= 9 and not ahead:
+        return 0
+    before = [job for job in state["running"] if "quick.py" in job["command"]]
+    if kind == "before" and len(before) + len(ahead) < 2:  # it is the next one: when the oldest of those that run has ended
+        return 2
+    return max(wait(state), 5 * (1 + (len(before) + len(ahead)) // 2)) + 30 * bool(benchmarks(state))
+
+
 def benchmarks(state):
     return sum(job["kind"] == "timing alone" for job in state["running"] + state["waiting"])
 
 
 def choose(kind="test"):
-    """(machine, why). `kind`: test, bench or first."""
+    """(machine, why). `kind`: test, before (one before a landing), fill (what can wait), bench or first (the landing)."""
     with concurrent.futures.ThreadPoolExecutor() as pool:
         leaf, simbox = pool.map(ask, ("leaf", "simbox"))
     if simbox is None:
@@ -59,6 +74,13 @@ def choose(kind="test"):
         return "leaf", "tests belong there; the queues do not say how long they are"
     if kind == "first":
         return "leaf", "a landing goes first in the line there"
+    if simbox.get("welcome") and kind == "fill":
+        return "simbox", "what can wait goes there for now"
+    if simbox.get("welcome"):
+        here, there = until(leaf, kind), until(simbox, kind)
+        return ("leaf" if here < there else "simbox"), f"it begins there sooner: some {here:.0f} min on leaf, {there:.0f} on simbox"
+    if kind == "before":
+        return "leaf", "what is before a landing goes first in the line there"
     if wait(leaf) <= LONG:
         return "leaf", f"tests belong there; jobs wait {wait(leaf):.0f} min"
     if benchmarks(simbox):
@@ -108,6 +130,8 @@ def main():
     kinds = parser.add_mutually_exclusive_group()
     kinds.add_argument("--bench", dest="kind", action="store_const", const="bench", default="test")
     kinds.add_argument("--first", dest="kind", action="store_const", const="first")
+    kinds.add_argument("--fill", dest="kind", action="store_const", const="fill")
+    kinds.add_argument("--before", dest="kind", action="store_const", const="before")
     parser.add_argument("--on", choices=sorted(PORTS))
     parser.add_argument("--wait", type=int, metavar="SECONDS")
     parser.add_argument("command", nargs=argparse.REMAINDER)

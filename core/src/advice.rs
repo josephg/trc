@@ -170,9 +170,9 @@ impl Fx<'_> {
                 l.methods.push((from - 1, fun.of_trait()));
             }
         }
-        if fun.has_self && fun.nparams != 0 {
+        if fun.has_self && fun.params.len() != 0 {
             self.boxed_in_vain(fun, from, gv);
-            let receiver = g.tylist[fun.params as usize];
+            let receiver = g.first_param(fun);
             if mods(receiver) != 0 {
                 let receiver = self.inst(receiver, gv);
                 self.advise_copied(from - 1, self.der(receiver).1);
@@ -228,8 +228,8 @@ impl Fx<'_> {
             return false;
         };
         match self.lk_any(t) {
-            Lt::App(d, a, _) if self.g.is_lang(d, La::PIN) => {
-                let x = self.telem(t, a, 0);
+            Lt::App(d, a) if self.g.is_lang(d, La::PIN) => {
+                let x = self.telem(a, 0);
                 mods(self.sh(x)) == MUTREF
             }
             _ => false,
@@ -267,7 +267,7 @@ impl Fx<'_> {
         if g.name_at(a - 1) != Some("new") || g.tok(a - 2) != k::PATH || g.name_at(a - 3) != Some("Box") {
             return;
         }
-        let me = g.tylist[fun.params as usize];
+        let me = g.first_param(fun);
         let me = if fun.np != 0 { self.inst(me, gv) } else { me };
         let me = self.norm(me, true);
         if mods(me) == 0 {
@@ -329,12 +329,12 @@ impl Fx<'_> {
         }
         if g.is_box(ty) {
             let inner = g.boxed(ty);
-            let unsized_ = mods(inner) == 0 && (inner == t::STR || matches!(g.tys[inner], Tk::Slice(_)));
+            let unsized_ = mods(inner) == 0 && (inner == t::STR || matches!(g.itself(inner), Some(Tk::Slice(_))));
             return unsized_
                 || self.adt_of(inner).is_some_and(|a| g.name(g.adts[a].name) == "CStr")
                 || self.owns(inner);
         }
-        if mods(ty) == 0 && matches!(g.tys[ty], Tk::Array(..)) {
+        if mods(ty) == 0 && matches!(g.itself(ty), Some(Tk::Array(..))) {
             return true;
         }
         let Some(a) = self.adt_of(ty) else { return false };
@@ -379,7 +379,7 @@ impl Fx<'_> {
             && if ty.is_local() {
                 matches!(self.lk(ty), Lt::Dyn(..))
             } else {
-                matches!(self.g.tys[ty], Tk::Dyn(..))
+                matches!(self.g.itself(ty), Some(Tk::Dyn(..)))
             }
     }
     /// Would the value at `at` become a `to` by itself, also without the cast?
@@ -402,7 +402,7 @@ impl Fx<'_> {
             }
             let unsized_ = self.is_object(new)
                 || matches!(self.lk_any(new), Lt::Slice(_))
-                || !new.is_local() && mods(new) == 0 && matches!(g.tys[new], Tk::Slice(_));
+                || !new.is_local() && mods(new) == 0 && matches!(g.itself(new), Some(Tk::Slice(_)));
             from <= MUTREF && (to <= MUTREF || old == new || unsized_)
         } else if pointer(from) || pointer(to) {
             false

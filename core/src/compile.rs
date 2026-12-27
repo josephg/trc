@@ -25,7 +25,7 @@ use crate::{
     subt,
     util::{self, *},
 };
-use std::sync::atomic::{AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -160,8 +160,8 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     }
     r.map_err(stopped)?;
     lint::start(g, o.lib);
-    *g.strict.get_mut() = mention::strict(g);
-    *g.growing.get_mut() = g.codeless && crate::growing::occur(g);
+    g.strict.put(mention::strict(g));
+    g.growing.put(g.codeless && crate::growing::occur(g));
     clock.mark("sigs");
     if plan.in_order {
         threads = plan.threads;
@@ -224,7 +224,7 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     }
     bodies.instances(&first, most, &size);
     connect_statics(g);
-    if *g.strict && !bodies.only_check && errs.none() {
+    if g.strict.peek() && !bodies.only_check && errs.none() {
         errs.list().extend(mention::walk(g, o.lib || o.cdylib));
     }
     subt("instances");
@@ -313,12 +313,7 @@ fn program<C: Gen + 'static>(
         return Err(Stop::More);
     }
     all_there(g)?;
-    let warnings = lints(g, &errs);
-    let r = errs.tell(g);
-    for e in &warnings {
-        tell(g, "warning", e);
-    }
-    r?;
+    tell_all(g, &errs)?;
     clock.mark("bodies");
     put_together::<C>(g, o, threads, clock)
 }
@@ -365,9 +360,12 @@ fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize,
     if g.unwind {
         g.ask_unwind();
     }
-    g.ask_report();
+    // On wasm the library says what a panic says.
+    if g.target.arch != crate::target::Arch::Wasm32 {
+        g.ask_report();
+    }
     let mut roots = vec![];
-    if let Some(main) = *g.main {
+    if let Some(main) = g.main.peek() {
         roots.push(CodeRef::of_fn(main));
     }
     let parts = g.unwind_fns.iter().chain([&g.report]).map(|x| x.load(Relaxed));
@@ -388,7 +386,7 @@ fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize,
         errs.tell(g)?;
         clock.mark("code");
         // Those of crates that this program does not stand on are for others.
-        let cells = g
+        let mut cells: Vec<(u32, ConstId)> = g
             .cells
             .lock()
             .unwrap()
@@ -396,6 +394,8 @@ fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize,
             .copied()
             .filter(|x| g.sees_item(x.1.bits()))
             .collect();
+        // They were entered as threads came to them.
+        cells.sort_by_cached_key(|x| shared::steady(x.1.bits()));
         *g.own_cells.lock().unwrap() = cells;
         connect_statics(g);
         let mut missing = vec![];
@@ -407,6 +407,11 @@ fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize,
         }
         roots = missing.into_iter().map(CodeRef::of_instance).collect();
     };
+    // Constants without a value count also where only code names them that is never made.
+    if g.strict.peek() {
+        errs.list().extend(mention::walk(g, false));
+        errs.tell(g)?;
+    }
     let cgs = g.codes.all::<C>();
     reached_errors(g, cgs, &order, &places)?;
     let (p, n) = told(g, guard(|| C::link(g, cgs, &[], &places, order, threads)))?;
@@ -422,6 +427,11 @@ fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize,
     Ok(())
 }
 
+/// Has a program with these options other checks than an image that is `bare`, for overflow or of `ub_checks()`?
+pub fn has_other_checks(o: &opts::Opts, bare: bool) -> bool {
+    o.opt.has(opt::WRAP) != bare || (o.asserts && !o.routines) == bare
+}
+
 /// Checks the bodies of a library of a project, whose signatures are known.
 pub fn check<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize) -> Result<(), Stop> {
     let errs = Errors::default();
@@ -429,7 +439,17 @@ pub fn check<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize) ->
     let bodies = Bodies::<C>::compile(g, &only, &Size::of(g), threads, false, &errs);
     bodies.check_rest(&only);
     all_there(g)?;
-    errs.tell(g)
+    tell_all(g, &errs)
+}
+
+/// The errors and what the lints have found, once all bodies of the crate are checked.
+fn tell_all(g: &'static G, errs: &Errors) -> Result<(), Stop> {
+    let warnings = lints(g, errs);
+    let r = errs.tell(g);
+    for e in &warnings {
+        tell(g, "warning", e);
+    }
+    r
 }
 
 /// `e` ends the reading of the declarations. A lenient go is the last one; before it this error is not told yet.
@@ -559,6 +579,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
     let (pw, pk) = (1u32 << target.lg, 8 | target.lg);
     static GS: AtomicUsize = AtomicUsize::new(1);
     let mut g = G {
+        this: ToldRef::new(None),
         id: GS.fetch_add(1, Relaxed),
         win: job.win,
         sees: Phase::new(if job.win.no == 0 {
@@ -622,9 +643,9 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         lifeq: Default::default(),
         exports: Default::default(),
         libs: Default::default(),
-        others: Phase::new(true),
-        staged: Phase::new(0),
-        has_static: Phase::new(false),
+        others: Told::new(true),
+        staged: Told::new(0),
+        has_static: Told::new(false),
         lasts: Default::default(),
         bigs: Default::default(),
         galloc: Default::default(),
@@ -648,8 +669,8 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         bare: Default::default(),
         owned: Default::default(),
         ctors: Default::default(),
-        tys: Hot(fresh(job, LOCAL as usize)),
-        strict: Phase::new(false),
+        tys: job.prev.map_or_else(ByType::new, |old| old.tys.shared()),
+        strict: Told::new(false),
         said: Default::default(),
         unsure: Default::default(),
         cmarks: Default::default(),
@@ -658,7 +679,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         docmacs: Default::default(),
         lint: Phase::new(lint::Lints::of(job.win.no, &o.given.lints)),
         lay: job.prev.map_or_else(ByType::new, |old| old.lay.shared()),
-        tylist: Hot(fresh(job, cap * 2)),
+        tylist: fresh(job, cap * 2),
         tymap: Default::default(),
         natures: job.prev.map_or_else(ByType::new, |old| old.natures.shared()),
         found: job.prev.map_or_else(ByType::new, |old| old.found.shared()),
@@ -692,8 +713,8 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         binders: Default::default(),
         flats: Default::default(),
         aldyns: Default::default(),
-        procmac: Phase::new(o.procmac),
-        testing: Phase::new(o.test),
+        procmac: Told::new(o.procmac),
+        testing: Told::new(o.test),
         tests: Default::default(),
         lates: Mutex::new(vec![]),
         put_off: Mutex::new(vec![]),
@@ -733,16 +754,16 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         body_order: o.body_order,
         layout: o.layout,
         atys: fresh(job, cap),
-        ready: Phase::new(0),
-        sigs: Phase::new(false),
+        ready: Told::new(0),
+        sigs: Told::new(false),
         core: Default::default(),
-        prel: Phase::new(0),
+        prel: Told::new(0),
         prelc: Phase::new([0; 4]),
         prels: Phase::new([0; 4]),
-        intrm: Phase::new(NONE),
+        intrm: Told::new(NONE),
         lang: Phase::new([0; LANGS.len()]),
-        dfn0: Phase::new(FnId::at(u32::MAX)),
-        adtb: Phase::new(false),
+        dfn0: Told::new(FnId::at(u32::MAX)),
+        adtb: Told::new(false),
         wfs: false.into(),
         kinsts: fresh(job, 1 << 24),
         kmap: Default::default(),
@@ -754,27 +775,27 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         kbodies: fresh(job, cap),
         sels: VArr::new(1 << 26),
         selmap: Default::default(),
-        dr: Phase::new(false),
-        growing: Phase::new(false),
+        dr: Told::new(false),
+        growing: Told::new(false),
         alloc: Default::default(),
-        mayd: Phase::new(job.drops),
+        mayd: Told::new(job.drops),
         noisy: Default::default(),
         packed: Default::default(),
         unions: Default::default(),
         dflts: Default::default(),
-        hc: Phase::new(false),
+        hc: Told::new(false),
         stands: Phase::new(vec![]),
         nds: Column::new(LOCAL as usize),
         dtarget: [ByType::new(), ByType::new()],
         objs: fresh(job, 1 << 24),
         objlock: Default::default(),
         strs: Default::default(),
-        main: Phase::new(None),
-        start: Phase::new(None),
-        nstr0: Phase::new(0),
-        nstr1: Phase::new(0),
+        main: Told::new(None),
+        start: Told::new(None),
+        nstr0: Told::new(0),
+        nstr1: Told::new(0),
         tails: Column::new(LOCAL as usize),
-        nsym: Phase::new(0),
+        nsym: Told::new(0),
         side: Phase::new(std::ptr::null_mut()),
         sources: Phase::new(std::ptr::null_mut()),
         told: Default::default(),
@@ -785,9 +806,9 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
             if job.prev.is_some() { 1 } else { cap },
         )),
         cfg: Default::default(),
-        root: Phase::new(0),
+        root: Told::new(0),
         base: Default::default(),
-        direct: Phase::new(FCLONE),
+        direct: Told::new(FCLONE),
         loud: o.loud,
         codeless: o.bin.is_empty() && o.rlib.is_empty() && o.ll.is_empty(),
         symbols: o.symbols,
@@ -796,14 +817,14 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         unwind: o.unwind || plan.making && target.unwinds(),
         unwinds: o.target.unwinds(),
         aborts: o.aborts,
-        unwind_fns: [const { std::sync::atomic::AtomicU32::new(NONE) }; 4],
+        unwind_fns: [const { AtomicU32::new(NONE) }; 4],
         rt: o.routines,
         report: NONE.into(),
         lax: Default::default(),
         paths: Default::default(),
         recs: Default::default(),
         crates: Phase::new(vec![]),
-        has_externs: Phase::new(false),
+        has_externs: Told::new(false),
         e15: Phase::new((false, false)),
         given: job.given.clone(),
         lenient: Lenient::new(job.lenient),
@@ -811,18 +832,21 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
     if let Some(old) = job.prev {
         project::tables(old, &mut g);
     }
-    Box::leak(Box::new(g))
+    g.in_place()
 }
 
 /// The symbols that are there before the text is read.
 fn symbols(g: &G, job: &Job) {
     let o = job.o;
-    g.syms.get_mut().text_at(&g.mac.text.0, g.src, o.edition.as_str() >= "2021");
+    g.syms.get_mut().text_at(g.mac.text, g.src, o.edition.as_str() >= "2021");
     g.syms.get_mut().e15 = o.edition == "2015";
     g.syms.get_mut().e24 = o.edition == "2024";
-    g.syms.get_mut().blocks = unsafe { g.toks.add(2 * lex::XMAX) } as *mut u32;
+    // SAFETY: there `globals` has reserved so many behind the tokens, all 0, and nobody else has them.
+    g.syms.get_mut().blocks = unsafe {
+        std::slice::from_raw_parts(g.toks.add(2 * lex::XMAX) as *const AtomicU32, load::MADE + mac::TEXT >> 6)
+    };
     if g.lines && job.prev.is_none() {
-        g.syms.get_mut().places = (g.toks as *mut u32, util::reserve(X0 as usize * 4) as *mut u32);
+        g.syms.get_mut().places = (g.toks as usize, util::rows(X0 as usize));
     }
     if let Some(old) = job.prev {
         // All write where the tokens of their own text and expansions are.
@@ -848,8 +872,10 @@ fn enter(g: &'static G, job: &Job, plan: &Plan, at: image::Free) {
         Some(b) => b.load(g).unwrap_or_else(|e| fail(0, format!("cannot read `{}`: {e}", b.path))),
     }
     let foreign = pm::enter(g, &job.procs);
-    *g.mac.procs.get_mut() = !job.procs.is_empty() || job.externs.iter().any(|(_, id)| pm::reached_from(g, *id));
-    if *g.mac.procs {
+    g.mac
+        .procs
+        .put(!job.procs.is_empty() || job.externs.iter().any(|(_, id)| pm::reached_from(g, *id)));
+    if g.mac.procs.peek() {
         g.note_foreign();
     }
     if job.lenient {
@@ -876,7 +902,11 @@ fn enter(g: &'static G, job: &Job, plan: &Plan, at: image::Free) {
     }
     // No code of an image fits if the program is made otherwise.
     let bare = job.base.as_ref().is_some_and(|b| b.bare());
-    if g.opt.has(opt::WRAP) != bare || g.ub == bare {
+    if if plan.making {
+        g.opt.has(opt::WRAP) != bare || g.ub == bare
+    } else {
+        has_other_checks(o, bare)
+    } {
         g.old.mask.fetch_or(pre::CHECKS, Relaxed);
     }
     if !o.pre || !o.loud {
@@ -884,7 +914,7 @@ fn enter(g: &'static G, job: &Job, plan: &Plan, at: image::Free) {
     }
 
     let root = g.modules.push(Module::default());
-    *g.root.get_mut() = root;
+    g.root.put(root);
     // Core is the first crate of all.
     if o.lib && o.name == "core" && job.base.is_none() {
         *g.core.get_mut() = (root, u32::MAX);
@@ -978,17 +1008,18 @@ fn enter(g: &'static G, job: &Job, plan: &Plan, at: image::Free) {
     }
 
     name_externs(g, job, foreign);
-    *g.others.get_mut() =
-        plan.making || !g.only_std() || !g.crates.last().unwrap().externs.is_empty() || !job.procs.is_empty();
-    *g.staged.get_mut() = if g
-        .crates
-        .iter()
-        .any(|c| c.root >= g.old.modules && c.root != root && c.feats & mac::STAGED != 0)
-    {
-        root
-    } else {
-        g.old.modules
-    };
+    g.others
+        .put(plan.making || !g.only_std() || !g.crates.last().unwrap().externs.is_empty() || !job.procs.is_empty());
+    g.staged.put(
+        if g.crates
+            .iter()
+            .any(|c| c.root >= g.old.modules && c.root != root && c.feats & mac::STAGED != 0)
+        {
+            root
+        } else {
+            g.old.modules
+        },
+    );
     *g.e15.get_mut() = (o.edition == "2015", g.crates.iter().any(|c| c.edition == "2015"));
     if job.base.is_some() && g.core.0 != 0 {
         prelude_of(g, &o.edition);
@@ -1021,7 +1052,7 @@ fn first_own(g: &G, job: &Job, at: image::Free) -> image::Base {
         // In a project the pieces of a crate lie between those of others: `G::mine` knows which are its own.
         xtok: g.mac.mark(),
         dr: match job.prev {
-            Some(_) => *g.mayd,
+            Some(_) => g.mayd.peek(),
             None => job.base.as_ref().is_some_and(|b| b.drops()),
         },
     };
@@ -1044,7 +1075,7 @@ fn first_own(g: &G, job: &Job, at: image::Free) -> image::Base {
 
 /// Names the crates of `--extern` in the root module. `foreign`: the modules with the macros of `job.procs`.
 fn name_externs(g: &G, job: &Job, foreign: Vec<u32>) {
-    let root = *g.root;
+    let root = g.root.peek();
     for (n, id) in &g.crates.last().unwrap().externs {
         if job.o.no_prelude.contains(n) {
             continue;
@@ -1086,38 +1117,41 @@ fn declare(g: &'static G, job: &Job, chunks: Vec<collect::Chunk>) {
         if g.lines && g.sources.is_null() {
             *g.sources.get_mut() = util::reserve((lex::XMAX - X0 as usize) * 4) as *mut u32;
         }
-        if !*g.mac.core {
+        if !g.mac.core.peek() {
             let p = X0 as usize - mac::PTOKS;
-            let n = mac::lex_prelude(g.src.as_ptr(), load::MADE, unsafe { g.toks.add(p) as *mut u32 }, &g.syms);
+            // SAFETY: this is the room for them, see `in_prelude`, and nobody reads it yet.
+            let out = unsafe { std::slice::from_raw_parts_mut(g.toks.add(p) as *mut u32, mac::PTOKS) };
+            let n = mac::lex_prelude(g.src.as_ptr(), load::MADE, out, &g.syms);
             mac::prelude(g, p as u32, n as u32);
         }
     }
 
-    *g.nsym.get_mut() = g.syms.count();
+    g.nsym.put(g.syms.count());
     collect::collect(g, chunks);
     #[cfg(debug_assertions)]
     g.check_places();
-    if g.core.0 == *g.root {
+    if g.core.0 == g.root.peek() {
         lang_items(g);
         subt("lang items");
     } else {
         own_lang_items(g);
     }
     // Files that macros name may have added some.
-    *g.nsym.get_mut() = g.syms.count();
+    g.nsym.put(g.syms.count());
     *g.files.known.get_mut() = job.assets.clone();
     // In a project there is none: who needs a file in a body reads it then, also when a library is long done.
-    *g.files.kept.get_mut() = makes_image(job) && job.win.no == 0;
+    g.files.kept.put(makes_image(job) && job.win.no == 0);
     g.assets();
     if !o.rlib.is_empty() {
         link::check_static_libs(g);
     }
     if !o.lib {
-        *g.has_static.get_mut() = !link::native_libs(g, &|_| Some(String::new())).archives.is_empty();
+        g.has_static
+            .put(!link::native_libs(g, &|_| Some(String::new())).archives.is_empty());
     }
-    *g.nsym.get_mut() = g.syms.count();
-    *g.dfn0.get_mut() = FnId::new(g.fns.len());
-    *g.direct.get_mut() = if g.connect() { FnId::at(u32::MAX) } else { g.base.fns };
+    g.nsym.put(g.syms.count());
+    g.dfn0.put(FnId::new(g.fns.len()));
+    g.direct.put(if g.connect() { FnId::at(u32::MAX) } else { g.base.fns });
     if !inside() && g.crates.iter().any(|c| c.name == "test" && c.metadata == "std") {
         test_named(g);
     }
@@ -1148,7 +1182,7 @@ fn library<C: Gen + 'static>(g: &'static G, job: &Job, threads: usize) -> &'stat
     let libs = link::own_libs(g);
     let c = g.crates.get_mut().last_mut().unwrap();
     c.id = crate_id(g, c, &libs, &files);
-    if g.core.0 == *g.root || g.all_of_std() {
+    if g.core.0 == g.root.peek() || g.all_of_std() {
         names_that_drop(g);
     }
     if g.all_of_std() {
@@ -1453,7 +1487,9 @@ fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VAr
             .filter(|x| *x > s)
             .min()
             .unwrap_or(b.end);
-        let hex: String = unsafe { std::slice::from_raw_parts(c.code().p.add(s as usize), (e - s) as usize) }
+        let hex: String = c
+            .code()
+            .part(s as usize, e as usize)
             .iter()
             .map(|x| format!("{x:02x}"))
             .collect();
@@ -1605,8 +1641,7 @@ fn builtin(g: &G) {
             self_ty: t::PARAM0,
             sig: 0,
             code: FnCodeBits::NONE,
-            params: g.tylist.push(t::PARAM0.with_pointer(REF)),
-            nparams: 1,
+            params: g.add_list(&[t::PARAM0.with_pointer(REF)]),
             ret: t::PARAM0,
             igt: 0,
             gt: 0,
@@ -1644,7 +1679,7 @@ fn builtin(g: &G) {
         g.fns.push(Func {
             name: 0,
             home: Home::Trait(FN).into(),
-            nparams: 0,
+            params: List::EMPTY,
             np: 1,
             sized: false,
             ..g.fns[FCLONE]
@@ -1653,13 +1688,14 @@ fn builtin(g: &G) {
     g.fns.push(Func {
         name: lex::s::FDROP,
         home: Home::Trait(DROP).into(),
-        params: g.tylist.push(t::PARAM0.with_pointer(MUTREF)),
+        params: g.add_list(&[t::PARAM0.with_pointer(MUTREF)]),
         ret: t::UNIT,
         ..g.fns[FCLONE]
     });
     g.names.set(Owner::of_trait(DROP), lex::s::FDROP, 1, FDROP.def());
     for _ in FMOVED.bits()..NBF.bits() {
-        g.fns.push(Func { name: 0, home: HomeBits::OWN, nparams: 0, ..g.fns[FCLONE] });
+        g.fns
+            .push(Func { name: 0, home: HomeBits::OWN, params: List::EMPTY, ..g.fns[FCLONE] });
     }
     g.list_item(lex::s::FCLONE, g.titems.push(TItem { def: x, tr: CLONE, name: lex::s::FCLONE, n: 0 }));
 }

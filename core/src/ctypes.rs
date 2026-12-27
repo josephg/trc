@@ -54,15 +54,17 @@ fn alias(g: &G, a: &Alias) -> Option<(u32, u8, String)> {
 /// `t`, if it is an `Option` or the like of a pointer to a parameter of `f` that may have no size: it may be a wide
 /// one.
 fn maybe_wide(g: &G, f: &Func, t: Ty) -> Option<String> {
-    let Tk::App(a, s, 1) = g.tys[t.base()] else {
+    let Tk::App(a, s) = g.kind(t) else {
         return None;
     };
-    let to = g.tylist[s as usize];
+    let [to] = *g.list(s) else {
+        return None;
+    };
     if mods(t) != 0 || !g.adts[a].is_enum() || !is_ptr(to) || f.gt & !GC == 0 {
         return None;
     }
     let to = g.deref(to).1;
-    let (0, Tk::Param(i)) = (mods(to), g.tys[to.base()]) else {
+    let (0, Tk::Param(i)) = (mods(to), g.kind(to)) else {
         return None;
     };
     let mut names = vec![];
@@ -114,7 +116,7 @@ fn signature(g: &G, f: &Func) -> Vec<(u32, u8, String)> {
     let mut said = |q: u32, name: String| {
         found.push((q, lint, format!("`extern` {what} uses type `{name}`, which is not FFI-safe")))
     };
-    let params = g.tylist.slice(f.params as usize, f.nparams as usize);
+    let params = g.list(f.params);
     if !f.cabi {
         // Pointers to C fns among what a fn of Rust takes.
         if own {
@@ -128,7 +130,7 @@ fn signature(g: &G, f: &Func) -> Vec<(u32, u8, String)> {
     }
     for (n, t) in params.iter().enumerate() {
         let mut c = Types { g, own, seen: vec![] };
-        let r = if let (0, Tk::Array(..)) = (mods(*t), g.tys[t.base()]) {
+        let r = if let (0, Tk::Array(..)) = (mods(*t), g.kind(*t)) {
             Type(g.tyname(*t))
         } else if let Some(x) = maybe_wide(g, f, *t) {
             Type(x)
@@ -171,10 +173,10 @@ fn pointers(g: &G, t: Ty) -> Option<String> {
     if b.is_local() {
         return None;
     }
-    let any = |a: u32, n: u32| g.tylist.slice(a as usize, n as usize).iter().find_map(|x| pointers(g, *x));
+    let any = |a: List| g.list(a).iter().find_map(|x| pointers(g, *x));
     match g.tys[b] {
         Tk::Ptr(e) | Tk::Slice(e) | Tk::Array(e, _) => pointers(g, e),
-        Tk::Tuple(a, n) | Tk::App(_, a, n) => any(a, n),
+        Tk::Tuple(a) | Tk::App(_, a) => any(a),
         Tk::FnPtr(l, _) if g.ptr_sig(l).2 & 1 != 0 => {
             let mut c = Types { g, own: true, seen: vec![] };
             let r = c.of(b);
@@ -242,7 +244,7 @@ impl Types<'_> {
                 }
             }
             Tk::Struct(a) | Tk::Enum(a) => self.adt(t, a, &[]),
-            Tk::App(a, s, n) => self.adt(t, a, g.tylist.slice(s as usize, n as usize)),
+            Tk::App(a, s) => self.adt(t, a, g.list(s)),
             _ => No,
         }
     }
@@ -356,8 +358,8 @@ impl Types<'_> {
             Tk::FnPtr(_, _) | Tk::Param(_) => true,
             Tk::Proj(it, _) => !g.opaque(it),
             Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => {
-                let args = if let Tk::App(_, s, n) = g.tys[x] {
-                    g.tylist.slice(s as usize, n as usize)
+                let args = if let Some(Tk::App(_, s)) = g.itself(x) {
+                    g.list(s)
                 } else {
                     &[]
                 };

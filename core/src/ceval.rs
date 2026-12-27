@@ -281,7 +281,7 @@ fn outer<R>(g: &G, f: impl FnOnce() -> R) -> R {
     let held = hold();
     let r = f();
     // Before that is known, types are being laid out that they may need. `all` comes later.
-    if held.is_some() && *g.ready == 3 {
+    if held.is_some() && g.ready.peek() == 3 {
         if ACTIVE.with(|a| a.borrow().is_empty()) {
             settle(g);
         } else {
@@ -407,7 +407,7 @@ fn initial(g: &'static G, c: ConstId, fx: &mut Fx<'static>) -> Option<i64> {
 /// Closure `x` is in const `c` of an image: has that read again, for its IR.
 #[cold]
 pub fn closure(g: &G, c: ConstId, x: CloId) {
-    let g: &'static G = unsafe { &*(g as *const G) };
+    let g: &'static G = g.forever();
     outer(g, || {
         if g.clo_kept(x).is_some() {
             return;
@@ -462,7 +462,7 @@ pub fn eval(g: &G, c: ConstId) {
     g.consts[c].state.set(ValueIs::Evaluating);
     let _shown = Shown(crate::glob::show(false));
     let _asked = Asked(g, c);
-    let g: &'static G = unsafe { &*(g as *const G) };
+    let g: &'static G = g.forever();
     let mut fx = evaluator(g);
     let v = initial(g, c, &mut fx);
     let ty = kc.ty;
@@ -686,7 +686,7 @@ fn legit(g: &G, kind: ConstKind, ty: Ty, o: u32, tk: u32) {
                 && !empty
                 && mods(to) == 0
                 && to != t::UNIT
-                && !matches!(g.tys[to], Tk::Struct(_) | Tk::Tuple(..));
+                && !matches!(g.itself(to), Some(Tk::Struct(_) | Tk::Tuple(..)));
             if kind != ConstKind::StaticMut && (k == MUTREF || k == MPTR) && !none {
                 fail(
                     tk,
@@ -695,7 +695,7 @@ fn legit(g: &G, kind: ConstKind, ty: Ty, o: u32, tk: u32) {
                 );
             }
             if seen.insert((r.1, r.2, to)) {
-                if let (Tk::Slice(el), z) = (g.tys[to.base()], g.pw as usize) {
+                if let (Tk::Slice(el), z) = (g.kind(to), g.pw as usize) {
                     if mods(to) == 0 && g.layout(el).size != 0 {
                         let mut n = [0; 8];
                         n[..z].copy_from_slice(&ob.bytes[off as usize + z..off as usize + 2 * z]);
@@ -714,7 +714,7 @@ fn legit(g: &G, kind: ConstKind, ty: Ty, o: u32, tk: u32) {
         if t.is_prim() || ob.relocs.is_empty() || g.is_union(t) {
             continue;
         }
-        if let Tk::Array(el, n) = g.tys[t] {
+        if let Some(Tk::Array(el, n)) = g.itself(t) {
             for i in 0..if g.layout(el).size == 0 {
                 n.or_many().min(1)
             } else {
@@ -986,7 +986,7 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
                         }
                     }
                 }
-                let loose = loose || matches!(g.tys[t], Tk::App(a, ..) if g.is_lang(a, La::MANUALLY));
+                let loose = loose || matches!(g.itself(t), Some(Tk::App(a, ..)) if g.is_lang(a, La::MANUALLY));
                 for (ft, mut at) in live(g, t, ob, off) {
                     // The place of an object depends on its alignment.
                     if n != 0 && mods(ft) == 0 && g.tail(ft) == DYN_TAIL {
@@ -1026,7 +1026,7 @@ fn numbers(g: &G, t: Ty, ob: &Obj) -> bool {
         && mods(t) == 0
         && match t {
             t::NEVER | t::BOOL | t::CHAR | t::STR => false,
-            _ => t.is_prim() || matches!(g.tys[t], Tk::Array(e, _) if numbers(g, e, ob)),
+            _ => t.is_prim() || matches!(g.itself(t), Some(Tk::Array(e, _)) if numbers(g, e, ob)),
         }
 }
 /// Which variant is at `off`.
@@ -1140,7 +1140,7 @@ pub fn declare(g: &G, c: ConstId) {
     if kc.obj != 0 {
         return;
     }
-    let g: &'static G = unsafe { &*(g as *const G) };
+    let g: &'static G = g.forever();
     let cycle = || fail(kc.tok, format!("cycle while evaluating the type of static `{}`", g.name(kc.name)));
     if kc.state.get() != ValueIs::Unknown {
         cycle()
@@ -1163,7 +1163,7 @@ pub fn type_of(g: &G, c: ConstId) -> Ty {
         let _held = hold();
         let kc = g.consts.at(c);
         if kc.state.get() == ValueIs::Unknown {
-            let g: &'static G = unsafe { &*(g as *const G) };
+            let g: &'static G = g.forever();
             let mut fx = evaluator(g);
             // `ty` is still NONE, unless it was read before: then other threads may be looking at it
             g.consts[c].state.set(ValueIs::Evaluating);
@@ -1223,12 +1223,12 @@ pub fn anon128(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool) ->
 fn anon_obj(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool, num: bool) -> (Option<i64>, u32, u32) {
     let _none = crate::pre::Reading::none();
     let _shown = Shown(crate::glob::show(false));
-    let g: &'static G = unsafe { &*(g as *const G) };
+    let g: &'static G = g.forever();
     let mut fx = evaluator(g);
     let mut p1 = p;
     let v = twice(&mut fx, |fx| {
         fx.reset();
-        if module < *g.root {
+        if module < g.root.peek() {
             fx.drops_on();
         }
         (fx.p, fx.module, fx.cmode, fx.kctx, fx.inner) = (p, module, true, true, true);
@@ -1258,7 +1258,9 @@ pub fn anon_tree(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool) 
 }
 /// The value of an `i128` or `u128` that is a constant argument.
 pub fn wide_of(g: &G, v: Ty) -> u128 {
-    let Tk::Val(_, a, b) = g.tys[v] else { unreachable!() };
+    let Some(Tk::Val(_, a, b)) = g.itself(v) else {
+        unreachable!()
+    };
     g.num(Ty::of_bits(a)) as u64 as u128 | (g.num(Ty::of_bits(b)) as u64 as u128) << 64
 }
 /// The value of type `ty` at `off` as a constant argument.
@@ -1276,7 +1278,7 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
         let to = g.deref(ty).1;
         let el = if to == t::STR {
             t::U8
-        } else if let (0, Tk::Slice(e)) = (mods(to), g.tys[to.base()]) {
+        } else if let (0, Tk::Slice(e)) = (mods(to), g.kind(to)) {
             e
         } else {
             Ty::NONE
@@ -1312,7 +1314,7 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
     if (t::BOOL..t::STR).contains(&ty) || kd != 0 && mods(ty) == 0 && g.is_cenum(ty) {
         return g.val(ty, wrap(word(off, 1 << (kd & 3)), kd));
     }
-    if let Tk::Array(e, n) = g.tys[ty] {
+    if let Some(Tk::Array(e, n)) = g.itself(ty) {
         let z = g.layout(e).size;
         return list((0..n.or_many()).map(|i| tree(g, e, ob, off + i * z, tk, deep + 1)).collect());
     }
@@ -1431,7 +1433,7 @@ pub fn early_sig(g: &G, f: FnId) {
         fail(g.fns[f].sig, format!("cycle detected when computing the signature of `{}`", g.name(g.fns[f].name)));
     }
     BUSY.with(|b| b.borrow_mut().push(f));
-    let g: &'static G = unsafe { &*(g as *const G) };
+    let g: &'static G = g.forever();
     let mut fx = evaluator(g);
     crate::image::within(g, g.fns[f].module, || crate::decls::sig_batch(g, &mut fx, f.run(1), false));
     BUSY.with(|b| b.borrow_mut().pop());
@@ -1474,7 +1476,7 @@ fn read_fields(g: &G, adt: AdtId) {
         cyclic(g, &a);
     }
     x.state = FieldsAre::Reading;
-    let g: &'static G = unsafe { &*(g as *const G) };
+    let g: &'static G = g.forever();
     let mut fx = evaluator(g);
     // Those of all variants, in one range of `G::fields`. Others may be read in between.
     let mut l: Vec<Field> = vec![];
@@ -1732,7 +1734,7 @@ pub fn build(g: &G, c: ConstId) {
         g.consts[c].state.set(ValueIs::Known);
         return;
     }
-    let g: &'static G = unsafe { &*(g as *const G) };
+    let g: &'static G = g.forever();
     let mut fx = evaluator(g);
     let mut has = false;
     twice(&mut fx, |fx| {
@@ -1874,7 +1876,7 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
                 if let Some(i) = g.kmap.find(h, eq) {
                     return i;
                 }
-                let g: &'static G = unsafe { &*(g as *const G) };
+                let g: &'static G = g.forever();
                 let mut fx = evaluator(g);
                 let _none = crate::pre::Reading::none();
                 fx.whole_tree(ty, args);
@@ -1909,9 +1911,11 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
         if g.consts[c].state.get() != ValueIs::Known {
             cycle(g, c);
         }
-        let Tk::Tuple(s, n) = g.tys[args] else { unreachable!() };
+        let Some(Tk::Tuple(s)) = g.itself(args) else {
+            unreachable!()
+        };
         let mut own = Own::default();
-        let l = g.tylist.slice(s as usize, n as usize);
+        let l = g.list(s);
         let Some(body) = g.kbodies.row(c).get() else {
             // One of a trait whose impl lacks it, which has been told: this only follows from that.
             fail(k2.tok, format!("no value for a constant of `{}`", crate::lenient::WRONG));
@@ -2621,7 +2625,7 @@ impl Vm<'_> {
         if let Some(c) = self.codes.get(&(f, args)) {
             return c.clone();
         }
-        let g: &'static G = unsafe { &*(self.g as *const G) };
+        let g: &'static G = self.g.forever();
         if f.is_closure() {
             let x = &g.clos[f.expect_closure()];
             if !x.konst && !routine(g, x.tok) {
@@ -2667,7 +2671,7 @@ impl Vm<'_> {
                 if let Some(k) = known(wide) {
                     return k;
                 }
-                if !*g.sigs {
+                if !g.sigs.peek() {
                     early_sig(g, f);
                 }
                 if let Some(owner) = crate::project::other_owner(g, f) {
@@ -2697,10 +2701,12 @@ impl Vm<'_> {
         let mut code = Code::new(g, ir);
         code.len = g.name(fun.name) == "len"
             && g.in_core(fun.module)
-            && fun.nparams == 1
+            && fun.params.len() == 1
             && fun.home.is_own()
             && (fun.self_ty == t::STR
-                || mods(fun.self_ty) == 0 && !fun.self_ty.is_local() && matches!(g.tys[fun.self_ty], Tk::Slice(_)));
+                || mods(fun.self_ty) == 0
+                    && !fun.self_ty.is_local()
+                    && matches!(g.itself(fun.self_ty), Some(Tk::Slice(_))));
         let c = std::rc::Rc::new((code, own));
         self.codes.insert((f.into(), args), c.clone());
         c
@@ -3183,12 +3189,12 @@ impl Vm<'_> {
                         if !g.needs_drop(t) {
                             continue;
                         }
-                        if crate::inside() && !matches!(g.tys[t], Tk::Array(..)) {
+                        if crate::inside() && !matches!(g.itself(t), Some(Tk::Array(..))) {
                             continue;
                         }
                         let bad =
                             || self.bad(format!("destructor of `{}` cannot be evaluated at compile-time", g.tyname(t)));
-                        if let Tk::Array(e, n) = g.tys[t] {
+                        if let Some(Tk::Array(e, n)) = g.itself(t) {
                             for k in (0..n.number().unwrap_or(0)).rev() {
                                 let mut p = p;
                                 p.v += k as i64 * g.layout(e).size as i64;
@@ -3380,7 +3386,7 @@ impl Vm<'_> {
                     }
                     self.step();
                     let mut l: Vec<Cv> = Vec::with_capacity(n);
-                    if f.is_closure() && g.clos[f.expect_closure()].ncaps != 0 {
+                    if f.is_closure() && g.clos[f.expect_closure()].caps.len() != 0 {
                         l.push(own);
                     }
                     for j in skip..n {
@@ -3542,7 +3548,7 @@ impl Vm<'_> {
         }
         let l: Vec<u128> = l
             .iter()
-            .zip(g.tylist.slice(x.params as usize, x.nparams as usize))
+            .zip(g.list(x.params))
             .map(|(v, t)| {
                 if wide::is_wide(*t) {
                     let word = |o| self.get(*v, o, 8, false).v as u64 as u128;

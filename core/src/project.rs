@@ -89,6 +89,11 @@ impl G {
     pub fn lines_wanted(&self) -> bool {
         self.lines || self.loud
     }
+    /// What the crates have left that this one stands on. It is not among them itself, although `sees` has it: after
+    /// its signatures it has left something, too, and its bodies are checked later.
+    pub fn left_below(&self) -> impl Iterator<Item = &'static Left> + '_ {
+        self.sees.list.iter().filter(|c| **c != self.win.no).filter_map(|c| left(*c))
+    }
     /// What the crate has left that has the token at `q`, if it is another one of this project.
     #[inline]
     pub fn left_by(&self, q: u32) -> Option<&'static Left> {
@@ -196,10 +201,10 @@ unsafe impl Send for Left {}
 
 fn flags(g: &G) -> [bool; 8] {
     [
-        *g.dr,
-        *g.hc,
-        *g.adtb,
-        *g.mayd,
+        g.dr.peek(),
+        g.hc.peek(),
+        g.adtb.peek(),
+        g.mayd.peek(),
         image::externs(g),
         g.packed.load(Relaxed),
         g.owned.load(Relaxed),
@@ -343,7 +348,7 @@ pub fn tables(old: &G, new: &mut G) {
     new.mac.paths = old.mac.paths.shared();
     (new.mac.xnext, new.mac.text) = (old.mac.xnext, old.mac.text);
     macro_rules! same { ($($f:ident)*) => { $(new.$f = old.$f.shared();)* } }
-    same! { impl_links item_links tys tylist offs lxs shapes clos states tsym patsym insts kinsts objs gbodies kbodies type_at
+    same! { impl_links item_links tylist offs lxs shapes clos states tsym patsym insts kinsts objs gbodies kbodies type_at
     arena objcode }
     macro_rules! one { ($($f:ident)*) => { $(new.$f = old.$f;)* } }
     one! { tymap shapemap instmap reading wbodies wclos first_clos kmap cbodies cnums objlock strs vtabs fnobjs lists cells unsure paths recs
@@ -361,7 +366,7 @@ pub fn symbols(old: &G, new: &G) {
     let mine = new.syms.get_mut();
     let (strict, e15, e24) = (mine.strict, mine.e15, mine.e24);
     *mine = old.syms.for_other();
-    mine.text_at(&new.mac.text.0, new.src, strict);
+    mine.text_at(new.mac.text, new.src, strict);
     (mine.e15, mine.e24) = (e15, e24);
 }
 
@@ -395,20 +400,22 @@ pub fn enter(old: &G, new: &G, base: &Image) {
         },
     );
     *new.core.get_mut() = *old.core;
-    *new.prel.get_mut() = *old.prel;
+    new.prel.put(old.prel.peek());
     *new.lang.get_mut() = *old.lang;
     let mut f = flags(old);
-    f[4] = *old.has_externs;
+    f[4] = old.has_externs.peek();
     for l in below() {
         f.iter_mut().zip(l.flags).for_each(|(a, b)| *a |= b);
     }
-    (*new.dr.get_mut(), *new.hc.get_mut(), *new.adtb.get_mut(), *new.has_externs.get_mut()) = (f[0], f[1], f[2], f[4]);
-    *new.mayd.get_mut() |= f[3];
+    for (cell, flag) in [(&new.dr, f[0]), (&new.hc, f[1]), (&new.adtb, f[2]), (&new.has_externs, f[4])] {
+        cell.put(flag);
+    }
+    new.mayd.put(new.mayd.peek() | (f[3]));
     new.packed.store(f[5], Relaxed);
     new.owned.store(f[6], Relaxed);
     new.aliased.store(f[7], Relaxed);
-    *new.mac.core.get_mut() = *old.mac.core;
-    *new.mac.procs.get_mut() = *old.mac.procs;
+    new.mac.core.put(old.mac.core.peek());
+    new.mac.procs.put(old.mac.procs.peek());
     macro_rules! merge { ($($f:ident)*) => { $({
         let mut l = new.$f.lock().unwrap();
         l.extend(old.$f.lock().unwrap().iter().copied());
@@ -464,9 +471,9 @@ pub fn finish(g: &'static G, id: u64) {
         binders: g.binders.lock().unwrap().iter().filter(|x| g.mine(x.1)).copied().collect(),
         log: g.mac.logs.last().copied().unwrap(),
         made: g.mac.made.clone(),
-        renamed: g.mac.renamed.iter().filter(|x| x.1 == *g.root).copied().collect(),
+        renamed: g.mac.renamed.iter().filter(|x| x.1 == g.root.peek()).copied().collect(),
         files: g.files.old.last().copied().filter(|l| g.mine(l.first())),
-        macros: *g.mac.procs,
+        macros: g.mac.procs.peek(),
         declared: g.own_declared(),
         aliases: g.own_traits().filter(|t| g.traits[*t].is_alias()).collect(),
         long: crate::life::long_names(g, true),
@@ -670,6 +677,8 @@ struct Project {
     order: Order,
     /// About how much text each reads.
     sizes: Vec<usize>,
+    /// The place of each among all, whatever order the plan has them in: see `shared::steady`.
+    ranks: Vec<u32>,
     /// How many rows each call gets when it is read the next time, and the window that it was done with, or 0.
     rows: Vec<AtomicUsize>,
     done: Vec<AtomicU16>,
@@ -738,7 +747,8 @@ impl Project {
             let rows = self.rows[i].load(Relaxed);
             let no = take_window(rows, first).map_err(fails)?;
             first = first.or(Some(no));
-            let _ = SEES[no as usize].set(Sees::new(sees.iter().copied().chain([no]).collect()));
+            shared::set_rank(no, self.ranks[i]);
+            let _ = SEES[no as usize].set(Sees::new(sees.clone(), no));
             let r = drive::once(Job {
                 o: &own,
                 base: Some(self.on.clone()),
@@ -818,6 +828,9 @@ pub fn sees(no: u16) -> Sees {
 
 /// Reads all libraries of the file, and compiles the program `o` with them.
 pub fn run(path: &str, o: &opts::Opts, world: bool) -> i32 {
+    let parts = std::env::var(PARTS).unwrap_or_default();
+    std::env::remove_var(PARTS);
+    let _ = BEGAN.set((if world { "DERUST_WORLD" } else { "DERUST_TREE" }, path.to_string(), parts));
     let mut all = match calls(path, world) {
         Ok(all) => all,
         Err(e) => {
@@ -894,7 +907,15 @@ impl Project {
         self.start();
         par::pool(self.threads);
         pm::rest();
-        if let Some((i, e)) = self.failed.lock().unwrap().take() {
+        let failed = self.failed.lock().unwrap().take();
+        static BUILT: AtomicBool = AtomicBool::new(false);
+        let is_first = !BUILT.swap(true, Relaxed);
+        if matches!(failed, Some((_, Stop::More))) {
+            if let Some(code) = with_more_of_std(is_first) {
+                return code;
+            }
+        }
+        if let Some((i, e)) = failed {
             eprintln!("project: crate `{}` ({i}) failed: {e:?}", self.all[i].o.name);
             return 1;
         }
@@ -930,8 +951,27 @@ impl Project {
             .collect();
         *self.files[i].lock().unwrap() = l;
     }
+    /// Adds the files that bodies of crate `i` have asked for since `note_files`: whoever needs one reads it then. How
+    /// they were at that time is not known, so their text is compared.
+    fn note_late_files(&self, i: usize) {
+        if self.done[i].load(Acquire) == 0 {
+            return;
+        }
+        let mut known = self.files[i].lock().unwrap();
+        for f in self.table(i).files.list() {
+            if f.path.starts_with('<') && !f.path.starts_with(load::TEXT) {
+                continue;
+            }
+            // By its path: of one that was edited the older texts are in the list, too.
+            let path = real(Some(self.all[i].env), f.path.strip_prefix(load::TEXT).unwrap_or(f.path));
+            if !known.iter().any(|k| k.path == path) {
+                known.push(Stamp { path, changed: 0, len: 0, text: (f.s, f.e) });
+            }
+        }
+    }
     /// The files of call `i` that have another text now, with that; nothing for one that cannot be read.
     fn changed(&self, i: usize) -> Vec<(usize, Option<Vec<u8>>)> {
+        self.note_late_files(i);
         let src = GROUND.get().unwrap().src.as_ptr();
         let mut out = vec![];
         for (k, f) in self.files[i].lock().unwrap().iter_mut().enumerate() {
@@ -982,7 +1022,7 @@ impl Project {
         }
         let programs: Vec<&'static G> = programs.iter().map(|p| self.table(*p)).collect();
         let names = g.syms.count();
-        programs.iter().chain([&g]).for_each(|g| *g.nsym.get_mut() = names);
+        programs.iter().chain([&g]).for_each(|g| g.nsym.put(names));
         crate::edits::forget(g, &edit);
         self.fns[i].lock().unwrap().extend(edit.fns);
         true
@@ -1272,8 +1312,79 @@ impl Project {
     }
 }
 
+/// The target of the first call in the plan at `path` that names one.
+pub fn target_of(path: &str) -> Option<String> {
+    let plan = std::fs::read_to_string(path).ok()?;
+    let mut words = plan.lines().flat_map(|l| l.split('\x1f'));
+    while let Some(word) = words.next() {
+        if word == "--target" {
+            return words.next().map(|t| t.to_string());
+        }
+        if let Some(target) = word.strip_prefix("--target=") {
+            return Some(target.to_string());
+        }
+    }
+    None
+}
+/// The place of each call among all by its names, from 1 on.
+fn ranks(all: &[Call]) -> Vec<u32> {
+    let mut order: Vec<usize> = (0..all.len()).collect();
+    order.sort_by_key(|i| {
+        let o = &all[*i].o;
+        (&o.name, &o.metadata, &o.rmeta, &o.rlib, &o.bin, *i)
+    });
+    let mut ranks = vec![0; all.len()];
+    for (rank, i) in (1..).zip(order) {
+        ranks[i] = rank;
+    }
+    ranks
+}
+/// Parts of the library that crates of the project name and nobody could know of before, with commas between them.
+const PARTS: &str = "DERUST_PARTS";
+/// What the environment said when the process began, which no macro or build script gets to see: the name of the
+/// variable with the plan, that, and `PARTS`.
+static BEGAN: OnceLock<(&str, String, String)> = OnceLock::new();
+/// A crate names a part of the library that is not below the others, such as `test`. It would have to be there before
+/// all of them: so the process begins anew with it. One that has built before says that by its code, as when its
+/// tables are full. `None` if that is not what was missing.
+#[cold]
+fn with_more_of_std(is_first: bool) -> Option<i32> {
+    let mut wanted = std::mem::take(&mut *crate::realstd::WANTED.lock().unwrap());
+    wanted.sort_unstable();
+    wanted.dedup();
+    let (plan, path, had) = BEGAN.get()?;
+    wanted.retain(|n| !had.split(',').any(|h| h == *n));
+    if wanted.is_empty() {
+        return None;
+    }
+    if !is_first {
+        return Some(AGAIN);
+    }
+    let all: Vec<&str> = had.split(',').filter(|n| !n.is_empty()).chain(wanted).collect();
+    let mut again = std::process::Command::new(std::env::current_exe().ok()?);
+    again
+        .args(std::env::args_os().skip(1))
+        .env(plan, path)
+        .env(PARTS, all.join(","));
+    let e = std::os::unix::process::CommandExt::exec(&mut again);
+    opts::error(&format!("cannot begin again with more of the library: {e}"), "");
+    Some(1)
+}
+/// Does a program of the project have other checks for overflow and the like than the image of the library? All
+/// programs share what is read of its bodies, so none may be one that the image has for its own checks.
+static OTHER_CHECKS: AtomicBool = AtomicBool::new(false);
+pub fn other_checks() -> bool {
+    OTHER_CHECKS.load(Relaxed)
+}
 /// Reads the library and divides the tables.
 fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
+    if let Some(c) = all.iter().find(|c| c.kind != Kind::Run && c.o.target.name != o.target.name) {
+        return Err(format!(
+            "`{}` is for {}, and other crates of the project are for {}: that needs a library for each, which one \
+             process does not have yet",
+            c.o.name, c.o.target.name, o.target.name
+        ));
+    }
     // What parts of the library anybody names is below all crates.
     let mut more: Vec<(String, String)> = vec![];
     let mut base = o.base.clone();
@@ -1284,6 +1395,14 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
         if let (Ok(p), Some(Ok(b))) = (crate::realstd::more("proc_macro"), crate::realstd::base_with("proc_macro")) {
             more.push(("proc_macro".into(), p));
             base = Some(b);
+        }
+    }
+    for name in BEGAN.get().map_or("", |b| &b.2).split(',').filter(|n| !n.is_empty()) {
+        if !more.iter().any(|m| m.0 == name) {
+            more.push((name.into(), crate::realstd::more(name)?));
+            if let Some(b) = crate::realstd::base_with(name) {
+                base = Some(b?);
+            }
         }
     }
     for c in &mut all {
@@ -1305,6 +1424,8 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
     let (on, std, _) = drive::stand(&blank)?;
     let on = on.ok_or("a project needs the library")?;
     ON.store(true, Relaxed);
+    let other = |c: &Call| c.kind == Kind::Program && crate::compile::has_other_checks(&c.o, on.bare());
+    OTHER_CHECKS.store(all.iter().any(other), Relaxed);
     let ground = opts::Opts {
         input: "<ground>".into(),
         name: "<ground>".into(),
@@ -1348,6 +1469,7 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
     }
     let done = all.iter().map(|_| AtomicU16::new(0)).collect();
     Ok(Project {
+        ranks: ranks(&all),
         order: o.body_order,
         time: o.time,
         threads: if o.threads == 0 { par::cores() } else { o.threads },
@@ -1416,11 +1538,11 @@ fn memory(g: &G) {
     if !g.sources.is_null() {
         out.push((page(*g.sources as usize, (end - X0 as usize) * 4), "sources".into()));
     }
-    if !g.syms.places.1.is_null() {
-        out.push((page(g.syms.places.1 as usize, X0 as usize * 4), "places".into()));
+    if !g.syms.places.1.is_empty() {
+        out.push((page(g.syms.places.1.as_ptr() as usize, X0 as usize * 4), "places".into()));
     }
     out.push((page(g.src.as_ptr() as usize, load::MADE), "text".into()));
-    out.push((page(g.syms.blocks as usize, load::MADE / 16), "blocks".into()));
+    out.push((page(g.syms.blocks.as_ptr() as usize, load::MADE / 16), "blocks".into()));
     out.sort();
     let known: usize = out.iter().map(|x| x.0).sum();
     eprintln!("memory: {} MB, of these known {} MB; {} mappings", all >> 10, known >> 10, l.len());

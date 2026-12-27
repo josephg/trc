@@ -28,7 +28,7 @@ impl<'g> Collect<'g> {
     pub fn hole(&mut self, p: u32, rules: bool) {
         let depth = self.x.as_ref().map_or(0, |x| x.depth);
         // It has a place in the scope already if it waited before.
-        let own = self.x.is_some() && (*self.g.mac.procs || at_mac(self.g, p));
+        let own = self.x.is_some() && (self.g.mac.procs.peek() || at_mac(self.g, p));
         let scope = if own && p == self.again.0 {
             self.again.1
         } else {
@@ -59,7 +59,7 @@ impl<'g> Collect<'g> {
             let depth = self.x.as_ref().map_or(0, |x| x.depth);
             if flags & BUILTIN != 0
                 && !crate::inside()
-                && g.core.0 != *g.root
+                && g.core.0 != g.root.peek()
                 && g.names.get(CORE, MACSYM | name).ty.is_none()
             {
                 let mut q = p;
@@ -287,7 +287,7 @@ impl<'g> Collect<'g> {
                     None
                 };
                 // That of the library, as nobody hides it.
-                if bit.is_some_and(|b| *g.mac.shadow >> b & 1 == 0)
+                if bit.is_some_and(|b| g.mac.shadow.peek() >> b & 1 == 0)
                     || at == q && g.name(g.tok(q).payload()) == "ConstParamTy"
                 {
                     continue;
@@ -751,7 +751,7 @@ fn in_order(g: &G, chunks: &[Chunk], mods: &[Mods], ids: &[u32], serial: bool) -
                     let open = if at {
                         q != h.p || !known[sym as usize] && g.names.get(CORE, MACSYM | sym).ty.is_none()
                     } else {
-                        *g.mac.procs
+                        g.mac.procs.peek()
                     };
                     if open {
                         sc.wait(g, h.p);
@@ -788,7 +788,7 @@ pub fn scopes(g: &G, chunks: &[Chunk], mods: &[Mods]) -> Vec<Vec<Piece>> {
         let first = rest.iter().find(|r| r.as_ref().map_or(true, |r| r.leaks));
         if !serial && matches!(first, Some(Ok(_))) {
             for n in exports {
-                g.names.set(*g.root, MACSYM | n, 0, Def::NONE);
+                g.names.set(g.root.peek(), MACSYM | n, 0, Def::NONE);
             }
             continue;
         }

@@ -170,7 +170,7 @@ pub(super) fn of_iter(g: &G, tk: u32) -> bool {
 impl Fx<'_> {
     // ------------------------------------------------------------ callable types
     pub(super) fn clo_of(&self, t: Ty) -> &PClo {
-        let Tk::Closure(c, _) = self.g.tys[t] else {
+        let Some(Tk::Closure(c, _)) = self.g.itself(t) else {
             unreachable!()
         };
         let i = self.pclos.partition_point(|x| x.id < c);
@@ -181,10 +181,10 @@ impl Fx<'_> {
         if t == t::UNIT {
             return vec![];
         }
-        let Lt::Tuple(s, n) = self.lk(t) else {
+        let Lt::Tuple(s) = self.lk(t) else {
             self.err("the parameters of `Fn` traits must be a tuple")
         };
-        (0..n).map(|i| self.telem(t, s, i)).collect()
+        (0..s.len()).map(|i| self.telem(s, i)).collect()
     }
     /// The parameters of something that can be called, as the `Fn` traits have them.
     pub(super) fn plist(&mut self, l: &[Ty]) -> Ty {
@@ -200,9 +200,9 @@ impl Fx<'_> {
         let gv = self.ltl.len() as u32;
         self.ltl.extend(l);
         let f = self.g.fns[f];
-        let l: Vec<Ty> = (0..f.nparams)
+        let l: Vec<Ty> = (0..f.params.len())
             .map(|i| {
-                let t = self.g.tylist[(f.params + i) as usize];
+                let t = self.g.list(f.params)[i as usize];
                 self.inst(t, gv)
             })
             .collect();
@@ -255,11 +255,11 @@ impl Fx<'_> {
             }
             // Alloc has impls for this, which need values without a known size.
             Lt::App(a, ..) if self.g.is_lang(a, La::BOX) => {
-                let Lt::App(_, s, _) = self.lk(t) else { unreachable!() };
-                let i = self.telem(t, s, 0);
+                let Lt::App(_, s) = self.lk(t) else { unreachable!() };
+                let i = self.telem(s, 0);
                 self.callable(i)
             }
-            Lt::Link(_) if !t.is_local() && matches!(self.g.tys[t], Tk::Closure(..)) => {
+            Lt::Link(_) if !t.is_local() && matches!(self.g.itself(t), Some(Tk::Closure(..))) => {
                 if self.pclos.is_empty() {
                     return self.g.callable(t);
                 }
@@ -282,7 +282,7 @@ impl Fx<'_> {
             }
             t = self.sh(inner);
         }
-        if t.is_local() || self.pclos.is_empty() || !matches!(self.g.tys[t], Tk::Closure(..)) {
+        if t.is_local() || self.pclos.is_empty() || !matches!(self.g.itself(t), Some(Tk::Closure(..))) {
             return;
         }
         let c = self.clo_of(t);
@@ -332,7 +332,7 @@ impl Fx<'_> {
         !self.pclos.is_empty()
             && !t.is_local()
             && mods(t) == 0
-            && matches!(self.g.tys[t], Tk::Closure(..))
+            && matches!(self.g.itself(t), Some(Tk::Closure(..)))
             && self.clo_of(t).lends != Lends::No
     }
     #[inline(never)]
@@ -560,7 +560,7 @@ impl Fx<'_> {
     /// Whether they have one is asked when they are known, unless the crate allows parameters without a size.
     fn note_unsized_values(&mut self, f: FnId, args: &[Ty], tk: u32) {
         let fun = &self.g.fns[f];
-        for ty in self.g.tylist.slice(fun.params as usize, fun.nparams as usize) {
+        for ty in self.g.list(fun.params) {
             let number = ty.param_number();
             let Some(arg) = args.get(number as usize) else { continue };
             if number < 64 && self.relaxed_of(f) >> number & 1 != 0 && !self.has_feat(crate::mac::UNSZ) {
@@ -690,7 +690,7 @@ impl Fx<'_> {
                 .unwrap();
             let (base, x) = (self.args.len(), g.fns[f]);
             for (i, (_, v)) in ptys.iter().zip(pls).enumerate() {
-                let ty = g.tylist[x.params as usize + i];
+                let ty = g.list(x.params)[i];
                 let v = self.rv(E::new(ty, *v));
                 self.push_val(v);
             }
@@ -714,8 +714,7 @@ impl Fx<'_> {
             let ty = self.ptr_to(t::U8, MPTR);
             self.rv(E::new(ty, p.v()))
         });
-        let layout =
-            g.tylist.slice(g.fns[f].params as usize, g.fns[f].nparams as usize)[if ptr.is_some() { 2 } else { 1 }];
+        let layout = g.list(g.fns[f].params)[if ptr.is_some() { 2 } else { 1 }];
         let base = self.args.len();
         self.push_val(l[0]);
         self.push_val(l[1]);
@@ -742,7 +741,7 @@ impl Fx<'_> {
             Lt::Link(_) => {
                 !t.is_local()
                     && mods(t) == 0
-                    && matches!(self.g.tys[t], Tk::Closure(..))
+                    && matches!(self.g.itself(t), Some(Tk::Closure(..)))
                     && self.clo_of(t).caps.is_empty()
             }
             _ => false,
@@ -771,7 +770,7 @@ impl Fx<'_> {
             if f.intr != 0
                 && self.g.in_core(f.module)
                 && !self.g.in_core(self.module)
-                && (f.module == *self.g.intrm || f.intr == intr::TRANSMUTE)
+                && (f.module == self.g.intrm.peek() || f.intr == intr::TRANSMUTE)
             {
                 self.err(format!("cannot make a fn pointer of the intrinsic `{}`", self.g.name(f.name)));
             }
@@ -1193,12 +1192,11 @@ impl Fx<'_> {
     /// Do arguments or the result of a C fn go where only its whole signature tells?
     #[inline(never)]
     pub(super) fn c_open(&self, f: &Func) -> bool {
-        f.nparams > 6
+        f.params.len() > 6
             || f.win
             || self
                 .g
-                .tylist
-                .slice(f.params as usize, f.nparams as usize)
+                .list(f.params)
                 .iter()
                 .chain([&f.ret])
                 .any(|t| is_float(*t) || !matches!(self.cls(*t), Cls::Unit | Cls::Scalar))
@@ -1232,7 +1230,7 @@ impl Fx<'_> {
     /// Is it a closure that says `const`?
     #[cold]
     fn const_closure(&self, t: Ty) -> bool {
-        !t.is_local() && mods(t) == 0 && matches!(self.g.tys[t], Tk::Closure(c, _) if self.g.clos[c].konst)
+        !t.is_local() && mods(t) == 0 && matches!(self.g.itself(t), Some(Tk::Closure(c, _)) if self.g.clos[c].konst)
     }
     /// Calls the value `e`; the cursor is at `(`.
     #[inline(never)]
@@ -1470,7 +1468,7 @@ impl Fx<'_> {
     pub(super) fn may_impl_fn(&self, t: Ty) -> bool {
         mods(t) != 0
             || matches!(self.lk_any(t), Lt::App(..))
-            || !t.is_local() && matches!(self.g.tys[t], Tk::Struct(_) | Tk::Enum(_))
+            || !t.is_local() && matches!(self.g.itself(t), Some(Tk::Struct(_) | Tk::Enum(_)))
     }
     /// Are the methods of the `Fn` traits there for this text?
     #[cold]
@@ -1492,7 +1490,7 @@ impl Fx<'_> {
     pub(super) fn fn_tuple(&self, gv: u32, tk: u32) {
         let t = self.sh(self.ltl[gv as usize + 1]);
         let ok = |t: Ty| {
-            !t.is_local() && matches!(self.g.tys[t], Tk::Param(_) | Tk::Proj(..))
+            !t.is_local() && matches!(self.g.itself(t), Some(Tk::Param(_) | Tk::Proj(..)))
                 || matches!(self.lk(t), Lt::Var | Lt::Tuple(..) | Lt::Opq(..))
         };
         if mods(t) != 0 || t != t::UNIT && !ok(t) {
@@ -1635,9 +1633,9 @@ impl Fx<'_> {
         // What is asked of the closure says what its parameters are.
         self.oblige_call(f, gv);
         let fun = self.g.fns[f];
-        let mut ps: Vec<Ty> = (i..fun.nparams)
+        let mut ps: Vec<Ty> = (i..fun.params.len())
             .map(|i| {
-                let t = self.g.tylist[(fun.params + i) as usize];
+                let t = self.g.list(fun.params)[i as usize];
                 self.inst(t, gv)
             })
             .collect();
@@ -1990,7 +1988,7 @@ impl Fx<'_> {
                     match e {
                         Some(e) => {
                             let e = self.sh(e);
-                            if self.inbody && *g.adtb {
+                            if self.inbody && g.adtb.peek() {
                                 self.wf(e, tk);
                             }
                             e
@@ -2109,7 +2107,7 @@ impl Fx<'_> {
         }
         if want != Ty::NONE && self.told_once(want) {
             let t = self.sh(e.ty());
-            if let Tk::Closure(c, _) = self.g.tys[t] {
+            if let Some(Tk::Closure(c, _)) = self.g.itself(t) {
                 self.pclos.iter_mut().rev().find(|x| x.id == c).unwrap().once = true;
             }
         }
@@ -2163,7 +2161,7 @@ impl Fx<'_> {
         !self.pclos.is_empty()
             && !t.is_local()
             && mods(t) == 0
-            && matches!(self.g.tys[t], Tk::Closure(..))
+            && matches!(self.g.itself(t), Some(Tk::Closure(..)))
             && self.clo_of(t).once
     }
     /// What the future of an `async` closure is expected to give, if `want` is expected and that says it returns `ret`.
@@ -2269,6 +2267,9 @@ impl Fx<'_> {
                 && matches!(g.tok(q + 1), k::COLON | k::COMMA | k::OR | k::OROR)
                 && s.binds(nt.payload())
             {
+                if q == pats[i] {
+                    s.bound_alone(q, nt.payload(), ptys[i]);
+                }
                 let n = s.bsym(q, nt.payload());
                 s.bound_at = q;
                 s.push_var(n, ptys[i], vals[i]);
@@ -2513,11 +2514,10 @@ impl Fx<'_> {
             tok: g.srcpos(tk),
             konst: g.tok(tk) == kw(s::CONST),
             st: 0,
-            inner: (0, 0),
+            inner: List::EMPTY,
             at: 0,
-            caps: 0,
-            real: 0,
-            ncaps: 0,
+            caps: List::EMPTY,
+            real: List::EMPTY,
             kind: if coro { self.coro.kind } else { CloKind::Unread },
             params: t::UNIT,
             ret: t::UNIT,
@@ -4115,7 +4115,7 @@ impl Fx<'_> {
             self.store(t::USIZE, f, 0, r);
             let t = self.sh(if it.at.ty == Ty::NONE { e.ty() } else { it.at.ty });
             // Those of an `async` closure's future into the closure, for `lent_body`: `&!`, which nobody else has.
-            let own = matches!(self.g.tys[clo], Tk::Closure(c, _) if self.g.clos[c].asy)
+            let own = matches!(self.g.itself(clo), Some(Tk::Closure(c, _)) if self.g.clos[c].asy)
                 && path.iter().all(|n| !matches!(nodes[*n as usize].step, Step::Deref(..)));
             return (if own { t::NEVER } else { t::UNIT }.with_pointer(m), self.ptr_to(t, m));
         }
@@ -4198,7 +4198,7 @@ impl Fx<'_> {
             let own = |t: Ty| {
                 if t.is_local() || mods(t) != 0 || self.hid.is_empty() {
                     t
-                } else if let Tk::Proj(it, _) = g.tys[t] {
+                } else if let Some(Tk::Proj(it, _)) = g.itself(t) {
                     self.hid
                         .iter()
                         .find(|h| h.0 == it && h.2 == Ty::NONE)
@@ -4299,18 +4299,18 @@ impl Fx<'_> {
             {
                 fail(c.tok, "closure/coroutine type that references itself");
             }
-            let caps0 = g.tylist.extend(&caps);
+            let caps0 = g.add_list(&caps);
             let x = g.clos.at(c.id);
             if c.kind.is_block() {
-                x.inner = (g.tylist.extend(&real[x.st as usize..]), real.len() as u32 - x.st);
+                x.inner = g.add_list(&real[x.st as usize..]);
                 x.at = g.states.extend(&c.at);
             }
             x.lends = c.lends == Lends::Kept;
             if let Lends::Keeps(closure) = c.lends {
                 x.lent = Some(closure).into();
             }
-            (x.caps, x.ncaps, x.kind, x.params, x.ret) = (caps0, caps.len() as u32, c.kind, params, ret);
-            x.real = if real == caps { caps0 } else { g.tylist.extend(&real) };
+            (x.caps, x.kind, x.params, x.ret) = (caps0, c.kind, params, ret);
+            x.real = if real == caps { caps0 } else { g.add_list(&real) };
         }
         if let Some(cur) = self.cur.filter(|f| !self.wide && g.fns[*f].np != 0 && !l.is_empty()) {
             let of = l.iter().enumerate().map(|(n, c)| ((cur, n as u32), c.id));

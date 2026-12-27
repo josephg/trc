@@ -846,7 +846,7 @@ impl Fx<'_> {
     pub(super) fn tl_type(&mut self, ty: Ty, f: u32) -> Ty {
         let (ty, t) = (self.sh(ty), self.g.fields[f as usize].ty);
         if !ty.is_local() {
-            if !matches!(self.g.tys[ty], Tk::App(..)) {
+            if !matches!(self.g.itself(ty), Some(Tk::App(..))) {
                 return self.plain_ty(t);
             }
             if self.g.canon(ty) && !self.g.plain(ty) {
@@ -952,8 +952,8 @@ impl Fx<'_> {
                 self.tl_deref(t);
                 t = self.deref_ty(t).1;
             } else {
-                let Lt::App(_, s, _) = self.lk(t) else { break };
-                t = self.telem(t, s, 0);
+                let Lt::App(_, s) = self.lk(t) else { break };
+                t = self.telem(s, 0);
                 self.tl.go(El::Deref, t);
             }
             t = self.sh(t);
@@ -1018,7 +1018,7 @@ impl Fx<'_> {
             return;
         }
         // But no closure is in a struct or an enum without parameters.
-        if ty.is_row() && matches!(self.g.tys[ty], Tk::Struct(_) | Tk::Enum(_)) && !self.valueless(ty) {
+        if ty.is_row() && matches!(self.g.itself(ty), Some(Tk::Struct(_) | Tk::Enum(_))) && !self.valueless(ty) {
             return;
         }
         let at = self.last_token();
@@ -2090,7 +2090,7 @@ impl Fx<'_> {
         };
         // A `macro_rules!` is there too, under no name.
         let Some(v) = (mark..self.undo.len())
-            .filter(|i| self.undo[*i].0 as usize != *self.g.nsym)
+            .filter(|i| self.undo[*i].0 as usize != self.g.nsym.peek())
             .map(bound)
             .find(|v| *v != 0)
         else {

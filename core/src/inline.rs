@@ -782,7 +782,7 @@ impl Inl {
                     return Some(k);
                 }
                 // Code of a project is the same whichever program is the first to need it.
-                if g.win.no == 0 && f >= g.base.fns && f < *g.dfn0 {
+                if g.win.no == 0 && f >= g.base.fns && f < g.dfn0.peek() {
                     return None;
                 }
                 let fx = self.first.get_or_insert_with(|| crate::fx::Fx::new(g));
@@ -856,7 +856,7 @@ impl Inl {
         }
         let hinted = |f: FnId| g.fns[f].inl & HINT_ != 0;
         if f.as_fn()
-            .is_none_or(|f| g.win.no != 0 || f < g.base.fns || f >= *g.dfn0 || hinted(f.into()))
+            .is_none_or(|f| g.win.no != 0 || f < g.base.fns || f >= g.dfn0.peek() || hinted(f.into()))
         {
             let h = if g.pw != 4 {
                 HINTED
@@ -2521,7 +2521,7 @@ impl Inl {
         // A fn or a closure that gets its arguments in a tuple.
         if m == FSPREAD {
             let t = g.tuple_of(l)[0];
-            return (match g.tys[t.base()] {
+            return (match g.kind(t) {
                 Tk::FnDef(h, _) => !g.fns[h].track,
                 Tk::Closure(..) => !g.lends(t),
                 _ => false,
@@ -2580,7 +2580,7 @@ impl Inl {
                         // its future takes it along
                         Tk::Closure(..) if d == 0 && g.lends(t) => None,
                         Tk::Closure(c, a) => {
-                            skip = Some(if g.clos[c].ncaps != 0 { d } else { NONE });
+                            skip = Some(if g.clos[c].caps.len() != 0 { d } else { NONE });
                             Some((CallableBits::closure(c), a))
                         }
                         Tk::FnDef(f, a) => {
@@ -2613,7 +2613,7 @@ impl Inl {
                     match self.behind(v, g.tuple_of(t)[0]) {
                         Some((c, a)) => {
                             meta = true;
-                            skip = Some(if g.clos[c].ncaps != 0 { 0 } else { NONE });
+                            skip = Some(if g.clos[c].caps.len() != 0 { 0 } else { NONE });
                             Some((CallableBits::closure(c), a))
                         }
                         None => None,
@@ -2743,7 +2743,7 @@ impl Inl {
             return None;
         }
         let (t, o) = g.pair(Ty::of_bits(i.b));
-        match g.tys[t.base()] {
+        match g.kind(t) {
             Tk::Closure(c, a) if mods(t) == 0 && o == d && !g.lends(t) => Some((c, a)),
             _ => None,
         }
@@ -2999,7 +2999,7 @@ impl Inl {
         if deep > 6 || mods(t) != 0 || g.no_size(t) || g.is_box(t) || g.coro(t).is_some() {
             return false;
         }
-        if let Tk::Array(e, _) = g.tys[t] {
+        if let Some(Tk::Array(e, _)) = g.itself(t) {
             return self.idle(e, deep + 1);
         }
         if g.adt(t).is_some_and(|a| a.drop.is_some()) {
@@ -3021,7 +3021,7 @@ impl Inl {
         if deep > 6 || g.layout(t).lg > al || mods(t) != 0 || g.no_size(t) || g.coro(t).is_some() {
             return None;
         }
-        if let Tk::Array(e, n) = g.tys[t] {
+        if let Some(Tk::Array(e, n)) = g.itself(t) {
             return if n == Len::of(1) {
                 self.cheap(e, al, deep + 1)
             } else {
@@ -3066,7 +3066,7 @@ impl Inl {
     }
     fn dropping1(&mut self, a: (Ref, u32), t: Ty, depth: u32) {
         let g = self.g;
-        if let Tk::Array(e, _) = g.tys[t] {
+        if let Some(Tk::Array(e, _)) = g.itself(t) {
             return self.dropping(a, e, depth);
         }
         let l = if g.is_box(t) { vec![] } else { g.drop_fields(t) };
@@ -3309,10 +3309,10 @@ impl Inl {
             }
             return out[n..].iter().map(|x| x.1).sum::<u32>() == l.size;
         }
-        if mods(t) != 0 || g.is_union(t) || matches!(g.tys[t], Tk::Prim) || g.vector(t).is_some() {
+        if mods(t) != 0 || g.is_union(t) || matches!(g.itself(t), Some(Tk::Prim)) || g.vector(t).is_some() {
             return false;
         }
-        if let Tk::Array(e, _) = g.tys[t] {
+        if let Some(Tk::Array(e, _)) = g.itself(t) {
             let size = g.layout(e).size;
             if size == 0 || l.size / size > 8 {
                 return false;
@@ -3320,7 +3320,7 @@ impl Inl {
             return (0..l.size / size).all(|i| self.leaves1(e, off + i * size, out));
         }
         // One that a future keeps is in no list of parts.
-        if matches!(g.tys[t], Tk::Closure(c, _) if g.clos[c].is_lending()) {
+        if matches!(g.itself(t), Some(Tk::Closure(c, _)) if g.clos[c].is_lending()) {
             return false;
         }
         let e = g.enc(t);

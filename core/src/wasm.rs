@@ -743,7 +743,7 @@ impl Gen for Wasm {
         let n0 = self.begin();
         let r0 = self.relocs.len();
         (self.nloc, self.frame, self.cold) = (1, 0, false);
-        if let Tk::Array(e, n) = g.tys[t] {
+        if let Some(Tk::Array(e, n)) = g.itself(t) {
             let (target, o) = g.drop_target(e, self.depth + 1);
             self.each(n.known(), |s, _| {
                 s.get(0);
@@ -913,7 +913,7 @@ impl Gen for Wasm {
                     s.mem(true, k, o);
                 }
             };
-            if let Tk::Array(e, n) = g.tys[t] {
+            if let Some(Tk::Array(e, n)) = g.itself(t) {
                 let z = g.layout(e).size as i32;
                 self.each(n.known(), |s, _| {
                     one(s, e, 0);
@@ -980,17 +980,11 @@ impl Wasm {
     // ---- encoding
     #[inline(always)]
     pub fn op(&mut self, x: u8) {
-        unsafe {
-            *self.code.p.add(self.code.n) = x;
-        }
-        self.code.n += 1;
+        self.code.put([x], 1);
     }
     #[inline(always)]
     fn op2(&mut self, x: u8, y: u8) {
-        unsafe {
-            (self.code.p.add(self.code.n) as *mut [u8; 2]).write([x, y]);
-        }
-        self.code.n += 2;
+        self.code.put([x, y], 2);
     }
     #[inline]
     pub fn leb(&mut self, mut v: u32) {
@@ -1023,10 +1017,7 @@ impl Wasm {
     fn cons(&mut self, ty: u8, v: i64) {
         self.op(0x41 + ty);
         if ty >= F32 {
-            unsafe {
-                (self.code.p.add(self.code.n) as *mut i64).write_unaligned(v);
-            }
-            self.code.n += if ty == F32 { 4 } else { 8 };
+            self.code.put(v.to_le_bytes(), if ty == F32 { 4 } else { 8 });
             return;
         }
         self.sleb(if ty == I32 { v as i32 as i64 } else { v });
@@ -1037,9 +1028,9 @@ impl Wasm {
         if o < 0x50 {
             // The opposite of a comparison is another one.
             if (o, ty, self.condat) == (EQZ, I32, self.code.n) {
-                let last = unsafe { &mut *self.code.p.add(self.code.n - 1) };
-                if *last != EQZ && *last != 0x50 {
-                    *last = opposite(*last);
+                let last = self.code.byte(self.code.n - 1);
+                if last != EQZ && last != 0x50 {
+                    self.code.put_at(self.code.n - 1, [opposite(last)]);
                     return;
                 }
                 if self.twice == self.code.n {
@@ -1047,7 +1038,7 @@ impl Wasm {
                     (self.condat, self.twice) = (self.code.n, 0);
                     return;
                 }
-                if *last == EQZ {
+                if last == EQZ {
                     self.twice = self.code.n + 1;
                 }
             }
@@ -1074,10 +1065,8 @@ impl Wasm {
         (self.condat, self.twice) = (0, 0);
     }
     pub fn get(&mut self, l: u32) {
-        if self.setat == self.code.n && l < 128 && unsafe { *self.code.p.add(self.code.n - 1) } == l as u8 {
-            unsafe {
-                *self.code.p.add(self.code.n - 2) = TEE;
-            }
+        if self.setat == self.code.n && l < 128 && self.code.byte(self.code.n - 1) == l as u8 {
+            self.code.put_at(self.code.n - 2, [TEE]);
             self.setat = 0;
             return;
         }
@@ -1343,9 +1332,7 @@ impl Wasm {
         let size = |v: u32| (32 - (v | 1).leading_zeros()).div_ceil(7) as usize;
         let decl = size(groups.len() as u32) + groups.iter().map(|x| size(x.0) + 1).sum::<usize>();
         let h = size((decl + body) as u32) + decl;
-        unsafe {
-            std::ptr::copy(self.code.p.add(n0 + GAP), self.code.p.add(n0 + h), body);
-        }
+        self.code.shift(n0 + GAP, n0 + h, body);
         self.leb((decl + body) as u32);
         self.leb(groups.len() as u32);
         for (n, t) in &groups {
@@ -3335,7 +3322,7 @@ impl Wasm {
             _ if (g.is_dyn(t) || g.is_box(t) || f != FPTR && g.is_c(t)) && g.callable(me).is_some() => {
                 (self.callee(g, FSHIM.into(), g.intern_tuple(&[me])), (NOREF, 0), 0)
             }
-            Tk::Closure(c, args) if g.clos[c].ncaps != 0 => {
+            Tk::Closure(c, args) if g.clos[c].caps.len() != 0 => {
                 if d != 0 {
                     self.fl[0].2 = g.pk;
                 }

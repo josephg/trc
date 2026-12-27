@@ -348,7 +348,7 @@ impl Fx<'_> {
         let mut types = g.trargs(tr, &g.timpls[im].args).to_vec();
         types.extend((mine.nig..mine.np).map(|i| Ty::param(i as u32)));
         let x = Renamed { lifes, types, mine: mine_own, theirs: theirs_own };
-        let list = |f: &Func| g.tylist.slice(f.params as usize, f.nparams as usize);
+        let list = |f: &Func| g.list(f.params);
         // A type in which no lifetime can stand says nothing, however it is written.
         let bare = |t: Ty| self.life_slots(t) == 0 && !g.hasj(t);
         let mut params = a.params.iter().zip(&b.params).zip(list(mine));
@@ -831,7 +831,7 @@ impl Fx<'_> {
                 Ok(())
             }
             Of::Pointer => {
-                let Tk::FnPtr(e, _) = (if mods(t) == 0 { g.tys[t] } else { Tk::Prim }) else {
+                let Some(Tk::FnPtr(e, _)) = g.itself(t) else {
                     return Err("no pointer");
                 };
                 // `f: for<'a> fn(&'a u8) -> <T as Tr<'a>>::Out`: the type does not say which one it binds is in `Out`,
@@ -948,7 +948,7 @@ impl Fx<'_> {
     /// that the alias has. Of several it is a new one, which each of these outlives.
     fn captured(&mut self, t: Ty, alias: &Scope, w: &mut Laying) -> u32 {
         let g = self.g;
-        let Tk::Proj(it, _) = g.tys[t.base()] else {
+        let Tk::Proj(it, _) = g.kind(t) else {
             return UNKNOWN;
         };
         let start = g.atys[it].tok;
@@ -1005,7 +1005,7 @@ impl Fx<'_> {
         // What the trait is given, and then its associated types by their numbers.
         let one = o.parts.first().copied().unwrap_or(t::UNIT);
         let mut parts = g.tuple_of(one).to_vec();
-        let items = match g.tys[t.base()] {
+        let items = match g.kind(t) {
             Tk::Dyn(d, ..) => g.shape(d).1.to_vec(),
             _ => return Err("object without a shape"),
         };
@@ -1147,7 +1147,7 @@ impl Fx<'_> {
             lists.push((*t, out.l.split_off(from)));
         }
         let o = self.opened(t);
-        let stays = matches!(g.tys[t.base()],Tk::Proj(x,a)if x  ==  it  &&  mods(t) ==  0  && !(of_other  &&  self.is_of_other(it,a,&of)));
+        let stays = matches!(g.kind(t),Tk::Proj(x,a)if x  ==  it  &&  mods(t) ==  0  && !(of_other  &&  self.is_of_other(it,a,&of)));
         if o.open && stays {
             // It stays what it is: first its own lifetimes, then those of the trait, then those in the types.
             out.l.push(PROJ | out.tys.len() as u32);
@@ -1248,7 +1248,7 @@ impl Fx<'_> {
         if fun.of_trait().is_some() {
             said.asks.extend(w.of.clone());
         }
-        let types = g.tylist.slice(fun.params as usize, fun.nparams as usize).to_vec();
+        let types = g.list(fun.params).to_vec();
         let (mut params, mut of_receiver) = (vec![], 0);
         for (t, tree) in types.iter().zip(&trees.params) {
             let mut p = Pat::default();
@@ -1295,7 +1295,7 @@ impl Fx<'_> {
         }
         if fun.asyn {
             let mut p = Pat::default();
-            let future = g.tys[fun.ret.base()];
+            let future = g.kind(fun.ret);
             let gives = match future {
                 Tk::Proj(it, a) => {
                     let args = g.hidden_args(it, a);
@@ -1889,7 +1889,7 @@ impl Fx<'_> {
 impl G {
     /// Is the result `t` of a fn an `impl Trait` as a whole?
     fn opaque_result(&self, t: Ty) -> bool {
-        mods(t) == 0 && t.is_row() && matches!(self.tys[t], Tk::Proj(it, _) if self.is_hidden(it))
+        mods(t) == 0 && t.is_row() && matches!(self.itself(t), Some(Tk::Proj(it, _)) if self.is_hidden(it))
     }
 }
 fn is_region(x: &u32) -> bool {
@@ -1904,7 +1904,7 @@ pub(super) fn regions_in(p: &Pat) -> Vec<u32> {
 }
 /// Is it an associated type, as it is written?
 fn item_of(g: &G, t: Ty) -> bool {
-    mods(t) == 0 && matches!(g.tys[t.base()], Tk::Proj(..))
+    mods(t) == 0 && matches!(g.kind(t), Tk::Proj(..))
 }
 /// The lists of parameters and the `where`s that say what fn `fun`, whose parameters end at `end`, asks for, and those
 /// of its trait. Those of an impl are in its header.

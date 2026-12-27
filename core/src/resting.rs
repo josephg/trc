@@ -44,7 +44,7 @@ impl Fx<'_> {
     /// A field that `reset` should have reset, but did not.
     fn left_over(&self) -> Option<&'static str> {
         left_over!(self;
-            rest {
+            rest { one_way: None,
                 ub: self.g.ub, head_rlx: 0, asker: None, st: 0, opat: Written::NOWHERE, tail: 0, branch: (0, 0),
                     own_adt: None,
                     cut: (0, NOREF),

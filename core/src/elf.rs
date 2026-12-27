@@ -882,7 +882,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
     let main = if unwinds {
         routines.wrappers
     } else {
-        code(CodeRef::of_fn(g.main.unwrap()))
+        code(CodeRef::of_fn(g.main.peek().unwrap()))
     };
     crate::subt("place");
 
@@ -1197,7 +1197,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
         put_code(asm);
     }
     if unwinds {
-        put_code(around_main(routines.wrappers, code(CodeRef::of_fn(g.main.unwrap())), unwinding(part::MAIN)));
+        put_code(around_main(routines.wrappers, code(CodeRef::of_fn(g.main.peek().unwrap())), unwinding(part::MAIN)));
     }
     if tries {
         put_code(attempt(routines.wrappers + TRY));
@@ -1425,7 +1425,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
                             Some(f) if g.meant(f).is_none() => pointer_to(g.number_of(f)),
                             // It was only declared when this code of an image was made, and is in the program after
                             // all.
-                            Some(f) if f < g.base.fns || g.win.no != 0 && g.fns[f].cabi => {
+                            Some(f) if f < g.base.fns || g.win.no != 0 => {
                                 // SAFETY: such a reference has an instruction in front.
                                 unsafe { no_pointer(field) };
                                 code(x)

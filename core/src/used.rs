@@ -595,7 +595,7 @@ impl Scan<'_> {
                 idle.extend(listed.into_iter().filter(|q| !used(g.tok(*q).payload())));
                 continue;
             }
-            let krate = g.outside(*g.root, c.old);
+            let krate = g.outside(g.root.peek(), c.old);
             let macros = if krate.is_none() {
                 vec![]
             } else {

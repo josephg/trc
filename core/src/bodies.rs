@@ -87,7 +87,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
     /// Reads and compiles all bodies. `free`: there may be more threads than `threads`.
     pub fn compile(g: &'static G, o: &opts::Opts, size: &Size, threads: usize, free: bool, errs: &'a Errors) -> Self {
         let only_check = o.bin.is_empty() || g.lenient.on;
-        let fns = g.fns.len().min(g.dfn0.row());
+        let fns = g.fns.len().min(g.dfn0.peek().row());
         let batches = cut(g, fns);
         let places: VArr<FnPlace, FnId> = VArr::new(fns + 1);
         places.set_len(fns);
@@ -311,8 +311,10 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
     fn for_all(&self, w: &mut Worker<C>, f: FnId, opaque: bool) {
         let (g, errs) = (self.g, self.errs);
         if opaque {
-            if let Err(e) = own_body(g, f, &mut w.fx) {
-                errs.add_and_reset(&mut w.fx, e);
+            match own_body(g, f, &mut w.fx) {
+                Ok(()) => {}
+                Err(e) if e.msg == fx::opaque::AGAIN => self.put_off(&mut w.fx, f),
+                Err(e) => errs.add_of_body(&mut w.fx, f, e),
             }
             return;
         }
@@ -370,7 +372,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
                 .and_then(|x| glob::showing(self.seen, || x.top(f.into(), &fx.b.ir())))
         }) {
             // What it calls has a constant without a value: that is for the instance to say.
-            Err(_) if ceval::ran() && g.main.is_some() && !g.old.making => {
+            Err(_) if ceval::ran() && g.main.peek().is_some() && !g.old.making => {
                 *inl = None;
                 None
             }
@@ -381,7 +383,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
                 k.dump(g, "better");
             }
         }
-        FnPlace::in_batch(batch, code.func(g, &better.unwrap_or(fx.b.ir()), Some(f) == *g.main).0)
+        FnPlace::in_batch(batch, code.func(g, &better.unwrap_or(fx.b.ir()), Some(f) == g.main.peek()).0)
     }
 
     /// In a program with one large body the other threads make the callees better that it will ask for.
@@ -416,7 +418,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
                 }
             }
         });
-        if *g.has_static && errs.none() {
+        if g.has_static.peek() && errs.none() {
             errs.check(g, || {
                 for f in g.far_exports() {
                     match f.get() {
@@ -435,7 +437,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
     pub fn check_main(&self, o: &opts::Opts) {
         let (g, errs) = (self.g, self.errs);
         let needs_none = o.lib || o.cdylib || g.feat(mac::NOMAIN) && g.target.arch == target::Arch::Wasm32;
-        if g.main.is_some() || needs_none {
+        if g.main.peek().is_some() || needs_none {
             return;
         }
         if errs.none() && !g.lenient.on {
@@ -549,7 +551,7 @@ fn main_missing(g: &G) -> CompileError {
         foreign_main(g);
         fail(
             end_of_root(g),
-            if g.modules[*g.root as usize].globs != 0 && g.clash(*g.root, lex::s::MAIN, 1) {
+            if g.modules[g.root.peek() as usize].globs != 0 && g.clash(g.root.peek(), lex::s::MAIN, 1) {
                 "`main` is ambiguous"
             } else if g.feat(mac::NOMAIN) {
                 no_main(g)

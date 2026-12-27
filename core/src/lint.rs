@@ -65,7 +65,7 @@ rust_2021_incompatible_or_patterns ALLOW false semicolon_in_expressions_from_non
 let_underscore_drop ALLOW false unused_macro_rules ALLOW false missing_abi WARN false
 missing_unsafe_on_extern ALLOW false unsafe_attr_outside_unsafe ALLOW false
 meta_variable_misuse ALLOW false invalid_doc_attributes WARN false dangling_pointers_from_temporaries WARN false
-drop_bounds WARN false dyn_drop WARN false coherence_leak_check WARN false
+drop_bounds WARN false dyn_drop WARN false coherence_leak_check WARN false uncovered_param_in_projection WARN false
 unnecessary_transmutes WARN false suspicious_double_ref_op WARN false closure_returning_async_block ALLOW false
 ptr_to_integer_transmute_in_consts WARN false late_bound_lifetime_arguments WARN false unit_bindings ALLOW false
 variant_size_differences ALLOW false bare_trait_objects WARN false elided_lifetimes_in_paths ALLOW false
@@ -105,7 +105,7 @@ const_item_interior_mutations const_item_mutation dangling_pointers_from_locals 
     refining_impl_trait_internal refining_impl_trait_reachable repeated_reprs self_constructor_from_outer_item \
     semicolon_in_expressions_from_non_local_macros special_module_name stable_features suspicious_double_ref_op \
     tail_call_track_caller tyvar_behind_raw_pointer uncommon_codepoints unconditional_recursion \
-    uncovered_param_in_projection unfulfilled_lint_expectations unknown_diagnostic_attributes \
+    unfulfilled_lint_expectations unknown_diagnostic_attributes \
     malformed_diagnostic_attributes malformed_diagnostic_format_literals misplaced_diagnostic_attributes \
     unnecessary_transmutes unreachable_patterns unstable_name_collisions unstable_syntax_pre_expansion \
     unsupported_calling_conventions unused_associated_type_bounds unused_doc_comments unused_features \
@@ -661,8 +661,8 @@ impl crate::fx::Fx<'_> {
             if known && g.is_box(t) {
                 return self.needs_use(g.boxed(t), many).map(|n| format!("boxed {n}"));
             }
-            let args = if let Tk::App(_, p, n) = if known { g.tys[t] } else { Tk::Prim } {
-                g.tylist.slice(p as usize, n as usize)
+            let args = if let Tk::App(_, p) = if known { g.tys[t] } else { Tk::Prim } {
+                g.list(p)
             } else {
                 &[]
             };
@@ -692,8 +692,8 @@ impl crate::fx::Fx<'_> {
             return None;
         }
         match g.tys[t] {
-            Tk::Tuple(a, n) => (0..n).find_map(|i| {
-                self.needs_use(g.tylist[(a + i) as usize], many)
+            Tk::Tuple(a) => (0..a.len()).find_map(|i| {
+                self.needs_use(g.list(a)[i as usize], many)
                     .map(|x| format!("{x} in tuple element {i}"))
             }),
             Tk::Array(e, n) if !n.is_zero() => self.needs_use(e, true).map(|n| format!("array{s} of {n}")),
@@ -711,7 +711,7 @@ impl crate::fx::Fx<'_> {
                 l.retain(|b| {
                     b.tr.is_trait() && {
                         let me = g.trargs(b.tr.expect_trait(), &b.args)[0];
-                        mods(me) == 0 && !matches!(g.tys[me], Tk::Proj(other, _) if other != it)
+                        mods(me) == 0 && !matches!(g.itself(me), Some(Tk::Proj(other, _)) if other != it)
                     }
                 });
                 self.trait_to_use(&l).map(|n| format!("implementer{s} of `{n}`"))
@@ -737,7 +737,9 @@ impl crate::fx::Fx<'_> {
     }
     fn no_value(&self, t: Ty) -> bool {
         t == t::NEVER
-            || !t.is_local() && mods(t) == 0 && matches!(self.g.tys[t], Tk::Enum(a) if self.g.adts[a].nvariants == 0)
+            || !t.is_local()
+                && mods(t) == 0
+                && matches!(self.g.itself(t), Some(Tk::Enum(a)) if self.g.adts[a].nvariants == 0)
     }
     /// `let` with the pattern `pat..eq` and without a type gets a value of type `t`.
     #[cold]
@@ -993,6 +995,8 @@ pub fn start(g: &'static G, lib: bool) {
         .any(|x| x.0 >= WARN && x.1.replace('-', "_") != "unused_crate_dependencies")
         && SEEN[g.win.no as usize].load(Relaxed) == 0
         && !said.all
+        // A crate of a project is not read again once its bodies are checked: it has to be known before, see `late`.
+        && g.win.no == 0
     {
         lint.want &= only;
         if lint.want != 0 {
@@ -1141,7 +1145,7 @@ fn is_test(g: &G, mut q: u32) -> bool {
 /// If the attributes at `q` cut out what is behind them: where that ends. Not only in bodies.
 pub fn cut_out(g: &G, q: u32, end: u32) -> Option<u32> {
     let cut = guard(|| crate::collect::cut_from(g, q)).ok()?.is_some();
-    if !cut && (*g.testing || !is_test(g, q)) {
+    if !cut && (g.testing.peek() || !is_test(g, q)) {
         return None;
     }
     // This may read all that is left of a file, so it is not asked for an item.
@@ -1675,7 +1679,7 @@ fn asked(g: &'static G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
     .any(|x| lint.wants(*x));
     let (old, dead) = (
         lint.wants(l::deprecated),
-        (lint.wants(l::dead_code) || lint.wants(l::dead_code_pub_in_binary)) && !*g.mac.procs,
+        (lint.wants(l::dead_code) || lint.wants(l::dead_code_pub_in_binary)) && !g.mac.procs.peek(),
     );
     let mut items = (public || old || dead).then(|| crate::dead::items(g, &fields, &called, old));
     if let Some(items) = items.as_mut().filter(|_| public) {
@@ -1936,7 +1940,7 @@ impl crate::fx::Fx<'_> {
                 own.is_subset(&asked) || own.is_subset(&with_supers(g, asked))
             }
             // Another way to write an opaque type.
-            Some(_) => matches!(g.tys[f.ret.base()], Tk::Proj(..)),
+            Some(_) => matches!(g.kind(f.ret), Tk::Proj(..)),
             None => false,
         };
         if same {

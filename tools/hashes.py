@@ -21,7 +21,9 @@ with tempfile.TemporaryDirectory() as d:
     fl = {f: ['-O'] * opt + ['-C', 'debug-assertions=on'] * (opt and '/bench/' in f) + flags(f) for f in files} # n100 uses fns that are there only with debug assertions
     def one(x):
         n, (t, f, j) = x; o = f'{d}/{n}'
-        try: r = subprocess.run([cc, *fl[f], '--target', t, '-j', j, f, '-o', o], capture_output=True, text=True, timeout=20); e = r.stderr if r.returncode else ''
+        # Most tests print with `putchar`, which is nowhere there. Nobody runs these: it may be an import.
+        nobodys = ['-C', 'link-arg=--allow-undefined'] if t == 'wasm32-unknown-unknown' else []
+        try: r = subprocess.run([cc, *fl[f], *nobodys, '--target', t, '-j', j, f, '-o', o], capture_output=True, text=True, timeout=20); e = r.stderr if r.returncode else ''
         except subprocess.TimeoutExpired: r, e = None, 'hangs'
         if e or r.returncode: bad.append(f'{f} for {t} with -j {j}: {e[:300] or r.returncode}'); return ''
         h = hashlib.sha256(open(o, 'rb').read()).hexdigest(); os.unlink(o); return h

@@ -472,7 +472,7 @@ impl Fx<'_> {
             return false;
         };
         let (fun, base, gv) = (&g.fns[f], self.args.len(), self.fresh(1));
-        let ty = self.inst(g.tylist[fun.params as usize], gv);
+        let ty = self.inst(g.list(fun.params)[0], gv);
         let tk = self.p;
         self.arg(ty, self.hints.len());
         if self.t() == k::COMMA {
@@ -493,7 +493,7 @@ impl Fx<'_> {
         let mut text = vec![];
         if self.texts(tk) {
             self.x.module = self.module;
-            self.x.live = self.scope[*self.g.nsym];
+            self.x.live = self.scope[self.g.nsym.peek()];
             let q = self.x.piece(tk, false, &mut text);
             if q != end && (self.g.tok(q) != k::COMMA || q + 1 != end) {
                 return None;
@@ -588,7 +588,7 @@ impl Fx<'_> {
         let mut text = vec![];
         if self.p < end {
             self.x.module = self.module;
-            self.x.live = self.scope[*g.nsym];
+            self.x.live = self.scope[g.nsym.peek()];
             if !matches!(self.t().kind(), k::STR | k::NTO | k::MACID) {
                 crate::placeholders::no_text(g, tk, end);
             }
@@ -1034,9 +1034,9 @@ impl Fx<'_> {
             };
             let d = self.core_def(ft, if nf == 0 { "debug_struct_field1_finish" } else { &name });
             // The list of values, or the last of them.
-            let dynd = g.tylist[(g.fns[d].params + g.fns[d].nparams - 1) as usize];
+            let dynd = *g.list(g.fns[d].params).last().unwrap();
             let (dynt, arr) = if nf > 5 {
-                let Tk::Slice(e) = g.tys[g.deref(dynd).1] else {
+                let Some(Tk::Slice(e)) = g.itself(g.deref(dynd).1) else {
                     unreachable!()
                 };
                 (g.deref(e).1, self.memlocal(g.intern(Tk::Array(e, Len::of(nf)))))
@@ -1127,7 +1127,7 @@ impl Fx<'_> {
             self.before_main(args);
         }
         // `main` may be one of another crate.
-        let start = g.start.unwrap();
+        let start = g.start.peek().unwrap();
         let sig = g.fns[start].sig;
         let f = FnId::at(0).run(start.bits()).rev().find(|f| g.fns[*f].sig == sig).unwrap();
         let base = self.args.len();

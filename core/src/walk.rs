@@ -606,7 +606,7 @@ impl<'g> Collect<'g> {
         }
         let (a, one) = (self.g.tok(self.p + 1), self.t().payload() == 2);
         let r = if (a == kw(s::CRATE) || self.g.is_root(a)) && one {
-            AT | *self.g.root
+            AT | self.g.root.peek()
         } else if a == kw(s::SELF) && one {
             self.real()
         } else if a == kw(s::SUPER) && one {
@@ -1517,7 +1517,7 @@ impl<'g> Collect<'g> {
             g.mac.feats.fetch_or(WITHSTD, Relaxed);
         }
         // What there is of the library needs no crate yet.
-        if !own && matches!(g.name(sym), "core" | "std" | "alloc") && g.krate(*g.root, sym).is_none() {
+        if !own && matches!(g.name(sym), "core" | "std" | "alloc") && g.krate(g.root.peek(), sym).is_none() {
             if name != sym && name != s::UNDERSCORE {
                 fail(tk, "unsupported: another name for a crate of the library");
             }
@@ -1525,7 +1525,7 @@ impl<'g> Collect<'g> {
         }
         if flags & USED != 0 {
             if if self.x.is_some() {
-                self.m != *g.root
+                self.m != g.root.peek()
             } else {
                 self.m & UP == 0
             } {
@@ -1711,7 +1711,7 @@ impl<'g> Collect<'g> {
         let (up, after) = (self.m, self.p);
         // The expansion is made again if a call in it must wait. Its file is not: answers of macros belong to places in
         // it.
-        let place = if *g.mac.procs {
+        let place = if g.mac.procs.peek() {
             self.x.as_ref().unwrap().place(at)
         } else {
             0

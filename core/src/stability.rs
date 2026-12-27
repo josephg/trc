@@ -27,7 +27,7 @@ pub fn older(g: &G, x: Def) -> bool {
     let (i, b) = (di(x) as u32, &g.base);
     match dk(x) {
         d::FN => i < b.fns.bits(),
-        d::MOD => i < *g.staged,
+        d::MOD => i < g.staged.peek(),
         d::TYPE => i >= t::NPRIM && i < b.tys,
         d::CONST => i < b.consts.bits(),
         d::TRAIT => i < b.traits.bits(),
@@ -174,7 +174,7 @@ fn feature_at(g: &G, at: (u32, u32)) -> String {
 #[inline(never)]
 pub fn stable(g: &G, x: Def, q: u32) {
     // `core::intrinsics` has rules of its own, see `G::gated`.
-    if x == mkdef(d::MOD, *g.intrm) || !by_hand(g, q) {
+    if x == mkdef(d::MOD, g.intrm.peek()) || !by_hand(g, q) {
         return;
     }
     refuse_at(g, mark(g, x), q);
@@ -198,7 +198,7 @@ pub fn one_of(g: &G, tr: TraitId) -> Option<Vec<u32>> {
 /// Has fn or constant `x` of a trait of a library a body that only those have who ask for a feature?
 #[cold]
 pub fn bodiless(g: &G, x: Def, q: u32) -> bool {
-    *g.staged > g.old.modules
+    g.staged.peek() > g.old.modules
         && older(g, x)
         && by_hand(g, q)
         && lacks(g, q, def_at(g, x).and_then(|at| item_attr(g, at, "rustc_default_body_unstable")))

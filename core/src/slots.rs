@@ -294,11 +294,11 @@ impl G {
             let (k, i) = self.deref(t);
             return Open { n: (k <= MUTREF) as u32, parts: Parts::One([i]), open: false };
         }
-        let list = |a: u32, n: u32| Parts::Listed(self.tylist.slice(a as usize, n as usize));
+        let list = |a: List| Parts::Listed(self.list(a));
         match self.tys[t] {
             Tk::Struct(a) | Tk::Enum(a) => Open { n: self.adt_lifes(a), parts: Parts::NONE, open: false },
-            Tk::App(a, s, n) => Open { n: self.adt_lifes(a), parts: list(s, n), open: false },
-            Tk::Tuple(s, n) => Open { n: 0, parts: list(s, n), open: false },
+            Tk::App(a, s) => Open { n: self.adt_lifes(a), parts: list(s), open: false },
+            Tk::Tuple(s) => Open { n: 0, parts: list(s), open: false },
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) => {
                 Open { n: 0, parts: Parts::One([e]), open: false }
             }
@@ -466,7 +466,7 @@ impl G {
         self.tuple_of(m)
             .iter()
             .map(|x| {
-                let Tk::Val(_, at, by) = self.tys[*x] else {
+                let Some(Tk::Val(_, at, by)) = self.itself(*x) else {
                     unreachable!()
                 };
                 (at >> 24, at & 0xff_ffff, by)
@@ -487,7 +487,7 @@ impl G {
         if mods(t) != 0 {
             return self.marked(self.deref(t).1);
         }
-        matches!(self.tys[t], Tk::FnPtr(_, m) | Tk::Dyn(_, _, m) if m != t::UNMARKED)
+        matches!(self.itself(t), Some(Tk::FnPtr(_, m) | Tk::Dyn(_, _, m)) if m != t::UNMARKED)
             || self.opened(t).parts.iter().any(|t| self.marked(*t))
     }
     /// Are two known types that are not the same equal but for their marks?
@@ -503,8 +503,8 @@ impl G {
             let ((j, a), (k, b)) = (self.deref(a), self.deref(b));
             return j == k && self.but_marks(a, b);
         }
-        let list = |a: u32, b: u32, n: u32| {
-            (0..n).all(|i| self.but_marks(self.tylist[(a + i) as usize], self.tylist[(b + i) as usize]))
+        let list = |a: List, b: List| {
+            a.len() == b.len() && self.list(a).iter().zip(self.list(b)).all(|(a, b)| self.but_marks(*a, *b))
         };
         match (self.tys[a], self.tys[b]) {
             (Tk::FnPtr(a, _), Tk::FnPtr(b, _)) | (Tk::Slice(a), Tk::Slice(b)) | (Tk::Ptr(a), Tk::Ptr(b)) => {
@@ -515,8 +515,8 @@ impl G {
             (Tk::Proj(d, a), Tk::Proj(e, b)) => d == e && self.but_marks(a, b),
             (Tk::Closure(d, a), Tk::Closure(e, b)) => d == e && self.but_marks(a, b),
             (Tk::FnDef(d, a), Tk::FnDef(e, b)) => d == e && self.but_marks(a, b),
-            (Tk::App(d, a, n), Tk::App(e, b, _)) => d == e && list(a, b, n),
-            (Tk::Tuple(a, n), Tk::Tuple(b, m)) => n == m && list(a, b, n),
+            (Tk::App(d, a), Tk::App(e, b)) => d == e && list(a, b),
+            (Tk::Tuple(a), Tk::Tuple(b)) => list(a, b),
             _ => false,
         }
     }
@@ -540,11 +540,11 @@ impl<'g> Fx<'g> {
             let (k, i) = self.der(t);
             return Open { n: (k <= MUTREF) as u32, parts: Parts::One([i]), open: false };
         }
-        let list = |s: u32, n: u32| Parts::Made((0..n).map(|i| self.telem(t, s, i)).collect());
+        let list = |l: Elems| Parts::Made(self.telems(l).collect());
         match self.lk(t) {
             Lt::Array(e, _) | Lt::Slice(e) | Lt::FnPtr(e, _) => Open { n: 0, parts: Parts::One([e]), open: false },
-            Lt::App(a, s, n) => Open { n: self.g.adt_lifes(a), parts: list(s, n), open: false },
-            Lt::Tuple(s, n) => Open { n: 0, parts: list(s, n), open: false },
+            Lt::App(a, s) => Open { n: self.g.adt_lifes(a), parts: list(s), open: false },
+            Lt::Tuple(s) => Open { n: 0, parts: list(s), open: false },
             Lt::Dyn(d, e, _) => Open { n: 1 + self.g.object_lifes(d), parts: Parts::One([e]), open: false },
             _ => Open { n: 0, parts: Parts::NONE, open: true },
         }
@@ -784,7 +784,7 @@ impl<'g> Fx<'g> {
         if !t.is_row() || mods(t) != 0 {
             return None;
         }
-        let Tk::Proj(it, _) = self.g.tys[t] else {
+        let Some(Tk::Proj(it, _)) = self.g.itself(t) else {
             return None;
         };
         (self.g.own_life_count(it) != 0).then_some(it)
@@ -879,13 +879,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     pub(super) fn sig_mark(&self, f: FnId) -> Ty {
         let fun = &self.g.fns[f];
-        if fun.sig == 0
-            || !fun.is_written()
-            || self.g.life_slots(
-                self.g
-                    .intern_tuple(self.g.tylist.slice(fun.params as usize, fun.nparams as usize)),
-            ) == 0
-        {
+        if fun.sig == 0 || !fun.is_written() || self.g.life_slots(self.g.intern_tuple(self.g.list(fun.params))) == 0 {
             return t::UNMARKED;
         }
         guard(|| Fx::new(self.g).read_sig(fun)).ok().flatten().unwrap_or(t::UNMARKED)

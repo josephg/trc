@@ -64,6 +64,9 @@ impl<K: Key> Word for Option<K> {
 words! {
     u8: AtomicU8, x => x, b => b;
     u32: AtomicU32, x => x, b => b;
+    usize: AtomicU64, x => x as u64, b => b as usize;
+    bool: AtomicU8, x => x as u8, b => b != 0;
+    FnId: AtomicU32, x => x.bits(), b => FnId::at(b);
     Nature: AtomicU8, x => x.bits(), b => Nature::of_bits(b);
     Ty: AtomicU32, x => x.bits(), b => Ty::of_bits(b);
     CallableBits: AtomicU32, x => x.bits(), b => CallableBits::of_bits(b);

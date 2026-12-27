@@ -77,6 +77,40 @@ impl G {
         }
         self.skip_stmt(q, end)
     }
+    /// Skips the match arm at `q` that a `cfg` cuts out, and looks at its syntax.
+    #[cold]
+    pub fn cut_arm(&self, q: u32, end: u32) -> u32 {
+        let behind = self.skip_arm(q, end);
+        if self.reads_cut(q) && !self.features() {
+            known(|| cut(self).arms(q, behind));
+        }
+        behind
+    }
+    /// The element of a list from `q` to `end`, with its comma, that a `cfg` cuts out. It may be a value, a field, a
+    /// pattern or a type.
+    #[cold]
+    pub fn cut_elem(&self, q: u32, end: u32) {
+        if !self.reads_cut(q) || self.features() {
+            return;
+        }
+        let fields = |x: &mut Skim<true>| x.fields(q, end);
+        let values = |x: &mut Skim<true>| x.list(q, end, Ended::Value, "`)`", |x, q| x.expr(q, false));
+        let patterns = |x: &mut Skim<true>| x.list(q, end, Ended::Pattern, "`)`", |x, q| x.pat(q, true));
+        let field_patterns = |x: &mut Skim<true>| x.list(q, end, Ended::Whole, "`}`", |x, q| x.field_pat(q));
+        let types = |x: &mut Skim<true>| x.list(q, end, Ended::Type, "`)`", |x, q| x.ty(q, true));
+        let others: [&dyn Fn(&mut Skim<true>); 4] = [&fields, &patterns, &field_patterns, &types];
+        if others.iter().any(|read| guard(|| read(&mut cut(self))).is_ok()) {
+            return;
+        }
+        let is_field = self.tok(q + 1) == k::COLON;
+        known(|| {
+            if is_field {
+                fields(&mut cut(self))
+            } else {
+                values(&mut cut(self))
+            }
+        });
+    }
     /// The group at `q`, which is not taken by a `cfg_select`. That may stand for code, a type or a pattern.
     #[cold]
     pub fn cut_group(&self, q: u32) {

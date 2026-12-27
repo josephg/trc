@@ -188,7 +188,7 @@ impl Fx<'_> {
                 return None;
             }
             let given = match self.lk_any(self.sh(args)) {
-                Lt::Tuple(from, n) if of.np > 1 => (1..n).map(|i| self.telem(self.sh(args), from, i)).collect(),
+                Lt::Tuple(from) if of.np > 1 => (1..from.len()).map(|i| self.telem(from, i)).collect(),
                 _ => vec![],
             };
             let me = self.tn(me);
@@ -371,7 +371,7 @@ impl Fx<'_> {
         let adt = self.adt_of(container).map(|a| &g.adts[a]).filter(|a| g.in_lib(a.module));
         let slice = match (adt.map(|a| g.name(a.name)), self.lk_any(container)) {
             (Some("String"), _) => "str".to_string(),
-            (Some("Vec"), Lt::App(_, from, _)) => format!("[{}]", self.tn(self.telem(container, from, 0))),
+            (Some("Vec"), Lt::App(_, from)) => format!("[{}]", self.tn(self.telem(from, 0))),
             (Some("Vec"), _) => whole.replacen("Vec<", "[", 1).trim_end_matches('>').to_string() + "]",
             (_, Lt::Array(el, _)) => format!("[{}]", self.tn(el)),
             _ => whole.clone(),
