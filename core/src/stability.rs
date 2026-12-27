@@ -261,49 +261,14 @@ pub fn item_attr_path(g: &G, q: u32, name: &str) -> Option<(u32, u32)> {
     })
 }
 /// The attribute of the item at `q` for whose first token `is` holds, and its end.
-fn find_attr(g: &G, mut q: u32, is: impl Fn(u32) -> bool) -> Option<(u32, u32)> {
+fn find_attr(g: &G, q: u32, is: impl Fn(u32) -> bool) -> Option<(u32, u32)> {
     let head = |t: u32| {
         t.kind() == k::STR
             || t.kind() == k::KW && matches!(t.payload(), s::EXTERN | s::UNSAFE | s::CONST | s::ASYNC | s::PUB)
     };
-    loop {
-        if head(g.tok(q - 1)) {
-            q -= 1;
-            continue;
-        }
-        // `pub(crate)`
-        if g.tok(q - 1).kind() != k::RP {
-            break;
-        }
-        let mut a = q - 2;
-        while a > 1 && !matches!(g.tok(a).kind(), k::LP | k::SEMI | k::RC) {
-            a -= 1;
-        }
-        if g.tok(a).kind() != k::LP || g.tok(a - 1) != kw(s::PUB) {
-            break;
-        }
-        q = a - 1;
-    }
-    while g.tok(q - 1).kind() == k::RB {
-        let (end, mut d) = (q - 1, 0);
-        loop {
-            q -= 1;
-            match g.tok(q).kind() {
-                k::RB => d += 1,
-                k::LB => d -= 1,
-                _ => {}
-            }
-            if d == 0 {
-                break;
-            }
-        }
-        if g.tok(q - 1) != k::HASH {
-            return None;
-        }
-        if is(q + 1) {
-            return Some((q + 1, end));
-        }
-        q -= 1;
-    }
-    None
+    let mut before = g.back(q);
+    while before.step_if(head) || before.restricted_pub() {}
+    std::iter::from_fn(|| before.attribute())
+        .map(|(open, end)| (open + 1, end))
+        .find(|a| is(a.0))
 }

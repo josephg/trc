@@ -167,7 +167,7 @@ impl Maker<'_, '_> {
             Err(_) if g.hasp(args) => None,
             x => self.fx.heard(x).flatten(),
         }
-        .and_then(|x| Some((x.im.checked_sub(1).filter(|i| *i < g.timpls.len() as u32)?, x.iargs)));
+        .map(|x| (x.im, x.iargs));
         let Some((im, iargs)) = found else {
             return if a.lifes.len() + a.of.len() > 1
                 && (!here.asks.iter().any(|x| x.who == a.of[0].ty && x.tr == a.tr)

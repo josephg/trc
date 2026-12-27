@@ -110,6 +110,8 @@ pub const fn itemlike(t: u32) -> bool {
 const _: () =
     assert!(ITEMS >> (s::UNION - 15) << (s::UNION - 15) == ITEMS && ITEMS >> s::UNION == 1 && k::KW == k::IDENT + 1);
 pub const NKW: u32 = s::UNION; // `_` counts as a keyword
+/// Not in `k`, as it is no token: the kind of the second word of each pair in front of an expansion, see `X::begin`.
+pub const CONTEXT: u32 = 63;
 
 #[inline]
 pub const fn tok(kind: u32, payload: u32) -> u32 {

@@ -16,7 +16,7 @@
 //! | `atys` associated and opaque types | `AType`    | `Def`, `Tk::Proj` |
 //! | `bounds`                           | `Bound`    | `b0` and `nb` of an item: a run |
 //! | `impls`, of any kind, in the text  | `Impl`     | `Func::imp` (+ 1), by `G::impl_at` |
-//! | `timpls`, of traits                | `TImpl`    | `Impl::id`, `Sel::im` (+ 1), `Func::home`            |
+//! | `timpls`, of traits                | `TImpl`    | `Impl::id`, `Chosen::im`, `Func::home`               |
 //! | `insts` fns for certain types      | `Instance` | `CodeRef`, index of `pbatch` |
 //! | `kinsts` constants likewise        | `KInst`    | `kmap` |
 //! | `clos` closures                    | `Clo`      | `Tk::Closure`, `Instance::f` with `CLOF` |
@@ -462,9 +462,17 @@ pub struct TItem {
     pub name: u32,
     pub n: u32, // how many there are from here on
 }
-/// `Sel::im`: it holds for a `dyn` type because that is what it is.
-pub const VIRT: u32 = u32::MAX;
-/// Memoised `G::select` for concrete types: impl + 1 and its arguments (a tuple).
+/// The impl that proves something of concrete types, and its arguments (a tuple), see `G::select`.
+#[derive(Clone, Copy)]
+pub struct Chosen {
+    /// In `G::timpls`.
+    pub im: u32,
+    pub iargs: Ty,
+    /// What it is for: the arguments of the trait.
+    pub args: Ty,
+}
+/// Memoised: what is known of `args: tr`. Only traits.rs reads it, others ask `G::select`. `im`: 0 if it does not hold,
+/// `VIRT` if it does without an impl, else that one + 1.
 #[derive(Clone, Copy)]
 pub struct Sel {
     pub tr: u32,

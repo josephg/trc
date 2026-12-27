@@ -336,7 +336,7 @@ pub fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: usize) {
                 if konst
                     && g.adt(t).is_some()
                     && g.select(im.tr, if np == 1 { t } else { g.intern_tuple(&[t, t]) }, 0)
-                        .is_some_and(|x| x.im as usize <= g.timpls.len() && !g.timpls[x.im as usize - 1].konst)
+                        .is_some_and(|x| !g.timpls[x.im as usize].konst)
                 {
                     fail(
                         a.tok - 1,
