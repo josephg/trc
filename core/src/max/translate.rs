@@ -10,7 +10,7 @@ use derust_opt::{
         self as o, Atomic, Binary, Block, Callee, Compare, Convert, Edge, Effect, End, Func, Pure, Type, Unary, Value,
     },
 };
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 pub type Res<T> = Result<T, NotYet>;
 
@@ -272,7 +272,16 @@ where
         })
     }
     pub fn object(&mut self, n: u32) -> Value {
+        /// Larger ones are read by numbers that nobody knows here.
+        const SMALL: usize = 2048;
         let s = self.symbol(ROBJ | n);
+        let o = self.g.ob(n as usize);
+        // A static has its value only once somebody has asked for it.
+        if !o.var && o.align != 0 && o.bytes.len() <= SMALL && !self.to.f.data.contains_key(&s) {
+            let addresses = o.relocs.iter().map(|r| (r.0, r.0 + 8));
+            let holes = o.unset.iter().copied().chain(addresses).collect();
+            self.to.f.data.insert(s, Arc::new(o::Data { bytes: o.bytes.clone(), holes }));
+        }
         self.pure(Pure::SymbolAddress(s, 0))
     }
     /// The value of instruction `i`.

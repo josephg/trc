@@ -26,6 +26,7 @@ impl<'a> Copier<'a> {
         let mut b = Builder::default();
         b.f.slots = old.slots.clone();
         (b.f.has_room, b.f.own) = (old.has_room, old.own);
+        b.f.data = old.data.clone();
         let mut c = Copier {
             old,
             graph,

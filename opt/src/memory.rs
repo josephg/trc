@@ -183,6 +183,7 @@ pub fn promote(old: &Func) -> Func {
     b.f.slots = old.slots.clone();
     b.f.has_room = old.has_room;
     b.f.own = old.own;
+    b.f.data = old.data.clone();
     for (s, _) in parts.iter() {
         // The number stays, or addresses of the others would have to be renamed.
         b.f.slots[*s].bytes = 0;

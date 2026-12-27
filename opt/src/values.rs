@@ -302,6 +302,13 @@ fn convert(f: &mut Func, o: Convert, to: Type, a: Value) -> Simpler {
     }
 }
 
+/// What is at `p`, if that never changes.
+fn constant_at(f: &Func, p: Place, t: Type) -> Option<u64> {
+    let Def::Pure(Pure::SymbolAddress(s, at)) = f.values[p.base].def else {
+        return None;
+    };
+    f.data.get(&s)?.number(at as i64 + p.offset as i64, t)
+}
 /// A place whose base has no constant to add any more.
 pub fn place(f: &mut Func, mut p: Place) -> Place {
     while let Def::Pure(Pure::Binary(Binary::Add, base, by)) = f.values[p.base].def {
@@ -549,6 +556,7 @@ fn rewrite(old: &Func, known: &HashMap<Value, Value>, idle: &HashSet<(Block, usi
     new.slots = old.slots.clone();
     new.has_room = old.has_room;
     new.own = old.own;
+    new.data = old.data.clone();
     let is_kept = |p: &Value| wanted[*p] && !always.contains_key(p);
     // A block that only one jump leads to goes on where that is; so it gets none of its own.
     let joins = |b: Block| match g.before[b][..] {
@@ -590,6 +598,13 @@ fn rewrite(old: &Func, known: &HashMap<Value, Value>, idle: &HashSet<(Block, usi
                 }
             }
             let e = names.effect(old, &mut new, &s.effect);
+            if let Effect::Load(t, p) = e {
+                if let Some(n) = constant_at(&new, p, t) {
+                    let v = new.pure(Pure::Const(t, n));
+                    names.set(s.results[0], v);
+                    continue;
+                }
+            }
             if let Effect::Divide(o, a, b) = e {
                 if let Some(v) = division::by_constant(&mut new, o, a, b) {
                     names.set(s.results[0], v);

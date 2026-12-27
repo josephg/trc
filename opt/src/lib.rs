@@ -36,7 +36,9 @@ pub fn optimise(f: &func::Func) -> func::Func {
     let f = values::simplify(&f);
     let f = known::reuse(&known::reuse(&f));
     let f = loops::shape(&ranges::decide(&f));
-    let f = ranges::decide(&known::reuse(&f));
+    // An array that a loop went through may be nothing but its elements now.
+    let f = memory::promote(&copies::forward(&known::reuse(&f)));
+    let f = ranges::decide(&known::reuse(&values::simplify(&f)));
     let f = choice::choose(&f);
     let f = copies::forward(&known::reuse(&f));
     switch::tables(values::align(&f))

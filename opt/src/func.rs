@@ -1,7 +1,7 @@
 //! The form of a body. Blocks have parameters. A value is made in one place and never changes. What only computes belongs to no
 //! block, and is there once however often it is asked for ([`Func::pure`]); what has an effect stays in its block, in order.
 use crate::entity::{keys, Table};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 keys! {
     Block "b";
@@ -393,6 +393,24 @@ pub struct SlotData {
     pub align: u32,
 }
 
+/// What is in memory at a symbol, and stays so.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Data {
+    pub bytes: Vec<u8>,
+    /// From, to: these are not known here, as they are addresses or were never set.
+    pub holes: Vec<(u32, u32)>,
+}
+impl Data {
+    /// The number of type `t` at `at`.
+    pub fn number(&self, at: i64, t: Type) -> Option<u64> {
+        let (from, to) = (u32::try_from(at).ok()?, u32::try_from(at + t.bytes() as i64).ok()?);
+        if t.is_vector() || self.holes.iter().any(|h| h.0 < to && from < h.1) {
+            return None;
+        }
+        let bytes = self.bytes.get(from as usize..to as usize)?;
+        Some(bytes.iter().rev().fold(0, |n, b| n << 8 | *b as u64))
+    }
+}
 /// The first block is the entry; its parameters are those of the fn, and nobody jumps there.
 #[derive(Clone, Debug, Default)]
 pub struct Func {
@@ -401,6 +419,7 @@ pub struct Func {
     pub slots: Table<Slot, SlotData>,
     /// The last parameter is the address for a result that is too large for registers.
     pub has_room: bool,
+    pub data: HashMap<Symbol, Arc<Data>>,
     /// How it is called itself.
     pub own: Option<Symbol>,
     known: HashMap<Pure, Value>,
