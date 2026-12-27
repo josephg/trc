@@ -39,7 +39,11 @@ impl Fx<'_> {
         self.marking |= marking;
         let mut l = if self.at_lt(0) {
             self.argof = Def::NONE;
-            self.targ_list()
+            let saying = self.trees.hush();
+            self.trees.on = saying.on || saying.wanted;
+            let l = self.targ_list();
+            self.trees.go_on(saying);
+            l
         } else {
             vec![]
         };
