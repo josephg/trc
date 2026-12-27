@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Measures loops on this machine, and compares that with our estimates and those of llvm-mca-20 (Linux, x86-64, LLVM 20).
 
-    tools/measure.py run MEASURE FILE.. > TIMES        MEASURE: measure.c, built. Alone on the machine, or it is worth nothing
+    tools/measure.py lines FILE.. > LINES              what measure.c reads
+    measure < LINES > TIMES                            measure.c, built: only this has to be alone on the machine
     tools/measure.py table CPU TIMES FILE.. > TABLE    what was measured, what llvm-mca says for CPU, and the code
     tools/measure.py judge MCA CPU TABLE..             MCA is the built command; this one works on any machine
 
@@ -53,11 +54,9 @@ def read(files):
     return loops
 
 
-def run(command, files):
-    lines = "".join(f"{name} {counter} {''.join(codes)}\n" for name, (counter, codes) in read(files).items())
-    done = subprocess.run([command], input=lines, stdout=subprocess.PIPE, text=True)
-    print(done.stdout, end="")
-    sys.exit(done.returncode)
+def lines(files):
+    for name, (counter, codes) in read(files).items():
+        print(name, counter, "".join(codes))
 
 
 def table(cpu, times, files):
@@ -108,8 +107,8 @@ def judge(command, cpu, tables):
 
 def main():
     command, *rest = sys.argv[1:] or [""]
-    if command == "run" and len(rest) > 1:
-        run(rest[0], rest[1:])
+    if command == "lines" and rest:
+        lines(rest)
     elif command == "table" and len(rest) > 2:
         table(rest[0], rest[1], rest[2:])
     elif command == "judge" and len(rest) > 2:

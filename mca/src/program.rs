@@ -1,7 +1,7 @@
 //! Turns decoded instructions into what enters the pipeline, round after round, and notes what costs more than it looks.
 
 use crate::decode::{Inst, Operand};
-use crate::extra::{Data, Dirty, Extra};
+use crate::extra::{CacheWrites, Data, Dirty, Extra};
 use crate::forms::Encoding;
 use crate::memory::{Found, Span, Touched, Values, Writes};
 use crate::model::{Model, Need, ResourceId};
@@ -92,7 +92,13 @@ impl<'a> Program<'a> {
                 continue;
             };
             if let Some(what) = insts.get(at + 1).and_then(|next| absorbed(inst, next, &items, model, extra)) {
-                items.push(Item { insts: at..at + 1, part: Piece::Absorbed, what: Rc::new(what), from_memory: None, to_memory: None });
+                items.push(Item {
+                    insts: at..at + 1,
+                    part: Piece::Absorbed,
+                    what: Rc::new(what),
+                    from_memory: None,
+                    to_memory: None,
+                });
                 at += 1;
                 continue;
             }
@@ -286,6 +292,7 @@ fn pieces(
         _ if what.access.stores => 1, // LLVM's number has the way back into memory in it.
         _ => what.latency.saturating_sub(model.load_latency(data)),
     };
+    load = load.with_unit(model.unit(Extra::LOADS));
     let is_pure = what.resources.is_empty() && !what.access.stores && !writes_part && fix.is_none();
     // If high halves are in use it keeps that of its register, and there is something to do after the load.
     let may_merge = is_pure
@@ -405,7 +412,9 @@ impl Arrivals<'_> {
             (Some(read), Piece::Operation) => {
                 // The load is the entry before this one, and has nothing but this result.
                 let write = WriteId { seq: Seq(seq.0 - 1), index: 0 };
-                arrival.from_memory.push(FromMemory { write, read, way: Way::Forwarded { late: 0 } });
+                arrival
+                    .from_memory
+                    .push(FromMemory { write, read, way: Way::Forwarded { late: 0 } });
             }
             (Some(read), _) => self.read(extra, item, read, inst, arrival),
         }
@@ -414,9 +423,11 @@ impl Arrivals<'_> {
         };
         if let Some(span) = self.touched.written.take() {
             let data = Data::of(inst);
-            if extra.pairs_writes {
+            if extra.writes != CacheWrites::AsInLlvm {
                 let is_second = self.open.take().is_some_and(|(near, other)| {
-                    (data == Data::Integer || other == Data::Integer) && near.is_near(&span, SIDE_BY_SIDE)
+                    extra.writes == CacheWrites::Pairs
+                        && (data == Data::Integer || other == Data::Integer)
+                        && near.is_near(&span, SIDE_BY_SIDE)
                 });
                 if !is_second {
                     arrival.what = Rc::new((*arrival.what).clone().with_unit(self.program.cache_write));
@@ -441,18 +452,24 @@ impl Arrivals<'_> {
                     && matches!(span.bytes(), 4 | 8)
                     && forwarding.mirrors;
                 if is_mirrored {
-                    arrival.from_memory.push(FromMemory { write: by.id, read, way: Way::Forwarded { late: 0 } });
+                    arrival
+                        .from_memory
+                        .push(FromMemory { write: by.id, read, way: Way::Forwarded { late: 0 } });
                     let mut what = (*arrival.what).clone();
                     what.hasten(own);
                     arrival.what = Rc::new(what);
                 } else {
                     let late = forwarding.latency(by.data, to).saturating_sub(own);
-                    arrival.from_memory.push(FromMemory { write: by.id, read, way: Way::Forwarded { late } });
+                    arrival
+                        .from_memory
+                        .push(FromMemory { write: by.id, read, way: Way::Forwarded { late } });
                 }
             }
             Found::Blocked { by } => {
                 let way = Way::Cache { late: forwarding.blocked };
-                arrival.from_memory.extend(by.iter().map(|x| FromMemory { write: x.id, read, way }));
+                arrival
+                    .from_memory
+                    .extend(by.iter().map(|x| FromMemory { write: x.id, read, way }));
                 let writes = by.iter().map(|x| x.inst).collect();
                 self.note(Finding::BlockedRead { read: item.insts.start, bytes: span.bytes(), writes });
             }

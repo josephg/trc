@@ -206,12 +206,8 @@ impl Description {
         }
         // The two halves come together in the last cycle.
         let late = self.latency as i32 - 1;
-        self.reads.push(ReadDescription {
-            register: Some(reg.whole()),
-            use_index: None,
-            is_independent: false,
-            late,
-        });
+        self.reads
+            .push(ReadDescription { register: Some(reg.whole()), use_index: None, is_independent: false, late });
     }
 
     /// How many cycles after the start the value is needed.
@@ -275,8 +271,12 @@ impl Description {
         for (n, reg) in inst.form.implicit_uses.iter().enumerate() {
             let use_index = uses + n;
             let is_independent = is_independent(use_index);
-            self.reads
-                .push(ReadDescription { register: Some(*reg), use_index: Some(use_index), is_independent, late: 0 });
+            self.reads.push(ReadDescription {
+                register: Some(*reg),
+                use_index: Some(use_index),
+                is_independent,
+                late: 0,
+            });
         }
     }
 

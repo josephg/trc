@@ -112,12 +112,22 @@ pub struct Extra {
     pub complex_address: u32,
     /// Operations per cycle, if LLVM counts others than the front end does: an operation with its load or store is one.
     pub front_end: Option<u32>,
-    /// One write goes into the cache per cycle, or two of integers that are side by side.
-    pub pairs_writes: bool,
+    /// Besides what LLVM says: how many loads may start per cycle.
+    pub loads: Option<u32>,
+    /// And how many writes go into the cache.
+    pub writes: CacheWrites,
     /// [Zen 4] 2.9.5: a nop and what follows it are one operation.
     pub joins_nops: bool,
     /// Physical registers, where LLVM's model has none.
     pub files: Option<Files>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CacheWrites {
+    AsInLlvm,
+    One,
+    /// One, or two that are side by side, at most one of them a vector.
+    Pairs,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -144,7 +154,8 @@ pub static PROCESSORS: [Extra; 8] = [
         moves: Moves { integer: true, vector: true }, // [Agner] 10.8
         complex_address: 0,
         front_end: Some(4), // [Agner] 10.7
-        pairs_writes: false,
+        loads: None,
+        writes: CacheWrites::AsInLlvm,
         joins_nops: false,
         files: Some(Files { integer: 168, vector: 168 }),
     },
@@ -163,7 +174,8 @@ pub static PROCESSORS: [Extra; 8] = [
         moves: Moves { integer: true, vector: true }, // [Agner] 11.8
         complex_address: 0,
         front_end: Some(4),
-        pairs_writes: false,
+        loads: None,
+        writes: CacheWrites::AsInLlvm,
         joins_nops: false,
         files: Some(Files { integer: 180, vector: 168 }),
     },
@@ -182,7 +194,8 @@ pub static PROCESSORS: [Extra; 8] = [
         moves: Moves { integer: false, vector: true }, // [Agner] 12.8
         complex_address: 0,
         front_end: Some(5),
-        pairs_writes: false,
+        loads: None,
+        writes: CacheWrites::AsInLlvm,
         joins_nops: false,
         files: Some(Files { integer: 280, vector: 224 }),
     },
@@ -201,7 +214,8 @@ pub static PROCESSORS: [Extra; 8] = [
         moves: Moves { integer: true, vector: true },
         complex_address: 0,
         front_end: Some(6),
-        pairs_writes: false,
+        loads: None,
+        writes: CacheWrites::AsInLlvm,
         joins_nops: false,
         files: Some(Files { integer: 280, vector: 332 }),
     },
@@ -220,7 +234,8 @@ pub static PROCESSORS: [Extra; 8] = [
         moves: Moves { integer: true, vector: true }, // [Agner] 22.13
         complex_address: 1,
         front_end: None,
-        pairs_writes: false,
+        loads: Some(2), // [Agner] 22.9
+        writes: CacheWrites::One,
         joins_nops: false,
         files: None,
     },
@@ -239,7 +254,8 @@ pub static PROCESSORS: [Extra; 8] = [
         moves: Moves { integer: true, vector: true },
         complex_address: 1,
         front_end: None,
-        pairs_writes: false,
+        loads: None,
+        writes: CacheWrites::AsInLlvm,
         joins_nops: false,
         files: None,
     },
@@ -258,7 +274,8 @@ pub static PROCESSORS: [Extra; 8] = [
         moves: Moves { integer: true, vector: true },
         complex_address: 1, // [Zen 4] 2.12
         front_end: None,
-        pairs_writes: true, // [measured], tests/snippets.s: store-wide and others
+        loads: None,
+        writes: CacheWrites::Pairs, // [measured], tests/snippets.s: store-wide and others
         joins_nops: true,
         files: None,
     },
@@ -277,7 +294,8 @@ pub static PROCESSORS: [Extra; 8] = [
         moves: Moves { integer: true, vector: true },
         complex_address: 1,
         front_end: None,
-        pairs_writes: false,
+        loads: None,
+        writes: CacheWrites::AsInLlvm,
         joins_nops: false,
         files: None,
     },
@@ -287,6 +305,7 @@ impl Extra {
     /// The unit that jumps need if they are taken.
     pub const TAKEN_JUMPS: &'static str = "taken jumps";
     pub const VECTOR_LOADS: &'static str = "vector-loads";
+    pub const LOADS: &'static str = "loads";
     pub const CACHE_WRITE: &'static str = "writes to the cache";
 
     /// A copy of a whole register, which the renamer can do.
@@ -328,7 +347,8 @@ impl Extra {
         }
         // [Agner] 11.12, 12.9, 24.15 and 25.15: one per cycle, and two on Zen 5.
         let units = if self.name == "znver5" { 2 } else { 1 };
-        for (name, units) in [(Extra::TAKEN_JUMPS, units), (Extra::CACHE_WRITE, 1)] {
+        let loads = self.loads.map(|x| (Extra::LOADS, x));
+        for (name, units) in [(Extra::TAKEN_JUMPS, units), (Extra::CACHE_WRITE, 1)].into_iter().chain(loads) {
             let name = name.to_string();
             model
                 .resources
@@ -344,8 +364,14 @@ impl Extra {
 fn load_beside_stores(model: &mut Model) {
     let id = ResourceId(model.resources.len());
     let name = Extra::VECTOR_LOADS.to_string();
-    model.resources.push(Resource { name, units: 2, parent: None, buffer: None, members: vec![] });
-    let is_shared = |x: &Need| ["FP45", "FPLd", "FPOpMask4"].iter().any(|y| model.resources[x.resource.0].name.ends_with(y));
+    model
+        .resources
+        .push(Resource { name, units: 2, parent: None, buffer: None, members: vec![] });
+    let is_shared = |x: &Need| {
+        ["FP45", "FPLd", "FPOpMask4"]
+            .iter()
+            .any(|y| model.resources[x.resource.0].name.ends_with(y))
+    };
     let shared: Vec<ResourceId> = model
         .classes
         .values()

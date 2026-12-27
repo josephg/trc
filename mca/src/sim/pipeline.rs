@@ -108,7 +108,14 @@ impl<'a> Pipeline<'a> {
         Pipeline {
             model,
             window: Window::default(),
-            registers: RegisterFile::new(model, if as_llvm { Moves::AsInLlvm } else { Moves::Copied(vec![]) }),
+            registers: RegisterFile::new(
+                model,
+                if as_llvm {
+                    Moves::AsInLlvm
+                } else {
+                    Moves::Copied(vec![])
+                },
+            ),
             scheduler: Scheduler::new(model, as_llvm),
             reorder_free: model.reorder_buffer,
             slots: 0,
@@ -304,7 +311,9 @@ impl<'a> Pipeline<'a> {
         self.trace.times_of(seq).issued = self.trace.cycles;
         for (unit, cycles) in issued.units {
             let resource = self.scheduler.resources.id(unit.resource);
-            self.trace.usage_of(seq).push((Port { resource, unit: Mask::top(unit.unit) as u32 }, cycles));
+            self.trace
+                .usage_of(seq)
+                .push((Port { resource, unit: Mask::top(unit.unit) as u32 }, cycles));
         }
         if issued.is_executed {
             self.executed(seq);
