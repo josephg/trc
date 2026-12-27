@@ -414,21 +414,27 @@ impl G {
         i
     }
     /// A constant in the body of a fn. The same one again has the same number, so that it has the same instances and
-    /// values.
-    pub fn new_const(&self, c: Konst) -> u32 {
+    /// values. And is it there already, with its type and its IR in an image? Then others may be using it, and nobody
+    /// writes to it.
+    pub fn new_const(&self, c: Konst) -> (u32, bool) {
         if READ.get().0 == 0 || c.np == 0 {
-            return self.consts.extend(&[c]);
+            return (self.consts.extend(&[c]), false);
         }
         let k = next(CON);
-        if let Some(i) = self.made(k).or_else(|| self.made_now(k)) {
+        if let Some(i) = self.made(k) {
+            let x = &self.consts[i as usize];
+            if (x.tok, x.np, x.module) == (c.tok, c.np, c.module) && self.old_ir(CONSTIR, i).is_some() {
+                return (i, true);
+            }
+        } else if let Some(i) = self.made_now(k) {
             *self.consts.at(i as usize) = c;
-            return i;
+            return (i, false);
         }
         let i = self.consts.extend(&[c]);
         if self.old.making {
             self.old.made.lock().unwrap().insert(k, i);
         }
-        i
+        (i, false)
     }
     /// Instance `i` is to be made: is it the library's own code? That calls what is without checks of `ub_checks()`,
     /// and has none.

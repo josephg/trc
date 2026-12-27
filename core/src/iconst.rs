@@ -1438,7 +1438,7 @@ impl Fx<'_> {
             return E::new(ty, S(self.imm(v)));
         }
         let np = self.psc.len() as u32;
-        let c = g.new_const(Konst {
+        let (c, there) = g.new_const(Konst {
             name: if one { s::REF } else { s::UNDERSCORE },
             module: self.module,
             self_ty: NONE,
@@ -1460,7 +1460,11 @@ impl Fx<'_> {
             vis: 0,
             tls: false,
         });
-        self.iconsts.push(IConst { c, ty, tok: tk, body, off, cmut });
+        if there {
+            self.pool.push(body);
+        } else {
+            self.iconsts.push(IConst { c, ty, tok: tk, body, off, cmut });
+        }
         let l: Vec<Ty> = (0..np).map(|i| t::PARAM0 + i).collect();
         let a = self.intern_tuple(&l);
         let r = self.raw(op::ACADDR, 0, t::USIZE, c, a);
