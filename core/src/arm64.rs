@@ -743,7 +743,7 @@ impl Emit for Cg<Arm64> {
     }
     fn branch(&mut self, g: &G, b: &Ir, ins: Inst) {
         let t = ins.op == op::BRT;
-        if rk(ins.a) == TMP && b.insts[ri(ins.a)].x == FUSED {
+        if rk(ins.a) == TMP && b.insts[ri(ins.a)].goes() == Goes::Branch {
             let c = b.insts[ri(ins.a)];
             if c.op == op::ISVAR {
                 return self.branch_variant(g, b, c, ins);
@@ -769,7 +769,7 @@ impl Emit for Cg<Arm64> {
     }
     fn test(&mut self, g: &G, b: &Ir, a: Ref) -> Result<bool, u32> {
         // `a` may be a local, whose number says nothing about instructions.
-        if rk(a) != TMP || b.insts[ri(a)].x != FUSED {
+        if rk(a) != TMP || b.insts[ri(a)].goes() != Goes::Branch {
             let r = self.reg(b, a, A);
             self.w(0x7100001f | r << 5);
             return Err(NE);
@@ -1130,7 +1130,7 @@ impl Emit for Cg<Arm64> {
                     }
                 }
                 if off != 0 {
-                    if b.insts[i].x & CROSS != 0 || !self.loc[i].own {
+                    if b.insts[i].crosses() || !self.loc[i].own {
                         self.addi(d, d, off as i64);
                     } else {
                         self.loc[i] = Loc { k: Lk::Addr, own: true, r: d as u8, off };
@@ -1611,7 +1611,7 @@ impl Emit for Cg<Arm64> {
             if k != 0 {
                 let (n, off) = self.base(b, a, d);
                 self.piece(k, d, n, off + o);
-            } else if rk(a) == TMP && b.insts[ri(a)].x & CROSS == 0 && self.loc[ri(a)].k == Lk::Addr {
+            } else if rk(a) == TMP && !b.insts[ri(a)].crosses() && self.loc[ri(a)].k == Lk::Addr {
                 let (n, off) = self.base(b, a, d);
                 self.addi(d, n, off as i64);
             } else if let Some(v) = b.cval(a) {
@@ -1632,7 +1632,7 @@ impl Emit for Cg<Arm64> {
     }
     fn result(&mut self, b: &Ir, i: usize) {
         let ins = b.insts[i];
-        if ins.x & CROSS != 0 {
+        if ins.crosses() {
             let h = self.home[cross(b, i)];
             if h < 0 {
                 self.mem(true, KPTR, 0, SP, !h);

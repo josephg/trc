@@ -1781,7 +1781,7 @@ impl Inl {
     #[cold]
     fn home(&mut self, b: &Ir, w: &Walk, n: usize, h0: usize) {
         let i = b.insts[n];
-        if matches!(i.op, op::STORE | op::SETVAR | op::DROP) || i.x & CROSS == 0 {
+        if !i.crosses() {
             return;
         }
         let l = crate::cg::cross(b, n) as u32;
@@ -7174,16 +7174,20 @@ impl Inl {
                         && o.locals[y.a as usize].last_mod as usize == t + 2
                         && stack.last().is_none_or(|&l| o.loops[l as usize].start as usize <= t)
                         && out[t].uses != 255
-                        && out[t].x & CROSS == 0
+                        && !out[t].crosses()
                     {
                         out[t].uses -= 1;
-                        if out[t].uses == 1 && y.a < (HINT - HLOC) as u32 && out[t].x == 0 && out[t].op != op::RET2 {
-                            out[t].x = HLOC + y.a as u16;
+                        if out[t].uses == 1
+                            && Inst::can_go_near(y.a)
+                            && out[t].goes() == Goes::Open
+                            && out[t].op != op::RET2
+                        {
+                            out[t].set_goes(Goes::Near(y.a));
                         }
                         *r = mk(LOC, y.a);
                         mention(o, stack, y.a as usize, p);
                     } else {
-                        if out[t].x & CROSS == 0 && ((t as u32) < block || (t as u32) < call) {
+                        if !out[t].crosses() && ((t as u32) < block || (t as u32) < call) {
                             let l = o.locals.len() as u32;
                             let (d, y) = (deep[t] as u8, out[t]);
                             let ty = if !matches!(
@@ -7211,22 +7215,10 @@ impl Inl {
                                 flags: 0,
                                 gap: [0; 2],
                             });
-                            if l >= HINT as u32 {
-                                o.bigcross.push((t as u32, l));
-                            }
-                            if y.x == FUSED {
-                                out[t].x = 0;
-                            }
-                            out[t].x = CROSS | l.min(HINT as u32) as u16;
+                            out[t].cross(t as u32, l, &mut o.bigcross);
                         }
-                        if out[t].x & CROSS != 0 {
-                            let h = out[t].x & HINT;
-                            let l = if h != HINT {
-                                h as usize
-                            } else {
-                                o.bigcross.iter().find(|c| c.0 == t as u32).unwrap().1 as usize
-                            };
-                            mention(o, stack, l, p);
+                        if let Some(l) = out[t].crossing_local(t, &o.bigcross) {
+                            mention(o, stack, l as usize, p);
                         }
                     }
                 }};
@@ -7279,8 +7271,8 @@ impl Inl {
                         new[nn] = p;
                         nn += 1;
                         c.uses = was.uses;
-                        if was.x == FUSED {
-                            c.x = FUSED;
+                        if was.goes() == Goes::Branch {
+                            c.set_goes(Goes::Branch);
                         }
                     }
                     out[p as usize] = c;
@@ -7344,21 +7336,21 @@ impl Inl {
                 && rk(i.b) == TMP
                 && ri(i.b) == last
                 && out[last].uses == 1
-                && i.a < (HINT - HLOC) as u32
-                && out[last].x == 0
+                && Inst::can_go_near(i.a)
+                && out[last].goes() == Goes::Open
                 && out[last].op != op::RET2
             {
-                out[last].x = HLOC + i.a as u16;
+                out[last].set_goes(Goes::Near(i.a));
             }
             if matches!(i.op, op::BRT | op::BRF | op::WHEN)
                 && rk(i.a) == TMP
                 && ri(i.a) == last
                 && out[last].uses == 1
-                && out[last].x == 0
+                && out[last].goes() == Goes::Open
                 && ((op::EQ..=op::GE).contains(&out[last].op) && (i.op != op::WHEN || kind(g, out[last].ty) & FL == 0)
                     || out[last].op == op::ISVAR)
             {
-                out[last].x = FUSED;
+                out[last].set_goes(Goes::Branch);
             }
             let mut ncall = o.ncalls;
             match i.op {
@@ -7405,8 +7397,8 @@ impl Inl {
                             let a = extra[i.b as usize + 2 + j];
                             if rk(a) == TMP {
                                 let x = &mut out[ri(a)];
-                                if x.uses == 1 && x.x == 0 && x.op != op::ISVAR && x.op != op::DISC {
-                                    x.x = HARG + j as u16;
+                                if x.uses == 1 && x.goes() == Goes::Open && x.op != op::ISVAR && x.op != op::DISC {
+                                    x.set_goes(Goes::Arg(j as u32));
                                 }
                             }
                         }

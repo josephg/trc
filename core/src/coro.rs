@@ -902,20 +902,7 @@ impl Fx<'_> {
             own[ri(self.coro.room.p)] = true;
         }
         // Temporaries that cross blocks lie in locals too.
-        let cross = |b: &Body, i: usize| {
-            let x = b.insts[i].x;
-            if b.insts[i].op != op::STORE && b.insts[i].op != op::SETVAR && b.insts[i].op != op::DROP && x & CROSS != 0
-            {
-                let h = (x & HINT) as u32;
-                Some(if h != HINT as u32 {
-                    h
-                } else {
-                    b.bigcross.iter().find(|c| c.0 == i as u32).unwrap().1
-                } as usize)
-            } else {
-                None
-            }
-        };
+        let cross = |b: &Body, i: usize| b.insts[i].crossing_local(i, &b.bigcross).map(|l| l as usize);
         for i in 0..head as usize {
             if let Some(l) = cross(&b, i) {
                 own[l] = true;
@@ -1564,12 +1551,12 @@ impl Fx<'_> {
                 stubs.push(l);
                 l
             };
-            out.push(ins(op::EQ, 1, FUSED, sty, mk(LOC, sl), num(k)));
+            out.push(ins(op::EQ, 1, 0, sty, mk(LOC, sl), num(k)).for_branch());
             let c = out.len() as u32 - 1;
             out.push(ins(op::BRT, 0, 0, t::UNIT, c, l));
         }
         if flow == CloKind::Gen || flow == CloKind::AsyncGen {
-            out.push(ins(op::EQ, 1, FUSED, sty, mk(LOC, sl), num(1)));
+            out.push(ins(op::EQ, 1, 0, sty, mk(LOC, sl), num(1)).for_branch());
             let c = out.len() as u32 - 1;
             let l = label(&b, self.coro.none);
             out.push(ins(op::BRT, 0, 0, t::UNIT, c, l));
@@ -1581,7 +1568,7 @@ impl Fx<'_> {
             }
             let other = label_new(&mut b);
             if panicked {
-                out.push(ins(op::EQ, 1, FUSED, sty, mk(LOC, sl), num(PANICKED)));
+                out.push(ins(op::EQ, 1, 0, sty, mk(LOC, sl), num(PANICKED)).for_branch());
                 let c = out.len() as u32 - 1;
                 out.push(ins(op::BRF, 0, 0, t::UNIT, c, other));
                 b.locals[sl as usize].end = out.len() as u32;
@@ -1734,7 +1721,7 @@ impl Fx<'_> {
                 let go = label_new(&mut b);
                 let test = |out: &mut Vec<Inst>, b: &mut Body, op: u8, k: u32, l: u32| {
                     b.labels[l as usize].refs += 1;
-                    out.push(ins(op::EQ, 1, FUSED, sty, mk(LOC, sl), num(k)));
+                    out.push(ins(op::EQ, 1, 0, sty, mk(LOC, sl), num(k)).for_branch());
                     let c = out.len() as u32 - 1;
                     out.push(ins(op, 0, 0, t::UNIT, c, l));
                 };

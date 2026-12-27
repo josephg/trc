@@ -541,7 +541,7 @@ impl Gen for Wasm {
                 op::BRT | op::BRF => {
                     let l = root(b, ins.b);
                     let no = ins.op == op::BRF;
-                    let no = if rk(ins.a) == TMP && b.insts[ri(ins.a)].x == FUSED {
+                    let no = if rk(ins.a) == TMP && b.insts[ri(ins.a)].goes() == Goes::Branch {
                         let c = b.insts[ri(ins.a)];
                         if c.op == op::ISVAR {
                             self.on_variant(g, b, c);
@@ -742,7 +742,7 @@ impl Gen for Wasm {
                         if matches!(ins.op, op::ELEM | op::ROR | op::WMUL..=op::GE | op::AND..=op::OR) {
                             self.drop1(b, ins.b);
                         }
-                    } else if ins.x != FUSED {
+                    } else if ins.goes() != Goes::Branch {
                         self.value(g, b, i);
                     }
                 }
@@ -1481,7 +1481,7 @@ impl Wasm {
             let i = self.sq(p);
             let ins = b.insts[i];
             // Locals for values that live longer than temporaries do have no type of their own.
-            if ins.x & CROSS != 0 && ins.uses != 0 {
+            if ins.crosses() && ins.uses != 0 {
                 let l = cross(b, i);
                 if self.kinds[l] == 0 {
                     self.kinds[l] = self.made(g, b, i);
@@ -1974,7 +1974,7 @@ impl Wasm {
         g.layout(g.inner(t)).kind
     }
     fn is_tmp(b: &Ir, r: Ref) -> bool {
-        rk(r) == TMP && b.insts[ri(r)].x & CROSS == 0
+        rk(r) == TMP && !b.insts[ri(r)].crosses()
     }
     pub fn pending(&self, b: &Ir, r: Ref) -> bool {
         Self::is_tmp(b, r) && self.tmp[ri(r)].k == Tk_::Stack
@@ -2030,7 +2030,7 @@ impl Wasm {
         let l = match rk(o.r) {
             TMP => {
                 let t = ri(o.r);
-                if b.insts[t].x & CROSS != 0 {
+                if b.insts[t].crosses() {
                     Some(cross(b, t))
                 } else {
                     let x = self.tmp[t];
@@ -2235,7 +2235,7 @@ impl Wasm {
     fn dup(&mut self, b: &Ir, r: Ref, ty: u8) -> u32 {
         if !self.pending(b, r) {
             let l = match rk(r) {
-                TMP if b.insts[ri(r)].x & CROSS != 0 => self.home[cross(b, ri(r))],
+                TMP if b.insts[ri(r)].crosses() => self.home[cross(b, ri(r))],
                 TMP => {
                     let x = self.tmp[ri(r)];
                     if x.k == Tk_::Local && x.off == 0 {
@@ -2303,7 +2303,7 @@ impl Wasm {
     /// The result of instruction `i` is on the stack, but for `off`.
     pub fn out(&mut self, b: &Ir, i: usize, ty: u8, mut off: i32) {
         let ins = b.insts[i];
-        if ins.x & CROSS != 0 && ins.uses != 0 {
+        if ins.crosses() && ins.uses != 0 {
             let h = self.home[cross(b, i)];
             if h == i32::MAX {
                 self.op(DROP_);
@@ -2348,7 +2348,7 @@ impl Wasm {
         } else {
             None
         };
-        if let (Some(o), 0) = (fo, ins.x & CROSS) {
+        if let Some(o) = fo.filter(|_| !ins.crosses()) {
             self.drop1(b, x);
             self.tmp[i] = Tmp { k: Tk_::Frame, ty: I32, own: false, n: 0, off: o + off };
             return;
@@ -2843,7 +2843,7 @@ impl Wasm {
     }
     fn wty(&self, b: &Ir, r: Ref) -> u8 {
         match rk(r) {
-            TMP if b.insts[ri(r)].x & CROSS != 0 => wt(self.kinds[cross(b, ri(r))]),
+            TMP if b.insts[ri(r)].crosses() => wt(self.kinds[cross(b, ri(r))]),
             TMP => self.tmp[ri(r)].ty,
             LOC => wt(self.kinds[ri(r)]),
             _ => I32,
@@ -3237,7 +3237,7 @@ impl Wasm {
             return 0;
         }
         // Two results, of which the second is on top.
-        let single = |s: &Self, i: usize| b.insts[i].x & CROSS == 0 && s.uses[i] == 1;
+        let single = |s: &Self, i: usize| !b.insts[i].crosses() && s.uses[i] == 1;
         if single(self, i + 1) && !single(self, i) {
             let l = self.local(I32);
             self.set(l);

@@ -1156,7 +1156,7 @@ where
         match rk(r) {
             TMP => {
                 let t = ri(r);
-                if b.insts[t].x & CROSS != 0 {
+                if b.insts[t].crosses() {
                     let l = cross(b, t);
                     return self.lreg(l, s);
                 }
@@ -1224,13 +1224,13 @@ where
     }
     /// `dst` and `fin` for a float.
     pub fn fdst(&mut self, b: &Ir, i: usize) -> u32 {
-        let x = b.insts[i].x;
-        if x & CROSS != 0 {
+        let home = b.insts[i].goes();
+        if b.insts[i].crosses() {
             let h = self.home[cross(b, i)];
             return if (32..64).contains(&h) { h as u32 } else { Self::FA };
         }
-        if x & HINT >= HLOC {
-            let r = self.home[((x & HINT) - HLOC) as usize];
+        if let Goes::Near(l) = home {
+            let r = self.home[l as usize];
             if (32..64).contains(&r) {
                 self.loc[i] = Loc { k: Lk::Reg, own: false, r: r as u8, off: 0 };
                 return r as u32;
@@ -1241,7 +1241,7 @@ where
         r
     }
     pub fn ffin(&mut self, b: &Ir, i: usize, r: u32) {
-        if b.insts[i].x & CROSS != 0 {
+        if b.insts[i].crosses() {
             let h = self.home[cross(b, i)];
             if h < 0 {
                 self.mem(true, KPTR, r, Self::SP, !h);
@@ -1267,7 +1267,7 @@ where
     pub fn base(&mut self, b: &Ir, r: Ref, s: u32) -> (u32, i32) {
         match rk(r) {
             ADDR => (Self::SP, !self.home[ri(r)]),
-            TMP if b.insts[ri(r)].x & CROSS == 0 && self.loc[ri(r)].k == Lk::Addr => {
+            TMP if !b.insts[ri(r)].crosses() && self.loc[ri(r)].k == Lk::Addr => {
                 let l = self.loc[ri(r)];
                 self.done(ri(r));
                 (l.r as u32, l.off)
@@ -1290,7 +1290,7 @@ where
     /// `same`: only by its own size and without an offset.
     pub fn scaled(&mut self, g: &G, b: &Ir, i: usize, sz: u32, same: bool) -> bool {
         let ins = b.insts[i];
-        if ins.uses != 1 || ins.x & CROSS != 0 || !matches!(sz, 1 | 2 | 4 | 8) {
+        if ins.uses != 1 || ins.crosses() || !matches!(sz, 1 | 2 | 4 | 8) {
             return false;
         }
         let Some(&n) = b.insts.get(i + 1) else { return false };
@@ -1302,7 +1302,7 @@ where
             // The value has to be there already.
             op::STORE
                 if match rk(n.b) {
-                    TMP if b.insts[ri(n.b)].x & CROSS == 0 => ri(n.b) != i && self.loc[ri(n.b)].k == Lk::Reg,
+                    TMP if !b.insts[ri(n.b)].crosses() => ri(n.b) != i && self.loc[ri(n.b)].k == Lk::Reg,
                     TMP => (0..i32::MAX).contains(&self.home[cross(b, ri(n.b))]),
                     LOC => (0..i32::MAX).contains(&self.home[ri(n.b)]),
                     IMM => Self::HAS_ZR && b.cval(n.b) == Some(0) || !Self::HAS_ZR,
@@ -1315,7 +1315,7 @@ where
         };
         let small = |s: &Self, r: Ref| match rk(r) {
             LOC => (0..i32::MAX).contains(&s.home[ri(r)]),
-            TMP if b.insts[ri(r)].x & CROSS == 0 => s.loc[ri(r)].k != Lk::Slot,
+            TMP if !b.insts[ri(r)].crosses() => s.loc[ri(r)].k != Lk::Slot,
             TMP => (0..i32::MAX).contains(&s.home[cross(b, ri(r))]),
             ADDR => true,
             _ => false,
@@ -1323,7 +1323,7 @@ where
         if !small(self, ins.a)
             || !small(self, ins.b)
             || rk(ins.b) == ADDR
-            || rk(ins.b) == TMP && b.insts[ri(ins.b)].x & CROSS == 0 && self.loc[ri(ins.b)].k != Lk::Reg
+            || rk(ins.b) == TMP && !b.insts[ri(ins.b)].crosses() && self.loc[ri(ins.b)].k != Lk::Reg
         {
             return false;
         }
@@ -1332,7 +1332,7 @@ where
                 || off != 0
                 || match rk(ins.a) {
                     ADDR => true,
-                    TMP if b.insts[ri(ins.a)].x & CROSS == 0 => {
+                    TMP if !b.insts[ri(ins.a)].crosses() => {
                         let l = self.loc[ri(ins.a)];
                         l.k == Lk::Addr && l.off != 0
                     }
@@ -1350,8 +1350,8 @@ where
     /// Picks the register for the result of instruction `i`.
     #[inline]
     pub fn dst(&mut self, b: &Ir, i: usize) -> u32 {
-        let x = b.insts[i].x;
-        if x & CROSS != 0 {
+        let home = b.insts[i].goes();
+        if b.insts[i].crosses() {
             let h = self.home[cross(b, i)];
             if h >= 0 && h != i32::MAX {
                 self.clob(i, h as u32);
@@ -1359,16 +1359,15 @@ where
             }
             return Self::A;
         }
-        let h = x & HINT;
-        if h >= HLOC {
-            let r = self.home[(h - HLOC) as usize];
+        if let Goes::Near(l) = home {
+            let r = self.home[l as usize];
             if r >= 0 && r != i32::MAX {
                 self.clob(i, r as u32);
                 self.loc[i] = Loc { k: Lk::Reg, own: false, r: r as u8, off: 0 };
                 return r as u32;
             }
-        } else if h != 0 {
-            let r = Self::arg((h - HARG) as usize);
+        } else if let Goes::Arg(n) = home {
+            let r = Self::arg(n as usize);
             if self.free & 1 << r != 0 {
                 self.free &= !(1 << r);
                 self.owner[r as usize] = i as u32;
@@ -1383,7 +1382,7 @@ where
     /// Completes a result: stores values whose home is in the frame.
     #[inline]
     pub fn fin(&mut self, b: &Ir, i: usize, r: u32) {
-        if b.insts[i].x & CROSS != 0 {
+        if b.insts[i].crosses() {
             let l = cross(b, i);
             let h = self.home[l];
             if h < 0 {
@@ -2033,7 +2032,7 @@ where
                                 | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::WNEG)
                     {
                         self.drop_ops(b, i);
-                    } else if ins.x != FUSED {
+                    } else if ins.goes() != Goes::Branch {
                         if ins.op == op::ISVAR || ins.op == op::DISC {
                             self.variant_op(g, b, i);
                         } else {
@@ -2250,7 +2249,7 @@ where
         }
     }
     pub fn drop1(&mut self, b: &Ir, r: Ref) {
-        if rk(r) == TMP && b.insts[ri(r)].x & CROSS == 0 && self.uses[ri(r)] > 0 {
+        if rk(r) == TMP && !b.insts[ri(r)].crosses() && self.uses[ri(r)] > 0 {
             self.done(ri(r));
         }
     }
@@ -2285,7 +2284,7 @@ where
     pub fn address(&mut self, b: &Ir, i: usize, x: Ref, off: i32) {
         let ins = b.insts[i];
         let owned = rk(x) == TMP
-            && b.insts[ri(x)].x & CROSS == 0
+            && !b.insts[ri(x)].crosses()
             && self.uses[ri(x)] == 1
             && matches!(self.loc[ri(x)].k, Lk::Reg | Lk::Addr)
             && {
@@ -2293,8 +2292,7 @@ where
                 l.own && self.temps() >> l.r & 1 != 0
             };
         let (n, o) = self.base(b, x, Self::A);
-        let hint = ins.x & HINT;
-        if ins.x & CROSS == 0 && hint < HLOC {
+        if matches!(ins.goes(), Goes::Open | Goes::Branch | Goes::Arg(_)) {
             if n == Self::SP {
                 self.loc[i] = Loc { k: Lk::Addr, own: false, r: Self::SP as u8, off: o + off };
                 return;
@@ -2546,7 +2544,7 @@ where
         }
         let fl = c && rt != t::NEVER && g.layout(rt).kind & FL != 0; // the result is in the first vector register
         if fl && b.extra[x] & GRET == 0 {
-            if ins.x & CROSS != 0 {
+            if ins.crosses() {
                 self.ffin(b, i, 32);
             } else if ins.uses != 0 {
                 let d = self.fdst(b, i);
@@ -3239,10 +3237,6 @@ where
 }
 #[inline]
 pub fn cross(b: &Ir, i: usize) -> usize {
-    let h = b.insts[i].x & HINT;
-    if h != HINT {
-        h as usize
-    } else {
-        b.bigcross.iter().find(|c| c.0 == i as u32).unwrap().1 as usize
-    }
+    let l = b.insts[i].crossing_local(i, b.bigcross);
+    l.expect("a value that lives in a local") as usize
 }

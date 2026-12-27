@@ -1155,8 +1155,8 @@ impl<'g> Fx<'g> {
             }
             if i < 8 && rk(a) == TMP && !typed {
                 let e = &mut self.b.insts[ri(a)];
-                if e.uses == 0 && e.x == 0 {
-                    e.x = HARG + i as u16;
+                if e.uses == 0 && e.goes() == Goes::Open {
+                    e.set_goes(Goes::Arg(i as u32));
                 }
             }
             self.u(a);

@@ -74,7 +74,7 @@ ops! {
   RET       // a, b = values or NOREF
   RETG      // ty = generic return type, a = address of the value, b = saved sret pointer
   // Of the enum of type ty at address a: is it of variant b (of all) | its discriminant, as 64 bits | says that it is
-  // of variant b; at a + x
+  // of variant b, at a + x
   ISVAR DISC SETVAR
   SIZEOF    // size of ty
   ACONST ACADDR // value (a scalar) | address of the value of const a for its arguments b (a tuple type)
@@ -120,17 +120,11 @@ pub const DF_OPEN: u16 = 4;
 pub const DF_PACK: u16 = 8;
 pub const ST_DEAD: u32 = u32::MAX;
 pub const ST_LIVE: u32 = u32::MAX - 1;
-/// Bits of `Inst::x` for value-producing instructions; the low 14 bits are a placement hint.
-pub const CROSS: u16 = 1 << 15; // value outlives its register scope: lives in local `hint`
 pub const DEADD: u16 = 2;
 /// Likewise: in such a branch a value of the type of the `NOP` is dropped.
 // of a NOP: here begins a branch that is not taken, in a generic body. Constants named in it must have a value all the
 // same
 pub const DEADB: u16 = 1;
-pub const FUSED: u16 = 1 << 14; // compare (or `ISVAR`) consumed by the branch right after it
-pub const HINT: u16 = FUSED - 1;
-pub const HARG: u16 = 1; // hints 1..=8: argument register; HLOC + n: local n
-pub const HLOC: u16 = 16;
 // of a NOP that only `ceval` looks at: `a` plus `b` elements of type `ty` must stay in the object
 pub const WITHIN: u16 = 0x57a9;
 // the same: nobody may write through the pointer that `a`, a `TMP`, is from here on
@@ -145,6 +139,102 @@ pub struct Inst {
     pub ty: Ty,
     pub a: u32,
     pub b: u32,
+}
+/// Where the value of an instruction goes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Goes {
+    /// Nobody has said.
+    Open,
+    /// Nowhere: the branch right after this comparison (or `ISVAR`) takes it.
+    Branch,
+    /// If that is free, into the register for this argument, the first is 0.
+    Arg(u32),
+    /// If that has a register, into the one of this local, which gets the value next.
+    Near(u32),
+    /// It is needed after its register is: it lives in this local.
+    Local(u32),
+    /// The same, for a number that is too large for `Inst`: `bigcross` has it.
+    FarLocal,
+}
+/// How `Inst::x` says that.
+mod says {
+    pub const LOCAL: u16 = 1 << 15;
+    pub const BRANCH: u16 = 1 << 14;
+    /// For one behind these there is no room.
+    pub const MOST: u16 = BRANCH - 1;
+    pub const ARG: u16 = 1;
+    pub const NEAR: u16 = 16;
+}
+impl Inst {
+    /// Does `x` say something else than where a value goes?
+    #[inline(always)]
+    fn has_own_x(&self) -> bool {
+        use op::*;
+        matches!(self.op, STORE | SETVAR | DROP | NOP | TRAP | COPY | FILL | SET | DSET)
+    }
+    /// Where its value goes. What gives none is `Open`.
+    #[inline]
+    pub fn goes(&self) -> Goes {
+        if self.x == 0 || self.has_own_x() {
+            return Goes::Open;
+        }
+        let n = self.x & says::MOST;
+        if self.x & says::LOCAL != 0 {
+            if n == says::MOST {
+                Goes::FarLocal
+            } else {
+                Goes::Local(n as u32)
+            }
+        } else if self.x == says::BRANCH {
+            Goes::Branch
+        } else if n < says::NEAR {
+            Goes::Arg((n - says::ARG) as u32)
+        } else {
+            Goes::Near((n - says::NEAR) as u32)
+        }
+    }
+    pub fn set_goes(&mut self, to: Goes) {
+        debug_assert!(!self.has_own_x(), "op {} gives no value", self.op);
+        self.x = match to {
+            Goes::Open => 0,
+            Goes::Branch => says::BRANCH,
+            Goes::Arg(n) => says::ARG + n as u16,
+            Goes::Near(l) => says::NEAR + l as u16,
+            Goes::Local(l) if l < says::MOST as u32 => says::LOCAL | l as u16,
+            Goes::Local(_) | Goes::FarLocal => says::LOCAL | says::MOST,
+        };
+    }
+    /// Can `Goes::Near` name local `l`?
+    #[inline]
+    pub fn can_go_near(l: u32) -> bool {
+        l < (says::MOST - says::NEAR) as u32
+    }
+    /// Does its value live in a local?
+    #[inline(always)]
+    pub fn crosses(&self) -> bool {
+        self.x & says::LOCAL != 0 && !self.has_own_x()
+    }
+    /// That local. It is instruction `i`, `far`: see `Goes::FarLocal`.
+    #[inline]
+    pub fn crossing_local(&self, i: usize, far: &[(u32, u32)]) -> Option<u32> {
+        match self.goes() {
+            Goes::Local(l) => Some(l),
+            Goes::FarLocal => far.iter().find(|c| c.0 == i as u32).map(|c| c.1),
+            _ => None,
+        }
+    }
+    /// The branch behind it takes its value.
+    pub fn for_branch(mut self) -> Inst {
+        self.set_goes(Goes::Branch);
+        self
+    }
+    /// It lives in local `l` from now on.
+    pub fn cross(&mut self, i: u32, l: u32, far: &mut Vec<(u32, u32)>) {
+        self.set_goes(Goes::Local(l));
+        if self.goes() == Goes::FarLocal {
+            far.push((i, l));
+        }
+    }
 }
 /// The instruction that wrote to the local in memory whose address is `place`, if it is one of the last few in
 /// `before`, with only such behind it as surely write elsewhere: no label, no call, no write through a pointer.

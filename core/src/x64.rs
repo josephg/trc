@@ -1320,7 +1320,7 @@ impl Emit for Cg<X64> {
     }
     fn branch(&mut self, g: &G, b: &Ir, ins: Inst) {
         let f = (ins.op == op::BRF) as u32;
-        if rk(ins.a) == TMP && b.insts[ri(ins.a)].x == FUSED {
+        if rk(ins.a) == TMP && b.insts[ri(ins.a)].goes() == Goes::Branch {
             let c = b.insts[ri(ins.a)];
             if c.op == op::ISVAR {
                 return self.branch_variant(g, b, c, ins);
@@ -1351,7 +1351,7 @@ impl Emit for Cg<X64> {
     }
     fn test(&mut self, g: &G, b: &Ir, a: Ref) -> Result<bool, u32> {
         // `a` may be a local, whose number says nothing about instructions.
-        if rk(a) != TMP || b.insts[ri(a)].x != FUSED {
+        if rk(a) != TMP || b.insts[ri(a)].goes() != Goes::Branch {
             let r = self.reg(b, a, A);
             self.rr(0, 0x85, r, r);
             return Err(NE);
@@ -1575,7 +1575,7 @@ impl Emit for Cg<X64> {
                     idx = B;
                 }
                 let d = self.dst(b, i);
-                let lazy = off != 0 && b.insts[i].x & CROSS == 0 && self.loc[i].own;
+                let lazy = off != 0 && !b.insts[i].crosses() && self.loc[i].own;
                 self.rmx(W, LEA, d, n, idx, s, if lazy { 0 } else { off });
                 if lazy {
                     self.loc[i] = Loc { k: Lk::Addr, own: true, r: d as u8, off };
@@ -1998,7 +1998,7 @@ impl Emit for Cg<X64> {
         };
         // What is needed after the arguments must not be in the way.
         for r in [ptr, sret] {
-            if r != NOREF && rk(r) == TMP && b.insts[ri(r)].x & CROSS == 0 {
+            if r != NOREF && rk(r) == TMP && !b.insts[ri(r)].crosses() {
                 let l = self.loc[ri(r)];
                 if matches!(l.k, Lk::Reg | Lk::Addr) && Self::ARGS >> l.r & 1 != 0 {
                     self.addi(A, l.r as u32, l.off as i64);
@@ -2028,7 +2028,7 @@ impl Emit for Cg<X64> {
         let (mut q, mut moved) = (0, 0u32);
         for j in 0..n.min(6) {
             let (a, o, k) = get(self, j);
-            if rk(a) != TMP || b.insts[ri(a)].x & CROSS != 0 {
+            if rk(a) != TMP || b.insts[ri(a)].crosses() {
                 continue;
             }
             let l = self.loc[ri(a)];
@@ -2170,7 +2170,7 @@ impl Emit for Cg<X64> {
     }
     fn result(&mut self, b: &Ir, i: usize) {
         let ins = b.insts[i];
-        if ins.x & CROSS != 0 {
+        if ins.crosses() {
             let h = self.home[cross(b, i)];
             if h < 0 {
                 self.mem(true, KPTR, A, RSP, !h);
