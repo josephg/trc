@@ -226,6 +226,7 @@ def all_steps(setup, changed):
     steps.append(("polonius", f"python3 tests/polonius.py {compiler}", {}))
     steps.append(("all-errors", f"python3 tests/all_errors.py {compiler}", {}))
     steps.append(("slow-constants", f"python3 tests/slow_constants.py {compiler}", {}))
+    steps.append(("many-names", f"python3 tests/many_names.py {compiler}", {}))
     # What small programs do not show: a change made tokio four times as dear, and nothing before the landing said so.
     steps.append(("real-cost", f"python3 tools/realcost.py {compiler}", {}))
     # Many crates in one process, as docs/design/engine.md says.
