@@ -85,6 +85,9 @@ os.execv(os.environ["DERUST"], ["derust", *arguments])
 BUILD_SECONDS = 900
 RUN_SECONDS = 120  # a test program of ours, or TIMES what rustc's took if that is more, but MOST at most
 CRASHES = 25  # so many tests that crash are looked behind in a program
+ONLY_OURS = "ONLY WITH OURS: "  # before what is told of a test that fails too seldom to be called wrong, but never with rustc
+MORE = 5  # a test that fails so many times more often with ours, of 20 or 60 runs, is wrong: 5 of 20 against none is chance in one of twenty cases
+COUNT_SECONDS = 240  # for counting one test; then what has been counted decides
 ALONE_SECONDS = 60  # one test by itself
 MOST = 300
 TIMES = 5
@@ -509,22 +512,64 @@ class Comparison:
             (ours if code in (0, 101) else both).append(target)
         return ours, both
 
+    def count_failures(self, target, program, test, how, said):
+        """A test that has failed at least once with ours: how often does it, beside rustc's at the same time? One that fails now and then with ours alone may be a race or a register that is seldom wrong."""
+        ours, theirs, runs, why = side_by_side((self.ours, program), (self.theirs, self.programs[target]), test)
+        self.good -= 1
+        counts = f"by itself it fails {ours} of {runs} times, with rustc {theirs} of {runs}"
+        if differs(ours, theirs, runs):
+            self.failures.append((target, test, f"{counts}\n{why or said}"))
+        else:
+            self.count -= 1
+            self.unsteady.append((target, test, f"{ONLY_OURS if ours and not theirs else ''}{how or 'it did not run'}; {counts}"))
+
     def look_again(self, target, program, test, how):
         """A test has failed, or did not run. Is that so if it runs by itself, and only with derust?"""
         if target == DOC:
             found, _, said = self.theirs.documentation(self.ours, test)
-            good, theirs = found.get(test) == "ok", True
+            good = found.get(test) == "ok"
         else:
             good, said = self.ours.one_test(program, test)
-            theirs = self.theirs.one_test(self.programs[target], test)[0]
         if good and how is None:
             return  # another one ended the program
+        if target != DOC:
+            return self.count_failures(target, program, test, how, said)
         self.good -= 1
-        if good or not theirs:
-            self.count -= 1  # it fails now and then
-            self.unsteady.append((target, test, f"{how}; by itself {'ok' if good else 'it fails'}, with rustc {'ok' if theirs else 'it fails, too'}"))
+        if good:
+            self.count -= 1
+            self.unsteady.append((target, test, f"{how}; by itself ok"))
         else:
             self.failures.append((target, test, said))
+
+
+def differs(ours, theirs, runs):
+    return ours - theirs >= MORE or ours == runs and not theirs
+
+
+def side_by_side(ours, theirs, test):
+    """(failures of the first, of the second, runs of each, what the first one said when it failed). Each is (project, program); both run at the same time, so they meet the same load."""
+    failed, runs, why, until = [0, 0], 0, "", time.time() + COUNT_SECONDS
+
+    def one(_):
+        with concurrent.futures.ThreadPoolExecutor(2) as pair:
+            return list(pair.map(lambda side: side[0].one_test(side[1], test), (ours, theirs)))
+
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        # First 20 of each; 40 more where ours fails more often, but not clearly.
+        for more in (20, 40):
+            for _ in range(0, more, 4):
+                if time.time() > until and runs:
+                    return *failed, runs, why
+                for (good, said), (other, _) in pool.map(one, range(4)):
+                    runs += 1
+                    failed[0] += not good
+                    failed[1] += not other
+                    why = why or ("" if good else said)
+                if failed[0] == runs and not failed[1]:  # four times out of four: it is no matter of chance
+                    return *failed, runs, why
+            if failed[0] <= failed[1] or differs(*failed, runs):
+                break
+    return *failed, runs, why
 
 
 def passed(found):
