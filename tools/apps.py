@@ -259,7 +259,7 @@ class Built(cratetests.Project):
         return dict(programs), dict(errors)
 
     def build_now(self):
-        with self.timed("build without borrowck" if self.flags else "build"):
+        with self.timed("build without borrowck" if self.flags != self.noted else "build"):
             _, out, said = self.cargo("build", "--keep-going", *self.library(), "--bins", "--examples", "--tests", "--message-format=json",
                                       "-j", JOBS, *self.options, *self.asked)
         self.crates = self.crates or self.read_times()
@@ -453,7 +453,7 @@ class Engine(Built):
         old = self.ours
         calls, self.dropped = oneprocess.make_plan(old.calls, old.outside(), old.target, self.target, f"{self.directory}/plan", old.flags.split())
         self.count = len(calls)
-        limit = min(OUR_SECONDS, max(LEAST, round(TIMES * old.time["build"])))
+        limit = min(OUR_SECONDS, max(60, round(TIMES * old.time["build"])))
         with self.timed("build"):
             code, out, said = self.ends(self.sandboxed([self.compiler, "x.rs", f"-j{JOBS}"]), {**self.outside(), "DERUST_WORLD": f"{self.directory}/plan"}, limit)
         self.said = said + out
