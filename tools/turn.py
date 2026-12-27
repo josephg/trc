@@ -2,6 +2,8 @@
 """tools/turn.py is ~/src/derust/quiet and ~/src/derust/busy on the machine for checks and timings: see tools/host.sh.
 busy CMD: each has a ticket in target/queue, TIME.PID, with a 0 in front for `cargo build`, which others wait for; first come first served. Who is first starts when as many cores
   are free as it uses (and 12 GB of memory, unless nothing else runs), and gets these and no others: `nproc` says so to it. If there are too few for it, others that fit go ahead, but only until it has waited for 5 minutes, and never before a FIRST one.
+  After that all hold back for it, as they do for timings (below). If that has gone on for 5 minutes and a job from before it still runs, those that are known to be short
+  start meanwhile: 5 minutes at most by their own `timeout`, or as the same command took before. When that job ends, nothing new starts.
   CORES=N busy CMD: so many. Else by CMD: `-j N` or JOBS=N, 8 for cargo (3 for our compiler with --release), 8 to 16 for quick.py, and 4 for what is not known (`cores_of`). CMD finds the number in CORES.
   LATER=1 busy CMD: behind all that is not `later` (fuzzers for long runs). FIRST=1 busy CMD: in front of all others, for what lands on main.
   Who has waited for 10 minutes, LATER or not, stands among the builds, by the time it came: before those that came after it.
@@ -57,6 +59,18 @@ def cores_of(args):
     if "upstream.py" in names:
         return 16
     return number(get("JOBS")) or 4
+
+
+def is_short(args):
+    """Does it end within five minutes, by a `timeout` that it begins with or as the log says of the same command?"""
+    if args and os.path.basename(args[0]) == "timeout":
+        limit = next((a for a in args[1:] if a[:1].isdigit()), "")
+        seconds = limit.rstrip("smhd")
+        if seconds.isdigit() and int(seconds) * {"m": 60, "h": 3600, "d": 86400}.get(limit[-1], 1) <= FILL:
+            return True
+    lines = [line.split("\t") for line in read(DIR + "/queue.log").decode(errors="replace").splitlines()]
+    took = [int(x[3]) - int(x[2]) for x in lines if len(x) > 8 and x[3].isdigit() and x[4] != "killed" and x[7] == " ".join(args)[:2000]]
+    return bool(took) and max(took[-3:]) <= FILL
 
 
 def is_build(args):
@@ -181,33 +195,53 @@ def drains():
     return any(in_row(at, began, ended) or time.time() - max(at, ended) >= DRAIN for at in tickets)
 
 
+def draining_since():
+    """When that began, or now if it is for one of those in a row."""
+    began, ended = last()
+    tickets = [came(t) for t in living(DIR + "/timings", ("quiet",))]
+    return time.time() if not tickets or any(in_row(at, began, ended) for at in tickets) else max(min(tickets), ended) + DRAIN
+
+
 def rest():
     """Have the timings in a row had their time, just now?"""
     began, ended = last()
     return began and time.time() - began >= ROW and time.time() - ended < BACK
 
 
-def take_cores(others):
-    """Locks as many cores as CMD uses, each a file in target/cores: their numbers and the open files, or None if there are too few.
-    `others`: how many those want who are before it. If there are enough for one of them, that one is about to start."""
+def take_cores(others, since):
+    """Locks as many cores as CMD uses, each a file in target/cores: their numbers and the open files, or None if there are too few. In the file is the time when they were taken.
+    `others`: how many those want who are before it. If there are enough for one of them, that one is about to start.
+    `since`: all hold back since then, so it may start only beside a job from before that."""
     free = [(n, f) for n in range(TOTAL) if (f := lock(f"cores/{n}", fcntl.LOCK_EX)) is not None]
     memory = int(read("/proc/meminfo").partition(b"MemAvailable:")[2].split()[0]) >> 20
     enough = CORES <= len(free) < min(others, default=TOTAL + 1) and (len(free) == TOTAL or memory >= 12)
+    if since and enough:
+        taken = set(range(TOTAL)) - {n for n, _ in free}
+        enough = any(int(read(f"{DIR}/cores/{n}") or 0) < since for n in taken)
     for _, f in free[CORES if enough else 0 :]:
         os.close(f)
+    for _, f in free[:CORES] if enough else ():
+        os.ftruncate(f, 0)
+        os.pwrite(f, b"%d" % time.time(), 0)
     return free[:CORES] if enough else None
 
 
 # Everything is decided by the one who has gate.lock.
 def start_busy(held):
     """One try: may it start now? What it locks is put into held."""
-    before = ahead()
-    if before and (time.time() - came(before[0]) >= FILL or any(t.lstrip("z").startswith("00") for t in before)) or drains():
+    before, since, now = ahead(), 0, time.time()
+    if any(t.lstrip("z").startswith("00") for t in before):
+        return False
+    if drains():
+        since = draining_since()
+    elif before and now - came(before[0]) >= FILL:
+        since = came(before[0]) + FILL
+    if since and (now - since < FILL or not SHORT):
         return False
     held.append(lock("gate.lock", fcntl.LOCK_EX))
     if held[0] is None:
         return False
-    cores = take_cores([int(read(f"{LINE}/{t}") or 0) for t in before])
+    cores = take_cores([] if since else [int(read(f"{LINE}/{t}") or 0) for t in before], since)
     if cores is None:
         return False
     held += [f for _, f in cores]
@@ -217,7 +251,7 @@ def start_busy(held):
     CPUS.clear()
     CPUS.update(n for n, _ in cores)
     last(mend=True)
-    return not drains()
+    return bool(since) or not drains()
 
 
 def start_quiet(held):
@@ -226,15 +260,15 @@ def start_quiet(held):
         return False
     machine = lock("machine.lock", fcntl.LOCK_EX)
     if machine is None:
-        until = None
+        until = time.time() + 2  # then others have the gate for a moment, as a short job may start
         if not drains():
             if time.time() - int(read(DIR + "/timings.try") or 0) < BACK or rest():
                 return False
             until = time.time() + WAIT
-        while machine is None and (until is None or time.time() < until):
+        while machine is None and time.time() < until:
             pause(0.1)
             machine = lock("machine.lock", fcntl.LOCK_EX)
-        if until:
+        if not drains():
             with open(DIR + "/timings.try", "w") as f:
                 f.write(str(int(time.time())))
     held.append(machine)
@@ -405,6 +439,7 @@ os.makedirs(DIR + "/timings", exist_ok=True)
 os.makedirs(DIR + "/cores", exist_ok=True)
 TOTAL = int(get("TURN_CORES", str(os.cpu_count())))  # another number is for tests
 CORES = min(TOTAL, cores_of(CMD)) if KIND == "busy" else TOTAL
+SHORT = KIND == "busy" and is_short(CMD)
 CPUS = set()  # those that CMD gets, if not all
 FOLDER = folder()
 TICKET = LINE + "/" + ("z" if get("LATER") else "") + (("00" if get("FIRST") else "") + ("0" if is_build(CMD) else "") if KIND == "busy" else "") + f"{time.time_ns()}.{os.getpid()}"
