@@ -135,7 +135,7 @@ def run(args):
             apps.wait_for_room()
             command = [*([apps.BUSY] if os.path.exists(apps.BUSY) else []), sys.executable, os.path.abspath(__file__), args.compiler, "--some", todo, *(["--plain"] if args.plain else []), *(["--keep"] if args.keep else [])]
             process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", stdin=subprocess.DEVNULL, preexec_fn=apps.end_with_parent if sys.platform == "linux" else None,
-                                       env={**{name: value for name, value in os.environ.items() if name != "FIRST"}, "CORES": apps.JOBS, "LATER": os.environ.get("LATER", "1")})
+                                       env={**{name: value for name, value in os.environ.items() if name != "FIRST"}, "CORES": apps.JOBS, "LATER": os.environ.get("LATER", "1"), "TURN_YIELDS": "1"})
             count, last = 0, collections.deque(maxlen=12)
             for line in process.stdout:
                 last.append(line)

@@ -303,13 +303,14 @@ impl Fx<'_> {
         match self.lk(t) {
             Lt::IntVar | Lt::FloatVar => true,
             Lt::Array(e, _) => self.settled(e),
-            Lt::Tuple(a, n) => !self.nd(t) && (a..a + n).all(|i| self.settled(self.telem(t, i, 0))),
+            Lt::Tuple(a) => !self.nd(t) && self.telems(a).all(|x| self.settled(x)),
             // Its own cells are those it has with any arguments.
-            Lt::App(d, a, n) => {
-                !self.nd(t) && (a..a + n).all(|i| self.settled(self.telem(t, i, 0))) && {
-                    let l: Vec<Ty> = (a..a + n)
-                        .map(|i| {
-                            let x = self.sh(self.telem(t, i, 0));
+            Lt::App(d, a) => {
+                !self.nd(t) && self.telems(a).all(|x| self.settled(x)) && {
+                    let l: Vec<Ty> = self
+                        .telems(a)
+                        .map(|x| {
+                            let x = self.sh(x);
                             if x.is_local() {
                                 t::I32
                             } else {
@@ -679,7 +680,7 @@ impl Fx<'_> {
             t = self.sh(i);
         }
         let r = match self.lk_any(t) {
-            Lt::Tuple(s, n) if f.kind() == k::INT && f.payload() < n => self.telem(t, s, f.payload()),
+            Lt::Tuple(s) if f.kind() == k::INT && f.payload() < s.len() => self.telem(s, f.payload()),
             _ => {
                 let Some(a) = self.adt_of(t) else { return t::NEVER };
                 let (i, l) = self.prom_fields(a);

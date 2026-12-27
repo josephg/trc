@@ -1,7 +1,6 @@
 # program, then millions of instructions without the borrow checker: profile iter at the beginning (batch 125) and what a landing may need, the same of release builds; tests/compile_cost.py
-r100 517.0 543.1 498.4 517.8
-n100 1803.0 1860.8 1729.1 1776.2
-k100 400.0 418.8 386.6 397.9
+r100f 1053.1 1083.1 1004.2 1045.3
+n100l 2067.0 2126.3 1975.9 2046.9
 tokio 1535.0 1579.3 1486.3 1528.1
 serde_core 804.0 824.9 775.8 794.2
 syn@3.0.10 586.0 598.4 566.3 572.7

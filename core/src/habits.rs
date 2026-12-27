@@ -38,7 +38,7 @@ impl Fx<'_> {
         if g.old.making || !g.mine(end) || !g.lint.may_want(l::unnecessary_transmutes) {
             return;
         }
-        let bytes = |ty: Ty| mods(ty) == 0 && matches!(g.tys[ty], Tk::Array(t::U8, _));
+        let bytes = |ty: Ty| mods(ty) == 0 && matches!(g.itself(ty), Some(Tk::Array(t::U8, _)));
         let number = |ty: Ty| is_int(ty) || is_float(ty);
         let vain = bytes(a) && number(b)
             || number(a) && bytes(b)

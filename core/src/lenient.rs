@@ -650,7 +650,7 @@ impl G {
     #[cold]
     pub fn lose_fn(&self, f: FnId) {
         let x = self.fns.at(f);
-        (x.params, x.nparams, x.ret, x.code) = (0, 0, t::UNIT, FnCode::Lost.into());
+        (x.params, x.ret, x.code) = (List::EMPTY, t::UNIT, FnCode::Lost.into());
         // It still has those of its impl.
         (x.np, x.nb, x.gt) = (x.nig, x.nib, 0);
         self.lose(x.name);

@@ -1057,11 +1057,11 @@ impl<T: Copy> Few<T> {
     pub const fn new() -> Self {
         Few { n: 0, a: [std::mem::MaybeUninit::uninit(); 8], v: vec![] }
     }
-    /// Adds `f(i)` for each `i` in `s..s + n`.
+    /// Adds all of these.
     #[inline]
-    pub fn fill(&mut self, s: u32, n: u32, mut f: impl FnMut(u32) -> T) -> &[T] {
-        for i in s..s + n {
-            self.push(f(i));
+    pub fn fill(&mut self, l: impl Iterator<Item = T>) -> &[T] {
+        for x in l {
+            self.push(x);
         }
         self
     }

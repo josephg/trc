@@ -1273,12 +1273,7 @@ pub fn long_names(g: &G, own: bool) -> Vec<u32> {
 /// The names of what has lifetimes.
 fn long(g: &G) -> Vec<u64> {
     let mut long = vec![0u64; g.syms.count() as usize / 64 + 1];
-    let below = g
-        .sees
-        .list
-        .iter()
-        .filter_map(|c| crate::project::left(*c))
-        .flat_map(|l| &l.long);
+    let below = g.left_below().flat_map(|l| &l.long);
     for n in long_names(g, false).iter().chain(below) {
         long[*n as usize / 64] |= 1 << (n % 64);
     }

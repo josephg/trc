@@ -269,7 +269,7 @@ impl Maker<'_, '_> {
         let t = self.ty(n);
         t != Ty::NONE
             && mods(t) == 0
-            && (matches!(self.g.tys[t], Tk::Slice(_) | Tk::Array(..))
+            && (matches!(self.g.itself(t), Some(Tk::Slice(_) | Tk::Array(..)))
                 || self
                     .g
                     .adt(t)
@@ -1059,7 +1059,7 @@ impl Maker<'_, '_> {
         let fun = &g.fns[f];
         let end = fun.sig + g.tok(fun.sig).payload();
         let named = |q: u32| g.tok(q).kind() == k::LIFE && !matches!(g.tok(q).payload(), s::UNDERSCORE | s::STATIC);
-        let params = g.tylist.slice(fun.params as usize, fun.nparams as usize);
+        let params = g.list(fun.params);
         let bits = if fun.sig == 0
             || self.pointer(fun.self_ty)
             || fun.derived()

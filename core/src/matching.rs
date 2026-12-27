@@ -134,7 +134,7 @@ impl Plain {
 }
 /// The types of the parameters of fn `f`, and of what it gives.
 fn types_of(g: &G, f: &Func) -> Vec<Ty> {
-    let params = g.tylist.slice(f.params as usize, f.nparams as usize);
+    let params = g.list(f.params);
     params.iter().copied().chain([f.ret]).collect()
 }
 fn incompatible(what: &str, tk: u32) -> ! {
@@ -157,7 +157,7 @@ impl Maker<'_, '_> {
         let mut x = self.frame(im, &mine, &theirs, named, (fun.nig as u32, fun.np as u32), tk)?;
 
         let hidden = [&mine, &theirs].iter().any(|x| x.hides.is_some() || x.out.is_some());
-        let n = fun.nparams as usize + !hidden as usize;
+        let n = fun.params.len() as usize + !hidden as usize;
         let side = |x: &Sig, f: &Func| {
             let l = x.params.iter().chain([&x.ret]).cloned().zip(types_of(g, f));
             l.take(n).collect::<Vec<_>>()
@@ -166,7 +166,7 @@ impl Maker<'_, '_> {
             &mut x,
             (&mine, side(&mine, fun)),
             (&theirs, side(&theirs, their_fn)),
-            fun.nparams as usize,
+            fun.params.len() as usize,
             tk,
         ) {
             Ok(known) => known,
@@ -315,7 +315,7 @@ impl Maker<'_, '_> {
     /// What `t: 'b` with the lifetimes `l` in it tells. Of `U::Item: 'b` that is nothing about `U`.
     fn lasts(&self, t: Ty, l: &[u32], b: u32, here: &mut Sig) {
         let g = self.g;
-        if mods(t) == 0 && matches!(g.tys[t.base()], Tk::Param(_) | Tk::Proj(..)) {
+        if mods(t) == 0 && matches!(g.kind(t), Tk::Param(_) | Tk::Proj(..)) {
             return here.types.push((t, b));
         }
         let o = g.opened(t);

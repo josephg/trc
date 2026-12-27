@@ -79,7 +79,7 @@ impl G {
     /// The traits that `dyn` type `t` names, each as a `dyn` type of its own; last those that are auto traits.
     #[cold]
     pub fn dyn_parts(&self, t: Ty) -> Vec<(Ty, bool)> {
-        let Tk::Dyn(d, l, m) = self.tys[t] else {
+        let Some(Tk::Dyn(d, l, m)) = self.itself(t) else {
             return vec![];
         };
         let (tr, items, autos) = self.shape(d);
@@ -99,7 +99,9 @@ impl G {
             return None;
         }
         let (_, items, autos) = {
-            let Tk::Dyn(d, _, _) = self.tys[d] else { unreachable!() };
+            let Some(Tk::Dyn(d, _, _)) = self.itself(d) else {
+                unreachable!()
+            };
             self.shape(d)
         };
         if !items.is_empty() || !autos.is_empty() {
@@ -125,14 +127,13 @@ impl G {
             if mods(args) != 0 || args.is_prim() {
                 return true;
             }
-            let Tk::App(_, a, n) = self.tys[args] else {
+            let Some(Tk::App(_, a)) = self.itself(args) else {
                 return self.adt(args).is_some();
             };
             return self
-                .tylist
-                .slice(a as usize, n as usize)
+                .list(a)
                 .iter()
-                .all(|x| matches!(self.tys[x.base()], Tk::Val(..)) || self.always(tr, *x, depth + 1));
+                .all(|x| matches!(self.kind(*x), Tk::Val(..)) || self.always(tr, *x, depth + 1));
         }
         let Some(s) = self.select(tr.expect_trait(), args, depth) else {
             return false;
@@ -148,10 +149,10 @@ impl G {
     }
     /// Is there a fn pointer in `t`?
     fn about_fns(&self, t: Ty) -> bool {
-        match self.tys[t.base()] {
+        match self.kind(t) {
             Tk::FnPtr(_, _) => true,
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::Dyn(_, e, _) => self.about_fns(e),
-            Tk::Tuple(a, n) | Tk::App(_, a, n) => (a..a + n).any(|i| self.about_fns(self.tylist[i as usize])),
+            Tk::Tuple(a) | Tk::App(_, a) => self.list(a).iter().any(|i| self.about_fns(*i)),
             _ => false,
         }
     }
@@ -167,7 +168,7 @@ impl G {
                 return false;
             }
             let l = self.trargs(b.tr.expect_trait(), &b.args);
-            let from = matches!(self.tys[l[0].base()], Tk::Param(_)) as usize * (mods(l[0]) == 0) as usize;
+            let from = matches!(self.kind(l[0]), Tk::Param(_)) as usize * (mods(l[0]) == 0) as usize;
             if l[from..].iter().any(|t| self.hasv(*t)) {
                 return false;
             }
@@ -210,12 +211,12 @@ impl G {
     }
     /// Is every parameter in `t` new, and nothing there a type that may have a lifetime that does not show?
     fn each_once(&self, t: Ty, seen: &mut [bool]) -> bool {
-        let mut list = |a: u32, n: u32| (a..a + n).all(|i| self.each_once(self.tylist[i as usize], seen));
-        match self.tys[t.base()] {
+        let mut list = |a: List| self.list(a).iter().all(|i| self.each_once(*i, seen));
+        match self.kind(t) {
             Tk::Param(i) => !std::mem::replace(&mut seen[i as usize], true),
             Tk::Dyn(..) | Tk::Proj(..) | Tk::FnPtr(_, _) => false,
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.each_once(e, seen),
-            Tk::Tuple(a, n) | Tk::App(_, a, n) => list(a, n),
+            Tk::Tuple(a) | Tk::App(_, a) => list(a),
             _ => true,
         }
     }

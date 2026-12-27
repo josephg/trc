@@ -72,7 +72,7 @@ impl Fx<'_> {
                 tk,
                 if t.is_local() {
                     "type annotations needed"
-                } else if matches!(self.g.tys[t], Tk::Val(..)) {
+                } else if matches!(self.g.itself(t), Some(Tk::Val(..))) {
                     "unsupported: a pattern for an array of 2^31 or more elements"
                 } else {
                     "cannot pattern-match on an array without a fixed length"
@@ -236,7 +236,7 @@ impl Fx<'_> {
                 && refs
                 && (to == t::STR
                     || self.in_tree(
-                        match g.tys[to.base()] {
+                        match g.kind(to) {
                             Tk::Slice(e) if mods(to) == 0 => e,
                             _ => to,
                         },
@@ -279,7 +279,9 @@ impl Fx<'_> {
     /// Writes constant argument `v` into local 0, at `off`.
     fn plant(&mut self, v: Ty, off: u32) {
         let g = self.g;
-        let Tk::Val(ty, lo, _) = g.tys[v] else { unreachable!() };
+        let Some(Tk::Val(ty, lo, _)) = g.itself(v) else {
+            unreachable!()
+        };
         let d = Dst { p: mk(ADDR, 0), off };
         if is_wide(ty) {
             let v = crate::ceval::wide_of(g, v);
@@ -295,7 +297,7 @@ impl Fx<'_> {
             let to = g.deref(ty).1;
             let el = if to == t::STR {
                 t::U8
-            } else if let (0, Tk::Slice(e)) = (mods(to), g.tys[to.base()]) {
+            } else if let (0, Tk::Slice(e)) = (mods(to), g.kind(to)) {
                 e
             } else {
                 let o = crate::ceval::obj(g, crate::ceval::inst(g, crate::ceval::CPAR, l[0]));
@@ -306,7 +308,7 @@ impl Fx<'_> {
                 (mk(OBJ, crate::ceval::obj(g, crate::ceval::inst(g, crate::ceval::CPAR, a))), self.imm(l.len() as i64));
             return self.put(d, E::new(ty, F(p, n)));
         }
-        if let Tk::Array(e, _) = g.tys[ty] {
+        if let Some(Tk::Array(e, _)) = g.itself(ty) {
             let z = g.layout(e).size;
             for (i, v) in l.iter().enumerate() {
                 self.plant(*v, off + i as u32 * z);
@@ -886,7 +888,7 @@ impl Fx<'_> {
                 *x = self.g.val(due, v);
                 continue;
             }
-            if matches!(self.g.tys[y], Tk::Param(_)) {
+            if matches!(self.g.itself(y), Some(Tk::Param(_))) {
                 self.param_of_other_type(tk, y, due);
             }
             self.wrong_constant(gt, i, tk, due, is);

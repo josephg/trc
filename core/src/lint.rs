@@ -675,8 +675,8 @@ impl crate::fx::Fx<'_> {
             if known && g.is_box(t) {
                 return self.needs_use(g.boxed(t), many).map(|n| format!("boxed {n}"));
             }
-            let args = if let Tk::App(_, p, n) = if known { g.tys[t] } else { Tk::Prim } {
-                g.tylist.slice(p as usize, n as usize)
+            let args = if let Tk::App(_, p) = if known { g.tys[t] } else { Tk::Prim } {
+                g.list(p)
             } else {
                 &[]
             };
@@ -706,8 +706,8 @@ impl crate::fx::Fx<'_> {
             return None;
         }
         match g.tys[t] {
-            Tk::Tuple(a, n) => (0..n).find_map(|i| {
-                self.needs_use(g.tylist[(a + i) as usize], many)
+            Tk::Tuple(a) => (0..a.len()).find_map(|i| {
+                self.needs_use(g.list(a)[i as usize], many)
                     .map(|x| format!("{x} in tuple element {i}"))
             }),
             Tk::Array(e, n) if !n.is_zero() => self.needs_use(e, true).map(|n| format!("array{s} of {n}")),
@@ -725,7 +725,7 @@ impl crate::fx::Fx<'_> {
                 l.retain(|b| {
                     b.tr.is_trait() && {
                         let me = g.trargs(b.tr.expect_trait(), &b.args)[0];
-                        mods(me) == 0 && !matches!(g.tys[me], Tk::Proj(other, _) if other != it)
+                        mods(me) == 0 && !matches!(g.itself(me), Some(Tk::Proj(other, _)) if other != it)
                     }
                 });
                 self.trait_to_use(&l).map(|n| format!("implementer{s} of `{n}`"))
@@ -751,7 +751,9 @@ impl crate::fx::Fx<'_> {
     }
     fn no_value(&self, t: Ty) -> bool {
         t == t::NEVER
-            || !t.is_local() && mods(t) == 0 && matches!(self.g.tys[t], Tk::Enum(a) if self.g.adts[a].nvariants == 0)
+            || !t.is_local()
+                && mods(t) == 0
+                && matches!(self.g.itself(t), Some(Tk::Enum(a)) if self.g.adts[a].nvariants == 0)
     }
     /// `let` with the pattern `pat..eq` and without a type gets a value of type `t`.
     #[cold]
@@ -1007,6 +1009,8 @@ pub fn start(g: &'static G, lib: bool) {
         .any(|x| x.0 >= WARN && x.1.replace('-', "_") != "unused_crate_dependencies")
         && SEEN[g.win.no as usize].load(Relaxed) == 0
         && !said.all
+        // A crate of a project is not read again once its bodies are checked: it has to be known before, see `late`.
+        && g.win.no == 0
     {
         lint.want &= only;
         if lint.want != 0 {
@@ -1950,7 +1954,7 @@ impl crate::fx::Fx<'_> {
                 own.is_subset(&asked) || own.is_subset(&with_supers(g, asked))
             }
             // Another way to write an opaque type.
-            Some(_) => matches!(g.tys[f.ret.base()], Tk::Proj(..)),
+            Some(_) => matches!(g.kind(f.ret), Tk::Proj(..)),
             None => false,
         };
         if same {

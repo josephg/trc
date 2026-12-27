@@ -107,6 +107,45 @@ def limits(memory=MEMORY, seconds=CPU_SECONDS):
         resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
 
 
+def paused():
+    """For how many seconds this job has stood still so far, while a timing had the machine: tools/turn.py tells it to those that yield."""
+    try:
+        with open(os.environ["TURN_PAUSED"]) as f:
+            return float(f.read() or 0)
+    except (KeyError, OSError):
+        return 0
+
+
+def clock():
+    """The time without that."""
+    return time.time() - paused()
+
+
+def communicate(process, seconds):
+    """`process.communicate` with a limit that does not count when all stood still."""
+    known = paused()
+    while True:
+        try:
+            return process.communicate(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            seconds, known = paused() - known, paused()
+            if seconds <= 0:
+                raise
+
+
+def run_limited(command, seconds, **options):
+    """`subprocess.run` that captures the output, with such a limit."""
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace", stdin=subprocess.DEVNULL, **options) as process:
+        try:
+            out, said = communicate(process, seconds)
+        except BaseException as problem:
+            process.kill()
+            if isinstance(problem, subprocess.TimeoutExpired):
+                problem.output = process.communicate()[0]
+            raise
+        return subprocess.CompletedProcess(command, process.returncode, out, said)
+
+
 @functools.cache
 def toolchain():
     return subprocess.run(["rustc", "--print", "sysroot"], capture_output=True, text=True, check=True).stdout.strip()
@@ -209,7 +248,7 @@ class Project:
         cargo = subprocess.Popen(["cargo", *arguments], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
                                  cwd=self.sources, env=self.environment, stdin=subprocess.DEVNULL, start_new_session=True)
         try:
-            out, said = cargo.communicate(timeout=BUILD_SECONDS)
+            out, said = communicate(cargo, BUILD_SECONDS)
         except subprocess.TimeoutExpired:
             os.killpg(cargo.pid, signal.SIGKILL)
             cargo.communicate()
@@ -298,8 +337,7 @@ class Project:
         chosen = [test.split(" - ")[-1].split(" (line")[0].split()[0]] if test else []
         command = sandboxed(["cargo", "test", "--doc", *self.options, "--", "--test-threads=4", *chosen], self.directory, readable)
         try:
-            done = subprocess.run(command, capture_output=True, text=True, errors="replace", cwd=self.sources, env=environment,
-                                  timeout=BUILD_SECONDS, stdin=subprocess.DEVNULL)
+            done = run_limited(command, BUILD_SECONDS, cwd=self.sources, env=environment)
         except subprocess.TimeoutExpired:
             return {}, "no end", ""
         found = {k: v for k, v in OUTCOME.findall(done.stdout) if v != "ignored" and " - compile fail" not in k}
@@ -338,10 +376,9 @@ class Project:
             readable = [WASMTIME]
         command = sandboxed(command, self.directory, readable)
         try:
-            done = subprocess.run(command, capture_output=True, text=True, errors="replace", cwd=self.sources, env=environment,
-                                  timeout=seconds, stdin=subprocess.DEVNULL, preexec_fn=lambda: limits(1 << 42 if self.wasm else MEMORY, max(CPU_SECONDS, 0 if MAC else 4 * seconds)))
+            done = run_limited(command, seconds, cwd=self.sources, env=environment, preexec_fn=lambda: limits(1 << 42 if self.wasm else MEMORY, max(CPU_SECONDS, 0 if MAC else 4 * seconds)))
         except subprocess.TimeoutExpired as late:
-            return "no end", (late.stdout or b"").decode(errors="replace"), ""
+            return "no end", late.output or "", ""
         if done.returncode in (128 + signal.SIGXCPU, -signal.SIGXCPU):  # too much processor time is too long, no crash
             return "no end", done.stdout, done.stderr
         return done.returncode, done.stdout, done.stderr
@@ -392,7 +429,7 @@ class Comparison:
         self.wanted, self.seconds, self.too_long, self.skipped = {}, {}, [], {}  # `skipped`: {target: tests that rustc's own program dies of or hangs in}
         for target, program in self.programs.items():
             theirs.allowed[program] = MOST
-            started = time.time()
+            started = clock()
             found, code, _ = theirs.tests(program)
             while code not in (0, 101):
                 # What lies behind counts, too, without the tests that rustc's own program dies of or hangs in.
@@ -400,9 +437,9 @@ class Comparison:
                 if not more or len(theirs.skips.get(program, [])) > CRASHES:
                     break
                 theirs.skips[program] = self.skipped[target] = theirs.skips.get(program, []) + more
-                started = time.time()
+                started = clock()
                 found, code, _ = theirs.tests(program)
-            self.wanted[target], self.seconds[target] = passed(found), round(time.time() - started, 1)
+            self.wanted[target], self.seconds[target] = passed(found), round(clock() - started, 1)
             if code == "no end":  # no test of it counts, for ours could not be held to anything
                 self.too_long.append(target)
                 self.wanted[target] = []
@@ -425,9 +462,9 @@ class Comparison:
             if target != DOC:
                 self.ours.skips[mine[target]] = self.skipped.get(target, [])
                 self.ours.allowed[mine[target]] = min(MOST, max(RUN_SECONDS, round(TIMES * self.seconds.get(target, 0))))
-            started = time.time()
+            started = clock()
             found, code, output = self.theirs.documentation(self.ours) if target == DOC else self.ours.tests(mine[target])
-            seconds = round(time.time() - started, 1)
+            seconds = round(clock() - started, 1)
             if target in self.seconds and seconds > max(SLOW_SECONDS, SLOW * self.seconds[target]):
                 self.slow.append((target, self.seconds[target], seconds))
             if target != DOC and isinstance(code, int) and code > 128:

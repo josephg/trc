@@ -145,7 +145,7 @@ impl Fx<'_> {
             return vec![];
         }
         match self.lk(ty) {
-            Lt::App(_, first, n) => (0..n).map(|i| self.telem(ty, first, i)).collect(),
+            Lt::App(_, first) => (0..first.len()).map(|i| self.telem(first, i)).collect(),
             _ => vec![],
         }
     }

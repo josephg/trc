@@ -196,9 +196,9 @@ impl Fx<'_> {
             t = g.deref(t).1;
         }
         match g.tys[t] {
-            Tk::App(_, s, n) | Tk::Tuple(s, n) => {
-                for i in s..s + n {
-                    self.wf_own(g.tylist[i as usize], tk);
+            Tk::App(_, s) | Tk::Tuple(s) => {
+                for part in g.list(s) {
+                    self.wf_own(*part, tk);
                 }
             }
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.wf_own(e, tk),

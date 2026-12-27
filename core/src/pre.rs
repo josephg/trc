@@ -655,7 +655,7 @@ impl G {
         }
         let k = crate::ir::Ir::unpack(&p.ir[at as usize..], self.lines.then(|| list(p.raw.lines[0])));
         // The value of a constant is always checked.
-        if kind != CONSTIR && k.lib & DEPENDS != 0 && mask & CHECKS != 0 {
+        if kind != CONSTIR && k.lib & DEPENDS != 0 && (mask & CHECKS != 0 || crate::project::other_checks()) {
             return None;
         }
         // Two threads may do the same: either will do.
@@ -685,7 +685,7 @@ impl G {
         }
         let n = crate::ir::Ir::flat_of(&p.ir[at..]);
         let k = crate::ir::Ir::unpack(&p.ir[at - n..], self.lines.then(|| list(p.raw.lines[0])));
-        if k.lib & DEPENDS != 0 && mask & CHECKS != 0 {
+        if k.lib & DEPENDS != 0 && (mask & CHECKS != 0 || crate::project::other_checks()) {
             return None;
         }
         Some((n != 0).then(|| self.stays(k)))

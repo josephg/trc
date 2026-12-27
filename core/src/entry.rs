@@ -39,7 +39,7 @@ fn start(g: &G, at: Option<u32>, args: bool) {
         vec![]
     };
     f.code = FnCode::Start(at.unwrap_or(f.sig)).into();
-    (f.params, f.nparams, f.ret) = (g.tylist.extend(&l), l.len() as u32, t::ISIZE);
+    (f.params, f.ret) = (g.add_list(&l), t::ISIZE);
 }
 
 fn main_fn(g: &G) -> bool {
@@ -60,7 +60,7 @@ fn main_fn(g: &G) -> bool {
     if g.find_where(f.sig) != 0 {
         not_allowed(f.sig, "have a `where` clause");
     }
-    if f.nparams != 0 {
+    if f.params.len() != 0 {
         fail(f.sig, "`main` function must take no arguments");
     }
     if f.cabi || f.unsaf {
@@ -99,15 +99,15 @@ fn tests(g: &G) {
             fail(t.at, "async functions cannot be used for tests");
         }
         if t.flags & BENCH != 0 {
-            if f.nparams != 1 {
+            if f.params.len() != 1 {
                 fail(head(), "functions used as benches must have signature `fn(&mut Bencher) -> impl Termination`");
             }
-            let x = g.tylist[f.params as usize];
+            let x = g.list(f.params)[0];
             let (by, of) = if mods(x) == 0 { (0, x) } else { g.deref(x) };
             if by != MUTREF || g.adt(of).is_none_or(|a| g.name(a.name) != "Bencher") {
                 mismatched(f.sig, format!("expected `&mut Bencher`, found `{}`", g.tyname(x)));
             }
-        } else if f.nparams != 0 {
+        } else if f.params.len() != 0 {
             fail(head(), "functions used as tests can not have any arguments");
         }
         if f.np != 0 {
@@ -183,10 +183,10 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
             fail(mf.sig, format!("name `{}` is reserved in attribute namespace", m.name));
         }
         // Its own parameters may stand for a `TokenStream`.
-        let l = g.tylist.slice(mf.params as usize, mf.nparams as usize);
+        let l = g.list(mf.params);
         let fits = l.iter().chain([&mf.ret]).all(|t| {
             let t = fx.nz(*t);
-            t == ts || matches!(g.tys[t], Tk::Param(..))
+            t == ts || matches!(g.itself(t), Some(Tk::Param(..)))
         });
         if mf.unsaf || mf.cabi || mf.asyn || l.len() != 1 + (m.kind == 2) as usize || !fits {
             fail(

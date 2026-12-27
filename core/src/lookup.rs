@@ -122,17 +122,12 @@ impl G {
         if t == Ty::NONE || t.is_local() || !self.nature(t.base()).has_any(Nature::HIDDEN) {
             return None;
         }
-        let list = |a: u32, n: u32| {
-            self.tylist
-                .slice(a as usize, n as usize)
-                .iter()
-                .find_map(|t| self.hidden(*t, from))
-        };
+        let list = |a: List| self.list(a).iter().find_map(|t| self.hidden(*t, from));
         let adt = |a: AdtId| Some(&self.adts[a]).filter(|a| !self.open(a.vis) && !self.is_visible(a.vis, from));
-        match self.tys[t.base()] {
+        match self.kind(t) {
             Tk::Struct(a) | Tk::Enum(a) => adt(a),
-            Tk::App(a, s, n) => adt(a).or_else(|| list(s, n)),
-            Tk::Tuple(s, n) => list(s, n),
+            Tk::App(a, s) => adt(a).or_else(|| list(s)),
+            Tk::Tuple(s) => list(s),
             Tk::Array(e, _)
             | Tk::Slice(e)
             | Tk::Ptr(e)
@@ -156,12 +151,12 @@ impl G {
         if t == Ty::NONE || t.is_local() || t.base().is_prim() {
             return None;
         }
-        let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().find_map(|t| self.not_pub(*t));
+        let list = |a: List| self.list(a).iter().find_map(|t| self.not_pub(*t));
         let adt = |a: AdtId| Some(&self.adts[a]).filter(|x| a >= self.base.adts && x.vis != 0);
-        match self.tys[t.base()] {
+        match self.kind(t) {
             Tk::Struct(a) | Tk::Enum(a) => adt(a),
-            Tk::App(a, s, n) => adt(a).or_else(|| list(s, n)),
-            Tk::Tuple(s, n) => list(s, n),
+            Tk::App(a, s) => adt(a).or_else(|| list(s)),
+            Tk::Tuple(s) => list(s),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.not_pub(e),
             _ => None,
         }
@@ -172,13 +167,8 @@ impl G {
         if t == Ty::NONE || t.is_local() || !self.hasj(t) {
             return None;
         }
-        let list = |a: u32, n: u32| {
-            self.tylist
-                .slice(a as usize, n as usize)
-                .iter()
-                .find_map(|t| self.private_proj(*t))
-        };
-        match self.tys[t.base()] {
+        let list = |a: List| self.list(a).iter().find_map(|t| self.private_proj(*t));
+        match self.kind(t) {
             Tk::Proj(i, e) => {
                 let own = self.atys[i].of.as_trait().filter(|tr| *tr >= self.base.traits);
                 let private = own.map(|tr| &self.traits[tr]);
@@ -189,7 +179,7 @@ impl G {
                     self.private_proj(e)
                 }
             }
-            Tk::App(_, s, n) | Tk::Tuple(s, n) => list(s, n),
+            Tk::App(_, s) | Tk::Tuple(s) => list(s),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.private_proj(e),
             _ => None,
         }
@@ -200,14 +190,9 @@ impl G {
         if t == Ty::NONE || t.is_local() || t.base().is_prim() {
             return v;
         }
-        let list = |a: u32, n: u32| {
-            self.tylist
-                .slice(a as usize, n as usize)
-                .iter()
-                .fold(v, |v, t| self.dyn_area(*t, v))
-        };
-        match self.tys[t.base()] {
-            Tk::App(_, s, n) | Tk::Tuple(s, n) => list(s, n),
+        let list = |a: List| self.list(a).iter().fold(v, |v, t| self.dyn_area(*t, v));
+        match self.kind(t) {
+            Tk::App(_, s) | Tk::Tuple(s) => list(s),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.dyn_area(e, v),
             Tk::Dyn(..) => self.dyn_bounds(t.base()).iter().filter(|b| b.tr.is_trait()).fold(v, |v, b| {
                 let t = &self.traits[b.tr.expect_trait()];
@@ -452,7 +437,7 @@ impl G {
         let (mut seen, mut area) = (Few::new(), Few::new());
         seen.push(m);
         // Per module in `seen`: where names that came through it so far are visible.
-        area.fill(0, VIS as u32, |_| 0);
+        area.fill((0..VIS as u32).map(|_| 0));
         let mut i = 0;
         let (mut found, mut fvis) = (Def::NONE, 0);
         // Breadth-first over the glob graph; every hop must be visible from the module that globs.

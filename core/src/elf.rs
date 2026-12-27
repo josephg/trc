@@ -1425,7 +1425,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
                             Some(f) if g.meant(f).is_none() => pointer_to(g.number_of(f)),
                             // It was only declared when this code of an image was made, and is in the program after
                             // all.
-                            Some(f) if f < g.base.fns || g.win.no != 0 && g.fns[f].cabi => {
+                            Some(f) if f < g.base.fns || g.win.no != 0 => {
                                 // SAFETY: such a reference has an instruction in front.
                                 unsafe { no_pointer(field) };
                                 code(x)
