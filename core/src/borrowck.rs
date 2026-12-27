@@ -43,6 +43,10 @@ impl Fx<'_> {
         self.tl_on = false;
         self.tl.flush();
         let at = self.p;
+        // The last expression was one that never gets there, as `return e`: before edition 2024 what is in it ends
+        // behind the variables all the same.
+        let mut rest = std::mem::replace(&mut self.tl.rest, NONE);
+        self.tl.passed(&mut rest, at);
         let mut m = Maker::new(self);
         if m.g.bck == TRAIL {
             m.show(name);

@@ -894,7 +894,7 @@ impl<'g> Fx<'g> {
         if self.lnt.is_some() && ty == Ty::NONE {
             self.unit_let(pat, pe, e.ty());
         }
-        self.tl.init = init;
+        let own_init = std::mem::replace(&mut self.tl.init, init);
         if place != Ty::NONE {
             self.must(place, e.ty());
         }
@@ -908,7 +908,7 @@ impl<'g> Fx<'g> {
                 self.tl_val(e);
                 self.tl_scrut(e.ty(), from, false);
                 if self.binds_by_ref(pat, pe) {
-                    self.tl.lasts(self.tl.sc.node);
+                    self.tl.kept_by_let(own_init);
                 } else {
                     self.tl_scrut_ends(e.ty());
                 }

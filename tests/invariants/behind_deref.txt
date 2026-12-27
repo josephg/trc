@@ -22,7 +22,7 @@ E0597: #2021 fn f()->u8 { let a=RefCell::new([1u8]); a.borrow()[0]+1 }
 E0597: #2021 fn f()->u8 { let a=RefCell::new((1u8,2)); a.borrow().0+1 }
 ok: #2021 fn f()->u8 { let a=RefCell::new(1u8); let x=*a.borrow()+1; x }
 ok: #2021 fn f()->u8 { let a=RefCell::new(1u8); return *a.borrow()+1; }
-E0597 BUT ok: #2021 fn f()->u8 { let a=RefCell::new(1u8); return *a.borrow()+1 }
+E0597: #2021 fn f()->u8 { let a=RefCell::new(1u8); return *a.borrow()+1 }
 ok: #2021 fn f()->u8 { let a=RefCell::new(1u8); if true { *a.borrow()+1 } else { 2 } }
 ok: #2021 fn f()->u8 { let a=RefCell::new(1u8); match 1 { _=>*a.borrow()+1 } }
 E0597: #2021 fn f()->u8 { let a=RefCell::new(1u8); { *a.borrow()+1 } }

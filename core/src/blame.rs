@@ -104,6 +104,12 @@ impl Maker<'_, '_> {
         for i in 0..self.fx.tl.within.len() {
             out.extend(self.indexed(self.fx.tl.within[i]));
         }
+        for i in 0..self.fx.tl.bounded.len() {
+            out.extend(self.unbounded(self.fx.tl.bounded[i]));
+        }
+        for i in 0..self.fx.tl.at_pats.len() {
+            self.bound_twice(self.fx.tl.at_pats[i], &mut out);
+        }
         let closures = self.fx.tl.clos != 0;
         if !closures {
             let risky = self.risky(None);
@@ -144,8 +150,8 @@ impl Maker<'_, '_> {
         self.w.lives = lives;
         out
     }
-    /// The place `n` of an own `Index`, whose index the events from .. to read: if it is changed, its base is borrowed
-    /// for that before these.
+    /// An own `Index` borrows its base before the index is read, which the events from .. to do. The place `n` is what
+    /// it leads to: if that is changed the base is borrowed for a change.
     fn indexed(&self, (n, from, to): (u32, u32, u32)) -> Option<(u32, String)> {
         let l = &self.fx.tl.l;
         let behind = |mut x: u32| loop {
@@ -158,12 +164,12 @@ impl Maker<'_, '_> {
             x = self.nodes[x as usize].par;
         };
         // The next time that it is named: another index of the same base is the same place.
-        l[to as usize..]
+        let change = l[to as usize..]
             .iter()
             .find(|e| {
                 matches!(e.k, K::Use | K::Look | K::Test | K::Ref | K::Mut | K::Set | K::Change) && behind(e.node)
             })
-            .filter(|e| matches!(e.k, K::Mut | K::Set | K::Change))?;
+            .map(|e| matches!(e.k, K::Mut | K::Set | K::Change))?;
         let of = self.needed(n).0;
         if self.forgotten(of) {
             return None;
@@ -183,9 +189,76 @@ impl Maker<'_, '_> {
                 Way::Set => Way::Lend,
                 _ => way,
             };
-            self.meets(of, x.0, way.depth())
-                .then(|| (e.tk, self.conflict_of(true, x.0, way)))
+            (way.against(change) && self.meets(of, x.0, way.depth()))
+                .then(|| (e.tk, self.conflict_of(change, x.0, way)))
         })
+    }
+    /// The place `n` is an element of an array or slice, whose index the events from .. to read. If another index leads
+    /// to the array, that was looked for within the bounds of a slice, which these must leave as it is: rustc's shallow
+    /// fake borrow of each pointer on the way to the slice.
+    fn unbounded(&self, (n, from, to): (u32, u32, u32)) -> Option<(u32, String)> {
+        let mut pointers = vec![];
+        let (mut i, mut within) = (self.nodes[n as usize].par, false);
+        while self.nodes[i as usize].par != NONE {
+            let x = &self.nodes[i as usize];
+            match x.el {
+                El::Over => break,
+                El::Index => {
+                    let t = self.ty(x.par);
+                    within = t != Ty::NONE && mods(t) == 0 && matches!(self.g.tys[t], Tk::Slice(_));
+                }
+                El::Deref if within => pointers.push(x.par),
+                _ => {}
+            }
+            i = x.par;
+        }
+        self.fx.tl.l[from as usize..to as usize].iter().find_map(|e| {
+            let assigns = matches!(e.k, K::Set | K::Change) && !self.nodes[e.node as usize].over;
+            if !assigns && !matches!(e.k, K::Set | K::Change | K::Mut) {
+                return None;
+            }
+            let x = self.needed(e.node).0;
+            let hit = |p: &u32| (x == *p || !self.is_in(x, *p)) && self.meets(*p, x, Depth::Shallow);
+            pointers.iter().find(|p| hit(p)).map(|_| {
+                let what = if assigns { "assign" } else { "mutably borrow" };
+                (e.tk, format!("cannot {what} `{}` in indexing expression", self.name_of(x)))
+            })
+        })
+    }
+    /// `a @ pattern`, whose pattern begins at the event `from`: rustc's rules for what `a`, bound at the event `own`,
+    /// and the names in the pattern may be. It asks no more than the pattern, not how they are used.
+    fn bound_twice(&mut self, (from, own): (u32, u32), out: &mut Vec<(u32, String)>) {
+        let mode = |e: &Ev| (e.x & !OF_PARAM) as u32;
+        let own_at = self.fx.tl.l[own as usize];
+        let El::Var(tk) = self.nodes[own_at.node as usize].el else {
+            return;
+        };
+        let (by, moves) = (mode(&own_at), self.moves(own_at.node));
+        let (mut lent, mut changed, mut moved) = (false, false, false);
+        for i in from..own {
+            let e = self.fx.tl.l[i as usize];
+            if e.k == K::Bind {
+                match mode(&e) {
+                    REF => lent = true,
+                    MUTREF => changed = true,
+                    _ => moved |= self.moves(e.node),
+                }
+            }
+        }
+        let mut wrong = |on: bool, msg: &str| {
+            if on {
+                out.push((tk, msg.to_string()));
+            }
+        };
+        match by {
+            REF => wrong(changed, "cannot borrow value as mutable because it is also borrowed as immutable"),
+            MUTREF => {
+                wrong(changed, "cannot borrow value as mutable more than once at a time");
+                wrong(lent, "cannot borrow value as immutable because it is also borrowed as mutable");
+            }
+            _ => return wrong(moves && (lent || changed), "borrow of moved value"),
+        }
+        wrong(moved, "cannot move out of value because it is borrowed");
     }
     /// For `-C borrowck=show`: why it is in danger.
     fn why_risky(&self) {
