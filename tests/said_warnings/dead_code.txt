@@ -48,6 +48,18 @@ warning: method `special` is never used
 16 | struct G<T>(T); impl<T> G<T> { fn get(&self) -> &T { &self.0 } fn set(&mut self, t: T) { self.0 = t } } impl G<u8> { fn special(&sel...
    |                                                                                                                         ^^^^^^^
 
-warning: 8 warnings emitted
+warning: fields `msg`, `line`, and `col` are never read
+  --> dead_code.rs:20:28
+   |
+20 | mod told { pub struct At { msg: u8, line: u8, col: u8 } pub fn at(line: u8, col: u8, msg: u8) -> At { At { msg: msg, line: line, col...
+   |                            ^^^
+
+warning: field `b` is never read
+  --> dead_code.rs:21:25
+   |
+21 | pub struct Two { a: u8, b: u8, c: u8 } pub fn two(t: Two) -> u8 { let Two { a, b: _, c } = t; a + c } pub fn make() -> Two { Two { a...
+   |                         ^
+
+warning: 10 warnings emitted
 
 exit 0

@@ -91,7 +91,7 @@ struct Scan<'a> {
     /// Fields that are read, of any struct: by name, and by number.
     read: HashSet<u32>,
     /// Where the type is known: the same by name and `Adt::tok`; and of which structs the names at these places are.
-    read_of: HashSet<(u32, u32)>,
+    read_of: HashMap<u32, HashSet<u32>>,
     typed: HashMap<u32, Vec<u32>>,
     /// Which fns the names at these places call: by where the names of those are declared.
     known: HashMap<u32, Vec<u32>>,
@@ -176,7 +176,7 @@ fn scan<'a>(g: &'a G, fields: &[(u32, u32)], called: &[(u32, u32)], paths: bool)
         read: HashSet::default(),
         places: HashSet::default(),
         typed,
-        read_of: HashSet::default(),
+        read_of: HashMap::default(),
         numbers: HashSet::default(),
         made: HashSet::default(),
         whole: false,
@@ -212,7 +212,9 @@ pub fn dead(
     }
     let mut s = items.0;
     s.open.clear();
-    s.read_of.extend(filled);
+    for (name, adt) in filled {
+        s.read_of.entry(*name).or_default().insert(*adt);
+    }
     s.roots(&|_| false);
     let roots: Vec<bool> = s.items.iter().map(|x| x.root).collect();
     s.roots(allowed);
@@ -423,7 +425,9 @@ impl Scan<'_> {
             match self.typed.get(&q) {
                 // The body has told of both, in their order.
                 Some(l) if l.len() == numbers.len() => {
-                    self.read_of.extend(numbers.into_iter().zip(l.iter().copied()));
+                    for (i, adt) in numbers.into_iter().zip(l) {
+                        self.read_of.entry(i).or_default().insert(*adt);
+                    }
                 }
                 _ => {
                     for i in numbers {
@@ -582,6 +586,7 @@ impl Scan<'_> {
         } else if macro_ && prev & 63 != k::PATH {
             self.reads(n, q);
         } else if pattern
+            && g.tok(self.group().end) & 63 == k::RC // and no parameter of a fn
             && matches!(prev & 63, k::LC | k::COMMA | k::KW | k::RB)
             && !(next == k::COLON && g.tok(q + 2) == kw(s::UNDERSCORE) && matches!(g.tok(q + 3) & 63, k::COMMA | k::RC))
         {
@@ -601,7 +606,7 @@ impl Scan<'_> {
     /// The field `n` is read at `q`: that of a struct, or if a body does not say which, of any.
     fn reads(&mut self, n: u32, q: u32) {
         match self.typed.get(&q) {
-            Some(l) => self.read_of.extend(l.iter().map(|adt| (n, *adt))),
+            Some(l) => self.read_of.entry(n).or_default().extend(l),
             None => {
                 self.read.insert(n);
             }
@@ -610,7 +615,7 @@ impl Scan<'_> {
     /// The same for the field `i` of a tuple or a struct like one.
     fn reads_number(&mut self, i: u32, q: u32) {
         match self.typed.get(&q) {
-            Some(l) => self.read_of.extend(l.iter().map(|adt| (i, *adt))),
+            Some(l) => self.read_of.entry(i).or_default().extend(l),
             None => {
                 self.numbers.insert(i);
             }
@@ -629,7 +634,7 @@ impl Scan<'_> {
                 && adt > up.tok
                 && (up.tok + 1..adt).all(|q| !matches!(g.tok(q) & 63, k::SEMI | k::RC))
         };
-        self.read_of.iter().any(|r| r.0 == x.name && of(r.1))
+        self.read_of.get(&x.name).is_some_and(|l| l.iter().any(|adt| of(*adt)))
     }
     /// What the group behind the type or variant `n` at `q` says of its fields.
     fn shape(&mut self, n: u32, q: u32) {
@@ -777,7 +782,11 @@ impl Scan<'_> {
             let (mut p, e) = (list + 1, close(g, list));
             while p < e {
                 self.pattern = self.until(p, |t| t == k::COLON || t == k::COMMA);
-                self.head(p, self.pattern, u32::MAX);
+                // A plain name uses nothing, and is no field behind the comma before it.
+                let name = if g.tok(p) == kw(s::MUT) { p + 1 } else { p };
+                if name + 1 != self.pattern || g.tok(name) & 63 != k::IDENT {
+                    self.head(p, self.pattern, u32::MAX);
+                }
                 p = g.skip_field(p, e);
             }
         }
