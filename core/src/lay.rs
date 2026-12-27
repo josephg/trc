@@ -108,6 +108,8 @@ struct Laying {
     /// Of a struct or enum: itself, with its own parameters.
     adt: Option<Pat>,
     im: Option<usize>,
+    /// How many items that the impl gives are around what is laid out.
+    deep: u32,
     /// The names of the fn that each use may take as it likes.
     late: Vec<u32>,
     /// What the header says: `Self: Tr<'a, X>`; of a fn of a trait that trait.
@@ -135,6 +137,7 @@ impl Laying {
             this: None,
             adt: None,
             im,
+            deep: 0,
             late: vec![],
             of: None,
             me,
@@ -1088,7 +1091,14 @@ impl Fx<'_> {
                 let item = &header.items[item];
                 let t = self.nz_or(item.ty);
                 self.is_item(written, t);
-                return self.lay(t, &item.tree, &Scope::of(lifes), STATIC, w, out);
+                // `type Next = <Self as Next>::Next` says nothing.
+                if w.deep > lifetimes::ITEMS_DEEP {
+                    return Err("an item that is itself");
+                }
+                w.deep += 1;
+                let r = self.lay(t, &item.tree, &Scope::of(lifes), STATIC, w, out);
+                w.deep -= 1;
+                return r;
             }
         }
         let mut lists = vec![];
