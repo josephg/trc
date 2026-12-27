@@ -722,8 +722,20 @@ pub fn body_slot(g: &G, f: FnId) -> &Slot<ir::Kept> {
     unsafe { Slot::at(g.gbodies.spot(f)) }
 }
 
+/// Is `f` one of the four fns by which all memory is asked for, and has this program of a project an allocator of its
+/// own, which they call? Else the library reads them for all, as it does its other fns.
+pub fn is_of_allocator(g: &G, f: FnId) -> bool {
+    g.win.no != 0 && g.galloc.load(Relaxed) != 0 && {
+        let x = &g.fns[f];
+        x.body == x.sig && matches!(x.import, crate::attr::TOALLOC..=crate::attr::TOALLOC3)
+    }
+}
 /// The IR of generic fn `f` of another crate, which is made by whoever asks first. The others wait.
 pub fn dep_body<'g>(g: &'g G, f: FnId, fx: &mut fx::Fx<'g>) -> &'static ir::Kept {
+    if is_of_allocator(g, f) {
+        let kept = &g.own_allocs[(g.fns[f].import - crate::attr::TOALLOC) as usize];
+        return kept.get_or_init(|| unless_error(read_as_there(g, f, fx, false), fx));
+    }
     let slot = body_slot(g, f.into());
     // One of another crate of a project is read as that crate does, which checks it: nobody will do that later. The
     // same for the library: what is made for a body, such as the constants in it, belongs to the crate that reads it.

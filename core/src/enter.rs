@@ -399,16 +399,12 @@ impl Placed<'_> {
     fn fns(&self) {
         let Placed { g, p, b, .. } = *self;
         let staged = g.feat(STAGED);
-        let mut declared = (0, 0);
         for (i, x) in p.fns.iter().enumerate() {
             let c = x.tr & CDEF != 0;
             let (home, self_ty, igt, _) =
                 self.of_trait(x.tr & !(CDEF | INNER | KONST | INTRF | UNSAFE | RUST | ASYNC | TRACKED | FEATF | WIN));
             let cabi = c || home.is_own() && x.body == 0 && x.tr & RUST == 0;
-            let abi = if cabi { g.fn_abi(x.sig, x.body, declared) } else { 0 };
-            if cabi && x.body == 0 {
-                declared = (x.sig, abi);
-            }
+            let abi = if cabi { g.fn_abi(x.sig, x.abi) } else { 0 };
             let feat = x.tr & (FEATF | UNSAFE) == FEATF && x.body != 0;
             // Has it this attribute?
             let has = |n| {

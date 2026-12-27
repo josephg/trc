@@ -961,12 +961,12 @@ pub struct G {
     pub only_lib: bool,
     /// In a project: see `shared::Codes`. By instance, what is known of its code; what all of that refers to:
     /// instances, and objects with `OBJECT`; by object, the bits of the code that it stands for, + 1.
-    pub codes: crate::shared::One<crate::shared::Codes>,
-    pub made: crate::shared::Stages,
-    pub calls: VArr<u32>,
+    pub codes: Phase<crate::shared::One<crate::shared::Codes>>,
+    pub made: Phase<crate::shared::Stages>,
+    pub calls: Phase<VArr<u32>>,
     pub objcode: VArr<u32>,
     /// Who has read whose body to make code, see `shared::Taken`; calls of `line!()` and `column!()`.
-    pub taken: crate::shared::One<crate::shared::Taken>,
+    pub taken: Phase<crate::shared::One<crate::shared::Taken>>,
     pub lined: Mutex<Vec<u32>>,
     /// Objects that are a `Location`, with the token that it is of.
     pub located: crate::shared::One<Mutex<Vec<(u32, u32)>>>,
@@ -1074,7 +1074,7 @@ pub struct G {
     pub insts: VArr<Instance>,
     pub instmap: crate::shared::One<Ids<16>>,
     /// The code of each instance, by its number.
-    pub pbatch: VArr<crate::link::Batch>,
+    pub pbatch: Phase<VArr<crate::link::Batch>>,
     pub clos: VArr<Clo, CloId>,
     /// IR of generic fns, indexed by fn.
     pub gbodies: VArr<usize, FnId>,
@@ -1084,7 +1084,7 @@ pub struct G {
     pub wclos: crate::shared::One<Mutex<HashMap<(FnId, u32), CloId>>>,
     /// The closures of first bodies, of those fns that may have a second one. For those of the image see `nth_closure`.
     pub first_clos: crate::shared::One<Mutex<HashMap<(FnId, u32), CloId>>>,
-    pub done: crate::shared::One<[crate::inline::Done; 4]>,
+    pub done: Phase<crate::shared::One<[crate::inline::Done; 4]>>,
     pub arena: VArr<u64>,
     pub sels: VArr<Sel>,
     pub selmap: Ids,
@@ -1298,6 +1298,8 @@ pub struct G {
     pub tests: Mutex<Vec<(u32, u32)>>,
     /// The static that is the `#[global_allocator]`, or 0, known when code is generated.
     pub galloc: std::sync::atomic::AtomicU32,
+    /// With one, in a project: the IR of the fns that call it, see `instances::is_of_allocator`.
+    pub own_allocs: [std::sync::OnceLock<&'static crate::ir::Kept>; 4],
     /// Fns with a name for the linker, see `attr::symbol`.
     pub exports: Mutex<Vec<(LinkedBits, u32)>>,
     /// `#[linkage = "extern_weak"]` of std: where it is. The value of such a static is the address of what has its
