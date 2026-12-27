@@ -22,7 +22,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, f"{HERE}/../tools")
 import realcost  # noqa: E402
 
-os.environ["DERUST_BORROWCK"] = "no"
+# Said in the measured call alone, as when the file was written: libraries and images are made as people have them.
+os.environ.pop("DERUST_BORROWCK", None)
+WITHOUT = ["-C", "borrowck=no"]
 
 KNOWN = f"{HERE}/compile_cost.txt"
 PROGRAMS = ["r100", "n100", "k100"]
@@ -34,7 +36,7 @@ def count(words, **options):
     """Millions of instructions, the least of three runs."""
     counts = []
     for _ in range(3):
-        done = subprocess.run(["perf", "stat", "-x,", "-e", "instructions:u", *words], capture_output=True, text=True, errors="replace", timeout=120, **options)
+        done = subprocess.run(["perf", "stat", "-x,", "-e", "instructions:u", *words, *WITHOUT], capture_output=True, text=True, errors="replace", timeout=120, **options)
         if done.returncode != 0:
             sys.exit(f"compile_cost.py: {done.stderr[-1000:]}")
         counts.append(int(re.search(r"^(\d+),\w*,instructions", done.stderr, re.M)[1]) / 1e6)
