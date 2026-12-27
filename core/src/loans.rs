@@ -77,8 +77,6 @@ enum Step<'a> {
 /// Memory for the short look, by places.
 #[derive(Default)]
 pub struct Look {
-    /// For `short.rs`.
-    pub(super) short: short::Short,
     /// Per place: those that a borrow may pass between are one tree.
     up: Vec<u32>,
     /// And from one tree to another, where borrows only pass in that direction.
@@ -328,11 +326,6 @@ impl Maker<'_, '_> {
         let mut k = self.w.look.take().unwrap_or_default();
         k.danger.clear();
         k.cause.clear();
-        let fine = gr.is_none() && self.fine(&l, &mut k);
-        if fine && self.g.bck < borrowck::SHOW {
-            (self.w.look, self.fx.tl.l) = (Some(k), l);
-            return false;
-        }
         if self.accesses(&l, gr, &mut k) {
             let one = gr.is_none();
             if one {
@@ -351,10 +344,6 @@ impl Maker<'_, '_> {
             }
         }
         let r = !k.danger.is_empty();
-        self.short = fine;
-        if self.g.bck >= borrowck::SHOW && gr.is_none() {
-            eprintln!("  {}", if fine { "short" } else { "not short" });
-        }
         self.w.look = Some(k);
         self.fx.tl.l = l;
         r
@@ -369,7 +358,6 @@ impl Maker<'_, '_> {
         k.danger
             .extend(l.filter(|(e, _)| matches!(e.k, K::Lend | K::Bind | K::ClosureEnd)).map(|x| x.1));
         self.w.look = Some(k);
-        self.short = false;
         true
     }
     /// Is `n` behind an own `Deref` or `Index` that this pattern has called for already? That is `met`.
@@ -1136,7 +1124,11 @@ impl Maker<'_, '_> {
                     }
                     if e.k == K::Call
                         && *forever.get_or_insert_with(|| {
-                            f == NONE || said || self.asks_ever(f) || self.fx.by_named_bound(f as usize)
+                            f == NONE
+                                || said
+                                || self.asks_ever(f)
+                                || self.fx.by_named_bound(f as usize)
+                                || self.fx.takes_fn(f, self.fx.tl.calls[e.node as usize].gv)
                         })
                     {
                         k.out.extend([r, self.outer(n)]);
@@ -1262,6 +1254,10 @@ impl Maker<'_, '_> {
     /// Must a borrow of the place end before its variable does?
     pub(super) fn ends_with_variable(&self, n: u32) -> bool {
         self.on_stack(n) || self.drop_meets(n)
+    }
+    /// May the place hold a borrow?
+    pub(super) fn holds(&self, n: u32) -> bool {
+        self.nodes[n as usize].way & (LIVING | OPENS) != 0
     }
     /// Are there lifetimes in the type of the place?
     pub(super) fn living(&self, n: u32) -> bool {

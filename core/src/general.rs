@@ -98,7 +98,40 @@ impl Maker<'_, '_> {
         place(s, &mut a, tk);
         self.by_impl(s, here, &a, tk, depth);
         for i in first..s.placed.len() {
-            reach_back(s, i, start);
+            reach_back(s, i, start, &[]);
+        }
+    }
+    /// The types `of` in a pointer to a fn, its parameters and its result, against those `given` of the fn that was
+    /// called: for any lifetimes that the pointer binds. There were `start` edges before that call, and the lifetimes
+    /// `late` are others at each call. The last of the types is that of the result. `tr`: a bound asks, not a pointer.
+    pub(super) fn for_any_call(
+        &mut self,
+        s: &mut Lives,
+        of: Vec<Full>,
+        given: Vec<Full>,
+        (tr, start): (u32, usize),
+        late: &[u32],
+        tk: u32,
+    ) {
+        let first = s.placed.len();
+        let mut a = Asked { tr, lifes: vec![], of };
+        place(s, &mut a, tk);
+        let n = given.len() - 1;
+        for (i, (x, y)) in a.of.iter().zip(&given).enumerate() {
+            let (from, to) = if i == n { (y, x) } else { (x, y) };
+            // `F: Fn(&u8) -> &u8` says what the result is, not that it does for that.
+            let how = if i == n && tr != NONE { INV } else { CO };
+            self.relate(s, from, to, how, tk, Why::Boring);
+        }
+        for i in first..s.placed.len() {
+            reach_back(s, i, start, late);
+            // Nor may one from outside be what any lifetime outlives: the type of the pointer would not be the same.
+            let p = s.placed[i].p;
+            let met = s.reached([p].into_iter());
+            let outer = |x: u32| met[x as usize] && x != STATIC && !late.contains(&x);
+            if (0..p).any(|x| outer(x) && s.placed.iter().all(|y| y.p != x)) {
+                s.narrow.push((NONE, tk));
+            }
         }
     }
     /// What the impl for these types asks of their lifetimes, and what it needs itself.
@@ -274,12 +307,13 @@ impl Maker<'_, '_> {
     pub(super) fn asks_any(&mut self, f: u32) -> bool {
         self.fx.asks_any(f)
     }
-    /// Is such a fn called in this body?
+    /// Is such a fn called in this body, or one made a pointer?
     pub(super) fn asks_any_here(&mut self) -> bool {
-        (0..self.fx.tl.calls.len()).any(|i| {
-            let f = self.fx.tl.calls[i].f;
-            f != NONE && self.asks_any(f)
-        })
+        self.fx.tl.reified
+            || (0..self.fx.tl.calls.len()).any(|i| {
+                let (f, gv) = (self.fx.tl.calls[i].f, self.fx.tl.calls[i].gv);
+                f != NONE && (self.asks_any(f) || self.fx.takes_fn(f, gv))
+            })
     }
     /// The errors.
     pub(super) fn too_narrow(&self, s: &Lives, n: u32) -> Vec<(u32, String)> {
@@ -327,8 +361,8 @@ fn place(s: &mut Lives, a: &mut Asked, tk: u32) {
     }
 }
 /// What was there before the placeholder `i`, and by the relations from `start` on has to outlive it, has to live for
-/// ever.
-fn reach_back(s: &mut Lives, i: usize, start: usize) {
+/// ever. `late`: those are others at each call.
+fn reach_back(s: &mut Lives, i: usize, start: usize, late: &[u32]) {
     let (p, tk) = (s.placed[i].p, s.placed[i].tk);
     let mut l = vec![p];
     loop {
@@ -342,7 +376,7 @@ fn reach_back(s: &mut Lives, i: usize, start: usize) {
             break;
         }
     }
-    l.retain(|x| *x < p);
+    l.retain(|x| *x < p && !late.contains(x));
     for x in &l {
         if !s.placed.iter().any(|y| y.p == *x) {
             s.edge(*x, STATIC, tk, Why::Predicate);

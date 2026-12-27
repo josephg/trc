@@ -63,6 +63,8 @@ impl Fx<'_> {
                 });
                 fail(begins.map_or_else(|| self.with_stars(e.tk, &e.msg), |x| x.tok), e.msg)
             }
+            // This is said of the program: it is asked for here first, if no body goes so deep by itself.
+            Err(e) if e.msg.starts_with("overflow evaluating the requirement") => e.raise(),
             Err(e) => {
                 self.tell_wrong_move();
                 fail(e.tok, format!("{UNDECIDED}: {}", e.msg))

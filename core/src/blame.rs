@@ -144,9 +144,6 @@ impl Maker<'_, '_> {
         }
         self.inner = None;
         self.w.lives = lives;
-        if self.short && !out.is_empty() {
-            eprintln!("  WRONG: short");
-        }
         out
     }
     /// The place `n` of an own `Index`, whose index the events from .. to read: if it is changed, its base is borrowed
@@ -585,7 +582,9 @@ impl Maker<'_, '_> {
                     log,
                     root,
                     at,
-                    held || n == to && (n == root || first && !matches!(self.nodes[root as usize].el, El::Var(_))),
+                    held || n == to
+                        && !(e.k == K::Item && e.x == HOLDS_TOO)
+                        && (n == root || first && !matches!(self.nodes[root as usize].el, El::Var(_))),
                 );
             }
         }
