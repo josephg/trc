@@ -324,6 +324,7 @@ impl Vecs {
             self.avx |= has_avx(how) && g.target.arch == crate::target::Arch::X64;
             // Its registers are twice as wide and as many: not here.
             if how >> LEVEL & 7 >= 6 {
+                self.avx = false;
                 return;
             }
         }
