@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """operandfuzz.py --cc COMPILER [-n N] [-s SEED] [-j JOBS] [--flags FLAGS] [--keep DIR]: expressions with an operand whose type is known only later, against rustc.
 Program number i is one of the forms below with one of the types, without a generic fn around it or in one with one or two bounds that could tell the type. All of
-them: -s 0 -n 3300. What rustc does not take is `rejected`."""
+them: -s 0 -n 3162. From there on they are random: a quarter is one of these, the others have some forms in one fn, whose types are told only at its end, so that
+the compiler has to come back to the operators. What rustc does not take is `rejected`, and `ACCEPTED` if ours does."""
 import argparse, os, random, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 import rustversion  # rustc of the version that we follow
@@ -34,6 +35,9 @@ fn show<T: Debug>(x: T) { println!("{x:?}"); }
 fn pin<T>(_: &T, _: &T) {}
 fn same<T>(a: T, _: &T) -> T { a }
 fn bb<T>(x: T) -> T { std::hint::black_box(x) }
+use std::marker::PhantomData;
+fn of<T>(_: PhantomData<T>, x: T) -> T { x }
+fn told<T>(_: PhantomData<T>, _: &T) {}
 '''
 types={'u8':'7u8','i16':'-7i16','u32':'7u32','i64':'-7i64','u64':'1u64 << 40','u128':'5u128 << 70 | 3','i128':'-(5i128 << 70)','f32':'1.5f32','f64':'0.1f64','A':'A(4, 5)','B':'B(4, 5, 6)','G<i32>':'G(4, 5, 6)','F2':'F2(1.5, 2.5)','H':'H("x".into())','N':'N(4)',"&'static str":'"abc"','(i32, u8)':'(3, 4)'}
 ex='''show(3.cast() * b);
@@ -114,15 +118,32 @@ def wrap(kind, e, t, v):
     e=re.sub(r'\bb\b(?!\.clone|\()','b.clone()',e)
     e=e.replace('&b.clone()','&b').replace('let b.clone()','let b')
     return 'fn gen<T: %s>(b: T) where i32: I2<T>%s { %s }\nfn main() { gen::<%s>(%s); }\n' % (' + '.join(B), ', u16: I2<T>' * (kind == 2), e, t, v)
+def several(r):
+    """Some forms in one fn. `p` stands for the type of the operands, and is told at the end, in any order."""
+    first, body, last = '', '', []
+    for j in range(r.randint(1, 5)):
+        e, (t, v) = r.choice(plain), r.choice(likely)
+        first += f' let p{j} = PhantomData; let b{j}: {t} = {v};'
+        e = re.sub(r'(?<![\w.])(?:\d|[ni])\.cast\(\)|Default::default\(\)', lambda m: f'of(p{j}, {m[0]})', e)
+        body += f'    {{ let b = b{j}.clone(); {e} }}\n'
+        last.append(f' told(p{j}, &b{j});')
+    r.shuffle(last)
+    return f'fn main() {{\n   {first}\n{body}   {"".join(last)}\n}}\n'
+# Those that rustc takes so: `-x` and `!x` need the type at once, and a fn pointer has no closure that uses `p`.
+plain = [e for e in ex if not re.search(r'^fn g|= [-!]3|fn\(i32\)', e)]
+likely = [x for x in types.items() if x[0] not in ('(i32, u8)', "&'static str")] # these two have no operators
 all_ = [(k, e, t, v) for k in range(3) for e in ex for t, v in types.items()]
 random.Random(1).shuffle(all_)
 F = a.flags.split()
 def run(i):
-    k, e, t, v = all_[i % len(all_)]; n = os.path.join(T, f'o{i}'); src = pre + wrap(k, e, t, v)
+    r = random.Random(i); n = os.path.join(T, f'o{i}')
+    if i >= len(all_) and r.random() < .75: text = several(r)
+    else: text = wrap(*(all_[i] if i < len(all_) else r.choice(all_)))
+    src = pre + text
     open(n + '.rs', 'w').write(src)
     if subprocess.run(['rustc', '--edition', '2021', '-A', 'warnings', '-C', 'overflow-checks=on', '-C', 'debuginfo=0', n + '.rs', '-o', n + '.r'], capture_output=True, timeout=100).returncode:
         if subprocess.run([a.cc, *F, '--edition', '2021', n + '.rs', '-o', n + '.d'], capture_output=True, timeout=100).returncode == 1: return 'rejected', ''
-        return 'ACCEPTED', f'{i} {t}: {wrap(k, e, t, v)}'
+        return 'ACCEPTED', f'{i}: {text}'
     def out(f):
         try: r = subprocess.run([f], capture_output=True, timeout=10)
         except subprocess.TimeoutExpired: return 'HANG', 0
@@ -133,7 +154,7 @@ def run(i):
         if os.path.exists(n + f): os.remove(n + f)
     if got == want: return 'ok', ''
     if a.keep: os.makedirs(a.keep, exist_ok=True); open(f'{a.keep}/operand_{i}.rs', 'w').write(src)
-    return 'COMPILE' if c.returncode else 'DIFF', f'{i} {t}: {e}\n    rustc: {want}; ours: {got}'
+    return 'COMPILE' if c.returncode else 'DIFF', f'{i}: {text}\n    rustc: {want}; ours: {got}'
 with tempfile.TemporaryDirectory() as T, ThreadPoolExecutor(a.j) as p:
     d = {}
     for k, m in p.map(run, range(a.s, a.s + a.n)):
