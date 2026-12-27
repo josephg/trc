@@ -19,4 +19,10 @@ const KEPT: u16 = unsafe {
     (*p).1 = 4; //~ ERROR
     s.b.1
 };
+impl S { const fn place(&self) -> *mut u8 { &raw const self.a as *mut u8 } }
+const OF_A_METHOD: u8 = unsafe {
+    let s = S { a: 1, b: (2, 3) };
+    *s.place() = 5; //~ ERROR
+    s.a
+};
 fn main() {}

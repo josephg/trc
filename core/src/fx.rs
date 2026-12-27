@@ -15709,6 +15709,11 @@ impl<'g> Fx<'g> {
                             if self.incl {
                                 self.note_ref(v, by, e.ty());
                             }
+                            let v = if self.cmode && by == REF {
+                                self.not_written(v, e.ty())
+                            } else {
+                                v
+                            };
                             self.push_arg(E::new(pt, v));
                         } else if self.cls(pt) == Cls::Agg {
                             let d = self.memlocal(pt);
@@ -16180,6 +16185,11 @@ impl<'g> Fx<'g> {
         if self.incl {
             self.note_ref(v, adj, e.ty());
         }
+        let v = if self.cmode && adj == REF {
+            self.not_written(v, e.ty())
+        } else {
+            v
+        };
         E::new(self.ptr_to(c, adj), v)
     }
     /// The fn of an impl that a call of trait fn `f` on known type `x` means, if neither has other parameters: an
