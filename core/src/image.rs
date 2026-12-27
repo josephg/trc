@@ -571,14 +571,14 @@ fn forget_opaques(g: &G) {
             continue;
         }
         let own = i >= b.atys;
-        if own && g.told_by_const(i) || !own && (hidden - 1) & BASE < b.tys {
+        if own && g.told_by_const(i) || !own && Ty::of_bits(hidden - 1).base().bits() < b.tys {
             continue;
         }
         g.atys.at(i).hid = 0;
         below |= !own;
     }
     // Where `reveal` keeps what it found.
-    for t in if below { 0 } else { b.tys as usize }..g.tys.len() {
+    for t in (if below { 0 } else { b.tys }..g.tys.len() as u32).map(Ty::at) {
         if let Tk::Proj(it, _) = g.tys[t] {
             if g.opaque(it) && g.atys[it].hid == 0 {
                 g.appoff.set(t, 0);
@@ -593,7 +593,7 @@ fn opaque_impls(g: &G) -> Vec<(u32, u32)> {
     }
     let is_opaque = |i: &TImplId| {
         let x = &g.timpls[*i];
-        g.hasj(x.args) && matches!(g.tys[(g.trargs(x.tr, &x.args)[0] & BASE) as usize], Tk::Proj(it, _) if g.opaque(it))
+        g.hasj(x.args) && matches!(g.tys[g.trargs(x.tr, &x.args)[0].base()], Tk::Proj(it, _) if g.opaque(it))
     };
     g.own_timpls().filter(is_opaque).map(|i| (i.bits(), 0)).collect()
 }
@@ -643,13 +643,13 @@ fn close(g: &G) {
     };
     g.cbodies.lock().unwrap().retain(|_, k| !k.insts.iter().any(forgotten));
     let gp = |t: Ty| {
-        if t == NONE || t & BASE >= LOCAL {
+        if t == Ty::NONE || !t.base().is_row() {
             0
         } else {
-            g.gp.raw_get(t & BASE) & 128
+            g.gp.raw_get(t.base()) & 128
         }
     };
-    for t in b.tys as usize..g.tys.len() {
+    for t in (b.tys..g.tys.len() as u32).map(Ty::at) {
         let list = |a: u32, n: u32| g.tylist.slice(a as usize, n as usize).iter().fold(0, |x, t| x | gp(*t));
         let adt = |a: AdtId| if g.adts[a].vis != 0 { 128 } else { 0 };
         let h = match g.tys[t] {
@@ -666,7 +666,7 @@ fn close(g: &G) {
             | Tk::Dyn(_, e, _) => gp(e),
             _ => 0,
         };
-        g.gp.set(t, g.gp.raw_get(t as u32) & !(128 | 4 | 8 | 16) | h);
+        g.gp.set(t, g.gp.raw_get(t) & !(128 | 4 | 8 | 16) | h);
     }
     for i in b.fns.run((g.fns.len() - b.fns.row()) as u32) {
         let f = g.fns.at(i);
@@ -709,7 +709,7 @@ pub fn leave(g: &G, id: u64) {
         l.extend(
             binders
                 .chunks(2)
-                .map(|x| (Bound { tr: Asks::of_bits(x[0].0), args: x[0].1 }, x[1].0)),
+                .map(|x| (Bound { tr: Asks::of_bits(x[0].0), args: Ty::of_bits(x[0].1) }, x[1].0)),
         );
     }
     let log: &'static [(u32, u32)] = g.mac.log.iter().filter(|x| own(x.0)).copied().collect::<Vec<_>>().leak();
@@ -894,7 +894,7 @@ fn own_binders(g: &G) -> Vec<(u32, u32)> {
         .unwrap()
         .iter()
         .filter(|x| g.mine(x.1))
-        .map(|x| (x.0.tr.bits(), x.0.args, x.1))
+        .map(|x| (x.0.tr.bits(), x.0.args.bits(), x.1))
         .collect();
     if crate::inside() || found.is_empty() {
         return vec![];
@@ -904,7 +904,7 @@ fn own_binders(g: &G) -> Vec<(u32, u32)> {
         g.bounds
             .slice(from, g.bounds.len() - from)
             .iter()
-            .map(|b| (b.tr.bits(), b.args))
+            .map(|b| (b.tr.bits(), b.args.bits()))
             .collect()
     };
     found.retain(|x| written.contains(&(x.0, x.1)));
@@ -2057,7 +2057,7 @@ impl Image {
                 g.binders.lock().unwrap().extend(
                     i.binders
                         .chunks(2)
-                        .map(|x| (Bound { tr: Asks::of_bits(x[0].0), args: x[0].1 }, x[1].0)),
+                        .map(|x| (Bound { tr: Asks::of_bits(x[0].0), args: Ty::of_bits(x[0].1) }, x[1].0)),
                 );
             }
             if !i.kdefs.is_empty() {

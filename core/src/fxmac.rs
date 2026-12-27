@@ -443,7 +443,7 @@ impl<'g> Fx<'g> {
             self.err("expected `)`");
         }
         self.p = end + 1;
-        let m = if ty & LOCAL == 0 && mods(ty) == 0 && (is_int(ty) || ty == t::CHAR) {
+        let m = if !ty.is_local() && mods(ty) == 0 && (is_int(ty) || ty == t::CHAR) {
             u128::MAX >> (128 - 8 * g.layout(ty).size)
         } else {
             u128::MAX
@@ -476,7 +476,7 @@ impl<'g> Fx<'g> {
                 self.p += 1;
                 l.push((1, u128::MAX));
             } else {
-                if ty & LOCAL != 0 || !(is_int(ty) || ty == t::CHAR) {
+                if ty.is_local() || !(is_int(ty) || ty == t::CHAR) {
                     self.err("the type of a pattern type must be an integer or `char`");
                 }
                 let bits = 8 * self.g.layout(ty).size;

@@ -391,7 +391,7 @@ fn stricter(g: &G, im: &Impl, mine: Item, theirs: Item, mut types: Vec<(u32, u32
     if known.odd
         || lasting(g, bounds)
         || lasting(g, g.bounds.slice(x.b0 as usize, x.nb as usize))
-        || lasting(g, &[Bound { tr: x.tr.into(), args: 0 }])
+        || lasting(g, &[Bound { tr: x.tr.into(), args: t::UNIT }])
     {
         return;
     }

@@ -106,7 +106,7 @@ pub fn constant(g: &G, b: &Ir, r: Ref) -> Option<i64> {
     if k.op != op::ACONST {
         return None;
     }
-    Some(g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, k.b)) as usize].val)
+    Some(g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, Ty::of_bits(k.b))) as usize].val)
 }
 /// The bytes of the constant at address `r`.
 pub fn bytes<'a>(g: &'a G, b: &Ir, r: Ref, i: usize) -> Option<&'a [u8]> {
@@ -129,7 +129,7 @@ pub fn bytes<'a>(g: &'a G, b: &Ir, r: Ref, i: usize) -> Option<&'a [u8]> {
         TMP if b.insts[ri(r)].op == op::PICK => return bytes(g, b, b.insts[ri(r)].a, i),
         TMP if b.insts[ri(r)].op == op::ACADDR => {
             let k = b.insts[ri(r)];
-            crate::ceval::obj(g, crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, k.b)))
+            crate::ceval::obj(g, crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, Ty::of_bits(k.b))))
         }
         _ => return None,
     };
@@ -286,7 +286,7 @@ impl Cg<Arm64> {
             let k = if t == NONE {
                 0
             } else {
-                let t = g.inner(res(g, b.ltres, t));
+                let t = g.inner(res(g, b.ltres, Ty::of_bits(t)));
                 g.layout(t).kind
             };
             args.push((a, 0i32, k));
@@ -332,7 +332,7 @@ impl Cg<Arm64> {
         };
         let row = *self
             .insts
-            .entry((f.bits(), ps.first().copied().unwrap_or(0), ret))
+            .entry((f.bits(), ps.first().copied().unwrap_or(t::UNIT), ret))
             .or_insert_with(find);
         let Some((kinds, words)) = row else { return false };
         let (kinds, to) = kinds.split_once('>').unwrap();

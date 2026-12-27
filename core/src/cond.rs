@@ -209,10 +209,10 @@ impl Fx<'_> {
         }
         // What the trait of an associated type says of it.
         let me = self.trself(tr, args);
-        if me & LOCAL != 0 {
+        if me.is_local() {
             return true;
         }
-        let (Tk::Proj(it, a), 0) = (g.tys[(me & BASE) as usize], mods(me)) else {
+        let (Tk::Proj(it, a), 0) = (g.tys[me.base()], mods(me)) else {
             return false;
         };
         let x = g.atys[it];
@@ -221,7 +221,7 @@ impl Fx<'_> {
         }
         let (a, own) = self.own_split(it, a);
         let l = self.cmarks(item_head(g, it));
-        let at = |b: &Bound| matches!(g.tys[(g.bself(b) & BASE) as usize], Tk::Proj(i, _) if i == it);
+        let at = |b: &Bound| matches!(g.tys[g.bself(b).base()], Tk::Proj(i, _) if i == it);
         if !l.iter().any(|(_, b)| at(b)) {
             return false;
         }
