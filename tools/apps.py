@@ -61,7 +61,7 @@ os.environ.update(CARGO_HOME=f"{APPS}/cargo", DERUST_CACHE=f"{APPS}/std")
 import cratetests  # reads both
 import oneprocess
 
-LIST = f"{ROOT}/tests/apps.txt"
+LIST = os.environ.get("APPS_LIST", f"{ROOT}/tests/apps.txt")  # another one: a set that whoever works on the compiler has not seen
 TABLE = f"{ROOT}/tests/apps-results.tsv"
 HEAD = "# Programs and libraries that tools/apps.py builds: see there.\n"
 BUSY = os.path.expanduser("~/src/derust/busy")
