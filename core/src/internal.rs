@@ -109,9 +109,7 @@ fn fill_stack(below: &[u64; 64]) -> u64 {
 /// `guard` has made of a crash is known already, with its place.
 #[cold]
 pub fn remember(undecided: String) {
-    let said = undecided
-        .strip_prefix(crate::fail::INTERNAL)
-        .map_or(&undecided[..], |said| said.trim_start_matches(": "));
+    let said = without_head(&undecided);
     let is_crash = |known: &String| known.starts_with(said);
     if CRASHES.lock().unwrap_or_else(|e| e.into_inner()).iter().any(is_crash) {
         return;
@@ -120,6 +118,20 @@ pub fn remember(undecided: String) {
     if !all.iter().any(|known| known == said) {
         all.push(said.into());
     }
+}
+
+fn without_head(undecided: &str) -> &str {
+    undecided
+        .strip_prefix(crate::fail::INTERNAL)
+        .map_or(undecided, |said| said.trim_start_matches(": "))
+}
+
+/// The message `told` is the error that the compiler ends with: a later go may have found the same undecided thing
+/// again, which is not told a second time.
+#[cold]
+pub fn is_the_error(told: &str) {
+    let mut all = UNDECIDED.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|known| known != without_head(told));
 }
 
 /// All errors have been told, and the compiler would end with `code`. Tells the crashes, one line for each, and what
