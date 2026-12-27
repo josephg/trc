@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""vecfuzz.py --cc COMPILER [-n PROGRAMS] [-s SEED] [-j JOBS] [--keep DIR] : fns with many vectors at once, against rustc (x86-64, arm64).
+"""vecfuzz.py --cc COMPILER [-n PROGRAMS] [-s SEED] [-j JOBS] [--keep DIR] [--wasm] : fns with many vectors at once, against rustc (x86-64, arm64, wasm).
 
 Random fns with variables of `__m128i` and `__m256i`, with operations, loops, branches, calls that nobody takes in, copies through
 pointers, parts that are read and written alone, arrays and structs of vectors, and options of them. They see what
@@ -58,7 +58,29 @@ two!(_mm_add_epi8 vaddq_u8 same same  _mm_sub_epi16 vsubq_u16 vreinterpretq_u16_
 #[inline(never)] unsafe fn far128(x: __m128i, y: &__m128i) -> __m128i { _mm_xor_si128(_mm_add_epi8(x, *y), _mm_set1_epi16(77)) }
 #[inline(never)] unsafe fn change(x: *mut u8, n: usize) { for i in 0..n { *x.add(i) = (*x.add(i)).wrapping_mul(3).wrapping_add(i as u8); } }
 """
+# On wasm the same, with `v128`.
+WASM = """#![allow(unused, unsafe_op_in_unsafe_fn, unused_unsafe, non_camel_case_types)]
+use std::arch::wasm32::*;
+type __m128i = v128;
+macro_rules! two { ($($n:ident $f:ident)*) => { $( #[inline] unsafe fn $n(a: v128, b: v128) -> v128 { $f(a, b) } )* } }
+two!(_mm_add_epi8 u8x16_add  _mm_sub_epi16 u16x8_sub  _mm_add_epi32 u32x4_add  _mm_sub_epi64 u64x2_sub  _mm_cmpeq_epi8 u8x16_eq  _mm_cmpgt_epi16 i16x8_gt  _mm_max_epu8 u8x16_max
+     _mm_min_epi16 i16x8_min  _mm_madd_epi16 i32x4_dot_i16x8  _mm_mullo_epi16 u16x8_mul  _mm_packus_epi16 u8x16_narrow_i16x8  _mm_adds_epu8 u8x16_add_sat  _mm_avg_epu8 u8x16_avgr
+     _mm_sad_epu8 u8x16_sub_sat  _mm_and_si128 v128_and  _mm_or_si128 v128_or  _mm_xor_si128 v128_xor  _mm_andnot_si128 v128_andnot);
+#[inline] unsafe fn _mm_unpacklo_epi8(a: v128, b: v128) -> v128 { u8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(a, b) }
+#[inline] unsafe fn _mm_unpackhi_epi16(a: v128, b: v128) -> v128 { u16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(a, b) }
+#[inline] unsafe fn _mm_set1_epi8(x: i8) -> v128 { i8x16_splat(x) }
+#[inline] unsafe fn _mm_set1_epi16(x: i16) -> v128 { i16x8_splat(x) }
+#[inline] unsafe fn _mm_set1_epi32(x: i32) -> v128 { i32x4_splat(x) }
+#[inline] unsafe fn _mm_shuffle_epi32<const N: i32>(a: v128) -> v128 { if N & 1 == 0 { u32x4_shuffle::<3, 1, 0, 2>(a, a) } else { u8x16_swizzle(a, u8x16_splat(5)) } }
+#[inline] unsafe fn _mm_slli_epi32<const N: i32>(a: v128) -> v128 { u32x4_shl(a, N as u32) }
+#[inline] unsafe fn _mm_loadu_si128(p: *const v128) -> v128 { v128_load(p) }
+#[inline] unsafe fn _mm_storeu_si128(p: *mut v128, a: v128) { v128_store(p, a) }
+#[inline] unsafe fn _mm_movemask_epi8(a: v128) -> i32 { u8x16_bitmask(a) as i32 }
+""" + ARM[ARM.index("#[derive(Clone, Copy)] struct Pair128"):]
 IS_ARM = os.uname().machine in ("arm64", "aarch64")
+IS_WASM = "--wasm" in sys.argv
+IS_SMALL = IS_ARM or IS_WASM  # vectors of 16 bytes only
+TARGET = ["--target", "wasm32-wasip1"] if IS_WASM else []
 OPS = ["add_epi8", "sub_epi16", "add_epi32", "sub_epi64", "cmpeq_epi8", "cmpgt_epi16", "max_epu8", "min_epi16", "unpacklo_epi8", "unpackhi_epi16", "madd_epi16", "mullo_epi16",
        "packus_epi16", "adds_epu8", "avg_epu8", "sad_epu8"]
 
@@ -104,7 +126,7 @@ class Fn:
         self.count = chance.randint(2, 14)
         self.lines = []
         self.depth = 0
-        self.asking = not IS_ARM and chance.random() < 0.35
+        self.asking = not IS_SMALL and chance.random() < 0.35
         self.plain = chance.random() < 0.3  # AVX without saying so, as in the generic code of memchr
 
     def v(self):
@@ -229,8 +251,8 @@ class Fn:
 
 def program(seed):
     chance = random.Random(seed)
-    fns = [Fn(chance, f"f{i}", 128 if IS_ARM else chance.choice([128, 256])) for i in range(6)]
-    text = (ARM if IS_ARM else HEAD) + "".join(f.text() for f in fns)
+    fns = [Fn(chance, f"f{i}", 128 if IS_SMALL else chance.choice([128, 256])) for i in range(6)]
+    text = (WASM if IS_WASM else ARM if IS_ARM else HEAD) + "".join(f.text() for f in fns)
     calls = "\n".join(f"        let r = {f.name}(&mut mem, i.wrapping_mul({chance.getrandbits(32) | 1}){', avx' if f.asking else ''}); println!(\"{f.name} {{i}} {{r:x}}\");" for f in fns)
     only = "\n".join(f"        if !avx {{ s ^= {f.name}(&mut mem, 77, avx); }}" for f in fns if f.asking)
     return text + f"fn main() {{ unsafe {{\n    let avx = std::env::args().count() == 1; let mut s = 0u64;\n    let mut mem = [0u8; 64]; for i in 0..64 {{ mem[i] = (i * 37 + {seed % 251}) as u8; }}\n{only}\n    if !avx {{ println!(\"{{s:x}}\"); return; }}\n    for i in 1..12u64 {{\n{calls}\n    }}\n}} }}\n"
@@ -238,10 +260,10 @@ def program(seed):
 
 def outcome(command, source, folder, name):
     program_file = f"{folder}/{name}"
-    made = subprocess.run([*command, "--edition", "2021", source, "-o", program_file], capture_output=True, text=True, timeout=120)
+    made = subprocess.run([*command, *TARGET, "--edition", "2021", source, "-o", program_file], capture_output=True, text=True, timeout=120)
     if made.returncode:
         return "does not compile: " + made.stderr[:600]
-    ran = subprocess.run([program_file], capture_output=True, text=True, timeout=60)
+    ran = subprocess.run([*(["wasmtime", "run"] if IS_WASM else []), program_file], capture_output=True, text=True, timeout=60)
     return ran.stdout + (f"exit {ran.returncode}: {ran.stderr[:300]}" if ran.returncode else "")
 
 
@@ -250,12 +272,12 @@ def one(compiler, seed, keep):
         source = f"{folder}/main.rs"
         with open(source, "w") as f:
             f.write(program(seed))
-        expected = outcome(["rustc", "-O", "-Awarnings"], source, folder, "rustc")
+        expected = outcome(["rustc", "-O", "-Awarnings", *(["-C", "target-feature=+simd128"] if IS_WASM else [])], source, folder, "rustc")
         if expected.startswith("does not"):
             return [f"{seed}: rustc {expected}"]
         wrong = []
-        without = subprocess.run([f"{folder}/rustc", "x"], capture_output=True, text=True).stdout
-        for i, way in enumerate(w for w in WAYS if not (IS_ARM and "target-cpu=x86-64-v3" in w)):
+        without = "" if IS_SMALL else subprocess.run([f"{folder}/rustc", "x"], capture_output=True, text=True).stdout
+        for i, way in enumerate(w for w in WAYS if not (IS_SMALL and "target-cpu=x86-64-v3" in w)):
             found = outcome([compiler, *way], source, folder, f"ours{i}")
             # Slow, so for two ways only.
             if "avx: bool" in program(seed) and way in (WAYS[0], WAYS[3]) and not found.startswith("does not"):
@@ -278,10 +300,11 @@ def main():
     parser.add_argument("-s", type=int, default=1)
     parser.add_argument("-j", type=int, default=4)
     parser.add_argument("--keep")
+    parser.add_argument("--wasm", action="store_true", help="programs for wasm32-wasip1, which wasmtime runs")
     parser.add_argument("--tmp")
     args = parser.parse_args()
-    if not IS_ARM and (sys.platform != "linux" or "avx2" not in open("/proc/cpuinfo").read()):
-        return print("NOT RUN: vecfuzz: only on arm64, or x86-64 Linux with AVX2")
+    if not IS_SMALL and (sys.platform != "linux" or "avx2" not in open("/proc/cpuinfo").read()):
+        return print("NOT RUN: vecfuzz: only on arm64, x86-64 Linux with AVX2, or with --wasm")
     compiler = os.path.abspath(args.cc)
     if args.tmp:
         tempfile.tempdir = os.path.abspath(args.tmp)
@@ -290,7 +313,7 @@ def main():
     TRACE = f"{tools.name}/trace"
     with open(f"{TRACE}.c", "w") as f:
         f.write(TRACER)
-    if not IS_ARM:
+    if not IS_SMALL:
         subprocess.run(["cc", "-O1", "-w", "-D_GNU_SOURCE", "-include", "signal.h", f"{TRACE}.c", "-o", TRACE], check=True)
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
         found = list(pool.map(lambda s: one(compiler, s, args.keep), range(args.s, args.s + args.n)))

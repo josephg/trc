@@ -914,9 +914,7 @@ pub struct Fx<'g> {
     let_types: Vec<(u32, Ty)>,
     /// The `;` behind the last expression of a block, which would be its value without that, and the type of it.
     given_up: Vec<(u32, Ty)>,
-    /// The right operand of an operator of the language that is of another type than the left one: where it begins, and
-    /// the type that it should have.
-    pub right_operand: Option<(u32, Ty)>,
+    pub right_operand: Option<operands::Misfit>,
     /// What the call that was looked at last takes.
     taken: Option<arguments::Taken>,
     origins: Vec<annotations::Origin>,
@@ -4111,7 +4109,7 @@ impl<'g> Fx<'g> {
             }
         }
         if a & LOCAL == 0 && sign.is_none() {
-            g.unmet(Written::at(tk), tr, a).raise();
+            self.with_impls(g.unmet(Written::at(tk), tr, a)).raise();
         }
         // The arguments of the trait, but not one that is `Self` by default.
         let others: Vec<Ty> = match self.lk_any(self.sh(a)) {
@@ -4148,12 +4146,28 @@ impl<'g> Fx<'g> {
         if let (true, Some(_), [other]) =
             (compares && me & LOCAL == 0 && (self.prim(me) || self.says(tr.into(), me)), &sign, &others[..])
         {
-            mismatched(tk + 1, format!("expected `{}`, found `{other}`", self.tn(me)));
+            let mut e = match index(1) {
+                Some(right) => self.unlike(0, me, right),
+                None => mismatched(tk + 1, format!("expected `{}`, found `{other}`", self.tn(me))),
+            };
+            e.tok = tk + 1;
+            e.raise();
+        }
+        if let (true, Some(_), Some(right)) = (compares, &sign, index(1)) {
+            if let Some(e) = self.compares_reference(tk, tr, me, right) {
+                self.with_impls(e).raise();
+            }
         }
         if let Some(sign) = sign.filter(|_| !self.implements_any(tr, me)) {
             crate::wording::no_operator(g, tk, tr, &sign, &self.tn(me), &others).raise();
         }
-        g.unmet_error(Written::at(tk), tr, &self.tn(me), &others).raise()
+        let e = self.with_impls(g.unmet_error(Written::at(tk), tr, &self.tn(me), &others));
+        let known = self.norm(me, false);
+        if known & LOCAL == 0 {
+            e.about(known).raise()
+        } else {
+            e.raise()
+        }
     }
     /// Fails if the fn whose parameters are at `sig` is that of an impl and asks more of `me` than that of the trait.
     #[cold]

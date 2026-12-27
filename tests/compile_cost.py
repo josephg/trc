@@ -24,6 +24,8 @@ import realcost  # noqa: E402
 
 # Said in the measured call alone, as when the file was written: libraries and images are made as people have them.
 os.environ.pop("DERUST_BORROWCK", None)
+# quick.py sets it for every step: its self-checks cost 0.7 to 2.2 %, and nobody who compiles has them.
+os.environ.pop("DERUST_STRICT", None)
 WITHOUT = ["-C", "borrowck=no"]
 
 KNOWN = f"{HERE}/compile_cost.txt"

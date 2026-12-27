@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""A page to watch the queue of the machine for tests (tools/turn.py): what runs, what waits and why, what is done.
+"""A page to watch the queues of the machines for tests (tools/turn.py): what runs, what waits and why, what is done.
 Runs on that machine, for 127.0.0.1 alone; tools/queueview.sh starts it and opens the way to it. queueview.py [PORT]"""
-import functools, http.server, json, os, re, shutil, sys, threading, time, urllib.parse
+import functools, http.server, json, os, re, shutil, socket, sys, threading, time, urllib.parse
 
-DIR = os.environ.get("DERUST_LOCKS") or os.path.expanduser("~/src/derust/target")
+DIR = os.path.realpath(os.environ.get("DERUST_LOCKS") or os.path.expanduser("~/src/derust/target"))  # on simbox behind a link
 # As in tools/turn.py: seconds until a timing that waits stops the others, and those that timings have in a row, and until short jobs start all the same.
 DRAIN, ROW, FILL = (int(os.environ.get("QUIET_" + n) or d) for n, d in (("DRAINS", 1200), ("ROW", 2700), ("FILL", 300)))
 HOME = os.path.realpath(os.path.expanduser("~/src/derust"))
@@ -187,13 +187,14 @@ def many(jobs):
         lines = [line for line in text[total.end() if total else 0 :].splitlines() if re.match(r"(ok|fails|out) +\S+ +\d|\S+: apps\.py ends", line)]
         counts = {}
         for line in lines:
-            for what in [line.split()[0] if re.match("ok|fails|out", line) else "not compared", *re.findall(r"engine: (right|wrong|not tried)", line)]:
-                what = "engine " + what if what in ("right", "wrong", "not tried") else what
+            for what in [line.split()[0] if re.match("ok|fails|out", line) else "not compared", *re.findall(r"engine: (right|wrong|now and then|not tried)", line)]:
+                what = "engine " + what if what in ("right", "wrong", "now and then", "not tried") else what
                 counts[what] = counts.get(what, 0) + 1
         done, of = len(lines), int(total[1]) if total else 0
         shown = dict(run, total=of, done=done, counts=counts, short=shorten(run["command"]), who=whose(run["name"], run["folder"], run["command"], ""), kind="many programs", cores=0, arrived=run["start"], cpu=0)
         if now - run["seen"] < 5:
-            alive.append(dict(shown, jobs=begun_by(run, jobs)))
+            last = text.rstrip().rpartition("\n")[2]
+            alive.append(dict(shown, jobs=begun_by(run, jobs), note=last[3:] if last.startswith("-- waits") else ""))
             continue
         later = next((other for other in runs[i + 1 :] if other["work"] == run["work"]), None)
         whole = total and done >= of
@@ -206,7 +207,7 @@ def many(jobs):
 
 def allowed(file):
     """Only what lies in our own folders is shown."""
-    return os.path.realpath(file).startswith((HOME + "/", os.path.realpath(DIR) + "/", "/scratch/derust/"))
+    return os.path.realpath(file).startswith((HOME + "/", os.path.realpath(DIR) + "/", "/scratch/"))
 
 
 def output(name, since, inode):
@@ -265,21 +266,31 @@ def phase(now, running, timings, done):
         if later:
             lines.append([f"{len(later)} more came later and wait{'s' * (len(later) == 1)} for the next round, 20 minutes after this one at the earliest"])
         return "Running benchmarks", lines + ([["probably in about ", {"left": free}, " (a guess, by earlier runs and time limits)"]] if free is not None else [])
-    came = [max(t["arrived"], last) for t in timings]
     in_row = first and now - first < ROW and any(int(t["arrived"]) <= first for t in timings)
-    if timings and (in_row or min(came) + DRAIN <= now):
+    away = os.path.exists(DIR + "/elsewhere") and now - os.path.getmtime(DIR + "/elsewhere") < 100
+    came = [max(t["arrived"], last) for t in timings if t["given"] or not away]  # the others stop nobody: see `timings` in tools/turn.py
+    if timings and (in_row or came and min(came) + DRAIN <= now):
         lines = [[f"for {timings[0]['who']}, {timings[0]['short']}, which waits for ", {"since": timings[0]["arrived"]}]]
         if running:
             for pid, since in (x.split() for x in read(DIR + "/idle").splitlines()):
                 still = next((r for r in running if r["id"].endswith("." + pid)), None)
                 if still and now - os.path.getmtime(DIR + "/idle") < 60:
                     lines.append([{"bad": f"{still['who']}, {still['short'][:70]}, has used no processor time for "}, {"since": int(since)}, {"bad": "; after 5 minutes it is ended"}])
-            lines.append([f"{len(running)} running job{'s' * (len(running) > 1)} must end first, {'only short ones start meanwhile' if not in_row and now - min(came) - DRAIN >= FILL else 'no other starts'}; the longest is {running[0]['who']}, {running[0]['short']}, for ", {"since": running[0]["start"]}])
+            lines.append([f"{len(running)} running job{'s' * (len(running) > 1)} must end first, {'only short ones start meanwhile' if not in_row and came and now - min(came) - DRAIN >= FILL else 'no other starts'}; the longest is {running[0]['who']}, {running[0]['short']}, for ", {"since": running[0]["start"]}])
         if timings[1:]:
             lines.append([f"then {len(timings) - 1} more: " + "; ".join(f"{t['who']}, {t['short']}" for t in timings[1:])])
         return "Draining for benchmarks", lines
+    if timings and not came:
+        wait = [f"{len(timings)} benchmark{'s wait' if len(timings) > 1 else ' waits'} until this machine is free by itself: simbox takes them now, so they stop nobody here"]
+        return ("Running tests" if running else "Idle"), ([[f"{len(running)} job{'s' * (len(running) > 1)}"]] if running else []) + [wait]
     wait = [f"{len(timings)} benchmark{'s wait' if len(timings) > 1 else ' waits'}: draining for them begins in ", {"left": min(came) + DRAIN}, " at the latest, sooner if the machine gets free"] if timings else ["no benchmark is waiting"]
     return ("Running tests" if running else "Idle"), ([[f"{len(running)} job{'s' * (len(running) > 1)}"]] if running else []) + [wait]
+
+
+@functools.lru_cache
+def processor():
+    name = re.search(r"model name\s*: (.*)", read("/proc/cpuinfo"))
+    return re.sub(r" \d+-Core Processor", "", name[1]) if name else ""
 
 
 measured = [0.0, 0.0, 0.0]  # time, processor time until then, cores at work since the time before
@@ -304,8 +315,9 @@ def state():
             waiting_pids.add(pid)
             if pid in alive:
                 s = alive[pid]
-                rank = "later" if ticket.startswith("z") else "goes first" if folder == "queue" and ticket.startswith("00") else ""
-                found.append(job(s["kind"], s["folder"], s["command"], s["name"], ticket, read(f"{DIR}/{folder}/{ticket}"), id=ticket, arrived=arrival(ticket), note=rank, pid=pid, parent=s["parent"]))
+                cores, _, given = read(f"{DIR}/{folder}/{ticket}").partition(" ")
+                rank = "given to " + os.uname().nodename if given else "later" if ticket.startswith("z") else "goes first" if folder == "queue" and ticket.startswith("00") else ""
+                found.append(job(s["kind"], s["folder"], s["command"], s["name"], ticket, cores, given=given, id=ticket, arrived=arrival(ticket), note=rank, pid=pid, parent=s["parent"]))
     for pid, s in alive.items():
         if pid in waiting_pids or not holds(pid, "machine.lock"):
             continue
@@ -338,86 +350,127 @@ def state():
         elif running and memory["MemAvailable"] < 12:
             why = "Less than 12 GB of memory are free. Nothing new starts until there are."
     disks = {d: shutil.disk_usage(d).free / 2**30 for d in ("/scratch", "/home") if os.path.isdir(d)}
-    return dict(now=now, host=os.uname().nodename, many=runs, title=title, lines=lines, running=running, waiting=timings + waiting + pausing, why=why, cores=cores, used=used, busy=at_work(),
+    return dict(now=now, host=os.uname().nodename, processor=processor(), many=runs, title=title, lines=lines, running=running, waiting=timings + waiting + pausing, why=why, cores=cores, used=used, busy=at_work(),
                 load=os.getloadavg()[0], free=memory["MemAvailable"], memory=memory["MemTotal"], disks=disks, done=done)
 
 
 PAGE = """<!DOCTYPE html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Queue</title><style>
 :root { color-scheme: light dark; --dim: light-dark(#666, #999); --line: light-dark(#ddd, #333); --bad: light-dark(#b3261e, #ff8a80); --good: light-dark(#2e7d32, #81c784) }
-body { font: 15px/1.45 system-ui, sans-serif; max-width: 1000px; margin: 1.2em auto; padding: 0 1em } h1 { font-size: 2em; line-height: 1.2; margin: .2em 0 } #lines { font-size: 1.15em; margin-bottom: 1em; overflow-wrap: anywhere } #lines b { font-variant-numeric: tabular-nums } h2 { font-size: 1em; margin: 1.6em 0 .3em }
-.dim, .job small { color: var(--dim) } .bad { color: var(--bad) } #why { font-weight: 600; margin: .3em 0 }
+body { font: 15px/1.45 system-ui, sans-serif; max-width: 1000px; margin: 0 auto; padding: 0 1em }
+#all { position: sticky; top: 0; background: Canvas; padding: .6em 0; border-bottom: 1px solid var(--line); z-index: 1 } #all a { color: inherit; margin-right: 2em; display: inline-block; text-decoration: none } .machine { container-type: inline-size; scroll-margin-top: 3em; margin-top: 1em }
+@media (min-width: 1400px) { body { max-width: 1900px } #machines { display: grid; grid-template-columns: 1fr 1fr; gap: 0 2.5em } }
+ h1 { font-size: 2em; line-height: 1.2; margin: .2em 0 } .lines { font-size: 1.15em; margin-bottom: 1em; overflow-wrap: anywhere } .lines b { font-variant-numeric: tabular-nums } h2 { font-size: 1em; margin: 1.6em 0 .3em }
+.dim, .job small { color: var(--dim) } .bad { color: var(--bad) } .why { font-weight: 600; margin: .3em 0 }
 .job { display: grid; grid-template-columns: 11em 1fr 18em; gap: 0 1em; padding: .4em 0; border-top: 1px solid var(--line); cursor: pointer }
-.job small { display: block } .job code { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap } .job.open code { white-space: pre-wrap; overflow-wrap: anywhere }
-#many .bar { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; margin: .3em 0; grid-column: 1 / 4 } .bar i { display: block; height: 100%; background: var(--good) }
+.job small { display: block } .job small.bad { color: var(--bad) } .job code { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap } .job.open code { white-space: pre-wrap; overflow-wrap: anywhere }
+.many .bar { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; margin: .3em 0; grid-column: 1 / 4 } .bar i { display: block; height: 100%; background: var(--good) }
 dialog { width: min(1100px, 96vw); height: 92vh; max-width: none; max-height: none; box-sizing: border-box; border: 1px solid var(--line); border-radius: 8px; padding: 0 } dialog[open] { display: flex; flex-direction: column } dialog::backdrop { background: #0008 }
 #top { padding: .7em 1em; border-bottom: 1px solid var(--line); overflow-wrap: anywhere } #top button { float: right; font: inherit; margin-left: 1em } #what { max-height: 6em; overflow: auto; font: 12px/1.4 ui-monospace, monospace; color: var(--dim) }
 #info { padding: .5em 1em; border-bottom: 1px solid var(--line); font-size: 14px; max-height: 40%; overflow: auto } #info:empty { display: none } #info a { text-decoration: underline; cursor: pointer }
 #text { outline: none; flex: 1; overflow: auto; margin: 0; padding: .7em 1em; font: 12px/1.45 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere }
 .time a { font-size: 13px; text-decoration: underline }
-.time { text-align: right; font-variant-numeric: tabular-nums } @media (max-width: 700px) { .job { grid-template-columns: 1fr auto } .job code { grid-column: 1 / 3; grid-row: 2 } }
-</style><div id="host" class="dim">Queue</div><h1 id="title"></h1><div id="lines"></div><div id="machine" class="dim"></div><h2 id="m"></h2><div id="many"></div><h2 id="r"></h2><div id="running"></div><h2 id="w"></h2><div id="why"></div><div id="waiting"></div>
-<h2>Last finished</h2><div id="done"></div>
+.time { text-align: right; font-variant-numeric: tabular-nums } @container (max-width: 700px) { .job { grid-template-columns: 1fr auto } .job code { grid-column: 1 / 3; grid-row: 2 } }
+</style><div id="all"></div><div id="machines"></div>
+<template id="new"><div class="host dim"></div><h1 class="title"></h1><div class="lines"></div><div class="state dim"></div><h2 class="m"></h2><div class="many"></div><h2 class="r"></h2><div class="running"></div><h2 class="w"></h2><div class="why"></div><div class="waiting"></div><h2>Last finished</h2><div class="done"></div></template>
 <dialog id="one"><div id="top"><button onclick="$('one').close()">Close</button><b id="name"></b> <span id="how" class="dim"></span><div id="what"></div></div><div id="info"></div><pre id="text" tabindex="0"></pre></dialog><script>
 const $ = id => document.getElementById(id)
 const span = s => (s = Math.max(0, Math.round(s)), s < 60 ? s + " s" : s < 3600 ? Math.floor(s / 60) + " min " + s % 60 + " s" : Math.floor(s / 3600) + " h " + Math.floor(s % 3600 / 60) + " min")
 function add(to, tag, text, cls) { const e = to.appendChild(document.createElement(tag)); e.textContent = text; if (cls) e.className = cls; return e }
+const clock = t => (t = Math.max(0, Math.round(t)), (t >= 3600 ? Math.floor(t / 3600) + ":" + String(Math.floor(t % 3600 / 60)).padStart(2, "0") : Math.floor(t / 60)) + ":" + String(t % 60).padStart(2, "0"))
+const at = t => new Date(t * 1000).toTimeString().slice(0, 5)
+let leafAnswers = false
+// One machine: its part of the page, and what the server there says every two seconds.
+function machine(name, base) {
+const box = $("machines").appendChild(document.createElement("section")); box.className = "machine"; box.id = name; box.append($("new").content.cloneNode(true))
+const part = x => box.querySelector("." + x), link = add($("all"), "a", name); link.href = "#" + name
+const me = { name, base, inform, doing, jobs: () => s ? [...s.many, ...s.running, ...s.waiting, ...s.done] : [] }
+part("title").textContent = name
+function tell() {
+  if (name == "leaf") leafAnswers = !!s
+  link.textContent = s ? `${name}: ${s.title}, ${s.busy.toFixed(0)} of ${s.cores} cores at work, ${s.running.length} running, ${s.waiting.length} waiting` : `${name}: no answer` }
 function show(id, jobs, times) {
-  const box = $(id); box.textContent = ""
+  const box = part(id); box.textContent = ""
   if (!jobs.length) add(box, "div", "nothing", "dim")
   for (const j of jobs) {
     const row = add(box, "div", "", "job")
-    add(add(row, "div", j.who), "small", (j.kind || "") + (j.cores && j.kind != "timing alone" ? ", " + j.cores + (j.cores > 1 ? " cores" : " core") : "") + (j.note ? ", " + j.note : ""))
+    add(add(row, "div", j.who), "small", "on " + name + (j.kind ? ", " + j.kind : "") + (j.cores && j.kind != "timing alone" ? ", " + j.cores + (j.cores > 1 ? " cores" : " core") : "") + (j.note ? ", " + j.note : ""))
+    if (name == "simbox" && leafAnswers && ["busy", "build"].includes(j.kind) && id != "done") add(row.firstChild, "small", "tests belong on leaf", "bad")
     add(row, "code", j.short).title = j.command + "\\n" + j.folder
     const [big, small, bad] = times(j), t = add(row, "div", big, bad ? "time bad" : "time"); add(t, "small", small)
-    row.onclick = () => { if (!String(getSelection())) look(j) }
+    row.onclick = () => { if (!String(getSelection())) look(j, me) }
     if (j.next) {
       const to = [...s.many, ...s.done].find(x => x.id == j.next)
-      if (to) add(t, "a", "goes on as " + to.short).onclick = e => { e.stopPropagation(); look(to) }
+      if (to) add(t, "a", "goes on as " + to.short).onclick = e => { e.stopPropagation(); look(to, me) }
     }
     if (id == "many" && j.total) add(add(row, "div", "", "bar"), "i", "").style.width = 100 * j.done / j.total + "%"
   }
 }
-let s, got
+let s = null, got
 // The clock of that machine, which goes on between two answers.
 const now = () => s.now + (performance.now() - got) / 1000
-const clock = t => (t = Math.max(0, Math.round(t)), (t >= 3600 ? Math.floor(t / 3600) + ":" + String(Math.floor(t % 3600 / 60)).padStart(2, "0") : Math.floor(t / 60)) + ":" + String(t % 60).padStart(2, "0"))
 function head() {
   if (!s || String(getSelection())) return
-  $("title").textContent = s.title; $("lines").textContent = ""
+  part("title").textContent = s.title; part("lines").textContent = ""
   for (const line of s.lines) {
-    const row = add($("lines"), "div", "")
+    const row = add(part("lines"), "div", "")
     for (const p of line) typeof p == "string" ? row.append(p) : p.bad ? add(row, "span", p.bad, "bad") : add(row, "b", clock(p.left ? p.left - now() : now() - p.since))
   }
 }
 setInterval(head, 1000)
 const waited = j => "waited " + span(j.start - j.arrived)
 function draw() {
-  $("host").textContent = "Queue of " + s.host; document.title = s.title + " - " + s.host; head()
-  $("machine").textContent = `${s.busy.toFixed(0)} of ${s.cores} cores at work, jobs have asked for ${s.used}, load ${s.load.toFixed(1)}, ${s.free.toFixed(0)} of ${s.memory.toFixed(0)} GB memory free, ` + Object.entries(s.disks).map(([d, g]) => `${d} ${g.toFixed(0)} GB free`).join(", ")
-  $("r").textContent = `Running (${s.running.length})`; $("w").textContent = `Waiting (${s.waiting.length})`; $("why").textContent = s.why
-  $("m").textContent = s.many.length ? "Runs over many programs" : ""
+  part("host").textContent = "Queue of " + name + (s.processor ? ", " + s.processor : ""); head(); tell()
+  part("state").textContent = `${s.busy.toFixed(0)} of ${s.cores} cores at work, jobs have asked for ${s.used}, load ${s.load.toFixed(1)}, ${s.free.toFixed(0)} of ${s.memory.toFixed(0)} GB memory free, ` + Object.entries(s.disks).map(([d, g]) => `${d} ${g.toFixed(0)} GB free`).join(", ")
+  part("r").textContent = `Running (${s.running.length})`; part("w").textContent = `Waiting (${s.waiting.length})`; part("why").textContent = s.why
+  part("m").textContent = s.many.length ? "Runs over many programs" : ""
   show("many", s.many, j => [doing(j), `${j.done} of ${j.total || "?"} done` + (j.done ? ": " + Object.entries(j.counts).map(([k, n]) => n + " " + k).join(", ") : "") + (left(j) && ", " + left(j)) + ", begun at " + at(j.start)])
-  if (!s.many.length) $("many").textContent = ""
+  if (!s.many.length) part("many").textContent = ""
   show("running", s.running, j => ["runs " + span(s.now - j.start), waited(j)])
   show("waiting", s.waiting, j => ["waits " + span(s.now - j.arrived), ""])
   show("done", s.done, j => [j.end ? "ran " + span(j.end - j.start) : "end not known", (j.how ? j.how : j.code == "killed" ? "killed, " : j.code != "0" ? "exit code " + j.code + ", " : "") + (j.how ? "" : waited(j)) + (j.cpu ? ", used " + (j.cpu / Math.max(1, j.end - j.start)).toFixed(1) + " cores" : "") + (j.end ? ", ended " + new Date(j.end * 1000).toTimeString().slice(0, 5) : ""), j.code != "0"])
 }
+// What a run over many programs does now: its time is mostly spent in line.
+function doing(j) {
+  const work = j.jobs.filter(x => x.start), wait = j.jobs.filter(x => !x.start)
+  if (j.note) return j.note
+  if (work.length) return "at work on " + (work.map(x => x.on).filter(x => x).join(", ") || "its next program")
+  return wait.length ? "waiting for the machine for " + span(s.now - Math.min(...wait.map(x => x.arrived))) : "getting ready"
+}
+function inform(id) {
+  const j = s && s.many.find(x => x.id == id)
+  const box = $("info"); box.textContent = ""
+  if (!j || !j.jobs) return
+  add(box, "div", `Runs programs of crates.io one after the other, in jobs of the queue: ${j.done} of ${j.total || "?"} done, ${doing(j)}. A line below for each program that is done.`)
+  for (const x of j.jobs) {
+    const row = add(box, "div", "")
+    add(row, "a", "job " + x.id.split(".").pop()).onclick = () => { const to = [...s.running, ...s.waiting].find(y => y.id == x.id); if (to) look(to, me) }
+    row.append(x.start ? ` runs since ${at(x.start)} (${span(s.now - x.start)})${x.on ? ", at " + x.on : ""}` : ` waits in line since ${at(x.arrived)} (${span(s.now - x.arrived)})`)
+  }
+}
+const left = j => j.done >= 5 && j.done < j.total ? "about " + span((s.now - j.start) / j.done * (j.total - j.done)) + " more (a guess)" : ""
+async function tick() {
+  try { s = await (await fetch(base + "state", { signal: AbortSignal.timeout(8000) })).json(); got = performance.now(); if (location.hash && !$("one").open) { const j = me.jobs().find(x => x.id && "#" + name + "/" + x.id == location.hash); if (j) look(j, me) } if (!String(getSelection())) draw() }
+  catch (e) { s = null; part("title").textContent = name + " does not answer"; part("lines").textContent = ""; for (const x of ["host", "state", "m", "many", "r", "running", "w", "why", "waiting", "done"]) part(x).textContent = ""; tell() }
+  setTimeout(tick, 2000)
+}
+tick()
+}
 // The output of one job. It follows the end, unless one has scrolled up.
-let seen, next, inode, failed
-function look(j) {
-  seen = j; next = inode = -1; $("text").textContent = ""; $("how").textContent = ""
-  $("name").textContent = j.who + ": " + j.short; $("what").textContent = j.command + "\\n" + j.folder; $("what").style.whiteSpace = "pre-wrap"
-  history.replaceState(null, "", "#" + (j.id || "")); delete $("text").dataset.empty; $("info").textContent = ""
+let seen, where, next, inode, failed
+function look(j, machine) {
+  seen = j; where = machine; next = inode = -1; $("text").textContent = ""; $("how").textContent = ""
+  $("name").textContent = machine.name + ", " + j.who + ": " + j.short; $("what").textContent = j.command + "\\n" + j.folder; $("what").style.whiteSpace = "pre-wrap"
+  history.replaceState(null, "", "#" + machine.name + "/" + (j.id || "")); delete $("text").dataset.empty; $("info").textContent = ""
   if (!$("one").open) $("one").showModal()
   $("text").focus(); follow()
 }
 async function follow() {
   const j = seen
   if (!$("one").open || !j) return
-  if (s) inform(s.many.find(x => x.id == j.id))
-  const now_ = s && [...s.many, ...s.running, ...s.waiting, ...s.done].find(x => x.id == j.id), ended = now_ && now_.code
+  where.inform(j.id)
+  const now_ = where.jobs().find(x => x.id == j.id), ended = now_ && now_.code
   try {
-    const o = j.id ? await (await fetch(`output?id=${j.id}&since=${next}&inode=${inode}`, { signal: AbortSignal.timeout(8000) })).json() : { missing: true }
+    const o = j.id ? await (await fetch(`${where.base}output?id=${j.id}&since=${next}&inode=${inode}`, { signal: AbortSignal.timeout(8000) })).json() : { missing: true }
     if (j != seen) return
     if (o.missing) $("text").textContent = "nothing written so far"
     if (o.missing) $("how").textContent = now_ && now_.start ? "no output is kept: a benchmark, begun before there was this, or it goes to no file or pipe" : "waits in line"
@@ -430,37 +483,14 @@ async function follow() {
       if (t.textContent.length > 2e6) t.textContent = t.textContent.slice(-1e6)
       if (end || o.first) t.scrollTop = t.scrollHeight
       next = o.next; inode = o.inode
-      $("how").textContent = (ended ? "has ended" + (now_.how ? ": " + now_.how : now_.code != "0" ? ", exit code " + now_.code : "") : now_ && now_.jobs ? doing(now_) : "runs")
+      $("how").textContent = (ended ? "has ended" + (now_.how ? ": " + now_.how : now_.code != "0" ? ", exit code " + now_.code : "") : now_ && now_.jobs ? where.doing(now_) : "runs")
     }
   } catch (e) { $("how").textContent = "no answer" }
   clearTimeout(failed); failed = setTimeout(follow, ended ? 5000 : 1000)
 }
 $("one").onclose = () => history.replaceState(null, "", " ")
 $("one").onclick = e => { if (e.target == $("one")) $("one").close() }
-const at = t => new Date(t * 1000).toTimeString().slice(0, 5)
-// What a run over many programs does now: its time is mostly spent in line.
-function doing(j) {
-  const work = j.jobs.filter(x => x.start), wait = j.jobs.filter(x => !x.start)
-  if (work.length) return "at work on " + (work.map(x => x.on).filter(x => x).join(", ") || "its next program")
-  return wait.length ? "waiting for the machine for " + span(s.now - Math.min(...wait.map(x => x.arrived))) : "getting ready"
-}
-function inform(j) {
-  const box = $("info"); box.textContent = ""
-  if (!j || !j.jobs) return
-  add(box, "div", `Runs programs of crates.io one after the other, in jobs of the queue: ${j.done} of ${j.total || "?"} done, ${doing(j)}. A line below for each program that is done.`)
-  for (const x of j.jobs) {
-    const row = add(box, "div", "")
-    add(row, "a", "job " + x.id.split(".").pop()).onclick = () => { const to = [...s.running, ...s.waiting].find(y => y.id == x.id); if (to) look(to) }
-    row.append(x.start ? ` runs since ${at(x.start)} (${span(s.now - x.start)})${x.on ? ", at " + x.on : ""}` : ` waits in line since ${at(x.arrived)} (${span(s.now - x.arrived)})`)
-  }
-}
-const left = j => j.done >= 5 && j.done < j.total ? "about " + span((s.now - j.start) / j.done * (j.total - j.done)) + " more (a guess)" : ""
-async function tick() {
-  try { s = await (await fetch("state", { signal: AbortSignal.timeout(8000) })).json(); got = performance.now(); if (location.hash && !$("one").open) { const j = [...s.many, ...s.running, ...s.waiting, ...s.done].find(x => x.id && "#" + x.id == location.hash); if (j) look(j) } if (!String(getSelection())) draw() }
-  catch (e) { s = null; $("title").textContent = "No connection"; $("lines").textContent = ""; $("machine").textContent = "No answer. Is the tunnel open? tools/queueview.sh opens it again." }
-  setTimeout(tick, 2000)
-}
-tick()
+MACHINES
 </script></html>"""
 
 
@@ -471,7 +501,15 @@ def watch():
             note_runs()
         except OSError:
             pass
-        time.sleep(60)
+        for _ in range(2):
+            if os.uname().nodename == "leaf" and not os.environ.get("DERUST_LOCKS"):
+                try:  # as long as simbox answers, benchmarks do not stop the tests here: see `elsewhere` in tools/turn.py
+                    socket.create_connection(("simbox", 22), 2).close()
+                    with open(DIR + "/elsewhere", "w"):
+                        pass
+                except OSError:
+                    pass
+            time.sleep(30)
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -482,7 +520,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not local or path not in ("/", "/state", "/output"):
             return self.send_error(404)
         if path == "/":
-            kind, body = "text/html", PAGE
+            # The page shows other machines, too: their servers are behind other ports of the same computer.
+            calls = "".join(f'machine("{name}", "{base}")\n' for name, base in MACHINES)
+            kind, body = "text/html", PAGE.replace("MACHINES\n", calls)
         elif path == "/state":
             kind, body = "application/json", json.dumps(state())
         else:
@@ -491,12 +531,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             kind, body = "application/json", json.dumps(output(asked.get("id", ""), number("since"), number("inode")))
         self.send_response(200)
         self.send_header("Content-Type", kind + "; charset=utf-8")
+        if re.fullmatch(r"http://(localhost|127\.0\.0\.1):\d+", self.headers.get("Origin", "")):  # the page of the other machine
+            self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
         self.end_headers()
         self.wfile.write(body.encode())
 
     def log_message(self, *args):
         pass
 
+
+# Name and where its server is: the first is this one. tools/queueview.sh opens the ways.
+MACHINES = [("leaf", ""), ("simbox", "http://localhost:8124/")]
 
 if __name__ == "__main__":
     threading.Thread(target=watch, daemon=True).start()

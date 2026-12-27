@@ -57,7 +57,7 @@ OUTCOME = re.compile(r"(?m)^test (.+?)(?: - should panic)? \.\.\. (ok|FAILED|ign
 # Cargo asks the compiler about itself; derust answers little of that.
 WRAPPER = """\
 #!/bin/bash
-case " $* " in *" --print"*|*" -vV "*|*"--crate-name ___"*) exec rustc "$@";; esac
+case " $* " in *" -vV "*) exec rustc "$@";; esac
 exec "$DERUST" "$@"
 """
 HOST = re.search(r"host: (\S+)", subprocess.run(["rustc", "-vV"], capture_output=True, text=True).stdout)[1]
