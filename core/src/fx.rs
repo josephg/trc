@@ -37,6 +37,8 @@ pub mod object;
 mod resting;
 #[path = "say.rs"]
 pub mod say;
+#[path = "sizes.rs"]
+mod sizes;
 #[path = "soft.rs"]
 pub mod soft;
 #[path = "unsatisfied.rs"]
@@ -2363,196 +2365,6 @@ impl<'g> Fx<'g> {
                 _ => return t,
             }
         }
-    }
-    /// Rejects parameters of this fn or impl that may have no size where the parts of `t` need one: only the last of a
-    /// tuple does not. `l`: its bounds. `value`: a value of the type is passed.
-    pub fn sized_args(&self, mut t: Ty, l: &[Bound], tk: u32, value: bool) {
-        let g = self.g;
-        let value = value && mods(t) == 0;
-        while mods(t) != 0 {
-            t = g.deref(t).1;
-        }
-        if !g.hasp(t) || self.rlx == 0 && !g.hasj(t) {
-            return;
-        }
-        let own = |t: Ty| {
-            if t.wrapping_sub(t::PARAM0) < t::NPARAM {
-                t - t::PARAM0 < 64 && self.rlx >> (t - t::PARAM0) & 1 != 0 && !g.asks_size(t, l)
-            } else {
-                g.open_proj(t) && !g.proj_size(t, l)
-            }
-        };
-        // A tuple or struct has no size if its last field has none.
-        let end = |mut t: Ty| loop {
-            if mods(t) != 0 || t < t::NPRIM {
-                return t::UNIT;
-            }
-            if let Tk::Tuple(a, n) = g.tys[t as usize] {
-                if n == 0 {
-                    return t::UNIT;
-                }
-                t = g.tylist[(a + n - 1) as usize];
-                continue;
-            }
-            match g.tail_type(t) {
-                t::UNIT => return t,
-                x => t = x,
-            }
-        };
-        // An impl may say what a projection is, for all parameters (zerocopy names the fields of a struct so).
-        let open = |t: Ty| {
-            let mut t = end(t);
-            while own(t) {
-                let Tk::Proj(it, args) = g.tys[t as usize] else {
-                    return true;
-                };
-                match g.type_by_impl(it, args, l, 0) {
-                    Some(told) if told != t && !g.no_size(told) => t = end(told),
-                    _ => return true,
-                }
-            }
-            false
-        };
-        // What a projection stands for is looked at where a value of it is used.
-        if value && end(t).wrapping_sub(t::PARAM0) < t::NPARAM && open(t) {
-            self.no_size(t, tk);
-        }
-        match g.tys[t as usize] {
-            Tk::App(a, s, n) => {
-                for i in 0..n {
-                    let x = g.tylist[(s + i) as usize];
-                    if !self.relaxed(a, i) && open(x) {
-                        self.no_size(x, tk);
-                    }
-                    self.sized_args(x, l, tk, false);
-                }
-            }
-            Tk::Tuple(s, n) => {
-                for i in 0..n {
-                    let x = g.tylist[(s + i) as usize];
-                    if i + 1 != n && open(x) {
-                        self.no_size(x, tk);
-                    }
-                    self.sized_args(x, l, tk, false);
-                }
-            }
-            Tk::Array(e, _) | Tk::Slice(e) => {
-                if open(e) {
-                    self.no_size(e, tk);
-                }
-                self.sized_args(e, l, tk, false)
-            }
-            // What it takes and gives is looked at where one is called.
-            Tk::FnPtr(e, _) => {
-                for i in g.tuple_of(e) {
-                    self.sized_args(*i, l, tk, false);
-                }
-            }
-            Tk::Proj(it, a) if !g.opaque(it) && g.atys[it as usize].np != 0 => {
-                for (i, x) in g.tuple_of(self.own_split(it, a).1.unwrap()).iter().enumerate() {
-                    if open(*x) && self.own_open(&g.atys[it as usize]) >> i & 1 == 0 {
-                        self.no_size(*x, tk);
-                    }
-                    self.sized_args(*x, l, tk, false);
-                }
-            }
-            _ => {}
-        }
-    }
-    /// Rejects parameters that may have no size as arguments of the trait in the head of an impl, unless that says
-    /// `?Sized` of its own.
-    #[cold]
-    pub fn open_head(&self, tr: u32, args: &[Ty], l: &[Bound], tk: u32) {
-        let g = self.g;
-        let t = &g.traits[tr as usize];
-        let is =
-            |t: &Ty| t.wrapping_sub(t::PARAM0) < 64 && self.rlx >> (*t - t::PARAM0) & 1 != 0 && !g.asks_size(*t, l);
-        if t.tok == 0 || !args.iter().any(is) {
-            return;
-        }
-        let r = if t.gt == 0 {
-            0
-        } else {
-            self.open_params(&mut vec![s::SELFTY], t.gt, t.tok)
-        };
-        for (i, t) in args.iter().enumerate().filter(|x| is(x.1)) {
-            if if i == 0 { g.self_sized(tr) } else { r >> i & 1 == 0 } {
-                self.no_size(*t, tk);
-            }
-        }
-    }
-    /// The type `ty` that an impl gives the associated type `it`, whose size must be known unless that is `?Sized`.
-    /// `own`: which of its own parameters are.
-    #[cold]
-    pub fn open_value(&mut self, im: &TImpl, it: u32, ty: Ty, own: u64, l: &[Bound]) {
-        let (g, was) = (self.g, self.rlx);
-        let l = &[g.bounds.slice(im.b0 as usize, im.nb as usize), l].concat()[..];
-        self.rlx = if im.rlx == !0 { 0 } else { im.rlx } | own.checked_shl(im.np).unwrap_or(0);
-        let mut end = ty;
-        while mods(end) == 0 && g.tail_type(end) != t::UNIT {
-            end = g.tail_type(end);
-        }
-        if !g.atys[it as usize].rlx
-            && end.wrapping_sub(t::PARAM0) < 64
-            && self.rlx >> (end - t::PARAM0) & 1 != 0
-            && !g.asks_size(end, l)
-        {
-            self.no_size(ty, self.p - 1);
-        }
-        self.sized_args(ty, l, self.p - 1, false);
-        self.rlx = was;
-    }
-    /// The type `ty` of a const of trait `tr`.
-    #[cold]
-    pub fn open_const(&mut self, tr: u32, ty: Ty, tk: u32) {
-        let (g, was) = (self.g, self.rlx);
-        let t = &g.traits[tr as usize];
-        if t.gt == 0 || !g.hasp(ty) {
-            return;
-        }
-        self.rlx = self.open_params(&mut vec![s::SELFTY], t.gt, t.tok);
-        if self.rlx != 0 {
-            self.sized_args(ty, g.bounds.slice(t.b0 as usize, t.nb as usize), tk, false);
-        }
-        self.rlx = was;
-    }
-    /// The same for what is applied in the fields of types and in the signatures of traits.
-    pub fn open_decls(&mut self) {
-        let g = self.g;
-        let was = self.rlx;
-        for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) {
-            if a.np == 0 {
-                continue;
-            }
-            self.rlx = self.open_params(&mut vec![], a.gt, a.wh);
-            let l = g.bounds.slice(a.b0 as usize, a.nb as usize);
-            crate::attr::each_field(g, a, true, |f| self.sized_args(f.ty, l, a.tok - 1, false));
-        }
-        for t in g.traits.slice(g.base.traits as usize, g.traits.len() - g.base.traits as usize) {
-            // `Self` is looked at by `self_by_value`, and those of the fn itself were by `fn_bounds`.
-            let params = t.gt != 0 && self.open_params(&mut vec![s::SELFTY], t.gt, t.tok) != 0;
-            for i in t.f0..t.f0 + t.nf {
-                let f = &g.fns[i as usize];
-                let sig = || g.tylist.slice(f.params as usize, f.nparams as usize).iter().chain([&f.ret]);
-                if !params && !sig().any(|t| g.hasj(*t)) {
-                    continue;
-                }
-                self.rlx = if params { self.relaxed_of(i as usize) & !1 } else { 0 };
-                let l = [g.bounds.slice(f.b0 as usize, f.nb as usize), g.bounds.slice(t.b0 as usize, t.nb as usize)]
-                    .concat();
-                for t in sig() {
-                    self.sized_args(*t, &l, f.sig, false);
-                }
-            }
-        }
-        self.rlx = was;
-    }
-    /// Which of `l` and the parameters at `gt` are `?Sized`, by what is said there and in the `where` at `wh`.
-    fn open_params(&self, l: &mut Vec<u32>, gt: u32, wh: u32) -> u64 {
-        let (mut r, mut szd) = (0, 0);
-        self.g.generics(gt, |n, _| l.push(n));
-        self.relaxed_in(l, &[(gt & !GC, 0), (wh, u32::MAX)], &mut r, &mut szd);
-        r & !szd
     }
     /// Notes a pointer that the first body takes for thin and that may be fat by instance, though no type argument
     /// shows it.
@@ -5469,34 +5281,35 @@ impl<'g> Fx<'g> {
             return;
         };
         if e.tok == tk {
-            e.tok = self.clause(b0, at, tk).unwrap_or(tk);
+            let before = self.g.bounds.slice(b0 as usize, (at - b0) as usize);
+            e.tok = self.clause(before, &self.g.bounds[at as usize], tk).unwrap_or(tk);
         }
         std::panic::resume_unwind(Box::new(e))
     }
-    /// Where bound `at` is written in the head of the item with its name at `tk`, whose bounds begin at `b0`: found by
-    /// the name of its trait.
+    /// Where `bound` is written in the head of the item with its name at `tk`, which has those of `before` first: found
+    /// by the name of its trait.
     #[cold]
-    fn clause(&self, b0: u32, at: u32, tk: u32) -> Option<u32> {
+    fn clause(&self, before: &[Bound], bound: &Bound, tk: u32) -> Option<u32> {
         let g = self.g;
-        let of = |i: u32| g.bounds[i as usize].tr & !BIND;
-        if g.bounds[at as usize].tr & BIND != 0 {
+        if bound.tr & BIND != 0 {
             return None;
         }
-        let name = tok(k::IDENT, g.traits[of(at) as usize].name);
-        let nth = (b0..at).filter(|i| g.bounds[*i as usize].tr == of(at)).count();
+        let name = tok(k::IDENT, g.traits[bound.tr as usize].name);
+        let nth = before.iter().filter(|other| other.tr == bound.tr).count();
         let begins = |t: u32| {
             [s::FN, s::STRUCT, s::ENUM, s::TRAIT, s::IMPL, s::TYPE]
                 .iter()
                 .any(|w| t == kw(*w))
         };
         let from = (tk.saturating_sub(1000)..tk).rev().find(|q| begins(g.tok(*q)))?;
-        // Behind `:`, `+`, `for<'a>` or `[const]`, and maybe a path.
+        // Behind `:`, `+`, `impl`, `for<'a>` or `[const]`, and maybe a path.
         let bounds = |q: &u32| {
             let mut p = *q - 1;
             while g.tok(p) == k::PATH {
                 p -= 2;
             }
-            p > from && matches!(g.tok(p) & 63, k::COLON | k::PLUS | k::GT | k::RB | k::RP | k::LP)
+            let is_behind = matches!(g.tok(p) & 63, k::COLON | k::PLUS | k::GT | k::RB | k::RP | k::LP);
+            p > from && (is_behind || g.tok(p) == kw(s::IMPL))
         };
         (from..cond::end(g, tk)).filter(|q| g.tok(*q) == name && bounds(q)).nth(nth)
     }
