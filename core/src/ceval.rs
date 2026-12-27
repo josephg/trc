@@ -204,7 +204,7 @@ fn hold() -> Option<Held> {
     Some(Held(l))
 }
 /// The IR of fn `f` for constants that call it. Under the lock.
-fn read_for_constants(g: &'static G, f: u32, wide: bool) -> usize {
+fn read_for_constants(g: &'static G, f: u32, wide: bool) -> &'static Kept {
     let mut fx = evaluator(g);
     (fx.wide, fx.cread) = (wide, true);
     crate::image::within(g, g.fns[f as usize].module, || fx.func(f as usize));
@@ -216,7 +216,7 @@ fn read_for_constants(g: &'static G, f: u32, wide: bool) -> usize {
         crate::instances::ask_own(g, i - 1);
         i = g.atys[i as usize - 1].name;
     }
-    let k = fx.b.keep(g) as usize;
+    let k = fx.b.keep(g);
     (fx.wide, fx.cread) = (false, false);
     done(fx);
     g.cbodies.lock().unwrap().insert((f, wide), k);
@@ -396,7 +396,7 @@ fn initial(g: &'static G, c: usize, fx: &mut Fx<'static>) -> Option<i64> {
 pub fn closure(g: &G, c: usize, x: usize) {
     let g: &'static G = unsafe { &*(g as *const G) };
     outer(g, || {
-        if !g.clo_kept(x as u32).is_null() {
+        if g.clo_kept(x as u32).is_some() {
             return;
         }
         if g.consts[c].np != 0 {
@@ -421,7 +421,7 @@ fn body(g: &G, fx: &mut Fx) -> Ir<'static> {
 fn shown(g: &G, b: &mut Body) -> Ir<'static> {
     // The next to use this one, perhaps for a closure, does not set it.
     b.late = true;
-    let k = unsafe { *b.keep(g) };
+    let k = b.keep(g);
     b.late = false;
     let _shown = Shown(crate::glob::show(true));
     k.instance(g, g.intern_tuple(&[]), Box::leak(Box::default()))
@@ -1690,7 +1690,7 @@ pub fn build(g: &G, c: usize) {
         return;
     }
     if let Some(k) = g.old_ir(crate::pre::CONSTIR, c as u32) {
-        g.kbodies.publish(c, k);
+        g.kbodies.publish(c, Some(k));
         state(g, c).store(2, Release);
         return;
     }
@@ -1724,7 +1724,7 @@ pub fn build(g: &G, c: usize) {
         }
         fx.const_drops(kc.tok);
         fx.store_init(kc.ty);
-        g.kbodies.publish(c, fx.b.keep(g));
+        g.kbodies.publish(c, Some(fx.b.keep(g)));
     } else if kc.home.as_trait().is_none() || g.tok(fx.p) != k::SEMI {
         fail(fx.p, "expected `=`");
     }
@@ -1833,12 +1833,11 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
         };
         let mut own = Own::default();
         let l = g.tylist.slice(s as usize, n as usize);
-        let body = g.kbodies.read(c);
-        if body.is_null() {
+        let Some(body) = g.kbodies.read(c) else {
             // One of a trait whose impl lacks it, which has been told: this only follows from that.
             fail(k2.tok, format!("no value for a constant of `{}`", crate::lenient::WRONG));
-        }
-        let b = unsafe { &*body }.instance(g, args, &mut own);
+        };
+        let b = body.instance(g, args, &mut own);
         let ty = g.subst(g.consts[c as usize].ty, l);
         let same = if ty == g.consts[c as usize].ty {
             depends(g, &b).map(|n| (c, n))
@@ -1895,11 +1894,7 @@ pub fn for_all(g: &G, c: u32, args: Ty) -> Option<u32> {
         return None;
     }
     let mut own = Own::default();
-    let body = g.kbodies.read(c);
-    if body.is_null() {
-        return None;
-    }
-    let b = unsafe { &*body }.instance(g, args, &mut own);
+    let b = g.kbodies.read(c)?.instance(g, args, &mut own);
     let on = |t: Ty| t != NONE && t & LOCAL != 0;
     (!b.insts
         .iter()
@@ -2556,8 +2551,8 @@ impl Vm<'_> {
                 self.bad("cannot call non-const closure in constants");
             }
             let mut own = Box::new(Own::default());
-            let ir =
-                unsafe { &*g.clo_ir(f & !CLOF, &mut None) }.instance(g, args, unsafe { &mut *(&mut *own as *mut Own) });
+            let kept = g.clo_ir(f & !CLOF, &mut None).expect("a closure that is called has IR");
+            let ir = kept.instance(g, args, unsafe { &mut *(&mut *own as *mut Own) });
             let c = std::rc::Rc::new((Code::new(g, ir), own));
             self.codes.insert((f, args), c.clone());
             return c;
@@ -2570,7 +2565,7 @@ impl Vm<'_> {
             } else {
                 fx.with_meta(f, g.tuple_of(args)[0]);
             }
-            let c = std::rc::Rc::new((Code::new(g, unsafe { *fx.b.keep(g) }), Box::default()));
+            let c = std::rc::Rc::new((Code::new(g, *fx.b.keep(g)), Box::default()));
             done(fx);
             self.codes.insert((f, args), c.clone());
             return c;
@@ -2603,13 +2598,10 @@ impl Vm<'_> {
         };
         // One where pointers to parameters may be fat, see `Fx::wide`.
         let mut k = body(false);
-        if fun.np != 0
-            && (g.tuple_of(args).iter().any(|t| g.no_size(*t))
-                || crate::instances::is_open(g, unsafe { &*(k as *const Kept) }, args))
-        {
+        if fun.np != 0 && (g.tuple_of(args).iter().any(|t| g.no_size(*t)) || crate::instances::is_open(g, k, args)) {
             k = body(true);
         }
-        let k: Kept = unsafe { *(k as *const Kept) };
+        let k: Kept = *k;
         // Boxed, so that it stays where it is; `Code` goes first.
         let mut own = Box::new(Own::default());
         let _shown = Shown(crate::glob::show(true));

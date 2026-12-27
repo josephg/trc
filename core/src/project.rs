@@ -254,7 +254,7 @@ pub fn tables(old: &G, new: &mut G) {
     same! { impl_links item_links tys tylist gp lay appoff offs lxi lxs shapes clos tsym patsym insts pbatch kinsts objs gbodies kbodies type_at
     arena made calls objcode }
     macro_rules! one { ($($f:ident)*) => { $(new.$f = old.$f;)* } }
-    one! { tymap shapemap instmap reading wbodies wclos kmap cbodies cnums objlock strs vtabs fnobjs lists codes cells unsure paths recs
+    one! { tymap shapemap instmap reading wbodies wclos first_clos kmap cbodies cnums objlock strs vtabs fnobjs lists codes cells unsure paths recs
     asm_statics taken located done }
     // Lists by kinds of types are not kept yet when crates come side by side: long lists are read from end to end.
     new.crowds.limits = (u32::MAX, u32::MAX);

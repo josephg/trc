@@ -65,6 +65,7 @@ mod elf;
 mod enter;
 mod fail;
 mod features;
+mod finished;
 mod flat;
 mod fx;
 mod glob;

@@ -4,7 +4,7 @@
     tools/idiom.py            all kinds, with the files that have the most of each
     tools/idiom.py KIND       each file with that kind
     tools/idiom.py --new [BASE [COMMIT]]  what the work tree, or COMMIT, has more of than BASE (where it left main), with the new
-                              lines; ends with 1 if there is something. tools/batch.py refuses such a branch, unless one of its commits
+                              lines, unless it has fewer of all together; ends with 1 if there is something. tools/batch.py refuses such a branch, unless one of its commits
                               says why it has to be: a line `Old forms: REASON`.
 """
 import collections
@@ -73,7 +73,11 @@ def new(base, commit=None):
                 for kind, n in numbers(line).items():
                     if n:
                         lines[kind].append(f"{name}:{i}: {line.strip()[:150]}")
-    return {kind: (n, lines[kind]) for kind, n in more.items() if n > 0 and kind not in NOT_YET}
+    counted = {kind: n for kind, n in more.items() if kind not in NOT_YET}
+    # Who takes out more than they bring may still have to ask an old field in the old way.
+    if sum(counted.values()) < 0:
+        return {}
+    return {kind: (n, lines[kind]) for kind, n in counted.items() if n > 0}
 
 
 def count():

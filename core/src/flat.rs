@@ -6,13 +6,13 @@
 //! start to end, that it drops nothing, and how its arguments travel. That is a matter of the bodies alone, so the
 //! outcome is the same whoever makes it, and when.
 use crate::{
+    finished::Finished,
     glob::*,
     inline::*,
     ir::*,
     lines::{note, Into},
     places::HERE,
 };
-use std::sync::atomic::Ordering::*;
 
 /// How long a callee may be, and how deep in others.
 const LONG: usize = 40;
@@ -675,25 +675,18 @@ impl Inl {
             return None;
         }
         let slot = g.done[0].slot(f, if wide { NONE - 1 } else { NONE });
-        let p = match slot.load(Acquire) {
-            0 => {
-                let p = match g.old_flat(f, wide) {
-                    Some(p) => p.map_or(2, |p| p as *const Kept as usize),
-                    None => self.flatten(f, k, wide),
-                };
-                slot.store(p, Release);
+        match slot.now() {
+            Finished::NotYet => {
+                let p = g.old_flat(f, wide).unwrap_or_else(|| self.flatten(f, k, wide));
+                slot.put(p.map_or(Finished::Never, Finished::There));
                 p
             }
-            p => p,
-        };
-        if p == 2 {
-            None
-        } else {
-            Some(unsafe { &*(p as *const Kept) })
+            Finished::There(k) => Some(k),
+            _ => None,
         }
     }
     #[inline(never)]
-    fn flatten(&mut self, f: u32, k: &'static Kept, wide: bool) -> usize {
+    fn flatten(&mut self, f: u32, k: &'static Kept, wide: bool) -> Option<&'static Kept> {
         let g = self.g;
         if k.stops
             || k.stop != 0
@@ -702,7 +695,7 @@ impl Inl {
             || !k.hops.is_empty()
             || !k.insts.iter().any(|i| matches!(i.op, op::CALL | op::CALLG))
         {
-            return 2;
+            return None;
         }
         let mut s = self.flatter.take().unwrap_or_default();
         s.b.clear();
@@ -735,7 +728,7 @@ impl Inl {
                 gret: false,
             },
         );
-        let mut r = 2;
+        let mut r = None;
         if s.took != 0 || s.lib != k.lib {
             let b = &mut s.b;
             b.labels.clear();
@@ -758,7 +751,7 @@ impl Inl {
                 k.def,
                 s.lib,
             );
-            r = b.keep(g) as usize;
+            r = Some(b.keep(g));
         }
         self.flatter = Some(s);
         r

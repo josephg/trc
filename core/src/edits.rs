@@ -292,7 +292,7 @@ pub fn carry_out(g: &'static G, left: &'static Left, plan: Plan, edit: &mut Edit
 /// Forgets what was made of the bodies in `edit`: their IR, and the code of all instances that have some of them in it.
 pub fn forget(g: &'static G, edit: &Edit) {
     for f in &edit.fns {
-        g.gbodies.set(*f as usize, std::ptr::null());
+        crate::instances::body_slot(g, *f).clear();
         let mut l = g.wbodies.lock().unwrap();
         for k in 0..4 {
             l.remove(&(f | k << 30));
