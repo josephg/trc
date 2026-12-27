@@ -131,7 +131,7 @@ A linked "hello, HashMap, thread" program imports 75 (gnu) and 79 (macOS) [M].
 
 **Licences** (not legal advice). Zig ships the notices in `lib/`. musl is MIT, wasi-libc Apache-2 with LLVM exception / Apache-2 / MIT with a CC0 malloc, LLVM libunwind and Rust's std permissive: bundling asks for notices.
 glibc is LGPL: a program that links it dynamically is the ordinary case; what we would ship is a list of names and versions, not its code. Do not bundle glibc's `csu` sources as Zig does; we do not need them.
-libgcc_s is not shipped either, only named. The `.tbd` comes from Apple's SDK; we do not need it. Someone should confirm these before a release.
+libgcc_s is not shipped either, only named. The `.tbd` comes from Apple's SDK; we do not ship it, but since December 2026 a list of the names in it (`core/src/libsystem.txt`), as of glibc and FreeBSD: names only, no text of Apple's, made by our own tool. Zig has shipped the whole `.tbd` for years; that we do as Zig does here was decided by the user on 28 December 2026. Someone should confirm the others before a release.
 
 ## 5. Standard library
 

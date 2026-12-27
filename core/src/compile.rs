@@ -161,6 +161,7 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     r.map_err(stopped)?;
     lint::start(g, o.lib);
     *g.strict.get_mut() = mention::strict(g);
+    *g.growing.get_mut() = g.codeless && crate::growing::occur(g);
     clock.mark("sigs");
     if plan.in_order {
         threads = plan.threads;
@@ -754,6 +755,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         sels: VArr::new(1 << 26),
         selmap: Default::default(),
         dr: Phase::new(false),
+        growing: Phase::new(false),
         alloc: Default::default(),
         mayd: Phase::new(job.drops),
         noisy: Default::default(),
