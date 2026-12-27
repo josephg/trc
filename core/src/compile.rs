@@ -328,13 +328,13 @@ fn program<C: Gen + 'static>(
 }
 
 /// Some bodies of libraries have changed: puts program `g` together again, which has been compiled before.
-pub fn link_again<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize) -> Result<(), Stop> {
+pub fn link_again<C: Gen + 'static>(g: &G, o: &opts::Opts, threads: usize) -> Result<(), Stop> {
     g.numbers.get_mut().clear();
     put_together::<C>(g, o, threads, Clock::new())
 }
 
 /// Checks the bodies of `fns` in library `g` again, which other steps know to be all that has changed.
-pub fn check_some(g: &'static G, fns: &[FnId]) -> Result<(), Stop> {
+pub fn check_some(g: &G, fns: &[FnId]) -> Result<(), Stop> {
     let errs = Errors::default();
     let mut fx = fx::Fx::new(g);
     for f in fns {
@@ -358,7 +358,7 @@ pub fn check_some(g: &'static G, fns: &[FnId]) -> Result<(), Stop> {
 }
 
 /// The code of program `g` of a project, whose bodies are right, and the program.
-fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize, mut clock: Clock) -> Result<(), Stop> {
+fn put_together<C: Gen + 'static>(g: &G, o: &opts::Opts, threads: usize, mut clock: Clock) -> Result<(), Stop> {
     let errs = Errors::default();
     let places: VArr<FnPlace, FnId> = VArr::new(g.fns.len() + 1);
     places.set_len(g.fns.len());
@@ -442,7 +442,7 @@ pub fn has_other_checks(o: &opts::Opts, bare: bool) -> bool {
 }
 
 /// Checks the bodies of a library of a project, whose signatures are known.
-pub fn check<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize) -> Result<(), Stop> {
+pub fn check<C: Gen + 'static>(g: &G, o: &opts::Opts, threads: usize) -> Result<(), Stop> {
     let errs = Errors::default();
     let only = opts::Opts { bin: String::new(), ..o.clone() };
     let bodies = Bodies::<C>::compile(g, &only, &Size::of(g), threads, false, &errs);
@@ -452,7 +452,7 @@ pub fn check<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize) ->
 }
 
 /// The errors and what the lints have found, once all bodies of the crate are checked.
-fn tell_all(g: &'static G, errs: &Errors) -> Result<(), Stop> {
+fn tell_all(g: &G, errs: &Errors) -> Result<(), Stop> {
     let warnings = lints(g, errs);
     let r = errs.tell(g);
     for e in &warnings {
@@ -481,7 +481,7 @@ fn stopped(g: &G, e: CompileError) -> Stop {
 
 /// The end of a lenient go: the errors in bodies are told with those in declarations, and nothing is written.
 #[cold]
-fn bodies_leniently<C: Gen + 'static>(g: &'static G, o: &opts::Opts, size: &Size, threads: usize) -> Result<(), Stop> {
+fn bodies_leniently<C: Gen + 'static>(g: &G, o: &opts::Opts, size: &Size, threads: usize) -> Result<(), Stop> {
     g.mend_blocks();
     let errs = Errors::default();
     Bodies::<C>::compile(g, o, size, threads, false, &errs).check_main(o);
@@ -589,7 +589,6 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
     let (pw, pk) = (1u32 << target.lg, 8 | target.lg);
     static GS: AtomicUsize = AtomicUsize::new(1);
     let mut g = G {
-        this: ToldRef::new(None),
         id: GS.fetch_add(1, Relaxed),
         win: job.win,
         sees: Phase::new(if job.win.no == 0 {
@@ -874,7 +873,7 @@ fn symbols(g: &G, job: &Job) {
 
 /// Puts the crate behind those that it may use, `job.base`: its root module, its name and settings, and the names of
 /// the others in it.
-fn enter(g: &'static G, job: &Job, plan: &Plan, at: image::Free) {
+fn enter(g: &G, job: &Job, plan: &Plan, at: image::Free) {
     let o = job.o;
     match &job.base {
         None => builtin(g),
@@ -1119,7 +1118,7 @@ const RUNTIME: &str = concat!(
 );
 
 /// Finds out what the crate declares, from its tokens: modules, items, imports and macros.
-fn declare(g: &'static G, job: &Job, chunks: Vec<collect::Chunk>) {
+fn declare(g: &G, job: &Job, chunks: Vec<collect::Chunk>) {
     let o = job.o;
     subt("-");
     if g.syms.macs.load(Relaxed) || project::on() {
@@ -1186,7 +1185,7 @@ fn own_lang_items(g: &G) {
 }
 
 /// The image of a library, for those that will use it.
-fn library<C: Gen + 'static>(g: &'static G, job: &Job, threads: usize) -> &'static mut [u8] {
+fn library<C: Gen + 'static>(g: &G, job: &Job, threads: usize) -> &'static mut [u8] {
     let files = g.files.list();
     // Those of the attributes too: on another image they are given with the text.
     let libs = link::own_libs(g);
@@ -1222,7 +1221,7 @@ fn library<C: Gen + 'static>(g: &'static G, job: &Job, threads: usize) -> &'stat
 }
 
 /// Makes the code of all instances after `from` in `c`, and says which cannot be made.
-fn code_of_library<C: Gen>(g: &'static G, c: C, from: usize, threads: usize) -> (C, Vec<CompileError>) {
+fn code_of_library<C: Gen>(g: &G, c: C, from: usize, threads: usize) -> (C, Vec<CompileError>) {
     let (l, errs) = (Mutex::new(vec![(0, c)]), Errors::default());
     l.lock().unwrap().extend((1..threads).map(|w| (w, C::new(1 << 28, 1 << 18))));
     instances(g, &l, &g.pbatch, &AtomicUsize::new(from), false, &errs);
@@ -1254,7 +1253,7 @@ fn code_of_library<C: Gen>(g: &'static G, c: C, from: usize, threads: usize) -> 
 }
 
 /// What the lints have found: those that are errors go to `errs`, the others come back.
-fn lints(g: &'static G, errs: &Errors) -> Vec<CompileError> {
+fn lints(g: &G, errs: &Errors) -> Vec<CompileError> {
     if !errs.none() {
         return vec![];
     }
@@ -1265,7 +1264,7 @@ fn lints(g: &'static G, errs: &Errors) -> Vec<CompileError> {
 
 /// Puts the code of the program in order. That may show that instances are still to be made.
 fn arrange<C: Gen>(
-    g: &'static G,
+    g: &G,
     cgs: &mut Vec<C>,
     batches: &[link::Batch],
     places: &VArr<FnPlace, FnId>,
@@ -1322,12 +1321,7 @@ fn connect_statics(g: &G) {
 }
 
 /// Errors in instances that the program only has if it reaches them.
-fn reached_errors<C: Gen>(
-    g: &'static G,
-    cgs: &[C],
-    order: &link::Order,
-    places: &VArr<FnPlace, FnId>,
-) -> Result<(), Stop> {
+fn reached_errors<C: Gen>(g: &G, cgs: &[C], order: &link::Order, places: &VArr<FnPlace, FnId>) -> Result<(), Stop> {
     // Those of other programs of a project are among them.
     let unsure = g.unsure.lock().unwrap().clone();
     if unsure.is_empty() {

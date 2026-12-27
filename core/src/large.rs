@@ -25,7 +25,7 @@ struct M {
     at: u32,
 }
 
-impl Inl {
+impl Inl<'_> {
     /// Is `r` a local that this is about?
     fn large(&mut self, r: Ref) -> bool {
         rk(r) == ADDR && r != NOREF && {

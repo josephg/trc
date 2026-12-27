@@ -798,8 +798,8 @@ impl G {
 }
 /// Compiles the fns of the crate just read that have no parameters, and what they use, for its image. `run` makes the
 /// code of all instances.
-pub fn make<C: crate::cg::Gen + 'static>(
-    g: &'static G,
+pub fn make<'g, C: crate::cg::Gen + 'static>(
+    g: &'g G,
     threads: usize,
     c: C,
     run: impl Fn(C, usize) -> (C, Vec<CompileError>),
@@ -906,7 +906,7 @@ pub fn make<C: crate::cg::Gen + 'static>(
             x.has_body() && (x.np != 0 || x.opaques.is_some())
         })
         .collect();
-    let each = |l: &[FnId], f: &(dyn Fn(FnId, &mut crate::fx::Fx<'static>) + Sync)| {
+    let each = |l: &[FnId], f: &(dyn Fn(FnId, &mut crate::fx::Fx<'g>) + Sync)| {
         crate::par::map(
             threads,
             l.len(),

@@ -353,7 +353,7 @@ pub fn seen(g: &G) {
 }
 /// One that nobody had seen before the bodies: all begins again. Not if `start` has looked at them all, nor if none of
 /// them asks for a lint that there is, as with `--cap-lints=allow` and `#![deny(clippy::all)]`.
-pub fn late(g: &'static G) -> bool {
+pub fn late(g: &G) -> bool {
     !g.lint.on
         && !g.lint.looked
         && SEEN[g.win.no as usize].load(Relaxed) & 1 != 0
@@ -928,7 +928,7 @@ impl Lints {
 }
 /// Looks for the levels that attributes give, before bodies are read.
 /// `lib`: the crate is a library.
-pub fn start(g: &'static G, lib: bool) {
+pub fn start(g: &G, lib: bool) {
     crate::internal::try_out("lints");
     let said = &g.orders.lints;
     let lint = g.lint.get_mut();
@@ -1241,7 +1241,7 @@ pub fn head(g: &G, mut q: u32) -> u32 {
     }
 }
 /// The levels in the attributes of the program, or in those that macros have made.
-fn levels(g: &'static G, made: bool) -> Vec<Rule> {
+fn levels(g: &G, made: bool) -> Vec<Rule> {
     let mut l = vec![];
     for (a, b) in if made { g.mac.kept() } else { regions(g, false) } {
         // Groups that are open, with their ends.
@@ -1443,7 +1443,7 @@ impl G {
     }
 }
 /// What was found, where it is not allowed: messages, and whether each is an error.
-pub fn finish(g: &'static G) -> Vec<(CompileError, bool)> {
+pub fn finish(g: &G) -> Vec<(CompileError, bool)> {
     let lint = &g.lint;
     lint.gather();
     let mut found = std::mem::take(&mut *lint.found.lock().unwrap());
@@ -1631,7 +1631,7 @@ fn large_variant(g: &G, a: AdtId) -> Option<(u32, u8, String)> {
     ))
 }
 /// What is only found if something asks for it.
-fn asked(g: &'static G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
+fn asked(g: &G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
     let lint = &g.lint;
     if lint.wants(l::forbidden_lint_groups) {
         overruled(g, rules, found);
@@ -2366,11 +2366,11 @@ enum In {
     Fields,
 }
 /// Reads the tokens for what can be seen in them.
-struct Text {
-    g: &'static G,
+struct Text<'g> {
+    g: &'g G,
     found: Vec<(u32, u8, String)>,
 }
-impl Text {
+impl Text<'_> {
     fn say(&mut self, q: u32, l: u8, m: String) {
         self.found.push((q, l, m));
     }

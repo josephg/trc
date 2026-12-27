@@ -202,7 +202,7 @@ fn hold() -> Option<Held> {
     Some(Held(l))
 }
 /// The IR of fn `f` for constants that call it. Under the lock.
-fn read_for_constants(g: &'static G, f: FnId, wide: bool) -> &'static Kept {
+fn read_for_constants(g: &G, f: FnId, wide: bool) -> &'static Kept {
     let mut fx = evaluator(g);
     (fx.wide, fx.cread) = (wide, true);
     crate::image::within(g, g.fns[f].module, || fx.func(f));
@@ -352,7 +352,7 @@ fn twice<R>(fx: &mut Fx, mut f: impl FnMut(&mut Fx) -> R) -> R {
     })
 }
 /// Reads const `c`, and gives its value if that is known now.
-fn initial(g: &'static G, c: ConstId, fx: &mut Fx<'static>) -> Option<i64> {
+fn initial(g: &G, c: ConstId, fx: &mut Fx) -> Option<i64> {
     let kc = g.consts.at(c);
     let v = twice(fx, |fx| {
         fx.lf = 0;
@@ -393,7 +393,6 @@ fn initial(g: &'static G, c: ConstId, fx: &mut Fx<'static>) -> Option<i64> {
 /// Closure `x` is in const `c` of an image: has that read again, for its IR.
 #[cold]
 pub fn closure(g: &G, c: ConstId, x: CloId) {
-    let g: &'static G = g.forever();
     outer(g, || {
         if g.clo_kept(x).is_some() {
             return;
@@ -448,7 +447,6 @@ pub fn eval(g: &G, c: ConstId) {
     g.consts[c].state.set(ValueIs::Evaluating);
     let _shown = Shown(crate::glob::show(false));
     let _asked = Asked(g, c);
-    let g: &'static G = g.forever();
     let mut fx = evaluator(g);
     let v = initial(g, c, &mut fx);
     let ty = kc.ty;
@@ -1126,7 +1124,6 @@ pub fn declare(g: &G, c: ConstId) {
     if kc.obj != 0 {
         return;
     }
-    let g: &'static G = g.forever();
     let cycle = || fail(kc.tok, format!("cycle while evaluating the type of static `{}`", g.name(kc.name)));
     if kc.state.get() != ValueIs::Unknown {
         cycle()
@@ -1149,7 +1146,6 @@ pub fn type_of(g: &G, c: ConstId) -> Ty {
         let _held = hold();
         let kc = g.consts.at(c);
         if kc.state.get() == ValueIs::Unknown {
-            let g: &'static G = g.forever();
             let mut fx = evaluator(g);
             // `ty` is still NONE, unless it was read before: then other threads may be looking at it
             g.consts[c].state.set(ValueIs::Evaluating);
@@ -1209,7 +1205,6 @@ pub fn anon128(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool) ->
 fn anon_obj(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool, num: bool) -> (Option<i64>, u32, u32) {
     let _none = crate::pre::Reading::none();
     let _shown = Shown(crate::glob::show(false));
-    let g: &'static G = g.forever();
     let mut fx = evaluator(g);
     let mut p1 = p;
     let v = twice(&mut fx, |fx| {
@@ -1419,7 +1414,6 @@ pub fn early_sig(g: &G, f: FnId) {
         fail(g.fns[f].sig, format!("cycle detected when computing the signature of `{}`", g.name(g.fns[f].name)));
     }
     BUSY.with(|b| b.borrow_mut().push(f));
-    let g: &'static G = g.forever();
     let mut fx = evaluator(g);
     crate::image::within(g, g.fns[f].module, || crate::decls::sig_batch(g, &mut fx, f.run(1), false));
     BUSY.with(|b| b.borrow_mut().pop());
@@ -1462,7 +1456,6 @@ fn read_fields(g: &G, adt: AdtId) {
         cyclic(g, &a);
     }
     x.state = FieldsAre::Reading;
-    let g: &'static G = g.forever();
     let mut fx = evaluator(g);
     // Those of all variants, in one range of `G::fields`. Others may be read in between.
     let mut l: Vec<Field> = vec![];
@@ -1720,7 +1713,6 @@ pub fn build(g: &G, c: ConstId) {
         g.consts[c].state.set(ValueIs::Known);
         return;
     }
-    let g: &'static G = g.forever();
     let mut fx = evaluator(g);
     let mut has = false;
     twice(&mut fx, |fx| {
@@ -1862,7 +1854,6 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
                 if let Some(i) = g.kmap.find(h, eq) {
                     return i;
                 }
-                let g: &'static G = g.forever();
                 let mut fx = evaluator(g);
                 let _none = crate::pre::Reading::none();
                 fx.whole_tree(ty, args);
@@ -2622,7 +2613,7 @@ impl Vm<'_> {
         if let Some(c) = self.codes.get(&(f, args)) {
             return c.clone();
         }
-        let g: &'static G = self.g.forever();
+        let g: &G = self.g;
         if f.is_closure() {
             let x = &g.clos[f.expect_closure()];
             if !x.konst && !routine(g, x.tok) {

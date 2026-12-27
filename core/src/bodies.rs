@@ -50,7 +50,7 @@ impl Order {
 
 /// The bodies of a crate on their way to code. Fns that lie next to each other form a batch, which one thread does.
 pub struct Bodies<'a, C> {
-    g: &'static G,
+    g: &'a G,
     errs: &'a Errors,
     /// There is no program to write.
     pub only_check: bool,
@@ -77,15 +77,15 @@ pub struct Bodies<'a, C> {
 }
 
 /// What a thread has for its bodies.
-struct Worker<C> {
-    fx: Fx<'static>,
-    inl: Option<Inl>,
+struct Worker<'g, C> {
+    fx: Fx<'g>,
+    inl: Option<Inl<'g>>,
     code: C,
 }
 
 impl<'a, C: Gen + 'static> Bodies<'a, C> {
     /// Reads and compiles all bodies. `free`: there may be more threads than `threads`.
-    pub fn compile(g: &'static G, o: &opts::Opts, size: &Size, threads: usize, free: bool, errs: &'a Errors) -> Self {
+    pub fn compile(g: &'a G, o: &opts::Opts, size: &Size, threads: usize, free: bool, errs: &'a Errors) -> Self {
         let only_check = o.bin.is_empty() || g.lenient.on;
         let fns = g.fns.len().min(g.dfn0.peek().row());
         let batches = cut(g, fns);
@@ -208,7 +208,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
     }
 
     /// Reads the bodies that others may take in, before anybody asks for them, and waits until all are read.
-    fn read_short(&self, w: &mut Worker<C>) {
+    fn read_short(&self, w: &mut Worker<'a, C>) {
         let g = self.g;
         while let Some(b) = self.batches.get(self.next_short.fetch_add(1, Relaxed)) {
             for f in b.fns() {
@@ -231,7 +231,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
     }
 
     /// Reads fn `f` and keeps its IR for instances. `and`: what else to do with it.
-    fn keep(&self, w: &mut Worker<C>, f: FnId, and: impl FnOnce(&Fx)) {
+    fn keep(&self, w: &mut Worker<'a, C>, f: FnId, and: impl FnOnce(&Fx)) {
         let g = self.g;
         let read = self.errs.in_body(&mut w.fx, f, |fx| {
             fx.func(f);
@@ -244,7 +244,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
     }
 
     /// Batch `i`, by thread `number`.
-    fn batch(&self, w: &mut Worker<C>, number: usize, i: usize) {
+    fn batch(&self, w: &mut Worker<'a, C>, number: usize, i: usize) {
         let mut b = self.batches[i];
         let alone = self.g.body_order == Order::Alone;
         w.code.begin();
@@ -263,7 +263,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
     }
 
     /// The body of fn `f`, which is in batch `batch`.
-    fn body(&self, w: &mut Worker<C>, f: FnId, batch: u32) {
+    fn body(&self, w: &mut Worker<'a, C>, f: FnId, batch: u32) {
         let (g, errs) = (self.g, self.errs);
         let (generic, opaque) = (g.fns[f].np != 0, g.fns[f].opaques.is_some());
         let place = |place| self.places.set(f, place);
@@ -308,7 +308,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
 
     /// Checks fn `f` of a library of a project, unless a program that needs its code already has. If others may need
     /// its IR they find it: it is not read again, as its closures and constants would be there twice.
-    fn for_all(&self, w: &mut Worker<C>, f: FnId, opaque: bool) {
+    fn for_all(&self, w: &mut Worker<'a, C>, f: FnId, opaque: bool) {
         let (g, errs) = (self.g, self.errs);
         if opaque {
             match own_body(g, f, &mut w.fx) {
@@ -346,7 +346,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         })
     }
     /// Reads fn `f`, which has no parameters, and makes its code.
-    fn code(&self, fx: &mut Fx<'static>, inl: &mut Option<Inl>, code: &mut C, f: FnId, batch: u32) -> FnPlace {
+    fn code(&self, fx: &mut Fx<'a>, inl: &mut Option<Inl<'a>>, code: &mut C, f: FnId, batch: u32) -> FnPlace {
         let g = self.g;
         fx.func(f);
         // With opaque types it is compiled after all bodies are checked, as an instance.
@@ -512,7 +512,7 @@ fn cut(g: &G, nf: usize) -> Vec<Batch> {
 
 /// Reads the fns that define an opaque type of an alias or an impl. What such a type is must be known before a type
 /// with it in a field is used. Returns these fns.
-fn read_definers(g: &'static G, places: &VArr<FnPlace, FnId>, errs: &Errors) -> Vec<FnId> {
+fn read_definers(g: &G, places: &VArr<FnPlace, FnId>, errs: &Errors) -> Vec<FnId> {
     if !g.aliased.load(Relaxed) {
         return vec![];
     }

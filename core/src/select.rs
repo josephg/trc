@@ -95,7 +95,7 @@ const LOOK: [u8; 256] = {
     l
 };
 
-impl Inl {
+impl Inl<'_> {
     /// Changes the branches of the body in `ins` that only choose.
     pub fn selects(&mut self, wraps: bool) {
         self.s.wraps = wraps;

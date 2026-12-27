@@ -9,7 +9,7 @@ use crate::{
 
 /// Checks what the crate has to start with, and gives the fn that the program calls first, `G::start`, its signature.
 /// Is there a `main` in a program that has the real library, but not std, which would call it?
-pub fn check(g: &'static G, fx: &mut Fx, lib: bool) -> bool {
+pub fn check(g: &G, fx: &mut Fx, lib: bool) -> bool {
     if g.procmac.peek() {
         macro_crate(g, fx);
     }
@@ -129,7 +129,7 @@ fn tests(g: &G) {
 
 /// What a crate of macros may have in it, and the signatures of its macros.
 #[cold]
-fn macro_crate(g: &'static G, fx: &mut Fx) {
+fn macro_crate(g: &G, fx: &mut Fx) {
     use lex::{k, kw, s};
     let is_pub = |p: u32| g.tok(p) == kw(s::PUB) && g.tok(p + 1).kind() != k::LP;
     let macs = g.mac_fns();

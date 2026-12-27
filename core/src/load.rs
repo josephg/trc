@@ -765,7 +765,7 @@ static NOW: std::sync::RwLock<std::collections::BTreeMap<u32, &'static Vec<(u32,
 /// Has any file been changed since it was read?
 static EDITED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Reads the file of `old` once more, which has `text` now.
-pub fn again(g: &'static G, old: &'static Cut, text: &[u8]) -> Result<&'static Cut, CompileError> {
+pub fn again(g: &G, old: &'static Cut, text: &[u8]) -> Result<&'static Cut, CompileError> {
     let s = crate::shared::take_text(text.len() + PAD);
     unsafe {
         std::ptr::copy_nonoverlapping(text.as_ptr(), (g.src.as_ptr() as *mut u8).add(s), text.len());
