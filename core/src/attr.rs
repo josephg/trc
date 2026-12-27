@@ -3114,8 +3114,12 @@ pub fn head_of(g: &G, mut q: u32) -> u32 {
         match g.tok(q - 1).kind() {
             k::IDENT | k::KW | k::STR => q -= 1,
             k::RP => {
+                // `pub(crate)`, `impl(crate)`
                 let a = open_of(g, q - 1);
-                if g.tok(a - 1) != kw(s::PUB) {
+                let is_area = [s::CRATE, s::SUPER, s::SELF, s::IN]
+                    .iter()
+                    .any(|word| g.tok(a + 1) == kw(*word));
+                if g.tok(a - 1) != kw(s::PUB) && !(is_area && g.tok(a - 1) == kw(s::IMPL)) {
                     return q;
                 }
                 q = a - 1;

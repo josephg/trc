@@ -447,9 +447,12 @@ pub struct TImpl {
     pub par: u32,  // the impl it specializes most closely, + 1
 }
 impl TImpl {
+    pub fn is_derived(&self) -> bool {
+        self.rlx == !0
+    }
     /// `rlx`, but of a derived impl, where that is not known, nothing.
     pub fn rlx_said(&self) -> u64 {
-        if self.rlx == !0 {
+        if self.is_derived() {
             0
         } else {
             self.rlx
