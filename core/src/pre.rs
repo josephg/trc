@@ -249,14 +249,10 @@ impl Reading {
             Reading::none()
         }
     }
-    /// The const that is being read, or `NONE`.
-    pub fn of() -> u32 {
+    /// The const that is being read, if it is one.
+    pub fn of() -> Option<ConstId> {
         let x = READ.get().0;
-        if x != 0 && x - 1 >> 29 == CONST {
-            (x - 1) & !(CONST << 29)
-        } else {
-            NONE
-        }
+        (x != 0 && x - 1 >> 29 == CONST).then(|| ConstId::at((x - 1) & !(CONST << 29)))
     }
     pub fn none() -> Reading {
         Reading(READ.replace((0, [0; 3])))

@@ -703,9 +703,8 @@ pub struct Clo {
     pub konst: bool,      // `const || ..`
     pub up: Maybe<CloId>, // the closure around it
     pub asy: bool,        // the future of an `async` closure
-    pub own: Maybe<FnId>, // the fn it is in; none in a second body
-    pub nth: u32,         // of the closures there; without a fn the constant it is in, or `NONE`
-    pub sibling: u32,     // how many of those before it are in the same closure, or in none like it: a part of its name
+    pub within: CloInBits,
+    pub sibling: u32, // how many of those before it are in the same closure, or in none like it: a part of its name
 
     /// Of an `async` closure: does its future refer to what it holds?
     pub lends: bool,
@@ -1404,7 +1403,7 @@ crate::zeroed! {
     Func { name module self_ty sig code params nparams ret igt gt home b0 nb nig nib np has_self sized cabi win vari
         unsaf asyn inner konst track anon opaques intr inl imp forever still gives abi vis feat }
     Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
-    Clo { tok st caps inner at real ncaps kind params ret kept konst up asy own nth sibling lends lent }
+    Clo { tok st caps inner at real ncaps kind params ret kept konst up asy within sibling lends lent }
     Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt home np b0 nb vis import tls }
     Alias { module tok ty state gt lt np bad dy }
     Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }

@@ -401,7 +401,7 @@ impl<'a> Writer<'a> {
     }
     fn closure(&mut self, c: CloId, l: &[Ty], env: &Env) {
         let g = self.g;
-        if let Some(own) = g.clos[c].own.get() {
+        if let Some(own) = g.clos[c].within.as_fn() {
             self.func(own, l, env);
         }
         let mut around = Some(c);
@@ -420,7 +420,7 @@ impl<'a> Writer<'a> {
     /// How many closures come before closure `c` in what is around it.
     fn number(&self, c: CloId) -> u32 {
         let x = &self.g.clos[c];
-        if x.own.get().is_none() {
+        if x.within.as_fn().is_none() {
             0
         } else {
             x.sibling

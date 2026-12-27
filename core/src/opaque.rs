@@ -1065,7 +1065,7 @@ pub fn check(g: &G, fx: &mut Fx) {
         let mut l = vec![];
         g.closures_in(x.hid - 1, &mut l);
         for (c, a) in &l {
-            let Some(f) = g.clos[*c].own.get() else {
+            let Some(f) = g.clos[*c].within.as_fn() else {
                 continue;
             };
             let f = g.fns[f];

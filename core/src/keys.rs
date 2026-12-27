@@ -709,6 +709,52 @@ crate::zeroed_by! {
     FnCodeBits = FnCodeBits::NONE;
 }
 
+/// What has a closure in its body.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CloIn {
+    /// This fn, and which of the closures there it is.
+    Fn(FnId, u32),
+    /// The value of this constant or static.
+    Const(ConstId),
+    /// Something else, or the second body of a fn, see `G::wclos`.
+    Other,
+}
+/// `CloIn` in 8 bytes. All bits 0 is `Other`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub struct CloInBits {
+    of: Maybe<FnId>,
+    /// Which of the closures there, or without a fn the constant.
+    then: u32,
+}
+impl CloInBits {
+    pub const OTHER: CloInBits = CloInBits { of: Maybe::NONE, then: 0 };
+    #[inline]
+    pub fn get(self) -> CloIn {
+        match (self.of.get(), Maybe::of_bits(self.then).get()) {
+            (Some(f), _) => CloIn::Fn(f, self.then),
+            (None, Some(c)) => CloIn::Const(c),
+            (None, None) => CloIn::Other,
+        }
+    }
+    #[inline(always)]
+    pub fn as_fn(self) -> Option<FnId> {
+        self.of.get()
+    }
+}
+impl From<CloIn> for CloInBits {
+    fn from(x: CloIn) -> Self {
+        match x {
+            CloIn::Fn(f, nth) => CloInBits { of: Some(f).into(), then: nth },
+            CloIn::Const(c) => CloInBits { of: Maybe::NONE, then: Maybe::from(Some(c)).bits() },
+            CloIn::Other => Self::OTHER,
+        }
+    }
+}
+crate::zeroed_by! {
+    CloInBits = CloInBits::OTHER;
+}
+
 /// Where the `impl Trait` stands that an opaque type is for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Stands {

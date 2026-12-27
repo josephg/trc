@@ -101,7 +101,7 @@ impl G {
                 let x = &self.clos[c];
                 // That of the future of an `async` closure ends in `{{call_once}}` in rustc if the closure was used up
                 // by the call: it is the same type here.
-                let own = x.own.get();
+                let own = x.within.as_fn();
                 let mut p = own.map_or(String::new(), |own| self.fn_path(own.into(), &self.tuple_of(l)));
                 let mut around = Some(c);
                 while let Some(c) = around {

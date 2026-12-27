@@ -5921,7 +5921,7 @@ impl<'g> Fx<'g> {
         self.reset();
         self.inbody = true;
         // As for fns of an image: the same code whatever the program has.
-        if crate::pre::Reading::of() != NONE {
+        if crate::pre::Reading::of().is_some() {
             self.drops_on();
         }
         (self.p, self.module, self.self_ty, self.inner) = (c.tok, c.module, c.self_ty, true);

@@ -175,7 +175,7 @@ pub fn endless_closure(g: &G, circle: &[Ty]) -> ! {
     if !c.kind.is_block() {
         fail(c.tok, "cannot resolve opaque type");
     }
-    let of_fn = c.own.get().is_some_and(|f| g.fns[f].asyn && c.tok <= g.fns[f].body());
+    let of_fn = c.within.as_fn().is_some_and(|f| g.fns[f].asyn && c.tok <= g.fns[f].body());
     fail(
         c.tok,
         format!(
