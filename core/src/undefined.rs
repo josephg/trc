@@ -1,6 +1,6 @@
 //! Names that a program imports and no library has. Without a linker nobody would say so before the program starts, and
-//! then it does not. What we know of the libraries: `elf::GLIBC`, `elf::FBSD` and libsystem.txt, the unwinder's fns, the
-//! files that `-l` names, and only for what is in none of these the libraries or the SDK of this machine.
+//! then it does not. What we know of the libraries: `elf::GLIBC`, `elf::FBSD` and libsystem.txt, the unwinder's fns,
+//! the files that `-l` names, and only for what is in none of these the libraries or the SDK of this machine.
 use crate::{
     cg::{Gen, RelocTarget},
     glob::*,
@@ -161,8 +161,8 @@ mod mac {
     use crate::link::Native;
     use std::{collections::HashSet, path::Path};
 
-    /// The names of libraries of the system, by tools/libsystem.py: behind the path of each what it has, or hands on. In
-    /// front of a name is how much of it is as in the one before.
+    /// The names of libraries of the system, by tools/libsystem.py: behind the path of each what it has, or hands on.
+    /// In front of a name is how much of it is as in the one before.
     const LISTED: &str = include_str!("libsystem.txt");
     const LIBSYSTEM: &str = "/usr/lib/libSystem.dylib";
 
