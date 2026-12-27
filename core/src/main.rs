@@ -115,6 +115,7 @@ mod reflect;
 mod traits;
 mod typenames;
 mod types;
+mod vecs;
 #[rustfmt::skip] // generated
 mod routines;
 mod project;

@@ -22,6 +22,6 @@ ok: struct Q<'a,T>(PhantomData<fn(&'a T)>); fn f<'a,'b:'a>(x:Q<'a,u8>)->Q<'b,u8>
 lifetime-may-not-live-long-enough: struct Q<'a>(PhantomData<*mut &'a u8>); fn f<'a,'b:'a>(x:Q<'b>)->Q<'a> { x }
 ok: fn f<'a,'b:'a>(x:Box<dyn Debug+'b>)->Box<dyn Debug+'a> { x }
 ok: fn f<'a,'b:'a>(x:&'a mut (dyn Debug+'b))->&'a mut (dyn Debug+'a) { x }
-lifetime-may-not-live-long-enough: trait T1<'t>{} trait T2<'t>:T1<'t>{} fn f<'a,'b>(x:&'a dyn T2<'a>)->&'a dyn T1<'b> { x }
+lifetime-may-not-live-long-enough BUT ok: trait T1<'t>{} trait T2<'t>:T1<'t>{} fn f<'a,'b>(x:&'a dyn T2<'a>)->&'a dyn T1<'b> { x }
 lifetime-may-not-live-long-enough: fn f<'a>(x:*mut &'static u8)->*mut &'a u8 { x }
 ok: fn f<'a>(x:*mut &'static u8)->*mut &'a u8 { x as _ }

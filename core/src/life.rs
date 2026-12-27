@@ -402,8 +402,12 @@ impl W<'_> {
         if unnamed {
             self.ranks.pop();
         }
-        // None of them is one of the fn around it, also if it has a name.
-        self.cand.truncate(n);
+        // Those left out in the result are of the parameters there.
+        for i in (n..self.cand.len()).rev() {
+            if self.cand[i] > u32::MAX / 2 {
+                self.cand.remove(i);
+            }
+        }
         e
     }
     /// Fails if the `impl` at `q` has one of the lifetimes in `ranks`: it says so, or it has all that there are.

@@ -877,7 +877,6 @@ impl Fx<'_> {
                 let a = self.k1(op::OR, u, a, 1 << bits);
                 self.un(w, u, a)
             }
-            un::CTPOP if self.g.target.arch == Arch::X64 && self.b.cval(a).is_none() => self.popcount(u, a),
             un::BSWAP if bits == 8 => a,
             un::BSWAP if self.g.target.arch == Arch::Wasm32 && self.b.cval(a).is_none() => self.swapped(u, a, 8),
             un::BITREV if self.g.target.arch != Arch::Arm64 && self.b.cval(a).is_none() => {
@@ -925,23 +924,6 @@ impl Fx<'_> {
         let a = self.swap_groups(u, a, n, half / 2);
         let n = self.imm(half as i64);
         self.ror(u, a, n)
-    }
-    fn popcount(&mut self, u: Ty, a: Ref) -> Ref {
-        let k = self.kind(u);
-        let m = |v: u64| wrap(v as i64, k);
-        let b = self.k1(op::SHR, u, a, 1);
-        let b = self.k1(op::AND, u, b, m(0x5555_5555_5555_5555));
-        let a = self.bin(op::WSUB, u, a, b);
-        let c = m(0x3333_3333_3333_3333);
-        let b = self.k1(op::SHR, u, a, 2);
-        let b = self.k1(op::AND, u, b, c);
-        let a = self.k1(op::AND, u, a, c);
-        let a = self.bin(op::WADD, u, a, b);
-        let b = self.k1(op::SHR, u, a, 4);
-        let a = self.bin(op::WADD, u, a, b);
-        let a = self.k1(op::AND, u, a, m(0x0f0f_0f0f_0f0f_0f0f));
-        let a = self.k1(op::WMUL, u, a, m(0x0101_0101_0101_0101));
-        self.k1(op::SHR, u, a, if u == t::U64 { 56 } else { 24 })
     }
     pub(super) fn ror(&mut self, u: Ty, a: Ref, n: Ref) -> Ref {
         if let Some(c) = self.b.cval(n) {

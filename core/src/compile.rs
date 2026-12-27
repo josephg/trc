@@ -572,6 +572,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         no_fns: Default::default(),
         target,
         features: o.features.clone(),
+        isa: crate::features::isa(target.arch, &o.features),
         pw,
         pk,
         src,

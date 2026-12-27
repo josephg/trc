@@ -128,7 +128,7 @@ def quick(args):
     target = batch.chosen_batch(args)
     target.need_clean()
     if not batch.is_ancestor("main", target.branch):
-        git("merge", "--no-edit", "main", cwd=target.tree)
+        batch.merge_commit(target, "main", "Merge main")
     commit = target.commit
     passed, lines = logged(target, "quick", ["python3", "-u", "tools/quick.py", commit, "--only", BEST], target.tree, FIRST="1")
     print("\n".join(x[:300] for x in lines[-60:]), flush=True)

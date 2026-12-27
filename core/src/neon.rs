@@ -206,7 +206,7 @@ pub fn splat(b: &Ir, g: &G, r: Ref, i: usize) -> Option<Ref> {
 }
 impl Cg<Arm64> {
     /// Moves `size` bytes, a power of two up to 16, between `v` and memory.
-    fn vmem(&mut self, store: bool, size: u32, v: u32, n: u32, off: i32) {
+    pub fn vmem(&mut self, store: bool, size: u32, v: u32, n: u32, off: i32) {
         if size < 16 {
             return self.mem(store, size.trailing_zeros() as u8, 32 + v, n, off);
         }
@@ -294,6 +294,9 @@ impl Cg<Arm64> {
         let sret = b.extra[x + 1];
         // In a register or in memory?
         let number = |t: Ty| g.layout(g.inner(t)).kind;
+        if matches!(name, "simd_shuffle" | "simd_extract" | "simd_extract_dyn" | "simd_insert" | "simd_insert_dyn") {
+            self.vec_sync(true, args.iter().fold(0, |s, a| s | self.vec_set(a.0)));
+        }
         let special = match name {
             "simd_shuffle" => Some(self.shuffle(g, b, i, &ps, ret, &args, sret)),
             "simd_extract" | "simd_extract_dyn" => Some(self.extract(g, b, &ps, ret, &args)),
@@ -302,6 +305,7 @@ impl Cg<Arm64> {
         };
         if let Some(done) = special {
             if done {
+                self.vec_sync(false, self.vec_set(sret));
                 self.simd_end(g, b, i, ret, sret);
             }
             return done;
@@ -420,6 +424,8 @@ impl Cg<Arm64> {
             } else if number(ps[j]) != 0 {
                 let r = self.reg(b, a, Self::A);
                 self.mov(32 + v, r);
+            } else if let Some(r) = self.vecs.at(a).filter(|r| off == 0 && r.1 == g.layout(ps[j]).size) {
+                self.vec_mov(v, r.0, r.1);
             } else {
                 let (n, o) = self.base(b, a, Self::A);
                 self.vmem(false, g.layout(ps[j]).size, v, n, o + off);
@@ -455,9 +461,14 @@ impl Cg<Arm64> {
             _ => {
                 let n = to.parse().unwrap_or(1);
                 let z = g.layout(ret).size / n;
-                let (r, o) = self.base(b, sret, Self::A);
-                for i in 0..n {
-                    self.vmem(true, z, i, r, o + (i * z) as i32);
+                if let Some(r) = self.vecs.at(sret).filter(|r| n == 1 && r.1 == z) {
+                    self.vec_mov(r.0, 0, z);
+                } else {
+                    let (r, o) = self.base(b, sret, Self::A);
+                    for i in 0..n {
+                        self.vmem(true, z, i, r, o + (i * z) as i32);
+                    }
+                    self.vec_sync(false, self.vec_set(sret));
                 }
                 if n == 1 {
                     self.vlast = (at_, self.code.n, sret);
