@@ -4,8 +4,8 @@ Runs on that machine, for 127.0.0.1 alone; tools/queueview.sh starts it and open
 import http.server, json, os, re, shutil, sys, time
 
 DIR = os.environ.get("DERUST_LOCKS") or os.path.expanduser("~/src/derust/target")
-# As in tools/turn.py: seconds until a timing that waits stops the others, and those that timings have in a row.
-DRAIN, ROW = int(os.environ.get("QUIET_DRAINS") or 1200), int(os.environ.get("QUIET_ROW") or 2700)
+# As in tools/turn.py: seconds until a timing that waits stops the others, and those that timings have in a row, and until short jobs start all the same.
+DRAIN, ROW, FILL = (int(os.environ.get("QUIET_" + n) or d) for n, d in (("DRAINS", 1200), ("ROW", 2700), ("FILL", 300)))
 NAMES = [("engine", r"engine-work|derust-engine"), ("opt", r"o3|opt"), ("optimiser and fuzzers", r"bugs|apps"), ("borrow checker", r"bck.*|borrow.*"),
          ("messages", r"json1.*|upstream"), ("threads", r"threads"), ("idiom", r"idiom"), ("landing and hourly run", r"next.*|builds")]
 
@@ -141,7 +141,7 @@ def phase(now, running, timings, done):
     if timings and (in_row or min(came) + DRAIN <= now):
         lines = [[f"for {timings[0]['who']}, {timings[0]['short']}, which waits for ", {"since": timings[0]["arrived"]}]]
         if running:
-            lines.append([f"{len(running)} running job{'s' * (len(running) > 1)} must end first, no other starts; the longest is {running[0]['who']}, {running[0]['short']}, for ", {"since": running[0]["start"]}])
+            lines.append([f"{len(running)} running job{'s' * (len(running) > 1)} must end first, {'only short ones start meanwhile' if not in_row and now - min(came) - DRAIN >= FILL else 'no other starts'}; the longest is {running[0]['who']}, {running[0]['short']}, for ", {"since": running[0]["start"]}])
         if timings[1:]:
             lines.append([f"then {len(timings) - 1} more: " + "; ".join(f"{t['who']}, {t['short']}" for t in timings[1:])])
         return "Draining for benchmarks", lines
@@ -188,7 +188,8 @@ def state():
         if running and timings and holds(timings[0]["pid"], "gate.lock"):
             why = "A benchmark holds new jobs back for a minute, in case the machine gets free."
         elif first and first["cores"] > cores - used:
-            why = f"The first in line needs {first['cores']} cores, {cores - used} of {cores} are free. Others that fit go ahead until it has waited for 5 minutes."
+            why = f"The first in line needs {first['cores']} cores, {cores - used} of {cores} are free. "
+            why += "Others that fit go ahead until it has waited for 5 minutes." if now - first["arrived"] < FILL else f"All wait for that, and it for {running[0]['who']}, {running[0]['short'][:60]}." if running else ""
         elif running and memory["MemAvailable"] < 12:
             why = "Less than 12 GB of memory are free. Nothing new starts until there are."
     disks = {d: shutil.disk_usage(d).free / 2**30 for d in ("/scratch", "/home") if os.path.isdir(d)}
