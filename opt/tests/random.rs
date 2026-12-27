@@ -12,6 +12,7 @@ use derust_opt::{
     memory::promote,
     place::place,
     ranges::decide,
+    slots::unite,
     switch::tables,
     values::simplify,
     verify::verify,
@@ -104,6 +105,7 @@ fn stages_change_nothing() {
     let n: u64 = std::env::var("SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(1500);
     let start: u64 = std::env::var("START").ok().and_then(|n| n.parse().ok()).unwrap_or(1);
     let mut all = [(0, 0, 0); 3];
+    let mut slots_gone = 0;
     for seed in start..start + n {
         let f = body(seed);
         assert!(verify(&f).is_empty(), "seed {seed}: {:?}\n{f}", verify(&f));
@@ -129,8 +131,11 @@ fn stages_change_nothing() {
         check("reuse again", seed, &once, &end);
         let fewer = forward(&end);
         check("forward again", seed, &end, &fewer);
-        let end = tables(fewer);
-        check("tables", seed, &once, &end);
+        let united = unite(fewer.clone());
+        check("unite", seed, &fewer, &united);
+        slots_gone += united.slots.iter().filter(|s| s.1.lies.is_some()).count();
+        let end = tables(united);
+        check("tables", seed, &fewer, &end);
         for f in [&f, &end] {
             allocates(seed, f);
         }
@@ -139,6 +144,7 @@ fn stages_change_nothing() {
             *sum = (sum.0 + s.0, sum.1 + s.1, sum.2 + s.2);
         }
     }
+    println!("{slots_gone} slots lie in others");
     println!(
         "blocks, steps, of these in the frame: at first {:?}, simplified {:?}, with values {:?}",
         all[0], all[1], all[2]

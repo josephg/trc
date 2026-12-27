@@ -294,7 +294,16 @@ impl<'a> Encoder<'a> {
         let mut slots = Table::default();
         for (_, s) in f.slots.iter() {
             // One of nothing is only a number.
-            slots.push(take(s.bytes, if s.bytes == 0 { 1 } else { s.align }));
+            let is_none = s.bytes == 0 || s.lies.is_some();
+            slots.push(if is_none { 0 } else { take(s.bytes, s.align) });
+        }
+        for (s, d) in f.slots.iter() {
+            let (mut d, mut at) = (d, 0);
+            let mut home = s;
+            while let Some((into, more)) = d.lies {
+                (home, d, at) = (into, &f.slots[into], at + more);
+            }
+            slots[s] = slots[home] + at;
         }
         let mut spills = Table::default();
         for (_, c) in a.spills.iter() {

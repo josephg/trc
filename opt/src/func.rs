@@ -391,6 +391,13 @@ pub struct ValueData {
 pub struct SlotData {
     pub bytes: u32,
     pub align: u32,
+    /// It is part of another one, from that byte on.
+    pub lies: Option<(Slot, u32)>,
+}
+impl SlotData {
+    pub fn new(bytes: u32, align: u32) -> Self {
+        SlotData { bytes, align, lies: None }
+    }
 }
 
 /// What is in memory at a symbol, and stays so.

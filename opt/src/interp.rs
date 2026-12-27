@@ -45,6 +45,13 @@ pub fn run(f: &Func, arguments: &[u64], world: &mut World, mut steps: usize) -> 
         let _: Slot = slots.push(FRAME + size);
         size += s.bytes as u64;
     }
+    for (s, d) in f.slots.iter() {
+        let (mut d, mut home, mut at) = (d, s, 0);
+        while let Some((into, more)) = d.lies {
+            (home, d, at) = (into, &f.slots[into], at + more as u64);
+        }
+        slots[s] = slots[home] + at;
+    }
     let mut r = Run {
         f,
         world,

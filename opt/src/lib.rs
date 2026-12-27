@@ -22,6 +22,7 @@ pub mod memory;
 pub mod place;
 pub mod ranges;
 pub mod show;
+pub mod slots;
 pub mod switch;
 pub mod tail;
 pub mod values;
@@ -45,5 +46,5 @@ pub fn optimise(f: &func::Func) -> func::Func {
     let f = choice::choose(&ways::shorten(&f));
     let f = copies::forward(&known::reuse(&f));
     let f = vectorize::vectorize(&f);
-    switch::tables(values::align(&f))
+    switch::tables(slots::unite(values::align(&f)))
 }

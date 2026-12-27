@@ -1157,7 +1157,7 @@ where
     }
     /// A new place in the frame, for local `of` if a panic asks for that.
     pub fn frame(&mut self, bytes: u32, align: u32, of: Option<usize>) -> (o::Place, o::Slot) {
-        let slot = self.to.f.slots.push(o::SlotData { bytes, align });
+        let slot = self.to.f.slots.push(o::SlotData::new(bytes, align));
         self.seen.extend(of.map(|l| (l, slot, 0)));
         let base = self.pure(Pure::SlotAddress(slot, 0));
         (there(base), slot)
@@ -1219,7 +1219,7 @@ where
                         // For a panic it is enough to know where it lies.
                         let slot = self.seen[k].1;
                         self.seen[k].2 = NONE;
-                        self.to.f.slots[slot] = o::SlotData { bytes: 8, align: 8 };
+                        self.to.f.slots[slot] = o::SlotData::new(8, 8);
                         let place = self.pure(Pure::SlotAddress(slot, 0));
                         self.step(Effect::Store(there(place), v));
                     }

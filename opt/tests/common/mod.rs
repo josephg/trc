@@ -388,7 +388,7 @@ pub fn body(seed: u64) -> Func {
     let memory = b.variable(Type::PTR);
     let v = b.f.parameter(entry, Type::PTR);
     b.write(entry, memory, v);
-    let slots = (0..4).map(|_| b.f.slots.push(SlotData { bytes: 24, align: 8 })).collect();
+    let slots = (0..4).map(|_| b.f.slots.push(SlotData::new(24, 8))).collect();
     let mut m = Maker {
         r: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1),
         b,
