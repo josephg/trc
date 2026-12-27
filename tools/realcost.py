@@ -100,9 +100,8 @@ def main():
     global CARGO_HOME
     compiler = os.path.abspath(sys.argv[1])
     CARGO_HOME = os.environ.get("CARGO_HOME", CARGO_HOME)
-    # As the rows of the account were taken: with the borrow checker, and without the self-checks that quick.py asks for.
+    # Without the self-checks that quick.py asks for. The rows up to 28 December 2026 were taken with the borrow checker.
     os.environ.pop("DERUST_STRICT", None)
-    os.environ.pop("DERUST_BORROWCK", None)
     shutil.copytree("tests/bigtree", f"{HERE}/bigtree", dirs_exist_ok=True)
     known = least_of_late(ACCOUNT)
     bad = 0

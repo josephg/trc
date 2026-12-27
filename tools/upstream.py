@@ -21,6 +21,7 @@ late-check: accepted by decision, SPEC 10 (visibility, unsafe, exhaustiveness, n
 Every program and compiler runs with limits of time and file size, in an own directory. Programs that use the network or start others are only compiled."""
 import argparse, collections, glob, json, multiprocessing, os, re, shutil, signal, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import borrowcheck
 import messages
 import upstream_features as uf
 os.environ.setdefault('DERUST_STRICT', '1') # a crash that is caught is a crash
@@ -97,7 +98,7 @@ def flags(t):
     # Unlike ours, rustc has assertions and checks off when it optimises.
     if any(re.fullmatch('-O|-Copt-level=[123sz]', x) for x in ' '.join(l).replace('-C ', '-C').split()): out.insert(0, '-Cdebug-assertions=off')
     # The verdicts of rustc 1.100 are those of NLL, unless the test asks for more; ours are those of Polonius.
-    if not re.search(r'-Z ?polonius(?!=off)', ' '.join(l)): out.append('-Cborrowck=nll')
+    if borrowcheck.ON and not re.search(r'-Z ?polonius(?!=off)', ' '.join(l)): out.append('-Cborrowck=nll')
     if t.rev: out += ['--cfg', t.rev.replace('-', '_')]
     # As compiletest does: any such option has the names and values of all others checked too.
     if 'no-auto-check-cfg' not in t.d: out.append(f"--check-cfg=cfg({','.join(['test', 'FALSE', *(r.replace('-', '_') for r in t.revs)])})")

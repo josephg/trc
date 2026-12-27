@@ -700,7 +700,7 @@ pub fn parse(args: &[String]) -> Opts {
             .find_map(|x| x.split_once('=').filter(|x| x.0 == n).map(|x| x.1.to_string()))
             .unwrap_or_default()
     };
-    // For tests of all else, while the borrow checker is written anew: DERUST_BORROWCK says it where the call does not.
+    // Off while the borrow checker is written anew. DERUST_BORROWCK says it where the call does not.
     let borrowck = Some(codegen("borrowck"))
         .filter(|x| !x.is_empty())
         .or_else(|| std::env::var("DERUST_BORROWCK").ok())
@@ -938,8 +938,8 @@ pub fn parse(args: &[String]) -> Opts {
             0
         } else {
             match borrowck.as_str() {
-                "" | "yes" | "on" | "nll" | "full" => crate::fx::borrowck::CHECK,
-                "no" | "off" => 0,
+                "yes" | "on" | "nll" | "full" => crate::fx::borrowck::CHECK,
+                "" | "no" | "off" => 0,
                 "both" | "text" | "full-text" => {
                     use crate::fx::said::Reading;
                     if borrowck == "both" {
