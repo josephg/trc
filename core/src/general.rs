@@ -266,7 +266,7 @@ impl Maker<'_, '_> {
                 continue;
             }
             if calls {
-                if mods(types[0]) != 0 || !matches!(g.tys[types[0]], Tk::Tuple(..)) {
+                if mods(types[0]) != 0 || !matches!(g.itself(types[0]), Some(Tk::Tuple(..))) {
                     continue;
                 }
                 types = g.tuple_of(types[0]).to_vec();
@@ -321,8 +321,7 @@ impl Maker<'_, '_> {
         parts: &[&[u32]],
         args: &[Ty],
     ) -> Option<Full> {
-        let own_lives =
-            mods(me) == 0 && matches!(self.g.tys[me.base()], Tk::Proj(it, _) if self.g.own_life_count(it) != 0);
+        let own_lives = mods(me) == 0 && matches!(self.g.kind(me), Tk::Proj(it, _) if self.g.own_life_count(it) != 0);
         let any = |a: &Ask| a.own.iter().any(|x| *x > BOUND && *x != UNKNOWN);
         let ask = asks.iter().find(|a| a.who == me && a.tr == tr && (own_lives || any(a)))?;
         let p = self.bound_whole(ask)?;

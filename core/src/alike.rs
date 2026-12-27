@@ -158,7 +158,7 @@ impl Fx<'_> {
         let known = self.norm(ty, false);
         let is_pointer = mods(known) == 0
             && (matches!(self.lk_any(known), Lt::FnPtr(..))
-                || !known.is_local() && matches!(g.tys[known], Tk::FnPtr(..)));
+                || !known.is_local() && matches!(g.itself(known), Some(Tk::FnPtr(..))));
         let of_trait = |tr: TraitId| g.all(&g.timpls).map(|i| &g.timpls[i]).filter(move |im| im.tr == tr);
         of_trait(tr).any(|im| {
             if im.args.is_local() {
@@ -167,7 +167,7 @@ impl Fx<'_> {
             let of = g.trargs(tr, &im.args)[0];
             let mut bounds = g.bounds.slice(im.b0 as usize, im.nb as usize).iter();
             mods(of) == 0
-                && matches!(g.tys[of], Tk::Param(_))
+                && matches!(g.itself(of), Some(Tk::Param(_)))
                 && bounds.all(|bound| {
                     let is_asked = bound.tr.is_trait() && !bound.args.is_local();
                     // Fn pointers have this trait without an impl.
@@ -261,9 +261,9 @@ impl Fx<'_> {
         let arguments = arguments(g, tok);
         let (kind, takes) = match dk(def) {
             d::FN if g.fns[FnId::of(def)].has_self => {
-                ("a method", Some(g.fns[FnId::of(def)].nparams.saturating_sub(1) as usize))
+                ("a method", Some(g.fns[FnId::of(def)].params.len().saturating_sub(1) as usize))
             }
-            d::FN => ("an associated function", Some(g.fns[FnId::of(def)].nparams as usize)),
+            d::FN => ("an associated function", Some(g.fns[FnId::of(def)].params.len() as usize)),
             _ => ("an associated constant", None),
         };
         let text = format!("there is {kind} `{}` with a similar name", g.name(sym));
@@ -391,8 +391,8 @@ impl Fx<'_> {
         if mods(ty) != 0 {
             return None;
         }
-        if let Lt::Tuple(s, n) = self.lk(ty) {
-            return Some((0..n).map(|i| (i.to_string(), self.telem(ty, s, i))).collect());
+        if let Lt::Tuple(s) = self.lk(ty) {
+            return Some((0..s.len()).map(|i| (i.to_string(), self.telem(s, i))).collect());
         }
         let of = self.adt_of(ty).map(|a| &g.adts[a]).filter(|of| !of.is_enum())?;
         let is_open = |i: &u32| g.sees(g.fields[(of.fields + i) as usize].vis & !LEAK, self.module);
@@ -496,7 +496,7 @@ impl Fx<'_> {
         if is_assigned {
             error.help("methods are immutable and cannot be assigned to").raise();
         }
-        let list = vec!["_"; g.fns[FnId::of(def)].nparams.saturating_sub(1) as usize].join(", ");
+        let list = vec!["_"; g.fns[FnId::of(def)].params.len().saturating_sub(1) as usize].join(", ");
         let edit = Edit { from: at + 1, to: at + 1, is_behind: true, with: format!("({list})") };
         let help = Remark {
             level: "help",
@@ -518,10 +518,10 @@ impl Fx<'_> {
         if !["Option", "Result"].contains(&name) || self.g.own(self.g.adts[of].tok) {
             return None;
         }
-        let Lt::App(_, arguments, _) = self.lk(ty) else {
+        let Lt::App(_, arguments) = self.lk(ty) else {
             return None;
         };
-        Some(self.telem(ty, arguments, 0))
+        Some(self.telem(arguments, 0))
     }
     /// `error`: `ty::owner` in `owner { name: .. }`, whose fields are the `n` from `fields` on, has none with the name
     /// at `tok`.

@@ -1,7 +1,60 @@
 //! Types as numbers: what is in a `Ty`, how one is made of others (`intern`), and questions about what occurs in one.
 use crate::{fx::wide::is_wide, glob::*, layout::*, util::*};
 use std::hash::BuildHasher;
-use std::sync::atomic::{AtomicU8, Ordering::*};
+
+/// Types that lie side by side in `G::tylist`: the arguments of a type, the parameters of a fn. Only `G::add_list`
+/// makes one, so all of it is there. What it holds is `G::list`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(C)]
+pub struct List {
+    start: u32,
+    n: u32,
+}
+crate::zeroed_by! {
+    List = List::EMPTY;
+}
+impl List {
+    pub const EMPTY: List = List { start: 0, n: 0 };
+    /// Its place in `tylist`, for `Lt`.
+    #[inline(always)]
+    pub const fn start(self) -> u32 {
+        self.start
+    }
+    #[inline(always)]
+    pub const fn len(self) -> u32 {
+        self.n
+    }
+    #[inline(always)]
+    pub const fn is_empty(self) -> bool {
+        self.n == 0
+    }
+    /// `n` of them, from number `from` on.
+    #[inline]
+    pub fn part(self, from: u32, n: u32) -> List {
+        assert!(from <= self.n && n <= self.n - from);
+        List { start: self.start + from, n }
+    }
+}
+impl G {
+    /// What `t` itself is: nothing for a pointer, for a local type or none.
+    #[inline(always)]
+    pub fn itself(&self, t: Ty) -> Option<Tk> {
+        t.is_row().then(|| self.tys[t])
+    }
+    /// What `t` is behind its pointers. It is not a local one.
+    #[inline(always)]
+    #[cfg_attr(debug_assertions, track_caller)]
+    pub fn kind(&self, t: Ty) -> Tk {
+        self.tys[t.base()]
+    }
+    pub fn add_list(&self, l: &[Ty]) -> List {
+        List { start: self.tylist.extend(l), n: l.len() as u32 }
+    }
+    #[inline]
+    pub fn list(&self, l: List) -> &[Ty] {
+        self.tylist.slice(l.start as usize, l.n as usize)
+    }
+}
 
 /// Type = 23-bit base index, bit 23 = body-local (inference) base, then two inline pointer levels
 /// of 3 bits (innermost first). `&T`, `*mut T`, deref etc. never touch memory.
@@ -142,7 +195,7 @@ pub mod t {
     use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-/// `App(adt, start, n)`: generic struct or enum applied to `tylist[start..start + n]`. `Proj(item, args)`: associated
+/// `App(adt, args)`: generic struct or enum applied to these. `Proj(item, args)`: associated
 /// type `item` of the trait reference `args`, see `Bound`. Those that depend on no parameter are replaced by what they
 /// stand for once impls are known; the others are opaque in bodies, like parameters. `FnDef(fn, args)`: the zero-sized
 /// type of fn item `fn` with type arguments `args` (a tuple). `FnPtr(t, m)`: `t` is the tuple (parameters.., result),
@@ -154,12 +207,12 @@ pub enum Tk {
     Prim,
     Struct(AdtId),
     Enum(AdtId),
-    Tuple(u32, u32),
+    Tuple(List),
     Array(Ty, Len),
     Slice(Ty),
     Ptr(Ty),
     Param(u32),
-    App(AdtId, u32, u32),
+    App(AdtId, List),
     Proj(ATyId, Ty),
     FnDef(FnId, Ty),
     FnPtr(Ty, Ty),
@@ -310,6 +363,14 @@ pub fn res(g: &G, lt: &[Ty], t: Ty) -> Ty {
 pub struct Nature(u8);
 impl Nature {
     pub const NONE: Nature = Nature(0);
+    #[inline(always)]
+    pub fn bits(self) -> u8 {
+        self.0
+    }
+    #[inline(always)]
+    pub fn of_bits(bits: u8) -> Nature {
+        Nature(bits)
+    }
     /// A generic parameter occurs in it.
     pub const PARAM: Nature = Nature(1);
     /// See `G::canon`.
@@ -457,23 +518,18 @@ impl G {
         self.set_ty(t, k, Nature::HIDDEN.when(!self.open(vis)));
     }
     fn set_ty(&self, t: Ty, k: Tk, nature: Nature) {
-        self.lay.publish(
-            t,
-            match k {
-                Tk::FnPtr(_, _) => Layout { size: self.pw, lg: self.pk & 3, kind: self.pk }.pack(),
-                _ => UNSET.pack(),
-            },
-        );
+        self.lay.row(t).set(match k {
+            Tk::FnPtr(_, _) => Layout { size: self.pw, lg: self.pk & 3, kind: self.pk },
+            _ => UNSET,
+        });
         self.set_nature(t, nature);
     }
     #[inline]
     pub fn nature(&self, t: Ty) -> Nature {
-        // SAFETY: the row stays where it is, and `Nature` is a `u8`.
-        Nature(unsafe { AtomicU8::from_ptr(self.natures.spot(t).cast()).load(Relaxed) })
+        self.natures.row(t).peek()
     }
     pub fn set_nature(&self, t: Ty, nature: Nature) {
-        // SAFETY: as in `nature`.
-        unsafe { AtomicU8::from_ptr(self.natures.spot(t).cast()).store(nature.0, Relaxed) }
+        self.natures.row(t).put(nature);
     }
     /// What a type has by its part `t`.
     #[inline]
@@ -522,12 +578,12 @@ impl G {
         Ty::at(self.tymap.get(
             h,
             |t| match self.tys[Ty::at(t)] {
-                Tk::Tuple(a, n) if adt.is_none() => same(self.tylist.slice(a as usize, n as usize), l),
-                Tk::App(d, a, n) if Some(d) == adt => same(self.tylist.slice(a as usize, n as usize), l),
+                Tk::Tuple(a) if adt.is_none() => same(self.list(a), l),
+                Tk::App(d, a) if Some(d) == adt => same(self.list(a), l),
                 _ => false,
             },
             || {
-                let a = self.tylist.extend(l);
+                let a = self.add_list(l);
                 let canon = !l.is_empty() && l.iter().enumerate().all(|(i, t)| *t == Ty::param(i as u32));
                 let own = adt.map_or(Nature::NONE, |a| self.nature(self.adts[a].ty));
                 let nature = l
@@ -536,8 +592,8 @@ impl G {
                     .and(own.only(Nature::CLOSURE.and(Nature::HIDDEN)));
                 self.new_ty(
                     match adt {
-                        None => Tk::Tuple(a, l.len() as u32),
-                        Some(adt) => Tk::App(adt, a, l.len() as u32),
+                        None => Tk::Tuple(a),
+                        Some(adt) => Tk::App(adt, a),
                     },
                     nature,
                 )
@@ -559,12 +615,12 @@ impl G {
     /// from the start.
     #[cold]
     fn of_base(&self, t: Ty) -> bool {
-        let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().all(|t| self.of_base(*t));
-        match self.tys[t.base()] {
+        let list = |a: List| self.list(a).iter().all(|t| self.of_base(*t));
+        match self.kind(t) {
             Tk::Prim => true,
             Tk::Struct(a) | Tk::Enum(a) => a < self.base.adts,
-            Tk::App(a, s, n) => a < self.base.adts && list(s, n),
-            Tk::Tuple(s, n) => list(s, n),
+            Tk::App(a, s) => a < self.base.adts && list(s),
+            Tk::Tuple(s) => list(s),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.of_base(e),
             _ => false,
         }
@@ -574,7 +630,7 @@ impl G {
         if !self.hasv(t) {
             return t;
         }
-        let r = match self.tys[t.base()] {
+        let r = match self.kind(t) {
             Tk::Param(i) => args[i as usize],
             Tk::Array(e, n) => {
                 let e = self.subst(e, args);
@@ -610,10 +666,8 @@ impl G {
                 ))
             }
             Tk::Closure(c, e) => self.intern(Tk::Closure(c, self.subst(e, args))),
-            Tk::Tuple(a, n) => self.intern_tuple(Few::new().fill(a, n, |i| self.subst(self.tylist[i as usize], args))),
-            Tk::App(d, a, n) => {
-                self.intern_app(d, Few::new().fill(a, n, |i| self.subst(self.tylist[i as usize], args)))
-            }
+            Tk::Tuple(a) => self.intern_tuple(Few::new().fill(self.list(a).iter().map(|t| self.subst(*t, args)))),
+            Tk::App(d, a) => self.intern_app(d, Few::new().fill(self.list(a).iter().map(|t| self.subst(*t, args)))),
             Tk::Proj(it, a) => {
                 let a = self.subst(a, args);
                 if self.opaque(it) {
@@ -642,7 +696,7 @@ impl G {
         if t.base() == from {
             return self.remod(to, mods(t));
         }
-        let r = match self.tys[t.base()] {
+        let r = match self.kind(t) {
             Tk::Array(e, n) => self.intern(Tk::Array(on(e), n)),
             Tk::Slice(e) => self.intern(Tk::Slice(on(e))),
             Tk::Ptr(e) => self.intern(Tk::Ptr(on(e))),
@@ -650,15 +704,15 @@ impl G {
             Tk::FnPtr(e, m) => self.intern(Tk::FnPtr(on(e), m)),
             Tk::Dyn(d, e, m) => self.intern(Tk::Dyn(d, on(e), m)),
             Tk::Proj(it, a) => self.intern(Tk::Proj(it, on(a))),
-            Tk::Tuple(a, n) => self.intern_tuple(Few::new().fill(a, n, |i| on(self.tylist[i as usize]))),
-            Tk::App(d, a, n) => self.intern_app(d, Few::new().fill(a, n, |i| on(self.tylist[i as usize]))),
+            Tk::Tuple(a) => self.intern_tuple(Few::new().fill(self.list(a).iter().map(|t| on(*t)))),
+            Tk::App(d, a) => self.intern_app(d, Few::new().fill(self.list(a).iter().map(|t| on(*t)))),
             _ => return t,
         };
         self.remod(r, mods(t))
     }
     pub fn tuple_of(&self, t: Ty) -> &[Ty] {
         match self.tys[t] {
-            Tk::Tuple(a, n) => self.tylist.slice(a as usize, n as usize),
+            Tk::Tuple(a) => self.list(a),
             _ if t == t::UNIT => &[],
             _ => unreachable!(),
         }
@@ -674,10 +728,10 @@ impl G {
     /// Is there a type with bounds in the (global) type `t`?
     pub fn asks(&self, t: Ty) -> bool {
         let t = if t == Ty::NONE { return false } else { t.base() };
-        let any = |s: u32, n: u32| self.tylist.slice(s as usize, n as usize).iter().any(|t| self.asks(*t));
+        let any = |s: List| self.list(s).iter().any(|t| self.asks(*t));
         match self.tys[t] {
-            Tk::App(d, s, n) => self.adts[d].nb != 0 || any(s, n),
-            Tk::Tuple(s, n) => any(s, n),
+            Tk::App(d, s) => self.adts[d].nb != 0 || any(s),
+            Tk::Tuple(s) => any(s),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.asks(e),
             Tk::Proj(..) => true,
             _ => false,
@@ -693,8 +747,9 @@ impl G {
     }
     /// The two parts of the arguments of a bound on an associated type.
     pub fn pair(&self, t: Ty) -> (Ty, Ty) {
-        let Tk::Tuple(a, _) = self.tys[t] else { unreachable!() };
-        (self.tylist[a as usize], self.tylist[a as usize + 1])
+        let Tk::Tuple(a) = self.tys[t] else { unreachable!() };
+        let l = self.list(a);
+        (l[0], l[1])
     }
     /// The type a bound is about.
     pub fn bself(&self, b: &Bound) -> Ty {
@@ -720,7 +775,7 @@ impl G {
             // `impl<T: Tr> For<T> for T::Item` may be for any type.
             Tk::Proj(it, _) if !self.opaque(it) => ANY,
             Tk::App(a, ..) => self.adts[a].ty.bits(),
-            Tk::Tuple(_, n) => 1 << 24 | n,
+            Tk::Tuple(l) => 1 << 24 | l.len(),
             Tk::Array(..) => 1 << 25,
             Tk::Slice(_) => 1 << 25 | 1,
             Tk::FnPtr(_, _) => 1 << 25 | 9,
@@ -734,35 +789,29 @@ impl G {
         if self.traits[tr].np == 1 {
             return std::slice::from_ref(args);
         }
-        let Tk::Tuple(a, n) = self.tys[*args] else {
-            unreachable!()
-        };
-        self.tylist.slice(a as usize, n as usize)
+        let Tk::Tuple(a) = self.tys[*args] else { unreachable!() };
+        self.list(a)
     }
     /// Does parameter `i` occur in `t`?
     pub fn occurs(&self, t: Ty, i: u32) -> bool {
         self.hasp(t)
-            && match self.tys[t.base()] {
+            && match self.kind(t) {
                 Tk::Param(j) => i == j,
                 Tk::Array(e, n) => self.occurs(e, i) || n.ty().is_some_and(|n| self.occurs(n, i)),
                 Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.occurs(e, i),
                 Tk::Proj(..) => false,
-                Tk::Tuple(a, n) | Tk::App(_, a, n) => {
-                    self.tylist.slice(a as usize, n as usize).iter().any(|e| self.occurs(*e, i))
-                }
+                Tk::Tuple(a) | Tk::App(_, a) => self.list(a).iter().any(|e| self.occurs(*e, i)),
                 _ => false,
             }
     }
     /// Does a parameter for which `f` holds occur in `t`, also in associated types?
     pub fn mentions(&self, t: Ty, f: &dyn Fn(u32) -> bool) -> bool {
         self.hasp(t)
-            && match self.tys[t.base()] {
+            && match self.kind(t) {
                 Tk::Param(j) => f(j),
                 Tk::Array(e, n) => self.mentions(e, f) || n.ty().is_some_and(|n| self.mentions(n, f)),
                 Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) | Tk::Proj(_, e) => self.mentions(e, f),
-                Tk::Tuple(a, n) | Tk::App(_, a, n) => {
-                    self.tylist.slice(a as usize, n as usize).iter().any(|e| self.mentions(*e, f))
-                }
+                Tk::Tuple(a) | Tk::App(_, a) => self.list(a).iter().any(|e| self.mentions(*e, f)),
                 _ => false,
             }
     }
@@ -773,26 +822,22 @@ impl G {
     /// Does an associated type for which `f` holds occur in `t`?
     pub fn names_proj(&self, t: Ty, f: &dyn Fn(Ty) -> bool) -> bool {
         self.hasj(t)
-            && match self.tys[t.base()] {
+            && match self.kind(t) {
                 Tk::Proj(_, e) => f(t.base()) || self.names_proj(e, f),
                 Tk::Array(e, n) => self.names_proj(e, f) || n.ty().is_some_and(|n| self.names_proj(n, f)),
                 Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.names_proj(e, f),
                 Tk::FnDef(_, e) | Tk::Closure(_, e) => self.names_proj(e, f),
-                Tk::Tuple(a, l) | Tk::App(_, a, l) => {
-                    self.tylist.slice(a as usize, l as usize).iter().any(|e| self.names_proj(*e, f))
-                }
+                Tk::Tuple(a) | Tk::App(_, a) => self.list(a).iter().any(|e| self.names_proj(*e, f)),
                 _ => true,
             }
     }
     /// Is there an associated type of an associated type in `t`, and so on, more than `n` times?
     pub fn projects(&self, t: Ty, n: u32) -> bool {
         self.hasj(t)
-            && match self.tys[t.base()] {
+            && match self.kind(t) {
                 Tk::Proj(_, e) => n == 0 || self.projects(e, n - 1),
                 Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.projects(e, n),
-                Tk::Tuple(a, l) | Tk::App(_, a, l) => {
-                    self.tylist.slice(a as usize, l as usize).iter().any(|e| self.projects(*e, n))
-                }
+                Tk::Tuple(a) | Tk::App(_, a) => self.list(a).iter().any(|e| self.projects(*e, n)),
                 _ => false,
             }
     }
@@ -801,15 +846,10 @@ impl G {
         if t.is_local() || !self.hasc(t) {
             return false;
         }
-        let list = |a: u32, n: u32| {
-            self.tylist
-                .slice(a as usize, n as usize)
-                .iter()
-                .any(|t| self.has_closure(*t, c))
-        };
-        match self.tys[t.base()] {
+        let list = |a: List| self.list(a).iter().any(|t| self.has_closure(*t, c));
+        match self.kind(t) {
             Tk::Closure(x, _) => x == c,
-            Tk::App(_, a, n) | Tk::Tuple(a, n) => list(a, n),
+            Tk::App(_, a) | Tk::Tuple(a) => list(a),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.has_closure(e, c),
             _ => false,
         }
@@ -844,10 +884,10 @@ impl G {
     #[inline]
     pub fn enc(&self, t: Ty) -> &Enc {
         static NO: Enc = NOENC;
-        let mut i = self.lxi.read(t);
+        let mut i = self.lxi.row(t).get();
         if i == 0 {
             self.layout(t);
-            i = self.lxi.read(t);
+            i = self.lxi.row(t).get();
         }
         if i == 0 {
             &NO
@@ -879,16 +919,10 @@ impl G {
             ][t.bits() as usize]
                 .into(),
             Tk::Struct(a) | Tk::Enum(a) => self.name_of_adt(a, &[]),
-            Tk::Tuple(a, 1) => format!("({},)", self.tyname(self.tylist[a as usize])),
-            Tk::Tuple(a, n) => format!(
-                "({})",
-                self.tylist
-                    .slice(a as usize, n as usize)
-                    .iter()
-                    .map(|x| self.tyname(*x))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
+            Tk::Tuple(a) if a.len() == 1 => format!("({},)", self.tyname(self.list(a)[0])),
+            Tk::Tuple(a) => {
+                format!("({})", self.list(a).iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", "))
+            }
             Tk::Array(e, n) => {
                 format!("[{}; {}]", self.tyname(e), n.said(|n| self.tyname(n)))
             }
@@ -954,8 +988,8 @@ impl G {
             }
             Tk::Closure(c, _) => crate::closures::name(self, &self.clos[c]),
             Tk::Dyn(..) => self.dyn_name(t),
-            Tk::App(d, a, n) => {
-                let l = self.tylist.slice(a as usize, n as usize);
+            Tk::App(d, a) => {
+                let l = self.list(a);
                 let written = l.len() - self.by_default(d, l);
                 let l: Vec<String> = l[..written].iter().map(|x| self.tyname(*x)).collect();
                 self.name_of_adt(d, &l)

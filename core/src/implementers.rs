@@ -372,7 +372,7 @@ impl Kind {
     fn behind_pointers(&self, g: &G) -> (Ty, Sort) {
         let mut ty = self.ty;
         while ty != Ty::NONE {
-            ty = match g.tys[ty.base()] {
+            ty = match g.kind(ty) {
                 Tk::Ptr(of) => of,
                 _ if mods(ty) != 0 => ty.base(),
                 _ => return (ty, Sort::of(g, ty)),

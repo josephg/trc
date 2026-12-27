@@ -305,7 +305,7 @@ pub fn declared_param(g: &G, tok: u32, name: &str) -> Option<Labelled> {
         return Some(Labelled { tok, extent: Extent::Token, label: String::new() });
     }
     let f = fn_around(g, tok)?;
-    let types = (0..f.nparams).map(|i| spans::sig_type(g, f.sig, i));
+    let types = (0..f.params.len()).map(|i| spans::sig_type(g, f.sig, i));
     let mut own = types.filter(|q| g.tok(*q) == kw(s::IMPL));
     let is_it = |q: &u32| crate::requires::as_written(g, *q, g.skip_ty(*q)).replace('+', " + ") == name;
     let found = own.clone().find(is_it).or_else(|| own.next())?;
@@ -349,7 +349,7 @@ fn result_by_argument(g: &G, start: u32, open: u32, value: &Value, label: &str) 
         return None;
     };
     let position = spans::list(g, open + 1, value.to).len() - 1;
-    let generic = |ty: Ty| match g.tys[ty.base()] {
+    let generic = |ty: Ty| match g.kind(ty) {
         Tk::Param(i) if mods(ty) == 0 => Some(i),
         _ => None,
     };
@@ -361,7 +361,7 @@ fn result_by_argument(g: &G, start: u32, open: u32, value: &Value, label: &str) 
             if !f.has_no_type() && !is_method {
                 return None;
             }
-            let params = g.tylist.slice(f.params as usize, f.nparams as usize);
+            let params = g.list(f.params);
             let param = generic(*params.get(position + f.has_self as usize)?)?;
             if !g.occurs(f.ret, param) {
                 return None;

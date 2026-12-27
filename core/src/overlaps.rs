@@ -84,7 +84,7 @@ pub fn overlaps(g: &'static G, fx: &mut Fx) {
                 return;
             }
             if a.neg {
-                if let (0, Tk::Struct(d) | Tk::Enum(d) | Tk::App(d, ..)) = (mods(a.args), g.tys[a.args.base()]) {
+                if let (0, Tk::Struct(d) | Tk::Enum(d) | Tk::App(d, ..)) = (mods(a.args), g.kind(a.args)) {
                     same_bounds(g, fx, &g.adts[d], &a);
                 }
             }
@@ -206,7 +206,7 @@ pub fn conflicting(g: &G, first: &TImpl, tok: u32, text: String) -> CompileError
 /// What is said of impls `a` and `b` for the same type, with `_` for what both leave open.
 #[cold]
 pub fn conflict_text(g: &G, a: &TImpl, b: &TImpl) -> String {
-    let open = |ty: Ty| mods(ty) == 0 && matches!(g.tys[ty], Tk::Param(_));
+    let open = |ty: Ty| mods(ty) == 0 && matches!(g.itself(ty), Some(Tk::Param(_)));
     let types: Vec<Ty> = g
         .trargs(a.tr, &a.args)
         .iter()

@@ -12,7 +12,7 @@
 //! A compilation alone is number 0, which owns all, and pays a comparison here and there.
 use crate::{glob::*, util::*};
 use std::ops::Deref;
-use std::sync::atomic::{AtomicPtr, AtomicU16, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::Mutex;
 
 /// One value for all crates of a process that need it.
@@ -65,9 +65,8 @@ fn ends() -> &'static [AtomicUsize] {
         std::slice::from_raw_parts(reserve_kept(CRATES * TABLES * 8) as *const AtomicUsize, CRATES * TABLES)
     })
 }
-/// The table of names of a crate that is done: slots and mask.
-static NAMES: [(AtomicPtr<NameSlot>, AtomicUsize); CRATES] =
-    [const { (AtomicPtr::new(std::ptr::null_mut()), AtomicUsize::new(0)) }; CRATES];
+/// The table of names of a crate that is done.
+static NAMES: [ToldRef<Table>; CRATES] = [const { ToldRef::NOTHING }; CRATES];
 
 /// The part of the tables that a crate may fill. `no`: its number, 0 for a compilation alone.
 #[derive(Clone, Copy, Default, Debug)]
@@ -120,32 +119,54 @@ pub fn note_pieces(no: u16, at: usize, size: usize) {
     }
 }
 /// The names of crate `no` are there: from now on others may ask for them.
-pub fn publish_names(no: u16, (p, slots): (*const NameSlot, usize)) {
-    NAMES[no as usize].1.store(slots - 1, Relaxed);
-    NAMES[no as usize].0.store(p as *mut NameSlot, Release);
+pub fn publish_names(no: u16, names: Table) {
+    NAMES[no as usize].set(Box::leak(Box::new(names)));
 }
-pub fn names_of(no: u16) -> (*const NameSlot, usize) {
-    (NAMES[no as usize].0.load(Acquire), NAMES[no as usize].1.load(Relaxed))
+pub fn names_of(no: u16) -> Option<Table> {
+    NAMES[no as usize].get().copied()
+}
+
+/// The place of the crate with each window among all of the project, by their names. Windows are given out as crates
+/// begin, which is another order each time: nothing that others can see may follow it.
+static RANKS: [AtomicU32; CRATES] = [const { AtomicU32::new(0) }; CRATES];
+pub fn set_rank(no: u16, rank: u32) {
+    RANKS[no as usize].store(rank, Release);
+}
+/// For sorting rows of a table of items: a crate has its own always in the same order.
+pub fn steady(row: u32) -> (u32, u32) {
+    let no = crate_of_row(row);
+    (RANKS[no as usize].load(Acquire), row - if no == 0 { 0 } else { crate_window(no).rows.0 })
 }
 
 /// Which crates one can see, itself among them.
 #[derive(Default, Clone)]
 pub struct Sees {
     bits: Vec<u64>,
-    /// In the order of their windows.
+    /// In the order of `RANKS`, itself last.
     pub list: Vec<u16>,
+    /// Where each is in `list`, by its window.
+    place: Vec<u16>,
 }
 impl Sees {
-    pub fn new(mut list: Vec<u16>) -> Self {
-        list.sort_unstable();
+    /// Those that crate `own` sees.
+    pub fn new(mut list: Vec<u16>, own: u16) -> Self {
+        list.retain(|no| *no != own);
+        list.sort_unstable_by_key(|no| (RANKS[*no as usize].load(Acquire), *no));
         list.dedup();
-        let mut bits = vec![1u64; 1];
-        for i in &list {
-            let k = *i as usize;
-            bits.resize(bits.len().max(k / 64 + 1), 0);
+        list.push(own);
+        let most = *list.iter().max().unwrap() as usize;
+        let (mut bits, mut place) = (vec![0u64; most / 64 + 1], vec![u16::MAX; most + 1]);
+        bits[0] = 1;
+        for (i, no) in list.iter().enumerate() {
+            let k = *no as usize;
             bits[k / 64] |= 1 << (k % 64);
+            place[k] = i as u16;
         }
-        Sees { bits, list }
+        Sees { bits, list, place }
+    }
+    /// Where crate `no` is in `list`.
+    fn place(&self, no: u16) -> Option<usize> {
+        self.place.get(no as usize).filter(|i| **i != u16::MAX).map(|i| *i as usize)
     }
     #[inline]
     pub fn has(&self, no: u16) -> bool {
@@ -175,15 +196,14 @@ impl G {
             },
         }
     }
-    /// The crate with window `no`, itself or one below: these are at the end of the list, in the order of the numbers.
+    /// The crate with window `no`, itself or one below: these are at the end of the list, in the order of `sees`.
     pub fn crate_number(&self, no: u16) -> Option<&crate::Crate> {
-        let l = &self.sees.list;
-        let i = l.binary_search(&no).ok()?;
-        self.crates.get((self.crates.len() + i).checked_sub(l.len())?)
+        let i = self.sees.place(no)?;
+        self.crates.get((self.crates.len() + i).checked_sub(self.sees.list.len())?)
     }
     /// Is type `t` a struct or enum of another crate, or one that is built in? In a project types have no order.
     pub fn older_type(&self, t: Ty) -> bool {
-        match self.tys[t.base()] {
+        match self.kind(t) {
             Tk::Struct(a) | Tk::Enum(a) if self.in_project() => a < self.base.adts,
             _ => t.bits() < self.base.tys,
         }
@@ -203,7 +223,7 @@ impl G {
         }
     }
     /// The numbers of all rows of `v` that there are for this crate.
-    pub fn all<T: Copy, K: Key + 'static>(&self, v: &VArr<T, K>) -> impl Iterator<Item = K> + Clone + '_ {
+    pub fn all<T, K: Key + 'static>(&self, v: &VArr<T, K>) -> impl Iterator<Item = K> + Clone + '_ {
         let parts: Vec<(usize, usize)> = if self.win.no == 0 || v.table == 0 {
             vec![(0, v.len())]
         } else {
@@ -225,31 +245,31 @@ impl G {
     pub fn seen_impl(&self, link: u32) -> Option<TImplId> {
         let mut c = Maybe::<TImplId>::of_bits(link).get()?;
         while !self.sees_item(c.bits()) {
-            c = Maybe::of_bits(self.impl_links.read(c)).get()?;
+            c = Maybe::of_bits(self.impl_links.row(c).get()).get()?;
         }
         Some(c)
     }
     /// The one behind impl `c` in its list that this crate sees.
     #[inline(always)]
     pub fn next_impl(&self, c: TImplId) -> Option<TImplId> {
-        self.seen_impl(self.impl_links.read(c))
+        self.seen_impl(self.impl_links.row(c).get())
     }
     /// The same for a list of trait items.
     #[inline(always)]
     fn seen_item(&self, mut i: u32) -> u32 {
         while i != 0 && !self.sees_item(i - 1) {
-            i = self.item_links.read(i - 1);
+            i = self.item_links.row((i - 1) as usize).get();
         }
         i
     }
     #[inline(always)]
     pub fn next_item(&self, i: u32) -> u32 {
-        self.seen_item(self.item_links.read(i - 1))
+        self.seen_item(self.item_links.row((i - 1) as usize).get())
     }
     /// The first item of a trait that is called `name`, + 1, or 0.
     #[inline(always)]
     pub fn first_item(&self, name: u32) -> u32 {
-        self.seen_item(self.tsym.read(name))
+        self.seen_item(self.tsym.row(name as usize).get())
     }
     /// The first impl of `tr` for kind of type `h` (without `HEAD`).
     #[inline]
@@ -273,7 +293,7 @@ impl G {
                 x[s..].iter().take_while(|y| y.0 == tr).map(|y| y.1).collect::<Vec<_>>()
             };
             l.extend(of(LIBRARY.get_or_init(|| by_trait(self, 0, ground_len(12)))));
-            for c in self.sees.list.iter().filter_map(|c| crate::project::left(*c)) {
+            for c in self.left_below() {
                 l.extend(of(&c.by_trait));
             }
         }
@@ -417,12 +437,12 @@ pub enum Stage {
     Made(std::ops::Range<usize>),
 }
 /// The stage of each instance. Many threads ask and tell: each is one word, so that nobody sees half of what is told.
-pub struct Stages(VArr<u64>);
+pub struct Stages(VArr<AtomicU64>);
 impl Stages {
     const MAKING: u64 = 1;
     const MADE: u64 = 2;
     /// `rows`: all 0.
-    pub fn over(rows: VArr<u64>) -> Stages {
+    pub fn over(rows: VArr<AtomicU64>) -> Stages {
         Stages(rows)
     }
     /// The same stages, for another program.
@@ -434,9 +454,7 @@ impl Stages {
         Stages(VArr::new(self.0.cap()))
     }
     fn at(&self, i: u32) -> &AtomicU64 {
-        assert!((i as usize) < self.0.cap(), "an instance without a stage");
-        // SAFETY: there is room for it, which was 0 before, and nobody but the fns here reads or writes it.
-        unsafe { AtomicU64::from_ptr(self.0.spot(i as usize)) }
+        self.0.row(i as usize)
     }
     fn read(word: u64) -> Stage {
         match word {

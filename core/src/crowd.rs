@@ -119,8 +119,8 @@ impl Impls {
 }
 impl G {
     /// `head`; an associated type may be any type.
-    fn kind(&self, t: Ty) -> u32 {
-        if mods(t) == 0 && matches!(self.tys[t], Tk::Proj(..)) {
+    fn crowd_key(&self, t: Ty) -> u32 {
+        if mods(t) == 0 && matches!(self.itself(t), Some(Tk::Proj(..))) {
             ANY
         } else {
             self.head(t)
@@ -131,24 +131,24 @@ impl G {
         if let Some(l) = &self.lists {
             // Behind all that is later in the project, so that the order is always the same. Others may be reading.
             let _one = l.lock.lock().unwrap();
-            let (mut before, mut next) = (0, self.tsym.read(name));
+            let (mut before, mut next) = (0, self.tsym.row(name as usize).get());
             while next > i + 1 {
-                (before, next) = (next, self.item_links.read(next - 1));
+                (before, next) = (next, self.item_links.row((next - 1) as usize).get());
             }
             self.titems.at(i as usize).n = 1;
-            self.item_links.publish(i as usize, next);
+            self.item_links.row(i as usize).set(next);
             if before == 0 {
-                self.tsym.publish(name as usize, i + 1);
+                self.tsym.row(name as usize).set(i + 1);
             } else {
-                self.item_links.publish(before as usize - 1, i + 1);
+                self.item_links.row(before as usize - 1).set(i + 1);
             }
             return;
         }
-        let old = self.tsym.read(name);
+        let old = self.tsym.row(name as usize).get();
         let n = if old != 0 { self.titems[old as usize - 1].n } else { 0 };
         self.titems.at(i as usize).n = 1 + n;
-        self.item_links.set(i as usize, old);
-        self.tsym.set(name as usize, i + 1);
+        self.item_links.row(i as usize).put(old);
+        self.tsym.row(name as usize).put(i + 1);
     }
     /// The items of traits of crates that std has for itself, as gimli, go to the end of these lists, with an `n` of 0:
     /// a program can name none of these traits, so its own code does not look at them.
@@ -161,7 +161,7 @@ impl G {
             .collect();
         for name in 0..self.syms.count() as u32 {
             let (mut outer, mut inner) = (vec![], vec![]);
-            let mut i = self.tsym.read(name);
+            let mut i = self.tsym.row(name as usize).get();
             while i != 0 {
                 let it = self.titems[i as usize - 1];
                 if open.contains(&self.crate_of(self.traits[it.tr].module)) {
@@ -169,7 +169,7 @@ impl G {
                 } else {
                     inner.push(i);
                 }
-                i = self.item_links.read(i - 1);
+                i = self.item_links.row((i - 1) as usize).get();
             }
             if inner.is_empty() {
                 continue;
@@ -178,9 +178,9 @@ impl G {
             let l = [outer, inner].concat();
             for (k, i) in l.iter().enumerate() {
                 self.titems.at(*i as usize - 1).n = n.saturating_sub(k) as u32;
-                self.item_links.set(*i as usize - 1, l.get(k + 1).copied().unwrap_or(0));
+                self.item_links.row(*i as usize - 1).put(l.get(k + 1).copied().unwrap_or(0));
             }
-            self.tsym.set(name as usize, l[0]);
+            self.tsym.row(name as usize).put(l[0]);
         }
     }
     /// Has a trait that a program can name an item `name`?
@@ -251,7 +251,7 @@ impl G {
                 }
                 let first_new = new.iter().map(|it| it.tr).min();
                 for im in self.timpls.slice(TImplId::new(*impls), seen.1 - *impls) {
-                    let kind = self.kind(self.trargs(im.tr, &im.args)[0]);
+                    let kind = self.crowd_key(self.trargs(im.tr, &im.args)[0]);
                     if first_new.is_none_or(|first| im.tr < first) {
                         // A trait from below: what it has is found under its names.
                         let t = &self.traits[im.tr];
@@ -260,13 +260,13 @@ impl G {
                             if !names.contains(&name) {
                                 continue;
                             }
-                            let mut i = self.tsym.read(name);
+                            let mut i = self.tsym.row(name as usize).get();
                             while i != 0 {
                                 let it = self.titems[i as usize - 1];
                                 if it.tr == im.tr {
                                     out.push(((name, kind), i - 1));
                                 }
-                                i = self.item_links.read(i - 1);
+                                i = self.item_links.row((i - 1) as usize).get();
                             }
                         }
                     }
@@ -291,7 +291,7 @@ impl G {
                 _ => self.atys[ATyId::of(it.def)].name,
             };
             // The first one of a list leads to the others.
-            if !self.crowded(name) || self.tsym.read(name) != i as u32 + 1 {
+            if !self.crowded(name) || self.tsym.row(name as usize).get() != i as u32 + 1 {
                 continue;
             }
             names.insert(name);
@@ -304,14 +304,14 @@ impl G {
                 if it.tr < NBT || t.auto || t.lang.is_some() {
                     out.push(((name, ANY), i - 1));
                 }
-                i = self.item_links.read(i - 1);
+                i = self.item_links.row((i - 1) as usize).get();
             }
         }
         own.sort_unstable();
         for im in self.all(&self.timpls).map(|i| &self.timpls[i]) {
             let from = own.partition_point(|x| x.0 < im.tr);
             for (_, (name, i)) in own[from..].iter().take_while(|x| x.0 == im.tr) {
-                out.push(((*name, self.kind(self.trargs(im.tr, &im.args)[0])), *i));
+                out.push(((*name, self.crowd_key(self.trargs(im.tr, &im.args)[0])), *i));
             }
         }
         out.sort_unstable();
@@ -329,11 +329,11 @@ impl G {
             // The library's part of the list stays behind all others.
             let (mut before, mut link) = (None, first);
             while let Some(next) = Maybe::of_bits(link).get().filter(|next| *next > id) {
-                (before, link) = (Some(next), self.impl_links.read(next));
+                (before, link) = (Some(next), self.impl_links.row(next).get());
             }
-            self.impl_links.publish(id, link);
+            self.impl_links.row(id).set(link);
             if let Some(before) = before {
-                self.impl_links.publish(before, to_id);
+                self.impl_links.row(before).set(to_id);
             }
             let e = l.impls.at(Owner::of_trait(tr), head);
             e.put(0, n + 1);
@@ -341,7 +341,7 @@ impl G {
             return;
         }
         let (n, first) = self.names.listed(tr, head);
-        self.impl_links.set(id, first);
+        self.impl_links.row(id).put(first);
         self.names.list(tr, head, n + 1, to_id);
     }
     /// The impls of `tr` for types of kind `h`; if they are very many, only those that fit `second`, which gives a kind
@@ -400,7 +400,7 @@ impl G {
             l[1]
         } else {
             match self.tys[l[0]] {
-                Tk::App(_, a, n) | Tk::Tuple(a, n) if n != 0 => self.tylist[a as usize],
+                Tk::App(_, a) | Tk::Tuple(a) if a.len() != 0 => self.list(a)[0],
                 Tk::Array(e, _) | Tk::Slice(e) => e,
                 _ => return ANY,
             }
@@ -408,7 +408,7 @@ impl G {
         while mods(t) != 0 {
             t = self.deref(t).1;
         }
-        self.kind(t)
+        self.crowd_key(t)
     }
     /// The impls that `overlaps` has to compare with impl `i`, of the crate: each pair once. `many`: this crate has
     /// many impls for all types.

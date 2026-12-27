@@ -902,7 +902,12 @@ pub fn order<C: Gen>(
         first_own,
         first_made,
         followed: 0,
-        code_of: code_objects.iter().copied().collect(),
+        // In a project others come while this goes on, see `G::code_of_object`.
+        code_of: if g.win.no == 0 {
+            code_objects.iter().copied().collect()
+        } else {
+            Default::default()
+        },
         seen: vec![false; g.objs.len()],
         o: Order {
             // The list of a project has those of all programs: here come the ones that this one reaches.
@@ -1028,7 +1033,7 @@ pub fn order<C: Gen>(
             match r.refers_to() {
                 RelocTarget::Code(code) | RelocTarget::Address(code) => w.add(code),
                 RelocTarget::Object(o) => {
-                    if !w.seen[o] {
+                    if !w.is_seen(o) {
                         w.reach(o);
                         w.follow_objects();
                     }
@@ -1083,8 +1088,10 @@ struct Walk<'g> {
     /// So many of `Order::literals` are done, see `follow_objects`.
     followed: usize,
     code_of: crate::HashMap<u32, CodeRef, Bh>,
-    /// By object.
+    /// By object. Other programs of a project go on making some, see `is_seen`.
     seen: Vec<bool>,
+    /// `batch_of` has a place for each instance that there was when the walk began. An object that was there may lead
+    /// to one that another program has made since: that is for the next walk, as all in `missing`.
     o: Order,
 }
 
@@ -1100,7 +1107,7 @@ impl Walk<'_> {
     #[inline]
     fn add(&mut self, code: CodeRef) {
         if let Some(i) = code.as_instance() {
-            if self.o.batch_of[i as usize] == u32::MAX {
+            if self.o.batch_of.get(i as usize).is_none_or(|batch| *batch == u32::MAX) {
                 self.add_instance(i);
             }
             return;
@@ -1205,10 +1212,17 @@ impl Walk<'_> {
         self.add(CodeRef::of_instance(i));
     }
 
+    #[inline]
+    fn is_seen(&self, o: usize) -> bool {
+        self.seen.get(o).is_some_and(|seen| *seen)
+    }
     /// Lists object `o` and all that it points to, but not what is in the program anyway.
     fn reach(&mut self, o: usize) {
-        if (self.first_own..self.first_made).contains(&o) || self.seen[o] {
+        if (self.first_own..self.first_made).contains(&o) || self.is_seen(o) {
             return;
+        }
+        if o >= self.seen.len() {
+            self.seen.resize(self.g.objs.len().max(o + 1), false);
         }
         self.seen[o] = true;
         self.o.literals.push(o);
@@ -1226,13 +1240,11 @@ impl Walk<'_> {
             let o = self.o.literals[self.followed];
             self.followed += 1;
             if o >= self.first_own {
-                if !self.code_of.is_empty() {
-                    if let Some(&code) = self.code_of.get(&(o as u32)) {
-                        if g.win.no != 0 {
-                            self.o.code_objects.push((o as u32, code));
-                        }
-                        self.add(code);
-                    }
+                if let Some(code) = g.code_of_object(o as u32) {
+                    self.o.code_objects.push((o as u32, code));
+                    self.add(code);
+                } else if let Some(&code) = self.code_of.get(&(o as u32)) {
+                    self.add(code);
                 }
                 continue;
             }
@@ -1349,7 +1361,7 @@ pub fn sections(g: &G) -> Vec<Section> {
 pub fn show_all<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<FnPlace, FnId>, own: usize) {
     let mut names = vec![String::from("the program"); o.batches.len()];
     for (i, k) in o.batch_of.iter().enumerate().filter(|x| *x.1 != u32::MAX) {
-        let x = &g.insts[i];
+        let x = g.inst(i);
         names[*k as usize] = match x.f.get() {
             Callable::Closure(c) => {
                 let t = g.clos[c].tok;
@@ -1430,7 +1442,7 @@ fn show_addresses(g: &G, batches: &[Batch], bases: &[usize], batch_of: &[u32], f
     let show = |at: usize, name: String| eprintln!("MAP {at:x} {name}");
     for (i, b) in batch_of.iter().enumerate() {
         if *b != u32::MAX {
-            let x = g.insts[i];
+            let x = g.inst(i);
             show(bases[*b as usize], name(x.f, x.args));
         }
     }

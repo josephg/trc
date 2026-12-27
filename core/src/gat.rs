@@ -15,7 +15,10 @@ impl Fx<'_> {
         self.slo.own_args = false;
         let x = &self.g.atys[it];
         if x.np == 0 && !self.at_lt(0) && !turbo {
-            if !self.inbody && matches!(self.g.tok(x.tok - 1), k::GT | k::SHR) {
+            // In the path of a value, `T::Item::new()` or `T::Item { .. }`, they are found out.
+            if matches!(self.g.tok(x.tok - 1), k::GT | k::SHR)
+                && !(self.inbody && matches!(self.t().kind(), k::PATH | k::LC | k::LP))
+            {
                 fail(tk, format!("missing generics for associated type `{}`", self.g.name(x.name)));
             }
             if (x.sized || x.nw != 0) && self.inbody {
@@ -29,7 +32,7 @@ impl Fx<'_> {
     #[inline(never)]
     fn own_args1(&mut self, it: ATyId, a: Ty, tk: u32, turbo: bool, marking: bool) -> Ty {
         let g = self.g;
-        let x = g.atys[it];
+        let x = g.atys[it].clone();
         if turbo {
             self.p += 1;
         }
@@ -43,6 +46,9 @@ impl Fx<'_> {
             self.trees.on = saying.on || saying.wanted;
             let l = self.targ_list();
             self.trees.go_on(saying);
+            if !turbo && self.t() != k::PATH && g.own(tk) {
+                self.own_lifetimes(&x, at, tk);
+            }
             l
         } else {
             vec![]
@@ -73,6 +79,33 @@ impl Fx<'_> {
             g.gats.lock().unwrap().push((it, r, tk));
         }
         r
+    }
+    /// Are there as many lifetimes in the list at `given` as associated type `x` has? None of them can be left out.
+    fn own_lifetimes(&self, x: &AType, given: u32, tk: u32) {
+        let g = self.g;
+        // They come before all others.
+        let count = |open: u32| {
+            let (mut n, mut q) = (0, open + 1);
+            while g.tok(q).kind() == k::LIFE {
+                n += 1;
+                // Over its bounds.
+                while !matches!(g.tok(q), k::COMMA | k::GT | k::SHR | k::GE | k::SHREQ | k::EOF) {
+                    q += 1;
+                }
+                q += 1;
+            }
+            n
+        };
+        let has_list = matches!(g.tok(x.tok - 1), k::GT | k::SHR);
+        let takes = if has_list {
+            count(crate::spans::open_angle(g, x.tok - 1))
+        } else {
+            0
+        };
+        let is = count(given);
+        if is != takes {
+            wrong_count(tk, "associated type", g.name(x.name), "lifetime", (takes, takes), is).raise();
+        }
     }
     /// Rejects arguments `l` of associated type `x` that have no size and need one.
     fn own_sized(&mut self, x: &AType, l: &[Ty], tk: u32, at: u32) {
@@ -137,7 +170,7 @@ impl Fx<'_> {
     #[inline(never)]
     pub fn own_where(&mut self, it: ATyId, a: Ty, tk: u32) {
         let g = self.g;
-        let x = g.atys[it];
+        let x = g.atys[it].clone();
         let gv = self.gat_args(it, a);
         for b in g.bounds.slice(x.w0 as usize, x.nw as usize) {
             let args = self.inst(b.args, gv);
@@ -163,16 +196,16 @@ impl Fx<'_> {
             t = g.deref(t).1;
         }
         match g.tys[t] {
-            Tk::App(_, s, n) | Tk::Tuple(s, n) => {
-                for i in s..s + n {
-                    self.wf_own(g.tylist[i as usize], tk);
+            Tk::App(_, s) | Tk::Tuple(s) => {
+                for part in g.list(s) {
+                    self.wf_own(*part, tk);
                 }
             }
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.wf_own(e, tk),
             Tk::Proj(it, a) => {
                 self.wf_own(a, tk);
                 let x = &g.atys[it];
-                if x.np != 0 && x.nw != 0 && !g.opaque(it) {
+                if x.asks_of_own() && !g.opaque(it) {
                     let a = self.nz(a);
                     self.own_where(it, a, tk);
                 }
@@ -247,7 +280,7 @@ impl Fx<'_> {
             let name = self.g.name(self.g.atys[it].name);
             wrong_count(tk, "associated type", name, "generic", (np, np), l.len() as u32).raise();
         }
-        let x = self.g.atys[it];
+        let x = self.g.atys[it].clone();
         self.fit(x.gt, self.g.traits[x.of.expect_trait()].module, &mut l, tk);
         self.own_sized(&x, &l, tk, self.p);
         let own = self.tuple(&l);
@@ -380,7 +413,7 @@ impl Fx<'_> {
     #[cold]
     pub fn gat_decl(&mut self, i: TraitId, a: ATyId) {
         let g = self.g;
-        let (t, x) = (g.traits[i], g.atys[a]);
+        let (t, x) = (g.traits[i], g.atys[a].clone());
         self.enter_trait(i, &t);
         let (n, m) = self.generics(t.gt, x.gt, true);
         self.gat = x.gt;
@@ -424,7 +457,7 @@ impl Fx<'_> {
         self.g.gate(self.p, "associated_type_defaults");
         self.p += 1;
         let t = self.ty_unsized();
-        self.g.atys.at(a).hid = Some(t).into();
+        self.g.atys.at(a).hid.set(Some(t));
     }
     /// With the cursor behind the name of an associated type in impl `im`: reads its parameters and goes to the type.
     /// The bounds are kept for `check_impl`.
@@ -445,7 +478,7 @@ impl Fx<'_> {
             }
             self.p = end;
         }
-        let x = g.atys[it];
+        let x = g.atys[it].clone();
         let (n, m) = if gt | x.np != 0 {
             self.generics(im.gt, gt, false)
         } else {
@@ -507,7 +540,7 @@ impl Fx<'_> {
     #[cold]
     pub fn gat_impl(&mut self, id: TImplId, im: &TImpl, it: ATyId) -> Vec<Ty> {
         let g = self.g;
-        let x = g.atys[it];
+        let x = g.atys[it].clone();
         let mut l = g.trargs(im.tr, &im.args).to_vec();
         l.extend((0..x.np).map(|i| Ty::param(im.np + i)));
         let w: Vec<Bound> = g

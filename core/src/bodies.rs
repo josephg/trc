@@ -288,7 +288,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
                 Ok(()) if idle => place(FnPlace::UNMADE),
                 Ok(()) => place(self.instance_of(f)),
                 Err(e) if e.msg == fx::opaque::AGAIN => self.put_off(&mut w.fx, f),
-                Err(e) => errs.add_and_reset(&mut w.fx, e),
+                Err(e) => errs.add_of_body(&mut w.fx, f, e),
             }
             return;
         }
@@ -311,8 +311,10 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
     fn for_all(&self, w: &mut Worker<C>, f: FnId, opaque: bool) {
         let (g, errs) = (self.g, self.errs);
         if opaque {
-            if let Err(e) = own_body(g, f, &mut w.fx) {
-                errs.add_and_reset(&mut w.fx, e);
+            match own_body(g, f, &mut w.fx) {
+                Ok(()) => {}
+                Err(e) if e.msg == fx::opaque::AGAIN => self.put_off(&mut w.fx, f),
+                Err(e) => errs.add_of_body(&mut w.fx, f, e),
             }
             return;
         }

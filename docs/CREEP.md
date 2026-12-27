@@ -1,8 +1,15 @@
 # What each landing costs in compile time
 
-`tools/creep.py --note "WHAT LANDED"` adds a row: milliseconds (`ms`, the least of some runs) and millions of instructions (`M`) of the compiler as it is shipped, with the borrow checker on. The numbers are absolute. Compare a row with others of the same machine; if the recipe of the builds (tools/pgo.sh) or the version of Rust has changed in between, a step can come from that.
+`tools/creep.py --note "WHAT LANDED"` adds a row: milliseconds (`ms`, the least of some runs) and millions of instructions (`M`) of the compiler as it is shipped. The numbers are absolute. Compare a row with others of the same machine; if the recipe of the builds (tools/pgo.sh) or the version of Rust has changed in between, a step can come from that.
 
-`empty` is an empty `main`, `r100` and `r1m` are generated, with 100 and 1000 thousand lines, and `n100` uses the library a lot. `tokio`, `serde_core` and `syn` are one call of the compiler for that crate, with one thread. `ripgrep` and `just` are a whole `cargo build` from nothing, with all crates that they need, cargo itself and build scripts. A step of a few per cent in milliseconds can be the layout of the code alone; go by the instructions.
+`empty` is an empty `main`, `r100f` and `n100l` are generated crates of about a hundred files with 1000 lines each, `r1m` and `n1ml` of about a thousand (tools/manyfiles.py); those with `n` use the library a lot. They and `empty` are compiled without the borrow checker. `tokio`, `serde_core` and `syn` are one call of the compiler for that crate, with one thread. `ripgrep` and `just` are a whole `cargo build` from nothing, with all crates that they need, cargo itself and build scripts. A step of a few per cent in milliseconds can be the layout of the code alone; go by the instructions.
+
+| Date | Commit | Landed | empty -j1 ms | empty -j8 ms | empty M | r100f -j1 ms | r100f -j8 ms | r100f M | n100l -j1 ms | n100l -j8 ms | n100l M | r1m -j1 ms | r1m -j8 ms | r1m M | n1ml -j1 ms | n1ml -j8 ms | n1ml M | tokio M | serde_core M | syn@3.0.10 M | syn@3.0.10 local M | ripgrep ms | ripgrep M | just ms | just M |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+
+## Until 28 December 2026: large single files
+
+`r100` and `r1m` were one file each with 100 and 1000 thousand lines, `n100` one that uses the library a lot, all with the borrow checker on. No row here can be compared with one above.
 
 | Date | Commit | Landed | empty -j1 ms | empty -j8 ms | empty M | r100 -j1 ms | r100 -j8 ms | r100 M | r1m -j1 ms | r1m -j8 ms | r1m M | n100 -j1 ms | n100 -j8 ms | n100 M | tokio M | serde_core M | syn@3.0.10 M | ripgrep ms | ripgrep M | just ms | just M |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|

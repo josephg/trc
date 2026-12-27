@@ -856,7 +856,7 @@ impl Fx<'_> {
                 .insts
                 .get(ri(r))
                 .filter(|k| rk(r) == TMP && k.op == op::FNADDR)
-                .and_then(|k| match g.tys[Ty::of_bits(k.b).base()] {
+                .and_then(|k| match g.kind(Ty::of_bits(k.b)) {
                     Tk::FnDef(f, _) => Some(f),
                     _ => None,
                 })
@@ -953,7 +953,7 @@ impl Fx<'_> {
     /// May `a` go in and `b` come out of one register?
     fn asm_like(&self, a: Ty, b: Ty) -> bool {
         let f = |t: Ty| {
-            if mods(t) != 0 || matches!(self.g.tys[t], Tk::FnPtr(_, _)) || t == t::USIZE || t == t::ISIZE {
+            if mods(t) != 0 || matches!(self.g.itself(t), Some(Tk::FnPtr(_, _))) || t == t::USIZE || t == t::ISIZE {
                 t::USIZE
             } else {
                 t
@@ -990,16 +990,16 @@ impl Fx<'_> {
             return;
         }
         let mut x = ty;
-        if let Tk::App(a, l, _) = g.tys[x.base()] {
+        if let Tk::App(a, l) = g.kind(x) {
             if mods(x) == 0 && g.is_lang(a, La::MAYBE_UNINIT) {
-                x = g.tylist[l as usize];
+                x = g.list(l)[0];
             }
         }
         let v = g.vector(x);
         let ok = if mods(x) != 0 {
             !g.is_fat(x) && (input || matches!(g.deref(x).0, CPTR | MPTR))
         } else {
-            is_int(x) || matches!(x, t::F32 | t::F64) || v.is_some() || matches!(g.tys[x], Tk::FnPtr(_, _))
+            is_int(x) || matches!(x, t::F32 | t::F64) || v.is_some() || matches!(g.itself(x), Some(Tk::FnPtr(_, _)))
         };
         if !ok {
             fail(q, format!("cannot use value of type `{}` for inline assembly", g.tyname(ty)));

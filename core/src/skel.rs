@@ -55,7 +55,7 @@ impl Fx<'_> {
             Tk::FnPtr(_, _) => return Ok(Known { size: g.pw as u64, align: g.pw }),
             Tk::FnDef(..) => return Ok(Known { size: 0, align: 1 }),
             Tk::Array(e, n) => return self.array_skel(e, n, deep),
-            Tk::App(_, a, n) => g.tylist.slice(a as usize, n as usize),
+            Tk::App(_, a) => g.list(a),
             Tk::Tuple(..) => &[],
             Tk::Closure(c, _) if !g.clos[c].kind.is_block() => &[],
             _ => return Err(No::Unsure),
@@ -114,7 +114,7 @@ impl Fx<'_> {
             No::Generic
         };
         if let Some(n) = n.ty() {
-            return Err(if matches!(g.tys[n], Tk::Param(_)) {
+            return Err(if matches!(g.itself(n), Some(Tk::Param(_))) {
                 generic
             } else {
                 No::Unsure

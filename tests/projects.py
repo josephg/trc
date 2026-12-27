@@ -37,6 +37,77 @@ PROJECTS = {
             for i in range(1, 9)
         ),
     ],
+    # A fn with the ABI of Rust that is declared in one place and defined in another: each call of it led nowhere if both were in the program.
+    "declared": [
+        (
+            "asks",
+            "lib",
+            [],
+            'extern "Rust" { fn answer(x: u64) -> u64; fn turned(x: (u64, u64, u64), s: &str) -> (u64, u64, u64); }\n'
+            'pub fn ask() -> String { unsafe { format!("{} {:?}", answer(1), turned((1, 2, 3), "abc")) } }',
+            None,
+        ),
+        *(
+            (
+                f"d{i}",
+                "bin",
+                ["asks"],
+                f"#[no_mangle] fn answer(x: u64) -> u64 {{ x + {i} }}\n#[no_mangle] fn turned(x: (u64, u64, u64), s: &str) -> (u64, u64, u64) {{ (x.2, x.1 + s.len() as u64, x.0) }}\n"
+                'mod own { extern "Rust" { pub fn answer(x: u64) -> u64; pub fn turned(x: (u64, u64, u64), s: &str) -> (u64, u64, u64); } }\n'
+                'fn main() { println!("{} {} {:?}", asks::ask(), unsafe { own::answer(5) }, unsafe { own::turned((4, 5, 6), "") }); }',
+                f"{i + 1} (3, 5, 1) {i + 5} (6, 5, 4)",
+            )
+            for i in range(2)
+        ),
+    ],
+    # Fns that C calls back, from several libraries: their code lay in the program in the order in which the libraries were done.
+    "calls_back": [
+        *(
+            (
+                f"back{i}",
+                "lib",
+                [],
+                f'#[link(name = "c_{i}", kind = "static")] extern "C" {{ fn c{i}(x: u32) -> u32; static c_num_{i}: u32; }}\n'
+                f'#[no_mangle] pub extern "C" fn answer{i}(x: u32) -> u32 {{ x * {i} }}\npub fn f(x: u32) -> u32 {{ unsafe {{ c{i}(x) + c_num_{i} }} }}',
+                None,
+            )
+            for i in range(1, 6)
+        ),
+        ("all_back", "bin", [f"back{i}" for i in range(1, 6)], 'fn main() { println!("' + "{} " * 5 + '", ' + ", ".join(f"back{i}::f(2)" for i in (3, 1, 5, 2, 4)) + "); }", "17 13 21 15 19"),
+    ],
+    # The file is edited while the compiler stays, see `EDITS`.
+    "late_text": [
+        ("late_text", "lib", [], 'macro_rules! text { ($x:expr) => { include_str!(concat!($x, "_text.txt")) } }\npub fn text() -> &\'static str { text!("late") }', None),
+        ("says_text", "bin", ["late_text"], 'fn main() { println!("{}", late_text::text()); }', "one"),
+    ],
+    # Parts of the library that nobody could know of before: the process begins anew with them.
+    "more_of_std": [
+        ("names_test", "lib", [], '#![feature(test)]\nextern crate test; pub fn same(x: u32) -> u32 { test::black_box(x) }', None),
+        ("asks_test", "bin", ["names_test"], 'extern crate proc_macro; fn main() { println!("{} {}", names_test::same(3), proc_macro::is_available()); }', "3 false"),
+    ],
+    # What the library does with too large numbers is for each program to say, also where it asks for that itself, as `pow`.
+    "overflow": [
+        (
+            f"o{i}",
+            "bin",
+            [],
+            'fn main() { let x = std::hint::black_box(200u8); let r = std::panic::catch_unwind(|| (x.pow(3), [x, 100].iter().sum::<u8>())); println!("{:?}", r.ok()); }',
+            ["None", "Some((0, 44))"][i % 2],
+            ["-C", f"overflow-checks={'off' if i % 2 else 'on'}"],
+        )
+        for i in range(4)
+    ],
+    # The only impl of a trait is for all types: a constant from it can be a pattern. The impls of a library were counted twice.
+    "only_impl": [
+        (
+            "tag",
+            "lib",
+            [],
+            "pub trait Tag { const TAG: usize; }\nimpl<T> Tag for T { const TAG: usize = 10; }\npub fn tagged<T>(a: usize) -> bool { matches!(a, <T as Tag>::TAG) }",
+            None,
+        ),
+        ("asks_tag", "bin", ["tag"], 'fn main() { println!("{} {}", tag::tagged::<u8>(10), tag::tagged::<u8>(1)); }', "true false"),
+    ],
     # Many crates at once enter items and impls in the same lists, and ask for them.
     "lists": [
         ("base", "lib", [], "pub trait Shown { fn shown(&self) -> u32; fn len(&self) -> u32 { self.shown() } }", None),
@@ -237,12 +308,17 @@ PROJECTS = {
 
 # What is edited while the compiler stays: the crate, the text and what comes in its place, and what each program says then. Code that was made in any way is made anew.
 EDITS = {
+    # A file whose name a macro makes is read when a body asks for it.
+    "late_text": ("late_text.txt", "one", "three", {"says_text": "three"}),
     "ways": ("b", 'Told("sorts")', 'Told("sorted")', {**{f"u{i}": "sorted true\nitem item true" for i in range(4)}, **{f"a{i}": "item" for i in range(4)}}),
 }
 # Files beside the crates of a project.
-FILES = {"doc_files": {"words.md": "words\n"}, "late_files": {"late_one.txt": "one\n", "late_two.txt": "twice\n"}, "tables": {f"in/table_{i}.rsv": f"&[(row!({i}..=1)), 7]" for i in range(6)}}
+FILES = {
+    "late_text": {"late_text.txt": "one"},
+    "doc_files": {"words.md": "words\n"}, "late_files": {"late_one.txt": "one\n", "late_two.txt": "twice\n"}, "tables": {f"in/table_{i}.rsv": f"&[(row!({i}..=1)), 7]" for i in range(6)}}
 # What a project needs of C: static libraries, the name and the text of each.
 C = {
+    "calls_back": [(f"c_{i}", f"unsigned answer{i}(unsigned); unsigned c_num_{i} = 10; unsigned c{i}(unsigned x) {{ return answer{i}(x) + 1; }}") for i in range(1, 6)],
     "asked_by_c": [
         ("part", "unsigned twice(unsigned); unsigned four(unsigned x) { return twice(twice(x)); }"),
         ("more", "unsigned twice(unsigned); unsigned v[3] = {4, 5}; static unsigned sum(void) { return v[0] + v[1]; } unsigned nine(void) { return twice(sum()); }"),
@@ -344,13 +420,18 @@ def run(derust, name, crates, times, threads):
         if not all(c_library(*x, at) for x in C.get(name, [])):
             print(f"projects: {name} is left out, there is no C compiler")
             return []
-        for file, text in FILES.get(name, {}).items():
-            (at / file).parent.mkdir(exist_ok=True)
-            (at / file).write_text(text)
+        write_files(name, at)
         (at / "plan").write_text(plan(crates, at))
         programs = [(at / f"{c[0]}-{c[0]}", c[4]) for c in crates if c[1] == "bin"]
         bad = rounds(derust, name, at, programs, times, threads)
     return bad + (edited(derust, name, crates, threads) if name in EDITS else [])
+
+
+def write_files(name, at):
+    """The files beside the crates of project `name`."""
+    for file, text in FILES.get(name, {}).items():
+        (at / file).parent.mkdir(exist_ok=True)
+        (at / file).write_text(text)
 
 
 def edited(derust, name, crates, threads):
@@ -359,12 +440,13 @@ def edited(derust, name, crates, threads):
     with tempfile.TemporaryDirectory() as d:
         at = Path(d)
         (at / "plan").write_text(plan(crates, at))
+        write_files(name, at)
         env = {**os.environ, "DERUST_WORLD": str(at / "plan"), "DERUST_STAY": "1"}
         with subprocess.Popen([derust, "x.rs", threads], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as p:
             clock = threading.Timer(60, p.kill)
             clock.start()
             bad = [] if p.stdout.readline().startswith("built 0 ") else [f"{name}, staying: the first build fails"]
-            file = at / f"{crate}.rs"
+            file = at / (crate if "." in crate else f"{crate}.rs")
             text = file.read_text()
             assert old in text
             time.sleep(0.05)  # A file that was changed just before it was read is read again.

@@ -212,16 +212,16 @@ impl Fx<'_> {
         if me.is_local() {
             return true;
         }
-        let (Tk::Proj(it, a), 0) = (g.tys[me.base()], mods(me)) else {
+        let (Tk::Proj(it, a), 0) = (g.kind(me), mods(me)) else {
             return false;
         };
-        let x = g.atys[it];
+        let x = g.atys[it].clone();
         if it < g.base.atys || x.of.is_opaque() {
             return true;
         }
         let (a, own) = self.own_split(it, a);
         let l = self.cmarks(item_head(g, it));
-        let at = |b: &Bound| matches!(g.tys[g.bself(b).base()], Tk::Proj(i, _) if i == it);
+        let at = |b: &Bound| matches!(g.kind(g.bself(b)), Tk::Proj(i, _) if i == it);
         if !l.iter().any(|(_, b)| at(b)) {
             return false;
         }

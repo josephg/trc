@@ -46,14 +46,10 @@ impl Fx<'_> {
                 .adt(fun.self_ty)
                 .filter(|_| fun.home.is_own() && fun.self_ty != Ty::NONE)
                 .and_then(|a| {
-                    let Tk::App(adt, from, n) = g.tys[fun.self_ty] else {
+                    let Some(Tk::App(adt, from)) = g.itself(fun.self_ty) else {
                         return None;
                     };
-                    let at = g
-                        .tylist
-                        .slice(from as usize, n as usize)
-                        .iter()
-                        .position(|t| *t == Ty::param(i))?;
+                    let at = g.list(from).iter().position(|t| *t == Ty::param(i))?;
                     let _ = a;
                     Some((adt.def(), at as u32))
                 });
@@ -85,9 +81,7 @@ impl Fx<'_> {
         }
         match self.lk(ty) {
             Lt::Var => Some(ty),
-            Lt::App(_, from, n) | Lt::Tuple(from, n) => {
-                (from..from + n).find_map(|i| self.unsolved_in(self.ltl[i as usize]))
-            }
+            Lt::App(_, from) | Lt::Tuple(from) => self.telems(from).find_map(|x| self.unsolved_in(x)),
             Lt::Array(el, _) | Lt::Slice(el) => self.unsolved_in(el),
             _ => None,
         }
@@ -149,10 +143,10 @@ impl Fx<'_> {
             };
             return format!("{sign}{}", self.to_write(inner));
         }
-        let list = |from: u32, n: u32| (0..n).map(|i| self.to_write(self.ltl[(from + i) as usize])).collect::<Vec<_>>();
+        let list = |l: Elems| self.telems(l).map(|x| self.to_write(x)).collect::<Vec<_>>();
         match self.lk(ty) {
             Lt::Var => self.param_name(ty).unwrap_or("_".into()),
-            Lt::App(_, from, n) => {
+            Lt::App(_, from) => {
                 let whole = self.tn(ty);
                 let name = whole.split('<').next().unwrap_or("").to_string();
                 // Those that are as by default are not written.
@@ -162,10 +156,10 @@ impl Fx<'_> {
                         (*c == '<' || *c == '(' || *c == '[') as i32 - (*c == '>' || *c == ')' || *c == ']') as i32;
                     *c == ',' && depth == 1
                 });
-                let count = (commas.count() as u32 + 1).min(n);
-                format!("{name}<{}>", list(from, count).join(", "))
+                let count = (commas.count() as u32 + 1).min(from.len());
+                format!("{name}<{}>", list(from)[..count as usize].join(", "))
             }
-            Lt::Tuple(from, n) => format!("({}{})", list(from, n).join(", "), if n == 1 { "," } else { "" }),
+            Lt::Tuple(from) => format!("({}{})", list(from).join(", "), if from.len() == 1 { "," } else { "" }),
             Lt::Array(el, _) => {
                 let whole = self.tn(ty);
                 let len = whole.rsplit("; ").next().unwrap_or("_]").to_string();
@@ -602,8 +596,8 @@ impl Fx<'_> {
         }
         match self.lk(ty) {
             Lt::Var => f(ty),
-            Lt::App(_, from, n) | Lt::Tuple(from, n) => {
-                (from..from + n).for_each(|i| self.each_unsolved(self.ltl[i as usize], f));
+            Lt::App(_, from) | Lt::Tuple(from) => {
+                self.telems(from).for_each(|x| self.each_unsolved(x, f));
             }
             Lt::Array(el, _) | Lt::Slice(el) => self.each_unsolved(el, f),
             _ => {}
@@ -615,7 +609,7 @@ impl Fx<'_> {
             return String::new();
         }
         let all: Vec<String> = match self.lk_any(args) {
-            Lt::Tuple(from, n) => (from + 1..from + n).map(|i| self.tn(self.ltl[i as usize])).collect(),
+            Lt::Tuple(from) => self.telems(from).skip(1).map(|x| self.tn(x)).collect(),
             _ => vec![],
         };
         crate::wording::listed(&all)
