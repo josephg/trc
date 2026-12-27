@@ -909,6 +909,8 @@ pub struct Fx<'g> {
     unsure: bool,
     /// Is a promoted constant read, and did an operator in it overflow?
     pub(super) prom: bool,
+    /// The `n` of `[x; n]`, an expression, is read.
+    pub(super) repeats: bool,
     over: bool,
     /// The place in a constant that was read last in `const_expr`, if it is one.
     within: Option<(Ref, u32)>,
@@ -1291,6 +1293,7 @@ impl<'g> Fx<'g> {
             whole: false,
             unsure: false,
             prom: false,
+            repeats: false,
             over: false,
             coro: NO_CORO,
             aout: NONE,
@@ -6746,7 +6749,15 @@ impl<'g> Fx<'g> {
     /// What a call of `f` requires of its type arguments at `ltl[gv..]`.
     #[inline(never)]
     fn oblige_call(&mut self, id: usize, gv: u32) {
-        let (g, tk) = (self.g, if self.opat != 0 { self.opat } else { self.p - 1 });
+        // What is made, as the loop of an `.await`, may have no token: 0 is no place.
+        let (g, tk) = (
+            self.g,
+            if self.opat != 0 {
+                self.opat
+            } else {
+                self.p.saturating_sub(1)
+            },
+        );
         let f = &g.fns[id];
         if let Some(tr) = f.of_trait() {
             let a = self.trref(tr, gv);
@@ -15781,11 +15792,8 @@ impl<'g> Fx<'g> {
             return None;
         }
         let s = g.select(fun.home.expect_trait(), x, 0)?;
-        if s.im == VIRT {
-            return None;
-        }
         let m = g.iitems
-            [(g.timpls[s.im as usize - 1].items + f as u32 - g.traits[fun.home.expect_trait() as usize].f0) as usize];
+            [(g.timpls[s.im as usize].items + f as u32 - g.traits[fun.home.expect_trait() as usize].f0) as usize];
         (m != 0 && g.fns[di(m)].np == 0).then_some(di(m))
     }
     /// What inherent impls of core on type `ty`, which is not nominal, are entered under, if one has `name`.
@@ -19049,7 +19057,10 @@ impl<'g> Fx<'g> {
                 let e = self.rv(e);
                 self.tl_part(whole, trail::El::Index);
                 let holes = std::mem::replace(&mut self.holes, true);
+                // rustc has always allowed a generic `Self` here, and tells whoever asks that it is no good.
+                self.repeats = true;
                 let cnt = self.const_usize();
+                self.repeats = false;
                 self.holes = holes;
                 if self.p != end {
                     self.err("expected `]`");
@@ -21539,8 +21550,7 @@ impl<'g> Fx<'g> {
                 }
                 continue;
             }
-            if ((t.kind() == k::KW || t == UNI)
-                && (ITEMS | 1 << s::PUB | 1 << s::UNSAFE | 1 << s::ASYNC) >> (t >> 6) & 1 != 0
+            if ((t.kind() == k::KW || t == UNI) && is_among(t, ITEMS | 1 << s::PUB | 1 << s::UNSAFE | 1 << s::ASYNC)
                 || t == tok(k::IDENT, s::AUTO)
                 || t == GENI)
                 && self.g.item_at(at)
@@ -22568,7 +22578,8 @@ impl<'g> Fx<'g> {
             fail(self.p, "expected `;`");
         }
         let (mut q, end) = (pat, self.p);
-        while self.g.tok(q) != k::EQ {
+        // To the `:` before a type, behind which the `=` may be a part of `>=`.
+        while !matches!(self.g.tok(q), k::EQ | k::COLON) {
             let t = self.g.tok(q);
             if t == k::OR {
                 self.err("`let` bindings require top-level or-patterns in parentheses");

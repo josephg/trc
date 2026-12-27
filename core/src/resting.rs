@@ -58,7 +58,8 @@ impl Fx<'_> {
                 kb: (0, 0), pl: 0, granting: false, supq: 0, scand: 0, dfl: (0, 0), coh: false, bad: 0, projd: 0,
                 projt: 0, derefs: (0, 0), waits: 0, hiding: false, hides: false, alw: 0, opqs: false, bhd: 0,
                 implying: false, nest: 0, said: false, never: NONE, ghost: false, gener: false, used: false,
-                stop: 0, behind: 0, whole: false, unsure: false, prom: false, over: false, is_coro: false,
+                stop: 0, behind: 0, whole: false, unsure: false, prom: false, repeats: false, over: false,
+                    is_coro: false,
                 lend_ok: false, mutp: 0, lent_star: 0, half_or: 0, halfo: false, plain: false,
             }
             empty {

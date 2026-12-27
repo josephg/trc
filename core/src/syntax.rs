@@ -837,13 +837,14 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         }
     }
     fn items(&mut self, mut q: u32, end: u32, around: Around) {
-        let open = q - 1;
+        // A crate and the file of a module have no bracket.
+        let open = (around != Around::Module).then(|| q - 1);
         q = self.inner_attrs(q);
         while q < end {
             self.diff_marker(q);
             // An error of its own, that is told later.
             if self.t(q) == k::SEMI {
-                if around != Around::Module {
+                if let Some(open) = open {
                     definitions::non_item(self.g, open, q).raise();
                 }
                 q += 1;
@@ -855,15 +856,15 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 fail(from, "expected item after attributes");
             }
             let start = q;
-            q = guard(|| self.one_item(q, around)).unwrap_or_else(|e| match around {
-                Around::Module if e.tok == start && e.msg.starts_with("expected item, found") => e
+            q = guard(|| self.one_item(q, around)).unwrap_or_else(|e| match open {
+                None if e.tok == start && e.msg.starts_with("expected item, found") => e
                     .note(
                         "for a full list of items that can appear in modules, see \
                          <https://doc.rust-lang.org/reference/items.html>",
                     )
                     .raise(),
-                Around::Module => e.raise(),
-                _ if e.tok == start && e.msg.starts_with("expected item, found") => {
+                None => e.raise(),
+                Some(open) if e.tok == start && e.msg.starts_with("expected item, found") => {
                     definitions::non_item(self.g, open, start).raise()
                 }
                 _ => self.in_list(start, end, e).raise(),

@@ -330,8 +330,7 @@ impl G {
         let t = self.tok(q);
         t == UNI && self.tok(q + 1).kind() == k::IDENT
             || t.kind() == k::KW
-                && t.payload() < 64
-                && ITEMS >> (t >> 6) & 1 != 0
+                && is_among(t, ITEMS)
                 && if t == kw(s::CONST) {
                     self.tok(q - 1) != k::STAR && self.tok(q + 1).kind() != k::LC
                 } else {

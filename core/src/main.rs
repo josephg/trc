@@ -7,6 +7,7 @@ mod asm_avx;
 mod asm_x86;
 mod attr;
 mod attrform;
+mod back;
 mod bodies;
 mod brackets;
 mod cabi;

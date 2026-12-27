@@ -139,7 +139,7 @@ impl G {
         let Some(s) = self.select(tr, args, depth) else {
             return false;
         };
-        let im = self.timpls[s.im as usize - 1];
+        let im = self.timpls[s.im as usize];
         let l = self.tuple_of(s.iargs);
         self.no_lifes(&im)
             && self
