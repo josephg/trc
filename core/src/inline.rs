@@ -59,6 +59,10 @@ pub const OUT: u8 = 4;
 pub const LOOK: u8 = 8;
 /// With `HINT_`: `#[inline(always)]`. (16 is `collect::NEWFN`.)
 pub const ALWAYS: u8 = 32;
+/// Has `f` limits of its own for `#[inline(always)]`? Not on wasm, where programs are to be small.
+fn has_always(g: &G, f: u32) -> bool {
+    g.pw == 8 && f != NONE && f & CLOF == 0 && f >= NBF && g.fns[f as usize].inl & ALWAYS != 0
+}
 /// `Ir::info`: its only `RET` is at its end.
 pub const SINGLE: u32 = 1;
 /// It may write to memory that is not its own, or what it calls.
@@ -836,8 +840,7 @@ impl Inl {
     }
     /// Has `f` `#[inline(always)]`, and is it to be done here?
     fn eager(&self, f: u32) -> bool {
-        let g = self.g;
-        !self.few && g.pw == 8 && f != NONE && f & CLOF == 0 && f >= NBF && g.fns[f as usize].inl & ALWAYS != 0
+        !self.few && has_always(self.g, f)
     }
     fn limit(&self, f: u32) -> usize {
         let g = self.g;
@@ -1119,8 +1122,13 @@ impl Inl {
         CIRCLE
     }
     /// See `pre::BIG`.
-    pub fn is_big(k: &Kept) -> bool {
-        k.least() as usize > MOST || k.frame > FRAME
+    pub fn is_big(g: &G, f: u32, k: &Kept) -> bool {
+        let (most, frame) = if has_always(g, f) {
+            (EAGER.max(MOST), EAGER_FRAME)
+        } else {
+            (MOST, FRAME)
+        };
+        k.least() as usize > most || k.frame > frame
     }
     /// See `pre::OWN`.
     pub fn is_own(&self, f: u32, k: &Kept) -> bool {
