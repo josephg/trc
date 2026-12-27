@@ -25,7 +25,7 @@ enum Operand {
     Number,
     /// A literal whose type is still open.
     Literal,
-    /// `char` or `bool`.
+    /// `char`, `bool` or a raw pointer.
     Other,
 }
 
@@ -42,6 +42,9 @@ impl Fx<'_> {
     }
     fn operand_of(&self, ty: Ty) -> Option<Operand> {
         let ty = self.sh(ty);
+        if self.der(ty).0 > MUTREF {
+            return Some(Operand::Other);
+        }
         if ty & LOCAL != 0 {
             let is_literal = mods(ty) == 0 && matches!(self.lk(ty), Lt::IntVar | Lt::FloatVar);
             return is_literal.then_some(Operand::Literal);
@@ -93,6 +96,11 @@ impl Fx<'_> {
         if is_comparison {
             self.others.push(e);
         } else if are_known && of_right == Operand::Number {
+            // A literal has its type only from what is wanted here.
+            let start = crate::spans::left_operand(g, at);
+            if start + 1 == at && g.tok(start) & 63 == k::INT && self.has_no_suffix(start) {
+                e.raise();
+            }
             self.others.push(no_impl);
             e.raise();
         }
@@ -138,6 +146,13 @@ impl Fx<'_> {
             }
         }
         e.raise()
+    }
+    /// Is the number at `at` written without its type?
+    fn has_no_suffix(&self, at: u32) -> bool {
+        let g = self.g;
+        let start = g.offset(g.srcpos(at));
+        let text = &g.src[start..start + g.text_len(at)];
+        text.iter().all(|c| c.is_ascii_digit() || *c == b'_')
     }
     /// A string that is written there lives as long as the program, and rustc says so.
     pub(super) fn name_with_static(&self, ty: Ty, at: u32) -> String {
@@ -190,7 +205,7 @@ impl Fx<'_> {
             .filter(|a| g.in_lib(a.module));
         let slice = match (adt.map(|a| g.name(a.name)), self.lk_any(container)) {
             (Some("String"), _) => "str".to_string(),
-            (Some("Vec"), Lt::App(_, from, _)) => format!("[{}]", self.tn(self.ltl[from as usize])),
+            (Some("Vec"), Lt::App(_, from, _)) => format!("[{}]", self.tn(self.telem(container, from, 0))),
             (Some("Vec"), _) => whole.replacen("Vec<", "[", 1).trim_end_matches('>').to_string() + "]",
             (_, Lt::Array(el, _)) => format!("[{}]", self.tn(el)),
             _ => whole.clone(),

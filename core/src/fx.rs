@@ -3913,7 +3913,12 @@ impl<'g> Fx<'g> {
             Lt::Tuple(from, n) if n == 2 => Some(self.telem(self.sh(a), from, i as u32)),
             _ => None,
         };
-        let bracket = [tk, tk + 1, tk.max(1) - 1].into_iter().find(|q| g.tok(*q) & 63 == k::LB);
+        let is_index = tr == self.lang(La::INDEX) || g.name(g.traits[(tr & !BIND) as usize].name) == "SliceIndex";
+        let bracket = if is_index {
+            crate::spans::bracket_around(g, tk)
+        } else {
+            None
+        };
         let is_text = |ty: Ty| {
             self.adt_of(ty).is_some_and(|x| {
                 let x = &g.adts[x as usize];
@@ -3921,7 +3926,7 @@ impl<'g> Fx<'g> {
             })
         };
         if let (Some(open), Some(by)) = (bracket, index(1)) {
-            if tr == self.lang(La::INDEX) && is_text(me) {
+            if tr == self.lang(La::INDEX) && (is_text(me) || self.sh(me) == t::STR) {
                 self.wrong_index(me, by, open + 1);
             }
             if g.name(g.traits[tr as usize].name) == "SliceIndex" && g.in_lib(g.traits[tr as usize].module) {
@@ -3969,8 +3974,9 @@ impl<'g> Fx<'g> {
             impls.next(g)?;
             impls.next(g).is_none().then_some(())
         };
+        let is_lent = |sign: u32| matches!(g.tok(crate::spans::left_operand(g, sign)), k::AND | k::ANDAND);
         if let (true, Some(_), [_]) = (compares, &sign, &others[..]) {
-            if compares_with_itself().is_some() {
+            if !is_lent(tk) && !self.tn(me).starts_with("Pin<") && compares_with_itself().is_some() {
                 let right = match self.lk_any(self.sh(a)) {
                     Lt::Tuple(from, _) => self.telem(self.sh(a), from, 1),
                     _ => me,
@@ -10340,7 +10346,7 @@ impl<'g> Fx<'g> {
     #[inline]
     fn operand_is_no_number(&self, ty: Ty, o: u8) -> bool {
         let ty = self.sh(ty);
-        ty == t::CHAR || ty == t::BOOL && !matches!(o, op::AND | op::OR | op::XOR)
+        ty == t::CHAR || mods(ty) != 0 || ty == t::BOOL && !matches!(o, op::AND | op::OR | op::XOR)
     }
     /// `fl`: a float will do too. Is it `f16`?
     fn need_num(&mut self, t: Ty, fl: bool) -> bool {
@@ -10352,7 +10358,8 @@ impl<'g> Fx<'g> {
             return t == t::F16;
         }
         let before = self.g.tok(self.p.max(2) - 2);
-        if matches!(before, k::BANG | k::MINUS) {
+        let is_binary = crate::spans::ends_operand(self.g.tok(self.p.max(3) - 3));
+        if matches!(before, k::BANG | k::MINUS) && !is_binary {
             self.no_unary(t, self.p - 1);
         }
         let m = format!(

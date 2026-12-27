@@ -36,7 +36,7 @@ impl Fx<'_> {
         let g = self.g;
         let fun = &g.fns[f];
         // Of a fn that was found for a type that is known there are no variables.
-        if (gv + fun.np as u32) as usize > self.ltl.len() {
+        if gv as usize + fun.np as usize > self.ltl.len() {
             return;
         }
         for i in 0..fun.np as u32 {
@@ -267,10 +267,10 @@ impl Fx<'_> {
         // The bound of the parameter itself, if no question about it is left.
         let of_param = origin.and_then(|x| self.bound_of(&x));
         let is_given = origin.is_some_and(|x| self.spot(x.tok).is_generic);
-        let tr = asked
-            .map(|ob| ob.tr)
-            .filter(|tr| tr & BIND == 0 && self.tells_types(*tr))
-            .or(of_param);
+        // What else asks for a trait of that type, as a macro that prints it, is not said.
+        let of_trait = origin.is_some_and(|x| dk(x.owner) == d::FN && g.fns[di(x.owner)].of_trait().is_some());
+        let asked_for = asked.map(|ob| ob.tr).filter(|tr| tr & BIND == 0 && self.tells_types(*tr));
+        let tr = asked_for.filter(|tr| of_trait || of_param == Some(*tr)).or(of_param);
         let mut notes: Vec<Remark> = vec![];
         let mut code = 282;
         if let Some(tr) = tr {

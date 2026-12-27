@@ -324,6 +324,25 @@ pub fn operand_start(g: &G, end: u32) -> u32 {
     }
 }
 
+/// The `[` of the index that `q` is in, or that it begins or ends.
+#[cold]
+pub fn bracket_around(g: &G, mut q: u32) -> Option<u32> {
+    if g.tok(q + 1) & 63 == k::LB && ends_operand(g.tok(q)) {
+        return Some(q + 1);
+    }
+    for _ in 0..256 {
+        match g.tok(q) & 63 {
+            k::LB => return Some(q),
+            k::RB => return Some(open_of(g, q)),
+            k::RP | k::RC | k::NTC => q = open_of(g, q),
+            k::SEMI | k::LC | k::EOF | k::GAP => return None,
+            _ => {}
+        }
+        q -= 1;
+    }
+    None
+}
+
 /// Where the left operand of the operator at `sign` begins.
 #[cold]
 pub fn left_operand(g: &G, sign: u32) -> u32 {
