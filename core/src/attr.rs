@@ -1787,8 +1787,8 @@ fn link(g: &G, p: u32, end: u32) {
         }
     }
 }
-/// `n` is what the linker calls the item with its name at `tok`; `lit` as in `G::exports`. With `#[no_mangle]` it is the
-/// name of the item itself, and not every linker takes other letters.
+/// `n` is what the linker calls the item with its name at `tok`; `lit` as in `G::exports`. With `#[no_mangle]` it is
+/// the name of the item itself, and not every linker takes other letters.
 #[inline]
 fn own_name_is_ascii(n: &str, lit: u32, tok: u32) {
     if lit == NONE && !n.is_ascii() {
