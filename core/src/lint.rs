@@ -443,7 +443,6 @@ pub struct Facts {
     pub risks: Vec<crate::fx::fallen::Risk>,
 }
 const READ: u8 = 1;
-const CHANGED: u8 = 2;
 impl Facts {
     pub fn name(&mut self, q: u32, sym: u32) {
         self.last = (q, sym);
@@ -462,7 +461,7 @@ impl Facts {
     }
     /// Variable `i` is named at `q`.
     /// `owner`: it is no reference or pointer, so what `*` finds is a part of it.
-    pub fn used(&mut self, g: &G, i: usize, q: u32, owner: bool) {
+    pub fn used(&mut self, g: &G, i: usize, q: u32) {
         let Some(n) = self.names.get(i).filter(|n| **n != 0) else {
             return;
         };
@@ -480,20 +479,7 @@ impl Facts {
         }
         let next = g.tok(z);
         let to = next.kind() == k::EQ && matches!(prev(q).kind(), k::SEMI | k::LC | k::RC | k::FATARROW);
-        // Without the borrow checker, which knows better: a guess that has too many.
-        let changed = g.bck == 0
-            && (matches!(next.kind(), k::EQ..=k::OREQ | k::DOT | k::LB | k::LP)
-                || prev(q) == kw(s::MUT)
-                || matches!(prev(q).kind(), k::LP)
-                || written_to(g, q)
-                || lent(g, q)
-                || owner && g.tok(q - 1) == k::STAR && starred(g, q)
-                || g.tok(q) == kw(s::SELF));
-        // `*x = 1` changes what `x` refers to.
-        let changed = changed
-            && !(!owner && prev(q) == k::STAR && matches!(next.kind(), k::EQ..=k::OREQ))
-            && !(to && first_value(g, *n, q));
-        *self.vars.entry(*n).or_insert(0) |= if to { 0 } else { READ } | if changed { CHANGED } else { 0 };
+        *self.vars.entry(*n).or_insert(0) |= if to { 0 } else { READ };
     }
     /// The borrow checker has seen the variable whose name is at `q`; `changed`: it has to be `mut`.
     pub fn checked(&mut self, q: u32, changed: bool) {
@@ -2009,8 +1995,8 @@ fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) -> NamedThere {
             found.push((q, l::non_snake_case, format!("variable `{n}` should have a snake case name")));
         }
     }
-    let guessed = f.vars.iter().filter(|_| g.bck == 0).map(|(q, x)| (*q, x & CHANGED != 0));
-    for (q, changed) in guessed.chain(f.muts) {
+    // Only the borrow checker knows: without it nothing is said.
+    for (q, changed) in f.muts {
         let named = g.tok(q) == kw(s::SELF) || g.name_at(q).is_some_and(|n| !n.starts_with('_'));
         // `ref mut x`, `&mut x` and `&'a mut self` are something else.
         let by_mut = g.tok(q - 1) == kw(s::MUT)
@@ -2222,104 +2208,6 @@ pub fn begins(g: &G, z: u32) -> u32 {
             _ => {}
         }
         q -= 1;
-    }
-}
-/// `let mut x; .. x = 1;`: does the assignment at `q` give the variable that is declared at `n` its first value, on
-/// every way and only once?
-fn first_value(g: &G, n: u32, q: u32) -> bool {
-    if n >= X0 || q >= X0 || g.tok(n - 1) != kw(s::MUT) || g.tok(n - 2) != kw(s::LET) {
-        return false;
-    }
-    let mut p = n + 1;
-    // Its type, but no value.
-    while g.tok(p).kind() != k::SEMI {
-        if g.tok(p).kind() == k::EQ || matches!(g.tok(p).kind(), k::RC | k::EOF) {
-            return false;
-        }
-        p = if matches!(g.tok(p).kind(), k::LP | k::LB | k::LC) {
-            close(g, p)
-        } else {
-            p
-        } + 1;
-    }
-    // In the same block, and not named before.
-    while p < q {
-        if matches!(g.tok(p).kind(), k::LP | k::LB | k::LC) {
-            let e = close(g, p);
-            if e > q || (p..e).any(|i| g.tok(i) == g.tok(n)) {
-                return false;
-            }
-            p = e;
-        } else if g.tok(p) == g.tok(n) || matches!(g.tok(p).kind(), k::RC | k::EOF) {
-            return false;
-        }
-        p += 1;
-    }
-    true
-}
-/// Is a part of the variable at `q` borrowed by a `ref mut`: `match x { A(ref mut y) => ..`, `let A(ref mut y) = x`?
-fn lent(g: &G, q: u32) -> bool {
-    let borrows = |a: u32, b: u32| (a..b).any(|i| g.tok(i) == kw(s::REF) && g.tok(i + 1) == kw(s::MUT));
-    if g.tok(q - 1) == kw(s::MATCH) {
-        let mut a = q + 1;
-        while !matches!(g.tok(a).kind(), k::LC | k::SEMI | k::EOF | k::RC) {
-            a = if matches!(g.tok(a).kind(), k::LP | k::LB) {
-                close(g, a)
-            } else {
-                a
-            } + 1;
-        }
-        return g.tok(a).kind() == k::LC && borrows(a, close(g, a));
-    }
-    if g.tok(q - 1) != k::EQ {
-        return false;
-    }
-    let mut a = q - 1;
-    while a > 0 && g.tok(a) != kw(s::LET) && !matches!(g.tok(a).kind(), k::SEMI | k::EOF) {
-        a -= 1;
-    }
-    borrows(a, q)
-}
-/// Is what `*` finds in the variable at `q` borrowed for a change, or `(*x)` followed by a method or an assignment?
-fn starred(g: &G, q: u32) -> bool {
-    let mut p = q - 1;
-    while g.tok(p) == k::STAR {
-        p -= 1;
-    }
-    g.tok(p) == kw(s::MUT)
-        || g.tok(p).kind() == k::LP
-            && g.tok(q + 1).kind() == k::RP
-            && matches!(g.tok(q + 2).kind(), k::EQ..=k::OREQ | k::DOT | k::LB)
-        || lent(g, p + 1)
-}
-/// Is the variable at `q` an operand of `asm!` that is written, or one of several that are assigned: `(a, b) = ..`?
-fn written_to(g: &G, q: u32) -> bool {
-    if g.tok(q - 1).kind() == k::RP {
-        let w = g.tok(open(g, q - 1) - 1);
-        if w.kind() == k::IDENT && matches!(g.name(w.payload()), "out" | "lateout" | "inout" | "inlateout") {
-            return true;
-        }
-    }
-    if g.tok(q - 1) == k::FATARROW && g.tok(q - 3).kind() == k::RP {
-        return true;
-    }
-    let mut e = q + 1;
-    loop {
-        match g.tok(e).kind() {
-            k::RP | k::RB | k::RC => {
-                if g.tok(e + 1) == k::EQ {
-                    return true;
-                }
-                if !matches!(g.tok(e + 1).kind(), k::COMMA | k::RP | k::RB | k::RC) {
-                    return false;
-                }
-            }
-            k::COMMA | k::IDENT | k::COLON | k::DOT | k::DOT2 => {}
-            k::KW if g.tok(e) == kw(s::UNDERSCORE) => {}
-            k::LP | k::LB | k::LC => e = close(g, e),
-            _ => return false,
-        }
-        e += 1;
     }
 }
 /// Is there a `=` or the like in the statement at `a..=z`, outside of all brackets?

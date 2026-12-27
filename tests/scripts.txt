@@ -24,7 +24,7 @@ quick polonius python3 tests/polonius.py {cc}
 quick link-threads python3 tests/threads.py {cc}
 quick private-types-g {cc} -g --edition 2021 tests/run_gaps/private_types_seen.rs -o /dev/null
 quick stdin python3 tests/stdin.py {cc}
-quick warnings DERUST_BORROWCK=yes python3 tests/saidwarn.py {cc}
+quick warnings python3 tests/saidwarn.py {cc}
 quick ends-at-first python3 tests/ends_at_first.py
 quick simdfuzz python3 tools/simdfuzz.py --cc {cc} -n 1500 -s 1
 quick simdfuzz-wasm python3 tools/simdfuzz.py --cc {cc} -n 400 -s 1 -t wasm32-wasip1

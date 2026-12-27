@@ -46,8 +46,6 @@ pub mod operands;
 #[path = "question_mark.rs"]
 pub mod question_mark;
 use operands::{ASSIGNS, SIGNS};
-#[path = "both.rs"]
-mod both;
 #[path = "lay.rs"]
 mod lay;
 #[path = "nomethod.rs"]
@@ -8748,11 +8746,8 @@ impl<'g> Fx<'g> {
         let of = std::mem::take(&mut self.argof);
         let (at, nb) = (self.p, self.binds.len());
         self.open_lt();
-        let (mut l, mut types_at) = (vec![], None);
+        let mut l = vec![];
         while !matches!(self.t(), k::GT | k::SHR | k::GE | k::SHREQ) {
-            if self.marking && types_at.is_none() && self.t().kind() != k::LIFE {
-                types_at = self.recorded_so_far().map(|x| x.0);
-            }
             if self.t().kind() == k::LIFE {
                 if !l.is_empty() {
                     self.err("type provided when a lifetime was expected");
@@ -8795,18 +8790,13 @@ impl<'g> Fx<'g> {
             } else if self.binds.len() != nb {
                 self.err("generic arguments must come before the first constraint")
             } else if self.at_carg() {
-                let before = self.recorded_so_far();
                 let saying = self.trees.hush();
                 let t = self.carg(of, l.len());
                 self.trees.go_on(saying);
                 self.trees.constant();
-                self.record_constant(before);
                 l.push(t);
             } else {
                 (self.argat, self.argin) = (self.p, (of, l.len()));
-                if self.marking && (self.t() == kw(s::DYN) || self.t().kind() == k::LP) {
-                    self.object_in_list(of, l.len() as u32, types_at);
-                }
                 let t = self.ty_unsized();
                 l.push(t);
             }
@@ -23668,8 +23658,8 @@ impl<'g> Fx<'g> {
                     ));
                 }
                 self.p += 1;
-                if self.slo.rec.is_some() {
-                    self.record_hole();
+                if self.trees.on {
+                    self.trees.is(said::Of::Hole);
                 }
                 self.newvar(false)
             }
@@ -23992,9 +23982,6 @@ impl<'g> Fx<'g> {
                         }
                     }
                     d::ALIAS => {
-                        if let (true, Some(rec)) = (marking, &mut self.slo.rec) {
-                            rec.alias_args = l.clone();
-                        }
                         let types = if marking { l.clone() } else { vec![] };
                         let saying = self.trees.hush();
                         let args = if saying.on { self.tuple(&l) } else { t::UNIT };

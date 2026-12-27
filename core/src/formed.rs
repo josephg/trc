@@ -99,31 +99,9 @@ impl Fx<'_> {
         if x.for_tok == 0 {
             return vec![];
         }
-        self.reset();
-        self.enter_impl(x, Some(t.tr), t.args);
-        self.kb = (t.b0, t.nb);
-        self.module = x.module;
-        if x.gt != 0 {
-            self.generics(x.gt, 0, false);
-        }
-        self.start_record(&[x.lt], Some(i));
-        self.p = x.for_tok + 1;
-        let me = self.ty_unsized();
-        self.self_ty = me;
-        let p = self.recorded();
-        self.slo.rec.as_mut().unwrap().me = Some(p.clone());
+        let Some(laid) = self.items_laid(i) else { return vec![] };
+        let (me, p, ask) = (g.trargs(t.tr, &t.args)[0], laid.me, laid.of);
         let (mut outlives, mut types) = (vec![], vec![]);
-        self.implied(me, &p.l, &p.tys, &mut outlives, &mut types);
-        let ask = self.read_ask(x.ty_tok, me);
-        for (t, p) in ask.iter().flat_map(|a| a.types.iter().zip(&a.args)) {
-            self.implied(*t, &p.l, &p.tys, &mut outlives, &mut types);
-        }
-        self.read_bounds(
-            &[(x.lt.max(x.gt & !GC), None), (g.find_where(x.for_tok), None)],
-            &mut outlives,
-            &mut types,
-            None,
-        );
         let tr = &g.traits[t.tr];
         // What the defaults of the trait's parameters ask holds too.
         let open = |i: &u32| {
@@ -144,41 +122,14 @@ impl Fx<'_> {
         }
         let mut l = vec![];
         for a in g.atys.slice(tr.t0, tr.nt as usize) {
-            let Some(mut q) = self.item_type(i, a.name) else {
+            let Some(x) = laid.items.iter().find(|x| x.name == a.name) else {
                 continue;
             };
             let (mut outlives, mut types) = (outlives.clone(), types.clone());
-            let own = if g.tok(q) == k::LT { own_lifes(g, q) } else { vec![] };
-            // Its own parameters.
-            let around = self.psc.len();
-            let own_params = if g.tok(q) == k::LT { q } else { 0 };
-            if g.tok(q) == k::LT {
-                g.generics(q, |name, _| {
-                    let t = Ty::param(self.psc.len() as u32);
-                    self.psc.push((name, t, cgen::NO_CONST));
-                });
-                self.bind_names(q);
-                self.read_bounds(&[(q, None)], &mut outlives, &mut types, None);
-                q = g.skip_angles(q);
-            }
-            if g.tok(q) != k::EQ {
-                self.psc.truncate(around);
-                continue;
-            }
-            self.p = q + 1;
-            // What is read between two items leaves it off.
-            self.marking = true;
-            let gat = std::mem::replace(&mut self.gat, own_params);
-            let ty = self.ty_unsized();
-            self.gat = gat;
-            let p = self.recorded();
-            if self.t() == kw(s::WHERE) {
-                let w = self.p;
-                self.read_bounds(&[(w, None)], &mut outlives, &mut types, None);
-            }
-            self.psc.truncate(around);
-            let bounds = self.said_of_item(a, &own, ask.as_ref().map_or(&[], |x| &x.lifes));
-            let n = self.slo.binders[0].n + 1;
+            outlives.extend_from_slice(&x.outlives);
+            types.extend_from_slice(&x.types);
+            let around = g.timpls[im].np as usize;
+            let bounds = self.said_of_item(a, &x.own, ask.as_ref().map_or(&[], |x| &x.lifes));
             // What the trait asks of the parameters of the item, as `S: Sub` with `trait Sub: 'static`.
             let mut args = g.trargs(t.tr, &t.args).to_vec();
             args.extend((0..a.np).map(|i| Ty::param(around as u32 + i)));
@@ -186,14 +137,14 @@ impl Fx<'_> {
             let mut known = g.bounds.slice(t.b0 as usize, t.nb as usize).to_vec();
             known.extend(of_own.map(|b| Bound { tr: b.tr, args: g.subst(b.args, &args) }));
             let env = Env {
-                known: outlived(&Sig { n, outlives, ..Default::default() }),
+                known: outlived(&Sig { n: x.n, outlives, ..Default::default() }),
                 types,
                 bounds: known,
             };
             l.extend(
-                self.unformed(&env, ty, &p, false)
-                    .or_else(|| self.too_short(&env, ty, &p, &bounds))
-                    .map(|m| (q + 1, m)),
+                self.unformed(&env, x.ty, &x.p, false)
+                    .or_else(|| self.too_short(&env, x.ty, &x.p, &bounds))
+                    .map(|m| (x.at, m)),
             );
         }
         l
@@ -216,8 +167,8 @@ impl Fx<'_> {
             .filter_map(|q| names.iter().position(|n| *n == g.tok(q + 1).payload()))
             .collect()
     }
-    /// How long the trait says that its type `a` lives: `type Of<'x>: 'x`. `own`: the names of its lifetimes in the
-    /// impl, `given`: the lifetimes of the trait there.
+    /// How long the trait says that its type `a` lives: `type Of<'x>: 'x`. `own`: its lifetimes in the impl, `given`:
+    /// the lifetimes of the trait there.
     fn said_of_item(&mut self, a: &AType, own: &[u32], given: &[u32]) -> Vec<u32> {
         let g = self.g;
         // `tok` is behind the list of its own.
@@ -245,9 +196,7 @@ impl Fx<'_> {
                         l.push(STATIC);
                     }
                     if let Some(n) = list.iter().position(|x| *x == name).and_then(|i| own.get(i)) {
-                        if let Some((0, i)) = self.bound_by(*n) {
-                            l.push(i + 1);
-                        }
+                        l.push(*n);
                     }
                     if let Some(x) = of_trait.iter().position(|x| *x == name).and_then(|i| given.get(i)) {
                         l.push(*x);
