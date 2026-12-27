@@ -1,4 +1,5 @@
 //! Whether structs, enums and unions are allowed as they are declared: parameters, fields, discriminants and `Drop`.
+use crate::lex::Token;
 use crate::{
     attr, ceval, fx,
     glob::{self, *},
@@ -22,11 +23,11 @@ pub fn same_bounds(g: &'static G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
     // Those that the type does not have are what a bound says.
     while to.contains(&NONE) {
         let n = to.iter().filter(|t| **t == NONE).count();
-        for b in l.iter().filter(|b| b.tr & BIND != 0 && b.tr < fx::OPQ) {
+        for b in l.iter().filter(|b| b.tr.as_item().is_some()) {
             let (x, t) = g.pair(b.args);
             let t = t.wrapping_sub(t::PARAM0) as usize;
             if t < to.len() && to[t] == NONE && !g.mentions(x, &|i| to[i as usize] == NONE) {
-                to[t] = g.intern(Tk::Proj(b.tr & !BIND, g.subst(x, &to)));
+                to[t] = g.intern(Tk::Proj(b.tr.expect_item(), g.subst(x, &to)));
             }
         }
         if n == to.iter().filter(|t| **t == NONE).count() {
@@ -96,11 +97,11 @@ pub fn unions(g: &'static G, fx: &mut fx::Fx) {
                 }
             }
             // What `derive(Clone)` makes for a union is a copy.
-            if a.derive & 3 == 1 << CLONE {
+            if a.derive & 3 == 1 << CLONE.bits() {
                 let l = params(a.np);
-                fx.assume_all(&l.iter().map(|t| Bound { tr: CLONE, args: *t }).collect::<Vec<_>>());
+                fx.assume_all(&l.iter().map(|t| Bound { tr: CLONE.into(), args: *t }).collect::<Vec<_>>());
                 fx.demand(
-                    COPY,
+                    COPY.into(),
                     if a.np == 0 { a.ty } else { g.intern_app(i as u32, &l) },
                     attr::derive_at(g, attr::name_at(g, a), lex::s::CLONE),
                 );
@@ -119,7 +120,7 @@ pub fn occur_lifetimes(g: &G) {
             }
             let head = a.lt..g.skip_angles(a.lt);
             let mut open = head.end;
-            while !matches!(g.tok(open) & 63, k::LC | k::LP | k::SEMI) {
+            while !matches!(g.tok(open).kind(), k::LC | k::LP | k::SEMI) {
                 open += if g.tok(open) == lex::kw(lex::s::WHERE) {
                     // Before a body in braces or, of a struct with none, before the `;`.
                     bounds_length(g, open)
@@ -127,13 +128,13 @@ pub fn occur_lifetimes(g: &G) {
                     1
                 };
             }
-            let end = if g.tok(open) & 63 == k::SEMI {
+            let end = if g.tok(open).kind() == k::SEMI {
                 open
             } else {
-                open + (g.tok(open) >> 6)
+                open + g.tok(open).payload()
             };
             // The `where` of a tuple struct is behind its fields.
-            let behind = if g.tok(open) & 63 == k::LP && g.tok(end + 1) == lex::kw(lex::s::WHERE) {
+            let behind = if g.tok(open).kind() == k::LP && g.tok(end + 1) == lex::kw(lex::s::WHERE) {
                 end + 1..end + 1 + bounds_length(g, end + 1)
             } else {
                 0..0
@@ -141,13 +142,13 @@ pub fn occur_lifetimes(g: &G) {
             let mut first = true;
             for q in head.start + 1..head.end {
                 let t = g.tok(q);
-                if t & 63 == k::LIFE && first {
-                    let in_body = (open..end).any(|p| g.tok(p) == t || g.tok(p) & 63 == k::MACID);
+                if t.kind() == k::LIFE && first {
+                    let in_body = (open..end).any(|p| g.tok(p) == t || g.tok(p).kind() == k::MACID);
                     // One that is not declared is told instead, by life.rs.
                     let other = || {
                         (open..end).any(|p| {
-                            g.tok(p) & 63 == k::LIFE
-                                && !matches!(g.tok(p) >> 6, lex::s::STATIC | lex::s::UNDERSCORE)
+                            g.tok(p).kind() == k::LIFE
+                                && !matches!(g.tok(p).payload(), lex::s::STATIC | lex::s::UNDERSCORE)
                                 && !(a.lt..open).any(|q| g.tok(q) == g.tok(p))
                         }) && !(open..end).any(|p| g.tok(p) == lex::kw(lex::s::FOR))
                     };
@@ -157,10 +158,10 @@ pub fn occur_lifetimes(g: &G) {
                         && !told_by_bounds(g, t, behind.clone(), projects)
                         && !other()
                     {
-                        fail(q, format!("lifetime parameter `'{}` is never used", g.name(t >> 6)));
+                        fail(q, format!("lifetime parameter `'{}` is never used", g.name(t.payload())));
                     }
                 }
-                first = t == k::COMMA || t & 63 == k::RB;
+                first = t == k::COMMA || t.kind() == k::RB;
             }
         });
     }
@@ -169,9 +170,9 @@ pub fn occur_lifetimes(g: &G) {
 fn bounds_length(g: &G, from: u32) -> u32 {
     use lex::k;
     let mut q = from + 1;
-    while !matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EOF) {
-        if matches!(g.tok(q) & 63, k::LP | k::LB) {
-            q += g.tok(q) >> 6;
+    while !matches!(g.tok(q).kind(), k::LC | k::SEMI | k::EOF) {
+        if matches!(g.tok(q).kind(), k::LP | k::LB) {
+            q += g.tok(q).payload();
         }
         q += 1;
     }
@@ -197,13 +198,13 @@ fn type_end(g: &G, mut q: u32, end: u32) -> u32 {
     let mut depth = 0;
     while q < end {
         let t = g.tok(q);
-        match t & 63 {
+        match t.kind() {
             k::LT => depth += 1,
             k::SHL => depth += 2,
             k::GT => depth -= 1,
             k::SHR => depth -= 2,
             k::COMMA | k::PLUS if depth == 0 => return q,
-            k::LP | k::LB | k::LC => q += t >> 6,
+            k::LP | k::LB | k::LC => q += t.payload(),
             _ => {}
         }
         if depth < 0 {
@@ -280,7 +281,7 @@ pub fn occur(g: &G) {
         let any = vec![!0; seen.len()];
         for _ in 0..a.nb {
             for x in g.bounds.slice(a.b0 as usize, a.nb as usize) {
-                if x.tr & BIND != 0 {
+                if !x.tr.is_trait() {
                     let (k, v) = g.pair(x.args);
                     if of(g, &any, k, false) & !seen[i - b] == 0 {
                         seen[i - b] |= of(g, &any, v, false);
@@ -395,7 +396,7 @@ pub fn drop_bounds(g: &'static G, fx: &mut fx::Fx) {
     for i in g.base.adts as usize..g.adts.len() {
         fx.alone(|fx| {
             let a = &g.adts[i];
-            if a.derive >> COPY & 1 != 0
+            if a.derive >> COPY.bits() & 1 != 0
                 && g.nd(if a.np == 0 {
                     a.ty
                 } else {

@@ -2,6 +2,7 @@
 //! = &'a T` for any `T`. What a type asks is `Fx::implied`. In a field rustc adds what is missing by itself, but not
 //! that something lives for ever.
 use super::{lifetimes::*, regions::outlived, *};
+use crate::lex::Token;
 use std::sync::{
     atomic::{AtomicUsize, Ordering::Relaxed},
     Mutex,
@@ -83,7 +84,7 @@ impl Fx<'_> {
         let g = self.g;
         let t = &g.timpls[im];
         // One whose header has an error has no items: those that it seems to have are of others.
-        if t.neg || t.tok == 0 || g.traits[t.tr as usize].nt == 0 {
+        if t.neg || t.tok == 0 || g.traits[t.tr].nt == 0 {
             return vec![];
         }
         let Some(i) = self.impl_of_trait(im as u32) else {
@@ -99,7 +100,7 @@ impl Fx<'_> {
             return vec![];
         }
         self.reset();
-        self.enter_impl(x, t.tr, t.args);
+        self.enter_impl(x, Some(t.tr), t.args);
         self.kb = (t.b0, t.nb);
         self.module = x.module;
         if x.gt != 0 {
@@ -123,7 +124,7 @@ impl Fx<'_> {
             &mut types,
             None,
         );
-        let tr = &g.traits[t.tr as usize];
+        let tr = &g.traits[t.tr];
         // What the defaults of the trait's parameters ask holds too.
         let open = |i: &u32| {
             let said = ask.as_ref().and_then(|a| a.args.get(*i as usize - 1));
@@ -205,14 +206,14 @@ impl Fx<'_> {
             return vec![];
         };
         let names = own_lifes(g, lt);
-        let parts = if g.tok(q) & 63 == k::LP {
-            q + 1..q + (g.tok(q) >> 6)
+        let parts = if g.tok(q).kind() == k::LP {
+            q + 1..q + g.tok(q).payload()
         } else {
             q..q + 1
         };
         parts
-            .filter(|q| g.tok(*q) == k::AND && g.tok(q + 1) & 63 == k::LIFE && g.tok(q + 2) == kw(s::SELFTY))
-            .filter_map(|q| names.iter().position(|n| *n == g.tok(q + 1) >> 6))
+            .filter(|q| g.tok(*q) == k::AND && g.tok(q + 1).kind() == k::LIFE && g.tok(q + 2) == kw(s::SELFTY))
+            .filter_map(|q| names.iter().position(|n| *n == g.tok(q + 1).payload()))
             .collect()
     }
     /// How long the trait says that its type `a` lives: `type Of<'x>: 'x`. `own`: the names of its lifetimes in the
@@ -226,20 +227,20 @@ impl Fx<'_> {
         } else {
             vec![]
         };
-        let of_trait = match g.traits[a.tr as usize].lt {
+        let of_trait = match g.traits[a.of.expect_trait()].lt {
             0 => vec![],
             lt => own_lifes(g, lt),
         };
         let mut p = a.tok;
         let (mut l, mut deep) = (vec![], 0);
-        while !matches!(g.tok(p) & 63, k::SEMI | k::EOF) && g.tok(p) != k::EQ && g.tok(p) != kw(s::WHERE) {
+        while !matches!(g.tok(p).kind(), k::SEMI | k::EOF) && g.tok(p) != k::EQ && g.tok(p) != kw(s::WHERE) {
             match g.tok(p) {
                 k::LT => deep += 1,
                 k::SHL => deep += 2,
                 k::GT => deep -= 1,
                 k::SHR => deep -= 2,
-                t if t & 63 == k::LIFE && deep == 0 && matches!(g.tok(p - 1), k::COLON | k::PLUS) => {
-                    let name = t >> 6;
+                t if t.kind() == k::LIFE && deep == 0 && matches!(g.tok(p - 1), k::COLON | k::PLUS) => {
+                    let name = t.payload();
                     if name == s::STATIC {
                         l.push(STATIC);
                     }
@@ -252,7 +253,7 @@ impl Fx<'_> {
                         l.push(*x);
                     }
                 }
-                t if matches!(t & 63, k::LP | k::LB) => p += t >> 6,
+                t if matches!(t.kind(), k::LP | k::LB) => p += t.payload(),
                 _ => {}
             }
             p += 1;
@@ -314,9 +315,10 @@ impl Fx<'_> {
         env.types
             .iter()
             .any(|(u, x)| (*u == t || *u == NONE) && (*x >= BOUND || known(*x, b)))
-            || env
-                .bounds
-                .iter()
-                .any(|x| x.tr & BIND == 0 && self.g.trargs(x.tr, &x.args)[0] == t && self.trait_lives(x.tr, 0) != 0)
+            || env.bounds.iter().any(|x| {
+                x.tr.is_trait()
+                    && self.g.trargs(x.tr.expect_trait(), &x.args)[0] == t
+                    && self.trait_lives(x.tr.expect_trait(), 0) != 0
+            })
     }
 }

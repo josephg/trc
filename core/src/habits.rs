@@ -51,7 +51,7 @@ impl Fx<'_> {
         if !vain {
             return;
         }
-        let q = if g.tok(end) & 63 == k::RP {
+        let q = if g.tok(end).kind() == k::RP {
             open(g, end) - 1
         } else {
             end
@@ -140,7 +140,10 @@ impl Fx<'_> {
         let g = self.g;
         if i.op == op::DROP {
             return i.x & crate::ir::DF_FLAG == 0
-                && matches!(g.fns[f as usize].tr, m if m & IMPLF != 0 && g.timpls[(m & !IMPLF) as usize].tr == DROP)
+                && g.fns[f as usize]
+                    .home
+                    .as_impl()
+                    .is_some_and(|im| g.timpls[im as usize].tr == DROP)
                 && self.norm(i.ty, true) == g.fns[f as usize].self_ty;
         }
         if !matches!(i.op, op::CALL | op::CALLG)
@@ -163,10 +166,10 @@ impl Fx<'_> {
         let Some(tr) = of(callee) else { return callee == f };
         // Within its trait: for the same types.
         if callee == f {
-            return (0..g.traits[tr as usize].np).all(|i| args[i as usize] == t::PARAM0 + i as u32);
+            return (0..g.traits[tr].np).all(|i| args[i as usize] == t::PARAM0 + i as u32);
         }
         // A call of a closure has fewer.
-        if args.len() < g.traits[tr as usize].np as usize
+        if args.len() < g.traits[tr].np as usize
             || of(f).is_some()
             || args.iter().any(|t| g.hasp(*t))
             || args.first().is_some_and(|t| g.is_dyn(*t))

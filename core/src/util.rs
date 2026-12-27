@@ -1,10 +1,12 @@
 //! Memory primitives. Everything large lives in reserved virtual memory: arrays never move, never
 //! copy on growth, and only pay for the pages they touch.
+use crate::{keys::Key, zeroed::Zeroed};
 use std::cell::UnsafeCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::marker::PhantomData;
 use std::ops::{Deref, Index};
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering::*};
 
 extern "C" {
     fn mmap(a: *mut c_void, l: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut c_void;
@@ -36,15 +38,18 @@ pub fn reserve(bytes: usize) -> *mut u8 {
     MAPS.add((l.0 - n) | CUT, n);
     (l.0 - n) as *mut u8
 }
-fn reserve_one(bytes: usize) -> *mut u8 {
-    let flags = if cfg!(target_os = "macos") {
+/// PRIVATE|ANON|NORESERVE; FreeBSD reserves nothing and has NOCORE.
+fn flags_of_reservation() -> i32 {
+    if cfg!(target_os = "macos") {
         0x1002 | 0x40
     } else if cfg!(target_os = "freebsd") {
         0x1002 | 0x20000
     } else {
         0x22 | 0x4000
-    }; // PRIVATE|ANON|NORESERVE; FreeBSD reserves nothing and has NOCORE
-    let p = unsafe { mmap(std::ptr::null_mut(), bytes.max(1), 3, flags, -1, 0) };
+    }
+}
+fn reserve_one(bytes: usize) -> *mut u8 {
+    let p = unsafe { mmap(std::ptr::null_mut(), bytes.max(1), 3, flags_of_reservation(), -1, 0) };
     assert!(p as isize != -1, "mmap of {bytes} bytes failed");
     // A crash should not write all of this to a core file. And where all get huge pages without asking, threads that
     // write to the same new one at once would each clear one, and throw away all but one.
@@ -282,15 +287,18 @@ pub fn hand_back_clean(p: *mut u8, bytes: usize) {
 /// Returns what `lend` has given for `bytes`. Nobody may use it any more.
 pub fn hand_back(p: *mut u8, bytes: usize) {
     let n = bytes.max(1 << 20).next_power_of_two();
-    #[cfg(target_os = "linux")]
-    let ok = unsafe { madvise(p as *mut c_void, n, 4) == 0 }; // MADV_DONTNEED: what is read next is 0
-                                                              // New pages in the same place.
-    #[cfg(not(target_os = "linux"))]
-    let ok = unsafe { mmap(p as *mut c_void, n, 3, 0x1002 | 0x40 | 0x10, -1, 0) as usize == p as usize };
     // Else it stays as it is, and is not used again.
-    if ok {
+    if empty(p, n) {
         LENT.lock().unwrap().entry(n).or_default().push(p as usize);
     }
+}
+/// Gives back the memory of a reservation, but not its addresses. What is read there next is 0, if this worked.
+fn empty(p: *mut u8, n: usize) -> bool {
+    #[cfg(target_os = "linux")]
+    return unsafe { madvise(p as *mut c_void, n, 4) == 0 }; // MADV_DONTNEED
+                                                            // New pages in the same place.
+    #[cfg(not(target_os = "linux"))]
+    return unsafe { mmap(p as *mut c_void, n, 3, 0x1002 | 0x40 | 0x10, -1, 0) as usize == p as usize };
 }
 /// What was reserved, for `give_back` and `let_go`. All of it has room: Linux allows a process no more than 65530
 /// mappings. The part that is not used costs nothing.
@@ -323,8 +331,21 @@ pub fn give_back(from: usize) {
     for m in &MAPS.list[from..maps()] {
         let (p, n) = (m.0.load(Relaxed), m.1.load(Relaxed));
         if p & KEPT == 0 {
-            unsafe {
-                munmap((p & !CUT) as *mut c_void, n);
+            let start = p & !CUT;
+            LENT.lock()
+                .unwrap()
+                .values_mut()
+                .for_each(|l| l.retain(|x| !(start..start + n).contains(x)));
+            if p & CUT != 0 {
+                // Its addresses stay ours: in a hole the system would put the stack of a new thread, and `let_go`,
+                // which goes over the whole block, would clear that. Who still reads or writes there crashes.
+                let flags = flags_of_reservation() | 0x10; // MAP_FIXED
+                let p = unsafe { mmap(start as *mut c_void, n, 0, flags, -1, 0) };
+                assert!(p as usize == start, "cannot give back {n} bytes");
+            } else {
+                unsafe {
+                    munmap(start as *mut c_void, n);
+                }
             }
             continue;
         }
@@ -600,13 +621,14 @@ pub fn map_over(p: *mut u8, f: &std::fs::File, at: u64, n: usize) -> std::io::Re
 /// Append-only array with a stable address. `push` needs external synchronisation; reads of published elements are
 /// free. The length sits in front of the elements: it changes while other threads read the pointers here, which must
 /// not share its cache line.
-pub struct VArr<T> {
+pub struct VArr<T, K = usize> {
     ptr: *mut T,
     cap: usize,
     /// How many there are: before the first one, or where the crate that has this part counts, see shared.rs.
     n: *const AtomicUsize,
     /// See `shared::TABLES`.
     pub table: u8,
+    key: PhantomData<fn(K)>,
 }
 /// Keeps a value that several threads write away from its neighbours.
 #[repr(align(128))]
@@ -652,15 +674,21 @@ impl<T> std::ops::DerefMut for Held<'_, T> {
         unsafe { &mut *self.0 .1.get() }
     }
 }
-unsafe impl<T> Sync for VArr<T> {}
-unsafe impl<T> Send for VArr<T> {}
+unsafe impl<T, K> Sync for VArr<T, K> {}
+unsafe impl<T, K> Send for VArr<T, K> {}
 /// Macros can make any amount of code of a few lines.
 #[cold]
 #[inline(never)]
 fn full() -> ! {
     crate::glob::fail(0, "the program is too big: a table of the compiler is full")
 }
-impl<T: Copy> VArr<T> {
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn behind(i: usize, cap: usize) -> ! {
+    panic!("row {i} is behind a table with room for {cap}")
+}
+impl<T: Copy + Zeroed, K> VArr<T, K> {
     fn at_front(p: *mut u8, cap: usize) -> Self {
         const { assert!(std::mem::align_of::<T>() <= FRONT) };
         VArr {
@@ -668,6 +696,7 @@ impl<T: Copy> VArr<T> {
             cap,
             n: p as *const AtomicUsize,
             table: 0,
+            key: PhantomData,
         }
     }
     /// For arrays that are filled front to back and may get large.
@@ -677,12 +706,14 @@ impl<T: Copy> VArr<T> {
     pub fn new(cap: usize) -> Self {
         Self::at_front(reserve(cap * std::mem::size_of::<T>() + FRONT), cap)
     }
+}
+impl<T: Copy, K: Key> VArr<T, K> {
     #[inline]
     pub fn len(&self) -> usize {
         self.count().load(Acquire)
     }
     #[inline]
-    pub fn push(&self, v: T) -> u32 {
+    pub fn push(&self, v: T) -> K::New {
         let n = self.count().load(Relaxed);
         if n >= self.cap {
             full();
@@ -693,16 +724,16 @@ impl<T: Copy> VArr<T> {
         } else {
             self.count().store(n + 1, Release);
         }
-        n as u32
+        K::new(n)
     }
     /// Appends a run of elements. Safe to call from several threads as long as nobody uses `push`.
-    pub fn extend(&self, v: &[T]) -> u32 {
+    pub fn extend(&self, v: &[T]) -> K::New {
         let n = self.count().fetch_add(v.len(), AcqRel);
         if n + v.len() > self.cap {
             full();
         }
         unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), self.ptr.add(n), v.len()) };
-        n as u32
+        K::new(n)
     }
     /// Claims `n` consecutive elements, to be written by the caller. Thread-safe like `extend`.
     pub fn alloc(&self, n: usize) -> *mut T {
@@ -713,60 +744,59 @@ impl<T: Copy> VArr<T> {
         unsafe { self.ptr.add(i) }
     }
     #[inline]
-    pub fn set(&self, i: usize, v: T) {
+    pub fn set(&self, i: K, v: T) {
+        let i = i.row();
         debug_assert!(i < self.cap);
         unsafe { self.ptr.add(i).write(v) }
     }
     #[inline]
     #[allow(clippy::mut_from_ref)]
-    #[cfg_attr(debug_assertions, track_caller)]
-    pub fn at(&self, i: usize) -> &mut T {
-        debug_assert!(i < self.len());
+    #[track_caller]
+    pub fn at(&self, i: K) -> &mut T {
+        let i = i.row();
+        self.has(i);
         unsafe { &mut *self.ptr.add(i) }
     }
-    #[cfg_attr(debug_assertions, track_caller)]
-    pub fn slice(&self, s: usize, n: usize) -> &[T] {
+    #[inline]
+    #[track_caller]
+    pub fn slice(&self, s: K, n: usize) -> &[T] {
+        let s = s.row();
         debug_assert!(s + n <= self.len());
+        if s > self.cap || n > self.cap - s {
+            behind(s.saturating_add(n), self.cap);
+        }
         unsafe { std::slice::from_raw_parts(self.ptr.add(s), n) }
     }
     pub fn set_len(&self, n: usize) {
         assert!(n <= self.cap);
         self.count().store(n, Release)
     }
-    #[inline]
-    pub fn raw_get(&self, i: u32) -> T {
-        debug_assert!((i as usize) < self.cap);
-        unsafe { *self.ptr.add(i as usize) }
-    }
     /// `set` for values that other threads look for without a lock: they see (with `read`) the whole value, and all
     /// that was written before it.
     #[inline]
-    pub fn publish(&self, i: usize, v: T) {
+    pub fn publish(&self, i: K, v: T) {
+        let i = i.row();
         debug_assert!(i < self.cap);
         const { assert!(std::mem::align_of::<T>() == std::mem::size_of::<T>()) };
         unsafe {
             match std::mem::size_of::<T>() {
+                1 => (*(self.ptr.add(i) as *const AtomicU8)).store(std::mem::transmute_copy(&v), Release),
                 4 => (*(self.ptr.add(i) as *const AtomicU32)).store(std::mem::transmute_copy(&v), Release),
                 8 => (*(self.ptr.add(i) as *const AtomicU64)).store(std::mem::transmute_copy(&v), Release),
                 _ => unreachable!(),
             }
         }
     }
+    /// `set` for a table that is filled in any order, a row for each of another one. It is as long as its last row.
     #[inline]
-    pub fn read(&self, i: u32) -> T {
-        debug_assert!((i as usize) < self.cap);
-        let p = unsafe { self.ptr.add(i as usize) };
-        unsafe {
-            match std::mem::size_of::<T>() {
-                4 => std::mem::transmute_copy(&(*(p as *const AtomicU32)).load(Acquire)),
-                8 => std::mem::transmute_copy(&(*(p as *const AtomicU64)).load(Acquire)),
-                _ => unreachable!(),
-            }
-        }
+    pub fn put(&self, i: K, v: T) {
+        self.set(i, v);
+        self.count().fetch_max(i.row() + 1, AcqRel);
     }
     /// Where entry `i` is, for what is read and written in some other way.
     #[inline]
-    pub fn spot(&self, i: usize) -> *mut T {
+    pub fn spot(&self, i: K) -> *mut T {
+        let i = i.row();
         debug_assert!(i < self.cap, "{i} is behind a table for {}", self.cap);
         unsafe { self.ptr.add(i) }
     }
@@ -774,7 +804,27 @@ impl<T: Copy> VArr<T> {
         self.ptr
     }
 }
-impl<T> VArr<T> {
+impl<T: Copy> VArr<T> {
+    #[inline]
+    pub fn raw_get(&self, i: u32) -> T {
+        debug_assert!((i as usize) < self.cap);
+        unsafe { *self.ptr.add(i as usize) }
+    }
+    #[inline]
+    pub fn read(&self, i: u32) -> T {
+        debug_assert!((i as usize) < self.cap);
+        let p = unsafe { self.ptr.add(i as usize) };
+        unsafe {
+            match std::mem::size_of::<T>() {
+                1 => std::mem::transmute_copy(&(*(p as *const AtomicU8)).load(Acquire)),
+                4 => std::mem::transmute_copy(&(*(p as *const AtomicU32)).load(Acquire)),
+                8 => std::mem::transmute_copy(&(*(p as *const AtomicU64)).load(Acquire)),
+                _ => unreachable!(),
+            }
+        }
+    }
+}
+impl<T, K> VArr<T, K> {
     pub fn cap(&self) -> usize {
         self.cap
     }
@@ -782,24 +832,72 @@ impl<T> VArr<T> {
     /// # Safety
     /// No two may write the same rows.
     pub unsafe fn part(&self, n: &'static AtomicUsize, cap: usize, table: u8) -> Self {
-        VArr { ptr: self.ptr, cap, n, table }
+        VArr { ptr: self.ptr, cap, n, table, key: PhantomData }
     }
     /// The same table, with all that is and will be in it.
     pub fn shared(&self) -> Self {
         VArr { ..*self }
+    }
+    /// Stops the compiler if there is no room for a row `i`: a number of something else, or with a flag still in it,
+    /// must not give what lies behind the table. It is the room and not the length that counts, as that lies beside the
+    /// pointer, where the length would be one more line of the cache: docs/research/table-checks.md has what each
+    /// costs. A row between the two is all 0, which is a value of `T`, as it is `Zeroed`. With debug assertions the
+    /// length counts.
+    #[inline(always)]
+    #[track_caller]
+    fn has(&self, i: usize) {
+        debug_assert!(i < self.count().load(Relaxed));
+        if i >= self.cap {
+            behind(i, self.cap);
+        }
     }
     #[inline]
     fn count(&self) -> &AtomicUsize {
         unsafe { &*self.n }
     }
 }
-impl<T> Index<usize> for VArr<T> {
+impl<T, K: Key> Index<K> for VArr<T, K> {
+    type Output = T;
+    #[inline]
+    #[track_caller]
+    fn index(&self, i: K) -> &T {
+        let i = i.row();
+        self.has(i);
+        unsafe { &*self.ptr.add(i) }
+    }
+}
+/// A table whose reads are not checked, but with debug assertions. By choice, and only for two: `G::tys` and
+/// `G::tylist` make half of all reads of tables, and to check them, too, costs about as much as all others together.
+/// They are to be checked by what a `Ty` is, once it is a type of its own.
+#[repr(transparent)]
+pub struct Hot<T>(pub VArr<T>);
+impl<T> Deref for Hot<T> {
+    type Target = VArr<T>;
+    #[inline(always)]
+    fn deref(&self) -> &VArr<T> {
+        &self.0
+    }
+}
+impl<T: Copy> Hot<T> {
+    pub fn shared(&self) -> Self {
+        Hot(self.0.shared())
+    }
+    #[inline]
+    #[cfg_attr(debug_assertions, track_caller)]
+    pub fn slice(&self, s: usize, n: usize) -> &[T] {
+        debug_assert!(s + n <= self.len());
+        // SAFETY: none in a build without debug assertions, see above: whoever asks must have it from a type.
+        unsafe { std::slice::from_raw_parts(self.0.ptr.add(s), n) }
+    }
+}
+impl<T> Index<usize> for Hot<T> {
     type Output = T;
     #[inline]
     #[cfg_attr(debug_assertions, track_caller)]
     fn index(&self, i: usize) -> &T {
-        debug_assert!(i < self.count().load(Relaxed));
-        unsafe { &*self.ptr.add(i) }
+        debug_assert!(i < self.0.count().load(Relaxed));
+        // SAFETY: as for `slice`.
+        unsafe { &*self.0.ptr.add(i) }
     }
 }
 

@@ -7,7 +7,7 @@ const DEEP: usize = 24;
 
 impl G {
     /// The impls whose head fits `args: tr`, with what their parameters are, as far as that is told.
-    fn heads_for(&self, tr: u32, args: Ty) -> Vec<(u32, Vec<Ty>)> {
+    fn heads_for(&self, tr: TraitId, args: Ty) -> Vec<(u32, Vec<Ty>)> {
         let mut l = vec![];
         for h in [self.head(self.trargs(tr, &args)[0]), ANY] {
             let mut c = self.first_impl(tr, h);
@@ -17,7 +17,7 @@ impl G {
                 if !im.neg && !l.iter().any(|x: &(u32, _)| x.0 == c) && self.matr(im.args, args, &mut b, im.rlx) {
                     l.push((c, b));
                 }
-                c = self.next_impl(im.next);
+                c = self.next_impl(c);
             }
         }
         l
@@ -57,26 +57,26 @@ impl G {
             return false;
         }
         on.push((it, args));
-        let r = self.asks_back(self.atys[it as usize].tr, self.own_split(it, args).0, env, on);
+        let r = self.asks_back(self.trait_of(it).into(), self.own_split(it, args).0, env, on);
         on.pop();
         r
     }
     /// The same of what the only impl for `args: tr` asks.
-    fn asks_back(&self, tr: u32, args: Ty, env: &[Bound], on: &mut Vec<(u32, Ty)>) -> bool {
+    fn asks_back(&self, tr: Asks, args: Ty, env: &[Bound], on: &mut Vec<(u32, Ty)>) -> bool {
         const GOAL: u32 = 1 << 31;
-        if tr & BIND != 0
+        if !tr.is_trait()
             || on.len() > DEEP
             || env.iter().any(|b| (b.tr, b.args) == (tr, args))
-            || on.contains(&(GOAL | tr, args))
+            || on.contains(&(GOAL | tr.bits(), args))
         {
             return false;
         }
-        let l = self.heads_for(tr, args);
+        let l = self.heads_for(tr.expect_trait(), args);
         let [(c, binds)] = &l[..] else { return false };
         if binds.contains(&NONE) {
             return false;
         }
-        on.push((GOAL | tr, args));
+        on.push((GOAL | tr.bits(), args));
         let im = self.timpls[*c as usize - 1];
         let r = self.bounds.slice(im.b0 as usize, im.nb as usize).iter().any(|b| {
             let mut l = vec![];
@@ -115,7 +115,7 @@ impl G {
     #[cold]
     pub fn own_answer(&self, it: u32, args: Ty, is: Ty, tk: u32) {
         let a = &self.atys[it as usize];
-        if crate::inside() || self.traits[a.tr as usize].lt != 0 || self.tok(a.tok) == crate::lex::k::LT {
+        if crate::inside() || self.traits[a.of.expect_trait()].lt != 0 || self.tok(a.tok) == crate::lex::k::LT {
             return;
         }
         let mut l = vec![];
@@ -130,7 +130,7 @@ impl G {
     /// Does looking for what proves `args: tr` ask for ever larger types: `impl<T> Tr for T where Box<T>: Tr`? That the
     /// bound itself is assumed ends it neither here nor in rustc, but the same question again does. `on`: what is asked
     /// for already.
-    fn without_end(&self, tr: u32, args: Ty, env: &[Bound], on: &mut Vec<(u32, Ty)>, fuel: &mut u32) -> bool {
+    fn without_end(&self, tr: Asks, args: Ty, env: &[Bound], on: &mut Vec<(Asks, Ty)>, fuel: &mut u32) -> bool {
         if on.contains(&(tr, args)) {
             return false;
         }
@@ -143,13 +143,13 @@ impl G {
         *fuel -= 1;
         on.push((tr, args));
         let r = self
-            .heads_for(tr, args)
+            .heads_for(tr.expect_trait(), args)
             .into_iter()
             .filter(|x| !x.1.contains(&NONE))
             .any(|(c, binds)| {
                 let im = self.timpls[c as usize - 1];
                 for b in self.bounds.slice(im.b0 as usize, im.nb as usize) {
-                    if b.tr & BIND != 0 || self.hasj(b.args) {
+                    if !b.tr.is_trait() || self.hasj(b.args) {
                         return false;
                     }
                     let args = self.subst(b.args, &binds);
@@ -166,11 +166,11 @@ impl G {
         r
     }
     /// Is `args: tr` about a type of the program with parameters in it, and is the trait one that only impls prove?
-    fn by_impls(&self, tr: u32, args: Ty) -> bool {
-        if tr & BIND != 0 || tr <= FN || !self.hasp(args) || self.hasj(args) || self.is_auto(tr) {
+    fn by_impls(&self, tr: Asks, args: Ty) -> bool {
+        if tr.as_trait().is_none_or(|tr| tr <= FN) || !self.hasp(args) || self.hasj(args) || self.is_auto(tr) {
             return false;
         }
-        let me = self.trargs(tr, &args)[0];
+        let me = self.trargs(tr.expect_trait(), &args)[0];
         mods(me) == 0 && matches!(self.tys[me as usize], Tk::App(..))
     }
     /// Rejects an impl with a bound on an associated type that is known only if the bound holds, and one with a bound
@@ -205,18 +205,18 @@ impl G {
             return;
         }
         let env = self.bounds.slice(a.b0 as usize, a.nb as usize);
-        let mut todo: Vec<(u32, Ty)> = self
+        let mut todo: Vec<(TraitId, Ty)> = self
             .bounds
             .slice(b.b0 as usize, b.nb as usize)
             .iter()
-            .filter(|x| x.tr & BIND == 0 && !self.hasj(x.args))
-            .map(|x| (x.tr, self.subst(x.args, &binds)))
+            .filter(|x| !self.hasj(x.args))
+            .filter_map(|x| Some((x.tr.as_trait()?, self.subst(x.args, &binds))))
             .collect();
         let mut i = 0;
         while i < todo.len() && i < 64 {
             let (tr, args) = todo[i];
             i += 1;
-            if env.iter().any(|x| (x.tr, x.args) == (tr, args)) {
+            if env.iter().any(|x| x.tr == tr && x.args == args) {
                 continue;
             }
             let l = self.heads_for(tr, args);
@@ -230,14 +230,10 @@ impl G {
             }
             let im = self.timpls[*c as usize - 1];
             for x in self.bounds.slice(im.b0 as usize, im.nb as usize) {
-                let g = (
-                    x.tr,
-                    if x.tr & BIND == 0 && !self.hasj(x.args) {
-                        self.subst(x.args, binds)
-                    } else {
-                        continue;
-                    },
-                );
+                let Some(tr) = x.tr.as_trait().filter(|_| !self.hasj(x.args)) else {
+                    continue;
+                };
+                let g = (tr, self.subst(x.args, binds));
                 if !todo.contains(&g) {
                     todo.push(g);
                 }

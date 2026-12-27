@@ -13,6 +13,7 @@
 use crate::around::opener;
 use crate::fx::Fx;
 use crate::glob::*;
+use crate::lex::Token;
 use crate::lex::{k, kw, odd, s, tok};
 use crate::recover::words;
 use crate::report::{syntax_instead, told_as, Told};
@@ -39,6 +40,8 @@ pub struct Lenient {
     pub names_of_modules: std::sync::OnceLock<crate::similar::Names>,
     /// See typenames.rs.
     pub ambiguous: std::sync::OnceLock<crate::typenames::Ambiguous>,
+    /// By the `(` of each call in the bodies that are read again because of an error: what it calls, see around.rs.
+    pub called: Mutex<std::collections::HashMap<u32, crate::around::Called>>,
     /// See alike.rs.
     pub members: std::sync::OnceLock<crate::fx::alike::Members>,
     /// Is this such a go at all?
@@ -55,7 +58,7 @@ pub struct Lenient {
     /// A `derive` is wrong: it may be the one that knows an attribute.
     derives: AtomicBool,
     /// Traits of which an impl cannot be.
-    incoherent: Mutex<HashSet<u32>>,
+    incoherent: Mutex<HashSet<TraitId>>,
     /// What has been said of errors that only follow from others.
     left_out: Mutex<HashSet<String>>,
     /// Of each impl that is lost its trait and the names in its type: who has the trait is not known.
@@ -219,12 +222,12 @@ impl Fx<'_> {
             match guard(|| f(self)) {
                 Ok(r) => return Some(r),
                 Err(e) => {
-                    let (nolazy, deferred) = (self.nolazy, self.deferred);
+                    let (puts_off, deferred) = (self.puts_off, self.deferred);
                     // The bounds of fns that were read before this one.
                     let (sigb, sigf) = (std::mem::take(&mut self.sigb), std::mem::take(&mut self.sigf));
                     let mut parts = self.parts.take().unwrap_or_default();
                     self.anew();
-                    (self.nolazy, self.sigb, self.sigf) = (nolazy, sigb, sigf);
+                    (self.puts_off, self.sigb, self.sigf) = (puts_off, sigb, sigf);
                     // It is read again later, when more is known.
                     if deferred {
                         self.deferred = true;
@@ -281,7 +284,7 @@ impl G {
     /// What was being read when an error came is as before.
     #[cold]
     fn unfinished(&self) {
-        for i in self.base.traits as usize..self.traits.len() {
+        for i in self.own_traits() {
             let x = self.traits.at(i);
             x.state = if x.state == 1 { 0 } else { x.state };
         }
@@ -375,11 +378,11 @@ impl G {
     fn lose_around(&self, e: &CompileError) {
         if e.has_code("E0567") || e.has_code("E0568") {
             let name = (1..e.tok).rev().find(|q| self.tok(*q) == kw(s::TRAIT)).map_or(0, |q| q + 1);
-            self.lose(self.tok(name) >> 6);
+            self.lose(self.tok(name).payload());
         }
         // The trait is there for rustc, which goes on with it.
         if e.msg.starts_with("auto traits cannot ") {
-            self.lose(self.tok(e.tok) >> 6);
+            self.lose(self.tok(e.tok).payload());
         }
         // Which one of two with the same name is meant is not known.
         if e.has_code("E0201") {
@@ -392,8 +395,8 @@ impl G {
         // `macro_rules! name {..}` around it.
         let is_macro = |q: u32| self.tok(q) == tok(k::MACID, s::MACRO_RULES) && self.tok(q + 1) == k::BANG;
         if let Some(q) = (1..e.tok).rev().find(|q| is_macro(*q)) {
-            if q + 3 + (self.tok(q + 3) >> 6) >= e.tok {
-                self.lose(self.tok(q + 2) >> 6);
+            if q + 3 + self.tok(q + 3).payload() >= e.tok {
+                self.lose(self.tok(q + 2).payload());
             }
         }
     }
@@ -406,7 +409,7 @@ impl G {
     }
     /// The trait of the impl that `e` is about, if it says that the impl cannot be.
     #[cold]
-    pub fn never_coherent(&self, e: &CompileError) -> Option<u32> {
+    pub fn never_coherent(&self, e: &CompileError) -> Option<TraitId> {
         OF_HEADS
             .iter()
             .any(|code| e.has_code(code))
@@ -415,7 +418,7 @@ impl G {
     }
     /// The trait of the impl around `q`.
     #[cold]
-    pub fn trait_of_impl(&self, q: u32) -> Option<u32> {
+    pub fn trait_of_impl(&self, q: u32) -> Option<TraitId> {
         let own = self
             .timpls
             .slice(self.base.timpls as usize, self.timpls.len() - self.base.timpls as usize);
@@ -426,7 +429,7 @@ impl G {
         own.iter().find(around).map(|im| im.tr)
     }
     #[inline(always)]
-    pub fn incoherent(&self, tr: u32) -> bool {
+    pub fn incoherent(&self, tr: TraitId) -> bool {
         self.lenient.on && self.lenient.incoherent.lock().unwrap().contains(&tr)
     }
     /// The errors that this go has kept, without those that rustc does not tell beside others of them.
@@ -493,7 +496,7 @@ impl G {
     fn has_wrong_head(&self, q: u32, all: &[CompileError]) -> bool {
         let codes = ["E0117", "E0119", "E0210", "E0391", "E0404", "E0405", "E0412", "E0425", "E0433", "E0726"];
         let (from, to) = self.declaration(q);
-        let body = (from + 1..to).find(|q| self.tok(*q) & 63 == k::LC).unwrap_or(to);
+        let body = (from + 1..to).find(|q| self.tok(*q).kind() == k::LC).unwrap_or(to);
         let of_head = |x: &CompileError| (from..body).contains(&x.tok) && codes.iter().any(|code| x.has_code(code));
         all.iter().any(of_head)
     }
@@ -515,7 +518,7 @@ impl G {
             if im.tr < self.base.traits {
                 continue;
             }
-            let of_trait = self.declaration(self.traits[im.tr as usize].tok);
+            let of_trait = self.declaration(self.traits[im.tr].tok);
             let of_impl = self.declaration(im.tok);
             let within = |x: &CompileError, place: (u32, u32)| (place.0..place.1).contains(&x.tok) && bound(x);
             self.leave_out(all, |e, all| within(e, of_impl) && all.iter().any(|x| within(x, of_trait)));
@@ -573,10 +576,10 @@ impl G {
         let im = &self.impls[i];
         if im.for_tok != 0 {
             let mut end = im.for_tok;
-            while !matches!(self.tok(end) & 63, k::LC | k::SEMI | k::EOF) && self.tok(end) != kw(s::WHERE) {
+            while !matches!(self.tok(end).kind(), k::LC | k::SEMI | k::EOF) && self.tok(end) != kw(s::WHERE) {
                 end += 1;
             }
-            let names = |from: u32, to: u32| (from..to).map(|q| self.tok(q)).filter(|word| word & 63 == k::IDENT);
+            let names = |from: u32, to: u32| (from..to).map(|q| self.tok(q)).filter(|word| word.kind() == k::IDENT);
             // The trait is the last name in front of its arguments.
             let head = (im.ty_tok..im.for_tok).find(|q| self.tok(*q) == k::LT).unwrap_or(im.for_tok);
             let of = names(im.ty_tok, head).last().unwrap_or(0);
@@ -595,7 +598,7 @@ impl G {
     }
     /// Trait `i` could not be read: it asks for nothing.
     #[cold]
-    pub fn lose_trait(&self, i: usize) {
+    pub fn lose_trait(&self, i: TraitId) {
         let x = self.traits.at(i);
         (x.state, x.b0, x.ns, x.na, x.nb) = (2, 0, 0, 0, 0);
         self.lose(x.name);
@@ -606,7 +609,7 @@ impl G {
         let ti = &self.timpls[im.id as usize];
         for &(name, def, _) in self.items(im) {
             if dk(def) == d::ATYPE {
-                let item = self.iitem(self.names.get(TROWN | ti.tr, name).ty, ti.tr);
+                let item = self.iitem(self.names.get(TROWN | ti.tr.bits(), name).ty, ti.tr);
                 self.iitems.set((ti.items + item) as usize, self.wrong_type() + 1);
             }
         }
@@ -634,7 +637,7 @@ impl G {
         let x = self.aliases.at(i);
         (x.ty, x.state) = (self.wrong_type(), 2);
         if let Some(keyword) = (0..x.tok).rev().find(|q| self.tok(*q) == kw(s::TYPE)) {
-            self.lose(self.tok(keyword + 1) >> 6);
+            self.lose(self.tok(keyword + 1).payload());
         }
     }
     /// Nor can fn `f`: it has no parameters then, and its body is not looked at.
@@ -670,7 +673,7 @@ impl G {
     /// impl may be around it.
     fn has_params(&self, mut from: u32, to: u32) -> bool {
         // Behind the `{` of a struct or enum: its head is in front of it.
-        if self.tok(from) & 63 == k::LC {
+        if self.tok(from).kind() == k::LC {
             from = self.declaration(from).0;
         }
         let items = [s::STRUCT, s::ENUM, s::FN, s::IMPL, s::TRAIT, s::TYPE].map(kw);
@@ -704,14 +707,14 @@ impl G {
     #[cold]
     pub fn attribute_around(&self, first: u32, at: u32) -> Option<(u32, u32)> {
         let is_start = |q: u32| {
-            self.tok(q) & 63 == k::LB
+            self.tok(q).kind() == k::LB
                 && (self.tok(q - 1) == k::HASH || self.tok(q - 1) == k::BANG && self.tok(q - 2) == k::HASH)
         };
         // The error may be said of the `#`.
         let open = (at..at + 3)
             .find(|q| self.tok(at) == k::HASH && is_start(*q))
             .or_else(|| (first..=at).rev().find(|q| is_start(*q)))?;
-        let end = open + (self.tok(open) >> 6);
+        let end = open + self.tok(open).payload();
         if self.tok(open + 1) == tok(k::IDENT, s::DERIVE) {
             self.lenient.derives.store(true, Relaxed);
         }
@@ -742,13 +745,13 @@ impl G {
     pub fn lose_item(&self, at: u32) {
         let mut q = at;
         while self.tok(q) == k::HASH {
-            q += 2 + (self.tok(q + 1) >> 6);
+            q += 2 + self.tok(q + 1).payload();
         }
         let named = [s::STRUCT, s::ENUM, s::TRAIT, s::TYPE, s::FN, s::CONST, s::STATIC, s::MOD].map(kw);
-        let end = |word: u32| matches!(word & 63, k::SEMI | k::LC | k::EQ | k::EOF);
+        let end = |word: u32| matches!(word.kind(), k::SEMI | k::LC | k::EQ | k::EOF);
         while !end(self.tok(q)) {
-            if named.contains(&self.tok(q)) && self.tok(q + 1) & 63 == k::IDENT {
-                return self.lose(self.tok(q + 1) >> 6);
+            if named.contains(&self.tok(q)) && self.tok(q + 1).kind() == k::IDENT {
+                return self.lose(self.tok(q + 1).payload());
             }
             q += 1;
         }
@@ -763,19 +766,19 @@ impl G {
         }
         let mut found = None;
         // At the name of the macro, or within its brackets.
-        let mut open = if self.tok(written) & 63 == k::MACID {
+        let mut open = if self.tok(written).kind() == k::MACID {
             written + 2
         } else {
             opener(self, written)
         };
-        while matches!(self.tok(open) & 63, k::LP | k::LB | k::LC) {
-            if self.tok(open - 1) == k::BANG && self.tok(open - 2) & 63 == k::MACID {
+        while matches!(self.tok(open).kind(), k::LP | k::LB | k::LC) {
+            if self.tok(open - 1) == k::BANG && self.tok(open - 2).kind() == k::MACID {
                 let from = path_start(self, open - 2);
                 // One behind these is an item.
-                if matches!(self.tok(from - 1) & 63, k::SEMI | k::LC | k::RC | k::RB | k::EOF) {
+                if matches!(self.tok(from - 1).kind(), k::SEMI | k::LC | k::RC | k::RB | k::EOF) {
                     break;
                 }
-                found = Some((from, open + (self.tok(open) >> 6) + 1));
+                found = Some((from, open + self.tok(open).payload() + 1));
             }
             open = opener(self, open);
         }
@@ -790,7 +793,8 @@ impl G {
         if word == kw(s::UNDERSCORE) {
             return Some((at, at + 1));
         }
-        if !matches!(word & 63, k::IDENT | k::PATH) && ![s::SELFTY, s::SELF, s::SUPER, s::CRATE].map(kw).contains(&word)
+        if !matches!(word.kind(), k::IDENT | k::PATH)
+            && ![s::SELFTY, s::SELF, s::SUPER, s::CRATE].map(kw).contains(&word)
         {
             return None;
         }
@@ -798,10 +802,10 @@ impl G {
         let mut to = from;
         loop {
             to += (self.tok(to) == k::PATH) as u32;
-            match self.tok(to) & 63 {
+            match self.tok(to).kind() {
                 // `Fn(A, B)`
-                k::LP if self.tok(to - 1) & 63 == k::IDENT => {
-                    to += (self.tok(to) >> 6) + 1;
+                k::LP if self.tok(to - 1).kind() == k::IDENT => {
+                    to += self.tok(to).payload() + 1;
                     return (self.tok(to) != k::ARROW).then_some((from, to));
                 }
                 k::IDENT | k::KW => to += 1,
@@ -816,14 +820,14 @@ impl G {
                 }
                 _ => return None,
             }
-            if !matches!(self.tok(to) & 63, k::PATH | k::LT | k::LP) {
+            if !matches!(self.tok(to).kind(), k::PATH | k::LT | k::LP) {
                 return Some((from, to));
             }
         }
     }
     /// Are there as many `<` as `>` in `from..to`?
     fn balanced(&self, from: u32, to: u32) -> bool {
-        let depth = |q: u32| match self.tok(q) & 63 {
+        let depth = |q: u32| match self.tok(q).kind() {
             k::LT => 1,
             k::SHL => 2,
             k::GT => -1,
@@ -840,20 +844,20 @@ impl G {
             return vec![];
         }
         let declares = [s::STRUCT, s::ENUM, s::TRAIT, s::IMPL].map(kw);
-        let ends = |q: u32| matches!(self.tok(q) & 63, k::LC | k::SEMI | k::EOF);
+        let ends = |q: u32| matches!(self.tok(q).kind(), k::LC | k::SEMI | k::EOF);
         let mut head = self.declaration(q).0 + 1;
         while !ends(head) && !declares.contains(&self.tok(head)) {
             // Behind `pub(crate)`, attributes and what else stands in front.
-            head += match self.tok(head) & 63 {
-                k::LP | k::LB => (self.tok(head) >> 6) + 1,
+            head += match self.tok(head).kind() {
+                k::LP | k::LB => self.tok(head).payload() + 1,
                 _ => 1,
             };
         }
-        if ends(head) || self.tok(head - 1) & 63 == k::COLON {
+        if ends(head) || self.tok(head - 1).kind() == k::COLON {
             return vec![];
         }
         if self.tok(head) != kw(s::IMPL) {
-            return vec![self.tok(head + 1) >> 6];
+            return vec![self.tok(head + 1).payload()];
         }
         let from = if self.tok(head + 1) == k::LT {
             // Without its end the names are not known.
@@ -867,23 +871,23 @@ impl G {
         let of_impl = (from..).take_while(|q| !ends(*q) && self.tok(*q) != kw(s::WHERE));
         of_impl
             .map(|q| self.tok(q))
-            .filter(|word| word & 63 == k::IDENT)
-            .map(|word| word >> 6)
+            .filter(|word| word.kind() == k::IDENT)
+            .map(|word| word.payload())
             .collect()
     }
     /// The declaration around `q`, with its body.
     pub fn declaration(&self, q: u32) -> (u32, u32) {
-        let ends = |word: u32| matches!(word & 63, k::SEMI | k::LC | k::RC | k::EOF);
+        let ends = |word: u32| matches!(word.kind(), k::SEMI | k::LC | k::RC | k::EOF);
         let from = (1..q).rev().find(|q| ends(self.tok(*q))).unwrap_or(0);
         let mut to = q;
         while !ends(self.tok(to)) {
-            to += match self.tok(to) & 63 {
-                k::LP | k::LB => (self.tok(to) >> 6) + 1,
+            to += match self.tok(to).kind() {
+                k::LP | k::LB => self.tok(to).payload() + 1,
                 _ => 1,
             };
         }
-        if self.tok(to) & 63 == k::LC {
-            to += self.tok(to) >> 6;
+        if self.tok(to).kind() == k::LC {
+            to += self.tok(to).payload();
         }
         (from, to)
     }
@@ -916,7 +920,7 @@ impl G {
         }
         drop(lost);
         let named = words(&e.msg);
-        let says = |name: &u32| named.contains(&self.name(name >> 6));
+        let says = |name: &u32| named.contains(&self.name(name.payload()));
         if self
             .lenient
             .unsure
@@ -943,7 +947,7 @@ impl G {
     }
     /// Behind the path at `q`, or `q + 1`.
     fn path_end(&self, mut q: u32) -> u32 {
-        while self.tok(q + 1) == k::PATH && matches!(self.tok(q + 2) & 63, k::IDENT | k::KW) {
+        while self.tok(q + 1) == k::PATH && matches!(self.tok(q + 2).kind(), k::IDENT | k::KW) {
             q += 2;
         }
         q + 1
@@ -955,7 +959,7 @@ impl G {
         if lost.is_empty() {
             return false;
         }
-        while !matches!(self.tok(from - 1) & 63, k::SEMI | k::LC | k::RC) {
+        while !matches!(self.tok(from - 1).kind(), k::SEMI | k::LC | k::RC) {
             from -= 1;
         }
         (from..to).any(|q| lost.contains(&self.tok(q)))

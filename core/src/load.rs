@@ -5,6 +5,7 @@
 //! queue: whoever has walked a file queues what that names. `join` then puts all chunks in the order they would have if
 //! each file stood in the place of its `mod x;`, so numbers and messages depend neither on the schedule nor on what is
 //! in which file.
+use crate::lex::Token;
 use crate::{
     collect::{self, Chunk, Kid},
     glob::*,
@@ -608,7 +609,7 @@ pub fn turned(g: &G) -> Vec<(u32, u8, (&'static File, usize))> {
                     .windows(2)
                     .rposition(|w| w == b"/*")
                     .is_some_and(|i| doc(&text[i..], [b"/**", b"/*!"]));
-            let literal = doc || matches!(g.tok(q) & 63, k::STR | k::CHAR);
+            let literal = doc || matches!(g.tok(q).kind(), k::STR | k::CHAR);
             l.push((
                 q,
                 if literal {
@@ -902,8 +903,8 @@ impl Files {
     /// it.
     fn last(&self, q: u32, before: bool) -> Option<&'static Cut> {
         let is = |b: u32| if before { b < q } else { b <= q };
-        // Pieces of the crates of a project lie in no order.
-        let of = crate::shared::crate_of_piece(q - before as u32);
+        // None is before the first token. Pieces of the crates of a project lie in no order.
+        let of = crate::shared::crate_of_piece(q.checked_sub(before as u32)?);
         if let Some(o) = crate::project::left(of).and_then(|l| l.files) {
             let i = o.l.cuts.partition_point(|c| is(c[2] as u32));
             return Some(o.cut(i.checked_sub(1)?));
@@ -1316,15 +1317,15 @@ impl G {
             let look = |a: u32, b: u32| {
                 for q in a..b {
                     let t = self.tok(q);
-                    if t & 63 != k::MACID
-                        || !(s::INCLUDE..=s::OPTION_ENV).contains(&(t >> 6))
+                    if t.kind() != k::MACID
+                        || !(s::INCLUDE..=s::OPTION_ENV).contains(&t.payload())
                         || self.tok(q + 1) != k::BANG
                     {
                         continue;
                     }
-                    let (o, n) = (q + 2, t >> 6);
+                    let (o, n) = (q + 2, t.payload());
                     let env = n >= s::ENV;
-                    let Some((v, _)) = self.plain_str(o + 1, o + (self.tok(o) >> 6)) else {
+                    let Some((v, _)) = self.plain_str(o + 1, o + self.tok(o).payload()) else {
                         continue;
                     };
                     get(
@@ -1337,7 +1338,8 @@ impl G {
                     );
                 }
             };
-            for (s, e) in self.expansions() {
+            // Not `expansions`: the rest of a piece that was given back may be another crate's by now.
+            for (s, e) in self.mac.kept() {
                 look(s, e);
             }
             for c in self.files.cuts.iter() {
@@ -1361,15 +1363,15 @@ impl G {
         if q >= e {
             return None;
         }
-        if t & 63 == k::STR {
-            return Some((sym_text(self, t >> 6), q + 1));
+        if t.kind() == k::STR {
+            return Some((sym_text(self, t.payload()), q + 1));
         }
-        if t & 63 != k::MACID || self.tok(q + 1) != k::BANG {
+        if t.kind() != k::MACID || self.tok(q + 1) != k::BANG {
             return None;
         }
-        let (mut a, b) = (q + 3, q + 2 + (self.tok(q + 2) >> 6));
+        let (mut a, b) = (q + 3, q + 2 + self.tok(q + 2).payload());
         let mut o = String::new();
-        match t >> 6 {
+        match t.payload() {
             s::ENV => {
                 let (n, _) = self.plain_str(a, b)?;
                 let c = self.asset(q, &format!("{ENV}{n}"), NONE).ok()?;

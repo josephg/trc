@@ -4,6 +4,7 @@ use crate::excerpt::{self, Expansion, Mark, Part, Section};
 use crate::expansions::Made;
 use crate::fail::{Edit, InText, Labelled, Remark};
 use crate::helps::Wrong;
+use crate::lex::Token;
 use crate::marks::{self, Extent};
 use crate::{attr, drive::Stop, fx::Fx, glob::*, labels, lex, mac, opts};
 use std::sync::atomic::Ordering::*;
@@ -121,7 +122,7 @@ fn one_of_each_declaration(g: &G, errs: &mut Vec<CompileError>, kept: &[CompileE
         .map(|e| (lacks(e), g.declaration(e.tok).0))
         .collect();
     // Nor are other impls of the trait looked at if one of them cannot be.
-    let incoherent: Vec<u32> = errs.iter().chain(kept).filter_map(|e| g.never_coherent(e)).collect();
+    let incoherent: Vec<TraitId> = errs.iter().chain(kept).filter_map(|e| g.never_coherent(e)).collect();
     errs.retain(|e| !lacks(e) || !g.trait_of_impl(e.tok).is_some_and(|tr| incoherent.contains(&tr)));
     errs.sort_by_key(|e| std::cmp::Reverse(if lacks(e) { e.msg.len() } else { 0 }));
     errs.retain(|e| {
@@ -168,12 +169,12 @@ pub enum Named {
 
 impl Named {
     fn at(g: &G, tok: u32) -> Named {
-        if g.tok(tok) & 63 != lex::k::IDENT || g.original(tok - 1) == lex::k::PATH {
+        if g.tok(tok).kind() != lex::k::IDENT || g.original(tok - 1) == lex::k::PATH {
             return Named::Else;
         }
-        let is_name = |q: u32| g.tok(q) & 63 == lex::k::IDENT;
+        let is_name = |q: u32| g.tok(q).kind() == lex::k::IDENT;
         let is_owner = g.tok(tok + 1) == lex::k::PATH && is_name(tok + 2);
-        match g.tok(tok + 1) & 63 {
+        match g.tok(tok + 1).kind() {
             lex::k::LP => Named::Called,
             _ if is_owner && !(g.tok(tok + 3) == lex::k::PATH && is_name(tok + 4)) => Named::Owner,
             _ => Named::Else,
@@ -510,7 +511,7 @@ pub fn no_main(g: &G) -> &'static str {
 pub fn foreign_main(g: &G) {
     for f in g.base.fns as usize..g.fns.len() {
         let f = &g.fns[f];
-        if f.name == lex::s::MAIN && f.body == 0 && f.tr == 0 && f.self_ty == NONE && g.own(f.sig) {
+        if f.name == lex::s::MAIN && f.body == 0 && f.home.is_own() && f.self_ty == NONE && g.own(f.sig) {
             fail(attr::head_of(g, f.sig - 1), "the `main` function cannot be declared in an `extern` block");
         }
     }
@@ -520,7 +521,7 @@ pub fn foreign_main(g: &G) {
 fn behind_root(g: &G) -> Option<crate::fail::FilePlace> {
     let first = g.cut(g.crates.last()?.tok)?;
     let file = first.file;
-    let last = last_of_root(g).filter(|last| g.tok(*last) & 63 != lex::k::EOF);
+    let last = last_of_root(g).filter(|last| g.tok(*last).kind() != lex::k::EOF);
     // There may be a comment and nothing else.
     let of_text = || g.src[file.s..file.e].iter().rposition(|c| *c != b'\n');
     let end = match last {
@@ -543,7 +544,7 @@ pub fn without_main(g: &G) -> CompileError {
     error.at = place;
     let mut elsewhere: Vec<u32> = (g.base.fns as usize..g.fns.len())
         .map(|f| &g.fns[f])
-        .filter(|f| f.name == lex::s::MAIN && f.tr == 0 && f.self_ty == NONE && f.sig < crate::X0 && g.own(f.sig))
+        .filter(|f| f.name == lex::s::MAIN && f.home.is_own() && f.self_ty == NONE && f.sig < crate::X0 && g.own(f.sig))
         .map(|f| attr::head_of(g, f.sig - 1))
         .collect();
     elsewhere.sort_unstable();
@@ -562,7 +563,7 @@ pub fn without_main(g: &G) -> CompileError {
         .find(|import| import.module == *g.root && import.name == lex::s::MAIN);
     if let Some(import) = imported {
         let mut start = import.tok;
-        while g.tok(start - 1) == lex::k::PATH && g.tok(start - 2) & 63 != lex::k::GT {
+        while g.tok(start - 1) == lex::k::PATH && g.tok(start - 2).kind() != lex::k::GT {
             start -= 2;
         }
         error = error.beside(start, marks::Extent::Import, "non-function item at `crate::main` is found");
@@ -692,6 +693,8 @@ pub fn told_as(g: &G, e: &CompileError) -> Told {
         Some((f, o)) => (f.rank.load(Relaxed), o - f.s),
         None => (g.order(tok).0, g.cut(tok).map_or(0, |c| g.offset(tok) - c.file.s)),
     };
+    let behind = guard(|| crate::fx::operands::told_behind(g, &e)).ok().flatten();
+    let order = behind.map_or(order, |behind| (order.0, order.1 + (g.offset(behind) - g.offset(behind - 1)) + 1));
     Told {
         order,
         of_body: false,
@@ -745,6 +748,9 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     if unmet.is_some() && matches!(extent, Extent::Token) && !crate::spans::ends_operand(g.tok(start - 1)) {
         extent = Extent::Thing;
     }
+    if let (Some(unmet), Extent::Thing) = (unmet, extent) {
+        extent = crate::spans::extent_of_callee(g, start, unmet.asked).unwrap_or(extent);
+    }
     if let Some(wanted) = e.more.as_ref().and_then(|more| more.wanted.as_ref()) {
         let reasons = crate::around::reasons(g, start, wanted, &label);
         // `$a: T` of a macro is no place: rustc shows what was given for it.
@@ -761,12 +767,15 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
         let around = guard(|| crate::invocation::beside(g, e.spot, crate::invocation::call_around(g, tok)));
         calls = around.unwrap_or_default();
     }
-    let of_size = msg
-        .starts_with("the size for values of type `")
-        .then(|| g.lang[La::TSIZED as usize]);
+    let of_size = msg.starts_with("the size for values of type `").then(|| g.lang_tr(La::TSIZED));
     let implementers = unmet.and_then(|unmet| guard(|| crate::implementers::remark(g, unmet)).ok().flatten());
     if let Some(tr) = unmet.map(|unmet| unmet.asked).or(of_size) {
-        let reasons = crate::requires::reasons(g, start, tr);
+        let of_question = unmet
+            .map(|unmet| crate::fx::question_mark::reasons(g, start, unmet))
+            .unwrap_or_default();
+        beside.extend(of_question.0);
+        remarks.splice(0..0, of_question.1);
+        let reasons = crate::requires::reasons(g, start, tr, unmet.map_or("", |unmet| &unmet.name));
         beside.extend(reasons.beside);
         let at = remarks.iter().position(|remark| remark.once).unwrap_or(remarks.len());
         remarks.splice(at..at, implementers.into_iter().chain(reasons.remarks));
@@ -795,7 +804,7 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     // Of a name in a text like that of `println` the change is within the text.
     let of_name = in_text
         .iter()
-        .find(|x| x.primary && g.tok(tok) & 63 == lex::k::STR && e.spot == 0);
+        .find(|x| x.primary && g.tok(tok).kind() == lex::k::STR && e.spot == 0);
     let within_text = |mut remark: Remark| {
         for edit in remark
             .ways

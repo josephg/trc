@@ -1,0 +1,340 @@
+//! What the numbers in the tables of `G` stand for, as types. One that may be a row of several tables is an enum; where
+//! it lies in a table it has a packed form, which nobody sees outside of here.
+
+/// What a table is indexed by: its own type of key, so that no table is read with the number of something else, or
+/// `usize` for those that have none yet. For fns that are about rows of any table, such as `shared::crate_of_row`.
+pub trait Key: Copy {
+    /// What a new row is told by.
+    type New;
+    fn new(row: usize) -> Self::New;
+    /// The key of a row that is there.
+    fn of_row(row: usize) -> Self;
+    fn row(self) -> usize;
+}
+impl Key for usize {
+    type New = u32;
+    #[inline(always)]
+    fn new(row: usize) -> u32 {
+        row as u32
+    }
+    #[inline(always)]
+    fn of_row(row: usize) -> usize {
+        row
+    }
+    #[inline(always)]
+    fn row(self) -> usize {
+        self
+    }
+}
+/// Types of keys, in 4 bytes. They have an order, which is that of the rows, but nothing can be added to one.
+macro_rules! keys { ($($(#[$about:meta])* $key:ident)*) => { $(
+    $(#[$about])*
+    #[derive(Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+    #[repr(transparent)]
+    pub struct $key(u32);
+    impl $key {
+        /// For numbers that come from an image or a `Def`, and those that the compiler knows.
+        #[inline(always)]
+        pub const fn at(row: u32) -> Self {
+            $key(row)
+        }
+        /// Numbers that lie in a table of numbers.
+        #[inline(always)]
+        pub fn slice(l: &[u32]) -> &[Self] {
+            // SAFETY: `repr(transparent)`.
+            unsafe { std::slice::from_raw_parts(l.as_ptr().cast(), l.len()) }
+        }
+        /// For images, hashes and `Def`.
+        #[inline(always)]
+        pub const fn bits(self) -> u32 {
+            self.0
+        }
+    }
+    impl Key for $key {
+        type New = $key;
+        #[inline(always)]
+        fn new(row: usize) -> $key {
+            $key(row as u32)
+        }
+        #[inline(always)]
+        fn of_row(row: usize) -> $key {
+            $key(row as u32)
+        }
+        #[inline(always)]
+        fn row(self) -> usize {
+            self.0 as usize
+        }
+    }
+    // SAFETY: row 0.
+    unsafe impl crate::zeroed::Zeroed for $key {}
+)* } }
+keys! {
+    /// A row of `G::traits`.
+    TraitId
+}
+/// What a bound asks of its arguments.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Asked {
+    /// They have this trait.
+    Trait(TraitId),
+    /// `Trait<Item = Type>`: this associated type is that. The arguments are the tuple (trait reference, type).
+    Item(u32),
+    /// Only in `Fx::pending`: this operator is there for operands whose types are not known yet. The arguments are the
+    /// types of both and of the result.
+    Operator(u8),
+}
+/// `Asked` in 4 bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(transparent)]
+pub struct Asks(u32);
+impl Asks {
+    /// For images and hashes.
+    #[inline(always)]
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+    pub const fn of_bits(bits: u32) -> Asks {
+        Asks(bits)
+    }
+    const ITEM: u32 = 1 << 30;
+    const OPERATOR: u32 = Self::ITEM | 1 << 29;
+    #[inline]
+    pub fn get(self) -> Asked {
+        if self.0 & Self::ITEM == 0 {
+            Asked::Trait(TraitId(self.0))
+        } else if self.0 < Self::OPERATOR {
+            Asked::Item(self.0 & !Self::ITEM)
+        } else {
+            Asked::Operator((self.0 - Self::OPERATOR) as u8)
+        }
+    }
+    #[inline(always)]
+    pub fn item(it: u32) -> Asks {
+        Asks(Self::ITEM | it)
+    }
+    #[inline(always)]
+    pub fn is_trait(self) -> bool {
+        self.0 & Self::ITEM == 0
+    }
+    #[inline(always)]
+    pub fn as_trait(self) -> Option<TraitId> {
+        self.is_trait().then_some(TraitId(self.0))
+    }
+    #[inline(always)]
+    pub fn as_item(self) -> Option<u32> {
+        (self.0 & Self::OPERATOR == Self::ITEM).then_some(self.0 & !Self::ITEM)
+    }
+    #[inline(always)]
+    pub fn as_operator(self) -> Option<u8> {
+        (self.0 >= Self::OPERATOR).then(|| (self.0 - Self::OPERATOR) as u8)
+    }
+    /// The same as `as_trait` and `as_item` where it is known to be one.
+    #[inline]
+    #[track_caller]
+    pub fn expect_trait(self) -> TraitId {
+        match self.as_trait() {
+            Some(tr) => tr,
+            None => self.is_other(),
+        }
+    }
+    #[inline]
+    #[track_caller]
+    pub fn expect_item(self) -> u32 {
+        match self.as_item() {
+            Some(it) => it,
+            None => self.is_other(),
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    fn is_other(self) -> ! {
+        panic!("a bound is taken for one of another kind: {:?}", self.get())
+    }
+}
+impl From<Asked> for Asks {
+    #[inline]
+    fn from(x: Asked) -> Self {
+        Asks(match x {
+            Asked::Trait(tr) => tr.0,
+            Asked::Item(it) => Self::ITEM | it,
+            Asked::Operator(op) => Self::OPERATOR + op as u32,
+        })
+    }
+}
+impl From<TraitId> for Asks {
+    #[inline(always)]
+    fn from(tr: TraitId) -> Self {
+        Asks(tr.0)
+    }
+}
+impl PartialEq<TraitId> for Asks {
+    #[inline(always)]
+    fn eq(&self, tr: &TraitId) -> bool {
+        self.0 == tr.0
+    }
+}
+// SAFETY: trait 0.
+unsafe impl crate::zeroed::Zeroed for Asks {}
+
+/// Whose an associated or opaque type is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Giver {
+    /// `type T;` in this trait, or what an `impl Trait` in the result of one of its fns stands for.
+    Trait(TraitId),
+    /// The `impl Trait` in the result of this fn.
+    Fn(u32),
+    /// The same in an alias, while no fn is known that says what it is.
+    Alias,
+}
+/// `Giver` in 4 bytes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct GiverBits(u32);
+impl GiverBits {
+    /// Not of a trait.
+    const OPAQUE: u32 = 1 << 31;
+    const ALIAS: u32 = u32::MAX;
+    #[inline]
+    pub fn get(self) -> Giver {
+        if self.0 & Self::OPAQUE == 0 {
+            Giver::Trait(TraitId(self.0))
+        } else if self.0 == Self::ALIAS {
+            Giver::Alias
+        } else {
+            Giver::Fn(self.0 & !Self::OPAQUE)
+        }
+    }
+    /// The trait, if it is of one.
+    #[inline(always)]
+    pub fn as_trait(self) -> Option<TraitId> {
+        (self.0 & Self::OPAQUE == 0).then_some(TraitId(self.0))
+    }
+    /// The same where it is known to be of one, as opaque types were sorted out before.
+    #[inline]
+    #[track_caller]
+    pub fn expect_trait(self) -> TraitId {
+        #[cold]
+        #[inline(never)]
+        #[track_caller]
+        fn opaque(of: Giver) -> ! {
+            panic!("an opaque type is taken for one of a trait: {of:?}")
+        }
+        match self.as_trait() {
+            Some(tr) => tr,
+            None => opaque(self.get()),
+        }
+    }
+    #[inline]
+    pub fn as_fn(self) -> Option<u32> {
+        match self.get() {
+            Giver::Fn(f) => Some(f),
+            _ => None,
+        }
+    }
+    #[inline(always)]
+    pub fn is_opaque(self) -> bool {
+        self.0 & Self::OPAQUE != 0
+    }
+    /// Is it an associated type of this trait?
+    #[inline(always)]
+    pub fn is_trait(self, tr: TraitId) -> bool {
+        !self.is_opaque() && self.0 == tr.0
+    }
+}
+impl From<Giver> for GiverBits {
+    #[inline]
+    fn from(x: Giver) -> Self {
+        let bits = match x {
+            Giver::Trait(tr) => tr.0,
+            Giver::Fn(f) => Self::OPAQUE | f,
+            Giver::Alias => Self::ALIAS,
+        };
+        debug_assert!(Self(bits).get() == x);
+        GiverBits(bits)
+    }
+}
+
+/// What a fn or a constant is an item of.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Home {
+    /// Of a module, a block or a type itself.
+    Own,
+    /// Declared by this trait.
+    Trait(TraitId),
+    /// Of this impl of a trait, a row of `G::timpls`.
+    Impl(u32),
+}
+/// `Home` in 4 bytes. All bits 0 is `Own`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct HomeBits(u32);
+impl HomeBits {
+    pub const OWN: HomeBits = HomeBits(0);
+    const IMPL: u32 = 1 << 31;
+    #[inline]
+    pub fn get(self) -> Home {
+        match self.0 {
+            0 => Home::Own,
+            x if x & Self::IMPL != 0 => Home::Impl(x & !Self::IMPL),
+            x => Home::Trait(TraitId(x - 1)),
+        }
+    }
+    /// The trait that declares it.
+    #[inline(always)]
+    pub fn as_trait(self) -> Option<TraitId> {
+        // With 0 for `Own` this is one comparison.
+        (self.0.wrapping_sub(1) < Self::IMPL - 1).then(|| TraitId(self.0 - 1))
+    }
+    /// The impl of a trait that it is in.
+    #[inline(always)]
+    pub fn as_impl(self) -> Option<u32> {
+        (self.0 & Self::IMPL != 0).then_some(self.0 & !Self::IMPL)
+    }
+    #[inline(always)]
+    pub fn is_impl(self) -> bool {
+        self.0 & Self::IMPL != 0
+    }
+    /// The same as `as_impl` and `as_trait` where it is known to be of one.
+    #[inline]
+    #[track_caller]
+    pub fn expect_impl(self) -> u32 {
+        match self.as_impl() {
+            Some(im) => im,
+            None => self.is_other(),
+        }
+    }
+    #[inline]
+    #[track_caller]
+    pub fn expect_trait(self) -> TraitId {
+        match self.as_trait() {
+            Some(tr) => tr,
+            None => self.is_other(),
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    fn is_other(self) -> ! {
+        panic!("an item is taken for one of another kind: {:?}", self.get())
+    }
+    #[inline(always)]
+    pub fn is_own(self) -> bool {
+        self.0 == 0
+    }
+}
+impl From<Home> for HomeBits {
+    #[inline]
+    fn from(x: Home) -> Self {
+        let bits = match x {
+            Home::Own => 0,
+            Home::Trait(tr) => tr.0 + 1,
+            Home::Impl(im) => Self::IMPL | im,
+        };
+        debug_assert!(Self(bits).get() == x);
+        HomeBits(bits)
+    }
+}
+// SAFETY: trait 0, and `Own`.
+unsafe impl crate::zeroed::Zeroed for GiverBits {}
+unsafe impl crate::zeroed::Zeroed for HomeBits {}

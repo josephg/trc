@@ -189,23 +189,23 @@ fn docs(g: &G, mut q: u32) -> Docs {
     // What may stand between the attributes and the name.
     loop {
         let t = g.tok(q - 1);
-        if t & 63 == k::RP && g.tok(crate::lint::open(g, q - 1) - 1) == kw(s::PUB) {
+        if t.kind() == k::RP && g.tok(crate::lint::open(g, q - 1) - 1) == kw(s::PUB) {
             q = crate::lint::open(g, q - 1) - 1;
             continue;
         }
-        let word = t & 63 == k::IDENT && matches!(g.name(t >> 6), "union" | "auto" | "safe" | "gen" | "default");
-        if t & 63 != k::KW
-            && t & 63 != k::STR
+        let word = t.kind() == k::IDENT && matches!(g.name(t.payload()), "union" | "auto" | "safe" | "gen" | "default");
+        if t.kind() != k::KW
+            && t.kind() != k::STR
             && !word
             && g.tok(q - 2) != kw(s::PUB)
-            && !(t == k::BANG && g.tok(q - 2) & 63 == k::MACID)
-            && t & 63 != k::MACID
+            && !(t == k::BANG && g.tok(q - 2).kind() == k::MACID)
+            && t.kind() != k::MACID
         {
             break;
         }
         q -= 1;
     }
-    while g.tok(q - 1) & 63 == k::RB {
+    while g.tok(q - 1).kind() == k::RB {
         let at = crate::lint::open(g, q - 1);
         if g.tok(at - 1) != k::HASH {
             break;
@@ -260,8 +260,8 @@ impl Scan<'_> {
             if !self.exported(reach, i) {
                 continue;
             }
-            let open = self.until(x.tok, |t| t & 63 == k::LC || t == k::SEMI);
-            if g.tok(open) & 63 != k::LC {
+            let open = self.until(x.tok, |t| t.kind() == k::LC || t == k::SEMI);
+            if g.tok(open).kind() != k::LC {
                 continue;
             }
             let (mut p, end) = (open + 1, close(g, open));
@@ -281,7 +281,7 @@ impl Scan<'_> {
                             .into(),
                     ));
                 }
-                p = if matches!(t & 63, k::LP | k::LB | k::LC) {
+                p = if matches!(t.kind(), k::LP | k::LB | k::LC) {
                     close(g, p)
                 } else {
                     p
@@ -291,8 +291,8 @@ impl Scan<'_> {
     }
     /// Does the module or fn have documentation in its braces or its file?
     fn documented_within(&self, x: &Item) -> bool {
-        let open = self.until(x.tok, |t| t & 63 == k::LC);
-        if self.g.tok(open) & 63 == k::LC {
+        let open = self.until(x.tok, |t| t.kind() == k::LC);
+        if self.g.tok(open).kind() == k::LC {
             return documented_inside(self.g, open + 1);
         }
         x.kind == Kind::Mod && documented_in_file(self.g, x.tok)
@@ -300,8 +300,8 @@ impl Scan<'_> {
     /// Is it a module that says `#![doc(hidden)]` in its braces or its file?
     fn hidden_within(&self, x: &Item) -> bool {
         let g = self.g;
-        let open = self.until(x.tok, |t| t & 63 == k::LC || t == k::SEMI);
-        if g.tok(open) & 63 == k::LC {
+        let open = self.until(x.tok, |t| t.kind() == k::LC || t == k::SEMI);
+        if g.tok(open).kind() == k::LC {
             return hides(g, open + 1);
         }
         g.files
@@ -389,8 +389,8 @@ impl Scan<'_> {
     /// What is in the trait whose name is at `q`.
     fn members(&self, q: u32, tell: &mut dyn FnMut(u32, &str)) {
         let g = self.g;
-        let open = self.until(q, |t| t & 63 == k::LC);
-        if g.tok(open) & 63 != k::LC {
+        let open = self.until(q, |t| t.kind() == k::LC);
+        if g.tok(open).kind() != k::LC {
             return;
         }
         let (mut p, end) = (open + 1, close(g, open));
@@ -402,12 +402,12 @@ impl Scan<'_> {
                     continue;
                 }
             }
-            if matches!(t & 63, k::LP | k::LB | k::LC) {
+            if matches!(t.kind(), k::LP | k::LB | k::LC) {
                 p = close(g, p) + 1;
                 continue;
             }
-            if g.tok(p + 1) & 63 == k::IDENT && t & 63 == k::KW {
-                let what = match t >> 6 {
+            if g.tok(p + 1).kind() == k::IDENT && t.kind() == k::KW {
+                let what = match t.payload() {
                     s::FN if has_self(g, p + 1) => "a method",
                     s::FN => "an associated function",
                     s::TYPE => "an associated type",
@@ -418,7 +418,7 @@ impl Scan<'_> {
                     if docs(g, p + 1) == Docs::None {
                         tell(p + 1, what);
                     }
-                    p = self.until(p, |t| t & 63 == k::LC);
+                    p = self.until(p, |t| t.kind() == k::LC);
                     continue;
                 }
             }
@@ -480,13 +480,13 @@ impl Scan<'_> {
     fn shown(&self, x: &Item) -> Vec<u32> {
         let g = self.g;
         let end = match x.kind {
-            Kind::Fn | Kind::Impl => self.until(x.tok, |t| t & 63 == k::LC || t == k::SEMI),
+            Kind::Fn | Kind::Impl => self.until(x.tok, |t| t.kind() == k::LC || t == k::SEMI),
             Kind::Const | Kind::Static => self.until(x.tok, |t| t == k::EQ || t == k::SEMI),
             _ => return x.uses.clone(),
         };
         (x.tok + 1..end)
-            .filter(|q| g.tok(*q) & 63 == k::IDENT)
-            .map(|q| g.tok(q) >> 6)
+            .filter(|q| g.tok(*q).kind() == k::IDENT)
+            .map(|q| g.tok(q).payload())
             .collect()
     }
     /// Types and traits that others get values of, or the methods of, but have no path to.
@@ -538,7 +538,7 @@ impl Scan<'_> {
             let Some(a) = by_name.get(&x.tok) else { continue };
             if g.lint.wants(l::missing_debug_implementations)
                 && !derives_debug(a)
-                && !has_impl(g, a, g.lang[La::DEBUG as usize])
+                && !has_impl(g, a, g.lang_trait(La::DEBUG))
             {
                 found.push((
                     x.tok,
@@ -567,7 +567,7 @@ fn documented_in_file(g: &G, q: u32) -> bool {
 /// Do the attributes at `q`, the first in the file of a module, say that nothing in it needs documentation? That is
 /// also for the module.
 fn allows_none(g: &G, mut q: u32) -> bool {
-    while g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG && g.tok(q + 2) & 63 == k::LB {
+    while g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG && g.tok(q + 2).kind() == k::LB {
         let end = close(g, q + 2);
         if matches!(g.name_at(q + 3), Some("allow" | "expect"))
             && (q + 4..end).any(|q| g.name_at(q) == Some("missing_docs"))
@@ -580,7 +580,7 @@ fn allows_none(g: &G, mut q: u32) -> bool {
 }
 /// Is `#![doc(hidden)]` among the attributes at `q`, the first in a module?
 fn hides(g: &G, mut q: u32) -> bool {
-    while g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG && g.tok(q + 2) & 63 == k::LB {
+    while g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG && g.tok(q + 2).kind() == k::LB {
         let end = close(g, q + 2);
         if g.name_at(q + 3) == Some("doc") && (q + 4..end).any(|q| g.name_at(q) == Some("hidden")) {
             return true;
@@ -592,7 +592,7 @@ fn hides(g: &G, mut q: u32) -> bool {
 /// Does the crate or module whose tokens begin at `q` have documentation there?
 fn documented_inside(g: &G, mut q: u32) -> bool {
     let from = text_before(g, q);
-    while g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG && g.tok(q + 2) & 63 == k::LB {
+    while g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG && g.tok(q + 2).kind() == k::LB {
         let doc = g.tok(q + 3) == tok(k::IDENT, s::DOC);
         if doc && (g.tok(q + 4) == k::EQ || (q + 4..close(g, q + 2)).any(|q| g.name_at(q) == Some("hidden"))) {
             return true;
@@ -606,23 +606,23 @@ fn derives_debug(a: &Adt) -> bool {
     a.der >> bit & 1 != 0
 }
 /// Is there an impl of trait `tr`, also one that says it is not implemented, for the type `a` with any arguments?
-fn has_impl(g: &G, a: &Adt, tr: u32) -> bool {
+fn has_impl(g: &G, a: &Adt, tr: Option<TraitId>) -> bool {
+    let Some(tr) = tr else { return false };
     let list = g.timpls.slice(g.base.timpls as usize, g.timpls.len() - g.base.timpls as usize);
-    tr != 0
-        && list.iter().any(|im| {
-            if im.tr != tr {
-                return false;
-            }
-            let of = g.trargs(im.tr, &im.args)[0];
-            mods(of) == 0 && g.adt(of).is_some_and(|x| std::ptr::eq(x, a))
-        })
+    list.iter().filter(|im| im.tr == tr).any(|im| {
+        let of = g.trargs(im.tr, &im.args)[0];
+        mods(of) == 0 && g.adt(of).is_some_and(|x| std::ptr::eq(x, a))
+    })
 }
 /// Is there an `impl !Tr` for the type `a`?
-fn refused(g: &G, a: &Adt, tr: u32) -> bool {
-    let name = g.traits[tr as usize].name;
+fn refused(g: &G, a: &Adt, tr: TraitId) -> bool {
+    let name = g.traits[tr].name;
     let list = g.impls.slice(0, g.impls.len());
     list.iter().any(|im| {
-        im.neg && g.mine(im.ty_tok) && g.tok(im.for_tok - 1) >> 6 == name && g.tok(im.for_tok + 1) >> 6 == a.name
+        im.neg
+            && g.mine(im.ty_tok)
+            && g.tok(im.for_tok - 1).payload() == name
+            && g.tok(im.for_tok + 1).payload() == a.name
     })
 }
 /// Would `impl Copy` be right for the type `a`, whose name is at `q`? As in rustc not if a pointer in it may mean
@@ -632,8 +632,7 @@ fn could_be_copy(g: &G, a: &Adt, q: u32) -> bool {
         || a.drop != 0
         || refused(g, a, COPY)
         || g.builtin(COPY, a.ty)
-        || has_impl(g, a, COPY)
-        || has_impl(g, a, g.lang[La::ITERATOR as usize])
+        || has_impl(g, a, g.lang_trait(La::ITERATOR))
     {
         return false;
     }

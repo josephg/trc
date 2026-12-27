@@ -25,9 +25,11 @@ fn all<X: Clone + PartialEq + PartialOrd + Hash>(n: &str, x: &X) {
 macro_rules! many { ($($n:ident)*) => { $( mod $n { #[derive(PartialEq, PartialOrd, Hash)] pub struct S<A>(pub A, pub super::T, pub Vec<super::T>); pub fn f(v: &[u32]) -> u32 { let mut s = 0; for i in 0..v.len() { s += v[i] / v[0]; } let a = S(v[0], super::T(1), vec![super::T(2)]); s + (a == a) as u32 + (a < a) as u32 } } )*
     fn sum() -> u32 { 0 $( + $n::f(&[1, 2]) )* } } }
 many! { a b c d e f g h i j k l m n o p q r s t u v w x y z a1 b1 c1 d1 e1 f1 g1 h1 i1 j1 k1 l1 m1 n1 o1 p1 q1 r1 s1 t1 u1 v1 w1 x1 y1 z1 }
+#[inline(always)] #[track_caller] fn place(x: Option<u32>) -> u32 { match x { Some(x) => x, None => std::panic::Location::caller().line() } }
 fn main() {
     println!("{}", sum()); let mut l = std::mem::take(list()); println!("{}", l.len()); l.dedup(); println!("{l:?}");
     let a = A::default(); show("default"); all("A", &a);
     let g = G::<T>::default(); show("default"); all("G", &g); all("E", &E::P(T(1), 2)); all("E", &E::<T>::Q { t: T(1) });
     let m = M(T(1)); let n = m.clone(); let _ = m == n; show("eq");
+    println!("{} {}", place(Some(1)), place(None));
 }

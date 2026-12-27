@@ -35,7 +35,7 @@ fn name_before(g: &G, name: u32, tk: u32) -> Option<u32> {
             open = g.skip_angles(open + 1);
         }
         // Not a call within the arguments.
-        g.tok(open) & 63 == k::LP && open + (g.tok(open) >> 6) >= tk
+        g.tok(open).kind() == k::LP && open + g.tok(open).payload() >= tk
     };
     (tk.saturating_sub(MOST_BEFORE)..tk + 1)
         .rev()
@@ -45,7 +45,7 @@ fn name_before(g: &G, name: u32, tk: u32) -> Option<u32> {
 impl Fx<'_> {
     /// `tr` for `a` does not hold, which the impl of `asker` asks for: the type does not have that item.
     #[cold]
-    pub(super) fn unsatisfied_impl(&self, asker: (u32, u32), (tr, a): (u32, Ty), tk: u32) {
+    pub(super) fn unsatisfied_impl(&self, asker: (u32, u32), (tr, a): (TraitId, Ty), tk: u32) {
         let g = self.g;
         let (item, args) = (asker.0, asker.1 as usize);
         let asker = if item & IN_CONST != 0 {
@@ -79,8 +79,8 @@ impl Fx<'_> {
         // `Type::name` without arguments, and `Type` is no alias.
         let of = g.tok(at - 2);
         let is_bare = g.tok(at - 1) == k::PATH
-            && of & 63 == k::IDENT
-            && g.adt(asker.of).is_some_and(|adt| adt.name == of >> 6 && adt.gt != 0);
+            && of.kind() == k::IDENT
+            && g.adt(asker.of).is_some_and(|adt| adt.name == of.payload() && adt.gt != 0);
         is_bare || (0..asker.params).any(|i| self.was_open(self.arg_of(asker, i)))
     }
     fn arg_of(&self, asker: &Asker, i: usize) -> Ty {
@@ -114,10 +114,10 @@ impl Fx<'_> {
         g.name_of_adt(adt, &args[..shown].iter().map(|ty| self.tn(*ty)).collect::<Vec<_>>())
     }
     /// `Type: Trait<..>`
-    fn bound_text(&self, tr: u32, a: Ty) -> String {
+    fn bound_text(&self, tr: TraitId, a: Ty) -> String {
         let (g, me) = (self.g, self.trself(tr, a));
         let others: Vec<Ty> = match self.lk_any(self.sh(a)) {
-            Lt::Tuple(first, n) if g.traits[tr as usize].np > 1 => {
+            Lt::Tuple(first, n) if g.traits[tr].np > 1 => {
                 (1..n).map(|i| self.norm(self.telem(self.sh(a), first, i), false)).collect()
             }
             _ => vec![],
@@ -127,7 +127,7 @@ impl Fx<'_> {
             .iter()
             .map(|ty| self.tn(*ty))
             .collect();
-        format!("{}: {}{}", self.tn(me), g.name(g.traits[tr as usize].name), crate::wording::listed(&others))
+        format!("{}: {}{}", self.tn(me), g.name(g.traits[tr].name), crate::wording::listed(&others))
     }
     /// Has the type of `e`, or what it derefs to, a method `name` but for the bounds of its impl?
     #[cold]
@@ -157,7 +157,7 @@ impl Fx<'_> {
             let mut named = self.named_here(name);
             while let Some((tr, item)) = named.next(g) {
                 let is_method = dk(item) == d::FN && g.fns[di(item)].has_self;
-                if !is_method || g.traits[tr as usize].np != 1 || !self.is_in_scope(tr) {
+                if !is_method || g.traits[tr].np != 1 || !self.is_in_scope(tr) {
                     continue;
                 }
                 let mut impls = g.impls_for(tr, head, || None);

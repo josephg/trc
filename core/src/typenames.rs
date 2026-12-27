@@ -1,9 +1,9 @@
 //! The names of types as rustc writes them in its messages: with a path where the name alone could mean another item,
 //! with `'_` for lifetimes, and an `impl Trait` with its bounds. All that is only looked for once an error is certain
 //! and what was wrong is read again for it (`telling`); before that a type is called by its plain name.
-use crate::fx::OPQ;
 use crate::glob::*;
 use crate::lex::k;
+use crate::lex::Token;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
@@ -121,7 +121,7 @@ impl G {
     pub fn trimmed_path(&self, def: Def) -> String {
         let (name, module, tok) = match dk(def) {
             d::TRAIT => {
-                let of = &self.traits[di(def)];
+                let of = &self.traits[TraitId::at(di(def) as u32)];
                 (of.name, of.module, of.tok)
             }
             _ => {
@@ -132,13 +132,7 @@ impl G {
             }
         };
         let plain = self.name(name).to_string();
-        if self.style() != Style::Exact
-            || !self
-                .lenient
-                .ambiguous
-                .get_or_init(|| ambiguous(self))
-                .contains(&(Kind::Type, name))
-        {
+        if self.style() != Style::Exact || !self.is_ambiguous(Kind::Type, name) {
             return plain;
         }
         if self.own(tok) {
@@ -156,8 +150,8 @@ impl G {
         crate::importable::visible_path(self, def, name).unwrap_or(plain)
     }
     /// `Tr<u8>`, with the arguments that `args` has behind `Self`.
-    pub fn name_of_trait(&self, tr: u32, args: &Ty) -> String {
-        let name = self.trimmed_path(mkdef(d::TRAIT, tr));
+    pub fn name_of_trait(&self, tr: TraitId, args: &Ty) -> String {
+        let name = self.trimmed_path(mkdef(d::TRAIT, tr.bits()));
         if self.style() == Style::Plain {
             return name;
         }
@@ -183,7 +177,7 @@ impl G {
         };
         let own = args.get(f.nig as usize..).unwrap_or(&[]);
         if self.style() == Style::Plain {
-            let owner = if f.self_ty == NONE {
+            let owner = if f.has_no_type() {
                 String::new()
             } else {
                 named(f.self_ty) + "::"
@@ -202,23 +196,23 @@ impl G {
                 owner
             };
         }
-        let tr = match f.tr {
-            0 => None,
-            tr if tr & IMPLF != 0 => {
-                let of = &self.timpls[(tr & !IMPLF) as usize];
+        let tr = match f.home.get() {
+            Home::Own => None,
+            Home::Impl(im) => {
+                let of = &self.timpls[im as usize];
                 Some((of.tr, self.trargs(of.tr, &of.args).iter().map(|arg| named(*arg)).collect::<Vec<_>>()))
             }
-            tr => {
-                let count = (self.traits[tr as usize - 1].np as usize).min(args.len());
-                Some((tr - 1, args[..count].to_vec()))
+            Home::Trait(tr) => {
+                let count = (self.traits[tr].np as usize).min(args.len());
+                Some((tr, args[..count].to_vec()))
             }
         };
         if let Some((tr, of)) = tr {
-            let path = with_list(self.trimmed_path(mkdef(d::TRAIT, tr)), of.get(1..).unwrap_or(&[]).to_vec());
+            let path = with_list(self.trimmed_path(mkdef(d::TRAIT, tr.bits())), of.get(1..).unwrap_or(&[]).to_vec());
             let me = of.first().map_or("_", |me| &me[..]);
             return format!("<{me} as {path}>::{}", turbofish(name, own));
         }
-        if f.self_ty == NONE {
+        if f.has_no_type() {
             let path = self.trimmed_fn(f);
             return turbofish(&path, own);
         }
@@ -234,16 +228,55 @@ impl G {
     /// The path of a fn that is in no impl or trait.
     fn trimmed_fn(&self, f: &Func) -> String {
         let name = self.name(f.name).to_string();
-        let is_ambiguous = || {
-            self.lenient
-                .ambiguous
-                .get_or_init(|| ambiguous(self))
-                .contains(&(Kind::Value, f.name))
-        };
-        if self.own(f.sig) || !is_ambiguous() {
+        if self.own(f.sig) || !self.is_ambiguous(Kind::Value, f.name) {
             return name;
         }
         crate::importable::visible_fn(self, f).unwrap_or(name)
+    }
+    /// Does this name mean more than one item?
+    fn is_ambiguous(&self, kind: Kind, name: u32) -> bool {
+        self.lenient.ambiguous.get_or_init(|| ambiguous(self)).contains(&(kind, name))
+    }
+    /// How the fn `f` of the library is named where one of its bounds is told of: as exactly as needed, and in short.
+    /// `me`: the type that it belongs to, as it is written in the head of the impl.
+    pub fn names_of_library_fn(&self, f: &Func, me: &str) -> (String, String) {
+        let name = self.name(f.name);
+        // `def`, by its path if the name alone would not do.
+        let exact = |def: Def, name: u32| {
+            let path = self
+                .is_ambiguous(Kind::Type, name)
+                .then(|| crate::importable::visible_path(self, def, name));
+            path.flatten().unwrap_or_else(|| self.name(name).into())
+        };
+        if let Some(tr) = f.home.as_trait() {
+            let of = self.traits[tr].name;
+            let path = if self.is_ambiguous(Kind::Value, f.name) {
+                // Also a trait whose name is the only one has its path then.
+                let path = crate::importable::visible_path(self, mkdef(d::TRAIT, tr.bits()), of);
+                format!("{}::{name}", path.unwrap_or_else(|| self.name(of).into()))
+            } else {
+                name.into()
+            };
+            return (path, format!("{}::{name}", self.name(of)));
+        }
+        if f.has_no_type() {
+            return (self.trimmed_fn(f), name.into());
+        }
+        let short = format!("{me}::{name}");
+        let Some(adt) = self.adt(f.self_ty).filter(|_| mods(f.self_ty) == 0) else {
+            let module = &self.modules[f.module as usize];
+            let path = crate::importable::visible_path(self, mkdef(d::MOD, f.module), module.name);
+            // One that only core shows is named by all of its path.
+            let is_shown = path.is_some_and(|path| !path.starts_with("core::"));
+            let module = if is_shown {
+                self.name(module.name).to_string()
+            } else {
+                self.path_of(f.module)
+            };
+            let path = format!("{module}::<impl {me}>::{name}");
+            return (path.clone(), path);
+        };
+        (exact(mkdef(d::TYPE, adt.ty), adt.name) + short.strip_prefix(self.name(adt.name)).unwrap_or(&short), short)
     }
     /// The names for the lifetimes of a fn that nobody named, `for<'a> `, and its parameters and result with these.
     pub fn signature(
@@ -291,13 +324,40 @@ impl G {
         };
         let mut q = at + 1;
         while q < end && !self.relaxing(q) {
-            q = match self.tok(q) & 63 {
+            q = match self.tok(q).kind() {
                 k::LT => self.skip_angles(q),
-                k::LP | k::LB => q + (self.tok(q) >> 6) + 1,
+                k::LP | k::LB => q + self.tok(q).payload() + 1,
                 _ => q + 1,
             };
         }
         q < end
+    }
+    /// May the opaque type `it` have no size? It is an `impl Trait + ?Sized`, and nothing else in there asks for one:
+    /// not `Sized`, nor a trait like `Clone`.
+    pub fn may_lack_opaque(&self, it: u32) -> bool {
+        let item = &self.atys[it as usize];
+        self.is_relaxed_opaque(item.tok) && {
+            let bounds = self.bounds.slice(item.b0 as usize, item.nb as usize);
+            let asks = |bound: &Bound| bound.tr.is_trait() && self.self_sized(bound.tr.expect_trait());
+            !bounds.iter().any(asks) && !self.says_sized(item.tok)
+        }
+    }
+    /// Is there a `Sized` without a `?` among the bounds of the `impl` at `at`? It is not kept as one.
+    fn says_sized(&self, at: u32) -> bool {
+        let sized = crate::lex::tok(k::IDENT, crate::lex::s::SIZED);
+        let end = guard(|| self.skip_ty(at)).unwrap_or(at);
+        let mut q = at + 1;
+        while q < end {
+            if self.tok(q) == sized && !self.relaxing(crate::spans::path_start(self, q) - 1) {
+                return true;
+            }
+            q = match self.tok(q).kind() {
+                k::LT => self.skip_angles(q),
+                k::LP | k::LB => q + self.tok(q).payload() + 1,
+                _ => q + 1,
+            };
+        }
+        false
     }
     /// `impl Iterator<Item = u8> + Clone`: the opaque type `item` with the arguments `args` of its fn.
     pub fn name_of_opaque(&self, item: u32, args: Ty) -> String {
@@ -306,22 +366,22 @@ impl G {
         }
         let item = &self.atys[item as usize];
         let args = self.tuple_of(args).to_vec();
-        let mut names: Vec<(u32, String, Vec<String>)> = vec![];
+        let mut names: Vec<(TraitId, String, Vec<String>)> = vec![];
         let bounds = self.bounds.slice(item.b0 as usize, item.nb as usize);
-        for bound in bounds.iter().filter(|bound| bound.tr < OPQ && bound.tr & BIND == 0) {
-            let all = self.trargs(bound.tr, &bound.args);
-            let written = self.written_args(bound.tr, all[0], &all[1..]);
+        for bound in bounds.iter().filter(|bound| bound.tr.is_trait()) {
+            let all = self.trargs(bound.tr.expect_trait(), &bound.args);
+            let written = self.written_args(bound.tr.expect_trait(), all[0], &all[1..]);
             let written = written.iter().map(|arg| self.tyname(self.subst(*arg, &args))).collect();
-            names.push((bound.tr, self.trimmed_path(mkdef(d::TRAIT, bound.tr)), written));
+            names.push((bound.tr.expect_trait(), self.trimmed_path(mkdef(d::TRAIT, bound.tr.bits())), written));
         }
-        for bound in bounds.iter().filter(|bound| bound.tr < OPQ && bound.tr & BIND != 0) {
-            let of = &self.atys[(bound.tr & !BIND) as usize];
+        for bound in bounds.iter().filter(|bound| bound.tr.as_item().is_some()) {
+            let of = &self.atys[bound.tr.expect_item() as usize];
             let value = self.tyname(self.subst(self.pair(bound.args).1, &args));
-            if let Some(name) = names.iter_mut().find(|name| name.0 == of.tr) {
+            if let Some(name) = names.iter_mut().find(|name| of.of.is_trait(name.0)) {
                 name.2.push(format!("{} = {value}", self.name(of.name)));
             }
         }
-        let one = |(tr, name, args): &(u32, String, Vec<String>)| match &args[..] {
+        let one = |(tr, name, args): &(TraitId, String, Vec<String>)| match &args[..] {
             [] => name.clone(),
             [of, result @ ..] if matches!(*tr, FN | FNMUT | FNONCE) && of.starts_with('(') => {
                 let of = of.strip_suffix(",)").map_or(of.clone(), |of| format!("{of})"));
@@ -335,7 +395,7 @@ impl G {
             args => format!("{name}<{}>", args.join(", ")),
         };
         let mut names: Vec<String> = names.iter().map(one).collect();
-        let is_sized = |bound: &Bound| bound.tr == self.lang[La::TSIZED as usize];
+        let is_sized = |bound: &Bound| bound.tr == self.lang_tr(La::TSIZED);
         if self.is_relaxed_opaque(item.tok) && !bounds.iter().any(is_sized) {
             names.push("?Sized".into());
         }
@@ -414,17 +474,17 @@ fn ambiguous(g: &G) -> Ambiguous {
     }
     for i in g.base.aliases as usize..g.aliases.len() {
         let alias = &g.aliases[i];
-        if g.tok(alias.tok - 1) & 63 == k::IDENT {
-            add(Kind::Type, g.tok(alias.tok - 1) >> 6, mkdef(d::ALIAS, i as u32));
+        if g.tok(alias.tok - 1).kind() == k::IDENT {
+            add(Kind::Type, g.tok(alias.tok - 1).payload(), mkdef(d::ALIAS, i as u32));
         }
     }
-    for i in g.base.traits as usize..g.traits.len() {
-        add(Kind::Type, g.traits[i].name, mkdef(d::TRAIT, i as u32));
+    for i in g.own_traits() {
+        add(Kind::Type, g.traits[i].name, mkdef(d::TRAIT, i.bits()));
     }
     for i in (*g.root as usize..g.modules.len()).filter(|i| !g.modules[*i].block) {
         add(Kind::Type, g.modules[i].name, mkdef(d::MOD, i as u32));
     }
-    for i in (g.base.fns as usize..g.fns.len()).filter(|i| g.fns[*i].self_ty == NONE && g.fns[*i].tr == 0) {
+    for i in (g.base.fns as usize..g.fns.len()).filter(|i| g.fns[*i].self_ty == NONE && g.fns[*i].home.is_own()) {
         add(Kind::Value, g.fns[i].name, mkdef(d::FN, i as u32));
     }
     crate::importable::each_foreign_name(g, &mut add);

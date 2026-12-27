@@ -7,7 +7,7 @@ impl G {
     /// Is that a type of a trait like `Pointee`, which does not wait for impls?
     #[cold]
     pub fn metadata(&self, it: u32) -> bool {
-        self.innate(self.atys[it as usize].tr).is_some()
+        self.innate(self.trait_of(it)).is_some()
     }
     #[inline]
     /// The fn of trait `t` that has the `impl Trait` for which `x` stands; a type may also be called `r#impl`.
@@ -23,23 +23,23 @@ impl G {
         if x.hid == 0 || x.name == s::IMPL {
             return 0;
         }
-        let mut l = self.trargs(x.tr, &args).to_vec();
+        let mut l = self.trargs(self.trait_of(it), &args).to_vec();
         l.extend((0..x.np).map(|i| t::PARAM0 + np + i));
         self.subst(x.hid - 1, &l) + 1
     }
     /// Where impl `im` gives the associated type `it` of its trait.
     #[cold]
     pub fn given_at(&self, im: &TImpl, it: u32) -> u32 {
-        let (x, t) = (&self.atys[it as usize], &self.traits[im.tr as usize]);
+        let (x, t) = (&self.atys[it as usize], &self.traits[im.tr]);
         if x.name == s::IMPL {
             let f = self.fn_around(t, x).map_or(0, |f| self.iitems[(im.items + f - t.f0) as usize]);
             return if f != 0 { self.fns[di(f)].sig } else { im.tok };
         }
         let mut q = im.tok;
-        while self.tok(q) & 63 != k::LC {
+        while self.tok(q).kind() != k::LC {
             q += 1;
         }
-        let end = q + (self.tok(q) >> 6);
+        let end = q + self.tok(q).payload();
         while q < end && (self.tok(q) != kw(s::TYPE) || self.tok(q + 1) != tok(k::IDENT, x.name)) {
             q += 1;
         }
@@ -60,7 +60,7 @@ impl G {
             return Some(self.known(r - 1));
         }
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-        let (tr, whole) = (self.atys[it as usize].tr, args);
+        let (tr, whole) = (self.trait_of(it), args);
         let args = self.own_split(it, args).0;
         if DEPTH.get() > self.deep() {
             self.too_deep(tr, args);
@@ -77,7 +77,7 @@ impl G {
         }
         if self.virt(tr, args) {
             let r = self.dyn_bounds(self.trargs(tr, &args)[0]).iter().find_map(|b| {
-                if b.tr == BIND | it {
+                if b.tr == Asks::item(it) {
                     let (a, t) = self.pair(b.args);
                     (a == args).then_some(t)
                 } else {
@@ -109,7 +109,7 @@ impl G {
             return Some(p);
         }
         if v == 0 {
-            self.no_type(it, &self.timpls[s.im as usize - 1])
+            self.no_type(it, &self.timpls[s.im as usize])
         }
         let level = Nest::on(&DEPTH);
         let Tk::Tuple(a, n) = self.tys[iargs as usize] else {
@@ -131,13 +131,13 @@ impl G {
     /// `im` does not say what `it` is: it is missing, or was asked for too early.
     #[cold]
     pub fn no_type(&self, it: u32, im: &TImpl) -> ! {
-        let (x, t) = (&self.atys[it as usize], &self.traits[im.tr as usize]);
+        let (x, t) = (&self.atys[it as usize], &self.traits[im.tr]);
         let hidden = x.name == crate::lex::s::IMPL;
         let mut q = im.tok;
-        while !matches!(self.tok(q) & 63, k::LC | k::EOF) {
+        while !matches!(self.tok(q).kind(), k::LC | k::EOF) {
             q += 1;
         }
-        let says = (q..q + (self.tok(q) >> 6))
+        let says = (q..q + self.tok(q).payload())
             .any(|i| self.tok(i) == kw(crate::lex::s::TYPE) && self.tok(i + 1) == tok(k::IDENT, x.name));
         // The `impl` in the result of a fn: that is missing.
         let gone = (0..t.nf)
@@ -161,14 +161,20 @@ impl G {
     /// stands for.
     pub fn defined(&self, it: u32) -> u32 {
         let x = &self.atys[it as usize];
-        if x.name == crate::lex::s::IMPL && x.tr & OPAQUE == 0 && x.hid != 0 {
+        if x.name == crate::lex::s::IMPL && !x.of.is_opaque() && x.hid != 0 {
             x.hid - 1
         } else {
             it
         }
     }
+    /// The trait of associated type `it`. Who may have an opaque type asks `AType::of`.
+    #[inline]
+    #[track_caller]
+    pub fn trait_of(&self, it: u32) -> TraitId {
+        self.atys[it as usize].of.expect_trait()
+    }
     pub fn opaque(&self, it: u32) -> bool {
-        self.atys[it as usize].tr & OPAQUE != 0
+        self.atys[it as usize].of.is_opaque()
     }
     /// `t`, with opaque types replaced by what they are if this thread may know. All that is memoised while bodies were
     /// checked may have some.
@@ -225,7 +231,7 @@ impl G {
         if DEPTH.get() > 100 {
             fail(x.tok, "cannot resolve opaque type");
         }
-        let f = x.tr & !OPAQUE;
+        let f = x.of.as_fn().unwrap_or(NONE);
         // That of another crate is found when it is needed. Of this one all bodies have been checked, unless
         // `find_tail` asks while one is read: a body is always read as by one who does not know what is behind opaque
         // types.
@@ -320,7 +326,7 @@ impl G {
                 Tk::Proj(it, a) => {
                     walk(g, a, on, done);
                     let x = &g.atys[it as usize];
-                    if x.tr & OPAQUE == 0 || it < g.base.atys || done[(it - g.base.atys) as usize] {
+                    if !x.of.is_opaque() || it < g.base.atys || done[(it - g.base.atys) as usize] {
                         return;
                     }
                     if on.contains(&it) {
@@ -351,21 +357,21 @@ impl G {
         }
     }
     /// Is `sup` a supertrait of `tr`, or one of a supertrait?
-    pub fn has_super(&self, tr: u32, sup: u32, depth: u32) -> bool {
-        let t = &self.traits[tr as usize];
+    pub fn has_super(&self, tr: TraitId, sup: TraitId, depth: u32) -> bool {
+        let t = &self.traits[tr];
         depth < 16
             && self
                 .bounds
                 .slice(t.b0 as usize, t.ns as usize)
                 .iter()
-                .any(|b| b.tr & BIND == 0 && (b.tr == sup || self.has_super(b.tr, sup, depth + 1)))
+                .any(|b| b.tr.is_trait() && (b.tr == sup || self.has_super(b.tr.expect_trait(), sup, depth + 1)))
     }
     /// Do the supertraits of `tr`, or theirs, name associated types?
-    pub fn supers_name(&self, tr: u32, depth: u32) -> bool {
-        if depth > 8 || tr & BIND != 0 {
+    pub fn supers_name(&self, tr: Asks, depth: u32) -> bool {
+        if depth > 8 || !tr.is_trait() {
             return false;
         }
-        let t = &self.traits[tr as usize];
+        let t = &self.traits[tr.expect_trait()];
         self.bounds
             .slice(t.b0 as usize, t.ns as usize)
             .iter()
@@ -383,7 +389,14 @@ impl G {
         if *self.ready == 1 && self.hasj(args) {
             return self.intern(Tk::Proj(it, args));
         }
-        self.unmet(0, self.atys[it as usize].tr, self.own_split(it, args).0).raise()
+        let (tr, of) = (self.trait_of(it), self.own_split(it, args).0);
+        // The impl was not found because this type is needed to find it. The search for a better reason would come back
+        // here, and again.
+        if self.is_sought(tr, of) {
+            let itself = self.tyname(self.intern(Tk::Proj(it, args)));
+            fail(0, format!("overflow evaluating the requirement `{itself} == _`"));
+        }
+        self.unmet(Written::NOWHERE, tr, of).raise()
     }
     /// The arguments of the trait in those of associated type `it`, and its own if it has any (else `()`), see gat.rs.
     #[inline]
@@ -395,14 +408,15 @@ impl G {
         }
     }
     /// Position of a trait's fn, const or type among the items of an impl.
-    pub fn iitem(&self, x: Def, tr: u32) -> u32 {
-        let t = &self.traits[tr as usize];
-        di(x) as u32
-            - match dk(x) {
-                d::FN => t.f0,
-                d::CONST => t.c0.wrapping_sub(t.nf),
-                _ => t.t0.wrapping_sub(t.nf + t.nc),
-            }
+    pub fn iitem(&self, x: Def, tr: TraitId) -> u32 {
+        let t = &self.traits[tr];
+        let i = di(x) as u32;
+        // The fns are first, then the constants, then the types.
+        match dk(x) {
+            d::FN => i - t.f0,
+            d::CONST => i - t.c0 + t.nf,
+            _ => i - t.t0 + t.nf + t.nc,
+        }
     }
     /// The first parameter of an impl that is settled neither by its header `args`, nor by what its bounds say about
     /// those that are.
@@ -411,7 +425,7 @@ impl G {
         loop {
             let old = k.clone();
             for b in l {
-                if b.tr & BIND != 0 {
+                if !b.tr.is_trait() {
                     let (a, t) = self.pair(b.args);
                     if !self.mentions(a, &|i| !k[i as usize]) {
                         for i in 0..np {
@@ -447,10 +461,11 @@ impl G {
         while b.contains(&NONE) {
             let n = b.iter().filter(|x| **x == NONE).count();
             for x in l {
-                if x.tr & BIND != 0 {
+                if !x.tr.is_trait() {
                     let (a, t) = self.pair(x.args);
                     if !self.mentions(a, &|i| b[i as usize] == NONE) {
-                        let Some(r) = self.output_of(x.tr & !BIND, self.led_in(self.subst(a, b), env, depth), env)
+                        let Some(r) =
+                            self.output_of(x.tr.expect_item(), self.led_in(self.subst(a, b), env, depth), env)
                         else {
                             return false;
                         };
@@ -487,7 +502,7 @@ impl G {
             let (f, l) = self.pair(a);
             return self.called_with(f, l).map(|x| x.1);
         }
-        if a & LOCAL != 0 || !self.hasc(a) || self.unread(a) || self.flows(self.atys[it as usize].tr, a).is_none() {
+        if a & LOCAL != 0 || !self.hasc(a) || self.unread(a) || self.flows(self.trait_of(it), a).is_none() {
             return None;
         }
         self.try_proj(it, a)
@@ -496,7 +511,7 @@ impl G {
     pub fn output_of(&self, it: u32, a: Ty, env: &[Bound]) -> Option<Ty> {
         let told = env
             .iter()
-            .filter(|e| e.tr == BIND | it)
+            .filter(|e| e.tr == Asks::item(it))
             .map(|e| self.pair(e.args))
             .find(|e| e.0 == a);
         if let Some((_, t)) = told {
@@ -518,7 +533,7 @@ impl G {
     /// The associated type `it` of `a` if that is an `impl Iterator<Item = u8>`, which says so.
     #[cold]
     fn opaque_says(&self, it: u32, a: Ty) -> Option<Ty> {
-        let me = self.trargs(self.atys[it as usize].tr, &a)[0];
+        let me = self.trargs(self.trait_of(it), &a)[0];
         let Tk::Proj(o, own) = self.tys[(me & BASE) as usize] else {
             return None;
         };
@@ -532,7 +547,7 @@ impl G {
             .bounds
             .slice(x.b0 as usize, x.nb as usize)
             .iter()
-            .filter(|b| b.tr == BIND | it)
+            .filter(|b| b.tr == Asks::item(it))
             .map(|b| self.pair(self.subst(b.args, own)))
             .find(|b| b.0 == a)
             .map(|b| b.1);
@@ -574,7 +589,11 @@ impl G {
     /// `t` with those replaced that `env` and the impls that fit tell, as in the bound `G: FnOnce(F::Output) -> U`.
     #[cold]
     pub fn led_in(&self, t: Ty, env: &[Bound], depth: u32) -> Ty {
-        if !self.hasj(t) || depth > 16 {
+        if !self.hasj(t) {
+            return t;
+        }
+        if depth > 16 {
+            self.cut_short();
             return t;
         }
         self.with_items(self.told(t, env), &|it, a| self.type_by_impl(it, a, env, depth + 1).map(|t| self.told(t, env)))
@@ -584,7 +603,7 @@ impl G {
         if self.opaque(it) {
             return None;
         }
-        let me = self.trargs(self.atys[it as usize].tr, &a)[0];
+        let me = self.trargs(self.trait_of(it), &a)[0];
         let (0, Tk::Proj(of, whole)) = (mods(me), self.tys[(me & BASE) as usize]) else {
             return None;
         };
@@ -593,14 +612,14 @@ impl G {
         }
         let x = &self.atys[of as usize];
         let (args, own) = self.own_split(of, whole);
-        let mut l = self.trargs(x.tr, &args).to_vec();
+        let mut l = self.trargs(self.trait_of(of), &args).to_vec();
         if own != t::UNIT {
             l.extend(self.tuple_of(own));
         }
         self.bounds
             .slice(x.b0 as usize, x.nb as usize)
             .iter()
-            .filter(|b| b.tr == BIND | it)
+            .filter(|b| b.tr == Asks::item(it))
             .map(|b| self.pair(self.subst(b.args, &l)))
             .find(|b| b.0 == a)
             .map(|b| b.1)
@@ -612,7 +631,6 @@ impl G {
         if self.opaque(it) {
             return None;
         }
-        let tr = self.atys[it as usize].tr;
         if a & LOCAL != 0 {
             return None;
         }
@@ -627,6 +645,11 @@ impl G {
                 return Some(t);
             }
         }
+        self.asked_once(Goal::Is(it, a, own), env, depth, || self.type_by_impl_of(it, a, own, env, depth))
+    }
+    /// The last part of `type_by_impl`: `it` of `a` with the arguments `own`, by the impls.
+    fn type_by_impl_of(&self, it: u32, a: Ty, own: Ty, env: &[Bound], depth: u32) -> Option<Ty> {
+        let tr = self.trait_of(it);
         // `<M::Data as Yokeable>::Output`
         let mut within = a;
         for _ in 0..16 {
@@ -653,12 +676,12 @@ impl G {
             }
         }
         let a = within;
-        let mut r = Sel { tr, args: a, im: 0, iargs: 0 };
+        let mut chosen: Option<Chosen> = None;
         for h in [self.head(self.trargs(tr, &a)[0]), ANY] {
             let mut l = self.impls_for(tr, h, || Some(self.second(tr, a)));
             while let Some((c, im)) = l.next(self) {
                 let mut b = vec![NONE; im.np as usize];
-                if c == r.im || !self.matr(im.args, a, &mut b, im.rlx) {
+                if chosen.is_some_and(|x| x.im == c - 1) || !self.matr(im.args, a, &mut b, im.rlx) {
                     continue;
                 }
                 let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
@@ -671,18 +694,16 @@ impl G {
                 {
                     continue;
                 }
-                if r.im != 0 {
+                if chosen.is_some() {
                     return None;
                 }
-                (r.im, r.iargs) = (c, self.intern_tuple(&b));
+                chosen = Some(Chosen { im: c - 1, iargs: self.intern_tuple(&b), args: a });
             }
         }
-        if r.im == 0 {
-            return None;
-        }
+        let r = chosen?;
         let k = self.iitem(mkdef(d::ATYPE, it), tr);
         let (v, iargs) = self.slot(&r, k);
-        (v != 0 && !self.is_default(&self.timpls[r.im as usize - 1], k)).then(|| {
+        (v != 0 && !self.is_default(&self.timpls[r.im as usize], k)).then(|| {
             self.subst(v - 1, &[self.tuple_of(iargs), if own == t::UNIT { &[] } else { self.tuple_of(own) }].concat())
         })
     }
@@ -691,12 +712,9 @@ impl G {
     pub fn told(&self, mut t: Ty, env: &[Bound]) -> Ty {
         for _ in 0..8 {
             let old = t;
-            for b in env
-                .iter()
-                .filter(|b| b.tr & BIND != 0 && b.tr < crate::fx::OPQ && b.args & LOCAL == 0)
-            {
+            for b in env.iter().filter(|b| b.tr.as_item().is_some() && b.args & LOCAL == 0) {
                 let l = self.tuple_of(b.args);
-                t = self.swap(t, self.intern(Tk::Proj(b.tr & !BIND, l[0])), l[1]);
+                t = self.swap(t, self.intern(Tk::Proj(b.tr.expect_item(), l[0])), l[1]);
             }
             if t == old || !self.hasj(t) {
                 break;
@@ -707,7 +725,7 @@ impl G {
     /// Do the bounds of associated type `it` of `whole` in its trait, or what these are bounds on in turn, say `args:
     /// tr`?
     #[cold]
-    pub fn item_says(&self, it: u32, whole: Ty, tr: u32, args: Ty) -> bool {
+    pub fn item_says(&self, it: u32, whole: Ty, tr: TraitId, args: Ty) -> bool {
         let x = &self.atys[it as usize];
         // An `impl Trait` is in no trait: its arguments are the parameters of the fn, and its bounds are about itself,
         // not about what it is.
@@ -720,7 +738,7 @@ impl G {
             }
         } else {
             let (a, own) = self.own_split(it, whole);
-            let mut l = self.trargs(x.tr, &a).to_vec();
+            let mut l = self.trargs(self.trait_of(it), &a).to_vec();
             if own != t::UNIT {
                 l.extend(self.tuple_of(own));
             }
@@ -731,12 +749,12 @@ impl G {
             .bounds
             .slice(x.b0 as usize, x.nb as usize)
             .iter()
-            .filter(|b| b.tr & BIND == 0)
+            .filter(|b| b.tr.is_trait())
             .map(|b| Bound { tr: b.tr, args: self.subst(b.args, &l) })
             .collect();
         self.supers(&mut said);
         show(old);
-        said.contains(&Bound { tr, args })
+        said.contains(&Bound { tr: tr.into(), args })
     }
     /// What associated type `t`, which has parameters in it, is by `env` and the impls that fit.
     #[cold]
@@ -750,6 +768,9 @@ impl G {
                 break;
             };
             t = y;
+            if depth == 31 {
+                self.cut_short();
+            }
         }
         t
     }
@@ -807,18 +828,20 @@ impl G {
         // `trait A: Deref<Target: Sized>`
         for i in 0..l.len() {
             let Bound { tr, args } = l[i];
-            if tr & BIND != 0 {
+            if !tr.is_trait() {
                 continue;
             }
-            let x = self.traits[tr as usize];
+            let x = self.traits[tr.expect_trait()];
             l.extend(
                 self.bounds
                     .slice((x.b0 + x.ns) as usize, (x.na - x.ns) as usize)
                     .iter()
-                    .map(|s| Bound { tr: s.tr, args: self.subst(s.args, self.trargs(tr, &args)) }),
+                    .map(|s| Bound { tr: s.tr, args: self.subst(s.args, self.trargs(tr.expect_trait(), &args)) }),
             );
         }
-        self.asks_size(t, &l) || l.iter().any(|b| b.tr == BIND | it && self.bound_without_size(t, b).is_none())
+        self.asks_size(t, &l)
+            || l.iter()
+                .any(|b| b.tr == Asks::item(it) && self.bound_without_size(t, b).is_none())
     }
     /// The type that bound `b` says the associated type `t` is, if that has no size: `str` for `T: Deref<Target =
     /// str>`.
@@ -827,7 +850,7 @@ impl G {
         let Tk::Proj(it, of) = self.tys[t as usize] else {
             return None;
         };
-        if b.tr != BIND | it || b.args & LOCAL != 0 {
+        if b.tr != Asks::item(it) || b.args & LOCAL != 0 {
             return None;
         }
         let args = self.tuple_of(b.args);
@@ -844,15 +867,15 @@ impl G {
     }
     /// `args` of trait `tr`, if its type is a coroutine that has the trait of itself.
     #[inline]
-    pub fn flows(&self, tr: u32, args: Ty) -> Option<(u32, Ty)> {
-        if self.traits[tr as usize].lang == 0 {
+    pub fn flows(&self, tr: TraitId, args: Ty) -> Option<(u32, Ty)> {
+        if self.traits[tr].lang == 0 {
             None
         } else {
             self.flows1(tr, args)
         }
     }
-    fn flows1(&self, tr: u32, args: Ty) -> Option<(u32, Ty)> {
-        let l = self.traits[tr as usize].lang;
+    fn flows1(&self, tr: TraitId, args: Ty) -> Option<(u32, Ty)> {
+        let l = self.traits[tr].lang;
         if ![La::FUTURE, La::ITERATOR, La::FUSED, La::COROUTINE, La::AITER]
             .iter()
             .any(|x| *x as u8 + 1 == l)
@@ -872,12 +895,12 @@ impl G {
             .then_some((c, a))
     }
     /// The associated type `it` of trait `tr` for one of `kind` with `Clo::ret`.
-    pub fn flow_ty(&self, kind: u8, ret: Ty, tr: u32, it: u32) -> Ty {
+    pub fn flow_ty(&self, kind: u8, ret: Ty, tr: TraitId, it: u32) -> Ty {
         if kind < COR {
             ret
         } else {
             let (y, r) = self.pair(ret);
-            if it == self.traits[tr as usize].t0 {
+            if it == self.traits[tr].t0 {
                 y
             } else {
                 r

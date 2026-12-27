@@ -344,10 +344,10 @@ impl Fx<'_> {
     pub(super) fn single(&mut self) {
         for i in 0..self.pending.len() {
             let o = self.pending[i];
-            if o.tr & crate::glob::BIND != 0 {
+            if !o.tr.is_trait() {
                 continue;
             }
-            let x = &self.g.traits[o.tr as usize];
+            let x = &self.g.traits[o.tr.expect_trait()];
             if x.np != 1 && x.np != 2 || !self.g.in_core(x.module) || !matches!(self.g.name(x.name), "From" | "Into") {
                 continue;
             }
@@ -363,7 +363,7 @@ impl Fx<'_> {
     pub(super) fn odd_float(&self, m: u32, sym: u32) -> Def {
         let r = self.g.first(m, sym, 0);
         if r == crate::glob::prim(sym) {
-            let p = if self.g.tok(self.p) >> 6 == sym {
+            let p = if self.g.tok(self.p).payload() == sym {
                 self.p
             } else {
                 self.p - 1

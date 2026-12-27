@@ -2,6 +2,7 @@
 //! say so, and `T: 'static` of an impl of `Drop` for a type that takes others. Read from the text, as types have no
 //! lifetimes here. What is not plain there is accepted.
 use crate::glob::*;
+use crate::lex::Token;
 use crate::lex::{k, kw, s};
 
 const STRICTER: &str = "impl has stricter requirements than trait";
@@ -47,7 +48,7 @@ impl Known {
                 for x in Self::named(g, names, next + 1, b) {
                     self.l.push((x, g.tok(next)));
                 }
-            } else if matches!(t & 63, k::LP | k::LB | k::LC) {
+            } else if matches!(t.kind(), k::LP | k::LB | k::LC) {
                 for (a, b) in parts(g, q + 1, next - 1) {
                     self.formed(g, names, a, b);
                 }
@@ -71,19 +72,19 @@ impl Known {
 const STATIC: u32 = s::STATIC << 6 | k::LIFE;
 
 fn is_life(t: u32) -> bool {
-    t & 63 == k::LIFE
+    t.kind() == k::LIFE
 }
 /// Behind the group, list or token at `q`.
 fn after(g: &G, q: u32) -> u32 {
-    match g.tok(q) & 63 {
-        k::LP | k::LB | k::LC => q + (g.tok(q) >> 6) + 1,
+    match g.tok(q).kind() {
+        k::LP | k::LB | k::LC => q + g.tok(q).payload() + 1,
         k::LT => g.skip_angles(q),
         _ => q + 1,
     }
 }
 /// Where the text of a head from `q` on has a body or ends.
 fn head_end(g: &G, mut q: u32) -> u32 {
-    while !matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EOF) {
+    while !matches!(g.tok(q).kind(), k::LC | k::SEMI | k::EOF) {
         q = after(g, q);
     }
     q
@@ -117,7 +118,7 @@ fn declared(g: &G, q: u32) -> (Vec<u32>, Vec<u32>) {
     let l = entries(g, q);
     (
         l.iter().map(|x| g.tok(x.0)).filter(|t| is_life(*t)).collect(),
-        l.iter().map(|x| g.tok(x.0)).filter(|t| t & 63 == k::IDENT).collect(),
+        l.iter().map(|x| g.tok(x.0)).filter(|t| t.kind() == k::IDENT).collect(),
     )
 }
 /// The bounds that are lifetimes, in the list at `list` and the `where` behind it up to `end`: the name before the `:`
@@ -138,7 +139,7 @@ fn asks(g: &G, list: u32, end: u32, odd: &mut bool) -> Vec<(u32, u32)> {
     let mut found = vec![];
     for (a, b) in l {
         let who = g.tok(a);
-        let simple = (matches!(who & 63, k::LIFE | k::IDENT) || who == kw(s::SELFTY)) && g.tok(a + 1) == k::COLON;
+        let simple = (matches!(who.kind(), k::LIFE | k::IDENT) || who == kw(s::SELFTY)) && g.tok(a + 1) == k::COLON;
         let mut q = a;
         while q < b {
             if is_life(g.tok(q)) && matches!(g.tok(q - 1), k::COLON | k::PLUS) {
@@ -155,14 +156,14 @@ fn asks(g: &G, list: u32, end: u32, odd: &mut bool) -> Vec<(u32, u32)> {
 }
 /// Does a trait above one of `l` say something of lifetimes, as `Any: 'static`?
 fn lasting(g: &G, l: &[Bound]) -> bool {
-    let mut todo: Vec<u32> = l.iter().filter(|b| b.tr & BIND == 0).map(|b| b.tr).collect();
+    let mut todo: Vec<TraitId> = l.iter().filter_map(|b| b.tr.as_trait()).collect();
     let mut seen = vec![];
     while let Some(tr) = todo.pop() {
         if seen.contains(&tr) {
             continue;
         }
         seen.push(tr);
-        let t = &g.traits[tr as usize];
+        let t = &g.traits[tr];
         if (t.tok..head_end(g, t.tok)).any(|q| is_life(g.tok(q)) && matches!(g.tok(q - 1), k::COLON | k::PLUS)) {
             return true;
         }
@@ -170,8 +171,7 @@ fn lasting(g: &G, l: &[Bound]) -> bool {
             g.bounds
                 .slice(t.b0 as usize, t.ns as usize)
                 .iter()
-                .filter(|b| b.tr & BIND == 0)
-                .map(|b| b.tr),
+                .filter_map(|b| b.tr.as_trait()),
         );
     }
     false
@@ -214,7 +214,7 @@ impl Places {
     fn parts(g: &G, a: u32, b: u32) -> Vec<u32> {
         (a..b)
             .filter(|q| {
-                matches!(g.tok(*q) & 63, k::IDENT | k::LIFE) && g.tok(q + 1) != k::PATH && g.tok(q - 1) != k::PATH
+                matches!(g.tok(*q).kind(), k::IDENT | k::LIFE) && g.tok(q + 1) != k::PATH && g.tok(q - 1) != k::PATH
             })
             .map(|q| g.tok(q))
             .collect()
@@ -261,7 +261,7 @@ impl Item {
     }
     fn assoc(g: &G, at: u32) -> Self {
         let mut end = at;
-        while !matches!(g.tok(end) & 63, k::SEMI | k::EOF) {
+        while !matches!(g.tok(end).kind(), k::SEMI | k::EOF) {
             end = after(g, end);
         }
         Item { at, end }
@@ -270,26 +270,26 @@ impl Item {
 /// Fn `f` of an impl of a trait.
 #[cold]
 pub fn method(g: &G, f: &Func) {
-    let id = f.tr & !IMPLF;
+    let id = f.home.expect_impl();
     let Some(mine) = Item::func(g, f).filter(|x| x.asks_some(g)) else {
         return;
     };
     let Some(im) = g.impls.slice(0, g.impls.len()).iter().find(|x| x.for_tok != 0 && x.id == id) else {
         return;
     };
-    let tf = g.names.get(TROWN | g.timpls[id as usize].tr, f.name).val;
+    let tf = g.names.get(TROWN | g.timpls[id as usize].tr.bits(), f.name).val;
     if dk(tf) != d::FN {
         return;
     }
     let tf = &g.fns[di(tf)];
-    let close = f.sig + (g.tok(f.sig) >> 6);
+    let close = f.sig + g.tok(f.sig).payload();
     let stop = (close..mine.end).find(|q| g.tok(*q) == kw(s::WHERE)).unwrap_or(mine.end);
     let mut types = parts(g, f.sig + 1, close);
     // What an `impl Trait` of the trait hides is not known to who calls it.
     let Some(theirs) = Item::func(g, tf) else {
         return;
     };
-    if !(tf.sig + (g.tok(tf.sig) >> 6)..theirs.end).any(|q| g.tok(q) == kw(s::IMPL)) {
+    if !(tf.sig + g.tok(tf.sig).payload()..theirs.end).any(|q| g.tok(q) == kw(s::IMPL)) {
         types.push((close + 1, stop));
     }
     stricter(g, im, mine, theirs, types, g.bounds.slice(tf.b0 as usize, tf.nb as usize));
@@ -301,7 +301,7 @@ pub fn assoc(g: &G, im: &Impl, at: u32) {
     if !mine.asks_some(g) {
         return;
     }
-    let t = &g.traits[g.timpls[im.id as usize].tr as usize];
+    let t = &g.traits[g.timpls[im.id as usize].tr];
     let Some(x) = g
         .atys
         .slice(t.t0 as usize, t.nt as usize)
@@ -330,7 +330,7 @@ fn stricter(g: &G, im: &Impl, mine: Item, theirs: Item, mut types: Vec<(u32, u32
         return;
     }
     let x = &g.timpls[im.id as usize];
-    let t = &g.traits[x.tr as usize];
+    let t = &g.traits[x.tr];
     let list = |lt: u32, gt: u32| lt.max(gt & !GC);
     // The names of the trait, and those of the item there, which it has in the same order.
     let first = head(g, im.for_tok) + 1;
@@ -380,7 +380,7 @@ fn stricter(g: &G, im: &Impl, mine: Item, theirs: Item, mut types: Vec<(u32, u32
     if known.odd
         || lasting(g, bounds)
         || lasting(g, g.bounds.slice(x.b0 as usize, x.nb as usize))
-        || lasting(g, &[Bound { tr: x.tr, args: 0 }])
+        || lasting(g, &[Bound { tr: x.tr.into(), args: 0 }])
     {
         return;
     }
@@ -420,7 +420,7 @@ pub fn dropped(g: &G, im: &Impl, a: &Adt) {
         .collect();
     let (lives, types) = declared(g, list);
     let names = [&lives[..], &types[..]].concat();
-    if args.len() < names.len() || !names.iter().zip(&args).all(|(n, a)| n & 63 == a & 63) {
+    if args.len() < names.len() || !names.iter().zip(&args).all(|(n, a)| n.kind() == a.kind()) {
         return;
     }
     let to = |t: u32| {
@@ -432,17 +432,17 @@ pub fn dropped(g: &G, im: &Impl, a: &Adt) {
     };
     // The fields, in `(..)` or `{..}`; in an enum all of a variant.
     let mut body = g.skip_angles(list);
-    while !matches!(g.tok(body) & 63, k::LP | k::LC | k::SEMI | k::EOF) {
+    while !matches!(g.tok(body).kind(), k::LP | k::LC | k::SEMI | k::EOF) {
         body = after(g, body);
-        if g.tok(body - 1) & 63 == k::IDENT && g.tok(body) & 63 == k::LP {
+        if g.tok(body - 1).kind() == k::IDENT && g.tok(body).kind() == k::LP {
             body = after(g, body);
         }
     }
-    let stop = body + (g.tok(body) >> 6);
+    let stop = body + g.tok(body).payload();
     let said = asks(
         g,
         list,
-        if g.tok(body) & 63 == k::LP {
+        if g.tok(body).kind() == k::LP {
             head_end(g, stop)
         } else {
             body
@@ -462,7 +462,7 @@ pub fn dropped(g: &G, im: &Impl, a: &Adt) {
         };
         if !known.holds(a, b) {
             crate::glob::fail(
-                if g.tok(q) == STATIC || who & 63 != k::LIFE {
+                if g.tok(q) == STATIC || who.kind() != k::LIFE {
                     q
                 } else {
                     im.ty_tok

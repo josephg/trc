@@ -259,14 +259,14 @@ fn host() -> Vec<&'static str> {
 fn names(g: &G, p: u32, end: u32, f: &mut dyn FnMut(u32, &str)) {
     let mut q = p + 2;
     while q + 1 < end {
-        if g.tok(q) & 63 != k::IDENT
-            || g.name(g.tok(q) >> 6) != "enable"
+        if g.tok(q).kind() != k::IDENT
+            || g.name(g.tok(q).payload()) != "enable"
             || g.tok(q + 1) != k::EQ
-            || g.tok(q + 2) & 63 != k::STR
+            || g.tok(q + 2).kind() != k::STR
         {
             return crate::attr::malformed(g, p, end);
         }
-        let s = str_bytes(g.lit(g.tok(q + 2) >> 6), 0);
+        let s = str_bytes(g.lit(g.tok(q + 2).payload()), 0);
         for n in String::from_utf8_lossy(&s).split(',') {
             f(q + 2, n);
         }
@@ -322,11 +322,11 @@ impl G {
     fn features_of(&self, f: &Func, l: &mut Vec<String>) {
         // Back over the attributes, to where the item before ends.
         let mut p = self.fn_start(f);
-        while p > 1 && self.tok(p - 1) & 63 == k::RB {
+        while p > 1 && self.tok(p - 1).kind() == k::RB {
             let (mut q, mut d) = (p - 1, 1);
             while d != 0 && q > 0 {
                 q -= 1;
-                match self.tok(q) & 63 {
+                match self.tok(q).kind() {
                     k::RB => d += 1,
                     k::LB => d -= 1,
                     _ => {}
@@ -338,7 +338,7 @@ impl G {
             p = q - 1;
         }
         crate::attr::each(self, p, f.sig, &mut |p, end| {
-            if self.name(self.tok(p) >> 6) == "target_feature" {
+            if self.name(self.tok(p).payload()) == "target_feature" {
                 names(self, p, end, &mut |_, n| add(self.target.arch, n, l));
             }
         });

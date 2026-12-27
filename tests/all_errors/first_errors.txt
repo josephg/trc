@@ -325,3 +325,209 @@ struct S; impl S { fn f() {} 1 }
 struct S; impl S { fn f() {} x: u8 }
 struct S; impl S { let x = 1; }
 trait T { 5 }
+fn f() { let q = |x| x * 2; }
+fn f() { let q = |x, y| y + x; }
+fn f() { let q = |x| -x; }
+fn f() { let q = |x| !x; }
+fn f() { let q = |x, y| x < y; }
+fn f() { let q = |x| x[0]; }
+fn f() { let q = |x| *x; }
+fn f() { let q = |x| x << 1; }
+fn f() { let q = |x, y| { x += y; }; }
+fn f() { let v = None; let w = v.unwrap() + 1; }
+fn f() { let q = |x| x as u8; }
+fn f() { let q = |x| x && true; }
+fn f() { let q = |x, y| x * x + y; }
+fn f(x: u8) -> u32 { x }
+fn f() { let s: String = "a"; }
+fn f() -> Option<u8> { 5 }
+fn f() -> Result<u8, String> { 5 }
+fn g(x: &str) {} fn f(s: String) { g(s); }
+fn f(x: Option<u8>) -> u8 { x }
+fn f(x: u8) { match x { 1 => 2, _ => "a" }; }
+fn f(x: bool) { let y = if x { 1 } else { "a" }; }
+fn f(x: u8) { if x { } }
+fn f() -> u8 { 1; }
+struct S { a: u8 } fn f(s: S) { s.b; }
+fn f(v: Vec<u8>) { for x in v { let y: u16 = x; } }
+use std::collections::HashMap; fn f(m: HashMap<u8, u8>) { let x: u8 = m.get(&1); }
+fn f(x: i32) -> usize { x + 1 }
+struct S; fn f(a: S) { println!("{}", a); }
+struct S; fn f(a: S) { println!("{:?}", a); }
+fn f() { let x: i32 = "5".parse(); }
+enum E { A, B } fn f(e: E) { match e { E::A => {} } }
+fn f(x: &mut u8) { x = 5; }
+fn f() { let x = 5; x.foo(); }
+fn g(x: &[u8]) {} fn f(v: Vec<u8>) { g(v); }
+fn g(x: &[u8]) {} fn f(v: [u8; 3]) { g(v); }
+fn g(x: &mut u8) {} fn f(mut v: u8) { g(v); }
+fn g(x: &u8) {} fn f(v: u8) { g(v + 1); }
+fn g(x: &u8) {} fn f() { g(5); }
+fn g(x: &String) {} fn f() { g("a".to_string()); }
+fn g(x: u8) {} fn f(v: &u8) { g(v); }
+fn g(x: u8) {} fn f(v: u8) { g(&v); }
+fn g(x: String) {} fn f(v: String) { g(&v); }
+fn g(x: String) {} fn f(v: &String) { g(v); }
+fn g(x: Vec<u8>) {} fn f(v: &[u8]) { g(v); }
+fn g(x: String) {} fn f(v: &str) { g(v); }
+fn g(x: String) {} fn f(v: char) { g(v); }
+fn g(x: Option<&str>) {} fn f(v: &str) { g(v); }
+fn g(x: Option<String>) {} fn f(v: &str) { g(v); }
+struct S { a: Option<u8> } fn f(a: u8) -> S { S { a } }
+struct S { a: String } fn f(a: &str) -> S { S { a } }
+struct S { a: String } fn f() -> S { S { a: "x" } }
+fn f(v: Vec<u8>) -> u8 { v.first() }
+fn f(v: Vec<u8>) -> u8 { v.iter().max() }
+fn f(v: Result<u8, String>) -> Option<u8> { let x: u8 = v; None }
+fn f(v: Option<u8>) -> Option<u8> { let x: u8 = v; None }
+fn f(v: Option<u8>) -> Result<u8, String> { v }
+fn f(v: &str) -> String { match v { "a" => "b", _ => v } }
+fn f(v: bool) -> String { if v { "a" } else { "b" } }
+fn f() -> String { return "a"; }
+fn f(x: &mut String) { x = String::new(); }
+fn f(x: u8) -> Option<u8> { if x > 1 { x } else { None } }
+fn f(x: &str) -> f64 { 5 }
+fn f(x: f32) { let y: f32 = 5; }
+fn f(x: usize) { let y: char = "a"; }
+fn f(x: usize) { let y: &str = 'a'; }
+fn f(x: usize) -> bool { x }
+fn f(x: Option<u8>) { if x { } }
+fn f(v: Vec<String>) { let y: Vec<&str> = v; }
+fn f() -> (u8, u8) { (1, "a") }
+fn f(a: [u8; 2]) -> [u8; 3] { a }
+fn f() { let mut x = 5; x = "a"; }
+fn f(c: bool) { let x: u8 = if c { "a" } else { 1 }; }
+fn f(c: u8) { let x: u8 = match c { 1 => "a", _ => 1 }; }
+fn g(x: u8) {} fn f(c: bool) { g(if c { "a" } else { 1 }); }
+fn f(c: bool) -> u8 { if c { return "a"; } 1 }
+fn f(c: u8) -> u8 { return match c { 1 => "a", _ => 1 }; }
+fn f(c: u8) -> u8 { match c { 1 => { "a" } _ => { if c > 1 { "b" } else { 1 } } } }
+fn f(c: Option<u8>) -> u8 { if let Some(x) = c { x } else { "b" } }
+fn f(c: Option<u8>) -> u8 { let Some(x) = c else { return "b" }; x }
+fn f(c: u8) -> u8 { let g = || -> u8 { if c > 1 { "a" } else { 1 } }; g() }
+fn f() -> i32 { let x = 5; x + 1; }
+fn f() -> i32 { let x = 5; x; }
+fn f() -> String { "a".to_string(); }
+fn f() -> i32 { println!(); }
+fn f(x: Option<u8>) { while x { } }
+fn f(x: Result<u8, u8>) -> bool { x }
+fn f(x: u8) { while x { } }
+fn f(x: &str) { let y: String = x.trim(); }
+fn f(x: &[u8]) { let y: Vec<u8> = &x[1..]; }
+fn f(x: Vec<u8>) { let y: &u8 = x[0]; }
+fn f(x: Vec<u8>) { for i in 0..x.len() { let y: u8 = i; } }
+fn f(x: std::path::PathBuf) { let y: &str = x; }
+fn f(x: &std::path::Path) { let y: std::path::PathBuf = x; }
+fn f(x: &u8) { let y: Option<u8> = x; }
+fn f(x: u8) { let y: Option<u16> = x; }
+fn f(x: &str) { let y: Option<String> = x; }
+struct S; fn f(x: S) { let y: &S = x; let z: S = &y; }
+struct S; fn f(x: &S) { let z: S = x; }
+struct S(u8); fn f() { let z: u8 = S(5); }
+fn f(x: Box<u8>) { let z: u8 = x; }
+fn f(x: u8) { let y = match x { 1 => 2, 2 => 3, _ => "a" }; }
+fn f(x: u8) { let y = match x { 1 => 2, 2 => "b", _ => "a" }; }
+fn f(x: u8) { let y = match x { 1 => { 2 } _ => { "a" } }; }
+fn f(x: u8) { match x { 1 => 2, _ => "a" } }
+fn f(x: u8) { match x { 1 => return, 2 => 2, _ => "a" }; }
+fn f(x: u8) { let y = if x > 1 { 1 } else { "a" }; }
+fn f(x: u8) { if x > 1 { 1 } else { "a" }; }
+fn f(x: u8) { let y = if x > 1 { let z = 1; z } else { "a" }; }
+fn f(x: Option<u8>) { let y = match x { Some(z) => z, None => "a" }; }
+fn f(x: Option<u8>) { let y = match x { Some(z) => z, None => () }; }
+fn f(x: Option<u8>) { let y = match x { Some(z) => z, None => {} }; }
+fn f(x: Option<u8>) { let y = match x { Some(z) => z, None => { println!(); } }; }
+fn f(x: Option<u8>) { let y = if let Some(z) = x { z } else { println!(); }; }
+fn f(x: Option<u8>) { let y = [1, "a"]; }
+fn f(x: Option<u8>) { let y = [1u8, 2u16]; }
+fn f(x: Option<u8>) { let y = vec![1, "a"]; }
+fn g(a: u8, b: &str) {} fn f() { g("a", 1); }
+fn g(a: u8, b: &str) {} fn f() { g("a"); }
+fn g(a: u8, b: &str) {} fn f() { g(1); }
+fn g(a: u8, b: &str) {} fn f() { g(); }
+fn g(a: u8, b: &str) {} fn f() { g(1, "a", 3); }
+fn g(a: u8, b: &str) {} fn f() { g(1, "a", 3, 'c'); }
+fn g(a: u8, b: &str) {} fn f() { g(1, 2, "a"); }
+fn g(a: u8, b: &str, c: char) {} fn f() { g(1, 'c'); }
+fn g() {} fn f() { g(1); }
+fn g(a: u8) {} fn f(x: String) { g(1, x); }
+struct S; impl S { fn m(&self, a: u8) {} fn n(a: u8) {} } fn f(s: S) { s.m(); }
+struct S; impl S { fn m(&self, a: u8) {} fn n(a: u8) {} } fn f(s: S) { s.m(1, 2); S::n(); }
+struct P(u8, u8); fn f() { P(1); }
+enum E { A(u8), B } fn f() { E::A(); E::A(1, 2); }
+fn g(a: u8, b: u8) {} fn f(x: &str) { g(x, x); }
+fn g<T>(a: T, b: u8) {} fn f() { g(1u8); }
+fn g(a: Option<u8>, b: Vec<String>) {} fn f() { g(); }
+trait T { fn a(&self); } struct S; impl T for S {}
+trait T { fn a(&self); type X; const C: u8; } struct S; impl T for S {}
+fn f() { println("a"); vec(1); }
+struct S { a: u8 } fn f() { let s = S { }; }
+struct S { a: u8 } fn f(s: S) { let S { b } = s; }
+struct S { a: u8 } impl S { fn f(&self) -> u8 { a } }
+struct S { a: u8 } impl S { fn g(&self) {} fn f(&self) { g(); } }
+fn f(x: &u8) -> &str { "a" }
+fn f() { let v = vec![1]; v.push(2); }
+fn f() { let x; }
+fn f(x: u8) { x.y(); x.z; }
+fn f() -> u8 { }
+fn f() { std::fs::read("a")?; }
+fn f() -> u8 { std::fs::read("a")?; 1 }
+fn f() { let c = || { std::fs::read("a")?; }; }
+fn f() -> Option<u8> { std::fs::read("a")?; None }
+fn f(s: &str) -> Result<u8, std::fmt::Error> { let n = s.trim().parse::<u8>()?; Ok(n) }
+fn f(s: &str) -> Result<u8, std::fmt::Error> { let n = s.parse::<u8>().map_err(|e| e.to_string())?; Ok(n) }
+fn f(s: Option<u8>) -> Result<u8, String> { let n = s?; Ok(n) }
+fn f(s: Option<u8>) -> Result<u8, String> { Ok(s?) }
+struct S; impl S { fn f(&self) { let n: u8 = "1".parse()?; println!("{n}"); } }
+fn f(x: Option<u8>) { x?; }
+async fn f() { std::fs::read("a")?; }
+fn f(x: Result<u8, u8>) -> Option<u8> { let y = x.map(|v| v + 1)?; Some(y) }
+trait T { fn f(&self); } struct S; impl T for S { fn f(&self) { std::fs::read("a")?; } }
+const C: u8 = { let x: Option<u8> = Some(1); x? };
+fn none() {} fn f() { none(1, 2); }
+fn one(_: &str) {} fn f() { one(1, 2, "a", 3, 4); }
+fn f(v: Vec<u8>) { v.len(1); }
+fn f() -> Option<u8> { Some("a") }
+fn f(s: String) { let _ = s.repeat("a"); }
+fn f() { std::thread::sleep(5); }
+fn f(x: u8) { let c = |a: u8| a; c("a"); let _ = x; }
+fn f() { std::process::exit("a"); }
+struct A; struct B; impl A { fn go(&self, _: u8) {} } impl B { fn go(&self, _: &str) {} } fn f(a: A, b: B) { a.go("x"); b.go(1); }
+fn f(x: &mut u8, y: &mut u16) { std::mem::swap(x, y); }
+fn f() { let v: Vec<u8> = Vec::with_capacity("a"); let _ = v; }
+fn f(mut v: Vec<u8>) { v.push("a"); }
+fn f() { let _: *const u8 = &1u16; }
+fn f() { drop::<u8>("a"); }
+fn f(mut v: Vec<String>) { v.insert("a", String::new()); }
+fn f() -> Box<u8> { Box::<u8>::new("a") }
+struct W<T>(T); fn f() { let _: W<u8> = W("a"); }
+enum E { A(u8), B } fn f() -> E { let _ = E::B; E::A("x") }
+fn f(x: std::rc::Rc<u8>) { std::thread::spawn(move || { let _ = x; }); }
+fn f() { let _ = std::fs::read(5); }
+struct K; fn f() { println!("{}", K); }
+struct K; fn f() { println!("{:?}", K); }
+struct K; fn f(r: Result<u8, K>) { r.unwrap(); }
+struct K; fn f(k: K) { for _ in k {} }
+struct K; fn f(v: &mut Vec<K>) { v.sort(); }
+struct K; fn f(v: &[K]) { let _ = v.to_vec(); }
+struct K; fn f() { let _ = String::from(K); }
+struct K; fn f(s: &str) { let _: K = s.parse().unwrap(); }
+struct K; fn f(o: Option<K>) { let _ = o.unwrap_or_default(); }
+fn f(v: Vec<f64>) { let mut v = v; v.sort(); }
+fn f(v: Vec<u8>, i: i32) { let _ = v[i]; }
+struct K; fn f(v: &[K]) { let _ = v.contains(&K); }
+struct K; fn f(a: K, b: K) { let _ = std::cmp::max(a, b); }
+struct K; fn f() { let _: K = Default::default(); }
+fn f(a: &str, b: &str) -> String { a + b }
+fn f(a: &str) -> bool { !a }
+fn f(s: &str) -> char { s[0] }
+fn f(s: String) -> char { s[0] }
+fn f(v: [u8; 3], i: u8) -> u8 { v[i] }
+fn f(x: u8) -> u8 { x[0] }
+struct K; fn f(a: K, b: K) -> bool { a == b }
+fn f(a: String, b: String) -> String { a + b }
+fn f() -> Result<u8, String> { std::fs::read("a")?; Ok(1) }
+fn f(a: u32, b: u64) { let _c = a + b > 1; }
+fn f(a: f64) -> bool { a == 1 }
+fn f(a: u8, b: f32) -> bool { a < b }
+fn f() { let _ = 1 + 1.0; }

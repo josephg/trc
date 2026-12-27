@@ -432,6 +432,11 @@ pub struct Stats {
     pub reglocals: usize,
 }
 
+/// A comparison with 0 that was left out: the call `taker` gets the vector at `of` in place of what it would have made.
+pub struct Signs {
+    pub taker: usize,
+    pub of: Ref,
+}
 pub struct Cg<I> {
     pub code: Code,
     pub relocs: Vec<Reloc>,
@@ -439,6 +444,11 @@ pub struct Cg<I> {
     /// The last call with `SIMDC` that left a vector in the first register: which, the end of its code, and where it
     /// wrote it.
     pub vlast: (usize, usize, Ref),
+    /// x86-64: see `only_signs`.
+    pub signs: Option<Signs>,
+    /// x86-64: here AVX is certain and may be in use, so 16 bytes are done in its form too, see `x64::vexed`. Only
+    /// while the code of an instruction is made.
+    pub vex: bool,
     pub vecs: crate::vecs::Vecs,
     pub home: Vec<i32>, // per local: register, or !frame offset; i32::MAX if unused
     pub kinds: Vec<u8>,
@@ -517,6 +527,8 @@ pub struct Cg<I> {
     pub vregs: Option<u32>,             // a call of a variadic fn: how many vector registers it uses
     isa: std::marker::PhantomData<I>,
 }
+/// Up to so many bytes of vectors are copied without a loop.
+const WIDE_COPY: u32 = 256;
 impl<I: Send + Sync> Gen for Cg<I>
 where
     Cg<I>: Emit,
@@ -527,6 +539,8 @@ where
             win: false,
             out_align: 16,
             vlast: (0, 0, NOREF),
+            signs: None,
+            vex: false,
             vecs: Default::default(),
             insts: Default::default(),
             modes: false,
@@ -1556,6 +1570,7 @@ where
         self.free = self.temps() | Self::FTEMPS | self.extra | if b.ncalls != 0 { Self::ARGS } else { 0 };
         self.owner = [u32::MAX; 64];
         self.lazy = 0;
+        self.vex = false;
         self.fix.clear();
         self.cold.clear();
         self.rets.clear();
@@ -1625,6 +1640,7 @@ where
                 next = at(nd).min(new(nl));
             }
             self.cur = i as u32;
+            self.vex = self.vecs.safe(i);
             if self.vecs.clean(i) {
                 self.vec_end();
             }
@@ -1919,6 +1935,13 @@ where
                     } else if ins.x & WHOLE != 0 && l.size == 32 && self.vecs.safe(i) {
                         self.vec_mem(false, 0, 32, s, so + x[3] as i32);
                         self.vec_mem(true, 0, 32, d, d0 + x[1] as i32);
+                    } else if l.align() >= 32 && l.size % 32 == 0 && l.size <= WIDE_COPY && self.vecs.safe(i) {
+                        // Vectors of 32 bytes, which are read as such: after writes of 16 the processor waits long for
+                        // both halves.
+                        for at in (0..l.size as i32).step_by(32) {
+                            self.vec_mem(false, 0, 32, s, so + x[3] as i32 + at);
+                            self.vec_mem(true, 0, 32, d, d0 + x[1] as i32 + at);
+                        }
                     } else {
                         self.copy(d, d0 + x[1] as i32, s, so + x[3] as i32, l.size);
                     }
@@ -1982,6 +2005,8 @@ where
             }
             i += 1;
         }
+        // What follows does not belong to an instruction of which `vecs` knows, and the next fn may not have AVX.
+        self.vex = false;
         // Epilogue.
         let end = self.code.n as u32;
         for j in 0..self.rets.len() {

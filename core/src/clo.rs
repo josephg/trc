@@ -6,6 +6,7 @@ use super::{
     migrate::Part,
     *,
 };
+use crate::lex::Token;
 use crate::util::{retain_from, Buckets, Settled};
 
 /// A closure of the fn being checked. Its types may still be inferred.
@@ -153,7 +154,7 @@ const INF: u64 = 1 << 40;
 
 /// Is the closure at `tk` that of an `iter!`?
 pub(super) fn of_iter(g: &G, tk: u32) -> bool {
-    g.tok(tk - 2) == k::BANG && g.tok(tk - 3) & 63 == k::MACID && g.name(g.tok(tk - 3) >> 6) == "iter"
+    g.tok(tk - 2) == k::BANG && g.tok(tk - 3).kind() == k::MACID && g.name(g.tok(tk - 3).payload()) == "iter"
 }
 impl Fx<'_> {
     // ------------------------------------------------------------ callable types
@@ -224,7 +225,7 @@ impl Fx<'_> {
                     continue;
                 };
                 let a = self.env[i].args;
-                return Some(((tr - FNONCE) as u8 + 1, self.pair(a).1, self.proj(OUTPUT, a, self.p)));
+                return Some(((fn_rank(tr)) as u8 + 1, self.pair(a).1, self.proj(OUTPUT, a, self.p)));
             }
             return None;
         }
@@ -260,7 +261,7 @@ impl Fx<'_> {
     /// Fails if `t` is a closure of this body that is not `tr` because of what it does with its captures: where rustc
     /// says so.
     #[cold]
-    pub(super) fn wrong_kind(&self, mut tr: u32, t: Ty, tk: u32) {
+    pub(super) fn wrong_kind(&self, mut tr: TraitId, t: Ty, tk: u32) {
         let mut t = self.sh(t);
         // Behind a `&`, it has to be `Fn` for any of them.
         while mods(t) != 0 {
@@ -274,12 +275,12 @@ impl Fx<'_> {
             return;
         }
         let c = self.clo_of(t);
-        if c.kind == CORO || c.kind as u32 > tr - FNONCE {
+        if c.kind == CORO || c.kind as u32 > fn_rank(tr) {
             return;
         }
-        let (at, mode) = c.why[(FN - tr) as usize];
+        let (at, mode) = c.why[2 - fn_rank(tr) as usize];
         let (trait_, only) =
-            (["FnOnce", "FnMut", "Fn"][(tr - FNONCE) as usize], ["FnOnce", "FnMut"][c.kind as usize - 1]);
+            (["FnOnce", "FnMut", "Fn"][(fn_rank(tr)) as usize], ["FnOnce", "FnMut"][c.kind as usize - 1]);
         // One that is made before says itself what it is.
         if at == NONE || c.tok < tk && self.g.tok(c.tok - 1) != k::AND {
             fail(
@@ -291,8 +292,8 @@ impl Fx<'_> {
             );
         }
         // What a closure within it takes shows where that begins, what another body does at its end.
-        let (at, name) = if self.g.tok(at) & 63 == k::IDENT {
-            (at, self.g.name(self.g.tok(at) >> 6))
+        let (at, name) = if self.g.tok(at).kind() == k::IDENT {
+            (at, self.g.name(self.g.tok(at).payload()))
         } else if matches!(self.g.tok(at), k::OR | k::OROR)
             || [s::MOVE, s::ASYNC].iter().any(|w| self.g.tok(at) == kw(*w))
         {
@@ -324,7 +325,7 @@ impl Fx<'_> {
             && self.clo_of(t).lends != 0
     }
     #[inline(never)]
-    pub(super) fn fn_sel(&mut self, tr: u32, me: Ty, args: Ty) -> Pick {
+    pub(super) fn fn_sel(&mut self, tr: TraitId, me: Ty, args: Ty) -> Pick {
         let mut x = me;
         while mods(x) != 0 {
             x = self.deref_ty(x).1;
@@ -348,32 +349,30 @@ impl Fx<'_> {
         }
         let want = self.pair(args).1;
         match self.callable(me) {
-            Some((k, p, _)) if k as u32 > tr - FNONCE && self.same(p, want) != 0 => Pick::Builtin,
+            Some((k, p, _)) if k as u32 > fn_rank(tr) && self.same(p, want) != 0 => Pick::Builtin,
             _ => Pick::No,
         }
     }
     /// The most that is asked of the closure that goes where `want` is expected: `FNONCE`, `FNMUT`, `FN` or `NONE`.
     #[cold]
-    fn asked_kind(&mut self, want: Ty) -> u32 {
+    fn asked_kind(&mut self, want: Ty) -> Option<TraitId> {
         if want == NONE {
-            return NONE;
+            return None;
         }
         let w = self.sh(want);
         if self.dynamic(w) {
-            return self.callable(w).map_or(NONE, |(kind, ..)| FNONCE + kind as u32 - 1);
+            return self.callable(w).map(|(kind, ..)| FN_TRAITS[kind as usize - 1]);
         }
         if !self.is_var(w) {
-            return NONE;
+            return None;
         }
-        let mut most = NONE;
+        let mut most = None;
         for i in 0..self.pending.len() {
             let b = Bound { tr: self.pending[i].tr, args: self.pending[i].args };
-            if b.tr & BIND != 0 || b.tr.wrapping_sub(FNONCE) > FN - FNONCE || self.trself(b.tr, b.args) != w {
+            if !b.tr.is_trait() || !is_fn_trait(b.tr) || self.trself(b.tr.expect_trait(), b.args) != w {
                 continue;
             }
-            if most == NONE || most < b.tr {
-                most = b.tr;
-            }
+            most = most.max(b.tr.as_trait());
         }
         most
     }
@@ -381,7 +380,7 @@ impl Fx<'_> {
     /// `NONE`: `(|x| *x) as fn(&u32) -> u32`.
     #[inline]
     fn cast_to_fn(&mut self, tk: u32) -> Ty {
-        if matches!(self.g.tok(tk - 1) & 63, k::LP | k::LC | k::NTO) {
+        if matches!(self.g.tok(tk - 1).kind(), k::LP | k::LC | k::NTO) {
             self.cast_to_fn0(tk)
         } else {
             NONE
@@ -392,11 +391,11 @@ impl Fx<'_> {
         let g = self.g;
         let (mut l, mut r) = (tk - 1, 0);
         loop {
-            let open = g.tok(l) & 63;
+            let open = g.tok(l).kind();
             if !matches!(open, k::LP | k::LC | k::NTO) {
                 return NONE;
             }
-            let end = l + (g.tok(l) >> 6);
+            let end = l + g.tok(l).payload();
             // All of the group, and no tuple or statement.
             if r == 0 && self.has_semi(l + 1, end)
                 || r != 0 && end != r + 1
@@ -409,7 +408,7 @@ impl Fx<'_> {
                 l -= 1;
             }
             // A call, or the block of an `if`.
-            let before = g.tok(l) & 63;
+            let before = g.tok(l).kind();
             if open == k::LP && matches!(before, k::IDENT | k::MACID | k::RP | k::RB | k::GT | k::SHR | k::NTC)
                 || open == k::LC && !matches!(before, k::LP | k::LB | k::LC | k::NTO | k::COMMA | k::EQ)
             {
@@ -431,9 +430,9 @@ impl Fx<'_> {
     /// Is there a `;` from `q` to `end` that is not in a group?
     fn has_semi(&self, mut q: u32, end: u32) -> bool {
         while q < end {
-            match self.g.tok(q) & 63 {
+            match self.g.tok(q).kind() {
                 k::SEMI => return true,
-                k::LP | k::LB | k::LC | k::NTO => q += self.g.tok(q) >> 6,
+                k::LP | k::LB | k::LC | k::NTO => q += self.g.tok(q).payload(),
                 _ => {}
             }
             q += 1;
@@ -471,11 +470,11 @@ impl Fx<'_> {
         while i < todo.len() {
             let b = todo[i];
             i += 1;
-            if b.tr >= OPQ {
+            if b.tr.as_operator().is_some() {
                 continue;
             }
-            if b.tr & BIND != 0 {
-                if b.tr != BIND | OUTPUT {
+            if !b.tr.is_trait() {
+                if b.tr != Asks::item(OUTPUT) {
                     continue;
                 }
                 let (a, r) = self.pair(b.args);
@@ -491,20 +490,20 @@ impl Fx<'_> {
                 }
                 continue;
             }
-            if self.trself(b.tr, b.args) != w {
+            if self.trself(b.tr.expect_trait(), b.args) != w {
                 continue;
             }
-            if b.tr.wrapping_sub(FNONCE) <= FN - FNONCE {
+            if is_fn_trait(b.tr) {
                 let p = self.pair(b.args).1;
                 if ps.is_none_or(|q| self.norm(q, false) & LOCAL != 0 && self.norm(p, false) & LOCAL == 0) {
                     ps = Some(p);
                 }
                 continue;
             }
-            if b.tr < NBT || i > 1000 {
+            if b.tr.as_trait().is_some_and(|tr| tr < NBT) || i > 1000 {
                 continue;
             }
-            let t = self.g.traits[b.tr as usize];
+            let t = self.g.traits[b.tr.expect_trait()];
             if t.ns == 0 {
                 continue;
             }
@@ -523,13 +522,13 @@ impl Fx<'_> {
     /// Fn `f` used as a value: its type arguments are at `ltl[gv..]`.
     pub(super) fn fn_value(&mut self, f: usize, gv: u32, tk: u32) -> E {
         let fun = self.g.fns[f];
-        if fun.tr != 0 || fun.nb != 0 {
+        if !fun.home.is_own() || fun.nb != 0 {
             self.oblige_call(f, gv);
         }
         let l: Vec<Ty> = (gv..gv + fun.np as u32)
             .map(|i| self.norm(self.ltl[i as usize], false))
             .collect();
-        if f as u32 == self.g.traits[CLONE as usize].f0 {
+        if f as u32 == self.g.traits[CLONE].f0 {
             // It has no code: `|x| x.clone()`.
             let (t, u) = (l[0], self.ptr_to(l[0], REF));
             return self.closure_with(tk, false, &[u], t, ND, |s, v| {
@@ -572,7 +571,7 @@ impl Fx<'_> {
     pub(super) fn method_value(&mut self, ty: Ty, name: u32, tk: u32) -> E {
         let ty = self.sh(ty);
         let (ps, ret) = (vec![ty; if name == s::WNEG { 1 } else { 2 }], ty);
-        if self.t() & 63 == k::LP {
+        if self.t().kind() == k::LP {
             // Called at once.
             let mut l = [E::new(ty, Unit); 2];
             let ns = std::mem::replace(&mut self.nostruct, false);
@@ -796,7 +795,7 @@ impl Fx<'_> {
     fn closure_mark(&mut self, t: Ty) -> Ty {
         let g = self.g;
         let mut p = self.clo_of(t).tok;
-        while g.tok(p) & 63 == k::KW {
+        while g.tok(p).kind() == k::KW {
             p += 1;
         }
         if g.tok(p) != k::OR {
@@ -805,9 +804,9 @@ impl Fx<'_> {
         p += 1;
         let (nothing, mut marks, mut n) = (Sig { n: 1, ..Default::default() }, vec![], 0);
         for param in 0.. {
-            while !matches!(g.tok(p) & 63, k::COLON | k::COMMA | k::OR | k::OROR | k::EOF) {
-                p += if matches!(g.tok(p) & 63, k::LP | k::LB | k::LC) {
-                    (g.tok(p) >> 6) + 1
+            while !matches!(g.tok(p).kind(), k::COLON | k::COMMA | k::OR | k::OROR | k::EOF) {
+                p += if matches!(g.tok(p).kind(), k::LP | k::LB | k::LC) {
+                    g.tok(p).payload() + 1
                 } else {
                     1
                 };
@@ -902,7 +901,7 @@ impl Fx<'_> {
                 return r.typed(w);
             }
         }
-        if self.env.iter().any(|b| b.tr & BIND != 0) && self.at_field_end() && self.said_same(w, f) {
+        if self.env.iter().any(|b| !b.tr.is_trait()) && self.at_field_end() && self.said_same(w, f) {
             let L(p, o) = self.temp(e).v() else { return e };
             return E::new(w, L(p, o));
         }
@@ -915,23 +914,26 @@ impl Fx<'_> {
         let g = self.g;
         let mut q = self.p;
         if q == self.tail {
-            while !matches!(g.tok(q) & 63, k::RC | k::SEMI | k::EOF) {
-                q += if matches!(g.tok(q) & 63, k::LP | k::LB | k::LC) {
-                    g.tok(q) >> 6
+            while !matches!(g.tok(q).kind(), k::RC | k::SEMI | k::EOF) {
+                q += if matches!(g.tok(q).kind(), k::LP | k::LB | k::LC) {
+                    g.tok(q).payload()
                 } else {
                     0
                 } + 1;
             }
         }
-        g.tok(q - 2) == k::DOT || g.tok(q - 1) & 63 == k::RC && g.tok(q - 3) == k::DOT
+        g.tok(q - 2) == k::DOT || g.tok(q - 1).kind() == k::RC && g.tok(q - 3) == k::DOT
     }
     /// Does a bound say of an associated type that it is `w`, and the only impl that it is `f`? `where Back:
     /// Backend<Layout = T>`. Only a field is asked
     /// that: its type was read where nobody knew of the bound.
     fn said_same(&self, w: Ty, f: Ty) -> bool {
-        self.env.iter().filter(|b| b.tr & BIND != 0 && b.args & LOCAL == 0).any(|b| {
+        self.env.iter().filter(|b| !b.tr.is_trait() && b.args & LOCAL == 0).any(|b| {
             let (a, t) = self.g.pair(b.args);
-            t == w && (a | f) & LOCAL == 0 && !self.g.hasp(a) && self.g.type_by_impl(b.tr & !BIND, a, &[], 0) == Some(f)
+            t == w
+                && (a | f) & LOCAL == 0
+                && !self.g.hasp(a)
+                && self.g.type_by_impl(b.tr.expect_item(), a, &[], 0) == Some(f)
         })
     }
     /// An operator whose left operand has a type not known yet. As in rustc nothing follows until it is, not even that
@@ -973,7 +975,7 @@ impl Fx<'_> {
         if self.on() {
             self.binops.push((self.p - 1, self.binat));
         }
-        self.oblige(OPQ + o as u32, args, self.p - 1);
+        self.oblige(Asked::Operator(o).into(), args, Written::before(self.p));
         if o == op::REM {
             if let Some(x) = self.rems.0.iter().find(|x| x.0 == self.p - 1) {
                 return E::new(ty, S(self.frem(x.1, a, b)));
@@ -1004,12 +1006,9 @@ impl Fx<'_> {
             return own;
         }
         let Some(t) = traits.get(o as usize) else { return false };
-        let tr = self.lang(*t);
-        if tr == 0 {
-            return false;
-        }
+        let Some(tr) = self.lang_trait(*t) else { return false };
         let args = self.tuple(&[x, y]);
-        let r = self.item_ty(Bound { tr, args }, s::OUTPUT, tk);
+        let r = self.item_ty(Bound { tr: tr.into(), args }, s::OUTPUT, tk);
         self.casts.push((x, at, NONE));
         self.unify(r, out)
     }
@@ -1038,7 +1037,7 @@ impl Fx<'_> {
     /// type?
     fn others_compare(&mut self, o: u8, t: Ty) -> bool {
         let g = self.g;
-        let tr = self.lang(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD });
+        let tr = self.lang_tr(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD });
         let of_others = |t: Ty| {
             let mut l = g.impls_for(tr, t, || None);
             std::iter::from_fn(move || l.next(g))
@@ -1204,15 +1203,15 @@ impl Fx<'_> {
         }
         let f = &g.fns[self.cur as usize];
         // What a trait says of `Self` is not looked at.
-        if f.of_trait().is_some() && f.tr & IMPLF == 0 {
+        if f.of_trait().is_some() && !f.home.is_impl() {
             return true;
         }
         [f.igt & !GC, if f.gt != 0 { f.gt & !GC } else { f.sig }]
             .into_iter()
             .filter(|q| *q != 0)
             .any(|mut q| {
-                while !matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EOF) {
-                    if g.tok(q) == kw(s::CONST) && matches!(g.tok(q - 1) & 63, k::COLON | k::PLUS | k::LB | k::KW) {
+                while !matches!(g.tok(q).kind(), k::LC | k::SEMI | k::EOF) {
+                    if g.tok(q) == kw(s::CONST) && matches!(g.tok(q - 1).kind(), k::COLON | k::PLUS | k::LB | k::KW) {
                         return true;
                     }
                     q += 1;
@@ -1307,6 +1306,9 @@ impl Fx<'_> {
             self.ltl.extend(l);
             return self.call(f as usize, base, 0, ND, gv, want);
         }
+        if let (true, Some((_, params, _))) = (self.telling, self.callable(ty)) {
+            self.note_taken_closure(ty, params);
+        }
         // It may be the type of a fn, but then nobody can call that.
         let gives = if let Lt::FnPtr(l, _) = self.lk_any(ty) {
             let l = self.elems(l);
@@ -1384,7 +1386,7 @@ impl Fx<'_> {
             }
         };
         let ns = std::mem::replace(&mut self.nostruct, false);
-        let end = self.p + (self.t() >> 6);
+        let end = self.p + self.t().payload();
         self.p += 1;
         let ps = self.elems(ps);
         if c && !self.is_win(ty) {
@@ -1481,8 +1483,8 @@ impl Fx<'_> {
         }
     }
     /// The path at the cursor names a member of trait `tr`.
-    pub(super) fn fn_member(&self, tr: u32) {
-        if tr.wrapping_sub(FNONCE) <= FN - FNONCE && !self.fn_methods() {
+    pub(super) fn fn_member(&self, tr: TraitId) {
+        if is_fn_trait(tr) && !self.fn_methods() {
             self.g.needs(self.p - 1, crate::mac::FNTR);
         }
     }
@@ -1490,7 +1492,7 @@ impl Fx<'_> {
     /// the arguments become a tuple.
     #[cold]
     fn call_own(&mut self, mut e: E) -> Option<E> {
-        let (tk, end) = (self.p, self.p + (self.t() >> 6));
+        let (tk, end) = (self.p, self.p + self.t().payload());
         let (mut n, mut q) = (0, tk + 1);
         while q < end {
             n += 1;
@@ -1505,12 +1507,12 @@ impl Fx<'_> {
                     let a = self.tuple(&[u, l]);
                     let old = std::mem::replace(&mut self.spec, true);
                     self.fuel = FUEL;
-                    let is = self.may(tr, a, 0);
+                    let is = self.may(tr.into(), a, 0);
                     self.spec = old;
                     if !is {
                         continue;
                     }
-                    self.oblige(tr, a, tk);
+                    self.oblige(tr.into(), a, Written::at(tk));
                     self.poll(false);
                     let base = self.args.len();
                     if self.tl_on && tr != FNONCE {
@@ -1553,12 +1555,12 @@ impl Fx<'_> {
     /// ends in one.
     #[inline]
     pub(super) fn has_clo(&self) -> bool {
-        matches!(self.t() & 63, k::LC | k::NTO | k::MACID)
+        matches!(self.t().kind(), k::LC | k::NTO | k::MACID)
             || matches!(self.t(), x if x == kw(s::UNSAFE) || x == kw(s::IF) || x == kw(s::MATCH))
             || self.at_clo()
             || self.t() == k::PATH && self.mac_by_path()
             || self.peek(1) == k::PATH
-                && (self.peek(2) & 63 == k::MACID || self.peek(3) == k::PATH && self.mac_by_path())
+                && (self.peek(2).kind() == k::MACID || self.peek(3) == k::PATH && self.mac_by_path())
     }
     #[cold]
     #[inline(never)]
@@ -1568,22 +1570,22 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn at_clo(&self) -> bool {
         let t = self.t();
-        if matches!(t & 63, k::LP | k::AND | k::ANDAND) {
+        if matches!(t.kind(), k::LP | k::AND | k::ANDAND) {
             return self.at_clo_in(self.p);
         }
         t == k::OR
             || t == k::OROR
-            || t & 63 == k::KW
+            || t.kind() == k::KW
                 && (t == kw(s::MOVE) || t == kw(s::CONST) && self.const_clo(self.p) || self.async_clo(self.p))
     }
     /// Is the cursor at `(.., |x| ..)`? The first element of a tuple is seen by `has_clo`.
     #[inline]
     pub(super) fn holds_clo(&self) -> bool {
-        self.t() & 63 == k::LP && self.tuple_has_clo()
+        self.t().kind() == k::LP && self.tuple_has_clo()
     }
     #[cold]
     fn tuple_has_clo(&self) -> bool {
-        let end = self.p + (self.t() >> 6);
+        let end = self.p + self.t().payload();
         let mut q = self.p;
         while q < end {
             if self.at_clo_in(q + 1) {
@@ -1601,7 +1603,7 @@ impl Fx<'_> {
     pub(super) fn at_clo_in(&self, mut q: u32) -> bool {
         loop {
             let t = self.g.tok(q);
-            if matches!(t & 63, k::LP | k::AND | k::ANDAND) || t == kw(s::MUT) {
+            if matches!(t.kind(), k::LP | k::AND | k::ANDAND) || t == kw(s::MUT) {
                 q += 1;
             } else {
                 break;
@@ -1667,9 +1669,9 @@ impl Fx<'_> {
         let mut due = true;
         loop {
             let t = g.tok(q);
-            match t & 63 {
+            match t.kind() {
                 k::LP | k::LB | k::LC | k::NTO => {
-                    q += (t >> 6) + 1;
+                    q += t.payload() + 1;
                     due = false;
                     continue;
                 }
@@ -1690,9 +1692,9 @@ impl Fx<'_> {
                 k::OR if due => {
                     q += 1;
                     while g.tok(q) != k::OR {
-                        match g.tok(q) & 63 {
+                        match g.tok(q).kind() {
                             k::OROR => {}
-                            k::LP | k::LB | k::LC => q += g.tok(q) >> 6,
+                            k::LP | k::LB | k::LC => q += g.tok(q).payload(),
                             k::RP | k::EOF => break,
                             k::LT => {
                                 q = g.skip_angles(q);
@@ -1705,7 +1707,7 @@ impl Fx<'_> {
                 }
                 k::OROR if due => {}
                 k::ARROW => {
-                    while g.tok(q) & 63 != k::LC && g.tok(q) & 63 != k::EOF {
+                    while g.tok(q).kind() != k::LC && g.tok(q).kind() != k::EOF {
                         q += 1;
                     }
                     continue;
@@ -1722,7 +1724,7 @@ impl Fx<'_> {
                 }
                 k::KW if t == kw(s::AS) => {
                     q += 1;
-                    while matches!(g.tok(q) & 63, k::STAR | k::AND | k::ANDAND | k::LIFE)
+                    while matches!(g.tok(q).kind(), k::STAR | k::AND | k::ANDAND | k::LIFE)
                         || g.tok(q) == kw(s::CONST)
                         || g.tok(q) == kw(s::MUT)
                     {
@@ -1737,7 +1739,8 @@ impl Fx<'_> {
                     due = false;
                 }
                 k::IDENT..=k::BSTR => {
-                    due = t & 63 == k::KW && !matches!(t >> 6, s::SELF | s::SELFTY | s::AWAIT | s::TRUE | s::FALSE)
+                    due =
+                        t.kind() == k::KW && !matches!(t.payload(), s::SELF | s::SELFTY | s::AWAIT | s::TRUE | s::FALSE)
                 }
                 _ => due = true,
             }
@@ -1855,15 +1858,15 @@ impl Fx<'_> {
     fn param_off(&mut self) -> bool {
         let (q, r) = crate::collect::attrs(self.g, self.p);
         self.p = q;
-        if matches!(self.t() & 63, k::OR | k::COMMA) {
+        if matches!(self.t().kind(), k::OR | k::COMMA) {
             self.err("expected something after this attribute");
         }
         if r & crate::collect::OFF == 0 {
             return false;
         }
-        while !matches!(self.t() & 63, k::OR | k::COMMA | k::EOF) {
-            match self.t() & 63 {
-                k::LP | k::LB | k::LC | k::NTO => self.p += self.t() >> 6,
+        while !matches!(self.t().kind(), k::OR | k::COMMA | k::EOF) {
+            match self.t().kind() {
+                k::LP | k::LB | k::LC | k::NTO => self.p += self.t().payload(),
                 k::PATH if self.at_lt(1) => {
                     self.p = self.g.skip_angles(self.p + 1);
                     continue;
@@ -1890,7 +1893,7 @@ impl Fx<'_> {
             }
         }
         let fixed = self.eat(kw(s::STATIC));
-        let flow = g.tok(tk - 1) & 63 == k::RB && self.marked(tk);
+        let flow = g.tok(tk - 1).kind() == k::RB && self.marked(tk);
         if fixed && !flow {
             fail(tk, "closures cannot be static");
         }
@@ -1907,7 +1910,7 @@ impl Fx<'_> {
         let asked = if self.tl_on && !flow {
             self.asked_kind(want)
         } else {
-            NONE
+            None
         };
         let (eps, mut eret) = if flow {
             let l = self.expected_flow(want);
@@ -1927,7 +1930,7 @@ impl Fx<'_> {
             if self.half_or == self.p {
                 self.p += 1;
             } else {
-                if self.t() & 63 == k::LP && self.g.tok(self.p - 1) == kw(s::MOVE) {
+                if self.t().kind() == k::LP && self.g.tok(self.p - 1) == kw(s::MOVE) {
                     self.err(if self.g.feature("move_expr") {
                         "unsupported: `move(..)` as an expression"
                     } else {
@@ -1947,7 +1950,7 @@ impl Fx<'_> {
                 pats.push(self.p);
                 loop {
                     let t = self.t();
-                    match t & 63 {
+                    match t.kind() {
                         k::COLON | k::COMMA | k::OR | k::OROR => break,
                         k::LP | k::LB | k::LC => {
                             self.group_skip();
@@ -1995,7 +1998,7 @@ impl Fx<'_> {
         let block = self.t() == k::ARROW;
         let ret = if self.eat(k::ARROW) {
             let t = self.ty();
-            if self.t() & 63 != k::LC {
+            if self.t().kind() != k::LC {
                 self.err("expected `{`");
             }
             if let Some(e) = eret {
@@ -2107,21 +2110,21 @@ impl Fx<'_> {
         if !self.is_var(w) {
             return false;
         }
-        let asy = self.lang(La::ASYNC_ONCE);
+        let asy = self.lang_trait(La::ASYNC_ONCE);
         let mut once = false;
         for i in 0..self.pending.len() {
             let (tr, args) = (self.pending[i].tr, self.pending[i].args);
-            if tr & BIND != 0 || tr >= OPQ || self.trself(tr, args) != w {
+            if !tr.is_trait() || tr.as_operator().is_some() || self.trself(tr.expect_trait(), args) != w {
                 continue;
             }
-            if tr == FNONCE || asy != 0 && tr == asy {
+            if tr == FNONCE || asy.is_some_and(|asy| tr == asy) {
                 once = true;
                 continue;
             }
             // Also not if a trait may ask for more.
-            if tr.wrapping_sub(FNONCE) <= FN - FNONCE
+            if is_fn_trait(tr)
                 || self.async_fns(tr)
-                || tr >= NBT && self.g.traits[tr as usize].ns != 0
+                || tr.as_trait().is_some_and(|tr| tr >= NBT && self.g.traits[tr].ns != 0)
             {
                 return false;
             }
@@ -2139,8 +2142,8 @@ impl Fx<'_> {
     /// What the future of an `async` closure is expected to give, if `want` is expected and that says it returns `ret`.
     #[cold]
     fn expected_out(&mut self, want: Ty, ret: Option<Ty>) -> Option<Ty> {
-        let fut = self.g.traits[self.lang(La::FUTURE) as usize].t0;
-        let once = self.lang(La::ASYNC_ONCE);
+        let fut = self.g.traits[self.lang_tr(La::FUTURE)].t0;
+        let once = self.lang_trait(La::ASYNC_ONCE);
         let l: Vec<Bound> =
             if want != NONE && self.dynamic(self.sh(want)) || ret.is_some_and(|r| self.dynamic(self.sh(r))) {
                 self.env.clone()
@@ -2149,14 +2152,14 @@ impl Fx<'_> {
             };
         let l: Vec<Bound> = self.pending.iter().map(|o| Bound { tr: o.tr, args: o.args }).chain(l).collect();
         for b in l {
-            if b.tr >= OPQ || b.tr & BIND == 0 {
+            if b.tr.as_item().is_none() {
                 continue;
             }
             let (a, r) = self.pair(b.args);
-            if b.tr == BIND | fut && ret.is_some_and(|r| self.sh(r) == self.sh(a)) {
+            if b.tr == Asks::item(fut) && ret.is_some_and(|r| self.sh(r) == self.sh(a)) {
                 return Some(r);
             }
-            if once != 0 && want != NONE && b.tr == BIND | self.g.traits[once as usize].t0 && {
+            if want != NONE && once.is_some_and(|once| b.tr == Asks::item(self.g.traits[once].t0)) && {
                 let f = self.pair(a).0;
                 self.sh(f) == self.sh(want)
             } {
@@ -2170,10 +2173,10 @@ impl Fx<'_> {
     fn marked(&self, tk: u32) -> bool {
         let g = self.g;
         let mut e = tk - 1;
-        while g.tok(e) & 63 == k::RB {
+        while g.tok(e).kind() == k::RB {
             let Some(b) = (e.saturating_sub(4096)..e)
                 .rev()
-                .find(|b| g.tok(*b) & 63 == k::LB && *b + (g.tok(*b) >> 6) == e)
+                .find(|b| g.tok(*b).kind() == k::LB && *b + g.tok(*b).payload() == e)
             else {
                 return false;
             };
@@ -2191,11 +2194,10 @@ impl Fx<'_> {
     #[cold]
     fn expected_flow(&mut self, want: Ty) -> [Ty; 3] {
         let mut r = [NONE; 3];
-        let tr = self.lang(La::COROUTINE);
-        if want == NONE || tr == 0 {
+        let Some(tr) = self.lang_trait(La::COROUTINE).filter(|_| want != NONE) else {
             return r;
-        }
-        let (w, t0) = (self.sh(want), self.g.traits[tr as usize].t0);
+        };
+        let (w, t0) = (self.sh(want), self.g.traits[tr].t0);
         let env: Vec<Bound> = if self.dynamic(w) { self.env.clone() } else { vec![] };
         let l: Vec<Bound> = self
             .pending
@@ -2206,7 +2208,8 @@ impl Fx<'_> {
         for b in l {
             let (it, a) = match b.tr {
                 x if x == tr => (0, b.args),
-                x if x == BIND | t0 || x == BIND | t0 + 1 => (x - (BIND | t0) + 1, self.pair(b.args).0),
+                x if x == Asks::item(t0) => (1, self.pair(b.args).0),
+                x if x == Asks::item(t0 + 1) => (2, self.pair(b.args).0),
                 _ => continue,
             };
             let (me, arg) = self.pair(a);
@@ -2235,9 +2238,11 @@ impl Fx<'_> {
             }
             let q = if g.tok(q) == kw(s::MUT) { q + 1 } else { q };
             let nt = g.tok(q);
-            if nt & 63 == k::IDENT && matches!(g.tok(q + 1), k::COLON | k::COMMA | k::OR | k::OROR) && s.binds(nt >> 6)
+            if nt.kind() == k::IDENT
+                && matches!(g.tok(q + 1), k::COLON | k::COMMA | k::OR | k::OROR)
+                && s.binds(nt.payload())
             {
-                let n = s.bsym(q, nt >> 6);
+                let n = s.bsym(q, nt.payload());
                 s.bound_at = q;
                 s.push_var(n, ptys[i], vals[i]);
                 if s.tl_on {
@@ -2255,7 +2260,7 @@ impl Fx<'_> {
                         },
                     ));
                     // What the closure is for says its types, but a lifetime that is written here holds as well.
-                    let named = |q: u32| g.tok(q) & 63 == k::LIFE && g.tok(q) >> 6 != s::UNDERSCORE;
+                    let named = |q: u32| g.tok(q).kind() == k::LIFE && g.tok(q).payload() != s::UNDERSCORE;
                     if !free && g.tok(q + 1) == k::COLON && (q + 2..g.skip_ty(q + 2)).any(named) {
                         s.tl.told(s.tl.nodes.len() as u32 - 1, q + 2);
                     }
@@ -2279,7 +2284,7 @@ impl Fx<'_> {
                         x.2 = at;
                     }
                 }
-                if !matches!(s.t() & 63, k::COLON | k::COMMA | k::OR | k::OROR) {
+                if !matches!(s.t().kind(), k::COLON | k::COMMA | k::OR | k::OROR) {
                     s.err("expected `|`");
                 }
             }
@@ -2295,9 +2300,9 @@ impl Fx<'_> {
     #[cold]
     fn unmarked_closure(&self, tk: u32) -> bool {
         let g = self.g;
-        !(g.tok(tk - 1) & 63 == k::RB
-            && g.tok(tk - 2) & 63 == k::IDENT
-            && g.name(g.tok(tk - 2) >> 6) == "rustc_inherit_overflow_checks")
+        !(g.tok(tk - 1).kind() == k::RB
+            && g.tok(tk - 2).kind() == k::IDENT
+            && g.name(g.tok(tk - 2).payload()) == "rustc_inherit_overflow_checks")
     }
     /// A closure whose body `f` compiles, given the places of the parameters.
     pub(super) fn closure_with(
@@ -2329,9 +2334,9 @@ impl Fx<'_> {
             }
 
             self.tl.rest = NONE;
-            match std::mem::replace(&mut self.tl.asked_kind, NONE) {
-                FNONCE => self.tl.once.push(self.tl.own),
-                FNMUT => self.tl.changing.push(self.tl.own),
+            match self.tl.asked_kind.take() {
+                Some(FNONCE) => self.tl.once.push(self.tl.own),
+                Some(FNMUT) => self.tl.changing.push(self.tl.own),
                 _ => {}
             }
             self.tl.put(
@@ -2487,11 +2492,12 @@ impl Fx<'_> {
             kind: if coro { self.coro.kind } else { 0 },
             params: 0,
             ret: 0,
-            kept: std::ptr::null(),
+            kept: None,
             own: NOWN,
             up: NONE,
             asy: coro && self.coro.asy,
             nth: 0,
+            sibling: 0,
             lends: 0,
         });
         for p in &self.pclos[n0..] {
@@ -3634,13 +3640,8 @@ impl Fx<'_> {
         // move of the reference.
         if self.wide {
             let nth = self.pclos.len() as u32;
-            if let Some(x) = self
-                .g
-                .all(&self.g.clos)
-                .map(|i| &self.g.clos[i])
-                .find(|x| x.own == self.cur && x.nth == nth)
-            {
-                kind = x.kind;
+            if let Some(c) = self.g.nth_closure(self.cur, nth) {
+                kind = self.g.clos[c as usize].kind;
             }
         }
         if self.dr {
@@ -4195,7 +4196,7 @@ impl Fx<'_> {
         // Back to the parentheses, and in front of these to the name.
         let end = self.p - 1;
         let mut q = end - 1;
-        while g.tok(q) & 63 != k::LP || q + (g.tok(q) >> 6) != end {
+        while g.tok(q).kind() != k::LP || q + g.tok(q).payload() != end {
             q -= 1;
         }
         let name = (q.saturating_sub(64)..q)
@@ -4242,7 +4243,9 @@ impl Fx<'_> {
                 continue;
             }
             if !self.wide {
+                let up = g.clos[c.id as usize].up;
                 let x = g.clos.at(c.id as usize);
+                x.sibling = l[..n].iter().filter(|c| g.clos[c.id as usize].up == up).count() as u32;
                 (x.own, x.nth) = (
                     self.cur,
                     if self.cur == NOWN {
@@ -4267,6 +4270,10 @@ impl Fx<'_> {
             x.lends = if c.lends == NONE { 0 } else { c.lends };
             (x.caps, x.ncaps, x.kind, x.params, x.ret) = (caps0, caps.len() as u32, c.kind, params, ret);
             x.real = if real == caps { caps0 } else { g.tylist.extend(&real) };
+        }
+        if !self.wide && self.cur != NOWN && g.fns[self.cur as usize].np != 0 && !l.is_empty() {
+            let of = l.iter().enumerate().map(|(n, c)| ((self.cur, n as u32), c.id));
+            g.first_clos.lock().unwrap().extend(of);
         }
         for c in &mut l {
             std::mem::swap(&mut self.b, &mut c.body);

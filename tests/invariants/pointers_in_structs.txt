@@ -1,0 +1,28 @@
+#head
+#![allow(warnings)] use std::{any::Any,marker::PhantomData}; fn any<T>()->T{todo!()}
+#[derive(Clone,Copy)] struct Pt<'a>(PhantomData<&'a u8>); struct Fr<'w,'s>(&'w u8,&'s u8); struct Mt<'w,T:?Sized>(&'w mut T); struct Cx<'a,'b>(&'a mut u8,&'b u8); struct Sc<'a>(&'a u8); struct Wd; struct Dw<'w>(&'w mut Wd); trait Rf:Any{} trait Pr{} trait Em{} struct Rg;
+struct Id; type Cf=fn(&Sc,&mut Cx); type Eh=fn(String,Id);
+struct Rc{ins:fn(&mut Wd,&dyn Pr,&Rg),app:fn(Dw,&dyn Pr),con:fn(Fr)->bool,rf:for<'w> fn(Fr<'w,'_>)->Option<&'w dyn Rf>,rm:for<'w> fn(Fr<'w,'_>)->Option<Mt<'w,dyn Rf>>,me:fn(&mut dyn Rf,&mut dyn Em),ru:unsafe fn(Dw<'_>)->Option<Mt<'_,dyn Rf>>,up:unsafe fn(Dw)}
+fn gc(a:&Sc,b:&mut Cx){} fn gd<C:Clone>(a:&Sc,b:&mut Cx){} unsafe fn dp<T>(p:Pt<'_>){} enum Cb{Cu(Cf),De} impl Cb{fn gl()->Cf{gc} fn cl<C:Clone>()->Self{Cb::Cu(gd::<C>)}}
+struct Rs{it:for<'a> unsafe fn(Pt<'a>)->Box<dyn Iterator<Item=u8>+'a>,dr:Option<for<'a> unsafe fn(Pt<'a>)>}
+fn hd(a:String,b:Id){} fn wh(f:Eh){} fn rq(d:fn(u8,&mut Dw),u:fn(&mut u8)->&mut u8){}
+fn main() {}
+#end
+ok: #2021 fn f() { let r=Rc{ins:|w,r,g|{},app:|w,r|{},con:|e|true,rf:|e|None,rm:|e|None,me:|r,m|{},ru:|e|None,up:|w|{}}; }
+ok: #2021 fn f<T:Rf>() { let r=Rc{ins:|w,r,g|{},app:|mut w,r|{let x=&mut w;},con:|e|{*e.0==1},rf:|e|{let x:&T=any(); None},rm:|e|unsafe{None},me:|r,m|{let c=r; },ru:|e|{unsafe{None}},up:|w|{let x=w.0;}}; }
+ok: #2021 fn f() { let c:Cf=gc; let d:Cf=gd::<u8>; let e=Cb::Cu(gc); let g=Cb::cl::<u8>(); let h=Cb::gl(); let i=Cb::Cu(Cb::gl()); let j:Cf=Cb::gl(); }
+ok: #2021 fn f(b:&Cb)->Cf { match b { Cb::Cu(f)=>*f, Cb::De=>gc } }
+ok: #2021 fn f(b:&Cb,s:&Sc,c:&mut Cx) { let f=match b { Cb::Cu(f)=>*f, Cb::De=>Cb::gl() }; f(s,c); f(s,c); (Cb::gl())(s,c); }
+ok: #2021 fn f(o:Option<Cf>)->Cf { o.unwrap_or(gc) } fn g(o:Option<Cf>)->Cf { o.unwrap_or_else(Cb::gl) } fn h(o:Option<Cf>)->Cf { o.unwrap_or_else(||gc) }
+ok: #2021 fn f()->Rs { Rs{it:|p|Box::new(std::iter::empty()),dr:Some(dp::<u8>)} }
+ok: #2021 fn it<'a>(p:Pt<'a>)->Box<dyn Iterator<Item=u8>+'a>{Box::new(std::iter::empty())} fn f(c:bool)->Rs { Rs{it:it,dr:c.then_some(dp::<u8>)} }
+ok: #2021 fn f(c:bool)->Rs { let d=if c {Some(dp::<u8> as for<'a> unsafe fn(Pt<'a>))} else {None}; Rs{it:|p|Box::new(std::iter::empty()),dr:d} }
+ok: #2021 fn f(c:bool,o:Option<unsafe fn(Pt<'_>)>)->Rs { Rs{it:|p|Box::new(std::iter::empty()),dr:o} }
+ok: #2021 fn f() { wh(hd); wh(|a,b|{}); rq(|a,w|{},|x|x); fn u(x:&mut u8)->&mut u8{x} rq(|a,w|{},u); }
+ok: #2021 struct Hk{f:Vec<Eh>} fn f(h:&mut Hk,e:Eh) { h.f.push(e); h.f.push(hd); h.f.extend([hd as Eh]); }
+ok: #2021 fn f(m:&mut std::collections::HashMap<u8,Cf>) { m.insert(1,gc); m.entry(1).or_insert(gd::<u8>); *m.get_mut(&1).unwrap()=gc; }
+ok: #2021 fn ob(f:fn(Box<dyn Fn(&dyn Rf,Dw)+Send+Sync>)->u8){} fn f() { ob(|g|1); fn t(g:Box<dyn Fn(&dyn Rf,Dw)+Send+Sync>)->u8{1} ob(t); let b:Box<dyn Fn(&dyn Rf,Dw)+Send+Sync>=Box::new(|r,w|{}); t(b); }
+ok: #2021 struct Sy<F>(F); impl<F:for<'w> Fn(Fr<'w,'_>)->Option<&'w u8>> Sy<F>{fn r(&self){}} fn sf<'w>(f:Fr<'w,'_>)->Option<&'w u8>{None} fn f() { Sy(sf).r(); Sy(|f:Fr|->Option<&u8>{None}); }
+ok: #2021 const K:Cf=gc; static T:Rs=Rs{it:|p|Box::new(std::iter::empty()),dr:Some(dp::<u8>)}; fn f() { let k=K; let t=&T; let i=t.it; let d=t.dr; }
+ok: #2021 fn mk(f:Cf)->Cb{Cb::Cu(f)} fn f() { mk(gc); mk(gd::<String>); mk(Cb::gl()); mk(|a,b|{}); mk(match any::<Option<Cf>>() {Some(x)=>x,None=>gc}); }
+ok: #2021 trait Co{const B:Cb; fn cb()->Cb{Cb::cl::<u8>()} } impl Co for u8{const B:Cb=Cb::Cu(gc); fn cb()->Cb{Cb::Cu(|s,c|{})}}

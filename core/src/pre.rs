@@ -302,9 +302,18 @@ impl G {
     pub fn keys_of(&self, tag: u32) -> impl Iterator<Item = &[u32; 5]> {
         self.old.keys.iter().filter(move |k| k[0] == tag)
     }
+    /// Object `i`, of the image or another crate, is `x` in this program. For those who write files.
+    pub fn change_object(&self, i: usize, x: Obj) {
+        self.changed_objs.get_mut().insert(i as u32, Box::new(x));
+    }
     /// Object `i`.
     #[inline]
     pub fn ob(&self, i: usize) -> &Obj {
+        if !self.changed_objs.is_empty() {
+            if let Some(x) = self.changed_objs.get(&(i as u32)) {
+                return x;
+            }
+        }
         let p = unsafe { AtomicPtr::from_ptr(self.objs.spot(i) as *mut *mut Obj) }.load(Acquire);
         if p.is_null() {
             self.old_ob(i)
@@ -412,7 +421,11 @@ impl G {
         }
         let k = next(CON);
         if let Some(i) = self.made(k).or_else(|| self.made_now(k)) {
-            *self.consts.at(i as usize) = c;
+            let x = self.consts.at(i as usize);
+            // Each of the ways to read a body has numbers of its own, and nobody reads one twice the same way, but
+            // where the first time did not end.
+            debug_assert!(x.state != 2, "a constant that others may use is written again");
+            *x = c;
             return i;
         }
         let i = self.consts.extend(&[c]);
@@ -656,7 +669,7 @@ impl G {
         self.old.notes.lock().unwrap().push((i, flags));
     }
     /// The IR of fn, closure or const `i`, if the image has it and it is right for this program.
-    pub fn old_ir(&self, kind: usize, i: u32) -> Option<*const crate::ir::Kept> {
+    pub fn old_ir(&self, kind: usize, i: u32) -> Option<&'static crate::ir::Kept> {
         let o = &*self.old;
         let of = if kind == WIDEIR { 1 } else { 1 + kind };
         let p = o.parts.iter().rfind(|p| p.from[of] <= i)?;
@@ -671,11 +684,16 @@ impl G {
             return None;
         }
         // Two threads may do the same: either will do.
+        Some(self.stays(k))
+    }
+    /// Puts it in the arena.
+    fn stays(&self, k: crate::ir::Kept) -> &'static crate::ir::Kept {
         let p = self.arena.alloc(std::mem::size_of_val(&k).div_ceil(8)) as *mut crate::ir::Kept;
+        // SAFETY: there is room for it, nobody else has it, and the arena stays.
         unsafe {
             p.write(k);
+            &*p
         }
-        Some(p)
     }
     /// What `Inl::flat` finds for fn or closure `f`: `None`: the image does not know that for this program.
     pub fn old_flat(&self, f: u32, wide: bool) -> Option<Option<&'static crate::ir::Kept>> {
@@ -692,15 +710,7 @@ impl G {
         if k.lib & DEPENDS != 0 && mask & CHECKS != 0 {
             return None;
         }
-        Some(if n == 0 {
-            None
-        } else {
-            Some(unsafe {
-                let p = self.arena.alloc(std::mem::size_of_val(&k).div_ceil(8)) as *mut crate::ir::Kept;
-                p.write(k);
-                &*p
-            })
-        })
+        Some((n != 0).then(|| self.stays(k)))
     }
     /// The line and column of token `q`, if the image knows them.
     #[inline]
@@ -719,7 +729,13 @@ impl G {
     pub fn to_image(&self) -> [Vec<u8>; 11] {
         let mut l: Vec<(Key, u32)> = self.old.made.lock().unwrap().iter().map(|(k, i)| (*k, *i)).collect();
         l.extend(self.strs.lock().unwrap().iter().map(|(k, o)| ([STR, k.0, k.1 as u32, 0], *o)));
-        l.extend(self.vtabs.lock().unwrap().iter().map(|(k, o)| ([VTABLE, k.0, k.1, k.2], *o)));
+        l.extend(
+            self.vtabs
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(k, o)| ([VTABLE, k.0, k.1.map_or(NONE, crate::keys::Asks::bits), k.2], *o)),
+        );
         l.extend(
             self.paths
                 .lock()
@@ -860,8 +876,7 @@ pub fn make<C: crate::cg::Gen + 'static>(
             match &*g.module_path(x.module) {
                 "std::backtrace_rs::symbolize::gimli" => g.name(x.name) != "fmt",
                 "std::backtrace_rs::symbolize" => {
-                    x.tr & IMPLF != 0
-                        && g.name(g.traits[g.timpls[(x.tr & !IMPLF) as usize].tr as usize].name) == "Display"
+                    x.home.is_impl() && g.name(g.traits[g.timpls[x.home.expect_impl() as usize].tr].name) == "Display"
                 }
                 _ => false,
             }
@@ -1010,27 +1025,24 @@ pub fn make<C: crate::cg::Gen + 'static>(
         ir.push(0);
         // Those with their small callees in them, by fn, by closure, and by fn for arguments without a size.
         let (nf, nc) = (g.fns.len() - from[1] as usize, g.clos.len() - from[2] as usize);
-        let second = |i: usize| {
-            g.wbodies
-                .lock()
-                .unwrap()
-                .get(&(from[1] + i as u32))
-                .and_then(|k| k.now())
-                .map_or(std::ptr::null(), |k| k as *const crate::ir::Kept)
-        };
+        let second = |i: usize| g.wbodies.lock().unwrap().get(&(from[1] + i as u32)).and_then(|k| k.now());
         let kept = |i: usize| {
             if i < nf {
-                g.gbodies.raw_get(from[1] + i as u32)
+                g.body(from[1] + i as u32)
             } else if i < nf + nc {
                 g.clos[from[2] as usize + i - nf].kept
             } else {
                 second(i - nf - nc)
             }
         };
-        let mut flats = vec![1usize; nf + nc + nf];
+        // `None`: not looked at yet.
+        let mut flats: Vec<Option<Option<&'static crate::ir::Kept>>> = vec![None; nf + nc + nf];
         // Bodies that were not needed before may be read here.
         loop {
-            let l: Vec<usize> = (0..flats.len()).filter(|i| flats[*i] == 1 && kept(*i) as usize > 2).collect();
+            let l: Vec<_> = (0..flats.len())
+                .filter(|i| flats[*i].is_none())
+                .filter_map(|i| Some((i, kept(i)?)))
+                .collect();
             if l.is_empty() {
                 break;
             }
@@ -1039,7 +1051,7 @@ pub fn make<C: crate::cg::Gen + 'static>(
                 l.len(),
                 |_| crate::inline::Inl::new(g),
                 |inl, j| {
-                    let i = l[j];
+                    let (i, body) = l[j];
                     let wide = i >= nf + nc;
                     let f = if i < nf {
                         from[1] + i as u32
@@ -1048,25 +1060,22 @@ pub fn make<C: crate::cg::Gen + 'static>(
                     } else {
                         (from[2] as usize + i - nf) as u32 | CLOF
                     };
-                    guard(|| inl.flat(f, unsafe { &*kept(i) }, wide))
-                        .unwrap_or(None)
-                        .map_or(0, |p| p as *const crate::ir::Kept as usize)
+                    guard(|| inl.flat(f, body, wide)).unwrap_or(None)
                 },
             );
-            for (i, p) in l.into_iter().zip(r) {
-                flats[i] = p;
+            for ((i, _), p) in l.into_iter().zip(r) {
+                flats[i] = Some(p);
             }
         }
-        let mut one = |k: *const crate::ir::Kept, i: usize| {
-            if k as usize > 2 {
-                let flat = flats.get(i).map_or(0, |p| *p & !1) as *const crate::ir::Kept;
-                let mut put = |k: *const crate::ir::Kept, flat| {
-                    let k = unsafe { &*k };
+        let mut one = |k: Option<&'static crate::ir::Kept>, i: usize| {
+            if let Some(k) = k {
+                let flat = flats.get(i).copied().flatten().flatten();
+                let mut put = |k: &crate::ir::Kept, flat| {
                     toks.extend(k.at.iter().map(|a| a.tok));
                     toks.push(k.def);
                     k.pack(ir, &mut notes, flat)
                 };
-                let flat = if flat.is_null() { 0 } else { put(flat, 0) };
+                let flat = flat.map_or(0, |flat| put(flat, 0));
                 put(k, flat)
             } else {
                 0

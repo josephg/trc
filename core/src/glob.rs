@@ -12,11 +12,11 @@
 //! | `variants`, `fields`               |            | `Def`; `Adt::variants` and `fields` are where a run begins |
 //! | `fns`                              | `Func`     | `Def`, `Tk::FnDef`, `Instance::f`, `CodeRef` |
 //! | `consts` and statics               | `Konst`    | `Def`, `KInst::c`, `Obj::own` |
-//! | `aliases`, `traits`                |            | `Def`; of a trait also `Bound::tr`, `Func::tr` (+ 1) |
+//! | `aliases`, `traits`                |            | `Def`; of a trait also `Bound::tr`, `Func::home`  |
 //! | `atys` associated and opaque types | `AType`    | `Def`, `Tk::Proj` |
 //! | `bounds`                           | `Bound`    | `b0` and `nb` of an item: a run |
 //! | `impls`, of any kind, in the text  | `Impl`     | `Func::imp` (+ 1), by `G::impl_at` |
-//! | `timpls`, of traits                | `TImpl`    | `Impl::id`, `Sel::im` (+ 1), `Func::tr` with `IMPLF` |
+//! | `timpls`, of traits                | `TImpl`    | `Impl::id`, `Chosen::im`, `Func::home`               |
 //! | `insts` fns for certain types      | `Instance` | `CodeRef`, index of `pbatch` |
 //! | `kinsts` constants likewise        | `KInst`    | `kmap` |
 //! | `clos` closures                    | `Clo`      | `Tk::Closure`, `Instance::f` with `CLOF` |
@@ -33,8 +33,7 @@
 //! - `CodeRef`, what a call or a pointer to a fn refers to: a fn or an instance, for example. It is a type of its own.
 //!   `Reloc::target` is that or an object, and says in its upper 2 bits what is meant, see `cg::RelocTarget`;
 //! - `Instance::f`: a fn, `CLOF` and a closure (`closure_in`), or below `NBF` one that the compiler makes, as `FDROP`;
-//! - `Func::tr`: the trait that declares it + 1 (`Func::of_trait`), or `IMPLF` and an index in `timpls`;
-//! - `Bound::tr`: a trait, or `BIND` and an associated type; `AType::tr`: a trait, or `OPAQUE` and a fn;
+//! - `Bound::tr`: a trait or an associated type, see `keys::Asked`;
 //! - `vis`: a module, with `LEAK` or without;
 //! - owners in `Names`: a module, `TYOWN` and a type, `TROWN` and a trait; see there for `BLOCK`, `HEAD`, `SCOPE`,
 //!   `EXT`.
@@ -45,10 +44,12 @@
 //! needsdrop.rs, calls.rs (how values are passed), insts.rs (instances and code), assoc.rs (associated types),
 //! traits.rs (which impl it is), lookup.rs (names and what is visible), heads.rs (generics in the text), ids.rs (the
 //! hash tables), builtin.rs (what the compiler knows by number), fail.rs (errors).
-pub use crate::{builtin::*, calls::*, fail::*, ids::*, insts::CodeRef, layouts::*, lookup::*, traits::*, types::*};
-use crate::{layout::*, lex::*, mac::*, util::*};
+pub use crate::{
+    builtin::*, calls::*, fail::*, ids::*, insts::CodeRef, keys::*, layouts::*, lookup::*, traits::*, types::*,
+};
+use crate::{column::Column, layout::*, lex::*, mac::*, util::*};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8};
 use std::sync::Mutex;
 
 /// In the token of a generic parameter list: there is a `const` in it.
@@ -251,7 +252,7 @@ pub struct Func {
     pub igt: u32,
     pub gt: u32, // generics of the impl and of the fn: token of `<`, or 0
 
-    pub tr: u32, // fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0
+    pub home: HomeBits,
     pub b0: u32,
     pub nb: u16, // bounds: the impl's, then its own
     pub nig: u16,
@@ -305,16 +306,10 @@ pub struct TestFn {
     /// Column behind the name.
     pub end: usize,
 }
-/// In `Func::tr` and `Konst::tr`: of an impl of a trait, an index in `timpls`.
-pub const IMPLF: u32 = 1 << 31;
 /// In `G::patsym`: the name of a method with an unusual `self`, see `G::odd_self`.
 pub const ODD: u8 = 4;
 /// In `G::patsym`: a name of our core that leads to types that need drop.
 pub const DROPS: u8 = 128;
-/// In `AType::tr`.
-pub const OPAQUE: u32 = 1 << 31;
-/// `Bound::tr` of `Trait<Item = Type>`: BIND | item, with `args` the tuple (trait reference, type).
-pub const BIND: u32 = 1 << 30;
 /// In `Instance::f`: a closure.
 pub const CLOF: u32 = 1 << 31;
 /// The number of the closure that `f` in `Instance::f` is, or `None` for a fn.
@@ -327,18 +322,18 @@ pub fn closure_in(f: u32) -> Option<u32> {
     }
 }
 impl Func {
+    /// Is it in no impl for a type, but free or in a trait?
+    pub fn has_no_type(&self) -> bool {
+        self.self_ty == NONE
+    }
     /// Made by a `derive`: it has no text, its struct or enum is that of `self_ty`, which one it is says `name`.
     pub fn derived(&self) -> bool {
         self.body != 0 && self.import != 0
     }
     /// The trait that declares this fn.
     #[inline]
-    pub fn of_trait(&self) -> Option<u32> {
-        if self.tr != 0 && self.tr & IMPLF == 0 {
-            Some(self.tr - 1)
-        } else {
-            None
-        }
+    pub fn of_trait(&self) -> Option<TraitId> {
+        self.home.as_trait()
     }
 }
 /// A trait's parameter 0 is `Self`. Its fns, consts and types are consecutive in their tables. Bounds: `ns`
@@ -402,13 +397,13 @@ impl Trait {
     }
 }
 /// Associated type of a trait, with the bounds on it.
-/// Also an opaque type, the `impl Trait` in the result of a fn: `tr` is OPAQUE | fn, `tok` where it is, `name` the one
+/// Also an opaque type, the `impl Trait` in the result of a fn: `of` says of which, `tok` where it is, `name` the one
 /// before it in the same result, + 1, and `hid` the type that the body returns, + 1, once that is checked, or of an
 /// item of a trait its default, see `Fx::default_type`. Its arguments are the tuple of all parameters of the fn.
 #[derive(Clone, Copy)]
 pub struct AType {
     pub name: u32,
-    pub tr: u32,
+    pub of: GiverBits,
     pub tok: u32, // after the name
     pub b0: u32,
     pub nb: u32,
@@ -429,20 +424,20 @@ pub struct AType {
 /// `args: tr`. `args` is `Self`, or the tuple `(Self, parameters..)` if the trait has any.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Bound {
-    pub tr: u32,
+    pub tr: Asks,
     pub args: Ty,
 }
 /// Impl of a trait, over its own parameters. `items`: start in `G::iitems` of its definition of each fn, const and type
 /// (+ 1) of the trait, or 0.
 #[derive(Default, Clone, Copy)]
 pub struct TImpl {
-    pub tr: u32,
+    pub tr: TraitId,
     pub args: Ty,
     pub np: u32,
     pub b0: u32,
     pub nb: u32,
     pub items: u32,
-    pub next: u32,
+    pub head: u32, // `HEAD | G::head` of the type that it is for
     pub tok: u32,
     pub neg: bool,  // `impl !Trait`, of an auto trait: others are not listed
     pub part: bool, // `default impl`: implements nothing and is not listed; those that specialize it have its items
@@ -465,16 +460,24 @@ impl TImpl {
 #[derive(Clone, Copy)]
 pub struct TItem {
     pub def: Def,
-    pub tr: u32,
-    pub next: u32,
+    pub tr: TraitId,
+    pub name: u32,
     pub n: u32, // how many there are from here on
 }
-/// `Sel::im`: it holds for a `dyn` type because that is what it is.
-pub const VIRT: u32 = u32::MAX;
-/// Memoised `G::select` for concrete types: impl + 1 and its arguments (a tuple).
+/// The impl that proves something of concrete types, and its arguments (a tuple), see `G::select`.
+#[derive(Clone, Copy)]
+pub struct Chosen {
+    /// In `G::timpls`.
+    pub im: u32,
+    pub iargs: Ty,
+    /// What it is for: the arguments of the trait.
+    pub args: Ty,
+}
+/// Memoised: what is known of `args: tr`. Only traits.rs reads it, others ask `G::select`. `im`: 0 if it does not hold,
+/// `VIRT` if it does without an impl, else that one + 1.
 #[derive(Clone, Copy)]
 pub struct Sel {
-    pub tr: u32,
+    pub tr: TraitId,
     pub args: Ty,
     pub im: u32,
     pub iargs: Ty,
@@ -494,12 +497,13 @@ pub struct Clo {
     pub kind: u8,
     pub params: Ty,
     pub ret: Ty,
-    pub kept: *const crate::ir::Kept,
-    pub konst: bool, // `const || ..`
-    pub up: u32,     // the closure around it, or `NONE`
-    pub asy: bool,   // the future of an `async` closure
-    pub own: u32,    // the fn it is in, `NOWN` in a second body
-    pub nth: u32,    // of the closures there
+    pub kept: Option<&'static crate::ir::Kept>,
+    pub konst: bool,  // `const || ..`
+    pub up: u32,      // the closure around it, or `NONE`
+    pub asy: bool,    // the future of an `async` closure
+    pub own: u32,     // the fn it is in, `NOWN` in a second body
+    pub nth: u32,     // of the closures there
+    pub sibling: u32, // how many of those before it are in the same closure, or in none like it: a part of its name
     // of an `async` closure: does its future refer to what it holds? Of the future: that closure + 1, for which there
     // is room behind the fields (`G::room`)
     pub lends: u32,
@@ -537,7 +541,7 @@ pub struct Konst {
     pub holds: u8, // see `ceval::holds`
 
     pub igt: u32,
-    pub tr: u32,
+    pub home: HomeBits,
     pub np: u32,
     pub b0: u32,
     pub nb: u32,  // as in `Func`; with parameters, only instances have a value
@@ -727,6 +731,7 @@ pub struct G {
     pub sees: Phase<crate::shared::Sees>,
     pub lists: Option<crate::shared::One<crate::shared::Lists>>,
     pub env: Option<&'static crate::project::Env>,
+    pub orders: std::sync::Arc<crate::opts::Given>,
     /// See `Job::only_lib`.
     pub only_lib: bool,
     /// In a project: see `shared::Codes`. By instance, what is known of its code; what all of that refers to:
@@ -744,6 +749,11 @@ pub struct G {
     pub own_cells: Mutex<Vec<(u32, u32)>>,
     /// By declared fn: the number of its import in this program, if that is one of a project. Else `Func::import`.
     pub numbers: Phase<HashMap<u32, u32, Bh>>,
+    /// By declared fn, or static `| attr::OWN`, of any crate below: what `Func::import` would say if only this program
+    /// had the row. Of a project: see `G::connect`.
+    pub connected: Phase<HashMap<u32, u32, Bh>>,
+    /// Objects of others that are something else in this program, see `G::change_object`.
+    pub changed_objs: Phase<HashMap<u32, Box<Obj>, Bh>>,
     /// See `Job::drops`: found too late.
     pub late_drops: AtomicBool,
     pub files: crate::load::Files,
@@ -772,7 +782,7 @@ pub struct G {
     pub fns: VArr<Func>,
     pub consts: VArr<Konst>,
     pub aliases: VArr<Alias>,
-    pub traits: VArr<Trait>,
+    pub traits: VArr<Trait, TraitId>,
     pub atys: VArr<AType>,
     pub bounds: VArr<Bound>,
     pub impls: VArr<Impl>,
@@ -781,6 +791,9 @@ pub struct G {
     /// Items of impls: name and definition, of a type the token of its value; and where it is visible.
     pub assoc: VArr<(u32, Def, u32)>,
     pub timpls: VArr<TImpl>,
+    /// By impl of a trait the next one in its list, + 1. A column of its own: in a project other crates enter theirs
+    /// while a row is read. Only `G::list_impl` writes it, and `G::next_impl` reads it.
+    pub impl_links: VArr<u32>,
     pub iitems: VArr<Def>,
     /// Where the value of an associated type in an impl is, a token: such a `Def` has its number here, as positions
     /// have more bits than there is room for.
@@ -788,6 +801,8 @@ pub struct G {
     /// Per symbol: list of the trait items with that name in `titems` (index + 1).
     pub tsym: VArr<u32>,
     pub titems: VArr<TItem>,
+    /// The same for trait items of one name: `G::list_item`, `G::next_item`.
+    pub item_links: VArr<u32>,
     pub cands: VArr<Cand>,
     pub crowds: crate::crowd::Crowds,
     /// See `Fx::at_rest`; `Order`, in bodies.rs.
@@ -798,8 +813,8 @@ pub struct G {
     pub patsym: VArr<u8>,
 
     // ---- Types, and what is known of each: these have the index of its base in `tys`.
-    pub tys: VArr<Tk>,
-    pub tylist: VArr<Ty>,
+    pub tys: Hot<Tk>,
+    pub tylist: Hot<Ty>,
     pub tymap: crate::shared::One<Ids<16>>,
     /// Per type: bit 0 if a generic parameter occurs in it, bit 1: see `canon`. Once bit 2 is set, 3 and 4 say if it is
     /// `Copy`, `Clone`. Bit 5: contains a `Proj`. Bit 6: contains a closure. Bit 7: contains a struct or enum that is
@@ -814,11 +829,11 @@ pub struct G {
     pub lxs: VArr<LxKept>,
     /// Per type: `nd` + 1, or 0 if not known yet, in the lowest two bits; above them the same for `has_glue`,
     /// `cells` and `flat`. One atomic byte; workers that race write the same.
-    pub nds: VArr<u8>,
+    pub nds: Column<AtomicU8>,
     /// The same for `inner`.
-    pub inners: VArr<u32>,
+    pub inners: Column<AtomicU32>,
     /// See `G::tail`; 0: not asked yet.
-    pub tails: VArr<u8>,
+    pub tails: Column<AtomicU8>,
     /// Per type, memoised (`publish`): `drop_target` + 1. The second is for `pre::quiet`.
     pub dtarget: [VArr<u64>; 2],
     /// Per type, memoised: the address of the list `dyn_bounds`.
@@ -837,11 +852,13 @@ pub struct G {
     pub pbatch: VArr<crate::link::Batch>,
     pub clos: VArr<Clo>,
     /// IR of generic fns, indexed by fn.
-    pub gbodies: VArr<*const crate::ir::Kept>,
+    pub gbodies: VArr<usize>,
     /// The second bodies of generic fns, see `Fx::wide`, made by whoever needs one first.
-    pub wbodies: crate::shared::One<Mutex<HashMap<u32, std::sync::Arc<crate::waits::Slot>>>>,
+    pub wbodies: crate::shared::One<Mutex<HashMap<u32, std::sync::Arc<crate::waits::Slot<crate::ir::Kept>>>>>,
     /// The closures of second bodies: (fn, number there).
     pub wclos: crate::shared::One<Mutex<HashMap<(u32, u32), u32>>>,
+    /// The closures of first bodies, of those fns that may have a second one. For those of the image see `nth_closure`.
+    pub first_clos: crate::shared::One<Mutex<HashMap<(u32, u32), u32>>>,
     pub done: crate::shared::One<[crate::inline::Done; 4]>,
     pub arena: VArr<u64>,
     pub sels: VArr<Sel>,
@@ -857,9 +874,9 @@ pub struct G {
     // ---- Constants, and the objects with their bytes.
     pub kinsts: VArr<KInst>,
     pub kmap: crate::shared::One<Ids>,
-    pub kbodies: VArr<*const crate::ir::Kept>,
+    pub kbodies: VArr<Option<&'static crate::ir::Kept>>,
     /// The IR of `const fn`s that constants have called.
-    pub cbodies: crate::shared::One<Mutex<std::collections::HashMap<(u32, bool), usize>>>,
+    pub cbodies: crate::shared::One<Mutex<std::collections::HashMap<(u32, bool), &'static crate::ir::Kept>>>,
     /// Instances of constants by the numbers that they depend on, see `ceval::depends`.
     pub cnums: crate::shared::One<Mutex<std::collections::HashMap<(u32, Vec<i64>), u32>>>,
     /// Statics that have an object but no value yet, see `ceval::settle`.
@@ -867,7 +884,7 @@ pub struct G {
     pub objs: VArr<*const Obj>,
     pub objlock: crate::shared::One<Mutex<()>>,
     pub strs: crate::shared::One<Mutex<HashMap<(u32, bool), u32, Bh>>>,
-    pub vtabs: crate::shared::One<Mutex<HashMap<(Ty, u32, Ty), u32>>>,
+    pub vtabs: crate::shared::One<Mutex<HashMap<(Ty, Option<Asks>, Ty), u32>>>,
     /// Objects that stand for the code of a fn, and the way back.
     pub fnobjs: crate::shared::One<Mutex<(Vec<(u32, CodeRef)>, HashMap<CodeRef, u32, Bh>)>>,
     /// Objects that stand for the slot where the loader puts the address of a static from an `extern` block, and that
@@ -974,7 +991,7 @@ pub struct G {
     pub put_off: Mutex<Vec<u32>>,
     /// Auto traits of types in which there are opaque ones, asked for in bodies: token, trait, type, bounds in scope.
     /// See `leaked`.
-    pub leaks: std::sync::Mutex<Vec<(u32, u32, Ty, Vec<Bound>)>>,
+    pub leaks: std::sync::Mutex<Vec<(u32, Asks, Ty, Vec<Bound>)>>,
 
     // ---- Noted while the items are read, for checks that come later.
     /// Tokens of lifetimes named in bodies.
@@ -1005,8 +1022,9 @@ pub struct G {
     pub odds: Mutex<Vec<(u32, Ty, Ty)>>,
     /// Items of impls for a type with an associated type in it, which is not known yet.
     pub selfj: Mutex<Vec<Def>>,
+    pub headers: Mutex<crate::decls::HeadersOfImpls>,
     /// Traits and the aliases that stand for them.
-    pub stands: Phase<Vec<(u32, u32)>>,
+    pub stands: Phase<Vec<(TraitId, TraitId)>>,
     /// The attributes about lints: name and end.
     pub lintat: Mutex<Vec<(u32, u32)>>,
     /// The names of macros in `#[doc = name!()]`.
@@ -1120,4 +1138,29 @@ impl G {
             _ => None,
         }
     }
+}
+crate::zeroed! {
+    Module { block veiled bare name tok parent globs open }
+    Glob { target vis next }
+    Field { name ty off vis }
+    Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants nvariants gt lt np f0 nf wh
+        b0 nb forever drop vis asks nasks }
+    Variant { name adt disc fields nfields tok kind state dflt open }
+    Func { name module self_ty sig body params nparams ret import igt gt home b0 nb nig nib np has_self sized cabi win vari
+        unsaf asyn inner konst track anon opaques intr inl imp forever still gives abi vis feat }
+    Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
+    Clo { tok st caps inner at real ncaps kind params ret kept konst up asy own nth sibling lends }
+    Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt home np b0 nb vis import tls }
+    Alias { module tok ty state gt lt np bad dy }
+    Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
+    AType { name of tok b0 nb hid end gt np w0 nw rlx sized al }
+    TImpl { tr args np b0 nb items head tok neg part konst rlx dfl par }
+    KInst { c args scalar over holds val obj }
+    TItem { def tr name n }
+    Cand { def next }
+    Bound { tr args }
+    Sel { tr args im iargs }
+    Instance { f args depth }
+    Import { module up sym tok name vis flags }
+    Step { up sym tok }
 }

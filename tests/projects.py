@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""tests/projects.py DERUST [TIMES] [-j N] [--plan FILE]: small projects, each compiled in one process (docs/design/engine.md) TIMES times (5) by one thread and by N (8), also in other orders.
+Each of its programs has to say what it should, and to be the same file every time. Needs nothing but the compiler: a build with debug assertions checks itself by this too."""
+import argparse
+import os
+import random
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+# Per project its crates: name, "lib" or "bin", what it needs, its text, what the program has to print, and maybe more options.
+PROJECTS = {
+    # A declaration of a library is another fn or static in each program that has one of that name.
+    "links": [
+        (
+            "below",
+            "lib",
+            [],
+            'extern "C" { fn who_am_i() -> i32; static WHOSE: i32; }\n'
+            "pub fn who() -> i32 { unsafe { who_am_i() } }\npub fn whose() -> i32 { unsafe { WHOSE } }\n"
+            "pub fn any<T: Into<i32>>(x: T) -> i32 { unsafe { who_am_i() + x.into() } }",
+            None,
+        ),
+        *(
+            (
+                f"p{i}",
+                "bin",
+                ["below"],
+                f'#[no_mangle] extern "C" fn who_am_i() -> i32 {{ {i} }}\n#[no_mangle] static WHOSE: i32 = {i * 100};\n'
+                'fn main() { println!("{} {} {}", below::who(), below::whose(), below::any(1u8)); }',
+                f"{i} {i * 100} {i + 1}",
+            )
+            for i in range(1, 9)
+        ),
+    ],
+    # Many crates at once enter items and impls in the same lists, and ask for them.
+    "lists": [
+        ("base", "lib", [], "pub trait Shown { fn shown(&self) -> u32; fn len(&self) -> u32 { self.shown() } }", None),
+        *(
+            (
+                f"l{i}",
+                "lib",
+                ["base"],
+                "".join(
+                    f"pub struct S{k}(pub u32);\nimpl base::Shown for S{k} {{ fn shown(&self) -> u32 {{ self.0 + {k} }} }}\n"
+                    f"impl base::Shown for Box<S{k}> {{ fn shown(&self) -> u32 {{ (**self).shown() * 2 }} }}\n"
+                    f"pub trait T{k} {{ fn shown_{k}(&self) -> u32; fn push(&self) -> u32 {{ self.shown_{k}() + 1 }} }}\n"
+                    f"impl T{k} for S{k} {{ fn shown_{k}(&self) -> u32 {{ base::Shown::len(self) }} }}\n"
+                    for k in range(40)
+                )
+                + "pub fn sum() -> u32 { use base::Shown; let mut v = Vec::new(); v.push(0);\n"
+                + "".join(f"v.push(S{k}(1).push() + Box::new(S{k}(1)).shown());\n" for k in range(40))
+                + "v.iter().sum() }",
+                None,
+            )
+            for i in range(24)
+        ),
+        (
+            "sums",
+            "bin",
+            [f"l{i}" for i in range(24)],
+            "fn main() { println!(\"{}\", " + " + ".join(f"l{i}::sum()" for i in range(24)) + "); }",
+            str(24 * sum((1 + k) + 1 + 2 * (1 + k) for k in range(40))),
+        ),
+    ],
+    # Macros by many paths, and expansions while other crates are read.
+    "macros": [
+        *(
+            (
+                f"m{i}",
+                "lib",
+                [f"m{i - 1}"] if i % 6 else [],
+                f"#[macro_export] macro_rules! add{i} {{ ($x:expr) => {{ {{ #[allow(unused_parens)] let y = ($x); y + {i} }} }} }}\n"
+                + (f"pub use m{i - 1}::add{i - 1} as before;\n" if i % 6 else "")
+                + "mod inner { #[allow(unused_imports)] pub(crate) use crate::own; }\n"
+                + "#[macro_export] macro_rules! own { ($($x:expr),*) => { 0 $(+ $x)* } }\n"
+                + "".join(f"pub fn f{k}() -> u32 {{ inner::own!(add{i}!({k}), {'before!(1)' if i % 6 else '1'}) }}\n" for k in range(30))
+                + "pub fn sum() -> u32 { " + " + ".join(f"f{k}()" for k in range(30)) + " }",
+                None,
+            )
+            for i in range(24)
+        ),
+        (
+            "calls",
+            "bin",
+            [f"m{i}" for i in range(24)],
+            "fn main() { println!(\"{}\", " + " + ".join(f"m{i}::sum()" for i in range(24)) + "); }",
+            str(sum(k + i + (1 + i - 1 if i % 6 else 1) for i in range(24) for k in range(30))),
+        ),
+    ],
+    # What the options say of lints and names in `cfg` is for one crate, whoever comes first: `;` behind an expression in a macro is an error, but not in what cargo
+    # takes from a registry, and only one crate knows the name `there`.
+    "options": [
+        (
+            f"o{i}",
+            "lib",
+            [],
+            "macro_rules! last { ($x:expr) => { $x }; ($x:expr, $($y:expr),+) => { u32::max($x, last!($($y),*)); }; }\n"
+            "pub fn f() -> u32 { let _ = cfg!(there); last!(1, 2, 3) }"
+            if i % 2
+            else "#![deny(warnings)]\npub fn f() -> u32 { let _ = cfg!(there); 4 }",
+            None,
+            ["--cap-lints", "allow"] if i % 2 else ["--check-cfg", "cfg(there)"],
+        )
+        for i in range(8)
+    ]
+    + [("all", "bin", [f"o{i}" for i in range(8)], "fn main() { println!(\"{}\", " + " + ".join(f"o{i}::f()" for i in range(8)) + "); }", "28")],
+    # A crate that is given and never named, as those for tests only: rustc does not even load it. Its impls leave open which type is meant, so another go is without it.
+    "unnamed": [
+        ("other", "lib", [], "pub struct V(pub u32);\nimpl PartialEq<V> for u32 { fn eq(&self, o: &V) -> bool { *self == o.0 } }", None),
+        ("near", "lib", [], "pub fn some() -> Vec<u32> { (0..1000).collect() }", None),
+        ("names", "bin", ["other"], 'fn main() { println!("{}", 5u32 == other::V(5)); }', "true"),
+        ("not", "bin", ["other", "near"], 'fn main() { assert_eq!(near::some().iter().sum::<u32>(), (0..1000).sum()); println!("same"); }', "same"),
+    ],
+    # `Self::L { .. }` in an impl of a trait: whether that is a variant was asked with a number that is no type. Alone nothing was found; here it was read far behind the table of types (clap, nu-ansi-term).
+    "variants": [
+        ("near", "lib", [], "pub enum E<S> { T, L { u: S } }\nimpl<S: Clone> Clone for E<S> { fn clone(&self) -> Self { match self { Self::L { u } => Self::L { u: u.clone() }, Self::T => Self::T } } }", None),
+        ("clones", "bin", ["near"], 'use near::E; struct W(E<u32>); trait Make { type Out; fn make(&self) -> Self::Out; } struct P { x: u32 }\nimpl Make for W { type Out = P; fn make(&self) -> P { match self.0.clone() { E::L { u } => Self::Out { x: u }, E::T => Self::Out { x: 0 } } } }\nfn main() { println!("{}", W(E::L { u: 5 }).make().x); }', "5"),
+    ],
+}
+
+
+def plan(crates, at):
+    """The text of the plan for `DERUST_WORLD`, the crates written to `at`."""
+    lines, number = [], {c[0]: i for i, c in enumerate(crates)}
+    below = {}
+    for name, kind, needs, text, _, *more in crates:
+        (at / f"{name}.rs").write_text(text)
+        below[name] = sorted({n for d in needs for n in [d, *below[d]]}, key=number.get)
+        words = ["--crate-name", name, "--edition=2021", str(at / f"{name}.rs"), "--crate-type", kind, "--out-dir", str(at)]
+        words += ["--emit=metadata,link" if kind == "lib" else "--emit=link", "-C", f"metadata={name}", "-C", f"extra-filename=-{name}"]
+        words += [w for options in more for w in options]
+        words += ["-L", f"dependency={at}", *(w for d in needs for w in ("--extern", f"{d}={at}/lib{d}-{d}.rmeta"))]
+        head = ["L" if kind == "lib" else "P", " ".join(str(number[n]) for n in below[name])]
+        lines.append("\x1f".join([*head, "\x1d" + str(at), *words]))
+    return "\n".join(lines) + "\n"
+
+
+def shuffled(plan, seed):
+    """The same calls in another order, each still behind those that it needs."""
+    lines = [x.split("\x1f") for x in plan.split("\n") if x]
+    needs = [{int(n) for n in x[1].split()} for x in lines]
+    chance, order = random.Random(seed), []
+    while len(order) < len(lines):
+        order.append(chance.choice([i for i in range(len(lines)) if i not in order and needs[i] <= set(order)]))
+    place = {old: new for new, old in enumerate(order)}
+    return "".join("\x1f".join([lines[i][0], " ".join(str(place[n]) for n in sorted(needs[i])), *lines[i][2:]]) + "\n" for i in order)
+
+
+def build(derust, file, options):
+    """Compiles all of a plan. What went wrong, or nothing."""
+    env = {**os.environ, "DERUST_WORLD": str(file), "RUSTC_BOOTSTRAP": "1"}  # for `-Z`
+    try:
+        r = subprocess.run([derust, "x.rs", *options], env=env, capture_output=True, text=True, errors="replace", timeout=120)
+    except subprocess.TimeoutExpired:
+        return "hangs"
+    said = r.stderr + r.stdout
+    if r.returncode != 0 or "panicked at" in said:
+        at = max(said.find("panicked at") - 80, 0)
+        return f"exit {r.returncode}\n{said[at:at + 600]}"
+
+
+def compare(name, programs, first):
+    """`programs`: (file, what it has to print or None). `first` keeps the files of the first time."""
+    bad = []
+    for file, says in programs:
+        if not file.exists():
+            bad.append(f"{name}: {file.name} is not there")
+            continue
+        if says is not None:
+            out = subprocess.run([file], capture_output=True, text=True, timeout=10).stdout.strip()
+            if out != says:
+                bad.append(f"{name}: {file.name} says {out!r}, not {says!r}")
+        if first.setdefault(file, file.read_bytes()) != file.read_bytes():
+            bad.append(f"{name}: {file.name} is another file than the first time")
+    return bad
+
+
+def rounds(derust, name, at, programs, times, threads):
+    """The first time with one thread, then in other orders of crates, bodies and the code that a program needs, and with
+    `threads`: always the same files. What depends on the order is found by one thread as well, and that each time."""
+    usual = (at / "plan").read_text()
+    bad, first = [], {}
+    for n in range(times):
+        for file, _ in programs:
+            file.unlink(missing_ok=True)
+        way = [["-j1"], ["-j1", "-Z", f"body-order={n}"], [threads], [threads, "-Z", f"body-order={n}"]][n % 4]
+        (at / "plan").write_text(shuffled(usual, n) if n % 4 in (1, 3) else usual)
+        wrong = build(derust, at / "plan", way)
+        bad += [f"{name}, {' '.join(way)}: {x}" for x in ([wrong] if wrong else compare(name, programs, first))]
+    return bad
+
+
+def run(derust, name, crates, times, threads):
+    with tempfile.TemporaryDirectory() as d:
+        at = Path(d)
+        (at / "plan").write_text(plan(crates, at))
+        programs = [(at / f"{c[0]}-{c[0]}", c[4]) for c in crates if c[1] == "bin"]
+        return rounds(derust, name, at, programs, times, threads)
+
+
+def run_plan(derust, file, times, threads):
+    """A plan that was made from a build by cargo. In it `@OUT@` stands for the directory for all that is made."""
+    with tempfile.TemporaryDirectory() as d:
+        at = Path(d)
+        text = Path(file).read_text().replace("@OUT@", d)
+        (at / "plan").write_text(text)
+        programs = []
+        for line in filter(None, text.split("\n")):
+            words = line.split("\x1f")
+            for w in [*words, *(w.partition("=")[2] for w in words if w.startswith("\x1eOUT_DIR="))]:
+                if w.startswith(d) and not w.endswith(".rs"):
+                    (Path(w) if words[0] != "R" or w != words[2] else Path(w).parent).mkdir(parents=True, exist_ok=True)
+            if words[0] == "P":
+                option = {words[i]: words[i + 1] for i in range(len(words) - 1)}
+                extra = next((w.partition("=")[2] for w in words if w.startswith("extra-filename=")), "")
+                name = option["--crate-name"] + extra
+                if option.get("--crate-type") == "proc-macro":
+                    name = f"lib{name}.{'dylib' if sys.platform == 'darwin' else 'so'}"
+                programs.append((Path(option["--out-dir"]) / name, None))
+        return rounds(derust, Path(file).stem, at, programs, times, threads)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("derust", type=os.path.abspath)
+    parser.add_argument("times", type=int, nargs="?", default=5)
+    parser.add_argument("-j", default="8", help="threads")
+    parser.add_argument("--plan", action="append", default=[], help="a plan to be compiled in place of the small projects")
+    args = parser.parse_args()
+    threads = f"-j{args.j}"
+    if args.plan:
+        bad = [b for p in args.plan for b in run_plan(args.derust, p, args.times, threads)]
+    else:
+        bad = [b for name, crates in PROJECTS.items() for b in run(args.derust, name, crates, args.times, threads)]
+    for b in bad[:12]:
+        print("BAD", b)
+    print(f"projects: {len(args.plan or PROJECTS)} projects {args.times} times, {len(bad)} bad")
+    sys.exit(bool(bad))
+
+
+if __name__ == "__main__":
+    main()

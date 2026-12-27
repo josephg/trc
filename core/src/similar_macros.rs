@@ -5,6 +5,7 @@ use crate::distance::best_match;
 use crate::fail::{Labelled, Remark};
 use crate::glob::*;
 use crate::labels::Derived;
+use crate::lex::Token;
 use crate::lex::{k, kw, s};
 use crate::mac::{CORE, MACSYM};
 use crate::marks::Extent;
@@ -27,6 +28,11 @@ const ATTRIBUTES: [&str; 11] = [
     "test_case",
 ];
 const DERIVES: [&str; 9] = ["Clone", "Copy", "Debug", "Default", "Eq", "Hash", "Ord", "PartialEq", "PartialOrd"];
+
+/// Is there a macro `name` that could be called at `tok`?
+pub fn is_macro(g: &G, tok: u32, name: &str) -> bool {
+    !DERIVES.contains(&name) && (known(g).contains_key(name) || written_before(g, tok).contains_key(name))
+}
 
 /// What is said of the name at `tok`, which is no macro of this kind.
 pub fn proposals(g: &G, msg: &str, tok: u32) -> Vec<Remark> {
@@ -91,7 +97,7 @@ fn definition(g: &G, i: usize) -> u32 {
     } else {
         (g.mac_of(i).open, g.mac_of(i).native)
     };
-    if open == 0 || native != crate::mac::Native::No || !matches!(g.tok(open) & 63, k::LC | k::LP | k::LB) {
+    if open == 0 || native != crate::mac::Native::No || !matches!(g.tok(open).kind(), k::LC | k::LP | k::LB) {
         return 0;
     }
     if g.tok(open - 2) == k::BANG {
@@ -105,11 +111,11 @@ fn definition(g: &G, i: usize) -> u32 {
 fn written_before(g: &G, tok: u32) -> BTreeMap<&str, u32> {
     let mut all = BTreeMap::new();
     let mut p = tok;
-    while tok < crate::X0 && !matches!(g.tok(p) & 63, k::EOF) {
-        if g.tok(p + 1) == k::BANG && g.tok_text(g.tok(p)) == "macro_rules" && g.tok(p + 2) & 63 == k::IDENT {
-            all.entry(g.name(g.tok(p + 2) >> 6)).or_insert(p);
+    while tok < crate::X0 && !matches!(g.tok(p).kind(), k::EOF) {
+        if g.tok(p + 1) == k::BANG && g.tok_text(g.tok(p)) == "macro_rules" && g.tok(p + 2).kind() == k::IDENT {
+            all.entry(g.name(g.tok(p + 2).payload())).or_insert(p);
         }
-        p = if matches!(g.tok(p - 1) & 63, k::RP | k::RB | k::RC) {
+        p = if matches!(g.tok(p - 1).kind(), k::RP | k::RB | k::RC) {
             open_of(g, p - 1)
         } else {
             p - 1
@@ -120,20 +126,20 @@ fn written_before(g: &G, tok: u32) -> BTreeMap<&str, u32> {
 
 /// `use of undeclared label `'a`` at `tok`: the label that was meant, if one is like it.
 pub fn label(g: &G, tok: u32) -> Option<Derived> {
-    let name = format!("'{}", g.name(g.tok(tok) >> 6));
+    let name = format!("'{}", g.name(g.tok(tok).payload()));
     let (mut open, mut is_reachable) = (tok, true);
     let (at, label) = loop {
         open = opener(g, open);
-        if tok >= crate::X0 || matches!(g.tok(open) & 63, k::EOF) {
+        if tok >= crate::X0 || matches!(g.tok(open).kind(), k::EOF) {
             return None;
         }
-        if g.tok(open) & 63 != k::LC {
+        if g.tok(open).kind() != k::LC {
             continue;
         }
         // Up to the start of the statement: `'a: while b(|| c) {`, or `|a| {`.
         let mut q = open;
-        while !matches!(g.tok(q - 1) & 63, k::SEMI | k::LC | k::RC | k::LP | k::COMMA | k::EQ | k::EOF) {
-            q = if g.tok(q - 1) & 63 == k::RP {
+        while !matches!(g.tok(q - 1).kind(), k::SEMI | k::LC | k::RC | k::LP | k::COMMA | k::EQ | k::EOF) {
+            q = if g.tok(q - 1).kind() == k::RP {
                 open_of(g, q - 1)
             } else {
                 q - 1
@@ -142,14 +148,14 @@ pub fn label(g: &G, tok: u32) -> Option<Derived> {
                 return None;
             }
             is_reachable &= !matches!(g.tok(q), k::OR | k::OROR) && g.tok(q) != kw(s::ASYNC);
-            if g.tok(q) & 63 == k::LIFE && g.tok(q + 1) == k::COLON {
+            if g.tok(q).kind() == k::LIFE && g.tok(q + 1) == k::COLON {
                 break;
             }
         }
-        if g.tok(q) & 63 != k::LIFE || g.tok(q + 1) != k::COLON {
+        if g.tok(q).kind() != k::LIFE || g.tok(q + 1) != k::COLON {
             continue;
         }
-        let label = format!("'{}", g.name(g.tok(q) >> 6));
+        let label = format!("'{}", g.name(g.tok(q).payload()));
         if best_match(&[&label], &name, None).is_some() {
             break (q, label);
         }

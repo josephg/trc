@@ -300,15 +300,15 @@ impl Fx<'_> {
     pub(super) fn trap(&mut self) -> E {
         let at = self.p;
         self.p += 1;
-        if self.t() & 63 == k::LB {
+        if self.t().kind() == k::LB {
             return self.format_args();
         }
-        if self.t() & 63 != k::INT || self.peek(1) & 63 != k::LP {
+        if self.t().kind() != k::INT || self.peek(1).kind() != k::LP {
             self.err("expected `(`");
         }
-        let what = self.t() >> 6;
+        let what = self.t().payload();
         self.p += 1;
-        let end = self.p + (self.t() >> 6);
+        let end = self.p + self.t().payload();
         self.p += 1;
         let tk = self.p;
         let make = self.g.loud && !self.cmode && !self.dead;
@@ -320,7 +320,7 @@ impl Fx<'_> {
                 // several places that is done now.
                 let g = self.g;
                 let (mut s, mut e) = (tk, end);
-                while g.tok(s) & 63 == k::NTO && s + (g.tok(s) >> 6) + 1 == e {
+                while g.tok(s).kind() == k::NTO && s + g.tok(s).payload() + 1 == e {
                     s += 1;
                     e -= 1;
                 }
@@ -446,7 +446,7 @@ impl Fx<'_> {
     #[cold]
     fn old_unreachable(&self, tk: u32) -> bool {
         let g = self.g;
-        g.tok(tk - 1) & 63 == k::LP
+        g.tok(tk - 1).kind() == k::LP
             && g.tok(tk - 2) == tok(k::INT, 1)
             && g.tok(tk - 3) == odd::TRAP
             && g.edition_of(tk) < "2021"
@@ -517,7 +517,7 @@ impl Fx<'_> {
                 fail(tk, "format argument must be a string literal");
             }
             if what != 0 {
-                self.oblige(self.lang(La::DISPLAY), a.0, tk);
+                self.oblige(self.lang_tr(La::DISPLAY).into(), a.0, Written::at(tk));
             }
             if text.is_empty() {
                 return Some((
@@ -531,20 +531,20 @@ impl Fx<'_> {
     }
     /// Is what starts at `q` a string literal, or a macro that gives one?
     fn texts(&self, mut q: u32) -> bool {
-        while self.g.tok(q) & 63 == k::NTO {
+        while self.g.tok(q).kind() == k::NTO {
             q += 1;
         }
         let t = self.g.tok(q);
-        t & 63 == k::STR && !matches!(self.g.tok(q + 1) & 63, k::DOT | k::LB)
-            || t & 63 == k::MACID
+        t.kind() == k::STR && !matches!(self.g.tok(q + 1).kind(), k::DOT | k::LB)
+            || t.kind() == k::MACID
                 && matches!(
-                    self.g.name(t >> 6),
+                    self.g.name(t.payload()),
                     "concat" | "stringify" | "include_str" | "env" | "file" | "module_path"
                 )
     }
     #[inline(never)]
     fn format_args(&mut self) -> E {
-        let (end, at) = (self.p + (self.t() >> 6), self.p);
+        let (end, at) = (self.p + self.t().payload(), self.p);
         self.p += 1;
         let line = self.eat(odd::TRAP);
         if self.p == end && !line {
@@ -580,7 +580,7 @@ impl Fx<'_> {
         if self.p < end {
             self.x.module = self.module;
             self.x.live = self.scope[*g.nsym];
-            if !matches!(self.t() & 63, k::STR | k::NTO | k::MACID) {
+            if !matches!(self.t().kind(), k::STR | k::NTO | k::MACID) {
                 crate::placeholders::no_text(g, tk, end);
             }
             self.p = self.x.piece(tk, false, &mut text);
@@ -592,7 +592,7 @@ impl Fx<'_> {
         let calls = if self.tl_on {
             (self.p..end)
                 .rev()
-                .find(|q| matches!(g.tok(*q) & 63, k::LP | k::LC | k::MACID) || g.tok(*q) == kw(s::MUT))
+                .find(|q| matches!(g.tok(*q).kind(), k::LP | k::LC | k::MACID) || g.tok(*q) == kw(s::MUT))
                 .unwrap_or(0)
         } else {
             0
@@ -605,8 +605,8 @@ impl Fx<'_> {
             if self.p == end {
                 break;
             }
-            if matches!(self.t() & 63, k::IDENT | k::KW) && self.peek(1) == k::EQ {
-                let s = g.name(self.t() >> 6).to_string();
+            if matches!(self.t().kind(), k::IDENT | k::KW) && self.peek(1) == k::EQ {
+                let s = g.name(self.t().payload()).to_string();
                 if names.iter().any(|x| x.0 == s) {
                     self.err(format!("duplicate argument named `{s}`"));
                 }
@@ -616,12 +616,12 @@ impl Fx<'_> {
                 self.err("positional arguments cannot follow named arguments");
             }
             let mut q = self.p;
-            while g.tok(q) & 63 == k::NTO {
+            while g.tok(q).kind() == k::NTO {
                 q += 1;
             }
             lits.push(
-                (matches!(g.tok(q) & 63, k::STR | k::INT)
-                    && matches!(g.tok(q + 1) & 63, k::COMMA | k::NTC | k::RB | k::RP)
+                (matches!(g.tok(q).kind(), k::STR | k::INT)
+                    && matches!(g.tok(q + 1).kind(), k::COMMA | k::NTC | k::RB | k::RP)
                     && names.is_empty())
                 .then(|| g.tok(q))
                 .map_or(Lit::No, Lit::Tok),
@@ -684,10 +684,10 @@ impl Fx<'_> {
         // What a macro makes names no variables.
         if let Some(s) = all.first() {
             let mut q = tk;
-            while g.tok(q) & 63 == k::NTO {
+            while g.tok(q).kind() == k::NTO {
                 q += 1;
             }
-            if g.tok(q) & 63 != k::STR || self.old_unreachable(tk) {
+            if g.tok(q).kind() != k::STR || self.old_unreachable(tk) {
                 fail(tk, format!("there is no argument named `{s}`"));
             }
         }
@@ -715,7 +715,7 @@ impl Fx<'_> {
         }
         for x in &out {
             if let Piece::Arg { arg, kind, width, prec, .. } = x {
-                self.oblige(self.lang(KINDS[*kind as usize]), args[*arg].0, starts[*arg]);
+                self.oblige(self.lang_tr(KINDS[*kind as usize]).into(), args[*arg].0, Written::at(starts[*arg]));
                 for c in [width, prec] {
                     if let Count::Arg(a) = c {
                         self.must(t::USIZE, args[*a].0);
@@ -768,10 +768,10 @@ impl Fx<'_> {
                         }
                         Lit::No => unreachable!(),
                     };
-                    if t & 63 == k::INT {
-                        text.extend((t >> 6).to_string().as_bytes())
+                    if t.kind() == k::INT {
+                        text.extend(t.payload().to_string().as_bytes())
                     } else {
-                        text.extend(str_bytes(g.lit(t >> 6), 0))
+                        text.extend(str_bytes(g.lit(t.payload()), 0))
                     }
                 }
                 &Piece::Arg { arg, kind, flags, width, prec } => {
@@ -933,7 +933,7 @@ impl Fx<'_> {
             // `ArgumentType::Placeholder`.
             let gv = self.ltl.len() as u32;
             self.ltl.push(at);
-            let f = g.traits[self.lang(KINDS[kind as usize]) as usize].f0;
+            let f = g.traits[self.lang_tr(KINDS[kind as usize])].f0;
             let l = self.tuple(&[self.ltl[gv as usize]]);
             let f = self.mkfndef(f, l);
             self.store(t::USIZE, d.p, off, r);

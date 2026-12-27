@@ -2,7 +2,7 @@
 //! between fns (`inner`); what is at the end of types without a size (`tail`).
 use crate::{attr, fx::wide::is_wide, glob::*, ir::wrap, layout, layout::*, lex::*};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, AtomicU8, Ordering::*};
+use std::sync::atomic::Ordering::*;
 
 /// How to tell that an enum is of a variant: the scalar at an offset, of a kind, is one (or none) of so many from a
 /// value on.
@@ -84,11 +84,13 @@ pub fn apart<T>(f: impl FnOnce() -> T) -> T {
 fn endless(g: &G, a: &Adt, circle: &[Ty]) -> ! {
     if a.kind == 0 && a.nfields != 0 && g.tok(a.tok - 1) == a.name << 6 | k::IDENT {
         let mut q = a.tok;
-        while g.tok(q) & 63 != k::LC {
+        while g.tok(q).kind() != k::LC {
             q += 1;
         }
-        let end = q + (g.tok(q) >> 6);
-        let last = (q..end).rev().find(|q| g.tok(*q) == k::COLON && g.tok(*q - 1) & 63 == k::IDENT);
+        let end = q + g.tok(q).payload();
+        let last = (q..end)
+            .rev()
+            .find(|q| g.tok(*q) == k::COLON && g.tok(*q - 1).kind() == k::IDENT);
         if last.is_some_and(|q| g.tok(q + 1) == k::LT) {
             fail(0, format!("reached the recursion limit finding the struct tail for `{}`", g.name(a.name)));
         }
@@ -529,7 +531,7 @@ impl G {
                 return false;
             }
             t = match self.tys[t as usize] {
-                Tk::Proj(it, _) if self.opaque(it) => return self.is_relaxed_opaque(self.atys[it as usize].tok),
+                Tk::Proj(it, _) if self.opaque(it) => return self.may_lack_opaque(it),
                 Tk::Tuple(a, n) if n != 0 => self.tylist[(a + n - 1) as usize],
                 Tk::App(a, ..) | Tk::Struct(a) if self.adts[a as usize].state == 2 && self.tail_type(t) != t::UNIT => {
                     self.tail_type(t)
@@ -543,7 +545,7 @@ impl G {
     /// `OPEN_TAIL` if that depends on an argument.
     #[inline]
     pub fn tail(&self, t: Ty) -> u8 {
-        let c = unsafe { AtomicU8::from_ptr(self.tails.spot(t as usize)).load(Relaxed) };
+        let c = self.tails[t].load(Relaxed);
         if c != 0 {
             c
         } else {
@@ -567,7 +569,7 @@ impl G {
                 Tk::Dyn(..) => break DYN_TAIL,
                 Tk::Struct(a) if self.adts[a as usize].repr & crate::attr::FOREIGN != 0 => break THIN_TAIL,
                 // A pointer to an `impl Trait + ?Sized` has what that needs, though nobody may know what it is.
-                Tk::Proj(it, args) if self.opaque(it) && self.is_relaxed_opaque(self.atys[it as usize].tok) => {
+                Tk::Proj(it, args) if self.opaque(it) && self.may_lack_opaque(it) => {
                     match self.behind_opaque(it, args) {
                         Some(x) if mods(x) != 0 => break SIZED,
                         Some(x) if matches!(self.tys[x as usize], Tk::Param(_)) || self.open_proj(x) => {
@@ -596,9 +598,7 @@ impl G {
                 },
             }
         };
-        unsafe {
-            AtomicU8::from_ptr(self.tails.spot(t as usize)).store(c, Relaxed);
-        }
+        self.tails[t].store(c, Relaxed);
         c
     }
     /// What values of opaque type `it` end in, see `AType::end`. None if the body that tells it waits for this one:
@@ -659,7 +659,7 @@ impl G {
     /// Was `tail` asked in vain, before the fields are known or because it is endless?
     #[inline]
     pub fn tail_unknown(&self, t: Ty) -> bool {
-        unsafe { AtomicU8::from_ptr(self.tails.spot(t as usize)).load(Relaxed) == 0 }
+        self.tails[t].load(Relaxed) == 0
     }
     /// Does the struct `t` end in itself?
     #[cold]
@@ -762,7 +762,7 @@ impl G {
     }
     #[inline]
     fn inner_of(&self, t: Ty) -> Ty {
-        match unsafe { AtomicU32::from_ptr(self.inners.spot(t as usize)).load(Relaxed) } {
+        match self.inners[t].load(Relaxed) {
             0 => self.find_inner(t),
             x => x - 1,
         }
@@ -770,7 +770,7 @@ impl G {
     /// Is it known that `inner` gives type `t` itself?
     #[inline]
     pub fn own_inner(&self, t: Ty) -> bool {
-        unsafe { AtomicU32::from_ptr(self.inners.spot(t as usize)).load(Relaxed) == t + 1 }
+        self.inners[t].load(Relaxed) == t + 1
     }
     #[inline(never)]
     fn find_inner(&self, t: Ty) -> Ty {
@@ -780,9 +780,7 @@ impl G {
         }
         // Not before all fields are known.
         if self.adt(t).is_some_and(|a| a.state == 2) && self.plain(t) {
-            unsafe {
-                AtomicU32::from_ptr(self.inners.spot(t as usize)).store(r + 1, Relaxed);
-            }
+            self.inners[t].store(r + 1, Relaxed);
         }
         r
     }
@@ -1284,7 +1282,7 @@ impl G {
                     .take_while(|q| self.tok(*q) != k::SEMI)
                     .find(|q| self.tok(*q) == tok(k::IDENT, s))
                     .and_then(|q| {
-                        str_bytes(self.lit(self.tok(q + 2) >> 6), 0)
+                        str_bytes(self.lit(self.tok(q + 2).payload()), 0)
                             .iter()
                             .try_fold(0, |v, c| c.is_ascii_digit().then(|| v * 10 + (c - b'0') as u32))
                     })

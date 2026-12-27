@@ -3,6 +3,7 @@
 //! Apache-2.0). Only for errors.
 use crate::fail::{Applicability, Edit, Labelled, Remark};
 use crate::glob::*;
+use crate::lex::Token;
 use crate::lex::{k, kw, s};
 use crate::marks::Extent;
 use crate::typenames::Kind;
@@ -77,7 +78,7 @@ pub fn proposals(g: &G, msg: &str, tok: u32) -> Vec<Remark> {
         ..Remark::default()
     }];
     let mut start = tok;
-    while g.tok(start - 1) == k::PATH && matches!(g.tok(start - 2) & 63, k::IDENT | k::KW) {
+    while g.tok(start - 1) == k::PATH && matches!(g.tok(start - 2).kind(), k::IDENT | k::KW) {
         start -= 2;
     }
     if start != tok {
@@ -126,12 +127,12 @@ pub fn kind(g: &G, def: Def) -> &'static str {
 pub fn module_around(g: &G, tok: u32, block: bool) -> u32 {
     let mut open = crate::around::opener(g, tok);
     let mut found = None;
-    while found.is_none() && !matches!(g.tok(open) & 63, k::EOF) {
-        if block && g.tok(open) & 63 == k::LC {
+    while found.is_none() && !matches!(g.tok(open).kind(), k::EOF) {
+        if block && g.tok(open).kind() == k::LC {
             let is_it = |m: &usize| g.modules[*m].block && g.modules[*m].tok == open;
             found = (*g.root as usize..g.modules.len()).find(is_it).map(|m| m as u32);
         }
-        if found.is_none() && g.tok(open) & 63 == k::LC && g.tok(open - 2) == kw(s::MOD) {
+        if found.is_none() && g.tok(open).kind() == k::LC && g.tok(open - 2) == kw(s::MOD) {
             found = g.all(&g.modules).find(|m| g.modules[*m].tok == open - 1).map(|m| m as u32);
         }
         open = crate::around::opener(g, open);
@@ -147,8 +148,8 @@ pub fn module_around(g: &G, tok: u32, block: bool) -> u32 {
 /// Before which token a `use` is written: the first one that is there, or the first item.
 fn place_of_use(g: &G, module: u32, tok: u32) -> u32 {
     let mut open = crate::around::opener(g, tok);
-    while !matches!(g.tok(open) & 63, k::EOF) {
-        if g.tok(open) & 63 == k::LC && g.tok(open - 2) == kw(s::MOD) && g.modules[module as usize].tok == open - 1 {
+    while !matches!(g.tok(open).kind(), k::EOF) {
+        if g.tok(open).kind() == k::LC && g.tok(open - 2) == kw(s::MOD) && g.modules[module as usize].tok == open - 1 {
             break;
         }
         open = crate::around::opener(g, open);
@@ -158,7 +159,7 @@ fn place_of_use(g: &G, module: u32, tok: u32) -> u32 {
         first = g.behind_tree(first + 2);
     }
     let mut item = first;
-    while !matches!(g.tok(item) & 63, k::EOF | k::RC) {
+    while !matches!(g.tok(item).kind(), k::EOF | k::RC) {
         if g.tok(keyword(g, item)) == kw(s::USE) {
             return item;
         }
@@ -174,7 +175,7 @@ fn keyword(g: &G, item: u32) -> u32 {
         head = g.behind_tree(head + 1);
     }
     match g.tok(head) == kw(s::PUB) {
-        true if g.tok(head + 1) & 63 == k::LP => g.behind_tree(head + 1),
+        true if g.tok(head + 1).kind() == k::LP => g.behind_tree(head + 1),
         true => head + 1,
         false => head,
     }
@@ -309,7 +310,7 @@ fn of_module(g: &G, def: Def) -> Option<u32> {
         d::TYPE => g.adt(i as Ty)?.module,
         d::CTOR => g.adts[i].module,
         d::ALIAS => g.aliases[i].module,
-        d::TRAIT => g.traits[i].module,
+        d::TRAIT => g.traits[TraitId::new(i)].module,
         d::FN => g.fns[i].module,
         d::CONST => g.consts[i].module,
         d::VARIANT => g.adts[g.variants[i].adt as usize].module,
@@ -318,7 +319,8 @@ fn of_module(g: &G, def: Def) -> Option<u32> {
 }
 
 fn is_hidden(g: &G, def: Def) -> bool {
-    let has = |at: (u32, u32)| (at.0..at.1).any(|q| g.tok(q) & 63 == k::IDENT && g.name(g.tok(q) >> 6) == "hidden");
+    let has =
+        |at: (u32, u32)| (at.0..at.1).any(|q| g.tok(q).kind() == k::IDENT && g.name(g.tok(q).payload()) == "hidden");
     let Some(q) = stability::def_at(g, def) else {
         return false;
     };
@@ -453,12 +455,15 @@ fn shortest_path(g: &G, name: u32, ns: usize, is_it: impl Fn(Def) -> bool) -> Op
         .min_by_key(|path| (path.starts_with("core::"), path.matches("::").count(), path.clone()))
 }
 
-/// Calls `add` with the name and the definition of each type, trait, module and fn that another crate shows.
+/// Calls `add` with the name and the definition of each type, trait, module and fn that another crate shows, and of
+/// what is in those traits and enums.
 pub fn each_foreign_name(g: &G, add: &mut dyn FnMut(Kind, u32, Def)) {
     let direct: Vec<u32> = all_places(g)
         .iter()
         .flatten()
         .filter(|place| dk(place.def) == d::MOD && (di(place.def) as u32) < *g.root)
+        // What only core shows does not count: that is a crate behind the library that is named.
+        .filter(|place| place.path != "core" && !place.path.starts_with("core::"))
         .map(|place| di(place.def) as u32)
         .collect();
     let direct: HashSet<u32> = direct.into_iter().collect();
@@ -469,11 +474,34 @@ pub fn each_foreign_name(g: &G, add: &mut dyn FnMut(Kind, u32, Def)) {
         }
         if g.is_visible(e.tvis, *g.root) && matches!(dk(e.ty), d::TYPE | d::TRAIT | d::MOD) {
             add(Kind::Type, name, e.ty);
+            each_name_in(g, e.ty, add);
         }
         if g.is_visible(e.vvis, *g.root) && matches!(dk(e.val), d::FN | d::CONST) {
             add(Kind::Value, name, e.val);
         }
     });
+}
+
+/// The same for what the trait or enum `of` holds.
+fn each_name_in(g: &G, of: Def, add: &mut dyn FnMut(Kind, u32, Def)) {
+    if dk(of) == d::TRAIT {
+        let of = &g.traits[TraitId::at(di(of) as u32)];
+        for i in of.f0..of.f0 + of.nf {
+            add(Kind::Value, g.fns[i as usize].name, mkdef(d::FN, i));
+        }
+        for i in of.c0..of.c0 + of.nc {
+            add(Kind::Value, g.consts[i as usize].name, mkdef(d::CONST, i));
+        }
+        for i in of.t0..of.t0 + of.nt {
+            add(Kind::Type, g.atys[i as usize].name, mkdef(d::ATYPE, i));
+        }
+    } else if let Some(adt) = g.adt(di(of) as Ty).filter(|adt| dk(of) == d::TYPE && adt.is_enum()) {
+        for i in adt.variants..adt.variants + adt.nvariants {
+            let name = g.variants[i as usize].name;
+            add(Kind::Type, name, mkdef(d::VARIANT, i));
+            add(Kind::Value, name, mkdef(d::VARIANT, i));
+        }
+    }
 }
 
 /// The path by which this crate can name fn `f` of another one.

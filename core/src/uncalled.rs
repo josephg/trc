@@ -5,6 +5,7 @@
 //! traits always. A name that nobody sees here, as what a macro of another crate puts there, does no harm: if
 //! `link::order` then comes to such a fn, its code is made at that point, see `Walk::made_late`. That is only slower,
 //! `--time` shows how often.
+use crate::lex::Token;
 use crate::{
     glob::*,
     inline::Mix,
@@ -32,14 +33,14 @@ impl Names<'_> {
         let g = self.g;
         while p < end {
             let t = g.tok(p);
-            match t & 63 {
+            match t.kind() {
                 // Most names are of no fn.
-                k::IDENT if self.of.get((t >> 6) as usize).is_some_and(|i| *i != 0) => {
+                k::IDENT if self.of.get(t.payload() as usize).is_some_and(|i| *i != 0) => {
                     if g.tok(p - 1) != kw(s::FN) {
-                        self.name(t >> 6);
+                        self.name(t.payload());
                     }
                 }
-                _ if t == k::HASH && g.tok(p + 1) & 63 == k::LB => p = close(g, p + 1),
+                _ if t == k::HASH && g.tok(p + 1).kind() == k::LB => p = close(g, p + 1),
                 _ => {}
             }
             p += 1;
@@ -55,25 +56,25 @@ impl Names<'_> {
                 continue;
             }
             let t = g.tok(p);
-            match t & 63 {
+            match t.kind() {
                 // `#[tokio::main]` is no call of `main`.
-                _ if t == k::HASH && g.tok(p + 1) & 63 == k::LB => p = close(g, p + 1),
+                _ if t == k::HASH && g.tok(p + 1).kind() == k::LB => p = close(g, p + 1),
                 // What is no fn of the crate is the text that an attribute like `#[tokio::main]` was given, or cut out.
                 k::KW
                     if t == kw(s::FN)
-                        && g.tok(p + 1) & 63 == k::IDENT
+                        && g.tok(p + 1).kind() == k::IDENT
                         && !self
                             .known
                             .contains(&if g.tok(p + 2) == k::LT { angles(g, p + 2) } else { p + 2 }) =>
                 {
-                    while !matches!(g.tok(p) & 63, k::LC | k::SEMI | k::RC | k::EOF) && p < end {
-                        p = if g.tok(p) & 63 == k::LP { close(g, p) } else { p } + 1;
+                    while !matches!(g.tok(p).kind(), k::LC | k::SEMI | k::RC | k::EOF) && p < end {
+                        p = if g.tok(p).kind() == k::LP { close(g, p) } else { p } + 1;
                     }
-                    if g.tok(p) & 63 == k::LC {
+                    if g.tok(p).kind() == k::LC {
                         p = close(g, p);
                     }
                 }
-                k::IDENT if g.tok(p - 1) != kw(s::FN) => self.name(t >> 6),
+                k::IDENT if g.tok(p - 1) != kw(s::FN) => self.name(t.payload()),
                 _ => {}
             }
             p += 1;
@@ -122,16 +123,16 @@ fn expansions(g: &G) -> Vec<Expansion> {
 }
 fn expansions_in(g: &G, mut p: u32, end: u32, l: &mut Vec<Expansion>) {
     while p < end {
-        if !context(g, p) {
+        if !context(g, p, end) {
             p += 1;
             continue;
         }
         let call = g.tok(p);
-        while p < end && context(g, p) {
+        while p < end && context(g, p, end) {
             p += 2;
         }
         let start = p;
-        while p < end && g.tok(p) & 63 != k::EOF && !context(g, p) {
+        while p < end && g.tok(p).kind() != k::EOF && !context(g, p, end) {
             p += 1;
         }
         l.push(Expansion { start, end: p, call });
@@ -163,11 +164,11 @@ pub fn find(g: &G, end: u32) -> Vec<bool> {
     let lo = g.base.fns;
     let body = |i: usize| {
         let b = g.fns[lo as usize + i].body;
-        (b, b + (g.tok(b) >> 6))
+        (b, b + g.tok(b).payload())
     };
     let may = |i: &usize| {
         let f = &g.fns[lo as usize + i];
-        f.body != 0 && f.import == 0 && f.tr == 0 && !g.is_short(lo + *i as u32)
+        f.body != 0 && f.import == 0 && f.home.is_own() && !g.is_short(lo + *i as u32)
     };
     let mut idle = vec![false; (end - lo) as usize];
     let list: Vec<usize> = (0..idle.len()).filter(may).collect();

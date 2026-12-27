@@ -6,14 +6,16 @@
 
 Builds COMMIT on the test machine and runs a sample of the tests there for every kind of target and
 optimisation. The whole tools/check.sh has failed for branches that were tested in only one of these ways.
-The sample is every ninth program, all tests that COMMIT added or changed since main, all wrong programs, the tests of the real
-library, and the scripts of tests/scripts.txt.
-Eight steps run at the same time, or as many as -j says. For each one that fails, its first lines are shown and how to run it alone.
+All our programs run plain and with -O on Linux, and all wrong programs are rejected. For the other ways it is every ninth program and
+all tests that COMMIT added or changed since main. Then the tests of the real library, and the scripts of tests/scripts.txt.
+Eight steps run at the same time, or as many as -j says, as long as their jobs together are no more than the cores that `busy` has given to this script.
+For each one that fails, its first lines are shown and how to run it alone.
 
 The copy of the sources there, ~/src/derust/target/check/quick/COMMIT-PROCESS, is removed at the end.
 """
 import argparse
 import concurrent.futures
+import contextlib
 import glob
 import os
 import re
@@ -22,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import check
@@ -29,6 +32,7 @@ import rustversion  # rustc of the version that we follow
 
 HOST = os.environ.get("DERUST_HOST", "leaf")
 DIRECTORY = "src/derust/target/check/quick"
+ROOM = "/scratch/derust/tmp"  # for temporary files, on the fast disk of leaf: one byte at a time takes ten times as long below target/
 ROOT_THERE = "/home/seph/src/derust"  # not relative to DIRECTORY, which is behind a link
 LINUX = "x86_64-unknown-linux-gnu"
 WASM = "wasm32-wasip1"
@@ -47,6 +51,12 @@ def git(*arguments):
     return subprocess.run(["git", *arguments], capture_output=True, text=True, check=True).stdout.strip()
 
 
+def cores_for(only):
+    """How many cores to ask for: 4 for each step, 16 at most. All steps with 32 used 12 of them on average, and took 200 s; with 16 they take 240, and need not wait until the machine is empty."""
+    parts = [p for p in only.split(",") if p]
+    return min(16, max(8, 4 * len(parts))) if parts else 16
+
+
 def send_and_run(commit, only, jobs):
     """Copies the commit to HOST and calls this script there."""
     os.chdir(git("rev-parse", "--show-toplevel"))
@@ -55,11 +65,11 @@ def send_and_run(commit, only, jobs):
     changed = git("diff", "--name-only", "--diff-filter=AM", base, commit, "--", "tests").splitlines()
     changed = [f for f in changed if CHANGED_TEST.match(f)]
     place = f"{DIRECTORY}/{commit}-{os.getpid()}"  # the same commit may be tested twice at once
-    archive = subprocess.Popen(["git", "archive", commit, "core", "tools", "tests", "docs/CREEP.md"], stdout=subprocess.PIPE)
+    archive = subprocess.Popen(["git", "archive", commit, ".cargo", "core", "tools", "tests", "bench/runtime", "docs/CREEP.md"], stdout=subprocess.PIPE)
     subprocess.run(["ssh", HOST, f"mkdir -p {place} && tar x -m -C {place}"], stdin=archive.stdout, check=True)
     # COMMIT may be older than these.
-    subprocess.run(["scp", "-q", __file__, check.__file__, rustversion.__file__, f"{HOST}:{place}/tools/"], check=True)
-    call = [*(["env", "FIRST=1"] if os.environ.get("FIRST") else []), f"{ROOT_THERE}/busy", "timeout", str(max(900, 7200 // jobs)), "python3", "tools/quick.py", "--there", commit, "--only", only, "-j", str(jobs)]
+    subprocess.run(["scp", "-q", __file__, check.__file__, rustversion.__file__, os.path.join(os.path.dirname(os.path.abspath(__file__)), "built.py"), f"{HOST}:{place}/tools/"], check=True)
+    call = ["env", f"CORES={cores_for(only)}", *(f"{x}={os.environ[x]}" for x in ("FIRST", "DERUST_BORROWCK") if os.environ.get(x)), f"{ROOT_THERE}/busy", "timeout", str(max(900, 7200 // jobs)), "python3", "tools/quick.py", "--there", commit, "--only", only, "-j", str(jobs)]
     call += ["--changed", *changed]
     print(f"{commit} on {HOST}, {len(changed)} changed tests", flush=True)
     return subprocess.run(["ssh", HOST, f"cd {place} && {shlex.join(call)}"]).returncode
@@ -67,17 +77,48 @@ def send_and_run(commit, only, jobs):
 
 # ---- on HOST ----
 
+def room_for_files(root):
+    """The folder for temporary files."""
+    if not os.path.isdir(os.path.dirname(ROOM)):
+        return f"{root}/target/tmp"
+    os.makedirs(ROOM, exist_ok=True)
+    return ROOM
+
+
+class Cores:
+    """Those that `busy` has given to this script, shared out among its steps. In turn, so that small steps don't keep out a big one."""
+
+    def __init__(self):
+        self.all = self.free = int(os.environ.get("CORES") or os.cpu_count())
+        self.turn, self.changed = threading.Lock(), threading.Condition()
+
+    @contextlib.contextmanager
+    def some(self, wanted):
+        count = min(wanted, self.all)
+        with self.turn, self.changed:
+            self.changed.wait_for(lambda: self.free >= count)
+            self.free -= count
+        try:
+            yield count
+        finally:
+            with self.changed:
+                self.free += count
+                self.changed.notify_all()
+
+
 class Setup:
     """The compiler that is tested, and what the test scripts want to have in their environment."""
 
     def __init__(self, commit):
+        self.commit = commit
         self.root = os.path.expanduser("~/src/derust")
         self.compiler = os.path.abspath("core/target/release/derust")
+        self.cores = Cores()
         self.environment = dict(
             os.environ,
             RUSTUP_AUTO_INSTALL="0",
             CARGO_HOME=f"{self.root}/target/cargo-home",
-            TMPDIR=f"{self.root}/target/tmp",
+            TMPDIR=room_for_files(self.root),
             ORACLE=f"{self.root}/target/oracle",
             DERUST_CACHE=os.path.abspath("target/std"),
             JOBS="4",
@@ -99,12 +140,18 @@ class Setup:
         if not os.path.exists("target/bench"):
             os.makedirs("target", exist_ok=True)
             os.symlink(f"{self.root}/target/bench", "target/bench")
-        # Not the build that is shipped, which takes minutes: the hourly run tests that one.
-        done = self.shell("cd core && cargo build --profile iter --offline && mkdir -p target/release && ln -f target/iter/derust target/release/",
-                          CARGO_BUILD_JOBS="16", CARGO_PROFILE_ITER_CODEGEN_UNITS="64", CARGO_PROFILE_ITER_INCREMENTAL="false")
-        if done.returncode != 0 or "warning: unused" in done.stdout:
-            why = "does not compile" if done.returncode else "something is unused, which is not allowed"
-            sys.exit(f"{check.first_errors(done.stdout)}\nBUILD FAILED: {why}")
+        # Not the build that is shipped, which takes minutes: `landing.py full` tests that one.
+        # Of each commit there is one for all who test it, see tools/built.py.
+        done = self.shell(f"python3 tools/built.py {self.commit[:8]} --here --inside --from .")
+        if done.returncode != 0:
+            sys.exit(f"{check.first_errors(done.stdout)}\nBUILD FAILED: does not compile")
+        compiler = done.stdout.split()[-1]
+        with open(f"{os.path.dirname(compiler)}/log") as f:
+            said = f.read()
+        if "warning: unused" in said:
+            sys.exit(f"{check.first_errors(said)}\nBUILD FAILED: something is unused, which is not allowed")
+        os.makedirs(os.path.dirname(self.compiler), exist_ok=True)
+        shutil.copy2(compiler, self.compiler)
 
     def make_images(self):
         """Has the images of the real library made before many steps want them: tests may neither write so much nor run so long."""
@@ -141,10 +188,13 @@ def all_steps(setup, changed):
     # A panic ends the program there.
     for_wasm = shlex.join(f for f in files("tests/realstd/*.rs") if not re.search("unwind|poison|weak_math", f))
 
+    plans = f"{setup.root}/target/plans"  # of real projects, made from what cargo calls
     steps = []
     for name, options in [("", ""), *OPTIONS.items()]:
         for target, short, more in [(LINUX, "linux", for_linux), (WASM, "wasm", "")]:
-            steps.append((f"{short}{name}", f"tests/target.sh {compiler} {target} {programs} {more}", {"FLAGS": options}))
+            # All of our programs here, plain and with -O, as each mended bug has one: a quarter of a minute. Else a sample.
+            which = shlex.join(all_programs) if target == LINUX and name in ("", "-O") else programs
+            steps.append((f"{short}{name}", f"tests/target.sh {compiler} {target} {which} {more}", {"FLAGS": options, "JOBS": "16" if which != programs else "4"}))
     # Without the places of panics, which on wasm are in globals. One reads them.
     quiet = shlex.join(f for f in shlex.split(programs) if f != "tests/run_bugs/derive_track.rs")
     steps.append(("wasm-quiet", f"tests/target.sh {compiler} {WASM} {quiet}", {"FLAGS": "--no-panic-messages"}))
@@ -172,6 +222,8 @@ def all_steps(setup, changed):
     steps.append(("slow-constants", f"python3 tests/slow_constants.py {compiler}", {}))
     # What small programs do not show: a change made tokio four times as dear, and nothing before the landing said so.
     steps.append(("real-cost", f"python3 tools/realcost.py {compiler}", {}))
+    # Many crates in one process, as docs/design/engine.md says.
+    steps.append(("projects", f"python3 tests/projects.py {compiler} 10 && python3 tests/projects.py {compiler} 4 --plan {plans}/just.plan", {}))
     steps.append(("many-crates", f"python3 tests/many_crates.py {compiler}", {}))
     steps.append(("makers", f"python3 tests/makers.py {compiler}", {}))
     steps.append(("std-images", f"python3 tests/std_images.py {compiler} killed_alone damaged_below library_stands_on_gone no_room", {}))
@@ -179,7 +231,8 @@ def all_steps(setup, changed):
     # Then the changed tests with that compiler: what its assertions find shows nowhere else.
     with_asserts = shlex.join(f for f in changed if "/run_freebsd/" not in f)
     cache = os.path.abspath("target/std-asserts")
-    steps.append(("asserts", f"tests/asserts.sh --build && core/target/asserts/debug/derust --make-std {LINUX} {WASM} && BUILT=1 tests/asserts.sh {with_asserts}",
+    steps.append(("asserts", f"tests/asserts.sh --build && core/target/asserts/debug/derust --make-std {LINUX} {WASM} && BUILT=1 tests/asserts.sh {with_asserts}"
+                  f" && python3 tests/projects.py core/target/asserts/debug/derust 3 && python3 tests/projects.py core/target/asserts/debug/derust 2 --plan {plans}/ripgrep.plan",
                   {"DERUST_CACHE": cache, "ASSERTS_CACHE": cache}))
     # Tests for one system or processor have to compile for the others, too.
     if changed_to_run(changed):
@@ -192,7 +245,7 @@ def all_steps(setup, changed):
     # Those of the list whose sources are in target/cargo-home/registry/src.
     steps.append(("realcrates", f"python3 tools/realcrates.py {compiler} -j 4", {}))
     # And with all that they need, as cargo builds them: some faults show only in what stands on other crates.
-    steps.append(("trees", f"python3 tools/realcrates.py {compiler} --trees -j 6", {}))
+    steps.append(("trees", f"python3 tools/realcrates.py {compiler} --trees -j 6", {"JOBS": "6"}))
     steps.append(("cargo", f"tests/cargo.sh {compiler}", {}))
     for directory in files("tests/spec_*_err"):
         steps.append((os.path.basename(directory), f"bash {directory}/check.sh {compiler}", {}))
@@ -216,6 +269,11 @@ def only_ok(command):
 def run_step(setup, step):
     """(name, passed, seconds, output)"""
     name, command, environment = step
+    with setup.cores.some(int(environment.get("JOBS", "4"))) as jobs:
+        return run_with(setup, name, command, {**environment, "JOBS": str(jobs)})
+
+
+def run_with(setup, name, command, environment):
     started = time.time()
     file = os.path.abspath(f"target/crashes-{name}")
     try:
@@ -224,11 +282,12 @@ def run_step(setup, step):
         passed, output = done.returncode == 0 and not crashed, crashed + done.stdout
     except subprocess.TimeoutExpired:
         passed, output = False, f"no end after {STEP_SECONDS} s"
+    # One line that grows, for who looks on: agents read all of it at the end.
+    print(f"{name}{'' if passed else ' FAILED'} {time.time() - started:.0f}s, ", end="", flush=True)
     return name, passed, time.time() - started, output
 
 
 def report(commit, results):
-    print("passed:", ", ".join(f"{name} {seconds:.0f}s" for name, passed, seconds, _ in results if passed))
     failures = [r for r in results if not r[1]]
     shown = {}  # what a step said first -> its name
     for name, _, seconds, output in failures:
@@ -275,8 +334,10 @@ def run_all_steps(args):
     steps = [s for s in all_steps(setup, args.changed) if chosen(s[0], args.only)]
     if not steps:
         sys.exit(f"no step has any of {args.only!r} in its name")
+    print(f"{len(steps)} steps, as they end: ", end="", flush=True)
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
         results = list(pool.map(lambda s: run_step(setup, s), steps))
+    print()
     failed = report(args.commit, results)
     print(f"\nquick: {len(steps) - failed} of {len(steps)} steps passed, {time.time() - started:.0f} s")
     return failed != 0
@@ -286,7 +347,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("commit", nargs="?", default="HEAD")
     parser.add_argument("--only", default="", help="parts of names of steps, with commas between them")
-    parser.add_argument("-j", "--at-once", dest="j", type=int, default=8, help="steps at the same time, each of which may have 4 jobs")
+    parser.add_argument("-j", "--at-once", dest="j", type=int, default=8, help="steps at the same time, each with 4 jobs or more")
     parser.add_argument("--there", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--changed", nargs="*", default=[], help=argparse.SUPPRESS)
     args = parser.parse_args()

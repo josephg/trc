@@ -2,6 +2,7 @@
 use crate::fx::slots::{Life, RET};
 use crate::glob::*;
 use crate::lex::k;
+use crate::lex::Token;
 
 impl G {
     /// The object with the name of `t`, and its length.
@@ -120,8 +121,8 @@ impl G {
                 let (tr, items, autos) = self.shape(d);
                 let l = self.tuple_of(l);
                 let mut p = vec![];
-                if tr != NONE {
-                    let x = &self.traits[tr as usize];
+                if let Some(tr) = tr {
+                    let x = &self.traits[tr];
                     let (a, v) = l.split_at(l.len() - items.len());
                     let n = self.item_path(x.module, x.tok, x.name);
                     p.push(
@@ -172,7 +173,7 @@ impl G {
                     );
                 }
                 p.extend(autos.iter().map(|a| {
-                    let x = &self.traits[*a as usize];
+                    let x = &self.traits[*a];
                     self.item_path(x.module, x.tok, x.name)
                 }));
                 if lives {
@@ -192,14 +193,14 @@ impl G {
                 if self.tok(q + 1) == k::HASH {
                     q = self.generic_attrs(q + 1) - 1;
                 }
-                self.tok(q + 1) & 63 == k::LIFE
+                self.tok(q + 1).kind() == k::LIFE
             } {
                 n += 1;
                 q += 2;
-                while !matches!(self.tok(q) & 63, k::COMMA | k::GT | k::EOF) && self.tok(q) & 63 != k::SHR {
+                while !matches!(self.tok(q).kind(), k::COMMA | k::GT | k::EOF) && self.tok(q).kind() != k::SHR {
                     q += 1;
                 }
-                if self.tok(q) & 63 != k::COMMA {
+                if self.tok(q).kind() != k::COMMA {
                     break;
                 }
             }
@@ -287,7 +288,12 @@ impl G {
             .collect();
         let (mut l, mut seen): (Vec<u32>, Vec<u32>) = (vec![], vec![]);
         for p in at {
-            let Some(b) = bodies.keys().copied().filter(|b| *b <= p && p < b + (self.tok(*b) >> 6)).min() else {
+            let Some(b) = bodies
+                .keys()
+                .copied()
+                .filter(|b| *b <= p && p < b + self.tok(*b).payload())
+                .min()
+            else {
                 continue;
             };
             let mut q = b;
@@ -297,11 +303,11 @@ impl G {
                     q += 1;
                     continue;
                 }
-                if p > q + (t >> 6) {
-                    q += (t >> 6) + 1;
+                if p > q + t.payload() {
+                    q += t.payload() + 1;
                     continue;
                 }
-                if t & 63 == k::LC && !seen.contains(&q) {
+                if t.kind() == k::LC && !seen.contains(&q) {
                     if let Some(f) = bodies.get(&q) {
                         seen.push(q);
                         l.push(*f);
@@ -326,7 +332,7 @@ impl G {
             return true;
         }
         let mut p = q - 1;
-        while p > b && !matches!(self.tok(p) & 63, k::ARROW | k::SEMI | k::LC | k::RC | k::EQ | k::OR) {
+        while p > b && !matches!(self.tok(p).kind(), k::ARROW | k::SEMI | k::LC | k::RC | k::EQ | k::OR) {
             p -= 1;
         }
         self.tok(p) == k::ARROW && matches!(self.tok(p - 1), k::OR | k::OROR)
@@ -354,8 +360,8 @@ impl G {
                 self.long(self.subst(t, a), &Life::default())
             }
         };
-        if x.tr != 0 && x.tr & IMPLF == 0 {
-            let t = &self.traits[x.tr as usize - 1];
+        if x.home.as_trait().is_some() {
+            let t = &self.traits[x.home.expect_trait()];
             let p = self.item_path(t.module, t.tok, t.name);
             return if a.is_empty() {
                 format!("{p}::{n}")
@@ -363,9 +369,9 @@ impl G {
                 format!("<{} as {p}{}>::{n}{}", self.long(a[0], &Life::default()), show(&a[1..]), show(b))
             };
         }
-        if x.tr != 0 {
-            let i = &self.timpls[(x.tr & !IMPLF) as usize];
-            let t = &self.traits[i.tr as usize];
+        if !x.home.is_own() {
+            let i = &self.timpls[x.home.expect_impl() as usize];
+            let t = &self.traits[i.tr];
             return format!("<{} as {}>::{n}{}", of(x.self_ty), self.item_path(t.module, t.tok, t.name), show(b));
         }
         if x.self_ty != NONE {

@@ -49,8 +49,8 @@ fn in_head(g: &G, tk: u32, is_it: impl Fn(u32) -> bool) -> Option<u32> {
 /// Is `(.., name, ..)` at `q`, a tuple of which `name` is not the last part?
 #[cold]
 fn is_tuple(g: &G, q: u32, name: &str) -> bool {
-    let end = q + (g.tok(q) >> 6);
-    g.tok(q) & 63 == k::LP
+    let end = q + g.tok(q).payload();
+    g.tok(q).kind() == k::LP
         && crate::spans::list(g, q + 1, end)
             .iter()
             .any(|p| g.tok(*p + 1) == k::COMMA && *p + 2 < end && g.tok_text(g.tok(*p)) == name)
@@ -59,7 +59,7 @@ fn is_tuple(g: &G, q: u32, name: &str) -> bool {
 /// Is `S<.., name, ..>` of struct `adt` at `q`?
 #[cold]
 pub fn is_application(g: &G, q: u32, adt: u32, name: &str) -> bool {
-    let is_name = g.tok(q) & 63 == k::IDENT && g.tok(q) >> 6 == g.adts[adt as usize].name;
+    let is_name = g.tok(q).kind() == k::IDENT && g.tok(q).payload() == g.adts[adt as usize].name;
     if !is_name || g.tok(q + 1) != k::LT {
         return false;
     }
@@ -71,7 +71,7 @@ pub fn is_application(g: &G, q: u32, adt: u32, name: &str) -> bool {
 /// The first argument of the call of `f` that ends with the `)` at `close` whose type has the parameter `param`.
 #[cold]
 pub fn argument_with(g: &G, f: u32, param: u32, close: u32) -> Option<u32> {
-    if g.tok(close) & 63 != k::RP || f >= g.fns.len() as u32 {
+    if g.tok(close).kind() != k::RP || f >= g.fns.len() as u32 {
         return None;
     }
     let fun = &g.fns[f as usize];
@@ -138,7 +138,7 @@ impl Fx<'_> {
                             return;
                         }
                         // `Item = S<T>` is one thing to rustc.
-                        if b.tr & BIND == 0 {
+                        if b.tr.is_trait() {
                             e.tok = self.clause(&l[..i], b, tk).unwrap_or(e.tok);
                         } else if g.tok(e.tok - 1) == k::EQ {
                             e.tok -= 2;
@@ -150,11 +150,11 @@ impl Fx<'_> {
             if !self.has_args(b) {
                 continue;
             }
-            for (k, arg) in g.trargs(b.tr, &b.args).iter().enumerate().skip(1) {
+            for (k, arg) in g.trargs(b.tr.expect_trait(), &b.args).iter().enumerate().skip(1) {
                 g.alone(|| {
                     let told = crate::glob::guard(|| {
                         let lacks = mods(*arg) == 0 && *arg >= t::STR && self.has_no_size(*arg, l);
-                        if lacks && !self.takes_any(b.tr, k) {
+                        if lacks && !self.takes_any(b.tr.expect_trait(), k) {
                             self.reject_unsized(last_of(g, *arg), l, tk);
                         }
                         self.sized_args(*arg, l, tk, false);
@@ -188,8 +188,8 @@ impl Fx<'_> {
     }
     /// Does trait `tr` say `?Sized` of its parameter `i`, `Self` counted?
     #[cold]
-    fn takes_any(&self, tr: u32, i: usize) -> bool {
-        let t = &self.g.traits[tr as usize];
+    fn takes_any(&self, tr: TraitId, i: usize) -> bool {
+        let t = &self.g.traits[tr];
         t.gt == 0 || i > 63 || self.open_params(&mut vec![s::SELFTY], t.gt, t.tok) >> i & 1 != 0
     }
     /// Rejects parameters of this fn or impl that may have no size where the parts of `t` need one: only the last of a
@@ -256,9 +256,9 @@ impl Fx<'_> {
     /// Rejects parameters that may have no size as arguments of the trait in the head of an impl, unless that says
     /// `?Sized` of its own.
     #[cold]
-    pub fn open_head(&self, tr: u32, args: &[Ty], l: &[Bound], tk: u32) {
+    pub fn open_head(&self, tr: TraitId, args: &[Ty], l: &[Bound], tk: u32) {
         let g = self.g;
-        let t = &g.traits[tr as usize];
+        let t = &g.traits[tr];
         let is =
             |t: &Ty| t.wrapping_sub(t::PARAM0) < 64 && self.rlx >> (*t - t::PARAM0) & 1 != 0 && !g.asks_size(*t, l);
         if t.tok == 0 || !args.iter().any(is) {
@@ -298,9 +298,9 @@ impl Fx<'_> {
     }
     /// The type `ty` of a const of trait `tr`.
     #[cold]
-    pub fn open_const(&mut self, tr: u32, ty: Ty, tk: u32) {
+    pub fn open_const(&mut self, tr: TraitId, ty: Ty, tk: u32) {
         let (g, was) = (self.g, self.rlx);
-        let t = &g.traits[tr as usize];
+        let t = &g.traits[tr];
         if !g.hasp(ty) {
             return;
         }
@@ -323,7 +323,7 @@ impl Fx<'_> {
             crate::attr::each_field(g, a, true, |f| self.sized_args(f.ty, l, a.tok - 1, false));
             self.sized_bounds(l, 0, a.tok - 1);
         }
-        for t in g.traits.slice(g.base.traits as usize, g.traits.len() - g.base.traits as usize) {
+        for t in g.traits.slice(g.base.traits, g.own_traits().len()) {
             // `Self` is looked at by `self_by_value`, and those of the fn itself were by `fn_bounds`.
             let params = t.gt != 0 && self.open_params(&mut vec![s::SELFTY], t.gt, t.tok) != 0;
             for i in t.f0..t.f0 + t.nf {
@@ -346,14 +346,9 @@ impl Fx<'_> {
     /// The same for the bounds of traits and fns.
     fn open_bounds(&mut self) {
         let g = self.g;
-        for (i, t) in g
-            .traits
-            .slice(0, g.traits.len())
-            .iter()
-            .enumerate()
-            .skip(g.base.traits as usize)
-        {
-            let of_self = !g.self_sized(i as u32) as u64;
+        for i in g.own_traits() {
+            let t = &g.traits[i];
+            let of_self = !g.self_sized(i) as u64;
             let of_trait = g.bounds.slice(t.b0 as usize, t.nb as usize);
             let types = g.atys.slice(t.t0 as usize, t.nt as usize);
             if !of_trait.iter().any(|b| self.has_args(b) || self.of_bound(b).is_some())
@@ -374,14 +369,14 @@ impl Fx<'_> {
         for (i, f) in g.fns.slice(0, g.fns.len()).iter().enumerate().skip(g.base.fns as usize) {
             let l = g.bounds.slice(f.b0 as usize, f.nb as usize);
             // Those of the impl or trait are looked at there.
-            let own = if f.tr == 0 { f.nib as usize } else { 0 };
+            let own = if f.home.is_own() { f.nib as usize } else { 0 };
             if f.derived() || !l[own..].iter().any(|b| self.has_args(b) || self.of_bound(b).is_some()) {
                 continue;
             }
             self.rlx = self.relaxed_of(i);
             match f.of_trait() {
                 Some(tr) => {
-                    let t = &g.traits[tr as usize];
+                    let t = &g.traits[tr];
                     let of_trait = g.bounds.slice(t.b0 as usize, t.nb as usize);
                     self.sized_bounds(&[of_trait, l].concat(), of_trait.len(), f.sig);
                 }
@@ -395,7 +390,7 @@ impl Fx<'_> {
         if b.args & LOCAL != 0 {
             return None;
         }
-        let ty = if b.tr & BIND != 0 { g.pair(b.args).1 } else { g.bself(b) };
+        let ty = if !b.tr.is_trait() { g.pair(b.args).1 } else { g.bself(b) };
         let mut inner = ty;
         while mods(inner) != 0 {
             inner = g.deref(inner).1;
@@ -406,9 +401,9 @@ impl Fx<'_> {
     fn has_args(&self, b: &Bound) -> bool {
         let g = self.g;
         let is_plain = |ty: &Ty| mods(*ty) != 0 || *ty < t::STR;
-        b.tr & BIND == 0 && b.args & LOCAL == 0 && {
-            let of = &g.traits[b.tr as usize];
-            of.np > 1 && !g.trargs(b.tr, &b.args)[1..].iter().all(is_plain)
+        b.tr.is_trait() && b.args & LOCAL == 0 && {
+            let of = &g.traits[b.tr.expect_trait()];
+            of.np > 1 && !g.trargs(b.tr.expect_trait(), &b.args)[1..].iter().all(is_plain)
         }
     }
     /// Which parameters of the impl around `fun` are `?Sized`.
@@ -417,12 +412,12 @@ impl Fx<'_> {
         if fun.igt == 0 || crate::inside() || fun.derived() {
             return 0;
         }
-        if fun.tr & IMPLF != 0 {
-            return g.timpls[(fun.tr & !IMPLF) as usize].rlx_said();
+        if fun.home.is_impl() {
+            return g.timpls[fun.home.expect_impl() as usize].rlx_said();
         }
         // The fns of an impl come one after the other.
         if self.rlx_impl.0 != fun.igt {
-            let mask = if fun.tr == 0 {
+            let mask = if fun.home.is_own() {
                 self.open_params(&mut vec![], fun.igt, 0)
             } else {
                 0

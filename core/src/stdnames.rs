@@ -62,10 +62,10 @@ pub fn lang_items(g: &G) {
             }
         }
     }
-    for i in 0..g.traits.len() {
+    for i in (0..g.traits.len()).map(TraitId::new) {
         let t = &g.traits[i];
         if t.lang != 0 {
-            l[t.lang as usize - 1] = i as u32;
+            l[t.lang as usize - 1] = i.bits();
         }
     }
     for i in 0..g.adts.len() {
@@ -228,7 +228,7 @@ impl Drops {
         let g = self.g;
         let mut more = false;
         for im in g.timpls.slice(0, g.timpls.len()) {
-            let t = &g.traits[im.tr as usize];
+            let t = &g.traits[im.tr];
             if im.neg || t.nt == 0 || g.trargs(im.tr, &im.args).iter().any(|t| self.within(*t)) {
                 continue;
             }
@@ -340,7 +340,7 @@ impl Drops {
                 continue;
             }
             g.fns.at(i).gives = true;
-            let method = f.tr != 0 || f.self_ty != NONE;
+            let method = !f.home.is_own() || f.self_ty != NONE;
             if method && show {
                 eprintln!("method {}", g.name(f.name));
             }

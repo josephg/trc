@@ -1,4 +1,5 @@
 //! What the program starts with: `main`, the tests of `--test`, or the macros of a crate of macros.
+use crate::lex::Token;
 use crate::{
     attr,
     fx::Fx,
@@ -66,7 +67,7 @@ fn main_fn(g: &G) -> bool {
     if real {
         let tr = termination(g);
         // An opaque type is looked at in the call.
-        if tr == NONE || f.opaques == 0 && f.ret != t::UNIT && !g.holds(tr, f.ret, 0) {
+        if tr.is_none_or(|tr| f.opaques == 0 && f.ret != t::UNIT && !g.holds(tr.into(), f.ret, 0)) {
             fail(f.sig, format!("`main` has invalid return type `{}`", g.tyname(f.ret)));
         }
     }
@@ -79,8 +80,8 @@ fn main_fn(g: &G) -> bool {
 }
 
 /// The trait `Termination` of std, or `NONE`.
-fn termination(g: &G) -> u32 {
-    g.real_std("process", "Termination", 0).map_or(NONE, |t| di(t) as u32)
+fn termination(g: &G) -> Option<TraitId> {
+    g.real_std("process", "Termination", 0).map(|t| TraitId::at(di(t) as u32))
 }
 
 /// May the fns with `#[test]` and `#[bench]` be called as such?
@@ -88,7 +89,7 @@ fn tests(g: &G) {
     for t in &g.test_fns() {
         let f = g.fns[t.f as usize];
         let head = || attr::head_of(g, f.sig - 1);
-        if f.self_ty != NONE || f.tr != 0 {
+        if f.self_ty != NONE || !f.home.is_own() {
             fail(t.at, "the `#[test]` attribute may only be used on a free function");
         }
         if f.asyn {
@@ -109,11 +110,15 @@ fn tests(g: &G) {
         if f.np != 0 {
             fail(head(), "functions used as tests can not have any non-lifetime generic parameters");
         }
-        let arrow = f.sig + (g.tok(f.sig) >> 6) + 1;
+        let arrow = f.sig + g.tok(f.sig).payload() + 1;
         if t.flags & (BENCH | SHOULD_PANIC) == SHOULD_PANIC && g.tok(arrow) == lex::k::ARROW {
             fail(head(), "functions using `#[should_panic]` must return `()`");
         }
-        if f.opaques == 0 && f.ret != t::UNIT && f.ret != t::NEVER && !g.holds(termination(g), f.ret, 0) {
+        if f.opaques == 0
+            && f.ret != t::UNIT
+            && f.ret != t::NEVER
+            && !termination(g).is_some_and(|tr| g.holds(tr.into(), f.ret, 0))
+        {
             fail(f.sig, format!("`main` has invalid return type `{}`", g.tyname(f.ret)));
         }
     }
@@ -123,7 +128,7 @@ fn tests(g: &G) {
 #[cold]
 fn macro_crate(g: &'static G, fx: &mut Fx) {
     use lex::{k, kw, s};
-    let is_pub = |p: u32| g.tok(p) == kw(s::PUB) && g.tok(p + 1) & 63 != k::LP;
+    let is_pub = |p: u32| g.tok(p) == kw(s::PUB) && g.tok(p + 1).kind() != k::LP;
     let macs = g.mac_fns();
     if !*g.testing {
         let fns = g
@@ -135,7 +140,7 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
             .filter(|(i, f)| {
                 f.module == *g.root
                     && f.self_ty == NONE
-                    && f.tr == 0
+                    && f.home.is_own()
                     && f.import == 0
                     && f.body != 0
                     && quals(g, f).is_some_and(|q| is_pub(q - 1))
@@ -170,7 +175,7 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
     for m in &macs {
         let (mf, n) =
             (g.fns[m.f as usize], ["", "proc_macro", "proc_macro_attribute", "proc_macro_derive"][m.kind as usize]);
-        if mf.module != *g.root || mf.self_ty != NONE || mf.tr != 0 {
+        if mf.module != *g.root || mf.self_ty != NONE || !mf.home.is_own() {
             fail(mf.sig, format!("functions tagged with `#[{n}]` must currently reside in the root of the crate"));
         }
         if !quals(g, &mf).is_some_and(|q| is_pub(q - 1)) {
@@ -202,7 +207,7 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
         } else {
             g.fns[m.f as usize].sig - 1
         };
-        let other = g.names.get(*g.root, mac::MACSYM | g.tok(mine) >> 6).ty;
+        let other = g.names.get(*g.root, mac::MACSYM | g.tok(mine).payload()).ty;
         let at = if macs[..i].iter().any(|x| x.name == m.name) {
             mine
         } else if dk(other) == d::MACRO && g.own(g.mac_of(di(other)).open) {
@@ -218,7 +223,7 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
 fn quals(g: &G, f: &Func) -> Option<u32> {
     use lex::{kw, s};
     let mut q = g.fn_word(f)?;
-    while g.tok(q - 1) & 63 == lex::k::STR
+    while g.tok(q - 1).kind() == lex::k::STR
         || [s::UNSAFE, s::EXTERN, s::CONST, s::ASYNC]
             .iter()
             .any(|k| g.tok(q - 1) == kw(*k))

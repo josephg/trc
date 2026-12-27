@@ -4,7 +4,7 @@ use super::*;
 
 /// Is it no part of a path without arguments?
 pub(super) fn not_path(t: u32) -> bool {
-    t != k::PATH && !matches!(t & 63, k::IDENT | k::KW)
+    t != k::PATH && !matches!(t.kind(), k::IDENT | k::KW)
 }
 impl Fx<'_> {
     /// `yes` if the program may use the feature, which we do not have, else that it is experimental.
@@ -26,7 +26,7 @@ impl Fx<'_> {
                 if self.g.tok(q) == k::PATH {
                     "::"
                 } else {
-                    self.g.name(self.g.tok(q) >> 6)
+                    self.g.name(self.g.tok(q).payload())
                 }
             })
             .collect()
@@ -40,10 +40,12 @@ impl Fx<'_> {
             t if t == kw(s::UNDERSCORE) => {
                 self.err("in expressions, `_` can only be used on the left-hand side of an assignment")
             }
-            t if [s::SUPER, s::CRATE, s::SELFTY].iter().any(|x| t == kw(*x)) => self
-                .err(format!("cannot find a value, unit struct or constant `{}` in this scope", self.g.name(t >> 6))),
+            t if [s::SUPER, s::CRATE, s::SELFTY].iter().any(|x| t == kw(*x)) => self.err(format!(
+                "cannot find a value, unit struct or constant `{}` in this scope",
+                self.g.name(t.payload())
+            )),
             t if t == kw(s::BECOME) => self.gate("explicit_tail_calls", "`become`"),
-            t if t == kw(s::DO) && next & 63 == k::IDENT && self.g.name(next >> 6) == "yeet" => {
+            t if t == kw(s::DO) && next.kind() == k::IDENT && self.g.name(next.payload()) == "yeet" => {
                 self.gate("yeet_expr", "`do yeet`")
             }
             t if t == kw(s::USE) && (bar(next) || next == kw(s::MOVE)) => {
@@ -58,7 +60,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn unnamed_fields(&self, start: u32, fields: u32, n: u32, named: &dyn Fn(u32) -> bool) -> ! {
         let g = self.g;
-        if self.g.tok(self.p) & 63 != k::RC {
+        if self.g.tok(self.p).kind() != k::RC {
             self.miscounted_pattern(fields, n, self.p);
         }
         let hidden = (0..n)
@@ -79,7 +81,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn outside_loop(&self, word: u32) -> String {
         if self.incl {
-            return format!("`{}` inside of a closure", self.g.name(word >> 6));
+            return format!("`{}` inside of a closure", self.g.name(word.payload()));
         }
         if word == kw(s::BREAK) {
             "`break` outside of a loop or labeled block".into()
@@ -98,7 +100,7 @@ impl Fx<'_> {
     /// No type begins at the cursor.
     #[cold]
     pub(super) fn no_type(&self) -> ! {
-        let t = self.t() & 63;
+        let t = self.t().kind();
         if self.p > 0
             && self.g.tok(self.p - 1) == k::EQ
             && matches!(t, k::INT | k::INTBIG | k::CHAR | k::BYTE | k::STR | k::MINUS | k::LC)
@@ -118,7 +120,7 @@ impl Fx<'_> {
     pub(super) fn unknown_pat(&mut self, q: u32) -> ! {
         self.not_found(
             q,
-            match self.t() & 63 {
+            match self.t().kind() {
                 k::LP => "tuple struct or tuple variant",
                 k::LC => "struct, variant or union type",
                 _ => "unit struct, unit variant or constant",
@@ -130,9 +132,10 @@ impl Fx<'_> {
     pub(super) fn no_such_field(&self, fields: u32, n: u32) -> ! {
         let g = self.g;
         let t = self.t();
-        let q = self.p + [s::REF, s::MUT].iter().filter(|_| t & 63 == k::KW).count() as u32 * (t & 63 == k::KW) as u32;
-        let q = (self.p..=q).find(|q| g.tok(*q) & 63 != k::KW).unwrap_or(self.p);
-        if g.tok(q) & 63 == k::NTO {
+        let q =
+            self.p + [s::REF, s::MUT].iter().filter(|_| t.kind() == k::KW).count() as u32 * (t.kind() == k::KW) as u32;
+        let q = (self.p..=q).find(|q| g.tok(*q).kind() != k::KW).unwrap_or(self.p);
+        if g.tok(q).kind() == k::NTO {
             fail(q, "expected identifier, found metavariable");
         }
         let name = g.tok_text(g.tok(q));
@@ -159,14 +162,14 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn not_pat(&mut self, q: u32) -> ! {
         let end = self.p;
-        if self.t() & 63 == k::LP && (q..end).all(|q| !not_path(self.g.tok(q))) {
+        if self.t().kind() == k::LP && (q..end).all(|q| !not_path(self.g.tok(q))) {
             if q + 1 == end && self.g.tok(q) == kw(s::SELFTY) && self.self_ty != NONE {
                 self.no_constructor_of_self(q);
             }
             // `S(x)` for a struct with braces.
             let known = self.path_as_type(q, end);
             if known != 0 {
-                let name = self.g.name(self.g.tok(end - 1) >> 6);
+                let name = self.g.name(self.g.tok(end - 1).payload());
                 let msg = format!("cannot find tuple struct or tuple variant `{name}` in this scope");
                 let e = CompileError::new(q, msg).with_code(532);
                 self.among_types(e, known, q, end).raise();
@@ -184,9 +187,9 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn no_field(&self, ty: Ty, fields: u32, n: u32) -> ! {
         let t = self.t();
-        let name = match t & 63 {
-            k::IDENT => self.g.name(t >> 6).to_string(),
-            k::INT => (t >> 6).to_string(),
+        let name = match t.kind() {
+            k::IDENT => self.g.name(t.payload()).to_string(),
+            k::INT => t.payload().to_string(),
             k::INTBIG | k::FLOAT => "..".into(),
             _ => self.err("expected field name"),
         };
@@ -197,12 +200,12 @@ impl Fx<'_> {
             self.with_similar_part(&owner, self.p, (fields, n), error).raise();
         }
         let mut open = self.p;
-        while self.g.tok(open) & 63 != k::LC {
+        while self.g.tok(open).kind() != k::LC {
             open -= 1;
         }
-        if self.g.tok(open - 1) & 63 == k::IDENT {
+        if self.g.tok(open - 1).kind() == k::IDENT {
             owner += "::";
-            owner += self.g.name(self.g.tok(open - 1) >> 6);
+            owner += self.g.name(self.g.tok(open - 1).payload());
         }
         let error = CompileError::new(self.p, format!("variant `{owner}` has no field named `{name}`"));
         self.with_similar_part(&owner, self.p, (fields, n), error).raise()
@@ -231,16 +234,16 @@ impl Fx<'_> {
         let g = self.g;
         let body = |mut q: u32| loop {
             let t = g.tok(q);
-            match t & 63 {
+            match t.kind() {
                 k::LC => return Some(q),
-                k::LP | k::LB | k::NTO => q += (t >> 6) + 1,
+                k::LP | k::LB | k::NTO => q += t.payload() + 1,
                 k::EOF | k::SEMI => return None,
                 _ => q += 1,
             }
         };
         let t = g.tok(q);
-        let at = if t & 63 == k::LC {
-            let end = q + (t >> 6);
+        let at = if t.kind() == k::LC {
+            let end = q + t.payload();
             if end == q + 1 {
                 return Some(q);
             }
@@ -251,12 +254,12 @@ impl Fx<'_> {
             body(q + 1)?
         } else if t == kw(s::MATCH) {
             let open = body(q + 1)?;
-            let end = open + (g.tok(open) >> 6);
+            let end = open + g.tok(open).payload();
             let mut arm = open + 1;
             let several = g.skip_arm(arm, end) < end;
             while arm < end {
                 let mut a = arm;
-                while a < end && g.tok(a) & 63 != k::FATARROW {
+                while a < end && g.tok(a).kind() != k::FATARROW {
                     a = g.behind_tree(a);
                 }
                 let at = if self.is_blocklike(a + 1) {
@@ -265,7 +268,7 @@ impl Fx<'_> {
                     a + 1
                 };
                 // With numbers alone the arms agree, and all of it is wrong.
-                if !several || !matches!(g.tok(at) & 63, k::INT | k::FLOAT) {
+                if !several || !matches!(g.tok(at).kind(), k::INT | k::FLOAT) {
                     return Some(at);
                 }
                 arm = g.skip_arm(arm, end);
@@ -283,23 +286,23 @@ impl Fx<'_> {
     /// The type of an argument is wrong, at `q`. If the call has another number of arguments than the fn has
     /// parameters, that is told, as rustc does.
     #[cold]
-    pub(super) fn miscounted(&self, q: u32) {
+    pub(super) fn miscounted(&mut self, q: u32) {
         let (g, (open, wanted)) = (self.g, self.counted);
-        if g.tok(open) & 63 != k::LP {
+        if g.tok(open).kind() != k::LP {
             return;
         }
-        let end = open + (g.tok(open) >> 6);
+        let end = open + g.tok(open).payload();
         if q <= open || q >= end {
             return;
         }
         let (mut p, mut n) = (open + 1, 0);
         while p < end {
             let t = g.tok(p);
-            match t & 63 {
+            match t.kind() {
                 // The error is within a block or another call, or commas may stand between angles or the bars of a
                 // closure.
                 k::LP | k::LB | k::LC | k::NTO => {
-                    let close = p + (t >> 6);
+                    let close = p + t.payload();
                     if p < q && q < close {
                         return;
                     }
@@ -371,10 +374,10 @@ impl Fx<'_> {
     /// says nothing of it?
     #[inline]
     pub(super) fn untold_operand(&self, mut q: u32) -> bool {
-        while self.g.tok(q) & 63 == k::LP {
+        while self.g.tok(q).kind() == k::LP {
             q += 1;
         }
-        matches!(self.g.tok(q) & 63, k::IDENT | k::STR)
+        matches!(self.g.tok(q).kind(), k::IDENT | k::STR)
     }
     /// The operand of `-` or `!` begins at `tk` and is of type `ty`, a variable: is it not even known to be a number?
     /// What comes later may tell; until then it is a call of the trait's fn.
@@ -391,11 +394,11 @@ impl Fx<'_> {
     /// Attributes from `p` to `q` are before an expression that has to be there: none may be `#[cfg(..)]`, true or not.
     #[cold]
     pub(super) fn no_cfg(&self, mut p: u32, q: u32) {
-        while p < q && self.g.tok(p) == k::HASH && self.g.tok(p + 1) & 63 == k::LB {
-            if self.g.tok(p + 2) & 63 == k::IDENT && self.g.name(self.g.tok(p + 2) >> 6) == "cfg" {
+        while p < q && self.g.tok(p) == k::HASH && self.g.tok(p + 1).kind() == k::LB {
+            if self.g.tok(p + 2).kind() == k::IDENT && self.g.name(self.g.tok(p + 2).payload()) == "cfg" {
                 fail(p, "`cfg` is not supported in this position");
             }
-            p += 2 + (self.g.tok(p + 1) >> 6);
+            p += 2 + self.g.tok(p + 1).payload();
         }
     }
     /// Is the operand at `tk` a variable that was declared as `x: !`?
@@ -414,16 +417,16 @@ impl Fx<'_> {
             return;
         }
         let mut q = at - 1;
-        while self.g.tok(q) & 63 == k::RP {
+        while self.g.tok(q).kind() == k::RP {
             q -= 1;
         }
-        if !matches!(self.g.tok(q) & 63, k::INT | k::INTBIG) {
+        if !matches!(self.g.tok(q).kind(), k::INT | k::INTBIG) {
             return;
         }
         let mut open = at - 1 - q;
         while open != 0 && q > 0 {
             q -= 1;
-            match self.g.tok(q) & 63 {
+            match self.g.tok(q).kind() {
                 k::LP => open -= 1,
                 k::MINUS | k::BANG => {}
                 _ => return,
@@ -435,7 +438,7 @@ impl Fx<'_> {
     /// closure.
     pub(super) fn declared(&self, q: u32) -> Option<u32> {
         let name = self.g.tok(q);
-        if name & 63 != k::IDENT || matches!(self.g.tok(q - 1) & 63, k::DOT | k::PATH) {
+        if name.kind() != k::IDENT || matches!(self.g.tok(q - 1).kind(), k::DOT | k::PATH) {
             return None;
         }
         let first = if q >= crate::X0 {
@@ -471,7 +474,7 @@ impl Fx<'_> {
         loop {
             q = q.checked_sub(1)?;
             let t = g.tok(q);
-            match t & 63 {
+            match t.kind() {
                 63 | k::EOF => return None,
                 k::RP | k::RB | k::RC | k::NTC => inner += 1,
                 k::LP | k::LB | k::LC | k::NTO if inner != 0 => inner -= 1,
@@ -487,11 +490,11 @@ impl Fx<'_> {
     /// The token before the one at `q`, without the marks around what a macro was given.
     #[cold]
     pub(super) fn before(&self, q: u32) -> u32 {
-        (1..q).rev().find(|q| self.g.tok(*q) & 63 != k::NTC).unwrap_or(q)
+        (1..q).rev().find(|q| self.g.tok(*q).kind() != k::NTC).unwrap_or(q)
     }
     /// The first token from `q` on that is not the mark in front of what a macro was given.
     pub(super) fn past_marks(&self, mut q: u32) -> u32 {
-        while self.g.tok(q) & 63 == k::NTO {
+        while self.g.tok(q).kind() == k::NTO {
             q += 1;
         }
         q
@@ -509,12 +512,12 @@ impl Fx<'_> {
             (m, g.tok(q - 1 - m as u32) == kw(s::REF))
         };
         for q in (at.saturating_sub(200)..at).rev() {
-            if g.tok(q) & 63 == k::EOF || g.tok(q) == kw(s::MATCH) || g.tok(q) == kw(s::LET) {
+            if g.tok(q).kind() == k::EOF || g.tok(q) == kw(s::MATCH) || g.tok(q) == kw(s::LET) {
                 return;
             }
             if g.tok(q) != g.tok(at)
                 || matches!(g.tok(q + 1), k::COLON | k::PATH)
-                || matches!(g.tok(q + 1) & 63, k::LP | k::LC)
+                || matches!(g.tok(q + 1).kind(), k::LP | k::LC)
             {
                 continue;
             }
@@ -532,13 +535,13 @@ impl Fx<'_> {
     fn no_global_asm(&self, q: u32) {
         let g = self.g;
         let Some(i) =
-            (q..g.skip_item(q)).find(|i| g.tok(*i) & 63 == k::IDENT && g.name(g.tok(*i) >> 6) == "global_asm")
+            (q..g.skip_item(q)).find(|i| g.tok(*i).kind() == k::IDENT && g.name(g.tok(*i).payload()) == "global_asm")
         else {
             return;
         };
         fail(
             q,
-            if g.tok(i + 1) >> 6 == 1 {
+            if g.tok(i + 1).payload() == 1 {
                 "requires at least a template string argument"
             } else {
                 "non-statement macro in statement position: global_asm"
@@ -553,13 +556,15 @@ impl Fx<'_> {
             self.no_global_asm(q);
         }
         self.err(match self.g.tok(q) {
-            t if t == kw(s::UNSAFE) && next & 63 == k::LIFE => {
+            t if t == kw(s::UNSAFE) && next.kind() == k::LIFE => {
                 "a block label is not supported behind `unsafe`: it belongs in front of it"
             }
-            t if t == kw(s::PUB) && matches!(next & 63, k::RC | k::EOF) => {
+            t if t == kw(s::PUB) && matches!(next.kind(), k::RC | k::EOF) => {
                 "visibility `pub` is not followed by an item"
             }
-            t if t == kw(s::PUB) && next & 63 == k::IDENT => "missing `struct`, `enum`, `fn` or the like behind `pub`",
+            t if t == kw(s::PUB) && next.kind() == k::IDENT => {
+                "missing `struct`, `enum`, `fn` or the like behind `pub`"
+            }
             _ => "unsupported: an item that a macro makes in a fn",
         })
     }
@@ -569,7 +574,7 @@ impl Fx<'_> {
         match self.t() {
             t if t == kw(s::MATCH) => self.gate("postfix_match", "a postfix `match`"),
             t if t == kw(s::USE) => self.gate("ergonomic_clones", "`.use`"),
-            t if t & 63 == k::INTBIG => self.err(format!("`{}` has no field with this number", self.tn(ty))),
+            t if t.kind() == k::INTBIG => self.err(format!("`{}` has no field with this number", self.tn(ty))),
             _ => self.err("expected field or method name"),
         }
     }
@@ -582,8 +587,8 @@ pub fn left_over(g: &G, q: u32, else_: &str) -> String {
     if q < crate::X0 || t == k::EOF {
         return else_.to_string();
     }
-    let what = if t & 63 == k::NTO {
-        format!("`{}` metavariable", g.frag_name(g.tok(q + (t >> 6)) >> 6))
+    let what = if t.kind() == k::NTO {
+        format!("`{}` metavariable", g.frag_name(g.tok(q + t.payload()).payload()))
     } else {
         format!("`{}`", g.tok_text(t))
     };
@@ -592,7 +597,7 @@ pub fn left_over(g: &G, q: u32, else_: &str) -> String {
 /// No item begins at `q`.
 #[cold]
 pub fn no_item(g: &G, q: u32) -> ! {
-    let word = |q: u32, w: &str| matches!(g.tok(q) & 63, k::IDENT | k::KW) && g.name(g.tok(q) >> 6) == w;
+    let word = |q: u32, w: &str| matches!(g.tok(q).kind(), k::IDENT | k::KW) && g.name(g.tok(q).payload()) == w;
     let is_fn = |q: u32| g.tok(q) == kw(s::FN) || g.tok(q) == kw(s::UNSAFE);
     let gated = |feature: &str, what: &str| {
         if g.feature(feature) {
@@ -607,11 +612,11 @@ pub fn no_item(g: &G, q: u32) -> ! {
             _ if word(q, "async") && (is_fn(q + 1) || word(q + 1, "gen")) && g.edition_of(q) == "2015" => {
                 "`async fn` is not permitted in Rust 2015".to_string()
             }
-            _ if word(q, "reuse") && matches!(g.tok(q + 1) & 63, k::IDENT | k::KW | k::PATH | k::LT) => {
+            _ if word(q, "reuse") && matches!(g.tok(q + 1).kind(), k::IDENT | k::KW | k::PATH | k::LT) => {
                 gated("fn_delegation", "`reuse`, the delegation to another fn,")
             }
             _ if (q..q + 3).all(|q| g.tok(q) == k::MINUS) => gated("frontmatter", "a frontmatter"),
-            _ if g.tok(q) & 63 == k::IDENT && g.tok(q + 1) & 63 == k::EOF => {
+            _ if g.tok(q).kind() == k::IDENT && g.tok(q + 1).kind() == k::EOF => {
                 "expected one of `!` or `::`, found `<eof>`".to_string()
             }
             _ => left_over(g, q, "expected item"),

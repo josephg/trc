@@ -301,7 +301,7 @@ impl Fx<'_> {
         if self.kctx && !self.g.in_core(self.module) {
             fail(tk, "`async` blocks are not allowed in constant functions");
         }
-        if self.t() & 63 != k::LC {
+        if self.t().kind() != k::LC {
             self.err("expected `{`");
         }
         let out = self.newvar(false);
@@ -416,7 +416,7 @@ impl Fx<'_> {
                 s.lent_call(FBEGIN);
             }
             f(s, x);
-            s.coro.end = s.p + (s.t() >> 6);
+            s.coro.end = s.p + s.t().payload();
             let ends = kind == GENR || kind == AGEN;
             if ends {
                 s.coro.none = s.label();
@@ -520,14 +520,14 @@ impl Fx<'_> {
     pub(super) fn may_wait(&self, mut p: u32) -> bool {
         let mut depth = 0;
         loop {
-            match self.g.tok(p) & 63 {
+            match self.g.tok(p).kind() {
                 k::LP | k::LB | k::LC => depth += 1,
                 k::RP | k::RB | k::RC if depth == 0 => return false,
                 k::RP | k::RB | k::RC => depth -= 1,
                 k::SEMI | k::COMMA if depth == 0 => return false,
                 k::EOF => return false,
                 k::MACID => return true,
-                k::KW if matches!(self.g.tok(p) >> 6, s::AWAIT | s::YIELD) => return true,
+                k::KW if matches!(self.g.tok(p).payload(), s::AWAIT | s::YIELD) => return true,
                 _ => {}
             }
             p += 1;
@@ -595,7 +595,7 @@ impl Fx<'_> {
         let base = self.args.len();
         self.push_val(e);
         let t = self.sh(e.ty());
-        let f = self.call_tr(self.lang(La::INTO_FUTURE), 0, &[t], base, ND, NONE);
+        let f = self.call_tr(self.lang_tr(La::INTO_FUTURE), 0, &[t], base, ND, NONE);
         self.learn(f.ty());
         let ty = self.norm(f.ty(), false);
         // It stays where it is until it is done.
@@ -642,7 +642,7 @@ impl Fx<'_> {
         let (cx, ct) = (self.coro.cx, self.context(tk));
         self.push_arg(E::new(ct, S(cx)));
         self.ln = self.p - 1;
-        let r = self.call_tr(self.lang(La::FUTURE), 0, &[ty], base, ND, NONE);
+        let r = self.call_tr(self.lang_tr(La::FUTURE), 0, &[ty], base, ND, NONE);
         self.ln = 0;
         self.learn(r.ty());
         let r = r.typed(self.norm(r.ty(), false));
@@ -1982,7 +1982,7 @@ impl Fx<'_> {
         if c.kind == GENR {
             let base = self.args.len();
             self.push_val(E::new(to, S(p)));
-            self.call_tr(self.lang(La::ITERATOR), 0, &[t], base, ND, NONE);
+            self.call_tr(self.lang_tr(La::ITERATOR), 0, &[t], base, ND, NONE);
             self.bind(end);
             self.ret_(E::new(t::UNIT, Unit));
             return self.finish();
@@ -2003,7 +2003,7 @@ impl Fx<'_> {
                 _ => self.rv(E::new(r, L(d.p, 0))),
             };
             self.push_val(e);
-            self.call_tr(self.lang(La::COROUTINE), 0, &[t, r], base, ND, NONE);
+            self.call_tr(self.lang_tr(La::COROUTINE), 0, &[t, r], base, ND, NONE);
         } else {
             let (z, ct) = (self.imm(0), self.context(0));
             self.push_arg(E::new(ct, S(z)));
@@ -2012,7 +2012,7 @@ impl Fx<'_> {
             if g.unwinds && g.room(t).is_some() {
                 self.owe(t, p);
             }
-            self.call_tr(self.lang(G::flow_tr(c.kind)), 0, &[t], base, ND, NONE);
+            self.call_tr(self.lang_tr(G::flow_tr(c.kind)), 0, &[t], base, ND, NONE);
             self.forget(m);
         }
         self.bind(end);
@@ -2040,9 +2040,9 @@ impl Fx<'_> {
         let mut q = self.p;
         loop {
             let t = self.g.tok(q);
-            match t & 63 {
+            match t.kind() {
                 k::COMMA | k::SEMI | k::RP | k::RB | k::RC | k::EOF => return q,
-                k::LP | k::LB | k::LC | k::NTO => q += (t >> 6) + 1,
+                k::LP | k::LB | k::LC | k::NTO => q += t.payload() + 1,
                 _ => q += 1,
             }
         }

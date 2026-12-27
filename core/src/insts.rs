@@ -266,7 +266,7 @@ impl G {
             var: false,
             val: false,
         });
-        if self.win.no != 0 {
+        if self.in_project() {
             self.objcode.set(o as usize, target.bits().wrapping_add(1));
         }
         l.push((o, target));
@@ -317,7 +317,9 @@ impl G {
                 } else {
                     self.intern_app(ai, &(0..a.np).map(|i| t::PARAM0 + i).collect::<Vec<_>>())
                 };
-                self.fns.extend(&[Func {
+                // Others may be walking over the table, up to its length: the row has to be there first. Nobody else
+                // adds rows once bodies are read, and here only one at a time does.
+                self.fns.push(Func {
                     name,
                     module: a.module,
                     self_ty: ret,
@@ -329,7 +331,7 @@ impl G {
                     import: 2,
                     igt: x,
                     gt: 0,
-                    tr: 0,
+                    home: HomeBits::OWN,
                     b0: a.b0,
                     nb: a.nb as u16,
                     nig: 0,
@@ -356,7 +358,7 @@ impl G {
                     intr: 0,
                     inl: 0,
                     vis: 0,
-                }])
+                })
             })
     }
     /// The type arguments in `t`, those of a call of `f`: with `...` the types of what is behind the parameters come
@@ -412,7 +414,7 @@ impl G {
             && f < *self.dfn0
             && f != *self.main
             && x.inl & (crate::inline::NEVER | crate::inline::OUT) == 0
-            && self.tok(x.body) >> 6
+            && self.tok(x.body).payload()
                 <= if x.inl != 0 {
                     8 * crate::inline::HINTED as u32
                 } else {
@@ -437,7 +439,7 @@ impl G {
             return CodeRef::routine(crate::cg::ROUTINE_TRY);
         }
         // Which definition a declaration leads to is for each program of a project to say, when it is linked.
-        if self.win.no != 0 {
+        if self.in_project() {
             return if x.body == 0 {
                 CodeRef::of_fn(f)
             } else {

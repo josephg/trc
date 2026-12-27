@@ -607,7 +607,8 @@ impl Fx<'_> {
     /// flow.
     #[inline]
     pub(super) fn unowned(&self, p: Ref, off: u32, ty: Ty) {
-        if (rk(p) != ADDR || p == self.d.el.0) && !(ty & LOCAL == 0 && self.g.gp(ty) & (4 | 8 << COPY) == 4 | 8 << COPY)
+        if (rk(p) != ADDR || p == self.d.el.0)
+            && !(ty & LOCAL == 0 && self.g.gp(ty) & (4 | 8 << COPY.bits()) == 4 | 8 << COPY.bits())
         {
             self.unowned1(p, off, ty);
         }
@@ -1126,35 +1127,35 @@ impl Fx<'_> {
             let ends = |q: u32| {
                 q >= x.end
                     || matches!(
-                        g.tok(q) & 63,
+                        g.tok(q).kind(),
                         k::SEMI | k::RC | k::LC | k::RP | k::RB | k::COMMA | k::FATARROW | k::ANDAND | k::OROR
                     )
             };
             let single = |q: u32| {
-                let e = q + (g.tok(q) >> 6);
+                let e = q + g.tok(q).payload();
                 let mut i = q + 1;
-                while i <= e && g.tok(i) & 63 != k::COMMA {
-                    i += if opens(g.tok(i)) { g.tok(i) >> 6 } else { 0 } + 1;
+                while i <= e && g.tok(i).kind() != k::COMMA {
+                    i += if opens(g.tok(i)) { g.tok(i).payload() } else { 0 } + 1;
                 }
                 i > e && e > q + 1
             };
-            while g.tok(q) & 63 == k::LP && single(q) && ends(q + (g.tok(q) >> 6) + 1) {
+            while g.tok(q).kind() == k::LP && single(q) && ends(q + g.tok(q).payload() + 1) {
                 q += 1;
             }
             let mut angles = false;
             while !ends(q)
-                || g.tok(q) & 63 == k::LC
+                || g.tok(q).kind() == k::LC
                     && !self.nostruct
                     && q > x.st
-                    && matches!(g.tok(q - 1) & 63, k::IDENT | k::GT | k::SHR)
+                    && matches!(g.tok(q - 1).kind(), k::IDENT | k::GT | k::SHR)
             {
                 let t = g.tok(q);
                 if opens(t) {
-                    let e = q + (t >> 6);
+                    let e = q + t.payload();
                     if ends(e + 1) {
                         (x.cur, x.close) = (q + 1, e);
                         if q > x.st + 1 {
-                            x.dot = match g.tok(q - 1) & 63 {
+                            x.dot = match g.tok(q - 1).kind() {
                                 k::IDENT if g.tok(q - 2) == k::DOT => q - 2,
                                 k::GT | k::SHR => (x.st..q).rev().take(64).find(|i| g.tok(*i) == k::DOT).unwrap_or(0),
                                 _ => 0,
@@ -1166,7 +1167,7 @@ impl Fx<'_> {
                     q = e + 1;
                     continue;
                 }
-                match t & 63 {
+                match t.kind() {
                     k::LT if q > x.st && g.tok(q - 1) == k::PATH => angles = true,
                     k::IDENT | k::PATH | k::DOT | k::INT => {}
                     k::KW if t == kw(s::SELF) || t == kw(s::SELFTY) || t == kw(s::CRATE) || t == kw(s::SUPER) => {}
@@ -1179,7 +1180,7 @@ impl Fx<'_> {
         if x.cur != NONE && (x.cur..=x.close).contains(&p) {
             while x.cur < p {
                 let t = g.tok(x.cur);
-                let n = x.cur + if opens(t) { t >> 6 } else { 0 } + 1;
+                let n = x.cur + if opens(t) { t.payload() } else { 0 } + 1;
                 if n > p {
                     break;
                 }
@@ -1187,7 +1188,7 @@ impl Fx<'_> {
             }
             // It is whole, or is what the method is called on; not the left side of an operator.
             if x.cur == p
-                && (p == x.close || g.tok(p) & 63 == k::COMMA || matches!(g.tok(p - 1) & 63, k::LP | k::LB | k::LC))
+                && (p == x.close || g.tok(p).kind() == k::COMMA || matches!(g.tok(p - 1).kind(), k::LP | k::LB | k::LC))
             {
                 self.d.tail = self.d.sch.len() as u32;
             }
@@ -1202,20 +1203,20 @@ impl Fx<'_> {
     pub(super) fn left(&mut self, st: u32, pr: u8) {
         let (g, x) = (self.g, self.d.term);
         // Only brackets may be before it, and nothing behind that binds less.
-        if st < x.st || st > x.st + 32 || (x.st..st).any(|q| g.tok(q) & 63 != k::LP) {
+        if st < x.st || st > x.st + 32 || (x.st..st).any(|q| g.tok(q).kind() != k::LP) {
             return;
         }
         let (mut q, mut operand) = (self.p, false);
-        let ends = |t: u32| matches!(t & 63, k::SEMI | k::RC | k::RB | k::COMMA | k::FATARROW | k::ANDAND | k::OROR);
+        let ends = |t: u32| matches!(t.kind(), k::SEMI | k::RC | k::RB | k::COMMA | k::FATARROW | k::ANDAND | k::OROR);
         loop {
             let t = g.tok(q);
-            if q >= x.end || ends(t) || operand && t & 63 == k::LC && self.nostruct {
+            if q >= x.end || ends(t) || operand && t.kind() == k::LC && self.nostruct {
                 break;
             }
             // Behind such a bracket nothing may follow that takes it as an operand.
-            if t & 63 == k::RP {
+            if t.kind() == k::RP {
                 q += 1;
-                if q >= x.end || ends(g.tok(q)) || matches!(g.tok(q) & 63, k::RP | k::LC) {
+                if q >= x.end || ends(g.tok(q)) || matches!(g.tok(q).kind(), k::RP | k::LC) {
                     continue;
                 }
                 return;
@@ -1223,9 +1224,10 @@ impl Fx<'_> {
             if operand && t < 64 && t != k::LT && matches!(crate::fx::prec(t), 1..) && crate::fx::prec(t) <= pr {
                 return;
             }
-            operand =
-                opens(t) || matches!(t & 63, k::IDENT | k::INT | k::FLOAT | k::STR | k::GT | k::KW) || t == odd::QUEST;
-            q += if opens(t) { t >> 6 } else { 0 } + 1;
+            operand = opens(t)
+                || matches!(t.kind(), k::IDENT | k::INT | k::FLOAT | k::STR | k::GT | k::KW)
+                || t == odd::QUEST;
+            q += if opens(t) { t.payload() } else { 0 } + 1;
         }
         self.d.tail = self.d.sch.len() as u32;
     }

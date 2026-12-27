@@ -4,6 +4,7 @@
 use crate::ceval::Shown;
 use crate::glob::*;
 use crate::ir::*;
+use crate::lex::Token;
 use crate::lex::{k, tok};
 use std::collections::HashSet;
 
@@ -28,7 +29,7 @@ pub fn strict(g: &G) -> bool {
 fn may_fail(g: &G, mut p: u32) -> bool {
     let mut value = false;
     loop {
-        match g.tok(p) & 63 {
+        match g.tok(p).kind() {
             k::EOF | k::SEMI => return false,
             k::EQ => value = true,
             k::BANG | k::MINUS | k::PLUS | k::STAR | k::SLASH | k::PCT | k::SHL if value => return true,
@@ -135,8 +136,8 @@ fn own_call(g: &G, f: u32) -> u32 {
         return g.ftok(f);
     }
     let fun = &g.fns[f as usize];
-    let called = |q: u32| g.tok(q) == tok(k::IDENT, fun.name) && matches!(g.tok(q + 1) & 63, k::LP | k::PATH);
-    (fun.body..fun.body + (g.tok(fun.body) >> 6))
+    let called = |q: u32| g.tok(q) == tok(k::IDENT, fun.name) && matches!(g.tok(q + 1).kind(), k::LP | k::PATH);
+    (fun.body..fun.body + g.tok(fun.body).payload())
         .find(|q| called(*q))
         .unwrap_or(fun.sig)
 }
@@ -254,17 +255,11 @@ impl Walk {
         for s in g.slots(b) {
             match s {
                 crate::fx::object::Slot::Fn(f, args) => {
-                    let tr = g.fns[f as usize].tr - 1;
+                    let tr = g.fns[f as usize].home.expect_trait();
                     let l = g.trargs(tr, &args);
                     let a = g.on_self(t, &l[1..]);
-                    self.todo.push(Item::Fn(
-                        f,
-                        if g.traits[tr as usize].np == 1 {
-                            g.intern_tuple(&[a])
-                        } else {
-                            a
-                        },
-                    ));
+                    self.todo
+                        .push(Item::Fn(f, if g.traits[tr].np == 1 { g.intern_tuple(&[a]) } else { a }));
                 }
                 crate::fx::object::Slot::Up(b) => self.table(t, b),
                 _ => {}
@@ -373,17 +368,10 @@ impl Walk {
         let b = if f & CLOF != 0 {
             g.clo_ir(f & !CLOF, &mut self.fx)
         } else {
-            crate::instances::dep_body(g, f, self.fx.get_or_insert_with(|| crate::fx::Fx::new(g)))
+            Some(crate::instances::dep_body(g, f, self.fx.get_or_insert_with(|| crate::fx::Fx::new(g))))
         };
-        if b.is_null() {
-            return;
-        }
+        let Some(b) = b else { return };
         let mut own = Own::default();
-        items(
-            g,
-            &unsafe { &*b }.instance(g, if a == t::UNIT { g.intern_tuple(&[]) } else { a }, &mut own),
-            false,
-            &mut self.todo,
-        );
+        items(g, &b.instance(g, if a == t::UNIT { g.intern_tuple(&[]) } else { a }, &mut own), false, &mut self.todo);
     }
 }

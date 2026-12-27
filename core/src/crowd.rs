@@ -15,10 +15,10 @@ pub struct Crowds {
     items: OnceLock<Layers<(u32, u32)>>,
     /// PROTOTYPE, train.rs: what the crate below knew: names that were crowded, how many items and impls there were.
     old_items: Option<(Layers<(u32, u32)>, HashSet<u32>, usize, usize)>,
-    old_impls: Option<(Layers<(u32, u32, u32)>, usize)>,
+    old_impls: Option<(Layers<(TraitId, u32, u32)>, usize)>,
     names: OnceLock<HashSet<u32>>,
     /// For a trait, the kind of `Self` and that of `G::second` the impls (+ 1).
-    impls: OnceLock<Layers<(u32, u32, u32)>>,
+    impls: OnceLock<Layers<(TraitId, u32, u32)>>,
 }
 impl Crowds {
     pub fn new(limits: (u32, u32)) -> Crowds {
@@ -76,24 +76,24 @@ fn between<K: Ord + Copy>(l: &Layers<K>, a: K, b: K) -> impl Iterator<Item = &(K
 /// Items of traits that have one name, each with its trait: those from `next` on in the list of `G::tsym`, or `some`.
 pub struct Named {
     next: u32,
-    some: Option<Vec<(u32, Def)>>,
+    some: Option<Vec<(TraitId, Def)>>,
     /// Without those that `inner_last` has put last.
     outer: bool,
 }
 impl Named {
     #[inline]
-    pub fn next(&mut self, g: &G) -> Option<(u32, Def)> {
+    pub fn next(&mut self, g: &G) -> Option<(TraitId, Def)> {
         if let Some(l) = &mut self.some {
             return l.pop();
         }
         if self.next == 0 {
             return None;
         }
-        let it = g.titems[self.next as usize - 1];
+        let it = &g.titems[self.next as usize - 1];
         if self.outer && it.n == 0 {
             return None;
         }
-        self.next = g.next_item(it.next);
+        self.next = g.next_item(self.next);
         Some((it.tr, it.def))
     }
 }
@@ -113,9 +113,10 @@ impl Impls {
         if c == 0 {
             return None;
         }
-        let im = g.timpls[c as usize - 1];
-        self.next = g.next_impl(im.next);
-        Some((c, im))
+        if self.some.is_none() {
+            self.next = g.next_impl(c);
+        }
+        Some((c, g.timpls[c as usize - 1]))
     }
 }
 impl G {
@@ -132,24 +133,23 @@ impl G {
         if let Some(l) = &self.lists {
             // Behind all that is later in the project, so that the order is always the same. Others may be reading.
             let _one = l.lock.lock().unwrap();
-            let (mut before, mut next) = (0, self.tsym.raw_get(name));
+            let (mut before, mut next) = (0, self.tsym.read(name));
             while next > i + 1 {
-                (before, next) = (next, self.titems[next as usize - 1].next);
+                (before, next) = (next, self.item_links.read(next - 1));
             }
-            let x = self.titems.at(i as usize);
-            (x.next, x.n) = (next, 1);
+            self.titems.at(i as usize).n = 1;
+            self.item_links.publish(i as usize, next);
             if before == 0 {
                 self.tsym.publish(name as usize, i + 1);
             } else {
-                let at = &raw mut self.titems.at(before as usize - 1).next;
-                unsafe { std::sync::atomic::AtomicU32::from_ptr(at) }
-                    .store(i + 1, std::sync::atomic::Ordering::Release);
+                self.item_links.publish(before as usize - 1, i + 1);
             }
             return;
         }
-        let old = self.tsym.raw_get(name);
-        let x = self.titems.at(i as usize);
-        (x.next, x.n) = (old, 1 + if old != 0 { self.titems[old as usize - 1].n } else { 0 });
+        let old = self.tsym.read(name);
+        let n = if old != 0 { self.titems[old as usize - 1].n } else { 0 };
+        self.titems.at(i as usize).n = 1 + n;
+        self.item_links.set(i as usize, old);
         self.tsym.set(name as usize, i + 1);
     }
     /// The items of traits of crates that std has for itself, as gimli, go to the end of these lists, with an `n` of 0:
@@ -163,15 +163,15 @@ impl G {
             .collect();
         for name in 0..self.syms.count() as u32 {
             let (mut outer, mut inner) = (vec![], vec![]);
-            let mut i = self.tsym.raw_get(name);
+            let mut i = self.tsym.read(name);
             while i != 0 {
                 let it = self.titems[i as usize - 1];
-                if open.contains(&self.crate_of(self.traits[it.tr as usize].module)) {
+                if open.contains(&self.crate_of(self.traits[it.tr].module)) {
                     outer.push(i);
                 } else {
                     inner.push(i);
                 }
-                i = it.next;
+                i = self.item_links.read(i - 1);
             }
             if inner.is_empty() {
                 continue;
@@ -179,8 +179,8 @@ impl G {
             let n = outer.len();
             let l = [outer, inner].concat();
             for (k, i) in l.iter().enumerate() {
-                let x = self.titems.at(*i as usize - 1);
-                (x.next, x.n) = (l.get(k + 1).copied().unwrap_or(0), n.saturating_sub(k) as u32);
+                self.titems.at(*i as usize - 1).n = n.saturating_sub(k) as u32;
+                self.item_links.set(*i as usize - 1, l.get(k + 1).copied().unwrap_or(0));
             }
             self.tsym.set(name as usize, l[0]);
         }
@@ -188,19 +188,19 @@ impl G {
     /// Has a trait that a program can name an item `name`?
     #[inline]
     pub fn in_traits(&self, name: u32) -> bool {
-        let i = self.next_item(self.tsym.raw_get(name));
+        let i = self.first_item(name);
         i != 0 && self.titems[i as usize - 1].n != 0
     }
     /// Do many traits have an item `name`?
     #[inline]
     pub fn crowded(&self, name: u32) -> bool {
-        let i = self.tsym.raw_get(name);
+        let i = self.first_item(name);
         i != 0 && self.titems[i as usize - 1].n > self.crowds.limits.0
     }
     /// All items of traits that are called `name`.
     #[inline]
     pub fn named(&self, name: u32) -> Named {
-        Named { next: self.next_item(self.tsym.raw_get(name)), some: None, outer: false }
+        Named { next: self.first_item(name), some: None, outer: false }
     }
     /// Those that a program can name.
     #[inline]
@@ -220,8 +220,9 @@ impl G {
             })
             .collect();
         l.extend(
-            env.filter(|b| b.tr & BIND == 0)
-                .map(|b| (b.tr, self.names.get(TROWN | b.tr, name).val))
+            env.filter(|b| b.tr.is_trait())
+                .map(|b| b.tr.expect_trait())
+                .map(|tr| (tr, self.names.get(TROWN | tr.bits(), name).val))
                 .filter(|x| x.1 != 0),
         );
         l.sort_unstable();
@@ -241,33 +242,33 @@ impl G {
                 let mut out = vec![];
                 // The items of a trait lie together, but what counts is that they are few.
                 for (i, it) in new.iter().enumerate() {
-                    let t = &self.traits[it.tr as usize];
+                    let t = &self.traits[it.tr];
                     if (it.tr < NBT || t.auto || t.lang != 0) && names.contains(&name_of(it)) {
                         out.push(((name_of(it), ANY), (*n + i) as u32));
                     }
                 }
-                let mut own: std::collections::HashMap<u32, Vec<(u32, u32)>> = Default::default();
+                let mut own: std::collections::HashMap<TraitId, Vec<(u32, u32)>> = Default::default();
                 for (i, it) in new.iter().enumerate().filter(|x| names.contains(&name_of(x.1))) {
                     own.entry(it.tr).or_default().push((name_of(it), (*n + i) as u32));
                 }
-                let first_new = new.iter().map(|it| it.tr).min().unwrap_or(NONE);
+                let first_new = new.iter().map(|it| it.tr).min();
                 for im in self.timpls.slice(*impls, seen.1 - *impls) {
                     let kind = self.kind(self.trargs(im.tr, &im.args)[0]);
-                    if im.tr < first_new {
+                    if first_new.is_none_or(|first| im.tr < first) {
                         // A trait from below: what it has is found under its names.
-                        let t = &self.traits[im.tr as usize];
+                        let t = &self.traits[im.tr];
                         let fns = (t.f0..t.f0 + t.nf).map(|f| self.fns[f as usize].name);
                         for name in fns.chain((t.c0..t.c0 + t.nc).map(|c| self.consts[c as usize].name)) {
                             if !names.contains(&name) {
                                 continue;
                             }
-                            let mut i = self.tsym.raw_get(name);
+                            let mut i = self.tsym.read(name);
                             while i != 0 {
                                 let it = self.titems[i as usize - 1];
                                 if it.tr == im.tr {
                                     out.push(((name, kind), i - 1));
                                 }
-                                i = it.next;
+                                i = self.item_links.read(i - 1);
                             }
                         }
                     }
@@ -292,7 +293,7 @@ impl G {
                 _ => self.atys[di(it.def)].name,
             };
             // The first one of a list leads to the others.
-            if !self.crowded(name) || self.tsym.raw_get(name) != i as u32 + 1 {
+            if !self.crowded(name) || self.tsym.read(name) != i as u32 + 1 {
                 continue;
             }
             names.insert(name);
@@ -301,11 +302,11 @@ impl G {
                 let it = self.titems[i as usize - 1];
                 own.push((it.tr, (name, i - 1)));
                 // What the compiler knows may hold without an impl.
-                let t = &self.traits[it.tr as usize];
+                let t = &self.traits[it.tr];
                 if it.tr < NBT || t.auto || t.lang != 0 {
                     out.push(((name, ANY), i - 1));
                 }
-                i = it.next;
+                i = self.item_links.read(i - 1);
             }
         }
         own.sort_unstable();
@@ -322,50 +323,44 @@ impl G {
     }
     /// Puts impl `id` in the list of those of trait `tr` for the kind of type `head` (with `HEAD`). In serial code.
     /// Under the same name as a type is how many there are.
-    pub fn list_impl(&self, tr: u32, head: u32, id: u32) {
+    pub fn list_impl(&self, tr: TraitId, head: u32, id: u32) {
         if let Some(l) = &self.lists {
             let _one = l.lock.lock().unwrap();
-            let old = self.names.get(TROWN | tr, head);
-            let (n, first) = (old.ty, old.val);
+            let (n, first) = self.names.listed(TROWN | tr.bits(), head);
             // The library's part of the list stays behind all others.
             let (mut before, mut next) = (0, first);
             while next > id + 1 {
-                (before, next) = (next, self.timpls[next as usize - 1].next);
+                (before, next) = (next, self.impl_links.read(next - 1));
             }
-            self.timpls.at(id as usize).next = next;
+            self.impl_links.publish(id as usize, next);
             if before != 0 {
-                let at = &raw mut self.timpls.at(before as usize - 1).next;
-                unsafe { std::sync::atomic::AtomicU32::from_ptr(at) }
-                    .store(id + 1, std::sync::atomic::Ordering::Release);
+                self.impl_links.publish(before as usize - 1, id + 1);
             }
-            let e = l.impls.at(TROWN | tr, head);
+            let e = l.impls.at(TROWN | tr.bits(), head);
             e.put(0, n + 1);
             e.put(1, if before == 0 { id + 1 } else { first });
             return;
         }
-        let (n, first) = {
-            let e = self.names.get(TROWN | tr, head);
-            (e.ty, e.val)
-        };
-        self.timpls.at(id as usize).next = first;
-        self.names.set(TROWN | tr, head, 0, n + 1);
-        self.names.set(TROWN | tr, head, 1, id + 1);
+        let (n, first) = self.names.listed(TROWN | tr.bits(), head);
+        self.impl_links.set(id as usize, first);
+        self.names.set(TROWN | tr.bits(), head, 0, n + 1);
+        self.names.set(TROWN | tr.bits(), head, 1, id + 1);
     }
     /// The impls of `tr` for types of kind `h`; if they are very many, only those that fit `second`, which gives a kind
     /// (see there) if it is known.
     #[inline]
-    pub fn impls_for(&self, tr: u32, h: u32, second: impl FnOnce() -> Option<u32>) -> Impls {
-        let e = self.names.get(TROWN | tr, HEAD | h);
-        if e.ty > self.crowds.limits.1 && *self.ready >= 3 {
+    pub fn impls_for(&self, tr: TraitId, h: u32, second: impl FnOnce() -> Option<u32>) -> Impls {
+        let (n, first) = self.names.listed(TROWN | tr.bits(), HEAD | h);
+        if n > self.crowds.limits.1 && *self.ready >= 3 {
             if let Some(k) = second() {
                 return self.some_impls(tr, h, k);
             }
         }
-        Impls { next: self.next_impl(e.val), some: None }
+        Impls { next: self.seen_impl(first), some: None }
     }
     #[cold]
     #[inline(never)]
-    fn some_impls(&self, tr: u32, h: u32, k: u32) -> Impls {
+    fn some_impls(&self, tr: TraitId, h: u32, k: u32) -> Impls {
         let all = self.sorted_impls();
         let of = |k: u32| between(all, (tr, h, k), (tr, h, k + 1)).map(|x| x.1);
         let mut l: Vec<u32> = of(k).collect();
@@ -375,7 +370,7 @@ impl G {
         }
         Impls { next: 0, some: Some(l) }
     }
-    fn sorted_impls(&self) -> &Layers<(u32, u32, u32)> {
+    fn sorted_impls(&self) -> &Layers<(TraitId, u32, u32)> {
         self.crowds.impls.get_or_init(|| {
             let from = self.crowds.old_impls.as_ref().map_or(0, |o| o.1);
             let mut l: Vec<_> = self
@@ -399,7 +394,7 @@ impl G {
     }
     /// What tells impls for one kind of type apart, as a kind behind all pointers: what `Self` points to, else the next
     /// argument of the trait, else the first one of `Self`.
-    pub fn second(&self, tr: u32, args: Ty) -> u32 {
+    pub fn second(&self, tr: TraitId, args: Ty) -> u32 {
         let l = self.trargs(tr, &args);
         let mut t = if mods(l[0]) != 0 {
             l[0]
@@ -428,15 +423,15 @@ impl G {
                 b.tr == a.tr && *j != i && (*j < i || self.head(self.trargs(b.tr, &b.args)[0]) != ANY)
             };
             if many {
-                between(self.sorted_impls(), (a.tr, 0, 0), (a.tr + 1, 0, 0))
+                between(self.sorted_impls(), (a.tr, 0, 0), (TraitId::at(a.tr.bits() + 1), 0, 0))
                     .map(|x| x.1)
                     .filter(of)
                     .collect()
             } else {
                 self.impls_of(a.tr).into_iter().map(|i| i + 1).filter(of).collect()
             }
-        } else if self.names.get(TROWN | a.tr, HEAD | h).ty <= self.crowds.limits.1 {
-            return Impls { next: self.next_impl(a.next), some: None };
+        } else if self.names.listed(TROWN | a.tr.bits(), HEAD | h).0 <= self.crowds.limits.1 {
+            return Impls { next: self.next_impl(i), some: None };
         } else {
             let (l, k) = (self.sorted_impls(), self.second(a.tr, a.args));
             let mut found: Vec<u32> = if k == ANY {

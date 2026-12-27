@@ -46,9 +46,11 @@ impl Fx<'_> {
         loop {
             q -= 1;
             let t = g.tok(q);
-            match t & 63 {
+            match t.kind() {
                 k::SEMI | k::LC | k::RC => return r,
-                k::IDENT if t >> 6 == n => r = g.tok(q + 1) & 63 != k::LP || g.name(g.tok(q + 2) >> 6) != "never",
+                k::IDENT if t.payload() == n => {
+                    r = g.tok(q + 1).kind() != k::LP || g.name(g.tok(q + 2).payload()) != "never"
+                }
                 _ => {}
             }
         }
@@ -63,7 +65,9 @@ impl Fx<'_> {
             return e;
         }
         // Where the whole place begins: `(*p).x`.
-        while self.g.tok(tk - 1) & 63 == k::LP && !matches!(self.g.tok(tk - 2) & 63, k::IDENT | k::RP | k::RB | k::GT) {
+        while self.g.tok(tk - 1).kind() == k::LP
+            && !matches!(self.g.tok(tk - 2).kind(), k::IDENT | k::RP | k::RB | k::GT)
+        {
             tk -= 1;
         }
         let old = self.raws.iter().rposition(|x| x.0 == p);

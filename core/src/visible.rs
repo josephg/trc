@@ -10,7 +10,7 @@ pub fn within(g: &G, m: u32, mut q: u32) -> u32 {
     while *up.last().unwrap() != *g.root {
         up.push(g.real(g.modules[*up.last().unwrap() as usize].parent));
     }
-    let mut i = match g.tok(q) >> 6 {
+    let mut i = match g.tok(q).payload() {
         s::CRATE => up.len() - 1,
         s::SELF => 0,
         s::SUPER => 1,
@@ -28,7 +28,7 @@ pub fn within(g: &G, m: u32, mut q: u32) -> u32 {
             true
         }
     {
-        let sym = g.tok(q) >> 6;
+        let sym = g.tok(q).payload();
         if sym == s::SUPER {
             i += 1;
             continue;
@@ -57,13 +57,13 @@ pub fn within_check(g: &G) {
     let mut l = std::mem::take(&mut *g.vispaths.lock().unwrap());
     l.sort_by_key(|x| g.order(x.0));
     for (q, m, r) in l {
-        if g.lookup(m, g.tok(q) >> 6, 0) != mkdef(d::MOD, r) {
+        if g.lookup(m, g.tok(q).payload(), 0) != mkdef(d::MOD, r) {
             fail(q, NOTAROUND);
         }
     }
     // Where the traits may be implemented is also a path.
     if g.feat(IMPLR) {
-        for t in g.base.traits as usize..g.traits.len() {
+        for t in g.own_traits() {
             may_impl(g, &g.traits[t], *g.root);
         }
     }
@@ -82,7 +82,7 @@ pub fn may_impl(g: &G, t: &Trait, m: u32) -> bool {
         return true;
     }
     let mut a = q - 2;
-    while g.tok(a) & 63 != k::LP {
+    while g.tok(a).kind() != k::LP {
         a -= 1;
     }
     if g.tok(a - 1) != kw(s::IMPL) {
@@ -101,7 +101,8 @@ pub fn is_final(g: &G, f: &Func) -> bool {
     let Some(mut q) = g.fn_word(f) else {
         return false;
     };
-    while matches!(g.tok(q - 1) & 63, k::STR) || matches!(g.tok(q - 1), x if x == kw(s::EXTERN) || x == kw(s::UNSAFE)) {
+    while matches!(g.tok(q - 1).kind(), k::STR) || matches!(g.tok(q - 1), x if x == kw(s::EXTERN) || x == kw(s::UNSAFE))
+    {
         q -= 1;
     }
     g.tok(q - 1) == kw(s::FINAL)
@@ -114,11 +115,12 @@ pub fn past_vis(g: &G, q: &mut u32) {
     }
     *q += 1;
     let (t, x) = (g.tok(*q), g.tok(*q + 1));
-    if t & 63 == k::LP
+    if t.kind() == k::LP
         && (x == kw(s::IN)
-            || t >> 6 == 2 && (x == kw(s::CRATE) || x == kw(s::SELF) || x == kw(s::SUPER) || crate::mac::dollar(x)))
+            || t.payload() == 2
+                && (x == kw(s::CRATE) || x == kw(s::SELF) || x == kw(s::SUPER) || crate::mac::dollar(x)))
     {
-        *q += (t >> 6) + 1;
+        *q += t.payload() + 1;
     }
 }
 /// The visibility at `*q` of something in module `m`, and moves past it.
@@ -133,11 +135,11 @@ pub fn vis_at(g: &G, m: u32, q: &mut u32) -> u32 {
     }
     *q += 1;
     let t = g.tok(*q);
-    if t & 63 != k::LP {
+    if t.kind() != k::LP {
         return 0;
     }
     // `pub (T)` in a tuple struct is not a restriction.
-    let (a, one) = (*q + 1, t >> 6 == 2);
+    let (a, one) = (*q + 1, t.payload() == 2);
     let r = match g.tok(a) {
         x if (x == kw(s::CRATE) || g.is_root(x)) && one => *g.root,
         x if x == kw(s::SELF) && one => g.real(m),
@@ -145,7 +147,7 @@ pub fn vis_at(g: &G, m: u32, q: &mut u32) -> u32 {
         x if x == kw(s::IN) => within(g, m, a + 1),
         _ => return 0,
     };
-    *q += (g.tok(*q) >> 6) + 1;
+    *q += g.tok(*q).payload() + 1;
     r
 }
 /// Where the constructor of a tuple or unit struct is visible: where the struct and all of its fields are.
@@ -158,7 +160,7 @@ pub fn ctor_vis(g: &G, a: &Adt) -> u32 {
     if a.kind != 1 {
         return v;
     }
-    let (mut p, end) = (a.tok + 1, a.tok + (g.tok(a.tok) >> 6));
+    let (mut p, end) = (a.tok + 1, a.tok + g.tok(a.tok).payload());
     loop {
         p = g.present(p, end, |q| g.skip_field(q, end));
         if p >= end || v == a.module {

@@ -2,7 +2,9 @@
 use crate::{
     bodies::Bodies,
     cg::{self, Gen},
-    collect, crowd,
+    collect,
+    column::Column,
+    crowd,
     decls::signatures,
     drive::{lacking, named, superfluous, test_named, Job, Stop, DROPS},
     fx,
@@ -215,7 +217,7 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
         return Err(Stop::Again);
     }
     bodies.instances(&first, most, &size);
-    connect_asm_statics(g);
+    connect_statics(g);
     if *g.strict && !bodies.only_check && errs.none() {
         errs.list().extend(mention::walk(g, o.lib || o.cdylib));
     }
@@ -301,6 +303,9 @@ fn program<C: Gen + 'static>(
     let only = opts::Opts { bin: String::new(), ..o.clone() };
     let bodies = Bodies::<C>::compile(g, &only, size, threads, false, &errs);
     bodies.check_rest(o);
+    if !errs.none() && superfluous(g, o, &errs.list()) {
+        return Err(Stop::More);
+    }
     all_there(g)?;
     let warnings = lints(g, &errs);
     let r = errs.tell(g);
@@ -329,7 +334,7 @@ pub fn check_some(g: &'static G, fns: &[u32]) -> Result<(), Stop> {
         });
         // For the code that is made of it next.
         if read.is_some() {
-            g.gbodies.publish(*f as usize, fx.b.keep(g));
+            crate::instances::body_slot(g, *f).put(fx.b.keep(g));
         }
     }
     errs.check(g, || crate::life::bodies(g));
@@ -365,8 +370,10 @@ fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize,
         crate::instances::reach::<C>(g, &roots, threads, &errs);
         errs.tell(g)?;
         clock.mark("code");
-        *g.own_cells.lock().unwrap() = g.cells.lock().unwrap().clone();
-        connect_asm_statics(g);
+        // Those of crates that this program does not stand on are for others.
+        let cells = g.cells.lock().unwrap().iter().copied().filter(|x| g.sees_item(x.1)).collect();
+        *g.own_cells.lock().unwrap() = cells;
+        connect_statics(g);
         let mut missing = vec![];
         let order =
             told(g, guard(|| link::order(g, g.codes.all::<C>(), &[], &places, g.pbatch.raw(), &mut missing, &first)))?;
@@ -501,7 +508,7 @@ fn read(job: &Job, at: image::Free) -> Result<(&'static [u8], usize, image::Free
 }
 
 /// A table with room for `cap` rows. In a project only the first crate has it: `project::tables` gives others that one.
-fn fresh<T: Copy>(job: &Job, cap: usize) -> VArr<T> {
+fn fresh<T: Copy + crate::zeroed::Zeroed, K>(job: &Job, cap: usize) -> VArr<T, K> {
     VArr::new(if job.prev.is_some() { 1 } else { cap })
 }
 
@@ -531,12 +538,15 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         }),
         lists: (project::on() && job.prev.is_none()).then(project::lists),
         env: job.env,
+        orders: o.given.clone(),
         only_lib: job.only_lib,
         codes: Default::default(),
         made: fresh(job, if project::on() { 1 << 26 } else { 1 }),
         calls: fresh(job, if project::on() { 1 << 30 } else { 1 }),
         objcode: fresh(job, if project::on() { 1 << 24 } else { 1 }),
         numbers: Default::default(),
+        connected: Default::default(),
+        changed_objs: Default::default(),
         taken: Default::default(),
         lined: Default::default(),
         located: Default::default(),
@@ -607,7 +617,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         bare: Default::default(),
         owned: Default::default(),
         ctors: Default::default(),
-        tys: fresh(job, LOCAL as usize),
+        tys: Hot(fresh(job, LOCAL as usize)),
         strict: Phase::new(false),
         said: Default::default(),
         unsure: Default::default(),
@@ -615,9 +625,9 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         stabs: Default::default(),
         lintat: Default::default(),
         docmacs: Default::default(),
-        lint: Phase::new(lint::Lints::of(job.win.no)),
+        lint: Phase::new(lint::Lints::of(job.win.no, &o.given.lints)),
         lay: fresh(job, LOCAL as usize),
-        tylist: fresh(job, cap * 2),
+        tylist: Hot(fresh(job, cap * 2)),
         tymap: Default::default(),
         gp: fresh(job, LOCAL as usize),
         appoff: fresh(job, LOCAL as usize),
@@ -633,6 +643,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         instmap: Default::default(),
         gbodies: fresh(job, cap),
         wclos: Default::default(),
+        first_clos: Default::default(),
         wbodies: Default::default(),
         arena: if job.prev.is_some() {
             VArr::new(1)
@@ -671,15 +682,18 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         patsym: fresh(job, cap),
         odds: Default::default(),
         selfj: Default::default(),
+        headers: Default::default(),
         cands: fresh(job, cap),
-        inners: VArr::new(cap),
+        inners: Column::new(LOCAL as usize),
         traits: fresh(job, cap),
         bounds: fresh(job, cap * 4),
         timpls: fresh(job, cap),
+        impl_links: fresh(job, cap),
         iitems: fresh(job, cap * 4),
         type_at: fresh(job, cap),
         tsym: fresh(job, cap),
         titems: fresh(job, cap),
+        item_links: fresh(job, cap),
         crowds: crowd::Crowds::new(o.crowds),
         watched: std::env::var_os("DERUST_STRICT").is_some_and(|x| !x.is_empty()),
         body_order: o.body_order,
@@ -715,7 +729,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         dflts: Default::default(),
         hc: Phase::new(false),
         stands: Phase::new(vec![]),
-        nds: VArr::new(LOCAL as usize),
+        nds: Column::new(LOCAL as usize),
         dtarget: [VArr::new(LOCAL as usize), VArr::new(LOCAL as usize)],
         objs: fresh(job, 1 << 24),
         objlock: Default::default(),
@@ -724,7 +738,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         start: Phase::new(NONE),
         nstr0: Phase::new(0),
         nstr1: Phase::new(0),
-        tails: VArr::new(LOCAL as usize),
+        tails: Column::new(LOCAL as usize),
         nsym: Phase::new(0),
         side: Phase::new(std::ptr::null_mut()),
         sources: Phase::new(std::ptr::null_mut()),
@@ -956,7 +970,7 @@ fn first_own(g: &G, job: &Job, at: image::Free) -> image::Base {
         consts: n(g.consts.len()),
         adts: n(g.adts.len()),
         aliases: n(g.aliases.len()),
-        traits: n(g.traits.len()),
+        traits: TraitId::at(n(g.traits.len())),
         timpls: n(g.timpls.len()),
         impls: n(g.lib_impls.len()),
         tys: n(g.tys.len()),
@@ -1075,8 +1089,7 @@ fn declare(g: &'static G, job: &Job, chunks: Vec<collect::Chunk>) {
 
 /// Outside of core, `#[lang = ".."]` needs a feature, with which a crate may be what core is for others.
 fn own_lang_items(g: &G) {
-    let traits = g.base.traits as usize..g.traits.len();
-    let traits = traits.map(|i| (i as u32, g.traits[i].lang, g.traits[i].tok));
+    let traits = g.own_traits().map(|i| (i.bits(), g.traits[i].lang, g.traits[i].tok));
     let adts = g.base.adts as usize..g.adts.len();
     let adts = adts.map(|i| (i as u32, g.adts[i].lang, g.adts[i].tok));
     for (i, lang, tok) in traits.chain(adts).filter(|x| x.1 != 0) {
@@ -1123,6 +1136,7 @@ fn library<C: Gen + 'static>(g: &'static G, job: &Job, threads: usize) -> &'stat
     }
     // What opaque types are is forgotten: these bodies are read again.
     *g.reading.lock().unwrap() = Default::default();
+    g.lint.forget_bodies();
     g.lates.lock().unwrap().clear();
     lib
 }
@@ -1201,16 +1215,17 @@ fn arrange<C: Gen>(
     }
 }
 
-/// What is declared in an `extern` block and assembly defines, see `asm::sections`: the slot for the address of the
-/// static becomes a pointer to it, and nobody asks the loader.
-fn connect_asm_statics(g: &G) {
+/// What is declared in an `extern` block and assembly defines, see `asm::sections`, or a program for a library below
+/// it: the slot for the address of the static becomes a pointer to it, and nobody asks the loader.
+fn connect_statics(g: &G) {
     let statics = g.asm_statics.lock().unwrap();
-    if statics.is_empty() {
+    if statics.is_empty() && g.connected.is_empty() {
         return;
     }
     g.cells_here().lock().unwrap().retain(|&(cell, c)| {
-        let name = g.link_name_of(&g.consts[c as usize]);
-        let Some(&object) = statics.get(name) else { return true };
+        let own = g.meant(c | crate::attr::OWN).map(|own| g.consts[own as usize].obj);
+        let in_asm = || statics.get(g.link_name_of(&g.consts[c as usize])).copied();
+        let Some(object) = own.or_else(in_asm) else { return true };
         let pointer = Obj {
             unset: vec![],
             bytes: vec![0; g.pw as usize],
@@ -1221,7 +1236,7 @@ fn connect_asm_statics(g: &G) {
             var: true,
             val: false,
         };
-        g.objs.set(cell as usize, Box::into_raw(Box::new(pointer)));
+        g.change_object(cell as usize, pointer);
         false
     });
 }
@@ -1494,7 +1509,7 @@ fn builtin(g: &G) {
         nc: 0,
         t0: 0,
         nt: 0,
-        b0: g.bounds.push(Bound { tr: CLONE, args: t::PARAM0 }),
+        b0: g.bounds.push(Bound { tr: CLONE.into(), args: t::PARAM0 }),
         ns: 1,
         na: 1,
         nb: 1,
@@ -1512,7 +1527,7 @@ fn builtin(g: &G) {
     g.traits.push(Trait { name: lex::s::FNONCE, np: 2, nt: 1, ns: 0, nb: 0, ..own });
     for (name, up) in [(lex::s::FNMUT, FNONCE), (lex::s::TFN, FNMUT)] {
         g.traits
-            .push(Trait { name, np: 2, b0: g.bounds.push(Bound { tr: up, args: fa }), ..own });
+            .push(Trait { name, np: 2, b0: g.bounds.push(Bound { tr: up.into(), args: fa }), ..own });
     }
     // `trait Drop { fn drop(&mut self); }`
     g.traits
@@ -1521,7 +1536,7 @@ fn builtin(g: &G) {
         d::ATYPE,
         g.atys.push(AType {
             name: lex::s::OUTPUT,
-            tr: FNONCE,
+            of: Giver::Trait(FNONCE).into(),
             tok: 0,
             b0: 0,
             nb: 0,
@@ -1536,7 +1551,7 @@ fn builtin(g: &G) {
             al: 0,
         }),
     );
-    g.names.set(TROWN | FNONCE, lex::s::OUTPUT, 0, x);
+    g.names.set(TROWN | FNONCE.bits(), lex::s::OUTPUT, 0, x);
     let x = mkdef(
         d::FN,
         g.fns.push(Func {
@@ -1551,7 +1566,7 @@ fn builtin(g: &G) {
             import: 0,
             igt: 0,
             gt: 0,
-            tr: CLONE + 1,
+            home: Home::Trait(CLONE).into(),
             b0: 0,
             nb: 0,
             nig: 1,
@@ -1580,23 +1595,30 @@ fn builtin(g: &G) {
             vis: 0,
         }),
     );
-    g.names.set(TROWN | CLONE, lex::s::FCLONE, 1, x);
+    g.names.set(TROWN | CLONE.bits(), lex::s::FCLONE, 1, x);
     for _ in FCALL..FDROP {
-        g.fns
-            .push(Func { name: 0, tr: FN + 1, nparams: 0, np: 1, sized: false, ..g.fns[FCLONE as usize] });
+        g.fns.push(Func {
+            name: 0,
+            home: Home::Trait(FN).into(),
+            nparams: 0,
+            np: 1,
+            sized: false,
+            ..g.fns[FCLONE as usize]
+        });
     }
     g.fns.push(Func {
         name: lex::s::FDROP,
-        tr: DROP + 1,
+        home: Home::Trait(DROP).into(),
         params: g.tylist.push(t::PARAM0 | MUTREF << 24),
         ret: t::UNIT,
         ..g.fns[FCLONE as usize]
     });
-    g.names.set(TROWN | DROP, lex::s::FDROP, 1, mkdef(d::FN, FDROP));
+    g.names.set(TROWN | DROP.bits(), lex::s::FDROP, 1, mkdef(d::FN, FDROP));
     for _ in FMOVED..NBF {
-        g.fns.push(Func { name: 0, tr: 0, nparams: 0, ..g.fns[FCLONE as usize] });
+        g.fns
+            .push(Func { name: 0, home: HomeBits::OWN, nparams: 0, ..g.fns[FCLONE as usize] });
     }
-    g.list_item(lex::s::FCLONE, g.titems.push(TItem { def: x, tr: CLONE, next: 0, n: 0 }));
+    g.list_item(lex::s::FCLONE, g.titems.push(TItem { def: x, tr: CLONE, name: lex::s::FCLONE, n: 0 }));
 }
 
 /// What tells a crate from others: all that it is made from. Not in which image, or by how many threads.

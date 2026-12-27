@@ -3,6 +3,7 @@
 use crate::cases;
 use crate::fail::{Labelled, Remark};
 use crate::glob::*;
+use crate::lex::Token;
 use crate::lex::{k, kw, s, NKW};
 use crate::marks::Extent;
 use crate::spans::in_use;
@@ -158,7 +159,7 @@ pub fn head_of(g: &G, name: u32) -> u32 {
     while q > 1 && !is_word(q) {
         q -= 1;
     }
-    if g.tok(q - 1) & 63 == k::RP {
+    if g.tok(q - 1).kind() == k::RP {
         q = crate::lint::open(g, q - 1);
     }
     if g.tok(q - 1) == kw(s::PUB) {
@@ -194,7 +195,7 @@ fn constant_around(g: &G, tok: u32) -> Option<String> {
         .max_by_key(|c| c.tok)?;
     let within = (around.tok..tok).all(|q| g.tok(q) != k::SEMI || in_braces(g, around.tok, q));
     let in_fn = (g.base.fns as usize..g.fns.len()).any(|i| (around.tok + 1..tok).contains(&g.fns[i].sig));
-    if !within || in_fn || around.tr != 0 || around.self_ty != NONE {
+    if !within || in_fn || !around.home.is_own() || around.self_ty != NONE {
         return None;
     }
     let path = g.module_path(around.module);
@@ -209,5 +210,5 @@ fn constant_around(g: &G, tok: u32) -> Option<String> {
 
 /// Is `q` within braces, brackets or parentheses that begin behind `from`?
 fn in_braces(g: &G, from: u32, q: u32) -> bool {
-    (from..q).any(|p| matches!(g.tok(p) & 63, k::LC | k::LB | k::LP) && p + (g.tok(p) >> 6) > q)
+    (from..q).any(|p| matches!(g.tok(p).kind(), k::LC | k::LB | k::LP) && p + g.tok(p).payload() > q)
 }

@@ -52,7 +52,7 @@ fn is_plain(g: &G, n: u32) -> bool {
         && f.intr == 0
         && !f.derived()
         && f.import == 0
-        && g.tok(f.body) & 63 == k::LC
+        && g.tok(f.body).kind() == k::LC
 }
 /// Are there items at the tokens `a..b`, a body, or may there be?
 fn has_items(g: &G, a: u32, b: u32) -> bool {
@@ -75,11 +75,11 @@ fn has_items(g: &G, a: u32, b: u32) -> bool {
     };
     (a..b).any(|q| {
         let t = g.tok(q);
-        match t & 63 {
-            k::KW => item(t >> 6),
-            k::MACID => t >> 6 == s::MACRO_RULES || t >> 6 == s::INCLUDE || g.mac.makes(t >> 6),
+        match t.kind() {
+            k::KW => item(t.payload()),
+            k::MACID => t.payload() == s::MACRO_RULES || t.payload() == s::INCLUDE || g.mac.makes(t.payload()),
             // `union`, `macro` and the like are names elsewhere.
-            k::IDENT => matches!(g.name(t >> 6), "union" | "macro" | "auto"),
+            k::IDENT => matches!(g.name(t.payload()), "union" | "macro" | "auto"),
             _ => false,
         }
     })
@@ -146,11 +146,11 @@ pub fn plan(g: &'static G, path: &str, text: &[u8]) -> Option<Plan> {
     let mut exact = p;
     while p < pe && q < qe {
         let (a, b) = (g.tok(p), g.tok(q));
-        if a & 63 != b & 63 {
+        if a.kind() != b.kind() {
             return no(g, path, 3);
         }
         if let Some(f) = at.get(&p).filter(|f| p >= exact && is_plain(g, **f)) {
-            let (n, m) = (a >> 6, b >> 6);
+            let (n, m) = (a.payload(), b.payload());
             let (o, w) = (start(p), start(q));
             if g.src[o..start(p + n)] != g.src[w..start(q + m)] {
                 if has_items(g, q + 1, q + m) {
@@ -164,7 +164,7 @@ pub fn plan(g: &'static G, path: &str, text: &[u8]) -> Option<Plan> {
             }
         }
         // Brackets have how far it is to the other one, which changes with the bodies in them.
-        if !matches!(a & 63, k::LP | k::LB | k::LC | k::RP | k::RB | k::RC) && (a != b || raw(p) != raw(q)) {
+        if !matches!(a.kind(), k::LP | k::LB | k::LC | k::RP | k::RB | k::RC) && (a != b || raw(p) != raw(q)) {
             if std::env::var_os("PROJECT_LOG").is_some() {
                 eprintln!(
                     "log token {} of {}: {a:#x} {b:#x}, {:?} and {:?}",
@@ -176,9 +176,9 @@ pub fn plan(g: &'static G, path: &str, text: &[u8]) -> Option<Plan> {
             }
             return no(g, path, 5);
         }
-        if a & 63 == k::MACID || a == k::HASH {
+        if a.kind() == k::MACID || a == k::HASH {
             let open = (p + 1..(p + 4).min(pe)).find(|i| opens(g.tok(*i)));
-            exact = exact.max(open.map_or(p, |i| i + (g.tok(i) >> 6)));
+            exact = exact.max(open.map_or(p, |i| i + g.tok(i).payload()));
         }
         if p < exact && p + 1 < pe && q + 1 < qe {
             let gap = |q: u32| start(q + 1) > start(q) + len(q);
@@ -195,7 +195,7 @@ pub fn plan(g: &'static G, path: &str, text: &[u8]) -> Option<Plan> {
     // `line!()` and the like outside of bodies are in a value that is known by now.
     let is_in_body = |q: u32| {
         let i = all.partition_point(|x| x.0 <= q);
-        i > 0 && q < all[i - 1].0 + (g.tok(all[i - 1].0) >> 6)
+        i > 0 && q < all[i - 1].0 + g.tok(all[i - 1].0).payload()
     };
     let lined = g.lined.lock().unwrap();
     if lined
@@ -281,7 +281,7 @@ pub fn carry_out(g: &'static G, left: &'static Left, plan: Plan, edit: &mut Edit
     let lined: Vec<u32> = g.lined.lock().unwrap().iter().map(|q| g.newest(*q)).collect();
     for f in changed {
         let b = g.newest(g.fns[f as usize].body);
-        if lined.iter().any(|q| (b..b + (g.tok(b) >> 6)).contains(q)) {
+        if lined.iter().any(|q| (b..b + g.tok(b).payload()).contains(q)) {
             edit.fns.push(f);
         }
     }
@@ -292,7 +292,7 @@ pub fn carry_out(g: &'static G, left: &'static Left, plan: Plan, edit: &mut Edit
 /// Forgets what was made of the bodies in `edit`: their IR, and the code of all instances that have some of them in it.
 pub fn forget(g: &'static G, edit: &Edit) {
     for f in &edit.fns {
-        g.gbodies.set(*f as usize, std::ptr::null());
+        crate::instances::body_slot(g, *f).clear();
         let mut l = g.wbodies.lock().unwrap();
         for k in 0..4 {
             l.remove(&(f | k << 30));

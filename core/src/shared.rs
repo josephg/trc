@@ -97,7 +97,7 @@ impl Window {
         }
     }
     /// Table `v`, seen by this crate: its own rows go into its window. The names are those of `Window::of`.
-    pub fn of<T>(&self, v: &VArr<T>, table: u8) -> VArr<T> {
+    pub fn of<T, K>(&self, v: &VArr<T, K>, table: u8) -> VArr<T, K> {
         debug_assert!((table as usize) < TABLES && table != 0);
         if v.cap() < self.rows.1 as usize {
             fail(0, "the program is too big: a table has no room for one more crate");
@@ -189,20 +189,26 @@ impl G {
     /// Is type `t` a struct or enum of another crate, or one that is built in? In a project types have no order.
     pub fn older_type(&self, t: Ty) -> bool {
         match self.tys[(t & BASE) as usize] {
-            Tk::Struct(a) | Tk::Enum(a) if self.win.no != 0 => a < self.base.adts,
+            Tk::Struct(a) | Tk::Enum(a) if self.in_project() => a < self.base.adts,
             _ => t < self.base.tys,
         }
+    }
+    /// Are there other crates in the same tables? Not the same as `win.no != 0`: window 0 is a crate that is compiled
+    /// alone, or the library in a project, as which its bodies are read. That one sees nothing but itself.
+    #[inline(always)]
+    pub fn in_project(&self) -> bool {
+        self.lists.is_some()
     }
     /// Is the row `i` of a table of items of a crate that this one may know?
     #[inline(always)]
     pub fn sees_item(&self, i: u32) -> bool {
-        self.win.no == 0 || {
+        !self.in_project() || {
             let c = crate_of_row(i);
             c == 0 || self.sees.has(c)
         }
     }
     /// The numbers of all rows of `v` that there are for this crate.
-    pub fn all<T: Copy>(&self, v: &VArr<T>) -> impl Iterator<Item = usize> + Clone + '_ {
+    pub fn all<T: Copy, K: Key + 'static>(&self, v: &VArr<T, K>) -> impl Iterator<Item = K> + Clone + '_ {
         let parts: Vec<(usize, usize)> = if self.win.no == 0 || v.table == 0 {
             vec![(0, v.len())]
         } else {
@@ -212,40 +218,54 @@ impl G {
                 .chain(self.sees.list.iter().map(|c| (first(*c), of(*c as usize))))
                 .collect()
         };
-        parts.into_iter().flat_map(|p| p.0..p.1)
+        parts.into_iter().flat_map(|p| (p.0..p.1).map(K::of_row))
     }
     /// The macros of other crates that this one can see.
     pub fn macs_below(&self) -> impl Iterator<Item = usize> + Clone + '_ {
         let n = self.base.macs as usize;
         self.all(&self.mac.defs).filter(move |i| *i < n)
     }
-    /// The first impl in the list that begins with `c` (number + 1) that this crate sees, or 0.
+    /// `c` (number + 1), or the first impl behind it in its list that this crate sees, or 0.
     #[inline(always)]
-    pub fn next_impl(&self, mut c: u32) -> u32 {
+    pub fn seen_impl(&self, mut c: u32) -> u32 {
         while c != 0 && !self.sees_item(c - 1) {
-            c = self.timpls[c as usize - 1].next;
+            c = self.impl_links.read(c - 1);
         }
         c
     }
+    /// The one behind impl `c` (number + 1) in its list that this crate sees, or 0.
+    #[inline(always)]
+    pub fn next_impl(&self, c: u32) -> u32 {
+        self.seen_impl(self.impl_links.read(c - 1))
+    }
     /// The same for a list of trait items.
     #[inline(always)]
-    pub fn next_item(&self, mut i: u32) -> u32 {
+    fn seen_item(&self, mut i: u32) -> u32 {
         while i != 0 && !self.sees_item(i - 1) {
-            i = self.titems[i as usize - 1].next;
+            i = self.item_links.read(i - 1);
         }
         i
     }
+    #[inline(always)]
+    pub fn next_item(&self, i: u32) -> u32 {
+        self.seen_item(self.item_links.read(i - 1))
+    }
+    /// The first item of a trait that is called `name`, + 1, or 0.
+    #[inline(always)]
+    pub fn first_item(&self, name: u32) -> u32 {
+        self.seen_item(self.tsym.read(name))
+    }
     /// The first impl of `tr` for kind of type `h` (without `HEAD`), + 1, or 0.
     #[inline]
-    pub fn first_impl(&self, tr: u32, h: u32) -> u32 {
-        self.next_impl(self.names.get(TROWN | tr, HEAD | h).val)
+    pub fn first_impl(&self, tr: TraitId, h: u32) -> u32 {
+        self.seen_impl(self.names.listed(TROWN | tr.bits(), HEAD | h).1)
     }
     /// The crate that has the token at `q`, by its number here; only in a project.
     pub fn crate_of_token(&self, q: u32) -> u16 {
         crate_of_piece(q)
     }
     /// All impls of trait `tr`, by number.
-    pub fn impls_of(&self, tr: u32) -> Vec<u32> {
+    pub fn impls_of(&self, tr: TraitId) -> Vec<u32> {
         let own = (self.base.timpls as usize..self.timpls.len())
             .filter(|i| self.timpls[*i].tr == tr)
             .map(|i| i as u32);
@@ -253,8 +273,8 @@ impl G {
         if self.win.no == 0 {
             l.extend((0..self.base.timpls).filter(|i| self.timpls[*i as usize].tr == tr));
         } else {
-            static LIBRARY: std::sync::OnceLock<Vec<(u32, u32)>> = std::sync::OnceLock::new();
-            let of = |x: &[(u32, u32)]| {
+            static LIBRARY: std::sync::OnceLock<Vec<(TraitId, u32)>> = std::sync::OnceLock::new();
+            let of = |x: &[(TraitId, u32)]| {
                 let s = x.partition_point(|y| y.0 < tr);
                 x[s..].iter().take_while(|y| y.0 == tr).map(|y| y.1).collect::<Vec<_>>()
             };
@@ -268,7 +288,7 @@ impl G {
     }
 }
 /// The impls from `a` up to `b`, each with its trait, in the order of these.
-pub fn by_trait(g: &G, a: usize, b: usize) -> Vec<(u32, u32)> {
+pub fn by_trait(g: &G, a: usize, b: usize) -> Vec<(TraitId, u32)> {
     let mut l: Vec<_> = (a..b).map(|i| (g.timpls[i].tr, i as u32)).collect();
     l.sort_unstable();
     l
@@ -387,6 +407,7 @@ pub struct Made {
     pub first: u32,
     pub n: u32,
 }
+crate::zeroed! { Made { state first n } }
 
 /// Which fns and closures have taken in the body of which others, or have looked at it to say that they do not.
 pub struct Taken {

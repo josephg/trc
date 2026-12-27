@@ -197,7 +197,7 @@ pub struct Route {
     pub own: u16,
     pub lists: crate::shared::One<crate::shared::Lists>,
     /// To find the crate of a struct or enum.
-    pub tys: VArr<Tk>,
+    pub tys: Hot<Tk>,
     /// `$crate` of each crate, a name in module 0.
     pub roots: Vec<NameSlot>,
     pub sees: Vec<u16>,
@@ -442,6 +442,15 @@ impl Names {
         } else {
             self.older(owner, sym).unwrap_or(&NONE)
         }
+    }
+    /// How many impls there are under this name, see `G::list_impl`, and the first one + 1. Others may be entering
+    /// more.
+    #[inline]
+    pub fn listed(&self, owner: u32, sym: u32) -> (u32, u32) {
+        let e = std::ptr::from_ref(self.get(owner, sym)) as *const [AtomicU64; 3];
+        // SAFETY: a `NameSlot` is three such words. Nobody writes to `get`'s own slot for what is not there.
+        let e = Entry(unsafe { &*e });
+        (e.get(0), e.0[2].load(Acquire) as u32)
     }
     /// The entry of a name, to change it. Adds the name if it is new.
     #[inline]

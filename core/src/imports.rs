@@ -227,13 +227,13 @@ fn alias_target(g: &G, a: Def) -> Def {
     let (mut p, mut cur) = (al.tok, 0);
     for hop in 0.. {
         let t = g.tok(p);
-        if !matches!(t & 63, k::IDENT | k::KW) || hop > 64 {
+        if !matches!(t.kind(), k::IDENT | k::KW) || hop > 64 {
             return 0;
         }
         cur = if hop == 0 {
-            g.first(al.module, t >> 6, 0)
+            g.first(al.module, t.payload(), 0)
         } else {
-            g.member(cur, t >> 6, 0, al.module)
+            g.member(cur, t.payload(), 0, al.module)
         };
         if g.tok(p + 1) != k::PATH {
             break;
@@ -256,7 +256,7 @@ fn own_vis(g: &G, x: Def) -> Option<u32> {
             (m.parent, m.name)
         }
         d::TRAIT => {
-            let t = &g.traits[di(x)];
+            let t = &g.traits[TraitId::at(di(x) as u32)];
             (t.module, t.name)
         }
         d::TYPE => {
@@ -399,14 +399,14 @@ impl Open {
             } else {
                 v
             };
-            if ns == 0 && dk(x) == d::TRAIT && g.fn_ptr_trait(di(x) as u32) && !g.in_core(im.module) {
+            if ns == 0 && dk(x) == d::TRAIT && g.fn_ptr_trait(TraitId::at(di(x) as u32)) && !g.in_core(im.module) {
                 g.needs(im.tok, crate::mac::FNSTATIC);
             }
             if ns == 0 && dk(x) == d::TRAIT {
                 let e = g.names.at(im.module, SCOPE | di(x) as u32);
                 e.widen(g, 0, x, v);
                 // Under another name than its own: see `G::outrun`.
-                if im.name != g.traits[di(x)].name {
+                if im.name != g.traits[TraitId::at(di(x) as u32)].name {
                     e.widen(g, 1, x, v);
                 }
             }
@@ -770,14 +770,14 @@ fn named_twice(g: &G, i: u32) -> CompileError {
 #[cold]
 fn last_self(g: &G, q: u32) -> Option<u32> {
     use crate::lex::k;
-    if g.tok(q + 1) != k::PATH || g.tok(q + 2) & 63 != k::LC {
+    if g.tok(q + 1) != k::PATH || g.tok(q + 2).kind() != k::LC {
         return None;
     }
     let mut depth = 0;
-    let end = q + 2 + (g.tok(q + 2) >> 6);
+    let end = q + 2 + g.tok(q + 2).payload();
     let mut found = None;
     for q in q + 3..end {
-        match g.tok(q) & 63 {
+        match g.tok(q).kind() {
             k::LC => depth += 1,
             k::RC => depth -= 1,
             _ if depth == 0 && g.tok(q) == kw(s::SELF) && g.tok(q + 1) != k::PATH => found = Some(q),
@@ -1052,7 +1052,7 @@ fn item_tok(g: &G, x: Def, m: u32) -> u32 {
         d::ALIAS => (g.aliases[i].tok, g.aliases[i].module),
         d::FN => (g.fns[i].sig - 1, g.fns[i].module),
         d::CONST => (g.consts[i].tok - 1, g.consts[i].module),
-        d::TRAIT => (g.traits[i].tok, g.traits[i].module),
+        d::TRAIT => (g.traits[TraitId::new(i)].tok, g.traits[TraitId::new(i)].module),
         _ => (0, 0),
     };
     if of == m && q != 0 {

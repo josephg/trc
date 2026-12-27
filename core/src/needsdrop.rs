@@ -1,6 +1,6 @@
 //! Which types need drop, what drops and clones them, and what is in a box.
 use crate::glob::*;
-use std::sync::atomic::{AtomicU8, Ordering::*};
+use std::sync::atomic::Ordering::*;
 
 impl G {
     /// Does dropping a value of type `t` do anything? 0 no, 1 that depends on parameters, 2 yes. Closures in it must be
@@ -10,7 +10,7 @@ impl G {
         if mods(t) != 0 || t < t::NPRIM {
             return 0;
         }
-        match unsafe { AtomicU8::from_ptr(self.nds.spot(t as usize)).load(Relaxed) } & 3 {
+        match self.nds[t].load(Relaxed) & 3 {
             0 => self.find_nd(t),
             x => x - 1,
         }
@@ -64,9 +64,7 @@ impl G {
         drop(level);
         // A closure may hold an opaque type, which is known only later.
         if r != 1 || self.hasp(t) {
-            unsafe {
-                AtomicU8::from_ptr(self.nds.spot(t as usize)).fetch_or(r + 1, Relaxed);
-            }
+            self.nds[t].fetch_or(r + 1, Relaxed);
         }
         r
     }
@@ -88,7 +86,7 @@ impl G {
     /// `f()`, which says something about type `t`, kept in the two bits of `nds` from `at` on; not while impls are
     /// read, nor what a closure or a parameter may change.
     fn once(&self, t: Ty, at: u8, f: impl FnOnce() -> bool) -> bool {
-        let x = unsafe { AtomicU8::from_ptr(self.nds.spot(t as usize)) };
+        let x = &self.nds[t];
         match x.load(Relaxed) >> at & 3 {
             0 => {}
             n => return n == 2,
@@ -226,8 +224,8 @@ impl G {
             Tk::Array(e, n) => n == 0 || self.flat(e),
             Tk::Struct(a) | Tk::Enum(a) if self.adts[a as usize].derive & 3 == 3 => true, // as rustc's `derive` does it
             Tk::App(..) if self.by_hand(CLONE, t) => false,
-            Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a as usize].derive >> CLONE & 1 == 0 => {
-                self.adts[a as usize].derive >> (HAND + CLONE) & 1 == 0
+            Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a as usize].derive >> CLONE.bits() & 1 == 0 => {
+                self.adts[a as usize].derive >> (HAND + CLONE.bits()) & 1 == 0
             }
             _ => self.once(t, 6, || self.clone_fields(t).is_empty()),
         }
@@ -279,8 +277,8 @@ impl G {
     }
     /// What to call to drop a box with what is in it. Its `drop` only frees the memory.
     pub fn box_drop(&self, t: Ty, depth: u32) -> CodeRef {
-        let s = self.select(self.lang[La::BOXDROP as usize], t, 0).unwrap();
-        let f = di(self.iitems[self.timpls[s.im as usize - 1].items as usize]) as u32;
+        let s = self.select(self.lang_tr(La::BOXDROP), t, 0).unwrap();
+        let f = di(self.iitems[self.timpls[s.im as usize].items as usize]) as u32;
         self.instance_code(f, s.iargs, depth)
     }
     /// What to call, and with what offset into the value, to drop a value of type `t`, which needs it: the one `drop`

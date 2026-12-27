@@ -2,6 +2,7 @@
 //! has the names that occur in it. From the roots (`main`, what others can see, tests, what `allow` is said of) one
 //! gets to all items with a name that occurs in one that is reached. Two items with one name are used together: so an
 //! unused one may be missed, but none is reported that is used.
+use crate::lex::Token;
 use crate::{
     collect,
     glob::*,
@@ -145,15 +146,15 @@ fn declared(g: &G, f: u32) -> Option<Vec<u32>> {
     }
     let fun = &g.fns[f as usize];
     let at = |x: Def| crate::stability::def_at(g, x).filter(|q| g.mine(*q)).map(|q| q + 1);
-    if fun.tr & IMPLF != 0 && fun.tr != 0 {
-        let im = &g.timpls[(fun.tr & !IMPLF) as usize];
-        let t = &g.traits[im.tr as usize];
+    if fun.home.is_impl() {
+        let im = &g.timpls[fun.home.expect_impl() as usize];
+        let t = &g.traits[im.tr];
         let of_trait = (t.f0..t.f0 + t.nf)
             .find(|i| g.fns[*i as usize].of_trait() == Some(im.tr) && g.fns[*i as usize].name == fun.name);
-        let used = [at(mkdef(d::TRAIT, im.tr)), of_trait.and_then(|f| at(mkdef(d::FN, f)))];
+        let used = [at(mkdef(d::TRAIT, im.tr.bits())), of_trait.and_then(|f| at(mkdef(d::FN, f)))];
         return Some(used.into_iter().flatten().collect());
     }
-    let of = fun.of_trait().and_then(|t| at(mkdef(d::TRAIT, t)));
+    let of = fun.of_trait().and_then(|t| at(mkdef(d::TRAIT, t.bits())));
     Some([at(mkdef(d::FN, f)), of].into_iter().flatten().collect())
 }
 /// All items of the program.
@@ -352,8 +353,8 @@ impl Scan<'_> {
             let x = self.group();
             (x.what, x.owner, x.module)
         };
-        match t & 63 {
-            k::HASH if n & 63 == k::LB => {
+        match t.kind() {
+            k::HASH if n.kind() == k::LB => {
                 // In the arguments of a macro it need not be before an item.
                 if what != In::Macro {
                     if let Some(e) = cut_out(g, q, self.group().end) {
@@ -362,27 +363,27 @@ impl Scan<'_> {
                 }
                 return close(g, q + 1) + 1;
             }
-            k::HASH if n == k::BANG && g.tok(q + 2) & 63 == k::LB => return close(g, q + 2) + 1,
+            k::HASH if n == k::BANG && g.tok(q + 2).kind() == k::LB => return close(g, q + 2) + 1,
             k::MACID if n == k::BANG => {
                 let p = collect::call_group(g, q);
-                if g.tok(p) & 63 != k::LP && g.tok(p) & 63 != k::LB && g.tok(p) & 63 != k::LC {
+                if g.tok(p).kind() != k::LP && g.tok(p).kind() != k::LB && g.tok(p).kind() != k::LC {
                     return p;
                 }
-                self.name(t >> 6, q);
-                if t >> 6 == s::MACRO_RULES
+                self.name(t.payload(), q);
+                if t.payload() == s::MACRO_RULES
                     && n == k::BANG
-                    && g.tok(q + 2) & 63 == k::IDENT
+                    && g.tok(q + 2).kind() == k::IDENT
                     && collect::item_attr(g, q, "macro_export").is_some()
                 {
-                    let i = self.add(Kind::Macro, g.tok(q + 2) >> 6, q + 2, 0, 0);
+                    let i = self.add(Kind::Macro, g.tok(q + 2).payload(), q + 2, 0, 0);
                     (self.items[i as usize].root, self.items[i as usize].public) = (true, true);
                 }
                 // What a macro writes may be used anywhere.
-                let owner = if t >> 6 == s::MACRO_RULES { 0 } else { owner };
-                if g.name(t >> 6) == "offset_of" {
+                let owner = if t.payload() == s::MACRO_RULES { 0 } else { owner };
+                if g.name(t.payload()) == "offset_of" {
                     for i in p..close(g, p) {
-                        if g.tok(i) & 63 == k::INT {
-                            self.numbers.insert(g.tok(i) >> 6);
+                        if g.tok(i).kind() == k::INT {
+                            self.numbers.insert(g.tok(i).payload());
                         }
                     }
                 }
@@ -408,7 +409,7 @@ impl Scan<'_> {
                 if self.pattern <= q
                     && self.bar != q
                     && what != In::Macro
-                    && !matches!(g.tok(q - 1) & 63, k::IDENT | k::INT | k::STR | k::RP | k::RB | k::RC) =>
+                    && !matches!(g.tok(q - 1).kind(), k::IDENT | k::INT | k::STR | k::RP | k::RB | k::RC) =>
             {
                 self.closure(q);
                 return q + 1;
@@ -416,24 +417,24 @@ impl Scan<'_> {
             _ => {}
         }
         match what {
-            In::Fields(of) if t & 63 == k::IDENT && n == k::COLON => return self.field(q, of),
+            In::Fields(of) if t.kind() == k::IDENT && n == k::COLON => return self.field(q, of),
             In::Places(of) => return self.place(q, of, end),
-            In::Variants(of) if t & 63 == k::IDENT => return self.variant(q, of),
+            In::Variants(of) if t.kind() == k::IDENT => return self.variant(q, of),
             In::Arms if self.pattern <= q && self.arm_begins(q) => self.arm(q),
             _ => {}
         }
-        if t == UNI && n & 63 == k::IDENT && g.item_at(q) {
+        if t == UNI && n.kind() == k::IDENT && g.item_at(q) {
             return self.adt(q, Kind::Union);
         }
-        if t & 63 == k::IDENT {
-            self.name(t >> 6, q);
+        if t.kind() == k::IDENT {
+            self.name(t.payload(), q);
             return q + 1;
         }
-        if t & 63 == k::INT && g.tok(q - 1) == k::DOT {
-            self.reads_number(t >> 6, q);
+        if t.kind() == k::INT && g.tok(q - 1) == k::DOT {
+            self.reads_number(t.payload(), q);
         }
         // `x.0.1` has the token `0.1`.
-        if t & 63 == k::FLOAT && g.tok(q - 1) == k::DOT {
+        if t.kind() == k::FLOAT && g.tok(q - 1) == k::DOT {
             let numbers: Vec<u32> = g.tok_text(t).split('.').filter_map(|i| i.parse().ok()).collect();
             match self.typed.get(&q) {
                 // The body has told of both, in their order.
@@ -449,29 +450,29 @@ impl Scan<'_> {
                 }
             }
         }
-        if t & 63 != k::KW {
+        if t.kind() != k::KW {
             return q + 1;
         }
-        match t >> 6 {
-            s::FN if n & 63 == k::IDENT => self.function(q),
-            s::STRUCT if n & 63 == k::IDENT => self.adt(q, Kind::Struct),
-            s::ENUM if n & 63 == k::IDENT => self.adt(q, Kind::Enum),
-            s::TRAIT if n & 63 == k::IDENT => self.trait_(q),
+        match t.payload() {
+            s::FN if n.kind() == k::IDENT => self.function(q),
+            s::STRUCT if n.kind() == k::IDENT => self.adt(q, Kind::Struct),
+            s::ENUM if n.kind() == k::IDENT => self.adt(q, Kind::Enum),
+            s::TRAIT if n.kind() == k::IDENT => self.trait_(q),
             s::IMPL if self.is_impl(q) => self.impl_(q),
-            s::MOD if n & 63 == k::IDENT => self.module(q),
-            s::TYPE if n & 63 == k::IDENT => self.simple(q, q + 1, Kind::Alias),
-            s::STATIC if n & 63 == k::IDENT || n == kw(s::MUT) => {
+            s::MOD if n.kind() == k::IDENT => self.module(q),
+            s::TYPE if n.kind() == k::IDENT => self.simple(q, q + 1, Kind::Alias),
+            s::STATIC if n.kind() == k::IDENT || n == kw(s::MUT) => {
                 self.simple(q, q + 1 + (n == kw(s::MUT)) as u32, Kind::Static)
             }
             // Not a parameter of something generic.
             s::CONST
-                if !matches!(g.tok(q - 1) & 63, k::LT | k::COMMA)
-                    && (n & 63 == k::IDENT || n == kw(s::UNDERSCORE))
+                if !matches!(g.tok(q - 1).kind(), k::LT | k::COMMA)
+                    && (n.kind() == k::IDENT || n == kw(s::UNDERSCORE))
                     && g.tok(q + 2) == k::COLON =>
             {
                 self.simple(q, q + 1, Kind::Const)
             }
-            s::MACRO if n & 63 == k::IDENT => {
+            s::MACRO if n.kind() == k::IDENT => {
                 let i = self.item(q, q + 1, Kind::Macro);
                 self.items[i as usize].root = true;
                 q + 2
@@ -479,15 +480,15 @@ impl Scan<'_> {
             s::USE if g.item_at(q) => self.import(q),
             s::MATCH if what != In::Macro => {
                 let mut p = q + 1;
-                while !matches!(g.tok(p) & 63, k::LC | k::EOF | k::RC) {
-                    p = if matches!(g.tok(p) & 63, k::LP | k::LB) {
+                while !matches!(g.tok(p).kind(), k::LC | k::EOF | k::RC) {
+                    p = if matches!(g.tok(p).kind(), k::LP | k::LB) {
                         close(g, p)
                     } else {
                         p
                     } + 1;
                 }
                 self.head(q + 1, p, end);
-                if g.tok(p) & 63 != k::LC {
+                if g.tok(p).kind() != k::LC {
                     return p;
                 }
                 self.push(close(g, p), In::Arms, owner, module);
@@ -511,8 +512,8 @@ impl Scan<'_> {
                 self.pattern = self.pattern_end(q + 1);
                 q + 1
             }
-            s::FOR if n & 63 != k::LT => {
-                self.pattern = self.until(q + 1, |t| t == kw(s::IN) || t & 63 == k::LC);
+            s::FOR if n.kind() != k::LT => {
+                self.pattern = self.until(q + 1, |t| t == kw(s::IN) || t.kind() == k::LC);
                 q + 1
             }
             _ => q + 1,
@@ -534,22 +535,22 @@ impl Scan<'_> {
     fn until(&self, mut q: u32, ends: impl Fn(u32) -> bool) -> u32 {
         loop {
             let t = self.g.tok(q);
-            if ends(t) || matches!(t & 63, k::SEMI | k::EOF | k::RP | k::RB | k::RC) {
+            if ends(t) || matches!(t.kind(), k::SEMI | k::EOF | k::RP | k::RB | k::RC) {
                 return q;
             }
-            if matches!(t & 63, k::LP | k::LB | k::LC) {
+            if matches!(t.kind(), k::LP | k::LB | k::LC) {
                 q = close(self.g, q);
             }
             q += 1;
         }
     }
     fn pattern_end(&self, q: u32) -> u32 {
-        self.until(q, |t| t & 63 == k::EQ || t == k::COLON)
+        self.until(q, |t| t.kind() == k::EQ || t == k::COLON)
     }
     /// Is a pattern due at `q`, in the body of a `match`?
     fn arm_begins(&self, q: u32) -> bool {
         let g = self.g;
-        matches!(g.tok(q - 1) & 63, k::LC | k::COMMA | k::RB | k::RC)
+        matches!(g.tok(q - 1).kind(), k::LC | k::COMMA | k::RB | k::RC)
             && g.tok(self.until(q, |t| t == k::FATARROW || t == k::COMMA)) == k::FATARROW
     }
     fn arm(&mut self, q: u32) {
@@ -579,7 +580,7 @@ impl Scan<'_> {
             None if self.of_field(q) => {}
             None => self.items[owner].uses.push(n),
         }
-        if g.tok(q) & 63 == k::MACID && matches!(g.name(n), "write" | "writeln") {
+        if g.tok(q).kind() == k::MACID && matches!(g.name(n), "write" | "writeln") {
             if let Some(f) = g.syms.find("write_fmt") {
                 self.items[owner].uses.push(f);
             }
@@ -596,12 +597,13 @@ impl Scan<'_> {
         if prev == k::DOT {
             // Also in `x.f = 1`, as in rustc.
             self.reads(n, q);
-        } else if macro_ && prev & 63 != k::PATH {
+        } else if macro_ && prev.kind() != k::PATH {
             self.reads(n, q);
         } else if pattern
-            && g.tok(self.group().end) & 63 == k::RC // and no parameter of a fn
-            && matches!(prev & 63, k::LC | k::COMMA | k::KW | k::RB)
-            && !(next == k::COLON && g.tok(q + 2) == kw(s::UNDERSCORE) && matches!(g.tok(q + 3) & 63, k::COMMA | k::RC))
+            && g.tok(self.group().end).kind() == k::RC // and no parameter of a fn
+            && matches!(prev.kind(), k::LC | k::COMMA | k::KW | k::RB)
+            && !(next == k::COLON && g.tok(q + 2) == kw(s::UNDERSCORE)
+                && matches!(g.tok(q + 3).kind(), k::COMMA | k::RC))
         {
             self.read.insert(n);
         }
@@ -612,9 +614,9 @@ impl Scan<'_> {
         let g = self.g;
         let (prev, next) = (g.tok(q - 1), g.tok(q + 1));
         if prev == k::DOT {
-            return !matches!(next, k::PATH) && next & 63 != k::LP;
+            return !matches!(next, k::PATH) && next.kind() != k::LP;
         }
-        self.group().what != In::Macro && next == k::COLON && matches!(prev & 63, k::LC | k::COMMA)
+        self.group().what != In::Macro && next == k::COLON && matches!(prev.kind(), k::LC | k::COMMA)
     }
     /// The field `n` is read at `q`: that of a struct, or if a body does not say which, of any.
     fn reads(&mut self, n: u32, q: u32) {
@@ -645,13 +647,13 @@ impl Scan<'_> {
         let of = |adt: u32| {
             up.kind != Kind::Variant
                 && adt > up.tok
-                && (up.tok + 1..adt).all(|q| !matches!(g.tok(q) & 63, k::SEMI | k::RC))
+                && (up.tok + 1..adt).all(|q| !matches!(g.tok(q).kind(), k::SEMI | k::RC))
         };
         self.read_of.get(&x.name).is_some_and(|l| l.iter().any(|adt| of(*adt)))
     }
     /// What the group behind the type or variant `n` at `q` says of its fields.
     fn shape(&mut self, n: u32, q: u32) {
-        let (next, macro_, pattern) = (self.g.tok(q + 1) & 63, self.group().what == In::Macro, self.in_pattern(q));
+        let (next, macro_, pattern) = (self.g.tok(q + 1).kind(), self.group().what == In::Macro, self.in_pattern(q));
         if next == k::LP && (pattern || macro_) {
             self.look(self.named(n, q), q + 1);
         }
@@ -692,8 +694,8 @@ impl Scan<'_> {
         let (mut q, e) = (at + 1, close(g, at));
         while q < e {
             let ignored = g.tok(q + 2) == kw(s::UNDERSCORE) && q + 3 >= self.until(q, |t| t == k::COMMA);
-            if g.tok(q) & 63 == k::INT && g.tok(q + 1) == k::COLON && !ignored {
-                self.places.insert((n, g.tok(q) >> 6));
+            if g.tok(q).kind() == k::INT && g.tok(q + 1) == k::COLON && !ignored {
+                self.places.insert((n, g.tok(q).payload()));
             }
             q = self.until(q, |t| t == k::COMMA) + 1;
         }
@@ -702,7 +704,7 @@ impl Scan<'_> {
     fn taken_over(&mut self, at: u32) {
         let (mut q, e) = (at + 1, close(self.g, at));
         while q < e {
-            if self.g.tok(q) == k::DOT2 && self.g.tok(q + 1) & 63 != k::RC {
+            if self.g.tok(q) == k::DOT2 && self.g.tok(q + 1).kind() != k::RC {
                 self.whole = true;
                 return;
             }
@@ -712,7 +714,7 @@ impl Scan<'_> {
     /// What `{x}` names in a text that a macro reads.
     fn text(&mut self, t: u32) {
         let g = self.g;
-        let b = crate::lex::str_bytes(g.lit(t >> 6), 0);
+        let b = crate::lex::str_bytes(g.lit(t.payload()), 0);
         for (i, _) in b.iter().enumerate().filter(|x| *x.1 == b'{') {
             let n = b[i + 1..]
                 .iter()
@@ -737,7 +739,7 @@ impl Scan<'_> {
             let x = self.group();
             (x.owner, x.module)
         };
-        let i = self.add(kind, g.tok(at) >> 6, at, owner, module);
+        let i = self.add(kind, g.tok(at).payload(), at, owner, module);
         let public = self.visible(q);
         let x = &mut self.items[i as usize];
         x.public = public;
@@ -746,8 +748,9 @@ impl Scan<'_> {
     /// Is `pub` before the item whose keyword is at `q`?
     fn visible(&self, mut q: u32) -> bool {
         let g = self.g;
-        while matches!(g.tok(q - 1) & 63, k::STR)
-            || g.tok(q - 1) & 63 == k::KW && matches!(g.tok(q - 1) >> 6, s::UNSAFE | s::CONST | s::ASYNC | s::EXTERN)
+        while matches!(g.tok(q - 1).kind(), k::STR)
+            || g.tok(q - 1).kind() == k::KW
+                && matches!(g.tok(q - 1).payload(), s::UNSAFE | s::CONST | s::ASYNC | s::EXTERN)
             || g.tok(q - 1) == crate::lex::GENI
         {
             q -= 1;
@@ -762,13 +765,13 @@ impl Scan<'_> {
         // Up to its body, the head is a part of the item.
         if what != In::Else {
             let mut p = q;
-            while !matches!(g.tok(p) & 63, k::LC | k::SEMI | k::EOF)
-                && !(matches!(what, In::Places(_)) && g.tok(p) & 63 == k::LP)
+            while !matches!(g.tok(p).kind(), k::LC | k::SEMI | k::EOF)
+                && !(matches!(what, In::Places(_)) && g.tok(p).kind() == k::LP)
             {
                 p += 1;
             }
             self.head(q, p, u32::MAX);
-            if matches!(g.tok(p) & 63, k::LC | k::LP) {
+            if matches!(g.tok(p).kind(), k::LC | k::LP) {
                 self.push(close(g, p), what, i, module);
                 return p + 1;
             }
@@ -781,7 +784,7 @@ impl Scan<'_> {
         let (up, what) = (self.group().owner, self.group().what);
         // Parts of a trait or of the impl of one are used with it.
         if matches!(what, In::Members(_)) {
-            self.items[up as usize].parts.push(g.tok(q + 1) >> 6);
+            self.items[up as usize].parts.push(g.tok(q + 1).payload());
             self.member(q, q + 1, Kind::Fn);
             let module = self.group().module;
             self.push(extent(g, q, self.group().end), In::Else, up, module);
@@ -791,13 +794,13 @@ impl Scan<'_> {
         }
         // The patterns before the types of the parameters.
         let list = if g.tok(q + 2) == k::LT { angles(g, q + 2) } else { q + 2 };
-        if g.tok(list) & 63 == k::LP {
+        if g.tok(list).kind() == k::LP {
             let (mut p, e) = (list + 1, close(g, list));
             while p < e {
                 self.pattern = self.until(p, |t| t == k::COLON || t == k::COMMA);
                 // A plain name uses nothing, and is no field behind the comma before it.
                 let name = if g.tok(p) == kw(s::MUT) { p + 1 } else { p };
-                if name + 1 != self.pattern || g.tok(name) & 63 != k::IDENT {
+                if name + 1 != self.pattern || g.tok(name).kind() != k::IDENT {
                     self.head(p, self.pattern, u32::MAX);
                 }
                 p = g.skip_field(p, e);
@@ -818,8 +821,8 @@ impl Scan<'_> {
         let i = self.item(q, q + 1, kind);
         let mut p = if g.tok(q + 2) == k::LT { angles(g, q + 2) } else { q + 2 };
         let bounds = g.tok(p) == kw(s::WHERE);
-        while !matches!(g.tok(p) & 63, k::LC | k::SEMI | k::EOF) && (bounds || g.tok(p) & 63 != k::LP) {
-            p = if matches!(g.tok(p) & 63, k::LP | k::LB) {
+        while !matches!(g.tok(p).kind(), k::LC | k::SEMI | k::EOF) && (bounds || g.tok(p).kind() != k::LP) {
+            p = if matches!(g.tok(p).kind(), k::LP | k::LB) {
                 close(g, p)
             } else {
                 p
@@ -827,7 +830,7 @@ impl Scan<'_> {
         }
         let what = if kind == Kind::Enum {
             In::Variants(i)
-        } else if g.tok(p) & 63 == k::LP && g.tok(q + 2) != kw(s::WHERE) {
+        } else if g.tok(p).kind() == k::LP && g.tok(q + 2) != kw(s::WHERE) {
             In::Places(i)
         } else {
             In::Fields(i)
@@ -843,18 +846,18 @@ impl Scan<'_> {
         while self.g.tok(a - 1) == kw(s::UNSAFE) || self.g.tok(a - 1) == kw(s::CONST) {
             a -= 1;
         }
-        self.g.item_at(q) && matches!(self.g.tok(a - 1) & 63, k::SEMI | k::LC | k::RC | k::RB | k::EOF | k::NTC)
+        self.g.item_at(q) && matches!(self.g.tok(a - 1).kind(), k::SEMI | k::LC | k::RC | k::RB | k::EOF | k::NTC)
     }
     fn impl_(&mut self, q: u32) -> u32 {
         let g = self.g;
         let start = if g.tok(q + 1) == k::LT { angles(g, q + 1) } else { q + 1 };
-        let mut brace = self.until(start, |t| t & 63 == k::LC);
+        let mut brace = self.until(start, |t| t.kind() == k::LC);
         // `Tr<{ N }>`
-        while g.tok(brace) & 63 == k::LC
-            && matches!(g.tok(brace - 1) & 63, k::LT | k::COMMA)
-            && matches!(g.tok(close(g, brace) + 1) & 63, k::COMMA | k::GT | k::SHR)
+        while g.tok(brace).kind() == k::LC
+            && matches!(g.tok(brace - 1).kind(), k::LT | k::COMMA)
+            && matches!(g.tok(close(g, brace) + 1).kind(), k::COMMA | k::GT | k::SHR)
         {
-            brace = self.until(close(g, brace) + 1, |t| t & 63 == k::LC);
+            brace = self.until(close(g, brace) + 1, |t| t.kind() == k::LC);
         }
         // `impl Tr for S`, but `for<'a>` is a part of a type.
         let mut of = 0;
@@ -866,7 +869,7 @@ impl Scan<'_> {
             if g.tok(p) == kw(s::WHERE) {
                 break;
             }
-            if matches!(g.tok(p) & 63, k::LP | k::LB) {
+            if matches!(g.tok(p).kind(), k::LP | k::LB) {
                 p = close(g, p);
             }
             p += 1;
@@ -877,14 +880,14 @@ impl Scan<'_> {
             let tr = self.last_name(start + (g.tok(start) == k::BANG) as u32);
             self.items[i as usize].parts.push(tr);
         }
-        if g.tok(brace) & 63 != k::LC {
+        if g.tok(brace).kind() != k::LC {
             return brace;
         }
         let module = self.group().module;
         // What stands in the head is used with it, but the type and the trait themselves are not.
         for p in q + 1..brace {
-            let n = g.tok(p) >> 6;
-            if g.tok(p) & 63 != k::IDENT {
+            let n = g.tok(p).payload();
+            if g.tok(p).kind() != k::IDENT {
                 continue;
             }
             self.made.insert(n);
@@ -899,24 +902,24 @@ impl Scan<'_> {
     /// The last name of the path at `q`, or `NONE` if there is something else.
     fn last_name(&self, mut q: u32) -> u32 {
         let g = self.g;
-        while matches!(g.tok(q) & 63, k::AND | k::LIFE | k::PATH)
+        while matches!(g.tok(q).kind(), k::AND | k::LIFE | k::PATH)
             || matches!(g.tok(q), x if x == kw(s::MUT) || x == kw(s::DYN) || x == kw(s::CRATE) || x == kw(s::SELF)
                 || x == kw(s::SUPER))
         {
             q += 1;
         }
-        if g.tok(q) & 63 != k::IDENT {
+        if g.tok(q).kind() != k::IDENT {
             return NONE;
         }
-        while g.tok(q + 1) == k::PATH && g.tok(q + 2) & 63 == k::IDENT {
+        while g.tok(q + 1) == k::PATH && g.tok(q + 2).kind() == k::IDENT {
             q += 2;
         }
-        g.tok(q) >> 6
+        g.tok(q).payload()
     }
     fn module(&mut self, q: u32) -> u32 {
         let i = self.item(q, q + 1, Kind::Mod);
         // Its tokens are in no item.
-        if self.g.tok(q + 2) & 63 != k::LC {
+        if self.g.tok(q + 2).kind() != k::LC {
             return q + 2;
         }
         self.push(close(self.g, q + 2), In::Mod, 0, i);
@@ -926,7 +929,7 @@ impl Scan<'_> {
         let g = self.g;
         let up = self.group().owner;
         if matches!(self.group().what, In::Members(_)) {
-            self.items[up as usize].parts.push(g.tok(at) >> 6);
+            self.items[up as usize].parts.push(g.tok(at).payload());
             if kind == Kind::Const {
                 self.member(q, at, kind);
             }
@@ -948,7 +951,7 @@ impl Scan<'_> {
             // The `main` of a program may come from elsewhere.
             if root && self.main.is_some_and(|m| t == tok(k::IDENT, m) || t == k::STAR) {
                 let old = if g.tok(p - 1) == kw(s::AS) {
-                    g.tok(p - 2) >> 6
+                    g.tok(p - 2).payload()
                 } else {
                     self.main.unwrap()
                 };
@@ -964,26 +967,26 @@ impl Scan<'_> {
                     self.items[owner].uses.push(n);
                 }
             }
-            if t & 63 != k::IDENT {
+            if t.kind() != k::IDENT {
                 continue;
             }
-            if n == kw(s::AS) && g.tok(p + 2) & 63 == k::IDENT {
-                renamed.push((g.tok(p + 2) >> 6, t >> 6));
+            if n == kw(s::AS) && g.tok(p + 2).kind() == k::IDENT {
+                renamed.push((g.tok(p + 2).payload(), t.payload()));
             }
             // `use Enum::Variant` alone does not use the enum, but then each use of the variant does.
             if n != kw(s::AS)
                 && g.tok(p - 1) == k::PATH
-                && g.tok(p - 2) & 63 == k::IDENT
-                && g.name(g.tok(p - 2) >> 6).starts_with(char::is_uppercase)
+                && g.tok(p - 2).kind() == k::IDENT
+                && g.name(g.tok(p - 2).payload()).starts_with(char::is_uppercase)
             {
-                renamed.push((t >> 6, g.tok(p - 2) >> 6));
+                renamed.push((t.payload(), g.tok(p - 2).payload()));
             }
             if public {
                 // `pub use m::X` gives `X` and not all of `m`, but for `m::{self, X}`.
                 let (list, is_way) = (p + 2, n == k::PATH);
-                let itself = || g.tok(list) & 63 == k::LC && (list..close(g, list)).any(|i| g.tok(i) == kw(s::SELF));
+                let itself = || g.tok(list).kind() == k::LC && (list..close(g, list)).any(|i| g.tok(i) == kw(s::SELF));
                 let how = if is_way && !itself() { Given::Way } else { Given::Itself };
-                self.exports.push((t >> 6, self.group().module, how));
+                self.exports.push((t.payload(), self.group().module, how));
             }
         }
         for (new, old) in renamed {
@@ -995,7 +998,7 @@ impl Scan<'_> {
         e
     }
     fn path_before(&self, p: u32) -> Option<u32> {
-        (self.g.tok(p - 1) == k::PATH && self.g.tok(p - 2) & 63 == k::IDENT).then(|| self.g.tok(p - 2) >> 6)
+        (self.g.tok(p - 1) == k::PATH && self.g.tok(p - 2).kind() == k::IDENT).then(|| self.g.tok(p - 2).payload())
     }
     /// `pub use m::*`: all that is public in `m`, or in any module of that name.
     fn everything(&mut self, p: u32) {
@@ -1006,19 +1009,19 @@ impl Scan<'_> {
 
     fn field(&mut self, q: u32, of: u32) -> u32 {
         let g = self.g;
-        self.part(q, of, Kind::Field, g.tok(q) >> 6);
+        self.part(q, of, Kind::Field, g.tok(q).payload());
         // A `PhantomData` holds nothing to read.
         if (q + 2..self.until(q + 2, |t| t == k::COMMA || t == k::LT))
-            .any(|i| g.tok(i) & 63 == k::IDENT && g.name(g.tok(i) >> 6) == "PhantomData")
+            .any(|i| g.tok(i).kind() == k::IDENT && g.name(g.tok(i).payload()) == "PhantomData")
         {
-            self.read.insert(g.tok(q) >> 6);
+            self.read.insert(g.tok(q).payload());
         }
         q + 2
     }
     /// Is the name at `q` that of a type parameter in the list between `a` and `b`?
     fn is_parameter(&self, q: u32, a: u32, b: u32) -> bool {
         let g = self.g;
-        g.tok(q) & 63 == k::IDENT
+        g.tok(q).kind() == k::IDENT
             && g.tok(q - 1) != k::PATH
             && (a..b).any(|i| g.tok(i) == g.tok(q) && matches!(g.tok(i - 1), k::LT | k::COMMA))
     }
@@ -1034,14 +1037,14 @@ impl Scan<'_> {
     fn place(&mut self, q: u32, of: u32, _end: u32) -> u32 {
         let g = self.g;
         // The end of a tuple with a comma before it, `S((u8,),)`, is no place.
-        if matches!(g.tok(q) & 63, k::RP | k::RB) {
+        if matches!(g.tok(q).kind(), k::RP | k::RB) {
             return q + 1;
         }
         let first = self.group().end;
         let from = open(g, first);
-        if q != from + 1 && g.tok(q - 1) != k::COMMA && g.tok(q - 1) & 63 != k::RB {
-            if g.tok(q) & 63 == k::IDENT {
-                self.name(g.tok(q) >> 6, q);
+        if q != from + 1 && g.tok(q - 1) != k::COMMA && g.tok(q - 1).kind() != k::RB {
+            if g.tok(q).kind() == k::IDENT {
+                self.name(g.tok(q).payload(), q);
             }
             return q + 1;
         }
@@ -1051,22 +1054,22 @@ impl Scan<'_> {
             .count() as u32;
         let mut p = q;
         while g.tok(p) == kw(s::PUB)
-            || g.tok(p) & 63 == k::LP
+            || g.tok(p).kind() == k::LP
                 && g.tok(p - 1) == kw(s::PUB)
                 && matches!(g.tok(p + 1), x if x == kw(s::CRATE) || x == kw(s::SUPER) || x == kw(s::IN)
                     || x == kw(s::SELF))
         {
-            p = if g.tok(p) & 63 == k::LP { close(g, p) } else { p } + 1;
+            p = if g.tok(p).kind() == k::LP { close(g, p) } else { p } + 1;
         }
         // `()`, `PhantomData` and `PhantomPinned` hold nothing.
         let of_tok = self.items[of as usize].tok;
         let end = self.until(p, |t| t == k::COMMA);
-        let nothing = g.tok(p) & 63 == k::LP && g.tok(p + 1) & 63 == k::RP
+        let nothing = g.tok(p).kind() == k::LP && g.tok(p + 1).kind() == k::RP
             || (p..self.until(p, |t| t == k::COMMA || t == k::LT) + 1).any(|i| matches!(g.name_at(i),
                 Some("PhantomData" | "PhantomPinned")))
             // A parameter of the struct may stand for such a type.
             // What it is made of may have no size, too.
-            || !matches!(g.tok(p) & 63, k::AND | k::STAR) && !matches!(g.name_at(p), Some("Vec" | "Box"))
+            || !matches!(g.tok(p).kind(), k::AND | k::STAR) && !matches!(g.name_at(p), Some("Vec" | "Box"))
                 && (p..end).any(|q| self.is_parameter(q, of_tok, from))
             // Of a pointer to one without a size the layout is open, and rustc says nothing.
             || (of_tok..from).any(|i| {
@@ -1090,7 +1093,7 @@ impl Scan<'_> {
     fn until_type(&self, mut p: u32) -> u32 {
         loop {
             let t = self.g.tok(p);
-            match t & 63 {
+            match t.kind() {
                 k::LT => {
                     p = angles(self.g, p);
                     continue;
@@ -1105,21 +1108,21 @@ impl Scan<'_> {
     }
     fn head_of_type(&mut self, a: u32, b: u32) {
         for q in a..b {
-            if self.g.tok(q) & 63 == k::IDENT {
+            if self.g.tok(q).kind() == k::IDENT {
                 let owner = self.group().owner as usize;
-                self.items[owner].uses.push(self.g.tok(q) >> 6);
+                self.items[owner].uses.push(self.g.tok(q).payload());
             }
         }
     }
     fn variant(&mut self, q: u32, of: u32) -> u32 {
         let g = self.g;
-        let i = self.part(q, of, Kind::Variant, g.tok(q) >> 6);
+        let i = self.part(q, of, Kind::Variant, g.tok(q).payload());
         let module = self.group().module;
         let default = collect::item_attr(g, q, "default").is_some();
         if default {
             self.items[i as usize].root = true;
         }
-        let n = g.tok(q + 1) & 63;
+        let n = g.tok(q + 1).kind();
         if n == k::LC || n == k::LP {
             // Its types are used with the enum.
             let e = close(g, q + 1);
@@ -1322,8 +1325,8 @@ impl Scan<'_> {
         let names = |n: &str| {
             collect::item_attr_path(g, x.tok - 1, n).map_or(vec![], |(a, e)| {
                 (a + 1..e)
-                    .filter(|q| matches!(g.tok(*q) & 63, k::IDENT | k::MACID) && g.tok(*q + 1) != k::PATH)
-                    .map(|q| g.name(g.tok(q) >> 6))
+                    .filter(|q| matches!(g.tok(*q).kind(), k::IDENT | k::MACID) && g.tok(*q + 1) != k::PATH)
+                    .map(|q| g.name(g.tok(q).payload()))
                     .collect()
             })
         };
@@ -1531,6 +1534,6 @@ impl Scan<'_> {
 fn has_self(g: &G, q: u32) -> bool {
     let p = if g.tok(q + 1) == k::LT { angles(g, q + 1) } else { q + 1 };
     (p + 1..p + 5)
-        .take_while(|q| !matches!(g.tok(*q) & 63, k::COMMA | k::RP | k::COLON))
+        .take_while(|q| !matches!(g.tok(*q).kind(), k::COMMA | k::RP | k::COLON))
         .any(|q| g.tok(q) == kw(s::SELF))
 }

@@ -174,7 +174,7 @@ impl<'g> Walk<'g> {
         some || self.todo.len() != n
     }
     fn led(&self, t: u32) -> bool {
-        matches!(t & 63, k::IDENT | k::MACID) && self.names.get((t >> 6) as usize) == Some(&true)
+        matches!(t.kind(), k::IDENT | k::MACID) && self.names.get(t.payload() as usize) == Some(&true)
     }
     fn used(&self, c: &crate::load::Cut) -> bool {
         (c.base..c.base + c.n).any(|q| self.led(self.g.tok(q)) || self.g.tok(q) == tok(k::MACID, s::INCLUDE))
@@ -221,10 +221,10 @@ impl<'g> Walk<'g> {
         {
             return None;
         }
-        let mut end = open + (g.tok(open) >> 6);
+        let mut end = open + g.tok(open).payload();
         // `macro m(..) { .. }`
-        if g.tok(end + 1) & 63 == k::LC {
-            end += 1 + (g.tok(end + 1) >> 6);
+        if g.tok(end + 1).kind() == k::LC {
+            end += 1 + g.tok(end + 1).payload();
         }
         Some((name as usize, open, end))
     }
@@ -267,8 +267,8 @@ impl<'g> Walk<'g> {
         let mut new = false;
         for q in a..e {
             let t = self.g.tok(q);
-            if matches!(t & 63, k::IDENT | k::MACID) {
-                new |= set(&mut self.seen, t >> 6);
+            if matches!(t.kind(), k::IDENT | k::MACID) {
+                new |= set(&mut self.seen, t.payload());
             }
         }
         new
@@ -319,8 +319,8 @@ impl<'g> Walk<'g> {
                 // One that defines macros is to be called as well: they may be given names of foreign ones. And one
                 // that includes a file: what that has is only known then.
                 let opens_more = |q: u32| {
-                    matches!(g.tok(q), t if t & 63 == k::MACID
-                    && matches!(t >> 6, s::MACRO_RULES | s::INCLUDE))
+                    matches!(g.tok(q), t if t.kind() == k::MACID
+                    && matches!(t.payload(), s::MACRO_RULES | s::INCLUDE))
                 };
                 if !has(&self.names, name as u32) && (self.any(a, e) || (a..e).any(opens_more)) {
                     set(&mut self.names, name as u32);
@@ -381,10 +381,10 @@ impl<'g> Walk<'g> {
                 (q, flags) = (start, r);
             }
             if at_mac(g, q) {
-                while g.tok(q) & 63 != k::MACID {
+                while g.tok(q).kind() != k::MACID {
                     q += 1;
                 }
-                q = if g.tok(q) >> 6 == s::MACRO_RULES {
+                q = if g.tok(q).payload() == s::MACRO_RULES {
                     self.define(c, q, q >= crate::load::X0)
                 } else {
                     self.call(c, q, true)
@@ -405,8 +405,8 @@ impl<'g> Walk<'g> {
                 q = after;
                 continue;
             }
-            if g.tok(a) == kw(s::MOD) && g.tok(a + 1) & 63 == k::IDENT {
-                let (name, open, live) = (g.tok(a + 1) >> 6, a + 2, self.live);
+            if g.tok(a) == kw(s::MOD) && g.tok(a + 1).kind() == k::IDENT {
+                let (name, open, live) = (g.tok(a + 1).payload(), a + 2, self.live);
                 let known = if self.place.new.is_empty() {
                     Some(g.names.get(self.place.m, name).ty)
                         .filter(|x| dk(*x) == d::MOD)
@@ -414,7 +414,7 @@ impl<'g> Walk<'g> {
                 } else {
                     None
                 };
-                if g.tok(open) & 63 == k::LC {
+                if g.tok(open).kind() == k::LC {
                     let (p, r) = inner(g, open + 1);
                     flags |= r;
                     if r & OFF == 0 {
@@ -423,7 +423,7 @@ impl<'g> Walk<'g> {
                             Some(m) => self.place.m = m,
                             None => self.place.new.push(name),
                         }
-                        self.items(c, p, open + (g.tok(open) >> 6));
+                        self.items(c, p, open + g.tok(open).payload());
                         self.place = old;
                     }
                 } else if let Some(m) = known {
@@ -466,11 +466,11 @@ impl<'g> Walk<'g> {
                 self.back(c, l);
             }
             let t = g.tok(q);
-            match t & 63 {
-                k::HASH if g.tok(q + 1) & 63 == k::LB => {
+            match t.kind() {
+                k::HASH if g.tok(q + 1).kind() == k::LB => {
                     let mut start = q;
-                    while g.tok(start) == k::HASH && g.tok(start + 1) & 63 == k::LB {
-                        start += (g.tok(start + 1) >> 6) + 2;
+                    while g.tok(start) == k::HASH && g.tok(start + 1).kind() == k::LB {
+                        start += g.tok(start + 1).payload() + 2;
                     }
                     // `pub` may also be before a field.
                     if g.item_at(self.vis(start)) {
@@ -491,18 +491,18 @@ impl<'g> Walk<'g> {
                     }
                     q = start;
                 }
-                k::LC if hollow(g, q) => q += (t >> 6) + 1,
+                k::LC if hollow(g, q) => q += t.payload() + 1,
                 k::LC => {
-                    let e = q + (t >> 6);
+                    let e = q + t.payload();
                     open.push((e, self.here(c)));
                     self.blocks.push((q + 1, e));
                     self.uses(c, q + 1, e);
                     q += 1;
                 }
                 // Its rules.
-                k::KW if t == kw(s::MACRO) && g.tok(q + 1) & 63 == k::IDENT => q = g.skip_item(q),
+                k::KW if t == kw(s::MACRO) && g.tok(q + 1).kind() == k::IDENT => q = g.skip_item(q),
                 k::MACID if g.tok(q + 1) == k::BANG => {
-                    q = if t >> 6 == s::MACRO_RULES {
+                    q = if t.payload() == s::MACRO_RULES {
                         self.define(c, q, true)
                     } else {
                         self.call(c, q, false)
@@ -516,8 +516,8 @@ impl<'g> Walk<'g> {
         let g = self.g;
         if g.tok(q) != kw(s::PUB) {
             q
-        } else if g.tok(q + 1) & 63 == k::LP {
-            q + 2 + (g.tok(q + 1) >> 6)
+        } else if g.tok(q + 1).kind() == k::LP {
+            q + 2 + g.tok(q + 1).payload()
         } else {
             q + 1
         }
@@ -525,9 +525,9 @@ impl<'g> Walk<'g> {
     /// `use a as b`: what goes for `a` goes for `b`.
     fn renames(&mut self, mut q: u32) {
         let g = self.g;
-        while !matches!(g.tok(q) & 63, k::SEMI | k::EOF) {
+        while !matches!(g.tok(q).kind(), k::SEMI | k::EOF) {
             if g.tok(q) == kw(s::AS) && self.led(g.tok(q - 1)) {
-                set(&mut self.names, g.tok(q + 1) >> 6);
+                set(&mut self.names, g.tok(q + 1).payload());
             }
             q += 1;
         }
@@ -538,13 +538,13 @@ impl<'g> Walk<'g> {
         let from = q;
         while q < end {
             let t = g.tok(q);
-            if t == kw(s::USE) && (q == from || matches!(g.tok(q - 1) & 63, k::LC | k::RC | k::RB | k::SEMI)) {
+            if t == kw(s::USE) && (q == from || matches!(g.tok(q - 1).kind(), k::LC | k::RC | k::RB | k::SEMI)) {
                 self.renames(q);
                 if q >= self.fresh {
                     let mut a = q;
                     while a < end && g.tok(a) != k::SEMI {
-                        if g.tok(a) & 63 == k::IDENT {
-                            self.unsure.push(g.tok(a) >> 6);
+                        if g.tok(a).kind() == k::IDENT {
+                            self.unsure.push(g.tok(a).payload());
                         }
                         a += 1;
                     }
@@ -554,7 +554,7 @@ impl<'g> Walk<'g> {
                     x.note_use(self.place.m, q + 1, 0);
                 }
             }
-            q += if opens(t) { t >> 6 } else { 0 } + 1;
+            q += if opens(t) { t.payload() } else { 0 } + 1;
         }
     }
     /// The `macro_rules!` at `q`: returns the position after it. Those between the items of the source are known
@@ -562,15 +562,15 @@ impl<'g> Walk<'g> {
     fn define(&mut self, c: &mut Collect<'g>, q: u32, new: bool) -> u32 {
         let g = self.g;
         let open = q + 3;
-        if g.tok(q + 2) & 63 != k::IDENT || !opens(g.tok(open)) {
+        if g.tok(q + 2).kind() != k::IDENT || !opens(g.tok(open)) {
             return q + 2;
         }
-        let after = open + (g.tok(open) >> 6) + 1;
+        let after = open + g.tok(open).payload() + 1;
         if !new {
             return after;
         }
         if self.any(open, after) {
-            set(&mut self.names, g.tok(q + 2) >> 6);
+            set(&mut self.names, g.tok(q + 2).payload());
         }
         let x = c.x.as_mut().unwrap();
         x.live = self.live;
@@ -596,7 +596,7 @@ impl<'g> Walk<'g> {
     /// In a module that is not entered yet: is the path at `p` one that does not start there?
     fn outside(&self, p: u32) -> bool {
         let (g, t) = (self.g, self.g.tok(p));
-        t == k::PATH || t == kw(s::CRATE) || dollar(t) || t & 63 == k::IDENT && g.outside(*g.root, t >> 6) != 0
+        t == k::PATH || t == kw(s::CRATE) || dollar(t) || t.kind() == k::IDENT && g.outside(*g.root, t.payload()) != 0
     }
     fn wait(&mut self, c: &Collect<'g>, p: u32, start: u32, items: bool) {
         self.todo.push(Todo {
@@ -616,8 +616,8 @@ impl<'g> Walk<'g> {
         if !opens(g.tok(open)) {
             return open;
         }
-        let after = open + (g.tok(open) >> 6) + 1;
-        let name = g.tok(q) >> 6;
+        let after = open + g.tok(open).payload() + 1;
+        let name = g.tok(q).payload();
         if !self.led(g.tok(q)) && name != s::INCLUDE && !self.any(open, after) {
             return after;
         }
@@ -633,7 +633,7 @@ impl<'g> Walk<'g> {
             } else {
                 self.place.new.is_empty() || self.outside(p)
             };
-        if !sure || x.find(p).0.is_null() {
+        if !sure || x.find(p).0.is_none() {
             self.wait(c, q, 0, items);
             return after;
         }
@@ -657,7 +657,7 @@ impl<'g> Walk<'g> {
         self.at(c, p, None);
         let one = |q: u32| self.led(self.g.tok(q)) && self.g.tok(q - 1) != k::PATH && self.g.tok(q + 1) != k::PATH;
         if if self.place.new.is_empty() {
-            !(p..start).any(|q| one(q) && self.unsure.contains(&(self.g.tok(q) >> 6)))
+            !(p..start).any(|q| one(q) && self.unsure.contains(&self.g.tok(q).payload()))
         } else {
             !(p..start).any(one)
         } {

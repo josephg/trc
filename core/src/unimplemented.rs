@@ -4,6 +4,7 @@
 use crate::fail::{Labelled, Remark, Unmet};
 use crate::glob::*;
 use crate::labels::Derived;
+use crate::lex::Token;
 use crate::lex::{k, kw, s};
 use crate::marks::Extent;
 use crate::wording::{param_names, with_names, PARAM};
@@ -109,8 +110,8 @@ const WORDS: &[Words] = &[
 impl G {
     /// The first line where type `me` does not implement trait `tr` with the other arguments `args`, all as text.
     #[cold]
-    pub fn unmet_text(&self, tr: u32, me: &str, args: &[String]) -> String {
-        let t = &self.traits[tr as usize];
+    pub fn unmet_text(&self, tr: TraitId, me: &str, args: &[String]) -> String {
+        let t = &self.traits[tr];
         let name = self.name(t.name);
         if let Some(words) = self.words_of(t) {
             return words.message.replace("{0}", me).replace("{1}", args.first().map_or(me, |x| x));
@@ -121,7 +122,7 @@ impl G {
         if matches!(tr, FN | FNMUT | FNONCE) {
             return format!("expected `{name}{}` signature, found `{me}`", of_call(args));
         }
-        let args = crate::wording::listed(&args);
+        let (name, args) = (self.trimmed_path(mkdef(d::TRAIT, tr.bits())), crate::wording::listed(&args));
         format!("the trait bound `{me}: {name}{args}` is not satisfied")
     }
 }
@@ -138,28 +139,28 @@ impl G {
         }
         let head = (1..t.tok).rev().find(|q| self.tok(*q) == kw(s::TRAIT))?;
         let mut start = head;
-        while matches!(self.tok(start - 1) & 63, k::KW | k::IDENT | k::RP) {
-            start = if self.tok(start - 1) & 63 == k::RP {
+        while matches!(self.tok(start - 1).kind(), k::KW | k::IDENT | k::RP) {
+            start = if self.tok(start - 1).kind() == k::RP {
                 crate::lint::open(self, start - 1)
             } else {
                 start - 1
             };
         }
-        while self.tok(start - 1) & 63 == k::RB {
+        while self.tok(start - 1).kind() == k::RB {
             let from = crate::lint::open(self, start - 1);
-            let names = |q: u32, name: &str| self.tok(q) & 63 == k::IDENT && self.name(self.tok(q) >> 6) == name;
+            let names = |q: u32, name: &str| self.tok(q).kind() == k::IDENT && self.name(self.tok(q).payload()) == name;
             let is = (from..start).any(|q| names(q, "on_unimplemented") || names(q, "rustc_on_unimplemented"));
             // Not one within `on(..)`, which is for some types.
             let mut q = from + 1;
             let mut depth = 0;
             while is && q + 2 < start {
-                match self.tok(q) & 63 {
-                    k::LP if depth == 1 => q += self.tok(q) >> 6,
+                match self.tok(q).kind() {
+                    k::LP if depth == 1 => q += self.tok(q).payload(),
                     k::LP => depth += 1,
                     _ => {}
                 }
-                if names(q, what) && self.tok(q + 1) == k::EQ && self.tok(q + 2) & 63 == k::STR {
-                    let text = crate::lex::str_bytes(self.lit(self.tok(q + 2) >> 6), 0);
+                if names(q, what) && self.tok(q + 1) == k::EQ && self.tok(q + 2).kind() == k::STR {
+                    let text = crate::lex::str_bytes(self.lit(self.tok(q + 2).payload()), 0);
                     return Some(String::from_utf8_lossy(&text).into());
                 }
                 q += 1;
@@ -193,7 +194,7 @@ fn filled(g: &G, t: &Trait, text: &str, me: &str, args: &[String]) -> String {
 /// What stands beside the place, and the explanation below. `derives`: is a `#[derive]` proposed?
 #[cold]
 pub fn explained(g: &G, unmet: &Unmet, tok: u32, derives: bool) -> Derived {
-    let of = &g.traits[unmet.tr as usize];
+    let of = &g.traits[unmet.tr];
     if of.is(crate::builtin::La::TRANSMUTE) {
         // marks.txt says what is in the way of a safe `transmute`.
         return Derived::default();
@@ -228,10 +229,10 @@ pub fn explained(g: &G, unmet: &Unmet, tok: u32, derives: bool) -> Derived {
         }
     };
     // What cannot be iterated over is no iterator, and only that could be turned into one.
-    let wanted = match g.name(of.name) {
+    let wanted: &str = match g.name(of.name) {
         "Display" if g.in_lib(of.module) => "std::fmt::Display",
         _ if is_loop => "Iterator",
-        name => name,
+        _ => &unmet.of,
     };
     let listed = if matches!(unmet.tr, FN | FNMUT | FNONCE) {
         of_call(&args)
@@ -244,7 +245,9 @@ pub fn explained(g: &G, unmet: &Unmet, tok: u32, derives: bool) -> Derived {
         "trait"
     };
     let why = format!("the {what} `{wanted}{listed}` is not implemented for `{name}`");
-    let definition = definition(g, unmet).filter(|_| !derives);
+    // Beside a `?` a note of its own shows that.
+    let is_shown = crate::fx::question_mark::converts(g, tok, unmet.tr);
+    let definition = definition(g, unmet).filter(|_| !derives && !is_shown);
     let is_param = unmet.name.starts_with(PARAM) && name.bytes().all(|c| c == b'_' || c.is_ascii_alphanumeric());
     if label.is_empty() && definition.is_none() {
         return Derived { label: Some(why), notes: notes(g, unmet, derives), ..Derived::default() };
@@ -277,8 +280,8 @@ pub fn explained(g: &G, unmet: &Unmet, tok: u32, derives: bool) -> Derived {
 /// The type, if it is one of this program.
 fn definition(g: &G, unmet: &Unmet) -> Option<Labelled> {
     let adt = match unmet.me {
-        NONE => crate::labels::own_type(g, &unmet.name)?,
-        me => g.adt(me).filter(|_| mods(me) == 0)?,
+        None => crate::labels::own_type(g, &unmet.name)?,
+        Some(me) => g.adt(me).filter(|_| mods(me) == 0)?,
     };
     let is_own = adt.tok != 0 && (g.base.adts as usize..g.adts.len()).any(|i| g.adts[i].tok == adt.tok);
     let tok = crate::labels::head_of(g, Some(adt.tok).filter(|_| is_own)?);
@@ -322,7 +325,7 @@ fn is_path(name: &str) -> bool {
 }
 
 fn notes(g: &G, unmet: &Unmet, derives: bool) -> Vec<Remark> {
-    let of = &g.traits[unmet.tr as usize];
+    let of = &g.traits[unmet.tr];
     let name = &unmet.name;
     let text = match g.name(of.name) {
         _ if !g.in_lib(of.module) => g.own_words(of, "note").map(|text| filled(g, of, &text, name, &unmet.args)),

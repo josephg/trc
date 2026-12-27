@@ -83,12 +83,12 @@ impl G {
             return vec![];
         };
         let (tr, items, autos) = self.shape(d);
-        let main = (tr != NONE).then(|| (self.intern(Tk::Dyn(self.mkshape(tr, items, &[]), l, m)), false));
+        let main = tr.map(|_| (self.intern(Tk::Dyn(self.mkshape(tr, items, &[]), l, m)), false));
         main.into_iter()
             .chain(
                 autos
                     .iter()
-                    .map(|a| (self.intern(Tk::Dyn(self.mkshape(NONE, &[], &[*a]), t::UNIT, 0)), true)),
+                    .map(|a| (self.intern(Tk::Dyn(self.mkshape(None, &[], &[*a]), t::UNIT, 0)), true)),
             )
             .collect()
     }
@@ -112,18 +112,18 @@ impl G {
     }
     /// Is `args: tr` true for all lifetimes that the types may have? As rustc in its `TypingMode::Reflection`: only by
     /// impls that do not ask about any. It may say no too often.
-    fn always(&self, tr: u32, args: Ty, depth: u32) -> bool {
-        if tr & BIND != 0 || depth > 64 {
+    fn always(&self, tr: Asks, args: Ty, depth: u32) -> bool {
+        if !tr.is_trait() || depth > 64 {
             return false;
         }
-        if tr == self.lang[La::TSIZED as usize] {
+        if tr == self.lang_tr(La::TSIZED) {
             return !self.no_size(args);
         }
         // `fn(&u8)` and `fn(&'static u8)` are one type here.
         if self.is_auto(tr) || self.about_fns(args) || !self.holds(tr, args, depth) {
             return false;
         }
-        if tr <= CLONE && !self.by_hand(tr, args) {
+        if (tr == COPY || tr == CLONE) && !self.by_hand(tr.expect_trait(), args) {
             if mods(args) != 0 || args < t::NPRIM {
                 return true;
             }
@@ -136,10 +136,10 @@ impl G {
                 .iter()
                 .all(|x| matches!(self.tys[(*x & BASE) as usize], Tk::Val(..)) || self.always(tr, *x, depth + 1));
         }
-        let Some(s) = self.select(tr, args, depth) else {
+        let Some(s) = self.select(tr.expect_trait(), args, depth) else {
             return false;
         };
-        let im = self.timpls[s.im as usize - 1];
+        let im = self.timpls[s.im as usize];
         let l = self.tuple_of(s.iargs);
         self.no_lifes(&im)
             && self
@@ -165,10 +165,10 @@ impl G {
             return false;
         }
         for b in self.bounds.slice(im.b0 as usize, im.nb as usize) {
-            if b.tr & BIND != 0 {
+            if !b.tr.is_trait() {
                 return false;
             }
-            let l = self.trargs(b.tr, &b.args);
+            let l = self.trargs(b.tr.expect_trait(), &b.args);
             let from = matches!(self.tys[(l[0] & BASE) as usize], Tk::Param(_)) as usize * (mods(l[0]) == 0) as usize;
             if l[from..].iter().any(|t| self.hasv(*t)) {
                 return false;
@@ -189,21 +189,21 @@ impl G {
             p + 1
         };
         let mut names = vec![];
-        while !matches!(self.tok(p) & 63, k::LC | k::SEMI | k::EOF) {
+        while !matches!(self.tok(p).kind(), k::LC | k::SEMI | k::EOF) {
             let t = self.tok(p);
             if p == own {
                 names.clear();
             }
-            if t & 63 == k::LIFE {
+            if t.kind() == k::LIFE {
                 if matches!(self.tok(p - 1), k::COLON | k::PLUS)
-                    || t >> 6 == s::STATIC
-                    || t >> 6 != s::UNDERSCORE && names.contains(&t)
+                    || t.payload() == s::STATIC
+                    || t.payload() != s::UNDERSCORE && names.contains(&t)
                 {
                     return false;
                 }
                 names.push(t);
             }
-            if t & 63 == k::IDENT && self.hides_life(p, 0) {
+            if t.kind() == k::IDENT && self.hides_life(p, 0) {
                 return false;
             }
             p += 1;
@@ -236,9 +236,9 @@ impl G {
                 return false;
             }
             let mut q = self.aliases[i].tok;
-            while !matches!(self.tok(q) & 63, k::SEMI | k::EOF) {
+            while !matches!(self.tok(q).kind(), k::SEMI | k::EOF) {
                 let t = self.tok(q);
-                if t & 63 == k::LIFE || deep > 8 || t & 63 == k::IDENT && t != sym && self.hides_life(q, deep + 1) {
+                if t.kind() == k::LIFE || deep > 8 || t.kind() == k::IDENT && t != sym && self.hides_life(q, deep + 1) {
                     return true;
                 }
                 q += 1;

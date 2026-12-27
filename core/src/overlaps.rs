@@ -1,4 +1,5 @@
 //! Impls that are for the same type: errors, but for specialization, where one goes before the other.
+use crate::lex::Token;
 use crate::{decls::has_init, fx::Fx, glob::*, lex, lint, mac, structs::same_bounds};
 use std::sync::atomic::Ordering::*;
 
@@ -6,13 +7,13 @@ impl G {
     /// Of the head of the impl whose type is at `tok`: 1 there are lifetimes in what it is for, 2 `'static` is
     /// anywhere, 4 a type parameter is bounded by one.
     pub fn head_lifes(&self, tok: u32) -> u8 {
-        let life = |q: u32| self.tok(q) & 63 == lex::k::LIFE;
+        let life = |q: u32| self.tok(q).kind() == lex::k::LIFE;
         let mut p = tok;
         while p > 0 && self.tok(p) != lex::kw(lex::s::IMPL) {
             p -= 1;
         }
         let (mut r, mut param) = (0, false);
-        while !matches!(self.tok(p) & 63, lex::k::LC | lex::k::SEMI | lex::k::EOF) {
+        while !matches!(self.tok(p).kind(), lex::k::LC | lex::k::SEMI | lex::k::EOF) {
             if self.tok(p) == lex::k::COLON {
                 param = !life(p - 1);
             }
@@ -21,7 +22,7 @@ impl G {
             }
             if life(p) {
                 r |= (p >= tok) as u8
-                    | ((self.tok(p) >> 6 == lex::s::STATIC) as u8) << 1
+                    | ((self.tok(p).payload() == lex::s::STATIC) as u8) << 1
                     | ((param && matches!(self.tok(p - 1), lex::k::COLON | lex::k::PLUS)) as u8) << 2;
             }
             p += 1;
@@ -33,12 +34,13 @@ impl G {
     fn takes_any_life(&self, tok: u32) -> bool {
         use lex::k;
         let mut p = tok;
-        while !matches!(self.tok(p) & 63, k::LC | k::SEMI | k::EOF) && self.tok(p) != lex::kw(lex::s::WHERE) {
+        while !matches!(self.tok(p).kind(), k::LC | k::SEMI | k::EOF) && self.tok(p) != lex::kw(lex::s::WHERE) {
             let called = self.tok(p) == lex::kw(lex::s::FN)
-                || self.tok(p) & 63 == k::IDENT && matches!(self.name(self.tok(p) >> 6), "Fn" | "FnMut" | "FnOnce");
-            if called && self.tok(p + 1) & 63 == k::LP {
-                return (p + 2..p + 1 + (self.tok(p + 1) >> 6))
-                    .any(|q| matches!(self.tok(q), k::AND | k::ANDAND) && self.tok(q + 1) & 63 != k::LIFE);
+                || self.tok(p).kind() == k::IDENT
+                    && matches!(self.name(self.tok(p).payload()), "Fn" | "FnMut" | "FnOnce");
+            if called && self.tok(p + 1).kind() == k::LP {
+                return (p + 2..p + 1 + self.tok(p + 1).payload())
+                    .any(|q| matches!(self.tok(q), k::AND | k::ANDAND) && self.tok(q + 1).kind() != k::LIFE);
             }
             p += 1;
         }
@@ -95,7 +97,7 @@ pub fn overlaps(g: &'static G, fx: &mut Fx) {
                             a.tok,
                             format!(
                                 "found both positive and negative implementation of trait `{}` for type `{}`",
-                                g.name(g.traits[a.tr as usize].name),
+                                g.name(g.traits[a.tr].name),
                                 g.tyname(me)
                             ),
                         );
@@ -126,7 +128,7 @@ pub fn overlaps(g: &'static G, fx: &mut Fx) {
                     if c <= g.base.timpls {
                         one(c as usize - 1);
                     }
-                    c = g.next_impl(g.timpls[c as usize - 1].next);
+                    c = g.next_impl(c);
                 }
             }
         });
@@ -144,7 +146,7 @@ pub fn overlaps(g: &'static G, fx: &mut Fx) {
         inherit(g, &pairs);
         if !g.feat(mac::SPECALL) {
             for i in first..end {
-                let (a, t) = (g.timpls[i], &g.traits[g.timpls[i].tr as usize]);
+                let (a, t) = (g.timpls[i], &g.traits[g.timpls[i].tr]);
                 if !a.neg && !t.may_overlap() && (a.par != 0 || t.is_always()) {
                     fx.applies_always(&a);
                 }
@@ -152,7 +154,7 @@ pub fn overlaps(g: &'static G, fx: &mut Fx) {
         }
     } else if g.mac.feats.load(Relaxed) & mac::RUSTC != 0 {
         for a in g.timpls.slice(first, end - first) {
-            if g.traits[a.tr as usize].is_always() {
+            if g.traits[a.tr].is_always() {
                 fail(a.tok, "implementing `rustc_specialization_trait` traits is unstable");
             }
         }
@@ -163,7 +165,7 @@ pub fn overlaps(g: &'static G, fx: &mut Fx) {
 fn negative(g: &'static G, fx: &mut Fx, i: usize) {
     let a = g.timpls[i];
     let conflict = |at: u32| {
-        let name = g.name(g.traits[a.tr as usize].name);
+        let name = g.name(g.traits[a.tr].name);
         fail(at, format!("conflicting implementations of trait `{name}`"))
     };
     // Core has `impl<T: ?Sized> !Clone for &mut T`.
@@ -206,14 +208,14 @@ pub fn conflict_text(g: &G, a: &TImpl, b: &TImpl) -> String {
     } else {
         format!(" for type `{}`", crate::wording::without_params(&g.tyname(types[0])))
     };
-    format!("conflicting implementations of trait `{}{args}`{of}", g.name(g.traits[a.tr as usize].name))
+    format!("conflicting implementations of trait `{}{args}`{of}", g.name(g.traits[a.tr].name))
 }
 
 /// Fails if impls `i` and `j` of one trait may be for the same type, unless one goes before the other: that is noted in
 /// `pairs`, or for lifetimes alone in `TImpl::par`. `special`: the crate has specialization.
 fn compare(g: &'static G, fx: &mut Fx, special: bool, pairs: &mut Pairs, i: usize, j: usize) {
     let (a, b) = (g.timpls[i], g.timpls[j]);
-    let t = &g.traits[a.tr as usize];
+    let t = &g.traits[a.tr];
     let later = g.timpls[i.max(j)];
     let conflict = || conflict_text(g, &a, &b);
     if !fx.conflict(&a, &b) {
@@ -288,7 +290,7 @@ fn inherit(g: &'static G, l: &[(usize, usize)]) {
         if im.neg || im.items as usize + 1 > g.iitems.len() {
             continue;
         }
-        let t = g.traits[im.tr as usize];
+        let t = g.traits[im.tr];
         if im.tr <= CLONE && !g.by_hand(im.tr, im.args) {
             continue;
         }
@@ -406,13 +408,13 @@ fn of_modern_macro(g: &G, q: u32) -> bool {
     let Ok(mut at) = guard(|| g.text_of(q)) else {
         return false;
     };
-    while at > 1 && !matches!(g.tok(at) & 63, lex::k::EOF) {
+    while at > 1 && !matches!(g.tok(at).kind(), lex::k::EOF) {
         at -= 1;
-        if matches!(g.tok(at) & 63, lex::k::RP | lex::k::RB | lex::k::RC) {
+        if matches!(g.tok(at).kind(), lex::k::RP | lex::k::RB | lex::k::RC) {
             at = crate::attr::open_of(g, at);
         } else if g.tok(at) == lex::kw(lex::s::MACRO) {
             return true;
-        } else if g.tok(at) & 63 == lex::k::MACID && g.tok(at) >> 6 == lex::s::MACRO_RULES {
+        } else if g.tok(at).kind() == lex::k::MACID && g.tok(at).payload() == lex::s::MACRO_RULES {
             return false;
         }
     }
@@ -437,8 +439,8 @@ fn duplicate(g: &G, name: u32, at: u32, other: u32) -> CompileError {
 #[cold]
 pub fn which(g: &G, a: u32, b: u32) -> u32 {
     let mut q = a.min(b);
-    while q < a.max(b) && !matches!(g.tok(q) & 63, lex::k::RC | lex::k::EOF) {
-        q += if mac::opens(g.tok(q)) { g.tok(q) >> 6 } else { 0 } + 1;
+    while q < a.max(b) && !matches!(g.tok(q).kind(), lex::k::RC | lex::k::EOF) {
+        q += if mac::opens(g.tok(q)) { g.tok(q).payload() } else { 0 } + 1;
     }
     let l = [a, b].map(|t| g.srcpos(t - 1)); // the name, if it is not generic
     if q >= a.max(b) {
@@ -470,7 +472,7 @@ fn way(g: &G, q: u32) -> Vec<u32> {
 pub fn twice_at(g: &G, p: u32, n: u32) -> u32 {
     let is = |q: &u32| g.tok(*q) == lex::tok(lex::k::IDENT, n) && g.tok(q - 1) == lex::kw(lex::s::TYPE);
     (p..p + 100_000)
-        .take_while(|q| g.tok(*q) & 63 != lex::k::EOF)
+        .take_while(|q| g.tok(*q).kind() != lex::k::EOF)
         .filter(is)
         .nth(1)
         .unwrap_or(p)

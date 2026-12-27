@@ -4,6 +4,7 @@ use crate::around::opener;
 use crate::excerpt::Expansion;
 use crate::fail::Labelled;
 use crate::glob::*;
+use crate::lex::Token;
 use crate::lex::{k, kw, s};
 use crate::marks::Extent;
 use crate::report::{section, Marked, Stretch};
@@ -84,7 +85,7 @@ fn of_loop(g: &G, tok: u32) -> Option<Made> {
     }
     let mut start = tok - 1;
     while g.tok(start) != kw(s::FOR) {
-        start = match g.tok(start - 1) & 63 {
+        start = match g.tok(start - 1).kind() {
             k::RP | k::RB | k::RC => crate::attr::open_of(g, start - 1),
             k::EOF | k::SEMI => return None,
             _ => start - 1,
@@ -138,13 +139,13 @@ fn definition_of(g: &G, beside: u32, name: &str) -> Option<u32> {
     let mut outermost = beside;
     loop {
         let open = opener(g, outermost);
-        if matches!(g.tok(open) & 63, k::EOF) {
+        if matches!(g.tok(open).kind(), k::EOF) {
             outermost = open + 1;
             break;
         }
         outermost = open;
     }
-    let of_file = (outermost..).take_while(|q| !matches!(g.tok(*q) & 63, k::EOF));
+    let of_file = (outermost..).take_while(|q| !matches!(g.tok(*q).kind(), k::EOF));
     let is_definition =
         |q: &u32| g.tok(q + 1) == k::BANG && g.tok_text(g.tok(*q)) == "macro_rules" && g.tok_text(g.tok(q + 2)) == name;
     of_file.into_iter().find(is_definition)

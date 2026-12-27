@@ -227,10 +227,10 @@ impl<'a> Writer<'a> {
             return self.module(m);
         };
         let x = &g.fns[f as usize];
-        if x.tr == 0 && x.self_ty == NONE {
+        if x.home.is_own() && x.self_ty == NONE {
             self.item(x.module, x.name);
         } else if let Some(tr) = x.of_trait() {
-            let t = &g.traits[tr as usize];
+            let t = &g.traits[tr];
             self.item(t.module, t.name);
             self.put("::");
             self.put(g.name(x.name));
@@ -238,9 +238,9 @@ impl<'a> Writer<'a> {
             let old = std::mem::replace(&mut self.blank, true);
             self.put("<");
             self.ty(x.self_ty, &NOTHING);
-            if x.tr != 0 {
-                let im = &g.timpls[(x.tr & !IMPLF) as usize];
-                let t = &g.traits[im.tr as usize];
+            if !x.home.is_own() {
+                let im = &g.timpls[x.home.expect_impl() as usize];
+                let t = &g.traits[im.tr];
                 self.put(" as ");
                 self.item(t.module, t.name);
                 let l = g.trargs(im.tr, &im.args);
@@ -268,7 +268,7 @@ impl<'a> Writer<'a> {
         }
         let i = t.as_instance().unwrap() as usize;
         let x = self.g.insts[i];
-        if self.g.lines && i < self.g.pbatch.len() {
+        if self.g.lines && i < self.g.base.insts as usize {
             if let Some(n) = self.g.ready_name(x.f, x.args) {
                 return self.out.extend(n);
             }
@@ -355,14 +355,14 @@ impl<'a> Writer<'a> {
         let x = &g.fns[f as usize];
         let (a, b) = l.split_at((x.nig as usize).min(l.len()));
         let own_env = Env { args: a, up: Some(env) };
-        if x.tr != 0 {
-            let own = x.tr & IMPLF == 0;
+        if !x.home.is_own() {
+            let own = !x.home.is_impl();
             let tr = if own {
-                x.tr - 1
+                x.home.expect_trait()
             } else {
-                g.timpls[(x.tr & !IMPLF) as usize].tr
+                g.timpls[x.home.expect_impl() as usize].tr
             };
-            let t = &g.traits[tr as usize];
+            let t = &g.traits[tr];
             self.put("<");
             if own {
                 if let Some(s) = a.first() {
@@ -376,7 +376,7 @@ impl<'a> Writer<'a> {
             let (l, env) = if own {
                 (a, env)
             } else {
-                (g.trargs(tr, &g.timpls[(x.tr & !IMPLF) as usize].args), &own_env)
+                (g.trargs(tr, &g.timpls[x.home.expect_impl() as usize].args), &own_env)
             };
             if l.len() > 1 && !(l[l.len() - 1] == l[0] && self.by_self(t.gt)) {
                 self.put("<");
@@ -419,19 +419,13 @@ impl<'a> Writer<'a> {
         }
     }
     /// How many closures come before closure `c` in what is around it.
-    fn number(&self, c: u32) -> usize {
-        let g = self.g;
-        let x = &g.clos[c as usize];
-        if x.nth == 0 || x.own == NOWN {
-            return 0;
+    fn number(&self, c: u32) -> u32 {
+        let x = &self.g.clos[c as usize];
+        if x.own == NOWN {
+            0
+        } else {
+            x.sibling
         }
-        // Those of one fn are close to each other.
-        let before = (0..c)
-            .rev()
-            .take(1 << 12)
-            .map(|i| &g.clos[i as usize])
-            .filter(|y| y.own == x.own && y.nth < x.nth);
-        before.take(x.nth as usize).filter(|y| y.up == x.up).count()
     }
     /// Has the last of the parameters at `gt`, which belong to a trait, the default `Self`?
     fn by_self(&self, gt: u32) -> bool {
@@ -556,8 +550,8 @@ impl<'a> Writer<'a> {
             Tk::Dyn(d, l, _) => {
                 self.put("dyn ");
                 let (tr, items, autos) = g.shape(d);
-                if tr != NONE {
-                    let x = &g.traits[tr as usize];
+                if let Some(tr) = tr {
+                    let x = &g.traits[tr];
                     self.item(x.module, x.name);
                     let l = g.tuple_of(l);
                     let (a, v) = l.split_at(l.len() - items.len());
@@ -578,10 +572,10 @@ impl<'a> Writer<'a> {
                     }
                 }
                 for (i, a) in autos.iter().enumerate() {
-                    if i != 0 || tr != NONE {
+                    if i != 0 || tr.is_some() {
                         self.put(" + ");
                     }
-                    let x = &g.traits[*a as usize];
+                    let x = &g.traits[*a];
                     self.item(x.module, x.name);
                 }
             }

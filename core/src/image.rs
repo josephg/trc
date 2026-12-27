@@ -8,7 +8,7 @@
 //! dependencies are in several rows, `stand` makes one that has them all, from the text that is in the others.
 use crate::{
     glob::*,
-    ir::{op, Inst, Kept},
+    ir::{op, Inst},
     lex::{s, Syms},
     load::{File, Libs, PAD, X0},
     mac::{self, MDef},
@@ -57,7 +57,7 @@ pub struct Base {
     pub consts: u32,
     pub adts: u32,
     pub aliases: u32,
-    pub traits: u32,
+    pub traits: TraitId,
     pub timpls: u32,
     pub impls: u32,
     pub tys: u32,
@@ -440,7 +440,7 @@ pub struct Free {
 
 /// The tables, in the order of the regions, with how much of each is stored.
 fn tables(g: &G, nsym: usize) -> Vec<(*mut u8, usize)> {
-    fn t<T: Copy>(v: &VArr<T>, n: usize) -> (*mut u8, usize) {
+    fn t<T: Copy, K: Key>(v: &VArr<T, K>, n: usize) -> (*mut u8, usize) {
         (unsafe { (v.raw() as *mut u8).sub(FRONT) }, FRONT + n * std::mem::size_of::<T>())
     }
     let nt = g.tys.len();
@@ -482,16 +482,55 @@ fn tables(g: &G, nsym: usize) -> Vec<(*mut u8, usize)> {
         t(&g.pbatch, old(g.pbatch.len(), g.base.insts)),
         t(&g.kinsts, old(g.kinsts.len(), g.base.kinsts)),
         t(&g.lib_impls, g.lib_impls.len()),
+        t(&g.impl_links, g.timpls.len()),
+        t(&g.item_links, g.titems.len()),
     ]
 }
-const NAMES: [&str; 39] = [
-    "modules", "globs", "adts", "variants", "fields", "fns", "consts", "aliases", "traits", "atys", "titems", "timpls",
-    "iitems", "bounds", "cands", "tys", "tylist", "gp", "lay", "appoff", "offs", "lxi", "lxs", "shapes", "clos",
-    "macros", "scopes", "tsym", "patsym", "syms", "paths", "insts", "pbatch", "kinsts", "impls", "text", "tokens",
-    "side", "marks",
+const NAMES: [&str; 41] = [
+    "modules",
+    "globs",
+    "adts",
+    "variants",
+    "fields",
+    "fns",
+    "consts",
+    "aliases",
+    "traits",
+    "atys",
+    "titems",
+    "timpls",
+    "iitems",
+    "bounds",
+    "cands",
+    "tys",
+    "tylist",
+    "gp",
+    "lay",
+    "appoff",
+    "offs",
+    "lxi",
+    "lxs",
+    "shapes",
+    "clos",
+    "macros",
+    "scopes",
+    "tsym",
+    "patsym",
+    "syms",
+    "paths",
+    "insts",
+    "pbatch",
+    "kinsts",
+    "impls",
+    "impl links",
+    "item links",
+    "text",
+    "tokens",
+    "side",
+    "marks",
 ];
 /// Behind the tables: text, tokens, their side words, `Syms::blocks`.
-const TEXT: usize = 35;
+const TEXT: usize = 37;
 /// `Syms::names`, which the lexer adds to, and `G::patsym`, whose marks it reads.
 const SYMS: usize = 29;
 const MARKS: usize = 28;
@@ -572,8 +611,8 @@ fn close(g: &G) {
     // For consts with closures: numbers of these are not used again.
     for i in 0..g.clos.len() {
         let c = g.clos.at(i);
-        if !c.kept.is_null() {
-            c.kept = std::ptr::null();
+        if c.kept.is_some() {
+            c.kept = None;
         }
     }
     if !g.old.making {
@@ -605,10 +644,7 @@ fn close(g: &G) {
             && (b.consts as usize..g.consts.len()).contains(&(i.a as usize))
             && matches!(g.consts[i.a as usize].name, s::UNDERSCORE | s::REF)
     };
-    g.cbodies
-        .lock()
-        .unwrap()
-        .retain(|_, k| !unsafe { &*(*k as *const Kept) }.insts.iter().any(forgotten));
+    g.cbodies.lock().unwrap().retain(|_, k| !k.insts.iter().any(forgotten));
     let gp = |t: Ty| {
         if t == NONE || t & BASE >= LOCAL {
             0
@@ -637,7 +673,7 @@ fn close(g: &G) {
     }
     for i in b.fns as usize..g.fns.len() {
         let f = g.fns.at(i);
-        if f.tr & IMPLF == 0
+        if !f.home.is_impl()
             && g.tylist
                 .slice(f.params as usize, f.nparams as usize)
                 .iter()
@@ -661,7 +697,7 @@ fn close(g: &G) {
 pub fn leave(g: &G, id: u64) {
     close(g);
     for i in g.mac.defs.len()..g.mac.list.len() {
-        let mut d = unsafe { (*g.mac.list.read(i as u32)).def() };
+        let mut d = g.mac.list.read(i as u32).unwrap().def();
         d.items |= g.mac.makes(d.name);
         d.path = d.open != 0 && g.tok(d.open - 2) == crate::lex::kw(crate::lex::s::MACRO);
         g.mac.defs.push(d);
@@ -673,7 +709,11 @@ pub fn leave(g: &G, id: u64) {
     {
         let mut l = g.binders.lock().unwrap();
         l.retain(|x| !own(x.1));
-        l.extend(binders.chunks(2).map(|x| (Bound { tr: x[0].0, args: x[0].1 }, x[1].0)));
+        l.extend(
+            binders
+                .chunks(2)
+                .map(|x| (Bound { tr: Asks::of_bits(x[0].0), args: x[0].1 }, x[1].0)),
+        );
     }
     let log: &'static [(u32, u32)] = g.mac.log.iter().filter(|x| own(x.0)).copied().collect::<Vec<_>>().leak();
     g.mac.logs.get_mut().push(log.split_at(log.partition_point(|x| x.0 < X0)));
@@ -752,20 +792,20 @@ fn no_holes(g: &G) {
         Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants
         nvariants gt lt np f0 nf wh b0 nb forever drop vis asks nasks }
         Variant { name adt disc fields nfields tok kind state dflt open }
-        Func { name module self_ty sig body params nparams ret import igt gt tr b0 nb nig nib np has_self
+        Func { name module self_ty sig body params nparams ret import igt gt home b0 nb nig nib np has_self
         sized cabi win vari unsaf asyn inner konst track anon opaques intr inl imp forever still gives
         abi vis feat }
         Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
-        Clo { tok st caps inner at real ncaps kind params ret kept konst up asy own nth lends }
-        Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt tr np b0 nb vis import tls }
+        Clo { tok st caps inner at real ncaps kind params ret kept konst up asy own nth sibling lends }
+        Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt home np b0 nb vis import tls }
         Alias { module tok ty state gt lt np bad dy }
         Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
-        AType { name tr tok b0 nb hid end gt np w0 nw rlx sized al }
-        TImpl { tr args np b0 nb items next tok neg part konst rlx dfl par }
+        AType { name of tok b0 nb hid end gt np w0 nw rlx sized al }
+        TImpl { tr args np b0 nb items head tok neg part konst rlx dfl par }
         KInst { c args scalar over holds val obj }
         MDef { name open at depth exported inner items path native }
     }
-    fn clear<T: Row + Copy>(v: &VArr<T>, base: u32) {
+    fn clear<T: Row + Copy, K: Key>(v: &VArr<T, K>, base: u32) {
         let mut hole = vec![true; std::mem::size_of::<T>()];
         T::fields(&mut |at, n| hole[at..at + n].fill(false));
         let hole: Vec<usize> = (0..hole.len()).filter(|i| hole[*i]).collect();
@@ -782,7 +822,7 @@ fn no_holes(g: &G) {
     clear(&g.consts, b.consts);
     clear(&g.adts, b.adts);
     clear(&g.aliases, b.aliases);
-    clear(&g.traits, b.traits);
+    clear(&g.traits, b.traits.bits());
     clear(&g.timpls, b.timpls);
     clear(&g.atys, b.atys);
     clear(&g.modules, 0);
@@ -857,7 +897,7 @@ fn own_binders(g: &G) -> Vec<(u32, u32)> {
         .unwrap()
         .iter()
         .filter(|x| g.mine(x.1))
-        .map(|x| (x.0.tr, x.0.args, x.1))
+        .map(|x| (x.0.tr.bits(), x.0.args, x.1))
         .collect();
     if crate::inside() || found.is_empty() {
         return vec![];
@@ -867,7 +907,7 @@ fn own_binders(g: &G) -> Vec<(u32, u32)> {
         g.bounds
             .slice(from, g.bounds.len() - from)
             .iter()
-            .map(|b| (b.tr, b.args))
+            .map(|b| (b.tr.bits(), b.args))
             .collect()
     };
     found.retain(|x| written.contains(&(x.0, x.1)));
@@ -883,7 +923,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
     close(g);
     let nsym = g.syms.count();
     for i in g.mac.defs.len()..g.mac.list.len() {
-        let mut d = unsafe { (*g.mac.list.read(i as u32)).def() };
+        let mut d = g.mac.list.read(i as u32).unwrap().def();
         d.items |= g.mac.makes(d.name);
         d.path = d.open != 0 && g.tok(d.open - 2) == crate::lex::kw(crate::lex::s::MACRO);
         g.mac.defs.push(d);
@@ -2013,10 +2053,11 @@ impl Image {
                 g.aliased.store(true, Relaxed);
             }
             if !i.binders.is_empty() {
-                g.binders
-                    .lock()
-                    .unwrap()
-                    .extend(i.binders.chunks(2).map(|x| (Bound { tr: x[0].0, args: x[0].1 }, x[1].0)));
+                g.binders.lock().unwrap().extend(
+                    i.binders
+                        .chunks(2)
+                        .map(|x| (Bound { tr: Asks::of_bits(x[0].0), args: x[0].1 }, x[1].0)),
+                );
             }
             if !i.kdefs.is_empty() {
                 g.kdefs.lock().unwrap().extend(i.kdefs);
@@ -2035,8 +2076,8 @@ impl G {
     fn externs(&self) -> bool {
         *self.has_externs
             || (self.base.fns as usize..self.fns.len()).any(|f| {
-                let f = &self.fns[f];
-                f.body == 0 && f.tr == 0 && f.import & crate::attr::OWN == 0
+                let x = &self.fns[f];
+                x.body == 0 && x.home.is_own() && self.meant(f as u32).is_none()
             })
     }
     /// The crate that has the token at `q`, or whose macros made it.

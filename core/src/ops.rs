@@ -23,6 +23,14 @@ impl<'g> Fx<'g> {
     pub(super) fn lang(&self, l: La) -> u32 {
         self.g.lang[l as usize]
     }
+    /// The trait that is `l`, if the core has it.
+    pub(super) fn lang_trait(&self, l: La) -> Option<TraitId> {
+        self.g.lang_trait(l)
+    }
+    /// The same where it does not matter: `COPY` if there is none.
+    pub(super) fn lang_tr(&self, l: La) -> TraitId {
+        self.g.lang_tr(l)
+    }
     /// Is this a type with builtin operators, or not known yet?
     #[inline]
     pub(super) fn prim(&self, t: Ty) -> bool {
@@ -38,16 +46,16 @@ impl<'g> Fx<'g> {
     }
     /// Calls fn `k` of trait `tr` with the arguments queued from `base` on; `tys`: `Self` and the first parameters of
     /// the trait.
-    pub(super) fn call_tr(&mut self, tr: u32, k: u32, tys: &[Ty], base: usize, dst: Dst, want: Ty) -> E {
+    pub(super) fn call_tr(&mut self, tr: TraitId, k: u32, tys: &[Ty], base: usize, dst: Dst, want: Ty) -> E {
         if self.tl_on {
             self.tl.flush();
             self.tl.val = NONE;
         }
-        let f = (self.g.traits[tr as usize].f0 + k) as usize;
+        let f = (self.g.traits[tr].f0 + k) as usize;
         let gv = self.ltl.len() as u32;
         self.ltl.extend(tys);
         self.fresh_more(self.g.fns[f].np as u32 - tys.len() as u32);
-        if tys.len() == 1 && self.g.traits[tr as usize].np == 1 && tr != self.lang(La::DEREF) {
+        if tys.len() == 1 && self.g.traits[tr].np == 1 && tr != self.lang_tr(La::DEREF) {
             if let Some(f) = self.direct(f, tys[0]) {
                 return self.call_end(f, base, dst, 0, want);
             }
@@ -55,23 +63,23 @@ impl<'g> Fx<'g> {
         self.call_end(f, base, dst, gv, want)
     }
     /// The same for the operator at `at`, which rustc names if there is no impl.
-    fn call_op(&mut self, at: u32, tr: u32, tys: &[Ty], base: usize) -> E {
+    fn call_op(&mut self, at: u32, tr: TraitId, tys: &[Ty], base: usize) -> E {
         self.for_op(at, |f| f.call_tr(tr, 0, tys, base, ND, NONE))
     }
     /// `f(self)`, where what is missing for a trait is told at `at`.
     pub(super) fn for_op(&mut self, at: u32, f: impl FnOnce(&mut Self) -> E) -> E {
-        self.opat = at;
+        self.opat = Written::at(at);
         let e = crate::glob::moved(self.p, || at, || f(self));
-        self.opat = 0;
+        self.opat = Written::NOWHERE;
         e
     }
     /// The same for the operator of the trait `tr` at `at`, which these types may not have at all.
     #[cold]
-    fn gated_op(&mut self, at: u32, tr: u32, a: Ty, b: Ty) {
+    fn gated_op(&mut self, at: u32, tr: TraitId, a: Ty, b: Ty) {
         let l = self.tuple(&[a, b]);
         self.fuel = FUEL;
-        if !self.may(tr, l, 0) {
-            self.unproved(tr, l, at);
+        if !self.may(tr.into(), l, 0) {
+            self.unproved(tr, l, Written::at(at));
         }
         self.gated("cannot call non-const operator");
     }
@@ -119,7 +127,7 @@ impl<'g> Fx<'g> {
     pub(super) fn over_bin(&mut self, (tk, at): (u32, u32), l: E, r: E, t0: u32, given: usize) -> E {
         let o = [La::MUL, La::DIV, La::REM, La::ADD, La::SUB, La::SHL, La::SHR, La::BITAND, La::BITXOR, La::BITOR];
         if self.kctx {
-            self.gated_op(at, self.lang(o[(tk - k::STAR) as usize]), l.ty(), r.ty());
+            self.gated_op(at, self.lang_tr(o[(tk - k::STAR) as usize]), l.ty(), r.ty());
         }
         if let Some((l, r)) = self.lit_refs(tk, l, r) {
             if self.tl_on {
@@ -137,7 +145,7 @@ impl<'g> Fx<'g> {
         } else {
             r
         };
-        let (base, tr) = (self.args.len(), self.lang(o[(tk - k::STAR) as usize]));
+        let (base, tr) = (self.args.len(), self.lang_tr(o[(tk - k::STAR) as usize]));
         let r = self.operand(tr, self.sh(l.ty()), r);
         if self.tl_on {
             self.tl.arg();
@@ -154,14 +162,14 @@ impl<'g> Fx<'g> {
         // its type now.
         if self.is_var(e.ty())
             && !self.is_var(a)
-            && self.g.tok(self.p - 1) & 63 == k::INT
+            && self.g.tok(self.p - 1).kind() == k::INT
             && matches!(r.v(), S(_))
             && b & LOCAL != 0
             && matches!(self.lk_any(b), Lt::IntVar)
         {
             let l = self.tuple(&[a, t::I32]);
             self.fuel = FUEL;
-            if self.may(tr, l, 0) {
+            if self.may(tr.into(), l, 0) {
                 self.unify(b, t::I32);
                 self.poll(true);
             }
@@ -170,7 +178,7 @@ impl<'g> Fx<'g> {
     }
     /// The right operand (or index) `r` of an operator with trait `tr` on `l`: if only one impl or bound is for `l`, it
     /// is coerced to what that takes.
-    fn operand(&mut self, tr: u32, l: Ty, r: E) -> E {
+    fn operand(&mut self, tr: TraitId, l: Ty, r: E) -> E {
         let b = self.sh(r.ty());
         if mods(b) == 0
             && !matches!(self.lk_any(b), Lt::FnDef(..))
@@ -183,10 +191,10 @@ impl<'g> Fx<'g> {
     }
     #[cold]
     #[inline(never)]
-    fn operand1(&mut self, tr: u32, l: Ty, r: E, b: Ty) -> E {
+    fn operand1(&mut self, tr: TraitId, l: Ty, r: E, b: Ty) -> E {
         let a = self.tuple(&[l, b]);
         self.fuel = FUEL;
-        if self.may(tr, a, 0) {
+        if self.may(tr.into(), a, 0) {
             if self.tl_on && self.tl.pend.is_some() {
                 self.lend_operand(tr, l, b);
             }
@@ -214,7 +222,7 @@ impl<'g> Fx<'g> {
     /// known before the operand is read, and so this is lent on, not given away or captured.
     #[cold]
     #[inline(never)]
-    fn lend_operand(&mut self, tr: u32, l: Ty, b: Ty) {
+    fn lend_operand(&mut self, tr: TraitId, l: Ty, b: Ty) {
         if mods(b) == 0 || self.tl.own == 0 && self.der(b).0 != MUTREF {
             return;
         }
@@ -231,12 +239,12 @@ impl<'g> Fx<'g> {
     fn by_bounds(&mut self, i: u32, gv: u32) {
         let im = self.g.timpls[i as usize];
         for b in self.g.bounds.slice(im.b0 as usize, im.nb as usize) {
-            if b.tr & BIND != 0 {
+            if !b.tr.is_trait() {
                 continue;
             }
             let a = self.inst(b.args, gv);
             self.fuel = FUEL;
-            if let Pick::Impl(j, gv) = self.select(b.tr, a, 0) {
+            if let Pick::Impl(j, gv) = self.select(b.tr.expect_trait(), a, 0) {
                 let x = self.inst(self.g.timpls[j as usize].args, gv);
                 self.unify(a, x);
             }
@@ -307,7 +315,7 @@ impl<'g> Fx<'g> {
                 }
             }
         }
-        let (base, a, tr) = (self.args.len(), self.sh(pl.ty()), self.lang(o[(tk - k::MULEQ) as usize]));
+        let (base, a, tr) = (self.args.len(), self.sh(pl.ty()), self.lang_tr(o[(tk - k::MULEQ) as usize]));
         let r = self.operand(tr, a, r);
         let b = self.sh(r.ty());
         let ty = self.ptr_to(a, REF);
@@ -333,9 +341,9 @@ impl<'g> Fx<'g> {
         }
         self.push_val(e);
         let (t, gv) = (self.sh(e.ty()), self.ltl.len() as u32);
-        let e = self.call_tr(self.lang(l), 0, &[t], base, ND, NONE);
+        let e = self.call_tr(self.lang_tr(l), 0, &[t], base, ND, NONE);
         if self.tl_on {
-            self.tl_operator(self.lang(l), gv, given, at, e.ty());
+            self.tl_operator(self.lang_tr(l), gv, given, at, e.ty());
         }
         e
     }
@@ -379,7 +387,7 @@ impl<'g> Fx<'g> {
     }
     /// What is expected on the right of a comparison by trait `tr` with something of type `lt`: what the one impl for
     /// it says, and `NONE` if there are several.
-    fn other(&mut self, tr: u32, lt: Ty) -> Ty {
+    fn other(&mut self, tr: TraitId, lt: Ty) -> Ty {
         let (mut t, mut refs) = (lt, 0);
         while mods(t) != 0 && self.der(t).0 <= MUTREF {
             refs += 1;
@@ -468,7 +476,7 @@ impl<'g> Fx<'g> {
         let w = if tag {
             lt
         } else {
-            let tr = self.lang(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD });
+            let tr = self.lang_tr(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD });
             self.other(tr, lt)
         };
         let r = self.binary(4, w, ND);
@@ -523,7 +531,7 @@ impl<'g> Fx<'g> {
         let (a, b) = (self.sh(self.der(a).1), self.sh(self.der(b).1));
         let args = self.tuple(&[a, b]);
         self.fuel = FUEL;
-        self.may(self.lang(La::PARTIAL_ORD), args, 0)
+        self.may(self.lang_tr(La::PARTIAL_ORD).into(), args, 0)
     }
     /// Are both references, to something of different types?
     fn refs_differ(&self, w: Ty, f: Ty) -> bool {
@@ -628,7 +636,7 @@ impl<'g> Fx<'g> {
             op::GT => (La::PARTIAL_ORD, 3),
             _ => (La::PARTIAL_ORD, 4),
         };
-        let tr = self.lang(tr);
+        let tr = self.lang_tr(tr);
         if self.kctx {
             self.const_cmp(tr, a, b);
         }
@@ -665,10 +673,9 @@ impl<'g> Fx<'g> {
     }
     /// Does `t` implement the lang trait by an impl or a bound on it?
     pub(super) fn has_lang(&mut self, l: La, t: Ty) -> bool {
-        let tr = self.lang(l);
-        if tr == 0 || mods(t) != 0 {
+        let Some(tr) = self.lang_trait(l).filter(|_| mods(t) == 0) else {
             return false;
-        }
+        };
         if t == t::STR && l as u32 == La::INDEX as u32 {
             return true;
         }
@@ -712,7 +719,7 @@ impl<'g> Fx<'g> {
         let a = self.tuple(&[t, v]);
         let old = std::mem::replace(&mut self.spec, true);
         self.fuel = FUEL;
-        let ok = self.may(self.lang(La::INDEX), a, 0);
+        let ok = self.may(self.lang_tr(La::INDEX).into(), a, 0);
         self.spec = old;
         ok
     }
@@ -772,11 +779,11 @@ impl<'g> Fx<'g> {
         }
         let base = self.args.len();
         self.push_ref(e);
-        let r = self.call_tr(self.lang(La::DEREF), 0, &[t], base, ND, NONE);
+        let r = self.call_tr(self.lang_tr(La::DEREF), 0, &[t], base, ND, NONE);
         let u = self.ufld.0;
         if u != 0
-            && (self.p > u || self.t() & 63 == k::LB)
-            && (u..self.p).all(|q| matches!(self.g.tok(q) & 63, k::DOT | k::IDENT | k::INT | k::FLOAT | k::RP))
+            && (self.p > u || self.t().kind() == k::LB)
+            && (u..self.p).all(|q| matches!(self.g.tok(q).kind(), k::DOT | k::IDENT | k::INT | k::FLOAT | k::RP))
             && self.adt_of(t) == Some(self.g.lang[La::MANUALLY as usize])
         {
             let n = self.b.gcalls.len() as u32;
@@ -1006,7 +1013,7 @@ impl<'g> Fx<'g> {
                 }
             }
         }
-        let end = self.p + (self.t() >> 6);
+        let end = self.p + self.t().payload();
         self.p += 1;
         // Both words, also of what may or may not have a size: `S: Index<..> + ?Sized`.
         let v = if let F(..) = e.v() { e.v() } else { self.addr_of(e) };
@@ -1027,12 +1034,12 @@ impl<'g> Fx<'g> {
         self.gated("cannot call non-const operator");
         let t = self.sh(e.ty());
         let base = self.args.len();
-        let i = self.operand(self.lang(La::INDEX), t, i);
+        let i = self.operand(self.lang_tr(La::INDEX), t, i);
         self.push_ref(e);
         self.push_val(i);
         let it = self.sh(i.ty());
         self.tl.by = it;
-        let r = self.call_op(self.st, self.lang(La::INDEX), &[t, it], base);
+        let r = self.call_op(self.st, self.lang_tr(La::INDEX), &[t, it], base);
         let e = self.deref(r);
         e
     }
@@ -1051,19 +1058,19 @@ impl<'g> Fx<'g> {
         }
         let c = self.b.gcalls[(x.a & !GENF) as usize];
         for (a, b) in [(La::INDEX, La::INDEX_MUT), (La::DEREF, La::DEREF_MUT)] {
-            let (a, b) = (self.g.lang[a as usize], self.g.lang[b as usize]);
-            if a == 0 || c.0 != self.g.traits[a as usize].f0 {
+            let (a, b) = (self.lang_trait(a), self.g.lang_tr(b));
+            if a.is_none_or(|a| c.0 != self.g.traits[a].f0) {
                 continue;
             }
             let at = c.1 as usize;
-            let args = if self.g.traits[b as usize].np == 1 {
+            let args = if self.g.traits[b].np == 1 {
                 self.b.gargs[at]
             } else {
                 let (t, i) = (self.b.gargs[at], self.b.gargs[at + 1]);
                 self.tuple(&[t, i])
             };
             if !behind {
-                self.oblige(b, args, if self.st != 0 { self.st } else { self.p - 1 });
+                self.oblige(b.into(), args, Written::at(if self.st != 0 { self.st } else { self.p - 1 }));
             } else if !self.may_implement(b, args) {
                 return NOREF;
             }
@@ -1071,7 +1078,7 @@ impl<'g> Fx<'g> {
                 let of = self.trself(b, args);
                 self.tl_changed_behind(of);
             }
-            self.b.gcalls[(x.a & !GENF) as usize].0 = self.g.traits[b as usize].f0;
+            self.b.gcalls[(x.a & !GENF) as usize].0 = self.g.traits[b].f0;
             let r = self.b.extra[x.b as usize + 2];
             if self.incl {
                 self.note_changed(r);
@@ -1211,7 +1218,7 @@ impl<'g> Fx<'g> {
             self.tl.flush();
         }
         let (from, from_tk) = (self.tl.val, self.tl.val_tk);
-        let it = self.call_op(tk, self.lang(La::INTO_ITER), &[t], base);
+        let it = self.call_op(tk, self.lang_tr(La::INTO_ITER), &[t], base);
         let ty = self.sh(it.ty());
         if !self.learn(ty) && self.is_var(ty) {
             return self.for_later(label, pat, t, tk, div);
@@ -1241,7 +1248,7 @@ impl<'g> Fx<'g> {
         let base = self.args.len();
         let v = S(it);
         self.push_arg(E::new(self.ptr_to(ty, MUTREF), v));
-        let o = self.call_tr(self.lang(La::ITERATOR), 0, &[ty], base, ND, NONE);
+        let o = self.call_tr(self.lang_tr(La::ITERATOR), 0, &[ty], base, ND, NONE);
         let opt = self.g.adts[self.lang(La::OPTION) as usize];
         self.learn(o.ty());
         let o = o.typed(self.norm(o.ty(), false));
@@ -1287,7 +1294,7 @@ impl<'g> Fx<'g> {
         let brief = self.tl.brief.len() as u32;
         let more = self.newlocal(t::BOOL, 0);
         self.br(false, mk(LOC, more), brk);
-        let item = self.item_ty(Bound { tr: self.lang(La::INTO_ITER), args: t }, s::ITEM, tk);
+        let item = self.item_ty(Bound { tr: self.lang_tr(La::INTO_ITER).into(), args: t }, s::ITEM, tk);
         let x = self.poison(item);
         if self.tl_on {
             self.tl.val = NONE;
@@ -1373,6 +1380,10 @@ impl<'g> Fx<'g> {
     }
     fn question0(&mut self, e: E) -> E {
         let tk = self.p - 1;
+        if self.in_constant() && self.cx.iter().all(|c| c.label < TRYBIKE) {
+            let e = CompileError::new(tk, "return statement outside of function body");
+            e.marking(crate::marks::Extent::Token).unlabelled().raise();
+        }
         self.gated("`?` is not allowed");
         self.learn(e.ty());
         let ty = self.sh(e.ty());
@@ -1421,7 +1432,7 @@ impl<'g> Fx<'g> {
             } else {
                 let base = self.args.len();
                 self.push_val(e);
-                e = self.call_tr(self.lang(La::CFROM), 0, &[ft, et], base, ND, NONE);
+                e = self.call_tr(self.lang_tr(La::CFROM), 0, &[ft, et], base, ND, NONE);
             }
             pay = Some(e);
         }
@@ -1460,15 +1471,15 @@ impl<'g> Fx<'g> {
         E::new(gt, L(gp, go))
     }
     /// `FromResidual`, which is what `Try` stands on, and `Residual`, which is what its second type has to be.
-    fn residuals(&self, tr: u32) -> (u32, u32) {
-        let t = &self.g.traits[tr as usize];
+    fn residuals(&self, tr: TraitId) -> (TraitId, TraitId) {
+        let t = &self.g.traits[tr];
         let on = |b0: u32, nb: u32| {
             self.g
                 .bounds
                 .slice(b0 as usize, nb as usize)
                 .iter()
-                .map(|b| b.tr)
-                .find(|t| t & BIND == 0 && *t != self.lang(La::TSIZED))
+                .filter_map(|b| b.tr.as_trait())
+                .find(|t| *t != self.lang_tr(La::TSIZED))
         };
         let r = self.g.atys[(t.t0 + 1) as usize];
         let (Some(from), Some(res)) = (on(t.b0, t.ns), on(r.b0, r.nb)) else {
@@ -1480,12 +1491,12 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     fn question_any(&mut self, tk: u32, e: E, ty: Ty) -> E {
-        let tr = self.lang(La::TRY);
+        let tr = self.lang_tr(La::TRY);
         self.fuel = FUEL;
         if self.is_var(ty) {
             fail(tk, "type annotations needed");
         }
-        if tr == 0 || !self.may(tr, ty, 0) {
+        if self.lang_trait(La::TRY).is_none() || !self.may(tr.into(), ty, 0) {
             CompileError::new(tk, "the `?` operator can only be applied to values that implement `Try`")
                 .label(format!("the `?` operator cannot be applied to type `{}`", self.tn(ty)))
                 .raise();
@@ -1508,14 +1519,14 @@ impl<'g> Fx<'g> {
         if self.is_var(whole) {
             let v = self.newvar(false);
             let a = self.tuple(&[rty, v]);
-            let t = self.proj(self.g.traits[res as usize].t0, a, tk);
+            let t = self.proj(self.g.traits[res].t0, a, tk);
             self.unify(whole, t);
             self.tried.push((t, tk));
         }
         let rt = self.sh(whole);
         let args = self.tuple(&[rt, rty]);
         self.fuel = FUEL;
-        if !self.may(from, args, 0) {
+        if !self.may(from.into(), args, 0) {
             self.wrong_try(tk, ty, rt, to.is_some());
         }
         let base = self.args.len();
@@ -1580,12 +1591,22 @@ impl<'g> Fx<'g> {
                 that implements `FromResidual`)"
             ),
         };
-        CompileError::new(tk, text).with_code(277).raise()
+        let e = CompileError::new(tk, text).with_code(277);
+        let (kind_of_value, kind_of_result) = (kind(ty).copied(), kind(result).copied());
+        self.with_labels(e, question_mark::Wrong { value: ty, result, kind_of_value, kind_of_result, context })
+            .raise()
+    }
+    fn is_async(&self) -> bool {
+        self.coro.out != NONE
+    }
+    /// Is what is read the value of a constant, and no closure or `async` block in it?
+    fn in_constant(&self) -> bool {
+        self.cur == u32::MAX && !self.incl && !self.is_async()
     }
     /// What body this is, as rustc calls it.
     #[cold]
     fn where_it_is(&self) -> &'static str {
-        if self.coro.out != NONE {
+        if self.is_async() {
             return if self.cur != u32::MAX && self.g.fns[self.cur as usize].asyn && self.vbase == 0 {
                 "an async function"
             } else {
@@ -1595,7 +1616,7 @@ impl<'g> Fx<'g> {
         if self.incl {
             return "a closure";
         }
-        if self.cur == u32::MAX {
+        if self.in_constant() {
             return "a constant";
         }
         if self.self_ty != NONE {
@@ -1606,17 +1627,17 @@ impl<'g> Fx<'g> {
     }
     #[cold]
     pub(super) fn try_out(&mut self, t: Ty, tk: u32) -> Option<Ty> {
-        let tr = self.lang(La::TRY);
         self.fuel = FUEL;
-        if tr == 0 || self.is_var(t) || !self.may(tr, t, 0) {
+        let tr = self.lang_trait(La::TRY).filter(|_| !self.is_var(t))?;
+        if !self.may(tr.into(), t, 0) {
             return None;
         }
-        Some(self.proj(self.g.traits[tr as usize].t0, t, tk))
+        Some(self.proj(self.g.traits[tr].t0, t, tk))
     }
     /// The same where only what comes after the block says what `t` is.
     #[cold]
     pub(super) fn try_late(&mut self, t: Ty, e: E, tk: u32) -> E {
-        let o = self.proj(self.g.traits[self.lang(La::TRY) as usize].t0, t, tk);
+        let o = self.proj(self.g.traits[self.lang_tr(La::TRY)].t0, t, tk);
         let e = self.coerce(e, o);
         self.try_wrap(t, e)
     }
@@ -1624,7 +1645,7 @@ impl<'g> Fx<'g> {
     pub(super) fn try_wrap(&mut self, t: Ty, e: E) -> E {
         let base = self.args.len();
         self.push_val(e);
-        self.call_tr(self.lang(La::TRY), 0, &[t], base, ND, NONE)
+        self.call_tr(self.lang_tr(La::TRY), 0, &[t], base, ND, NONE)
     }
 
     // ------------------------------------------------------------ derives
@@ -1636,14 +1657,14 @@ impl<'g> Fx<'g> {
         let ai = self.adt_of(ty).unwrap();
         let ad = g.adts[ai as usize];
         self.p = fun.sig + 1;
-        let tr = g.timpls[(fun.tr & !IMPLF) as usize].tr;
+        let tr = g.timpls[fun.home.expect_impl() as usize].tr;
         if g.loud {
-            self.st = crate::attr::derive_at(g, fun.sig, g.traits[tr as usize].name);
+            self.st = crate::attr::derive_at(g, fun.sig, g.traits[tr].name);
         }
         let l = LANGS
             .iter()
             .enumerate()
-            .position(|(i, _)| self.g.lang[i] == tr && i >= La::EQ as usize)
+            .position(|(i, _)| self.g.lang[i] == tr.bits() && i >= La::EQ as usize)
             .unwrap() as u32;
         let one = |s: &mut Self, i: usize| {
             let e = s.deref(E::new(ptys[i], pls[i]));

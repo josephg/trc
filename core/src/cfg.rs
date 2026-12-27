@@ -83,8 +83,8 @@ impl G {
             return t == kw(s::TRUE);
         }
         // `$e:expr` of a macro.
-        if t & 63 == k::NTO {
-            let e = *q - 1 + (t >> 6);
+        if t.kind() == k::NTO {
+            let e = *q - 1 + t.payload();
             let r = self.cfg_value(q, tell);
             if *q != e {
                 fail(*q, "expected a `cfg` predicate");
@@ -92,13 +92,13 @@ impl G {
             *q += 1;
             return r;
         }
-        if t & 63 != k::IDENT {
+        if t.kind() != k::IDENT {
             fail(*q - 1, "expected a `cfg` predicate");
         }
-        if self.tok(*q) & 63 == k::LP {
-            let e = *q + (self.tok(*q) >> 6);
-            if !matches!(t >> 6, s::ALL | s::ANY | s::NOT) {
-                self.no_predicate(t >> 6, *q - 1);
+        if self.tok(*q).kind() == k::LP {
+            let e = *q + self.tok(*q).payload();
+            if !matches!(t.payload(), s::ALL | s::ANY | s::NOT) {
+                self.no_predicate(t.payload(), *q - 1);
             }
             *q += 1;
             let (mut all, mut any, mut n) = (true, false, 0);
@@ -122,7 +122,7 @@ impl G {
                 }
             }
             *q = e + 1;
-            return match t >> 6 {
+            return match t.payload() {
                 s::ALL => all,
                 s::ANY => any,
                 s::NOT if n == 1 => !any,
@@ -133,21 +133,21 @@ impl G {
         if self.tok(*q) == k::EQ {
             // `$l:literal` or `$e:expr` of a macro, perhaps one in the other.
             let (mut at, mut inner) = (*q + 1, 0);
-            while self.tok(at) & 63 == k::NTO {
+            while self.tok(at).kind() == k::NTO {
                 at += 1;
                 inner += 1;
             }
             v = self.tok(at);
-            if v & 63 != k::STR || (1..=inner).any(|i| self.tok(at + i) & 63 != k::NTC) {
+            if v.kind() != k::STR || (1..=inner).any(|i| self.tok(at + i).kind() != k::NTC) {
                 fail(at, "expected a string literal");
             }
             v >>= 6;
             *q = at + 1 + inner;
-        } else if self.name(t >> 6).starts_with("target_has_reliable_f") {
+        } else if self.name(t.payload()).starts_with("target_has_reliable_f") {
             self.needs(at0, crate::mac::RELY);
         }
         if self.own(at0) {
-            let n = self.name(t >> 6);
+            let n = self.name(t.payload());
             if let Some(x) = crate::mac::CFGS.iter().find(|x| x.0 == n) {
                 self.gate(at0, x.1);
             }
@@ -156,7 +156,7 @@ impl G {
             }
         }
         let set = self.cfgs();
-        if set.l.contains(&(t >> 6, v)) {
+        if set.l.contains(&(t.payload(), v)) {
             return true;
         }
         // The same value written in another way.
@@ -166,7 +166,7 @@ impl G {
                 let l = self.lit(v);
                 l[1..].iter().find(|c| matches!(c, b'"' | b'\\')) == Some(&b'\\')
             })
-            && set.l.iter().any(|c| c.0 == t >> 6 && c.1 != 0 && text(c.1) == text(v))
+            && set.l.iter().any(|c| c.0 == t.payload() && c.1 != 0 && text(c.1) == text(v))
     }
     /// `n(..)` at `q` in a `cfg` is none of `all`, `any` and `not`.
     #[cold]
@@ -192,7 +192,7 @@ impl G {
         if f.sig == 0 || f.derived() || f.import == 3 {
             return NONE;
         }
-        let (mut p, end, mut i, mut r) = (f.sig + 1, f.sig + (self.tok(f.sig) >> 6), 0, NONE);
+        let (mut p, end, mut i, mut r) = (f.sig + 1, f.sig + self.tok(f.sig).payload(), 0, NONE);
         while p < end {
             let (q, x) = if self.tok(p) == k::HASH {
                 crate::collect::attrs(self, p)
@@ -201,7 +201,7 @@ impl G {
             };
             if x & OFF == 0 {
                 let n = (p..q)
-                    .filter(|q| self.tok(*q) & 63 == k::IDENT && self.name(self.tok(*q) >> 6) == "rustc_splat")
+                    .filter(|q| self.tok(*q).kind() == k::IDENT && self.name(self.tok(*q).payload()) == "rustc_splat")
                     .count();
                 if check && (n > 1 || n != 0 && (r != NONE || f.vari || f.cabi || self.rust_call(f))) {
                     fail(p, "`rustc_splat` can be used once in a list of parameters, and not with `extern`");
@@ -220,9 +220,9 @@ impl G {
         let mut d = 0;
         while q < end {
             let t = self.tok(q);
-            match t & 63 {
+            match t.kind() {
                 k::COMMA if d <= 0 => return q + 1,
-                k::LP | k::LB | k::LC | k::NTO => q += t >> 6,
+                k::LP | k::LB | k::LC | k::NTO => q += t.payload(),
                 k::LT => d += 1,
                 k::SHL => d += 2,
                 k::GT => d -= 1,
@@ -239,7 +239,7 @@ impl G {
     #[cold]
     pub fn generic_attrs(&self, q: u32) -> u32 {
         let (mut q, r) = crate::collect::attrs(self, q);
-        if matches!(self.tok(q) & 63, k::GT | k::SHR | k::GE | k::SHREQ) || self.tok(q) == k::COMMA {
+        if matches!(self.tok(q).kind(), k::GT | k::SHR | k::GE | k::SHREQ) || self.tok(q) == k::COMMA {
             fail(q - 1, "attribute without generic parameters");
         }
         if r & OFF == 0 {
@@ -248,10 +248,10 @@ impl G {
         let mut d = 0;
         loop {
             let t = self.tok(q);
-            match t & 63 {
+            match t.kind() {
                 k::COMMA if d == 0 => return q + 1,
                 k::GT | k::SHR if d == 0 => return q,
-                k::LP | k::LB | k::LC => q += t >> 6,
+                k::LP | k::LB | k::LC => q += t.payload(),
                 k::LT => d += 1,
                 k::SHL => d += 2,
                 k::GT => d -= 1,
@@ -265,7 +265,7 @@ impl G {
     }
     /// Fails if there is nothing at `q` that the attributes before it could belong to.
     pub fn attributed(&self, q: u32, end: u32) {
-        if q >= end || matches!(self.tok(q) & 63, k::EOF | k::RC | k::RP) {
+        if q >= end || matches!(self.tok(q).kind(), k::EOF | k::RC | k::RP) {
             fail(q - 1, "expected something after this attribute");
         }
     }
@@ -273,9 +273,9 @@ impl G {
     pub fn item_at(&self, q: u32) -> bool {
         let (t, n) = (self.tok(q), self.tok(q + 1));
         t == tok(k::IDENT, s::AUTO) && n == kw(s::TRAIT)
-            || t == UNI && n & 63 == k::IDENT
-            || t & 63 == k::KW
-                && match t >> 6 {
+            || t == UNI && n.kind() == k::IDENT
+            || t.kind() == k::KW
+                && match t.payload() {
                     s::PUB
                     | s::ENUM
                     | s::FN
@@ -286,10 +286,10 @@ impl G {
                     | s::TYPE
                     | s::USE
                     | s::EXTERN => true,
-                    s::STATIC => n & 63 == k::IDENT || n == kw(s::MUT),
-                    s::CONST => !matches!(n & 63, k::LC | k::OR | k::OROR) && n != kw(s::MOVE),
-                    s::MACRO => n & 63 == k::IDENT,
-                    s::UNSAFE => n & 63 != k::LC,
+                    s::STATIC => n.kind() == k::IDENT || n == kw(s::MUT),
+                    s::CONST => !matches!(n.kind(), k::LC | k::OR | k::OROR) && n != kw(s::MOVE),
+                    s::MACRO => n.kind() == k::IDENT,
+                    s::UNSAFE => n.kind() != k::LC,
                     s::ASYNC => {
                         n == kw(s::FN) || n == kw(s::UNSAFE) || n == kw(s::EXTERN) || n == GENI && self.gen_fn(q + 1)
                     }
@@ -302,7 +302,7 @@ impl G {
     pub fn gen_at(&self, q: u32) -> bool {
         self.gen_fn(q) || {
             let n = self.tok(q + 1);
-            (n & 63 == k::LC || n == kw(s::MOVE) && self.tok(q + 2) & 63 == k::LC) && self.edition_of(q) >= "2024"
+            (n.kind() == k::LC || n == kw(s::MOVE) && self.tok(q + 2).kind() == k::LC) && self.edition_of(q) >= "2024"
         }
     }
     #[cold]
@@ -328,21 +328,20 @@ impl G {
     /// Is the token at `q` a keyword that an item may start with, not that of `*const T` or `fn(T)`?
     pub fn item_kw(&self, q: u32) -> bool {
         let t = self.tok(q);
-        t == UNI && self.tok(q + 1) & 63 == k::IDENT
-            || t & 63 == k::KW
-                && t >> 6 < 64
-                && ITEMS >> (t >> 6) & 1 != 0
+        t == UNI && self.tok(q + 1).kind() == k::IDENT
+            || t.kind() == k::KW
+                && is_among(t, ITEMS)
                 && if t == kw(s::CONST) {
-                    self.tok(q - 1) != k::STAR && self.tok(q + 1) & 63 != k::LC
+                    self.tok(q - 1) != k::STAR && self.tok(q + 1).kind() != k::LC
                 } else {
-                    t != kw(s::FN) || self.tok(q + 1) & 63 != k::LP
+                    t != kw(s::FN) || self.tok(q + 1).kind() != k::LP
                 }
     }
     /// Is the fn with its name at `q` one with `async`?
     #[inline]
     pub fn is_async(&self, q: u32) -> bool {
         let mut q = q - 2;
-        if self.tok(q) & 63 == k::STR {
+        if self.tok(q).kind() == k::STR {
             q -= 1;
         }
         if self.tok(q) == kw(s::EXTERN) {
@@ -380,7 +379,7 @@ impl G {
         let (mut semi, mut first, mut d) = (false, true, 0);
         loop {
             let t = self.tok(q);
-            match t & 63 {
+            match t.kind() {
                 k::EOF | k::RC => fail(q, "unexpected end of an item"),
                 k::LT => d += 1,
                 k::SHL => d += 2,
@@ -393,20 +392,20 @@ impl G {
                 }
                 k::SEMI => return q + 1,
                 // A module that ends in another chunk: only a walk in one piece can skip it.
-                k::LC if t >> 6 == 0 => fail(q, "unclosed bracket"),
-                k::LC if !semi && d <= 0 => return q + (t >> 6) + 1,
+                k::LC if t.payload() == 0 => fail(q, "unclosed bracket"),
+                k::LC if !semi && d <= 0 => return q + t.payload() + 1,
                 // A `block` that a macro was given.
-                k::NTO if !semi && d <= 0 && self.tok(q + 1) & 63 == k::LC => return q + (t >> 6) + 1,
-                k::LP | k::LB | k::LC => q += t >> 6,
+                k::NTO if !semi && d <= 0 && self.tok(q + 1).kind() == k::LC => return q + t.payload() + 1,
+                k::LP | k::LB | k::LC => q += t.payload(),
                 k::IDENT if first && default_item(self, q) => {
                     q += 1;
                     continue;
                 }
-                k::KW if first => match t >> 6 {
+                k::KW if first => match t.payload() {
                     s::PUB => {
                         q += 1;
-                        if self.tok(q) & 63 == k::LP {
-                            q += (self.tok(q) >> 6) + 1;
+                        if self.tok(q).kind() == k::LP {
+                            q += self.tok(q).payload() + 1;
                         }
                         continue;
                     }
@@ -441,8 +440,8 @@ impl G {
 /// Is the word at `q` the `default` of `default fn`, `default type`, `default impl` ..?
 pub fn default_item(g: &G, q: u32) -> bool {
     let (t, n) = (g.tok(q), g.tok(q + 1));
-    n & 63 == k::KW
-        && matches!(n >> 6, s::FN | s::TYPE | s::CONST | s::UNSAFE | s::ASYNC | s::EXTERN | s::IMPL)
-        && t & 63 == k::IDENT
-        && g.name(t >> 6) == "default"
+    n.kind() == k::KW
+        && matches!(n.payload(), s::FN | s::TYPE | s::CONST | s::UNSAFE | s::ASYNC | s::EXTERN | s::IMPL)
+        && t.kind() == k::IDENT
+        && g.name(t.payload()) == "default"
 }
