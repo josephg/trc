@@ -241,6 +241,17 @@ impl G {
             _ => unreachable!(),
         }
     }
+    /// In a project: the code that object `o` stands for, if it is one of these. That is known before anybody else has
+    /// the number of the object.
+    pub fn code_of_object(&self, o: u32) -> Option<CodeRef> {
+        if !self.in_project() {
+            return None;
+        }
+        match self.objcode.raw_get(o) {
+            0 => None,
+            bits => Some(CodeRef::from_bits(bits.wrapping_sub(1))),
+        }
+    }
     /// The object that stands for the code `target`.
     pub fn fn_obj(&self, target: CodeRef) -> u32 {
         let target = self.as_named(target);

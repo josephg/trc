@@ -476,6 +476,8 @@ impl PutsOff {
 }
 
 pub struct Fx<'g> {
+    /// See `both_ways`.
+    one_way: Option<wide::Checks>,
     /// `G::nsym` when this was made.
     names: usize,
     pub g: &'g G,
@@ -1123,6 +1125,7 @@ impl<'g> Fx<'g> {
         MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Fx {
             g,
+            one_way: None,
             names: *g.nsym,
             opat: Written::NOWHERE,
             huge: false,
