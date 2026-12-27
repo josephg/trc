@@ -1764,6 +1764,9 @@ impl Fx<'_> {
                 *o = *y;
             }
         }
+        if own.contains(&UNKNOWN) {
+            self.own_by_bounds(im, &mut own, &parts, &params, depth);
+        }
         for (t, l) in more {
             params.push(t);
             parts.push(Some(l));
@@ -1781,6 +1784,51 @@ impl Fx<'_> {
             }
         }
         self.put_types(&p, &own, &parts, &params, depth)
+    }
+    /// The lifetimes of impl `im` that only its bounds tell: `'x` in `impl<'a, 'x, T: Tr<'a, Item = &'x u8>> Tr<'a> for
+    /// W<T>` is that of `T::Item`.
+    fn own_by_bounds(&mut self, im: u32, own: &mut [u32], parts: &[Option<Vec<u32>>], params: &[Ty], depth: u32) {
+        let g = self.g;
+        let Some(needs) = self.known_needs(im) else { return };
+        for ask in needs.asks.iter().filter(|a| !a.items.is_empty()) {
+            let (Slot::Param(i), of) = (slot(ask.who.wrapping_sub(t::PARAM0) | PARAM), &g.traits[ask.tr as usize])
+            else {
+                continue;
+            };
+            let (Some(who), Some(Some(l))) = (params.get(i as usize), parts.get(i as usize)) else {
+                continue;
+            };
+            let mut types = vec![*who];
+            types.extend(ask.types.iter().map(|t| self.nz(g.subst(*t, params))));
+            let mut pats = vec![l.clone()];
+            for p in &ask.args {
+                let Some(l) = self.put_types(p, own, parts, params, depth + 1) else {
+                    return;
+                };
+                pats.push(l);
+            }
+            let lifes: Vec<u32> = ask
+                .lifes
+                .iter()
+                .map(|x| own.get(*x as usize - 1).copied().unwrap_or(UNKNOWN))
+                .collect();
+            for it in of.t0..of.t0 + of.nt {
+                let Some((_, p)) = ask.items.iter().find(|x| x.0 == g.atys[it as usize].name) else {
+                    continue;
+                };
+                let is = self.by_impl(it, &types, &lifes, pats.clone(), &[], vec![], depth + 1);
+                let Some(is) = is.filter(|l| l.len() == p.l.len()) else {
+                    continue;
+                };
+                for (x, y) in p.l.iter().zip(is) {
+                    if let Slot::Region(x @ 1..BOUND) = slot(*x) {
+                        if let Some(o) = own.get_mut(x as usize - 1).filter(|o| **o == UNKNOWN) {
+                            *o = y;
+                        }
+                    }
+                }
+            }
+        }
     }
     /// The list of `p`, a type of an impl, with these lifetimes and types for its own.
     fn put_types(
@@ -1809,8 +1857,8 @@ impl Fx<'_> {
                     };
                     // Its own lifetimes come first.
                     let n = g.opened(p.tys[i as usize]).n as usize;
-                    let lent = p.l.get(at..at + n)?.iter().take(g.own_life_count(it) as usize);
-                    let lent: Vec<u32> = lent.map(life).collect::<Option<_>>()?;
+                    let lent = p.l.get(at..at + n)?.iter().map(life).collect::<Option<Vec<u32>>>()?;
+                    let (lent, around) = lent.split_at((g.own_life_count(it) as usize).min(n));
                     at += n;
                     // `T::Item` of a parameter of the item that is read stays what it is.
                     // Nor is it known what one with types of its own has for those: `type Of<T: Tr> = <T as Tr>::Of`.
@@ -1840,7 +1888,12 @@ impl Fx<'_> {
                         pats.push(self.put_types(&q, own, parts, params, depth + 1)?);
                         types.push(self.nz(g.subst(t, params)));
                     }
-                    let lifes = said.map_or(Some(vec![]), |x| x.lifes.iter().map(life).collect())?;
+                    // The lifetimes of its trait: what is written of them, else what the slots say.
+                    let mut lifes: Vec<u32> = said.map_or(Some(vec![]), |x| x.lifes.iter().map(life).collect())?;
+                    lifes.resize(g.trait_life_count(it) as usize, UNKNOWN);
+                    for (x, y) in lifes.iter_mut().zip(around).filter(|(x, _)| **x == UNKNOWN) {
+                        *x = *y;
+                    }
                     if stays {
                         // `<Ph<&'a T> as Tr>::Item`: a body may know which impl it is.
                         let same = matches!(g.tys[(now & BASE) as usize], Tk::Proj(x, _) if mods(now) == 0 && x == it);
@@ -1852,7 +1905,7 @@ impl Fx<'_> {
                         continue;
                     }
                     let more = types.split_off(n).into_iter().zip(pats.split_off(n)).collect();
-                    r.extend(self.by_impl(it, &types, &lifes, pats, &lent, more, depth + 1)?);
+                    r.extend(self.by_impl(it, &types, &lifes, pats, lent, more, depth + 1)?);
                 }
             }
         }
@@ -4113,7 +4166,9 @@ impl Fx<'_> {
                 r.items.push((a.name, p));
             }
         }
-        if let Some(asks) = asks {
+        let left_out = r.items.iter().any(|(_, p)| p.l.contains(&UNKNOWN));
+        let mut own = vec![];
+        if let Some(asks) = asks.or(left_out.then_some(&mut own)) {
             self.marking = true;
             let list = x.lt.max(x.gt & !GC);
             self.read_bounds(
@@ -4123,10 +4178,42 @@ impl Fx<'_> {
                 Some(asks),
             );
             self.number_names();
+            for (_, p) in r.items.iter_mut().filter(|_| left_out) {
+                self.fill_by_bounds(p, asks);
+            }
         }
         r.n = self.slo.binders[0].n + 1;
         self.end_record();
         Some(r)
+    }
+    /// What `T::Item` in `p` does not name, see `fill_around`, is what the bound `T: Tr<'a, X>` among `asks` says.
+    fn fill_by_bounds(&mut self, p: &mut Pat, asks: &[Ask]) {
+        let g = self.g;
+        for i in 0..p.l.len() {
+            let Slot::Proj(j) = slot(p.l[i]) else { continue };
+            let Tk::Proj(it, a) = g.tys[(p.tys[j as usize] & BASE) as usize] else {
+                continue;
+            };
+            let from = i + 1 + g.own_life_count(it) as usize;
+            let to = i + 1 + g.opened(p.tys[j as usize]).n as usize;
+            if !p.l.get(from..to).is_some_and(|l| l.contains(&UNKNOWN)) {
+                continue;
+            }
+            let (tr, of) = (g.atys[it as usize].tr, self.item_args(it, a).0);
+            let of = g.trargs(tr, &of).to_vec();
+            let same = |x: &&Ask| x.who == of[0] && x.tr == tr && super::regions::given_these(g, x, &of[1..]);
+            let ask = asks.iter().find(same).cloned().or_else(|| {
+                let mut below = asks.iter().filter(|x| x.who == of[0]);
+                below.find_map(|x| self.above_with(x, tr, Some(&of[1..]), 0))
+            });
+            let Some(ask) = ask else { continue };
+            let args = ask.args.iter().flat_map(super::regions::regions_of);
+            for (x, y) in p.l[from..to].iter_mut().zip(ask.lifes.iter().copied().chain(args)) {
+                if *x == UNKNOWN && (y < BOUND || y == STATIC) {
+                    *x = y;
+                }
+            }
+        }
     }
     /// The lifetimes in the types of the fields of `a`, in the order of `G::fields` from `Adt::f0` on.
     /// That of a tuple struct or variant as a fn, see `G::ctor_fn`: it takes its fields.

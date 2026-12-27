@@ -63,3 +63,13 @@ E0284 BUT type-annotations-needed-another-bound-differs-from-this-one: fn f<'a,'
 ok: fn f<'a,'b,L:Le<'a>>(x:L::I,y:&mut L::I) { *y=x; }
 E0505 BUT ok: fn f<L:for<'a> Le<'a>>(l:L,m:L) { let mut a=l.n(); a=m.n(); drop(l); drop(a); }
 ok: fn f<L:for<'a> Le<'a>>(l:L,m:L) { let mut a=l.n(); a=m.n(); drop(a); drop(l); drop(m); }
+ok: trait Tr<'a>{type A;} fn g<T:for<'a> Tr<'a>>()->for<'a> fn(<T as Tr<'a>>::A) { todo!() } fn f<T:for<'a> Tr<'a>>() { let _: for<'a> fn(<T as Tr<'a>>::A)=g::<T>(); }
+ok: trait Fo{type O;} struct Oo<T>(T); impl<T> Fo for Oo<T>{type O=T;} trait Tr<'a>{type A;} fn f<'a,T:Tr<'a,A=&'a ()>+'a>()->impl Fo<O=<T as Tr<'a>>::A>+'a { Oo(&()) }
+lifetime-may-not-live-long-enough: trait Fo{type O;} struct Oo<T>(T); impl<T> Fo for Oo<T>{type O=T;} trait Tr<'a>{type A;} fn f<'a,'b,T:Tr<'a,A=&'a u8>+'a>(x:&'b u8)->impl Fo<O=<T as Tr<'a>>::A>+'a+use<'a,'b,T> { Oo(x) }
+ok: trait Qb{type Db;} trait As<'f>:Qb<Db=<Self as As<'f>>::Sd>{type Sd;} struct Qt<Q,D>(Option<Q>,Option<D>); impl<Q> Qt<Q,<Q as Qb>::Db> where Q:for<'f> As<'f> { fn g(&mut self) { panic!() } } fn f() {}
+ok: trait Co<'a>{type Ty;} impl<'a,T:'a> Co<'a> for Box<T>{type Ty=&'a T;} impl<'a,T:Co<'a>> Co<'a> for W<T>{type Ty=T::Ty;} fn f<'a,A>(_:<W<Box<A>> as Co<'a>>::Ty) { None::<&'a A>; }
+ok: trait Co<'a>{type Ty;} impl<'a,T:'a> Co<'a> for Box<T>{type Ty=&'a T;} impl<'a,T:Co<'a>> Co<'a> for W<T>{type Ty=T::Ty;} fn f<'a,'b>(x:<W<Box<u8>> as Co<'a>>::Ty)->&'a u8 { x }
+lifetime-may-not-live-long-enough: trait Co<'a>{type Ty;} impl<'a,T:'a> Co<'a> for Box<T>{type Ty=&'a T;} impl<'a,T:Co<'a>> Co<'a> for W<T>{type Ty=T::Ty;} fn f<'a,'b>(x:<W<Box<u8>> as Co<'a>>::Ty)->&'b u8 { x }
+ok: trait Co<'a>{type Ty;} impl<'a,T:'a> Co<'a> for Box<T>{type Ty=&'a T;} impl<'a,'x:'a,T> Co<'a> for W<T> where T:Co<'a,Ty=&'a &'x ()>{type Ty=&'a &'x ();} fn f<'a,'c>(x:<W<Box<&'c ()>> as Co<'a>>::Ty)->&'a &'c () { x }
+ok: trait Co<'a>{type Ty;} impl<'a,T:'a> Co<'a> for Box<T>{type Ty=&'a T;} impl<'a,'x:'a,T> Co<'a> for W<T> where T:Co<'a,Ty=&'a &'x ()>{type Ty=&'a &'x ();} fn f<'a,'c>(x:<W<Box<&'c ()>> as Co<'a>>::Ty)->&'c () { x }
+lifetime-may-not-live-long-enough: trait Co<'a>{type Ty;} impl<'a,T:'a> Co<'a> for Box<T>{type Ty=&'a T;} impl<'a,'x:'a,T> Co<'a> for W<T> where T:Co<'a,Ty=&'a &'x ()>{type Ty=&'a &'x ();} fn f<'a,'c>(x:<W<Box<&'c ()>> as Co<'a>>::Ty)->&'static () { x }

@@ -389,12 +389,10 @@ impl G {
     }
     /// How many lifetimes the trait of the associated type `it` has as parameters.
     pub fn trait_life_count(&self, it: u32) -> u32 {
-        let lt = self.traits[self.atys[it as usize].tr as usize].lt;
-        if lt == 0 || self.is_hidden(it) {
-            0
-        } else {
-            self.lifes_of(lt).len() as u32
+        if self.is_hidden(it) {
+            return 0;
         }
+        self.lifes_of(self.traits[self.atys[it as usize].tr as usize].lt).len() as u32
     }
     /// Where the `<` of its list is, or 0: `AType::gt` tells only of one with types in it.
     pub fn own_life_list(&self, it: u32) -> u32 {

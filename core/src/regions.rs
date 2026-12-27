@@ -437,6 +437,14 @@ impl Maker<'_, '_> {
                 // `type A = impl Tr` in the fn that defines it.
                 l = Some(self.new_lives(s, ty));
             }
+            // `Q::Db` of a `Q: for<'f> Sub<'f>` with `trait Sub<'f>: Base<Db = Self::Of>` has any `'f`.
+            if l.is_none()
+                && p.tys
+                    .iter()
+                    .any(|t| self.g.opened(*t).n == 0 && lives_in_item(self.g, self.fx.nz(*t)))
+            {
+                l = Some(self.new_lives(s, ty));
+            }
             if l.is_none() {
                 s.lose([NONE; 2]);
             }
@@ -1003,10 +1011,13 @@ impl Maker<'_, '_> {
                 };
                 let from = self.item_of(s, it, &ask, &of);
                 let to = self.said_or_known(s, p, ty);
-                let (Some(from), Some(to)) = (from, to) else {
+                let (Some(from), Some(mut to)) = (from, to) else {
                     s.lose([a.ty, ty]);
                     continue;
                 };
+                if from.ty != to.ty {
+                    to = self.item_by_bound(s, &to).unwrap_or(to);
+                }
                 match self.seen_beside(&from, &to, &mut vec![], &mut vec![]) {
                     Some(l) => self.relate(s, &from, &Full { ty: from.ty, l: l.into() }, INV, tk, Why::Return),
                     None => s.lose([from.ty, to.ty]),
@@ -2178,6 +2189,10 @@ impl Maker<'_, '_> {
                 s.lose([NONE; 2]);
                 continue;
             };
+            // Without lifetimes it is anything, also an `impl Trait`.
+            if from.is_empty() {
+                continue;
+            }
             if from.len() != to.len() {
                 s.lose([NONE; 2]);
                 continue;
@@ -2888,6 +2903,26 @@ impl Maker<'_, '_> {
                 self.relate(s, &x, &y, var, tk, Why::Cast);
             }
         }
+    }
+    /// What a bound here says that the associated type `a` is, as `T: Tr<'a, Item = &'a u8>`.
+    fn item_by_bound(&mut self, s: &mut Lives, a: &Full) -> Option<Full> {
+        let g = self.g;
+        let (0, Tk::Proj(it, args)) = (mods(a.ty), g.tys[(a.ty & BASE) as usize]) else {
+            return None;
+        };
+        let sig = s.sig.clone().filter(|_| !g.is_hidden(it))?;
+        let types = g.trargs(g.atys[it as usize].tr, &args).to_vec();
+        let (ask, p) = self.item_said(&sig.asks, it, &types).map(|(a, x)| (a.clone(), x.1.clone()))?;
+        let ty = self.fx.nz(a.ty);
+        let is = self.said(&p, ty).filter(|_| ty != a.ty)?;
+        // Those of a `for<'x> T: Tr<'x>` are the ones that it has here.
+        let own = a.l.get(g.own_life_count(it) as usize..).unwrap_or(&[]);
+        let given = |x: &u32| match ask.lifes.iter().position(|y| y == x) {
+            Some(i) if *x > BOUND => own.get(i).copied().unwrap_or(UNKNOWN),
+            _ => *x,
+        };
+        let l: Rc<[u32]> = is.l.iter().map(given).collect();
+        (!l.contains(&UNKNOWN)).then_some(Full { ty, l })
     }
     /// What the impl says that an associated type is.
     fn behind_item(&mut self, s: &mut Lives, a: &Full) -> Option<Full> {
@@ -5206,7 +5241,7 @@ pub(super) fn given_these(g: &G, a: &Ask, types: &[Ty]) -> bool {
 }
 
 /// The slots that `p` has in the item whose parameters it names: those have none there.
-fn regions_of(p: &Pat) -> Vec<u32> {
+pub(super) fn regions_of(p: &Pat) -> Vec<u32> {
     p.l.iter()
         .filter_map(|x| if let Slot::Region(x) = slot(*x) { Some(x) } else { None })
         .collect()
