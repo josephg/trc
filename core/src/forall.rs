@@ -91,10 +91,10 @@ impl<'g> Fx<'g> {
     #[cold]
     pub(super) fn left_to_bounds(&mut self, it: u32, a: Ty) -> Option<(TImpl, u32, Ty)> {
         let g = self.g;
-        let tr = g.atys[it as usize].tr;
         if g.opaque(it) || g.atys[it as usize].np != 0 {
             return None;
         }
+        let tr = g.trait_of(it);
         let Pick::Impl(i, gv) = self.select(tr, a, 1) else {
             return None;
         };
@@ -368,7 +368,7 @@ impl<'g> Fx<'g> {
             }
             let x = self.g.atys[it as usize];
             let whole = self.pair(args).0;
-            if !self.g.opaque(it) && x.np == 0 && self.by_trait(x.tr, whole) {
+            if !self.g.opaque(it) && x.np == 0 && self.by_trait(x.of.expect_trait(), whole) {
                 return true;
             }
         }
@@ -664,7 +664,7 @@ impl G {
             }
             self.tok(q + 2) == k::LT && self.tok(q + 3).kind() == k::LIFE && q + 3 < end
         };
-        first(x.tok, s::TYPE) || first(self.traits[x.tr as usize].tok, s::TRAIT)
+        first(x.tok, s::TYPE) || first(self.traits[x.of.expect_trait() as usize].tok, s::TRAIT)
     }
     /// Is there no `?Sized` among the bounds that begin at `q`?
     fn never_relaxed(&self, mut q: u32) -> bool {

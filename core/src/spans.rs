@@ -663,7 +663,7 @@ fn bounded_in(g: &G, bounds: &[Bound], tr: u32) -> Option<u32> {
         let (of, args) = if b.tr & BIND == 0 {
             (b.tr, b.args)
         } else if tr == NONE && b.tr < crate::fx::OPQ && b.args & LOCAL == 0 {
-            (g.atys[(b.tr & !BIND) as usize].tr, g.tuple_of(b.args)[0])
+            (g.trait_of(b.tr & !BIND), g.tuple_of(b.args)[0])
         } else {
             continue;
         };
@@ -832,8 +832,14 @@ pub fn is_free_else(g: &G, at: u32) -> bool {
 /// a type.
 fn is_untyped(g: &G, start: u32) -> bool {
     let words = head_words(g, start);
+    let is_statement = || {
+        let open = start - 1;
+        let mut own = (g.base.fns as usize..g.fns.len()).map(|i| &g.fns[i]);
+        let gives_nothing = own.any(|f| f.body == open && g.tok(f.sig + g.tok(f.sig).payload() + 1) != k::ARROW);
+        gives_nothing || guard(|| g.skip_expr(start)).is_ok_and(|end| g.tok(end) == k::SEMI)
+    };
     match words.first() {
-        None => g.tok(start - 1).kind() != k::LC,
+        None => g.tok(start - 1).kind() != k::LC || is_statement(),
         Some(&k::EQ) => words
             .iter()
             .position(|word| *word == kw(s::LET))

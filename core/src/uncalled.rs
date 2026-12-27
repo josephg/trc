@@ -123,16 +123,16 @@ fn expansions(g: &G) -> Vec<Expansion> {
 }
 fn expansions_in(g: &G, mut p: u32, end: u32, l: &mut Vec<Expansion>) {
     while p < end {
-        if !context(g, p) {
+        if !context(g, p, end) {
             p += 1;
             continue;
         }
         let call = g.tok(p);
-        while p < end && context(g, p) {
+        while p < end && context(g, p, end) {
             p += 2;
         }
         let start = p;
-        while p < end && g.tok(p).kind() != k::EOF && !context(g, p) {
+        while p < end && g.tok(p).kind() != k::EOF && !context(g, p, end) {
             p += 1;
         }
         l.push(Expansion { start, end: p, call });
@@ -168,7 +168,7 @@ pub fn find(g: &G, end: u32) -> Vec<bool> {
     };
     let may = |i: &usize| {
         let f = &g.fns[lo as usize + i];
-        f.body != 0 && f.import == 0 && f.tr == 0 && !g.is_short(lo + *i as u32)
+        f.body != 0 && f.import == 0 && f.home.is_own() && !g.is_short(lo + *i as u32)
     };
     let mut idle = vec![false; (end - lo) as usize];
     let list: Vec<usize> = (0..idle.len()).filter(may).collect();

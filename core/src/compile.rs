@@ -215,7 +215,7 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
         return Err(Stop::Again);
     }
     bodies.instances(&first, most, &size);
-    connect_asm_statics(g);
+    connect_statics(g);
     if *g.strict && !bodies.only_check && errs.none() {
         errs.list().extend(mention::walk(g, o.lib || o.cdylib));
     }
@@ -365,8 +365,10 @@ fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize,
         crate::instances::reach::<C>(g, &roots, threads, &errs);
         errs.tell(g)?;
         clock.mark("code");
-        *g.own_cells.lock().unwrap() = g.cells.lock().unwrap().clone();
-        connect_asm_statics(g);
+        // Those of crates that this program does not stand on are for others.
+        let cells = g.cells.lock().unwrap().iter().copied().filter(|x| g.sees_item(x.1)).collect();
+        *g.own_cells.lock().unwrap() = cells;
+        connect_statics(g);
         let mut missing = vec![];
         let order =
             told(g, guard(|| link::order(g, g.codes.all::<C>(), &[], &places, g.pbatch.raw(), &mut missing, &first)))?;
@@ -537,6 +539,8 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         calls: fresh(job, if project::on() { 1 << 30 } else { 1 }),
         objcode: fresh(job, if project::on() { 1 << 24 } else { 1 }),
         numbers: Default::default(),
+        connected: Default::default(),
+        changed_objs: Default::default(),
         taken: Default::default(),
         lined: Default::default(),
         located: Default::default(),
@@ -676,10 +680,12 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         traits: fresh(job, cap),
         bounds: fresh(job, cap * 4),
         timpls: fresh(job, cap),
+        impl_links: fresh(job, cap),
         iitems: fresh(job, cap * 4),
         type_at: fresh(job, cap),
         tsym: fresh(job, cap),
         titems: fresh(job, cap),
+        item_links: fresh(job, cap),
         crowds: crowd::Crowds::new(o.crowds),
         watched: std::env::var_os("DERUST_STRICT").is_some_and(|x| !x.is_empty()),
         body_order: o.body_order,
@@ -1123,6 +1129,7 @@ fn library<C: Gen + 'static>(g: &'static G, job: &Job, threads: usize) -> &'stat
     }
     // What opaque types are is forgotten: these bodies are read again.
     *g.reading.lock().unwrap() = Default::default();
+    g.lint.forget_bodies();
     g.lates.lock().unwrap().clear();
     lib
 }
@@ -1201,16 +1208,17 @@ fn arrange<C: Gen>(
     }
 }
 
-/// What is declared in an `extern` block and assembly defines, see `asm::sections`: the slot for the address of the
-/// static becomes a pointer to it, and nobody asks the loader.
-fn connect_asm_statics(g: &G) {
+/// What is declared in an `extern` block and assembly defines, see `asm::sections`, or a program for a library below
+/// it: the slot for the address of the static becomes a pointer to it, and nobody asks the loader.
+fn connect_statics(g: &G) {
     let statics = g.asm_statics.lock().unwrap();
-    if statics.is_empty() {
+    if statics.is_empty() && g.connected.is_empty() {
         return;
     }
     g.cells_here().lock().unwrap().retain(|&(cell, c)| {
-        let name = g.link_name_of(&g.consts[c as usize]);
-        let Some(&object) = statics.get(name) else { return true };
+        let own = g.meant(c | crate::attr::OWN).map(|own| g.consts[own as usize].obj);
+        let in_asm = || statics.get(g.link_name_of(&g.consts[c as usize])).copied();
+        let Some(object) = own.or_else(in_asm) else { return true };
         let pointer = Obj {
             unset: vec![],
             bytes: vec![0; g.pw as usize],
@@ -1221,7 +1229,7 @@ fn connect_asm_statics(g: &G) {
             var: true,
             val: false,
         };
-        g.objs.set(cell as usize, Box::into_raw(Box::new(pointer)));
+        g.change_object(cell as usize, pointer);
         false
     });
 }
@@ -1521,7 +1529,7 @@ fn builtin(g: &G) {
         d::ATYPE,
         g.atys.push(AType {
             name: lex::s::OUTPUT,
-            tr: FNONCE,
+            of: Giver::Trait(FNONCE).into(),
             tok: 0,
             b0: 0,
             nb: 0,
@@ -1551,7 +1559,7 @@ fn builtin(g: &G) {
             import: 0,
             igt: 0,
             gt: 0,
-            tr: CLONE + 1,
+            home: Home::Trait(CLONE).into(),
             b0: 0,
             nb: 0,
             nig: 1,
@@ -1582,21 +1590,28 @@ fn builtin(g: &G) {
     );
     g.names.set(TROWN | CLONE, lex::s::FCLONE, 1, x);
     for _ in FCALL..FDROP {
-        g.fns
-            .push(Func { name: 0, tr: FN + 1, nparams: 0, np: 1, sized: false, ..g.fns[FCLONE as usize] });
+        g.fns.push(Func {
+            name: 0,
+            home: Home::Trait(FN).into(),
+            nparams: 0,
+            np: 1,
+            sized: false,
+            ..g.fns[FCLONE as usize]
+        });
     }
     g.fns.push(Func {
         name: lex::s::FDROP,
-        tr: DROP + 1,
+        home: Home::Trait(DROP).into(),
         params: g.tylist.push(t::PARAM0 | MUTREF << 24),
         ret: t::UNIT,
         ..g.fns[FCLONE as usize]
     });
     g.names.set(TROWN | DROP, lex::s::FDROP, 1, mkdef(d::FN, FDROP));
     for _ in FMOVED..NBF {
-        g.fns.push(Func { name: 0, tr: 0, nparams: 0, ..g.fns[FCLONE as usize] });
+        g.fns
+            .push(Func { name: 0, home: HomeBits::OWN, nparams: 0, ..g.fns[FCLONE as usize] });
     }
-    g.list_item(lex::s::FCLONE, g.titems.push(TItem { def: x, tr: CLONE, next: 0, n: 0 }));
+    g.list_item(lex::s::FCLONE, g.titems.push(TItem { def: x, tr: CLONE, name: lex::s::FCLONE, n: 0 }));
 }
 
 /// What tells a crate from others: all that it is made from. Not in which image, or by how many threads.

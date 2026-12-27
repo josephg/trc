@@ -443,6 +443,15 @@ impl Names {
             self.older(owner, sym).unwrap_or(&NONE)
         }
     }
+    /// How many impls there are under this name, see `G::list_impl`, and the first one + 1. Others may be entering
+    /// more.
+    #[inline]
+    pub fn listed(&self, owner: u32, sym: u32) -> (u32, u32) {
+        let e = std::ptr::from_ref(self.get(owner, sym)) as *const [AtomicU64; 3];
+        // SAFETY: a `NameSlot` is three such words. Nobody writes to `get`'s own slot for what is not there.
+        let e = Entry(unsafe { &*e });
+        (e.get(0), e.0[2].load(Acquire) as u32)
+    }
     /// The entry of a name, to change it. Adds the name if it is new.
     #[inline]
     pub fn at(&self, owner: u32, sym: u32) -> Entry<'_> {

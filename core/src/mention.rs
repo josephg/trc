@@ -255,7 +255,7 @@ impl Walk {
         for s in g.slots(b) {
             match s {
                 crate::fx::object::Slot::Fn(f, args) => {
-                    let tr = g.fns[f as usize].tr - 1;
+                    let tr = g.fns[f as usize].home.expect_trait();
                     let l = g.trargs(tr, &args);
                     let a = g.on_self(t, &l[1..]);
                     self.todo.push(Item::Fn(

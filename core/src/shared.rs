@@ -219,26 +219,40 @@ impl G {
         let n = self.base.macs as usize;
         self.all(&self.mac.defs).filter(move |i| *i < n)
     }
-    /// The first impl in the list that begins with `c` (number + 1) that this crate sees, or 0.
+    /// `c` (number + 1), or the first impl behind it in its list that this crate sees, or 0.
     #[inline(always)]
-    pub fn next_impl(&self, mut c: u32) -> u32 {
+    pub fn seen_impl(&self, mut c: u32) -> u32 {
         while c != 0 && !self.sees_item(c - 1) {
-            c = self.timpls[c as usize - 1].next;
+            c = self.impl_links.read(c - 1);
         }
         c
     }
+    /// The one behind impl `c` (number + 1) in its list that this crate sees, or 0.
+    #[inline(always)]
+    pub fn next_impl(&self, c: u32) -> u32 {
+        self.seen_impl(self.impl_links.read(c - 1))
+    }
     /// The same for a list of trait items.
     #[inline(always)]
-    pub fn next_item(&self, mut i: u32) -> u32 {
+    fn seen_item(&self, mut i: u32) -> u32 {
         while i != 0 && !self.sees_item(i - 1) {
-            i = self.titems[i as usize - 1].next;
+            i = self.item_links.read(i - 1);
         }
         i
+    }
+    #[inline(always)]
+    pub fn next_item(&self, i: u32) -> u32 {
+        self.seen_item(self.item_links.read(i - 1))
+    }
+    /// The first item of a trait that is called `name`, + 1, or 0.
+    #[inline(always)]
+    pub fn first_item(&self, name: u32) -> u32 {
+        self.seen_item(self.tsym.read(name))
     }
     /// The first impl of `tr` for kind of type `h` (without `HEAD`), + 1, or 0.
     #[inline]
     pub fn first_impl(&self, tr: u32, h: u32) -> u32 {
-        self.next_impl(self.names.get(TROWN | tr, HEAD | h).val)
+        self.seen_impl(self.names.listed(TROWN | tr, HEAD | h).1)
     }
     /// The crate that has the token at `q`, by its number here; only in a project.
     pub fn crate_of_token(&self, q: u32) -> u16 {

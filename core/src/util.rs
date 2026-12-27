@@ -4,7 +4,7 @@ use std::cell::UnsafeCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ops::{Deref, Index};
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering::*};
 
 extern "C" {
     fn mmap(a: *mut c_void, l: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut c_void;
@@ -746,11 +746,18 @@ impl<T: Copy> VArr<T> {
         const { assert!(std::mem::align_of::<T>() == std::mem::size_of::<T>()) };
         unsafe {
             match std::mem::size_of::<T>() {
+                1 => (*(self.ptr.add(i) as *const AtomicU8)).store(std::mem::transmute_copy(&v), Release),
                 4 => (*(self.ptr.add(i) as *const AtomicU32)).store(std::mem::transmute_copy(&v), Release),
                 8 => (*(self.ptr.add(i) as *const AtomicU64)).store(std::mem::transmute_copy(&v), Release),
                 _ => unreachable!(),
             }
         }
+    }
+    /// `set` for a table that is filled in any order, a row for each of another one. It is as long as its last row.
+    #[inline]
+    pub fn put(&self, i: usize, v: T) {
+        self.set(i, v);
+        self.count().fetch_max(i + 1, AcqRel);
     }
     #[inline]
     pub fn read(&self, i: u32) -> T {
@@ -758,6 +765,7 @@ impl<T: Copy> VArr<T> {
         let p = unsafe { self.ptr.add(i as usize) };
         unsafe {
             match std::mem::size_of::<T>() {
+                1 => std::mem::transmute_copy(&(*(p as *const AtomicU8)).load(Acquire)),
                 4 => std::mem::transmute_copy(&(*(p as *const AtomicU32)).load(Acquire)),
                 8 => std::mem::transmute_copy(&(*(p as *const AtomicU64)).load(Acquire)),
                 _ => unreachable!(),

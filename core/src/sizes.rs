@@ -374,7 +374,7 @@ impl Fx<'_> {
         for (i, f) in g.fns.slice(0, g.fns.len()).iter().enumerate().skip(g.base.fns as usize) {
             let l = g.bounds.slice(f.b0 as usize, f.nb as usize);
             // Those of the impl or trait are looked at there.
-            let own = if f.tr == 0 { f.nib as usize } else { 0 };
+            let own = if f.home.is_own() { f.nib as usize } else { 0 };
             if f.derived() || !l[own..].iter().any(|b| self.has_args(b) || self.of_bound(b).is_some()) {
                 continue;
             }
@@ -417,12 +417,12 @@ impl Fx<'_> {
         if fun.igt == 0 || crate::inside() || fun.derived() {
             return 0;
         }
-        if fun.tr & IMPLF != 0 {
-            return g.timpls[(fun.tr & !IMPLF) as usize].rlx_said();
+        if fun.home.is_impl() {
+            return g.timpls[fun.home.expect_impl() as usize].rlx_said();
         }
         // The fns of an impl come one after the other.
         if self.rlx_impl.0 != fun.igt {
-            let mask = if fun.tr == 0 {
+            let mask = if fun.home.is_own() {
                 self.open_params(&mut vec![], fun.igt, 0)
             } else {
                 0

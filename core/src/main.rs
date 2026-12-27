@@ -20,6 +20,7 @@ mod closures;
 mod codes;
 mod collect;
 mod compile;
+mod conversions;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod crash;
 mod decls;
@@ -77,6 +78,7 @@ mod ir;
 mod itemattrs;
 mod jitter;
 mod json;
+mod keys;
 mod known;
 mod labels;
 mod layout;

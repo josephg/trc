@@ -315,7 +315,7 @@ fn find_main(g: &G) {
             nig: 0,
             nib: 0,
             np: 0,
-            tr: 0,
+            home: HomeBits::OWN,
             has_self: false,
             sized: false,
             ..m
@@ -382,7 +382,7 @@ pub fn macro_uses(g: &G, (sym, first, start): (u32, u32, u32)) {
 }
 pub fn export(g: &G, name: u32, id: u32, at: u32) {
     g.names.get_mut().reserve(1);
-    g.mac.paths.set(name as usize, 1);
+    g.mac.paths.publish(name as usize, 1);
     if !g.names.at(*g.root, MACSYM | name).define(0, mkdef(d::MACRO, id), 0) {
         let open = g.mac_of(id as usize).open;
         fail(if open == 0 { at } else { open - 1 }, format!("the name `{}` is defined multiple times", g.name(name)));

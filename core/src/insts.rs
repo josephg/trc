@@ -317,7 +317,9 @@ impl G {
                 } else {
                     self.intern_app(ai, &(0..a.np).map(|i| t::PARAM0 + i).collect::<Vec<_>>())
                 };
-                self.fns.extend(&[Func {
+                // Others may be walking over the table, up to its length: the row has to be there first. Nobody else
+                // adds rows once bodies are read, and here only one at a time does.
+                self.fns.push(Func {
                     name,
                     module: a.module,
                     self_ty: ret,
@@ -329,7 +331,7 @@ impl G {
                     import: 2,
                     igt: x,
                     gt: 0,
-                    tr: 0,
+                    home: HomeBits::OWN,
                     b0: a.b0,
                     nb: a.nb as u16,
                     nig: 0,
@@ -356,7 +358,7 @@ impl G {
                     intr: 0,
                     inl: 0,
                     vis: 0,
-                }])
+                })
             })
     }
     /// The type arguments in `t`, those of a call of `f`: with `...` the types of what is behind the parameters come

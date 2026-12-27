@@ -182,12 +182,11 @@ impl G {
         };
         match self.tys[(t & BASE) as usize] {
             Tk::Proj(i, e) => {
-                let tr = self.atys[i as usize].tr;
-                if tr >= self.base.traits && tr & OPAQUE == 0 && {
-                    let t = &self.traits[tr as usize];
-                    self.names.get(t.module, t.name).tvis != 0
-                } {
-                    Some(&self.traits[tr as usize])
+                let own = self.atys[i as usize].of.as_trait().filter(|tr| *tr >= self.base.traits);
+                let private = own.map(|tr| &self.traits[tr as usize]);
+                let private = private.filter(|t| self.names.get(t.module, t.name).tvis != 0);
+                if private.is_some() {
+                    private
                 } else {
                     self.private_proj(e)
                 }

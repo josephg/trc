@@ -146,8 +146,8 @@ fn declared(g: &G, f: u32) -> Option<Vec<u32>> {
     }
     let fun = &g.fns[f as usize];
     let at = |x: Def| crate::stability::def_at(g, x).filter(|q| g.mine(*q)).map(|q| q + 1);
-    if fun.tr & IMPLF != 0 && fun.tr != 0 {
-        let im = &g.timpls[(fun.tr & !IMPLF) as usize];
+    if fun.home.is_impl() {
+        let im = &g.timpls[fun.home.expect_impl() as usize];
         let t = &g.traits[im.tr as usize];
         let of_trait = (t.f0..t.f0 + t.nf)
             .find(|i| g.fns[*i as usize].of_trait() == Some(im.tr) && g.fns[*i as usize].name == fun.name);

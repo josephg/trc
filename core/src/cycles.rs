@@ -17,7 +17,7 @@ impl G {
                 if !im.neg && !l.iter().any(|x: &(u32, _)| x.0 == c) && self.matr(im.args, args, &mut b, im.rlx) {
                     l.push((c, b));
                 }
-                c = self.next_impl(im.next);
+                c = self.next_impl(c);
             }
         }
         l
@@ -57,7 +57,7 @@ impl G {
             return false;
         }
         on.push((it, args));
-        let r = self.asks_back(self.atys[it as usize].tr, self.own_split(it, args).0, env, on);
+        let r = self.asks_back(self.trait_of(it), self.own_split(it, args).0, env, on);
         on.pop();
         r
     }
@@ -115,7 +115,8 @@ impl G {
     #[cold]
     pub fn own_answer(&self, it: u32, args: Ty, is: Ty, tk: u32) {
         let a = &self.atys[it as usize];
-        if crate::inside() || self.traits[a.tr as usize].lt != 0 || self.tok(a.tok) == crate::lex::k::LT {
+        if crate::inside() || self.traits[a.of.expect_trait() as usize].lt != 0 || self.tok(a.tok) == crate::lex::k::LT
+        {
             return;
         }
         let mut l = vec![];

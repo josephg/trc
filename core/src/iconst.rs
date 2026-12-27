@@ -1180,10 +1180,9 @@ impl Fx<'_> {
                         self.tq.clear();
                         return None;
                     }
-                    self.pt = if c.np == 0 {
-                        crate::ceval::need(g, di(vd));
-                        c.ty
-                    } else if c.ty != 0 && c.ty < t::NPRIM {
+                    // Until then its type may just be written, by a thread for another crate.
+                    crate::ceval::need(g, di(vd));
+                    self.pt = if c.np == 0 || c.ty < t::NPRIM {
                         c.ty
                     } else {
                         let ty = self.const_args(di(vd), own, q).1;
@@ -1454,7 +1453,7 @@ impl Fx<'_> {
             holds: 0,
             import: 0,
             igt: 0,
-            tr: 0,
+            home: HomeBits::OWN,
             np,
             b0: 0,
             nb: 0,

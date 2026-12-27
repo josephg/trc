@@ -271,7 +271,7 @@ impl Item {
 /// Fn `f` of an impl of a trait.
 #[cold]
 pub fn method(g: &G, f: &Func) {
-    let id = f.tr & !IMPLF;
+    let id = f.home.expect_impl();
     let Some(mine) = Item::func(g, f).filter(|x| x.asks_some(g)) else {
         return;
     };

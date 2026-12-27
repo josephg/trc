@@ -537,7 +537,7 @@ impl G {
                 let mut b = vec![NONE; im.np as usize];
                 let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
                 if !self.matr(im.args, t, &mut b, im.rlx) {
-                    c = self.next_impl(im.next);
+                    c = self.next_impl(c);
                     continue;
                 }
                 // How a closure is called is not known here before its fn has been read: nobody may ask, as the answer
@@ -576,7 +576,7 @@ impl G {
                     }
                     r = r.max(x);
                 }
-                c = self.next_impl(im.next);
+                c = self.next_impl(c);
             }
             // For fn pointers core has one of `Unpin`, for `fn(*const T)`, and one for `*const T` with a pattern.
             if any
@@ -1115,7 +1115,7 @@ impl G {
             unreachable!()
         };
         let l = self.tylist.slice(a as usize, n as usize);
-        let tr = self.fns[f as usize].tr - 1;
+        let tr = self.fns[f as usize].home.expect_trait();
         let t = self.traits[tr as usize];
         let f = if f == FCLONE { t.f0 } else { f };
         let (own, rest) = l.split_at(t.np as usize);
@@ -1168,10 +1168,10 @@ impl G {
     /// The definition, with its arguments, of const `c` applied to `args`.
     pub fn resolve_const(&self, c: u32, args: Ty) -> (u32, Ty) {
         let k = &self.consts[c as usize];
-        if k.tr == 0 || k.tr & IMPLF != 0 {
+        if k.home.as_trait().is_none() {
             return (c, args);
         }
-        let tr = k.tr - 1;
+        let tr = k.home.expect_trait();
         let Tk::Tuple(a, _) = self.tys[args as usize] else {
             unreachable!()
         };

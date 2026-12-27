@@ -206,7 +206,7 @@ pub fn trait_impl(g: &'static G, fx: &mut Fx, im: &Impl) {
             b0,
             nb,
             items: g.iitems.extend(&items),
-            next: head,
+            head,
             tok: im.ty_tok,
             neg: im.neg,
             part: im.part,
@@ -366,11 +366,11 @@ fn match_items(g: &G, own: &Header, t: &Trait) -> Vec<Def> {
                     let track = declared.track;
                     let f = g.fns.at(di(x));
                     f.track |= track;
-                    (f.self_ty, f.igt, f.b0, f.nb, f.tr) = (ty, im.gt, b0, nb as u16, IMPLF | im.id);
+                    (f.self_ty, f.igt, f.b0, f.nb, f.home) = (ty, im.gt, b0, nb as u16, Home::Impl(im.id).into());
                 }
                 d::CONST => {
                     let c = g.consts.at(di(x));
-                    (c.self_ty, c.igt, c.b0, c.nb, c.tr, c.np) = (ty, im.gt, b0, nb, IMPLF | im.id, np);
+                    (c.self_ty, c.igt, c.b0, c.nb, c.home, c.np) = (ty, im.gt, b0, nb, Home::Impl(im.id).into(), np);
                 }
                 _ => {}
             }
@@ -528,7 +528,7 @@ fn plain_head(g: &'static G, fx: &mut Fx, im: &Impl, args: Ty) {
         }
     }
     if new {
-        x.next = HEAD | g.head(ty);
+        x.head = HEAD | g.head(ty);
         link_impl(g, im);
     }
 }
@@ -565,7 +565,6 @@ pub fn link_impl(g: &'static G, im: &Impl) {
     let x = g.timpls.at(im.id as usize);
     // Nothing implements a trait unless something says so, but for auto traits.
     if im.neg && !g.is_auto(x.tr) || im.part {
-        x.next = 0;
         return;
     }
     if im.neg {
@@ -587,7 +586,7 @@ pub fn link_impl(g: &'static G, im: &Impl) {
             g.adts.at(d as usize).repr |= attr::COERCE;
         }
     }
-    g.list_impl(x.tr, x.next, im.id);
+    g.list_impl(x.tr, x.head, im.id);
 }
 
 /// Fails if an impl of `tr` is for `ty` but not for all types of its kind. It may have more parameters, which its
@@ -640,11 +639,15 @@ fn hand_impl(g: &'static G, tr: u32, ty: Ty, im: &Impl) {
             .label("type is not a structure or enumeration")
             .raise()
     };
-    let a = g.adts.at(a as usize);
+    let (row, a) = (a as usize, &g.adts[a as usize]);
     if a.derive >> tr & 1 != 0 && !g.odd_arg(ty) {
         fail(im.ty_tok, format!("conflicting implementations of trait `{name}` for type `{}`", g.tyname(ty)));
     }
-    a.derive |= 1 << (HAND + tr);
+    // Mostly it is known of one of another crate, as with `impl Clone for Box<dyn Own>`, which others may be reading.
+    let by_hand = 1 << (HAND + tr);
+    if a.derive & by_hand == 0 {
+        g.adts.at(row).derive |= by_hand;
+    }
     *g.hc.get_mut() = true;
 }
 
