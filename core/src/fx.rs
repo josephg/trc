@@ -10598,7 +10598,8 @@ impl<'g> Fx<'g> {
             {
                 return e.typed(to);
             }
-            if kf >= CPTR && kt >= CPTR && it & LOCAL != 0 && self.is_var(it) && !self.is_var(i_f) {
+            let is_known = |fx: &Self| !fx.is_var(i_f) || fx.is_told_by_cast(i_f);
+            if kf >= CPTR && kt >= CPTR && it & LOCAL != 0 && self.is_var(it) && is_known(self) {
                 if let Some(e) = self.cast_any(e, from, to) {
                     return e;
                 }
@@ -10630,7 +10631,10 @@ impl<'g> Fx<'g> {
             }
             if kf >= CPTR
                 && kt >= CPTR
-                && (self.cls(to) == Cls::Fat || self.is_open_ptr(to) || self.may_open(it) && self.lacks_size(it))
+                && (self.cls(to) == Cls::Fat
+                    || self.is_open_ptr(to)
+                    || self.may_open(it) && self.lacks_size(it)
+                    || !self.opaque_sized(it))
             {
                 return self.cast_wide(e, from, to);
             }
@@ -10656,9 +10660,9 @@ impl<'g> Fx<'g> {
                     && (self.unify(i_f, it) || self.array_ptr(i_f, it))
                 || kf == kt && self.unify(i_f, it)
         } else if fp {
-            self.der(from).0 >= CPTR && is_int(to) && self.cls(from) != Cls::Fat
+            is_int(to) && self.is_thin_raw(from)
         } else if tp {
-            is_int(from) && self.der(to).0 >= CPTR && self.cls(to) != Cls::Fat
+            is_int(from) && self.is_thin_raw(to)
         } else {
             self.cls(from) == Cls::Scalar && (is_int(to) || from == to || to == t::CHAR && from == t::U8)
         };
@@ -10685,6 +10689,15 @@ impl<'g> Fx<'g> {
             return E::new(to, S(r));
         }
         E::new(to, S(self.e1(op::CAST, to, r, from)))
+    }
+    /// Is `ptr` a raw pointer that is an address and nothing else, in each instance?
+    pub(super) fn is_thin_raw(&mut self, ptr: Ty) -> bool {
+        let (kind, inner) = self.der(ptr);
+        kind >= CPTR
+            && self.cls(ptr) != Cls::Fat
+            && (self.is_var(inner)
+                || mods(self.sh(inner)) != 0
+                || !(self.may_open(inner) && self.lacks_size(inner)) && self.opaque_sized(inner))
     }
     /// The left operand of an operator is `&_`, of which the rest of the body tells more. Only of numbers can that be
     /// used, so it is taken for one here.
@@ -10767,6 +10780,14 @@ impl<'g> Fx<'g> {
             _ => {}
         }
     }
+    /// Is `pointee` the `_` of a cast to `*const _`, for which `settle_anys` finds a type in the end?
+    #[cold]
+    fn is_told_by_cast(&self, pointee: Ty) -> bool {
+        let pointee = self.sh(pointee);
+        self.anys
+            .iter()
+            .any(|(_, to, _)| mods(self.sh(*to)) != 0 && self.sh(self.der(*to).1) == pointee)
+    }
     /// The raw pointer `e` as `*mut _`: what comes later may say what `_` is, and else it is what `e` points to.
     #[cold]
     #[inline(never)]
@@ -10828,6 +10849,15 @@ impl<'g> Fx<'g> {
                     self.wrong_cast(from, to, tk);
                 }
                 continue;
+            }
+            let is_wide = self.cls(to) == Cls::Fat || !self.is_thin_raw(to);
+            if is_wide
+                && kf >= CPTR
+                && !self.dynamic(t)
+                && !matches!(self.lk_any(i), Lt::Array(..))
+                && !self.same_metadata(i, t)
+            {
+                self.wrong_cast(from, to, self.start_of_cast(tk));
             }
             if mods(i) != 0 || mods(t) != 0 {
                 continue;
@@ -10891,7 +10921,7 @@ impl<'g> Fx<'g> {
                     let f = self.sh(e.ty());
                     if mods(f) != 0 {
                         let (j, f1) = self.der(f);
-                        if j >= CPTR && self.is_var(f1) {
+                        if j >= CPTR && self.is_var(f1) && !self.is_told_by_cast(f1) {
                             self.divs.push(f1);
                         }
                         // A `*mut [u8]` may become a `*mut [MaybeUninit<u8>]`.

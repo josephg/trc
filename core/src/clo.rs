@@ -1154,7 +1154,7 @@ impl Fx<'_> {
                 }
                 return E::new(to, S(self.e1(op::CAST, to, r, t::USIZE)));
             }
-            if mods(to) != 0 && self.der(to).0 >= CPTR && self.cls(to) == Cls::Scalar {
+            if mods(to) != 0 && self.is_thin_raw(to) {
                 return E::new(to, S(r));
             }
         }

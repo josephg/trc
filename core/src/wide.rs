@@ -637,9 +637,7 @@ impl Fx<'_> {
                 }
                 return self.wrt(r, &[E::new(from, F(a, b))], to);
             }
-            if !(is_int(to)
-                || mods(to) != 0 && self.g.deref(to).0 >= CPTR && self.cls(to) == Cls::Scalar
-                || to == t::CHAR && from == t::U8)
+            if !(is_int(to) || mods(to) != 0 && self.is_thin_raw(to) || to == t::CHAR && from == t::U8)
                 || self.kctx && mods(to) != 0
             {
                 return self.bad_cast(from, to);
@@ -671,7 +669,7 @@ impl Fx<'_> {
         if self.is_var(from) {
             self.narrow_(from);
             self.later.push((from, self.p - 1, 0));
-        } else if self.cls(from) != Cls::Scalar || mods(from) != 0 && !ptr {
+        } else if self.cls(from) != Cls::Scalar || mods(from) != 0 && !(ptr && self.is_thin_raw(from)) {
             return self.bad_cast(from, to);
         }
         if self.kctx && ptr {

@@ -1,6 +1,7 @@
 //! What is said of an `as` that rustc does not allow: which types do not fit, and what to write instead.
 use super::*;
 use crate::fail::{Applicability, Edit, Labelled, Remark};
+use crate::layouts::{DYN_TAIL, LEN_TAIL, OPEN_TAIL};
 use crate::marks::Extent;
 
 const ONLY: &str =
@@ -8,6 +9,8 @@ const ONLY: &str =
 const ONLY_FIELDLESS: &str =
     "an `as` expression can be used to convert enum types to numeric types only if the enum type \
     is unit-only or field-less";
+
+const OF_TYPE: &str = "type-specific metadata";
 
 /// Where a cast stands in the text.
 struct Place {
@@ -94,8 +97,9 @@ impl Fx<'_> {
         let place = self.place_of_cast(start);
         let e = self.error_of_cast(self.sh(from), self.sh(to), start, place.as_ref());
         match place {
-            Some(place) => e.marking(Extent::UpTo(place.end)).raise(),
-            None => e.raise(),
+            // Else it is told of the type.
+            Some(place) if e.tok == start => e.marking(Extent::UpTo(place.end)).raise(),
+            _ => e.raise(),
         }
     }
 
@@ -203,6 +207,35 @@ impl Fx<'_> {
             return invalid().help("cast through an integer first");
         }
         let is_target = is_int(to) || is_float(to) || is_pointer(to) || matches!(self.lk_any(to), Lt::FnPtr(..));
+        if let (true, Some((may_be, what))) =
+            (is_int(from) || matches!(self.lk_any(from), Lt::IntVar), self.metadata_of(to))
+        {
+            let at = place.map_or(start, |p| p.word + 1);
+            let e = CompileError::new(at, format!("cannot cast `{a}` to a pointer that {may_be} wide"))
+                .with_code(606)
+                .marking(Extent::Type)
+                .label(format!("creating a `{b}` requires both an address and {what}"));
+            let inner = self.sh(self.der(to).1);
+            let is_param = inner.wrapping_sub(t::PARAM0) < t::NPARAM;
+            return if is_param {
+                let param = self.tn(inner);
+                e.note(format!("the type parameter `{param}` is not known to be `Sized`, so this pointer may be wide"))
+            } else {
+                e
+            };
+        }
+        if is_int(to) && self.metadata_of(from).is_some() {
+            return invalid().help("cast through a thin pointer first");
+        }
+        let is_thin = is_pointer(from) && self.metadata_of(from).is_none();
+        if is_thin && self.metadata_of(to).is_some() {
+            return CompileError::new(start, format!("cannot cast thin pointer `{a}` to wide pointer `{b}`"))
+                .with_code(607);
+        }
+        let of_type = |ty: Ty| self.metadata_of(ty).is_some_and(|(_, what)| what == OF_TYPE);
+        if is_pointer(from) && is_pointer(to) && (of_type(from) || of_type(to)) {
+            return invalid().note("the pointers may have different metadata");
+        }
         if is_target && (is_plain || is_fn) || is_reference(from) && is_pointer(to) {
             return invalid();
         }
@@ -237,6 +270,28 @@ impl Fx<'_> {
             });
         }
         e
+    }
+
+    /// What the raw pointer `ptr` has besides its address, and whether it "is" so or "may be". None if it is thin.
+    fn metadata_of(&self, ptr: Ty) -> Option<(&'static str, &'static str)> {
+        let (kind, inner) = self.der(ptr);
+        if kind <= MUTREF {
+            return None;
+        }
+        let mut end = self.sh(inner);
+        while end & LOCAL == 0 && mods(end) == 0 && end >= t::NPRIM && self.g.tail(end) == OPEN_TAIL {
+            end = self.g.tail_type(end);
+        }
+        let has_tail = |tail: u8| end & LOCAL == 0 && mods(end) == 0 && end >= t::STR && self.g.tail(end) == tail;
+        if self.dynamic(end) || has_tail(DYN_TAIL) {
+            Some(("is", "a vtable"))
+        } else if end == t::STR || matches!(self.lk_any(end), Lt::Slice(_)) || has_tail(LEN_TAIL) {
+            Some(("is", "a length"))
+        } else if self.may_open(end) || !self.opaque_sized(end) {
+            Some(("may be", OF_TYPE))
+        } else {
+            None
+        }
     }
 
     /// Is there an `impl From<from> for to`?

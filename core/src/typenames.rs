@@ -280,6 +280,21 @@ impl G {
         let all: Vec<String> = (0..names.0).map(lifetime).collect();
         (format!("for<{}> ", all.join(", ")), signature)
     }
+    /// Is there a `?Sized` among the bounds of the `impl` at `at`?
+    fn is_relaxed_opaque(&self, at: u32) -> bool {
+        let Ok(end) = guard(|| self.skip_ty(at)) else {
+            return false;
+        };
+        let mut q = at + 1;
+        while q < end && !self.relaxing(q) {
+            q = match self.tok(q) & 63 {
+                k::LT => self.skip_angles(q),
+                k::LP | k::LB => q + (self.tok(q) >> 6) + 1,
+                _ => q + 1,
+            };
+        }
+        q < end
+    }
     /// `impl Iterator<Item = u8> + Clone`: the opaque type `item` with the arguments `args` of its fn.
     pub fn name_of_opaque(&self, item: u32, args: Ty) -> String {
         if self.style() == Style::Plain {
@@ -315,7 +330,11 @@ impl G {
             }
             args => format!("{name}<{}>", args.join(", ")),
         };
-        let names: Vec<String> = names.iter().map(one).collect();
+        let mut names: Vec<String> = names.iter().map(one).collect();
+        let is_sized = |bound: &Bound| bound.tr == self.lang[La::TSIZED as usize];
+        if self.is_relaxed_opaque(item.tok) && !bounds.iter().any(is_sized) {
+            names.push("?Sized".into());
+        }
         if names.is_empty() {
             "impl Sized".into()
         } else {
