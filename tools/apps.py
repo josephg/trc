@@ -17,7 +17,8 @@
     tools/apps.py table [-O]             writes them into tests/apps-results.tsv: causes, with who has them, and programs
     tools/apps.py why COMPILER NAME [-O]  builds one app with COMPILER in work/why-NAME, which stays, and prints all that it says
     tools/apps.py again COMPILER NAME [CRATE..]  after `why`: only the crates that failed, each by itself
-    tools/apps.py one ..                 one program: what `run` starts, through `busy` where there is that
+    tools/apps.py some ..                what `run` starts, through `busy` where there is that: programs one after the other, for some minutes
+    tools/apps.py one ..                 one program: what `some` starts
 
 For the machine for tests. Each is built with all its programs, examples and tests, once with rustc and once with COMPILER. What
 rustc builds, COMPILER must; a test that passes with rustc must pass; and the commands of the list must print the same. What
@@ -47,6 +48,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 import traceback
@@ -67,7 +69,7 @@ FREE = 70 << 30  # so many bytes stay free on the disk
 BUILD_SECONDS = 1800
 OUR_SECONDS = 300  # a build of ours: the longest takes a minute, and one that hangs must not hold up the machine
 ONE_SECONDS = 3600
-SHORT_SECONDS = 300  # enough for most programs, and `busy` lets what is as short as that fill gaps
+SHARE_SECONDS = 240  # so long a job of the queue begins further programs: with one for each they waited ten times as long as they took
 # A crate may take our compiler so many times the processor time of the last run, or of rustc if there was none, but always these seconds.
 TIMES, LEAST = 3, 10
 JOBS = "8"
@@ -99,7 +101,8 @@ again="$(dirname "$0")/failed/$2-$$.sh"
 exit $code''')
 
 KEPT = 2  # another number if what is kept, or how rustc is called, changes: then nothing old counts
-ASKED = "APPS_ASKED"  # when `run` asked `busy` for a program
+ASKED = "APPS_ASKED"  # when `run` asked `busy` for a job
+REPORT = "== done: "  # begins the lines that `some` writes for `run`
 
 App = collections.namedtuple("App", "name version features commands")
 
@@ -681,21 +684,87 @@ def is_done(app, args):
     return bool(known) and known["app"] == line_of(app) and (known["verdict"] == "out" or known["compiler"] == args.key and (not args.engine or known.get("engine", {}).get("compiler") == args.engine_key))
 
 
-def start(app, args):
-    """Compares one app in a process of its own, behind other work of the machine."""
+def take(file):
+    """The next line of the list that all jobs of a run share, or nothing."""
+    with open(file, "r+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        first, _, rest = f.read().partition("\n")
+        f.seek(0)
+        f.write(rest)
+        f.truncate()
+    return first
+
+
+def some(args):
+    """Compares programs of the list, one after the other, until the job is old enough. After each it says so to `run`."""
+    started = time.time()
+    while time.time() - started < SHARE_SECONDS and (line := take(args.list)):
+        app = read_app(line)
+        print(f"== {app.name} {app.version}", flush=True)
+        problem = compare_apart(app, args)
+        print(f"{REPORT}{json.dumps([app.name, problem])}", flush=True)
+        os.environ[ASKED] = str(time.time())  # only the first one has waited
+
+
+def options(args):
+    return [*(["-O"] if args.O else []), *(["--keep"] if args.keep else []), *(["--fresh"] if args.fresh else []), *(["--unchecked"] if args.unchecked else []), *(["--engine", args.engine] if args.engine else [])]
+
+
+def compare_apart(app, args):
+    """Compares one app in a process of its own; what went wrong with that, or nothing."""
     if shutil.disk_usage(APPS).free < FREE:
         return "no room on the disk"
     version, said = fetch(app.name, f"={app.version}")
     if not version:
         return said.strip()[-300:]
-    command = [sys.executable, os.path.abspath(__file__), "one", args.compiler, line_of(app), args.key, *(["-O"] if args.O else []), *(["--keep"] if args.keep else []), *(["--fresh"] if args.fresh else []), *(["--unchecked"] if args.unchecked else []), *(["--engine", args.engine] if args.engine else [])]
-    environment = {**os.environ, "CORES": JOBS, "LATER": os.environ.get("LATER", "1")}
-    for seconds in (SHORT_SECONDS, ONE_SECONDS) if os.path.exists(BUSY) else (None,):
-        limited = [BUSY, "timeout", str(seconds), *command] if seconds else command
-        done = subprocess.run(limited, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, env={**environment, ASKED: str(time.time())})
-        if done.returncode != 124:
-            break
-    return "" if done.returncode == 0 else f"apps.py ends with {done.returncode}: {(done.stdout + done.stderr)[-600:]}"
+    command = [sys.executable, os.path.abspath(__file__), "one", args.compiler, line_of(app), args.key, *options(args)]
+    one_app = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", stdin=subprocess.DEVNULL)
+    late = threading.Timer(ONE_SECONDS, one_app.terminate)
+    late.start()
+    last = collections.deque(maxlen=12)
+    for text in one_app.stdout:
+        last.append(text)
+        print(text, end="", flush=True)
+    late.cancel()
+    code = one_app.wait()
+    return "" if code == 0 else f"apps.py ends with {code}: {''.join(last)[-600:]}"
+
+
+def job(args, todo, tell):
+    """One job of the queue behind the other work of the machine. Calls `tell` for each program that is done, and returns their number."""
+    command = [sys.executable, os.path.abspath(__file__), "some", args.compiler, todo, args.key, *options(args)]
+    environment = {**os.environ, "CORES": JOBS, "LATER": os.environ.get("LATER", "1"), ASKED: str(time.time())}
+    at_work = subprocess.Popen([*([BUSY] if os.path.exists(BUSY) else []), *command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", stdin=subprocess.DEVNULL, env=environment)
+    count, last = 0, collections.deque(maxlen=12)
+    for text in at_work.stdout:
+        if text.startswith(REPORT):
+            tell(*json.loads(text[len(REPORT) :]))
+            count += 1
+        last.append(text)
+    if at_work.wait() != 0:
+        print(f"a job ended with {at_work.returncode}: {''.join(last)[-600:]}", flush=True)
+    return count
+
+
+def compare_all(wanted, args):
+    """Has jobs compare all of `wanted`: {name: what went wrong with that, or nothing}. One that a job took and then did not tell of is not in it."""
+    todo, told, lock = f"{APPS}/todo", {}, threading.Lock()
+    with open(todo, "w") as f:
+        f.writelines(line_of(app) + "\n" for app in wanted)
+    apps = {app.name: app for app in wanted}
+
+    def tell(name, problem):
+        with lock:
+            told[name] = problem
+            print(f"{name}: {problem}" if problem else summary(apps[name], read_result(apps[name], args)), flush=True)
+
+    def work(_):
+        while os.path.getsize(todo) and job(args, todo, tell):
+            pass
+
+    with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
+        list(pool.map(work, range(args.j)))
+    return told
 
 
 def key_of(compiler):
@@ -725,19 +794,15 @@ def run(args):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         sys.exit(f"apps.py: another run is at work in {APPS}")
-    for compiler in {args.compiler, args.engine or args.compiler}:
+    for compiler in dict.fromkeys([args.compiler, args.engine or args.compiler]):
         make_images(compiler)
     if args.engine:
         oneprocess.make_images(args.engine, f"{APPS}/work/engine-images")
     apps = [app for app in read_list() if not args.names or app.name in args.names]
     wanted = [app for app in apps if args.again or not is_done(app, args)]
     print(f"{len(wanted)} of {len(apps)} to do", flush=True)
-    problems = []
-    with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
-        for app, problem in zip(wanted, pool.map(lambda app: start(app, args), wanted)):
-            if problem:
-                problems.append(f"{app.name}: {problem}")
-            print(problems[-1] if problem else summary(app, read_result(app, args)), flush=True)
+    told = compare_all(wanted, args)
+    problems = [f"{app.name}: {told.get(app.name, 'its job ended before it')}" for app in wanted if told.get(app.name, "lost")]
     show_results(args)
     if problems:
         sys.exit(f"\napps.py: {len(problems)} of {len(wanted)} were NOT compared:\n" + "\n".join(problems))
@@ -918,13 +983,14 @@ def parse():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("add").add_argument("names", nargs="+")
-    running, showing, single = actions.add_parser("run"), actions.add_parser("show"), actions.add_parser("one")
+    running, showing, single, several = actions.add_parser("run"), actions.add_parser("show"), actions.add_parser("one"), actions.add_parser("some")
     running.add_argument("compiler")
     running.add_argument("names", nargs="*")
     running.add_argument("-j", type=int, default=3)
     running.add_argument("--again", action="store_true")
     for name in ("compiler", "line", "key"):
         single.add_argument(name)
+        several.add_argument("list" if name == "line" else name)
     showing.add_argument("compiler", nargs="?")
     writing = actions.add_parser("table")
     asking = actions.add_parser("why")
@@ -938,11 +1004,11 @@ def parse():
     repeating.add_argument("name")
     repeating.add_argument("crates", nargs="*")
     repeating.add_argument("--length", type=int, default=3000)
-    for each in (running, single):
+    for each in (running, single, several):
         each.add_argument("--keep", action="store_true")
         each.add_argument("--fresh", action="store_true")
         each.add_argument("--engine")
-    for each in (running, showing, writing, single):
+    for each in (running, showing, writing, single, several):
         each.add_argument("-O", action="store_true")
         each.add_argument("--unchecked", action="store_true")
     for each in (running, showing):
@@ -956,7 +1022,7 @@ def main():
         os.makedirs(f"{APPS}/work", exist_ok=True)
         add(args.names)
     else:
-        {"run": run, "one": one, "show": show, "table": write_table, "why": why, "again": again}[args.action](args)
+        {"run": run, "some": some, "one": one, "show": show, "table": write_table, "why": why, "again": again}[args.action](args)
 
 
 if __name__ == "__main__":

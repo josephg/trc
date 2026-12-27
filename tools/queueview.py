@@ -244,6 +244,18 @@ def phase(now, running, timings, done):
     return ("Running tests" if running else "Idle"), ([[f"{len(running)} job{'s' * (len(running) > 1)}"]] if running else []) + [wait]
 
 
+measured = [0.0, 0.0, 0.0]  # time, processor time until then, cores at work since the time before
+
+
+def at_work():
+    """How many cores of the machine are at work."""
+    ticks = [int(n) for n in read("/proc/stat").split("\n", 1)[0].split()[1:9]]
+    now, busy = time.time(), (sum(ticks) - ticks[3] - ticks[4]) / os.sysconf("SC_CLK_TCK")
+    if now - measured[0] > 1.5:
+        measured[:] = now, busy, (busy - measured[1]) / (now - measured[0])
+    return measured[2]
+
+
 def state():
     now, alive = time.time(), scripts()
     started, done = logged()
@@ -278,19 +290,19 @@ def state():
         lines[-1:] = ([] if lines[-1:] == [["no benchmark is waiting"]] else lines[-1:]) + [[f"{len(old)} benchmark{'s wait' if len(old) > 1 else ' waits'} by the old rule, which has no 20 minutes"]]
     memory = {k: int(v) / 1048576 for k, v in re.findall(r"(\w+):\s+(\d+) kB", read("/proc/meminfo"))}
     cores = os.cpu_count()
-    used = min(cores, sum(r["cores"] for r in running))
+    used = sum(r["cores"] for r in running)
     first = next((w for w in waiting if w["cores"]), None)
     why = ""
     if title in ("Running tests", "Idle") and waiting + timings:
         if running and timings and holds(timings[0]["pid"], "gate.lock"):
             why = "A benchmark holds new jobs back for a minute, in case the machine gets free."
         elif first and first["cores"] > cores - used:
-            why = f"The first in line needs {first['cores']} cores, {cores - used} of {cores} are free. "
-            why += "Others that fit go ahead until it has waited for 5 minutes." if now - first["arrived"] < FILL else f"All wait for that, and it for {running[0]['who']}, {running[0]['short'][:60]}." if running else ""
+            why = f"Jobs have asked for {used} cores, the first in line for {first['cores']} more. Up to {cores * 3 // 2} are given out while no more than {cores * 26 // 32} are at work, one job after the other. "
+            why += "Others that fit go ahead until it has waited for 5 minutes." if now - first["arrived"] < FILL else f"All wait for that; the longest running is {running[0]['who']}, {running[0]['short'][:60]}." if running else ""
         elif running and memory["MemAvailable"] < 12:
             why = "Less than 12 GB of memory are free. Nothing new starts until there are."
     disks = {d: shutil.disk_usage(d).free / 2**30 for d in ("/scratch", "/home") if os.path.isdir(d)}
-    return dict(now=now, host=os.uname().nodename, many=runs, title=title, lines=lines, running=running, waiting=timings + waiting + pausing, why=why, cores=cores, used=used,
+    return dict(now=now, host=os.uname().nodename, many=runs, title=title, lines=lines, running=running, waiting=timings + waiting + pausing, why=why, cores=cores, used=used, busy=at_work(),
                 load=os.getloadavg()[0], free=memory["MemAvailable"], memory=memory["MemTotal"], disks=disks, done=done)
 
 
@@ -344,7 +356,7 @@ setInterval(head, 1000)
 const waited = j => "waited " + span(j.start - j.arrived)
 function draw() {
   $("host").textContent = "Queue of " + s.host; document.title = s.title + " - " + s.host; head()
-  $("machine").textContent = `${s.used} of ${s.cores} cores in use, load ${s.load.toFixed(1)}, ${s.free.toFixed(0)} of ${s.memory.toFixed(0)} GB memory free, ` + Object.entries(s.disks).map(([d, g]) => `${d} ${g.toFixed(0)} GB free`).join(", ")
+  $("machine").textContent = `${s.busy.toFixed(0)} of ${s.cores} cores at work, jobs have asked for ${s.used}, load ${s.load.toFixed(1)}, ${s.free.toFixed(0)} of ${s.memory.toFixed(0)} GB memory free, ` + Object.entries(s.disks).map(([d, g]) => `${d} ${g.toFixed(0)} GB free`).join(", ")
   $("r").textContent = `Running (${s.running.length})`; $("w").textContent = `Waiting (${s.waiting.length})`; $("why").textContent = s.why
   $("m").textContent = s.many.length ? "Runs over many programs" : ""
   show("many", s.many, j => [`${j.done} of ${j.total || "?"}`, "for " + span(s.now - j.start) + (left(j) && ", " + left(j)) + ", " + Object.entries(j.counts).map(([k, n]) => n + " " + k).join(", ")])
