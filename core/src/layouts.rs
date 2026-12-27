@@ -474,7 +474,7 @@ impl G {
     #[cold]
     pub fn unlaid(&self, l: &[Ty]) {
         for &t in l {
-            self.set_gp(t, self.gp(t) | 64);
+            self.set_nature(t, self.nature(t).and(Nature::CLOSURE));
         }
         // And of all that was made of them.
         for t in (self.base.tys..self.tys.len() as u32).map(Ty::at) {
@@ -482,7 +482,7 @@ impl G {
                 self.tylist
                     .slice(a as usize, n as usize)
                     .iter()
-                    .fold(0, |x, t| x | self.gp(t.base()))
+                    .fold(Nature::NONE, |x, t| x.and(self.nature(t.base())))
             };
             let x = match self.tys[t] {
                 Tk::Array(e, _)
@@ -491,13 +491,13 @@ impl G {
                 | Tk::FnPtr(e, _)
                 | Tk::Dyn(_, e, _)
                 | Tk::FnDef(_, e)
-                | Tk::Proj(_, e) => self.gp(e.base()),
+                | Tk::Proj(_, e) => self.nature(e.base()),
                 Tk::Tuple(a, n) => list(a, n),
-                Tk::App(d, a, n) => list(a, n) | self.gp(self.adts[d].ty.base()),
-                _ => 0,
+                Tk::App(d, a, n) => list(a, n).and(self.nature(self.adts[d].ty.base())),
+                _ => Nature::NONE,
             };
-            if x & 64 != 0 {
-                self.set_gp(t, self.gp(t) | 64);
+            if x.has_any(Nature::CLOSURE) {
+                self.set_nature(t, self.nature(t).and(Nature::CLOSURE));
             }
         }
     }

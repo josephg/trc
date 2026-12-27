@@ -658,7 +658,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         lay: fresh(job, LOCAL as usize),
         tylist: Hot(fresh(job, cap * 2)),
         tymap: Default::default(),
-        gp: fresh(job, LOCAL as usize),
+        natures: fresh(job, LOCAL as usize),
         found: fresh(job, LOCAL as usize),
         offs: fresh(job, 1 << 26),
         shapes: fresh(job, 1 << 24),
@@ -1497,7 +1497,7 @@ fn builtin(g: &G) {
     g.names.get_mut().reserve(16);
     for _ in 0..t::NPRIM {
         g.tys.push(Tk::Prim);
-        g.gp.push(0);
+        g.natures.push(Nature::NONE);
     }
     for (sz, kd) in [
         (0, 0),
@@ -1527,7 +1527,7 @@ fn builtin(g: &G) {
     }
     for i in 0..t::NPARAM {
         g.tys.push(Tk::Param(i));
-        g.gp.push(1);
+        g.natures.push(Nature::PARAM);
         g.lay.push(Layout { size: u32::MAX, lg: 0, kind: 0 }.pack());
     }
     g.modules.push(Module::default());

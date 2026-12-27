@@ -464,7 +464,7 @@ fn tables(g: &G, nsym: usize) -> Vec<(*mut u8, usize)> {
         t(&g.cands, g.cands.len()),
         t(&g.tys, nt),
         t(&g.tylist, g.tylist.len()),
-        t(&g.gp, nt),
+        t(&g.natures, nt),
         t(&g.lay, nt),
         t(&g.found, nt),
         t(&g.offs, g.offs.len()),
@@ -504,7 +504,7 @@ const NAMES: [&str; 41] = [
     "cands",
     "tys",
     "tylist",
-    "gp",
+    "natures",
     "lay",
     "found",
     "offs",
@@ -527,7 +527,7 @@ const NAMES: [&str; 41] = [
     "text",
     "tokens",
     "side",
-    "marks",
+    "natures",
 ];
 /// Behind the tables: text, tokens, their side words, `Syms::blocks`.
 const TEXT: usize = 37;
@@ -642,31 +642,33 @@ fn close(g: &G) {
             && matches!(g.consts[ConstId::at(i.a)].name, s::UNDERSCORE | s::REF)
     };
     g.cbodies.lock().unwrap().retain(|_, k| !k.insts.iter().any(forgotten));
-    let gp = |t: Ty| {
+    let hides = |t: Ty| {
         if t == Ty::NONE || !t.base().is_row() {
-            0
+            false
         } else {
-            g.gp.raw_get(t.base()) & 128
+            g.natures.raw_get(t.base()).has_any(Nature::HIDDEN)
         }
     };
     for t in (b.tys..g.tys.len() as u32).map(Ty::at) {
-        let list = |a: u32, n: u32| g.tylist.slice(a as usize, n as usize).iter().fold(0, |x, t| x | gp(*t));
-        let adt = |a: AdtId| if g.adts[a].vis != 0 { 128 } else { 0 };
+        let list = |a: u32, n: u32| g.tylist.slice(a as usize, n as usize).iter().any(|t| hides(*t));
+        let adt = |a: AdtId| g.adts[a].vis != 0;
         let h = match g.tys[t] {
             Tk::Struct(a) | Tk::Enum(a) => adt(a),
-            Tk::App(a, s, n) => adt(a) | list(s, n),
+            Tk::App(a, s, n) => adt(a) || list(s, n),
             Tk::Tuple(s, n) => list(s, n),
-            Tk::Array(e, n) => gp(e) | n.ty().map_or(0, gp),
+            Tk::Array(e, n) => hides(e) || n.ty().is_some_and(hides),
             Tk::Slice(e)
             | Tk::Ptr(e)
             | Tk::FnPtr(e, _)
             | Tk::Proj(_, e)
             | Tk::FnDef(_, e)
             | Tk::Closure(_, e)
-            | Tk::Dyn(_, e, _) => gp(e),
-            _ => 0,
+            | Tk::Dyn(_, e, _) => hides(e),
+            _ => false,
         };
-        g.gp.set(t, g.gp.raw_get(t) & !(128 | 4 | 8 | 16) | h);
+        let forgotten = Nature::HIDDEN.and(Nature::ASKED).and(Nature::IS_COPY).and(Nature::IS_CLONE);
+        g.natures
+            .set(t, g.natures.raw_get(t).without(forgotten).and(Nature::HIDDEN.when(h)));
     }
     for i in b.fns.run((g.fns.len() - b.fns.row()) as u32) {
         let f = g.fns.at(i);
@@ -675,7 +677,7 @@ fn close(g: &G) {
                 .slice(f.params as usize, f.nparams as usize)
                 .iter()
                 .chain([&f.ret])
-                .any(|t| gp(*t) != 0)
+                .any(|t| hides(*t))
         {
             f.vis |= LEAK;
         }
@@ -684,7 +686,7 @@ fn close(g: &G) {
         let a = g.adts[a];
         for f in a.f0..a.f0 + a.nf {
             let f = g.fields.at(f as usize);
-            if gp(f.ty) != 0 {
+            if hides(f.ty) {
                 f.vis |= LEAK;
             }
         }

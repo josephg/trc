@@ -304,22 +304,87 @@ pub fn res(g: &G, lt: &[Ty], t: Ty) -> Ty {
     }
 }
 
+/// What is known of a type by what it is made of, a bit for each.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct Nature(u8);
+impl Nature {
+    pub const NONE: Nature = Nature(0);
+    /// A generic parameter occurs in it.
+    pub const PARAM: Nature = Nature(1);
+    /// See `G::canon`.
+    pub const CANON: Nature = Nature(1 << 1);
+    /// The next two are known, see `G::builtin`.
+    pub const ASKED: Nature = Nature(1 << 2);
+    pub const IS_COPY: Nature = Nature(1 << 3);
+    pub const IS_CLONE: Nature = Nature(1 << 4);
+    /// A `Tk::Proj` is in it.
+    pub const PROJ: Nature = Nature(1 << 5);
+    /// A closure is in it, or something else whose layout is not known while bodies are read.
+    pub const CLOSURE: Nature = Nature(1 << 6);
+    /// A struct or enum is in it that is not visible in the whole crate.
+    pub const HIDDEN: Nature = Nature(1 << 7);
+    /// What holds for a type if it does for a part of it.
+    pub const OF_PARTS: Nature = Self::PARAM.and(Self::PROJ).and(Self::CLOSURE).and(Self::HIDDEN);
+    #[inline(always)]
+    pub const fn and(self, more: Nature) -> Nature {
+        Nature(self.0 | more.0)
+    }
+    /// Those of them that are among `these`.
+    #[inline(always)]
+    pub const fn only(self, these: Nature) -> Nature {
+        Nature(self.0 & these.0)
+    }
+    #[inline(always)]
+    pub const fn without(self, these: Nature) -> Nature {
+        Nature(self.0 & !these.0)
+    }
+    /// `builtins` has a bit for each builtin trait that it has, as `Adt::derive`.
+    #[inline]
+    pub fn asked(builtins: u8) -> Nature {
+        Self::ASKED
+            .and(Self::IS_COPY.when(builtins >> COPY.bits() & 1 != 0))
+            .and(Self::IS_CLONE.when(builtins >> CLONE.bits() & 1 != 0))
+    }
+    /// Has it `COPY` or `CLONE`, if that was asked before?
+    #[inline(always)]
+    pub fn has_builtin(self, tr: TraitId) -> Option<bool> {
+        let bit = if tr == COPY { Self::IS_COPY } else { Self::IS_CLONE };
+        self.has_any(Self::ASKED).then_some(self.has_any(bit))
+    }
+    #[inline(always)]
+    pub const fn when(self, holds: bool) -> Nature {
+        Nature(if holds { self.0 } else { 0 })
+    }
+    #[inline(always)]
+    pub const fn has_any(self, of: Nature) -> bool {
+        self.0 & of.0 != 0
+    }
+    #[inline(always)]
+    pub const fn has_all(self, of: Nature) -> bool {
+        self.0 & of.0 == of.0
+    }
+}
+crate::zeroed_by! {
+    Nature = Nature::NONE;
+}
+
 impl G {
     pub fn intern(&self, k: Tk) -> Ty {
         Ty::at(self.tymap.get(
             Bh.hash_one(k),
             |t| self.tys[Ty::at(t)] == k,
             || {
-                let gp = match k {
-                    Tk::Array(e, n) => (self.gp(e.base()) | n.ty().map_or(0, |n| self.gp(n.base()))) & 225,
-                    Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.gp(e.base()) & 225,
+                let nature = match k {
+                    Tk::Array(e, n) => n.ty().map_or(Nature::NONE, |n| self.of_part(n)).and(self.of_part(e)),
+                    Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.of_part(e),
                     // What `impl Trait` in the result of a fn is, is known late, as what a closure is.
-                    Tk::FnDef(f, e) => self.gp(e.base()) & 225 | ((self.fns[f].opaques.is_some()) as u8) << 6,
-                    Tk::Proj(i, e) => self.gp(e.base()) & 193 | if self.opaque(i) { 33 } else { 32 },
-                    Tk::Closure(_, e) => self.gp(e.base()) & 161 | 64,
-                    _ => 0,
+                    Tk::FnDef(f, e) => self.of_part(e).and(Nature::CLOSURE.when(self.fns[f].opaques.is_some())),
+                    Tk::Proj(i, e) => self.of_part(e).and(Nature::PROJ).and(Nature::PARAM.when(self.opaque(i))),
+                    Tk::Closure(_, e) => self.of_part(e).and(Nature::CLOSURE),
+                    _ => Nature::NONE,
                 };
-                self.new_ty(k, gp).bits()
+                self.new_ty(k, nature).bits()
             },
         ))
     }
@@ -376,22 +441,22 @@ impl G {
             Length::Type(t) => self.num(t) as u64,
         }
     }
-    /// Several threads may be here: elements of `tys`, `lay` and `gp` are claimed first and published by `tymap`.
-    pub fn new_ty(&self, k: Tk, gp: u8) -> Ty {
+    /// Several threads may be here: elements of `tys`, `lay` and `natures` are claimed first and published by `tymap`.
+    pub fn new_ty(&self, k: Tk, nature: Nature) -> Ty {
         let t = self.tys.extend(&[k]);
         if t.0 >= LOCAL - 1 {
             fail(0, "too many types");
         }
-        self.set_ty(t, k, gp);
+        self.set_ty(t, k, nature);
         t
     }
     /// The type of struct or enum `a`, whose number is `t`.
     pub fn new_adt(&self, t: Ty, a: AdtId, is_enum: bool, vis: u32) {
         let k = if is_enum { Tk::Enum(a) } else { Tk::Struct(a) };
         self.tys.set(t, k);
-        self.set_ty(t, k, (!self.open(vis) as u8) << 7);
+        self.set_ty(t, k, Nature::HIDDEN.when(!self.open(vis)));
     }
-    fn set_ty(&self, t: Ty, k: Tk, gp: u8) {
+    fn set_ty(&self, t: Ty, k: Tk, nature: Nature) {
         self.lay.publish(
             t,
             match k {
@@ -399,41 +464,48 @@ impl G {
                 _ => UNSET.pack(),
             },
         );
-        self.set_gp(t, gp);
+        self.set_nature(t, nature);
     }
     #[inline]
-    pub fn gp(&self, t: Ty) -> u8 {
-        unsafe { AtomicU8::from_ptr(self.gp.spot(t)).load(Relaxed) }
+    pub fn nature(&self, t: Ty) -> Nature {
+        // SAFETY: the row stays where it is, and `Nature` is a `u8`.
+        Nature(unsafe { AtomicU8::from_ptr(self.natures.spot(t).cast()).load(Relaxed) })
     }
-    pub fn set_gp(&self, t: Ty, b: u8) {
-        unsafe { AtomicU8::from_ptr(self.gp.spot(t)).store(b, Relaxed) }
+    pub fn set_nature(&self, t: Ty, nature: Nature) {
+        // SAFETY: as in `nature`.
+        unsafe { AtomicU8::from_ptr(self.natures.spot(t).cast()).store(nature.0, Relaxed) }
+    }
+    /// What a type has by its part `t`.
+    #[inline]
+    fn of_part(&self, t: Ty) -> Nature {
+        self.nature(t.base()).only(Nature::OF_PARTS)
     }
     /// Does a generic parameter occur in this (global) type?
     #[inline]
     pub fn hasp(&self, t: Ty) -> bool {
-        self.gp(t.base()) & 1 != 0
+        self.nature(t.base()).has_any(Nature::PARAM)
     }
     /// Neither a parameter nor a closure occurs in it: the layout can be computed while bodies are checked.
     #[inline]
     pub fn plain(&self, t: Ty) -> bool {
-        self.gp(t.base()) & 65 == 0
+        !self.nature(t.base()).has_any(Nature::PARAM.and(Nature::CLOSURE))
     }
     /// Does an associated type occur in this (global) type?
     #[inline]
     pub fn hasj(&self, t: Ty) -> bool {
-        self.gp(t.base()) & 32 != 0
+        self.nature(t.base()).has_any(Nature::PROJ)
     }
     /// May `subst` change this (global) type?
     #[inline]
     pub fn hasv(&self, t: Ty) -> bool {
-        self.gp(t.base()) & 33 != 0
+        self.nature(t.base()).has_any(Nature::PARAM.and(Nature::PROJ))
     }
     /// Is this (global, pointer-free) type a tuple of, or a generic type applied to exactly the parameters `0..n`, as
     /// `Self` is in most impls? Substituting its arguments then changes nothing.
     #[inline]
     pub fn canon(&self, t: Ty) -> bool {
         debug_assert!(mods(t) == 0);
-        self.gp(t) & 2 != 0
+        self.nature(t).has_any(Nature::CANON)
     }
     pub fn intern_tuple(&self, l: &[Ty]) -> Ty {
         self.intern_list(None, l)
@@ -457,15 +529,17 @@ impl G {
             || {
                 let a = self.tylist.extend(l);
                 let canon = !l.is_empty() && l.iter().enumerate().all(|(i, t)| *t == Ty::param(i as u32));
-                let gp = l.iter().fold(0, |a, t| a | self.gp(t.base()) & 225)
-                    | (canon as u8) << 1
-                    | adt.map_or(0, |a| self.gp(self.adts[a].ty) & 192);
+                let own = adt.map_or(Nature::NONE, |a| self.nature(self.adts[a].ty));
+                let nature = l
+                    .iter()
+                    .fold(Nature::CANON.when(canon), |x, t| x.and(self.of_part(*t)))
+                    .and(own.only(Nature::CLOSURE.and(Nature::HIDDEN)));
                 self.new_ty(
                     match adt {
                         None => Tk::Tuple(a, l.len() as u32),
                         Some(adt) => Tk::App(adt, a, l.len() as u32),
                     },
-                    gp,
+                    nature,
                 )
                 .bits()
             },
@@ -612,7 +686,7 @@ impl G {
     /// Does a closure occur in this (global) type?
     #[inline]
     pub fn hasc(&self, t: Ty) -> bool {
-        self.gp(t.base()) & 64 != 0
+        self.nature(t.base()).has_any(Nature::CLOSURE)
     }
     pub fn proj(&self, it: ATyId, args: Ty) -> Ty {
         self.try_proj(it, args).unwrap_or_else(|| self.no_proj(it, args))

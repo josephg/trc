@@ -1103,10 +1103,8 @@ pub struct G {
     pub tys: Hot<Tk, Ty>,
     pub tylist: Hot<Ty>,
     pub tymap: crate::shared::One<Ids<16>>,
-    /// Per type: bit 0 if a generic parameter occurs in it, bit 1: see `canon`. Once bit 2 is set, 3 and 4 say if it is
-    /// `Copy`, `Clone`. Bit 5: contains a `Proj`. Bit 6: contains a closure. Bit 7: contains a struct or enum that is
-    /// not visible in the whole crate.
-    pub gp: VArr<u8, Ty>,
+    /// Per type: what is in it.
+    pub natures: VArr<Nature, Ty>,
     pub lay: VArr<u64, Ty>, // `Layout::pack`; computed on demand by any worker: only `publish` and `read`
     /// Per type, by what it is: of an `App`, a tuple or a closure with a layout where the offsets of its fields begin
     /// in `offs`, see `G::first_offset`; of a `Proj` what it was found to be, see `G::projected`.

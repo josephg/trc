@@ -197,9 +197,10 @@ impl G {
         if mods(t) != 0 {
             return self.deref(t).0 != MUTREF;
         }
-        let b = self.gp(t);
-        if b & 4 != 0 {
-            return b >> (3 + tr.bits()) & 1 != 0;
+        debug_assert!(tr == COPY || tr == CLONE);
+        let nature = self.nature(t);
+        if let Some(has) = nature.has_builtin(tr) {
+            return has;
         }
         let list = |a: u32, n: u32| {
             let (mut c, mut l) = (true, true);
@@ -254,7 +255,7 @@ impl G {
                 }
             }
         };
-        self.set_gp(t, b | 4 | r << 3); // racing workers write the same
+        self.set_nature(t, nature.and(Nature::asked(r))); // racing workers write the same
         r >> tr.bits() & 1 != 0
     }
     /// Does an impl say if `t` has `Copy` or `Clone`?

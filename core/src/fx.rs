@@ -24100,7 +24100,7 @@ impl<'g> Fx<'g> {
         }
         fun.nparams = n as u32;
         fun.params = base as u32;
-        let hid = |t: &Ty| !t.is_local() && g.gp(t.base()) & 128 != 0;
+        let hid = |t: &Ty| !t.is_local() && g.nature(t.base()).has_any(Nature::HIDDEN);
         if hid(&fun.ret) || out[base..].iter().any(hid) {
             self.leak(fun, &out[base..]);
         }
@@ -25163,7 +25163,7 @@ impl<'g> Fx<'g> {
         let mut own = None;
         for c in &self.b.gcalls {
             for t in &self.b.gargs[c.1 as usize..(c.1 + c.2) as usize] {
-                if self.g.gp(t.base()) & 128 != 0 {
+                if self.g.nature(t.base()).has_any(Nature::HIDDEN) {
                     self.see_arg(*t, c);
                 }
             }
