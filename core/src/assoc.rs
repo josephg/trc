@@ -1,7 +1,6 @@
 //! What associated types and opaque types (`impl Trait`) are, by impls, by bounds in scope, or by the compiler's own
 //! rules.
 use crate::{glob::*, lex::*};
-use std::sync::atomic::{AtomicU32, Ordering::*};
 
 impl G {
     /// Is that a type of a trait like `Pointee`, which does not wait for impls?
@@ -58,12 +57,12 @@ impl G {
     #[inline]
     fn projected(&self, p: Ty) -> Option<Ty> {
         debug_assert!(matches!(self.tys[p], Tk::Proj(..)));
-        Maybe::of_bits(self.found.read(p)).get()
+        Maybe::of_bits(self.found.row(p).get()).get()
     }
     #[inline]
     fn keep_projected(&self, p: Ty, is: Ty) {
         debug_assert!(matches!(self.tys[p], Tk::Proj(..)));
-        self.found.publish(p, Maybe::from(Some(is)).bits());
+        self.found.row(p).set(Maybe::from(Some(is)).bits());
     }
     /// Associated type `it` of concrete trait reference `args`, if there is an impl.
     pub fn try_proj(&self, it: ATyId, args: Ty) -> Option<Ty> {
@@ -203,28 +202,6 @@ impl G {
             t
         }
     }
-    /// `AType::hid` of an opaque type, while bodies are read: another thread may just be telling it.
-    pub fn hid_of(&self, it: ATyId) -> Maybe<Ty> {
-        Maybe::of_bits(self.hidden_in(it).load(Acquire))
-    }
-    pub fn set_hid(&self, it: ATyId, hid: Maybe<Ty>) {
-        self.hidden_in(it).store(hid.bits(), Release);
-    }
-    /// The same for `AType::end`.
-    pub fn end_of_opaque(&self, it: ATyId) -> Maybe<Ty> {
-        Maybe::of_bits(self.end_in(it).load(Acquire))
-    }
-    pub fn set_end(&self, it: ATyId, end: Maybe<Ty>) {
-        self.end_in(it).store(end.bits(), Release);
-    }
-    fn end_in(&self, it: ATyId) -> &AtomicU32 {
-        // SAFETY: the row stays where it is.
-        unsafe { AtomicU32::from_ptr(&raw mut (*self.atys.spot(it)).end as *mut u32) }
-    }
-    fn hidden_in(&self, it: ATyId) -> &AtomicU32 {
-        // SAFETY: the row stays where it is.
-        unsafe { AtomicU32::from_ptr(&raw mut (*self.atys.spot(it)).hid as *mut u32) }
-    }
     /// The type behind an opaque type with known arguments.
     #[cold]
     pub fn reveal(&self, it: ATyId, a: Ty) -> Ty {
@@ -245,11 +222,11 @@ impl G {
             if let Some(f) = f.filter(|f| *f < self.base.fns) {
                 crate::instances::ask_body(self, f);
             }
-            if self.hid_of(it).is_none() {
+            if self.atys[it].hid.get().is_none() {
                 crate::instances::ask_own(self, it);
             }
         });
-        let Some(hidden) = self.hid_of(it).get() else {
+        let Some(hidden) = self.atys[it].hid.get() else {
             fail(x.tok, "cannot resolve opaque type")
         };
         let level = Nest::on(&DEPTH);

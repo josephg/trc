@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """tests/all_errors.py COMPILER [FILE ..]: of the wrong programs in tests/all_errors every error is told, as by rustc.
 
-Code, first line and place of each are compared, and that is the same text with one thread and with eight. Of those in
+Code, first line and place of each are compared, and that is the same text with one thread and with eight, and when
+nothing is made but metadata, as in `cargo check`. Of those in
 tests/all_errors/whole the whole text is that of rustc, and with --error-format=json each field.
 In first_errors.txt each line is a program that is not finished: the whole text of its first error is that of rustc.
 """
@@ -31,13 +32,14 @@ OTHER_JSON = {
     "methods_and_bounds.rs",
 }
 sys.path.insert(0, str(HERE.parent / "tools"))
+import borrowcheck  # noqa: E402
 import json_messages  # noqa: E402
 import messages  # noqa: E402
 import rustversion  # noqa: E402
 
 
-# DERUST_BORROWCK=no tests all else: what tests/needs_borrowck.txt names has errors that only the borrow checker tells.
-WITHOUT = set((HERE / "needs_borrowck.txt").read_text().splitlines()) if os.environ.get("DERUST_BORROWCK") == "no" else set()
+# Where the borrow checker is off: what tests/needs_borrowck.txt names has errors that only it tells.
+WITHOUT = set() if borrowcheck.ON else set((HERE / "needs_borrowck.txt").read_text().splitlines())
 
 
 def said(command, source, directory):
@@ -55,6 +57,9 @@ def failure(compiler, source, directory):
     one, many = (said([compiler, "-j", threads], source, directory) for threads in ("1", "8"))
     if one != many:
         return f"with -j 1:\n{one}\nwith -j 8:\n{many}"
+    check = said([compiler, "--emit=metadata"], source, directory)
+    if check != one:
+        return f"a check says something else than a build:\n{difference(one, check)}"
     of_rustc = said(["rustc", f"+{rustversion.VERSION}"], source, directory)
     if source.parent.name == "whole":
         return difference(one, of_rustc) or difference_in_json(compiler, source)

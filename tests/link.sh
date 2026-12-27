@@ -51,18 +51,43 @@ for o in "-O2" "-O0" "-Os -fcommon"; do
   cc -fPIC $o -c s1.c s2.c s3.c && rm -f libst.a && ar rcs libst.a s3.o s2.o s1.o 2> /dev/null || { echo "BAD link: cc $o"; bad=1; }
   $D s.rs -L native=$T -o s; ok "static, $o" "$(./s)" "three two"
 done
-# On Linux a name that no library has is an error, as it is for a linker: else only the start of the program would tell. The arguments that allow it do.
+# A name that no library has is an error, as it is for a linker: else only the start of the program would tell. The arguments that allow it do.
+case $(uname) in Linux) allow="--unresolved-symbols=ignore-all -z,undefs"; warn=--warn-unresolved-symbols;; *) allow=-undefined,dynamic_lookup; warn=-undefined,warning;; esac
+echo 'extern "C" { fn nobody_has(); static NEITHER: i32; } mod m { pub fn by() { unsafe { super::nobody_has() } } } fn main() { m::by(); println!("{}", unsafe { NEITHER }); }' > un.rs
+$D un.rs -o un > un.said 2>&1; ok "undefined: error" "$? $(grep -cF -e 'error: undefined symbol: `nobody_has`' -e '--> un.rs:1:17' -e '`nobody_has` is referenced by `un::m::by`' -e 'undefined symbol: `NEITHER`' -e '`NEITHER` is referenced by `un::main`' un.said)" "1 5"
+for a in $allow $warn; do rm -f un; $D un.rs -C link-arg=-Wl,$a -o un > un.said 2>&1; ok "undefined: $a" "$? $(grep -c '^warning: undefined symbol' un.said) $(ls un)" "0 $([ $a = $warn ] && echo 2 || echo 0) un"; done
+sed 's/fn main/#[allow(dead_code)] pub fn main_/; s/$/ fn main() {}/' un.rs > never.rs; $D never.rs -o never && ./never; ok "undefined, but never called" $? 0
 if [ "$(uname)" = Linux ]; then
-  echo 'extern "C" { fn nobody_has(); static NEITHER: i32; } mod m { pub fn by() { unsafe { super::nobody_has() } } } fn main() { m::by(); println!("{}", unsafe { NEITHER }); }' > un.rs
-  $D un.rs -o un > un.said 2>&1; ok "undefined: error" "$? $(grep -cF -e 'error: undefined symbol: `nobody_has`' -e '--> un.rs:1:17' -e '`nobody_has` is referenced by `un::m::by`' -e 'undefined symbol: `NEITHER`' -e '`NEITHER` is referenced by `un::main`' un.said)" "1 5"
-  for a in --unresolved-symbols=ignore-all -z,undefs --warn-unresolved-symbols; do rm -f un; $D un.rs -C link-arg=-Wl,$a -o un > un.said 2>&1; ok "undefined: $a" "$? $(grep -c '^warning: undefined symbol' un.said) $(ls un)" "0 $([ $a = --warn-unresolved-symbols ] && echo 2 || echo 0) un"; done
-  sed 's/fn main/#[allow(dead_code)] pub fn main_/; s/$/ fn main() {}/' un.rs > never.rs; $D never.rs -o never && ./never; ok "undefined, but never called" $? 0
   # Newer than our table of names, which is that of glibc 2.17: the libraries of this machine know.
   echo 'extern "C" { fn gettid() -> i32; } fn main() { println!("{}", unsafe { gettid() } as u32 == std::process::id()); }' > tid.rs
   $D tid.rs -o tid; ok "a name of a newer libc" "$(./tid)" true
-  echo 'extern "C" { fn twice(x: i32) -> i32; fn thrice(x: i32) -> i32; } fn main() { println!("{}", unsafe { twice(1) + thrice(1) }); }' > dy2.rs
-  $D dy2.rs -L $T -ldy -o dy2 > un.said 2>&1; ok "undefined in a dynamic library" "$? $(grep -c 'error: undefined symbol: `thrice`' un.said) $(grep -c 'symbol: `twice`' un.said)" "1 1 0"
+else
+  # libSystem is no file, and the names of frameworks are in the SDK: also those that one hands on, and classes.
+  echo '#[link(name = "Foundation", kind = "framework")] extern "C" { fn CFAbsoluteTimeGetCurrent() -> f64; fn mach_absolute_time() -> u64; #[link_name = "OBJC_CLASS_$_NSString"] static STRING: u8; }
+  fn main() { unsafe { println!("{} {} {}", CFAbsoluteTimeGetCurrent() > 0.0, mach_absolute_time() > 0, &raw const STRING as usize != 0) } }' > fw.rs
+  $D fw.rs -o fw; ok "names of the system" "$(./fw)" "true true true"
+  sed 's/NSString/NSNoSuchClass/; s/fn mach_absolute_time/fn CFNoSuchThing(); fn mach_absolute_time/; s/unsafe {/unsafe { CFNoSuchThing();/' fw.rs > fw2.rs
+  $D fw2.rs -o fw2 > un.said 2>&1; ok "undefined in a framework" "$? $(grep -cF -e 'symbol: `CFNoSuchThing`' -e 'symbol: `OBJC_CLASS_$_NSNoSuchClass`' un.said)" "1 2"
 fi
+# For FreeBSD the names of its libraries are known everywhere: also private ones, and those of the libraries that std names in any case.
+echo 'extern "C" { fn openpty(); fn backtrace(); fn kvm_open(); fn __sys_read(); fn __error(); } fn main() { unsafe { openpty(); backtrace(); kvm_open(); __sys_read(); __error(); } }' > bsd.rs
+$D bsd.rs --target x86_64-unknown-freebsd -o bsd > un.said 2>&1; ok "names of FreeBSD" "$? $(grep -v '^derust: ' un.said) $(for l in util.so.9 execinfo.so.1 kvm.so.7 memstat.so.3; do grep -ac "lib$l" bsd; done | tr '\n' ' ')" "0  1 1 1 0 "
+$D un.rs --target x86_64-unknown-freebsd -o bsd > un.said 2>&1; ok "undefined for FreeBSD" "$? $(grep -c 'error: undefined symbol: `nobody_has`' un.said)" "1 1"
+# For macOS those of libSystem and iconv are known everywhere. Those of other libraries are in an SDK: here one made for this.
+mac() { SDKROOT=$1 $D $2 --target aarch64-apple-darwin -o mac > un.said 2>&1; echo "$? $(grep -v '^derust: ' un.said | grep -E '^(error|warning): undefined' | cut -d: -f1-3 | tr '\n' ' ')"; }
+echo '#[link(name = "iconv")] extern "C" { fn iconv_open(); } extern "C" { fn mach_absolute_time(); fn arc4random(); #[link_name = "realpath$DARWIN_EXTSN"] fn path(); fn _Unwind_Backtrace(); static environ: usize; }
+fn main() { unsafe { iconv_open(); mach_absolute_time(); arc4random(); path(); _Unwind_Backtrace(); println!("{}", environ); } }' > mac.rs
+ok "names of macOS" "$(mac '' mac.rs)" "0 "; ok "undefined for macOS" "$(mac '' un.rs)" '1 error: undefined symbol: `nobody_has` '
+echo '#[link(name = "CoreFoundation", kind = "framework")] extern "C" { fn CFAbsoluteTimeGetCurrent() -> f64; } fn main() { println!("{}", unsafe { CFAbsoluteTimeGetCurrent() }); }' > cf.rs
+sed 's/CFAbs/CFNoAbs/g' cf.rs > cf2.rs; F=System/Library/Frameworks/CoreFoundation.framework; mkdir -p sdk/usr/lib sdk/$F
+printf -- "--- !tapi-tbd\ntbd-version: 4\ntargets: [ arm64-macos ]\ninstall-name: '/usr/lib/libSystem.B.dylib'\n...\n" > sdk/usr/lib/libSystem.tbd
+printf -- "--- !tapi-tbd\ntbd-version: 4\ntargets: [ arm64-macos ]\ninstall-name: '/$F/Versions/A/CoreFoundation'\nexports:\n  - targets: [ arm64-macos ]\n    symbols: [ _CFAbsoluteTimeGetCurrent, _CFOther ]\n...\n" > sdk/$F/CoreFoundation.tbd
+ok "a framework in an SDK" "$(mac $T/sdk cf.rs) $(mac $T/sdk cf2.rs)" '0  1 error: undefined symbol: `CFNoAbsoluteTimeGetCurrent` '
+if [ "$(uname)" != Darwin ]; then
+  ok "a framework without an SDK" "$(mac '' cf.rs) $(grep -c 'of `/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation`, which may have it' un.said)" '0 warning: undefined symbol: `CFAbsoluteTimeGetCurrent`  1'
+fi
+echo 'extern "C" { fn twice(x: i32) -> i32; fn thrice(x: i32) -> i32; } fn main() { println!("{}", unsafe { twice(1) + thrice(1) }); }' > dy2.rs
+$D dy2.rs -L $T -ldy -o dy2 > un.said 2>&1; ok "undefined in a dynamic library" "$? $(grep -c 'error: undefined symbol: `thrice`' un.said) $(grep -c 'symbol: `twice`' un.said)" "1 1 0"
 # A fn that is never to be reached has no code, and its section is empty.
 echo 'void never(void) { __builtin_unreachable(); } static int one = 1; int first(int x) { if (x > 100) never(); return x + one; } void (*held)(void) = never;' > n1.c
 echo 'void never(void); int entry(int x) { extern int first(int); if (x == 77) never(); return first(x); }' > n2.c

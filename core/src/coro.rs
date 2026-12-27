@@ -1932,7 +1932,7 @@ impl Fx<'_> {
         self.b.params.push(l);
         let p = mk(LOC, l);
         let (c, args) = g.coro(t).unwrap();
-        let c = g.clos[c];
+        let c = g.clos[c].clone();
         let n = c.st;
         let sty = g.tylist.slice(c.caps as usize, c.ncaps as usize)[n as usize];
         let f = self.e1(op::FIELD, t, p, n);

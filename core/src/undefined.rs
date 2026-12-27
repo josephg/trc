@@ -1,6 +1,6 @@
 //! Names that a program imports and no library has. Without a linker nobody would say so before the program starts, and
-//! then it does not. What we know of the libraries: `elf::GLIBC` and `elf::FBSD`, the unwinder's fns, the files that
-//! `-l` names, and only for what is in none of these the libraries of this machine.
+//! then it does not. What we know of the libraries: `elf::GLIBC`, `elf::FBSD` and libsystem.txt, the unwinder's fns,
+//! the files that `-l` names, and only for what is in none of these the libraries or the SDK of this machine.
 use crate::{
     cg::{Gen, RelocTarget},
     glob::*,
@@ -43,7 +43,19 @@ const UNWINDER: [&str; 18] = [
 
 /// The C library, and the others that every program of rustc is linked with, but for libgcc_s.
 const OF_GLIBC: [&str; 6] = ["libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2", "librt.so.1", "libutil.so.1"];
-const OF_FREEBSD: [&str; 4] = ["libc.so.7", "libm.so.5", "libthr.so.3", "librt.so.1"];
+/// On FreeBSD also those that std and the crate libc name in any case.
+const OF_FREEBSD: [&str; 10] = [
+    "libc.so.7",
+    "libm.so.5",
+    "libthr.so.3",
+    "librt.so.1",
+    "libutil.so.9",
+    "libexecinfo.so.1",
+    "libkvm.so.7",
+    "libmemstat.so.3",
+    "libprocstat.so.1",
+    "libdevstat.so.7",
+];
 
 /// So many callers are told of each name.
 const CALLERS: usize = 3;
@@ -60,8 +72,37 @@ pub struct Code<'a, C> {
 pub fn check<C: Gen>(g: &G, code: &Code<C>, mut open: Vec<&str>, libs: &mut Native) {
     let how = g.orders.link.unresolved;
     open.retain(|n| !UNWINDER.contains(n));
-    if how != Unresolved::Allowed && !open.is_empty() {
+    if how == Unresolved::Allowed || open.is_empty() {
+        return;
+    }
+    if g.target.os != "macos" {
         look_further(g, code, open, how, libs);
+        return;
+    }
+    let mac::Missing { names, unread } = mac::missing(open, libs);
+    if names.is_empty() {
+        return;
+    }
+    if unread.is_empty() {
+        report(g, code, &names);
+        return;
+    }
+    // On a Mac somebody without an SDK would hear this of right programs.
+    if cfg!(not(target_os = "macos")) {
+        let more = format!(
+            ": of {}, which may have it, nothing is known here (the variable SDKROOT can name an SDK of macOS)",
+            unread.join(" and ")
+        );
+        names.iter().for_each(|name| warn(name, &more));
+    }
+}
+/// Nobody has the names `missing`: says so, if the linker arguments do not allow it.
+#[cold]
+pub fn report<C: Gen>(g: &G, code: &Code<C>, missing: &[&str]) {
+    match g.orders.link.unresolved {
+        Unresolved::Error => undefined(g, code, missing),
+        Unresolved::Warning => missing.iter().for_each(|name| warn(name, "")),
+        Unresolved::Allowed => {}
     }
 }
 
@@ -100,16 +141,202 @@ fn look_further<C: Gen>(g: &G, code: &Code<C>, mut missing: Vec<&str>, how: Unre
     if missing.is_empty() {
         return;
     }
-    if how == Unresolved::Error && is_here {
+    // Of FreeBSD the tables have all names, of glibc those that are older than most of its systems.
+    let is_known = is_here || g.target.os == "freebsd";
+    if how == Unresolved::Error && is_known {
         undefined(g, code, &missing);
     }
-    let known = if is_here {
+    let known = if is_known {
         ""
     } else {
         ": whether the system that the program is for has it is not known here"
     };
-    for name in missing {
-        crate::opts::tell("warning", &format!("undefined symbol: `{name}`{known}"), "");
+    missing.iter().for_each(|name| warn(name, known));
+}
+fn warn(name: &str, more: &str) {
+    crate::opts::tell("warning", &format!("undefined symbol: `{name}`{more}"), "");
+}
+
+mod mac {
+    use crate::link::Native;
+    use std::{collections::HashSet, path::Path};
+
+    /// The names of libraries of the system, by tools/libsystem.py: behind the path of each what it has, or hands on.
+    /// In front of a name is how much of it is as in the one before.
+    const LISTED: &str = include_str!("libsystem.txt");
+    const LIBSYSTEM: &str = "/usr/lib/libSystem.dylib";
+
+    pub struct Missing<'a> {
+        /// Nobody whose names are known has them.
+        pub names: Vec<&'a str>,
+        /// The libraries of the program that nothing here tells the names of.
+        pub unread: Vec<String>,
+    }
+    /// Which of the names `open` nobody has. The libraries of the system are no files, not even on a Mac: the SDK,
+    /// where there is one, has a text about each. They are not loaded for this, since then their code would run here.
+    pub fn missing<'a>(mut open: Vec<&'a str>, libs: &Native) -> Missing<'a> {
+        without_listed(LIBSYSTEM, &mut open);
+        #[cfg(target_os = "macos")]
+        open.retain(|n| !loader::in_libsystem(n));
+        let mut unread = vec![];
+        for file in &libs.files {
+            if open.is_empty() {
+                break;
+            }
+            match std::fs::read(file).ok().and_then(|f| exported(&f)) {
+                Some(has) => open.retain(|n| !has.contains(*n)),
+                // One that cannot be read, or that hands on what others have, may have them all.
+                None => unread.push(format!("`{file}`")),
+            }
+        }
+        let is_of_system = |l: &&String| l.starts_with("/usr/lib/") || l.starts_with("/System/");
+        let mut todo: Vec<String> = libs.dynamic.iter().filter(is_of_system).cloned().collect();
+        // An SDK may be newer than the list.
+        todo.push(LIBSYSTEM.into());
+        let sdk = sdk();
+        let mut next = 0;
+        while let Some(library) = todo.get(next).filter(|_| !open.is_empty()).cloned() {
+            next += 1;
+            let is_listed = without_listed(&library, &mut open);
+            let Some(text) = described(sdk.as_deref(), &library) else {
+                if !is_listed {
+                    unread.push(format!("`{library}`"));
+                }
+                continue;
+            };
+            open.retain(|n| !is_named(&text, n));
+            for more in handed_on(&text) {
+                if !todo.contains(&more) {
+                    todo.push(more);
+                }
+            }
+        }
+        Missing { names: open, unread }
+    }
+    /// Leaves of the names those that `library` does not have. False if it is not in the list.
+    fn without_listed(library: &str, open: &mut Vec<&str>) -> bool {
+        let mut lines = LISTED.lines().skip_while(|line| *line != library);
+        let is_listed = lines.next().is_some();
+        let mut name = String::new();
+        for line in lines.take_while(|line| !line.starts_with('/')) {
+            name.truncate((line.as_bytes()[0] - b'A') as usize);
+            name.push_str(&line[1..]);
+            open.retain(|n| *n != name);
+        }
+        is_listed
+    }
+
+    #[cfg(target_os = "macos")]
+    mod loader {
+        use std::ffi::{c_char, c_int, c_void, CString};
+        extern "C" {
+            fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
+            fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+        }
+        const RTLD_LAZY: c_int = 1;
+        const RTLD_NOLOAD: c_int = 0x10;
+
+        pub fn in_libsystem(name: &str) -> bool {
+            let Ok(name) = CString::new(name) else { return false };
+            // SAFETY: both get strings that end; this program has libSystem itself, so nothing is loaded.
+            unsafe {
+                let library = dlopen(c"/usr/lib/libSystem.B.dylib".as_ptr(), RTLD_LAZY | RTLD_NOLOAD);
+                library.is_null() || !dlsym(library, name.as_ptr()).is_null()
+            }
+        }
+    }
+
+    fn sdk() -> Option<String> {
+        let of_xcode = "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk";
+        let usual = ["/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk", of_xcode];
+        let given = std::env::var("SDKROOT").ok();
+        given
+            .into_iter()
+            .chain(usual.map(String::from))
+            .find(|d| Path::new(&format!("{d}/usr/lib/libSystem.tbd")).is_file())
+    }
+
+    /// What the SDK, or a folder given by `-L` or `-F`, says of a library: `libz.dylib` is described in `libz.tbd`,
+    /// `libobjc.A.dylib` in `libobjc.tbd`, `X.framework/Versions/A/X` in `X.framework/X.tbd`.
+    fn described(sdk: Option<&str>, library: &str) -> Option<String> {
+        let stem = library.strip_suffix(".dylib").unwrap_or(library);
+        let without_version = stem.rsplit_once('.').map_or(stem, |x| x.0);
+        let in_folder = match stem.rfind(".framework/") {
+            Some(at) => stem[..at].rfind('/').map_or(stem, |from| &stem[from..]),
+            None => &stem[stem.rfind('/')?..],
+        };
+        let mut places: Vec<String> = vec![];
+        for folder in crate::image::DIRS.lock().unwrap().iter() {
+            places.push(format!("{folder}{in_folder}"));
+        }
+        for sdk in sdk {
+            places.extend([format!("{sdk}{stem}"), format!("{sdk}{without_version}")]);
+        }
+        places.iter().find_map(|p| std::fs::read_to_string(format!("{p}.tbd")).ok())
+    }
+
+    /// Does the text list `name`? There it is `_name`, in quotes if it has a `$`. A class is listed by its own name.
+    fn is_named(text: &str, name: &str) -> bool {
+        let class = ["OBJC_CLASS_$_", "OBJC_METACLASS_$_"].iter().find_map(|p| name.strip_prefix(p));
+        let wanted = class.map_or_else(|| format!("_{name}"), String::from);
+        let ends = |c: Option<char>| c.is_none_or(|c| matches!(c, ' ' | ',' | '\'' | '[' | ']' | '\n'));
+        text.match_indices(&wanted)
+            .any(|(at, x)| ends(text[..at].chars().next_back()) && ends(text[at + x.len()..].chars().next()))
+    }
+
+    /// The libraries whose names it has as well. Those whose texts are in the same file are found there.
+    fn handed_on(text: &str) -> Vec<String> {
+        let Some((_, list)) = text.split_once("reexported-libraries:") else {
+            return vec![];
+        };
+        let list = &list[..list.find("\nexports:").or(list.find("\n...")).unwrap_or(list.len())];
+        let is_elsewhere = |l: &&str| l.starts_with('/') && !text.contains(&format!("install-name:    '{l}'"));
+        list.split('\'').filter(is_elsewhere).map(String::from).collect()
+    }
+
+    /// The names that library `file` offers. `None` if it is none for this machine, or hands on what others have.
+    fn exported(file: &[u8]) -> Option<HashSet<String>> {
+        const SYMTAB: u32 = 2;
+        const REEXPORT_DYLIB: u32 = 0x8000_001f;
+        const ARM64: u32 = 0x0100_000c;
+        const NLIST: usize = 16;
+        const EXTERNAL: u8 = 1;
+        const TYPE: u8 = 0xe;
+        let number = |at: usize| Some(u32::from_le_bytes(file.get(at..at.checked_add(4)?)?.try_into().unwrap()));
+        // Several files in one, whose header is big-endian.
+        if number(0)? == 0xcafe_babe_u32.swap_bytes() {
+            let count = number(4)?.swap_bytes() as usize;
+            let part = (0..count.min(16))
+                .map(|i| 8 + i * 20)
+                .find(|at| number(*at) == Some(ARM64.swap_bytes()))?;
+            let from = number(part + 8)?.swap_bytes() as usize;
+            return file.get(from..).filter(|_| from != 0).and_then(exported);
+        }
+        if number(0)? != 0xfeed_facf || number(4)? != ARM64 {
+            return None;
+        }
+        let mut names = HashSet::new();
+        let mut at = 32;
+        for _ in 0..number(16)? {
+            match number(at)? {
+                REEXPORT_DYLIB => return None,
+                SYMTAB => {
+                    let [symbols, count, strings] = [8, 12, 16].map(|i| number(at + i));
+                    let (symbols, strings) = (symbols? as usize, strings? as usize);
+                    for i in 0..count? as usize {
+                        let symbol = symbols + i * NLIST;
+                        let kind = *file.get(symbol + 4)?;
+                        if kind & EXTERNAL != 0 && kind & TYPE != 0 {
+                            let name = file.get(strings + number(symbol)? as usize..)?.split(|c| *c == 0).next()?;
+                            names.insert(String::from_utf8_lossy(name.strip_prefix(b"_").unwrap_or(name)).into_owned());
+                        }
+                    }
+                }
+                _ => {}
+            }
+            at += number(at + 4)? as usize;
+        }
+        Some(names)
     }
 }
 

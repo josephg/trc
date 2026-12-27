@@ -21,6 +21,7 @@ late-check: accepted by decision, SPEC 10 (visibility, unsafe, exhaustiveness, n
 Every program and compiler runs with limits of time and file size, in an own directory. Programs that use the network or start others are only compiled."""
 import argparse, collections, glob, json, multiprocessing, os, re, shutil, signal, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import borrowcheck
 import messages
 import upstream_features as uf
 os.environ.setdefault('DERUST_STRICT', '1') # a crash that is caught is a crash
@@ -97,7 +98,7 @@ def flags(t):
     # Unlike ours, rustc has assertions and checks off when it optimises.
     if any(re.fullmatch('-O|-Copt-level=[123sz]', x) for x in ' '.join(l).replace('-C ', '-C').split()): out.insert(0, '-Cdebug-assertions=off')
     # The verdicts of rustc 1.100 are those of NLL, unless the test asks for more; ours are those of Polonius.
-    if not re.search(r'-Z ?polonius(?!=off)', ' '.join(l)): out.append('-Cborrowck=nll')
+    if borrowcheck.ON and not re.search(r'-Z ?polonius(?!=off)', ' '.join(l)): out.append('-Cborrowck=nll')
     if t.rev: out += ['--cfg', t.rev.replace('-', '_')]
     # As compiletest does: any such option has the names and values of all others checked too.
     if 'no-auto-check-cfg' not in t.d: out.append(f"--check-cfg=cfg({','.join(['test', 'FALSE', *(r.replace('-', '_') for r in t.revs)])})")
@@ -298,6 +299,7 @@ def lines_in_stderr(t, file=None):
         except ValueError: continue
         if said.get('level') == 'error': found.update(x['line_start'] for x in said['spans'] if x['is_primary'])
     return found
+OF_LINKING = re.compile(r'undefined symbol: |symbol `.*` is already defined')
 ENDLESS = re.compile(r'^(recursive type|cycle (detected|in)|overflow evaluating|reached the recursion limit)')
 def judge(t, src, args):
     """(status, message)"""
@@ -306,6 +308,8 @@ def judge(t, src, args):
         if bad: t.where = (None, 0); return bad
         args = args + ext
     kind, msg, line, col, file = compile_(t, src, args)
+    # Of these compiletest makes only the metadata, so what a linker would miss is no fault. What else we cannot compile is one, though a check doesn't find it.
+    if kind == 'error' and t.mode == 'check-pass' and OF_LINKING.match(msg): kind, msg, line, col, file = compile_(t, src, args + ['--emit=metadata'])
     if msg: msg = msg.replace(os.path.dirname(t.path), '$DIR')
     t.where = (line, col)
     if kind == 'crash': return 'wrong-crash', msg
@@ -409,6 +413,7 @@ def case(path, name, rev):
         t.mode = t.mode or 'run-pass'; t.edition = '2021'
         if A.kind == 'miri': t.flags += ['--cfg', 'miri']
     t.need = set(); args = flags(t); gates(t, *UN)
+    if t.mode == 'check-fail' and not any('--emit' in x for x in t.d['compile-flags']): args.append('--emit=metadata') # as compiletest does
     if t.d['aux-bin'] or t.d['aux-codegen-backend']: t.need.add('other crates (aux-build)')
     if 'needs-unwind' in t.d and not unwinds(): t.need.add('unwinding (catch_unwind, drops after a panic)')
     if t.mode == 'any':

@@ -583,6 +583,28 @@ const LIBC: [&str; 75] = [
     "strlen", "strncmp", "strtol", "time", "unlink", "usleep", "waitpid", "write", "printf",
 ];
 
+/// Is `name`, declared in `module`, sure to exist? That is what every libc has, what std declares, which is there
+/// wherever it runs, what need not be there (`name@`), and on a Mac the unwinder's, which are in the library that has
+/// all of `LIBC`.
+fn exists(g: &G, module: u32, name: &str) -> bool {
+    g.in_lib(module)
+        || LIBC.contains(&name)
+        || name.ends_with('@')
+        || g.target.os == "macos" && name.starts_with("_Unwind_")
+}
+pub fn fn_exists(g: &G, f: FnId) -> bool {
+    let f = &g.fns[f];
+    exists(g, f.module, g.link_name(f))
+}
+pub fn static_exists(g: &G, c: ConstId) -> bool {
+    let c = &g.consts[c];
+    exists(g, c.module, g.link_name_of(c))
+}
+/// Is it in every libc?
+pub fn is_common(name: &str) -> bool {
+    LIBC.contains(&name)
+}
+
 /// Leaves only those of the imported fns `externs` and of `G::cells` that something refers to that `main` gets to. A
 /// program does not start if an import does not exist, and to a linker that throws away what nothing uses the others
 /// would not matter. The search ends when all are found: mostly at once.
@@ -595,24 +617,9 @@ pub fn drop_dead_imports<C: Gen>(
     externs: &mut Vec<FnId>,
 ) {
     use std::collections::{HashMap, HashSet};
-    // Whether these are used does not matter, as they exist: what every libc has, what std declares, which is there
-    // wherever it runs, what need not be there (`name@`), and on a Mac the unwinder's, which are in the library that
-    // has all of `LIBC`.
-    let exists = |module: u32, name: &str| {
-        g.in_lib(module)
-            || LIBC.contains(&name)
-            || name.ends_with('@')
-            || g.target.os == "macos" && name.starts_with("_Unwind_")
-    };
-    let cell_exists = |x: &(u32, ConstId)| {
-        let c = &g.consts[x.1];
-        exists(c.module, g.link_name_of(c))
-    };
-    let fn_exists = |f: &FnId| {
-        let f = &g.fns[*f];
-        exists(f.module, g.link_name(f))
-    };
-    if g.cells_here().lock().unwrap().iter().all(cell_exists) && externs.iter().all(fn_exists) {
+    // Whether these are used does not matter, as they exist.
+    if g.cells_here().lock().unwrap().iter().all(|x| static_exists(g, x.1)) && externs.iter().all(|f| fn_exists(g, *f))
+    {
         return;
     }
 
@@ -1342,7 +1349,7 @@ pub fn sections(g: &G) -> Vec<Section> {
 pub fn show_all<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<FnPlace, FnId>, own: usize) {
     let mut names = vec![String::from("the program"); o.batches.len()];
     for (i, k) in o.batch_of.iter().enumerate().filter(|x| *x.1 != u32::MAX) {
-        let x = &g.insts[i];
+        let x = g.inst(i);
         names[*k as usize] = match x.f.get() {
             Callable::Closure(c) => {
                 let t = g.clos[c].tok;
@@ -1423,7 +1430,7 @@ fn show_addresses(g: &G, batches: &[Batch], bases: &[usize], batch_of: &[u32], f
     let show = |at: usize, name: String| eprintln!("MAP {at:x} {name}");
     for (i, b) in batch_of.iter().enumerate() {
         if *b != u32::MAX {
-            let x = g.insts[i];
+            let x = g.inst(i);
             show(bases[*b as usize], name(x.f, x.args));
         }
     }

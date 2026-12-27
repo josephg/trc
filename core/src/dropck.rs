@@ -61,7 +61,7 @@ impl Fx<'_> {
         if whole {
             return true;
         }
-        let c = *g.clos.at(c);
+        let c = g.clos.at(c).clone();
         let list = |from: u32, n: u32| (from..from + n).map(|i| g.tylist[i as usize]);
         let block = c.kind.is_block();
         // What a block has at some `.await` may be dropped with it, and that may refer to all.

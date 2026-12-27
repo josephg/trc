@@ -10,6 +10,7 @@ import concurrent.futures, os, re, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "tools"))
+import borrowcheck
 from rustversion import VERSION
 
 
@@ -50,6 +51,8 @@ def programs(name):
 def main():
     args = [a for a in sys.argv[2:] if not a.startswith("--")]
     ask_rustc, write = "--rustc" in sys.argv, "--write" in sys.argv
+    if not ask_rustc:
+        borrowcheck.or_not_run()
     how = ["-C", "borrowck=full"] if "--full" in sys.argv else []
     names = args or sorted(f[:-4] for f in os.listdir(os.path.join(HERE, "invariants")) if f.endswith(".txt"))
     wrong = total = differ = 0

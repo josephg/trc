@@ -1800,7 +1800,7 @@ impl Fx<'_> {
                     if x.scalar {
                         Cv::Num(x.val as i128)
                     } else {
-                        Cv::At(x.obj, 0)
+                        Cv::At(x.obj.get(), 0)
                     },
                 );
             }
@@ -1818,7 +1818,7 @@ impl Fx<'_> {
             if x.scalar {
                 Cv::Num(x.val as i128)
             } else {
-                Cv::At(x.obj, 0)
+                Cv::At(x.obj.get(), 0)
             },
         )
     }

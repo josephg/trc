@@ -440,7 +440,7 @@ pub struct Free {
 
 /// The tables, in the order of the regions, with how much of each is stored.
 fn tables(g: &G, nsym: usize) -> Vec<(*mut u8, usize)> {
-    fn t<T: Copy, K: Key>(v: &VArr<T, K>, n: usize) -> (*mut u8, usize) {
+    fn t<T, K: Key>(v: &VArr<T, K>, n: usize) -> (*mut u8, usize) {
         (unsafe { (v.raw() as *mut u8).sub(FRONT) }, FRONT + n * std::mem::size_of::<T>())
     }
     let nt = g.tys.len();
@@ -568,22 +568,21 @@ fn forget_opaques(g: &G) {
     let b = &*g.base;
     let mut below = false;
     for i in ATyId::at(0).run(g.atys.len() as u32) {
-        let hidden = g.atys[i].hid;
-        let Some(hidden) = hidden.get().filter(|_| g.opaque(i)) else {
+        let Some(hidden) = g.atys[i].hid.get().filter(|_| g.opaque(i)) else {
             continue;
         };
         let own = i >= b.atys;
         if own && g.told_by_const(i) || !own && hidden.base().bits() < b.tys {
             continue;
         }
-        g.atys.at(i).hid = Maybe::NONE;
+        g.atys[i].hid.set(None);
         below |= !own;
     }
     // Where `reveal` keeps what it found.
     for t in (if below { 0 } else { b.tys }..g.tys.len() as u32).map(Ty::at) {
         if let Tk::Proj(it, _) = g.tys[t] {
-            if g.opaque(it) && g.atys[it].hid.is_none() {
-                g.found.set(t, 0);
+            if g.opaque(it) && g.atys[it].hid.get().is_none() {
+                g.found.row(t).put(0);
             }
         }
     }
@@ -609,9 +608,9 @@ fn close(g: &G) {
     }
     // For consts with closures: numbers of these are not used again.
     for i in CloId::at(0).run(g.clos.len() as u32) {
-        let c = g.clos.at(i);
-        if c.kept.is_some() {
-            c.kept = None;
+        let kept = &g.clos[i].kept;
+        if kept.get().is_some() {
+            kept.forget();
         }
     }
     if !g.old.making {
@@ -622,9 +621,9 @@ fn close(g: &G) {
     let old = |o: u32| o != 0 && o < b.objs;
     if !g.old.making {
         for i in 0..b.kinsts as usize {
-            let k = g.kinsts.at(i);
-            if k.obj >= b.objs {
-                k.obj = 0;
+            let obj = &g.kinsts[i].obj;
+            if obj.get() >= b.objs {
+                obj.set(0);
             }
         }
     }
@@ -633,8 +632,9 @@ fn close(g: &G) {
         if c.np == 0 && (g.old.making || i < b.consts && old(c.obj)) {
             continue;
         }
-        if (c.state != ValueIs::Unknown || c.obj != 0) && (c.np != 0 || !c.scalar || c.kind.is_static()) {
-            (c.state, c.obj) = (ValueIs::Unknown, 0);
+        if (c.state.get() != ValueIs::Unknown || c.obj != 0) && (c.np != 0 || !c.scalar || c.kind.is_static()) {
+            c.state.set(ValueIs::Unknown);
+            c.obj = 0;
         }
     }
     // `const { .. }` and promoted operands come back only when the body around them is read again.
@@ -648,7 +648,7 @@ fn close(g: &G) {
         if t == Ty::NONE || !t.base().is_row() {
             false
         } else {
-            g.natures.raw_get(t.base()).has_any(Nature::HIDDEN)
+            g.nature(t.base()).has_any(Nature::HIDDEN)
         }
     };
     for t in (b.tys..g.tys.len() as u32).map(Ty::at) {
@@ -669,8 +669,7 @@ fn close(g: &G) {
             _ => false,
         };
         let forgotten = Nature::HIDDEN.and(Nature::ASKED).and(Nature::IS_COPY).and(Nature::IS_CLONE);
-        g.natures
-            .set(t, g.natures.raw_get(t).without(forgotten).and(Nature::HIDDEN.when(h)));
+        g.set_nature(t, g.nature(t).without(forgotten).and(Nature::HIDDEN.when(h)));
     }
     for i in b.fns.run((g.fns.len() - b.fns.row()) as u32) {
         let f = g.fns.at(i);
@@ -698,7 +697,7 @@ fn close(g: &G) {
 pub fn leave(g: &G, id: u64) {
     close(g);
     for i in g.mac.defs.len()..g.mac.list.len() {
-        let mut d = g.mac.list.read(i as u32).unwrap().def();
+        let mut d = g.mac.list.row(i).get().unwrap().def();
         d.items |= g.mac.makes(d.name);
         d.path = d.open != 0 && g.tok(d.open - 2) == crate::lex::kw(crate::lex::s::MACRO);
         g.mac.defs.push(d);
@@ -806,7 +805,7 @@ fn no_holes(g: &G) {
         KInst { c args scalar over holds val obj }
         MDef { name open at depth exported inner items path native }
     }
-    fn clear<T: Row + Copy, K: Key>(v: &VArr<T, K>, base: u32) {
+    fn clear<T: Row, K: Key>(v: &VArr<T, K>, base: u32) {
         let mut hole = vec![true; std::mem::size_of::<T>()];
         T::fields(&mut |at, n| hole[at..at + n].fill(false));
         let hole: Vec<usize> = (0..hole.len()).filter(|i| hole[*i]).collect();
@@ -924,7 +923,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
     close(g);
     let nsym = g.syms.count();
     for i in g.mac.defs.len()..g.mac.list.len() {
-        let mut d = g.mac.list.read(i as u32).unwrap().def();
+        let mut d = g.mac.list.row(i).get().unwrap().def();
         d.items |= g.mac.makes(d.name);
         d.path = d.open != 0 && g.tok(d.open - 2) == crate::lex::kw(crate::lex::s::MACRO);
         g.mac.defs.push(d);
@@ -1481,18 +1480,21 @@ pub fn symbol((n0, keys, tab): &OldSyms, key: u64) -> Option<u32> {
 fn names(n: &Names, over: &[&Image]) -> Vec<NameSlot> {
     let all = || {
         n.new_ones()
-            .chain(over.iter().flat_map(|m| list::<NameSlot>(cut(m.map, m.head.names))))
+            .chain(
+                over.iter()
+                    .flat_map(|m| list::<NameSlot>(cut(m.map, m.head.names)).iter().copied()),
+            )
             .filter(|e| e.ty.is_some() || e.val.is_some())
     };
     let c = (all().count() * 2 + 2).next_power_of_two();
-    let mut v = vec![NameSlot { key: 0, ty: Def::NONE, tvis: 0, val: Def::NONE, vvis: 0 }; c];
+    let mut v = vec![NameSlot::NONE; c];
     for e in all() {
         let mut i = Names::home(e.key, e.sym()) & (c - 1);
         while v[i].key != 0 && v[i].key != e.key {
             i = (i + 1) & (c - 1);
         }
         if v[i].key == 0 {
-            v[i] = *e;
+            v[i] = e;
         }
     }
     v
@@ -1904,7 +1906,7 @@ impl Image {
         g.syms.get_mut().stand_on(
             self.head.nsym as usize,
             self.tables().iter().map(|m| m.syms()).collect(),
-            g.patsym.raw(),
+            g.patsym.raw().cast(),
         );
         g.syms.raws.store(self.head.raws, Relaxed);
         Ok(())
@@ -2002,8 +2004,8 @@ impl Image {
             tables
                 .iter()
                 .map(|m| {
-                    let t: &[NameSlot] = list(cut(m.map, m.head.names));
-                    (t.as_ptr(), t.len() - 1, m.head.bound.map(|b| b as u32))
+                    let table = Table::over(list(cut(m.map, m.head.names)));
+                    (table, m.head.bound.map(|b| b as u32))
                 })
                 .collect(),
         );

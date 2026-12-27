@@ -73,9 +73,9 @@ const RT: &str = include_str!("wasmrt.rs");
 pub fn library(t: &crate::target::Target) -> String {
     let l: Vec<&str> = RT.split("//---").collect();
     let parts = if t.name == "wasm32-wasip1" {
-        vec![l[0], l[1], l[2], include_str!("wasi/libc.rs")]
+        vec![l[0], l[1], l[2], l[3], include_str!("wasi/libc.rs")]
     } else {
-        vec![l[0], l[2]]
+        vec![l[0], l[1], l[3]]
     };
     let mut o = String::from("#![no_std]\n#![allow(warnings)]\n");
     for line in parts.join("//---").lines() {
@@ -604,6 +604,12 @@ pub fn link(
 
     let asked = (&declared[..], &reached[..]);
     let numbers = Numbers::new(g, cgs, &mut o, batches.len(), fnpos, &runtime, &code_objects, asked);
+    // Whoever runs the module gives it what `#[link(wasm_import_module = "..")]` says. Of others nobody knows.
+    let is_open = |x: &&(&str, FnId)| !x.0.contains('\0') && !runtime.fns.contains(&x.1.row());
+    let open: Vec<&str> = numbers.imports.iter().filter(is_open).map(|x| x.0).collect();
+    if !open.is_empty() {
+        crate::undefined::report(g, &crate::undefined::Code { cgs, order: &o, places: fnpos }, &open);
+    }
     let Order { batches: all, literals, .. } = o;
     let helps = HELP.map(|name| {
         let name = if name == "__panic" && quiet(g) { "__trap" } else { name };
@@ -671,7 +677,7 @@ pub fn link(
     // Those of `HELP` that say where a panic comes from are made once, for programs that tell it; those without
     // messages have the globals for them too.
     let told =
-        g.loud || (0..g.insts.len()).any(|i| numbers.batch_of[i] != u32::MAX && routine_of(g.insts[i].f).is_some());
+        g.loud || (0..g.insts.len()).any(|i| numbers.batch_of[i] != u32::MAX && routine_of(g.inst(i).f).is_some());
     let exported = global_section(g, &mut o, &memory, told);
 
     let out = g.exported();
@@ -1084,7 +1090,7 @@ fn merge(g: &G, cgs: &[Wasm], fnpos: &VArr<FnPlace, FnId>, ours: usize, o: &mut 
     let mut able = vec![false; o.batches.len()];
     for (i, p) in o.batch_of.iter().enumerate() {
         if *p != u32::MAX {
-            let x = &g.insts[i];
+            let x = g.inst(i);
             able[*p as usize] = *p as usize >= ours && x.f.as_fn().is_none_or(|f| f < NBF || g.fns[f].np != 0);
         }
     }
