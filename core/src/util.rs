@@ -1052,18 +1052,12 @@ pub fn same<T: PartialEq>(a: &[T], b: &[T]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y)
 }
 /// A list, mostly of types, that is rarely long: up to 8 without an allocation.
-pub struct Few<T> {
-    n: usize,
-    /// The first `n` are set, if there are not more than fit.
-    a: [std::mem::MaybeUninit<T>; 8],
-    v: Vec<T>,
-}
-impl<T: Copy> Few<T> {
-    /// An empty list, to be filled where it is: types are made of others all the time, and to clear and move this for
-    /// each took 2 % of a compilation.
+pub struct Few<T: Default>(tinyvec::TinyVec<[T; 8]>);
+impl<T: Copy + Default> Few<T> {
+    /// An empty list, to be filled where it is.
     #[inline(always)]
-    pub const fn new() -> Self {
-        Few { n: 0, a: [std::mem::MaybeUninit::uninit(); 8], v: vec![] }
+    pub fn new() -> Self {
+        Few(tinyvec::TinyVec::Inline(tinyvec::ArrayVec::from_array_empty([T::default(); 8])))
     }
     /// Adds all of these.
     #[inline]
@@ -1075,26 +1069,14 @@ impl<T: Copy> Few<T> {
     }
     #[inline]
     pub fn push(&mut self, x: T) {
-        if self.n < 8 {
-            self.a[self.n].write(x);
-        } else {
-            if self.n == 8 {
-                self.v.extend(self.a.map(|x| unsafe { x.assume_init() }));
-            }
-            self.v.push(x);
-        }
-        self.n += 1;
+        self.0.push(x);
     }
 }
-impl<T> Deref for Few<T> {
+impl<T: Default> Deref for Few<T> {
     type Target = [T];
     #[inline]
     fn deref(&self) -> &[T] {
-        if self.n <= 8 {
-            unsafe { std::slice::from_raw_parts(self.a.as_ptr() as *const T, self.n) }
-        } else {
-            &self.v
-        }
+        &self.0
     }
 }
 
