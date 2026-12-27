@@ -27,7 +27,7 @@ import rustversion  # rustc of the version that we follow
 
 THREADS = "-j8"
 SHARED = "dylib" if sys.platform == "darwin" else "so"
-SECONDS = 120  # for one build in one process; a run of a program has 10
+SECONDS = 30  # for one build in one process, which takes one or two; a run of a program has 10
 
 # What all others need: a record of what was dropped and when, and whether a panic may happen.
 BASE = """
