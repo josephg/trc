@@ -70,7 +70,7 @@ pub fn drive(o: &opts::Opts) -> i32 {
             })
         });
         let l = std::mem::take(&mut *realstd::WANTED.lock().unwrap());
-        let spare = std::mem::take(&mut *SPARE.lock().unwrap());
+        let spare = SPARE.take();
         if !spare.is_empty() {
             o.to_mut().externs.retain(|e| !spare.contains(&e.0));
         }
@@ -158,8 +158,10 @@ pub fn named(g: &G) -> bool {
     lacking()
 }
 
-/// The crates of `--extern` that a program does not need, see `superfluous`.
-static SPARE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+thread_local!(
+    /// The crates of `--extern` that the program which this thread compiles does not need, see `superfluous`.
+    pub static SPARE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) }
+);
 
 /// Is the type at `errs` perhaps only open because of an impl in a crate that the program never names, as those of
 /// cargo's `[dev-dependencies]`? rustc does not even load such a crate. Then another go is without these. `<test>` and
@@ -199,8 +201,10 @@ pub fn superfluous(g: &G, o: &opts::Opts, errs: &[CompileError]) -> bool {
     for (s, e) in g.expansions() {
         look(s, e);
     }
-    *SPARE.lock().unwrap() = open.into_iter().map(|x| x.1.clone()).collect();
-    !SPARE.lock().unwrap().is_empty()
+    let spare: Vec<String> = open.into_iter().map(|x| x.1.clone()).collect();
+    let some = !spare.is_empty();
+    SPARE.set(spare);
+    some
 }
 
 pub fn lacking() -> bool {

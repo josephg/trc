@@ -432,6 +432,11 @@ pub struct Stats {
     pub reglocals: usize,
 }
 
+/// A comparison with 0 that was left out: the call `taker` gets the vector at `of` in place of what it would have made.
+pub struct Signs {
+    pub taker: usize,
+    pub of: Ref,
+}
 pub struct Cg<I> {
     pub code: Code,
     pub relocs: Vec<Reloc>,
@@ -439,9 +444,8 @@ pub struct Cg<I> {
     /// The last call with `SIMDC` that left a vector in the first register: which, the end of its code, and where it
     /// wrote it.
     pub vlast: (usize, usize, Ref),
-    /// x86-64: the call that takes the vector at this place, and not what the comparison before it would have made of
-    /// it. See `only_signs`.
-    pub signs: Option<(usize, Ref)>,
+    /// x86-64: see `only_signs`.
+    pub signs: Option<Signs>,
     /// x86-64: here AVX is certain and may be in use, so 16 bytes are done in its form too, see `x64::vexed`. Only
     /// while the code of an instruction is made.
     pub vex: bool,

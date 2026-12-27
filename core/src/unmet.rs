@@ -79,7 +79,7 @@ impl G {
         found
     }
     /// Has `im` the attribute `#[diagnostic::do_not_recommend]`?
-    fn not_recommended(&self, im: &TImpl) -> bool {
+    pub fn not_recommended(&self, im: &TImpl) -> bool {
         if im.tok == 0 || im.tok >= crate::X0 || !self.own(im.tok) {
             return false;
         }

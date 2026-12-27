@@ -693,6 +693,8 @@ pub fn told_as(g: &G, e: &CompileError) -> Told {
         Some((f, o)) => (f.rank.load(Relaxed), o - f.s),
         None => (g.order(tok).0, g.cut(tok).map_or(0, |c| g.offset(tok) - c.file.s)),
     };
+    let behind = guard(|| crate::fx::operands::told_behind(g, &e)).ok().flatten();
+    let order = behind.map_or(order, |behind| (order.0, order.1 + (g.offset(behind) - g.offset(behind - 1)) + 1));
     Told {
         order,
         of_body: false,
@@ -746,6 +748,9 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     if unmet.is_some() && matches!(extent, Extent::Token) && !crate::spans::ends_operand(g.tok(start - 1)) {
         extent = Extent::Thing;
     }
+    if let (Some(unmet), Extent::Thing) = (unmet, extent) {
+        extent = crate::spans::extent_of_callee(g, start, unmet.asked).unwrap_or(extent);
+    }
     if let Some(wanted) = e.more.as_ref().and_then(|more| more.wanted.as_ref()) {
         let reasons = crate::around::reasons(g, start, wanted, &label);
         // `$a: T` of a macro is no place: rustc shows what was given for it.
@@ -770,7 +775,7 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
             .unwrap_or_default();
         beside.extend(of_question.0);
         remarks.splice(0..0, of_question.1);
-        let reasons = crate::requires::reasons(g, start, tr);
+        let reasons = crate::requires::reasons(g, start, tr, unmet.map_or("", |unmet| &unmet.name));
         beside.extend(reasons.beside);
         let at = remarks.iter().position(|remark| remark.once).unwrap_or(remarks.len());
         remarks.splice(at..at, implementers.into_iter().chain(reasons.remarks));

@@ -11,7 +11,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{
         atomic::{AtomicU64, Ordering::Relaxed},
-        Mutex, OnceLock,
+        Mutex,
     },
 };
 
@@ -30,8 +30,6 @@ pub struct Expected {
     /// Are names that are not among them expected too?
     any: bool,
 }
-/// Set if there is something to check.
-pub static EXPECTED: OnceLock<Expected> = OnceLock::new();
 
 /// Of one crate: pairs of a name and a value that were found to be expected, and where others have been told of.
 #[derive(Default)]
@@ -209,7 +207,7 @@ impl G {
     /// The name at `q` in a `cfg` is asked for with the literal `v`, or with none if that is 0.
     #[inline]
     pub fn expects(&self, q: u32, v: u32) {
-        let Some(x) = EXPECTED.get() else { return };
+        let Some(x) = &self.orders.cfgs else { return };
         let pair = (self.tok(q).payload() as u64) << 32 | v as u64;
         let at = &self.cfg.seen.good[(pair.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 59) as usize];
         if at[0].load(Relaxed) != pair && at[1].load(Relaxed) != pair {
