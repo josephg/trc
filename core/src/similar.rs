@@ -473,17 +473,8 @@ fn of_self(g: &G, what: &str, name: &str, tok: u32) -> Option<Derived> {
     let around = Around::of(g, tok)?;
     let is_call = what.starts_with("function");
     let is_value = is_call || what == "value";
-    let mut start = String::new();
     // `S { a }`
-    let open = opener(g, tok);
-    let is_alone = matches!(g.tok(tok - 1), k::COMMA) || tok == open + 1;
-    if g.tok(open).kind() == k::LC
-        && is_alone
-        && matches!(g.tok(tok + 1).kind(), k::COMMA | k::RC)
-        && g.tok(open - 1).kind() == k::IDENT
-    {
-        start = format!("{name}: ");
-    }
+    let start = crate::numbers::shorthand(g, tok, tok + 1).map_or(String::new(), |edit| edit.with);
     let before = |text: &str, with: &str, applicability| {
         let edit = Edit::before(tok, format!("{start}{with}"));
         Derived {

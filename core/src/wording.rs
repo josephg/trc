@@ -208,19 +208,23 @@ pub fn no_operator(g: &G, tok: u32, tr: u32, sign: &str, me: &str, others: &[Str
 impl G {
     /// The error where type `me` does not implement trait `tr`, see `unmet_text`.
     #[cold]
-    pub fn unmet_error(&self, tok: u32, tr: u32, me: &str, args: &[String]) -> CompileError {
+    pub fn unmet_error(&self, site: Written, tr: u32, me: &str, args: &[String]) -> CompileError {
+        let of = self.trimmed_path(mkdef(d::TRAIT, tr));
+        let bound = || format!("{me}: {of}{}", listed(args));
+        let text = crate::fx::question_mark::message(self, site, tr, me, &bound());
         let unmet = Unmet {
             tr,
-            me: NONE,
+            of,
+            me: None,
             name: me.into(),
             args: args.to_vec(),
             asked: tr,
             is_formatted: false,
         };
-        let e = CompileError::new(tok, self.unmet_text(tr, me, args))
+        let e = CompileError::on(site, text.unwrap_or_else(|| self.unmet_text(tr, me, args)))
             .with_code(277)
             .unmet(unmet);
-        crate::placeholders::explain(self, tok, tr, e)
+        crate::placeholders::explain(self, site.raised_at(), tr, e)
     }
 }
 

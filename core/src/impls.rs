@@ -108,7 +108,7 @@ fn orphan(g: &G, tr: u32, args: Ty, im: &Impl) {
 
 /// Reads the header of trait impl `im`, checks what can be told without knowing the other impls, and matches its items
 /// with those of the trait. The result is in `G::timpls`; `link_impl` lets others find it.
-pub fn trait_impl(g: &'static G, fx: &mut Fx, im: &Impl) {
+pub fn trait_impl(g: &G, fx: &mut Fx, im: &Impl) {
     use lex::{k, kw, s};
     fx.reset();
     // First the type, as `Self` may be in the arguments of the trait, which stand in front of it.
@@ -435,7 +435,21 @@ fn nothing_missing(g: &G, im: &Impl, tr: u32, t: &Trait, items: &[Def]) {
         // As they follow each other in the trait.
         missing.sort();
         let names: Vec<String> = missing.iter().map(|x| format!("`{}`", g.name(x.1))).collect();
-        fail(im.ty_tok, format!("not all trait items implemented, missing: {}", names.join(", ")));
+        let msg = format!("not all trait items implemented, missing: {}", names.join(", "));
+        let mut e = CompileError::new(im.ty_tok, msg).marking(crate::marks::Extent::Head);
+        if missing.len() < 4 && g.mine(t.tok) {
+            for (tok, name) in &missing {
+                // From its keyword on, with the `;` only of a fn.
+                let head = crate::attr::head_of(g, tok - 1);
+                let is_fn = g.tok(*tok).kind() == lex::k::LP || g.tok(*tok) == lex::k::LT;
+                let end = (*tok..)
+                    .find(|q| matches!(g.tok(*q).kind(), lex::k::SEMI | lex::k::EOF))
+                    .unwrap_or(*tok);
+                let extent = crate::marks::Extent::UpTo(end + is_fn as u32);
+                e = e.beside(head, extent, format!("`{}` from trait", g.name(*name)));
+            }
+        }
+        e.raise();
     }
 }
 
@@ -561,7 +575,7 @@ pub fn reveal_impls(g: &'static G) {
 
 /// Enters trait impl `im` in the list of the trait and the outermost constructor of its `Self`, which `trait_impl` has
 /// left in `next`.
-pub fn link_impl(g: &'static G, im: &Impl) {
+pub fn link_impl(g: &G, im: &Impl) {
     let x = g.timpls.at(im.id as usize);
     // Nothing implements a trait unless something says so, but for auto traits.
     if im.neg && !g.is_auto(x.tr) || im.part {
@@ -605,7 +619,7 @@ fn whole(g: &G, ty: Ty, np: u32, tk: u32, tr: &str) {
 }
 
 /// Notes in the definition of `ty` that impl `id` is its `Drop`. That must be for all types of the kind.
-fn drop_impl(g: &'static G, ty: Ty, id: u32, np: u32, im: &Impl) {
+fn drop_impl(g: &G, ty: Ty, id: u32, np: u32, im: &Impl) {
     let a = match if mods(ty) == 0 { g.tys[ty as usize] } else { Tk::Prim } {
         Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => a,
         _ => fail(im.ty_tok, "the `Drop` trait may only be implemented for local structs and enums"),
@@ -624,7 +638,7 @@ fn drop_impl(g: &'static G, ty: Ty, id: u32, np: u32, im: &Impl) {
 }
 
 /// Notes in the definition of `ty` that impl `im` is that of `tr`, `Copy` or `Clone`.
-fn hand_impl(g: &'static G, tr: u32, ty: Ty, im: &Impl) {
+fn hand_impl(g: &G, tr: u32, ty: Ty, im: &Impl) {
     // Core has impls for what is `Copy` by itself; they say the same.
     if g.in_core(im.module)
         && (mods(ty) != 0 || !matches!(g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)))
@@ -894,7 +908,7 @@ fn allowed(g: &G, im: &Impl) -> bool {
 
 /// Resolves the header of an inherent impl and enters its items. Those whose name is taken go to `clash`: owner, name,
 /// item.
-pub fn inherent_impl(g: &'static G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, Def)>) {
+pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, Def)>) {
     fx.reset();
     (fx.p, fx.module, fx.self_ty) = (im.ty_tok, im.module, NONE);
     (fx.rlx, fx.szd) = (0, 0);

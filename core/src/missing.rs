@@ -223,6 +223,20 @@ impl Fx<'_> {
                     } else {
                         of_types
                     };
+                let is_called = self.g.tok(q + 1).kind() == k::LP && q < crate::X0;
+                if of_types == 0 && is_called && crate::similar_macros::is_macro(self.g, q, name) {
+                    let e = CompileError::new(q, msg).with_code(423);
+                    let way = vec![crate::fail::Edit::behind(q, "!")];
+                    e.note(format!("a macro named `{name}` exists in another namespace"))
+                        .remark(crate::fail::Remark {
+                            level: "help",
+                            text: "use `!` to invoke the macro".into(),
+                            ways: vec![way],
+                            applicability: crate::fail::Applicability::MaybeIncorrect,
+                            ..crate::fail::Remark::default()
+                        })
+                        .raise()
+                }
                 let code = code_of(what, of_types != 0);
                 let e = CompileError::new(q, msg).with_code(code);
                 if code == 423 {

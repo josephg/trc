@@ -16,8 +16,31 @@ use std::cell::Cell;
 
 /// The result, as the number of an argument.
 pub const RET: u32 = 255;
-/// The lifetime is free.
-const FREE: u32 = NONE;
+/// A lifetime in the parameters of a fn, which its result may leave out if it is the only one.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Input {
+    /// That number of the binder itself.
+    Own(u32),
+    Static,
+    /// That number of a binder around it.
+    Around {
+        binder: usize,
+        number: u32,
+    },
+    /// Nothing that can be seen from here declares the name.
+    Name(u32),
+}
+impl Input {
+    /// `r`: what `Fx::bound_by` says of `name`, which stands in binder `k`.
+    pub fn new(r: Option<(usize, u32)>, name: u32, k: usize) -> Self {
+        match r {
+            Some((i, x)) if i == k => Input::Own(x),
+            Some((binder, number)) => Input::Around { binder, number },
+            None if name == s::STATIC => Input::Static,
+            None => Input::Name(name),
+        }
+    }
+}
 /// A type that binds lifetimes and is being read.
 #[derive(Default)]
 pub struct Binder {
@@ -27,8 +50,8 @@ pub struct Binder {
     /// Does `&T` or `'_` in it mean a lifetime that is bound here? In the parameters of a fn pointer or `Fn(..)`:
     /// `ARGS`. Or, in its result, the one that is in them: `OUT`.
     pub elides: u8,
-    /// The lifetimes in the parameters, each once: a number, or `FREE` and the name.
-    pub inputs: Vec<(u32, u32)>,
+    /// The lifetimes in the parameters, each once.
+    pub inputs: Vec<Input>,
     /// Where the next slot is.
     arg: u32,
     off: u32,
@@ -691,7 +714,8 @@ impl<'g> Fx<'g> {
             let b = &mut l[i];
             if b.elides == OUT {
                 return match b.inputs[..] {
-                    [(x, _)] if x != FREE => Some((i, x)),
+                    [Input::Own(x)] => Some((i, x)),
+                    [Input::Around { binder, number }] => Some((binder, number)),
                     _ => None,
                 };
             }
@@ -711,11 +735,7 @@ impl<'g> Fx<'g> {
         };
         // One that a `for<..>` within the parameter binds is none that a result may have.
         if let Some(k) = near.filter(|k| l[*k].elides == ARGS && r.is_none_or(|r| r.0 <= *k)) {
-            let x = match r {
-                Some((i, x)) if i == k => (x, 0),
-                Some((i, x)) => (FREE, 1 << 31 | (i as u32) << 16 | x),
-                None => (FREE, name),
-            };
+            let x = Input::new(r, name, k);
             if !l[k].inputs.contains(&x) {
                 l[k].inputs.push(x);
             }
@@ -733,7 +753,7 @@ impl<'g> Fx<'g> {
             let near = || self.slo.binders.iter().rev().find(|b| b.elides != 0);
             let forever = r.is_none()
                 && name == s::UNDERSCORE
-                && near().is_some_and(|b| b.elides == OUT && b.inputs[..] == [(FREE, s::STATIC)]);
+                && near().is_some_and(|b| b.elides == OUT && b.inputs[..] == [Input::Static]);
             self.record(r, if forever { s::STATIC } else { name });
         }
         if let Some((k, i)) = r {
@@ -953,11 +973,13 @@ impl<'g> Fx<'g> {
                 let named = amp && self.t().kind() == k::LIFE;
                 self.p += named as u32;
                 if amp {
-                    own = self.slot(if named {
+                    let name = if named {
                         g.tok(self.p - 1).payload()
                     } else {
                         s::UNDERSCORE
-                    });
+                    };
+                    let r = self.slot(name);
+                    own = Some(Input::new(r, name, self.slo.binders.len() - 1));
                 }
                 self.eat(kw(s::MUT));
                 if !self.eat(kw(s::SELF)) {
@@ -988,8 +1010,8 @@ impl<'g> Fx<'g> {
             self.p += 1;
             self.slot_out();
             // In a method it is the one of `&self`.
-            if let Some((_, i)) = own {
-                self.slo.binders.last_mut().unwrap().inputs = vec![(i, 0)];
+            if let Some(x) = own {
+                self.slo.binders.last_mut().unwrap().inputs = vec![x];
             }
             self.ty_unsized();
         }

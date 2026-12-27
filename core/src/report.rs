@@ -767,6 +767,11 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
         .then(|| g.lang[La::TSIZED as usize]);
     let implementers = unmet.and_then(|unmet| guard(|| crate::implementers::remark(g, unmet)).ok().flatten());
     if let Some(tr) = unmet.map(|unmet| unmet.asked).or(of_size) {
+        let of_question = unmet
+            .map(|unmet| crate::fx::question_mark::reasons(g, start, unmet))
+            .unwrap_or_default();
+        beside.extend(of_question.0);
+        remarks.splice(0..0, of_question.1);
         let reasons = crate::requires::reasons(g, start, tr);
         beside.extend(reasons.beside);
         let at = remarks.iter().position(|remark| remark.once).unwrap_or(remarks.len());

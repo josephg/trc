@@ -286,7 +286,7 @@ impl Fx<'_> {
     /// The type of an argument is wrong, at `q`. If the call has another number of arguments than the fn has
     /// parameters, that is told, as rustc does.
     #[cold]
-    pub(super) fn miscounted(&self, q: u32) {
+    pub(super) fn miscounted(&mut self, q: u32) {
         let (g, (open, wanted)) = (self.g, self.counted);
         if g.tok(open).kind() != k::LP {
             return;

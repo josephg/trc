@@ -85,7 +85,7 @@ impl Fx<'_> {
             let sign = g.tok_text(sign);
             crate::wording::no_operator(g, at, tr, &sign, &me, &[other]).raise();
         }
-        let mut no_impl = g.unmet_error(at, tr, &me, &[other.clone()]);
+        let mut no_impl = g.unmet_error(Written::at(at), tr, &me, &[other.clone()]);
         if sign == k::PLUS {
             match (&me[..], &other[..]) {
                 ("{integer}", "{float}") => no_impl.msg = "cannot add a float to an integer".into(),

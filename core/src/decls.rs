@@ -5,7 +5,7 @@ use crate::{
     attr, attrform, cabi, ceval, collect,
     derives::{copies, copy_fields, derived_bounds, derived_fields, derives},
     entry, fx,
-    fx::Fx,
+    fx::{Fx, PutsOff},
     glob::{self, *},
     impls::{coercions, for_proj, impl_types, inherent_impl, link_impl, plain_heads, trait_impl},
     inside, lex, life, mac,
@@ -24,7 +24,11 @@ pub fn sig_batch(g: &'static G, fx: &mut Fx, fs: impl Iterator<Item = usize> + C
         let read = fx.reading(|fx| {
             out.truncate(before.0);
             fx.reset_sig();
-            fx.nolazy = lazy;
+            fx.puts_off = if lazy {
+                PutsOff::ConstantsAndAliases
+            } else {
+                PutsOff::Nothing
+            };
             fx.deferred = false;
             fx.signature(f, &mut out);
         });
@@ -43,7 +47,7 @@ pub fn sig_batch(g: &'static G, fx: &mut Fx, fs: impl Iterator<Item = usize> + C
             }
         }
     }
-    fx.nolazy = false;
+    fx.puts_off = PutsOff::Nothing;
     let base = g.tylist.extend(&out);
     for f in fs {
         let f = g.fns.at(f);
@@ -225,6 +229,13 @@ fn sup_cycle(g: &G, i: usize, at: usize, min: usize, seen: &mut Vec<u32>) -> Opt
         })
 }
 
+/// Reads the bounds of trait `i`, unless that is done or under way.
+pub fn read_trait(g: &G, i: usize) {
+    if g.reading(|| trait_bounds(g, i)).is_none() {
+        g.lose_trait(i);
+    }
+}
+
 fn traits(g: &'static G) {
     if g.core.0 == *g.root {
         for i in 0..NBT as usize {
@@ -232,9 +243,7 @@ fn traits(g: &'static G) {
         }
     }
     for i in g.base.traits as usize..g.traits.len() {
-        if g.reading(|| trait_bounds(g, i)).is_none() {
-            g.lose_trait(i);
-        }
+        read_trait(g, i);
     }
     // Objects of these ask for something, see `Fx::wf_object`.
     let own = g.traits.slice(g.base.traits as usize, g.traits.len() - g.base.traits as usize);
@@ -603,7 +612,7 @@ fn each<R>(
     let mut own = Fx::new(g);
     for i in 0..n {
         let r = guard(|| {
-            (own.nolazy, own.deferred) = (true, false);
+            (own.puts_off, own.deferred) = (PutsOff::ConstantsAndAliases, false);
             f(&mut own, i, &mut out);
         });
         if own.deferred {
@@ -617,7 +626,7 @@ fn each<R>(
             own = Fx::new(g);
         }
     }
-    fx.nolazy = false;
+    fx.puts_off = PutsOff::Nothing;
     before(&late);
     for i in late {
         fx.deferred = false;
@@ -682,13 +691,10 @@ pub fn signatures(g: &'static G, lib: bool) {
     let mut fx = Fx::new(g);
     let own_traits = g.traits.len() as u32 > NBT;
     let impls = g.impls.slice(0, g.impls.len());
-    // Before the bounds of traits, in which there may be constants that call what these have.
-    let mut known = vec![];
     if own_traits {
-        plain_impls(g, &mut fx, impls, &mut known);
         traits(g);
     }
-    let same_names = impl_headers(g, &mut fx, impls, known);
+    let same_names = impl_headers(g, &mut fx, impls);
     let first_derived = g.timpls.len();
     if g.core.0 != 0 {
         subt(" headers");
@@ -793,67 +799,114 @@ fn own_consts(g: &G) -> &[Konst] {
     g.consts.slice(g.base.consts as usize, g.consts.len() - g.base.consts as usize)
 }
 
-/// Is it an `impl S {`, whose header needs nothing but the names of types?
-fn is_plain(g: &G, im: &Impl) -> bool {
-    im.for_tok == 0
-        && (im.gt, im.lt) == (0, 0)
-        && g.tok(im.ty_tok).kind() == lex::k::IDENT
-        && g.tok(im.ty_tok + 1).kind() == lex::k::LC
+/// How far the headers of impls are. They are read behind the bounds of traits, but for a constant in such a bound: it
+/// may call what an impl has, if other impls fulfil the bounds of that.
+#[derive(Default)]
+pub enum HeadersOfImpls {
+    #[default]
+    Unread,
+    /// They were needed early.
+    Early(EarlyImpls),
+    /// They are being read, or all have been.
+    Begun,
 }
-/// Reads the headers of these; what they have goes to `known`.
-fn plain_impls(g: &'static G, fx: &mut Fx, impls: &[Impl], known: &mut Vec<(Ty, u32, Def)>) {
-    for (i, im) in impls.iter().enumerate().filter(|x| is_plain(g, x.1)) {
-        let before = known.len();
-        fx.lf = 0;
-        if fx.reading(|fx| inherent_impl(g, fx, im, known)).is_none() {
-            known.truncate(before);
-            g.lose_impl(i);
-        } else if fx.lf != 0 {
-            g.note_life(LifeIn::Impl, i);
+impl HeadersOfImpls {
+    /// Now all are read. Those that were read early are the result.
+    fn begin(&mut self) -> EarlyImpls {
+        let early = match self {
+            HeadersOfImpls::Early(early) => early.clone(),
+            HeadersOfImpls::Unread | HeadersOfImpls::Begun => EarlyImpls::default(),
+        };
+        *self = HeadersOfImpls::Begun;
+        early
+    }
+}
+#[derive(Default, Clone)]
+pub struct EarlyImpls {
+    /// Which have been read, by their number in `G::impls`; empty if none has.
+    read: Vec<bool>,
+    /// The items whose name was taken: owner, name, item.
+    clash: Vec<(Ty, u32, Def)>,
+}
+
+/// A constant is evaluated while the bounds of traits are read. Reads the headers of all impls, but for those that need
+/// a constant themselves, or a trait whose bounds are just being read.
+#[cold]
+pub fn impls_early(g: &G) {
+    {
+        let mut state = g.headers.lock().unwrap();
+        if !matches!(*state, HeadersOfImpls::Unread) {
+            return;
         }
+        *state = HeadersOfImpls::Begun;
+    }
+    let impls = g.impls.slice(0, g.impls.len());
+    let mut early = EarlyImpls { read: vec![false; impls.len()], clash: vec![] };
+    let mut fx = Fx::new(g);
+    for (i, im) in impls.iter().enumerate() {
+        (fx.puts_off, fx.deferred) = (PutsOff::Constants, false);
+        let read = guard(|| impl_header(g, &mut fx, i, im, &mut early.clash));
+        early.read[i] = !fx.deferred;
+        if let Err(e) = read {
+            // What went wrong after a wrong guess does not count.
+            if !fx.deferred {
+                e.raise();
+            }
+            fx = Fx::new(g);
+        }
+    }
+    for i in (0..impls.len()).filter(|i| early.read[*i]) {
+        link_header(g, impls, i);
+    }
+    *g.headers.lock().unwrap() = HeadersOfImpls::Early(early);
+}
+
+/// Reads the header of impl `i`, which is `im`, unless that has to wait (`Fx::deferred`).
+fn impl_header(g: &G, fx: &mut Fx, i: usize, im: &Impl, clash: &mut Vec<(Ty, u32, Def)>) {
+    let before = clash.len();
+    let read = fx.reading(|fx| {
+        fx.lf = 0;
+        clash.truncate(before);
+        if im.for_tok != 0 {
+            trait_impl(g, fx, im);
+        } else {
+            inherent_impl(g, fx, im, clash);
+        }
+    });
+    if read.is_none() {
+        clash.truncate(before);
+        if !fx.deferred {
+            g.lose_impl(i);
+        }
+        return;
+    }
+    if fx.lf != 0 || im.lt != 0 {
+        g.note_life(LifeIn::Impl, i);
     }
 }
 
-/// Reads the headers of all impls, but those that `plain_impls` has read if there are own traits, whose items are in
-/// `known`. Returns the items of one name in inherent impls that may be for the same type.
-fn impl_headers(g: &'static G, fx: &mut Fx, impls: &[Impl], known: Vec<(Ty, u32, Def)>) -> Vec<(Def, Def, u32)> {
-    let is_known = |im: &Impl| g.traits.len() as u32 > NBT && is_plain(g, im);
-    let link = |i: usize| {
-        let im = &impls[i];
-        if im.for_tok != 0 && !g.lost_impl(i) && !for_proj(g, im) {
-            g.alone(|| link_impl(g, im));
-        }
-    };
+/// Lets others find impl `i`, whose header has been read, if it is one of a trait.
+fn link_header(g: &G, impls: &[Impl], i: usize) {
+    let im = &impls[i];
+    if im.for_tok != 0 && !g.lost_impl(i) && !for_proj(g, im) {
+        g.alone(|| link_impl(g, im));
+    }
+}
+
+/// Reads the headers of all impls that have not been read early. Returns the items of one name in inherent impls that
+/// may be for the same type.
+fn impl_headers(g: &'static G, fx: &mut Fx, impls: &[Impl]) -> Vec<(Def, Def, u32)> {
+    let early = g.headers.lock().unwrap().begin();
+    let is_early = |i: usize| early.read.get(i).is_some_and(|read| *read);
     let deferred = std::cell::RefCell::new(vec![]);
-    let mut clash = known;
+    let mut clash = early.clash;
     clash.extend(each(
         g,
         fx,
         impls.len(),
         |fx, i, clash| {
-            let im = &impls[i];
-            if is_known(im) {
-                return;
-            }
-            let before = clash.len();
-            let read = fx.reading(|fx| {
-                fx.lf = 0;
-                clash.truncate(before);
-                if im.for_tok != 0 {
-                    trait_impl(g, fx, im);
-                } else {
-                    inherent_impl(g, fx, im, clash);
-                }
-            });
-            if read.is_none() {
-                clash.truncate(before);
-                if !fx.deferred {
-                    g.lose_impl(i);
-                }
-                return;
-            }
-            if fx.lf != 0 || im.lt != 0 {
-                g.note_life(LifeIn::Impl, i);
+            if !is_early(i) {
+                impl_header(g, fx, i, &impls[i], clash);
             }
         },
         |l| {
@@ -862,15 +915,15 @@ fn impl_headers(g: &'static G, fx: &mut Fx, impls: &[Impl], known: Vec<(Ty, u32,
             for i in 0..impls.len() {
                 if l.next_if_eq(&&i).is_some() {
                     deferred.borrow_mut().push(i);
-                } else {
-                    link(i);
+                } else if !is_early(i) {
+                    link_header(g, impls, i);
                 }
             }
         },
     ));
     let twins = fx.alone(|fx| cands(g, fx, &clash)).unwrap_or_default();
     for i in deferred.into_inner() {
-        link(i);
+        link_header(g, impls, i);
     }
     twins
 }
@@ -1117,7 +1170,7 @@ fn check_flat_bound(g: &'static G, fx: &mut Fx, at: u32, b: Bound) {
         let of = g.tyname(g.intern(Tk::Proj(b.tr & !BIND, x)));
         fail(at, format!("type mismatch resolving `{of} == {}`", g.tyname(t)));
     }
-    g.unmet(at, b.tr, args).raise();
+    g.unmet(Written::at(at), b.tr, args).raise();
 }
 
 /// Evaluates the constants and statics, and checks them. `needs_std`: see `entry::check`.
@@ -1144,7 +1197,7 @@ fn constants(g: &'static G, fx: &mut Fx, lib: bool, needs_std: bool, traits: boo
             let c = &g.consts[(c & !attr::OWN) as usize];
             let tr = g.galloc_fn(0).map_or(0, |x| x.0);
             if !g.holds(tr, c.ty, 0) {
-                g.unmet(c.tok + 1, tr, c.ty).raise();
+                g.unmet(Written::at(c.tok + 1), tr, c.ty).raise();
             }
         }
     }

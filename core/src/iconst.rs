@@ -180,7 +180,7 @@ impl Fx<'_> {
         let mut asked = vec![];
         if !self.pending.is_empty() {
             self.pending.retain(|o| {
-                let own = o.tk >= tk && o.tk < q;
+                let own = o.tk.token().is_some_and(|at| (tk..q).contains(&at));
                 if own {
                     asked.push(*o);
                 }
@@ -1499,7 +1499,7 @@ impl Fx<'_> {
             }
             c.body.ltres = std::mem::take(&mut self.b.ltres);
             if k.np != 0 {
-                g.kbodies.publish(c.c as usize, self.b.keep(g));
+                g.kbodies.publish(c.c as usize, Some(self.b.keep(g)));
             }
             std::mem::swap(&mut self.b, &mut c.body);
             if k.np == 0 && !c.off {
