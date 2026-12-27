@@ -639,6 +639,10 @@ impl Fx<'_> {
                 return if let Binds::Around(x) = scope.binds { x } else { BOUND };
             }
             Life::Header(_) if scope.binds.by_type() => return BOUND,
+            Life::OfObject => {
+                w.takes.push(None);
+                return BOUND;
+            }
             Life::LeftOut if scope.binds == Binds::Demand => {
                 if let Some(only) = w.bound_out {
                     return only.unwrap_or(UNKNOWN);

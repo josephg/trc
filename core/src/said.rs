@@ -15,6 +15,8 @@ pub enum Life {
     LeftOut,
     /// The one of this number that the header of an impl leaves out.
     Header(u32),
+    /// Named by the `for<..>` of an object around it. A pointer has the names of its own itself.
+    OfObject,
 }
 impl Life {
     pub(super) fn called(name: u32) -> Self {
@@ -251,6 +253,20 @@ impl Writer {
         if let Some(x @ Node::Life(_)) = self.nodes.last_mut() {
             if let Node::Life(life) = *x {
                 *x = Node::Lasts(life);
+            }
+        }
+    }
+    /// The nodes from `from` on are those of an object's trait behind the `for<..>` at `q`, if one is there.
+    pub(super) fn bound_by_object(&mut self, g: &G, q: u32, from: usize) {
+        if g.tok(q) != kw(s::FOR) {
+            return;
+        }
+        let names = lifetimes::own_lifes(g, q + 1);
+        for x in &mut self.nodes[from..] {
+            if let Node::Life(life) | Node::Lasts(life) = x {
+                if matches!(life, Life::Named(name) if names.contains(name)) {
+                    *life = Life::OfObject;
+                }
             }
         }
     }
