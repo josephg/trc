@@ -247,6 +247,12 @@ impl<'g> Fx<'g> {
                 return None;
             }
         }
+        let e = if self.incl && kf <= MUTREF && kw_ != kf && matches!(e.v(), L(..) | M(..) | F(..) | Var(_)) {
+            // A `*const` is made of a `&`, also from a `&mut`.
+            self.lent_before(e, if kw_ == MPTR { MUTREF } else { REF })
+        } else {
+            e
+        };
         let (iw, i_f) = (self.sh(iw), self.sh(i_f));
         let i_f = if self.dynamic(iw) && self.diverges(i_f) {
             t::NEVER
