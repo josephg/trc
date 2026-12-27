@@ -73,6 +73,19 @@ fi
 echo 'extern "C" { fn openpty(); fn backtrace(); fn kvm_open(); fn __sys_read(); fn __error(); } fn main() { unsafe { openpty(); backtrace(); kvm_open(); __sys_read(); __error(); } }' > bsd.rs
 $D bsd.rs --target x86_64-unknown-freebsd -o bsd > un.said 2>&1; ok "names of FreeBSD" "$? $(grep -v '^derust: ' un.said) $(for l in util.so.9 execinfo.so.1 kvm.so.7 memstat.so.3; do grep -ac "lib$l" bsd; done | tr '\n' ' ')" "0  1 1 1 0 "
 $D un.rs --target x86_64-unknown-freebsd -o bsd > un.said 2>&1; ok "undefined for FreeBSD" "$? $(grep -c 'error: undefined symbol: `nobody_has`' un.said)" "1 1"
+# For macOS those of libSystem and iconv are known everywhere. Those of other libraries are in an SDK: here one made for this.
+mac() { SDKROOT=$1 $D $2 --target aarch64-apple-darwin -o mac > un.said 2>&1; echo "$? $(grep -v '^derust: ' un.said | grep -E '^(error|warning): undefined' | cut -d: -f1-3 | tr '\n' ' ')"; }
+echo '#[link(name = "iconv")] extern "C" { fn iconv_open(); } extern "C" { fn mach_absolute_time(); fn arc4random(); #[link_name = "realpath$DARWIN_EXTSN"] fn path(); fn _Unwind_Backtrace(); static environ: usize; }
+fn main() { unsafe { iconv_open(); mach_absolute_time(); arc4random(); path(); _Unwind_Backtrace(); println!("{}", environ); } }' > mac.rs
+ok "names of macOS" "$(mac '' mac.rs)" "0 "; ok "undefined for macOS" "$(mac '' un.rs)" '1 error: undefined symbol: `nobody_has` '
+echo '#[link(name = "CoreFoundation", kind = "framework")] extern "C" { fn CFAbsoluteTimeGetCurrent() -> f64; } fn main() { println!("{}", unsafe { CFAbsoluteTimeGetCurrent() }); }' > cf.rs
+sed 's/CFAbs/CFNoAbs/g' cf.rs > cf2.rs; F=System/Library/Frameworks/CoreFoundation.framework; mkdir -p sdk/usr/lib sdk/$F
+printf -- "--- !tapi-tbd\ntbd-version: 4\ntargets: [ arm64-macos ]\ninstall-name: '/usr/lib/libSystem.B.dylib'\n...\n" > sdk/usr/lib/libSystem.tbd
+printf -- "--- !tapi-tbd\ntbd-version: 4\ntargets: [ arm64-macos ]\ninstall-name: '/$F/Versions/A/CoreFoundation'\nexports:\n  - targets: [ arm64-macos ]\n    symbols: [ _CFAbsoluteTimeGetCurrent, _CFOther ]\n...\n" > sdk/$F/CoreFoundation.tbd
+ok "a framework in an SDK" "$(mac $T/sdk cf.rs) $(mac $T/sdk cf2.rs)" '0  1 error: undefined symbol: `CFNoAbsoluteTimeGetCurrent` '
+if [ "$(uname)" != Darwin ]; then
+  ok "a framework without an SDK" "$(mac '' cf.rs) $(grep -c 'of `/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation`, which may have it' un.said)" '0 warning: undefined symbol: `CFAbsoluteTimeGetCurrent`  1'
+fi
 echo 'extern "C" { fn twice(x: i32) -> i32; fn thrice(x: i32) -> i32; } fn main() { println!("{}", unsafe { twice(1) + thrice(1) }); }' > dy2.rs
 $D dy2.rs -L $T -ldy -o dy2 > un.said 2>&1; ok "undefined in a dynamic library" "$? $(grep -c 'error: undefined symbol: `thrice`' un.said) $(grep -c 'symbol: `twice`' un.said)" "1 1 0"
 # A fn that is never to be reached has no code, and its section is empty.
