@@ -36,6 +36,7 @@ thread_local!(
 pub struct Lenient {
     /// See importable.rs: each go has numbers of its own for what there is.
     pub importable: std::sync::OnceLock<Vec<Vec<crate::importable::Place>>>,
+    pub showing: std::sync::OnceLock<crate::importable::Showing>,
     /// The tokens that were in the place of replaced ones.
     gone: Mutex<std::collections::HashMap<u32, u32>>,
     /// See similar.rs.

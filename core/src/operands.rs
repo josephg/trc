@@ -108,7 +108,14 @@ impl Fx<'_> {
             e.raise()
         };
         if is_comparison && of_left != Operand::Literal {
-            e.raise();
+            match Asserted::at(g, place) {
+                Some(Asserted::Argument(tok)) => CompileError { tok, ..e }.marking(Extent::Expr).raise(),
+                Some(Asserted::Call(call)) => {
+                    let label = format!("expected because this is `{}`", self.tn(left));
+                    e.beside(call, Extent::Expr, label).raise()
+                }
+                None => e.raise(),
+            }
         }
         let (me, other) = (self.tn(left), self.tn(right));
         if of_left == Operand::Other && !is_comparison {
@@ -708,6 +715,32 @@ pub fn at_operand(g: &G, e: CompileError, cursor: u32) -> CompileError {
     }
 }
 
+/// Where rustc tells that the two values are unlike that `assert_eq!` or a macro like it compares.
+enum Asserted {
+    /// At the second one.
+    Argument(u32),
+    /// At the call of the macro.
+    Call(u32),
+}
+
+impl Asserted {
+    /// If `place` is the second value in what such a macro has made.
+    fn at(g: &G, place: u32) -> Option<Asserted> {
+        let is_right = place >= crate::X0
+            && g.tok(place) == k::STAR
+            && g.tok(place + 1).kind() == k::IDENT
+            && g.name(g.tok(place + 1).payload()) == "right_val";
+        let call = Some(g.srcpos(place)).filter(|call| is_right && *call < crate::X0)?;
+        let name = crate::invocation::name_of_call(g, call)?;
+        if !matches!(&name[..], "assert_eq" | "debug_assert_eq") {
+            return Some(Asserted::Call(call));
+        }
+        let open = (call..).find(|q| g.tok(*q) == k::BANG)? + 1;
+        let arguments = crate::spans::list(g, open + 1, open + g.tok(open).payload());
+        arguments.get(1).copied().map(Asserted::Argument)
+    }
+}
+
 /// When something is told of an operation, among what is told of its operands.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Turn {
@@ -725,6 +758,11 @@ pub fn turn(g: &G, e: &CompileError) -> Option<(u32, Turn)> {
     let at = Written::at(e.tok).token()?;
     let is_sign = |q: u32| crate::wording::operator(g, g.tok(q)).is_some() && crate::spans::ends_operand(g.tok(q - 1));
     let more = e.more.as_ref()?;
+    // What `assert_eq!` compares is told at its call.
+    let is_asserted = || crate::invocation::name_of_call(g, at).is_some_and(|name| name.contains("assert_"));
+    if more.unmet.is_some() && at < crate::X0 && is_asserted() {
+        return Some((at, Turn::NoImpl));
+    }
     if more.unmet.is_some() && is_sign(at) {
         let is_comparison = matches!(g.tok(at), k::EQEQ | k::NE | k::LT | k::GT | k::LE | k::GE);
         let is_literal = matches!(g.tok(at + 1).kind(), k::INT..=k::BSTR);
