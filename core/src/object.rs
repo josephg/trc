@@ -1031,6 +1031,9 @@ impl Fx<'_> {
     }
     pub(super) fn dyn_ty(&mut self, near: bool) -> Ty {
         let g = self.g;
+        if self.trees.on {
+            self.trees.is(said::Of::Object);
+        }
         let start = self.p;
         if self.t() == kw(s::DYN) || self.ident_dyn(self.p) {
             self.p += 1;

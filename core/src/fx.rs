@@ -48,6 +48,8 @@ pub mod question_mark;
 use operands::{ASSIGNS, SIGNS};
 #[path = "resting.rs"]
 mod resting;
+#[path = "said.rs"]
+pub mod said;
 #[path = "say.rs"]
 pub mod say;
 #[path = "shapes.rs"]
@@ -520,6 +522,8 @@ pub struct Fx<'g> {
     nominal_ty: bool,
     exact: bool,
     slo: Box<slots::Slots>,
+    /// What the types that are read say of lifetimes.
+    pub trees: said::Writer,
     moving: Vec<(Ty, Ty, Ty)>, // see `marks_later`: the type, then the mark and the content of what it was made of
     pub tl: Box<trail::Trail>,
     /// For what the borrow checker reads elsewhere: see `Fx::read`.
@@ -1121,6 +1125,7 @@ impl<'g> Fx<'g> {
             nominal_ty: false,
             exact: false,
             slo: Default::default(),
+            trees: Default::default(),
             moving: vec![],
             tl: Default::default(),
             readers: vec![],
@@ -2830,6 +2835,9 @@ impl<'g> Fx<'g> {
     /// Reads a lifetime.
     #[inline(never)]
     fn life(&mut self) {
+        if self.trees.on {
+            self.said_life();
+        }
         self.lf |= 1;
         self.forever |= self.t().payload() == s::STATIC;
         self.g.life(self.p);
@@ -3634,6 +3642,9 @@ impl<'g> Fx<'g> {
                 let a = self.own_args(it, a, tk);
                 let r = self.proj(it, a, tk);
                 self.slo.projected = Some((it, a));
+                if self.trees.on {
+                    self.trees.is(said::Of::Item(it));
+                }
                 self.nominal_ty = false;
                 r
             }
@@ -16891,7 +16902,12 @@ impl<'g> Fx<'g> {
             );
         }
         let a = self.own_args(di(e) as u32, b.args, tk);
+        let saying = std::mem::take(&mut self.trees.on);
         let r = self.proj(di(e) as u32, a, tk);
+        self.trees.on = saying;
+        if saying {
+            self.trees.is(said::Of::Item(di(e) as u32));
+        }
         self.slo.projected = Some((di(e) as u32, a));
         // A bound may have been read on the way.
         self.nominal_ty = false;
@@ -23153,7 +23169,9 @@ impl<'g> Fx<'g> {
     /// Any type, also a slice or `str`.
     #[inline]
     pub fn ty_unsized(&mut self) -> Ty {
-        if self.marking {
+        if self.trees.on {
+            self.ty_said()
+        } else if self.marking {
             self.ty_marked()
         } else {
             self.ty_unsized1()
@@ -23199,6 +23217,14 @@ impl<'g> Fx<'g> {
                     self.slot_ref(false);
                 }
                 let named = self.t().kind() == k::LIFE;
+                if self.trees.on {
+                    if t == k::ANDAND {
+                        self.trees.life(said::Life::LeftOut);
+                    }
+                    if !named {
+                        self.trees.life(said::Life::LeftOut);
+                    }
+                }
                 if named {
                     self.life();
                 } else {
@@ -23342,6 +23368,9 @@ impl<'g> Fx<'g> {
                 {
                     return self.bare_dyn(start);
                 }
+                if self.trees.on {
+                    self.trees.is(said::Of::Pointer);
+                }
                 let u = self.eat(kw(s::UNSAFE));
                 let mut c = self.eat(kw(s::EXTERN));
                 let mut no = 0;
@@ -23424,6 +23453,9 @@ impl<'g> Fx<'g> {
                         }
                     }
                     if sym == s::SELFTY && self.self_ty != NONE {
+                        if self.trees.on {
+                            self.trees.is(said::Of::This);
+                        }
                         return self.self_ty;
                     }
                     if sym != s::SELFTY && !self.at_lt(0) {
@@ -23433,7 +23465,7 @@ impl<'g> Fx<'g> {
                             self.module
                         };
                         let cur = self.first(m, sym, 0);
-                        if dk(cur) == d::TYPE && !self.marking {
+                        if dk(cur) == d::TYPE && !self.marking && !self.trees.on {
                             return if di(cur) < t::NPRIM as usize {
                                 di(cur) as u32
                             } else {
@@ -23476,6 +23508,17 @@ impl<'g> Fx<'g> {
                 }
                 if dk(cur) == d::TRAIT {
                     return self.bare_dyn(start);
+                }
+                if self.trees.on && !(self.at_lt(0) && self.peek(1).kind() == k::LIFE) {
+                    match dk(cur) {
+                        d::TYPE => {
+                            if let Some(a) = self.adt_of(di(cur) as u32) {
+                                self.said_left_out(self.g.adts[a as usize].lt);
+                            }
+                        }
+                        d::ALIAS => self.said_left_out(self.g.aliases[di(cur)].lt),
+                        _ => {}
+                    }
                 }
                 if self.marking && dk(cur) == d::TYPE && !(self.at_lt(0) && self.peek(1).kind() == k::LIFE) {
                     if let Some(a) = self.adt_of(di(cur) as u32) {
@@ -23529,7 +23572,12 @@ impl<'g> Fx<'g> {
                             rec.alias_args = l.clone();
                         }
                         let types = if marking { l.clone() } else { vec![] };
+                        let saying = std::mem::take(&mut self.trees.on);
                         let r = self.applied_alias(di(cur), l, start, false);
+                        self.trees.on = saying;
+                        if saying {
+                            self.trees.is(said::Of::Alias(di(cur) as u32));
+                        }
                         self.nominal_ty = false;
                         if marking {
                             (self.slo.alias, self.slo.alias_types) = (Some(di(cur)), types);
@@ -23667,6 +23715,7 @@ impl<'g> Fx<'g> {
         let end = self.p + self.t().payload();
         self.p += 1;
         let base = out.len();
+        let from = self.write_said();
         (self.rlx, self.szd, self.lf, self.forever) = (0, 0, 0, false);
         let mut n = 0;
         self.impls = if fun.body == 0 && fun.home.is_own() {
@@ -23865,6 +23914,7 @@ impl<'g> Fx<'g> {
         {
             g.note_life(LifeIn::Fn, f);
         }
+        self.end_said(from);
     }
     /// `Self<N = u8>`, at the `<`.
     #[cold]

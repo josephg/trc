@@ -1444,6 +1444,7 @@ fn read_fields(g: &G, adt: u32) {
         fx.enter_adt(&a);
     }
     (fx.lf, fx.forever) = (0, false);
+    fx.write_said();
     let mut list = |mut p: u32, kind: u8| -> (u32, u32) {
         let first = l.len();
         if kind == 2 {
