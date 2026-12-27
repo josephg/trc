@@ -78,31 +78,11 @@ def send_and_run(commit, only, jobs, on=None, wait=None):
     call = ["env", f"CORES={cores_for(only)}", f"BUILT_TREE={tree}", *(f"{x}={os.environ[x]}" for x in ("FIRST", "LANDING", "DERUST_BORROWCK") if os.environ.get(x)), f"{ROOT_THERE}/busy", "timeout", str(max(1800 if LONGER.keys() & set(only.split(",")) else 900, 7200 // jobs)), "python3", "tools/quick.py", "--there", commit, "--only", only, "-j", str(jobs)]
     call += ["--changed", *changed]
     print(f"{commit} on {host}, {len(changed)} changed tests", flush=True)
-    # Its process id there, for `wait_there`.
-    code = wait_there(subprocess.Popen([*anywhere.SSH, host, f"cd {place} && echo $$ > .pid && exec {shlex.join(call)}"]), commit, host, place)
-    if code is None:
-        print(f"{commit} is on main by now, so its landing has passed: not tested, it had not begun yet", flush=True)
-        return 0
-    code = anywhere.ended(code, host)
+    code = anywhere.ended(subprocess.run([*anywhere.SSH, host, f"cd {place} && {shlex.join(call)}"]).returncode, host)
     if code == anywhere.LOST and chosen_here and host != "leaf":  # that machine belongs to somebody who may need it at any time
         print("again on leaf", flush=True)
         return send_and_run(commit, only, jobs, "leaf")
     return code
-
-
-def wait_there(job, commit, host, place):
-    """The exit code of the test, or None if the commit came to main while it still stood in line: then it is taken out of it."""
-    landed = lambda: subprocess.run(["git", "merge-base", "--is-ancestor", commit, "main"], capture_output=True).returncode == 0
-    known = landed()  # who asks for one that is there already wants it tested
-    while True:
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            return job.wait(60)
-        if not known and landed():
-            known = True
-            out = f'cd {place} && [ ! -e .begun ] && kill "$(cat .pid)" && cd ~ && rm -r "{place}" && echo out'
-            if subprocess.run([*anywhere.SSH, host, out], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout.strip() == "out":
-                job.wait()
-                return None
 
 
 # ---- on the machine for tests ----
@@ -382,7 +362,6 @@ def remove_dead_copies():
 
 
 def run_there(args):
-    open(".begun", "w").close()
     remove_dead_copies()
     try:
         return run_all_steps(args)

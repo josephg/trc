@@ -362,7 +362,7 @@ def state():
                 s = alive[pid]
                 cores, *said = read(f"{DIR}/{folder}/{ticket}").split() or [""]
                 given = "given" in said
-                rank = "given to " + os.uname().nodename if given else "a round: one at a time has a place" if "round" in said else "later: one fuzzer at a time has a place" if "fuzz" in said else "later" if ticket.startswith("z") else "two of these at a time" if "waits" in said and "tests" in said else "goes first" if folder == "queue" and ticket.startswith("00") else ""
+                rank = "given to " + os.uname().nodename if given else "a round: one at a time has a place" if "round" in said else "later" if ticket.startswith("z") else "two of these at a time" if "waits" in said and "tests" in said else "goes first" if folder == "queue" and ticket.startswith("00") else ""
                 found.append(job(s["kind"], s["folder"], s["command"], s["name"], ticket, cores, given=given, id=ticket, arrived=arrival(ticket), note=rank, pid=pid, parent=s["parent"]))
     for pid, s in alive.items():
         if pid in waiting_pids or not (holds(pid, "machine.lock") or has_cores(pid)):
