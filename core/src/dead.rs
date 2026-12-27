@@ -38,6 +38,16 @@ pub enum Kind {
     Use,
 }
 
+/// How a `pub use` names something.
+#[derive(Clone, Copy)]
+enum Given {
+    /// All that is `pub` in it, `m::*`.
+    All,
+    Itself,
+    /// On the way to something else.
+    Way,
+}
+
 struct Item {
     kind: Kind,
     /// The name, and where it is. For an impl: that of the type.
@@ -105,6 +115,8 @@ struct Scan<'a> {
     named: HashSet<u32>,
     /// Names in a `pub use`, and all that other crates may get at.
     given: HashSet<u32>,
+    /// What each `pub use` names, the module it is in, and how: as long as nobody knows whether other crates get there.
+    exports: Vec<(u32, u32, Given)>,
     open: HashSet<u32>,
     /// The name `main`.
     main: Option<u32>,
@@ -182,6 +194,7 @@ fn scan<'a>(g: &'a G, fields: &[(u32, u32)], called: &[(u32, u32)], paths: bool)
         whole: false,
         named: HashSet::default(),
         given: HashSet::default(),
+        exports: vec![],
         open: HashSet::default(),
         main: g.syms.find("main"),
         paths: vec![],
@@ -967,9 +980,11 @@ impl Scan<'_> {
                 renamed.push((t >> 6, g.tok(p - 2) >> 6));
             }
             if public {
-                self.items[0].uses.push(t >> 6);
-                self.made.insert(t >> 6);
-                self.given.insert(t >> 6);
+                // `pub use m::X` gives `X` and not all of `m`, but for `m::{self, X}`.
+                let (list, is_way) = (p + 2, n == k::PATH);
+                let itself = || g.tok(list) & 63 == k::LC && (list..close(g, list)).any(|i| g.tok(i) == kw(s::SELF));
+                let how = if is_way && !itself() { Given::Way } else { Given::Itself };
+                self.exports.push((t >> 6, self.group().module, how));
             }
         }
         for (new, old) in renamed {
@@ -986,8 +1001,7 @@ impl Scan<'_> {
     /// `pub use m::*`: all that is public in `m`, or in any module of that name.
     fn everything(&mut self, p: u32) {
         if let Some(n) = self.path_before(p) {
-            self.items[0].uses.push(n);
-            self.items[0].parts.push(n);
+            self.exports.push((n, self.group().module, Given::All));
         }
     }
 
@@ -1140,6 +1154,35 @@ impl Scan<'_> {
         }
         for x in &mut self.paths {
             settle(&mut x.1);
+        }
+        for x in &mut self.exports {
+            settle(&mut x.1);
+        }
+        self.settle_exports();
+    }
+    /// A `pub use` gives something to other crates if they can get to its module, which one in another module may give.
+    fn settle_exports(&mut self) {
+        let mut left = std::mem::take(&mut self.exports);
+        loop {
+            let before = left.len();
+            for (name, module, how) in std::mem::take(&mut left) {
+                if !self.outside(module) {
+                    left.push((name, module, how));
+                    continue;
+                }
+                self.items[0].uses.push(name);
+                match how {
+                    Given::All => self.items[0].parts.push(name),
+                    Given::Itself => {
+                        self.made.insert(name);
+                        self.given.insert(name);
+                    }
+                    Given::Way => {}
+                }
+            }
+            if left.len() == before {
+                return;
+            }
         }
     }
     /// Can other crates name item `i`, if it is `pub`?
