@@ -1019,16 +1019,22 @@ pub fn retain_from<T: Copy>(l: &mut Vec<T>, from: u32, mut keep: impl FnMut(&T) 
     l.truncate(to);
 }
 
-/// Phase-disciplined shared cell: written only in serial phases.
+/// Something that is written only in serial phases, when no other thread looks at it. Whoever asks to write it within
+/// `par`, `map` or `crowd` stops the compiler, however many threads there are.
 #[derive(Default)]
 pub struct Phase<T>(UnsafeCell<T>);
+// SAFETY: `get_mut` is refused where other threads may be reading.
 unsafe impl<T> Sync for Phase<T> {}
 impl<T> Phase<T> {
     pub const fn new(v: T) -> Self {
         Phase(UnsafeCell::new(v))
     }
     #[allow(clippy::mut_from_ref)]
+    #[track_caller]
     pub fn get_mut(&self) -> &mut T {
+        assert!(!crate::par::is_among(), "something for serial phases is written while others may read it");
+        // SAFETY: no other thread is at work, as the line above makes sure. That this thread has no other reference to
+        // it is up to the caller.
         unsafe { &mut *self.0.get() }
     }
 }
