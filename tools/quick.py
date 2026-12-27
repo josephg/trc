@@ -322,7 +322,24 @@ def remove_copy(commit):
         shutil.rmtree(here)
 
 
+def remove_dead_copies():
+    """Those of runs that were ended before they could remove them: an hour old, and no process works in them."""
+    here = os.path.dirname(os.path.realpath(os.getcwd()))
+    if not here.endswith("/check/quick"):
+        return
+    used = set()
+    for process in glob.glob("/proc/[0-9]*/cwd"):
+        try:
+            used.add(os.readlink(process))
+        except OSError:
+            pass
+    for folder in glob.glob(f"{here}/*-*"):
+        if re.search(r"/[0-9a-f]{8,}-\d+$", folder) and time.time() - os.path.getmtime(folder) > 3600 and not any((u + "/").startswith(folder + "/") for u in used):
+            shutil.rmtree(folder, ignore_errors=True)
+
+
 def run_there(args):
+    remove_dead_copies()
     try:
         return run_all_steps(args)
     finally:

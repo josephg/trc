@@ -193,7 +193,8 @@ def many(jobs):
         done, of = len(lines), int(total[1]) if total else 0
         shown = dict(run, total=of, done=done, counts=counts, short=shorten(run["command"]), who=whose(run["name"], run["folder"], run["command"], ""), kind="many programs", cores=0, arrived=run["start"], cpu=0)
         if now - run["seen"] < 5:
-            alive.append(dict(shown, jobs=begun_by(run, jobs)))
+            last = text.rstrip().rpartition("\n")[2]
+            alive.append(dict(shown, jobs=begun_by(run, jobs), note=last[3:] if last.startswith("-- waits") else ""))
             continue
         later = next((other for other in runs[i + 1 :] if other["work"] == run["work"]), None)
         whole = total and done >= of
@@ -427,6 +428,7 @@ function draw() {
 // What a run over many programs does now: its time is mostly spent in line.
 function doing(j) {
   const work = j.jobs.filter(x => x.start), wait = j.jobs.filter(x => !x.start)
+  if (j.note) return j.note
   if (work.length) return "at work on " + (work.map(x => x.on).filter(x => x).join(", ") || "its next program")
   return wait.length ? "waiting for the machine for " + span(s.now - Math.min(...wait.map(x => x.arrived))) : "getting ready"
 }

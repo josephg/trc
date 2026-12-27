@@ -24,7 +24,7 @@ HOST = os.environ.get("DERUST_HOST", "leaf")
 STORE = "/scratch/derust/built"
 OLD = os.path.expanduser("~/src/derust/target/builds")  # those of tools/leaf.sh, by twelve digits
 BUSY = os.path.expanduser("~/src/derust/busy")
-KEPT = 20
+KEPT, ROOM = 20, 25 << 30  # so many, and bytes together
 IN_USE = 3600  # seconds in which one that was asked for is not removed
 MANY_UNITS = {"CARGO_PROFILE_ITER_CODEGEN_UNITS": "64", "CARGO_PROFILE_ITER_INCREMENTAL": "false"}
 
@@ -32,8 +32,14 @@ MANY_UNITS = {"CARGO_PROFILE_ITER_CODEGEN_UNITS": "64", "CARGO_PROFILE_ITER_INCR
 def forget_old():
     """Removes those that nobody has asked for lately."""
     found = sorted((d for d in glob.glob(f"{STORE}/*-*") if os.path.exists(f"{d}/derust")), key=os.path.getmtime, reverse=True)
-    for folder in found[KEPT:]:
-        if time.time() - os.path.getmtime(folder) > IN_USE:
+    together = 0
+    for i, folder in enumerate(found):
+        together += sum(file.stat().st_size for file in os.scandir(folder))
+        if (i >= KEPT or together > ROOM) and time.time() - os.path.getmtime(folder) > IN_USE:
+            shutil.rmtree(folder)
+    # Sources of a build that was ended.
+    for folder in glob.glob(f"{STORE}/source.*"):
+        if time.time() - os.path.getmtime(folder) > 6 * IN_USE:
             shutil.rmtree(folder)
 
 
