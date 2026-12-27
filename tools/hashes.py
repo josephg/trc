@@ -21,10 +21,15 @@ with tempfile.TemporaryDirectory() as d:
     fl = {f: ['-O'] * opt + ['-C', 'debug-assertions=on'] * (opt and '/bench/' in f) + flags(f) for f in files} # n100 uses fns that are there only with debug assertions
     def one(x):
         n, (t, f, j) = x; o = f'{d}/{n}'
-        try: r = subprocess.run([cc, *fl[f], '--target', t, '-j', j, f, '-o', o], capture_output=True, text=True, timeout=20); e = r.stderr if r.returncode else ''
+        nobodys = [] if is_at_home(f, t) else ['-C', 'link-arg=' + ('--allow-undefined' if 'wasm' in t else '-Wl,-undefined,dynamic_lookup' if 'apple' in t else '-Wl,--unresolved-symbols=ignore-all')]
+        try: r = subprocess.run([cc, *fl[f], *nobodys, '--target', t, '-j', j, f, '-o', o], capture_output=True, text=True, timeout=20); e = r.stderr if r.returncode else ''
         except subprocess.TimeoutExpired: r, e = None, 'hangs'
         if e or r.returncode: bad.append(f'{f} for {t} with -j {j}: {e[:300] or r.returncode}'); return ''
         h = hashlib.sha256(open(o, 'rb').read()).hexdigest(); os.unlink(o); return h
+    # Has the system of `t` all that `f` declares? Else what it lacks may be missing, as nobody runs these: most tests print with `putchar`, which is nowhere in wasm without WASI.
+    def is_at_home(f, t):
+        own = re.search('run_(linux|freebsd)', f)
+        return t != 'wasm32-unknown-unknown' and (not own or own[1] in t)
     # The assembly in run_linux is for the machine that these run on.
     def is_for(f, t):
         if 'wasm' in t: return not re.search('run_(libc|linux|freebsd)', f)

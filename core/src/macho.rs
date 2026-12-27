@@ -851,7 +851,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
     main.u64(if unwinds {
         routines.wrappers
     } else {
-        code(CodeRef::of_fn(g.main.unwrap()))
+        code(CodeRef::of_fn(g.main.peek().unwrap()))
     } as u64);
     main.u64(g.orders.link.stack.unwrap_or(0).next_multiple_of(PAGE as u64));
     commands.load_library("/usr/lib/libSystem.B.dylib");
@@ -915,7 +915,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
         put_code(attempt(routines.wrappers + TRY));
     }
     if unwinds {
-        put_code(around_main(routines.wrappers, code(CodeRef::of_fn(g.main.unwrap())), unwinding(part::MAIN)));
+        put_code(around_main(routines.wrappers, code(CodeRef::of_fn(g.main.peek().unwrap())), unwinding(part::MAIN)));
     }
     if let Some(tables) = unwind_tables {
         let catch = |pad| if unwinds { vec![kind::TRY, pad] } else { vec![] };

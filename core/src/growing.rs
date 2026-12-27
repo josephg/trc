@@ -1,6 +1,10 @@
 //! Types that hold themselves with ever larger arguments, as `struct S<T>(Option<Box<S<Option<T>>>>)`: what the drop of
 //! a value does has no end. When code is made, the limit for instances finds that; here it is found without code.
-use crate::{fx::Fx, glob::*};
+use crate::{
+    fx::Fx,
+    glob::*,
+    lex::{k, Token},
+};
 use std::collections::HashSet;
 
 /// Does this crate declare any? Seldom, so that bodies have nothing to do for it.
@@ -56,7 +60,7 @@ fn is_endless(g: &G, t: Ty, depth: u32, seen: &mut HashSet<Ty>) -> bool {
         Tk::Array(of, _) | Tk::Slice(of) => goes_on(of),
         Tk::App(a, ..) if g.is_lang(a, La::MANUALLY) => false,
         // Behind the pointer of a box or a vector.
-        Tk::App(a, args) if g.is_lang(a, La::PHANTOM) => goes_on(g.list(args)[0]),
+        Tk::App(a, of) if g.is_lang(a, La::PHANTOM) => goes_on(g.list(of)[0]),
         _ => g.parts(t, |_| true).into_iter().any(|x| goes_on(x.2)),
     }
 }
@@ -66,19 +70,40 @@ impl Fx<'_> {
     #[cold]
     pub fn endless_drops(&mut self, body: u32) {
         let g = self.g;
-        let mut wrong = vec![];
+        let mut wrong = self.endless_params();
         for (i, local) in self.b.locals.iter().enumerate() {
             let t = self.norm(local.ty, true);
             if t != Ty::NONE && !t.is_local() && self.nd(t) && is_endless(g, t, 0, &mut HashSet::new()) {
                 wrong.push((self.name_of_local(i).unwrap_or(body), t));
             }
         }
-        // Nothing tells the place of a temporary: what has a name says it better.
+        // A parameter may have no local, if nobody uses it. Nothing tells the place of a temporary: what has a name
+        // says it better.
         wrong.sort_by_key(|x| (x.0 == body, x.0));
         if let Some((at, t)) = wrong.first() {
             CompileError::new(*at, format!("overflow while adding drop-check rules for `{}`", self.tn(*t)))
                 .with_code(320)
                 .raise();
         }
+    }
+    /// The parameters of this fn that are such values: where each is, and its type.
+    fn endless_params(&mut self) -> Vec<(u32, Ty)> {
+        let g = self.g;
+        let Some(fun) = self.cur.map(|f| &g.fns[f]) else {
+            return vec![];
+        };
+        let (mut at, mut found) = (fun.sig + 1, vec![]);
+        if g.tok(fun.sig).kind() != k::LP {
+            return found;
+        }
+        let end = fun.sig + g.tok(fun.sig).payload();
+        for t in g.list(fun.params) {
+            at = g.present(at, end, |q| g.skip_field(q, end));
+            if self.nd(*t) && is_endless(g, *t, 0, &mut HashSet::new()) {
+                found.push((at, *t));
+            }
+            at = g.skip_field(at, end);
+        }
+        found
     }
 }

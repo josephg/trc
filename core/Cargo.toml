@@ -5,6 +5,10 @@ edition = "2021"
 
 [workspace]
 
+[dependencies]
+# Short lists without an allocation, and without a line of `unsafe`: `util::Few`.
+tinyvec = { version = "=1.13.3", default-features = false, features = ["alloc"] }
+
 [profile.release]
 opt-level = 3
 lto = "fat"

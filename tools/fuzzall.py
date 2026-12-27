@@ -27,6 +27,11 @@ def opaques(output, _):
     counted = {kind: int(n) for n, kind in re.findall(r'(\d+) ([^,]+)', output.strip().splitlines()[-1])}
     bad = counted.get('BAD', 0)
     return sum(counted.values()), counted.get('same', 0) + bad, bad, {}
+def projects(output, _):
+    """The last line of projectfuzz.py: `10 projects of 231 calls: 8 ok, 1 BYTES, 1 ONE`. INVALID: rustc does not take it."""
+    counted = {kind: int(n) for n, kind in re.findall(r'(\d+) (\w+)(?:, |$)', output.strip().splitlines()[-1].split(': ')[1])}
+    valid = sum(counted.values()) - counted.get('INVALID', 0)
+    return sum(counted.values()), valid, valid - counted.get('ok', 0), {}
 def sources(words):
     """`words` with the files that a `*` in one stands for."""
     return [file for word in words for file in (sorted(glob.glob(word)) if '*' in word else [word])]
@@ -64,6 +69,7 @@ MODES = [(f'dropfuzz {m}'.strip(), f'P/dropfuzz.py --cc CC -j 1 -n N -s S --tmp 
   + [('lendfuzz', 'P/lendfuzz.py CC -j 1 -n N -s S --tmp TMP', 400, counts(['valid', 'wrong', 'MISSED'], ['FALSE']))] \
   + [('loanfuzz --nll', 'P/loanfuzz.py --cc CC -n N -s S --tmp TMP --nll', 5, counts(['valid', 'both reject'], ['FALSE']))] \
   + [('mutfuzz', 'P/mutfuzz.py CC P/../tests/run/*.rs -j 1 -n N -s S', 60, mutations)] \
+  + [('projectfuzz', 'P/projectfuzz.py CC -j 1 -n N -s S --keep TMP/kept', 3, projects)] \
   + [(f'opaquefuzz {m}'.strip(), f'P/opaquefuzz.py CC -j 1 -n N -s S {m}', 20, opaques) for m in ('', '--split', '-- -O', '--split -- -O')] \
   + [('simdfuzz', 'P/simdfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 100, OKBAD)] \
   + [('vecfuzz', 'P/vecfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 6, OKBAD), ('vecfuzz --wasm', 'P/vecfuzz.py --cc CC -j 1 -n N -s S --tmp TMP --wasm', 6, OKBAD)] \
@@ -82,7 +88,7 @@ OFF = '-C debug-assertions=off -C overflow-checks=off'
 share = lambda m: .1 if m.endswith('(wasm)') else 1
 APART = {'imagefuzz', 'rulefuzz'}  # makes an image of the library for each case, twenty minutes for one find: started by hand; rulefuzz.py needs rustc for each program, and its agent runs it
 NEEDS = {'abifuzz (wasm)': ['clang', 'wasm-merge', 'wasm-tools', 'wasmtime']}
-NO_O = 'opaquefuzz -- -O', 'opaquefuzz --split -- -O', 'loanfuzz --nll', 'regfuzz --passes', 'mutfuzz', 'laterfuzz', 'lexfuzz', 'pmfuzz', 'damage', 'checkfuzz', 'lockfuzz', 'ptrfuzz', 'borrowfuzz', 'cratefuzz', 'cratefuzz (wasm)' # these four choose their options themselves
+NO_O = 'projectfuzz', 'opaquefuzz -- -O', 'opaquefuzz --split -- -O', 'loanfuzz --nll', 'regfuzz --passes', 'mutfuzz', 'laterfuzz', 'lexfuzz', 'pmfuzz', 'damage', 'checkfuzz', 'lockfuzz', 'ptrfuzz', 'borrowfuzz', 'cratefuzz', 'cratefuzz (wasm)' # these four choose their options themselves
 def missing(m): return [x for x in NEEDS.get(m, ['wasmtime'] if '(wasm)' in m else []) if not shutil.which(x)]
 class Json:
     """A file that several processes change."""
@@ -162,6 +168,7 @@ def main():
         while True:
             with lock:
                 if end - time.time() < 8: return
+                if shutil.disk_usage(tmp).free < 2 << 30: print(f'NO ROOM on the disk of {tmp}: ends here, as all would fail', flush=True); return
                 if not os.path.exists(binary):
                     if gone: return
                     gone.append(1); print(f'THE COMPILER IS GONE: {a.cc}: nothing after this counts', flush=True); return

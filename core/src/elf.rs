@@ -882,7 +882,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
     let main = if unwinds {
         routines.wrappers
     } else {
-        code(CodeRef::of_fn(g.main.unwrap()))
+        code(CodeRef::of_fn(g.main.peek().unwrap()))
     };
     crate::subt("place");
 
@@ -1197,7 +1197,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
         put_code(asm);
     }
     if unwinds {
-        put_code(around_main(routines.wrappers, code(CodeRef::of_fn(g.main.unwrap())), unwinding(part::MAIN)));
+        put_code(around_main(routines.wrappers, code(CodeRef::of_fn(g.main.peek().unwrap())), unwinding(part::MAIN)));
     }
     if tries {
         put_code(attempt(routines.wrappers + TRY));

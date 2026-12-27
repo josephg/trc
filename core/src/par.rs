@@ -109,8 +109,29 @@ pub fn cores() -> usize {
 pub fn size() -> usize {
     SIZE.load(Relaxed).max(1)
 }
+thread_local!(static AMONG: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+/// Does this thread work on something that others may be working on, too: within `par`, `map` or `crowd`? Also if it is
+/// the only one this time.
+#[inline]
+pub fn is_among() -> bool {
+    AMONG.get() != 0
+}
+/// Does `f` as one of several threads would.
+#[inline]
+fn among<R>(f: impl FnOnce() -> R) -> R {
+    struct Leave;
+    impl Drop for Leave {
+        fn drop(&mut self) {
+            AMONG.set(AMONG.get() - 1);
+        }
+    }
+    AMONG.set(AMONG.get() + 1);
+    let _leave = Leave;
+    f()
+}
 /// Runs `f(worker)` on `n` threads (inline when n == 1). Only one thread may use this, and not from within `f`.
 pub fn par(n: usize, f: impl Fn(usize) + Sync) {
+    let f = |i| among(|| f(i));
     let n = n.min(MAX);
     if n <= 1 {
         return f(0);
@@ -137,26 +158,6 @@ pub fn par(n: usize, f: impl Fn(usize) + Sync) {
         std::panic::resume_unwind(e);
     }
 }
-/// `f(worker)` on `n` threads, of which only the caller's has to come back. Then this is over, and there are no workers
-/// any more.
-#[cfg(target_os = "linux")]
-pub fn last(n: usize, f: fn(usize)) {
-    let job = Box::leak(Box::new(Job {
-        run: Box::leak(Box::new(f)),
-        left: AtomicUsize::new(n),
-        main: current(),
-        panic: Mutex::new(None),
-    }));
-    for s in &SEATS[1..n] {
-        s.job.store(job, SeqCst);
-    }
-    for s in &SEATS[1..n] {
-        if let Some(t) = unsafe { s.thread.load(SeqCst).as_ref() } {
-            t.unpark();
-        }
-    }
-    f(0)
-}
 /// `f(state, i)` for all `i < n`, on several threads that each have a state; the results in order.
 pub fn map<S, R: Send>(
     threads: usize,
@@ -165,8 +166,10 @@ pub fn map<S, R: Send>(
     f: impl Fn(&mut S, usize) -> R + Sync,
 ) -> Vec<R> {
     if threads.min(n) <= 1 {
-        let mut s = new(0);
-        return (0..n).map(|i| f(&mut s, i)).collect();
+        return among(|| {
+            let mut s = new(0);
+            (0..n).map(|i| f(&mut s, i)).collect()
+        });
     }
     struct Out<R>(*mut R);
     unsafe impl<R: Send> Sync for Out<R> {}
@@ -354,6 +357,7 @@ fn serve(stays: bool) {
 /// `f(k)` for the caller, `k` = 0, and for up to `n` - 1 others that have nothing else to do. These may leave when they
 /// find nothing to do in it, and others come when `call` was used after that.
 pub fn crowd(n: usize, f: impl Fn(usize) + Sync, wanted: &AtomicBool) {
+    let f = |i| among(|| f(i));
     if n <= 1 {
         return f(0);
     }

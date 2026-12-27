@@ -12,6 +12,8 @@ thread_local! { static CLONES: Cell<u32> = Cell::new(0); }
 impl Clone for Counted { fn clone(&self) -> Self { CLONES.set(CLONES.get() + 1); Counted(self.0 + 100) } }
 #[derive(Clone, Copy, Debug)] struct Holds(Counted);
 #[derive(Clone, Copy, Debug)] struct Generic<T>(T);
+#[derive(Clone, Copy, Debug)] struct Fixed<'a, const N: usize>([u16; N], &'a str);
+#[derive(Clone, Copy, Debug)] struct Within<const N: usize>(Counted, [u8; N]);
 fn count<T: Clone>(l: Vec<T>) -> (u32, Vec<T>) { CLONES.set(0); let l = l.clone(); (CLONES.get(), l) }
 fn main() {
     let v = 7u8;
@@ -24,6 +26,8 @@ fn main() {
     println!("{:?}", count(vec![Counted(1), Counted(2)]));
     println!("{:?}", count(vec![(Counted(1), 5u8), (Counted(2), 6)]));
     println!("{:?}", count(vec![Generic(Counted(1))]));
+    println!("{} {:?}", n(Fixed([1, 2, 3], "x")), count(vec![Fixed([1, 2], "x"); 2]));
+    println!("{:?}", count(vec![Within(Counted(1), [7; 3])]));
     println!("{:?}", count(vec![Holds(Counted(1)), Holds(Counted(2))]));
     println!("{:?}", count(vec![String::from("a"), String::from("b")]));
     println!("{:?}", count(vec![(1, String::from("a"))]));

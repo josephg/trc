@@ -2090,7 +2090,7 @@ impl Fx<'_> {
         };
         // A `macro_rules!` is there too, under no name.
         let Some(v) = (mark..self.undo.len())
-            .filter(|i| self.undo[*i].0 as usize != *self.g.nsym)
+            .filter(|i| self.undo[*i].0 as usize != self.g.nsym.peek())
             .map(bound)
             .find(|v| *v != 0)
         else {

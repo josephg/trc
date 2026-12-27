@@ -103,7 +103,7 @@ fn calls(g: &G, all: &mut [Defined]) {
                     .macro_
                     .arms
                     .iter()
-                    .position(|arm| guard(|| x.run(arm, open + 1, end, q)).unwrap_or(false));
+                    .position(|arm| guard(|| x.run::<false>(arm, open + 1, end, q)).unwrap_or(false));
                 if let Some(i) = taken {
                     (d.rules[i].1, d.called) = (true, true);
                 }

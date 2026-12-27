@@ -260,7 +260,7 @@ impl<'a> Writer<'a> {
     pub fn code(&mut self, t: CodeRef) {
         self.end = self.out.len() + LONG[self.g.lines as usize];
         // What the system calls, if the program's `main` is not that itself.
-        if self.g.start.is_some() && t.as_fn() == *self.g.start {
+        if self.g.start.peek().is_some() && t.as_fn() == self.g.start.peek() {
             return self.put("main");
         }
         if let Some(f) = t.as_fn() {

@@ -201,10 +201,10 @@ unsafe impl Send for Left {}
 
 fn flags(g: &G) -> [bool; 8] {
     [
-        *g.dr,
-        *g.hc,
-        *g.adtb,
-        *g.mayd,
+        g.dr.peek(),
+        g.hc.peek(),
+        g.adtb.peek(),
+        g.mayd.peek(),
         image::externs(g),
         g.packed.load(Relaxed),
         g.owned.load(Relaxed),
@@ -348,7 +348,7 @@ pub fn tables(old: &G, new: &mut G) {
     new.mac.paths = old.mac.paths.shared();
     (new.mac.xnext, new.mac.text) = (old.mac.xnext, old.mac.text);
     macro_rules! same { ($($f:ident)*) => { $(new.$f = old.$f.shared();)* } }
-    same! { impl_links item_links tys tylist offs lxs shapes clos states tsym patsym insts kinsts objs gbodies kbodies type_at
+    same! { impl_links item_links tylist offs lxs shapes clos states tsym patsym insts kinsts objs gbodies kbodies type_at
     arena objcode }
     macro_rules! one { ($($f:ident)*) => { $(new.$f = old.$f;)* } }
     one! { tymap shapemap instmap reading wbodies wclos first_clos kmap cbodies cnums objlock strs vtabs fnobjs lists cells unsure paths recs
@@ -366,7 +366,7 @@ pub fn symbols(old: &G, new: &G) {
     let mine = new.syms.get_mut();
     let (strict, e15, e24) = (mine.strict, mine.e15, mine.e24);
     *mine = old.syms.for_other();
-    mine.text_at(&new.mac.text.0, new.src, strict);
+    mine.text_at(new.mac.text, new.src, strict);
     (mine.e15, mine.e24) = (e15, e24);
 }
 
@@ -400,20 +400,22 @@ pub fn enter(old: &G, new: &G, base: &Image) {
         },
     );
     *new.core.get_mut() = *old.core;
-    *new.prel.get_mut() = *old.prel;
+    new.prel.put(old.prel.peek());
     *new.lang.get_mut() = *old.lang;
     let mut f = flags(old);
-    f[4] = *old.has_externs;
+    f[4] = old.has_externs.peek();
     for l in below() {
         f.iter_mut().zip(l.flags).for_each(|(a, b)| *a |= b);
     }
-    (*new.dr.get_mut(), *new.hc.get_mut(), *new.adtb.get_mut(), *new.has_externs.get_mut()) = (f[0], f[1], f[2], f[4]);
-    *new.mayd.get_mut() |= f[3];
+    for (cell, flag) in [(&new.dr, f[0]), (&new.hc, f[1]), (&new.adtb, f[2]), (&new.has_externs, f[4])] {
+        cell.put(flag);
+    }
+    new.mayd.put(new.mayd.peek() | (f[3]));
     new.packed.store(f[5], Relaxed);
     new.owned.store(f[6], Relaxed);
     new.aliased.store(f[7], Relaxed);
-    *new.mac.core.get_mut() = *old.mac.core;
-    *new.mac.procs.get_mut() = *old.mac.procs;
+    new.mac.core.put(old.mac.core.peek());
+    new.mac.procs.put(old.mac.procs.peek());
     macro_rules! merge { ($($f:ident)*) => { $({
         let mut l = new.$f.lock().unwrap();
         l.extend(old.$f.lock().unwrap().iter().copied());
@@ -469,9 +471,9 @@ pub fn finish(g: &'static G, id: u64) {
         binders: g.binders.lock().unwrap().iter().filter(|x| g.mine(x.1)).copied().collect(),
         log: g.mac.logs.last().copied().unwrap(),
         made: g.mac.made.clone(),
-        renamed: g.mac.renamed.iter().filter(|x| x.1 == *g.root).copied().collect(),
+        renamed: g.mac.renamed.iter().filter(|x| x.1 == g.root.peek()).copied().collect(),
         files: g.files.old.last().copied().filter(|l| g.mine(l.first())),
-        macros: *g.mac.procs,
+        macros: g.mac.procs.peek(),
         declared: g.own_declared(),
         aliases: g.own_traits().filter(|t| g.traits[*t].is_alias()).collect(),
         long: crate::life::long_names(g, true),
@@ -1020,7 +1022,7 @@ impl Project {
         }
         let programs: Vec<&'static G> = programs.iter().map(|p| self.table(*p)).collect();
         let names = g.syms.count();
-        programs.iter().chain([&g]).for_each(|g| *g.nsym.get_mut() = names);
+        programs.iter().chain([&g]).for_each(|g| g.nsym.put(names));
         crate::edits::forget(g, &edit);
         self.fns[i].lock().unwrap().extend(edit.fns);
         true
@@ -1310,6 +1312,20 @@ impl Project {
     }
 }
 
+/// The target of the first call in the plan at `path` that names one.
+pub fn target_of(path: &str) -> Option<String> {
+    let plan = std::fs::read_to_string(path).ok()?;
+    let mut words = plan.lines().flat_map(|l| l.split('\x1f'));
+    while let Some(word) = words.next() {
+        if word == "--target" {
+            return words.next().map(|t| t.to_string());
+        }
+        if let Some(target) = word.strip_prefix("--target=") {
+            return Some(target.to_string());
+        }
+    }
+    None
+}
 /// The place of each call among all by its names, from 1 on.
 fn ranks(all: &[Call]) -> Vec<u32> {
     let mut order: Vec<usize> = (0..all.len()).collect();
@@ -1362,6 +1378,13 @@ pub fn other_checks() -> bool {
 }
 /// Reads the library and divides the tables.
 fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
+    if let Some(c) = all.iter().find(|c| c.kind != Kind::Run && c.o.target.name != o.target.name) {
+        return Err(format!(
+            "`{}` is for {}, and other crates of the project are for {}: that needs a library for each, which one \
+             process does not have yet",
+            c.o.name, c.o.target.name, o.target.name
+        ));
+    }
     // What parts of the library anybody names is below all crates.
     let mut more: Vec<(String, String)> = vec![];
     let mut base = o.base.clone();
@@ -1515,11 +1538,11 @@ fn memory(g: &G) {
     if !g.sources.is_null() {
         out.push((page(*g.sources as usize, (end - X0 as usize) * 4), "sources".into()));
     }
-    if !g.syms.places.1.is_null() {
-        out.push((page(g.syms.places.1 as usize, X0 as usize * 4), "places".into()));
+    if !g.syms.places.1.is_empty() {
+        out.push((page(g.syms.places.1.as_ptr() as usize, X0 as usize * 4), "places".into()));
     }
     out.push((page(g.src.as_ptr() as usize, load::MADE), "text".into()));
-    out.push((page(g.syms.blocks as usize, load::MADE / 16), "blocks".into()));
+    out.push((page(g.syms.blocks.as_ptr() as usize, load::MADE / 16), "blocks".into()));
     out.sort();
     let known: usize = out.iter().map(|x| x.0).sum();
     eprintln!("memory: {} MB, of these known {} MB; {} mappings", all >> 10, known >> 10, l.len());

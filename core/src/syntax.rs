@@ -41,31 +41,99 @@ fn give_up() -> ! {
 /// The first error of syntax in the files of this crate.
 #[cold]
 pub fn first(g: &G) -> Option<CompileError> {
+    cuts_of_program(g).into_iter().find_map(|c| look_through(g, c, None).1)
+}
+
+/// Where the statements of a block are.
+struct Statements {
+    /// The `{`.
+    open: u32,
+    first: u32,
+    /// The `}`.
+    end: u32,
+}
+
+/// The rest of a block that is not Rust. rustc tells that and goes on behind the block.
+pub struct Broken {
+    pub error: CompileError,
+    /// From the start of the statement to the `}`.
+    pub from: u32,
+    pub to: u32,
+}
+
+/// Is `e` an error of syntax that ends more than an expansion? Its text alone does not tell: `use<..>` expects
+/// lifetimes too, and a macro may make what is no Rust.
+#[cold]
+pub fn is_of_text(g: &G, e: &CompileError) -> bool {
+    ends_reading(e) && first(g).is_some_and(|e| ends_reading(&e))
+}
+
+/// Does `e` have the text of those that end what is being read? Others know what was meant.
+pub fn ends_reading(e: &CompileError) -> bool {
+    e.code().is_none() && is_of_syntax(&e.msg)
+}
+
+/// The same of the text of an error without a code.
+pub fn is_of_syntax(msg: &str) -> bool {
+    let begins = ["expected ", "unexpected "].iter().any(|begins| msg.starts_with(begins));
+    // What `use<..>` names is looked up, as all names are.
+    begins && !msg.starts_with("expected lifetime parameter in ")
+}
+
+/// All that is not Rust in the blocks of this crate. None if there is such a thing outside of them: rustc reads no
+/// further than that.
+#[cold]
+pub fn broken(g: &G) -> Option<Vec<Broken>> {
+    let mut all: Vec<Broken> = vec![];
+    for cut in cuts_of_program(g) {
+        let (found, last) = look_through(g, cut, Some(vec![]));
+        if last.is_some_and(|e| ends_reading(&e)) {
+            return None;
+        }
+        all.extend(found);
+    }
+    Some(all)
+}
+
+/// Is it in the body of a fn, and not in a constant?
+pub fn is_in_fn(g: &G, broken: &Broken) -> bool {
+    let bodies = crate::around::own_fns(g).map(|f| f.body());
+    let mut bodies = bodies.filter(|open| g.own(*open) && *open < X0 && g.tok(*open).kind() == k::LC);
+    bodies.any(|open| open < broken.from && broken.to <= open + g.tok(open).payload())
+}
+
+fn cuts_of_program(g: &G) -> Vec<&crate::load::Cut> {
     let mut cuts: Vec<_> = g
         .files
         .cuts
         .iter()
+        .map(|c| &**c)
         .filter(|c| c.n != 0 && c.base >= g.base.tok && c.base < X0 && c.file.items())
         .collect();
     cuts.retain(|c| c.file.rank.load(Relaxed) != RUNTIME && !c.file.path.starts_with('<'));
     cuts.sort_by_key(|c| (c.file.rank.load(Relaxed), c.base));
-    cuts.into_iter().find_map(|c| {
-        let (start, end) = (c.base, c.base + c.n);
-        let end = (start..end).find(|q| g.tok(*q).kind() == k::EOF).unwrap_or(end);
-        let mut x = Skim::<true> {
-            g,
-            half: false,
-            eq: false,
-            halfo: false,
-            cmp: false,
-            groups: 0,
-            lets: false,
-            cut: false,
-        };
-        guard(|| x.items(start, end, Around::Module))
-            .err()
-            .filter(|e| e.tok != 0 && !e.msg.starts_with("internal"))
-    })
+    cuts
+}
+
+/// The error that ends the reading of one file, and those before it if `broken` is a list to keep them.
+fn look_through(g: &G, c: &crate::load::Cut, broken: Option<Vec<Broken>>) -> (Vec<Broken>, Option<CompileError>) {
+    let (start, end) = (c.base, c.base + c.n);
+    let end = (start..end).find(|q| g.tok(*q).kind() == k::EOF).unwrap_or(end);
+    let mut x = Skim::<true> {
+        g,
+        half: false,
+        eq: false,
+        halfo: false,
+        cmp: false,
+        groups: 0,
+        lets: false,
+        cut: false,
+        broken,
+    };
+    let last = guard(|| x.items(start, end, Around::Module))
+        .err()
+        .filter(|e| e.tok != 0 && !e.msg.starts_with("internal"));
+    (x.broken.unwrap_or_default(), last)
 }
 
 impl G {
@@ -76,6 +144,40 @@ impl G {
             known(|| cut(self).statement(q, end));
         }
         self.skip_stmt(q, end)
+    }
+    /// Skips the match arm at `q` that a `cfg` cuts out, and looks at its syntax.
+    #[cold]
+    pub fn cut_arm(&self, q: u32, end: u32) -> u32 {
+        let behind = self.skip_arm(q, end);
+        if self.reads_cut(q) && !self.features() {
+            known(|| cut(self).arms(q, behind));
+        }
+        behind
+    }
+    /// The element of a list from `q` to `end`, with its comma, that a `cfg` cuts out. It may be a value, a field, a
+    /// pattern or a type.
+    #[cold]
+    pub fn cut_elem(&self, q: u32, end: u32) {
+        if !self.reads_cut(q) || self.features() {
+            return;
+        }
+        let fields = |x: &mut Skim<true>| x.fields(q, end);
+        let values = |x: &mut Skim<true>| x.list(q, end, Ended::Value, "`)`", |x, q| x.expr(q, false));
+        let patterns = |x: &mut Skim<true>| x.list(q, end, Ended::Pattern, "`)`", |x, q| x.pat(q, true));
+        let field_patterns = |x: &mut Skim<true>| x.list(q, end, Ended::Whole, "`}`", |x, q| x.field_pat(q));
+        let types = |x: &mut Skim<true>| x.list(q, end, Ended::Type, "`)`", |x, q| x.ty(q, true));
+        let others: [&dyn Fn(&mut Skim<true>); 4] = [&fields, &patterns, &field_patterns, &types];
+        if others.iter().any(|read| guard(|| read(&mut cut(self))).is_ok()) {
+            return;
+        }
+        let is_field = self.tok(q + 1) == k::COLON;
+        known(|| {
+            if is_field {
+                fields(&mut cut(self))
+            } else {
+                values(&mut cut(self))
+            }
+        });
     }
     /// The group at `q`, which is not taken by a `cfg_select`. That may stand for code, a type or a pattern.
     #[cold]
@@ -150,6 +252,7 @@ fn cut(g: &G) -> Skim<'_, true> {
         groups: 0,
         lets: false,
         cut: true,
+        broken: None,
     }
 }
 /// Without the errors that say that something is not known here.
@@ -627,42 +730,62 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 fail(a - 1, "struct literal body without path");
             }
         }
-        let start = q;
+        let block = Statements { open: a - 1, first: q, end };
         while q < end {
             if self.t(q) == k::SEMI {
                 q += 1;
                 continue;
             }
-            self.diff_marker(q);
-            let from = q;
-            let whole;
-            (q, whole) = self.statement(q, end);
-            if whole || q == end && !self.is(self.attrs(from), s::LET) {
+            if self.broken.is_none() {
+                q = self.one_of_block(q, &block);
                 continue;
             }
-            if self.t(q) == k::SEMI {
-                q += 1;
-                continue;
-            }
-            if from == start && self.t(q) == k::COMMA && !self.is(from, s::LET) {
-                fail(a - 1, "this is a block expression, not an array");
-            }
-            let (ended, ends) = self.end_of_statement(from);
-            let e = self.no_semicolon(q, ended, ends);
-            match ended {
-                _ if e.tok != q => e.raise(),
-                Ended::Value => self.missing_dot(q, e).raise(),
-                Ended::Type => {
-                    let colon = (from..q).find(|p| self.t(*p) == k::COLON).unwrap_or(from);
-                    let name = match self.t(colon - 1).kind() {
-                        k::IDENT => format!("`{}`", self.g.name(self.t(colon - 1).payload())),
-                        _ => "the binding".into(),
-                    };
-                    e.beside(colon, Extent::Token, format!("while parsing the type for {name}"))
-                        .raise();
+            let known = self.broken.as_ref().map_or(0, Vec::len);
+            match guard(|| self.one_of_block(q, &block)) {
+                Ok(next) => q = next,
+                Err(e) if e.tok == 0 => e.raise(),
+                Err(error) => {
+                    let broken = self.broken.get_or_insert_default();
+                    broken.truncate(known);
+                    if ends_reading(&error) {
+                        broken.push(Broken { error, from: q, to: end });
+                    }
+                    (self.half, self.eq, self.halfo, self.lets) = (false, false, false, false);
+                    return;
                 }
-                _ => e.raise(),
             }
+        }
+    }
+    /// One statement at `from` with its `;`, in the block `a..end` whose first one is at `start`: where the next
+    /// begins.
+    fn one_of_block(&mut self, from: u32, block: &Statements) -> u32 {
+        let end = block.end;
+        self.diff_marker(from);
+        let (q, whole) = self.statement(from, end);
+        if whole || q == end && !self.is(self.attrs(from), s::LET) {
+            return q;
+        }
+        if self.t(q) == k::SEMI {
+            return q + 1;
+        }
+        if from == block.first && self.t(q) == k::COMMA && !self.is(from, s::LET) {
+            fail(block.open, "this is a block expression, not an array");
+        }
+        let (ended, ends) = self.end_of_statement(from);
+        let e = self.no_semicolon(q, ended, ends);
+        match ended {
+            _ if e.tok != q => e.raise(),
+            Ended::Value => self.missing_dot(q, e).raise(),
+            Ended::Type => {
+                let colon = (from..q).find(|p| self.t(*p) == k::COLON).unwrap_or(from);
+                let name = match self.t(colon - 1).kind() {
+                    k::IDENT => format!("`{}`", self.g.name(self.t(colon - 1).payload())),
+                    _ => "the binding".into(),
+                };
+                e.beside(colon, Extent::Token, format!("while parsing the type for {name}"))
+                    .raise();
+            }
+            _ => e.raise(),
         }
     }
     /// What the statement at `from` ends with, which lacks its `;`, and what else might be there.
@@ -1720,7 +1843,16 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 self.ty(q + 1, true)
             };
         } else if begins_type(self.t(q)) {
-            fail(q, "missing `for` in a trait impl");
+            // Told only if all else of the head is right.
+            let second = self.ty(q, true);
+            let end = self.wheres(second, false);
+            if self.t(end).kind() == k::LC {
+                fail(q, "missing `for` in a trait impl");
+            }
+            if end == second {
+                follow::missing(self.g, end, Ended::Type, &["`where`", "`{`"]).raise();
+            }
+            q = second;
         }
         q = self.wheres(q, false);
         if self.t(q).kind() != k::LC {

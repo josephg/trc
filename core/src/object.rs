@@ -1314,9 +1314,7 @@ impl Fx<'_> {
         }
         let more = error.more.get_or_insert_default();
         more.begins = Some(crate::spans::value_before(self.g, self.p));
-        if let Some(unmet) = more.unmet.as_mut() {
-            unmet.cast = Some(crate::typenames::telling(|| (self.tn(from), self.tn(to))));
-        }
+        more.cast = Some(crate::typenames::telling(|| (self.tn(from), self.tn(to))));
         error.raise()
     }
     /// The pointer `e` to `f` as one of type `w`, to `dyn` type `o`.
@@ -1828,7 +1826,7 @@ impl Fx<'_> {
         let t = x[0];
         let g = self.g;
         self.reset();
-        if *g.dr {
+        if g.dr.peek() {
             self.drops_on();
         }
         self.fast = crate::load::X0;
@@ -2248,7 +2246,7 @@ impl Fx<'_> {
     fn meta_body(&mut self, f: FnId, t: Ty) {
         let g = self.g;
         self.reset();
-        if *self.g.dr {
+        if self.g.dr.peek() {
             self.drops_on();
         }
         self.fast = crate::load::X0;

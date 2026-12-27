@@ -148,7 +148,7 @@ pub fn named(g: &G) -> bool {
             if w[0] == kw(s::EXTERN)
                 && w[1] == kw(s::CRATE)
                 && w[2].kind() == k::IDENT
-                && g.krate(*g.root, w[2].payload()).is_none()
+                && g.krate(g.root.peek(), w[2].payload()).is_none()
             {
                 realstd::want(g.name(w[2].payload()));
             }

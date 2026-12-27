@@ -102,7 +102,7 @@ impl Fx<'_> {
             self.err("requires at least a template string argument");
         }
         self.x.module = self.module;
-        self.x.live = self.scope[*g.nsym];
+        self.x.live = self.scope[g.nsym.peek()];
         let mut first = true;
         while self.p < end && (first || self.asm_string(self.behind_attrs())) {
             first = false;
@@ -933,7 +933,7 @@ impl Fx<'_> {
             .map(|n| g.names.get(g.core.0, n).ty)
             .filter(|m| dk(*m) == d::MOD)
             .map(|m| di(m) as u32);
-        [real, Some(*g.intrm)]
+        [real, Some(g.intrm.peek())]
             .into_iter()
             .flatten()
             .filter(|m| *m != NONE)

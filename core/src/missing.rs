@@ -139,7 +139,7 @@ impl Fx<'_> {
         let g = self.g;
         let module = |m: u32| mkdef(d::MOD, m);
         match g.tok(q).payload() {
-            s::CRATE => module(*g.root),
+            s::CRATE => module(g.root.peek()),
             s::SELF => module(self.outer_module(self.module)),
             s::SUPER => module(g.modules[self.outer_module(self.module) as usize].parent),
             s::SELFTY if self.self_ty != Ty::NONE => {
