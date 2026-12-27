@@ -405,5 +405,28 @@ impl Fx<'_> {
         }
     }
 }
-/// `-C borrowck=both`: signatures are read in both ways, and it is told where these differ.
-pub static BOTH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Where the borrow checker has the lifetimes of signatures and impls from, as long as there are two ways.
+#[derive(Clone, Copy, PartialEq)]
+#[repr(u8)]
+pub enum Reading {
+    /// From the text, read again.
+    Text,
+    /// `-C borrowck=both`: so, and it is told where the trees differ.
+    Both,
+    /// `-C borrowck=trees`: from the trees.
+    Trees,
+}
+static READING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(Reading::Text as u8);
+impl Reading {
+    pub fn set(self) {
+        READING.store(self as u8, std::sync::atomic::Ordering::Relaxed);
+    }
+    #[inline]
+    pub fn now() -> Self {
+        match READING.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => Reading::Text,
+            1 => Reading::Both,
+            _ => Reading::Trees,
+        }
+    }
+}

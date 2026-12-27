@@ -140,6 +140,8 @@ struct ItemTree {
     tree: Tree,
     /// Its own lifetimes.
     names: Vec<u32>,
+    /// Each `impl Trait` in it.
+    hidden: Vec<Hidden>,
 }
 /// The trees of a signature.
 pub(super) struct SigTrees {
@@ -446,11 +448,13 @@ impl Fx<'_> {
         // Glued to what ends the list, as in `type Item<'a>=&'a u8;`.
         let starts = matches!(g.tok(q), k::EQ | k::GE | k::SHREQ);
         (self.p, self.half, self.halfo) = (q + 1, false, false);
-        let mut ty = t::UNIT;
+        let (mut ty, mut hidden) = (t::UNIT, vec![]);
         let tree = starts
             .then(|| {
                 self.trees_of(false, |fx| {
+                    (fx.trees.gives, fx.trees.demands) = (true, Some(vec![]));
                     ty = fx.ty_unsized();
+                    hidden = std::mem::take(&mut fx.trees.hidden);
                     Some(())
                 })
             })
@@ -462,7 +466,7 @@ impl Fx<'_> {
         let ti = &g.timpls[x.id as usize];
         let it = di(g.names.get(TROWN | ti.tr.bits(), name).ty) as u32;
         let known = g.iitems[(ti.items + g.iitem(mkdef(d::ATYPE, it), ti.tr)) as usize];
-        Some(ItemTree { name, ty: known.checked_sub(1).unwrap_or(ty), tree: tree?.pop()?, names })
+        Some(ItemTree { name, ty: known.checked_sub(1).unwrap_or(ty), tree: tree?.pop()?, names, hidden })
     }
     fn region_of(&mut self, x: Life, scope: &Scope, w: &mut Laying) -> u32 {
         let mut at = Some(scope);
@@ -529,7 +533,7 @@ impl Fx<'_> {
             return if g.life_slots(t) == 0 {
                 self.unknown(t, &mut out.l, &mut out.tys);
                 Ok(())
-            } else if self.adt_of(t).is_some() && mods(t) == 0 && self.opened(t).n == 0 {
+            } else if mods(t) == 0 && !self.opened(t).open && self.opened(t).n == 0 {
                 self.lay_parts(t, &[], &[], scope, STATIC, w, out)
             } else {
                 eprintln!("BOTH while laying: nothing is written of `{}`", self.tn(t));
@@ -1036,6 +1040,15 @@ impl Fx<'_> {
             out = Some(p);
         }
         let mut hides = self.lay_hides(&trees.hidden, &scope, &mut w)?;
+        if let (None, Some((header, lifes)), true) = (&hides, w.this.clone(), g.opaque_result(fun.ret)) {
+            // `-> Self::Out` with a `type Out = impl Tr`
+            for item in &header.items {
+                if self.nz_or(item.ty) != fun.ret {
+                    continue;
+                }
+                hides = self.lay_hides(&item.hidden, &Scope::of(lifes.clone()), &mut w)?;
+            }
+        }
         if let Some(h) = &mut hides {
             h.all |= !fun.home.is_own() && !h.uses;
         }
@@ -1210,6 +1223,14 @@ impl Fx<'_> {
         }
         w.of = Some(a);
         w.inputs.clear();
+        // What it says of its own types holds from the beginning.
+        for item in &header.items {
+            let it = di(g.names.get(TROWN | ti.tr.bits(), item.name).ty) as u32;
+            if g.atys[it as usize].np == 0 && g.own_life_count(it) == 0 {
+                let (of, is) = (g.intern(Tk::Proj(it, ti.args)), self.nz_or(item.ty));
+                self.is_item(of, is);
+            }
+        }
         Ok(())
     }
     /// The default of parameter `i` of trait `tr`, which has these types, lifetimes and lists of the types so far.
@@ -1375,7 +1396,7 @@ impl Fx<'_> {
             return Ok((Some(r), of));
         }
         let inner = inner(scope.binds);
-        if trees.is_empty() && r.own.is_empty() && r.said.is_none() && lifes.iter().all(|x| *x == Life::LeftOut) {
+        if trees.is_empty() && r.own.is_empty() && r.said.is_none() && lifes.is_empty() {
             return Ok((None, of));
         }
         r.lifes = lifes.iter().map(|x| self.region_of(*x, &inner, w)).collect();
@@ -1434,9 +1455,22 @@ impl Fx<'_> {
         }
         Ok((Some(r), of))
     }
+    #[inline]
+    pub(super) fn reads_trees(&self) -> bool {
+        self.tl.known.by_trees || said::Reading::now() == said::Reading::Trees
+    }
+    /// `known_sig` for the checker, from trees.
+    pub(super) fn known_by_trees(&mut self, f: u32) -> Option<Rc<Sig>> {
+        let r = self.read_in(self.g.fns[f as usize].module, |fx| fx.sig_by_trees(f))?;
+        r.map_err(|gap| self.not_laid(gap)).ok().map(Rc::new)
+    }
+    /// What could not be laid out is told if the checker cannot decide without it.
+    fn not_laid(&mut self, gap: Gap) {
+        self.tl.known.unread.push((std::panic::Location::caller(), gap.to_string()));
+    }
     /// `read_in`, where what is known of impls comes from trees.
     fn by_trees<R>(&mut self, m: u32, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
-        if self.tl.known.by_trees {
+        if self.reads_trees() {
             return self.read_in(m, f);
         }
         // What one reading has kept is of no use to the other: the numbers of the lifetimes may differ.
@@ -1787,6 +1821,12 @@ impl Same {
             self.to.truncate(before);
         }
         r
+    }
+}
+impl G {
+    /// Is the result `t` of a fn an `impl Trait` as a whole?
+    fn opaque_result(&self, t: Ty) -> bool {
+        mods(t) == 0 && t < LOCAL && matches!(self.tys[t as usize], Tk::Proj(it, _) if self.is_hidden(it))
     }
 }
 fn is_region(x: &u32) -> bool {

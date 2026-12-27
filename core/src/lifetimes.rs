@@ -2581,12 +2581,14 @@ impl Fx<'_> {
             self.ctor_sig(f)
         } else if fun.sig == 0 || fun.derived() {
             None
+        } else if self.reads_trees() {
+            self.known_by_trees(f)
         } else {
             let im = (fun.imp as usize).checked_sub(1);
             self.read_in(fun.module, |fx| fx.read_lifetimes(fun, im)).flatten().map(Rc::new)
         };
         self.tl.known.sigs.insert(f, r.clone());
-        if said::BOTH.load(std::sync::atomic::Ordering::Relaxed) {
+        if said::Reading::now() == said::Reading::Both {
             if let Some(old) = &r {
                 self.compare_sig(f, old);
             }
@@ -4085,7 +4087,7 @@ impl Fx<'_> {
     }
     /// The lifetimes in the impl number `im` of `G::timpls`.
     pub(super) fn known_head(&mut self, im: u32) -> Option<Rc<Head>> {
-        if self.tl.known.by_trees {
+        if self.reads_trees() {
             return Some(Rc::new(self.needs_by_trees(im)?.head.clone()));
         }
         if let Some(x) = self.tl.known.heads.get(&im) {
@@ -4099,7 +4101,7 @@ impl Fx<'_> {
         }
         .map(Rc::new);
         self.tl.known.heads.insert(im, r.clone());
-        if said::BOTH.load(std::sync::atomic::Ordering::Relaxed) {
+        if said::Reading::now() == said::Reading::Both {
             if let (Some(old), Some(i)) = (&r, self.impl_of_trait(im)) {
                 self.compare_head(im, i, old);
             }
@@ -4108,7 +4110,7 @@ impl Fx<'_> {
     }
     /// The same, and what the impl asks for itself.
     pub(super) fn known_needs(&mut self, im: u32) -> Option<Rc<Needs>> {
-        if self.tl.known.by_trees {
+        if self.reads_trees() {
             return self.needs_by_trees(im);
         }
         if let Some(x) = self.tl.known.needs.get(&im) {
@@ -4132,7 +4134,7 @@ impl Fx<'_> {
             })
         });
         self.tl.known.needs.insert(im, r.clone());
-        if said::BOTH.load(std::sync::atomic::Ordering::Relaxed) {
+        if said::Reading::now() == said::Reading::Both {
             if let (Some(old), Some(i)) = (&r, self.impl_of_trait(im)) {
                 self.compare_needs(im, i, old);
             }

@@ -925,20 +925,26 @@ pub fn parse(args: &[String]) -> Opts {
         given: Default::default(),
         features,
         nll: borrowck == "nll",
-        full: borrowck == "full",
+        full: matches!(borrowck.as_str(), "full" | "full-trees"),
         bck: if has("--library") {
             0
         } else {
             match borrowck.as_str() {
                 "" | "yes" | "on" | "nll" | "full" => crate::fx::borrowck::CHECK,
                 "no" | "off" => 0,
-                "both" => {
-                    crate::fx::said::BOTH.store(true, std::sync::atomic::Ordering::Relaxed);
+                "both" | "trees" | "full-trees" => {
+                    use crate::fx::said::Reading;
+                    if borrowck == "both" {
+                        Reading::Both
+                    } else {
+                        Reading::Trees
+                    }
+                    .set();
                     crate::fx::borrowck::CHECK
                 }
                 "show" => crate::fx::borrowck::SHOW,
                 "trail" => crate::fx::borrowck::TRAIL,
-                v => bad(format!("`-C borrowck={v}`: yes, no, nll, full, show or trail")),
+                v => bad(format!("`-C borrowck={v}`: yes, no, nll, full, both, trees, show or trail")),
             }
         },
         pre: !has("--no-precompiled")
