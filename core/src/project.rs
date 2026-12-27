@@ -3,7 +3,8 @@
 //!
 //! `DERUST_TREE` names a file with one call a line, its arguments parted by 0x1f, each crate after those it needs; an
 //! argument that begins with 0x1e is a variable of the environment, one with 0x1d the directory. All are libraries;
-//! the program is the call itself.
+//! the program is the call itself. `DERUST_WORLD` names a file with a whole build: each line begins with `L` for a
+//! library, `P` for a program or `R` for one to run (a build script), and which lines have to be done before it.
 use crate::{
     drive::{self, Job, Stop},
     glob::*,
@@ -297,19 +298,33 @@ pub fn finish(g: &'static G, id: u64) {
     let _ = LEFT[no as usize].set(l);
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Lib,
+    Program,
+    /// A program to run, for what it writes.
+    Run,
+}
 struct Call {
     o: opts::Opts,
     env: &'static Env,
+    kind: Kind,
+    /// Which calls have to be done before.
+    needs: Vec<usize>,
+    /// Does it want debug information?
+    debug: bool,
+    /// Of `Run`: the program and its arguments.
+    words: Vec<String>,
 }
 
-fn calls(path: &str) -> Vec<Call> {
+fn calls(path: &str, world: bool) -> Vec<Call> {
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
     // What one call says of directories holds for all: the paths in them are unlike anyway.
     let mut dirs = std::mem::take(&mut *image::DIRS.lock().unwrap());
     let l = text
         .lines()
         .map(|l| {
-            let c = call(l.split('\x1f'));
+            let c = call(l.split('\x1f'), world);
             for d in std::mem::take(&mut *image::DIRS.lock().unwrap()) {
                 if !dirs.contains(&d) {
                     dirs.push(d);
@@ -321,16 +336,27 @@ fn calls(path: &str) -> Vec<Call> {
     *image::DIRS.lock().unwrap() = dirs;
     l
 }
-fn call<'a>(parts: impl Iterator<Item = &'a str>) -> Call {
-    let (mut env, mut args) = (Env::default(), vec![]);
+fn call<'a>(mut parts: impl Iterator<Item = &'a str>, world: bool) -> Call {
+    let (mut kind, mut needs) = (Kind::Lib, vec![]);
+    if world {
+        kind = match parts.next() {
+            Some("L") => Kind::Lib,
+            Some("R") => Kind::Run,
+            _ => Kind::Program,
+        };
+        needs = parts.next().unwrap_or("").split(' ').filter_map(|n| n.parse().ok()).collect();
+    }
+    let (mut env, mut words) = (Env::default(), vec![]);
     for a in parts {
         match a.chars().next() {
             Some('\x1e') => env.vars.extend(a[1..].split_once('=').map(|x| (x.0.into(), x.1.into()))),
             Some('\x1d') => env.dir = a[1..].into(),
-            _ => args.push(a.to_string()),
+            _ => words.push(a.to_string()),
         }
     }
-    Call { o: opts::parse(args.leak()), env: Box::leak(Box::new(env)) }
+    let args = if kind == Kind::Run { vec!["x.rs".to_string()] } else { words.clone() };
+    let o = opts::parse(args.leak());
+    Call { debug: o.lines, o, env: Box::leak(Box::new(env)), kind, needs, words }
 }
 
 /// The same for what call `c` may read: the package, without what has programs of its own.
@@ -381,7 +407,7 @@ pub const GOES: usize = 3;
 fn divide(g: &G, all: &[Call]) -> Result<(Vec<Window>, Vec<usize>), String> {
     let sizes: Vec<usize> = all
         .iter()
-        .map(|c| text_of(c) + (64 << 10))
+        .map(|c| if c.kind == Kind::Run { 0 } else { text_of(c) + (64 << 10) })
         .collect();
     let total: usize = sizes.iter().sum();
     const LEAST: usize = 8192;
@@ -415,6 +441,11 @@ fn place(g: &G) -> Free {
     Free { text: text.next_multiple_of(util::PAGE), toks: toks.next_multiple_of(util::PAGE) }
 }
 
+/// The path of a library without its ending: cargo names the one with only the metadata or the whole.
+fn unended(p: &str) -> &str {
+    p.strip_suffix(".rmeta").or(p.strip_suffix(".rlib")).unwrap_or(p)
+}
+
 /// A project that is being compiled.
 struct Project {
     on: Arc<Image>,
@@ -441,8 +472,7 @@ impl Project {
     fn externs(&self, i: usize) -> Result<(Vec<(String, usize)>, Vec<pm::Lib>), String> {
         let (mut libs, mut procs) = (vec![], vec![]);
         for (n, p) in &self.all[i].o.externs {
-            let key = p.strip_suffix(".rmeta").or(p.strip_suffix(".rlib")).unwrap_or(p);
-            match self.makers.get(key) {
+            match self.makers.get(unended(p)) {
                 Some(k) => libs.push((n.clone(), *k)),
                 None => {
                     procs.push(pm::open(n, p).ok_or_else(|| {
@@ -488,6 +518,7 @@ impl Project {
                 prev: GROUND.get().copied(),
                 win: *shared::crate_window(no),
                 env: Some(c.env),
+                debug: Some(c.debug),
                 only_lib: lib,
             });
             match r {
@@ -515,16 +546,23 @@ pub fn sees(no: u16) -> Sees {
 }
 
 /// Reads all libraries of the file, and compiles the program `o` with them.
-pub fn run(path: &str, o: &opts::Opts) -> i32 {
-    let mut all = calls(path);
+pub fn run(path: &str, o: &opts::Opts, world: bool) -> i32 {
+    let mut all = calls(path, world);
     let start = std::time::Instant::now();
-    all.push(Call {
+    let own = Call {
         o: o.clone(),
+        debug: o.lines,
+        kind: if o.lib { Kind::Lib } else { Kind::Program },
+        needs: vec![],
+        words: vec![],
         env: Box::leak(Box::new(Env {
             vars: std::env::vars().filter(|x| x.0.starts_with("CARGO_") || x.0 == "OUT_DIR").collect(),
             dir: std::env::current_dir().map_or(String::new(), |d| d.to_string_lossy().into_owned()),
         })),
-    });
+    };
+    if !world {
+        all.push(own);
+    }
     match project(all, o) {
         Ok(p) => {
             let n = p.all.len();
@@ -565,15 +603,9 @@ impl Project {
         self.note(0);
         let n = self.all.len();
         let mut left = vec![0; n];
-        for i in 0..n {
-            let l = match self.externs(i) {
-                Ok((libs, _)) => libs.into_iter().map(|x| x.1).collect::<std::collections::BTreeSet<usize>>(),
-                Err(e) => {
-                    opts::error(&e, "");
-                    self.fail(i, Stop::Failed);
-                    return;
-                }
-            };
+        for (i, c) in self.all.iter().enumerate() {
+            let libs = c.o.externs.iter().filter_map(|e| self.makers.get(unended(&e.1))).copied();
+            let l: std::collections::BTreeSet<usize> = libs.chain(c.needs.iter().copied()).collect();
             left[i] = l.len();
             let mut users = self.users.lock().unwrap();
             l.into_iter().for_each(|k| users[k].push(i));
@@ -595,18 +627,23 @@ impl Project {
     }
     /// Reads crate `i`, or compiles it if it is a program.
     fn front(&'static self, i: usize) {
-        let lib = self.all[i].o.lib;
+        let kind = self.all[i].kind;
         let began = self.now();
-        let r = self.compile(i, lib);
-        self.say(if lib { "front" } else { "program" }, i, began);
+        let (what, r) = match kind {
+            Kind::Lib => ("front", self.compile(i, true)),
+            Kind::Program => ("program", self.compile(i, false)),
+            Kind::Run => ("run", self.execute(i)),
+        };
+        self.say(what, i, began);
         if let Err(e) = r {
             return self.fail(i, e);
         }
-        if !lib {
-            return self.note(3);
+        if kind == Kind::Lib {
+            self.note(1);
+            par::task((par::LATER, self.sizes[i]), move || self.check(i));
+        } else {
+            self.note(3);
         }
-        self.note(1);
-        par::task((par::LATER, self.sizes[i]), move || self.check(i));
         let mut ready = vec![];
         {
             let users = self.users.lock().unwrap();
@@ -621,6 +658,28 @@ impl Project {
         for k in ready {
             self.ask(k);
         }
+    }
+    /// Runs the program of call `i`. What it prints goes where cargo puts it.
+    fn execute(&self, i: usize) -> Result<(), Stop> {
+        let c = &self.all[i];
+        let mut p = std::process::Command::new(&c.words[0]);
+        p.args(&c.words[1..]).envs(&c.env.vars).current_dir(&c.env.dir);
+        if let Some(dir) = c.env.vars.get("OUT_DIR") {
+            let _ = std::fs::create_dir_all(dir);
+            if let Ok(f) = std::fs::File::create(format!("{dir}/../output")) {
+                p.stdout(f);
+            }
+        }
+        let fails = |e: String| {
+            opts::error(&format!("cannot run `{}`: {e}", c.words[0]), "");
+            Stop::Failed
+        };
+        p.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+        let r = util::start(&mut p).and_then(|c| c.wait_with_output()).map_err(|e| fails(e.to_string()))?;
+        if !r.status.success() {
+            return Err(fails(format!("{}\n{}", r.status, String::from_utf8_lossy(&r.stderr))));
+        }
+        Ok(())
     }
     /// Checks the bodies of crate `i`.
     fn check(&'static self, i: usize) {
@@ -640,7 +699,9 @@ impl Project {
     fn say(&self, what: &str, i: usize, began: f64) {
         static ON: OnceLock<bool> = OnceLock::new();
         if *ON.get_or_init(|| std::env::var_os("PROJECT_LOG").is_some()) {
-            eprintln!("log {began:9.2} {:9.2} {what:8} {}", self.now(), self.all[i].o.name);
+            let c = &self.all[i];
+            let name = if c.kind == Kind::Run { &c.words[0] } else { &c.o.name };
+            eprintln!("log {began:9.2} {:9.2} {what:8} {name}", self.now());
         }
     }
     fn note(&self, what: usize) {
@@ -677,7 +738,13 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
             !of_std
         });
     }
-    let blank = opts::Opts { externs: more, base, ..o.clone() };
+    // Code is made once for all programs, with what any of them wants to know of it.
+    let of_code = |c: &&Call| c.kind != Kind::Run;
+    let (lines, symbols) = (all.iter().any(|c| c.o.lines), all.iter().filter(of_code).any(|c| c.o.symbols));
+    for c in &mut all {
+        (c.o.lines, c.o.symbols) = (lines, symbols);
+    }
+    let blank = opts::Opts { externs: more, base, symbols, ..o.clone() };
     let (on, std, _) = drive::stand(&blank)?;
     let on = on.ok_or("a project needs the library")?;
     ON.store(true, Relaxed);
@@ -689,7 +756,8 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
         rlib: String::new(),
         rmeta: String::new(),
         dep: String::new(),
-        lines: all.iter().any(|c| c.o.lines),
+        lines,
+        symbols,
         ..o.clone()
     };
     drive::once(Job {
@@ -704,6 +772,7 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
         prev: None,
         win: Window::default(),
         env: None,
+        debug: None,
         only_lib: true,
     })
     .map_err(|_| "cannot read the library")?;

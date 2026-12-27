@@ -683,6 +683,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         codeless: o.bin.is_empty() && o.rlib.is_empty() && o.ll.is_empty(),
         symbols: o.symbols,
         lines: o.lines || plan.making && target.unwinds(),
+        debug: job.debug.unwrap_or(o.lines || plan.making && target.unwinds()),
         unwind: o.unwind || plan.making && target.unwinds(),
         unwinds: o.target.unwinds(),
         aborts: o.aborts,

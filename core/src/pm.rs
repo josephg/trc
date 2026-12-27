@@ -478,10 +478,7 @@ impl Kid {
         if !vars.is_empty() {
             with_vars(&mut c, vars);
         }
-        let child = c
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
+        let child = crate::util::start(c.stdin(Stdio::piped()).stdout(Stdio::piped()))
             .map_err(|e| format!("cannot start `{path}`: {e}"))?;
         const NOWAIT: i32 = if cfg!(target_os = "linux") { 0x800 } else { 4 };
         for f in [child.stdin.as_ref().unwrap().as_raw_fd(), child.stdout.as_ref().unwrap().as_raw_fd()] {

@@ -28,6 +28,8 @@ pub struct Job<'a> {
     pub prev: Option<&'static G>,
     pub win: crate::shared::Window,
     pub env: Option<&'static crate::project::Env>,
+    /// See `G::debug`, if that is not what `o` says.
+    pub debug: Option<bool>,
     /// Only what others need of a library: no file is written.
     pub only_lib: bool,
 }
@@ -62,6 +64,7 @@ pub fn drive(o: &opts::Opts) -> i32 {
                 prev: None,
                 win: Default::default(),
                 env: None,
+                debug: None,
                 only_lib: false,
             })
         });
@@ -570,6 +573,7 @@ pub fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, 
                 prev: None,
                 win: Default::default(),
                 env: None,
+                debug: None,
                 only_lib: false,
             });
             INSIDE.store(old, std::sync::atomic::Ordering::Relaxed);

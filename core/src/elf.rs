@@ -1037,7 +1037,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threa
     crate::subt(" symbols");
     let lines = symbols
         .as_ref()
-        .filter(|_| g.lines)
+        .filter(|_| g.debug)
         .map(|s| crate::lines::tables(g, cgs, batches, bases, s, 0, true, threads));
     crate::subt(" lines");
 

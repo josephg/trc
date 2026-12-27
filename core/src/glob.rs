@@ -678,6 +678,8 @@ pub struct G {
     pub symbols: bool,
     /// And one with its lines, see `lines.rs`.
     pub lines: bool,
+    /// Do these go into the file? In a project all code has them if any program wants them.
+    pub debug: bool,
     /// Is the library made with the optimisations of `-O`?
     pub libopt: bool,
     /// `-C borrowck`, see `fx::borrowck`

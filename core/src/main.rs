@@ -170,6 +170,8 @@ fn main() {
     // See project.rs. Not for the compilers that make the images of the library.
     let tree = std::env::var("DERUST_TREE").ok();
     std::env::remove_var("DERUST_TREE");
+    let world = std::env::var("DERUST_WORLD").ok();
+    std::env::remove_var("DERUST_WORLD");
     let args: &'static [String] = std::env::args().skip(1).collect::<Vec<_>>().leak();
     crash::explain(args);
     #[cfg(target_os = "linux")]
@@ -184,9 +186,10 @@ fn main() {
             par::low(64 << 20);
             let mut c = 0;
             for _ in 0..o.reps {
-                c = match &tree {
-                    Some(p) => project::run(p, &o),
-                    None => drive(&o),
+                c = match (&world, &tree) {
+                    (Some(p), _) => project::run(p, &o, true),
+                    (_, Some(p)) => project::run(p, &o, false),
+                    _ => drive(&o),
                 };
             }
             opts::end_of_report();
