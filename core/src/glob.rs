@@ -46,6 +46,7 @@
 //! needsdrop.rs, calls.rs (how values are passed), insts.rs (instances and code), assoc.rs (associated types),
 //! traits.rs (which impl it is), lookup.rs (names and what is visible), heads.rs (generics in the text), ids.rs (the
 //! hash tables), builtin.rs (what the compiler knows by number), fail.rs (errors).
+pub use crate::atoms::Words;
 pub use crate::told::{Told, ToldRef};
 pub use crate::{
     builtin::*, calls::*, fail::*, ids::*, insts::CodeRef, keys::*, layouts::*, lookup::*, traits::*, types::*,
@@ -1065,15 +1066,15 @@ pub struct G {
     /// If the crate is read from an image and not from files: their text.
     pub given: Option<std::collections::HashMap<String, &'static [u8]>>,
     pub src: &'static [u8],
-    pub toks: *const u32,
+    pub toks: Words,
     pub syms: Phase<Syms>,
     /// Number of symbols in the source.
     pub nsym: Told<usize>,
     pub mac: Box<Shared>,
     /// Macros: tokens from position `X0` on are expansions, each with a `side` word. See `mac`.
-    pub side: Phase<*mut u32>,
+    pub side: Phase<Words>,
     /// With `lines`: for each token from `X0` on that a macro wrote, where that was written; else 0.
-    pub sources: Phase<*mut u32>,
+    pub sources: Phase<Words>,
 
     // ---- The tables of items. The map on top says what refers to them.
     pub modules: VArr<Module>,
@@ -1430,11 +1431,17 @@ impl G {
     }
     #[inline]
     pub fn tok(&self, i: u32) -> u32 {
-        unsafe { *self.toks.add(i as usize) }
+        self.toks.get(i as usize)
     }
     #[inline]
     pub fn toks_at(&self, a: u32, b: u32) -> &[u32] {
-        unsafe { std::slice::from_raw_parts(self.toks.add(a as usize), (b - a) as usize) }
+        self.toks.part(a as usize, (b - a) as usize)
+    }
+    /// Writes a text where macros put theirs, at a place that was just taken for it.
+    pub fn put_text(&self, at: usize, text: &[u8]) {
+        let to = &self.src[at..at + text.len()];
+        // SAFETY: it is within the source, and nobody else has been told of this place.
+        unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), to.as_ptr().cast_mut(), text.len()) };
     }
     pub fn name(&self, sym: u32) -> &str {
         if sym < s::NPRE {

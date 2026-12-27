@@ -265,7 +265,7 @@ impl Room {
         }
         self.e = s + n;
         if n == BIG {
-            will_fill(unsafe { g.src.as_ptr().add(s) } as *mut u8, n);
+            will_fill(g.src[s..].as_ptr().cast_mut(), n);
         }
     }
     fn toks(&mut self, g: &G, n: usize) {
@@ -280,7 +280,7 @@ impl Room {
         }
         self.te = t + n;
         if n == BIG {
-            will_fill(unsafe { g.toks.add(t) } as *mut u8, n * 4);
+            will_fill(g.toks.behind(t).address(), n * 4);
         }
     }
 }
@@ -495,9 +495,7 @@ fn fill(g: &G, f: &mut From, room: &mut Room) -> std::io::Result<(usize, usize)>
         let size = f.len().max(2 * n);
         let old = room.s;
         room.text(g, size + PAD + 1);
-        unsafe {
-            std::ptr::copy(g.src.as_ptr().add(old), (g.src.as_ptr() as *mut u8).add(room.s), n);
-        }
+        g.put_text(room.s, &g.src[old..old + n]);
     }
     let (at, e) = (room.s, room.s + n);
     room.s = (e + PAD).min(room.e);
@@ -514,9 +512,8 @@ fn lex_whole(g: &G, file: &'static File, p: usize, room: &mut Room) -> Result<&'
 }
 /// The same, with its first token at `base`.
 fn lex_at(g: &G, file: &'static File, p: usize, base: usize) -> Result<&'static Cut, CompileError> {
-    // SAFETY: `lex_whole`, or who has cut the file, has made so much room there, and nobody else reads or writes it
-    // yet.
-    let out = unsafe { std::slice::from_raw_parts_mut((g.toks as *mut u32).add(base), file.e - p + 2) };
+    // `lex_whole`, or who has cut the file, has taken so much room there.
+    let out = g.toks.room(base, file.e - p + 2);
     let n = lex::lex(&g.src[..file.e + PAD], p, file.e, out, &g.syms, None, None)
         .and_then(|n| text(g, p, file.e).map(|_| n))
         .map_err(|e| lex_err(g, file, p, e))?;

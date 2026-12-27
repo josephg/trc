@@ -60,6 +60,7 @@ mod crash {
 }
 mod around;
 mod assoc;
+mod atoms;
 mod builtin;
 mod calls;
 mod crowd;

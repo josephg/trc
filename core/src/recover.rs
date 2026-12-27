@@ -538,8 +538,9 @@ impl Left<'_> {
     fn swap(&mut self) {
         self.out = true;
         for (at, token) in &mut self.tokens {
-            let place = unsafe { &mut *(self.g.toks as *mut u32).add(*at as usize) };
-            std::mem::swap(place, token);
+            let there = self.g.toks.get(*at as usize);
+            self.g.toks.set(*at as usize, *token);
+            *token = there;
         }
     }
     /// The smallest part around the error at `q` that is not left out yet, in the body whose `{` is at `body`.

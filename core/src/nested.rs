@@ -47,12 +47,7 @@ impl<'g> Collect<'g> {
     /// Notes the body from `b` to the cursor, of fn `f` - 1 if not 0, if there may be items in it.
     #[inline]
     pub fn body(&mut self, b: u32, f: u32) {
-        let t = unsafe {
-            std::slice::from_raw_parts(
-                self.g.toks.add(b as usize + 1) as *const u32,
-                (self.p - b).saturating_sub(1) as usize,
-            )
-        };
+        let t = self.g.toks.part(b as usize + 1, (self.p - b).saturating_sub(1) as usize);
         let (l, rest) = t.as_chunks::<16>();
         if self.x.is_some()
             || l.iter().any(|c| c.iter().fold(false, |a, t| a | crate::lex::itemlike(*t)))
@@ -65,7 +60,7 @@ impl<'g> Collect<'g> {
     /// }>`. (Discriminants are bodies.)
     #[inline]
     pub fn heads(&mut self, a: u32) {
-        let t = unsafe { std::slice::from_raw_parts(self.g.toks.add(a as usize) as *const u32, (self.p - a) as usize) };
+        let t = self.g.toks.part(a as usize, (self.p - a) as usize);
         const PRE: u64 = 1 << k::SEMI | 1 << k::EQ | 1 << k::LT | 1 << k::COMMA;
         if t.windows(2).any(|w| w[1].kind() == k::LC && PRE >> (w[0] & 63) & 1 != 0) {
             self.heads1(a);
@@ -672,7 +667,7 @@ fn rules_at(g: &G, chunks: &[Chunk]) -> Vec<u32> {
         .lock()
         .unwrap()
         .iter()
-        .filter_map(|p| u32::try_from(p.checked_sub(g.toks as usize)? / 4).ok())
+        .filter_map(|p| u32::try_from(p.checked_sub(g.toks.address() as usize)? / 4).ok())
         .filter(|q| inside(*q) && is(*q))
         .collect();
     l.sort_unstable();

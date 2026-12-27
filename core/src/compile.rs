@@ -569,10 +569,14 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
     // macros of `core` and expansions.
     let (own, room) = (len * 4, (2 * lex::XMAX - len + (load::MADE + mac::TEXT >> 6)) * 4);
     let toks = if let Some(old) = job.prev {
-        old.toks as *mut u8
+        old.toks
     } else {
-        reserve_more(at.toks * 4, own, len / 2, room)
-    } as *mut u32;
+        // `own` and `room` together.
+        let n = 2 * lex::XMAX + (load::MADE + mac::TEXT >> 6);
+        let p = reserve_more(at.toks * 4, own, len / 2, room);
+        // SAFETY: new memory for so many words, all 0, which nobody else has.
+        Words::over(unsafe { std::slice::from_raw_parts(p as *const AtomicU32, n) })
+    };
     let nsym = job.base.as_ref().map_or(0, |b| b.nsym());
     // a token has at least a byte; macros make more than there is in the source
     let cap = (at.text + len + nsym + (1 << 24)).max(if project::on() { shared::ITEMS } else { 0 });
@@ -796,8 +800,8 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         nstr1: Told::new(0),
         tails: Column::new(LOCAL as usize),
         nsym: Told::new(0),
-        side: Phase::new(std::ptr::null_mut()),
-        sources: Phase::new(std::ptr::null_mut()),
+        side: Default::default(),
+        sources: Default::default(),
         told: Default::default(),
         bodies: Default::default(),
         ready_lines: Default::default(),
@@ -841,12 +845,10 @@ fn symbols(g: &G, job: &Job) {
     g.syms.get_mut().text_at(g.mac.text, g.src, o.edition.as_str() >= "2021");
     g.syms.get_mut().e15 = o.edition == "2015";
     g.syms.get_mut().e24 = o.edition == "2024";
-    // SAFETY: there `globals` has reserved so many behind the tokens, all 0, and nobody else has them.
-    g.syms.get_mut().blocks = unsafe {
-        std::slice::from_raw_parts(g.toks.add(2 * lex::XMAX) as *const AtomicU32, load::MADE + mac::TEXT >> 6)
-    };
+    // They lie behind the tokens and their `side` words.
+    g.syms.get_mut().blocks = g.toks.behind(2 * lex::XMAX).atoms();
     if g.lines && job.prev.is_none() {
-        g.syms.get_mut().places = (g.toks as usize, util::rows(X0 as usize));
+        g.syms.get_mut().places = (g.toks.address() as usize, util::rows(X0 as usize));
     }
     if let Some(old) = job.prev {
         // All write where the tokens of their own text and expansions are.
@@ -1113,14 +1115,14 @@ fn declare(g: &'static G, job: &Job, chunks: Vec<collect::Chunk>) {
     let o = job.o;
     subt("-");
     if g.syms.macs.load(Relaxed) || project::on() {
-        *g.side.get_mut() = unsafe { g.toks.add(lex::XMAX) as *mut u32 };
-        if g.lines && g.sources.is_null() {
-            *g.sources.get_mut() = util::reserve((lex::XMAX - X0 as usize) * 4) as *mut u32;
+        *g.side.get_mut() = g.toks.behind(lex::XMAX);
+        if g.lines && g.sources.is_empty() {
+            *g.sources.get_mut() = Words::over(util::rows(lex::XMAX - X0 as usize));
         }
         if !g.mac.core.peek() {
             let p = X0 as usize - mac::PTOKS;
-            // SAFETY: this is the room for them, see `in_prelude`, and nobody reads it yet.
-            let out = unsafe { std::slice::from_raw_parts_mut(g.toks.add(p) as *mut u32, mac::PTOKS) };
+            // The room for them, see `in_prelude`.
+            let out = g.toks.room(p, mac::PTOKS);
             let n = mac::lex_prelude(g.src.as_ptr(), load::MADE, out, &g.syms);
             mac::prelude(g, p as u32, n as u32);
         }

@@ -1183,7 +1183,7 @@ impl<'g> Fx<'g> {
             p: 0,
             st: 0,
             last_text: (NOREF, 0),
-            macs: !g.side.is_null(),
+            macs: !g.side.is_empty(),
             sited: if g.mac.decls.peek() { crate::load::X0 } else { NONE },
             home: NONE,
             up: Default::default(),

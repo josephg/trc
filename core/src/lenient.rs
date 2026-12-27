@@ -703,9 +703,8 @@ impl G {
         assert!(self.lenient.on, "a declaration is changed outside of a lenient go");
         let mut gone = self.lenient.gone.lock().unwrap();
         for q in from..to {
-            // SAFETY: a lenient go reads declarations with one thread, and nobody holds a reference to a token.
             gone.entry(q).or_insert(self.tok(q));
-            unsafe { *(self.toks as *mut u32).add(q as usize) = odd::wrong(to - q) };
+            self.toks.set(q as usize, odd::wrong(to - q));
         }
     }
     /// What is in the brackets of the attribute behind `first` in which `at` is, from where to where.

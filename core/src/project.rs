@@ -1530,13 +1530,13 @@ fn memory(g: &G) {
     tables! { modules globs adts variants fields fns consts aliases traits atys titems timpls iitems bounds cands lib_impls tys
     impl_links item_links    tylist natures lay found offs lxi lxs clos states tsym patsym insts pbatch kinsts objs gbodies kbodies type_at calls objcode }
     out.push((page(g.arena.raw() as usize, g.arena.len() * 8), "arena (bodies)".into()));
-    let toks = g.toks as usize;
+    let toks = g.toks.address() as usize;
     let end = g.mac.xnext.0.load(Relaxed);
     out.push((page(toks, X0 as usize * 4), "tokens of files".into()));
     out.push((page(toks + X0 as usize * 4, (end - X0 as usize) * 4), "expansions".into()));
-    out.push((page(unsafe { g.side.add(X0 as usize) } as usize, (end - X0 as usize) * 4), "sides".into()));
-    if !g.sources.is_null() {
-        out.push((page(*g.sources as usize, (end - X0 as usize) * 4), "sources".into()));
+    out.push((page(g.side.behind(X0 as usize).address() as usize, (end - X0 as usize) * 4), "sides".into()));
+    if !g.sources.is_empty() {
+        out.push((page(g.sources.address() as usize, (end - X0 as usize) * 4), "sources".into()));
     }
     if !g.syms.places.1.is_empty() {
         out.push((page(g.syms.places.1.as_ptr() as usize, X0 as usize * 4), "places".into()));

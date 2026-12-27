@@ -1140,7 +1140,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
         l.push((TEXT as u32, at, b));
     }
     for s in &toks {
-        let (at, b) = part(g.toks as *const u8, *s);
+        let (at, b) = part(g.toks.address(), *s);
         l.push((TEXT as u32 + 1, at, b));
     }
     // Those of the chunks of a file are close together.
@@ -1167,7 +1167,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
     // Tokens that are not from macros have none: all zero, as memory is anyhow.
     if macs {
         for s in &toks {
-            let (at, b) = part(*g.side as *const u8, *s);
+            let (at, b) = part(g.side.address(), *s);
             if !list::<u64>(b).iter().all(|x| *x == 0) {
                 l.push((TEXT as u32 + 2, at, b));
             }
@@ -1909,8 +1909,8 @@ impl Image {
         let mut to: Vec<*mut u8> = tables(g, 0).into_iter().map(|t| t.0).collect();
         to.extend([
             g.src.as_ptr() as *mut u8,
-            g.toks as *mut u8,
-            unsafe { g.toks.add(crate::lex::XMAX) } as *mut u8,
+            g.toks.address(),
+            g.toks.behind(crate::lex::XMAX).address(),
             g.syms.blocks.as_ptr() as *mut u8,
         ]);
         for (m, s) in self.laid().into_iter().filter(|x| which(x.1.region as usize)) {
