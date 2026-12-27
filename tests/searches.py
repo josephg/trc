@@ -19,6 +19,9 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "../tools"))
+import rustversion  # noqa: E402  rustc of the version that we follow: its library is the text, and it is what we compare with
+
 KNOWN = f"{HERE}/searches.txt"
 LOCK = f"{HERE}/searches.lock"
 APPS = os.path.abspath(os.environ.get("APPS") or next((d for d in ("/scratch/derust/apps", "target/apps") if os.path.isdir(d)), "target/apps"))
@@ -97,8 +100,13 @@ def main():
     if os.path.exists(KNOWN) and "--write" not in sys.argv:
         with open(KNOWN) as f:
             head, *lines = f.read().splitlines()
-        if head.split()[-2:] != [of_text, versions]:
-            sys.exit(f"searches.py: another text or other versions of crates than those of {KNOWN} ({of_text} {versions}), as after a new version of rustc: --write")
+        their_text, their_versions = head.split()[-2:]
+        if of_text != their_text:
+            rustc = subprocess.run(["rustc", "--version"], capture_output=True, text=True).stdout.strip()
+            sys.exit(f"searches.py: another text than that of {KNOWN}: {of_text}, not {their_text}. It is the library of `rustc`, here {rustc}; derust follows "
+                     f"{rustversion.VERSION}. After a new version of rustc: --write")
+        if versions != their_versions:
+            sys.exit(f"searches.py: other versions of crates than those of {KNOWN}: {LOCK} is {versions}, not {their_versions}. If it was changed on purpose: --write")
         known = {tuple(line.split()[:2]): float(line.split()[2]) for line in lines}
     bad, rows = 0, []
     for p in PROCESSORS:

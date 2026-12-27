@@ -615,7 +615,7 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn unowned(&self, p: Ref, off: u32, ty: Ty) {
         if (rk(p) != ADDR || p == self.d.el.0)
-            && !(!ty.is_local() && self.g.gp(ty) & (4 | 8 << COPY.bits()) == 4 | 8 << COPY.bits())
+            && !(!ty.is_local() && self.g.nature(ty).has_all(Nature::ASKED.and(Nature::IS_COPY)))
         {
             self.unowned1(p, off, ty);
         }

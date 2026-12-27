@@ -556,7 +556,10 @@ fn body_for(g: &'static G, ins: Instance, fx: &mut Option<Fx<'static>>) -> (&'st
 /// captures.
 fn wide_closure(g: &'static G, c: CloId, f: FnId, args: Ty, fx: &mut Option<Fx<'static>>) -> &'static ir::Kept {
     let x = g.clos[c];
-    let (wide, kept) = g.wide_clo(f, x.nth, fx);
+    let CloIn::Fn(_, nth) = x.within.get() else {
+        unreachable!("a closure of a fn doesn't say which it is")
+    };
+    let (wide, kept) = g.wide_clo(f, nth, fx);
     let y = g.clos[wide];
     let captures = |c: &Clo| {
         let l = g.tuple_of(args);
@@ -815,7 +818,7 @@ impl G {
         let of_image = || {
             CloId::at(0)
                 .run(self.base.clos.bits())
-                .find(|c| (self.clos[*c].own.get(), self.clos[*c].nth) == (Some(f), n))
+                .find(|c| self.clos[*c].within.get() == CloIn::Fn(f, n))
         };
         let now = self.first_clos.lock().unwrap().get(&(f, n)).copied();
         now.or_else(of_image)
@@ -843,15 +846,14 @@ impl G {
             return Some(k);
         }
         let g: &'static G = unsafe { &*(self as *const G) };
-        let own = x.own.get();
-        if own.is_none() && x.nth != NONE {
-            ceval::closure(self, ConstId::at(x.nth), c);
+        if let CloIn::Const(within) = x.within.get() {
+            ceval::closure(self, within, c);
             return self.clo_kept(c);
         }
         // Whoever owns the fn has given its body, so also what is in it: that one may take from the image what a
         // program with other options may not. Of second bodies only those of the library have closures in an image.
         let there = |owner: &'static G| image::at_home(|| owner.clo_ir(c, &mut None));
-        let Some(own) = own else {
+        let Some(own) = x.within.as_fn() else {
             if g.in_project() && g.win.no != 0 {
                 return there(crate::project::owner(0));
             }
@@ -944,7 +946,7 @@ pub fn ask_own(g: &G, it: ATyId) {
     let g: &'static G = unsafe { &*(g as *const G) };
     let x = g.atys[it];
     // Of another crate: only what a constant defines, the fns are asked in `reveal`.
-    if g.hid_of(it) != 0 || it < g.base.atys && x.of.get() != Giver::Alias {
+    if g.hid_of(it).is_some() || it < g.base.atys && x.of.get() != Giver::Alias {
         return;
     }
     if !*g.sigs && x.of.get() == Giver::Alias {
@@ -978,7 +980,7 @@ pub fn ask_own(g: &G, it: ATyId) {
     if let Err(e) = r {
         std::panic::resume_unwind(Box::new(e));
     }
-    if f.is_some() && g.hid_of(it) == 0 {
+    if f.is_some() && g.hid_of(it).is_none() {
         same_opaque(g, it);
     }
 }
@@ -991,7 +993,7 @@ fn same_opaque(g: &G, it: ATyId) {
     let known = g
         .own_atys()
         .map(|i| &g.atys[i])
-        .find(|x| x.tok == tok && x.of.is_opaque() && x.hid != 0)
+        .find(|x| x.tok == tok && x.of.is_opaque() && x.hid.is_some())
         .map(|x| (x.hid, x.end));
     if let Some((hid, end)) = known {
         g.set_end(it, end);

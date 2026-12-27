@@ -658,8 +658,8 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         lay: fresh(job, LOCAL as usize),
         tylist: Hot(fresh(job, cap * 2)),
         tymap: Default::default(),
-        gp: fresh(job, LOCAL as usize),
-        appoff: fresh(job, LOCAL as usize),
+        natures: fresh(job, LOCAL as usize),
+        found: fresh(job, LOCAL as usize),
         offs: fresh(job, 1 << 26),
         shapes: fresh(job, 1 << 24),
         dynuse: Default::default(),
@@ -676,7 +676,9 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         wbodies: Default::default(),
         arena: if job.prev.is_some() {
             VArr::new(1)
-        } else if plan.threads > 2 {
+        } else if plan.threads > 2 || plan.free {
+            // Many threads fill it, or may later, each a part of its own: with huge pages the system clears 2 MB for
+            // each, and looks for a place for them, which took 2 s in place of 0.5 where memory was in pieces.
             VArr::new(1 << 31)
         } else {
             VArr::large(1 << 31)
@@ -1123,12 +1125,11 @@ fn own_lang_items(g: &G) {
     let traits = g.own_traits().map(|i| (i.bits(), g.traits[i].lang, g.traits[i].tok));
     let adts = g.own_adts();
     let adts = adts.map(|i| (i.bits(), g.adts[i].lang, g.adts[i].tok));
-    for (i, lang, tok) in traits.chain(adts).filter(|x| x.1 != 0) {
+    for (i, lang, tok) in traits.chain(adts).filter_map(|x| Some((x.0, x.1.get()?, x.2))) {
         if !g.feat(mac::LANGI) {
             fail(tok, "the attribute `lang` is for the library only");
         }
-        // `lang` is the number in `LANGS` plus 1.
-        let item = &mut g.lang.get_mut()[lang as usize - 1];
+        let item = &mut g.lang.get_mut()[lang as usize];
         if *item != 0 {
             fail(tok, "found duplicate lang item");
         }
@@ -1498,7 +1499,7 @@ fn builtin(g: &G) {
     g.names.get_mut().reserve(16);
     for _ in 0..t::NPRIM {
         g.tys.push(Tk::Prim);
-        g.gp.push(0);
+        g.natures.push(Nature::NONE);
     }
     for (sz, kd) in [
         (0, 0),
@@ -1528,13 +1529,13 @@ fn builtin(g: &G) {
     }
     for i in 0..t::NPARAM {
         g.tys.push(Tk::Param(i));
-        g.gp.push(1);
+        g.natures.push(Nature::PARAM);
         g.lay.push(Layout { size: u32::MAX, lg: 0, kind: 0 }.pack());
     }
     g.modules.push(Module::default());
     // `trait Clone { fn clone(&self) -> Self; } trait Copy: Clone {}`
     let own = Trait {
-        lang: 0,
+        lang: LangBits::NONE,
         name: lex::s::COPY,
         module: 0,
         gt: 0,
@@ -1578,8 +1579,9 @@ fn builtin(g: &G) {
             tok: 0,
             b0: 0,
             nb: 0,
-            hid: 0,
-            end: 0,
+            hid: Maybe::NONE,
+            defines: Maybe::NONE,
+            end: Maybe::NONE,
             gt: 0,
             np: 0,
             w0: 0,
@@ -1587,6 +1589,7 @@ fn builtin(g: &G) {
             rlx: false,
             sized: false,
             stands: StandsBits::RESULT,
+            alias: Maybe::NONE,
         })
         .def();
     g.names.set(Owner::of_trait(FNONCE), lex::s::OUTPUT, 0, x);

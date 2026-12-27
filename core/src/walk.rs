@@ -83,7 +83,7 @@ pub struct Con {
 #[derive(Default)]
 pub struct Piece {
     /// What the trait that is being read is to the compiler, by one of its fns.
-    pub lang: u8,
+    pub lang: LangBits,
     pub names: Vec<Name>,
     pub fns: Vec<Fun>,
     pub consts: Vec<Con>,
@@ -334,8 +334,9 @@ fn bare_aty(tr: TraitId, tok: u32) -> AType {
         tok,
         b0: 0,
         nb: 0,
-        hid: 0,
-        end: 0,
+        hid: Maybe::NONE,
+        defines: Maybe::NONE,
+        end: Maybe::NONE,
         gt: 0,
         np: 0,
         w0: 0,
@@ -343,6 +344,7 @@ fn bare_aty(tr: TraitId, tok: u32) -> AType {
         rlx: false,
         sized: false,
         stands: StandsBits::RESULT,
+        alias: Maybe::NONE,
     }
 }
 /// Lists the items in the chunk at `p..end`.
@@ -1082,7 +1084,7 @@ impl<'g> Collect<'g> {
         let id = AdtId::new(self.o.adts.len());
         let mut a = Adt {
             kind: Form::Enum,
-            lang: (h.flags >> 16) as u8,
+            lang: LangBits::of_bits((h.flags >> 16) as u8),
             der: (h.flags >> 8) as u8,
             derive: (h.flags & 3) as u8,
             gt,
@@ -1097,17 +1099,17 @@ impl<'g> Collect<'g> {
             self.fields(h, &mut a);
         }
         a.thin = if a.repr & attr::TRANSPARENT != 0 {
-            1
+            Thin::Transparent
         } else if a.is_enum()
             && a.nvariants == 2
             && a.repr == 0
             && self.o.variants[a.variants as usize..].iter().any(|v| v.kind != Form::Unit)
         {
-            2
+            Thin::LikeOption
         } else if a.is(La::BOX) {
-            3
+            Thin::Box
         } else {
-            0
+            Thin::No
         };
         // The name of a tuple or unit struct is also a value.
         let ctor = if matches!(a.kind, Form::Tuple | Form::Unit) {
@@ -1354,7 +1356,7 @@ impl<'g> Collect<'g> {
         let (gt, n) = self.skip_generics();
         let id = self.o.traits.len() as u32;
         let mut a = Trait {
-            lang: (flags >> 16) as u8,
+            lang: LangBits::of_bits((flags >> 16) as u8),
             name,
             module: self.m,
             gt,
@@ -1411,12 +1413,12 @@ impl<'g> Collect<'g> {
             self.p += 1;
         }
         self.heads(h.start);
-        self.o.lang = 0;
+        self.o.lang = LangBits::NONE;
         if !self.block(h.first, |c, e| c.trait_items(e, TraitId::at(id))) {
             return;
         }
         // Some are known by an attribute of one of their fns.
-        if a.lang == 0 {
+        if a.lang.is_none() {
             a.lang = self.o.lang;
         }
         if h.ctr {
@@ -2052,7 +2054,7 @@ impl<'g> Collect<'g> {
                 continue;
             }
             if (flags >> 16) as u8 != 0 && flags & attr::LOOK != attr::LOOK {
-                self.o.lang = (flags >> 16) as u8;
+                self.o.lang = LangBits::of_bits((flags >> 16) as u8);
             }
             if flags & DERIVED != 0 {
                 fail(self.p, NODERIVE);

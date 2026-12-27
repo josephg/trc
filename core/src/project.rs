@@ -343,7 +343,7 @@ pub fn tables(old: &G, new: &mut G) {
     new.mac.paths = old.mac.paths.shared();
     (new.mac.xnext, new.mac.text) = (old.mac.xnext, old.mac.text);
     macro_rules! same { ($($f:ident)*) => { $(new.$f = old.$f.shared();)* } }
-    same! { impl_links item_links tys tylist gp lay appoff offs lxi lxs shapes clos tsym patsym insts kinsts objs gbodies kbodies type_at
+    same! { impl_links item_links tys tylist natures lay found offs lxi lxs shapes clos tsym patsym insts kinsts objs gbodies kbodies type_at
     arena objcode }
     macro_rules! one { ($($f:ident)*) => { $(new.$f = old.$f;)* } }
     one! { tymap shapemap instmap reading wbodies wclos first_clos kmap cbodies cnums objlock strs vtabs fnobjs lists cells unsure paths recs
@@ -719,7 +719,7 @@ impl Project {
             Stop::Failed
         };
         let (mut libs, procs) = self.externs(i).map_err(fails)?;
-        let (mut assets, mut lenient) = (vec![], false);
+        let (mut assets, mut lenient): (Vec<String>, bool) = (vec![], false);
         let began = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |t| t.as_nanos());
@@ -745,7 +745,7 @@ impl Project {
                 externs,
                 procs: procs.clone(),
                 given: None,
-                assets: std::mem::take(&mut assets),
+                assets: assets.clone(),
                 drops: true,
                 lenient,
                 prev: GROUND.get().copied(),
@@ -778,7 +778,23 @@ impl Project {
                     }
                     lenient = true
                 }
-                Err(Stop::Again) => assets = load::WANTED.with_borrow_mut(std::mem::take),
+                // Those of the goes before are needed as well. While each go finds more, it is not in vain.
+                Err(Stop::Again) => {
+                    let known = assets.len();
+                    let wanted = load::WANTED.with_borrow_mut(std::mem::take);
+                    if Self::says() {
+                        eprintln!("files that {} finds to be needed: {wanted:?}", c.o.name);
+                    }
+                    assets.extend(
+                        wanted
+                            .into_iter()
+                            .filter(|name| !assets[..known].contains(name))
+                            .collect::<Vec<_>>(),
+                    );
+                    if assets.len() > known {
+                        continue;
+                    }
+                }
                 // Impls of crates that it never names were in its way.
                 Err(Stop::More) => {
                     let spare = drive::SPARE.take();
@@ -1390,7 +1406,7 @@ fn memory(g: &G) {
         g.$f.cap() * std::mem::size_of_val(unsafe { &*g.$f.raw() })),
         stringify!($f).into()));)* } }
     tables! { modules globs adts variants fields fns consts aliases traits atys titems timpls iitems bounds cands lib_impls tys
-    impl_links item_links    tylist gp lay appoff offs lxi lxs clos tsym patsym insts pbatch kinsts objs gbodies kbodies type_at calls objcode }
+    impl_links item_links    tylist natures lay found offs lxi lxs clos tsym patsym insts pbatch kinsts objs gbodies kbodies type_at calls objcode }
     out.push((page(g.arena.raw() as usize, g.arena.len() * 8), "arena (bodies)".into()));
     let toks = g.toks as usize;
     let end = g.mac.xnext.0.load(Relaxed);

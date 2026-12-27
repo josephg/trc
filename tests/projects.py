@@ -164,6 +164,25 @@ PROJECTS = {
          'pub fn plain() -> usize { let (a, b) = twice!("one"); a.len() + b.len() }\npub fn of<T: Default + Into<u64>>() -> u64 { let (a, _) = twice!("two"); a.len() as u64 + T::default().into() }', None),
         *((f"told{i}", "bin", ["tells"], 'fn main() { println!("{} {}", tells::plain(), tells::of::<u32>()); }', "8 6") for i in range(3)),
     ],
+    # Tables from files, in constants that a macro of another crate makes: each go finds one of them, and with only the last one known it went round in a circle (rustpython-parser).
+    "tables": [
+        (
+            "makes",
+            "lib",
+            [],
+            "#[macro_export] macro_rules! property { ($name:ident $at:ident, $path:expr) => { pub struct $name; impl $name { pub fn of(x: usize) -> u32 { const TABLE: &[u32] = include!($path); TABLE[x] } } "
+            "pub fn $at(x: usize) -> u32 { $name::of(x) } } }",
+            None,
+        ),
+        (
+            "tables",
+            "lib",
+            ["makes"],
+            "macro_rules! row { ($x:literal..=$y:literal) => { $x + $y } }\n" + "".join(f'makes::property! {{ P{i} at{i}, "in/table_{i}.rsv" }}\n' for i in range(6)),
+            None,
+        ),
+        ("sums", "bin", ["tables", "makes"], 'fn main() { println!("{}", ' + " + ".join(f"tables::at{i}({i % 2})" for i in range(6)) + "); }", str(sum((i + 1 if i % 2 == 0 else 7) for i in range(6)))),
+    ],
     # A build script finds a jobserver that is there: with the one of the cargo that made the plan `make` did one thing after the other (jemalloc in fd-find). With one
     # thread it has nothing to give, so first something is put in.
     "jobs": [
@@ -221,7 +240,7 @@ EDITS = {
     "ways": ("b", 'Told("sorts")', 'Told("sorted")', {**{f"u{i}": "sorted true\nitem item true" for i in range(4)}, **{f"a{i}": "item" for i in range(4)}}),
 }
 # Files beside the crates of a project.
-FILES = {"doc_files": {"words.md": "words\n"}, "late_files": {"late_one.txt": "one\n", "late_two.txt": "twice\n"}}
+FILES = {"doc_files": {"words.md": "words\n"}, "late_files": {"late_one.txt": "one\n", "late_two.txt": "twice\n"}, "tables": {f"in/table_{i}.rsv": f"&[(row!({i}..=1)), 7]" for i in range(6)}}
 # What a project needs of C: static libraries, the name and the text of each.
 C = {
     "asked_by_c": [
@@ -326,6 +345,7 @@ def run(derust, name, crates, times, threads):
             print(f"projects: {name} is left out, there is no C compiler")
             return []
         for file, text in FILES.get(name, {}).items():
+            (at / file).parent.mkdir(exist_ok=True)
             (at / file).write_text(text)
         (at / "plan").write_text(plan(crates, at))
         programs = [(at / f"{c[0]}-{c[0]}", c[4]) for c in crates if c[1] == "bin"]
