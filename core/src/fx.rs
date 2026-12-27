@@ -13435,7 +13435,7 @@ impl<'g> Fx<'g> {
     /// `h`: where in `hints` those for this call begin.
     fn arg(&mut self, pt: Ty, h: usize) {
         // Taken whatever the type: what stayed would be read as that of a later call, perhaps in another body.
-        let callee = if self.tl_on { self.tl.callee.take() } else { None };
+        let callee = self.tl.callee.take();
         if self.is_var(pt) {
             let w = self.hint(pt, h);
             let w = if w == NONE && self.has_clo() { pt } else { w };
@@ -13451,8 +13451,9 @@ impl<'g> Fx<'g> {
                     self.unify(t, w);
                 }
             }
-            if callee.is_some() && self.tl.pend.is_some() {
-                self.tl_known(callee, pt);
+            if let Some((f, gv)) = callee {
+                let of = self.asked_by_callee(f);
+                self.told_before_coercion(of, gv, pt, e.ty());
             }
             let e = self.coerce(e, pt);
             let e = self.rv(e);
@@ -13488,6 +13489,66 @@ impl<'g> Fx<'g> {
             let e = self.coerce(e, pt);
             let e = self.rv(e);
             self.push_arg(e);
+        }
+    }
+    /// The bounds that a call of fn `f` asks for itself: where they begin and how many. Those of a tuple struct are
+    /// asked of its constructor.
+    fn asked_by_callee(&self, f: u32) -> (u32, u32) {
+        let f = &self.g.fns[f as usize];
+        match self.adt_of(f.self_ty) {
+            Some(a) if f.derived() && f.nb == 0 => {
+                let a = &self.g.adts[a as usize];
+                (a.b0, a.nb)
+            }
+            _ => (f.b0, f.nb as u32),
+        }
+    }
+    /// A value of type `from` goes where `to` is expected, a variable. What it turns into there may be known from the
+    /// bounds `of`, whose types are at `gv`: with `I: Src<B>` and an `I` that has one impl of it, `B` is what that
+    /// says, maybe a `&T` that a `&mut T` is made. If it stays open, a `&mut` moves.
+    #[inline]
+    fn told_before_coercion(&mut self, of: (u32, u32), gv: u32, to: Ty, from: Ty) {
+        if of.1 != 0 {
+            self.told_before_coercion1(of, gv, to, from);
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn told_before_coercion1(&mut self, (b0, nb): (u32, u32), gv: u32, to: Ty, from: Ty) {
+        let (g, v, from) = (self.g, self.sh(to), self.sh(from));
+        // Nothing else is ever made something of another type.
+        let turns = match self.lk_any(from) {
+            _ if mods(from) != 0 => true,
+            Lt::FnDef(..) => true,
+            Lt::App(a, ..) => a == self.lang(La::BOX),
+            _ => false,
+        };
+        if !turns || !self.is_var(v) {
+            return;
+        }
+        for b in g.bounds.slice(b0 as usize, nb as usize) {
+            if b.tr & BIND != 0 || (FNONCE..=FN).contains(&b.tr) || g.traits[b.tr as usize].np < 2 {
+                continue;
+            }
+            let a = self.inst(b.args, gv);
+            let me = self.trself(b.tr, a);
+            if self.is_var(me) || !self.occurs(v, a) {
+                continue;
+            }
+            self.fuel = FUEL;
+            if matches!(self.select(b.tr, a, 0), Pick::Impl(..) | Pick::Env(_)) {
+                self.oblige(b.tr, a, self.p - 1);
+                if !self.is_var(v) {
+                    // Both are `&mut`: it is lent on, as where the type was known from the start.
+                    let known = self.sh(v);
+                    let is_mut = |t: Ty| mods(t) != 0 && self.der(t).0 == MUTREF;
+                    if is_mut(known) && is_mut(from) && self.tl.pend.is_some() {
+                        self.tl_deref(from);
+                        self.tl_relent(true, NONE);
+                    }
+                    return;
+                }
+            }
         }
     }
     /// `take(&mut s)` where a `u8` is expected and `s` is a `&mut u8` or `Box<u8>`: the parameter `&mut T` is a `&mut
@@ -14081,7 +14142,7 @@ impl<'g> Fx<'g> {
                 obliged = self.arg_ref(f, gv, pt, h);
                 early |= obliged;
             } else {
-                if self.tl_on && (fun.nb != 0 || fun.derived()) {
+                if fun.nb != 0 || fun.derived() {
                     self.tl.callee = Some((f as u32, gv));
                 }
                 self.arg(pt, h);
@@ -17499,9 +17560,7 @@ impl<'g> Fx<'g> {
             self.inst(f.ty, gv)
         };
         let e = self.expr(fty, ND);
-        if self.tl_on {
-            self.tl_field_known(ty, fty);
-        }
+        self.field_told(ty, fty, e.ty());
         let e = self.coerce(e, fty);
         let e = self.rv(e);
         let (_, p, off) = self.fplace(ty, ds.p, ds.off, fi);
@@ -17509,6 +17568,20 @@ impl<'g> Fx<'g> {
         if self.dr {
             self.part(fty, p, off);
         }
+    }
+    /// A value of type `from` is given for a field of type `fty` in a struct or variant of type `ty`: see
+    /// `told_before_coercion`.
+    #[inline]
+    fn field_told(&mut self, ty: Ty, fty: Ty, from: Ty) {
+        if !self.is_var(fty) {
+            return;
+        }
+        let adt = &self.g.adts[self.adt_of(ty).unwrap() as usize];
+        if adt.nb == 0 {
+            return;
+        }
+        let gv = self.app_args(ty);
+        self.told_before_coercion((adt.b0, adt.nb), gv, fty, from);
     }
     /// A value of type `ty`, which is an `a<..>`, is made: `&'a U` in `struct S<'a, U>(&'a U)` does not say that `U`
     /// needs a size. What is not behind a pointer needs one anyway.
@@ -18152,6 +18225,7 @@ impl<'g> Fx<'g> {
                 let gv = self.app_args(ty);
                 let fty = self.g.fields[(fields + i) as usize].ty;
                 let fty = self.inst(fty, gv);
+                self.field_told(ty, fty, x.ty());
                 let e = self.coerce(x, fty);
                 let (_, p, off) = self.fplace(ty, ds.p, ds.off, fields + i);
                 self.put(Dst { p, off }, e);
@@ -21901,6 +21975,9 @@ impl<'g> Fx<'g> {
             let t = self.let_name(dr, true, from);
             self.must(ty, t);
         }
+        if crate::mistakes::unbound(self.g, self.p).is_some() {
+            self.not_in_all();
+        }
         ty
     }
     fn let_name(&mut self, dr: bool, alt: bool, old: usize) -> Ty {
@@ -21975,9 +22052,6 @@ impl<'g> Fx<'g> {
         };
         let n = if t == kw(s::MUT) || by != 0 {
             self.p += 1;
-        if crate::mistakes::unbound(self.g, self.p).is_some() {
-            self.not_in_all();
-        }
             self.g.tok(self.p - 1)
         } else {
             t
