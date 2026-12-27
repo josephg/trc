@@ -1722,6 +1722,9 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             }
             k::IDENT if self.t(q + 1) == k::AT => return self.pat1(q + 2),
             k::DOT2 | k::DOT2EQ => {
+                if DEEP && self.t(q + 1) == k::DOT && !self.bound_starts(q + 2) {
+                    crate::follow::three_dots(q).raise();
+                }
                 q += 1;
                 return if self.bound_starts(q) { self.range_end(q) } else { q };
             }

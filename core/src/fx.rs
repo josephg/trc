@@ -507,6 +507,12 @@ impl PutsOff {
     }
 }
 
+/// The variable that is named at `tok`.
+struct NamedValue {
+    tok: u32,
+    ty: Ty,
+}
+
 pub struct Fx<'g> {
     /// See `both_ways`.
     one_way: Option<wide::Checks>,
@@ -758,6 +764,8 @@ pub struct Fx<'g> {
     // cast to an integer: (type, token, 1: or a float, 2 or 3: that is what it is cast to), checked at the end
     later: Vec<(Ty, u32, u8)>,
     trans: Vec<(Ty, Ty, u32)>, // transmute: (from, to, token), checked at the end
+    /// When a body is read again after an error: its variables from `let`, by their tokens.
+    named_values: Vec<NamedValue>,
     /// Fns named as values with a parameter of a `?Sized` type parameter: see `note_unsized_values`.
     unsized_values: Vec<(Ty, u32)>,
     simds: Vec<(u32, Vec<Ty>, u32)>, // `simd_*`: (name, type arguments, token), checked at the end
@@ -1434,6 +1442,7 @@ impl<'g> Fx<'g> {
             pool: vec![],
             later: vec![],
             trans: vec![],
+            named_values: vec![],
             unsized_values: vec![],
             simds: vec![],
             divs: vec![],
@@ -3068,8 +3077,16 @@ impl<'g> Fx<'g> {
         }
         if self.g.tok(self.p - 1) != tok(k::IDENT, s::SIZED) {
             // That there is no such trait comes first.
-            self.p = q;
-            self.trait_ref(me);
+            if self.g.tok(q) == kw(s::FOR) {
+                CompileError::new(q + 1, "`for<...>` binder should be placed before trait bound modifiers")
+                    .marking(crate::marks::Extent::UpTo(self.g.skip_angles(q + 1)))
+                    .beside(q - 1, crate::marks::Extent::Token, "place the `for<...>` binder before any modifiers")
+                    .raise();
+            }
+            if self.g.tok(q).kind() != k::KW {
+                self.p = q;
+                self.trait_ref(me);
+            }
             fail(q, "bound modifier `?` can only be applied to `Sized`");
         }
     }
@@ -4246,9 +4263,13 @@ impl<'g> Fx<'g> {
                 self.not_added(added, tk);
             }
         }
-        if !a.is_local() && sign.is_none() {
+        if sign.is_none() {
+            // A number of which no more is known has the type that it would get in the end.
+            let settled = self.norm(a, true);
             let env: Vec<Bound> = self.env.iter().filter(|b| !b.args.is_local()).copied().collect();
-            g.unmet_for(Written::at(tk), tr, a, self.steps_of_proofs(), &env).raise();
+            if !settled.is_local() && (!a.is_local() || g.lacks_within(tr, settled, &env)) {
+                g.unmet_for(Written::at(tk), tr, settled, self.steps_of_proofs(), &env).raise();
+            }
         }
         // The arguments of the trait, but not one that is `Self` by default.
         let others: Vec<Ty> = match self.lk_any(self.sh(a)) {
@@ -22674,6 +22695,9 @@ impl<'g> Fx<'g> {
             }
             let n = self.bsym(q, nt.payload());
             self.bound_at = q;
+            if self.telling {
+                self.named_values.push(NamedValue { tok: q, ty });
+            }
             self.push_var(n, ty, v);
             if self.tl_on {
                 self.tl_let(q, ty, trail::K::Let);
@@ -25107,7 +25131,20 @@ impl<'g> Fx<'g> {
     /// Rejects a body that has a value whose type is a parameter that may have no size.
     #[inline(never)]
     fn check_values(&mut self, tk: u32) {
-        let mut own = None;
+        // Each variable is told where it is named.
+        let named: Vec<NamedValue> = self.named_values.drain(..).collect();
+        for NamedValue { tok, ty } in named {
+            let ty = self.norm(ty, true);
+            let told = if mods(ty) == 0 {
+                guard(|| self.check_value(ty, tok)).err()
+            } else {
+                None
+            };
+            self.others.extend(told);
+        }
+        if !self.others.is_empty() {
+            self.others.remove(0).raise();
+        }
         for i in 0..self.b.locals.len() {
             if self.unsz && self.b.params.iter().any(|p| (p & 0x3fff_ffff) as usize == i) {
                 continue;
@@ -25119,14 +25156,17 @@ impl<'g> Fx<'g> {
             if t.is_local() {
                 t = self.norm(t, true);
             }
-            let e = self.open_end(t);
-            let i = e.param_number();
-            if (i < 64 && *own.get_or_insert_with(|| self.relaxed_of(self.cur.unwrap().into())) >> i & 1 != 0
-                || mods(e) == 0 && self.g.open_proj(e))
-                && !self.env_asks_size(e)
-            {
-                self.no_size(t, tk);
-            }
+            self.check_value(t, tk);
+        }
+    }
+    /// The same for the type `t` of a value.
+    fn check_value(&mut self, t: Ty, tk: u32) {
+        let e = self.open_end(t);
+        let i = e.param_number();
+        if (i < 64 && self.relaxed_of(self.cur.unwrap().into()) >> i & 1 != 0 || mods(e) == 0 && self.g.open_proj(e))
+            && !self.env_asks_size(e)
+        {
+            self.no_size(t, tk);
         }
     }
     /// The parameter or associated type that `t` ends in, if it depends on that whether it has a size; else some other

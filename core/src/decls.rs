@@ -457,7 +457,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
                     .map_or(f.sig, |m| m.ty_tok)
             };
             if a && f.self_ty != Ty::NONE {
-                glob::moved(f.sig, around, || {
+                fx.piece_at(f.sig, around, |fx| {
                     let t = fx.nz(f.self_ty);
                     fx.wf(t, f.sig);
                 });
@@ -563,10 +563,10 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
                 .enumerate()
             {
                 let it = t.t0.nth(k as u32);
-                glob::moved(
+                fx.piece_at(
                     m.tok,
                     || g.given_at(&m, it),
-                    || {
+                    |fx| {
                         if g.atys[it].np != 0 {
                             fx.enter_wf_impl(&m);
                             fx.gat_impl(i, &m, it);

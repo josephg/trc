@@ -747,7 +747,7 @@ pub fn in_other_words(g: &G, e: &CompileError) -> Option<CompileError> {
     if e.tok == 0 || e.code().is_some() {
         return None;
     }
-    let misses = |e: &CompileError| e.msg.starts_with("expected ");
+    let misses = |e: &CompileError| mac::syntax::is_of_syntax(&e.msg);
     // What is known as a mistake of its own keeps its words.
     let mut blamed = e.clone();
     g.blame(&mut blamed);

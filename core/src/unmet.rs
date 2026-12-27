@@ -143,6 +143,13 @@ impl G {
         let asker = crate::fx::with_kept(self, false, |fx| unless_wrong(|| fx.place_of_need(goal.tr, args[0], &of)));
         Remark { level: "note", text, ..asker.flatten().unwrap_or_default() }
     }
+    /// Is it another type, and no number, that lacks what `all` would need for trait `tr`?
+    #[cold]
+    pub fn lacks_within(&self, tr: TraitId, all: Ty, env: &[Bound]) -> bool {
+        let why = self.innermost(tr, all, env);
+        let is_number = [t::I32, t::F64].iter().any(|number| has_within(self, why.goal.args, *number));
+        !why.steps.is_empty() && !is_number
+    }
     /// The bound at the bottom of `all: first`, which does not hold.
     #[cold]
     pub fn innermost(&self, first: TraitId, all: Ty, env: &[Bound]) -> Innermost {
@@ -323,16 +330,21 @@ impl G {
     }
 }
 
+/// Is the value at `at` an argument of a call?
+fn is_argument(g: &G, at: u32) -> bool {
+    let is_argument = unless_wrong(|| {
+        let value = crate::around::Value::around(g, at);
+        crate::around::around_argument(g, &value).is_some_and(|open| spans::ends_operand(g.tok(open - 1)))
+    });
+    is_argument == Some(true)
+}
+
 /// A value given to a call lacks a trait that a reference to it has: rustc says that then, of the impl that asks for
 /// what is missing, and proposes the reference. `why.goal` is that from then on.
 #[cold]
 pub fn borrowed_instead(g: &G, site: Written, why: &mut Innermost, env: &[Bound]) -> Option<&'static str> {
     let at = site.token().filter(|at| *at < crate::X0)?;
-    let is_argument = unless_wrong(|| {
-        let value = crate::around::Value::around(g, at);
-        crate::around::around_argument(g, &value).is_some_and(|open| spans::ends_operand(g.tok(open - 1)))
-    });
-    if is_argument != Some(true) || why.goal.args.is_local() {
+    if !is_argument(g, at) || why.goal.args.is_local() {
         return None;
     }
     let asked = match why.steps.first() {
@@ -375,6 +387,10 @@ pub fn borrowed_instead(g: &G, site: Written, why: &mut Innermost, env: &[Bound]
 #[cold]
 pub fn inner_value(g: &G, site: Written, why: &Innermost) -> Option<u32> {
     let argument = site.token().filter(|at| *at < crate::X0)?;
+    // Not the type in `f::<&T>()`.
+    if !is_argument(g, argument) {
+        return None;
+    }
     let me = |goal: &Goal| g.trargs(goal.tr, &goal.args)[0];
     let mut value = argument;
     for (i, step) in why.steps.iter().enumerate().rev() {
@@ -384,44 +400,80 @@ pub fn inner_value(g: &G, site: Written, why: &Innermost) -> Option<u32> {
             Some(Step::Within(ty)) => *ty,
             None => me(&why.goal),
         };
-        // As far as it is written: rustc marks that then.
-        let Some(inner) = unless_wrong(|| part_of_value(g, value, me(whole), part)).flatten() else {
-            break;
-        };
-        value = inner;
+        value = part_of_value(g, value, me(whole), part);
     }
     (value != argument).then_some(value)
 }
 
-/// Where the part of type `part` is in the value at `value`, which is a `whole`.
-fn part_of_value(g: &G, value: u32, whole: Ty, part: Ty) -> Option<u32> {
+/// Is `ty` the type `part`, or one with that in it?
+fn has_within(g: &G, ty: Ty, part: Ty) -> bool {
+    if ty == part {
+        return true;
+    }
+    if mods(ty) != 0 {
+        return has_within(g, g.deref(ty).1, part);
+    }
+    match g.tys[ty] {
+        Tk::App(_, from, n) | Tk::Tuple(from, n) => g
+            .tylist
+            .slice(from as usize, n as usize)
+            .iter()
+            .any(|ty| has_within(g, *ty, part)),
+        Tk::Slice(of) | Tk::Array(of, _) => has_within(g, of, part),
+        _ => false,
+    }
+}
+
+/// The value of type `part` in the value at `value`, which is of type `whole`: as far as it is written, and as only one
+/// place can be meant.
+fn part_of_value(g: &G, value: u32, whole: Ty, part: Ty) -> u32 {
+    if whole == part {
+        return value;
+    }
+    let inner = unless_wrong(|| next_part(g, value, whole, part)).flatten();
+    inner.map_or(value, |inner| part_of_value(g, inner.value, inner.ty, part))
+}
+
+/// A value within another one, by its first token.
+struct Inner {
+    value: u32,
+    ty: Ty,
+}
+
+/// The same one step further in.
+fn next_part(g: &G, value: u32, whole: Ty, part: Ty) -> Option<Inner> {
     if mods(whole) != 0 {
-        let is_lent = g.tok(value) == k::AND && g.deref(whole).1 == part;
-        return is_lent.then(|| value + 1 + u32::from(g.tok(value + 1) == kw(s::MUT)));
+        let is_lent = g.tok(value) == k::AND;
+        let value = value + 1 + u32::from(g.tok(value + 1) == kw(s::MUT));
+        return is_lent.then(|| Inner { value, ty: g.deref(whole).1 });
     }
     let only = |types: &[Ty]| {
-        let mut found = (0..types.len()).filter(|i| types[*i] == part);
+        let mut found = (0..types.len()).filter(|i| has_within(g, types[*i], part));
         found.next().filter(|_| found.next().is_none())
     };
     let elements = |open: u32| spans::list(g, open + 1, open + g.tok(open).payload());
     match g.tys[whole] {
         Tk::Tuple(from, n) if g.tok(value).kind() == k::LP => {
-            let index = only(g.tylist.slice(from as usize, n as usize))?;
-            elements(value).get(index).copied()
+            let types = g.tylist.slice(from as usize, n as usize);
+            let index = only(types)?;
+            Some(Inner { value: *elements(value).get(index)?, ty: types[index] })
         }
         Tk::App(adt, from, n) => {
-            let index = only(g.tylist.slice(from as usize, n as usize))?;
+            let args = g.tylist.slice(from as usize, n as usize);
+            let index = only(args)?;
             let open = spans::bracket_behind_path(g, value);
             let name = (value..open).rev().find(|q| g.tok(*q).kind() == k::IDENT)?;
             let fields = spans::fields_by_name(g, &g.adts[adt], g.tok(name).payload())?;
             let first = fields.start;
-            let mut of_param = fields.filter(|i| g.fields[*i as usize].ty == Ty::param(index as u32));
+            let is_param = |param: u32| param == index as u32;
+            let mut of_param = fields.filter(|i| g.mentions(g.fields[*i as usize].ty, &is_param));
             let field = of_param.next().filter(|_| of_param.next().is_none())?;
-            match g.tok(open).kind() {
+            let at = match g.tok(open).kind() {
                 k::LP => elements(open).get((field - first) as usize).copied(),
                 k::LC => spans::value_of_field(g, open, g.fields[field as usize].name),
                 _ => None,
-            }
+            };
+            Some(Inner { value: at?, ty: g.subst(g.fields[field as usize].ty, args) })
         }
         _ => None,
     }

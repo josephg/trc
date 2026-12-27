@@ -11,6 +11,7 @@
 //!
 //! This go never writes anything. If it does not find the error of the first go, that is told all the same.
 use crate::around::opener;
+use crate::fail::unless_wrong;
 use crate::fx::Fx;
 use crate::glob::*;
 use crate::lex::Token;
@@ -551,12 +552,26 @@ impl G {
     /// Leaves out the bounds that are not met because of something else that is told, or are told already.
     fn leave_out_bounds(&self, all: &mut Vec<CompileError>) {
         let bound = |e: &CompileError| e.has_code("E0277");
-        self.leave_out(all, |e, all| bound(e) && self.is_behind(e, all, &|x| x.msg == e.msg));
+        // Of the fields of a type, or the head of a fn, each condition is looked at once; an impl has several parts.
+        let is_impl = |e: &CompileError| {
+            let (from, to) = self.declaration(e.tok);
+            (from..to)
+                .find(|q| self.item_kw(*q))
+                .is_some_and(|q| self.tok(q) == kw(s::IMPL))
+        };
+        // What a `derive` makes calls something for each field.
+        let is_derived = |e: &CompileError| {
+            let asked = e.more.as_ref().and_then(|more| more.unmet.as_ref()).map(|unmet| unmet.asked);
+            asked.is_some_and(|tr| unless_wrong(|| crate::requires::deriving(self, e.tok, tr)).flatten().is_some())
+        };
+        self.leave_out(all, |e, all| {
+            bound(e) && !is_impl(e) && !is_derived(e) && self.is_behind(e, all, &|x| x.msg == e.msg && !is_impl(x))
+        });
         let causes = ["E0072", "E0119", "E0184", "E0204", "E0275", "E0391"];
         self.leave_out(all, |e, all| {
             let (from, to) = self.declaration(e.tok);
             let cause = |x: &CompileError| causes.iter().any(|code| x.has_code(code));
-            bound(e) && all.iter().any(|x| (from..to).contains(&x.tok) && cause(x))
+            bound(e) && !is_derived(e) && all.iter().any(|x| (from..to).contains(&x.tok) && cause(x))
         });
         // The default of an associated type does not hold for the trait, and so for no impl.
         let own = self.timpls.slice(self.base.timpls, self.own_timpls().len());
@@ -567,7 +582,15 @@ impl G {
             let of_trait = self.declaration(self.traits[im.tr].tok);
             let of_impl = self.declaration(im.tok);
             let within = |x: &CompileError, place: (u32, u32)| (place.0..place.1).contains(&x.tok) && bound(x);
-            self.leave_out(all, |e, all| within(e, of_impl) && all.iter().any(|x| within(x, of_trait)));
+            // `type Name: Bound = Type`
+            let is_default = |x: &CompileError| {
+                let start = (of_trait.0..x.tok)
+                    .rev()
+                    .find(|q| matches!(self.tok(*q).kind(), k::SEMI | k::LC | k::RC));
+                start.is_some_and(|start| (start..x.tok + 1).any(|q| self.tok(q) == kw(s::TYPE)))
+            };
+            let of_default = |x: &CompileError| within(x, of_trait) && is_default(x);
+            self.leave_out(all, |e, all| within(e, of_impl) && all.iter().any(of_default));
         }
     }
     /// Takes those out of `all` for which `doubtful` holds, which gets all of them, too.
