@@ -281,6 +281,26 @@ impl G {
             _ => None,
         }
     }
+    /// The method that stands between the call of a value of type `t`, by the trait `by`, and the fn that this value is
+    /// or leads to: `call_once`, `call_mut` or `call` in core. rustc has code of its own for it, so a fn with
+    /// `#[track_caller]` sees its declaration as the place of the caller. Through a reference it is the method of what
+    /// that leads to.
+    #[cold]
+    pub fn place_of_method(&self, mut t: Ty, mut by: CallBy) -> u32 {
+        while mods(t) != 0 {
+            let (kind, inner) = self.deref(t);
+            by = if kind == MUTREF { CallBy::FnMut } else { CallBy::Fn };
+            t = inner;
+        }
+        self.fn_start(&self.fns[self.traits[by.trait_id()].f0])
+    }
+    /// Is `t` a fn with `#[track_caller]`, or a reference to one?
+    pub fn asks_for_caller(&self, mut t: Ty) -> bool {
+        while mods(t) != 0 {
+            t = self.deref(t).1;
+        }
+        matches!(self.tys[t], Tk::FnDef(f, _) if self.fns[f].track)
+    }
     /// Does a call of a value of type `t` also drop it?
     pub fn consumed(&self, t: Ty) -> bool {
         self.eaten(t) || self.lends(t)

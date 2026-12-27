@@ -257,7 +257,7 @@ impl<'a> Writer<'a> {
         self.put("::");
     }
     /// The code `t`, a fn or an instance.
-    fn code(&mut self, t: CodeRef) {
+    pub fn code(&mut self, t: CodeRef) {
         self.end = self.out.len() + LONG[self.g.lines as usize];
         // What the system calls, if the program's `main` is not that itself.
         if self.g.start.is_some() && t.as_fn() == *self.g.start {

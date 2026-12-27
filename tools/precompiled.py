@@ -14,6 +14,9 @@ def opt(n, d):
 target, jobs = opt('--target', None), int(opt('-j', 4))
 cc, files = a[0], a[1:]
 if target: extra += ['--target', target]
+# Else the first ones make them, and say so between their errors.
+if subprocess.run([cc, '--make-std', *(extra[i + 1] for i, x in enumerate(extra) if x == '--target')], stdin=subprocess.DEVNULL).returncode:
+    sys.exit('precompiled: THE IMAGES OF THE LIBRARY FAIL')
 tmp = tempfile.TemporaryDirectory()
 def one(f):
     src = os.path.join(f, 'main.rs') if os.path.isdir(f) else f

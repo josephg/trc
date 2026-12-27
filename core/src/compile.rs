@@ -1111,7 +1111,7 @@ fn declare(g: &'static G, job: &Job, chunks: Vec<collect::Chunk>) {
         link::check_static_libs(g);
     }
     if !o.lib {
-        *g.has_static.get_mut() = !link::native_libs(g, &|_| Some(String::new())).1.is_empty();
+        *g.has_static.get_mut() = !link::native_libs(g, &|_| Some(String::new())).archives.is_empty();
     }
     *g.nsym.get_mut() = g.syms.count();
     *g.dfn0.get_mut() = FnId::new(g.fns.len());

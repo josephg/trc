@@ -31,7 +31,8 @@ impl Fx<'_> {
         let g = self.g;
         adts_in(g, t, &mut |a| self.reach_of(a));
         let mut l = vec![];
-        reach(g, t, DROPPED, false, &|a| self.tl.known.reach.get(&a).cloned(), &mut l, &mut vec![]);
+        let of = |t, a| self.tl.known.reach.get(&(a, item_drops(g, t))).cloned();
+        reach(g, t, DROPPED, false, &of, &mut l, &mut vec![]);
         l.contains(&ALL).then(|| l.iter().map(|x| *x == ALL).collect())
     }
     /// Does the drop of a value of type `t` use all that a closure or an async block in it has captured?
@@ -45,7 +46,8 @@ impl Fx<'_> {
         let g = self.g;
         adts_in(g, t, &mut |a| self.reach_of(a));
         let mut open = vec![];
-        reach(g, t, DROPPED, false, &|a| self.tl.known.reach.get(&a).cloned(), &mut vec![], &mut open);
+        let of = |t, a| self.tl.known.reach.get(&(a, item_drops(g, t))).cloned();
+        reach(g, t, DROPPED, false, &of, &mut vec![], &mut open);
         let r = open.into_iter().any(|(t, how)| how != 0 && self.uses_captured(t, how == ALL));
         self.tl.known.inner_drops.insert(t, r);
         r
@@ -77,12 +79,12 @@ impl Fx<'_> {
     }
     /// Works out for an ADT, and those in it, how the drop of one reaches its lifetimes and its types.
     fn reach_of(&mut self, a: AdtId) {
-        if self.tl.known.reach.contains_key(&a) {
+        if self.tl.known.reach.contains_key(&(a, false)) {
             return;
         }
         let g = self.g;
         let mut all = vec![a];
-        let mut now: HashMap<AdtId, Rc<Vars>> = HashMap::default();
+        let mut now: HashMap<(AdtId, bool), Rc<Vars>> = HashMap::default();
         let mut i = 0;
         while let Some(&id) = all.get(i) {
             i += 1;
@@ -97,23 +99,31 @@ impl Fx<'_> {
             } else {
                 (vec![0; n], vec![0; np])
             };
-            now.insert(id, Rc::new(first));
+            let first = Rc::new(first);
+            now.insert((id, false), first.clone());
+            let fields = g.fields.slice(x.f0 as usize, x.nf as usize);
+            if fields.iter().any(|f| holds_item(g, f.ty)) {
+                now.insert((id, true), first);
+            }
             if is(La::PHANTOM) || is(La::MANUALLY) || x.repr & crate::attr::UNION != 0 {
                 continue;
             }
-            for f in g.fields.slice(x.f0 as usize, x.nf as usize) {
+            for f in fields {
                 adts_in(g, f.ty, &mut |b| {
-                    if !all.contains(&b) && !self.tl.known.reach.contains_key(&b) {
+                    if !all.contains(&b) && !self.tl.known.reach.contains_key(&(b, false)) {
                         all.push(b)
                     }
                 });
             }
         }
-        while all.iter().fold(false, |more, id| self.reach_more(*id, &mut now) | more) {}
+        let both: Vec<(AdtId, bool)> = all.iter().flat_map(|id| [(*id, false), (*id, true)]).collect();
+        let both: Vec<_> = both.into_iter().filter(|x| now.contains_key(x)).collect();
+        while both.iter().fold(false, |more, x| self.reach_more(*x, &mut now) | more) {}
         self.tl.known.reach.extend(now);
     }
-    /// What the fields of `id` reach comes to what is known of it. Is there more now?
-    fn reach_more(&mut self, id: AdtId, now: &mut HashMap<AdtId, Rc<Vars>>) -> bool {
+    /// What the fields of `id` reach comes to what is known of it. Is there more now? `items`: also those that have
+    /// an item of a parameter in their type.
+    fn reach_more(&mut self, (id, items): (AdtId, bool), now: &mut HashMap<(AdtId, bool), Rc<Vars>>) -> bool {
         let g = self.g;
         let x = &g.adts[id];
         if [La::PHANTOM, La::MANUALLY].iter().any(|l| g.is_lang(id, *l)) || x.repr & crate::attr::UNION != 0 {
@@ -122,15 +132,21 @@ impl Fx<'_> {
         let Some(known) = self.known_fields(id) else {
             return false;
         };
-        let mut r = (*now[&id]).clone();
+        let mut r = (*now[&(id, items)]).clone();
         for (f, p) in g.fields.slice(x.f0 as usize, x.nf as usize).iter().zip(&known.l) {
+            if !items && holds_item(g, f.ty) {
+                continue;
+            }
             let mut l = vec![];
             reach(
                 g,
                 f.ty,
                 DROPPED,
                 true,
-                &|a| now.get(&a).or_else(|| self.tl.known.reach.get(&a)).cloned(),
+                &|t, a| {
+                    let of = (a, item_drops(g, t));
+                    now.get(&of).or_else(|| self.tl.known.reach.get(&of)).cloned()
+                },
                 &mut l,
                 &mut vec![],
             );
@@ -148,9 +164,9 @@ impl Fx<'_> {
                 }
             }
         }
-        let more = r != *now[&id];
+        let more = r != *now[&(id, items)];
         if more {
-            now.insert(id, Rc::new(r));
+            now.insert((id, items), Rc::new(r));
         }
         more
     }
@@ -309,6 +325,17 @@ fn adts_in(g: &G, t: Ty, f: &mut impl FnMut(AdtId)) {
         adts_in(g, t, f);
     }
 }
+/// Is there a `T::Item` in the type of a field, of which only a use of the struct says what it is?
+fn holds_item(g: &G, t: Ty) -> bool {
+    mods(t) == 0 && (matches!(g.tys[t], Tk::Proj(..)) || g.opened(t).parts.iter().any(|t| holds_item(g, *t)))
+}
+/// Has such a field of a value of type `t` something to drop, as far as it is known? In `T::Fun` it has not if that is
+/// a `&'a dyn Fn()`.
+fn item_drops(g: &G, t: Ty) -> bool {
+    let drops = |x: &(u32, u32, Ty)| mods(x.2) == 0 && holds_item(g, g.fields[x.1 as usize].ty);
+    // Those of a tuple or a closure have other numbers.
+    matches!(g.tys[t], Tk::App(..)) && g.drop_fields(t).iter().any(drops)
+}
 /// How each slot of `t` is reached if the whole is by `how`, and without `params`, which are as in `variances`, how
 /// closures and the like in it are.
 fn reach(
@@ -316,7 +343,7 @@ fn reach(
     t: Ty,
     how: u8,
     params: bool,
-    of: &dyn Fn(AdtId) -> Option<Rc<Vars>>,
+    of: &dyn Fn(Ty, AdtId) -> Option<Rc<Vars>>,
     out: &mut Vec<u8>,
     inner: &mut Vec<(Ty, u8)>,
 ) {
@@ -343,7 +370,7 @@ fn reach(
     }
     if mods(t) == 0 {
         if let Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) = g.tys[t] {
-            let v = of(a);
+            let v = of(t, a);
             let get = |l: Option<&Vec<u8>>, i: usize| through(l.and_then(|l| l.get(i)).copied().unwrap_or(0));
             for i in 0..o.n as usize {
                 out.push(get(v.as_ref().map(|v| &v.0), i));
