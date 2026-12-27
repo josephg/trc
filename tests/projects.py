@@ -106,6 +106,13 @@ PROJECTS = {
         for i in range(8)
     ]
     + [("all", "bin", [f"o{i}" for i in range(8)], "fn main() { println!(\"{}\", " + " + ".join(f"o{i}::f()" for i in range(8)) + "); }", "28")],
+    # A crate that is given and never named, as those for tests only: rustc does not even load it. Its impls leave open which type is meant, so another go is without it.
+    "unnamed": [
+        ("other", "lib", [], "pub struct V(pub u32);\nimpl PartialEq<V> for u32 { fn eq(&self, o: &V) -> bool { *self == o.0 } }", None),
+        ("near", "lib", [], "pub fn some() -> Vec<u32> { (0..1000).collect() }", None),
+        ("names", "bin", ["other"], 'fn main() { println!("{}", 5u32 == other::V(5)); }', "true"),
+        ("not", "bin", ["other", "near"], 'fn main() { assert_eq!(near::some().iter().sum::<u32>(), (0..1000).sum()); println!("same"); }', "same"),
+    ],
 }
 
 
