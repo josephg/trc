@@ -4951,7 +4951,14 @@ impl Inl {
                 return None;
             }
             let i = self.s.old[k];
-            macro_rules! val {
+            // Is it the opposite of what `tv` has for it?
+            macro_rules! turned {
+                ($r:expr) => {
+                    rk($r) == TMP && tv[..nt].iter().position(|x| x.0 == ri($r)).is_some_and(|x| not >> x & 1 != 0)
+                };
+            }
+            // For those that ask `turned` themselves.
+            macro_rules! val_or_not {
                 ($r:expr) => {{
                     let r = $r;
                     match rk(r) {
@@ -4971,6 +4978,17 @@ impl Inl {
                         },
                         LOC => self.held(ri(r) as u32, sets),
                         _ => r,
+                    }
+                }};
+            }
+            macro_rules! val {
+                ($r:expr) => {{
+                    let r = $r;
+                    let v = val_or_not!(r);
+                    if turned!(r) {
+                        NOREF
+                    } else {
+                        v
                     }
                 }};
             }
@@ -5037,7 +5055,7 @@ impl Inl {
                     continue;
                 }
                 op::BRT | op::BRF => {
-                    let c = val!(i.a);
+                    let c = val_or_not!(i.a);
                     if c == NOREF {
                         return None;
                     }
@@ -5052,9 +5070,8 @@ impl Inl {
                             if tv[..nt].iter().any(|x| self.s.left[x.0] != x.2) {
                                 return None;
                             }
-                            let turned = rk(i.a) == TMP
-                                && tv[..nt].iter().position(|x| x.0 == ri(i.a)).is_some_and(|x| not >> x & 1 != 0);
-                            return Some(Way { to: i.b, behind: k as u32, test: c, yes: (i.op == op::BRT) != turned });
+                            let yes = (i.op == op::BRT) != turned!(i.a);
+                            return Some(Way { to: i.b, behind: k as u32, test: c, yes });
                         }
                         _ => return None,
                     };
@@ -5081,15 +5098,13 @@ impl Inl {
                     }
                 }
                 op::NOT if i.ty == t::BOOL => {
-                    let v = val!(i.a);
+                    let v = val_or_not!(i.a);
                     if v == NOREF {
                         v
                     } else {
                         match self.cval(v) {
                             Some(c) => mk(IMM, c as u32 ^ 1),
-                            _ if !(rk(i.a) == TMP
-                                && tv[..nt].iter().position(|x| x.0 == ri(i.a)).is_some_and(|x| not >> x & 1 != 0)) =>
-                            {
+                            _ if !turned!(i.a) => {
                                 not |= 1 << nt;
                                 v
                             }
