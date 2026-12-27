@@ -597,7 +597,9 @@ fn goes_first(g: &G, e: &CompileError, s: &CompileError) -> bool {
     if e.tok == 0 {
         return e.at.is_none();
     }
-    line(e) != line(s) || e.code().is_some()
+    // Where something is missing, only the other parser knows all that may be there.
+    let misses = |e: &CompileError| e.msg.starts_with("expected ");
+    line(e) != line(s) || e.code().is_some() || misses(e) || misses(s)
 }
 
 pub fn tell(g: &G, level: &str, e: &CompileError) {
@@ -787,7 +789,14 @@ fn change(g: &G, edits: &[Edit]) -> Option<Change> {
         } else {
             g.offset(edit.from)
         };
-        let end = if edit.to > edit.from { end(edit.to - 1) } else { start };
+        let end = if edit.to > edit.from {
+            end(edit.to - 1)
+        } else if edit.is_behind && edit.with == "." {
+            // It takes the place of the space before the next word.
+            g.offset(edit.from)
+        } else {
+            start
+        };
         Some(Patch { start, end, with: edit.with.clone() })
     };
     let mut patches: Vec<Patch> = edits.iter().map(of_text).collect::<Option<_>>()?;

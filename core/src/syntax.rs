@@ -2,6 +2,8 @@
 //! before it looks at names and types, so an error of syntax anywhere comes first. Programs without errors never come
 //! here. Built upon `Skim`, which then also looks into brackets.
 use super::*;
+use crate::fail::{Edit, More, Remark};
+use crate::follow::{self, Ended};
 use crate::load::RUNTIME;
 
 /// What is within a pair of brackets.
@@ -193,37 +195,18 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             q = if opens(self.t(q)) { self.group(q) } else { q + 1 };
         }
     }
-    /// What stands at `q`, for a message.
-    fn found(&self, q: u32) -> String {
-        let t = self.g.tok(q);
-        if t & 63 == k::EOF {
-            return "<eof>".into();
-        }
-        let (a, b) = (self.g.offset(q), self.g.offset(q + 1));
-        let text = self.g.src.get(a..b.max(a)).map(String::from_utf8_lossy).unwrap_or_default();
-        let text = text
-            .split("//")
-            .next()
-            .unwrap_or("")
-            .split("/*")
-            .next()
-            .unwrap_or("")
-            .trim_end();
-        let text: String = text.chars().take(40).collect();
-        if t == kw(s::UNDERSCORE) {
-            "reserved identifier `_`".into()
-        } else if t & 63 == k::KW {
-            format!("keyword `{text}`")
-        } else {
-            format!("`{text}`")
-        }
-    }
     pub fn wrong(&self, q: u32, what: &str) -> ! {
-        match self.found(q) {
+        match follow::found(self.g, q) {
             // The texts are not together yet. What is found is added when the error is told.
             found if found == "``" => fail(q, format!("expected {what}")),
             found => fail(q, format!("expected {what}, found {found}")),
         }
+    }
+    /// At `q` is none of `ends`, nor what goes on with the thing that ends there. If that is on the line before, what
+    /// is missing is told at its end.
+    #[cold]
+    fn missing(&self, q: u32, ended: Ended, ends: &[&'static str]) -> ! {
+        follow::missing(self.g, q, ended, ends).raise()
     }
     fn close(&self, q: u32) -> u32 {
         q + (self.g.tok(q) >> 6)
@@ -243,7 +226,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         (self.half, self.eq, self.halfo) = (false, false, false);
         let (a, end) = (q + 1, self.close(q));
         match what {
-            In::Exprs => self.list(a, end, "`)`", |x, q| {
+            In::Exprs => self.list(a, end, Ended::Value, "`)`", |x, q| {
                 let q = x.attrs(q);
                 x.expr(q, false)
             }),
@@ -251,13 +234,13 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             In::Index => {
                 let e = self.expr(a, false);
                 if e != end {
-                    self.wrong(e, "`]`");
+                    self.missing(e, Ended::Value, &["`]`"]);
                 }
             }
             In::Block => self.block(a, end),
             In::Arms => self.arms(a, end),
             In::Fields => self.fields(a, end),
-            In::Types => self.list(a, end, "`)`", |x, q| x.ty(q, true)),
+            In::Types => self.list(a, end, Ended::Type, "`)`", |x, q| x.ty(q, true)),
             In::ArrayType => {
                 let e = self.ty(a, true);
                 if e == end {
@@ -265,12 +248,15 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 }
                 let e = self.expr(self.want(e, k::SEMI, "`;` or `]`"), false);
                 if e != end {
-                    self.wrong(e, "`]`");
+                    self.missing(e, Ended::Value, &["`]`"]);
                 }
             }
-            In::FnTypes => self.list(a, end, "`)`", |x, q| x.fn_type_param(q)),
-            In::Pats => self.list(a, end, "`)`", |x, q| x.pat(q, true)),
-            In::FieldPats => self.list(a, end, "`}`", |x, q| x.field_pat(q)),
+            In::FnTypes => self.list(a, end, Ended::Type, "`)`", |x, q| x.fn_type_param(q)),
+            In::Pats => {
+                let close = if self.t(q) & 63 == k::LB { "`]`" } else { "`)`" };
+                self.list(a, end, Ended::Pattern, close, |x, q| x.pat(q, true));
+            }
+            In::FieldPats => self.list(a, end, Ended::Whole, "`}`", |x, q| x.field_pat(q)),
         }
         self.back(old);
     }
@@ -279,19 +265,23 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     }
 
     /// Things with commas between them.
-    fn list(&mut self, mut q: u32, end: u32, close: &str, one: impl Fn(&mut Self, u32) -> u32) {
+    fn list(&mut self, mut q: u32, end: u32, kind: Ended, close: &'static str, one: impl Fn(&mut Self, u32) -> u32) {
+        let first = q;
         while q < end {
             self.diff_marker(q);
+            let start = q;
             q = one(self, q);
             if q == end {
                 break;
             }
             // A closure whose body has no braces.
-            if self.t(q) == k::SEMI {
+            if self.t(q) == k::SEMI && (kind != Ended::Value || close != "`]`") {
                 give_up();
             }
             if self.t(q) != k::COMMA {
-                self.wrong(q, &format!("one of `,` or {close}"));
+                // A first value in `[` may also have a `;` behind it.
+                let is_array = start == first && kind == Ended::Value && close == "`]`";
+                self.no_comma(first - 1, q, kind, close, is_array);
             }
             q += 1;
         }
@@ -303,15 +293,42 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let q = self.attrs(a);
         let e = self.expr(q, false);
         if self.t(e) != k::SEMI {
-            return self.list(a, end, "`]`", |x, q| {
+            return self.list(a, end, Ended::Value, "`]`", |x, q| {
                 let q = x.attrs(q);
                 x.expr(q, false)
             });
         }
         let e = self.expr(e + 1, false);
         if e != end {
-            self.wrong(e, "`]`");
+            self.missing(e, Ended::Value, &["`]`"]);
         }
+    }
+    /// What ends before `q` in a list, whose bracket is at `open`, has no `,` behind it.
+    #[cold]
+    fn no_comma(&mut self, open: u32, q: u32, kind: Ended, close: &'static str, is_array: bool) -> ! {
+        let mut ends = vec!["`,`", close];
+        if kind == Ended::Whole {
+            CompileError::new(q, "expected `,`")
+                .unlabelled()
+                .beside(open - 1, Extent::Path, "while parsing the fields for this pattern")
+                .raise();
+        }
+        if kind == Ended::Type && self.t(q) == k::EQ && close == "`)`" {
+            let extent = guard(|| self.expr(q + 1, false)).map_or(Extent::Token, Extent::UpTo);
+            CompileError::new(q, "parameter defaults are not supported")
+                .marking(extent)
+                .raise();
+        }
+        if self.is(q - 1, s::SELF) && kind == Ended::Type {
+            ends.push("`:`");
+        }
+        if is_array {
+            ends.push("`;`");
+            self.missing(q, kind, &ends);
+        }
+        follow::missing(self.g, q, kind, &ends)
+            .beside(q - 1, Extent::Behind, "help: missing `,`")
+            .raise()
     }
     fn fn_type_param(&mut self, q: u32) -> u32 {
         let mut q = self.attrs(q);
@@ -410,7 +427,8 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             }
             let named = self.t(q) & 63 == k::IDENT;
             q += 1;
-            if self.t(q) == k::COLON {
+            let has_value = self.t(q) == k::COLON;
+            if has_value {
                 q = self.expr(q + 1, false);
             } else if self.t(q) == k::EQ {
                 self.wrong(q, "`:`");
@@ -421,7 +439,15 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 return;
             }
             if self.t(q) != k::COMMA {
-                self.wrong(q, "one of `,`, `:`, or `}`");
+                let e = if has_value {
+                    follow::missing(self.g, q, Ended::Value, &["`,`", "`}`"])
+                } else {
+                    follow::missing(self.g, q, Ended::Whole, &["`,`", "`:`", "`}`"])
+                };
+                let path = follow::path_start(self.g, a - 1);
+                e.beside(path, Extent::Path, "while parsing this struct")
+                    .beside(q - 1, Extent::Behind, "help: try adding a comma: `,`")
+                    .raise();
             }
             q += 1;
         }
@@ -464,10 +490,19 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if self.t(e) == k::COMMA {
             return e + 1;
         }
-        if self.new_line(e) {
-            fail(e - 1, "expected `,` following `match` arm");
+        let is_arm = guard(|| self.pat(e, true)).is_ok_and(|behind| self.t(behind) == k::FATARROW);
+        if is_arm || self.new_line(e) {
+            CompileError::new(e - 1, "expected `,` following `match` arm")
+                .marking(Extent::Behind)
+                .remark(Remark {
+                    level: "help",
+                    text: "missing a comma here to end this `match` arm".into(),
+                    ways: vec![vec![Edit::behind(e - 1, ",")]],
+                    ..Remark::default()
+                })
+                .raise();
         }
-        self.wrong(e, "one of `,`, `.`, `?`, `}`, or an operator")
+        self.missing(e, Ended::Value, &["`,`", "`}`"])
     }
 
     fn diff_marker(&self, q: u32) {
@@ -560,7 +595,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             let from = q;
             let whole;
             (q, whole) = self.statement(q, end);
-            if whole || q == end {
+            if whole || q == end && !self.is(self.attrs(from), s::LET) {
                 continue;
             }
             if self.t(q) == k::SEMI {
@@ -570,19 +605,96 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             if from == start && self.t(q) == k::COMMA && !self.is(from, s::LET) {
                 fail(a - 1, "this is a block expression, not an array");
             }
-            self.no_semicolon(q);
+            let (ended, ends) = self.end_of_statement(from);
+            let e = self.no_semicolon(q, ended, ends);
+            match ended {
+                _ if e.tok != q => e.raise(),
+                Ended::Value => self.missing_dot(q, e).raise(),
+                Ended::Type => {
+                    let colon = (from..q).find(|p| self.t(*p) == k::COLON).unwrap_or(from);
+                    let name = match self.t(colon - 1) & 63 {
+                        k::IDENT => format!("`{}`", self.g.name(self.t(colon - 1) >> 6)),
+                        _ => "the binding".into(),
+                    };
+                    e.beside(colon, Extent::Token, format!("while parsing the type for {name}"))
+                        .raise();
+                }
+                _ => e.raise(),
+            }
+        }
+    }
+    /// What the statement at `from` ends with, which lacks its `;`, and what else might be there.
+    #[cold]
+    fn end_of_statement(&mut self, from: u32) -> (Ended, &'static [&'static str]) {
+        let q = self.attrs(from);
+        if !self.is(q, s::LET) {
+            return (Ended::Value, &["`;`", "`}`"]);
+        }
+        let mut q = self.pat(q + 1, true);
+        let is_name = self.t(q - 1) & 63 == k::IDENT;
+        let has_type = self.t(q) == k::COLON;
+        if has_type {
+            q = self.ty(q + 1, true);
+        }
+        if self.eats_eq(q) {
+            (Ended::Value, &["`;`", "`else`"])
+        } else if has_type {
+            (Ended::Type, &["`;`", "`=`"])
+        } else if is_name {
+            (Ended::Whole, &["`:`", "`;`", "`=`", "`@`", "`|`"])
+        } else {
+            (Ended::Whole, &["`:`", "`;`", "`=`", "`|`"])
         }
     }
     /// The statement at `q` ends there without a `;`. If something new begins behind it, that is told at its end.
-    fn no_semicolon(&self, q: u32) -> ! {
+    fn no_semicolon(&self, q: u32, ended: Ended, ends: &[&'static str]) -> CompileError {
         let t = self.t(q);
         let begins = begins_expr(t) && !matches!(t & 63, k::HASH)
             || t & 63 == k::HASH && self.t(q + 1) & 63 == k::LB
-            || self.item_at(q);
-        if begins && self.new_line(q) {
-            fail(q - 1, format!("expected `;`, found {}", self.found(q)));
+            || self.item_at(q)
+            || t & 63 == k::RC;
+        let goes_on = |t: u32| t & 63 == k::RC || begins_expr(t) && t != k::COLON;
+        if t == k::COLON && self.new_line(q + 1) && goes_on(self.t(q + 1)) {
+            return CompileError::new(q, "statements are terminated with a semicolon")
+                .unlabelled()
+                .remark(Remark {
+                    level: "help",
+                    text: "use a semicolon instead".into(),
+                    ways: vec![vec![Edit { from: q, to: q + 1, is_behind: false, with: ";".into() }]],
+                    ..Remark::default()
+                });
         }
-        self.wrong(q, "one of `.`, `;`, `?`, `}`, or an operator")
+        if begins && self.new_line(q) && !ends.contains(&"`,`") {
+            return CompileError::new(q - 1, format!("expected `;`, found {}", follow::found(self.g, q)))
+                .marking(Extent::Behind)
+                .label("help: add `;` here")
+                .beside(q, Extent::Token, "unexpected token");
+        }
+        follow::missing(self.g, q, ended, ends)
+    }
+    /// `e`, where a statement does not go on with the word at `q`: perhaps a `.` is missing before it.
+    #[cold]
+    fn missing_dot(&self, q: u32, e: CompileError) -> CompileError {
+        let (last, word) = (self.t(q - 1), self.t(q));
+        let is_word = word == kw(s::AWAIT)
+            || word & 63 == k::IDENT && !self.g.name(word >> 6).starts_with(|c: char| c.is_uppercase());
+        let has_value = last == kw(s::AWAIT) || matches!(last & 63, k::IDENT | k::RP) || last == odd::QUEST;
+        if !is_word || !has_value {
+            return e;
+        }
+        let what = match self.t(q + 1) & 63 {
+            k::LP => "you might have meant to write a method call",
+            _ if matches!(self.t(q + 1), k::SEMI | k::DOT | odd::QUEST) => {
+                "you might have meant to write a field access"
+            }
+            _ => return e,
+        };
+        e.remark(Remark {
+            level: "help",
+            text: what.into(),
+            ways: vec![vec![Edit { from: q, to: q, is_behind: true, with: ".".into() }]],
+            ..Remark::default()
+        })
     }
     /// The end of a statement, and whether it needs no `;`.
     fn statement(&mut self, from: u32, end: u32) -> (u32, bool) {
@@ -597,6 +709,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if self.item_at(q) {
             return (self.one_item(q, Around::Module), true);
         }
+        self.macro_rules_without_bang(q);
         if matches!(self.t(q) & 63, k::IDENT | k::MACID | k::PATH) || path_kw(self.t(q)) {
             let p = self.path(q, false);
             if self.g.tok(p - 1) & 63 == k::MACID && self.t(p) == k::BANG && self.t(p + 1) & 63 == k::LC {
@@ -697,8 +810,41 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             if q == end {
                 fail(from, "expected item after attributes");
             }
-            q = self.one_item(q, around);
+            let start = q;
+            q = guard(|| self.one_item(q, around)).unwrap_or_else(|e| match around {
+                Around::Module if e.tok == start && e.msg.starts_with("expected item, found") => e
+                    .note(
+                        "for a full list of items that can appear in modules, see \
+                         <https://doc.rust-lang.org/reference/items.html>",
+                    )
+                    .raise(),
+                Around::Module => e.raise(),
+                _ => self.in_list(start, end, e).raise(),
+            });
         }
+    }
+    /// `e`, an error in the item at `start` of a trait, impl or `extern` block that ends at `end`: `rustc` reads on
+    /// behind the block then, if the item itself was wrong and nothing in its brackets.
+    #[cold]
+    fn in_list(&self, start: u32, end: u32, e: CompileError) -> CompileError {
+        // These end only the item.
+        let is_told = |more: &More| {
+            more.extent == Some(Extent::Behind) || more.beside.iter().any(|x| x.label == "while parsing this `fn`")
+        };
+        let is_behind = e.more.as_deref().is_some_and(is_told);
+        let mut q = start;
+        while q < e.tok {
+            q = if opens(self.t(q)) { self.group(q) } else { q + 1 };
+        }
+        if is_behind || q != e.tok || !e.msg.starts_with("expected ") || e.msg.starts_with("expected item") {
+            return e;
+        }
+        let mut open = end;
+        while self.close(open) != end || !opens(self.t(open)) {
+            open -= 1;
+        }
+        e.beside(open, Extent::Token, "while parsing this item list starting here")
+            .beside(end, Extent::Token, "the item list ends here")
     }
     fn one_item(&mut self, from: u32, around: Around) -> u32 {
         let mut q = self.vis(from);
@@ -757,7 +903,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             s::ENUM => self.enumeration(q + 1),
             s::USE => {
                 let e = self.use_tree(q + 1);
-                self.semicolon(e)
+                self.semicolon(e, Ended::Import, &[])
             }
             s::MOD => self.module(q + 1),
             s::TYPE => self.alias(q + 1),
@@ -840,6 +986,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             self.unstable(q, "`final` on trait functions");
         }
         if t & 63 == k::IDENT && matches!(u & 63, k::IDENT | k::KW | k::PATH) {
+            self.macro_rules_without_bang(q);
             give_up();
         }
         if t & 63 != k::IDENT {
@@ -848,7 +995,24 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if u & 63 == k::LP {
             fail(q, "missing `fn` for function definition");
         }
+        self.macro_rules_without_bang(q);
         self.wrong(q + 1, "one of `!` or `::`")
+    }
+    /// Fails if `macro_rules name {` is at `q`.
+    fn macro_rules_without_bang(&self, q: u32) {
+        let is_word = self.t(q) & 63 == k::IDENT && self.g.name(self.t(q) >> 6) == "macro_rules";
+        if !is_word || self.t(q + 1) & 63 != k::IDENT || !opens(self.t(q + 2)) {
+            return;
+        }
+        CompileError::new(q, "expected `!` after `macro_rules`")
+            .unlabelled()
+            .remark(Remark {
+                level: "help",
+                text: "add a `!`".into(),
+                ways: vec![vec![Edit::behind(q, "!")]],
+                ..Remark::default()
+            })
+            .raise();
     }
     fn item_call(&mut self, q: u32) -> u32 {
         let mut q = self.path(q, false);
@@ -862,17 +1026,24 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if !matches!(self.t(q) & 63, k::LP | k::LB | k::LC) {
             self.wrong(q, "one of `(`, `[`, or `{`");
         }
-        let braces = self.t(q) & 63 == k::LC;
+        let open = q;
         q = self.group(q);
-        if braces {
+        if self.t(open) & 63 == k::LC {
             q
+        } else if self.t(q) == k::SEMI {
+            q + 1
         } else {
-            self.semicolon(q)
+            follow::call_without_semicolon(self.g, open).raise()
         }
     }
-    fn semicolon(&self, q: u32) -> u32 {
+    /// The `;` at the end of an item. What else might be there: `ends`, and what goes on with `ended`.
+    fn semicolon(&self, q: u32, ended: Ended, ends: &[&'static str]) -> u32 {
         if self.t(q) != k::SEMI {
-            self.no_semicolon(q);
+            let e = self.no_semicolon(q, ended, &[&["`;`"], ends].concat());
+            if ended == Ended::Import && self.t(q - 1) == k::STAR && e.tok == q {
+                e.note("the wildcard token must be last on the path").raise();
+            }
+            e.raise();
         }
         q + 1
     }
@@ -894,7 +1065,8 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 self.name(q + 1)
             };
         }
-        self.semicolon(q)
+        let ends: &[_] = if self.is(q - 2, s::AS) { &[] } else { &["`as`"] };
+        self.semicolon(q, Ended::Whole, ends)
     }
     fn module(&mut self, q: u32) -> u32 {
         let q = self.name(q);
@@ -902,7 +1074,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             return q + 1;
         }
         if self.t(q) & 63 != k::LC {
-            self.wrong(q, "one of `;` or `{`");
+            self.no_semicolon(q, Ended::Whole, &["`;`", "`{`"]).raise();
         }
         self.items(q + 1, self.close(q), Around::Module);
         self.group(q)
@@ -918,7 +1090,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             }
             if t & 63 == k::LC {
                 let end = self.close(q);
-                self.list(q + 1, end, "`}`", |x, q| x.use_tree(q));
+                self.list(q + 1, end, Ended::Import, "`}`", |x, q| x.use_tree(q));
                 return end + 1;
             }
             if t & 63 != k::IDENT && !path_kw(t) {
@@ -1013,27 +1185,20 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let ends_in_inputs = has_bounds && kind != k::LIFE && last == k::RP;
         let is_result = has_bounds && ends_in_name && self.t(q - 2) == k::ARROW;
         let is_pointer = ends_in_name && matches!(self.t(q - 2) & 63, k::AND | k::LIFE);
-        let follow = [
-            ("!", (!has_bounds || is_result) && (ends_in_name || ends_in_args)),
-            ("(", ends_in_name),
-            ("+", !is_bare && !is_pointer && (has_bounds || ends_in_name || ends_in_args)),
-            (",", true),
-            ("->", ends_in_inputs),
-            ("::", ends_in_name || ends_in_args || ends_in_inputs),
-            (":", is_bare),
-            ("<", ends_in_name),
-            ("=", kind != k::LIFE && !has_default),
-            (">", true),
+        let next = [
+            ("`!`", (!has_bounds || is_result) && (ends_in_name || ends_in_args)),
+            ("`(`", ends_in_name),
+            ("`+`", !is_bare && !is_pointer && (has_bounds || ends_in_name || ends_in_args)),
+            ("`,`", true),
+            ("`->`", ends_in_inputs),
+            ("`::`", ends_in_name || ends_in_args || ends_in_inputs),
+            ("`:`", is_bare),
+            ("`<`", ends_in_name),
+            ("`=`", kind != k::LIFE && !has_default),
+            ("`>`", true),
         ];
-        // At least `,` and `>`.
-        let may: Vec<String> = follow
-            .iter()
-            .filter(|(_, may)| *may)
-            .map(|(text, _)| format!("`{text}`"))
-            .collect();
-        let (last, others) = may.split_last().unwrap();
-        let comma = if others.len() > 1 { "," } else { "" };
-        self.wrong(q, &format!("one of {}{comma} or {last}", others.join(", ")));
+        let may: Vec<&str> = next.iter().filter(|(_, may)| *may).map(|(text, _)| *text).collect();
+        self.wrong(q, &follow::listed(&may));
     }
     fn const_arg(&mut self, q: u32) -> u32 {
         let t = self.t(q);
@@ -1165,26 +1330,38 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         }
     }
     fn function(&mut self, q: u32, around: Around) -> u32 {
+        let name = q;
         let q = self.generics(self.name(q));
         if self.t(q) & 63 != k::LP {
             self.wrong(q, "one of `(` or `<`");
         }
         // Before 2018 the parameters of a trait's fn need no names.
         let types = around == Around::Trait && self.g.edition_of(q) == "2015";
-        self.list(q + 1, self.close(q), "`)`", |x, q| x.parameter(q, types));
+        self.list(q + 1, self.close(q), Ended::Type, "`)`", |x, q| x.parameter(q, types));
         let mut q = self.group(q);
+        let mut ended = Ended::Whole;
+        let mut ends = vec!["`->`", "`where`", "`{`"];
         if self.t(q) == k::ARROW {
             q = self.ty(q + 1, true);
+            ended = Ended::Type;
+            ends.remove(0);
         }
-        q = self.wheres(q, false);
+        if self.is(q, s::WHERE) {
+            q = self.wheres(q, false);
+            (ended, ends) = (Ended::Bounds, vec!["`,`", "`{`"]);
+        }
         if self.t(q) == k::SEMI {
             return q + 1;
         }
         if self.t(q) & 63 != k::LC {
-            fail(
-                q - (self.t(q) == k::RC && self.new_line(q)) as u32,
-                format!("expected one of `->`, `where`, or `{{`, found {}", self.found(q)),
-            );
+            if matches!(around, Around::Trait | Around::Extern) {
+                ends.push("`;`");
+            }
+            let e = follow::missing(self.g, q, ended, &ends);
+            if self.t(q) & 63 == k::RC {
+                e.beside(name, Extent::Token, "while parsing this `fn`").raise();
+            }
+            e.raise();
         }
         self.body(q)
     }
@@ -1238,25 +1415,30 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         self.ty(e + 1, true)
     }
     fn structure(&mut self, q: u32) -> u32 {
+        let name = q;
         let q = self.generics(self.name(q));
         let q = self.wheres(q, true);
         match self.t(q) & 63 {
             k::SEMI => q + 1,
             k::LC => {
-                self.field_types(q);
+                self.field_types(name, q);
                 self.group(q)
             }
             k::LP => {
                 self.tuple_types(q);
                 let q = self.group(q);
-                let q = self.wheres(q, false);
-                self.semicolon(q)
+                if self.is(q, s::WHERE) {
+                    let q = self.wheres(q, false);
+                    self.semicolon(q, Ended::Bounds, &["`,`"])
+                } else {
+                    self.semicolon(q, Ended::Whole, &["`where`"])
+                }
             }
             _ => self.wrong(q, "`where`, `{`, `(`, or `;` after struct name"),
         }
     }
     fn tuple_types(&mut self, q: u32) {
-        self.list(q + 1, self.close(q), "`)`", |x, q| {
+        self.list(q + 1, self.close(q), Ended::Type, "`)`", |x, q| {
             let q = x.attrs(q);
             let q = x.vis(q);
             if x.is(q, s::UNSAFE) || x.is(q, s::MUT) {
@@ -1265,7 +1447,8 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             x.ty(q, true)
         });
     }
-    fn field_types(&mut self, q: u32) {
+    /// The fields at `q` of the struct or variant `name`.
+    fn field_types(&mut self, name: u32, q: u32) {
         let end = self.close(q);
         let mut q = q + 1;
         while q < end {
@@ -1289,8 +1472,17 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             if q == end {
                 return;
             }
+            if self.t(q) == k::SEMI {
+                CompileError::new(q, "struct fields are separated by `,`")
+                    .label("help: replace `;` with `,`")
+                    .beside(name, Extent::Token, "while parsing this struct")
+                    .raise();
+            }
             if self.t(q) != k::COMMA {
-                fail(q - self.new_line(q) as u32, format!("expected `,`, or `}}`, found {}", self.found(q)));
+                CompileError::new(q - 1, format!("expected `,`, or `}}`, found {}", follow::found(self.g, q)))
+                    .marking(Extent::Behind)
+                    .label("help: try adding a comma: `,`")
+                    .raise();
             }
             q += 1;
         }
@@ -1307,7 +1499,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if self.t(q) & 63 != k::LC {
             self.wrong(q, "one of `<`, `where`, or `{`");
         }
-        self.list(q + 1, self.close(q), "`}`", |x, q| x.variant(q));
+        self.list(q + 1, self.close(q), Ended::Variant, "`}`", |x, q| x.variant(q));
         self.group(q)
     }
     fn variant(&mut self, q: u32) -> u32 {
@@ -1316,10 +1508,11 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if self.t(q) & 63 == k::MACID {
             give_up();
         }
+        let name = q;
         let mut q = self.name(q);
         match self.t(q) & 63 {
             k::LC => {
-                self.field_types(q);
+                self.field_types(name, q);
                 q = self.group(q);
             }
             k::LP => {
@@ -1336,18 +1529,32 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     }
     fn alias(&mut self, q: u32) -> u32 {
         let mut q = self.generics(self.name(q));
+        let mut ended = Ended::Whole;
+        let mut ends = vec!["`:`", "`=`", "`where`"];
+        if self.t(q - 1) & 63 == k::IDENT {
+            ends.push("`<`");
+        }
         if self.t(q) == k::COLON {
             q = self.bounds_or_none(q + 1);
+            (ended, ends) = (Ended::Bounds, vec!["`=`", "`where`"]);
         }
-        q = self.wheres(q, false);
+        if self.is(q, s::WHERE) {
+            q = self.wheres(q, false);
+            (ended, ends) = (Ended::Bounds, vec!["`,`", "`=`"]);
+        }
         if self.eats_eq(q) {
             q = self.ty(q + 1, true);
-            q = self.wheres(q, false);
+            (ended, ends) = (Ended::Type, vec!["`where`"]);
+            if self.is(q, s::WHERE) {
+                q = self.wheres(q, false);
+                (ended, ends) = (Ended::Bounds, vec!["`,`"]);
+            }
         }
-        self.semicolon(q)
+        self.semicolon(q, ended, &ends)
     }
-    fn constant(&mut self, q: u32, start: u32) -> u32 {
-        let mut q = q + 1;
+    /// `word` is `const` or `static`.
+    fn constant(&mut self, word: u32, start: u32) -> u32 {
+        let mut q = word + 1;
         if self.is(q, s::MUT) {
             q += 1;
         }
@@ -1365,10 +1572,16 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             fail(q - 1, "missing type for `const` or `static` item");
         }
         q = self.ty(self.want_colon(q), true);
+        let mut ended = Ended::Type;
+        let mut ends = vec!["`=`"];
         if self.eats_eq(q) {
             q = self.expr(q + 1, false);
+            (ended, ends) = (Ended::Value, vec![]);
         }
-        self.semicolon(q)
+        if self.is(word, s::CONST) {
+            ends.push("`where`");
+        }
+        self.semicolon(q, ended, &ends)
     }
     fn trait_(&mut self, q: u32) -> u32 {
         let mut q = self.generics(self.name(q));

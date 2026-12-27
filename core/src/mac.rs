@@ -5,7 +5,9 @@
 //! source it was copied from, or `CTX | c` if it was written in the macro's body. `c` is the context: two words in
 //! front of the expansion, `tok(c)` the position of the call, `side(c)` the same kind of word for the token in the
 //! macro's body, `tok(c + 1) >> 6` = `Macro::at`.
+use crate::follow::Ended;
 use crate::load::{PAD, X0};
+use crate::marks::Extent;
 use crate::{
     glob::*,
     lex::*,
@@ -1051,6 +1053,10 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     }
     fn body(&mut self, q: u32) -> u32 {
         if self.t(q) & 63 != k::LC && !(self.t(q) & 63 == k::NTO && self.nt(q) == fr::BLOCK) {
+            if DEEP {
+                let end = begins_expr(self.t(q)).then(|| guard(|| self.expr(q, false)).ok()).flatten();
+                crate::follow::no_block(self.g, q, end).raise();
+            }
             fail(q, "expected `{`");
         }
         self.within(q, In::Block)
@@ -1178,7 +1184,11 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 if DEEP && self.t(q) & 63 != k::LC && self.g.tok(q - 1) & 63 == k::RC {
                     fail(head, "this `if` expression is missing a block after the condition");
                 }
-                q = self.body(q);
+                q = match guard(|| self.body(q)) {
+                    Err(e) if e.tok == q && DEEP => crate::follow::of_condition(e, head, q).raise(),
+                    Err(e) => e.raise(),
+                    Ok(end) => end,
+                };
                 if !self.is(q, s::ELSE) {
                     return q;
                 }
@@ -1188,17 +1198,30 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 }
             },
             s::MATCH => {
+                let head = q;
                 q = self.expr(q + 1, true);
                 if self.t(q) & 63 == k::LC {
                     self.within(q, In::Arms)
+                } else if DEEP {
+                    crate::follow::missing(self.g, q, Ended::Value, &["`{`"])
+                        .beside(head, Extent::Token, "while parsing this `match` expression")
+                        .raise()
                 } else {
                     self.body(q)
                 }
             }
             s::WHILE => {
+                let head = q;
                 self.lets = true;
                 q = self.expr(q + 1, true);
-                self.body(q)
+                match guard(|| self.body(q)) {
+                    Err(e) if e.tok == q && DEEP => e
+                        .beside(head, Extent::Token, "while parsing the body of this `while` expression")
+                        .beside(head + 1, Extent::UpTo(q), "this `while` condition successfully parsed")
+                        .raise(),
+                    Err(e) => e.raise(),
+                    Ok(end) => end,
+                }
             }
             s::FOR => {
                 if DEEP {
@@ -1212,7 +1235,10 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 q = self.expr(q, true);
                 self.body(q)
             }
-            _ => self.body(q + 1), // `loop`, `unsafe`, `const`
+            // `unsafe`, `const`
+            word if word != s::LOOP || !DEEP || self.t(q + 1) & 63 == k::LC => self.body(q + 1),
+            _ => guard(|| self.body(q + 1))
+                .unwrap_or_else(|e| e.beside(q, Extent::Token, "while parsing this `loop` expression").raise()),
         }
     }
     fn operand(&mut self, mut q: u32, ns: bool) -> u32 {
@@ -1321,8 +1347,12 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                     q = self.attrs(q);
                 }
                 q = self.pat(q, false);
-                if self.t(q) == k::COLON {
+                let has_type = self.t(q) == k::COLON;
+                if has_type {
                     q = self.ty(q + 1, false);
+                }
+                if DEEP && !matches!(self.t(q), k::OR | k::OROR | k::COMMA) {
+                    crate::follow::after_closure_parameter(self.g, q, has_type).raise();
                 }
                 if !matches!(self.t(q), k::OR | k::OROR) {
                     q = self.want(q, k::COMMA, "`,` or `|`");
@@ -5996,7 +6026,13 @@ impl G {
             e.tok = self.srcpos(at);
             e.spot = e.tok;
         }
-        let found = known.map_or_else(|| crate::wording::with_found(self, &e.msg, q), |known| known.0);
+        // An error that says all itself has no more words for the place either.
+        let is_said = e.more.as_ref().is_some_and(|more| more.is_unlabelled);
+        let found = match known {
+            Some((msg, _)) => msg,
+            None if is_said => e.msg.clone(),
+            None => crate::wording::with_found(self, &e.msg, q),
+        };
         let written = std::mem::replace(&mut e.msg, found);
         // What is missing at the end of a line, or of the file, is behind what is there.
         if q < X0 && q > 1 && q >= self.base.tok + 2 {
@@ -6007,7 +6043,7 @@ impl G {
                         || written == "expected `,`"
                         || written.starts_with("expected `;` or"))
                     && self.place(q - 1).0 != self.place(q).0;
-            if ends {
+            if ends && !is_said {
                 e.tok = q - 1;
                 e.spot = q - 1;
                 e.at = self.cut(q - 1).map(|c| (c.file, self.offset(q - 1)));
