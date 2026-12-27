@@ -1155,7 +1155,7 @@ impl Fx<'_> {
             .iter()
             .find(|c| c.name == "derust_tests" && c.metadata == "std")
             .map_or(0, |c| c.root);
-        let of = |n: &str| di(g.syms.find(n).map_or(0, |n| g.lookup(m, n, 1)));
+        let of = |n: &str| di(g.syms.find(n).map_or(Def::NONE, |n| g.lookup(m, n, 1)));
         for t in &l {
             let f = &g.fns[t.f as usize];
             let ty = self.mkfndef(t.f, g.intern_tuple(&[]));
@@ -1201,7 +1201,7 @@ impl Fx<'_> {
             .iter()
             .find(|c| c.name == "derust_macros" && c.metadata == "std")
             .map_or(0, |c| c.root);
-        let of = |n: &str| di(g.syms.find(n).map_or(0, |n| g.lookup(m, n, 1)));
+        let of = |n: &str| di(g.syms.find(n).map_or(Def::NONE, |n| g.lookup(m, n, 1)));
         let l = g.mac_fns();
         let mut t = format!("derust proc-macro 1\nedition {}\n", g.crates.last().unwrap().edition);
         for x in &l {

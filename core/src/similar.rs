@@ -62,7 +62,7 @@ pub fn proposals(g: &G, msg: &str, tok: u32) -> Derived {
     }
     // Of the first name of a path rustc keeps only the help.
     let is_whole = g.tok(tok + 1) != k::PATH;
-    let local = (found.tok != 0 && found.def == 0 && found.kind == "local variable").then_some(found.tok);
+    let local = (found.tok != 0 && found.def.is_none() && found.kind == "local variable").then_some(found.tok);
     if let Some(at) = local.filter(|_| other.strip_prefix('_') == Some(name)) {
         let places = vec![Labelled { tok: at, extent: Extent::Token, label: String::new() }];
         said.notes.push(note(format!("`{other}` defined here"), places));
@@ -71,7 +71,7 @@ pub fn proposals(g: &G, msg: &str, tok: u32) -> Derived {
         return said;
     }
     if is_whole && local.is_none() {
-        let place = if found.def == 0 {
+        let place = if found.def.is_none() {
             (found.tok != 0).then(|| Labelled { tok: found.tok, extent: Extent::Token, label: String::new() })
         } else {
             importable::place_of(g, found.def, String::new())
@@ -91,7 +91,7 @@ pub fn proposals(g: &G, msg: &str, tok: u32) -> Derived {
 
 /// Is `tok` a part of what defines `def`?
 fn is_within(g: &G, tok: u32, def: Def) -> bool {
-    let Some(place) = (def != 0).then(|| importable::place_of(g, def, String::new())).flatten() else {
+    let Some(place) = (def.is_some()).then(|| importable::place_of(g, def, String::new())).flatten() else {
         return false;
     };
     place.tok <= tok && guard(|| g.skip_item(place.tok)).is_ok_and(|end| tok < end)
@@ -152,7 +152,7 @@ fn alike(g: &G, msg: &str, what: &str, name: &str, tok: u32) -> Option<(String, 
                 if dk(def) == d::TYPE {
                     found
                         .entry(g.name(sym))
-                        .or_insert(Found { kind: "builtin type", def: 0, tok: 0 });
+                        .or_insert(Found { kind: "builtin type", def: Def::NONE, tok: 0 });
                 }
             }
         }
@@ -165,7 +165,7 @@ fn alike(g: &G, msg: &str, what: &str, name: &str, tok: u32) -> Option<(String, 
                 is_type && what == "type"
             };
             if fits {
-                found.insert(g.name(sym), Found { kind, def: 0, tok: found_at });
+                found.insert(g.name(sym), Found { kind, def: Def::NONE, tok: found_at });
             }
         }
     }
@@ -178,7 +178,7 @@ fn alike(g: &G, msg: &str, what: &str, name: &str, tok: u32) -> Option<(String, 
     let best = best_match(&names, name, None).filter(|best| *best != name)?;
     let found = found.remove(best)?;
     // `const Y: X = X("ö")` does not mean itself.
-    let place = (found.def != 0).then(|| crate::stability::def_at(g, found.def)).flatten();
+    let place = (found.def.is_some()).then(|| crate::stability::def_at(g, found.def)).flatten();
     if place.is_some_and(|at| at < tok && guard(|| g.skip_item(at)).is_ok_and(|end| tok < end) && is_value) {
         return None;
     }
@@ -190,7 +190,7 @@ fn item<'a>(g: &'a G, what: &str, sym: u32, def: Def) -> Option<(&'a str, Found)
         "value" | "function" | "function, tuple struct or tuple variant" => importable::fits(g, "value", def),
         _ => importable::fits(g, what, def),
     };
-    (def != 0 && is_needed).then(|| (g.name(sym), Found { kind: importable::kind(g, def), def, tok: 0 }))
+    (def.is_some() && is_needed).then(|| (g.name(sym), Found { kind: importable::kind(g, def), def, tok: 0 }))
 }
 
 /// The module that the path from `start` leads to before `tok`.
@@ -207,13 +207,13 @@ fn module_of_path(g: &G, start: u32, tok: u32) -> Option<u32> {
             _ => {
                 let def = if is_first {
                     match g.scoped(module, sym, 0) {
-                        0 => g.outside(module, sym),
+                        Def::NONE => g.outside(module, sym),
                         def => def,
                     }
                 } else {
                     g.lookup(module, sym, 0)
                 };
-                if dk(def) != d::MOD || def == 0 {
+                if dk(def) != d::MOD || def.is_none() {
                     return None;
                 }
                 di(def) as u32

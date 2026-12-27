@@ -2932,10 +2932,10 @@ impl Inl {
         let g = self.g;
         if g.is_box(t) {
             let s = g.select(g.lang_tr(La::BOXDROP), t, 0)?;
-            return Some((di(g.iitems[g.timpls[s.im as usize].items as usize]) as u32, s.iargs));
+            return Some((di(g.iitems[g.timpls[s.im as usize].items as usize].def()) as u32, s.iargs));
         }
         let a = g.adt(t)?;
-        let f = di(g.iitems[g.timpls[a.drop as usize - 1].items as usize]) as u32;
+        let f = di(g.iitems[g.timpls[a.drop as usize - 1].items as usize].def()) as u32;
         if g.fns[f as usize].np == 0 {
             return Some((f, t::UNIT));
         }

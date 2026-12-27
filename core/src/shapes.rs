@@ -361,7 +361,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn among_types(&self, e: CompileError, def: Def, start: u32, end: u32) -> CompileError {
         let g = self.g;
-        if def == 0 || start >= crate::X0 || g.old_spot(start).is_some() {
+        if def.is_none() || start >= crate::X0 || g.old_spot(start).is_some() {
             return e;
         }
         let path = self.path_text(start, end);

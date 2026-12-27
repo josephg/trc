@@ -60,7 +60,7 @@ impl Reach {
             for name in given_names(g, m, &names) {
                 for ns in 0..2 {
                     let (x, vis) = g.lookup_vis(m, name, ns, 0);
-                    if x == 0 || vis != 0 {
+                    if x.is_none() || vis != 0 {
                         continue;
                     }
                     reach.given.insert(x);
@@ -90,7 +90,7 @@ impl Reach {
         } else {
             e.ty
         };
-        x != 0 && self.given.contains(&x)
+        x.is_some() && self.given.contains(&x)
     }
 }
 /// The names in module `m` and in those of this crate that it takes all from.

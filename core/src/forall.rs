@@ -113,14 +113,14 @@ impl<'g> Fx<'g> {
         let v = g.iitems[(im.items + g.iitem(mkdef(d::ATYPE, it), tr)) as usize];
         if im.dfl
             || im.par != 0
-            || v == 0
-            || !matches!(g.tys[((v - 1) & BASE) as usize], Tk::Param(_))
-            || mods(v - 1) != 0
+            || v.is_none()
+            || !matches!(g.tys[(v.ty() & BASE) as usize], Tk::Param(_))
+            || mods(v.ty()) != 0
         {
             return None;
         }
         let head = self.inst(im.args, gv);
-        let x = self.inst(v - 1, gv);
+        let x = self.inst(v.ty(), gv);
         (self.unify(head, a) && self.is_var(x)).then_some((im, gv, x))
     }
     /// Two traits have a method that is called on an `x`. Is there an impl of this one, `tr`, once all that it and the

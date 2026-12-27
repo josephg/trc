@@ -212,7 +212,7 @@ impl Walk {
                     return;
                 }
                 if let Some(a) = g.adt(t).filter(|a| a.drop != 0) {
-                    let f = di(g.iitems[g.timpls[a.drop as usize - 1].items as usize]) as u32;
+                    let f = di(g.iitems[g.timpls[a.drop as usize - 1].items as usize].def()) as u32;
                     if g.fns[f as usize].np == 0 {
                         self.todo.push(Item::Fn(f, t::UNIT));
                     } else if let Some(s) = g.select(DROP, t, 0) {

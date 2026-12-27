@@ -348,7 +348,7 @@ impl Fx<'_> {
                     let nx = self.g.tok(std::mem::replace(&mut self.p, p)).kind();
                     match r {
                         P::Def(td, vd) => match if nx == k::LC { braced(td, vd) } else { vd } {
-                            x if dk(x) == d::VARIANT => (3, x),
+                            x if dk(x) == d::VARIANT => (3, x.bits()),
                             _ => return false,
                         },
                         _ => return false,
@@ -796,19 +796,19 @@ impl Fx<'_> {
                 self.tl.path = start;
                 let (td, mut vd) = match self.path() {
                     P::Def(a, b) => (a, b),
-                    P::MinMax(..) => (0, 0),
+                    P::MinMax(..) => (Def::NONE, Def::NONE),
                     P::Mac => return self.mac_pat(e, mode, fl),
                     P::Par(..) => fail(start, "const parameters cannot be referenced in patterns"),
                     _ => self.not_pat(start),
                 };
                 let nx = self.t().kind();
-                if vd == 0 && td == 0 || matches!(nx, k::DOT2 | k::DOT2EQ) {
+                if vd.is_none() && td.is_none() || matches!(nx, k::DOT2 | k::DOT2EQ) {
                     let (e, _) = self.strip(e, mode);
                     self.p = start;
                     return self.range_or_lit(e, fl);
                 }
-                if dk(vd) == d::CONST && nx == k::LC && td != 0 {
-                    vd = 0;
+                if dk(vd) == d::CONST && nx == k::LC && td.is_some() {
+                    vd = Def::NONE;
                 }
                 if dk(vd) == d::CONST && matches!(nx, k::LP | k::LC) {
                     fail(start, "expected struct, or tuple struct or variant, found a constant");

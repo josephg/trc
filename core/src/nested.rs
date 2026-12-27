@@ -214,7 +214,10 @@ impl<'g> Collect<'g> {
     }
     /// Does the body itself, or a glob of a library in it, say what macro `sym` is?
     fn settled(&self, sym: u32, b: &BodyNames) -> bool {
-        b.local.contains(&sym) || b.libs.iter().any(|m| self.g.lookup_vis(*m, MACSYM | sym, 0, self.m).0 != 0)
+        b.local.contains(&sym)
+            || b.libs
+                .iter()
+                .any(|m| self.g.lookup_vis(*m, MACSYM | sym, 0, self.m).0.is_some())
     }
     /// What the imports and `macro`s in the body at `q..end` say of names.
     fn body_names(&mut self, mut q: u32, end: u32) -> BodyNames {
@@ -236,14 +239,14 @@ impl<'g> Collect<'g> {
             if g.tok(q) == kw(s::USE) {
                 let x = self.x.as_mut().unwrap();
                 let n = x.uses.len();
-                x.note_use(self.m, q + 1, 0);
+                x.note_use(self.m, q + 1, Def::NONE);
                 // The modules stay: paths of the next ones may begin with them.
                 let (mods, new): (Vec<_>, Vec<_>) =
                     x.uses.split_off(n).into_iter().partition(|u| u.1 != NONE && u.1 & IS_MOD != 0);
                 x.uses.extend(mods);
                 // What is in modules of other crates is known.
                 let globs = new.iter().filter(|x| x.1 == NONE);
-                let lib = |x: &&(u32, u32, Def)| x.2 != 0 && di(x.2) < *g.root as usize;
+                let lib = |x: &&(u32, u32, Def)| x.2.is_some() && di(x.2) < *g.root as usize;
                 b.libs.extend(globs.clone().filter(lib).map(|x| di(x.2) as u32));
                 let any = globs.clone().any(|x| di(x.2) >= *g.root as usize) || g.mac.last.load(Relaxed);
                 b.globs |= any;
@@ -412,9 +415,14 @@ impl<'g> Collect<'g> {
                 blocks.next();
                 let new = Module { block: true, parent: self.m, tok: at, ..Default::default() };
                 let id = self.new_module(new);
-                self.o
-                    .names
-                    .push(Name { m: AT, sym: BLOCK | at, ty: mkdef(d::MOD, id), val: 0, vis: AT, tok: at });
+                self.o.names.push(Name {
+                    m: AT,
+                    sym: BLOCK | at,
+                    ty: mkdef(d::MOD, id),
+                    val: Def::NONE,
+                    vis: AT,
+                    tok: at,
+                });
                 open.push((at + g.tok(at).payload(), self.m));
                 self.m = id;
                 if self.x.is_some() {
@@ -522,7 +530,7 @@ impl<'g> Collect<'g> {
         }]);
         self.o
             .names
-            .push(Name { m: AT, sym: key, ty: mkdef(d::MOD, id), val: 0, vis: AT, tok: w & !CTX });
+            .push(Name { m: AT, sym: key, ty: mkdef(d::MOD, id), val: Def::NONE, vis: AT, tok: w & !CTX });
         id
     }
     /// Macros that a `use` in the block at `b` names, or that are defined there, may make items there.
@@ -534,7 +542,7 @@ impl<'g> Collect<'g> {
             let (x, m) = (self.x.as_mut().unwrap(), self.m);
             let n = x.uses.len();
             for u in l.iter().filter(is_use) {
-                x.note_use(m, u.1 + 1, 0);
+                x.note_use(m, u.1 + 1, Def::NONE);
             }
             let mods: Vec<_> = x.uses.drain(n..).filter(|u| u.1 != NONE && u.1 & IS_MOD != 0).collect();
             x.uses.extend(mods);
@@ -545,7 +553,7 @@ impl<'g> Collect<'g> {
                 q += self.g.tok(q + 1).payload() + 2;
             }
             if self.g.tok(q) == kw(s::USE) {
-                self.x.as_mut().unwrap().note_use(self.m, q + 1, 0);
+                self.x.as_mut().unwrap().note_use(self.m, q + 1, Def::NONE);
             }
             // Those that a `macro` in it defines. It is defined once more with the other items.
             if self.g.tok(q) == kw(s::MACRO) {

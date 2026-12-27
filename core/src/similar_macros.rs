@@ -77,7 +77,7 @@ fn known(g: &G) -> BTreeMap<&str, u32> {
     owned.sort_unstable();
     owned.dedup();
     for sym in owned.into_iter().filter(|sym| sym & MACSYM != 0) {
-        let def = owners.iter().map(|owner| g.lookup(*owner, sym, 0)).find(|def| *def != 0);
+        let def = owners.iter().map(|owner| g.lookup(*owner, sym, 0)).find(|def| def.is_some());
         let Some(def) = def.filter(|def| dk(*def) == d::MACRO) else {
             continue;
         };

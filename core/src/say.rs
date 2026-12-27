@@ -168,7 +168,7 @@ impl Fx<'_> {
             }
             // `S(x)` for a struct with braces.
             let known = self.path_as_type(q, end);
-            if known != 0 {
+            if known.is_some() {
                 let name = self.g.name(self.g.tok(end - 1).payload());
                 let msg = format!("cannot find tuple struct or tuple variant `{name}` in this scope");
                 let e = CompileError::new(q, msg).with_code(532);
