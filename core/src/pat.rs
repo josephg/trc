@@ -1678,7 +1678,7 @@ impl Fx<'_> {
             let (from, args, at) = (self.tl.path, self.tl.of_const, self.tl.pp);
             self.tl_constant(c, from, args, ty, at);
         }
-        if self.g.hasj(ty) && !ty.is_local() && matches!(self.g.tys[ty.base()], Tk::Proj(it, _) if self.g.opaque(it)) {
+        if self.g.hasj(ty) && !ty.is_local() && matches!(self.g.kind(ty), Tk::Proj(it, _) if self.g.opaque(it)) {
             fail(tk, format!("opaque type `{}` cannot be used in patterns", self.g.tyname(ty)));
         }
         if !self.matchable(ty) {
@@ -1803,8 +1803,7 @@ impl Fx<'_> {
                 );
             }
             // Which impl it is from is known if its type is more than a parameter. Of these `for_all` finds not all.
-            let has_impl =
-                g.consts[c].home.as_trait().is_some() && !matches!(g.tys[g.tuple_of(a)[0].base()], Tk::Param(_));
+            let has_impl = g.consts[c].home.as_trait().is_some() && !matches!(g.kind(g.tuple_of(a)[0]), Tk::Param(_));
             if open && has_impl && is_typed {
                 fail(tk, "unsupported: a constant from an impl for all types in a pattern");
             }

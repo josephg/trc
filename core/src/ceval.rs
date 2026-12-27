@@ -695,7 +695,7 @@ fn legit(g: &G, kind: ConstKind, ty: Ty, o: u32, tk: u32) {
                 );
             }
             if seen.insert((r.1, r.2, to)) {
-                if let (Tk::Slice(el), z) = (g.tys[to.base()], g.pw as usize) {
+                if let (Tk::Slice(el), z) = (g.kind(to), g.pw as usize) {
                     if mods(to) == 0 && g.layout(el).size != 0 {
                         let mut n = [0; 8];
                         n[..z].copy_from_slice(&ob.bytes[off as usize + z..off as usize + 2 * z]);
@@ -1276,7 +1276,7 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
         let to = g.deref(ty).1;
         let el = if to == t::STR {
             t::U8
-        } else if let (0, Tk::Slice(e)) = (mods(to), g.tys[to.base()]) {
+        } else if let (0, Tk::Slice(e)) = (mods(to), g.kind(to)) {
             e
         } else {
             Ty::NONE

@@ -66,10 +66,10 @@ impl Fx<'_> {
         if self.dead || Ty::any_local([a, f, h]) || g.hasp(a) || g.hasc(a) || self.nd(a) {
             return None;
         }
-        let (Tk::FnDef(f, fa), Tk::FnDef(h, ha)) = (g.tys[f.base()], g.tys[h.base()]) else {
+        let (Tk::FnDef(f, fa), Tk::FnDef(h, ha)) = (g.kind(f), g.kind(h)) else {
             return None;
         };
-        let parts = match g.tys[a.base()] {
+        let parts = match g.kind(a) {
             Tk::Tuple(parts) => g.list(parts),
             _ if g.is_unit(a) => &[],
             _ => return None,

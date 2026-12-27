@@ -54,7 +54,7 @@ fn alias(g: &G, a: &Alias) -> Option<(u32, u8, String)> {
 /// `t`, if it is an `Option` or the like of a pointer to a parameter of `f` that may have no size: it may be a wide
 /// one.
 fn maybe_wide(g: &G, f: &Func, t: Ty) -> Option<String> {
-    let Tk::App(a, s) = g.tys[t.base()] else {
+    let Tk::App(a, s) = g.kind(t) else {
         return None;
     };
     let [to] = *g.list(s) else {
@@ -64,7 +64,7 @@ fn maybe_wide(g: &G, f: &Func, t: Ty) -> Option<String> {
         return None;
     }
     let to = g.deref(to).1;
-    let (0, Tk::Param(i)) = (mods(to), g.tys[to.base()]) else {
+    let (0, Tk::Param(i)) = (mods(to), g.kind(to)) else {
         return None;
     };
     let mut names = vec![];
@@ -130,7 +130,7 @@ fn signature(g: &G, f: &Func) -> Vec<(u32, u8, String)> {
     }
     for (n, t) in params.iter().enumerate() {
         let mut c = Types { g, own, seen: vec![] };
-        let r = if let (0, Tk::Array(..)) = (mods(*t), g.tys[t.base()]) {
+        let r = if let (0, Tk::Array(..)) = (mods(*t), g.kind(*t)) {
             Type(g.tyname(*t))
         } else if let Some(x) = maybe_wide(g, f, *t) {
             Type(x)

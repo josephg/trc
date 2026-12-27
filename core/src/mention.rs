@@ -290,7 +290,7 @@ impl Walk {
     /// Is something of the program in this type, so that a fn of a library with it may name constants of the program?
     fn own(&self, t: Ty) -> bool {
         let g = self.g;
-        match g.tys[t.base()] {
+        match g.kind(t) {
             Tk::Struct(a) | Tk::Enum(a) => a >= g.base.adts,
             Tk::App(a, s) => a >= g.base.adts || g.list(s).iter().any(|t| self.own(*t)),
             Tk::Tuple(s) => g.list(s).iter().any(|t| self.own(*t)),

@@ -164,7 +164,7 @@ impl Fx<'_> {
     fn of_array(&self, fun: &Func, base: usize) -> bool {
         let p = self.g.list(fun.params)[0];
         mods(p) != 0
-            && matches!(self.g.tys[p.base()], Tk::Slice(_))
+            && matches!(self.g.kind(p), Tk::Slice(_))
             && self
                 .args
                 .get(base + 1)
@@ -346,7 +346,7 @@ impl Fx<'_> {
                 }
             }
             ZERO => {
-                if self.conc(ty) && matches!(g.tys[ty.base()], Tk::Val(t::USIZE, 0, 0)) {
+                if self.conc(ty) && matches!(g.kind(ty), Tk::Val(t::USIZE, 0, 0)) {
                     says(l::unconditional_panic, "this operation will panic at runtime")
                 }
             }

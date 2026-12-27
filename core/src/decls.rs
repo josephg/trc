@@ -109,7 +109,7 @@ pub fn trait_bounds(g: &G, i: TraitId) {
     // So is what is said of an associated type of one of its own: `<Self::A as B>::C: D`.
     let inner = |b: &Bound| {
         let (mut t, mut n) = (g.bself(b), 0);
-        while let Tk::Proj(a, x) = g.tys[t.base()] {
+        while let Tk::Proj(a, x) = g.kind(t) {
             if mods(t) != 0 || t.is_local() {
                 return false;
             }
@@ -347,7 +347,7 @@ fn default_types(g: &'static G, fx: &mut Fx, tr: TraitId) {
         if t == old {
             return new;
         }
-        match g.tys[t.base()] {
+        match g.kind(t) {
             Tk::Tuple(a) if mods(t) == 0 => {
                 g.intern_tuple(&g.list(a).iter().map(|t| put(g, *t, old, new)).collect::<Vec<_>>())
             }

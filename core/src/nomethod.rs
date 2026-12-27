@@ -1881,7 +1881,7 @@ impl Fx<'_> {
                 continue;
             }
             let is_own = |of: Ty| mods(of) == 0 && g.adt(of).is_some_and(|adt| adt.ty == own);
-            let within = match g.tys[f.ret.base()] {
+            let within = match g.kind(f.ret) {
                 Tk::App(adt, first) if mods(f.ret) == 0 && g.in_lib(g.adts[adt].module) => {
                     let name = g.name(g.adts[adt].name);
                     ["Option", "Result"].contains(&name).then(|| g.list(first)[0])

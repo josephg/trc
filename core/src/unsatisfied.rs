@@ -163,7 +163,7 @@ impl Fx<'_> {
     /// The type of the impl, for the arguments that are known by now.
     fn type_of(&self, asker: &Asker) -> String {
         let g = self.g;
-        let Tk::App(adt, first) = g.tys[asker.of.base()] else {
+        let Tk::App(adt, first) = g.kind(asker.of) else {
             return crate::wording::replace_params(&g.tyname(asker.of), |i| self.tn(self.arg_of(asker, i)));
         };
         let of_impl = g.list(first);
@@ -265,7 +265,7 @@ impl Fx<'_> {
             let gv = fx.arguments_for(f, me);
             let mut parts = vec![f.ret];
             while let Some(part) = parts.pop().filter(|_| lacks.is_empty()) {
-                if let Tk::Proj(item, args) = g.tys[part.base()] {
+                if let Tk::Proj(item, args) = g.kind(part) {
                     let (tr, args) = (g.trait_of(item), fx.own_split(item, args).0);
                     let args = fx.inst(args, gv);
                     if !fx.may(tr.into(), args, 0) {

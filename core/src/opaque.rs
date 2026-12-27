@@ -969,7 +969,7 @@ impl Fx<'_> {
         for (i, x) in l.iter().enumerate() {
             let p = x.param_number();
             if p >= to.len() as u32 {
-                let kind = if matches!(g.tys[x.base()], Tk::Val(..)) {
+                let kind = if matches!(g.kind(*x), Tk::Val(..)) {
                     "constant"
                 } else {
                     "type"
@@ -1488,7 +1488,7 @@ impl G {
         if t == Ty::NONE || t.is_local() || depth > 40 || !self.hasp(t) {
             return;
         }
-        let l: Vec<Ty> = match self.tys[t.base()] {
+        let l: Vec<Ty> = match self.kind(t) {
             Tk::Proj(it, a) => {
                 if self.opaque(it) && !out.contains(&it) && yes(it) {
                     out.push(it);
@@ -1514,7 +1514,7 @@ impl G {
         if t == Ty::NONE || !self.hasc(t) {
             return;
         }
-        let l: Vec<Ty> = match self.tys[t.base()] {
+        let l: Vec<Ty> = match self.kind(t) {
             Tk::Closure(c, a) => {
                 out.push((c, a));
                 return;
@@ -1533,7 +1533,7 @@ impl G {
             return false;
         }
         let list = |a: List| self.list(a).iter().any(|i| self.clo_in(*i, from));
-        match self.tys[t.base()] {
+        match self.kind(t) {
             Tk::Closure(c, a) => c >= from || self.clo_in(a, from),
             Tk::Tuple(a) | Tk::App(_, a) => list(a),
             Tk::Array(e, _)

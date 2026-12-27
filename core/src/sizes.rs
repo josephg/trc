@@ -86,7 +86,7 @@ pub fn argument_with(g: &G, f: FnId, param: u32, close: u32) -> Option<u32> {
 /// Of which struct in `ty` is `Self` an argument that needs a size?
 #[cold]
 pub fn needs_self(g: &G, ty: Ty) -> Option<AdtId> {
-    match g.tys[ty.base()] {
+    match g.kind(ty) {
         Tk::App(adt, first) => {
             let args = g.list(first);
             let is_own = |(i, arg): (usize, &Ty)| *arg == t::PARAM0 && !relaxed(g, adt, i as u32);

@@ -124,7 +124,7 @@ impl G {
         }
         let list = |a: List| self.list(a).iter().find_map(|t| self.hidden(*t, from));
         let adt = |a: AdtId| Some(&self.adts[a]).filter(|a| !self.open(a.vis) && !self.is_visible(a.vis, from));
-        match self.tys[t.base()] {
+        match self.kind(t) {
             Tk::Struct(a) | Tk::Enum(a) => adt(a),
             Tk::App(a, s) => adt(a).or_else(|| list(s)),
             Tk::Tuple(s) => list(s),
@@ -153,7 +153,7 @@ impl G {
         }
         let list = |a: List| self.list(a).iter().find_map(|t| self.not_pub(*t));
         let adt = |a: AdtId| Some(&self.adts[a]).filter(|x| a >= self.base.adts && x.vis != 0);
-        match self.tys[t.base()] {
+        match self.kind(t) {
             Tk::Struct(a) | Tk::Enum(a) => adt(a),
             Tk::App(a, s) => adt(a).or_else(|| list(s)),
             Tk::Tuple(s) => list(s),
@@ -168,7 +168,7 @@ impl G {
             return None;
         }
         let list = |a: List| self.list(a).iter().find_map(|t| self.private_proj(*t));
-        match self.tys[t.base()] {
+        match self.kind(t) {
             Tk::Proj(i, e) => {
                 let own = self.atys[i].of.as_trait().filter(|tr| *tr >= self.base.traits);
                 let private = own.map(|tr| &self.traits[tr]);
@@ -191,7 +191,7 @@ impl G {
             return v;
         }
         let list = |a: List| self.list(a).iter().fold(v, |v, t| self.dyn_area(*t, v));
-        match self.tys[t.base()] {
+        match self.kind(t) {
             Tk::App(_, s) | Tk::Tuple(s) => list(s),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.dyn_area(e, v),
             Tk::Dyn(..) => self.dyn_bounds(t.base()).iter().filter(|b| b.tr.is_trait()).fold(v, |v, b| {

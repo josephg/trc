@@ -389,7 +389,7 @@ impl G {
     }
     /// The last part of `follows`: what associated types say, `derive`, and the impls.
     fn follows_by_impl(&self, tr: TraitId, args: Ty, env: &[Bound], depth: u32) -> bool {
-        if let (0, Tk::Proj(it, whole)) = (mods(args), self.tys[args.base()]) {
+        if let (0, Tk::Proj(it, whole)) = (mods(args), self.kind(args)) {
             if self.item_says(it, whole, tr, args) {
                 return true;
             }
@@ -524,7 +524,7 @@ impl G {
         seen: &mut Vec<(TraitId, Ty)>,
     ) -> Answer {
         if self.fn_ptr_trait(tr) {
-            return Answer::sure(matches!(self.tys[t.base()], Tk::FnPtr(_, _) if mods(t) == 0));
+            return Answer::sure(matches!(self.kind(t), Tk::FnPtr(_, _) if mods(t) == 0));
         }
         let h = self.head(t);
         for h in [h, ANY] {
@@ -689,7 +689,7 @@ impl G {
         let crate::unmet::Innermost { goal, inside, impls } = self.innermost(tr, t);
         let (tr, t) = (goal.tr, goal.args);
         let mut l = if t.is_local() { t::UNIT } else { self.trargs(tr, &t)[0] };
-        if let (0, Tk::Proj(it, a)) = (mods(l), self.tys[l.base()]) {
+        if let (0, Tk::Proj(it, a)) = (mods(l), self.kind(l)) {
             if self.opaque(it) && shown() && !self.hasp(a) && self.atys[it].hid.get().is_some() {
                 l = self.reveal(it, a);
             }
@@ -786,7 +786,7 @@ impl G {
     #[inline(never)]
     fn by_opaque(&self, tr: Asks, args: Ty) -> bool {
         let l = self.trargs(tr.expect_trait(), &args)[0];
-        let Tk::Proj(it, a) = self.tys[l.base()] else {
+        let Tk::Proj(it, a) = self.kind(l) else {
             return false;
         };
         if mods(l) != 0 || !self.opaque(it) {
@@ -1152,7 +1152,7 @@ impl G {
         if t.base() == t::PARAM0 {
             return top && mods(t) == 0;
         }
-        match self.tys[t.base()] {
+        match self.kind(t) {
             Tk::Array(e, _) | Tk::Slice(e) => self.holds_self(e, true),
             Tk::Ptr(e) => self.holds_self(e, false),
             Tk::App(d, a) => (0..a.len()).any(|i| {

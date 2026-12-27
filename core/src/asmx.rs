@@ -856,7 +856,7 @@ impl Fx<'_> {
                 .insts
                 .get(ri(r))
                 .filter(|k| rk(r) == TMP && k.op == op::FNADDR)
-                .and_then(|k| match g.tys[Ty::of_bits(k.b).base()] {
+                .and_then(|k| match g.kind(Ty::of_bits(k.b)) {
                     Tk::FnDef(f, _) => Some(f),
                     _ => None,
                 })
@@ -990,7 +990,7 @@ impl Fx<'_> {
             return;
         }
         let mut x = ty;
-        if let Tk::App(a, l) = g.tys[x.base()] {
+        if let Tk::App(a, l) = g.kind(x) {
             if mods(x) == 0 && g.is_lang(a, La::MAYBE_UNINIT) {
                 x = g.list(l)[0];
             }

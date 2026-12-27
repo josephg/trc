@@ -111,12 +111,7 @@ impl<'g> Fx<'g> {
         }
         let im = g.timpls[i];
         let v = g.iitems[(im.items + g.iitem(it.def(), tr)) as usize];
-        if im.dfl
-            || im.par.is_some()
-            || v.is_none()
-            || !matches!(g.tys[v.ty().base()], Tk::Param(_))
-            || mods(v.ty()) != 0
-        {
+        if im.dfl || im.par.is_some() || v.is_none() || !matches!(g.kind(v.ty()), Tk::Param(_)) || mods(v.ty()) != 0 {
             return None;
         }
         let head = self.inst(im.args, gv);

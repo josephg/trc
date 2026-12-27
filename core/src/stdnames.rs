@@ -246,7 +246,7 @@ impl Drops {
                 // One that gives such values, as an iterator of them, is as if it had them: else each `next` would be a
                 // fn that does.
                 let me = g.trargs(im.tr, &im.args)[0];
-                match g.tys[me.base()] {
+                match g.kind(me) {
                     Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if std && mods(me) == 0 => {
                         more |= !self.own[a.row()];
                         self.own[a.row()] = true;

@@ -378,7 +378,7 @@ impl G {
         }
         let l = self.trargs(self.trait_of(it), &a);
         let holds = l[0].base().is_row()
-            && match (self.deref(l[0]), self.tys[l[0].base()]) {
+            && match (self.deref(l[0]), self.kind(l[0])) {
                 (_, Tk::Proj(it, a)) if mods(l[0]) == 0 => {
                     self.is_hidden(it) || self.captured_in(it, a) != 0 || self.own_life_count(it) != 0
                 }

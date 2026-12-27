@@ -292,7 +292,7 @@ impl G {
             if t == Ty::NONE {
                 return;
             }
-            match g.tys[t.base()] {
+            match g.kind(t) {
                 Tk::Tuple(a) | Tk::App(_, a) => list(a, on, done),
                 Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) | Tk::Dyn(_, e, _) => {
                     walk(g, e, on, done)
@@ -425,7 +425,7 @@ impl G {
             return false;
         }
         let list = |a: List| self.list(a).iter().any(|t| self.unread(*t));
-        match self.tys[t.base()] {
+        match self.kind(t) {
             Tk::Closure(c, a) => self.clos[c].kind == CloKind::Unread || self.unread(a),
             Tk::App(_, a) | Tk::Tuple(a) => list(a),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) | Tk::Proj(_, e) => {
@@ -514,7 +514,7 @@ impl G {
     #[cold]
     fn opaque_says(&self, it: ATyId, a: Ty) -> Option<Ty> {
         let me = self.trargs(self.trait_of(it), &a)[0];
-        let Tk::Proj(o, own) = self.tys[me.base()] else {
+        let Tk::Proj(o, own) = self.kind(me) else {
             return None;
         };
         if mods(me) != 0 || !self.opaque(o) {
@@ -580,7 +580,7 @@ impl G {
             return None;
         }
         let me = self.trargs(self.trait_of(it), &a)[0];
-        let (0, Tk::Proj(of, whole)) = (mods(me), self.tys[me.base()]) else {
+        let (0, Tk::Proj(of, whole)) = (mods(me), self.kind(me)) else {
             return None;
         };
         if self.opaque(of) {
@@ -629,7 +629,7 @@ impl G {
         // `<M::Data as Yokeable>::Output`
         let mut within = a;
         for _ in 0..16 {
-            let Tk::Proj(i, x) = self.tys[within.base()] else {
+            let Tk::Proj(i, x) = self.kind(within) else {
                 break;
             };
             if mods(within) != 0 {
@@ -737,7 +737,7 @@ impl G {
     fn led(&self, mut t: Ty, env: &[Bound], depth: u32) -> Ty {
         for depth in depth..32 {
             t = self.told(t, env);
-            let (0, Tk::Proj(it, a)) = (mods(t), self.tys[t.base()]) else {
+            let (0, Tk::Proj(it, a)) = (mods(t), self.kind(t)) else {
                 break;
             };
             let Some(y) = self.type_by_impl(it, a, env, depth + 1) else {
@@ -754,7 +754,7 @@ impl G {
     #[cold]
     pub fn leads_to(&self, mut x: Ty, t: Ty, env: &[Bound], depth: u32) -> bool {
         for depth in depth..32 {
-            let (0, Tk::Proj(it, a)) = (mods(x), self.tys[x.base()]) else {
+            let (0, Tk::Proj(it, a)) = (mods(x), self.kind(x)) else {
                 return false;
             };
             let Some(y) = self.type_by_impl(it, a, env, depth + 1) else {

@@ -2061,7 +2061,7 @@ pub fn thin(g: &G, a: &Adt) {
                 },
             );
         }
-        if !matches!(g.tys[g.fields[a.f0 as usize].ty.base()], Tk::Array(..)) {
+        if !matches!(g.kind(g.fields[a.f0 as usize].ty), Tk::Array(..)) {
             fail(a.tok, "SIMD vector's only field must be an array");
         }
         return;

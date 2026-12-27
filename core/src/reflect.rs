@@ -131,7 +131,7 @@ impl G {
             return self
                 .list(a)
                 .iter()
-                .all(|x| matches!(self.tys[x.base()], Tk::Val(..)) || self.always(tr, *x, depth + 1));
+                .all(|x| matches!(self.kind(*x), Tk::Val(..)) || self.always(tr, *x, depth + 1));
         }
         let Some(s) = self.select(tr.expect_trait(), args, depth) else {
             return false;
@@ -147,7 +147,7 @@ impl G {
     }
     /// Is there a fn pointer in `t`?
     fn about_fns(&self, t: Ty) -> bool {
-        match self.tys[t.base()] {
+        match self.kind(t) {
             Tk::FnPtr(_, _) => true,
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::Dyn(_, e, _) => self.about_fns(e),
             Tk::Tuple(a) | Tk::App(_, a) => self.list(a).iter().any(|i| self.about_fns(*i)),
@@ -166,7 +166,7 @@ impl G {
                 return false;
             }
             let l = self.trargs(b.tr.expect_trait(), &b.args);
-            let from = matches!(self.tys[l[0].base()], Tk::Param(_)) as usize * (mods(l[0]) == 0) as usize;
+            let from = matches!(self.kind(l[0]), Tk::Param(_)) as usize * (mods(l[0]) == 0) as usize;
             if l[from..].iter().any(|t| self.hasv(*t)) {
                 return false;
             }
@@ -210,7 +210,7 @@ impl G {
     /// Is every parameter in `t` new, and nothing there a type that may have a lifetime that does not show?
     fn each_once(&self, t: Ty, seen: &mut [bool]) -> bool {
         let mut list = |a: List| self.list(a).iter().all(|i| self.each_once(*i, seen));
-        match self.tys[t.base()] {
+        match self.kind(t) {
             Tk::Param(i) => !std::mem::replace(&mut seen[i as usize], true),
             Tk::Dyn(..) | Tk::Proj(..) | Tk::FnPtr(_, _) => false,
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.each_once(e, seen),

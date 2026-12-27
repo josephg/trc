@@ -36,6 +36,12 @@ impl List {
     }
 }
 impl G {
+    /// What `t` is behind its pointers. It is not a local one.
+    #[inline(always)]
+    #[cfg_attr(debug_assertions, track_caller)]
+    pub fn kind(&self, t: Ty) -> Tk {
+        self.tys[t.base()]
+    }
     pub fn add_list(&self, l: &[Ty]) -> List {
         List { start: self.tylist.extend(l), n: l.len() as u32 }
     }
@@ -605,7 +611,7 @@ impl G {
     #[cold]
     fn of_base(&self, t: Ty) -> bool {
         let list = |a: List| self.list(a).iter().all(|t| self.of_base(*t));
-        match self.tys[t.base()] {
+        match self.kind(t) {
             Tk::Prim => true,
             Tk::Struct(a) | Tk::Enum(a) => a < self.base.adts,
             Tk::App(a, s) => a < self.base.adts && list(s),
@@ -619,7 +625,7 @@ impl G {
         if !self.hasv(t) {
             return t;
         }
-        let r = match self.tys[t.base()] {
+        let r = match self.kind(t) {
             Tk::Param(i) => args[i as usize],
             Tk::Array(e, n) => {
                 let e = self.subst(e, args);
@@ -685,7 +691,7 @@ impl G {
         if t.base() == from {
             return self.remod(to, mods(t));
         }
-        let r = match self.tys[t.base()] {
+        let r = match self.kind(t) {
             Tk::Array(e, n) => self.intern(Tk::Array(on(e), n)),
             Tk::Slice(e) => self.intern(Tk::Slice(on(e))),
             Tk::Ptr(e) => self.intern(Tk::Ptr(on(e))),
@@ -784,7 +790,7 @@ impl G {
     /// Does parameter `i` occur in `t`?
     pub fn occurs(&self, t: Ty, i: u32) -> bool {
         self.hasp(t)
-            && match self.tys[t.base()] {
+            && match self.kind(t) {
                 Tk::Param(j) => i == j,
                 Tk::Array(e, n) => self.occurs(e, i) || n.ty().is_some_and(|n| self.occurs(n, i)),
                 Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.occurs(e, i),
@@ -796,7 +802,7 @@ impl G {
     /// Does a parameter for which `f` holds occur in `t`, also in associated types?
     pub fn mentions(&self, t: Ty, f: &dyn Fn(u32) -> bool) -> bool {
         self.hasp(t)
-            && match self.tys[t.base()] {
+            && match self.kind(t) {
                 Tk::Param(j) => f(j),
                 Tk::Array(e, n) => self.mentions(e, f) || n.ty().is_some_and(|n| self.mentions(n, f)),
                 Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) | Tk::Proj(_, e) => self.mentions(e, f),
@@ -811,7 +817,7 @@ impl G {
     /// Does an associated type for which `f` holds occur in `t`?
     pub fn names_proj(&self, t: Ty, f: &dyn Fn(Ty) -> bool) -> bool {
         self.hasj(t)
-            && match self.tys[t.base()] {
+            && match self.kind(t) {
                 Tk::Proj(_, e) => f(t.base()) || self.names_proj(e, f),
                 Tk::Array(e, n) => self.names_proj(e, f) || n.ty().is_some_and(|n| self.names_proj(n, f)),
                 Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.names_proj(e, f),
@@ -823,7 +829,7 @@ impl G {
     /// Is there an associated type of an associated type in `t`, and so on, more than `n` times?
     pub fn projects(&self, t: Ty, n: u32) -> bool {
         self.hasj(t)
-            && match self.tys[t.base()] {
+            && match self.kind(t) {
                 Tk::Proj(_, e) => n == 0 || self.projects(e, n - 1),
                 Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.projects(e, n),
                 Tk::Tuple(a) | Tk::App(_, a) => self.list(a).iter().any(|e| self.projects(*e, n)),
@@ -836,7 +842,7 @@ impl G {
             return false;
         }
         let list = |a: List| self.list(a).iter().any(|t| self.has_closure(*t, c));
-        match self.tys[t.base()] {
+        match self.kind(t) {
             Tk::Closure(x, _) => x == c,
             Tk::App(_, a) | Tk::Tuple(a) => list(a),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.has_closure(e, c),

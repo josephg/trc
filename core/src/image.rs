@@ -594,7 +594,7 @@ fn opaque_impls(g: &G) -> Vec<(u32, u32)> {
     }
     let is_opaque = |i: &TImplId| {
         let x = &g.timpls[*i];
-        g.hasj(x.args) && matches!(g.tys[g.trargs(x.tr, &x.args)[0].base()], Tk::Proj(it, _) if g.opaque(it))
+        g.hasj(x.args) && matches!(g.kind(g.trargs(x.tr, &x.args)[0]), Tk::Proj(it, _) if g.opaque(it))
     };
     g.own_timpls().filter(is_opaque).map(|i| (i.bits(), 0)).collect()
 }

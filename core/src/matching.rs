@@ -315,7 +315,7 @@ impl Maker<'_, '_> {
     /// What `t: 'b` with the lifetimes `l` in it tells. Of `U::Item: 'b` that is nothing about `U`.
     fn lasts(&self, t: Ty, l: &[u32], b: u32, here: &mut Sig) {
         let g = self.g;
-        if mods(t) == 0 && matches!(g.tys[t.base()], Tk::Param(_) | Tk::Proj(..)) {
+        if mods(t) == 0 && matches!(g.kind(t), Tk::Param(_) | Tk::Proj(..)) {
             return here.types.push((t, b));
         }
         let o = g.opened(t);

@@ -95,7 +95,7 @@ fn endless(g: &G, a: &Adt, circle: &[Ty]) -> ! {
             fail(0, format!("reached the recursion limit finding the struct tail for `{}`", g.name(a.name)));
         }
     }
-    let id = |t: &Ty| match g.tys[t.base()] {
+    let id = |t: &Ty| match g.kind(*t) {
         Tk::Struct(i) | Tk::Enum(i) | Tk::App(i, ..) => Some(i),
         _ => None,
     };
@@ -158,7 +158,7 @@ impl Inside {
 pub fn endless_closure(g: &G, circle: &[Ty]) -> ! {
     let all: Vec<(CloId, Ty)> = circle
         .iter()
-        .filter_map(|t| match g.tys[t.base()] {
+        .filter_map(|t| match g.kind(*t) {
             Tk::Closure(c, a) => Some((c, a)),
             _ => None,
         })
@@ -252,7 +252,7 @@ impl G {
                 }
             }
             intr::FIXED => {
-                if t == t::STR || matches!(self.tys[t.base()], Tk::Slice(_)) && mods(t) == 0 {
+                if t == t::STR || matches!(self.kind(t), Tk::Slice(_)) && mods(t) == 0 {
                     0
                 } else {
                     self.layout(t).size as i64
@@ -303,7 +303,7 @@ impl G {
             &[]
         };
         let f = self.subst(self.fields[a.f0 as usize].ty, l);
-        if let Tk::Array(e, n) = self.tys[f.base()] {
+        if let Tk::Array(e, n) = self.kind(f) {
             Some((e, self.count(n) as u32))
         } else {
             None
@@ -330,7 +330,7 @@ impl G {
     /// The size of array `t`, which may be too big for `Layout`: then only its size may be asked for.
     #[cold]
     pub fn big_size(&self, t: Ty) -> u64 {
-        match self.tys[t.base()] {
+        match self.kind(t) {
             Tk::Array(e, n) if mods(t) == 0 => {
                 let z = self.big_size(e).saturating_mul(self.count(n));
                 if z >= (if self.pw == 8 { 1 << 61 } else { 1 << 31 }) {
@@ -349,7 +349,7 @@ impl G {
             if let Some(n) = known.get(&t) {
                 return *n;
             }
-            let n = match g.tys[t.base()] {
+            let n = match g.kind(t) {
                 _ if mods(t) != 0 => 8,
                 Tk::Array(e, n) => size(g, e, known).saturating_mul(g.count(n)),
                 Tk::App(..) | Tk::Struct(_) | Tk::Enum(_) | Tk::Tuple(..) | Tk::Closure(..) => g

@@ -209,7 +209,7 @@ impl Fx<'_> {
                 && refs
                 && (to == t::STR
                     || self.in_tree(
-                        match g.tys[to.base()] {
+                        match g.kind(to) {
                             Tk::Slice(e) if mods(to) == 0 => e,
                             _ => to,
                         },
@@ -268,7 +268,7 @@ impl Fx<'_> {
             let to = g.deref(ty).1;
             let el = if to == t::STR {
                 t::U8
-            } else if let (0, Tk::Slice(e)) = (mods(to), g.tys[to.base()]) {
+            } else if let (0, Tk::Slice(e)) = (mods(to), g.kind(to)) {
                 e
             } else {
                 let o = crate::ceval::obj(g, crate::ceval::inst(g, crate::ceval::CPAR, l[0]));

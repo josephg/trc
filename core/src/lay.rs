@@ -909,7 +909,7 @@ impl Fx<'_> {
     /// that the alias has. Of several it is a new one, which each of these outlives.
     fn captured(&mut self, t: Ty, alias: &Scope, w: &mut Laying) -> u32 {
         let g = self.g;
-        let Tk::Proj(it, _) = g.tys[t.base()] else {
+        let Tk::Proj(it, _) = g.kind(t) else {
             return UNKNOWN;
         };
         let start = g.atys[it].tok;
@@ -966,7 +966,7 @@ impl Fx<'_> {
         // What the trait is given, and then its associated types by their numbers.
         let one = o.parts.first().copied().unwrap_or(t::UNIT);
         let mut parts = g.tuple_of(one).to_vec();
-        let items = match g.tys[t.base()] {
+        let items = match g.kind(t) {
             Tk::Dyn(d, ..) => g.shape(d).1.to_vec(),
             _ => return Err("object without a shape"),
         };
@@ -1108,7 +1108,7 @@ impl Fx<'_> {
             lists.push((*t, out.l.split_off(from)));
         }
         let o = self.opened(t);
-        let stays = matches!(g.tys[t.base()],Tk::Proj(x,a)if x  ==  it  &&  mods(t) ==  0  && !(of_other  &&  self.is_of_other(it,a,&of)));
+        let stays = matches!(g.kind(t),Tk::Proj(x,a)if x  ==  it  &&  mods(t) ==  0  && !(of_other  &&  self.is_of_other(it,a,&of)));
         if o.open && stays {
             // It stays what it is: first its own lifetimes, then those of the trait, then those in the types.
             out.l.push(PROJ | out.tys.len() as u32);
@@ -1264,7 +1264,7 @@ impl Fx<'_> {
         }
         if fun.asyn {
             let mut p = Pat::default();
-            let future = g.tys[fun.ret.base()];
+            let future = g.kind(fun.ret);
             let gives = match future {
                 Tk::Proj(it, a) => {
                     let args = g.hidden_args(it, a);
@@ -1466,7 +1466,7 @@ impl Fx<'_> {
     fn say_by_bounds(&mut self, p: &mut Pat, asks: &[Ask]) {
         let g = self.g;
         for t in p.tys.clone() {
-            let Tk::Proj(it, a) = g.tys[t.base()] else {
+            let Tk::Proj(it, a) = g.kind(t) else {
                 continue;
             };
             if mods(t) != 0 || p.of.iter().any(|x| x.ty == t) || g.is_hidden(it) || g.atys[it].np != 0 {
@@ -1927,7 +1927,7 @@ pub(super) fn regions_in(p: &Pat) -> Vec<u32> {
 }
 /// Is it an associated type, as it is written?
 fn item_of(g: &G, t: Ty) -> bool {
-    mods(t) == 0 && matches!(g.tys[t.base()], Tk::Proj(..))
+    mods(t) == 0 && matches!(g.kind(t), Tk::Proj(..))
 }
 /// The lists of parameters and the `where`s that say what fn `fun`, whose parameters end at `end`, asks for, and those
 /// of its trait. Those of an impl are in its header.

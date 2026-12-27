@@ -274,7 +274,7 @@ impl G {
     }
     /// The fn of fn item type `t`, or else `FSPREAD`, which has no caller to tell of.
     pub fn tracked(&self, t: Ty) -> FnId {
-        match self.tys[t.base()] {
+        match self.kind(t) {
             Tk::FnDef(h, _) if mods(t) == 0 => h,
             _ => FSPREAD,
         }

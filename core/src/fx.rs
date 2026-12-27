@@ -4391,7 +4391,7 @@ impl<'g> Fx<'g> {
                     let (own_kind, own_inner) = if mods(ty) != 0 { self.der(ty) } else { (0, own) };
                     // `impl<T: ..> Tr for T` is for few, as fn pointers; `for &T` is for those whose `T` has it.
                     kind == own_kind
-                        && if matches!(g.tys[inner.base()], Tk::Param(_)) {
+                        && if matches!(g.kind(inner), Tk::Param(_)) {
                             kind > MUTREF || kind != 0 && self.implements_any(tr, own_inner)
                         } else {
                             list(inner) && (list(own_inner) || matches!(self.lk_any(own_inner), Lt::Array(..)))
@@ -4403,7 +4403,7 @@ impl<'g> Fx<'g> {
     }
     /// Is `own` a tuple of as many as the type `of` of an impl is?
     fn is_tuple_like(&self, of: Ty, own: Ty) -> bool {
-        match (self.g.tys[of.base()], self.lk_any(own)) {
+        match (self.g.kind(of), self.lk_any(own)) {
             (Tk::Tuple(of), Lt::Tuple(own)) => of.len() == own.len(),
             _ => false,
         }
@@ -4908,7 +4908,7 @@ impl<'g> Fx<'g> {
     /// Assumes what its trait says of the opaque associated type `t`.
     fn know_proj(&mut self, t: Ty) {
         let g = self.g;
-        let Tk::Proj(it, a) = g.tys[t.base()] else {
+        let Tk::Proj(it, a) = g.kind(t) else {
             return;
         };
         if (self.seenp.len() < 40 || self.nest < 2)
@@ -5756,7 +5756,7 @@ impl<'g> Fx<'g> {
             };
             for r in g.bounds.slice((t.b0 + t.ns) as usize, (t.nb - t.ns) as usize) {
                 // What a trait says of its own associated types is implied too.
-                if let Tk::Proj(it, a) = g.tys[g.bself(r).base()] {
+                if let Tk::Proj(it, a) = g.kind(g.bself(r)) {
                     if g.atys[it].of.is_trait(b.tr.expect_trait()) && self.own_split(it, a).0 == me {
                         continue;
                     }
@@ -6702,7 +6702,7 @@ impl<'g> Fx<'g> {
         if x.of.expect_trait() < g.base.traits {
             match (g.name(g.traits[x.of.expect_trait()].name), g.name(x.name)) {
                 ("FnOnce", "Output") => {
-                    if let (0, true, Tk::FnDef(f, _)) = (mods(me), !me.is_local(), g.tys[me.base()]) {
+                    if let (0, true, Tk::FnDef(f, _)) = (mods(me), !me.is_local(), g.kind(me)) {
                         name = g.name(g.fns[f].name).into();
                     }
                     return format!("expected `{name}` to return `{wanted}`, but it returns `{is}`");
@@ -7812,7 +7812,7 @@ impl<'g> Fx<'g> {
             }));
             l.iter().all(|x| !x.is_local())
         };
-        let r = match self.g.tys[t.base()] {
+        let r = match self.g.kind(t) {
             Tk::Param(i) => {
                 let v = self.ltl[(gv + i) as usize];
                 self.sh(v)
@@ -8398,7 +8398,7 @@ impl<'g> Fx<'g> {
     fn asks(&self, t: Ty) -> bool {
         let g = self.g;
         g.hasp(t)
-            && match g.tys[t.base()] {
+            && match g.kind(t) {
                 Tk::Proj(it, _) => !g.opaque(it),
                 Tk::App(_, a) | Tk::Tuple(a) => g.list(a).iter().any(|i| self.asks(*i)),
                 Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.asks(e),
@@ -8430,7 +8430,7 @@ impl<'g> Fx<'g> {
                 continue;
             }
             // Of one in another only the inner one is asked for: the outer one has no type to be of without it.
-            if let Tk::Proj(it, a) = g.tys[t.base()] {
+            if let Tk::Proj(it, a) = g.kind(t) {
                 if !self.asks(a) {
                     let (own, tr) = (self.own_split(it, a).0, g.trait_of(it));
                     let a = self.inst(own, gv as u32);
@@ -24870,7 +24870,7 @@ impl<'g> Fx<'g> {
         if self.is_param(t) {
             return d != 0 && self.env.iter().any(|b| b.tr == TraitId::at(d) && self.sh(b.args) == t);
         }
-        if let (0, false, Tk::Array(of, _)) = (mods(t), t.is_local(), self.g.tys[t.base()]) {
+        if let (0, false, Tk::Array(of, _)) = (mods(t), t.is_local(), self.g.kind(t)) {
             return self.const_drop(of);
         }
         mods(t) == 0

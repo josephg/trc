@@ -44,7 +44,7 @@ pub fn same_bounds(g: &'static G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
 
 /// A parameter that needs no size in type `a` needs none in the impl of `Drop` either.
 fn same_sizes(g: &G, a: AdtId, im: &TImpl) {
-    let Tk::App(_, s) = g.tys[im.args.base()] else {
+    let Tk::App(_, s) = g.kind(im.args) else {
         return;
     };
     if im.rlx == !0 || g.in_core(g.adts[a].module) {
@@ -238,7 +238,7 @@ pub fn occur(g: &G) {
             m != 0
         };
         let all = |a: List, inv| g.list(a).iter().fold(0, |m, t| m | of(g, seen, *t, inv));
-        match g.tys[t.base()] {
+        match g.kind(t) {
             Tk::Param(i) => 1 << i,
             Tk::App(d, a) if d >= g.base.adts && !inv => (0..a.len())
                 .filter(|i| seen[d.behind(g.base.adts) as usize] >> i & 1 != 0)

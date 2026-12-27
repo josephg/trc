@@ -1950,7 +1950,7 @@ impl crate::fx::Fx<'_> {
                 own.is_subset(&asked) || own.is_subset(&with_supers(g, asked))
             }
             // Another way to write an opaque type.
-            Some(_) => matches!(g.tys[f.ret.base()], Tk::Proj(..)),
+            Some(_) => matches!(g.kind(f.ret), Tk::Proj(..)),
             None => false,
         };
         if same {

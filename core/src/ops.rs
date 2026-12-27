@@ -694,7 +694,7 @@ impl<'g> Fx<'g> {
             // All objects have one head.
             let (g, mut l) = (self.g, self.g.impls_for(tr, self.head(t), || None));
             while let Some((_, im)) = l.next(g) {
-                if matches!(g.tys[g.trargs(tr, &im.args)[0].base()], Tk::Dyn(e, ..) if e == d) {
+                if matches!(g.kind(g.trargs(tr, &im.args)[0]), Tk::Dyn(e, ..) if e == d) {
                     return true;
                 }
             }

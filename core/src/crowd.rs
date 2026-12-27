@@ -119,7 +119,7 @@ impl Impls {
 }
 impl G {
     /// `head`; an associated type may be any type.
-    fn kind(&self, t: Ty) -> u32 {
+    fn crowd_key(&self, t: Ty) -> u32 {
         if mods(t) == 0 && matches!(self.tys[t], Tk::Proj(..)) {
             ANY
         } else {
@@ -251,7 +251,7 @@ impl G {
                 }
                 let first_new = new.iter().map(|it| it.tr).min();
                 for im in self.timpls.slice(TImplId::new(*impls), seen.1 - *impls) {
-                    let kind = self.kind(self.trargs(im.tr, &im.args)[0]);
+                    let kind = self.crowd_key(self.trargs(im.tr, &im.args)[0]);
                     if first_new.is_none_or(|first| im.tr < first) {
                         // A trait from below: what it has is found under its names.
                         let t = &self.traits[im.tr];
@@ -311,7 +311,7 @@ impl G {
         for im in self.all(&self.timpls).map(|i| &self.timpls[i]) {
             let from = own.partition_point(|x| x.0 < im.tr);
             for (_, (name, i)) in own[from..].iter().take_while(|x| x.0 == im.tr) {
-                out.push(((*name, self.kind(self.trargs(im.tr, &im.args)[0])), *i));
+                out.push(((*name, self.crowd_key(self.trargs(im.tr, &im.args)[0])), *i));
             }
         }
         out.sort_unstable();
@@ -408,7 +408,7 @@ impl G {
         while mods(t) != 0 {
             t = self.deref(t).1;
         }
-        self.kind(t)
+        self.crowd_key(t)
     }
     /// The impls that `overlaps` has to compare with impl `i`, of the crate: each pair once. `many`: this crate has
     /// many impls for all types.

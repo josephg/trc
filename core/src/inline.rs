@@ -2521,7 +2521,7 @@ impl Inl {
         // A fn or a closure that gets its arguments in a tuple.
         if m == FSPREAD {
             let t = g.tuple_of(l)[0];
-            return (match g.tys[t.base()] {
+            return (match g.kind(t) {
                 Tk::FnDef(h, _) => !g.fns[h].track,
                 Tk::Closure(..) => !g.lends(t),
                 _ => false,
@@ -2743,7 +2743,7 @@ impl Inl {
             return None;
         }
         let (t, o) = g.pair(Ty::of_bits(i.b));
-        match g.tys[t.base()] {
+        match g.kind(t) {
             Tk::Closure(c, a) if mods(t) == 0 && o == d && !g.lends(t) => Some((c, a)),
             _ => None,
         }

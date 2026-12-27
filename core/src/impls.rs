@@ -12,7 +12,7 @@ use crate::{
 
 /// The struct or enum that type `t` is, not a pointer to one.
 pub fn adt_no(g: &G, t: Ty) -> Option<AdtId> {
-    match g.tys[t.base()] {
+    match g.kind(t) {
         Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if mods(t) == 0 => Some(a),
         _ => None,
     }
@@ -27,14 +27,14 @@ fn orphan(g: &G, tr: TraitId, args: Ty, im: &Impl) {
         return;
     }
     let l = g.trargs(tr, &args);
-    let adt = |t: Ty| match g.tys[t.base()] {
+    let adt = |t: Ty| match g.kind(t) {
         Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => Some(a),
         _ => None,
     };
     if tr < NBT && !(neg && !g.in_core(*g.root)) && !adt(l[0]).is_some_and(|a| a < g.base.adts) {
         return;
     }
-    if g.is_auto(tr) && adt(l[0]).is_none() | (mods(l[0]) != 0) && !matches!(g.tys[l[0].base()], Tk::Param(_)) {
+    if g.is_auto(tr) && adt(l[0]).is_none() | (mods(l[0]) != 0) && !matches!(g.kind(l[0]), Tk::Param(_)) {
         fail(
             tk,
             format!(
@@ -93,7 +93,7 @@ fn orphan(g: &G, tr: TraitId, args: Ty, im: &Impl) {
             _ => {}
         }
     }
-    let of = match g.tys[l[0].base()] {
+    let of = match g.kind(l[0]) {
         Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) if mods(l[0]) == 0 => "types defined outside of the crate",
         Tk::Prim if mods(l[0]) == 0 && l[0] != t::UNIT && l[0] != t::NEVER => "primitive types",
         _ => "arbitrary types",
@@ -600,7 +600,7 @@ pub fn link_impl(g: &G, im: &Impl) {
 /// Fails if an impl of `tr` is for `ty` but not for all types of its kind. It may have more parameters, which its
 /// bounds settle: `T: Trait<Assoc = U>`.
 fn whole(g: &G, ty: Ty, np: u32, tk: u32, tr: &str) {
-    if let (0, Tk::App(_, s)) = (mods(ty), g.tys[ty.base()]) {
+    if let (0, Tk::App(_, s)) = (mods(ty), g.kind(ty)) {
         let l = g.list(s);
         if s.len() > np || l.iter().enumerate().any(|(i, t)| !t.is_param() || l[..i].contains(t)) {
             fail(tk, format!("`{tr}` impls cannot be specialized"));
@@ -634,7 +634,7 @@ fn hand_impl(g: &G, tr: TraitId, ty: Ty, im: &Impl) {
         return;
     }
     let name = g.name(g.traits[tr].name);
-    let (Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..), 0) = (g.tys[ty.base()], mods(ty)) else {
+    let (Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..), 0) = (g.kind(ty), mods(ty)) else {
         let msg = format!("the trait `{name}` cannot be implemented for this type");
         CompileError::new(im.ty_tok, msg)
             .with_code(206)
@@ -929,7 +929,7 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
     if object && matches!(g.tys[ty], Tk::Dyn(d, _, _) if g.shape(d).0.is_none()) {
         fail(im.ty_tok, "cannot define inherent `impl` for a dyn auto trait");
     }
-    if let Tk::Dyn(d, _, _) = g.tys[ty.base()] {
+    if let Tk::Dyn(d, _, _) = g.kind(ty) {
         if object && !own && g.shape(d).0.is_some_and(|tr| tr < g.base.traits) {
             fail(im.ty_tok, "cannot define inherent `impl` for a type outside of the crate where the type is defined");
         }
@@ -958,7 +958,7 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
             && !(own && matches!(g.tys[ty], Tk::Prim | Tk::Slice(_) | Tk::Array(..) | Tk::Tuple(..) | Tk::FnPtr(..)))
             && !object
     {
-        let named = matches!(g.tys[ty.base()], Tk::Param(_) | Tk::Proj(..));
+        let named = matches!(g.kind(ty), Tk::Param(_) | Tk::Proj(..));
         let what = if mods(ty) == 0 && named {
             "no nominal type found for inherent implementation"
         } else if g.writes("rustc_attrs") {
@@ -979,7 +979,7 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
     if fx.rlx != 0 {
         fx.sized_args(ty, &l, im.ty_tok, false);
     }
-    let has_args = matches!(g.tys[ty.base()], Tk::App(..));
+    let has_args = matches!(g.kind(ty), Tk::App(..));
     if (nb != 0 || has_args) && !g.items(im).iter().any(|x| dk(x.1) == d::FN) {
         g.no_fns.lock().unwrap().push((b0, nb as u32, ty, im.ty_tok));
     }

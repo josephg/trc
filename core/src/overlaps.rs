@@ -84,7 +84,7 @@ pub fn overlaps(g: &'static G, fx: &mut Fx) {
                 return;
             }
             if a.neg {
-                if let (0, Tk::Struct(d) | Tk::Enum(d) | Tk::App(d, ..)) = (mods(a.args), g.tys[a.args.base()]) {
+                if let (0, Tk::Struct(d) | Tk::Enum(d) | Tk::App(d, ..)) = (mods(a.args), g.kind(a.args)) {
                     same_bounds(g, fx, &g.adts[d], &a);
                 }
             }

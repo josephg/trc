@@ -55,7 +55,7 @@ impl Fx<'_> {
     /// The same of a closure or an async block itself. `whole`: it is not only dropped.
     fn uses_captured(&mut self, t: Ty, whole: bool) -> bool {
         let g = self.g;
-        let Tk::Closure(c, _) = g.tys[t.base()] else {
+        let Tk::Closure(c, _) = g.kind(t) else {
             return false;
         };
         if whole {
@@ -362,7 +362,7 @@ fn reach(
             out.push(how);
         }
         // The lifetimes of a `T::Item<'a>`: with `type Item<'a, 'b>: 'a` only those that outlive `'a`.
-        let held = match g.tys[t.base()] {
+        let held = match g.kind(t) {
             Tk::Proj(it, _) if o.n != 0 => held_in(g, it),
             _ => vec![],
         };
@@ -381,7 +381,7 @@ fn reach(
             return;
         }
     }
-    let how = match g.tys[t.base()] {
+    let how = match g.kind(t) {
         _ if mods(t) != 0 => through(0),
         Tk::Dyn(..) | Tk::Proj(..) => through(ALL),
         Tk::FnPtr(..) | Tk::Ptr(_) | Tk::Array(_, Len::ZERO) => through(0),
