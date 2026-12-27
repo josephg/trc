@@ -1862,7 +1862,7 @@ impl Fx<'_> {
         Some(Ask {
             said: None,
             of_items: vec![],
-            who: a.who,
+            who: self.g.subst(sup.who, &types),
             tr: sup.tr,
             lifes: sup.lifes.iter().map(|x| life(*x)).collect::<Option<_>>()?,
             types: sup.types.iter().map(|t| self.g.subst(*t, &types)).collect(),
@@ -1994,9 +1994,7 @@ impl Fx<'_> {
         let (Some(has), Some(said)) = (has, self.known_item(it)) else {
             return vec![];
         };
-        said.iter()
-            .filter_map(|a| Some(Ask { who: t, ..self.ask_of(a, &has)? }))
-            .collect()
+        said.iter().filter_map(|a| self.ask_of(a, &has)).collect()
     }
     /// The lifetimes in the types of the fields of `a`, in the order of `G::fields` from `Adt::f0` on.
     /// That of a tuple struct or variant as a fn, see `G::ctor_fn`: it takes its fields.

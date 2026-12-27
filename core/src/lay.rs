@@ -108,6 +108,8 @@ struct Laying {
     /// What `Self` is, where no header of an impl says it: a struct with its own parameters; in a body what the
     /// signature says.
     itself: Option<Pat>,
+    /// In the bounds of an associated type: that, and the lifetimes it has.
+    item: Option<(Ty, Vec<u32>)>,
     im: Option<usize>,
     /// How many items that the impl gives are around what is laid out.
     deep: u32,
@@ -139,6 +141,7 @@ impl Laying {
             result: None,
             this: None,
             itself: None,
+            item: None,
             im,
             deep: 0,
             late: vec![],
@@ -717,6 +720,10 @@ impl Fx<'_> {
     ) -> Result<(), Gap> {
         let g = self.g;
         let Some(Node::Type { of, .. }) = tree.node() else {
+            if w.item.as_ref().is_some_and(|x| x.0 == t) {
+                self.lay_item_itself(w, out);
+                return Ok(());
+            }
             // Only its defaults may name one.
             return if g.life_slots(t) == 0 {
                 self.unknown(t, &mut out.l, &mut out.tys);
@@ -1772,6 +1779,8 @@ impl Fx<'_> {
         if let Some(tree) = &x.tree {
             let inner = Scope::within(scope, lifes.clone(), scope.binds);
             self.lay(x.ty, tree, &inner, w.unsaid, w, &mut p)?;
+        } else if w.item.as_ref().is_some_and(|item| item.0 == x.ty) {
+            self.lay_item_itself(w, &mut p);
         }
         Ok((p, lifes))
     }
@@ -2166,7 +2175,8 @@ impl Fx<'_> {
             });
             self.gat = a.gt & !GC;
         }
-        let demands = self.demands_by(|fx| fx.demands_of(ITSELF, a.tok + 1));
+        let itself = self.item_itself(it);
+        let demands = self.demands_by(|fx| fx.demands_of(itself, a.tok + 1));
         let demands = demands.ok_or("the bounds of an associated type not read")?;
         self.start_record(&[], None);
         let (mut w, mut lifes) = self.in_trait(tr);
@@ -2174,12 +2184,39 @@ impl Fx<'_> {
         if list != 0 {
             w.number(own_lifes(g, list).into_iter().map(Life::Named), &mut lifes);
         }
+        // Its own lifetimes, then those of its trait, as in `Slots`.
+        let around = g.lifes_of(g.traits[tr].lt).len() as u32;
+        let own = around + 1..=around + g.own_life_count(it);
+        w.item = Some((itself, own.chain(1..=around).collect()));
         let mut said = self.lay_demands(&demands, &Scope::of(lifes), &mut w)?;
         let mut around = self.trait_laid(tr).said.asks.clone();
         around.extend(w.of.take());
         self.fill_said(&mut said, &around);
-        said.asks.iter_mut().filter(|a| a.who == ITSELF).for_each(|a| a.who = Ty::NONE);
         Ok(said.asks)
+    }
+    /// The associated type whose bounds are laid out, which has no text in them.
+    fn lay_item_itself(&mut self, w: &Laying, out: &mut Pat) {
+        let Some((t, own)) = &w.item else { return };
+        let at = out.l.len();
+        self.unknown(*t, &mut out.l, &mut out.tys);
+        let mut own = own.iter();
+        for x in out.l[at..].iter_mut().filter(|x| **x == UNKNOWN) {
+            *x = own.next().copied().unwrap_or(UNKNOWN);
+        }
+    }
+    /// The associated type `it` as its trait sees it: `<Self as Tr<T>>::Item<U>`. What `known_item` says is of that, or
+    /// of what is in it, as in `type Item: Iterator<Item: Copy>`.
+    pub(super) fn item_itself(&mut self, it: ATyId) -> Ty {
+        let g = self.g;
+        let tr = g.trait_of(it);
+        let mut args = self.identity(tr);
+        if g.atys[it].np != 0 {
+            let first = g.traits[tr].np;
+            let own: Vec<Ty> = (first..first + g.atys[it].np).map(Ty::param).collect();
+            let own = g.intern_tuple(&own);
+            args = g.intern_tuple(&[args, own]);
+        }
+        g.intern(Tk::Proj(it, args))
     }
     /// The default of parameter `i` of trait `tr`, of which `Self` is none.
     pub(super) fn known_default_of_trait(&mut self, tr: TraitId, i: u32) -> Option<Rc<Pat>> {

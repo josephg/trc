@@ -2067,7 +2067,8 @@ impl Maker<'_, '_> {
             return None;
         }
         let known = self.fx.known_item(me)?;
-        let mut asks = known.iter().filter(|a| a.tr == tr);
+        let itself = self.fx.item_itself(me);
+        let mut asks = known.iter().filter(|a| a.who == itself && a.tr == tr);
         let (Some(ask), None) = (asks.next(), asks.next()) else {
             return None;
         };
@@ -2094,8 +2095,12 @@ impl Maker<'_, '_> {
         let (any, mut p, t) = match bounds.iter().find(|b| b.tr == Asks::item(it)) {
             Some(b) => {
                 let t = g.tuple_of(b.args)[1];
+                let itself = self.fx.item_itself(me);
                 let said = self.fx.known_item(me).and_then(|l| {
-                    let mut items = l.iter().flat_map(|a| a.items.iter().map(move |x| (a, x)));
+                    let mut items = l
+                        .iter()
+                        .filter(|a| a.who == itself)
+                        .flat_map(|a| a.items.iter().map(move |x| (a, x)));
                     items.find(|(_, x)| x.0 == name).map(|(a, x)| (a.lifes.clone(), x.1.clone()))
                 });
                 let (any, said) = said.unzip();
@@ -2161,10 +2166,9 @@ impl Maker<'_, '_> {
         let g = self.g;
         let asks = self.fx.known_item(me)?;
         let tr = g.trait_of(me);
-        let who = g.intern(Tk::Proj(me, self.fx.identity(tr)));
-        let mut p = asks
-            .iter()
-            .find_map(|a| self.fx.item_above(&Ask { who, ..a.clone() }, name, 0))?;
+        let who = self.fx.item_itself(me);
+        let mut own = asks.iter().filter(|a| a.who == who);
+        let mut p = own.find_map(|a| self.fx.item_above(a, name, 0))?;
         let around = g.lifes_of(g.traits[tr].lt).len() as u32;
         let own: Vec<u32> = (around + 1..).take(g.own_life_count(me) as usize).chain(1..=around).collect();
         for i in 0..p.l.len() {
@@ -5298,9 +5302,7 @@ impl Maker<'_, '_> {
         let (Some(has), Some(said)) = (has, self.fx.known_item(it)) else {
             return vec![];
         };
-        said.iter()
-            .filter_map(|a| Some(Ask { who: t, ..self.fx.ask_of(a, &has)? }))
-            .collect()
+        said.iter().filter_map(|a| self.fx.ask_of(a, &has)).collect()
     }
     /// What the bound `Fn(..)` of the parameter `t` takes.
     fn asks_of(&mut self, t: Ty) -> Vec<Ty> {
