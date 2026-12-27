@@ -484,9 +484,10 @@ fn tables(g: &G, nsym: usize) -> Vec<(*mut u8, usize)> {
         t(&g.lib_impls, g.lib_impls.len()),
         t(&g.impl_links, g.timpls.len()),
         t(&g.item_links, g.titems.len()),
+        t(&g.states, g.states.len()),
     ]
 }
-const NAMES: [&str; 41] = [
+const NAMES: [&str; 42] = [
     "modules",
     "globs",
     "adts",
@@ -524,13 +525,14 @@ const NAMES: [&str; 41] = [
     "impls",
     "impl links",
     "item links",
+    "states",
     "text",
     "tokens",
     "side",
     "natures",
 ];
 /// Behind the tables: text, tokens, their side words, `Syms::blocks`.
-const TEXT: usize = 37;
+const TEXT: usize = 38;
 /// `Syms::names`, which the lexer adds to, and `G::patsym`, whose marks it reads.
 const SYMS: usize = 29;
 const MARKS: usize = 28;
