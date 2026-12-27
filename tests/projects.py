@@ -113,6 +113,11 @@ PROJECTS = {
         ("names", "bin", ["other"], 'fn main() { println!("{}", 5u32 == other::V(5)); }', "true"),
         ("not", "bin", ["other", "near"], 'fn main() { assert_eq!(near::some().iter().sum::<u32>(), (0..1000).sum()); println!("same"); }', "same"),
     ],
+    # `Self::L { .. }` in an impl of a trait: whether that is a variant was asked with a number that is no type. Alone nothing was found; here it was read far behind the table of types (clap, nu-ansi-term).
+    "variants": [
+        ("near", "lib", [], "pub enum E<S> { T, L { u: S } }\nimpl<S: Clone> Clone for E<S> { fn clone(&self) -> Self { match self { Self::L { u } => Self::L { u: u.clone() }, Self::T => Self::T } } }", None),
+        ("clones", "bin", ["near"], 'use near::E; struct W(E<u32>); trait Make { type Out; fn make(&self) -> Self::Out; } struct P { x: u32 }\nimpl Make for W { type Out = P; fn make(&self) -> P { match self.0.clone() { E::L { u } => Self::Out { x: u }, E::T => Self::Out { x: 0 } } } }\nfn main() { println!("{}", W(E::L { u: 5 }).make().x); }', "5"),
+    ],
 }
 
 

@@ -16415,7 +16415,7 @@ impl<'g> Fx<'g> {
             true
         };
         behind && self.own != NONE && !self.nostruct && {
-            let t = self.tdef(self.self_ty);
+            let t = di(self.tdef(self.self_ty)) as u32;
             self.assoc(t, self.peek(1).payload()) == 0
         }
     }
