@@ -130,7 +130,7 @@ def main():
     send_crates()
     send_tools()
     print(f"base {base[:8]}, new {new[:8]}, on {HOST}", flush=True)
-    # LATER=1 creep.py: behind all others in the line of that machine, see tools/turn.sh.
+    # LATER=1 creep.py: behind all others in the line of that machine, see tools/turn.py.
     later = "LATER=1 " if os.environ.get("LATER") else ""
     command = f"cd ~/src/derust && {later}./quiet timeout {SECONDS} python3 target/realcost/creeprun.py {' '.join(compilers)} {args.n}"
     done = subprocess.run(["ssh", HOST, command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
