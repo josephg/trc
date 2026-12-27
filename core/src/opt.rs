@@ -1,6 +1,7 @@
 //! What makes programs faster and can be switched on and off, and the numbers for divisions by a constant.
 
-/// How much time to spend on faster programs, `-C opt-level`: 0, `quick` (also 1, 2 and 3, and `-O`), and `max`.
+/// How much time to spend on faster programs, `-C opt-level`: 0, `quick` (also 1, 2, `s` and `z`), and `max` (also 3
+/// and `-O`).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Level {
     None,
@@ -9,12 +10,12 @@ pub enum Level {
     Max,
 }
 impl Level {
-    /// Numbers are as in rustc, whose highest is for release builds: these stay quick to make.
+    /// Numbers as in rustc: its highest is what `-O` and cargo's release builds ask for.
     pub fn of(name: &str) -> Option<Level> {
         Some(match name {
             "0" => Level::None,
-            "1" | "2" | "3" | "s" | "z" | "quick" => Level::Quick,
-            "max" => Level::Max,
+            "1" | "2" | "s" | "z" | "quick" => Level::Quick,
+            "3" | "max" => Level::Max,
             _ => return None,
         })
     }
@@ -199,7 +200,8 @@ fn magic_divides() {
 fn levels() {
     let on = |n: &str| Opt::level(Level::of(n).unwrap()).on;
     assert_eq!(on("0") & (INLINE | FLOATS), FLOATS);
-    assert_eq!(on("quick"), on("3"));
+    assert_eq!(on("quick"), on("2"));
+    assert_eq!(on("max"), on("3"));
     assert_eq!(on("max") & on("quick"), on("quick"));
     assert!(Level::of("4").is_none());
 }
