@@ -290,9 +290,14 @@ fn taken_for_granted(g: &G, b: &Ir, sized: bool, wrong: &mut Vec<String>) {
     }
     for (p, i) in b.insts.iter().enumerate() {
         // `n` bytes at `r` + `off` are copied or filled. Of single loads and stores nothing can be said: `transmute`
-        // and the like have branches for values of other sizes, which are never taken.
+        // and the like have branches for values of other sizes, which are never taken. Copies have a mark there.
         let within = |wrong: &mut Vec<String>, r: Ref, off: u32, n: u64| {
-            if sized && r != NOREF && rk(r) == ADDR && room(ri(r)).is_some_and(|m| off as u64 + n > m) {
+            if sized
+                && i.b & PAST == 0
+                && r != NOREF
+                && rk(r) == ADDR
+                && room(ri(r)).is_some_and(|m| off as u64 + n > m)
+            {
                 wrong.push(format!("%{p}: {n} bytes at l{} + {off}, which is not as long", ri(r)));
             }
         };
