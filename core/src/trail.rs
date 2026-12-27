@@ -1137,6 +1137,17 @@ impl Fx<'_> {
         self.tl.put(Give, 1, tk, n, from);
         self.tl.made(n, tk);
     }
+    /// `&raw const place` and `&raw mut place`, which are of type `w`: the pointer keeps the lifetimes in the place.
+    pub(super) fn tl_raw_lent(&mut self, place: u32, amp: u32, w: Ty) {
+        let ty = self.sh(self.der(w).1);
+        self.tl.val = NONE;
+        if ty < t::NPRIM || ty == NONE || ty & LOCAL != 0 || self.g.life_slots(ty) == 0 {
+            return;
+        }
+        let r = self.ptr_to(ty, if self.der(w).0 == MPTR { MUTREF } else { REF });
+        self.tl.point(place, amp, r);
+        self.tl_raw(w);
+    }
     /// Nobody uses the value read last. If it is a struct, the bounds of that must hold all the same.
     pub(super) fn tl_unused(&mut self) {
         let v = std::mem::replace(&mut self.tl.val, NONE);
@@ -1365,7 +1376,7 @@ impl Fx<'_> {
         {
             let recv = self.tl.recv;
             let (brief, came) = (recv != NONE && self.ends_soon(recv, was.ty(), by == MUTREF), self.tl_came());
-            if brief || came || self.nd(was.ty()) && !self.lasts(by) {
+            if brief || came || self.nd(was.ty()) && !self.lasts(by, was.ty()) {
                 let tk = if came && !(recv < self.tl.came.1 && self.g.tok(recv) & 63 == k::LP) {
                     self.tl.came.1
                 } else if recv != NONE {
@@ -1448,8 +1459,8 @@ impl Fx<'_> {
     /// Is the receiver a constant that is there for ever? Its type may need drop where this value does not, as `None`
     /// of an `Option<String>`.
     #[cold]
-    fn lasts(&mut self, by: u32) -> bool {
-        by == REF && self.tl.recv != NONE && self.lasting_recv(self.tl.recv)
+    fn lasts(&mut self, by: u32, ty: Ty) -> bool {
+        by == REF && self.tl.recv != NONE && self.lasting_recv(self.tl.recv, ty)
     }
     /// Is what the method whose name was read last is called of the result of a call of which nothing was noted?
     fn tl_came(&self) -> bool {
@@ -1461,7 +1472,7 @@ impl Fx<'_> {
         let n = self.tl.val;
         // Constants and what is made of them are there for ever.
         let made = by == MUTREF
-            || self.nd(was) && !self.lasts(by)
+            || self.nd(was) && !self.lasts(by, was)
             || self.tl_came()
             || self.tl.calls.last().is_some_and(|c| {
                 c.to == n
@@ -1485,7 +1496,7 @@ impl Fx<'_> {
         }
         // Nothing is in a `[]`, which is there for ever.
         let empty = matches!(self.lk_any(self.tl.nodes[n as usize].ty), Lt::Array(_, 0));
-        if !empty && (made || array && !self.lasts(by) || self.tl.holds_local(n)) {
+        if !empty && (made || array && !self.lasts(by, was) || self.tl.holds_local(n)) {
             if let Some(e) = self.tl.l.last().filter(|e| e.k == Lend) {
                 let of = e.ty;
                 self.tl.passing(of);

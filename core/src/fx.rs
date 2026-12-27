@@ -12127,6 +12127,7 @@ impl<'g> Fx<'g> {
                 } else {
                     NONE
                 };
+                let place = self.tl.pend.filter(|_| raw).map(|p| p.node);
                 if self.tl_on {
                     self.tl_val(e);
                     if self.sh(e.ty()) == t::NEVER {
@@ -12205,7 +12206,10 @@ impl<'g> Fx<'g> {
                     v,
                 );
                 if self.tl_on {
-                    self.tl.point(if raw { NONE } else { n }, amp, r.ty());
+                    match place {
+                        Some(place) => self.tl_raw_lent(place, amp, r.ty()),
+                        None => self.tl.point(if raw { NONE } else { n }, amp, r.ty()),
+                    }
                     if !raw && self.tl.passes(n) && !self.lasting(q, m) {
                         if if DR { ext } else { self.tl_extended(amp) } {
                             self.tl.lasts(n)
