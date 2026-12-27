@@ -9292,7 +9292,8 @@ impl<'g> Fx<'g> {
             .collect();
         let psc = std::mem::replace(&mut self.psc, psc);
         let saying = self.trees.hush();
-        let save = (self.p, self.module, self.self_ty, self.half, self.halfo);
+        // The list that leaves them out may end in a `>>=`, and they have lists of their own.
+        let save = (self.p, self.module, self.self_ty, self.half, self.halfo, self.eqp);
         (self.module, self.self_ty, self.half, self.halfo) = (module, Ty::NONE, false, false);
         let dfl = std::mem::replace(&mut self.dfl, (gt, 0));
         // An `impl Trait` is not allowed there, whoever leaves the argument out.
@@ -9321,7 +9322,7 @@ impl<'g> Fx<'g> {
         (self.marking, self.slo.rec) = marks;
         self.trees.go_on(saying);
         (self.dfl, self.impls) = (dfl, impls);
-        (self.p, self.module, self.self_ty, self.half, self.halfo) = save;
+        (self.p, self.module, self.self_ty, self.half, self.halfo, self.eqp) = save;
         self.psc = psc;
     }
     /// Brings the parameters of up to two generic parameter lists into scope, in a trait after `Self`.
@@ -20284,9 +20285,26 @@ impl<'g> Fx<'g> {
         self.bind(ok);
         end
     }
+    /// Goes over the generic arguments at the cursor, in the pattern at `from`: with `None::<u8>=x` to the `>=`, of
+    /// which only the `=` is left then. Says whether there were some.
+    fn past_arguments(&mut self, from: u32) -> bool {
+        let q = self.p;
+        // Behind a name there is a `::` in front of them, and else it is no pattern: that is told by who reads it.
+        if !matches!(self.t(), k::LT | k::SHL) || q != from && self.g.tok(q - 1).kind() == k::IDENT {
+            return false;
+        }
+        self.p = self.g.skip_angles(q);
+        if matches!(self.t(), k::GE | k::SHREQ) {
+            self.eqp = self.p;
+        }
+        true
+    }
     fn skip_to(&mut self, t: u32) {
         let (from, mut path) = (self.p, false);
         loop {
+            if self.past_arguments(from) && t == k::EQ && self.at_eq() {
+                return;
+            }
             let x = self.t();
             if x == t {
                 return;
@@ -22487,7 +22505,10 @@ impl<'g> Fx<'g> {
         if simple {
             self.p = q + 1;
         } else {
-            while !matches!(self.t(), k::EQ | k::COLON | k::SEMI) {
+            while !(self.at_eq() || matches!(self.t(), k::COLON | k::SEMI)) {
+                if self.past_arguments(pat) {
+                    continue;
+                }
                 if matches!(self.t().kind(), k::LP | k::LC | k::LB) {
                     self.p += self.t().payload();
                 } else if matches!(self.t().kind(), k::EOF | k::RC) {
@@ -23039,6 +23060,14 @@ impl<'g> Fx<'g> {
         // To the `:` before a type, behind which the `=` may be a part of `>=`.
         while !matches!(self.g.tok(q), k::EQ | k::COLON) {
             let t = self.g.tok(q);
+            if t == k::LT {
+                // Behind generic arguments it may be, too.
+                q = self.g.skip_angles(q);
+                if matches!(self.g.tok(q), k::GE | k::SHREQ) {
+                    break;
+                }
+                continue;
+            }
             if t == k::OR {
                 self.err("`let` bindings require top-level or-patterns in parentheses");
             }
