@@ -960,6 +960,10 @@ impl Fx<'_> {
     /// A block of constants, of which the last is its value.
     fn prom_block(&mut self, q: u32) -> Option<u32> {
         let end = q + (self.g.tok(q) >> 6);
+        // An item: a `#[derive]` of it was dealt with when that was read.
+        if self.g.tok(q + 1) & 63 == k::HASH {
+            return None;
+        }
         let ns = std::mem::replace(&mut self.nostruct, false);
         let mut e = self.prom_expr(q + 1);
         while let Some(q) = e.filter(|q| self.g.tok(*q) == k::SEMI) {

@@ -172,7 +172,7 @@ impl Maker<'_, '_> {
                 && (!here.asks.iter().any(|x| x.who == a.of[0].ty && x.tr == a.tr)
                     || !self.known_otherwise(a.of[0].ty, a.tr))
             {
-                self.by_ask(s, here, a.tr, &a.lifes, &a.of, tk)
+                self.by_ask(s, here, a.tr, &a.lifes, &a.of, tk);
             };
         };
         let Some(head) = self.fx.known_needs(im) else {

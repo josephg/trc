@@ -4424,7 +4424,7 @@ impl Fx<'_> {
     }
     /// What the trait of the associated type `t` declares of it, as `type Mt: Im<'s, Self::To>`, by the bound among
     /// `asks` that says of which trait it is.
-    fn declared_among(&mut self, asks: &[Ask], t: Ty) -> Vec<Ask> {
+    pub(super) fn declared_among(&mut self, asks: &[Ask], t: Ty) -> Vec<Ask> {
         let g = self.g;
         let (0, Tk::Proj(it, args)) = (mods(t), g.tys[(t & BASE) as usize]) else {
             return vec![];
@@ -4441,6 +4441,8 @@ impl Fx<'_> {
                 self.above(a, tr, 0)
             }
         });
+        // `<T::Out as Bo<'p>>::Any` where only the trait of `T` says that `Out` is a `Bo<'p>`.
+        let has = has.or_else(|| self.declared_among(asks, who).into_iter().find(|a| a.tr == tr));
         let (Some(has), Some(said)) = (has, self.known_item(it)) else {
             return vec![];
         };
