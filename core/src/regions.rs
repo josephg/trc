@@ -4379,8 +4379,26 @@ impl Maker<'_, '_> {
             let fresh = gat.iter().enumerate().filter(|x| !named(x.0));
             any = fresh.map(|(i, x)| (BOUND + 1 + i as u32, *x)).collect();
         }
+        // `F: Files<'f, Id = I>` where `I` stands for `<F as Files<'f>>::Id` itself, which no impl tells: its slots are
+        // these.
+        let still = matches!(g.tys[(is.ty & BASE) as usize], Tk::Proj(x, _) if mods(is.ty) == 0 && x == it);
+        let held = |of: &[Full]| {
+            [&gat[..], &lifes]
+                .into_iter()
+                .chain(of.iter().map(|x| &x.l[..]))
+                .flatten()
+                .copied()
+                .collect()
+        };
         let Some(mut l) = of
-            .and_then(|of| self.project(s, it, &lifes, &gat, &of))
+            .and_then(|of| self.project(s, it, &lifes, &gat, &of).or_else(|| still.then(|| held(&of))))
+            .map(|mut l: Vec<u32>| {
+                // What the types of the trait hold counts only if the slots do.
+                if still {
+                    l.truncate(is.l.len());
+                }
+                l
+            })
             .filter(|l| l.len() == is.l.len())
         else {
             return s.lose([b.args, is.ty]);
