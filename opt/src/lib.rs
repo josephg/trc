@@ -9,6 +9,7 @@ pub mod allocate;
 pub mod allocated;
 pub mod build;
 pub mod choice;
+pub mod copies;
 pub mod copy;
 pub mod division;
 pub mod entity;
@@ -29,7 +30,7 @@ pub mod x64;
 
 /// All stages between the body as it comes and the last one, which knows the processor.
 pub fn optimise(f: &func::Func) -> func::Func {
-    let f = values::simplify(f);
+    let f = copies::forward(&values::simplify(f));
     let f = memory::promote(&f);
     let f = tail::to_loops(&f).unwrap_or(f);
     let f = values::simplify(&f);
@@ -37,6 +38,6 @@ pub fn optimise(f: &func::Func) -> func::Func {
     let f = loops::shape(&ranges::decide(&f));
     let f = ranges::decide(&known::reuse(&f));
     let f = choice::choose(&f);
-    let f = known::reuse(&f);
+    let f = copies::forward(&known::reuse(&f));
     switch::tables(values::align(&f))
 }

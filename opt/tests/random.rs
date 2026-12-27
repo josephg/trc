@@ -3,6 +3,7 @@ use derust_opt::{
     allocate::{allocate, Machine},
     allocated::check as check_allocation,
     choice::choose,
+    copies::forward,
     func::*,
     graph::Graph,
     interp::{run, Outcome, World, MEMORY},
@@ -107,8 +108,10 @@ fn stages_change_nothing() {
         assert!(verify(&f).is_empty(), "seed {seed}: {:?}\n{f}", verify(&f));
         let simple = simplify(&f);
         check("simplify", seed, &f, &simple);
-        let values = promote(&simple);
-        check("promote", seed, &simple, &values);
+        let copied = forward(&simple);
+        check("forward", seed, &simple, &copied);
+        let values = promote(&copied);
+        check("promote", seed, &copied, &values);
         let end = simplify(&values);
         check("simplify again", seed, &values, &end);
         let decided = decide(&end);
@@ -121,7 +124,9 @@ fn stages_change_nothing() {
         check("reuse", seed, &chosen, &once);
         let end = reuse(&once);
         check("reuse again", seed, &once, &end);
-        let end = tables(end);
+        let fewer = forward(&end);
+        check("forward again", seed, &end, &fewer);
+        let end = tables(fewer);
         check("tables", seed, &once, &end);
         for f in [&f, &end] {
             allocates(seed, f);

@@ -19,28 +19,42 @@ const FACTS: usize = 128;
 
 /// What an address leads to.
 #[derive(Clone, Copy, PartialEq)]
-enum Root {
+pub enum Root {
     Slot(Slot),
     Symbol(Symbol),
     Unknown,
 }
 /// What a step may write.
 #[derive(Clone, Copy)]
-enum Writes {
+pub enum Writes {
     At(Place, u32),
     /// Whatever others know the address of.
     Shared,
 }
-struct Memory<'a> {
+pub struct Memory<'a> {
     f: &'a Func,
-    graph: Graph,
+    pub graph: Graph,
     /// Slots whose addresses somebody else may know.
-    shared: Table<Slot, bool>,
+    pub shared: Table<Slot, bool>,
     /// What each block may write.
-    writes: Table<Block, Vec<Writes>>,
+    pub writes: Table<Block, Vec<Writes>>,
 }
-impl Memory<'_> {
-    fn root(&self, v: Value) -> Root {
+impl<'a> Memory<'a> {
+    pub fn of(f: &'a Func) -> Self {
+        let graph = Graph::of(f);
+        let mut m = Memory {
+            shared: shared(f, &graph),
+            graph,
+            f,
+            writes: Table::filled(f.blocks.len(), vec![]),
+        };
+        for &b in &m.graph.order {
+            let l = f.blocks[b].steps.iter().filter_map(|s| m.written(&s.effect)).collect();
+            m.writes[b] = l;
+        }
+        m
+    }
+    pub fn root(&self, v: Value) -> Root {
         match self.f.values[v].def {
             Def::Pure(Pure::SlotAddress(s, _)) => Root::Slot(s),
             Def::Pure(Pure::SymbolAddress(s, _) | Pure::ThreadAddress(s)) => Root::Symbol(s),
@@ -52,11 +66,11 @@ impl Memory<'_> {
             _ => Root::Unknown,
         }
     }
-    fn is_own(&self, r: Root) -> bool {
+    pub fn is_own(&self, r: Root) -> bool {
         matches!(r, Root::Slot(s) if !self.shared[s])
     }
     /// Can these two have a byte in common?
-    fn meet(&self, a: Place, a_bytes: u32, b: Place, b_bytes: u32) -> bool {
+    pub fn meet(&self, a: Place, a_bytes: u32, b: Place, b_bytes: u32) -> bool {
         if a.base == b.base {
             let (x, y) = (a.offset as i64, b.offset as i64);
             return x < y + b_bytes as i64 && y < x + a_bytes as i64;
@@ -68,12 +82,16 @@ impl Memory<'_> {
         }
     }
     fn spoils(&self, w: &Writes, fact: &Fact) -> bool {
+        self.touches(w, fact.place, self.f.type_of(fact.value).bytes())
+    }
+    /// May that write to one of the `bytes` at `p`?
+    pub fn touches(&self, w: &Writes, p: Place, bytes: u32) -> bool {
         match w {
-            Writes::At(p, bytes) => self.meet(*p, *bytes, fact.place, self.f.type_of(fact.value).bytes()),
-            Writes::Shared => !self.is_own(self.root(fact.place.base)),
+            Writes::At(to, n) => self.meet(*to, *n, p, bytes),
+            Writes::Shared => !self.is_own(self.root(p.base)),
         }
     }
-    fn written(&self, e: &Effect) -> Option<Writes> {
+    pub fn written(&self, e: &Effect) -> Option<Writes> {
         match e {
             Effect::Store(p, v) => Some(Writes::At(*p, self.f.type_of(*v).bytes())),
             Effect::Copy { to, bytes, .. } => Some(Writes::At(*to, *bytes)),
@@ -83,7 +101,7 @@ impl Memory<'_> {
     }
     /// What may be written on any way from the end of `above` to the beginning of `b`, by blocks between them. That is `b` itself,
     /// too, if it is in a loop below `above`.
-    fn between(&self, above: Block, b: Block) -> Vec<Block> {
+    pub fn between(&self, above: Block, b: Block) -> Vec<Block> {
         let mut seen = Table::filled(self.f.blocks.len(), false);
         let mut todo = self.graph.before[b].clone();
         let mut l = vec![];
@@ -202,17 +220,7 @@ fn passed_on(f: &mut Func, at_end: &Table<Block, Vec<Fact>>, g: &Graph) -> bool 
 }
 /// The same body without loads of what is known.
 pub fn reuse(f: &Func) -> Func {
-    let graph = Graph::of(f);
-    let mut m = Memory {
-        shared: shared(f, &graph),
-        graph,
-        f,
-        writes: Table::filled(f.blocks.len(), vec![]),
-    };
-    for &b in &m.graph.order {
-        let l = f.blocks[b].steps.iter().filter_map(|s| m.written(&s.effect)).collect();
-        m.writes[b] = l;
-    }
+    let m = Memory::of(f);
     let mut at_end: Table<Block, Vec<Fact>> = Table::filled(f.blocks.len(), vec![]);
     let mut known: HashMap<Value, Value> = HashMap::new();
     // Stores of what is there already.
