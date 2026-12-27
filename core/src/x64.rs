@@ -2104,7 +2104,7 @@ impl Emit for Cg<X64> {
     }
     fn call_to(&mut self, g: &G, target: CodeRef) {
         let f = if let Some(f) = target.as_fn() {
-            Some(&g.fns[f]).filter(|f| f.body == 0)
+            Some(&g.fns[f]).filter(|f| !f.has_body())
         } else {
             None
         };
@@ -2117,7 +2117,7 @@ impl Emit for Cg<X64> {
                 && matches!(g.name(g.modules[f.module as usize].name), "soft_" | "cmp_"))
         });
         if f.is_some_and(|f| {
-            if f.import & crate::attr::OWN == 0 || g.win.no != 0 {
+            if !f.code.is_ours() || g.win.no != 0 {
                 f.cabi || !crate::inside()
             } else {
                 target.as_fn().is_some_and(|f| f < g.base.fns && g.slotted(f))

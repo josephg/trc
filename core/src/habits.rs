@@ -125,7 +125,7 @@ impl Fx<'_> {
         if self.lnt.as_ref().is_some_and(|l| l.folded) {
             return;
         }
-        let wanted = |f: &FnId| *f >= g.base.fns && g.lint.wants(l::unconditional_recursion) && g.fns[*f].body != 0;
+        let wanted = |f: &FnId| *f >= g.base.fns && g.lint.wants(l::unconditional_recursion) && g.fns[*f].has_body();
         let Some(f) = f.filter(wanted) else { return };
         let sig = g.fns[f].sig;
         if !g.mine(sig) || !self.b.insts.iter().any(|i| self.calls_itself(i, f)) || self.may_get_by(f) {

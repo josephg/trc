@@ -2,7 +2,7 @@
 //! `report_arg_errors` of rustc (MIT or Apache-2.0), for calls where the others fit in their order. Only for errors.
 use super::*;
 use crate::around::{Called, Callee};
-use crate::fail::{Applicability, Edit, Remark};
+use crate::fail::{unless_wrong, Applicability, Edit, Remark};
 use crate::marks::Extent;
 
 /// What the call at `open` takes, as far as it is known while its arguments are read.
@@ -126,14 +126,14 @@ impl Fx<'_> {
         let mut given = vec![];
         for from in crate::spans::list(g, open + 1, close) {
             self.p = from;
-            let ty = guard(|| self.expr(Ty::NONE, ND)).ok().map(|value| self.norm(value.ty(), false));
+            let ty = unless_wrong(|| self.expr(Ty::NONE, ND)).map(|value| self.norm(value.ty(), false));
             given.push(Given { from, to: crate::recover::part_end(g, from, close), ty });
         }
         let params: Vec<Ty> = params.iter().map(|ty| self.norm(*ty, false)).collect();
         let fits = |pair: Pair| {
             let wanted = params[pair.taken];
             given[pair.given].ty.is_none_or(|ty| {
-                let same = self.same(wanted, ty) != 0;
+                let same = self.same(wanted, ty) != Answer::No;
                 same || ty == t::NEVER || crate::conversions::coerces(&self.tn(wanted), &self.tn(ty))
             })
         };

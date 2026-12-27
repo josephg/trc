@@ -3,6 +3,8 @@
 The wrapper that cargo calls in place of rustc notes each call of our compiler that succeeds: directory, arguments and environment. A build
 script is noted when it runs, by a few lines of bash that take its place. `make_plan` puts the calls in order. What the wrapper did not build is
 not in the plan, and cannot count against the engine."""
+import contextlib
+import glob
 import os
 import re
 import subprocess
@@ -138,6 +140,28 @@ def make_plan(folder, outer, old, new, plan, more=()):
             if path:
                 os.makedirs(moved(path), exist_ok=True)
     return [call for call, _ in order], dropped
+
+
+def with_own_allocator(calls):
+    """The programs among the calls with a `#[global_allocator]`, in themselves or in a crate that they use. An engine up to main 165 gives them that of the system, and says nothing."""
+    makers = {call.file(): call for call in calls if not call.runs}
+    has = {}
+
+    def names(call):
+        root = next((f"{call.directory}/{word}" if not word.startswith("/") else word for word in call.words if word.endswith(".rs")), "")
+        folder = os.path.dirname(root) if os.path.basename(root) in ("lib.rs", "main.rs", "mod.rs") else root[:-3]
+        for file in [root, *glob.glob(f"{folder}/**/*.rs", recursive=True)]:
+            with contextlib.suppress(OSError), open(file, errors="replace") as f:
+                if re.search(r"(?m)^\s*#\[global_allocator\]", f.read()):
+                    return True
+        return False
+
+    def uses(call):
+        if call.file() not in has:
+            has[call.file()] = names(call) or any([uses(makers[file]) for file in call.externs() if file in makers and "proc-macro" not in makers[file].kinds])
+        return has[call.file()]
+
+    return [call.name for call in makers.values() if not call.library and "proc-macro" not in call.kinds and uses(call)]
 
 
 def link_programs(calls, old, new):

@@ -177,7 +177,7 @@ impl Fx<'_> {
     /// The result of an `async fn` that says it gives `out`: `impl Future<Output = out>`. In a trait an associated
     /// type, and if there is a body, whose result is `own`, that is what such a type stands for.
     #[cold]
-    pub(super) fn future_of(&mut self, out: Ty, tk: u32, kind: u8, tr: bool, own: Ty) -> Ty {
+    pub(super) fn future_of(&mut self, out: Ty, tk: u32, kind: CloKind, tr: bool, own: Ty) -> Ty {
         let g = self.g;
         let Some(ft) = self.lang_trait(G::flow_tr(kind)) else {
             fail(tk, "unsupported: async without the traits of core");
@@ -469,7 +469,7 @@ impl Fx<'_> {
         if let Some(t) = self
             .seenp
             .iter()
-            .find(|t| matches!(self.lk(**t), Lt::Opq(i, b) if i == it && self.same(a, b) == 2))
+            .find(|t| matches!(self.lk(**t), Lt::Opq(i, b) if i == it && self.same(a, b) == Answer::Yes))
         {
             return *t;
         }
@@ -631,7 +631,11 @@ impl Fx<'_> {
     pub(super) fn alias_var(&mut self, it: ATyId, a: Ty) -> Ty {
         let g = self.g;
         if !self.coh || self.hiding {
-            if let Some(h) = self.hid.iter().find(|h| h.0 == it && h.2 != Ty::NONE && self.same(h.2, a) == 2) {
+            if let Some(h) = self
+                .hid
+                .iter()
+                .find(|h| h.0 == it && h.2 != Ty::NONE && self.same(h.2, a) == Answer::Yes)
+            {
                 return h.1;
             }
         }
@@ -1058,7 +1062,7 @@ pub fn check(g: &G, fx: &mut Fx) {
         };
         fx.enter_wf(b0, nb, None, x.tok);
         // rustc tells it where the fn gives the value, if a fn does.
-        let place = match x.of.as_fn().map(|f| g.fns[f].body) {
+        let place = match x.of.as_fn().map(|f| g.fns[f].body()) {
             Some(body) if body != 0 => last_value(g, body),
             _ => x.tok,
         };
@@ -1128,13 +1132,13 @@ fn lifetimes(g: &G, f: &Func, name: u32) {
     }
     let ret = after(q);
     // What it returns is told at the end of the body, as there it is defined.
-    let place = |q: u32| if q > ret { last_value(g, f.body) } else { q };
+    let place = |q: u32| if q > ret { last_value(g, f.body()) } else { q };
     let mut q = f.sig;
-    while q < f.body {
+    while q < f.body() {
         let t = g.tok(q);
         // `x: impl Fn(A<'_>)` has a parameter of its own there, and defines nothing.
         if t == kw(s::IMPL) && q < ret {
-            q = type_end(g, q + 1, f.body);
+            q = type_end(g, q + 1, f.body());
             continue;
         }
         if t == kw(s::FOR) && g.tok(q + 1) == k::LT {
@@ -1149,7 +1153,7 @@ fn lifetimes(g: &G, f: &Func, name: u32) {
         if closure && g.tok(q + 1).kind() == k::LP {
             within = after(q + 1);
             if g.tok(within) == k::ARROW {
-                within = type_end(g, within + 1, f.body);
+                within = type_end(g, within + 1, f.body());
             }
         }
         if t == name && g.tok(q + 1) == k::LT {
@@ -1356,10 +1360,10 @@ pub fn link(g: &G, fx: &mut Fx) {
             if let Some(f) = fns
                 .clone()
                 .filter(|f| {
-                    let b = g.fns[*f].body;
+                    let b = g.fns[*f].body();
                     b != 0 && b < x.tok && x.tok < b + len(b)
                 })
-                .max_by_key(|f| g.fns[*f].body)
+                .max_by_key(|f| g.fns[*f].body())
             {
                 add(f, it);
                 continue;

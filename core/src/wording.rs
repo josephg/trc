@@ -1,4 +1,5 @@
 //! What rustc writes: names of types and parameters, and texts that depend on what is wrong. Only for errors.
+use crate::fail::unless_wrong;
 use crate::glob::*;
 use crate::lex::Token;
 use crate::lex::{k, kw, s};
@@ -61,7 +62,7 @@ fn unnamed_params(g: &G, open: u32) -> Vec<String> {
     };
     (open..open + g.tok(open).payload())
         .filter(|q| g.tok(*q) == kw(s::IMPL))
-        .map(|q| guard(|| text(q)).ok().flatten().unwrap_or("impl Trait".into()))
+        .map(|q| unless_wrong(|| text(q)).flatten().unwrap_or("impl Trait".into()))
         .collect()
 }
 
@@ -148,7 +149,7 @@ fn params_around(g: &G, at: u32) -> Vec<String> {
         names.push("Self".to_string());
     }
     for list in scope.lists.into_iter().filter(|q| *q != 0) {
-        let _ = guard(|| g.generics(list, |name, _| names.push(g.name(name).into())));
+        let _ = unless_wrong(|| g.generics(list, |name, _| names.push(g.name(name).into())));
     }
     if scope.head != 0 {
         names.extend(unnamed_params(g, scope.head));
@@ -175,7 +176,7 @@ impl G {
         let is_default = |count: usize| {
             crate::fx::with_kept(self, false, |fx| {
                 let mut all = args[..count].to_vec();
-                guard(|| fx.defaults(of.gt, of.module, Some(me), &mut all)).is_ok() && all == args
+                unless_wrong(|| fx.defaults(of.gt, of.module, Some(me), &mut all)).is_some() && all == args
             })
         };
         let count = (0..args.len()).find(|count| is_default(*count));
@@ -284,7 +285,7 @@ pub fn kind_of_def(g: &G, x: Def) -> &'static str {
         d::ALIAS => "type alias",
         d::FN => kind_of_fn(&g.fns[FnId::of(x)]),
         d::CONST if g.consts[ConstId::of(x)].kind.is_static() => "static",
-        d::CONST if g.consts[ConstId::of(x)].igt != 0 || !g.consts[ConstId::of(x)].home.is_own() => {
+        d::CONST if if_any(g.consts[ConstId::of(x)].self_ty).is_some() || !g.consts[ConstId::of(x)].home.is_own() => {
             "associated constant"
         }
         d::CONST => "constant",
@@ -304,6 +305,26 @@ pub fn kind_of_fn(f: &Func) -> &'static str {
         "associated function"
     } else {
         "function"
+    }
+}
+
+/// The type, if it is one: a field of a table or of `Fx` may say that there is none.
+pub fn if_any(ty: Ty) -> Option<Ty> {
+    (ty != Ty::NONE).then_some(ty)
+}
+
+/// The error where the item `x` of a type, called `sym`, is named from where it cannot be seen.
+#[cold]
+pub fn private_item(g: &G, x: Def, sym: u32, tok: u32) -> CompileError {
+    let kind = kind_of_def(g, x);
+    let error = CompileError::new(tok, format!("{kind} `{}` is private", g.name(sym)));
+    if matches!(dk(x), d::CTOR | d::VARIANT) {
+        return error.with_code(603);
+    }
+    let error = error.with_code(624).label(format!("private {kind}"));
+    match crate::importable::place_without_value(g, x) {
+        Some(place) => error.beside(place.tok, place.extent, format!("private {kind} defined here")),
+        None => error,
     }
 }
 
@@ -366,6 +387,11 @@ pub fn param_names(g: &G, gt: u32) -> Vec<String> {
     let mut names = vec![];
     while q + 1 < end {
         q += 1;
+        if g.tok(q) == k::HASH {
+            // An attribute of the parameter.
+            q += 1 + g.tok(q + 1).payload();
+            continue;
+        }
         if g.tok(q) == kw(s::CONST) {
             continue;
         }
@@ -397,10 +423,14 @@ pub fn takes(g: &G, gt: u32) -> (u32, u32) {
     let mut params = vec![];
     let (_, end) = g.generics(gt, |_, q| params.push(q));
     let ends = params.iter().skip(1).copied().chain([end]);
-    let needed = params
-        .iter()
-        .zip(ends)
-        .filter(|(from, to)| !(**from..*to).any(|q| g.tok(q) == k::EQ));
+    let needed = params.iter().zip(ends).filter(|(from, to)| {
+        let mut q = **from;
+        // Not that of an attribute of the next one.
+        while q < *to && g.tok(q) != k::EQ {
+            q = g.behind_tree(q);
+        }
+        q >= *to
+    });
     (needed.count() as u32, params.len() as u32)
 }
 

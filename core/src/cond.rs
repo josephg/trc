@@ -43,11 +43,11 @@ fn impl_head(g: &G, im: TImplId) -> (u32, u32) {
 }
 fn fn_head(g: &G, f: &Func) -> (u32, u32) {
     // The `main` that calls the tests has no header: it is said to be where the crate begins.
-    let is_made = f.import == 3 && !f.derived();
+    let is_made = matches!(f.code.get(), FnCode::Start(0) | FnCode::Lost);
     if f.sig == 0 || is_made || f.module < *g.root {
         return (0, 0);
     }
-    (if f.gt != 0 { f.gt & !GC } else { f.sig }, if f.body > f.sig { f.body } else { end(g, f.sig) })
+    (if f.gt != 0 { f.gt & !GC } else { f.sig }, if f.body() > f.sig { f.body() } else { end(g, f.sig) })
 }
 fn item_head(g: &G, it: ATyId) -> (u32, u32) {
     let x = &g.atys[it];
@@ -202,7 +202,7 @@ impl Fx<'_> {
         if l.iter().any(|(a, b)| {
             b.tr == tr && (*a || !always) && {
                 let t = self.nz(b.args);
-                self.same(t, args) != 0
+                self.same(t, args) != Answer::No
             }
         }) {
             return true;

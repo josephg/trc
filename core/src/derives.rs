@@ -74,7 +74,7 @@ pub fn derives(g: &'static G) {
             let id = TImplId::new(g.timpls.len());
             let mut items = vec![ImplItem::NONE; (x.nf + x.nc + x.nt) as usize];
             // Those of the real `Eq` have bodies.
-            if x.nf != 0 && g.fns[x.f0].body == 0 {
+            if x.nf != 0 && !g.fns[x.f0].has_body() {
                 let r = ty | REF << 24;
                 let lt = |l: La| g.adts[g.lang_adt(l)].ty;
                 let (ps, ret) = match lang {
@@ -103,11 +103,10 @@ pub fn derives(g: &'static G) {
                     module: a.module,
                     self_ty: ty,
                     sig: a.tok,
-                    body: a.tok,
+                    code: FnCode::Derived.into(),
                     params: g.tylist.extend(&ps),
                     nparams: ps.len() as u32,
                     ret,
-                    import: 1,
                     igt: a.gt,
                     gt: 0,
                     home: Home::Impl(id).into(),
@@ -401,7 +400,7 @@ pub fn copies(g: &'static G, fx: &mut fx::Fx) {
             fx.enter_wf(im.b0, im.nb, None, im.tok);
             for f in g.fields.slice(a.f0 as usize, a.nf as usize) {
                 let t = fx.nz(g.subst(f.ty, l));
-                if fx.builtin(COPY, t) != 2 {
+                if fx.builtin(COPY, t) != Answer::Yes {
                     not_copy(g, im.tok, &format!("a field is `{}`, which is not `Copy`", g.tyname(t))).raise();
                 }
             }
@@ -453,7 +452,7 @@ pub fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
                         return;
                     }
                     let t = fx.nz(f.ty);
-                    if fx.builtin(tr, t) != 2 {
+                    if fx.builtin(tr, t) != Answer::Yes {
                         if tr == CLONE {
                             fail(a.tok - 1, format!("the trait bound `{}: Clone` is not satisfied", g.tyname(t)));
                         }

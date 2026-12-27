@@ -309,11 +309,10 @@ fn find_main(g: &G) {
             module: root,
             self_ty: Ty::NONE,
             sig,
-            body: 0,
+            code: FnCode::Start(0).into(),
             params: 0,
             nparams: 0,
             ret: t::UNIT,
-            import: 3,
             nig: 0,
             nib: 0,
             np: 0,
@@ -323,12 +322,12 @@ fn find_main(g: &G) {
             ..m
         });
         (*g.main.get_mut(), *g.start.get_mut()) = (Some(f), Some(f));
-    } else if dk(f) == d::FN && g.fns[FnId::of(f)].body != 0 {
+    } else if dk(f) == d::FN && g.fns[FnId::of(f)].has_body() {
         *g.main.get_mut() = Some(FnId::of(f));
         // Room for the fn that calls it and does what comes before and after, see `Fx::start`.
         let m = g.fns[FnId::of(f)];
         if !g.feat(NOMAIN) && g.real_std("rt", "lang_start", 1).is_some() {
-            *g.start.get_mut() = Some(g.fns.push(Func { import: 3, body: 0, ..m }));
+            *g.start.get_mut() = Some(g.fns.push(Func { code: FnCode::Start(0).into(), ..m }));
         }
     }
 }

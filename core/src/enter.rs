@@ -71,19 +71,19 @@ fn intrinsics(g: &G) {
     // The fn with a body that has this name in module `m`.
     let with_body = |m: u32, name: u32| {
         let t = g.names.get(m, name).val;
-        (dk(t) == d::FN && g.fns[FnId::of(t)].body != 0).then_some(t)
+        (dk(t) == d::FN && g.fns[FnId::of(t)].has_body()).then_some(t)
     };
     for f in l {
         let x = g.fns.at(f);
         let core = g.in_core(x.module);
         // A program may give a body, for a compiler that does not know the intrinsic. Ours does.
-        if x.body != 0 && !core && !crate::inside() && *g.intrm != NONE {
+        if x.has_body() && !core && !crate::inside() && *g.intrm != NONE {
             if let Some(t) = with_body(*g.intrm, x.name).filter(|_| is_known(g, x)) {
                 g.names.at(x.module, x.name).mean(1, t);
             }
             continue;
         }
-        if x.body != 0 {
+        if x.has_body() {
             if core && g.name(x.name) == "const_eval_select" {
                 x.intr = intr::CHOOSE;
             }
@@ -99,7 +99,7 @@ fn intrinsics(g: &G) {
             declared(g, x);
         }
         // Nothing for the linker.
-        (x.import, x.cabi) = (attr::OWN, false);
+        (x.code, x.cabi) = (FnCode::Intrinsic.into(), false);
         if x.intr == 0 {
             x.intr = match g.name(x.name) {
                 "in_const" => intr::CONSTS,
@@ -124,7 +124,7 @@ fn intrinsics(g: &G) {
         if !core && crate::inside() {
             // Its types say more here: see `intr::TWIN`.
             x.konst |= g.fns[FnId::of(t)].konst;
-            (x.intr, x.import) = (intr::TWIN, attr::OWN | di(t) as u32);
+            (x.intr, x.code) = (intr::TWIN, FnCode::Same(FnId::of(t)).into());
         } else {
             g.names.at(x.module, x.name).mean(1, t);
         }
@@ -325,7 +325,7 @@ fn adopt(g: &G, i0: u32, t0: u32) {
         }
         g.traits.set(to, Trait { lang: 0, ..t });
         g.traits
-            .set(i, Trait { lang: 0, nf: 0, nc: 0, nt: 0, ns: 0, na: 0, nb: 0, state: 2, ..t });
+            .set(i, Trait { lang: 0, nf: 0, nc: 0, nt: 0, ns: 0, na: 0, nb: 0, state: BoundsAre::Read, ..t });
         for f in t.f0.run(t.nf) {
             g.fns.at(f).home = Home::Trait(to).into();
         }
@@ -400,16 +400,12 @@ impl Placed<'_> {
     fn fns(&self) {
         let Placed { g, p, b, .. } = *self;
         let staged = g.feat(STAGED);
-        let mut declared = (0, 0);
         for (i, x) in p.fns.iter().enumerate() {
             let c = x.tr & CDEF != 0;
             let (home, self_ty, igt, _) =
                 self.of_trait(x.tr & !(CDEF | INNER | KONST | INTRF | UNSAFE | RUST | ASYNC | TRACKED | FEATF | WIN));
             let cabi = c || home.is_own() && x.body == 0 && x.tr & RUST == 0;
-            let abi = if cabi { g.fn_abi(x.sig, x.body, declared) } else { 0 };
-            if cabi && x.body == 0 {
-                declared = (x.sig, abi);
-            }
+            let abi = if cabi { g.fn_abi(x.sig, x.abi) } else { 0 };
             let feat = x.tr & (FEATF | UNSAFE) == FEATF && x.body != 0;
             // Has it this attribute?
             let has = |n| {
@@ -430,7 +426,12 @@ impl Placed<'_> {
                     module: self.module(x.module),
                     self_ty,
                     sig: x.sig,
-                    body: x.body,
+                    code: if x.body != 0 {
+                        FnCode::Text(x.body)
+                    } else {
+                        FnCode::None
+                    }
+                    .into(),
                     params: 0,
                     nparams: 0,
                     ret: 0,
@@ -458,7 +459,6 @@ impl Placed<'_> {
                     } else {
                         0
                     },
-                    import: 0,
                     igt,
                     gt: x.gt,
                     home,
@@ -511,9 +511,13 @@ impl Placed<'_> {
                     module: self.module(x.module),
                     self_ty,
                     tok: x.tok,
-                    import: if x.kind & 4 != 0 { attr::EXT } else { 0 },
+                    import: if x.kind & 4 != 0 {
+                        External::Declared.into()
+                    } else {
+                        ExternalBits::NONE
+                    },
                     ty: Ty::NONE,
-                    state: 0,
+                    state: ValueIs::Unknown,
                     kind: match x.kind & 3 {
                         0 => ConstKind::Const,
                         1 => ConstKind::Static,

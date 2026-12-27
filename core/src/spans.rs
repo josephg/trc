@@ -2,6 +2,7 @@
 //! finds an error knows a token of that, often the last one. The rest is read again here, from the tokens, once an
 //! error is certain.
 use crate::attr::{head_of, open_of};
+use crate::fail::unless_wrong;
 use crate::glob::*;
 use crate::lex::Token;
 use crate::lex::{k, kw, odd, s, tok};
@@ -461,7 +462,7 @@ fn binary_start(g: &G, right: u32) -> u32 {
 pub fn argument(g: &G, mut q: u32, tr: Option<Asks>) -> u32 {
     if q > 0 && g.tok(q - 1) == kw(s::FOR) {
         // The pattern of a loop stands for what it goes over.
-        let word = guard(|| g.skip_alts(q)).unwrap_or(q);
+        let word = unless_wrong(|| g.skip_alts(q)).unwrap_or(q);
         if g.tok(word) == kw(s::IN) {
             return word + 1;
         }
@@ -872,8 +873,8 @@ fn is_untyped(g: &G, start: u32) -> bool {
     let is_statement = || {
         let open = start - 1;
         let mut own = g.own_fns().map(|i| &g.fns[i]);
-        let gives_nothing = own.any(|f| f.body == open && g.tok(f.sig + g.tok(f.sig).payload() + 1) != k::ARROW);
-        gives_nothing || guard(|| g.skip_expr(start)).is_ok_and(|end| g.tok(end) == k::SEMI)
+        let gives_nothing = own.any(|f| f.body() == open && g.tok(f.sig + g.tok(f.sig).payload() + 1) != k::ARROW);
+        gives_nothing || unless_wrong(|| g.skip_expr(start)).is_some_and(|end| g.tok(end) == k::SEMI)
     };
     match words.first() {
         None => g.tok(start - 1).kind() != k::LC || is_statement(),
@@ -903,6 +904,83 @@ pub fn own_bound(g: &G, sig: u32, name: u32, param: &str) -> Option<u32> {
         g.tok_text(g.tok(p - 1)) == param
     };
     bounds.iter().copied().find(of_param).or(bounds.first().copied())
+}
+
+/// The first token of the item whose `{` is at `open`, behind its attributes.
+#[cold]
+pub fn head_of_block(g: &G, open: u32) -> Option<u32> {
+    if g.tok(open).kind() != k::LC {
+        return None;
+    }
+    let words = [kw(s::IMPL), kw(s::TRAIT)];
+    let ends = |q: &u32| matches!(g.tok(*q).kind(), k::SEMI | k::RC | k::LC | k::EOF);
+    let word = (1..open)
+        .rev()
+        .take_while(|q| !ends(q))
+        .filter(|q| words.contains(&g.tok(*q)))
+        .last()?;
+    Some(crate::attr::head_of(g, word))
+}
+
+/// Where the path begins that ends with the name at `q`, with the types that it names: `A::<u8>::B`, `<T as U>::B`.
+#[cold]
+pub fn path_with_types(g: &G, mut q: u32) -> u32 {
+    while g.tok(q - 1) == k::PATH {
+        q = match g.tok(q - 2) {
+            k::GT | k::SHR => {
+                let open = open_angle(g, q - 2);
+                if g.tok(open - 1) != k::PATH {
+                    return open;
+                }
+                open - 2
+            }
+            word if matches!(word.kind(), k::IDENT | k::KW) => q - 2,
+            _ => return q - 1,
+        };
+    }
+    q
+}
+
+/// Where the type is written that the `impl` at `head` is for.
+#[cold]
+pub fn type_of_impl(g: &G, head: u32) -> u32 {
+    let of_trait = trait_of_impl(g, head);
+    let mut q = of_trait.unwrap_or(head + 1);
+    if of_trait.is_some() {
+        while g.tok(q) != kw(s::FOR) {
+            q = if g.tok(q) == k::LT {
+                g.skip_angles(q)
+            } else {
+                g.behind_tree(q)
+            };
+        }
+        q + 1
+    } else if g.tok(q) == k::LT {
+        g.skip_angles(q)
+    } else {
+        q
+    }
+}
+
+/// Where the trait of the `impl` at `head` is written.
+#[cold]
+pub fn trait_of_impl(g: &G, head: u32) -> Option<u32> {
+    let mut q = head + 1;
+    if g.tok(q) == k::LT {
+        q = g.skip_angles(q);
+    }
+    let start = q;
+    while !matches!(g.tok(q).kind(), k::LC | k::SEMI | k::EOF) && g.tok(q) != kw(s::WHERE) {
+        if g.tok(q) == kw(s::FOR) && q != start {
+            return Some(start);
+        }
+        q = if g.tok(q) == k::LT {
+            g.skip_angles(q)
+        } else {
+            g.behind_tree(q)
+        };
+    }
+    None
 }
 
 /// Where the type at `start` is: "paths" or "the type of variable bindings", or what else that is read as one.

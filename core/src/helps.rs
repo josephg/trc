@@ -3,7 +3,7 @@
 //! and the tokens around its place. Only for errors, and in doubt nothing is proposed.
 use crate::around::own_fns;
 use crate::attr;
-use crate::fail::{Applicability, Edit, Remark, Unmet};
+use crate::fail::{unless_wrong, Applicability, Edit, Remark, Unmet};
 use crate::glob::*;
 use crate::lex::Token;
 use crate::lex::{k, kw, s, UNI};
@@ -26,7 +26,7 @@ pub struct Wrong<'a> {
 /// What helps against it.
 #[cold]
 pub fn proposals(g: &G, wrong: &Wrong) -> Vec<Remark> {
-    let found = guard(|| match (wrong.unmet, wrong.wanted) {
+    let found = unless_wrong(|| match (wrong.unmet, wrong.wanted) {
         (Some(unmet), _) => derived(g, unmet)
             .or_else(|| restricted(g, wrong.tok, unmet))
             .into_iter()
@@ -149,7 +149,7 @@ pub fn variable(g: &G, at: u32, name: &str) -> Option<u32> {
             }
             t if t.kind() == k::RP && g.tok(q + 1).kind() != k::RP => {
                 let open = attr::open_of(g, q);
-                if own_fns(g).any(|f| f.sig == open && f.body > q && f.body < at) {
+                if own_fns(g).any(|f| f.sig == open && f.body() > q && f.body() < at) {
                     return in_pattern(g, open + 1, name);
                 }
                 q = open;
@@ -324,10 +324,7 @@ fn restricted(g: &G, tok: u32, unmet: &Unmet) -> Option<Remark> {
     if name == "Self" {
         return None;
     }
-    let further = format!("consider further restricting type parameter `{name}` with trait `{of}`");
-    let first = format!("consider restricting type parameter `{name}` with trait `{of}`");
-    let (edit, is_first) = with_bound(g, tok, &name, &bound)?;
-    Some(help(if is_first { first } else { further }, edit))
+    restricting(g, tok, &name, &bound, of)
 }
 
 /// A bound for the type parameter `name` with the trait of an operator, of whose operands both are of this type.
@@ -386,6 +383,71 @@ fn with_bound(g: &G, tok: u32, name: &str, bound: &str) -> Option<(Edit, bool)> 
         Edit::behind(param, format!(": {bound}"))
     };
     Some((edit, true))
+}
+
+/// The proposal to give the type parameter `name` the bound `bound` with trait `of`.
+pub fn restricting(g: &G, tok: u32, name: &str, bound: &str, of: &str) -> Option<Remark> {
+    let (edit, is_first) = with_bound(g, tok, name, bound)?;
+    let further = if is_first { "" } else { "further " };
+    Some(help(format!("consider {further}restricting type parameter `{name}` with trait `{of}`"), edit))
+}
+
+/// `bounds` behind the `where` of the fn whose name is at `item`, or with one.
+pub fn with_where(g: &G, item: u32, bounds: &str) -> Edit {
+    let end = end_of_head(g, item);
+    let has_where = (item..end).any(|q| g.tok(q) == kw(s::WHERE));
+    if !has_where {
+        Edit::behind(end - 1, format!(" where {bounds}"))
+    } else if g.tok(end - 1) == k::COMMA {
+        Edit::behind(end - 1, format!(" {bounds}"))
+    } else {
+        Edit::behind(end - 1, format!(", {bounds}"))
+    }
+}
+
+/// How the type parameter `name`, or the trait around if it is `Self`, gets one of `bounds`: what is done then, and the
+/// changes for each of them.
+pub fn ways_to_bound(g: &G, tok: u32, name: &str, bounds: &[String]) -> Option<(String, Vec<Vec<Edit>>)> {
+    let restrict = format!("restrict type parameter `{name}` with");
+    if name == "Self" {
+        let mut open = crate::around::opener(g, tok);
+        let word = loop {
+            if g.tok(open).kind() == k::EOF {
+                return None;
+            }
+            let count = spans::head_words(g, open).iter().position(|word| *word == kw(s::TRAIT));
+            if g.tok(open).kind() == k::LC && count.is_some() {
+                break open - 1 - count? as u32;
+            }
+            open = crate::around::opener(g, open);
+        };
+        let mut end = word + 2;
+        if g.tok(end) == k::LT {
+            end = g.skip_angles(end);
+        }
+        let has_bounds = g.tok(end) == k::COLON;
+        // The bounds go to the `where` or the `{`.
+        let last = (end..open).find(|q| g.tok(*q) == kw(s::WHERE)).unwrap_or(open) - 1;
+        let (sign, article) = if has_bounds { (" +", "another") } else { (":", "a") };
+        let edit = |bound: &String| vec![Edit::behind(last, format!("{sign} {bound}"))];
+        return Some((format!("add {article} supertrait for"), bounds.iter().map(edit).collect()));
+    }
+    if name.starts_with("impl ") {
+        let place = crate::around::declared_param(g, tok, name)?;
+        let last = g.skip_ty(place.tok) - 1;
+        let edit = |bound: &String| vec![Edit::behind(last, format!(" + {bound}"))];
+        return Some((restrict, bounds.iter().map(edit).collect()));
+    }
+    let edits: Option<Vec<_>> = bounds
+        .iter()
+        .map(|bound| Some(vec![with_bound(g, tok, name, bound)?.0]))
+        .collect();
+    Some((restrict, edits?))
+}
+
+/// Where the type parameter `name` is declared that is in scope at `tok`.
+pub fn declaration_of(g: &G, tok: u32, name: &str) -> Option<u32> {
+    declaring(g, tok, name).map(|found| found.1)
 }
 
 /// The item around `tok` that has this type parameter: the token before the list of its parameters, and the parameter.

@@ -1,13 +1,15 @@
 #!/usr/bin/python3 -IS
 """tools/turn.py is ~/src/derust/quiet and ~/src/derust/busy on the machine for checks and timings: see tools/host.sh.
 busy CMD: each has a ticket in target/queue, TIME.PID, with a 0 in front for `cargo build`, which others wait for; first come first served. Who is first starts when as many cores
-  are free as it takes on average (and 12 GB of memory, unless nothing else runs). Half as many again are given out as long as the machine is not busy: jobs seldom use all that they ask for.
+  are free as it takes on average (and 12 GB of memory, unless nothing else runs). More are given out as long as there is room in what the cores really do (/proc/stat, not the load, which counts threads that wait for their quota):
+  half as many again with up to 26 of 32 at work, or with what the job takes still free; and up to twice as many with up to 20. Jobs seldom use all that they ask for.
   If there are too few for it, others that fit go ahead, but only until it has waited for 5 minutes, and never before a FIRST one.
   After that all hold back for it, as they do for timings (below). If that has gone on for 5 minutes and a job from before it still runs, those that are known to be short
   start meanwhile: 5 minutes at most by their own `timeout`, or as the same command took before. When that job ends, nothing new starts.
   CORES=N busy CMD: so many at most, by a quota. Else by CMD: `-j N` or JOBS=N, 8 for cargo, 16 for quick.py, and 4 for what is not known; never more than 16 (`cores_of`). CMD finds the number in CORES, and the name of the machine in MACHINE.
   LATER=1 busy CMD: behind all that is not `later` (fuzzers for long runs). FIRST=1 busy CMD: in front of all others, for what lands on main.
   Who has waited for 10 minutes, LATER or not, stands among the builds, by the time it came: before those that came after it.
+  Who has waited for 30 minutes stands among the FIRST ones, so before all of them that came later: with a landing after the other, nobody else had a turn (28 December 2026).
 quiet CMD: a timing, alone on the machine; its ticket is in target/timings until it has the machine, and only the first there tries for it. (LATER=1: behind the other timings.)
   It takes the machine when it is free, and holds nobody back for the first 20 minutes.
   When one has waited for 20 minutes, no busy job starts any more, of whatever kind; those that run go on to their end. Then all timings that are in line when the first of them begins run one after the other.
@@ -25,7 +27,7 @@ import _thread, fcntl, glob, os, resource, select, signal, stat as modes, sys, t
 
 ENV = dict(v.split(b"=", 1) for v in open("/proc/self/environ", "rb").read().split(b"\0") if b"=" in v)  # os.environ may have been changed by Python itself
 get = lambda name, default="": os.fsdecode(ENV.get(name.encode(), b"")) or default
-DRAIN, BACK, ROW, AGED, FILL, IDLE = (int(get("QUIET_" + n, d)) for n, d in (("DRAINS", "1200"), ("BACK", "120"), ("ROW", "2700"), ("AGED", "600"), ("FILL", "300"), ("IDLE", "300")))  # the 20 minutes, two for others after 45, the 45, and for busy jobs the 10, the 5 and the 5 without work; tools/queueview.py has them too
+DRAIN, BACK, ROW, AGED, FILL, IDLE, OLD = (int(get("QUIET_" + n, d)) for n, d in (("DRAINS", "1200"), ("BACK", "120"), ("ROW", "2700"), ("AGED", "600"), ("FILL", "300"), ("IDLE", "300"), ("OLD", "1800")))  # the 20 minutes, two for others after 45, the 45, and for busy jobs the 10, the 5, the 5 without work and the 30; tools/queueview.py has them too
 HOME = get("HOME") + "/src/derust"
 DIR = get("DERUST_LOCKS", HOME + "/target")
 MACHINE = os.uname().nodename
@@ -115,11 +117,12 @@ def wants(ticket):
 
 
 def move_up():
-    """After ten minutes it changes its ticket, so that the names alone say who is before whom."""
+    """After ten minutes it changes its ticket, and after thirty again, so that the names alone say who is before whom."""
     global TICKET
     name = os.path.basename(TICKET)
-    if time.time() - came(name) >= AGED and not name.startswith("0"):
-        new = f"{LINE}/{'0' if KIND == 'busy' else ''}{name.lstrip('z0')}"
+    waited = time.time() - came(name)
+    if waited >= AGED and not name.startswith("0") or waited >= OLD and KIND == "busy" and not name.startswith("00"):
+        new = f"{LINE}/{('000' if waited >= OLD else '0') if KIND == 'busy' else ''}{name.lstrip('z0')}"
         if new != TICKET:
             try:
                 os.rename(TICKET, new)
@@ -258,26 +261,27 @@ def look():
         del seen[0]
 
 
-def is_calm(since):
-    """Are no more than 26 of 32 cores at work, in the last 15 seconds or since the last job began?"""
+def is_calm(since, given):
+    """Is there room for CMD in what the cores really did, in the last 15 seconds or since the last job began? With up to 26 of 32 at work for any job, and with more for one that takes no more than the rest.
+    Where so much is given out that it counts on jobs that don't use what they have (`given`: with CMD's), only with up to 20."""
     if get("DERUST_LOCKS") and os.path.exists(DIR + "/calm"):  # for tests
         return read(DIR + "/calm") == b"1" and time.time() - since >= 1
     window = [x for x in seen if x[0] >= since + 2]  # the first two seconds of a job say little
     if len(window) < 2 or window[-1][0] - window[0][0] < 5:
         return False
-    return (window[-1][1] - window[0][1]) / (window[-1][0] - window[0][0]) <= TOTAL * 26 / 32
+    return (window[-1][1] - window[0][1]) / (window[-1][0] - window[0][0]) <= (TOTAL * 20 / 32 if given > TOTAL * 3 / 2 else max(TOTAL * 26 / 32, TOTAL - CORES))
 
 
 def take_cores(others, since):
     """Locks as many cores as CMD takes, each a file in target/cores: their numbers and the open files, or None if there are too few. In the file is the time when they were taken.
     `others`: how many those want who are before it. If there are enough for one of them, that one is about to start.
     `since`: all hold back since then, so it may start only beside a job from before that."""
-    slots = TOTAL * 3 // 2
+    slots = TOTAL * 2
     free = [(n, f) for n in range(slots) if (f := lock(f"cores/{n}", fcntl.LOCK_EX)) is not None]
     begun = [int(read(f"{DIR}/cores/{n}") or 0) for n in set(range(slots)) - {n for n, _ in free}]
     memory = int(read("/proc/meminfo").partition(b"MemAvailable:")[2].split()[0]) >> 20
     left = len(free) - (slots - TOTAL)
-    if begun and left < CORES and is_calm(max(begun)):
+    if begun and left < CORES and is_calm(max(begun), slots - len(free) + CORES):
         left = len(free)
     enough = not begun or CORES <= left < min(others, default=slots + 1) and memory >= 12
     if since and enough:

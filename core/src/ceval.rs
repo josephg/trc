@@ -223,16 +223,33 @@ fn read_for_constants(g: &'static G, f: FnId, wide: bool) -> &'static Kept {
     g.cbodies.lock().unwrap().insert((f.into(), wide), k);
     k
 }
-/// How far const `c` is: `Konst::state`. Other threads read it at any time; what the rest of the row says is there with
-/// 2.
-fn state(g: &G, c: ConstId) -> &std::sync::atomic::AtomicU8 {
-    unsafe { std::sync::atomic::AtomicU8::from_ptr(&raw mut (*g.consts.spot(c)).state) }
+/// `Konst::state` as other threads may read it at any time. What the rest of the row says is there with `Known`.
+struct State<'g>(&'g std::sync::atomic::AtomicU8);
+impl State<'_> {
+    #[inline(always)]
+    fn get(self) -> ValueIs {
+        const EVALUATING: u8 = ValueIs::Evaluating as u8;
+        const KNOWN: u8 = ValueIs::Known as u8;
+        match self.0.load(Acquire) {
+            KNOWN => ValueIs::Known,
+            EVALUATING => ValueIs::Evaluating,
+            _ => ValueIs::Unknown,
+        }
+    }
+    #[inline(always)]
+    fn set(self, to: ValueIs) {
+        self.0.store(to as u8, Release);
+    }
+}
+fn state(g: &G, c: ConstId) -> State<'_> {
+    // SAFETY: the row stays where it is, and the field is one byte.
+    State(unsafe { std::sync::atomic::AtomicU8::from_ptr((&raw mut (*g.consts.spot(c)).state).cast()) })
 }
 /// Makes sure that const `c` has its value or, with parameters, its IR. Any thread may ask, at any time: those of other
 /// crates wait until then.
 #[inline]
 pub fn need(g: &G, c: ConstId) {
-    if state(g, c).load(Acquire) != 2 {
+    if state(g, c).get() != ValueIs::Known {
         make(g, c);
     }
 }
@@ -252,7 +269,7 @@ fn make(g: &G, c: ConstId) {
             // has to get the constants within it from there, too: they are in no text that could be read alone.
             if let Some(k) = g.old_ir(crate::pre::CONSTIR, c.bits()) {
                 g.kbodies.publish(c, Some(k));
-                return state(g, c).store(2, Release);
+                return state(g, c).set(ValueIs::Known);
             }
             return as_owner(g, owner, || make(owner, c));
         }
@@ -267,7 +284,7 @@ fn make(g: &G, c: ConstId) {
 }
 /// Is this thread evaluating const `c`, of which it knows the type? A closure in there may name it.
 pub fn within(g: &G, c: ConstId) -> bool {
-    HELD.get() && state(g, c).load(Relaxed) == 1 && HEADS.with(|h| h.borrow().contains(&c))
+    HELD.get() && state(g, c).get() == ValueIs::Evaluating && HEADS.with(|h| h.borrow().contains(&c))
 }
 /// Evaluates something under the lock, and the statics whose addresses it took when nothing is being evaluated any
 /// more: they may read what it was.
@@ -317,8 +334,8 @@ fn quiet(g: &G, c: ConstId) {
 struct Asked<'g>(&'g G, ConstId);
 impl Drop for Asked<'_> {
     fn drop(&mut self) {
-        if std::thread::panicking() && self.0.consts[self.1].state == 1 {
-            state(self.0, self.1).store(0, Release);
+        if std::thread::panicking() && self.0.consts[self.1].state == ValueIs::Evaluating {
+            state(self.0, self.1).set(ValueIs::Unknown);
         }
     }
 }
@@ -327,7 +344,7 @@ pub fn all(g: &G) {
     let _held = hold();
     for c in g.own_consts() {
         // A `const {}` that was read in vain: what it is in has been read again.
-        if g.consts[c].state == 1 {
+        if g.consts[c].state == ValueIs::Evaluating {
             continue;
         }
         let read = g.reading(|| {
@@ -369,7 +386,7 @@ fn initial(g: &'static G, c: ConstId, fx: &mut Fx<'static>) -> Option<i64> {
         if fx.lf & 1 != 0 {
             g.note_life(LifeIn::Const, c.row());
         }
-        if kc.import != 0 {
+        if kc.import.is_some() {
             return None;
         }
         if kc.kind.is_static() {
@@ -447,20 +464,20 @@ pub fn busy() -> bool {
 pub fn eval(g: &G, c: ConstId) {
     let _reading = crate::pre::Reading::constant(g, c);
     let kc = g.consts.at(c);
-    if kc.state == 1 {
+    if kc.state == ValueIs::Evaluating {
         cycle(g, c);
     }
-    if kc.state == 2 {
+    if kc.state == ValueIs::Known {
         return;
     }
-    state(g, c).store(1, Relaxed);
+    state(g, c).set(ValueIs::Evaluating);
     let _shown = Shown(crate::glob::show(false));
     let _asked = Asked(g, c);
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
     let v = initial(g, c, &mut fx);
     let ty = kc.ty;
-    if kc.import != 0 {
+    if kc.import.is_some() {
         if g.tok(fx.p) == k::EQ {
             fail(kc.tok - 1, "incorrect `static` inside `extern` block");
         }
@@ -516,8 +533,8 @@ pub fn eval(g: &G, c: ConstId) {
     }
     fx.const_drops(kc.tok);
     fx.publish();
-    if kc.import != 0 {
-        state(g, c).store(2, Release);
+    if kc.import.is_some() {
+        state(g, c).set(ValueIs::Known);
         done(fx);
         return;
     }
@@ -578,7 +595,7 @@ pub fn eval(g: &G, c: ConstId) {
             }
         }
     }
-    state(g, c).store(2, Release);
+    state(g, c).set(ValueIs::Known);
     done(fx);
 }
 const CELL_LENT: &str = "interior mutable shared borrows of temporaries that have their lifetime extended until the \
@@ -843,7 +860,7 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
             if let Some(own) = to_ob.own {
                 let c = &g.consts[own];
                 if !loose
-                    && c.import == 0
+                    && c.import.is_none()
                     && c.np == 0
                     && c.ty != Ty::NONE
                     && at as u128 + size > g.layout(c.ty).size as u128
@@ -852,7 +869,7 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
                 }
                 if !loose
                     && size != 0
-                    && c.import == 0
+                    && c.import.is_none()
                     && c.kind != ConstKind::StaticMut
                     && c.ty != Ty::NONE
                     && g.cells(to)
@@ -1126,7 +1143,7 @@ fn fill(g: &G, o: u32, x: Obj) {
 /// Reads the type of static `c`, whose address another constant takes, and makes it an object. It gets a value when
 /// that is read, or later, see `outer`.
 pub fn declare(g: &G, c: ConstId) {
-    if state(g, c).load(Acquire) == 2 {
+    if state(g, c).get() == ValueIs::Known {
         return;
     }
     let _held = hold();
@@ -1136,33 +1153,33 @@ pub fn declare(g: &G, c: ConstId) {
     }
     let g: &'static G = unsafe { &*(g as *const G) };
     let cycle = || fail(kc.tok, format!("cycle while evaluating the type of static `{}`", g.name(kc.name)));
-    if kc.state != 0 {
+    if kc.state != ValueIs::Unknown {
         cycle()
     }
-    state(g, c).store(1, Relaxed);
+    state(g, c).set(ValueIs::Evaluating);
     let mut fx = evaluator(g);
     crate::image::within(g, kc.module, || kc.ty = head(g, &mut fx, kc));
-    state(g, c).store(0, Relaxed);
+    state(g, c).set(ValueIs::Unknown);
     reserve(g, c);
     g.declared.lock().unwrap().push(c);
     done(fx);
 }
 /// Is this thread evaluating const `c`?
 pub fn active(g: &G, c: ConstId) -> bool {
-    HELD.get() && state(g, c).load(Acquire) == 1
+    HELD.get() && state(g, c).get() == ValueIs::Evaluating
 }
 /// The type of const `c`, which may be the one being evaluated: what a closure in it names is needed when that runs.
 pub fn type_of(g: &G, c: ConstId) -> Ty {
-    if state(g, c).load(Acquire) != 2 {
+    if state(g, c).get() != ValueIs::Known {
         let _held = hold();
         let kc = g.consts.at(c);
-        if kc.state == 0 {
+        if kc.state == ValueIs::Unknown {
             let g: &'static G = unsafe { &*(g as *const G) };
             let mut fx = evaluator(g);
             // `ty` is still NONE, unless it was read before: then other threads may be looking at it
-            state(g, c).store(1, Relaxed);
+            state(g, c).set(ValueIs::Evaluating);
             crate::image::within(g, kc.module, || kc.ty = head(g, &mut fx, kc));
-            state(g, c).store(0, Relaxed);
+            state(g, c).set(ValueIs::Unknown);
             done(fx);
         }
         if kc.ty == Ty::NONE {
@@ -1333,7 +1350,7 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
 /// See `G::disc`. Serial, like `fields`: later on all are known.
 #[cold]
 pub fn disc(g: &G, v: usize) -> i64 {
-    if g.variants[v].state == 3 {
+    if g.variants[v].state == DiscIs::KnownWide {
         return mixed(wide_of(g, g.variants[v].disc as Ty) as i128);
     }
     let a = g.adts[g.variants[v].adt];
@@ -1358,27 +1375,27 @@ pub fn disc(g: &G, v: usize) -> i64 {
     let give = |v: usize, d: i128| {
         let x = g.variants.at(v);
         (x.disc, x.state) = if wide {
-            (g.val128(ty, d as u128) as i64, 3)
+            (g.val128(ty, d as u128) as i64, DiscIs::KnownWide)
         } else {
-            (d as i64, 2)
+            (d as i64, DiscIs::Known)
         };
     };
-    while g.variants[i].state < 2 && g.variants[i].tok == 0 && i > a.variants as usize {
+    while !g.variants[i].state.is_known() && g.variants[i].tok == 0 && i > a.variants as usize {
         i -= 1;
     }
     let x = g.variants.at(i);
-    if x.state == 1 {
+    if x.state == DiscIs::Evaluating {
         cycle(i);
     }
-    if x.state == 0 && x.tok != 0 {
-        x.state = 1;
+    if x.state == DiscIs::Unknown && x.tok != 0 {
+        x.state = DiscIs::Evaluating;
         let (d, p) = anon128(g, x.tok, a.module, Around::of_type(a.ty), ty, false);
         if g.tok(p) != k::COMMA && g.tok(p).kind() != k::RC {
             fail(p, "expected one of `,` or `}`");
         }
         give(i, d);
     }
-    if x.state < 2 {
+    if !x.state.is_known() {
         give(i, 0);
     }
     let (mut d, top) = (
@@ -1438,7 +1455,7 @@ pub fn early_sig(g: &G, f: FnId) {
 /// Reads the fields of `adt`, unless that is done. Serial until all are read.
 #[inline]
 pub fn fields(g: &G, adt: AdtId) {
-    if g.adts[adt].state != 2 {
+    if g.adts[adt].state != FieldsAre::Read {
         read_fields(g, adt);
     }
 }
@@ -1468,10 +1485,10 @@ fn cyclic(g: &G, a: &Adt) -> ! {
 fn read_fields(g: &G, adt: AdtId) {
     let x = g.adts.at(adt);
     let a = *x;
-    if a.state == 1 {
+    if a.state == FieldsAre::Reading {
         cyclic(g, &a);
     }
-    x.state = 1;
+    x.state = FieldsAre::Reading;
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
     // Those of all variants, in one range of `G::fields`. Others may be read in between.
@@ -1526,7 +1543,7 @@ fn read_fields(g: &G, adt: AdtId) {
                     Tk::Prim
                 },
             ) {
-                if g.adts[d].state == 0 && !g.adts[d].is_enum() {
+                if g.adts[d].state == FieldsAre::Unread && !g.adts[d].is_enum() {
                     self::fields(g, d);
                 }
             }
@@ -1599,7 +1616,7 @@ fn read_fields(g: &G, adt: AdtId) {
             g.variants.at(v as usize).fields += f0;
         }
     }
-    x.state = 2;
+    x.state = FieldsAre::Read;
     done(fx);
 }
 /// Which fields, in the order of `G::fields`, have a type that `derive(PartialEq)` takes for a number: it goes by the
@@ -1713,7 +1730,7 @@ fn head(g: &G, fx: &mut Fx, kc: &Konst) -> Ty {
         fail(fx.p, "expected `:`");
     }
     fx.p += 1;
-    let ty = if kc.import != 0 { fx.ty_unsized() } else { fx.ty() };
+    let ty = if kc.import.is_some() { fx.ty_unsized() } else { fx.ty() };
     fx.no_code();
     ty
 }
@@ -1722,12 +1739,12 @@ pub fn build(g: &G, c: ConstId) {
     let _shown = Shown(crate::glob::show(false));
     let _reading = crate::pre::Reading::constant(g, c);
     let kc = g.consts.at(c);
-    if kc.state != 0 {
+    if kc.state != ValueIs::Unknown {
         return;
     }
     if let Some(k) = g.old_ir(crate::pre::CONSTIR, c.bits()) {
         g.kbodies.publish(c, Some(k));
-        state(g, c).store(2, Release);
+        state(g, c).set(ValueIs::Known);
         return;
     }
     let g: &'static G = unsafe { &*(g as *const G) };
@@ -1739,7 +1756,7 @@ pub fn build(g: &G, c: ConstId) {
             fx.open_const(kc.home.expect_trait(), kc.ty, kc.tok + 1);
         }
         // Before its IR is there: it may name itself, which shows when it gets a value.
-        state(g, c).store(1, Relaxed);
+        state(g, c).set(ValueIs::Evaluating);
         has = fx.at_eq();
         if has {
             fx.p += 1;
@@ -1764,7 +1781,7 @@ pub fn build(g: &G, c: ConstId) {
     } else if kc.home.as_trait().is_none() || g.tok(fx.p) != k::SEMI {
         fail(fx.p, "expected `=`");
     }
-    state(g, c).store(2, Release);
+    state(g, c).set(ValueIs::Known);
     done(fx);
 }
 
@@ -1861,7 +1878,7 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
         (r.scalar, r.val, r.obj, r.holds) = (x.scalar, x.val, x.obj, x.holds);
     } else {
         need(g, c);
-        if state(g, c).load(Acquire) != 2 {
+        if state(g, c).get() != ValueIs::Known {
             cycle(g, c);
         }
         let Tk::Tuple(s, n) = g.tys[args] else { unreachable!() };
@@ -1924,7 +1941,7 @@ pub fn for_all(g: &G, c: ConstId, args: Ty) -> Option<u32> {
     if k.np == 0 {
         return Some(inst(g, c, args));
     }
-    if state(g, c).load(Acquire) != 2 || g.hasp(k.ty) {
+    if state(g, c).get() != ValueIs::Known || g.hasp(k.ty) {
         return None;
     }
     let mut own = Own::default();
@@ -2048,7 +2065,7 @@ pub fn obj(g: &G, i: u32) -> u32 {
 /// The global object `o`, to be read, by the value of a static if `stat`. A static gets its value now.
 fn object(g: &G, o: u32, tk: impl Fn() -> u32, stat: bool) -> &Obj {
     if let Some(c) = g.ob(o as usize).own {
-        if g.consts[c].import != 0 {
+        if g.consts[c].import.is_some() {
             fail(tk(), format!("cannot access extern static `{}`", g.name(g.consts[c].name)));
         }
         if g.consts[c].kind == ConstKind::StaticMut && !stat {
@@ -2474,7 +2491,7 @@ impl Vm<'_> {
             return Some(ob.bytes.len() as u64);
         };
         let c = &self.g.consts[own];
-        (c.import == 0).then(|| self.g.layout(c.ty).size as u64)
+        (c.import.is_none()).then(|| self.g.layout(c.ty).size as u64)
     }
     /// `p` is compared with the number `n`: fails unless it is certain that they differ, whatever the address of the
     /// object is.
@@ -2608,12 +2625,12 @@ impl Vm<'_> {
         let f = f.expect_fn();
         let fun = &g.fns[f];
         // The routines for `f16` and `f128`, which core only declares.
-        if fun.body == 0 && fun.cabi && g.in_core(fun.module) {
+        if !fun.has_body() && fun.cabi && g.in_core(fun.module) {
             if let Some(k) = g.symbol_fn(g.link_name(fun)) {
                 return self.code(k.into(), args);
             }
         }
-        if fun.body == 0 || !fun.konst && !g.in_core(fun.module) && !routine(g, fun.sig) {
+        if !fun.has_body() || !fun.konst && !g.in_core(fun.module) && !routine(g, fun.sig) {
             self.bad(format!("cannot call non-const function `{}` in constants", g.name(fun.name)));
         }
         let known = |wide: bool| g.cbodies.lock().unwrap().get(&(f.into(), wide)).copied();
@@ -3393,7 +3410,7 @@ impl Vm<'_> {
                             continue;
                         }
                     }
-                    if fun.is_some_and(|x| x.cabi && x.body == 0) {
+                    if fun.is_some_and(|x| x.cabi && !x.has_body()) {
                         if let Some(v) = self.soft(f.expect_fn(), &l) {
                             if to.is_pointer() {
                                 for (o, v) in [(0, v), (8, v >> 64)] {

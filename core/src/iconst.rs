@@ -1448,14 +1448,14 @@ impl Fx<'_> {
             self_ty: Ty::NONE,
             tok: tk,
             ty: Ty::NONE,
-            state: 1,
+            state: ValueIs::Evaluating,
             kind: ConstKind::Const,
             unsaf: false,
             val: 0,
             obj: 0,
             scalar: false,
             holds: 0,
-            import: 0,
+            import: ExternalBits::NONE,
             igt: 0,
             home: HomeBits::OWN,
             np,
@@ -1510,7 +1510,7 @@ impl Fx<'_> {
                 c.body.ltres.clone_from(&self.b.ltres);
                 crate::ceval::settle_value(g, c.c, &mut c.body, c.cmut, self.opqs);
             }
-            k.state = 2;
+            k.state = ValueIs::Known;
             self.pool.push(c.body);
         }
         crate::ceval::later(g);

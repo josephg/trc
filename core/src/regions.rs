@@ -1842,9 +1842,9 @@ impl Maker<'_, '_> {
         // The future of an `async` block gives what that gives, and a `gen` block what it yields. A coroutine has both.
         let gives = match g.tys[of[0].ty.base()] {
             Tk::Closure(i, _) if mods(of[0].ty) == 0 => match g.clos.at(i).kind {
-                CORO => Some(La::FUTURE),
-                GENR => Some(La::ITERATOR),
-                AGEN => Some(La::AITER),
+                CloKind::Async => Some(La::FUTURE),
+                CloKind::Gen => Some(La::ITERATOR),
+                CloKind::AsyncGen => Some(La::AITER),
                 _ => None,
             },
             _ => None,
@@ -5271,7 +5271,7 @@ impl Maker<'_, '_> {
     /// A call of a closure, of a pointer to a fn, or of an object.
     /// A fn that `derive` makes has no text. It is that of the trait, whose types are then these.
     fn of_derived(&mut self, fun: &Func, args: &[Ty]) -> Option<(FnId, Vec<Ty>)> {
-        if !fun.derived() || fun.import == 2 || args.contains(&Ty::NONE) {
+        if fun.code.get() != FnCode::Derived || args.contains(&Ty::NONE) {
             return None;
         }
         let im = &self.g.timpls[fun.home.expect_impl()];
@@ -5539,14 +5539,14 @@ impl Maker<'_, '_> {
             return;
         };
         let kind = self.g.clos.at(id).kind;
-        if !(2..=3).contains(&kind) {
+        if !matches!(kind, CloKind::FnMut | CloKind::Fn) {
             return;
         }
         s.cur = c.own;
         let env = s.fresh();
         s.cur = s.open.last().map_or(0, |c| c.own);
         s.make_any(env, c.own);
-        if kind == 2 {
+        if kind == CloKind::FnMut {
             s.during.push(env);
         }
         for &(n, r, tk) in &c.lent {

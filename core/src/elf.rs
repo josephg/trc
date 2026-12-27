@@ -1394,7 +1394,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
             let field = unsafe { begin.add(offset) };
             let to = match r.refers_to() {
                 RelocTarget::Code(x) => {
-                    let f = x.as_fn().filter(|f| g.fns[*f].body == 0);
+                    let f = x.as_fn().filter(|f| !g.fns[*f].has_body());
                     // Not 0 only for a place within the code of a `global_asm!`, see `asm::far_entry`.
                     // SAFETY: as for `field`.
                     let within = unsafe { (field as *const u32).read_unaligned() } as usize;

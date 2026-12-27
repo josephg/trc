@@ -1,7 +1,7 @@
 //! Which types implement a trait: what rustc shows below the error that one does not. The choice, the
 //! order and the words are those of rustc's `report_similar_impl_candidates` (MIT or Apache-2.0). Only for errors.
 use crate::attr;
-use crate::fail::{Labelled, Remark, Unmet};
+use crate::fail::{unless_wrong, Labelled, Remark, Unmet};
 use crate::glob::*;
 use crate::lex::Token;
 use crate::lex::{k, kw, s};
@@ -65,7 +65,7 @@ pub fn remark(g: &G, unmet: &Unmet) -> Option<Remark> {
     let wanted = Kind::of(g, unmet)?;
     let mut all: Vec<Implementer> = ids
         .iter()
-        .filter_map(|i| guard(|| implementer(g, &g.timpls[*i], &wanted)).ok()?)
+        .filter_map(|i| unless_wrong(|| implementer(g, &g.timpls[*i], &wanted))?)
         .collect();
     let nearest = all.iter().map(|x| x.likeness).min()?;
     all.retain(|x| x.likeness == nearest);

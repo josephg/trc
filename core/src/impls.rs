@@ -417,7 +417,7 @@ fn nothing_missing(g: &G, im: &Impl, tr: TraitId, t: &Trait, items: &[Def]) {
     }
     for i in (0..t.nf).filter(|i| fns[*i as usize].is_none()) {
         let f = &g.fns[t.f0.nth(i)];
-        let lacks = if f.body == 0 {
+        let lacks = if !f.has_body() {
             !may_lack(f.sig)
         } else {
             *g.staged > g.old.modules && collect::bodiless(g, t.f0.nth(i).def(), im.ty_tok)

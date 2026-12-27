@@ -69,7 +69,7 @@ impl Fx<'_> {
                 numeq raws good lent negs ptr_casts narrow dyns lits late pn chk unal pclos iconsts early roots cpin
                 marks later trans unsized_values simds divs psc apb targs binops casts env cparq goals proofs hid hidt
                 unlike defs aldyn held seenp unasked saids binds tried noted pending tq wrong_move moving
-                others need_size
+                others need_size calls_told
             }
             other {
                 // Set once.

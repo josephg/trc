@@ -1,6 +1,6 @@
 //! What is said of values that an operator, an index or a call cannot take.
 use super::*;
-use crate::fail::{Applicability, Edit, Remark};
+use crate::fail::{unless_wrong, Applicability, Edit, Remark};
 use crate::marks::Extent;
 
 /// The traits of the operators from `*` on, and of `*=` and those behind it.
@@ -225,8 +225,8 @@ impl Fx<'_> {
         let Lent { times: of_left, inner: me } = self.behind_references(left);
         let Lent { times: of_right, inner: other } = self.behind_references(right);
         let is_number = |ty: Ty| self.kind_of_number(ty).is_some();
-        let are_alike =
-            self.same(me, other) != 0 || is_number(me) && self.kind_of_number(me) == self.kind_of_number(other);
+        let are_alike = self.same(me, other) != Answer::No
+            || is_number(me) && self.kind_of_number(me) == self.kind_of_number(other);
         if of_left <= of_right || !are_alike {
             return None;
         }
@@ -509,7 +509,7 @@ impl Fx<'_> {
         let mut e = CompileError::new(start, format!("expected function, found `{name}`"));
         if start + 1 == tk && g.tok(start).kind() == k::IDENT && start < crate::X0 {
             let variable = g.name(g.tok(start).payload());
-            if let Some(at) = guard(|| crate::helps::variable(g, start, variable)).ok().flatten() {
+            if let Some(at) = unless_wrong(|| crate::helps::variable(g, start, variable)).flatten() {
                 e = e.beside(at, Extent::Token, format!("`{variable}` has type `{name}`"));
             }
         }
@@ -521,7 +521,7 @@ impl Fx<'_> {
 /// beside them, and what could be done.
 #[cold]
 pub fn beside_operator(g: &G, e: CompileError, sign: u32, tr: TraitId, left: &str, right: &str) -> CompileError {
-    guard(|| with_operands(g, e.clone(), sign, tr, left, right)).unwrap_or(e)
+    unless_wrong(|| with_operands(g, e.clone(), sign, tr, left, right)).unwrap_or(e)
 }
 
 fn with_operands(g: &G, mut e: CompileError, sign: u32, tr: TraitId, left: &str, right: &str) -> CompileError {
@@ -642,7 +642,7 @@ pub fn beside_assignment(g: &G, e: CompileError, tr: TraitId, left: &str) -> Com
             None => marked,
         })
     };
-    let known = (e.tok < crate::X0).then(|| guard(with_places).ok().flatten()).flatten();
+    let known = (e.tok < crate::X0).then(|| unless_wrong(with_places).flatten()).flatten();
     known.unwrap_or(e)
 }
 

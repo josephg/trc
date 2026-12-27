@@ -784,7 +784,7 @@ impl Fx<'_> {
         g.bck != 0
             && f >= g.base.fns
             && !fun.derived()
-            && fun.body != 0
+            && fun.has_body()
             && !self.thunk
             && !self.wide
             && !self.cread
@@ -962,7 +962,7 @@ impl Fx<'_> {
         let one = match self.lk(t) {
             Lt::Array(e, _) | Lt::Slice(e) => {
                 let (e, ty) = (self.sh(e), self.sh(ty));
-                e == ty || self.same(e, ty) != 0
+                e == ty || self.same(e, ty) != Answer::No
             }
             _ => false,
         };
@@ -1801,7 +1801,7 @@ impl Fx<'_> {
         self.tl.put(Match, 0, tk, 0, 0);
         let from = self.tl.step(n, field, err);
         self.tl.made(from, tk);
-        if self.same(err, into) != 2 {
+        if self.same(err, into) != Answer::Yes {
             // `From::from`, which `question0` calls without noting it.
             let gv = self.ltl.len() as u32;
             self.ltl.extend([into, err]);
@@ -2241,7 +2241,7 @@ impl Fx<'_> {
             2 => return true,
             _ => {}
         }
-        let r = self.builtin(COPY, ty) == 0;
+        let r = self.builtin(COPY, ty) == Answer::No;
         // A parameter is `Copy` in one body and not in another.
         if !self.g.hasp(ty) {
             *self.tl.moves.at(i) = 1 + r as u8;

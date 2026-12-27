@@ -163,7 +163,7 @@ pub fn endless_closure(g: &G, circle: &[Ty]) -> ! {
             _ => None,
         })
         .collect();
-    let is_coro = |c: CloId| g.clos[c].kind >= CORO;
+    let is_coro = |c: CloId| g.clos[c].kind.is_block();
     let plain = |x: &&(CloId, Ty)| is_coro(x.0) && g.tuple_of(x.1).is_empty();
     let c = all
         .iter()
@@ -172,19 +172,19 @@ pub fn endless_closure(g: &G, circle: &[Ty]) -> ! {
         .unwrap_or(&all[0])
         .0;
     let c = &g.clos[c];
-    if c.kind < CORO {
+    if !c.kind.is_block() {
         fail(c.tok, "cannot resolve opaque type");
     }
-    let of_fn = c.own.get().is_some_and(|f| g.fns[f].asyn && c.tok <= g.fns[f].body);
+    let of_fn = c.own.get().is_some_and(|f| g.fns[f].asyn && c.tok <= g.fns[f].body());
     fail(
         c.tok,
         format!(
             "recursion in {} requires boxing",
             match c.kind {
-                CORO if of_fn => "an async fn",
-                CORO => "an async block",
-                GENR if of_fn => "a gen fn",
-                GENR => "a gen block",
+                CloKind::Async if of_fn => "an async fn",
+                CloKind::Async => "an async block",
+                CloKind::Gen if of_fn => "a gen fn",
+                CloKind::Gen => "a gen block",
                 _ => "a coroutine",
             }
         ),
@@ -527,7 +527,9 @@ impl G {
             t = match self.tys[t] {
                 Tk::Proj(it, _) if self.opaque(it) => return self.may_lack_opaque(it),
                 Tk::Tuple(a, n) if n != 0 => self.tylist[(a + n - 1) as usize],
-                Tk::App(a, ..) | Tk::Struct(a) if self.adts[a].state == 2 && self.tail_type(t) != t::UNIT => {
+                Tk::App(a, ..) | Tk::Struct(a)
+                    if self.adts[a].state == FieldsAre::Read && self.tail_type(t) != t::UNIT =>
+                {
                     self.tail_type(t)
                 }
                 _ => return self.tail(t) >= LEN_TAIL,
@@ -573,7 +575,7 @@ impl G {
                 }
                 Tk::Proj(it, _) if self.opaque(it) => break SIZED,
                 // Not kept while the fields are not known.
-                Tk::App(a, ..) | Tk::Struct(a) if self.adts[a].state != 2 => return SIZED,
+                Tk::App(a, ..) | Tk::Struct(a) if self.adts[a].state != FieldsAre::Read => return SIZED,
                 Tk::Tuple(a, n)
                     if n != 0 && {
                         let x = self.tylist[(a + n - 1) as usize];
@@ -640,7 +642,7 @@ impl G {
                 Tk::Slice(_) => return self.intern(Tk::Slice(t::UNIT)),
                 Tk::Dyn(..) | Tk::Param(_) | Tk::Proj(..) => return t,
                 _ if t == t::STR => return t,
-                Tk::App(a, ..) | Tk::Struct(a) if self.adts[a].state != 2 => {
+                Tk::App(a, ..) | Tk::Struct(a) if self.adts[a].state != FieldsAre::Read => {
                     fail(self.adts[a].tok, "internal compiler error: the end of a struct is not known yet")
                 }
                 _ => t = self.tail_type(t),
@@ -771,7 +773,7 @@ impl G {
             r = x;
         }
         // Not before all fields are known.
-        if self.adt(t).is_some_and(|a| a.state == 2) && self.plain(t) {
+        if self.adt(t).is_some_and(|a| a.state == FieldsAre::Read) && self.plain(t) {
             self.inners[t].store(r + 1, Relaxed);
         }
         r
@@ -1005,7 +1007,7 @@ impl G {
             }
             Tk::FnDef(..) => Layout { size: 0, lg: 0, kind: 0 },
             // What only one state needs is behind the rest and shares its room with that of others.
-            Tk::Closure(c, a) if self.clos[c].kind >= CORO => {
+            Tk::Closure(c, a) if self.clos[c].kind.is_block() => {
                 let _in = Inside::closure(self, ty);
                 let c = &self.clos[c];
                 let a = self.tuple_of(a);
@@ -1153,7 +1155,7 @@ impl G {
     pub fn disc128(&self, v: usize) -> i128 {
         let d = self.disc(v);
         let x = &self.variants[v];
-        if x.state == 3 {
+        if x.state == DiscIs::KnownWide {
             crate::ceval::wide_of(self, x.disc as Ty) as i128
         } else {
             d as i128
@@ -1163,7 +1165,7 @@ impl G {
     #[inline]
     pub fn disc(&self, v: usize) -> i64 {
         let x = &self.variants[v];
-        if x.state == 2 {
+        if x.state == DiscIs::Known {
             x.disc
         } else {
             crate::ceval::disc(self, v)

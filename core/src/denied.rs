@@ -325,7 +325,7 @@ impl Fx<'_> {
         let says = |lint, m: &str| found(g, q, lint, m);
         match o {
             UNDROPPED => {
-                if self.adt_of(ty).is_some_and(|a| g.is_lang(a, La::MANUALLY)) && self.builtin(COPY, ty) == 0 {
+                if self.adt_of(ty).is_some_and(|a| g.is_lang(a, La::MANUALLY)) && self.builtin(COPY, ty) == Answer::No {
                     says(l::undropped_manually_drops, "the inner value of a `ManuallyDrop` is not dropped by this call")
                 }
             }

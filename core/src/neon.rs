@@ -240,7 +240,7 @@ impl Cg<Arm64> {
                 crate::cabi::callee(g, b, c).0.iter().map(|t| g.tyname(*t)).collect::<Vec<_>>()
             );
         }
-        if fun.body == 0 {
+        if !fun.has_body() {
             fail(
                 fun.sig,
                 format!(
@@ -269,7 +269,7 @@ impl Cg<Arm64> {
         if ps.len() != n {
             return false;
         }
-        if fun.body != 0 && !name.starts_with("simd_") {
+        if fun.has_body() && !name.starts_with("simd_") {
             return false;
         }
         // Reference, offset, and the kind of a number that is in memory there.

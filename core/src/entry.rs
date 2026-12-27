@@ -38,7 +38,8 @@ fn start(g: &G, at: Option<u32>, args: bool) {
     } else {
         vec![]
     };
-    (f.body, f.params, f.nparams, f.ret) = (at.unwrap_or(f.sig), g.tylist.extend(&l), l.len() as u32, t::ISIZE);
+    f.code = FnCode::Start(at.unwrap_or(f.sig)).into();
+    (f.params, f.nparams, f.ret) = (g.tylist.extend(&l), l.len() as u32, t::ISIZE);
 }
 
 fn main_fn(g: &G) -> bool {
@@ -139,8 +140,8 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
                 f.module == *g.root
                     && f.self_ty == Ty::NONE
                     && f.home.is_own()
-                    && f.import == 0
-                    && f.body != 0
+                    && f.is_written()
+                    && f.has_body()
                     && quals(g, f).is_some_and(|q| is_pub(q - 1))
                     && !macs.iter().any(|m| m.f == g.base.fns.nth(*i as u32))
             })

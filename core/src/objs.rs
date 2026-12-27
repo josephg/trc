@@ -490,9 +490,9 @@ impl Objects {
         .into_iter()
         .filter(|f| {
             if f.as_static().is_some() {
-                g.consts[f.expect_static()].import == 0
+                g.consts[f.expect_static()].import.is_none()
             } else {
-                g.fns[f.as_fn().unwrap()].body != 0
+                g.fns[f.as_fn().unwrap()].has_body()
             }
         })
         .map(|f| (g.exported_name(f).to_string(), f))

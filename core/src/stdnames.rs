@@ -195,7 +195,7 @@ impl Drops {
         for i in 0..g.adts.len() {
             let a = &g.adts[AdtId::new(i)];
             let mut fields = g.fields.slice(a.f0 as usize, a.nf as usize).iter();
-            if !self.carry[i] && a.state == 2 && fields.any(|f| self.carries(f.ty)) {
+            if !self.carry[i] && a.state == FieldsAre::Read && fields.any(|f| self.carries(f.ty)) {
                 self.carry[i] = true;
                 more = true;
             }
@@ -209,7 +209,7 @@ impl Drops {
         let mut more = false;
         for i in 0..g.adts.len() {
             let a = &g.adts[AdtId::new(i)];
-            if self.own[i] || a.state != 2 || a.name == 0 {
+            if self.own[i] || a.state != FieldsAre::Read || a.name == 0 {
                 continue;
             }
             let leads = |f: &Field| {

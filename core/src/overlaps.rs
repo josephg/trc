@@ -299,7 +299,7 @@ fn inherit(g: &'static G, l: &[(TImplId, TImplId)]) {
             let above = im.par.get().map_or(ImplItem::NONE, |p| g.climb(p, k).1);
             let (name, given) = if k < t.nf {
                 let f = &g.fns[t.f0.nth(k)];
-                (f.name, f.body != 0)
+                (f.name, f.has_body())
             } else if k < t.nf + t.nc {
                 let c = &g.consts[t.c0.nth(k - t.nf)];
                 (c.name, has_init(g, c.tok))

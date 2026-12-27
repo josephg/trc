@@ -858,7 +858,7 @@ impl Fx<'_> {
         while let Some((_, im)) = l.next(g) {
             let gv = self.ltl.len() as u32;
             self.ltl.resize(self.ltl.len() + im.np as usize, Ty::NONE);
-            if self.mat(im.args, args, gv) == 0 {
+            if self.mat(im.args, args, gv) == Answer::No {
                 continue;
             }
             for b in g

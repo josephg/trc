@@ -62,11 +62,9 @@ impl G {
     /// What the type of the fn `f` itself is.
     fn kind_of_item(&self, f: FnId) -> &'static str {
         let f = &self.fns[f];
-        if !f.derived() || f.import != 2 {
-            return "fn item";
-        }
-        match dk(f.constructs()) {
-            d::VARIANT => "enum constructor",
+        match f.constructs().map(dk) {
+            None => "fn item",
+            Some(d::VARIANT) => "enum constructor",
             _ => "struct constructor",
         }
     }
@@ -97,8 +95,8 @@ impl G {
             Tk::Closure(c, _) => {
                 let of = &self.clos[c];
                 match of.kind {
-                    0 => add(of.tok, "closure", Extent::Closure),
-                    CORO if !of.asy => add(of.tok, "`async` block", Extent::Scrutinee),
+                    CloKind::Unread => add(of.tok, "closure", Extent::Closure),
+                    CloKind::Async if !of.asy => add(of.tok, "`async` block", Extent::Scrutinee),
                     _ => {}
                 }
             }
@@ -153,10 +151,10 @@ impl G {
             Tk::FnPtr(..) => "fn pointer",
             Tk::Dyn(..) => "trait object",
             Tk::Closure(c, _) => match self.clos[c].kind {
-                CORO => "`async` block",
-                GENR => "`gen` block",
-                AGEN => "`async gen` block",
-                COR | SCOR => "coroutine",
+                CloKind::Async => "`async` block",
+                CloKind::Gen => "`gen` block",
+                CloKind::AsyncGen => "`async gen` block",
+                CloKind::Coroutine | CloKind::StaticCoroutine => "coroutine",
                 _ => "closure",
             },
             _ => "type",
@@ -173,10 +171,10 @@ impl G {
             Tk::FnDef(f, _) => self.kind_of_item(f).into(),
             Tk::FnPtr(..) => "fn pointer".into(),
             Tk::Closure(c, _) => match self.clos[c].kind {
-                CORO => "`async` block",
-                GENR => "`gen` block",
-                AGEN => "`async gen` block",
-                COR | SCOR => "coroutine",
+                CloKind::Async => "`async` block",
+                CloKind::Gen => "`gen` block",
+                CloKind::AsyncGen => "`async gen` block",
+                CloKind::Coroutine | CloKind::StaticCoroutine => "coroutine",
                 _ => "closure",
             }
             .into(),
@@ -346,6 +344,7 @@ impl Fx<'_> {
             Some(semicolon) => e.beside(semicolon, Extent::Token, "help: remove this semicolon to return this value"),
             None => e,
         };
+        let e = self.with_cloned_reference(want, is, e);
         let below_same =
             matches!((self.outline(want), self.outline(is)), (Shape::Ref(a, _), Shape::Ref(b, _)) if a == b);
         if self.is_simple(want) && self.is_simple(is) && !below_same {
@@ -420,7 +419,7 @@ impl Fx<'_> {
         }
     }
     /// What rustc puts before the name of a type.
-    fn prefix(&self, ty: Ty) -> &'static str {
+    pub(super) fn prefix(&self, ty: Ty) -> &'static str {
         if is_ptr(ty) {
             return ["reference", "mutable reference", "raw pointer", "raw pointer"][self.der(ty).0 as usize - 1];
         }

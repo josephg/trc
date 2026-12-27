@@ -84,7 +84,7 @@ pub fn symbols(
                 let own = |f: FnId| {
                     let x = &g.fns[f];
                     let (batch, at) = fnpos[f].batch()?;
-                    (x.body != 0 && x.np == 0 && batch as usize == k).then(|| (base + at - b.start, f))
+                    (x.has_body() && x.np == 0 && batch as usize == k).then(|| (base + at - b.start, f))
                 };
                 fns.clear();
                 fns.extend(b.fns().filter_map(own));
@@ -311,18 +311,18 @@ impl<'a> Writer<'a> {
                 self.put(">");
             }
             FCALL | FCALLM | FPTR | FSHIM | FONCE | FSPREAD => {
-                let k = l.get(2).and_then(|k| FKIND.iter().position(|x| x == k)).unwrap_or(0);
+                let by = l.get(2).and_then(|k| CallBy::of_tag(*k)).unwrap_or(CallBy::FnOnce);
                 self.put("<");
                 self.ty(l[0], &NOTHING);
                 self.put(" as core::ops::function::");
-                self.put(["FnOnce", "FnMut", "Fn"][k]);
+                self.put(by.name());
                 if let Some(a) = l.get(1).copied().or_else(|| self.g.callable(l[0]).map(|c| c.1)) {
                     self.put("<");
                     self.ty(a, &NOTHING);
                     self.put(">");
                 }
                 self.put(">::");
-                self.put(crate::lines::METHODS[k]);
+                self.put(crate::lines::METHODS[by as usize]);
                 if f == FONCE {
                     self.put("::{shim:vtable#0}");
                 }

@@ -143,7 +143,7 @@ impl G {
             .any(|i| self.tok(i) == kw(crate::lex::s::TYPE) && self.tok(i + 1) == tok(k::IDENT, x.name));
         // The `impl` in the result of a fn: that is missing.
         let gone = (0..t.nf)
-            .find(|k| hidden && self.iitems[(im.items + k) as usize].is_none() && self.fns[t.f0.nth(*k)].body == 0)
+            .find(|k| hidden && self.iitems[(im.items + k) as usize].is_none() && !self.fns[t.f0.nth(*k)].has_body())
             .map(|k| self.fns[t.f0.nth(k)].name);
         let gone = if hidden {
             gone
@@ -320,7 +320,7 @@ impl G {
                     walk(g, e, on, done)
                 }
                 // A future may hold itself behind a pointer.
-                Tk::Closure(c, _) if g.clos[c].kind >= CORO => inside(g, t, 0, on, done),
+                Tk::Closure(c, _) if g.clos[c].kind.is_block() => inside(g, t, 0, on, done),
                 Tk::Closure(c, _) => {
                     let c = &g.clos[c];
                     list(c.caps, c.ncaps, on, done);
@@ -448,7 +448,7 @@ impl G {
         }
         let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().any(|t| self.unread(*t));
         match self.tys[t.base()] {
-            Tk::Closure(c, a) => self.clos[c].kind == 0 || self.unread(a),
+            Tk::Closure(c, a) => self.clos[c].kind == CloKind::Unread || self.unread(a),
             Tk::App(_, a, n) | Tk::Tuple(a, n) => list(a, n),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) | Tk::Proj(_, e) => {
                 self.unread(e)
@@ -491,7 +491,7 @@ impl G {
     /// How `f`, a type with parameters, can be called with the arguments `l`, and what it returns. What a closure is
     /// must be known by now.
     #[cold]
-    pub fn called_with(&self, f: Ty, l: Ty) -> Option<(u8, Ty)> {
+    pub fn called_with(&self, f: Ty, l: Ty) -> Option<(CallBy, Ty)> {
         if f.is_local() || self.unread(f) {
             return None;
         }
@@ -859,11 +859,11 @@ impl G {
         (args[0] == of && self.no_size(args[1])).then_some(args[1])
     }
     /// The trait that a coroutine of such a kind has of itself.
-    pub fn flow_tr(kind: u8) -> La {
+    pub fn flow_tr(kind: CloKind) -> La {
         match kind {
-            CORO => La::FUTURE,
-            GENR => La::ITERATOR,
-            AGEN => La::AITER,
+            CloKind::Async => La::FUTURE,
+            CloKind::Gen => La::ITERATOR,
+            CloKind::AsyncGen => La::AITER,
             _ => La::COROUTINE,
         }
     }
@@ -897,8 +897,8 @@ impl G {
             .then_some((c, a))
     }
     /// The associated type `it` of trait `tr` for one of `kind` with `Clo::ret`.
-    pub fn flow_ty(&self, kind: u8, ret: Ty, tr: TraitId, it: ATyId) -> Ty {
-        if kind < COR {
+    pub fn flow_ty(&self, kind: CloKind, ret: Ty, tr: TraitId, it: ATyId) -> Ty {
+        if !kind.is_coroutine() {
             ret
         } else {
             let (y, r) = self.pair(ret);

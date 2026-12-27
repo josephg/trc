@@ -145,7 +145,7 @@ impl Fx<'_> {
                 let v = self.ltl[gv as usize];
                 let gv = self.ltl.len() as u32;
                 self.ltl.extend([ret, v]);
-                return Some(self.call_end(FnId::at(fun.import & !crate::attr::OWN), base, ND, gv, Ty::NONE));
+                return Some(self.call_end(fun.code.same().expect("a twin is connected"), base, ND, gv, Ty::NONE));
             }
             intr::CONSTS => {
                 let r = self.raw(op::SIZEOF, 0, t::U8, intr::CONSTS as u32, 0);

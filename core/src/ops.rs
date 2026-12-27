@@ -701,11 +701,11 @@ impl<'g> Fx<'g> {
             return self
                 .env
                 .iter()
-                .any(|b| b.tr == tr && self.same(self.trself(tr, b.args), t) == 2);
+                .any(|b| b.tr == tr && self.same(self.trself(tr, b.args), t) == Answer::Yes);
         }
         self.env
             .iter()
-            .any(|b| b.tr == tr && self.same(self.trself(tr, b.args), t) == 2)
+            .any(|b| b.tr == tr && self.same(self.trself(tr, b.args), t) == Answer::Yes)
             || {
                 let h = self.head(t);
                 h != ANY && !self.is_var(t) && self.g.impls_for(tr, h, || None).next(self.g).is_some()
@@ -874,7 +874,7 @@ impl<'g> Fx<'g> {
             };
             e = y;
             self.learn(e.ty());
-            if self.same(e.ty(), to) != 0 && self.unify(e.ty(), to) {
+            if self.same(e.ty(), to) != Answer::No && self.unify(e.ty(), to) {
                 break;
             }
         }
@@ -1429,7 +1429,7 @@ impl<'g> Fx<'g> {
             let (ft, _, _) = self.fplace(rt, d.p, d.off, bad.fields);
             let (et, ft) = (self.sh(et), self.sh(ft));
             let mut e = E::new(et, L(ep, eo));
-            if self.same(et, ft) == 2 {
+            if self.same(et, ft) == Answer::Yes {
                 self.unify(et, ft);
             } else if to.is_some_and(|i| self.cx[i].label == TRY) {
                 e = self.coerce(e, ft);
