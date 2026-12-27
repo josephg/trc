@@ -6744,7 +6744,15 @@ impl<'g> Fx<'g> {
     /// What a call of `f` requires of its type arguments at `ltl[gv..]`.
     #[inline(never)]
     fn oblige_call(&mut self, id: usize, gv: u32) {
-        let (g, tk) = (self.g, if self.opat != 0 { self.opat } else { self.p - 1 });
+        // What is made, as the loop of an `.await`, may have no token: 0 is no place.
+        let (g, tk) = (
+            self.g,
+            if self.opat != 0 {
+                self.opat
+            } else {
+                self.p.saturating_sub(1)
+            },
+        );
         let f = &g.fns[id];
         if let Some(tr) = f.of_trait() {
             let a = self.trref(tr, gv);
@@ -21532,8 +21540,7 @@ impl<'g> Fx<'g> {
                 }
                 continue;
             }
-            if ((t.kind() == k::KW || t == UNI)
-                && (ITEMS | 1 << s::PUB | 1 << s::UNSAFE | 1 << s::ASYNC) >> (t >> 6) & 1 != 0
+            if ((t.kind() == k::KW || t == UNI) && is_among(t, ITEMS | 1 << s::PUB | 1 << s::UNSAFE | 1 << s::ASYNC)
                 || t == tok(k::IDENT, s::AUTO)
                 || t == GENI)
                 && self.g.item_at(at)

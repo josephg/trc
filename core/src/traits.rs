@@ -941,6 +941,11 @@ impl G {
                 self.iitems[(im.items + t.nf + t.nc + t.nt + k) as usize] != 0
             }
     }
+    /// Is this thread in the middle of a search for the impl for `args: tr`?
+    #[cold]
+    pub fn is_sought(&self, tr: u32, args: Ty) -> bool {
+        GOALS.with_borrow(|x| x.l.contains(&(tr, args)))
+    }
     /// A wrong object type may be why.
     #[cold]
     pub fn too_deep(&self, tr: u32, args: Ty) -> ! {

@@ -1081,7 +1081,7 @@ fn check_types(g: &'static G, fx: &mut Fx, traits: bool) {
         for i in g.base.timpls as usize..g.timpls.len() {
             let im = &g.timpls[i];
             if im.nb != 0 {
-                g.alone(|| g.no_cycle(im));
+                g.alone(|| placed(im.tok, || g.no_cycle(im)));
             }
         }
     }
@@ -1102,18 +1102,22 @@ fn check_flat_bounds(g: &'static G, fx: &mut Fx) {
     let mut flats = std::mem::take(&mut *g.flats.lock().unwrap());
     flats.sort_by_key(|x| x.0);
     for (at, b) in flats {
-        fx.reset();
-        let args = fx.nz(b.args);
-        if g.holds(b.tr, args, 0) {
-            continue;
-        }
-        if b.tr & BIND != 0 {
-            let (x, t) = g.pair(b.args);
-            let of = g.tyname(g.intern(Tk::Proj(b.tr & !BIND, x)));
-            fail(at, format!("type mismatch resolving `{of} == {}`", g.tyname(t)));
-        }
-        g.unmet(at, b.tr, args).raise();
+        fx.alone(|fx| placed(at, || check_flat_bound(g, fx, at, b)));
     }
+}
+
+fn check_flat_bound(g: &'static G, fx: &mut Fx, at: u32, b: Bound) {
+    fx.reset();
+    let args = fx.nz(b.args);
+    if g.holds(b.tr, args, 0) {
+        return;
+    }
+    if b.tr & BIND != 0 {
+        let (x, t) = g.pair(b.args);
+        let of = g.tyname(g.intern(Tk::Proj(b.tr & !BIND, x)));
+        fail(at, format!("type mismatch resolving `{of} == {}`", g.tyname(t)));
+    }
+    g.unmet(at, b.tr, args).raise();
 }
 
 /// Evaluates the constants and statics, and checks them. `needs_std`: see `entry::check`.

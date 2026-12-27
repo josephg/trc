@@ -389,7 +389,14 @@ impl G {
         if *self.ready == 1 && self.hasj(args) {
             return self.intern(Tk::Proj(it, args));
         }
-        self.unmet(0, self.trait_of(it), self.own_split(it, args).0).raise()
+        let (tr, of) = (self.trait_of(it), self.own_split(it, args).0);
+        // The impl was not found because this type is needed to find it. The search for a better reason would come back
+        // here, and again.
+        if self.is_sought(tr, of) {
+            let itself = self.tyname(self.intern(Tk::Proj(it, args)));
+            fail(0, format!("overflow evaluating the requirement `{itself} == _`"));
+        }
+        self.unmet(0, tr, of).raise()
     }
     /// The arguments of the trait in those of associated type `it`, and its own if it has any (else `()`), see gat.rs.
     #[inline]
@@ -403,12 +410,13 @@ impl G {
     /// Position of a trait's fn, const or type among the items of an impl.
     pub fn iitem(&self, x: Def, tr: u32) -> u32 {
         let t = &self.traits[tr as usize];
-        di(x) as u32
-            - match dk(x) {
-                d::FN => t.f0,
-                d::CONST => t.c0.wrapping_sub(t.nf),
-                _ => t.t0.wrapping_sub(t.nf + t.nc),
-            }
+        let i = di(x) as u32;
+        // The fns are first, then the constants, then the types.
+        match dk(x) {
+            d::FN => i - t.f0,
+            d::CONST => i - t.c0 + t.nf,
+            _ => i - t.t0 + t.nf + t.nc,
+        }
     }
     /// The first parameter of an impl that is settled neither by its header `args`, nor by what its bounds say about
     /// those that are.

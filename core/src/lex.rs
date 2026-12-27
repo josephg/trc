@@ -101,6 +101,12 @@ pub const ITEMS: u64 = 1 << s::UNION
     | 1 << s::TRAIT
     | 1 << s::TYPE
     | 1 << s::USE;
+/// Is keyword `t`, or `union`, one of `words`, given as bits? The `$crate` of a macro is a keyword too, but with a
+/// number above all these.
+#[inline]
+pub fn is_among(t: u32, words: u64) -> bool {
+    t.payload() < 64 && words >> t.payload() & 1 != 0
+}
 /// Is `t` among the last 15 keywords, as all in `ITEMS` are, or `union`? For many tokens at once, so in one step:
 /// identifiers and keywords differ in the lowest bit after the subtraction.
 #[inline]
@@ -883,6 +889,22 @@ fn unkey(l: &mut [u32], syms: &Syms) {
         l[i] = tok(if mac { k::MACID } else { k::IDENT }, l[i].payload());
     }
 }
+/// The `name!` of a macro that is called.
+#[derive(Clone, Copy)]
+struct Called {
+    /// How many brackets were open there.
+    depth: usize,
+    /// The number of the token `!`.
+    bang: u32,
+}
+impl Called {
+    /// Are its brackets among those that are `open`, given by their tokens? They are right behind the `!`, or behind
+    /// one name as in `macro_rules! name {`.
+    fn is_open(self, open: &[u32]) -> bool {
+        // What is open at this depth was opened behind the `!`, by this call or by something later.
+        open.get(self.depth).is_some_and(|bracket| bracket - self.bang < 3)
+    }
+}
 /// `POS`: `pos` is there; `AT`: `places` is, where the place of each token is to go.
 fn lex1<const POS: bool, const AT: bool>(
     src: &[u8],
@@ -957,8 +979,8 @@ fn lex1<const POS: bool, const AT: bool>(
             }
         };
     }
-    // the outermost `name!` that something open belongs to: how many brackets were open, and its token
-    let mut mac = (0u32, u32::MAX / 2);
+    // the outermost `name!` that something open belongs to
+    let mut mac: Option<Called> = None;
     let mut about = (NONE, 0); // the number of tokens before the last doc comment, and where that is
                                // A `;` alone is nothing that a comment can be about. Looked at late, as there are many
                                // of them.
@@ -978,7 +1000,7 @@ fn lex1<const POS: bool, const AT: bool>(
     macro_rules! doc { ($s:expr, $e:expr) => {{
         let (l, e) = (open.len(), $e);
         let docs = loose.as_ref().is_some_and(|l| l.docs);
-        let inside = docs || l > mac.0 as usize && open[mac.0 as usize] - mac.1 < 3; // never if `about.0 == n`
+        let inside = docs || mac.is_some_and(|mac| mac.is_open(&open)); // never if `about.0 == n`
         // Mostly: behind another one, or before an item, a field or a statement. A CR in it: see `load::text`.
         let usual = at!($s + 2) != b'!'
             && (about.0 == n || !inside && (l == 0 || unsafe { *out.add(open[l - 1] as usize) } == k::LC)
@@ -1391,9 +1413,9 @@ fn lex1<const POS: bool, const AT: bool>(
                         } else {
                             if n > 0
                                 && unsafe { *out.add(n - 1) } & 63 == k::IDENT
-                                && !(open.len() > mac.0 as usize && open[mac.0 as usize] - mac.1 < 3)
+                                && !mac.is_some_and(|mac| mac.is_open(&open))
                             {
-                                mac = (open.len() as u32, n as u32);
+                                mac = Some(Called { depth: open.len(), bang: n as u32 });
                             }
                             bang(out, n, syms, loose.is_some() || !open.is_empty());
                             push!(k::BANG, st)
