@@ -21,8 +21,9 @@ if [ $code = 0 ] && [ -d "$DERUST_CALLS" ] && [ -z "$NUM_JOBS$asks" ]; then
         made="$made$extra"
         if [ -f "$made" ] && mv "$made" "$made.real"; then
             {
-                printf '#!/bin/bash\n{ printf "R\\0%%s\\0001\\0%%s\\0" "$PWD" %q; env -0; } > %q/run-$$\n' "$made" "$DERUST_CALLS"
-                printf 'exec -a "$0" %q "$@"\n' "$made.real"
+                # One that fails is not noted: cargo goes on without what needs it, and so must the plan.
+                printf '#!/bin/bash\n(exec -a "$0" %q "$@") || exit $?\n' "$made.real"
+                printf '{ printf "R\\0%%s\\0001\\0%%s\\0" "$PWD" %q; env -0; } > %q/run-$$\n' "$made" "$DERUST_CALLS"
             } > "$made"
             chmod 755 "$made"
         fi;;

@@ -674,7 +674,11 @@ def compare_both(app, args, theirs, ours):
     keep(app, args, theirs, both)
     both.run_ours()
     # Where cargo is content, what is not there is a crate that is not needed for the processor that our default supposes.
+    # So is one that cargo has not even asked for where nothing of ours has failed (what rustc cannot build either fails here, too).
     missing = [] if ours.finished else sorted(theirs.built - ours.built)
+    if missing and not own_errors(theirs, ours) and theirs.errors:
+        asked = {crate.split()[2] for crate in ours.read_times() if len(crate.split()) > 2}
+        missing = [target for target in missing if target.split()[1].replace("-", "_") in asked]
     result = {"targets": len(theirs.built), "missing": missing, "errors": own_errors(theirs, ours), "tests": both.count, "good": both.good,
               "failures": [[target, test, said[-2500:] or "(it says nothing)"] for target, test, said in both.failures]}
     ends, with_rustc = both.bad_ends()
