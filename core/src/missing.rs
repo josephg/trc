@@ -352,7 +352,7 @@ impl Fx<'_> {
             p -= 1;
             let word = g.tok(p);
             match word & 63 {
-                k::EOF | k::GAP => return None,
+                k::EOF => return None,
                 k::SEMI => sibling = true,
                 k::LC => (sibling, left_block) = (false, true),
                 k::RP if !sibling && self.is_params(crate::attr::open_of(g, p)) => {
@@ -395,7 +395,7 @@ impl Fx<'_> {
             return false;
         }
         let mut q = p - 1;
-        while !matches!(g.tok(q) & 63, k::LC | k::RC | k::SEMI | k::LP | k::EOF | k::GAP) && q > 2 {
+        while !matches!(g.tok(q) & 63, k::LC | k::RC | k::SEMI | k::LP | k::EOF) && q > 2 {
             if g.tok(q) == k::LT {
                 let heads = [s::FN, s::STRUCT, s::ENUM, s::TRAIT, s::TYPE];
                 return g.tok(q - 1) == kw(s::IMPL) || heads.iter().any(|head| g.tok(q - 2) == kw(*head));
@@ -429,7 +429,7 @@ impl Fx<'_> {
         let g = self.g;
         let name = g.name(g.tok(q) >> 6);
         let mut p = if q < crate::X0 { q } else { 0 }; // A macro does not see the labels around it.
-        while !matches!(g.tok(p) & 63, k::EOF | k::GAP) && g.tok(p) != kw(s::FN) && p > 2 {
+        while !matches!(g.tok(p) & 63, k::EOF) && g.tok(p) != kw(s::FN) && p > 2 {
             p -= 1;
             if g.tok(p) == g.tok(q) && g.tok(p + 1) == k::COLON {
                 CompileError::new(q, format!("use of unreachable label `'{name}`"))

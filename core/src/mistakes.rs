@@ -72,7 +72,7 @@ fn is_word(g: &G, q: u32, word: &str) -> bool {
 fn in_format(g: &G, q: u32) -> bool {
     let mut p = q - 1;
     while !matches!(g.tok(p) & 63, k::LP | k::LB | k::LC) {
-        if matches!(g.tok(p) & 63, k::EOF | k::GAP | k::SEMI) || p < 3 {
+        if matches!(g.tok(p) & 63, k::EOF | k::SEMI) || p < 3 {
             return false;
         }
         p = if matches!(g.tok(p) & 63, k::RP | k::RB | k::RC | k::NTC) {
@@ -95,7 +95,7 @@ fn loop_before(g: &G, q: u32) -> Option<&'static str> {
             word if word == kw(s::FOR) => return Some("for"),
             word if word == kw(s::WHILE) => return Some("while"),
             word if word == kw(s::LOOP) => return Some("loop"),
-            word if matches!(word & 63, k::SEMI | k::LC | k::RC | k::EOF | k::GAP) => return None,
+            word if matches!(word & 63, k::SEMI | k::LC | k::RC | k::EOF) => return None,
             word if matches!(word & 63, k::RP | k::RB | k::NTC) => p = crate::attr::open_of(g, p),
             _ => {}
         }
@@ -241,7 +241,7 @@ pub fn item_with(g: &G, q: u32) -> &'static str {
             k::ARROW => result = true,
             // Out of the parameters of a `Fn(_)` or of the fn itself.
             k::LP => (result, list) = (false, p),
-            k::EOF | k::GAP => return "functions",
+            k::EOF => return "functions",
             _ => {}
         }
         if p < 2 {
@@ -275,7 +275,7 @@ pub fn item_with(g: &G, q: u32) -> &'static str {
 fn in_impl(g: &G, q: u32) -> bool {
     let mut p = q - 1;
     while g.tok(p) & 63 != k::LC {
-        if p < 2 || matches!(g.tok(p) & 63, k::EOF | k::GAP) {
+        if p < 2 || matches!(g.tok(p) & 63, k::EOF) {
             return false;
         }
         if matches!(g.tok(p) & 63, k::RP | k::RB | k::RC | k::NTC) {
@@ -294,7 +294,7 @@ pub fn unbound(g: &G, q: u32) -> Option<(String, u32)> {
     loop {
         let word = g.tok(start - 1);
         match word & 63 {
-            k::COMMA | k::SEMI | k::LC | k::LP | k::LB | k::FATARROW | k::EOF | k::GAP => break,
+            k::COMMA | k::SEMI | k::LC | k::LP | k::LB | k::FATARROW | k::EOF => break,
             k::COLON => break,
             k::RC if g.tok(crate::attr::open_of(g, start - 1) - 1) == k::FATARROW => break,
             k::RP | k::RB | k::RC | k::NTC => start = crate::attr::open_of(g, start - 1),
@@ -311,7 +311,7 @@ pub fn unbound(g: &G, q: u32) -> Option<(String, u32)> {
             k::RP | k::RB | k::RC if depth == 0 => break,
             k::RP | k::RB | k::RC => depth -= 1,
             k::OR if depth == 0 => alternatives.push((p + 1, vec![])),
-            k::FATARROW | k::EQ | k::SEMI | k::EOF | k::GAP => break,
+            k::FATARROW | k::EQ | k::SEMI | k::EOF => break,
             k::COMMA if depth == 0 => break,
             k::KW if word == kw(s::IF) || word == kw(s::IN) => break,
             k::IDENT if g.name(word >> 6).starts_with(|c: char| c.is_lowercase() || c == '_') => {

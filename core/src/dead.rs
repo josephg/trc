@@ -353,7 +353,6 @@ impl Scan<'_> {
             (x.what, x.owner, x.module)
         };
         match t & 63 {
-            k::GAP => return q + (t >> 6),
             k::HASH if n & 63 == k::LB => {
                 // In the arguments of a macro it need not be before an item.
                 if what != In::Macro {
@@ -844,8 +843,7 @@ impl Scan<'_> {
         while self.g.tok(a - 1) == kw(s::UNSAFE) || self.g.tok(a - 1) == kw(s::CONST) {
             a -= 1;
         }
-        self.g.item_at(q)
-            && matches!(self.g.tok(a - 1) & 63, k::SEMI | k::LC | k::RC | k::RB | k::EOF | k::GAP | k::NTC)
+        self.g.item_at(q) && matches!(self.g.tok(a - 1) & 63, k::SEMI | k::LC | k::RC | k::RB | k::EOF | k::NTC)
     }
     fn impl_(&mut self, q: u32) -> u32 {
         let g = self.g;

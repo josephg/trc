@@ -153,7 +153,7 @@ pub fn begins_pattern(g: &G, from: u32) -> bool {
                 return g.tok(open) & 63 == k::LC && spans::head_words(g, open).contains(&kw(s::MATCH));
             }
             t if matches!(t & 63, k::RP | k::RB) => q = attr::open_of(g, q) - 1,
-            t if matches!(t & 63, k::LP | k::LB | k::SEMI | k::FATARROW | k::EQ | k::EOF | k::GAP) => return false,
+            t if matches!(t & 63, k::LP | k::LB | k::SEMI | k::FATARROW | k::EQ | k::EOF) => return false,
             _ => q -= 1,
         }
     }
@@ -274,7 +274,7 @@ pub fn opener(g: &G, mut q: u32) -> u32 {
     loop {
         q = match g.tok(q - 1) & 63 {
             k::RP | k::RB | k::RC => attr::open_of(g, q - 1),
-            k::LP | k::LB | k::LC | k::EOF | k::GAP => return q - 1,
+            k::LP | k::LB | k::LC | k::EOF => return q - 1,
             _ => q - 1,
         };
     }
@@ -286,7 +286,7 @@ pub fn around_argument(g: &G, value: &Value) -> Option<u32> {
     while g.tok(q) & 63 != k::LP {
         q = match g.tok(q) & 63 {
             k::RP | k::RB | k::RC => attr::open_of(g, q) - 1,
-            k::LB | k::LC | k::EOF | k::GAP | k::SEMI => return None,
+            k::LB | k::LC | k::EOF | k::SEMI => return None,
             _ => q - 1,
         };
     }

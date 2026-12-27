@@ -206,7 +206,7 @@ pub fn behind(g: &G, q: u32, extent: Extent, msg: &str) -> u32 {
         }
         Extent::Scrutinee => {
             let mut p = g.behind_tree(q);
-            let ends = |t: u32| matches!(t & 63, k::LC | k::SEMI | k::ANDAND | k::EOF | k::GAP) || t == kw(s::ELSE);
+            let ends = |t: u32| matches!(t & 63, k::LC | k::SEMI | k::ANDAND | k::EOF) || t == kw(s::ELSE);
             while !ends(g.tok(p)) {
                 p = g.behind_tree(p);
             }
@@ -285,7 +285,7 @@ fn behind_definition(g: &G, q: u32) -> u32 {
         return behind_name(g, p);
     }
     if is(&[s::CONST, s::STATIC, s::TYPE]) && g.tok(p + 1) != kw(s::FN) {
-        while !matches!(g.tok(p) & 63, k::EQ | k::LC | k::SEMI | k::EOF | k::GAP) {
+        while !matches!(g.tok(p) & 63, k::EQ | k::LC | k::SEMI | k::EOF) {
             p = if g.tok(p) == k::LT {
                 g.skip_angles(p)
             } else {
@@ -298,7 +298,7 @@ fn behind_definition(g: &G, q: u32) -> u32 {
 }
 
 fn behind_head(g: &G, mut q: u32) -> u32 {
-    while !matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EOF | k::GAP) && g.tok(q) != kw(s::WHERE) {
+    while !matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EOF) && g.tok(q) != kw(s::WHERE) {
         q = g.behind_tree(q);
     }
     q

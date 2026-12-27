@@ -83,7 +83,7 @@ fn calls(g: &G, all: &mut [Defined]) {
                 }
             }
             if t & 63 != k::MACID || g.tok(q + 1) != k::BANG {
-                q += if t & 63 == k::GAP { (t >> 6).max(1) } else { 1 };
+                q += 1;
                 continue;
             }
             let open = collect::call_group(g, q);

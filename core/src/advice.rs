@@ -109,7 +109,7 @@ fn in_argument(g: &G, mut q: u32) -> bool {
                     } + 1;
                 }
             }
-            k::EOF | k::GAP => return false,
+            k::EOF => return false,
             _ => {}
         }
         if q == 0 {

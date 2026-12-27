@@ -38,7 +38,7 @@ pub fn call_around(g: &G, tok: u32) -> u32 {
     let mut open = tok;
     while name_of_call(g, tok).is_none() {
         open = opener(g, open);
-        if matches!(g.tok(open) & 63, k::EOF | k::GAP) {
+        if matches!(g.tok(open) & 63, k::EOF) {
             return tok;
         }
         let is_name = |q: u32| matches!(g.tok(q) & 63, k::IDENT | k::MACID | k::KW);
@@ -61,7 +61,7 @@ fn name_of_call(g: &G, call: u32) -> Option<String> {
 /// The `macro_rules` around `at`.
 fn definition_around(g: &G, at: u32) -> Option<u32> {
     let mut open = opener(g, at);
-    while !matches!(g.tok(open) & 63, k::EOF | k::GAP) {
+    while !matches!(g.tok(open) & 63, k::EOF) {
         if g.tok(open - 2) == k::BANG && g.tok_text(g.tok(open - 3)) == "macro_rules" {
             return Some(open - 3);
         }

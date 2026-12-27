@@ -473,7 +473,7 @@ fn text_for(g: &G, q: u32) -> Option<(u32, usize, Option<String>)> {
     while !crate::mac::opens(g.tok(open)) {
         open = match g.tok(open) & 63 {
             k::RP | k::RB | k::RC | k::NTC => crate::attr::open_of(g, open) - 1,
-            k::SEMI | k::EOF | k::GAP => return None,
+            k::SEMI | k::EOF => return None,
             _ => open - 1,
         };
     }

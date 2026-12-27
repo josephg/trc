@@ -86,7 +86,7 @@ fn of_loop(g: &G, tok: u32) -> Option<Made> {
     while g.tok(start) != kw(s::FOR) {
         start = match g.tok(start - 1) & 63 {
             k::RP | k::RB | k::RC => crate::attr::open_of(g, start - 1),
-            k::EOF | k::GAP | k::SEMI => return None,
+            k::EOF | k::SEMI => return None,
             _ => start - 1,
         };
     }
@@ -138,13 +138,13 @@ fn definition_of(g: &G, beside: u32, name: &str) -> Option<u32> {
     let mut outermost = beside;
     loop {
         let open = opener(g, outermost);
-        if matches!(g.tok(open) & 63, k::EOF | k::GAP) {
+        if matches!(g.tok(open) & 63, k::EOF) {
             outermost = open + 1;
             break;
         }
         outermost = open;
     }
-    let of_file = (outermost..).take_while(|q| !matches!(g.tok(*q) & 63, k::EOF | k::GAP));
+    let of_file = (outermost..).take_while(|q| !matches!(g.tok(*q) & 63, k::EOF));
     let is_definition =
         |q: &u32| g.tok(q + 1) == k::BANG && g.tok_text(g.tok(*q)) == "macro_rules" && g.tok_text(g.tok(q + 2)) == name;
     of_file.into_iter().find(is_definition)
