@@ -307,8 +307,8 @@ pub fn finite(g: &G) {
     // Parameters of which values are held in place.
     struct S<'a> {
         g: &'a G,
-        held: Vec<u64>,
-        state: Vec<u8>,
+        held: crate::util::Pages<u64>,
+        state: crate::util::Pages<u8>,
         /// Those that are being looked at, each in the one before it.
         around: Vec<u32>,
     }
@@ -329,7 +329,7 @@ pub fn finite(g: &G) {
                 Tk::App(d, a, n) => {
                     self.adt(d);
                     (0..n)
-                        .filter(|i| self.held[d as usize] >> i & 1 != 0)
+                        .filter(|i| self.held.get(d as usize) >> i & 1 != 0)
                         .collect::<Vec<_>>()
                         .into_iter()
                         .fold(0, |m, i| m | self.ty(g.tylist[(a + i) as usize]))
@@ -352,7 +352,7 @@ pub fn finite(g: &G) {
                 return false;
             }
             match self.g.tys[t as usize] {
-                Tk::App(d, a, n) => self.state[d as usize] == 1 || any(a, n),
+                Tk::App(d, a, n) => self.state.get(d as usize) == 1 || any(a, n),
                 Tk::Tuple(a, n) => any(a, n),
                 Tk::Array(e, _) | Tk::Proj(_, e) => self.around(e),
                 _ => false,
@@ -361,14 +361,14 @@ pub fn finite(g: &G) {
         fn adt(&mut self, d: u32) {
             let (g, i) = (self.g, d as usize);
             let a = &g.adts[i];
-            if self.state[i] == 2 {
+            if self.state.get(i) == 2 {
                 return;
             }
-            if self.state[i] == 1 {
+            if self.state.get(i) == 1 {
                 let from = self.around.iter().position(|x| *x == d).unwrap();
                 crate::layouts::recursive_types(g, self.around[from..].to_vec(), a);
             }
-            self.state[i] = 1;
+            *self.state.at(i) = 1;
             self.around.push(d);
             if a.state != 2 {
                 ceval::fields(g, d);
@@ -378,11 +378,11 @@ pub fn finite(g: &G) {
                 .slice(a.f0 as usize, a.nf as usize)
                 .iter()
                 .fold(0, |m, f| m | self.ty(f.ty));
-            (self.held[i], self.state[i]) = (m, 2);
+            (*self.held.at(i), *self.state.at(i)) = (m, 2);
             self.around.pop();
         }
     }
-    let mut s = S { g, held: vec![0; g.adts.len()], state: vec![0; g.adts.len()], around: vec![] };
+    let mut s = S { g, held: Default::default(), state: Default::default(), around: vec![] };
     for i in b..g.adts.len() {
         if g.adts[i].np != 0 {
             s.adt(i as u32);

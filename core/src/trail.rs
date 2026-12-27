@@ -249,9 +249,9 @@ pub struct Trail {
     pub clos: u32,
     pub own: u32,
     /// Per type what `Fx::moves_out` found.
-    pub moves: Vec<u8>,
+    pub moves: crate::util::Pages<u8>,
     /// 1 for types of which it is known that they have values.
-    pub none: Vec<u8>,
+    pub none: crate::util::Pages<u8>,
     pub spare: Option<Box<graph::Work>>,
     /// The value that was read last: what it is in, and where it is written. `NONE` if that is not known.
     pub val: u32,
@@ -921,7 +921,7 @@ impl Fx<'_> {
         }
         // Most types have values, which mostly is known already. It cannot be asked here: a closure in the type may not
         // be read yet.
-        if self.tl.none.get(ty as usize) == Some(&1)
+        if self.tl.none.get(ty as usize) == 1
             || ty >= LOCAL
                 && matches!(
                     self.lk_any(self.sh(ty)),
@@ -2063,17 +2063,14 @@ impl Fx<'_> {
         }
         let i = ty as usize;
         match self.tl.moves.get(i) {
-            Some(1) => return false,
-            Some(2) => return true,
+            1 => return false,
+            2 => return true,
             _ => {}
         }
         let r = self.builtin(COPY, ty) == 0;
         // A parameter is `Copy` in one body and not in another.
         if !self.g.hasp(ty) {
-            if self.tl.moves.len() <= i {
-                self.tl.moves.resize(i + 1024, 0);
-            }
-            self.tl.moves[i] = 1 + r as u8;
+            *self.tl.moves.at(i) = 1 + r as u8;
         }
         r
     }
@@ -2086,17 +2083,14 @@ impl Fx<'_> {
             return false;
         }
         let i = ty as usize;
-        if self.tl.none.get(i) == Some(&1) {
+        if self.tl.none.get(i) == 1 {
             return false;
         }
         // Nearly all have some whoever looks.
         if self.none_from(ty, NONE) {
             return self.has_none(ty);
         }
-        if self.tl.none.len() <= i {
-            self.tl.none.resize(i + 1024, 0);
-        }
-        self.tl.none[i] = 1;
+        *self.tl.none.at(i) = 1;
         false
     }
 }

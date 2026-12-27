@@ -1,5 +1,6 @@
 //! Memory primitives. Everything large lives in reserved virtual memory: arrays never move, never
 //! copy on growth, and only pay for the pages they touch.
+use std::collections::HashMap;
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::ops::{Deref, Index};
@@ -867,4 +868,46 @@ impl Deref for Few {
 pub fn mix(a: u64, b: u64) -> u64 {
     let r = (a as u128) * (b as u128);
     (r as u64) ^ ((r >> 64) as u64)
+}
+
+/// A value for each number, of which few are asked about: numbers of items and types have wide gaps, and a list as long
+/// as the largest would have to be cleared for each reader of bodies. What was never set is the default.
+#[derive(Default)]
+pub struct Pages<T> {
+    /// Which of `pages` has the numbers that begin with this.
+    at: HashMap<u32, u32, crate::ids::Bh>,
+    pages: Vec<[T; PAGE_OF]>,
+    /// The last one that was asked for.
+    last: std::cell::Cell<(u32, u32)>,
+}
+const PAGE_OF: usize = 128;
+impl<T: Copy + Default> Pages<T> {
+    #[inline]
+    fn page(&self, k: u32) -> Option<u32> {
+        let l = self.last.get();
+        if l.0 == k + 1 {
+            return Some(l.1);
+        }
+        let p = *self.at.get(&k)?;
+        self.last.set((k + 1, p));
+        Some(p)
+    }
+    #[inline]
+    pub fn get(&self, i: usize) -> T {
+        match self.page((i / PAGE_OF) as u32) {
+            Some(p) => self.pages[p as usize][i % PAGE_OF],
+            None => T::default(),
+        }
+    }
+    #[inline]
+    pub fn at(&mut self, i: usize) -> &mut T {
+        let k = (i / PAGE_OF) as u32;
+        let p = self.page(k).unwrap_or_else(|| {
+            let p = self.pages.len() as u32;
+            self.pages.push([T::default(); PAGE_OF]);
+            self.at.insert(k, p);
+            p
+        });
+        &mut self.pages[p as usize][i % PAGE_OF]
+    }
 }

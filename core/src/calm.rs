@@ -53,7 +53,7 @@ impl Fx<'_> {
         if t < t::NPRIM || t & LOCAL != 0 || mods(t) != 0 {
             return self.tl_about(t);
         }
-        let old = self.tl.known.about.borrow().get(t as usize).copied().unwrap_or(0);
+        let old = self.tl.known.about.borrow().get(t as usize);
         if old != 0 {
             old
         } else {
@@ -78,11 +78,7 @@ impl Fx<'_> {
             let x = self.tl_about(t);
             r = r + (x >> COUNT << COUNT) | x & ((1 << COUNT) - 1) & !OWN;
         }
-        let mut l = self.tl.known.about.borrow_mut();
-        if l.len() <= t as usize {
-            l.resize(t as usize + 64, 0);
-        }
-        l[t as usize] = r;
+        *self.tl.known.about.borrow_mut().at(t as usize) = r;
         r
     }
     /// Is there a `'static` from token `q` up to the body?
@@ -148,8 +144,8 @@ impl Fx<'_> {
     /// Does fn `f` ask nothing of the lifetimes of its arguments, and say so itself?
     pub(super) fn asks_little(&mut self, f: usize) -> bool {
         match self.tl.known.little.get(f) {
-            Some(1) => return true,
-            Some(2) => return false,
+            1 => return true,
+            2 => return false,
             _ => {}
         }
         let (g, fun) = (self.g, &self.g.fns[f]);
@@ -164,11 +160,7 @@ impl Fx<'_> {
                 .slice(fun.b0 as usize, fun.nb as usize)
                 .iter()
                 .any(|b| b.tr & BIND == 0 && self.trait_lives(b.tr, 0) == 1);
-        let l = &mut self.tl.known.little;
-        if l.len() <= f {
-            l.resize(f + 1024, 0);
-        }
-        l[f] = 2 - r as u8;
+        *self.tl.known.little.at(f) = 2 - r as u8;
         r
     }
     /// Does a bound of the fn that is being read say which lifetimes there are in what the fn `f` of a trait takes? In
@@ -340,7 +332,7 @@ impl Maker<'_, '_> {
         self.variances(t, CO, &mut l);
         let r = l.iter().all(|v| *v == CO);
         if mods(t) == 0 {
-            self.fx.tl.known.about.borrow_mut()[t as usize] |= VARIES | if r { SHRINKS } else { 0 };
+            *self.fx.tl.known.about.borrow_mut().at(t as usize) |= VARIES | if r { SHRINKS } else { 0 };
         }
         r
     }

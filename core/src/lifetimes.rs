@@ -262,11 +262,11 @@ pub struct Known {
     pub inner_drops: HashMap<Ty, bool>,
     pub reach: HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>>,
     /// See `calm.rs`: per type, and per fn.
-    pub about: std::cell::RefCell<Vec<u32>>,
+    pub about: std::cell::RefCell<crate::util::Pages<u32>>,
     pub calm: HashMap<u32, bool>,
     pub consts: HashMap<u32, Option<Rc<Sig>>>,
     /// Per fn: 1 if `Fx::asks_little`, 2 if not.
-    pub little: Vec<u8>,
+    pub little: crate::util::Pages<u8>,
     /// Per fn: `Maker::asks_ever`.
     pub ever: HashMap<u32, bool>,
     /// See `loans.rs`: per fn which of its parameters are pointers with a lifetime that stands nowhere else.
