@@ -160,6 +160,10 @@ class Setup:
         done = self.shell(f"{self.compiler} --make-std {' '.join(targets)}")
         if done.returncode != 0:
             sys.exit(f"{done.stdout[-3000:]}\nTHE IMAGES OF THE REAL LIBRARY FAIL")
+        # On simbox a link to a folder below /tmp. Without that folder wasmtime runs nothing.
+        cache = os.path.expanduser("~/.cache/wasmtime")
+        if os.path.islink(cache):
+            os.makedirs(os.path.realpath(cache), exist_ok=True)
 
 
 def files(*patterns):

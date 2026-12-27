@@ -23,8 +23,10 @@ flags() { [ -f "$1" ] && sed -n '1s,^// flags: ,,p' "$1"; }
 edition() { local e=$(sed -n "s|^// edition: ||p" "$1"); echo ${e:-2021}; }
 # How a program ended with the code $1, if rustc's, whose output is $2, ended otherwise: the difference below shows only its first lines.
 ended() { case $1 in 142) echo " (ended by the time limit)";; 152) echo " (ended by the limit of processor time)";; *) [ "$(tail -c 9 "$2" | grep -aoE 'exit [0-9]+$')" = "exit $1" ] || echo " (exit $1)";; esac; }
+# What the processor has, for a program that asks for it: its result is another one on another machine.
+asks() { [ -z "$ora" ] || [ "$ora" = "wasmtime run" ] || ! grep -qE "is_x86_feature_detected|cpuid" $1 || grep -m1 "^flags" /proc/cpuinfo | tr " " "\n" | grep -E "avx|sse|bmi|fma|sha|aes|gfni|vaes|adx" | sort | tr "\n" " "; }
 limit() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }
-one() { f=${1%/} k=${1//\//_} all=$1 fl=$(flags "$1"); [ -d "$1" ] && { all=$(find "$1" -type f | LC_ALL=C sort); f=$f/main.rs; }; on=$(checks $FLAGS $fl); h=$( (echo 3 $ora $V $how $on; cat $all) | git hash-object --stdin); e=$O/$k.$h; case $f in tests/run_freebsd/*) e=$W/$k.said; sed -n 's|^//= ||p' "$f" > "$e";; esac
+one() { f=${1%/} k=${1//\//_} all=$1 fl=$(flags "$1"); [ -d "$1" ] && { all=$(find "$1" -type f | LC_ALL=C sort); f=$f/main.rs; }; on=$(checks $FLAGS $fl); h=$( (echo 3 $ora $V $how $on; asks "$all"; cat $all) | git hash-object --stdin); e=$O/$k.$h; case $f in tests/run_freebsd/*) e=$W/$k.said; sed -n 's|^//= ||p' "$f" > "$e";; esac
   if [ ! -s "$e" ]; then # oracle: 134 and 101 are both a panic
     RUSTC_BOOTSTRAP=1 limit 60 rustc --edition $(edition "$f") -A warnings -C panic=${how:-abort} ${fl//-O/} $on --target $OT "$f" -o "$W/$k.rs" 2>"$W/$k.rerr" || { echo "ORACLE-REJECTS $f"; return; }
     limit 20 $ora "$W/$k.rs" > "$W/$k.exp" 2>/dev/null; r=$?; [ $r = 134 ] && r=101
@@ -42,7 +44,7 @@ one() { f=${1%/} k=${1//\//_} all=$1 fl=$(flags "$1"); [ -d "$1" ] && { all=$(fi
 # The same but for the last digit: another libm.
 close() { paste "$1" "$2" | perl -ne '($a, $b) = /^(\w{16})\t(\w{16})$/ or (($a, $b) = split /\t|\n/ and $a eq $b) ? next : exit 1; exit 1 if abs(hex($a) - hex($b)) > 2'; }
 make() { f=${1%/} k=${1//\//_} fl=$(flags "$1"); [ -d "$1" ] && f=$f/main.rs; if [ -n "$WITH_BIN" ]; then cp "$WITH_BIN/$k" "$W/bin/"; else limit 10 "$cc" --edition $(edition "$f") $FLAGS $fl --target $T "$f" -o "$W/bin/$k" 2> "$W/bin.$k.err"; fi; }
-export -f one limit ended make close flags edition
+export -f one asks limit ended make close flags edition
 if [ -n "$REMOTE" ] && [ -z "$GOT" ]; then mkdir "$W/bin"; printf '%s\n' "$@" | xargs -P ${JOBS:-4} -I{} bash -c 'make {}'; tests/remote.sh "$REMOTE" "$W/bin" "$W/remote" || { rm -rf "$W"; exit 1; }; GOT=$W/remote; fi
 printf '%s\n' "$@" | xargs -P ${JOBS:-4} -I{} bash -c 'one {}' 2>/dev/null > "$W/log"; grep -av '^ok' "$W/log"; echo "$T: $(grep -c '^ok' "$W/log") ok, $(grep -cE '^(FAIL|ORACLE|MISS|COMPILE)' "$W/log") bad"
 # A test that says nothing was killed, or there was no room for what it says.
