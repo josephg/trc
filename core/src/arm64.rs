@@ -1430,7 +1430,7 @@ impl Emit for Cg<Arm64> {
                         return self.fin(b, i, d);
                     }
                 }
-                if let (Some(v), true) = (cy, b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::DIV)) {
+                if let (Some(v), true) = (cy, b.lib & crate::pre::OPT != 0 || self.opt(g).has(crate::opt::DIV)) {
                     if self.div_by(b, i, k, v) {
                         return;
                     }

@@ -1,5 +1,6 @@
 //! Worker threads that live as long as the process. A compilation has about six parallel phases of a millisecond or
 //! less, and starting eight threads takes a tenth of one; waking them a quarter of that.
+use crate::waits::Patience;
 use std::any::Any;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::*};
@@ -76,7 +77,7 @@ fn work(seat: &'static Seat, i: usize) -> ! {
 }
 /// Makes sure that there are workers for `n` threads. Does not wait for them.
 pub fn start(n: usize) {
-    if POOLED.load(Relaxed) {
+    if IS_POOLED.get() {
         return;
     }
     let n = n.min(MAX);
@@ -136,7 +137,7 @@ pub fn par(n: usize, f: impl Fn(usize) + Sync) {
     if n <= 1 {
         return f(0);
     }
-    if POOLED.load(Relaxed) {
+    if IS_POOLED.get() {
         return shared(n, &f, null_mut());
     }
     start(n);
@@ -151,8 +152,10 @@ pub fn par(n: usize, f: impl Fn(usize) + Sync) {
         }
     }
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(0)));
+    let patience = Patience::new();
     while job.left.load(Acquire) != 0 {
-        park();
+        std::thread::park_timeout(Patience::NAP);
+        patience.spent(|| format!("{} of {n} threads to do their part", job.left.load(Relaxed)));
     }
     if let Some(e) = job.panic.into_inner().unwrap().or(r.err()) {
         std::panic::resume_unwind(e);
@@ -246,7 +249,12 @@ static POOL: Mutex<Option<Pool>> = Mutex::new(None);
 static WORK: Condvar = Condvar::new();
 /// Somebody is done with a `Shared`, or all is done.
 static DONE: Condvar = Condvar::new();
-static POOLED: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    /// Is this a thread of the pool? Then what it splits is for the others there. Those of `SEATS` are for one thread
+    /// at a time: a second one would take them away from the first, which then waits for ever. It is not for the whole
+    /// process to say, as in one that stays the threads of the pool begin with the next build before `pool` is called.
+    static IS_POOLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 /// More urgent than helping others: what these wait for may depend on it.
 pub const FIRST: u8 = 2;
 /// Less urgent.
@@ -266,10 +274,10 @@ pub fn task(urgent: (u8, usize), run: impl FnOnce() + Send + 'static) {
 /// more: one that ended would still clean up when the process gives its memory back.
 pub fn pool(n: usize) {
     static THERE: AtomicUsize = AtomicUsize::new(1);
-    POOLED.store(true, Relaxed);
     for _ in THERE.fetch_max(n.min(MAX), Relaxed)..n.min(MAX) {
         let r = Builder::new().stack_size(256 << 20).spawn(|| {
             low(256 << 20);
+            IS_POOLED.set(true);
             serve(true)
         });
         if let Err(e) = r {
@@ -277,8 +285,9 @@ pub fn pool(n: usize) {
             std::process::exit(1);
         }
     }
+    IS_POOLED.set(true);
     serve(false);
-    POOLED.store(false, Relaxed);
+    IS_POOLED.set(false);
 }
 /// Nothing that waits is begun any more.
 pub fn stop() {
@@ -404,8 +413,10 @@ fn shared(n: usize, f: &(dyn Fn(usize) + Sync), wanted: *const AtomicBool) {
         r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (from..n).for_each(f)));
         lock = POOL.lock().unwrap();
     }
+    let patience = Patience::new();
     while unsafe { (*at).busy } != 0 {
-        lock = DONE.wait(lock).unwrap();
+        lock = DONE.wait_timeout(lock, Patience::NAP).unwrap().0;
+        patience.spent(|| "those that help with something".into());
     }
     drop(lock);
     if let Some(e) = s.panic.take().or(r.err()) {

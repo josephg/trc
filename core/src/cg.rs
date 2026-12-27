@@ -184,6 +184,8 @@ pub trait Gen: Send + Sync + Sized {
     fn depth(&mut self, d: u32);
     /// Is what is compiled next for any processor, and not only for that of the program (`G::isa`)?
     fn for_any(&mut self, _: bool) {}
+    /// What comes is a fn of a crate with these optimisations, or `None`, one with those of the program.
+    fn for_level(&mut self, _: Option<crate::opt::Opt>) {}
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32);
     fn glue(&mut self, g: &G, t: Ty);
     /// See `FMOVED`.
@@ -494,6 +496,8 @@ pub struct Cg<I> {
     pub owner: [u32; 64],
     pub labpos: Vec<u32>,
     pub nudge: Nudge,
+    /// The optimisations for the fn that is made, if they are not those of the program.
+    pub level: Option<crate::opt::Opt>,
     pub fix: Vec<(u32, u32)>, // (branch word, label)
     pub cold: Vec<Site>,
     /// The instruction whose code is being made; the operands of a check, where they are.
@@ -593,6 +597,7 @@ where
             owner: [0; 64],
             labpos: vec![],
             nudge: Nudge::new(if Self::HAS_ZR { 4 } else { 1 }),
+            level: None,
             fix: vec![],
             cold: vec![],
             cur: 0,
@@ -706,6 +711,9 @@ where
             self.quiet = q;
             self.icache.fill((FCLONE.into(), 0, CodeRef::NONE));
         }
+    }
+    fn for_level(&mut self, level: Option<crate::opt::Opt>) {
+        self.level = level;
     }
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32) {
         let (n0, r0) = (self.code.n, self.relocs.len());
@@ -1057,6 +1065,10 @@ impl<I> Cg<I>
 where
     Cg<I>: Emit,
 {
+    /// The optimisations for what is made now.
+    pub fn opt(&self, g: &G) -> crate::opt::Opt {
+        self.level.unwrap_or(g.opt)
+    }
     // ---- operand access
     pub fn alloc(&mut self, id: u32) -> u32 {
         let mut ts = self.temps();
@@ -1578,14 +1590,14 @@ where
         }
         self.vecs.of.clear();
         self.vecs.avx = false;
-        if Self::VECS && !b.win && (b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::VECTORS)) {
+        if Self::VECS && !b.win && (b.lib & crate::pre::OPT != 0 || self.opt(g).has(crate::opt::VECTORS)) {
             let free = (Self::FLOCALS & !self.busy) >> 32;
             let certain = self.isa_bits & crate::features::isa::AVX != 0;
             self.vecs.plan(g, b, &self.home, free as u32, certain);
         }
         let vecs = !self.vecs.of.is_empty();
-        self.modes = b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::MODES);
-        self.nudge.on = b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::PLACE);
+        self.modes = b.lib & crate::pre::OPT != 0 || self.opt(g).has(crate::opt::MODES);
+        self.nudge.on = b.lib & crate::pre::OPT != 0 || self.opt(g).has(crate::opt::PLACE);
         self.nudge.backs.clear();
         self.nudge.done = 0;
         self.extra = if !self.modes || b.cabi {
