@@ -32,6 +32,10 @@ enum Binds {
     Demand,
 }
 impl Binds {
+    /// Within the arguments or the result of something that is called.
+    fn in_call(self) -> bool {
+        self != Binds::No
+    }
     fn by_type(self) -> bool {
         matches!(self, Binds::Type | Binds::Around(_))
     }
@@ -112,6 +116,8 @@ struct Laying {
     /// As in `Record`.
     among: Vec<(u32, u32)>,
     bound_in: Vec<u32>,
+    /// What is laid out next is the whole type of a parameter.
+    whole_param: bool,
     bound_out: Option<Option<u32>>,
 }
 impl Laying {
@@ -129,7 +135,24 @@ impl Laying {
             bound: 0,
             among: vec![],
             bound_in: vec![],
+            whole_param: false,
             bound_out: None,
+        }
+    }
+    /// The list `l` stands in the arguments of what binds with numbers.
+    fn takes_in(&mut self, l: &[u32]) {
+        for x in l.iter().filter(|x| is_region(x)) {
+            if !self.bound_in.contains(x) {
+                self.bound_in.push(*x);
+            }
+        }
+    }
+    /// The one that its result leaves out.
+    fn only_bound(&self) -> Option<u32> {
+        if let [x] = self.bound_in[..] {
+            Some(x)
+        } else {
+            None
         }
     }
     /// The next numbers for these.
@@ -498,9 +521,9 @@ impl Fx<'_> {
             Life::Static => {
                 w.takes.push(STATIC);
                 let mut around = scope.around;
-                counts = !scope.binds.by_type();
+                counts = !scope.binds.in_call();
                 while let Some(s) = around {
-                    counts &= !s.binds.by_type();
+                    counts &= !s.binds.in_call();
                     around = s.around;
                 }
                 STATIC
@@ -537,7 +560,7 @@ impl Fx<'_> {
                     w.takes.push(if r.is < BOUND { r.is } else { NONE });
                     break r.is;
                 }
-                counts &= !s.binds.by_type();
+                counts &= !s.binds.in_call();
                 at = s.around;
             },
         };
@@ -658,20 +681,32 @@ impl Fx<'_> {
                 let Tk::FnPtr(e, _) = (if mods(t) == 0 { g.tys[t as usize] } else { Tk::Prim }) else {
                     return Err("no pointer");
                 };
-                let bound = |x: &Life| Region { life: *x, is: BOUND };
-                let inner = Scope::within(scope, lifes.iter().map(bound).collect(), Binds::Type);
+                // `f: for<'a> fn(&'a u8) -> <T as Tr<'a>>::Out`: the type does not say which one it binds is in `Out`,
+                // so those of a parameter have numbers.
+                let numbered = std::mem::take(&mut w.whole_param);
+                let is = |i: usize| if numbered { BOUND + 1 + i as u32 } else { BOUND };
+                let names = lifes.iter().enumerate().map(|(i, x)| Region { life: *x, is: is(i) }).collect();
+                let inner = Scope::within(scope, names, if numbered { Binds::Demand } else { Binds::Type });
+                (w.bound, w.bound_in, w.bound_out) = (lifes.len() as u32, vec![], None);
                 // Behind the result stand marks for the ABI.
                 let l: Vec<Ty> = g.tuple_of(e).iter().copied().filter(|t| *t != t::CABI).collect();
                 let takes = std::mem::take(&mut w.takes);
                 for (i, (t, tree)) in l.iter().zip(&types).enumerate() {
-                    if i + 1 == l.len() {
+                    if i + 1 < l.len() {
+                        let from = out.l.len();
+                        self.lay(*t, tree, &inner, STATIC, w, out)?;
+                        if numbered {
+                            w.takes_in(&out.l[from..]);
+                        }
+                    } else if numbered {
+                        w.bound_out = Some(w.only_bound());
+                        self.lay(*t, tree, &inner, STATIC, w, out)?;
+                    } else {
                         let gives = inner.gives(&w.takes);
                         self.lay(*t, tree, &gives, STATIC, w, out)?;
-                    } else {
-                        self.lay(*t, tree, &inner, STATIC, w, out)?;
                     }
                 }
-                w.takes = takes;
+                (w.takes, w.bound_out) = (takes, None);
                 Ok(())
             }
             Of::Item { it, args } => self.lay_item(t, (it, self.type_in(args, scope)), tree, scope, w, out),
@@ -1041,6 +1076,7 @@ impl Fx<'_> {
         let (mut params, mut of_receiver) = (vec![], 0);
         for (t, tree) in types.iter().zip(&trees.params) {
             let mut p = Pat::default();
+            w.whole_param = matches!(tree.node(), Some(Node::Type { of: Of::Pointer, .. }));
             self.lay(*t, tree, &scope, STATIC, &mut w, &mut p)?;
             params.push(p);
             if params.len() == 1 {
@@ -1410,10 +1446,11 @@ impl Fx<'_> {
         let (lifes, trees) = x.tree.parts();
         let mut r = Ask::plain(x.whose.ty, x.tr);
         // `<Ph<&'a T> as Tr>::Item` may be read as what it is; else what is said of it is kept.
-        if self.life_slots(x.whose.ty) == 0 {
-            r.who = self.nz_or(x.whose.ty);
+        // An `impl Trait` within the bounds of another one is no type here.
+        if r.who != NONE && self.life_slots(r.who) == 0 {
+            r.who = self.nz_or(r.who);
         }
-        if self.life_slots(r.who) != 0 {
+        if r.who != NONE && self.life_slots(r.who) != 0 {
             r.own = own;
         } else {
             r.said = Some(who).filter(|_| !own.is_empty());
@@ -1428,12 +1465,8 @@ impl Fx<'_> {
                 let mut p = Pat::default();
                 if i == takes.len() {
                     // All that its parameters name counts.
-                    for r in r.args.iter().flat_map(|p: &Pat| regions_in(p)) {
-                        if !w.bound_in.contains(&r) {
-                            w.bound_in.push(r);
-                        }
-                    }
-                    w.bound_out = Some(if let [x] = w.bound_in[..] { Some(x) } else { None });
+                    r.args.iter().for_each(|p: &Pat| w.takes_in(&p.l));
+                    w.bound_out = Some(w.only_bound());
                 }
                 match trees.get(i) {
                     Some(tree) => self.lay(*t, tree, &inner, STATIC, w, &mut p)?,
