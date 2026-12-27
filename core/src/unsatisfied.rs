@@ -410,7 +410,7 @@ impl Fx<'_> {
             };
             let wanted = fx.need_of(tr.into(), args);
             let bounds = g.bounds.slice(im.b0 as usize, im.nb as usize);
-            if im.is_derived() {
+            if g.is_made_by_derive(im) {
                 let of = g.adt(g.trargs(tr, &im.args)[0]);
                 let place = of.and_then(|adt| derived_at(g, adt, tr));
                 let from = lacks.len();
