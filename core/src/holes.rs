@@ -410,7 +410,7 @@ impl<'g> Collect<'g> {
                 && t != tok(k::MACID, s::MACRO_RULES)
             {
                 let f = x.find(q);
-                if x.held(f) {
+                if x.held(&f) {
                     return true;
                 }
                 q = f.2;

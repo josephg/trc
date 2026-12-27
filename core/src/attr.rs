@@ -3234,23 +3234,8 @@ pub fn assignment(g: &G, sign: u32) -> Option<u32> {
 }
 /// Where the `<` is for the `>` at `close`, if that ends arguments and is no comparison. `next`: what comes behind it.
 pub fn start_of_arguments(g: &G, close: u32, next: u32) -> Option<u32> {
-    let mut depth = 0;
-    let mut q = close;
-    loop {
-        match g.tok(q).kind() {
-            k::GT => depth += 1,
-            k::SHR => depth += 2,
-            k::LT => depth -= 1,
-            k::SHL => depth -= 2,
-            k::RP | k::RB | k::RC => q = open_of(g, q),
-            k::LP | k::LB | k::LC | k::SEMI | k::EOF | k::ANDAND | k::OROR => return None,
-            _ => {}
-        }
-        if depth <= 0 {
-            return (g.tok(q - 1) == k::PATH || next == k::PATH).then_some(q);
-        }
-        q -= 1;
-    }
+    let (open, _) = g.back(close + 1).angles()?;
+    (g.tok(open - 1) == k::PATH || next == k::PATH).then_some(open)
 }
 /// Where the closure begins whose parameters end with the `|` at `close`, if they do.
 fn start_of_closure(g: &G, close: u32) -> Option<u32> {

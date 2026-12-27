@@ -263,22 +263,7 @@ pub fn ends_operand(t: u32) -> bool {
 
 /// The `<` for the `>` at `q`.
 pub fn open_angle(g: &G, q: u32) -> u32 {
-    let (mut p, mut depth) = (q, 0);
-    loop {
-        match g.tok(p).kind() {
-            k::GT => depth += 1,
-            k::SHR => depth += 2,
-            k::LT => depth -= 1,
-            k::SHL => depth -= 2,
-            k::RP | k::RB | k::RC => p = open_of(g, p),
-            k::SEMI | k::EOF => return q,
-            _ => {}
-        }
-        if depth <= 0 {
-            return p;
-        }
-        p -= 1;
-    }
+    g.back(q + 1).angles().map_or(q, |(open, _)| open)
 }
 /// Does the `>` or `>>` at `q` end the arguments of a path, `f::<T>`? Else it is an operator.
 fn ends_arguments(g: &G, q: u32) -> bool {

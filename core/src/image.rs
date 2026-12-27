@@ -697,7 +697,7 @@ fn close(g: &G) {
 pub fn leave(g: &G, id: u64) {
     close(g);
     for i in g.mac.defs.len()..g.mac.list.len() {
-        let mut d = unsafe { (*g.mac.list.read(i as u32)).def() };
+        let mut d = g.mac.list.read(i as u32).unwrap().def();
         d.items |= g.mac.makes(d.name);
         d.path = d.open != 0 && g.tok(d.open - 2) == crate::lex::kw(crate::lex::s::MACRO);
         g.mac.defs.push(d);
@@ -919,7 +919,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
     close(g);
     let nsym = g.syms.count();
     for i in g.mac.defs.len()..g.mac.list.len() {
-        let mut d = unsafe { (*g.mac.list.read(i as u32)).def() };
+        let mut d = g.mac.list.read(i as u32).unwrap().def();
         d.items |= g.mac.makes(d.name);
         d.path = d.open != 0 && g.tok(d.open - 2) == crate::lex::kw(crate::lex::s::MACRO);
         g.mac.defs.push(d);
