@@ -1,6 +1,6 @@
 //! Which types need drop, what drops and clones them, and what is in a box.
 use crate::glob::*;
-use std::sync::atomic::{AtomicU8, Ordering::*};
+use std::sync::atomic::Ordering::*;
 
 impl G {
     /// Does dropping a value of type `t` do anything? 0 no, 1 that depends on parameters, 2 yes. Closures in it must be
@@ -10,7 +10,7 @@ impl G {
         if mods(t) != 0 || t < t::NPRIM {
             return 0;
         }
-        match unsafe { AtomicU8::from_ptr(self.nds.spot(t as usize)).load(Relaxed) } & 3 {
+        match self.nds[t].load(Relaxed) & 3 {
             0 => self.find_nd(t),
             x => x - 1,
         }
@@ -64,9 +64,7 @@ impl G {
         drop(level);
         // A closure may hold an opaque type, which is known only later.
         if r != 1 || self.hasp(t) {
-            unsafe {
-                AtomicU8::from_ptr(self.nds.spot(t as usize)).fetch_or(r + 1, Relaxed);
-            }
+            self.nds[t].fetch_or(r + 1, Relaxed);
         }
         r
     }
@@ -88,7 +86,7 @@ impl G {
     /// `f()`, which says something about type `t`, kept in the two bits of `nds` from `at` on; not while impls are
     /// read, nor what a closure or a parameter may change.
     fn once(&self, t: Ty, at: u8, f: impl FnOnce() -> bool) -> bool {
-        let x = unsafe { AtomicU8::from_ptr(self.nds.spot(t as usize)) };
+        let x = &self.nds[t];
         match x.load(Relaxed) >> at & 3 {
             0 => {}
             n => return n == 2,

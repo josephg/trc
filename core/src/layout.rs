@@ -44,6 +44,11 @@ pub struct LxKept {
     niche: Niche,
     pub enc: Enc,
 }
+crate::zeroed! {
+    Niche { off lg lo hi }
+    Enc { off kind wide big from n start one z }
+    LxKept { some un niche enc }
+}
 const _: () = assert!(
     std::mem::size_of::<Niche>() == 4 + 4 + 8 + 8
         && std::mem::size_of::<Enc>() == 5 * 4 + 1 + 1 + 8 + 2

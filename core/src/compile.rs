@@ -2,7 +2,9 @@
 use crate::{
     bodies::Bodies,
     cg::{self, Gen},
-    collect, crowd,
+    collect,
+    column::Column,
+    crowd,
     decls::signatures,
     drive::{lacking, named, superfluous, test_named, Job, Stop, DROPS},
     fx,
@@ -503,7 +505,7 @@ fn read(job: &Job, at: image::Free) -> Result<(&'static [u8], usize, image::Free
 }
 
 /// A table with room for `cap` rows. In a project only the first crate has it: `project::tables` gives others that one.
-fn fresh<T: Copy>(job: &Job, cap: usize) -> VArr<T> {
+fn fresh<T: Copy + crate::zeroed::Zeroed>(job: &Job, cap: usize) -> VArr<T> {
     VArr::new(if job.prev.is_some() { 1 } else { cap })
 }
 
@@ -611,7 +613,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         bare: Default::default(),
         owned: Default::default(),
         ctors: Default::default(),
-        tys: fresh(job, LOCAL as usize),
+        tys: Hot(fresh(job, LOCAL as usize)),
         strict: Phase::new(false),
         said: Default::default(),
         unsure: Default::default(),
@@ -621,7 +623,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         docmacs: Default::default(),
         lint: Phase::new(lint::Lints::of(job.win.no)),
         lay: fresh(job, LOCAL as usize),
-        tylist: fresh(job, cap * 2),
+        tylist: Hot(fresh(job, cap * 2)),
         tymap: Default::default(),
         gp: fresh(job, LOCAL as usize),
         appoff: fresh(job, LOCAL as usize),
@@ -676,7 +678,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         odds: Default::default(),
         selfj: Default::default(),
         cands: fresh(job, cap),
-        inners: VArr::new(cap),
+        inners: Column::new(LOCAL as usize),
         traits: fresh(job, cap),
         bounds: fresh(job, cap * 4),
         timpls: fresh(job, cap),
@@ -721,7 +723,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         dflts: Default::default(),
         hc: Phase::new(false),
         stands: Phase::new(vec![]),
-        nds: VArr::new(LOCAL as usize),
+        nds: Column::new(LOCAL as usize),
         dtarget: [VArr::new(LOCAL as usize), VArr::new(LOCAL as usize)],
         objs: fresh(job, 1 << 24),
         objlock: Default::default(),
@@ -730,7 +732,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         start: Phase::new(NONE),
         nstr0: Phase::new(0),
         nstr1: Phase::new(0),
-        tails: VArr::new(LOCAL as usize),
+        tails: Column::new(LOCAL as usize),
         nsym: Phase::new(0),
         side: Phase::new(std::ptr::null_mut()),
         sources: Phase::new(std::ptr::null_mut()),

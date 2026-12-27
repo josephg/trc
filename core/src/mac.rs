@@ -129,6 +129,7 @@ struct Arm {
     idle: Vec<u32>,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[repr(u8)]
 pub enum Native {
     No,
     Stringify,
@@ -771,6 +772,9 @@ pub struct MDef {
     pub path: bool,
     pub native: Native,
 }
+// SAFETY: `No`.
+unsafe impl crate::zeroed::Zeroed for Native {}
+crate::zeroed! { MDef { name open at depth exported inner items path native } }
 impl Macro {
     /// One with `#[rustc_builtin_macro]`, whatever its rules are.
     pub fn builtin(name: u32, depth: u32) -> Self {
