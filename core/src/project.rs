@@ -343,7 +343,7 @@ pub fn tables(old: &G, new: &mut G) {
     new.mac.paths = old.mac.paths.shared();
     (new.mac.xnext, new.mac.text) = (old.mac.xnext, old.mac.text);
     macro_rules! same { ($($f:ident)*) => { $(new.$f = old.$f.shared();)* } }
-    same! { impl_links item_links tys tylist natures lay found offs lxi lxs shapes clos tsym patsym insts kinsts objs gbodies kbodies type_at
+    same! { impl_links item_links tys tylist offs lxs shapes clos tsym patsym insts kinsts objs gbodies kbodies type_at
     arena objcode }
     macro_rules! one { ($($f:ident)*) => { $(new.$f = old.$f;)* } }
     one! { tymap shapemap instmap reading wbodies wclos first_clos kmap cbodies cnums objlock strs vtabs fnobjs lists cells unsure paths recs
