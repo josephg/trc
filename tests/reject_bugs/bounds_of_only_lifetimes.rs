@@ -10,4 +10,13 @@ struct Known<'a>(Rec<'a>)
 where
     &'a u8: Tr;
 
+fn in_a_body(x: &u8) {
+    let _: Option<Rec> = None; //~ ERROR
+    let _ = size_of::<Rec>(); //~ ERROR
+    let _: fn(Rec<'static>) = |_| (); //~ ERROR
+}
+fn made(x: &u8) {
+    Rec(x); //~ ERROR
+}
+
 fn main() {}
