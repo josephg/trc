@@ -161,6 +161,33 @@ pub fn shared(f: &Func, g: &Graph) -> Table<Slot, bool> {
     shared
 }
 
+/// If the `bytes` at `p` were put there in several pieces, which all lie side by side somewhere else, too: that place. Read in one go
+/// there, they need not be waited for.
+fn whole(f: &Func, facts: &[Fact], p: Place, bytes: u32) -> Option<Place> {
+    let size = |x: &Fact| f.type_of(x.value).bytes();
+    let mut pieces: Vec<(i32, Value)> = vec![];
+    let mut at = 0;
+    while at < bytes {
+        let offset = p.offset.checked_add_unsigned(at)?;
+        let is_next = |x: &&Fact| x.place.base == p.base && x.place.offset == offset && size(x) <= bytes - at;
+        let x = facts.iter().rev().find(is_next)?;
+        pieces.push((at as i32, x.value));
+        at += size(x);
+    }
+    let first = pieces.first().filter(|_| pieces.len() > 1)?.1;
+    let is_there = |base: Value, offset: i32, value: Value| {
+        facts.iter().any(|x| x.place == Place { base, offset } && x.value == value)
+    };
+    facts
+        .iter()
+        .filter(|x| x.value == first && x.place.base != p.base)
+        .map(|x| x.place)
+        .find(|q| {
+            pieces
+                .iter()
+                .all(|(at, v)| q.offset.checked_add(*at).is_some_and(|o| is_there(q.base, o, *v)))
+        })
+}
 /// A load right at the beginning of a block whose value is known on some of the ways there: the others load it before they come, and
 /// the block is given it. In a loop that is one load before it in place of one in each round.
 fn passed_on(f: &mut Func, at_end: &Table<Block, Vec<Fact>>, g: &Graph) -> bool {
@@ -225,6 +252,8 @@ pub fn reuse(f: &Func) -> Func {
     let mut known: HashMap<Value, Value> = HashMap::new();
     // Stores of what is there already.
     let mut idle: HashSet<(Block, usize)> = HashSet::new();
+    // Loads that find the same elsewhere.
+    let mut elsewhere: Vec<((Block, usize), Place)> = vec![];
     for &b in &m.graph.order {
         let mut facts = match m.graph.above(b) {
             None => vec![],
@@ -267,7 +296,12 @@ pub fn reuse(f: &Func) -> Func {
                         Some(x) => {
                             known.insert(v, x.value);
                         }
-                        None => facts.push(Fact { place: *p, value: v }),
+                        None => {
+                            if let Some(place) = whole(f, &facts, *p, t.bytes()) {
+                                elsewhere.push(((b, n), place));
+                            }
+                            facts.push(Fact { place: *p, value: v });
+                        }
                     }
                 }
                 _ => {}
@@ -276,6 +310,15 @@ pub fn reuse(f: &Func) -> Func {
             facts.drain(..more);
         }
         at_end[b] = facts;
+    }
+    if !elsewhere.is_empty() {
+        let mut new = f.clone();
+        for ((b, n), place) in elsewhere {
+            if let Effect::Load(_, p) = &mut new.blocks[b].steps[n].effect {
+                *p = place;
+            }
+        }
+        return simplify_with(&new, &known, &idle);
     }
     if !known.is_empty() || !idle.is_empty() {
         return simplify_with(f, &known, &idle);
