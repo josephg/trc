@@ -60,4 +60,9 @@ struct S; impl S { #[test] fn a() {} }
 #[cfg(test)] mod m { fn a() { nothing(); } }
 #[test] fn a() { let x: u8 = ""; }
 L
+# Crates of their own, each with its tests.
+for f in also_*.rs; do n=$((n + 1)); rm -f $d/ar $d/am
+  RUSTC_BOOTSTRAP=1 rustc --edition 2021 -A warnings --test $f -o $d/ar && RUSTC_BOOTSTRAP=1 $cc --edition 2021 ${target:+--target $target} --test $f -o $d/am 2> $d/x || { echo "harness, $f: not compiled: $(head -3 $d/x)"; bad=1; continue; }
+  { $d/ar 2>&1; echo "exit $?"; } | norm > $d/ro; { $run $d/am 2>&1; echo "exit $?"; } | norm > $d/go; diff $d/ro $d/go > $d/x || { echo "harness, $f:"; head -12 $d/x; bad=1; }
+done
 echo "harness ${target:-here}: $n cases, $bad bad"; exit $bad

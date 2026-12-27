@@ -42,7 +42,9 @@ fn impl_head(g: &G, im: u32) -> (u32, u32) {
     (q, end(g, q))
 }
 fn fn_head(g: &G, f: &Func) -> (u32, u32) {
-    if f.sig == 0 || f.module < *g.root {
+    // The `main` that calls the tests has no header: it is said to be where the crate begins.
+    let is_made = f.import == 3 && f.body == 0;
+    if f.sig == 0 || is_made || f.module < *g.root {
         return (0, 0);
     }
     (if f.gt != 0 { f.gt & !GC } else { f.sig }, if f.body > f.sig { f.body } else { end(g, f.sig) })
