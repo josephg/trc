@@ -77,6 +77,22 @@ def main():
         if not right:
             print("not so:", what)
             wrong += 1
+    # Cargo asks `--print cfg` which dependencies a crate needs, and the crate asks `cfg!`: the answers have to be the same.
+    with open(f"{HERE}/../core/src/target_features.txt") as f:
+        names = sorted({line.split()[1] for line in f if line.startswith("x ")})
+    with tempfile.TemporaryDirectory() as folder:
+        with open(f"{folder}/c.rs", "w") as f:
+            f.write("#![allow(unexpected_cfgs)]\nfn main() {\n" + "".join(f'    if cfg!(target_feature = "{n}") {{ println!("{n}"); }}\n' for n in names) + "}\n")
+        for options in [[], ["-C", "target-cpu=x86-64"], ["-C", "target-cpu=x86-64-v2"], ["-C", "target-cpu=x86-64-v3"], ["-C", "target-cpu=native"], ["-C", "target-feature=+aes,-sse3"]]:
+            subprocess.run([compiler, f"{folder}/c.rs", *options, "-o", f"{folder}/c"], check=True, capture_output=True, env={**os.environ, "RUSTC_BOOTSTRAP": "1"})
+            crate = set(subprocess.run([f"{folder}/c"], capture_output=True, text=True).stdout.split())
+            asked = ["-", "--crate-name", "___", "--print=file-names", *options, "--crate-type", "bin", "--print=cfg"]
+            for how in (["--print", "cfg", *options], asked):
+                said = subprocess.run([compiler, *how], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
+                cargo = {n for n in names if f'target_feature="{n}"' in said.splitlines()}
+                if cargo != crate or not crate:
+                    print(f"{' '.join(options) or 'no option'}: --print cfg and cfg! differ in {sorted(cargo ^ crate)}")
+                    wrong += 1
     # Code of the library is the same whether it comes from its image or is made with the program.
     with tempfile.TemporaryDirectory() as folder:
         for cpu in ["x86-64-v2", "x86-64-v3"]:
