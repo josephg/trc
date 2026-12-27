@@ -10,6 +10,7 @@ No text of a crate is kept in the repository. Crates that the registry, $CARGO_H
   --list     with rustc as COMPILER: makes the list anew from the newest version of each crate in the registry; what derust can do is kept
   --rust-src DIR  for derust: where the source of the real library is, if not with the rustc at hand
   --warnings  which places does only derust warn of, or only rustc, among the lints that derust has?
+  -O         with optimisations, and derust checks its intermediate code (VERIFY=1): a rule that is broken there is wrong code, which nobody sees otherwise
   --trees [N]  crates that need others, up to N (6) in all, built by cargo with COMPILER, also build scripts and proc macros; rustc only answers cargo's
              questions. tests/realtrees.txt lists them; with --list and rustc it is made anew. Takes minutes: cargo runs once per tree
   --run      compiling is not enough: runs the examples in the documentation and the files in tests/ of the crates that compile, and compares with rustc.
@@ -262,6 +263,7 @@ def run_all(crates, cc, tmp, jobs, verbose):
 
 def main():
     a = sys.argv[1:]
+    if '-O' in a: a.remove('-O'); REAL.append('-O'); os.environ['VERIFY'] = '1'
     def flag(x):
         if x in a: a.remove(x); return True
         return False
