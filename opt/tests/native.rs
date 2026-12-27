@@ -10,7 +10,15 @@ use derust_opt::{
     place::place,
     x64::{compile, encode::Goes, select::select},
 };
-use std::{arch::global_asm, cell::RefCell, ffi::c_void};
+use std::{
+    arch::global_asm,
+    cell::RefCell,
+    ffi::c_void,
+    sync::{
+        atomic::{AtomicUsize, Ordering::Relaxed},
+        Mutex,
+    },
+};
 
 mod common;
 use common::{body, Random};
@@ -93,10 +101,14 @@ extern "C" fn called_with_nine(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g
 }
 /// Memory for code, near to this program so that calls reach.
 struct Place(*mut u8);
+/// `run_code` keeps its stack pointer in one place, so only one test runs at a time.
+static ONE: Mutex<()> = Mutex::new(());
 const ROOM: usize = 1 << 20;
 impl Place {
     fn new() -> Place {
-        let near = (run_code as *const () as usize & !0xf_ffff) + (1 << 28);
+        // Tests run side by side.
+        static PLACES: AtomicUsize = AtomicUsize::new(1);
+        let near = (run_code as *const () as usize & !0xf_ffff) + (PLACES.fetch_add(1, Relaxed) << 28);
         // Read, write, run; private, of nobody.
         let p = unsafe { mmap(near as *mut c_void, ROOM, 7, 0x22, -1, 0) } as *mut u8;
         assert!(!p.is_null() && p as isize != -1, "no memory");
@@ -207,6 +219,7 @@ fn check(p: &Place, name: &str, seed: u64, f: &Func, like: &Func) {
 fn machine_code_does_the_same() {
     let number = |name: &str, or: u64| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(or);
     let (start, n) = (number("START", 1), number("SEEDS", 1500));
+    let _one = ONE.lock();
     let p = Place::new();
     let mut done = 0;
     for seed in start..start + n {
@@ -362,6 +375,7 @@ fn array_loop(r: &mut Random) -> Func {
 fn loops_in_vectors_do_the_same() {
     let number = |name: &str, or: u64| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(or);
     let (start, n) = (number("START", 1), number("SEEDS", 3000));
+    let _one = ONE.lock();
     let p = Place::new();
     let mut in_vectors = 0;
     for seed in start..start + n {

@@ -27,6 +27,7 @@ pub mod tail;
 pub mod values;
 pub mod vectorize;
 pub mod verify;
+pub mod ways;
 pub mod x64;
 
 /// All stages between the body as it comes and the last one, which knows the processor.
@@ -36,11 +37,12 @@ pub fn optimise(f: &func::Func) -> func::Func {
     let f = tail::to_loops(&f).unwrap_or(f);
     let f = values::simplify(&f);
     let f = known::reuse(&known::reuse(&f));
-    let f = loops::shape(&ranges::decide(&f));
+    let f = ways::shorten(&ranges::decide(&f));
+    let f = loops::shape(&f);
     // An array that a loop went through may be nothing but its elements now.
     let f = memory::promote(&copies::forward(&known::reuse(&f)));
     let f = ranges::decide(&known::reuse(&values::simplify(&f)));
-    let f = choice::choose(&f);
+    let f = choice::choose(&ways::shorten(&f));
     let f = copies::forward(&known::reuse(&f));
     let f = vectorize::vectorize(&f);
     switch::tables(values::align(&f))

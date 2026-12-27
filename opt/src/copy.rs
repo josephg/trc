@@ -69,6 +69,10 @@ impl<'a> Copier<'a> {
     }
     /// A copy of block `x`, in the empty block `at`. `go`: where a way from it to a copied block leads.
     pub fn write(&mut self, x: Block, at: Block, go: &dyn Fn(Block, Block) -> Block) {
+        self.write_decided(x, at, go, None);
+    }
+    /// The same, if what it asks at its end is known to be so, or not so.
+    pub fn write_decided(&mut self, x: Block, at: Block, go: &dyn Fn(Block, Block) -> Block, answer: Option<bool>) {
         let mut names = HashMap::new();
         for s in &self.old.blocks[x].steps {
             let mut e = s.effect.clone();
@@ -88,6 +92,9 @@ impl<'a> Copier<'a> {
             }
         }
         let mut end = self.old.blocks[x].end.clone();
+        if let (End::Branch(_, yes, no), Some(is)) = (&end, answer) {
+            end = End::Jump(if is { yes } else { no }.clone());
+        }
         match &mut end {
             End::Branch(v, ..) | End::Switch(v, ..) => *v = self.value(*v, at, &mut names),
             End::Return(l) => l.iter_mut().for_each(|v| *v = self.value(*v, at, &mut names)),

@@ -15,6 +15,7 @@ use derust_opt::{
     switch::tables,
     values::simplify,
     verify::verify,
+    ways::shorten,
     x64::select::select,
 };
 
@@ -116,8 +117,10 @@ fn stages_change_nothing() {
         check("simplify again", seed, &values, &end);
         let decided = decide(&end);
         check("decide", seed, &end, &decided);
-        let shaped = shape(&decided);
-        check("shape", seed, &decided, &shaped);
+        let short = shorten(&decided);
+        check("shorten", seed, &decided, &short);
+        let shaped = shape(&short);
+        check("shape", seed, &short, &shaped);
         let chosen = choose(&shaped);
         check("choose", seed, &shaped, &chosen);
         let once = reuse(&chosen);

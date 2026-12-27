@@ -32,7 +32,7 @@ impl Range {
 const DEEP: u32 = 6;
 const QUESTIONS: usize = 64;
 
-struct Ranges<'a> {
+pub struct Ranges<'a> {
     f: &'a Func,
     graph: Graph,
     /// What is known in a block beside what is known in the one above it: a question, and its answer.
@@ -43,19 +43,7 @@ struct Ranges<'a> {
 
 /// The same body with one way less wherever only one is taken.
 pub fn decide(old: &Func) -> Func {
-    let graph = Graph::of(old);
-    let mut answers = Table::filled(old.blocks.len(), None);
-    for &b in &graph.order {
-        if let [from] = graph.before[b][..] {
-            if let End::Branch(c, yes, no) = &old.blocks[from].end {
-                if yes.to != no.to {
-                    answers[b] = Some((*c, yes.to == b));
-                }
-            }
-        }
-    }
-    let mut r = Ranges { f: old, graph, answers, parameters: HashMap::new() };
-    r.loops();
+    let r = Ranges::of(old);
     let mut new = old.clone();
     let mut changed = false;
     for &b in &r.graph.order {
@@ -72,7 +60,31 @@ pub fn decide(old: &Func) -> Func {
         new
     }
 }
-impl Ranges<'_> {
+impl<'a> Ranges<'a> {
+    pub fn of(f: &'a Func) -> Self {
+        let graph = Graph::of(f);
+        let mut answers = Table::filled(f.blocks.len(), None);
+        for &b in &graph.order {
+            if let [from] = graph.before[b][..] {
+                if let End::Branch(c, yes, no) = &f.blocks[from].end {
+                    if yes.to != no.to {
+                        answers[b] = Some((*c, yes.to == b));
+                    }
+                }
+            }
+        }
+        let mut r = Ranges { f, graph, answers, parameters: HashMap::new() };
+        r.loops();
+        r
+    }
+    /// Is `c` surely so, or surely not, on the way from `from` to `to`?
+    pub fn answer_on(&self, c: Value, from: Block, to: Block) -> Option<bool> {
+        if let Some(n) = self.f.constant(c) {
+            return Some(n != 0);
+        }
+        let last = self.asked_on(from, to).and_then(|(asked, is)| self.follows(asked, is, c));
+        last.or_else(|| self.answer(c, from, DEEP))
+    }
     /// Looks at the parameters of all loops, those of outer ones first.
     fn loops(&mut self) {
         for b in self.graph.order.clone() {
