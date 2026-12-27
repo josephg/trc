@@ -175,19 +175,21 @@ thread_local! { static HELD: std::cell::Cell<bool> = const { std::cell::Cell::ne
 // The constants that this thread is evaluating and whose types it has read. In `G::consts` nothing may change that
 // others read meanwhile, not for a moment either.
 thread_local! { static HEADS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) }; }
-struct Held<'g>(#[allow(dead_code)] std::sync::MutexGuard<'g, ()>);
-impl Drop for Held<'_> {
+struct Held(#[allow(dead_code)] crate::waits::Constants);
+impl Drop for Held {
     fn drop(&mut self) {
         HELD.set(false);
     }
 }
-/// One thread at a time evaluates constants; what it evaluates may need others.
-fn hold(g: &G) -> Option<Held<'_>> {
+/// One thread at a time evaluates constants; what it evaluates may need others, and bodies that other threads read:
+/// `waits.rs` says what happens then.
+fn hold() -> Option<Held> {
     if HELD.get() {
         return None;
     }
-    let l = g.klock.lock().unwrap_or_else(|e| e.into_inner());
+    let l = crate::waits::Constants::take();
     HELD.set(true);
+    crate::jitter::point("constants");
     Some(Held(l))
 }
 fn state(g: &G, c: usize) -> &std::sync::atomic::AtomicU8 {
@@ -220,7 +222,7 @@ pub fn within(g: &G, c: usize) -> bool {
 /// Evaluates something under the lock, and the statics whose addresses it took when nothing is being evaluated any
 /// more: they may read what it was.
 fn outer<R>(g: &G, f: impl FnOnce() -> R) -> R {
-    let held = hold(g);
+    let held = hold();
     let r = f();
     // Before that is known, types are being laid out that they may need. `all` comes later.
     if held.is_some() && *g.ready == 3 {
@@ -272,7 +274,7 @@ impl Drop for Asked<'_> {
 }
 /// The values, or IR, of all constants of the crate. Serial.
 pub fn all(g: &G) {
-    let _held = hold(g);
+    let _held = hold();
     for c in g.base.consts as usize..g.consts.len() {
         // A `const {}` that was read in vain: what it is in has been read again.
         if g.consts[c].state == 1 {
@@ -1060,7 +1062,7 @@ pub fn declare(g: &G, c: usize) {
     if state(g, c).load(Acquire) == 2 {
         return;
     }
-    let _held = hold(g);
+    let _held = hold();
     let kc = g.consts.at(c);
     if kc.obj != 0 {
         return;
@@ -1085,7 +1087,7 @@ pub fn active(g: &G, c: usize) -> bool {
 /// The type of const `c`, which may be the one being evaluated: what a closure in it names is needed when that runs.
 pub fn type_of(g: &G, c: usize) -> Ty {
     if state(g, c).load(Acquire) != 2 {
-        let _held = hold(g);
+        let _held = hold();
         let kc = g.consts.at(c);
         if kc.state == 0 {
             let g: &'static G = unsafe { &*(g as *const G) };
@@ -1949,7 +1951,7 @@ pub fn obj(g: &G, i: u32) -> u32 {
     // Made later than the rest of the entry, so other threads may be looking.
     let o = unsafe { std::sync::atomic::AtomicU32::from_ptr(&raw mut (*g.kinsts.spot(i as usize)).obj) };
     if o.load(Acquire) == 0 {
-        let _held = hold(g);
+        let _held = hold();
         // Only a scalar has none.
         if o.load(Relaxed) == 0 {
             o.store(
@@ -2542,7 +2544,7 @@ impl Vm<'_> {
         let known = |wide: bool| g.cbodies.lock().unwrap().get(&(f, wide)).copied();
         let body = |wide: bool| {
             known(wide).unwrap_or_else(|| {
-                let _held = hold(g);
+                let _held = hold();
                 if let Some(k) = known(wide) {
                     return k;
                 }

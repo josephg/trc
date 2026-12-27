@@ -740,10 +740,10 @@ impl Inl {
             if !x.derived() && g.tok(x.body) >> 6 > 8 * self.limit.max(HINTED) as u32 {
                 return None;
             }
-            let p = g.gbodies.raw_get(f);
-            if (p as usize) < 3 {
+            let p = g.gbodies.read(f);
+            if !crate::waits::is_there(p as usize) {
                 if let Some(k) = g.old_ir(crate::pre::FNIR, f) {
-                    g.gbodies.set(f as usize, k);
+                    g.gbodies.publish(f as usize, k);
                     return Some(unsafe { &*k });
                 }
                 // Code of a project is the same whichever program is the first to need it.

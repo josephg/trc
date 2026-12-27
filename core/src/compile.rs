@@ -701,7 +701,6 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         kmap: Default::default(),
         declared: Default::default(),
         cells: Default::default(),
-        klock: Default::default(),
         halt: false.into(),
         cbodies: Default::default(),
         cnums: Default::default(),

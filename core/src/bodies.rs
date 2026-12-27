@@ -12,7 +12,7 @@ use crate::{
     glob::{self, *},
     impls::reveal_impls,
     inline::Inl,
-    instances::{instances, own_body, seen, DUMP},
+    instances::{body_slot, instances, own_body, seen, DUMP},
     lex, life,
     link::{self, Batch, FnPlace},
     mac, mention, opt, opts,
@@ -271,18 +271,18 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
             }
             return;
         }
-        let slot = unsafe { AtomicUsize::from_ptr(g.gbodies.spot(f as usize) as *mut usize) };
-        if slot.compare_exchange(0, 1, Acquire, Relaxed).is_err_and(|old| old != 2) {
+        let Some(claim) = body_slot(g, f).claim_again() else {
             return;
-        }
+        };
         // It stays, though most bodies of libraries are never needed: to read the others twice takes longer, a tenth of
         // all in a program that uses most of its libraries. That costs memory, 110 MB for bigtree.
         let read = errs.in_body(&mut w.fx, f, |fx| {
             fx.func(f as usize);
             fx.publish();
         });
-        let new = if read.is_some() { w.fx.b.keep(g) as usize } else { 2 };
-        slot.store(new, Release);
+        if read.is_some() {
+            claim.fill(w.fx.b.keep(g) as usize);
+        }
     }
 
     /// Do the bounds of fn `f`, which has no parameters, hold? With `for<'a> u8: Tr` they need not: rustc leaves that
