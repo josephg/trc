@@ -122,7 +122,9 @@ impl<'g> Fx<'g> {
             self.gated_op(at, self.lang(o[(tk - k::STAR) as usize]), l.ty(), r.ty());
         }
         if let Some((l, r)) = self.lit_refs(tk, l, r) {
-            self.tl.given.truncate(given);
+            if self.tl_on {
+                self.tl_arith(given, at);
+            }
             return self.arith(tk, l, r, t0);
         }
         self.hzv(l.v(), t0);
@@ -443,9 +445,11 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(super) fn over_cmp(&mut self, tk: u32, l: E) -> E {
-        if self.tl_on {
-            self.tl.take_as(trail::K::Look);
-        }
+        let left = if self.tl_on {
+            self.tl_left(true)
+        } else {
+            Default::default()
+        };
         self.gated("cannot call non-const operator");
         let (st, at) = (self.st, self.p - 1);
         let o = (tk - k::EQEQ) as u8 + op::EQ;
@@ -469,7 +473,7 @@ impl<'g> Fx<'g> {
         };
         let r = self.binary(4, w, ND);
         if self.tl_on {
-            self.tl.take_as(trail::K::Look);
+            self.tl_operands(left, at);
         }
         self.st = st;
         let r = if w != NONE && self.sh(r.ty()) == t::NEVER {
@@ -1335,8 +1339,13 @@ impl<'g> Fx<'g> {
         if !self.tl_on {
             return self.question0(e);
         }
+        let place = self.tl.pend.is_some();
         self.tl.flush();
         let (n, tk, ty) = (self.tl.val, self.tl.val_tk, self.sh(e.ty()));
+        // A value is read here, even if nothing takes what is in it.
+        if !place && !self.tl.just_made() && self.tl_holds(n) {
+            self.tl.put(trail::K::Look, 0, tk, n, NONE);
+        }
         self.tl.quiet += 1;
         let r = self.question0(e);
         self.tl.pend = None;

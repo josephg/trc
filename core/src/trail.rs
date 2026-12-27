@@ -228,8 +228,6 @@ pub struct Trail {
     pub rest: u32,
     /// Where the initialiser of the `let` begins that is being read, or 0, and how many names there are before it.
     pub init: (u32, u32),
-    /// What `tl_extended` reads: for each `let` that is being read its initialiser, for each expansion what it made.
-    pub texts: Vec<Text>,
     /// Per variable of the main pass its place.
     vars: Vec<u32>,
     pub pend: Option<Pend>,
@@ -329,7 +327,6 @@ impl Trail {
         self.rest = NONE;
         self.within.clear();
         self.init = (0, 0);
-        self.texts.clear();
         self.vars.clear();
         self.consts.clear();
         self.came = (0, 0);
@@ -376,6 +373,10 @@ impl Trail {
     pub fn at(&mut self) -> u32 {
         self.flush();
         self.l.len() as u32
+    }
+    /// Is the value that was read last what the last event made?
+    pub fn just_made(&self) -> bool {
+        self.l.last().is_some_and(|e| matches!(e.k, Lend | Call))
     }
     /// The operand is used as `k`, if it is a place.
     #[inline]
@@ -478,6 +479,17 @@ impl Trail {
         if *way & LASTS == 0 || !self.longer.iter().any(|x| x.0 == root) {
             *way |= LASTS;
             self.longer.push((root, self.init));
+        }
+    }
+    /// An operator follows: what its left operand borrows, from number `from` on, does not live on after all.
+    #[cold]
+    pub fn not_longer(&mut self, from: usize) {
+        for i in (from..self.longer.len()).rev() {
+            // Not what a `let` in it keeps.
+            if self.longer[i].1 == self.init {
+                let n = self.longer.remove(i).0;
+                self.passing(n);
+            }
         }
     }
     /// Those that a `super let` keeps, from number `from` on: they end with the `let` around it if that keeps them
@@ -1011,81 +1023,6 @@ impl Fx<'_> {
         }
         self.unsized_(to) && !self.unsized_(x) || (own.is_some() || self.is_param(x)) && self.adt_of(to) != own
     }
-    /// Does the `let` that is being read keep the operand of the `&` at `amp`? That is its initialiser, or a part of
-    /// one: a field, an element, the end of a block. The cursor is behind that operand.
-    #[cold]
-    pub(super) fn tl_extended(&mut self, amp: u32) -> bool {
-        !works_on(self.g.tok(self.p)) && self.is_part(self.tl.texts.len(), amp)
-    }
-    /// The same for the first `n` of `Trail::texts`, where `amp` is in the last of these. If that is an expansion, its
-    /// call has to be a part of the text around it. Only a `&` asks for that, once: most macros have none.
-    fn is_part(&mut self, n: usize, amp: u32) -> bool {
-        if n == 0 || !self.is_part_of_text(n - 1, amp) {
-            return false;
-        }
-        let Text { call, kept, .. } = self.tl.texts[n - 1];
-        if call == 0 {
-            return true;
-        }
-        if let Some(kept) = kept {
-            return kept;
-        }
-        let kept = self.is_part(n - 1, call);
-        self.tl.texts[n - 1].kept = Some(kept);
-        kept
-    }
-    /// The same within one text. Between two of them may lie the text of all crates, so nothing is read from one to the
-    /// other.
-    fn is_part_of_text(&mut self, i: usize, amp: u32) -> bool {
-        let g = self.g;
-        debug_assert!(i + 1 < self.tl.texts.len() || self.tl.texts[i].depth == self.x.depth);
-        let Text { start, ref mut way, .. } = self.tl.texts[i];
-        if amp < start || amp > start && works_behind(g, amp) {
-            return false;
-        }
-        if way.first().is_none_or(|w| w.at > amp) {
-            way.clear();
-            way.push(Group { open: 0, at: start, end: NONE, statement: false });
-        }
-        for depth in 1.. {
-            // Up to the group that `amp` is in.
-            let mut p = way[depth - 1].at;
-            let is_group = |p: u32| matches!(g.tok(p) & 63, k::LP | k::LB | k::LC);
-            while p < amp && !(is_group(p) && amp <= p + (g.tok(p) >> 6)) {
-                p += if is_group(p) { (g.tok(p) >> 6) + 1 } else { 1 };
-            }
-            way[depth - 1].at = p;
-            if p >= amp {
-                break;
-            }
-            // An argument of a call is not a part, a field of a tuple struct is.
-            let by = g.tok(p - 1);
-            let calls = || match by & 63 {
-                k::GT | k::SHR => crate::attr::start_of_arguments(g, p - 1, g.tok(p))
-                    .is_none_or(|open| !names_tuple(g, open - 2, open - 1)),
-                k::IDENT => !names_tuple(g, p - 1, p),
-                k::RP => !names_tuple(g, crate::lint::open(g, p - 1) + 1, p - 1),
-                _ => false,
-            };
-            if g.tok(p) & 63 == k::LP && p > start && calls() {
-                return false;
-            }
-            // Nor is an operand, or what a method is called on.
-            if p > start && works_behind(g, p) || works_on_group(g, p + (g.tok(p) >> 6) + 1, depth == 1) {
-                return false;
-            }
-            if way.get(depth).is_none_or(|w| w.open != p || w.at > amp) {
-                way.truncate(depth);
-                way.push(part_with(g, p, p + 1, amp));
-            } else if way[depth].end < amp {
-                way[depth] = part_with(g, p, way[depth].at, amp);
-            }
-            if way[depth].statement {
-                break;
-            }
-        }
-        true
-    }
     /// An expression ends at the cursor that lets go of its values before the statement does: a condition, an arm, an
     /// operand of `&&`. There were `from` values in `Trail::brief` before it. `all`: on all ways.
     #[cold]
@@ -1477,11 +1414,11 @@ impl Fx<'_> {
     }
     /// The outer `&` of the `&&` at `amp`, of type `ty`: it borrows the pointer that was read last, which has no name.
     #[cold]
-    pub(super) fn tl_twice(&mut self, amp: u32, ty: Ty, ext: Option<bool>) {
+    pub(super) fn tl_twice(&mut self, amp: u32, ty: Ty, ext: bool) {
         let n = self.tl.here();
         self.tl.point(n, amp, ty);
         if self.tl.passes(n) && !self.lasting(amp + 1, false) {
-            if ext != Some(false) && self.tl_extended(amp) {
+            if ext {
                 self.tl.lasts(n)
             } else {
                 self.tl.passing(n)
@@ -1569,6 +1506,87 @@ impl Fx<'_> {
         if self.tl_on && whole != NONE {
             let n = self.tl.step(whole, el, NONE);
             self.tl.give(n);
+        }
+    }
+    /// Can what is at `n` hold a lifetime? A number does not.
+    pub(super) fn tl_holds(&mut self, n: u32) -> bool {
+        if n == NONE || !self.tl.carries(n) {
+            return false;
+        }
+        let t = self.sh(self.tl.nodes[n as usize].ty);
+        t >= t::NPRIM && (t & LOCAL == 0 || !matches!(self.lk_any(t), Lt::IntVar | Lt::FloatVar))
+    }
+    /// An operator follows, and this is its left operand. `compares`: that is only looked at, as by `eq(&l, &r)`.
+    pub(super) fn tl_left(&mut self, compares: bool) -> Left {
+        let n = self.tl.here();
+        let holds = self.tl_holds(n);
+        let place = self.tl.pend;
+        let mut left = Left { node: if holds { n } else { NONE }, place: place.is_some(), at: 0 };
+        if compares {
+            self.tl.take_as(Look);
+            // The right side may change it only if there is more than a name or a literal.
+            let q = self.p + (self.t() == k::AND) as u32;
+            let simple = matches!(self.g.tok(q) & 63, k::STR | k::INT | k::IDENT | k::CHAR)
+                && match self.g.tok(q + 1) & 63 {
+                    k::DOT | k::LP | k::LB | k::PATH => false,
+                    k::LC => self.nostruct,
+                    _ => true,
+                };
+            if let (Some(p), true, false) = (place, holds, simple) {
+                let ty = self.ptr_to(p.ty, REF);
+                self.tl.point(p.node, p.tk, ty);
+                left = Left { node: std::mem::replace(&mut self.tl.val, NONE), place: false, at: 0 };
+            }
+        }
+        left.at = self.tl.at();
+        left
+    }
+    /// The operator at `tk` has both operands, the right one was read last: what they borrow is used here.
+    pub(super) fn tl_operands(&mut self, left: Left, tk: u32) {
+        let right = if self.tl.pend.is_none() { self.tl.val } else { NONE };
+        self.tl.take_as(Look);
+        self.tl.val = NONE;
+        // A place that was read just now needs no second look.
+        if left.node != NONE && !(left.place && self.tl.at() == left.at) {
+            self.tl.put(Look, 0, tk, left.node, NONE);
+        }
+        if self.tl_holds(right) {
+            self.tl.put(Look, 0, tk, right, NONE);
+        }
+    }
+    /// The value `n` becomes a raw pointer at `tk`: that lends for no longer, but it is used here.
+    pub(super) fn tl_made_raw(&mut self, n: u32, tk: u32) {
+        if self.tl.pend.is_none() && self.tl_holds(n) {
+            let val = (self.tl.val, self.tl.val_tk);
+            self.tl.put(Look, 0, tk, n, NONE);
+            (self.tl.val, self.tl.val_tk) = val;
+        }
+    }
+    /// The same of an operator that turns out to be one of numbers, with a pointer to one: the left operand is the
+    /// first of `Trail::given` from `given` on.
+    pub(super) fn tl_arith(&mut self, given: usize, tk: u32) {
+        let node = self.tl.given.get(given).copied().filter(|n| self.tl_holds(*n)).unwrap_or(NONE);
+        self.tl.given.truncate(given);
+        self.tl_operands(Left { node, place: false, at: 0 }, tk);
+    }
+    /// The operand is the `..b` of the struct `whole` of type `ty`, which takes these fields of it.
+    pub(super) fn tl_base(&mut self, whole: u32, ty: Ty, fields: impl Iterator<Item = u32>) {
+        let place = self.tl.pend.take();
+        let (from, tk) = place.map_or((self.tl.val, self.tl.val_tk), |p| (p.node, p.tk));
+        self.tl.val = NONE;
+        if from == NONE {
+            return;
+        }
+        for i in fields {
+            let t = self.tl_type(ty, i);
+            let n = self.tl.step(from, El::Field(i), t);
+            if place.is_some() {
+                self.tl.put(Use, 0, tk, n, t);
+            }
+            if whole != NONE && self.tl.carries(n) {
+                let to = self.tl.step(whole, El::Field(i), t);
+                self.tl.put(Give, 0, tk, to, n);
+            }
         }
     }
     /// It is done, and of this type.
@@ -2157,60 +2175,14 @@ impl Fx<'_> {
         false
     }
 }
-/// The initialiser of a `let`, whose parts that keeps, or an expansion. For `Fx::tl_extended`.
-pub struct Text {
-    start: u32,
-    /// The call that made it, in the text before this one, or 0 for an initialiser.
-    call: u32,
-    /// Is that call a part of an initialiser? `None`: nobody asked yet.
-    kept: Option<bool>,
-    /// How many expansions it is in, to find who forgets to add one here.
-    depth: u32,
-    /// The groups that the `&` asked for last is in, the first is all. The next one mostly is in the same, further on:
-    /// reading them from their start for each took quadratic time.
-    way: Vec<Group>,
-}
-impl Text {
-    pub fn new(start: u32, call: u32, depth: u32) -> Self {
-        Text { start, call, kept: None, depth, way: vec![] }
-    }
-}
-/// A group on the way to an `&`, and the element, the field, the arm or the end of a block in it that has the `&`.
-struct Group {
-    open: u32,
-    /// Where the element begins, or later: no group between there and here has the `&`.
+/// The left operand of an operator while the right one is read, see `Fx::tl_left`.
+#[derive(Clone, Copy, Default)]
+pub struct Left {
+    /// What borrows, or `NONE`; is it a place?
+    node: u32,
+    place: bool,
+    /// The number of events there were then.
     at: u32,
-    end: u32,
-    /// It is not an element but a statement.
-    statement: bool,
-}
-/// Is `t` an operator that makes a new value of the operand in front of it?
-fn works_on(t: u32) -> bool {
-    use k::*;
-    matches!(
-        t & 63,
-        PLUS | MINUS | STAR | SLASH | PCT | AND | OR | XOR | SHL | SHR | EQEQ | NE | LT | GT | LE | GE | ANDAND | OROR
-    ) || t == odd::QUEST
-}
-/// The same for a group that ends before `q`, where a method may follow, too. `whole`: no other group is around it.
-fn works_on_group(g: &G, q: u32, whole: bool) -> bool {
-    let method = g.tok(q) == k::DOT && matches!(g.tok(q + 2) & 63, k::LP | k::PATH);
-    let after_block = g.tok(q - 1) & 63 == k::RC && !whole;
-    // Behind the block of a statement these begin the next one.
-    let begins = after_block && matches!(g.tok(q) & 63, k::MINUS | k::STAR | k::AND | k::ANDAND | k::OR | k::OROR);
-    method || works_on(g.tok(q)) && !begins
-}
-/// Does an operator stand before `q` that makes a new value of what is there? `*` for a pointer does not.
-fn works_behind(g: &G, q: u32) -> bool {
-    let (sign, before) = (g.tok(q - 1), g.tok(q - 2));
-    match sign & 63 {
-        k::BANG => before & 63 != k::MACID,
-        k::MINUS => true,
-        k::AND | k::ANDAND | k::STAR => crate::spans::ends_operand(before) && before & 63 != k::RC,
-        // The end of `Some::<&u8>`.
-        k::GT | k::SHR => crate::attr::start_of_arguments(g, q - 1, g.tok(q)).is_none(),
-        _ => works_on(sign) && sign != odd::QUEST,
-    }
 }
 /// Is `p..end` a path that by its name leads to a tuple struct or variant, as `Some`?
 pub(super) fn names_tuple(g: &G, p: u32, end: u32) -> bool {
@@ -2219,31 +2191,4 @@ pub(super) fn names_tuple(g: &G, p: u32, end: u32) -> bool {
         && last & 63 == k::IDENT
         && g.name(last >> 6).starts_with(char::is_uppercase)
         && (p..end).all(|q| matches!(g.tok(q) & 63, k::IDENT | k::KW | k::PATH))
-}
-/// The part of the group at `open` that `amp` is in. `p`: in it, before `amp` and in no other group.
-fn part_with(g: &G, open: u32, mut p: u32, amp: u32) -> Group {
-    let mut at = p;
-    while p < amp {
-        let t = g.tok(p);
-        match t & 63 {
-            k::LP | k::LB | k::LC => {
-                let end = p + (t >> 6);
-                if amp <= end {
-                    break;
-                }
-                p = end;
-            }
-            k::COMMA | k::SEMI | k::FATARROW | k::COLON => at = p + 1,
-            _ => {}
-        }
-        p += 1;
-    }
-    let mut end = p;
-    while !matches!(g.tok(end) & 63, k::RP | k::RB | k::RC | k::COMMA | k::EOF | k::SEMI) {
-        end += match g.tok(end) & 63 {
-            k::LP | k::LB | k::LC => (g.tok(end) >> 6) + 1,
-            _ => 1,
-        };
-    }
-    Group { open, at, end, statement: g.tok(end) & 63 == k::SEMI }
 }

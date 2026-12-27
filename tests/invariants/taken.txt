@@ -1,0 +1,152 @@
+#head
+#![allow(warnings)]
+fn s() -> String { String::new() } fn id<T>(t: T) -> T { t } fn use_<T>(_: T) {}
+struct T<'a>(&'a u8, &'a u8); struct G<'a> { a: &'a u8 }
+fn main() {}
+#end
+E0597: fn f() { let x={ let a=1u8; &a }==&1; }
+E0597: fn f() { let x=&1=={ let a=1u8; &a }; }
+E0597: fn f() { let x={ let a=1u8; &a }<&1; }
+E0597: fn f() { let x={ let a=1u8; &a }+&1; }
+E0597: fn f() { let x=&1+{ let a=1u8; &a }; }
+E0597: fn f() { let x=1+{ let a=1u8; &a }; }
+E0597: fn f() { let x=*{ let a=1i8; &a }; }
+E0597: fn f() { let mut x=1; x+={ let a=1i8; &a }; }
+E0597: fn f() { let x=[1,2][*{ let a=1usize; &a }]; }
+E0597: fn f() { let x={ let a=[1]; &a }[0]; }
+E0597: fn f() { let x={ let a=(1,2); &a }.0; }
+E0597: fn f() { let x={ let a=1u8; &a } as *const u8; }
+E0597: fn f() { let x={ let a=s(); &a }==&s(); }
+E0597: fn f() { let x={ let a=s(); &a }==""; }
+E0597: fn f() { let x={ let a=(1,2); &a }==&(1,2); }
+E0597: fn f() { let x={ let a=(1,2); &a }<&(1,2); }
+E0597: fn f() { let x={ let a=1; (&a,1) }==(&1,2); }
+E0597: fn f() { let x={ let a=1; &a }.eq(&1); }
+E0597: fn f() { let x={ let a=true; &a }&true; }
+E0597: fn f() { let x=*{ let a=true; &a }&&true; }
+E0597: fn f() { if *{ let a=true; &a } {} }
+E0597: fn f() { match { let a=1; &a } { 1=>{} _=>{} } }
+E0597: fn f() { match { let a=1; &a } { _=>{} } }
+E0597: fn f() { let _={ let a=1; &a }; }
+ok: fn f() { { let a=1; &a }; }
+E0597: fn f() { for i in { let a=[1]; &a } {} }
+E0597: fn f() { let x=..{ let a=1; &a }; }
+E0597: fn f() { let x=({ let a=1; &a }..&2).start; }
+E0597: fn f()->u8 { return *{ let a=1; &a }; }
+E0506: fn f()->u8 { let mut v=1u8; let r=&mut v; v=2; let b=r==&mut 3; 1 }
+E0506: fn f()->u8 { let mut v=1u8; let r=&mut v; v=2; let b=*r==3; 1 }
+E0506: fn f()->bool { let mut v=1u8; let r=&v; v=2; r==&3 }
+E0506: fn f()->bool { let mut v=1u8; let r=&v; v=2; &3==r }
+E0506: fn f()->u8 { let mut v=1u8; let r=&v; v=2; r+1 }
+E0506: fn f()->bool { let mut v=s(); let r=&v; v=s(); r=="" }
+E0506: fn f()->bool { let mut v=s(); let r=&v; v=s(); (r,1)==(&s(),1) }
+E0506: fn f()->bool { let mut r=&1; r=={ r=&4; &3 } }
+ok: fn f()->bool { let mut r=1; r=={ r=4; 3 } }
+E0506: fn f()->bool { let mut s=s(); s=={ s=String::new(); "" } }
+E0502: fn f()->bool { let mut s=s(); s==std::mem::take(&mut s) }
+E0506: fn f()->bool { let mut s=s(); let r=&s; r=={ s=String::new(); "" } }
+E0505: fn f()->bool { let mut s=s(); let r=&s; r=={ drop(s); "" } }
+E0505: fn f()->bool { let mut s=s(); s=={ drop(s); "" } }
+E0502: fn f()->bool { let mut s=s(); s=={ s.push('a'); "a" } }
+ok: fn f()->bool { let mut s=s(); s.len()=={ s.push('a'); 1 } }
+E0506: fn f()->u8 { let mut v=1u8; let r=&v; r+{ v=2; 1 } }
+ok: fn f()->u8 { let mut v=1u8; v+{ v=2; 1 } }
+ok: fn f()->bool { let mut v=vec![1]; v[0]=={ v.push(1); 1 } }
+E0502: fn f()->bool { let mut v=vec![s()]; v[0]=={ v.push(s()); "" } }
+ok: fn f(a:&[u8],b:&[u8])->bool { a==b && a!=b || a<b }
+ok: fn f(a:&mut Vec<u8>)->bool { *a==[1] && a.len()==1 && a[0]==a[1] }
+ok: fn f(a:&mut Vec<u8>,b:&mut Vec<u8>)->bool { let r=a==b; a.push(1); r }
+ok: fn f(a:Option<String>,b:Option<String>)->bool { let r=a==b; drop(a); r }
+E0597: fn f() { let x=id({ let a=1; &a }); }
+E0597: fn f() { let x=({ let a=1; &a },1); }
+E0597: fn f() { let x=[{ let a=1; &a }]; }
+E0597: fn f() { let x=[{ let a=1; &a };2]; }
+ok BUT E0597: fn f() { let x=[{ let a=1; &a };0]; }
+E0597: fn f() { let x=T(&2,{ let a=1; &a }); }
+E0597: fn f() { let x=G{a:{ let a=1; &a }}; }
+E0597: fn f() { let G{a}=G{a:{ let a=1; &a }}; }
+E0597: fn f() { let x=G{..{ let a=1; G{a:&a} }}; }
+E0597: fn f() { *{ let mut a=1; &mut a }=2; }
+E0597: fn f() { { let mut a=(1,2); &mut a }.0=2; }
+E0597: fn f() { *{ let mut a=1; &mut a }+=2; }
+E0597: fn f() { { let mut a=(1,2); &mut a }.0+=2; }
+E0597: fn f() { { let mut a=vec![1]; &mut a }.push(1); }
+E0308: fn f() { { let a=||1; &a }(); }
+lifetime-may-not-live-long-enough: fn f() { ({ let a=1; move||id(&a) })(); }
+E0597: fn f() { ({ let a=1; ||id(&a) })(); }
+E0597: fn f()->Option<u8> { let x=*{ let a=1; Some(&a) }?; None }
+E0597: fn f()->Option<u8> { { let a=1; Some(&a) }?; None }
+E0597: fn f() { let _={ let a=1; Some(&a) }.is_some(); }
+E0597: fn f() { let x={ let a=1; &a }; }
+E0597: fn f() { let x; x={ let a=1; &a }; }
+E0597: fn f() { let mut x=&0; x={ let a=1; &a }; }
+E0597: fn f() { let mut x=(&0,1); x.0={ let a=1; &a }; }
+E0597: fn f() { println!("{}",{ let a=1; &a }); }
+E0597: fn f() { let x=format!("{:?}",{ let a=1; &a }); }
+E0597: fn f() { let x=vec![{ let a=1; &a }]; }
+E0597: fn f() { drop({ let a=1; &a }); }
+E0597: fn f() { let c=|x:&u8|1; c({ let a=1; &a }); }
+E0597: fn f() { let x=if true { let a=1; &a } else { &2 }; }
+E0597: fn f() { if let Some(x)={ let a=1; Some(&a) } {} }
+E0597: fn f() { if let Some(1)={ let a=1; Some(&a) } {} }
+E0597: fn f() { if let None={ let a=1; Some(&a) } {} }
+E0597: fn f() { while let Some(x)={ let a=1; Some(&a) } {} }
+E0597,right-curly-brace-before-else-in-a-letelse-statement BUT right-curly-brace-before-else-in-a-letelse-statement: fn f() { let Some(x)={ let a=1; Some(&a) } else { return }; }
+E0597,right-curly-brace-before-else-in-a-letelse-statement BUT right-curly-brace-before-else-in-a-letelse-statement: fn f() { let Some(1)={ let a=1; Some(&a) } else { return }; }
+E0597: fn f() { match ({ let a=1; &a },1) { (1,_)=>{} _=>{} } }
+E0597: fn f() { match ({ let a=1; &a },1) { (_,1)=>{} _=>{} } }
+E0597: fn f() { match { let a=1; &a } { x=>{} } }
+E0597: fn f() { match 1 { _ if *{ let a=true; &a }=>{} _=>{} } }
+E0597: fn f() { let x=loop { break { let a=1; &a } }; }
+E0597: fn f() { let x='b:{ break 'b { let a=1; &a } }; }
+E0597: fn f() { assert!(*{ let a=true; &a }); }
+E0597: fn f() { assert_eq!({ let a=1; &a },&1); }
+E0597: fn f() { let x=&{ let a=1; &a }; }
+E0597: fn f() { let x=&*{ let a=1; &a }; }
+E0597: fn f() { let x=&raw const *{ let a=1; &a }; }
+E0597: fn f() { let x: &dyn Fn()={ let a=||(); &a }; }
+E0597: fn f() { let x: Box<dyn Fn()>={ let a=1; Box::new(||use_(&a)) }; }
+E0597: fn f() { let x={ let a=1; &a } as &dyn std::any::Any; }
+ok: fn f() { let x: *const u8={ let a=1u8; &a }; }
+E0597: fn f() { let x={ let a=1u8; &a } as *const u8 as usize; }
+ok: fn f()->*const u8 { let a=1u8; &a }
+E0597: fn f() { let x={ let a=1; a..=2 }.contains({ let a=1; &a }); }
+ok: fn f() { let x=&[1,2,3][..{ let a=1; a }]; }
+E0597: fn f() { let x=if *{ let a=1; &a }==1 {}; }
+ok: fn f() { let a=async { { let a=1; &a }; }; }
+E0597: fn f() { let a=async { std::future::ready({ let a=1; &a }).await; }; }
+ok: fn f() { let c=||{ { let a=1; &a }; }; c(); }
+E0597: fn f() { let c=||{ let x={ let a=1; &a }; }; c(); }
+E0597: fn f() { std::mem::swap({ let mut a=1; &mut a },&mut 2); }
+ok: fn f() { let x=std::ptr::eq({ let a=1; &a },&2); }
+E0597: fn f() { let x=Box::new({ let a=1; &a }); }
+E0597: fn f() { let x=1..{ let a=1; a }; let y={ let a=1; &a }..&2; }
+E0597: fn f() { let x=!*{ let a=true; &a }; }
+E0597: fn f() { let x=(*{ let a=1u8; &a }) as u16; }
+E0597: fn f() { let x={ let a=1u8; &a }.clone(); }
+E0597: fn f() { let x=unsafe { let a=1u8; &a }; }
+E0597: fn f() { let v=[1]; let x=v.iter().zip({ let a=[1]; &a }).count(); }
+E0597: fn f() { let _={ let a=(1,2); &a }.0; }
+E0597: fn f() { let _=*{ let a=(1,2); &a }; }
+E0597: fn f() { let _=&*{ let a=(1,2); &a }; }
+E0597: fn f() { let _=&{ let a=(1,2); &a }.0; }
+E0597: fn f() { let ref x=*{ let a=(1,2); &a }; }
+E0597: fn f() { let (ref x,_)=*{ let a=(1,2); &a }; }
+E0597: fn f() { let (x,_)=*{ let a=(1,2); &a }; }
+E0597: fn f() { let (_,_)=*{ let a=(1,2); &a }; }
+E0506: fn f() { let mut x=1; println!("{} {}",x,{ x=2; 3 }); }
+E0506: fn f() { let mut x=1; let r=&x; println!("{} {}",r,{ x=2; 3 }); }
+E0505: fn f() { let mut x=s(); println!("{} {}",x,{ drop(x); 3 }); }
+ok: fn f() { let mut x=s(); println!("{} {}",{ x.push('a'); 3 },x); }
+E0597: fn f() { let x=1; println!("{x} {}",{ let a=1; &a }); }
+E0597: fn f() { println!("{}",{ let a=s(); a.as_str() }); }
+ok: fn f() { println!("{}",{ let a=s(); a.as_str().len() }); }
+E0597: fn f() { println!("{0} {0}",{ let a=1; &a }); }
+ok: fn f() { println!("{:1$}",1,{ let a=1; a }); }
+E0597: fn f() { panic!("{}",{ let a=1; &a }); }
+E0597: fn f() { assert!(true,"{}",{ let a=1; &a }); }
+E0597: fn f() { use std::fmt::Write; let mut o=s(); write!(o,"{}",{ let a=1; &a }); }
+E0597: fn f() { dbg!({ let a=1; &a }); }
+E0716: fn f() { id({ s().as_str() }); }
+E0716: fn f() { id({ (s().as_str(),1) }); }
+ok: fn f() { id({ s().as_str().len() }); }

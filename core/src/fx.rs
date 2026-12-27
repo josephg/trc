@@ -11338,7 +11338,7 @@ impl<'g> Fx<'g> {
         }
     }
     fn binary1<const DR: bool>(&mut self, min: u8, want: Ty, dst: Dst) -> E {
-        let m = if DR { self.due() } else { 0 };
+        let m = if DR { (self.due(), self.tl.longer.len()) } else { (0, 0) };
         let st = self.p;
         let mut l = self.unary::<DR>(want, dst);
         if let Done = l.v() {
@@ -11348,8 +11348,8 @@ impl<'g> Fx<'g> {
         }
         self.binary_since::<DR>(l, min, want, m, st)
     }
-    /// `m`: `due` when `l` began; `st`: where.
-    fn binary_since<const DR: bool>(&mut self, mut l: E, min: u8, want: Ty, m: usize, st: u32) -> E {
+    /// `m`, `longer`: `due` and the number of `Trail::longer` when `l` began; `st`: where.
+    fn binary_since<const DR: bool>(&mut self, mut l: E, min: u8, want: Ty, (m, longer): (usize, usize), st: u32) -> E {
         let mut made = false;
         loop {
             if made && self.tl_on {
@@ -11359,9 +11359,13 @@ impl<'g> Fx<'g> {
             if t == kw(s::AS) {
                 let at = self.p;
                 self.p += 1;
+                let from = if self.tl_on { self.tl.here() } else { NONE };
                 let ty = self.ty();
                 if mods(ty) != 0 && l.ty() & LOCAL != 0 {
                     self.address(at, l.ty());
+                }
+                if self.tl_on && mods(ty) != 0 && self.g.deref(ty).0 > MUTREF {
+                    self.tl_made_raw(from, at);
                 }
                 if self.lnt.is_some() {
                     self.advise_as(at, l.ty(), ty);
@@ -11399,8 +11403,15 @@ impl<'g> Fx<'g> {
             }
             self.p += 1;
             made = true;
+            if DR {
+                if self.due() > m {
+                    self.unextend(m);
+                }
+                if self.tl.longer.len() > longer {
+                    self.tl.not_longer(longer);
+                }
+            }
             match pr {
-                _ if DR && self.due() > m && self.unextend(m) => unreachable!(),
                 1 | 2 => {
                     // The rest is for `let_chain_on`.
                     if t == k::ANDAND && self.t() == kw(s::LET) {
@@ -11487,9 +11498,6 @@ impl<'g> Fx<'g> {
                     );
                 }
                 3 => {
-                    if self.tl_on {
-                        self.tl.take_as(trail::K::Look);
-                    }
                     let at = self.p - 1;
                     if t == k::LT && self.t() == k::MINUS {
                         self.no_arrow(at);
@@ -11502,6 +11510,11 @@ impl<'g> Fx<'g> {
                         l = self.over_cmp(t, l);
                         continue;
                     }
+                    let left = if self.tl_on {
+                        self.tl_left(true)
+                    } else {
+                        Default::default()
+                    };
                     // A place is only looked at if the type turns out to have a comparison of its own.
                     let held = matches!(l.v(), L(..)) && self.is_var(l.ty()) && !self.learn(l.ty());
                     if !held {
@@ -11522,7 +11535,7 @@ impl<'g> Fx<'g> {
                     let t0 = self.pos();
                     let r = self.binary1::<DR>(4, l.ty(), ND);
                     if self.tl_on {
-                        self.tl.take_as(trail::K::Look);
+                        self.tl_operands(left, at);
                     }
                     if !self.castv.is_empty() {
                         self.told_op(at | RIGHT, r.ty());
@@ -11628,6 +11641,11 @@ impl<'g> Fx<'g> {
                 }
                 _ => {
                     let at = self.p - 1;
+                    let left = if self.tl_on {
+                        self.tl_left(false)
+                    } else {
+                        Default::default()
+                    };
                     if !self.castv.is_empty() {
                         self.told_op(at, l.ty());
                     }
@@ -11684,6 +11702,9 @@ impl<'g> Fx<'g> {
                     l = if own || self.on() && !self.prim(r.ty()) {
                         self.over_bin((t, at), l, r, t0, given)
                     } else {
+                        if self.tl_on {
+                            self.tl_operands(left, at);
+                        }
                         self.arith(t, l, r, t0)
                     };
                 }
@@ -12079,8 +12100,7 @@ impl<'g> Fx<'g> {
                         None => self.tl.point(if raw { NONE } else { n }, amp, r.ty()),
                     }
                     if !raw && self.tl.passes(n) && !self.lasting(q, m) {
-                        // `Drops::ext` knows nothing of an operator that follows.
-                        if (!DR || ext) && self.tl_extended(amp) {
+                        if ext {
                             self.tl.lasts(n)
                         } else {
                             self.tl.passing(n)
@@ -12091,7 +12111,7 @@ impl<'g> Fx<'g> {
                     let v = self.addr_of(r);
                     r = E::new(self.ptr_to(r.ty(), REF), v);
                     if self.tl_on {
-                        self.tl_twice(amp, r.ty(), if DR { Some(ext) } else { None });
+                        self.tl_twice(amp, r.ty(), ext);
                     }
                 }
                 r
@@ -12341,7 +12361,9 @@ impl<'g> Fx<'g> {
         } else {
             return self.reshaped(NONE);
         };
-        self.follows(q)
+        // What the end of a block borrows ends with it if an operator takes that.
+        let block = self.g.tok(q - 1) & 63 == k::RC;
+        self.follows(q) || block && PREC[self.g.tok(q) as usize & 63] != 0
     }
     fn follows(&self, q: u32) -> bool {
         let u = self.g.tok(q);
@@ -12365,6 +12387,22 @@ impl<'g> Fx<'g> {
         self.p += 1;
         self.d.wraps = call;
         true
+    }
+    /// Is there an `&` or a macro in the statement at `q`?
+    fn may_borrow(&self, mut q: u32) -> bool {
+        // Where the groups end that are open.
+        let mut end = q;
+        loop {
+            let t = self.g.tok(q);
+            match t & 63 {
+                k::AND | k::ANDAND | k::MACID => return true,
+                k::LP | k::LB | k::LC | k::NTO => end = end.max(q + (t >> 6)),
+                k::SEMI if q >= end => return false,
+                k::EOF => return false,
+                _ => {}
+            }
+            q += 1;
+        }
     }
     /// Is all that follows at `q` fields and indices, up to an operator?
     #[cold]
@@ -17853,15 +17891,12 @@ impl<'g> Fx<'g> {
                 if dk(x) == d::VARIANT {
                     self.err("functional record update syntax requires a struct");
                 }
+                // What it borrows ends with the statement.
+                self.d.ext = false;
                 let b = self.expr(ty, ND);
-                if let Some(q) = if self.tl_on { self.tl.pend.take() } else { None } {
-                    for i in 0..n {
-                        if i >= 128 || seen >> i & 1 == 0 {
-                            let fty = self.tl_type(ty, fields + i);
-                            let n = self.tl.step(q.node, trail::El::Field(fields + i), fty);
-                            self.tl.put(trail::K::Use, 0, q.tk, n, fty);
-                        }
-                    }
+                if self.tl_on {
+                    let left = (0..n).filter(|i| *i >= 128 || seen >> i & 1 == 0).map(|i| fields + i);
+                    self.tl_base(whole, ty, left);
                 }
                 let b = if self.sh(b.ty()) == t::NEVER {
                     self.coerce(b, ty)
@@ -20925,13 +20960,14 @@ impl<'g> Fx<'g> {
                     (want, dst)
                 };
                 let m0 = self.mark();
+                let longer = self.tl.longer.len();
                 let mut e = self.primary(w, d);
                 if self.t() == k::HASH && self.off_from(self.p, end) {
                     end = self.p;
                 }
                 if self.t() == k::DOT || self.t() == odd::QUEST {
                     e = self.postfix::<DR>(e, NONE, at);
-                    e = self.binary_since::<DR>(e, 1, w, s0, at);
+                    e = self.binary_since::<DR>(e, 1, w, (s0, longer), at);
                     if self.t().wrapping_sub(k::EQ) <= k::OREQ - k::EQ {
                         self.rewind(&m0);
                         e = self.expr1::<DR>(w, d);
@@ -21471,8 +21507,12 @@ impl<'g> Fx<'g> {
         self.newlocal(t::USIZE, 0);
         let d = Dst { p: mk(ADDR, l), off: 0 };
         let init = std::mem::replace(&mut self.tl.init, (self.p, self.undo.len() as u32));
-        let texts = self.tl.texts.len();
-        self.tl.texts.push(trail::Text::new(self.p, 0, self.x.depth));
+        // Without values that need drop only the trail asks which temporaries live on, and few initialisers have some.
+        let asks = !DR && self.tl_on && self.may_borrow(self.p);
+        if asks {
+            (self.dr, self.d.ext) = (true, true);
+            self.d.under = !simple && (pat..pe).any(|q| self.g.tok(q) == kw(s::REF));
+        }
         let from = self.p;
         let e = match if !simple && self.refs(pat, pe) {
             self.held_all(k::SEMI)
@@ -21480,14 +21520,18 @@ impl<'g> Fx<'g> {
             None
         } {
             Some(e) => e,
+            _ if asks => self.expr1::<true>(ty, d),
             _ => self.expr1::<DR>(ty, d),
         };
+        if asks {
+            self.dr = false;
+            (self.d.ext, self.d.under, self.d.extm) = (false, false, false);
+        }
         let e = self.coerce(e, ty);
         if self.lnt.is_some() && ty == NONE {
             self.unit_let(pat, pe, e.ty());
         }
         self.tl.init = init;
-        self.tl.texts.truncate(texts);
         if place != NONE {
             self.must(place, e.ty());
         }

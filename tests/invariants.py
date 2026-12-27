@@ -64,7 +64,7 @@ def main():
             lines, found = programs(name)
             for (i, edition, _, theirs, ours, text), said in zip(found, pool.map(look, [(name, p) for p in found])):
                 total += 1
-                differ += theirs != ours
+                differ += said != (ours if ask_rustc else theirs)
                 if said == (theirs if ask_rustc else ours):
                     continue
                 wrong += 1

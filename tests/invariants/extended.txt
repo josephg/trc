@@ -1,0 +1,231 @@
+#head
+#![allow(warnings)]
+use std::fmt::Debug;
+fn use_<T>(_: T) {} fn id<T>(t: T) -> T { t } fn c() -> bool { true }
+struct P<'a>(&'a [u8; 9]); struct Q<'a> { a: &'a [u8; 9], b: u8 } enum E<'a> { A(&'a [u8; 9]), B }
+struct W([u8; 9], u8); struct V { f: [u8; 9] } struct R(u8); impl Drop for R { fn drop(&mut self) {} }
+impl<'a> E<'a> { fn m(b: &'a [u8; 9]) -> E<'a> { E::B } }
+fn t() -> [u8; 9] { [c() as u8; 9] } fn w() -> W { W(t(), 1) } fn v() -> V { V { f: t() } } fn r() -> R { R(1) } fn s() -> String { String::new() }
+macro_rules! lend { ($e:expr) => { &$e } } macro_rules! same { ($e:expr) => { $e } } macro_rules! tail { ($e:expr) => { { let _z = 1; $e } } }
+fn main() {}
+#end
+ok: fn f() { let x=&t(); use_(&x); }
+ok: fn f() { let x=&r(); use_(&x); }
+ok: fn f() { let x=(&t(),1); use_(&x); }
+ok: fn f() { let x=(&r(),1); use_(&x); }
+ok: fn f() { let x=(1,(&t(),)); use_(&x); }
+ok: fn f() { let x=(1,(&r(),)); use_(&x); }
+ok: fn f() { let x=[&t()]; use_(&x); }
+ok: fn f() { let x=[&r()]; use_(&x); }
+E0716: fn f() { let x=[&t();2]; use_(&x); }
+E0716: fn f() { let x=[&r();2]; use_(&x); }
+ok: fn f() { let x=Some(&t()); use_(&x); }
+ok: fn f() { let x=Some(&r()); use_(&x); }
+ok: fn f() { let x=Option::Some(&t()); use_(&x); }
+ok: fn f() { let x=Option::Some(&r()); use_(&x); }
+ok: fn f() { let x=Some::<_>(&t()); use_(&x); }
+ok: fn f() { let x=Some::<_>(&r()); use_(&x); }
+ok: fn f() { let x=(Some)(&t()); use_(&x); }
+ok: fn f() { let x=(Some)(&r()); use_(&x); }
+E0716: fn f() { let x=id(&t()); use_(&x); }
+E0716: fn f() { let x=id(&r()); use_(&x); }
+E0716: fn f() { let x=id(Some(&t())); use_(&x); }
+E0716: fn f() { let x=id(Some(&r())); use_(&x); }
+E0716: fn f() { let x=Some(id(&t())); use_(&x); }
+E0716: fn f() { let x=Some(id(&r())); use_(&x); }
+ok: fn f() { let x={ &t() }; use_(&x); }
+ok: fn f() { let x={ &r() }; use_(&x); }
+ok: fn f() { let x={ let y=1; &t() }; use_(&x); }
+ok: fn f() { let x={ let y=1; &r() }; use_(&x); }
+ok: fn f() { let x=unsafe { &t() }; use_(&x); }
+ok: fn f() { let x=unsafe { &r() }; use_(&x); }
+ok: fn f() { let x={ &t(); &t() }; use_(&x); }
+ok: fn f() { let x={ &r(); &r() }; use_(&x); }
+ok: fn f() { let x=if c() { &t() } else { &t() }; use_(&x); }
+ok: fn f() { let x=if c() { &r() } else { &r() }; use_(&x); }
+ok: fn f() { let x=if c() { Some(&t()) } else { None }; use_(&x); }
+ok: fn f() { let x=if c() { Some(&r()) } else { None }; use_(&x); }
+ok: fn f() { let x=match c() { true=>&t(), _=>&t() }; use_(&x); }
+ok: fn f() { let x=match c() { true=>&r(), _=>&r() }; use_(&x); }
+ok: fn f() { let x=match c() { true=>{ &t() } _=>panic!() }; use_(&x); }
+ok: fn f() { let x=match c() { true=>{ &r() } _=>panic!() }; use_(&x); }
+E0716: fn f() { let x=loop { break &t(); }; use_(&x); }
+E0716: fn f() { let x=loop { break &r(); }; use_(&x); }
+E0716: fn f() { let x='a:{ break 'a &t(); }; use_(&x); }
+E0716: fn f() { let x='a:{ break 'a &r(); }; use_(&x); }
+ok: fn f() { let x='a:{ &t() }; use_(&x); }
+ok: fn f() { let x='a:{ &r() }; use_(&x); }
+ok: fn f() { let x=&&t(); use_(&x); }
+ok: fn f() { let x=&&r(); use_(&x); }
+ok: fn f() { let x=&&&t(); use_(&x); }
+ok: fn f() { let x=&&&r(); use_(&x); }
+ok: fn f() { let x=&(&t(),1); use_(&x); }
+ok: fn f() { let x=&(&r(),1); use_(&x); }
+ok: fn f() { let x=&Some(&t()); use_(&x); }
+ok: fn f() { let x=&Some(&r()); use_(&x); }
+ok: fn f() { let x=&{ &t() }; use_(&x); }
+ok: fn f() { let x=&{ &r() }; use_(&x); }
+ok: fn f() { let x=&{ t() }; use_(&x); }
+ok: fn f() { let x=&{ r() }; use_(&x); }
+ok: fn f() { let x=&(t()); use_(&x); }
+ok: fn f() { let x=&(r()); use_(&x); }
+ok: fn f() { let x=(&(t())); use_(&x); }
+ok: fn f() { let x=(&(r())); use_(&x); }
+ok: fn f() { let x=&*&t(); use_(&x); }
+ok: fn f() { let x=&*&r(); use_(&x); }
+E0716: fn f() { let x=&*&Some(&t()); use_(&x); }
+E0716: fn f() { let x=&*&Some(&r()); use_(&x); }
+ok: fn f() { let x=&(t(),1).0; use_(&x); }
+ok: fn f() { let x=&(r(),1).0; use_(&x); }
+ok: fn f() { let x=&if c() { t() } else { t() }; use_(&x); }
+ok: fn f() { let x=&if c() { r() } else { r() }; use_(&x); }
+ok: fn f() { let x=&match c() { _=>t() }; use_(&x); }
+ok: fn f() { let x=&match c() { _=>r() }; use_(&x); }
+ok: fn f() { let x=lend!(t()); use_(&x); }
+ok: fn f() { let x=lend!(r()); use_(&x); }
+ok: fn f() { let x=same!(&t()); use_(&x); }
+ok: fn f() { let x=same!(&r()); use_(&x); }
+ok: fn f() { let x=tail!(&t()); use_(&x); }
+ok: fn f() { let x=tail!(&r()); use_(&x); }
+ok: fn f() { let x=same!(Some(&t())); use_(&x); }
+ok: fn f() { let x=same!(Some(&r())); use_(&x); }
+E0716: fn f() { let x=id(same!(&t())); use_(&x); }
+E0716: fn f() { let x=id(same!(&r())); use_(&x); }
+E0716: fn f() { let x=same!(id(&t())); use_(&x); }
+E0716: fn f() { let x=same!(id(&r())); use_(&x); }
+ok: fn f() { let x=Some(lend!(t())); use_(&x); }
+ok: fn f() { let x=Some(lend!(r())); use_(&x); }
+ok: fn f() { let x=lend!(t()) as *const _; use_(&x); }
+ok: fn f() { let x=lend!(r()) as *const _; use_(&x); }
+ok: fn f() { let x=&t() as &_; use_(&x); }
+ok: fn f() { let x=&r() as &_; use_(&x); }
+ok: fn f() { let x=(&t()) as *const _; use_(&x); }
+ok: fn f() { let x=(&r()) as *const _; use_(&x); }
+ok: fn f() { let ref x=t(); use_(&x); }
+ok: fn f() { let ref x=r(); use_(&x); }
+ok: fn f() { let (ref x,_)=(t(),1); use_(&x); }
+ok: fn f() { let (ref x,_)=(r(),1); use_(&x); }
+ok: fn f() { let (x,_)=(&t(),1); use_(&x); }
+ok: fn f() { let (x,_)=(&r(),1); use_(&x); }
+ok: fn f() { let (x,_)=&(t(),1); use_(&x); }
+ok: fn f() { let (x,_)=&(r(),1); use_(&x); }
+ok: fn f() { let Some(x)=Some(&t()) else { return }; use_(&x); }
+ok: fn f() { let Some(x)=Some(&r()) else { return }; use_(&x); }
+ok: fn f() { let Some(x)=&Some(t()) else { return }; use_(&x); }
+ok: fn f() { let Some(x)=&Some(r()) else { return }; use_(&x); }
+ok: fn f() { let Some(ref x)=Some(t()) else { return }; use_(&x); }
+ok: fn f() { let Some(ref x)=Some(r()) else { return }; use_(&x); }
+E0716: fn f() { let x; x=&t(); use_(&x); }
+E0716: fn f() { let x; x=&r(); use_(&x); }
+E0716: fn f() { let (x,y); (x,y)=(&t(),1); use_(&x); }
+E0716: fn f() { let (x,y); (x,y)=(&r(),1); use_(&x); }
+ok: fn f() { let (x,y); (x,y)=(&t(),1); use_(1); }
+ok: fn f() { let (x,y); (x,y)=(&r(),1); use_(1); }
+ok: fn f() { let x=&t(); let y=x; use_(y); }
+ok: fn f() { let x=&r(); let y=x; use_(y); }
+ok: fn f() { if let x=&t() { use_(x); } }
+ok: fn f() { if let x=&r() { use_(x); } }
+ok: fn f() { if let Some(x)=Some(&t()) { use_(x); } }
+ok: fn f() { if let Some(x)=Some(&r()) { use_(x); } }
+ok: fn f() { match &t() { x=>use_(x) } }
+ok: fn f() { match &r() { x=>use_(x) } }
+ok: fn f() { match (&t(),1) { (x,_)=>use_(x) } }
+ok: fn f() { match (&r(),1) { (x,_)=>use_(x) } }
+ok: fn f() { let x=return use_(&t()); }
+ok: fn f() { let x=return use_(&r()); }
+ok: fn f() { let x=&t() as &dyn std::any::Any; use_(&x); }
+ok: fn f() { let x=&r() as &dyn std::any::Any; use_(&x); }
+ok: fn f() { let x: &dyn std::any::Any=&t(); use_(&x); }
+ok: fn f() { let x: &dyn std::any::Any=&r(); use_(&x); }
+ok: fn f() { let x: Box<dyn Fn()>=Box::new(||{ let y=&t(); use_(&y); }); x(); }
+ok: fn f() { let x: Box<dyn Fn()>=Box::new(||{ let y=&r(); use_(&y); }); x(); }
+E0515: fn f() { let x=||&t(); use_(x()); }
+E0515: fn f() { let x=||&r(); use_(x()); }
+E0515: fn f() { let x=async { &t() }; use_(x); }
+E0515: fn f() { let x=async { &r() }; use_(x); }
+ok: fn f() { let x=const { &1 }; use_(&x); }
+E0716: fn f() { let x=(&t(),id(&t())); use_(&x); }
+E0716: fn f() { let x=(&r(),id(&r())); use_(&x); }
+ok: fn f() { let x=(id(&t()),&t()); use_(1); }
+ok: fn f() { let x=(id(&r()),&r()); use_(1); }
+ok: fn f() { let x=&mut t(); use_(&x); }
+ok: fn f() { let x=&mut r(); use_(&x); }
+ok: fn f() { let x=(&mut t(),&mut t()); use_(&x); }
+ok: fn f() { let x=(&mut r(),&mut r()); use_(&x); }
+ok: fn f() { let x=if c() { &mut t() } else { &mut t() }; use_(&x); }
+ok: fn f() { let x=if c() { &mut r() } else { &mut r() }; use_(&x); }
+E0716: fn f() { let x={ let y=&t(); id(y) }; use_(&x); }
+E0716: fn f() { let x={ let y=&r(); id(y) }; use_(&x); }
+E0716: fn f() { let x={ let y=&t(); y }; use_(&x); }
+E0716: fn f() { let x={ let y=&r(); y }; use_(&x); }
+ok: fn f() { let x={ let y=&t(); 1 }; use_(&x); }
+ok: fn f() { let x={ let y=&r(); 1 }; use_(&x); }
+ok: fn f() { let x={ let y={ &t() }; use_(&y); &t() }; use_(&x); }
+ok: fn f() { let x={ let y={ &r() }; use_(&y); &r() }; use_(&x); }
+ok: fn f() { let x=(&t(), { let y=&t(); use_(&y); 1 }); use_(&x); }
+ok: fn f() { let x=(&r(), { let y=&r(); use_(&y); 1 }); use_(&x); }
+ok: fn f() { let x=P(&t()); use_(&x); }
+ok: fn f() { let x=Q{a:&t(),b:1}; use_(&x); }
+ok: fn f() { let x=Q{b:1,a:&t()}; use_(&x); }
+E0716: fn f() { let x=Q{b:1,..Q{a:&t(),b:2}}; use_(&x); }
+ok: fn f() { let x=E::A(&t()); use_(&x); }
+E0716: fn f() { let x=E::m(&t()); use_(&x); }
+ok: fn f() { let x=&P(&t()); use_(&x); }
+ok: fn f() { let x=&t()[1]; use_(&x); }
+ok: fn f() { let x=&t()[1..]; use_(&x); }
+ok: fn f() { let x=&w().0; use_(&x); }
+ok: fn f() { let x=&w().0[2]; use_(&x); }
+ok: fn f() { let x=&(w().0)[2]; use_(&x); }
+ok: fn f() { let x=&v().f; use_(&x); }
+ok: fn f() { let x=&(v()).f; use_(&x); }
+ok: fn f() { let x=&{ v() }.f; use_(&x); }
+ok: fn f() { let x=(&v()).f; use_(&x); }
+ok: fn f() { let x=&(&v()).f; use_(&x); }
+E0716: fn f() { let x=t().as_slice(); use_(&x); }
+E0716: fn f() { let x=&t().as_slice(); use_(&x); }
+ok: fn f() { let x=(&t()).len(); use_(&x); }
+E0716: fn f() { let x=(&t(),1).0; use_(&x); }
+ok: fn f() { let x=(&t(),1).1; use_(&x); }
+E0716: fn f() { let x=[&t()][0]; use_(&x); }
+ok: fn f() { let x=[&t()].len(); use_(&x); }
+ok: fn f() { let x=&t()==&t(); use_(&x); }
+ok: fn f() { let x=(&t(),1)==(&t(),1); use_(&x); }
+E0716: fn f() { let x={ (&t(),1) }==(&t(),1); use_(&x); }
+ok: fn f() { let x=c()&&&t()==&t(); use_(&x); }
+ok: fn f() { let x=!(&t()==&t()); use_(&x); }
+ok: fn f() { let x=*&t(); use_(&x); }
+E0614: fn f() { let x=&*t(); use_(&x); }
+ok: fn f() { let x=&-t()[0].cast_signed(); use_(&x); }
+ok: fn f() { let x: &[u8]=&t(); use_(&x); }
+ok: fn f() { let x: Option<&[u8]>=Some(&t()); use_(&x); }
+ok: fn f() { let x: P=P { 0:&t() }; use_(&x); }
+ok: fn f() { let x: &dyn Debug=&t(); use_(&x); }
+ok: fn f() { let [x,..]=&t(); use_(x); }
+ok: fn f() { let [x,..]=t(); use_(x); }
+ok: fn f() { let [ref x,..]=t(); use_(x); }
+ok: fn f() { let W(ref x,_)=w(); use_(x); }
+ok: fn f() { let W(x,_)=&w(); use_(x); }
+ok: fn f() { let x=&s()[..]; use_(&x); }
+ok: fn f() { let x=&*s(); use_(&x); }
+ok: fn f() { let x: &str=&s(); use_(&x); }
+E0716: fn f() { let x=s().as_str(); use_(&x); }
+E0369: fn f() { let x=&s()+"a"; use_(&x); }
+ok: fn f() { let x=(&s()).clone()+&s(); use_(&x); }
+ok: fn f() { let x=s()+&s(); use_(&x); }
+ok: fn f() { let x: &str=&(s()+&s()); use_(&x); }
+ok: fn f() { let x=s().as_str()==""; use_(&x); }
+E0716: fn f() { let x=Some(s().as_str()); use_(&x); }
+ok: fn f() { let x: Option<&str>=Some(&s()); use_(&x); }
+ok: fn f() { let x: [&str;2]=[&s(),&s()]; use_(&x); }
+E0716: fn f() { let x=vec![&s()]; use_(&x); }
+E0599 BUT E0277: fn f() { let x=[&s()].concat(); use_(&x); }
+ok: fn f() { let x=format!("{}",s()); use_(&x); }
+ok: fn f() { let x=&format!("{}",s()); use_(&x); }
+E0716: fn f() { let x=format!("{}",s()).as_str(); use_(&x); }
+ok: fn f() { let x=format_args!("{}",s()); use_(&x); }
+ok: fn f() { let x=&vec![s()][0]; use_(&x); }
+ok: fn f() { let x=&mut vec![s()][0]; use_(&x); }
+E0716: fn f() { let x=vec![s()].iter(); use_(&x); }
+ok: fn f() { let x=vec![s()].iter().count(); use_(&x); }
+ok: fn f() { let x=&Box::new(r()).0; use_(&x); }
+ok: fn f() { let x=&*Box::new(r()); use_(&x); }
