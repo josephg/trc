@@ -172,6 +172,10 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
         if job.win.no == 0 {
             crate::instances::first_codes::<C>(g);
         }
+        // Bodies and other crates add some rows, and from now on it cannot be read again.
+        if shared::is_full(g.win.no, shared::rows_used(g.win.no) / 4) {
+            return Err(Stop::Room);
+        }
         project::finish(g, job.win.no as u64);
         return Ok(());
     }
@@ -418,6 +422,9 @@ pub fn check<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize) ->
 /// `e` ends the reading of the declarations. A lenient go is the last one; before it this error is not told yet.
 #[cold]
 fn stopped(g: &G, e: CompileError) -> Stop {
+    if shared::is_full(g.win.no, 0) {
+        return Stop::Room;
+    }
     if lenient::worthwhile(g, &e) {
         return Stop::Lenient;
     }
@@ -465,6 +472,9 @@ fn makes_image(job: &Job) -> bool {
 /// Is all there that was asked for so far? Else this go is in vain, also if it has found errors: they may be for want
 /// of that.
 fn all_there(g: &G) -> Result<(), Stop> {
+    if shared::is_full(g.win.no, 0) {
+        return Err(Stop::Room);
+    }
     if lacking() {
         subt("lacks a crate: again");
         return Err(Stop::More);

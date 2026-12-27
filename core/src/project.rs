@@ -509,39 +509,35 @@ fn sizes(all: &[Call]) -> Vec<usize> {
     };
     all.iter().map(size).collect()
 }
-/// Gives a crate windows for `GOES` goes, each with so many rows. Crates come in the order of the plan, so that one is
-/// behind all that it needs. Returns the number of the first.
-fn take_windows(rows: usize) -> Result<u16, String> {
+/// Gives a crate a window with so many rows, for one go. `first`: the number of its first go, if this is not that. It
+/// is asked for when the go begins, so that a crate is behind all that it needs.
+fn take_window(rows: usize, first: Option<u16>) -> Result<u16, String> {
     let mut next = NEXT.lock().unwrap();
-    let (mut row, first) = *next;
+    let (row, no) = *next;
     let n = shared::rows(rows.max(LEAST));
-    if first + GOES > shared::CRATES || row + GOES * n > shared::ITEMS {
+    if no >= shared::CRATES || row + n > shared::ITEMS {
         return Err(FULL.into());
     }
-    for k in 0..GOES {
-        shared::add_window(Window { no: (first + k) as u16, rows: (row as u32, (row + n) as u32) });
-        row += n;
-    }
-    *next = (row, first + GOES);
-    Ok(first as u16)
+    let first = first.unwrap_or(no as u16);
+    shared::add_window(Window { no: no as u16, rows: (row as u32, (row + n) as u32), first });
+    *next = (row + n, no + 1);
+    Ok(no as u16)
 }
-const FULL: &str = "the tables of the project are full";
-/// Divides what the ground leaves of the tables among the crates.
-fn divide(g: &G, sizes: &[usize]) -> Result<Vec<u16>, String> {
+const FULL: &str = "the project is too big for one process: its tables are full";
+/// How many rows each crate gets in its first go: by its text, as many as there are, with room for those that need more
+/// goes. One that then has too few gets more, see `Stop::Room`.
+fn divide(g: &G, sizes: &[usize]) -> Vec<usize> {
     let total: usize = sizes.iter().sum();
     let row = shared::rows(longest(g));
-    let room = (FIRST_BUILD - row) / GOES;
-    // For each 1000 bytes of text as many rows.
-    let share = ((room * 9 / 10).saturating_sub(sizes.len() * 2 * LEAST) * 1000 / total.max(1)).min(1000);
-    if share < 20 || sizes.len() * GOES + 1 >= shared::CRATES {
-        return Err(format!("the project is too big for one process: {} crates", sizes.len()));
-    }
+    let room = (FIRST_BUILD - row) / 2;
+    // For each 1000 bytes of text. Of 1247 crates in six plans the median needs 0.6, and one in a hundred more than 12.
+    let share = (room.saturating_sub(sizes.len() * LEAST) * 1000 / total.max(1)).min(50);
     let free = place(g);
     let [text, toks] = shared::space();
     text.store(free.text, Relaxed);
     toks.store(free.toks.next_multiple_of(1 << shared::PIECE), Relaxed);
     *NEXT.lock().unwrap() = (row, 1);
-    sizes.iter().map(|n| take_windows(LEAST + n * share / 1000)).collect()
+    sizes.iter().map(|n| LEAST + n * share / 1000).collect()
 }
 /// Where the text and the tokens of the first crate may go, behind those of the library.
 fn place(g: &G) -> Free {
@@ -575,8 +571,8 @@ struct Project {
     order: Order,
     /// About how much text each reads.
     sizes: Vec<usize>,
-    /// The first of the windows that each call has now, and the one that it was done with, or 0.
-    first: Vec<AtomicU16>,
+    /// How many rows each call gets when it is read the next time, and the window that it was done with, or 0.
+    rows: Vec<AtomicUsize>,
     done: Vec<AtomicU16>,
     /// Is all of it right and there, checks too?
     ended: Vec<AtomicBool>,
@@ -628,7 +624,8 @@ impl Project {
         let began = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |t| t.as_nanos());
-        for go in 0..GOES {
+        let (mut goes, mut first) = (0, None);
+        while goes < GOES {
             // All that these see, and they themselves.
             let mut sees: Vec<u16> = vec![];
             let mut externs = vec![];
@@ -639,7 +636,9 @@ impl Project {
                 externs.push((n.clone(), no as u64));
             }
             externs.extend(self.std.iter().filter(|x| !c.o.externs.iter().any(|e| e.0 == x.0)).cloned());
-            let no = self.first[i].load(Relaxed) + go as u16;
+            let rows = self.rows[i].load(Relaxed);
+            let no = take_window(rows, first).map_err(fails)?;
+            first = first.or(Some(no));
             let _ = SEES[no as usize].set(Sees::new(sees.iter().copied().chain([no]).collect()));
             let r = drive::once(Job {
                 o: &own,
@@ -659,9 +658,20 @@ impl Project {
             match r {
                 Ok(()) => {
                     pm::end_of(&c.o.name, &c.o.metadata);
+                    if Self::says() {
+                        eprintln!("rows {} of {rows} for {} bytes: {}", shared::rows_used(no), self.sizes[i], c.o.name);
+                    }
                     self.done[i].store(no, Release);
                     self.note_files(i, CRATE[no as usize].get().unwrap(), began);
                     return Ok(());
+                }
+                // This one does not count: there is an end to it, as the rows are.
+                Err(Stop::Room) => {
+                    if Self::says() {
+                        eprintln!("rows {rows} were too few for {}", c.o.name);
+                    }
+                    self.rows[i].store(rows.max(LEAST) * 4, Relaxed);
+                    continue;
                 }
                 Err(Stop::Lenient) => {
                     if std::env::var_os("TREE_SAY").is_some() {
@@ -681,6 +691,7 @@ impl Project {
                 }
                 Err(e) => return Err(e),
             }
+            goes += 1;
         }
         Err(fails(format!("`{}` needs more files each time it is read", c.o.name)))
     }
@@ -930,6 +941,7 @@ impl Project {
         if due.iter().all(|d| *d == Need::Nothing) {
             return last;
         }
+        let mut wanted = 0;
         for i in (0..n).filter(|i| due[*i] != Need::Nothing) {
             self.ended[i].store(false, Relaxed);
             if due[i] != Need::All {
@@ -938,19 +950,16 @@ impl Project {
             self.fns[i].lock().unwrap().clear();
             // What it had, if it ever was read, and room for more.
             let rows = match shared::rows_used(self.done[i].load(Relaxed)) {
-                0 => {
-                    let w = shared::crate_window(self.first[i].load(Relaxed));
-                    (w.rows.1 - w.rows.0) as usize
-                }
-                n => n + n / 4 + 1024,
+                0 => self.rows[i].load(Relaxed),
+                n => n + n / 2 + 1024,
             };
-            match take_windows(rows) {
-                Ok(no) => self.first[i].store(no, Relaxed),
-                Err(e) => {
-                    opts::error(&e, "");
-                    return AGAIN;
-                }
-            }
+            self.rows[i].store(rows, Relaxed);
+            wanted += shared::rows(rows.max(LEAST));
+        }
+        // With room for another go of some.
+        if NEXT.lock().unwrap().0 + wanted + wanted / 4 > shared::ITEMS {
+            opts::error(FULL, "");
+            return AGAIN;
         }
         *self.due.lock().unwrap() = due;
         self.build(start)
@@ -1120,10 +1129,13 @@ impl Project {
     fn now(&self) -> f64 {
         self.began.lock().unwrap().elapsed().as_secs_f64() * 1e3
     }
+    fn says() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os("PROJECT_LOG").is_some())
+    }
     /// With `PROJECT_LOG=1`: what was done from when to when.
     fn say(&self, what: &str, i: usize, began: f64) {
-        static ON: OnceLock<bool> = OnceLock::new();
-        if *ON.get_or_init(|| std::env::var_os("PROJECT_LOG").is_some()) {
+        if Self::says() {
             let c = &self.all[i];
             let name = if c.kind == Kind::Run { &c.words[0] } else { &c.o.name };
             eprintln!("log {began:9.2} {:9.2} {what:8} {name}", self.now());
@@ -1207,7 +1219,10 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
     })
     .map_err(|_| "cannot read the library")?;
     let sizes = sizes(&all);
-    let first = divide(GROUND.get().unwrap(), &sizes)?.into_iter().map(AtomicU16::new).collect();
+    let rows = divide(GROUND.get().unwrap(), &sizes)
+        .into_iter()
+        .map(AtomicUsize::new)
+        .collect();
     let mut makers = HashMap::new();
     for (i, c) in all.iter().enumerate() {
         for f in [&c.o.rlib, &c.o.rmeta] {
@@ -1229,7 +1244,7 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
         ended: all.iter().map(|_| Default::default()).collect(),
         due: Mutex::new(vec![Need::All; all.len()]),
         fns: all.iter().map(|_| Default::default()).collect(),
-        first,
+        rows,
         began: Mutex::new(std::time::Instant::now()),
         times: Default::default(),
         on,

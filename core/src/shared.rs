@@ -62,7 +62,7 @@ static PIECES: [AtomicU16; 1 << (30 - PIECE)] = [const { AtomicU16::new(0) }; 1 
 fn ends() -> &'static [AtomicUsize] {
     static ENDS: std::sync::OnceLock<&'static [AtomicUsize]> = std::sync::OnceLock::new();
     ENDS.get_or_init(|| unsafe {
-        std::slice::from_raw_parts(reserve(CRATES * TABLES * 8) as *const AtomicUsize, CRATES * TABLES)
+        std::slice::from_raw_parts(reserve_kept(CRATES * TABLES * 8) as *const AtomicUsize, CRATES * TABLES)
     })
 }
 /// The table of names of a crate that is done: slots and mask.
@@ -74,18 +74,13 @@ static NAMES: [(AtomicPtr<NameSlot>, AtomicUsize); CRATES] =
 pub struct Window {
     pub no: u16,
     pub rows: (u32, u32),
+    /// The number of the first go of this crate.
+    pub first: u16,
 }
 impl Window {
     /// The first row that is not the library's: all below were there before the project.
     pub fn first_row(&self) -> u32 {
         crate_window(1).rows.0
-    }
-    /// The number of the first go of this crate.
-    pub fn first(&self) -> usize {
-        match self.no as usize {
-            0 => 0,
-            n => n - (n - 1) % crate::project::GOES,
-        }
     }
     /// Takes possession of the rows.
     pub fn claim(&self) {
@@ -320,7 +315,7 @@ pub fn take_text(n: usize) -> usize {
 /// The windows of all crates, by number; that of number 0 is the library. Memory that is not written is 0.
 fn windows() -> *mut Window {
     static LIST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *LIST.get_or_init(|| reserve(CRATES * std::mem::size_of::<Window>()) as usize) as *mut Window
+    *LIST.get_or_init(|| reserve_kept(CRATES * std::mem::size_of::<Window>()) as usize) as *mut Window
 }
 /// Adds the window number `w.no`, which nobody has asked for yet.
 pub fn add_window(w: Window) {
@@ -339,6 +334,15 @@ pub fn rows_used(no: u16) -> usize {
     } else {
         (0..TABLES).map(of).max().unwrap()
     }
+}
+/// Has crate `no` come to the end of its rows in some table? Then what it has found is of no use. `spare`: so many have
+/// to be left, for what is made while its bodies are read.
+pub fn is_full(no: u16, spare: usize) -> bool {
+    if no == 0 {
+        return false;
+    }
+    let end = crate_window(no).rows.1 as usize;
+    (0..TABLES).any(|t| ends()[no as usize * TABLES + t].load(Relaxed) + spare >= end)
 }
 /// How many rows the library has in a table.
 pub fn ground_len(table: u8) -> usize {
