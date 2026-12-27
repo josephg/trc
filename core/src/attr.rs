@@ -73,6 +73,8 @@ pub const TRACK: u32 = ALWAYS;
 pub const FEAT: u32 = BUILTIN;
 /// Before a fn: `#[inline]`.
 pub const HINT: u32 = INERT;
+/// Before a fn, with `HINT`: `#[inline(always)]`.
+pub const EAGER: u32 = MARK;
 /// Before a static: its fns are called before `main`.
 pub const EARLY: u32 = INERT;
 /// Before a fn: `#[inline(never)]` or `#[cold]`.
@@ -3032,7 +3034,7 @@ pub fn expr_start(g: &G, p: u32, unit: bool) -> u32 {
             q -= 1;
             match g.tok(q) & 63 {
                 k::RC | k::RP | k::RB | k::NTC => depth += 1,
-                k::EOF | k::GAP => return p - 1,
+                k::EOF => return p - 1,
                 t if t == k::LC || crate::mac::opens(g.tok(q)) => depth -= 1,
                 _ => {}
             }
@@ -3046,7 +3048,7 @@ pub fn expr_start(g: &G, p: u32, unit: bool) -> u32 {
         // How many `<` are still to come.
         let mut angles = 0;
         while named
-            && !(matches!(g.tok(head - 1) & 63, k::SEMI | k::LC | k::RC | k::FATARROW | k::EOF | k::GAP)
+            && !(matches!(g.tok(head - 1) & 63, k::SEMI | k::LC | k::RC | k::FATARROW | k::EOF)
                 || angles <= 0 && matches!(g.tok(head - 1) & 63, k::EQ | k::LP | k::COMMA | k::ARROW))
             && ![s::IF, s::WHILE, s::MATCH, s::FOR].iter().any(|w| g.tok(head) == kw(*w))
         {
@@ -3128,7 +3130,7 @@ pub fn open_of(g: &G, mut q: u32) -> u32 {
             depth += 1;
         } else if crate::mac::opens(t) {
             depth -= 1;
-        } else if matches!(t & 63, k::EOF | k::GAP) {
+        } else if matches!(t & 63, k::EOF) {
             return q;
         }
         if depth == 0 {
@@ -3182,7 +3184,7 @@ pub fn start_of(g: &G, end: u32) -> u32 {
                     depth += 1;
                 } else if crate::mac::opens(t) {
                     depth -= 1;
-                } else if matches!(t & 63, k::EOF | k::GAP) {
+                } else if matches!(t & 63, k::EOF) {
                     return end - 1;
                 }
                 if depth == 0 {
@@ -3222,7 +3224,7 @@ pub fn start_of(g: &G, end: u32) -> u32 {
         }
         // 63: before the first token of an expansion.
         let ends = crate::mac::opens(t)
-            || matches!(t & 63, 63 | k::EOF | k::GAP | k::SEMI | k::COMMA | k::COLON | k::FATARROW | k::EQ..=k::OREQ);
+            || matches!(t & 63, 63 | k::EOF | k::SEMI | k::COMMA | k::COLON | k::FATARROW | k::EQ..=k::OREQ);
         if ends || heads || [s::RETURN, s::BREAK, s::IN, s::ELSE].iter().any(|w| t == kw(*w)) {
             return q;
         }
@@ -3255,7 +3257,7 @@ pub fn start_of_arguments(g: &G, close: u32, next: u32) -> Option<u32> {
             k::LT => depth -= 1,
             k::SHL => depth -= 2,
             k::RP | k::RB | k::RC => q = open_of(g, q),
-            k::LP | k::LB | k::LC | k::SEMI | k::EOF | k::GAP | k::ANDAND | k::OROR => return None,
+            k::LP | k::LB | k::LC | k::SEMI | k::EOF | k::ANDAND | k::OROR => return None,
             _ => {}
         }
         if depth <= 0 {
@@ -3273,7 +3275,7 @@ fn start_of_closure(g: &G, close: u32) -> Option<u32> {
             match g.tok(open) & 63 {
                 k::OR => break,
                 k::RP | k::RB => open = open_of(g, open),
-                k::LP | k::LB | k::LC | k::RC | k::SEMI | k::EOF | k::GAP => return None,
+                k::LP | k::LB | k::LC | k::RC | k::SEMI | k::EOF => return None,
                 _ => {}
             }
         }

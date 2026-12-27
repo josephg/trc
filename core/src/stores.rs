@@ -39,10 +39,6 @@ pub fn read(g: &G) -> Vec<(u32, u8, String)> {
                 around.pop();
             }
             let t = g.tok(q);
-            if t & 63 == k::GAP {
-                q += t >> 6;
-                continue;
-            }
             if t == k::HASH {
                 if let Some(e) = cut_out(g, q, around.last().map_or(b, |o| close(g, *o))) {
                     q = e.max(q + 1);
@@ -121,10 +117,6 @@ fn look(g: &G, n: u32, body: u32, from: u32, writes: &mut Vec<Write>, seen: &mut
         }
         let t = g.tok(q);
         let x = blocks.last().unwrap();
-        if t & 63 == k::GAP {
-            q += t >> 6;
-            continue;
-        }
         // What is cut out may be there for another target.
         let cut = if t == k::HASH {
             cut_out(g, q, x.end)
@@ -180,7 +172,7 @@ fn kind(g: &G, q: u32) -> (bool, bool) {
     loop {
         let t = g.tok(p);
         match t & 63 {
-            k::SEMI | k::LC | k::RC | k::COMMA | k::FATARROW | k::EOF | k::GAP | k::LP | k::LB => return (once, true),
+            k::SEMI | k::LC | k::RC | k::COMMA | k::FATARROW | k::EOF | k::LP | k::LB => return (once, true),
             k::RP | k::RB => p = crate::lint::open(g, p),
             k::OR | k::OROR => once = false,
             k::KW if matches!(t >> 6, s::LOOP | s::WHILE | s::FOR) => once = false,
@@ -223,7 +215,7 @@ fn value_of(g: &G, mut q: u32, end: u32) -> Option<u32> {
 /// The body of the fn whose parameters begin at `at`.
 fn body_of(g: &G, at: u32) -> Option<u32> {
     let mut f = at - 1;
-    while !matches!(g.tok(f) & 63, k::KW | k::SEMI | k::LC | k::RC | k::EOF | k::GAP) {
+    while !matches!(g.tok(f) & 63, k::KW | k::SEMI | k::LC | k::RC | k::EOF) {
         f -= 1;
     }
     if g.tok(f) != kw(s::FN) || g.tok(f - 1) == kw(s::ASYNC) {

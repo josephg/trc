@@ -6,8 +6,8 @@
 
 Builds COMMIT on the test machine and runs a sample of the tests there for every kind of target and
 optimisation. The whole tools/check.sh has failed for branches that were tested in only one of these ways.
-The sample is every ninth program, all tests that COMMIT added or changed since main, all wrong programs, the tests of the real
-library, and the scripts of tests/scripts.txt.
+All our programs run plain and with -O on Linux, and all wrong programs are rejected. For the other ways it is every ninth program and
+all tests that COMMIT added or changed since main. Then the tests of the real library, and the scripts of tests/scripts.txt.
 Eight steps run at the same time, or as many as -j says. For each one that fails, its first lines are shown and how to run it alone.
 
 The copy of the sources there, ~/src/derust/target/check/quick/COMMIT-PROCESS, is removed at the end.
@@ -29,6 +29,7 @@ import rustversion  # rustc of the version that we follow
 
 HOST = os.environ.get("DERUST_HOST", "leaf")
 DIRECTORY = "src/derust/target/check/quick"
+ROOT_THERE = "/home/seph/src/derust"  # not relative to DIRECTORY, which is behind a link
 LINUX = "x86_64-unknown-linux-gnu"
 WASM = "wasm32-wasip1"
 SAMPLE = 9
@@ -58,7 +59,7 @@ def send_and_run(commit, only, jobs):
     subprocess.run(["ssh", HOST, f"mkdir -p {place} && tar x -m -C {place}"], stdin=archive.stdout, check=True)
     # COMMIT may be older than these.
     subprocess.run(["scp", "-q", __file__, check.__file__, rustversion.__file__, f"{HOST}:{place}/tools/"], check=True)
-    call = [*(["env", "FIRST=1"] if os.environ.get("FIRST") else []), "../../../../busy", "timeout", str(max(900, 7200 // jobs)), "python3", "tools/quick.py", "--there", commit, "--only", only, "-j", str(jobs)]
+    call = [*(["env", "FIRST=1"] if os.environ.get("FIRST") else []), f"{ROOT_THERE}/busy", "timeout", str(max(900, 7200 // jobs)), "python3", "tools/quick.py", "--there", commit, "--only", only, "-j", str(jobs)]
     call += ["--changed", *changed]
     print(f"{commit} on {HOST}, {len(changed)} changed tests", flush=True)
     return subprocess.run(["ssh", HOST, f"cd {place} && {shlex.join(call)}"]).returncode
@@ -98,7 +99,7 @@ class Setup:
         if not os.path.exists("target/bench"):
             os.makedirs("target", exist_ok=True)
             os.symlink(f"{self.root}/target/bench", "target/bench")
-        # Not the build that is shipped, which takes minutes: the hourly run tests that one.
+        # Not the build that is shipped, which takes minutes: `landing.py full` tests that one.
         done = self.shell("cd core && cargo build --profile iter --offline && mkdir -p target/release && ln -f target/iter/derust target/release/",
                           CARGO_BUILD_JOBS="16", CARGO_PROFILE_ITER_CODEGEN_UNITS="64", CARGO_PROFILE_ITER_INCREMENTAL="false")
         if done.returncode != 0 or "warning: unused" in done.stdout:
@@ -144,7 +145,9 @@ def all_steps(setup, changed):
     steps = []
     for name, options in [("", ""), *OPTIONS.items()]:
         for target, short, more in [(LINUX, "linux", for_linux), (WASM, "wasm", "")]:
-            steps.append((f"{short}{name}", f"tests/target.sh {compiler} {target} {programs} {more}", {"FLAGS": options}))
+            # All of our programs here, plain and with -O, as each mended bug has one: a quarter of a minute. Else a sample.
+            which = shlex.join(all_programs) if target == LINUX and name in ("", "-O") else programs
+            steps.append((f"{short}{name}", f"tests/target.sh {compiler} {target} {which} {more}", {"FLAGS": options, "JOBS": "16" if which != programs else "4"}))
     # Without the places of panics, which on wasm are in globals. One reads them.
     quiet = shlex.join(f for f in shlex.split(programs) if f != "tests/run_bugs/derive_track.rs")
     steps.append(("wasm-quiet", f"tests/target.sh {compiler} {WASM} {quiet}", {"FLAGS": "--no-panic-messages"}))

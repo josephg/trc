@@ -39,7 +39,6 @@ impl Names<'_> {
                         self.name(t >> 6);
                     }
                 }
-                k::GAP => p += (t >> 6).max(1) - 1,
                 _ if t == k::HASH && g.tok(p + 1) & 63 == k::LB => p = close(g, p + 1),
                 _ => {}
             }
@@ -57,10 +56,6 @@ impl Names<'_> {
             }
             let t = g.tok(p);
             match t & 63 {
-                k::GAP => {
-                    p += (t >> 6).max(1);
-                    continue;
-                }
                 // `#[tokio::main]` is no call of `main`.
                 _ if t == k::HASH && g.tok(p + 1) & 63 == k::LB => p = close(g, p + 1),
                 // What is no fn of the crate is the text that an attribute like `#[tokio::main]` was given, or cut out.

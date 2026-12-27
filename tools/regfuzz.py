@@ -6,7 +6,9 @@ of structs and calls with 0 to 12 arguments between; loops and blocks that `brea
 answer, that of rustc (where release differs from debug, there is a note), holds for all targets.
 Many programs go into one file, each a module: rustc is what takes the time. What rustc rejects is left out and counted.
 --layers: other programs, of small fns in layers. The lowest search through a fn pointer or compute, those above hand their `Option`, `Result` or pair on with `?`, `map`, `map_or`, `match`
-and the like, and set one or two variables on some ways. What `-O` makes of the lower ones, a choice without a jump for instance, is taken in by those above. (`--reduce` is not for these.)
+and the like, set one or two variables on some ways, go over slices with loops that end early, and count in small numbers and in arrays that change between two reads. What `-O` makes of the
+lower ones, a choice without a jump for instance, is taken in by those above. (`--reduce` is not for these.)
+--passes: each file also with each single optimisation switched off (`-C opt=-NAME`): one often covers up what another one does wrong. rustc is asked once.
 --save DIR keeps the answers, --expect DIR takes them from there instead of asking rustc (the same -s, -n and -b): for a Mac without load.
 --reduce SEED[:FN] cuts the program down as long as COMPILER still gets it wrong. `--cc rustc` compares rustc with optimisations to rustc without."""
 import argparse, hashlib, os, random, re, shutil, subprocess, sys, tempfile
@@ -326,8 +328,13 @@ class Layers:
              'w': 'W<Box<[usize; 9]>>', 'v': 'W<usize>'}
     GIVEN = [(0, 0), (3, 1), (13, 101)]
 
+    SMALL = ['u8', 'i8', 'u16', 'i16', 'u32', 'i32']
+
     def __init__(self, seed):
         self.r, self.made, self.names = random.Random(seed), [], 0
+        self.generic = 0  # how many of the fns `g0`.. there are
+        self.arrays = []  # those of the body that is made
+        self.in_loop = False  # then nothing is called that may loop itself: twelve layers of that would never end
 
     def pick(self, *ways):
         return self.r.choice(ways)
@@ -350,15 +357,94 @@ class Layers:
             return r.choice(known + ['a', 'b', 'l.len()', f'{r.choice([0, 1, 2, 7, 31])}usize'])
         x, y = (lambda: self.number(d - 1, known)), self.name()
         o = lambda: self.value('o', d - 1, known)
+        k = r.random()
+        if k < .3:
+            return f'({self.small(r.choice(self.SMALL), d - 1, known)} as usize)'
+        if k < .38 and self.arrays:
+            return f'({r.choice(self.arrays)}[{x()} & 7] as usize)'
+        if not self.in_loop:
+            if k < .5:
+                return self.over_slice(d, known)
+            if k < .58 and self.generic:
+                return f'g{r.randrange(self.generic)}::<{self.pick("u8", "u16", "i32", "u64")}>(l, {x()}, {x()}).up()'
         return self.pick(
             lambda: f'{x()}.{self.pick("wrapping_add", "wrapping_sub", "wrapping_mul")}({x()})', lambda: f'({x()} {self.pick("&", "|", "^")} {x()})', lambda: f'{x()}.{self.pick("min", "max")}({x()})',
             lambda: f'{o()}.map_or({x()}, |{y}| {self.number(d - 1, known + [y])})', lambda: f'{o()}.unwrap_or({x()})', lambda: f'(match {o()} {{ Some({y}) => {self.number(d - 1, known + [y])}, None => {x()} }})',
             lambda: f'{self.value("w", d - 1, known)}.0[{self.r.randrange(9)}]', lambda: f'{self.value("v", d - 1, known)}.0',
             lambda: f'(if {self.test(d - 1, known)} {{ {x()} }} else {{ {x()} }})', lambda: f'{self.value("p", d - 1, known)}.{self.pick(0, 1)}', lambda: f'({self.value("e", d - 1, known)}).unwrap_or_else(|{y}| {y} as usize)')()
 
+    def small(self, t, d, known):
+        """A number of the small type `t`, whose bits above that must never be seen."""
+        n = lambda: f'({self.number(d - 1, known)} as {t})'
+        if d <= 0 or self.r.random() < .2:
+            return n()
+        x = lambda: self.small(t, d - 1, known)
+        bits = int(t[1:]) - 1
+        other = self.r.choice(self.SMALL)
+        by = f'(({self.number(d - 1, known)}) & {bits})'
+        return self.pick(
+            f'{x()}.{self.pick("wrapping_add", "wrapping_sub", "wrapping_mul")}({x()})', f'({x()} {self.pick("&", "|", "^")} {x()})', f'({x()} {self.pick("<<", ">>")} {by})',
+            f'({self.small(other, d - 1, known)} as {t})', f'{x()}.wrapping_{self.pick("div", "rem")}({x()} | 1)', f'{x()}.rotate_{self.pick("left", "right")}({by} as u32)', f'{x()}.wrapping_neg()', f'(!{x()})',
+            f'{x()}.checked_{self.pick("add", "sub", "mul")}({x()}).unwrap_or({n()})', f'{x()}.saturating_{self.pick("add", "sub")}({x()})', f'{x()}.{self.pick("min", "max")}({x()})',
+            f'(if {x()} {self.pick("<", "<=", "==", "!=")} {x()} {{ {x()} }} else {{ {x()} }})', f'({x()}.{self.pick("count_ones", "leading_zeros", "trailing_zeros")}() as {t})')
+
+    def part(self, known):
+        """A part of `l` that is there."""
+        x, y = (f'({self.number(1, known)}).min(l.len())' for _ in range(2))
+        u, v = self.name(), self.name()
+        return self.pick('l', f'&l[{x}..]', f'&l[..{x}]', f'{{ let ({u}, {v}) = ({x}, {y}); &l[{u}.min({v})..{u}.max({v})] }}', f'l.split_at({x}).{self.pick(0, 1)}', f'l.get({x}..{y}).unwrap_or(&[])')
+
+    def over_slice(self, d, known):
+        """A number that iterators find."""
+        self.in_loop = True
+        c = self.name()
+        inner = lambda: self.number(1, known + [c])
+        l = f'({self.part(known)}).iter(){self.pick("", ".rev()", ".skip(1)", ".take(5)")}.map(|{c}| *{c} as usize)'
+        found = self.pick(f'{l}.filter(|{c}| {{ let {c} = *{c}; {self.test(1, known + [c])} }}).count()', f'{l}.fold({self.number(1, known)}, |s, {c}| s.wrapping_mul(3) ^ {inner()})', f'{l}.position(|{c}| {self.test(1, known + [c])}).unwrap_or({self.number(0, known)})',
+                          f'{l}.map(|{c}| {inner()}).max().unwrap_or(1)', f'{l}.take_while(|{c}| {{ let {c} = *{c}; {self.test(1, known + [c])} }}).last().unwrap_or(2)', f'({self.part(known)}).windows(2).filter(|w| w[0] < w[1]).count()',
+                          f'({self.part(known)}).chunks(3).map(|c| c[0] as usize ^ c.len()).fold(0, |s, x| s << 1 ^ x)', f'{l}.zip(l.iter()).filter(|({c}, x)| *{c} > **x as usize).count()')
+        self.in_loop = False
+        return found
+
+    def changes(self, sums, known, t):
+        """What happens in a round of a loop: `sums` and arrays change, and it may go on at once, end, or leave the fn."""
+        l = []
+        for _ in range(self.r.randint(1, 4)):
+            k = self.r.random()
+            if k < .35:
+                l.append(f'{self.r.choice(sums)} = {self.number(2, known + sums)};')
+            elif k < .6 and self.arrays:
+                a = self.r.choice(self.arrays)
+                l.append(self.pick(f'{a}[{self.number(1, known + sums)} & 7] = {self.small("u16", 2, known + sums)};', f'{a}.swap({self.number(0, known)} & 7, {self.number(0, sums)} & 7);', f'stir(&mut {a}, {self.number(1, known + sums)});'))
+            elif k < .75:
+                l.append(f'if {self.test(1, known + sums)} {{ {self.r.choice(sums)} = {self.number(1, known + sums)}; {self.pick("continue", "break", "")} }}')
+            elif k < .82:
+                out = {'o': 'None', 'n': sums[0], 'b': 'false', 'e': 'Err(b as u8)', 'p': f'({sums[0]}, 1)', 'v': f'W({sums[0]})'}.get(t)
+                l.append(f'if {self.test(1, known + sums)} {{ return {out}; }}' if out else '')
+            else:
+                l.append(f'{self.r.choice(sums)} {self.pick("^=", "|=", "&=")} {self.number(1, known + sums)};')
+        return ' '.join(l)
+
+    def loop(self, known, t):
+        """Statements with a loop, and what they leave for those after them."""
+        u, v, i, c = (self.name() for _ in range(4))
+        start = f'let (mut {u}, mut {v}) = ({self.number(1, known)}, {self.number(0, known)});'
+        end = f'({self.number(1, known)} & 15)'
+        part = self.part(known)
+        self.in_loop = True
+        # What is the same in each round, and is computed in each.
+        same = f'let {self.name()} = {self.number(2, known)};' if self.r.random() < .4 else ''
+        round_ = same + ' ' + self.changes([u, v], known + [i] + ([c] if c else []), t)
+        head = self.pick(f'for ({i}, {c}) in ({part}).iter().enumerate() {{ let {c} = *{c} as usize;', f'for {i} in 0..{end} {{ let {c} = {i} ^ 5;', f'let mut {i} = 0; while {i} < {end} {{ {i} += 1; let {c} = {i} << 1;', f'let mut {i} = {end}; let {c} = {i}; while {i} != 0 {{ {i} -= 1;')
+        self.in_loop = False
+        return f'{start} {head} {round_} }}', [u, v]
+
     def test(self, d, known):
         o = self.value('o', d - 1, known)
         x = [self.number(d - 1, known) for _ in range(4)]
+        if self.r.random() < .25:
+            s = self.r.choice(self.SMALL)
+            return f'{self.small(s, 1, known)} {self.pick("<", "==", ">=")} {self.small(s, 1, known)}'
         return self.pick(f'{x[0]} {self.pick("<", "==", "!=", ">=")} {x[1]}', f'{o}.is_some()', f'{o}.is_none()', f'({x[0]} < {x[1]} && {x[2]} != {x[3]})', f'l.get({x[0]}) == Some(&(b as u8))')
 
     def value(self, t, d, known):
@@ -369,7 +455,7 @@ class Layers:
             return self.test(d, known)
         x, y = (lambda: self.number(d - 1, known)), self.name()
         lower = [i for i, of in enumerate(self.made) if of == t]
-        if lower and self.r.random() < .75:
+        if lower and self.r.random() < .75 and not self.in_loop:
             return f'c{self.r.choice(lower)}(l, {x()}, {x()})'
         o = lambda: self.value('o', d - 1, known) if d > 0 else f'Some({x()})'
         if t == 'p':
@@ -389,11 +475,19 @@ class Layers:
 
     def body(self, t):
         """Statements that may leave with `?` or set some variables on some ways, then the value."""
-        known, l = [], []
-        for _ in range(self.r.randint(0, 2)):
+        known, l, self.arrays = [], [], []
+        if self.r.random() < .4:
+            a = self.name()
+            l.append(f'let mut {a} = [{self.small("u16", 1, known)}; 8]; {a}[b & 7] = {self.small("u16", 1, known)};')
+            self.arrays = [a]
+        for _ in range(self.r.randint(0, 3)):
             u, v = self.name(), self.name()
             k = self.r.random()
-            if k < .3 and t in 'oe':
+            if self.r.random() < .4:
+                text, more = self.loop(known, t)
+                l.append(text)
+                known += more
+            elif k < .3 and t in 'oe':
                 l.append(f'let {u} = {self.value(t, 2, known)}?;')
                 known += [u]
             elif k < .5 and t == 'o':
@@ -408,7 +502,9 @@ class Layers:
             else:
                 l.append(f'let ({u}, {v}) = {self.value("p", 2, known)};')
                 known += [u, v]
-        return ' '.join(l + [self.value(t, 3, known)])
+        l.append(self.value(t, 3, known))
+        self.arrays = []
+        return ' '.join(l)
 
     def text(self):
         fns = []
@@ -418,6 +514,11 @@ class Layers:
             self.made.append(t)
             how = self.pick('', '', '#[inline] ', '#[inline(always)] ', '#[inline(never)] ' if i > 3 else '')
             fns.append(f'{how}fn c{i}(l: &[u8], a: usize, b: usize) -> {self.TYPES[t]} {{ {body} }}')
+            if i % 4 == 3:
+                x, y = self.number(2, []), self.number(2, [])
+                ways = self.pick(f'T::down({x}).add(T::down({y}))', f'let mut s = T::down({x}); for c in l {{ s = s.add(T::down(*c as usize)); if s.up() == b {{ break; }} }} s', f'if T::down({x}).up() < T::down({y}).up() {{ T::down(a) }} else {{ T::down(b).add(T::down(1)) }}')
+                fns.append(f'{self.pick("", "#[inline] ")}fn g{self.generic}<T: Num>(l: &[u8], a: usize, b: usize) -> T {{ {ways} }}')
+                self.generic += 1
         calls = []
         for i in range(6):
             t = self.r.choice('nope')
@@ -438,6 +539,10 @@ class Layers:
 fn after(b: u8, s: *const u8, e: *const u8) -> Option<*const u8> { let mut p = s; while p < e { if unsafe { *p } == b { return Some(p); } p = unsafe { p.add(1) }; } None }
 fn look(b: u8, s: *const u8, e: *const u8) -> Option<*const u8> { let f = std::hint::black_box(after as Look); f(b, s, e) }
 fn with(mut f: impl FnMut(*const u8, *const u8) -> Option<*const u8>, s: *const u8, e: *const u8) -> Option<*const u8> { f(s, e) }
+trait Num: Copy { fn up(self) -> usize; fn down(n: usize) -> Self; fn add(self, o: Self) -> Self; }
+macro_rules! nums { ($($t:ident)*) => { $(impl Num for $t { fn up(self) -> usize { self as usize } fn down(n: usize) -> Self { n as $t } fn add(self, o: Self) -> Self { self.wrapping_add(o) } })* } }
+nums! { u8 u16 i32 u64 }
+fn stir(m: &mut [u16], n: usize) { let k = m.len(); m[n % k] = m[(n >> 3) % k].wrapping_add(n as u16); }
 struct W<T>(T);
 #[inline(never)] fn made<T>(t: T) -> T { t }
 #[inline(never)] fn boxed<T>(t: T) -> Box<T> { Box::new(t) }
@@ -482,9 +587,10 @@ def oracle(f, ps):
     for i, (x, y) in enumerate(zip(res[0].stdout.split('\n'), res[-1].stdout.split('\n'))):
         if x != y: print(f'note: rustc does not agree with itself about seed {ps[i // LINES][0]}:{i % LINES // 3}; debug counts') # `-(-(1e9 * (0.0 / x)) + 2.5)` for 0: LLVM drops the NaN
     return res[0].stdout, ps, bad, None
-def ours(f, src, t):
-    """What the program prints as we compile it."""
-    o = f'{f}_{t or "host"}'; open(o + '.rs', 'w').write(src); p = sh(*([a.cc, *a.flags.split()] if a.cc != 'rustc' else RUSTC + MODES[1][1]), o + '.rs', '-o', fresh(o), *(['--target', t] if t else []))
+PASSES = 'floats div arrays inline split values cse jumps loops modes drops select fills place'.split()
+def ours(f, src, t, off=''):
+    """What the program prints as we compile it; `off`: without this optimisation."""
+    o = f'{f}_{t or "host"}{off}'; open(o + '.rs', 'w').write(src); p = sh(*([a.cc, *a.flags.split(), *(['-C', f'opt=-{off}'] if off else [])] if a.cc != 'rustc' else RUSTC + MODES[1][1]), o + '.rs', '-o', fresh(o), *(['--target', t] if t else []))
     if p.returncode: return None, f'compiler: {p.returncode} {p.stderr[:300]}'
     q = sh(*(['wasmtime', 'run'] if 'wasm' in t else []), o); return q.stdout, f'exit {q.returncode}' if q.returncode else ''
 def one(first):
@@ -497,18 +603,18 @@ def one(first):
         want, ps, bad, err = oracle(f, ps)
         if err: return [f'{first}: {err}'], 0, bad
     if a.save: open(f'{a.save}/{first}', 'w').write(f'{sha}\n{" ".join(str(s) for s, _ in ps)}\n{want}')
-    for t in a.t.split(','):
-        w = want.split('\n')
+    for t, off in [(t, off) for t in a.t.split(',') for off in ([''] + PASSES if a.passes else [''])]:
+        w = want.split('\n'); where = f'{t} -{off}' if off else t
         def look(ps, w):
-            got, e = ours(f, join(ps), t)
+            got, e = ours(f, join(ps), t, off)
             if e and len(ps) > 1: # each on its own: what a program that crashes has printed may be lost
                 for k, p in enumerate(ps): look([p], w[k * LINES:(k + 1) * LINES])
-            elif e.startswith('compiler'): found.append(f'{t} seed {ps[0][0]}: {e}')
+            elif e.startswith('compiler'): found.append(f'{where} seed {ps[0][0]}: {e}')
             else:
                 g = (got or '').split('\n')
                 for k, p in enumerate(ps):
                     l = next((l for l in range(LINES) if g[k * LINES + l:k * LINES + l + 1] != w[k * LINES + l:k * LINES + l + 1]), None)
-                    if l is not None: found.append(f'{t} seed {p[0]}:{l // 3}: {e or "wrong"}')
+                    if l is not None: found.append(f'{where} seed {p[0]}:{l // 3}: {e or "wrong"}')
         look(ps, w)
     if not found:
         for x in os.listdir(D):
@@ -555,7 +661,7 @@ def reduce(seed, only):
 if __name__ == '__main__':
     os.environ['VERIFY'] = '1'; ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--cc'); ap.add_argument('--flags', default=''); ap.add_argument('-n', type=int, default=200); ap.add_argument('-s', type=int, default=1); ap.add_argument('-b', type=int, default=20); ap.add_argument('-j', type=int, default=4); ap.add_argument('-t', default='')
-    ap.add_argument('--save'); ap.add_argument('--expect'); ap.add_argument('--reduce'); ap.add_argument('--show', type=int); ap.add_argument('--layers', action='store_true'); a = ap.parse_args(); KIND = Layers if a.layers else Gen
+    ap.add_argument('--save'); ap.add_argument('--expect'); ap.add_argument('--reduce'); ap.add_argument('--show', type=int); ap.add_argument('--layers', action='store_true'); ap.add_argument('--passes', action='store_true'); a = ap.parse_args(); KIND = Layers if a.layers else Gen
     if a.show is not None: print(join([(a.show, KIND(a.show).text())])); sys.exit()
     if a.save: os.makedirs(a.save, exist_ok=True)
     D = tempfile.mkdtemp()

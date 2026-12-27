@@ -284,7 +284,7 @@ fn locals(g: &G, tok: u32) -> Vec<(u32, u32, &'static str)> {
         p -= 1;
         let word = g.tok(p);
         match word & 63 {
-            k::EOF | k::GAP => return all,
+            k::EOF => return all,
             k::SEMI | k::COMMA => is_beside = true,
             k::LP | k::LB | k::LC => (is_beside, is_below) = (false, word & 63 == k::LC),
             k::RC | k::RB | k::RP | k::NTC => {
@@ -348,7 +348,7 @@ fn arm_start(g: &G, end: u32) -> u32 {
 
 /// Does the `if` at `p` stand between the pattern of an arm and its `=>`?
 fn is_guard(g: &G, mut p: u32) -> bool {
-    while !matches!(g.tok(p) & 63, k::LC | k::RC | k::SEMI | k::COMMA | k::EOF | k::GAP) {
+    while !matches!(g.tok(p) & 63, k::LC | k::RC | k::SEMI | k::COMMA | k::EOF) {
         if g.tok(p) == k::FATARROW {
             return true;
         }
@@ -366,7 +366,7 @@ fn closes(word: u32) -> bool {
 fn generics_before(g: &G, end: u32) -> Option<u32> {
     let mut q = end;
     let mut depth = 0;
-    while !matches!(g.tok(q) & 63, k::LC | k::RC | k::SEMI | k::EOF | k::GAP) {
+    while !matches!(g.tok(q) & 63, k::LC | k::RC | k::SEMI | k::EOF) {
         match g.tok(q) {
             k::GT => depth += 1,
             k::SHR => depth += 2,
@@ -387,7 +387,7 @@ fn generics_before(g: &G, end: u32) -> Option<u32> {
 fn closure_before(g: &G, end: u32) -> Option<u32> {
     let mut q = end - 1;
     while g.tok(q) != k::OR {
-        if matches!(g.tok(q) & 63, k::LP | k::LB | k::LC | k::RC | k::SEMI | k::EOF | k::GAP) {
+        if matches!(g.tok(q) & 63, k::LP | k::LB | k::LC | k::RC | k::SEMI | k::EOF) {
             return None;
         }
         q = if closes(g.tok(q)) { open_of(g, q) - 1 } else { q - 1 };
@@ -548,7 +548,7 @@ impl Around {
         // The body of the fn, then what the fn is in.
         let mut open = opener(g, tok);
         loop {
-            if matches!(g.tok(open) & 63, k::EOF | k::GAP) {
+            if matches!(g.tok(open) & 63, k::EOF) {
                 return None;
             }
             if g.tok(open) & 63 == k::LC && head(g, open, &[s::FN]).is_some() {
@@ -595,7 +595,7 @@ impl Around {
     /// The token with the name of this item.
     fn item(&self, g: &G, name: &str) -> Option<u32> {
         let mut q = self.open + 1;
-        while !matches!(g.tok(q) & 63, k::RC | k::EOF | k::GAP) {
+        while !matches!(g.tok(q) & 63, k::RC | k::EOF) {
             let is_item = [s::FN, s::CONST, s::TYPE].iter().any(|word| g.tok(q - 1) == kw(*word));
             if is_item && g.tok(q) & 63 == k::IDENT && g.name(g.tok(q) >> 6) == name {
                 return Some(q);
@@ -612,7 +612,7 @@ fn head(g: &G, open: u32, words: &[u32]) -> Option<u32> {
     loop {
         let word = g.tok(q);
         match word & 63 {
-            k::EOF | k::GAP | k::SEMI | k::LC | k::RC | k::LP | k::LB | k::FATARROW | k::EQ => return None,
+            k::EOF | k::SEMI | k::LC | k::RC | k::LP | k::LB | k::FATARROW | k::EQ => return None,
             k::RP | k::RB => q = open_of(g, q),
             // `-> impl A`
             k::KW if words.iter().any(|x| word == kw(*x)) && g.tok(q - 1) != k::ARROW => return Some(q),

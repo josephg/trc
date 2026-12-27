@@ -406,7 +406,7 @@ fn of_modern_macro(g: &G, q: u32) -> bool {
     let Ok(mut at) = guard(|| g.text_of(q)) else {
         return false;
     };
-    while at > 1 && !matches!(g.tok(at) & 63, lex::k::EOF | lex::k::GAP) {
+    while at > 1 && !matches!(g.tok(at) & 63, lex::k::EOF) {
         at -= 1;
         if matches!(g.tok(at) & 63, lex::k::RP | lex::k::RB | lex::k::RC) {
             at = crate::attr::open_of(g, at);

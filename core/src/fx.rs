@@ -2350,9 +2350,7 @@ impl<'g> Fx<'g> {
             Lt::Slice(_) | Lt::Dyn(..) => true,
             Lt::Var => self.late_var(b & (LOCAL - 1), false),
             // Its arguments are not known yet, and it may be one of these.
-            Lt::Opq(it, _) if self.g.is_relaxed_opaque(self.g.atys[it as usize].tok) => {
-                self.late_var(b & (LOCAL - 1), false)
-            }
+            Lt::Opq(it, _) if self.g.may_lack_opaque(it) => self.late_var(b & (LOCAL - 1), false),
             Lt::App(d, ..) if self.g.adts[d as usize].tail != t::UNIT => {
                 let e = self.end_var(b);
                 mods(e) == 0
@@ -2405,9 +2403,7 @@ impl<'g> Fx<'g> {
         if b & LOCAL != 0 {
             return match self.lt[(b & (LOCAL - 1)) as usize] {
                 Lt::Var => self.late_var(b & (LOCAL - 1), true),
-                Lt::Opq(it, _) if self.g.is_relaxed_opaque(self.g.atys[it as usize].tok) => {
-                    self.late_var(b & (LOCAL - 1), true)
-                }
+                Lt::Opq(it, _) if self.g.may_lack_opaque(it) => self.late_var(b & (LOCAL - 1), true),
                 Lt::App(..) => {
                     let e = self.end_var(b);
                     e != t::UNIT && mods(e) == 0 && self.open_base(e)
@@ -3966,7 +3962,7 @@ impl<'g> Fx<'g> {
                     return tk;
                 }
                 depth -= 1;
-            } else if matches!(t & 63, k::EOF | k::GAP | 63) {
+            } else if matches!(t & 63, k::EOF | 63) {
                 return tk;
             } else if depth == 0 && q != tk && signs.contains(&t) {
                 return q;
@@ -4125,7 +4121,7 @@ impl<'g> Fx<'g> {
         let mut at = tk;
         if what == "closure" && g.tok(tk) & 63 != k::IDENT {
             let mut p = tk - 1;
-            while !matches!(g.tok(p) & 63, k::LP | k::SEMI | k::LC | k::EOF | k::GAP) {
+            while !matches!(g.tok(p) & 63, k::LP | k::SEMI | k::LC | k::EOF) {
                 p = if matches!(g.tok(p) & 63, k::RP | k::RB | k::RC | k::NTC) {
                     crate::attr::open_of(g, p)
                 } else {

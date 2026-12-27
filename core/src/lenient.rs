@@ -772,7 +772,7 @@ impl G {
             if self.tok(open - 1) == k::BANG && self.tok(open - 2) & 63 == k::MACID {
                 let from = path_start(self, open - 2);
                 // One behind these is an item.
-                if matches!(self.tok(from - 1) & 63, k::SEMI | k::LC | k::RC | k::RB | k::EOF | k::GAP) {
+                if matches!(self.tok(from - 1) & 63, k::SEMI | k::LC | k::RC | k::RB | k::EOF) {
                     break;
                 }
                 found = Some((from, open + (self.tok(open) >> 6) + 1));
@@ -840,7 +840,7 @@ impl G {
             return vec![];
         }
         let declares = [s::STRUCT, s::ENUM, s::TRAIT, s::IMPL].map(kw);
-        let ends = |q: u32| matches!(self.tok(q) & 63, k::LC | k::SEMI | k::EOF | k::GAP);
+        let ends = |q: u32| matches!(self.tok(q) & 63, k::LC | k::SEMI | k::EOF);
         let mut head = self.declaration(q).0 + 1;
         while !ends(head) && !declares.contains(&self.tok(head)) {
             // Behind `pub(crate)`, attributes and what else stands in front.
@@ -873,7 +873,7 @@ impl G {
     }
     /// The declaration around `q`, with its body.
     pub fn declaration(&self, q: u32) -> (u32, u32) {
-        let ends = |word: u32| matches!(word & 63, k::SEMI | k::LC | k::RC | k::EOF | k::GAP);
+        let ends = |word: u32| matches!(word & 63, k::SEMI | k::LC | k::RC | k::EOF);
         let from = (1..q).rev().find(|q| ends(self.tok(*q))).unwrap_or(0);
         let mut to = q;
         while !ends(self.tok(to)) {

@@ -270,7 +270,7 @@ impl<'g> Collect<'g> {
     fn maker(&mut self, q: u32, end: u32) -> bool {
         let g = self.g;
         let x = self.x.as_mut().unwrap();
-        tokens(g, q, end)
+        (q..end)
             .filter(|q| at_mac(g, *q) && called(g, *q) && g.tok(*q) != tok(k::MACID, s::MACRO_RULES))
             .any(|q| {
                 let m = x.find(q).0;
@@ -632,25 +632,12 @@ pub fn late_macros(g: &G, p: u32, end: u32) {
 #[cold]
 fn lends(g: &G, a: u32, b: u32) -> bool {
     let dollar = |q: u32| g.tok(q) == crate::lex::odd::DOLLAR && g.tok(q + 1) & 63 == k::IDENT;
-    let own: Vec<u32> = tokens(g, a, b)
+    let own: Vec<u32> = (a..b)
         .filter(|q| dollar(*q) && g.tok(q + 2) == k::COLON)
         .map(|q| g.tok(q + 1))
         .collect();
-    tokens(g, a, b).any(|q| {
+    (a..b).any(|q| {
         dollar(q) && g.tok(q + 2) != k::COLON && g.tok(q + 1) != tok(k::IDENT, s::CRATE) && !own.contains(&g.tok(q + 1))
-    })
-}
-/// The tokens from `p` to `end`, without the unused room between the chunks of the lexer. That is several times as much
-/// as there are tokens, and each page of it that is read has to be made.
-fn tokens(g: &G, mut p: u32, end: u32) -> impl Iterator<Item = u32> + '_ {
-    std::iter::from_fn(move || {
-        if p < end && g.tok(p) & 63 == k::GAP {
-            p += g.tok(p) >> 6;
-        }
-        (p < end).then(|| {
-            p += 1;
-            p - 1
-        })
     })
 }
 /// `f` for each token within brackets in what `chunks` are of.
@@ -658,10 +645,10 @@ fn in_brackets(g: &G, chunks: &[Chunk], mut f: impl FnMut(u32)) {
     for (mut p, a) in chunks.iter().filter_map(|c| Some((c.from.0, c.args?))) {
         while p < a.0 {
             if opens(g.tok(p)) {
-                tokens(g, p + 1, p + (g.tok(p) >> 6)).for_each(&mut f);
+                (p + 1..p + (g.tok(p) >> 6)).for_each(&mut f);
                 p += g.tok(p) >> 6;
             }
-            p += if g.tok(p) & 63 == k::GAP { g.tok(p) >> 6 } else { 1 };
+            p += 1;
         }
     }
 }
@@ -757,7 +744,7 @@ impl Makers {
             }
         };
         let callers = self.callers_of_given(g, chunks);
-        for q in chunks.iter().filter_map(|c| Some(tokens(g, c.from.0, c.args?.0))).flatten() {
+        for q in chunks.iter().filter_map(|c| Some(c.from.0..c.args?.0)).flatten() {
             let t = g.tok(q);
             if t & 63 != k::MACID {
                 continue;
@@ -765,7 +752,7 @@ impl Makers {
             may_be(self, t >> 6);
             let o = call_group(g, q);
             if callers.contains(&(t >> 6)) && opens(g.tok(o)) {
-                for q in tokens(g, o + 1, o + (g.tok(o) >> 6)).filter(|q| g.tok(*q) & 63 == k::IDENT) {
+                for q in (o + 1..o + (g.tok(o) >> 6)).filter(|q| g.tok(*q) & 63 == k::IDENT) {
                     may_be(self, g.tok(q) >> 6);
                 }
             }
@@ -775,9 +762,8 @@ impl Makers {
     /// The macros of this crate with `$name!(..)` in their rules: any name that a call of one has may be that of a
     /// macro that makes items.
     fn callers_of_given(&self, g: &G, chunks: &[Chunk]) -> Vec<u32> {
-        let calls_named = |a: u32, b: u32| {
-            tokens(g, a, b).any(|q| g.tok(q) == crate::lex::odd::DOLLAR && g.tok(q + 1) & 63 == k::MACID)
-        };
+        let calls_named =
+            |a: u32, b: u32| (a..b).any(|q| g.tok(q) == crate::lex::odd::DOLLAR && g.tok(q + 1) & 63 == k::MACID);
         let local = self.local.iter().filter(|l| calls_named(l.1, l.2)).map(|l| l.0);
         local.chain(macros(chunks).filter(|m| m.calls_named).map(|m| m.name)).collect()
     }
@@ -794,7 +780,7 @@ impl Makers {
             }
             for l in &self.local {
                 let makes = |q| g.item_kw(q) || g.tok(q) & 63 == k::MACID && self.names[(g.tok(q) >> 6) as usize];
-                if !self.names[l.0 as usize] && (tokens(g, l.1, l.2).any(makes) || self.any && lends(g, l.1, l.2)) {
+                if !self.names[l.0 as usize] && ((l.1..l.2).any(makes) || self.any && lends(g, l.1, l.2)) {
                     self.names[l.0 as usize] = true;
                     more = true;
                 }
@@ -822,7 +808,7 @@ impl Makers {
     /// `macro_rules! $name` in the rules of a macro: what its calls name may be a macro that makes items.
     fn given(&mut self, g: &G, chunks: &[Chunk]) {
         let namer = |o: u32| {
-            tokens(g, o, o + (g.tok(o) >> 6))
+            (o..o + (g.tok(o) >> 6))
                 .any(|q| g.tok(q) == tok(k::MACID, s::MACRO_RULES) && g.tok(q + 2) == crate::lex::odd::DOLLAR)
         };
         let local = self.local.iter().filter(|l| namer(l.1)).map(|l| l.0);
@@ -831,7 +817,7 @@ impl Makers {
         if made.is_empty() {
             return;
         }
-        for q in chunks.iter().filter_map(|c| Some(tokens(g, c.from.0, c.args?.0))).flatten() {
+        for q in chunks.iter().filter_map(|c| Some(c.from.0..c.args?.0)).flatten() {
             let t = g.tok(q);
             if t & 63 != k::MACID || !made.contains(&(t >> 6)) || !self.names[(t >> 6) as usize] {
                 continue;
@@ -889,18 +875,10 @@ fn calls_in(g: &G, p: u32, end: u32) -> Vec<u32> {
     const N: u32 = 32;
     while q < end {
         let e = (q + N).min(end);
-        if g.toks_at(q, e)
-            .iter()
-            .fold(false, |r, t| r | (t & 63 == k::MACID) | (t & 63 == k::GAP))
-        {
+        if g.toks_at(q, e).iter().fold(false, |r, t| r | (t & 63 == k::MACID)) {
             l.extend(
-                tokens(g, q, e)
-                    .filter(|q| g.tok(*q) & 63 == k::MACID && called(g, *q) && (named(g, *q) || given_maker(g, *q))),
+                (q..e).filter(|q| g.tok(*q) & 63 == k::MACID && called(g, *q) && (named(g, *q) || given_maker(g, *q))),
             );
-            if let Some(p) = (q..e).find(|p| g.tok(*p) & 63 == k::GAP) {
-                q = p + (g.tok(p) >> 6);
-                continue;
-            }
         }
         q = e;
     }
@@ -915,7 +893,7 @@ pub fn in_bodies(g: &G, chunks: &mut [Chunk]) {
     let holes = waiting(g, chunks);
     // The arguments of one may have `mod a;`.
     let file = |h: &(u32, u32)| {
-        tokens(g, h.0, h.1).any(|q| g.tok(q) == kw(s::MOD) && g.tok(q + 1) & 63 == k::IDENT && g.tok(q + 2) == k::SEMI)
+        (h.0..h.1).any(|q| g.tok(q) == kw(s::MOD) && g.tok(q + 1) & 63 == k::IDENT && g.tok(q + 2) == k::SEMI)
     };
     if *g.mac.procs && !holes.is_empty() || holes.iter().any(file) {
         makers.guess(g, chunks);

@@ -557,6 +557,9 @@ impl<'g> Collect<'g> {
         let (r, first);
         (first, (self.p, r)) = (self.p, item_attrs(self.g, self.p));
         self.inl = (r & HINT != 0) as u8 | ((r & NEVER != 0) as u8) << 1;
+        if r & HINT != 0 && r & attr::EAGER != 0 {
+            self.inl |= crate::inline::ALWAYS;
+        }
         let r = r & !NEVER;
         if r & attr::LOOK == attr::LOOK {
             self.inl |= crate::inline::LOOK;

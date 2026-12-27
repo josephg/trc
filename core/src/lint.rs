@@ -998,10 +998,6 @@ pub fn close(g: &G, q: u32) -> u32 {
                 }
             }
             k::EOF => return p,
-            k::GAP => {
-                p += t >> 6;
-                continue;
-            }
             _ => {}
         }
         p += 1;
@@ -1122,10 +1118,6 @@ pub fn extent(g: &G, q: u32, end: u32) -> u32 {
                 }
             }
             k::LP | k::LB | k::NTO => a = close(g, a),
-            k::GAP => {
-                a += t >> 6;
-                continue;
-            }
             k::LT => d += 1,
             k::SHL => d += 2,
             k::GT => d -= 1,
@@ -1140,7 +1132,7 @@ pub fn extent(g: &G, q: u32, end: u32) -> u32 {
 pub fn head(g: &G, mut q: u32) -> u32 {
     loop {
         match g.tok(q - 1) & 63 {
-            k::SEMI | k::LC | k::RC | k::EOF | k::GAP => return q,
+            k::SEMI | k::LC | k::RC | k::EOF => return q,
             k::RP | k::RB => {
                 let a = open(g, q - 1);
                 if g.tok(a - 1) == k::HASH || g.tok(a - 1) == k::BANG && g.tok(a - 2) == k::HASH {
@@ -1172,10 +1164,6 @@ fn levels(g: &'static G, made: bool) -> Vec<Rule> {
                 up.pop();
             }
             match t & 63 {
-                k::GAP => {
-                    q += t >> 6;
-                    continue;
-                }
                 k::LC if hollow(g, q) => {
                     q = close(g, q) + 1;
                     continue;
@@ -1772,7 +1760,7 @@ fn bound_names(g: &G, mut q: u32) -> std::collections::BTreeSet<u32> {
         q += 1;
         let maybe = g.tok(q) == crate::lex::odd::QUEST;
         let mut name = NONE;
-        while !matches!(g.tok(q) & 63, k::PLUS | k::LC | k::SEMI | k::EOF | k::GAP) && g.tok(q) != kw(s::WHERE) {
+        while !matches!(g.tok(q) & 63, k::PLUS | k::LC | k::SEMI | k::EOF) && g.tok(q) != kw(s::WHERE) {
             if g.tok(q) == k::LT {
                 q = angles(g, q);
                 continue;
@@ -1946,7 +1934,7 @@ fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) -> [Vec<(u32, u32)>; 4] {
 /// Is the `return` at `q` an argument of a macro that prints or formats? The rest of that is not reached.
 fn in_format(g: &G, q: u32) -> bool {
     let mut o = q - 1;
-    while !matches!(g.tok(o) & 63, k::LP | k::LB | k::LC | k::EOF | k::GAP) {
+    while !matches!(g.tok(o) & 63, k::LP | k::LB | k::LC | k::EOF) {
         o = if matches!(g.tok(o) & 63, k::RP | k::RB | k::RC) {
             open(g, o)
         } else {
@@ -1969,7 +1957,7 @@ fn after(g: &G, q: u32) -> Option<(u32, &'static str)> {
             a -= 1;
         }
     } else {
-        while !matches!(g.tok(e) & 63, k::COMMA | k::SEMI | k::RP | k::RB | k::RC | k::EOF | k::GAP) {
+        while !matches!(g.tok(e) & 63, k::COMMA | k::SEMI | k::RP | k::RB | k::RC | k::EOF) {
             e = if matches!(g.tok(e) & 63, k::LP | k::LB | k::LC) {
                 close(g, e)
             } else {
@@ -1994,7 +1982,7 @@ fn after(g: &G, q: u32) -> Option<(u32, &'static str)> {
     }
     // The bracket around.
     let mut o = b;
-    while !matches!(g.tok(o) & 63, k::LP | k::LB | k::LC | k::EOF | k::GAP) {
+    while !matches!(g.tok(o) & 63, k::LP | k::LB | k::LC | k::EOF) {
         o = if matches!(g.tok(o) & 63, k::RP | k::RB | k::RC) {
             open(g, o)
         } else {
@@ -2104,7 +2092,7 @@ pub fn begins(g: &G, z: u32) -> u32 {
                 }
                 q = open(g, q);
             }
-            k::SEMI | k::LC | k::LP | k::LB | k::EOF | k::GAP | k::FATARROW => return q + 1,
+            k::SEMI | k::LC | k::LP | k::LB | k::EOF | k::FATARROW => return q + 1,
             _ => {}
         }
         q -= 1;
@@ -2119,7 +2107,7 @@ fn first_value(g: &G, n: u32, q: u32) -> bool {
     let mut p = n + 1;
     // Its type, but no value.
     while g.tok(p) & 63 != k::SEMI {
-        if g.tok(p) & 63 == k::EQ || matches!(g.tok(p) & 63, k::RC | k::EOF | k::GAP) {
+        if g.tok(p) & 63 == k::EQ || matches!(g.tok(p) & 63, k::RC | k::EOF) {
             return false;
         }
         p = if matches!(g.tok(p) & 63, k::LP | k::LB | k::LC) {
@@ -2136,7 +2124,7 @@ fn first_value(g: &G, n: u32, q: u32) -> bool {
                 return false;
             }
             p = e;
-        } else if g.tok(p) == g.tok(n) || matches!(g.tok(p) & 63, k::RC | k::EOF | k::GAP) {
+        } else if g.tok(p) == g.tok(n) || matches!(g.tok(p) & 63, k::RC | k::EOF) {
             return false;
         }
         p += 1;
@@ -2438,10 +2426,6 @@ impl Text {
             let me = up.last().map_or(if q < X0 { In::Else } else { In::ImplOf }, |x| x.1);
             let n = g.tok(q + 1);
             match t & 63 {
-                k::GAP => {
-                    q += t >> 6;
-                    continue;
-                }
                 k::MACID if n == k::BANG => {
                     q = crate::collect::call_group(g, q);
                     if matches!(g.tok(q) & 63, k::LP | k::LB | k::LC) {
@@ -2653,7 +2637,7 @@ impl Text {
                     }
                     s::IMPL
                         if g.item_at(q)
-                            && matches!(g.tok(q - 1) & 63, k::RC | k::SEMI | k::LC | k::RB | k::EOF | k::GAP | 63)
+                            && matches!(g.tok(q - 1) & 63, k::RC | k::SEMI | k::LC | k::RB | k::EOF | 63)
                             || t >> 6 == s::IMPL && g.tok(q - 1) == kw(s::UNSAFE)
                             || q == a =>
                     {
@@ -2782,7 +2766,7 @@ impl Text {
     fn length(&self, q: u32) -> bool {
         let g = self.g;
         let mut o = q - 1;
-        while !matches!(g.tok(o) & 63, k::LP | k::LB | k::LC | k::EOF | k::GAP) {
+        while !matches!(g.tok(o) & 63, k::LP | k::LB | k::LC | k::EOF) {
             o = if matches!(g.tok(o) & 63, k::RP | k::RB | k::RC) {
                 open(g, o)
             } else {

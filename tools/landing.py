@@ -4,7 +4,7 @@
     tools/ready.py list                   what is waiting
     tools/landing.py merge [NAME..]       merges what is waiting (all, or these) into the newest batch
     tools/landing.py quick                the usual way: two minutes of tests, then the newest batch is on main, and the next one is open
-    tools/landing.py --mac hourly         everything over what is on main: all tests, tests/ui, this Mac, compile time, fuzzers, FreeBSD.
+    tools/landing.py --mac full           everything over what is on main: all tests, tests/ui, this Mac, compile time, fuzzers, FreeBSD.
                                           Says what got worse since the last time; that is mended first
     tools/landing.py go                   checks the newest batch on Linux, lands it, and does what follows:
                                           next batch, compile time, fuzzers, tidying up
@@ -116,11 +116,11 @@ def follow(landed, before, on_mac, report=()):
         print("\n".join("      " + x[:220] for x in lines[-40 if name == "compile time" else -3:]))
 
 
-# ---- small merges, and everything once an hour ----
+# ---- small merges, and everything a few times a day ----
 
 # What finds most in two minutes: programs that must run for each target and with -O, wrong ones that must be rejected, a program in
 # two crates, real crates, and what is not slower than its length. A part of a name is enough.
-BEST = "linux,wasm-O,realtests,split,loans,invariants,rejected,bigtree,realcrates,growth,lists,format,latefuzz-g,tempfuzz,regfuzz,second-go"
+BEST = "linux,wasm-O,realtests,split,loans,invariants,rejected,bigtree,realcrates,growth,lists,format,latefuzz-g,tempfuzz,regfuzz,second-go,trees,warnings,procmac,all-errors,messages,crates"
 LAST_FULL = os.path.join(batch.STATE_DIR, "last-full.txt")
 
 
@@ -139,7 +139,7 @@ def quick(args):
     batch.next_batch(args)
 
 
-def hourly(args):
+def full(args):
     """The tree of the batch that landed last has what is on main, and nobody changes it any more."""
     newest = batch.Batch(max(n for n in batch.batch_numbers() if batch.is_landed(n)))
     before = ready.read(LAST_FULL).strip() or "main~1"
@@ -233,7 +233,7 @@ def main():
     going.add_argument("--skip-check", action="store_true", help="if exactly this commit has passed already")
     going.set_defaults(function=go)
     commands.add_parser("quick").set_defaults(function=quick)
-    commands.add_parser("hourly").set_defaults(function=hourly)
+    commands.add_parser("full").set_defaults(function=full)
     following = commands.add_parser("after")
     following.add_argument("before", metavar="BEFORE")
     following.set_defaults(function=after)

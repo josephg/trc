@@ -21,7 +21,7 @@ FORCED = "--force-warn=unused_crate_dependencies"  # cargo asks for that since 1
 HERE = os.path.abspath("target/realcost")
 CARGO_HOME = os.path.abspath("target/cargo-home")
 ACCOUNT = "docs/CREEP.md"
-MOST = 1.3  # times the least of them; a plain build needs 1.13 times what a PGO build does. tools/creep.py finds the small steps
+MOST = 1.6  # times the least of them; that of quick.py, without LTO, needs 1.3 times what a PGO build does. tools/creep.py finds the small steps
 LATE = 5  # rows of the account
 RUNS = 3
 

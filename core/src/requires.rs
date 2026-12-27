@@ -127,7 +127,7 @@ fn around_generic(g: &G, at: u32) -> Option<User> {
         open = match g.tok(open) & 63 {
             k::RP | k::RB | k::RC => attr::open_of(g, open) - 1,
             k::GT | k::SHR => spans::open_angle(g, open) - 1,
-            k::LP | k::LB | k::LC | k::SEMI | k::EOF | k::GAP => return None,
+            k::LP | k::LB | k::LC | k::SEMI | k::EOF => return None,
             _ => open - 1,
         };
     }
@@ -153,7 +153,7 @@ fn given_type(g: &G, at: u32) -> Option<User> {
     let mut name = at - 2;
     while g.tok(name - 1) != kw(s::TYPE) {
         name = match g.tok(name) & 63 {
-            k::SEMI | k::LC | k::RC | k::EOF | k::GAP => return None,
+            k::SEMI | k::LC | k::RC | k::EOF => return None,
             _ => name - 1,
         };
     }
@@ -410,7 +410,7 @@ pub fn bounds_of(g: &G, name: u32, symbol: u32) -> Vec<u32> {
         find(q, end, &bound);
         q = end;
     }
-    let is_end = |q: u32| matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EQ | k::EOF | k::GAP);
+    let is_end = |q: u32| matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EQ | k::EOF);
     let next = |q: u32| {
         if g.tok(q) == k::LT {
             g.skip_angles(q)
@@ -441,7 +441,7 @@ pub fn bounded_name(g: &G, mut q: u32) -> Option<u32> {
         q = match g.tok(q - 1) & 63 {
             k::GT | k::SHR => spans::open_angle(g, q - 1),
             k::RP | k::RB => attr::open_of(g, q - 1),
-            k::LC | k::RC | k::SEMI | k::EOF | k::GAP => return None,
+            k::LC | k::RC | k::SEMI | k::EOF => return None,
             _ if g.tok(q) == kw(s::IMPL) => return None,
             _ => q - 1,
         };

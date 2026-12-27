@@ -1,0 +1,13 @@
+#head
+#![allow(warnings)] use std::fmt::Display;
+trait Fi<'a>{type Id:'a+Copy+PartialEq; type Nm:'a+Display; type So:'a+AsRef<str>; fn nm(&'a self,i:Self::Id)->Result<Self::Nm,u8>;} struct Dg<I>(I); struct Cf;
+struct Rd<'d,'c,I>{d:&'d Dg<I>,c:&'c Cf} impl<'d,'c,I:Copy+PartialEq> Rd<'d,'c,I>{fn new(d:&'d Dg<I>,c:&'c Cf)->Rd<'d,'c,I>{Rd{d,c}} fn rn<'f>(&self,f:&'f (impl Fi<'f,Id=I>+?Sized),x:&mut u8)->Result<(),u8> where I:'f{Ok(())}}
+struct Sf<N,S>(N,S); impl<'a,N:'a+Display+Clone,S:'a+AsRef<str>> Fi<'a> for Sf<N,S>{type Id=usize; type Nm=N; type So=&'a str; fn nm(&'a self,i:usize)->Result<N,u8>{Ok(self.0.clone())}}
+fn main() {}
+#end
+ok: #2021 fn em<'f,F:Fi<'f>+?Sized>(c:&Cf,f:&'f F,d:&Dg<F::Id>)->Result<(),u8>{ Rd::new(d,c).rn(f,&mut 1) }
+ok: #2021 fn em<'f,F:Fi<'f>+?Sized>(c:&Cf,f:&'f F,d:&'f Dg<F::Id>)->Result<(),u8>{ let r=Rd::new(d,c); r.rn(f,&mut 1)?; r.rn(f,&mut 2) }
+E0284,E0284 BUT type-annotations-needed-another-bound-differs-from-this-one: #2021 fn em<'f,'g,F:Fi<'f>+Fi<'g>>(c:&Cf,f:&'f F,d:&Dg<<F as Fi<'g>>::Id>)->Result<(),u8>{ Rd::new(d,c).rn(f,&mut 1) }
+ok: #2021 fn em(c:&Cf,f:&Sf<String,String>,d:&Dg<usize>)->Result<(),u8>{ Rd::new(d,c).rn(f,&mut 1) }
+ok: #2021 struct Wf<S>(Sf<String,S>); impl<'a,S:AsRef<str>+'a> Fi<'a> for Wf<S>{type Id=usize; type Nm=String; type So=&'a str; fn nm(&'a self,i:usize)->Result<String,u8>{self.0.nm(i).map_err(From::from)}}
+ok: #2021 fn ei<'f,F:Fi<'f>>(f:&'f F,i:F::Id)->Option<F::Nm>{ f.nm(i).ok() } fn em<'f,F:Fi<'f>>(f:&'f F,v:Vec<F::Id>)->Vec<Option<F::Nm>>{ v.into_iter().map(|i|ei(f,i)).collect() }

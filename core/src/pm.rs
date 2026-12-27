@@ -810,7 +810,7 @@ fn coded(
                     c.t[o] |= ((c.t.len() - 1 - o) as u32) << 5;
                 }
             }
-            k::GAP | k::EOF => {}
+            k::EOF => {}
             _ => {
                 let p: &str = if t & 63 == k::ODD {
                     match t {

@@ -16,7 +16,7 @@ struct Number<'a> {
 }
 
 impl Number<'_> {
-    fn named(name: &str) -> Option<Number> {
+    fn named(name: &str) -> Option<Number<'_>> {
         let kind = *name.as_bytes().first()?;
         let bits = match &name[1..] {
             "size" if kind != b'f' => None,
@@ -174,7 +174,7 @@ fn in_constant(g: &G, from: u32) -> bool {
             t if matches!(t & 63, k::RP | k::RB | k::RC) => q = attr::open_of(g, q),
             t if t == kw(s::CONST) || t == kw(s::STATIC) => return true,
             t if t & 63 == k::LC && g.tok(q - 2) == kw(s::ENUM) => return true,
-            t if matches!(t & 63, k::SEMI | k::EOF | k::GAP) || t == kw(s::LET) => return false,
+            t if matches!(t & 63, k::SEMI | k::EOF) || t == kw(s::LET) => return false,
             _ => {}
         }
     }
