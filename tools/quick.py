@@ -28,6 +28,7 @@ import threading
 import time
 
 import anywhere
+import built
 import check
 import rustversion  # rustc of the version that we follow
 
@@ -72,7 +73,8 @@ def send_and_run(commit, only, jobs, on=None, wait=None):
     subprocess.run([*anywhere.SSH, host, f"mkdir -p {place} && tar x -m -C {place}"], stdin=archive.stdout, check=True)
     # COMMIT may be older than these.
     subprocess.run(["scp", "-q", __file__, check.__file__, rustversion.__file__, os.path.join(os.path.dirname(os.path.abspath(__file__)), "built.py"), anywhere.__file__, f"{host}:{place}/tools/"], check=True)
-    call = ["env", f"CORES={cores_for(only)}", *(f"{x}={os.environ[x]}" for x in ("FIRST", "LANDING", "DERUST_BORROWCK") if os.environ.get(x)), f"{ROOT_THERE}/busy", "timeout", str(max(1800 if LONGER.keys() & set(only.split(",")) else 900, 7200 // jobs)), "python3", "tools/quick.py", "--there", commit, "--only", only, "-j", str(jobs)]
+    tree = built.tree_of(commit, git)
+    call = ["env", f"CORES={cores_for(only)}", f"BUILT_TREE={tree}", *(f"{x}={os.environ[x]}" for x in ("FIRST", "LANDING", "DERUST_BORROWCK") if os.environ.get(x)), f"{ROOT_THERE}/busy", "timeout", str(max(1800 if LONGER.keys() & set(only.split(",")) else 900, 7200 // jobs)), "python3", "tools/quick.py", "--there", commit, "--only", only, "-j", str(jobs)]
     call += ["--changed", *changed]
     print(f"{commit} on {host}, {len(changed)} changed tests", flush=True)
     return anywhere.ended(subprocess.run([*anywhere.SSH, host, f"cd {place} && {shlex.join(call)}"]).returncode, host)
@@ -146,7 +148,7 @@ class Setup:
             os.symlink(f"{self.root}/target/bench", "target/bench")
         # Not the build that is shipped, which takes minutes: `landing.py full` tests that one.
         # Of each commit there is one for all who test it, see tools/built.py.
-        done = self.shell(f"python3 tools/built.py {self.commit[:8]} --here --inside --from .")
+        done = self.shell(self.built("iter"))
         if done.returncode != 0:
             sys.exit(f"{check.first_errors(done.stdout)}\nBUILD FAILED: does not compile")
         compiler = done.stdout.split()[-1]
@@ -156,6 +158,11 @@ class Setup:
             sys.exit(f"{check.first_errors(said)}\nBUILD FAILED: something is unused, which is not allowed")
         os.makedirs(os.path.dirname(self.compiler), exist_ok=True)
         shutil.copy2(compiler, self.compiler)
+
+    def built(self, profile):
+        """The command that prints the path of the compiler, and builds it if nobody has."""
+        tree = os.environ.get("BUILT_TREE")
+        return f"python3 tools/built.py {self.commit[:8]} --here --inside --from . --profile {profile}" + (f" --tree {tree}" if tree else "")
 
     def make_images(self):
         """Has the images of the real library made before many steps want them: tests may neither write so much nor run so long."""
@@ -242,12 +249,15 @@ def all_steps(setup, changed):
     # Then the changed tests with that compiler: what its assertions find shows nowhere else.
     with_asserts = shlex.join(f for f in changed if "/run_freebsd/" not in f)
     cache = os.path.abspath("target/std-asserts")
-    steps.append(("asserts", f"tests/asserts.sh --build && core/target/asserts/debug/derust --make-std {LINUX} {WASM} && BUILT=1 tests/asserts.sh {with_asserts}"
+    # From the store, where the next one who tests this commit finds it. Two steps want it: who comes second leaves it as it is, for a compiler that runs starts itself again by its path.
+    asserting = "core/target/asserts/debug/derust"
+    take = f"{{ [ -x {asserting} ] || {{ A=$({setup.built('asserts')}) && mkdir -p {os.path.dirname(asserting)} && cp $(tail -1 <<< \"$A\") {asserting}.$$ && touch {asserting}.$$ && {{ ln {asserting}.$$ {asserting} 2>> /dev/null || [ -x {asserting} ]; }} && rm {asserting}.$$; }}; }}"
+    steps.append(("asserts", f"{take} && core/target/asserts/debug/derust --make-std {LINUX} {WASM} && BUILT=1 tests/asserts.sh {with_asserts}"
                   f" && python3 tests/projects.py core/target/asserts/debug/derust 3 && python3 tests/projects.py core/target/asserts/debug/derust 2 --plan {plans}/ripgrep.plan",
                   {"DERUST_CACHE": cache, "ASSERTS_CACHE": cache}))
     # All wrong programs with it, half a minute with 8 jobs. The compiler goes on behind an error with numbers that may mean nothing: once a table was read
     # outside of its room in 111 wrong programs, and in no right one. Whichever of the two steps comes first builds it, the other waits for that.
-    steps.append(("rejects-asserting", f"tests/asserts.sh --build && core/target/asserts/debug/derust --make-std {LINUX} && BUILT=1 tests/asserts.sh tests/reject*/*.rs tests/spec_*_err/*",
+    steps.append(("rejects-asserting", f"{take} && core/target/asserts/debug/derust --make-std {LINUX} && BUILT=1 tests/asserts.sh tests/reject*/*.rs tests/spec_*_err/*",
                   {"DERUST_CACHE": cache, "ASSERTS_CACHE": cache, "JOBS": "8"}))
     # Tests for one system or processor have to compile for the others, too.
     if changed_to_run(changed):
