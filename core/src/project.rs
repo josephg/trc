@@ -1310,6 +1310,20 @@ impl Project {
     }
 }
 
+/// The target of the first call in the plan at `path` that names one.
+pub fn target_of(path: &str) -> Option<String> {
+    let plan = std::fs::read_to_string(path).ok()?;
+    let mut words = plan.lines().flat_map(|l| l.split('\x1f'));
+    while let Some(word) = words.next() {
+        if word == "--target" {
+            return words.next().map(|t| t.to_string());
+        }
+        if let Some(target) = word.strip_prefix("--target=") {
+            return Some(target.to_string());
+        }
+    }
+    None
+}
 /// The place of each call among all by its names, from 1 on.
 fn ranks(all: &[Call]) -> Vec<u32> {
     let mut order: Vec<usize> = (0..all.len()).collect();
@@ -1362,6 +1376,13 @@ pub fn other_checks() -> bool {
 }
 /// Reads the library and divides the tables.
 fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
+    if let Some(c) = all.iter().find(|c| c.kind != Kind::Run && c.o.target.name != o.target.name) {
+        return Err(format!(
+            "`{}` is for {}, and other crates of the project are for {}: that needs a library for each, which one \
+             process does not have yet",
+            c.o.name, c.o.target.name, o.target.name
+        ));
+    }
     // What parts of the library anybody names is below all crates.
     let mut more: Vec<(String, String)> = vec![];
     let mut base = o.base.clone();

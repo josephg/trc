@@ -237,6 +237,8 @@ def all_steps(setup, changed):
     steps.append(("many-crates", f"python3 tests/many_crates.py {compiler}", {}))
     steps.append(("makers", f"python3 tests/makers.py {compiler}", {}))
     steps.append(("both-ways", f"python3 tests/both_ways.py {compiler}", {}))
+    if shutil.which("wasmtime"):
+        steps.append(("both-ways-wasm", f"python3 tests/both_ways.py {compiler} --target wasm32-wasip1 --every 11", {}))
     steps.append(("std-images", f"python3 tests/std_images.py {compiler} killed_alone damaged_below library_stands_on_gone no_room", {}))
     # One process makes the images of several libraries: what is kept of one must not be taken for the next.
     # Then the changed tests with that compiler: what its assertions find shows nowhere else.
