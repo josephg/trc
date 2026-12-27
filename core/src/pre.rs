@@ -671,7 +671,7 @@ impl G {
             return None;
         }
         // Two threads may do the same: either will do.
-        let p = self.arena.alloc(std::mem::size_of_val(&k).div_ceil(8)) as *mut crate::ir::Kept;
+        let p = crate::ir::room(self, std::mem::size_of_val(&k).div_ceil(8)) as *mut crate::ir::Kept;
         unsafe {
             p.write(k);
         }
@@ -696,7 +696,7 @@ impl G {
             None
         } else {
             Some(unsafe {
-                let p = self.arena.alloc(std::mem::size_of_val(&k).div_ceil(8)) as *mut crate::ir::Kept;
+                let p = crate::ir::room(self, std::mem::size_of_val(&k).div_ceil(8)) as *mut crate::ir::Kept;
                 p.write(k);
                 &*p
             })

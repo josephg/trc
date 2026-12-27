@@ -14,7 +14,7 @@ use crate::{
     shared::{self, Lists, One, Sees, Window},
     util,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -154,6 +154,10 @@ pub struct Left {
     pub macros: bool,
     /// Fns and statics that are only declared, see `G::connect`.
     pub declared: [Vec<u32>; 2],
+    /// The ends of its fns and constants when all was declared: bodies bring more.
+    pub ends: [u32; 2],
+    /// Fns that have come with edits since then.
+    pub later: Mutex<Vec<u32>>,
     /// Its trait aliases.
     pub aliases: Vec<u32>,
     /// Names of types, aliases and traits with lifetimes.
@@ -194,6 +198,27 @@ macro_rules! windowed {
         13 iitems 14 bounds 15 cands 16 lib_impls }
     };
 }
+/// Gives back the memory of these rows in all tables.
+pub fn clear_rows(g: &G, (a, b): (u32, u32)) {
+    fn one<T: Copy>(v: &util::VArr<T>, a: u32, b: u32) {
+        util::clear(v.spot(a as usize), (b - a) as usize * std::mem::size_of::<T>());
+    }
+    macro_rules! clear { ($($n:literal $f:ident)*) => { $(one(&g.$f, a, b);)* } }
+    windowed! { clear }
+    one(&g.gbodies, a, b);
+    one(&g.kbodies, a, b);
+    one(&g.mac.defs, a, b);
+    one(&g.mac.list, a, b);
+    one(&g.mac.scopes, a, b);
+}
+/// The end of the rows that are given out.
+pub fn last_row() -> u32 {
+    NEXT.lock().unwrap().0 as u32
+}
+/// The crate with window `no`, if it was ever read.
+pub fn version(no: u16) -> Option<&'static G> {
+    CRATE[no as usize].get().copied()
+}
 /// The ground is there: nothing is added to what it has.
 fn settle(g: &'static G) {
     macro_rules! lens { ($($n:literal $f:ident)*) => { $(shared::set_ground_len($n, g.$f.len());)* } }
@@ -228,9 +253,7 @@ pub fn tables(old: &G, new: &mut G) {
     macro_rules! same { ($($f:ident)*) => { $(new.$f = old.$f.shared();)* } }
     same! { tys tylist gp lay appoff offs lxi lxs shapes clos tsym patsym insts pbatch kinsts objs gbodies kbodies type_at
     arena made calls objcode }
-    macro_rules! one { ($($f:ident)*) => { $(new.$f = old.$f;)* } }
-    one! { tymap shapemap instmap reading wbodies wclos kmap klock cbodies cnums objlock strs vtabs fnobjs lists codes cells unsure paths recs
-    asm_statics taken located done }
+    new.lists = old.lists;
     // Lists by kinds of types are not kept yet when crates come side by side: long lists are read from end to end.
     new.crowds.limits = (u32::MAX, u32::MAX);
 }
@@ -342,6 +365,8 @@ pub fn finish(g: &'static G, id: u64) {
         renamed: g.mac.renamed.iter().filter(|x| x.1 == *g.root).copied().collect(),
         files: g.files.old.last().copied().filter(|l| g.mine(l.first())),
         macros: *g.mac.procs,
+        ends: [g.fns.len() as u32, g.consts.len() as u32],
+        later: Default::default(),
         declared: g.own_declared(),
         aliases: (g.base.traits..g.traits.len() as u32)
             .filter(|t| g.traits[*t as usize].is_alias())
@@ -568,6 +593,10 @@ struct Project {
     began: Mutex<std::time::Instant>,
     /// Microseconds: the start, and when the last front end, check of bodies and program were done.
     times: [AtomicUsize; 4],
+    /// What the last build said that has changed something, if one since then has failed before that.
+    before: Mutex<Option<i32>>,
+    /// Versions of crates, by window, and closures that nobody needs any more: see `bury.rs`.
+    dead: Mutex<(HashSet<u16>, HashSet<u32>)>,
 }
 impl Project {
     /// The libraries that call `i` names: name and call; and its crates of macros.
@@ -650,8 +679,23 @@ pub fn sees(no: u16) -> Sees {
     SEES[no as usize].get().unwrap().clone()
 }
 
+/// Threads come to readers of hundreds of crates one after the other: what one gives back the next one takes, without
+/// asking the system each time.
+fn keep_memory() {
+    crate::heap::share();
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        extern "C" {
+            fn mallopt(what: i32, value: i32) -> i32;
+        }
+        mallopt(-1, i32::MAX); // M_TRIM_THRESHOLD
+        mallopt(-3, 32 << 20); // M_MMAP_THRESHOLD, no more is allowed
+    }
+}
+
 /// Reads all libraries of the file, and compiles the program `o` with them.
 pub fn run(path: &str, o: &opts::Opts, world: bool) -> i32 {
+    keep_memory();
     let mut all = calls(path, world);
     let start = std::time::Instant::now();
     let own = Call {
@@ -783,7 +827,7 @@ impl Project {
     }
     /// If the files `l` of library `i` have changed only within bodies of fns, puts these in place: see edits.rs. Not
     /// if a macro or a build script has it: what these do may be different now. `programs`: all that use it.
-    fn new_bodies(&self, i: usize, l: Vec<(usize, Option<Vec<u8>>)>, programs: &[usize]) -> bool {
+    fn new_bodies(&self, i: usize, l: &[(usize, Option<Vec<u8>>)], programs: &[usize]) -> bool {
         let g = self.table(i);
         if g.lenient.on {
             return false;
@@ -811,9 +855,109 @@ impl Project {
         let programs: Vec<&'static G> = programs.iter().map(|p| self.table(*p)).collect();
         let names = g.syms.count();
         programs.iter().chain([&g]).for_each(|g| *g.nsym.get_mut() = names);
-        crate::edits::forget(g, &edit);
+        crate::edits::forget(g, &edit, &mut self.dead.lock().unwrap().1);
         self.fns[i].lock().unwrap().extend(edit.fns);
         true
+    }
+    /// Puts fns in place that have come, gone or changed in library `i`, and says what has to be done for the crates
+    /// above it. `changed`: its files with another text. `None`: this cannot be done in part. An error is told, and
+    /// nothing has changed then.
+    fn new_items(
+        &self,
+        i: usize,
+        changed: &[(usize, Option<Vec<u8>>)],
+        users: &std::collections::BTreeSet<usize>,
+        due: &mut [Need],
+    ) -> Option<Result<(), Stop>> {
+        let g = self.table(i);
+        if g.lenient.on {
+            return None;
+        }
+        // By itself, in other rows, up to its signatures.
+        let (no, first) = (self.done[i].load(Relaxed), self.first[i].load(Relaxed));
+        let rows = shared::rows_used(no);
+        let window = take_windows(rows + rows / 4 + 1024).ok()?;
+        let stamps = std::mem::take(&mut *self.files[i].lock().unwrap());
+        self.first[i].store(window, Relaxed);
+        let read = self.compile(i, true);
+        let other = self.done[i].swap(no, Relaxed);
+        self.first[i].store(first, Relaxed);
+        let mut new = std::mem::replace(&mut *self.files[i].lock().unwrap(), stamps);
+        // Nobody else will ever see these.
+        self.dead.lock().unwrap().0.extend(window..window + GOES as u16);
+        if let Err(e) = read {
+            return Some(Err(e));
+        }
+        let s = CRATE[other as usize].get().unwrap();
+        let path = |k: usize| {
+            let files = self.files[i].lock().unwrap();
+            let l = g.files.list().into_iter().map(|f| f.path);
+            l.into_iter().find(|p| real(Some(self.all[i].env), p) == files[k].path)
+        };
+        let l: Option<Vec<_>> = changed
+            .iter()
+            .map(|(k, text)| crate::items::plan(g, s, path(*k)?, text.as_ref()?))
+            .collect();
+        let l = l?;
+        if s.lenient.on || !crate::items::fits(g, s, &l) {
+            return None;
+        }
+        // From here on it is certain. The text to compare with the next time is that of `g`.
+        {
+            let mut files = self.files[i].lock().unwrap();
+            for x in &mut new {
+                let k = files.iter().position(|f| f.path == x.path)?;
+                x.text = changed.iter().position(|c| c.0 == k).map_or(files[k].text, |n| l[n].text());
+            }
+            *files = new;
+        }
+        let mut edit = crate::edits::Edit::default();
+        let changed = crate::items::carry_out(g, s, left(g.win.no).unwrap(), l, &mut edit);
+        let above: Vec<(usize, &'static G)> = std::iter::once(&i)
+            .chain(users)
+            .filter(|k| self.all[**k].kind != Kind::Run && due[**k] != Need::All)
+            .map(|k| (*k, self.table(*k)))
+            .collect();
+        let names = g.syms.count();
+        above.iter().for_each(|x| *x.1.nsym.get_mut() = names);
+        let scan = crate::items::Scan::new(&changed, &above.iter().map(|x| x.1).collect::<Vec<_>>());
+        for (k, h) in above {
+            let is_lib = self.all[k].kind == Kind::Lib;
+            let found = match scan.look(h) {
+                crate::items::Found::In(l) => l,
+                crate::items::Found::All => {
+                    due[k] = Need::All;
+                    continue;
+                }
+            };
+            let mut edit = if k == i {
+                std::mem::take(&mut edit)
+            } else {
+                Default::default()
+            };
+            let mut fns: std::collections::BTreeSet<u32> = edit.fns.iter().chain(&found).copied().collect();
+            // Those that are gone have code too, and nobody checks them.
+            edit.fns = fns
+                .iter()
+                .chain(if k == i { &changed.gone[..] } else { &[] })
+                .copied()
+                .collect();
+            if k == i {
+                fns.extend(changed.new.iter().map(|x| x.0));
+            }
+            crate::edits::forget(h, &edit, &mut self.dead.lock().unwrap().1);
+            if !is_lib {
+                due[k] = due[k].max(if fns.is_empty() { Need::Link } else { Need::All });
+            } else if !fns.is_empty() {
+                due[k] = due[k].max(Need::Bodies);
+                self.fns[k].lock().unwrap().extend(fns);
+            }
+        }
+        // One that was wrong until now is checked no more.
+        self.fns[i].lock().unwrap().retain(|f| !changed.gone.contains(f));
+        crate::items::bury(g, &changed);
+        due[i] = due[i].max(Need::Bodies);
+        Some(Ok(()))
     }
     /// The calls that need each call, also through others.
     fn all_users(&self) -> Vec<std::collections::BTreeSet<usize>> {
@@ -833,15 +977,19 @@ impl Project {
     /// Builds again whatever has changed since the last time: these crates and all that need them. What `last` said,
     /// if nothing has.
     fn again(&'static self, last: i32) -> i32 {
+        // An error in a library that was read by itself is not in what is there.
+        let said = self.before.lock().unwrap().take().unwrap_or(last);
         let start = std::time::Instant::now();
         let n = self.all.len();
         let users = self.all_users();
-        let mut due = vec![Need::Nothing; n];
+        // What did not come to its end has to be done in any case.
+        let mut due = self.due.lock().unwrap().clone();
+        for (d, ended) in due.iter_mut().zip(&self.ended) {
+            if ended.load(Relaxed) {
+                *d = Need::Nothing;
+            }
+        }
         for i in 0..n {
-            let ended = self.ended[i].load(Relaxed);
-            // What did not come to its end has to be done in any case.
-            let was = self.due.lock().unwrap()[i];
-            due[i] = due[i].max(if ended { Need::Nothing } else { was });
             if self.all[i].kind == Kind::Run {
                 continue;
             }
@@ -867,11 +1015,28 @@ impl Project {
                 let can = self.all[i].kind == Kind::Lib
                     && !*BY_CRATE.get_or_init(|| std::env::var_os("DERUST_BY_CRATE").is_some())
                     && programs.iter().all(|p| last(p) && self.done[*p].load(Relaxed) != 0);
-                due[i] = if can && self.new_bodies(i, l, &programs) {
-                    Need::Bodies
+                let above = &users[i];
+                if can && self.new_bodies(i, &l, &programs) {
+                    due[i] = Need::Bodies;
                 } else {
-                    Need::All
-                };
+                    let there = above
+                        .iter()
+                        .all(|k| self.all[*k].kind == Kind::Run || self.done[*k].load(Relaxed) != 0);
+                    match (can && there).then(|| self.new_items(i, &l, above, &mut due)).flatten() {
+                        Some(Ok(())) => {}
+                        Some(Err(e)) => {
+                            // What was due before is still.
+                            for k in (0..n).filter(|k| due[*k] != Need::Nothing) {
+                                self.ended[k].store(false, Relaxed);
+                            }
+                            *self.due.lock().unwrap() = due;
+                            *self.before.lock().unwrap() = Some(said);
+                            eprintln!("project: crate `{}` ({i}) failed: {e:?}", self.all[i].o.name);
+                            return 1;
+                        }
+                        None => due[i] = Need::All,
+                    }
+                }
             }
             for k in &users[i] {
                 due[*k] = match due[i] {
@@ -882,7 +1047,7 @@ impl Project {
             }
         }
         if due.iter().all(|d| *d == Need::Nothing) {
-            return last;
+            return said;
         }
         for i in (0..n).filter(|i| due[*i] != Need::Nothing) {
             self.ended[i].store(false, Relaxed);
@@ -890,6 +1055,11 @@ impl Project {
                 continue;
             }
             self.fns[i].lock().unwrap().clear();
+            // All that need it are done again too.
+            let old = self.done[i].load(Relaxed);
+            if old != 0 {
+                self.dead.lock().unwrap().0.insert(old);
+            }
             // What it had, if it ever was read, and room for more.
             let rows = match shared::rows_used(self.done[i].load(Relaxed)) {
                 0 => {
@@ -909,6 +1079,34 @@ impl Project {
         *self.due.lock().unwrap() = due;
         self.build(start)
     }
+    /// When all is said, and nobody waits: gives back what nobody needs any more.
+    fn tidy(&self) {
+        let start = std::time::Instant::now();
+        let is_there = |i: &usize| self.done[*i].load(Relaxed) != 0 && self.ended[*i].load(Relaxed);
+        let Some(i) = (0..self.all.len()).find(|i| self.all[*i].kind == Kind::Lib && is_there(i)) else {
+            return;
+        };
+        let (dead, closures) = std::mem::take(&mut *self.dead.lock().unwrap());
+        let g = self.table(i);
+        crate::bury::bury(g, &dead, closures);
+        drive::sweep(g, &self.all[i].o);
+        crate::bury::close_up(g);
+        if std::env::var_os("PROJECT_LOG").is_some() {
+            let [ir, needed, empty] = crate::ir::filled(g);
+            let [code, free] = shared::code_kept();
+            eprintln!(
+                "log tidied in {:.2?}: {} versions; IR {ir} MB, {needed} needed, {empty} empty; code {code} MB, {free} \
+                    free, {} buffers; {} instances, {} types, {} closures, {} rows",
+                start.elapsed(),
+                dead.len(),
+                g.codes.count(),
+                g.insts.len(),
+                g.tys.len(),
+                g.clos.len(),
+                NEXT.lock().unwrap().0
+            );
+        }
+    }
     /// Waits for lines on the standard input. `build`: see `again`; the answer is a line `built`, the exit code and
     /// milliseconds. Ends with the input.
     fn serve(&'static self, mut last: i32) -> i32 {
@@ -922,6 +1120,7 @@ impl Project {
                     last = self.again(last);
                     opts::end_of_report();
                     println!("built {last} {:.2}", start.elapsed().as_secs_f64() * 1e3);
+                    self.tidy();
                     if last == AGAIN {
                         pm::end();
                         return last;
@@ -1171,6 +1370,8 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
         files: all.iter().map(|_| Default::default()).collect(),
         ended: all.iter().map(|_| Default::default()).collect(),
         due: Mutex::new(vec![Need::All; all.len()]),
+        before: Mutex::new(None),
+        dead: Default::default(),
         fns: all.iter().map(|_| Default::default()).collect(),
         first,
         began: Mutex::new(std::time::Instant::now()),

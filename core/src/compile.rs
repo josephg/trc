@@ -506,6 +506,11 @@ fn fresh<T: Copy>(job: &Job, cap: usize) -> VArr<T> {
     VArr::new(if job.prev.is_some() { 1 } else { cap })
 }
 
+/// Something that all crates of a project share: only the first one makes it.
+fn of_all<T: Copy + Default>(job: &Job, f: impl Fn(&G) -> T) -> T {
+    job.prev.map_or_else(T::default, f)
+}
+
 /// The tables of the crate, all of them empty. `threads`: that will read it.
 fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Free, threads: usize) -> &'static G {
     let (o, target) = (job.o, job.o.target);
@@ -535,14 +540,14 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         lists: (project::on() && job.prev.is_none()).then(project::lists),
         env: job.env,
         only_lib: job.only_lib,
-        codes: Default::default(),
+        codes: of_all(job, |g| g.codes),
         made: fresh(job, if project::on() { 1 << 26 } else { 1 }),
         calls: fresh(job, if project::on() { 1 << 30 } else { 1 }),
         objcode: fresh(job, if project::on() { 1 << 24 } else { 1 }),
         numbers: Default::default(),
-        taken: Default::default(),
+        taken: of_all(job, |g| g.taken),
         lined: Default::default(),
-        located: Default::default(),
+        located: of_all(job, |g| g.located),
         own_cells: Default::default(),
         late_drops: false.into(),
         allocs: Default::default(),
@@ -563,7 +568,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         } else {
             0
         },
-        done: Default::default(),
+        done: of_all(job, |g| g.done),
         nakeds: Default::default(),
         gathered: Default::default(),
         gathers: Default::default(),
@@ -598,10 +603,10 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         uses: Default::default(),
         oimpls: Default::default(),
         dumps: Default::default(),
-        asm_statics: Default::default(),
+        asm_statics: of_all(job, |g| g.asm_statics),
         entries: Default::default(),
         forced: Default::default(),
-        reading: Default::default(),
+        reading: of_all(job, |g| g.reading),
         weaks: Default::default(),
         marks: Default::default(),
         later: Default::default(),
@@ -611,7 +616,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         tys: fresh(job, LOCAL as usize),
         strict: Phase::new(false),
         said: Default::default(),
-        unsure: Default::default(),
+        unsure: of_all(job, |g| g.unsure),
         cmarks: Default::default(),
         stabs: Default::default(),
         lintat: Default::default(),
@@ -619,22 +624,22 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         lint: Phase::new(lint::Lints::of(job.win.no)),
         lay: fresh(job, LOCAL as usize),
         tylist: fresh(job, cap * 2),
-        tymap: Default::default(),
+        tymap: of_all(job, |g| g.tymap),
         gp: fresh(job, LOCAL as usize),
         appoff: fresh(job, LOCAL as usize),
         offs: fresh(job, 1 << 26),
         shapes: fresh(job, 1 << 24),
         dynuse: Default::default(),
         dynb: VArr::new(LOCAL as usize),
-        shapemap: Default::default(),
-        vtabs: Default::default(),
+        shapemap: of_all(job, |g| g.shapemap),
+        vtabs: of_all(job, |g| g.vtabs),
         lxi: fresh(job, LOCAL as usize),
         lxs: fresh(job, LOCAL as usize),
         insts: fresh(job, 1 << 26),
-        instmap: Default::default(),
+        instmap: of_all(job, |g| g.instmap),
         gbodies: fresh(job, cap),
-        wclos: Default::default(),
-        wbodies: Default::default(),
+        wclos: of_all(job, |g| g.wclos),
+        wbodies: of_all(job, |g| g.wbodies),
         arena: if job.prev.is_some() {
             VArr::new(1)
         } else if threads > 2 {
@@ -653,7 +658,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         tests: Default::default(),
         lates: Mutex::new(vec![]),
         seen: Default::default(),
-        fnobjs: Default::default(),
+        fnobjs: of_all(job, |g| g.fnobjs),
         modules: fresh(job, cap),
         globs: fresh(job, cap),
         fields: fresh(job, cap),
@@ -697,13 +702,13 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         adtb: Phase::new(false),
         wfs: false.into(),
         kinsts: fresh(job, 1 << 24),
-        kmap: Default::default(),
+        kmap: of_all(job, |g| g.kmap),
         declared: Default::default(),
-        cells: Default::default(),
-        klock: Default::default(),
+        cells: of_all(job, |g| g.cells),
+        klock: of_all(job, |g| g.klock),
         halt: false.into(),
-        cbodies: Default::default(),
-        cnums: Default::default(),
+        cbodies: of_all(job, |g| g.cbodies),
+        cnums: of_all(job, |g| g.cnums),
         kbodies: fresh(job, cap),
         sels: VArr::new(1 << 26),
         selmap: Default::default(),
@@ -719,8 +724,8 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         nds: VArr::new(LOCAL as usize),
         dtarget: [VArr::new(LOCAL as usize), VArr::new(LOCAL as usize)],
         objs: fresh(job, 1 << 24),
-        objlock: Default::default(),
-        strs: Default::default(),
+        objlock: of_all(job, |g| g.objlock),
+        strs: of_all(job, |g| g.strs),
         main: Phase::new(u32::MAX),
         start: Phase::new(NONE),
         nstr0: Phase::new(0),
@@ -752,8 +757,8 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         rt: o.routines,
         report: NONE.into(),
         lax: Default::default(),
-        paths: Default::default(),
-        recs: Default::default(),
+        paths: of_all(job, |g| g.paths),
+        recs: of_all(job, |g| g.recs),
         crates: Phase::new(vec![]),
         has_externs: Phase::new(false),
         e15: Phase::new((false, false)),
@@ -970,7 +975,7 @@ fn first_own(g: &G, job: &Job, at: image::Free) -> image::Base {
         kinsts: n(g.kinsts.len()),
         tok: at.toks as u32,
         // In a project the pieces of a crate lie between those of others: `G::mine` knows which are its own.
-        xtok: g.mac.xnext.0.load(Relaxed) as u32,
+        xtok: g.mac.mark(),
         dr: match job.prev {
             Some(_) => *g.mayd,
             None => job.base.as_ref().is_some_and(|b| b.drops()),

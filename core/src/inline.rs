@@ -69,10 +69,31 @@ pub struct Done {
 }
 impl Done {
     /// What was made of these is not right any more.
-    pub fn forget(&self, stale: &std::collections::HashSet<u32>) {
-        self.maps
-            .iter()
-            .for_each(|m| m.lock().unwrap().retain(|k, _| !stale.contains(&k.0)));
+    pub fn forget(&self, g: &G, is_stale: impl Fn(u32, Ty) -> bool) {
+        for m in &self.maps {
+            m.lock().unwrap().retain(|k, slot| {
+                let stale = is_stale(k.0, k.1);
+                if stale {
+                    let p = slot.load(Relaxed);
+                    if p > CIRCLE {
+                        give_back(g, p as *const Kept);
+                    }
+                    // `slot` has made it, and no thread is at work.
+                    drop(unsafe { Box::from_raw(*slot as *const AtomicUsize as *mut AtomicUsize) });
+                }
+                !stale
+            });
+        }
+    }
+    /// The places that have the address of a body.
+    pub fn owners(&self, f: &mut dyn FnMut(&mut usize)) {
+        for m in &self.maps {
+            for slot in m.lock().unwrap().values() {
+                let mut p = slot.load(Relaxed);
+                f(&mut p);
+                slot.store(p, Relaxed);
+            }
+        }
     }
     pub fn slot(&self, f: u32, t: Ty) -> &'static AtomicUsize {
         self.maps[(f ^ t.wrapping_mul(7)) as usize & 63]
@@ -1056,7 +1077,12 @@ impl Inl {
         // The first result counts.
         let r = match slot.compare_exchange(1, r, AcqRel, Acquire) {
             Ok(_) => r,
-            Err(p) => p,
+            Err(p) => {
+                if r > CIRCLE && crate::project::on() {
+                    give_back(g, r as *const Kept);
+                }
+                p
+            }
         };
         if r != RING || others.is_empty() {
             return r;

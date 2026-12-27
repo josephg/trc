@@ -412,6 +412,14 @@ pub fn answered(m: &Macro, place: u64) -> bool {
         .is_some_and(|l| l.contains_key(&(place, m.name, m.open)))
 }
 static ANSWERS: Mutex<Option<HashMap<Key, Arc<Made>>>> = Mutex::new(None);
+/// In a project: all names that macros called with `!` have ever written. Attributes and derives make items, which are
+/// looked at by themselves.
+static NAMED: Mutex<std::collections::BTreeSet<u32>> = Mutex::new(std::collections::BTreeSet::new());
+/// Has such a macro ever written one of these?
+pub fn have_named(names: &std::collections::HashSet<u32>) -> bool {
+    let l = NAMED.lock().unwrap_or_else(|e| e.into_inner());
+    names.iter().any(|n| l.contains(n))
+}
 fn held(l: &Slot) -> MutexGuard<'_, Option<Kid>> {
     l.lock().unwrap_or_else(|e| {
         let mut k = e.into_inner();
@@ -1206,6 +1214,10 @@ pub fn call(g: &G, m: &Macro, call: u32, a: &[u32], b: &[u32], place: u64, first
     SPENT[1].fetch_add(start.elapsed().as_micros() as u64, Relaxed);
     match r {
         Ok(r) => {
+            if kind == 2 && crate::project::on() {
+                let names = r.t.iter().filter(|t| matches!(*t & 63, k::IDENT | k::MACID)).map(|t| t >> 6);
+                NAMED.lock().unwrap_or_else(|e| e.into_inner()).extend(names);
+            }
             let r = Arc::new(r);
             ANSWERS
                 .lock()

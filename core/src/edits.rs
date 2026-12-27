@@ -7,7 +7,7 @@
 //!
 //! What cannot be done this way is `None` here, and the crate is compiled again as a whole. That is always right, so
 //! when in doubt it is done.
-use crate::{glob::*, lex::*, load, mac::opens, project::Left};
+use crate::{glob::*, ir, lex::*, load, mac::opens, project::Left, types::*};
 use std::collections::{BTreeMap, HashSet};
 
 /// What an edit has changed in a crate.
@@ -20,13 +20,13 @@ pub struct Edit {
 }
 /// How a file has changed, before anything is done about it.
 pub struct Plan {
-    old: &'static load::Cut,
-    new: &'static load::Cut,
+    pub old: &'static load::Cut,
+    pub new: &'static load::Cut,
     /// Tokens that are the same: from which old one on, which new one, and how many.
-    same: Vec<(u32, u32, u32)>,
-    fns: Vec<u32>,
+    pub same: Vec<(u32, u32, u32)>,
+    pub fns: Vec<u32>,
     /// All fns of the file, by where their body is in `old`.
-    all: Vec<(u32, u32)>,
+    pub all: Vec<(u32, u32)>,
 }
 
 impl Plan {
@@ -42,11 +42,14 @@ fn was_run(g: &G, f: u32) -> bool {
     l.contains_key(&(f, false)) || l.contains_key(&(f, true))
 }
 /// May the body of fn `n` be replaced? Not if others know more of it than its signature.
-fn is_plain(g: &G, n: u32) -> bool {
+pub fn is_plain(g: &G, n: u32) -> bool {
+    !g.fns[n as usize].inner && is_open(g, n)
+}
+/// May the body of fn `n` be read again, if its text is the same?
+pub fn is_open(g: &G, n: u32) -> bool {
     let f = &g.fns[n as usize];
     f.body != 0
         && !(f.konst && was_run(g, n))
-        && !f.inner
         && f.opaques == 0
         && !f.asyn
         && f.intr == 0
@@ -55,7 +58,7 @@ fn is_plain(g: &G, n: u32) -> bool {
         && g.tok(f.body) & 63 == k::LC
 }
 /// Are there items at the tokens `a..b`, a body, or may there be?
-fn has_items(g: &G, a: u32, b: u32) -> bool {
+pub fn has_items(g: &G, a: u32, b: u32) -> bool {
     let item = |w: u32| {
         matches!(
             w,
@@ -289,23 +292,123 @@ pub fn carry_out(g: &'static G, left: &'static Left, plan: Plan, edit: &mut Edit
     crate::places::follow(g, |q| q.wrapping_sub(old.base) < old.n || g.newest(q) != q);
 }
 
-/// Forgets what was made of the bodies in `edit`: their IR, and the code of all instances that have some of them in it.
-pub fn forget(g: &'static G, edit: &Edit) {
+/// `p`: an address of a body, or up to 2.
+pub fn give_back(g: &G, p: usize) {
+    if p > 2 {
+        ir::give_back(g, p as *const ir::Kept);
+    }
+}
+/// Gives back what was made of the bodies in `edit`: their IR, and the code of all instances that have some of them in
+/// it. No thread may be at work. Closures whose types nobody will ask for again go to `dead`.
+pub fn forget(g: &'static G, edit: &Edit, dead: &mut HashSet<u32>) {
+    if edit.fns.is_empty() && edit.moved.is_empty() {
+        return;
+    }
     for f in &edit.fns {
+        give_back(g, g.gbodies.raw_get(*f) as usize);
         g.gbodies.set(*f as usize, std::ptr::null());
         let mut l = g.wbodies.lock().unwrap();
         for k in 0..4 {
-            l.remove(&(f | k << 30));
+            if let Some(p) = l.remove(&(f | k << 30)) {
+                give_back(g, p.get().copied().unwrap_or(0));
+            }
         }
     }
-    // The closures in them have code of their own.
     let of: HashSet<u32> = edit.fns.iter().chain(&edit.moved).copied().collect();
-    let closures = (g.base.clos..g.clos.len() as u32).filter(|c| of.contains(&g.clos[*c as usize].own));
-    let stale = g.taken.with(of.iter().copied().chain(closures.map(|c| c | CLOF)));
-    for i in g.base.insts..g.insts.len() as u32 {
-        if stale.contains(&g.insts[i as usize].f) {
-            g.made.at(i as usize).state = 0;
+    let read: HashSet<u32> = edit.fns.iter().copied().collect();
+    // The closures in them have code of their own. Of a body that is read again these are others, with other types.
+    let mut closures = vec![];
+    for c in g.base.clos..g.clos.len() as u32 {
+        let x = g.clos.at(c as usize);
+        if of.contains(&x.own) {
+            closures.push(c | CLOF);
+        }
+        if read.contains(&x.own) && !x.kept.is_null() {
+            give_back(g, std::mem::replace(&mut x.kept, std::ptr::null()) as usize);
+            dead.insert(c);
         }
     }
-    g.done.iter().for_each(|d| d.forget(&stale));
+    let stale = g.taken.with(of.iter().copied().chain(closures));
+    drop_code(g, |f| stale.contains(&f), &Gone::default());
+}
+/// Forgets the code of all instances of fns that are `stale`, or for types that are `gone`.
+pub fn drop_code(g: &'static G, stale: impl Fn(u32) -> bool, gone: &Gone) {
+    for i in g.base.insts..g.insts.len() as u32 {
+        let m = g.made.at(i as usize);
+        let x = &g.insts[i as usize];
+        if m.state != 0 && (stale(x.f) || gone.has(x.args)) {
+            m.state = 0;
+        }
+    }
+    g.done.iter().for_each(|d| d.forget(g, |f, t| stale(f) || gone.has(t)));
+}
+
+/// The types in which something occurs that is no more.
+#[derive(Default)]
+pub struct Gone(Vec<bool>);
+impl Gone {
+    /// Closures by number, and versions of crates.
+    pub fn new(g: &G, closures: &HashSet<u32>, crates: &HashSet<u16>) -> Self {
+        // A type comes after those that it consists of.
+        let n = g.tys.len();
+        let mut l = vec![false; n];
+        let row = |i: u32| !crates.is_empty() && crates.contains(&crate::shared::crate_of_row(i));
+        for t in 0..n {
+            let of = |t: Ty| l.get((t & BASE) as usize).is_some_and(|x| *x);
+            let list = |a: u32, n: u32| g.tylist.slice(a as usize, n as usize).iter().any(|e| of(*e));
+            l[t] = match g.tys[t] {
+                Tk::Closure(c, a) => closures.contains(&c) || of(a),
+                Tk::Array(e, n) => of(e) || n >= LEN && of(n & !LEN),
+                Tk::FnPtr(a, b) => of(a) || of(b),
+                Tk::Dyn(d, a, b) => of(a) || of(b) || g.shape(d).0 != NONE && row(g.shape(d).0),
+                Tk::Slice(e) | Tk::Ptr(e) => of(e),
+                Tk::FnDef(f, e) => f >= NBF && row(f) || of(e),
+                Tk::Proj(i, e) => row(i) || of(e),
+                Tk::Struct(a) | Tk::Enum(a) => row(a),
+                Tk::App(a, i, n) => row(a) || list(i, n),
+                Tk::Tuple(i, n) => list(i, n),
+                _ => false,
+            };
+        }
+        Gone(l)
+    }
+    fn has(&self, t: Ty) -> bool {
+        !self.0.is_empty() && self.0.get((t & BASE) as usize).is_some_and(|x| *x)
+    }
+}
+
+/// Gives back the buffers in which no code is that somebody may need. Where little is left, it is forgotten too, and
+/// made again elsewhere if it is asked for: up to so many bytes each time.
+pub fn sweep<C: crate::cg::Gen + 'static>(g: &'static G) {
+    const AGAIN: usize = 128 << 10;
+    let first = g.old.parts.len() + 1;
+    let n = g.codes.count();
+    // Bytes that are needed, and instances.
+    let mut left = vec![(0usize, 0u32); n];
+    let here = (g.base.insts as usize..g.insts.len()).filter(|i| g.made.raw_get(*i as u32).state == 2);
+    for i in here.clone() {
+        let b = &g.pbatch[i];
+        let x = &mut left[b.worker as usize];
+        *x = (x.0 + b.size(), x.1 + 1);
+    }
+    let mut again = 0;
+    let few: Vec<bool> = (0..n)
+        .map(|i| {
+            let few = i >= first
+                && g.codes.is_sealed(i)
+                && left[i].1 != 0
+                && left[i].0 * 4 < g.codes.all::<C>()[i].code().n
+                && again + left[i].0 <= AGAIN;
+            again += if few { left[i].0 } else { 0 };
+            few
+        })
+        .collect();
+    if again != 0 {
+        for i in here.filter(|i| few[g.pbatch[*i].worker as usize]) {
+            g.made.at(i).state = 0;
+        }
+    }
+    for i in (first..n).filter(|i| (left[*i].1 == 0 || few[*i]) && g.codes.is_sealed(*i)) {
+        g.codes.free::<C>(i);
+    }
 }

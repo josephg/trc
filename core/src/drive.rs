@@ -248,6 +248,15 @@ pub fn link_again(g: &'static G, o: &opts::Opts, threads: usize) -> Result<(), S
     }
 }
 
+/// See `edits::sweep`.
+pub fn sweep(g: &'static G, o: &opts::Opts) {
+    match o.target.arch {
+        target::Arch::Arm64 => crate::edits::sweep::<cg::Cg<arm64::Arm64>>(g),
+        target::Arch::X64 => crate::edits::sweep::<cg::Cg<x64::X64>>(g),
+        target::Arch::Wasm32 => crate::edits::sweep::<wasm::Wasm>(g),
+    }
+}
+
 fn once1(j: Job) -> Result<(), Stop> {
     match j.o.target.arch {
         target::Arch::Arm64 => compile::<cg::Cg<arm64::Arm64>>(j),

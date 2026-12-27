@@ -1469,7 +1469,9 @@ pub fn check(g: &G) {
         w.adt(x);
     }
     // Those of impls need the names there.
-    let (mut fset, mut cset) = (vec![0u64; g.fns.len() / 64 + 1], vec![0u64; g.consts.len() / 64 + 1]);
+    // From the first of this crate on: rows of a project begin anywhere.
+    let (f0, c0) = (g.base.fns as usize, g.base.consts as usize);
+    let (mut fset, mut cset) = (vec![0u64; (g.fns.len() - f0) / 64 + 1], vec![0u64; (g.consts.len() - c0) / 64 + 1]);
     let mut owned = false;
     w.names.clear();
     for i in fns {
@@ -1479,7 +1481,7 @@ pub fn check(g: &G) {
         }
         if x.self_ty != NONE {
             owned = true;
-            fset[*i as usize / 64] |= 1 << (i % 64);
+            fset[(*i as usize - f0) / 64] |= 1 << ((*i as usize - f0) % 64);
         } else {
             w.module = x.module;
             w.func(x);
@@ -1489,7 +1491,7 @@ pub fn check(g: &G) {
         let x = &g.consts[*i as usize];
         if x.self_ty != NONE {
             owned = true;
-            cset[*i as usize / 64] |= 1 << (i % 64);
+            cset[(*i as usize - c0) / 64] |= 1 << ((*i as usize - c0) % 64);
         } else if x.tr == 0 {
             w.module = x.module;
             w.konst(x.tok, M::Any);
@@ -1506,17 +1508,12 @@ pub fn check(g: &G) {
         let head = im.get(k) == Some(&(i as u32));
         k += head as usize;
         let of = |x: Def| {
-            let (i, l) = (
-                di(x),
-                if dk(x) == d::FN {
-                    &fset
-                } else if dk(x) == d::CONST {
-                    &cset
-                } else {
-                    return false;
-                },
-            );
-            l[i / 64] >> (i % 64) & 1 != 0
+            let (first, l) = match dk(x) {
+                d::FN => (f0, &fset),
+                d::CONST => (c0, &cset),
+                _ => return false,
+            };
+            di(x).checked_sub(first).is_some_and(|i| l[i / 64] >> (i % 64) & 1 != 0)
         };
         if head {
             w.imp(x);
@@ -1602,7 +1599,12 @@ pub fn bodies(g: &G) {
         let named = |a: u32, b: u32| {
             (a..b).any(|p| g.tok(p) == n && (matches!(g.tok(p - 1), k::LT | k::COMMA) || g.tok(p - 1) & 63 == k::RB))
         };
-        let im = of.get(&f).copied().unwrap_or(0);
+        // One that came with an edit is not in the list of its impl.
+        let later = || {
+            let im = g.fns[f].imp.checked_sub(1 + g.base.impls)?;
+            Some(g.impls[im as usize].lt)
+        };
+        let im = of.get(&f).copied().or_else(later).unwrap_or(0);
         let sig = g.fns[f].sig;
         if let Some(p) = (b..q)
             .rev()

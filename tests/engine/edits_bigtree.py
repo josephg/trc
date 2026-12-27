@@ -18,3 +18,13 @@ EDITS+=[
  ('no constant can call what a const fn calls','http','src/status.rs','as_u16(&self) -> u16 {\n','as_u16(&self) -> u16 {\n        let _s = String::from("no");\n'),
  ('body of a const fn whose value is in a table','http','src/uri/path.rs','const fn build_path_map() -> [u8; 256] {\n','const fn build_path_map() -> [u8; 256] {\n    if true { return [1; 256]; }\n'),
 ]
+# Fns that come, go or change: core/src/items.rs.
+EDITS+=[
+ ('another signature, that means the same','http','src/status.rs','pub fn canonical_reason(&self) -> Option<&\'static str> {','pub fn canonical_reason<\'a>(&\'a self) -> Option<&\'static str> {'),
+ ('a type that is not there in a new signature','http','src/status.rs','impl StatusCode {\n','impl StatusCode {\n    pub fn new_one(&self) -> Nothing { 7 }\n'),
+ ('a new fn, and an old one that calls it','http','src/status.rs','pub fn is_success(&self) -> bool {\n','fn new_one(&self) -> bool { self.0.get() == 299 }\n    pub fn is_success(&self) -> bool {\n        if self.new_one() { return false; }\n'),
+ ('the same name twice','http','src/status.rs','impl StatusCode {\n','impl StatusCode {\n    pub fn is_success(&self) -> u32 { 7 }\n'),
+ ('a method has another name now, which others call','http','src/status.rs','pub fn canonical_reason(&self)','pub fn canonical_cause(&self)'),
+ ('a new method goes before that of a trait','http','src/status.rs','impl StatusCode {\n','impl StatusCode {\n    pub fn to_string(&self) -> String { String::from("status") }\n    pub fn clone(&self) -> StatusCode { *self }\n'),
+ ('a new generic fn, with a body that is wrong','http','src/status.rs','impl StatusCode {\n','impl StatusCode {\n    pub fn new_one<T: Clone>(&self, t: &T) -> (T, T) { (t.clone(), t) }\n'),
+]

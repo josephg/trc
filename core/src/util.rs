@@ -33,7 +33,10 @@ pub fn reserve(bytes: usize) -> *mut u8 {
         *l = (p, p + ALL);
     }
     l.0 += n;
-    MAPS.add((l.0 - n) | CUT, n);
+    // In a project hundreds of crates have a few dozen each, and all go with their block.
+    if !crate::project::on() {
+        MAPS.add(l.0 - n, n);
+    }
     (l.0 - n) as *mut u8
 }
 fn reserve_one(bytes: usize) -> *mut u8 {
@@ -292,6 +295,16 @@ pub fn hand_back(p: *mut u8, bytes: usize) {
         LENT.lock().unwrap().entry(n).or_default().push(p as usize);
     }
 }
+/// Gives back the whole pages in these bytes, which nobody will read again.
+pub fn clear<T>(p: *const T, bytes: usize) {
+    let (a, b) = ((p as usize).next_multiple_of(PAGE), (p as usize + bytes) & !(PAGE - 1));
+    #[cfg(target_os = "linux")]
+    if a < b {
+        unsafe { madvise(a as *mut c_void, b - a, 4) };
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (a, b);
+}
 /// What was reserved, for `give_back` and `let_go`. All of it has room: Linux allows a process no more than 65530
 /// mappings. The part that is not used costs nothing.
 static MAPS: Pieces<65536> = Pieces::new();
@@ -305,8 +318,6 @@ pub fn reserve_kept(bytes: usize) -> *mut u8 {
 }
 /// In the place where memory starts: it stays.
 const KEPT: usize = 1;
-/// The same: it is a part of one of `BLOCKS`.
-const CUT: usize = 2;
 /// The mappings that `reserve` cuts tables from.
 static BLOCKS: Pieces<1024> = Pieces::new();
 /// How many pieces of `MAPS` there are.
@@ -324,7 +335,7 @@ pub fn give_back(from: usize) {
         let (p, n) = (m.0.load(Relaxed), m.1.load(Relaxed));
         if p & KEPT == 0 {
             unsafe {
-                munmap((p & !CUT) as *mut c_void, n);
+                munmap(p as *mut c_void, n);
             }
             continue;
         }
@@ -464,11 +475,7 @@ extern "C" fn let_go() {
                 let (i, k) = (i % count, i / count);
                 let m = MAPS.list[..MAPS.len()].get(i).unwrap_or_else(|| &FILES.list[i - MAPS.len()]);
                 let (p, n) = (m.0.load(Relaxed), m.1.load(Relaxed));
-                if p & CUT != 0 && blocks() != 0 {
-                    DONE.fetch_add(1, Release);
-                    continue;
-                }
-                let p = p & !(KEPT | CUT);
+                let p = p & !KEPT;
                 let (at, end) = ((k * PIECE).min(n), if k == FRONT { n } else { ((k + 1) * PIECE).min(n) });
                 if at < end {
                     unsafe {
@@ -619,6 +626,9 @@ pub struct Spin<T>(AtomicUsize, UnsafeCell<T>);
 unsafe impl<T: Send> Sync for Spin<T> {}
 pub struct Held<'a, T>(&'a Spin<T>);
 impl<T> Spin<T> {
+    pub const fn of(x: T) -> Self {
+        Spin(AtomicUsize::new(0), UnsafeCell::new(x))
+    }
     #[inline]
     pub fn lock(&self) -> Held<'_, T> {
         let mut n = 0u32;
@@ -781,6 +791,10 @@ impl<T: Copy> VArr<T> {
     }
 }
 impl<T> VArr<T> {
+    /// Where the rows begin.
+    pub fn raw_start(&self) -> *const T {
+        self.ptr
+    }
     pub fn cap(&self) -> usize {
         self.cap
     }

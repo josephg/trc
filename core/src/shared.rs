@@ -133,6 +133,21 @@ pub fn names_of(no: u16) -> (*const NameSlot, usize) {
     (NAMES[no as usize].0.load(Acquire), NAMES[no as usize].1.load(Relaxed))
 }
 
+/// The crates whose names others may ask for.
+pub fn with_names() -> impl Iterator<Item = u16> {
+    (1..CRATES as u16).filter(|c| !NAMES[*c as usize].0.load(Relaxed).is_null())
+}
+/// Whatever stands for the value `old` in the names of crate `no` stands for `new` now. Nobody may read them meanwhile.
+pub fn means(no: u16, old: Def, new: Def) {
+    let (p, mask) = names_of(no);
+    for i in 0..=mask {
+        let e = unsafe { &mut *(p.add(i) as *mut NameSlot) };
+        if e.key != 0 && e.val == old {
+            e.val = new;
+        }
+    }
+}
+
 /// Which crates one can see, itself among them.
 #[derive(Default, Clone)]
 pub struct Sees {
@@ -310,6 +325,35 @@ pub fn add_window(w: Window) {
 pub fn crate_window(no: u16) -> &'static Window {
     unsafe { &*windows().add(no as usize) }
 }
+/// The end of the rows that crate `no` has filled in a table.
+pub fn rows_end(no: u16, table: usize) -> usize {
+    ends()[no as usize * TABLES + table].load(Relaxed)
+}
+/// Gives back the tokens of crate `no`, and what lies beside them.
+pub fn clear_pieces(g: &G, no: u16) {
+    let clear = |p: *const u32, i: usize| {
+        if !p.is_null() {
+            crate::util::clear(unsafe { p.add(i << PIECE) }, 4 << PIECE);
+        }
+    };
+    for i in (0..PIECES.len()).filter(|i| PIECES[*i].load(Relaxed) == no) {
+        clear(g.toks, i);
+        if i << PIECE >= crate::load::X0 as usize {
+            clear(*g.side, i);
+            clear(*g.sources, i);
+        } else {
+            clear(g.syms.places.1, i);
+        }
+    }
+}
+/// Nobody asks crate `no` for its names any more.
+pub fn forget_names(no: u16) {
+    let (p, mask) = names_of(no);
+    NAMES[no as usize].0.store(std::ptr::null_mut(), Relaxed);
+    if !p.is_null() {
+        crate::util::clear(p, (mask + 1) * std::mem::size_of::<NameSlot>());
+    }
+}
 /// How many rows the longest part of a table has that crate `no` has filled; 0 for none.
 pub fn rows_used(no: u16) -> usize {
     let first = crate_window(no).rows.0 as usize;
@@ -334,6 +378,8 @@ pub fn set_ground_len(table: u8, n: usize) {
 pub struct Codes {
     list: AtomicUsize,
     n: AtomicUsize,
+    /// Numbers of buffers that were given back.
+    empty: Mutex<Vec<usize>>,
     sealed: Vec<std::sync::atomic::AtomicBool>,
 }
 const BUFFERS: usize = 1 << 16;
@@ -342,6 +388,7 @@ impl Default for Codes {
         Codes {
             list: AtomicUsize::new(0),
             n: AtomicUsize::new(0),
+            empty: Default::default(),
             sealed: (0..BUFFERS).map(|_| Default::default()).collect(),
         }
     }
@@ -360,6 +407,9 @@ impl Codes {
     }
     /// The place of a buffer that is begun now.
     pub fn place(&self) -> usize {
+        if let Some(i) = self.empty.lock().unwrap().pop() {
+            return i;
+        }
         let i = self.n.fetch_add(1, AcqRel);
         if i >= BUFFERS {
             fail(0, "the project is too big: too many pieces of machine code");
@@ -370,6 +420,17 @@ impl Codes {
         c.settle();
         unsafe { self.list::<C>().add(i).write(c) };
         self.sealed[i].store(true, Release);
+    }
+    /// Nobody needs the code in buffer `i` any more.
+    pub fn free<C: crate::cg::Gen>(&self, i: usize) {
+        self.sealed[i].store(false, Release);
+        let c = unsafe { self.list::<C>().add(i).read() };
+        free_code(c.code().p, c.code().n);
+        drop(c);
+        self.empty.lock().unwrap().push(i);
+    }
+    pub fn count(&self) -> usize {
+        self.n.load(Acquire)
     }
     pub fn is_sealed(&self, i: usize) -> bool {
         self.sealed[i].load(Acquire)
@@ -406,6 +467,15 @@ impl Taken {
             l.push(by);
         }
     }
+    /// Forgets those that are `gone`.
+    pub fn forget(&self, gone: impl Fn(u32) -> bool) {
+        for l in &self.by {
+            l.lock().unwrap().retain(|f, by| {
+                by.retain(|x| !gone(*x));
+                !gone(*f) && !by.is_empty()
+            });
+        }
+    }
     /// Those in `l`, and all whose code depends on them.
     pub fn with(&self, l: impl Iterator<Item = u32>) -> std::collections::HashSet<u32> {
         let mut all: std::collections::HashSet<u32> = l.collect();
@@ -421,13 +491,38 @@ impl Taken {
     }
 }
 
-/// Keeps a piece of machine code as long as the process lives.
+/// Where machine code is that others use: the memory, how much of it was ever used, and what of that is free, by place.
+struct Kept {
+    p: usize,
+    used: usize,
+    free: std::collections::BTreeMap<usize, usize>,
+}
+static KEPT: Mutex<Kept> = Mutex::new(Kept { p: 0, used: 0, free: std::collections::BTreeMap::new() });
+/// Keeps a piece of machine code until `free_code`.
 pub fn keep_code(b: &[u8]) -> *mut u8 {
-    static AT: std::sync::OnceLock<(usize, AtomicUsize)> = std::sync::OnceLock::new();
     const ROOM: usize = 4 << 30;
-    let (p, at) = AT.get_or_init(|| (reserve(ROOM) as usize, AtomicUsize::new(0)));
     let n = b.len().next_multiple_of(64);
-    let i = at.fetch_add(n, Relaxed);
+    let (p, i) = {
+        let mut k = KEPT.lock().unwrap();
+        if k.p == 0 {
+            k.p = reserve(ROOM) as usize;
+        }
+        // The first that is large enough.
+        let i = match k.free.iter().find(|x| *x.1 >= n).map(|x| (*x.0, *x.1)).filter(|_| n != 0) {
+            Some((i, size)) => {
+                k.free.remove(&i);
+                if size > n {
+                    k.free.insert(i + n, size - n);
+                }
+                i
+            }
+            None => {
+                k.used += n;
+                k.used - n
+            }
+        };
+        (k.p, i)
+    };
     if i + n > ROOM {
         fail(0, "the project is too big: too much machine code");
     }
@@ -436,4 +531,26 @@ pub fn keep_code(b: &[u8]) -> *mut u8 {
         std::ptr::copy_nonoverlapping(b.as_ptr(), to, b.len());
         to
     }
+}
+/// How many MB of machine code there were at most, and how much room is free there.
+pub fn code_kept() -> [usize; 2] {
+    let k = KEPT.lock().unwrap();
+    [k.used >> 20, k.free.values().sum::<usize>() >> 20]
+}
+/// Gives back what `keep_code` has returned for `n` bytes.
+fn free_code(p: *mut u8, n: usize) {
+    let mut n = n.next_multiple_of(64);
+    let mut k = KEPT.lock().unwrap();
+    // The code of an image is elsewhere.
+    let Some(mut i) = (p as usize).checked_sub(k.p).filter(|i| n != 0 && *i < k.used) else {
+        return;
+    };
+    if let Some(m) = k.free.remove(&(i + n)) {
+        n += m;
+    }
+    if let Some((a, m)) = k.free.range(..i).next_back().map(|x| (*x.0, *x.1)).filter(|x| x.0 + x.1 == i) {
+        k.free.remove(&a);
+        (i, n) = (a, m + n);
+    }
+    k.free.insert(i, n);
 }

@@ -4,6 +4,13 @@ use crate::{
     glob::{FL, KF16, KF32},
     lines::{Notes, NO_NOTES},
 };
+use std::{
+    collections::BTreeMap,
+    sync::{
+        atomic::{AtomicU32, Ordering::*},
+        Mutex,
+    },
+};
 pub type Ref = u32;
 pub const NOREF: Ref = u32::MAX;
 pub const TMP: u32 = 0;
@@ -416,6 +423,172 @@ impl Ir<'_> {
         self.cost / ((self.picks >> 16) + 1)
     }
 }
+/// Of the arena each thread fills a part of its own, so that their page faults do not meet.
+const PART: usize = 16 << 10;
+/// In a project, of each part how many words others still need, those in front of a body included. The thread that
+/// fills it counts as one.
+static NEEDED: [AtomicU32; (1 << 31) / PART] = [const { AtomicU32::new(0) }; (1 << 31) / PART];
+/// Parts that nobody needs any more: by how many there are side by side, the numbers of the first ones.
+static EMPTY: Mutex<BTreeMap<usize, Vec<usize>>> = Mutex::new(BTreeMap::new());
+/// Counts what `close_up` has done: whoever had a part before that has none any more.
+static MOVED: AtomicU32 = AtomicU32::new(0);
+/// `n` words of the arena, for good or until `give_back`.
+pub fn room(g: &crate::glob::G, n: usize) -> *mut u64 {
+    // In which arena, for which compilation: a thread may go from one to another.
+    thread_local!(static ROOM: std::cell::Cell<(usize, *mut u64, usize)> = const {
+        std::cell::Cell::new((0, std::ptr::null_mut(), 0))
+    });
+    let shared = g.win.no != 0 || crate::project::on();
+    let whose = if shared {
+        usize::MAX - MOVED.load(Relaxed) as usize
+    } else {
+        g.id
+    };
+    // One more, for how many there are.
+    let n = n + shared as usize;
+    let empty = |parts: usize| EMPTY.lock().unwrap().get_mut(&parts).and_then(|l| l.pop());
+    let at = |i: usize| unsafe { g.arena.raw().add(i * PART) };
+    if shared && n > PART {
+        // It stands alone.
+        let parts = n.div_ceil(PART);
+        let p = empty(parts).map_or_else(|| g.arena.alloc(parts * PART), at);
+        needed(g, p).fetch_add(n as u32, Relaxed);
+        return unsafe {
+            p.write(n as u64);
+            p.add(1)
+        };
+    }
+    let (p, left) = match ROOM.get() {
+        r if r.0 == whose && r.2 >= n => (r.1, r.2),
+        r => {
+            let n = n.max(PART);
+            let p = shared.then(|| empty(1)).flatten().map(at).unwrap_or_else(|| {
+                let p = g.arena.alloc(n);
+                crate::util::soon_used(p as *mut u8, n * 8);
+                p
+            });
+            if shared {
+                needed(g, p).fetch_add(1, Relaxed);
+                if r.0 == whose {
+                    // `r.1` may be at the end of its part.
+                    done_with(g, unsafe { r.1.sub(1) }, 1);
+                }
+            }
+            (p, n)
+        }
+    };
+    ROOM.set((whose, unsafe { p.add(n) }, left - n));
+    if !shared {
+        return p;
+    }
+    needed(g, p).fetch_add(n as u32, Relaxed);
+    unsafe {
+        p.write(n as u64);
+        p.add(1)
+    }
+}
+fn needed(g: &crate::glob::G, p: *mut u64) -> &'static AtomicU32 {
+    &NEEDED[unsafe { p.offset_from(g.arena.raw()) } as usize / PART]
+}
+fn done_with(g: &crate::glob::G, p: *mut u64, n: u32) {
+    let count = needed(g, p);
+    if count.fetch_sub(n, AcqRel) == n {
+        let i = unsafe { p.offset_from(g.arena.raw()) } as usize / PART;
+        EMPTY.lock().unwrap().entry((n as usize).div_ceil(PART)).or_default().push(i);
+    }
+}
+/// In the word in front of a body, beside its size: its notes are for it alone.
+const NOTED: u64 = 1 << 32;
+/// How many MB of the arena are in use and needed, and in empty parts.
+pub fn filled(g: &crate::glob::G) -> [usize; 3] {
+    let n = g.arena.len().div_ceil(PART);
+    let words: usize = NEEDED[..n].iter().map(|x| x.load(Relaxed) as usize).sum();
+    let empty: usize = EMPTY.lock().unwrap().iter().map(|(k, l)| k * l.len()).sum();
+    [n * PART, words, empty * PART].map(|x| x >> 17)
+}
+/// Nobody will read this body any more; only in a project.
+pub fn give_back(g: &crate::glob::G, k: *const Kept) {
+    unsafe {
+        let p = (k as *mut u64).sub(1);
+        if *p & NOTED != 0 {
+            drop(Box::from_raw((*k).notes as *const Notes as *mut Notes));
+        }
+        done_with(g, p, *p as u32);
+    }
+}
+/// Puts bodies that are alone in their parts side by side, and gives the memory of all other parts back. `owners` calls
+/// what it is given with each place that has the address of a body, or up to 4. All others are gone after that. No
+/// thread may be at work.
+pub fn close_up(g: &crate::glob::G, mut owners: impl FnMut(&mut dyn FnMut(&mut usize))) {
+    const HEAD: usize = std::mem::size_of::<Kept>() / 8;
+    let start = g.arena.raw();
+    let at = |k: usize| unsafe { (k as *const u64).sub(1).offset_from(start) } as usize;
+    let n = g.arena.len().div_ceil(PART);
+    MOVED.fetch_add(1, Relaxed);
+    let mut needed = vec![0u32; n];
+    owners(&mut |k| {
+        if *k > 4 {
+            needed[at(*k) / PART] += unsafe { *start.add(at(*k)) } as u32;
+        }
+    });
+    // Those that are to be emptied, and the parts that take what is in them.
+    let few: Vec<bool> = needed.iter().map(|x| *x != 0 && *x as usize * 4 < PART * 3).collect();
+    let mut free: Vec<usize> = vec![];
+    let mut i = 0;
+    while i < n {
+        // A body that is longer than a part has those behind it too.
+        let long = (needed[i] as usize).div_ceil(PART).max(1);
+        if needed[i] == 0 {
+            free.push(i);
+        }
+        i += long;
+    }
+    free.reverse();
+    let (mut to, mut left) = (0, 0);
+    owners(&mut |k| {
+        if *k <= 4 || !few[at(*k) / PART] {
+            return;
+        }
+        let from = at(*k);
+        let words = unsafe { *start.add(from) } as u32 as usize;
+        if left < words {
+            // None is left if all are nearly full: then it stays where it is.
+            let Some(i) = free.pop() else { return };
+            (to, left) = (i * PART, PART);
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(start.add(from), start.add(to), words);
+            // Its lists lie behind it, but for those that an image has.
+            let old = start.add(from) as usize..start.add(from + words) as usize;
+            for w in std::slice::from_raw_parts_mut(start.add(to + 1), HEAD) {
+                if old.contains(&(*w as usize)) {
+                    *w = *w - old.start as u64 + start.add(to) as u64;
+                }
+            }
+            *k = start.add(to + 1) as usize;
+        }
+        needed[to / PART] += words as u32;
+        needed[from / PART] -= words as u32;
+        (to, left) = (to + words, left - words);
+    });
+    let mut empty = vec![];
+    let mut i = 0;
+    while i < n {
+        let long = (needed[i] as usize).div_ceil(PART).max(1);
+        if needed[i] == 0 {
+            empty.push(i);
+            crate::util::clear(unsafe { start.add(i * PART) }, PART * 8);
+        }
+        for k in i..(i + long).min(n) {
+            NEEDED[k].store(0, Relaxed);
+        }
+        NEEDED[i].store(needed[i], Relaxed);
+        i += long;
+    }
+    let mut l = EMPTY.lock().unwrap();
+    l.clear();
+    l.insert(1, empty);
+}
 /// Copies a list to `*p`, which has room for it, and moves `*p` past it.
 #[inline]
 fn keep<T: Copy>(p: &mut *mut u64, v: &[T]) -> &'static [T] {
@@ -615,23 +788,7 @@ impl Body {
             + words(&self.due)
             + words(&self.nodes)
             + words(&self.open.borrow());
-        // Each thread fills a part of its own, so that their page faults do not meet.
-        const PART: usize = 16 << 10;
-        // In which arena, for which compilation: a thread may go from one to another.
-        thread_local!(static ROOM: std::cell::Cell<(usize, *mut u64, usize)> = const {
-            std::cell::Cell::new((0, std::ptr::null_mut(), 0))
-        });
-        let whose = if g.win.no == 0 { g.id } else { usize::MAX };
-        let (k, left) = match ROOM.get() {
-            r if r.0 == whose && r.2 >= n => (r.1, r.2),
-            _ => {
-                let n = n.max(PART);
-                let p = g.arena.alloc(n);
-                crate::util::soon_used(p as *mut u8, n * 8);
-                (p, n)
-            }
-        };
-        ROOM.set((whose, unsafe { k.add(n) }, left - n));
+        let k = room(g, n);
         let mut q = unsafe { k.add(head) };
         let p = &mut q;
         let r = Kept {
@@ -678,6 +835,9 @@ impl Body {
             picks: self.picks,
         };
         unsafe {
+            if crate::project::on() && !self.notes.lines.is_empty() {
+                *k.sub(1) |= NOTED;
+            }
             (k as *mut Kept).write(r);
         }
         k as *const Kept

@@ -603,6 +603,9 @@ pub const NOMAIN: u64 = 1 << 54;
 pub struct Shared {
     /// End of the token space that is taken, and of the part of it that holds items; the rest is private to one worker.
     pub xnext: One<Alone<AtomicUsize>>,
+    /// Where `mark` was called last: this crate gets nothing below that. In a project others give back what they have
+    /// taken before, at any time.
+    pub mark: AtomicUsize,
     /// How much of it this crate has taken.
     pub taken: AtomicUsize,
     /// Room that `in_body` had for its last expansion, from where to where: it needs none of it any more.
@@ -702,6 +705,7 @@ impl Shared {
             last: false.into(),
             entered: false.into(),
             xnext: One::new(Alone(AtomicUsize::new(X0 as usize))),
+            mark: AtomicUsize::new(0),
             taken: AtomicUsize::new(0),
             xitems: AtomicU32::new(0),
             top: AtomicU32::new(0),
@@ -3074,6 +3078,12 @@ impl Drop for X<'_> {
     }
 }
 impl Shared {
+    /// The end of the token space that is taken. What this crate makes from now on is behind it.
+    pub fn mark(&self) -> u32 {
+        let end = self.xnext.0.load(Relaxed);
+        self.mark.store(end, Relaxed);
+        end as u32
+    }
     /// Only with `DERUST_STRICT`: a piece, from its first place to its end, is no longer written to, or is from now on.
     /// Two that have the same places overwrite each other's tokens.
     fn hands_over(&self, old: (u32, u32), new: Option<(u32, u32)>, strict: bool) {
@@ -3318,7 +3328,11 @@ impl<'g> X<'g> {
         } else {
             size.next_multiple_of(1 << crate::shared::PIECE)
         };
-        let new = self.g.mac.xnext.0.fetch_add(size, Relaxed);
+        let mut new = self.g.mac.xnext.0.fetch_add(size, Relaxed);
+        while new < self.g.mac.mark.load(Relaxed) {
+            // It stays unused, with whoever had it.
+            new = self.g.mac.xnext.0.fetch_add(size, Relaxed);
+        }
         self.g.mac.taken.fetch_add(size, Relaxed);
         if no != 0 && new + size <= XMAX {
             crate::shared::note_pieces(no, new, size);
