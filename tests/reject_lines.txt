@@ -1,0 +1,3 @@
+Lines marked `//~ ERROR` for which we have no error yet, read by tests/reject.sh: file, line, kind, what rustc says there.
+tests/reject_bugs/temporary_under_star.rs:25 borrow checker: E0515 cannot return value referencing temporary value (a constant with a `Cell` behind an own `Deref`)
+tests/reject_core/31_deref_limit.rs:14 recursion limit: reached the recursion limit finding the struct tail for `Bottom`

@@ -44,7 +44,8 @@ impl Way {
 /// change begins later, at `from`.
 struct Borrow {
     at: u32,
-    /// The place is on the stack; and where it ends, if a borrow must not outlive that.
+    /// The place is on the stack, or what drops its variable may change it; and where that ends, if a borrow must not
+    /// outlive it.
     own: bool,
     dead: u32,
     of: u32,
@@ -476,7 +477,7 @@ impl Maker<'_, '_> {
             if let Some((of, to)) = me.made_by(e) {
                 k.borrows.push(Borrow {
                     at: i,
-                    own: me.on_stack(of),
+                    own: me.ends_with_variable(of),
                     dead: ALWAYS - 1,
                     of,
                     change: me.for_change(to),
@@ -500,7 +501,7 @@ impl Maker<'_, '_> {
                         if !self.forgotten(of) {
                             k.borrows.push(Borrow {
                                 at: i as u32 + 1,
-                                own: self.on_stack(of),
+                                own: self.ends_with_variable(of),
                                 dead: ALWAYS - 1,
                                 of,
                                 change,
@@ -1083,7 +1084,7 @@ impl Maker<'_, '_> {
                     }
                 }
             }
-            K::Set => {}
+            K::Set | K::Use => {}
             K::Told => {
                 if self.living(e.node) {
                     k.out.extend([self.root(e.node), self.outer(e.node)]);
@@ -1173,6 +1174,28 @@ impl Maker<'_, '_> {
         }
         matches!(self.nodes[n as usize].el, El::Var(_) | El::Value) && !self.fx.tl.forever.contains(&n)
             || self.nodes[n as usize].way & PASSING != 0
+    }
+    /// May the end of its variable change the place, though that is behind a pointer? As in `*v.0` if the type of `v`
+    /// has a destructor.
+    pub(super) fn drop_meets(&self, mut n: u32) -> bool {
+        let mut met = false;
+        while self.nodes[n as usize].par != NONE {
+            let x = &self.nodes[n as usize];
+            let up = self.ty(x.par);
+            match x.el {
+                El::Deref if self.pointer(up) => met = false,
+                El::Field(f) if f & PART == 0 && up != NONE && mods(up) == 0 => {
+                    met |= self.g.adt(up).is_some_and(|a| a.drop != 0)
+                }
+                _ => {}
+            }
+            n = x.par;
+        }
+        met && self.on_stack(n)
+    }
+    /// Must a borrow of the place end before its variable does?
+    pub(super) fn ends_with_variable(&self, n: u32) -> bool {
+        self.on_stack(n) || self.drop_meets(n)
     }
     /// Are there lifetimes in the type of the place?
     pub(super) fn living(&self, n: u32) -> bool {
