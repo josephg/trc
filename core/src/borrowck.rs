@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 /// Nothing passes that the checker cannot decide, and it is no error of the program: the compiler stops as with any
 /// other bug of its own.
-const UNDECIDED: &str = "internal compiler error: the borrow checker is undecided";
+pub(super) const UNDECIDED: &str = "internal compiler error: the borrow checker is undecided";
 
 /// How `G::bck` says what to do.
 pub const CHECK: u8 = 1;
@@ -165,7 +165,7 @@ impl Maker<'_, '_> {
                 format!(
                     "{} ({})",
                     self.name_of(e.node),
-                    if self.ty(e.node) == NONE {
+                    if self.ty(e.node) == Ty::NONE {
                         "?".into()
                     } else {
                         g.tyname(self.ty(e.node))
@@ -504,7 +504,7 @@ impl Maker<'_, '_> {
                 return matches!(x.el, El::Var(_)).then_some(n);
             }
             let up = self.nodes[x.par as usize].ty;
-            if x.el == El::Deref && up != NONE && mods(up) != 0 {
+            if x.el == El::Deref && up != Ty::NONE && mods(up) != 0 {
                 return None;
             }
             n = x.par;
@@ -526,7 +526,7 @@ impl Maker<'_, '_> {
             }
             if x.el == El::Deref {
                 let up = self.nodes[x.par as usize].ty;
-                if up == NONE {
+                if up == Ty::NONE {
                     return None;
                 }
                 if mods(up) != 0 {
@@ -607,14 +607,14 @@ impl Maker<'_, '_> {
             }
             let up = self.nodes[x.par as usize].ty;
             // What is not known is not an error.
-            if up == NONE {
+            if up == Ty::NONE {
                 return None;
             }
             match x.el {
                 El::Over => {
                     why = Some(if self.nodes[x.par as usize].el == El::Index {
                         let whole = self.nodes[self.nodes[x.par as usize].par as usize].ty;
-                        if whole == NONE {
+                        if whole == Ty::NONE {
                             "cannot move out of an index".into()
                         } else {
                             format!("cannot move out of index of `{}`", g.tyname(whole))
@@ -644,7 +644,7 @@ impl Maker<'_, '_> {
                 El::Field(_) if mods(up) == 0 && g.adt(up).is_some_and(|a| a.drop.is_some()) && !g.is_box(up) => {
                     why = Some(format!("cannot move out of type `{}`, which implements the `Drop` trait", g.tyname(up)))
                 }
-                El::Index | El::At(..) | El::Rest(_) | El::Tail(_) if mods(up) == 0 => match g.tys[up as usize] {
+                El::Index | El::At(..) | El::Rest(_) | El::Tail(_) if mods(up) == 0 => match g.tys[up] {
                     Tk::Slice(_) => why = Some(format!("cannot move out of type `{}`, a non-copy slice", g.tyname(up))),
                     Tk::Array(..) if x.el == El::Index => {
                         why = Some(format!("cannot move out of type `{}`, a non-copy array", g.tyname(up)))
@@ -670,7 +670,7 @@ impl Maker<'_, '_> {
             let x = &self.nodes[i as usize];
             let up = self.nodes[x.par as usize].ty;
             // Behind another reference it has nothing to do with the guard.
-            if x.el == El::Deref && (up == NONE || mods(up) != 0 && self.g.deref(up).0 != MUTREF) {
+            if x.el == El::Deref && (up == Ty::NONE || mods(up) != 0 && self.g.deref(up).0 != MUTREF) {
                 return None;
             }
             i = x.par;
@@ -928,7 +928,7 @@ impl Maker<'_, '_> {
             El::Field(f) if f & PART != 0 => format!(".{}", f & !PART),
             El::Field(f) => {
                 let name = g.fields[f as usize].name;
-                if self.nodes[x.par as usize].ty != NONE && name != 0 {
+                if self.nodes[x.par as usize].ty != Ty::NONE && name != 0 {
                     format!(".{}", g.name(name))
                 } else {
                     ".0".into()

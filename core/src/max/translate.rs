@@ -845,7 +845,7 @@ where
             return Err(NotYet("f16"));
         }
         if ins.op == op::CAST {
-            let from = self.cg.k(g, b, y);
+            let from = self.cg.k(g, b, Ty::of_bits(y));
             if from == KF16 {
                 return Err(NotYet("f16"));
             }
@@ -973,7 +973,7 @@ where
         let (g, b) = (self.g, self.b);
         rk(v) == TMP && b.insts[ri(v)].op == op::ACADDR && {
             let k = b.insts[ri(v)];
-            let o = crate::ceval::obj(g, crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, k.b)));
+            let o = crate::ceval::obj(g, crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, Ty::of_bits(k.b))));
             let o = g.ob(o as usize);
             o.unset.first().is_some_and(|r| *r == (0, o.bytes.len() as u32))
         }
@@ -983,7 +983,8 @@ where
         let ins = b.insts[i];
         let e = ins.a as usize;
         let l = g.layout(res(g, b.ltres, ins.ty));
-        let (by, val, n) = (b.extra[e + 1] as i32, b.extra[e + 2], g.flen(b.ltres, b.extra[e + 3], l.size));
+        let (by, val, n) =
+            (b.extra[e + 1] as i32, b.extra[e + 2], g.flen(b.ltres, Len::of_bits(b.extra[e + 3]), l.size));
         if l.size == 0 || n == 0 || self.is_unset(val) {
             return;
         }
@@ -1056,7 +1057,7 @@ where
                 continue;
             }
             let l = cross(b, i);
-            if b.locals.get(l).is_none_or(|l| l.ty != NONE) {
+            if b.locals.get(l).is_none_or(|l| l.ty != Ty::NONE) {
                 continue;
             }
             let t = match ins.op {
@@ -1075,7 +1076,7 @@ where
         }
         // Those that something else sets, too.
         for ins in b.insts.iter().filter(|i| i.op == op::SET) {
-            if b.locals[ins.a as usize].ty == NONE {
+            if b.locals[ins.a as usize].ty == Ty::NONE {
                 kept[ins.a as usize] = None;
             }
         }
@@ -1107,7 +1108,7 @@ where
             if l.end == 0 && l.weight == 0 && pair.is_none() && !asked[i] {
                 continue;
             }
-            let t = if l.ty == NONE {
+            let t = if l.ty == Ty::NONE {
                 None
             } else {
                 Some(res(g, b.ltres, l.ty))
@@ -1188,7 +1189,7 @@ where
         let mut incoming = vec![];
         for p in b.params {
             let l = &b.locals[(p & 0x3fff_ffff) as usize];
-            let k = if p >> 30 == PM_REG && l.ty == NONE {
+            let k = if p >> 30 == PM_REG && l.ty == Ty::NONE {
                 KPTR
             } else {
                 let t = res(g, b.ltres, l.ty);
@@ -1426,7 +1427,7 @@ where
                 self.set(i, Held::Value(v));
             }
             op::ACONST | op::ACADDR => {
-                let v = crate::ceval::inst(g, ConstId::at(ins.a), res(g, b.ltres, ins.b));
+                let v = crate::ceval::inst(g, ConstId::at(ins.a), res(g, b.ltres, Ty::of_bits(ins.b)));
                 if g.kinsts[v as usize].over {
                     self.panics(None, &[]);
                     self.is_dead = true;
@@ -1440,7 +1441,7 @@ where
                 }
             }
             op::FNADDR => {
-                let t = res(g, b.ltres, ins.b);
+                let t = res(g, b.ltres, Ty::of_bits(ins.b));
                 let v = if ins.a != 0 {
                     self.object(g.data_of(ins.a, t, self.cg.depth + 1))
                 } else {
@@ -1452,7 +1453,9 @@ where
             }
             op::PICK => {
                 let k = b.insts[ri(ins.a)];
-                let own = g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, k.b)) as usize].holds != 0;
+                let own = g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, Ty::of_bits(k.b))) as usize]
+                    .holds
+                    != 0;
                 let v = self.value(if own { ins.b } else { ins.a }, Type::I64);
                 self.set(i, Held::Value(v));
             }

@@ -190,7 +190,7 @@ impl W<'_> {
     fn list_of(&self, x: Def) -> Option<u32> {
         let g = self.g;
         Some(match dk(x) {
-            d::TYPE => g.adt(di(x) as u32).map_or(0, |a| a.lt),
+            d::TYPE => g.adt(x.ty()).map_or(0, |a| a.lt),
             d::ALIAS => g.aliases[AliasId::of(x)].lt,
             d::TRAIT => g.traits[TraitId::at(di(x) as u32)].lt,
             _ => return None,
@@ -825,11 +825,11 @@ impl W<'_> {
         let g = self.g;
         if f.nb > 1 && self.repeats(f.b0, f.nb as u32) {
             let pe = f.sig + self.t(f.sig).payload();
-            self.unclear(self.back(f.sig), g.find_where(pe), if f.body != 0 { f.body } else { self.semi(pe) });
+            self.unclear(self.back(f.sig), g.find_where(pe), if f.has_body() { f.body() } else { self.semi(pe) });
         }
         let a = self.back(f.sig);
         let pe = f.sig + self.t(f.sig).payload();
-        let end = if f.body != 0 { f.body } else { self.semi(pe) };
+        let end = if f.has_body() { f.body() } else { self.semi(pe) };
         // Most need no more than one look.
         let (mut q, mut some, mut life) = (a, false, false);
         loop {
@@ -866,7 +866,7 @@ impl W<'_> {
             self.generics(a);
         }
         self.asyn = f.asyn;
-        let ok = self.params(f.sig, f.body != 0 || !f.home.is_own() || f.cabi);
+        let ok = self.params(f.sig, f.has_body() || !f.home.is_own() || f.cabi);
         self.asyn = false;
         let w = match g.find_where(pe) {
             0 => end,
@@ -1176,7 +1176,7 @@ impl W<'_> {
         let g = self.g;
         let life = |q: u32| self.t(q).kind() == k::LIFE;
         let (a, pe) = (self.back(f.sig), f.sig + self.t(f.sig).payload());
-        let end = if f.body != 0 { f.body } else { self.semi(pe) };
+        let end = if f.has_body() { f.body() } else { self.semi(pe) };
         let wh = match g.find_where(pe) {
             0 => end,
             x => x.min(end),
@@ -1276,7 +1276,7 @@ fn long(g: &G) -> Vec<u64> {
 #[cold]
 pub fn of_type(g: &G, x: Def, i: u32) {
     let lt = match dk(x) {
-        d::TYPE => match g.adt(di(x) as u32) {
+        d::TYPE => match g.adt(x.ty()) {
             Some(a) => a.lt,
             _ => return,
         },
@@ -1312,7 +1312,7 @@ pub fn of_type(g: &G, x: Def, i: u32) {
 /// Does fn `f` take the lifetimes in the list at `i`, of which there are some? In a path none can be given if some are
 /// known only from the arguments.
 pub fn given(g: &G, f: &Func, i: u32, method: bool) {
-    if f.import != 0 || g.tok(f.sig).kind() != k::LP {
+    if !f.is_written() || g.tok(f.sig).kind() != k::LP {
         return;
     }
     let w = W {
@@ -1377,6 +1377,16 @@ pub fn same_early(g: &G, tf: &Func, f: &Func) {
 }
 #[cold]
 fn different_early(g: &G, tf: &Func, f: &Func) {
+    if early_differs(g, tf, f) {
+        wrong(
+            g,
+            f.sig - 1,
+            format!("lifetime parameters or bounds on method `{}` do not match the trait declaration", g.name(f.name)),
+        );
+    }
+}
+#[cold]
+pub fn early_differs(g: &G, tf: &Func, f: &Func) -> bool {
     let w = W {
         g,
         module: 0,
@@ -1391,13 +1401,7 @@ fn different_early(g: &G, tf: &Func, f: &Func) {
         asyn: false,
         left: vec![],
     };
-    if w.early(tf).0 != w.early(f).0 {
-        wrong(
-            g,
-            f.sig - 1,
-            format!("lifetime parameters or bounds on method `{}` do not match the trait declaration", g.name(f.name)),
-        );
-    }
+    w.early(tf).0 != w.early(f).0
 }
 /// Checks the headers in which there is something to check, `G::lifeq`.
 pub fn check(g: &G) {
@@ -1453,12 +1457,6 @@ pub fn check(g: &G) {
             }
         }
     }
-    for i in fns {
-        let f = &g.fns[FnId::at(*i)];
-        if f.home.is_impl() && !f.derived() && f.sig != 0 {
-            crate::outlive::method(g, f);
-        }
-    }
     for i in adts {
         let x = &g.adts[AdtId::at(*i)];
         w.names.clear();
@@ -1474,7 +1472,7 @@ pub fn check(g: &G) {
         if x.of_trait().is_some() || x.derived() {
             continue;
         }
-        if x.self_ty != NONE {
+        if x.self_ty != Ty::NONE {
             owned = true;
             fset[*i as usize / 64] |= 1 << (i % 64);
         } else {
@@ -1484,7 +1482,7 @@ pub fn check(g: &G) {
     }
     for i in consts {
         let x = &g.consts[ConstId::at(*i)];
-        if x.self_ty != NONE {
+        if x.self_ty != Ty::NONE {
             owned = true;
             cset[*i as usize / 64] |= 1 << (i % 64);
         } else if x.home.is_own() {
@@ -1575,8 +1573,8 @@ pub fn bodies(g: &G) {
     };
     let mut fns: Vec<(u32, FnId)> = g
         .own_fns()
-        .filter(|i| g.fns[*i].body != 0 && !g.fns[*i].derived())
-        .map(|i| (g.fns[i].body, i))
+        .filter(|i| g.fns[*i].has_body() && !g.fns[*i].derived())
+        .map(|i| (g.fns[i].body(), i))
         .collect();
     fns.sort_unstable();
     let mut fors = vec![];
@@ -1795,7 +1793,7 @@ pub fn hidden(g: &G) -> Vec<u32> {
     let mut l = vec![];
     for i in g.own_fns() {
         let f = &g.fns[i];
-        if f.import != 0 || f.derived() || f.sig == 0 || g.tok(f.sig).kind() != k::LP {
+        if !f.is_written() || f.sig == 0 || g.tok(f.sig).kind() != k::LP {
             continue;
         }
         l.extend(crate::glob::guard(|| w.hidden(f)).unwrap_or_default());
@@ -1822,7 +1820,7 @@ pub fn mismatched(g: &G) -> Vec<(u32, String)> {
     let mut l = vec![];
     for i in g.own_fns() {
         let f = &g.fns[i];
-        if f.import != 0 || f.derived() || f.sig == 0 || g.tok(f.sig).kind() != k::LP {
+        if !f.is_written() || f.sig == 0 || g.tok(f.sig).kind() != k::LP {
             continue;
         }
         // Anything wrong in it is told elsewhere.

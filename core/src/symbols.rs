@@ -84,7 +84,7 @@ pub fn symbols(
                 let own = |f: FnId| {
                     let x = &g.fns[f];
                     let (batch, at) = fnpos[f].batch()?;
-                    (x.body != 0 && x.np == 0 && batch as usize == k).then(|| (base + at - b.start, f))
+                    (x.has_body() && x.np == 0 && batch as usize == k).then(|| (base + at - b.start, f))
                 };
                 fns.clear();
                 fns.extend(b.fns().filter_map(own));
@@ -227,7 +227,7 @@ impl<'a> Writer<'a> {
             return self.module(m);
         };
         let x = &g.fns[f];
-        if x.home.is_own() && x.self_ty == NONE {
+        if x.home.is_own() && x.self_ty == Ty::NONE {
             self.item(x.module, x.name);
         } else if let Some(tr) = x.of_trait() {
             let t = &g.traits[tr];
@@ -311,18 +311,18 @@ impl<'a> Writer<'a> {
                 self.put(">");
             }
             FCALL | FCALLM | FPTR | FSHIM | FONCE | FSPREAD => {
-                let k = l.get(2).and_then(|k| FKIND.iter().position(|x| x == k)).unwrap_or(0);
+                let by = l.get(2).and_then(|k| CallBy::of_tag(*k)).unwrap_or(CallBy::FnOnce);
                 self.put("<");
                 self.ty(l[0], &NOTHING);
                 self.put(" as core::ops::function::");
-                self.put(["FnOnce", "FnMut", "Fn"][k]);
+                self.put(by.name());
                 if let Some(a) = l.get(1).copied().or_else(|| self.g.callable(l[0]).map(|c| c.1)) {
                     self.put("<");
                     self.ty(a, &NOTHING);
                     self.put(">");
                 }
                 self.put(">::");
-                self.put(crate::lines::METHODS[k]);
+                self.put(crate::lines::METHODS[by as usize]);
                 if f == FONCE {
                     self.put("::{shim:vtable#0}");
                 }
@@ -385,7 +385,7 @@ impl<'a> Writer<'a> {
             }
             self.put(">::");
             self.put(g.name(x.name));
-        } else if x.self_ty != NONE {
+        } else if x.self_ty != Ty::NONE {
             self.put("<");
             self.ty(x.self_ty, &own_env);
             self.put(">::");
@@ -442,7 +442,7 @@ impl<'a> Writer<'a> {
             self.put(["", "&", "&mut ", "*const ", "*mut "][k as usize]);
             return self.ty(i, env);
         }
-        if t < t::NPRIM || g.hasp(t) || self.blank {
+        if t.is_prim() || g.hasp(t) || self.blank {
             return self.ty1(t, env);
         }
         if let Some(&(a, b)) = self.types.get(&t) {
@@ -471,7 +471,7 @@ impl<'a> Writer<'a> {
         }
         let l: Vec<Ty> = l
             .iter()
-            .map(|t| match g.tys[(t & BASE) as usize] {
+            .map(|t| match g.tys[t.base()] {
                 Tk::Param(i) if mods(*t) == 0 => env.args.get(i as usize).copied().unwrap_or(*t),
                 _ => *t,
             })
@@ -489,7 +489,7 @@ impl<'a> Writer<'a> {
     }
     fn ty2(&mut self, t: Ty, env: &Env) {
         let g = self.g;
-        match g.tys[t as usize] {
+        match g.tys[t] {
             Tk::Param(i) if (i as usize) < env.args.len() => self.ty(env.args[i as usize], env.up.unwrap_or(&NOTHING)),
             Tk::Struct(a) | Tk::Enum(a) => {
                 let a = &g.adts[a];
@@ -501,12 +501,12 @@ impl<'a> Writer<'a> {
                 self.item(a.module, a.name);
                 self.put("<");
                 // The allocator that all have says nothing.
-                let last = |t: Ty| match g.tys[(t & BASE) as usize] {
+                let last = |t: Ty| match g.tys[t.base()] {
                     Tk::Param(i) => env.args.get(i as usize).copied().unwrap_or(t),
                     _ => t,
                 };
                 let usual = l.len() > 1
-                    && matches!(g.tys[(last(l[l.len() - 1]) & BASE) as usize], Tk::Struct(x)
+                    && matches!(g.tys[last(l[l.len() - 1]).base()], Tk::Struct(x)
                         if g.is_lang(x, La::GLOBAL));
                 let usual = if self.blank { 0 } else { self.usual(d, l, env, usual) };
                 self.args(&l[..l.len() - usual], env);
@@ -521,10 +521,9 @@ impl<'a> Writer<'a> {
                 self.put("[");
                 self.ty(e, env);
                 self.put("; ");
-                if n < LEN {
-                    self.put(&n.to_string());
-                } else {
-                    self.ty(n & !LEN, env);
+                match n.get() {
+                    Length::Number(n) => self.put(&n.to_string()),
+                    Length::Type(t) => self.ty(t, env),
                 }
                 self.put("]");
             }

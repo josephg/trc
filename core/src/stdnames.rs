@@ -16,9 +16,9 @@ pub fn lang_items(g: &G) {
         }
         f.intr = match (g.name(g.modules[f.module as usize].name), g.name(f.name)) {
             // Of core, whose bodies ask a constant for it.
-            ("mem", "size_of") if f.self_ty == NONE => intr::SIZE,
-            ("mem", "align_of") if f.self_ty == NONE => intr::ALIGN,
-            ("mem", "needs_drop") if f.self_ty == NONE => intr::NEEDS_DROP,
+            ("mem", "size_of") if f.self_ty == Ty::NONE => intr::SIZE,
+            ("mem", "align_of") if f.self_ty == Ty::NONE => intr::ALIGN,
+            ("mem", "needs_drop") if f.self_ty == Ty::NONE => intr::NEEDS_DROP,
             // `new_unchecked` is none of them, for its check. No types are known here yet.
             ("non_null" | "unique", n) => match n {
                 "as_ptr" | "cast" | "from_ref" | "from_mut" | "from" | "from_non_null" => intr::WORD,
@@ -36,15 +36,15 @@ pub fn lang_items(g: &G) {
             ("atomic", "fence" | "compiler_fence") => intr::OFENCE,
             ("intrinsics_", "attempt") => intr::TRY,
             ("panicking", "panic_fmt") => intr::PANICF,
-            ("ptr", "drop_glue") if f.self_ty == NONE => intr::DROP,
+            ("ptr", "drop_glue") if f.self_ty == Ty::NONE => intr::DROP,
             ("intrinsics_", "stop") => intr::HALT,
             ("intrinsics_", "nowhere") => intr::NOWHERE,
             ("intrinsics_", "aggregate_raw_ptr") => intr::PAIR,
             ("intrinsics_", "ptr_metadata") => intr::META,
             ("intrinsics_", "locate") => intr::LOCATE,
             ("intrinsics_", "caller_location") | ("location", "caller") => intr::CALLER,
-            ("intrinsics" | "intrinsics_", _) if f.self_ty == NONE => intr::OTHER,
-            ("simd_", n) if f.self_ty == NONE && n.starts_with("simd_") => intr::OTHER,
+            ("intrinsics" | "intrinsics_", _) if f.self_ty == Ty::NONE => intr::OTHER,
+            ("simd_", n) if f.self_ty == Ty::NONE && n.starts_with("simd_") => intr::OTHER,
             _ => 0,
         };
     }
@@ -88,7 +88,7 @@ pub fn lang_items(g: &G) {
         };
         l[la as usize] = match dk(x) {
             d::TRAIT => di(x) as u32,
-            d::TYPE => adt_no(g, di(x) as u32).map_or(0, AdtId::bits),
+            d::TYPE => adt_no(g, x.ty()).map_or(0, AdtId::bits),
             _ => 0,
         };
     }
@@ -195,7 +195,7 @@ impl Drops {
         for i in 0..g.adts.len() {
             let a = &g.adts[AdtId::new(i)];
             let mut fields = g.fields.slice(a.f0 as usize, a.nf as usize).iter();
-            if !self.carry[i] && a.state == 2 && fields.any(|f| self.carries(f.ty)) {
+            if !self.carry[i] && a.state == FieldsAre::Read && fields.any(|f| self.carries(f.ty)) {
                 self.carry[i] = true;
                 more = true;
             }
@@ -209,7 +209,7 @@ impl Drops {
         let mut more = false;
         for i in 0..g.adts.len() {
             let a = &g.adts[AdtId::new(i)];
-            if self.own[i] || a.state != 2 || a.name == 0 {
+            if self.own[i] || a.state != FieldsAre::Read || a.name == 0 {
                 continue;
             }
             let leads = |f: &Field| {
@@ -246,7 +246,7 @@ impl Drops {
                 // One that gives such values, as an iterator of them, is as if it had them: else each `next` would be a
                 // fn that does.
                 let me = g.trargs(im.tr, &im.args)[0];
-                match g.tys[(me & glob::BASE) as usize] {
+                match g.tys[me.base()] {
                     Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if std && mods(me) == 0 => {
                         more |= !self.own[a.row()];
                         self.own[a.row()] = true;
@@ -263,15 +263,15 @@ impl Drops {
 
     /// Is a type that needs drop anywhere in `t`, also behind a pointer?
     fn within(&self, t: Ty) -> bool {
-        if t == NONE {
+        if t == Ty::NONE {
             return false;
         }
-        let t = if mods(t) != 0 { t & glob::BASE } else { t };
-        if t < t::NPRIM {
+        let t = if mods(t) != 0 { t.base() } else { t };
+        if t.is_prim() {
             return false;
         }
         let any = |s: u32, n: u32| self.g.tylist.slice(s as usize, n as usize).iter().any(|t| self.within(*t));
-        match self.g.tys[t as usize] {
+        match self.g.tys[t] {
             Tk::Struct(a) | Tk::Enum(a) => self.own[a.row()],
             Tk::App(a, s, n) => self.own[a.row()] || any(s, n),
             Tk::Tuple(s, n) => any(s, n),
@@ -283,11 +283,11 @@ impl Drops {
 
     /// Does a value of type `t` have a value of a parameter in it?
     fn carries(&self, t: Ty) -> bool {
-        if t == NONE || mods(t) != 0 || t < t::NPRIM {
+        if t == Ty::NONE || mods(t) != 0 || t.is_prim() {
             return false;
         }
         let any = |s: u32, n: u32| self.g.tylist.slice(s as usize, n as usize).iter().any(|t| self.carries(*t));
-        match self.g.tys[t as usize] {
+        match self.g.tys[t] {
             Tk::App(a, s, n) => self.carry[a.row()] && any(s, n),
             Tk::Tuple(s, n) => any(s, n),
             Tk::Array(e, _) | Tk::Slice(e) => self.carries(e),
@@ -298,11 +298,11 @@ impl Drops {
 
     /// Does one of type `t`, that of a private field, have one that needs drop in it, not only behind a pointer?
     fn keeps(&self, t: Ty) -> bool {
-        if t == NONE || mods(t) != 0 || t < t::NPRIM {
+        if t == Ty::NONE || mods(t) != 0 || t.is_prim() {
             return false;
         }
         let any = |s: u32, n: u32| self.g.tylist.slice(s as usize, n as usize).iter().any(|t| self.keeps(*t));
-        match self.g.tys[t as usize] {
+        match self.g.tys[t] {
             Tk::Struct(a) | Tk::Enum(a) => self.own[a.row()],
             Tk::App(a, s, n) => self.own[a.row()] || self.carry[a.row()] && any(s, n),
             Tk::Tuple(s, n) => any(s, n),
@@ -329,7 +329,7 @@ impl Drops {
         };
         for i in 0..g.consts.len() {
             let c = &g.consts[ConstId::new(i)];
-            if self.within(c.ty) && !(c.self_ty == NONE && hidden(c.module, c.name)) {
+            if self.within(c.ty) && !(c.self_ty == Ty::NONE && hidden(c.module, c.name)) {
                 mark_drops(g, c.name, "const", show);
             }
         }
@@ -344,7 +344,7 @@ impl Drops {
                 continue;
             }
             g.fns.at(FnId::new(i)).gives = true;
-            let method = !f.home.is_own() || f.self_ty != NONE;
+            let method = !f.home.is_own() || f.self_ty != Ty::NONE;
             if method && show {
                 eprintln!("method {}", g.name(f.name));
             }
@@ -363,7 +363,7 @@ impl Drops {
             x.is_some()
                 && g.open(vis)
                 && match dk(x) {
-                    d::TYPE => self.within(di(x) as u32),
+                    d::TYPE => self.within(x.ty()),
                     d::ALIAS => self.within(g.aliases[AliasId::of(x)].ty),
                     d::FN => g.fns[FnId::of(x)].gives,
                     d::CONST => self.within(g.consts[ConstId::of(x)].ty),
@@ -386,7 +386,9 @@ impl Drops {
         let (mut found, mut called) = (vec![], vec![vec![]; g.modules.len()]);
         let n = g.syms.count() as u32;
         g.names.each(|e| {
-            let (m, s) = ((e.key >> 32) as u32, e.key as u32 - 1);
+            let (Some(m), s) = (e.owner().as_module(), e.sym()) else {
+                return;
+            };
             if s >= n || m as usize >= g.modules.len() {
                 return;
             }
@@ -476,9 +478,11 @@ pub fn flat_preludes(g: &'static G) {
         }
         let mut l = vec![];
         g.names.each(|e| {
-            let m = (e.key >> 32) as u32;
-            if (m as usize) < n && from[1..].contains(&m) {
-                l.push(e.key as u32 - 1);
+            if e.owner()
+                .as_module()
+                .is_some_and(|m| (m as usize) < n && from[1..].contains(&m))
+            {
+                l.push(e.sym());
             }
         });
         l.sort_unstable();

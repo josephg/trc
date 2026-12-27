@@ -35,7 +35,7 @@ impl Fx<'_> {
         }
         let t = self.nz(t);
         let t = self.norm(t, true);
-        if t & LOCAL != 0 {
+        if t.is_local() {
             return Err(No::Unsure);
         }
         if mods(t) != 0 {
@@ -49,7 +49,7 @@ impl Fx<'_> {
                 Ok(of_layout(g, t))
             };
         }
-        let args: &[Ty] = match g.tys[t as usize] {
+        let args: &[Ty] = match g.tys[t] {
             Tk::Param(_) | Tk::Slice(_) | Tk::Dyn(..) => return Err(No::Generic),
             Tk::Proj(it, _) => return Err(if g.opaque(it) { No::Unsure } else { No::Generic }),
             Tk::FnPtr(_, _) => return Ok(Known { size: g.pw as u64, align: g.pw }),
@@ -57,6 +57,7 @@ impl Fx<'_> {
             Tk::Array(e, n) => return self.array_skel(e, n, deep),
             Tk::App(_, a, n) => g.tylist.slice(a as usize, n as usize),
             Tk::Tuple(..) => &[],
+            Tk::Closure(c, _) if !g.clos[c].kind.is_block() => &[],
             _ => return Err(No::Unsure),
         };
         let lang = |l: La| self.adt_of(t).is_some_and(|a| g.is_lang(a, l) && a.row() != 0);
@@ -82,7 +83,7 @@ impl Fx<'_> {
         let g = self.g;
         let to = self.nz(to);
         let to = self.norm(to, true);
-        if to & LOCAL != 0 {
+        if to.is_local() {
             return Err(No::Unsure);
         }
         let known = |n: u32| Ok(Known { size: (n * g.pw) as u64, align: g.pw });
@@ -94,7 +95,7 @@ impl Fx<'_> {
         }
         let tail = self.end_ty(to);
         // A bound may say what the metadata are.
-        if let Some(pointee) = g.lang_trait(La::POINTEE).filter(|_| tail & LOCAL == 0) {
+        if let Some(pointee) = g.lang_trait(La::POINTEE).filter(|_| !tail.is_local()) {
             let metadata = self.intern(Tk::Proj(g.traits[pointee].t0, tail));
             let metadata = self.nz(metadata);
             match self.norm(metadata, true) {
@@ -105,22 +106,22 @@ impl Fx<'_> {
         }
         Ok(Pointer { never_null, tail })
     }
-    fn array_skel(&mut self, e: Ty, n: u32, deep: u32) -> Result<Skel, No> {
+    fn array_skel(&mut self, e: Ty, n: Len, deep: u32) -> Result<Skel, No> {
         let g = self.g;
         let generic = if g.feature("transmute_generic_consts") {
             No::Unsure
         } else {
             No::Generic
         };
-        if n >= LEN {
-            return Err(if matches!(g.tys[(n & !LEN) as usize], Tk::Param(_)) {
+        if let Some(n) = n.ty() {
+            return Err(if matches!(g.tys[n], Tk::Param(_)) {
                 generic
             } else {
                 No::Unsure
             });
         }
         match self.skel(e, deep + 1) {
-            Ok(Known { size, align }) => Ok(Known { size: size * n as u64, align }),
+            Ok(Known { size, align }) => Ok(Known { size: size * n.known() as u64, align }),
             Ok(Pointer { .. }) => Err(generic),
             Err(No::Generic) => Err(generic),
             e => e,

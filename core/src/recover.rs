@@ -61,7 +61,7 @@ struct Left<'g> {
 /// All errors of fn `f`, in which `first` was found, in the order of the text.
 #[cold]
 pub fn all_errors(g: &G, f: FnId, first: CompileError) -> Vec<CompileError> {
-    let body = g.fns[f].body;
+    let body = g.fns[f].body();
     let mut found: Vec<CompileError> = vec![];
     if body == 0 || body >= crate::X0 || g.tok(body).kind() != k::LC {
         return vec![first];
@@ -189,7 +189,7 @@ pub fn all_errors(g: &G, f: FnId, first: CompileError) -> Vec<CompileError> {
             .filter(|x| x.at == e.tok && part.is_some_and(|part| part.from == e.tok));
         let operand = operand
             .and_then(|x| guard(|| fx.norm(x.wanted, true)).ok())
-            .filter(|ty| ty & LOCAL == 0);
+            .filter(|ty| !ty.is_local());
         let result = known_result(&mut fx, &e, part).or(operand);
         if !left.follows(&e, part) && !found.iter().any(same) {
             found.push(e);
@@ -727,7 +727,7 @@ fn known_result(fx: &mut Fx, e: &CompileError, part: Option<Part>) -> Option<Ty>
     }
     let ty = guard(|| fx.norm(ty, true)).ok()?;
     // Types of one reading mean nothing in the next.
-    (ty & LOCAL == 0 && ty != t::NEVER && !g.hasc(ty)).then_some(ty)
+    (!ty.is_local() && ty != t::NEVER && !g.hasc(ty)).then_some(ty)
 }
 
 /// The first token of the `match` and that behind it, if the value of an arm begins at `q`.

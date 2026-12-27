@@ -39,7 +39,7 @@ where
     /// result that comes from C.
     pub fn refer(&self, target: CodeRef) -> (u32, u8) {
         let g = self.g;
-        let Some((n, f)) = target.as_fn().map(|n| (n, &g.fns[n])).filter(|(_, f)| f.body == 0) else {
+        let Some((n, f)) = target.as_fn().map(|n| (n, &g.fns[n])).filter(|(_, f)| !f.has_body()) else {
             return (target.bits(), 0);
         };
         let soft = f.cabi
@@ -47,7 +47,7 @@ where
             && g.in_core(f.module)
             && matches!(g.name(g.modules[f.module as usize].name), "soft_" | "cmp_");
         let has_slot = !soft
-            && if f.import & crate::attr::OWN == 0 || g.win.no != 0 {
+            && if !f.code.is_ours() || g.win.no != 0 {
                 f.cabi || !crate::inside()
             } else {
                 n < g.base.fns && g.slotted(n)
@@ -124,7 +124,7 @@ where
                 fl.push((a, 0, 0));
                 continue;
             }
-            let t = g.inner(res(g, b.ltres, t));
+            let t = g.inner(res(g, b.ltres, Ty::of_bits(t)));
             if mods(t) != 0 && g.is_fat(t) {
                 fl.push((a, 0, KPTR));
                 fl.push((a, 8, KPTR));
@@ -200,7 +200,11 @@ where
         self.flatten(i);
         let sret = b.extra[x + 1];
         let is_typed = ins.op == op::CALLG;
-        let rt = if is_typed { g.inner(res(g, b.ltres, ins.ty)) } else { 0 };
+        let rt = if is_typed {
+            g.inner(res(g, b.ltres, ins.ty))
+        } else {
+            t::UNIT
+        };
         let is_value = ins.a & GENF != 0 && is_value_call(b.gcalls[(ins.a & !GENF) as usize].0);
         let mut signature = None;
         let mut loads = 0;

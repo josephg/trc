@@ -3,7 +3,7 @@
 use crate::around::opener;
 use crate::attr::open_of;
 use crate::distance::best_match;
-use crate::fail::{Applicability, Edit, Labelled, Remark};
+use crate::fail::{unless_wrong, Applicability, Edit, Labelled, Remark};
 use crate::glob::*;
 use crate::importable;
 use crate::labels::Derived;
@@ -13,7 +13,7 @@ use crate::marks::Extent;
 use std::collections::HashMap;
 
 /// The names that each module has of its own, and each enum.
-pub type Names = HashMap<u32, Vec<u32>>;
+pub type Names = HashMap<Owner, Vec<u32>>;
 
 /// Something in scope: its kind, and the token that it is defined at if that is no item.
 struct Found {
@@ -94,7 +94,7 @@ fn is_within(g: &G, tok: u32, def: Def) -> bool {
     let Some(place) = (def.is_some()).then(|| importable::place_of(g, def, String::new())).flatten() else {
         return false;
     };
-    place.tok <= tok && guard(|| g.skip_item(place.tok)).is_ok_and(|end| tok < end)
+    place.tok <= tok && unless_wrong(|| g.skip_item(place.tok)).is_some_and(|end| tok < end)
 }
 
 pub fn note(text: String, places: Vec<Labelled>) -> Remark {
@@ -109,6 +109,11 @@ fn help(text: &str, edit: Edit, applicability: Applicability) -> Remark {
         applicability,
         ..Remark::default()
     }
+}
+
+/// The same where it is certain.
+pub fn replaced_for_sure(text: &str, tok: u32, with: &str) -> Remark {
+    Remark { applicability: Applicability::MachineApplicable, ..replaced(text, tok, with) }
 }
 
 /// `with` in the place of the token `tok`.
@@ -179,7 +184,7 @@ fn alike(g: &G, msg: &str, what: &str, name: &str, tok: u32) -> Option<(String, 
     let found = found.remove(best)?;
     // `const Y: X = X("ö")` does not mean itself.
     let place = (found.def.is_some()).then(|| crate::stability::def_at(g, found.def)).flatten();
-    if place.is_some_and(|at| at < tok && guard(|| g.skip_item(at)).is_ok_and(|end| tok < end) && is_value) {
+    if place.is_some_and(|at| at < tok && unless_wrong(|| g.skip_item(at)).is_some_and(|end| tok < end) && is_value) {
         return None;
     }
     Some((best.to_string(), found))
@@ -244,27 +249,27 @@ pub fn names_of(g: &G, module: u32) -> Vec<u32> {
     let names = g.lenient.names_of_modules.get_or_init(|| {
         let mut all = Names::new();
         g.names.each(|e| {
-            let (owner, name) = ((e.key >> 32) as u32, e.key as u32 - 1);
+            let (owner, name) = (e.owner(), e.sym());
             // Those of macros have a mark of their own.
-            if name < SCOPE && owner & !(TYOWN - 1) & !TYOWN == 0 {
+            if name < SCOPE {
                 all.entry(owner).or_default().push(name);
             }
         });
         all
     });
-    let (mut open, mut seen, mut all) = (vec![module], vec![], vec![]);
+    let (mut open, mut seen, mut all) = (vec![Owner::from(module)], vec![], vec![]);
     while let Some(owner) = open.pop() {
         if seen.contains(&owner) {
             continue;
         }
         seen.push(owner);
         all.extend(names.get(&owner).into_iter().flatten());
-        if owner & TYOWN != 0 {
+        let Some(module) = owner.as_module() else {
             continue;
-        }
-        open.extend(g.globs_of(owner).into_iter().filter_map(|target| match dk(target) {
-            d::MOD => Some(di(target) as u32),
-            d::TYPE => Some(TYOWN | di(target) as u32),
+        };
+        open.extend(g.globs_of(module).into_iter().filter_map(|target| match dk(target) {
+            d::MOD => Some((di(target) as u32).into()),
+            d::TYPE => Some(Owner::of_type(target.ty())),
             _ => None,
         }));
     }
@@ -565,7 +570,7 @@ impl Around {
         if g.tok(of).kind() != k::IDENT || g.tok(of + 1) == k::PATH || dk(def) != d::TYPE {
             return false;
         }
-        let Some(adt) = g.adt(di(def) as Ty).filter(|adt| !adt.is_enum()) else {
+        let Some(adt) = g.adt(def.ty()).filter(|adt| !adt.is_enum()) else {
             return false;
         };
         (0..adt.nfields).any(|i| g.fields[(adt.fields + i) as usize].name == sym)

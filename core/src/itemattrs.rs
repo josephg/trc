@@ -5,6 +5,7 @@ use crate::{
     attr::{HINT, NEVER, OFF, PROC},
     glob::*,
     lex::*,
+    load::X0,
     mac::*,
 };
 
@@ -12,6 +13,19 @@ use crate::{
 fn around(g: &G, q: u32) -> (u32, u32) {
     let ends = |i: &u32| *i == 0 || g.tok(*i).kind() == k::EOF;
     ((0..q).rev().find(ends).unwrap(), (q..).find(ends).unwrap())
+}
+/// May a `use` in this file bring in the macro in the `derive` at `q`, that is not in the prelude? Of the code of a
+/// macro that is not known.
+#[cold]
+fn maybe_imported(g: &G, q: u32) -> bool {
+    let (from, to) = around(g, q);
+    let named = |i: u32| {
+        i != q
+            && g.tok(i) == g.tok(q)
+            && (matches!(g.tok(i - 1).kind(), k::PATH | k::LC | k::COMMA) || g.tok(i - 1) == kw(s::AS))
+    };
+    let glob = |i: u32| g.tok(i) == k::STAR && g.tok(i - 1) == k::PATH;
+    q >= X0 || (from + 1..to).any(|i| named(i) || glob(i))
 }
 /// The bit of the trait of the library that a `use` in this file gives the name in the `derive` at `q`.
 #[cold]
@@ -577,7 +591,12 @@ fn derive(g: &G, p: u32, end: u32, r: &mut u32) {
         let t = g.tok(q);
         let bit = match (t.kind() == k::IDENT).then(|| derive_bit(g, t.payload())).flatten() {
             Some(i) => i,
-            None if t.kind() == k::IDENT && g.name(t.payload()) == "ConstParamTy" => continue,
+            None if t.kind() == k::IDENT && g.name(t.payload()) == "ConstParamTy" => {
+                if !lib && !maybe_imported(g, q) {
+                    fail(q, "cannot find derive macro `ConstParamTy` in this scope");
+                }
+                continue;
+            }
             None if *g.mac.procs && t.kind() == k::IDENT => {
                 *r |= PROC;
                 continue;

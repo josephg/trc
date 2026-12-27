@@ -1,7 +1,7 @@
 //! How far the mark below a line goes, and what stands beside it. rustc mostly says the same beside errors of the same
 //! text, and marks the same: a name, an expression, the head of an item. So the text decides, as with the codes.
 use crate::codes::ByText;
-use crate::fail::Remark;
+use crate::fail::{unless_wrong, Remark};
 use crate::glob::*;
 use crate::lex::Token;
 use crate::lex::{k, kw, s};
@@ -94,7 +94,7 @@ pub fn stretch(g: &G, q: u32, extent: Extent, msg: &str) -> (usize, usize) {
     if extent == Extent::Meta {
         return (g.offset(q), behind_meta(g.src, g.offset(q)));
     }
-    let end = guard(|| behind(g, q, extent, msg)).unwrap_or(q + 1).max(q + 1);
+    let end = unless_wrong(|| behind(g, q, extent, msg)).unwrap_or(q + 1).max(q + 1);
     let last = if matches!(g.tok(end), k::SHR | k::SHREQ) && is_half_open(g, q, end) {
         g.offset(end) + 1
     } else {

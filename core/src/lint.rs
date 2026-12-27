@@ -671,11 +671,11 @@ impl crate::fx::Fx<'_> {
         let g = self.g;
         let s = if many { "s" } else { "" };
         if let Some(a) = self.adt_of(t) {
-            let known = t & LOCAL == 0;
+            let known = !t.is_local();
             if known && g.is_box(t) {
                 return self.needs_use(g.boxed(t), many).map(|n| format!("boxed {n}"));
             }
-            let args = if let Tk::App(_, p, n) = if known { g.tys[t as usize] } else { Tk::Prim } {
+            let args = if let Tk::App(_, p, n) = if known { g.tys[t] } else { Tk::Prim } {
                 g.tylist.slice(p as usize, n as usize)
             } else {
                 &[]
@@ -702,15 +702,15 @@ impl crate::fx::Fx<'_> {
             }
             return Some(format!("`{}`", g.name(a.name)));
         }
-        if t & LOCAL != 0 || mods(t) != 0 {
+        if t.is_local() || mods(t) != 0 {
             return None;
         }
-        match g.tys[t as usize] {
+        match g.tys[t] {
             Tk::Tuple(a, n) => (0..n).find_map(|i| {
                 self.needs_use(g.tylist[(a + i) as usize], many)
                     .map(|x| format!("{x} in tuple element {i}"))
             }),
-            Tk::Array(e, n) if n != 0 => self.needs_use(e, true).map(|n| format!("array{s} of {n}")),
+            Tk::Array(e, n) if !n.is_zero() => self.needs_use(e, true).map(|n| format!("array{s} of {n}")),
             Tk::Closure(..) if g.coro(t).is_none() => Some(format!("closure{s}")),
             Tk::Closure(c, _) => {
                 let tr = g.lang_tr(crate::glob::G::flow_tr(g.clos[c].kind)).into();
@@ -725,7 +725,7 @@ impl crate::fx::Fx<'_> {
                 l.retain(|b| {
                     b.tr.is_trait() && {
                         let me = g.trargs(b.tr.expect_trait(), &b.args)[0];
-                        mods(me) == 0 && !matches!(g.tys[me as usize], Tk::Proj(other, _) if other != it)
+                        mods(me) == 0 && !matches!(g.tys[me], Tk::Proj(other, _) if other != it)
                     }
                 });
                 self.trait_to_use(&l).map(|n| format!("implementer{s} of `{n}`"))
@@ -751,9 +751,7 @@ impl crate::fx::Fx<'_> {
     }
     fn no_value(&self, t: Ty) -> bool {
         t == t::NEVER
-            || t & LOCAL == 0
-                && mods(t) == 0
-                && matches!(self.g.tys[t as usize], Tk::Enum(a) if self.g.adts[a].nvariants == 0)
+            || !t.is_local() && mods(t) == 0 && matches!(self.g.tys[t], Tk::Enum(a) if self.g.adts[a].nvariants == 0)
     }
     /// `let` with the pattern `pat..eq` and without a type gets a value of type `t`.
     #[cold]
@@ -1911,7 +1909,7 @@ fn with_supers(g: &G, mut names: std::collections::BTreeSet<u32>) -> std::collec
     let mut open: Vec<u32> = names.iter().copied().collect();
     while let Some(n) = open.pop() {
         for i in g.all(&g.traits).filter(|i| g.traits[*i].name == n) {
-            if g.traits[i].state == 0 {
+            if g.traits[i].state == BoundsAre::Unread {
                 crate::decls::trait_bounds(g, i);
             }
             let t = &g.traits[i];
@@ -1952,7 +1950,7 @@ impl crate::fx::Fx<'_> {
                 own.is_subset(&asked) || own.is_subset(&with_supers(g, asked))
             }
             // Another way to write an opaque type.
-            Some(_) => matches!(g.tys[(f.ret & BASE) as usize], Tk::Proj(..)),
+            Some(_) => matches!(g.tys[f.ret.base()], Tk::Proj(..)),
             None => false,
         };
         if same {

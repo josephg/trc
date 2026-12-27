@@ -71,7 +71,8 @@ FREE = 30 << 30  # so many bytes stay free on the disk: with less a run waits
 BUILD_SECONDS = 1800
 OUR_SECONDS = 300  # a build of ours: the longest takes a minute, and one that hangs must not hold up the machine
 ONE_SECONDS = 3600
-SHARE_SECONDS = 240  # so long a job of the queue begins further programs: with one for each they waited ten times as long as they took
+FILLER = os.environ.get("FILLER")  # a file. With it a run only fills an idle machine: one program for each job, and none begins while a benchmark waits there or while the file exists
+SHARE_SECONDS = 1 if FILLER else 240  # so long a job of the queue begins further programs: with one for each they waited ten times as long as they took
 # A crate may take our compiler so many times the processor time of the last run, or of rustc if there was none, but always these seconds.
 TIMES, LEAST = 3, 10
 JOBS = "8"
@@ -255,6 +256,7 @@ class Built(cratetests.Project):
         self.flags = ""
         self.built, self.errors, self.crashes = set(), {}, []
         self.hangs = []  # files with the stacks of the compilers that were stopped
+        self.finished = False  # does cargo say that all it was asked for is built?
         self.again = []  # the crates that were stopped, and had a second chance
         self.done = {}  # what `build` gave, by the flags
         self.time = collections.Counter()  # seconds, by what they were for
@@ -336,12 +338,13 @@ class Built(cratetests.Project):
     def build_now(self):
         with self.timed("build without borrowck" if self.flags != self.noted else "build"):
             command = ["build", "--keep-going", *self.library(), "--bins", "--examples", "--tests", "--message-format=json", *self.options, *self.asked]
-            _, out, said = self.cargo(*command, "-j", JOBS)
+            code, out, said = self.cargo(*command, "-j", JOBS)
             # With many more threads than cores a compilation takes three times its usual processor time (boa_engine, 28 December 2026).
             # So what was stopped has a second chance, one at a time; `again` tells that it needed one.
             if self.hangs and "signal: 24" in said:
                 self.again = re.findall(r"could not compile (`[^`]+`[^\n]*)\n\nCaused by:\n[^\n]*\(signal: 24", said)
-                _, out, said = self.cargo(*command, "-j", "1")
+                code, out, said = self.cargo(*command, "-j", "1")
+        self.finished = code == 0
         self.crates = self.crates or self.read_times()
         programs, self.built, self.errors, self.libraries = {}, set(), {}, {}
         for message in map(json.loads, (line for line in out.splitlines() if line.startswith("{"))):
@@ -358,7 +361,7 @@ class Built(cratetests.Project):
         self.said = said
         # Each crash of our compiler, also one that it had while it looked for other errors.
         everything = said + "\n".join(json.loads(line)["message"].get("rendered") or "" for line in out.splitlines() if line.startswith('{"reason":"compiler-message"'))
-        self.crashes += [line[:400] for line in dict.fromkeys(re.findall(r"^error: (?:internal compiler error|the compiler crashed)[^\n]*", everything, re.M))]
+        self.crashes += [line[:400] for line in dict.fromkeys(re.findall(r"^error: (?:internal compiler error|the compiler crashed|the compiler could not decide)[^\n]*", everything, re.M))]
         # A compiler that dies has no message of its own.
         # 70: a panic that it catches, see DERUST_STRICT.
         for crash in re.findall(r"error: could not compile (`[^`]+`[^\n]*)\n\nCaused by:\n[^\n]*\((signal[^)]*|exit status: 70)\)", said):
@@ -495,7 +498,7 @@ def compare_with_kept(app, theirs, ours, kept):
         raise Doubt
     ours.build()
     both = AgainstKept(theirs, ours, kept)
-    if set(kept["built"]) - ours.built:
+    if set(kept["built"]) - ours.built and not ours.finished:
         raise Doubt
     both.run_ours()
     if both.failures:
@@ -629,6 +632,9 @@ def compare(app, args, directory):
     problem = theirs.resolve()
     if problem:
         return {"verdict": "out", "why": problem}
+    # Our default says that the processor has more, and some crates need others for that: smol came to `aesni` in this way, 28 December 2026.
+    # If this fails, the build does and says why.
+    ours.cargo("fetch", "--target", cratetests.HOST)
     # What the crates took last time; a compilation that was stopped says nothing about that.
     known = {**(kept["crates"] if kept else {}), **(read_result(app, args) or {}).get("crates", {})}
     ours.limits = {crate: limit_of(seconds) for crate, seconds in known.items()}
@@ -650,6 +656,7 @@ def compare(app, args, directory):
     result["seconds"] = [round(before.get("build", theirs.time["build"])), round(ours.time["build"])]
     result["kept"] = bool(before)
     result["crashes"] = ours.crashes
+    result["other crates"] = [sorted((set(kept["built"]) if before else theirs.built) - ours.built), sorted(ours.built - (set(kept["built"]) if before else theirs.built))] if ours.finished else []
     result["hangs"] = ours.hangs
     result["compiled again"] = ours.again
     result["time"] = {f"{name}, {what}": round(seconds, 1) for name, project in (("rustc", theirs), ("derust", ours)) for what, seconds in project.time.items()}
@@ -666,7 +673,12 @@ def compare_both(app, args, theirs, ours):
         return {"verdict": "out", "why": first_error(theirs)}
     keep(app, args, theirs, both)
     both.run_ours()
-    missing = sorted(theirs.built - ours.built)
+    # Where cargo is content, what is not there is a crate that is not needed for the processor that our default supposes.
+    # So is one that cargo has not even asked for where nothing of ours has failed (what rustc cannot build either fails here, too).
+    missing = [] if ours.finished else sorted(theirs.built - ours.built)
+    if missing and not own_errors(theirs, ours) and theirs.errors:
+        asked = {crate.split()[2] for crate in ours.read_times() if len(crate.split()) > 2}
+        missing = [target for target in missing if target.split()[1].replace("-", "_") in asked]
     result = {"targets": len(theirs.built), "missing": missing, "errors": own_errors(theirs, ours), "tests": both.count, "good": both.good,
               "failures": [[target, test, said[-2500:] or "(it says nothing)"] for target, test, said in both.failures]}
     ends, with_rustc = both.bad_ends()
@@ -831,6 +843,9 @@ def wait_for_room():
         while not has_room():
             time.sleep(60)
         print("-- goes on", flush=True)
+    timings = f"{os.path.dirname(BUSY)}/target/timings"
+    while FILLER and not stopping.is_set() and (os.path.exists(FILLER) or os.path.isdir(timings) and any("." in name for name in os.listdir(timings))):
+        time.sleep(5)
 
 
 def some(args):
@@ -874,6 +889,9 @@ def compare_apart(app, args):
 jobs = set()  # those that this run has in the queue
 
 
+stopping = threading.Event()
+
+
 def end_with_parent():
     """In a job before it begins: if the run is gone, it is told to end."""
     PR_SET_PDEATHSIG = 1
@@ -882,6 +900,7 @@ def end_with_parent():
 
 def stop(sig, _):
     """The run is told to end: so are its jobs, and it waits for them."""
+    stopping.set()  # else a thread whose job has ended begins the next one
     print(f"-- stopped by signal {signal.Signals(sig).name}, with {len(jobs)} jobs", flush=True)
     for one_job in list(jobs):
         one_job.terminate()
@@ -891,13 +910,15 @@ def stop(sig, _):
     os._exit(128 + sig)
 
 
-def job(args, todo, tell, first):
-    """One job of the queue. One of them at a time is `first`: else a run of all programs would stand still for as long as the line is long. Calls `tell` for each program that is done, and returns their number."""
+def job(args, todo, tell):
+    """One job of the queue, in the line like all others: who jumps it again and again keeps out those that cannot (28 December 2026). Calls `tell` for each program that is done, and returns their number."""
     command = [sys.executable, os.path.abspath(__file__), "some", args.compiler, todo, args.key, *options(args)]
-    environment = {**os.environ, "CORES": JOBS, **({"FIRST": "1"} if first else {}), ASKED: str(time.time())}
+    environment = {**os.environ, "CORES": JOBS, ASKED: str(time.time())}
     at_work = subprocess.Popen([*([BUSY] if os.path.exists(BUSY) else []), *command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", stdin=subprocess.DEVNULL, env=environment,
                                preexec_fn=end_with_parent if sys.platform == "linux" else None)
     jobs.add(at_work)
+    if stopping.is_set():
+        at_work.terminate()
     count, last = 0, collections.deque(maxlen=12)
     for text in at_work.stdout:
         if text.startswith(REPORT):
@@ -925,9 +946,9 @@ def compare_all(wanted, args):
 
     def work(number):
         in_vain = 0
-        while os.path.getsize(todo) and in_vain < 3:
+        while os.path.getsize(todo) and in_vain < 3 and not stopping.is_set():
             wait_for_room()
-            in_vain = 0 if job(args, todo, tell, number == 0) else in_vain + 1
+            in_vain = 0 if job(args, todo, tell) else in_vain + 1
 
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
         list(pool.map(work, range(args.j)))
@@ -1010,6 +1031,7 @@ def summary(app, result):
     more += "".join(f", stopped, stacks in {path}" for path in [*result.get("hangs", []), *result.get("engine", {}).get("hangs", [])])
     more += f", took too long at first: {'; '.join(result['compiled again'])}" if result.get("compiled again") else ""
     more += "".join(f", without {len(tests)} tests that rustc's {target} dies of or hangs in" for target, tests in result.get("skipped", {}).items())
+    more += f", needs {' '.join(result['other crates'][1]) or 'nothing'} in place of {' '.join(result['other crates'][0])}"[:200] if any(result.get("other crates", [])) else ""
     more += f", {len(result['too long'])} test programs not run: too long with rustc, too" if result.get("too long") else ""
     more += f", {len(result['not compared'])} commands not compared" if result.get("not compared") else ""
     more += f", without {len(result['dropped'])} dependencies" if result.get("dropped") else ""
@@ -1058,7 +1080,7 @@ def print_crashes(results):
     """The places in our compiler where it crashed, each with the programs that show it."""
     places = collections.defaultdict(set)
     for result in results:
-        for text in [*result.get("crashes", []), *re.findall(r"error: (?:internal compiler error|the compiler crashed)[^\n]*", result.get("engine", {}).get("said", ""))]:
+        for text in [*result.get("crashes", []), *re.findall(r"error: (?:internal compiler error|the compiler crashed|the compiler could not decide)[^\n]*", result.get("engine", {}).get("said", ""))]:
             place = re.search(r"src/[\w/]+\.rs:\d+", text)
             places[(place[0] if place else "?") + "  " + cause(text)].add(read_app(result["app"]).name)
     if places:
@@ -1107,6 +1129,9 @@ def place_of(where):
 
 def write_table(args):
     """The results for the repository: the causes, most programs first, and the programs."""
+    compilers = {result["compiler"] for result in (read_result(app, args) for app in read_list()) if result and result["verdict"] != "out"}
+    if len(compilers) > 1:
+        sys.exit(f"apps.py: the results are of {len(compilers)} compilers, {' '.join(sorted(compilers))}: a table of them would say nothing")
     owners, programs, places, counts = read_owners(), [], collections.defaultdict(set), collections.Counter()
     for app in read_list():
         result = read_result(app, args)
@@ -1165,18 +1190,23 @@ def show(args):
 
 
 def show_results(args):
-    """The results of all programs. `args.key`: the compiler that they should be from, or None."""
+    """The results of all programs. `args.key`: the compiler that they are from, and `args.engine_key` the engine; what others have left there is `not yet`, and counts for nothing. None: all of them."""
+    engine_key = getattr(args, "engine_key", None)
     counts, groups, failing, results = collections.Counter(), collections.defaultdict(list), [], []
     for app in read_list():
         result = read_result(app, args)
         if not result:
             counts["to do"] += 1
             continue
+        if is_old(result, args):
+            counts["not yet"] += 1
+            continue
+        if result["verdict"] == "out" or engine_key and result.get("engine", {}).get("compiler") != engine_key:
+            result.pop("engine", None)
         results.append(result)
-        old = is_old(result, args)
-        counts[result["verdict"] + (" with another compiler" if old else "")] += 1
+        counts[result["verdict"]] += 1
         if args.verbose or result["verdict"] == "fails":
-            print(summary(app, result) + (f", ANOTHER COMPILER, {result['at']}" if old else ""))
+            print(summary(app, result))
         if result["verdict"] == "fails":
             failing.append(result)
             for what, where in causes(app, result):
@@ -1197,6 +1227,9 @@ def show_results(args):
     print_crashes(results)
     print_engine(results)
     print_times(results)
+    for what, keys in (("compilers", collections.Counter(result["compiler"] for result in results if result["verdict"] != "out")), ("engines", collections.Counter(result["engine"]["compiler"] for result in results if "engine" in result))):
+        if len(keys) > 1:
+            print(f"\nMIXED: these are results of {len(keys)} {what}: " + ", ".join(f"{count} of {key}" for key, count in keys.most_common()))
     print("\n" + ", ".join(f"{count} {verdict}" for verdict, count in counts.most_common()))
 
 

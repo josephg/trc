@@ -1,5 +1,6 @@
 //! The names of the types of closures and of blocks like `async {}`: they are told by where they are written, as
 //! `{closure@src/main.rs:2:13: 2:16}`.
+use crate::fail::unless_wrong;
 use crate::glob::*;
 use crate::lex::Token;
 use crate::lex::{k, kw, s};
@@ -18,12 +19,12 @@ pub fn name(g: &G, of: &Clo) -> String {
 
 fn kind(g: &G, of: &Clo) -> &'static str {
     match of.kind {
-        CORO if of.asy => "async closure body",
-        CORO => "async block",
-        GENR => "gen block",
-        AGEN => "async gen block",
-        COR => "coroutine",
-        SCOR => "static coroutine",
+        CloKind::Async if of.asy => "async closure body",
+        CloKind::Async => "async block",
+        CloKind::Gen => "gen block",
+        CloKind::AsyncGen => "async gen block",
+        CloKind::Coroutine => "coroutine",
+        CloKind::StaticCoroutine => "static coroutine",
         _ if g.old_spot(of.tok).is_none() && g.tok(of.tok) == kw(s::ASYNC) => "async closure",
         _ => "closure",
     }
@@ -35,9 +36,9 @@ fn written(g: &G, of: &Clo) -> Option<String> {
         return None;
     }
     let first = g.tok(of.tok);
-    let extent = if of.kind == CORO && of.asy {
+    let extent = if of.kind == CloKind::Async && of.asy {
         Extent::Thing
-    } else if matches!(of.kind, CORO | GENR | AGEN) {
+    } else if matches!(of.kind, CloKind::Async | CloKind::Gen | CloKind::AsyncGen) {
         // The future of an `async fn` begins at none of these words.
         (first == kw(s::ASYNC) || first.payload() == s::GEN && matches!(first.kind(), k::IDENT | k::KW))
             .then_some(Extent::Scrutinee)?
@@ -46,7 +47,7 @@ fn written(g: &G, of: &Clo) -> Option<String> {
     } else {
         return None;
     };
-    let place = guard(|| Stretch::of(g, of.tok, extent, "")).ok()??;
+    let place = unless_wrong(|| Stretch::of(g, of.tok, extent, ""))??;
     let (from, to) = (g.line(place.file, place.start), g.line(place.file, place.end));
     Some(format!("{}:{}:{}: {}:{}", place.file.path, from.0, from.1, to.0, to.1))
 }

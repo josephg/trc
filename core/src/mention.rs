@@ -51,14 +51,14 @@ pub fn items(g: &G, b: &Ir, dead: bool, out: &mut Vec<Item>) {
             op::NOP if i.x == DEADD && on => out.push(Item::Drop(ty(i.ty))),
             op::JMP | op::RET | op::RETG | op::TRAP => on = false,
             _ if !on => {}
-            op::ACONST | op::ACADDR => out.push(Item::Const(ConstId::at(i.a), ty(i.b))),
-            op::FNADDR if i.a == 0 => match g.tys[ty(i.b) as usize] {
+            op::ACONST | op::ACADDR => out.push(Item::Const(ConstId::at(i.a), ty(Ty::of_bits(i.b)))),
+            op::FNADDR if i.a == 0 => match g.tys[ty(Ty::of_bits(i.b))] {
                 Tk::FnDef(f, a) => out.push(Item::Fn(f.into(), a)),
                 Tk::Closure(c, a) => out.push(Item::Fn(CallableBits::closure(c), a)),
                 _ => {}
             },
             op::FNADDR if i.a == 1 => {
-                let (t, o) = g.pair(ty(i.b));
+                let (t, o) = g.pair(ty(Ty::of_bits(i.b)));
                 out.push(Item::Table(t, o));
             }
             op::DROP => out.push(Item::Drop(ty(i.ty))),
@@ -71,7 +71,7 @@ pub fn items(g: &G, b: &Ir, dead: bool, out: &mut Vec<Item>) {
                 out.push(Item::Fn(
                     f,
                     if n == TUPLE {
-                        ty(s)
+                        ty(Ty::of_bits(s))
                     } else {
                         let l: Vec<Ty> = b.gargs[s as usize..(s + n) as usize].iter().map(|t| ty(*t)).collect();
                         g.intern_tuple(&l)
@@ -87,7 +87,7 @@ pub fn items(g: &G, b: &Ir, dead: bool, out: &mut Vec<Item>) {
 pub fn values(g: &G, b: &Ir) {
     for i in b.insts {
         if matches!(i.op, op::ACONST | op::ACADDR) {
-            crate::ceval::inst(g, ConstId::at(i.a), res(g, b.ltres, i.b));
+            crate::ceval::inst(g, ConstId::at(i.a), res(g, b.ltres, Ty::of_bits(i.b)));
         }
     }
 }
@@ -112,7 +112,7 @@ pub fn endless(g: &G, raw: &Kept, b: &Ir, f: CallableBits) {
                 op::CALL | op::CALLG if on && i.a & GENF != 0 => {
                     let c = b.gcalls[(i.a & !GENF) as usize];
                     if c.0 == f && c.2 == TUPLE {
-                        out.push(res(g, b.ltres, c.1));
+                        out.push(res(g, b.ltres, Ty::of_bits(c.1)));
                     }
                 }
                 _ => {}
@@ -138,7 +138,7 @@ fn own_call(g: &G, f: CallableBits) -> u32 {
     let Some(f) = f.as_fn() else { return g.ftok(f) };
     let fun = &g.fns[f];
     let called = |q: u32| g.tok(q) == tok(k::IDENT, fun.name) && matches!(g.tok(q + 1).kind(), k::LP | k::PATH);
-    (fun.body..fun.body + g.tok(fun.body).payload())
+    (fun.body()..fun.body() + g.tok(fun.body()).payload())
         .find(|q| called(*q))
         .unwrap_or(fun.sig)
 }
@@ -176,7 +176,7 @@ pub fn main(g: &'static G) -> Option<CompileError> {
         .unwrap()
         .iter()
         .filter_map(|x| x.0.as_fn())
-        .filter(|f| *f >= g.base.fns && g.fns[*f].body != 0)
+        .filter(|f| *f >= g.base.fns && g.fns[*f].has_body())
         .map(|f| Item::Fn(f.into(), t::UNIT))
         .collect();
     l.extend(g.main.map(|f| Item::Fn(f.into(), t::UNIT)));
@@ -220,7 +220,7 @@ impl Walk {
                         self.todo.push(Item::Fn(f.into(), s.iargs));
                     }
                 }
-                if let Tk::Array(e, _) | Tk::Slice(e) = g.tys[t as usize] {
+                if let Tk::Array(e, _) | Tk::Slice(e) = g.tys[t] {
                     self.todo.push(Item::Drop(e));
                 }
                 if g.is_box(t) {
@@ -233,7 +233,7 @@ impl Walk {
             Item::Table(t, o) => {
                 let (t, o) = g.unsized_end(t, o);
                 self.todo.push(Item::Drop(t));
-                match g.tys[t as usize] {
+                match g.tys[t] {
                     Tk::Closure(c, a) => return self.todo.push(Item::Fn(CallableBits::closure(c), a)),
                     Tk::FnDef(f, a) => return self.todo.push(Item::Fn(f.into(), a)),
                     _ => {}
@@ -290,7 +290,7 @@ impl Walk {
     /// Is something of the program in this type, so that a fn of a library with it may name constants of the program?
     fn own(&self, t: Ty) -> bool {
         let g = self.g;
-        match g.tys[(t & BASE) as usize] {
+        match g.tys[t.base()] {
             Tk::Struct(a) | Tk::Enum(a) => a >= g.base.adts,
             Tk::App(a, s, n) => a >= g.base.adts || g.tylist.slice(s as usize, n as usize).iter().any(|t| self.own(*t)),
             Tk::Tuple(s, n) => g.tylist.slice(s as usize, n as usize).iter().any(|t| self.own(*t)),
@@ -311,7 +311,7 @@ impl Walk {
                 while mods(t) != 0 {
                     t = g.deref(t).1;
                 }
-                match g.tys[t as usize] {
+                match g.tys[t] {
                     Tk::Closure(c, a) => self.todo.push(Item::Fn(CallableBits::closure(c), a)),
                     Tk::FnDef(h, a) => self.todo.push(Item::Fn(h.into(), a)),
                     _ => {}
@@ -326,7 +326,7 @@ impl Walk {
         if g.flat(t) {
             return;
         }
-        let parts = match g.tys[t as usize] {
+        let parts = match g.tys[t] {
             Tk::Array(e, _) => vec![e],
             _ => g.clone_fields(t).iter().map(|field| field.2).collect(),
         };
@@ -347,7 +347,7 @@ impl Walk {
                 return;
             }
             let (m, l) = g.resolved(f, a);
-            let l = if l == NONE { t::UNIT } else { l };
+            let l = if l == Ty::NONE { t::UNIT } else { l };
             if let Some(m) = m.as_fn().filter(|m| *m < NBF) {
                 return self.made(m.into(), l);
             }
@@ -360,7 +360,7 @@ impl Walk {
         }
         let b = match f.get() {
             Callable::Closure(c) => g.clo_ir(c, &mut self.fx),
-            Callable::Fn(f) if g.fns[f].body == 0 => return,
+            Callable::Fn(f) if !g.fns[f].has_body() => return,
             Callable::Fn(f) => {
                 Some(crate::instances::dep_body(g, f, self.fx.get_or_insert_with(|| crate::fx::Fx::new(g))))
             }

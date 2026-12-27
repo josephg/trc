@@ -3,36 +3,38 @@ use crate::glob::*;
 use std::sync::atomic::Ordering::*;
 
 impl G {
-    /// Does dropping a value of type `t` do anything? 0 no, 1 that depends on parameters, 2 yes. Closures in it must be
+    /// Does dropping a value of type `t` do anything? Closures in it must be
     /// finished.
     #[inline]
-    pub fn nd(&self, t: Ty) -> u8 {
-        if mods(t) != 0 || t < t::NPRIM {
-            return 0;
+    pub fn nd(&self, t: Ty) -> Answer {
+        if mods(t) != 0 || t.is_prim() {
+            return Answer::No;
         }
         match self.nds[t].load(Relaxed) & 3 {
             0 => self.find_nd(t),
-            x => x - 1,
+            1 => Answer::No,
+            2 => Answer::Maybe,
+            _ => Answer::Yes,
         }
     }
     #[inline]
     pub fn needs_drop(&self, t: Ty) -> bool {
-        self.nd(t) == 2
+        self.nd(t) == Answer::Yes
     }
     /// The same while bodies are read: what a closure in `t` returns or holds may be an `impl Trait`, which counts as
     /// if it did something, as in rustc.
     pub fn drops_now(&self, t: Ty) -> bool {
         match self.nd(t) {
-            0 => false,
-            1 => !self.hasp(t),
+            Answer::No => false,
+            Answer::Maybe => !self.hasp(t),
             _ => true,
         }
     }
     #[inline(never)]
-    fn find_nd(&self, t: Ty) -> u8 {
+    fn find_nd(&self, t: Ty) -> Answer {
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
         if DEPTH.get() > 200 {
-            if let Tk::Closure(..) = self.tys[t as usize] {
+            if let Tk::Closure(..) = self.tys[t] {
                 endless_closure(self, &[t]);
             }
             fail(
@@ -42,29 +44,29 @@ impl G {
         }
         let level = Nest::on(&DEPTH);
         let r = if !*self.dr {
-            0
+            Answer::No
         } else {
-            match self.tys[t as usize] {
-                Tk::Param(_) | Tk::Proj(..) => 1,
-                Tk::Dyn(..) => 2,
+            match self.tys[t] {
+                Tk::Param(_) | Tk::Proj(..) => Answer::Maybe,
+                Tk::Dyn(..) => Answer::Yes,
                 Tk::Array(e, n) => {
-                    if n == 0 {
-                        0
+                    if n.is_zero() {
+                        Answer::No
                     } else {
                         self.nd(e)
                     }
                 }
                 Tk::Slice(e) => self.nd(e),
-                Tk::App(a, ..) if self.is_lang(a, La::MANUALLY) => 0,
-                Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a].drop.is_some() => 2,
-                Tk::App(a, ..) if self.is_lang(a, La::MAYBE_UNINIT) => 0,
-                _ => self.drop_fields(t).iter().map(|x| self.nd(x.2)).max().unwrap_or(0),
+                Tk::App(a, ..) if self.is_lang(a, La::MANUALLY) => Answer::No,
+                Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a].drop.is_some() => Answer::Yes,
+                Tk::App(a, ..) if self.is_lang(a, La::MAYBE_UNINIT) => Answer::No,
+                _ => self.drop_fields(t).iter().map(|x| self.nd(x.2)).max().unwrap_or(Answer::No),
             }
         };
         drop(level);
         // A closure may hold an opaque type, which is known only later.
-        if r != 1 || self.hasp(t) {
-            self.nds[t].fetch_or(r + 1, Relaxed);
+        if r != Answer::Maybe || self.hasp(t) {
+            self.nds[t].fetch_or(r as u8 + 1, Relaxed);
         }
         r
     }
@@ -72,11 +74,11 @@ impl G {
     /// `Peekable<I>` with an `I::Item`? What the arguments need does not tell then.
     #[cold]
     pub fn nd_items(&self, t: Ty, seen: &mut Vec<Ty>) -> bool {
-        if self.nd(t) != 1 || seen.contains(&t) {
+        if self.nd(t) != Answer::Maybe || seen.contains(&t) {
             return false;
         }
         seen.push(t);
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::Proj(..) => true,
             Tk::Param(_) => false,
             Tk::Array(e, _) | Tk::Slice(e) => self.nd_items(e, seen),
@@ -101,9 +103,9 @@ impl G {
     #[cold]
     pub fn has_glue(&self, t: Ty) -> bool {
         mods(t) == 0
-            && t >= t::NPRIM
-            && match self.tys[t as usize] {
-                Tk::Array(e, n) => n != 0 && self.has_glue(e),
+            && !t.is_prim()
+            && match self.tys[t] {
+                Tk::Array(e, n) => !n.is_zero() && self.has_glue(e),
                 Tk::App(a, ..) if self.is_lang(a, La::MANUALLY) || self.is_lang(a, La::MAYBE_UNINIT) => false,
                 _ => {
                     self.adt(t).is_some_and(|a| a.drop.is_some())
@@ -114,12 +116,12 @@ impl G {
     /// May a value of `t` change behind `&`: is an `UnsafeCell` in it, or a type parameter?
     #[cold]
     pub fn cells(&self, t: Ty) -> bool {
-        if mods(t) != 0 || t < t::NPRIM {
+        if mods(t) != 0 || t.is_prim() {
             return false;
         }
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::Param(_) | Tk::Proj(..) => true,
-            Tk::Array(e, n) => n != 0 && self.cells(e),
+            Tk::Array(e, n) => !n.is_zero() && self.cells(e),
             Tk::App(a, ..) if self.is_lang(a, La::UNSAFE_CELL) => true,
             Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) | Tk::Tuple(..) | Tk::Closure(..) => {
                 self.once(t, 4, || !self.parts(t, |t| self.cells(t)).is_empty())
@@ -133,19 +135,19 @@ impl G {
         if self.is_union(t) {
             return vec![];
         }
-        self.parts(t, |t| self.nd(t) != 0)
+        self.parts(t, |t| self.nd(t) != Answer::No)
     }
     /// The same for a value of which the parts that are `kid`s are taken care of one by one: of an array these and the
     /// runs between them, last first.
     pub fn open_fields(&self, t: Ty, kid: impl Fn(u32) -> bool) -> Vec<(u32, u32, Ty)> {
-        let Tk::Array(e, n) = self.tys[t as usize] else {
+        let Tk::Array(e, n) = self.tys[t] else {
             return self.drop_fields(t);
         };
-        let (mut l, mut a) = (vec![], 0);
+        let (n, mut l, mut a) = (n.or_many(), vec![], 0);
         for i in 0..=n {
             if i == n || kid(i) {
                 if i > a {
-                    l.push((NONE, a, self.intern(Tk::Array(e, i - a))));
+                    l.push((NONE, a, self.intern(Tk::Array(e, Len::of(i - a)))));
                 }
                 if i < n {
                     l.push((NONE, i, e));
@@ -157,7 +159,7 @@ impl G {
         l
     }
     pub fn parts(&self, t: Ty, which: impl Fn(Ty) -> bool) -> Vec<(u32, u32, Ty)> {
-        let (a, args): (AdtId, &[Ty]) = match self.tys[t as usize] {
+        let (a, args): (AdtId, &[Ty]) = match self.tys[t] {
             Tk::Tuple(a, n) => {
                 return self
                     .tylist
@@ -213,11 +215,11 @@ impl G {
     }
     /// Does `clone` just copy the bits of concrete type `t`?
     pub fn flat(&self, t: Ty) -> bool {
-        if mods(t) != 0 || t < t::NPRIM {
+        if mods(t) != 0 || t.is_prim() {
             return true;
         }
-        match self.tys[t as usize] {
-            Tk::Array(e, n) => n == 0 || self.flat(e),
+        match self.tys[t] {
+            Tk::Array(e, n) => n.is_zero() || self.flat(e),
             Tk::Struct(a) | Tk::Enum(a) if self.adts[a].derive & 3 == 3 => true, // as rustc's `derive` does it
             Tk::App(..) if self.by_hand(CLONE, t) => false,
             Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a].derive >> CLONE.bits() & 1 == 0 => {
@@ -259,13 +261,11 @@ impl G {
     pub fn is_box(&self, t: Ty) -> bool {
         mods(t) == 0
             && self.lang[La::BOX as usize] != 0
-            && matches!(self.tys[t as usize], Tk::App(a, ..) if self.is_lang(a, La::BOX))
+            && matches!(self.tys[t], Tk::App(a, ..) if self.is_lang(a, La::BOX))
     }
     /// What is in a box of type `t`.
     pub fn boxed(&self, t: Ty) -> Ty {
-        let Tk::App(_, s, _) = self.tys[t as usize] else {
-            unreachable!()
-        };
+        let Tk::App(_, s, _) = self.tys[t] else { unreachable!() };
         self.tylist[s as usize]
     }
     /// The allocator of a box of type `t`, if it must be dropped once the memory is freed: where it is and its type.
@@ -297,8 +297,8 @@ impl G {
             if self.coro(u).is_some() {
                 break self.instance_code(FCORO.into(), self.intern_tuple(&[u]), depth);
             }
-            if let Tk::Array(e, n) = self.tys[u as usize] {
-                if n == 1 {
+            if let Tk::Array(e, n) = self.tys[u] {
+                if n == Len::of(1) {
                     u = e;
                     continue;
                 }
@@ -323,7 +323,7 @@ impl G {
         } else {
             r
         };
-        known.publish(t as usize, (r.bits() as u64) << 32 | (off + 1) as u64);
+        known.publish(t, (r.bits() as u64) << 32 | (off + 1) as u64);
         (r, off)
     }
     /// `drop_target` for a value of which it is only known that it is aligned to `1 << al`.

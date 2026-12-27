@@ -249,14 +249,14 @@ impl G {
     fn bound_slots_in(&self, t: Ty, at: &mut u32, types: &mut u32, out: &mut Vec<(u32, u32, u32)>) {
         let o = self.opened(t);
         if mods(t) == 0 {
-            let (d, e, m) = match self.tys[t as usize] {
+            let (d, e, m) = match self.tys[t] {
                 Tk::FnPtr(e, m) => (NONE, e, m),
                 Tk::Dyn(d, e, m) => (d, e, m),
-                _ => (NONE, NONE, 0),
+                _ => (NONE, Ty::NONE, t::UNMARKED),
             };
             let of = *types;
-            *types += (e != NONE) as u32;
-            if m != 0 {
+            *types += (e != Ty::NONE) as u32;
+            if m != t::UNMARKED {
                 let (tr, lifes) = if d == NONE {
                     (None, 0)
                 } else {
@@ -291,7 +291,7 @@ impl G {
     }
     pub fn opened(&self, t: Ty) -> Open<'_> {
         let open = |open| Open { n: 0, parts: Parts::NONE, open };
-        if t == NONE || t & BASE >= LOCAL {
+        if t == Ty::NONE || !t.base().is_row() {
             return open(true);
         }
         if mods(t) != 0 {
@@ -299,7 +299,7 @@ impl G {
             return Open { n: (k <= MUTREF) as u32, parts: Parts::One([i]), open: false };
         }
         let list = |a: u32, n: u32| Parts::Listed(self.tylist.slice(a as usize, n as usize));
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::Struct(a) | Tk::Enum(a) => Open { n: self.adt_lifes(a), parts: Parts::NONE, open: false },
             Tk::App(a, s, n) => Open { n: self.adt_lifes(a), parts: list(s, n), open: false },
             Tk::Tuple(s, n) => Open { n: 0, parts: list(s, n), open: false },
@@ -377,8 +377,8 @@ impl G {
             return 0;
         }
         let l = self.trargs(self.trait_of(it), &a);
-        let holds = l[0] & BASE < LOCAL
-            && match (self.deref(l[0]), self.tys[(l[0] & BASE) as usize]) {
+        let holds = l[0].base().is_row()
+            && match (self.deref(l[0]), self.tys[l[0].base()]) {
                 (_, Tk::Proj(it, a)) if mods(l[0]) == 0 => {
                     self.is_hidden(it) || self.captured_in(it, a) != 0 || self.own_life_count(it) != 0
                 }
@@ -474,13 +474,13 @@ impl G {
     /// Is the slot of a mark's list bound? For the names of types: the entries of `m`.
     #[cold]
     pub fn mark_of(&self, m: Ty) -> Vec<(u32, u32, u32)> {
-        if m == 0 {
+        if m == t::UNMARKED {
             return vec![];
         }
         self.tuple_of(m)
             .iter()
             .map(|x| {
-                let Tk::Val(_, at, by) = self.tys[*x as usize] else {
+                let Tk::Val(_, at, by) = self.tys[*x] else {
                     unreachable!()
                 };
                 (at >> 24, at & 0xff_ffff, by)
@@ -489,7 +489,7 @@ impl G {
     }
     pub(super) fn mkmark(&self, l: &mut Vec<(u32, u32, u32)>) -> Ty {
         if l.is_empty() {
-            return 0;
+            return t::UNMARKED;
         }
         l.sort_unstable();
         let l: Vec<Ty> = l.iter().map(|x| self.intern(Tk::Val(t::U32, x.0 << 24 | x.1, x.2))).collect();
@@ -501,7 +501,7 @@ impl G {
         if mods(t) != 0 {
             return self.marked(self.deref(t).1);
         }
-        matches!(self.tys[t as usize], Tk::FnPtr(_, m) | Tk::Dyn(_, _, m) if m != 0)
+        matches!(self.tys[t], Tk::FnPtr(_, m) | Tk::Dyn(_, _, m) if m != t::UNMARKED)
             || self.opened(t).parts.iter().any(|t| self.marked(*t))
     }
     /// Are two known types that are not the same equal but for their marks?
@@ -510,7 +510,7 @@ impl G {
         if a == b {
             return true;
         }
-        if a == NONE || b == NONE || (mods(a) != 0) != (mods(b) != 0) {
+        if a == Ty::NONE || b == Ty::NONE || (mods(a) != 0) != (mods(b) != 0) {
             return false;
         }
         if mods(a) != 0 {
@@ -520,7 +520,7 @@ impl G {
         let list = |a: u32, b: u32, n: u32| {
             (0..n).all(|i| self.but_marks(self.tylist[(a + i) as usize], self.tylist[(b + i) as usize]))
         };
-        match (self.tys[a as usize], self.tys[b as usize]) {
+        match (self.tys[a], self.tys[b]) {
             (Tk::FnPtr(a, _), Tk::FnPtr(b, _)) | (Tk::Slice(a), Tk::Slice(b)) | (Tk::Ptr(a), Tk::Ptr(b)) => {
                 self.but_marks(a, b)
             }
@@ -540,14 +540,14 @@ impl<'g> Fx<'g> {
     /// `G::life_slots`, also of what is not known yet.
     pub(super) fn life_slots(&self, t: Ty) -> u32 {
         let t = self.sh(t);
-        if t & LOCAL == 0 || t == NONE {
+        if !t.is_local() || t == Ty::NONE {
             return self.tl_slots(t);
         }
         count(t, &|t| self.opened(t))
     }
     pub(super) fn opened(&self, t: Ty) -> Open<'g> {
         let t = self.sh(t);
-        if t & LOCAL == 0 || t == NONE {
+        if !t.is_local() || t == Ty::NONE {
             return self.g.opened(t);
         }
         if mods(t) != 0 {
@@ -574,7 +574,7 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(super) fn marks_later(&mut self, t: Ty, m: Ty, of: Ty) -> Ty {
-        if t & LOCAL != 0 {
+        if t.is_local() {
             self.moving.push((t, m, of));
         }
         t
@@ -582,8 +582,8 @@ impl<'g> Fx<'g> {
     /// The mark of `t`, which had `m` when it was made and has the content `e` now. `d`: the shape of an object.
     #[inline]
     pub(super) fn mark_now(&self, t: Ty, e: Ty, m: Ty, d: u32) -> Ty {
-        if m == 0 {
-            0
+        if m == t::UNMARKED {
+            m
         } else {
             self.mark_again(t, e, m, d)
         }
@@ -607,7 +607,7 @@ impl<'g> Fx<'g> {
             l.len() == r.len() && l.iter().zip(r).all(|(a, b)| (a.0, a.2) == (b.0, b.2) && a.1 <= b.1)
         };
         let (l, r) = (self.g.mark_of(m), self.g.mark_of(n));
-        x & LOCAL != 0 && moved(&l, &r) || y & LOCAL != 0 && moved(&r, &l)
+        x.is_local() && moved(&l, &r) || y.is_local() && moved(&r, &l)
     }
     /// A fn pointer or, at the cursor, a `dyn` begins.
     #[cold]
@@ -791,7 +791,7 @@ impl<'g> Fx<'g> {
         if !self.slo.binders.last().unwrap().near {
             return;
         }
-        if self.g.traits[tr].state == 0 {
+        if self.g.traits[tr].state == BoundsAre::Unread {
             crate::decls::trait_bounds(self.g, tr);
         }
         if self.trait_lives(tr, 0) != 0 {
@@ -809,10 +809,10 @@ impl<'g> Fx<'g> {
     }
     /// The associated type that `t` is, if it has lifetimes of its own and is not known here.
     pub(super) fn gat(&self, t: Ty) -> Option<ATyId> {
-        if t >= LOCAL || mods(t) != 0 {
+        if !t.is_row() || mods(t) != 0 {
             return None;
         }
-        let Tk::Proj(it, _) = self.g.tys[t as usize] else {
+        let Tk::Proj(it, _) = self.g.tys[t] else {
             return None;
         };
         (self.g.own_life_count(it) != 0).then_some(it)
@@ -914,16 +914,15 @@ impl<'g> Fx<'g> {
     pub(super) fn sig_mark(&self, f: FnId) -> Ty {
         let fun = &self.g.fns[f];
         if fun.sig == 0
-            || fun.derived()
-            || fun.import != 0
+            || !fun.is_written()
             || self.g.life_slots(
                 self.g
                     .intern_tuple(self.g.tylist.slice(fun.params as usize, fun.nparams as usize)),
             ) == 0
         {
-            return 0;
+            return t::UNMARKED;
         }
-        guard(|| Fx::new(self.g).read_sig(fun)).ok().flatten().unwrap_or(0)
+        guard(|| Fx::new(self.g).read_sig(fun)).ok().flatten().unwrap_or(t::UNMARKED)
     }
     fn read_sig(&mut self, fun: &Func) -> Option<Ty> {
         let g = self.g;
@@ -1001,7 +1000,7 @@ impl<'g> Fx<'g> {
         }
         self.p = end + 1;
         let known = self.slo.binders.last().unwrap().n;
-        if self.t() == k::ARROW && !fun.asyn && !(end..fun.body.max(end)).any(|q| g.tok(q) == kw(s::IMPL)) {
+        if self.t() == k::ARROW && !fun.asyn && !(end..fun.body().max(end)).any(|q| g.tok(q) == kw(s::IMPL)) {
             self.p += 1;
             self.slot_out();
             // In a method it is the one of `&self`.

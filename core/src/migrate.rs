@@ -79,7 +79,7 @@ impl Fx<'_> {
         if !(g.in_lib(a.module) && FREES.contains(&g.name(a.name)) || g.own(a.tok) && marked()) {
             return None;
         }
-        match g.tys[t as usize] {
+        match g.tys[t] {
             Tk::App(_, s, n) => Some(g.tylist.slice(s as usize, n as usize)),
             _ => Some(&[]),
         }
@@ -115,9 +115,9 @@ impl Fx<'_> {
         let g = self.g;
         let names = ["Send", "Sync", "Unpin", "UnwindSafe", "RefUnwindSafe"];
         let (mut sure, mut maybe) = (0, 0);
-        let mut add = |bit: usize, r: u8| {
-            sure |= ((r == 2) as u8) << bit;
-            maybe |= ((r != 0) as u8) << bit;
+        let mut add = |bit: usize, r: Answer| {
+            sure |= ((r == Answer::Yes) as u8) << bit;
+            maybe |= ((r != Answer::No) as u8) << bit;
         };
         add(7, self.builtin(CLONE, t));
         for tr in g.all(&g.traits) {
@@ -144,7 +144,7 @@ impl Fx<'_> {
         }
         if parts
             .iter()
-            .any(|x| x.ty == NONE || x.ty == t && x.off == 0 || !self.conc(x.ty))
+            .any(|x| x.ty == Ty::NONE || x.ty == t && x.off == 0 || !self.conc(x.ty))
         {
             return 0;
         }
@@ -203,7 +203,7 @@ impl Fx<'_> {
         if !g.lint.wants(crate::lint::l::if_let_rescope) || self.y24(q) {
             return false;
         }
-        let value = Some(self.d.scrutinee).filter(|t| *t != NONE);
+        let value = Some(self.d.scrutinee).filter(|t| *t != Ty::NONE);
         let matters = self.d.temporaries(due).chain(value).any(|t| {
             let t = self.norm(t, true);
             self.conc(t) && !g.hasj(t) && self.any_matters(t, true, &mut HashSet::new())

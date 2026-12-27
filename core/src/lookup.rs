@@ -16,11 +16,11 @@ pub fn edition_ix(e: &str) -> usize {
 }
 pub fn prim(sym: u32) -> Def {
     match sym {
-        s::BOOL => mkdef(d::TYPE, t::BOOL),
-        s::TCHAR => mkdef(d::TYPE, t::CHAR),
-        s::TSTR => mkdef(d::TYPE, t::STR),
-        s::F32..=s::F128 => mkdef(d::TYPE, sym - s::F32 + t::F32),
-        s::I128..=s::U128 => mkdef(d::TYPE, sym - s::I128 + t::I128),
+        s::BOOL => t::BOOL.def(),
+        s::TCHAR => t::CHAR.def(),
+        s::TSTR => t::STR.def(),
+        s::F32..=s::F128 => t::F32.nth(sym - s::F32).def(),
+        s::I128..=s::U128 => t::I128.nth(sym - s::I128).def(),
         s::COPY => mkdef(d::TRAIT, COPY.bits()),
         s::CLONE => mkdef(d::TRAIT, CLONE.bits()),
         s::FNONCE => mkdef(d::TRAIT, FNONCE.bits()),
@@ -55,10 +55,10 @@ impl G {
             return if self.deref(t).0 == CPTR {
                 t::PARAM0
             } else {
-                t::PARAM0 + 1
+                Ty::param(1)
             };
         }
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::App(a, ..) => self.adts[a].ty,
             Tk::Dyn(d, _, _) => self.dyn_owner(d),
             Tk::Slice(_) => t::NEVER,
@@ -123,7 +123,7 @@ impl G {
     }
     /// A struct or enum in the (global) type `t` that is not visible in all of the area `from`.
     pub fn hidden(&self, t: Ty, from: u32) -> Option<&Adt> {
-        if t == NONE || t & LOCAL != 0 || self.gp(t & BASE) & 128 == 0 {
+        if t == Ty::NONE || t.is_local() || self.gp(t.base()) & 128 == 0 {
             return None;
         }
         let list = |a: u32, n: u32| {
@@ -133,7 +133,7 @@ impl G {
                 .find_map(|t| self.hidden(*t, from))
         };
         let adt = |a: AdtId| Some(&self.adts[a]).filter(|a| !self.open(a.vis) && !self.is_visible(a.vis, from));
-        match self.tys[(t & BASE) as usize] {
+        match self.tys[t.base()] {
             Tk::Struct(a) | Tk::Enum(a) => adt(a),
             Tk::App(a, s, n) => adt(a).or_else(|| list(s, n)),
             Tk::Tuple(s, n) => list(s, n),
@@ -157,12 +157,12 @@ impl G {
     }
     /// A struct or enum of this crate in the (global) type `t` that is not `pub`.
     fn not_pub(&self, t: Ty) -> Option<&Adt> {
-        if t == NONE || t & LOCAL != 0 || t & BASE < t::NPRIM {
+        if t == Ty::NONE || t.is_local() || t.base().is_prim() {
             return None;
         }
         let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().find_map(|t| self.not_pub(*t));
         let adt = |a: AdtId| Some(&self.adts[a]).filter(|x| a >= self.base.adts && x.vis != 0);
-        match self.tys[(t & BASE) as usize] {
+        match self.tys[t.base()] {
             Tk::Struct(a) | Tk::Enum(a) => adt(a),
             Tk::App(a, s, n) => adt(a).or_else(|| list(s, n)),
             Tk::Tuple(s, n) => list(s, n),
@@ -173,7 +173,7 @@ impl G {
     /// A trait of this crate that is not public and of which `t` names an associated type.
     #[cold]
     fn private_proj(&self, t: Ty) -> Option<&Trait> {
-        if t == NONE || t & LOCAL != 0 || !self.hasj(t) {
+        if t == Ty::NONE || t.is_local() || !self.hasj(t) {
             return None;
         }
         let list = |a: u32, n: u32| {
@@ -182,7 +182,7 @@ impl G {
                 .iter()
                 .find_map(|t| self.private_proj(*t))
         };
-        match self.tys[(t & BASE) as usize] {
+        match self.tys[t.base()] {
             Tk::Proj(i, e) => {
                 let own = self.atys[i].of.as_trait().filter(|tr| *tr >= self.base.traits);
                 let private = own.map(|tr| &self.traits[tr]);
@@ -201,7 +201,7 @@ impl G {
     /// `v`, or the smallest area of a trait that an object in `t` is of.
     #[cold]
     fn dyn_area(&self, t: Ty, v: u32) -> u32 {
-        if t == NONE || t & LOCAL != 0 || t & BASE < t::NPRIM {
+        if t == Ty::NONE || t.is_local() || t.base().is_prim() {
             return v;
         }
         let list = |a: u32, n: u32| {
@@ -210,10 +210,10 @@ impl G {
                 .iter()
                 .fold(v, |v, t| self.dyn_area(*t, v))
         };
-        match self.tys[(t & BASE) as usize] {
+        match self.tys[t.base()] {
             Tk::App(_, s, n) | Tk::Tuple(s, n) => list(s, n),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.dyn_area(e, v),
-            Tk::Dyn(..) => self.dyn_bounds(t & BASE).iter().filter(|b| b.tr.is_trait()).fold(v, |v, b| {
+            Tk::Dyn(..) => self.dyn_bounds(t.base()).iter().filter(|b| b.tr.is_trait()).fold(v, |v, b| {
                 let t = &self.traits[b.tr.expect_trait()];
                 self.narrower(v, self.names.get(t.module, t.name).tvis)
             }),
@@ -245,7 +245,7 @@ impl G {
                 }
             }
         }
-        if self.gp(ty & BASE) & 128 == 0 {
+        if self.gp(ty.base()) & 128 == 0 {
             return;
         }
         let v = self.trargs(tr, &args).iter().fold(
@@ -309,9 +309,9 @@ impl G {
     }
     /// The same, whatever the module itself has under the name.
     pub fn clash_of(&self, m: u32, sym: u32, ns: usize) -> bool {
-        let own = |m: u32| {
-            let e = self.names.get(m, sym);
-            if ns == 0 && m & TYOWN == 0 {
+        let own = |of: Owner| {
+            let e = self.names.get(of, sym);
+            if ns == 0 && !of.is_type() {
                 (e.ty, e.tvis)
             } else {
                 (e.val, e.vvis)
@@ -319,7 +319,7 @@ impl G {
         };
         // Mostly there is one: `use super::*`.
         let one = self.globs[self.modules[m as usize].globs as usize - 1];
-        if one.next == 0 && dk(one.target) == d::MOD && own(di(one.target) as u32).0.is_some() {
+        if one.next == 0 && dk(one.target) == d::MOD && own((di(one.target) as u32).into()).0.is_some() {
             return false;
         }
         let (mut seen, mut i, mut found) = (vec![m], 0, Def::NONE);
@@ -335,7 +335,7 @@ impl G {
                 }
                 let is_mod = dk(gb.target) == d::MOD;
                 let t = di(gb.target) as u32;
-                let (r, v) = own(if is_mod { t } else { TYOWN | t });
+                let (r, v) = own(if is_mod { t.into() } else { Owner::of_type(Ty::at(t)) });
                 if r.is_some()
                     && if is_mod {
                         self.through_glob(v, cur, m)
@@ -390,7 +390,7 @@ impl G {
         for x in self.globs_of(m) {
             let t = di(x) as u32;
             if dk(x) != d::MOD {
-                if self.names.get(TYOWN | t, sym).val.is_some() {
+                if self.names.get(Owner::of_type(Ty::at(t)), sym).val.is_some() {
                     return Def::NONE;
                 }
                 continue;
@@ -473,9 +473,9 @@ impl G {
                 }
                 let gv = if VIS { self.narrower(cv, gb.vis) } else { 0 };
                 let (own, tm) = if dk(gb.target) == d::MOD {
-                    (di(gb.target) as u32, di(gb.target) as u32)
+                    ((di(gb.target) as u32).into(), di(gb.target) as u32)
                 } else {
-                    (TYOWN | di(gb.target) as u32, NONE)
+                    (Owner::of_type(gb.target.ty()), NONE)
                 };
                 let e = self.names.get(own, sym);
                 // Variants are also types.
@@ -497,7 +497,7 @@ impl G {
                     let v = self.narrower(
                         gv,
                         if tm == NONE {
-                            self.adt(di(gb.target) as u32).unwrap().vis
+                            self.adt(gb.target.ty()).unwrap().vis
                         } else {
                             v
                         },
@@ -559,7 +559,7 @@ impl G {
                     Def::NONE
                 }
             }
-            d::TYPE => self.names.get(TYOWN | di(x) as u32, sym).val,
+            d::TYPE => self.names.get(Owner::of_type(x.ty()), sym).val,
             _ => Def::NONE,
         }
     }

@@ -68,20 +68,20 @@ pub fn derives(g: &'static G) {
             let hash = lang == La::HASH;
             let nb = b.len();
             if hash {
-                b.push(Bound { tr: hasher.into(), args: t::PARAM0 + a.np });
+                b.push(Bound { tr: hasher.into(), args: Ty::param(a.np) });
             }
             let b0 = if b.is_empty() { 0 } else { g.bounds.extend(&b) };
             let id = TImplId::new(g.timpls.len());
             let mut items = vec![ImplItem::NONE; (x.nf + x.nc + x.nt) as usize];
             // Those of the real `Eq` have bodies.
-            if x.nf != 0 && g.fns[x.f0].body == 0 {
-                let r = ty | REF << 24;
+            if x.nf != 0 && !g.fns[x.f0].has_body() {
+                let r = ty.with_pointer(REF);
                 let lt = |l: La| g.adts[g.lang_adt(l)].ty;
                 let (ps, ret) = match lang {
                     La::DEFAULT => (vec![], ty),
-                    La::HASH => (vec![r, (t::PARAM0 + a.np) | MUTREF << 24], t::UNIT),
+                    La::HASH => (vec![r, Ty::param(a.np).with_pointer(MUTREF)], t::UNIT),
                     La::DEBUG => (
-                        vec![r, lt(La::FORMATTER) | MUTREF << 24],
+                        vec![r, lt(La::FORMATTER).with_pointer(MUTREF)],
                         g.intern_app(g.lang_adt(La::RESULT), &[t::UNIT, lt(La::FMT_ERROR)]),
                     ),
                     _ => (
@@ -103,11 +103,10 @@ pub fn derives(g: &'static G) {
                     module: a.module,
                     self_ty: ty,
                     sig: a.tok,
-                    body: a.tok,
+                    code: FnCode::Derived.into(),
                     params: g.tylist.extend(&ps),
                     nparams: ps.len() as u32,
                     ret,
-                    import: 1,
                     igt: a.gt,
                     gt: 0,
                     home: Home::Impl(id).into(),
@@ -164,10 +163,10 @@ pub fn derives(g: &'static G) {
 
 /// Calls `f` for the projections of parameters in `t`.
 fn projs(g: &G, t: Ty, f: &mut dyn FnMut(Ty)) {
-    match g.tys[(t & BASE) as usize] {
+    match g.tys[t.base()] {
         Tk::Proj(_, e) => {
             if g.hasp(t) {
-                f(t & BASE);
+                f(t.base());
             }
             projs(g, e, f)
         }
@@ -211,7 +210,7 @@ impl G {
     /// Has all that a derived impl of `tr` for `t` asks for beside the type parameters? See `Adt::asks`.
     #[cold]
     pub fn asked_held(&self, tr: TraitId, t: Ty, env: &[Bound], depth: u32) -> bool {
-        let Tk::App(d, a, n) = self.tys[t as usize] else {
+        let Tk::App(d, a, n) = self.tys[t] else {
             return true;
         };
         let (x, args) = (&self.adts[d], self.tylist.slice(a as usize, n as usize));
@@ -305,7 +304,7 @@ pub fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: TImplId) {
             if a.is_enum() && im.tr == g.lang_tr(La::DEFAULT) {
                 return;
             }
-            let l = if let Tk::App(_, s, n) = g.tys[ty as usize] {
+            let l = if let Tk::App(_, s, n) = g.tys[ty] {
                 g.tylist.slice(s as usize, n as usize)
             } else {
                 &[]
@@ -364,7 +363,7 @@ pub fn copies(g: &'static G, fx: &mut fx::Fx) {
                 fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
                 fx.assume_all(
                     &(0..a.np)
-                        .map(|i| Bound { tr: COPY.into(), args: t::PARAM0 + i })
+                        .map(|i| Bound { tr: COPY.into(), args: Ty::param(i) })
                         .collect::<Vec<_>>(),
                 );
                 attr::each_field(g, a, false, |f| {
@@ -393,7 +392,7 @@ pub fn copies(g: &'static G, fx: &mut fx::Fx) {
             if a.drop.is_some() {
                 fail(im.tok, "the trait `Copy` cannot be implemented for this type; the type has a destructor");
             }
-            let l = if let Tk::App(_, s, n) = g.tys[im.args as usize] {
+            let l = if let Tk::App(_, s, n) = g.tys[im.args] {
                 g.tylist.slice(s as usize, n as usize)
             } else {
                 &[]
@@ -401,7 +400,7 @@ pub fn copies(g: &'static G, fx: &mut fx::Fx) {
             fx.enter_wf(im.b0, im.nb, None, im.tok);
             for f in g.fields.slice(a.f0 as usize, a.nf as usize) {
                 let t = fx.nz(g.subst(f.ty, l));
-                if fx.builtin(COPY, t) != 2 {
+                if fx.builtin(COPY, t) != Answer::Yes {
                     not_copy(g, im.tok, &format!("a field is `{}`, which is not `Copy`", g.tyname(t))).raise();
                 }
             }
@@ -416,8 +415,8 @@ pub fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
         if mods(t) != 0 {
             g.deref(t).0 != MUTREF
         } else {
-            t < t::NPRIM
-                || matches!(g.tys[t as usize], Tk::Struct(a) | Tk::Enum(a)
+            t.is_prim()
+                || matches!(g.tys[t], Tk::Struct(a) | Tk::Enum(a)
                     if g.adts[a].derive & (d | 3 << HAND) == d)
         }
     };
@@ -438,7 +437,7 @@ pub fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
                 }
                 fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
                 // As in `derived_bounds`.
-                let mut l: Vec<_> = (0..a.np).map(|i| Bound { tr: tr.into(), args: t::PARAM0 + i }).collect();
+                let mut l: Vec<_> = (0..a.np).map(|i| Bound { tr: tr.into(), args: Ty::param(i) }).collect();
                 for (k, f) in fs.iter().enumerate().filter(|_| a.np != 0) {
                     let mut told = None;
                     projs(g, f.ty, &mut |t| {
@@ -453,7 +452,7 @@ pub fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
                         return;
                     }
                     let t = fx.nz(f.ty);
-                    if fx.builtin(tr, t) != 2 {
+                    if fx.builtin(tr, t) != Answer::Yes {
                         if tr == CLONE {
                             fail(a.tok - 1, format!("the trait bound `{}: Clone` is not satisfied", g.tyname(t)));
                         }

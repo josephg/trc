@@ -163,7 +163,7 @@ impl Fx<'_> {
     pub(super) fn not_pat(&mut self, q: u32) -> ! {
         let end = self.p;
         if self.t().kind() == k::LP && (q..end).all(|q| !not_path(self.g.tok(q))) {
-            if q + 1 == end && self.g.tok(q) == kw(s::SELFTY) && self.self_ty != NONE {
+            if q + 1 == end && self.g.tok(q) == kw(s::SELFTY) && self.self_ty != Ty::NONE {
                 self.no_constructor_of_self(q);
             }
             // `S(x)` for a struct with braces.
@@ -331,11 +331,11 @@ impl Fx<'_> {
         }
         let open = |x: &Self, t: Ty| {
             let t = x.sh(t);
-            (mods(t) == 0 && t & LOCAL != 0 && matches!(x.lk(t), Lt::IntVar | Lt::FloatVar)).then_some(t)
+            (mods(t) == 0 && t.is_local() && matches!(x.lk(t), Lt::IntVar | Lt::FloatVar)).then_some(t)
         };
         let known = |x: &Self, t: Ty| {
             let t = x.sh(t);
-            (mods(t) == 0 && t & LOCAL == 0 && (is_int(t) || is_float(t))).then_some(t)
+            (mods(t) == 0 && !t.is_local() && (is_int(t) || is_float(t))).then_some(t)
         };
         let list = if let Lt::Array(el, n) = self.lk_any(a) {
             Some((el, n))
@@ -413,7 +413,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn address(&mut self, at: u32, ty: Ty) {
         let ty = self.sh(ty);
-        if ty & LOCAL == 0 || mods(ty) != 0 || !matches!(self.lk(ty), Lt::IntVar) {
+        if !ty.is_local() || mods(ty) != 0 || !matches!(self.lk(ty), Lt::IntVar) {
             return;
         }
         let mut q = at - 1;
@@ -444,7 +444,7 @@ impl Fx<'_> {
         let first = if q >= crate::X0 {
             q - (q - crate::X0).min(4096)
         } else {
-            self.g.fns[self.cur.unwrap()].body
+            self.g.fns[self.cur.unwrap()].body()
         };
         let binds = |p: &u32| {
             self.g.tok(*p) == name

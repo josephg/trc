@@ -87,10 +87,10 @@ fn late_signatures(g: &'static G, fx: &mut Fx, late: Vec<FnId>) {
 pub fn trait_bounds(g: &G, i: TraitId) {
     let g: &'static G = unsafe { &*(g as *const G) };
     let t = *g.traits.at(i);
-    if t.state != 0 {
+    if t.state != BoundsAre::Unread {
         return;
     }
-    g.traits.at(i).state = 1;
+    g.traits.at(i).state = BoundsAre::Reading;
     let mut fx = ceval::evaluator(g);
     (fx.rlx, fx.szd, fx.sized) = (0, 0, false);
     fx.implied.clear();
@@ -107,8 +107,8 @@ pub fn trait_bounds(g: &G, i: TraitId) {
     // So is what is said of an associated type of one of its own: `<Self::A as B>::C: D`.
     let inner = |b: &Bound| {
         let (mut t, mut n) = (g.bself(b), 0);
-        while let Tk::Proj(a, x) = g.tys[(t & BASE) as usize] {
-            if mods(t) != 0 || t & LOCAL != 0 {
+        while let Tk::Proj(a, x) = g.tys[t.base()] {
+            if mods(t) != 0 || t.is_local() {
                 return false;
             }
             let (of, x) = (g.atys[a].of, g.own_split(a, x).0);
@@ -141,10 +141,10 @@ pub fn trait_bounds(g: &G, i: TraitId) {
     // And those on the associated types are as good as written there.
     let own = |b: &Bound| {
         let t = g.bself(b);
-        if mods(t) != 0 || t & LOCAL != 0 {
+        if mods(t) != 0 || t.is_local() {
             return None;
         }
-        match g.tys[t as usize] {
+        match g.tys[t] {
             Tk::Proj(a, x) if t0.t0.run(t0.nt).any(|i| i == a) && x == me => Some(a),
             _ => None,
         }
@@ -154,7 +154,8 @@ pub fn trait_bounds(g: &G, i: TraitId) {
     sup.extend(rest);
     fx.param_bounds(t.gt, &mut sup, true);
     let x = g.traits.at(i);
-    (x.b0, x.ns, x.na, x.nb, x.state, x.sized) = (g.bounds.extend(&sup), ns, na, sup.len() as u32, 2, fx.sized);
+    (x.b0, x.ns, x.na, x.nb, x.state, x.sized) =
+        (g.bounds.extend(&sup), ns, na, sup.len() as u32, BoundsAre::Read, fx.sized);
     if let Some(m) = sup_cycle(g, i, i, i, &mut Default::default()) {
         let t = g.traits[m];
         fail(t.tok, format!("cycle in the supertraits of `{}`", g.name(t.name)));
@@ -317,7 +318,7 @@ fn self_by_value(g: &G) {
             let no = |tk| fail(tk, "the size for values of type `Self` cannot be known at compilation time");
             for f in g.fns.slice(t.f0, t.nf as usize).iter().filter(|f| !f.sized) {
                 let params = g.tylist.slice(f.params as usize, f.nparams as usize);
-                let as_values = f.body != 0 && !g.feat(mac::UNSZ);
+                let as_values = f.has_body() && !g.feat(mac::UNSZ);
                 for (i, ty) in params.iter().chain([&f.ret]).enumerate() {
                     if g.holds_self(*ty, as_values) {
                         g.alone(|| {
@@ -344,7 +345,7 @@ fn default_types(g: &'static G, fx: &mut Fx, tr: TraitId) {
         if t == old {
             return new;
         }
-        match g.tys[(t & BASE) as usize] {
+        match g.tys[t.base()] {
             Tk::Tuple(a, n) if mods(t) == 0 => g.intern_tuple(
                 &g.tylist
                     .slice(a as usize, n as usize)
@@ -358,10 +359,9 @@ fn default_types(g: &'static G, fx: &mut Fx, tr: TraitId) {
     let t = g.traits[tr];
     for it in t.t0.run(t.nt) {
         let x = g.atys[it];
-        if x.hid == 0 || x.name == lex::s::IMPL {
+        let Some(new) = x.hidden_type().filter(|_| x.name != lex::s::IMPL) else {
             continue;
-        }
-        let new = x.hid - 1;
+        };
         // Behind the `=`.
         let at = g.skip_eq(x.tok).map_or(x.tok - 1, |q| q + 1);
         fx.enter_wf(0, 0, None, at);
@@ -371,7 +371,7 @@ fn default_types(g: &'static G, fx: &mut Fx, tr: TraitId) {
             fx.identity(tr)
         } else {
             fx.assume_all(g.bounds.slice(x.w0 as usize, x.nw as usize));
-            let own: Vec<Ty> = (0..x.np as u32).map(|i| t::PARAM0 + t.np as u32 + i).collect();
+            let own: Vec<Ty> = (0..x.np as u32).map(|i| Ty::param(t.np as u32 + i)).collect();
             g.intern_tuple(&[fx.identity(tr), g.intern_tuple(&own)])
         };
         let me = g.intern(Tk::Proj(it, args));
@@ -396,7 +396,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
     // What is asked of an associated type of a trait of its own may lead back to where it is asked.
     let knot = |b: &Bound| {
         let t = g.bself(b);
-        mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(i, _) if i >= g.base.atys)
+        mods(t) == 0 && matches!(g.tys[t], Tk::Proj(i, _) if i >= g.base.atys)
     };
     let more = full
         || g.traits.slice(g.base.traits, g.own_traits().len()).iter().any(ask)
@@ -404,7 +404,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
             .slice(g.base.bounds as usize, g.bounds.len() - g.base.bounds as usize)
             .iter()
             .any(|b| b.tr.is_trait() && (ask(&g.traits[b.tr.expect_trait()]) || knot(b) || g.hasj(b.args)));
-    let j = |t: &Ty| *t != NONE && g.hasj(*t);
+    let j = |t: &Ty| *t != Ty::NONE && g.hasj(*t);
     let own = g.all(&g.atys).map(|i| &g.atys[i]).any(|x| x.sized || x.nw != 0);
     for (it, a, tk) in std::mem::take(&mut *g.gats.lock().unwrap()) {
         fx.alone(|fx| {
@@ -431,9 +431,9 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
             let a = if full {
                 l.iter()
                     .chain([&f.ret, &f.self_ty])
-                    .any(|t| *t != NONE && *t & BASE >= t::NPRIM)
+                    .any(|t| *t != Ty::NONE && !t.base().is_prim())
             } else {
-                (f.body == 0 || own) && l.iter().chain([&f.ret]).any(j)
+                (!f.has_body() || own) && l.iter().chain([&f.ret]).any(j)
             };
             let b = more && f.nb != 0;
             if !(a || b) {
@@ -443,7 +443,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
             fx.cur = Some(i);
             if a {
                 for (i, t) in l.iter().chain([&f.ret]).enumerate() {
-                    if *t != NONE {
+                    if *t != Ty::NONE {
                         let place = || crate::spans::sig_type(g, f.sig, i as u32);
                         fx.piece_at(f.sig, place, |fx| {
                             fx.wf_own(*t, f.sig);
@@ -460,7 +460,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
                     .find(|m| g.items(m).iter().any(|x| x.1 == i.def()))
                     .map_or(f.sig, |m| m.ty_tok)
             };
-            if a && f.self_ty != NONE {
+            if a && f.self_ty != Ty::NONE {
                 glob::moved(f.sig, around, || {
                     let t = fx.nz(f.self_ty);
                     fx.wf(t, f.sig);
@@ -498,7 +498,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
         for i in g.own_consts() {
             fx.alone(|fx| {
                 let c = &g.consts[i];
-                if c.kind == ConstKind::Static && c.ty != NONE {
+                if c.kind == ConstKind::Static && c.ty != Ty::NONE {
                     fx.enter_wf(0, 0, None, c.tok + 1);
                     fx.wf(c.ty, c.tok + 1);
                 }
@@ -647,7 +647,7 @@ fn big_signatures(g: &G, lib: bool) {
     let last = g.crates.last().map_or(0, |c| c.tok);
     for i in g.own_fns() {
         let f = &g.fns[i];
-        if f.body == 0 || f.np != 0 || !f.home.is_own() || f.self_ty != NONE || f.derived() || f.sig < last {
+        if !f.has_body() || f.np != 0 || !f.home.is_own() || f.self_ty != Ty::NONE || f.derived() || f.sig < last {
             continue;
         }
         let named = || {
@@ -1007,12 +1007,10 @@ fn adt_bounds(g: &'static G, fx: &mut Fx) {
         }
         let x = g.adts.at(i);
         (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
-        // One without parameters that names a lifetime counts within the type, also if it never holds; any other is
-        // looked at by itself.
-        if a.np != 0 {
-            *g.adtb.get_mut() = true;
-            g.wfs.store(true, Relaxed);
-        }
+        // One without parameters that names a lifetime counts within the type, also if it never holds, and is asked
+        // where the type is used.
+        *g.adtb.get_mut() = true;
+        g.wfs.store(true, Relaxed);
     }
 }
 

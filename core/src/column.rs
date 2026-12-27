@@ -1,8 +1,8 @@
-//! `Column`: one small value for each type or name, which several threads may ask for and write.
-use crate::{util::reserve, zeroed::Zeroed};
+//! `Column`: one small value for each type, which several threads may ask for and write.
+use crate::{types::Ty, util::reserve, zeroed::Zeroed};
 use std::ops::Index;
 
-/// A row for each number from 0 on, all 0 at first. What has never been touched takes no memory.
+/// A row for each type, all 0 at first. What has never been touched takes no memory.
 pub struct Column<A: 'static> {
     rows: &'static [A],
 }
@@ -13,10 +13,10 @@ impl<A: Zeroed> Column<A> {
         Column { rows: unsafe { std::slice::from_raw_parts(p, rows) } }
     }
 }
-impl<A> Index<u32> for Column<A> {
+impl<A> Index<Ty> for Column<A> {
     type Output = A;
     #[inline]
-    fn index(&self, i: u32) -> &A {
-        &self.rows[i as usize]
+    fn index(&self, t: Ty) -> &A {
+        &self.rows[t.bits() as usize]
     }
 }

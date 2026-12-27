@@ -50,10 +50,45 @@ impl Of {
     }
 }
 /// Puts `p` behind `l`, a list with the types `tys`.
-fn put_behind(l: &mut Vec<u32>, tys: &mut Vec<Ty>, p: &Pat) {
+pub(super) fn put_behind(l: &mut Vec<u32>, tys: &mut Vec<Ty>, p: &Pat) {
     let n = tys.len() as u32;
     l.extend(p.l.iter().map(|x| if matches!(slot(*x), Slot::Proj(_)) { x + n } else { *x }));
     tys.extend(&p.tys);
+}
+/// The list `l`, which is about the types `tys` with what `of` says of them, by itself: two that say the same are
+/// equal.
+pub(super) fn alone(mut l: Vec<u32>, of_types: &[Ty], of: &[Of]) -> Pat {
+    let mut tys = vec![];
+    for x in &mut l {
+        let Slot::Proj(i) = slot(*x) else { continue };
+        let t = of_types[i as usize];
+        let i = tys.iter().position(|x| *x == t).unwrap_or_else(|| {
+            tys.push(t);
+            tys.len() - 1
+        });
+        *x = PROJ | i as u32;
+    }
+    let of = of.iter().filter(|x| tys.contains(&x.ty)).cloned().collect();
+    Pat { l, tys, of }
+}
+pub(super) fn say_of(l: &mut Vec<Of>, x: Of) {
+    match l.iter_mut().find(|y| y.ty == x.ty) {
+        Some(y) => {
+            if *y != x {
+                y.forget();
+            }
+        }
+        None => l.push(x),
+    }
+}
+impl Pat {
+    /// Puts `p` behind it, with what that says of its types.
+    pub(super) fn add(&mut self, p: &Pat) {
+        put_behind(&mut self.l, &mut self.tys, p);
+        for x in &p.of {
+            say_of(&mut self.of, x.clone());
+        }
+    }
 }
 /// `p` with `l` for its parameters from number `first` on.
 fn with_params(p: &Pat, first: u32, l: &[Pat]) -> Pat {
@@ -95,7 +130,7 @@ pub const HOLE: u32 = PARAM | 0xffff;
 pub const ITEMS_DEEP: u32 = 64;
 
 /// The signature of a fn.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Sig {
     /// What `'_` means in the result, if one does.
     pub left_out: Option<Input>,
@@ -129,19 +164,19 @@ pub struct Sig {
 }
 /// What the text says of an `impl Trait` in a result: which lifetimes the type that it hides may have, and which that
 /// has to outlive.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Hides {
     /// All of the fn: since 2024, and in traits.
     pub all: bool,
     pub may: Vec<u32>,
     pub outlives: Vec<u32>,
-    /// Those in its associated types.
-    pub items: Vec<u32>,
     /// Does each one say `use<..>`?
     pub uses: bool,
 }
 /// Stands for an `impl Trait` in its own bounds, see `Fx::asks_at`: a parameter that no item has.
-pub(super) const ITSELF: Ty = t::PARAM0 + 60;
+pub(super) const ITSELF: Ty = Ty::param(60);
+/// The same for one within the bounds of another.
+pub(super) const WITHIN: Ty = Ty::param(61);
 /// The bound `who: tr<lifes, args, name = item>` or `who: tr(args) -> item`, with the name `Output`. A lifetime that is
 /// any at each use is `BOUND + 1` and up.
 #[derive(Clone, Debug)]
@@ -197,7 +232,7 @@ pub struct Fields {
 
 /// The header of an impl of a trait, in terms of its own parameters: the type, the arguments of the trait, and the
 /// associated types by name. `n`: as in `Sig`.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Head {
     /// The lifetimes that the trait is given.
     pub lifes: Vec<u32>,
@@ -208,7 +243,7 @@ pub struct Head {
 /// An impl of a trait: also its bounds and `where`s, as in `Sig`.
 #[derive(Default, Debug)]
 pub struct Needs {
-    pub head: Head,
+    pub head: Rc<Head>,
     pub asks: Vec<Ask>,
     /// As in `Sig`.
     pub whole: Vec<Ask>,
@@ -242,6 +277,16 @@ struct ImplPart {
     of_impl: Option<Ask>,
 }
 
+/// How long an object lives that is an argument and does not say so itself: what the parameter asks for.
+enum ObjectLasts {
+    Unsaid,
+    /// `T: 'static`
+    Always,
+    /// As lifetime number so and so that the type or trait is given.
+    As(usize),
+    Unclear,
+}
+
 /// What the reader has seen. `starts`: of the types around the cursor, where they began in `l` and in the text. `segs`:
 /// types that are done, how deep they were, and where they are in `l`.
 #[derive(Default)]
@@ -270,7 +315,7 @@ pub struct Record {
     fn_lists: (u32, u32),
     /// Associated types of the impl itself, which stay as they are in signatures with type parameters, and what they
     /// are.
-    items: Vec<(Ty, Ty)>,
+    pub(super) items: Vec<(Ty, Ty)>,
     /// A bound is read: its own lifetimes have numbers.
     bound: bool,
     /// The `Item: ..` in the bound that was read last: the name, and where the `:` is.
@@ -317,8 +362,20 @@ pub struct Known {
     /// Per impl: is there a `'static` in its header?
     pub forever: HashMap<u32, bool>,
     sigs: HashMap<FnId, Option<Rc<Sig>>>,
+
+    /// Of fns of traits: see `Fx::plain_kind`.
+    pub(super) plain_fns: HashMap<FnId, Option<matching::Plain>>,
     fields: HashMap<AdtId, Option<Rc<Fields>>>,
     aliases: HashMap<AliasId, Option<Rc<(Pat, Vec<(u32, u32)>)>>>,
+    pub(super) alias_trees: HashMap<AliasId, Option<Rc<lay::AliasTree>>>,
+    /// The reader takes what impls say from trees, and what that is.
+    pub(super) by_trees: bool,
+    /// What the other reading knows, while both run: see `Fx::by_trees`.
+    pub(super) others: Option<Box<Known>>,
+    pub(super) laid: HashMap<TImplId, Option<Rc<Needs>>>,
+    pub(super) sig_trees: HashMap<FnId, Option<Rc<lay::SigTrees>>>,
+    pub(super) laid_headers: HashMap<usize, Option<Rc<lay::HeaderLaid>>>,
+    pub(super) header_trees: HashMap<usize, Option<Rc<lay::HeaderTrees>>>,
     /// What stands for a parameter of an ADT that is left out.
     defaults: HashMap<(AdtId, u32), Option<Rc<Pat>>>,
     /// The same of a trait.
@@ -405,30 +462,11 @@ impl Record {
     fn put(&mut self, x: u32) {
         self.l.push(x);
     }
-    /// The list `l`, which is about the types here, by itself: two that say the same are equal.
-    fn alone(&self, mut l: Vec<u32>) -> Pat {
-        let mut tys = vec![];
-        for x in &mut l {
-            let Slot::Proj(i) = slot(*x) else { continue };
-            let t = self.tys[i as usize];
-            let i = tys.iter().position(|x| *x == t).unwrap_or_else(|| {
-                tys.push(t);
-                tys.len() - 1
-            });
-            *x = PROJ | i as u32;
-        }
-        let of = self.of.iter().filter(|x| tys.contains(&x.ty)).cloned().collect();
-        Pat { l, tys, of }
+    fn alone(&self, l: Vec<u32>) -> Pat {
+        alone(l, &self.tys, &self.of)
     }
     fn say_of(&mut self, x: Of) {
-        match self.of.iter_mut().find(|y| y.ty == x.ty) {
-            Some(y) => {
-                if *y != x {
-                    y.forget();
-                }
-            }
-            None => self.of.push(x),
-        }
+        say_of(&mut self.of, x);
     }
     fn region(&self, r: Option<(usize, u32)>, name: u32) -> u32 {
         match r {
@@ -440,7 +478,7 @@ impl Record {
         }
     }
 }
-fn regions(l: &[u32]) -> u32 {
+pub(super) fn regions(l: &[u32]) -> u32 {
     l.iter().filter(|x| matches!(slot(**x), Slot::Region(_))).count() as u32
 }
 
@@ -477,7 +515,7 @@ impl Fx<'_> {
         let g = self.g;
         let lt = match dk(of) {
             d::TRAIT => g.traits[TraitId::at(di(of) as u32)].lt,
-            d::TYPE => self.adt_of(di(of) as u32).map_or(0, |a| g.adts[a].lt),
+            d::TYPE => self.adt_of(of.ty()).map_or(0, |a| g.adts[a].lt),
             _ => return,
         };
         let lifes = if lt == 0 { 0 } else { own_lifes(g, lt).len() };
@@ -500,12 +538,28 @@ impl Fx<'_> {
     /// How long an object lives that is argument `i` of `of` and does not say so itself: as long as this asks of its
     /// parameter, `struct Ref<'a, T: 'a + ?Sized>`. `lifes`: the lifetimes that `of` is given.
     fn object_default(&mut self, of: Def, i: u32, lifes: &[u32]) -> Option<u32> {
+        match self.object_lasts(of, i)? {
+            ObjectLasts::Unsaid if self.slo.rec.as_ref().unwrap().body => None,
+            ObjectLasts::Unsaid | ObjectLasts::Always => Some(STATIC),
+            ObjectLasts::As(j) => lifes.get(j).copied(),
+            ObjectLasts::Unclear => None,
+        }
+    }
+    /// The same for the reading of trees, where nothing is said in a body.
+    pub(super) fn object_of_part(&self, of: Def, i: u32, lifes: &[u32]) -> u32 {
+        match self.object_lasts(of, i) {
+            Some(ObjectLasts::As(j)) => lifes.get(j).copied().unwrap_or(UNKNOWN),
+            Some(ObjectLasts::Unclear) => UNKNOWN,
+            _ => STATIC,
+        }
+    }
+    fn object_lasts(&self, of: Def, i: u32) -> Option<ObjectLasts> {
         let g = self.g;
         let (lt, gt, wh) = if dk(of) == d::TRAIT {
             let x = &g.traits[TraitId::at(di(of) as u32)];
             (x.lt, x.gt, g.find_where(x.tok))
         } else {
-            let x = &g.adts[self.adt_of(di(of) as u32)?];
+            let x = &g.adts[self.adt_of(of.ty())?];
             (x.lt, x.gt, x.wh)
         };
         let mut names = vec![];
@@ -515,19 +569,26 @@ impl Fx<'_> {
         let name = *names.get(i as usize)?;
         let mut lives = self.lives_said(lt.max(gt & !GC), name);
         lives.extend(self.lives_said(wh, name));
-        let c = self.slo.rec.as_ref().unwrap();
-        match lives[..] {
-            [] if c.body => None,
-            [] | [s::STATIC] => Some(STATIC),
+        Some(match lives[..] {
+            [] => ObjectLasts::Unsaid,
+            [s::STATIC] => ObjectLasts::Always,
             [life] => {
-                let j = own_lifes(g, lt).iter().position(|n| *n == life)?;
-                lifes.get(j).copied()
+                let at = own_lifes(g, lt).iter().position(|n| *n == life);
+                at.map_or(ObjectLasts::Unclear, ObjectLasts::As)
             }
-            _ => None,
-        }
+            _ => ObjectLasts::Unclear,
+        })
+    }
+    /// What parameter `i` of the trait is that the bound `a` leaves out: `_O` of `Tr<'a>` with
+    /// `trait Tr<'a, _O = &'a Self>`.
+    pub(super) fn default_of_ask(&mut self, i: u32, a: &Ask) -> Option<Pat> {
+        let p = self.known_default_of_trait(a.tr, i)?;
+        self.ask_of(&Ask { args: vec![(*p).clone()], ..Ask::plain(t::PARAM0, a.tr) }, a)?
+            .args
+            .pop()
     }
     /// The lifetimes `'a` that `name: 'a + ..` says in the list or `where` at `q`.
-    fn lives_said(&self, q: u32, name: u32) -> Vec<u32> {
+    pub(super) fn lives_said(&self, q: u32, name: u32) -> Vec<u32> {
         let g = self.g;
         let (mut q, mut deep, mut mine, mut lives) = (q + 1, 0, false, vec![]);
         if q == 1 {
@@ -592,7 +653,7 @@ impl Fx<'_> {
     }
     /// The type that ends at the cursor is `t`, with `n` slots. `plain`: what was said in it is about its own slots.
     pub(super) fn record_type(&mut self, mut t: Ty, mut n: u32, plain: bool) {
-        if t & LOCAL == 0 && self.g.hasj(t) {
+        if !t.is_local() && self.g.hasj(t) {
             t = self.nz(t);
             n = self.life_slots(t);
         }
@@ -616,7 +677,7 @@ impl Fx<'_> {
             self.record_defaults(t, at);
         }
         // Of an alias, as `Result<<&'a T as Tr>::Item, E>`; one that stands alone is asked for below.
-        let alone = t < LOCAL && mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Proj(..));
+        let alone = t.is_row() && mods(t) == 0 && matches!(self.g.tys[t], Tk::Proj(..));
         if alias.is_some() && !alone && self.g.hasp(t) {
             self.items_within(t);
         }
@@ -657,7 +718,7 @@ impl Fx<'_> {
                 let region = |x: &&u32| matches!(slot(**x), Slot::Region(_));
                 let mut own = own;
                 // Those of the trait, which the text does not name, come next.
-                if let Tk::Proj(it, _) = self.g.tys[(t & BASE) as usize] {
+                if let Tk::Proj(it, _) = self.g.tys[t.base()] {
                     let (count, around) = (self.g.own_life_count(it) as usize, self.g.trait_life_count(it) as usize);
                     if own.len() == count && around != 0 {
                         own.resize(count + around, UNKNOWN);
@@ -695,9 +756,8 @@ impl Fx<'_> {
                     self.unknown(t, &mut l, &mut tys);
                     self.object_of_alias(t, &mut l[at..], &said);
                     // Those of an `impl Trait` are asked for where the fn is called.
-                    let hidden = t < LOCAL
-                        && mods(t) == 0
-                        && matches!(self.g.tys[t as usize], Tk::Proj(it, _) if self.g.is_hidden(it));
+                    let hidden =
+                        t.is_row() && mods(t) == 0 && matches!(self.g.tys[t], Tk::Proj(it, _) if self.g.is_hidden(it));
                     if !hidden && !self.fill_around(t, start, &mut l[at..]) && l[at..].contains(&UNKNOWN) {
                         self.not_read(t);
                     }
@@ -723,8 +783,8 @@ impl Fx<'_> {
                 .copied()
                 .collect::<Vec<u32>>()
         };
-        let there = matches!(g.tok(start), k::LT | k::SHL) && t < LOCAL && mods(t) == 0;
-        let Tk::Proj(it, a) = (if there { g.tys[t as usize] } else { Tk::Prim }) else {
+        let there = matches!(g.tok(start), k::LT | k::SHL) && t.is_row() && mods(t) == 0;
+        let Tk::Proj(it, a) = (if there { g.tys[t] } else { Tk::Prim }) else {
             return regions(said);
         };
         let tr = g.trait_of(it);
@@ -747,11 +807,7 @@ impl Fx<'_> {
     /// else unknown?
     fn fill_around(&mut self, t: Ty, start: u32, l: &mut [u32]) -> bool {
         let g = self.g;
-        let Tk::Proj(it, _) = (if t < LOCAL && mods(t) == 0 {
-            g.tys[t as usize]
-        } else {
-            Tk::Prim
-        }) else {
+        let Tk::Proj(it, _) = (if t.is_row() && mods(t) == 0 { g.tys[t] } else { Tk::Prim }) else {
             return false;
         };
         let (at, n) = (1 + g.own_life_count(it) as usize, g.trait_life_count(it) as usize);
@@ -793,9 +849,9 @@ impl Fx<'_> {
     /// `dyn Call` of `trait Call = Fn(&u8) -> u8`: the text only says how long the object lives. What the alias leaves
     /// out is any lifetime at each call.
     fn object_of_alias(&self, t: Ty, l: &mut [u32], said: &[u32]) {
-        let calls = t & LOCAL == 0
+        let calls = !t.is_local()
             && mods(t) == 0
-            && matches!(self.g.tys[t as usize], Tk::Dyn(d, ..) if self.g.shape(d).0.is_some_and(is_fn_trait));
+            && matches!(self.g.tys[t], Tk::Dyn(d, ..) if self.g.shape(d).0.is_some_and(is_fn_trait));
         if let (true, [own], [first, rest @ ..]) = (calls, said, l) {
             *first = *own;
             rest.fill(BOUND);
@@ -897,7 +953,7 @@ impl Fx<'_> {
         r
     }
     /// The same of the list of trait `tr`, in which `Self` is not counted.
-    fn known_default_of_trait(&mut self, tr: TraitId, i: u32) -> Option<Rc<Pat>> {
+    pub(super) fn known_default_of_trait(&mut self, tr: TraitId, i: u32) -> Option<Rc<Pat>> {
         if let Some(x) = self.tl.known.defaults_of_traits.get(&(tr, i)) {
             return x.clone();
         }
@@ -949,14 +1005,14 @@ impl Fx<'_> {
     }
     /// The trait of an object.
     pub(super) fn object_of(&self, t: Ty) -> Option<TraitId> {
-        if t == NONE || mods(t) != 0 {
+        if t == Ty::NONE || mods(t) != 0 {
             return None;
         }
-        let d = if t & LOCAL != 0 {
+        let d = if t.is_local() {
             let Lt::Dyn(d, ..) = self.lk(t) else { return None };
             d
         } else {
-            let Tk::Dyn(d, ..) = self.g.tys[t as usize] else {
+            let Tk::Dyn(d, ..) = self.g.tys[t] else {
                 return None;
             };
             d
@@ -984,7 +1040,7 @@ impl Fx<'_> {
     fn captured_by_alias(&mut self, t: Ty, l: &mut [u32]) {
         let g = self.g;
         let c = self.slo.rec.as_ref().unwrap();
-        let (Tk::Proj(it, _), (Maybe::<ATyId>::NONE, None, true)) = (g.tys[(t & BASE) as usize], c.opaques) else {
+        let (Tk::Proj(it, _), (Maybe::<ATyId>::NONE, None, true)) = (g.tys[t.base()], c.opaques) else {
             return;
         };
         let start = g.atys[it].tok;
@@ -1048,7 +1104,7 @@ impl Fx<'_> {
     }
     /// Which of its lifetimes the types of the trait outlive, if that is only one: `trait Tr<'a>: 'a`, or one with
     /// `trait Sub<'a>: Tr<'a>`.
-    fn trait_region(&mut self, tr: TraitId, depth: u32) -> Option<u32> {
+    pub(super) fn trait_region(&mut self, tr: TraitId, depth: u32) -> Option<u32> {
         let g = self.g;
         let x = &g.traits[tr];
         let names = own_lifes(g, x.lt);
@@ -1107,7 +1163,7 @@ impl Fx<'_> {
             }
             q += 1;
         }
-        if x.state == 0 {
+        if x.state == BoundsAre::Unread {
             crate::decls::trait_bounds(g, tr);
         }
         let x = &g.traits[tr];
@@ -1129,10 +1185,10 @@ impl Fx<'_> {
         let t = self.sh(t);
         let o = self.opened(t);
         if o.open {
-            if t & LOCAL != 0 {
+            if t.is_local() {
                 return;
             }
-            match self.g.tys[(t & BASE) as usize] {
+            match self.g.tys[t.base()] {
                 Tk::Param(i) => l.push(PARAM | i),
                 _ => {
                     l.push(PROJ | tys.len() as u32);
@@ -1169,7 +1225,7 @@ impl Fx<'_> {
     fn lifes_through(&self, t: Ty, parts: &[Vec<u32>], to: &mut Vec<u32>) {
         let g = self.g;
         let o = self.opened(t);
-        match g.tys[(t & BASE) as usize] {
+        match g.tys[t.base()] {
             Tk::Param(i) if o.open => {
                 let part = parts.get(i as usize).into_iter().flatten();
                 to.extend(part.filter(|x| matches!(slot(**x), Slot::Region(_))));
@@ -1192,7 +1248,7 @@ impl Fx<'_> {
     fn said_of_lone(&mut self, t: Ty, x: Slot, alias: &Pat, parts: &[Vec<u32>]) -> Option<Vec<u32>> {
         let g = self.g;
         let Slot::Proj(i) = x else { return None };
-        let Tk::Proj(it, a) = g.tys[(alias.tys[i as usize] & BASE) as usize] else {
+        let Tk::Proj(it, a) = g.tys[alias.tys[i as usize].base()] else {
             return None;
         };
         if g.atys[it].np != 0 || g.is_hidden(it) || g.trait_life_count(it) != 0 {
@@ -1200,11 +1256,7 @@ impl Fx<'_> {
         }
         let mut own = vec![];
         for t in g.trargs(g.trait_of(it), &a) {
-            let Tk::Param(i) = (if mods(*t) == 0 {
-                g.tys[(*t & BASE) as usize]
-            } else {
-                Tk::Prim
-            }) else {
+            let Tk::Param(i) = (if mods(*t) == 0 { g.tys[t.base()] } else { Tk::Prim }) else {
                 return None;
             };
             own.extend(parts.get(i as usize)?.iter().filter(|x| matches!(slot(**x), Slot::Region(_))));
@@ -1248,7 +1300,7 @@ impl Fx<'_> {
                 }
             }
             let l = self.said_here(&p);
-            if t != r && t < LOCAL && mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(..)) {
+            if t != r && t.is_row() && mods(t) == 0 && matches!(g.tys[t], Tk::Proj(..)) {
                 self.slo.rec.as_mut().unwrap().items.push((t, r));
             }
             return Some(l);
@@ -1303,7 +1355,7 @@ impl Fx<'_> {
             return self.said_by_arguments(alias?, &a.0, &life, parts);
         }
         // In a body `t` is what the item is, also with parameters in it.
-        let known = l.contains(&LATER) && !matches!(g.tys[(t & BASE) as usize], Tk::Proj(..));
+        let known = l.contains(&LATER) && !matches!(g.tys[t.base()], Tk::Proj(..));
         if let Some(l) = known.then(|| self.said_by_arguments(alias?, &a.0, &life, parts)).flatten() {
             // Where items stay in `t`, the list of what they are may be as long by chance.
             let regions = l.iter().filter(|x| matches!(slot(**x), Slot::Region(_))).count();
@@ -1449,7 +1501,7 @@ impl Fx<'_> {
     fn items_of_params(&mut self, p: &Pat) -> Vec<Of> {
         let mut l = vec![];
         for &ty in p.tys.iter().filter(|t| p.of.iter().all(|x| x.ty != **t)) {
-            let Tk::Proj(it, args) = self.g.tys[(ty & BASE) as usize] else {
+            let Tk::Proj(it, args) = self.g.tys[ty.base()] else {
                 continue;
             };
             let (args, more) = self.item_args(it, args);
@@ -1524,7 +1576,7 @@ impl Fx<'_> {
                 continue;
             };
             let t = p.tys[i as usize];
-            let (0, Tk::Proj(it, args)) = (mods(t), g.tys[(t & BASE) as usize]) else {
+            let (0, Tk::Proj(it, args)) = (mods(t), g.tys[t.base()]) else {
                 return None;
             };
             // Its own lifetimes, as in `<D as Data>::Value<'a>`, come behind it.
@@ -1558,7 +1610,7 @@ impl Fx<'_> {
     }
     /// `t` as the projection that it stays in a signature, if it has types of its own.
     fn item_with_types(&self, t: Ty) -> Option<(ATyId, Ty)> {
-        match self.g.tys[(t & BASE) as usize] {
+        match self.g.tys[t.base()] {
             Tk::Proj(it, a) if mods(t) == 0 && self.g.atys[it].np != 0 => Some((it, a)),
             _ => None,
         }
@@ -1577,10 +1629,10 @@ impl Fx<'_> {
     }
     /// What impls say that associated types within `t` are, which stay projections in signatures.
     fn items_within(&mut self, t: Ty) {
-        if t & LOCAL != 0 || self.slo.rec.as_ref().unwrap().items.iter().any(|x| x.0 == t) {
+        if t.is_local() || self.slo.rec.as_ref().unwrap().items.iter().any(|x| x.0 == t) {
             return;
         }
-        if let (0, Tk::Proj(it, a)) = (mods(t), self.g.tys[(t & BASE) as usize]) {
+        if let (0, Tk::Proj(it, a)) = (mods(t), self.g.tys[t.base()]) {
             // One with lifetimes of its own has been read as it stands: `Self::Of<'_>`.
             if !self.g.is_hidden(it)
                 && self.g.own_life_count(it) == 0
@@ -1598,7 +1650,7 @@ impl Fx<'_> {
     }
     /// `Self::Item` for a `&'a T` is a type without any lifetimes there, as in `type Item = T::Item`.
     fn said_by_none(&mut self, t: Ty, it: ATyId, a: Ty) -> Option<Vec<u32>> {
-        if t >= LOCAL || mods(t) != 0 || !matches!(self.g.tys[t as usize], Tk::Proj(..)) || self.life_slots(t) == 0 {
+        if !t.is_row() || mods(t) != 0 || !matches!(self.g.tys[t], Tk::Proj(..)) || self.life_slots(t) == 0 {
             return None;
         }
         // Or the type it is of is such an item: `<<&'a T as Tr>::Item as Other>::Of`.
@@ -1612,13 +1664,13 @@ impl Fx<'_> {
         Some(self.said_here(&p))
     }
     /// Which impl it is may be up to the bounds here.
-    fn assume_own(&mut self) {
+    pub(super) fn assume_own(&mut self) {
         if self.env.is_empty() && self.kb.1 != 0 {
             self.assume_all(self.g.bounds.slice(self.kb.0 as usize, self.kb.1 as usize));
         }
     }
     /// The associated type `it` for the arguments `a` of its trait, if an impl says it.
-    fn item_of_impl(&mut self, it: ATyId, a: Ty) -> Option<Ty> {
+    pub(super) fn item_of_impl(&mut self, it: ATyId, a: Ty) -> Option<Ty> {
         let g = self.g;
         let tr = g.trait_of(it);
         self.assume_own();
@@ -1631,7 +1683,7 @@ impl Fx<'_> {
         (is.is_some()).then(|| self.nz(g.subst(is.ty(), &params)))
     }
     /// The types that a trait is given, `Self` first, as `G::trargs` takes them apart.
-    fn args_of_trait(&self, types: &[Ty]) -> Ty {
+    pub(super) fn args_of_trait(&self, types: &[Ty]) -> Ty {
         match types {
             [t] => *t,
             _ => self.g.intern_tuple(types),
@@ -1639,8 +1691,8 @@ impl Fx<'_> {
     }
     /// `<&'a T as Tr>::Item`, which stays what it is, has the lifetimes that are in its text.
     fn said_by_itself(&mut self, t: Ty, start: u32, said: &[u32]) -> Option<Vec<u32>> {
-        let there = matches!(self.g.tok(start), k::LT | k::SHL) && t < LOCAL && mods(t) == 0;
-        let Tk::Proj(it, a) = (if there { self.g.tys[t as usize] } else { Tk::Prim }) else {
+        let there = matches!(self.g.tok(start), k::LT | k::SHL) && t.is_row() && mods(t) == 0;
+        let Tk::Proj(it, a) = (if there { self.g.tys[t] } else { Tk::Prim }) else {
             return None;
         };
         // One without slots may still have something said of it: see `keep_said`. One with types of its own has them
@@ -1668,11 +1720,7 @@ impl Fx<'_> {
     fn keep_said(&mut self, t: Ty, it: ATyId, a: Ty, start: u32, said: &[u32]) {
         let g = self.g;
         let tr = g.trait_of(it);
-        if !matches!(g.tok(start), k::LT | k::SHL)
-            || mods(t) != 0
-            || t >= LOCAL
-            || !matches!(g.tys[t as usize], Tk::Proj(..))
-        {
+        if !matches!(g.tok(start), k::LT | k::SHL) || mods(t) != 0 || !t.is_row() || !matches!(g.tys[t], Tk::Proj(..)) {
             return;
         }
         let (a, more) = self.item_args(it, a);
@@ -1756,7 +1804,7 @@ impl Fx<'_> {
     fn said_by_impl(&mut self, t: Ty, it: ATyId, a: Ty, start: u32, said: &[u32]) -> Option<Vec<u32>> {
         let g = self.g;
         let x = &g.atys[it];
-        if a & LOCAL != 0 || g.is_hidden(it) {
+        if a.is_local() || g.is_hidden(it) {
             return None;
         }
         let (of, more) = self.item_args(it, a);
@@ -1802,7 +1850,7 @@ impl Fx<'_> {
             self.not_read(t);
         }
         // With parameters in it the type itself may still be the projection, with the slots of what it is.
-        if t < LOCAL && mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(..)) {
+        if t.is_row() && mods(t) == 0 && matches!(g.tys[t], Tk::Proj(..)) {
             let is = self.item_of_impl(it, a)?;
             self.slo.rec.as_mut().unwrap().items.push((t, is));
         }
@@ -1811,7 +1859,7 @@ impl Fx<'_> {
     /// What the associated type `it` is for a trait with these arguments, of which each has a list as in `Pat::l`.
     /// `lent` and `more`: the lifetimes and the types of the item itself.
     #[allow(clippy::too_many_arguments)]
-    fn by_impl(
+    pub(super) fn by_impl(
         &mut self,
         it: ATyId,
         types: &[Ty],
@@ -1886,7 +1934,7 @@ impl Fx<'_> {
         // No impl says what `F: Fn(A) -> B` gives, and its types stand elsewhere: see `Ask::sugar`.
         let told = |a: &&Ask| !a.items.is_empty() && !is_fn_trait(a.tr);
         for ask in needs.asks.iter().filter(told) {
-            let (Slot::Param(i), of) = (slot(ask.who.wrapping_sub(t::PARAM0) | PARAM), &g.traits[ask.tr]) else {
+            let (Slot::Param(i), of) = (slot(ask.who.param_number() | PARAM), &g.traits[ask.tr]) else {
                 continue;
             };
             let (Some(who), Some(Some(l))) = (params.get(i as usize), parts.get(i as usize)) else {
@@ -1925,7 +1973,7 @@ impl Fx<'_> {
         }
     }
     /// The list of `p`, a type of an impl, with these lifetimes and types for its own.
-    fn put_types(
+    pub(super) fn put_types(
         &mut self,
         p: &Pat,
         own: &[u32],
@@ -1946,7 +1994,7 @@ impl Fx<'_> {
                 Slot::Region(_) => r.push(life(x)?),
                 Slot::Param(i) => r.extend(parts.get(i as usize)?.as_ref()?),
                 Slot::Proj(i) => {
-                    let Tk::Proj(it, a) = g.tys[(p.tys[i as usize] & BASE) as usize] else {
+                    let Tk::Proj(it, a) = g.tys[p.tys[i as usize].base()] else {
                         return None;
                     };
                     // Its own lifetimes come first.
@@ -1990,12 +2038,25 @@ impl Fx<'_> {
                     }
                     if stays {
                         // `<Ph<&'a T> as Tr>::Item`: a body may know which impl it is.
-                        let same = matches!(g.tys[(now & BASE) as usize], Tk::Proj(x, _) if mods(now) == 0 && x == it);
+                        let same = matches!(g.tys[now.base()], Tk::Proj(x, _) if mods(now) == 0 && x == it);
                         if same && pats.iter().flatten().any(|x| matches!(slot(*x), Slot::Region(_))) {
                             let c = self.slo.rec.as_mut().unwrap();
                             let args = pats.into_iter().map(|l| c.alone(l)).collect();
                             c.say_of(Of { ty: now, lifes, args });
                         }
+                        continue;
+                    }
+                    // `<T::S as Us<T>>::Am<'n>`: its own lifetimes, those of the trait, and those in the types.
+                    let o = self.g.opened(now);
+                    let same = matches!(g.tys[now.base()], Tk::Proj(x, _) if mods(now) == 0 && x == it);
+                    if o.open && same {
+                        let c = self.slo.rec.as_mut().unwrap();
+                        r.push(PROJ | c.tys.len() as u32);
+                        c.tys.push(now);
+                        let within = pats.iter().flatten().filter(|x| matches!(slot(**x), Slot::Region(_)));
+                        let mut l: Vec<u32> = lent.iter().chain(&lifes).chain(within).copied().collect();
+                        l.resize(o.n as usize, UNKNOWN);
+                        r.extend(l);
                         continue;
                     }
                     let more = types.split_off(n).into_iter().zip(pats.split_off(n)).collect();
@@ -2068,11 +2129,11 @@ impl Fx<'_> {
         }
         let around = self.psc.len();
         g.generics(list, |name, at| {
-            let t = t::PARAM0 + self.psc.len() as u32;
+            let t = Ty::param(self.psc.len() as u32);
             let c = if g.tok(at - 1) == kw(s::CONST) {
                 self.cpar_ty(at)
             } else {
-                0
+                cgen::NO_CONST
             };
             self.psc.push((name, t, c));
         });
@@ -2235,7 +2296,7 @@ impl Fx<'_> {
         (b.names, b.n) = (sig.names.iter().map(|n| (n.0, n.1 - 1)).collect(), sig.n - 1);
         self.slo.rec.as_mut().unwrap().body = true;
         self.p = q;
-        let r = guard(|| self.ask(NONE));
+        let r = guard(|| self.ask(Ty::NONE));
         let r = self.heard(r).flatten();
         (self.p, self.slo, self.marking, self.module, self.half) = (p, old, marking, module, half);
         r
@@ -2329,7 +2390,7 @@ impl Fx<'_> {
         r
     }
     /// The names that the signature of `fun` may use.
-    fn enter_fn(&mut self, fun: &Func) {
+    pub(super) fn enter_fn(&mut self, fun: &Func) {
         self.reset();
         (self.p, self.module, self.self_ty) = (fun.sig, fun.module, fun.self_ty);
         let tr = fun.of_trait().is_some();
@@ -2495,21 +2556,45 @@ impl Fx<'_> {
         let fun = &self.g.fns[f];
         fun.sig != 0 && !fun.derived()
     }
+    /// The trait in the header of impl `x` for `me`: each lifetime that is left out there is one of its own.
+    pub(super) fn trait_of_header(&mut self, x: &Impl, me: Ty) -> Option<Ask> {
+        let was = std::mem::replace(&mut self.slo.binders[0].elides, ARGS);
+        let r = self.read_ask(x.ty_tok, me);
+        self.slo.binders[0].elides = was;
+        r
+    }
     /// The lifetimes in the signature of fn `f`, or `None` if they cannot be read.
     pub(super) fn known_sig(&mut self, f: FnId) -> Option<Rc<Sig>> {
         if let Some(x) = self.tl.known.sigs.get(&f) {
             return x.clone();
         }
         let fun = &self.g.fns[f];
-        let r = if fun.derived() && fun.import == 2 {
+        let r = if fun.constructs().is_some() {
             self.ctor_sig(f)
         } else if fun.sig == 0 || fun.derived() {
             None
+        } else if self.reads_trees() {
+            self.known_by_trees(f)
         } else {
             let im = (fun.imp as usize).checked_sub(1);
             self.read_in(fun.module, |fx| fx.read_lifetimes(fun, im)).flatten().map(Rc::new)
         };
         self.tl.known.sigs.insert(f, r.clone());
+        if said::Reading::now() == said::Reading::Both {
+            if let Some(old) = &r {
+                self.compare_sig(f, old);
+            }
+        }
+        r
+    }
+    /// What `f` finds out where the open types of `p`, and what is said of them, are there already. Those that come are
+    /// put to them.
+    pub(super) fn with_types<R>(&mut self, p: &mut Pat, f: impl FnOnce(&mut Self) -> R) -> R {
+        let c = self.slo.rec.as_mut().unwrap();
+        (c.tys, c.of) = (std::mem::take(&mut p.tys), std::mem::take(&mut p.of));
+        let r = f(self);
+        let c = self.slo.rec.as_mut().unwrap();
+        (p.tys, p.of) = (std::mem::take(&mut c.tys), std::mem::take(&mut c.of));
         r
     }
     /// What the bounds of the impl say, for the signature `r` of a fn in it. It was read for another one.
@@ -2738,7 +2823,8 @@ impl Fx<'_> {
         r.n = self.number_names();
         // Also what the arguments of the trait in the header ask.
         if let Some(x) = im.map(|i| g.impl_at(i)).filter(|x| x.for_tok != 0 && !part_known) {
-            r.of_impl = self.read_ask(x.ty_tok, fun.self_ty);
+            r.of_impl = self.trait_of_header(x, fun.self_ty);
+            r.n = self.slo.binders[0].n + 1;
             for (t, p) in r.of_impl.iter().flat_map(|a| a.types.iter().zip(&a.args)) {
                 self.implied(*t, &p.l, &p.tys, &mut part.implied.0, &mut part.implied.1);
             }
@@ -2749,6 +2835,7 @@ impl Fx<'_> {
                 (of_impl, own.pairs(&p.implied.0), own.types(&p.implied.1))
             });
             r.of_impl = of_impl;
+            r.n = self.slo.binders[0].n + 1;
             r.outlives.extend(outlives);
             r.types.extend(types);
         } else if let Some(i) = im {
@@ -2768,6 +2855,12 @@ impl Fx<'_> {
             let a = self.own_trait(tr, &r);
             r.asks.push(a);
         }
+        Some(self.finish_sig(fun, r, mine & !GC, own_where))
+    }
+    /// What follows from all that is written in the signature `r` of `fun`, whose own list is at `list` and its `where`
+    /// at `wh`.
+    pub(super) fn finish_sig(&mut self, fun: &Func, mut r: Sig, list: u32, wh: u32) -> Sig {
+        let g = self.g;
         // Now all bounds are there that say what a `T::Item` leaves out.
         let left_out = |p: &Pat| !p.tys.is_empty() && p.l.contains(&UNKNOWN);
         let of_asks =
@@ -2781,7 +2874,7 @@ impl Fx<'_> {
                 self.fill_by_bounds(p, &asks);
             }
         }
-        r.late = self.late(&r, mine & !GC, own_where);
+        r.late = self.late(&r, list, wh);
         let types: Vec<Ty> = g
             .tylist
             .slice(fun.params as usize, fun.nparams as usize)
@@ -2806,20 +2899,20 @@ impl Fx<'_> {
                 r.outlives.extend((1..r.n).filter(|b| *b != a).map(|b| (a, b | PERHAPS)));
             }
         }
-        for l in [&mut r.outlives, &mut r.types] {
-            l.sort();
-            l.dedup();
-        }
-        Some(r)
+        r.outlives.sort();
+        r.outlives.dedup();
+        r.types.sort();
+        r.types.dedup();
+        r
     }
     /// What the traits of the associated types in `t` ask of their parameters, as `trait Tr<'a, A> where A: 'a` does:
     /// where there is an `<M as Tr<'a, A>>::Of` that holds.
     fn asked_by_item(&mut self, t: Ty, asks: &[Ask], types: &mut Vec<(Ty, u32)>) {
         let g = self.g;
-        if t & LOCAL != 0 || !g.hasj(t) {
+        if t.is_local() || !g.hasj(t) {
             return;
         }
-        let Tk::Proj(it, a) = (if mods(t) == 0 { g.tys[t as usize] } else { Tk::Prim }) else {
+        let Tk::Proj(it, a) = (if mods(t) == 0 { g.tys[t] } else { Tk::Prim }) else {
             for t in g.opened(t).parts {
                 self.asked_by_item(t, asks, types);
             }
@@ -2839,9 +2932,7 @@ impl Fx<'_> {
         };
         for (who, life) in self.lasting_params(tr) {
             let at = |i: u32| args.get(i as usize).copied();
-            if let (Tk::Param(i), Some(y)) =
-                (g.tys[(who & BASE) as usize], ask.lifes.get((life as usize).wrapping_sub(1)))
-            {
+            if let (Tk::Param(i), Some(y)) = (g.tys[who.base()], ask.lifes.get((life as usize).wrapping_sub(1))) {
                 types.extend(at(i).filter(|_| mods(who) == 0).map(|t| (t, *y)));
             }
         }
@@ -2865,11 +2956,7 @@ impl Fx<'_> {
         for (i, x) in p.l.iter().enumerate() {
             let Slot::Proj(j) = slot(*x) else { continue };
             let t = p.tys[j as usize];
-            let Tk::Proj(it, a) = (if t < LOCAL && mods(t) == 0 {
-                g.tys[t as usize]
-            } else {
-                Tk::Prim
-            }) else {
+            let Tk::Proj(it, a) = (if t.is_row() && mods(t) == 0 { g.tys[t] } else { Tk::Prim }) else {
                 continue;
             };
             let list = g.own_life_list(it);
@@ -2897,11 +2984,7 @@ impl Fx<'_> {
     /// or `type Of<'a> where Self: 'a` for a `Self` that has some, too?
     fn bounds_own(&self, t: Ty) -> bool {
         let g = self.g;
-        let Tk::Proj(it, a) = (if t < LOCAL && mods(t) == 0 {
-            g.tys[t as usize]
-        } else {
-            Tk::Prim
-        }) else {
+        let Tk::Proj(it, a) = (if t.is_row() && mods(t) == 0 { g.tys[t] } else { Tk::Prim }) else {
             return false;
         };
         if g.own_life_count(it) == 0 {
@@ -2941,21 +3024,15 @@ impl Fx<'_> {
                 k::AND if g.tok(q + 1).kind() != k::LIFE => {
                     if let Some((0, i)) = self.bound_by(s::UNDERSCORE) {
                         h.may.push(i + 1);
-                        if deep > 0 {
-                            h.items.push(i + 1);
-                        }
                     }
                 }
                 t if t.kind() == k::LIFE => {
                     let Some((0, i)) = self.bound_by(t.payload()) else {
-                        if t.payload() == s::STATIC {
-                            if deep == 0 { &mut h.outlives } else { &mut h.items }.push(STATIC);
+                        if t.payload() == s::STATIC && deep == 0 {
+                            h.outlives.push(STATIC);
                         }
                         continue;
                     };
-                    if deep > 0 && uses.is_none_or(|u| q < u) {
-                        h.items.push(i + 1);
-                    }
                     if uses.is_none_or(|u| q > u) {
                         h.may.push(i + 1);
                     }
@@ -2972,9 +3049,6 @@ impl Fx<'_> {
                 {
                     if let Some((0, i)) = self.bound_by(s::UNDERSCORE) {
                         h.may.push(i + 1);
-                        if deep > 0 {
-                            h.items.push(i + 1);
-                        }
                     }
                 }
                 // `impl Into<Self>` names all that the type of the impl has.
@@ -2984,9 +3058,6 @@ impl Fx<'_> {
                     for x in me.iter().flat_map(|p| &p.l) {
                         if matches!(slot(*x), Slot::Region(x) if x != STATIC && x < BOUND) {
                             h.may.push(*x);
-                            if deep > 0 {
-                                h.items.push(*x);
-                            }
                         }
                     }
                 }
@@ -3002,7 +3073,6 @@ impl Fx<'_> {
             h.all |= l.all;
             h.uses &= l.uses;
             h.may.extend(&l.may);
-            h.items.extend(&l.items);
             h.outlives.clear();
         }
         c.hides = Some(h);
@@ -3043,7 +3113,7 @@ impl Fx<'_> {
         let of = guard(|| self.tpath(g.tok(q))).map_or(0, |x| match dk(x) {
             d::TRAIT => g.traits[TraitId::at(di(x) as u32)].lt,
             d::ALIAS => g.aliases[AliasId::of(x)].lt,
-            d::TYPE => self.adt_of(di(x) as u32).map_or(0, |a| g.adts[a].lt),
+            d::TYPE => self.adt_of(x.ty()).map_or(0, |a| g.adts[a].lt),
             _ => 0,
         });
         let end = std::mem::replace(&mut self.p, at);
@@ -3066,20 +3136,20 @@ impl Fx<'_> {
         }
         let n = self.psc.len() as u32;
         if !ret {
-            let t = t::PARAM0 + n;
-            self.psc.push((opaque::NONAME, t, 0));
+            let t = Ty::param(n);
+            self.psc.push((opaque::NONAME, t, cgen::NO_CONST));
             self.slo.rec.as_mut().unwrap().impls.push((start, t));
             // Those in its bounds are read later, but have the next numbers, as `impl_ty` gave them.
             for q in (start + 1..self.p).filter(|q| g.tok(*q) == kw(s::IMPL)) {
-                let t = t::PARAM0 + self.psc.len() as u32;
-                self.psc.push((opaque::NONAME, t, 0));
+                let t = Ty::param(self.psc.len() as u32);
+                self.psc.push((opaque::NONAME, t, cgen::NO_CONST));
                 self.slo.rec.as_mut().unwrap().impls.push((q, t));
             }
             return t;
         }
         if let Some(tr) = tr {
             // As `ret_ty` made it.
-            let own: Vec<Ty> = (g.traits[tr].np as u32..n).map(|i| t::PARAM0 + i).collect();
+            let own: Vec<Ty> = (g.traits[tr].np as u32..n).map(|i| Ty::param(i)).collect();
             let mut args = self.identity(tr);
             if !own.is_empty() {
                 let own = g.intern_tuple(&own);
@@ -3101,7 +3171,7 @@ impl Fx<'_> {
         let Some(it) = found else {
             fail(start, "an opaque type that is not known");
         };
-        let own: Vec<Ty> = (0..n).map(|i| t::PARAM0 + i).collect();
+        let own: Vec<Ty> = (0..n).map(|i| Ty::param(i)).collect();
         g.intern(Tk::Proj(it, g.intern_tuple(&own)))
     }
     /// In a trait `Self` is known to be of just that trait.
@@ -3117,7 +3187,7 @@ impl Fx<'_> {
         };
         let own = |i| {
             let mut p = Pat::default();
-            self.unknown(t::PARAM0 + i, &mut p.l, &mut p.tys);
+            self.unknown(Ty::param(i), &mut p.l, &mut p.tys);
             p
         };
         Ask {
@@ -3134,7 +3204,7 @@ impl Fx<'_> {
         }
     }
     /// The lifetimes of the references in the type `t` of `self` that lead to something with the type `me` in it.
-    fn refs_to_self(&self, t: Ty, l: &[u32], me: Ty, out: &mut Vec<u32>) {
+    pub(super) fn refs_to_self(&self, t: Ty, l: &[u32], me: Ty, out: &mut Vec<u32>) {
         let o = self.opened(t);
         if o.open {
             return;
@@ -3153,8 +3223,8 @@ impl Fx<'_> {
         }
     }
     fn has_self(&self, t: Ty, me: Ty) -> bool {
-        t == if me == NONE { t::PARAM0 } else { me }
-            || me != NONE && mods(t) == 0 && self.adt_of(t).is_some_and(|a| self.adt_of(me) == Some(a))
+        t == if me == Ty::NONE { t::PARAM0 } else { me }
+            || me != Ty::NONE && mods(t) == 0 && self.adt_of(t).is_some_and(|a| self.adt_of(me) == Some(a))
             || self.opened(t).parts.into_iter().any(|t| self.has_self(t, me))
     }
     /// See `Sig::late`. `list`: the `<..>` of the fn, `wh`: its `where`, or 0.
@@ -3213,15 +3283,15 @@ impl Fx<'_> {
     }
     /// What the traits of the type parameters, and of types like `[T; N]`, say of how long these live: for ever, or not
     /// known, so as long as anything.
-    fn by_traits(&mut self, fun: &Func, types: &mut Vec<(Ty, u32)>) {
+    pub(super) fn by_traits(&mut self, fun: &Func, types: &mut Vec<(Ty, u32)>) {
         let g = self.g;
         let bounds = g.bounds.slice(fun.b0 as usize, fun.nb as usize);
         for b in bounds.iter().filter(|b| b.tr.is_trait()) {
             self.lives_by(g.trargs(b.tr.expect_trait(), &b.args)[0], b.tr.expect_trait(), types);
         }
         // For another type than a parameter an impl has to prove what its trait asks.
-        if let Some(tr) = fun.of_trait().filter(|_| fun.self_ty < LOCAL && mods(fun.self_ty) == 0) {
-            if matches!(g.tys[fun.self_ty as usize], Tk::Param(_)) {
+        if let Some(tr) = fun.of_trait().filter(|_| fun.self_ty.is_row() && mods(fun.self_ty) == 0) {
+            if matches!(g.tys[fun.self_ty], Tk::Param(_)) {
                 self.lives_by(fun.self_ty, tr, types);
             }
         }
@@ -3288,7 +3358,7 @@ impl Fx<'_> {
                         // `where &'a T: Tr`
                         asks.push(Ask { own: lifes.clone(), ..Ask::plain(who, tr) });
                     }
-                    let item = mods(who) == 0 && matches!(g.tys[(who & BASE) as usize], Tk::Proj(..));
+                    let item = mods(who) == 0 && matches!(g.tys[who.base()], Tk::Proj(..));
                     if fors == 0 && !lifes.is_empty() && !item && self.lasting_trait(p) {
                         out.extend(lifes.iter().filter(|x| **x != STATIC && **x < BOUND).map(|x| (*x, STATIC)));
                     }
@@ -3328,7 +3398,7 @@ impl Fx<'_> {
                     // It is said of an associated type: of which one is not kept.
                     k::LIFE if deep > 0 && item && matches!(g.tok(p - 1), k::COLON | k::PLUS) => {
                         let to = self.bound_by(t.payload());
-                        types.push((NONE, self.slo.rec.as_ref().unwrap().region(to, t.payload())));
+                        types.push((Ty::NONE, self.slo.rec.as_ref().unwrap().region(to, t.payload())));
                     }
                     k::LIFE if deep == 0 && head => who = Some(Err(t.payload())),
                     // Not that of a pointer, as in `F: Fn() -> &'static T`.
@@ -3336,7 +3406,7 @@ impl Fx<'_> {
                         let to = self.bound_by(t.payload());
                         let to = self.slo.rec.as_ref().unwrap().region(to, t.payload());
                         // `Vec<&'b T>: 'a` says it of `'b` and of `T`.
-                        let item = |t: Ty| mods(t) == 0 && matches!(g.tys[(t & BASE) as usize], Tk::Proj(..));
+                        let item = |t: Ty| mods(t) == 0 && matches!(g.tys[t.base()], Tk::Proj(..));
                         if let Some(Ok(t)) = who.filter(|w| !lifes.is_empty() && w.is_ok_and(item)) {
                             // Which says nothing of `'b` in `T::Item<'b>: 'a`.
                             self.slo.rec.as_mut().unwrap().lasting.push((t, lifes.clone(), to));
@@ -3359,7 +3429,7 @@ impl Fx<'_> {
                                 }
                             }
                             None if own => self.own_outlives(to, out, types),
-                            None => types.push((NONE, to)),
+                            None => types.push((Ty::NONE, to)),
                         }
                     }
                     // A constant lives for ever: `struct A<const N: usize>`, `&'a A<N>`.
@@ -3369,7 +3439,11 @@ impl Fx<'_> {
                         }
                     }
                     k::IDENT | k::KW if deep == 0 && head && g.tok(p + 1) == k::COLON => {
-                        who = self.psc.iter().find(|x| x.0 == t.payload() && x.2 == 0).map(|x| Ok(x.1));
+                        who = self
+                            .psc
+                            .iter()
+                            .find(|x| x.0 == t.payload() && x.2 == cgen::NO_CONST)
+                            .map(|x| Ok(x.1));
                         own = who.is_none() && t == kw(s::SELFTY);
                     }
                     _ => {}
@@ -3395,7 +3469,7 @@ impl Fx<'_> {
         self.trait_at(q).is_some_and(|tr| self.trait_lives(tr, 0) == 1)
     }
     /// The parameters and unknown types within the type `t`.
-    fn held_by(&self, t: Ty, f: &mut impl FnMut(Ty)) {
+    pub(super) fn held_by(&self, t: Ty, f: &mut impl FnMut(Ty)) {
         for x in self.opened(t).parts {
             if self.opened(x).open {
                 f(x);
@@ -3442,7 +3516,7 @@ impl Fx<'_> {
         c.of = of;
         c.whose.extend(more);
         (self.p, self.half, self.halfo, self.marking) = (at, half.0, half.1, marking);
-        let t = t.filter(|t| g.tok(end) == k::COLON && *t & LOCAL == 0)?;
+        let t = t.filter(|t| g.tok(end) == k::COLON && !t.is_local())?;
         if self.life_slots(t) == 0 {
             let is = self.nz_or(t);
             // `<Ph<&'a T> as Tr>::Item` may be read as what it is.
@@ -3454,9 +3528,9 @@ impl Fx<'_> {
         let own: Vec<u32> = said.iter().copied().filter(|x| matches!(slot(*x), Slot::Region(_))).collect();
         // Of these only `T::Item<'a>` as such, and `<T::Item<'a> as Id>::Same: 'b`, see `Regions::lasting_items`.
         let lives = own.len() == 1 && g.tok(end + 1).kind() == k::LIFE;
-        let item = mods(t) == 0 && matches!(g.tys[(t & BASE) as usize], Tk::Proj(_, a) if lives || !g.hasj(a));
+        let item = mods(t) == 0 && matches!(g.tys[t.base()], Tk::Proj(_, a) if lives || !g.hasj(a));
         // What the text of an associated type leaves out is filled in later, see `fill_whole`.
-        let known = match g.tys[(t & BASE) as usize] {
+        let known = match g.tys[t.base()] {
             Tk::Proj(it, _) if item => g.own_life_count(it) as usize,
             _ => own.len(),
         };
@@ -3467,19 +3541,19 @@ impl Fx<'_> {
     /// `Self: 'to` in an impl.
     fn own_outlives(&mut self, to: u32, out: &mut Vec<(u32, u32)>, types: &mut Vec<(Ty, u32)>) {
         let Some(p) = self.slo.rec.as_ref().unwrap().item.and_then(|i| self.own_header(i)) else {
-            return types.push((NONE, to));
+            return types.push((Ty::NONE, to));
         };
         for x in &p.l {
             match slot(*x) {
                 Slot::Region(x) if x >= BOUND => {}
                 Slot::Region(x) => out.push((x, to)),
-                Slot::Param(i) => types.push((t::PARAM0 + i, to)),
-                Slot::Proj(_) => types.push((NONE, to)),
+                Slot::Param(i) => types.push((Ty::param(i), to)),
+                Slot::Proj(_) => types.push((Ty::NONE, to)),
             }
         }
     }
     /// `t` with those associated types in it replaced of which the impl itself says what they are.
-    fn own_items(&self, t: Ty) -> Ty {
+    pub(super) fn own_items(&self, t: Ty) -> Ty {
         self.g
             .with_items(t, &|it, a| Some(self.own_item(self.g.intern(Tk::Proj(it, a)))))
     }
@@ -3543,7 +3617,7 @@ impl Fx<'_> {
     /// `S: System` and `S::In: Input<Of = &'a u8>`.
     fn bounds_of_items(&mut self, fors: u32, a: &Ask, asks: &mut Vec<Ask>) {
         let g = self.g;
-        if a.who == NONE {
+        if a.who == Ty::NONE {
             return self.slo.rec.as_mut().unwrap().items_bound.clear();
         }
         let x = &g.traits[a.tr];
@@ -3733,7 +3807,7 @@ impl Fx<'_> {
         let x = &g.traits[r.tr];
         if r.types.len() as u32 + 1 < x.np {
             self.marking = false;
-            if who != NONE {
+            if who != Ty::NONE {
                 self.defaults(x.gt, x.module, Some(who), &mut r.types);
             } else {
                 // That of an `impl Tr`: which type `Self` is there is not said.
@@ -3784,9 +3858,9 @@ impl Fx<'_> {
         let o = self.opened(t);
         // `<T as Tr<'a>>::Of` may be known here, as `&'a T`: what that says holds, though which lifetimes it has is not
         // known.
-        if o.open && t & LOCAL == 0 && matches!(self.g.tys[(t & BASE) as usize], Tk::Proj(..)) {
+        if o.open && !t.is_local() && matches!(self.g.tys[t.base()], Tk::Proj(..)) {
             let u = self.known_here(t);
-            if u != t && u & LOCAL == 0 && !self.opened(u).open {
+            if u != t && !u.is_local() && !self.opened(u).open {
                 let (mut l, mut tys) = (vec![], vec![]);
                 self.unknown(u, &mut l, &mut tys);
                 self.implied(u, &l, &tys, out, types);
@@ -3817,7 +3891,7 @@ impl Fx<'_> {
             parts.push(part);
         }
         // An object of a `trait Tr: 'static` lives for ever, whatever its type says.
-        if let ([x, ..], Tk::Dyn(d, ..)) = (own, if mods(t) == 0 { self.g.tys[t as usize] } else { Tk::Prim }) {
+        if let ([x, ..], Tk::Dyn(d, ..)) = (own, if mods(t) == 0 { self.g.tys[t] } else { Tk::Prim }) {
             let tr = self.g.shape(d).0;
             if *x != STATIC && *x < BOUND && tr.is_some_and(|tr| self.trait_lives(tr, 0) == 1) {
                 out.push((*x, STATIC | PERHAPS));
@@ -3830,15 +3904,15 @@ impl Fx<'_> {
                 match slot(*x) {
                     Slot::Region(x) if x >= BOUND || x == STATIC => {}
                     Slot::Region(x) => out.push((x, y)),
-                    Slot::Param(i) => types.push((t::PARAM0 + i, y)),
-                    Slot::Proj(i) => types.push((tys.get(i as usize).copied().unwrap_or(NONE), y)),
+                    Slot::Param(i) => types.push((Ty::param(i), y)),
+                    Slot::Proj(i) => types.push((tys.get(i as usize).copied().unwrap_or(Ty::NONE), y)),
                 }
             }
         };
         // An `impl Trait` that says how long it lives asks nothing of what it captures, and what one that does not
         // would ask is not to be assumed.
         if mods(t) != 0
-            && matches!(self.g.tys[(o.parts[0] & BASE) as usize], Tk::Proj(it, _) if mods(o.parts[0]) == 0
+            && matches!(self.g.tys[o.parts[0].base()], Tk::Proj(it, _) if mods(o.parts[0]) == 0
                 && self.g.is_hidden(it))
         {
             return;
@@ -3854,7 +3928,7 @@ impl Fx<'_> {
             return;
         }
         // What the trait asks of its arguments is not read.
-        if matches!(self.g.tys[(t & BASE) as usize], Tk::Dyn(..)) && own.len() > 1 {
+        if matches!(self.g.tys[t.base()], Tk::Dyn(..)) && own.len() > 1 {
             return parts.iter().for_each(|p| all(p, UNKNOWN));
         }
         let Some(a) = self.adt_of(t) else { return };
@@ -3876,7 +3950,7 @@ impl Fx<'_> {
         }
         for (i, y) in &f.types {
             if let Some(y) = to(*y) {
-                let i = i.wrapping_sub(t::PARAM0) as usize;
+                let i = i.param_number() as usize;
                 match parts.get(i) {
                     Some(x) => {
                         all(x, y);
@@ -3900,10 +3974,10 @@ impl Fx<'_> {
         }
     }
     /// What the bounds of this fn say that the associated type `t` is, or `t`.
-    fn known_here(&mut self, t: Ty) -> Ty {
+    pub(super) fn known_here(&mut self, t: Ty) -> Ty {
         let u = self.known_in_scope(t);
         let bounds = self.g.bounds.slice(self.kb.0 as usize, self.kb.1 as usize);
-        if u != t && u & LOCAL == 0 || !self.env.is_empty() || bounds.iter().all(|b| b.tr.is_trait()) {
+        if u != t && !u.is_local() || !self.env.is_empty() || bounds.iter().all(|b| b.tr.is_trait()) {
             return u;
         }
         // The bounds of the fn are not in `env` when only its signature is read. Mostly they are not needed, but in
@@ -3939,12 +4013,12 @@ impl Fx<'_> {
         u
     }
     /// `t` lives for `y`, and so do the parameters it is made of.
-    fn params_live(&mut self, t: Ty, y: u32, types: &mut Vec<(Ty, u32)>) {
-        if t == NONE || t & LOCAL != 0 {
+    pub(super) fn params_live(&mut self, t: Ty, y: u32, types: &mut Vec<(Ty, u32)>) {
+        if t == Ty::NONE || t.is_local() {
             return;
         }
         if mods(t) == 0 {
-            match self.g.tys[t as usize] {
+            match self.g.tys[t] {
                 Tk::Param(_) => return types.push((t, y)),
                 // What an `impl Trait` captures may live shorter than it.
                 Tk::Proj(it, _) if self.g.opaque(it) => return,
@@ -3953,7 +4027,7 @@ impl Fx<'_> {
                     let bounds = self.g.bounds.slice(self.kb.0 as usize, self.kb.1 as usize);
                     let told = bounds
                         .iter()
-                        .filter(|b| b.tr == Asks::item(it) && b.args & LOCAL == 0)
+                        .filter(|b| b.tr == Asks::item(it) && !b.args.is_local())
                         .map(|b| self.pair(b.args))
                         .find(|b| b.0 == a);
                     let tr = self.g.trait_of(it);
@@ -3995,6 +4069,9 @@ impl Fx<'_> {
     }
     /// The lifetimes in the impl number `im` of `G::timpls`.
     pub(super) fn known_head(&mut self, im: TImplId) -> Option<Rc<Head>> {
+        if self.reads_trees() {
+            return Some(self.needs_by_trees(im)?.head.clone());
+        }
         if let Some(x) = self.tl.known.heads.get(&im) {
             return x.clone();
         }
@@ -4006,15 +4083,23 @@ impl Fx<'_> {
         }
         .map(Rc::new);
         self.tl.known.heads.insert(im, r.clone());
+        if said::Reading::now() == said::Reading::Both {
+            if let (Some(old), Some(i)) = (&r, self.impl_of_trait(im)) {
+                self.compare_head(im, i, old);
+            }
+        }
         r
     }
     /// The same, and what the impl asks for itself.
     pub(super) fn known_needs(&mut self, im: TImplId) -> Option<Rc<Needs>> {
+        if self.reads_trees() {
+            return self.needs_by_trees(im);
+        }
         if let Some(x) = self.tl.known.needs.get(&im) {
             return x.clone();
         }
         let r = if self.impl_of_trait(im).is_none() {
-            Some(Rc::new(Needs { head: self.head_of(im), ..Default::default() }))
+            Some(Rc::new(Needs { head: Rc::new(self.head_of(im)), ..Default::default() }))
         } else {
             None
         };
@@ -4022,7 +4107,7 @@ impl Fx<'_> {
             self.impl_of_trait(im).and_then(|i| {
                 self.read_in(self.g.impl_at(i).module, |fx| {
                     let mut r = Needs::default();
-                    r.head = fx.read_head(i, im, Some(&mut r.asks), &mut r.outlives, &mut r.types)?;
+                    r.head = fx.read_head(i, im, Some(&mut r.asks), &mut r.outlives, &mut r.types)?.into();
                     (r.asks, r.whole) = std::mem::take(&mut r.asks).into_iter().partition(|a| a.own.is_empty());
                     Some(r)
                 })
@@ -4031,6 +4116,11 @@ impl Fx<'_> {
             })
         });
         self.tl.known.needs.insert(im, r.clone());
+        if said::Reading::now() == said::Reading::Both {
+            if let (Some(old), Some(i)) = (&r, self.impl_of_trait(im)) {
+                self.compare_needs(im, i, old);
+            }
+        }
         r
     }
     /// The impl of `tr` for `args`, and what its parameters are.
@@ -4073,7 +4163,7 @@ impl Fx<'_> {
                 fx.start_record(&[x.lt, g.own_life_list(it)], None);
                 fx.number_in_order();
                 let mut asks = vec![];
-                fx.read_bounds(&[(a.tok, Some(NONE))], &mut vec![], &mut vec![], Some(&mut asks));
+                fx.read_bounds(&[(a.tok, Some(Ty::NONE))], &mut vec![], &mut vec![], Some(&mut asks));
                 asks
             })
         }
@@ -4283,7 +4373,7 @@ impl Fx<'_> {
     }
     /// The same for one that has no text, as `derive` makes it: each lifetime of its type is one of its own, and what
     /// the trait is given is that type.
-    fn head_of(&mut self, im: TImplId) -> Head {
+    pub(super) fn head_of(&mut self, im: TImplId) -> Head {
         let x = &self.g.timpls[im];
         let types = self.g.trargs(x.tr, &x.args).to_vec();
         let mut r = Head { n: 1, ..Default::default() };
@@ -4331,10 +4421,13 @@ impl Fx<'_> {
         if g.traits[tr].np > 1 || g.traits[tr].lt != 0 {
             // Behind the last name of the path.
             let mut q = x.ty_tok;
-            while g.tok(q) != k::LT && q < x.for_tok {
+            while !matches!(g.tok(q), k::LT | k::SHL) && q < x.for_tok {
                 q += 1;
             }
-            self.p = q + 1;
+            self.p = q;
+            if q < x.for_tok {
+                self.open_lt();
+            }
             let mut consts = vec![false];
             let gt = g.traits[tr].gt;
             if gt & !GC != 0 {
@@ -4402,7 +4495,7 @@ impl Fx<'_> {
         Some(r)
     }
     /// The same for `T::Item` in `T::Item: Other`.
-    fn fill_whole(&mut self, whole: &mut [Ask], asks: &[Ask]) {
+    pub(super) fn fill_whole(&mut self, whole: &mut [Ask], asks: &[Ask]) {
         for a in whole.iter_mut().filter(|a| a.own.contains(&UNKNOWN)) {
             let mut p = Pat::default();
             self.unknown(a.who, &mut p.l, &mut p.tys);
@@ -4415,11 +4508,11 @@ impl Fx<'_> {
         }
     }
     /// What `T::Item` in `p` does not name, see `fill_around`, is what the bound `T: Tr<'a, X>` among `asks` says.
-    fn fill_by_bounds(&mut self, p: &mut Pat, asks: &[Ask]) {
+    pub(super) fn fill_by_bounds(&mut self, p: &mut Pat, asks: &[Ask]) {
         let g = self.g;
         for i in 0..p.l.len() {
             let Slot::Proj(j) = slot(p.l[i]) else { continue };
-            let Tk::Proj(it, a) = g.tys[(p.tys[j as usize] & BASE) as usize] else {
+            let Tk::Proj(it, a) = g.tys[p.tys[j as usize].base()] else {
                 continue;
             };
             let from = i + 1 + g.own_life_count(it) as usize;
@@ -4467,7 +4560,7 @@ impl Fx<'_> {
     /// `asks` that says of which trait it is.
     pub(super) fn declared_among(&mut self, asks: &[Ask], t: Ty) -> Vec<Ask> {
         let g = self.g;
-        let (0, Tk::Proj(it, args)) = (mods(t), g.tys[(t & BASE) as usize]) else {
+        let (0, Tk::Proj(it, args)) = (mods(t), g.tys[t.base()]) else {
             return vec![];
         };
         if g.atys[it].np != 0 || g.is_hidden(it) {
@@ -4499,8 +4592,8 @@ impl Fx<'_> {
         let fun = &g.fns[f];
         let id = self.adt_of(fun.ret)?;
         let fields = self.known_fields(id)?;
-        let first = if dk(fun.constructs()) == d::VARIANT {
-            g.variants[di(fun.constructs())].fields
+        let first = if dk(fun.constructs().unwrap()) == d::VARIANT {
+            g.variants[di(fun.constructs().unwrap())].fields
         } else {
             g.adts[id].fields
         } - g.adt(fun.ret)?.f0;
@@ -4557,7 +4650,7 @@ impl Fx<'_> {
         }
         // `Error(L::Error)` with `L: Lex<'s>`, or with `L: Lex<&'s u8>`: only the bounds say which lifetime that is.
         let of_lent = |t: &Ty| {
-            matches!(g.tys[(*t & BASE) as usize], Tk::Proj(it, _)
+            matches!(g.tys[t.base()], Tk::Proj(it, _)
             if g.traits[g.trait_of(it)].lt != 0 || g.opened(*t).n > g.own_life_count(it))
         };
         let open = r.l.iter().any(|p| p.tys.iter().any(of_lent));
@@ -4592,10 +4685,10 @@ impl Fx<'_> {
             for (f, p) in g.fields.slice(a.f0 as usize, a.nf as usize).iter().zip(&r.l) {
                 self.implied(f.ty, &p.l, &p.tys, &mut r.outlives, &mut r.types);
             }
-            for l in [&mut r.outlives, &mut r.types] {
-                l.sort();
-                l.dedup();
-            }
+            r.outlives.sort();
+            r.outlives.dedup();
+            r.types.sort();
+            r.types.dedup();
             // What one asks that contains itself, `struct N<'a, 'b>(&'b N<'b, 'a>)`, holds for that too.
             if !own || r.outlives.len() + r.types.len() == old {
                 break;
@@ -4610,7 +4703,7 @@ impl Fx<'_> {
         let g = self.g;
         let (mut outlives, mut types) = (vec![], vec![]);
         for of in r.l.iter().flat_map(|p| &p.of) {
-            let Tk::Proj(it, _) = g.tys[(of.ty & BASE) as usize] else {
+            let Tk::Proj(it, _) = g.tys[of.ty.base()] else {
                 continue;
             };
             let known = |x: u32| matches!(slot(x), Slot::Region(x) if x < BOUND);
@@ -4620,13 +4713,12 @@ impl Fx<'_> {
                 } else {
                     of.lifes.get(x as usize - 1)
                 };
-                let (Some(&to), Some(p)) = (to.filter(|x| known(**x)), of.args.get(t.wrapping_sub(t::PARAM0) as usize))
-                else {
+                let (Some(&to), Some(p)) = (to.filter(|x| known(**x)), of.args.get(t.param_number() as usize)) else {
                     continue;
                 };
                 for x in &p.l {
                     match slot(*x) {
-                        Slot::Param(i) => types.push((t::PARAM0 + i, to)),
+                        Slot::Param(i) => types.push((Ty::param(i), to)),
                         Slot::Region(x) if x != STATIC && x < BOUND => outlives.push((x, to)),
                         _ => {}
                     }
@@ -4649,7 +4741,7 @@ impl Fx<'_> {
             let mut types = vec![];
             let heads = [(x.lt.max(x.gt & !GC), None), (g.find_where(x.tok), None)];
             fx.read_bounds(&heads, &mut vec![], &mut types, None);
-            types.retain(|t| t.0 != NONE && t.1 < BOUND);
+            types.retain(|t| t.0 != Ty::NONE && t.1 < BOUND);
             types
         });
         let r = Rc::new(r.unwrap_or_default());
@@ -4660,7 +4752,7 @@ impl Fx<'_> {
     fn said_by_bounds(&mut self, mut p: Pat, asks: &[Ask]) -> Pat {
         let g = self.g;
         for t in p.tys.clone() {
-            let (0, Tk::Proj(it, a)) = (mods(t), g.tys[(t & BASE) as usize]) else {
+            let (0, Tk::Proj(it, a)) = (mods(t), g.tys[t.base()]) else {
                 continue;
             };
             if g.atys[it].np != 0 || g.is_hidden(it) || p.of.iter().any(|x| x.ty == t) {
@@ -4739,7 +4831,7 @@ impl Fx<'_> {
         let q = own_list(self.g, self.p);
         // Else of the type before the name: `A::<'a>::new(..)`, `<A<'a>>::new(..)`.
         if q == 0 && self.g.tok(self.p - 3) == kw(s::SELFTY) {
-            return if self.self_ty == NONE || self.life_slots(self.self_ty) == 0 {
+            return if self.self_ty == Ty::NONE || self.life_slots(self.self_ty) == 0 {
                 0
             } else {
                 self.p - 3
@@ -4756,7 +4848,7 @@ impl Fx<'_> {
     }
 }
 /// Where the type `impl A + B` at `q` ends.
-fn impl_end(g: &G, mut q: u32) -> (u32, bool) {
+pub(super) fn impl_end(g: &G, mut q: u32) -> (u32, bool) {
     q += 1;
     let mut deep = 0;
     loop {

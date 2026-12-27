@@ -28,7 +28,7 @@ const OWN: u32 = SHRINKS | VARIES;
 impl Fx<'_> {
     /// `G::life_slots`, which it counts as well.
     pub(super) fn tl_slots(&self, t: Ty) -> u32 {
-        if t == NONE {
+        if t == Ty::NONE {
             0
         } else {
             self.tl_about(t) >> COUNT
@@ -36,10 +36,10 @@ impl Fx<'_> {
     }
     #[inline]
     pub(super) fn tl_about(&self, t: Ty) -> u32 {
-        if t < t::NPRIM {
+        if t.is_prim() {
             return SEEN;
         }
-        if t == NONE || t & LOCAL != 0 {
+        if t == Ty::NONE || t.is_local() {
             return SEEN | LIVES | OBJECT | OPEN | HIDDEN | MARKED;
         }
         if mods(t) != 0 {
@@ -51,10 +51,10 @@ impl Fx<'_> {
     }
     /// The same, at once if `t` has no pointer in front and was asked for before.
     fn tl_about_known(&self, t: Ty) -> u32 {
-        if t < t::NPRIM || t & LOCAL != 0 || mods(t) != 0 {
+        if t.is_prim() || t.is_local() || mods(t) != 0 {
             return self.tl_about(t);
         }
-        let old = self.tl.known.about.borrow().get(t as usize);
+        let old = self.tl.known.about.borrow().get(t.bits() as usize);
         if old != 0 {
             old
         } else {
@@ -65,9 +65,9 @@ impl Fx<'_> {
     #[inline(never)]
     fn tl_about_new(&self, t: Ty) -> u32 {
         let o = self.g.opened(t);
-        let own = match self.g.tys[t as usize] {
-            Tk::Dyn(_, _, m) => OBJECT | if m != 0 { MARKED } else { 0 },
-            Tk::FnPtr(_, m) if m != 0 => MARKED,
+        let own = match self.g.tys[t] {
+            Tk::Dyn(_, _, m) => OBJECT | if m != t::UNMARKED { MARKED } else { 0 },
+            Tk::FnPtr(_, m) if m != t::UNMARKED => MARKED,
             Tk::Proj(it, _) if self.g.is_hidden(it) => HIDDEN,
             Tk::Param(_) => OPEN,
             Tk::Closure(..) | Tk::Proj(..) => OPEN | HIDDEN,
@@ -79,7 +79,7 @@ impl Fx<'_> {
             let x = self.tl_about(t);
             r = r + (x >> COUNT << COUNT) | x & ((1 << COUNT) - 1) & !OWN;
         }
-        *self.tl.known.about.borrow_mut().at(t as usize) = r;
+        *self.tl.known.about.borrow_mut().at(t.bits() as usize) = r;
         r
     }
     /// Is there a `'static` from token `q` up to the body?
@@ -109,7 +109,7 @@ impl Fx<'_> {
     pub(super) fn says_little(&mut self, f: FnId) -> bool {
         let g = self.g;
         let fun = &g.fns[f];
-        if fun.forever || fun.self_ty != NONE && self.tl_about(fun.self_ty) & (LIVES | OBJECT | FOREVER) != 0 {
+        if fun.forever || fun.self_ty != Ty::NONE && self.tl_about(fun.self_ty) & (LIVES | OBJECT | FOREVER) != 0 {
             return false;
         }
         if fun.imp != 0 && self.impl_forever(fun.imp - 1) {
@@ -139,6 +139,7 @@ impl Fx<'_> {
                     || g.traits[b.tr.expect_trait()].np < 2
                         && g.traits[b.tr.expect_trait()].lt == 0
                         && self.trait_lives(b.tr.expect_trait(), 0) != 1
+                        && g.life_slots(b.args) == 0
             }
         })
     }
@@ -157,13 +158,13 @@ impl Fx<'_> {
             return false;
         }
         (0..fun.np as u32).any(|i| {
-            let mut t = self.sh(self.ltl.get((gv + i) as usize).copied().unwrap_or(NONE));
+            let mut t = self.sh(self.ltl.get((gv + i) as usize).copied().unwrap_or(Ty::NONE));
             if other && self.has_code(t, 0) {
                 return true;
             }
             // `&F` and `Box<F>` can be called as `F` can.
             for _ in 0..8 {
-                if t == NONE {
+                if t == Ty::NONE {
                     return false;
                 }
                 t = if mods(t) != 0 {
@@ -176,7 +177,7 @@ impl Fx<'_> {
                     break;
                 };
             }
-            if t & LOCAL != 0 && self.is_var(t) {
+            if t.is_local() && self.is_var(t) {
                 return false;
             }
             match self.lk_any(t) {
@@ -187,7 +188,7 @@ impl Fx<'_> {
                     self.is_param(t)
                         && self.env.iter().any(|b| {
                             b.tr.is_trait()
-                                && b.args & LOCAL == 0
+                                && !b.args.is_local()
                                 && asks(b)
                                 && g.trargs(b.tr.expect_trait(), &b.args)[0] == t
                         })
@@ -198,7 +199,7 @@ impl Fx<'_> {
     /// Is there a fn or a pointer to one in the type?
     fn has_code(&self, t: Ty, depth: u32) -> bool {
         let t = self.sh(t);
-        if t == NONE || t < super::t::NPRIM || depth > 4 {
+        if t == Ty::NONE || t.is_prim() || depth > 4 {
             return depth > 4;
         }
         if mods(t) != 0 {
@@ -278,11 +279,11 @@ impl Fx<'_> {
     /// Can no borrow be in a value of this type? In one of a type parameter are only those that came with it. `short`:
     /// or is it a pointer to such a value?
     pub(super) fn holds_none(&self, t: Ty, short: bool) -> bool {
-        if t < t::NPRIM {
+        if t.is_prim() {
             return true;
         }
         let t = self.sh(t);
-        if t == NONE || t & LOCAL != 0 {
+        if t == Ty::NONE || t.is_local() {
             return matches!(self.lk_any(t), Lt::IntVar | Lt::FloatVar);
         }
         let of = self.tl_about(t);
@@ -304,7 +305,7 @@ impl Maker<'_, '_> {
     }
     /// `G::life_slots`, which is asked for often.
     pub(super) fn slots(&self, t: Ty) -> u32 {
-        if t == NONE || t & LOCAL != 0 {
+        if t == Ty::NONE || t.is_local() {
             return self.g.life_slots(t);
         }
         self.about(t) >> COUNT
@@ -403,7 +404,7 @@ impl Maker<'_, '_> {
         if old & VARIES != 0 {
             return old & SHRINKS != 0;
         }
-        if mods(t) != 0 && t != NONE && t & LOCAL == 0 {
+        if mods(t) != 0 && t != Ty::NONE && !t.is_local() {
             let (k, to) = self.g.deref(t);
             if k != MUTREF {
                 return self.shrinks(to);
@@ -414,7 +415,7 @@ impl Maker<'_, '_> {
         self.variances(t, CO, &mut l);
         let r = l.iter().all(|v| *v == CO);
         if mods(t) == 0 {
-            *self.fx.tl.known.about.borrow_mut().at(t as usize) |= VARIES | if r { SHRINKS } else { 0 };
+            *self.fx.tl.known.about.borrow_mut().at(t.bits() as usize) |= VARIES | if r { SHRINKS } else { 0 };
         }
         r
     }
@@ -457,7 +458,7 @@ impl Maker<'_, '_> {
         (1..sig.n).all(|b| {
             !to[b as usize]
                 || (1..sig.n).all(|a| a == b || known[a as usize][b as usize])
-                    && (0..fun.np as u32).all(|i| self.lives(sig, &known, t::PARAM0 + i, b))
+                    && (0..fun.np as u32).all(|i| self.lives(sig, &known, Ty::param(i), b))
         })
     }
     /// Does the place `x`, of whose type `of` is known, ask for `'static`?
@@ -502,7 +503,7 @@ impl Maker<'_, '_> {
         } else if self.fx.cur.is_some() {
             self.g.fns[self.fx.cur.unwrap()].ret
         } else {
-            NONE
+            Ty::NONE
         };
         let from = self.ty(e.ty);
         from != to && (self.about(from) | self.about(to)) & MARKED != 0
@@ -548,7 +549,7 @@ impl Maker<'_, '_> {
     }
     /// Does the struct or enum have a `'static` in its fields?
     fn names_static(&self, t: Ty) -> bool {
-        t != NONE && mods(t) == 0 && self.g.adt(t).is_some_and(|a| a.forever)
+        t != Ty::NONE && mods(t) == 0 && self.g.adt(t).is_some_and(|a| a.forever)
     }
     /// Does fn `f` ask nothing of its arguments but that they live as long as it says?
     pub(super) fn fn_is_calm(&mut self, f: FnId) -> bool {
@@ -571,7 +572,7 @@ impl Maker<'_, '_> {
                 !s.params.iter().any(|p| p.l.contains(&STATIC))
                     && !s.ret.l.contains(&UNKNOWN)
                     && !s.outlives.iter().any(|x| x.1 == STATIC)
-                    && !s.types.iter().any(|x| x.1 == STATIC && x.0 != NONE)
+                    && !s.types.iter().any(|x| x.1 == STATIC && x.0 != Ty::NONE)
                     && (!s.ret.l.contains(&STATIC) || self.takes_only(&[fun.ret], t::UNIT))
                     && !bounds.iter().any(own)
                     && !s.asks.iter().any(|a| a.lifes.iter().any(|x| *x >= BOUND && *x != UNKNOWN))
@@ -609,15 +610,19 @@ impl Maker<'_, '_> {
             .any(|b| b.tr.is_trait() && self.fx.trait_lives(b.tr.expect_trait(), 0) == 1)
             || !self.fx.says_little(f)
                 && self.fx.known_sig(f).is_none_or(|s| {
-                    // `for<'a> T: Tr<'a>` may have an impl only for what lives longer than any `'a`.
-                    let any = |x: &u32| *x > BOUND && *x != UNKNOWN && *x & PARAM == 0;
+                    // `for<'a> T: Tr<'a>` may have an impl only for what lives longer than any `'a`; and `T:
+                    // Tr<'static>` one that says it of `T`.
+                    let any = |x: &u32| *x == STATIC || *x > BOUND && *x != UNKNOWN && *x & PARAM == 0;
                     let for_all = |a: &Ask| {
                         let args = a.args.iter().flat_map(|p| &p.l);
                         !is_fn_trait(a.tr) && a.lifes.iter().chain(&a.own).chain(args).any(any)
                     };
                     s.params.iter().any(|p| p.l.contains(&STATIC))
-                        || s.outlives.iter().chain(&s.types).any(|x| x.1 == STATIC)
-                        || s.asks.iter().chain(&s.whole).any(for_all)
+                        || s.outlives.iter().any(|x| x.1 == STATIC)
+                        || s.types.iter().any(|x| x.1 == STATIC)
+                        // `where &'a T: Tr` may hold only for one that lives for ever.
+                        || !s.whole.is_empty()
+                        || s.asks.iter().any(for_all)
                 })
             || self.calls_with_named(f);
         self.fx.tl.known.ever.insert(f, r);

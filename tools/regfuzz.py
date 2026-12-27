@@ -333,6 +333,7 @@ class Layers:
     def __init__(self, seed):
         self.r, self.made, self.names = random.Random(seed), [], 0
         self.generic = 0  # how many of the fns `g0`.. there are
+        self.steps = []  # fns `s0`.. that `merged` calls
         self.arrays = []  # those of the body that is made
         self.in_loop = False  # then nothing is called that may loop itself: twelve layers of that would never end
 
@@ -368,7 +369,7 @@ class Layers:
             if k < .5:
                 return self.over_slice(d, known)
             if .58 <= k < .64:
-                return self.same_slice(known)
+                return self.pick(self.same_slice, self.merged, self.in_order)(known)
             if k < .58 and self.generic:
                 return f'g{r.randrange(self.generic)}::<{self.pick("u8", "u16", "i32", "u64")}>(l, {x()}, {x()}).up()'
         return self.pick(
@@ -419,6 +420,36 @@ class Layers:
         used = [f'{b} as usize', f'!{b} as usize * 2', f'(if {b} {{ {x} }} else {{ {y} }})', f'(if !{b} {{ {x} }} else {{ 11 }})', f'({b} as u8 + 7) as usize']
         self.r.shuffle(used)
         return f'({{ let ({x}, {y}) = ({n()}, {n()}); let {b} = {self.pick("!", "")}({asked}); {" ^ ".join(used[:self.r.randint(2, 4)])} }})'
+
+    # Total orders of an `E`, with a float or without.
+    ORDERS = ['if x.0 == y.0 { x.1.cmp(&y.1) } else { y.0.partial_cmp(&x.0).unwrap() }', 'if x.0 != y.0 { x.0.partial_cmp(&y.0).unwrap() } else { y.1.cmp(&x.1) }', 'x.0.total_cmp(&y.0).then(x.1.cmp(&y.1))',
+              'x.1.cmp(&y.1).then_with(|| y.0.partial_cmp(&x.0).unwrap())', '(x.1 & 7, x.0 as i32).cmp(&(y.1 & 7, y.0 as i32)).then(x.1.cmp(&y.1))', 'match x.0.partial_cmp(&y.0) { Some(Equal) | None => x.1.cmp(&y.1), Some(o) => o }']
+
+    def elements(self, known, most):
+        """An iterator over a few `E`."""
+        i = self.name()
+        return f'(0..{self.r.randint(0, most)}usize).map(|{i}| E((({i} * {self.r.choice([3, 5, 7])} ^ {self.number(0, known)}) % {self.r.randint(1, 4)}) as f64, {i}.wrapping_mul(37) % 19))'
+
+    def merged(self, known):
+        """A number from steps through two halves, as a sort merges them: pointers move on by the outcome of a comparison, and a fn hands them back."""
+        k = len(self.steps)
+        uses = [f'l = l.wrapping_add({self.pick("first", "!first")} as usize & 1);', f'r = r.wrapping_add({self.pick("first", "!first")} as usize);', 'if first { n ^= 5; } else { n += 3; }', 'n += first as usize;']
+        self.r.shuffle(uses)
+        uses = ' '.join(uses[:self.r.randint(2, 5)])
+        said = self.pick('==', '==', '!=')
+        self.steps.append(f'#[inline(always)] unsafe fn s{k}<L: FnMut(&E, &E) -> bool>(mut l: *const E, mut r: *const E, mut n: usize, f: &mut L) -> (*const E, *const E, usize) {{ unsafe {{ let first = {self.pick("!", "!", "")}f(&*r, &*l); '
+                          f'let from = if {self.pick("", "!")}first {{ l }} else {{ r }}; n = n.wrapping_add((*from).1){self.pick("", " ^ (*l).1", ".wrapping_mul(31) ^ (*r).1")}; {uses} (l, r, n) }} }}\n'
+                          f'#[inline(never)] unsafe fn m{k}<L: FnMut(&E, &E) -> bool>(v: &[E], f: &mut L) -> usize {{ unsafe {{ let half = v.len() / 2; let (mut l, mut r, mut n) = (v.as_ptr(), v.as_ptr().add(half), 0); for _ in 0..half {{ (l, r, n) = s{k}(l, r, n, f); }} n }} }}\n'
+                          f'{self.pick("#[inline(always)] ", "")}fn b{k}(x: &E, y: &E) -> bool {{ use std::cmp::Ordering::*; ({self.r.choice(self.ORDERS)}) {said} {self.pick("Less", "Greater")} }}')
+        call = f'&mut {self.pick("|x: &E, y: &E| ", "|x, y| ")}b{k}(x, y)'
+        return f'({{ let v: Vec<E> = {self.elements(known, 12)}.collect(); (unsafe {{ m{k}(&v, {call}) }}) & 0xffff }})'
+
+    def in_order(self, known):
+        """A number from what the library sorts and searches by an order."""
+        order = self.r.choice(self.ORDERS)
+        sort = self.pick(f'v.sort_by(|x, y| {order});', f'v.sort_unstable_by(|x, y| {order});', f'v.sort_by(|y, x| {order});', f'let k = v.len() / 2; if k > 0 {{ v.select_nth_unstable_by(k, |x, y| {order}); v[..k].sort_by(|x, y| {order}); }}')
+        find = self.pick('0usize', f'v.iter().max_by(|x, y| {order}).map_or(1, |x| x.1)', f'v.iter().min_by(|x, y| {order}).map_or(1, |x| x.1)', f'v.binary_search_by(|x| {{ let y = &E(1.0, 9); {order} }}).unwrap_or_else(|i| i + 100)', 'v.partition_point(|x| x.0 < 1.0)')
+        return f'({{ use std::cmp::Ordering::*; let mut v: Vec<E> = {self.elements(known, 45)}.collect(); {sort} v.iter().fold({find}, |n, x| n.wrapping_mul(31) ^ x.1 ^ x.0 as usize) & 0xffff }})'
 
     def same_slice(self, known):
         """A number from several loops over the same slice, which is empty at first: each gives a reference to an element, or `None`."""
@@ -560,7 +591,7 @@ class Layers:
                 # Bytes that are found and some that are not, from several places.
                 calls.append(f'{{ let mut k = K{i} {{ l: b"one\\x01two\\x03three\\x0de", last: {start}, sum: {i} }}; let mut h = {a}u64; for i in 0..6usize {{ let r = k.step((i * 3 + {a}) % 17, [{b}, 1, 3, 13, 101, 9][i]); '
                              f'h = mix(h, k.sum as u64 ^ r as u64); h = mix(h, {self.hashed(t)}); }} h64(h); nl(10); }}')
-        return '\n'.join([self.LOWEST, *fns]) + '\npub fn main() { ' + ' '.join(calls) + ' }\n'
+        return '\n'.join([self.LOWEST, *self.steps, *fns]) + '\npub fn main() { ' + ' '.join(calls) + ' }\n'
 
     @staticmethod
     def hashed(t):
@@ -574,6 +605,7 @@ trait Num: Copy { fn up(self) -> usize; fn down(n: usize) -> Self; fn add(self, 
 macro_rules! nums { ($($t:ident)*) => { $(impl Num for $t { fn up(self) -> usize { self as usize } fn down(n: usize) -> Self { n as $t } fn add(self, o: Self) -> Self { self.wrapping_add(o) } })* } }
 nums! { u8 u16 i32 u64 }
 fn stir(m: &mut [u16], n: usize) { let k = m.len(); m[n % k] = m[(n >> 3) % k].wrapping_add(n as u16); }
+#[derive(Clone, Copy, Debug)] struct E(f64, usize);
 struct W<T>(T);
 #[inline(never)] fn made<T>(t: T) -> T { t }
 #[inline(never)] fn boxed<T>(t: T) -> Box<T> { Box::new(t) }

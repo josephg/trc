@@ -216,6 +216,9 @@ struct Way {
     aborts: bool,
     loud: bool,
     ub: bool,
+    /// The static with `#[global_allocator]`, see `G::galloc`: what allocates calls its methods, and is taken into
+    /// others.
+    allocator: u32,
 }
 impl Way {
     fn of(g: &G) -> Way {
@@ -226,6 +229,7 @@ impl Way {
             aborts: g.aborts,
             loud: g.loud,
             ub: g.ub,
+            allocator: g.galloc.load(Relaxed),
         }
     }
 }
@@ -242,6 +246,18 @@ pub struct Code {
 }
 static CODE: Mutex<Vec<&'static Code>> = Mutex::new(vec![]);
 impl Code {
+    /// Program `g` of a project is about to make code, and all that decides how is known: from now on its tables for
+    /// code are those of its way.
+    pub fn choose(g: &G) {
+        let Some(ground) = GROUND.get().filter(|_| g.win.no != 0) else {
+            return;
+        };
+        let code = Code::of(ground, g);
+        (*g.codes.get_mut(), *g.taken.get_mut(), *g.done.get_mut()) = (code.codes, code.taken, code.done);
+        *g.made.get_mut() = code.made.shared();
+        *g.calls.get_mut() = code.calls.shared();
+        *g.pbatch.get_mut() = code.batches.shared();
+    }
     /// That of the way in which `new` makes code. The first is in the tables of `old`, the library.
     fn of(old: &G, new: &G) -> &'static Code {
         let mut all = CODE.lock().unwrap();
@@ -250,12 +266,12 @@ impl Code {
             old.pbatch.set_len(old.pbatch.len().max(old.base.insts as usize));
             all.push(Box::leak(Box::new(Code {
                 way: Way::of(old),
-                codes: old.codes,
+                codes: *old.codes,
                 made: old.made.shared(),
                 calls: old.calls.shared(),
                 batches: old.pbatch.shared(),
-                taken: old.taken,
-                done: old.done,
+                taken: *old.taken,
+                done: *old.done,
             })));
         }
         let way = Way::of(new);
@@ -332,9 +348,10 @@ pub fn tables(old: &G, new: &mut G) {
     macro_rules! one { ($($f:ident)*) => { $(new.$f = old.$f;)* } }
     one! { tymap shapemap instmap reading wbodies wclos first_clos kmap cbodies cnums objlock strs vtabs fnobjs lists cells unsure paths recs
     asm_statics located }
-    let code = Code::of(old, new);
-    (new.codes, new.taken, new.done) = (code.codes, code.taken, code.done);
-    (new.made, new.calls, new.pbatch) = (code.made.shared(), code.calls.shared(), code.batches.shared());
+    // Until `Code::choose`. No code is made before that.
+    (*new.codes.get_mut(), *new.taken.get_mut(), *new.done.get_mut()) = (*old.codes, *old.taken, *old.done);
+    (*new.made.get_mut(), *new.calls.get_mut()) = (old.made.shared(), old.calls.shared());
+    *new.pbatch.get_mut() = old.pbatch.shared();
     // Lists by kinds of types are not kept yet when crates come side by side: long lists are read from end to end.
     new.crowds.limits = (u32::MAX, u32::MAX);
 }

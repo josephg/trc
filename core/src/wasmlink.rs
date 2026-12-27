@@ -149,7 +149,7 @@ pub fn roots(g: &G, help: Option<usize>) -> Vec<FnId> {
     }
     of_library(g)
         .map(FnId::new)
-        .filter(|&f| g.fns[f].body != 0 && l.contains(&g.link_name(&g.fns[f])))
+        .filter(|&f| g.fns[f].has_body() && l.contains(&g.link_name(&g.fns[f])))
         .collect()
 }
 /// The fns that the linker makes, by their places in `OWN`.
@@ -255,7 +255,7 @@ impl Runtime<'_> {
         self.fns
             .clone()
             .map(FnId::new)
-            .find(|&f| g.fns[f].body != 0 && g.link_name(&g.fns[f]) == name)
+            .find(|&f| g.fns[f].has_body() && g.link_name(&g.fns[f]) == name)
     }
 }
 
@@ -344,7 +344,7 @@ impl<'g> Numbers<'g> {
             if i < ours {
                 let coded = b.fns().filter(|f| {
                     let x = &g.fns[*f];
-                    x.body != 0 && x.np == 0 && places[*f].batch().is_some()
+                    x.has_body() && x.np == 0 && places[*f].batch().is_some()
                 });
                 for (n, f) in coded.enumerate() {
                     of_fn[f.row()] = first + n as u32;
@@ -373,8 +373,8 @@ impl<'g> Numbers<'g> {
         if g.direct.bits() == u32::MAX {
             for f in (NBF.row()..g.fns.len()).map(FnId::new) {
                 let x = &g.fns[f];
-                if x.body == 0 && x.intr == 0 && x.import & crate::attr::OWN != 0 {
-                    of_fn[f.row()] = of_fn[(x.import & !crate::attr::OWN) as usize];
+                if let Some(same) = x.code.same().filter(|_| x.intr == 0) {
+                    of_fn[f.row()] = of_fn[same.row()];
                 }
             }
         }

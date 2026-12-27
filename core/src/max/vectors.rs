@@ -207,7 +207,7 @@ where
         if name == "asm_" {
             return Err(NotYet("`asm!`"));
         }
-        if fun.body != 0 && !name.starts_with("simd_") {
+        if fun.has_body() && !name.starts_with("simd_") {
             return Ok(false);
         }
         let (ps, ret, ..) = crate::cabi::callee(g, b, ins.a);
@@ -229,7 +229,7 @@ where
             if t == NONE {
                 0
             } else {
-                g.layout(g.inner(res(g, b.ltres, t))).kind
+                g.layout(g.inner(res(g, b.ltres, Ty::of_bits(t)))).kind
             }
         };
         let args: Vec<(Ref, u8)> = (0..n).map(|j| (b.extra[x + 2 + j], kind_at(j))).collect();
@@ -243,7 +243,7 @@ where
         let value = match done {
             Some(v) => v,
             None => {
-                let has_body = fun.body != 0;
+                let has_body = fun.has_body();
                 match find(g, b, i, fun, &args, &ps, ret, sret, level) {
                     Some(l) if l.parts == 1 => self.from_table(&l, &ps, ret, &args, sret)?,
                     Some(_) if !has_body => return Err(NotYet("a vector in several pieces")),

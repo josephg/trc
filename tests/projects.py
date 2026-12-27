@@ -149,6 +149,21 @@ PROJECTS = {
         ("few", "lib", ["many"], "pub fn g() -> u32 { many::Behind(4).f() }", None),
         ("asks", "bin", ["few", "many"], 'fn main() { println!("{} {}", few::g(), many::Behind(1).f()); }', "5 2"),
     ],
+    # What allocates calls the allocator of its program, or is taken into code that does: a program had that of whoever made code first, and nothing said so (parquet).
+    "allocators": [
+        ("counts", "lib", [], "use std::{alloc::{GlobalAlloc, Layout, System}, sync::atomic::{AtomicUsize, Ordering::Relaxed}};\npub struct Counts; pub static N: AtomicUsize = AtomicUsize::new(0);\nunsafe impl GlobalAlloc for Counts { unsafe fn alloc(&self, l: Layout) -> *mut u8 { N.fetch_add(1, Relaxed); System.alloc(l) } unsafe fn dealloc(&self, p: *mut u8, l: Layout) { System.dealloc(p, l) } }", None),
+        ("has", "lib", ["counts"], "#[global_allocator] static A: counts::Counts = counts::Counts;", None),
+        ("words", "lib", [], "pub fn words() -> usize { let v: Vec<String> = (0..100).map(|x| x.to_string()).collect(); v.len() }", None),
+        *((f"none{i}", "bin", ["words", "counts"], 'fn main() { let v: Vec<String> = (0..100).map(|x| x.to_string()).collect(); println!("{} {} {}", v.len(), words::words(), counts::N.load(std::sync::atomic::Ordering::Relaxed)); }', "100 100 0") for i in range(3)),
+        *((f"lib{i}", "bin", ["words", "counts", "has"], 'use has as _; fn main() { let v: Vec<String> = (0..100).map(|x| x.to_string()).collect(); println!("{} {} {}", v.len(), words::words(), counts::N.load(std::sync::atomic::Ordering::Relaxed) >= 200); }', "100 100 true") for i in range(3)),
+        *((f"own{i}", "bin", ["words"], 'use std::{alloc::{GlobalAlloc, Layout, System}, sync::atomic::{AtomicUsize, Ordering::Relaxed}};\npub struct Counts; pub static N: AtomicUsize = AtomicUsize::new(0);\nunsafe impl GlobalAlloc for Counts { unsafe fn alloc(&self, l: Layout) -> *mut u8 { N.fetch_add(1, Relaxed); System.alloc(l) } unsafe fn dealloc(&self, p: *mut u8, l: Layout) { System.dealloc(p, l) } }\n#[global_allocator] static A: Counts = Counts; fn main() { let v: Vec<String> = (0..100).map(|x| x.to_string()).collect(); println!("{} {} {}", v.len(), words::words(), N.load(Relaxed) >= 200); }', "100 100 true") for i in range(3)),
+    ],
+    # A file whose name a macro puts together in a body is found to be needed when the bodies of a library are checked, or when a program makes code of them: nobody reads that library again (wgpu).
+    "late_files": [
+        ("tells", "lib", [], 'macro_rules! file { ($($x:tt)*) => { include_str!(concat!($($x)*, ".txt")) } }\nmacro_rules! twice { ($x:tt) => { (file!("late", "_", $x), include_bytes!(concat!("late_", $x, ".txt"))) } }\n'
+         'pub fn plain() -> usize { let (a, b) = twice!("one"); a.len() + b.len() }\npub fn of<T: Default + Into<u64>>() -> u64 { let (a, _) = twice!("two"); a.len() as u64 + T::default().into() }', None),
+        *((f"told{i}", "bin", ["tells"], 'fn main() { println!("{} {}", tells::plain(), tells::of::<u32>()); }', "8 6") for i in range(3)),
+    ],
     # A build script finds a jobserver that is there: with the one of the cargo that made the plan `make` did one thing after the other (jemalloc in fd-find). With one
     # thread it has nothing to give, so first something is put in.
     "jobs": [
@@ -206,7 +221,7 @@ EDITS = {
     "ways": ("b", 'Told("sorts")', 'Told("sorted")', {**{f"u{i}": "sorted true\nitem item true" for i in range(4)}, **{f"a{i}": "item" for i in range(4)}}),
 }
 # Files beside the crates of a project.
-FILES = {"doc_files": {"words.md": "words\n"}}
+FILES = {"doc_files": {"words.md": "words\n"}, "late_files": {"late_one.txt": "one\n", "late_two.txt": "twice\n"}}
 # What a project needs of C: static libraries, the name and the text of each.
 C = {
     "asked_by_c": [
