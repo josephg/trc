@@ -4,6 +4,7 @@
 //! Relocations and patched jumps point at a 32-bit field that counts from its own end.
 use crate::{
     cg::*,
+    features::isa,
     glob::*,
     ir::*,
     opt::{magic, smagic},
@@ -25,7 +26,8 @@ const P16: u32 = 2; // 16 bits
 const P8: u32 = 4; // names byte registers
 const F3: u32 = 8;
 const F2: u32 = 16;
-// Conditions; an odd one is the opposite of the even one before.
+const L256: u32 = 32; // 32 bytes, with `vex`
+                      // Conditions; an odd one is the opposite of the even one before.
 const O: u32 = 0;
 const LO: u32 = 2;
 const HS: u32 = 3;
@@ -108,6 +110,85 @@ impl Cg<X64> {
             n += 1;
         }
         self.e(v, n);
+    }
+    /// An instruction with three registers, `v` the first operand: `map` of opcodes (1: `0f`, 2: `0f38`, 3: `0f3a`),
+    /// `f` as elsewhere.
+    fn vex(&mut self, f: u32, map: u32, op: u32, r: u32, v: u32, m: u32) {
+        let pp = match f & (P16 | F3 | F2) {
+            P16 => 1,
+            F3 => 2,
+            F2 => 3,
+            _ => 0,
+        };
+        let last = (!v & 15) << 3 | pp | if f & L256 != 0 { 4 } else { 0 };
+        let modrm = 0xc0 | (r & 7) << 3 | m & 7;
+        if map == 1 && f & W == 0 && m < 8 {
+            let b = if r < 8 { 0x80 } else { 0 } | last;
+            return self.e((0xc5 | b << 8 | op << 16) as u64 | (modrm as u64) << 24, 4);
+        }
+        let b = if r < 8 { 0x80 } else { 0 } | 0x40 | if m < 8 { 0x20 } else { 0 } | map;
+        self.e(
+            0xc4 | (b as u64) << 8 | ((f & W) << 7 | last) as u64 * 0x1_0000 | (op as u64) << 24 | (modrm as u64) << 32,
+            5,
+        );
+    }
+    fn can(&self, isa: u32) -> bool {
+        self.isa_bits & isa != 0
+    }
+    /// `d` = `n` op `m` for floats, where `op` has two bytes. `d` may be either of them only if `commutes`, or with
+    /// AVX.
+    fn float_op(&mut self, f: u32, op: u32, d: u32, n: u32, m: u32) {
+        if self.can(isa::AVX) {
+            self.vex(f, 1, op >> 8, d & 31, n & 31, m & 31);
+        } else {
+            self.mov(d, n);
+            self.vv(f, op, d, m);
+        }
+    }
+    /// How many bits of `n` are set, of 32 or 64, without an instruction for that. Uses `A` and `B`.
+    #[cold]
+    fn count_bits(&mut self, k: u8, d: u32, n: u32) {
+        let w = wd(k);
+        // Constants of 64 bits need a register.
+        let spare = self.free & 0xffff & !(1 << A | 1 << B | 1 << n | 1 << d);
+        let (c, save) = if d != A && d != B && d != n {
+            (d, false)
+        } else if spare != 0 {
+            (spare.trailing_zeros(), false)
+        } else {
+            (RDX, d != RDX)
+        };
+        self.mov(A, n);
+        if save {
+            self.push(RDX);
+        }
+        let repeat = |v: u64| (v & if w != 0 { u64::MAX } else { u32::MAX as u64 }) as i64;
+        let shifted = |c: &mut Self, by: u64| {
+            c.mov(B, A);
+            c.rr(w, 0xc1, 5, B);
+            c.e(by, 1);
+        };
+        shifted(self, 1);
+        self.movi(c, repeat(0x5555_5555_5555_5555));
+        self.rr(w, 0x21, c, B);
+        self.rr(w, 0x29, B, A);
+        shifted(self, 2);
+        self.movi(c, repeat(0x3333_3333_3333_3333));
+        self.rr(w, 0x21, c, B);
+        self.rr(w, 0x21, c, A);
+        self.rr(w, 0x01, B, A);
+        shifted(self, 4);
+        self.rr(w, 0x01, B, A);
+        self.movi(c, repeat(0x0f0f_0f0f_0f0f_0f0f));
+        self.rr(w, 0x21, c, A);
+        self.movi(c, repeat(0x0101_0101_0101_0101));
+        self.rr(w, IMUL, A, c);
+        self.rr(w, 0xc1, 5, A);
+        self.e(if w != 0 { 56 } else { 24 }, 1);
+        if save {
+            self.pop(RDX);
+        }
+        self.mov(d, A);
     }
     #[inline]
     fn rr(&mut self, f: u32, op: u32, r: u32, m: u32) {
@@ -299,17 +380,38 @@ impl Cg<X64> {
                 self.vv(f, 0x510f, d, n);
                 return self.ffin(b, i, d);
             }
+            let rounding = match ins.b {
+                un::FLOOR => 9,
+                un::CEIL => 10,
+                un::TRUNC => 11,
+                un::RINT => 8,
+                _ => 0,
+            };
+            if rounding != 0 {
+                // roundsd, roundss: only `Inl::rounds` asks for it.
+                let d = self.fdst(b, i);
+                let (r, m) = (d & 31, n & 31);
+                self.e(0x66, 1);
+                if r | m > 7 {
+                    self.e((0x40 | (r >> 3) << 2 | m >> 3) as u64, 1);
+                }
+                self.e(
+                    0x3a0f | if k & 3 == 3 { 0x0b } else { 0x0a } << 16 | ((0xc0 | (r & 7) << 3 | m & 7) as u64) << 24,
+                    4,
+                );
+                self.e(rounding, 1);
+                return self.ffin(b, i, d);
+            }
+            debug_assert_eq!(ins.b, un::ABS);
             self.movi(XB, i64::MAX >> if k == KF32 { 32 } else { 0 });
             let d = self.fdst(b, i);
-            self.mov(d, n);
-            self.vv(0, 0x540f, d, XB);
+            self.float_op(0, 0x540f, d, n, XB);
             return self.ffin(b, i, d);
         }
         if ins.op == op::NEG {
             self.movi(XB, 1 << ((8 << (k & 3)) - 1));
             let d = self.fdst(b, i);
-            self.mov(d, n);
-            self.vv(0, 0x570f, d, XB);
+            self.float_op(0, 0x570f, d, n, XB);
             return self.ffin(b, i, d);
         }
         let m = self.freg(b, ins.b, XB);
@@ -349,7 +451,9 @@ impl Cg<X64> {
             o => unreachable!("op {o} of floats"),
         };
         let d = self.fdst(b, i);
-        if d == m && d != n {
+        if self.can(isa::AVX) {
+            self.float_op(f, o, d, n, m);
+        } else if d == m && d != n {
             if o < 0x5a00 {
                 self.vv(f, o, d, n);
             } else {
@@ -1014,6 +1118,23 @@ impl Emit for Cg<X64> {
             }
         }
     }
+    const VECS: bool = true;
+    fn vec_mem(&mut self, store: bool, r: u32, bytes: u32, n: u32, off: i32) {
+        self.vmem(store, bytes, r, n, off);
+    }
+    fn vec_mov(&mut self, d: u32, s: u32, bytes: u32) {
+        if d != s {
+            if bytes == 32 {
+                self.vex(L256, 1, 0x28, d, 0, s); // vmovaps
+            } else {
+                self.rr(0, 0x280f, d, s);
+            }
+        }
+    }
+    /// vzeroupper
+    fn vec_end(&mut self) {
+        self.e(0x77f8c5, 3);
+    }
     fn copy16(&mut self, d: u32, doff: i32, s: u32, soff: i32) {
         self.rm(0, MOVUPS, 0, s, soff);
         self.rm(0, MOVUPS + 0x100, 0, d, doff);
@@ -1494,8 +1615,28 @@ impl Emit for Cg<X64> {
                         self.e((0x40 | f / W * 8 | d >> 3 | 0x0f << 8 | (0xc8 | d & 7) << 16) as u64, 3);
                         self.fin(b, i, d);
                     }
+                    un::CTPOP => {
+                        let d = self.dst(b, i);
+                        if self.can(isa::POPCNT) {
+                            self.rr(F3 | f, 0xb80f, d, n);
+                        } else {
+                            self.count_bits(k, d, n);
+                        }
+                        self.fin(b, i, d);
+                    }
+                    un::CLZ if self.can(isa::LZCNT) => {
+                        let d = self.dst(b, i);
+                        self.rr(F3 | f, 0xbd0f, d, n);
+                        self.fin(b, i, d);
+                    }
+                    un::CTZ if self.can(isa::BMI1) => {
+                        let d = self.dst(b, i);
+                        self.rr(F3 | f, 0xbc0f, d, n);
+                        self.fin(b, i, d);
+                    }
                     // bsr, bsf: of 0 they give nothing.
                     _ => {
+                        debug_assert!(matches!(y, un::CLZ | un::CTZ));
                         let w = 8 << (k & 3);
                         self.movi(B, if y == un::CLZ { 2 * w - 1 } else { w });
                         self.rr(f, if y == un::CLZ { 0xbd0f } else { 0xbc0f }, A, n);
@@ -1513,8 +1654,12 @@ impl Emit for Cg<X64> {
                 let n = self.reg(b, x, A);
                 if let Some(v) = b.cval(y) {
                     let d = self.dst(b, i);
-                    self.mov(d, n);
-                    self.rr(wd(k), 0xc1, 1, d);
+                    if self.can(isa::BMI2) {
+                        self.vex(F2 | wd(k), 3, 0xf0, d, 0, n);
+                    } else {
+                        self.mov(d, n);
+                        self.rr(wd(k), 0xc1, 1, d);
+                    }
                     self.e(v as u64, 1);
                     return self.fin(b, i, d);
                 }
@@ -1662,6 +1807,20 @@ impl Emit for Cg<X64> {
                         } else {
                             m
                         };
+                        if self.can(isa::BMI2) {
+                            // shlx, shrx, sarx
+                            let f = match o {
+                                4 => P16,
+                                5 => F2,
+                                _ => F3,
+                            };
+                            let d = self.dst(b, i);
+                            self.vex(f | wd(k), 2, 0xf7, d, m, n);
+                            if small && o == 4 {
+                                self.ext(d, d, k);
+                            }
+                            return self.fin(b, i, d);
+                        }
                         self.mov(A, n);
                         self.by_cl(o, k, m);
                         if small && o == 4 {

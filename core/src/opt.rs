@@ -1,21 +1,41 @@
 //! What makes programs faster and can be switched on and off, and the numbers for divisions by a constant.
 
-/// Name; is it on without `-O`?
-const TABLE: &[(&str, bool)] = &[
-    ("floats", true),
-    ("div", false),
-    ("arrays", true),
-    ("inline", false),
-    ("split", false),
-    ("values", false),
-    ("cse", false),
-    ("jumps", false),
-    ("loops", false),
-    ("modes", true),
-    ("drops", false),
-    ("select", false),
-    ("fills", false),
-    ("place", false),
+/// How much time to spend on faster programs, `-C opt-level`: 0, `quick` (also 1, 2 and 3, and `-O`), and `max`.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Level {
+    None,
+    Quick,
+    /// What costs the compiler much time: nothing yet that `Quick` does not do.
+    Max,
+}
+impl Level {
+    /// Numbers are as in rustc, whose highest is for release builds: these stay quick to make.
+    pub fn of(name: &str) -> Option<Level> {
+        Some(match name {
+            "0" => Level::None,
+            "1" | "2" | "3" | "s" | "z" | "quick" => Level::Quick,
+            "max" => Level::Max,
+            _ => return None,
+        })
+    }
+}
+/// Name; the first level at which it is on.
+const TABLE: &[(&str, Level)] = &[
+    ("floats", Level::None),
+    ("div", Level::Quick),
+    ("arrays", Level::None),
+    ("inline", Level::Quick),
+    ("split", Level::Quick),
+    ("values", Level::Quick),
+    ("cse", Level::Quick),
+    ("jumps", Level::Quick),
+    ("loops", Level::Quick),
+    ("modes", Level::None),
+    ("drops", Level::Quick),
+    ("select", Level::Quick),
+    ("fills", Level::Quick),
+    ("place", Level::Quick),
+    ("vectors", Level::Quick),
 ];
 /// Temporaries that wait across jumps and calls stay in float registers if they are floats.
 pub const FLOATS: u32 = 1;
@@ -46,6 +66,8 @@ pub const SELECT: u32 = 2048;
 pub const FILLS: u32 = 4096;
 /// Small loops lie within one line of the cache, see `nudge.rs`.
 pub const PLACE: u32 = 8192;
+/// Values of vector types live in registers, see `vecs.rs`.
+pub const VECTORS: u32 = 16384;
 /// All of that for bodies of the library that the program makes the code of, also without `-O`. Not in the table: `all`
 /// does not mean it.
 pub const LIB: u32 = 1 << 30;
@@ -54,7 +76,8 @@ pub const SMALL: u32 = 1 << 29;
 /// Without the checks for overflow; not in the table, since it changes what a program does.
 pub const WRAP: u32 = 1 << 31;
 const _: () = assert!(crate::attr::apart(&[
-    FLOATS, DIV, ARRAYS, INLINE, SPLIT, VALUES, CSE, JUMPS, LOOPS, MODES, DROPS, SELECT, FILLS, PLACE, LIB, WRAP, SMALL
+    FLOATS, DIV, ARRAYS, INLINE, SPLIT, VALUES, CSE, JUMPS, LOOPS, MODES, DROPS, SELECT, FILLS, PLACE, VECTORS, LIB,
+    WRAP, SMALL
 ]));
 
 #[derive(Clone, Copy)]
@@ -68,9 +91,9 @@ impl Opt {
     pub fn has(self, x: u32) -> bool {
         self.on & x != 0
     }
-    pub fn level(o: bool) -> Opt {
+    pub fn level(level: Level) -> Opt {
         Opt {
-            on: TABLE.iter().enumerate().map(|(i, x)| ((x.1 || o) as u32) << i).sum::<u32>() | LIB,
+            on: TABLE.iter().enumerate().map(|(i, x)| ((x.1 <= level) as u32) << i).sum::<u32>() | LIB,
             limit: 16,
         }
     }
@@ -167,4 +190,13 @@ fn magic_divides() {
             }
         }
     }
+}
+
+#[test]
+fn levels() {
+    let on = |n: &str| Opt::level(Level::of(n).unwrap()).on;
+    assert_eq!(on("0") & (INLINE | FLOATS), FLOATS);
+    assert_eq!(on("quick"), on("3"));
+    assert_eq!(on("max") & on("quick"), on("quick"));
+    assert!(Level::of("4").is_none());
 }

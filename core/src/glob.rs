@@ -673,6 +673,8 @@ pub struct G {
     pub target: &'static crate::target::Target,
     /// What the target has, or the options say.
     pub features: Vec<String>,
+    /// Those of them that code is made for, see `features::isa`.
+    pub isa: u32,
     /// Of the target: size of a pointer, scalar kind of `usize` and thin pointers.
     pub pw: u32,
     pub pk: u8,

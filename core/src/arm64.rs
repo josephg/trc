@@ -1646,6 +1646,16 @@ impl Emit for Cg<Arm64> {
             }
         }
     }
+    const VECS: bool = true;
+    fn vec_mem(&mut self, store: bool, r: u32, bytes: u32, n: u32, off: i32) {
+        self.vmem(store, bytes, r, n, off);
+    }
+    fn vec_mov(&mut self, d: u32, s: u32, _: u32) {
+        if d != s {
+            self.w(0x4ea0_1c00 | s << 16 | s << 5 | d); // mov vd.16b, vs.16b
+        }
+    }
+    fn vec_end(&mut self) {}
     fn copy16(&mut self, d: u32, doff: i32, s: u32, soff: i32) {
         self.copy(d, doff, s, soff, 16);
     }
