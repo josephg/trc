@@ -82,7 +82,8 @@ impl Fx<'_> {
     fn formed_impl(&mut self, im: usize) -> Vec<(u32, String)> {
         let g = self.g;
         let t = &g.timpls[im];
-        if t.neg || g.traits[t.tr as usize].nt == 0 {
+        // One whose header has an error has no items: those that it seems to have are of others.
+        if t.neg || t.tok == 0 || g.traits[t.tr as usize].nt == 0 {
             return vec![];
         }
         let Some(i) = self.impl_of_trait(im as u32) else {
