@@ -1499,7 +1499,7 @@ impl Fx<'_> {
             }
             c.body.ltres = std::mem::take(&mut self.b.ltres);
             if k.np != 0 {
-                g.kbodies.publish(c.c as usize, self.b.keep(g));
+                g.kbodies.publish(c.c as usize, Some(self.b.keep(g)));
             }
             std::mem::swap(&mut self.b, &mut c.body);
             if k.np == 0 && !c.off {

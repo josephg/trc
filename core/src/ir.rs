@@ -726,11 +726,11 @@ impl Body {
         }
         self.ltres = lt;
     }
-    pub fn keep(&mut self, g: &crate::glob::G) -> *const Kept {
+    pub fn keep(&mut self, g: &crate::glob::G) -> &'static Kept {
         self.slot_types(g);
         self.store(g)
     }
-    pub fn store(&mut self, g: &crate::glob::G) -> *const Kept {
+    pub fn store(&mut self, g: &crate::glob::G) -> &'static Kept {
         let head = std::mem::size_of::<Kept>() / 8;
         let n = head
             + words(&self.insts)
@@ -811,10 +811,11 @@ impl Body {
             cost: self.cost,
             picks: self.picks,
         };
+        // SAFETY: `n` counts it, and nobody else has this part of the arena, which stays.
         unsafe {
             (k as *mut Kept).write(r);
+            &*(k as *const Kept)
         }
-        k as *const Kept
     }
     pub fn clear(&mut self) {
         self.stops = false;
