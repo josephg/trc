@@ -3170,10 +3170,12 @@ impl Drop for X<'_> {
         if self.end != 0 {
             self.note_kept();
             self.g.mac.hands_over((self.base, self.end), None, self.g.watched);
-            // In a project what a crate has are whole pieces.
-            let to = match self.g.win.no {
-                0 => self.pos as usize,
-                _ => (self.pos as usize).next_multiple_of(1 << crate::shared::PIECE),
+            // In a project whole pieces, also of the library, which makes some while crates are compiled: else those
+            // behind them begin within one, and their last tokens are taken for tokens of whoever comes next.
+            let to = if crate::project::on() {
+                (self.pos as usize).next_multiple_of(1 << crate::shared::PIECE)
+            } else {
+                self.pos as usize
             };
             // `Release`, and `Acquire` where it is taken: what this thread has written behind `pos` must not come after
             // what the next one writes there.
@@ -3440,10 +3442,11 @@ impl<'g> X<'g> {
             least.max(1 << 16).max(made / 128)
         };
         let no = self.g.win.no;
-        let size = if no == 0 {
-            size
-        } else {
+        let shared = crate::project::on();
+        let size = if shared {
             size.next_multiple_of(1 << crate::shared::PIECE)
+        } else {
+            size
         };
         let mut new = self.g.mac.xnext.0.fetch_add(size, Acquire);
         while new < self.g.mac.mark.load(Relaxed) {
@@ -3451,7 +3454,9 @@ impl<'g> X<'g> {
             new = self.g.mac.xnext.0.fetch_add(size, Acquire);
         }
         self.g.mac.taken.fetch_add(size, Relaxed);
-        if no != 0 && new + size <= XMAX {
+        if shared && new + size <= XMAX {
+            debug_assert!(new % (1 << crate::shared::PIECE) == 0, "a piece of the space for expansions has two owners");
+            // Those of the library too: somebody else may have had them, and given them back.
             crate::shared::note_pieces(no, new, size);
         }
         if new + size > XMAX || size > 1 << 27 {
