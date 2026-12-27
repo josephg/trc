@@ -816,7 +816,7 @@ pub struct G {
     pub wbodies: crate::shared::One<Mutex<HashMap<u32, std::sync::Arc<std::sync::OnceLock<usize>>>>>,
     /// The closures of second bodies: (fn, number there).
     pub wclos: crate::shared::One<Mutex<HashMap<(u32, u32), u32>>>,
-    pub done: [crate::inline::Done; 4],
+    pub done: crate::shared::One<[crate::inline::Done; 4]>,
     pub arena: VArr<u64>,
     pub sels: VArr<Sel>,
     pub selmap: Ids,

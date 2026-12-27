@@ -304,6 +304,9 @@ struct Text {
 }
 /// A running program. `ours`: numbers of texts by our symbols; `sent`: how many texts it knows.
 struct Kid {
+    /// Its program, and `version` of that when it was started.
+    path: String,
+    version: (u64, i64, i64, u64),
     child: Child,
     name: String,
     call: u32,
@@ -426,8 +429,24 @@ fn limit() -> u32 {
         .filter(|x| *x > 0)
         .unwrap_or(60)
 }
+/// Do the programs of macros stay for the next build? Those that the first one starts are for a hundred crates, of
+/// which few will change.
+static STAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn stay() {
+    STAY.store(true, Relaxed);
+}
+/// A build is over, and another one may come.
+pub fn rest() {
+    if !STAY.load(Relaxed) {
+        return end();
+    }
+    forget_calls();
+}
 /// The crate `name` of a project is done: its macros end.
 pub fn end_of(name: &str, metadata: &str) {
+    if STAY.load(Relaxed) {
+        return;
+    }
     let of = format!("\0{name}\0{metadata}");
     let done: Vec<_> = KIDS
         .lock()
@@ -447,9 +466,17 @@ pub fn end() {
             k.stop();
         }
     }
+    forget_calls();
+}
+fn forget_calls() {
     *ANSWERS.lock().unwrap_or_else(|e| e.into_inner()) = None;
     MADE.write().unwrap_or_else(|e| e.into_inner()).clear();
     EDITIONS.write().unwrap_or_else(|e| e.into_inner()).clear();
+}
+/// What tells one version of a program from the next.
+fn version(path: &str) -> (u64, i64, i64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).map_or((0, 0, 0, 0), |m| (m.ino(), m.mtime(), m.mtime_nsec(), m.len()))
 }
 struct Frame {
     kind: u32,
@@ -491,6 +518,8 @@ impl Kid {
             }
         }
         Ok(Kid {
+            version: version(path),
+            path: path.into(),
             child,
             name: name.into(),
             call: 0,
@@ -1146,6 +1175,10 @@ pub fn call(g: &G, m: &Macro, call: u32, a: &[u32], b: &[u32], place: u64, first
         }
     };
     let mut held = held(&slot);
+    // It may have been built again since it was started.
+    if STAY.load(Relaxed) && held.as_ref().is_some_and(|k| k.version != version(&k.path)) {
+        held.take().unwrap().stop();
+    }
     if held.is_none() {
         *held = Some(
             locate(path)

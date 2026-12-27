@@ -218,7 +218,7 @@ pub fn tables(old: &G, new: &mut G) {
     arena made calls objcode }
     macro_rules! one { ($($f:ident)*) => { $(new.$f = old.$f;)* } }
     one! { tymap shapemap instmap reading wbodies wclos kmap klock cbodies cnums objlock strs vtabs fnobjs lists codes cells unsure paths recs
-    asm_statics taken located }
+    asm_statics taken located done }
     // Lists by kinds of types are not kept yet when crates come side by side: long lists are read from end to end.
     new.crowds.limits = (u32::MAX, u32::MAX);
 }
@@ -703,7 +703,7 @@ impl Project {
     fn build(&'static self, start: std::time::Instant) -> i32 {
         self.start();
         par::pool(self.threads);
-        pm::end();
+        pm::rest();
         if let Some((i, e)) = self.failed.lock().unwrap().take() {
             eprintln!("project: crate `{}` ({i}) failed: {e:?}", self.all[i].o.name);
             return 1;
@@ -793,7 +793,7 @@ impl Project {
         let programs: Vec<&'static G> = programs.iter().map(|p| self.table(*p)).collect();
         let names = g.syms.count();
         programs.iter().chain([&g]).for_each(|g| *g.nsym.get_mut() = names);
-        crate::edits::forget(g, &edit, &programs);
+        crate::edits::forget(g, &edit);
         self.fns[i].lock().unwrap().extend(edit.fns);
         true
     }
@@ -894,6 +894,7 @@ impl Project {
     /// Waits for lines on the standard input. `build`: see `again`; the answer is a line `built`, the exit code and
     /// milliseconds. Ends with the input.
     fn serve(&'static self, mut last: i32) -> i32 {
+        pm::stay();
         println!("built {last} 0");
         for l in std::io::stdin().lines() {
             match l.as_deref() {
@@ -904,6 +905,7 @@ impl Project {
                     opts::end_of_report();
                     println!("built {last} {:.2}", start.elapsed().as_secs_f64() * 1e3);
                     if last == AGAIN {
+                        pm::end();
                         return last;
                     }
                 }
@@ -911,6 +913,7 @@ impl Project {
                 _ => break,
             }
         }
+        pm::end();
         last
     }
     /// Asks for what can be done at once; the rest follows from that. A crate is read as soon as those that it needs

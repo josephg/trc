@@ -346,7 +346,8 @@ impl Codes {
         }
         i
     }
-    pub fn seal<C>(&self, i: usize, c: C) {
+    pub fn seal<C: crate::cg::Gen>(&self, i: usize, mut c: C) {
+        c.settle();
         unsafe { self.list::<C>().add(i).write(c) };
         self.sealed[i].store(true, Release);
     }
@@ -397,5 +398,22 @@ impl Taken {
             }
         }
         all
+    }
+}
+
+/// Keeps a piece of machine code as long as the process lives.
+pub fn keep_code(b: &[u8]) -> *mut u8 {
+    static AT: std::sync::OnceLock<(usize, AtomicUsize)> = std::sync::OnceLock::new();
+    const ROOM: usize = 4 << 30;
+    let (p, at) = AT.get_or_init(|| (reserve(ROOM) as usize, AtomicUsize::new(0)));
+    let n = b.len().next_multiple_of(64);
+    let i = at.fetch_add(n, Relaxed);
+    if i + n > ROOM {
+        fail(0, "the project is too big: too much machine code");
+    }
+    unsafe {
+        let to = (p + i) as *mut u8;
+        std::ptr::copy_nonoverlapping(b.as_ptr(), to, b.len());
+        to
     }
 }

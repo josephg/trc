@@ -13,29 +13,42 @@ pub struct Code {
     pub p: *mut u8,
     pub n: usize,
     cap: usize,
+    // bytes before this may be nonzero
     hi: usize,
-} // hi: bytes before this may be nonzero
+    /// Bytes that are lent, see `settle`, or 0.
+    lent: usize,
+}
 unsafe impl Send for Code {}
 unsafe impl Sync for Code {}
 impl Code {
     /// Room for the header in front lets the linker build the image around the code (see `macho::link`).
     /// `sure`: bytes of code to expect at least.
     pub fn new(cap: usize, sure: usize) -> Self {
-        Code {
-            p: unsafe {
-                crate::util::reserve_sure(crate::macho::HEADER_ROOM + cap, sure).add(crate::macho::HEADER_ROOM)
-            },
-            n: 0,
-            cap,
-            hi: 0,
-        }
+        let all = crate::macho::HEADER_ROOM + cap;
+        let lent = if crate::project::on() { all } else { 0 };
+        let p = if lent != 0 { crate::util::lend(all) } else { crate::util::reserve_sure(all, sure) };
+        Code { p: unsafe { p.add(crate::macho::HEADER_ROOM) }, n: 0, cap, hi: 0, lent }
     }
     /// That of an image: nobody adds to it.
     pub fn old(b: &'static [u8]) -> Self {
-        Code { p: b.as_ptr() as *mut u8, n: b.len(), cap: 0, hi: 0 }
+        Code { p: b.as_ptr() as *mut u8, n: b.len(), cap: 0, hi: 0, lent: 0 }
     }
     pub fn bytes(&self) -> usize {
         self.cap
+    }
+    /// Nothing is added any more: it goes where it takes no more room than it needs, for good.
+    pub fn settle(&mut self) {
+        if self.lent != 0 {
+            let p = crate::shared::keep_code(unsafe { std::slice::from_raw_parts(self.p, self.n) });
+            self.leave();
+            (self.p, self.cap) = (p, self.n);
+        }
+    }
+    fn leave(&mut self) {
+        let n = std::mem::take(&mut self.lent);
+        if n != 0 {
+            crate::util::hand_back(unsafe { self.p.sub(crate::macho::HEADER_ROOM) }, n);
+        }
     }
     /// Gives what is behind the first `at` bytes, and erases it there, as well as what abandoned attempts left after
     /// the end.
@@ -57,6 +70,11 @@ impl Code {
     pub fn at(&mut self, i: usize) -> &mut u32 {
         debug_assert!(i < self.n);
         unsafe { &mut *(self.p.add(i) as *mut u32) }
+    }
+}
+impl Drop for Code {
+    fn drop(&mut self) {
+        self.leave();
     }
 }
 /// `Gen::absorb` but for the frames.
@@ -100,6 +118,8 @@ pub trait Gen: Send + Sync + Sized {
         (&[], &[])
     }
     fn code(&self) -> &Code;
+    /// Nothing is added any more.
+    fn settle(&mut self) {}
     /// A batch begins here; what the code of it needs of its place: see `nudge.rs`.
     fn begin(&mut self) {}
     fn need(&self) -> [u32; 2] {
@@ -562,6 +582,9 @@ where
             Unw::lent(r),
         );
         x
+    }
+    fn settle(&mut self) {
+        self.code.settle();
     }
     fn code(&self) -> &Code {
         &self.code

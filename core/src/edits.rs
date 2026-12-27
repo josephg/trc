@@ -280,8 +280,7 @@ pub fn carry_out(g: &'static G, left: &'static Left, plan: Plan, edit: &mut Edit
 }
 
 /// Forgets what was made of the bodies in `edit`: their IR, and the code of all instances that have some of them in it.
-/// `programs`: that may have made some.
-pub fn forget(g: &'static G, edit: &Edit, programs: &[&'static G]) {
+pub fn forget(g: &'static G, edit: &Edit) {
     for f in &edit.fns {
         g.gbodies.set(*f as usize, std::ptr::null());
         let mut l = g.wbodies.lock().unwrap();
@@ -298,7 +297,5 @@ pub fn forget(g: &'static G, edit: &Edit, programs: &[&'static G]) {
             g.made.at(i as usize).state = 0;
         }
     }
-    for p in programs {
-        p.done.iter().for_each(|d| d.forget(&stale));
-    }
+    g.done.iter().for_each(|d| d.forget(&stale));
 }
