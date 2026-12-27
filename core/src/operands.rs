@@ -29,6 +29,20 @@ enum Operand {
     Other,
 }
 
+/// A type with this many references around it.
+struct Lent {
+    times: usize,
+    inner: Ty,
+}
+
+/// The right operand of an operator that is of another type than the left one: where it begins, and the type that it
+/// should have.
+#[derive(Clone, Copy)]
+pub struct Misfit {
+    pub at: u32,
+    pub wanted: Ty,
+}
+
 #[derive(PartialEq)]
 enum Operator {
     OfIntegers,
@@ -137,7 +151,7 @@ impl Fx<'_> {
                 e.raise();
             }
             self.others.push(no_impl);
-            self.right_operand = Some((place, left));
+            self.right_operand = Some(Misfit { at: place, wanted: left });
             plain.raise();
         }
         no_impl.raise()
@@ -152,6 +166,109 @@ impl Fx<'_> {
         match self.trait_of_sign(g.tok(at)) {
             Some(tr) => crate::wording::no_operator(g, at, tr, &g.tok_text(g.tok(at)), &me, &[me.clone()]).raise(),
             None => self.err(format!("this operator takes numbers, and has no implementation for `{me}`")),
+        }
+    }
+    /// `e`, about a bound of the impls that were looked at, with what these impls are needed for.
+    #[cold]
+    pub(super) fn with_impls(&self, mut e: CompileError) -> CompileError {
+        let g = self.g;
+        let name = |tr: Asks, args: Ty| {
+            let tr = tr.as_trait()?;
+            let me = self.trself(tr, args);
+            let of = &g.traits[tr];
+            // Where an impl of this program is rustc shows that, too.
+            if g.own(of.tok) || self.adt_of(self.sh(me)).is_some_and(|a| g.own(g.adts[a as usize].tok)) {
+                return None;
+            }
+            let given = match self.lk_any(self.sh(args)) {
+                Lt::Tuple(from, n) if of.np > 1 => (1..n).map(|i| self.telem(self.sh(args), from, i)).collect(),
+                _ => vec![],
+            };
+            let me = self.tn(me);
+            let given: Vec<String> = given.into_iter().map(|ty| self.tn(ty)).filter(|name| *name != me).collect();
+            Some(format!("required for `{me}` to implement `{}{}`", g.name(of.name), crate::wording::listed(&given)))
+        };
+        let Some(notes) = self
+            .proofs
+            .iter()
+            .rev()
+            .map(|x| name(x.0, x.1))
+            .collect::<Option<Vec<String>>>()
+        else {
+            return e;
+        };
+        for note in crate::unmet::notes_of_impls(notes) {
+            e = e.note(note);
+        }
+        e
+    }
+    /// `ty` without the references around it.
+    fn behind_references(&self, ty: Ty) -> Lent {
+        let mut lent = Lent { times: 0, inner: self.sh(ty) };
+        while mods(lent.inner) != 0 && self.der(lent.inner).0 <= MUTREF {
+            lent = Lent { times: lent.times + 1, inner: self.sh(self.der(lent.inner).1) };
+        }
+        lent
+    }
+    /// The comparison at `at` of `left`, a reference, with `right`, which has fewer of them: what rustc says of it.
+    /// None if what is behind them is not alike.
+    #[cold]
+    pub(super) fn compares_reference(&self, at: u32, tr: TraitId, left: Ty, right: Ty) -> Option<CompileError> {
+        let g = self.g;
+        let Lent { times: of_left, inner: me } = self.behind_references(left);
+        let Lent { times: of_right, inner: other } = self.behind_references(right);
+        let is_number = |ty: Ty| self.kind_of_number(ty).is_some();
+        let are_alike =
+            self.same(me, other) != 0 || is_number(me) && self.kind_of_number(me) == self.kind_of_number(other);
+        if of_left <= of_right || !are_alike {
+            return None;
+        }
+        let start = crate::spans::operand_start(g, at);
+        let steps = of_left - of_right;
+        let lent = (start..at).take_while(|q| g.tok(*q) == k::AND).count();
+        let help = |text: &str, way: Edit| Remark {
+            level: "help",
+            text: text.into(),
+            ways: vec![vec![way]],
+            applicability: Applicability::MachineApplicable,
+            ..Remark::default()
+        };
+        let stars = |text: &str| help(text, Edit::before(start, "*".repeat(steps)));
+        if tr == self.lang_tr(La::PARTIAL_ORD) && of_right == 0 {
+            // There only a reference can stand beside a reference.
+            let expected = if of_left == 1 { self.tn(left) } else { "&_".into() };
+            let label = format!("expected `{expected}`, found {}", self.found(right));
+            let e = CompileError::new(at + 1, "mismatched types").with_code(308).label(label);
+            return Some(if lent == 0 {
+                e.remark(stars("consider dereferencing the borrow"))
+            } else {
+                e
+            });
+        }
+        // `&&A == &B` asks for `&A == B`.
+        let without = |ty: Ty| (0..of_right).fold(self.sh(ty), |ty, _| self.sh(self.der(ty).1));
+        let (inner_left, inner_right) = (self.tn(without(left)), self.tn(without(right)));
+        let mut e = g.unmet_error(Written::at(at), tr, &inner_left, &[inner_right]);
+        if of_right != 0 {
+            let of = g.name(g.traits[tr].name);
+            let (left, right) = (self.tn(left), self.tn(right));
+            e = e.note(format!("required for `{left}` to implement `{of}<{right}>`"));
+        }
+        Some(match lent {
+            0 => e.remark(stars("consider dereferencing here")),
+            _ if lent == 1 && steps == 1 => {
+                let way = Edit { from: start, to: start + 1, is_behind: false, with: String::new() };
+                e.remark(help("consider removing the borrow", way))
+            }
+            _ => e,
+        })
+    }
+    /// The type of a value in a label: "`u8`", "integer".
+    fn found(&self, ty: Ty) -> String {
+        match &self.tn(ty)[..] {
+            "{integer}" => "integer".into(),
+            "{float}" => "floating-point number".into(),
+            name => format!("`{name}`"),
         }
     }
     /// The operator `-` or `!` before the operand at `operand` does not take type `ty`.
@@ -439,6 +556,9 @@ fn with_operands(g: &G, mut e: CompileError, sign: u32, tr: TraitId, left: &str,
             .label("`+` cannot be used to concatenate a `&str` with a `String`")
             .remark(help("create an owned `String` on the left and add a borrow on the right", vec![owned, lent]));
     }
+    if let Some(e) = without_reference(g, &e, sign, left, start) {
+        return e;
+    }
     if left == right {
         if let Some(bound) = crate::helps::restricted_operand(g, sign, tr, left) {
             return e.remark(bound);
@@ -471,6 +591,58 @@ fn with_operands(g: &G, mut e: CompileError, sign: u32, tr: TraitId, left: &str,
         e = e.remark(Remark { applicability: Applicability::MaybeIncorrect, ..help(&text, vec![attribute]) });
     }
     e
+}
+
+/// `e` with the proposal to go through the reference that `left` is, if a number is behind it.
+fn without_reference(g: &G, e: &CompileError, sign: u32, left: &str, start: u32) -> Option<CompileError> {
+    let behind = |name: &str| name.strip_prefix("&mut ").or(name.strip_prefix('&')).map(String::from);
+    let inner = behind(left)?;
+    let number = behind(&inner).unwrap_or_else(|| inner.clone());
+    let numbers = [
+        "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f16", "f32", "f64",
+        "f128",
+    ];
+    if !numbers.contains(&&number[..]) {
+        return None;
+    }
+    let sign = g.tok_text(g.tok(sign));
+    let text = format!("`{sign}` can be used on `{inner}` if you dereference the left-hand side");
+    let ways = vec![vec![Edit::before(start, "*")]];
+    let applicability = Applicability::MachineApplicable;
+    Some(
+        e.clone()
+            .remark(Remark { level: "help", text, ways, applicability, ..Remark::default() }),
+    )
+}
+
+/// `e` says that `a += b` at its token is not possible for a value of the type called `left`.
+#[cold]
+pub fn beside_assignment(g: &G, e: CompileError, tr: TraitId, left: &str) -> CompileError {
+    let with_places = || {
+        let start = e.tok;
+        let sign = (start..).find(|q| (k::MULEQ..=k::OREQ).contains(&g.tok(*q)))?;
+        let text = g.tok_text(g.tok(sign));
+        let end = crate::marks::behind(g, sign + 1, Extent::Expr, "");
+        let whole = e.clone().unlabelled().marking(Extent::UpTo(end));
+        let label = format!("cannot use `{text}` on type `{left}`");
+        let marked = whole.beside(start, Extent::UpTo(sign), label);
+        if let Some(e) = without_reference(g, &marked, sign, left, start) {
+            return Some(e);
+        }
+        let is_own = |a: &&Adt| g.name(a.name) == left && g.mine(a.tok);
+        let own = crate::around::own_adts(g).find(is_own);
+        Some(match own {
+            Some(own) => {
+                let name = g.name(g.traits[tr].name);
+                marked
+                    .remark(might_be_missing(own, g, name, left))
+                    .remark(must_be_implemented(g, tr))
+            }
+            None => marked,
+        })
+    };
+    let known = (e.tok < crate::X0).then(|| guard(with_places).ok().flatten()).flatten();
+    known.unwrap_or(e)
 }
 
 /// The type `a` of this program, called `name`, could have the trait `of`.
@@ -522,7 +694,9 @@ fn signs(g: &G, from: u32, to: u32) -> Vec<u32> {
 #[cold]
 pub fn at_operand(g: &G, e: CompileError, cursor: u32) -> CompileError {
     let of_whole = |more: &crate::fail::More| more.wanted.is_none() || more.label.ends_with("found `bool`");
-    if !e.has_code("E0308") || e.at.is_some() || e.tok >= crate::X0 || e.more.as_deref().is_none_or(of_whole) {
+    // In what a macro has made the cursor says nothing of the text.
+    let is_text = (e.tok + 1..crate::X0).contains(&cursor);
+    if !e.has_code("E0308") || e.at.is_some() || !is_text || e.more.as_deref().is_none_or(of_whole) {
         return e;
     }
     let is_logic = |q: u32| matches!(g.tok(q), k::ANDAND | k::OROR);

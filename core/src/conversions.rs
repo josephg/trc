@@ -204,10 +204,6 @@ impl Unlike<'_> {
         if !is_copied {
             return None;
         }
-        let sign = self.from - 1;
-        if matches!(g.tok(sign), k::EQEQ..=k::GE) {
-            return None;
-        }
         remark("consider dereferencing the borrow", self.prefixed("*"), Applicability::MachineApplicable)
     }
     fn by_method(&self) -> Option<Vec<Remark>> {

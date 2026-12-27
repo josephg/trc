@@ -564,3 +564,22 @@ fn f(a: u8) -> f64 { a * 2.0 }
 fn f(a: f64) -> f64 { 2 * a }
 fn f(a: u8, b: &str) { let _ = a - b; }
 fn f(a: Option<u8>) -> bool { a == 1 }
+fn f(a: &u8) -> bool { a == 1 }
+fn f(a: u8) -> bool { &a == 1 }
+fn f(a: &u8, b: u8) -> bool { a > b }
+fn f(a: u8, b: &u8) -> bool { a < b }
+fn f(a: &&u8) -> u8 { a + 1 }
+fn f(a: &f64) -> f64 { a + 1 }
+fn f(mut a: &mut u8) { a += 1; }
+fn f(a: &Option<u8>) -> bool { a == None }
+fn f(a: &char) -> bool { a == 'x' }
+fn f(v: &[u8]) -> usize { v.iter().filter(|x| x == 3).count() }
+fn f(v: &[u8]) -> bool { v.iter().any(|x| x == 3) }
+fn f(a: &u8, b: u8) -> bool { a == b }
+fn f(a: u8, b: &u8) -> bool { a == b }
+fn f(a: &str, b: &String) -> bool { a == b }
+fn f(a: String, b: &str) -> bool { a == b }
+fn f(a: &String, b: String) -> bool { a == b }
+struct K; fn f(v: &[K]) { let _ = v.iter().max(); }
+fn f(a: &u8) -> bool { a == 1 }
+fn f(a: &u8, b: u8) -> bool { a > b }

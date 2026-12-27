@@ -194,7 +194,8 @@ pub fn no_operator(g: &G, tok: u32, tr: TraitId, sign: &str, me: &str, others: &
     let assigns = sign.ends_with('=') && !["==", "!=", "<=", ">="].contains(&sign);
     if assigns {
         let msg = format!("binary assignment operation `{sign}` cannot be applied to type `{me}`");
-        return CompileError::new(tok, msg).with_code(368);
+        let e = CompileError::new(tok, msg).with_code(368);
+        return crate::fx::operands::beside_assignment(g, e, tr, me);
     }
     let msg = if sign.contains(['=', '>', '<']) && !matches!(sign, "<<" | ">>") {
         format!("binary operation `{sign}` cannot be applied to type `{me}`")

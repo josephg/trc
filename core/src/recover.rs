@@ -185,9 +185,9 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
         // The value of `a + b` has the type of `a`, whatever `b` is.
         let operand = fx
             .right_operand
-            .filter(|x| x.0 == e.tok && part.is_some_and(|part| part.from == e.tok));
+            .filter(|x| x.at == e.tok && part.is_some_and(|part| part.from == e.tok));
         let operand = operand
-            .and_then(|x| guard(|| fx.norm(x.1, true)).ok())
+            .and_then(|x| guard(|| fx.norm(x.wanted, true)).ok())
             .filter(|ty| ty & LOCAL == 0);
         let result = known_result(&mut fx, &e, part).or(operand);
         if !left.follows(&e, part) && !found.iter().any(same) {
