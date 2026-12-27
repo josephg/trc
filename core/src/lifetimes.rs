@@ -1628,7 +1628,7 @@ impl Fx<'_> {
         params.extend(more);
         let is = g.iitems[(g.timpls[im as usize].items + g.iitem(mkdef(d::ATYPE, it), tr)) as usize];
         // One that the impl inherits is written elsewhere.
-        (is != 0).then(|| self.nz(g.subst(is - 1, &params)))
+        (is.is_some()).then(|| self.nz(g.subst(is.ty(), &params)))
     }
     /// The types that a trait is given, `Self` first, as `G::trargs` takes them apart.
     fn args_of_trait(&self, types: &[Ty]) -> Ty {
@@ -2423,9 +2423,9 @@ impl Fx<'_> {
             .iitems
             .slice(x.items as usize, g.traits[x.tr].nf as usize)
             .iter()
-            .find(|f| **f != 0)
+            .find(|f| f.is_some())
         {
-            return (g.fns[FnId::of(*f)].imp as usize).checked_sub(1);
+            return (g.fns[FnId::of(f.def())].imp as usize).checked_sub(1);
         }
         if im < g.base.timpls {
             return g.all(&g.lib_impls).find(|i| {
@@ -2478,8 +2478,8 @@ impl Fx<'_> {
         let fns = g.iitems.slice(x.items as usize, g.traits[x.tr].nf as usize);
         let sig = fns
             .iter()
-            .filter(|f| **f != 0)
-            .map(|f| g.fns[FnId::of(*f)].sig)
+            .filter(|f| f.is_some())
+            .map(|f| g.fns[FnId::of(f.def())].sig)
             .find(|q| *q >= crate::X0)?;
         let here = |q: u32| g.tok(q) == kw(s::TYPE) && g.tok(q + 1) == tok(k::IDENT, name);
         // All that this macro wrote: what other macros did is parted from it by the contexts of their tokens.
@@ -4503,8 +4503,8 @@ impl Fx<'_> {
         let fun = &g.fns[f];
         let id = self.adt_of(fun.ret)?;
         let fields = self.known_fields(id)?;
-        let first = if dk(fun.igt) == d::VARIANT {
-            g.variants[di(fun.igt)].fields
+        let first = if dk(fun.constructs()) == d::VARIANT {
+            g.variants[di(fun.constructs())].fields
         } else {
             g.adts[id as usize].fields
         } - g.adt(fun.ret)?.f0;

@@ -575,22 +575,23 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
                             fx.enter_wf_impl(&m);
                             fx.gat_impl(i as u32, &m, it);
                         }
-                        if *v == 0 {
+                        if v.is_none() {
                             return;
                         } // inherited, or not needed
                         let x = &g.atys[it as usize];
                         let own = if x.name == lex::s::IMPL {
-                            g.fn_around(&t, x).map_or(0, |f| g.iitems[(m.items + f.behind(t.f0)) as usize])
+                            g.fn_around(&t, x)
+                                .map_or(Def::NONE, |f| g.iitems[(m.items + f.behind(t.f0)) as usize].def())
                         } else {
-                            0
+                            Def::NONE
                         };
-                        if own != 0 {
+                        if own.is_some() {
                             let f = &g.fns[FnId::of(own)];
                             fx.assume_all(g.bounds.slice(f.b0 as usize, f.nb as usize));
                         }
-                        let t = fx.nz(*v - 1);
+                        let t = fx.nz(v.ty());
                         fx.wf(t, m.tok);
-                        if own != 0 || x.np != 0 {
+                        if own.is_some() || x.np != 0 {
                             fx.enter_wf_impl(&m);
                         }
                     },

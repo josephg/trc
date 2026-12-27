@@ -117,7 +117,7 @@ fn nothing(g: &G) -> Vec<(u32, String)> {
     }
     g.names.each(|e| {
         let m = (e.key >> 32) as u32;
-        l.retain(|x| x.2 != m || !(e.ty != 0 && g.sees(e.tvis, x.1) || e.val != 0 && g.sees(e.vvis, x.1)));
+        l.retain(|x| x.2 != m || !(e.ty.is_some() && g.sees(e.tvis, x.1) || e.val.is_some() && g.sees(e.vvis, x.1)));
     });
     l.into_iter()
         .map(|x| (x.0, format!("unused import: `{}::*`", g.name(g.modules[x.2 as usize].name))))
@@ -528,14 +528,16 @@ impl Scan<'_> {
             return false;
         };
         // Of macros nothing is known here.
-        if g.names.get(m, crate::mac::MACSYM | l.name).val != 0 || g.names.get(m, crate::mac::MACSYM | l.name).ty != 0 {
+        if g.names.get(m, crate::mac::MACSYM | l.name).val.is_some()
+            || g.names.get(m, crate::mac::MACSYM | l.name).ty.is_some()
+        {
             return false;
         }
         let e = g.names.get(m, l.name);
         let own: Vec<(usize, Def)> = [e.ty, e.val]
             .into_iter()
             .enumerate()
-            .filter(|x| x.1 != 0 && dk(x.1) != d::IMPORT)
+            .filter(|x| x.1.is_some() && dk(x.1) != d::IMPORT)
             .collect();
         !own.is_empty() && own.iter().all(|(ns, d)| self.without(m, l.name, *ns, *d) == *d)
     }
@@ -546,19 +548,19 @@ impl Scan<'_> {
         let mut r = if x.globs != 0 {
             g.lookup_globs::<false, false>(m, sym, ns, m).0
         } else {
-            0
+            Def::NONE
         };
-        if r == 0 && x.block {
+        if r.is_none() && x.block {
             r = g.lexical(x.parent, sym, ns);
         }
-        if r == 0 && ns == 0 {
+        if r.is_none() && ns == 0 {
             r = g.other_crate(m, sym);
         }
-        if r == 0 {
+        if r.is_none() {
             r = g.in_prel(m, sym, ns);
         }
         // `u8` and the like need no import at all.
-        if r == 0
+        if r.is_none()
             && ns == 0
             && dk(it) == d::TYPE
             && di(it) < t::NPRIM as usize
@@ -596,7 +598,7 @@ impl Scan<'_> {
                 continue;
             }
             let krate = g.outside(*g.root, c.old);
-            let macros = if krate == 0 {
+            let macros = if krate.is_none() {
                 vec![]
             } else {
                 crate::collect::macros_of(g, di(krate) as u32)

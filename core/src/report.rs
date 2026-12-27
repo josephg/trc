@@ -754,7 +754,10 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     };
     let label = crate::closures::shortened(&derived.label.take().or(given).unwrap_or(usual));
     let in_text = e.more.as_ref().map_or(&[][..], |more| &more.in_text);
-    let mut extent = e.more.as_ref().and_then(|more| more.extent).unwrap_or(extent);
+    // What ends in the text that a macro made says nothing of the call, which is shown instead.
+    let is_of_macro = |extent: &Extent| matches!(extent, Extent::UpTo(end) if *end >= crate::X0 && start < crate::X0);
+    let given_extent = e.more.as_ref().and_then(|more| more.extent);
+    let mut extent = given_extent.filter(|extent| !is_of_macro(extent)).unwrap_or(extent);
     let (beside, remarks) = e.more.as_ref().map_or((&[][..], &[][..]), |more| (&more.beside, &more.remarks));
     let (mut beside, mut remarks) = (beside.to_vec(), remarks.to_vec());
     // The same text is said of an operator and of an argument, which is marked as a whole.
@@ -812,7 +815,10 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     let is_new = |note: &Remark| remarks.iter().all(|remark| remark.text != note.text);
     let notes: Vec<Remark> = marks::notes(msg).into_iter().filter(is_new).collect();
     remarks.splice(at..at, notes);
-    let proposals = {
+    let proposals = if given_extent.is_some_and(|extent| is_of_macro(&extent)) {
+        // What a macro has made cannot be changed.
+        vec![]
+    } else {
         let wanted = e.more.as_ref().and_then(|more| more.wanted.as_deref());
         crate::helps::proposals(g, &Wrong { msg, tok: start, label: &label, code: e.code(), wanted, unmet })
     };

@@ -761,7 +761,9 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
     let has_frames = o.unwinds || o.walks;
     let copied = thread_statics(g, &o);
     let mut c_objects =
-        Objects::load(g, &archives, &mut names, largest_align(g, &copied), &|n| version(os.libs, n).is_some());
+        Objects::load(g, &archives, std::mem::take(&mut o.c_files), &mut names, largest_align(g, &copied), &|n| {
+            version(os.libs, n).is_some()
+        });
 
     let vars: Vec<usize> = os.vars.iter().map(|n| number_in(&mut names, n)).collect();
     let start_import = number_in(&mut names, os.start);

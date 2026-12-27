@@ -239,7 +239,7 @@ impl G {
     }
     /// The code of the `drop` that type `t` itself implements.
     pub fn own_drop(&self, a: &Adt, t: Ty, depth: u32) -> CodeRef {
-        let f = FnId::of(self.iitems[self.timpls[a.drop as usize - 1].items as usize]);
+        let f = FnId::of(self.iitems[self.timpls[a.drop as usize - 1].items as usize].def());
         if self.fns[f].np == 0 {
             return self.plain_fn(f);
         }
@@ -278,7 +278,7 @@ impl G {
     /// What to call to drop a box with what is in it. Its `drop` only frees the memory.
     pub fn box_drop(&self, t: Ty, depth: u32) -> CodeRef {
         let s = self.select(self.lang_tr(La::BOXDROP), t, 0).unwrap();
-        let f = FnId::of(self.iitems[self.timpls[s.im as usize].items as usize]);
+        let f = FnId::of(self.iitems[self.timpls[s.im as usize].items as usize].def());
         self.instance_code(f.into(), s.iargs, depth)
     }
     /// What to call, and with what offset into the value, to drop a value of type `t`, which needs it: the one `drop`

@@ -10,11 +10,12 @@ use crate::{
     par::{self, par},
     pre,
     report::Errors,
+    shared::Stage,
     util::*,
     waits::{self, Filled, Slot},
 };
 use std::collections::{hash_map::Entry, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::*};
 use std::sync::{Condvar, Mutex};
 use std::time::Instant;
 
@@ -199,8 +200,6 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
                 }
                 continue;
             };
-            let m = g.made.spot(i as usize);
-            let state = unsafe { AtomicU32::from_ptr(&raw mut (*m).state) };
             if i < g.base.insts {
                 // Of the image, whose code is there.
                 let b = g.pbatch[i as usize];
@@ -211,8 +210,8 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
                 open.fetch_sub(1, SeqCst);
                 continue;
             }
-            match state.compare_exchange(0, 1, SeqCst, SeqCst) {
-                Ok(_) => {
+            let calls = match g.made.begin(i) {
+                Stage::Nobody => {
                     let x = w.get_or_insert_with(|| Worker {
                         g,
                         c: buffer(),
@@ -224,27 +223,24 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
                     let b = x.batch(i as usize, p - g.old.parts.len(), errs);
                     g.pbatch.put(i as usize, b);
                     let calls = if b.has_failed() { vec![] } else { calls_of(g, &x.c, &b) };
-                    let first = g.calls.extend(&calls);
-                    unsafe {
-                        (&raw mut (*m).first).write(first);
-                        (&raw mut (*m).n).write(calls.len() as u32);
-                    }
-                    state.store(2, SeqCst);
+                    let first = g.calls.extend(&calls) as usize;
+                    let calls = first..first + calls.len();
+                    g.made.end(i, calls.clone());
                     // Not too much in one piece: other programs wait for it.
                     if x.c.code().n > 256 << 10 {
                         seal(&mut w, &mut place);
                     }
+                    calls
                 }
-                Err(1) => {
+                Stage::Making => {
                     wait.push(i);
                     continue;
                 }
-                Err(_) => {}
-            }
+                Stage::Made(calls) => calls,
+            };
             places.insert(g.pbatch[i as usize].worker as usize);
-            let (first, n) = unsafe { ((*m).first, (*m).n) };
             let mut new = vec![];
-            follow(g.calls.slice(first as usize, n as usize), &mut new);
+            follow(g.calls.slice(calls.start, calls.len()), &mut new);
             g.body_order.mix(&mut new);
             // Some for others, if they have nothing.
             if new.len() > 1 && todo.lock().unwrap().is_empty() {
@@ -307,13 +303,25 @@ fn calls_of<C: Gen>(g: &G, c: &C, b: &link::Batch) -> Vec<u32> {
     l
 }
 
+/// In a project: where the code of instance `i` is, if it is there for everybody to read. Programs number instances
+/// together, so one may have a number long before it has code.
+pub fn finished(g: &G, i: u32) -> Option<link::Batch> {
+    if i >= g.base.insts && !matches!(g.made.of(i), Stage::Made(_)) {
+        return None;
+    }
+    let batch = g.pbatch[i as usize];
+    g.codes.is_sealed(batch.worker as usize).then_some(batch)
+}
+
 /// The code of the library is the first in the list of buffers; an empty one behind it ends that, for those who go over
 /// it.
 pub fn first_codes<C: Gen>(g: &G) {
-    for p in &g.old.parts {
-        g.codes.seal(g.codes.place(), C::old(&p.raw));
-    }
-    g.codes.seal(g.codes.place(), C::new(1 << 16, 1 << 12));
+    g.codes.begin(|| {
+        for p in &g.old.parts {
+            g.codes.seal(g.codes.place(), C::old(&p.raw));
+        }
+        g.codes.seal(g.codes.place(), C::new(1 << 16, 1 << 12));
+    });
 }
 
 /// What a thread needs to make the code of instances. The parts for bodies are made when the first one asks for them.

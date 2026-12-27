@@ -219,9 +219,15 @@ def adapters(n):
     return main_of("let x: Vec<i32> = (0..9)" + "".join(f".map(|x| x + {i})" for i in range(n)) + ".collect();")
 
 
+def unmet_bound(n):
+    """The error names those types of a library that have the trait, and only what can be named: each is looked for."""
+    module = lambda i: f"pub mod m{i} {{ pub struct S{i}; impl crate::Rare for S{i} {{}} }}"
+    return "pub trait Rare {}\n" + lines(n, module), main_of("need::<Mine>();", "struct Mine; fn need<T: library::Rare>() {}")
+
+
 KINDS = {rest_pattern: 10000, rest_moved: 5000, long_pattern: 1000, long_pattern_moved: 500, literals_in_pattern: 1000, fields: 500, fields_from_base: 1000, fields_borrowed: 1000, variables: 750,
          set_later: 600, changed: 2000, arms: 2000, arms_with_guards: 1000, arms_that_move: 500, alternatives: 1000, conditions: 1000, captures: 750, closures: 500, blocks_in_blocks: 800,
-         loops: 500, calls: 1500, static_table: 2000, tuple_pattern: 400, questions: 500, moves_in_ways: 1000, refs_in_struct: 1500, macro_made: 750, items_cut_out: 2000, parts_cut_out: 1000, shared_imports: 1000, bounds_that_follow: 200, bounds_that_wait: 250, strings_as_arms: 800, else_ifs: 800, structs_in_vec: 3000}
+         loops: 500, calls: 1500, static_table: 2000, tuple_pattern: 400, questions: 500, moves_in_ways: 1000, refs_in_struct: 1500, macro_made: 750, items_cut_out: 2000, parts_cut_out: 1000, shared_imports: 1000, bounds_that_follow: 200, bounds_that_wait: 250, strings_as_arms: 800, else_ifs: 800, structs_in_vec: 3000, unmet_bound: 1500}
 # `adapters` comes back with what makes it fast: 48 maps in a row take a second.
 # After each arm other values are left to be dropped; at each `?` a temporary is due below the variables, and their list is gone through again.
 # The next three go through a set of all variables for each block or capture: ten to twenty milliseconds of time for thousands in one fn.
@@ -230,6 +236,7 @@ SQUARE = {arms_that_move, questions, captures, set_later, bounds_that_follow}
 # In the last one the lists of bounds have to be copied for each fn.
 # With the warnings that rustc gives without being asked.
 LINTED = {items_cut_out, parts_cut_out, shared_imports}
+# A kind that gives two texts, a library and a program, is one with an error: what is said of it takes the time.
 
 
 def has_perf():
@@ -238,25 +245,28 @@ def has_perf():
     return subprocess.run(["perf", "stat", "-e", "instructions:u", "true"], capture_output=True).returncode == 0
 
 
-def instructions(command, folder):
+def check(r, command, refused):
+    if (r.returncode != 0) != refused or r.returncode not in (0, 1):
+        raise SystemExit(f"growth: {command[1]} {'compiles' if refused else 'does not compile'}: {r.stderr[:400]}")
+
+
+def instructions(command, folder, refused):
     """What it takes, in seconds at PER_SECOND."""
     counted = os.path.join(folder, "counted")
     r = subprocess.run(["perf", "stat", "-x", ",", "-o", counted, "-e", "instructions:u", *command], capture_output=True, text=True, timeout=120)
-    if r.returncode:
-        raise SystemExit(f"growth: {command[1]} does not compile: {r.stderr[:400]}")
+    check(r, command, refused)
     with open(counted) as f:
         return next(int(line.split(",")[0]) for line in f if "instructions" in line) / PER_SECOND
 
 
-def seconds(command):
+def seconds(command, refused):
     """The time that the processor needs for it: the best of some runs."""
     best = None
     for _ in range(RUNS):
         before = resource.getrusage(resource.RUSAGE_CHILDREN)
         r = subprocess.run(command, capture_output=True, text=True, timeout=120)
         after = resource.getrusage(resource.RUSAGE_CHILDREN)
-        if r.returncode:
-            raise SystemExit(f"growth: {command[1]} does not compile: {r.stderr[:400]}")
+        check(r, command, refused)
         used = after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
         best = used if best is None else min(best, used)
     return best
@@ -269,11 +279,22 @@ class Meter:
         self.empty = self.time("empty", "fn main() {}")
 
     def time(self, name, text, options=()):
+        refused = isinstance(text, tuple)
+        if refused:
+            library, text = text
+            options = [*options, "--extern", "library=" + self.library(library)]
         path = os.path.join(self.folder, name + ".rs")
         with open(path, "w") as f:
             f.write(text)
         command = [self.compiler, path, "-o", os.path.join(self.folder, "out"), "-j", "1", *self.options, *options]
-        return instructions(command, self.folder) if self.counts else seconds(command)
+        return instructions(command, self.folder, refused) if self.counts else seconds(command, refused)
+
+    def library(self, text):
+        path, out = os.path.join(self.folder, "library.rs"), os.path.join(self.folder, "liblibrary.rlib")
+        with open(path, "w") as f:
+            f.write(text)
+        subprocess.run([self.compiler, path, "--crate-type", "lib", "-o", out], check=True)
+        return out
 
     def grows(self, kind, small):
         """The time at both sizes."""

@@ -74,7 +74,7 @@ pub fn derives(g: &'static G) {
             }
             let b0 = if b.is_empty() { 0 } else { g.bounds.extend(&b) };
             let id = g.timpls.len() as u32;
-            let mut items = vec![0; (x.nf + x.nc + x.nt) as usize];
+            let mut items = vec![ImplItem::NONE; (x.nf + x.nc + x.nt) as usize];
             // Those of the real `Eq` have bodies.
             if x.nf != 0 && g.fns[x.f0].body == 0 {
                 let r = ty | REF << 24;
@@ -140,7 +140,7 @@ pub fn derives(g: &'static G) {
                     inl: 0,
                     vis: 0,
                 };
-                items[0] = g.fns.push(f).def();
+                items[0] = g.fns.push(f).def().into();
             }
             let head = HEAD | g.head(ty);
             g.timpls.push(TImpl {
@@ -268,8 +268,8 @@ pub fn derived_bounds(g: &'static G, from: usize) {
         }
         let nb = b.len() as u32;
         // Those of the fn come after them.
-        let f = (g.traits[im.tr].nf != 0 && g.iitems[im.items as usize] != 0)
-            .then(|| g.fns.at(FnId::of(g.iitems[im.items as usize])));
+        let f = (g.traits[im.tr].nf != 0 && g.iitems[im.items as usize].is_some())
+            .then(|| g.fns.at(FnId::of(g.iitems[im.items as usize].def())));
         if let Some(f) = &f {
             b.extend(g.bounds.slice((f.b0 + im.nb) as usize, f.nb as usize - im.nb as usize));
         }

@@ -1902,8 +1902,8 @@ pub fn for_all(g: &G, c: ConstId, args: Ty) -> Option<u32> {
             return None;
         }
         match g.iitems[(x.items + g.iitem(c.def(), k.home.expect_trait())) as usize] {
-            0 => return None,
-            m => ConstId::of(m),
+            ImplItem::NONE => return None,
+            m => ConstId::of(m.def()),
         }
     };
     need(g, c);
@@ -3145,7 +3145,7 @@ impl Vm<'_> {
                             if !im.konst {
                                 bad()
                             }
-                            let f = FnId::of(g.iitems[im.items as usize]);
+                            let f = FnId::of(g.iitems[im.items as usize].def());
                             let l = if g.fns[f].np == 0 {
                                 NONE
                             } else {

@@ -148,7 +148,7 @@ pub fn named(g: &G) -> bool {
             if w[0] == kw(s::EXTERN)
                 && w[1] == kw(s::CRATE)
                 && w[2].kind() == k::IDENT
-                && g.krate(*g.root, w[2].payload()) == 0
+                && g.krate(*g.root, w[2].payload()).is_none()
             {
                 realstd::want(g.name(w[2].payload()));
             }
@@ -221,6 +221,8 @@ pub enum Stop {
     Elsewhere,
     /// There is an error in a declaration, and it has not been told: the next go finds all others.
     Lenient,
+    /// In a project: it has more rows than it was given. The next go has more.
+    Room,
     /// It needs crates of the library that are not there, `realstd::WANTED`, or is to go without some, `SPARE`.
     More,
 }

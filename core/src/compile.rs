@@ -172,6 +172,10 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
         if job.win.no == 0 {
             crate::instances::first_codes::<C>(g);
         }
+        // Bodies and other crates add some rows, and from now on it cannot be read again.
+        if shared::is_full(g.win.no, shared::rows_used(g.win.no) / 4) {
+            return Err(Stop::Room);
+        }
         project::finish(g, job.win.no as u64);
         return Ok(());
     }
@@ -352,6 +356,8 @@ fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize,
     let errs = Errors::default();
     let places: VArr<FnPlace, FnId> = VArr::new(g.fns.len() + 1);
     places.set_len(g.fns.len());
+    // This may be the first program that makes code in its way.
+    crate::instances::first_codes::<C>(g);
     // What any program has, and what is called from outside.
     if g.unwind {
         g.ask_unwind();
@@ -426,6 +432,9 @@ pub fn check<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize) ->
 /// `e` ends the reading of the declarations. A lenient go is the last one; before it this error is not told yet.
 #[cold]
 fn stopped(g: &G, e: CompileError) -> Stop {
+    if shared::is_full(g.win.no, 0) {
+        return Stop::Room;
+    }
     if lenient::worthwhile(g, &e) {
         return Stop::Lenient;
     }
@@ -473,6 +482,9 @@ fn makes_image(job: &Job) -> bool {
 /// Is all there that was asked for so far? Else this go is in vain, also if it has found errors: they may be for want
 /// of that.
 fn all_there(g: &G) -> Result<(), Stop> {
+    if shared::is_full(g.win.no, 0) {
+        return Err(Stop::Room);
+    }
     if lacking() {
         subt("lacks a crate: again");
         return Err(Stop::More);
@@ -556,7 +568,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         orders: o.given.clone(),
         only_lib: job.only_lib,
         codes: Default::default(),
-        made: fresh(job, if project::on() { 1 << 26 } else { 1 }),
+        made: shared::Stages::over(fresh(job, if project::on() { 1 << 26 } else { 1 })),
         calls: fresh(job, if project::on() { 1 << 30 } else { 1 }),
         objcode: fresh(job, if project::on() { 1 << 24 } else { 1 }),
         numbers: Default::default(),

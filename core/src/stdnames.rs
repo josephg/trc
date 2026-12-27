@@ -75,13 +75,17 @@ pub fn lang_items(g: &G) {
         }
     }
     // Core has no attribute for these.
-    let at = |m: u32, n: &str, ns| g.syms.find(n).map_or(0, |s| g.lookup(m, s, ns));
+    let at = |m: u32, n: &str, ns| g.syms.find(n).map_or(Def::NONE, |s| g.lookup(m, s, ns));
     for (la, m, n) in BY_PATH {
         if l[la as usize] != 0 {
             continue;
         }
         let m = at(g.core.0, m, 0);
-        let x = if dk(m) == d::MOD { at(di(m) as u32, n, 0) } else { 0 };
+        let x = if dk(m) == d::MOD {
+            at(di(m) as u32, n, 0)
+        } else {
+            Def::NONE
+        };
         l[la as usize] = match dk(x) {
             d::TRAIT => di(x) as u32,
             d::TYPE => adt_no(g, di(x) as u32).unwrap_or(0),
@@ -234,9 +238,9 @@ impl Drops {
             }
             // Each is a type + 1, or 0.
             let given = g.iitems.slice((im.items + t.nf + t.nc) as usize, t.nt as usize);
-            for (k, ty) in given.iter().enumerate() {
+            for (k, given) in given.iter().enumerate() {
                 let i = t.t0 as usize + k;
-                if *ty == 0 || self.items[i] || !self.within(*ty - 1) {
+                if given.is_none() || self.items[i] || !self.within(given.ty()) {
                     continue;
                 }
                 // One that gives such values, as an iterator of them, is as if it had them: else each `next` would be a
@@ -321,7 +325,7 @@ impl Drops {
         // Nobody gets at one that core keeps to itself; and those have plain names, as `T` or `text`.
         let hidden = |m: u32, n: u32| {
             let e = g.names.get(m, n);
-            e.val != 0 && !g.open(e.vvis)
+            e.val.is_some() && !g.open(e.vvis)
         };
         for i in 0..g.consts.len() {
             let c = &g.consts[ConstId::new(i)];
@@ -356,7 +360,7 @@ impl Drops {
     fn by_module(&self, mut always: Vec<u32>, show: bool) {
         let g = self.g;
         let leads = |x: Def, vis: u32| {
-            x != 0
+            x.is_some()
                 && g.open(vis)
                 && match dk(x) {
                     d::TYPE => self.within(di(x) as u32),
@@ -483,7 +487,7 @@ pub fn flat_preludes(g: &'static G) {
         for s in l {
             for ns in 0..2 {
                 let x = g.lookup(p, s, ns);
-                if x != 0 {
+                if x.is_some() {
                     g.names.set(p, s, ns, x);
                 }
             }
