@@ -193,7 +193,7 @@ pub fn trait_bounds(g: &G, i: TraitId) {
         (c.b0, c.nb) = (b0, nb);
     }
     for a in t.t0.run(t.nt) {
-        let x = g.atys[a];
+        let x = g.atys[a].clone();
         if x.name == lex::s::IMPL {
             continue;
         }
@@ -358,7 +358,7 @@ fn default_types(g: &'static G, fx: &mut Fx, tr: TraitId) {
     }
     let t = g.traits[tr];
     for it in t.t0.run(t.nt) {
-        let x = g.atys[it];
+        let x = g.atys[it].clone();
         let Some(new) = x.hid.get() else {
             continue;
         };
@@ -1085,7 +1085,7 @@ fn check_impls(g: &'static G, fx: &mut Fx, first_derived: TImplId, traits: bool)
     if traits {
         for i in g.own_atys() {
             let x = &g.atys[i];
-            if x.hid.is_some() && !x.of.is_opaque() {
+            if x.hid.get().is_some() && !x.of.is_opaque() {
                 fx.alone(|fx| default_types(g, fx, x.of.expect_trait()));
             }
         }

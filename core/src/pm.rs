@@ -191,7 +191,7 @@ pub fn enter(g: &G, l: &[Lib]) -> Vec<u32> {
                 )));
                 g.mac.defs.push(x.def());
                 g.names.set(m, crate::mac::MACSYM | sym, 0, mkdef(d::MACRO, g.mac.add(x)));
-                g.mac.paths.publish(sym as usize, 1);
+                g.mac.paths.row(sym as usize).set(1);
             }
             m
         })

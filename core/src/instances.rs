@@ -15,7 +15,7 @@ use crate::{
     waits::{self, Filled, Slot},
 };
 use std::collections::{hash_map::Entry, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
 use std::sync::{Condvar, Mutex};
 use std::time::Instant;
 
@@ -98,9 +98,9 @@ const OBJECT: u32 = 1 << 31;
 /// is sealed when this is done. Whoever has nothing to do helps.
 pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize, errs: &Errors) {
     const SEEN: [usize; 2] = [1 << 26, 1 << 24];
-    let seen = SEEN.map(|n| crate::util::lend(n) as usize);
+    let seen = SEEN.map(crate::util::Lent::<std::sync::atomic::AtomicU8>::new);
     let is_new = |set: usize, i: u32| {
-        let at = unsafe { std::sync::atomic::AtomicU8::from_ptr((seen[set] as *mut u8).add(i as usize)) };
+        let at = &seen[set][i as usize];
         at.load(Relaxed) == 0 && at.swap(1, Relaxed) == 0
     };
     // Instances to look at; how many are waiting there or being looked at.
@@ -140,7 +140,7 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
             let code = if o < g.base.objs {
                 g.old_code(o as usize)
             } else {
-                match g.objcode.raw_get(o) {
+                match *g.objcode.row(o as usize) {
                     0 => CodeRef::NONE,
                     b => CodeRef::from_bits(b.wrapping_sub(1)),
                 }
@@ -256,9 +256,6 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
         used.lock().unwrap().extend(places);
     };
     par::crowd(threads, work, &wanted);
-    for (p, n) in seen.into_iter().zip(SEEN) {
-        crate::util::hand_back(p as *mut u8, n);
-    }
     if errs.none() {
         for p in used.into_inner().unwrap() {
             let mut n = 0;
@@ -555,12 +552,12 @@ fn body_for(g: &'static G, ins: Instance, fx: &mut Option<Fx<'static>>) -> (&'st
 /// The body of closure `c` in the wide body of `f`. Callers know the first closure: this one must have the same
 /// captures.
 fn wide_closure(g: &'static G, c: CloId, f: FnId, args: Ty, fx: &mut Option<Fx<'static>>) -> &'static ir::Kept {
-    let x = g.clos[c];
+    let x = g.clos[c].clone();
     let CloIn::Fn(_, nth) = x.within.get() else {
         unreachable!("a closure of a fn doesn't say which it is")
     };
     let (wide, kept) = g.wide_clo(f, nth, fx);
-    let y = g.clos[wide];
+    let y = g.clos[wide].clone();
     let captures = |c: &Clo| {
         let l = g.tuple_of(args);
         let size = |t: &Ty| {
@@ -825,15 +822,10 @@ impl G {
     }
     /// The IR of closure `c`, if it is there. Another thread may just be telling it: `set_clo_kept`.
     pub fn clo_kept(&self, c: CloId) -> Option<&'static ir::Kept> {
-        // SAFETY: it has nothing but what `set_clo_kept` was given.
-        unsafe { self.kept_of(c).load(Acquire).as_ref() }
+        self.clos[c].kept.get()
     }
     pub fn set_clo_kept(&self, c: CloId, k: &'static ir::Kept) {
-        self.kept_of(c).store(std::ptr::from_ref(k).cast_mut(), Release);
-    }
-    fn kept_of(&self, c: CloId) -> &AtomicPtr<ir::Kept> {
-        // SAFETY: the row stays where it is, and its field is only written here once there are several threads.
-        unsafe { AtomicPtr::from_ptr(&raw mut (*self.clos.spot(c)).kept as *mut *mut ir::Kept) }
+        self.clos[c].kept.set(k);
     }
     /// The IR of closure `c`. If it is from an image, the body it is in has to be read here first.
     pub fn clo_ir(&self, c: CloId, fx: &mut Option<fx::Fx<'static>>) -> Option<&'static ir::Kept> {
@@ -944,9 +936,9 @@ pub fn own_body(g: &'static G, f: FnId, fx: &mut fx::Fx) -> Result<(), CompileEr
 #[cold]
 pub fn ask_own(g: &G, it: ATyId) {
     let g: &'static G = unsafe { &*(g as *const G) };
-    let x = g.atys[it];
+    let x = g.atys[it].clone();
     // Of another crate: only what a constant defines, the fns are asked in `reveal`.
-    if g.hid_of(it).is_some() || it < g.base.atys && x.of.get() != Giver::Alias {
+    if g.atys[it].hid.get().is_some() || it < g.base.atys && x.of.get() != Giver::Alias {
         return;
     }
     if !*g.sigs && x.of.get() == Giver::Alias {
@@ -980,7 +972,7 @@ pub fn ask_own(g: &G, it: ATyId) {
     if let Err(e) = r {
         std::panic::resume_unwind(Box::new(e));
     }
-    if f.is_some() && g.hid_of(it).is_none() {
+    if f.is_some() && g.atys[it].hid.get().is_none() {
         same_opaque(g, it);
     }
 }
@@ -993,10 +985,10 @@ fn same_opaque(g: &G, it: ATyId) {
     let known = g
         .own_atys()
         .map(|i| &g.atys[i])
-        .find(|x| x.tok == tok && x.of.is_opaque() && x.hid.is_some())
-        .map(|x| (x.hid, x.end));
+        .find(|x| x.tok == tok && x.of.is_opaque() && x.hid.get().is_some())
+        .map(|x| (x.hid.get(), x.end.get()));
     if let Some((hid, end)) = known {
-        g.set_end(it, end);
-        g.set_hid(it, hid);
+        g.atys[it].end.set(end);
+        g.atys[it].hid.set(hid);
     }
 }

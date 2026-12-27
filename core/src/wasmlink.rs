@@ -677,7 +677,7 @@ pub fn link(
     // Those of `HELP` that say where a panic comes from are made once, for programs that tell it; those without
     // messages have the globals for them too.
     let told =
-        g.loud || (0..g.insts.len()).any(|i| numbers.batch_of[i] != u32::MAX && routine_of(g.insts[i].f).is_some());
+        g.loud || (0..g.insts.len()).any(|i| numbers.batch_of[i] != u32::MAX && routine_of(g.inst(i).f).is_some());
     let exported = global_section(g, &mut o, &memory, told);
 
     let out = g.exported();
@@ -1090,7 +1090,7 @@ fn merge(g: &G, cgs: &[Wasm], fnpos: &VArr<FnPlace, FnId>, ours: usize, o: &mut 
     let mut able = vec![false; o.batches.len()];
     for (i, p) in o.batch_of.iter().enumerate() {
         if *p != u32::MAX {
-            let x = &g.insts[i];
+            let x = g.inst(i);
             able[*p as usize] = *p as usize >= ours && x.f.as_fn().is_none_or(|f| f < NBF || g.fns[f].np != 0);
         }
     }

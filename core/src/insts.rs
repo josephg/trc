@@ -1,7 +1,7 @@
 //! Instances: fns for certain types, by number, and the objects that stand for code.
 use crate::{glob::*, lex::*, util::*};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU32, Ordering::*};
+use std::sync::atomic::Ordering::*;
 
 /// What a call, or a pointer to a fn, refers to. One of these, told apart by the upper bits:
 /// - a fn without type arguments, by its number in `G::fns`;
@@ -85,12 +85,12 @@ impl G {
         let i = self.instmap.get(
             mix((f.bits() as u64) << 32 | args.bits() as u64, 0x9E37_79B9_7F4A_7C15),
             |i| {
-                let x = &self.insts[i as usize];
+                let x = self.inst(i as usize);
                 (x.f, x.args) == (f, args)
             },
             || self.push_inst(f, args, depth),
         );
-        let i = if i < self.base.insts && self.insts[i as usize].depth & (crate::pre::LAX | crate::pre::STRICT) != 0
+        let i = if i < self.base.insts && self.inst(i as usize).depth & (crate::pre::LAX | crate::pre::STRICT) != 0
             || self.twins()
         {
             self.twin(i)
@@ -117,7 +117,7 @@ impl G {
     pub fn peek(&self, f: CallableBits, args: Ty) -> Option<u32> {
         self.instmap
             .find(mix((f.bits() as u64) << 32 | args.bits() as u64, 0x9E37_79B9_7F4A_7C15), |i| {
-                let x = &self.insts[i as usize];
+                let x = self.inst(i as usize);
                 (x.f, x.args) == (f, args)
             })
     }
@@ -132,19 +132,17 @@ impl G {
             self.halt.store(true, Relaxed);
             self.too_deep_fn(self.ftok(f), f);
         }
-        let x = self.insts.alloc(1);
-        // `depth` is left alone until the end: another worker may be waiting for it.
-        let i = unsafe {
-            (&raw mut (*x).f).write(f);
-            (&raw mut (*x).args).write(args);
-            x.offset_from(self.insts.raw())
-        };
-        self.inst_depth(i as usize).store(depth + 1, Release);
-        let n = i as usize - self.base.insts as usize;
+        let i = self.insts.claim(1);
+        let row = self.insts.row(i as usize);
+        row.f.put(f);
+        row.args.put(args);
+        // Until then another worker may be waiting for it.
+        row.depth.set(depth + 1);
+        let n = (i - self.base.insts) as usize;
         if n >= 1 << 14 && n.is_power_of_two() {
             self.exploding(n);
         }
-        i as u32
+        i
     }
     /// Endless recursion that branches fills the memory long before it is deep. It is there if one fn makes up much of
     /// the instances and its arguments are in each other, level after level.
@@ -157,8 +155,8 @@ impl G {
         let at = self.base.insts as usize;
         let all = || {
             (at..at + n)
-                .filter(|i| self.inst_depth(*i).load(Acquire) != 0)
-                .map(|i| &self.insts[i])
+                .filter(|i| self.insts[*i].depth.get() != 0)
+                .map(|i| self.inst(i))
                 .filter(|x| x.f >= NBF.into())
         };
         let mut by: HashMap<CallableBits, usize, Bh> = Default::default();
@@ -202,20 +200,21 @@ impl G {
             }
         }
     }
-    /// The depth of instance `i`, + 1: 0 until all of the instance is there. Only the list `insts` itself tells of it
-    /// before.
-    fn inst_depth(&self, i: usize) -> &AtomicU32 {
-        unsafe { AtomicU32::from_ptr(&raw mut (*self.insts.spot(i)).depth) }
+    /// Row `i` of `insts`, which is there: whoever has its number from `instance` or an image knows that.
+    #[inline]
+    pub fn inst(&self, i: usize) -> Instance {
+        let row = &self.insts[i];
+        Instance { f: row.f.peek(), args: row.args.peek(), depth: row.depth.peek() }
     }
     /// Instance `i < insts.len()`, which another thread may just be adding.
     pub fn inst_at(&self, i: usize) -> Instance {
-        let d = loop {
-            match self.inst_depth(i).load(Acquire) {
+        let depth = loop {
+            match self.insts[i].depth.get() {
                 0 => std::hint::spin_loop(),
-                d => break d - 1,
+                told => break told - 1,
             }
         };
-        Instance { depth: d, ..self.insts[i] }
+        Instance { depth, ..self.inst(i) }
     }
     /// The fn whose body has the code of `f`: itself, or the one that the closure is in; none if that is in a constant.
     pub fn fn_of(&self, f: CallableBits) -> Option<FnId> {
@@ -284,7 +283,7 @@ impl G {
     }
     /// The fn that instance `i` is of, or calls with a tuple.
     pub fn told_of(&self, i: u32) -> CallableBits {
-        let x = &self.insts[i as usize];
+        let x = self.inst(i as usize);
         if x.f == FSPREAD {
             self.tracked(self.tuple_of(x.args)[0]).into()
         } else {

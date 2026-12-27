@@ -1491,7 +1491,7 @@ impl<'g> Fx<'g> {
                 .filter_map(|b| b.tr.as_trait())
                 .find(|t| *t != self.lang_tr(La::TSIZED))
         };
-        let r = self.g.atys[t.t0.nth(1)];
+        let r = self.g.atys[t.t0.nth(1)].clone();
         let (Some(from), Some(res)) = (on(t.b0, t.ns), on(r.b0, r.nb)) else {
             fail(self.p, "the traits of `?` are not those of the core of Rust")
         };

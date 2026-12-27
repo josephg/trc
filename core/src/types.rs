@@ -1,7 +1,6 @@
 //! Types as numbers: what is in a `Ty`, how one is made of others (`intern`), and questions about what occurs in one.
 use crate::{fx::wide::is_wide, glob::*, layout::*, util::*};
 use std::hash::BuildHasher;
-use std::sync::atomic::{AtomicU8, Ordering::*};
 
 /// Type = 23-bit base index, bit 23 = body-local (inference) base, then two inline pointer levels
 /// of 3 bits (innermost first). `&T`, `*mut T`, deref etc. never touch memory.
@@ -310,6 +309,14 @@ pub fn res(g: &G, lt: &[Ty], t: Ty) -> Ty {
 pub struct Nature(u8);
 impl Nature {
     pub const NONE: Nature = Nature(0);
+    #[inline(always)]
+    pub fn bits(self) -> u8 {
+        self.0
+    }
+    #[inline(always)]
+    pub fn of_bits(bits: u8) -> Nature {
+        Nature(bits)
+    }
     /// A generic parameter occurs in it.
     pub const PARAM: Nature = Nature(1);
     /// See `G::canon`.
@@ -457,23 +464,18 @@ impl G {
         self.set_ty(t, k, Nature::HIDDEN.when(!self.open(vis)));
     }
     fn set_ty(&self, t: Ty, k: Tk, nature: Nature) {
-        self.lay.publish(
-            t,
-            match k {
-                Tk::FnPtr(_, _) => Layout { size: self.pw, lg: self.pk & 3, kind: self.pk }.pack(),
-                _ => UNSET.pack(),
-            },
-        );
+        self.lay.row(t).set(match k {
+            Tk::FnPtr(_, _) => Layout { size: self.pw, lg: self.pk & 3, kind: self.pk },
+            _ => UNSET,
+        });
         self.set_nature(t, nature);
     }
     #[inline]
     pub fn nature(&self, t: Ty) -> Nature {
-        // SAFETY: the row stays where it is, and `Nature` is a `u8`.
-        Nature(unsafe { AtomicU8::from_ptr(self.natures.spot(t).cast()).load(Relaxed) })
+        self.natures.row(t).peek()
     }
     pub fn set_nature(&self, t: Ty, nature: Nature) {
-        // SAFETY: as in `nature`.
-        unsafe { AtomicU8::from_ptr(self.natures.spot(t).cast()).store(nature.0, Relaxed) }
+        self.natures.row(t).put(nature);
     }
     /// What a type has by its part `t`.
     #[inline]
@@ -844,10 +846,10 @@ impl G {
     #[inline]
     pub fn enc(&self, t: Ty) -> &Enc {
         static NO: Enc = NOENC;
-        let mut i = self.lxi.read(t);
+        let mut i = self.lxi.row(t).get();
         if i == 0 {
             self.layout(t);
-            i = self.lxi.read(t);
+            i = self.lxi.row(t).get();
         }
         if i == 0 {
             &NO

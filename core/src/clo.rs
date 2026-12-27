@@ -2521,7 +2521,7 @@ impl Fx<'_> {
             kind: if coro { self.coro.kind } else { CloKind::Unread },
             params: t::UNIT,
             ret: t::UNIT,
-            kept: None,
+            kept: ToldRef::new(None),
             within: CloInBits::OTHER,
             up: Maybe::NONE,
             asy: coro && self.coro.asy,

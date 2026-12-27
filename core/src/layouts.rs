@@ -603,7 +603,7 @@ impl G {
             return Some(own);
         }
         let told = || {
-            let end = self.end_of_opaque(it).get();
+            let end = self.atys[it].end.get();
             end.map(|end| self.subst(end, self.tuple_of(args)))
         };
         if let Some(end) = told() {
@@ -733,7 +733,7 @@ impl G {
                 Layout { size: self.pw, lg: self.pk & 3, kind: self.pk }
             };
         }
-        let l = Layout::unpack(self.lay.read(t));
+        let l = self.lay.row(t).get();
         if l.size != u32::MAX {
             return l;
         }
@@ -903,7 +903,7 @@ impl G {
             return Lx { niche: self.nonnull(0), ..PLAIN };
         }
         self.layout(t);
-        match self.lxi.read(t) {
+        match self.lxi.row(t).get() {
             0 => PLAIN,
             i => self.lxs[i as usize - 1].lx(),
         }
@@ -1131,7 +1131,7 @@ impl G {
                         if self.aliased.load(Relaxed) || crate::ceval::busy() {
                             crate::instances::ask_own(self, it);
                         }
-                        self.hid_of(it).is_some()
+                        self.atys[it].hid.get().is_some()
                     }) =>
             {
                 let r = self.reveal(it, a);
@@ -1142,12 +1142,12 @@ impl G {
             _ => fail(0, "type has no size"),
         };
         if x.niche.is_some() || x.un || x.enc.kind != 0 || x.enc.one != NONE {
-            self.lxi.publish(ty, self.lxs.extend(&[x.keep()]) + 1);
+            self.lxi.row(ty).set(self.lxs.extend(&[x.keep()]) + 1);
         }
         // `align > 1 || size != MAX` marks completion. One that is too large is never complete: it is an error for the
         // instance.
         if l.size as u64 != TOO_LARGE {
-            self.lay.publish(ty, l.pack());
+            self.lay.row(ty).set(l);
         }
         l
     }
@@ -1225,12 +1225,12 @@ impl G {
     #[inline]
     fn first_offset(&self, t: Ty) -> u32 {
         debug_assert!(matches!(self.tys[t], Tk::App(..) | Tk::Tuple(..) | Tk::Closure(..)));
-        self.found.read(t)
+        self.found.row(t).get()
     }
     #[inline]
     fn keep_offsets(&self, t: Ty, offsets: &[u32]) {
         debug_assert!(matches!(self.tys[t], Tk::App(..) | Tk::Tuple(..) | Tk::Closure(..)));
-        self.found.publish(t, self.offs.extend(offsets));
+        self.found.row(t).set(self.offs.extend(offsets));
     }
     /// Byte offset of a tuple element, or of a field (global index) of an applied generic type.
     pub fn field_off(&self, t: Ty, i: u32) -> u64 {
