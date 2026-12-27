@@ -387,21 +387,69 @@ where
         self.named.notes.push(Noted { site, due, piece });
         Some(o::Note::new(self.named.notes.len() - 1))
     }
-    /// The places that a call names for that note.
-    pub fn seen_by(&self, note: Option<o::Note>) -> Vec<o::Slot> {
-        let is_due = |n: o::Note| {
-            let n = &self.named.notes[n.index()];
-            n.due != NONE || n.piece.is_some()
+    /// The places that a call names for that note: of those locals that are due just then.
+    pub fn seen_by(&mut self, note: Option<o::Note>) -> Vec<o::Slot> {
+        let Some(n) = note.filter(|_| self.g.unwind) else {
+            return vec![];
         };
-        if self.g.unwind && note.is_some_and(is_due) {
-            {
-                let mut l: Vec<o::Slot> = self.seen.iter().map(|x| x.1).collect();
-                l.dedup();
-                l
-            }
-        } else {
-            vec![]
+        let (mut due, piece) = (self.named.notes[n.index()].due, self.named.notes[n.index()].piece);
+        let mut asked: Vec<usize> = vec![];
+        while due != NONE {
+            asked.extend(self.asked_by_node(due));
+            due = self.b.nodes[due as usize].up;
         }
+        let mut l: Vec<o::Slot> = vec![];
+        if let Some(p) = piece {
+            asked.extend(self.asked_by_drop(self.b.insts[p.drop]));
+            l.extend(p.at);
+        }
+        l.extend(self.seen.iter().filter(|x| asked.contains(&x.0)).map(|x| x.1));
+        l.sort();
+        l.dedup();
+        l
+    }
+    /// The locals that operand `r` leads to, for a panic.
+    fn asked_by_place(&self, r: Ref) -> Option<usize> {
+        match rk(r) {
+            ADDR | LOC => Some(ri(r)),
+            TMP if r != NOREF && self.b.insts[ri(r)].x & CROSS != 0 => Some(cross(self.b, ri(r))),
+            _ => None,
+        }
+    }
+    /// The drop flags in a list of parts at `x`.
+    fn flags_of(&self, x: usize) -> impl Iterator<Item = usize> + '_ {
+        let l = &self.b.extra[x + 1..x + 1 + 2 * self.b.extra[x] as usize];
+        l.chunks(2)
+            .map(|c| c[1])
+            .filter(|f| *f != ST_LIVE && *f != ST_DEAD)
+            .map(|f| f as usize)
+    }
+    fn asked_by_node(&self, n: u32) -> Vec<usize> {
+        let n = self.b.nodes[n as usize];
+        // As `Cg::node`: of something that needs no drop as this instance has it, nobody wants to know.
+        let is_asked = n.x & (N_STATE | N_TO) != 0 || self.g.needs_drop(res(self.g, self.b.ltres, n.ty));
+        if !is_asked {
+            return vec![];
+        }
+        let place = if n.x & N_ENV != 0 {
+            Some(0)
+        } else {
+            self.asked_by_place(n.p)
+        };
+        let mut l: Vec<usize> = place.into_iter().collect();
+        match n.x & 255 {
+            x if x == DF_FLAG as u32 => l.push(n.b as usize),
+            x if x == DF_OPEN as u32 => l.extend(self.flags_of(n.b as usize)),
+            _ => {}
+        }
+        l
+    }
+    /// The same for a `DROP` in pieces.
+    fn asked_by_drop(&self, i: Inst) -> Vec<usize> {
+        self.asked_by_place(i.a)
+            .into_iter()
+            .chain(self.flags_of(i.b as usize))
+            .collect()
     }
     pub fn call_of(&mut self, callee: Callee, arguments: Vec<Value>, note: Option<o::Note>) {
         let seen = self.seen_by(note);
@@ -1038,31 +1086,11 @@ where
         if !self.g.unwind {
             return l;
         }
-        let mut place = |r: Ref| match rk(r) {
-            ADDR | LOC => l[ri(r)] = true,
-            TMP if r != NOREF && b.insts[ri(r)].x & CROSS != 0 => l[cross(b, ri(r))] = true,
-            _ => {}
-        };
-        let flags_of = |x: usize| {
-            let l = &b.extra[x + 1..x + 1 + 2 * b.extra[x] as usize];
-            l.chunks(2)
-                .map(|c| c[1])
-                .filter(|f| *f != ST_LIVE && *f != ST_DEAD)
-                .map(|f| mk(LOC, f))
-                .collect::<Vec<_>>()
-        };
-        for n in b.nodes {
-            place(if n.x & N_ENV != 0 { mk(LOC, 0) } else { n.p });
-            match n.x & 255 {
-                x if x == DF_FLAG as u32 => place(mk(LOC, n.b)),
-                x if x == DF_OPEN as u32 => flags_of(n.b as usize).into_iter().for_each(&mut place),
-                _ => {}
-            }
-        }
-        for i in b.insts.iter().filter(|i| i.op == op::DROP && i.x & DF_OPEN != 0) {
-            place(i.a);
-            flags_of(i.b as usize).into_iter().for_each(&mut place);
-        }
+        let nodes = (0..b.nodes.len() as u32).flat_map(|n| self.asked_by_node(n));
+        let drops = b.insts.iter().filter(|i| i.op == op::DROP && i.x & DF_OPEN != 0);
+        nodes
+            .chain(drops.flat_map(|i| self.asked_by_drop(*i)))
+            .for_each(|x| l[x] = true);
         l
     }
     fn find_homes(&mut self) -> Res<()> {
