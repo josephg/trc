@@ -385,7 +385,7 @@ impl G {
     /// compiled when something refers to them, like instances.
     #[inline]
     pub fn plain_fn(&self, f: FnId) -> CodeRef {
-        if f < *self.direct || f >= *self.dfn0 || self.is_short(f) {
+        if f < self.direct.peek() || f >= self.dfn0.peek() || self.is_short(f) {
             self.dep_fn(f)
         } else {
             CodeRef::of_fn(f)
@@ -418,8 +418,8 @@ impl G {
             && x.opaques.is_none()
             && !x.cabi
             && f >= self.base.fns.into()
-            && f < *self.dfn0
-            && Some(f) != *self.main
+            && f < self.dfn0.peek()
+            && Some(f) != self.main.peek()
             && x.inl & (crate::inline::NEVER | crate::inline::OUT) == 0
             && self.tok(x.body()).payload()
                 <= if x.inl != 0 {
@@ -461,7 +461,7 @@ impl G {
         } else {
             f
         };
-        if f >= self.base.fns && f < *self.dfn0 && !self.is_short(f) || !self.fns[f].has_body() {
+        if f >= self.base.fns && f < self.dfn0.peek() && !self.is_short(f) || !self.fns[f].has_body() {
             CodeRef::of_fn(f)
         } else {
             self.instance_code(f.into(), t::UNIT, 0)

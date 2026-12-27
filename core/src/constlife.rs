@@ -2,7 +2,6 @@
 //! constant is read as a fn is that takes nothing but `Self` and returns the constant.
 use super::{graph::Maker, lifetimes::*, regions::*, trail::K, *};
 use crate::lex::Token;
-use std::rc::Rc;
 
 /// Constant `c` is named by the text from `from` to `to`. `args`: a tuple of what stands for its parameters. `node`:
 /// the value; `at`: the place that a pattern compares it with.
@@ -51,76 +50,10 @@ impl Fx<'_> {
             self.tl.made(node, from);
         }
     }
-    /// The lifetimes of constant `c`: `Self` is the parameter if it is of an impl.
-    pub(super) fn known_const(&mut self, c: ConstId) -> Option<Rc<Sig>> {
-        if let Some(x) = self.tl.known.consts.get(&c) {
-            return x.clone();
-        }
-        let r = self
-            .read_in(self.g.consts[c].module, |fx| fx.read_const(c))
-            .flatten()
-            .map(Rc::new);
-        self.tl.known.consts.insert(c, r.clone());
-        r
-    }
-    fn read_const(&mut self, c: ConstId) -> Option<Sig> {
-        let g = self.g;
-        let k = g.consts[c].clone();
-        if k.tok == 0 || g.tok(k.tok) != k::COLON {
-            return None;
-        }
-        let im = if k.home.as_trait().is_some() {
-            None
-        } else {
-            Some(g.impl_of_const(c)?)
-        };
-        self.enter_const(&k);
-        self.inbody = false;
-        self.kb = (k.b0, k.nb);
-        let (lt, list, wheres) = match im {
-            Some(i) => {
-                let x = g.impl_at(i);
-                (x.lt, x.lt.max(x.gt & !GC), g.find_where(x.for_tok.max(x.ty_tok)))
-            }
-            None => {
-                let x = &g.traits[k.home.expect_trait()];
-                (x.lt, x.lt, g.find_where(x.tok))
-            }
-        };
-        self.start_record(&[lt], im);
-        let mut r = Sig::default();
-        if let Some(i) = im {
-            let p = self.own_header(i)?;
-            self.implied(k.self_ty, &p.l, &p.tys, &mut r.outlives, &mut r.types);
-            r.me = Some(p.clone());
-            r.params.push(p);
-            let x = g.impl_at(i);
-            if x.for_tok != 0 {
-                r.of_impl = self.trait_of_header(x, k.self_ty);
-            }
-        }
-        self.p = k.tok + 1;
-        self.marking = true;
-        // What is left out in the type of a constant is `'static`.
-        let b = &mut self.slo.binders[0];
-        (b.elides, b.inputs) = (slots::OUT, vec![slots::Input::Static]);
-        self.ty_unsized();
-        r.ret = self.recorded();
-        self.slo.binders[0].elides = 0;
-        self.read_bounds(&[(list, None), (wheres, None)], &mut r.outlives, &mut r.types, None);
-        r.n = self.number_names();
-        r.names = self.names_read();
-        if im.is_none() {
-            let a = self.own_trait(k.home.expect_trait(), &r);
-            r.asks.push(a);
-        }
-        self.end_record();
-        Some(r)
-    }
 }
 impl G {
     /// Which impl is constant `c` in, as `G::impl_at` counts?
-    fn impl_of_const(&self, c: ConstId) -> Option<usize> {
+    pub(super) fn impl_of_const(&self, c: ConstId) -> Option<usize> {
         if c >= self.base.consts {
             return self
                 .impls

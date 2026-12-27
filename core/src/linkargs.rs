@@ -236,7 +236,17 @@ mod tests {
         let o = of("-lz -l ssl -Wl,-Bstatic,-lx,-Bdynamic -Wl,-rpath,$ORIGIN/lib -Wl,-rpath=/b -L/c -L /d -framework \
             Metal ./libk.a /l/libm.so.1 -Wl,-z,stack-size=65536 --export=f --export-if-defined=g -Xlinker -rpath -Xlinker /e");
         let libs: Vec<_> = o.libs.iter().map(|x| (&x.0[..], x.1)).collect();
-        assert_eq!(libs, [("z", LIB), ("ssl", LIB), ("x", STATIC), ("Metal", FRAMEWORK), ("./libk.a", ARCHIVE), ("/l/libm.so.1", SHARED)]);
+        assert_eq!(
+            libs,
+            [
+                ("z", LIB),
+                ("ssl", LIB),
+                ("x", STATIC),
+                ("Metal", FRAMEWORK),
+                ("./libk.a", ARCHIVE),
+                ("/l/libm.so.1", SHARED)
+            ]
+        );
         assert_eq!(
             (o.rpath.join(" "), o.dirs.join(" "), o.stack),
             ("$ORIGIN/lib /b /e".into(), "/c /d".into(), Some(65536))

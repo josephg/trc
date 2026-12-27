@@ -124,7 +124,7 @@ implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-gener
 ok: #2021 fn f()->impl Fn(&'static u8)->&'static u8 { st }
 ok: #2021 fn f()->impl Fn(&'static u8)->&'static u8 { id1 }
 ok: #2021 fn f()->impl Fn(&u8)->&u8 { let p:fn(&u8)->&u8=id1; p }
-implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0308: #2021 fn f()->impl Fn(&u8)->&u8 { let p:fn(&'static u8)->&'static u8=id1; p }
+implementation-of-Fn-is-not-general-enough,implementation-of-FnOnce-is-not-general-enough BUT E0308,implementation-of-Fn-is-not-general-enough: #2021 fn f()->impl Fn(&u8)->&u8 { let p:fn(&'static u8)->&'static u8=id1; p }
 ok: #2021 fn f(x:Box<dyn Fn(&u8)>)->Box<dyn Fn(&'static u8)> { x }
 E0308 BUT E0308,implementation-of-Fn-is-not-general-enough: #2021 fn f(x:Box<dyn Fn(&'static u8)>)->Box<dyn Fn(&u8)> { x }
 ok: #2021 fn f(x:&dyn Fn(&u8)->&u8)->&dyn Fn(&'static u8)->&'static u8 { x }

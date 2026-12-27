@@ -1,0 +1,600 @@
+#head
+#![allow(warnings)]
+use std::{marker::PhantomData, mem::size_of, ops::*};
+struct W<X>(X);
+struct St<X: 'static>(X);
+trait Long: 'static {} impl<X: 'static> Long for X {}
+trait Only {} impl Only for &'static u8 {} struct On<X: Only>(X);
+struct Tb<X: Long>(X); fn main() {}
+#end
+# ITEMS. The types of a fn's parameters, given to its body
+ok: fn f<'a>(_:Option<&'static &'a u8>,y:&'a u8)->&'static u8 { y }
+ok: fn f<'a>(_:Option<St<&'a u8>>,y:&'a u8)->&'static u8 { y }
+lifetime-may-not-live-long-enough: fn f<'a>(_:Option<W<&'a u8>>,y:&'a u8)->&'static u8 { y }
+ok: fn f<'a:'static>(_:Option<Tb<&'a u8>>) {}
+E0477 BUT ok: fn f<'a>(_:Option<Tb<&'a u8>>) {}
+ok: fn f<'a:'static>(_:Option<On<&'a u8>>) {}
+incompatible-lifetime-on-type BUT ok: fn f<'a>(_:Option<On<&'a u8>>) {}
+# The types of parameters, asked of who calls
+ok: fn g<X>(_:Option<&'static X>,_:X){} fn f<'a:'static>(x:&'a u8) { g(None,x) }
+E0521: fn g<X>(_:Option<&'static X>,_:X){} fn f<'a>(x:&'a u8) { g(None,x) }
+ok: fn g<X>(_:Option<St<X>>,_:X){} fn f<'a:'static>(x:&'a u8) { g(None,x) }
+E0521: fn g<X>(_:Option<St<X>>,_:X){} fn f<'a>(x:&'a u8) { g(None,x) }
+ok: fn g<X:Long>(_:Option<Tb<X>>,_:X){} fn f<'a:'static>(x:&'a u8) { g(None,x) }
+E0521: fn g<X:Long>(_:Option<Tb<X>>,_:X){} fn f<'a>(x:&'a u8) { g(None,x) }
+ok: fn g<X:Only>(_:Option<On<X>>,_:X){} fn f<'a:'static>(x:&'a u8) { g(None,x) }
+E0521 BUT ok: fn g<X:Only>(_:Option<On<X>>,_:X){} fn f<'a>(x:&'a u8) { g(None,x) }
+# The type of the result, asked of who calls
+ok: fn g<X>(_:X)->Option<&'static X>{None} fn f<'a:'static>(x:&'a u8) { g(x); }
+E0521: fn g<X>(_:X)->Option<&'static X>{None} fn f<'a>(x:&'a u8) { g(x); }
+ok: fn g<X>(_:X)->Option<St<X>>{None} fn f<'a:'static>(x:&'a u8) { g(x); }
+E0521: fn g<X>(_:X)->Option<St<X>>{None} fn f<'a>(x:&'a u8) { g(x); }
+ok: fn g<X:Long>(_:X)->Option<Tb<X>>{None} fn f<'a:'static>(x:&'a u8) { g(x); }
+E0521: fn g<X:Long>(_:X)->Option<Tb<X>>{None} fn f<'a>(x:&'a u8) { g(x); }
+ok: fn g<X:Only>(_:X)->Option<On<X>>{None} fn f<'a:'static>(x:&'a u8) { g(x); }
+E0521 BUT ok: fn g<X:Only>(_:X)->Option<On<X>>{None} fn f<'a>(x:&'a u8) { g(x); }
+# What a fn's `where` names
+ok: fn f<'a:'static>() where &'static &'a u8:Sized {}
+E0491 BUT ok: fn f<'a>() where &'static &'a u8:Sized {}
+ok: fn f<'a:'static>() where St<&'a u8>:Sized {}
+E0477 BUT ok: fn f<'a>() where St<&'a u8>:Sized {}
+ok: fn f<'a:'static>() where Tb<&'a u8>:Sized {}
+E0477 BUT ok: fn f<'a>() where Tb<&'a u8>:Sized {}
+ok: fn f<'a:'static>() where On<&'a u8>:Sized {}
+incompatible-lifetime-on-type BUT ok: fn f<'a>() where On<&'a u8>:Sized {}
+# The header of an impl: its type
+ok: trait H<'x>{fn h(y:&'x u8)->&'static u8;} impl<'a> H<'a> for W<&'static &'a u8> { fn h(y:&'a u8)->&'static u8 { y } }
+ok: trait H<'x>{fn h(y:&'x u8)->&'static u8;} impl<'a> H<'a> for W<St<&'a u8>> { fn h(y:&'a u8)->&'static u8 { y } }
+lifetime-may-not-live-long-enough: trait H<'x>{fn h(y:&'x u8)->&'static u8;} impl<'a> H<'a> for W<W<&'a u8>> { fn h(y:&'a u8)->&'static u8 { y } }
+ok: trait H{} impl<'a:'static> H for W<Tb<&'a u8>> {}
+E0477 BUT ok: trait H{} impl<'a> H for W<Tb<&'a u8>> {}
+ok: trait H{} impl<'a:'static> H for W<On<&'a u8>> {}
+incompatible-lifetime-on-type BUT ok: trait H{} impl<'a> H for W<On<&'a u8>> {}
+# The header of an impl: its trait
+ok: trait H<'x,X>{fn h(y:&'x u8)->&'static u8;} impl<'a> H<'a,&'static &'a u8> for u8 { fn h(y:&'a u8)->&'static u8 { y } }
+ok: trait H<'x,X>{fn h(y:&'x u8)->&'static u8;} impl<'a> H<'a,St<&'a u8>> for u8 { fn h(y:&'a u8)->&'static u8 { y } }
+lifetime-may-not-live-long-enough: trait H<'x,X>{fn h(y:&'x u8)->&'static u8;} impl<'a> H<'a,W<&'a u8>> for u8 { fn h(y:&'a u8)->&'static u8 { y } }
+ok: trait H<X>{} impl<'a:'static> H<Tb<&'a u8>> for u8 {}
+E0477 BUT ok: trait H<X>{} impl<'a> H<Tb<&'a u8>> for u8 {}
+ok: trait H<X>{} impl<'a:'static> H<On<&'a u8>> for u8 {}
+incompatible-lifetime-on-type BUT ok: trait H<X>{} impl<'a> H<On<&'a u8>> for u8 {}
+# The header of an impl, of a type without a trait
+ok: struct Z<X>(X); impl<'a> Z<&'static &'a u8> { fn h(y:&'a u8)->&'static u8 { y } }
+ok: struct Z<X>(X); impl<'a> Z<St<&'a u8>> { fn h(y:&'a u8)->&'static u8 { y } }
+lifetime-may-not-live-long-enough: struct Z<X>(X); impl<'a> Z<W<&'a u8>> { fn h(y:&'a u8)->&'static u8 { y } }
+ok: struct Z<X>(X); impl<'a:'static> Z<Tb<&'a u8>> { fn f(){} }
+E0477 BUT ok: struct Z<X>(X); impl<'a> Z<Tb<&'a u8>> { fn f(){} }
+ok: struct Z<X>(X); impl<'a:'static> Z<On<&'a u8>> { fn f(){} }
+incompatible-lifetime-on-type BUT ok: struct Z<X>(X); impl<'a> Z<On<&'a u8>> { fn f(){} }
+# The type that an impl gives an associated type
+ok: trait I{type O;} impl<'a:'static> I for &'a u8 { type O=&'static &'a u8; }
+E0491: trait I{type O;} impl<'a> I for &'a u8 { type O=&'static &'a u8; }
+ok: trait I{type O;} impl<'a:'static> I for &'a u8 { type O=St<&'a u8>; }
+E0477 BUT E0478: trait I{type O;} impl<'a> I for &'a u8 { type O=St<&'a u8>; }
+ok: trait I{type O;} impl<'a:'static> I for &'a u8 { type O=Tb<&'a u8>; }
+E0477 BUT ok: trait I{type O;} impl<'a> I for &'a u8 { type O=Tb<&'a u8>; }
+ok: trait I{type O;} impl<'a:'static> I for &'a u8 { type O=On<&'a u8>; }
+incompatible-lifetime-on-type BUT ok: trait I{type O;} impl<'a> I for &'a u8 { type O=On<&'a u8>; }
+# The bounds that a trait has for its associated type
+ok: trait I{type O:'static;} impl<'a:'static> I for &'a u8 { type O=&'a u8; }
+E0477: trait I{type O:'static;} impl<'a> I for &'a u8 { type O=&'a u8; }
+ok: trait I{type O:Long;} impl<'a:'static> I for &'a u8 { type O=&'a u8; }
+E0477 BUT ok: trait I{type O:Long;} impl<'a> I for &'a u8 { type O=&'a u8; }
+ok: trait I{type O:Only;} impl<'a:'static> I for &'a u8 { type O=&'a u8; }
+incompatible-lifetime-on-type BUT ok: trait I{type O:Only;} impl<'a> I for &'a u8 { type O=&'a u8; }
+# The bounds of a trait's associated type, with its own lifetime
+ok: trait I{type O<'x>:'static where Self:'x;} impl<'a:'static> I for W<&'a u8> { type O<'x>=&'a u8 where Self:'x; }
+E0477: trait I{type O<'x>:'static where Self:'x;} impl<'a> I for W<&'a u8> { type O<'x>=&'a u8 where Self:'x; }
+ok: trait I{type O<'x>:Long where Self:'x;} impl<'a:'static> I for W<&'a u8> { type O<'x>=&'a u8 where Self:'x; }
+E0477 BUT ok: trait I{type O<'x>:Long where Self:'x;} impl<'a> I for W<&'a u8> { type O<'x>=&'a u8 where Self:'x; }
+ok: trait I{type O<'x>:Only where Self:'x;} impl<'a:'static> I for W<&'a u8> { type O<'x>=&'a u8 where Self:'x; }
+incompatible-lifetime-on-type BUT ok: trait I{type O<'x>:Only where Self:'x;} impl<'a> I for W<&'a u8> { type O<'x>=&'a u8 where Self:'x; }
+# A supertrait, asked of an impl
+ok: trait H:'static{} impl<'a:'static> H for &'a u8 {}
+E0478,E0803 BUT ok: trait H:'static{} impl<'a> H for &'a u8 {}
+ok: trait H:Long{} impl<'a:'static> H for &'a u8 {}
+E0478,E0803 BUT ok: trait H:Long{} impl<'a> H for &'a u8 {}
+ok: trait H:Only{} impl<'a:'static> H for &'a u8 {}
+E0308 BUT ok: trait H:Only{} impl<'a> H for &'a u8 {}
+# A supertrait: what the trait itself names
+ok: trait S<X>{} trait H<'a:'static>:S<&'static &'a u8> {}
+E0491 BUT ok: trait S<X>{} trait H<'a>:S<&'static &'a u8> {}
+ok: trait S<X>{} trait H<'a:'static>:S<St<&'a u8>> {}
+E0477 BUT ok: trait S<X>{} trait H<'a>:S<St<&'a u8>> {}
+ok: trait S<X>{} trait H<'a:'static>:S<Tb<&'a u8>> {}
+E0477 BUT ok: trait S<X>{} trait H<'a>:S<Tb<&'a u8>> {}
+ok: trait S<X>{} trait H<'a:'static>:S<On<&'a u8>> {}
+incompatible-lifetime-on-type BUT ok: trait S<X>{} trait H<'a>:S<On<&'a u8>> {}
+# The `where` of an impl
+ok: trait H{} impl<'a:'static> H for W<&'a u8> where &'static &'a u8:Sized {}
+E0491 BUT ok: trait H{} impl<'a> H for W<&'a u8> where &'static &'a u8:Sized {}
+ok: trait H{} impl<'a:'static> H for W<&'a u8> where St<&'a u8>:Sized {}
+E0477 BUT ok: trait H{} impl<'a> H for W<&'a u8> where St<&'a u8>:Sized {}
+ok: trait H{} impl<'a:'static> H for W<&'a u8> where Tb<&'a u8>:Sized {}
+E0477 BUT ok: trait H{} impl<'a> H for W<&'a u8> where Tb<&'a u8>:Sized {}
+ok: trait H{} impl<'a:'static> H for W<&'a u8> where On<&'a u8>:Sized {}
+incompatible-lifetime-on-type BUT ok: trait H{} impl<'a> H for W<&'a u8> where On<&'a u8>:Sized {}
+# Fields of a struct
+ok: struct F<'a:'static>(&'static &'a u8);
+E0491: struct F<'a>(&'static &'a u8);
+ok: struct F<'a:'static>(St<&'a u8>);
+E0477 BUT E0478: struct F<'a>(St<&'a u8>);
+ok: struct F<'a:'static>(Tb<&'a u8>);
+E0477 BUT ok: struct F<'a>(Tb<&'a u8>);
+ok: struct F<'a:'static>(On<&'a u8>);
+incompatible-lifetime-on-type BUT ok: struct F<'a>(On<&'a u8>);
+# Fields of a variant
+ok: enum F<'a:'static>{A,B{x:&'static &'a u8}}
+E0491: enum F<'a>{A,B{x:&'static &'a u8}}
+ok: enum F<'a:'static>{A,B{x:St<&'a u8>}}
+E0477 BUT E0478: enum F<'a>{A,B{x:St<&'a u8>}}
+ok: enum F<'a:'static>{A,B{x:Tb<&'a u8>}}
+E0477 BUT ok: enum F<'a>{A,B{x:Tb<&'a u8>}}
+ok: enum F<'a:'static>{A,B{x:On<&'a u8>}}
+incompatible-lifetime-on-type BUT ok: enum F<'a>{A,B{x:On<&'a u8>}}
+# The type of a constant
+ok: impl<'a:'static> W<&'a u8> { const C:Option<&'static &'a u8>=None; }
+E0491 BUT ok: impl<'a> W<&'a u8> { const C:Option<&'static &'a u8>=None; }
+ok: impl<'a:'static> W<&'a u8> { const C:Option<St<&'a u8>>=None; }
+E0477 BUT ok: impl<'a> W<&'a u8> { const C:Option<St<&'a u8>>=None; }
+ok: impl<'a:'static> W<&'a u8> { const C:Option<Tb<&'a u8>>=None; }
+E0477 BUT ok: impl<'a> W<&'a u8> { const C:Option<Tb<&'a u8>>=None; }
+ok: impl<'a:'static> W<&'a u8> { const C:Option<On<&'a u8>>=None; }
+incompatible-lifetime-on-type BUT ok: impl<'a> W<&'a u8> { const C:Option<On<&'a u8>>=None; }
+# The default of a parameter
+ok: struct F<'x,X=&'static &'x u8>(PhantomData<(&'x u8,X)>); fn f<'a:'static>() { None::<F<'a>>; }
+lifetime-may-not-live-long-enough BUT ok: struct F<'x,X=&'static &'x u8>(PhantomData<(&'x u8,X)>); fn f<'a>() { None::<F<'a>>; }
+ok: struct F<'x,X=St<&'x u8>>(PhantomData<(&'x u8,X)>); fn f<'a:'static>() { None::<F<'a>>; }
+lifetime-may-not-live-long-enough BUT ok: struct F<'x,X=St<&'x u8>>(PhantomData<(&'x u8,X)>); fn f<'a>() { None::<F<'a>>; }
+ok: struct F<'x,X=Tb<&'x u8>>(PhantomData<(&'x u8,X)>); fn f<'a:'static>() { None::<F<'a>>; }
+lifetime-may-not-live-long-enough BUT ok: struct F<'x,X=Tb<&'x u8>>(PhantomData<(&'x u8,X)>); fn f<'a>() { None::<F<'a>>; }
+ok: struct F<'x,X=On<&'x u8>>(PhantomData<(&'x u8,X)>); fn f<'a:'static>() { None::<F<'a>>; }
+lifetime-may-not-live-long-enough BUT ok: struct F<'x,X=On<&'x u8>>(PhantomData<(&'x u8,X)>); fn f<'a>() { None::<F<'a>>; }
+# What a trait's fn has in its signature, asked of who calls
+ok: trait M<X>{fn m(&self,_:Option<&'static X>){}} impl<X> M<X> for W<X>{} fn f<'a:'static>(x:&'a u8) { W(x).m(None) }
+E0521: trait M<X>{fn m(&self,_:Option<&'static X>){}} impl<X> M<X> for W<X>{} fn f<'a>(x:&'a u8) { W(x).m(None) }
+ok: trait M<X>{fn m(&self,_:Option<St<X>>){}} impl<X> M<X> for W<X>{} fn f<'a:'static>(x:&'a u8) { W(x).m(None) }
+E0521: trait M<X>{fn m(&self,_:Option<St<X>>){}} impl<X> M<X> for W<X>{} fn f<'a>(x:&'a u8) { W(x).m(None) }
+ok: trait M<X:Long>{fn m(&self,_:Option<Tb<X>>){}} impl<X:Long> M<X> for W<X>{} fn f<'a:'static>(x:&'a u8) { W(x).m(None) }
+E0521: trait M<X:Long>{fn m(&self,_:Option<Tb<X>>){}} impl<X:Long> M<X> for W<X>{} fn f<'a>(x:&'a u8) { W(x).m(None) }
+ok: trait M<X:Only>{fn m(&self,_:Option<On<X>>){}} impl<X:Only> M<X> for W<X>{} fn f<'a:'static>(x:&'a u8) { W(x).m(None) }
+E0521 BUT ok: trait M<X:Only>{fn m(&self,_:Option<On<X>>){}} impl<X:Only> M<X> for W<X>{} fn f<'a>(x:&'a u8) { W(x).m(None) }
+# `impl Trait` in a result
+ok: fn f<'a:'static>(x:&'a u8)->impl Sized+'static+use<'a> { x }
+lifetime-may-not-live-long-enough: fn f<'a>(x:&'a u8)->impl Sized+'static+use<'a> { x }
+ok: fn f<'a:'static>(x:&'a u8)->impl Long+use<'a> { x }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>(x:&'a u8)->impl Long+use<'a> { x }
+ok: fn f<'a:'static>(x:&'a u8)->impl Only+use<'a> { x }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>(x:&'a u8)->impl Only+use<'a> { x }
+# Objects: the lifetime of the object against what it holds and what its trait says; rustc does not ask the bounds of the trait's parameters
+ok: trait Of<X:'static>{} struct F<'a>(Box<dyn Of<&'a u8>>);
+ok: trait Of<X:'static>{} fn f<'a>() { None::<Box<dyn Of<&'a u8>>>; }
+ok: trait Su<'x>:'x{} struct F<'a,'b:'a>(Box<dyn Su<'a>+'b>);
+ok: trait Su<'x>:'x{} fn f<'a,'b:'a>() { None::<Box<dyn Su<'a>+'b>>; }
+E0478 BUT ok: trait Su<'x>:'x{} struct F<'a,'b>(Box<dyn Su<'a>+'b>);
+lifetime-may-not-live-long-enough BUT ok: trait Su<'x>:'x{} fn f<'a,'b>() { None::<Box<dyn Su<'a>+'b>>; }
+ok: trait Su<'x>:'x{} struct F<'a>(Box<dyn Su<'a>+'static>);
+ok: struct F<'a:'static>(&'static (dyn Send+'a));
+E0491: struct F<'a>(&'static (dyn Send+'a));
+ok: fn f<'a:'static>() { None::<&'static (dyn Send+'a)>; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { None::<&'static (dyn Send+'a)>; }
+# Behind an alias
+ok: type Al<'a>=&'static &'a u8; fn f<'a:'static>() { None::<Al<'a>>; }
+lifetime-may-not-live-long-enough BUT ok: type Al<'a>=&'static &'a u8; fn f<'a>() { None::<Al<'a>>; }
+ok: type Al<'a>=St<&'a u8>; fn f<'a:'static>() { None::<Al<'a>>; }
+lifetime-may-not-live-long-enough BUT ok: type Al<'a>=St<&'a u8>; fn f<'a>() { None::<Al<'a>>; }
+ok: type Al<'a>=Tb<&'a u8>; fn f<'a:'static>() { None::<Al<'a>>; }
+lifetime-may-not-live-long-enough BUT ok: type Al<'a>=Tb<&'a u8>; fn f<'a>() { None::<Al<'a>>; }
+ok: type Al<'a>=On<&'a u8>; fn f<'a:'static>() { None::<Al<'a>>; }
+lifetime-may-not-live-long-enough BUT ok: type Al<'a>=On<&'a u8>; fn f<'a>() { None::<Al<'a>>; }
+# BODIES. A fn is named, not called; rustc does not ask what only the types of its parameters say, not even if it is called later
+ok: fn g<X>(_:&'static X){} fn f<'a>() { g::<&'a u8>; }
+ok: fn g<X>(_:St<X>){} fn f<'a>() { g::<&'a u8>; }
+ok: fn g<X>(_:Option<&'static X>){} fn f<'a>() { let h=g::<&'a u8>; h(None) }
+ok: fn g<X>(_:Option<St<X>>){} fn f<'a>() { let h=g::<&'a u8>; h(None) }
+ok: fn g<X>() where X:'static {} fn f<'a:'static>() { g::<&'a u8>; }
+lifetime-may-not-live-long-enough BUT ok: fn g<X>() where X:'static {} fn f<'a>() { g::<&'a u8>; }
+ok: fn g<X>() where X:Long {} fn f<'a:'static>() { g::<&'a u8>; }
+lifetime-may-not-live-long-enough BUT ok: fn g<X>() where X:Long {} fn f<'a>() { g::<&'a u8>; }
+ok: fn g<X>() where X:Only {} fn f<'a:'static>() { g::<&'a u8>; }
+lifetime-may-not-live-long-enough BUT ok: fn g<X>() where X:Only {} fn f<'a>() { g::<&'a u8>; }
+# A fn is called
+ok: fn g<X>(_:X) where X:'static {} fn f<'a:'static>(x:&'a u8) { g(x) }
+E0521: fn g<X>(_:X) where X:'static {} fn f<'a>(x:&'a u8) { g(x) }
+ok: fn g<X>(_:X) where X:Long {} fn f<'a:'static>(x:&'a u8) { g(x) }
+E0521: fn g<X>(_:X) where X:Long {} fn f<'a>(x:&'a u8) { g(x) }
+ok: fn g<X>(_:X) where X:Only {} fn f<'a:'static>(x:&'a u8) { g(x) }
+E0521 BUT ok: fn g<X>(_:X) where X:Only {} fn f<'a>(x:&'a u8) { g(x) }
+# A method is called: its own bounds, those of its impl
+ok: impl<X> W<X>{fn m(&self) where X:'static {}} fn f<'a:'static>(x:&'a u8) { W(x).m() }
+E0521: impl<X> W<X>{fn m(&self) where X:'static {}} fn f<'a>(x:&'a u8) { W(x).m() }
+ok: impl<X> W<X>{fn m(&self) where X:Long {}} fn f<'a:'static>(x:&'a u8) { W(x).m() }
+E0521: impl<X> W<X>{fn m(&self) where X:Long {}} fn f<'a>(x:&'a u8) { W(x).m() }
+ok: impl<X> W<X>{fn m(&self) where X:Only {}} fn f<'a:'static>(x:&'a u8) { W(x).m() }
+E0521 BUT ok: impl<X> W<X>{fn m(&self) where X:Only {}} fn f<'a>(x:&'a u8) { W(x).m() }
+ok: impl<X> W<X> where X:'static {fn m(&self){}} fn f<'a:'static>(x:&'a u8) { W(x).m() }
+E0521: impl<X> W<X> where X:'static {fn m(&self){}} fn f<'a>(x:&'a u8) { W(x).m() }
+ok: impl<X> W<X> where X:Long {fn m(&self){}} fn f<'a:'static>(x:&'a u8) { W(x).m() }
+E0521: impl<X> W<X> where X:Long {fn m(&self){}} fn f<'a>(x:&'a u8) { W(x).m() }
+ok: impl<X> W<X> where X:Only {fn m(&self){}} fn f<'a:'static>(x:&'a u8) { W(x).m() }
+E0521 BUT ok: impl<X> W<X> where X:Only {fn m(&self){}} fn f<'a>(x:&'a u8) { W(x).m() }
+# A method is named
+ok: impl<X> W<X> where X:'static {fn m(&self){}} fn f<'a:'static>() { W::<&'a u8>::m; }
+lifetime-may-not-live-long-enough BUT ok: impl<X> W<X> where X:'static {fn m(&self){}} fn f<'a>() { W::<&'a u8>::m; }
+ok: impl<X> W<X> where X:Long {fn m(&self){}} fn f<'a:'static>() { W::<&'a u8>::m; }
+lifetime-may-not-live-long-enough BUT ok: impl<X> W<X> where X:Long {fn m(&self){}} fn f<'a>() { W::<&'a u8>::m; }
+ok: impl<X> W<X> where X:Only {fn m(&self){}} fn f<'a:'static>() { W::<&'a u8>::m; }
+lifetime-may-not-live-long-enough BUT ok: impl<X> W<X> where X:Only {fn m(&self){}} fn f<'a>() { W::<&'a u8>::m; }
+# A method of a trait is called and named
+ok: trait M{fn m(&self){}} impl<X> M for W<X> where X:'static {} fn f<'a:'static>(x:&'a u8) { W(x).m() }
+E0521 BUT ok: trait M{fn m(&self){}} impl<X> M for W<X> where X:'static {} fn f<'a>(x:&'a u8) { W(x).m() }
+ok: trait M{fn m(&self){}} impl<X> M for W<X> where X:Long {} fn f<'a:'static>(x:&'a u8) { W(x).m() }
+E0521 BUT ok: trait M{fn m(&self){}} impl<X> M for W<X> where X:Long {} fn f<'a>(x:&'a u8) { W(x).m() }
+ok: trait M{fn m(&self){}} impl<X> M for W<X> where X:Only {} fn f<'a:'static>(x:&'a u8) { W(x).m() }
+E0521 BUT ok: trait M{fn m(&self){}} impl<X> M for W<X> where X:Only {} fn f<'a>(x:&'a u8) { W(x).m() }
+ok: trait M{fn m(&self){}} impl<X> M for W<X> where X:'static {} fn f<'a:'static>() { <W<&'a u8> as M>::m; }
+lifetime-may-not-live-long-enough BUT ok: trait M{fn m(&self){}} impl<X> M for W<X> where X:'static {} fn f<'a>() { <W<&'a u8> as M>::m; }
+ok: trait M{fn m(&self){}} impl<X> M for W<X> where X:Long {} fn f<'a:'static>() { <W<&'a u8> as M>::m; }
+lifetime-may-not-live-long-enough BUT ok: trait M{fn m(&self){}} impl<X> M for W<X> where X:Long {} fn f<'a>() { <W<&'a u8> as M>::m; }
+ok: trait M{fn m(&self){}} impl<X> M for W<X> where X:Only {} fn f<'a:'static>() { <W<&'a u8> as M>::m; }
+lifetime-may-not-live-long-enough BUT ok: trait M{fn m(&self){}} impl<X> M for W<X> where X:Only {} fn f<'a>() { <W<&'a u8> as M>::m; }
+# A constant is named
+ok: impl<X> W<X> where X:'static {const C:u8=0;} fn f<'a:'static>() { W::<&'a u8>::C; }
+lifetime-may-not-live-long-enough: impl<X> W<X> where X:'static {const C:u8=0;} fn f<'a>() { W::<&'a u8>::C; }
+ok: impl<X> W<X> where X:Long {const C:u8=0;} fn f<'a:'static>() { W::<&'a u8>::C; }
+lifetime-may-not-live-long-enough BUT ok: impl<X> W<X> where X:Long {const C:u8=0;} fn f<'a>() { W::<&'a u8>::C; }
+ok: impl<X> W<X> where X:Only {const C:u8=0;} fn f<'a:'static>() { W::<&'a u8>::C; }
+lifetime-may-not-live-long-enough BUT ok: impl<X> W<X> where X:Only {const C:u8=0;} fn f<'a>() { W::<&'a u8>::C; }
+ok: trait M{const C:u8=0;} impl<X> M for W<X> where X:'static {} fn f<'a:'static>() { <W<&'a u8> as M>::C; }
+lifetime-may-not-live-long-enough BUT ok: trait M{const C:u8=0;} impl<X> M for W<X> where X:'static {} fn f<'a>() { <W<&'a u8> as M>::C; }
+ok: trait M{const C:u8=0;} impl<X> M for W<X> where X:Long {} fn f<'a:'static>() { <W<&'a u8> as M>::C; }
+lifetime-may-not-live-long-enough BUT ok: trait M{const C:u8=0;} impl<X> M for W<X> where X:Long {} fn f<'a>() { <W<&'a u8> as M>::C; }
+ok: trait M{const C:u8=0;} impl<X> M for W<X> where X:Only {} fn f<'a:'static>() { <W<&'a u8> as M>::C; }
+lifetime-may-not-live-long-enough BUT ok: trait M{const C:u8=0;} impl<X> M for W<X> where X:Only {} fn f<'a>() { <W<&'a u8> as M>::C; }
+# An operator: `!`, `+`, `+=`, `==`, `[]`, `*`
+ok: impl<X> Not for W<X> where X:'static {type Output=();fn not(self){}} fn f<'a:'static>(x:&'a u8) { !W(x); }
+lifetime-may-not-live-long-enough BUT ok: impl<X> Not for W<X> where X:'static {type Output=();fn not(self){}} fn f<'a>(x:&'a u8) { !W(x); }
+ok: impl<X> Not for W<X> where X:Long {type Output=();fn not(self){}} fn f<'a:'static>(x:&'a u8) { !W(x); }
+lifetime-may-not-live-long-enough BUT ok: impl<X> Not for W<X> where X:Long {type Output=();fn not(self){}} fn f<'a>(x:&'a u8) { !W(x); }
+ok: impl<X> Not for W<X> where X:Only {type Output=();fn not(self){}} fn f<'a:'static>(x:&'a u8) { !W(x); }
+lifetime-may-not-live-long-enough BUT ok: impl<X> Not for W<X> where X:Only {type Output=();fn not(self){}} fn f<'a>(x:&'a u8) { !W(x); }
+ok: impl<X> Add for W<X> where X:'static {type Output=();fn add(self,_:Self){}} fn f<'a:'static>(x:&'a u8) { W(x)+W(x); }
+lifetime-may-not-live-long-enough BUT ok: impl<X> Add for W<X> where X:'static {type Output=();fn add(self,_:Self){}} fn f<'a>(x:&'a u8) { W(x)+W(x); }
+ok: impl<X> Add for W<X> where X:Long {type Output=();fn add(self,_:Self){}} fn f<'a:'static>(x:&'a u8) { W(x)+W(x); }
+lifetime-may-not-live-long-enough BUT ok: impl<X> Add for W<X> where X:Long {type Output=();fn add(self,_:Self){}} fn f<'a>(x:&'a u8) { W(x)+W(x); }
+ok: impl<X> Add for W<X> where X:Only {type Output=();fn add(self,_:Self){}} fn f<'a:'static>(x:&'a u8) { W(x)+W(x); }
+lifetime-may-not-live-long-enough BUT ok: impl<X> Add for W<X> where X:Only {type Output=();fn add(self,_:Self){}} fn f<'a>(x:&'a u8) { W(x)+W(x); }
+ok: impl<X> AddAssign<u8> for W<X> where X:'static {fn add_assign(&mut self,_:u8){}} fn f<'a:'static>(x:&'a u8) { let mut w=W(x); w+=1; }
+lifetime-may-not-live-long-enough BUT ok: impl<X> AddAssign<u8> for W<X> where X:'static {fn add_assign(&mut self,_:u8){}} fn f<'a>(x:&'a u8) { let mut w=W(x); w+=1; }
+ok: impl<X> AddAssign<u8> for W<X> where X:Long {fn add_assign(&mut self,_:u8){}} fn f<'a:'static>(x:&'a u8) { let mut w=W(x); w+=1; }
+lifetime-may-not-live-long-enough BUT ok: impl<X> AddAssign<u8> for W<X> where X:Long {fn add_assign(&mut self,_:u8){}} fn f<'a>(x:&'a u8) { let mut w=W(x); w+=1; }
+ok: impl<X> AddAssign<u8> for W<X> where X:Only {fn add_assign(&mut self,_:u8){}} fn f<'a:'static>(x:&'a u8) { let mut w=W(x); w+=1; }
+lifetime-may-not-live-long-enough BUT ok: impl<X> AddAssign<u8> for W<X> where X:Only {fn add_assign(&mut self,_:u8){}} fn f<'a>(x:&'a u8) { let mut w=W(x); w+=1; }
+ok: impl<X> PartialEq for W<X> where X:'static {fn eq(&self,_:&Self)->bool{true}} fn f<'a:'static>(x:&'a u8) { W(x)==W(x); }
+lifetime-may-not-live-long-enough BUT ok: impl<X> PartialEq for W<X> where X:'static {fn eq(&self,_:&Self)->bool{true}} fn f<'a>(x:&'a u8) { W(x)==W(x); }
+ok: impl<X> PartialEq for W<X> where X:Long {fn eq(&self,_:&Self)->bool{true}} fn f<'a:'static>(x:&'a u8) { W(x)==W(x); }
+lifetime-may-not-live-long-enough BUT ok: impl<X> PartialEq for W<X> where X:Long {fn eq(&self,_:&Self)->bool{true}} fn f<'a>(x:&'a u8) { W(x)==W(x); }
+ok: impl<X> PartialEq for W<X> where X:Only {fn eq(&self,_:&Self)->bool{true}} fn f<'a:'static>(x:&'a u8) { W(x)==W(x); }
+lifetime-may-not-live-long-enough BUT ok: impl<X> PartialEq for W<X> where X:Only {fn eq(&self,_:&Self)->bool{true}} fn f<'a>(x:&'a u8) { W(x)==W(x); }
+ok: impl<X> Index<u8> for W<X> where X:'static {type Output=u8;fn index(&self,_:u8)->&u8{&0}} fn f<'a:'static>(x:&'a u8) { W(x)[0]; }
+lifetime-may-not-live-long-enough BUT ok: impl<X> Index<u8> for W<X> where X:'static {type Output=u8;fn index(&self,_:u8)->&u8{&0}} fn f<'a>(x:&'a u8) { W(x)[0]; }
+ok: impl<X> Index<u8> for W<X> where X:Long {type Output=u8;fn index(&self,_:u8)->&u8{&0}} fn f<'a:'static>(x:&'a u8) { W(x)[0]; }
+lifetime-may-not-live-long-enough BUT ok: impl<X> Index<u8> for W<X> where X:Long {type Output=u8;fn index(&self,_:u8)->&u8{&0}} fn f<'a>(x:&'a u8) { W(x)[0]; }
+ok: impl<X> Index<u8> for W<X> where X:Only {type Output=u8;fn index(&self,_:u8)->&u8{&0}} fn f<'a:'static>(x:&'a u8) { W(x)[0]; }
+lifetime-may-not-live-long-enough BUT ok: impl<X> Index<u8> for W<X> where X:Only {type Output=u8;fn index(&self,_:u8)->&u8{&0}} fn f<'a>(x:&'a u8) { W(x)[0]; }
+ok: impl<X> Deref for W<X> where X:'static {type Target=u8;fn deref(&self)->&u8{&0}} fn f<'a:'static>(x:&'a u8) { *W(x); }
+lifetime-may-not-live-long-enough BUT ok: impl<X> Deref for W<X> where X:'static {type Target=u8;fn deref(&self)->&u8{&0}} fn f<'a>(x:&'a u8) { *W(x); }
+ok: impl<X> Deref for W<X> where X:Long {type Target=u8;fn deref(&self)->&u8{&0}} fn f<'a:'static>(x:&'a u8) { *W(x); }
+lifetime-may-not-live-long-enough BUT ok: impl<X> Deref for W<X> where X:Long {type Target=u8;fn deref(&self)->&u8{&0}} fn f<'a>(x:&'a u8) { *W(x); }
+ok: impl<X> Deref for W<X> where X:Only {type Target=u8;fn deref(&self)->&u8{&0}} fn f<'a:'static>(x:&'a u8) { *W(x); }
+lifetime-may-not-live-long-enough BUT ok: impl<X> Deref for W<X> where X:Only {type Target=u8;fn deref(&self)->&u8{&0}} fn f<'a>(x:&'a u8) { *W(x); }
+# `?`, `for`, `.await`
+ok: struct Er; impl<X> From<W<X>> for Er where X:'static {fn from(_:W<X>)->Er{Er}} fn f<'a:'static>(x:&'a u8)->Result<(),Er> { Err(W(x))? }
+lifetime-may-not-live-long-enough BUT ok: struct Er; impl<X> From<W<X>> for Er where X:'static {fn from(_:W<X>)->Er{Er}} fn f<'a>(x:&'a u8)->Result<(),Er> { Err(W(x))? }
+ok: struct Er; impl<X> From<W<X>> for Er where X:Long {fn from(_:W<X>)->Er{Er}} fn f<'a:'static>(x:&'a u8)->Result<(),Er> { Err(W(x))? }
+lifetime-may-not-live-long-enough BUT ok: struct Er; impl<X> From<W<X>> for Er where X:Long {fn from(_:W<X>)->Er{Er}} fn f<'a>(x:&'a u8)->Result<(),Er> { Err(W(x))? }
+ok: struct Er; impl<X> From<W<X>> for Er where X:Only {fn from(_:W<X>)->Er{Er}} fn f<'a:'static>(x:&'a u8)->Result<(),Er> { Err(W(x))? }
+lifetime-may-not-live-long-enough BUT ok: struct Er; impl<X> From<W<X>> for Er where X:Only {fn from(_:W<X>)->Er{Er}} fn f<'a>(x:&'a u8)->Result<(),Er> { Err(W(x))? }
+ok: impl<X> Iterator for W<X> where X:'static {type Item=u8;fn next(&mut self)->Option<u8>{None}} fn f<'a:'static>(x:&'a u8) { for _ in W(x) {} }
+lifetime-may-not-live-long-enough BUT ok: impl<X> Iterator for W<X> where X:'static {type Item=u8;fn next(&mut self)->Option<u8>{None}} fn f<'a>(x:&'a u8) { for _ in W(x) {} }
+ok: impl<X> Iterator for W<X> where X:Long {type Item=u8;fn next(&mut self)->Option<u8>{None}} fn f<'a:'static>(x:&'a u8) { for _ in W(x) {} }
+lifetime-may-not-live-long-enough BUT ok: impl<X> Iterator for W<X> where X:Long {type Item=u8;fn next(&mut self)->Option<u8>{None}} fn f<'a>(x:&'a u8) { for _ in W(x) {} }
+ok: impl<X> Iterator for W<X> where X:Only {type Item=u8;fn next(&mut self)->Option<u8>{None}} fn f<'a:'static>(x:&'a u8) { for _ in W(x) {} }
+lifetime-may-not-live-long-enough BUT ok: impl<X> Iterator for W<X> where X:Only {type Item=u8;fn next(&mut self)->Option<u8>{None}} fn f<'a>(x:&'a u8) { for _ in W(x) {} }
+ok: impl<X> IntoFuture for W<X> where X:'static {type Output=();type IntoFuture=std::future::Ready<()>;fn into_future(self)->Self::IntoFuture{std::future::ready(())}} async fn f<'a:'static>(x:&'a u8) { W(x).await }
+lifetime-may-not-live-long-enough BUT ok: impl<X> IntoFuture for W<X> where X:'static {type Output=();type IntoFuture=std::future::Ready<()>;fn into_future(self)->Self::IntoFuture{std::future::ready(())}} async fn f<'a>(x:&'a u8) { W(x).await }
+ok: impl<X> IntoFuture for W<X> where X:Long {type Output=();type IntoFuture=std::future::Ready<()>;fn into_future(self)->Self::IntoFuture{std::future::ready(())}} async fn f<'a:'static>(x:&'a u8) { W(x).await }
+lifetime-may-not-live-long-enough BUT ok: impl<X> IntoFuture for W<X> where X:Long {type Output=();type IntoFuture=std::future::Ready<()>;fn into_future(self)->Self::IntoFuture{std::future::ready(())}} async fn f<'a>(x:&'a u8) { W(x).await }
+ok: impl<X> IntoFuture for W<X> where X:Only {type Output=();type IntoFuture=std::future::Ready<()>;fn into_future(self)->Self::IntoFuture{std::future::ready(())}} async fn f<'a:'static>(x:&'a u8) { W(x).await }
+lifetime-may-not-live-long-enough BUT ok: impl<X> IntoFuture for W<X> where X:Only {type Output=();type IntoFuture=std::future::Ready<()>;fn into_future(self)->Self::IntoFuture{std::future::ready(())}} async fn f<'a>(x:&'a u8) { W(x).await }
+# A constructor is named, called, written with its fields; one without fields
+ok: struct C<X:'static>(&'static X); fn f<'a:'static>() { C::<&'a u8>; }
+lifetime-may-not-live-long-enough BUT ok: struct C<X:'static>(&'static X); fn f<'a>() { C::<&'a u8>; }
+ok: struct C<X:'static>(St<X>); fn f<'a:'static>() { C::<&'a u8>; }
+lifetime-may-not-live-long-enough BUT ok: struct C<X:'static>(St<X>); fn f<'a>() { C::<&'a u8>; }
+ok: struct C<X:Long>(Tb<X>); fn f<'a:'static>() { C::<&'a u8>; }
+lifetime-may-not-live-long-enough BUT ok: struct C<X:Long>(Tb<X>); fn f<'a>() { C::<&'a u8>; }
+ok: struct C<X:Only>(On<X>); fn f<'a:'static>() { C::<&'a u8>; }
+lifetime-may-not-live-long-enough BUT ok: struct C<X:Only>(On<X>); fn f<'a>() { C::<&'a u8>; }
+ok: struct C<X>(X) where X:'static; fn f<'a:'static>() { C::<&'a u8>; }
+lifetime-may-not-live-long-enough BUT ok: struct C<X>(X) where X:'static; fn f<'a>() { C::<&'a u8>; }
+ok: struct C<X>(X) where X:Long; fn f<'a:'static>() { C::<&'a u8>; }
+lifetime-may-not-live-long-enough BUT ok: struct C<X>(X) where X:Long; fn f<'a>() { C::<&'a u8>; }
+ok: struct C<X>(X) where X:Only; fn f<'a:'static>() { C::<&'a u8>; }
+lifetime-may-not-live-long-enough BUT ok: struct C<X>(X) where X:Only; fn f<'a>() { C::<&'a u8>; }
+ok: struct C<X>(X) where X:'static; fn f<'a:'static>(x:&'a u8) { C(x); }
+lifetime-may-not-live-long-enough BUT ok: struct C<X>(X) where X:'static; fn f<'a>(x:&'a u8) { C(x); }
+ok: struct C<X>(X) where X:Long; fn f<'a:'static>(x:&'a u8) { C(x); }
+lifetime-may-not-live-long-enough BUT ok: struct C<X>(X) where X:Long; fn f<'a>(x:&'a u8) { C(x); }
+ok: struct C<X>(X) where X:Only; fn f<'a:'static>(x:&'a u8) { C(x); }
+lifetime-may-not-live-long-enough BUT ok: struct C<X>(X) where X:Only; fn f<'a>(x:&'a u8) { C(x); }
+ok: struct C<X> where X:'static {x:X} fn f<'a:'static>(x:&'a u8) { C{x}; }
+lifetime-may-not-live-long-enough BUT ok: struct C<X> where X:'static {x:X} fn f<'a>(x:&'a u8) { C{x}; }
+ok: struct C<X> where X:Long {x:X} fn f<'a:'static>(x:&'a u8) { C{x}; }
+lifetime-may-not-live-long-enough BUT ok: struct C<X> where X:Long {x:X} fn f<'a>(x:&'a u8) { C{x}; }
+ok: struct C<X> where X:Only {x:X} fn f<'a:'static>(x:&'a u8) { C{x}; }
+lifetime-may-not-live-long-enough BUT ok: struct C<X> where X:Only {x:X} fn f<'a>(x:&'a u8) { C{x}; }
+ok: enum C<X> where X:'static {U,V(X)} fn f<'a:'static>(x:&'a u8) { C::V(x); }
+lifetime-may-not-live-long-enough BUT ok: enum C<X> where X:'static {U,V(X)} fn f<'a>(x:&'a u8) { C::V(x); }
+ok: enum C<X> where X:Long {U,V(X)} fn f<'a:'static>(x:&'a u8) { C::V(x); }
+lifetime-may-not-live-long-enough BUT ok: enum C<X> where X:Long {U,V(X)} fn f<'a>(x:&'a u8) { C::V(x); }
+ok: enum C<X> where X:Only {U,V(X)} fn f<'a:'static>(x:&'a u8) { C::V(x); }
+lifetime-may-not-live-long-enough BUT ok: enum C<X> where X:Only {U,V(X)} fn f<'a>(x:&'a u8) { C::V(x); }
+ok: enum C<X> where X:'static {U,V(X)} fn f<'a:'static>() { C::<&'a u8>::U; }
+lifetime-may-not-live-long-enough BUT ok: enum C<X> where X:'static {U,V(X)} fn f<'a>() { C::<&'a u8>::U; }
+ok: enum C<X> where X:Long {U,V(X)} fn f<'a:'static>() { C::<&'a u8>::U; }
+lifetime-may-not-live-long-enough BUT ok: enum C<X> where X:Long {U,V(X)} fn f<'a>() { C::<&'a u8>::U; }
+ok: enum C<X> where X:Only {U,V(X)} fn f<'a:'static>() { C::<&'a u8>::U; }
+lifetime-may-not-live-long-enough BUT ok: enum C<X> where X:Only {U,V(X)} fn f<'a>() { C::<&'a u8>::U; }
+# Types that are written: `let`, `let _`, one that is never set
+ok: fn f<'a:'static>() { let v:Option<&'static &'a u8>=None; }
+lifetime-may-not-live-long-enough: fn f<'a>() { let v:Option<&'static &'a u8>=None; }
+ok: fn f<'a:'static>() { let v:Option<St<&'a u8>>=None; }
+lifetime-may-not-live-long-enough: fn f<'a>() { let v:Option<St<&'a u8>>=None; }
+ok: fn f<'a:'static>() { let v:Option<Tb<&'a u8>>=None; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { let v:Option<Tb<&'a u8>>=None; }
+ok: fn f<'a:'static>() { let v:Option<On<&'a u8>>=None; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { let v:Option<On<&'a u8>>=None; }
+ok: fn f<'a:'static>() { let _:Option<&'static &'a u8>=None; }
+lifetime-may-not-live-long-enough: fn f<'a>() { let _:Option<&'static &'a u8>=None; }
+ok: fn f<'a:'static>() { let _:Option<St<&'a u8>>=None; }
+lifetime-may-not-live-long-enough: fn f<'a>() { let _:Option<St<&'a u8>>=None; }
+ok: fn f<'a:'static>() { let _:Option<Tb<&'a u8>>=None; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { let _:Option<Tb<&'a u8>>=None; }
+ok: fn f<'a:'static>() { let _:Option<On<&'a u8>>=None; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { let _:Option<On<&'a u8>>=None; }
+ok: fn f<'a:'static>() { let v:&'static &'a u8; }
+lifetime-may-not-live-long-enough: fn f<'a>() { let v:&'static &'a u8; }
+ok: fn f<'a:'static>() { let v:St<&'a u8>; }
+lifetime-may-not-live-long-enough: fn f<'a>() { let v:St<&'a u8>; }
+ok: fn f<'a:'static>() { let v:Tb<&'a u8>; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { let v:Tb<&'a u8>; }
+ok: fn f<'a:'static>() { let v:On<&'a u8>; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { let v:On<&'a u8>; }
+# With a part left open
+ok: fn f<'a:'static>(x:&'a u8) { let v:(Option<&'static &'a u8>,_)=(None,x); }
+lifetime-may-not-live-long-enough: fn f<'a>(x:&'a u8) { let v:(Option<&'static &'a u8>,_)=(None,x); }
+ok: fn f<'a:'static>(x:&'a u8) { let v:(Option<St<&'a u8>>,_)=(None,x); }
+lifetime-may-not-live-long-enough: fn f<'a>(x:&'a u8) { let v:(Option<St<&'a u8>>,_)=(None,x); }
+ok: fn f<'a:'static>(x:&'a u8) { let v:(Option<Tb<&'a u8>>,_)=(None,x); }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>(x:&'a u8) { let v:(Option<Tb<&'a u8>>,_)=(None,x); }
+ok: fn f<'a:'static>(x:&'a u8) { let v:(Option<On<&'a u8>>,_)=(None,x); }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>(x:&'a u8) { let v:(Option<On<&'a u8>>,_)=(None,x); }
+ok: fn g<X>(_:X,_:&Option<&'static X>){} fn f<'a:'static>(x:&'a u8) { let v:Option<&'static _>=None; g(x,&v) }
+E0521: fn g<X>(_:X,_:&Option<&'static X>){} fn f<'a>(x:&'a u8) { let v:Option<&'static _>=None; g(x,&v) }
+ok: fn g<X>(_:X,_:&Option<St<X>>){} fn f<'a:'static>(x:&'a u8) { let v:Option<St<_>>=None; g(x,&v) }
+E0521: fn g<X>(_:X,_:&Option<St<X>>){} fn f<'a>(x:&'a u8) { let v:Option<St<_>>=None; g(x,&v) }
+ok: fn g<X:Long>(_:X,_:&Option<Tb<X>>){} fn f<'a:'static>(x:&'a u8) { let v:Option<Tb<_>>=None; g(x,&v) }
+E0521: fn g<X:Long>(_:X,_:&Option<Tb<X>>){} fn f<'a>(x:&'a u8) { let v:Option<Tb<_>>=None; g(x,&v) }
+ok: fn g<X:Only>(_:X,_:&Option<On<X>>){} fn f<'a:'static>(x:&'a u8) { let v:Option<On<_>>=None; g(x,&v) }
+E0521 BUT ok: fn g<X:Only>(_:X,_:&Option<On<X>>){} fn f<'a>(x:&'a u8) { let v:Option<On<_>>=None; g(x,&v) }
+# A cast
+ok: fn f<'a:'static>() { 0 as *const W<&'static &'a u8>; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { 0 as *const W<&'static &'a u8>; }
+ok: fn f<'a:'static>() { 0 as *const W<St<&'a u8>>; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { 0 as *const W<St<&'a u8>>; }
+ok: fn f<'a:'static>() { 0 as *const W<Tb<&'a u8>>; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { 0 as *const W<Tb<&'a u8>>; }
+ok: fn f<'a:'static>() { 0 as *const W<On<&'a u8>>; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { 0 as *const W<On<&'a u8>>; }
+ok: fn f<'a:'static>() { None as Option<&'static &'a u8>; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { None as Option<&'static &'a u8>; }
+ok: fn f<'a:'static>() { None as Option<St<&'a u8>>; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { None as Option<St<&'a u8>>; }
+ok: fn f<'a:'static>() { None as Option<Tb<&'a u8>>; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { None as Option<Tb<&'a u8>>; }
+ok: fn f<'a:'static>() { None as Option<On<&'a u8>>; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { None as Option<On<&'a u8>>; }
+# `::<..>`
+ok: fn f<'a:'static>() { None::<&'static &'a u8>; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { None::<&'static &'a u8>; }
+ok: fn f<'a:'static>() { None::<St<&'a u8>>; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { None::<St<&'a u8>>; }
+ok: fn f<'a:'static>() { None::<Tb<&'a u8>>; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { None::<Tb<&'a u8>>; }
+ok: fn f<'a:'static>() { None::<On<&'a u8>>; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { None::<On<&'a u8>>; }
+ok: fn f<'a:'static>() { size_of::<&'static &'a u8>(); }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { size_of::<&'static &'a u8>(); }
+ok: fn f<'a:'static>() { size_of::<St<&'a u8>>(); }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { size_of::<St<&'a u8>>(); }
+ok: fn f<'a:'static>() { size_of::<Tb<&'a u8>>(); }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { size_of::<Tb<&'a u8>>(); }
+ok: fn f<'a:'static>() { size_of::<On<&'a u8>>(); }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { size_of::<On<&'a u8>>(); }
+# A written type that is given a value
+ok: fn f<'a:'static>(x:&'a u8) { let v:&'static u8=x; }
+lifetime-may-not-live-long-enough: fn f<'a>(x:&'a u8) { let v:&'static u8=x; }
+ok: fn f<'a:'static>(x:&'a u8) { let _:&'static u8=x; }
+lifetime-may-not-live-long-enough: fn f<'a>(x:&'a u8) { let _:&'static u8=x; }
+ok: fn f<'a:'static>(x:&'a u8) { let (v,_):(&'static u8,u8)=(x,1); }
+lifetime-may-not-live-long-enough: fn f<'a>(x:&'a u8) { let (v,_):(&'static u8,u8)=(x,1); }
+ok: fn f<'a:'static>(x:&'a u8) { let v:&'static u8; v=x; }
+lifetime-may-not-live-long-enough: fn f<'a>(x:&'a u8) { let v:&'static u8; v=x; }
+ok: fn f<'a:'static>(x:&'a u8) { x as &'static u8; }
+lifetime-may-not-live-long-enough: fn f<'a>(x:&'a u8) { x as &'static u8; }
+ok: fn id<X>(x:X)->X{x} fn f<'a:'static>(x:&'a u8) { id::<&'static u8>(x); }
+E0521 BUT lifetime-may-not-live-long-enough: fn id<X>(x:X)->X{x} fn f<'a>(x:&'a u8) { id::<&'static u8>(x); }
+ok: fn f<'a:'static>(x:&'a u8) { Some::<&'static u8>(x); }
+lifetime-may-not-live-long-enough: fn f<'a>(x:&'a u8) { Some::<&'static u8>(x); }
+ok: fn f<'a:'static>(x:&'a u8) { let c=Some::<&'static u8>; c(x); }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>(x:&'a u8) { let c=Some::<&'static u8>; c(x); }
+ok: fn f<'a:'static>(x:&'a u8) { W::<&'static u8>(x); }
+lifetime-may-not-live-long-enough: fn f<'a>(x:&'a u8) { W::<&'static u8>(x); }
+ok: fn f<'a:'static>(x:&'a u8) { W::<&'static u8>{0:x}; }
+lifetime-may-not-live-long-enough: fn f<'a>(x:&'a u8) { W::<&'static u8>{0:x}; }
+ok: fn f<'a:'static>(x:&'a u8) { W(x) as W<&'static u8>; }
+lifetime-may-not-live-long-enough: fn f<'a>(x:&'a u8) { W(x) as W<&'static u8>; }
+ok: fn f<'a:'static>(x:&'a u8) { (|_:&'static u8| {})(x); }
+E0521: fn f<'a>(x:&'a u8) { (|_:&'static u8| {})(x); }
+ok: fn f<'a:'static>(x:&'a u8) { (||->&'static u8 { x })(); }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>(x:&'a u8) { (||->&'static u8 { x })(); }
+ok: fn f<'a:'static>(x:&'a u8) { let W::<&'static u8>(v)=W(x); }
+lifetime-may-not-live-long-enough: fn f<'a>(x:&'a u8) { let W::<&'static u8>(v)=W(x); }
+ok: fn f<'a:'static>(x:&'a u8) { <[&'static u8]>::len(&[x]); }
+E0521 BUT lifetime-may-not-live-long-enough: fn f<'a>(x:&'a u8) { <[&'static u8]>::len(&[x]); }
+ok: fn f<'a:'static>(x:&'a u8) { <&'static u8 as Clone>::clone(&x); }
+E0521 BUT ok: fn f<'a>(x:&'a u8) { <&'static u8 as Clone>::clone(&x); }
+# A pattern
+ok: fn f<'a:'static>() { if let None::<&'static &'a u8> =None {} }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { if let None::<&'static &'a u8> =None {} }
+ok: fn f<'a:'static>() { if let None::<St<&'a u8>> =None {} }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { if let None::<St<&'a u8>> =None {} }
+ok: fn f<'a:'static>() { if let None::<Tb<&'a u8>> =None {} }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { if let None::<Tb<&'a u8>> =None {} }
+ok: fn f<'a:'static>() { if let None::<On<&'a u8>> =None {} }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { if let None::<On<&'a u8>> =None {} }
+# A closure's parameter and result, written
+ok: fn f<'a:'static>() { (|_:Option<&'static &'a u8>| {})(None); }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { (|_:Option<&'static &'a u8>| {})(None); }
+ok: fn f<'a:'static>() { (|_:Option<St<&'a u8>>| {})(None); }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { (|_:Option<St<&'a u8>>| {})(None); }
+ok: fn f<'a:'static>() { (|_:Option<Tb<&'a u8>>| {})(None); }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { (|_:Option<Tb<&'a u8>>| {})(None); }
+ok: fn f<'a:'static>() { (|_:Option<On<&'a u8>>| {})(None); }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { (|_:Option<On<&'a u8>>| {})(None); }
+ok: fn f<'a:'static>() { (||->Option<&'static &'a u8> { None })(); }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { (||->Option<&'static &'a u8> { None })(); }
+ok: fn f<'a:'static>() { (||->Option<St<&'a u8>> { None })(); }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { (||->Option<St<&'a u8>> { None })(); }
+ok: fn f<'a:'static>() { (||->Option<Tb<&'a u8>> { None })(); }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { (||->Option<Tb<&'a u8>> { None })(); }
+ok: fn f<'a:'static>() { (||->Option<On<&'a u8>> { None })(); }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { (||->Option<On<&'a u8>> { None })(); }
+# The same of a closure that nobody calls
+ok: fn f<'a>() { |_:Option<&'static &'a u8>| {}; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { |_:Option<St<&'a u8>>| {}; }
+ok: fn f<'a>() { |_:Option<Tb<&'a u8>>| {}; }
+ok: fn f<'a>() { |_:Option<On<&'a u8>>| {}; }
+ok: fn f<'a>() { ||->Option<&'static &'a u8> { None }; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { ||->Option<St<&'a u8>> { None }; }
+ok: fn f<'a>() { ||->Option<Tb<&'a u8>> { None }; }
+ok: fn f<'a>() { ||->Option<On<&'a u8>> { None }; }
+# A variable whose type is not written
+ok: fn g<X>(_:&PhantomData<X>,_:&mut Option<&'static X>){} fn f<'a:'static>(p:PhantomData<&'a u8>) { let mut v=None; g(&p,&mut v); }
+E0521: fn g<X>(_:&PhantomData<X>,_:&mut Option<&'static X>){} fn f<'a>(p:PhantomData<&'a u8>) { let mut v=None; g(&p,&mut v); }
+ok: fn g<X>(_:&PhantomData<X>,_:&mut Option<St<X>>){} fn f<'a:'static>(p:PhantomData<&'a u8>) { let mut v=None; g(&p,&mut v); }
+E0521: fn g<X>(_:&PhantomData<X>,_:&mut Option<St<X>>){} fn f<'a>(p:PhantomData<&'a u8>) { let mut v=None; g(&p,&mut v); }
+ok: fn g<X:Long>(_:&PhantomData<X>,_:&mut Option<Tb<X>>){} fn f<'a:'static>(p:PhantomData<&'a u8>) { let mut v=None; g(&p,&mut v); }
+E0521: fn g<X:Long>(_:&PhantomData<X>,_:&mut Option<Tb<X>>){} fn f<'a>(p:PhantomData<&'a u8>) { let mut v=None; g(&p,&mut v); }
+ok: fn g<X:Only>(_:&PhantomData<X>,_:&mut Option<On<X>>){} fn f<'a:'static>(p:PhantomData<&'a u8>) { let mut v=None; g(&p,&mut v); }
+E0521 BUT ok: fn g<X:Only>(_:&PhantomData<X>,_:&mut Option<On<X>>){} fn f<'a>(p:PhantomData<&'a u8>) { let mut v=None; g(&p,&mut v); }
+# A copy
+ok: #[derive(Clone)] struct C<X>(X); impl<X:Copy> Copy for C<X> where X:'static {} fn f<'a:'static>(x:&'a u8) { let c=C(x); let d=c; c; }
+lifetime-may-not-live-long-enough BUT ok: #[derive(Clone)] struct C<X>(X); impl<X:Copy> Copy for C<X> where X:'static {} fn f<'a>(x:&'a u8) { let c=C(x); let d=c; c; }
+ok: #[derive(Clone)] struct C<X>(X); impl<X:Copy> Copy for C<X> where X:Long {} fn f<'a:'static>(x:&'a u8) { let c=C(x); let d=c; c; }
+lifetime-may-not-live-long-enough BUT ok: #[derive(Clone)] struct C<X>(X); impl<X:Copy> Copy for C<X> where X:Long {} fn f<'a>(x:&'a u8) { let c=C(x); let d=c; c; }
+ok: #[derive(Clone)] struct C<X>(X); impl<X:Copy> Copy for C<X> where X:Only {} fn f<'a:'static>(x:&'a u8) { let c=C(x); let d=c; c; }
+lifetime-may-not-live-long-enough BUT ok: #[derive(Clone)] struct C<X>(X); impl<X:Copy> Copy for C<X> where X:Only {} fn f<'a>(x:&'a u8) { let c=C(x); let d=c; c; }
+ok: #[derive(Clone)] struct C<X>(X); impl<X:Copy> Copy for C<X> where X:'static {} fn f<'a:'static>(x:&'a u8) { let r=&C(x); *r; }
+lifetime-may-not-live-long-enough BUT ok: #[derive(Clone)] struct C<X>(X); impl<X:Copy> Copy for C<X> where X:'static {} fn f<'a>(x:&'a u8) { let r=&C(x); *r; }
+ok: #[derive(Clone)] struct C<X>(X); impl<X:Copy> Copy for C<X> where X:Long {} fn f<'a:'static>(x:&'a u8) { let r=&C(x); *r; }
+lifetime-may-not-live-long-enough BUT ok: #[derive(Clone)] struct C<X>(X); impl<X:Copy> Copy for C<X> where X:Long {} fn f<'a>(x:&'a u8) { let r=&C(x); *r; }
+ok: #[derive(Clone)] struct C<X>(X); impl<X:Copy> Copy for C<X> where X:Only {} fn f<'a:'static>(x:&'a u8) { let r=&C(x); *r; }
+lifetime-may-not-live-long-enough BUT ok: #[derive(Clone)] struct C<X>(X); impl<X:Copy> Copy for C<X> where X:Only {} fn f<'a>(x:&'a u8) { let r=&C(x); *r; }
+ok: #[derive(Clone)] struct C<X>(X); impl<X:Copy> Copy for C<X> where X:'static {} fn f<'a:'static>(x:&'a u8) { [C(x);2]; }
+lifetime-may-not-live-long-enough BUT ok: #[derive(Clone)] struct C<X>(X); impl<X:Copy> Copy for C<X> where X:'static {} fn f<'a>(x:&'a u8) { [C(x);2]; }
+ok: #[derive(Clone)] struct C<X>(X); impl<X:Copy> Copy for C<X> where X:Long {} fn f<'a:'static>(x:&'a u8) { [C(x);2]; }
+lifetime-may-not-live-long-enough BUT ok: #[derive(Clone)] struct C<X>(X); impl<X:Copy> Copy for C<X> where X:Long {} fn f<'a>(x:&'a u8) { [C(x);2]; }
+ok: #[derive(Clone)] struct C<X>(X); impl<X:Copy> Copy for C<X> where X:Only {} fn f<'a:'static>(x:&'a u8) { [C(x);2]; }
+lifetime-may-not-live-long-enough BUT ok: #[derive(Clone)] struct C<X>(X); impl<X:Copy> Copy for C<X> where X:Only {} fn f<'a>(x:&'a u8) { [C(x);2]; }
+# Unsizing: `as`, an argument, a result; the lifetime of the object
+ok: trait M{} impl<X> M for W<X> where X:'static {} fn f<'a:'static>(x:&'a u8) { &W(x) as &(dyn M+'_); }
+lifetime-may-not-live-long-enough BUT ok: trait M{} impl<X> M for W<X> where X:'static {} fn f<'a>(x:&'a u8) { &W(x) as &(dyn M+'_); }
+ok: trait M{} impl<X> M for W<X> where X:Long {} fn f<'a:'static>(x:&'a u8) { &W(x) as &(dyn M+'_); }
+lifetime-may-not-live-long-enough BUT ok: trait M{} impl<X> M for W<X> where X:Long {} fn f<'a>(x:&'a u8) { &W(x) as &(dyn M+'_); }
+ok: trait M{} impl<X> M for W<X> where X:Only {} fn f<'a:'static>(x:&'a u8) { &W(x) as &(dyn M+'_); }
+lifetime-may-not-live-long-enough BUT ok: trait M{} impl<X> M for W<X> where X:Only {} fn f<'a>(x:&'a u8) { &W(x) as &(dyn M+'_); }
+ok: trait M{} impl<X> M for W<X> where X:'static {} fn g<'b>(_:Box<dyn M+'b>){} fn f<'a:'static>(x:&'a u8) { g(Box::new(W(x))) }
+lifetime-may-not-live-long-enough BUT ok: trait M{} impl<X> M for W<X> where X:'static {} fn g<'b>(_:Box<dyn M+'b>){} fn f<'a>(x:&'a u8) { g(Box::new(W(x))) }
+ok: trait M{} impl<X> M for W<X> where X:Long {} fn g<'b>(_:Box<dyn M+'b>){} fn f<'a:'static>(x:&'a u8) { g(Box::new(W(x))) }
+lifetime-may-not-live-long-enough BUT ok: trait M{} impl<X> M for W<X> where X:Long {} fn g<'b>(_:Box<dyn M+'b>){} fn f<'a>(x:&'a u8) { g(Box::new(W(x))) }
+ok: trait M{} impl<X> M for W<X> where X:Only {} fn g<'b>(_:Box<dyn M+'b>){} fn f<'a:'static>(x:&'a u8) { g(Box::new(W(x))) }
+lifetime-may-not-live-long-enough BUT ok: trait M{} impl<X> M for W<X> where X:Only {} fn g<'b>(_:Box<dyn M+'b>){} fn f<'a>(x:&'a u8) { g(Box::new(W(x))) }
+ok: trait M{} impl<X> M for W<X> where X:'static {} fn f<'a:'static>(x:&'a u8)->Box<dyn M+'a> { Box::new(W(x)) }
+lifetime-may-not-live-long-enough BUT ok: trait M{} impl<X> M for W<X> where X:'static {} fn f<'a>(x:&'a u8)->Box<dyn M+'a> { Box::new(W(x)) }
+ok: trait M{} impl<X> M for W<X> where X:Long {} fn f<'a:'static>(x:&'a u8)->Box<dyn M+'a> { Box::new(W(x)) }
+lifetime-may-not-live-long-enough BUT ok: trait M{} impl<X> M for W<X> where X:Long {} fn f<'a>(x:&'a u8)->Box<dyn M+'a> { Box::new(W(x)) }
+ok: trait M{} impl<X> M for W<X> where X:Only {} fn f<'a:'static>(x:&'a u8)->Box<dyn M+'a> { Box::new(W(x)) }
+lifetime-may-not-live-long-enough BUT ok: trait M{} impl<X> M for W<X> where X:Only {} fn f<'a>(x:&'a u8)->Box<dyn M+'a> { Box::new(W(x)) }
+ok: trait M{} impl<X> M for W<X> {} fn f<'a:'static>(x:&'a u8)->Box<dyn M> { Box::new(W(x)) }
+lifetime-may-not-live-long-enough: trait M{} impl<X> M for W<X> {} fn f<'a>(x:&'a u8)->Box<dyn M> { Box::new(W(x)) }
+ok: trait M{} impl<X> M for W<X> {} fn f<'a:'static>(x:&'a u8) { let b:Box<dyn M+'static>=Box::new(W(x)); }
+lifetime-may-not-live-long-enough: trait M{} impl<X> M for W<X> {} fn f<'a>(x:&'a u8) { let b:Box<dyn M+'static>=Box::new(W(x)); }
+# A closure: what its parameters say is given to its body
+ok: fn f<'a:'static>() { |_:Option<&'static &'a u8>,y:&'a u8|->&'static u8 { y }; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { |_:Option<&'static &'a u8>,y:&'a u8|->&'static u8 { y }; }
+ok: fn f<'a:'static>() { |_:Option<St<&'a u8>>,y:&'a u8|->&'static u8 { y }; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { |_:Option<St<&'a u8>>,y:&'a u8|->&'static u8 { y }; }
+ok: fn f<'a:'static>() { |_:Option<Tb<&'a u8>>,y:&'a u8|->&'static u8 { y }; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { |_:Option<Tb<&'a u8>>,y:&'a u8|->&'static u8 { y }; }
+ok: fn f<'a:'static>() { |_:Option<On<&'a u8>>,y:&'a u8|->&'static u8 { y }; }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { |_:Option<On<&'a u8>>,y:&'a u8|->&'static u8 { y }; }
+# What its body asks, of what it captures and of what it is given
+ok: fn g<X>(_:X) where X:'static {} fn f<'a:'static>(x:&'a u8) { || g(x); }
+E0521: fn g<X>(_:X) where X:'static {} fn f<'a>(x:&'a u8) { || g(x); }
+ok: fn g<X>(_:X) where X:Long {} fn f<'a:'static>(x:&'a u8) { || g(x); }
+E0521: fn g<X>(_:X) where X:Long {} fn f<'a>(x:&'a u8) { || g(x); }
+ok: fn g<X>(_:X) where X:Only {} fn f<'a:'static>(x:&'a u8) { || g(x); }
+E0521 BUT ok: fn g<X>(_:X) where X:Only {} fn f<'a>(x:&'a u8) { || g(x); }
+ok: fn g<X>(_:X) where X:'static {} fn f<'a:'static>(x:&'a u8) { |y:&'a u8| g(y); }
+lifetime-may-not-live-long-enough BUT E0521: fn g<X>(_:X) where X:'static {} fn f<'a>(x:&'a u8) { |y:&'a u8| g(y); }
+ok: fn g<X>(_:X) where X:Long {} fn f<'a:'static>(x:&'a u8) { |y:&'a u8| g(y); }
+lifetime-may-not-live-long-enough BUT E0521: fn g<X>(_:X) where X:Long {} fn f<'a>(x:&'a u8) { |y:&'a u8| g(y); }
+ok: fn g<X>(_:X) where X:Only {} fn f<'a:'static>(x:&'a u8) { |y:&'a u8| g(y); }
+lifetime-may-not-live-long-enough BUT ok: fn g<X>(_:X) where X:Only {} fn f<'a>(x:&'a u8) { |y:&'a u8| g(y); }
+# What its caller gives it
+ok: fn f<'a:'static>(x:&'a u8) { let c=|_:Option<&'static &'a u8>,_| {}; c(None,x) }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>(x:&'a u8) { let c=|_:Option<&'static &'a u8>,_| {}; c(None,x) }
+ok: fn f<'a:'static>(x:&'a u8) { let c=|_:Option<St<&'a u8>>,_| {}; c(None,x) }
+lifetime-may-not-live-long-enough BUT ok: fn f<'a>(x:&'a u8) { let c=|_:Option<St<&'a u8>>,_| {}; c(None,x) }
+ok: fn f<'a:'static>(x:&'a u8) { let c=|_:Option<Tb<&'a u8>>,_| {}; c(None,x) }
+E0521 BUT ok: fn f<'a>(x:&'a u8) { let c=|_:Option<Tb<&'a u8>>,_| {}; c(None,x) }
+ok: fn f<'a:'static>(x:&'a u8) { let c=|_:Option<On<&'a u8>>,_| {}; c(None,x) }
+E0521 BUT ok: fn f<'a>(x:&'a u8) { let c=|_:Option<On<&'a u8>>,_| {}; c(None,x) }
+# What is asked of the closure itself
+ok: fn g<C:Fn()+'static>(_:C){} fn f<'a:'static>(x:&'a u8) { g(move|| { x; }) }
+E0521 BUT lifetime-may-not-live-long-enough: fn g<C:Fn()+'static>(_:C){} fn f<'a>(x:&'a u8) { g(move|| { x; }) }
+ok: fn g<C:Fn()+Long>(_:C){} fn f<'a:'static>(x:&'a u8) { g(move|| { x; }) }
+E0521 BUT lifetime-may-not-live-long-enough: fn g<C:Fn()+Long>(_:C){} fn f<'a>(x:&'a u8) { g(move|| { x; }) }
+# An impl that names one lifetime twice, and one whose lifetimes have a bound
+ok: trait E{} impl<'x> E for (&'x u8,&'x u8){} fn g<X:E>(){} fn f<'a:'b,'b:'a>() { g::<(&'a u8,&'b u8)>; }
+ok: trait E{} impl<'x> E for (&'x u8,&'x u8){} fn g<X:E>(){} fn f<'a:'b,'b:'a>() { g::<(&'a u8,&'b u8)>(); }
+ok: trait E{} impl<'x> E for (&'x u8,&'x u8){} struct C<X:E>(X); fn f<'a:'b,'b:'a>() { None::<C<(&'a u8,&'b u8)>>; }
+ok: trait E{} impl<'x> E for (&'x u8,&'x u8){} struct C<X:E>(X); struct F<'a:'b,'b:'a>(C<(&'a u8,&'b u8)>);
+ok: trait E{} impl<'x> E for (&'x u8,&'x u8){} trait I{type O:E;} impl<'a:'b,'b:'a> I for (&'a u8,&'b u8) { type O=Self; }
+lifetime-may-not-live-long-enough,lifetime-may-not-live-long-enough,one-or-more-lifetime-errors-were-found-in-this BUT ok: trait E{} impl<'x> E for (&'x u8,&'x u8){} fn g<X:E>(){} fn f<'a,'b>() { g::<(&'a u8,&'b u8)>; }
+lifetime-may-not-live-long-enough,lifetime-may-not-live-long-enough,one-or-more-lifetime-errors-were-found-in-this BUT ok: trait E{} impl<'x> E for (&'x u8,&'x u8){} fn g<X:E>(){} fn f<'a,'b>() { g::<(&'a u8,&'b u8)>(); }
+lifetime-may-not-live-long-enough,lifetime-may-not-live-long-enough,one-or-more-lifetime-errors-were-found-in-this BUT ok: trait E{} impl<'x> E for (&'x u8,&'x u8){} struct C<X:E>(X); fn f<'a,'b>() { None::<C<(&'a u8,&'b u8)>>; }
+E0803 BUT ok: trait E{} impl<'x> E for (&'x u8,&'x u8){} struct C<X:E>(X); struct F<'a,'b>(C<(&'a u8,&'b u8)>);
+E0803 BUT ok: trait E{} impl<'x> E for (&'x u8,&'x u8){} trait I{type O:E;} impl<'a,'b> I for (&'a u8,&'b u8) { type O=Self; }
+ok: trait E{} impl<'x:'y,'y> E for (&'x u8,&'y u8){} fn g<X:E>(){} fn f<'a:'b,'b>() { g::<(&'a u8,&'b u8)>; }
+ok: trait E{} impl<'x:'y,'y> E for (&'x u8,&'y u8){} fn g<X:E>(){} fn f<'a:'b,'b>() { g::<(&'a u8,&'b u8)>(); }
+ok: trait E{} impl<'x:'y,'y> E for (&'x u8,&'y u8){} struct C<X:E>(X); fn f<'a:'b,'b>() { None::<C<(&'a u8,&'b u8)>>; }
+ok: trait E{} impl<'x:'y,'y> E for (&'x u8,&'y u8){} struct C<X:E>(X); struct F<'a:'b,'b>(C<(&'a u8,&'b u8)>);
+ok: trait E{} impl<'x:'y,'y> E for (&'x u8,&'y u8){} trait I{type O:E;} impl<'a:'b,'b> I for (&'a u8,&'b u8) { type O=Self; }
+lifetime-may-not-live-long-enough BUT ok: trait E{} impl<'x:'y,'y> E for (&'x u8,&'y u8){} fn g<X:E>(){} fn f<'a,'b>() { g::<(&'a u8,&'b u8)>; }
+lifetime-may-not-live-long-enough BUT ok: trait E{} impl<'x:'y,'y> E for (&'x u8,&'y u8){} fn g<X:E>(){} fn f<'a,'b>() { g::<(&'a u8,&'b u8)>(); }
+lifetime-may-not-live-long-enough BUT ok: trait E{} impl<'x:'y,'y> E for (&'x u8,&'y u8){} struct C<X:E>(X); fn f<'a,'b>() { None::<C<(&'a u8,&'b u8)>>; }
+E0803 BUT ok: trait E{} impl<'x:'y,'y> E for (&'x u8,&'y u8){} struct C<X:E>(X); struct F<'a,'b>(C<(&'a u8,&'b u8)>);
+E0803 BUT ok: trait E{} impl<'x:'y,'y> E for (&'x u8,&'y u8){} trait I{type O:E;} impl<'a,'b> I for (&'a u8,&'b u8) { type O=Self; }

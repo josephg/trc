@@ -333,7 +333,7 @@ pub fn finite(g: &G) {
                 // something to drop.
                 Tk::Proj(_, a) => {
                     if self.around(a) {
-                        *g.mayd.get_mut() = true;
+                        g.mayd.put(true);
                     }
                     0
                 }

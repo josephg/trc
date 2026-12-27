@@ -31,10 +31,16 @@ pub fn proposals(g: &G, msg: &str, tok: u32) -> Derived {
     {
         return Derived { notes: crate::similar_macros::proposals(g, msg, tok), ..Derived::default() };
     }
-    let Some(what) = msg.strip_prefix("cannot find ").and_then(|rest| rest.split(" `").next()) else {
+    let of_missing = || msg.strip_prefix("cannot find ")?.split(" `").next();
+    // What is there is no trait.
+    let is_other = msg.starts_with("expected trait, found ") && !msg.contains(" found self type ");
+    let Some(what) = is_other.then_some("trait").or_else(of_missing) else {
         return Derived::default();
     };
     let name = msg.split('`').nth(1).unwrap_or("");
+    if is_other && name.contains("::") {
+        return Derived::default();
+    }
     let is_first = g.original(tok - 1) != k::PATH;
     let mut said = if is_first {
         of_self(g, what, name, tok).unwrap_or_default()
@@ -206,7 +212,7 @@ fn module_of_path(g: &G, start: u32, tok: u32) -> Option<u32> {
     while q < tok {
         let sym = g.original(q) >> 6;
         module = match sym {
-            s::CRATE => *g.root,
+            s::CRATE => g.root.peek(),
             s::SELF => module,
             s::SUPER => g.modules[module as usize].parent,
             _ => {
@@ -237,7 +243,7 @@ fn names_around(g: &G, mut module: u32) -> Vec<u32> {
         module = g.modules[module as usize].parent;
         all.extend(names_of(g, module));
     }
-    let prelude = if *g.prel == 0 { NONE } else { g.prel_in(module) };
+    let prelude = if g.prel.peek() == 0 { NONE } else { g.prel_in(module) };
     if prelude != NONE {
         all.extend(names_of(g, prelude));
     }

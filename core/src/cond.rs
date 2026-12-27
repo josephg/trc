@@ -44,7 +44,7 @@ fn impl_head(g: &G, im: TImplId) -> (u32, u32) {
 fn fn_head(g: &G, f: &Func) -> (u32, u32) {
     // The `main` that calls the tests has no header: it is said to be where the crate begins.
     let is_made = matches!(f.code.get(), FnCode::Start(0) | FnCode::Lost);
-    if f.sig == 0 || is_made || f.module < *g.root {
+    if f.sig == 0 || is_made || f.module < g.root.peek() {
         return (0, 0);
     }
     (if f.gt != 0 { f.gt & !GC } else { f.sig }, if f.body() > f.sig { f.body() } else { end(g, f.sig) })
@@ -72,7 +72,7 @@ pub fn places(g: &G) {
     };
     for i in g.own_fns() {
         let f = &g.fns[i];
-        if f.derived() || f.module < *g.root {
+        if f.derived() || f.module < g.root.peek() {
             continue;
         }
         let by = match f.home.get() {
@@ -283,7 +283,7 @@ impl Fx<'_> {
             return;
         }
         let mut l = self.cmarks(fn_head(g, fun));
-        if fun.home.is_own() && fun.igt != 0 && fun.module >= *g.root {
+        if fun.home.is_own() && fun.igt != 0 && fun.module >= g.root.peek() {
             let q = fun.igt & !GC;
             l.extend(self.cmarks((q, end(g, q))));
         }

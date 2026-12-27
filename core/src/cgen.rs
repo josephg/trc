@@ -485,7 +485,7 @@ impl Fx<'_> {
     /// An operand (`one`) or expression that must be a constant number: its type (`NEVER` for an integer of any type)
     /// and value.
     pub(super) fn const_num(&mut self, want: Ty, one: bool) -> (Ty, i128) {
-        if *self.g.ready == 0 && !(crate::mac::literal(self.t()) && (one || self.peek(1) == k::RB)) {
+        if self.g.ready.peek() == 0 && !(crate::mac::literal(self.t()) && (one || self.peek(1) == k::RB)) {
             crate::decls::impls_early(self.g);
         }
         let old = (

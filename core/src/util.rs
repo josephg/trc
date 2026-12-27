@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::ops::{Deref, Index};
-use std::sync::atomic::{AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
 
 extern "C" {
     fn mmap(a: *mut c_void, l: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut c_void;
@@ -17,7 +17,9 @@ extern "C" {
 /// would clear one.
 pub fn reserve(bytes: usize) -> *mut u8 {
     const ALL: usize = 32 << 30;
-    static ROOM: Spin<(usize, usize)> = Spin(AtomicUsize::new(0), UnsafeCell::new((0, 0)));
+    static LOCK: Spin = Spin::new();
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    static END: AtomicUsize = AtomicUsize::new(0);
     // What is smaller than this is there to be used.
     // In a project hundreds of crates ask, and each mapping makes all faults and the end of the process slower.
     let least = if crate::project::on() { 0 } else { 64 << 20 };
@@ -26,17 +28,16 @@ pub fn reserve(bytes: usize) -> *mut u8 {
         MAPS.add(p as usize, bytes);
         return p;
     }
-    let mut l = ROOM.lock();
-    let l = &mut *l;
+    let _held = LOCK.lock();
     let n = bytes.next_multiple_of(PAGE);
-    if l.1 - l.0 < n {
+    if END.load(Relaxed) - NEXT.load(Relaxed) < n {
         let p = reserve_one(ALL) as usize;
-        BLOCKS.add(p, ALL);
-        *l = (p, p + ALL);
+        NEXT.store(p, Relaxed);
+        END.store(p + ALL, Relaxed);
     }
-    l.0 += n;
-    MAPS.add((l.0 - n) | CUT, n);
-    (l.0 - n) as *mut u8
+    let p = NEXT.fetch_add(n, Relaxed);
+    MAPS.add(p | CUT, n);
+    p as *mut u8
 }
 /// PRIVATE|ANON|NORESERVE; FreeBSD reserves nothing and has NOCORE.
 fn flags_of_reservation() -> i32 {
@@ -230,10 +231,6 @@ pub fn map_shared(f: &std::fs::File, at: u64, n: usize) -> std::io::Result<&'sta
     if p as isize == -1 {
         return Err(std::io::Error::last_os_error());
     }
-    // Of a file any part may have been read.
-    for at in (0..n).step_by(64 << 20) {
-        FILES.add(p as usize + at, (n - at).min(64 << 20));
-    }
     Ok(unsafe { std::slice::from_raw_parts(p as *const u8, n) })
 }
 /// Asks for as many open files as the system lets a process have: at first that may be 256 on the Mac, 1024 on Linux.
@@ -337,11 +334,9 @@ fn empty(p: *mut u8, n: usize) -> bool {
     #[cfg(not(target_os = "linux"))]
     return unsafe { mmap(p as *mut c_void, n, 3, 0x1002 | 0x40 | 0x10, -1, 0) as usize == p as usize };
 }
-/// What was reserved, for `give_back` and `let_go`. All of it has room: Linux allows a process no more than 65530
+/// What was reserved, for `give_back`. All of it has room: Linux allows a process no more than 65530
 /// mappings. The part that is not used costs nothing.
 static MAPS: Pieces<65536> = Pieces::new();
-/// Files, only for `let_go`: each image that is opened stays for good, and a large program makes hundreds.
-static FILES: Pieces<1024> = Pieces::new();
 /// Memory that does not belong to one compilation, see `give_back`.
 pub fn reserve_kept(bytes: usize) -> *mut u8 {
     let p = reserve_one(bytes);
@@ -350,10 +345,8 @@ pub fn reserve_kept(bytes: usize) -> *mut u8 {
 }
 /// In the place where memory starts: it stays.
 const KEPT: usize = 1;
-/// The same: it is a part of one of `BLOCKS`.
+/// The same: it is a part of one of the mappings that `reserve` cuts tables from.
 const CUT: usize = 2;
-/// The mappings that `reserve` cuts tables from.
-static BLOCKS: Pieces<1024> = Pieces::new();
 /// How many pieces of `MAPS` there are.
 pub fn maps() -> usize {
     MAPS.len()
@@ -374,8 +367,7 @@ pub fn give_back(from: usize) {
                 .values_mut()
                 .for_each(|l| l.retain(|x| !(start..start + n).contains(x)));
             if p & CUT != 0 {
-                // Its addresses stay ours: in a hole the system would put the stack of a new thread, and `let_go`,
-                // which goes over the whole block, would clear that. Who still reads or writes there crashes.
+                // Its addresses stay ours, so nothing else gets there: who still reads or writes there crashes.
                 let flags = flags_of_reservation() | 0x10; // MAP_FIXED
                 let p = unsafe { mmap(start as *mut c_void, n, 0, flags, -1, 0) };
                 assert!(p as usize == start, "cannot give back {n} bytes");
@@ -391,162 +383,9 @@ pub fn give_back(from: usize) {
     }
     MAPS.taken.store(to, Release);
 }
-/// How many threads that are no workers still need the heap, see `aside`.
-static ASIDE: AtomicUsize = AtomicUsize::new(0);
-/// Does something small on a thread of its own, which does not come back.
+/// Does something small on a thread of its own, which nobody waits for.
 pub fn aside(f: impl FnOnce() + Send + 'static) {
-    ASIDE.fetch_add(1, AcqRel);
-    let r = std::thread::Builder::new().stack_size(64 << 10).spawn(move || {
-        f();
-        ASIDE.fetch_sub(1, AcqRel);
-        rest()
-    });
-    if r.is_err() {
-        ASIDE.fetch_sub(1, AcqRel);
-    }
-}
-/// For a thread that nobody needs any more: it touches nothing until the process ends.
-fn rest() -> ! {
-    loop {
-        std::thread::sleep(std::time::Duration::from_secs(1));
-    }
-}
-/// Waits until `f` is true, but not for long: a thread that is stopped from outside, or is gone, must not keep a
-/// process whose work is done. Was it?
-#[cfg(target_os = "linux")]
-fn soon(f: impl Fn() -> bool) -> bool {
-    let start = std::time::Instant::now();
-    while !f() {
-        if start.elapsed().as_millis() >= 50 {
-            return f();
-        }
-        std::thread::yield_now();
-    }
-    true
-}
-/// Ends the process. Linux gives the memory back on one thread, which takes 1 ms for 12 MB: if there is much, the
-/// workers that there are do most of it before. `STUCK=1` is for tests/threads.py: one of them does not come then,
-/// however much memory there is.
-pub fn end(code: i32) -> ! {
-    #[cfg(target_os = "linux")]
-    {
-        let much = || {
-            std::fs::read_to_string("/proc/self/statm").is_ok_and(|t| {
-                t.split(' ')
-                    .nth(1)
-                    .is_some_and(|n| n.parse().is_ok_and(|n: usize| n >= MUCH_LEFT >> 12))
-            })
-        };
-        STUCK.store(std::env::var_os("STUCK").is_some(), Relaxed);
-        if (2..=32).contains(&crate::par::size())
-            && (STUCK.load(Relaxed) || much())
-            && soon(|| ASIDE.load(Acquire) == 0)
-        {
-            extern "C" {
-                fn atexit(f: extern "C" fn()) -> i32;
-            }
-            // Runs when Rust has flushed its output, and before what was registered earlier: the profile of an
-            // instrumented build.
-            unsafe {
-                atexit(let_go);
-            }
-        }
-    }
-    std::process::exit(code)
-}
-#[cfg(target_os = "linux")]
-const MUCH_LEFT: usize = 64 << 20;
-#[cfg(target_os = "linux")]
-static STUCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The workers do not come back: what they would wait with is gone too. So nothing here may use the heap or the stack
-/// of the caller.
-#[cfg(target_os = "linux")]
-extern "C" fn let_go() {
-    const PIECE: usize = 8 << 20;
-    /// Tables fill from the front: so many pieces of one, and then the rest, which is mostly empty, as the last.
-    const FRONT: usize = 8;
-    static HERE: AtomicUsize = AtomicUsize::new(0);
-    /// 0 while some are still to come, then for good either `ALL_HERE` or `GIVEN_UP`: who comes later touches nothing,
-    /// and the process ends the ordinary way.
-    static STATE: AtomicUsize = AtomicUsize::new(0);
-    const ALL_HERE: usize = 1;
-    const GIVEN_UP: usize = 2;
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    static DONE: AtomicUsize = AtomicUsize::new(0);
-    /// The blocks go in so many parts: which of their pages are there is not known, but that takes no time.
-    const PARTS: usize = 256;
-    fn blocks() -> usize {
-        if crate::project::on() {
-            BLOCKS.len() * PARTS
-        } else {
-            0
-        }
-    }
-    fn all() -> usize {
-        blocks() + (MAPS.len() + FILES.len()) * (FRONT + 1)
-    }
-    fn part(w: usize) {
-        if w == 1 && STUCK.load(Relaxed) {
-            rest();
-        }
-        // All of them: one that is not here may be starting, or ending its last piece of work, and needs the heap for
-        // that.
-        if HERE.fetch_add(1, AcqRel) + 1 == crate::par::size() {
-            let _ = STATE.compare_exchange(0, ALL_HERE, AcqRel, Acquire);
-        }
-        if w != 0 {
-            while STATE.load(Acquire) == 0 {
-                std::thread::yield_now();
-            }
-        } else if !soon(|| STATE.load(Acquire) != 0) {
-            let _ = STATE.compare_exchange(0, GIVEN_UP, AcqRel, Acquire);
-        }
-        if STATE.load(Acquire) == ALL_HERE {
-            loop {
-                let i = NEXT.fetch_add(1, Relaxed);
-                if i >= all() {
-                    break;
-                }
-                if i < blocks() {
-                    let b = &BLOCKS.list[i / PARTS];
-                    let n = b.1.load(Relaxed) / PARTS;
-                    unsafe {
-                        madvise((b.0.load(Relaxed) + i % PARTS * n) as *mut c_void, n, 4);
-                    }
-                    DONE.fetch_add(1, Release);
-                    continue;
-                }
-                let i = i - blocks();
-                let count = MAPS.len() + FILES.len();
-                // Not all pieces of one after another, as they share what the kernel locks.
-                let (i, k) = (i % count, i / count);
-                let m = MAPS.list[..MAPS.len()].get(i).unwrap_or_else(|| &FILES.list[i - MAPS.len()]);
-                let (p, n) = (m.0.load(Relaxed), m.1.load(Relaxed));
-                if p & CUT != 0 && blocks() != 0 {
-                    DONE.fetch_add(1, Release);
-                    continue;
-                }
-                let p = p & !(KEPT | CUT);
-                let (at, end) = ((k * PIECE).min(n), if k == FRONT { n } else { ((k + 1) * PIECE).min(n) });
-                if at < end {
-                    unsafe {
-                        madvise((p + at) as *mut c_void, end - at, 4);
-                    }
-                } // MADV_DONTNEED
-                DONE.fetch_add(1, Release);
-            }
-        }
-        if w != 0 {
-            rest();
-        }
-        // What is not done by then, the system does.
-        if STATE.load(Acquire) == ALL_HERE {
-            soon(|| DONE.load(Acquire) >= all());
-        } else if STUCK.load(Relaxed) {
-            eprintln!("a worker did not come");
-        }
-    }
-    crate::par::last(crate::par::size(), part);
+    let _ = std::thread::Builder::new().stack_size(64 << 10).spawn(f);
 }
 /// Says why the program ends if a page of a mapped file cannot be had. On tmpfs that happens also for a hole that is
 /// only read, if no memory is left for it.
@@ -630,17 +469,20 @@ pub struct VArr<T, K = usize> {
 #[derive(Default)]
 pub struct Alone<T>(pub T);
 pub const FRONT: usize = 128;
-/// A lock for sections of a few dozen instructions: waiting for one must not put the thread to sleep.
+/// A lock for sections of a few dozen instructions: waiting for one must not put the thread to sleep. What it is for
+/// are atomics beside it.
 #[derive(Default)]
-pub struct Spin<T>(AtomicUsize, UnsafeCell<T>);
-unsafe impl<T: Send> Sync for Spin<T> {}
-pub struct Held<'a, T>(&'a Spin<T>);
-impl<T> Spin<T> {
+pub struct Spin(AtomicBool);
+pub struct Held<'a>(&'a Spin);
+impl Spin {
+    pub const fn new() -> Self {
+        Spin(AtomicBool::new(false))
+    }
     #[inline]
-    pub fn lock(&self) -> Held<'_, T> {
+    pub fn lock(&self) -> Held<'_> {
         let mut n = 0u32;
-        while self.0.compare_exchange_weak(0, 1, Acquire, Relaxed).is_err() {
-            while self.0.load(Relaxed) != 0 {
+        while self.0.compare_exchange_weak(false, true, Acquire, Relaxed).is_err() {
+            while self.0.load(Relaxed) {
                 n += 1;
                 if n % 256 == 0 {
                     std::thread::yield_now();
@@ -652,21 +494,10 @@ impl<T> Spin<T> {
         Held(self)
     }
 }
-impl<T> Drop for Held<'_, T> {
+impl Drop for Held<'_> {
     #[inline]
     fn drop(&mut self) {
-        self.0 .0.store(0, Release);
-    }
-}
-impl<T> Deref for Held<'_, T> {
-    type Target = T;
-    fn deref(&self) -> &T {
-        unsafe { &*self.0 .1.get() }
-    }
-}
-impl<T> std::ops::DerefMut for Held<'_, T> {
-    fn deref_mut(&mut self) -> &mut T {
-        unsafe { &mut *self.0 .1.get() }
+        self.0 .0.store(false, Release);
     }
 }
 unsafe impl<T, K> Sync for VArr<T, K> {}
@@ -714,6 +545,14 @@ impl<T: Zeroed, K: Key> VArr<T, K> {
         }
         // SAFETY: there is room for it, and what is not written is all 0, a value of `T`.
         unsafe { &*self.ptr.add(i) }
+    }
+}
+impl<T: Zeroed> VArr<T, usize> {
+    /// The first `n` rows, written or not.
+    pub fn first(&self, n: usize) -> &[T] {
+        assert!(n <= self.cap);
+        // SAFETY: as in `row`.
+        unsafe { std::slice::from_raw_parts(self.ptr, n) }
     }
 }
 impl<T, K: Key> VArr<T, K> {
@@ -863,44 +702,6 @@ impl<T, K: Key> Index<K> for VArr<T, K> {
         unsafe { &*self.ptr.add(i) }
     }
 }
-/// A table whose reads are not checked, but with debug assertions. By choice, and only for two: `G::tys` and
-/// `G::tylist` make half of all reads of tables, and to check them, too, costs about as much as all others together.
-/// `tys` can't be read outside of its memory all the same: it has room for `LOCAL` rows, the row of a `Ty` is cut to
-/// that (see `Key for Ty`), and one that is not written is all 0, a `Tk::Prim`. For `tylist` nothing makes sure.
-#[repr(transparent)]
-pub struct Hot<T, K = usize>(pub VArr<T, K>);
-impl<T, K> Deref for Hot<T, K> {
-    type Target = VArr<T, K>;
-    #[inline(always)]
-    fn deref(&self) -> &VArr<T, K> {
-        &self.0
-    }
-}
-impl<T: Copy, K: Key> Hot<T, K> {
-    pub fn shared(&self) -> Self {
-        Hot(self.0.shared())
-    }
-    #[inline]
-    #[cfg_attr(debug_assertions, track_caller)]
-    pub fn slice(&self, s: K, n: usize) -> &[T] {
-        let s = s.row();
-        debug_assert!(s + n <= self.len());
-        // SAFETY: none in a build without debug assertions, see above: whoever asks must have it from a type.
-        unsafe { std::slice::from_raw_parts(self.0.ptr.add(s), n) }
-    }
-}
-impl<T, K: Key> Index<K> for Hot<T, K> {
-    type Output = T;
-    #[inline]
-    #[cfg_attr(debug_assertions, track_caller)]
-    fn index(&self, i: K) -> &T {
-        let i = i.row();
-        debug_assert!(i < self.0.count().load(Relaxed));
-        // SAFETY: by a `Ty` a row within the room of the table, see above; by a number none, as for `slice`.
-        unsafe { &*self.0.ptr.add(i) }
-    }
-}
-
 /// Finds entries of a list by a key, the last one first, where the list grows and shrinks only at its end: each entry
 /// knows the one before it in the same bucket. The list itself is the caller's.
 #[derive(Default)]
@@ -1017,16 +818,22 @@ pub fn retain_from<T: Copy>(l: &mut Vec<T>, from: u32, mut keep: impl FnMut(&T) 
     l.truncate(to);
 }
 
-/// Phase-disciplined shared cell: written only in serial phases.
+/// Something that is written only in serial phases, when no other thread looks at it. Whoever asks to write it within
+/// `par`, `map` or `crowd` stops the compiler, however many threads there are.
 #[derive(Default)]
 pub struct Phase<T>(UnsafeCell<T>);
+// SAFETY: `get_mut` is refused where other threads may be reading.
 unsafe impl<T> Sync for Phase<T> {}
 impl<T> Phase<T> {
     pub const fn new(v: T) -> Self {
         Phase(UnsafeCell::new(v))
     }
     #[allow(clippy::mut_from_ref)]
+    #[track_caller]
     pub fn get_mut(&self) -> &mut T {
+        assert!(!crate::par::is_among(), "something for serial phases is written while others may read it");
+        // SAFETY: no other thread is at work, as the line above makes sure. That this thread has no other reference to
+        // it is up to the caller.
         unsafe { &mut *self.0.get() }
     }
 }
@@ -1044,18 +851,12 @@ pub fn same<T: PartialEq>(a: &[T], b: &[T]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y)
 }
 /// A list, mostly of types, that is rarely long: up to 8 without an allocation.
-pub struct Few<T> {
-    n: usize,
-    /// The first `n` are set, if there are not more than fit.
-    a: [std::mem::MaybeUninit<T>; 8],
-    v: Vec<T>,
-}
-impl<T: Copy> Few<T> {
-    /// An empty list, to be filled where it is: types are made of others all the time, and to clear and move this for
-    /// each took 2 % of a compilation.
+pub struct Few<T: Default>(tinyvec::TinyVec<[T; 8]>);
+impl<T: Copy + Default> Few<T> {
+    /// An empty list, to be filled where it is.
     #[inline(always)]
-    pub const fn new() -> Self {
-        Few { n: 0, a: [std::mem::MaybeUninit::uninit(); 8], v: vec![] }
+    pub fn new() -> Self {
+        Few(tinyvec::TinyVec::Inline(tinyvec::ArrayVec::from_array_empty([T::default(); 8])))
     }
     /// Adds all of these.
     #[inline]
@@ -1067,26 +868,14 @@ impl<T: Copy> Few<T> {
     }
     #[inline]
     pub fn push(&mut self, x: T) {
-        if self.n < 8 {
-            self.a[self.n].write(x);
-        } else {
-            if self.n == 8 {
-                self.v.extend(self.a.map(|x| unsafe { x.assume_init() }));
-            }
-            self.v.push(x);
-        }
-        self.n += 1;
+        self.0.push(x);
     }
 }
-impl<T> Deref for Few<T> {
+impl<T: Default> Deref for Few<T> {
     type Target = [T];
     #[inline]
     fn deref(&self) -> &[T] {
-        if self.n <= 8 {
-            unsafe { std::slice::from_raw_parts(self.a.as_ptr() as *const T, self.n) }
-        } else {
-            &self.v
-        }
+        &self.0
     }
 }
 

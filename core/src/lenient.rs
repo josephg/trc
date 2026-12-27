@@ -11,12 +11,14 @@
 //!
 //! This go never writes anything. If it does not find the error of the first go, that is told all the same.
 use crate::around::opener;
+use crate::fail::unless_wrong;
 use crate::fx::Fx;
 use crate::glob::*;
 use crate::lex::Token;
 use crate::lex::{k, kw, odd, s, tok};
+use crate::mac::syntax::{broken, ends_reading, is_in_fn, Broken};
 use crate::recover::words;
-use crate::report::{syntax_instead, told_as, Told};
+use crate::report::{in_other_words, line_of, syntax_instead, told_as, Told};
 use crate::spans::path_start;
 use crate::util::Phase;
 use std::collections::HashSet;
@@ -71,6 +73,18 @@ pub struct Lenient {
     impls: Mutex<HashSet<usize>>,
     /// Declarations from which a bound is gone, from where to where: what a parameter there can do is not known.
     vague: Mutex<Vec<(u32, u32)>>,
+    not_rust: Mutex<Vec<Broken>>,
+    /// See `mend_blocks`.
+    broken: std::sync::OnceLock<Vec<Stretch>>,
+    /// Where errors of syntax are that end no more than a block.
+    of_blocks: std::sync::OnceLock<Vec<String>>,
+}
+
+/// Tokens that are put away.
+#[derive(Clone, Copy)]
+pub struct Stretch {
+    pub from: u32,
+    pub to: u32,
 }
 
 /// A declaration of which one part is wrong is checked again without that part, from the start, so that the others find
@@ -140,18 +154,31 @@ impl Lenient {
     }
 }
 
-/// May the crate be read again after `e`, which ended the first go? An error of syntax is told alone: what it leaves
-/// of the text is not what was meant.
+/// May the crate be read again after `e`, which ended the first go? An error of syntax outside of a fn is told alone:
+/// rustc reads no further either.
 #[cold]
 pub fn worthwhile(g: &G, e: &CompileError) -> bool {
-    if g.lenient.on || g.given.is_some() || syntax_instead(g, e) {
+    may_go_on(g, e, ends_reading(e))
+}
+
+/// `is_syntax`: if the text around `e` is no Rust, that is what is wrong.
+fn may_go_on(g: &G, e: &CompileError, is_syntax: bool) -> bool {
+    if g.lenient.on || g.given.is_some() || e.is_internal() {
         return false;
     }
-    let syntax = e.code().is_none() && (e.msg.starts_with("expected ") || e.msg.starts_with("unexpected "));
-    if syntax || e.is_internal() {
-        return false;
+    // What a macro has made may be no Rust where the text of the program is. Of that itself `first` does not know all.
+    let of_text = || e.tok < crate::X0 && ends_reading(e) || crate::mac::syntax::first(g).is_some();
+    let in_words = || (is_syntax && of_text()).then(|| in_other_words(g, e).unwrap_or_else(|| e.clone()));
+    let syntax = syntax_instead(g, e).or_else(in_words);
+    if let Some(syntax) = &syntax {
+        let line = line_of(g, syntax);
+        let all = broken(g).unwrap_or_default();
+        let ends_block = all.iter().any(|broken| line_of(g, &broken.error) == line);
+        if !ends_block || !all.iter().all(|broken| is_in_fn(g, broken)) {
+            return false;
+        }
     }
-    let first = told_as(g, e);
+    let first = told_as(g, syntax.as_ref().unwrap_or(e));
     crate::crash::tell_instead(crate::opts::only_error(
         first.code.as_deref(),
         &first.msg,
@@ -160,6 +187,20 @@ pub fn worthwhile(g: &G, e: &CompileError) -> bool {
     ));
     FIRST.set(Some(first));
     true
+}
+
+/// The same after the errors `errs` in bodies: only for an error of syntax, as all others are told with these.
+#[cold]
+pub fn worthwhile_for_syntax(g: &G, errs: &[CompileError]) -> bool {
+    let Some(syntax) = crate::mac::syntax::first(g).filter(ends_reading) else {
+        return false;
+    };
+    let line = line_of(g, &syntax);
+    let is_the_same = |e: &&CompileError| e.code().is_none() && line_of(g, e) == line;
+    errs.iter()
+        .find(is_the_same)
+        .or(errs.first())
+        .is_some_and(|e| may_go_on(g, e, true))
 }
 
 /// The error that ended the first go.
@@ -511,12 +552,32 @@ impl G {
     /// Leaves out the bounds that are not met because of something else that is told, or are told already.
     fn leave_out_bounds(&self, all: &mut Vec<CompileError>) {
         let bound = |e: &CompileError| e.has_code("E0277");
-        self.leave_out(all, |e, all| bound(e) && self.is_behind(e, all, &|x| x.msg == e.msg));
+        // Of the fields of a type, or the head of a fn, each condition is looked at once; an impl has several parts.
+        let is_of = |e: &CompileError, word: u32| {
+            let (from, to) = self.declaration(e.tok);
+            let first = (from..to).find(|q| self.item_kw(*q));
+            first.is_some_and(|q| self.tok(q) == kw(word))
+        };
+        let is_impl = |e: &CompileError| is_of(e, s::IMPL);
+        // Each parameter needs a size.
+        let is_parameter = |e: &CompileError| e.msg.starts_with("the size for values of type ") && is_of(e, s::FN);
+        // What a `derive` makes calls something for each field.
+        let is_derived = |e: &CompileError| {
+            let asked = e.more.as_ref().and_then(|more| more.unmet.as_ref()).map(|unmet| unmet.asked);
+            asked.is_some_and(|tr| unless_wrong(|| crate::requires::deriving(self, e.tok, tr)).flatten().is_some())
+        };
+        self.leave_out(all, |e, all| {
+            bound(e)
+                && !is_impl(e)
+                && !is_parameter(e)
+                && !is_derived(e)
+                && self.is_behind(e, all, &|x| x.msg == e.msg && !is_impl(x))
+        });
         let causes = ["E0072", "E0119", "E0184", "E0204", "E0275", "E0391"];
         self.leave_out(all, |e, all| {
             let (from, to) = self.declaration(e.tok);
             let cause = |x: &CompileError| causes.iter().any(|code| x.has_code(code));
-            bound(e) && all.iter().any(|x| (from..to).contains(&x.tok) && cause(x))
+            bound(e) && !is_derived(e) && all.iter().any(|x| (from..to).contains(&x.tok) && cause(x))
         });
         // The default of an associated type does not hold for the trait, and so for no impl.
         let own = self.timpls.slice(self.base.timpls, self.own_timpls().len());
@@ -527,7 +588,15 @@ impl G {
             let of_trait = self.declaration(self.traits[im.tr].tok);
             let of_impl = self.declaration(im.tok);
             let within = |x: &CompileError, place: (u32, u32)| (place.0..place.1).contains(&x.tok) && bound(x);
-            self.leave_out(all, |e, all| within(e, of_impl) && all.iter().any(|x| within(x, of_trait)));
+            // `type Name: Bound = Type`
+            let is_default = |x: &CompileError| {
+                let start = (of_trait.0..x.tok)
+                    .rev()
+                    .find(|q| matches!(self.tok(*q).kind(), k::SEMI | k::LC | k::RC));
+                start.is_some_and(|start| (start..x.tok + 1).any(|q| self.tok(q) == kw(s::TYPE)))
+            };
+            let of_default = |x: &CompileError| within(x, of_trait) && is_default(x);
+            self.leave_out(all, |e, all| within(e, of_impl) && all.iter().any(of_default));
         }
     }
     /// Takes those out of `all` for which `doubtful` holds, which gets all of them, too.
@@ -697,15 +766,63 @@ impl G {
     pub fn original(&self, q: u32) -> u32 {
         self.lenient.gone.lock().unwrap().get(&q).copied().unwrap_or(self.tok(q))
     }
+    /// Finds what `mend_blocks` is to put away, as long as all the text is there.
+    #[cold]
+    pub fn find_broken_blocks(&self) {
+        *self.lenient.not_rust.lock().unwrap() = broken(self).unwrap_or_default();
+    }
+    /// Is token `at` one that `mend_blocks` has put away?
+    pub fn is_put_away(&self, at: u32) -> bool {
+        let all = self.lenient.broken.get();
+        all.is_some_and(|all| all.iter().any(|stretch| (stretch.from..stretch.to).contains(&at)))
+    }
+    /// Tells what is not Rust in the blocks of fns, and puts a value that fits everywhere in the place of the rest of
+    /// each such block. Before any body is read, and behind all declarations.
+    #[cold]
+    pub fn mend_blocks(&self) {
+        // The error that ended the first go may say the same in other words.
+        let first =
+            FIRST.with_borrow(|first| first.as_ref().map(|first| (first.line().to_string(), first.place.clone())));
+        let mut stretches = vec![];
+        let mut places: Vec<String> = vec![];
+        let all: Vec<Broken> = self.lenient.not_rust.lock().unwrap().drain(..).collect();
+        for Broken { error, from, to } in all.into_iter().filter(|broken| is_in_fn(self, broken)) {
+            let told = told_as(self, &error);
+            match first.as_ref().filter(|first| first.0 == told.line()) {
+                Some(first) => places.push(first.1.clone()),
+                None => {
+                    places.push(told.place);
+                    self.keep(error);
+                }
+            }
+            self.put_tokens(from, to, |q| if q + 1 == to { odd::ANYTHING } else { k::SEMI });
+            stretches.push(Stretch { from, to });
+        }
+        self.lenient.broken.get_or_init(|| stretches);
+        self.lenient.of_blocks.get_or_init(|| places);
+    }
+    /// What is put away in the block at `open`.
+    pub fn broken_in(&self, open: u32) -> impl Iterator<Item = Stretch> + '_ {
+        let end = open + self.tok(open).payload();
+        let all = self.lenient.broken.get().into_iter().flatten().copied();
+        all.filter(move |stretch| (open..end).contains(&stretch.from))
+    }
+    /// Is `e` an error of syntax that ends no more than a block?
+    pub fn ends_block(&self, e: &Told) -> bool {
+        self.lenient.of_blocks.get().is_some_and(|places| places.contains(&e.place))
+    }
     /// Replaces the tokens `from..to`.
     #[cold]
     pub fn put_away(&self, from: u32, to: u32) {
+        self.put_tokens(from, to, |q| odd::wrong(to - q));
+    }
+    fn put_tokens(&self, from: u32, to: u32, token: impl Fn(u32) -> u32) {
         assert!(self.lenient.on, "a declaration is changed outside of a lenient go");
         let mut gone = self.lenient.gone.lock().unwrap();
         for q in from..to {
             // SAFETY: a lenient go reads declarations with one thread, and nobody holds a reference to a token.
             gone.entry(q).or_insert(self.tok(q));
-            unsafe { *(self.toks as *mut u32).add(q as usize) = odd::wrong(to - q) };
+            unsafe { *(self.toks as *mut u32).add(q as usize) = token(q) };
         }
     }
     /// What is in the brackets of the attribute behind `first` in which `at` is, from where to where.

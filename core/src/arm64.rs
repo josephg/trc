@@ -1043,15 +1043,16 @@ impl Emit for Cg<Arm64> {
     fn small(&mut self, _: u32, _: u8) {} // whoever passes it has extended it
     fn patch(&mut self, at: usize, t: u32) {
         let d = (t as i32 - at as i32) / 4;
-        let w = self.code.at(at);
-        if *w >> 26 == 5 {
-            *w |= d as u32 & 0x3ff_ffff;
+        let mut w = self.code.word(at);
+        if w >> 26 == 5 {
+            w |= d as u32 & 0x3ff_ffff;
         } else {
             if !(-(1 << 18)..1 << 18).contains(&d) {
                 fail(0, "function too large");
             }
-            *w |= (d as u32 & 0x7_ffff) << 5;
+            w |= (d as u32 & 0x7_ffff) << 5;
         }
+        self.code.put_at(at, w.to_le_bytes());
     }
     fn value(&mut self, g: &G, b: &Ir, i: usize) {
         let mut ins = b.insts[i];

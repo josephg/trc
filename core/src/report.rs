@@ -76,8 +76,11 @@ impl Errors {
         if g.lenient.on {
             errs.extract_if(.., |e| e.has_code("E0046")).for_each(|e| g.keep(e));
         }
+        // An item within the rest of a block that is not Rust is lost with it.
+        errs.retain(|e| !g.is_put_away(e.tok));
         let kept = if g.lenient.on { g.take_kept() } else { vec![] };
         let mut bodies = std::mem::take(&mut *self.bodies.lock().unwrap());
+        bodies.retain(|(_, first)| !g.is_put_away(first.tok));
         // That of an `async fn` was read before the others, to find out what it gives.
         for e in errs.iter().filter(|e| e.has_code("E0599") && e.tok < crate::X0) {
             let f = crate::around::fn_id_around(g, e.tok);
@@ -98,13 +101,21 @@ impl Errors {
         if g.lenient.on {
             leave_out_doubted(g, &mut errs, &kept);
         }
-        // What was found of a body before all is known is told as it was found with that.
-        let is_better_known = |old: &CompileError| {
+        // What was found before all is known is told as it was found with that, in the place of the old one: of a
+        // constant it belongs to the declarations.
+        let mut known = vec![];
+        for old in kept {
             let is_same = |e: &CompileError| e.tok == old.tok && e.code() == old.code();
-            old.code().is_some() && errs.iter().any(is_same)
-        };
-        let kept: Vec<CompileError> = kept.into_iter().filter(|old| !is_better_known(old)).collect();
-        tell_all(g, &errs, &kept)
+            let better = errs.iter().position(|e| old.code().is_some() && is_same(e));
+            match better {
+                None => known.push(old),
+                Some(at) if old.tok < crate::X0 && crate::around::fn_around(g, old.tok).is_none() => {
+                    known.push(errs.remove(at));
+                }
+                Some(_) => {}
+            }
+        }
+        tell_all(g, &errs, &known)
     }
 }
 
@@ -191,6 +202,8 @@ pub struct Told {
     pub next: Vec<Told>,
     /// Is its place known? Else it is the start of the crate.
     pub placed: bool,
+    /// Is it told of a token of the program, and not of one that a macro has made?
+    of_program: bool,
     pub named: Named,
     /// Was it found while a body was read, and not in a declaration?
     pub of_body: bool,
@@ -224,6 +237,30 @@ impl Named {
 impl Told {
     pub fn has(&self, code: &str) -> bool {
         self.code.as_deref() == Some(code)
+    }
+    /// Is it about the text that `format_args!` reads?
+    fn is_of_format(&self) -> bool {
+        let of_format = [
+            "argument never used",
+            "named argument never used",
+            "multiple unused formatting",
+            "redundant argument",
+            "invalid reference to positional",
+            "unknown format trait",
+            "invalid format string",
+            "format argument must be",
+        ];
+        let begins = |begins: &&str| self.msg.starts_with(*begins);
+        self.code.is_none() && (of_format.iter().any(begins) || self.msg.contains(" in format string, but "))
+    }
+    /// Is it the call of a macro none of whose rules fits?
+    fn is_of_rules(&self) -> bool {
+        let begins = ["no rules expected ", "unexpected end of macro invocation"];
+        self.code.is_none() && begins.iter().any(|begins| self.msg.starts_with(begins))
+    }
+    /// The file and the line that it is told of.
+    pub fn line(&self) -> &str {
+        self.place.rsplit_once(':').map_or("", |(line, _)| line)
     }
 }
 
@@ -357,18 +394,17 @@ fn follows(e: &Told, first: &Told) -> bool {
         || signature
 }
 
-/// Leaves out what a lenient go should not have found beside other errors: a text that is not Rust, which rustc would
-/// have told alone, and what has no place.
+/// Leaves out what a lenient go should not have found beside other errors, and what has no place.
 #[cold]
-fn leave_out_doubtful(all: &mut Vec<Told>) {
-    let syntax = |e: &Told| {
-        let begins = ["expected ", "unexpected end", "macro expansion ignores", "macro expansions take too much"];
-        e.code.is_none() && begins.iter().any(|b| e.msg.starts_with(b))
-    };
+fn leave_out_doubtful(g: &G, all: &mut Vec<Told>, first: Option<&Told>) {
     let nowhere = |e: &Told| !e.placed;
     let placed: Vec<String> = all.iter().filter(|e| e.placed).map(|e| e.msg.clone()).collect();
     all.retain(|e| e.placed || !placed.contains(&e.msg));
-    leave_out(all, |e| syntax(e) || nowhere(e));
+    // The text of the program is Rust but for what ends a block, and for what ended the first go. A declaration that is
+    // read without another one may seem not to be.
+    let is_false =
+        |e: &Told| e.of_program && e.code.is_none() && !g.ends_block(e) && crate::mac::syntax::is_of_syntax(&e.msg);
+    leave_out(all, |e| nowhere(e) || is_false(e) && !first.is_some_and(|first| first.place == e.place));
     // What has a code knows better what is wrong at a place.
     let known: Vec<_> = all.iter().filter(|e| e.code.is_some()).map(|e| e.order).collect();
     leave_out(all, |e| e.code.is_none() && known.contains(&e.order));
@@ -405,19 +441,7 @@ fn pass(e: &Told, no_bodies: bool) -> u8 {
     let types = if e.of_body { BODIES } else { TYPES };
     let Some(code) = e.code.as_deref() else {
         let of_macro = ["cannot find macro `", "cannot find derive macro `", "cannot find attribute `"];
-        let of_format = [
-            "argument never used",
-            "named argument never used",
-            "multiple unused formatting",
-            "redundant argument",
-            "invalid reference to positional",
-            "unknown format trait",
-            "invalid format string",
-            "format argument must be",
-        ];
-        let is_of_format = |begins: &&str| e.msg.starts_with(*begins);
-        let is_of_format = of_format.iter().any(is_of_format) || e.msg.contains(" in format string, but ");
-        return if is_of_format || of_macro.iter().any(|begins| e.msg.starts_with(begins)) {
+        return if e.is_of_format() || of_macro.iter().any(|begins| e.msg.starts_with(begins)) {
             MACROS
         } else {
             types
@@ -449,15 +473,23 @@ fn tell_all(g: &G, errs: &[CompileError], declared: &[CompileError]) -> Result<(
     let of_bodies = errs.iter().map(|e| Told { of_body: true, ..told_as(g, e) });
     let mut all: Vec<Told> = of_bodies.chain(declared.iter().map(|e| told_as(g, e))).collect();
     // What ended the first go is told in any case; the place that this go found for it is the better one.
-    if let Some(first) = crate::lenient::take_first() {
-        let known = all.iter().any(|e| e.order == first.order || e.msg == first.msg);
+    let first = crate::lenient::take_first();
+    if let Some(first) = &first {
+        // It has the better words for an error of syntax.
+        if g.ends_block(first) {
+            all.retain(|e| e.code.is_some() || e.line() != first.line());
+        }
+        let is_first = |e: &Told| e.order == first.order || e.msg == first.msg;
+        let known = !g.ends_block(first) && all.iter().any(is_first);
         if all.is_empty() || !known && !g.was_left_out(&first.msg) {
             all.push(first.clone());
         }
-        leave_out(&mut all, |e| follows(e, &first));
+        if !g.ends_block(first) {
+            leave_out(&mut all, |e| follows(e, first));
+        }
         // Nothing is known of the impls then.
         let circle = |e: &Told| e.msg.starts_with("cycle detected when computing whether impls specialize");
-        if circle(&first) {
+        if circle(first) {
             leave_out(&mut all, |e| !circle(e));
         }
     }
@@ -467,7 +499,12 @@ fn tell_all(g: &G, errs: &[CompileError], declared: &[CompileError]) -> Result<(
     leave_out_ours(&mut all);
     leave_one_bound(&mut all);
     if g.lenient.on {
-        leave_out_doubtful(&mut all);
+        leave_out_doubtful(g, &mut all, first.as_ref());
+    }
+    // Behind the macros rustc goes no further then, not even to what is imported.
+    if all.iter().any(Told::is_of_rules) {
+        let is_before = |e: &Told| e.is_of_rules() || e.is_of_format() || g.ends_block(e) || e.has("E0428");
+        all.retain(is_before);
     }
     if all.iter().any(|e| ENDS_TYPES.iter().any(|code| e.has(code))) {
         let bounds: Vec<Told> = declared.iter().filter(|e| e.has_code("E0277")).map(|e| told_as(g, e)).collect();
@@ -510,7 +547,9 @@ fn tell_all(g: &G, errs: &[CompileError], declared: &[CompileError]) -> Result<(
     all.sort_by(|a, b| {
         let by_text =
             |a: &Told, b: &Told| (when(a), &a.msg, &a.place, a.call).cmp(&(when(b), &b.msg, &b.place, b.call));
-        pass(a, no_bodies).cmp(&pass(b, no_bodies)).then_with(|| by_text(a, b))
+        // The text is read before anything else.
+        let pass = |e: &Told| (!g.ends_block(e), pass(e, no_bodies));
+        pass(a).cmp(&pass(b)).then_with(|| by_text(a, b))
     });
     all.dedup_by(|a, b| (a.order, a.call) == (b.order, b.call) && a.msg == b.msg && a.place == b.place);
     // Of many errors the first decides whether one of syntax is told instead.
@@ -613,7 +652,7 @@ pub fn without_main(g: &G) -> CompileError {
     };
     let imported = (0..g.imports.len())
         .map(|i| &g.imports[i])
-        .find(|import| import.module == *g.root && import.name == lex::s::MAIN);
+        .find(|import| import.module == g.root.peek() && import.name == lex::s::MAIN);
     if let Some(import) = imported {
         let mut start = import.tok;
         while g.tok(start - 1) == lex::k::PATH && g.tok(start - 2).kind() != lex::k::GT {
@@ -642,7 +681,7 @@ pub fn without_main(g: &G) -> CompileError {
 pub fn end_of_root(g: &G) -> u32 {
     let named = (0..g.imports.len())
         .map(|i| &g.imports[i])
-        .find(|i| i.module == *g.root && i.name == lex::s::MAIN);
+        .find(|i| i.module == g.root.peek() && i.name == lex::s::MAIN);
     if let Some(i) = named {
         return i.tok;
     }
@@ -675,14 +714,14 @@ pub fn report(g: &G, e: &CompileError) {
     }
 }
 
-/// Is there an error of syntax that is told instead of `e`?
-pub fn syntax_instead(g: &G, e: &CompileError) -> bool {
+/// The error of syntax that is told instead of `e`, if there is one.
+pub fn syntax_instead(g: &G, e: &CompileError) -> Option<CompileError> {
     // What has a code is not one of syntax alone, and does not end anything.
-    mac::syntax::first(g).is_some_and(|s| s.code().is_none() && s.msg != e.msg && goes_first(g, e, &s))
+    mac::syntax::first(g).filter(|s| s.code().is_none() && s.msg != e.msg && goes_first(g, e, s))
 }
 
 /// The file and the line where `e` is told.
-fn line_of(g: &G, e: &CompileError) -> (u32, usize) {
+pub fn line_of(g: &G, e: &CompileError) -> (u32, usize) {
     let mut e = e.clone();
     g.blame(&mut e);
     match e.at {
@@ -704,11 +743,11 @@ fn goes_first(g: &G, e: &CompileError, s: &CompileError) -> bool {
 
 /// The same as `e`, which misses something, by the other parser: only that knows all that may be there. What comes
 /// behind it is told all the same.
-fn in_other_words(g: &G, e: &CompileError) -> Option<CompileError> {
+pub fn in_other_words(g: &G, e: &CompileError) -> Option<CompileError> {
     if e.tok == 0 || e.code().is_some() {
         return None;
     }
-    let misses = |e: &CompileError| e.msg.starts_with("expected ");
+    let misses = |e: &CompileError| mac::syntax::is_of_syntax(&e.msg);
     // What is known as a mistake of its own keeps its words.
     let mut blamed = e.clone();
     g.blame(&mut blamed);
@@ -754,6 +793,7 @@ pub fn told_as(g: &G, e: &CompileError) -> Told {
         turn,
         of_body: false,
         placed: e.tok != 0 || e.at.is_some(),
+        of_program: e.tok < crate::X0,
         named: if e.code().is_some() {
             Named::at(g, e.tok)
         } else {
@@ -818,6 +858,9 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     }
     if let (Some(unmet), Extent::Thing) = (unmet, extent) {
         extent = crate::spans::extent_of_callee(g, start, unmet.asked).unwrap_or(extent);
+        extent = unless_wrong(|| crate::sizeless::extent_of_field(g, start))
+            .flatten()
+            .unwrap_or(extent);
     }
     if let Some(wanted) = e.more.as_ref().and_then(|more| more.wanted.as_ref()) {
         let reasons = crate::around::reasons(g, start, wanted, &label);
@@ -836,24 +879,42 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
         calls = around.unwrap_or_default();
     }
     let of_size = msg.starts_with("the size for values of type `").then(|| g.lang_tr(La::TSIZED));
-    let implementers = unmet.and_then(|unmet| unless_wrong(|| crate::implementers::remark(g, unmet)).flatten());
+    // Where a reference is what was meant nothing else is proposed.
+    let implementers = unmet
+        .filter(|unmet| unmet.borrowed.is_none())
+        .and_then(|unmet| unless_wrong(|| crate::implementers::remark(g, unmet)).flatten());
+    let cast = e.more.as_ref().and_then(|more| more.cast.as_ref()).map(|(from, to)| Remark {
+        level: "note",
+        text: format!("required for the cast from `{from}` to `{to}`"),
+        ..Remark::default()
+    });
     if let Some(tr) = unmet.map(|unmet| unmet.asked).or(of_size) {
         let of_question = unmet
             .map(|unmet| crate::fx::question_mark::reasons(g, start, unmet))
             .unwrap_or_default();
         beside.extend(of_question.0);
         remarks.splice(0..0, of_question.1);
-        let reasons = crate::requires::reasons(g, start, tr, unmet.map_or("", |unmet| &unmet.name));
+        beside.extend(unless_wrong(|| crate::requires::deriving(g, start, tr)).flatten());
+        let argument = unmet.and_then(|unmet| unmet.argument).unwrap_or(start);
+        let reasons = crate::requires::reasons(g, argument, tr, unmet.map_or("", |unmet| &unmet.name));
         beside.extend(reasons.beside);
         let at = remarks.iter().position(|remark| remark.once).unwrap_or(remarks.len());
         let origin = implementers.as_ref().and_then(|remark| crate::implementers::origin(g, remark));
-        let cast = unmet.and_then(|unmet| unmet.cast.as_ref()).map(|(from, to)| Remark {
-            level: "note",
-            text: format!("required for the cast from `{from}` to `{to}`"),
-            ..Remark::default()
-        });
-        remarks.splice(at..at, implementers.into_iter().chain(reasons.remarks).chain(cast));
+        // What an explanation of its own has said already is not said again.
+        let chain = unmet.map_or(vec![], |unmet| unmet.chain.clone()).into_iter();
+        let chain = chain.filter(|note| derived.notes.iter().all(|said| said.text != note.text));
+        let of_bounds = chain.chain(reasons.remarks).chain(cast.clone());
+        remarks.splice(at..at, implementers.into_iter().chain(of_bounds));
         remarks.extend(origin);
+    }
+    if let Some(other) = e.more.as_ref().and_then(|more| more.other_type.as_ref()) {
+        let reasons = crate::requires::reasons_of_type(g, start, other.item);
+        beside.extend(reasons.beside);
+        remarks.splice(0..0, other.note());
+        // Changes come behind all notes.
+        let is_last = |remark: &Remark| remark.once || !remark.ways.is_empty();
+        let at = remarks.iter().position(is_last).unwrap_or(remarks.len());
+        remarks.splice(at..at, reasons.remarks.into_iter().chain(cast));
     }
     let place = match e.at {
         Some((file, start)) if e.spot == 0 => {

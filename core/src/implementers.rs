@@ -86,9 +86,25 @@ pub fn remark(g: &G, unmet: &Unmet) -> Option<Remark> {
     }
     match all.len() {
         0 => None,
-        1 => Some(of_one(g, unmet.tr, &all[0])),
+        1 => Some(with_requirements(g, unmet, of_one(g, unmet.tr, &all[0]))),
         _ => Some(of_several(g, unmet.tr, &all)),
     }
+}
+
+/// `remark` tells of the only impl for a type like that: if it asks for something that the type lacks, that is shown.
+fn with_requirements(g: &G, unmet: &Unmet, mut remark: Remark) -> Remark {
+    let Some(me) = unmet.me.filter(|me| !me.is_local()) else {
+        return remark;
+    };
+    let ask = || crate::fx::with_kept(g, false, |fx| fx.requirements(unmet.tr, me));
+    let lacking = unless_wrong(ask).unwrap_or_default();
+    if !lacking.is_empty() {
+        remark.text = remark
+            .text
+            .replacen("` is implemented for ", "` is conditionally implemented for ", 1);
+        remark.places.extend(lacking);
+    }
+    remark
 }
 
 /// Where an impl that a macro of the library makes is written.
@@ -231,6 +247,13 @@ fn is_well_known(g: &G, of: &Trait) -> bool {
     !g.own(of.tok) && (has("lang") || has("rustc_diagnostic_item"))
 }
 
+impl G {
+    /// An image of a library does not say it, but the place does: that is where the head of the type ends.
+    pub fn is_made_by_derive(&self, im: &TImpl) -> bool {
+        im.is_derived() || matches!(self.tok(im.tok).kind(), k::LC | k::LP | k::SEMI)
+    }
+}
+
 fn implementer(g: &G, im: &TImpl, wanted: &Kind) -> Option<Implementer> {
     let args = g.trargs(im.tr, &im.args).to_vec();
     let me = args[0];
@@ -246,21 +269,22 @@ fn implementer(g: &G, im: &TImpl, wanted: &Kind) -> Option<Implementer> {
             crate::importable::visible_path(g, adt.ty.def(), adt.name)?;
         }
     }
+    let is_derived = g.is_made_by_derive(im);
     // One that a `derive` has made has none.
     let head = (im.tok.saturating_sub(MOST)..=im.tok)
         .rev()
         .find(|q| g.tok(*q) == kw(s::IMPL))
-        .filter(|_| !im.is_derived());
+        .filter(|_| !is_derived);
     let params = head.map_or(vec![], |head| params_of_impl(g, head));
     let named = |ty: Ty| {
         let name = crate::typenames::telling(|| g.tyname(ty));
-        if im.is_derived() {
+        if is_derived {
             return with_names(g, &name, im.tok);
         }
         replace_params(&name, |i| params.get(i).cloned().unwrap_or_else(|| "impl Trait".into()))
     };
     // rustc compares like types without their lifetimes, and names others as they are written.
-    let written = (likeness == Likeness::Other && !im.is_derived()).then(|| {
+    let written = (likeness == Likeness::Other && !is_derived).then(|| {
         let ty = crate::spans::self_type(g, im.tok);
         ty..g.skip_ty(ty)
     });

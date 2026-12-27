@@ -82,16 +82,18 @@ struct Cv {
     within: Within,
     /// A bit for each byte that is not set; of a piece of a pointer the number of its first byte, plus 1.
     un: u8,
+    /// Nobody may write through it: it comes from a `&x` with an `x` in which no cell is. `UNWRITABLE` says so.
+    fixed: bool,
 }
 impl Cv {
     #[inline(always)]
     fn number(v: i64) -> Cv {
-        Cv { v, within: Within::NOTHING, un: 0 }
+        Cv { v, within: Within::NOTHING, un: 0, fixed: false }
     }
     /// A pointer to the start of that.
     #[inline(always)]
     fn start_of(within: Within) -> Cv {
-        Cv { v: 0, within, un: 0 }
+        Cv { v: 0, within, un: 0, fixed: false }
     }
     #[inline(always)]
     fn is_pointer(self) -> bool {
@@ -281,7 +283,7 @@ fn outer<R>(g: &G, f: impl FnOnce() -> R) -> R {
     let held = hold();
     let r = f();
     // Before that is known, types are being laid out that they may need. `all` comes later.
-    if held.is_some() && *g.ready == 3 {
+    if held.is_some() && g.ready.peek() == 3 {
         if ACTIVE.with(|a| a.borrow().is_empty()) {
             settle(g);
         } else {
@@ -407,7 +409,7 @@ fn initial(g: &'static G, c: ConstId, fx: &mut Fx<'static>) -> Option<i64> {
 /// Closure `x` is in const `c` of an image: has that read again, for its IR.
 #[cold]
 pub fn closure(g: &G, c: ConstId, x: CloId) {
-    let g: &'static G = unsafe { &*(g as *const G) };
+    let g: &'static G = g.forever();
     outer(g, || {
         if g.clo_kept(x).is_some() {
             return;
@@ -462,7 +464,7 @@ pub fn eval(g: &G, c: ConstId) {
     g.consts[c].state.set(ValueIs::Evaluating);
     let _shown = Shown(crate::glob::show(false));
     let _asked = Asked(g, c);
-    let g: &'static G = unsafe { &*(g as *const G) };
+    let g: &'static G = g.forever();
     let mut fx = evaluator(g);
     let v = initial(g, c, &mut fx);
     let ty = kc.ty;
@@ -1140,7 +1142,7 @@ pub fn declare(g: &G, c: ConstId) {
     if kc.obj != 0 {
         return;
     }
-    let g: &'static G = unsafe { &*(g as *const G) };
+    let g: &'static G = g.forever();
     let cycle = || fail(kc.tok, format!("cycle while evaluating the type of static `{}`", g.name(kc.name)));
     if kc.state.get() != ValueIs::Unknown {
         cycle()
@@ -1163,7 +1165,7 @@ pub fn type_of(g: &G, c: ConstId) -> Ty {
         let _held = hold();
         let kc = g.consts.at(c);
         if kc.state.get() == ValueIs::Unknown {
-            let g: &'static G = unsafe { &*(g as *const G) };
+            let g: &'static G = g.forever();
             let mut fx = evaluator(g);
             // `ty` is still NONE, unless it was read before: then other threads may be looking at it
             g.consts[c].state.set(ValueIs::Evaluating);
@@ -1223,12 +1225,12 @@ pub fn anon128(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool) ->
 fn anon_obj(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool, num: bool) -> (Option<i64>, u32, u32) {
     let _none = crate::pre::Reading::none();
     let _shown = Shown(crate::glob::show(false));
-    let g: &'static G = unsafe { &*(g as *const G) };
+    let g: &'static G = g.forever();
     let mut fx = evaluator(g);
     let mut p1 = p;
     let v = twice(&mut fx, |fx| {
         fx.reset();
-        if module < *g.root {
+        if module < g.root.peek() {
             fx.drops_on();
         }
         (fx.p, fx.module, fx.cmode, fx.kctx, fx.inner) = (p, module, true, true, true);
@@ -1433,7 +1435,7 @@ pub fn early_sig(g: &G, f: FnId) {
         fail(g.fns[f].sig, format!("cycle detected when computing the signature of `{}`", g.name(g.fns[f].name)));
     }
     BUSY.with(|b| b.borrow_mut().push(f));
-    let g: &'static G = unsafe { &*(g as *const G) };
+    let g: &'static G = g.forever();
     let mut fx = evaluator(g);
     crate::image::within(g, g.fns[f].module, || crate::decls::sig_batch(g, &mut fx, f.run(1), false));
     BUSY.with(|b| b.borrow_mut().pop());
@@ -1476,7 +1478,7 @@ fn read_fields(g: &G, adt: AdtId) {
         cyclic(g, &a);
     }
     x.state = FieldsAre::Reading;
-    let g: &'static G = unsafe { &*(g as *const G) };
+    let g: &'static G = g.forever();
     let mut fx = evaluator(g);
     // Those of all variants, in one range of `G::fields`. Others may be read in between.
     let mut l: Vec<Field> = vec![];
@@ -1734,7 +1736,7 @@ pub fn build(g: &G, c: ConstId) {
         g.consts[c].state.set(ValueIs::Known);
         return;
     }
-    let g: &'static G = unsafe { &*(g as *const G) };
+    let g: &'static G = g.forever();
     let mut fx = evaluator(g);
     let mut has = false;
     twice(&mut fx, |fx| {
@@ -1876,7 +1878,7 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
                 if let Some(i) = g.kmap.find(h, eq) {
                     return i;
                 }
-                let g: &'static G = unsafe { &*(g as *const G) };
+                let g: &'static G = g.forever();
                 let mut fx = evaluator(g);
                 let _none = crate::pre::Reading::none();
                 fx.whole_tree(ty, args);
@@ -2337,7 +2339,9 @@ impl Vm<'_> {
                     un |= 1 << (i - at);
                 }
             }
-            rel = o.reloc(at).map(|r| Cv { within: Within::object(r.1), v: r.2 as i64, un: 0 });
+            rel = o
+                .reloc(at)
+                .map(|r| Cv { within: Within::object(r.1), v: r.2 as i64, un: 0, fixed: false });
             part = {
                 let i = o.relocs.partition_point(|r| r.0 as usize + pw <= at);
                 o.relocs.get(i).is_some_and(|r| (r.0 as usize) < at + n)
@@ -2374,6 +2378,7 @@ impl Vm<'_> {
             v: wrap(i64::from_le_bytes(x), n.trailing_zeros() as u8 | (signed as u8) << 2),
             within: Within::NOTHING,
             un,
+            fixed: false,
         }
     }
     /// The scalar of type `ty` and kind `k` at `p + off`. A `MaybeUninit` may be a piece of a pointer, a number not.
@@ -2397,7 +2402,12 @@ impl Vm<'_> {
                     .relocs
                     .get(o.relocs.partition_point(|r| r.0 as usize + pw <= at))
                     .filter(|r| r.0 as usize <= at)?;
-                Some(Cv { within: Within::object(r.1), v: r.2 as i64, un: (at - r.0 as usize) as u8 + 1 })
+                Some(Cv {
+                    within: Within::object(r.1),
+                    v: r.2 as i64,
+                    un: (at - r.0 as usize) as u8 + 1,
+                    fixed: false,
+                })
             } else {
                 self.mem[p.within.as_own()?].piece(at, pw)
             }
@@ -2448,6 +2458,9 @@ impl Vm<'_> {
     fn room(&mut self, p: Cv, off: usize, n: usize) -> (&mut Mem, usize) {
         if p.un != 0 {
             self.unset(p);
+        }
+        if p.fixed {
+            self.bad("writing through a pointer that was derived from a shared (immutable) reference");
         }
         let Some(i) = p.within.as_own() else {
             self.bad(if p.is_pointer() {
@@ -2625,7 +2638,7 @@ impl Vm<'_> {
         if let Some(c) = self.codes.get(&(f, args)) {
             return c.clone();
         }
-        let g: &'static G = unsafe { &*(self.g as *const G) };
+        let g: &'static G = self.g.forever();
         if f.is_closure() {
             let x = &g.clos[f.expect_closure()];
             if !x.konst && !routine(g, x.tok) {
@@ -2671,7 +2684,7 @@ impl Vm<'_> {
                 if let Some(k) = known(wide) {
                     return k;
                 }
-                if !*g.sigs {
+                if !g.sigs.peek() {
                     early_sig(g, f);
                 }
                 if let Some(owner) = crate::project::other_owner(g, f) {
@@ -2902,8 +2915,8 @@ impl Vm<'_> {
                                 continue;
                             }
                             op::WADD if x.is_pointer() != y.is_pointer() && x.un | y.un == 0 => {
-                                let within = if x.is_pointer() { x.within } else { y.within };
-                                tmp[pc] = Cv { v: x.v.wrapping_add(y.v), within, un: 0 };
+                                let p = if x.is_pointer() { x } else { y };
+                                tmp[pc] = Cv { v: x.v.wrapping_add(y.v), ..p };
                                 pc += 1;
                                 continue;
                             }
@@ -3126,6 +3139,7 @@ impl Vm<'_> {
                     let (p, n) = (num!(i.a), num!(i.b).v);
                     self.within(p, if g.pw == 4 { n as i32 as i64 } else { n }, g.layout(ty).size as i64);
                 }
+                op::NOP if i.x == UNWRITABLE => tmp[ri(i.a)].fixed = true,
                 op::LABEL | op::NOP | op::HIDE | op::INITP | op::MOVEP | op::VARP => {}
                 op::DSET => {
                     let l = if i.b == 0 {

@@ -1381,7 +1381,7 @@ impl Fx<'_> {
             self.reset_drops();
         }
         // Variables are not to be seen in here, macros are.
-        let mac = *g.nsym;
+        let mac = g.nsym.peek();
         let mark = self.undo.len();
         let mut hid: Vec<(u32, u32)> = vec![];
         for i in 0..mark {

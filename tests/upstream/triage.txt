@@ -43,7 +43,6 @@ feature-gates: feature-gate-forget-trait
 lint: clashing-extern-fn invalid_value
 lint_helper_namespace: resolve_as_macro#unregistered
 macros/metavar-expressions: dollar-dollar-has-correct-behavior
-never_type/fallback_change: try-block-never-type-fallback
 nll: trait-associated-constant
 on-unimplemented: malformed-diagnostic-filters#lint_deny
 pattern: complexity_limit
@@ -143,7 +142,7 @@ borrowck/alias-liveness: rpit-hide-lifetime-for-swap#edition2015
 closures: closure-to-fn-pointer-lifetime-error
 coercion: subtyping-inhibits-deref-coercion
 error-codes: E0227 E0308-2
-generic-associated-types: issue-78113-lifetime-mismatch-dyn-trait-box missing_lifetime_const
+generic-associated-types: issue-78113-lifetime-mismatch-dyn-trait-box
 higher-ranked: higher-ranked-lifetime-equality nested-binder-cmp-fn-sig-print
 higher-ranked/leak-check: candidate-from-env-universe-err-project#current
 higher-ranked/subtype: hr-subtype#bound_a_b_ret_a_vs_bound_a_ret_a hr-subtype#bound_a_vs_free_x hr-subtype#bound_inv_a_b_vs_bound_inv_a
@@ -151,7 +150,7 @@ higher-ranked/trait-bounds: hrtb-doesnt-borrow-self-1 hrtb-doesnt-borrow-self-2 
 impl-trait: defining-use-captured-non-universal-region#infer defining-use-captured-non-universal-region#statik nested-rpit-hrtb-2 region-escape-via-bound
 impl-trait/in-trait: cannot-capture-intersection do-not-imply-from-trait-impl gat-outlives unconstrained-lt
 impl-trait/member-constraints: min-choice-reject-ambiguous nested-impl-trait-fail
-impl-trait/precise-capturing: bad-lifetimes capture-parent-arg rpitit rpitit-captures-more-method-lifetimes rpitit-impl-captures-too-much
+impl-trait/precise-capturing: capture-parent-arg rpitit rpitit-captures-more-method-lifetimes rpitit-impl-captures-too-much
 impl-trait/rpit: early_bound#current non-defining-use-lifetimes#current
 implied-bounds: impl-implied-bounds-compatibility-unnormalized issue-100690 overflow
 lifetimes: conflicting-bounds#current elided-lifetime-mismatch-in-self-type explicit-self-lifetime-mismatch implicit-lifetime-in-assoc-type-projection lifetime-mismatch-between-trait-and-impl trait-impl-mismatch-elided-lifetime-issue-65866
@@ -237,7 +236,6 @@ where-clauses: higher-ranked-fn-type#quiet
 
 [later const-ub] undefined behaviour in a constant that rustc sees and we do not: writes through a `&`, addresses of temporaries that are gone, a vtable read as something else
 consts: dangling-zst-ice-issue-126393 interior-mut-const-via-union issue-79690
-consts/const-eval: ub-write-through-immutable
 statics: extern-static-promotion-rejected
 
 [later vain-bounds] a bound on a type without parameters that does not hold, as `where &'a [u8]: Trait`: rustc takes it for granted there and makes no code
@@ -252,7 +250,6 @@ async-await/async-closures: type-name
 attributes: key-value-expansion-scope
 backtrace: dylib-dep
 cfg: cfg-eval-derive-invalid-reparse-no-ice
-coherence: orphan-check-projections-not-covering#classic
 derives: derive-deadlock
 editions: edition-raw-pointer-method-2018 nested-macro-rules-edition#e2021
 iterators: rangefrom-overflow-2crates
@@ -274,7 +271,7 @@ wf: wf-trait-associated-type-region
 allocator: two-allocators3
 asm: normalize-offsets-for-crlf
 associated-type-bounds: overlaping-bound-suggestion
-associated-types: associated-types-unsized hr-associated-type-bound-object hr-associated-type-bound-param-2 issue-20005 issue-38821 issue-54108#current
+associated-types: associated-types-unsized hr-associated-type-bound-object hr-associated-type-bound-param-2 issue-20005 issue-38821
 async-await: issue-86507
 async-await/async-closures: kind-due-to-rpit
 cfg: cfg_false_no_std-2
@@ -356,13 +353,13 @@ suggestions: incorrect-variant-literal
 abi: invalid-self-parameter-type-56806#next
 any: any_static#next
 associated-type-bounds: cant-see-copy-bound-from-child-rigid#next
-associated-types: associated-types-match-despite-generic issue-54108#next
+associated-types: associated-types-match-despite-generic
 async-await: inference_var_self_argument#next
 cast: ptr-to-trait-obj-different-regions-id-trait#next
 closures/deduce-signature: obligation-with-leaking-placeholders#next
 codegen/normalization-overflow: recursion-issue-92004#next
 coercion/fudge-inference: expectated-input-not-satisfying-fn-bounds-issue-149881#next fn-ret-trait-object-propagated-to-inputs-issue-149379-2#next fn-ret-trait-object-propagated-to-inputs-issue-149379-3#next
-coherence: indirect-impl-for-trait-obj-coherence#next orphan-check-projections-not-covering#next
+coherence: indirect-impl-for-trait-obj-coherence#next
 coherence/dyn-trait-overlap: pr-review-132289-1#next pr-review-132289-2#next size_of-assumes-sized-115435#next
 consts: const_cmp_type_id
 coroutine: delayed-obligations-emit#next
@@ -498,7 +495,6 @@ feature-gates: feature-gate-f32_from_f16 issue-43106-gating-of-builtin-attrs sta
 ffi-attrs: ffi_const
 field_representing_types: incoherent-impl#old offset#old traits#old
 fn: fn-ptr-trait-run
-functions-closures: trivial-clone-closure
 lifetimes: issue-76168-hr-outlives-3
 linkage-attr: linkage1
 lint: enable-unstable-lib-feature lint-forbid-internal-unsafe lint-strict-provenance-fuzzy-casts lint-strict-provenance-lossy-casts lint-strict-provenance-macro-casts register-tool-lint runtime-symbols-unix

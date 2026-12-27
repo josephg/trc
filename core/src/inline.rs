@@ -782,7 +782,7 @@ impl Inl {
                     return Some(k);
                 }
                 // Code of a project is the same whichever program is the first to need it.
-                if g.win.no == 0 && f >= g.base.fns && f < *g.dfn0 {
+                if g.win.no == 0 && f >= g.base.fns && f < g.dfn0.peek() {
                     return None;
                 }
                 let fx = self.first.get_or_insert_with(|| crate::fx::Fx::new(g));
@@ -856,7 +856,7 @@ impl Inl {
         }
         let hinted = |f: FnId| g.fns[f].inl & HINT_ != 0;
         if f.as_fn()
-            .is_none_or(|f| g.win.no != 0 || f < g.base.fns || f >= *g.dfn0 || hinted(f.into()))
+            .is_none_or(|f| g.win.no != 0 || f < g.base.fns || f >= g.dfn0.peek() || hinted(f.into()))
         {
             let h = if g.pw != 4 {
                 HINTED

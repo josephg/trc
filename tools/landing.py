@@ -168,7 +168,7 @@ def full(args):
 
 
 def main_folder_and_freebsd(landed, _):
-    build = ["cargo", "build", "--release", "--offline", "--manifest-path", "core/Cargo.toml"]
+    build = ["cargo", "build", "--release", "--locked", "--manifest-path", "core/Cargo.toml"]
     passed, lines = logged(landed, "main", batch.in_slot(build), batch.ROOT)
     machine = batch.local("freebsd")
     if not passed or not machine:

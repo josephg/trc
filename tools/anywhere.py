@@ -8,7 +8,7 @@ A benchmark (--bench) goes to simbox as long as that answers, so that leaf is th
 from one machine can be compared, so a comparison is one job, and results name the machine. Tests, builds and landings go to leaf: it is faster, and has
 more cores and memory. Only if jobs wait longer than 15 minutes there, and simbox has no benchmark, one goes to simbox.
 That is so while there is no file ~/src/derust/target/tests-welcome on simbox. With it, tests, also those before a landing, go to where they begin sooner, and to
-simbox if both are alike; only the landing itself (--first) stays on leaf, and what can wait (--fill: fuzzers, rounds) is always for simbox. What is lost with simbox then begins again on leaf, if the script can do that.
+simbox if both are alike; only the landing itself (--first) stays on leaf, and what can wait (--fill: fuzzers, rounds) goes where no test or build waits. What is lost with simbox then begins again on leaf, if the script can do that.
 simbox belongs to somebody who may need it at any time: a job that is lost with it ends with exit code 75 (`LOST`).
 ON=NAME (or --on NAME) gives it to one machine: there and nowhere else. If that does not answer, this waits, for ever or --wait SECONDS, and says so.
 Whoever goes on with older numbers must name their machine. DERUST_HOST=NAME is the same for scripts; `auto` or nothing asks."""
@@ -43,10 +43,15 @@ def wait(state):
     return max(middle([job["start"] - job["arrived"] for job in begun]), middle([state["now"] - job["arrived"] for job in tests(state["waiting"])]))
 
 
+def waits_anyway(job):
+    """Fuzzers and rounds: they make way for tests."""
+    return (job.get("note") or "").startswith(("later", "a round"))
+
+
 def until(state, kind):
     """Minutes until a test of nine cores begins there, a guess: at once if there is room, else as long as others wait, but for one before a landing only its own kind counts."""
     room = state["cores"] - state["used"]
-    tests = [job for job in state["waiting"] if job["kind"] in ("busy", "build") and job.get("note") != "later"]
+    tests = [job for job in state["waiting"] if job["kind"] in ("busy", "build") and not waits_anyway(job)]
     ahead = [job for job in tests if job.get("note") == "goes first"] if kind == "before" else tests
     if room >= 9 and not ahead:
         return 0
@@ -75,7 +80,11 @@ def choose(kind="test"):
     if kind == "first":
         return "leaf", "a landing goes first in the line there"
     if simbox.get("welcome") and kind == "fill":
-        return "simbox", "what can wait goes there for now"
+        line = lambda state: sum(job["kind"] in ("busy", "build") and not waits_anyway(job) for job in state["waiting"])
+        room = lambda state: state["cores"] * 3 / 4 - state["used"]
+        # Where nobody waits and there is room; else where fewer wait.
+        name, state = min((("simbox", simbox), ("leaf", leaf)), key=lambda x: (line(x[1]) > 0 or room(x[1]) < 4, line(x[1])))
+        return name, f"{line(state)} tests and builds wait there, {state['used']} of {state['cores']} cores are given out"
     if simbox.get("welcome"):
         here, there = until(leaf, kind), until(simbox, kind)
         return ("leaf" if here < there else "simbox"), f"it begins there sooner: some {here:.0f} min on leaf, {there:.0f} on simbox"

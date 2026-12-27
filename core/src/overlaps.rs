@@ -174,7 +174,8 @@ fn negative(g: &'static G, fx: &mut Fx, i: TImplId) {
         }
     };
     // Core has `impl<T: ?Sized> !Clone for &mut T`.
-    if a.tr <= CLONE && mods(a.args) != 0 && (a.tr == CLONE || g.deref(a.args).0 != MUTREF) && !g.in_core(*g.root) {
+    if a.tr <= CLONE && mods(a.args) != 0 && (a.tr == CLONE || g.deref(a.args).0 != MUTREF) && !g.in_core(g.root.peek())
+    {
         conflict(&a, None);
     }
     for j in g.all(&g.timpls) {

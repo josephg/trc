@@ -51,7 +51,7 @@ def main():
     images = tempfile.mkdtemp(prefix="maccheck.", dir=batch.STATE_DIR)
     own_images = dict(os.environ, DERUST_CACHE=images)
     try:
-        build = ["cargo", "build", "--release", "--offline", "--manifest-path", "core/Cargo.toml"]
+        build = ["cargo", "build", "--release", "--locked", "--manifest-path", "core/Cargo.toml"]
         if not run_step("build", build, tree, os.environ) or not run_step("images", [compiler, "--make-std"], tree, own_images):
             return 1
         results = [run_step(name, command, tree, own_images if own else os.environ) for name, command, own in steps(compiler)]

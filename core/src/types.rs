@@ -677,8 +677,8 @@ impl G {
                         self.intern(Tk::Proj(it, a))
                     }
                 } else if self.hasp(a)
-                    || *self.ready == 1 && self.hasj(a)
-                    || *self.ready == 0 && !self.metadata(it) && !(it < self.base.atys && self.of_base(a))
+                    || self.ready.peek() == 1 && self.hasj(a)
+                    || self.ready.peek() == 0 && !self.metadata(it) && !(it < self.base.atys && self.of_base(a))
                 {
                     self.intern(Tk::Proj(it, a))
                 } else {

@@ -3,12 +3,16 @@ use crate::{attr, glob::*, lex::*, mac::*};
 
 /// The module that the path of a `pub(in ..)` or `pub(super)` at `q` in module `m` names: one of those around it.
 pub fn within(g: &G, m: u32, mut q: u32) -> u32 {
-    if g.tok(q) == kw(s::SUPER) && g.tok(q + 1) != k::PATH && g.real(m) != *g.root {
+    if g.tok(q) == kw(s::SUPER) && g.tok(q + 1) != k::PATH && g.real(m) != g.root.peek() {
         return g.real(g.modules[g.real(m) as usize].parent);
     }
     let mut up = vec![g.real(m)];
-    while *up.last().unwrap() != *g.root {
+    while *up.last().unwrap() != g.root.peek() {
         up.push(g.real(g.modules[*up.last().unwrap() as usize].parent));
+    }
+    // `pub(in ::a)`: until 2018 that begins at the root, too.
+    if g.e15.0 && g.tok(q) == k::PATH {
+        q += 1;
     }
     let mut i = match g.tok(q).payload() {
         s::CRATE => up.len() - 1,
@@ -64,7 +68,7 @@ pub fn within_check(g: &G) {
     // Where the traits may be implemented is also a path.
     if g.feat(IMPLR) {
         for t in g.own_traits() {
-            may_impl(g, &g.traits[t], *g.root);
+            may_impl(g, &g.traits[t], g.root.peek());
         }
     }
 }
@@ -90,7 +94,7 @@ pub fn may_impl(g: &G, t: &Trait, m: u32) -> bool {
     }
     a += 1;
     let of = if g.tok(a) == kw(s::CRATE) || g.is_root(g.tok(a)) {
-        *g.root
+        g.root.peek()
     } else {
         within(g, t.module, a + (g.tok(a) == kw(s::IN)) as u32)
     };
@@ -141,7 +145,7 @@ pub fn vis_at(g: &G, m: u32, q: &mut u32) -> u32 {
     // `pub (T)` in a tuple struct is not a restriction.
     let (a, one) = (*q + 1, t.payload() == 2);
     let r = match g.tok(a) {
-        x if (x == kw(s::CRATE) || g.is_root(x)) && one => *g.root,
+        x if (x == kw(s::CRATE) || g.is_root(x)) && one => g.root.peek(),
         x if x == kw(s::SELF) && one => g.real(m),
         x if x == kw(s::SUPER) && one => within(g, m, a),
         x if x == kw(s::IN) => within(g, m, a + 1),
@@ -153,7 +157,7 @@ pub fn vis_at(g: &G, m: u32, q: &mut u32) -> u32 {
 /// Where the constructor of a tuple or unit struct is visible: where the struct and all of its fields are.
 pub fn ctor_vis(g: &G, a: &Adt) -> u32 {
     let mut v = if a.der & attr::OPEN != 0 {
-        g.narrower(a.vis, *g.root)
+        g.narrower(a.vis, g.root.peek())
     } else {
         a.vis
     };

@@ -1010,3 +1010,6 @@ impl From<ConstId> for LinkedBits {
         LinkedBits(Self::STATIC | c.0)
     }
 }
+crate::plain_keys! {
+    Def: u32;
+}

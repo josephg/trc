@@ -506,6 +506,66 @@ impl Fx<'_> {
         e.with_code(code)
     }
 
+    /// `e`, that a type is not known, where a trait is asked for that several impls could give: rustc says that first.
+    #[cold]
+    pub fn with_open_trait(&mut self, e: CompileError) -> CompileError {
+        let g = self.g;
+        let is_plain = e.code().is_none_or(|code| code == "E0282");
+        if !is_plain || !self.is_at_end() {
+            return e;
+        }
+        let is_open = |ob: &&Ob| {
+            let tr = ob.tr.as_trait().filter(|tr| self.tells_types(*tr));
+            tr.is_some() && self.unsolved_in(self.norm(ob.args, false)).is_some()
+        };
+        let Some(asked) = self.pending.iter().find(is_open).copied() else {
+            return e;
+        };
+        let (tr, args) = (asked.tr.expect_trait(), self.norm(asked.args, false));
+        let me = self.trself(tr, args);
+        let what =
+            format!("{}: {}{}", self.tn(me), g.trimmed_path(mkdef(d::TRAIT, tr.bits())), self.trargs_text(tr, args));
+        let fitting = self.impls_that_fit(tr, args);
+        // Of an operator what it gives is asked for: `<f64 as Mul<_>>::Output == f64`.
+        let operators = ["Add", "Sub", "Mul", "Div", "Rem", "BitAnd", "BitOr", "BitXor", "Shl", "Shr"];
+        let is_operator = g.in_lib(g.traits[tr].module) && operators.contains(&g.name(g.traits[tr].name));
+        let e = e.with_code(if is_operator { 284 } else { 283 });
+        // rustc lists them if there are not too many, and something of the types is known.
+        let is_known = g.traits[tr].np > 1 || !self.is_unsolved(me);
+        let own: Vec<Labelled> = fitting
+            .iter()
+            .filter(|im| g.own(im.tok))
+            .map(|im| Labelled {
+                tok: crate::attr::head_of(g, im.tok),
+                extent: Extent::Definition,
+                label: String::new(),
+            })
+            .collect();
+        let has_places = own.len() == fitting.len();
+        if (2..10).contains(&fitting.len()) && is_known && has_places {
+            let text = format!("multiple `impl`s satisfying `{what}` found");
+            let primaries = own.len();
+            return e.remark(Remark { level: "note", text, places: own, primaries, ..Remark::default() });
+        }
+        e
+    }
+    /// The impls of `tr` whose heads could be meant by `args`, in which types may be unknown.
+    #[cold]
+    fn impls_that_fit(&mut self, tr: TraitId, args: Ty) -> Vec<TImpl> {
+        let g = self.g;
+        let head = self.head(self.trself(tr, args));
+        let mut fitting = vec![];
+        for head in std::iter::once(head).chain((head != ANY).then_some(ANY)) {
+            let mut impls = g.impls_for(tr, head, || None);
+            while let Some((_, im)) = impls.next(g) {
+                if !im.neg && self.tried(|fx| fx.told_by_head(&im, args).is_some()) {
+                    fitting.push(im);
+                }
+            }
+        }
+        fitting.sort_by_key(|im| im.tok);
+        fitting
+    }
     /// Was all of the body read when nothing told the type?
     fn is_at_end(&self) -> bool {
         let g = self.g;

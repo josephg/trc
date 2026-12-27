@@ -2013,7 +2013,7 @@ impl Fx<'_> {
                 }
             })
             .collect();
-        let (strict, mut ghost, mut ghosts) = (*self.g.strict, false, Vec::<u32>::new());
+        let (strict, mut ghost, mut ghosts) = (self.g.strict.peek(), false, Vec::<u32>::new());
         let b = &mut self.b;
         let mut inner = vec![false; np];
         for q in 0..np {

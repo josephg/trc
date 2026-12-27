@@ -91,6 +91,7 @@ mod jitter;
 mod jobs;
 mod json;
 mod keys;
+mod keywords;
 mod known;
 mod labels;
 mod layout;
@@ -118,10 +119,12 @@ mod objs;
 mod opt;
 mod opts;
 mod order;
+mod other_type;
 mod outlive;
 mod par;
 mod placeholders;
 mod places;
+mod plain;
 mod pm;
 mod pre;
 mod realstd;
@@ -226,7 +229,7 @@ fn main() {
                 };
             }
             opts::end_of_report();
-            util::end(internal::tell(c))
+            std::process::exit(internal::tell(c))
         })
         .unwrap()
         .join()
@@ -260,12 +263,13 @@ pub fn prelude_of(g: &G, edition: &str) {
         }
     }
     // It says `no_std` and brings in its own.
-    if std == mkdef(d::MOD, *g.root) {
+    if std == mkdef(d::MOD, g.root.peek()) {
         g.mac.feats.fetch_and(!mac::NOSTD, Relaxed);
     }
-    *g.prel.get_mut() = if g.feat(mac::NOSTD) { &g.prelc } else { &g.prels }[edition_ix(edition)];
+    g.prel
+        .put(if g.feat(mac::NOSTD) { &g.prelc } else { &g.prels }[edition_ix(edition)]);
     let p = g.prelc[3];
-    *g.intrm.get_mut() = if p == 0 { NONE } else { m(g.core.0, "intrinsics") };
+    g.intrm.put(if p == 0 { NONE } else { m(g.core.0, "intrinsics") });
 }
 
 /// `--library`: this crate is a part of the real library (alloc, std, or what they stand on), which may do what others

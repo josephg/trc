@@ -22,7 +22,7 @@ HERE = os.path.abspath("target/realcost")
 CARGO_HOME = os.path.abspath("target/cargo-home")
 ACCOUNT = "docs/CREEP.md"
 MOST = 1.6  # times the least of them; that of quick.py, without LTO, needs 1.3 times what a PGO build does. tools/creep.py finds the small steps
-LATE = 5  # rows of the account
+LATE = 5  # rows of the account that have the number
 RUNS = 3
 
 
@@ -92,8 +92,9 @@ def least_of_late(path):
     with open(path) as f:
         rows = [[x.strip() for x in line.strip("|\n ").split("|")] for line in f if line.startswith("|")]
     end = next((i for i, row in enumerate(rows) if i > 0 and row[0] == "Date"), len(rows))
-    late = rows[max(end - LATE, 2):end]
-    return {name: min(float(row[i]) for row in late if row[i] != "-") for i, name in enumerate(rows[0]) if name.endswith(" M")}
+    # Not every row has these numbers: a landing without them has a `-`.
+    measured = {name: [float(row[i]) for row in rows[2:end] if len(row) > i and row[i] != "-"][-LATE:] for i, name in enumerate(rows[0]) if name.endswith(" M")}
+    return {name: min(numbers) for name, numbers in measured.items() if numbers}
 
 
 def main():
@@ -104,8 +105,14 @@ def main():
     os.environ.pop("DERUST_STRICT", None)
     shutil.copytree("tests/bigtree", f"{HERE}/bigtree", dirs_exist_ok=True)
     known = least_of_late(ACCOUNT)
+    if not any(f"{crate} M" in known for crate in CRATES):
+        print(f"NOT RUN: realcost: the first table of {ACCOUNT} has no numbers of {', '.join(CRATES)} to compare with")
+        return 0
     bad = 0
     for crate, call in zip(CRATES, calls(compiler, "alone")):
+        if f"{crate} M" not in known:
+            print(f"NOT RUN: realcost: {ACCOUNT} has no number of {crate} to compare with")
+            continue
         before, now = known[f"{crate} M"], instructions(*call)
         grew = now > MOST * before
         bad += grew

@@ -132,6 +132,8 @@ pub const HARG: u16 = 1; // hints 1..=8: argument register; HLOC + n: local n
 pub const HLOC: u16 = 16;
 // of a NOP that only `ceval` looks at: `a` plus `b` elements of type `ty` must stay in the object
 pub const WITHIN: u16 = 0x57a9;
+// the same: nobody may write through the pointer that `a`, a `TMP`, is from here on
+pub const UNWRITABLE: u16 = 0x57aa;
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -1300,7 +1302,7 @@ impl<'a> Ir<'a> {
     #[cold]
     #[inline(never)]
     pub fn required(&self, g: &crate::glob::G) {
-        if *g.strict {
+        if g.strict.peek() {
             crate::mention::note(g, self);
         }
         let mut on = false;
