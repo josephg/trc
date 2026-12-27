@@ -757,7 +757,7 @@ pub fn dep_body<'g>(g: &'g G, f: FnId, fx: &mut fx::Fx<'g>) -> &'static ir::Kept
         }
         // One with hidden types is read as its own crate does, so that these are the same for all.
         if g.fns[f].opaques.is_some() {
-            let g: &'static G = unsafe { &*(g as *const G) };
+            let g: &'static G = g.forever();
             let fx: &mut fx::Fx<'static> = unsafe { std::mem::transmute(&mut *fx) };
             if let Err(e) = own_body(g, f, fx) {
                 fx.anew();
@@ -779,7 +779,7 @@ impl G {
     #[cold]
     #[inline(never)]
     fn wide_clo(&self, f: FnId, n: u32, fx: &mut Option<fx::Fx<'static>>) -> (CloId, &'static ir::Kept) {
-        let g: &'static G = unsafe { &*(self as *const G) };
+        let g: &'static G = self.forever();
         let now = || g.wclos.lock().unwrap().get(&(f, n)).copied();
         if let Some(c) = now().or_else(|| g.made([pre::WCLO, f.bits(), n, 0]).map(CloId::at)) {
             if let Some(k) = g.clo_kept(c).or_else(|| g.old_ir(pre::CLOIR, c.bits())) {
@@ -837,7 +837,7 @@ impl G {
         if let Some(k) = self.old_ir(pre::CLOIR, c.bits()) {
             return Some(k);
         }
-        let g: &'static G = unsafe { &*(self as *const G) };
+        let g: &'static G = self.forever();
         if let CloIn::Const(within) = x.within.get() {
             ceval::closure(self, within, c);
             return self.clo_kept(c);
@@ -876,7 +876,7 @@ pub fn seen(g: &G) -> bool {
 }
 
 pub fn ask_body(g: &G, f: FnId) {
-    let g: &'static G = unsafe { &*(g as *const G) };
+    let g: &'static G = g.forever();
     fx::with_kept(g, true, |fx| {
         dep_body(g, f, fx);
     });
@@ -935,7 +935,7 @@ pub fn own_body(g: &'static G, f: FnId, fx: &mut fx::Fx) -> Result<(), CompileEr
 /// Sees to it that `AType::hid` is there for opaque type `it` of this crate, for a constant or the size of a type.
 #[cold]
 pub fn ask_own(g: &G, it: ATyId) {
-    let g: &'static G = unsafe { &*(g as *const G) };
+    let g: &'static G = g.forever();
     let x = g.atys[it].clone();
     // Of another crate: only what a constant defines, the fns are asked in `reveal`.
     if g.atys[it].hid.get().is_some() || it < g.base.atys && x.of.get() != Giver::Alias {

@@ -1068,7 +1068,7 @@ pub fn with_kept<R>(g: &G, body: bool, f: impl FnOnce(&mut Fx<'static>) -> R) ->
             [const { std::cell::RefCell::new(vec![]) }; 2]
         };
     }
-    let g: &'static G = unsafe { &*(g as *const G) };
+    let g: &'static G = g.forever();
     // In a project a thread reads for one crate after the other: it keeps those for a few.
     const FEW: usize = 6;
     let mut fx = KEPT

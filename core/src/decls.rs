@@ -87,7 +87,7 @@ fn late_signatures(g: &'static G, fx: &mut Fx, late: Vec<FnId>) {
 
 /// Resolves supertraits and other bounds of trait `i`, and those on its associated types.
 pub fn trait_bounds(g: &G, i: TraitId) {
-    let g: &'static G = unsafe { &*(g as *const G) };
+    let g: &'static G = g.forever();
     let t = *g.traits.at(i);
     if t.state != BoundsAre::Unread {
         return;

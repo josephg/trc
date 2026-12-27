@@ -970,6 +970,8 @@ impl Obj {
 pub type Gathered = std::sync::Arc<(Vec<Bound>, Vec<u32>)>;
 
 pub struct G {
+    /// Itself, see `forever`.
+    pub this: ToldRef<G>,
     // ---- What is compiled, and for what: options and the target.
     pub path: String,
     pub opt: crate::opt::Opt,
@@ -1410,6 +1412,17 @@ unsafe impl Sync for G {}
 unsafe impl Send for G {}
 
 impl G {
+    /// It is never given back while someone uses it, so it can be used for as long as the process runs.
+    #[inline]
+    pub fn forever(&self) -> &'static G {
+        self.this.get().expect("told by `in_place`")
+    }
+    /// All that a compilation knows, in its place for good.
+    pub fn in_place(self) -> &'static G {
+        let g: &'static G = Box::leak(Box::new(self));
+        g.this.set(g);
+        g
+    }
     #[inline]
     pub fn tok(&self, i: u32) -> u32 {
         unsafe { *self.toks.add(i as usize) }

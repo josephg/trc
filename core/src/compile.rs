@@ -559,6 +559,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
     let (pw, pk) = (1u32 << target.lg, 8 | target.lg);
     static GS: AtomicUsize = AtomicUsize::new(1);
     let mut g = G {
+        this: ToldRef::new(None),
         id: GS.fetch_add(1, Relaxed),
         win: job.win,
         sees: Phase::new(if job.win.no == 0 {
@@ -811,7 +812,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
     if let Some(old) = job.prev {
         project::tables(old, &mut g);
     }
-    Box::leak(Box::new(g))
+    g.in_place()
 }
 
 /// The symbols that are there before the text is read.
