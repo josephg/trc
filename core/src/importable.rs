@@ -259,7 +259,7 @@ fn keyword(g: &G, item: u32) -> u32 {
 /// Where `def` is defined. None if its text is not known.
 pub fn place_of(g: &G, def: Def, label: String) -> Option<Labelled> {
     let def = if dk(def) == d::CTOR {
-        mkdef(d::TYPE, g.adts[AdtId::of(def)].ty.bits())
+        g.adts[AdtId::of(def)].ty.def()
     } else {
         def
     };
@@ -476,7 +476,7 @@ fn of_module(g: &G, def: Def) -> Option<u32> {
     let i = di(def);
     Some(match dk(def) {
         d::MOD => g.modules[i].parent,
-        d::TYPE => g.adt(Ty::at(i as u32))?.module,
+        d::TYPE => g.adt(def.ty())?.module,
         d::CTOR => g.adts[AdtId::of(def)].module,
         d::ALIAS => g.aliases[AliasId::of(def)].module,
         d::TRAIT => g.traits[TraitId::new(i)].module,

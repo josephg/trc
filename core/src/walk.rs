@@ -1115,6 +1115,7 @@ impl<'g> Collect<'g> {
         } else {
             Def::NONE
         };
+        // In a piece a type has the number of its struct or enum: see `enter::Base::name`.
         self.define(name, mkdef(d::TYPE, id.bits()), ctor, h.vis, h.at);
         self.o.hc |= h.flags & 3 == 1 << COPY.bits();
         self.o.adts.push(a);

@@ -8605,7 +8605,7 @@ impl<'g> Fx<'g> {
                 return self.g.adts[a].ty.def();
             }
         }
-        mkdef(d::TYPE, t.bits())
+        t.def()
     }
     /// The same for a type that may be open; none if it has no definition.
     fn nominal(&mut self, t: Ty) -> Option<Def> {
@@ -15704,7 +15704,7 @@ impl<'g> Fx<'g> {
             return None;
         }
         let derefs = self.derefs(a);
-        let path = g.trimmed_path(mkdef(d::TYPE, a.ty.bits()));
+        let path = g.trimmed_path(a.ty.def());
         (!derefs).then(|| format!("{path}<{}>", crate::wording::param_names(g, a.gt | a.lt).join(", ")))
     }
     /// Method `name` of `x`, which `e` derefs to and which has none itself.

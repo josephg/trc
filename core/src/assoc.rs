@@ -57,9 +57,9 @@ impl G {
     /// Associated type `it` of concrete trait reference `args`, if there is an impl.
     pub fn try_proj(&self, it: ATyId, args: Ty) -> Option<Ty> {
         let p = self.intern(Tk::Proj(it, args));
-        let r = self.appoff.read(p); // memoised here, + 1
-        if r != 0 {
-            return Some(self.known(Ty::at(r - 1)));
+        // Memoised here.
+        if let Some(r) = Maybe::of_bits(self.appoff.read(p)).get() {
+            return Some(self.known(r));
         }
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
         let (tr, whole) = (self.trait_of(it), args);

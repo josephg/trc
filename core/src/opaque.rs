@@ -1052,7 +1052,10 @@ pub fn check(g: &G, fx: &mut Fx) {
     }
     for it in g.own_atys() {
         let x = g.atys[it];
-        if !x.of.is_opaque() || x.hid == 0 || x.stands == StandsBits::ALIAS && x.w0 == 0 && !g.hasp(Ty::at(x.hid - 1)) {
+        let Some(hidden) = x.hidden_type().filter(|_| x.of.is_opaque()) else {
+            continue;
+        };
+        if x.stands == StandsBits::ALIAS && x.w0 == 0 && !g.hasp(hidden) {
             continue;
         }
         let (b0, nb) = match x.stands.get() {
@@ -1069,7 +1072,7 @@ pub fn check(g: &G, fx: &mut Fx) {
         let id: Vec<Ty> = (0..t::params()).map(|i| Ty::param(i)).collect();
         // Of a closure: what the fn that it is in asks for. It is checked there that it meets the bounds.
         let mut l = vec![];
-        g.closures_in(Ty::at(x.hid - 1), &mut l);
+        g.closures_in(hidden, &mut l);
         for (c, a) in &l {
             let Some(f) = g.clos[*c].own.get() else {
                 continue;

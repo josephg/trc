@@ -852,7 +852,7 @@ impl Fx<'_> {
         for (i, part) in parts.iter().enumerate() {
             if let Some(tree) = types.get(i) {
                 let object = match adt.filter(|_| self.object_of(*part).is_some()) {
-                    Some(_) => self.object_of_part(mkdef(d::TYPE, t.bits()), i as u32, own),
+                    Some(_) => self.object_of_part(t.def(), i as u32, own),
                     None => within,
                 };
                 self.lay(*part, tree, scope, object, w, out)?;

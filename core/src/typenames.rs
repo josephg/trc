@@ -190,7 +190,7 @@ impl G {
                 d::VARIANT => self.variants[di(made)].adt,
                 _ => AdtId::of(made),
             };
-            let owner = turbofish(&self.trimmed_path(mkdef(d::TYPE, self.adts[adt].ty.bits())), args);
+            let owner = turbofish(&self.trimmed_path(self.adts[adt].ty.def()), args);
             return if dk(made) == d::VARIANT {
                 format!("{owner}::{name}")
             } else {

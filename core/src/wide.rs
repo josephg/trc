@@ -11,13 +11,12 @@ use soft::is_soft;
 pub const W: Ty = t::U64;
 #[inline(always)]
 pub const fn is_wide(t: Ty) -> bool {
-    t.bits() < 32 && (1 << t::I128.bits() | 1 << t::U128.bits() | 1 << t::F128.bits()) >> t.bits() & 1 != 0
+    matches!(t, t::I128 | t::U128 | t::F128)
 }
 /// These, or `f16`: a variable that turns out to stand for one starts the fn again.
 #[inline(always)]
 pub const fn is_odd(t: Ty) -> bool {
-    t.bits() < 32
-        && (1 << t::I128.bits() | 1 << t::U128.bits() | 1 << t::F128.bits() | 1 << t::F16.bits()) >> t.bits() & 1 != 0
+    matches!(t, t::I128 | t::U128 | t::F128 | t::F16)
 }
 /// Folds an operation; `None` if it would panic. `sg`: signed.
 pub fn fold128(o: u8, a: u128, b: u128, sg: bool) -> Option<u128> {
