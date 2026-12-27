@@ -355,6 +355,8 @@ pub struct Codes {
     list: AtomicUsize,
     n: AtomicUsize,
     sealed: Vec<std::sync::atomic::AtomicBool>,
+    /// Is the code of the image there, which is the first?
+    begun: std::sync::Once,
 }
 const BUFFERS: usize = 1 << 16;
 impl Default for Codes {
@@ -363,6 +365,7 @@ impl Default for Codes {
             list: AtomicUsize::new(0),
             n: AtomicUsize::new(0),
             sealed: (0..BUFFERS).map(|_| Default::default()).collect(),
+            begun: std::sync::Once::new(),
         }
     }
 }
@@ -377,6 +380,10 @@ impl Codes {
             Ok(_) => new as *mut C,
             Err(p) => p as *mut C,
         }
+    }
+    /// `first` puts the code of the image there, once, before anybody asks for a place.
+    pub fn begin(&self, first: impl FnOnce()) {
+        self.begun.call_once(first);
     }
     /// The place of a buffer that is begun now.
     pub fn place(&self) -> usize {
