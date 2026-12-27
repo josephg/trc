@@ -77,7 +77,7 @@ pub enum Tk {
     Param(u32),
     App(u32, u32, u32),
     Proj(u32, Ty),
-    FnDef(u32, Ty),
+    FnDef(FnId, Ty),
     FnPtr(Ty, Ty),
     Closure(u32, Ty),
     Val(Ty, u32, u32),
@@ -150,7 +150,7 @@ impl G {
                     Tk::Array(e, n) => (self.gp(e & BASE) | if n >= LEN { self.gp(n & BASE) } else { 0 }) & 225,
                     Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.gp(e & BASE) & 225,
                     // What `impl Trait` in the result of a fn is, is known late, as what a closure is.
-                    Tk::FnDef(f, e) => self.gp(e & BASE) & 225 | ((self.fns[f as usize].opaques != 0) as u8) << 6,
+                    Tk::FnDef(f, e) => self.gp(e & BASE) & 225 | ((self.fns[f].opaques != 0) as u8) << 6,
                     Tk::Proj(i, e) => self.gp(e & BASE) & 193 | if self.opaque(i) { 33 } else { 32 },
                     Tk::Closure(_, e) => self.gp(e & BASE) & 161 | 64,
                     _ => 0,

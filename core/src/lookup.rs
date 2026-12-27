@@ -83,14 +83,14 @@ impl G {
                 && l.iter().any(|x| self.syms.occurs(self.name(x.1)))
     }
     /// The fn `core::m::name`.
-    pub fn core_fn_at(&self, m: &str, name: &str) -> Option<u32> {
+    pub fn core_fn_at(&self, m: &str, name: &str) -> Option<FnId> {
         let m = self.names.get(self.core.0, self.syms.find(m)?).ty;
         let f = if dk(m) == d::MOD {
             self.names.get(di(m) as u32, self.syms.find(name)?).val
         } else {
             0
         };
-        (dk(f) == d::FN).then(|| di(f) as u32)
+        (dk(f) == d::FN).then(|| FnId::of(f))
     }
     pub fn is_visible(&self, vis: u32, mut from: u32) -> bool {
         while from != vis {
@@ -881,7 +881,7 @@ impl G {
     }
     /// The real core's trait `GlobalAlloc`, and its fn for the `k`th of those that alloc declares, see `attr::connect`.
     #[cold]
-    pub fn galloc_fn(&self, k: u32) -> Option<(TraitId, u32)> {
+    pub fn galloc_fn(&self, k: u32) -> Option<(TraitId, FnId)> {
         let m = self.lookup(self.core.0, self.syms.find("alloc")?, 0);
         let t = if dk(m) == d::MOD {
             self.lookup(di(m) as u32, self.syms.find("GlobalAlloc")?, 0)
@@ -893,6 +893,6 @@ impl G {
         }
         let id = TraitId::at(di(t) as u32);
         let (n, tr) = (self.syms.find(["alloc", "dealloc", "realloc", "alloc_zeroed"][k as usize])?, &self.traits[id]);
-        Some((id, (tr.f0..tr.f0 + tr.nf).find(|&f| self.fns[f as usize].name == n)?))
+        Some((id, (tr.f0.run(tr.nf)).find(|&f| self.fns[f].name == n)?))
     }
 }
