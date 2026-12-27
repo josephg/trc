@@ -1157,7 +1157,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
         near
     });
     for s in marks {
-        let (at, b) = part(g.syms.blocks as *const u8, s);
+        let (at, b) = part(g.syms.blocks.as_ptr() as *const u8, s);
         l.push((BLOCKS as u32, at, b));
     }
     // Tokens that are not from macros have none: all zero, as memory is anyhow.
@@ -1912,7 +1912,7 @@ impl Image {
             g.src.as_ptr() as *mut u8,
             g.toks as *mut u8,
             unsafe { g.toks.add(crate::lex::XMAX) } as *mut u8,
-            g.syms.blocks as *mut u8,
+            g.syms.blocks.as_ptr() as *mut u8,
         ]);
         for (m, s) in self.laid().into_iter().filter(|x| which(x.1.region as usize)) {
             let (p, n) = (unsafe { to[s.region as usize].add(s.at as usize) }, s.len as usize);

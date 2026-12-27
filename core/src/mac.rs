@@ -5900,15 +5900,14 @@ pub fn decl(g: &G, p: u32) -> (u32, u32, u32) {
 
 /// Lexes the macros of `core` behind the source: `src` is the source, `end` the end of the space for its text, `out`
 /// where the tokens go. Returns the number of tokens.
-pub fn lex_prelude(src: *const u8, end: usize, out: *mut u32, syms: &Syms) -> usize {
+pub fn lex_prelude(src: *const u8, end: usize, out: &mut [u32], syms: &Syms) -> usize {
     let all = unsafe {
         std::ptr::copy_nonoverlapping(PRELUDE.as_ptr(), (src as *mut u8).add(end), PRELUDE.len());
         std::slice::from_raw_parts(src, end + PRELUDE.len() + 128)
     };
     let n = lex(all, end, end + PRELUDE.len(), out, syms, None, None).unwrap_or_else(|e| panic!("prelude: {}", e.1));
     assert!(n < PTOKS);
-    for i in 0..n {
-        let t = unsafe { &mut *out.add(i) };
+    for t in &mut out[..n] {
         if *t == odd::TILDE {
             *t = odd::TRAP;
         }
@@ -6671,7 +6670,7 @@ impl G {
         }
         // The block of word `i`, whose place within it is that of the block at `c.s`.
         let at = |i: usize| {
-            let m = unsafe { *self.syms.blocks.add(i) };
+            let m = self.syms.blocks[i].load(Relaxed);
             let b = (i << 6) + (c.s & 63);
             (m, m << 6 >> 6, b + (m >> 26) as usize)
         };
@@ -6680,8 +6679,8 @@ impl G {
         let bad = |p: usize| crate::lex::word(self.src[p - 1]) && matches!(self.src[p], b'"' | b'\'' | b'#' | 128..);
         // Those count too, but are no place to begin: only the text tells, so it is asked at the end and not at each
         // step.
-        let n = |i: usize| unsafe { *self.syms.blocks.add(i) << 6 >> 6 };
-        let is = |i: &usize| unsafe { *self.syms.blocks.add(*i) != 0 };
+        let n = |i: usize| self.syms.blocks[i].load(Relaxed) << 6 >> 6;
+        let is = |i: &usize| self.syms.blocks[*i].load(Relaxed) != 0;
         let (mut a, mut b) = (lo, hi + 1);
         // From one place to the next it is mostly not far, in either direction.
         let (m, mut step, mut up) = (near.get(), 0, false);
@@ -6752,12 +6751,12 @@ impl G {
     fn positions(&self, c: &crate::load::Cut, mut s: usize, e: usize, pos: &mut Vec<u32>) {
         // As its own edition has it.
         let strict = Some(self.crate_at(c.base).edition.as_str() >= "2021");
-        let mut buf: Vec<u32> = Vec::with_capacity(e - s + 130);
+        let mut buf = vec![0; e - s + 130];
         while let Err(LexErr(at, m)) = lex(
             &self.src[..c.file.e + PAD],
             s,
             e,
-            buf.as_mut_ptr(),
+            &mut buf,
             &self.syms,
             Some(pos),
             Some(&mut Loose { strict, ..Default::default() }),
@@ -6846,12 +6845,7 @@ impl G {
     /// Where the lexer has put the token at `q`, if it was told to keep that, or 0.
     #[inline]
     fn put(&self, q: u32) -> usize {
-        let l = self.syms.places.1;
-        if l.is_null() || q >= X0 {
-            0
-        } else {
-            unsafe { *l.add(q as usize) as usize }
-        }
+        self.syms.places.1.get(q as usize).map_or(0, |at| at.load(Relaxed) as usize)
     }
     /// How many characters are in this part of the text.
     fn chars(&self, a: usize, b: usize) -> usize {

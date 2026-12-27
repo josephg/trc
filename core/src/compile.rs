@@ -25,7 +25,7 @@ use crate::{
     subt,
     util::{self, *},
 };
-use std::sync::atomic::{AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -794,7 +794,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         unwind: o.unwind || plan.making && target.unwinds(),
         unwinds: o.target.unwinds(),
         aborts: o.aborts,
-        unwind_fns: [const { std::sync::atomic::AtomicU32::new(NONE) }; 4],
+        unwind_fns: [const { AtomicU32::new(NONE) }; 4],
         rt: o.routines,
         report: NONE.into(),
         lax: Default::default(),
@@ -818,9 +818,12 @@ fn symbols(g: &G, job: &Job) {
     g.syms.get_mut().text_at(&g.mac.text.0, g.src, o.edition.as_str() >= "2021");
     g.syms.get_mut().e15 = o.edition == "2015";
     g.syms.get_mut().e24 = o.edition == "2024";
-    g.syms.get_mut().blocks = unsafe { g.toks.add(2 * lex::XMAX) } as *mut u32;
+    // SAFETY: there `globals` has reserved so many behind the tokens, all 0, and nobody else has them.
+    g.syms.get_mut().blocks = unsafe {
+        std::slice::from_raw_parts(g.toks.add(2 * lex::XMAX) as *const AtomicU32, load::MADE + mac::TEXT >> 6)
+    };
     if g.lines && job.prev.is_none() {
-        g.syms.get_mut().places = (g.toks as *mut u32, util::reserve(X0 as usize * 4) as *mut u32);
+        g.syms.get_mut().places = (g.toks as usize, util::rows(X0 as usize));
     }
     if let Some(old) = job.prev {
         // All write where the tokens of their own text and expansions are.
@@ -1086,7 +1089,9 @@ fn declare(g: &'static G, job: &Job, chunks: Vec<collect::Chunk>) {
         }
         if !*g.mac.core {
             let p = X0 as usize - mac::PTOKS;
-            let n = mac::lex_prelude(g.src.as_ptr(), load::MADE, unsafe { g.toks.add(p) as *mut u32 }, &g.syms);
+            // SAFETY: this is the room for them, see `in_prelude`, and nobody reads it yet.
+            let out = unsafe { std::slice::from_raw_parts_mut(g.toks.add(p) as *mut u32, mac::PTOKS) };
+            let n = mac::lex_prelude(g.src.as_ptr(), load::MADE, out, &g.syms);
             mac::prelude(g, p as u32, n as u32);
         }
     }

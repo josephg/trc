@@ -1416,11 +1416,11 @@ fn memory(g: &G) {
     if !g.sources.is_null() {
         out.push((page(*g.sources as usize, (end - X0 as usize) * 4), "sources".into()));
     }
-    if !g.syms.places.1.is_null() {
-        out.push((page(g.syms.places.1 as usize, X0 as usize * 4), "places".into()));
+    if !g.syms.places.1.is_empty() {
+        out.push((page(g.syms.places.1.as_ptr() as usize, X0 as usize * 4), "places".into()));
     }
     out.push((page(g.src.as_ptr() as usize, load::MADE), "text".into()));
-    out.push((page(g.syms.blocks as usize, load::MADE / 16), "blocks".into()));
+    out.push((page(g.syms.blocks.as_ptr() as usize, load::MADE / 16), "blocks".into()));
     out.sort();
     let known: usize = out.iter().map(|x| x.0).sum();
     eprintln!("memory: {} MB, of these known {} MB; {} mappings", all >> 10, known >> 10, l.len());

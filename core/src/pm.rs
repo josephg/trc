@@ -1090,7 +1090,7 @@ fn literal(g: &G, t: &str) -> Result<Vec<u32>, String> {
 fn lexed(g: &G, t: &str, edition: &str) -> Result<(Vec<u32>, Vec<u32>), String> {
     // Nobody writes behind it, where the lexer may look.
     let at = g.new_room(t);
-    let (mut b, mut pos) = (Vec::with_capacity(2 * t.len() + 130), vec![]);
+    let (mut b, mut pos) = (vec![0; 2 * t.len() + 130], vec![]);
     let mut loose = Loose {
         strict: (!edition.is_empty()).then_some(edition >= "2021"),
         docs: true,
@@ -1100,7 +1100,7 @@ fn lexed(g: &G, t: &str, edition: &str) -> Result<(Vec<u32>, Vec<u32>), String> 
         &g.src[..(at + t.len() + 128).min(g.src.len())],
         at,
         at + t.len(),
-        b.as_mut_ptr(),
+        &mut b,
         &g.syms,
         Some(&mut pos),
         Some(&mut loose),
@@ -1112,9 +1112,7 @@ fn lexed(g: &G, t: &str, edition: &str) -> Result<(Vec<u32>, Vec<u32>), String> 
             e.1.into()
         }
     })?;
-    unsafe {
-        b.set_len(n);
-    }
+    b.truncate(n);
     let guarded = |i: usize| b[i] == k::HASH && matches!(g.src[pos[i] as usize + 1], b'"' | b'#');
     if edition >= "2024" && (0..n).any(guarded) {
         return Err("invalid string literal: reserved since edition 2024".into());

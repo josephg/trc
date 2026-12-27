@@ -199,10 +199,10 @@ pub struct Syms {
     /// Edition 2024, where `'gen` is none.
     pub e24: bool,
     /// For each 64 bytes of source what tells which token is where, see `lex1`.
-    pub blocks: *mut u32,
+    pub blocks: &'static [AtomicU32],
     /// With `-g`: the tokens of the program, and for each of those where it is in the source, or 0 if it is in that of
     /// an image. Else null.
-    pub places: (*const u32, *mut u32),
+    pub places: (usize, &'static [AtomicU32]),
 }
 #[repr(C, align(16))]
 struct Slot {
@@ -305,8 +305,8 @@ impl Syms {
             strict: true,
             e24: false,
             e15: false,
-            blocks: std::ptr::null_mut(),
-            places: (std::ptr::null(), std::ptr::null_mut()),
+            blocks: &[],
+            places: (0, &[]),
         };
         t
     }
@@ -700,22 +700,22 @@ pub fn lex(
     src: &[u8],
     begin: usize,
     end: usize,
-    out: *mut u32,
+    out: &mut [u32],
     syms: &Syms,
     pos: Option<&mut Vec<u32>>,
     loose: Option<&mut Loose>,
 ) -> Result<usize, LexErr> {
-    let nth = (out as usize).wrapping_sub(syms.places.0 as usize) / 4;
+    let nth = (out.as_ptr() as usize).wrapping_sub(syms.places.0) / 4;
     let r = if pos.is_some() {
-        lex1::<true, false>(src, begin, end, out, syms, pos, std::ptr::null_mut(), loose)
-    } else if !syms.places.1.is_null() && nth < crate::load::X0 as usize {
-        lex1::<false, true>(src, begin, end, out, syms, None, unsafe { syms.places.1.add(nth) }, loose)
+        lex1::<true, false>(src, begin, end, out, syms, pos, &[], loose)
+    } else if nth < syms.places.1.len() {
+        lex1::<false, true>(src, begin, end, out, syms, None, &syms.places.1[nth..], loose)
     } else {
-        lex1::<false, false>(src, begin, end, out, syms, None, std::ptr::null_mut(), loose)
+        lex1::<false, false>(src, begin, end, out, syms, None, &[], loose)
     };
     if syms.e15 {
         if let Ok(n) = r {
-            unkey(unsafe { std::slice::from_raw_parts_mut(out, n) }, syms);
+            unkey(&mut out[..n], syms);
         }
     }
     r
@@ -932,10 +932,10 @@ fn lex1<const POS: bool, const AT: bool>(
     src: &[u8],
     begin: usize,
     end: usize,
-    out: *mut u32,
+    out: &mut [u32],
     syms: &Syms,
     mut pos: Option<&mut Vec<u32>>,
-    places: *mut u32,
+    places: &[AtomicU32],
     mut loose: Option<&mut Loose>,
 ) -> Result<usize, LexErr> {
     let mut n = 0usize;
@@ -949,16 +949,14 @@ fn lex1<const POS: bool, const AT: bool>(
     macro_rules! push {
         ($t:expr, $s:expr) => {{
             let t = $t;
-            unsafe { *out.add(n) = t };
+            out[n] = t;
             if POS {
                 if let Some(v) = &mut pos {
                     v.push($s as u32)
                 }
             }
             if AT {
-                unsafe {
-                    *places.add(n) = $s as u32;
-                }
+                places[n].store($s as u32, Relaxed);
             }
             n += 1;
         }};
@@ -989,15 +987,10 @@ fn lex1<const POS: bool, const AT: bool>(
     // The name right before a quote or `#`, if it is not the suffix of another literal.
     macro_rules! before {
         ($st:expr) => {
-            if n > 0 && unsafe { *out.add(n - 1) } == odd::SUFFIX {
+            if n > 0 && out[n - 1] == odd::SUFFIX {
                 None
             } else {
-                prefix(
-                    src,
-                    begin,
-                    $st,
-                    n > 2 && unsafe { *out.add(n - 3) == odd::SUFFIX && *out.add(n - 2) == k::HASH },
-                )
+                prefix(src, begin, $st, n > 2 && out[n - 3] == odd::SUFFIX && out[n - 2] == k::HASH)
             }
         };
     }
@@ -1009,7 +1002,7 @@ fn lex1<const POS: bool, const AT: bool>(
     macro_rules! stale {
         () => {
             if about.0 < n {
-                let next = unsafe { *out.add(about.0) };
+                let next = out[about.0];
                 if next == k::SEMI {
                     return Err(LexErr(about.1, NOTHING));
                 }
@@ -1025,8 +1018,8 @@ fn lex1<const POS: bool, const AT: bool>(
         let inside = docs || mac.is_some_and(|mac| mac.is_open(&open)); // never if `about.0 == n`
         // Mostly: behind another one, or before an item, a field or a statement. A CR in it: see `load::text`.
         let usual = at!($s + 2) != b'!'
-            && (about.0 == n || !inside && (l == 0 || unsafe { *out.add(open[l - 1] as usize) } == k::LC)
-                && (n == 0 || DOC_AFTER >> (unsafe { *out.add(n - 1) } & 63) & 1 != 0))
+            && (about.0 == n || !inside && (l == 0 || out[open[l - 1] as usize] == k::LC)
+                && (n == 0 || DOC_AFTER >> (out[n - 1] & 63) & 1 != 0))
                     && !(POS && src[$s..e].contains(&b'\r'));
         let m =
             if usual { NONE } else { doc(src, begin, ($s, $s + 3, e), out, n,
@@ -1034,22 +1027,20 @@ fn lex1<const POS: bool, const AT: bool>(
                     syms)? };
                         if m == NONE { stale!(); about = (n, $s); } else {
                             if POS { if let Some(v) = &mut pos { v.extend((0..m).map(|_| $s as u32)); } }
-                                if AT { for i in n..n + m { unsafe { *places.add(i) = $s as u32; } } } n += m; } }}; }
+                                if AT { for i in n..n + m { places[i].store($s as u32, Relaxed); } } n += m; } }}; }
     let mut base = begin;
     let mut b;
     // Notes for `G::offset` how many tokens are before the block at `base`, but for the first one, and above that where
     // in it the next can start. Blocks within comments and literals have 0. Two stretches of source never have the same
     // word.
-    let marks = if POS { std::ptr::null_mut() } else { syms.blocks };
+    let marks = if POS { &[][..] } else { syms.blocks };
     macro_rules! mark {
         ($from:expr) => {
             mark!($from, 0)
         };
         ($from:expr, $more:expr) => {
-            if !marks.is_null() && base != begin && base < end {
-                unsafe {
-                    *marks.add(base >> 6) = (n + $more) as u32 | (($from).max(base) - base << 26) as u32;
-                }
+            if !marks.is_empty() && base != begin && base < end {
+                marks[base >> 6].store((n + $more) as u32 | (($from).max(base) - base << 26) as u32, Relaxed);
             }
         };
     }
@@ -1160,10 +1151,8 @@ fn lex1<const POS: bool, const AT: bool>(
                 let (f, kind) = number(src, st)?;
                 push!(tok(kind, syms.intern(key_of(src, st, f - st), st as u32)), st);
                 // `e` can be within the number.
-                if off + len >= 64 && !marks.is_null() {
-                    unsafe {
-                        *marks.add(base >> 6) = 0;
-                    }
+                if off + len >= 64 && !marks.is_empty() {
+                    marks[base >> 6].store(0, Relaxed);
                 }
                 if f != e {
                     tail = f;
@@ -1194,10 +1183,10 @@ fn lex1<const POS: bool, const AT: bool>(
                 let Some(o) = open.pop() else {
                     return Err(LexErr(st, UNMATCHED));
                 };
-                let ot = unsafe { &mut *out.add(o as usize) };
+                let ot = &mut out[o as usize];
                 if *ot != k::$o {
                     open.push(o);
-                    let kinds = open.iter().map(|o| unsafe { *out.add(*o as usize) } & 63).collect();
+                    let kinds = open.iter().map(|o| out[*o as usize] & 63).collect();
                     return Err(wrong_bracket(src, st, end, kinds));
                 }
                 if about.0 == n {
@@ -1433,10 +1422,7 @@ fn lex1<const POS: bool, const AT: bool>(
                         if d == b'=' {
                             two!(k::NE)
                         } else {
-                            if n > 0
-                                && unsafe { *out.add(n - 1) } & 63 == k::IDENT
-                                && !mac.is_some_and(|mac| mac.is_open(&open))
-                            {
+                            if n > 0 && out[n - 1] & 63 == k::IDENT && !mac.is_some_and(|mac| mac.is_open(&open)) {
                                 mac = Some(Called { depth: open.len(), bang: n as u32 });
                             }
                             bang(out, n, syms, loose.is_some() || !open.is_empty());
@@ -1494,11 +1480,9 @@ fn lex1<const POS: bool, const AT: bool>(
         let at = pos.map_or(end, |v| v[o as usize] as usize);
         return Err(LexErr(at, "unclosed bracket"));
     }
-    unsafe {
-        *out.add(n) = k::EOF;
-        if AT {
-            *places.add(n) = end as u32;
-        }
+    out[n] = k::EOF;
+    if AT {
+        places[n].store(end as u32, Relaxed);
     }
     Ok(n)
 }
@@ -1506,11 +1490,11 @@ fn lex1<const POS: bool, const AT: bool>(
 /// Notes that the last token is directly before a `!`.
 #[cold]
 #[inline(never)]
-fn bang(out: *mut u32, n: usize, syms: &Syms, inside: bool) {
+fn bang(out: &mut [u32], n: usize, syms: &Syms, inside: bool) {
     if n == 0 {
         return;
     }
-    let t = unsafe { &mut *out.add(n - 1) };
+    let t = &mut out[n - 1];
     if *t & 63 != k::IDENT {
         return;
     }
@@ -1877,7 +1861,7 @@ fn doc(
     src: &[u8],
     begin: usize,
     (st, s, e): (usize, usize, usize),
-    out: *mut u32,
+    out: &mut [u32],
     n: usize,
     inside: Option<usize>,
     open: &[u32],
@@ -1888,7 +1872,6 @@ fn doc(
             return Err(LexErr(p, "bare CR not allowed in doc-comment"));
         }
     }
-    let t = |i: usize| if i < n { unsafe { *out.add(i) } } else { 0 };
     let inner = src[st + 2] == b'!';
     if let Some(room) = inside {
         // There is room for a token per byte, and `room` more.
@@ -1897,7 +1880,7 @@ fn doc(
         }
         let mut m = n;
         let mut push = |t: u32| {
-            unsafe { *out.add(m) = t };
+            out[m] = t;
             m += 1;
         };
         push(k::HASH);
@@ -1911,6 +1894,7 @@ fn doc(
         push(k::RB);
         return Ok(m - n);
     }
+    let t = |i: usize| if i < n { out[i] } else { 0 };
     let prev = if n > 0 { t(n - 1).kind() } else { k::EOF };
     // Is the `{` at `o` that of a type with fields or variants?
     let adt = |o: usize| {
