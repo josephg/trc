@@ -399,8 +399,8 @@ struct Call {
     words: Vec<String>,
 }
 
-fn calls(path: &str, world: bool) -> Vec<Call> {
-    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+fn calls(path: &str, world: bool) -> Result<Vec<Call>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("couldn't read the plan `{path}`: {e}"))?;
     // What one call says of directories holds for all: the paths in them are unlike anyway.
     let mut dirs = std::mem::take(&mut *image::DIRS.lock().unwrap());
     let l = text
@@ -416,7 +416,7 @@ fn calls(path: &str, world: bool) -> Vec<Call> {
         })
         .collect();
     *image::DIRS.lock().unwrap() = dirs;
-    l
+    Ok(l)
 }
 fn call<'a>(mut parts: impl Iterator<Item = &'a str>, world: bool) -> Call {
     let (mut kind, mut needs) = (Kind::Lib, vec![]);
@@ -692,7 +692,13 @@ pub fn sees(no: u16) -> Sees {
 
 /// Reads all libraries of the file, and compiles the program `o` with them.
 pub fn run(path: &str, o: &opts::Opts, world: bool) -> i32 {
-    let mut all = calls(path, world);
+    let mut all = match calls(path, world) {
+        Ok(all) => all,
+        Err(e) => {
+            opts::error(&e, "");
+            return 1;
+        }
+    };
     let start = std::time::Instant::now();
     let own = Call {
         o: o.clone(),
