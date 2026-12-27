@@ -21,10 +21,11 @@ import re
 import subprocess
 import sys
 
+import anywhere
 import bigtree
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HOST = os.environ.get("DERUST_HOST", "leaf")
+HOST = os.environ.get("ON") or os.environ.get("DERUST_HOST", "leaf")  # a series keeps its machine: the old rows are from leaf
 ACCOUNT = "docs/CREEP.md"
 LOCKS = "tests/creep"  # the crates of the whole programs
 SOURCE_HOST = "leaf"  # tools/apps.py has fetched the crates there
@@ -117,12 +118,16 @@ def row(path, commit, note, numbers):
 
 
 def main():
+    global HOST
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("commit", nargs="?", default="HEAD")
     parser.add_argument("base", nargs="?", default="main")
     parser.add_argument("-n", type=int, default=15, metavar="RUNS")
     parser.add_argument("--note", metavar="TEXT")
+    parser.add_argument("--on", choices=("leaf", "simbox"), help="only there (leaf); rows of different machines cannot be compared")
+    parser.add_argument("--wait", type=int, metavar="SECONDS", help="so long for that machine, if it does not answer")
     args = parser.parse_args()
+    HOST = anywhere.host("bench", args.on or HOST, args.wait)
     new, base = commits(args)
     compilers = build(new, base)
     if bigtree.send(HOST) != 0:
@@ -132,7 +137,7 @@ def main():
     print(f"base {base[:8]}, new {new[:8]}, on {HOST}", flush=True)
     # LATER=1 creep.py: behind all others in the line of that machine, see tools/turn.py.
     later = "LATER=1 " if os.environ.get("LATER") else ""
-    command = f"cd ~/src/derust && {later}./quiet timeout {SECONDS} python3 target/realcost/creeprun.py {' '.join(compilers)} {args.n}"
+    command = f"cd ~/src/derust && {later}ON={HOST} ./quiet timeout {SECONDS} python3 target/realcost/creeprun.py {' '.join(compilers)} {args.n}"
     done = subprocess.run(["ssh", HOST, command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
     print(SPOKEN.sub("", done.stdout), end="")
     result = SPOKEN.search(done.stdout)

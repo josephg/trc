@@ -16,6 +16,8 @@ debug = "line-tables-only"
 
 [profile.dev]
 opt-level = 1
+# tests/asserts.sh compiles all programs with such a compiler.
+overflow-checks = true
 
 [profile.iter]
 inherits = "release"

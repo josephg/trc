@@ -75,9 +75,10 @@ What a program may take for granted: `-C target-cpu`, all names of rustc. core/s
 
 - **The levels miss what the machines have** (https://lemire.me/blog/2026/12/09/the-x86-64-levels-do-not-match-the-hardware/): all with v3 have carry-less multiplication, and v4 takes in the four AVX-512 machines that are better off without it.
   Hence `x86-64-v2+` and `-v3+` (with PCLMULQDQ and AES) and `-v4+` (Ice Lake and Zen 4 on). rustc leaves AES out for `haswell` and `broadwell`, as a few mobile parts lack it.
-- **The default is `x86-64`, as in rustc.** Whether it should be v2 is a question to the user (27 Dec 2026). For it: whoever lacks v2 is Core 2, AMD's Phenoms and Bobcat. Against it: `cfg(target_feature)` would then differ from rustc's, and
-  on the 24 programs of bench/runtime v2 brings nothing (1.000 of the instructions; v3 0.969, mandel 0.74, nbody 0.83).
-- **v3 is no default:** Intel sold processors without any AVX in 2021 still (Tremont, for example Celeron N5105), and a program for v3 dies there with an illegal instruction. Between 2 and 5 % of the PCs in Steam's survey have no AVX2.
+- **The default is `x86-64-v3+`** (decided by the user, 27 Dec 2026), where rustc has plain `x86-64`: Haswell (2013) and Zen (2017) on. On the 24 programs of bench/runtime v3 has 3 % fewer instructions with `quick` (0.969; mandel 0.74, nbody 0.83), v2 none.
+  Loops on vectors, when `max` makes them, need AVX2 to gain much.
+- **What it costs:** such a program ends with an illegal instruction on a processor without AVX2. Intel sold some in 2021 still (Tremont, for example Celeron N5105), and 2 to 5 % of the PCs in Steam's survey have none. Programs for everybody: `-C target-cpu=x86-64` or `x86-64-v2`.
+  And `cfg(target_feature = "avx2")` is true without a flag, so crates that choose by it take other ways than with rustc.
 - Who builds for one machine takes `-C target-cpu=native`.
 - **The library that is made in advance is for plain `x86-64`**, whatever the program is for. What is in its image has the same code if the program makes it anew (`Gen::for_any`); all other instances follow the program, also those of the library's generic fns.
 

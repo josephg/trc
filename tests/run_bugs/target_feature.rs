@@ -1,7 +1,7 @@
-// As `rustc --print cfg` has it for the plain target.
+// What there is if nobody asks: as in `rustc --print cfg`, but for x86-64-v3+, which is our default there (docs/design/targets.md).
 fn main() {
     assert!(cfg!(target_feature = "sse2") == cfg!(target_arch = "x86_64"));
-    assert!(!cfg!(target_feature = "avx2"));
+    assert!(!cfg!(target_feature = "avx512f"));
     assert!(cfg!(target_feature = "neon") == cfg!(target_arch = "aarch64"));
     assert!(cfg!(target_feature = "bulk-memory") == cfg!(target_arch = "wasm32"));
     assert!(cfg!(target_feature = "crt-static") == cfg!(target_os = "wasi"));

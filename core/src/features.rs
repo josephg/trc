@@ -66,6 +66,9 @@ fn add(a: Arch, name: &str, l: &mut Vec<String>) {
 pub fn chosen(a: Arch, base: &str, cpu: &str, l: &[&str]) -> Result<Vec<String>, String> {
     let mut r: Vec<String> = base.split(' ').map(|x| x.to_string()).collect();
     if cpu == "native" {
+        if a != crate::target::host().arch {
+            return Err("`-C target-cpu=native` is only for the machine that the compiler runs on".into());
+        }
         for n in host() {
             add(a, n, &mut r);
         }
@@ -106,6 +109,14 @@ pub fn chosen(a: Arch, base: &str, cpu: &str, l: &[&str]) -> Result<Vec<String>,
     }
     r.sort();
     Ok(r)
+}
+/// The processor that a program is made for if nobody says. On x86-64 it is not that of rustc, which is any since 2003:
+/// see docs/design/targets.md.
+pub fn usual(a: Arch) -> &'static str {
+    match a {
+        Arch::X64 => "x86-64-v3+",
+        _ => "",
+    }
 }
 /// Names of processors, with their features.
 fn cpus(a: Arch) -> impl Iterator<Item = (&'static str, &'static str)> {
@@ -158,7 +169,11 @@ fn host() -> Vec<&'static str> {
     }
     #[cfg(target_arch = "aarch64")]
     {
-        list!(is_aarch64_feature_detected "aes" "bf16" "bti" "crc" "dit" "dotprod" "dpb" "dpb2" "fcma" "fhm" "flagm"
+        let mut l: Vec<&'static str> = list!(is_aarch64_feature_detected "aes" "bf16" "bti" "crc" "dit" "dotprod" "dpb"
+            "dpb2"
+            "fcma"
+            "fhm"
+            "flagm"
             "fp16"
             "frintts"
             "i8mm"
@@ -173,11 +188,26 @@ fn host() -> Vec<&'static str> {
             "sb"
             "sha2"
             "sha3"
-            "ssbs")
+            "ssbs");
+        // macOS does not tell all by themselves, but the name: `Apple M1 Pro`.
+        if cfg!(target_os = "macos") {
+            let said = std::process::Command::new("/usr/sbin/sysctl")
+                .args(["-n", "machdep.cpu.brand_string"])
+                .output();
+            let said = said
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase())
+                .unwrap_or_default();
+            let name = said.split_whitespace().take(2).collect::<Vec<_>>().join("-");
+            l.extend(cpus(Arch::Arm64).filter(|c| c.0 == name).flat_map(|c| c.1.split_whitespace()));
+        }
+        l
     }
     #[cfg(target_arch = "x86_64")]
     {
-        list!(is_x86_feature_detected "adx" "aes" "avx" "avx2" "avx512bf16" "avx512bitalg" "avx512bw" "avx512cd"
+        let mut l: Vec<&'static str> = list!(is_x86_feature_detected "adx" "aes" "avx" "avx2" "avx512bf16"
+            "avx512bitalg"
+            "avx512bw"
+            "avx512cd"
             "avx512dq"
             "avx512f"
             "avx512ifma"
@@ -212,7 +242,13 @@ fn host() -> Vec<&'static str> {
             "xsave"
             "xsavec"
             "xsaveopt"
-            "xsaves")
+            "xsaves");
+        // `std` does not know these.
+        let (leaf7, more) = (std::arch::x86_64::__cpuid_count(7, 0), std::arch::x86_64::__cpuid(0x8000_0001));
+        l.extend((leaf7.ebx >> 23 & 1 != 0).then_some("clflushopt"));
+        l.extend((more.ecx & 1 != 0).then_some("lahfsahf"));
+        l.extend((more.ecx >> 8 & 1 != 0).then_some("prfchw"));
+        l
     }
     #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
     {

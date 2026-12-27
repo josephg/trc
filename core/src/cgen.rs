@@ -2,6 +2,7 @@
 //! them. A constant argument is the type `Tk::Val`, so that it is inferred, substituted and compared as types are; a
 //! parameter is `Tk::Param` as others are. Only an array type looks into them: see `LEN`.
 use super::*;
+use crate::ceval::{Around, TypeParam};
 
 /// In place of the type of a const parameter: not known here.
 const ANYT: Ty = t::NEVER;
@@ -450,8 +451,21 @@ impl Fx<'_> {
         // In a borrowed constant a length is still a constant of its own: what fails there is an error.
         let prom = std::mem::replace(&mut self.prom, false);
         let repeats = std::mem::take(&mut self.repeats);
-        // Neither parameters nor variables may be used.
+        // Neither parameters nor variables may be used, but for types in the `n` of `[x; n]`: rustc has always allowed
+        // them there, if the value does not depend on them. A pointer to one that is `?Sized` has no size known here.
         let psc = std::mem::take(&mut self.psc);
+        let params: Vec<_> = if repeats {
+            let types = psc.iter().filter(|x| x.2 == 0 && !self.may_open(x.1));
+            types.map(|&(name, ty, _)| TypeParam { name, ty }).collect()
+        } else {
+            vec![]
+        };
+        let bounds: Vec<_> = if params.is_empty() {
+            vec![]
+        } else {
+            self.env.iter().copied().filter(|b| b.args & LOCAL == 0).collect()
+        };
+        self.name_types(&params);
         // What a path around it has so far.
         let path = (self.pty, std::mem::take(&mut self.targs), std::mem::take(&mut self.tq));
         let (p, checks, n0) = (self.p, self.chk.len(), self.pos());
@@ -481,18 +495,21 @@ impl Fx<'_> {
         if ty & LOCAL != 0 && !int {
             fail(p, "type annotations needed");
         }
+        let around = Around {
+            self_ty: self.self_ty,
+            own: self.own,
+            owna: self.owna,
+            params: &params,
+            bounds: &bounds,
+        };
         if is_wide(ty) {
             self.chk.truncate(checks);
-            return (ty, crate::ceval::anon128(self.g, p, self.module, (self.self_ty, self.own, self.owna), ty, one).0);
+            return (ty, crate::ceval::anon128(self.g, p, self.module, around, ty, one).0);
         }
         if !int && !self.plain(ty) {
             return if (ty == want || want == NONE && ty != t::UNIT) && self.as_tree(ty) {
                 self.chk.truncate(checks);
-                (
-                    ty,
-                    crate::ceval::anon_tree(self.g, p, self.module, (self.self_ty, self.own, self.owna), ty, one)
-                        as i128,
-                )
+                (ty, crate::ceval::anon_tree(self.g, p, self.module, around, ty, one) as i128)
             } else {
                 (t::UNIT, 0)
             };
@@ -503,17 +520,19 @@ impl Fx<'_> {
         let known = self.b.cval(r).filter(|_| self.chk.len() == checks && self.pos() == n0);
         self.chk.truncate(checks);
         let v = known.unwrap_or_else(|| {
-            crate::ceval::anon(
-                self.g,
-                p,
-                self.module,
-                (self.self_ty, self.own, self.owna),
-                if int { t::I8 + 3 } else { ty },
-                one,
-            )
-            .0
+            crate::ceval::anon(self.g, p, self.module, around, if int { t::I8 + 3 } else { ty }, one).0
         });
         (if int { t::NEVER } else { ty }, v as i128)
+    }
+    /// A constant without a name is read, in the scope of what is around it.
+    pub fn enter_around(&mut self, around: &Around) {
+        (self.self_ty, self.own, self.owna) = (around.self_ty, around.own, around.owna);
+        self.name_types(around.params);
+        self.env.extend(around.bounds);
+        self.used |= !around.bounds.is_empty();
+    }
+    fn name_types(&mut self, params: &[TypeParam]) {
+        self.psc.extend(params.iter().map(|x| (x.name, x.ty, 0)));
     }
     /// The default `{ .. }` of a constant parameter from `q` on: it may be another parameter, but not depend on one.
     #[cold]

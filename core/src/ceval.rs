@@ -1154,14 +1154,36 @@ pub fn type_of(g: &G, c: ConstId) -> Ty {
     }
     g.consts[c].ty
 }
-/// Evaluates the expression at `p`, of scalar type `ty`, in the scope of an item: `self_ty` is `Self`, and the trait of
-/// the impl with its arguments or `NONE`. Returns the position after it, too.
-pub fn anon(g: &G, p: u32, module: u32, self_ty: (Ty, Option<TraitId>, Ty), ty: Ty, one: bool) -> (i64, u32) {
-    let (v, p) = anon128(g, p, module, self_ty, ty, one);
+/// A parameter `T`, and the type that stands for it.
+#[derive(Clone, Copy)]
+pub struct TypeParam {
+    pub name: u32,
+    pub ty: Ty,
+}
+/// What a constant without a name may use of the item around it.
+#[derive(Clone, Copy)]
+pub struct Around<'a> {
+    pub self_ty: Ty,
+    /// The trait of the impl, and its arguments.
+    pub own: Option<TraitId>,
+    pub owna: Ty,
+    /// The type parameters in scope. Only the `n` of `[x; n]` may name them.
+    pub params: &'a [TypeParam],
+    /// What holds for these, with all that follows from it.
+    pub bounds: &'a [Bound],
+}
+impl Around<'_> {
+    fn of_type(self_ty: Ty) -> Self {
+        Around { self_ty, own: None, owna: NONE, params: &[], bounds: &[] }
+    }
+}
+/// Evaluates the expression at `p`, of scalar type `ty`, in the scope of an item. Returns the position after it, too.
+pub fn anon(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool) -> (i64, u32) {
+    let (v, p) = anon128(g, p, module, around, ty, one);
     (v as i64, p)
 }
-pub fn anon128(g: &G, p: u32, module: u32, self_ty: (Ty, Option<TraitId>, Ty), ty: Ty, one: bool) -> (i128, u32) {
-    let r = anon_obj(g, p, module, self_ty, ty, one, true);
+pub fn anon128(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool) -> (i128, u32) {
+    let r = anon_obj(g, p, module, around, ty, one, true);
     let v = r.0.map(|v| v as i128).unwrap_or_else(|| {
         let o = g.ob(r.2 as usize);
         if wide::is_wide(ty) {
@@ -1175,15 +1197,7 @@ pub fn anon128(g: &G, p: u32, module: u32, self_ty: (Ty, Option<TraitId>, Ty), t
     (v, r.1)
 }
 /// The number if it is known without running anything, or with `num` false always the object; and the token behind.
-fn anon_obj(
-    g: &G,
-    p: u32,
-    module: u32,
-    self_ty: (Ty, Option<TraitId>, Ty),
-    ty: Ty,
-    one: bool,
-    num: bool,
-) -> (Option<i64>, u32, u32) {
+fn anon_obj(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool, num: bool) -> (Option<i64>, u32, u32) {
     let _none = crate::pre::Reading::none();
     let _shown = Shown(crate::glob::show(false));
     let g: &'static G = unsafe { &*(g as *const G) };
@@ -1194,8 +1208,8 @@ fn anon_obj(
         if module < *g.root {
             fx.drops_on();
         }
-        (fx.p, fx.module, (fx.self_ty, fx.own, fx.owna), fx.cmode, fx.kctx, fx.inner) =
-            (p, module, self_ty, true, true, true);
+        (fx.p, fx.module, fx.cmode, fx.kctx, fx.inner) = (p, module, true, true, true);
+        fx.enter_around(&around);
         let r = if one { fx.const_one(ty) } else { fx.const_init(ty) };
         p1 = fx.p;
         r
@@ -1215,8 +1229,8 @@ fn anon_obj(
 }
 /// The constant argument at `p`, of a type that is no number: see `Fx::adt_const`.
 #[cold]
-pub fn anon_tree(g: &G, p: u32, module: u32, self_ty: (Ty, Option<TraitId>, Ty), ty: Ty, one: bool) -> Ty {
-    let o = anon_obj(g, p, module, self_ty, ty, one, false).2;
+pub fn anon_tree(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool) -> Ty {
+    let o = anon_obj(g, p, module, around, ty, one, false).2;
     tree(g, ty, g.ob(o as usize), 0, p, 0)
 }
 /// The value of an `i128` or `u128` that is a constant argument.
@@ -1343,7 +1357,7 @@ pub fn disc(g: &G, v: usize) -> i64 {
     }
     if x.state == 0 && x.tok != 0 {
         x.state = 1;
-        let (d, p) = anon128(g, x.tok, a.module, (a.ty, None, NONE), ty, false);
+        let (d, p) = anon128(g, x.tok, a.module, Around::of_type(a.ty), ty, false);
         if g.tok(p) != k::COMMA && g.tok(p).kind() != k::RC {
             fail(p, "expected one of `,` or `}`");
         }
@@ -2954,6 +2968,10 @@ impl Vm<'_> {
                     } else if i.a == intr::UB as u32 {
                         g.ub as i64
                     } else {
+                        // A pointer to an associated type may be a fat one.
+                        if g.hasp(ty) && (i.a == intr::NEEDS_DROP as u32 || g.hasj(ty)) {
+                            fail(0, "constant expression depends on a generic parameter");
+                        }
                         g.about(i.a, ty)
                     })
                 }

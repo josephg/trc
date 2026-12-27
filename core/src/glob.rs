@@ -447,9 +447,12 @@ pub struct TImpl {
     pub par: u32,  // the impl it specializes most closely, + 1
 }
 impl TImpl {
+    pub fn is_derived(&self) -> bool {
+        self.rlx == !0
+    }
     /// `rlx`, but of a derived impl, where that is not known, nothing.
     pub fn rlx_said(&self) -> u64 {
-        if self.rlx == !0 {
+        if self.is_derived() {
             0
         } else {
             self.rlx
@@ -502,7 +505,7 @@ pub struct Clo {
     pub up: u32,      // the closure around it, or `NONE`
     pub asy: bool,    // the future of an `async` closure
     pub own: u32,     // the fn it is in, `NOWN` in a second body
-    pub nth: u32,     // of the closures there
+    pub nth: u32,     // of the closures there; with `NOWN` the constant it is in, or `NONE`
     pub sibling: u32, // how many of those before it are in the same closure, or in none like it: a part of its name
     // of an `async` closure: does its future refer to what it holds? Of the future: that closure + 1, for which there
     // is room behind the fields (`G::room`)

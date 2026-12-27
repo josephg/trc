@@ -2496,7 +2496,7 @@ impl Fx<'_> {
             own: NOWN,
             up: NONE,
             asy: coro && self.coro.asy,
-            nth: 0,
+            nth: NONE,
             sibling: 0,
             lends: 0,
         });
