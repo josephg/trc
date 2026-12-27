@@ -358,7 +358,9 @@ impl G {
                 (_, Tk::Proj(it, a)) if mods(l[0]) == 0 => {
                     self.is_hidden(it) || self.captured_in(it, a) != 0 || self.own_life_count(it) != 0
                 }
-                ((REF | MUTREF, to), Tk::Param(_)) => mods(l[0]) != 0 && mods(to) == 0,
+                ((REF | MUTREF, to), Tk::Param(_)) if mods(l[0]) != 0 => mods(to) == 0,
+                // `<T as Tr<&'a u8>>::Item`
+                (_, Tk::Param(_)) => mods(l[0]) == 0,
                 _ => false,
             };
         if holds {

@@ -713,8 +713,9 @@ impl Fx<'_> {
             None => regions(said),
         }
     }
-    /// `T::Item` of a `trait Tr<'a>`, which has the list `l` so far, does not name that `'a`. In the trait and its
-    /// impls it is the one there; else a bound says it, see `Maker::projected`. Is nothing else unknown?
+    /// `T::Item` of a `trait Tr<'a, X>`, which has the list `l` so far, names neither that `'a` nor what is in `X`. In
+    /// the trait and its impls these are the ones there; else a bound says them, see `Maker::projected`. Is nothing
+    /// else unknown?
     fn fill_around(&mut self, t: Ty, start: u32, l: &mut [u32]) -> bool {
         let g = self.g;
         let Tk::Proj(it, _) = (if t < LOCAL && mods(t) == 0 {
@@ -726,7 +727,7 @@ impl Fx<'_> {
         };
         let (at, n) = (1 + g.own_life_count(it) as usize, g.trait_life_count(it) as usize);
         let tr = g.atys[it as usize].tr;
-        if n == 0 || l.len() < at + n || l[..at].contains(&UNKNOWN) {
+        if l.len() <= at || l.len() < at + n || l[..at].contains(&UNKNOWN) {
             return false;
         }
         let of_self = g.tok(start) == kw(s::SELFTY);
@@ -741,10 +742,7 @@ impl Fx<'_> {
                 }
             }
         }
-        if l[at + n..].contains(&UNKNOWN) {
-            return false;
-        }
-        if of_self {
+        if of_self && n != 0 {
             let c = self.slo.rec.as_ref().unwrap();
             let lifes = if c.item.is_some() {
                 self.above_impl(tr).unwrap_or_default()
