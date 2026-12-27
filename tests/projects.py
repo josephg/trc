@@ -120,7 +120,7 @@ def shuffled(plan, seed):
 
 def build(derust, file, options):
     """Compiles all of a plan. What went wrong, or nothing."""
-    env = {**os.environ, "DERUST_WORLD": str(file)}
+    env = {**os.environ, "DERUST_WORLD": str(file), "RUSTC_BOOTSTRAP": "1"}  # for `-Z`
     try:
         r = subprocess.run([derust, "x.rs", *options], env=env, capture_output=True, text=True, errors="replace", timeout=120)
     except subprocess.TimeoutExpired:
