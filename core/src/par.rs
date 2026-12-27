@@ -284,6 +284,12 @@ pub fn stop() {
         WORK.notify_all();
     }
 }
+/// What a thread notes for the work at hand is that of nobody else.
+fn fresh() {
+    crate::glob::show(false);
+    crate::glob::GENERIC.set(false);
+    crate::image::come_back();
+}
 fn serve() {
     let mut lock = POOL.lock().unwrap();
     loop {
@@ -311,6 +317,7 @@ fn serve() {
                 (s.run, s.next - 1)
             };
             drop(lock);
+            fresh();
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { (*run)(k) }));
             lock = POOL.lock().unwrap();
             let s = unsafe { &mut *(at as *mut Shared) };
@@ -323,6 +330,7 @@ fn serve() {
             }
         } else if let Some(t) = p.tasks.pop() {
             drop(lock);
+            fresh();
             (t.run)();
             lock = POOL.lock().unwrap();
             let p = lock.as_mut().unwrap();

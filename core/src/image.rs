@@ -2051,6 +2051,10 @@ thread_local! {
     /// bodies asks for this.
     static AWAY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
+/// The next work of this thread is for the crate that is compiled.
+pub fn come_back() {
+    AWAY.set(0);
+}
 pub fn away() -> u32 {
     AWAY.get()
 }
