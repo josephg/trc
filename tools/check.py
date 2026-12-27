@@ -73,6 +73,12 @@ def is_there(path):
     return os.path.isdir(path) or os.path.isfile(path) and os.path.getsize(path) > 0
 
 
+def without_places(files):
+    """Those of FILES that do not say that they print where a fn was called from: with --no-panic-messages there are no places."""
+    lines = lambda f: open(os.path.join(f, "main.rs") if os.path.isdir(f) else f, errors="replace").read().splitlines()
+    return [f for f in files if "// prints places" not in lines(f)]
+
+
 class Tests:
     """The lists of tests, by what is done with them."""
 
@@ -216,7 +222,7 @@ class Steps:
             self.add(f"run{name}", f"tests/target.sh {self.compiler} {HOST} {here}", FLAGS=options)
             self.add(f"run-wasm{name}", f"tests/target.sh {self.compiler} {WASM} {wasm}", FLAGS=options)
         # Without the places of panics, which on wasm are in globals. One reads them.
-        quiet = shlex.join(f for f in self.tests.wasm if f != "tests/run_bugs/derive_track.rs")
+        quiet = shlex.join(without_places(self.tests.wasm))
         self.add("run-wasm-quiet", f"tests/target.sh {self.compiler} {WASM} {quiet}", FLAGS="--no-panic-messages")
         for name, options in [("", ""), ("-O", " -O"), ("-asserts", " " + ASSERTS)]:
             self.add(f"messages{name}", f"tests/messages.sh '{self.compiler}{options}'")

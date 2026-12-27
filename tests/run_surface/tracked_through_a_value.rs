@@ -26,3 +26,4 @@ fn main() {
     show("second line",
         f());
 }
+// prints places
