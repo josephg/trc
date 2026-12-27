@@ -864,13 +864,11 @@ fn impl_header(g: &G, fx: &mut Fx, i: usize, im: &Impl, clash: &mut Vec<(Ty, u32
     let read = fx.reading(|fx| {
         fx.lf = 0;
         clash.truncate(before);
-        let from = fx.write_said();
         if im.for_tok != 0 {
             trait_impl(g, fx, im);
         } else {
             inherent_impl(g, fx, im, clash);
         }
-        fx.end_said(from);
     });
     if read.is_none() {
         clash.truncate(before);

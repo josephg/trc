@@ -1,4 +1,4 @@
-//! What the text of a type says of lifetimes, written down when the type is read: see
+//! What the text of a type says of lifetimes, written down as the type is read: see
 //! docs/research/borrowck-lifetimes.md. A type itself knows nothing of its lifetimes. Beside it stands a tree in the
 //! form of the text: an alias, `Self` and an associated type stay what is written there, and what they are is put in
 //! later.
@@ -13,8 +13,6 @@ pub enum Life {
     Named(u32),
     /// Left out, or `'_`.
     LeftOut,
-    /// Of an object that names none: what is around it says it.
-    Object,
     /// The one of this number that the header of an impl leaves out.
     Header(u32),
 }
@@ -389,19 +387,6 @@ impl Fx<'_> {
     pub(super) fn said_left_out(&mut self, lt: u32) {
         for _ in 0..self.g.lifes_of(lt).len() {
             self.trees.life(Life::LeftOut);
-        }
-    }
-    /// Begins to write trees, of which the first `from` nodes are of others.
-    pub fn write_said(&mut self) -> usize {
-        let on = self.g.bck != 0;
-        (self.trees.on, self.trees.lively, self.trees.of) = (on, false, None);
-        self.trees.nodes.len()
-    }
-    /// They end: without a lifetime nothing of them stays.
-    pub fn end_said(&mut self, from: usize) {
-        self.trees.on = false;
-        if self.trees.nodes[from..].iter().all(|x| *x == Node::Nothing) {
-            self.trees.nodes.truncate(from);
         }
     }
 }

@@ -23876,7 +23876,6 @@ impl<'g> Fx<'g> {
         let end = self.p + self.t().payload();
         self.p += 1;
         let base = out.len();
-        let from = self.write_said();
         (self.rlx, self.szd, self.lf, self.forever) = (0, 0, 0, false);
         let mut n = 0;
         self.impls = if fun.body == 0 && fun.home.is_own() {
@@ -24075,7 +24074,6 @@ impl<'g> Fx<'g> {
         {
             g.note_life(LifeIn::Fn, f.row());
         }
-        self.end_said(from);
     }
     /// `Self<N = u8>`, at the `<`.
     #[cold]

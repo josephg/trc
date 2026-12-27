@@ -557,7 +557,6 @@ impl Fx<'_> {
                     w.n
                 }
             },
-            Life::Object => return UNKNOWN,
             Life::Named(_) | Life::Header(_) => loop {
                 // One that nothing around declares is that of a `for<..>` which the type begins with.
                 let Some(s) = at else {
