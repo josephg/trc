@@ -420,7 +420,9 @@ pub fn with_found(g: &G, msg: &str, q: u32) -> String {
         || msg.contains(", found")
         || msg.starts_with("expected a closure")
         || msg.contains(" to ") && msg.contains(", but it ")
-        || !["expression", "identifier", "type", "pattern", "item"].contains(&&msg[9..]) && !msg.ends_with('`');
+        || !["expression", "identifier", "type", "pattern", "item"].contains(&&msg[9..])
+            && !msg.ends_with('`')
+            && !msg.starts_with("expected one of `");
     if complete || matches!(g.tok(q) & 63, k::NTO | k::NTC) {
         return msg.into();
     }

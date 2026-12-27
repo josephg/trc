@@ -11,6 +11,9 @@ fn g<T: A>() where T::B: Copy, u8: P<T::B> {}
 fn h<T: ?Sized + Sized>() where u8: P<T> {}
 fn i<T: ?Sized + Clone>() where u8: P<T> {}
 fn j<T: ?Sized>(f: impl Fn(&T) -> T::B) where T: A<B = u8>, u8: P<T::B> {}
+trait W { type A: P<Self> where Self: Sized; type B<U: ?Sized>: P<Box<U>>; }
+trait X<'a, 'b> {}
+struct Y<T: for<'a> Fn(&'a T, dyn for<'b> X<'a, 'b>) -> u8>(T);
 fn main() {
     println!("{}", [1u8, 2].len());
 }

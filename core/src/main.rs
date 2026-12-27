@@ -186,7 +186,13 @@ fn main() {
         })
         .unwrap()
         .join()
-        .unwrap_or(101);
+        .unwrap_or_else(|payload| {
+            // An error that nobody waited for: it is told, without its place.
+            if let Some(error) = payload.downcast_ref::<fail::CompileError>() {
+                eprintln!("error: {}", error.msg);
+            }
+            101
+        });
     std::process::exit(code);
 }
 

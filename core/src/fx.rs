@@ -11182,8 +11182,9 @@ impl<'g> Fx<'g> {
             self.note_value(r);
         }
         r = self.rv(r);
-        if t == k::EQ && r.ty() != lty {
-            self.assigned_value = self.p;
+        if t == k::EQ {
+            // A reference of the same type is lent on here.
+            self.assigned_value = if r.ty() == lty { 0 } else { self.p };
             r = self.coerce(r, lty);
             self.assigned_value = 0;
         }
@@ -20598,7 +20599,9 @@ impl<'g> Fx<'g> {
     #[cold]
     pub(super) fn name_temp(&mut self, p: Ref) {
         if matches!(rk(p), LOC | ADDR) && self.p < crate::X0 {
-            self.temps.push((ri(p) as u32, crate::attr::start_of(self.g, self.p)));
+            let start = crate::attr::start_of(self.g, self.p);
+            let is_base = self.g.tok(start) == k::DOT2;
+            self.temps.push((ri(p) as u32, start + is_base as u32));
         }
     }
     /// A temporary that nothing extends is borrowed at `at` in a constant, by `&mut` if `m`: it is gone in the end,

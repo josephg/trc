@@ -22,4 +22,5 @@ fn j<T: A>() where u8: P<Vec<T::B>> {}
 struct V<T: A>(T) where u8: P<T::B>;
 fn k<F: Fn(str)>() {}
 fn l(x: impl P<str>) -> impl P<str> { x }
+trait H { type A: P<str> where Self: Sized; }
 fn main() {}

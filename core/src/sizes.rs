@@ -66,12 +66,21 @@ impl Fx<'_> {
                         self.sized_args(*arg, l, tk, false);
                     });
                     if let Err(mut e) = told {
+                        if self.has_bound_lifetime(b, *arg) {
+                            return;
+                        }
                         e.tok = self.clause(&l[..i], b, tk).unwrap_or(tk);
                         e.raise();
                     }
                 });
             }
         }
+    }
+    /// Is `arg` in the bound `b` something that a lifetime of its `for<'a>` may be in? Of that rustc asks nothing.
+    #[cold]
+    fn has_bound_lifetime(&self, b: &Bound, arg: Ty) -> bool {
+        let is_plain = arg == t::STR || arg.wrapping_sub(t::PARAM0) < t::NPARAM;
+        !is_plain && self.g.binders.lock().unwrap().iter().any(|x| x.0 == *b)
     }
     fn has_no_size(&self, t: Ty, l: &[Bound]) -> bool {
         let last = last_of(self.g, t);
@@ -247,9 +256,12 @@ impl Fx<'_> {
             if !of_trait.iter().any(|b| self.has_args(b)) && types.iter().all(|x| x.nb == 0) {
                 continue;
             }
-            self.rlx = self.open_params(&mut vec![s::SELFTY], t.gt, t.tok) | of_self;
+            let of_params = self.open_params(&mut vec![s::SELFTY], t.gt, t.tok) & !1;
+            self.rlx = of_params | of_self;
             self.sized_bounds(of_trait, 0, t.tok - 1);
-            for x in types.iter().filter(|x| x.np == 0 && x.nb != 0) {
+            for x in types.iter().filter(|x| x.nb != 0) {
+                let own = if x.np == 0 { 0 } else { self.own_open(x) };
+                self.rlx = of_params | own.checked_shl(t.np).unwrap_or(0) | (of_self & !x.sized as u64);
                 let all = [of_trait, g.bounds.slice(x.b0 as usize, x.nb as usize)].concat();
                 self.sized_bounds(&all, of_trait.len(), x.tok - 1);
             }
