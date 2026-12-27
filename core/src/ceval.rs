@@ -1787,7 +1787,12 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
         };
         let mut own = Own::default();
         let l = g.tylist.slice(s as usize, n as usize);
-        let b = unsafe { &*g.kbodies.raw_get(c) }.instance(g, args, &mut own);
+        let body = g.kbodies.raw_get(c);
+        if body.is_null() {
+            // One of a trait whose impl lacks it, which has been told: this only follows from that.
+            fail(k2.tok, format!("no value for a constant of `{}`", crate::lenient::WRONG));
+        }
+        let b = unsafe { &*body }.instance(g, args, &mut own);
         let ty = g.subst(g.consts[c as usize].ty, l);
         let same = if ty == g.consts[c as usize].ty {
             depends(g, &b).map(|n| (c, n))
@@ -1844,7 +1849,11 @@ pub fn for_all(g: &G, c: u32, args: Ty) -> Option<u32> {
         return None;
     }
     let mut own = Own::default();
-    let b = unsafe { &*g.kbodies.raw_get(c) }.instance(g, args, &mut own);
+    let body = g.kbodies.raw_get(c);
+    if body.is_null() {
+        return None;
+    }
+    let b = unsafe { &*body }.instance(g, args, &mut own);
     let on = |t: Ty| t != NONE && t & LOCAL != 0;
     (!b.insts
         .iter()
