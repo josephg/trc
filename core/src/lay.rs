@@ -1560,7 +1560,7 @@ impl Fx<'_> {
         same: &Same,
         (new, old): (&[(u32, u32)], &[(u32, u32)]),
         (new_types, old_types): (&[(Ty, u32)], &[(Ty, u32)]),
-        there: &[u32],
+        there_is: &[u32],
     ) {
         for (a, b) in new {
             let (x, y) = (same.old(*a), same.old(*b));
@@ -1570,7 +1570,8 @@ impl Fx<'_> {
         }
         for (x, y) in old {
             let there = |p: &(u32, u32)| (same.old(p.0), same.old(p.1)) == (*x, *y);
-            if *x != STATIC && x != y && !new.iter().any(there) {
+            let known = |x: u32| x == STATIC || x >= BOUND || there_is.contains(&x);
+            if *x != STATIC && x != y && known(*x) && known(*y & !PERHAPS) && !new.iter().any(there) {
                 eprintln!("BOTH outlives less: {name}: {x}: {y}");
             }
         }
@@ -1583,7 +1584,7 @@ impl Fx<'_> {
         // The old reading numbers what the header leaves out twice: the second one is nowhere else.
         for (t, y) in old_types
             .iter()
-            .filter(|x| x.0 != NONE && (x.1 & !PERHAPS == 0 || x.1 >= BOUND || there.contains(&(x.1 & !PERHAPS))))
+            .filter(|x| x.0 != NONE && (x.1 & !PERHAPS == 0 || x.1 >= BOUND || there_is.contains(&(x.1 & !PERHAPS))))
         {
             if !new_types.iter().any(|p| (p.0, same.old(p.1)) == (*t, *y)) {
                 eprintln!("BOTH lasts less: {name}: {}: {y}", self.tn(*t));
@@ -1677,7 +1678,12 @@ impl Fx<'_> {
             a.as_ref()
                 .is_some_and(|a| !a.lifes.is_empty() || a.args.iter().any(|p| !p.l.is_empty()))
         };
-        if !header && (says(&new.of_impl) || says(&old.of_impl)) {
+        // `impl Iter for X<'a>`: the old reading goes on behind the `for` and takes what `X` is given for what `Iter`
+        // is.
+        let odd = |a: &Ask| a.types.len() as u32 + 1 != self.g.traits[a.tr].np;
+        if old.of_impl.as_ref().is_some_and(odd) {
+            eprintln!("BOTH header odd: {name}");
+        } else if !header && (says(&new.of_impl) || says(&old.of_impl)) {
             eprintln!("BOTH header differs: {name}: old {:?} new {:?}", old.of_impl, new.of_impl);
         }
         tell("hides", format!("{:?}", hides(&old.hides, &nobody)), format!("{:?}", hides(&new.hides, &same)));
