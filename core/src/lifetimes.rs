@@ -4765,6 +4765,21 @@ impl Fx<'_> {
         });
         // `<T::Out as Bo<'p>>::Any` where only the trait of `T` says that `Out` is a `Bo<'p>`.
         let has = has.or_else(|| self.declared_among(asks, who).into_iter().find(|a| a.tr == tr));
+        // A plain `T: Tr` is not among them. But it holds, as there is the item, and says no more of lifetimes.
+        let has = has.or_else(|| {
+            let types = &g.trargs(tr, &args)[1..];
+            if g.traits[tr].lt != 0 || types.iter().any(|t| self.life_slots(*t) != 0) {
+                return None;
+            }
+            let mut a = Ask::plain(who, tr);
+            a.types = types.to_vec();
+            for t in types {
+                let mut p = Pat::default();
+                self.unknown(*t, &mut p.l, &mut p.tys);
+                a.args.push(p);
+            }
+            Some(a)
+        });
         let (Some(has), Some(said)) = (has, self.known_item(it)) else {
             return vec![];
         };
