@@ -1413,7 +1413,7 @@ impl Inl {
         }
     }
     fn store(&mut self, a: (Ref, u32), t: Ty, v: Ref) {
-        let a = if a.1 > 65535 { (self.solid(a), 0) } else { a };
+        let a = if a.1 > Inst::FAR { (self.solid(a), 0) } else { a };
         if rk(a.0) == ADDR {
             self.s.acc.push(Acc { l: ri(a.0) as u32, off: a.1, ty: t, w: true });
             self.s.sets.push((ri(a.0) as u32, a.1, t));
@@ -1422,7 +1422,7 @@ impl Inl {
             self.wild();
         }
         self.u(v);
-        self.put(op::STORE, a.1 as u16, t, a.0, v);
+        self.put(op::STORE, Inst::at_offset(a.1), t, a.0, v);
     }
     /// Notes for the loops around it that something that is no local may be written.
     fn wild(&mut self) {
@@ -2005,7 +2005,7 @@ impl Inl {
                 op::STORE => {
                     let v = self.m(b, &w, i.b);
                     let a = self.at(b, &w, i.a);
-                    self.store((a.0, a.1.wrapping_add(i.x as u32)), ty, v);
+                    self.store((a.0, a.1.wrapping_add(i.offset())), ty, v);
                     continue;
                 }
                 op::PADD | op::FIELD => {
@@ -2480,12 +2480,12 @@ impl Inl {
                 let Some((o, k, v, wide)) = g.says(ty, i.b) else {
                     return Some(mk(IMM, 0));
                 };
-                if wide.is_some() || a.1 + i.x as u32 + o > 65535 {
+                if wide.is_some() || a.1 + i.offset() + o > Inst::FAR {
                     return None;
                 }
                 let v = wrap(v, 8 | k & 3);
                 let v = self.imm(v);
-                self.store((a.0, a.1 + i.x as u32 + o), ut(k), v);
+                self.store((a.0, a.1 + i.offset() + o), ut(k), v);
                 Some(mk(IMM, 0))
             }
             _ => {
@@ -4763,7 +4763,7 @@ impl Inl {
         let i = self.s.ins[h.at as usize];
         let mem = o == op::LOAD && !self.still(a, b, t);
         let hit = if i.op == op::STORE {
-            o == op::LOAD && i.ty == t && i.a == a && i.x as u32 == b
+            o == op::LOAD && i.ty == t && i.a == a && i.offset() == b
         } else {
             i.op == o && i.ty == t && i.a == a && i.b == b
         };
@@ -5058,7 +5058,7 @@ impl Inl {
                 }
                 op::STORE => {
                     let v = any!(i.b);
-                    let q = self.hit((i.a, i.x as u32))?;
+                    let q = self.hit((i.a, i.offset()))?;
                     if v == NOREF || kind(g, q.ty) != kind(g, i.ty) || sets.len() > 5 {
                         return None;
                     }
@@ -5604,7 +5604,7 @@ impl Inl {
             }
             op::STORE => {
                 let v = self.now(i.b);
-                if let Some(q) = self.hit((i.a, i.x as u32)) {
+                if let Some(q) = self.hit((i.a, i.offset())) {
                     self.full(v, i.ty);
                     let v = self.conv(v, i.ty, q.ty);
                     let v = self.known_ref(v, i.ty, q.ty);
@@ -5612,10 +5612,10 @@ impl Inl {
                     self.assign(q.loc, v, q.sets == 1);
                     return;
                 }
-                let (a, o) = self.place(i.a, i.x as u32);
+                let (a, o) = self.place(i.a, i.offset());
                 self.uv(a);
                 self.u(v);
-                let at = self.put(op::STORE, o as u16, i.ty, a, v);
+                let at = self.put(op::STORE, Inst::at_offset(o), i.ty, a, v);
                 self.stored(a, o, i.ty, v);
                 if v != NOREF && i.ty != Ty::NONE {
                     self.had(op::LOAD, i.ty, a, o, ri(at) as u32, v);
@@ -6298,10 +6298,10 @@ impl Inl {
         };
         let at = self.place(d, off);
         // An instruction has no room for a larger offset.
-        let (a, o) = if at.1 > 65535 { (self.solid(at), 0) } else { at };
+        let (a, o) = if at.1 > Inst::FAR { (self.solid(at), 0) } else { at };
         self.uv(a);
         self.u(w);
-        self.put(op::STORE, o as u16, word, a, w);
+        self.put(op::STORE, Inst::at_offset(o), word, a, w);
         self.stored(a, o, word, w);
         true
     }
@@ -6324,7 +6324,7 @@ impl Inl {
                 if let Some((ty, v)) = known {
                     self.uv(d.0);
                     self.u(v);
-                    self.put(op::STORE, d.1 as u16, ty, d.0, v);
+                    self.put(op::STORE, Inst::at_offset(d.1), ty, d.0, v);
                     self.stored(d.0, d.1, ty, v);
                     self.s.maybe = true;
                     return;
@@ -6376,14 +6376,14 @@ impl Inl {
                 let v = self.conv(v, ty, q.ty);
                 self.assign(q.loc, v, q.sets == 1);
             } else {
-                let d = if d.1 + at > 65535 {
+                let d = if d.1 + at > Inst::FAR {
                     (self.solid(d), at)
                 } else {
                     (d.0, d.1 + at)
                 };
                 self.uv(d.0);
                 self.u(v);
-                self.put(op::STORE, d.1 as u16, plain(ty), d.0, v);
+                self.put(op::STORE, Inst::at_offset(d.1), plain(ty), d.0, v);
                 self.stored(d.0, d.1, plain(ty), v);
             }
         }
@@ -7642,7 +7642,7 @@ impl State {
             || add.a != p
             || set.b != tmp(at[3])
             || !old(store.a)
-            || store.x != 0
+            || store.offset() != 0
             || jump.a != label.a
             || self.refs[label.a as usize] != 1
         {
@@ -7856,7 +7856,7 @@ impl State {
                 }
                 op::ELEM if index(x.b, k) && outside(x.a) => {}
                 op::LOAD if load.op == op::NOP && x.b == 0 => load = Inst { b: k as u32, ..x },
-                op::STORE if store.op == op::NOP && x.x == 0 => store = x,
+                op::STORE if store.op == op::NOP && x.offset() == 0 => store = x,
                 op::WADD | op::ADD
                     if add == NOREF && index(x.a, k) && x.b == mk(IMM, 1) && kind(g, x.ty) & (FL | 3) == 3 =>
                 {

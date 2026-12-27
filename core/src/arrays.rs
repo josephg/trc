@@ -108,7 +108,7 @@ fn data(g: &G, b: &Body, x: &Arr, size: usize) -> Option<Mem> {
                 if l.kind == 0 {
                     return None;
                 }
-                let (m, o) = place(&mut mems, i.a, i.x as u32)?;
+                let (m, o) = place(&mut mems, i.a, i.offset())?;
                 if rk(i.b) == OBJ {
                     if l.size as usize != pw {
                         return None;

@@ -664,7 +664,7 @@ impl Gen for Wasm {
                         continue;
                     };
                     let at = self.at(b, ins.a);
-                    let o = at.1 + ins.x as i32 + o as i32;
+                    let o = at.1 + ins.offset() as i32 + o as i32;
                     self.get(at.0);
                     self.cons(wt(k), v);
                     self.mem(true, k, o);
@@ -687,7 +687,7 @@ impl Gen for Wasm {
                     let k = self.k(g, b, ins.ty);
                     // The address was often computed first.
                     let off = self.take(b, &[od(ins.a, I32), od(ins.b, wt(k))]);
-                    self.mem(true, k, off + ins.x as i32);
+                    self.mem(true, k, off + ins.offset() as i32);
                 }
                 op::COPY => {
                     let e = ins.a as usize;

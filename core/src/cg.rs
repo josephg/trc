@@ -1309,7 +1309,7 @@ where
                     _ => false,
                 } =>
             {
-                n.x as u32
+                n.offset()
             }
             _ => return false,
         };
@@ -1924,11 +1924,11 @@ where
                         && self.fits(k, b.cval(ins.b).unwrap())
                     {
                         let (n, off) = self.base(b, ins.a, Self::B);
-                        self.store_i(k, b.cval(ins.b).unwrap(), n, ix, off + ins.x as i32);
+                        self.store_i(k, b.cval(ins.b).unwrap(), n, ix, off + ins.offset() as i32);
                     } else {
                         let v = self.reg(b, ins.b, Self::A);
                         let (n, off) = self.base(b, ins.a, Self::B);
-                        self.memx(true, k, v, n, ix, off + ins.x as i32);
+                        self.memx(true, k, v, n, ix, off + ins.offset() as i32);
                     }
                 }
                 op::COPY => {
@@ -3170,7 +3170,7 @@ where
                     return self.drop1(b, ins.a);
                 };
                 let (n, off) = self.base(b, ins.a, Self::B);
-                let at = off + ins.x as i32 + o as i32;
+                let at = off + ins.offset() as i32 + o as i32;
                 // As a `STORE` of this: which of the two it is may depend on what impls there are.
                 if self.modes && self.fits(k, v) {
                     self.store_i(k, v, n, None, at);
@@ -3180,7 +3180,7 @@ where
                 }
                 if let Some(v) = wide {
                     self.movi(Self::A, v);
-                    self.mem(true, 11, Self::A, n, off + ins.x as i32 + o as i32 + 8);
+                    self.mem(true, 11, Self::A, n, off + ins.offset() as i32 + o as i32 + 8);
                 }
             }
             _ => {

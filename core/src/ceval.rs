@@ -3033,7 +3033,7 @@ impl Vm<'_> {
                 }
                 op::STORE => {
                     let (p, v) = (val!(i.a), val!(i.b));
-                    self.put(p, i.x as usize, 1 << (kd(ty) & 3), v);
+                    self.put(p, i.offset() as usize, 1 << (kd(ty) & 3), v);
                 }
                 op::PADD => {
                     let mut p = val!(i.a);
@@ -3060,7 +3060,7 @@ impl Vm<'_> {
                 }
                 op::SETVAR => {
                     if let Some((o, k, v, wide)) = g.says(ty, i.b) {
-                        let (p, o) = (val!(i.a), i.x as usize + o as usize);
+                        let (p, o) = (val!(i.a), i.offset() as usize + o as usize);
                         self.put(p, o, 1 << (k & 3), Cv::number(v));
                         if let Some(v) = wide {
                             self.put(p, o + 8, 8, Cv::number(v));

@@ -456,14 +456,14 @@ impl<'g> Fx<'g> {
         self.e1(op::LOAD, ty, p, off)
     }
     pub(super) fn store(&mut self, ty: Ty, p: Ref, off: u32, v: Ref) {
-        let (p, off) = if off > 65535 {
+        let (p, off) = if off > Inst::FAR {
             (self.e1(op::PADD, t::UNIT, p, off), 0)
         } else {
             (p, off)
         };
         self.u(p);
         self.u(v);
-        self.raw(op::STORE, off as u16, ty, p, v);
+        self.raw(op::STORE, Inst::at_offset(off), ty, p, v);
         self.last_side = self.pos();
     }
     pub(super) fn copy(&mut self, ty: Ty, dp: Ref, doff: u32, sp: Ref, soff: u32) {

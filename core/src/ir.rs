@@ -166,6 +166,21 @@ mod says {
     pub const NEAR: u16 = 16;
 }
 impl Inst {
+    /// `x` of a `STORE` or `SETVAR` at so many bytes behind its address: whoever makes one adds what is more to that.
+    #[inline(always)]
+    #[track_caller]
+    pub fn at_offset(n: u32) -> u16 {
+        assert!(n <= Self::FAR, "an offset of {n} does not fit in an instruction");
+        n as u16
+    }
+    /// The largest offset.
+    pub const FAR: u32 = u16::MAX as u32;
+    /// So many bytes behind its address a `STORE` or `SETVAR` writes.
+    #[inline(always)]
+    pub fn offset(&self) -> u32 {
+        debug_assert!(matches!(self.op, op::STORE | op::SETVAR), "op {} has no offset", self.op);
+        self.x as u32
+    }
     /// Does `x` say something else than where a value goes?
     #[inline(always)]
     fn has_own_x(&self) -> bool {
@@ -1361,7 +1376,7 @@ impl<'a> Ir<'a> {
                 op::BRT | op::BRF => format!(" {} L{}", r(x.a), x.b),
                 op::WHEN => format!(" {}", r(x.a)),
                 op::LOAD => format!(" [{} + {}]", r(x.a), x.b),
-                op::STORE => format!(" [{} + {}] = {}", r(x.a), x.x, r(x.b)),
+                op::STORE => format!(" [{} + {}] = {}", r(x.a), x.offset(), r(x.b)),
                 op::PADD => format!(" {} + {}", r(x.a), x.b),
                 op::ISVAR | op::DISC | op::SETVAR => format!(" {} v{}", r(x.a), x.b),
                 op::FIELD => format!(" {} .{}", r(x.a), x.b),
