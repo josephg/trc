@@ -66,7 +66,7 @@ HEAD = "# Programs and libraries that tools/apps.py builds: see there.\n"
 BUSY = os.path.expanduser("~/src/derust/busy")
 SEPARATOR = " $ "
 UNCHECKED = "-C borrowck=no"
-FREE = 70 << 30  # so many bytes stay free on the disk
+FREE = 30 << 30  # so many bytes stay free on the disk: with less a run waits
 BUILD_SECONDS = 1800
 OUR_SECONDS = 300  # a build of ours: the longest takes a minute, and one that hangs must not hold up the machine
 ONE_SECONDS = 3600
@@ -716,10 +716,23 @@ def take(file):
     return first
 
 
+def has_room():
+    return shutil.disk_usage(APPS).free >= FREE
+
+
+def wait_for_room():
+    """Before a job is asked for, so that nobody waits for this run while it waits for the disk."""
+    if not has_room():
+        print(f"-- waits for room on the disk: {shutil.disk_usage(APPS).free >> 30} GB are free, {FREE >> 30} are wanted", flush=True)
+        while not has_room():
+            time.sleep(60)
+        print("-- goes on", flush=True)
+
+
 def some(args):
     """Compares programs of the list, one after the other, until the job is old enough. After each it says so to `run`."""
     started = time.time()
-    while time.time() - started < SHARE_SECONDS and (line := take(args.list)):
+    while time.time() - started < SHARE_SECONDS and has_room() and (line := take(args.list)):
         app = read_app(line)
         print(f"== {app.name} {app.version}", flush=True)
         problem = compare_apart(app, args)
@@ -733,8 +746,6 @@ def options(args):
 
 def compare_apart(app, args):
     """Compares one app in a process of its own; what went wrong with that, or nothing."""
-    if shutil.disk_usage(APPS).free < FREE:
-        return "no room on the disk"
     version, said = fetch(app.name, f"={app.version}")
     if not version:
         return said.strip()[-300:]
@@ -809,8 +820,10 @@ def compare_all(wanted, args):
             print(f"{name}: {problem}" if problem else summary(apps[name], read_result(apps[name], args)), flush=True)
 
     def work(number):
-        while os.path.getsize(todo) and job(args, todo, tell, number == 0):
-            pass
+        in_vain = 0
+        while os.path.getsize(todo) and in_vain < 3:
+            wait_for_room()
+            in_vain = 0 if job(args, todo, tell, number == 0) else in_vain + 1
 
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
         list(pool.map(work, range(args.j)))
