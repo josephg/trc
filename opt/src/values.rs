@@ -320,22 +320,37 @@ pub fn place(f: &mut Func, mut p: Place) -> Place {
 
 /// The values of a body in terms of another that is being made from it.
 #[derive(Default)]
-pub struct Renamed(HashMap<Value, Value>);
+pub struct Renamed {
+    is: HashMap<Value, Value>,
+    /// Slots that are to be aligned to more than the frame is: by hand.
+    aligned: HashMap<Slot, u32>,
+}
 impl Renamed {
     pub fn set(&mut self, old: Value, new: Value) {
-        self.0.insert(old, new);
+        self.is.insert(old, new);
     }
     /// `v` of `old` in `new`: what only computes is made there, all else has to be known.
     pub fn of(&mut self, old: &Func, new: &mut Func, v: Value) -> Value {
-        if let Some(&n) = self.0.get(&v) {
+        if let Some(&n) = self.is.get(&v) {
             return n;
         }
         let Def::Pure(p) = old.values[v].def else {
             panic!("{v:?} is read before it is there")
         };
         let p = p.map(|o| self.of(old, new, o));
-        let n = make(new, p);
-        self.0.insert(v, n);
+        let n = match p {
+            Pure::SlotAddress(s, at) if self.aligned.contains_key(&s) => {
+                let align = self.aligned[&s] as i64;
+                let (more, mask) = (new.number(Type::PTR, align - 16), new.number(Type::PTR, -align));
+                let start = new.pure(Pure::SlotAddress(s, 0));
+                let last = new.pure(Pure::Binary(Binary::Add, start, more));
+                let first = new.pure(Pure::Binary(Binary::And, last, mask));
+                let at = new.number(Type::PTR, at as i64);
+                make(new, Pure::Binary(Binary::Add, first, at))
+            }
+            p => make(new, p),
+        };
+        self.is.insert(v, n);
         n
     }
     pub fn effect(&mut self, old: &Func, new: &mut Func, e: &Effect) -> Effect {
@@ -453,16 +468,39 @@ fn wanted(f: &Func, g: &Graph, known: &HashMap<Value, Value>) -> Table<Value, bo
 pub fn simplify(old: &Func) -> Func {
     simplify_with(old, &HashMap::new(), &HashSet::new())
 }
+/// Gives each place in the frame that wants to be aligned to more than 16 room for that, if somebody else gets its address; nobody
+/// else can tell.
+pub fn align(old: &Func) -> Func {
+    let shared = crate::known::shared(old, &Graph::of(old));
+    let mut f = old.clone();
+    let mut aligned = HashMap::new();
+    for s in f.slots.keys().collect::<Vec<_>>() {
+        let slot = &mut f.slots[s];
+        if slot.align > 16 {
+            if shared[s] && slot.bytes > 0 {
+                aligned.insert(s, slot.align);
+                slot.bytes += slot.align - 16;
+            }
+            slot.align = 16;
+        }
+    }
+    if aligned.is_empty() {
+        return f;
+    }
+    rewrite(&f, &HashMap::new(), &HashSet::new(), Renamed { aligned, ..Renamed::default() })
+}
 /// `known`: what results of steps are, values that are there before them.
 /// `idle`: steps that can go.
 pub fn simplify_with(old: &Func, known: &HashMap<Value, Value>, idle: &HashSet<(Block, usize)>) -> Func {
+    rewrite(old, known, idle, Renamed::default())
+}
+fn rewrite(old: &Func, known: &HashMap<Value, Value>, idle: &HashSet<(Block, usize)>, mut names: Renamed) -> Func {
     let g = Graph::of(old);
     let (always, wanted) = (always(old, &g), wanted(old, &g, known));
     let mut new = Func::default();
     new.slots = old.slots.clone();
     new.has_room = old.has_room;
     new.own = old.own;
-    let mut names = Renamed::default();
     let is_kept = |p: &Value| wanted[*p] && !always.contains_key(p);
     // A block that only one jump leads to goes on where that is; so it gets none of its own.
     let joins = |b: Block| match g.before[b][..] {

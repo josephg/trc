@@ -217,7 +217,8 @@ impl<'a> Encoder<'a> {
         };
         let mut slots = Table::default();
         for (_, s) in f.slots.iter() {
-            slots.push(take(s.bytes, s.align));
+            // One of nothing is only a number.
+            slots.push(take(s.bytes, if s.bytes == 0 { 1 } else { s.align }));
         }
         let mut spills = Table::default();
         for (_, c) in a.spills.iter() {

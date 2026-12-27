@@ -1115,15 +1115,9 @@ where
     }
     /// A new place in the frame, for local `of` if a panic asks for that.
     fn frame(&mut self, bytes: u32, align: u32, of: Option<usize>) -> o::Place {
-        let more = if align > 16 { align - 16 } else { 0 };
-        let slot = self.to.f.slots.push(o::SlotData { bytes: bytes + more, align: align.min(16) });
+        let slot = self.to.f.slots.push(o::SlotData { bytes, align });
         self.seen.extend(of.map(|l| (l, slot)));
-        let mut base = self.pure(Pure::SlotAddress(slot, 0));
-        if align > 16 {
-            let (more, mask) = (self.number(Type::I64, more as i64), self.number(Type::I64, -(align as i64)));
-            base = self.binary(Binary::Add, base, more);
-            base = self.binary(Binary::And, base, mask);
-        }
+        let base = self.pure(Pure::SlotAddress(slot, 0));
         there(base)
     }
     /// How each parameter reaches its local.

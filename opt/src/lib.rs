@@ -33,5 +33,5 @@ pub fn optimise(f: &func::Func) -> func::Func {
     let f = known::reuse(&known::reuse(&f));
     let f = ranges::decide(&f);
     let f = choice::choose(&f);
-    switch::tables(known::reuse(&f))
+    switch::tables(values::align(&known::reuse(&f)))
 }
