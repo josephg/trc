@@ -162,6 +162,12 @@ pub(super) struct Is {
     /// The associated types that it names with an `=`, and what they are.
     pub items: Vec<(u32, Ty)>,
 }
+/// An `impl Trait` in a result: where it is, its bounds, and the lifetimes of its `use<..>`.
+pub(super) struct Hidden {
+    pub start: u32,
+    pub demands: Vec<Demand>,
+    pub uses: Option<Vec<Life>>,
+}
 /// The trees that are being read.
 #[derive(Default)]
 pub struct Writer {
@@ -177,6 +183,7 @@ pub struct Writer {
     pub(super) demands: Option<Vec<Demand>>,
     /// The result of a fn is read, where `impl Trait` is no parameter.
     pub(super) gives: bool,
+    pub(super) hidden: Vec<Hidden>,
     /// Whose bounds are read next.
     pub(super) whose: Option<Whose>,
     /// The trait that was read last is given `(A, B) -> C`.

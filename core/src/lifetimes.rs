@@ -315,7 +315,7 @@ pub struct Record {
     fn_lists: (u32, u32),
     /// Associated types of the impl itself, which stay as they are in signatures with type parameters, and what they
     /// are.
-    items: Vec<(Ty, Ty)>,
+    pub(super) items: Vec<(Ty, Ty)>,
     /// A bound is read: its own lifetimes have numbers.
     bound: bool,
     /// The `Item: ..` in the bound that was read last: the name, and where the `:` is.
@@ -2848,6 +2848,12 @@ impl Fx<'_> {
             let a = self.own_trait(tr, &r);
             r.asks.push(a);
         }
+        Some(self.finish_sig(fun, r, mine & !GC, own_where))
+    }
+    /// What follows from all that is written in the signature `r` of `fun`, whose own list is at `list` and its `where`
+    /// at `wh`.
+    pub(super) fn finish_sig(&mut self, fun: &Func, mut r: Sig, list: u32, wh: u32) -> Sig {
+        let g = self.g;
         // Now all bounds are there that say what a `T::Item` leaves out.
         let left_out = |p: &Pat| !p.tys.is_empty() && p.l.contains(&UNKNOWN);
         let of_asks =
@@ -2861,7 +2867,7 @@ impl Fx<'_> {
                 self.fill_by_bounds(p, &asks);
             }
         }
-        r.late = self.late(&r, mine & !GC, own_where);
+        r.late = self.late(&r, list, wh);
         let types: Vec<Ty> = g
             .tylist
             .slice(fun.params as usize, fun.nparams as usize)
@@ -2890,7 +2896,7 @@ impl Fx<'_> {
             l.sort();
             l.dedup();
         }
-        Some(r)
+        r
     }
     /// What the traits of the associated types in `t` ask of their parameters, as `trait Tr<'a, A> where A: 'a` does:
     /// where there is an `<M as Tr<'a, A>>::Of` that holds.
@@ -3297,7 +3303,7 @@ impl Fx<'_> {
     }
     /// What the traits of the type parameters, and of types like `[T; N]`, say of how long these live: for ever, or not
     /// known, so as long as anything.
-    fn by_traits(&mut self, fun: &Func, types: &mut Vec<(Ty, u32)>) {
+    pub(super) fn by_traits(&mut self, fun: &Func, types: &mut Vec<(Ty, u32)>) {
         let g = self.g;
         let bounds = g.bounds.slice(fun.b0 as usize, fun.nb as usize);
         for b in bounds.iter().filter(|b| b.tr.is_trait()) {

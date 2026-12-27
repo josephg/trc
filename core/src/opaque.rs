@@ -49,6 +49,28 @@ impl Fx<'_> {
         self.binds = binds;
         me
     }
+    /// An `impl A + B` at `start` in the result, whose bounds are only read for their trees.
+    fn impl_given(&mut self, start: u32) -> Ty {
+        let (end, half) = lifetimes::impl_end(self.g, start);
+        let g = self.g;
+        let uses = (start..end).find(|q| g.tok(*q) == kw(s::USE)).map(|u| {
+            let list = (u + 1..g.skip_angles(u + 1)).map(|q| g.tok(q));
+            list.filter(|t| t.kind() == k::LIFE)
+                .map(|t| said::Life::called(t.payload()))
+                .collect()
+        });
+        self.p = start + 1;
+        let around = self.trees.demands.replace(vec![]);
+        let impls = std::mem::replace(&mut self.impls, RET | NEST);
+        self.whose_param(lifetimes::ITSELF);
+        let binds = std::mem::take(&mut self.binds);
+        self.bound_list(lifetimes::ITSELF, &mut vec![]);
+        (self.binds, self.impls) = (binds, impls);
+        let demands = std::mem::replace(&mut self.trees.demands, around).unwrap_or_default();
+        self.trees.hidden.push(said::Hidden { start, demands, uses });
+        (self.p, self.half) = (end, half);
+        t::UNIT
+    }
     /// `impl A + B` at `start`.
     #[cold]
     #[inline(never)]
@@ -56,8 +78,12 @@ impl Fx<'_> {
         if self.trees.on {
             self.trees.is(said::Of::Hidden);
             if self.trees.alone {
-                if self.trees.demands.is_some() && !self.trees.gives {
-                    return self.impl_asked(start);
+                if self.trees.demands.is_some() {
+                    return if self.trees.gives {
+                        self.impl_given(start)
+                    } else {
+                        self.impl_asked(start)
+                    };
                 }
                 (self.p, self.half) = lifetimes::impl_end(self.g, start);
                 return t::UNIT;

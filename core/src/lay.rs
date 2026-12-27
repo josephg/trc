@@ -3,10 +3,11 @@
 //! again.
 use super::{
     lifetimes::{
-        alone, impl_end, own_lifes, own_list, put_behind, say_of, slot, Ask, Head, Needs, Pat, Sig, Slot, BOUND, PROJ,
-        STATIC, UNKNOWN,
+        alone, impl_end, own_lifes, own_list, say_of, slot, Ask, Head, Hides, Needs, Pat, Sig, Slot, BOUND, PERHAPS,
+        PROJ, STATIC, UNKNOWN,
     },
-    said::{Demand, Is, Life, Node, Of, Tree, Whose, Writer},
+    said::{Demand, Hidden, Is, Life, Node, Of, Tree, Whose, Writer},
+    slots::Input,
     *,
 };
 use crate::lex::Token;
@@ -89,6 +90,7 @@ struct Laying {
     bound: u32,
     /// As in `Record`.
     among: Vec<(u32, u32)>,
+    items: Vec<(Ty, Ty)>,
     bound_in: Vec<u32>,
     bound_out: Option<Option<u32>>,
 }
@@ -105,6 +107,7 @@ impl Laying {
             me,
             bound: 0,
             among: vec![],
+            items: vec![],
             bound_in: vec![],
             bound_out: None,
         }
@@ -145,6 +148,8 @@ pub(super) struct SigTrees {
     params: Vec<Tree>,
     ret: Option<Tree>,
     demands: Vec<Demand>,
+    /// Each `impl Trait` in the result.
+    hidden: Vec<Hidden>,
 }
 /// What the demands of an item say, in its numbers.
 #[derive(Default)]
@@ -167,6 +172,16 @@ impl Said {
 }
 /// The signature of a fn as its trees say it.
 struct Laid {
+    /// How many lifetimes it has, and what the result leaves out.
+    n: u32,
+    left_out: Option<Input>,
+    me: Option<Pat>,
+    of_impl: Option<Ask>,
+    /// Of an `async fn`: what it says it gives.
+    out: Option<Pat>,
+    hides: Option<Hides>,
+    /// See `Record::items`.
+    items: Vec<(Ty, Ty)>,
     /// Its lifetimes that have names, and those of the impl or trait around it.
     names: Vec<(u32, u32)>,
     params: Vec<Pat>,
@@ -201,7 +216,7 @@ impl Fx<'_> {
     /// The parameters and the result of fn `f`.
     fn sig_trees(&mut self, f: u32) -> Option<SigTrees> {
         let g = self.g;
-        let mut demands = vec![];
+        let (mut demands, mut hidden) = (vec![], vec![]);
         let fun = &g.fns[f as usize];
         let mut with_result = false;
         let mut l = self
@@ -246,12 +261,13 @@ impl Fx<'_> {
                     fx.read_demands(&heads(g, fun, end));
                     fx.trees.nodes.truncate(nodes);
                     demands = fx.trees.demands.take()?;
+                    hidden = std::mem::take(&mut fx.trees.hidden);
                     Some(())
                 })
             })
             .flatten()?;
         let ret = if with_result { l.pop() } else { None };
-        Some(SigTrees { params: l, ret, demands })
+        Some(SigTrees { params: l, ret, demands, hidden })
     }
     /// `&'a mut self`, `self: T`.
     fn self_tree(&mut self) {
@@ -735,10 +751,6 @@ impl Fx<'_> {
             return Ok(());
         };
         let lives = self.trait_lives(tr, 0);
-        if let (Some(x), 1) = (own, lives) {
-            // `dyn Any + 'a` is a type only where `'a` is for ever.
-            w.among.extend((x != STATIC && x < BOUND).then_some((x, STATIC)));
-        }
         let own = own.unwrap_or(match lives {
             0 => object,
             1 => STATIC,
@@ -808,6 +820,7 @@ impl Fx<'_> {
         out: &mut Pat,
     ) -> Result<(), Gap> {
         let g = self.g;
+        let written = t;
         // The impl around it may say itself what it is.
         let t = match self.item_of_impl(it, args) {
             // One with lifetimes of its own stays what it is in the type, too.
@@ -815,6 +828,7 @@ impl Fx<'_> {
             _ if t & LOCAL == 0 && g.hasj(t) => self.nz(t),
             _ => t,
         };
+        self.is_item(written, t, w);
         let x = &g.atys[it as usize];
         let tr = g.trait_of(it);
         let (args, more) = if x.np == 0 {
@@ -869,6 +883,7 @@ impl Fx<'_> {
             if let Some(item) = self.item_of_own(&header, w.im, it, &of) {
                 let item = &header.items[item];
                 let t = self.nz_or(item.ty);
+                self.is_item(written, t, w);
                 return self.lay(t, &item.tree, &Scope::of(lifes), STATIC, w, out);
             }
         }
@@ -898,6 +913,18 @@ impl Fx<'_> {
         let l = self.with_lists(w, out, |fx| fx.by_impl(it, &of, &regions, pats, &lent, lists, 0));
         out.l.extend(l.ok_or("item that no impl gives")?);
         Ok(())
+    }
+    /// The type `t` of the signature is `is` here, though it is still written as a projection.
+    fn is_item(&mut self, t: Ty, is: Ty, w: &mut Laying) {
+        let t = if t & LOCAL == 0 && self.g.hasj(t) {
+            self.nz_or(t)
+        } else {
+            t
+        };
+        let known = |x: &(Ty, Ty)| x.0 == t;
+        if t != is && t & LOCAL == 0 && item_of(self.g, t) && !w.items.iter().any(known) {
+            w.items.push((t, is));
+        }
     }
     /// Which item of the impl `im` around it, with this header, says what `it` is for these types, if that impl does:
     /// for its own parameters.
@@ -991,9 +1018,26 @@ impl Fx<'_> {
             None
         });
         let mut ret = Pat::default();
+        let mut out = None;
         match &trees.ret {
             Some(tree) if !fun.asyn => self.lay(fun.ret, tree, &scope, STATIC, &mut w, &mut ret)?,
             _ => self.unknown(fun.ret, &mut ret.l, &mut ret.tys),
+        }
+        if fun.asyn {
+            let mut p = Pat::default();
+            let future = g.tys[(fun.ret & BASE) as usize];
+            let gives = match future {
+                Tk::Proj(it, a) => g.item_types(it).next().map(|x| self.type_of_hidden(x.1, a)),
+                _ => None,
+            };
+            if let Some(tree) = &trees.ret {
+                self.lay(gives.ok_or("future without a type")?, tree, &scope, STATIC, &mut w, &mut p)?;
+            }
+            out = Some(p);
+        }
+        let mut hides = self.lay_hides(&trees.hidden, &scope, &mut w)?;
+        if let Some(h) = &mut hides {
+            h.all |= !fun.home.is_own() && !h.uses;
         }
         let known = self.fill_said(&mut said);
         for p in params.iter_mut().chain([&mut ret]) {
@@ -1004,7 +1048,127 @@ impl Fx<'_> {
             Life::Named(name) => Some((name, r.is)),
             _ => None,
         });
-        Ok(Laid { names: names.collect(), params, ret, said })
+        let left_out = w
+            .result
+            .flatten()
+            .map(|x| if x == STATIC { Input::Static } else { Input::Own(x - 1) });
+        let mut me = None;
+        if let Some((header, lifes)) = w.this.clone() {
+            let mut p = Pat::default();
+            self.lay(fun.self_ty, &header.this, &Scope::of(lifes), STATIC, &mut w, &mut p)?;
+            me = Some(p);
+        }
+        Ok(Laid {
+            n: w.n + 1,
+            left_out,
+            me,
+            of_impl: w.of.filter(|_| im.is_some()),
+            out,
+            hides,
+            items: w.items,
+            names: names.collect(),
+            params,
+            ret,
+            said,
+        })
+    }
+    /// `known_sig` from trees.
+    fn sig_by_trees(&mut self, f: u32) -> Result<Sig, Gap> {
+        let g = self.g;
+        let fun = &g.fns[f as usize];
+        self.enter_fn(fun);
+        self.assume_fn(fun);
+        let x = self.laid_sig(f)?;
+        self.enter_fn(fun);
+        let im = (fun.imp as usize).checked_sub(1);
+        self.start_record(&[], im);
+        self.slo.rec.as_mut().unwrap().items = x.items;
+        let b = &mut self.slo.binders[0];
+        (b.names, b.n) = (x.names.iter().map(|n| (n.0, n.1 - 1)).collect(), x.n - 1);
+        let (asks, whole) = x.said.asks.into_iter().partition(|a| a.own.is_empty());
+        let mut r = Sig {
+            left_out: x.left_out,
+            params: x.params,
+            ret: x.ret,
+            me: x.me,
+            of_impl: x.of_impl,
+            n: x.n,
+            names: x.names,
+            late: vec![],
+            outlives: x.said.outlives,
+            types: x.said.types,
+            asks,
+            whole,
+            out: x.out,
+            hides: x.hides,
+            of: x.said.of,
+            lasting: x.said.lasting,
+        };
+        self.by_traits(fun, &mut r.types);
+        // Of what the impl is for holds what its type asks, and of what its trait is given.
+        if let Some(p) = &r.me {
+            self.implied(fun.self_ty, &p.l, &p.tys, &mut r.outlives, &mut r.types);
+        }
+        for (t, p) in r.of_impl.iter().flat_map(|a| a.types.iter().zip(&a.args)) {
+            self.implied(*t, &p.l, &p.tys, &mut r.outlives, &mut r.types);
+        }
+        let mine = if fun.gt != 0 { fun.gt } else { own_list(g, fun.sig) };
+        let wh = g.find_where(fun.sig + g.tok(fun.sig).payload() + 1);
+        Ok(self.finish_sig(fun, r, mine & !GC, wh))
+    }
+    /// The type `t` in the bounds of an `impl Trait` whose arguments are `a`.
+    fn type_of_hidden(&self, t: Ty, a: Ty) -> Ty {
+        let g = self.g;
+        if a == t::UNIT || !g.hasp(t) {
+            return t;
+        }
+        g.subst(t, g.tuple_of(a))
+    }
+    /// What the bounds of each `impl Trait` in the result say of lifetimes.
+    fn lay_hides(&mut self, l: &[Hidden], scope: &Scope, w: &mut Laying) -> Result<Option<Hides>, Gap> {
+        let g = self.g;
+        let mut r: Option<Hides> = None;
+        for x in l {
+            let all = x.uses.is_none() && g.edition_of(x.start) >= "2024";
+            let mut h = Hides { all, uses: x.uses.is_some(), ..Default::default() };
+            let own = |x: &u32| *x != STATIC && *x < BOUND;
+            for demand in &x.demands {
+                match demand {
+                    Demand::Lasts { life, .. } => {
+                        let r = self.region_of(*life, scope, w);
+                        h.outlives.push(r);
+                        h.may.extend(Some(r).filter(own));
+                    }
+                    Demand::Is(is) => {
+                        let (ask, _) = self.lay_is(is, scope, w)?;
+                        let Some(ask) = ask else { continue };
+                        if ask.lifes.iter().any(|x| is_bound(*x)) && self.trait_lives(ask.tr, 0) == 2 {
+                            // `for<'a> Tr<'a>` with a `trait Tr<'a>: 'a` outlives all.
+                            h.outlives = vec![STATIC];
+                        }
+                        let pats = ask.args.iter().chain(ask.items.iter().map(|x| &x.1));
+                        let named = ask.lifes.iter().copied().chain(pats.flat_map(regions_in));
+                        let named: Vec<u32> = named.filter(|x| *x < BOUND).collect();
+                        h.may.extend(named.iter().filter(|x| own(x)));
+                        h.items.extend(named);
+                    }
+                    Demand::Outlives { .. } => {}
+                }
+            }
+            if let Some(uses) = &x.uses {
+                h.may = uses.iter().map(|x| self.region_of(*x, scope, w)).collect();
+            }
+            // With several it is not known which hides what.
+            if let Some(before) = &r {
+                h.all |= before.all;
+                h.uses &= before.uses;
+                h.may.extend(&before.may);
+                h.items.extend(&before.items);
+                h.outlives.clear();
+            }
+            r = Some(h);
+        }
+        Ok(r)
     }
     /// What the demands leave out of a `T::Item` others among them say. Gives those about parameters.
     fn fill_said(&mut self, said: &mut Said) -> Vec<Ask> {
@@ -1358,10 +1522,21 @@ impl Fx<'_> {
                 eprintln!("BOTH outlives more: {name}: {x}: {y}");
             }
         }
+        for (x, y) in old {
+            let there = |p: &(u32, u32)| (same.old(p.0), same.old(p.1)) == (*x, *y);
+            if *x != STATIC && x != y && !new.iter().any(there) {
+                eprintln!("BOTH outlives less: {name}: {x}: {y}");
+            }
+        }
         for (t, b) in new_types {
             let y = same.old(*b);
             if !old_types.contains(&(*t, y)) {
                 eprintln!("BOTH lasts more: {name}: {}: {y}", self.tn(*t));
+            }
+        }
+        for (t, y) in old_types.iter().filter(|x| x.0 != NONE) {
+            if !new_types.iter().any(|p| (p.0, same.old(p.1)) == (*t, *y)) {
+                eprintln!("BOTH lasts less: {name}: {}: {y}", self.tn(*t));
             }
         }
     }
@@ -1374,13 +1549,8 @@ impl Fx<'_> {
             return;
         }
         let name = self.g.name(fun.name).to_string();
-        // What holds in that fn says what its associated types are.
         let new = guard(|| {
-            let laid = self.by_trees(fun.module, |fx| {
-                fx.enter_fn(fun);
-                fx.assume_fn(fun);
-                fx.laid_sig(f)
-            });
+            let laid = self.by_trees(fun.module, |fx| fx.sig_by_trees(f));
             laid.unwrap_or(Err("not laid out"))
         });
         let new = match new {
@@ -1392,23 +1562,72 @@ impl Fx<'_> {
         for (name, x) in &new.names {
             same.to.extend(old.names.iter().find(|y| y.0 == *name).map(|y| (*x, y.1)));
         }
-        let olds = old.params.iter().chain([&old.ret]);
-        let news = new.params.iter().chain([&new.ret]);
-        if new.params.len() == old.params.len() && news.zip(olds).all(|(a, b)| same.pat(a, b)) {
+        let pats = |x: &Sig| {
+            let more = [&x.ret].into_iter().chain(&x.out).chain(&x.me);
+            x.params.iter().chain(more).cloned().collect::<Vec<Pat>>()
+        };
+        let (news, olds) = (pats(&new), pats(old));
+        if news.len() == olds.len() && news.iter().zip(&olds).all(|(a, b)| same.pat(a, b)) {
             eprintln!("BOTH same: {name}");
         } else {
-            let l = |p: &[Pat], r: &Pat| p.iter().chain([r]).map(|p| p.l.clone()).collect::<Vec<_>>();
-            eprintln!("BOTH differs: {name}: old {:?} new {:?}", l(&old.params, &old.ret), l(&new.params, &new.ret));
+            let l = |p: &[Pat]| p.iter().map(|p| p.l.clone()).collect::<Vec<_>>();
+            eprintln!("BOTH differs: {name}: old {:?} new {:?}", l(&olds), l(&news));
         }
-        let ofs = |l: &[Pat], r: &Pat| l.iter().chain([r]).flat_map(|p| p.of.clone()).collect::<Vec<_>>();
-        same.ofs(&name, "of", &ofs(&new.params, &new.ret), &ofs(&old.params, &old.ret));
-        same.ofs(&name, "whose", &new.said.of, &old.of);
-        let olds: Vec<&Ask> = old.asks.iter().chain(&old.whole).collect();
-        same.asks(&name, new.said.asks.iter().collect(), &olds);
-        self.compare_lives(&name, &same, (&new.said.outlives, &old.outlives), (&new.said.types, &old.types));
-        if new.said.lasting.len() != old.lasting.len() {
-            eprintln!("BOTH lasting: {name}: old {:?} new {:?}", old.lasting, new.said.lasting);
-        }
+        let ofs = |l: &[Pat]| l.iter().flat_map(|p| p.of.clone()).collect::<Vec<_>>();
+        same.ofs(&name, "of", &ofs(&news), &ofs(&olds));
+        same.ofs(&name, "whose", &new.of, &old.of);
+        let asks = |x: &Sig| x.asks.iter().chain(&x.whole).cloned().collect::<Vec<Ask>>();
+        same.asks(&name, asks(&new).iter().collect(), &asks(old).iter().collect::<Vec<_>>());
+        self.compare_lives(&name, &same, (&new.outlives, &old.outlives), (&new.types, &old.types));
+        let one = |x: &Option<Ask>| x.iter().cloned().collect::<Vec<Ask>>();
+        let header = match (&one(&new.of_impl)[..], &one(&old.of_impl)[..]) {
+            ([], []) => true,
+            ([a], [b]) => same.ask(a, b),
+            _ => false,
+        };
+        // As sets, in the old numbers.
+        let set = |l: &[u32], same: &Same| {
+            let mut l: Vec<u32> = l.iter().map(|x| same.old(*x)).collect();
+            l.sort();
+            l.dedup();
+            l
+        };
+        let nobody = Same::default();
+        let hides = |x: &Option<Hides>, same: &Same| {
+            x.as_ref()
+                .map(|h| (h.all, h.uses, set(&h.may, same), set(&h.outlives, same), set(&h.items, same)))
+        };
+        let late = |x: &Sig, same: &Same| {
+            let l: Vec<u32> = (0..x.n).filter(|i| x.late[*i as usize]).collect();
+            set(&l, same)
+        };
+        let left_out = |x: &Option<Input>, same: &Same| match x {
+            Some(Input::Own(x)) => Some(same.old(x + 1)),
+            Some(Input::Static) => Some(STATIC),
+            _ => None,
+        };
+        let tell = |what: &str, a: String, b: String| {
+            if a == b {
+                eprintln!("BOTH {what} same: {name}");
+            } else {
+                eprintln!("BOTH {what} differs: {name}: old {a} new {b}");
+            }
+        };
+        tell("header", format!("{}", old.of_impl.is_some()), format!("{}", header && old.of_impl.is_some()));
+        tell("hides", format!("{:?}", hides(&old.hides, &nobody)), format!("{:?}", hides(&new.hides, &same)));
+        tell("late", format!("{:?}", late(old, &nobody)), format!("{:?}", late(&new, &same)));
+        tell(
+            "left out",
+            format!("{:?}", left_out(&old.left_out, &nobody)),
+            format!("{:?}", left_out(&new.left_out, &same)),
+        );
+        let lasting = |x: &Sig, same: &Same| {
+            let l = x.lasting.iter();
+            let mut l: Vec<_> = l.map(|x| (x.0, set(&x.1, same), same.old(x.2))).collect();
+            l.sort();
+            l
+        };
+        tell("lasting", format!("{:?}", lasting(old, &nobody)), format!("{:?}", lasting(&new, &same)));
     }
 }
 /// The numbers of one reading may be others than those of the other one, but one for one.
@@ -1476,7 +1695,9 @@ impl Same {
         }
     }
     fn old(&self, x: u32) -> u32 {
-        self.to.iter().find(|p| p.0 == x).map_or(x, |p| p.1)
+        // `PERHAPS` stays beside the number.
+        let (x, perhaps) = if x < BOUND { (x & !PERHAPS, x & PERHAPS) } else { (x, 0) };
+        self.to.iter().find(|p| p.0 == x).map_or(x, |p| p.1) | perhaps
     }
     fn regions(&mut self, a: &[u32], b: &[u32]) -> bool {
         a.len() == b.len() && a.iter().zip(b).all(|(x, y)| self.region(*x, *y))
