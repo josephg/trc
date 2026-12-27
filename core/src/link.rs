@@ -753,6 +753,8 @@ pub struct Order {
     pub tries: bool,
     /// Do panics go to the core, for the hook and what is caught? Else the program ends without a word.
     pub core_panics: bool,
+    /// The object files of static libraries, if `order` had to look into them.
+    pub c_files: Vec<crate::objs::File>,
 }
 
 impl Order {
@@ -828,6 +830,7 @@ pub fn order<C: Gen>(
         g,
         fnpos,
         instances,
+        buffers: cgs.len(),
         missing,
         first_own,
         first_made,
@@ -848,6 +851,7 @@ pub fn order<C: Gen>(
             walks: false,
             tries: false,
             core_panics: false,
+            c_files: vec![],
         },
     };
 
@@ -907,7 +911,7 @@ pub fn order<C: Gen>(
     // Bits: which routines of wasm are there with what they call.
     let mut helped = 0u32;
     // What a C library asks for of our exports is only read if there are any.
-    let mut asked = None;
+    let mut asked: Option<crate::objs::Asked> = None;
     let mut parts_for = (false, false);
     let mut next = 0;
     loop {
@@ -990,6 +994,7 @@ pub fn order<C: Gen>(
 
     // Panics that end the program say how they came about too.
     w.o.walks = w.o.core_panics && g.unwinds && !g.unwind && g.loud;
+    w.o.c_files = asked.map_or(vec![], |asked| asked.files);
     w.o
 }
 
@@ -998,6 +1003,8 @@ struct Walk<'g> {
     g: &'g G,
     fnpos: &'g VArr<FnPlace>,
     instances: *const Batch,
+    /// How many buffers with code this walk knows.
+    buffers: usize,
     missing: &'g mut Vec<u32>,
     /// Objects below it are of an image, those from `first_made` on were made for bodies. What is in between is in the
     /// program anyway.
@@ -1074,9 +1081,18 @@ impl Walk<'_> {
             return self.missing.push(i);
         }
         if self.o.batch_of[i as usize] == u32::MAX {
+            let batch = if g.win.no != 0 {
+                // Code in a buffer that came after `cgs` is for the next walk.
+                crate::instances::finished(g, i).filter(|b| (b.worker as usize) < self.buffers)
+            } else {
+                // SAFETY: there is a batch for each instance.
+                Some(unsafe { *self.instances.add(i as usize) })
+            };
+            let Some(batch) = batch else {
+                return self.missing.push(i);
+            };
             self.o.batch_of[i as usize] = self.o.batches.len() as u32;
-            // SAFETY: there is a batch for each instance.
-            self.o.batches.push(unsafe { *self.instances.add(i as usize) });
+            self.o.batches.push(batch);
         }
         self.o.batch_of[id as usize] = self.o.batch_of[i as usize];
     }
