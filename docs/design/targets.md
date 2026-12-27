@@ -78,6 +78,8 @@ What a program may take for granted: `-C target-cpu`, all names of rustc. core/s
 - **The default is `x86-64-v2`**, not the plain `x86-64` of rustc. Without it are Core 2, AMD's Phenoms and Bobcat: what came before Nehalem (2008) and, for AMD, before Bulldozer and Jaguar. Windows 11 24H2 does not start on them either.
 - **Not v3:** Intel sold processors without any AVX in 2021 still (Tremont, for example Celeron N5105), and a program for v3 dies there with an illegal instruction. Between 2 and 5 % of the PCs in Steam's survey have no AVX2.
 - **Not v2+:** the compiler itself never makes these two instructions, so only programs that ask for them gain, and those mostly look at run time. It would shut out Sandy Bridge and Silvermont for nothing.
+- **What it brings** [24 programs of bench/runtime, `quick`, instructions, 27 Dec 2026]: v2 nothing (1.000), v3 3 % fewer (0.969; mandel 26 %, nbody 17 %). v2 only helps who counts bits or rounds, and crates that ask for
+  `cfg(target_feature)`. Those take other ways than with rustc.
 - Who builds for one machine takes `-C target-cpu=native`.
 - The library that is made in advance is for plain `x86-64`, so `-C target-cpu=x86-64` still gives programs that run everywhere.
 
