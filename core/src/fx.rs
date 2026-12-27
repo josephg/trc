@@ -17,6 +17,8 @@ pub use asmx::Entries;
 pub mod alike;
 #[path = "annotations.rs"]
 pub mod annotations;
+#[path = "arguments.rs"]
+pub mod arguments;
 #[path = "assign.rs"]
 mod assign;
 #[path = "casts.rs"]
@@ -894,6 +896,8 @@ pub struct Fx<'g> {
     let_types: Vec<(u32, Ty)>,
     /// The `;` behind the last expression of a block, which would be its value without that, and the type of it.
     given_up: Vec<(u32, Ty)>,
+    /// What the call that was looked at last takes.
+    taken: Option<arguments::Taken>,
     origins: Vec<annotations::Origin>,
     /// Is the body read again for what `unsafe` code does with a type that nothing tells? See fallen.rs.
     watching: bool,
@@ -1251,6 +1255,7 @@ impl<'g> Fx<'g> {
             given_types: vec![],
             let_types: vec![],
             given_up: vec![],
+            taken: None,
             origins: vec![],
             watching: false,
             within: None,
@@ -13958,11 +13963,11 @@ impl<'g> Fx<'g> {
     /// The call around the cursor has another number of arguments than the `n` that its fn has, without `self` of a
     /// method.
     #[cold]
-    pub(super) fn arity(&self, n: u32) -> ! {
+    pub(super) fn arity(&mut self, n: u32) -> ! {
         self.miscalled(self.call_open(), n)
     }
     #[cold]
-    pub(super) fn miscalled(&self, open: u32, n: u32) -> ! {
+    pub(super) fn miscalled(&mut self, open: u32, n: u32) -> ! {
         let (mut given, mut q, close) = (0, open + 1, open + self.g.tok(open).payload());
         while q < close {
             given += 1;
@@ -13995,7 +14000,8 @@ impl<'g> Fx<'g> {
             if given == 1 { "was" } else { "were" }
         );
         let of_value = self.g.tok(open - 1).kind() != k::IDENT || self.g.tok(name - 1) != k::DOT && self.is_local(name);
-        CompileError::new(name, msg).with_code(if of_value { 57 } else { 61 }).raise()
+        let e = CompileError::new(name, msg).with_code(if of_value { 57 } else { 61 });
+        self.with_arguments(e, open).raise()
     }
     /// The last name of what is called before the cursor, and where its path begins.
     #[cold]
@@ -14388,6 +14394,7 @@ impl<'g> Fx<'g> {
         if self.telling {
             self.results.push((self.p + self.t().payload(), ret));
             self.note_origins(f, gv);
+            self.note_taken(f, skip, gv);
         }
         let ns = std::mem::replace(&mut self.nostruct, false);
         self.counted = (self.p, fun.nparams - skip | (fun.vari as u32) << 31);
@@ -17733,6 +17740,9 @@ impl<'g> Fx<'g> {
                     let (ds, v) = self.aggdst(ty, dst);
                     self.tag(vd, ds, ty);
                     self.counted = (self.p, n as u32);
+                    if self.telling {
+                        self.note_taken_fields(ty, fields, n as usize);
+                    }
                     self.p += 1;
                     let s0 = self.due();
                     let whole = self.tl_whole(tk, ty);

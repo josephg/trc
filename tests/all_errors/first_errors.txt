@@ -441,3 +441,32 @@ fn f(x: Option<u8>) { let y = if let Some(z) = x { z } else { println!(); }; }
 fn f(x: Option<u8>) { let y = [1, "a"]; }
 fn f(x: Option<u8>) { let y = [1u8, 2u16]; }
 fn f(x: Option<u8>) { let y = vec![1, "a"]; }
+fn g(a: u8, b: &str) {} fn f() { g("a", 1); }
+fn g(a: u8, b: &str) {} fn f() { g("a"); }
+fn g(a: u8, b: &str) {} fn f() { g(1); }
+fn g(a: u8, b: &str) {} fn f() { g(); }
+fn g(a: u8, b: &str) {} fn f() { g(1, "a", 3); }
+fn g(a: u8, b: &str) {} fn f() { g(1, "a", 3, 'c'); }
+fn g(a: u8, b: &str) {} fn f() { g(1, 2, "a"); }
+fn g(a: u8, b: &str, c: char) {} fn f() { g(1, 'c'); }
+fn g() {} fn f() { g(1); }
+fn g(a: u8) {} fn f(x: String) { g(1, x); }
+struct S; impl S { fn m(&self, a: u8) {} fn n(a: u8) {} } fn f(s: S) { s.m(); }
+struct S; impl S { fn m(&self, a: u8) {} fn n(a: u8) {} } fn f(s: S) { s.m(1, 2); S::n(); }
+struct P(u8, u8); fn f() { P(1); }
+enum E { A(u8), B } fn f() { E::A(); E::A(1, 2); }
+fn g(a: u8, b: u8) {} fn f(x: &str) { g(x, x); }
+fn g<T>(a: T, b: u8) {} fn f() { g(1u8); }
+fn g(a: Option<u8>, b: Vec<String>) {} fn f() { g(); }
+trait T { fn a(&self); } struct S; impl T for S {}
+trait T { fn a(&self); type X; const C: u8; } struct S; impl T for S {}
+fn f() { println("a"); vec(1); }
+struct S { a: u8 } fn f() { let s = S { }; }
+struct S { a: u8 } fn f(s: S) { let S { b } = s; }
+struct S { a: u8 } impl S { fn f(&self) -> u8 { a } }
+struct S { a: u8 } impl S { fn g(&self) {} fn f(&self) { g(); } }
+fn f(x: &u8) -> &str { "a" }
+fn f() { let v = vec![1]; v.push(2); }
+fn f() { let x; }
+fn f(x: u8) { x.y(); x.z; }
+fn f() -> u8 { }
