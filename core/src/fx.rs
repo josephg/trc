@@ -17501,16 +17501,33 @@ impl<'g> Fx<'g> {
             let gv = self.app_args(ty);
             self.inst(f.ty, gv)
         };
+        let at = self.p;
         let e = self.expr(fty, ND);
         if self.tl_on {
             self.tl_field_known(ty, fty);
         }
         let e = self.coerce(e, fty);
         let e = self.rv(e);
+        // `S(x)` with a `Box<str>` for `struct S<T>(Box<T>)`. What is there itself has a size.
+        if f.ty.wrapping_sub(t::PARAM0) >= t::NPARAM && self.g.hasp(f.ty) {
+            self.sized_params(ty, at);
+        }
         let (_, p, off) = self.fplace(ty, ds.p, ds.off, fi);
         self.put(Dst { p, off }, e);
         if self.dr {
             self.part(fty, p, off);
+        }
+    }
+    /// Rejects arguments of the struct or enum `ty` that have no size where one is asked, as the value at `at` tells.
+    fn sized_params(&mut self, ty: Ty, at: u32) {
+        let Lt::App(adt, first, n) = self.lk_any(self.sh(ty)) else {
+            return;
+        };
+        for i in 0..n {
+            let arg = self.sh(self.telem(ty, first, i));
+            if mods(arg) == 0 && self.sizeless(arg) && !self.relaxed(adt, i) {
+                self.no_size(arg, at);
+            }
         }
     }
     /// (type, first field, field count, kind) of a constructor. Generic types get fresh arguments
