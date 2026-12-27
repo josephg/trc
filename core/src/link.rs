@@ -1165,7 +1165,8 @@ impl Walk<'_> {
                 // Code in a buffer that came after `cgs` is for the next walk.
                 crate::instances::finished(g, i).filter(|b| (b.worker as usize) < self.buffers)
             } else {
-                Some(self.instances[i as usize])
+                // Not only those that `len` counts: some are made behind it while this goes on.
+                Some(*self.instances.row(i as usize))
             };
             let Some(batch) = batch else {
                 return self.missing.push(i);
