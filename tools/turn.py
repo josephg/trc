@@ -5,7 +5,7 @@ busy CMD: each has a ticket in target/queue, TIME.PID, with a 0 in front for `ca
   If there are too few for it, others that fit go ahead, but only until it has waited for 5 minutes, and never before a FIRST one.
   After that all hold back for it, as they do for timings (below). If that has gone on for 5 minutes and a job from before it still runs, those that are known to be short
   start meanwhile: 5 minutes at most by their own `timeout`, or as the same command took before. When that job ends, nothing new starts.
-  CORES=N busy CMD: so many at most, by a quota. Else by CMD: `-j N` or JOBS=N, 8 for cargo, 16 for quick.py, and 4 for what is not known; never more than 16 (`cores_of`). CMD finds the number in CORES.
+  CORES=N busy CMD: so many at most, by a quota. Else by CMD: `-j N` or JOBS=N, 8 for cargo, 16 for quick.py, and 4 for what is not known; never more than 16 (`cores_of`). CMD finds the number in CORES, and the name of the machine in MACHINE.
   LATER=1 busy CMD: behind all that is not `later` (fuzzers for long runs). FIRST=1 busy CMD: in front of all others, for what lands on main.
   Who has waited for 10 minutes, LATER or not, stands among the builds, by the time it came: before those that came after it.
 quiet CMD: a timing, alone on the machine; its ticket is in target/timings until it has the machine, and only the first there tries for it. (LATER=1: behind the other timings.)
@@ -26,6 +26,7 @@ get = lambda name, default="": os.fsdecode(ENV.get(name.encode(), b"")) or defau
 DRAIN, BACK, ROW, AGED, FILL, IDLE = (int(get("QUIET_" + n, d)) for n, d in (("DRAINS", "1200"), ("BACK", "120"), ("ROW", "2700"), ("AGED", "600"), ("FILL", "300"), ("IDLE", "300")))  # the 20 minutes, two for others after 45, the 45, and for busy jobs the 10, the 5 and the 5 without work; tools/queueview.py has them too
 HOME = get("HOME") + "/src/derust"
 DIR = get("DERUST_LOCKS", HOME + "/target")
+MACHINE = os.uname().nodename
 KIND, CMD = os.path.basename(sys.argv[0]), sys.argv[1:]
 SAID = "/scratch/derust/output" if os.path.isdir("/scratch/derust") and not get("DERUST_LOCKS") else DIR + "/output"
 KEPT = 2 << 20  # bytes of what a job says; of more, the end
@@ -543,6 +544,7 @@ def run(copy):
         limits = ["MemoryMax=" + get("TURN_MEMORY", "40%"), "MemorySwapMax=0", "CPUWeight=" + get("TURN_WEIGHT", str(10 * CORES)), f"CPUQuota={100 * MOST}%", "OOMPolicy=continue"]
         command = ["systemd-run", "--user", "--scope", "-q", "--collect", "--unit=" + unit, *(a for limit in limits for a in ("-p", limit)), *CMD]
     ENV[b"CORES"] = b"%d" % MOST
+    ENV[b"MACHINE"] = MACHINE.encode()
     ENV[b"TURN_HELD"] = os.fsencode(f"{KIND} {os.getpid()}")
     if KIND == "busy":
         ENV.setdefault(b"PYTHONUNBUFFERED", b"1")  # else ours say nothing until the end when they write into a pipe
@@ -711,6 +713,9 @@ while not (start_busy if KIND == "busy" else start_quiet)(held := []):
     move_up()
     renew()
 START = int(time.time())
+if KIND == "quiet":  # its times cannot be compared with those of another machine
+    model = next((line.partition(b":")[2].strip().decode() for line in read("/proc/cpuinfo").splitlines() if line.startswith(b"model name")), "")
+    print(f"quiet: on {MACHINE}, {model}", file=sys.stderr, flush=True)
 leave(TICKET)
 os.close(held[0])  # the gate; its cores and the machine stay taken until this program ends
 if KIND == "quiet":
