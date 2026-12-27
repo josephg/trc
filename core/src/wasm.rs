@@ -3489,20 +3489,20 @@ impl Wasm {
     fn drop_value(&mut self, g: &G, b: &Ir, i: usize) {
         let ins = b.insts[i];
         let t = res(g, b.ltres, ins.ty);
-        if !g.needs_drop(t) || ins.x & DF_ONCE != 0 && g.consumed(t) {
+        if !g.needs_drop(t) || ins.is_of_callee() && g.consumed(t) {
             return self.drop1(b, ins.a);
         }
         let at = self.at(b, ins.a);
-        let al = if ins.x & DF_PACK != 0 { 0 } else { u8::MAX };
-        if ins.x & DF_OPEN != 0 {
-            let x = ins.b as usize;
-            let st: Vec<(u32, u32)> = b.extra[x + 1..x + 1 + 2 * b.extra[x] as usize]
-                .chunks(2)
-                .map(|c| (c[0], c[1]))
-                .collect();
+        let al = if ins.may_be_unaligned() { 0 } else { u8::MAX };
+        if let Left::Parts(at_parts) = ins.left() {
+            let st = parts_left(b.extra, at_parts);
             return self.rest(g, b, &st, 0, t, at, al);
         }
-        self.drop_at(g, t, if ins.x & DF_FLAG != 0 { ins.b } else { ST_LIVE }, at, al);
+        let flag = match ins.left() {
+            Left::IfFlag(flag) => flag,
+            _ => ST_LIVE,
+        };
+        self.drop_at(g, t, flag, at, al);
     }
     /// Drops the value at `at`, if flag `f` is set or `ST_LIVE`.
     fn drop_at(&mut self, g: &G, t: Ty, f: u32, at: At, al: u8) {

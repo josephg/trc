@@ -3184,12 +3184,8 @@ impl Vm<'_> {
                     let mut todo = vec![];
                     let p = val!(i.a);
                     let on = |s: u32| s == ST_LIVE || s != ST_DEAD && loc[s as usize].v != 0;
-                    if i.x & DF_OPEN != 0 {
-                        let x = i.b as usize;
-                        let st: Vec<_> = b.extra[x + 1..x + 1 + 2 * b.extra[x] as usize]
-                            .chunks(2)
-                            .map(|c| (c[0], c[1]))
-                            .collect();
+                    if let Left::Parts(at) = i.left() {
+                        let st = parts_left(b.extra, at);
                         let mut open = vec![(0, ty, p)];
                         while let Some((q, t, p)) = open.pop() {
                             let kids: Vec<usize> = (q + 1..st.len())
@@ -3224,7 +3220,7 @@ impl Vm<'_> {
                                 }
                             }
                         }
-                    } else if i.x & DF_FLAG == 0 || on(i.b) {
+                    } else if i.left() == Left::All || on(i.b) {
                         todo.push((ty, p));
                     }
                     while let Some((t, p)) = todo.pop() {

@@ -140,6 +140,37 @@ pub struct Inst {
     pub a: u32,
     pub b: u32,
 }
+/// What a `DROP` or a `Node` drops of its value.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Left {
+    /// All of it.
+    All,
+    /// All, if this flag, a local, is set.
+    IfFlag(u32),
+    /// Some parts: `parts_left` at this place of `extra`.
+    Parts(u32),
+}
+impl Left {
+    fn of(x: u32, b: u32) -> Left {
+        if x & DF_OPEN as u32 != 0 {
+            Left::Parts(b)
+        } else if x & DF_FLAG as u32 != 0 {
+            Left::IfFlag(b)
+        } else {
+            Left::All
+        }
+    }
+}
+/// The paths of which something is left, parents first, each with `ST_*` or its flag.
+pub fn parts_left(extra: &[u32], at: u32) -> Vec<(u32, u32)> {
+    let at = at as usize;
+    extra[at + 1..][..2 * extra[at] as usize]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| (c[0], c[1]))
+        .collect()
+}
 /// Where the value of an instruction goes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Goes {
@@ -180,6 +211,22 @@ impl Inst {
     pub fn offset(&self) -> u32 {
         debug_assert!(matches!(self.op, op::STORE | op::SETVAR), "op {} has no offset", self.op);
         self.x as u32
+    }
+    fn drop_bits(&self) -> u16 {
+        debug_assert!(self.op == op::DROP, "op {} drops nothing", self.op);
+        self.x
+    }
+    /// What this `DROP` drops. Before `elab` always `All`, and then `b` is a path.
+    pub fn left(&self) -> Left {
+        Left::of(self.drop_bits() as u32, self.b)
+    }
+    /// This `DROP` is of what was called, which a closure that is only `FnOnce` has done itself.
+    pub fn is_of_callee(&self) -> bool {
+        self.drop_bits() & DF_ONCE != 0
+    }
+    /// The value of this `DROP` may be at an address that is not aligned.
+    pub fn may_be_unaligned(&self) -> bool {
+        self.drop_bits() & DF_PACK != 0
     }
     /// Does `x` say something else than where a value goes?
     #[inline(always)]
@@ -417,6 +464,12 @@ pub struct Node {
     pub x: u32,
     pub b: u32,
     pub up: u32,
+}
+impl Node {
+    /// What is dropped of the value, if this is a drop.
+    pub fn left(&self) -> Left {
+        Left::of(self.x, self.b)
+    }
 }
 pub const N_REST: u32 = 32;
 pub const N_FROM: u32 = 64;

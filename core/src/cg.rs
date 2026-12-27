@@ -2719,12 +2719,8 @@ where
                     let n = self.spot(g, b, &b.nodes[n.up as usize]);
                     let (f, o) = g.drop_target(t, self.depth + 1);
                     up = self.step(Do::Rest(n, g.layout(t).size, f), at.at(o as i32), None, vec![], up);
-                } else if x == DF_OPEN as u32 {
-                    let x = n.b as usize;
-                    let st: Vec<(u32, u32)> = b.extra[x + 1..x + 1 + 2 * b.extra[x] as usize]
-                        .chunks(2)
-                        .map(|c| (c[0], c[1]))
-                        .collect();
+                } else if let Left::Parts(at_parts) = n.left() {
+                    let st = parts_left(b.extra, at_parts);
                     let mut l = vec![];
                     self.pieces(g, b, &st, 0, t, at, u8::MAX, &vec![], &mut l);
                     for (what, at, flag, only) in l.into_iter().rev() {
@@ -2732,7 +2728,10 @@ where
                     }
                 } else {
                     let (f, o) = g.drop_target(t, self.depth + 1);
-                    let flag = (x == DF_FLAG as u32).then(|| !self.home[n.b as usize]);
+                    let flag = match n.left() {
+                        Left::IfFlag(flag) => Some(!self.home[flag as usize]),
+                        _ => None,
+                    };
                     up = self.step(Do::Drop(f), at.at(o as i32), flag, vec![], up);
                 }
             }
@@ -2906,16 +2905,12 @@ where
     pub fn drop_value(&mut self, g: &G, b: &Ir, i: usize) {
         let ins = b.insts[i];
         let t = res(g, b.ltres, ins.ty);
-        if !g.needs_drop(t) || ins.x & DF_ONCE != 0 && g.consumed(t) {
+        if !g.needs_drop(t) || ins.is_of_callee() && g.consumed(t) {
             return self.drop1(b, ins.a);
         }
-        let al = if ins.x & DF_PACK != 0 { 0 } else { u8::MAX };
-        if ins.x & DF_OPEN != 0 {
-            let x = ins.b as usize;
-            let st: Vec<(u32, u32)> = b.extra[x + 1..x + 1 + 2 * b.extra[x] as usize]
-                .chunks(2)
-                .map(|c| (c[0], c[1]))
-                .collect();
+        let al = if ins.may_be_unaligned() { 0 } else { u8::MAX };
+        if let Left::Parts(at_parts) = ins.left() {
+            let st = parts_left(b.extra, at_parts);
             if rk(ins.a) == ADDR {
                 self.apart(g, b, &st, t, None, !self.home[ri(ins.a)], al);
                 return self.open(g, b, &st, 0, t, (None, !self.home[ri(ins.a)]), al);
@@ -2930,10 +2925,9 @@ where
             self.slots_free.push((s as u32 - self.spill_base) / 8);
             return;
         }
-        let skip = if ins.x & DF_FLAG != 0 {
-            self.if_flag(ins.b)
-        } else {
-            None
+        let skip = match ins.left() {
+            Left::IfFlag(flag) => self.if_flag(flag),
+            _ => None,
         };
         let (target, o) = g.drop_at(t, al, self.depth + 1);
         let (n, off) = self.base(b, ins.a, Self::arg(0));

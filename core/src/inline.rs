@@ -1625,7 +1625,7 @@ impl Inl {
         self.s.subs[w.s0 + l as usize] = Sub { r: mk(ADDR, n), off: 0, ty: Ty::NONE, mem: true };
         n
     }
-    /// The parts of a `DF_OPEN`.
+    /// What is left at `x` of `extra`, see `Left::Parts`.
     fn left(&mut self, b: &Ir, w: &Walk, x: u32) -> u32 {
         let x = x as usize;
         let n = b.extra[x] as usize;
@@ -1749,12 +1749,10 @@ impl Inl {
                     self.seat(b, w, n.p, n.off)
                 };
                 let x = n.x & !(DF_ONCE as u32 | N_AT);
-                let y = if x & DF_FLAG as u32 != 0 {
-                    self.dflag(b, w, n.b)
-                } else if x & DF_OPEN as u32 != 0 {
-                    self.left(b, w, n.b)
-                } else {
-                    NONE
+                let y = match n.left() {
+                    Left::IfFlag(flag) => self.dflag(b, w, flag),
+                    Left::Parts(at) => self.left(b, w, at),
+                    Left::All => NONE,
                 };
                 self.s.nodes.push(Node { ty, p, off, x: x | at, b: y, up });
                 up = self.s.nodes.len() as u32 - 1;
@@ -2137,19 +2135,18 @@ impl Inl {
                 }
                 op::NOP | op::INITP | op::MOVEP | op::VARP => continue,
                 op::DROP => {
-                    if !g.needs_drop(ty) || i.x & DF_ONCE != 0 && g.consumed(ty) || self.idle(ty, 0) {
+                    if !g.needs_drop(ty) || i.is_of_callee() && g.consumed(ty) || self.idle(ty, 0) {
                         continue;
                     }
-                    if i.x & DF_OPEN == 0
-                        && !(i.x & DF_FLAG != 0 && g.pw == 4)
+                    if (i.left() == Left::All || matches!(i.left(), Left::IfFlag(_)) && g.pw != 4)
                         && depth < DEEP
                         && self.s.ins.len() <= LARGE
                         && self
-                            .cheap(ty, if i.x & DF_PACK != 0 { 0 } else { u8::MAX }, 0)
+                            .cheap(ty, if i.may_be_unaligned() { 0 } else { u8::MAX }, 0)
                             .is_some_and(|n| n < 2)
                     {
-                        let end = if i.x & DF_FLAG != 0 {
-                            let f = self.dflag(b, &w, i.b);
+                        let end = if let Left::IfFlag(flag) = i.left() {
+                            let f = self.dflag(b, &w, flag);
                             let c = self.load((mk(ADDR, f), 0), 0, t::BOOL);
                             let end = self.label();
                             self.s.refs[end as usize] += 1;
@@ -2168,12 +2165,10 @@ impl Inl {
                         continue;
                     }
                     let a = self.m(b, &w, i.a);
-                    let y = if i.x & DF_FLAG != 0 {
-                        self.dflag(b, &w, i.b)
-                    } else if i.x & DF_OPEN != 0 {
-                        self.left(b, &w, i.b)
-                    } else {
-                        NONE
+                    let y = match i.left() {
+                        Left::IfFlag(flag) => self.dflag(b, &w, flag),
+                        Left::Parts(at) => self.left(b, &w, at),
+                        Left::All => NONE,
                     };
                     self.u(a);
                     self.wild();

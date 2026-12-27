@@ -137,32 +137,25 @@ fn check_rooms(insts: &[Inst], extra: &mut [u32], env: Ref, clo: Ty, n: u32, onl
         });
     }
 }
-/// The flags that a `DROP` asks.
-fn flags(x: Inst, extra: &[u32]) -> Vec<u32> {
-    if x.x & DF_FLAG != 0 {
-        return vec![x.b];
+/// The flags that a drop asks.
+fn flags(left: Left, extra: &[u32]) -> Vec<u32> {
+    match left {
+        Left::All => vec![],
+        Left::IfFlag(flag) => vec![flag],
+        Left::Parts(at) => parts_left(extra, at)
+            .into_iter()
+            .map(|s| s.1)
+            .filter(|s| *s < ST_LIVE)
+            .collect(),
     }
-    if x.x & DF_OPEN == 0 {
-        return vec![];
-    }
-    let o = x.b as usize;
-    extra[o + 1..][..2 * extra[o] as usize]
-        .chunks(2)
-        .map(|c| c[1])
-        .filter(|s| *s < ST_LIVE)
-        .collect()
 }
 /// What is left of path `q`, by `DROP` instruction `x` of the whole that it is a direct part of: the flags and the last
 /// operand of its own `DROP`, or `NONE` for nothing.
 fn part(b: &Body, x: Inst, extra: &mut Vec<u32>, q: u32) -> (u32, u32) {
-    if x.x & DF_OPEN == 0 {
+    let Left::Parts(at) = x.left() else {
         return (x.x as u32, x.b);
-    }
-    let o = x.b as usize;
-    let l: Vec<(u32, u32)> = extra[o + 1..][..2 * extra[o] as usize]
-        .chunks(2)
-        .map(|c| (c[0], c[1]))
-        .collect();
+    };
+    let l = parts_left(extra, at);
     let within = |mut p: u32| {
         while p != NONE && p != q {
             p = b.paths[p as usize].par;
@@ -944,11 +937,7 @@ impl Fx<'_> {
             .map(|x| {
                 let mut l = vec![x.p];
                 if x.x & N_TO == 0 {
-                    l.extend(
-                        flags(ins(op::DROP, 0, x.x as u16 & (DF_FLAG | DF_OPEN), t::UNIT, 0, x.b), &extra)
-                            .into_iter()
-                            .map(|f| mk(LOC, f)),
-                    );
+                    l.extend(flags(x.left(), &extra).into_iter().map(|f| mk(LOC, f)));
                 }
                 l
             })
@@ -1035,7 +1024,7 @@ impl Fx<'_> {
                     cut(&mut live, l);
                 }
                 if x.op == op::DROP {
-                    for l in flags(x, &extra) {
+                    for l in flags(x.left(), &extra) {
                         put(&mut live, l as usize);
                     }
                 }
