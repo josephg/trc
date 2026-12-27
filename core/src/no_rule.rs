@@ -23,7 +23,10 @@ pub fn given(g: &G, at: u32) -> String {
 /// `error` is that of the call of `m`.
 #[cold]
 pub fn explained(g: &G, error: CompileError, m: &Macro, stuck: Option<Stuck>) -> CompileError {
-    if !g.own(g.srcpos(m.open)) {
+    let open = g.srcpos(m.open);
+    // The text that the compiler itself brings along is not shown.
+    let is_shown = g.cut(open).is_some_and(|cut| !cut.file.path.starts_with('<'));
+    if !is_shown || !g.own(open) {
         return error;
     }
     let is_new = g.tok(m.open - 2) == kw(s::MACRO);

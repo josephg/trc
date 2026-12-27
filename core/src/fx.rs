@@ -1902,6 +1902,7 @@ impl<'g> Fx<'g> {
         self.named.clear();
         self.temps.clear();
         self.calls_told.clear();
+        self.named_values.clear();
         if self.tl_on {
             self.tl.clear();
         }
@@ -2824,8 +2825,17 @@ impl<'g> Fx<'g> {
                 .with_code(404)
                 .raise();
         }
+        if dk(def) == d::MOD && self.t() == k::LT {
+            CompileError::new(self.p + 1, format!("type arguments are not allowed on module `{name}`"))
+                .beside(self.p - 1, crate::marks::Extent::Token, format!("not allowed on module `{name}`"))
+                .raise();
+        }
         let kind = crate::wording::kind_of_def(g, def);
         let path = crate::requires::as_written(g, start, self.p);
+        let path = path.trim().trim_start_matches("::");
+        if path == "Self" {
+            fail(start, "expected trait, found self type `Self`");
+        }
         let label = if dk(def) == d::ALIAS {
             "type aliases cannot be used as traits"
         } else {

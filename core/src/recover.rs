@@ -118,7 +118,9 @@ pub fn all_errors(g: &G, f: FnId, first: CompileError) -> Vec<CompileError> {
             e.tok = fx.lost(f);
         }
         let annotated = if e.msg == "type annotations needed" {
-            guard(|| fx.annotate(e.clone())).ok()
+            guard(|| fx.annotate(e.clone()))
+                .ok()
+                .map(|e| guard(|| fx.with_open_trait(e.clone())).unwrap_or(e))
         } else {
             None
         };
@@ -187,12 +189,15 @@ pub fn all_errors(g: &G, f: FnId, first: CompileError) -> Vec<CompileError> {
         }
         // A bound may be asked for by the name of a struct and again by its fields.
         let same = |x: &CompileError| {
+            let lacking = |e: &CompileError| Some(e.more.as_ref()?.unmet.as_ref()?.name.clone());
             // `let a: T`
             let is_of_type =
                 |e: &CompileError| g.tok(e.tok - 1) == k::COLON && [kw(s::LET), kw(s::MUT)].contains(&g.tok(e.tok - 3));
             let is_around = || part.is_some_and(|part| (part.from..part.to).contains(&x.tok));
             // What the types of variables ask for is looked at once.
-            x.msg == e.msg && x.has_code("E0277") && (is_around() || is_of_type(x) && is_of_type(&e))
+            x.msg == e.msg
+                && x.has_code("E0277")
+                && (is_around() || is_of_type(x) && is_of_type(&e) && lacking(x) == lacking(&e))
         };
         let others: Vec<CompileError> = fx
             .others

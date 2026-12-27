@@ -387,8 +387,8 @@ pub fn borrowed_instead(g: &G, site: Written, why: &mut Innermost, env: &[Bound]
 #[cold]
 pub fn inner_value(g: &G, site: Written, why: &Innermost) -> Option<u32> {
     let argument = site.token().filter(|at| *at < crate::X0)?;
-    // Not the type in `f::<&T>()`.
-    if !is_argument(g, argument) {
+    // Not the type in `f::<&T>()`, nor a closure: what is said of its signature is told of the whole argument.
+    if !is_argument(g, argument) || is_fn_trait(why.goal.tr) {
         return None;
     }
     let me = |goal: &Goal| g.trargs(goal.tr, &goal.args)[0];
