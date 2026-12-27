@@ -1,12 +1,12 @@
 //! Copies that need not be: what is read from a copy is read from where that came from, as long as both are as they were. And what
 //! nobody reads any more is not written.
+use crate::map::{HashMap, HashSet};
 use crate::{
     entity::Table,
     func::*,
     known::{Memory, Root},
     values::simplify_with,
 };
-use std::collections::{HashMap, HashSet};
 
 /// The `bytes` at `to` are those at `from`.
 #[derive(Clone, Copy)]
@@ -32,7 +32,7 @@ pub fn forward(old: &Func) -> Func {
     let mut f = old.clone();
     let m = Memory::of(old);
     let mut at_end: Table<Block, Vec<Copied>> = Table::filled(old.blocks.len(), vec![]);
-    let mut idle: HashSet<(Block, usize)> = HashSet::new();
+    let mut idle: HashSet<(Block, usize)> = HashSet::default();
     for &b in &m.graph.order {
         let mut known: Vec<Copied> = m.graph.above(b).map_or(vec![], |above| {
             let mut l = at_end[above].clone();
@@ -83,7 +83,7 @@ pub fn forward(old: &Func) -> Func {
     }
     overwritten(&f, &m, &mut idle);
     unread(&f, &m, &mut idle);
-    simplify_with(&f, &HashMap::new(), &idle)
+    simplify_with(&f, &HashMap::default(), &idle)
 }
 /// Adds to `idle` what writes to a place that is written again in the same block before anybody can read it. A call may read
 /// anything, and may panic; accesses that have to stay as they are (`write_volatile`) are calls.

@@ -3,6 +3,7 @@
 //! In here a value of 8 or 16 bits is held in 32, extended as its type says, as our own generator does it.
 use super::{Named, NotYet, Noted, Piece};
 use crate::{cabi, cg::*, glob::*, ir::*, layouts::Is, places::*};
+use derust_opt::map::HashMap;
 use derust_opt::{
     build::{Builder, Variable},
     entity::Key,
@@ -10,11 +11,11 @@ use derust_opt::{
         self as o, Atomic, Binary, Block, Callee, Compare, Convert, Edge, Effect, End, Func, Pure, Type, Unary, Value,
     },
 };
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 pub type Res<T> = Result<T, NotYet>;
 
-pub fn body<I: Send + Sync>(cg: &mut Cg<I>, g: &G, b: &Ir, is_main: bool) -> Res<(Func, Named)>
+pub fn body<I: Send + Sync>(cg: &mut Cg<I>, g: &G, b: &Ir, is_main: bool, me: CodeRef) -> Res<(Func, Named)>
 where
     Cg<I>: Emit,
 {
@@ -45,15 +46,16 @@ where
         homes: vec![Home::Nowhere; b.locals.len()],
         labels: vec![None; b.labels.len()],
         named: Named::default(),
-        symbols: HashMap::new(),
+        symbols: HashMap::default(),
         second: None,
         now: 0,
         piece: None,
         due: 0,
         seen: vec![],
     };
-    let me = t.symbol(t.cg.me.bits());
-    t.to.f.own = Some(me);
+    if me != CodeRef::NONE {
+        t.to.f.own = Some(t.symbol(me.bits()));
+    }
     t.all()?;
     t.named.seen = std::mem::take(&mut t.seen);
     Ok((t.to.finish(), t.named))

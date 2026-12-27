@@ -3,13 +3,13 @@
 //!
 //! Each number of the old loop becomes a register with one lane for each of the rounds that are done together. The widest type
 //! in the loop decides how many these are; a narrower one leaves the rest of its register empty.
+use crate::map::{HashMap, HashSet};
 use crate::{
     func::*,
     graph::Graph,
     known::{Memory, Root},
     values::{make, simplify},
 };
-use std::collections::{HashMap, HashSet};
 
 /// So many such groups of rounds are done in one, if there are few values.
 const GROUPS: u32 = 4;
@@ -99,7 +99,7 @@ impl Plan {
         let is_own = |v: Value| depends(f, v, block);
         // Variables.
         let mut roles = vec![];
-        let mut collected = HashSet::new();
+        let mut collected = HashSet::default();
         for (&p, &next) in data.parameters.iter().zip(&back.arguments) {
             let sum = |v: Value| match f.values[v].def {
                 Def::Pure(Pure::Binary(o, a, b)) if a == p || b == p => Some((o, if a == p { b } else { a })),
@@ -196,7 +196,7 @@ impl Plan {
         let data = &f.blocks[self.block];
         let m = Memory::of(f);
         let (mut loads, mut stores, mut wanted) = (vec![], vec![], vec![]);
-        let mut loaded = HashMap::new();
+        let mut loaded = HashMap::default();
         for s in &data.steps {
             match &s.effect {
                 Effect::Load(t, p) if t.is_general() || t.is_float() => {
@@ -232,7 +232,7 @@ impl Plan {
             return None;
         }
         let mut widest = 1;
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut count = 0;
         while let Some(v) = wanted.pop() {
             if !seen.insert(v) || !depends(f, v, self.block) {
@@ -387,14 +387,14 @@ impl Plan {
         let mut next = now.clone();
         for k in 0..self.groups {
             // The variables as they are in the first round of this group.
-            let mut names = HashMap::new();
+            let mut names = HashMap::default();
             for (n, (r, p)) in self.roles.iter().zip(&data.parameters).enumerate() {
                 if let Role::Steps(s) = r {
                     let by = f.number(Type::I64, s.wrapping_mul((k * self.lanes) as i64));
                     names.insert(*p, make(f, Pure::Binary(Binary::Add, now[n][0], by)));
                 }
             }
-            let mut w = Writer { f, block: self.block, lanes: self.lanes, names, made: HashMap::new() };
+            let mut w = Writer { f, block: self.block, lanes: self.lanes, names, made: HashMap::default() };
             for s in &data.steps {
                 match &s.effect {
                     Effect::Load(t, p) => {
@@ -453,8 +453,8 @@ impl Plan {
                 Role::Steps(_) => next[n][0],
                 Role::Collects(o, ..) => {
                     let t = f.type_of(*p);
-                    let names = HashMap::new();
-                    let mut w = Writer { f, block: self.block, lanes: self.lanes, names, made: HashMap::new() };
+                    let names = HashMap::default();
+                    let mut w = Writer { f, block: self.block, lanes: self.lanes, names, made: HashMap::default() };
                     let all = next[n].clone().into_iter().reduce(|a, b| w.collect(*o, t.bytes(), a, b))?;
                     let sum = w.across(*o, t, all);
                     make(f, Pure::Binary(o.binary(), self.start[n], sum))

@@ -4,11 +4,11 @@
 //! A register holds a value of a small type in its low bits; what is above them, nobody may rely on. Only where the convention
 //! says so, at calls, they are set.
 use super::{Condition::*, *};
+use crate::map::HashMap;
 use crate::{
     func::{self, *},
     place::{is_free, Item, Placed},
 };
-use std::collections::HashMap;
 
 pub fn select(f: &Func, p: &Placed) -> Code {
     let mut s = Selector {

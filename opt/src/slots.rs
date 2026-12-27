@@ -1,8 +1,8 @@
 //! Places in the frame that are one: if all that is done with one is to put something together there, which is then copied into another
 //! that nobody has used until then, it is put together where it is to be. From here on two slots may lie in the same place, so no stage
 //! that asks what a store may change comes behind this one.
+use crate::map::HashSet;
 use crate::{entity::Table, func::*, graph::Graph};
-use std::collections::HashSet;
 
 /// What a step does with a slot, the bytes from one offset to another, or if this is `None`, whatever it likes from then on.
 struct Touch {
@@ -99,7 +99,7 @@ impl<'a> Slots<'a> {
     }
     /// Somebody gets an address that `v` is made of.
     fn all_in(f: &Func, v: Value, at: (Block, usize), touches: &mut Vec<Touch>) {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut todo = vec![v];
         while let Some(v) = todo.pop() {
             if !seen.insert(v) {

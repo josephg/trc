@@ -2,10 +2,8 @@
 //! one place, in the frame in another, and in another register later (C. Wimmer and H. Mössenböck, "Optimized interval splitting in
 //! a linear scan register allocator", VEE 2005). It knows nothing of a processor but what [`Machine`] says.
 use crate::entity::{keys, Table};
-use std::{
-    cmp::Reverse,
-    collections::{BinaryHeap, HashMap},
-};
+use crate::map::HashMap;
+use std::{cmp::Reverse, collections::BinaryHeap};
 
 keys! {
     /// A value of the machine: it may be written several times.
@@ -211,11 +209,11 @@ impl<'a, M: Machine> Scan<'a, M> {
             taken: vec![vec![]; 256],
             todo: BinaryHeap::new(),
             held: vec![],
-            spill: HashMap::new(),
+            spill: HashMap::default(),
             spills: Table::default(),
-            likes: HashMap::new(),
+            likes: HashMap::default(),
             one: Table::default(),
-            last: HashMap::new(),
+            last: HashMap::default(),
             alive: vec![],
         }
     }
@@ -358,8 +356,10 @@ impl<'a, M: Machine> Scan<'a, M> {
             uses[a].extend(more);
             self.one[b] = a;
         }
-        let mut likes: HashMap<Virtual, Vec<(Virtual, f32)>> = HashMap::new();
-        for (v, l) in std::mem::take(&mut self.likes) {
+        let mut likes: HashMap<Virtual, Vec<(Virtual, f32)>> = HashMap::default();
+        let mut old: Vec<_> = std::mem::take(&mut self.likes).into_iter().collect();
+        old.sort_by_key(|x| x.0);
+        for (v, l) in old {
             likes.entry(self.of(v)).or_default().extend(l);
         }
         self.likes = likes;
@@ -754,7 +754,7 @@ impl<M: Machine> Scan<'_, M> {
         let blocks = m.blocks();
         let weight = |b: usize| 10f32.powi(blocks[b].loops.min(6) as i32);
         // How often each value is saved as it is, and how often it is made.
-        let mut saved: HashMap<Spill, f32> = HashMap::new();
+        let mut saved: HashMap<Spill, f32> = HashMap::default();
         let mut count = |l: &[Move], w: f32| {
             for m in l {
                 if let (Where::Register(_), Where::Spill(s)) = (m.from, m.to) {
@@ -771,7 +771,7 @@ impl<M: Machine> Scan<'_, M> {
             .filter(|(_, s)| saved.contains_key(s))
             .map(|(v, s)| (*v, *s))
             .collect();
-        let mut makes: HashMap<Virtual, (f32, Vec<usize>)> = HashMap::new();
+        let mut makes: HashMap<Virtual, (f32, Vec<usize>)> = HashMap::default();
         for (n, b) in blocks.iter().enumerate() {
             for i in b.from..b.to {
                 // From itself to itself: that makes nothing.
@@ -789,6 +789,8 @@ impl<M: Machine> Scan<'_, M> {
             }
         }
         let mut always: Vec<Spill> = vec![];
+        let mut makes: Vec<_> = makes.into_iter().collect();
+        makes.sort_by_key(|x| x.0);
         for (v, (cost, at)) in makes {
             let s = of[&v];
             if cost > saved[&s] {

@@ -1,7 +1,7 @@
 //! What a value can be at most and at least, from how it is made and from what was asked on the way to a block. By that some questions
 //! have only one answer, above all whether an index is within its bounds. All numbers are taken without their sign here.
+use crate::map::HashMap;
 use crate::{entity::Table, func::*, graph::Graph, values::simplify};
-use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Range {
@@ -73,7 +73,7 @@ impl<'a> Ranges<'a> {
                 }
             }
         }
-        let mut r = Ranges { f, graph, answers, parameters: HashMap::new() };
+        let mut r = Ranges { f, graph, answers, parameters: HashMap::default() };
         r.loops();
         r
     }

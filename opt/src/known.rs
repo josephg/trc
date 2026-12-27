@@ -1,4 +1,5 @@
 //! What a load gives, if that is known: it was stored or loaded before, and nobody can have written there since. Then the load goes.
+use crate::map::{HashMap, HashSet};
 use crate::{
     entity::Table,
     func::*,
@@ -6,7 +7,6 @@ use crate::{
     place::first_blocks,
     values::{simplify, simplify_with},
 };
-use std::collections::{HashMap, HashSet};
 
 /// `value` is in memory at `place`.
 #[derive(Clone, Copy, Debug)]
@@ -249,9 +249,9 @@ fn passed_on(f: &mut Func, at_end: &Table<Block, Vec<Fact>>, g: &Graph) -> bool 
 pub fn reuse(f: &Func) -> Func {
     let m = Memory::of(f);
     let mut at_end: Table<Block, Vec<Fact>> = Table::filled(f.blocks.len(), vec![]);
-    let mut known: HashMap<Value, Value> = HashMap::new();
+    let mut known: HashMap<Value, Value> = HashMap::default();
     // Stores of what is there already.
-    let mut idle: HashSet<(Block, usize)> = HashSet::new();
+    let mut idle: HashSet<(Block, usize)> = HashSet::default();
     // Loads that find the same elsewhere.
     let mut elsewhere: Vec<((Block, usize), Place)> = vec![];
     for &b in &m.graph.order {

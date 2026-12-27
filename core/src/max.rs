@@ -22,7 +22,8 @@ mod vectors;
 pub struct NotYet(pub &'static str);
 
 /// `MAX_STATS` in the environment: how many bodies went which way, and why. `MAX_RANGE=A..B`: only these, in the order
-/// in which one thread makes them, to find one that is wrong.
+/// in which one thread makes them, to find one that is wrong. `MAX_ORDER=N`: the maps of the pipeline have another
+/// order, which may change nothing.
 #[derive(Default)]
 struct Told {
     made: (usize, usize),
@@ -32,6 +33,9 @@ struct Told {
 static TOLD: LazyLock<Mutex<Told>> = LazyLock::new(Default::default);
 static WANTS_STATS: LazyLock<bool> = LazyLock::new(|| std::env::var_os("MAX_STATS").is_some());
 static RANGE: LazyLock<Option<std::ops::Range<usize>>> = LazyLock::new(|| {
+    if let Some(n) = std::env::var("MAX_ORDER").ok().and_then(|n| n.parse().ok()) {
+        derust_opt::map::other_order(n);
+    }
     let v = std::env::var("MAX_RANGE").ok()?;
     let (from, to) = v.split_once("..")?;
     Some(from.parse().ok()?..to.parse().ok()?)
@@ -57,6 +61,8 @@ where
     Cg<I>: Emit,
 {
     use crate::features::isa;
+    // It is of this body only: whoever does not say what comes next would leave the name of the one before.
+    let me = std::mem::replace(&mut cg.me, crate::insts::CodeRef::NONE);
     // Its code is for x86-64-v3 at least. What is made for any processor may be asked for by one that has less.
     let needed = isa::AVX | isa::BMI1 | isa::BMI2 | isa::LZCNT | isa::POPCNT;
     if g.target.arch != crate::target::Arch::X64 || g.isa & needed != needed || cg.any {
@@ -72,7 +78,7 @@ where
             eprintln!("max: body {}, {} instructions", told.count - 1, b.insts.len());
         }
     }
-    let made = translate::body(cg, g, b, is_main);
+    let made = translate::body(cg, g, b, is_main, me);
     if *WANTS_STATS {
         let mut told = TOLD.lock().expect("nobody panics with it");
         let x = match &made {

@@ -47,6 +47,12 @@ def compare(compiler, path):
                 continue
             if way == "max":
                 said = errors.decode(errors="replace")
+                # Made once more it is the same to the last byte, whichever thread made what: else a mistake shows only now and then.
+                run([compiler, *COMMON, *words, path, "-o", f"{program}2"], folder)
+                with open(program, "rb") as one, open(f"{program}2", "rb") as other:
+                    if one.read() != other.read():
+                        did[way] = ("another program each time", 0, b"")
+                        continue
             code, out, errors = run([program], folder)
             did[way] = (code, out, CHANGES.sub(b"", errors))
     return did, said

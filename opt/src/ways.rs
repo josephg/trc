@@ -1,5 +1,6 @@
 //! A question whose answer is known on some of the ways to it is not asked there: the way goes on at once where it would lead. That is
 //! what is left of an `Option` or `Result` that one part of a body makes and the next one takes apart.
+use crate::map::HashMap;
 use crate::{
     copy::Copier,
     entity::Table,
@@ -8,7 +9,6 @@ use crate::{
     ranges::Ranges,
     values::{make, simplify},
 };
-use std::collections::HashMap;
 
 /// So many steps in front of the question may be there several times.
 const STEPS: usize = 6;
@@ -64,11 +64,11 @@ fn once(old: &Func) -> Option<Func> {
         }
         for x in from {
             let given = old.blocks[x].end.edges().find(|e| e.to == b)?.arguments.clone();
-            let c = with(&mut f, c, b, &given, &mut HashMap::new());
+            let c = with(&mut f, c, b, &given, &mut HashMap::default());
             asked.push((x, b, c));
         }
     }
-    let mut answers: HashMap<(Block, Block), bool> = HashMap::new();
+    let mut answers: HashMap<(Block, Block), bool> = HashMap::default();
     let ranges = Ranges::of(&f);
     for (from, b, c) in asked {
         if let Some(is) = ranges.answer_on(c, from, b) {

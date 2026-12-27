@@ -1,4 +1,5 @@
 //! Loops: those that run a few times are written out, and others ask at the end whether they go on.
+use crate::map::{HashMap, HashSet};
 use crate::{
     copy::Copier,
     entity::Key,
@@ -7,7 +8,6 @@ use crate::{
     interp,
     values::simplify,
 };
-use std::collections::{HashMap, HashSet};
 
 /// A loop is written out if it runs at most so many times, and is at most so large then.
 const TIMES: usize = 16;
@@ -17,7 +17,7 @@ const HEAD: usize = 8;
 
 /// How many steps and values it is.
 fn size(f: &Func, l: &Loop) -> usize {
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let mut todo: Vec<Value> = vec![];
     let mut n = 0;
     let made_inside = |v: Value| match f.values[v].def {
@@ -96,7 +96,7 @@ fn times_if(f: &Func, g: &Graph, l: &Loop, frame: u64) -> Option<usize> {
             .map(|(p, v)| (*p, known(f, *v, frame, names)))
             .collect()
     };
-    let mut names = given(start, &mut HashMap::new());
+    let mut names = given(start, &mut HashMap::default());
     for n in 0..=TIMES {
         // One that is not known may end it earlier; that stays in each copy.
         if ends

@@ -1,5 +1,6 @@
 //! Writes a body anew with some of its blocks there several times. What such a block makes is another value in each copy; whoever
 //! reads it later, inside or outside, gets the one that is right on the way there.
+use crate::map::HashMap;
 use crate::{
     build::{Builder, Variable},
     entity::Table,
@@ -7,7 +8,6 @@ use crate::{
     graph::Graph,
     values::make,
 };
-use std::collections::HashMap;
 
 pub struct Copier<'a> {
     old: &'a Func,
@@ -31,10 +31,10 @@ impl<'a> Copier<'a> {
             old,
             graph,
             b,
-            variables: HashMap::new(),
+            variables: HashMap::default(),
             is_copied,
-            once: HashMap::new(),
-            fixed: HashMap::new(),
+            once: HashMap::default(),
+            fixed: HashMap::default(),
         };
         for &x in &graph.order {
             let data = &old.blocks[x];
@@ -73,7 +73,7 @@ impl<'a> Copier<'a> {
     }
     /// The same, if what it asks at its end is known to be so, or not so.
     pub fn write_decided(&mut self, x: Block, at: Block, go: &dyn Fn(Block, Block) -> Block, answer: Option<bool>) {
-        let mut names = HashMap::new();
+        let mut names = HashMap::default();
         for s in &self.old.blocks[x].steps {
             let mut e = s.effect.clone();
             for v in e.operands_mut() {

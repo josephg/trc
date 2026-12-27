@@ -1,8 +1,8 @@
 //! Values that are simpler, there once, and only if somebody wants them. [`make`] looks at one value and what it is made of;
 //! [`simplify`] writes a whole body anew by it, and leaves out what nobody reads, ways that nobody takes, and parameters that
 //! are the same however one comes.
+use crate::map::{HashMap, HashSet};
 use crate::{division, entity::Table, func::*, graph::Graph, interp};
-use std::collections::{HashMap, HashSet};
 
 /// `p`, or something simpler that is the same.
 pub fn make(f: &mut Func, p: Pure) -> Value {
@@ -477,7 +477,7 @@ impl Renamed {
 /// What each parameter always is, if it is always the same: another value that is there already.
 fn always(f: &Func, g: &Graph) -> HashMap<Value, Value> {
     // At first nothing is known of any; what turns out to be of its own stays so. Until nothing changes.
-    let mut is: HashMap<Value, Value> = HashMap::new();
+    let mut is: HashMap<Value, Value> = HashMap::default();
     loop {
         let mut changed = false;
         for &b in &g.order {
@@ -531,7 +531,7 @@ fn always(f: &Func, g: &Graph) -> HashMap<Value, Value> {
         .copied()
         .collect::<Vec<_>>()
     {
-        let mut seen = HashSet::from([p]);
+        let mut seen = HashSet::from_iter([p]);
         let mut v = p;
         while let Some(&x) = is.get(&v).filter(|x| **x != v) {
             if !seen.insert(x) {
@@ -567,7 +567,7 @@ fn always(f: &Func, g: &Graph) -> HashMap<Value, Value> {
 /// Which values somebody reads in the end.
 fn wanted(f: &Func, g: &Graph, known: &HashMap<Value, Value>) -> Table<Value, bool> {
     let mut wanted = Table::filled(f.values.len(), false);
-    let mut makers: HashMap<Value, (Block, usize)> = HashMap::new();
+    let mut makers: HashMap<Value, (Block, usize)> = HashMap::default();
     let mut todo: Vec<Value> = vec![];
     for &b in &g.order {
         for (n, s) in f.blocks[b].steps.iter().enumerate() {
@@ -614,14 +614,14 @@ fn wanted(f: &Func, g: &Graph, known: &HashMap<Value, Value>) -> Table<Value, bo
 
 /// The same body, simpler.
 pub fn simplify(old: &Func) -> Func {
-    simplify_with(old, &HashMap::new(), &HashSet::new())
+    simplify_with(old, &HashMap::default(), &HashSet::default())
 }
 /// Gives each place in the frame that wants to be aligned to more than 16 room for that, if somebody else gets its address; nobody
 /// else can tell.
 pub fn align(old: &Func) -> Func {
     let shared = crate::known::shared(old, &Graph::of(old));
     let mut f = old.clone();
-    let mut aligned = HashMap::new();
+    let mut aligned = HashMap::default();
     for s in f.slots.keys().collect::<Vec<_>>() {
         let slot = &mut f.slots[s];
         if slot.align > 16 {
@@ -635,7 +635,7 @@ pub fn align(old: &Func) -> Func {
     if aligned.is_empty() {
         return f;
     }
-    rewrite(&f, &HashMap::new(), &HashSet::new(), Renamed { aligned, ..Renamed::default() })
+    rewrite(&f, &HashMap::default(), &HashSet::default(), Renamed { aligned, ..Renamed::default() })
 }
 /// `known`: what results of steps are, values that are there before them.
 /// `idle`: steps that can go.
@@ -656,7 +656,7 @@ fn rewrite(old: &Func, known: &HashMap<Value, Value>, idle: &HashSet<(Block, usi
         [from] if b != old.entry() => matches!(old.blocks[from].end, End::Jump(_)).then_some(from),
         _ => None,
     };
-    let mut place_of: HashMap<Block, Block> = HashMap::new();
+    let mut place_of: HashMap<Block, Block> = HashMap::default();
     for &b in &g.order {
         let to = match joins(b) {
             Some(from) => place_of[&from],

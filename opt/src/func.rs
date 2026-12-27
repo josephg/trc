@@ -1,7 +1,8 @@
 //! The form of a body. Blocks have parameters. A value is made in one place and never changes. What only computes belongs to no
 //! block, and is there once however often it is asked for ([`Func::pure`]); what has an effect stays in its block, in order.
 use crate::entity::{keys, Table};
-use std::{collections::HashMap, sync::Arc};
+use crate::map::HashMap;
+use std::sync::Arc;
 
 keys! {
     Block "b";

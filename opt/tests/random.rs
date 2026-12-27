@@ -17,7 +17,7 @@ use derust_opt::{
     values::simplify,
     verify::verify,
     ways::shorten,
-    x64::select::select,
+    x64::{compile, select::select},
 };
 
 mod common;
@@ -99,6 +99,51 @@ fn sizes(f: &Func) -> (usize, usize, usize) {
         _ => false,
     });
     (g.order.len(), steps().count(), in_frame.count())
+}
+/// Maps in another order make the same code of a body.
+#[test]
+fn order_of_maps_changes_nothing() {
+    let n: u64 = std::env::var("SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(1500);
+    let mut different = vec![];
+    for seed in 1..=n {
+        let f = body(seed);
+        type Stage = fn(&Func) -> Func;
+        let all: [(&str, Stage); 10] = [
+            ("simplify", simplify),
+            ("forward", forward),
+            ("promote", promote),
+            ("decide", decide),
+            ("shorten", shorten),
+            ("shape", shape),
+            ("choose", choose),
+            ("reuse", reuse),
+            ("unite", |f| unite(f.clone())),
+            ("tables", |f| tables(f.clone())),
+        ];
+        let mut f = f;
+        for (name, stage) in all {
+            let l: Vec<String> = [0, 1, 2, 3]
+                .map(|order| {
+                    derust_opt::map::other_order(order * 0x1234_5678_9abc_def1);
+                    stage(&f).to_string()
+                })
+                .into();
+            derust_opt::map::other_order(0);
+            if l.iter().any(|x| *x != l[0]) {
+                different.push((seed, name));
+            }
+            f = stage(&f);
+        }
+        let l = [0, 1, 2].map(|order| {
+            derust_opt::map::other_order(order * 0x1234_5678_9abc_def1);
+            compile(&f).bytes
+        });
+        derust_opt::map::other_order(0);
+        if l.iter().any(|x| *x != l[0]) {
+            different.push((seed, "machine code"));
+        }
+    }
+    assert!(different.is_empty(), "{} bodies: {:?}", different.len(), &different[..different.len().min(20)]);
 }
 #[test]
 fn stages_change_nothing() {

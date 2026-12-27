@@ -18,6 +18,7 @@ pub mod graph;
 pub mod interp;
 pub mod known;
 pub mod loops;
+pub mod map;
 pub mod memory;
 pub mod place;
 pub mod ranges;

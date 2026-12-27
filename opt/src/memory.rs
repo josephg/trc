@@ -1,4 +1,5 @@
 //! Places in the frame become values, if nobody has their address and each part is always read and written as the same thing.
+use crate::map::HashMap;
 use crate::{
     build::{Builder, Variable},
     entity::Table,
@@ -6,7 +7,7 @@ use crate::{
     graph::Graph,
     values::Renamed,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What a slot consists of: the parts that somebody reads or writes, by where they begin.
 type Parts = BTreeMap<i32, Type>;
@@ -147,7 +148,7 @@ fn apart(f: &Func, g: &Graph) -> HashMap<Slot, Parts> {
         }
     }
     same_on_both(&mut found, &copies);
-    let mut parts = HashMap::new();
+    let mut parts = HashMap::default();
     for (s, l) in found.iter() {
         let Some(l) = l else { continue };
         let all: Vec<(i32, Type)> = l.iter().copied().collect();
@@ -188,7 +189,7 @@ pub fn promote(old: &Func) -> Func {
         // The number stays, or addresses of the others would have to be renamed.
         b.f.slots[*s].bytes = 0;
     }
-    let mut variables: HashMap<(Slot, i32), Variable> = HashMap::new();
+    let mut variables: HashMap<(Slot, i32), Variable> = HashMap::default();
     let mut sorted: Vec<_> = parts.iter().collect();
     sorted.sort_by_key(|x| *x.0);
     for (s, l) in sorted {

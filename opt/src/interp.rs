@@ -1,6 +1,7 @@
 //! Runs a body, slowly and exactly. It is the measure for all stages: before and after one a body has to do the same.
+use crate::map::HashMap;
 use crate::{entity::Table, func::*};
-use std::{cell::RefCell, collections::HashMap};
+use std::cell::RefCell;
 
 /// How a run ended.
 #[derive(Clone, PartialEq, Debug)]
@@ -57,7 +58,7 @@ pub fn run(f: &Func, arguments: &[u64], world: &mut World, mut steps: usize) -> 
         world,
         frame: vec![0; size as usize],
         slots,
-        held: HashMap::new(),
+        held: HashMap::default(),
         computed: RefCell::default(),
     };
     let mut block = f.entry();

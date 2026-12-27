@@ -1,13 +1,13 @@
 //! Makes a body for somebody who has variables that change. Each reads as the value that it was given last on the way here; where
 //! ways meet that have different ones, the block gets a parameter. It gets one, too, where all ways bring the same:
 //! `values::simplify` takes these away, so nothing has to be known about the graph while blocks are still being filled.
+use crate::map::HashMap;
 use crate::{
     entity::{keys, Table},
     func::*,
     graph::Graph,
     values,
 };
-use std::collections::HashMap;
 
 keys! {
     Variable "x";
